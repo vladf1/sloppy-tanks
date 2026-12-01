@@ -26,6 +26,10 @@ const WATCHDOG_INTERVAL_MS = 30_000;
 const WATCHDOG_GRACE_MS = 60_000;
 const WATCHDOG_FAILURES_BEFORE_RESTART = 2;
 const WATCHDOG_REQUEST_TIMEOUT_MS = 15_000;
+/** The wait before asking again after cloudflared stops without a link, doubling to the
+ * cap: Cloudflare rate-limits quick tunnels (429), and asking at once keeps the limit. */
+const RETRY_FIRST_MS = 30_000;
+const RETRY_MAX_MS = 300_000;
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",
@@ -124,6 +128,7 @@ let tunnel;
 let linkSince = 0;
 let failures = 0;
 let stopping = false;
+let retryMs = 0;
 
 function startTunnel() {
   link = "";
@@ -140,16 +145,25 @@ function startTunnel() {
     if (host) {
       link = `${host}${BASE}`;
       linkSince = Date.now();
+      retryMs = 0;
       console.log(`\nOn your phone: ${link}\n(Ctrl-C stops the link.)`);
     }
     for (const line of text.split("\n")) {
-      if (/\bERR\b/.test(line)) console.error(line);
+      if (/\bERR\b|failed/.test(line)) console.error(line);
     }
   });
   tunnel.on("exit", (code) => {
     if (stopping) return;
-    console.error(`cloudflared stopped (${code}); opening a new tunnel.`);
-    startTunnel();
+    if (link) {
+      console.error(`cloudflared stopped (${code}); opening a new tunnel.`);
+      startTunnel();
+      return;
+    }
+    retryMs = Math.min(retryMs ? retryMs * 2 : RETRY_FIRST_MS, RETRY_MAX_MS);
+    console.error(
+      `cloudflared stopped (${code}) without a link; asking again in ${retryMs / 1000} s.`,
+    );
+    setTimeout(() => stopping || startTunnel(), retryMs);
   });
 }
 
