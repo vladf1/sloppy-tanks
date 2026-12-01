@@ -1,7 +1,7 @@
 //! Each map theme's light, sky and fog, from `presentation.ts` `reset()` and
 //! `scenery.ts` (`createLighting`, `defaultSunShadow`, `fitSunShadow`). Dusty Dig
 //! bakes low and warm: a raking sun, cool sky fill with warm sand bounce from
-//! below, and a pale dusty haze that softens the far cuts. Every value is set on
+//! below, and a warm dusty haze that softens the far cuts and red buttes. Every value is set on
 //! each reset, so switching maps restores the other themes. Extra levels use
 //! the village look with plain pads and floors.
 
@@ -452,7 +452,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_ground: if senda {
             SENDA_FILL_GROUND
         } else {
-            pick(theme, 0xb89a72, 0x8e8a82, 0x8c8c5e)
+            pick(theme, 0xbc8862, 0x8e8a82, 0x8c8c5e)
         },
         fill_intensity: if senda {
             SENDA_FILL.1
@@ -468,7 +468,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
 /// morning over the pine village under a deep blue sky and white fair-weather
 /// cumulus; a golden late afternoon over the harbor, its horizon peach toward the sun
 /// and blue away from it over a cool sea; and a bright, hot desert day over the
-/// quarry, a deep blue sky paling to dust at the horizon over bleached sand. Haze
+/// quarry, a deep blue sky paling to dust at the horizon over red desert sand. Haze
 /// lies thick low down and thins with height, a capped far layer steps distant ranges
 /// back into solid bands of value, and cameras looking steeply down see through it.
 /// The light carries the mood, not a grade: a warm key, a soft blue-grey sky fill that
@@ -643,14 +643,16 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 clear_half_size: HAZE_CLEAR_HALF_SIZE,
                 clear_fade: HAZE_CLEAR_FADE,
                 arena_share: 0.2,
-                aerial: 0x9ca2ae,
-                far_density: 0.0035,
+                // Warm desert dust rather than a cool blue-grey, which turned the far
+                // red buttes mauve.
+                aerial: 0xb69c86,
+                far_density: 0.0026,
                 far_start: 110.0,
                 sun_scatter: 0.45,
                 mist: 0.16,
             },
             ridges: Ridges {
-                color: 0xb09a88,
+                color: 0xb8845f,
                 height: 0.035,
                 features: 4.0,
                 mesa: 1.0,
@@ -669,10 +671,11 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             occlusion: 0.95,
             tone: TONE,
             grade: Grade {
-                saturation: 1.26,
-                vibrance: 0.45,
+                saturation: 1.12,
+                vibrance: 0.3,
                 foliage: 0.5,
-                earth: 0.22,
+                // Dusty Dig's red rock and sand are the point: no calming orange.
+                earth: 0.0,
                 ..GRADE
             },
         },

@@ -25,8 +25,9 @@
 // the caps' second set of joints, the noise in the bands' lenses and the
 // varnish's drips, and the caps' patina (which the caps' mottle stands in for).
 
-// Warm light bounced off the sunlit floor into faces turned from the sky.
-const FLOOR_BOUNCE = vec3f(1.0, 0.8, 0.62);
+// Warm light bounced off the sunlit floor into faces turned from the sky: only
+// a little warm, since the stone is red already and its shade would burn.
+const FLOOR_BOUNCE = vec3f(1.0, 0.9, 0.8);
 // The beds' value where their cross-bedded laminae were: the laminae are left
 // out (on rock they moved its value by a percent), their mean shade stays.
 const LAMINA_SHADE = 0.97;
@@ -61,29 +62,35 @@ fn line_noise(x: f32, salt: f32) -> f32 {
     return ground_noise(vec2f(x, salt * 1.618 + 0.5)).y;
 }
 
-// Bed colors: pale cream, buff, honey, a dusty rose and a rare bleached band.
-// Iron oxide stains the beds in bands rather than painting a whole bed red.
+// Bed colors of the Colorado Plateau's sandstone: a pale orange, the brick
+// red of Monument Valley's buttes (the most common), a deeper red, a maroon
+// shale bed and a rare cream bed like the Grand Canyon's pale cliff.
 fn bed_color(layer: f32) -> vec3f {
     let h = strata_hash(layer);
     let shade = strata_hash(layer + 17.3);
-    var c = srgb_hex(0xdcc39au);
-    c = select(c, srgb_hex(0xd2b088u), h > 0.25);
-    c = select(c, srgb_hex(0xcaa37eu), h > 0.5);
-    c = select(c, srgb_hex(0xc29a7eu), h > 0.74);
-    c = select(c, srgb_hex(0xe2d3b4u), h > 0.92);
+    var c = srgb_hex(0xcf8c62u);
+    c = select(c, srgb_hex(0xb85e3au), h > 0.2);
+    c = select(c, srgb_hex(0xa44a2eu), h > 0.55);
+    c = select(c, srgb_hex(0x84402eu), h > 0.8);
+    c = select(c, srgb_hex(0xe0cdb0u), h > 0.92);
     return c * (0.94 + 0.1 * shade);
 }
 
-// Tint of one thin bed inside a course: cream, rose, ochre or a darker iron band.
+// Tint of one bed inside a course, the canyon wall's strata: a pale cream
+// band, long runs of the course's own red, a redder band, a deep rust band and
+// a dark maroon parting.
 fn strata_band(n: f32) -> vec3f {
     let pick = strata_hash(n);
-    var t = vec3f(1.09, 1.06, 1.0);
-    t = select(t, vec3f(1.0, 0.86, 0.82), pick > 0.36);
-    t = select(t, vec3f(0.97, 0.85, 0.71), pick > 0.6);
-    t = select(t, vec3f(0.92, 0.7, 0.6), pick > 0.78);
-    t = select(t, vec3f(0.8, 0.72, 0.68), pick > 0.92);
+    var t = vec3f(1.3, 1.42, 1.5);
+    t = select(t, vec3f(1.0, 1.0, 1.0), pick > 0.2);
+    t = select(t, vec3f(1.0, 0.84, 0.76), pick > 0.58);
+    t = select(t, vec3f(0.82, 0.66, 0.6), pick > 0.76);
+    t = select(t, vec3f(0.66, 0.56, 0.54), pick > 0.9);
     return t;
 }
+
+// The backdrop's calmer stone, which the benches' and mesas' beds lean toward.
+const BACKDROP_STONE = 0xc98a5eu;
 
 // Spacing of the caprock's joints, and of the cracks across the boundary's cut
 // blocks, metres.
@@ -278,7 +285,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             - cap_cracks.x * 0.08;
         let face_wear = f.uv.y - sawn_cut * 3.0 - select(0.0, 6.0, loose);
         // Rocks color by their geometric beds; anything without a bed by world height.
-        let bed_tint = mix(bed_color(rock_layer), srgb_hex(0xd8b48cu), select(0.0, 0.35, backdrop));
+        // The benches keep most of each bed's own colour, so their courses read as
+        // strata even from above; the far mesas lean further toward the calm stone.
+        let bed_tint = mix(bed_color(rock_layer), srgb_hex(BACKDROP_STONE), select(0.0, select(0.15, 0.3, mesa), backdrop));
         var layered = bed_tint;
         if !rocky {
             let bench_bed = (p.y + warp) / 1.05;
@@ -286,8 +295,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             let bench_edge = quarry_smoothstep(0.86, 1.0, fract(bench_bed));
             layered = mix(
                 mix(bed_color(bench_layer), bed_color(bench_layer + 1.0), bench_edge),
-                srgb_hex(0xd8b48cu),
-                0.45,
+                srgb_hex(BACKDROP_STONE),
+                0.25,
             );
         }
         // Sun-bleached caprock: flat tops weather to one pale cream whatever bed they
@@ -297,26 +306,29 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // field of rocks never reads as one stamped model.
         let bleached = quarry_smoothstep(0.7, 0.95, n.y) * select(0.0, 0.42, outcrop);
         let cap_pick = quarry_hash1(vec2f(floor(rock_layer), 3.0));
-        var cap_tone = srgb_hex(0xd8c8b4u);
-        cap_tone = select(cap_tone, srgb_hex(0xcfb096u), cap_pick > 0.45);
-        cap_tone = select(cap_tone, srgb_hex(0xa08c80u), cap_pick > 0.78);
-        layered = mix(layered, cap_tone, bleached * select(1.0, 1.4, cap_pick > 0.45));
+        var cap_tone = srgb_hex(0xdccdb4u);
+        cap_tone = select(cap_tone, srgb_hex(0xcfb498u), cap_pick > 0.55);
+        cap_tone = select(cap_tone, srgb_hex(0xb89c80u), cap_pick > 0.86);
+        layered = mix(layered, cap_tone, min(bleached * 2.0, 0.95));
         layered *= LAMINA_SHADE;
         // Beds of one outcrop differ in value as well as hue: hard, pale beds over
         // softer, darker ones, so the courses read as stone, not stacked boards.
         layered *= mix(1.0, 0.84 + 0.3 * strata_hash(rock_layer * 2.3 + 5.1), rock_body * upright);
-        layered = mix(layered, vec3f(dot(layered, LUMA)) * vec3f(1.1, 1.04, 0.95), worked * 0.68);
+        // The boundary's blocks are cut from a paler buff bed, so the perimeter
+        // frames the red floor.
+        layered = mix(layered, srgb_hex(0xc89c74u), worked * 0.6);
         // Thin beds inside each course: bands a hand or two thick on the outcrops
         // (a long stride on the benches), each a tone of its own (cream, rose,
         // ochre, a darker iron band), parted by a fine seam under a paler lip, so a
         // face reads as bedded sandstone rather than one paint or a board's grain.
         // Steep faces only: across a sloping shoulder the bands would curve into
         // contour lines, a board's figure.
-        let band_size = select(0.42, 0.8, backdrop);
+        // Mesas, seen only far off, carry broad bands a few metres thick.
+        let band_size = select(select(0.55, 1.4, backdrop), 4.5, mesa);
         let sheer = quarry_smoothstep(0.3, 0.1, abs(n.y));
         let band_fade = quarry_smoothstep(band_size * 0.5, band_size * 0.12, footprint);
-        let banding = sheer * band_fade * select(select(0.45, 0.55, rock_body > 0.5), 0.6, backdrop)
-            * (1.0 - sawn * 0.5) * (1.0 - worked * 0.7) * select(0.6, 0.0, mesa || loose);
+        let banding = sheer * band_fade * select(select(0.75, 0.85, rock_body > 0.5), 0.9, backdrop)
+            * (1.0 - sawn * 0.5) * (1.0 - worked * 0.7) * select(select(1.0, 0.0, loose), 0.6, mesa);
         var band_seam = 0.0;
         var band_lip = 0.0;
         if banding > 0.0 {
@@ -381,7 +393,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             // little paler or darker, and crisp-edged blotches of darker, greyer
             // varnish lie over the pale crust: all from the mottle.
             let aged = quarry_smoothstep(0.3, 0.75, 1.0 - mottle);
-            rock = mix(rock, rock * vec3f(0.78, 0.72, 0.68), aged * top * 0.8);
+            rock = mix(rock, rock * vec3f(0.8, 0.76, 0.72), aged * top * 0.55);
             rock *= mix(1.0, 0.82 + 0.34 * plate_tone, top);
             let patina = quarry_smoothstep(0.56, 0.6, mottle * 0.5 + luma * 0.6) * top * select(0.55, 0.0, loose);
             rock = mix(rock, vec3f(dot(rock, LUMA)) * vec3f(0.84, 0.8, 0.76), patina);
@@ -391,10 +403,10 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         rock = mix(rock, mix(rock, srgb_hex(0xeee0c6u), 0.3), cap_cracks.y * 0.35);
         rock = mix(rock, rock * vec3f(0.3, 0.27, 0.26), cap_cracks.x * 0.85);
         rock = mix(rock, ground * 0.62, cap_sand * cap_cracks.x * 0.7);
-        // Sandstone is salmon and buff, not pine: the outcrops' colour leans from
-        // yellow toward a dusty rose, a step greyer, so under the warm sun they
-        // never read as the timber crates beside them.
-        rock = mix(rock, vec3f(dot(rock, LUMA)) * vec3f(1.1, 0.93, 0.93), rock_body * mix(0.66, 0.72, upright));
+        // Sandstone is red-orange, not pine: the outcrops' colour leans from
+        // yellow toward the red of iron-stained desert stone, so under the warm
+        // sun they never read as the timber crates beside them.
+        rock = mix(rock, vec3f(dot(rock, LUMA)) * vec3f(1.26, 0.86, 0.76), rock_body * mix(0.2, 0.36, upright));
         // Outcrops across the floor come from different parts of the bed: some
         // pale and bleached, some deeper rose. A field broad enough that each
         // outcrop takes one tone, so no two read as the same stamped model.
@@ -405,7 +417,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // A film of fine dust dulls every top: paler and less saturated than the
         // stone under it, so sunlit caps read as weathered rock, not glazed clay.
         let dust_film = top * select(0.3, 0.45, outcrop);
-        let dusted = vec3f(dot(rock, LUMA)) * vec3f(1.04, 0.98, 0.9);
+        let dusted = vec3f(dot(rock, LUMA)) * vec3f(1.06, 0.98, 0.9);
         rock = mix(rock, dusted, dust_film) * (1.0 - top * 0.08);
         // Ledge undersides and undercuts sit in their own shade.
         let under = quarry_smoothstep(-0.05, -0.7, n.y);
@@ -443,7 +455,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             rock = mix(rock, distant, far);
             // The far mesas sink further into the warm haze, so the near benches lead
             // and the ranges step back in value.
-            rock = mix(rock, srgb_hex(0xe6cdb0u) * 0.84, far * select(0.0, 0.45, mesa));
+            rock = mix(rock, srgb_hex(0xe0bc96u) * 0.84, far * select(0.0, 0.45, mesa));
         }
         // `quarry_ground_drop`: flat to the wall's outer face (62 m), down 1.8 m by 66 m.
         let floor_y = -min(max(max(abs(p.x), abs(p.z)) - 62.0, 0.0) * 0.45, 1.8);

@@ -13,7 +13,7 @@ use crate::color::hex_to_linear;
 
 pub const QUARRY_DUST_CAPACITY: usize = 64;
 pub const QUARRY_DUST_MAX_OPACITY: f64 = 0.16;
-const COLOR: u32 = 0xe3cfa5;
+const COLOR: u32 = 0xe2b690;
 const MAX_STEP: f64 = 0.1;
 /// One spawn in seven drifts high over the combat floor instead.
 const HIGH_SHEET_CHANCE: f64 = 0.15;
