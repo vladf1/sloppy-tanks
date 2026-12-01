@@ -346,6 +346,39 @@ fn pixel_hash(col: usize, row: usize) -> f64 {
     f64::from(h) / 4_294_967_296.0
 }
 
+/// The hue every soil value takes (sRGB, luma 1): the red-orange sand of the
+/// Colorado Plateau's sandstone country rather than bleached buff.
+const SOIL_HUE: [f64; 3] = [1.3, 0.93, 0.8];
+/// How much of its luma a soil value keeps in that hue: the dusty sand stays paler
+/// than the red buttes, so dark red tanks and drums still stand out on it.
+const SOIL_VALUE: f64 = 0.86;
+/// How much of each zone's own tint survives (the road's grey, the spoil's red),
+/// so the floor still zones by colour as well as by value.
+const SOIL_ZONE_TINT: f64 = 0.25;
+
+/// How much of the graded roads and gravel beds keeps its grey crushed stone
+/// rather than taking the sand's hue, so they still zone apart from the sand.
+const SOIL_GREY_KEEP: f64 = 0.55;
+
+/// The floor's colours, laid out above as buff zones, recast in the hue of
+/// red desert sand: each zone keeps its value and part of its own tint, and
+/// `grey` (0..1, the crushed-stone roads and gravel) keeps that much of its own
+/// colour.
+fn arizona_soil([r, g, b]: [f64; 3], grey: f64) -> [f64; 3] {
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let value = luma * SOIL_VALUE;
+    let keep = grey.clamp(0.0, 1.0) * SOIL_GREY_KEEP;
+    let channel = |own: f64, hue: f64| {
+        let recast = value * hue + (own - luma) * SOIL_ZONE_TINT;
+        recast + (own - recast) * keep
+    };
+    [
+        channel(r, SOIL_HUE[0]),
+        channel(g, SOIL_HUE[1]),
+        channel(b, SOIL_HUE[2]),
+    ]
+}
+
 /// `Uint8ClampedArray` element assignment (ECMAScript ToUint8Clamp): round half to
 /// even, then clamp; the saturating cast clamps to 0..=255 and maps NaN to 0.
 fn to_uint8_clamp(value: f64) -> u8 {
@@ -515,7 +548,8 @@ fn bake_row(
         } else {
             0.0
         };
-        // sRGB bytes: buff soil -> pale sand -> stony soil -> compacted grey-tan road.
+        // sRGB bytes: buff soil -> pale sand -> stony soil -> compacted grey-tan road,
+        // laid out in buff and recast in red sand's hue at the end (`arizona_soil`).
         let (mut r, mut g, mut b) = (186.0, 165.0, 134.0);
         let off_road = 1.0 - road;
         let worn_sand = sand * (1.0 - wear * 0.55) * (1.0 - apron * 0.6);
@@ -802,10 +836,18 @@ fn bake_row(
         g += (98.0 - g) * paint;
         b += (42.0 - b) * paint;
         let occlusion = occlusion * (1.0 - collar * 0.6);
+        let [r, g, b] = arizona_soil(
+            [
+                (r + shade) * occlusion,
+                (g + shade) * occlusion,
+                (b + shade) * (occlusion - contact * 0.03),
+            ],
+            packed + gravel_bed * 0.5 + shoulder_gravel * 0.5,
+        );
         let i = col * 4;
-        out[i] = to_uint8_clamp((r + shade) * occlusion);
-        out[i + 1] = to_uint8_clamp((g + shade) * occlusion);
-        out[i + 2] = to_uint8_clamp((b + shade) * (occlusion - contact * 0.03));
+        out[i] = to_uint8_clamp(r);
+        out[i + 1] = to_uint8_clamp(g);
+        out[i + 2] = to_uint8_clamp(b);
         // Damp hollows dry out into cracked mud plates (alpha below 128).
         let mud = smoothstep(damp, 0.25, 0.55);
         out[i + 3] = to_uint8_clamp(128.0 + gravel * 127.0 * (1.0 - mud) - mud * 127.0);
@@ -814,7 +856,29 @@ fn bake_row(
 
 #[cfg(test)]
 mod tests {
-    use super::to_uint8_clamp;
+    use super::{arizona_soil, to_uint8_clamp};
+
+    /// Red over blue, the warmth a colour carries.
+    fn warmth([r, _, b]: [f64; 3]) -> f64 {
+        r / b
+    }
+
+    #[test]
+    fn soil_is_recast_as_red_sand_and_roads_stay_greyer() {
+        // The bake's pale sand and its graded road, laid out in buff.
+        let sand = [212.0, 192.0, 156.0];
+        let road = [160.0, 146.0, 126.0];
+        let red_sand = arizona_soil(sand, 0.0);
+        assert!(red_sand[0] > red_sand[1] && red_sand[1] > red_sand[2]);
+        assert!(warmth(red_sand) > warmth(sand) * 1.2, "{red_sand:?}");
+        // The road keeps part of its crushed stone's grey.
+        let graded = arizona_soil(road, 1.0);
+        assert!(
+            warmth(graded) < warmth(arizona_soil(road, 0.0)),
+            "{graded:?}"
+        );
+        assert!(warmth(graded) < warmth(red_sand));
+    }
 
     #[test]
     fn clamped_bytes_round_half_to_even() {

@@ -102,7 +102,7 @@ impl TrackDust {
         let grass_floor = state.map_floor == Some(GroundKind::DryGrass) || theme == "neighborhood";
         // Per map: dust color, puff spacing (m, times the vehicle scale) and peak opacity.
         let (color, spacing, peak) = match theme {
-            "quarry" => (0xd9bc8b, 1.0, 0.46),
+            "quarry" => (0xd6a27a, 1.0, 0.46),
             "harbor" => (0xaeb0ab, 3.0, 0.12),
             _ => (0xe1caa2, 2.1, 0.38),
         };

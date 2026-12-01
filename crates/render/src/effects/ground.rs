@@ -37,8 +37,8 @@ const CONCRETE: Soil = Soil {
     clods: [0x7d7b76, 0x5e5c58, 0x9a978f],
 };
 const SAND: Soil = Soil {
-    dust: 0xd8be92,
-    clods: [0xa3845a, 0xc2a273, 0x7d6444],
+    dust: 0xd4a07a,
+    clods: [0xa86a48, 0xc68a60, 0x80503a],
 };
 
 /// Whether the world point `(x, z)` lies on Senda's paving.
