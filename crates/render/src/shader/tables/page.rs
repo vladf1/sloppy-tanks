@@ -3,7 +3,7 @@
 //! another registry, or lack a key stops with an error that says so: it has no
 //! specializer to fall back on, and each of these means a broken build.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
 use js_sys::{Array, Reflect};
 use wasm_bindgen::prelude::*;
@@ -29,6 +29,8 @@ const BACKEND: &str = if cfg!(feature = "webgl") {
 
 thread_local! {
     static TABLES: OnceCell<JsValue> = const { OnceCell::new() };
+    /// The registry fingerprint the tables were last found to match.
+    static CHECKED: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 fn field(object: &JsValue, name: &str) -> JsValue {
@@ -74,9 +76,14 @@ fn text(tables: &JsValue, index: JsValue) -> Option<String> {
     (index >= 0.0).then(|| shader_text(tables, index as u32))
 }
 
-/// Panics unless `effects` is the registry the tables were generated for.
+/// Panics unless `effects` is the registry the tables were generated for; once a
+/// registry matched, its variants skip the check.
 fn check_registry(tables: &JsValue, effects: &EffectRegistry) {
-    let ours = format!("{:016x}", effects.fingerprint());
+    let fingerprint = effects.fingerprint();
+    if CHECKED.get() == Some(fingerprint) {
+        return;
+    }
+    let ours = format!("{fingerprint:016x}");
     let theirs = field(tables, "registry").as_string().unwrap_or_default();
     if theirs != ours {
         panic!(
@@ -84,6 +91,7 @@ fn check_registry(tables: &JsValue, effects: &EffectRegistry) {
              {ours}: `generate::page_registry` must register what `Presentation::new` does"
         );
     }
+    CHECKED.set(Some(fingerprint));
 }
 
 #[cfg(not(feature = "webgl"))]

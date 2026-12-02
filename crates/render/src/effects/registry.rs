@@ -41,6 +41,8 @@
 //! blast rings, whose pixels overlap many deep, keep stages of their own, sized for
 //! themselves.
 
+use std::sync::OnceLock;
+
 use sloppy_core::models::{effects_props, effects_scenery};
 
 /// One registered effect.
@@ -437,12 +439,16 @@ pub const BUILTIN_EFFECTS: [EffectDefinition; 21] = [
 #[derive(Clone, Debug)]
 pub struct EffectRegistry {
     effects: Vec<EffectDefinition>,
+    /// [`Self::fingerprint`], worked out at its first use after a registration: the
+    /// page checks it at every variant it reads from the shader tables.
+    fingerprint: OnceLock<u64>,
 }
 
 impl Default for EffectRegistry {
     fn default() -> Self {
         Self {
             effects: BUILTIN_EFFECTS.map(EffectDefinition::with_hooks).to_vec(),
+            fingerprint: OnceLock::new(),
         }
     }
 }
@@ -451,6 +457,7 @@ impl EffectRegistry {
     /// Register or replace an effect by name; returns its id.
     pub fn register(&mut self, effect: EffectDefinition) -> u16 {
         let effect = effect.with_hooks();
+        self.fingerprint = OnceLock::new();
         if let Some(index) = self.effects.iter().position(|e| e.name == effect.name) {
             self.effects[index] = effect;
             return index as u16 + 1;
@@ -508,6 +515,10 @@ impl EffectRegistry {
     /// registry they were generated for (`shader/tables.rs`); a page whose registry
     /// differs would draw other effects' code.
     pub fn fingerprint(&self) -> u64 {
+        *self.fingerprint.get_or_init(|| self.hash_effects())
+    }
+
+    fn hash_effects(&self) -> u64 {
         use crate::shader::tables::{FNV_OFFSET, fnv};
         self.effects.iter().fold(FNV_OFFSET, |hash, effect| {
             let [own, shared] = effect.hooks();
@@ -532,6 +543,26 @@ mod tests {
     use super::*;
     use crate::presentation::PRESENTATION_EFFECTS;
     use crate::shader::webgl_check::validate_effect;
+
+    /// The kept fingerprint follows registrations: a new effect, or one replaced by
+    /// name, gives what a fresh registry of the same effects does.
+    #[test]
+    fn the_fingerprint_follows_registrations() {
+        let mut effects = EffectRegistry::default();
+        let builtin = effects.fingerprint();
+        assert_eq!(builtin, EffectRegistry::default().hash_effects());
+        effects.register(PRESENTATION_EFFECTS[0]);
+        let registered = effects.fingerprint();
+        assert_ne!(registered, builtin);
+        assert_eq!(registered, effects.hash_effects());
+        let mut replaced = effects.clone();
+        replaced.register(EffectDefinition {
+            shared_unlit: !PRESENTATION_EFFECTS[0].shared_unlit,
+            ..PRESENTATION_EFFECTS[0]
+        });
+        assert_eq!(replaced.fingerprint(), replaced.hash_effects());
+        assert_ne!(replaced.fingerprint(), registered);
+    }
 
     /// A registered definition knows its hooks, and a shared snippet replaces the
     /// effect's own hooks of its stage and defines no other stage's.
