@@ -1013,6 +1013,35 @@ mod tests {
         assert!(!caster.vertex.contains("map_texture") && !caster.vertex.contains("fn tsl_hash("));
     }
 
+    /// Blocker search only affects upward-facing ground inside a cast shadow on the
+    /// WebGPU build: it runs after the PCF taps (never on sunlit pixels or steep faces)
+    /// and its helper and private state drop out of the WebGL (`LITE`) build.
+    #[test]
+    fn blocker_search_runs_after_pcf_and_leaves_webgl_out() {
+        let effects = EffectRegistry::default();
+        let key = ShaderKey {
+            lit: true,
+            receive_shadow: true,
+            ..ShaderKey::default()
+        };
+        let webgpu = shader_source_for(&key, &effects, InstanceSource::Storage);
+        let sun_shadow = &webgpu[webgpu.find("fn sun_shadow(").unwrap()..];
+        let sun_shadow = &sun_shadow[..sun_shadow.find("\nfn ").unwrap_or(sun_shadow.len())];
+        let pcf = sun_shadow.find("textureSampleCompareLevel(").unwrap();
+        let search = sun_shadow.find("search_casters(").unwrap();
+        assert!(
+            pcf < search,
+            "blocker search must run after PCF shadow compares"
+        );
+        let webgl = shader_source_for(&key, &effects, InstanceSource::Texture);
+        let webgl_fs = StageSources::of(&webgl, "vs_main", Some("fs_main"))
+            .fragment
+            .unwrap();
+        assert!(!webgl_fs.contains("search_casters"));
+        assert!(!webgl_fs.contains("shadow_fill"));
+        assert!(!webgl_fs.contains("receiver_normal"));
+    }
+
     #[test]
     fn cheap_material_features_share_one_shader() {
         let atlas = TextureRef::file("atlas.webp");
