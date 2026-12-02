@@ -184,13 +184,22 @@ struct SearchCell {
 }
 
 pub struct Navigation {
-    pub blocked: Vec<u8>,
+    /// Which cells a route avoids; changed only through [`Self::blocked_mut`] and the
+    /// rebuilds, which forget the walled-off regions ([`Self::walled_off`]).
+    blocked: Vec<u8>,
     cells: Vec<SearchCell>,
     search: u32,
-    /// The cell at each discovery order of the current search.
+    /// The cell at each discovery order of the current search, as its column and row
+    /// (`x | z << 16`).
     discovered: Vec<u32>,
-    /// Min-heap of `estimate * CELLS + discovery order`; see `find`.
+    /// Min-heap of `estimate << 32 | discovery order`; see `find`.
     open: BinaryHeap<Reverse<u64>>,
+    /// Each cell's walled-off region: the label of the failed search that reached it, or
+    /// below `region_floor` for none ([`Self::walled_off`]).
+    regions: Vec<u32>,
+    /// Labels below this were given before `blocked` last changed.
+    region_floor: u32,
+    next_region: u32,
     obstacles: Vec<Footprint>,
     /// Each cover's reach ([`CoverReach`]), by cover index, kept between a round's region
     /// rebuilds and dropped by a whole one.
@@ -250,6 +259,9 @@ impl Navigation {
             search: 0,
             discovered: vec![0; CELLS],
             open: BinaryHeap::new(),
+            regions: vec![0; CELLS],
+            region_floor: 1,
+            next_region: 1,
             obstacles: Vec::new(),
             reaches: Vec::new(),
             version: 0,
@@ -279,6 +291,57 @@ impl Navigation {
         self.cells.resize(cells, SearchCell::default());
         self.discovered.clear();
         self.discovered.resize(cells, 0);
+        self.regions.clear();
+        self.regions.resize(cells, 0);
+        self.forget_regions();
+    }
+
+    /// Which cells a route avoids (non-zero), by row-major cell index.
+    pub fn blocked(&self) -> &[u8] {
+        &self.blocked
+    }
+
+    /// Change which cells a route avoids directly (a test's own layout); the rebuilds
+    /// change them from the covers.
+    pub fn blocked_mut(&mut self) -> &mut [u8] {
+        self.forget_regions();
+        &mut self.blocked
+    }
+
+    /// Drop the walled-off regions that searches found, once `blocked` changes.
+    fn forget_regions(&mut self) {
+        self.region_floor = self.next_region;
+    }
+
+    /// Whether a route from `start` to `goal` is known to be impossible: a search from
+    /// open `start` failed since `blocked` last changed, and its region holds every open
+    /// cell connected to `start` but not `goal`. Searching again would reach the same
+    /// cells, fail the same way and return no route.
+    fn walled_off(&self, start: usize, goal: usize) -> bool {
+        let region = self.regions[start];
+        self.blocked[start] == 0 && region >= self.region_floor && self.regions[goal] != region
+    }
+
+    /// Label the cells a failed search from `start` reached (its first `discoveries`), all
+    /// closed once its open list ran dry, as one walled-off region ([`Self::walled_off`]).
+    /// From an open start those are exactly the open cells connected to it. A blocked start
+    /// reaches past itself into whatever open cells border it, which need not connect to
+    /// each other, so its search labels nothing.
+    fn wall_off(&mut self, start: usize, discoveries: usize) {
+        if self.blocked[start] != 0 {
+            return;
+        }
+        if self.next_region == u32::MAX {
+            self.regions.fill(0);
+            self.next_region = 1;
+            self.region_floor = 1;
+        }
+        let region = self.next_region;
+        self.next_region += 1;
+        for &place in &self.discovered[..discoveries] {
+            let cell = (place >> 16) as usize * self.grid + (place & 0xffff) as usize;
+            self.regions[cell] = region;
+        }
     }
 
     /// Cells along each side of the grid.
@@ -423,6 +486,7 @@ impl Navigation {
     /// Mark the cells of the grid, or of those around `region`, that an obstacle's
     /// inflated footprint covers.
     fn occupy(&mut self, region: Option<Footprint>) {
+        self.forget_regions();
         let grid = self.grid;
         let last = grid as i64 - 1;
         let (x0, x1, z0, z1) = match region {
@@ -534,6 +598,11 @@ impl Navigation {
         path.clear();
         let start = self.nearest(self.index(from));
         let goal = self.nearest(self.index(to));
+        // The search would close the start as the goal at once, or drain its open list
+        // without reaching a walled-off goal: either way, no route.
+        if start == goal || self.walled_off(start, goal) {
+            return;
+        }
         self.search = self.search.wrapping_add(1);
         if self.search == 0 {
             self.cells.fill(SearchCell::default());
@@ -541,34 +610,35 @@ impl Navigation {
         }
         let search = self.search;
         self.open.clear();
-        let grid = self.grid;
-        let cells = (grid * grid) as u64;
-        let goal_x = (goal % grid) as i64;
-        let goal_z = (goal / grid) as i64;
-        let heuristic = |cell: usize| {
-            ((cell % grid) as i64 - goal_x).abs() + ((cell / grid) as i64 - goal_z).abs()
-        };
+        let size = self.grid as i64;
+        let goal_x = goal as i64 % size;
+        let goal_z = goal as i64 / size;
+        // Cells travel through the search as their column and row, so no step divides.
+        let heuristic = |x: i64, z: i64| (x - goal_x).abs() + (z - goal_z).abs();
         // A cheaper route to an open cell pushes a smaller estimate with the cell's original
         // discovery order, so the outdated entry always pops after the cell has closed.
         let mut discoveries = 0u32;
-        let mut reach = |nav: &mut Navigation, cell: usize, cost: i32, parent: usize| {
-            let state = &mut nav.cells[cell];
+        let mut reach = |nav: &mut Navigation, (x, z): (i64, i64), cost: i32, parent: usize| {
+            let state = &mut nav.cells[(z * size + x) as usize];
             if state.reached != search {
                 state.reached = search;
                 state.order = discoveries;
-                nav.discovered[discoveries as usize] = cell as u32;
+                nav.discovered[discoveries as usize] = (x | z << 16) as u32;
                 discoveries += 1;
             }
             state.cost = cost;
             state.parent = parent as u32;
+            // Estimate first, then discovery order (below the cell count, so below 2^32).
             nav.open.push(Reverse(
-                (cost as i64 + heuristic(cell)) as u64 * cells + state.order as u64,
+                ((cost as i64 + heuristic(x, z)) as u64) << 32 | u64::from(state.order),
             ));
         };
-        reach(self, start, 0, start);
+        reach(self, (start as i64 % size, start as i64 / size), 0, start);
         let mut reached = start;
         while let Some(Reverse(key)) = self.open.pop() {
-            let current = self.discovered[(key % cells) as usize] as usize;
+            let place = i64::from(self.discovered[(key & u64::from(u32::MAX)) as usize]);
+            let (x, z) = (place & 0xffff, place >> 16);
+            let current = (z * size + x) as usize;
             let state = &mut self.cells[current];
             if state.closed == search {
                 continue;
@@ -579,15 +649,13 @@ impl Navigation {
                 reached = current;
                 break;
             }
-            let x = (current % grid) as i64;
-            let z = (current / grid) as i64;
             for (dx, dz) in DIRECTIONS {
                 let nx = x + dx;
                 let nz = z + dz;
-                if nx < 0 || nz < 0 || nx >= grid as i64 || nz >= grid as i64 {
+                if nx < 0 || nz < 0 || nx >= size || nz >= size {
                     continue;
                 }
-                let next = (nz * grid as i64 + nx) as usize;
+                let next = (nz * size + nx) as usize;
                 if self.blocked[next] != 0 {
                     continue;
                 }
@@ -596,11 +664,12 @@ impl Navigation {
                     continue;
                 }
                 if neighbor.reached != search || cost < neighbor.cost {
-                    reach(self, next, cost, current);
+                    reach(self, (nx, nz), cost, current);
                 }
             }
         }
         if reached != goal {
+            self.wall_off(start, discoveries as usize);
             return;
         }
         while reached != start {
@@ -621,6 +690,40 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_search_walls_off_its_region_until_the_grid_changes() {
+        let mut nav = Navigation::new();
+        // A wall down the middle column: the west half cannot reach the east half.
+        for z in 0..GRID_SIZE {
+            nav.blocked_mut()[z * GRID_SIZE + 40] = 1;
+        }
+        let (west, east, far_west) = (
+            Vec2::new(-20.0, 0.0),
+            Vec2::new(20.0, 0.0),
+            Vec2::new(-50.0, 30.0),
+        );
+        let (west_cell, east_cell, far_west_cell) =
+            (nav.index(west), nav.index(east), nav.index(far_west));
+        assert!(!nav.walled_off(west_cell, east_cell));
+        assert!(nav.find(west, east).is_empty());
+        assert!(nav.walled_off(west_cell, east_cell));
+        assert!(nav.walled_off(far_west_cell, east_cell), "the whole west half");
+        assert!(!nav.walled_off(far_west_cell, west_cell));
+        assert!(!nav.find(far_west, west).is_empty());
+        // The east half was never searched from.
+        assert!(!nav.walled_off(east_cell, west_cell));
+        // Opening the wall forgets the regions, and the route returns.
+        nav.blocked_mut()[20 * GRID_SIZE + 40] = 0;
+        assert!(!nav.walled_off(west_cell, east_cell));
+        assert!(!nav.find(west, east).is_empty());
+        // So does a rebuild from covers.
+        nav.blocked_mut()[20 * GRID_SIZE + 40] = 1;
+        assert!(nav.find(west, east).is_empty());
+        nav.rebuild(&[], None);
+        assert!(!nav.walled_off(west_cell, east_cell));
+        assert!(!nav.find(west, east).is_empty());
+    }
 
     #[test]
     fn routes_survive_the_search_stamp_wrapping_around() {

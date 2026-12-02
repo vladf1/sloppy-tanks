@@ -70,7 +70,7 @@ fn reused_navigation_searches_recover_from_unreachable_goals_and_changed_topolog
     let from = Vec2::new(-40.0, -40.0);
     let to = Vec2::new(40.0, 40.0);
     let saved = nav.find(from, to);
-    nav.blocked.fill(1);
+    nav.blocked_mut().fill(1);
     assert_eq!(nav.find(from, to), Vec::<Vec2>::new());
     nav.rebuild(&[], None);
     assert_eq!(nav.find(to, from), Navigation::new().find(to, from));
@@ -282,7 +282,7 @@ fn complete_reset_restores_counts_cover_pickups_scores_nav_and_rng() {
             .collect::<Vec<_>>()
     };
     let initial_covers = covers(&s);
-    let blocked = s.nav.blocked.clone();
+    let blocked = s.nav.blocked().to_vec();
     let rng = s.rng.state;
     let (id, team) = (s.human().id, s.human_team);
     // Every cover takes the damage once.
@@ -290,13 +290,13 @@ fn complete_reset_restores_counts_cover_pickups_scores_nav_and_rng() {
         s.damage_cover(c, 999.0, id, team, None, None);
     }
     assert_ne!(covers(&s), initial_covers, "the round destroyed cover");
-    assert_ne!(s.nav.blocked, blocked, "destruction reopened navigation");
+    assert_ne!(s.nav.blocked(), blocked, "destruction reopened navigation");
     s.shots_fired = 100;
     s.match_state.scores = [20, 10];
     s.reset(None);
     assert_eq!(s.snapshot().counts, counts);
     assert_eq!(covers(&s), initial_covers);
-    assert_eq!(s.nav.blocked, blocked);
+    assert_eq!(s.nav.blocked(), blocked);
     assert_eq!(
         s.rng.state, rng,
         "reset reseeds and replays construction draws"

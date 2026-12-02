@@ -148,14 +148,14 @@ fn construction_matches_typescript() {
                 "{context}"
             );
         }
-        let blocked: u64 = s.nav.blocked.iter().map(|&cell| cell as u64).sum();
+        let blocked: u64 = s.nav.blocked().iter().map(|&cell| cell as u64).sum();
         assert_eq!(
             blocked,
             expected["navBlocked"].as_u64().unwrap(),
             "{context}"
         );
         assert_eq!(
-            nav_hash(&s.nav.blocked) as u64,
+            nav_hash(s.nav.blocked()) as u64,
             expected["navHash"].as_u64().unwrap(),
             "{context}"
         );
