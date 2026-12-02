@@ -223,6 +223,12 @@ pub struct Simulation {
     pub(crate) contact_forces: ContactForces,
     /// Indices into `covers` of drums, teeth and hedgehogs.
     pub movable_covers: Vec<usize>,
+    /// Indices into `covers`, in order, of those a bot may shoot open
+    /// ([`Self::refresh_breachable_covers`]).
+    pub(crate) breachable_covers: Vec<usize>,
+    /// How many covers `breachable_covers` was listed from, or `usize::MAX` once a cover
+    /// was added or rebuilt since.
+    breachable_listed: usize,
     pub rng: Random,
     pub tanks: Vec<Tank>,
     /// Covers are only ever appended during a round, so indices stay stable.
@@ -330,6 +336,8 @@ impl Simulation {
             world: PhysicsWorld::new(),
             contact_forces: ContactForces::default(),
             movable_covers: Vec::new(),
+            breachable_covers: Vec::new(),
+            breachable_listed: usize::MAX,
             rng,
             tanks: Vec::new(),
             covers: Vec::new(),
@@ -711,6 +719,7 @@ impl Simulation {
     }
 
     fn register_cover(&mut self, index: usize, colliders: &[ColliderHandle]) {
+        self.breachable_listed = usize::MAX;
         // A structure's colliders are its standing parts, each marked with its index.
         if let Some(state) = &mut self.covers[index].structure {
             for &handle in colliders {
@@ -763,6 +772,29 @@ impl Simulation {
         for &part in colliders {
             self.cover_by_collider.insert(part, index);
         }
+    }
+
+    /// List the covers a bot may shoot open in `breachable_covers`, unless they are listed
+    /// for the covers there are: destructible, neither a drum nor a cottage, and of the
+    /// structures those built to be breached
+    /// ([`breach_point`](super::structure_physics::breach_point)). A cover keeps its kind,
+    /// destructibility and layout once added, so the list is taken again only once a cover
+    /// is added or rebuilt, or the number of covers changes (a test clearing them).
+    pub(crate) fn refresh_breachable_covers(&mut self) {
+        if self.breachable_listed == self.covers.len() {
+            return;
+        }
+        self.breachable_covers.clear();
+        self.breachable_covers.extend(self.covers.iter().enumerate().filter_map(|(index, cover)| {
+            let breachable = cover.destructible
+                && !matches!(cover.kind, CoverKind::Drum | CoverKind::House)
+                && cover
+                    .structure
+                    .as_ref()
+                    .is_none_or(|state| state.layout.breachable);
+            breachable.then_some(index)
+        }));
+        self.breachable_listed = self.covers.len();
     }
 
     /// The first human tank, if any.
