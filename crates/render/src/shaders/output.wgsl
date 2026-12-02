@@ -479,10 +479,14 @@ fn grade(color: vec3f) -> vec3f {
 // white, so the brightest sunlit faces keep their gradations instead of the power
 // curve pushing them past 1 into one flat colour.
 fn contrast_curve(c: vec3f, contrast: f32) -> vec3f {
-    // A firm toe: below mid grey the power pulls shade down toward black.
-    let low = MID_GREY * pow(max(c, vec3f(0.0)) / MID_GREY, vec3f(contrast));
     let x = clamp((c - MID_GREY) / (1.0 - MID_GREY), vec3f(0.0), vec3f(1.0));
     let high = MID_GREY + (1.0 - MID_GREY) * x * (contrast - (contrast - 1.0) * x);
+    // Bright colours (every channel above mid grey) need no toe.
+    if all(c > vec3f(MID_GREY)) {
+        return high;
+    }
+    // A firm toe: below mid grey the power pulls shade down toward black.
+    let low = MID_GREY * pow(max(c, vec3f(0.0)) / MID_GREY, vec3f(contrast));
     return select(high, low, c <= vec3f(MID_GREY));
 }
 
@@ -570,15 +574,18 @@ fn fs_output(@builtin(position) position: vec4f) -> @location(0) vec4f {
         // camera panned.
         let corners = vec2f(textureDimensions(occlusion));
         let ao = textureSampleLevel(occlusion, linear_clamp, (pixel * 0.25 + 0.5) / corners, 0.0).r;
-        // Occlusion takes away sky fill, which sunlit surfaces barely depend on: it
-        // darkens shade fully and bright sunlit ground only lightly, so a tank sits in
-        // a soft contact shade rather than on a dark decal. What it removes is the
-        // cool sky's share a little more, so creases deepen without turning blue.
-        let lit = smoothstep(OCCLUSION_SHADE_LEVEL, OCCLUSION_LIT_LEVEL, luminance(color));
-        // It never takes more than part of the light: contact shade stays a soft,
-        // coloured shade under a hull, never a black pool.
-        let open = max(mix(1.0, ao, strength * mix(1.0, OCCLUSION_IN_SUN, lit)), OCCLUSION_FLOOR);
-        color *= pow(vec3f(open), OCCLUSION_HUE);
+        // Most pixels are open (an `ao` of exactly 1, which leaves the colour as it is).
+        if ao < 1.0 {
+            // Occlusion takes away sky fill, which sunlit surfaces barely depend on: it
+            // darkens shade fully and bright sunlit ground only lightly, so a tank sits
+            // in a soft contact shade rather than on a dark decal. What it removes is
+            // the cool sky's share a little more, so creases deepen without turning blue.
+            let lit = smoothstep(OCCLUSION_SHADE_LEVEL, OCCLUSION_LIT_LEVEL, luminance(color));
+            // It never takes more than part of the light: contact shade stays a soft,
+            // coloured shade under a hull, never a black pool.
+            let open = max(mix(1.0, ao, strength * mix(1.0, OCCLUSION_IN_SUN, lit)), OCCLUSION_FLOOR);
+            color *= pow(vec3f(open), OCCLUSION_HUE);
+        }
     }
     // After the occlusion, which shades the surface rather than the air before it.
     color = scene_haze(color, alpha, uv);
