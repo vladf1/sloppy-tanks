@@ -344,3 +344,95 @@ pub fn recover_bot(simulation: &mut Simulation, tank_index: usize, desired: Vec2
     brain.stuck = 0.0;
     brain.decision = 0.0; // Retry the strategic route if there is no local exit.
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::extra_levels::extra_level;
+    use crate::sim::level_rules::single_player_rules;
+    use crate::sim::map_options::MapId;
+    use crate::sim::{SimulationSetup, VehicleCommand};
+
+    /// The hull cast through the whole world's query pipeline at both poses, never
+    /// stopping early: what `clearance` must match whenever its caller's test passes.
+    fn world_clearance(simulation: &Simulation, tank_index: usize, direction: Vec2, length: f64) -> f64 {
+        let tank = &simulation.tanks[tank_index];
+        let collider = &simulation.world.colliders[tank.collider];
+        let angle = direction.x.atan2(direction.z);
+        let velocity = vector(direction.x, 0.0, direction.z);
+        let query = if tank.kind == VehicleKind::Humvee {
+            group::STEERING_QUERY | group::DEBRIS_QUERY
+        } else {
+            group::STEERING_QUERY
+        };
+        let filter = QueryFilter::default()
+            .groups(interaction_groups(query))
+            .exclude_rigid_body(tank.body);
+        let options = ShapeCastOptions {
+            max_time_of_impact: length as f32,
+            target_distance: HULL_MARGIN as f32,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
+        [tank.heading, tank.heading + angle_delta(tank.heading, angle)]
+            .into_iter()
+            .filter_map(|yaw| {
+                let pose = Pose::from_parts(collider.translation(), to_rotation(Quat4::yaw(yaw)));
+                simulation
+                    .world
+                    .cast_shape(&pose, velocity, collider.shape(), options, filter)
+                    .map(|(_, hit)| f64::from(hit.time_of_impact))
+            })
+            .fold(length, f64::min)
+    }
+
+    /// Stopping at the first impact that fails the caller's test, and casting a pose once
+    /// when the hull already faces its turn, change no decision: the test fails for the
+    /// early result exactly when it fails for the full one, and passing, they are equal.
+    #[test]
+    fn clearance_stops_early_only_where_its_test_fails_and_is_exact_otherwise() {
+        let mut checked = (0, 0);
+        for map in [MapId::StressTest, MapId::Quarry] {
+            let setup = SimulationSetup {
+                map_mode: Some(map),
+                ..SimulationSetup::default()
+            }
+            .merged(extra_level(map).map(single_player_rules).unwrap_or_default());
+            let mut simulation = Simulation::new(79.0, setup);
+            simulation.start();
+            for _ in 0..240 {
+                simulation.step(VehicleCommand::idle(), true);
+                simulation.events.clear();
+            }
+            let mut scratch = SteeringScratch::default();
+            for tank_index in 0..simulation.tanks.len() {
+                if !simulation.tanks[tank_index].alive {
+                    continue;
+                }
+                let heading = simulation.tanks[tank_index].heading;
+                let directions = (0..16)
+                    .map(|step| f64::from(step) * PI / 8.0)
+                    .chain([heading])
+                    .map(|angle| Vec2::new(angle.sin(), angle.cos()));
+                for direction in directions {
+                    for length in [LOOKAHEAD_DISTANCE, HUMVEE_LOOKAHEAD] {
+                        let full = clearance(&simulation, &mut scratch, tank_index, direction, length, |_| true);
+                        assert_eq!(full, world_clearance(&simulation, tank_index, direction, length));
+                        checked.0 += 1;
+                        for needed in [0.1, MINIMUM_CLEARANCE, 0.5, 1.0, length * CLEAR_FRACTION, length] {
+                            let enough = |open: f64| open >= needed;
+                            let early = clearance(&simulation, &mut scratch, tank_index, direction, length, enough);
+                            assert_eq!(enough(early), enough(full), "needed {needed}: {early} against {full}");
+                            if enough(full) {
+                                assert_eq!(early, full);
+                            }
+                            checked.1 += usize::from(!enough(full));
+                        }
+                    }
+                }
+            }
+        }
+        // Enough casts met an obstacle short of what a test needed for the check to bite.
+        assert!(checked.0 > 1000 && checked.1 > 100, "{checked:?}");
+    }
+}
