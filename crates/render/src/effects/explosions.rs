@@ -723,9 +723,8 @@ impl BlastDraws {
 /// A shell's mark on a container: a sooty dent with a hot heart.
 #[derive(Clone, Copy, Debug, Default)]
 struct WallMark {
-    position: Vec3,
-    normal: Vec3,
-    diameter: f32,
+    /// Its decal's placement, standing on the wall's face, which a mark keeps for life.
+    world: Mat4,
     /// The wall's color, linear.
     color: [f32; 3],
     age: f64,
@@ -785,11 +784,9 @@ impl Blast {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Scorch {
-    x: f64,
-    z: f64,
-    y: f64,
+    /// Its decal's placement on the ground, which a scorch keeps for life.
+    world: Mat4,
     age: f64,
-    diameter: f64,
     phase: f64,
     /// The ground's dust, for the rim of dirt the blast threw out; a powder
     /// stain's own powder.
@@ -1387,12 +1384,11 @@ impl ExplosionEffects {
     /// Leave a ground decal that lasts: a scorch or a powder stain.
     fn stain(&mut self, x: f64, z: f64, diameter: f64, phase: f64, dust: [f64; 3], kind: f32) {
         let y = self.pads.decal_height(x, z, diameter * 0.5, SCORCH_HEIGHT);
+        let world = Mat4::from_translation(Vec3::new(x as f32, y as f32, z as f32))
+            * Mat4::from_scale(Vec3::new(diameter as f32, 1.0, diameter as f32));
         self.scorches[self.scorch_cursor] = Scorch {
-            x,
-            z,
-            y,
+            world,
             age: 0.0,
-            diameter,
             phase,
             dust,
             kind,
@@ -1501,18 +1497,9 @@ impl ExplosionEffects {
             }
             let strength = 1.0 - smoothstep(scorch.age, SCORCH_LIFETIME * 0.55, SCORCH_LIFETIME);
             let appear = smoothstep(scorch.age, 0.0, 0.08);
-            let world = Mat4::from_translation(Vec3::new(
-                scorch.x as f32,
-                scorch.y as f32,
-                scorch.z as f32,
-            )) * Mat4::from_scale(Vec3::new(
-                scorch.diameter as f32,
-                1.0,
-                scorch.diameter as f32,
-            ));
             let [r, g, b] = scorch.dust.map(|c| c as f32);
             self.rings.push(record(
-                world,
+                scorch.world,
                 [r, g, b, 1.0],
                 [
                     scorch.age as f32,
@@ -1533,9 +1520,11 @@ impl ExplosionEffects {
             return;
         }
         self.marks[self.mark_cursor] = WallMark {
-            position: strike.point + strike.normal * WALL_MARK_STANDOFF,
-            normal: strike.normal,
-            diameter,
+            world: Mat4::from_scale_rotation_translation(
+                Vec3::new(diameter, 1.0, diameter),
+                glam::Quat::from_rotation_arc(Vec3::Y, strike.normal),
+                strike.point + strike.normal * WALL_MARK_STANDOFF,
+            ),
             color: hex_to_linear(strike.color),
             age: 0.0,
             phase,
@@ -1558,14 +1547,9 @@ impl ExplosionEffects {
             }
             let strength = 1.0 - smoothstep(mark.age, WALL_MARK_LIFETIME * 0.6, WALL_MARK_LIFETIME);
             let appear = smoothstep(mark.age, 0.0, 0.04);
-            let world = Mat4::from_scale_rotation_translation(
-                Vec3::new(mark.diameter, 1.0, mark.diameter),
-                glam::Quat::from_rotation_arc(Vec3::Y, mark.normal),
-                mark.position,
-            );
             let [r, g, b] = mark.color;
             self.rings.push(record(
-                world,
+                mark.world,
                 [r, g, b, 1.0],
                 [
                     mark.age as f32,
