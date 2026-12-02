@@ -41,7 +41,7 @@ use crate::sim::structure::PartSet;
 use crate::sim::timber_layout::TimberJoin;
 
 use crate::sim::types::{
-    AmmoInventory, Cover, CoverKind, DamageCause, DamageSource, DeathStyle, Fragment,
+    AmmoInventory, Cover, CoverKind, CoverMotion, DamageCause, DamageSource, DeathStyle, Fragment,
     FragmentShape, Match, MatchPhase, Mine, Pickup, PickupKind, SimEvent, SimEventType, Tank, Team,
     VehicleKind, Weapon, WreckPart,
 };
@@ -618,19 +618,72 @@ fn write_tank(record: &mut WireRecord, simulation: &Simulation, tank: &Tank) {
     record.set_flag(BOT, tank.bot);
 }
 
-fn write_cover(record: &mut WireRecord, simulation: &Simulation, cover: &Cover) {
+/// Everything a cover's wire record is written from, read from the simulation. The record
+/// is a function of these alone ([`write_cover`] sees nothing else), so a scene skips
+/// rewriting and re-diffing a cover whose inputs are those it last wrote: most cover
+/// stands still all round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CoverInputs {
+    id: u32,
+    position: Point3,
+    rotation: Quat4,
+    hp: f64,
+    max_hp: f64,
+    alive: bool,
+    gone: Option<PartSet>,
+    cracked: Option<PartSet>,
+    x: f64,
+    z: f64,
+    w: f64,
+    h: f64,
+    d: f64,
+    kind: CoverKind,
+    destructible: bool,
+    color: u32,
+    timber_join: Option<TimberJoin>,
+    house_plan: Option<HousePlan>,
+    motion: Option<CoverMotion>,
+}
+
+impl CoverInputs {
+    fn read(simulation: &Simulation, cover: &Cover) -> Self {
+        let (position, rotation) = if simulation.world.bodies.contains(cover.body) {
+            (
+                simulation.body_translation(cover.body),
+                simulation.body_rotation(cover.body),
+            )
+        } else {
+            (Point3::new(cover.x, 0.0, cover.z), Quat4::IDENTITY)
+        };
+        Self {
+            id: cover.id,
+            position,
+            rotation,
+            hp: cover.hp,
+            max_hp: cover.max_hp,
+            alive: cover.alive,
+            gone: cover.structure.as_ref().map(|state| state.gone),
+            cracked: cover.structure.as_ref().map(|state| state.cracked()),
+            x: cover.x,
+            z: cover.z,
+            w: cover.w,
+            h: cover.h,
+            d: cover.d,
+            kind: cover.kind,
+            destructible: cover.destructible,
+            color: cover.color,
+            timber_join: cover.timber_join,
+            house_plan: cover.house_plan,
+            motion: cover.motion,
+        }
+    }
+}
+
+fn write_cover(record: &mut WireRecord, cover: &CoverInputs) {
     use cover::*;
     record.reset(cover.id, COVER_FIELDS.len());
-    let (position, rotation) = if simulation.world.bodies.contains(cover.body) {
-        (
-            simulation.body_translation(cover.body),
-            simulation.body_rotation(cover.body),
-        )
-    } else {
-        (Point3::new(cover.x, 0.0, cover.z), Quat4::IDENTITY)
-    };
-    set_point(record, POSITION_X, position);
-    set_rotation(record, ROTATION_X, rotation);
+    set_point(record, POSITION_X, cover.position);
+    set_rotation(record, ROTATION_X, cover.rotation);
     // Indestructible cover has infinite health, which travels as null.
     set_optional(
         record,
@@ -645,15 +698,13 @@ fn write_cover(record: &mut WireRecord, simulation: &Simulation, cover: &Cover) 
         VALUE_SCALE,
     );
     record.set_flag(ALIVE, cover.alive);
-    let gone = cover.structure.as_ref().map(|state| state.gone);
-    match gone {
+    match cover.gone {
         Some(gone) if !gone.is_empty() => {
             record.set_blob(BROKEN, |out| write_part_set(out, &gone));
         }
         _ => record.clear(BROKEN),
     }
-    let cracked = cover.structure.as_ref().map(|state| state.cracked());
-    match cracked {
+    match cover.cracked {
         Some(cracked) if !cracked.is_empty() => {
             record.set_blob(CRACKED, |out| write_part_set(out, &cracked));
         }
@@ -855,12 +906,28 @@ pub fn write_event(record: &mut WireRecord, event: &SimEvent) {
 
 /// A captured scene: every entity's wire record by kind in simulation order, the match
 /// and the map. Captures reuse the records' buffers.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub entities: [Vec<WireRecord>; 5],
     pub elapsed: f64,
     pub match_record: WireRecord,
     pub map: WireRecord,
+    /// What each of the first cover records was last written from, by position: a
+    /// capture leaves a record whose cover reads the same alone, and the stream's diff
+    /// skips one that matches the previous scene's. Only [`capture_from`](Self::capture_from)
+    /// writes cover records while this is kept; anything else that sets the entities clears it.
+    cover_inputs: Vec<CoverInputs>,
+}
+
+/// Scenes are equal when their records are: [`Scene::cover_inputs`] only remembers how
+/// they were written.
+impl PartialEq for Scene {
+    fn eq(&self, other: &Self) -> bool {
+        self.entities == other.entities
+            && self.elapsed == other.elapsed
+            && self.match_record == other.match_record
+            && self.map == other.map
+    }
 }
 
 impl Scene {
@@ -877,9 +944,30 @@ impl Scene {
         fill_each(tanks, &simulation.tanks, |record, tank| {
             write_tank(record, simulation, tank)
         });
-        fill_each(covers, &simulation.covers, |record, cover| {
-            write_cover(record, simulation, cover)
-        });
+        let inputs = &mut self.cover_inputs;
+        inputs.truncate(simulation.covers.len());
+        covers.resize_with(simulation.covers.len(), WireRecord::default);
+        for (index, (record, cover)) in covers.iter_mut().zip(&simulation.covers).enumerate() {
+            let next = CoverInputs::read(simulation, cover);
+            match inputs.get_mut(index) {
+                Some(held) if *held == next => {
+                    #[cfg(debug_assertions)]
+                    {
+                        let mut written = WireRecord::default();
+                        write_cover(&mut written, &next);
+                        debug_assert_eq!(*record, written, "a kept cover record is current");
+                    }
+                }
+                Some(held) => {
+                    write_cover(record, &next);
+                    *held = next;
+                }
+                None => {
+                    write_cover(record, &next);
+                    inputs.push(next);
+                }
+            }
+        }
         fill_each(fragments, &simulation.fragments, |record, fragment| {
             write_fragment(record, simulation, fragment)
         });
@@ -888,6 +976,15 @@ impl Scene {
         self.elapsed = json::position(simulation.elapsed);
         write_match(&mut self.match_record, &simulation.match_state);
         write_map(&mut self.map, simulation);
+    }
+
+    /// Whether the cover record at `at` was written from the same inputs as `previous`'s
+    /// at `at`, so the two are equal.
+    pub(crate) fn same_cover(&self, previous: &Scene, at: usize) -> bool {
+        matches!(
+            (self.cover_inputs.get(at), previous.cover_inputs.get(at)),
+            (Some(next), Some(held)) if next == held
+        )
     }
 
     /// The scene as a baseline sends it: elapsed time, the match and the map, then each
@@ -1610,6 +1707,7 @@ impl MirrorScene {
             elapsed: self.elapsed,
             match_record: self.match_wire.clone(),
             map: self.map_wire.clone(),
+            cover_inputs: Vec::new(),
         }
     }
 

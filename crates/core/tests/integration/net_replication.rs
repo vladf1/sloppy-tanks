@@ -1080,3 +1080,90 @@ fn snapshot_scratch_does_not_leak_updates_removals_or_events_into_the_next_frame
         );
     }
 }
+
+/// A scene the stream must diff record by record: `scene`'s records without what they
+/// were written from.
+fn unremembered(scene: &Scene) -> Scene {
+    let mut copy = Scene::default();
+    copy.entities.clone_from(&scene.entities);
+    copy.elapsed = scene.elapsed;
+    copy.match_record.clone_from(&scene.match_record);
+    copy.map.clone_from(&scene.map);
+    copy
+}
+
+#[test]
+fn kept_cover_records_and_skipped_cover_diffs_match_a_full_capture_every_tick() {
+    use sloppy_core::sim::physics::vector;
+    for map in [MapId::Village, MapId::Superstress] {
+        let mut sim = room(map, &one_player());
+        sim.start();
+        // One stream captures into reused scenes, as the host does, and may keep cover
+        // records and skip their diffs; the other diffs fresh captures in full.
+        let mut kept = StateStream::new("room", 1);
+        let mut reference = StateStream::new("room", 1);
+        let first = Scene::capture(&sim);
+        assert_eq!(full(&mut kept, &first, 0), full(&mut reference, &first, 0));
+        let mut scene = Scene::default();
+        let (mut damaged, mut destroyed, mut restored, mut moved) = (0, 0, 0, 0);
+        let mut was_alive: Vec<bool> = sim.covers.iter().map(|cover| cover.alive).collect();
+        let idle = BTreeMap::new();
+        for tick in 1..=1200u64 {
+            if tick % 20 == 0 {
+                // Damage on a schedule, partial and whole, with and without a point.
+                let index = (tick as usize / 20 * 7) % sim.covers.len();
+                let cover = &sim.covers[index];
+                if cover.alive && cover.destructible {
+                    let impact = (tick % 40 == 0)
+                        .then(|| sloppy_core::sim::math::Point3::new(cover.x, 1.0, cover.z));
+                    let amount = if tick % 60 == 0 { 10_000.0 } else { 30.0 };
+                    sim.damage_cover(index, amount, 0, Team::Blue, None, impact);
+                    damaged += 1;
+                }
+            }
+            if tick % 45 == 0 {
+                // Knock a movable cover about.
+                let movable = sim.movable_covers.clone();
+                if let Some(&index) = movable.get(tick as usize / 45 % movable.len().max(1)) {
+                    let body = sim.covers[index].body;
+                    if let Some(body) = sim.world.bodies.get_mut(body) {
+                        body.apply_impulse(vector(40.0, 20.0, -30.0), true);
+                        moved += 1;
+                    }
+                }
+            }
+            if tick == 700 {
+                sim.reset(None);
+                sim.start();
+                was_alive = sim.covers.iter().map(|cover| cover.alive).collect();
+            }
+            sim.step_with(&idle);
+            sim.events.clear();
+            for (index, cover) in sim.covers.iter().enumerate() {
+                match (was_alive.get(index), cover.alive) {
+                    (Some(true), false) => destroyed += 1,
+                    (Some(false), true) => restored += 1,
+                    _ => {}
+                }
+            }
+            was_alive = sim.covers.iter().map(|cover| cover.alive).collect();
+            scene.capture_from(&sim);
+            let fresh = Scene::capture(&sim);
+            assert!(
+                scene == fresh,
+                "{map:?} tick {tick}: kept records are current"
+            );
+            let mut plain = unremembered(&fresh);
+            let skipped = kept.snapshot(&mut scene, tick, &[], &[]);
+            let whole = reference.snapshot(&mut plain, tick, &[], &[]);
+            assert_eq!(skipped, whole, "{map:?} tick {tick}: the same frame");
+        }
+        assert!(
+            damaged > 20 && destroyed > 5 && moved > 5,
+            "{map:?}: {damaged} {destroyed} {moved}"
+        );
+        if map == MapId::Superstress {
+            assert!(restored > 0, "the Scrap Yard rebuilds cover");
+        }
+    }
+}
