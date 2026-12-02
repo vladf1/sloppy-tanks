@@ -6,6 +6,9 @@
 //!
 //! The hash covers every measured frame's clip rects, textures, indices and vertices, so
 //! equal hashes from two builds of the same profile mean they drew the same pixels.
+//! `kept` counts the measured frames whose pass drew what the last one drew, which the
+//! frame loop draws from the last tessellation (`unchanged.rs`), as here, and `record KB`
+//! the memory that record of the last pass holds at the end.
 //! `SLOPPY_FRAME_COST_ONLY=<label>` runs one scenario and `SLOPPY_FRAME_COST_FRAMES=<n>`
 //! measures more frames (for a profiler). `SLOPPY_FRAME_COST_SIZE=<width>x<height>` lays
 //! the screens out at another size than 1280x800, the one size at which neither Battle
@@ -274,7 +277,9 @@ fn measure(label: &str, mut scenario: Scenario, touch: bool, thumbs: bool) {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let mut micros = Vec::with_capacity(frames as usize);
     let (mut allocations, mut bytes, mut texture_sets, mut vertices) = (0, 0, 0, 0);
-    let (mut draws, mut font_draws) = (0, 0);
+    let (mut draws, mut font_draws, mut kept) = (0, 0, 0);
+    let mut record = super::unchanged::ShapeRecord::default();
+    let mut primitives = Vec::new();
     for frame in 0..WARM_UP + frames {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -304,18 +309,24 @@ fn measure(label: &str, mut scenario: Scenario, touch: bool, thumbs: bool) {
         TRACING.store(traced, Ordering::Relaxed);
         let start = std::time::Instant::now();
         context.set_pixels_per_point(SCALE);
-        // As the app's frame loop runs its passes (`overlay.rs`).
-        let mut output = super::paint::run_pass(&context, input, |context| {
-            if let Some(menu) = &mut room_menu {
-                super::room_menu::draw(context, menu, &mut scenario.state, &view, 0.0);
-            } else {
-                super::draw(context, &mut scenario.state, &view);
-            }
-        });
+        // As the app's frame loop runs its passes (`overlay.rs`): a pass that draws what
+        // the last one drew keeps its tessellation.
+        let (mut output, same) =
+            super::paint::run_recorded_pass(&context, input, Some(&mut record), |context| {
+                if let Some(menu) = &mut room_menu {
+                    super::room_menu::draw(context, menu, &mut scenario.state, &view, 0.0);
+                } else {
+                    super::draw(context, &mut scenario.state, &view);
+                }
+            });
         let textures = output.textures_delta.set.len();
         // No GPU here to apply them to.
         output.textures_delta.clear();
-        let primitives = context.tessellate(output.shapes, SCALE);
+        if same {
+            drop(output.shapes);
+        } else {
+            primitives = context.tessellate(output.shapes, SCALE);
+        }
         let elapsed = start.elapsed();
         TRACING.store(false, Ordering::Relaxed);
         if traced {
@@ -326,6 +337,7 @@ fn measure(label: &str, mut scenario: Scenario, touch: bool, thumbs: bool) {
             bytes += BYTES.load(Ordering::Relaxed) - start_bytes;
             micros.push(elapsed.as_secs_f64() * 1e6);
             texture_sets += textures;
+            kept += u32::from(same);
             hash_primitives(&primitives, &mut hasher);
             draws = primitives.len();
             font_draws = primitives
@@ -345,12 +357,13 @@ fn measure(label: &str, mut scenario: Scenario, touch: bool, thumbs: bool) {
     let frames = f64::from(frames);
     let mean = micros.iter().sum::<f64>() / frames;
     println!(
-        "{label:<34} allocs/frame {:>8.1}  KB/frame {:>8.1}  µs median {:>7.1} mean {:>7.1} p90 {:>7.1}  vertices {vertices:>6}  draws {draws:>3} ({font_draws:>3} font)  texture sets {texture_sets}  hash {:016x}",
+        "{label:<34} allocs/frame {:>8.1}  KB/frame {:>8.1}  µs median {:>7.1} mean {:>7.1} p90 {:>7.1}  vertices {vertices:>6}  draws {draws:>3} ({font_draws:>3} font)  texture sets {texture_sets}  kept {kept}  record KB {:.1}  hash {:016x}",
         allocations as f64 / frames,
         bytes as f64 / frames / 1024.0,
         micros[micros.len() / 2],
         mean,
         micros[micros.len() * 9 / 10],
+        record.word_bytes() as f64 / 1024.0,
         hasher.finish(),
     );
 }

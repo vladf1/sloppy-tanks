@@ -193,9 +193,9 @@ fn upload_images(context: &egui::Context, painter: &mut Painter) {
     }
 }
 
-/// One frame of laid-out UI, ready to draw.
+/// One frame of laid-out UI, ready to draw: the overlay's tessellation and these texture
+/// changes.
 pub struct Painted {
-    primitives: Vec<egui::ClippedPrimitive>,
     textures: egui::TexturesDelta,
     pixels_per_point: f32,
 }
@@ -205,6 +205,14 @@ pub struct Overlay {
     input: egui_winit::State,
     painter: Painter,
     window: Arc<Window>,
+    /// The last pass's shapes, to tell a pass that draws the same ones.
+    record: crate::ui::unchanged::ShapeRecord,
+    /// The last tessellated pass, drawn again while the passes draw the same shapes.
+    primitives: Vec<egui::ClippedPrimitive>,
+    /// The screen `primitives` were last uploaded for, while the painter's buffers
+    /// still hold them.
+    #[cfg(not(feature = "webgl"))]
+    uploaded: Option<([u32; 2], f32)>,
     /// The browser's text entry under egui's text fields (`text_entry.rs`).
     #[cfg(target_arch = "wasm32")]
     text_entry: Option<crate::text_entry::TextEntry>,
@@ -260,6 +268,10 @@ impl Overlay {
             input,
             painter,
             window,
+            record: Default::default(),
+            primitives: Vec::new(),
+            #[cfg(not(feature = "webgl"))]
+            uploaded: None,
             #[cfg(target_arch = "wasm32")]
             text_entry,
             #[cfg(target_arch = "wasm32")]
@@ -349,7 +361,8 @@ impl Overlay {
     }
 
     /// Lay out this frame's UI with `build`, on the window's size in points as the
-    /// engines take it.
+    /// engines take it. A pass that draws exactly the shapes the last one drew keeps the
+    /// last tessellation (`ui/unchanged.rs`).
     pub fn run(&mut self, build: impl FnMut(&egui::Context)) -> Painted {
         #[cfg(target_arch = "wasm32")]
         if let Some(entry) = &self.text_entry {
@@ -372,7 +385,12 @@ impl Overlay {
         if let Some(viewport) = input.viewports.get_mut(&input.viewport_id) {
             viewport.native_pixels_per_point = Some(canvas_ratio as f32);
         }
-        let mut output = crate::ui::paint::run_pass(&self.context, input, build);
+        let (mut output, same) = crate::ui::paint::run_recorded_pass(
+            &self.context,
+            input,
+            Some(&mut self.record),
+            build,
+        );
         if let Some(update) = output.platform_output.accesskit_update.take() {
             crate::automation::seen(&self.context, &update);
         }
@@ -382,10 +400,18 @@ impl Overlay {
         }
         self.input
             .handle_platform_output(&self.window, output.platform_output);
-        Painted {
-            primitives: self
+        if !same {
+            // Freed first, so the page's heap never holds two passes' tessellations.
+            self.primitives = Vec::new();
+            self.primitives = self
                 .context
-                .tessellate(output.shapes, output.pixels_per_point),
+                .tessellate(output.shapes, output.pixels_per_point);
+            #[cfg(not(feature = "webgl"))]
+            {
+                self.uploaded = None;
+            }
+        }
+        Painted {
             textures: output.textures_delta,
             pixels_per_point: output.pixels_per_point,
         }
@@ -418,12 +444,18 @@ impl Overlay {
             size_in_pixels: [target.0, target.1],
             pixels_per_point: self.pixels_per_point(target.0, painted),
         };
-        // Only paint callbacks return command buffers of their own, and the menus have
-        // none, so nothing is submitted ahead of the frame's encoder.
-        let callbacks =
-            self.painter
-                .update_buffers(device, queue, encoder, &painted.primitives, &screen);
-        debug_assert!(callbacks.is_empty(), "the overlay has no paint callbacks");
+        // Unless the painter's buffers still hold the primitives, uploaded for this
+        // screen.
+        let uploaded = (screen.size_in_pixels, screen.pixels_per_point);
+        if self.uploaded != Some(uploaded) {
+            // Only paint callbacks return command buffers of their own, and the menus
+            // have none, so nothing is submitted ahead of the frame's encoder.
+            let callbacks =
+                self.painter
+                    .update_buffers(device, queue, encoder, &self.primitives, &screen);
+            debug_assert!(callbacks.is_empty(), "the overlay has no paint callbacks");
+            self.uploaded = Some(uploaded);
+        }
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("overlay"),
@@ -439,7 +471,7 @@ impl Overlay {
                 ..Default::default()
             });
             self.painter
-                .render(&mut pass.forget_lifetime(), &painted.primitives, &screen);
+                .render(&mut pass.forget_lifetime(), &self.primitives, &screen);
         }
     }
 
@@ -503,14 +535,14 @@ impl Overlay {
     pub fn present(&mut self, renderer: &mut Renderer, mut painted: Painted) {
         let [red, green, blue, _] = crate::ui::theme::BACKDROP.to_normalized_gamma_f32();
         let pixels_per_point = self.pixels_per_point(renderer.size().0, &painted);
-        let painter = &mut self.painter;
+        let (painter, primitives) = (&mut self.painter, &self.primitives);
         let context = &self.context;
         renderer.present([red, green, blue], |(width, height)| {
             upload_images(context, painter);
             painter.paint_and_update_textures(
                 [width, height],
                 pixels_per_point,
-                &painted.primitives,
+                primitives,
                 &mut painted.textures,
             );
         });
