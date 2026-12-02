@@ -347,17 +347,33 @@ pub fn frame_mesh(fill: impl FnOnce(&mut Mesh)) -> Shape {
 /// with the pool looked after: kept meshes on transformed layers are drawn from copies
 /// ([`own_transformed_meshes`]) and the pass's meshes are kept for the next
 /// ([`MeshPool`]). A loop that calls `Context::run_pass` itself only goes without.
+#[cfg(test)]
 pub fn run_pass(
     context: &egui::Context,
     input: egui::RawInput,
-    mut build: impl FnMut(&egui::Context),
+    build: impl FnMut(&egui::Context),
 ) -> egui::FullOutput {
+    run_recorded_pass(context, input, None, build).0
+}
+
+/// [`run_pass`], with the pass's shapes written to `record` before the pool keeps their
+/// meshes: true when the pass draws exactly what the last recorded one drew, so the last
+/// tessellation can be drawn again.
+pub fn run_recorded_pass(
+    context: &egui::Context,
+    input: egui::RawInput,
+    record: Option<&mut super::unchanged::ShapeRecord>,
+    mut build: impl FnMut(&egui::Context),
+) -> (egui::FullOutput, bool) {
     let output = context.run_pass(input, |context| {
         build(context);
         own_transformed_meshes(context);
     });
+    // Before the pool holds the pass's own meshes too: the record tells a mesh or
+    // galley only the pass's shapes hold from one something else keeps.
+    let same = record.is_some_and(|record| record.same_as_last(context, &output));
     POOL.with_borrow_mut(|pool| pool.keep(&output.shapes));
-    output
+    (output, same)
 }
 
 /// As a pass ends, give every shape on a transformed layer (a zoomed HUD, Battle Setup
