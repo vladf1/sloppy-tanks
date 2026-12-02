@@ -417,7 +417,8 @@ impl Game {
             spec.hp.unwrap_or(f64::INFINITY),
             spec.color,
         ));
-        self.sim.nav.rebuild(&self.sim.covers, None);
+        let sim = &mut *self.sim;
+        sim.nav.rebuild(&sim.covers, None);
         Ok(self.sim.covers[index].id)
     }
 
@@ -570,7 +571,7 @@ impl Game {
             ..VehicleCommand::idle_aiming(aim)
         };
         for _ in 0..ticks {
-            self.sim.set_wreck_view(Some(self.view.wreck_view()));
+            self.sim.set_wreck_view(self.view.wreck_view());
             self.sim.step(command, self.autoplay);
         }
     }
@@ -591,7 +592,7 @@ impl Game {
         let rendered = self.view.render(&self.state, alpha, dt, overview);
         self.view.effects.show_everything = false;
         rendered.map_err(js_error)?;
-        self.sim.set_wreck_view(Some(self.view.wreck_view()));
+        self.sim.set_wreck_view(self.view.wreck_view());
         if camera.len() == 6 {
             let mut pose: PerspectiveCamera = self.view.renderer.camera();
             pose.look_at(
