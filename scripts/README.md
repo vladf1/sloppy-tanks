@@ -213,6 +213,7 @@ time on an otherwise idle machine, and report sample counts with outliers.
 | `cargo run --release -p sloppy-web --example allocation_benchmark -- output.json [seed]` | Native allocation requests/bytes and stage timings, plus wire/render/HUD parity hashes |
 | `bun run validate`                                                                       | Ten seeded headless matches and reset checks                                           |
 | `bun scripts/benchmarks/host-download-benchmark.mjs`                                     | HTTP delivery from the live hosts only ([details](benchmarks/README.md))               |
+| `bun scripts/paired-render-benchmark.mjs --build base=<dir> --build cand=<dir>`          | GPU and render CPU per frame of page builds side by side, paired; or their pixels      |
 
 - `capture_benchmark` seeds Village, Harbor, Quarry and both extra levels with one idle
   player, warms up 1200 ticks, then times 400 intervals of `BATCH_TICKS` (currently
@@ -246,6 +247,36 @@ time on an otherwise idle machine, and report sample counts with outliers.
   native timings do not measure browser render CPU or FPS.
 - `bun run validate` writes `artifacts/performance/simulation-results.json`.
   Those are accelerated simulation results, not browser frame rates.
+- `paired-render-benchmark.mjs` follows AGENTS.md's paired method for render CPU and GPU
+  time. Build each side as a static page (`bun run wasm:all`, then
+  `DEPLOY_BASE=/ bun x vite build --outDir <dir>`); the first `--build` is the baseline,
+  and one build may be listed twice under two labels with `--off <label>=<json>`
+  (`Game.debug_set_off`) to time a feature within the page. It serves each build cross-origin
+  isolated on its own port from `--port` (5200), opens one page per build in one headless
+  browser with the map, seed and Graphics tier pinned, holds the animation frames and the
+  shell's clock from GO, and steps every page through the same frames in alternating
+  40-frame blocks, waiting for the GPU before each. Per frame it records the engine's
+  `renderMs`, the whole animation-frame callback (`cpuMs`, egui included), the span of
+  WebGPU timestamps it writes around each of the page's passes (`gpuMs`, with each pass's
+  share; Chrome runs with unquantized timestamps) and the submit-to-done wall time
+  (`gpuWallMs`, what WebGL2 and a browser without timestamps give). It prints the mean
+  paired difference ± two standard errors over blocks (and over block medians), pooled over
+  a second pass that creates the pages in reverse order, with each pass apart, per-build
+  means, sample counts and outliers (kept in the means), and warns when the scenes differ
+  (the simulation's snapshot hash, draws, triangles, fragments at each block's end).
+  `--size 4k` or `720p` (CSS pixels, times `--dpr`), `--camera overview`, `--graphics`,
+  `--webgl`, `--browser webkit --device ipad` (Playwright WebKit at 1180×820 at 2×), and
+  `--warm 1800` (untimed frames after GO, for burning wrecks and smoke) set the scene;
+  `--mode pixels --pixel-frames 0,60,600` instead captures those frames from every page
+  and writes captures and difference images beside the report, with the count, bounding
+  box and largest channel difference of the pixels that differ, to prove a change bit-exact.
+  The page's clock reads the held time there, but egui's animations count from the page's
+  own start: a touch screen's fire hint pulses for its first 9 s (capture later, or leave it
+  out with `--mask 0,0,200,70`, CSS pixels), and a 4K page's HUD text can differ by a few
+  dozen pixels between two loads of one build; an A/A capture shows the floor. The JSON report
+  and its raw frames go to `artifacts/performance/paired-render/` unless `--out` names a file.
+  Time on an otherwise idle machine; an A/A run (a build against a copy of itself) shows the
+  noise of the moment.
 
 CPU submission times are not GPU timings, and local frame rates are not
 guarantees for other devices.
