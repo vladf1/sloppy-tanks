@@ -24,6 +24,7 @@ use super::building_kit::{Surface, uv_per_metre};
 use super::house_model::{
     CottagePiece, CottagePieces, cottage_pieces, grime, paint_cottage_whole, palette_for,
 };
+use super::model_primitives::Cache;
 use super::tank_kit::KitMeshes;
 use crate::geometry::Mesh;
 use crate::geometry::{narrow, widen};
@@ -79,14 +80,15 @@ impl ImportedHouse {
     }
 }
 
-/// The installed models by name, and their fits to other lots (by name and fit).
+/// The installed models by name: what [`install`] read, not a store of built values, so
+/// a plain map that installing fills and [`uninstall`] empties.
 static MODELS: Mutex<Option<HashMap<&'static str, Arc<ImportedHouse>>>> = Mutex::new(None);
 /// A fitted model's key: its name and its fit's measures (the mirror folded in).
 type FitKey = (&'static str, [u64; 6]);
-static FITTED: Mutex<Option<HashMap<FitKey, Arc<ImportedHouse>>>> = Mutex::new(None);
+/// The installed models fitted to other lots, by name and fit.
+static FITTED: Cache<FitKey, ImportedHouse> = Cache::new("imported_house::FITTED");
 /// The entries' meshes fitted to their covers, by model and fit, in the cover's frame.
-type EntryMeshes = Arc<Vec<(Surface, Arc<Mesh>)>>;
-static ENTRIES: Mutex<Option<HashMap<FitKey, EntryMeshes>>> = Mutex::new(None);
+static ENTRIES: Cache<FitKey, Vec<(Surface, Arc<Mesh>)>> = Cache::new("imported_house::ENTRIES");
 /// The node prefix of a model's office and entry.
 const ENTRY_PART: &str = "Entry";
 
@@ -123,16 +125,16 @@ fn install_models(bytes: &[u8], wanted: impl Fn(&str) -> bool) -> Result<(), Str
         .expect("house models")
         .get_or_insert_with(HashMap::new)
         .extend(houses);
-    FITTED.lock().expect("fitted models").take();
-    ENTRIES.lock().expect("fitted entries").take();
+    FITTED.clear();
+    ENTRIES.clear();
     Ok(())
 }
 
 /// Go back to the coded houses (the render lab compares the two).
 pub fn uninstall() {
     MODELS.lock().expect("house models").take();
-    FITTED.lock().expect("fitted models").take();
-    ENTRIES.lock().expect("fitted entries").take();
+    FITTED.clear();
+    ENTRIES.clear();
 }
 
 /// Whether the model `name` is installed.
@@ -156,15 +158,7 @@ fn model_for(design: &HouseDesign) -> Option<Arc<ImportedHouse>> {
     if fit.identity() {
         return Some(source);
     }
-    let key = fit_key(model.name, &fit);
-    let mut fitted = FITTED.lock().expect("fitted models");
-    Some(
-        fitted
-            .get_or_insert_with(HashMap::new)
-            .entry(key)
-            .or_insert_with(|| Arc::new(source.fitted(&fit)))
-            .clone(),
-    )
+    Some(FITTED.get_or_insert(fit_key(model.name, &fit), || source.fitted(&fit)))
 }
 
 /// A fit's cache key: the model's name and the fit's measures (the mirror folded in).
@@ -386,17 +380,11 @@ pub(super) fn standing_entry(plan: HousePlan, x: f64, z: f64, size: (f64, f64, f
         .as_ref()?
         .get(model.name)?
         .clone();
-    let meshes = ENTRIES
-        .lock()
-        .expect("fitted entries")
-        .get_or_insert_with(HashMap::new)
-        .entry(fit_key(model.name, &fit))
-        .or_insert_with(|| {
-            let mut meshes = source.fitted_entry(&fit, |p| turned(p - centre, turn), turn);
-            grime(&mut meshes, fit.to.1);
-            Arc::new(meshes)
-        })
-        .clone();
+    let meshes = ENTRIES.get_or_insert(fit_key(model.name, &fit), || {
+        let mut meshes = source.fitted_entry(&fit, |p| turned(p - centre, turn), turn);
+        grime(&mut meshes, fit.to.1);
+        meshes
+    });
     // The house's centre, for its paint (its roof's shade varies with where it stands).
     let offset = turned(centre, cover_turn(CoverKind::Concrete, Some(plan)) + turn);
     let (house_x, house_z) = (x - offset.x, z - offset.z);
