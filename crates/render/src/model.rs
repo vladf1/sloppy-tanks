@@ -1578,10 +1578,20 @@ mod tests {
             vertices += count;
             let segments = part.segments.as_ref().unwrap();
             assert_eq!(segments.last().unwrap().vertices.end as usize, count);
-            nodes.extend(segments.iter().map(|segment| segment.node));
+            // A part's joints, each once: a part holds a joint's meshes in one segment.
+            let mut part_nodes: Vec<_> = segments.iter().map(|segment| segment.node).collect();
+            part_nodes.sort_unstable();
+            part_nodes.dedup();
+            assert_eq!(
+                part_nodes.len(),
+                segments.len(),
+                "a joint split within a part"
+            );
+            nodes.extend(part_nodes);
         }
         assert_eq!(vertices, joints as usize * 2 * big.positions.len());
-        // Whole joints, each in one part once.
+        // Whole joints: every joint in exactly one part, never split between two.
+        assert_eq!(nodes.len(), joints as usize, "a joint split between parts");
         nodes.sort_unstable();
         nodes.dedup();
         assert_eq!(nodes.len(), joints as usize);
