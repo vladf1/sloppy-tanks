@@ -22,12 +22,12 @@ use crate::camera::Sphere;
 use crate::effects::{EffectRegistry, ground_noise};
 use crate::gpu::textures::TextureStore;
 use crate::mesh_pages::{
-    MeshPlacement, MeshRange, MeshSize, Page, PageFamily, PagePlanner, Placement, rebase_indices,
+    MeshPlacement, MeshRange, MeshSize, Page, PageFamily, PagePlanner, Placement,
     stream_shared_indices,
 };
 use crate::model::{MeshData, Vertex};
 use crate::shader::MaterialUniform;
-use crate::shadow_merge::ShadowGroup;
+use crate::shadow_merge::{PlannedGroup, ShadowGroup};
 
 /// Secondary effect textures a material binds (`Material::extra_textures`).
 pub const EXTRA_TEXTURE_SLOTS: usize = 2;
@@ -168,7 +168,7 @@ impl MeshStore {
         &mut self,
         gpu: &Gpu,
         owned: &[MeshData],
-        shadow: &[ShadowGroup],
+        shadow: &[PlannedGroup],
     ) -> Reservation {
         // Every mesh in upload order: owned meshes, then shadow groups.
         let sizes: Vec<MeshSize> = owned
@@ -180,8 +180,8 @@ impl MeshStore {
             })
             .chain(shadow.iter().map(|group| MeshSize {
                 family: PageFamily::Shadow,
-                vertices: group.vertices.len() as u32,
-                indices: group.indices.len() as u32,
+                vertices: group.vertices as u32,
+                indices: group.indices as u32,
             }))
             .collect();
         let mut placements = self.plan.reserve(&sizes);
@@ -203,14 +203,16 @@ impl MeshStore {
     }
 
     /// Place and write one mesh: `vertices` at its vertex range and `indices`, made
-    /// absolute in place, at its index range. A mesh without vertices or indices gets
-    /// [`MeshRange::EMPTY`] and draws nothing.
+    /// absolute a chunk at a time on the stack, at its index range. A mesh without
+    /// vertices or indices gets [`MeshRange::EMPTY`] and draws nothing. The caller's
+    /// indices stay as they were: a model's merged shadow is filled from its meshes
+    /// after they upload.
     fn upload(
         &mut self,
         gpu: &Gpu,
         family: PageFamily,
         vertices: &[u8],
-        indices: &mut [u32],
+        indices: &[u32],
         reserved: MeshPlacement,
     ) -> MeshRange {
         let size = MeshSize {
@@ -224,13 +226,18 @@ impl MeshStore {
         let vertex_count = size.vertices;
         let vertex = self.place(gpu, family, vertex_count, reserved.vertex);
         let index = self.place(gpu, PageFamily::Index, indices.len() as u32, reserved.index);
-        rebase_indices(indices, vertex.first);
         let page = self.page(vertex.page).0;
         page.write(gpu, u64::from(vertex.first) * family.stride(), vertices);
-        self.page(index.page).0.write(
-            gpu,
-            u64::from(index.first) * 4,
-            bytemuck::cast_slice(indices),
+        let index_page = self.page(index.page).0;
+        stream_shared_indices(
+            Some(indices),
+            vertex_count,
+            vertex.first,
+            &mut [0; UPLOAD_CHUNK_INDICES],
+            |offset, chunk| {
+                let at = u64::from(index.first + offset) * 4;
+                index_page.write(gpu, at, bytemuck::cast_slice(chunk));
+            },
         );
         MeshRange {
             vertex_page: vertex.page,
@@ -314,13 +321,13 @@ impl MeshStore {
     }
 
     /// Upload merged geometry owned by one model, at its reserved placement if it has
-    /// one; release it with `release`. Its indices are rebased in place. Its vertices
-    /// are gone after this, so whether it is [`planar`](Self::planar) is worked out
-    /// now if a double-sided material draws it (`double_sided`).
+    /// one; release it with `release`. Its vertices are gone once the caller drops
+    /// them, so whether it is [`planar`](Self::planar) is worked out now if a
+    /// double-sided material draws it (`double_sided`).
     pub fn owned(
         &mut self,
         gpu: &Gpu,
-        data: &mut MeshData,
+        data: &MeshData,
         reserved: MeshPlacement,
         double_sided: bool,
     ) -> u32 {
@@ -328,7 +335,7 @@ impl MeshStore {
             gpu,
             PageFamily::Surface,
             bytemuck::cast_slice(&data.vertices),
-            &mut data.indices,
+            &data.indices,
             reserved,
         );
         let (index, _) = self.slots.insert(GpuMesh {
@@ -343,19 +350,13 @@ impl MeshStore {
     }
 
     /// Upload a model's merged shadow group, at its reserved placement if it has
-    /// one; free it with [`free_range`](Self::free_range). Its indices are rebased in
-    /// place.
-    pub fn shadow(
-        &mut self,
-        gpu: &Gpu,
-        group: &mut ShadowGroup,
-        reserved: MeshPlacement,
-    ) -> MeshRange {
+    /// one; free it with [`free_range`](Self::free_range).
+    pub fn shadow(&mut self, gpu: &Gpu, group: &ShadowGroup, reserved: MeshPlacement) -> MeshRange {
         self.upload(
             gpu,
             PageFamily::Shadow,
             bytemuck::cast_slice(&group.vertices),
-            &mut group.indices,
+            &group.indices,
             reserved,
         )
     }

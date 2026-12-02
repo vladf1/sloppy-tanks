@@ -142,14 +142,112 @@ pub fn merged_draw_order(
         | u128::from(group)
 }
 
-/// Merge the eligible parts of a prepared model. `kind(part_index)` says how a
-/// part may merge (see [`MergeKind`]; on movable models only non-instanced
-/// parts merge). `scenery` bakes world
-/// transforms (and InstancedMesh placements) into the vertices, grouped per
-/// `cell_size` cell; otherwise vertices stay in mesh space with a slot per part, and a
-/// group takes parts after its first only up to `group_vertices` vertices
-/// ([`MAX_STILL_GROUP_VERTICES`]; `usize::MAX` for one group a side). Every group has
-/// triangles.
+/// A merged caster group as planned: its sizes and bounds, its vertices and indices
+/// written only when it uploads ([`ShadowPlan::fill`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlannedGroup {
+    pub side: Side,
+    pub vertices: usize,
+    pub indices: usize,
+    pub bounds: Sphere,
+    pub cutout: Option<Arc<Material>>,
+}
+
+/// A model's shadow merge, planned: where each merged caster goes and how large each
+/// group is, so the renderer reserves its pages and then fills and uploads one group at
+/// a time. Filled all at once, every group sat in the Wasm heap beside the model's
+/// merged meshes (a theme's scenery or a round's combined covers: 9 to 22 MB more),
+/// at the peak the heap keeps for good.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShadowPlan {
+    pub groups: Vec<PlannedGroup>,
+    /// Movable models: the parts (and segments) whose records fill slots 0.., in
+    /// order. Empty for scenery, whose vertices are already in world space.
+    pub slots: Vec<ShadowSlot>,
+    /// Per part: whether it draws its shadow from a merged group.
+    pub merged: Vec<bool>,
+    /// Whether the vertices bake their world placements (scenery).
+    scenery: bool,
+    /// Every merged placement, by group and within one in the order it fills.
+    placed: Vec<Placed>,
+    /// Where each group's placements start in `placed`, and where the last ends.
+    starts: Vec<usize>,
+}
+
+impl ShadowPlan {
+    /// The most vertices and indices any one group holds.
+    pub fn largest(&self) -> (usize, usize) {
+        self.groups
+            .iter()
+            .fold((0, 0), |(vertices, indices), group| {
+                (vertices.max(group.vertices), indices.max(group.indices))
+            })
+    }
+
+    /// Write group `group` of `model` into `out`, replacing what it held (its
+    /// capacity stays, so one buffer serves every group).
+    pub fn fill(&self, model: &PreparedModel, group: usize, out: &mut ShadowGroup) {
+        let planned = &self.groups[group];
+        out.side = planned.side;
+        out.bounds = planned.bounds;
+        out.cutout.clone_from(&planned.cutout);
+        out.vertices.clear();
+        out.indices.clear();
+        for item in &self.placed[self.starts[group]..self.starts[group + 1]] {
+            let part = &model.parts[item.part as usize];
+            let placement = self
+                .scenery
+                .then(|| placement_matrix(part, item.instance as usize));
+            let base = out.vertices.len();
+            let vertex = |position: [f32; 3], uv| ShadowVertex {
+                position: placement.map_or(position, |matrix| {
+                    matrix.transform_point3(Vec3::from(position)).to_array()
+                }),
+                uv,
+                slot: item.slot,
+            };
+            let indices =
+                match &part.mesh {
+                    PartMesh::Shared(mesh) => {
+                        out.vertices
+                            .extend(mesh.positions.iter().enumerate().map(|(i, &p)| {
+                                vertex(p, mesh.uvs.get(i).copied().unwrap_or_default())
+                            }));
+                        mesh.indices.as_deref()
+                    }
+                    PartMesh::Owned(index) => {
+                        let mesh = &model.meshes[*index];
+                        out.vertices
+                            .extend(mesh.vertices.iter().map(|v| vertex(v.position, v.uv)));
+                        Some(mesh.indices.as_slice())
+                    }
+                };
+            if let Some(indices) = indices {
+                out.indices.extend(indices.iter().map(|i| base as u32 + i));
+            } else {
+                out.indices.extend(base as u32..out.vertices.len() as u32);
+            }
+            if !self.scenery
+                && let Some(segments) = &part.segments
+            {
+                let vertices = &mut out.vertices[base..];
+                for (offset, segment) in segments.iter().enumerate() {
+                    let range = segment.vertices.start as usize..segment.vertices.end as usize;
+                    for vertex in &mut vertices[range] {
+                        vertex.slot = item.slot + offset as u32;
+                    }
+                }
+            }
+        }
+        debug_assert_eq!(
+            (out.vertices.len(), out.indices.len()),
+            (planned.vertices, planned.indices)
+        );
+    }
+}
+
+/// Merge the eligible parts of a prepared model, every group filled at its final size
+/// ([`plan_shadows`], then [`ShadowPlan::fill`] for each).
 pub fn merge_shadows(
     model: &PreparedModel,
     kind: impl Fn(usize) -> MergeKind,
@@ -157,18 +255,48 @@ pub fn merge_shadows(
     cell_size: f32,
     group_vertices: usize,
 ) -> ShadowMerge {
-    let mut merge = ShadowMerge {
+    let plan = plan_shadows(model, kind, scenery, cell_size, group_vertices);
+    let groups = (0..plan.groups.len())
+        .map(|index| {
+            let planned = &plan.groups[index];
+            let mut group = ShadowGroup {
+                vertices: Vec::with_capacity(planned.vertices),
+                indices: Vec::with_capacity(planned.indices),
+                ..ShadowGroup::default()
+            };
+            plan.fill(model, index, &mut group);
+            group
+        })
+        .collect();
+    ShadowMerge {
+        groups,
+        slots: plan.slots,
+        merged: plan.merged,
+    }
+}
+
+/// Plan the merge of the eligible parts of a prepared model. `kind(part_index)` says
+/// how a part may merge (see [`MergeKind`]; on movable models only non-instanced
+/// parts merge). `scenery` bakes world transforms (and InstancedMesh placements) into
+/// the vertices, grouped per `cell_size` cell; otherwise vertices stay in mesh space
+/// with a slot per part, and a group takes parts after its first only up to
+/// `group_vertices` vertices ([`MAX_STILL_GROUP_VERTICES`]; `usize::MAX` for one group
+/// a side). Every group has triangles.
+pub fn plan_shadows(
+    model: &PreparedModel,
+    kind: impl Fn(usize) -> MergeKind,
+    scenery: bool,
+    cell_size: f32,
+    group_vertices: usize,
+) -> ShadowPlan {
+    let mut plan = ShadowPlan {
         merged: vec![false; model.parts.len()],
-        ..ShadowMerge::default()
+        scenery,
+        ..ShadowPlan::default()
     };
     // Groups keyed by (side, cell, cutout material), in first-use order.
     let mut keys: Vec<(Side, (i32, i32), usize)> = Vec::new();
     let mut bounds: Vec<Option<Sphere>> = Vec::new();
-    // Every merged placement and its group, found first, so each group is allocated
-    // once at its final size: grown part by part, the groups held up to twice their
-    // vertices, and old and new buffers side by side, at the heap's peak.
-    let mut placed: Vec<Placed> = Vec::new();
-    let mut sizes: Vec<(usize, usize)> = Vec::new();
     for (index, part) in model.parts.iter().enumerate() {
         let merge_kind = if part.cast_shadow {
             kind(index)
@@ -192,18 +320,18 @@ pub fn merge_shadows(
         let first_slot = if scenery {
             0
         } else {
-            let first = merge.slots.len() as u32;
+            let first = plan.slots.len() as u32;
             match &part.segments {
                 Some(segments) => {
                     for segment_index in 0..segments.len() {
-                        merge.slots.push(ShadowSlot {
+                        plan.slots.push(ShadowSlot {
                             part: index,
                             segment: Some(segment_index),
                             group: 0,
                         });
                     }
                 }
-                None => merge.slots.push(ShadowSlot {
+                None => plan.slots.push(ShadowSlot {
                     part: index,
                     segment: None,
                     group: 0,
@@ -211,7 +339,7 @@ pub fn merge_shadows(
             }
             first
         };
-        merge.merged[index] = true;
+        plan.merged[index] = true;
         let side = shadow_side(&part.material);
         let placements = part.instances.as_ref().map_or(1, Vec::len);
         for instance in 0..placements {
@@ -231,27 +359,30 @@ pub fn merge_shadows(
             // A model's group closes at `group_vertices` and the next part of its key
             // opens another.
             let group = match keys.iter().rposition(|k| *k == key) {
-                Some(group) if scenery || sizes[group].0 + vertex_count <= group_vertices => group,
+                Some(group)
+                    if scenery || plan.groups[group].vertices + vertex_count <= group_vertices =>
+                {
+                    group
+                }
                 _ => {
                     keys.push(key);
                     bounds.push(None);
-                    sizes.push((0, 0));
-                    merge.groups.push(ShadowGroup {
+                    plan.groups.push(PlannedGroup {
                         side,
                         cutout: cutout.clone(),
-                        ..ShadowGroup::default()
+                        ..PlannedGroup::default()
                     });
-                    merge.groups.len() - 1
+                    plan.groups.len() - 1
                 }
             };
-            sizes[group].0 += vertex_count;
-            sizes[group].1 += index_count;
+            plan.groups[group].vertices += vertex_count;
+            plan.groups[group].indices += index_count;
             if !scenery {
-                for slot in &mut merge.slots[first_slot as usize..] {
+                for slot in &mut plan.slots[first_slot as usize..] {
                     slot.group = group as u32;
                 }
             }
-            placed.push(Placed {
+            plan.placed.push(Placed {
                 part: index as u32,
                 slot: first_slot,
                 group: group as u32,
@@ -260,63 +391,22 @@ pub fn merge_shadows(
             bounds[group] = Some(bounds[group].map_or(sphere, |b| b.union(&sphere)));
         }
     }
-    for (group, &(vertices, indices)) in merge.groups.iter_mut().zip(&sizes) {
-        group.vertices.reserve_exact(vertices);
-        group.indices.reserve_exact(indices);
-    }
-    for item in placed {
-        let part = &model.parts[item.part as usize];
-        let placement = scenery.then(|| placement_matrix(part, item.instance as usize));
-        let target = &mut merge.groups[item.group as usize];
-        let base = target.vertices.len();
-        let vertex = |position: [f32; 3], uv| ShadowVertex {
-            position: placement.map_or(position, |matrix| {
-                matrix.transform_point3(Vec3::from(position)).to_array()
-            }),
-            uv,
-            slot: item.slot,
-        };
-        let indices = match &part.mesh {
-            PartMesh::Shared(mesh) => {
-                target.vertices.extend(
-                    mesh.positions
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &p)| vertex(p, mesh.uvs.get(i).copied().unwrap_or_default())),
-                );
-                mesh.indices.as_deref()
-            }
-            PartMesh::Owned(index) => {
-                let mesh = &model.meshes[*index];
-                target
-                    .vertices
-                    .extend(mesh.vertices.iter().map(|v| vertex(v.position, v.uv)));
-                Some(mesh.indices.as_slice())
-            }
-        };
-        if let Some(indices) = indices {
-            target
-                .indices
-                .extend(indices.iter().map(|i| base as u32 + i));
-        } else {
-            target
-                .indices
-                .extend(base as u32..target.vertices.len() as u32);
-        }
-        if !scenery && let Some(segments) = &part.segments {
-            let vertices = &mut target.vertices[base..];
-            for (offset, segment) in segments.iter().enumerate() {
-                let range = segment.vertices.start as usize..segment.vertices.end as usize;
-                for vertex in &mut vertices[range] {
-                    vertex.slot = item.slot + offset as u32;
-                }
-            }
-        }
-    }
-    for (group, sphere) in merge.groups.iter_mut().zip(bounds) {
+    for (group, sphere) in plan.groups.iter_mut().zip(bounds) {
         group.bounds = sphere.unwrap_or_default();
     }
-    merge
+    // Each group's placements together, in the order they were found (a stable sort).
+    plan.placed.sort_by_key(|item| item.group);
+    plan.starts = Vec::with_capacity(plan.groups.len() + 1);
+    let mut at = 0;
+    for group in 0..plan.groups.len() as u32 {
+        plan.starts.push(at);
+        at += plan.placed[at..]
+            .iter()
+            .take_while(|item| item.group == group)
+            .count();
+    }
+    plan.starts.push(at);
+    plan
 }
 
 /// A scenery placement in model space; an uninstanced part has just its local pose.
@@ -329,6 +419,7 @@ fn placement_matrix(part: &PreparedPart, instance: usize) -> Mat4 {
 
 /// One merged caster placement: its part, first slot and group, and for scenery which of
 /// the part's instances it is (its world placement is found again when filled).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Placed {
     part: u32,
     slot: u32,
@@ -645,6 +736,44 @@ mod tests {
                 .iter()
                 .all(|v| v.slot == 0 && v.position[0] > 199.0)
         );
+    }
+
+    /// The renderer fills one group at a time through one buffer: each group comes out
+    /// as merged all at once, its parts in their order even where the groups' parts
+    /// interleave, and the buffer never grows past the largest group.
+    #[test]
+    fn groups_fill_one_at_a_time_in_part_order() {
+        let cube = Arc::new(box_geometry(1.0, 1.0, 1.0));
+        let mut root = Node::group("yard");
+        // Four materials alternating between two cells: parts near, far, near, far.
+        for (index, x) in [0.0, 200.0, 10.0, 210.0].into_iter().enumerate() {
+            let color = 0x202020 * (index as u32 + 1);
+            root.children
+                .push(caster(&cube, Material::standard(color, 0.0, 0.9), x));
+        }
+        let mut interner = MaterialInterner::default();
+        let scenery = prepare_scenery(&root, &mut interner);
+        let plan = plan_shadows(&scenery, |_| MergeKind::Opaque, true, 60.0, usize::MAX);
+        let merge = merge_shadows(&scenery, |_| MergeKind::Opaque, true, 60.0, usize::MAX);
+        assert_eq!(plan.groups.len(), 2);
+        let near = &merge.groups[0];
+        let xs: Vec<f32> = near
+            .vertices
+            .chunks(cube.positions.len())
+            .map(|part| (part[0].position[0] - cube.positions[0][0]).round())
+            .collect();
+        assert_eq!(xs, [0.0, 10.0], "the near cell's parts in their order");
+        let (vertices, indices) = plan.largest();
+        let mut scratch = ShadowGroup {
+            vertices: Vec::with_capacity(vertices),
+            indices: Vec::with_capacity(indices),
+            ..ShadowGroup::default()
+        };
+        for (index, group) in merge.groups.iter().enumerate() {
+            plan.fill(&scenery, index, &mut scratch);
+            assert_eq!(&scratch, group);
+            assert_eq!(scratch.vertices.capacity(), vertices);
+        }
     }
 
     /// Merged geometry is allocated once at its final size: a merge that grew part by

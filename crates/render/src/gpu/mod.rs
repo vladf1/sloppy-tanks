@@ -95,8 +95,8 @@ use crate::quality::{Tier, TierFeatures};
 use crate::reflection_cull::{REFLECTION_SMEAR_REACH, ReflectionMask, WaterFootprint};
 use crate::shader::{PipelineKey, ShaderKey};
 use crate::shadow_merge::{
-    MAX_STILL_GROUP_VERTICES, MIN_CACHED_SHADOW_TRIANGLES, MergeKind, ShadowMerge,
-    caster_triangles, merge_shadows, merged_draw_order, shadow_merge_kind,
+    MAX_STILL_GROUP_VERTICES, MIN_CACHED_SHADOW_TRIANGLES, MergeKind, ShadowGroup, ShadowPlan,
+    caster_triangles, merged_draw_order, plan_shadows, shadow_merge_kind,
 };
 use backend::{Frame, Gpu, Pipelines, WaterGpu};
 use pools::PoolEntry;
@@ -134,7 +134,7 @@ pub struct InstanceId {
 /// the GPU yet ([`Renderer::add_pending_scenery`]).
 pub struct PendingModel {
     prepared: PreparedModel,
-    merge: ShadowMerge,
+    merge: ShadowPlan,
 }
 
 /// Three linear `Fog`.
@@ -1618,15 +1618,15 @@ impl Renderer {
     }
 
     /// A prepared model's merged shadow casters, in groups of up to `group_vertices`
-    /// ([`merge_shadows`]).
+    /// ([`plan_shadows`]), filled as they upload.
     fn merge_for(
         &self,
         prepared: &PreparedModel,
         scenery: bool,
         group_vertices: usize,
-    ) -> ShadowMerge {
+    ) -> ShadowPlan {
         let effects = &self.effects;
-        merge_shadows(
+        plan_shadows(
             prepared,
             |index| shadow_merge_kind(effects, &prepared.parts[index].material),
             scenery,
@@ -1635,24 +1635,25 @@ impl Renderer {
         )
     }
 
-    /// [`Self::register`] with the model's shadow merge already made.
+    /// [`Self::register`] with the model's shadow merge already planned.
+    ///
+    /// The merged casters are filled a group at a time through one buffer the size of
+    /// the largest, each uploaded before the next: filled all at once, every group sat
+    /// in the Wasm heap beside the model's meshes, at the peak it keeps for good. The
+    /// uploads keep their order (merged meshes, then the parts' shared meshes, then
+    /// the casters), so every mesh lands where it did.
     fn register_merged(
         &mut self,
         mut prepared: PreparedModel,
-        merge: ShadowMerge,
+        merge: ShadowPlan,
         lifetime: Lifetime,
         scenery: bool,
         fades: bool,
     ) -> ModelId {
         let gpu = self.gpu.clone();
-        let ShadowMerge {
-            groups,
-            slots,
-            merged,
-        } = merge;
         // The whole model is known before anything uploads, so a large one gets batch
         // pages of its own.
-        let reservation = self.meshes.reserve(&gpu, &prepared.meshes, &groups);
+        let reservation = self.meshes.reserve(&gpu, &prepared.meshes, &merge.groups);
         let mut entry_of = vec![None; prepared.parts.len()];
         // Whether a double-sided material draws each owned mesh, the only kind that
         // asks whether it is planar.
@@ -1662,9 +1663,10 @@ impl Renderer {
                 double_sided[index] |= part.material.side == Side::Double;
             }
         }
+        // The merged meshes stay until the casters are filled from them.
         let owned: Vec<u32> = prepared
             .meshes
-            .iter_mut()
+            .iter()
             .zip(reservation.owned)
             .zip(double_sided)
             .map(|((data, placement), double_sided)| {
@@ -1672,9 +1674,7 @@ impl Renderer {
             })
             .collect();
         let mut parts = Vec::with_capacity(prepared.parts.len());
-        // The parts' instance lists move into the entries: only the joints outlive
-        // registration.
-        for (prepared_index, part) in std::mem::take(&mut prepared.parts).into_iter().enumerate() {
+        for (prepared_index, part) in prepared.parts.iter().enumerate() {
             let material = self.materials.get_or_create(
                 &gpu,
                 &mut self.textures,
@@ -1730,42 +1730,60 @@ impl Renderer {
                 render_order: part.render_order,
                 frustum_culled: part.frustum_culled,
                 bounds: self.meshes.get(mesh).bounds,
-                instances: part.instances,
-                segments: part.segments,
-                cull: part.cull,
-                merged_shadow: merged[prepared_index],
+                // Moved in below, once the casters no longer read them.
+                instances: None,
+                segments: None,
+                cull: None,
+                merged_shadow: merge.merged[prepared_index],
                 fixed_shadow: shadow_merge_kind(&self.effects, &part.material)
                     != MergeKind::Separate,
             });
         }
-        let shadow_slots = slots
+        let (most_vertices, most_indices) = merge.largest();
+        let mut scratch = ShadowGroup {
+            vertices: Vec::with_capacity(most_vertices),
+            indices: Vec::with_capacity(most_indices),
+            ..ShadowGroup::default()
+        };
+        let mut shadow = Vec::with_capacity(merge.groups.len());
+        for (group, placement) in reservation.shadow.into_iter().enumerate() {
+            merge.fill(&prepared, group, &mut scratch);
+            let material = scratch.cutout.as_ref().map(|material| {
+                let index = self.materials.get_or_create(
+                    &gpu,
+                    &mut self.textures,
+                    &self.effects,
+                    material,
+                    false,
+                );
+                self.materials.get_mut(index).users += 1;
+                index
+            });
+            shadow.push(ShadowMesh {
+                range: self.meshes.shadow(&gpu, &scratch, placement),
+                pipeline: shadow_merged_index(scratch.side, material.is_some()),
+                material,
+                bounds: scratch.bounds,
+            });
+        }
+        drop(scratch);
+        drop(std::mem::take(&mut prepared.meshes));
+        // The parts' instance lists move into the entries: only the joints outlive
+        // registration.
+        for (prepared_index, part) in std::mem::take(&mut prepared.parts).into_iter().enumerate() {
+            if let Some(entry) = entry_of[prepared_index] {
+                let entry: &mut PartEntry = &mut parts[entry];
+                entry.instances = part.instances;
+                entry.segments = part.segments;
+                entry.cull = part.cull;
+            }
+        }
+        let shadow_slots = merge
+            .slots
             .iter()
             .map(|slot| entry_of[slot.part].map(|entry| (entry, slot.segment)))
             .collect();
-        let shadow_slot_groups = slots.iter().map(|slot| slot.group).collect();
-        let shadow = groups
-            .into_iter()
-            .zip(reservation.shadow)
-            .map(|(mut group, placement)| {
-                let material = group.cutout.as_ref().map(|material| {
-                    let index = self.materials.get_or_create(
-                        &gpu,
-                        &mut self.textures,
-                        &self.effects,
-                        material,
-                        false,
-                    );
-                    self.materials.get_mut(index).users += 1;
-                    index
-                });
-                ShadowMesh {
-                    range: self.meshes.shadow(&gpu, &mut group, placement),
-                    pipeline: shadow_merged_index(group.side, material.is_some()),
-                    material,
-                    bounds: group.bounds,
-                }
-            })
-            .collect();
+        let shadow_slot_groups = merge.slots.iter().map(|slot| slot.group).collect();
         let skeleton = PreparedModel {
             nodes: prepared.nodes,
             ..Default::default()
