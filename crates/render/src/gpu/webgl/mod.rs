@@ -904,7 +904,7 @@ impl Frame {
         gpu.bind_sampler(unit::SOURCE, Some(self.linear_sampler));
         gpu.bind_vertex_array(Some(self.no_attributes));
         let pass = |kind: BloomPass, source: glow::Texture, target: usize| {
-            let pipeline = &scene.pipelines.fixed().bloom[kind as usize];
+            let pipeline = &scene.pipelines.fixed().bloom[kind.pipeline()];
             let program = scene.pipelines.program(pipeline.program);
             let (_, framebuffer, width, height) = levels[target];
             gpu.bind_framebuffer(Some(framebuffer));

@@ -1006,11 +1006,11 @@ impl Frame {
         }
         if scene.bloom {
             let post = &self.post;
-            let [prefilter, down, up] = &fixed.bloom;
+            let [down, up] = &fixed.bloom;
             post_draw(
                 encoder,
                 "bloom",
-                prefilter,
+                down,
                 &post.frame_group,
                 &post.bloom[0].1,
                 false,

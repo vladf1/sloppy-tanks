@@ -204,10 +204,10 @@ fn post_spec(
     }
 }
 
-/// Bloom prefilter, downsample and upsample into levels of `format`, the last adding
-/// onto its target: one fragment stage that the instance index tells which pass it
-/// draws (`BloomPass`), so the prefilter and downsample are the same pipeline state.
-fn bloom_specs(format: wgpu::TextureFormat) -> [PipelineSpec; 3] {
+/// Bloom prefilter and downsample, then upsample, into levels of `format`, the last
+/// adding onto its target: one fragment stage that the instance index tells which pass
+/// it draws (`BloomPass`), so the prefilter and downsample share one pipeline.
+fn bloom_specs(format: wgpu::TextureFormat) -> [PipelineSpec; 2] {
     let additive = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::One,
@@ -221,12 +221,8 @@ fn bloom_specs(format: wgpu::TextureFormat) -> [PipelineSpec; 3] {
         }),
         write_mask: wgpu::ColorWrites::ALL,
     };
-    [
-        ("bloom prefilter", format.into()),
-        ("bloom down", format.into()),
-        ("bloom up", add),
-    ]
-    .map(|(label, target)| post_spec(label, LayoutKind::Bloom, "vs_post", "fs_bloom", target))
+    [("bloom down", format.into()), ("bloom up", add)]
+        .map(|(label, target)| post_spec(label, LayoutKind::Bloom, "vs_post", "fs_bloom", target))
 }
 
 fn occlusion_spec() -> PipelineSpec {
@@ -503,7 +499,7 @@ impl Pipelines {
         let mut next = |what| created.next().expect(what);
         let output = next("output pipeline");
         let sky = next("sky pipeline");
-        let bloom = [(); 3].map(|_| next("bloom pipeline"));
+        let bloom = [(); 2].map(|_| next("bloom pipeline"));
         let occlusion = next("occlusion pipeline");
         let occlusion_blur = next("occlusion blur pipeline");
         let backdrop = next("backdrop blur pipeline");

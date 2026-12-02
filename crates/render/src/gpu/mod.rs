@@ -712,9 +712,10 @@ struct FixedPipelines<P> {
     output: P,
     /// The far-plane sky of the main view and the reflection.
     sky: P,
-    /// Bloom prefilter, downsample and additive upsample, in `BloomPass` order: one
-    /// fragment stage (`fs_bloom`) that the instance index tells which pass it draws.
-    bloom: [P; 3],
+    /// Bloom prefilter and downsample, then additive upsample
+    /// ([`BloomPass::pipeline`]): one fragment stage (`fs_bloom`) that the instance
+    /// index tells which pass it draws, so the first two are one pipeline.
+    bloom: [P; 2],
     /// Screen-space ambient occlusion, and its blur for the output pass.
     occlusion: P,
     occlusion_blur: P,
@@ -727,12 +728,12 @@ struct FixedPipelines<P> {
 
 impl<P> FixedPipelines<P> {
     fn count(&self) -> usize {
-        8 + self.shadow_merged.len()
+        7 + self.shadow_merged.len()
     }
 }
 
 /// The bloom chain's passes, the instance index each draws with (`fs_bloom` in
-/// `output.wgsl`) and their pipelines' order in `FixedPipelines::bloom`.
+/// `output.wgsl`).
 #[derive(Clone, Copy)]
 enum BloomPass {
     Prefilter = 0,
@@ -745,6 +746,18 @@ enum BloomPass {
     /// down its columns and desaturated into the canvas (`FixedPipelines::backdrop`).
     BackdropRows = 4,
     BackdropColumns = 5,
+}
+
+impl BloomPass {
+    /// Its pipeline in `FixedPipelines::bloom`: the prefilter and downsample write
+    /// alike, the upsample adds onto its target.
+    #[cfg(feature = "webgl")]
+    fn pipeline(self) -> usize {
+        match self {
+            Self::Up => 1,
+            _ => 0,
+        }
+    }
 }
 
 /// A merged, depth-only caster mesh (`shadow_merge.rs`).
