@@ -87,7 +87,8 @@ use crate::material::MaterialInterner;
 use crate::mesh_pages::MeshRange;
 use crate::model::{
     CullTree, InstanceData, MergedPart, ModelNode, PartMesh, PreparedModel, Segment, cut_scenery,
-    prepare_combined, prepare_merged, prepare_model, prepare_scenery,
+    prepare_combined, prepare_combined_owned, prepare_merged, prepare_model, prepare_scenery,
+    prepare_scenery_owned,
 };
 use crate::presentation::theme::SHADOW_DEPTH;
 use crate::presentation::theme::{Grade, Tone};
@@ -1835,13 +1836,13 @@ impl Renderer {
     /// changes their merged shadow stays in the cached fixed-scenery shadow
     /// (`ModelEntry::still`) rather than being drawn again every frame.
     ///
-    /// It takes the tree to drop it once prepared, before the shadow merge and the
-    /// uploads: the merged parts copy its meshes, and the Wasm heap keeps its peak, so
-    /// the tree and its copies should not all be alive at once (a round's covers). Its
-    /// shadow merges in bounded groups ([`MAX_STILL_GROUP_VERTICES`]).
+    /// It takes the tree to drop each drawable as its merge takes it in
+    /// (`model::prepare_combined_owned`): the merged parts copy its meshes, and the Wasm
+    /// heap keeps its peak, so the tree and its copies should not all be alive at once
+    /// (a round's covers). Its shadow merges in bounded groups
+    /// ([`MAX_STILL_GROUP_VERTICES`]).
     pub fn add_combined_model(&mut self, root: Node, lifetime: Lifetime) -> ModelId {
-        let prepared = prepare_combined(&root, &mut self.interner);
-        drop(root);
+        let prepared = prepare_combined_owned(root, &mut self.interner);
         // Its groups split only where the cached fixed shadow will hold them: drawn
         // every frame (a Stress Grid's), each would be a draw.
         let effects = &self.effects;
@@ -1990,12 +1991,12 @@ impl Renderer {
     /// The CPU half of [`Self::add_scenery`]: the scenery prepared for upload and its
     /// shadow casters merged, so a caller building an arena over frames uploads it in a
     /// later one.
-    /// It takes the scenery: its meshes go once the batches hold their copies, before
-    /// the shadow merge copies the casters again, so a theme's 20 MB of source
-    /// geometry and every merge of it never all sit in the Wasm heap at once.
+    /// It takes the scenery: each source mesh goes as its batch takes it in
+    /// (`model::prepare_scenery_owned`), before the shadow merge copies the casters
+    /// again, so a theme's 20 MB of source geometry and every merge of it never all
+    /// sit in the Wasm heap at once.
     pub fn prepare_pending_scenery(&mut self, root: Node) -> PendingModel {
-        let mut prepared = prepare_scenery(&root, &mut self.interner);
-        drop(root);
+        let mut prepared = prepare_scenery_owned(root, &mut self.interner);
         self.cut(&mut prepared);
         let merge = self.merge_for(&prepared, true, usize::MAX);
         PendingModel { prepared, merge }
