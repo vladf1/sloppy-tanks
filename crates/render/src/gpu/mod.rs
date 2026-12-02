@@ -92,7 +92,7 @@ use crate::model::{
 use crate::presentation::theme::SHADOW_DEPTH;
 use crate::presentation::theme::{Grade, Tone};
 use crate::quality::{Tier, TierFeatures};
-use crate::reflection_cull::{ReflectionMask, WaterFootprint};
+use crate::reflection_cull::{REFLECTION_SMEAR_REACH, ReflectionMask, WaterFootprint};
 use crate::shader::{PipelineKey, ShaderKey};
 use crate::shadow_merge::{
     MAX_STILL_GROUP_VERTICES, MIN_CACHED_SHADOW_TRIANGLES, MergeKind, ShadowMerge,
@@ -1066,6 +1066,8 @@ pub struct Renderer {
     posed_groups: Vec<bool>,
     culls: [ViewCull; VIEW_COUNT],
     shadow_reach: ShadowReach,
+    /// The texels of the reflection the water samples this frame (`scissor`).
+    reflection_scissor: [u32; 4],
     /// Merged shadow casters this frame: records, items, draws and their bases.
     merged_records: Vec<InstanceRecord>,
     merged_items: Vec<MergedItem>,
@@ -1142,6 +1144,9 @@ struct Scene<'a> {
     /// Start the sun shadow from the cached fixed-scenery shadow instead of clearing it.
     copy_static: bool,
     reflection: bool,
+    /// What the reflection pass draws into: the texels the water samples, as
+    /// (x, y, width, height) with rows from the top (`ReflectionBounds::scissor`).
+    reflection_scissor: [u32; 4],
     /// Draw the sky behind the main view and the reflection.
     sky: bool,
     /// Run the bloom chain, and the ambient occlusion pass.
@@ -1206,6 +1211,7 @@ impl Renderer {
             posed_groups: Vec::new(),
             culls: std::array::from_fn(|_| ViewCull::inactive()),
             shadow_reach: ShadowReach::everywhere(),
+            reflection_scissor: [0; 4],
             merged_records: Vec::new(),
             merged_items: Vec::new(),
             merged_draws: Vec::new(),
@@ -3012,6 +3018,12 @@ impl Renderer {
             )
         {
             let world = view.inverse();
+            // Only the harbor's far water streaks its reflection (`water.wgsl`).
+            let reach = match water.settings.shore {
+                WaterShore::Basin { .. } => REFLECTION_SMEAR_REACH,
+                WaterShore::Creek => Vec2::ZERO,
+            };
+            self.reflection_scissor = bounds.scissor(water.settings.reflection_size.max(1), reach);
             // Cull with the plain projection: the oblique near plane also skews
             // the far plane, which would reject most of the reflected scene.
             let plain = camera.projection() * view;
@@ -3678,6 +3690,7 @@ impl Renderer {
             rebuild_static: copy_static && self.static_shadow_dirty,
             copy_static,
             reflection,
+            reflection_scissor: self.reflection_scissor,
             // Warm-up draws every pass, so their pipelines are ready either way.
             sky: warm_up || (self.atmosphere.enabled && !self.debug_off.sky),
             bloom: warm_up || (self.bloom_on() && !self.debug_off.bloom),

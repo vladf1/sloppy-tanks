@@ -24,6 +24,13 @@ const CLUSTER: usize = 16;
 /// bilinear filtering blends texels whose samples lie up to 1.5 texels away, and a
 /// water pixel's centre may sit a little outside the polygon that shades it.
 const SAMPLED_TEXELS: f32 = 2.0;
+/// How far (NDC) past the point a pixel's distortion samples the harbor's far water
+/// reads its reflection: its outermost streak taps sit 2.3 smears away, a smear
+/// reaching 0.004 across and `HARBOR_SMEAR` (0.011) down the view in texture
+/// coordinates, which span half of NDC (`water.wgsl`). Culling ignores these taps
+/// (they only blend in a share of what lies nearby), but the reflection's scissor
+/// keeps the texels they read.
+pub const REFLECTION_SMEAR_REACH: Vec2 = Vec2::new(2.0 * 2.3 * 0.004, 2.0 * 2.3 * 0.011);
 /// Columns and rows of the grid of reflection cells that water samples, one bit
 /// each. A cell spans 16 texels of a 512 reflection: fine enough to follow a creek
 /// across the view, coarse enough that a sphere tests a few rows.
@@ -56,6 +63,23 @@ impl ReflectionBounds {
         for row in &mut self.cells[cell(min.y)..=cell(max.y)] {
             *row |= columns;
         }
+    }
+
+    /// The texels of a `size` × `size` reflection the water may sample, as a scissor
+    /// rectangle (x, y, width, height) with rows from the top, as the reflection stores
+    /// them on both backends. `reach` widens the rectangle by what the bounds leave
+    /// out: the far harbor water's streaks ([`REFLECTION_SMEAR_REACH`]). Texels past
+    /// it are never read, so the reflection pass draws nothing there.
+    pub fn scissor(&self, size: u32, reach: Vec2) -> [u32; 4] {
+        let size_f = size as f32;
+        let min = ((self.min - reach).max(Vec2::NEG_ONE) + 1.0) * 0.5 * size_f;
+        let max = ((self.max + reach).min(Vec2::ONE) + 1.0) * 0.5 * size_f;
+        // NDC y grows upward, the rows downward.
+        let left = (min.x.floor() as u32).min(size);
+        let right = (max.x.ceil() as u32).clamp(left, size);
+        let top = ((size_f - max.y).floor() as u32).min(size);
+        let bottom = ((size_f - min.y).ceil() as u32).clamp(top, size);
+        [left, top, right - left, bottom - top]
     }
 
     pub fn frustum(&self, view_projection: Mat4) -> Frustum {
@@ -377,6 +401,27 @@ mod tests {
             radius,
         }
     }
+    #[test]
+    fn the_scissor_holds_the_sampled_texels_rows_from_the_top() {
+        let mut bounds = ReflectionBounds::empty();
+        bounds.add(Vec2::new(-0.5, 0.25), Vec2::new(0.0, 0.5));
+        // x -0.5..0 is texels 128..256; y 0.5..0.25 (up) is rows 128..192.
+        assert_eq!(bounds.scissor(512, Vec2::ZERO), [128, 128, 128, 64]);
+        // Reach widens it, clamped to the target.
+        let wide = bounds.scissor(512, Vec2::new(1.0, 0.0625));
+        assert_eq!(wide, [0, 112, 512, 96]);
+        bounds.add(Vec2::NEG_ONE, Vec2::ONE);
+        assert_eq!(bounds.scissor(512, Vec2::ZERO), [0, 0, 512, 512]);
+    }
+
+    #[test]
+    fn the_smear_reach_matches_the_water_shader() {
+        let water = include_str!("shaders/water.wgsl");
+        assert!(water.contains("const HARBOR_SMEAR = 0.011;"));
+        assert!(water.contains("vec2f(normal.x * 0.004, HARBOR_SMEAR) * far"));
+        assert!(water.contains("mirror_uv - smear * 2.3"));
+    }
+
     #[test]
     fn sampling_mirrors_the_visible_water_rectangle_in_x() {
         let mesh = Mesh {

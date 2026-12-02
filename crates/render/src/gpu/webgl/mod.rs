@@ -800,6 +800,8 @@ impl Frame {
         if let (true, Some(water)) = (scene.reflection, scene.water) {
             let target = &water.gpu.target;
             target.begin(gpu, scene.background);
+            // The clear covers the whole target; the draws only what the water reads.
+            gpu.scissor(Some(scene.reflection_scissor));
             gpu.bind_uniform_block(block::FRAME, self.view_uniforms[REFLECTION_VIEW]);
             let view = &scene.views[REFLECTION_VIEW];
             let mut count = draws.encode(&view.opaque, REFLECTION_VIEW, stats);
@@ -809,6 +811,7 @@ impl Frame {
             count += draws.encode(&view.transparent, REFLECTION_VIEW, stats);
             stats.reflection_draw_calls = count;
             stats.reflection_triangles = stats.triangles - stats.shadow_triangles;
+            gpu.scissor(None);
             target.resolve(gpu);
         }
         self.main.begin(gpu, scene.background);
