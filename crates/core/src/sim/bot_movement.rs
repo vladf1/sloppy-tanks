@@ -147,6 +147,12 @@ fn clearance(
     }
     let ray = Ray::new(Vector::ZERO, velocity);
     let dispatcher = simulation.world.narrow_phase.query_dispatcher();
+    // A hull already facing the way it turns casts the same pose twice. Every obstacle the
+    // second sweep would try was cast in the first, and between convex shapes a cast's time
+    // of impact does not depend on how far it may reach, so the second can find nothing
+    // earlier. A composite obstacle's cast prunes its parts by that reach, so after one the
+    // second sweep runs as before.
+    let mut repeat_settled = poses[0] == poses[1];
     for (pose, hull) in poses.iter().zip(hulls) {
         let options = ShapeCastOptions {
             max_time_of_impact: clear as f32,
@@ -172,6 +178,7 @@ fn clearance(
                 break;
             }
             let obstacle = &simulation.world.colliders[scratch.obstacles[index].0];
+            repeat_settled = repeat_settled && obstacle.shape().as_support_map().is_some();
             let at = obstacle.position();
             if let Ok(Some(hit)) = dispatcher.cast_shapes(
                 &at.inv_mul(pose),
@@ -187,7 +194,7 @@ fn clearance(
         if earliest < options.max_time_of_impact {
             clear = clear.min(earliest as f64);
         }
-        if clear < needed {
+        if clear < needed || repeat_settled {
             break;
         }
     }
