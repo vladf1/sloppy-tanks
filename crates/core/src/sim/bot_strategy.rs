@@ -40,6 +40,16 @@ pub(crate) struct TargetScratch {
     scores: Vec<f64>,
     ranked: Vec<usize>,
     pickups: Vec<usize>,
+    /// The enemy the last decision chose on seeing it: a sight line from the bot to it
+    /// held (`Simulation::visible`), so the same tick's sight check need not cast it again.
+    sighted: Option<usize>,
+}
+
+impl TargetScratch {
+    /// The enemy the decision just made chose on seeing it, if it did; taken once.
+    pub(crate) fn take_sighted(&mut self) -> Option<usize> {
+        self.sighted.take()
+    }
 }
 
 /// A shell from an enemy makes a bot reconsider on its next tick, favoring the shooter even
@@ -182,6 +192,8 @@ pub fn update_bot_goal(
             .find(|&index| seen(simulation, enemies[index]))
             .map(|index| enemies[index])
     };
+    // An aggressive bot's choice took no sight line.
+    scratch.sighted = target.filter(|_| !aggressive);
     simulation.bot_targets = scratch;
     let tuning = enemy_difficulty(simulation, &simulation.tanks[tank_index]);
     let react_to = |simulation: &mut Simulation, target_id: u32| {

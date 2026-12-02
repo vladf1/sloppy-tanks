@@ -123,9 +123,14 @@ pub fn bot_command(simulation: &mut Simulation, tank_index: usize, dt: f64) -> V
     brain.fire_delay = 0f64.max(brain.fire_delay - dt);
     brain.memory -= dt;
     brain.alarm -= dt;
-    if brain.decision <= 0.0 {
+    // Nothing moves between a decision and the sight check below, so a target the
+    // decision chose on seeing it is still in sight.
+    let sighted = if brain.decision <= 0.0 {
         update_bot_goal(simulation, tank_index, role, easy, aggressive, preferred);
-    }
+        simulation.bot_targets.take_sighted()
+    } else {
+        None
+    };
     let mut firing_range = BREACH_RANGE;
     let mut breaching = false;
     let mut target_in_sight = false;
@@ -144,7 +149,11 @@ pub fn bot_command(simulation: &mut Simulation, tank_index: usize, dt: f64) -> V
     match target {
         Some(target) if brain.memory > 0.0 => {
             let actual = simulation.tank_planar(target);
-            let seen = simulation.visible(position, actual);
+            debug_assert!(
+                sighted != Some(target) || simulation.visible(position, actual),
+                "a target chosen on sight is still in sight"
+            );
+            let seen = sighted == Some(target) || simulation.visible(position, actual);
             target_in_sight = seen;
             humvee_lane =
                 kind == VehicleKind::Humvee && seen && humvee_can_fire(simulation, tank_index);
