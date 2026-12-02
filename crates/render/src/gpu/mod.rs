@@ -1062,6 +1062,8 @@ pub struct Renderer {
     /// The dialog backdrop's blur in canvas pixels of standard deviation; 0 while no
     /// dialog blurs the arena.
     backdrop_blur: f32,
+    /// The output pass's uniform as last written (`write_output`).
+    written_output: Option<OutputUniform>,
     /// Development switches a measurement flips within one page (`debug_set_off`).
     pub debug_off: DebugOff,
 }
@@ -1187,6 +1189,7 @@ impl Renderer {
             scene_load: 1.0,
             pacing_reset_due: false,
             backdrop_blur: 0.0,
+            written_output: None,
             debug_off: DebugOff::default(),
             frame,
             gpu,
@@ -1254,8 +1257,7 @@ impl Renderer {
     pub fn set_backdrop_blur(&mut self, sigma: f32) {
         if sigma != self.backdrop_blur {
             self.backdrop_blur = sigma;
-            let uniform = self.output_uniform();
-            self.frame.write_output(&self.gpu, uniform);
+            self.write_output();
         }
     }
 
@@ -2525,22 +2527,50 @@ impl Renderer {
         [0.0, fine_detail, 0.0, self.render_scale * self.scene_load]
     }
 
-    /// A view's uniform; `sky_rays` is its plain view projection, which the sky
-    /// inverts for view rays (the mirror's oblique one would bend them).
-    fn frame_uniform(
+    /// `shared` ([`Self::shared_frame_uniform`]) as one view's uniform; `sky_rays` is
+    /// its plain view projection, which the sky inverts for view rays (the mirror's
+    /// oblique one would bend them).
+    fn view_uniform(
         &self,
+        shared: &FrameUniform,
         view_projection: Mat4,
         view: Mat4,
         eye: Vec3,
         size: (u32, u32),
         sky_rays: Mat4,
     ) -> FrameUniform {
+        let world = view.inverse();
+        FrameUniform {
+            view_projection: view_projection.to_cols_array(),
+            view: view.to_cols_array(),
+            camera_position: [eye.x, eye.y, eye.z, self.time],
+            viewport: [
+                size.0 as f32,
+                size.1 as f32,
+                1.0 / size.0 as f32,
+                1.0 / size.1 as f32,
+            ],
+            camera_right: rgb4(world.x_axis.truncate().into(), 0.0),
+            camera_up: rgb4(world.y_axis.truncate().into(), 0.0),
+            // Zero, like the rest of the atmosphere's fields, while it is off.
+            sky_rays: if self.atmosphere.enabled {
+                sky_rays.inverse().to_cols_array()
+            } else {
+                [0.0; 16]
+            },
+            ..*shared
+        }
+    }
+
+    /// The fields of a frame uniform that every view shares (lights, fog, sky, the
+    /// sun's shadow and the atmosphere), worked out once a frame rather than per view:
+    /// their colours alone take about fifty `powf`.
+    fn shared_frame_uniform(&self) -> FrameUniform {
         let env = &self.environment;
         let shadow = self.shadow_camera();
         let shadow_matrix = Mat4::from_cols_array(&[
             0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 1.0,
         ]) * shadow.view_projection();
-        let world = view.inverse();
         let [penumbra_u, penumbra_v, penumbra_depth, penumbra_steps] =
             penumbra_terms(shadow_matrix, self.sun_shadow.map_size as f32);
         let mut point_lights = [[0.0; 8]; MAX_POINT_LIGHTS];
@@ -2587,11 +2617,9 @@ impl Renderer {
             ),
             None => ([0.0; 4], [0.0; 4]),
         };
+        // The view's own fields stay zero until `view_uniform` places it.
         FrameUniform {
-            view_projection: view_projection.to_cols_array(),
-            view: view.to_cols_array(),
             shadow_matrix: shadow_matrix.to_cols_array(),
-            camera_position: [eye.x, eye.y, eye.z, self.time],
             fog_color,
             fog_range,
             sky_color: rgb4(
@@ -2615,14 +2643,6 @@ impl Renderer {
                 self.sun_shadow.map_size as f32,
                 self.sun_shadow.radius,
             ],
-            viewport: [
-                size.0 as f32,
-                size.1 as f32,
-                1.0 / size.0 as f32,
-                1.0 / size.1 as f32,
-            ],
-            camera_right: rgb4(world.x_axis.truncate().into(), 0.0),
-            camera_up: rgb4(world.y_axis.truncate().into(), 0.0),
             point_lights,
             light_blocks,
             quality: self.quality_uniform(),
@@ -2630,12 +2650,13 @@ impl Renderer {
             penumbra_v,
             penumbra_depth,
             penumbra_steps,
-            ..self.atmosphere_uniform(sky_rays)
+            ..self.atmosphere_uniform()
         }
     }
 
-    /// The atmosphere's fields of a view uniform, all zero while it is off.
-    fn atmosphere_uniform(&self, sky_rays: Mat4) -> FrameUniform {
+    /// The atmosphere's fields of a view uniform, all zero while it is off; its view
+    /// rays (`sky_rays`) are each view's own.
+    fn atmosphere_uniform(&self) -> FrameUniform {
         let a = &self.atmosphere;
         if !a.enabled {
             return FrameUniform::zeroed();
@@ -2671,7 +2692,6 @@ impl Renderer {
             cloud_tiles: [slant.x, slant.y, drift_x, drift_z],
             bounce: rgb4(bounce.into(), 0.0),
             rim: rgb4(rim.into(), 0.0),
-            sky_rays: sky_rays.inverse().to_cols_array(),
             sky_zenith: rgb4(sky(a.zenith), 1.0),
             sky_horizon: rgb4(sky(a.horizon), a.sun_radius.cos()),
             sky_sun: rgb4(hex_to_linear_scaled(a.sun_glow, a.sun_glow_intensity), 0.0),
@@ -2826,8 +2846,7 @@ impl Renderer {
     fn write_view_uniforms(&mut self) {
         let views = self.view_uniforms();
         self.frame.write_views(&self.gpu, &views);
-        let output = self.output_uniform();
-        self.frame.write_output(&self.gpu, output);
+        self.write_output();
         if self.occlusion_on() {
             self.frame
                 .write_occlusion(&self.gpu, &self.occlusion_uniform());
@@ -2837,11 +2856,27 @@ impl Renderer {
         }
     }
 
+    /// Write the output pass's uniform when it differs from the one written last: it
+    /// changes with the theme, the quality, the canvas and a dialog's blur, not from
+    /// frame to frame.
+    fn write_output(&mut self) {
+        let output = self.output_uniform();
+        let written = self
+            .written_output
+            .is_some_and(|written| bytemuck::bytes_of(&written) == bytemuck::bytes_of(&output));
+        if !written {
+            self.frame.write_output(&self.gpu, output);
+            self.written_output = Some(output);
+        }
+    }
+
     /// The frame uniform of each view (`MAIN_VIEW`, `REFLECTION_VIEW`, `SHADOW_VIEW`).
     fn view_uniforms(&self) -> [FrameUniform; VIEW_COUNT] {
         let camera = self.camera();
         let size = self.scene_size();
-        let main = self.frame_uniform(
+        let shared = self.shared_frame_uniform();
+        let main = self.view_uniform(
+            &shared,
             camera.view_projection(),
             camera.view(),
             camera.position,
@@ -2849,7 +2884,8 @@ impl Renderer {
             camera.view_projection(),
         );
         let shadow_camera = self.shadow_camera();
-        let shadow = self.frame_uniform(
+        let shadow = self.view_uniform(
+            &shared,
             shadow_camera.view_projection(),
             shadow_camera.view(),
             shadow_camera.position,
@@ -2862,7 +2898,7 @@ impl Renderer {
                 let size = water.settings.reflection_size.max(1);
                 let rays = camera.projection() * view;
                 let mut mirrored =
-                    self.frame_uniform(projection * view, view, eye, (size, size), rays);
+                    self.view_uniform(&shared, projection * view, view, eye, (size, size), rays);
                 mirrored.haze_shape[2] *= REFLECTED_CLOUDS;
                 mirrored
             }
