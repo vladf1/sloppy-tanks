@@ -92,6 +92,7 @@ web-sys = { workspace = true, features = [
   "HtmlCanvasElement",
   "HtmlElement",
   "HtmlInputElement",
+  "ImageBitmap",
   "ImageData",
   "InputEvent",
   "KeyboardEvent",

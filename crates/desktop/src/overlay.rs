@@ -40,6 +40,159 @@ fn painter(renderer: &Renderer) -> Result<Painter, String> {
     egui_glow::Painter::new(Arc::new(gl), "", None, false).map_err(|error| error.to_string())
 }
 
+/// A page's decoded image waiting for the overlay of its screens' context to upload it,
+/// then the texture it became. Its pixels stay in the browser until they go to the GPU,
+/// never through the Wasm heap, where Battle Setup's 1920×800 tank sheet kept 6 MB for
+/// good. The texture holds the bytes egui would upload for the image (premultiplied as
+/// `assets::decode` leaves them) and samples as its own textures do.
+#[cfg(target_arch = "wasm32")]
+pub struct Upload(std::rc::Rc<std::cell::Cell<Option<Option<egui::TextureId>>>>);
+
+#[cfg(target_arch = "wasm32")]
+impl Upload {
+    /// The texture once uploaded, `Some(None)` if it could not be.
+    pub fn texture(&self) -> Option<Option<egui::TextureId>> {
+        self.0.get()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct PendingUpload {
+    context: egui::Context,
+    image: web_sys::ImageBitmap,
+    upload: std::rc::Weak<std::cell::Cell<Option<Option<egui::TextureId>>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static UPLOADS: std::cell::RefCell<Vec<PendingUpload>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+/// Give `image` to the overlay drawing `context` to upload at its next frame.
+#[cfg(target_arch = "wasm32")]
+pub fn upload(context: &egui::Context, image: web_sys::ImageBitmap) -> Upload {
+    let upload = std::rc::Rc::default();
+    UPLOADS.with_borrow_mut(|uploads| {
+        uploads.push(PendingUpload {
+            context: context.clone(),
+            image,
+            upload: std::rc::Rc::downgrade(&upload),
+        });
+    });
+    context.request_repaint();
+    Upload(upload)
+}
+
+/// The images waiting for `context`'s overlay, taken.
+#[cfg(target_arch = "wasm32")]
+fn take_uploads(context: &egui::Context) -> Vec<PendingUpload> {
+    UPLOADS.with_borrow_mut(|uploads| {
+        uploads
+            .extract_if(.., |pending| pending.context == *context)
+            .collect()
+    })
+}
+
+/// Upload `context`'s waiting images on the WebGPU device and register them with
+/// `painter`, keeping each texture in `textures`.
+#[cfg(all(target_arch = "wasm32", not(feature = "webgl")))]
+fn upload_images(
+    context: &egui::Context,
+    painter: &mut Painter,
+    textures: &mut Vec<wgpu::Texture>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) {
+    for pending in take_uploads(context) {
+        let image = pending.image;
+        if let Some(upload) = pending.upload.upgrade() {
+            let size = wgpu::Extent3d {
+                width: image.width(),
+                height: image.height(),
+                depth_or_array_layers: 1,
+            };
+            // egui-wgpu's own textures' format, and its sampler for `TextureOptions::LINEAR`.
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("overlay image"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            queue.copy_external_image_to_texture(
+                &wgpu::CopyExternalImageSourceInfo {
+                    source: wgpu::ExternalImageSource::ImageBitmap(image.clone()),
+                    origin: wgpu::Origin2d::ZERO,
+                    flip_y: false,
+                },
+                wgpu::CopyExternalImageDestInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                    color_space: wgpu::PredefinedColorSpace::Srgb,
+                    premultiplied_alpha: false,
+                },
+                size,
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let id = painter.register_native_texture(device, &view, wgpu::FilterMode::Linear);
+            textures.push(texture);
+            upload.set(Some(Some(id)));
+            context.request_repaint();
+        }
+        image.close();
+    }
+}
+
+/// Upload `context`'s waiting images on `painter`'s WebGL2 context and register them,
+/// during a canvas frame (`Renderer::present`'s overlay, which leaves uploads unflipped
+/// and the renderer's state to be reclaimed after).
+#[cfg(feature = "webgl")]
+fn upload_images(context: &egui::Context, painter: &mut Painter) {
+    use egui_glow::glow::{self, HasContext};
+    for pending in take_uploads(context) {
+        let image = pending.image;
+        if let Some(upload) = pending.upload.upgrade() {
+            let gl = painter.gl().clone();
+            // egui_glow's own textures' format and parameters for `TextureOptions::LINEAR`.
+            let texture = unsafe { gl.create_texture() }
+                .ok()
+                .inspect(|&texture| unsafe {
+                    gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                    for (parameter, value) in [
+                        (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                        (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+                        (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                        (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                    ] {
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
+                    }
+                    gl.tex_image_2d_with_image_bitmap(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::RGBA8 as i32,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        &image,
+                    );
+                });
+            upload.set(Some(
+                texture.map(|texture| painter.register_native_texture(texture)),
+            ));
+            context.request_repaint();
+        }
+        image.close();
+    }
+}
+
 /// One frame of laid-out UI, ready to draw.
 pub struct Painted {
     primitives: Vec<egui::ClippedPrimitive>,
@@ -58,6 +211,9 @@ pub struct Overlay {
     /// The mouse's last position, in points, where its button lets go.
     #[cfg(target_arch = "wasm32")]
     pointer: Option<egui::Pos2>,
+    /// The textures of the images it uploaded (`upload`), which its painter only views.
+    #[cfg(all(target_arch = "wasm32", not(feature = "webgl")))]
+    images: Vec<wgpu::Texture>,
 }
 
 impl Overlay {
@@ -108,6 +264,8 @@ impl Overlay {
             text_entry,
             #[cfg(target_arch = "wasm32")]
             pointer: None,
+            #[cfg(all(target_arch = "wasm32", not(feature = "webgl")))]
+            images: Vec::new(),
         })
     }
 
@@ -317,6 +475,14 @@ impl Overlay {
     pub fn present(&mut self, renderer: &mut Renderer, mut painted: Painted) {
         let target = renderer.size();
         let (device, queue) = renderer.device();
+        #[cfg(target_arch = "wasm32")]
+        upload_images(
+            &self.context,
+            &mut self.painter,
+            &mut self.images,
+            device,
+            queue,
+        );
         self.update_textures(&mut painted, device, queue);
         let [red, green, blue, _] = crate::ui::theme::BACKDROP.to_normalized_gamma_f32();
         let clear = wgpu::Color {
@@ -338,7 +504,9 @@ impl Overlay {
         let [red, green, blue, _] = crate::ui::theme::BACKDROP.to_normalized_gamma_f32();
         let pixels_per_point = self.pixels_per_point(renderer.size().0, &painted);
         let painter = &mut self.painter;
+        let context = &self.context;
         renderer.present([red, green, blue], |(width, height)| {
+            upload_images(context, painter);
             painter.paint_and_update_textures(
                 [width, height],
                 pixels_per_point,
@@ -349,10 +517,19 @@ impl Overlay {
     }
 }
 
-/// egui_glow's GL objects go with the overlay, before the next engine's.
-#[cfg(feature = "webgl")]
+/// egui_glow's GL objects (the uploaded images' textures among them) go with the
+/// overlay, before the next engine's, and so do the images it had yet to upload.
+#[cfg(target_arch = "wasm32")]
 impl Drop for Overlay {
     fn drop(&mut self) {
+        for pending in take_uploads(&self.context) {
+            pending.image.close();
+        }
+        #[cfg(not(feature = "webgl"))]
+        for texture in self.images.drain(..) {
+            texture.destroy();
+        }
+        #[cfg(feature = "webgl")]
         self.painter.destroy();
     }
 }
