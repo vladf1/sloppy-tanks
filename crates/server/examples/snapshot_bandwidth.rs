@@ -15,7 +15,8 @@
 //! builds can show they replicate identical state. With `SLOPPY_VERIFY=1` every client's
 //! mirror is also compared with the host's own capture after every frame and batch;
 //! `SLOPPY_DUMP=1` writes every message sent; `SLOPPY_SERVER_WINDOW_BITS=<9-15>` limits
-//! the server's compression window as a client's offer can. Results land in the ignored
+//! the server's compression window as a client's offer can; `SLOPPY_PLAYERS=<1-8>` seats
+//! that many players instead of four. Results land in the ignored
 //! `artifacts/performance/snapshot-bandwidth/`. Manual evidence, not a CI gate.
 
 use std::collections::BTreeMap;
@@ -43,7 +44,8 @@ const ROOMS: [(&str, &str); 3] = [
     ("stress-grid", "stress-test"),
     ("scrap-yard", "superstress"),
 ];
-const PLAYERS: usize = 4;
+/// Seated players unless `SLOPPY_PLAYERS` says otherwise (a room seats at most 8).
+const DEFAULT_PLAYERS: usize = 4;
 const DEFAULT_SEED: u32 = 4242;
 const INPUT_SEED: f64 = 77.0;
 /// Host intervals before the measured window (joins, lobby, first baseline): 2 s.
@@ -251,6 +253,11 @@ impl Player {
 }
 
 fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Path) -> Value {
+    let players_count = std::env::var("SLOPPY_PLAYERS")
+        .ok()
+        .map_or(DEFAULT_PLAYERS, |count| {
+            count.parse().expect("a player count")
+        });
     let mut token = 0;
     let mut host = MatchHost::new(MatchHostOptions {
         room_epoch: "traffic-room".into(),
@@ -281,7 +288,7 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
             .map(|bits| bits.parse().expect("window bits are 9 to 15")),
         ..DeflateParams::default()
     };
-    let mut players: Vec<Player> = (0..PLAYERS)
+    let mut players: Vec<Player> = (0..players_count)
         .map(|index| Player {
             name: format!("p{index}"),
             codec: Codec::new(Role::Server, Some(&deflate), usize::MAX),
@@ -365,7 +372,7 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
                 }
             }
         };
-    for index in 0..PLAYERS {
+    for index in 0..players_count {
         let mut join = json!({
             "type": "join",
             "version": PROTOCOL_VERSION,
@@ -444,26 +451,27 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
             .map(|(kind, bytes)| {
                 (
                     kind.clone(),
-                    json!((*bytes as f64 / PLAYERS as f64 / measured_seconds).round()),
+                    json!((*bytes as f64 / players_count as f64 / measured_seconds).round()),
                 )
             })
             .collect::<serde_json::Map<_, _>>()
     };
     let sum = |totals: &BTreeMap<String, u64>| totals.values().sum::<u64>() as f64;
     let simulation = host.simulation.as_ref().expect("a round");
-    let per_client_second = |count: u64| count as f64 / PLAYERS as f64 / measured_seconds;
+    let per_client_second = |count: u64| count as f64 / players_count as f64 / measured_seconds;
     let paths: [u64; 3] = std::array::from_fn(|kind| players.iter().map(|p| p.paths[kind]).sum());
     let path_bytes: u64 = players.iter().map(|p| p.path_bytes).sum();
     let report = json!({
         "room": room,
         "map": map,
         "seed": seed,
+        "players": players_count,
         "tanks": simulation.tanks.len(),
         "covers": simulation.covers.len(),
         "fragments": simulation.fragments.len(),
         "seconds": measured_seconds,
-        "rawBytesPerClientSecond": (sum(&traffic.raw) / PLAYERS as f64 / measured_seconds).round(),
-        "wireBytesPerClientSecond": (sum(&traffic.wire) / PLAYERS as f64 / measured_seconds).round(),
+        "rawBytesPerClientSecond": (sum(&traffic.raw) / players_count as f64 / measured_seconds).round(),
+        "wireBytesPerClientSecond": (sum(&traffic.wire) / players_count as f64 / measured_seconds).round(),
         "rawByType": per_client(&traffic.raw),
         "wireByType": per_client(&traffic.wire),
         "messages": traffic.count,
@@ -481,7 +489,7 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
         "projectileRawShare": path_bytes as f64 / traffic.raw.get("snapshot").copied().unwrap_or(1) as f64,
     });
     println!(
-        "{room} seed {seed}: raw {} B/s, wire {} B/s per client ({:.1}% projectile paths raw); advance {} ms, encode {} ms/interval, decode {} ms/batch",
+        "{room} seed {seed}, {players_count} players: raw {} B/s, wire {} B/s per client ({:.1}% projectile paths raw); advance {} ms, encode {} ms/interval, decode {} ms/batch",
         report["rawBytesPerClientSecond"],
         report["wireBytesPerClientSecond"],
         report["projectileRawShare"].as_f64().unwrap_or(0.0) * 100.0,
