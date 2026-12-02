@@ -151,17 +151,14 @@ fn sun_shadow(world: vec3f, normal: vec3f) -> f32 {
     let position = frame.shadow_matrix * vec4f(world + normal * frame.shadow.y, 1.0);
     let projected = position.xyz / position.w;
     let coord = vec3f(projected.x, 1.0 - projected.y, projected.z + frame.shadow.x);
-    let size = frame.shadow.z;
     // Shadows fade out over the map's last texels rather than stopping at its edge,
-    // where a cliff beyond the fitted box would leave a straight-cut band. Beyond the
-    // map (or its depth) the fade is exactly zero: fully lit, with no taps. Not on
-    // WebGL, whose translation rounded a few pixels of Stress Grid differently with it.
+    // where a cliff beyond the fitted box would leave a straight-cut band. Outside
+    // the box or past the far plane the blend weight is zero, so skip every tap.
     let edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
-    if !LITE {
-        if edge <= 0.0 || coord.z > 1.0 {
-            return 1.0;
-        }
+    if edge <= 0.0 || coord.z > 1.0 {
+        return 1.0;
     }
+    let size = frame.shadow.z;
     let texels = coord.xy * size;
     let base = floor(texels + 0.5);
     let st = texels + 0.5 - base;
@@ -179,18 +176,16 @@ fn sun_shadow(world: vec3f, normal: vec3f) -> f32 {
         }
     }
     sum /= 16.0;
-    let inside = smoothstep(0.0, SHADOW_EDGE_FADE, edge) * select(0.0, 1.0, coord.z <= 1.0);
-    let sunlit = mix(1.0, sum, inside);
-    // The sky fill a cast shadow dims (`shadow_fill`) is read only as
-    // `mix(1, shadow_fill, 1 - sunlit)` and only differs from 1 on ground facing up
-    // (`receiver_normal.y` past 0.5): fully sunlit pixels and walls skip the search and
-    // keep its default of 1, exactly what the search would leave or the mix would show.
+    let inside = smoothstep(0.0, SHADOW_EDGE_FADE, edge);
+    let result = mix(1.0, sum, inside);
+    // `shadow_fill` only dims sky fill on upward-facing ground inside a cast shadow
+    // (`mix(1.0, shadow_fill, 1.0 - sunlit)` and `smoothstep(0.5, 0.8, receiver_normal.y)`).
     if !LITE {
-        if atmosphere_on() && sunlit != 1.0 && receiver_normal.y > 0.5 {
+        if atmosphere_on() && result < 1.0 && receiver_normal.y > 0.5 {
             search_casters(coord, size);
         }
     }
-    return sunlit;
+    return result;
 }
 
 // The share of the shadow map over which shadows fade out toward its edge.
@@ -229,56 +224,60 @@ fn shade_standard(s: Surface, world: vec3f, v: vec3f, geometry_roughness: f32) -
     // whose cast shadow also dims its sky fill (`shadow_fill`): on the rest every term
     // they scale is zero.
     let toward_sun = dot(n, frame.sun_direction.xyz) > 0.0;
-    let shaded = toward_sun || receiver_normal.y > 0.5;
     // WebGL's translation paid for the uniform branch in every lit pixel.
     if LITE {
         if RECEIVE_SHADOW {
-            if shaded {
+            if toward_sun {
                 sunlit = sun_shadow(world, n);
             }
         }
-    } else if material_has(MATERIAL_RECEIVE_SHADOW) && shaded {
+    } else if material_has(MATERIAL_RECEIVE_SHADOW) && (toward_sun || (atmosphere_on() && receiver_normal.y > 0.5)) {
         sunlit = sun_shadow(world, n);
     }
     // Inside a cast shadow, how much of the sky's fill the caster leaves open.
-    let sky_open = mix(1.0, shadow_fill, 1.0 - sunlit);
+    var sky_open = 1.0;
+    if !LITE {
+        sky_open = mix(1.0, shadow_fill, 1.0 - sunlit);
+    }
     // Under a passing cloud the light is the cloud's own white scatter as much as the
     // blue sky, so cloud shade keeps the fill neutral as direct sun does; only cast
     // shadows take its blue.
     let cast_sunlit = sunlit;
-    if atmosphere_on() && toward_sun {
+    if atmosphere_on() && toward_sun && sunlit > 0.0 {
         sunlit *= cloud_shadow(world);
     }
-    let sun = frame.sun_color.rgb * sunlit;
-    add_direct_light(&reflected, frame.sun_direction.xyz, sun, v, n, diffuse, specular, roughness);
     // The seated view looks along its own hull's deck at a grazing angle, where the
     // sky's Fresnel sheen and the sun's glint would bleach the paint to a pale sheet:
     // the nearest few metres reflect less of both and keep their paint.
     let near_view = 1.0 - smoothstep(VIEW_MODEL_NEAR, VIEW_MODEL_FAR, distance(world, frame.camera_position.xyz));
-    if atmosphere_on() {
-        // Satin paint (hulls, containers, vehicles) carries a clear coat: a tight
-        // sun glint along plate edges and decks turned to the light, on top of the
-        // paint's broad sheen, so painted steel reads as metal and its form turns.
-        // Only satin finishes: rougher terrain and walls, and metals, skip it.
-        if s.roughness > 0.38 && s.roughness < 0.66 && s.metalness < 0.45 {
-            let coat = PAINT_GLINT * smoothstep(0.38, 0.45, s.roughness) * (1.0 - smoothstep(0.58, 0.66, s.roughness))
-                * (1.0 - smoothstep(0.25, 0.45, s.metalness)) * (1.0 - near_view);
-            // Its grazing Fresnel is capped: a stylized coat glints toward the sun but
-            // never mirrors a whole deck seen edge-on.
-            let l = frame.sun_direction.xyz;
-            let glint = clamp(dot(n, l), 0.0, 1.0) * brdf_ggx(l, v, n, vec3f(0.04), PAINT_GLINT_F90, PAINT_GLINT_ROUGHNESS);
-            reflected.specular += sun * (glint * coat);
+    if toward_sun && sunlit > 0.0 {
+        let sun = frame.sun_color.rgb * sunlit;
+        add_direct_light(&reflected, frame.sun_direction.xyz, sun, v, n, diffuse, specular, roughness);
+        if atmosphere_on() {
+            // Satin paint (hulls, containers, vehicles) carries a clear coat: a tight
+            // sun glint along plate edges and decks turned to the light, on top of the
+            // paint's broad sheen, so painted steel reads as metal and its form turns.
+            // Only satin finishes: rougher terrain and walls, and metals, skip it.
+            if s.roughness > 0.38 && s.roughness < 0.66 && s.metalness < 0.45 {
+                let coat = PAINT_GLINT * smoothstep(0.38, 0.45, s.roughness) * (1.0 - smoothstep(0.58, 0.66, s.roughness))
+                    * (1.0 - smoothstep(0.25, 0.45, s.metalness)) * (1.0 - near_view);
+                // Its grazing Fresnel is capped: a stylized coat glints toward the sun but
+                // never mirrors a whole deck seen edge-on.
+                let l = frame.sun_direction.xyz;
+                let glint = clamp(dot(n, l), 0.0, 1.0) * brdf_ggx(l, v, n, vec3f(0.04), PAINT_GLINT_F90, PAINT_GLINT_ROUGHNESS);
+                reflected.specular += sun * (glint * coat);
+            }
+            // The sun's glint on wet ground and glossy paint eases toward a ceiling instead
+            // of blowing out: a camera looking toward the sun across puddles and damp
+            // concrete (whose gloss falls in the satin coat's band) saw broad white
+            // sheets with bright rims where their gloss fades, rather than sparkle.
+            // Satin ground (damp concrete, packed earth) facing up eases to a lower
+            // ceiling: the broad lobe of its sheen otherwise lit a whole damp patch as
+            // one pale sheet toward a low sun.
+            let glare = max(max(reflected.specular.r, reflected.specular.g), reflected.specular.b);
+            let satin_ground = smoothstep(0.8, 0.95, n.y) * smoothstep(0.3, 0.4, s.roughness);
+            reflected.specular /= 1.0 + glare / mix(SUN_GLARE_LIMIT, GROUND_GLARE_LIMIT, satin_ground);
         }
-        // The sun's glint on wet ground and glossy paint eases toward a ceiling instead
-        // of blowing out: a camera looking toward the sun across puddles and damp
-        // concrete (whose gloss falls in the satin coat's band) saw broad white
-        // sheets with bright rims where their gloss fades, rather than sparkle.
-        // Satin ground (damp concrete, packed earth) facing up eases to a lower
-        // ceiling: the broad lobe of its sheen otherwise lit a whole damp patch as
-        // one pale sheet toward a low sun.
-        let glare = max(max(reflected.specular.r, reflected.specular.g), reflected.specular.b);
-        let satin_ground = smoothstep(0.8, 0.95, n.y) * smoothstep(0.3, 0.4, s.roughness);
-        reflected.specular /= 1.0 + glare / mix(SUN_GLARE_LIMIT, GROUND_GLARE_LIMIT, satin_ground);
     }
     // The point lights (blast flashes and fires), all four at once in the lanes of
     // vectors: one copy of the code rather than four unrolled ones in every lit
@@ -599,7 +598,9 @@ fn fs_main(input: VertexOut, @builtin(front_facing) front_facing: bool) -> @loca
     // Three's WGSL dFdy is -dpdy (framebuffer Y points down).
     let dpy = -dpdy(input.world);
     let flat_normal = normalize(cross(dpx, dpy));
-    receiver_normal = flat_normal;
+    if !LITE {
+        receiver_normal = flat_normal;
+    }
     var geometry_normal = normalize(input.normal);
     if material_has(MATERIAL_FLAT_SHADING) {
         geometry_normal = flat_normal;
