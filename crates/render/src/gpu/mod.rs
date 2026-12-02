@@ -2963,8 +2963,11 @@ impl Renderer {
         // Only the main view renders at the dynamic scale.
         views[REFLECTION_VIEW].quality[3] = 1.0;
         views[SHADOW_VIEW].quality[3] = 1.0;
-        // The rippled reflection gets no blocker search for its shadows' sky fill.
+        // The rippled reflection gets no blocker search for its shadows' sky fill,
+        // and no ground macro variation (`common.wgsl` `ground_macro`: its relief
+        // map's fetch), which moves its pixels by at most 1/255.
         views[REFLECTION_VIEW].quality[0] = SKIP_BLOCKER_SEARCH;
+        views[REFLECTION_VIEW].ground = [0.0; 4];
         views
     }
 
