@@ -280,6 +280,14 @@ fn main() {
         let mut samples: BTreeMap<&str, Vec<Sample>> = BTreeMap::new();
         let mut frame_hash = DefaultHasher::new();
         let mut pool_hash = DefaultHasher::new();
+        // The pools' records hashed as a set per pool, whatever slots they sit in: an
+        // opaque pool may keep its pieces in any order.
+        let mut pool_set_hash = DefaultHasher::new();
+        let mut set_scratch: Vec<[u32; 20]> = Vec::new();
+        let mut uploaded_before = Vec::new();
+        view.effects
+            .systems
+            .for_each_pool(|pool| uploaded_before.push(pool.uploaded()));
         let mut digests = Vec::new();
         for frame in 0..WARM_UP_FRAMES + MEASURED_FRAMES {
             let measured = frame >= WARM_UP_FRAMES;
@@ -304,20 +312,67 @@ fn main() {
                 digests.push(format!("{digest:016x}"));
                 view.effects.systems.for_each_pool(|pool| {
                     pool_hash.write_usize(pool.len());
+                    pool_set_hash.write_usize(pool.len());
+                    set_scratch.clear();
                     for record in pool.records() {
                         let rows = record.world_rows.iter().chain([&record.tint, &record.data]);
-                        for value in rows.flatten() {
-                            pool_hash.write_u32(value.to_bits());
+                        let mut bits = [0; 20];
+                        for (bit, value) in bits.iter_mut().zip(rows.flatten()) {
+                            *bit = value.to_bits();
+                            pool_hash.write_u32(*bit);
+                        }
+                        set_scratch.push(bits);
+                    }
+                    set_scratch.sort_unstable();
+                    for bits in &set_scratch {
+                        for &bit in bits {
+                            pool_set_hash.write_u32(bit);
                         }
                     }
                 });
             }
+            if frame + 1 == WARM_UP_FRAMES {
+                uploaded_before.clear();
+                view.effects
+                    .systems
+                    .for_each_pool(|pool| uploaded_before.push(pool.uploaded()));
+            }
         }
         let (frame_hash, pool_hash) = (frame_hash.finish(), pool_hash.finish());
+        let pool_set_hash = pool_set_hash.finish();
+        let mut uploads = Vec::new();
+        let mut index = 0;
+        view.effects.systems.for_each_pool(|pool| {
+            uploads.push(pool.uploaded() - uploaded_before[index]);
+            index += 1;
+        });
+        let labels = sloppy_render::effects::looks::pool_descs();
+        let upload_bytes: BTreeMap<String, u64> =
+            labels
+                .iter()
+                .zip(&uploads)
+                .fold(BTreeMap::new(), |mut sum, (desc, records)| {
+                    *sum.entry(desc.label.to_owned()).or_default() += records * 80;
+                    sum
+                });
         let peak = PEAK.load(Relaxed) - start_live;
         println!(
-            "{}: frames {frame_hash:016x} pools {pool_hash:016x}",
+            "{}: frames {frame_hash:016x} pools {pool_hash:016x} pool sets {pool_set_hash:016x}",
             map.as_str()
+        );
+        let total: u64 = upload_bytes.values().sum();
+        println!(
+            "  pool uploads {:.0} B/frame: {}",
+            total as f64 / MEASURED_FRAMES as f64,
+            upload_bytes
+                .iter()
+                .filter(|(_, bytes)| **bytes > 0)
+                .map(|(label, bytes)| format!(
+                    "{label} {:.0}",
+                    *bytes as f64 / MEASURED_FRAMES as f64
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         println!(
             "  heap    {:.2} MB live at GO, peak {:.2} MB above it",
@@ -343,6 +398,8 @@ fn main() {
             "map": map.as_str(),
             "frameHash": format!("{frame_hash:016x}"),
             "poolHash": format!("{pool_hash:016x}"),
+            "poolSetHash": format!("{pool_set_hash:016x}"),
+            "poolUploadBytes": upload_bytes,
             "peakHeapAboveGo": peak,
             "samples": samples,
             "digests": digests,

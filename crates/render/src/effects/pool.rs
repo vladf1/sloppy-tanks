@@ -65,6 +65,8 @@ pub struct PoolBuffer {
     /// Scratch for [`Self::sort_back_to_front`], reserved on its first use.
     sort_keys: Vec<u64>,
     sorted: Vec<InstanceRecord>,
+    /// Records handed to uploads since the pool was made, for measurements.
+    uploaded: u64,
 }
 
 impl PoolBuffer {
@@ -76,6 +78,7 @@ impl PoolBuffer {
             dirty: Vec::with_capacity(MAX_DIRTY_RANGES + 1),
             sort_keys: Vec::new(),
             sorted: Vec::new(),
+            uploaded: 0,
         }
     }
 
@@ -186,8 +189,15 @@ impl PoolBuffer {
             let end = range.end.min(live);
             if range.start < end {
                 upload(range.start, &records[range.start as usize..end as usize]);
+                self.uploaded += u64::from(end - range.start);
             }
         }
+    }
+
+    /// Records handed to `take_dirty`'s uploads since the pool was made (each upload
+    /// writes them whole: 80 bytes a record), for measurements.
+    pub fn uploaded(&self) -> u64 {
+        self.uploaded
     }
 
     fn mark(&mut self, range: Range<u32>) {
