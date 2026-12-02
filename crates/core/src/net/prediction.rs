@@ -8,7 +8,7 @@
 //! the host simulates (shells, blasts, debris, pickups, other players' steering) is
 //! absent; the client corrects for it when the next snapshot arrives.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rapier3d::prelude::*;
@@ -543,6 +543,9 @@ pub struct TankPredictor {
     // order bodies leave and join the world decides its handles and its solver's order,
     // so a hashed order made each run of the same frames predict a little differently.
     covers: BTreeMap<u32, CoverBody>,
+    /// The covers with a [`CoverBody::thin`] shape, which every step checks the hull
+    /// against: a few dozen among hundreds of covers.
+    thin_covers: BTreeSet<u32>,
     tanks: BTreeMap<u32, OtherTank>,
     debris: BTreeMap<u32, DebrisBody>,
     /// Counts scene syncs, to find replicated records that disappeared.
@@ -563,6 +566,7 @@ impl Default for TankPredictor {
             world: arena_world(1.0),
             hull: None,
             covers: BTreeMap::new(),
+            thin_covers: BTreeSet::new(),
             tanks: BTreeMap::new(),
             debris: BTreeMap::new(),
             sync: 0,
@@ -611,8 +615,7 @@ impl TankPredictor {
             let current = self.covers.get(&cover.id).map(|existing| existing.form);
             if current != Some(form) && !self.break_parts(cover.id, form) {
                 let mut layout = None;
-                if let Some(old) = self.covers.remove(&cover.id) {
-                    self.world.remove_body(old.body);
+                if let Some(old) = self.remove_cover(cover.id) {
                     layout = old.layout;
                 }
                 // A structure's layout is built once; a break only changes its parts.
@@ -624,6 +627,10 @@ impl TankPredictor {
                 let body = self.insert_cover(cover, form, layout.as_deref());
                 self.world.bodies[body].user_data = Owner::Cover(cover.id).user_data();
                 let movable = cover.kind.movable();
+                let thin = thin_cover(cover);
+                if thin.is_some() {
+                    self.thin_covers.insert(cover.id);
+                }
                 self.covers.insert(
                     cover.id,
                     CoverBody {
@@ -637,7 +644,7 @@ impl TankPredictor {
                         },
                         layout,
                         cracked: PartSet::EMPTY,
-                        thin: thin_cover(cover),
+                        thin,
                         seen: sync,
                     },
                 );
@@ -661,11 +668,19 @@ impl TankPredictor {
                 .filter(|(_, cover)| cover.seen != sync)
                 .map(|(id, _)| *id),
         );
-        for id in self.gone.drain(..) {
-            if let Some(old) = self.covers.remove(&id) {
-                self.world.remove_body(old.body);
-            }
+        let mut gone = std::mem::take(&mut self.gone);
+        for id in gone.drain(..) {
+            self.remove_cover(id);
         }
+        self.gone = gone;
+    }
+
+    /// Takes a cover out of the predicted world.
+    fn remove_cover(&mut self, id: u32) -> Option<CoverBody> {
+        let old = self.covers.remove(&id)?;
+        self.world.remove_body(old.body);
+        self.thin_covers.remove(&id);
+        Some(old)
     }
 
     /// Takes the parts that broke out of a structure standing as its parts, as the host
@@ -1053,7 +1068,8 @@ impl TankPredictor {
         let Some(hull) = self.hull.as_ref() else {
             return;
         };
-        let body = &self.world.bodies[hull.body];
+        let hull_body = hull.body;
+        let body = &self.world.bodies[hull_body];
         let Some(ram) = RamHull::moving(
             hull.hull.kind,
             from_vector(body.translation()).planar(),
@@ -1062,7 +1078,9 @@ impl TankPredictor {
         ) else {
             return;
         };
-        self.gone.extend(self.covers.iter().filter_map(|(id, cover)| {
+        let covers = &self.covers;
+        self.gone.extend(self.thin_covers.iter().filter_map(|id| {
+            let cover = &covers[id];
             let (at, radius) = cover.thin?;
             // A tree whose stump the host already tore out stands in nothing's way.
             let stands = match cover.form {
@@ -1072,14 +1090,14 @@ impl TankPredictor {
             (stands && ram.meets(at, radius).is_some()).then_some(*id)
         }));
         let struck = self.gone.len() as i32;
-        for id in self.gone.drain(..) {
-            if let Some(old) = self.covers.remove(&id) {
-                self.world.remove_body(old.body);
-            }
+        let mut gone = std::mem::take(&mut self.gone);
+        for id in gone.drain(..) {
+            self.remove_cover(id);
         }
+        self.gone = gone;
         if struck > 0 {
             let kept = ram.speed_kept(struck) as f32;
-            let body = &mut self.world.bodies[hull.body];
+            let body = &mut self.world.bodies[hull_body];
             let velocity = body.linvel();
             body.set_linvel(Vector::new(velocity.x * kept, velocity.y, velocity.z * kept), true);
         }
