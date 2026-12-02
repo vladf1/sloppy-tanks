@@ -278,17 +278,14 @@ fn water_shadow(world: vec3f) -> f32 {
     let position = frame.shadow_matrix * vec4f(world, 1.0);
     let projected = position.xyz / position.w;
     let coord = vec3f(projected.x, 1.0 - projected.y, projected.z + frame.shadow.x);
-    let inside = coord.x >= 0.0 && coord.x <= 1.0 && coord.y >= 0.0 && coord.y <= 1.0 && coord.z <= 1.0;
-    if !inside {
-        return 1.0;
-    }
     let spread = WATER_SHADOW_SPREAD * max(frame.shadow.w, 1.0) / size;
     var sum = 0.0;
     for (var i = 0; i < 4; i++) {
         let corner = vec2f(f32(i & 1), f32(i >> 1u)) * 2.0 - 1.0;
         sum += textureSampleCompareLevel(shadow_map, shadow_sampler, coord.xy + corner * spread, coord.z);
     }
-    return sum * 0.25;
+    let inside = coord.x >= 0.0 && coord.x <= 1.0 && coord.y >= 0.0 && coord.y <= 1.0 && coord.z <= 1.0;
+    return select(1.0, sum * 0.25, inside);
 }
 
 // Tug `i`'s wake added to `tug_wakes`'s `out` (a function of its own, so the loop
@@ -366,28 +363,25 @@ fn fs_water(input: WaterOut) -> @location(0) vec4f {
         + textureSample(water_normals, water_sampler, p / vec2f(8907.0, 9803.0) + vec2f(t / 101.0, t / 97.0))
         + textureSample(water_normals, water_sampler, p / vec2f(1091.0, 1027.0) - vec2f(t / 109.0, t / -113.0)))
         * 0.5 - 1.0;
+    let ripple = textureSample(water_normals, water_sampler, input.world.xz / 3.1 + vec2f(t * 0.031, -t * 0.023)).rgb * 2.0 - 1.0;
     let breakup = textureSample(water_normals, water_sampler, input.world.xz * 0.11 + t * 0.025).r;
+    let lace = textureSample(water_normals, water_sampler, input.world.xz * 0.37 - vec2f(t * 0.04, t * 0.017)).g;
+    // Gusts and slicks: broad, slowly drifting patches where the wind roughens the
+    // water or leaves it glassy, so the ripple tile never reads as a grid.
+    let gust_a = textureSample(water_normals, water_sampler, input.world.xz / 173.0 + vec2f(t * 0.0021, t * 0.0013)).r;
+    let gust_b = textureSample(water_normals, water_sampler, vec2f(input.world.z, -input.world.x) / 91.0 - vec2f(t * 0.0017, 0.0)).g;
     // How much water one pixel spans: fine foam lace and glitter fade out where
     // they would only shimmer.
     let footprint = length(fwidth(input.world));
-    // The shore mode is uniform, so the harbor's own samples may sit under it.
     let harbor = water.shore.x < 0.5;
-    var ripple = vec3f(0.0);
-    var lace = 0.0;
-    var gust = 0.5;
+    let gust = select(0.5, smoothstep(0.38, 0.62, gust_a * 0.6 + gust_b * 0.4), harbor);
     var wake = vec3f(0.0);
     if harbor {
-        ripple = textureSample(water_normals, water_sampler, input.world.xz / 3.1 + vec2f(t * 0.031, -t * 0.023)).rgb * 2.0 - 1.0;
-        lace = textureSample(water_normals, water_sampler, input.world.xz * 0.37 - vec2f(t * 0.04, t * 0.017)).g;
-        // Gusts and slicks: broad, slowly drifting patches where the wind roughens the
-        // water or leaves it glassy, so the ripple tile never reads as a grid.
-        let gust_a = textureSample(water_normals, water_sampler, input.world.xz / 173.0 + vec2f(t * 0.0021, t * 0.0013)).r;
-        let gust_b = textureSample(water_normals, water_sampler, vec2f(input.world.z, -input.world.x) / 91.0 - vec2f(t * 0.0017, 0.0)).g;
-        gust = smoothstep(0.38, 0.62, gust_a * 0.6 + gust_b * 0.4);
         wake = tug_wakes(input.world.xz, frame.camera_position.w);
     }
     let strength = water.settings.z * select(1.0, mix(0.45, 1.25, gust) * (1.0 + wake.y * 0.8 + wake.z * 0.6), harbor);
     let normal = normalize(noise.xzy * vec3f(strength, 1.0, strength));
+    let glitter_normal = normalize(normal + ripple.xzy * vec3f(0.35, 0.0, 0.35));
     let world_to_eye = frame.camera_position.xyz - input.world;
     let eye = normalize(world_to_eye);
     let sun = water.sun_direction.xyz;
@@ -403,6 +397,12 @@ fn fs_water(input: WaterOut) -> @location(0) vec4f {
     // spreads into a broad glitter path down the water toward it.
     let specular = pow(max(0.0, dot(eye, normalize(reflect(-sun, glint_normal)))), mix(100.0, 16.0, blurred))
         * sun_color * mix(2.0, 0.42, blurred);
+    // Glitter: tiny facets of the fast ripples catch the sun one by one.
+    let facet = max(0.0, dot(eye, normalize(reflect(-sun, glitter_normal))));
+    // Where one pixel spans many ripples their sparkle would only shimmer in a
+    // pattern of the ripple tile, so it fades out with distance.
+    let glitter = pow(facet, 1400.0) * 14.0 * sun_color * select(0.0, 0.5 + gust, harbor)
+        * (1.0 - smoothstep(0.12, 0.45, footprint));
     let diffuse = max(dot(sun, normal), 0.0) * sun_color * 0.5;
     let distortion = glint_normal.xz * (0.001 + 1.0 / length(world_to_eye)) * water.settings.y;
     let screen = input.clip.xy * frame.viewport.zw;
@@ -455,19 +455,12 @@ fn fs_water(input: WaterOut) -> @location(0) vec4f {
         // the sky above whatever stands on the shore, so a far hillside never
         // mirrors one to one.
         let far = smoothstep(HARBOR_GLOSSY_NEAR, HARBOR_GLOSSY_FAR, length(world_to_eye));
-        // Nearer than the glossy range the streak taps all read `mirror` itself.
-        var ahead = mirror;
-        var behind = mirror;
-        var further_ahead = mirror;
-        var further_behind = mirror;
-        if far > 0.0 {
-            let smear = vec2f(normal.x * 0.004, HARBOR_SMEAR) * far;
-            ahead = textureSampleLevel(reflection, reflection_sampler, mirror_uv + smear, 0.0);
-            behind = textureSampleLevel(reflection, reflection_sampler, mirror_uv - smear, 0.0);
-            further_ahead = textureSampleLevel(reflection, reflection_sampler, mirror_uv + smear * 2.3, 0.0);
-            further_behind = textureSampleLevel(reflection, reflection_sampler, mirror_uv - smear * 2.3, 0.0);
-        }
-        let streaked = mirrored_haze(mirror * 0.3 + ahead * 0.22 + behind * 0.22 + further_ahead * 0.13 + further_behind * 0.13,
+        let smear = vec2f(normal.x * 0.004, HARBOR_SMEAR) * far;
+        let streaked = mirrored_haze(mirror * 0.3
+            + textureSampleLevel(reflection, reflection_sampler, mirror_uv + smear, 0.0) * 0.22
+            + textureSampleLevel(reflection, reflection_sampler, mirror_uv - smear, 0.0) * 0.22
+            + textureSampleLevel(reflection, reflection_sampler, mirror_uv + smear * 2.3, 0.0) * 0.13
+            + textureSampleLevel(reflection, reflection_sampler, mirror_uv - smear * 2.3, 0.0) * 0.13,
             input.world, water.shore.z);
         var reflected = streaked;
         if atmosphere_on() {
@@ -495,13 +488,6 @@ fn fs_water(input: WaterOut) -> @location(0) vec4f {
         // In the shade of a hull or crane the sun's glints and its light through the
         // swell go out; the mirrored sky stays.
         let sunlit = min(water_shadow(input.world), 1.0 - hull_shade(input.world.xz) * 0.9);
-        // Glitter: tiny facets of the fast ripples catch the sun one by one.
-        let glitter_normal = normalize(normal + ripple.xzy * vec3f(0.35, 0.0, 0.35));
-        let facet = max(0.0, dot(eye, normalize(reflect(-sun, glitter_normal))));
-        // Where one pixel spans many ripples their sparkle would only shimmer in a
-        // pattern of the ripple tile, so it fades out with distance.
-        let glitter = pow(facet, 1400.0) * 14.0 * sun_color * (0.5 + gust)
-            * (1.0 - smoothstep(0.12, 0.45, footprint));
         let albedo = mix(scatter * mix(WATER_SHADE, 1.0, sunlit), reflected * mix(0.75, 1.0, sunlit) + specular * sunlit, mirror_weight)
             + glitter * sunlit;
         // Foam: a crisp line where the water slaps every face, a broken collar
@@ -567,19 +553,18 @@ fn fs_water(input: WaterOut) -> @location(0) vec4f {
         // The buoys: a collar where the swell laps each float, rings spreading
         // off it as it rides the swell, and the tide's short wake trailing
         // downstream, so the marks sit in moving water.
-        var buoy_d2 = 1e6;
+        var buoy_d = 1e3;
         var buoy_rel = vec2f(0.0);
         for (var i = 0; i < 8; i++) {
             let rel = input.world.xz - BUOYS[i];
-            let d2 = dot(rel, rel);
-            if d2 < buoy_d2 {
-                buoy_d2 = d2;
+            let d = length(rel);
+            if d < buoy_d {
+                buoy_d = d;
                 buoy_rel = rel;
             }
         }
         var buoy_foam = 0.0;
-        if buoy_d2 < 144.0 {
-            let buoy_d = length(buoy_rel);
+        if buoy_d < 12.0 {
             let off = buoy_d - BUOY_RADIUS;
             let lap = 1.0 - smoothstep(0.05, 0.35 + breakup * 0.35, off);
             let rings = smoothstep(0.7, 0.95, sin(off * 3.0 - t * 1.8) * 0.5 + 0.5)

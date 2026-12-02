@@ -105,67 +105,56 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // thin mullions and spandrels, ribbon glazing in bands, or the small windows
     // of flats over balcony slabs. Each style has its own bay and floor pitch and
     // pane, so the towers never share one grid.
-    // Each part runs only its own kind's work, which elsewhere left the colour as it
-    // was; every derivative is taken first, while the whole quad runs together.
     let walls = abs(n.y) < 0.5;
     let facade = select(0.0, 1.0, f.uv.y > 5.0 && f.uv.y < 15.0 && walls);
     let style = u32(clamp(f.uv.y - 9.5, 0.0, 3.0));
     let pitch = SHORE_FACADE_PITCH[style];
+    let pane_box = SHORE_FACADE_PANE[style];
     let window_cell = vec2f(across / pitch.x, (f.world.y - SHORE_SEA_LEVEL) / pitch.y);
     let window_aa = fwidth(window_cell) * 0.75;
-    var albedo = f.vertex_color.rgb;
-    // The sky the glazing mirrors, and the lit offices.
-    var glass_light = vec3f(0.0);
-    var lit_window = 0.0;
-    if facade > 0.0 {
-        let pane_box = SHORE_FACADE_PANE[style];
-        let pane_at = fract(window_cell);
-        // Where a pixel spans a bay the panes blend to their share of the wall, so a
-        // far facade reads as a tone, not a crawling grid.
-        let pane_share = (pane_box.y - pane_box.x) * (pane_box.w - pane_box.z);
-        let pane_sharp = smoothstep(pane_box.x - window_aa.x, pane_box.x + window_aa.x, pane_at.x)
-            * (1.0 - smoothstep(pane_box.y - window_aa.x, pane_box.y + window_aa.x, pane_at.x))
-            * smoothstep(pane_box.z - window_aa.y, pane_box.z + window_aa.y, pane_at.y)
-            * (1.0 - smoothstep(pane_box.w - window_aa.y, pane_box.w + window_aa.y, pane_at.y));
-        let pane = mix(pane_sharp, pane_share, smoothstep(0.25, 0.6, max(window_aa.x, window_aa.y)));
-        let tower_tone = f.uv.x;
-        let window_hash = shore_hash(floor(window_cell) + vec2f(3.0, 9.0) + tower_tone * 61.0);
-        let blinds = step(0.78 - tower_tone * 0.2, window_hash.x) * select(1.0, 0.4, style == 1u);
-        // The low sun has some offices lit already: a scatter of warm windows,
-        // more in some towers than others, that shine through the haze.
-        lit_window = pane_sharp * facade * step(0.93 - tower_tone * 0.05, window_hash.y) * (1.0 - blinds);
-        // Glass mirrors the sky behind the eye off the wall's plane: warm toward the
-        // sun, cooler away from it, paler up the tower where it sees more sky.
-        let eye_ray = normalize(f.world - frame.camera_position.xyz);
-        let mirrored = reflect(eye_ray, n);
-        let sky_seen = sky_gradient(normalize(vec3f(mirrored.x, abs(mirrored.y) * 0.5 + 0.08, mirrored.z)));
-        let glass_tint = mix(vec3f(0.85, 0.92, 1.0), vec3f(1.0, 0.95, 0.86), tower_tone);
-        let glass_height = smoothstep(0.0, 60.0, f.world.y);
-        // Punched windows sit deep in their reveals and see less of the sky than a
-        // flush curtain wall does.
-        let reveal = select(0.7, 1.0, style == 1u);
-        let glass = sky_seen * glass_tint * mix(0.2, 0.36, glass_height) * mix(0.6, 1.0, pane_at.y) * reveal
-            + vec3f(0.006, 0.01, 0.014);
-        let glazing = pane * facade * (1.0 - blinds * 0.6);
-        glass_light = glass * glazing;
-        // Balcony slabs of the flats cast a dark band under each floor.
-        let balcony = select(0.0, 1.0, style == 3u) * facade
-            * (1.0 - smoothstep(0.1, 0.16 + window_aa.y, pane_at.y)) * (1.0 - smoothstep(0.25, 0.6, window_aa.y));
-        // The panes themselves are dark: what shows in them is the mirrored sky,
-        // added after the lighting below.
-        albedo = mix(albedo, vec3f(0.025, 0.028, 0.03), glazing * 0.85);
-        albedo = albedo * (1.0 - balcony * 0.45);
-    }
+    let pane_at = fract(window_cell);
+    // Where a pixel spans a bay the panes blend to their share of the wall, so a
+    // far facade reads as a tone, not a crawling grid.
+    let pane_share = (pane_box.y - pane_box.x) * (pane_box.w - pane_box.z);
+    let pane_sharp = smoothstep(pane_box.x - window_aa.x, pane_box.x + window_aa.x, pane_at.x)
+        * (1.0 - smoothstep(pane_box.y - window_aa.x, pane_box.y + window_aa.x, pane_at.x))
+        * smoothstep(pane_box.z - window_aa.y, pane_box.z + window_aa.y, pane_at.y)
+        * (1.0 - smoothstep(pane_box.w - window_aa.y, pane_box.w + window_aa.y, pane_at.y));
+    let pane = mix(pane_sharp, pane_share, smoothstep(0.25, 0.6, max(window_aa.x, window_aa.y)));
+    let tower_tone = f.uv.x;
+    let window_hash = shore_hash(floor(window_cell) + vec2f(3.0, 9.0) + tower_tone * 61.0);
+    let blinds = step(0.78 - tower_tone * 0.2, window_hash.x) * select(1.0, 0.4, style == 1u);
+    // The low sun has some offices lit already: a scatter of warm windows,
+    // more in some towers than others, that shine through the haze.
+    let lit_window = pane_sharp * facade * step(0.93 - tower_tone * 0.05, window_hash.y) * (1.0 - blinds);
+    // Glass mirrors the sky behind the eye off the wall's plane: warm toward the
+    // sun, cooler away from it, paler up the tower where it sees more sky.
+    let eye_ray = normalize(f.world - frame.camera_position.xyz);
+    let mirrored = reflect(eye_ray, n);
+    let sky_seen = sky_gradient(normalize(vec3f(mirrored.x, abs(mirrored.y) * 0.5 + 0.08, mirrored.z)));
+    let glass_tint = mix(vec3f(0.85, 0.92, 1.0), vec3f(1.0, 0.95, 0.86), tower_tone);
+    let glass_height = smoothstep(0.0, 60.0, f.world.y);
+    // Punched windows sit deep in their reveals and see less of the sky than a
+    // flush curtain wall does.
+    let reveal = select(0.7, 1.0, style == 1u);
+    let glass = sky_seen * glass_tint * mix(0.2, 0.36, glass_height) * mix(0.6, 1.0, pane_at.y) * reveal
+        + vec3f(0.006, 0.01, 0.014);
+    let glazing = pane * facade * (1.0 - blinds * 0.6);
+    // Balcony slabs of the flats cast a dark band under each floor.
+    let balcony = select(0.0, 1.0, style == 3u) * facade
+        * (1.0 - smoothstep(0.1, 0.16 + window_aa.y, pane_at.y)) * (1.0 - smoothstep(0.25, 0.6, window_aa.y));
+    // The panes themselves are dark: what shows in them is the mirrored sky,
+    // added after the lighting below.
+    var albedo = mix(f.vertex_color.rgb, vec3f(0.025, 0.028, 0.03), glazing * 0.85);
+    albedo = albedo * (1.0 - balcony * 0.45);
     // Container stacks: every tier and 6 m bay its own box, in a line's paint,
     // with dark seams between them.
+    let box_cell = floor(vec2f(across / 6.1, f.world.y / 2.6));
+    let box_paint = SHORE_BOXES[u32(shore_hash(box_cell + vec2f(11.0, 5.0)).x * 6.0) % 6u];
+    let seam = max(smoothstep(0.86, 0.95, abs(fract(f.world.y / 2.6) - 0.5) * 2.0),
+        smoothstep(0.9, 0.97, abs(fract(across / 6.1) - 0.5) * 2.0));
     let stack = select(0.0, 1.0, f.uv.y > 15.0 && f.uv.y < 25.0);
-    if stack > 0.0 {
-        let box_cell = floor(vec2f(across / 6.1, f.world.y / 2.6));
-        let box_paint = SHORE_BOXES[u32(shore_hash(box_cell + vec2f(11.0, 5.0)).x * 6.0) % 6u];
-        let seam = max(smoothstep(0.86, 0.95, abs(fract(f.world.y / 2.6) - 0.5) * 2.0),
-            smoothstep(0.9, 0.97, abs(fract(across / 6.1) - 0.5) * 2.0));
-        albedo = mix(albedo, box_paint * select(0.8, 1.0, walls) * (1.0 - seam * 0.6), stack);
-    }
+    albedo = mix(albedo, box_paint * select(0.8, 1.0, walls) * (1.0 - seam * 0.6), stack);
     // Countryside on the headlands' green (flagged by its uv, and only where
     // the painted ground is green, not the beach, the rock or the quays): broad
     // dry and lush grass, a patchwork of fields with hedgerows on the gentle
@@ -176,6 +165,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let terrain = select(0.0, 1.0, f.uv.y > 25.0 && f.uv.y < 35.0)
         * smoothstep(0.004, 0.03, f.vertex_color.g - f.vertex_color.r);
     let shore_footprint = length(fwidth(f.world));
+    let dry = shore_noise(ground / 61.0) * 0.6 + shore_noise(ground / 23.0 + 5.0) * 0.4;
     let woods = shore_noise(ground / 34.0 + 11.0) * 0.8 + shore_noise(ground / 11.0 + 3.0) * 0.2;
     // The woods climb from the hollows to a ragged tree line short of the
     // crests, which stay open grass and scree, so every ridge reads as a
@@ -185,47 +175,44 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let crown_noise = shore_noise(ground / 4.2) * 0.6 + shore_noise(ground / 1.6 + 7.0) * 0.4;
     let woods_edge = woods * 0.8 + slope * 0.3 + 0.17 - (1.0 - treeline) * 0.55 + (crown_noise - 0.5) * 0.2;
     let woods_aa = max(fwidth(woods_edge), 1e-4) + 0.012;
-    if terrain > 0.0 {
-        let forest = smoothstep(0.5 - woods_aa, 0.5 + woods_aa, woods_edge);
-        // The canopy as massed crowns: clumps a few trees across, each rounded
-        // toward the sun by the slope of its own noise (a lit sunward flank, a
-        // shaded lee), so the woods read in merged masses of value with no outline
-        // round any one crown; a finer grain of single crowns only where a pixel can
-        // resolve it. Worked out only where the woods stand.
-        var crowns = 0.5;
-        if forest * terrain > 0.0 {
-            let toward_sun = normalize(frame.sun_direction.xz + vec2f(1e-4)) * SHORE_CLUMP_STEP;
-            let clump_at = ground / SHORE_CLUMP;
-            let clump = shore_noise(clump_at) * 0.6 + shore_noise(clump_at * 2.7 + 5.0) * 0.4;
-            let sunward = shore_noise(clump_at + toward_sun) * 0.6 + shore_noise((clump_at + toward_sun) * 2.7 + 5.0) * 0.4;
-            let facing = clamp((clump - sunward) * 7.0 + 0.5, 0.0, 1.0);
-            let grain = mix(0.5, crown_noise, 1.0 - smoothstep(0.35, 1.4, shore_footprint / SHORE_CROWN));
-            // Hollows between the clumps sink into shade.
-            let hollow = smoothstep(0.3, 0.55, clump);
-            crowns = mix(0.36, 0.64, facing) * mix(0.8, 1.06, hollow) + (grain - 0.5) * 0.75;
-        }
-        let dry = shore_noise(ground / 61.0) * 0.6 + shore_noise(ground / 23.0 + 5.0) * 0.4;
-        var land = f.vertex_color.rgb * mix(vec3f(0.88, 1.0, 0.86), vec3f(1.2, 1.1, 0.72), smoothstep(0.45, 0.8, dry));
-        let field_at = vec2f(ground.x * 0.83 - ground.y * 0.56, ground.x * 0.56 + ground.y * 0.83) / SHORE_FIELD;
-        let field = shore_hash(floor(field_at) + vec2f(7.0, 19.0));
-        let field_to_edge = (0.5 - abs(fract(field_at) - 0.5)) * SHORE_FIELD;
-        let field_edge = min(field_to_edge.x, field_to_edge.y);
-        let fields = step(0.3, field.x) * smoothstep(0.16, 0.1, slope) * (1.0 - forest);
-        let crop = SHORE_CROPS[u32(field.y * 4.0) % 4u] * mix(0.85, 1.12, field.z)
-            * mix(0.92, 1.06, shore_noise(field_at * vec2f(40.0, 3.0)));
-        let hedge = 1.0 - smoothstep(0.6, 1.6 + shore_footprint, field_edge);
-        land = mix(land, crop, fields * 0.75);
-        land = mix(land, SHORE_FOREST * 1.3, hedge * fields);
-        // Crowns: deep shade between them, and sunlit tops a warmer green.
-        let crown_lit = smoothstep(0.25, 0.75, crowns);
-        land = mix(land, SHORE_FOREST * mix(vec3f(0.45), vec3f(2.1, 2.0, 1.5), crown_lit), forest);
-        let rock = smoothstep(0.3, 0.46, slope + (shore_noise(ground / 7.0) - 0.5) * 0.25) * (1.0 - forest * 0.6);
-        let strata = 0.82 + 0.18 * sin(f.world.y * 1.6 + shore_noise(ground / 9.0) * 3.0);
-        land = mix(land, SHORE_ROCK * strata, rock);
-        // Grass seen across a bay is never lime: its green greys a little.
-        land = mix(vec3f(dot(land, SHORE_LUMA)), land, SHORE_GRASS_SATURATION);
-        albedo = mix(albedo, land, terrain);
+    let forest = smoothstep(0.5 - woods_aa, 0.5 + woods_aa, woods_edge);
+    // The canopy as massed crowns: clumps a few trees across, each rounded
+    // toward the sun by the slope of its own noise (a lit sunward flank, a
+    // shaded lee), so the woods read in merged masses of value with no outline
+    // round any one crown; a finer grain of single crowns only where a pixel can
+    // resolve it. Worked out only where the woods stand.
+    var crowns = 0.5;
+    if forest * terrain > 0.0 {
+        let toward_sun = normalize(frame.sun_direction.xz + vec2f(1e-4)) * SHORE_CLUMP_STEP;
+        let clump_at = ground / SHORE_CLUMP;
+        let clump = shore_noise(clump_at) * 0.6 + shore_noise(clump_at * 2.7 + 5.0) * 0.4;
+        let sunward = shore_noise(clump_at + toward_sun) * 0.6 + shore_noise((clump_at + toward_sun) * 2.7 + 5.0) * 0.4;
+        let facing = clamp((clump - sunward) * 7.0 + 0.5, 0.0, 1.0);
+        let grain = mix(0.5, crown_noise, 1.0 - smoothstep(0.35, 1.4, shore_footprint / SHORE_CROWN));
+        // Hollows between the clumps sink into shade.
+        let hollow = smoothstep(0.3, 0.55, clump);
+        crowns = mix(0.36, 0.64, facing) * mix(0.8, 1.06, hollow) + (grain - 0.5) * 0.75;
     }
+    var land = f.vertex_color.rgb * mix(vec3f(0.88, 1.0, 0.86), vec3f(1.2, 1.1, 0.72), smoothstep(0.45, 0.8, dry));
+    let field_at = vec2f(ground.x * 0.83 - ground.y * 0.56, ground.x * 0.56 + ground.y * 0.83) / SHORE_FIELD;
+    let field = shore_hash(floor(field_at) + vec2f(7.0, 19.0));
+    let field_to_edge = (0.5 - abs(fract(field_at) - 0.5)) * SHORE_FIELD;
+    let field_edge = min(field_to_edge.x, field_to_edge.y);
+    let fields = step(0.3, field.x) * smoothstep(0.16, 0.1, slope) * (1.0 - forest);
+    let crop = SHORE_CROPS[u32(field.y * 4.0) % 4u] * mix(0.85, 1.12, field.z)
+        * mix(0.92, 1.06, shore_noise(field_at * vec2f(40.0, 3.0)));
+    let hedge = 1.0 - smoothstep(0.6, 1.6 + shore_footprint, field_edge);
+    land = mix(land, crop, fields * 0.75);
+    land = mix(land, SHORE_FOREST * 1.3, hedge * fields);
+    // Crowns: deep shade between them, and sunlit tops a warmer green.
+    let crown_lit = smoothstep(0.25, 0.75, crowns);
+    land = mix(land, SHORE_FOREST * mix(vec3f(0.45), vec3f(2.1, 2.0, 1.5), crown_lit), forest);
+    let rock = smoothstep(0.3, 0.46, slope + (shore_noise(ground / 7.0) - 0.5) * 0.25) * (1.0 - forest * 0.6);
+    let strata = 0.82 + 0.18 * sin(f.world.y * 1.6 + shore_noise(ground / 9.0) * 3.0);
+    land = mix(land, SHORE_ROCK * strata, rock);
+    // Grass seen across a bay is never lime: its green greys a little.
+    land = mix(vec3f(dot(land, SHORE_LUMA)), land, SHORE_GRASS_SATURATION);
+    albedo = mix(albedo, land, terrain);
     var hemisphere = mix(frame.ground_color.rgb, frame.sky_color.rgb, n.y * 0.5 + 0.5);
     // The far pines (flagged by their uv) are lit mostly by the sky: a crown
     // seen across the bay is a dark mass, and the sun catching the edges of
@@ -275,21 +262,17 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // more light than the shaded slopes round them and glowed as pale cut-outs
     // against the hills, where a wood seen across a bay is a dark mass.
     let sun = max(dot(n, frame.sun_direction.xyz), 0.0) * frame.sun_color.rgb * (1.0 - tree);
-    let lit = albedo * (sun + hemisphere * (1.0 - tree * 0.7)) * 0.3183099 + glass_light;
+    let lit = albedo * (sun + hemisphere * (1.0 - tree * 0.7)) * 0.3183099 + glass * glazing;
     let distance = length(frame.camera_position.xyz - f.world);
     let lift = smoothstep(0.0, 60.0, f.world.y) * SHORE_HAZE_LIFT;
     let haze = (1.0 - exp2(-max(distance - SHORE_HAZE_CLEAR, 0.0) / SHORE_HAZE_DISTANCE)) * (1.0 - lift);
     var horizon = frame.sky_color.rgb * 0.3183099;
-    // The eye's ray to the shore and the sky's gradient along it, which both hazes
-    // below take (the shore lies hundreds of metres off, never within a millimetre).
-    let ray_out = (f.world - frame.camera_position.xyz) / max(distance, 1e-3);
-    var sky_out = vec3f(0.0);
     if atmosphere_on() {
-        sky_out = sky_gradient(ray_out);
         // The scene's own aerial perspective: thin haze cools and darkens the
         // near headlands, thick haze melts the ranges into the sky behind them,
         // so the layers recede in steps of value and saturation.
-        horizon = haze_tint_over(sky_out, ray_out, haze);
+        let ray_out = (f.world - frame.camera_position.xyz) / max(distance, 1e-3);
+        horizon = haze_tint(ray_out, haze);
         // Across the bay the air takes the colour of the sky low behind the
         // coast, so the headlands warm toward the evening glow as they recede
         // instead of turning a blue that fights it.
@@ -313,8 +296,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     if atmosphere_on() {
         // The scene's low sea mist: thick at the waterline and thinning up the
         // slopes, so the headlands rise out of it with clear green crests.
+        let ray = (f.world - frame.camera_position.xyz) / max(distance, 1e-4);
         let mist = frame.haze_far.w * SHORE_MIST * exp(-max(f.world.y, 0.0) / MIST_HEIGHT) * (1.0 - tree * 0.6);
-        hazed = mix(hazed, haze_tint_over(sky_out, ray_out, mist), mist);
+        hazed = mix(hazed, haze_tint(ray, mist), mist);
     }
     // The painted warning lights are flagged by their vertex colour, since the
     // albedo above is repainted for the countryside and containers.

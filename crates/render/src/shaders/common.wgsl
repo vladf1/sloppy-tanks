@@ -289,16 +289,8 @@ const SKY_HORIZON_EXPONENT: f32 = 3.2;
 // blurs the halo away), which also keeps the largest surface variants, which inline
 // it beside the haze's full sky, small enough for WebGL's Metal translation.
 fn sky_dome(direction: vec3f) -> vec3f {
-    return sky_dome_toward(direction, sky_toward_horizon(direction));
-}
-
-// How far toward the horizon's brightness `direction` looks, 0 overhead to 1 level.
-fn sky_toward_horizon(direction: vec3f) -> f32 {
-    return pow(1.0 - clamp(direction.y, 0.0, 1.0), SKY_HORIZON_EXPONENT);
-}
-
-// `sky_dome` with its `sky_toward_horizon`, which `sky_gradient` needs too.
-fn sky_dome_toward(direction: vec3f, toward_horizon: f32) -> vec3f {
+    let up = clamp(direction.y, 0.0, 1.0);
+    let toward_horizon = pow(1.0 - up, SKY_HORIZON_EXPONENT);
     let sky = mix(frame.sky_zenith.rgb, frame.sky_horizon.rgb, toward_horizon);
     let sunward = dot(normalize(direction.xz + vec2f(1e-5)), frame.sun_heading.xy) * 0.5 + 0.5;
     return sky * (1.0 + SKY_SUNWARD_GAIN * (sunward * sunward - 0.4) * (0.35 + 0.65 * toward_horizon));
@@ -308,16 +300,11 @@ fn sky_dome_toward(direction: vec3f, toward_horizon: f32) -> vec3f {
 // with a broad warm glow along the sunward horizon. Distant surfaces fade into it, so
 // far hills meet the horizon without a seam.
 fn sky_gradient(direction: vec3f) -> vec3f {
-    let toward_horizon = sky_toward_horizon(direction);
-    let sky = sky_dome_toward(direction, toward_horizon);
+    let sky = sky_dome(direction);
+    let toward_horizon = pow(1.0 - clamp(direction.y, 0.0, 1.0), SKY_HORIZON_EXPONENT);
     let sun = max(dot(direction, frame.sun_direction.xyz), 0.0);
-    // Its powers by squaring rather than pow's logarithm and exponential.
-    let sun2 = sun * sun;
-    let sun4 = sun2 * sun2;
-    let sun8 = sun4 * sun4;
-    let sun16 = sun8 * sun8;
-    let halo = sun8 * (0.1 + 0.4 * toward_horizon) + sun16 * sun16 * sun16 * 0.5
-        + SKY_SUNWARD_WARMTH * sun * sqrt(sun) * toward_horizon;
+    let halo = pow(sun, 8.0) * (0.1 + 0.4 * toward_horizon) + pow(sun, 48.0) * 0.5
+        + SKY_SUNWARD_WARMTH * pow(sun, 1.5) * toward_horizon;
     // Around the sun the blue gives way to the sun's own hue before its light adds
     // on top: warm light added over blue alone mixes to pink and lavender.
     let sun_hue = frame.sky_sun.rgb / max(dot(frame.sky_sun.rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
