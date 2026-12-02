@@ -210,82 +210,107 @@ pub struct MovingBody {
     pub spin: Point3,
 }
 
-impl MovingBody {
-    /// The awake movable cover and solid debris within [`MOVING_BODY_REACH`] of the live
-    /// tank at `tank_index`, nearest first, at most [`MAX_MOVING_BODIES`].
-    pub fn capture_near(simulation: &Simulation, tank_index: usize, out: &mut Vec<MovingBody>) {
+/// One awake body [`MovingBody::capture_near`] may send, and where it is on the plane.
+#[derive(Clone, Copy, Debug)]
+struct MovingCandidate {
+    body: MovingBody,
+    place: Vec2,
+}
+
+/// The awake movable cover and solid debris of one tick, in the order
+/// [`MovingBody::capture_near`] lists them, read once for every seat a batch goes to:
+/// most bodies sleep, so each seat then measures only the few that move.
+#[derive(Clone, Debug, Default)]
+pub struct MovingBodies {
+    candidates: Vec<MovingCandidate>,
+    /// Distances to one seat's hull, while its bodies are sorted, and the nearest.
+    gaps: Vec<(u64, usize)>,
+    nearest: Vec<MovingBody>,
+}
+
+impl MovingBodies {
+    /// Reads the awake bodies of `simulation` as it stands.
+    pub fn collect(&mut self, simulation: &Simulation) {
+        self.candidates.clear();
+        let candidates = &mut self.candidates;
+        // A cottage's loose parts hang off the ground centre of the cottage they fell
+        // from: they are as far as their centre of mass.
+        let mut awake = |kind: BodyKind, id: u32, handle: RigidBodyHandle, loose_parts: bool| {
+            let Some(body) = simulation.world.bodies.get(handle) else {
+                return;
+            };
+            if body.is_sleeping() {
+                return;
+            }
+            let place = from_vector(if loose_parts {
+                body.center_of_mass()
+            } else {
+                body.translation()
+            })
+            .planar();
+            candidates.push(MovingCandidate {
+                body: MovingBody {
+                    kind,
+                    id,
+                    velocity: from_vector(body.linvel()),
+                    spin: from_vector(body.angvel()),
+                },
+                place,
+            });
+        };
+        for &index in &simulation.movable_covers {
+            let cover = &simulation.covers[index];
+            if cover.alive {
+                awake(BodyKind::Cover, cover.id, cover.body, false);
+            }
+        }
+        for fragment in &simulation.fragments {
+            let loose_parts = fragment.structure.is_some();
+            if fragment.wreck.is_some() || fragment.dimensions.is_some() || loose_parts {
+                awake(BodyKind::Fragment, fragment.id, fragment.body, loose_parts);
+            }
+        }
+    }
+
+    /// The collected bodies within [`MOVING_BODY_REACH`] of the live tank at `tank_index`,
+    /// nearest first, at most [`MAX_MOVING_BODIES`] ([`MovingBody::capture_near`]).
+    pub fn near(&mut self, simulation: &Simulation, tank_index: usize, out: &mut Vec<MovingBody>) {
         out.clear();
         let tank = &simulation.tanks[tank_index];
         if !tank.alive {
             return;
         }
         let at = simulation.body_translation(tank.body).planar();
-        // A cottage's loose parts hang off the ground centre of the cottage they fell
-        // from: they are as far as their centre of mass.
-        let place = |handle: RigidBodyHandle, loose_parts: bool| {
-            let body = &simulation.world.bodies[handle];
-            from_vector(if loose_parts {
-                body.center_of_mass()
-            } else {
-                body.translation()
-            })
-            .planar()
-        };
-        let mut near = |kind: BodyKind, id: u32, handle: RigidBodyHandle, loose_parts: bool| {
-            let Some(body) = simulation.world.bodies.get(handle) else {
-                return;
-            };
-            let gap = crate::sim::math::distance(place(handle, loose_parts), at);
-            if body.is_sleeping() || gap > MOVING_BODY_REACH {
-                return;
+        let gaps = &mut self.gaps;
+        gaps.clear();
+        for candidate in &self.candidates {
+            let gap = crate::sim::math::distance(candidate.place, at);
+            if gap > MOVING_BODY_REACH {
+                continue;
             }
-            out.push(MovingBody {
-                kind,
-                id,
-                velocity: from_vector(body.linvel()),
-                spin: from_vector(body.angvel()),
-            });
-        };
-        for &index in &simulation.movable_covers {
-            let cover = &simulation.covers[index];
-            if cover.alive {
-                near(BodyKind::Cover, cover.id, cover.body, false);
-            }
+            gaps.push((gap.to_bits(), out.len()));
+            out.push(candidate.body);
         }
-        for fragment in &simulation.fragments {
-            let loose_parts = fragment.structure.is_some();
-            if fragment.wreck.is_some() || fragment.dimensions.is_some() || loose_parts {
-                near(BodyKind::Fragment, fragment.id, fragment.body, loose_parts);
-            }
-        }
-        // Nearest first: each body's distance found once, as its search is a scan.
-        let gap = |body: &MovingBody| {
-            let handle = match body.kind {
-                BodyKind::Cover => simulation
-                    .covers
-                    .iter()
-                    .find(|cover| cover.id == body.id)
-                    .map(|cover| (cover.body, false)),
-                BodyKind::Fragment => simulation
-                    .fragments
-                    .iter()
-                    .find(|fragment| fragment.id == body.id)
-                    .map(|fragment| {
-                        let loose_parts =
-                            fragment.structure.is_some();
-                        (fragment.body, loose_parts)
-                    }),
-            };
-            handle.map_or(f64::INFINITY, |(handle, loose_parts)| {
-                crate::sim::math::distance(place(handle, loose_parts), at)
-            })
-        };
         if out.len() > MAX_MOVING_BODIES {
             // Distances are never negative, and such doubles order as their bits do; the
-            // sort keeps equal ones in order, as a stable sort by distance does.
-            out.sort_by_cached_key(|body| gap(body).to_bits());
-            out.truncate(MAX_MOVING_BODIES);
+            // listed order breaks ties, as a stable sort by distance does.
+            gaps.sort_unstable();
+            gaps.truncate(MAX_MOVING_BODIES);
+            let nearest = &mut self.nearest;
+            nearest.clear();
+            nearest.extend(gaps.iter().map(|&(_, index)| out[index]));
+            std::mem::swap(out, nearest);
         }
+    }
+}
+
+impl MovingBody {
+    /// The awake movable cover and solid debris within [`MOVING_BODY_REACH`] of the live
+    /// tank at `tank_index`, nearest first, at most [`MAX_MOVING_BODIES`].
+    pub fn capture_near(simulation: &Simulation, tank_index: usize, out: &mut Vec<MovingBody>) {
+        let mut bodies = MovingBodies::default();
+        bodies.collect(simulation);
+        bodies.near(simulation, tank_index, out);
     }
 
     /// The wire form: kind, id, then velocity and spin as signed whole units
