@@ -251,6 +251,13 @@ fn merges_across_joints(material: &Material) -> bool {
 /// vertices: a larger one is drawn as it was, from its shared mesh.
 const MAX_LONE_MERGE_VERTICES: usize = 2048;
 
+/// The most vertices one part merged across fixed joints holds (3 MB of them): a larger
+/// group splits between joints into parts of up to this many. A round's combined covers
+/// once merged a village's cottage walls into one 11 MB mesh, a single allocation the
+/// Wasm heap, holed by the covers' models it was taking in, could only find room for by
+/// growing, for good; its shadow caster group was another 6 MB.
+const MAX_MERGED_VERTICES: usize = 65_536;
+
 /// The cell edge (m) by which a merged part orders its joints, so the joints a view
 /// shows lie in few runs of its mesh.
 const SEGMENT_CELL: f64 = 16.0;
@@ -464,8 +471,9 @@ impl<'a, 'b> Builder<'a, 'b> {
         part
     }
 
-    /// Merge each group of fixed joints' drawables into one part with a segment per
-    /// joint. A group within one joint, or of one shared mesh and material (drawn
+    /// Merge each group of fixed joints' drawables into parts with a segment per joint,
+    /// whole joints in ground order, up to [`MAX_MERGED_VERTICES`] a part. A group within
+    /// one joint, or of one shared mesh and material (drawn
     /// instanced), goes the way it would in any model.
     fn merge_across(&mut self) {
         let across = std::mem::take(&mut self.across.order);
@@ -543,62 +551,89 @@ impl<'a, 'b> Builder<'a, 'b> {
                 members.extend(slots[start..end].iter_mut().filter_map(Option::take));
             }
             let (material, _) = self.draw_material(&first_material);
-            // Sized up front: growing by doubling would leave the heap at its peak.
-            let mut data = MeshData::default();
-            let meshes = members
-                .iter()
-                .map(|m| &self.drawable(m.pending.source).mesh);
-            data.vertices
-                .reserve_exact(meshes.clone().map(|mesh| mesh.positions.len()).sum());
-            data.indices.reserve_exact(
-                meshes
-                    .map(|mesh| mesh.indices.as_ref().map_or(mesh.positions.len(), Vec::len))
-                    .sum(),
-            );
-            let mut segments: Vec<Segment> = Vec::new();
-            for (number, member) in members.iter().enumerate() {
-                let drawable = self.drawable(member.pending.source);
-                let paint = key
-                    .painted
-                    .then(|| hex_to_linear(drawable.material.color.0));
-                let (vertex, index) = (data.vertices.len() as u32, data.indices.len() as u32);
-                data.append(
-                    &drawable.mesh,
-                    Some(&member.pending.transform.as_mat4()),
-                    paint,
-                );
-                // The first stays until its part is made from it.
-                if number > 0 {
-                    self.release(member.pending.source);
-                }
-                let (vertices, indices) = (data.vertices.len() as u32, data.indices.len() as u32);
-                match segments.last_mut() {
-                    Some(segment) if segment.node == member.joint => {
-                        segment.vertices.end = vertices;
-                        segment.indices.end = indices;
+            // Whole joints to a part, up to MAX_MERGED_VERTICES unless one alone has more.
+            let mut start = 0;
+            while start < members.len() {
+                let (mut end, mut vertices) = (start, 0);
+                while end < members.len() {
+                    let joint = members[end].joint;
+                    let block = members[end..]
+                        .iter()
+                        .position(|m| m.joint != joint)
+                        .map_or(members.len(), |offset| end + offset);
+                    let more: usize = members[end..block]
+                        .iter()
+                        .map(|m| self.drawable(m.pending.source).mesh.positions.len())
+                        .sum();
+                    if end > start && vertices + more > MAX_MERGED_VERTICES {
+                        break;
                     }
-                    _ => segments.push(Segment {
-                        node: member.joint,
-                        indices: index..indices,
-                        vertices: vertex..vertices,
-                        bounds: Sphere::default(),
-                    }),
+                    vertices += more;
+                    end = block;
                 }
+                self.merge_joints(&key, &members[start..end], material.clone());
+                start = end;
             }
-            for segment in &mut segments {
-                let range = segment.vertices.start as usize..segment.vertices.end as usize;
-                segment.bounds = Sphere::from_points(
-                    data.vertices[range].iter().map(|v| Vec3::from(v.position)),
-                );
-            }
-            self.model.meshes.push(data.finish());
-            let mesh = PartMesh::Owned(self.model.meshes.len() - 1);
-            let mut part = self.part(0, &members[0].pending, mesh, material);
-            self.release(members[0].pending.source);
-            part.local = Mat4::IDENTITY;
-            part.segments = Some(segments);
-            self.model.parts.push(part);
         }
+    }
+
+    /// Merge `members`, whole fixed joints in their order, into one part of `material`
+    /// with a segment per joint; each drawable is released once merged.
+    fn merge_joints(&mut self, key: &GroupKey, members: &[Fixed], material: Arc<Material>) {
+        // Sized up front: growing by doubling would leave the heap at its peak.
+        let mut data = MeshData::default();
+        let meshes = members
+            .iter()
+            .map(|m| &self.drawable(m.pending.source).mesh);
+        data.vertices
+            .reserve_exact(meshes.clone().map(|mesh| mesh.positions.len()).sum());
+        data.indices.reserve_exact(
+            meshes
+                .map(|mesh| mesh.indices.as_ref().map_or(mesh.positions.len(), Vec::len))
+                .sum(),
+        );
+        let mut segments: Vec<Segment> = Vec::new();
+        for (number, member) in members.iter().enumerate() {
+            let drawable = self.drawable(member.pending.source);
+            let paint = key
+                .painted
+                .then(|| hex_to_linear(drawable.material.color.0));
+            let (vertex, index) = (data.vertices.len() as u32, data.indices.len() as u32);
+            data.append(
+                &drawable.mesh,
+                Some(&member.pending.transform.as_mat4()),
+                paint,
+            );
+            // The first stays until its part is made from it.
+            if number > 0 {
+                self.release(member.pending.source);
+            }
+            let (vertices, indices) = (data.vertices.len() as u32, data.indices.len() as u32);
+            match segments.last_mut() {
+                Some(segment) if segment.node == member.joint => {
+                    segment.vertices.end = vertices;
+                    segment.indices.end = indices;
+                }
+                _ => segments.push(Segment {
+                    node: member.joint,
+                    indices: index..indices,
+                    vertices: vertex..vertices,
+                    bounds: Sphere::default(),
+                }),
+            }
+        }
+        for segment in &mut segments {
+            let range = segment.vertices.start as usize..segment.vertices.end as usize;
+            segment.bounds =
+                Sphere::from_points(data.vertices[range].iter().map(|v| Vec3::from(v.position)));
+        }
+        self.model.meshes.push(data.finish());
+        let mesh = PartMesh::Owned(self.model.meshes.len() - 1);
+        let mut part = self.part(0, &members[0].pending, mesh, material);
+        self.release(members[0].pending.source);
+        part.local = Mat4::IDENTITY;
+        part.segments = Some(segments);
+        self.model.parts.push(part);
     }
 
     fn finish(mut self) -> PreparedModel {
@@ -669,9 +704,10 @@ pub fn prepare_model(root: &Node, interner: &mut MaterialInterner) -> PreparedMo
 /// Prepare a model whose named children of the root are fixed: they only ever show
 /// or hide, never move (the round's static covers, a joint each). Their plain opaque
 /// parts merge across the joints per material into parts with a [`Segment`] per
-/// joint, drawn in runs of the joints that show, so a few dozen covers cost a few
-/// draws per material instead of one per cover and material. Named joints below
-/// them (a tree's crown and boughs) still move as in any model.
+/// joint (up to `MAX_MERGED_VERTICES` a part), drawn in runs of the joints that
+/// show, so a few dozen covers cost a few draws per material instead of one per cover
+/// and material. Named joints below them (a tree's crown and boughs) still move as in
+/// any model.
 pub fn prepare_combined(root: &Node, interner: &mut MaterialInterner) -> PreparedModel {
     prepare_joints(root, interner, true)
 }
@@ -1507,6 +1543,48 @@ mod tests {
             3,
             "the small ones merge"
         );
+    }
+
+    #[test]
+    fn a_large_merge_splits_between_joints() {
+        // Two meshes: members of one mesh and material alone are drawn instanced.
+        let big = Arc::new(sloppy_core::geometry::sphere_geometry(1.0, 64, 48));
+        let other = Arc::new(sloppy_core::geometry::sphere_geometry(0.5, 64, 48));
+        let paint = Arc::new(Material::standard(0x887766, 0.0, 0.9));
+        let mut root = Node::group("static-covers");
+        let joints = 30;
+        for i in 0..joints {
+            let mut joint = Node::group(format!("cover:{i}"));
+            let x = f64::from(i) * 10.0;
+            joint.children = vec![part(&big, &paint, x), part(&other, &paint, x + 2.0)];
+            root.children.push(joint);
+        }
+        let mut interner = MaterialInterner::default();
+        let model = prepare_combined(&root, &mut interner);
+        let merged: Vec<_> = model
+            .parts
+            .iter()
+            .filter(|p| p.segments.is_some())
+            .collect();
+        assert!(merged.len() > 1, "the merge splits");
+        let mut nodes = Vec::new();
+        let mut vertices = 0;
+        for part in &merged {
+            let PartMesh::Owned(index) = part.mesh else {
+                panic!("a merged part owns its mesh");
+            };
+            let count = model.meshes[index].vertices.len();
+            assert!(count <= MAX_MERGED_VERTICES);
+            vertices += count;
+            let segments = part.segments.as_ref().unwrap();
+            assert_eq!(segments.last().unwrap().vertices.end as usize, count);
+            nodes.extend(segments.iter().map(|segment| segment.node));
+        }
+        assert_eq!(vertices, joints as usize * 2 * big.positions.len());
+        // Whole joints, each in one part once.
+        nodes.sort_unstable();
+        nodes.dedup();
+        assert_eq!(nodes.len(), joints as usize);
     }
 
     #[test]
