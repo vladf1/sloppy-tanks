@@ -311,8 +311,13 @@ fn sky_gradient(direction: vec3f) -> vec3f {
     let toward_horizon = sky_toward_horizon(direction);
     let sky = sky_dome_toward(direction, toward_horizon);
     let sun = max(dot(direction, frame.sun_direction.xyz), 0.0);
-    let halo = pow(sun, 8.0) * (0.1 + 0.4 * toward_horizon) + pow(sun, 48.0) * 0.5
-        + SKY_SUNWARD_WARMTH * pow(sun, 1.5) * toward_horizon;
+    // Its powers by squaring rather than pow's logarithm and exponential.
+    let sun2 = sun * sun;
+    let sun4 = sun2 * sun2;
+    let sun8 = sun4 * sun4;
+    let sun16 = sun8 * sun8;
+    let halo = sun8 * (0.1 + 0.4 * toward_horizon) + sun16 * sun16 * sun16 * 0.5
+        + SKY_SUNWARD_WARMTH * sun * sqrt(sun) * toward_horizon;
     // Around the sun the blue gives way to the sun's own hue before its light adds
     // on top: warm light added over blue alone mixes to pink and lavender.
     let sun_hue = frame.sky_sun.rgb / max(dot(frame.sky_sun.rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
