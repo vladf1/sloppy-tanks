@@ -474,6 +474,12 @@ pub struct BodyPose {
 /// Debris this far from the viewer's hull (metres) joins the predicted world: farther
 /// than the hull can drive in a prediction window.
 const DEBRIS_REACH: f64 = 12.0;
+
+/// How far, in metres, a held piece of debris may lie from its replicated position and
+/// still count as where the scene has it: `sync_bodies` places it there exactly, up to
+/// the `f32` of the physics world.
+const DEBRIS_POSE_TOLERANCE: f64 = 0.01;
+
 /// A tank stays in the predicted world until it is this much (metres) beyond the reach
 /// it joined within, so one driving along its edge does not leave and join again at
 /// every snapshot.
@@ -863,7 +869,32 @@ impl TankPredictor {
             };
             debris.rested == fragment.rested
                 && (!debris.structure || debris.through == fragment.passes_through)
+                && self.debris_stands_at(debris, fragment)
+        }) && self.debris.iter().all(|(&id, debris)| {
+            // And no piece the world holds near the hull has left the scene's solid debris
+            // there (cleaned up, sinking or gone): only a replay's
+            // [`sync_bodies`](Self::sync_bodies) takes it out, and until then the hull
+            // would meet a body the host no longer has.
+            let at = from_vector(self.world.bodies[debris.body].translation());
+            crate::sim::math::distance(at.planar(), around.planar()) >= reach
+                || state
+                    .fragments
+                    .iter()
+                    .any(|fragment| fragment.id == id && debris_within(fragment, around))
         })
+    }
+
+    /// Whether a held piece lies where the scene has it: the host may have moved a resting
+    /// piece while it lay beyond [`MOVING_BODY_REACH`] of the hull, where no snapshot
+    /// reports it moving, and come to rest again somewhere else.
+    fn debris_stands_at(&self, debris: &DebrisBody, fragment: &RenderFragment) -> bool {
+        let at = from_vector(self.world.bodies[debris.body].translation());
+        let (dx, dy, dz) = (
+            at.x - fragment.position.x,
+            at.y - fragment.position.y,
+            at.z - fragment.position.z,
+        );
+        dx * dx + dy * dy + dz * dz <= DEBRIS_POSE_TOLERANCE * DEBRIS_POSE_TOLERANCE
     }
 
     /// Places every live tank other than the viewer's (within `reach`, if given) as a
@@ -1608,5 +1639,65 @@ mod tests {
         predictor.sync_bodies(&thrown, &[], piece.position);
         assert!(turns(&predictor, piece.id), "thrown again, it turns as it flies");
         assert!(!predictor.debris[&piece.id].rested);
+    }
+
+    #[test]
+    fn held_debris_the_scene_moved_or_dropped_is_out_of_sync() {
+        // The prediction confirms without a replay only while the debris it holds near
+        // the hull is the scene's: a piece cleaned up, sinking or moved while no snapshot
+        // reported it would otherwise stay in the predicted world as a ghost body.
+        let mut sim = Simulation::with_seed(731.0);
+        sim.start();
+        let house = sim.add_cover(&CoverDef::house(0.0, 60.0, 7.0, 5.0, 4.9, 0xb87b4c));
+        let layout = sim.covers[house].structure.as_ref().unwrap().layout.clone();
+        let walls = PartSet::from_indices(
+            (0..layout.parts.len()).filter(|&index| layout.parts[index].grounded),
+        );
+        sim.break_structure(house, walls, PartSet::EMPTY, None, None);
+        for _ in 0..600 {
+            sim.step(VehicleCommand::idle(), false);
+        }
+        let scene = mirrored(&sim);
+        let piece = *scene
+            .fragments
+            .iter()
+            .find(|fragment| fragment.structure_parts.is_some() && fragment.rested)
+            .expect("a piece at rest");
+        let around = piece.position;
+        let mut predictor = TankPredictor::default();
+        predictor.sync_scene(&scene);
+        predictor.sync_bodies(&scene, &[], around);
+        assert!(predictor.debris.contains_key(&piece.id));
+        assert!(predictor.debris_in_sync(&scene, around, MOVING_BODY_REACH));
+
+        let changed = |change: &dyn Fn(&mut RenderState)| {
+            let mut changed = scene.clone();
+            change(&mut changed);
+            predictor.debris_in_sync(&changed, around, MOVING_BODY_REACH)
+        };
+        assert!(
+            !changed(&|state| state.fragments.retain(|fragment| fragment.id != piece.id)),
+            "a piece cleaned up from the scene"
+        );
+        assert!(
+            !changed(&|state| {
+                for fragment in &mut state.fragments {
+                    if fragment.id == piece.id {
+                        fragment.life = 0.0;
+                    }
+                }
+            }),
+            "a piece sinking in the scene"
+        );
+        assert!(
+            !changed(&|state| {
+                for fragment in &mut state.fragments {
+                    if fragment.id == piece.id {
+                        fragment.position.x += 0.5;
+                    }
+                }
+            }),
+            "a piece the host moved and rested elsewhere"
+        );
     }
 }
