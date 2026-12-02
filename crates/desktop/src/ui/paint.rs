@@ -98,6 +98,7 @@ pub enum MeshKind {
     Ring,
     Infinity,
     Ray,
+    SetupFloor,
 }
 
 /// The words of a mesh's key: a builder's float inputs by their bits and colours by

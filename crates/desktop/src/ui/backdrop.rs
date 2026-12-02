@@ -381,8 +381,48 @@ fn embers(painter: &Painter, screen: Rect, time: f64) {
 }
 
 /// The floor: a grid laid flat from the horizon toward the viewer, fading in from the
-/// distance.
+/// distance. It depends on the screen and its pixel size alone, so it is built once for
+/// a size: its few hundred lines as egui would tessellate them each frame (rounded to
+/// the pixels, feathered and culled to the painter's clip as it would).
 fn floor(painter: &Painter, screen: Rect) {
+    let context = painter.ctx();
+    let pixels_per_point = context.pixels_per_point();
+    let clip = painter.clip_rect();
+    let options = context.tessellation_options(|options| *options);
+    let key = paint::key_floats([
+        screen.min.x,
+        screen.min.y,
+        screen.max.x,
+        screen.max.y,
+        pixels_per_point,
+        clip.min.x,
+        clip.min.y,
+        clip.max.x,
+        clip.max.y,
+        options.feathering_size_in_pixels,
+    ])
+    .chain([
+        u32::from(options.feathering),
+        u32::from(options.coarse_tessellation_culling),
+        u32::from(options.round_line_segments_to_pixels),
+    ]);
+    painter.add(paint::memo_mesh(context, MeshKind::SetupFloor, key, || {
+        let mut tessellator = Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+        tessellator.set_clip_rect(clip);
+        let mut mesh = Mesh::default();
+        floor_lines(screen, |a, b, alpha| {
+            tessellator.tessellate_line_segment(
+                [a, b],
+                Stroke::new(1.0, hexa(FLOOR_LINE.0, alpha)),
+                &mut mesh,
+            );
+        });
+        mesh
+    }));
+}
+
+/// The floor's lines, each from `a` to `b` at its strength, in the order they draw.
+fn floor_lines(screen: Rect, mut line: impl FnMut(Pos2, Pos2, f32)) {
     let horizon = screen.top() + screen.height() * FLOOR_HORIZON;
     let depth = screen.height() * FLOOR_DEPTH;
     let (sin, cos) = FLOOR_TILT.to_radians().sin_cos();
@@ -399,9 +439,9 @@ fn floor(painter: &Painter, screen: Rect) {
         let (from, to) = (depth * FLOOR_FADE.0, depth * FLOOR_FADE.1);
         ((y - from) / (to - from)).clamp(0.0, 1.0) * FLOOR_LINE.1
     };
-    let line = |a: Pos2, b: Pos2, alpha: f32| {
+    let mut line = |a: Pos2, b: Pos2, alpha: f32| {
         if alpha > 0.002 {
-            painter.line_segment([a, b], Stroke::new(1.0, hexa(FLOOR_LINE.0, alpha)));
+            line(a, b, alpha);
         }
     };
     // How deep the floor shows before it passes under the screen's foot.
