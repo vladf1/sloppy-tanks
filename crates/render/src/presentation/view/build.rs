@@ -208,6 +208,14 @@ impl Presentation {
                 BuildStage::Done
             }
         };
+        // Once the scenery is uploaded, its textures (and later the rest's) upload as
+        // they arrive, and its bakes compile, while the round builds.
+        if !matches!(
+            self.build,
+            BuildStage::SceneryModel | BuildStage::SceneryBatches(_) | BuildStage::SceneryUpload(_)
+        ) {
+            self.renderer.load_textures();
+        }
         !self.building()
     }
 

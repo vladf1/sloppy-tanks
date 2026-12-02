@@ -1171,8 +1171,11 @@ impl Renderer {
         msaa: bool,
     ) -> Result<Renderer, String> {
         let (gpu, canvas) = Gpu::new(canvas, msaa).await?;
-        let pipelines = Pipelines::new(&gpu);
+        // The texture store's mip blits queue to compile ahead of the fixed pipelines:
+        // no texture uploads, and no bake draws, until they are ready, and Safari's
+        // pipeline workers take their jobs in order.
         let textures = TextureStore::new(&gpu, asset_base);
+        let pipelines = Pipelines::new(&gpu);
         let sun_shadow = SunShadow::default();
         let frame = Frame::new(&gpu, canvas, sun_shadow.map_size, INITIAL_INSTANCE_CAPACITY);
         // A target the browser cannot draw into fails here, where the page can tell
@@ -1466,6 +1469,17 @@ impl Renderer {
     /// Report what the last prefetch missed ([`TextureStore::end_prefetch`]).
     pub fn end_texture_prefetch(&mut self) {
         self.textures.end_prefetch();
+    }
+
+    /// Upload the textures that have arrived, and start compiling the bakes the
+    /// registered materials ask for, while an arena builds: otherwise both waited for
+    /// the first [`Self::prepare_step`], behind every pipeline the build queued. The
+    /// bakes draw there as before, once the arena's light is set.
+    pub fn load_textures(&mut self) {
+        self.update_textures();
+        for (_, bake) in self.textures.bakes_due() {
+            self.textures.bake_ready(&self.gpu, bake);
+        }
     }
 
     /// Textures still loading; wait for 0 before the warm-up frame.
