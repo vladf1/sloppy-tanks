@@ -71,6 +71,9 @@ pub struct ShadowGroup {
 pub struct ShadowSlot {
     pub part: usize,
     pub segment: Option<usize>,
+    /// The group its vertices merged into (a movable model's part merges whole into
+    /// one group).
+    pub group: u32,
 }
 
 /// A model's shadow merge.
@@ -196,12 +199,14 @@ pub fn merge_shadows(
                         merge.slots.push(ShadowSlot {
                             part: index,
                             segment: Some(segment_index),
+                            group: 0,
                         });
                     }
                 }
                 None => merge.slots.push(ShadowSlot {
                     part: index,
                     segment: None,
+                    group: 0,
                 }),
             }
             first
@@ -241,6 +246,11 @@ pub fn merge_shadows(
             };
             sizes[group].0 += vertex_count;
             sizes[group].1 += index_count;
+            if !scenery {
+                for slot in &mut merge.slots[first_slot as usize..] {
+                    slot.group = group as u32;
+                }
+            }
             placed.push(Placed {
                 part: index as u32,
                 slot: first_slot,
@@ -598,6 +608,13 @@ mod tests {
                     .all(|&i| (i as usize) < group.vertices.len())
             );
         }
+        // Each slot names the group its vertices went to, so a posed joint's shadow
+        // draws only that group.
+        for (slot, entry) in merge.slots.iter().enumerate() {
+            let group = &merge.groups[entry.group as usize];
+            assert!(group.vertices.iter().any(|v| v.slot == slot as u32));
+        }
+        assert_eq!(merge.slots.last().map(|s| s.group), Some(4));
         let merge = merge_shadows(&model, |_| MergeKind::Opaque, false, 0.0, usize::MAX);
         assert_eq!(merge.groups.len(), 1);
         let scenery = prepare_scenery(&root, &mut interner);

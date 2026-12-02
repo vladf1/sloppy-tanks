@@ -770,28 +770,33 @@ enum MergedBase {
 #[derive(Clone, Copy)]
 struct MergedItem {
     /// Its place in draw order, from its pipeline, the caster's mesh pages, model
-    /// and group (`merged_draw_order`).
+    /// and group (`merged_draw_order`), the cached items of a group before the rest.
     order: u128,
     model: u32,
     group: u32,
     base: MergedBase,
+    /// It draws into the cached fixed-scenery shadow rather than this frame's.
+    cached: bool,
 }
 
 impl MergedItem {
-    fn new(mesh: &ShadowMesh, model: u32, group: usize, base: MergedBase) -> Self {
+    fn new(mesh: &ShadowMesh, model: u32, group: usize, base: MergedBase, cached: bool) -> Self {
         let group = group as u32;
         Self {
-            // A handful of merged pipelines (`shadow_merged_index`).
+            // A handful of merged pipelines (`shadow_merged_index`). A group's posed
+            // joints draw apart from its cached records (`InstanceEntry::posed`).
             order: merged_draw_order(
                 mesh.pipeline as u32,
                 mesh.range.vertex_page,
                 mesh.range.index_page,
                 model,
                 group,
-            ),
+            ) << 1
+                | u128::from(!cached),
             model,
             group,
             base,
+            cached,
         }
     }
 }
@@ -803,6 +808,7 @@ struct MergedDraw {
     group: u32,
     first: u32,
     count: u32,
+    cached: bool,
 }
 
 /// Shadow merge cells for static scenery, in metres.
@@ -821,6 +827,17 @@ const ZERO_RECORD: InstanceRecord = InstanceRecord {
     data: [0.0; 4],
 };
 
+/// Which of a still instance's merged shadow slots a block of records places
+/// (`InstanceEntry::posed`); the others take [`ZERO_RECORD`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PosedSlots {
+    All,
+    /// Those of joints no pose moves, for the cached map.
+    Still,
+    /// Those of posed joints, for each frame's map.
+    Posed,
+}
+
 struct ModelEntry {
     skeleton: PreparedModel,
     /// Its joints' world transforms at rest at the origin, the pose of every frame for
@@ -832,6 +849,8 @@ struct ModelEntry {
     /// segments whose posed records fill slots 0.. (`None`: a part that was skipped).
     shadow: Vec<ShadowMesh>,
     shadow_slots: Vec<Option<(usize, Option<usize>)>>,
+    /// Per slot: the group of `shadow` its vertices are in.
+    shadow_slot_groups: Vec<u32>,
     owned_meshes: Vec<u32>,
     lifetime: Lifetime,
     scenery: bool,
@@ -865,6 +884,11 @@ struct InstanceEntry {
     /// first posed (most instances never are: debris, wreck parts, pickups), and a
     /// joint past its end keeps its rest pose.
     overrides: Vec<Option<Mat4>>,
+    /// How many joints `overrides` poses. A still instance's posed joints (a tree's
+    /// crown shuddering from a hit) cast their merged shadow into each frame's map,
+    /// and the cached one leaves them out, so it is rebuilt only when a joint starts
+    /// or stops being posed, not on every frame of the motion.
+    posed: u32,
     /// Per joint: whether it draws. Empty until a joint is first shown or hidden, and
     /// a joint past its end draws as its model's node says.
     node_visible: Vec<bool>,
@@ -1036,6 +1060,10 @@ pub struct Renderer {
     views: [ViewDraws; VIEW_COUNT],
     joints: Vec<Mat4>,
     joint_visible: Vec<bool>,
+    /// Per joint of a posed still instance: whether it or a parent is posed.
+    joint_posed: Vec<bool>,
+    /// Per merged shadow group of a posed still instance: whether a posed slot is in it.
+    posed_groups: Vec<bool>,
     culls: [ViewCull; VIEW_COUNT],
     shadow_reach: ShadowReach,
     /// Merged shadow casters this frame: records, items, draws and their bases.
@@ -1174,6 +1202,8 @@ impl Renderer {
             views: Default::default(),
             joints: Vec::new(),
             joint_visible: Vec::new(),
+            joint_posed: Vec::new(),
+            posed_groups: Vec::new(),
             culls: std::array::from_fn(|_| ViewCull::inactive()),
             shadow_reach: ShadowReach::everywhere(),
             merged_records: Vec::new(),
@@ -1701,6 +1731,7 @@ impl Renderer {
             .iter()
             .map(|slot| entry_of[slot.part].map(|entry| (entry, slot.segment)))
             .collect();
+        let shadow_slot_groups = slots.iter().map(|slot| slot.group).collect();
         let shadow = groups
             .into_iter()
             .zip(reservation.shadow)
@@ -1734,6 +1765,7 @@ impl Renderer {
             parts,
             shadow,
             shadow_slots,
+            shadow_slot_groups,
             owned_meshes: owned,
             lifetime,
             scenery,
@@ -1910,6 +1942,7 @@ impl Renderer {
             data: [0.0; 4],
             reflected: true,
             overrides: Vec::new(),
+            posed: 0,
             node_visible: Vec::new(),
             static_ranges: Vec::new(),
         });
@@ -2056,10 +2089,18 @@ impl Renderer {
             }
             instance.overrides.resize(joints, None);
         }
+        let was_posed = instance.overrides[node].is_some();
         instance.overrides[node] = local;
+        match (was_posed, local.is_some()) {
+            (false, true) => instance.posed += 1,
+            (true, false) => instance.posed -= 1,
+            _ => {}
+        }
         // Scenery bakes its instance state into the static records.
         self.static_dirty |= instance.scenery;
-        self.static_shadow_dirty |= instance.still;
+        // A still instance's posed joints are left out of the cached shadow and
+        // drawn each frame: only starting or ending a pose changes the cached map.
+        self.static_shadow_dirty |= instance.still && was_posed != local.is_some();
     }
 
     pub fn set_node_visible(&mut self, id: InstanceId, node: usize, visible: bool) {
@@ -2343,6 +2384,7 @@ impl Renderer {
                         group: group as u32,
                         first: 0,
                         count: 1,
+                        cached: false,
                     });
                 }
             }
@@ -2996,6 +3038,8 @@ impl Renderer {
             builder,
             joints,
             joint_visible,
+            joint_posed,
+            posed_groups,
             culls,
             shadow_reach,
             static_shadow_dirty,
@@ -3330,56 +3374,101 @@ impl Renderer {
                                 instance.model,
                                 group,
                                 MergedBase::Static(0),
+                                *cache_static_shadow,
                             ));
                         }
                     }
                 } else {
                     // A still model's shadow is in the cached map until something of
                     // it changes; like the scenery's, it must then cover every camera.
+                    // Its posed joints stay out of the cached map and draw into each
+                    // frame's: the depth both leave is the same.
                     let cached = model.still && *cache_static_shadow;
-                    if cached && !*static_shadow_dirty {
-                        continue;
+                    let posed = cached && instance.posed > 0;
+                    if posed {
+                        joint_posed.clear();
+                        for (index, node) in model.skeleton.nodes.iter().enumerate() {
+                            let parent = node.parent.is_some_and(|parent| joint_posed[parent]);
+                            let own = instance.overrides.get(index).is_some_and(Option::is_some);
+                            joint_posed.push(parent || own);
+                        }
                     }
-                    let first = merged_records.len();
-                    let mut sphere: Option<Sphere> = None;
-                    for slot in &model.shadow_slots {
-                        // A segment hides with its fixed joint; its vertices lie in
-                        // its part's space.
-                        let posed = slot.map(|(index, segment)| {
-                            let part = &model.parts[index];
-                            match segment.and_then(|s| part.segments.as_ref().map(|all| &all[s])) {
-                                Some(segment) => (part, segment.node, segment.bounds),
-                                None => (part, part.node, part.bounds),
-                            }
-                        });
-                        let record = match posed {
-                            Some((part, node, bounds))
-                                if joint_visible[part.node] && joint_visible[node] =>
+                    let mut block = |slots: PosedSlots, into_cache: bool| {
+                        let first = merged_records.len();
+                        let mut sphere: Option<Sphere> = None;
+                        if slots == PosedSlots::Posed {
+                            posed_groups.clear();
+                            posed_groups.resize(model.shadow.len(), false);
+                        }
+                        for (slot_index, slot) in model.shadow_slots.iter().enumerate() {
+                            // A segment hides with its fixed joint; its vertices lie in
+                            // its part's space.
+                            let placed = slot.map(|(index, segment)| {
+                                let part = &model.parts[index];
+                                match segment
+                                    .and_then(|s| part.segments.as_ref().map(|all| &all[s]))
+                                {
+                                    Some(segment) => (part, segment.node, segment.bounds),
+                                    None => (part, part.node, part.bounds),
+                                }
+                            });
+                            let record = match placed {
+                                Some((part, node, bounds))
+                                    if joint_visible[part.node]
+                                        && joint_visible[node]
+                                        && match slots {
+                                            PosedSlots::All => true,
+                                            PosedSlots::Still => !joint_posed[part.node],
+                                            PosedSlots::Posed => joint_posed[part.node],
+                                        } =>
+                                {
+                                    let world = joints[part.node] * part.local;
+                                    let bounds = bounds.transformed(&world);
+                                    sphere = Some(sphere.map_or(bounds, |s| s.union(&bounds)));
+                                    if slots == PosedSlots::Posed {
+                                        posed_groups
+                                            [model.shadow_slot_groups[slot_index] as usize] = true;
+                                    }
+                                    InstanceRecord::new(&world, tint, instance.data)
+                                }
+                                _ => ZERO_RECORD,
+                            };
+                            merged_records.push(record);
+                        }
+                        match sphere {
+                            Some(sphere)
+                                if shadow.intersects_sphere(&sphere)
+                                    && (into_cache || shadow_reach.reaches(&sphere)) =>
                             {
-                                let world = joints[part.node] * part.local;
-                                let bounds = bounds.transformed(&world);
-                                sphere = Some(sphere.map_or(bounds, |s| s.union(&bounds)));
-                                InstanceRecord::new(&world, tint, instance.data)
+                                for (group, mesh) in model.shadow.iter().enumerate() {
+                                    if slots == PosedSlots::Posed && !posed_groups[group] {
+                                        continue;
+                                    }
+                                    merged_items.push(MergedItem::new(
+                                        mesh,
+                                        instance.model,
+                                        group,
+                                        MergedBase::Dynamic(first as u32),
+                                        into_cache,
+                                    ));
+                                }
                             }
-                            _ => ZERO_RECORD,
-                        };
-                        merged_records.push(record);
-                    }
-                    match sphere {
-                        Some(sphere)
-                            if shadow.intersects_sphere(&sphere)
-                                && (cached || shadow_reach.reaches(&sphere)) =>
-                        {
-                            for (group, mesh) in model.shadow.iter().enumerate() {
-                                merged_items.push(MergedItem::new(
-                                    mesh,
-                                    instance.model,
-                                    group,
-                                    MergedBase::Dynamic(first as u32),
-                                ));
+                            _ => merged_records.truncate(first),
+                        }
+                    };
+                    match (cached, posed) {
+                        (false, _) => block(PosedSlots::All, false),
+                        (true, false) => {
+                            if *static_shadow_dirty {
+                                block(PosedSlots::All, true);
                             }
                         }
-                        _ => merged_records.truncate(first),
+                        (true, true) => {
+                            if *static_shadow_dirty {
+                                block(PosedSlots::Still, true);
+                            }
+                            block(PosedSlots::Posed, false);
+                        }
                     }
                 }
             }
@@ -3391,12 +3480,7 @@ impl Renderer {
             .finish(base, &mut self.views, [main, main, shadow]);
         self.finish_merged(base + self.builder.records.len() as u32);
         self.merged_draws.retain(|draw| {
-            if self.cache_static_shadow
-                && self
-                    .models
-                    .at(draw.model)
-                    .is_some_and(|model| model.scenery || model.still)
-            {
+            if draw.cached {
                 self.static_merged_draws.push(*draw);
                 false
             } else {
@@ -3420,7 +3504,11 @@ impl Renderer {
                 MergedBase::Dynamic(offset) => dynamic + offset,
             });
             match self.merged_draws.last_mut() {
-                Some(last) if last.model == item.model && last.group == item.group => {
+                Some(last)
+                    if last.model == item.model
+                        && last.group == item.group
+                        && last.cached == item.cached =>
+                {
                     last.count += 1;
                 }
                 _ => self.merged_draws.push(MergedDraw {
@@ -3428,6 +3516,7 @@ impl Renderer {
                     group: item.group,
                     first: at,
                     count: 1,
+                    cached: item.cached,
                 }),
             }
         }
