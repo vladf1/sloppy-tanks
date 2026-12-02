@@ -29,7 +29,7 @@ use super::movable_cover::update_movable_cover;
 use super::navigation::{Footprint, Navigation};
 use super::physics::{
     ContactForces, HandleMap, convex_hull, from_rotation, from_vector, interaction_groups, query_filter,
-    vector,
+    ray_hits_any, vector,
 };
 use super::pickups::collect_pickup;
 use super::projectiles::step_projectiles;
@@ -1117,9 +1117,13 @@ impl Simulation {
             vector(a.x, 1.0, a.z),
             vector((b.x - a.x) / len, 0.0, (b.z - a.z) / len),
         );
-        self.world
-            .cast_ray(&ray, len as f32, true, query_filter(group::COVER_QUERY))
-            .is_none()
+        !ray_hits_any(
+            &self.world,
+            &ray,
+            len as f32,
+            true,
+            query_filter(group::COVER_QUERY),
+        )
     }
 
     /// Evict the least relevant debris until `count` more pieces fit the budget.

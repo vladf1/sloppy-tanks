@@ -51,6 +51,7 @@ mod render_state;
 mod resting_stones;
 mod round_recap;
 mod scene_codec;
+mod scene_queries;
 mod senda_entries;
 mod senda_level;
 mod senda_scale;

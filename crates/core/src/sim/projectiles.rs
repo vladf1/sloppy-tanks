@@ -17,7 +17,7 @@ use super::hitboxes::{HullAt, SHELL_HIT_RADIUS, ShotProbe, tank_hit_time};
 use super::laser_defense::laser_contact_time;
 use super::math::{Point3, Vec2, angle_delta, distance};
 use super::model_data::ARENA;
-use super::physics::{from_vector, query_filter, vector};
+use super::physics::{from_vector, query_filter, ray_hits_any, vector};
 use super::shooter_rewind::{ShooterRewind, target_ticks};
 use super::simulation::{ProjectileMove, Simulation, SweptShot};
 use super::structure_physics::{
@@ -568,16 +568,13 @@ fn find_next_contact(
                     vector(ax, 1.0, az),
                     vector((bx - ax) / separation, 0.0, (bz - az) / separation),
                 );
-                if simulation
-                    .world
-                    .cast_ray(
-                        &ray,
-                        separation as f32,
-                        true,
-                        query_filter(group::COVER_QUERY),
-                    )
-                    .is_some()
-                {
+                if ray_hits_any(
+                    &simulation.world,
+                    &ray,
+                    separation as f32,
+                    true,
+                    query_filter(group::COVER_QUERY),
+                ) {
                     continue;
                 }
             }
