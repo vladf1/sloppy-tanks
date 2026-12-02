@@ -82,6 +82,16 @@ impl ReflectionBounds {
         [left, top, right - left, bottom - top]
     }
 
+    /// The rectangle widened by `reach` on each side, within the reflection: what
+    /// [`Self::scissor`] lets the pass draw into.
+    pub fn widened(&self, reach: Vec2) -> Self {
+        Self {
+            min: (self.min - reach).max(Vec2::NEG_ONE),
+            max: (self.max + reach).min(Vec2::ONE),
+            ..*self
+        }
+    }
+
     pub fn frustum(&self, view_projection: Mat4) -> Frustum {
         let span = self.max - self.min;
         let scale = Vec2::splat(2.0) / span;

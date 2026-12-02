@@ -3027,7 +3027,8 @@ impl Renderer {
             // Cull with the plain projection: the oblique near plane also skews
             // the far plane, which would reject most of the reflected scene.
             let plain = camera.projection() * view;
-            reflection_shadow_view = Some(Frustum::from_view_projection(&plain));
+            // A shadow reaches the reflection only where its pass draws.
+            reflection_shadow_view = Some(bounds.widened(reach).frustum(plain));
             self.culls[REFLECTION_VIEW] = ViewCull {
                 active: true,
                 frustum: bounds.frustum(plain),
