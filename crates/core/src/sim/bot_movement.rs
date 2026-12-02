@@ -93,7 +93,10 @@ pub(crate) struct SteeringScratch {
 }
 
 /// Check the visible hull, including other tanks, before choosing a steering direction.
-/// Callers only compare the result with `needed`, so casting stops once it falls short.
+/// Callers use the result only through `enough`, which must hold for every clearance
+/// longer than one it holds for. Casting stops at the first impact that makes the result
+/// not enough and returns that impact: the true clearance is no longer, so `enough` fails
+/// for both alike, and whenever the result is enough it is exact.
 ///
 /// Matches casting the hull through the whole world's query pipeline, more cheaply: one
 /// broad-phase pass collects what the filter accepts in reach of both sweeps (the world's
@@ -106,7 +109,7 @@ fn clearance(
     tank_index: usize,
     direction: Vec2,
     length: f64,
-    needed: f64,
+    enough: impl Fn(f64) -> bool,
 ) -> f64 {
     let tank = &simulation.tanks[tank_index];
     let collider = &simulation.world.colliders[tank.collider];
@@ -189,12 +192,15 @@ fn clearance(
             ) && hit.time_of_impact < earliest
             {
                 earliest = hit.time_of_impact;
+                if !enough(clear.min(earliest as f64)) {
+                    return clear.min(earliest as f64);
+                }
             }
         }
         if earliest < options.max_time_of_impact {
             clear = clear.min(earliest as f64);
         }
-        if clear < needed || repeat_settled {
+        if !enough(clear) || repeat_settled {
             break;
         }
     }
@@ -230,13 +236,13 @@ fn steer_around(
     } else {
         LOOKAHEAD_DISTANCE
     };
-    let enough = lookahead * CLEAR_FRACTION;
+    let enough = |open: f64| open >= lookahead * CLEAR_FRACTION;
     if avoidance_time > 0.0
-        && clearance(simulation, scratch, tank_index, avoidance, lookahead, enough) >= enough
+        && enough(clearance(simulation, scratch, tank_index, avoidance, lookahead, enough))
     {
         return Vec2::new(avoidance.x * magnitude, avoidance.z * magnitude);
     }
-    if clearance(simulation, scratch, tank_index, direction, lookahead, enough) >= enough {
+    if enough(clearance(simulation, scratch, tank_index, direction, lookahead, enough)) {
         return desired;
     }
     let mut best = Vec2::ZERO;
@@ -266,15 +272,10 @@ fn steer_around(
         if score(lookahead) <= best_score {
             continue;
         }
-        let open = clearance(
-            simulation,
-            scratch,
-            tank_index,
-            candidate,
-            lookahead,
-            MINIMUM_CLEARANCE,
-        );
-        if open > MINIMUM_CLEARANCE && score(open) > best_score {
+        // The score only rises with the clearance, so a side stops casting once it cannot win.
+        let wins = |open: f64| open > MINIMUM_CLEARANCE && score(open) > best_score;
+        let open = clearance(simulation, scratch, tank_index, candidate, lookahead, wins);
+        if wins(open) {
             best = candidate;
             best_score = score(open);
             best_clearance = open;
