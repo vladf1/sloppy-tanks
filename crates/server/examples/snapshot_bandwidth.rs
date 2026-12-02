@@ -3,8 +3,10 @@
 //! [seeds]` (defaults: `run`, 60, `4242`; seeds comma-separated).
 //!
 //! Each room (the Village with bot fill, the Stress Grid and the Scrap Yard) runs a
-//! `MatchHost` on a manual 50 ms clock with four scripted players that drive, sweep their
-//! turrets and fire like the traffic bots. Every message goes through a server-role
+//! `MatchHost` on a manual clock that fires as the host's next tick falls due, rounded up
+//! to the whole millisecond as the server's room timer does (60 Hz while a round runs),
+//! with four scripted players that send input every interval, drive, sweep their turrets
+//! and fire like the traffic bots. Every message goes through a server-role
 //! WebSocket codec per connection (permessage-deflate with context takeover, as the server
 //! negotiates with browsers), so the report has raw and on-the-wire bytes per message type,
 //! the host's interval time, the codec's encode time, each client's decode time (parse,
@@ -12,7 +14,8 @@
 //! bytes. Every projected frame is hashed into `<label>-<room>-<seed>-frames.txt`, so two
 //! builds can show they replicate identical state. With `SLOPPY_VERIFY=1` every client's
 //! mirror is also compared with the host's own capture after every frame and batch;
-//! `SLOPPY_DUMP=1` writes every message sent. Results land in the ignored
+//! `SLOPPY_DUMP=1` writes every message sent; `SLOPPY_SERVER_WINDOW_BITS=<9-15>` limits
+//! the server's compression window as a client's offer can. Results land in the ignored
 //! `artifacts/performance/snapshot-bandwidth/`. Manual evidence, not a CI gate.
 
 use std::collections::BTreeMap;
@@ -32,6 +35,7 @@ use sloppy_core::net::scene_codec::Scene;
 use sloppy_core::net::schema::parse_record;
 use sloppy_core::net::shot_paths::PathEntry;
 use sloppy_core::sim::math::Random;
+use sloppy_server::session::HOST_INTERVAL_MS;
 use sloppy_server::websocket::{Codec, DeflateParams, Role};
 
 const ROOMS: [(&str, &str); 3] = [
@@ -40,11 +44,15 @@ const ROOMS: [(&str, &str); 3] = [
     ("scrap-yard", "superstress"),
 ];
 const PLAYERS: usize = 4;
-const INTERVAL_MS: u64 = 50;
 const DEFAULT_SEED: u32 = 4242;
 const INPUT_SEED: f64 = 77.0;
-/// Messages the room sends before the measured window (joins, lobby, first baseline).
-const WARMUP_INTERVALS: u64 = 40;
+/// Host intervals before the measured window (joins, lobby, first baseline): 2 s.
+const WARMUP_INTERVALS: u64 = 120;
+/// Host intervals per measured second: one tick each.
+const INTERVALS_PER_SECOND: u64 = 60;
+/// How often a player sends input while driving: the page's active cadence
+/// (`input_cadence::ACTIVE_INTERVAL_MS`), within the host's message rate limit.
+const INPUT_INTERVAL_MS: u64 = 50;
 
 struct Player {
     name: String,
@@ -62,6 +70,7 @@ struct Player {
     fire: bool,
     maneuver_until: u64,
     last_ping: u64,
+    last_input: u64,
     decode_ms: Vec<f64>,
     frames: Vec<String>,
     truth: Truth,
@@ -197,8 +206,8 @@ impl Player {
         }
     }
 
-    /// Bot-like driving: random maneuvers, a sweeping turret, input every interval while
-    /// the player has a tank, and a ping every second.
+    /// Bot-like driving: random maneuvers, a sweeping turret, input at the page's active
+    /// cadence while the player has a tank, and a ping every second.
     fn update(&mut self, random: &mut Random, now: u64, out: &mut Vec<String>) {
         if now >= self.maneuver_until {
             self.maneuver_until = now + 400 + (random.next() * 2600.0) as u64;
@@ -209,9 +218,6 @@ impl Player {
             self.fire = random.next() < 0.6;
             self.turret_speed = (random.next() * 2.0 - 1.0) * 2.5;
         }
-        self.aim = (self.aim + self.turret_speed * 0.05)
-            .sin()
-            .atan2((self.aim + self.turret_speed * 0.05).cos());
         if now >= self.last_ping + 1000 {
             self.last_ping = now;
             out.push(
@@ -219,7 +225,11 @@ impl Player {
                     .to_string(),
             );
         }
-        if self.tank_id.is_some() {
+        if self.tank_id.is_some() && now >= self.last_input + INPUT_INTERVAL_MS {
+            // `turret_speed` is in radians per second.
+            let turn = self.turret_speed * (now - self.last_input) as f64 / 1000.0;
+            self.last_input = now;
+            self.aim = (self.aim + turn).sin().atan2((self.aim + turn).cos());
             let round = |value: f64, scale: f64| (value * scale).round() / scale;
             self.seq += 1;
             let mut input = json!({
@@ -264,10 +274,17 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
                 .insert(tick, Scene::capture(simulation));
         }));
     }
+    // A client may limit the server's compression window, as a browser's offer can.
+    let deflate = DeflateParams {
+        server_max_window_bits: std::env::var("SLOPPY_SERVER_WINDOW_BITS")
+            .ok()
+            .map(|bits| bits.parse().expect("window bits are 9 to 15")),
+        ..DeflateParams::default()
+    };
     let mut players: Vec<Player> = (0..PLAYERS)
         .map(|index| Player {
             name: format!("p{index}"),
-            codec: Codec::new(Role::Server, Some(&DeflateParams::default()), usize::MAX),
+            codec: Codec::new(Role::Server, Some(&deflate), usize::MAX),
             mirror: StateMirror::default(),
             room_epoch: String::new(),
             round_id: 0,
@@ -281,6 +298,7 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
             fire: false,
             maneuver_until: 0,
             last_ping: 0,
+            last_input: 0,
             decode_ms: Vec::new(),
             frames: Vec::new(),
             truth: truth.clone(),
@@ -365,10 +383,17 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
         deliver(&mut host, &mut players, &mut traffic, false);
     }
     let mut mismatches: Vec<String> = Vec::new();
-    let intervals = WARMUP_INTERVALS + seconds * 1000 / INTERVAL_MS;
+    let intervals = WARMUP_INTERVALS + seconds * INTERVALS_PER_SECOND;
+    let mut measured_from = now;
     for interval in 0..intervals {
         measuring = interval >= WARMUP_INTERVALS;
-        now += INTERVAL_MS;
+        if interval == WARMUP_INTERVALS {
+            measured_from = now;
+        }
+        // The server's room timer: when the next tick falls due, in whole milliseconds.
+        now += host
+            .until_next_batch_ms(now)
+            .map_or(HOST_INTERVAL_MS, |wait| (wait.ceil() as u64).max(1));
         for (index, player) in players.iter_mut().enumerate() {
             let mut out = Vec::new();
             player.update(&mut random, now, &mut out);
@@ -403,7 +428,7 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
             &frames[..frames.len().min(5)]
         );
     }
-    let measured_seconds = (intervals - WARMUP_INTERVALS) as f64 * INTERVAL_MS as f64 / 1000.0;
+    let measured_seconds = (now - measured_from) as f64 / 1000.0;
     let mut frames =
         std::fs::File::create(output.join(format!("{label}-{room}-{seed}-frames.txt")))
             .expect("frames file");
