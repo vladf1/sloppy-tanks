@@ -811,6 +811,11 @@ struct MergedDraw {
     cached: bool,
 }
 
+/// `FrameUniform::quality[0]` for a view whose shadows skip the blocker search for
+/// their sky fill (`standard.wgsl` `search_casters`): the water reflection, where the
+/// ripples blur it away. It moves the picture by at most 1/255 in a few hundred pixels.
+const SKIP_BLOCKER_SEARCH: f32 = 1.0;
+
 /// Shadow merge cells for static scenery, in metres.
 const SHADOW_MERGE_CELL: f32 = 60.0;
 
@@ -2569,7 +2574,7 @@ impl Renderer {
     }
 
     /// The tier's shader switch (`common.wgsl` `fine_detail`) and the scene's scale
-    /// against the canvas.
+    /// against the canvas. Only the reflection sets x ([`SKIP_BLOCKER_SEARCH`]).
     fn quality_uniform(&self) -> [f32; 4] {
         let fine_detail = if self.features.fine_detail { 1.0 } else { 0.0 };
         [0.0, fine_detail, 0.0, self.render_scale * self.scene_load]
@@ -2958,6 +2963,8 @@ impl Renderer {
         // Only the main view renders at the dynamic scale.
         views[REFLECTION_VIEW].quality[3] = 1.0;
         views[SHADOW_VIEW].quality[3] = 1.0;
+        // The rippled reflection gets no blocker search for its shadows' sky fill.
+        views[REFLECTION_VIEW].quality[0] = SKIP_BLOCKER_SEARCH;
         views
     }
 

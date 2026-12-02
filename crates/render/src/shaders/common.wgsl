@@ -90,8 +90,10 @@ struct Frame {
     // y how much its albedo varies, z how far its dry crests bleach, w the share of
     // the sun that bounces back into cast shadows from the sunlit ground around them.
     ground: vec4f,
-    // The graphics tier's optional detail (`quality.rs`): y 1 for fine procedural
-    // detail (`fine_detail`); w the scene's pixels per canvas pixel along each axis.
+    // The graphics tier's optional detail (`quality.rs`): x 1 where shadows skip the
+    // blocker search for their sky fill (the reflection, `search_casters`); y 1 for
+    // fine procedural detail (`fine_detail`); w the scene's pixels per canvas pixel
+    // along each axis.
     quality: vec4f,
     // The cast shadow's blocker search (`standard.wgsl` `search_casters`) in the sun's
     // shadow map, from the light's projection (`gpu::penumbra_terms`): xyz of u and v
