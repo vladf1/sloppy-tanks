@@ -26,7 +26,9 @@ const DEFAULT_WINDOW_BITS: u8 = 15;
 
 pub struct Deflate {
     compress: Compress,
-    decompress: Decompress,
+    /// Made when the peer first sends a compressed message (about 47 KB with its window):
+    /// a peer that only sends messages too small to compress never needs one.
+    decompress: Option<Decompress>,
     reset_compressor: bool,
     reset_decompressor: bool,
     /// The last compressed message, reused so a message per client per tick does not
@@ -57,8 +59,7 @@ impl Deflate {
                 false,
                 compress_bits,
             ),
-            // A 15-bit window inflates anything a peer compressed with a smaller one.
-            decompress: Decompress::new_with_window_bits(false, DEFAULT_WINDOW_BITS),
+            decompress: None,
             reset_compressor: own_reset,
             reset_decompressor: peer_reset,
             compressed: Vec::new(),
@@ -102,9 +103,11 @@ impl Deflate {
         let result = self
             .inflate(input, limit, &mut output)
             .and_then(|()| self.inflate(&SYNC_TAIL, limit, &mut output));
-        if self.reset_decompressor {
+        if self.reset_decompressor
+            && let Some(decompress) = &mut self.decompress
+        {
             // Back to the default raw window, DEFAULT_WINDOW_BITS.
-            self.decompress.reset(false);
+            decompress.reset(false);
         }
         result.map(|()| output)
     }
@@ -115,13 +118,17 @@ impl Deflate {
         limit: usize,
         output: &mut Vec<u8>,
     ) -> Result<(), ProtocolError> {
+        // A 15-bit window inflates anything a peer compressed with a smaller one.
+        let decompress = self
+            .decompress
+            .get_or_insert_with(|| Decompress::new_with_window_bits(false, DEFAULT_WINDOW_BITS));
         let mut consumed = 0;
         loop {
-            let (before_in, before_out) = (self.decompress.total_in(), self.decompress.total_out());
-            self.decompress
+            let (before_in, before_out) = (decompress.total_in(), decompress.total_out());
+            decompress
                 .decompress_vec(&input[consumed..], output, FlushDecompress::Sync)
                 .map_err(|_| INVALID_COMPRESSED)?;
-            consumed += (self.decompress.total_in() - before_in) as usize;
+            consumed += (decompress.total_in() - before_in) as usize;
             if output.len() > limit {
                 return Err(TOO_LARGE);
             }
@@ -135,9 +142,7 @@ impl Deflate {
                     return Err(TOO_LARGE);
                 }
                 output.reserve_exact(target - output.len());
-            } else if self.decompress.total_in() == before_in
-                && self.decompress.total_out() == before_out
-            {
+            } else if decompress.total_in() == before_in && decompress.total_out() == before_out {
                 return Err(INVALID_COMPRESSED);
             }
         }
@@ -199,6 +204,21 @@ mod tests {
         // A fresh decoder (the peer honours no-context-takeover) reads each one.
         let mut fresh = Deflate::new(&params, Role::Client);
         assert_eq!(fresh.decompress(&first, 1 << 20).unwrap(), text.as_bytes());
+    }
+
+    #[test]
+    fn a_side_that_only_compresses_makes_no_decompressor() {
+        let (mut server, mut client) = pair(&DeflateParams::default());
+        let text = snapshot(1);
+        for _ in 0..3 {
+            let packed = server.compress(text.as_bytes()).to_vec();
+            assert_eq!(
+                client.decompress(&packed, 1 << 20).unwrap(),
+                text.as_bytes()
+            );
+        }
+        assert!(server.decompress.is_none());
+        assert!(client.decompress.is_some());
     }
 
     #[test]
