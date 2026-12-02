@@ -240,20 +240,6 @@ Roll: ${((state.roll * 180) / Math.PI).toFixed(2)}°`;
           check(state.turretAimError < 1e-5, `${kind}: independent turret aim ${aim}`);
         }
       }
-      document.querySelector("#checks").onclick = async () => {
-        playing = false;
-        completed = true;
-        accumulator = 0;
-        pause.textContent = "Replay";
-        verdict = true;
-        output.textContent = "Running…";
-        try {
-          await runChecks();
-        } catch (error) {
-          console.error(error);
-          output.textContent = `FAIL: ${error.message}`;
-        }
-      };
       async function runChecks() {
         for (const kind of ["scout", "balanced", "heavy"]) {
           await reset(kind);
@@ -284,6 +270,22 @@ Roll: ${((state.roll * 180) / Math.PI).toFixed(2)}°`;
           "PASS: driving, braking, turning, settling, reset, attached turret with independent aim, unchanged instance count.";
       }
       await playSequence(demo, true);
+      // Wired only now: a click while the first sequence still resets would run the
+      // checks beside it, and its readout would then replace their verdict.
+      document.querySelector("#checks").onclick = async () => {
+        playing = false;
+        completed = true;
+        accumulator = 0;
+        pause.textContent = "Replay";
+        verdict = true;
+        output.textContent = "Running…";
+        try {
+          await runChecks();
+        } catch (error) {
+          console.error(error);
+          output.textContent = `FAIL: ${error.message}`;
+        }
+      };
       requestAnimationFrame(animate);
     </script>
   </body>
