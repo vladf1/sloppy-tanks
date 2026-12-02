@@ -3058,6 +3058,7 @@ impl Renderer {
         let Self {
             instances,
             models,
+            classes,
             builder,
             joints,
             joint_visible,
@@ -3141,7 +3142,19 @@ impl Renderer {
                                         && part.fixed_shadow
                                         && !faded)
                             }
-                            REFLECTION_VIEW => instance.reflected,
+                            // Instanced scenery that casts no shadow is detail
+                            // on the ground (Village's flowers and vegetable
+                            // beds), hidden from the mirror by the banks; the
+                            // meadow's tufts, which hold the reeds, stay.
+                            REFLECTION_VIEW => {
+                                instance.reflected
+                                    && !(model.scenery
+                                        && part.instances.is_some()
+                                        && !part.cast_shadow
+                                        && !classes
+                                            .at(part.class)
+                                            .is_some_and(|class| class.skips_occlusion))
+                            }
                             _ => true,
                         }
                 });
