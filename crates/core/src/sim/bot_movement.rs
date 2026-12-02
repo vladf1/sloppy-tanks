@@ -93,7 +93,10 @@ pub(crate) struct SteeringScratch {
 }
 
 /// Check the visible hull, including other tanks, before choosing a steering direction.
-/// Callers only compare the result with `needed`, so casting stops once it falls short.
+/// Callers use the result only through `enough`, which must hold for every clearance
+/// longer than one it holds for. Casting stops at the first impact that makes the result
+/// not enough and returns that impact: the true clearance is no longer, so `enough` fails
+/// for both alike, and whenever the result is enough it is exact.
 ///
 /// Matches casting the hull through the whole world's query pipeline, more cheaply: one
 /// broad-phase pass collects what the filter accepts in reach of both sweeps (the world's
@@ -106,7 +109,7 @@ fn clearance(
     tank_index: usize,
     direction: Vec2,
     length: f64,
-    needed: f64,
+    enough: impl Fn(f64) -> bool,
 ) -> f64 {
     let tank = &simulation.tanks[tank_index];
     let collider = &simulation.world.colliders[tank.collider];
@@ -147,6 +150,12 @@ fn clearance(
     }
     let ray = Ray::new(Vector::ZERO, velocity);
     let dispatcher = simulation.world.narrow_phase.query_dispatcher();
+    // A hull already facing the way it turns casts the same pose twice. Every obstacle the
+    // second sweep would try was cast in the first, and between convex shapes a cast's time
+    // of impact does not depend on how far it may reach, so the second can find nothing
+    // earlier. A composite obstacle's cast prunes its parts by that reach, so after one the
+    // second sweep runs as before.
+    let mut repeat_settled = poses[0] == poses[1];
     for (pose, hull) in poses.iter().zip(hulls) {
         let options = ShapeCastOptions {
             max_time_of_impact: clear as f32,
@@ -172,6 +181,7 @@ fn clearance(
                 break;
             }
             let obstacle = &simulation.world.colliders[scratch.obstacles[index].0];
+            repeat_settled = repeat_settled && obstacle.shape().as_support_map().is_some();
             let at = obstacle.position();
             if let Ok(Some(hit)) = dispatcher.cast_shapes(
                 &at.inv_mul(pose),
@@ -182,12 +192,15 @@ fn clearance(
             ) && hit.time_of_impact < earliest
             {
                 earliest = hit.time_of_impact;
+                if !enough(clear.min(earliest as f64)) {
+                    return clear.min(earliest as f64);
+                }
             }
         }
         if earliest < options.max_time_of_impact {
             clear = clear.min(earliest as f64);
         }
-        if clear < needed {
+        if !enough(clear) || repeat_settled {
             break;
         }
     }
@@ -223,13 +236,13 @@ fn steer_around(
     } else {
         LOOKAHEAD_DISTANCE
     };
-    let enough = lookahead * CLEAR_FRACTION;
+    let enough = |open: f64| open >= lookahead * CLEAR_FRACTION;
     if avoidance_time > 0.0
-        && clearance(simulation, scratch, tank_index, avoidance, lookahead, enough) >= enough
+        && enough(clearance(simulation, scratch, tank_index, avoidance, lookahead, enough))
     {
         return Vec2::new(avoidance.x * magnitude, avoidance.z * magnitude);
     }
-    if clearance(simulation, scratch, tank_index, direction, lookahead, enough) >= enough {
+    if enough(clearance(simulation, scratch, tank_index, direction, lookahead, enough)) {
         return desired;
     }
     let mut best = Vec2::ZERO;
@@ -259,15 +272,10 @@ fn steer_around(
         if score(lookahead) <= best_score {
             continue;
         }
-        let open = clearance(
-            simulation,
-            scratch,
-            tank_index,
-            candidate,
-            lookahead,
-            MINIMUM_CLEARANCE,
-        );
-        if open > MINIMUM_CLEARANCE && score(open) > best_score {
+        // The score only rises with the clearance, so a side stops casting once it cannot win.
+        let wins = |open: f64| open > MINIMUM_CLEARANCE && score(open) > best_score;
+        let open = clearance(simulation, scratch, tank_index, candidate, lookahead, wins);
+        if wins(open) {
             best = candidate;
             best_score = score(open);
             best_clearance = open;
@@ -335,4 +343,96 @@ pub fn recover_bot(simulation: &mut Simulation, tank_index: usize, desired: Vec2
     let brain = &mut simulation.tanks[tank_index].brain;
     brain.stuck = 0.0;
     brain.decision = 0.0; // Retry the strategic route if there is no local exit.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::extra_levels::extra_level;
+    use crate::sim::level_rules::single_player_rules;
+    use crate::sim::map_options::MapId;
+    use crate::sim::{SimulationSetup, VehicleCommand};
+
+    /// The hull cast through the whole world's query pipeline at both poses, never
+    /// stopping early: what `clearance` must match whenever its caller's test passes.
+    fn world_clearance(simulation: &Simulation, tank_index: usize, direction: Vec2, length: f64) -> f64 {
+        let tank = &simulation.tanks[tank_index];
+        let collider = &simulation.world.colliders[tank.collider];
+        let angle = direction.x.atan2(direction.z);
+        let velocity = vector(direction.x, 0.0, direction.z);
+        let query = if tank.kind == VehicleKind::Humvee {
+            group::STEERING_QUERY | group::DEBRIS_QUERY
+        } else {
+            group::STEERING_QUERY
+        };
+        let filter = QueryFilter::default()
+            .groups(interaction_groups(query))
+            .exclude_rigid_body(tank.body);
+        let options = ShapeCastOptions {
+            max_time_of_impact: length as f32,
+            target_distance: HULL_MARGIN as f32,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
+        [tank.heading, tank.heading + angle_delta(tank.heading, angle)]
+            .into_iter()
+            .filter_map(|yaw| {
+                let pose = Pose::from_parts(collider.translation(), to_rotation(Quat4::yaw(yaw)));
+                simulation
+                    .world
+                    .cast_shape(&pose, velocity, collider.shape(), options, filter)
+                    .map(|(_, hit)| f64::from(hit.time_of_impact))
+            })
+            .fold(length, f64::min)
+    }
+
+    /// Stopping at the first impact that fails the caller's test, and casting a pose once
+    /// when the hull already faces its turn, change no decision: the test fails for the
+    /// early result exactly when it fails for the full one, and passing, they are equal.
+    #[test]
+    fn clearance_stops_early_only_where_its_test_fails_and_is_exact_otherwise() {
+        let mut checked = (0, 0);
+        for map in [MapId::StressTest, MapId::Quarry] {
+            let setup = SimulationSetup {
+                map_mode: Some(map),
+                ..SimulationSetup::default()
+            }
+            .merged(extra_level(map).map(single_player_rules).unwrap_or_default());
+            let mut simulation = Simulation::new(79.0, setup);
+            simulation.start();
+            for _ in 0..240 {
+                simulation.step(VehicleCommand::idle(), true);
+                simulation.events.clear();
+            }
+            let mut scratch = SteeringScratch::default();
+            for tank_index in 0..simulation.tanks.len() {
+                if !simulation.tanks[tank_index].alive {
+                    continue;
+                }
+                let heading = simulation.tanks[tank_index].heading;
+                let directions = (0..16)
+                    .map(|step| f64::from(step) * PI / 8.0)
+                    .chain([heading])
+                    .map(|angle| Vec2::new(angle.sin(), angle.cos()));
+                for direction in directions {
+                    for length in [LOOKAHEAD_DISTANCE, HUMVEE_LOOKAHEAD] {
+                        let full = clearance(&simulation, &mut scratch, tank_index, direction, length, |_| true);
+                        assert_eq!(full, world_clearance(&simulation, tank_index, direction, length));
+                        checked.0 += 1;
+                        for needed in [0.1, MINIMUM_CLEARANCE, 0.5, 1.0, length * CLEAR_FRACTION, length] {
+                            let enough = |open: f64| open >= needed;
+                            let early = clearance(&simulation, &mut scratch, tank_index, direction, length, enough);
+                            assert_eq!(enough(early), enough(full), "needed {needed}: {early} against {full}");
+                            if enough(full) {
+                                assert_eq!(early, full);
+                            }
+                            checked.1 += usize::from(!enough(full));
+                        }
+                    }
+                }
+            }
+        }
+        // Enough casts met an obstacle short of what a test needed for the check to bite.
+        assert!(checked.0 > 1000 && checked.1 > 100, "{checked:?}");
+    }
 }

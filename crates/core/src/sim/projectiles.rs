@@ -267,13 +267,16 @@ fn rustle_leaves(simulation: &mut Simulation) {
             let Some(state) = &cover.structure else {
                 return false;
             };
-            !shot.rustled.contains(&cover.id)
-                && state.layout.foliage.iter().any(|&(part, low, high)| {
-                    let local = state
-                        .layout
-                        .to_local(glam::DVec3::new(point.x - cover.x, point.y, point.z - cover.z));
-                    state.standing(part) && local.cmpge(low).all() && local.cmple(high).all()
-                })
+            let foliage = &state.layout.foliage;
+            if foliage.is_empty() || shot.rustled.contains(&cover.id) {
+                return false;
+            }
+            let local = state
+                .layout
+                .to_local(glam::DVec3::new(point.x - cover.x, point.y, point.z - cover.z));
+            foliage.iter().any(|&(part, low, high)| {
+                state.standing(part) && local.cmpge(low).all() && local.cmple(high).all()
+            })
         });
         let Some(cover) = rustled else {
             continue;
