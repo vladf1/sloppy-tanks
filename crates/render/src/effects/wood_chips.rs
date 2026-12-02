@@ -320,6 +320,8 @@ pub struct Piece {
     color: [f32; 3],
     bare: [f32; 3],
     shape: Shape,
+    /// Whether its record shows it as it is: false once it moves, and for a new piece.
+    drawn: bool,
 }
 
 impl Piece {
@@ -626,9 +628,9 @@ pub fn straw_mesh() -> Mesh {
     mesh
 }
 
-/// Shells chipping and bursting cargo crates; each pool's records are rewritten
-/// whole when its pieces were added or removed, and otherwise only where a piece
-/// moved, so a fresh burst in one pool leaves the others' resting pieces unsent.
+/// Shells chipping and bursting cargo crates. Each pool's records follow its pieces in
+/// their order, and a piece's record is written only while it moves: resting pieces
+/// keep theirs, moved up as older pieces go, while others fly and land.
 #[derive(Clone, Debug)]
 pub struct WoodChips {
     /// Splinters, boards, lumps and scraps, each its own pool.
@@ -642,9 +644,6 @@ pub struct WoodChips {
     pub lump_records: PoolBuffer,
     pub scrap_records: PoolBuffer,
     pub straw_records: PoolBuffer,
-    /// Per pool (in [`Self::pools`] order), pieces were added or removed since its
-    /// records were written.
-    changed: [bool; POOLS],
 }
 
 /// The splinter, board, lump, scrap and straw pools.
@@ -663,7 +662,6 @@ impl Default for WoodChips {
             lump_records: PoolBuffer::new(MAX_LUMPS),
             scrap_records: PoolBuffer::new(MAX_SCRAPS),
             straw_records: PoolBuffer::new(MAX_STRAW),
-            changed: [false; POOLS],
         }
     }
 }
@@ -688,7 +686,6 @@ impl WoodChips {
         ] {
             records.clear();
         }
-        self.changed = [false; POOLS];
     }
 
     /// Live wood pieces (of every shape) and straw fibres.
@@ -719,23 +716,29 @@ impl WoodChips {
         let outside = |piece: &Piece| {
             (piece.position.x - x).abs() > half_w || (piece.position.z - z).abs() > half_d
         };
-        for (pieces, _, changed) in self.pools() {
-            let before = pieces.len();
-            pieces.retain(outside);
-            *changed |= pieces.len() != before;
+        for (pieces, records) in self.pools() {
+            let mut index = 0;
+            pieces.retain(|piece| {
+                let keep = outside(piece);
+                if !keep {
+                    records.forget(index);
+                }
+                index += 1;
+                keep
+            });
+            records.compact();
         }
     }
 
     /// Put a new piece in its shape's pool, dropping that pool's oldest when full.
     fn add(&mut self, piece: Piece) {
-        let (pieces, capacity, pool) = match piece.shape {
-            Shape::Splinter => (&mut self.wood, MAX_WOOD_CHIPS, 0),
-            Shape::Board => (&mut self.boards, MAX_BOARDS, 1),
-            Shape::Lump => (&mut self.lumps, MAX_LUMPS, 2),
-            Shape::Scrap => (&mut self.scraps, MAX_SCRAPS, 3),
+        let (pieces, records, capacity) = match piece.shape {
+            Shape::Splinter => (&mut self.wood, &mut self.wood_records, MAX_WOOD_CHIPS),
+            Shape::Board => (&mut self.boards, &mut self.board_records, MAX_BOARDS),
+            Shape::Lump => (&mut self.lumps, &mut self.lump_records, MAX_LUMPS),
+            Shape::Scrap => (&mut self.scraps, &mut self.scrap_records, MAX_SCRAPS),
         };
-        push(pieces, capacity, piece);
-        self.changed[pool] = true;
+        push(pieces, records, capacity, piece);
     }
 
     pub fn straw(&self) -> impl Iterator<Item = &Piece> {
@@ -1120,64 +1123,60 @@ impl WoodChips {
                 );
                 let velocity = DVec3::new(vx + jitter(), vy + jitter() * 0.8, vz + jitter());
                 let piece = straw_piece(random, position, velocity);
-                push(&mut self.straw, MAX_STRAW, piece);
-                self.changed[4] = true;
+                push(&mut self.straw, &mut self.straw_records, MAX_STRAW, piece);
             }
         }
     }
 
-    /// Each pool's pieces beside its records and whether it changed size.
-    fn pools(&mut self) -> [(&mut VecDeque<Piece>, &mut PoolBuffer, &mut bool); POOLS] {
-        let [wood, boards, lumps, scraps, straw] = &mut self.changed;
+    /// Each pool's pieces beside its records.
+    fn pools(&mut self) -> [(&mut VecDeque<Piece>, &mut PoolBuffer); POOLS] {
         [
-            (&mut self.wood, &mut self.wood_records, wood),
-            (&mut self.boards, &mut self.board_records, boards),
-            (&mut self.lumps, &mut self.lump_records, lumps),
-            (&mut self.scraps, &mut self.scrap_records, scraps),
-            (&mut self.straw, &mut self.straw_records, straw),
+            (&mut self.wood, &mut self.wood_records),
+            (&mut self.boards, &mut self.board_records),
+            (&mut self.lumps, &mut self.lump_records),
+            (&mut self.scraps, &mut self.scrap_records),
+            (&mut self.straw, &mut self.straw_records),
         ]
     }
 
-    /// Advance every piece and bring each pool's records up to date: rewritten
-    /// whole when the pool gained or lost pieces, otherwise only the slots of the
-    /// pieces that moved (most of a pool lies still after the first seconds).
+    /// Advance every piece and bring each pool's records up to date: those of pieces
+    /// that went are dropped, and only the pieces that came or moved are written (most
+    /// of a pool lies still after the first seconds).
     pub fn update(&mut self, dt: f64, random: &mut CosmeticRandom) {
         let step = dt.min(MAX_STEP);
-        for (pieces, records, changed) in self.pools() {
-            // Slots match pieces only while the pool kept every piece in order.
-            let mut in_place = !*changed;
-            let mut slot = 0;
+        for (pieces, records) in self.pools() {
+            let mut index = 0;
             pieces.retain_mut(|piece| {
+                index += 1;
                 let (live, moving) = advance(piece, dt, step, random);
                 if !live {
-                    in_place = false;
-                } else {
-                    if in_place && moving {
-                        records.set(slot, piece_record(piece));
-                    }
-                    slot += 1;
+                    records.forget(index - 1);
                 }
+                piece.drawn &= !moving;
                 live
             });
-            if !in_place {
-                write(records, pieces);
-            }
-            *changed = false;
+            write(records, pieces);
         }
     }
 }
 
-fn push(pieces: &mut VecDeque<Piece>, capacity: usize, piece: Piece) {
-    if pieces.len() >= capacity {
-        pieces.pop_front();
+/// Add `piece` to a pool, dropping its oldest piece when full.
+fn push(pieces: &mut VecDeque<Piece>, records: &mut PoolBuffer, capacity: usize, piece: Piece) {
+    if pieces.len() >= capacity && pieces.pop_front().is_some() {
+        records.remove_first();
     }
     pieces.push_back(piece);
 }
 
-fn write(records: &mut PoolBuffer, pieces: &VecDeque<Piece>) {
-    records.clear();
-    for piece in pieces {
-        records.push(piece_record(piece));
+/// Drop the records of a pool's pieces that went, then write those of the pieces
+/// whose records no longer show them.
+fn write(records: &mut PoolBuffer, pieces: &mut VecDeque<Piece>) {
+    records.compact();
+    for (index, piece) in pieces.iter_mut().enumerate() {
+        if !piece.drawn {
+            records.write(index, piece_record(piece));
+            piece.drawn = true;
+        }
     }
 }
 
@@ -1273,6 +1272,7 @@ fn wood_piece(
         color,
         bare,
         shape: cut.shape,
+        drawn: false,
     }
 }
 
@@ -1307,6 +1307,7 @@ fn straw_piece(random: &mut CosmeticRandom, position: DVec3, velocity: DVec3) ->
         color,
         bare: color,
         shape: Shape::Splinter,
+        drawn: false,
     }
 }
 
@@ -1720,11 +1721,48 @@ mod tests {
         for _ in 0..30 {
             chips.update(DT, &mut random);
             assert!(chips.straw_records.dirty().is_empty());
-            for (pieces, records, _) in chips.pools() {
-                let expected: Vec<_> = pieces.iter().map(piece_record).collect();
-                assert_eq!(records.records(), expected.as_slice());
+            for (pieces, records) in chips.pools() {
+                assert_eq!(records.len(), pieces.len());
+                for (held, piece) in records.records().iter().zip(pieces.iter()) {
+                    assert_eq!(*held, piece_record(piece));
+                }
             }
         }
+    }
+
+    #[test]
+    fn resting_pieces_keep_their_records_as_pieces_come_and_go() {
+        let mut random = CosmeticRandom::seeded(31);
+        let mut chips = WoodChips::default();
+        let (mut uploaded, mut full) = (0, 0);
+        for frame in 0..1500 {
+            // Crates keep bursting and taking hits, past the pools' capacities.
+            if frame % 45 == 0 {
+                let kind = if frame % 90 == 0 {
+                    SimEventType::Destroy
+                } else {
+                    SimEventType::Impact
+                };
+                let from = Point3::new(1.0 + (frame % 7) as f64, 1.1, -1.0);
+                chips.event(&crate_event(kind, Some(from)), &mut random);
+            }
+            chips.update(DT, &mut random);
+            for (pieces, records) in chips.pools() {
+                assert_eq!(records.len(), pieces.len());
+                for (held, piece) in records.records().iter().zip(pieces.iter()) {
+                    assert!(
+                        bytemuck::bytes_of(held) == bytemuck::bytes_of(&piece_record(piece)),
+                        "frame {frame}: a record differs from its piece's own"
+                    );
+                }
+                records.take_dirty(|_, records| uploaded += records.len());
+                full += pieces.len();
+            }
+        }
+        assert!(
+            uploaded * 3 < full,
+            "resting pieces stay unsent: {uploaded} of {full} records uploaded"
+        );
     }
 
     #[test]

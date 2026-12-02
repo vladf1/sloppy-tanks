@@ -87,6 +87,10 @@ pub struct Particle {
     /// pool lie on the ground, and posing each from its Euler angles every frame took
     /// most of the particles' update.
     pub lying_turn: Option<Quat>,
+    /// While it lies still: the bits of where it lay, its size and its heat when its
+    /// record was written, which nothing else about a lying piece changes. Unchanged,
+    /// its record is not posed and written again.
+    pub lying_record: Option<[u32; 5]>,
 }
 
 /// A piece's own turn (rad), fixed for its life by its random lifetime.
@@ -241,8 +245,16 @@ impl ParticleEffects {
     /// Drop every chip over the box `half_w` × `half_d` about `(x, z)`: rebuilt cover's
     /// footprint and the ground round it.
     pub fn clear_round(&mut self, x: f64, z: f64, half_w: f64, half_d: f64) {
-        self.particles
-            .retain(|chip| (chip.x - x).abs() > half_w || (chip.z - z).abs() > half_d);
+        let (records, mut index) = (&mut self.records, 0);
+        self.particles.retain(|chip| {
+            let outside = (chip.x - x).abs() > half_w || (chip.z - z).abs() > half_d;
+            if !outside {
+                records.forget(index);
+            }
+            index += 1;
+            outside
+        });
+        self.records.compact();
     }
 
     /// Spawn the event's particles and blast. Returns whether it deserves the
@@ -361,6 +373,7 @@ impl ParticleEffects {
                 rests: false,
                 plate: false,
                 lying_turn: None,
+                lying_record: None,
             });
             i += 1;
         }
@@ -454,6 +467,7 @@ impl ParticleEffects {
                 rests: true,
                 plate: false,
                 lying_turn: None,
+                lying_record: None,
             });
         }
     }
@@ -497,6 +511,7 @@ impl ParticleEffects {
                 rests: true,
                 plate: true,
                 lying_turn: None,
+                lying_record: None,
             });
         }
     }
@@ -612,6 +627,7 @@ impl ParticleEffects {
                 rests: true,
                 plate: false,
                 lying_turn: None,
+                lying_record: None,
             });
         }
         if event.kind == SimEventType::Death {
@@ -649,6 +665,7 @@ impl ParticleEffects {
                 rests: true,
                 plate: true,
                 lying_turn: None,
+                lying_record: None,
             });
         }
     }
@@ -680,6 +697,7 @@ impl ParticleEffects {
                 rests: true,
                 plate: false,
                 lying_turn: None,
+                lying_record: None,
             });
         }
     }
@@ -711,6 +729,7 @@ impl ParticleEffects {
                 rests: true,
                 plate: i % 2 == 0,
                 lying_turn: None,
+                lying_record: None,
             });
         }
     }
@@ -720,9 +739,12 @@ impl ParticleEffects {
         self.explosions.update(dt, &mut self.sparks.records);
         // Resting pieces slide to a stop by the same share every frame.
         let keep = (-SLIDE_DRAG * dt).exp();
+        let (records, mut index) = (&mut self.records, 0);
         self.particles.retain_mut(|q| {
+            index += 1;
             q.life -= dt;
             if q.life <= 0.0 {
+                records.forget(index - 1);
                 return false;
             }
             let rest = q.size
@@ -757,9 +779,16 @@ impl ParticleEffects {
             }
             true
         });
-        self.records.clear();
+        // The records follow the pieces; a piece lying still keeps its record, moved
+        // up as older pieces go, and is not posed again.
+        self.records.compact();
+        self.write_records(time);
+    }
+
+    /// Write the record of every piece that is new, flies, tumbles or changes.
+    fn write_records(&mut self, time: f64) {
         let time = time as f32;
-        for q in &mut self.particles {
+        for (index, q) in self.particles.iter_mut().enumerate() {
             let position = Vec3::new(q.x as f32, q.y.max(MIN_HEIGHT) as f32, q.z as f32);
             let size = if q.rests {
                 (q.size * (q.life / q.max / CLOD_SHRINK).min(1.0)) as f32
@@ -767,6 +796,19 @@ impl ParticleEffects {
                 (q.size * q.life / q.max) as f32
             };
             let lying = q.rests && q.vy == 0.0 && q.vx.abs() + q.vz.abs() < 0.05;
+            // A hot clod's glow, which cools over its first moments.
+            let heat = if q.hot > 0.0 {
+                let glow = (1.0 - (q.max - q.life) / q.hot).clamp(0.0, 1.0) as f32;
+                glow * glow
+            } else {
+                0.0
+            };
+            let still =
+                lying.then(|| [position.x, position.y, position.z, size, heat].map(f32::to_bits));
+            if still.is_some() && still == q.lying_record {
+                continue;
+            }
+            q.lying_record = still;
             // Each piece's own turn, fixed for its life: its slot in the pool moves
             // as older pieces expire, and a turn taken from that would jolt pieces
             // lying still.
@@ -818,15 +860,13 @@ impl ParticleEffects {
             let mut emissive = color.map(|c| c * q.glow);
             if q.hot > 0.0 {
                 // A hot clod shines through its own color and cools to it.
-                let glow = (1.0 - (q.max - q.life) / q.hot).clamp(0.0, 1.0) as f32;
-                let heat = glow * glow;
                 color = color.map(|c| c * (1.0 - 0.8 * heat));
                 emissive = CLOD_GLOW.map(|c| c * heat);
             }
             let [r, g, b] = color;
             let [er, eg, eb] = emissive;
             self.records
-                .push(record(world, [r, g, b, 1.0], [er, eg, eb, 0.0]));
+                .write(index, record(world, [r, g, b, 1.0], [er, eg, eb, 0.0]));
         }
     }
 }
@@ -834,6 +874,7 @@ impl ParticleEffects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw_list::InstanceRecord;
     use sloppy_core::sim::RenderState;
     use sloppy_core::sim::render_state::RenderCover;
 
@@ -958,6 +999,70 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The records as the pool held them when it rewrote every piece every frame:
+    /// each piece's own, in the pieces' order.
+    fn rebuilt(particles: &ParticleEffects, time: f64) -> Vec<InstanceRecord> {
+        let mut fresh = particles.clone();
+        fresh.records.clear();
+        for q in &mut fresh.particles {
+            q.lying_record = None;
+        }
+        // Posing alone: no time passes.
+        fresh.write_records(time);
+        fresh.records.records().to_vec()
+    }
+
+    #[test]
+    fn lying_pieces_keep_their_records_in_the_pieces_order() {
+        let mut random = CosmeticRandom::seeded(11);
+        let mut particles = ParticleEffects::default();
+        let step = 1.0 / 60.0;
+        let mut time = 0.0;
+        let (mut uploaded, mut full) = (0, 0);
+        for frame in 0..900 {
+            let before = particles.particles.len();
+            // Blasts, kills and wall hits keep coming while earlier pieces lie and go.
+            if frame % 40 == 0 {
+                let x = (frame / 40) as f64 * 1.7 - 9.0;
+                particles.event(
+                    &SimEvent {
+                        size: Some(3.0),
+                        ..SimEvent::at(SimEventType::Death, x, 2.0)
+                    },
+                    &mut random,
+                );
+                particles.event(&SimEvent::at(SimEventType::Impact, -x, 1.0), &mut random);
+                particles.event(&SimEvent::at(SimEventType::Hurt, x, -3.0), &mut random);
+            }
+            time += step;
+            particles.update(step, time);
+            // Every piece's record is the one rewriting it would give, in its place.
+            let held = particles.records.records().to_vec();
+            let fresh = rebuilt(&particles, time);
+            assert!(
+                bytemuck::cast_slice::<_, u8>(&held) == bytemuck::cast_slice::<_, u8>(&fresh),
+                "frame {frame}: a record differs from its piece's own"
+            );
+            assert_eq!(particles.records.len(), particles.particles.len());
+            // A frame no piece came or went in rewrites only what moved or changed.
+            let quiet = frame % 40 != 0 && particles.particles.len() == before;
+            particles.records.take_dirty(|_, records| {
+                if quiet {
+                    uploaded += records.len();
+                }
+            });
+            if quiet {
+                full += particles.records.len();
+            }
+        }
+        assert!(
+            uploaded * 2 < full,
+            "lying pieces stay unsent: {uploaded} of {full} records uploaded"
+        );
+        particles.reset();
+        assert!(particles.records.is_empty());
     }
 
     #[test]

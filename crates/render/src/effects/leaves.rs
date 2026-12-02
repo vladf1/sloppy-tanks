@@ -71,6 +71,9 @@ pub struct Leaf {
     width: f64,
     /// Linear RGB.
     color: [f32; 3],
+    /// Its record shows it lying landed at its full size, which it keeps until it
+    /// starts to shrink away: it need not be written again.
+    drawn_lying: bool,
 }
 
 impl Leaf {
@@ -182,6 +185,7 @@ impl LeafFall {
         for _ in 0..count {
             if self.leaves.len() == MAX_LEAVES {
                 self.leaves.remove(0);
+                self.records.remove_first();
             }
             let mut next = || random.next_f64();
             let angle = next() * TAU;
@@ -234,6 +238,7 @@ impl LeafFall {
                 length,
                 width: if foliage.conifer { 0.3 } else { 1.0 },
                 color,
+                drawn_lying: false,
             });
         }
     }
@@ -241,12 +246,18 @@ impl LeafFall {
     pub fn update(&mut self, dt: f64, random: &mut CosmeticRandom) {
         let drag = (-DRAG * dt).exp();
         let terminal = -GRAVITY / DRAG;
+        let (records, mut index) = (&mut self.records, 0);
         self.leaves.retain_mut(|leaf| {
+            index += 1;
             leaf.age += dt;
             match &mut leaf.rest {
                 Some(rest) => {
                     *rest -= dt;
-                    *rest > -SHRINK
+                    let lies = *rest > -SHRINK;
+                    if !lies {
+                        records.forget(index - 1);
+                    }
+                    lies
                 }
                 None => {
                     // Exact linear-drag step toward the terminal fall speed.
@@ -269,11 +280,24 @@ impl LeafFall {
                 }
             }
         });
-        self.records.clear();
-        for leaf in &self.leaves {
+        // The records follow the leaves; a landed leaf's record holds, moved up as
+        // older leaves go, until it shrinks away: only falling, shrinking and new
+        // leaves are written.
+        self.records.compact();
+        self.write_records();
+    }
+
+    /// Write the record of every leaf that is new, falling or shrinking.
+    fn write_records(&mut self) {
+        for (index, leaf) in self.leaves.iter_mut().enumerate() {
             let shrink = leaf
                 .rest
                 .map_or(1.0, |rest| (1.0 + rest.min(0.0) / SHRINK).max(0.0));
+            let lying = leaf.rest.is_some() && shrink == 1.0;
+            if lying && leaf.drawn_lying {
+                continue;
+            }
+            leaf.drawn_lying = lying;
             let length = (leaf.length * shrink) as f32;
             let scale = Vec3::new(length, length, length * leaf.width as f32);
             let rotation = match leaf.rest {
@@ -286,7 +310,8 @@ impl LeafFall {
                 Vec3::new(leaf.x as f32, leaf.y as f32, leaf.z as f32),
             );
             let [r, g, b] = leaf.color;
-            self.records.push(record(world, [r, g, b, 1.0], [0.0; 4]));
+            self.records
+                .write(index, record(world, [r, g, b, 1.0], [0.0; 4]));
         }
     }
 }
@@ -294,6 +319,7 @@ impl LeafFall {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draw_list::InstanceRecord;
 
     fn crown() -> Crown {
         Crown {
@@ -358,5 +384,60 @@ mod tests {
         assert_eq!(fall.len(), MAX_LEAVES);
         fall.update(1.0 / 60.0, &mut random);
         assert_eq!(fall.records.len(), MAX_LEAVES);
+    }
+
+    /// Each leaf's record as rewriting every leaf would give it, in the leaves' order.
+    fn rebuilt(fall: &LeafFall) -> Vec<InstanceRecord> {
+        let mut fresh = fall.clone();
+        fresh.records.clear();
+        for leaf in &mut fresh.leaves {
+            leaf.drawn_lying = false;
+        }
+        fresh.write_records();
+        fresh.records.records().to_vec()
+    }
+
+    #[test]
+    fn landed_leaves_keep_their_records_unsent_until_they_shrink() {
+        let mut random = CosmeticRandom::seeded(5);
+        let mut fall = LeafFall::default();
+        let (mut uploaded, mut full, mut lying) = (0, 0, 0);
+        for frame in 0..1200 {
+            let before = fall.len();
+            // Hits and fellings keep shaking leaves loose, past the pool's capacity.
+            if frame % 25 == 0 {
+                let kind = if frame % 100 == 0 {
+                    SimEventType::Destroy
+                } else {
+                    SimEventType::Impact
+                };
+                fall.event(&tree_event(kind), &crown(), &mut random);
+            }
+            fall.update(1.0 / 60.0, &mut random);
+            let held = fall.records.records().to_vec();
+            let fresh = rebuilt(&fall);
+            assert!(
+                bytemuck::cast_slice::<_, u8>(&held) == bytemuck::cast_slice::<_, u8>(&fresh),
+                "frame {frame}: a record differs from its leaf's own"
+            );
+            assert_eq!(fall.records.len(), fall.len());
+            // In a frame no leaf came or went in, falling and shrinking leaves are
+            // written and those lying still are not.
+            let quiet = frame % 25 != 0 && fall.len() == before;
+            fall.records.take_dirty(|_, records| {
+                if quiet {
+                    uploaded += records.len();
+                }
+            });
+            if quiet {
+                full += fall.len();
+                lying += fall.leaves.iter().filter(|leaf| leaf.drawn_lying).count();
+            }
+        }
+        let resent = uploaded - (full - lying);
+        assert!(
+            resent * 10 < lying,
+            "landed leaves stay unsent: {resent} of {lying} lying records uploaded"
+        );
     }
 }
