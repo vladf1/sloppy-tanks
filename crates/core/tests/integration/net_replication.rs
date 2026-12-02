@@ -1095,7 +1095,7 @@ fn unremembered(scene: &Scene) -> Scene {
 #[test]
 fn kept_cover_records_and_skipped_cover_diffs_match_a_full_capture_every_tick() {
     use sloppy_core::sim::physics::vector;
-    for map in [MapId::Village, MapId::Superstress] {
+    for map in [MapId::Village, MapId::Superstress, MapId::Neighborhood] {
         let mut sim = room(map, &one_player());
         sim.start();
         // One stream captures into reused scenes, as the host does, and may keep cover
@@ -1108,7 +1108,7 @@ fn kept_cover_records_and_skipped_cover_diffs_match_a_full_capture_every_tick() 
         let (mut damaged, mut destroyed, mut restored, mut moved) = (0, 0, 0, 0);
         let mut was_alive: Vec<bool> = sim.covers.iter().map(|cover| cover.alive).collect();
         let idle = BTreeMap::new();
-        for tick in 1..=1200u64 {
+        for tick in 1..=900u64 {
             if tick % 20 == 0 {
                 // Damage on a schedule, partial and whole, with and without a point.
                 let index = (tick as usize / 20 * 7) % sim.covers.len();
@@ -1132,7 +1132,7 @@ fn kept_cover_records_and_skipped_cover_diffs_match_a_full_capture_every_tick() 
                     }
                 }
             }
-            if tick == 700 {
+            if tick == 600 {
                 sim.reset(None);
                 sim.start();
                 was_alive = sim.covers.iter().map(|cover| cover.alive).collect();
