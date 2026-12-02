@@ -17,6 +17,12 @@ use super::{RECORD_SIZE, Renderer};
 use crate::draw_list::SHADOW_VIEW;
 use crate::effects::pool::{PoolBuffer, PoolDesc};
 
+/// Unchanged records an upload may carry to save a call. Native wgpu stages each
+/// `write_buffer` in a buffer of its own (about 2 µs on Metal, the time it takes to copy
+/// some 400 records); WebGL's `texSubImage2D` grows from under 0.1 µs a call to about 5
+/// once a few dozen are queued; Chrome's `writeBuffer` measured no different either way.
+const UPLOAD_JOIN_GAP: u32 = 256;
+
 /// A registered pool; stale ids are ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PoolId {
@@ -88,7 +94,9 @@ impl Renderer {
         // A pool buffer and its GPU store share one capacity, so every record fits.
         entry.count = records.len() as u32;
         let (gpu, store) = (&self.gpu, &entry.records);
-        records.take_dirty(|first, slice| store.write(gpu, first, slice));
+        records.take_dirty_joining(UPLOAD_JOIN_GAP, |first, slice| {
+            store.write(gpu, first, slice)
+        });
     }
 
     /// Overwrite the effect params (16 floats) the pool's material uniform

@@ -14,10 +14,6 @@ use sloppy_core::scene::Material;
 use crate::draw_list::InstanceRecord;
 use crate::presentation::posing::euler_xyz;
 
-/// Upload lists longer than this collapse into one covering range; effects
-/// append one span and relocate a few slots per frame.
-const MAX_DIRTY_RANGES: usize = 8;
-
 /// What a pool draws and how. Pools cast no shadows and also draw in the planar
 /// water reflection (Three's default layer).
 #[derive(Clone, Debug)]
@@ -56,17 +52,25 @@ pub fn pool(
     }
 }
 
-/// Instance records plus the index ranges changed since the last upload.
+/// Instance records plus the slots changed since the last upload.
 #[derive(Clone, Debug)]
 pub struct PoolBuffer {
     records: Vec<InstanceRecord>,
     capacity: usize,
-    dirty: Vec<Range<u32>>,
+    /// The slots written since the last upload, one bit each: slot `s` is bit
+    /// `s % 64` of word `s / 64`. Effects rewrite scattered slots (pieces still
+    /// falling or fading among resting ones), and a bit costs the same wherever it is.
+    dirty: Vec<u64>,
+    /// The words of `dirty` that may hold set bits.
+    dirty_words: Range<usize>,
     /// Scratch for [`Self::sort_back_to_front`], reserved on its first use.
     sort_keys: Vec<u64>,
     sorted: Vec<InstanceRecord>,
     /// Records handed to uploads since the pool was made, for measurements.
     uploaded: u64,
+    /// Records whose items went, to drop at the next [`Self::compact`]. Reserved on
+    /// its first use.
+    gone: Vec<u32>,
 }
 
 impl PoolBuffer {
@@ -75,10 +79,12 @@ impl PoolBuffer {
         Self {
             records: Vec::with_capacity(capacity),
             capacity,
-            dirty: Vec::with_capacity(MAX_DIRTY_RANGES + 1),
+            dirty: vec![0; capacity.div_ceil(64)],
+            dirty_words: 0..0,
             sort_keys: Vec::new(),
             sorted: Vec::new(),
             uploaded: 0,
+            gone: Vec::new(),
         }
     }
 
@@ -105,7 +111,9 @@ impl PoolBuffer {
     /// Drop every instance. Nothing needs uploading until records are written.
     pub fn clear(&mut self) {
         self.records.clear();
-        self.dirty.clear();
+        self.dirty[self.dirty_words.clone()].fill(0);
+        self.dirty_words = 0..0;
+        self.gone.clear();
     }
 
     /// Append a record; `false` (and nothing written) when the pool is full.
@@ -174,24 +182,103 @@ impl PoolBuffer {
         }
     }
 
-    /// Index ranges written since `take_dirty`, sorted and merged.
-    pub fn dirty(&self) -> &[Range<u32>] {
-        &self.dirty
+    /// Write item `index`'s record, where the records follow an effect's items in
+    /// their order: over its own, or appended after the last for a new item.
+    pub fn write(&mut self, index: usize, record: InstanceRecord) {
+        if index < self.records.len() {
+            self.set(index, record);
+        } else {
+            debug_assert_eq!(index, self.records.len(), "new items follow the last");
+            self.push(record);
+        }
+    }
+
+    /// Drop record `index` at the next [`Self::compact`]: its item went. Indices count
+    /// the records as they were before, in rising order; an item without a record yet
+    /// (past the last) has nothing to drop.
+    pub fn forget(&mut self, index: usize) {
+        if index >= self.records.len() {
+            return;
+        }
+        if self.gone.capacity() == 0 {
+            self.gone.reserve_exact(self.capacity);
+        }
+        debug_assert!(self.gone.last().is_none_or(|&last| (last as usize) < index));
+        self.gone.push(index as u32);
+    }
+
+    /// Drop the forgotten records, the rest closing up in their order, so each item's
+    /// record still follows the items and draws where it did: these pools are opaque,
+    /// and pieces lying flat on one ground tie in depth, which the drawing order
+    /// decides. The records after the first gap moved and upload again; none is posed
+    /// and written again.
+    pub fn compact(&mut self) {
+        let Some(&first) = self.gone.first() else {
+            return;
+        };
+        let count = self.records.len();
+        let mut to = first as usize;
+        for (index, &gone) in self.gone.iter().enumerate() {
+            let next = self
+                .gone
+                .get(index + 1)
+                .map_or(count, |&next| next as usize);
+            let kept = gone as usize + 1..next;
+            let length = kept.len();
+            self.records.copy_within(kept, to);
+            to += length;
+        }
+        self.records.truncate(to);
+        self.gone.clear();
+        self.mark(first..to as u32);
+    }
+
+    /// Drop the first record, its item evicted for a new one, the rest moving up.
+    pub fn remove_first(&mut self) {
+        debug_assert!(self.gone.is_empty(), "compact before evicting");
+        if !self.records.is_empty() {
+            self.records.remove(0);
+            self.mark(0..self.records.len() as u32);
+        }
+    }
+
+    /// The slot ranges written since `take_dirty`, each as long as it runs.
+    #[cfg(test)]
+    pub(crate) fn dirty(&self) -> Vec<Range<u32>> {
+        let mut ranges = Vec::new();
+        written_runs(&self.dirty, self.dirty_words.clone(), 0, |range| {
+            ranges.push(range)
+        });
+        ranges
     }
 
     /// Hand each pending upload range (its first slot and records) to `upload`
     /// and forget them. Ranges past the live count are clipped: those slots are
     /// not drawn.
-    pub fn take_dirty(&mut self, mut upload: impl FnMut(u32, &[InstanceRecord])) {
-        let records = &self.records;
+    pub fn take_dirty(&mut self, upload: impl FnMut(u32, &[InstanceRecord])) {
+        self.take_dirty_joining(0, upload);
+    }
+
+    /// [`Self::take_dirty`], uploading ranges at most `gap` records apart as one,
+    /// unchanged records between them included, to save upload calls.
+    pub fn take_dirty_joining(&mut self, gap: u32, mut upload: impl FnMut(u32, &[InstanceRecord])) {
+        let Self {
+            records,
+            dirty,
+            dirty_words,
+            uploaded,
+            ..
+        } = self;
         let live = records.len() as u32;
-        for range in self.dirty.drain(..) {
+        written_runs(dirty, dirty_words.clone(), gap, |range| {
             let end = range.end.min(live);
             if range.start < end {
                 upload(range.start, &records[range.start as usize..end as usize]);
-                self.uploaded += u64::from(end - range.start);
+                *uploaded += u64::from(end - range.start);
             }
-        }
+        });
+        dirty[dirty_words.clone()].fill(0);
+        *dirty_words = 0..0;
     }
 
     /// Records handed to `take_dirty`'s uploads since the pool was made (each upload
@@ -201,21 +288,53 @@ impl PoolBuffer {
     }
 
     fn mark(&mut self, range: Range<u32>) {
-        // Merge with an overlapping or adjacent range (the common append case).
-        for existing in &mut self.dirty {
-            if range.start <= existing.end && existing.start <= range.end {
-                existing.start = existing.start.min(range.start);
-                existing.end = existing.end.max(range.end);
-                return;
-            }
+        if range.is_empty() {
+            return;
         }
-        self.dirty.push(range);
-        if self.dirty.len() > MAX_DIRTY_RANGES {
-            let start = self.dirty.iter().map(|r| r.start).min().unwrap_or(0);
-            let end = self.dirty.iter().map(|r| r.end).max().unwrap_or(0);
-            self.dirty.clear();
-            self.dirty.push(start..end);
+        let (start, end) = (range.start as usize, range.end as usize);
+        let (first, last) = (start / 64, (end - 1) / 64);
+        for (word, bits) in (first..=last).zip(&mut self.dirty[first..=last]) {
+            let low = if word == first { start % 64 } else { 0 };
+            let high = if word == last { (end - 1) % 64 + 1 } else { 64 };
+            *bits |= (u64::MAX >> (64 - (high - low))) << low;
         }
+        self.dirty_words = if self.dirty_words.is_empty() {
+            first..last + 1
+        } else {
+            self.dirty_words.start.min(first)..self.dirty_words.end.max(last + 1)
+        };
+    }
+}
+
+/// Each run of set bits in `words` (those in `span`) as a slot range, in order, runs
+/// at most `gap` slots apart joined into one.
+fn written_runs(words: &[u64], span: Range<usize>, gap: u32, mut run: impl FnMut(Range<u32>)) {
+    let mut pending: Option<Range<u32>> = None;
+    for index in span {
+        let mut bits = words[index];
+        while bits != 0 {
+            let low = bits.trailing_zeros();
+            let length = (!(bits >> low)).trailing_zeros();
+            let start = index as u32 * 64 + low;
+            let range = start..start + length;
+            let done = low + length;
+            bits = if done >= 64 {
+                0
+            } else {
+                bits & (u64::MAX << done)
+            };
+            pending = match pending {
+                Some(joined) if range.start - joined.end <= gap => Some(joined.start..range.end),
+                Some(joined) => {
+                    run(joined);
+                    Some(range)
+                }
+                None => Some(range),
+            };
+        }
+    }
+    if let Some(joined) = pending {
+        run(joined);
     }
 }
 
@@ -275,17 +394,86 @@ mod tests {
     }
 
     #[test]
-    fn scattered_writes_collapse_into_one_range() {
-        let mut pool = PoolBuffer::new(64);
-        for i in 0..64 {
+    fn scattered_writes_upload_their_runs_joined_across_small_gaps() {
+        let mut pool = PoolBuffer::new(200);
+        for i in 0..150 {
             pool.push(at(i as f32));
         }
         pool.take_dirty(|_, _| {});
-        for slot in (0..40).step_by(4) {
+        for slot in [40, 0, 4, 9, 20, 27, 33, 63, 64, 65, 140, 199] {
             pool.mark(slot..slot + 1);
         }
-        // The ninth range collapsed the first nine; the tenth starts a new list.
-        assert_eq!(pool.dirty(), [0..33, 36..37]);
+        pool.mark(26..28);
+        pool.mark(100..130);
+        // A run across a word's end is one range; slots past the live count are not
+        // uploaded.
+        assert_eq!(
+            pool.dirty(),
+            [
+                0..1,
+                4..5,
+                9..10,
+                20..21,
+                26..28,
+                33..34,
+                40..41,
+                63..66,
+                100..130,
+                140..141,
+                199..200
+            ]
+        );
+        let mut uploads = Vec::new();
+        pool.take_dirty_joining(5, |first, records| uploads.push((first, records.len())));
+        assert_eq!(
+            uploads,
+            [(0, 10), (20, 14), (40, 1), (63, 3), (100, 30), (140, 1)]
+        );
+        assert!(pool.dirty().is_empty());
+        assert_eq!(pool.uploaded(), 150 + 59);
+        // A whole rewrite is one range.
+        pool.records_mut();
+        uploads.clear();
+        pool.take_dirty(|first, records| uploads.push((first, records.len())));
+        assert_eq!(uploads, [(0, 150)]);
+    }
+
+    #[test]
+    fn compacting_keeps_the_records_in_their_items_order() {
+        let mut pool = PoolBuffer::new(8);
+        for (index, x) in [0.0, 1.0, 2.0, 3.0, 4.0, 5.0].into_iter().enumerate() {
+            pool.write(index, at(x));
+        }
+        pool.take_dirty(|_, _| {});
+        let xs = |pool: &PoolBuffer| -> Vec<f32> {
+            pool.records().iter().map(|r| r.translation().x).collect()
+        };
+        // Two go: the rest close up in order, and those after the first gap upload.
+        pool.forget(1);
+        pool.forget(3);
+        pool.forget(9);
+        pool.compact();
+        assert_eq!(xs(&pool), [0.0, 2.0, 4.0, 5.0]);
+        let mut uploads = Vec::new();
+        pool.take_dirty(|first, records| uploads.push((first, records.len())));
+        assert_eq!(uploads, [(1, 3)]);
+        // The last going moves nothing; a new item's record follows the last.
+        pool.forget(3);
+        pool.compact();
+        pool.write(3, at(6.0));
+        pool.write(1, at(2.5));
+        assert_eq!(xs(&pool), [0.0, 2.5, 4.0, 6.0]);
+        uploads.clear();
+        pool.take_dirty(|first, records| uploads.push((first, records.len())));
+        assert_eq!(uploads, [(1, 1), (3, 1)]);
+        // Evicting the oldest moves every record up.
+        pool.remove_first();
+        assert_eq!(xs(&pool), [2.5, 4.0, 6.0]);
+        assert_eq!(pool.dirty().first(), Some(&(0..3)));
+        assert_eq!(pool.dirty().len(), 1);
+        pool.forget(0);
+        pool.clear();
+        assert!(pool.gone.is_empty());
     }
 
     #[test]
