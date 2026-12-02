@@ -44,7 +44,7 @@
 use sloppy_core::models::{effects_props, effects_scenery};
 
 /// One registered effect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EffectDefinition {
     /// The `Effect::Custom` name that selects it.
     pub name: &'static str,
@@ -77,6 +77,11 @@ pub struct EffectDefinition {
     /// as it swayed (or as the camera moved), and a soft halo round every tuft
     /// flickered like shimmering light.
     pub skips_occlusion: bool,
+    /// The farthest its vertex hooks move a vertex, per metre between the vertex and
+    /// its instance's origin: a view culls a static scatter of its instances by boxes
+    /// grown by it (`model::cut_scenery`). `None` where nothing bounds the motion,
+    /// which leaves such scenery whole.
+    pub vertex_reach: Option<f32>,
     /// The hooks it defines, its own (`wgsl` and `entry`) and shared, found once
     /// when the registry takes the definition: every model part registered asks, and
     /// searching a large snippet each time added up.
@@ -115,6 +120,7 @@ pub(crate) const fn effect(name: &'static str, wgsl: &'static str) -> EffectDefi
         shadow_fade: false,
         still_shadow: false,
         skips_occlusion: false,
+        vertex_reach: None,
         hooks: None,
     }
 }
@@ -282,6 +288,10 @@ pub const MEADOW_SWAY: EffectDefinition = EffectDefinition {
 fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) { vg_tuft_surface(s, f); }
 ",
     skips_occlusion: true,
+    // `vg_tuft_world` stretches a blade to at most 1.61 times its height over the
+    // tuft's root (1.4 × 1.15) and leans it by at most 0.2 and 0.12 of that across:
+    // at most 0.72 of the height.
+    vertex_reach: Some(0.75),
     ..effect(effects_scenery::MEADOW_SWAY, MEADOW_WGSL)
 };
 
