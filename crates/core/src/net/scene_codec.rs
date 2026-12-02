@@ -914,12 +914,13 @@ pub struct Scene {
     pub map: WireRecord,
     /// What each of the first cover records was last written from, by position: a
     /// capture leaves a record whose cover reads the same alone, and the stream's diff
-    /// skips one that matches the previous scene's. Only [`capture_from`](Self::capture_from)
-    /// writes cover records while this is kept; anything else that sets the entities clears it.
+    /// skips one that matches the previous scene's. Valid only while
+    /// [`capture_from`](Self::capture_from) alone writes the cover records: a scene filled
+    /// otherwise starts without it (`Scene::default()`, [`MirrorScene::to_scene`]).
     cover_inputs: Vec<CoverInputs>,
 }
 
-/// Scenes are equal when their records are: [`Scene::cover_inputs`] only remembers how
+/// Scenes are equal when their records are: `Scene::cover_inputs` only remembers how
 /// they were written.
 impl PartialEq for Scene {
     fn eq(&self, other: &Self) -> bool {
