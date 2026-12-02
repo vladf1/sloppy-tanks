@@ -13,7 +13,9 @@ use crate::support;
 use std::collections::BTreeMap;
 
 use sloppy_core::net::multiplayer_simulation::{MultiplayerOptions, create_multiplayer_simulation};
-use sloppy_core::net::prediction::{HullContacts, HullState, Moved, MovingBody, TankPredictor};
+use sloppy_core::net::prediction::{
+    HullContacts, HullState, Moved, MovingBody, TankPredictor, TankReach, top_speed,
+};
 use sloppy_core::net::scene_codec::{MirrorScene, Scene};
 use sloppy_core::net::wire::WireReader;
 use sloppy_core::sim::arena::CoverDef;
@@ -867,4 +869,218 @@ fn a_knocked_out_timber_passes_through_the_wall_in_the_predicted_world_as_on_the
             .all(|&(.., client)| !client),
         "and meets it again, on the host and in the predicted world"
     );
+}
+
+/// Another tank this close (centre to centre, metres) may be touching the hull.
+const TOUCHING_TANK: f64 = 6.0;
+
+/// What a client's sync keeps of the other tanks: those its hull could come near within
+/// `horizon` ticks and a quarter second more, as `HullPrediction` asks.
+fn reach_for(hull: &HullState, horizon: usize) -> TankReach<'static> {
+    TankReach {
+        around: hull.position,
+        near: 12.0,
+        speed: top_speed(hull.kind, hull.speed > 0.0, hull.velocity),
+        seconds: horizon as f64 / 60.0 + 0.25,
+        held: &[],
+    }
+}
+
+/// One prediction window replayed with every live tank in the predicted world and with
+/// only those in reach.
+#[derive(Clone, Copy, Debug)]
+struct CulledWindow {
+    /// The largest gap between the two predicted hulls (metres, or radians of heading).
+    gap: f64,
+    /// Each one's worst distance from the host's hull.
+    full: f64,
+    culled: f64,
+    /// Closest another tank came to the viewer on the host.
+    nearest_tank: f64,
+}
+
+/// Replays `run` twice like a client, with every live tank in the predicted world and with
+/// only those in reach.
+fn culled_against_full(run: &[HostTick], horizon: usize) -> Vec<CulledWindow> {
+    let mut full = TankPredictor::default();
+    let mut culled = TankPredictor::default();
+    let mut windows = Vec::new();
+    for start in (0..run.len() - horizon).step_by(SNAPSHOT_TICKS) {
+        let (Some(scene), Some(hull)) = (&run[start].scene, &run[start].hull) else {
+            continue;
+        };
+        let ahead = &run[start + 1..=start + horizon];
+        if ahead
+            .iter()
+            .any(|tick| tick.hull.is_none_or(|next| next.life != hull.life))
+        {
+            continue;
+        }
+        full.sync_scene(scene);
+        culled.sync_scene_ahead(scene, 0.0, Some(&reach_for(hull, horizon)));
+        for predictor in [&mut full, &mut culled] {
+            predictor.sync_bodies(scene, &run[start].bodies, hull.position);
+            predictor.reset(hull);
+        }
+        let mut window = CulledWindow {
+            gap: 0.0,
+            full: 0.0,
+            culled: 0.0,
+            nearest_tank: f64::INFINITY,
+        };
+        for tick in ahead {
+            full.step(tick.input.0, tick.input.1);
+            culled.step(tick.input.0, tick.input.1);
+            let (a, b) = (full.pose().unwrap(), culled.pose().unwrap());
+            window.gap = window
+                .gap
+                .max(distance(a.position.planar(), b.position.planar()))
+                .max((a.position.y - b.position.y).abs())
+                .max(angle_delta(a.heading, b.heading).abs());
+            let host = tick.hull.unwrap().position.planar();
+            window.full = window.full.max(distance(a.position.planar(), host));
+            window.culled = window.culled.max(distance(b.position.planar(), host));
+            window.nearest_tank = window.nearest_tank.min(tick.nearest_tank);
+            // Every tank the full world would draw in the present, the culled one has.
+            full.tanks_near(10.0, |moved| {
+                assert!(
+                    culled.body_pose(moved).is_some(),
+                    "{moved:?} came within 10 m of the hull but was left out"
+                );
+            });
+        }
+        windows.push(window);
+    }
+    windows
+}
+
+/// A full room of bots fighting around a wandering viewer. Away from other tanks the hull
+/// predicted among only the tanks in reach is the hull predicted among all of them, bit
+/// for bit. Pressed against another tank, the contact's solver order (which the bodies
+/// that came and went before decide) makes the two differ by what contact amplifies from
+/// rounding, which is no further from the host than the full world's prediction is.
+#[test]
+fn culling_far_tanks_leaves_the_predicted_hull_alone() {
+    let mut sim = room(
+        MapId::Village,
+        &[player("alice", Team::Blue, 0, VehicleKind::Balanced)],
+        false,
+    );
+    let viewer = human_id(&sim, "alice");
+    let run = host_run(&mut sim, viewer, &wandering, 2400);
+    for horizon in [HORIZON_100_MS, HORIZON_200_MS] {
+        let windows = culled_against_full(&run, horizon);
+        let (apart, touching): (Vec<CulledWindow>, Vec<CulledWindow>) = windows
+            .iter()
+            .partition(|window| window.nearest_tank >= TOUCHING_TANK);
+        let worst = |windows: &[CulledWindow], of: fn(&CulledWindow) -> f64| {
+            windows.iter().map(of).fold(0.0, f64::max)
+        };
+        let differing = touching.iter().filter(|window| window.gap > 0.0).count();
+        eprintln!(
+            "culled at {horizon} ticks: {} windows apart, worst gap {:e}; {} touching, \
+             {differing} differ by up to {:.4} m; worst from the host: full {:.4} m, \
+             culled {:.4} m",
+            apart.len(),
+            worst(&apart, |window| window.gap),
+            touching.len(),
+            worst(&touching, |window| window.gap),
+            worst(&touching, |window| window.full),
+            worst(&touching, |window| window.culled),
+        );
+        assert!(
+            !touching.is_empty(),
+            "the run brings tanks against the hull"
+        );
+        assert_eq!(worst(&apart, |window| window.gap), 0.0);
+        assert!(
+            worst(&touching, |window| window.culled)
+                <= worst(&touching, |window| window.full) * 1.5 + 0.01
+        );
+    }
+}
+
+/// Alice and bob alone on open ground, `apart` metres apart along z, facing each other.
+fn facing(apart: f64) -> (Simulation, u32, u32) {
+    let mut sim = room(
+        MapId::Village,
+        &[
+            player("alice", Team::Blue, 0, VehicleKind::Balanced),
+            player("bob", Team::Red, 0, VehicleKind::Scout),
+        ],
+        true,
+    );
+    let viewer = human_id(&sim, "alice");
+    let bob = human_id(&sim, "bob");
+    let (alice_index, bob_index) = (tank_index(&sim, viewer), tank_index(&sim, bob));
+    clear_arena(&mut sim, &[alice_index, bob_index]);
+    place_tank(&mut sim, 0, 0.0, 0.0, Some(0.0));
+    place_tank(&mut sim, 1, 0.0, apart, Some(std::f64::consts::PI));
+    sim.world.step();
+    (sim, viewer, bob)
+}
+
+#[test]
+fn a_far_tank_stays_out_of_the_predicted_world() {
+    let (sim, viewer, bob) = facing(45.0);
+    let scene = client_scene(&sim, viewer);
+    let hull = client_hull(&sim, viewer, 0).unwrap();
+    let mut full = TankPredictor::default();
+    full.sync_scene(&scene);
+    let mut culled = TankPredictor::default();
+    culled.sync_scene_ahead(&scene, 0.0, Some(&reach_for(&hull, HORIZON_200_MS)));
+    assert!(full.body_pose(Moved::Tank(bob)).is_some());
+    assert!(
+        culled.body_pose(Moved::Tank(bob)).is_none(),
+        "45 m away, bob cannot reach the hull before the next snapshot"
+    );
+    // Held (drawn from the predicted world), it stays wherever it is.
+    let held = TankReach {
+        held: &[bob],
+        ..reach_for(&hull, HORIZON_200_MS)
+    };
+    culled.sync_scene_ahead(&scene, 0.0, Some(&held));
+    assert!(culled.body_pose(Moved::Tank(bob)).is_some());
+}
+
+/// Two tanks driving head on into each other: the other one joins the predicted world
+/// from the replicated scene well before the hull can meet it or draw it in the present,
+/// and the hull then rams it as it would with every tank in the world.
+#[test]
+fn an_approaching_tank_joins_the_predicted_world_before_it_arrives() {
+    let (mut sim, viewer, bob) = facing(60.0);
+    let mut run = Vec::new();
+    for tick in 0..240 {
+        let commands = BTreeMap::from([(viewer, command((0.0, 1.0))), (bob, command((0.0, -1.0)))]);
+        run.push(record(&mut sim, viewer, tick, &commands));
+    }
+    let mut culled = TankPredictor::default();
+    let mut joined_at = None;
+    for start in (0..run.len()).step_by(SNAPSHOT_TICKS) {
+        let (Some(scene), Some(hull)) = (&run[start].scene, &run[start].hull) else {
+            continue;
+        };
+        culled.sync_scene_ahead(scene, 0.0, Some(&reach_for(hull, HORIZON_200_MS)));
+        if culled.body_pose(Moved::Tank(bob)).is_some() {
+            joined_at.get_or_insert(run[start].nearest_tank);
+        }
+    }
+    let joined_at = joined_at.expect("bob joined");
+    eprintln!("bob joined {joined_at:.1} m away");
+    assert!(joined_at > 12.0, "bob joined only {joined_at} m away");
+    let windows = culled_against_full(&run, HORIZON_200_MS);
+    assert!(
+        windows
+            .iter()
+            .any(|window| window.nearest_tank < TOUCHING_TANK),
+        "the tanks met"
+    );
+    let worst = |of: fn(&CulledWindow) -> f64| windows.iter().map(of).fold(0.0, f64::max);
+    eprintln!(
+        "head on: worst gap {:e}, from the host: full {:.4} m, culled {:.4} m",
+        worst(|window| window.gap),
+        worst(|window| window.full),
+        worst(|window| window.culled)
+    );
+    assert!(worst(|window| window.culled) <= worst(|window| window.full) * 1.5 + 0.01);
 }
