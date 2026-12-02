@@ -117,7 +117,7 @@ struct Room {
     routes: BTreeMap<u64, (usize, u32)>,
     next_host_tick: f64,
     queue: VecDeque<(f64, Delivery)>,
-    /// What the pilots' calls cost while `measuring`.
+    /// What the pilots' calls and the host's advances cost while `measuring`.
     pilots: Cost,
     host_cost: Cost,
     frames: u64,
@@ -217,9 +217,13 @@ impl Room {
             self.settle();
             while self.next_host_tick <= self.now {
                 let at = self.next_host_tick as u64;
-                let mut cost = self.host_cost;
-                cost.time(|| self.host.advance(at));
-                self.host_cost = cost;
+                if self.measuring {
+                    let mut cost = self.host_cost;
+                    cost.time(|| self.host.advance(at));
+                    self.host_cost = cost;
+                } else {
+                    self.host.advance(at);
+                }
                 let wait = self
                     .host
                     .until_next_batch_ms(at)
