@@ -159,12 +159,20 @@ pub fn memo_mesh(
 /// moved: three allocations again, and a copy). A frame loop runs its passes through
 /// [`run_pass`], which keeps a finished pass's meshes before they are tessellated: each
 /// is free once egui has dropped its shape.
+///
+/// Text on such a layer is moved the same way: egui scales a galley's rows in place,
+/// and clones the galley its text cache holds to do it (about six allocations a line of
+/// text, every frame: most of a zoomed HUD's). The pool keeps those copies too and
+/// fills them again with the next pass's text ([`refill_galley`]).
 #[derive(Default)]
 struct MeshPool {
     /// The last pass's meshes, the first drawn on top: handed out in the order they
     /// were drawn, a screen that draws the same shapes each frame meets each in the
     /// mesh it filled before, already the right size.
     spare: Vec<Arc<Mesh>>,
+    /// The last pass's galleys that only its shapes held (the copies egui scaled), in
+    /// the same order.
+    spare_galleys: Vec<Arc<Galley>>,
     /// The layers with a transform, listed afresh each pass in a kept buffer.
     transformed: Vec<egui::LayerId>,
 }
@@ -175,6 +183,9 @@ const POOLED_MESHES: usize = 256;
 /// The largest mesh the pool keeps, in vertices: an icon has 4 and a radial gradient a
 /// few hundred. A larger one (a backdrop) is let go, not held to hand to an icon.
 const POOLED_VERTICES: usize = 2048;
+
+/// The most galleys the pool keeps, several times the text the busiest screen draws.
+const POOLED_GALLEYS: usize = 256;
 
 impl MeshPool {
     /// A mesh nothing else holds, empty and untextured, with the buffers it had.
@@ -192,10 +203,21 @@ impl MeshPool {
         Arc::default()
     }
 
+    /// A galley nothing else holds, to fill again, if the last pass left one.
+    fn take_galley(&mut self) -> Option<Arc<Galley>> {
+        while let Some(mut galley) = self.spare_galleys.pop() {
+            if Arc::get_mut(&mut galley).is_some() {
+                return Some(galley);
+            }
+        }
+        None
+    }
+
     /// Keep the meshes `shapes` alone hold, in place of those kept before: a mesh
     /// [`memo_mesh`] keeps or several shapes share is not the pool's to fill.
     fn keep(&mut self, shapes: &[egui::epaint::ClippedShape]) {
         self.spare.clear();
+        self.spare_galleys.clear();
         for clipped in shapes.iter().rev() {
             self.keep_shape(&clipped.shape);
         }
@@ -216,9 +238,96 @@ impl MeshPool {
             {
                 self.spare.push(Arc::clone(mesh));
             }
+            Shape::Text(text)
+                if self.spare_galleys.len() < POOLED_GALLEYS
+                    && Arc::strong_count(&text.galley) == 1
+                    && Arc::weak_count(&text.galley) == 0
+                    && text.galley.num_vertices <= POOLED_VERTICES =>
+            {
+                self.spare_galleys.push(Arc::clone(&text.galley));
+            }
             _ => {}
         }
     }
+}
+
+/// Fill `galley`, a copy the pool holds, with `source`'s text in the buffers it has:
+/// everything tessellating it reads (its rows, their places, glyphs and meshes) comes
+/// out equal to a clone of `source`. Two fields egui keeps to itself stay as they were,
+/// a reused row's first section and the galley's intrinsic size, which only laying
+/// text out reads, never drawing it.
+fn refill_galley(galley: &mut Galley, source: &Galley) {
+    use egui::epaint::text::{PlacedRow, Row};
+    let Galley {
+        job,
+        rows,
+        elided,
+        rect,
+        mesh_bounds,
+        num_vertices,
+        num_indices,
+        pixels_per_point,
+        ..
+    } = source;
+    galley.job = Arc::clone(job);
+    galley.elided = *elided;
+    galley.rect = *rect;
+    galley.mesh_bounds = *mesh_bounds;
+    galley.num_vertices = *num_vertices;
+    galley.num_indices = *num_indices;
+    galley.pixels_per_point = *pixels_per_point;
+    galley.rows.truncate(rows.len());
+    for (index, placed) in rows.iter().enumerate() {
+        let PlacedRow {
+            pos,
+            row,
+            ends_with_newline,
+        } = placed;
+        let Some(mine) = galley.rows.get_mut(index) else {
+            galley.rows.push(PlacedRow {
+                pos: *pos,
+                row: Arc::new(Row::clone(row)),
+                ends_with_newline: *ends_with_newline,
+            });
+            continue;
+        };
+        mine.pos = *pos;
+        mine.ends_with_newline = *ends_with_newline;
+        match Arc::get_mut(&mut mine.row) {
+            Some(mine) => refill_row(mine, row),
+            None => mine.row = Arc::new(Row::clone(row)),
+        }
+    }
+}
+
+/// [`refill_galley`] for one of its rows.
+fn refill_row(row: &mut egui::epaint::text::Row, source: &egui::epaint::text::Row) {
+    let egui::epaint::text::Row {
+        glyphs,
+        size,
+        visuals,
+        ..
+    } = source;
+    let egui::epaint::text::RowVisuals {
+        mesh,
+        mesh_bounds,
+        glyph_index_start,
+        glyph_vertex_range,
+    } = visuals;
+    let Mesh {
+        indices,
+        vertices,
+        texture_id,
+    } = mesh;
+    row.glyphs.clone_from(glyphs);
+    row.size = *size;
+    let mine = &mut row.visuals;
+    mine.mesh.indices.clone_from(indices);
+    mine.mesh.vertices.clone_from(vertices);
+    mine.mesh.texture_id = *texture_id;
+    mine.mesh_bounds = *mesh_bounds;
+    mine.glyph_index_start = *glyph_index_start;
+    mine.glyph_vertex_range.clone_from(glyph_vertex_range);
 }
 
 thread_local! {
@@ -251,10 +360,11 @@ pub fn run_pass(
 }
 
 /// As a pass ends, give every shape on a transformed layer (a zoomed HUD, Battle Setup
-/// fitted to its window) a mesh it holds alone. egui moves such a layer's shapes where
-/// they are, and clones a mesh something else holds to do it, as [`memo_mesh`] holds
-/// every one it draws: three allocations a frame, and the copy. Here the copy goes
-/// into a pooled mesh. Other layers' shapes keep drawing the kept mesh itself.
+/// fitted to its window) a mesh and a galley it holds alone. egui moves such a layer's
+/// shapes where they are, and clones a mesh or galley something else holds to do it,
+/// as [`memo_mesh`] holds every mesh it draws and egui's text cache every galley:
+/// allocations every frame, and the copy. Here the copy goes into a pooled mesh or
+/// galley. Other layers' shapes keep drawing the kept mesh and galley themselves.
 fn own_transformed_meshes(context: &egui::Context) {
     let mut layers = POOL.with_borrow_mut(|pool| std::mem::take(&mut pool.transformed));
     layers.clear();
@@ -282,11 +392,22 @@ fn own_transformed_meshes(context: &egui::Context) {
     POOL.with_borrow_mut(|pool| pool.transformed = layers);
 }
 
-/// Replace each mesh of `shape` that something else holds with a pooled copy; one too
-/// large for the pool stays, for egui to clone.
+/// Replace each mesh and galley of `shape` that something else holds with a pooled
+/// copy; one too large for the pool stays, for egui to clone, as does a galley when
+/// the last pass left none to fill.
 fn own_meshes(shape: &mut Shape) {
     match shape {
         Shape::Vec(shapes) => shapes.iter_mut().for_each(own_meshes),
+        Shape::Text(text)
+            if (Arc::strong_count(&text.galley) > 1 || Arc::weak_count(&text.galley) > 0)
+                && text.galley.num_vertices <= POOLED_VERTICES =>
+        {
+            if let Some(mut copy) = POOL.with_borrow_mut(MeshPool::take_galley) {
+                let free = Arc::get_mut(&mut copy).expect("a taken galley is held by nothing else");
+                refill_galley(free, &text.galley);
+                text.galley = copy;
+            }
+        }
         Shape::Mesh(kept)
             if (Arc::strong_count(kept) > 1 || Arc::weak_count(kept) > 0)
                 && kept.vertices.len() <= POOLED_VERTICES =>
@@ -2121,6 +2242,79 @@ mod tests {
         let drawn = meshes(&output);
         assert_eq!(drawn.len(), 1);
         assert!(Arc::ptr_eq(&drawn[0], &kept));
+    }
+
+    #[test]
+    fn text_on_a_transformed_layer_is_scaled_in_a_pooled_galley() {
+        use egui::{LayerId, Order};
+        let context = egui::Context::default();
+        let layer = LayerId::new(Order::Middle, Id::unique("zoomed text"));
+        let transform = egui::emath::TSTransform::new(vec2(-40.0, 12.0), 1.2);
+        let texts = ["SCORE 12", "KILLS\nDEATHS"];
+        // A pass drawing `texts` on the zoomed layer: its text shapes, as drawn, and as
+        // egui would have scaled clones of the cached galleys.
+        let pass = |texts: &[&str]| {
+            let mut sources = Vec::new();
+            let mut output = run_pass(&context, egui::RawInput::default(), |context| {
+                context.set_transform_layer(layer, transform);
+                let painter = context.layer_painter(layer);
+                for (row, text) in texts.iter().enumerate() {
+                    let galley = painter.layout_no_wrap(
+                        (*text).to_owned(),
+                        FontId::proportional(14.0 + row as f32),
+                        Color32::WHITE,
+                    );
+                    let shape =
+                        egui::epaint::TextShape::new(pos2(5.0, 30.0 * row as f32), galley, GOLD);
+                    let mut expected = shape.clone();
+                    expected.transform(transform);
+                    sources.push(expected);
+                    painter.add(shape);
+                }
+            });
+            output.textures_delta.clear();
+            let drawn: Vec<egui::epaint::TextShape> = output
+                .shapes
+                .iter()
+                .map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => text.clone(),
+                    _ => panic!("a text shape"),
+                })
+                .collect();
+            (drawn, sources)
+        };
+        let same = |drawn: &egui::epaint::TextShape, expected: &egui::epaint::TextShape| {
+            assert_eq!(drawn.pos, expected.pos);
+            let (drawn, expected) = (&drawn.galley, &expected.galley);
+            assert_eq!(drawn.rows, expected.rows);
+            assert_eq!(
+                (
+                    drawn.rect,
+                    drawn.mesh_bounds,
+                    drawn.num_vertices,
+                    drawn.num_indices
+                ),
+                (
+                    expected.rect,
+                    expected.mesh_bounds,
+                    expected.num_vertices,
+                    expected.num_indices
+                )
+            );
+        };
+        // egui clones the first pass's galleys to scale them; the next pass fills those
+        // copies again, longer text and a different line count included.
+        let (first, sources) = pass(&texts);
+        first.iter().zip(&sources).for_each(|(a, b)| same(a, b));
+        let copies: Vec<_> = first.iter().map(|text| Arc::as_ptr(&text.galley)).collect();
+        drop(first);
+        let (second, sources) = pass(&["SCORE 12345", "KILLS"]);
+        second.iter().zip(&sources).for_each(|(a, b)| same(a, b));
+        let again: Vec<_> = second
+            .iter()
+            .map(|text| Arc::as_ptr(&text.galley))
+            .collect();
+        assert_eq!(again, copies);
     }
 
     #[test]
