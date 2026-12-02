@@ -74,6 +74,9 @@ impl GameMode {
 
 /// Debris this far (m) outside a rebuilt cottage's walls goes with its ruin.
 const REBUILD_CLEARANCE: f64 = 0.5;
+/// Added (m) to how far a cover's leaves reach on the ground before a shell beyond it is
+/// passed over ([`Simulation::refresh_foliage_covers`]).
+const FOLIAGE_REACH_SLACK: f64 = 0.001;
 
 /// Level rules, run at the end of every playing tick with the same fixed step.
 pub type AfterStep = fn(&mut Simulation);
@@ -229,6 +232,11 @@ pub struct Simulation {
     /// How many covers `breachable_covers` was listed from, or `usize::MAX` once a cover
     /// was added or rebuilt since.
     breachable_listed: usize,
+    /// The covers with leaves a shell can rustle, in order, each with the square of how
+    /// far its leaves reach from its centre on the ground ([`Self::refresh_foliage_covers`]).
+    pub(crate) foliage_covers: Vec<(usize, f64)>,
+    /// `breachable_listed` for `foliage_covers`.
+    foliage_listed: usize,
     pub rng: Random,
     pub tanks: Vec<Tank>,
     /// Covers are only ever appended during a round, so indices stay stable.
@@ -338,6 +346,8 @@ impl Simulation {
             movable_covers: Vec::new(),
             breachable_covers: Vec::new(),
             breachable_listed: usize::MAX,
+            foliage_covers: Vec::new(),
+            foliage_listed: usize::MAX,
             rng,
             tanks: Vec::new(),
             covers: Vec::new(),
@@ -720,6 +730,7 @@ impl Simulation {
 
     fn register_cover(&mut self, index: usize, colliders: &[ColliderHandle]) {
         self.breachable_listed = usize::MAX;
+        self.foliage_listed = usize::MAX;
         // A structure's colliders are its standing parts, each marked with its index.
         if let Some(state) = &mut self.covers[index].structure {
             for &handle in colliders {
@@ -795,6 +806,31 @@ impl Simulation {
             breachable.then_some(index)
         }));
         self.breachable_listed = self.covers.len();
+    }
+
+    /// List the covers whose leaves a shell can rustle in `foliage_covers`, unless they are
+    /// listed for the covers there are (taken again like `breachable_covers`), each with
+    /// the squared planar reach of its leaves. A layout turns about its centre, which keeps
+    /// a point's planar distance from it, so a shell farther than every leaf box's farthest
+    /// corner (plus a millimetre, far beyond the rounding of the turn) is in none of them.
+    pub(crate) fn refresh_foliage_covers(&mut self) {
+        if self.foliage_listed == self.covers.len() {
+            return;
+        }
+        self.foliage_covers.clear();
+        self.foliage_covers.extend(self.covers.iter().enumerate().filter_map(|(index, cover)| {
+            let foliage = &cover.structure.as_ref()?.layout.foliage;
+            let reach = foliage
+                .iter()
+                .flat_map(|&(_, low, high)| {
+                    [(low.x, low.z), (low.x, high.z), (high.x, low.z), (high.x, high.z)]
+                })
+                .map(|(x, z)| x.hypot(z))
+                .reduce(f64::max)?;
+            let reach = reach + FOLIAGE_REACH_SLACK;
+            Some((index, reach * reach))
+        }));
+        self.foliage_listed = self.covers.len();
     }
 
     /// The first human tank, if any.
