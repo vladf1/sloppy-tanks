@@ -706,9 +706,18 @@ impl TankPredictor {
     /// Matches what moves to a received scene: the bodies the host reported moving near the
     /// hull carry on at their velocities (the rest of the movable cover rests), and the
     /// solid debris within [`DEBRIS_REACH`] of `around` joins the world at its replicated
-    /// pose. Call after [`sync_scene`](Self::sync_scene) with the same scene.
-    pub fn sync_bodies(&mut self, state: &RenderState, bodies: &[MovingBody], around: Point3) {
+    /// pose. Call after [`sync_scene`](Self::sync_scene) with the same scene. Returns
+    /// whether a piece joined the world or came to rest, left its rest or began or stopped
+    /// passing through what stands: a world stepped ahead of the scene without those may
+    /// differ from one replayed with them.
+    pub fn sync_bodies(
+        &mut self,
+        state: &RenderState,
+        bodies: &[MovingBody],
+        around: Point3,
+    ) -> bool {
         let sync = self.sync;
+        let mut changed = false;
         let moving = |kind: BodyKind, id: u32| {
             bodies
                 .iter()
@@ -771,11 +780,13 @@ impl TankPredictor {
                         through: false,
                     },
                 );
+                changed = true;
             }
             let debris = self.debris.get_mut(&fragment.id).expect("inserted above");
             debris.seen = sync;
             // A piece comes to rest, or a blast throws it out of its rest again.
             if fragment.rested != debris.rested {
+                changed = true;
                 debris.rested = fragment.rested;
                 if fragment.rested {
                     rest_body(&mut self.world, debris.body);
@@ -788,6 +799,7 @@ impl TankPredictor {
             // when the host's does: jammed against the standing parts here, it would hold
             // the hull where the host's piece fell through.
             if debris.structure && fragment.passes_through != debris.through {
+                changed = true;
                 debris.through = fragment.passes_through;
                 set_passing_through(&mut self.world, debris.body, fragment.passes_through);
             }
@@ -824,6 +836,7 @@ impl TankPredictor {
                 self.world.remove_body(old.body);
             }
         }
+        changed
     }
 
     /// Places every live tank other than the viewer's (within `reach`, if given) as a

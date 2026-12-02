@@ -55,10 +55,16 @@ const CORRECTION_SAMPLES: usize = 600;
 const CONFIRM_POSITION: f64 = 0.005;
 const CONFIRM_VELOCITY: f64 = 0.05;
 const CONFIRM_HEADING: f64 = 0.002;
-/// Another tank, movable cover or solid debris this close to the host's hull makes a
-/// snapshot replay even when it confirms the prediction: the replay steps them with the
-/// hull from where they were replicated, which a held prediction does not.
+/// Another tank this close to the host's hull makes a snapshot replay even when it
+/// confirms the prediction: the replay steps it with the hull from where it was
+/// replicated, which a held prediction does not. Movable cover and debris this close
+/// moving on the host come with the snapshot (`MOVING_BODY_REACH`) and replay too.
 const MOVER_REACH: f64 = 8.0;
+/// A moving body slower than this (m/s, and rad/s of spin) counts as still: within a
+/// prediction window of a dozen ticks it moves a couple of millimetres, under the
+/// distance that confirms a prediction. Most awake bodies the host reports stand still,
+/// waiting for its physics to put them to sleep.
+const STILL_BODY_SPEED: f64 = 0.01;
 /// Other tanks this close to the hull (metres) are predicted in the present for drawing
 /// too: a tank about to be rammed must be drawn where the hull will meet it.
 const TANK_PRESENT_REACH: f64 = 10.0;
@@ -443,35 +449,20 @@ impl HullPrediction {
         // A prediction the host confirms runs on: replaying it would reproduce it. The other
         // tanks still follow the scene, carried to the predicted tick, so none drives on a
         // stale input into the reach where it is drawn in the present; one drawn there
-        // already replays, to glide off its correction.
+        // already replays, to glide off its correction. So does a prediction with anything
+        // moving near the hull: a body the host reports moving (a replay carries it on at
+        // its velocity) or one the predicted hull touched (held, and a replay pushes it
+        // from where the host has it). Resting cover and debris stand where the scene has
+        // them in both, so they replay only when a piece joins the world or changes its
+        // rest, which the steps already predicted did not meet.
         if !restart
             && !update.blast
             && let Some(difference) = predicted.and_then(|pose| agreement(&pose, &hull))
-            && !movers_near(scene, hull.position)
-            && !self
-                .held
-                .iter()
-                .any(|held| matches!(held.moved, Moved::Tank(_)))
+            && update.bodies.iter().all(still)
+            && self.held.is_empty()
+            && !tanks_near(scene, hull.position)
+            && !self.confirm_ahead(update, scene, &hull)
         {
-            let around = self.current.unwrap_or(PredictedPose {
-                position: hull.position,
-                velocity: hull.velocity,
-                heading: hull.heading,
-                speed: hull.speed,
-            });
-            held_tanks(&self.held, &mut self.held_tanks);
-            let reach = TankReach {
-                around: around.position,
-                near: TANK_PRESENT_REACH + TANK_REACH_MARGIN,
-                speed: top_speed(hull.kind, around.speed > 0.0, around.velocity),
-                seconds: SNAPSHOT_ALLOWANCE,
-                held: &self.held_tanks,
-            };
-            self.predictor.sync_scene_ahead(
-                scene,
-                (self.tick - hull.tick) as f64 * STEP,
-                Some(&reach),
-            );
             self.touched = HullContacts::default();
             self.stats.confirmed += 1;
             self.stats.record(difference, CorrectionCause::Other);
@@ -584,6 +575,36 @@ impl HullPrediction {
                 self.heading_correction = 0.0;
             }
         }
+    }
+
+    /// Matches the predicted world, which runs on past `hull`'s tick, to `scene` as a
+    /// confirmed prediction does: the other tanks carried to the predicted tick, the cover
+    /// and the resting debris where the scene has them. Returns whether a piece of debris
+    /// joined the world or changed its rest, which the predicted steps did not meet: the
+    /// prediction then replays instead.
+    fn confirm_ahead(&mut self, update: &HostUpdate, scene: &RenderState, hull: &HullState) -> bool {
+        let around = self.current.unwrap_or(PredictedPose {
+            position: hull.position,
+            velocity: hull.velocity,
+            heading: hull.heading,
+            speed: hull.speed,
+        });
+        held_tanks(&self.held, &mut self.held_tanks);
+        let reach = TankReach {
+            around: around.position,
+            near: TANK_PRESENT_REACH + TANK_REACH_MARGIN,
+            speed: top_speed(hull.kind, around.speed > 0.0, around.velocity),
+            seconds: SNAPSHOT_ALLOWANCE,
+            held: &self.held_tanks,
+        };
+        self.predictor.sync_scene_ahead(
+            scene,
+            (self.tick - hull.tick) as f64 * STEP,
+            Some(&reach),
+        );
+        // As a replay syncs them: around the host's hull.
+        self.predictor
+            .sync_bodies(scene, &update.bodies, hull.position)
     }
 
     /// Rebuilds the gun's reload at the newest predicted tick: the host's at `host_tick`,
@@ -863,30 +884,22 @@ fn agreement(predicted: &PredictedPose, hull: &HullState) -> Option<f64> {
         .then_some(position)
 }
 
-/// Whether another live tank or movable cover in `scene` is within [`MOVER_REACH`] of
-/// the viewer's hull at `position`.
-fn movers_near(scene: &RenderState, position: Point3) -> bool {
+/// Whether a body the host reports awake near the hull stands all but still: a replay
+/// would step it from where it stands too, so it moves no more than resting cover.
+fn still(body: &MovingBody) -> bool {
+    let speed = |v: Point3| v.x.hypot(v.y).hypot(v.z);
+    speed(body.velocity) < STILL_BODY_SPEED && speed(body.spin) < STILL_BODY_SPEED
+}
+
+/// Whether another live tank in `scene` is within [`MOVER_REACH`] of the viewer's hull at
+/// `position`.
+fn tanks_near(scene: &RenderState, position: Point3) -> bool {
     let at = position.planar();
     scene
         .tanks
         .iter()
         .filter(|tank| tank.alive && tank.id != scene.viewer_id)
-        .map(|tank| tank.position.planar())
-        .chain(
-            scene
-                .covers
-                .iter()
-                .filter(|cover| cover.alive && cover.kind.movable())
-                .map(|cover| cover.position.planar()),
-        )
-        .chain(
-            scene
-                .fragments
-                .iter()
-                .filter(|fragment| solid_debris(fragment))
-                .map(|fragment| fragment.position.planar()),
-        )
-        .any(|other| distance(at, other) < MOVER_REACH)
+        .any(|tank| distance(at, tank.position.planar()) < MOVER_REACH)
 }
 
 impl CoverCast for HullPrediction {
