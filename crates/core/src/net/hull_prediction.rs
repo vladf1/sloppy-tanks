@@ -58,7 +58,8 @@ const CONFIRM_HEADING: f64 = 0.002;
 /// Another tank this close to the host's hull makes a snapshot replay even when it
 /// confirms the prediction: the replay steps it with the hull from where it was
 /// replicated, which a held prediction does not. Movable cover and debris this close
-/// moving on the host come with the snapshot (`MOVING_BODY_REACH`) and replay too.
+/// moving on the host come with the snapshot (`MOVING_BODY_REACH`) and replay too, as
+/// does solid debris this close that the predicted world lacks or holds at another rest.
 const MOVER_REACH: f64 = 8.0;
 /// A moving body slower than this (m/s, and rad/s of spin) counts as still: within a
 /// prediction window of a dozen ticks it moves a couple of millimetres, under the
@@ -453,16 +454,19 @@ impl HullPrediction {
         // moving near the hull: a body the host reports moving (a replay carries it on at
         // its velocity) or one the predicted hull touched (held, and a replay pushes it
         // from where the host has it). Resting cover and debris stand where the scene has
-        // them in both, so they replay only when a piece joins the world or changes its
-        // rest, which the steps already predicted did not meet.
+        // them in both, so they replay only when a piece would join the world or change
+        // its rest, which the steps already predicted did not meet.
         if !restart
             && !update.blast
             && let Some(difference) = predicted.and_then(|pose| agreement(&pose, &hull))
             && update.bodies.iter().all(still)
             && self.held.is_empty()
             && !tanks_near(scene, hull.position)
-            && !self.confirm_ahead(update, scene, &hull)
+            && self
+                .predictor
+                .debris_in_sync(scene, hull.position, MOVER_REACH)
         {
+            self.confirm_ahead(&hull, scene);
             self.touched = HullContacts::default();
             self.stats.confirmed += 1;
             self.stats.record(difference, CorrectionCause::Other);
@@ -578,11 +582,10 @@ impl HullPrediction {
     }
 
     /// Matches the predicted world, which runs on past `hull`'s tick, to `scene` as a
-    /// confirmed prediction does: the other tanks carried to the predicted tick, the cover
-    /// and the resting debris where the scene has them. Returns whether a piece of debris
-    /// joined the world or changed its rest, which the predicted steps did not meet: the
-    /// prediction then replays instead.
-    fn confirm_ahead(&mut self, update: &HostUpdate, scene: &RenderState, hull: &HullState) -> bool {
+    /// confirmed prediction does: the other tanks carried to the predicted tick and the
+    /// cover where the scene has it. The debris stays where the world has it: placed again
+    /// at its replicated pose with every snapshot, a pile wakes and shoves itself apart.
+    fn confirm_ahead(&mut self, hull: &HullState, scene: &RenderState) {
         let around = self.current.unwrap_or(PredictedPose {
             position: hull.position,
             velocity: hull.velocity,
@@ -602,9 +605,6 @@ impl HullPrediction {
             (self.tick - hull.tick) as f64 * STEP,
             Some(&reach),
         );
-        // As a replay syncs them: around the host's hull.
-        self.predictor
-            .sync_bodies(scene, &update.bodies, hull.position)
     }
 
     /// Rebuilds the gun's reload at the newest predicted tick: the host's at `host_tick`,

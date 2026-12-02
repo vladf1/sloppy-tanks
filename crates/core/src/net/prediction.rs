@@ -721,18 +721,9 @@ impl TankPredictor {
     /// Matches what moves to a received scene: the bodies the host reported moving near the
     /// hull carry on at their velocities (the rest of the movable cover rests), and the
     /// solid debris within [`DEBRIS_REACH`] of `around` joins the world at its replicated
-    /// pose. Call after [`sync_scene`](Self::sync_scene) with the same scene. Returns
-    /// whether a piece joined the world or came to rest, left its rest or began or stopped
-    /// passing through what stands: a world stepped ahead of the scene without those may
-    /// differ from one replayed with them.
-    pub fn sync_bodies(
-        &mut self,
-        state: &RenderState,
-        bodies: &[MovingBody],
-        around: Point3,
-    ) -> bool {
+    /// pose. Call after [`sync_scene`](Self::sync_scene) with the same scene.
+    pub fn sync_bodies(&mut self, state: &RenderState, bodies: &[MovingBody], around: Point3) {
         let sync = self.sync;
-        let mut changed = false;
         let moving = |kind: BodyKind, id: u32| {
             bodies
                 .iter()
@@ -746,13 +737,7 @@ impl TankPredictor {
             }
         }
         for fragment in &state.fragments {
-            // Replicated life stops at the cleanup's length: below it the piece is sinking
-            // and no longer blocks tanks.
-            if !solid_debris(fragment)
-                || fragment.life < DEBRIS_CLEANUP_SECONDS
-                || crate::sim::math::distance(fragment.position.planar(), around.planar())
-                    > DEBRIS_REACH + debris_offset(fragment)
-            {
+            if !debris_within(fragment, around) {
                 continue;
             }
             if !self.debris.contains_key(&fragment.id) {
@@ -795,13 +780,11 @@ impl TankPredictor {
                         through: false,
                     },
                 );
-                changed = true;
             }
             let debris = self.debris.get_mut(&fragment.id).expect("inserted above");
             debris.seen = sync;
             // A piece comes to rest, or a blast throws it out of its rest again.
             if fragment.rested != debris.rested {
-                changed = true;
                 debris.rested = fragment.rested;
                 if fragment.rested {
                     rest_body(&mut self.world, debris.body);
@@ -814,7 +797,6 @@ impl TankPredictor {
             // when the host's does: jammed against the standing parts here, it would hold
             // the hull where the host's piece fell through.
             if debris.structure && fragment.passes_through != debris.through {
-                changed = true;
                 debris.through = fragment.passes_through;
                 set_passing_through(&mut self.world, debris.body, fragment.passes_through);
             }
@@ -851,7 +833,37 @@ impl TankPredictor {
                 self.world.remove_body(old.body);
             }
         }
-        changed
+    }
+
+    /// Whether the solid debris replicated within `reach` of `around` (metres, to its
+    /// replicated position) stands in the predicted world as `state` has it: no piece a
+    /// [`sync_bodies`](Self::sync_bodies) there would place is missing, and each rests and
+    /// passes through what stands as there. Pieces the world already holds lie where it
+    /// put them, moved only by what the predicted hull touched.
+    pub fn debris_in_sync(&self, state: &RenderState, around: Point3, reach: f64) -> bool {
+        state.fragments.iter().all(|fragment| {
+            let near = crate::sim::math::distance(fragment.position.planar(), around.planar())
+                < reach;
+            if !near || !debris_within(fragment, around) {
+                return true;
+            }
+            let Some(debris) = self.debris.get(&fragment.id) else {
+                // A piece that would join, unless it cannot: a structure's parts without
+                // the structure's layout, or a fragment without a body.
+                return !match (fragment.structure_id, fragment.structure_parts) {
+                    (Some(structure), Some(_)) => self
+                        .covers
+                        .get(&structure)
+                        .is_some_and(|cover| cover.layout.is_some()),
+                    _ => {
+                        (fragment.wreck.is_some() && fragment.part.is_some())
+                            || fragment.dimensions.is_some()
+                    }
+                };
+            };
+            debris.rested == fragment.rested
+                && (!debris.structure || debris.through == fragment.passes_through)
+        })
     }
 
     /// Places every live tank other than the viewer's (within `reach`, if given) as a
@@ -1363,6 +1375,16 @@ fn collider_key(collider: ColliderHandle) -> u64 {
 /// structure's ground centre the parts fell from.
 fn structure_debris_body() -> RigidBodyBuilder {
     RigidBodyBuilder::dynamic().can_sleep(true)
+}
+
+/// Whether a replicated fragment is solid debris the predicted world holds around
+/// `around`. Replicated life stops at the cleanup's length: below it the piece is sinking
+/// and no longer blocks tanks.
+fn debris_within(fragment: &RenderFragment, around: Point3) -> bool {
+    solid_debris(fragment)
+        && fragment.life >= DEBRIS_CLEANUP_SECONDS
+        && crate::sim::math::distance(fragment.position.planar(), around.planar())
+            <= DEBRIS_REACH + debris_offset(fragment)
 }
 
 /// How far a fragment's solid parts may lie from its replicated position: a structure's
