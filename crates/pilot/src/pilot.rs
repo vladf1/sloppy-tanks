@@ -16,6 +16,7 @@ use sloppy_core::net::client::{
     ClientAction, ClientConfig, ClientNotice, EndCause, FrameEvent, LocalInput, NetworkClient,
     SavedSeat,
 };
+use sloppy_core::net::hull_prediction::CorrectionStats;
 use sloppy_core::net::protocol::{JoinChoice, Lobby, RoomPhase, RoomSettings};
 use sloppy_core::sim::ai::bot_command;
 use sloppy_core::sim::bot_strategy::notice_hit;
@@ -243,6 +244,12 @@ impl Pilot {
     /// The scene the pilot last displayed (and decided from).
     pub fn scene(&self) -> Option<&RenderState> {
         self.client.display()
+    }
+
+    /// The client's own-hull prediction statistics: snapshots confirmed and replayed, and
+    /// the physics ticks it stepped.
+    pub fn prediction_stats(&self) -> &CorrectionStats {
+        self.client.prediction_stats()
     }
 
     pub fn report(&self, now_ms: f64) -> PilotReport {

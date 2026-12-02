@@ -182,6 +182,12 @@ pub struct CorrectionStats {
     pub late_changes: u64,
     /// Snapshots that confirmed the prediction, which ran on without a replay.
     pub confirmed: u64,
+    /// Snapshots that restarted the prediction from the host's hull, and the ticks those
+    /// replays stepped the predicted world through: with the ticks stepped in the present
+    /// (`advanced_ticks`), what prediction costs in physics steps.
+    pub replays: u64,
+    pub replayed_ticks: u64,
+    pub advanced_ticks: u64,
     /// The latest correction sizes, metres.
     pub recent: VecDeque<f64>,
     /// Noticeable corrections by cause, in [`CorrectionCause::ALL`] order.
@@ -506,6 +512,8 @@ impl HullPrediction {
         let mut previous = self.predictor.pose();
         let mut current = previous;
         self.poses.clear();
+        self.stats.replays += 1;
+        self.stats.replayed_ticks += self.inputs.len() as u64;
         for &(tick, input) in &self.inputs {
             self.predictor.step(input.drive.x, input.drive.z);
             self.touched.add(self.predictor.hull_contacts());
@@ -716,6 +724,7 @@ impl HullPrediction {
                 });
             }
             self.predictor.step(drive.drive.x, drive.drive.z);
+            self.stats.advanced_ticks += 1;
             self.touched.add(self.predictor.hull_contacts());
             hold_touched(&mut self.held, &self.predictor, self.tick);
             self.inputs.push_back((self.tick, drive));
