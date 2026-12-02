@@ -823,6 +823,10 @@ const ZERO_RECORD: InstanceRecord = InstanceRecord {
 
 struct ModelEntry {
     skeleton: PreparedModel,
+    /// Its joints' world transforms at rest at the origin, the pose of every frame for
+    /// an instance placed there and never posed (the round's combined covers, the
+    /// scenery): worked out once, at the first such instance's draw.
+    rest_joints: std::cell::OnceCell<Vec<Mat4>>,
     parts: Vec<PartEntry>,
     /// Merged shadow casters, and for movable models the parts (entry indices) and
     /// segments whose posed records fill slots 0.. (`None`: a part that was skipped).
@@ -1724,6 +1728,7 @@ impl Renderer {
         };
         let (index, generation) = self.models.insert(ModelEntry {
             skeleton,
+            rest_joints: std::cell::OnceCell::new(),
             parts,
             shadow,
             shadow_slots,
@@ -2976,9 +2981,23 @@ impl Renderer {
             let Some(model) = models.at(instance.model) else {
                 continue;
             };
-            model
-                .skeleton
-                .joint_transforms(instance.world, &instance.overrides, joints);
+            // The same products `joint_transforms` would make again, bit for bit.
+            let at_rest =
+                instance.world == Mat4::IDENTITY && instance.overrides.iter().all(Option::is_none);
+            let joints: &[Mat4] = if at_rest {
+                model.rest_joints.get_or_init(|| {
+                    let mut rest = Vec::new();
+                    model
+                        .skeleton
+                        .joint_transforms(Mat4::IDENTITY, &[], &mut rest);
+                    rest
+                })
+            } else {
+                model
+                    .skeleton
+                    .joint_transforms(instance.world, &instance.overrides, joints);
+                joints
+            };
             joint_visible.clear();
             for (index, node) in model.skeleton.nodes.iter().enumerate() {
                 let parent = node.parent.is_none_or(|parent| joint_visible[parent]);
@@ -3184,11 +3203,20 @@ impl Renderer {
                             end - first,
                         );
                     };
+                    // A combined model's merged parts sit at its root, at rest at the
+                    // origin: their segments' bounds are already where they stand.
+                    let moved = transform != Mat4::IDENTITY;
                     for segment in segments {
-                        let shown = joint_visible[segment.node];
-                        let sphere = segment.bounds.transformed(&transform);
+                        // A hidden joint's segment (a destroyed cover's) shows in no view.
+                        let sphere = joint_visible[segment.node].then(|| {
+                            if moved {
+                                segment.bounds.transformed(&transform)
+                            } else {
+                                segment.bounds
+                            }
+                        });
                         for (view, run) in runs.iter_mut().enumerate() {
-                            if shown && in_view(view, &sphere) {
+                            if sphere.as_ref().is_some_and(|sphere| in_view(view, sphere)) {
                                 match run {
                                     Some((_, end)) if *end == segment.indices.start => {
                                         *end = segment.indices.end;

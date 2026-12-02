@@ -412,6 +412,20 @@ mod tests {
         camera
     }
 
+    /// The renderer culls an unmoved combined model's segments by their own bounds
+    /// (`gpu::Renderer::build_draws`): the identity leaves a sphere exactly as it was.
+    #[test]
+    fn the_identity_leaves_a_sphere_as_it_was() {
+        for (center, radius) in [
+            (Vec3::new(12.5, 0.75, -48.125), 3.2),
+            (Vec3::new(-0.1, 1e-6, 1e4), 0.01),
+            (Vec3::new(-131.7, 22.9, 0.3), 57.0),
+        ] {
+            let sphere = Sphere { center, radius };
+            assert_eq!(sphere.transformed(&Mat4::IDENTITY), sphere);
+        }
+    }
+
     #[test]
     fn projection_uses_webgpu_depth_range() {
         let camera = game_camera();
