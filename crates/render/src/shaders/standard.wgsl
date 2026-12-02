@@ -152,9 +152,14 @@ fn sun_shadow(world: vec3f, normal: vec3f) -> f32 {
     let projected = position.xyz / position.w;
     let coord = vec3f(projected.x, 1.0 - projected.y, projected.z + frame.shadow.x);
     let size = frame.shadow.z;
+    // Shadows fade out over the map's last texels rather than stopping at its edge,
+    // where a cliff beyond the fitted box would leave a straight-cut band. Beyond the
+    // map (or its depth) the fade is exactly zero: fully lit, with no taps. Not on
+    // WebGL, whose translation rounded a few pixels of Stress Grid differently with it.
+    let edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
     if !LITE {
-        if atmosphere_on() {
-            search_casters(coord, size);
+        if edge <= 0.0 || coord.z > 1.0 {
+            return 1.0;
         }
     }
     let texels = coord.xy * size;
@@ -174,11 +179,18 @@ fn sun_shadow(world: vec3f, normal: vec3f) -> f32 {
         }
     }
     sum /= 16.0;
-    // Shadows fade out over the map's last texels rather than stopping at its edge,
-    // where a cliff beyond the fitted box would leave a straight-cut band.
-    let edge = min(min(coord.x, 1.0 - coord.x), min(coord.y, 1.0 - coord.y));
     let inside = smoothstep(0.0, SHADOW_EDGE_FADE, edge) * select(0.0, 1.0, coord.z <= 1.0);
-    return mix(1.0, sum, inside);
+    let sunlit = mix(1.0, sum, inside);
+    // The sky fill a cast shadow dims (`shadow_fill`) is read only as
+    // `mix(1, shadow_fill, 1 - sunlit)` and only differs from 1 on ground facing up
+    // (`receiver_normal.y` past 0.5): fully sunlit pixels and walls skip the search and
+    // keep its default of 1, exactly what the search would leave or the mix would show.
+    if !LITE {
+        if atmosphere_on() && sunlit != 1.0 && receiver_normal.y > 0.5 {
+            search_casters(coord, size);
+        }
+    }
+    return sunlit;
 }
 
 // The share of the shadow map over which shadows fade out toward its edge.
