@@ -824,12 +824,21 @@ pub const CULL_LEAF_TRIANGLES: usize = 512;
 /// centroids stay within [`CULL_LEAF_EXTENT`] (or that are still short of
 /// [`CULL_LEAF_TRIANGLES`]); above them the tree halves the leaves by count, so a node
 /// is a contiguous range too.
+///
+/// An instanced part's tree holds ranges of its instances instead, whose records the
+/// renderer keeps in the same order among its static records: put in Z order by place
+/// ([`cut_scenery`]), a map-wide scatter (the Village's ten thousand meadow tufts)
+/// draws only the stretches of it a view sees instead of every instance in every view.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CullTree {
     /// Depth first, each node before its two children.
     pub nodes: Vec<CullNode>,
-    /// The part's index count: where the last range ends.
+    /// The part's index count: where the last range ends (its instance count for an
+    /// instanced part).
     pub indices: u32,
+    /// The indices a unit of its ranges draws: 1 for a part's own indices, the mesh's
+    /// index count for an instanced part's instances.
+    pub unit_indices: u32,
 }
 
 /// A [`CullTree`] node: indices `first` up to the next range's (the node at `skip`, or
@@ -899,33 +908,56 @@ impl CullTree {
 }
 
 /// Give static scenery's parts their [`CullTree`]: those drawn opaque (blended parts
-/// sort whole by depth), frustum culled and not instanced, whose material `cuttable`
-/// says moves no vertex from where the mesh has it (the bounds are measured on the
-/// mesh) and whose triangles spread over more than one leaf. Meshes, parts and the
-/// shadow merge stay as they were.
-pub fn cut_scenery(model: &mut PreparedModel, cuttable: impl Fn(&Material) -> bool) {
+/// sort whole by depth) and frustum culled whose triangles, or instances, spread over
+/// more than one leaf. `reach` says how far a material's vertex hooks move a vertex
+/// from where its mesh puts it, per metre between the vertex and its instance's origin,
+/// or `None` when that is unknown: a merged part is cut only when nothing moves (the
+/// bounds are measured on the mesh), an instanced part's boxes grow by the reach. An
+/// instanced part's instances are put in Z order by place, so a leaf is a contiguous
+/// range of them; meshes, the other parts and the shadow merge stay as they were.
+pub fn cut_scenery(model: &mut PreparedModel, reach: impl Fn(&Material) -> Option<f32>) {
     for part in &mut model.parts {
-        if part.instances.is_some()
-            || part.segments.is_some()
+        if part.segments.is_some()
             || !part.frustum_culled
             || part.material.transparent
             || part.material.blending != sloppy_core::scene::Blending::Normal
-            || !cuttable(&part.material)
         {
             continue;
         }
+        let Some(reach) = reach(&part.material) else {
+            continue;
+        };
         let local = part.local;
+        if let Some(instances) = &mut part.instances {
+            let (mesh_box, indices) = match &part.mesh {
+                PartMesh::Owned(index) => {
+                    let data = &model.meshes[*index];
+                    let points = data.vertices.iter().map(|v| Vec3::from(v.position));
+                    (points_box(points), data.indices.len())
+                }
+                PartMesh::Shared(mesh) => {
+                    let points = mesh.positions.iter().map(|p| Vec3::from(*p));
+                    let count = mesh.indices.as_ref().map_or(mesh.positions.len(), Vec::len);
+                    (points_box(points), count)
+                }
+            };
+            part.cull = cut_instances(instances, local, mesh_box, reach, indices);
+            continue;
+        }
+        if reach != 0.0 {
+            continue;
+        }
         part.cull = match &part.mesh {
             PartMesh::Owned(index) => {
                 let data = &model.meshes[*index];
-                cull_tree(data.indices.len(), |i| {
+                mesh_cull_tree(data.indices.len(), |i| {
                     let vertex = data.indices[i] as usize;
                     local.transform_point3(Vec3::from(data.vertices[vertex].position))
                 })
             }
             PartMesh::Shared(mesh) => {
                 let count = mesh.indices.as_ref().map_or(mesh.positions.len(), Vec::len);
-                cull_tree(count, |i| {
+                mesh_cull_tree(count, |i| {
                     let vertex = mesh
                         .indices
                         .as_ref()
@@ -937,32 +969,100 @@ pub fn cut_scenery(model: &mut PreparedModel, cuttable: impl Fn(&Material) -> bo
     }
 }
 
+/// The corners (min, max) of the box round `points`; zero for none.
+fn points_box(points: impl Iterator<Item = Vec3>) -> (Vec3, Vec3) {
+    points
+        .fold(None, |bounds: Option<(Vec3, Vec3)>, point| {
+            Some(bounds.map_or((point, point), |(low, high)| {
+                (low.min(point), high.max(point))
+            }))
+        })
+        .unwrap_or_default()
+}
+
+/// The [`CullTree`] of an instanced part, after putting its `instances` in Z order by
+/// where `local` places them (a stable sort: the instances of a cell keep their order).
+/// An instance's box is its mesh's (`mesh_box`, mesh space) where it stands, grown by
+/// `reach` times the farthest the box reaches from the instance's origin; `indices` is
+/// the mesh's index count. `None` when the instances make one leaf.
+fn cut_instances(
+    instances: &mut [InstanceData],
+    local: Mat4,
+    mesh_box: (Vec3, Vec3),
+    reach: f32,
+    indices: usize,
+) -> Option<CullTree> {
+    if indices == 0 {
+        return None;
+    }
+    let placed = |instance: &InstanceData| local * instance.matrix;
+    instances.sort_by_key(|instance| {
+        let at = placed(instance).w_axis;
+        z_order(f64::from(at.x), f64::from(at.z))
+    });
+    let center = (mesh_box.0 + mesh_box.1) * 0.5;
+    let half = (mesh_box.1 - mesh_box.0) * 0.5;
+    // Leaves hold at least as many triangles as a merged part's.
+    let fewest = (3 * CULL_LEAF_TRIANGLES).div_ceil(indices);
+    let mut tree = cull_tree(instances.len(), 1, fewest, |i| {
+        let world = placed(&instances[i]);
+        let at = world.transform_point3(center);
+        let linear = Mat3::from_mat4(world);
+        let extent = Mat3::from_cols(
+            linear.x_axis.abs(),
+            linear.y_axis.abs(),
+            linear.z_axis.abs(),
+        ) * half;
+        let origin = world.w_axis.truncate();
+        let grown = extent + Vec3::splat(reach * ((at - origin).length() + extent.length()));
+        (at, at - grown, at + grown)
+    })?;
+    tree.unit_indices = indices as u32;
+    Some(tree)
+}
+
 /// The [`CullTree`] of a mesh of `indices` indices, `corner(i)` placing index `i`'s
 /// vertex; `None` when its triangles make one leaf.
-fn cull_tree(indices: usize, corner: impl Fn(usize) -> Vec3) -> Option<CullTree> {
-    // Leaves: (first index, min, max), each the longest stretch of the mesh whose
-    // centroids stay within the extent on the ground once it holds enough triangles,
-    // and the spread of the open one's centroids.
-    let mut leaves: Vec<(u32, Vec3, Vec3)> = Vec::new();
-    let mut spread = (Vec3::ZERO, Vec3::ZERO);
-    for triangle in 0..indices / 3 {
+fn mesh_cull_tree(indices: usize, corner: impl Fn(usize) -> Vec3) -> Option<CullTree> {
+    cull_tree(indices / 3, 3, CULL_LEAF_TRIANGLES, |triangle| {
         let points = [0, 1, 2].map(|k| corner(3 * triangle + k));
         let centroid = (points[0] + points[1] + points[2]) / 3.0;
         let min = points[0].min(points[1]).min(points[2]);
         let max = points[0].max(points[1]).max(points[2]);
+        (centroid, min, max)
+    })
+}
+
+/// The [`CullTree`] of `count` items of `unit` indices each, `item(i)` giving item
+/// `i`'s centroid and its box (min, max); `None` when they make one leaf. A leaf ends
+/// where its items' centroids would spread further than [`CULL_LEAF_EXTENT`] across
+/// either axis, once it holds `fewest` items.
+fn cull_tree(
+    count: usize,
+    unit: u32,
+    fewest: usize,
+    item: impl Fn(usize) -> (Vec3, Vec3, Vec3),
+) -> Option<CullTree> {
+    // Leaves: (first index, min, max), each the longest stretch of the items whose
+    // centroids stay within the extent on the ground once it holds enough of them,
+    // and the spread of the open one's centroids.
+    let mut leaves: Vec<(u32, Vec3, Vec3)> = Vec::new();
+    let mut spread = (Vec3::ZERO, Vec3::ZERO);
+    for index in 0..count {
+        let (centroid, min, max) = item(index);
         let (low, high) = (spread.0.min(centroid), spread.1.max(centroid));
         let width = high - low;
         match leaves.last_mut() {
             Some((first, leaf_min, leaf_max))
                 if width.x.max(width.z) <= CULL_LEAF_EXTENT
-                    || triangle - *first as usize / 3 < CULL_LEAF_TRIANGLES =>
+                    || index - ((*first / unit) as usize) < fewest =>
             {
                 *leaf_min = leaf_min.min(min);
                 *leaf_max = leaf_max.max(max);
                 spread = (low, high);
             }
             _ => {
-                leaves.push(((3 * triangle) as u32, min, max));
+                leaves.push((unit * index as u32, min, max));
                 spread = (centroid, centroid);
             }
         }
@@ -994,7 +1094,8 @@ fn cull_tree(indices: usize, corner: impl Fn(usize) -> Vec3) -> Option<CullTree>
     build(&leaves, &mut nodes);
     Some(CullTree {
         nodes,
-        indices: indices as u32,
+        indices: unit * count as u32,
+        unit_indices: 1,
     })
 }
 
@@ -1469,7 +1570,9 @@ mod tests {
         let before = prepare_scenery(&root, &mut interner);
         let mut after = prepare_scenery(&root, &mut interner);
         // As the renderer does for an effect that moves its vertices.
-        cut_scenery(&mut after, |material| material.effect != swaying.effect);
+        cut_scenery(&mut after, |material| {
+            (material.effect != swaying.effect).then_some(0.0)
+        });
         // Nothing but the trees changes: the same parts drawing the same indices.
         assert_eq!(before.parts.len(), after.parts.len());
         assert_eq!(before.meshes, after.meshes);
@@ -1529,7 +1632,7 @@ mod tests {
         let (root, _) = cut_yard();
         let mut interner = MaterialInterner::default();
         let mut model = prepare_scenery(&root, &mut interner);
-        cut_scenery(&mut model, |_| true);
+        cut_scenery(&mut model, |_| Some(0.0));
         let mut camera = PerspectiveCamera::new(43.0, 0.1, 320.0);
         camera.aspect = 1.6;
         for (eye, target) in [
@@ -1593,5 +1696,120 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two instanced scatters of a quad over a 200 m yard, in no order by place, each
+    /// instance its own size, turn and colour: one on a material whose effect moves
+    /// its vertices by a known reach, one on a material whose motion is unknown.
+    fn scattered_yard() -> (Node, Arc<Material>, Arc<Material>) {
+        let effect = |name| sloppy_core::scene::Effect::Custom {
+            name,
+            params: Vec::new(),
+        };
+        let swaying = Arc::new(Material {
+            effect: effect("sway"),
+            ..Material::standard(0x446633, 0.0, 0.9)
+        });
+        let unknown = Arc::new(Material {
+            effect: effect("unknown"),
+            ..Material::standard(0x664433, 0.0, 0.9)
+        });
+        let mut seed = 7_u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(seed >> 8) / f64::from(1_u32 << 24)
+        };
+        let mut scatter = |material: &Arc<Material>| {
+            let mut node = Node::mesh(quad(), material.clone());
+            node.drawable.as_mut().unwrap().instances = Some(
+                (0..2000)
+                    .map(|_| Instance {
+                        matrix: DMat4::from_scale_rotation_translation(
+                            DVec3::splat(0.3 + next()),
+                            DQuat::from_rotation_y(next() * 6.0),
+                            DVec3::new(next() * 200.0 - 100.0, 0.0, next() * 200.0 - 100.0),
+                        ),
+                        color: Some([next() as f32, 0.5, 0.5]),
+                    })
+                    .collect(),
+            );
+            node
+        };
+        let mut root = Node::group("meadow");
+        root.children = vec![scatter(&swaying), scatter(&unknown)];
+        (root, swaying, unknown)
+    }
+
+    #[test]
+    fn instanced_scenery_cuts_into_ranges_of_instances_that_hold_their_motion() {
+        let (root, swaying, unknown) = scattered_yard();
+        let reach = 0.5;
+        let mut interner = MaterialInterner::default();
+        let before = prepare_scenery(&root, &mut interner);
+        let mut after = prepare_scenery(&root, &mut interner);
+        cut_scenery(&mut after, |material| {
+            (material.effect == swaying.effect).then_some(reach)
+        });
+        let instanced = |model: &PreparedModel, material: &Arc<Material>| {
+            let part = model
+                .parts
+                .iter()
+                .find(|p| p.material.effect == material.effect)
+                .unwrap();
+            (part.instances.clone().unwrap(), part.cull.clone())
+        };
+        // Motion nobody bounds: the part stays whole, in its order.
+        let (kept, tree) = instanced(&after, &unknown);
+        assert_eq!(tree, None);
+        assert_eq!(kept, instanced(&before, &unknown).0);
+        // The same instances, each with its colour, in Z order by place.
+        let (sorted, tree) = instanced(&after, &swaying);
+        let tree = tree.expect("a map-wide scatter is cut");
+        let key = |i: &InstanceData| i.matrix.to_cols_array().map(f32::to_bits);
+        let mut sorted_keys: Vec<_> = sorted.iter().map(|i| (key(i), i.color)).collect();
+        let mut original: Vec<_> = instanced(&before, &swaying)
+            .0
+            .iter()
+            .map(|i| (key(i), i.color))
+            .collect();
+        assert_ne!(
+            sorted_keys, original,
+            "the scatter was in no order by place"
+        );
+        sorted_keys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        original.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(sorted_keys, original);
+        let places: Vec<u64> = sorted
+            .iter()
+            .map(|i| z_order(f64::from(i.matrix.w_axis.x), f64::from(i.matrix.w_axis.z)))
+            .collect();
+        assert!(places.windows(2).all(|w| w[0] <= w[1]));
+        // Ranges of instances, each node's box holding its instances' quads wherever
+        // the motion takes their corners.
+        assert_eq!((tree.indices, tree.unit_indices), (2000, 6));
+        let mut next_leaf = 0;
+        for (at, node) in tree.nodes.iter().enumerate() {
+            let skip = node.skip as usize;
+            let end = tree.nodes.get(skip).map_or(tree.indices, |n| n.first);
+            assert!(node.first < end);
+            for instance in &sorted[node.first as usize..end as usize] {
+                let origin = instance.matrix.w_axis.truncate();
+                for corner in &quad().positions {
+                    let at = instance.matrix.transform_point3(Vec3::from(*corner));
+                    let moved = reach * (at - origin).length();
+                    let gap = (at - node.center).abs() + Vec3::splat(moved);
+                    assert!(gap.cmple(node.half + 1e-4).all());
+                }
+            }
+            if skip == at + 1 {
+                assert_eq!(node.first, next_leaf, "leaves follow one another");
+                next_leaf = end;
+            }
+        }
+        assert_eq!(
+            next_leaf, tree.indices,
+            "the leaves reach the last instance"
+        );
+        assert!(tree.nodes.len() > 1);
     }
 }

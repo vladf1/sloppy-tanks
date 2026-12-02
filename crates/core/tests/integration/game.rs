@@ -529,6 +529,47 @@ fn bots_breach_timber_on_their_route_but_never_a_cottage() {
     assert!(!breach(CoverDef::house(0.0, 12.0, 5.0, 6.0, 4.6, 0xb87b4c)));
 }
 
+/// Bots list the covers they may shoot open once, not every tick; cover added after they
+/// looked, or rebuilt where it fell, is on their list.
+#[test]
+fn bots_breach_cover_added_or_rebuilt_after_they_last_looked() {
+    let mut s = game();
+    clear(&mut s);
+    let bot = place(&mut s, 2, 0.0, 0.0);
+    place(&mut s, 1, 40.0, 40.0);
+    let breaches = |s: &mut Simulation| {
+        s.tanks[bot].aim = 0.0;
+        s.tanks[bot].cooldown = 0.0;
+        let brain = &mut s.tanks[bot].brain;
+        brain.target = 1;
+        brain.memory = 0.0;
+        brain.decision = 10.0;
+        brain.fire_delay = 0.0;
+        brain.goal = Vec2::new(0.0, 20.0);
+        bot_command(s, bot, STEP).fire
+    };
+    assert!(!breaches(&mut s), "nothing on the route to shoot open");
+    let wall = s.add_cover(&CoverDef::new(
+        CoverKind::Concrete,
+        0.0,
+        12.0,
+        2.0,
+        1.0,
+        2.0,
+        80.0,
+        0,
+    ));
+    assert!(breaches(&mut s), "a wall added after the bot looked");
+    s.damage_cover(wall, 1000.0, 999, Team::Red, None, None);
+    assert!(!s.covers[wall].alive);
+    assert!(!breaches(&mut s), "the wall is down");
+    s.restore_cover(wall);
+    assert!(breaches(&mut s), "the wall rebuilt");
+    s.add_cover(&timber(0.0, 6.0));
+    s.covers[wall].alive = false;
+    assert!(breaches(&mut s), "timber added before the fallen wall");
+}
+
 /// A bot breaching a watchtower on its route aims at its nearest leg, where a shell
 /// strikes, not between the legs, where one flies through.
 #[test]

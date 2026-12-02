@@ -18,8 +18,8 @@ use super::fixed_step_clock::SIMULATION_STEP_MS;
 use super::own_shots::{CoverCast, CoverHit};
 use super::player_controls::Ack;
 use super::prediction::{
-    BodyPose, HullContacts, HullState, Moved, MovingBody, PredictedPose, TankPredictor,
-    debris_offset, solid_debris,
+    BodyPose, HullContacts, HullState, Moved, MovingBody, PredictedPose, TankPredictor, TankReach,
+    debris_offset, solid_debris, top_speed,
 };
 use crate::sim::data::STEP;
 use crate::sim::math::{Point3, Vec2, angle_delta, distance};
@@ -62,6 +62,15 @@ const MOVER_REACH: f64 = 8.0;
 /// Other tanks this close to the hull (metres) are predicted in the present for drawing
 /// too: a tank about to be rammed must be drawn where the hull will meet it.
 const TANK_PRESENT_REACH: f64 = 10.0;
+/// Other tanks join the predicted world when the hull could come this much closer to them
+/// than [`TANK_PRESENT_REACH`] before the next snapshot: a hull meets another well inside
+/// it.
+const TANK_REACH_MARGIN: f64 = 2.0;
+/// How long (s) the predicted world may run past a snapshot, besides the ticks a replay
+/// steps, before the next one matches it to a scene again; the tanks that could come near
+/// the hull meanwhile are in it. Snapshots come every tick, so this covers a quarter of a
+/// second of jitter. Past it, a tank that drives into reach joins at the next snapshot.
+const SNAPSHOT_ALLOWANCE: f64 = 0.25;
 /// A body the hull stopped touching this many ticks ago may go back to the delayed
 /// display once it rests where the display has it.
 pub const HOLD_TICKS: u64 = 30;
@@ -287,6 +296,8 @@ pub struct HullPrediction {
     /// Where each held body stood before a snapshot's replay, kept between snapshots so
     /// a replay near a tank or a crate allocates nothing.
     held_before: Vec<(Moved, Point3)>,
+    /// The ids of the held tanks, kept between snapshots like `held_before`.
+    held_tanks: Vec<u32>,
     pub stats: CorrectionStats,
 }
 
@@ -436,8 +447,25 @@ impl HullPrediction {
                 .iter()
                 .any(|held| matches!(held.moved, Moved::Tank(_)))
         {
-            self.predictor
-                .sync_scene_ahead(scene, (self.tick - hull.tick) as f64 * STEP);
+            let around = self.current.unwrap_or(PredictedPose {
+                position: hull.position,
+                velocity: hull.velocity,
+                heading: hull.heading,
+                speed: hull.speed,
+            });
+            held_tanks(&self.held, &mut self.held_tanks);
+            let reach = TankReach {
+                around: around.position,
+                near: TANK_PRESENT_REACH + TANK_REACH_MARGIN,
+                speed: top_speed(hull.kind, around.speed > 0.0, around.velocity),
+                seconds: SNAPSHOT_ALLOWANCE,
+                held: &self.held_tanks,
+            };
+            self.predictor.sync_scene_ahead(
+                scene,
+                (self.tick - hull.tick) as f64 * STEP,
+                Some(&reach),
+            );
             self.touched = HullContacts::default();
             self.stats.confirmed += 1;
             self.stats.record(difference, CorrectionCause::Other);
@@ -462,7 +490,15 @@ impl HullPrediction {
             let pose = self.predictor.body_pose(held.moved)?;
             Some((held.moved, pose.position))
         }));
-        self.predictor.sync_scene(scene);
+        held_tanks(&self.held, &mut self.held_tanks);
+        let reach = TankReach {
+            around: hull.position,
+            near: TANK_PRESENT_REACH + TANK_REACH_MARGIN,
+            speed: top_speed(hull.kind, hull.speed > 0.0, hull.velocity),
+            seconds: self.inputs.len() as f64 * STEP + SNAPSHOT_ALLOWANCE,
+            held: &self.held_tanks,
+        };
+        self.predictor.sync_scene_ahead(scene, 0.0, Some(&reach));
         self.predictor
             .sync_bodies(scene, &update.bodies, hull.position);
         self.predictor.reset(&hull);
@@ -776,6 +812,15 @@ fn near_solid_debris(scene: &RenderState, points: &[Point3]) -> bool {
                 .iter()
                 .any(|point| distance(point.planar(), fragment.position.planar()) < reach)
         })
+}
+
+/// The ids of the held tanks, into `out`.
+fn held_tanks(held: &[Held], out: &mut Vec<u32>) {
+    out.clear();
+    out.extend(held.iter().filter_map(|held| match held.moved {
+        Moved::Tank(id) => Some(id),
+        _ => None,
+    }));
 }
 
 /// Marks what the predicted hull touches after the step to `tick`, and the tanks near it,

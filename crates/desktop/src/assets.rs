@@ -63,109 +63,107 @@ pub fn request(path: &str) {
     }
 }
 
-/// The runtime file at `path` as the page left it: its bytes once arrived (copied in,
-/// the page keeps its own for a later ask), its pending download until then, `null`
-/// once that failed, nothing for a file it neither fetched nor made.
+/// A runtime file of a page, left in the page's memory.
 #[cfg(target_arch = "wasm32")]
-pub fn load(path: &str) -> Asset {
+pub enum PageFile {
+    Ready(js_sys::Uint8Array),
+    /// The page is still downloading or making it.
+    Loading,
+    /// The page neither fetched nor made it, or its download failed.
+    Missing,
+}
+
+/// The runtime file at `path` as the page left it in `sloppyFiles`: its bytes once
+/// arrived, its pending download until then, `null` once that failed, nothing for a
+/// file it neither fetched nor made.
+#[cfg(target_arch = "wasm32")]
+pub fn page_file(path: &str) -> PageFile {
     use wasm_bindgen::JsCast;
     let global = js_sys::global();
     let Ok(files) = js_sys::Reflect::get(&global, &"sloppyFiles".into()) else {
-        return Asset::Missing;
+        return PageFile::Missing;
     };
     if !files.is_object() {
-        return Asset::Missing;
+        return PageFile::Missing;
     }
     let file = js_sys::Reflect::get(&files, &path.into()).unwrap_or_default();
-    if let Some(bytes) = file.dyn_ref::<js_sys::Uint8Array>() {
-        Asset::Ready(Cow::Owned(bytes.to_vec()))
-    } else if file.is_null() || file.is_undefined() {
-        Asset::Missing
-    } else {
-        Asset::Loading
+    match file.dyn_into::<js_sys::Uint8Array>() {
+        Ok(bytes) => PageFile::Ready(bytes),
+        Err(file) if file.is_null() || file.is_undefined() => PageFile::Missing,
+        Err(_) => PageFile::Loading,
     }
 }
 
-/// An image file the browser decodes off the main thread (`createImageBitmap`), then
-/// hands over as pixels: its result once there, `None` if it failed.
+/// The runtime file at `path` as the page left it, its bytes copied in once arrived
+/// (the page keeps its own for a later ask).
 #[cfg(target_arch = "wasm32")]
-pub struct Decoding(std::rc::Rc<std::cell::RefCell<Option<Option<egui::ColorImage>>>>);
+pub fn load(path: &str) -> Asset {
+    match page_file(path) {
+        PageFile::Ready(bytes) => Asset::Ready(Cow::Owned(bytes.to_vec())),
+        PageFile::Loading => Asset::Loading,
+        PageFile::Missing => Asset::Missing,
+    }
+}
+
+/// An image file the browser decodes off the main thread: its pixels once there (the
+/// browser's, for the overlay to upload, `overlay::upload`), `None` if it failed.
+#[cfg(target_arch = "wasm32")]
+pub struct Decoding(std::rc::Rc<std::cell::RefCell<Option<Option<web_sys::ImageBitmap>>>>);
 
 #[cfg(target_arch = "wasm32")]
 impl Decoding {
     /// The decoded image (or `None` for a failed decode) once the browser has it.
-    pub fn take(&self) -> Option<Option<egui::ColorImage>> {
+    pub fn take(&self) -> Option<Option<web_sys::ImageBitmap>> {
         self.0.borrow_mut().take()
     }
 }
 
+// The pixels are the bytes egui uploads for an image it is given: the canvas's
+// unpremultiplied RGBA, premultiplied in gamma space as `Color32::from_rgba_unmultiplied`
+// rounds (ecolor's `mul_frac_round`), handed over as a bitmap that keeps them as they
+// are (exact, like the renderer's generated textures).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export async function decodeImage(bytes) {
-  const bitmap = await createImageBitmap(new Blob([bytes]), {
-    premultiplyAlpha: 'none',
-    colorSpaceConversion: 'none',
-  });
+  const exact = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
+  const bitmap = await createImageBitmap(new Blob([bytes]), exact);
   const canvas = typeof OffscreenCanvas === 'function'
     ? new OffscreenCanvas(bitmap.width, bitmap.height)
     : Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height });
   const context = canvas.getContext('2d');
   context.drawImage(bitmap, 0, 0);
   bitmap.close();
-  return context.getImageData(0, 0, canvas.width, canvas.height);
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  const data = image.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const alpha = data[i + 3];
+    if (alpha === 255) continue;
+    for (let channel = i; channel < i + 3; channel++) {
+      const product = data[channel] * alpha + 128;
+      data[channel] = (product + (product >> 8)) >> 8;
+    }
+  }
+  return createImageBitmap(image, exact);
 }")]
 extern "C" {
     #[wasm_bindgen(js_name = decodeImage)]
     fn decode_image(bytes: &js_sys::Uint8Array) -> js_sys::Promise;
 }
 
-/// The pixels of a decoded image, read from the browser's buffer a band at a time: the
-/// image's only copy in the Wasm heap is the result (`ImageData::data` would add a
-/// second, and a 1920×800 preview's two copies grew the heap's peak by 12 MB when they
-/// landed beside an arena's build).
+/// Decode the image file `bytes` with the browser into pixels that stay there: a
+/// 1920×800 preview copied into the heap kept 6 MB of it for good. `context` repaints
+/// once it has.
 #[cfg(target_arch = "wasm32")]
-fn color_image(image: &web_sys::ImageData) -> Option<egui::ColorImage> {
-    use wasm_bindgen::JsCast;
-    /// Bytes copied in at a time.
-    const BAND: u32 = 64 * 1024;
-    let size = [image.width() as usize, image.height() as usize];
-    let data: js_sys::Uint8ClampedArray = js_sys::Reflect::get(image, &"data".into())
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    let mut pixels = Vec::with_capacity(size[0] * size[1]);
-    let mut band = vec![0; BAND as usize];
-    let length = data.length();
-    let mut start = 0;
-    while start < length {
-        let end = (start + BAND).min(length);
-        let bytes = &mut band[..(end - start) as usize];
-        data.subarray(start, end).copy_to(bytes);
-        pixels.extend(
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&[r, g, b, a]| egui::Color32::from_rgba_unmultiplied(r, g, b, a)),
-        );
-        start = end;
-    }
-    (pixels.len() == size[0] * size[1]).then(|| egui::ColorImage::new(size, pixels))
-}
-
-/// Decode the image file `bytes` with the browser; `context` repaints once it has.
-#[cfg(target_arch = "wasm32")]
-pub fn decode(bytes: &[u8], context: &egui::Context) -> Decoding {
+pub fn decode(bytes: &js_sys::Uint8Array, context: &egui::Context) -> Decoding {
     use wasm_bindgen::JsCast;
     let decoding = Decoding(std::rc::Rc::default());
     let slot = std::rc::Rc::clone(&decoding.0);
     let context = context.clone();
-    let promise = decode_image(&js_sys::Uint8Array::from(bytes));
+    let promise = decode_image(bytes);
     wasm_bindgen_futures::spawn_local(async move {
         let decoded = wasm_bindgen_futures::JsFuture::from(promise)
             .await
             .ok()
-            .and_then(|value| value.dyn_into::<web_sys::ImageData>().ok())
-            .and_then(|image| color_image(&image));
+            .and_then(|value| value.dyn_into::<web_sys::ImageBitmap>().ok());
         *slot.borrow_mut() = Some(decoded);
         context.request_repaint();
     });

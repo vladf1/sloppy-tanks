@@ -96,13 +96,17 @@ struct SnapshotScratch {
 
 fn index_scene(index: &mut [IdIndex; 5], scene: &Scene) {
     for (kind, ids) in index.iter_mut().enumerate() {
-        ids.clear();
-        for (position, record) in scene.entities[kind].iter().enumerate() {
-            assert!(
-                ids.insert(record.id, position).is_none(),
-                "Duplicate entity id"
-            );
-        }
+        index_records(ids, &scene.entities[kind]);
+    }
+}
+
+fn index_records(ids: &mut IdIndex, records: &[WireRecord]) {
+    ids.clear();
+    for (position, record) in records.iter().enumerate() {
+        assert!(
+            ids.insert(record.id, position).is_none(),
+            "Duplicate entity id"
+        );
     }
 }
 
@@ -185,8 +189,22 @@ impl StateStream {
         out: &mut Vec<u8>,
     ) {
         self.seq += 1;
-        index_scene(&mut self.current, scene);
         let previous = self.previous.as_ref();
+        // A kind whose records keep the previous scene's ids in the same places (most
+        // ticks, for all but debris) keeps its index and its motion where they were, and
+        // removes nothing.
+        let same_ids: [bool; 5] = std::array::from_fn(|kind| {
+            previous.is_some_and(|previous| {
+                let (before, records) = (&previous.entities[kind], &scene.entities[kind]);
+                before.len() == records.len()
+                    && before.iter().zip(records).all(|(old, new)| old.id == new.id)
+            })
+        });
+        for (kind, ids) in self.current.iter_mut().enumerate() {
+            if !same_ids[kind] {
+                index_records(ids, &scene.entities[kind]);
+            }
+        }
         let SnapshotScratch {
             updates,
             removed,
@@ -219,33 +237,49 @@ impl StateStream {
         let (mut updated_kinds, mut removed_kinds) = (0u64, 0u64);
         for (kind, records) in scene.entities.iter().enumerate() {
             let fields = ENTITY_FIELDS[kind];
+            let same = same_ids[kind];
             let before = previous.map(|scene| &scene.entities[kind]);
-            let old = |id: u32| {
-                before.and_then(|before| self.index[kind].get(&id).map(|&at| &before[at]))
-            };
+            // Each id's place in the previous scene, and in this one.
+            let held_index = &self.index[kind];
+            let index = if same { held_index } else { &self.current[kind] };
             // Ascending ids: clients append new records in id order, as JavaScript visited
-            // integer object keys.
+            // integer object keys. Scenes mostly list them so already.
             entries.clear();
             entries.extend(records.iter().map(|record| record.id));
-            entries.sort_unstable();
+            let listed_in_order = entries.is_sorted();
+            if !listed_in_order {
+                entries.sort_unstable();
+            }
             let mut count = 0u64;
             let mut last = 0u32;
             changes.clear();
             let next_motion = &mut next_motion[kind];
             next_motion.clear();
             next_motion.resize_with(records.len(), Motion::new);
-            for &id in entries.iter() {
-                let at = self.current[kind][&id];
+            for (position, &id) in entries.iter().enumerate() {
+                let at = if listed_in_order { position } else { index[&id] };
                 let next = &records[at];
+                let held = if same { Some(at) } else { held_index.get(&id).copied() };
                 // The record's motion moves to its place in this scene, reusing its buffer.
-                let mut motion = self.index[kind]
-                    .get(&id)
-                    .and_then(|&held| held_motion[kind].get_mut(held))
+                let mut motion = held
+                    .and_then(|held| held_motion[kind].get_mut(held))
                     .map(std::mem::take)
                     .unwrap_or_default();
+                // Cover written from the same inputs as the client's copy, and standing
+                // still, sends nothing and stays still.
+                if kind == COVERS
+                    && same
+                    && is_still(&motion)
+                    && previous.is_some_and(|previous| scene.same_cover(previous, at))
+                {
+                    motion.clear();
+                    next_motion[at] = motion;
+                    continue;
+                }
+                let old = before.zip(held).map(|(before, held)| &before[held]);
                 let start = changes.len();
                 put_varint(changes, u64::from(id - last));
-                if write_moving_changes(fields, old(id), next, Some(&mut motion), changes) {
+                if write_moving_changes(fields, old, next, Some(&mut motion), changes) {
                     last = id;
                     count += 1;
                 } else {
@@ -258,17 +292,19 @@ impl StateStream {
                 put_varint(updates, count);
                 updates.extend_from_slice(changes);
             }
-            if let Some(before) = before {
+            if let Some(before) = before.filter(|_| !same) {
                 entries.clear();
                 entries.extend(
                     before
                         .iter()
                         .map(|record| record.id)
-                        .filter(|id| !self.current[kind].contains_key(id)),
+                        .filter(|id| !index.contains_key(id)),
                 );
                 if !entries.is_empty() {
                     removed_kinds |= 1 << kind;
-                    entries.sort_unstable();
+                    if !entries.is_sorted() {
+                        entries.sort_unstable();
+                    }
                     put_varint(removed, entries.len() as u64);
                     let mut last = 0;
                     for &id in entries.iter() {
@@ -311,7 +347,11 @@ impl StateStream {
         debug_assert!(sections < 0x80, "the section mask fits its byte");
         body[mask_at] = sections as u8;
         let current = std::mem::take(scene);
-        std::mem::swap(&mut self.index, &mut self.current);
+        for (kind, same) in same_ids.into_iter().enumerate() {
+            if !same {
+                std::mem::swap(&mut self.index[kind], &mut self.current[kind]);
+            }
+        }
         std::mem::swap(&mut self.motion, &mut self.next_motion);
         if let Some(old) = self.previous.replace(current) {
             *scene = old;

@@ -13,12 +13,44 @@ use super::humvee_tactics::{humvee_can_fire, humvee_holding_position, steady_hum
 use super::math::{Vec2, angle_delta, distance};
 use super::simulation::Simulation;
 use super::structure_physics::breach_point;
-use super::types::{AmmoSelection, BotMode, CoverKind, VehicleCommand, VehicleKind, Weapon};
+use super::types::{
+    AmmoSelection, BotMode, Cover, CoverKind, VehicleCommand, VehicleKind, Weapon,
+};
 
 const BREACH_RANGE: f64 = 14.0;
 const BREACH_ROUTE_ANGLE: f64 = 0.5;
 const BREACH_FIRE_ANGLE: f64 = 0.15;
 const MINE_RANGE: f64 = 17.0;
+
+/// Where to shoot open weak cover in the way of a bot at `position` driving along `route`:
+/// the first of the `listed` covers (those a bot may shoot open, in cover order) standing
+/// within reach on the route, judged whole as it stands.
+fn breach_target(covers: &[Cover], listed: &[usize], position: Vec2, route: f64) -> Option<Vec2> {
+    // A distance is never shorter than either axis offset; the box only skips far covers.
+    listed.iter().find_map(|&index| {
+        let o = &covers[index];
+        let near = o.alive
+            && o.destructible
+            && !matches!(o.kind, CoverKind::Drum | CoverKind::House)
+            && (o.x - position.x).abs() < BREACH_RANGE
+            && (o.z - position.z).abs() < BREACH_RANGE
+            && distance(position, Vec2::new(o.x, o.z)) < BREACH_RANGE
+            && angle_delta(route, (o.x - position.x).atan2(o.z - position.z)).abs()
+                < BREACH_ROUTE_ANGLE;
+        if !near {
+            return None;
+        }
+        // Where the shell goes must lie on the route too: a frame's batten at the far
+        // side of a crate is not in the way.
+        match &o.structure {
+            Some(_) => breach_point(o, position).filter(|at| {
+                angle_delta(route, (at.x - position.x).atan2(at.z - position.z)).abs()
+                    < BREACH_ROUTE_ANGLE
+            }),
+            None => Some(Vec2::new(o.x, o.z)),
+        }
+    })
+}
 
 /// Check each firing lane against the same hulls used by projectile collision.
 pub fn friendly_blocks_shot(
@@ -180,29 +212,13 @@ pub fn bot_command(simulation: &mut Simulation, tank_index: usize, dt: f64) -> V
     if !command.fire && !target_in_sight && kind != VehicleKind::Humvee {
         let goal = simulation.tanks[tank_index].brain.goal;
         let route = (goal.x - position.x).atan2(goal.z - position.z);
-        // A distance is never shorter than either axis offset; the box only skips far covers.
-        let weak = simulation.covers.iter().find_map(|o| {
-            let near = o.alive
-                && o.destructible
-                && !matches!(o.kind, CoverKind::Drum | CoverKind::House)
-                && (o.x - position.x).abs() < BREACH_RANGE
-                && (o.z - position.z).abs() < BREACH_RANGE
-                && distance(position, Vec2::new(o.x, o.z)) < BREACH_RANGE
-                && angle_delta(route, (o.x - position.x).atan2(o.z - position.z)).abs()
-                    < BREACH_ROUTE_ANGLE;
-            if !near {
-                return None;
-            }
-            // Where the shell goes must lie on the route too: a frame's batten at the far
-            // side of a crate is not in the way.
-            match &o.structure {
-                Some(_) => breach_point(o, position).filter(|at| {
-                    angle_delta(route, (at.x - position.x).atan2(at.z - position.z)).abs()
-                        < BREACH_ROUTE_ANGLE
-                }),
-                None => Some(Vec2::new(o.x, o.z)),
-            }
-        });
+        simulation.refresh_breachable_covers();
+        let weak = breach_target(
+            &simulation.covers,
+            &simulation.breachable_covers,
+            position,
+            route,
+        );
         if let Some(at) = weak {
             let desired = (at.x - position.x).atan2(at.z - position.z);
             command.aim = turn(desired);

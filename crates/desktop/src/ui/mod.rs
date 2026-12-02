@@ -15,6 +15,7 @@ pub mod rooms;
 pub mod setup;
 pub mod theme;
 pub mod touch;
+pub mod unchanged;
 
 use std::rc::Rc;
 

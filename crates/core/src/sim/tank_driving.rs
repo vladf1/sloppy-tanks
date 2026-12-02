@@ -11,7 +11,7 @@ use super::types::{Tank, VehicleCommand, VehicleKind};
 
 const DRIVE_DEADZONE: f64 = 0.05;
 const REVERSE_ANGLE_EPSILON: f64 = 1e-6;
-const SPEED_BOOST_MULTIPLIER: f64 = 1.5;
+pub const SPEED_BOOST_MULTIPLIER: f64 = 1.5;
 
 pub fn drive_tank(
     tank: &mut Tank,

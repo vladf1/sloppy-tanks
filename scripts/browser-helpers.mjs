@@ -19,9 +19,12 @@ const webglOnly = Boolean(process.env.SLOPPY_WEBGL);
 
 /**
  * Headless Chrome whose pages keep their timers and frames while another page is in
- * front, and whose pages never take the real pointer (`keepPointerFree`).
+ * front, and whose pages never take the real pointer (`keepPointerFree`). `args` adds
+ * command-line switches (`--enable-webgpu-developer-features` for unquantized WebGPU
+ * timestamps).
+ * @param {{ args?: string[] }} [options]
  */
-export async function launchChrome() {
+export async function launchChrome({ args = [] } = {}) {
   const browser = await chromium.launch({
     channel: "chrome",
     headless,
@@ -29,6 +32,7 @@ export async function launchChrome() {
       "--disable-background-timer-throttling",
       "--disable-renderer-backgrounding",
       "--disable-backgrounding-occluded-windows",
+      ...args,
     ],
   });
   if (headless) keepPointerFree(browser);

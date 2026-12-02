@@ -98,3 +98,4 @@ Recorded so they are not retried without a new reason:
   silent. The page now synthesizes its audio during startup.
 - **Shortening the menu's 250 ms fade:** the menu is already drawn and clickable
   under it.
+- **The performance backlog's declined items** ([`performance-proposals.md`](performance-proposals.md#outcome), December 2026): each was implemented or profiled and set aside for a measured reason listed there. Two are worth knowing before trying again: removing `Contact::Nothing` colliders from Rapier changes seeded matches (collider handles and tree order move), and resting debris cannot fill freed slots without moving pixels, because flat pieces tie in depth.

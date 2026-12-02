@@ -18,7 +18,7 @@ use super::player_controls::{ControlInput, PlayerControls, read_input_record};
 use super::player_names::{
     NameRule, is_player_name, name_seed, numbered_name, player_name, typed_player_name,
 };
-use super::prediction::{HullState, MovingBody};
+use super::prediction::{HullState, MovingBodies, MovingBody};
 use super::protocol::{
     CONTENT_VERSION, Control, EMPTY_GRACE_MS, JoinRequest, Lobby, MAX_BATCH_FRAMES,
     MAX_BATTLE_OVERRUN_MS, MAX_CLIENT_MESSAGE_BYTES, MAX_ROOM_MS, Message, PROTOCOL_VERSION,
@@ -246,8 +246,10 @@ pub struct MatchHost {
     commands: BTreeMap<u32, VehicleCommand>,
     /// The tanks that gave a command this tick.
     commanded: Vec<u32>,
-    /// The bodies moving near one seat's hull, while its batch is written.
+    /// The bodies moving near one seat's hull, while its batch is written, out of the
+    /// tick's awake bodies, read once for every seat.
     moving: Vec<MovingBody>,
+    awake: MovingBodies,
     /// One seat's batch header, written first so its message is sized in one allocation.
     header: Vec<u8>,
     empty_since_ms: Option<u64>,
@@ -294,6 +296,7 @@ impl MatchHost {
             commands: BTreeMap::new(),
             commanded: Vec::new(),
             moving: Vec::new(),
+            awake: MovingBodies::default(),
             header: Vec::new(),
             empty_since_ms: Some(options.now_ms),
             active_ms: options.now_ms,
@@ -1291,6 +1294,8 @@ impl MatchHost {
         }
         let mut frames = std::mem::take(&mut self.frames);
         let mut moving = std::mem::take(&mut self.moving);
+        let mut awake = std::mem::take(&mut self.awake);
+        let mut awake_read = false;
         let mut header = std::mem::take(&mut self.header);
         // Sends follow whatever this advance already queued, in client order.
         let mut out = std::mem::take(&mut self.out);
@@ -1312,7 +1317,11 @@ impl MatchHost {
             // And what moves near it, which prediction carries on.
             moving.clear();
             if let (Some(index), Some(_)) = (index, hull) {
-                MovingBody::capture_near(simulation, index, &mut moving);
+                if !awake_read {
+                    awake.collect(simulation);
+                    awake_read = true;
+                }
+                awake.near(simulation, index, &mut moving);
             }
             // A baseline sent since the previous batch already shows its earlier frames;
             // frames are in sequence order.
@@ -1351,6 +1360,7 @@ impl MatchHost {
         }
         self.out = out;
         self.moving = moving;
+        self.awake = awake;
         self.header = header;
         for (_, _, body) in frames.drain(..) {
             if self.spare_frames.len() < MAX_BATCH_FRAMES {

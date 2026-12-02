@@ -10,6 +10,7 @@ use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, pos2,
 use sloppy_core::sim::{Team, VehicleKind};
 
 use super::paint;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::assets::Asset;
 
 /// How a layer of an icon is painted.
@@ -547,36 +548,59 @@ pub struct Art {
 /// A preview image of `public/`, which a page may still be downloading or decoding:
 /// the screens draw without it meanwhile (and for good if it never comes).
 enum Preview {
+    #[cfg(not(target_arch = "wasm32"))]
     Shown(TextureHandle),
     Loading,
     /// The browser decodes a page's preview off the main thread; Rust's WebP decoder
     /// took about 90 ms of the page's first frame.
     #[cfg(target_arch = "wasm32")]
     Decoding(crate::assets::Decoding),
+    /// Then the overlay uploads its pixels from the browser to the GPU, never through
+    /// the Wasm heap.
+    #[cfg(target_arch = "wasm32")]
+    Uploading(crate::overlay::Upload),
+    #[cfg(target_arch = "wasm32")]
+    Uploaded(egui::TextureId),
     Missing,
 }
 
+impl Preview {
+    fn texture(&self) -> Option<egui::TextureId> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Preview::Shown(texture) => Some(texture.id()),
+            #[cfg(target_arch = "wasm32")]
+            Preview::Uploaded(texture) => Some(*texture),
+            _ => None,
+        }
+    }
+}
+
 /// The preview image at `path`: an egui texture natively, its decode in a page.
+#[cfg(not(target_arch = "wasm32"))]
 fn preview(context: &egui::Context, path: &str, name: &str) -> Preview {
     let bytes = match crate::assets::load(path) {
         Asset::Ready(bytes) => bytes,
         Asset::Loading => return Preview::Loading,
         Asset::Missing => return Preview::Missing,
     };
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = name;
-        Preview::Decoding(crate::assets::decode(&bytes, context))
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let Ok(image) = image::load_from_memory(&bytes) else {
-            return Preview::Missing;
-        };
-        let image = image.into_rgba8();
-        let size = [image.width() as usize, image.height() as usize];
-        let pixels = ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-        Preview::Shown(context.load_texture(name, pixels, TextureOptions::LINEAR))
+    let Ok(image) = image::load_from_memory(&bytes) else {
+        return Preview::Missing;
+    };
+    let image = image.into_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let pixels = ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    Preview::Shown(context.load_texture(name, pixels, TextureOptions::LINEAR))
+}
+
+/// The preview image at `path`: an egui texture natively, its decode in a page.
+#[cfg(target_arch = "wasm32")]
+fn preview(context: &egui::Context, path: &str, _name: &str) -> Preview {
+    use crate::assets::PageFile;
+    match crate::assets::page_file(path) {
+        PageFile::Ready(bytes) => Preview::Decoding(crate::assets::decode(&bytes, context)),
+        PageFile::Loading => Preview::Loading,
+        PageFile::Missing => Preview::Missing,
     }
 }
 
@@ -599,15 +623,21 @@ impl Art {
             Preview::Decoding(decoding) => {
                 if let Some(image) = decoding.take() {
                     self.tanks = image.map_or(Preview::Missing, |image| {
-                        Preview::Shown(context.load_texture(
-                            TANK_SHEET_NAME,
-                            image,
-                            TextureOptions::LINEAR,
-                        ))
+                        Preview::Uploading(crate::overlay::upload(context, image))
                     });
                 }
             }
-            Preview::Shown(_) | Preview::Missing => {}
+            #[cfg(target_arch = "wasm32")]
+            Preview::Uploading(upload) => {
+                if let Some(texture) = upload.texture() {
+                    self.tanks = texture.map_or(Preview::Missing, Preview::Uploaded);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Preview::Shown(_) => {}
+            #[cfg(target_arch = "wasm32")]
+            Preview::Uploaded(_) => {}
+            Preview::Missing => {}
         }
     }
 
@@ -693,7 +723,7 @@ impl Art {
         scale: f32,
         mirrored: bool,
     ) {
-        let Preview::Shown(texture) = &self.tanks else {
+        let Some(texture) = self.tanks.texture() else {
             return;
         };
         // The sheet has the player's tanks; a Humvee shows as the middle one.
@@ -723,7 +753,7 @@ impl Art {
         }
         let size = egui::vec2(height * aspect, height);
         painter.add(paint::image(
-            texture.id(),
+            texture,
             Rect::from_center_size(rect.center(), size),
             uv,
             Color32::WHITE,

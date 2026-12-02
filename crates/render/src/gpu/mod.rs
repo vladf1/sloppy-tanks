@@ -1932,18 +1932,23 @@ impl Renderer {
         PendingModel { prepared, merge }
     }
 
-    /// Give prepared scenery's parts their cull trees (`model::cut_scenery`), except
-    /// where an effect moves the vertices: a tree's bounds hold the mesh as it is, not
-    /// as a vertex hook moves it.
+    /// Give prepared scenery's parts their cull trees (`model::cut_scenery`): a tree's
+    /// bounds hold the mesh as it is, so an effect that moves the vertices leaves its
+    /// part whole, unless it bounds how far ([`EffectDefinition::vertex_reach`]) and the
+    /// part is instanced, whose boxes grow by that.
     fn cut(&self, prepared: &mut PreparedModel) {
         let effects = &self.effects;
         cut_scenery(prepared, |material| match &material.effect {
-            Effect::None => true,
+            Effect::None => Some(0.0),
             Effect::Custom { name, params } => effects
                 .id_for(name, params)
                 .and_then(|id| effects.get(id))
-                .is_some_and(|effect| {
-                    !(effect.has_vertex() || effect.has_world() || effect.has_clip())
+                .and_then(|effect| {
+                    if effect.has_vertex() || effect.has_world() || effect.has_clip() {
+                        effect.vertex_reach
+                    } else {
+                        Some(0.0)
+                    }
                 }),
         });
     }
@@ -3032,6 +3037,40 @@ impl Renderer {
                         0.0
                     }
                 };
+                // How a view sees a node of the part's cull tree, whose bounds have the
+                // part's `local` applied: only the joint moves them (never, for the
+                // scenery's identity instance). The main view tests boxes, accepting a
+                // subtree wholly in view; the reflection's mask and the shadow's reach
+                // take spheres.
+                let joint = joints[part.node];
+                let moved = joint != Mat4::IDENTITY;
+                let coverage = |view: usize, node: &crate::model::CullNode| {
+                    let (center, half) = if moved {
+                        transformed_box(&joint, node.center, node.half)
+                    } else {
+                        (node.center, node.half)
+                    };
+                    let sphere = || Sphere {
+                        center,
+                        radius: half.length(),
+                    };
+                    if view == MAIN_VIEW {
+                        culls[view].frustum.box_coverage(center, half)
+                    } else if in_view(view, &sphere()) {
+                        Coverage::Crossing
+                    } else {
+                        Coverage::Outside
+                    }
+                };
+                // The shadow view draws only the casters its tests let in: one its
+                // reach test leaves out may still write the map.
+                let bridge = |view: usize, tree: &CullTree| {
+                    if view == SHADOW_VIEW {
+                        0
+                    } else {
+                        CULL_BRIDGE_INDICES / tree.unit_indices.max(1)
+                    }
+                };
                 if let Some(Some(range)) = instance.static_ranges.get(part_index) {
                     if *cache_static_shadow
                         && *static_shadow_dirty
@@ -3051,9 +3090,27 @@ impl Renderer {
                             ..Draw::default()
                         });
                     }
-                    for view in 0..VIEW_COUNT {
-                        if in_view(view, &range.bounds) {
-                            builder.push_range(
+                    for (view, &enters) in candidate.iter().enumerate() {
+                        match &part.cull {
+                            // Runs of the stretches of instances the view sees, their
+                            // records in the tree's order from the range's first.
+                            Some(tree) if enters => tree.runs(
+                                bridge(view, tree),
+                                |node| coverage(view, node),
+                                |first, count| {
+                                    builder.push_range(
+                                        view,
+                                        class_index,
+                                        transparent && view != SHADOW_VIEW,
+                                        part.render_order,
+                                        0.0,
+                                        range.first + first,
+                                        count,
+                                    );
+                                },
+                            ),
+                            Some(_) => {}
+                            None if in_view(view, &range.bounds) => builder.push_range(
                                 view,
                                 class_index,
                                 transparent && view != SHADOW_VIEW,
@@ -3061,65 +3118,45 @@ impl Renderer {
                                 depth(view, &range.bounds),
                                 range.first,
                                 range.count,
-                            );
+                            ),
+                            None => {}
                         }
                     }
                     continue;
                 }
                 let transform = joints[part.node] * part.local;
-                if let Some(tree) = &part.cull {
-                    // Runs of the ranges each view sees. The tree's bounds have the
-                    // part's `local` applied: only the joint moves them (never, for
-                    // the scenery's identity instance).
-                    let joint = joints[part.node];
-                    let moved = joint != Mat4::IDENTITY;
+                // An instanced part's tree ranges over static records; without them
+                // (not yet uploaded) its instances draw one by one below.
+                if let Some(tree) = part.cull.as_ref().filter(|_| part.instances.is_none()) {
+                    // Runs of the ranges each view sees.
                     let mut record = None;
-                    for view in 0..VIEW_COUNT {
-                        if !candidate[view] {
+                    for (view, &enters) in candidate.iter().enumerate() {
+                        if !enters {
                             continue;
                         }
-                        // The main view tests boxes, accepting a subtree wholly in view;
-                        // the reflection's mask and the shadow's reach take spheres.
-                        let coverage = |node: &crate::model::CullNode| {
-                            let (center, half) = if moved {
-                                transformed_box(&joint, node.center, node.half)
-                            } else {
-                                (node.center, node.half)
-                            };
-                            let sphere = || Sphere {
-                                center,
-                                radius: half.length(),
-                            };
-                            if view == MAIN_VIEW {
-                                culls[view].frustum.box_coverage(center, half)
-                            } else if in_view(view, &sphere()) {
-                                Coverage::Crossing
-                            } else {
-                                Coverage::Outside
-                            }
-                        };
-                        // The shadow view draws only the casters its tests let in: one its
-                        // reach test leaves out may still write the map.
-                        let bridge = if view == SHADOW_VIEW {
-                            0
-                        } else {
-                            CULL_BRIDGE_INDICES
-                        };
-                        tree.runs(bridge, coverage, |first, count| {
-                            let index = *record.get_or_insert_with(|| {
-                                builder.record(InstanceRecord::new(&transform, tint, instance.data))
-                            });
-                            builder.push_run(
-                                view,
-                                class_index,
-                                transparent && view != SHADOW_VIEW,
-                                part.render_order,
-                                0.0,
-                                index,
-                                first,
-                                count,
-                            );
-                        });
+                        tree.runs(
+                            bridge(view, tree),
+                            |node| coverage(view, node),
+                            |first, count| {
+                                let index = *record.get_or_insert_with(|| {
+                                    builder.record(InstanceRecord::new(
+                                        &transform,
+                                        tint,
+                                        instance.data,
+                                    ))
+                                });
+                                builder.push_run(
+                                    view,
+                                    class_index,
+                                    transparent && view != SHADOW_VIEW,
+                                    part.render_order,
+                                    0.0,
+                                    index,
+                                    first,
+                                    count,
+                                );
+                            },
+                        );
                     }
                     continue;
                 }

@@ -3,9 +3,11 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use super::arena::{box_turn, cover_turn};
 use super::data::ARENA;
+use super::house_layout::HousePlan;
 use super::structure_physics::ground_footprints;
 use super::math::Vec2;
 use super::tree_proportions::tree_proportions;
@@ -22,6 +24,10 @@ const CELLS: usize = GRID_SIZE * GRID_SIZE;
 // Inflate obstacles by a hull margin so a point path leaves room for the actual tank.
 const HULL_CLEARANCE: f64 = 1.35;
 const REBUILD_PADDING: f64 = 2.0;
+/// Cells a region's rebuild keeps past a cover's reach before leaving the cover out: an
+/// obstacle tests a cell beyond its farthest reachable centre on each side, and one more
+/// absorbs any rounding between the reach and the footprints it bounds.
+const REACH_SLACK_CELLS: i64 = 2;
 const NEAREST_SEARCH_RADIUS: i64 = 9;
 const DIRECTIONS: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
@@ -105,6 +111,65 @@ pub fn turned_box_footprints(
     }
 }
 
+/// The cells a region's rebuild clears and marks: first and last column, first and last
+/// row.
+type CellWindow = (i64, i64, i64, i64);
+
+/// The column (or row) of the last cell whose centre lies before `at` (give or take one
+/// at a centre), on a grid reaching `half` metres from the centre.
+fn reach_cell(at: f64, half: f64) -> i64 {
+    ((at + half) / CELL_SIZE - 0.5).floor() as i64
+}
+
+/// The footprints `cover` lays down as it stands: a structure where its standing parts
+/// reach the ground, living cover its box, a felled tree its stump.
+fn cover_footprints(cover: &Cover, obstacles: &mut Vec<Footprint>) {
+    if cover.structure.is_some() {
+        // A structure blocks where its standing parts reach the ground, so tanks
+        // drive through its gaps where they fit.
+        ground_footprints(cover, obstacles);
+    } else if cover.alive {
+        standing_footprints(cover, obstacles);
+    } else if cover.kind == CoverKind::Tree {
+        obstacles.push(stump_footprint(cover));
+    }
+}
+
+/// A living cover's footprint (not a structure's).
+fn standing_footprints(cover: &Cover, obstacles: &mut Vec<Footprint>) {
+    let turn = cover_turn(cover.kind, cover.house_plan);
+    if turn == 0.0 {
+        obstacles.push(Footprint::from(cover));
+    } else if cover.w.min(cover.d) > TURNED_STEP * 2.0 {
+        // A broad turned box (a patio's loggia) fills its own outline.
+        turned_box_footprints((cover.x, cover.z), (cover.w, cover.d), turn, obstacles);
+    } else {
+        turned_footprints(cover, obstacles);
+    }
+}
+
+/// A felled tree's stump.
+fn stump_footprint(cover: &Cover) -> Footprint {
+    let diameter = tree_proportions(cover.x, cover.z, cover.w, cover.d, cover.h).stump_radius * 2.0;
+    Footprint {
+        x: cover.x,
+        z: cover.z,
+        w: diameter,
+        d: diameter,
+    }
+}
+
+/// A structure's footprint while none of its parts that block the ground is gone: its
+/// whole box, as [`ground_footprints`] lays it.
+fn whole_structure_footprints(cover: &Cover, obstacles: &mut Vec<Footprint>) {
+    let turn = box_turn(cover.kind, cover.house_plan);
+    if turn == 0.0 {
+        obstacles.push(Footprint::from(cover));
+    } else {
+        turned_box_footprints((cover.x, cover.z), (cover.w, cover.d), turn, obstacles);
+    }
+}
+
 /// One cell's part in a search. Each field is current only while its stamp (`reached`, or
 /// `closed` for the closed flag) equals the navigation's `search`, so a new search starts
 /// without clearing the grid.
@@ -127,9 +192,48 @@ pub struct Navigation {
     /// Min-heap of `estimate * CELLS + discovery order`; see `find`.
     open: BinaryHeap<Reverse<u64>>,
     obstacles: Vec<Footprint>,
+    /// Each cover's reach ([`CoverReach`]), by cover index, kept between a round's region
+    /// rebuilds and dropped by a whole one.
+    reaches: Vec<Option<CoverReach>>,
     pub version: u32,
     /// Cells along each side of the grid ([`Self::set_map_scale`]).
     grid: usize,
+}
+
+/// The planar box (world min x, max x, min z, max z) holding every footprint a cover can
+/// lay down in any state (standing, felled to a stump, a structure with any of its parts
+/// gone), for the cover as `key` has it: a region's rebuild leaves out the covers whose
+/// reach lies clear of its cells, so it no longer expands every structure on the map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CoverReach {
+    key: ReachKey,
+    min_x: f64,
+    max_x: f64,
+    min_z: f64,
+    max_z: f64,
+}
+
+/// What a cover's footprints follow from: its place and size, kind, plan and structure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ReachKey {
+    place: [u64; 5],
+    kind: CoverKind,
+    house_plan: Option<HousePlan>,
+    layout: usize,
+}
+
+impl ReachKey {
+    fn of(cover: &Cover) -> Self {
+        Self {
+            place: [cover.x, cover.z, cover.w, cover.d, cover.h].map(f64::to_bits),
+            kind: cover.kind,
+            house_plan: cover.house_plan,
+            layout: cover
+                .structure
+                .as_ref()
+                .map_or(0, |state| Arc::as_ptr(&state.layout) as usize),
+        }
+    }
 }
 
 impl Default for Navigation {
@@ -147,6 +251,7 @@ impl Navigation {
             discovered: vec![0; CELLS],
             open: BinaryHeap::new(),
             obstacles: Vec::new(),
+            reaches: Vec::new(),
             version: 0,
             grid: GRID_SIZE,
         }
@@ -197,64 +302,133 @@ impl Navigation {
         self.search = 0;
         self.open.clear();
         self.obstacles.clear();
+        self.reaches.clear();
         self.version = 0;
     }
 
     /// Recompute occupancy for the whole grid, or only the cells around `region`. Living
     /// cover blocks its footprint; a felled tree keeps blocking its stump.
     pub fn rebuild(&mut self, covers: &[Cover], region: Option<Footprint>) {
+        self.rebuild_with(covers, region, true);
+    }
+
+    /// [`Self::rebuild`]; a region's rebuild with `cull` leaves out the covers whose reach
+    /// lies clear of its cells, whose footprints would mark none of them.
+    fn rebuild_with(&mut self, covers: &[Cover], region: Option<Footprint>, cull: bool) {
         self.obstacles.clear();
-        for cover in covers {
-            if cover.structure.is_some() {
-                // A structure blocks where its standing parts reach the ground, so tanks
-                // drive through its gaps where they fit.
-                ground_footprints(cover, &mut self.obstacles);
-            } else if cover.alive && cover_turn(cover.kind, cover.house_plan) != 0.0 {
-                if cover.w.min(cover.d) > TURNED_STEP * 2.0 {
-                    // A broad turned box (a patio's loggia) fills its own outline.
-                    let turn = cover_turn(cover.kind, cover.house_plan);
-                    turned_box_footprints(
-                        (cover.x, cover.z),
-                        (cover.w, cover.d),
-                        turn,
-                        &mut self.obstacles,
-                    );
-                } else {
-                    turned_footprints(cover, &mut self.obstacles);
-                }
-            } else if cover.alive {
-                self.obstacles.push(Footprint::from(cover));
-            } else if cover.kind == CoverKind::Tree {
-                let diameter = tree_proportions(cover.x, cover.z, cover.w, cover.d, cover.h)
-                    .stump_radius
-                    * 2.0;
-                self.obstacles.push(Footprint {
-                    x: cover.x,
-                    z: cover.z,
-                    w: diameter,
-                    d: diameter,
-                });
+        let window = match region {
+            Some(region) if cull => Some(self.window(region)),
+            Some(_) => None,
+            None => {
+                // A whole rebuild comes with a new round or map: its covers are new.
+                self.reaches.clear();
+                None
             }
+        };
+        if window.is_some() && self.reaches.len() != covers.len() {
+            self.reaches.clear();
+            self.reaches.resize(covers.len(), None);
+        }
+        for (index, cover) in covers.iter().enumerate() {
+            if let Some(window) = window
+                && !self.may_reach(index, cover, window)
+            {
+                continue;
+            }
+            cover_footprints(cover, &mut self.obstacles);
         }
         self.occupy(region);
         self.version += 1;
     }
 
+    /// Whether `cover` (cover `index`) may lay a footprint on a cell of `window`.
+    fn may_reach(&mut self, index: usize, cover: &Cover, (x0, x1, z0, z1): CellWindow) -> bool {
+        let key = ReachKey::of(cover);
+        let reach = match self.reaches[index] {
+            Some(reach) if reach.key == key => reach,
+            _ => {
+                let reach = self.measure_reach(cover, key);
+                self.reaches[index] = Some(reach);
+                reach
+            }
+        };
+        let bounds = [reach.min_x, reach.max_x, reach.min_z, reach.max_z];
+        if !bounds.iter().all(|bound| bound.is_finite()) {
+            return true;
+        }
+        let half = self.half_extent();
+        let from_x = reach_cell(reach.min_x - HULL_CLEARANCE, half) - REACH_SLACK_CELLS;
+        let to_x = reach_cell(reach.max_x + HULL_CLEARANCE, half) + REACH_SLACK_CELLS;
+        let from_z = reach_cell(reach.min_z - HULL_CLEARANCE, half) - REACH_SLACK_CELLS;
+        let to_z = reach_cell(reach.max_z + HULL_CLEARANCE, half) + REACH_SLACK_CELLS;
+        from_x <= x1 && to_x >= x0 && from_z <= z1 && to_z >= z0
+    }
+
+    /// [`CoverReach`] of `cover`: the bounds of the footprints it lays down standing, as a
+    /// tree's stump, and as a structure's whole box or any part that blocks the ground.
+    /// They go on the end of the obstacle list and come off it again.
+    fn measure_reach(&mut self, cover: &Cover, key: ReachKey) -> CoverReach {
+        let start = self.obstacles.len();
+        match &cover.structure {
+            Some(state) => {
+                whole_structure_footprints(cover, &mut self.obstacles);
+                let layout = &state.layout;
+                for (index, part) in layout.parts.iter().enumerate() {
+                    if part.blocks_ground {
+                        let (min, max) = layout.world_box(index);
+                        self.obstacles.push(Footprint {
+                            x: cover.x + (min.x + max.x) / 2.0,
+                            z: cover.z + (min.z + max.z) / 2.0,
+                            w: max.x - min.x,
+                            d: max.z - min.z,
+                        });
+                    }
+                }
+            }
+            None => {
+                standing_footprints(cover, &mut self.obstacles);
+                if cover.kind == CoverKind::Tree {
+                    self.obstacles.push(stump_footprint(cover));
+                }
+            }
+        }
+        let mut reach = CoverReach {
+            key,
+            min_x: f64::INFINITY,
+            max_x: f64::NEG_INFINITY,
+            min_z: f64::INFINITY,
+            max_z: f64::NEG_INFINITY,
+        };
+        for footprint in self.obstacles.drain(start..) {
+            reach.min_x = reach.min_x.min(footprint.x - footprint.w / 2.0);
+            reach.max_x = reach.max_x.max(footprint.x + footprint.w / 2.0);
+            reach.min_z = reach.min_z.min(footprint.z - footprint.d / 2.0);
+            reach.max_z = reach.max_z.max(footprint.z + footprint.d / 2.0);
+        }
+        reach
+    }
+
+    /// The cells a rebuild around `region` clears and marks.
+    fn window(&self, r: Footprint) -> CellWindow {
+        let half = self.half_extent();
+        let last = self.grid as f64 - 1.0;
+        (
+            0f64.max(((r.x - r.w / 2.0 - REBUILD_PADDING + half) / CELL_SIZE).floor()) as i64,
+            last.min(((r.x + r.w / 2.0 + REBUILD_PADDING + half) / CELL_SIZE).ceil()) as i64,
+            0f64.max(((r.z - r.d / 2.0 - REBUILD_PADDING + half) / CELL_SIZE).floor()) as i64,
+            last.min(((r.z + r.d / 2.0 + REBUILD_PADDING + half) / CELL_SIZE).ceil()) as i64,
+        )
+    }
+
     /// Mark the cells of the grid, or of those around `region`, that an obstacle's
     /// inflated footprint covers.
     fn occupy(&mut self, region: Option<Footprint>) {
-        let (grid, half) = (self.grid, self.half_extent());
-        let last = grid as f64 - 1.0;
+        let grid = self.grid;
+        let last = grid as i64 - 1;
         let (x0, x1, z0, z1) = match region {
-            Some(r) => (
-                0f64.max(((r.x - r.w / 2.0 - REBUILD_PADDING + half) / CELL_SIZE).floor()),
-                last.min(((r.x + r.w / 2.0 + REBUILD_PADDING + half) / CELL_SIZE).ceil()),
-                0f64.max(((r.z - r.d / 2.0 - REBUILD_PADDING + half) / CELL_SIZE).floor()),
-                last.min(((r.z + r.d / 2.0 + REBUILD_PADDING + half) / CELL_SIZE).ceil()),
-            ),
-            None => (0.0, last, 0.0, last),
+            Some(region) => self.window(region),
+            None => (0, last, 0, last),
         };
-        let (x0, x1, z0, z1) = (x0 as i64, x1 as i64, z0 as i64, z1 as i64);
         for z in z0..=z1 {
             for x in x0..=x1 {
                 self.blocked[(z * grid as i64 + x) as usize] = 0;
@@ -262,7 +436,8 @@ impl Navigation {
         }
         // Each obstacle tests only the cells about it (a cell beyond the farthest
         // centre it can reach on each side), not every cell every obstacle.
-        let index = |at: f64| ((at + half) / CELL_SIZE - 0.5).floor() as i64;
+        let half = self.half_extent();
+        let index = |at: f64| reach_cell(at, half);
         for cover in &self.obstacles {
             let (reach_x, reach_z) = (
                 cover.w / 2.0 + HULL_CLEARANCE,
@@ -524,5 +699,82 @@ mod tests {
             (0..CELLS).filter(|&cell| region_cells(cell)).any(|cell| expected[cell] == 0),
             "the region holds an open cell"
         );
+    }
+
+    /// A region's rebuild that leaves out the covers clear of it marks exactly the cells
+    /// one laying down every cover's footprints marks, on every map, as its structures
+    /// lose parts and stand again, its other cover falls and its movable cover moves.
+    #[test]
+    fn region_rebuilds_leaving_out_far_covers_mark_the_same_cells() {
+        use crate::sim::extra_levels::extra_level;
+        use crate::sim::level_rules::single_player_rules;
+        use crate::sim::map_options::MapId;
+        use crate::sim::structure::PartSet;
+        use crate::sim::{Simulation, SimulationSetup};
+
+        for id in MapId::ALL {
+            let setup = SimulationSetup {
+                map_mode: Some(id),
+                ..SimulationSetup::default()
+            }
+            .merged(extra_level(id).map(single_player_rules).unwrap_or_default());
+            let simulation = Simulation::new(731.0, setup);
+            let mut covers = simulation.covers.clone();
+            let (mut culled, mut every) = (Navigation::new(), Navigation::new());
+            for nav in [&mut culled, &mut every] {
+                nav.size_grid(simulation.nav.grid_size());
+                nav.rebuild_with(&covers, None, false);
+            }
+            assert_eq!(culled.blocked, simulation.nav.blocked, "{id:?}");
+            let half = culled.half_extent();
+            // Footprints the culled and the whole rebuilds laid, summed.
+            let (mut laid, mut laid_by_every) = (0, 0);
+            let mut compare = |covers: &[Cover], region: Footprint, what: &str| {
+                culled.rebuild_with(covers, Some(region), true);
+                every.rebuild_with(covers, Some(region), false);
+                assert!(culled.blocked == every.blocked, "{id:?}: {what} at {region:?}");
+                laid += culled.obstacles.len();
+                laid_by_every += every.obstacles.len();
+            };
+            let mut changed = 0;
+            for index in (0..covers.len()).step_by(2) {
+                let before = Footprint::from(&covers[index]);
+                let cover = &mut covers[index];
+                let what = if let Some(state) = &mut cover.structure {
+                    // Every third part goes, then (for every fourth structure) all of
+                    // them stand again, as a rebuilt structure does.
+                    let parts = state.layout.parts.len();
+                    let gone = PartSet::from_indices((index % 3..parts).step_by(3));
+                    state.gone = if index % 8 == 0 { PartSet::EMPTY } else { gone };
+                    "a structure's parts"
+                } else if cover.kind.movable() {
+                    cover.x += 2.5;
+                    cover.z -= 1.75;
+                    "moved cover"
+                } else {
+                    cover.alive = false;
+                    "fallen cover"
+                };
+                compare(&covers, before, what);
+                let after = Footprint::from(&covers[index]);
+                if after != before {
+                    compare(&covers, after, what);
+                }
+                changed += 1;
+            }
+            // Regions anywhere, part over the edge of the grid too.
+            for step in 0..64 {
+                let at = |k: usize| ((k * 37 + step * 11) % 97) as f64 / 96.0 * 2.2 * half - 1.1 * half;
+                let region = Footprint {
+                    x: at(step),
+                    z: at(step * 7 + 3),
+                    w: (step % 5) as f64 * 3.0,
+                    d: (step % 3) as f64 * 4.0,
+                };
+                compare(&covers, region, "a region");
+            }
+            assert!(changed > 0, "{id:?}");
+            assert!(laid > 0 && laid < laid_by_every, "{id:?}: {laid} of {laid_by_every}");
+        }
     }
 }

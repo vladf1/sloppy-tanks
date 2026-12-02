@@ -219,6 +219,64 @@ impl Mesh {
         }
     }
 
+    /// Append `source` as [`Mesh::to_non_indexed`] and then [`Mesh::apply_matrix4`] by
+    /// `matrix` leave it, bit for bit, every vertex coloured `paint` when one is given:
+    /// what [`merge_geometries`] appends of such a copy, without making the copy. This
+    /// mesh is non-indexed and already holds an attribute of each name `source` has,
+    /// in the merged order; its attribute arrays take the source's of the same name.
+    pub fn extend_baked(&mut self, source: &Mesh, matrix: &DMat4, paint: Option<[f32; 3]>) {
+        /// `values` in triangle-corner order: gathered by `indices`, or as they are.
+        fn corners<'a, T: Copy>(
+            values: &'a [T],
+            indices: Option<&'a [u32]>,
+        ) -> impl Iterator<Item = T> + 'a {
+            let direct = if indices.is_none() { values } else { &[] };
+            // Like `to_non_indexed`, an empty array stays empty.
+            let gathered = indices.filter(|_| !values.is_empty()).unwrap_or_default();
+            direct
+                .iter()
+                .copied()
+                .chain(gathered.iter().map(|&i| values[i as usize]))
+        }
+        let indices = source.indices.as_deref();
+        let elements = matrix.to_cols_array();
+        let start = self.positions.len();
+        self.positions.extend(
+            corners(&source.positions, indices)
+                .map(|p| narrow(transform_point_cols(&elements, widen(p)))),
+        );
+        if !source.normals.is_empty() {
+            let normal_matrix = normal_matrix(matrix).to_cols_array();
+            self.normals.extend(
+                corners(&source.normals, indices)
+                    .map(|n| narrow(transform_normal_cols(&normal_matrix, widen(n)))),
+            );
+        }
+        self.uvs.extend(corners(&source.uvs, indices));
+        match paint {
+            Some(color) => {
+                let added = self.positions.len() - start;
+                self.colors.extend(std::iter::repeat_n(color, added));
+            }
+            None => self.colors.extend(corners(&source.colors, indices)),
+        }
+        for attribute in &mut self.attributes {
+            let Some(from) = source.attribute(attribute.name) else {
+                continue;
+            };
+            match indices {
+                Some(indices) if !from.per_instance => {
+                    let size = usize::from(from.item_size);
+                    attribute.data.extend(indices.iter().flat_map(|&i| {
+                        let start = i as usize * size;
+                        from.data[start..start + size].iter().copied()
+                    }));
+                }
+                _ => attribute.data.extend_from_slice(&from.data),
+            }
+        }
+    }
+
     /// `BufferGeometry.computeVertexNormals`: area-weighted face normals summed per
     /// shared vertex (indexed) or flat per triangle (non-indexed), then normalised.
     /// The per-vertex sums are stored as f32 between triangles, as Three does.
