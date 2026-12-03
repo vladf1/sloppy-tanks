@@ -15,12 +15,19 @@
 //!   ([`Scene::write`]), every shell's path ([`LivePaths::write_baseline`]) and the moving
 //!   records' motion: per kind the count, then each record's id difference, a mask of its
 //!   moving fields and their `signed` changes.
-//! - `snapshot`: `[SNAPSHOT_MESSAGE] roundId tick ack firstSeq count ackTick ackArrival`,
-//!   a hull byte (1 when the seat's [`HullState`] follows, else 0), then `count` frames
-//!   with consecutive sequence numbers. `tick` is the last frame's, so a reader that needs
-//!   only the newest tick (the traffic bots) stops after `count`.
+//! - `snapshot`: `[SNAPSHOT_MESSAGE] roundId tick firstSeq count`, then `count` frames
+//!   with consecutive sequence numbers, each its `tickBack` (the header tick minus the
+//!   frame's), its body's length unless it is the last, and its body. `tick` is the last
+//!   frame's, so a reader that needs only the newest tick (the traffic bots) stops after
+//!   `count`. Every client of the round gets the same bytes, so a server compresses each
+//!   once for the whole room; a client that took its baseline after some of the frames
+//!   were captured skips those by their lengths.
+//! - `seat`: `[SEAT_MESSAGE] flags`, then the seat's acknowledged input and its ticks, its
+//!   [`HullState`] and the bodies moving near it, each part only when its flag is set and
+//!   coded against the connection's previous seat message ([`write_seat`]). One follows
+//!   the snapshot messages of each host interval on every connection that gets them.
 //!
-//! A frame is `tickBack` (the header tick minus the frame's), `signed` elapsed difference
+//! A frame body is the `signed` elapsed difference
 //! in milliseconds, a section mask ([`MATCH_SECTION`] ...) and the sections:
 //! match changes; per changed kind (a kind mask first) the record count and each record
 //! as an id difference (ascending) and its changes after moving on (records not listed
@@ -32,7 +39,7 @@
 use super::json::POSITION_SCALE;
 use super::player_controls::Ack;
 use super::prediction::{HullState, MAX_MOVING_BODIES, MovingBody};
-use super::protocol::{FULL_MESSAGE, SNAPSHOT_MESSAGE};
+use super::protocol::{FULL_MESSAGE, SEAT_MESSAGE, SNAPSHOT_MESSAGE};
 use super::scene_codec::{
     COVERS, ENTITY_FIELDS, ENTITY_LIMITS, ENTITY_TYPES, EVENT_FIELDS, EntityStore, FRAGMENTS, IdIndex,
     MATCH_FIELDS, MINES, MirrorScene, Scene, Stored, TANKS, read_cover, read_event, read_fragment,
@@ -454,36 +461,175 @@ fn read_motion(reader: &mut WireReader<'_>, state: &mut MirrorScene) -> ReadResu
     Ok(())
 }
 
-/// Writes a snapshot message's header for one seat; the frames follow, each its tick back
-/// from `tick` and its body. The acknowledged input's ticks and the seat's hull come after
-/// the batch's own fields, which is all the traffic bots read.
+/// Writes a snapshot message's header: its frames' round, the last frame's tick, the first
+/// frame's sequence number and the frame count. [`write_snapshot_frame`] writes each
+/// frame after it. The message is the room's: every client of the round gets the same
+/// bytes, so a server compresses it once (see [`SEAT_MESSAGE`] for each seat's own part).
 pub fn write_snapshot_header(
     out: &mut Vec<u8>,
     round_id: u64,
     tick: u64,
-    ack: &Ack,
     first_seq: u64,
     count: usize,
-    hull: Option<(&HullState, &[MovingBody])>,
 ) {
     out.push(SNAPSHOT_MESSAGE);
     put_varint(out, round_id);
     put_varint(out, tick);
-    put_varint(out, ack.input_seq.max(0) as u64);
     put_varint(out, first_seq);
     put_varint(out, count as u64);
-    put_varint(out, ack.applied_tick);
-    put_varint(out, ack.arrival_tick);
-    match hull {
-        Some((hull, bodies)) => {
-            out.push(1);
-            hull.write(out);
+}
+
+/// Writes one frame of a snapshot message whose last frame is at `tick`: its tick back
+/// from it, its body's length unless it is the message's last frame, and the body
+/// ([`StateStream::snapshot`]). The lengths let a client that took a baseline after some
+/// of the message's frames were captured skip those.
+pub fn write_snapshot_frame(out: &mut Vec<u8>, tick: u64, frame_tick: u64, body: &[u8], last: bool) {
+    put_varint(out, tick - frame_tick);
+    if !last {
+        put_varint(out, body.len() as u64);
+    }
+    out.extend_from_slice(body);
+}
+
+/// The seat message's flags: which parts follow.
+const SEAT_ACK: u8 = 1;
+const SEAT_HULL: u8 = 2;
+/// With the hull: it is written as a change from the previous seat message's.
+const SEAT_HULL_CHANGE: u8 = 4;
+/// With the hull: moving bodies follow it.
+const SEAT_BODIES: u8 = 8;
+
+/// What a connection's last seat message left its reader with, which the next one is
+/// written against. The host and the client both start from the default again at every
+/// baseline it sends or receives, and seat messages arrive in order between them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeatReference {
+    /// The acknowledged input sequence and its two ticks.
+    ack: [u64; 3],
+    /// The hull as sent ([`HullState::as_sent`]), while the seat's tank lives.
+    hull: Option<HullState>,
+}
+
+/// Writes a seat message after the snapshot message(s) of one host interval: the latest
+/// input the host applied for this seat and its ticks, the seat's tank after the last
+/// frame and the bodies moving near it ([`MovingBody::capture_near`]). It is the seat's
+/// own, so it is never compressed (that would break the room's shared compression); it is
+/// small instead: a flags byte, the acknowledgement only when it changed (as differences),
+/// and the hull as a change from the previous one ([`HullState::write`]) while the same
+/// tank life goes on.
+pub fn write_seat(
+    out: &mut Vec<u8>,
+    ack: &Ack,
+    hull: Option<(&HullState, &[MovingBody])>,
+    reference: &mut SeatReference,
+) {
+    out.push(SEAT_MESSAGE);
+    let flags_at = out.len();
+    out.push(0);
+    let mut flags = 0;
+    let acknowledged = [
+        ack.input_seq.max(0) as u64,
+        ack.applied_tick,
+        ack.arrival_tick,
+    ];
+    if acknowledged != reference.ack {
+        flags |= SEAT_ACK;
+        for (value, previous) in acknowledged.iter().zip(reference.ack) {
+            put_signed(out, (*value as i64).wrapping_sub(previous as i64));
+        }
+        reference.ack = acknowledged;
+    }
+    let previous = reference.hull.take();
+    if let Some((hull, bodies)) = hull {
+        flags |= SEAT_HULL;
+        let previous = previous.filter(|previous| hull.continues(previous));
+        if previous.is_some() {
+            flags |= SEAT_HULL_CHANGE;
+        }
+        hull.write(previous.as_ref(), out);
+        if !bodies.is_empty() {
+            flags |= SEAT_BODIES;
             put_varint(out, bodies.len() as u64);
             for body in bodies {
                 body.write(out);
             }
         }
-        None => out.push(0),
+        reference.hull = Some(hull.as_sent());
+    }
+    out[flags_at] = flags;
+}
+
+/// A seat message, to read against its connection's [`SeatReference`].
+#[derive(Clone, Debug)]
+pub struct SeatMessage<'a> {
+    reader: WireReader<'a>,
+}
+
+/// A seat message, read: what the host applied and holds for the seat after `tick`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SeatState {
+    /// The latest input sequence the host applied for this seat.
+    pub ack: u64,
+    /// The tick that input first drove, and the first it could have driven on arrival.
+    pub ack_tick: u64,
+    pub ack_arrival: u64,
+    /// The seat's tank after the last frame, while it lives.
+    pub hull: Option<HullState>,
+    /// With the hull: the bodies moving near it ([`MovingBody::capture_near`]).
+    pub bodies: Vec<MovingBody>,
+}
+
+impl SeatMessage<'_> {
+    /// Reads the message against `reference`, which moves on only if it reads whole. The
+    /// hull is the tank after `tick`, the last frame the message follows.
+    pub fn read(&self, reference: &mut SeatReference, tick: u64) -> ReadResult<SeatState> {
+        let mut reader = self.reader.clone();
+        let flags = reader.byte()?;
+        let hull_part = flags & (SEAT_HULL_CHANGE | SEAT_BODIES);
+        if flags >> 4 != 0 || (hull_part != 0 && flags & SEAT_HULL == 0) {
+            return Err("Invalid seat flags".into());
+        }
+        let mut ack = reference.ack;
+        if flags & SEAT_ACK != 0 {
+            for value in &mut ack {
+                *value = value
+                    .checked_add_signed(reader.signed()?)
+                    .ok_or("Invalid ack")?;
+            }
+        }
+        let (hull, bodies) = if flags & SEAT_HULL != 0 {
+            let previous = if flags & SEAT_HULL_CHANGE != 0 {
+                Some(reference.hull.as_ref().ok_or("No previous hull")?)
+            } else {
+                None
+            };
+            let hull = HullState::read(&mut reader, previous, tick)?;
+            let mut bodies = Vec::new();
+            if flags & SEAT_BODIES != 0 {
+                let count = reader.varint()?;
+                if count == 0 || count > MAX_MOVING_BODIES as u64 {
+                    return Err("Invalid moving bodies".into());
+                }
+                bodies = (0..count)
+                    .map(|_| MovingBody::read(&mut reader))
+                    .collect::<ReadResult<Vec<_>>>()?;
+            }
+            (Some(hull), bodies)
+        } else {
+            (None, Vec::new())
+        };
+        if !reader.is_empty() {
+            return Err("Trailing data".into());
+        }
+        reference.ack = ack;
+        reference.hull = hull;
+        Ok(SeatState {
+            ack: ack[0],
+            ack_tick: ack[1],
+            ack_arrival: ack[2],
+            hull,
+            bodies,
+        })
     }
 }
 
@@ -498,25 +644,40 @@ pub struct Baseline<'a> {
     scene: WireReader<'a>,
 }
 
-/// A snapshot batch's header, with its frames still to read.
+/// A snapshot message's header, with its frames still to read.
 #[derive(Clone, Debug)]
 pub struct SnapshotBatch<'a> {
     pub round_id: u64,
     /// The last frame's tick.
     pub tick: u64,
-    /// The latest input sequence the host applied for this seat.
-    pub ack: u64,
     pub first_seq: u64,
     pub count: u64,
-    /// The tick that input first drove, and the first it could have driven on arrival.
-    pub ack_tick: u64,
-    pub ack_arrival: u64,
-    /// The seat's tank after `tick`, while it lives.
-    pub hull: Option<HullState>,
-    /// With the hull: the bodies moving near it ([`MovingBody::capture_near`]).
-    pub bodies: Vec<MovingBody>,
     read: u64,
     frames: WireReader<'a>,
+}
+
+impl SnapshotBatch<'_> {
+    /// Frames not yet read or skipped.
+    pub fn remaining(&self) -> u64 {
+        self.count - self.read
+    }
+
+    /// Skips the frames up to sequence number `seq`, which a client already holds (it took
+    /// a baseline after they were captured).
+    pub fn skip_through(&mut self, seq: u64) -> ReadResult<()> {
+        while self.read < self.count && self.first_seq + self.read <= seq {
+            if self.read + 1 == self.count {
+                self.frames = WireReader::new(&[]);
+            } else {
+                self.frames.varint()?;
+                let length = self.frames.varint()?;
+                let length = usize::try_from(length).map_err(|_| "Invalid frame length")?;
+                self.frames.bytes(length)?;
+            }
+            self.read += 1;
+        }
+        Ok(())
+    }
 }
 
 /// A binary server message.
@@ -524,6 +685,7 @@ pub struct SnapshotBatch<'a> {
 pub enum BinaryMessage<'a> {
     Full(Baseline<'a>),
     Snapshot(SnapshotBatch<'a>),
+    Seat(SeatMessage<'a>),
 }
 
 /// Reads a binary message's header.
@@ -538,43 +700,15 @@ pub fn read_binary_message(bytes: &[u8]) -> ReadResult<BinaryMessage<'_>> {
             room_epoch: reader.text(MAX_EPOCH_BYTES)?,
             scene: reader,
         })),
-        SNAPSHOT_MESSAGE => {
-            let round_id = reader.varint()?;
-            let tick = reader.varint()?;
-            let ack = reader.varint()?;
-            let first_seq = reader.varint()?;
-            let count = reader.varint()?;
-            let ack_tick = reader.varint()?;
-            let ack_arrival = reader.varint()?;
-            let (hull, bodies) = match reader.byte()? {
-                0 => (None, Vec::new()),
-                1 => {
-                    let hull = HullState::read(&mut reader)?;
-                    let count = reader.varint()?;
-                    if count > MAX_MOVING_BODIES as u64 {
-                        return Err("Invalid moving bodies".into());
-                    }
-                    let bodies = (0..count)
-                        .map(|_| MovingBody::read(&mut reader))
-                        .collect::<ReadResult<Vec<_>>>()?;
-                    (Some(hull), bodies)
-                }
-                _ => return Err("Invalid hull".into()),
-            };
-            Ok(BinaryMessage::Snapshot(SnapshotBatch {
-                round_id,
-                tick,
-                ack,
-                first_seq,
-                count,
-                ack_tick,
-                ack_arrival,
-                hull,
-                bodies,
-                read: 0,
-                frames: reader,
-            }))
-        }
+        SNAPSHOT_MESSAGE => Ok(BinaryMessage::Snapshot(SnapshotBatch {
+            round_id: reader.varint()?,
+            tick: reader.varint()?,
+            first_seq: reader.varint()?,
+            count: reader.varint()?,
+            read: 0,
+            frames: reader,
+        })),
+        SEAT_MESSAGE => Ok(BinaryMessage::Seat(SeatMessage { reader })),
         _ => Err("Unknown message".into()),
     }
 }
@@ -989,11 +1123,20 @@ impl StateMirror {
         if seq != self.seq + 1 {
             return Err("Snapshot gap".into());
         }
-        let reader = &mut batch.frames;
         let tick = batch
             .tick
-            .checked_sub(reader.varint()?)
+            .checked_sub(batch.frames.varint()?)
             .ok_or_else(|| "Invalid tick".to_string())?;
+        // Every frame but the message's last gives its length.
+        let mut body;
+        let reader = if batch.read == batch.count {
+            &mut batch.frames
+        } else {
+            let length = usize::try_from(batch.frames.varint()?)
+                .map_err(|_| "Invalid frame length".to_string())?;
+            body = WireReader::new(batch.frames.bytes(length)?);
+            &mut body
+        };
         if tick < self.tick {
             return Err("Tick went backwards".into());
         }
@@ -1244,7 +1387,7 @@ impl StateMirror {
             .shots
             .apply_binary_into(reader, paths, tick, &mut frame.paths)
             .map_err(|error| format!("paths: {error}"))?;
-        if batch.read == batch.count && !batch.frames.is_empty() {
+        if !reader.is_empty() {
             return Err("Trailing data".into());
         }
         Ok(())

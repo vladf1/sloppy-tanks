@@ -17,7 +17,7 @@ use sloppy_core::net::client::{
 use sloppy_core::net::feel_readings::Samples;
 use sloppy_core::net::fixed_step_clock::{HOST_INTERVAL_MS, SIMULATION_STEP_MS};
 use sloppy_core::net::match_host::{HostEvent, MatchHost};
-use sloppy_core::net::protocol::{JoinChoice, Message, RoomPhase, RoomSettings};
+use sloppy_core::net::protocol::{JoinChoice, Message, RoomPhase, RoomSettings, SNAPSHOT_MESSAGE};
 use sloppy_core::net::transport_delay::DelaySettings;
 use sloppy_core::sim::Tank;
 use sloppy_core::sim::combat_rules::COMBAT;
@@ -165,7 +165,7 @@ impl Network {
                 self.respond(index, &notices);
                 self.peers[index].notices.extend(notices);
             }
-            let mut events = self.host.take_events();
+            let mut events = self.host.take_sends();
             busy |= !events.is_empty();
             if self.now < self.stalled_until {
                 self.held.append(&mut events);
@@ -264,6 +264,7 @@ impl Network {
                     self.peers[peer].client.socket_closed(socket, code, now);
                 }
             }
+            HostEvent::Broadcast { .. } => unreachable!("take_sends writes broadcasts out"),
             HostEvent::Changed => {}
         }
     }
@@ -402,6 +403,68 @@ fn a_created_room_prepares_the_arena_then_drives_with_acknowledged_input() {
     let viewer = display.viewer().unwrap();
     assert!((viewer.position.x - moved.x).hypot(viewer.position.z - moved.z) < 3.0);
     assert_eq!(viewer.aim, 0.3, "own aim shows at once");
+}
+
+/// A page draws whenever it likes, so a frame can fall between a snapshot batch and the
+/// seat message after it. Its prediction must not restart from the previous batch's hull
+/// in the newer batch's scene (`predict_from` asserts this in debug builds).
+#[test]
+fn a_frame_between_a_batch_and_its_seat_message_waits_for_the_matching_hull() {
+    let mut net = Network::new();
+    let alice = net.add(None, None);
+    net.connect(alice, choice("alice", Some(settings(MapId::Village))));
+    net.run(200.0);
+    net.peers[alice].input = LocalInput {
+        move_z: 1.0,
+        aim_angle: 0.3,
+        ..LocalInput::default()
+    };
+    net.run(500.0);
+    let acknowledged = net.peers[alice].client.stats(net.now).input_ack;
+    let restarts = |net: &Network| {
+        let stats = net.peers[alice].client.prediction_stats();
+        stats.confirmed + stats.replays
+    };
+    let received = restarts(&net);
+    // Each batch's seat message now arrives after a frame and stays waiting until the
+    // next batch has reached the mirror.
+    let mut between = 0;
+    for _ in 0..120 {
+        net.now += SIMULATION_STEP_MS;
+        let now = net.now;
+        net.peers[alice].client.poll(now);
+        for action in net.peers[alice].client.take_actions() {
+            net.perform(alice, action);
+        }
+        net.host.advance(now as u64);
+        for event in net.host.take_sends() {
+            let snapshot = matches!(
+                &event,
+                HostEvent::Send { message: Message::Binary(bytes), .. }
+                    if bytes.first() == Some(&SNAPSHOT_MESSAGE)
+            );
+            net.deliver(event);
+            let input = net.peers[alice].input;
+            if snapshot && net.peers[alice].client.frame(now, &input).is_some() {
+                between += 1;
+            }
+        }
+    }
+    assert!(
+        between > 60,
+        "only {between} frames between batches and seats"
+    );
+    let stats = net.peers[alice].client.stats(net.now);
+    assert!(
+        stats.input_ack > acknowledged,
+        "acks still arrive: {stats:?}"
+    );
+    // Prediction still restarts from (or is confirmed by) nearly every batch's hull.
+    let received = restarts(&net) - received;
+    assert!(
+        received > 100,
+        "prediction took only {received} hulls in 120 batches"
+    );
 }
 
 #[test]

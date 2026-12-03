@@ -14,6 +14,7 @@ use tokio::time::Instant;
 use crate::protocol::Message;
 use crate::room_task::RoomCommand;
 use crate::session::RoomSocket;
+use crate::shared_frames::{SharedFrame, Sharing};
 use crate::tcp_path::TcpReading;
 use crate::websocket::{Codec, Event};
 use crate::wire::ConnectionBytes;
@@ -29,6 +30,10 @@ const READ_BUFFER_BYTES: usize = 8 * 1024;
 
 enum Outbound {
     Message(Message),
+    /// A binary message never compressed.
+    Plain(Vec<u8>),
+    /// A room batch already encoded for every sharing connection.
+    Shared(Arc<SharedFrame>),
     Close(u16, String),
 }
 
@@ -57,6 +62,7 @@ pub struct SocketHandle {
     sender: mpsc::UnboundedSender<Outbound>,
     state: Arc<SocketState>,
     connection: Option<Arc<ConnectionBytes>>,
+    sharing: Sharing,
 }
 
 impl SocketHandle {
@@ -67,22 +73,45 @@ impl SocketHandle {
             ..self
         }
     }
-}
 
-impl RoomSocket for SocketHandle {
-    fn send(&self, message: Message) {
+    /// Lets the room send this connection its shared batches (see [`Sharing`]).
+    pub fn sharing(self, sharing: Sharing) -> Self {
+        Self { sharing, ..self }
+    }
+
+    /// Queues `outbound`, `bytes` long before compression, closing a slow reader.
+    fn queue(&self, outbound: Outbound, bytes: usize) {
         if self.state.closing.load(Ordering::Relaxed) {
             return;
         }
-        let bytes = message.len();
         if !self.state.reserve(bytes) {
             self.close(4002, "Slow reader");
             return;
         }
         // A finished connection task has already reported its close to the room.
-        if self.sender.send(Outbound::Message(message)).is_err() {
+        if self.sender.send(outbound).is_err() {
             self.state.queued.fetch_sub(bytes, Ordering::Relaxed);
         }
+    }
+}
+
+impl RoomSocket for SocketHandle {
+    fn send(&self, message: Message) {
+        let bytes = message.len();
+        self.queue(Outbound::Message(message), bytes);
+    }
+
+    fn send_plain(&self, bytes: Vec<u8>) {
+        let length = bytes.len();
+        self.queue(Outbound::Plain(bytes), length);
+    }
+
+    fn send_shared(&self, frame: &Arc<SharedFrame>) {
+        self.queue(Outbound::Shared(frame.clone()), frame.payload.len());
+    }
+
+    fn sharing(&self) -> Sharing {
+        self.sharing
     }
 
     fn close(&self, code: u16, reason: &str) {
@@ -111,6 +140,7 @@ pub fn socket_pair() -> (SocketHandle, SocketOutput) {
             sender,
             state: state.clone(),
             connection: None,
+            sharing: Sharing::Own,
         },
         SocketOutput { receiver, state },
     )
@@ -218,6 +248,20 @@ where
                         Message::Binary(bytes) => codec.encode_binary(bytes, out),
                     };
                     if !append(&mut pending, message.len(), encode) {
+                        close_requested = Some((Some(4002), "Slow reader".into()));
+                    }
+                }
+                Some(Outbound::Plain(bytes)) => {
+                    let encode = &mut |out: &mut BytesMut| codec.encode_plain_binary(&bytes, out);
+                    if !append(&mut pending, bytes.len(), encode) {
+                        close_requested = Some((Some(4002), "Slow reader".into()));
+                    }
+                }
+                Some(Outbound::Shared(frame)) => {
+                    let encode = &mut |out: &mut BytesMut| {
+                        codec.encode_encoded_binary(&frame.payload, frame.compressed, out)
+                    };
+                    if !append(&mut pending, frame.payload.len(), encode) {
                         close_requested = Some((Some(4002), "Slow reader".into()));
                     }
                 }

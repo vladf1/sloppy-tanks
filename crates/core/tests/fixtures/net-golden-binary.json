@@ -9,24 +9,42 @@
     },
     {
       "connection": "alice",
-      "header": "020103000101",
+      "header": "0201030101",
       "roundId": 1,
       "tick": 3,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "020106000201",
+      "header": "0302",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0201060201",
       "roundId": 1,
       "tick": 6,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "020109000301",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0201090301",
       "roundId": 1,
       "tick": 9,
       "type": "snapshot"
+    },
+    {
+      "ackChange": 0,
+      "connection": "alice",
+      "header": "0306",
+      "type": "seat"
     },
     {
       "connection": "bob",
@@ -37,73 +55,133 @@
     },
     {
       "connection": "alice",
-      "header": "02010c000403",
+      "header": "02010c0403",
       "roundId": 1,
       "tick": 12,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "02010c000502",
+      "header": "02010c0403",
       "roundId": 1,
       "tick": 12,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "02010f010701",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0302",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "02010f0701",
       "roundId": 1,
       "tick": 15,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "02010f010701",
+      "header": "02010f0701",
       "roundId": 1,
       "tick": 15,
       "type": "snapshot"
     },
     {
+      "ackChange": 1,
       "connection": "alice",
-      "header": "020112020802",
+      "header": "0307021a1a",
+      "type": "seat"
+    },
+    {
+      "ackChange": 1,
+      "connection": "bob",
+      "header": "0307021a1a",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0201120802",
       "roundId": 1,
       "tick": 18,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "020112020802",
+      "header": "0201120802",
       "roundId": 1,
       "tick": 18,
       "type": "snapshot"
     },
     {
+      "ackChange": 1,
       "connection": "alice",
-      "header": "020115030a01",
+      "header": "0307020606",
+      "type": "seat"
+    },
+    {
+      "ackChange": 1,
+      "connection": "bob",
+      "header": "0307020606",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0201150a01",
       "roundId": 1,
       "tick": 21,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "020115020a01",
+      "header": "0201150a01",
       "roundId": 1,
       "tick": 21,
       "type": "snapshot"
     },
     {
+      "ackChange": 1,
       "connection": "alice",
-      "header": "020118030b02",
+      "header": "0307020606",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0201180b02",
       "roundId": 1,
       "tick": 24,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "02011b030d01",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "02011b0d01",
       "roundId": 1,
       "tick": 27,
       "type": "snapshot"
+    },
+    {
+      "ackChange": 0,
+      "connection": "alice",
+      "header": "0306",
+      "type": "seat"
     },
     {
       "connection": "bob",
@@ -114,17 +192,29 @@
     },
     {
       "connection": "alice",
-      "header": "02011e030e03",
+      "header": "02011e0e03",
       "roundId": 1,
       "tick": 30,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "02011e000f02",
+      "header": "02011e0e03",
       "roundId": 1,
       "tick": 30,
       "type": "snapshot"
+    },
+    {
+      "ackChange": 0,
+      "connection": "alice",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0302",
+      "type": "seat"
     },
     {
       "connection": "bob",
@@ -142,45 +232,81 @@
     },
     {
       "connection": "alice",
-      "header": "020121031103",
+      "header": "0201211103",
       "roundId": 1,
       "tick": 33,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "020121001103",
+      "header": "0201211103",
       "roundId": 1,
       "tick": 33,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "020124031401",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0302",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0201241401",
       "roundId": 1,
       "tick": 36,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "020124001401",
+      "header": "0201241401",
       "roundId": 1,
       "tick": 36,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "020124031501",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0201241501",
       "roundId": 1,
       "tick": 36,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "020124001501",
+      "header": "0201241501",
       "roundId": 1,
       "tick": 36,
       "type": "snapshot"
+    },
+    {
+      "ackChange": 0,
+      "connection": "alice",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0306",
+      "type": "seat"
     },
     {
       "connection": "alice",
@@ -198,87 +324,159 @@
     },
     {
       "connection": "alice",
-      "header": "020203000101",
+      "header": "0202030101",
       "roundId": 2,
       "tick": 3,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "020203000101",
+      "header": "0202030101",
       "roundId": 2,
       "tick": 3,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "020206040201",
+      "header": "0302",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0302",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0202060201",
       "roundId": 2,
       "tick": 6,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "020206030201",
+      "header": "0202060201",
       "roundId": 2,
       "tick": 6,
       "type": "snapshot"
     },
     {
+      "ackChange": 4,
       "connection": "alice",
-      "header": "020209040301",
+      "header": "0307080808",
+      "type": "seat"
+    },
+    {
+      "ackChange": 3,
+      "connection": "bob",
+      "header": "0307060808",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0202090301",
       "roundId": 2,
       "tick": 9,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "020209030301",
+      "header": "0202090301",
       "roundId": 2,
       "tick": 9,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "02020c050401",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "02020c0401",
       "roundId": 2,
       "tick": 12,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "02020c030401",
+      "header": "02020c0401",
       "roundId": 2,
       "tick": 12,
       "type": "snapshot"
     },
     {
+      "ackChange": 1,
       "connection": "alice",
-      "header": "02020f050501",
+      "header": "0307020c0c",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "02020f0501",
       "roundId": 2,
       "tick": 15,
       "type": "snapshot"
     },
     {
       "connection": "bob",
-      "header": "02020f030501",
+      "header": "02020f0501",
       "roundId": 2,
       "tick": 15,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "020212050602",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "bob",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0202120602",
       "roundId": 2,
       "tick": 18,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "020215050801",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "0202150801",
       "roundId": 2,
       "tick": 21,
       "type": "snapshot"
+    },
+    {
+      "ackChange": 0,
+      "connection": "alice",
+      "header": "0306",
+      "type": "seat"
     },
     {
       "connection": "carol-again",
@@ -289,25 +487,43 @@
     },
     {
       "connection": "alice",
-      "header": "020218050901",
+      "header": "0202180901",
       "roundId": 2,
       "tick": 24,
       "type": "snapshot"
     },
     {
       "connection": "carol-again",
-      "header": "020218000901",
+      "header": "0202180901",
       "roundId": 2,
       "tick": 24,
       "type": "snapshot"
     },
     {
+      "ackChange": 0,
       "connection": "alice",
-      "header": "02021b050a01",
+      "header": "0306",
+      "type": "seat"
+    },
+    {
+      "ackChange": 0,
+      "connection": "carol-again",
+      "header": "0302",
+      "type": "seat"
+    },
+    {
+      "connection": "alice",
+      "header": "02021b0a01",
       "roundId": 2,
       "tick": 27,
       "type": "snapshot"
+    },
+    {
+      "ackChange": 0,
+      "connection": "alice",
+      "header": "0306",
+      "type": "seat"
     }
   ],
-  "protocol": 8
+  "protocol": 9
 }

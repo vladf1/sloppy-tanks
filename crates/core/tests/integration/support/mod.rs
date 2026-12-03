@@ -283,7 +283,7 @@ pub fn assert_structure_replicates(
         let body = stream.snapshot(&mut next, tick as u64 + 1, &[], &[]);
         apply_batch(
             &mut mirror,
-            &batch(1, 0, stream.seq, &[(tick as u64 + 1, body)]),
+            &batch(1, stream.seq, &[(tick as u64 + 1, body)]),
         );
         let shown = mirror.render(viewer).unwrap();
         let seen = shown.covers.iter().find(|shown| shown.id == id).unwrap();

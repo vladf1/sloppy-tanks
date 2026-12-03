@@ -159,13 +159,15 @@ fn mirror_room(level: &mut Harness, steps: usize) -> Mirrored {
                 }
                 BinaryMessage::Snapshot(mut batch) => {
                     largest_batch = largest_batch.max(batch.count);
-                    for _ in 0..batch.count {
+                    batch.skip_through(mirror.seq).unwrap();
+                    while batch.remaining() > 0 {
                         assert!(
                             mirror.apply_snapshot(&mut batch).is_some(),
                             "every snapshot passes client validation"
                         );
                     }
                 }
+                BinaryMessage::Seat(_) => {}
             }
         }
         read = messages.len();

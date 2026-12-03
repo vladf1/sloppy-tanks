@@ -458,7 +458,7 @@ fn broken_parts_and_falling_bodies_reach_room_clients_and_late_joiners() {
         let body = stream.snapshot(&mut next, tick as u64 + 1, &[], &[]);
         apply_batch(
             &mut mirror,
-            &batch(1, 0, stream.seq, &[(tick as u64 + 1, body)]),
+            &batch(1, stream.seq, &[(tick as u64 + 1, body)]),
         );
         let shown = mirror.render(viewer).unwrap();
         let cover = shown.covers.iter().find(|cover| cover.id == id).unwrap();

@@ -101,8 +101,8 @@ fn client_scene(sim: &Simulation, viewer: u32) -> RenderState {
 fn client_hull(sim: &Simulation, viewer: u32, tick: u64) -> Option<HullState> {
     let hull = HullState::capture(sim, tank_index(sim, viewer), tick)?;
     let mut bytes = Vec::new();
-    hull.write(&mut bytes);
-    let read = HullState::read(&mut WireReader::new(&bytes)).unwrap();
+    hull.write(None, &mut bytes);
+    let read = HullState::read(&mut WireReader::new(&bytes), None, tick).unwrap();
     let apart = |a: Point3, b: Point3| {
         (a.x - b.x)
             .abs()

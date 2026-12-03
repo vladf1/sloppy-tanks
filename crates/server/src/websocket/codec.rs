@@ -246,7 +246,7 @@ impl Codec {
     /// Appends one text message as a single frame, compressed when negotiated and worth it.
     pub fn encode_text(&mut self, text: &str, output: &mut BytesMut) {
         match self.deflate.as_mut() {
-            Some(deflate) if text.len() >= COMPRESSION_THRESHOLD => {
+            Some(deflate) if worth_compressing(false, text.len()) => {
                 let packed = deflate.compress(text.as_bytes());
                 encode_frame(self.role, 0x80 | 0x40 | OP_TEXT, packed, output);
             }
@@ -258,12 +258,37 @@ impl Codec {
     /// negotiated and at least [`BINARY_COMPRESSION_THRESHOLD`] long.
     pub fn encode_binary(&mut self, bytes: &[u8], output: &mut BytesMut) {
         match self.deflate.as_mut() {
-            Some(deflate) if bytes.len() >= BINARY_COMPRESSION_THRESHOLD => {
+            Some(deflate) if worth_compressing(true, bytes.len()) => {
                 let packed = deflate.compress(bytes);
                 encode_frame(self.role, 0x80 | 0x40 | OP_BINARY, packed, output);
             }
             _ => encode_frame(self.role, 0x80 | OP_BINARY, bytes, output),
         }
+    }
+
+    /// Appends one binary message uncompressed, whatever its length: a message that must
+    /// leave the peer's inflater as it is.
+    pub fn encode_plain_binary(&mut self, bytes: &[u8], output: &mut BytesMut) {
+        encode_frame(self.role, 0x80 | OP_BINARY, bytes, output);
+    }
+
+    /// Appends one binary message another compressor already encoded for this connection
+    /// (`compressed`: deflated without its sync tail). Its own compressor then restarts
+    /// before its next message, since the peer's window now ends with the other's output.
+    pub fn encode_encoded_binary(
+        &mut self,
+        payload: &[u8],
+        compressed: bool,
+        output: &mut BytesMut,
+    ) {
+        if compressed {
+            self.deflate
+                .as_mut()
+                .expect("compressed messages need the extension")
+                .interleaved();
+        }
+        let rsv1 = if compressed { 0x40 } else { 0 };
+        encode_frame(self.role, 0x80 | rsv1 | OP_BINARY, payload, output);
     }
 
     pub fn encode_close(&mut self, code: Option<u16>, reason: &str, output: &mut BytesMut) {
@@ -283,6 +308,17 @@ impl Codec {
             &payload[..payload.len().min(MAX_CONTROL_PAYLOAD)],
             output,
         );
+    }
+}
+
+/// Whether a codec with permessage-deflate compresses a text or binary message of `len`
+/// bytes: text from [`COMPRESSION_THRESHOLD`], binary state from
+/// [`BINARY_COMPRESSION_THRESHOLD`].
+pub fn worth_compressing(binary: bool, len: usize) -> bool {
+    len >= if binary {
+        BINARY_COMPRESSION_THRESHOLD
+    } else {
+        COMPRESSION_THRESHOLD
     }
 }
 

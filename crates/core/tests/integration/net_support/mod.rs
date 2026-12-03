@@ -8,15 +8,13 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use sloppy_core::net::match_host::{HostEvent, MatchHost, MatchHostOptions};
-use sloppy_core::net::player_controls::Ack;
 use sloppy_core::net::player_names::{NameRule, name_seed, player_name};
 use sloppy_core::net::protocol::{CONTENT_VERSION, FULL_MESSAGE, Message, PROTOCOL_VERSION};
 use sloppy_core::net::replication::{
     Baseline, BinaryMessage, FrameExtras, SnapshotBatch, StateMirror, read_binary_message,
-    write_snapshot_header,
+    write_snapshot_frame, write_snapshot_header,
 };
 use sloppy_core::net::shot_paths::PATH_TOLERANCE;
-use sloppy_core::net::wire::put_varint;
 use sloppy_core::net::wire_view::WireView;
 use sloppy_core::sim::Simulation;
 use sloppy_core::sim::data::STEP;
@@ -161,7 +159,7 @@ impl Harness {
     }
 
     pub fn drain(&mut self) {
-        for event in self.host.take_events() {
+        for event in self.host.take_sends() {
             match event {
                 HostEvent::Send {
                     connection,
@@ -174,6 +172,7 @@ impl Harness {
                     self.wire.entry(name).or_default().push(message);
                 }
                 HostEvent::Close { connection, .. } => self.closed.push(self.name(connection)),
+                HostEvent::Broadcast { .. } => unreachable!("take_sends writes broadcasts out"),
                 HostEvent::Changed => {}
             }
         }
@@ -386,7 +385,7 @@ impl Harness {
 pub fn baseline(bytes: &[u8]) -> Baseline<'_> {
     match read_binary_message(bytes).unwrap() {
         BinaryMessage::Full(baseline) => baseline,
-        BinaryMessage::Snapshot(_) => panic!("not a baseline"),
+        _ => panic!("not a baseline"),
     }
 }
 
@@ -394,7 +393,7 @@ pub fn baseline(bytes: &[u8]) -> Baseline<'_> {
 pub fn snapshot_batch(bytes: &[u8]) -> SnapshotBatch<'_> {
     match read_binary_message(bytes).unwrap() {
         BinaryMessage::Snapshot(batch) => batch,
-        BinaryMessage::Full(_) => panic!("not a snapshot batch"),
+        _ => panic!("not a snapshot batch"),
     }
 }
 
@@ -403,10 +402,14 @@ pub fn apply_one(mirror: &mut StateMirror, bytes: &[u8]) -> Option<FrameExtras> 
     mirror.apply_snapshot(&mut snapshot_batch(bytes))
 }
 
-/// Applies every frame of a binary snapshot batch, asserting each applies.
+/// Applies every frame of a binary snapshot batch the mirror does not hold yet (as a
+/// client skips frames captured before its baseline), asserting each applies.
 pub fn apply_batch(mirror: &mut StateMirror, bytes: &[u8]) -> Vec<FrameExtras> {
     let mut batch = snapshot_batch(bytes);
-    (0..batch.count)
+    if mirror.round_id == batch.round_id && mirror.state.is_some() {
+        batch.skip_through(mirror.seq).expect("frame lengths");
+    }
+    (0..batch.remaining())
         .map(|_| mirror.apply_snapshot(&mut batch).expect("frame applies"))
         .collect()
 }
@@ -425,25 +428,12 @@ pub fn last_seq(bytes: &[u8]) -> u64 {
 /// A batch message of frames the host would send: `(tick, body)` from
 /// [`StateStream::snapshot`](sloppy_core::net::replication::StateStream::snapshot), the
 /// first with sequence number `first_seq`.
-pub fn batch(round_id: u64, ack: u64, first_seq: u64, frames: &[(u64, Vec<u8>)]) -> Vec<u8> {
+pub fn batch(round_id: u64, first_seq: u64, frames: &[(u64, Vec<u8>)]) -> Vec<u8> {
     let last = frames.last().map_or(0, |(tick, _)| *tick);
     let mut out = Vec::new();
-    let ack = Ack {
-        input_seq: ack as i64,
-        ..Ack::default()
-    };
-    write_snapshot_header(
-        &mut out,
-        round_id,
-        last,
-        &ack,
-        first_seq,
-        frames.len(),
-        None,
-    );
-    for (tick, body) in frames {
-        put_varint(&mut out, last - tick);
-        out.extend_from_slice(body);
+    write_snapshot_header(&mut out, round_id, last, first_seq, frames.len());
+    for (index, (tick, body)) in frames.iter().enumerate() {
+        write_snapshot_frame(&mut out, last, *tick, body, index + 1 == frames.len());
     }
     out
 }

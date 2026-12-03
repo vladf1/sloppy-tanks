@@ -100,8 +100,16 @@ context takeover, which browsers negotiate natively; a client that does not offe
 gets plain frames. Binary state messages (snapshot batches and
 baselines) are deflated from 64 bytes, since consecutive batches repeat each other and
 even small ones shrink with context takeover; text messages only from 1 KiB, below which
-the block overhead outweighs the saving (`src/websocket/deflate.rs`). Monitor byte counts
-are measured before compression; the `wire` figures count socket bytes after it.
+the block overhead outweighs the saving (`src/websocket/deflate.rs`). Every client gets
+the same snapshot batches (protocol 9), so a room deflates each batch once for all
+connections that negotiated the full window with context takeover, as browsers do
+(`src/shared_frames.rs`): their inflaters follow the room's compressor, which restarts
+whenever a recipient fell out of step (it joined, missed a batch while hidden, or got a
+compressed baseline or long text from its own codec in between). Other connections
+compress batches with their own codec. Each seat's acknowledgement and hull follow in a
+small seat message that is never compressed, so it leaves the shared stream alone.
+Monitor byte counts are measured before compression; the `wire` figures count socket
+bytes after it.
 
 `GET /rooms` returns public room metadata only, never names or seat tokens.
 Rooms publish on lobby changes and every 20 seconds while active;

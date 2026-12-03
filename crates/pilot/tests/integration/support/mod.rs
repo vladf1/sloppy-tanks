@@ -153,7 +153,7 @@ impl Room {
                     self.perform(index, action);
                 }
             }
-            let events = self.host.take_events();
+            let events = self.host.take_sends();
             busy |= !events.is_empty();
             for event in events {
                 self.deliver(event);
@@ -220,6 +220,7 @@ impl Room {
                     self.seats[index].pilot.socket_closed(socket, code, now);
                 }
             }
+            HostEvent::Broadcast { .. } => unreachable!("take_sends writes broadcasts out"),
             HostEvent::Changed => {}
         }
     }

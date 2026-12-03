@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::prediction::{HullState, MovingBody};
 use super::replication::{
-    BinaryMessage, DecodedFrame, StateMirror, TimedEvent, read_binary_message,
+    BinaryMessage, DecodedFrame, SeatReference, StateMirror, TimedEvent, read_binary_message,
 };
 use super::scene_codec::{ENTITY_FIELDS, ENTITY_TYPES, EVENT_FIELDS, MATCH_FIELDS, write_event};
 use super::schema::ReadResult;
@@ -209,6 +209,10 @@ pub fn frame_json(frame: &DecodedFrame) -> ReadResult<Value> {
 #[derive(Clone, Debug, Default)]
 pub struct WireView {
     pub mirror: StateMirror,
+    /// What the connection's seat messages read against, as its client holds it.
+    seat: SeatReference,
+    /// The newest batch's tick, which a seat message gives the hull at.
+    tick: u64,
 }
 
 impl WireView {
@@ -216,6 +220,7 @@ impl WireView {
     pub fn binary(&mut self, bytes: &[u8]) -> ReadResult<Value> {
         match read_binary_message(bytes)? {
             BinaryMessage::Full(baseline) => {
+                self.seat = SeatReference::default();
                 self.mirror
                     .apply_full(&baseline, baseline.room_epoch, baseline.round_id)?;
                 let state = self.mirror.state.as_ref().expect("just applied");
@@ -238,10 +243,12 @@ impl WireView {
             }
             BinaryMessage::Snapshot(mut batch) => {
                 let mut frames = Vec::new();
+                self.tick = batch.tick;
                 // A batch for another round, or before any baseline, is skipped like the
-                // client skips it.
+                // client skips it, as are frames the baseline already showed.
                 if batch.round_id == self.mirror.round_id && self.mirror.state.is_some() {
-                    for _ in 0..batch.count {
+                    batch.skip_through(self.mirror.seq)?;
+                    while batch.remaining() > 0 {
                         let frame = self.mirror.decode(&mut batch, true)?;
                         frames.push(frame_json(&frame)?);
                         self.mirror.commit(frame);
@@ -250,12 +257,18 @@ impl WireView {
                 Ok(json!({
                     "type": "snapshot",
                     "roundId": batch.round_id,
-                    "ack": batch.ack,
-                    "ackTick": batch.ack_tick,
-                    "ackArrival": batch.ack_arrival,
-                    "hull": batch.hull.as_ref().map(HullState::to_json),
-                    "bodies": batch.bodies.iter().map(MovingBody::to_json).collect::<Vec<_>>(),
                     "snapshots": frames,
+                }))
+            }
+            BinaryMessage::Seat(message) => {
+                let seat = message.read(&mut self.seat, self.tick)?;
+                Ok(json!({
+                    "type": "seat",
+                    "ack": seat.ack,
+                    "ackTick": seat.ack_tick,
+                    "ackArrival": seat.ack_arrival,
+                    "hull": seat.hull.as_ref().map(HullState::to_json),
+                    "bodies": seat.bodies.iter().map(MovingBody::to_json).collect::<Vec<_>>(),
                 }))
             }
         }

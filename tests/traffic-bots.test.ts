@@ -83,6 +83,8 @@ test(
       return {
         bot,
         closed: undefined as number | undefined,
+        /** The newest input sequence the server applied, and the most it ever did. */
+        ack: 0,
         acked: 0,
         socket: undefined as WebSocket | undefined,
       };
@@ -97,8 +99,11 @@ test(
           return;
         }
         const header = readStateHeader(new Uint8Array(data));
-        if (header.type === "snapshot") {
-          seat.acked = Math.max(seat.acked, header.ack ?? 0);
+        if (header.type === "full") {
+          seat.ack = 0;
+        } else if (header.type === "seat") {
+          seat.ack += header.ackChange;
+          seat.acked = Math.max(seat.acked, seat.ack);
         }
         seat.bot.receive(data, performance.now());
       });

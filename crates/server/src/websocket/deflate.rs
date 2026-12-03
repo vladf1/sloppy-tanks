@@ -10,7 +10,9 @@ use super::extension::DeflateParams;
 /// per tick (`snapshot_bandwidth`). zlib-rs level 1 (zlib-ng's quick strategy, static
 /// Huffman codes only) sends 4-13% more of it for about half the CPU; level 2, the fast
 /// strategy, is where the curve bends: levels 3 to 6 save only 1-2% more bytes for more
-/// time. Bytes count against the host's monthly transfer.
+/// time. Bytes count against the host's monthly transfer, while deflate is a small share
+/// of a room's interval next to the simulation, the smaller since a room compresses its
+/// snapshots once for every client (`crate::shared_frames`).
 pub const COMPRESSION_LEVEL: u32 = 2;
 /// Text messages shorter than this go out uncompressed, like `ws`'s default threshold:
 /// the deflate block overhead outweighs the saving on pongs and control messages.
@@ -34,6 +36,10 @@ pub struct Deflate {
     decompress: Option<Decompress>,
     reset_compressor: bool,
     reset_decompressor: bool,
+    /// Another compressor's message reached the peer since this one's last: the peer's
+    /// window no longer ends with this compressor's output, so its next message must not
+    /// refer back past itself.
+    restart_next: bool,
     /// The last compressed message, reused so a message per client per tick does not
     /// allocate its own buffer.
     compressed: Vec<u8>,
@@ -65,13 +71,29 @@ impl Deflate {
             decompress: None,
             reset_compressor: own_reset,
             reset_decompressor: peer_reset,
+            restart_next: false,
             compressed: Vec::new(),
         }
+    }
+
+    /// Starts the stream again, as a fresh compressor with the same level and window: the
+    /// next message refers to nothing before it.
+    pub fn restart(&mut self) {
+        self.compress.reset();
+    }
+
+    /// Notes that the peer inflated a message another compressor wrote (the room's shared
+    /// batches); this one restarts before its next message.
+    pub fn interleaved(&mut self) {
+        self.restart_next = true;
     }
 
     /// Compresses one message payload, without the trailing sync-flush block. The bytes
     /// stay valid until the next message is compressed.
     pub fn compress(&mut self, input: &[u8]) -> &[u8] {
+        if std::mem::take(&mut self.restart_next) {
+            self.compress.reset();
+        }
         let output = &mut self.compressed;
         output.clear();
         // The deflate stream does not depend on how much output room each call has, so a

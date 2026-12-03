@@ -9,8 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use net_support::{apply_batch, apply_one, assert_same, baseline, batch, same, snapshot_batch};
 use serde_json::{Map, Value, json};
 use sloppy_core::net::multiplayer_simulation::{MultiplayerOptions, create_multiplayer_simulation};
+use sloppy_core::net::player_controls::Ack;
+use sloppy_core::net::prediction::{BodyKind, HullState, MovingBody};
 use sloppy_core::net::replication::{
-    PATHS_SECTION, REMOVED_SECTION, StateMirror, StateStream, TimedEvent, UPDATES_SECTION,
+    BinaryMessage, PATHS_SECTION, REMOVED_SECTION, SeatReference, SeatState, StateMirror,
+    StateStream, TimedEvent, UPDATES_SECTION, read_binary_message, write_seat,
 };
 use sloppy_core::net::scene_codec::{
     ENTITY_FIELDS, ENTITY_TYPES, MINE_FIELDS, MINES, MirrorScene, Scene, TANKS, TIMER_SCALE, mine,
@@ -24,6 +27,7 @@ use sloppy_core::sim::debris_cleanup::{
     DEBRIS_CLEANUP_SECONDS, WRECK_FIRE_DIE_DOWN_SECONDS, replicated_life,
 };
 use sloppy_core::sim::map_options::MapId;
+use sloppy_core::sim::math::Point3;
 use sloppy_core::sim::structure::PartSet;
 use sloppy_core::sim::types::{
     CoverKind, FragmentShape, PlayerAssignment, Team, VehicleCommand, VehicleKind, Weapon,
@@ -75,7 +79,7 @@ fn full(stream: &mut StateStream, scene: &Scene, tick: u64) -> Vec<u8> {
 /// The next frame as a one-frame batch message.
 fn frame(stream: &mut StateStream, scene: &mut Scene, tick: u64) -> Vec<u8> {
     let body = stream.snapshot(scene, tick, &[], &[]);
-    batch(1, 0, stream.seq, &[(tick, body)])
+    batch(1, stream.seq, &[(tick, body)])
 }
 
 /// A client's JSON view, started from a baseline message.
@@ -251,9 +255,8 @@ fn frames_omit_identity_and_unchanged_data_and_scenes_carry_only_presentation_fi
     let mut view = view_from(&full(&mut stream, &scene, 0));
     let mut same_scene = scene.clone();
     let message = frame(&mut stream, &mut same_scene, 1);
-    // Type, round, tick, ack, seq, count, the ack's two ticks and no hull; then tick back,
-    // elapsed and an empty section mask.
-    assert_eq!(message.len(), 9 + 3);
+    // Type, round, tick, seq and count; then tick back, elapsed and an empty section mask.
+    assert_eq!(message.len(), 5 + 3);
     let frame = frame_json(&mut view, &message);
     let keys: Vec<&String> = frame.as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 3);
@@ -328,6 +331,133 @@ fn debris_life_reaches_clients_only_once_its_final_fade_begins() {
 }
 
 /// A hand-written frame body: elapsed unchanged, then `sections` and their bytes.
+fn read_seat(
+    message: &[u8],
+    reference: &mut SeatReference,
+    tick: u64,
+) -> Result<SeatState, String> {
+    match read_binary_message(message).map_err(|error| error.to_string())? {
+        BinaryMessage::Seat(seat) => seat
+            .read(reference, tick)
+            .map_err(|error| error.to_string()),
+        _ => Err("not a seat message".into()),
+    }
+}
+
+fn hull(tick: u64, life: u32, x: f64, vx: f64, heading: f64) -> HullState {
+    HullState {
+        tick,
+        life,
+        kind: VehicleKind::Balanced,
+        position: Point3::new(x, 0.61, -12.3),
+        velocity: Point3::new(vx, -0.02, 0.4),
+        spin: 0.3,
+        heading,
+        speed: 2.5,
+    }
+}
+
+#[test]
+fn seat_messages_code_acks_and_hulls_against_the_previous_one_and_reset_at_baselines() {
+    let body = MovingBody {
+        kind: BodyKind::Cover,
+        id: 7,
+        velocity: Point3::new(1.25, 0.0, -0.5),
+        spin: Point3::new(0.0, 0.125, 0.0),
+    };
+    let ack = |input_seq, applied_tick, arrival_tick| Ack {
+        input_seq,
+        applied_tick,
+        arrival_tick,
+    };
+    // The same life rolling on, a pause in input, a respawn, a dead tank, and back.
+    let seats: Vec<(u64, Ack, Option<HullState>, Vec<MovingBody>)> = vec![
+        (
+            10,
+            ack(3, 9, 8),
+            Some(hull(10, 1, 4.0, 6.0, 1.0)),
+            vec![body],
+        ),
+        (
+            11,
+            ack(4, 11, 10),
+            Some(hull(11, 1, 4.1, 6.1, 1.005)),
+            vec![],
+        ),
+        (
+            12,
+            ack(4, 11, 10),
+            Some(hull(12, 1, 4.2017, 6.1, 1.01)),
+            vec![],
+        ),
+        (
+            13,
+            ack(5, 13, 12),
+            Some(hull(13, 2, -30.0, 0.0, 0.0)),
+            vec![body],
+        ),
+        (14, ack(5, 13, 12), None, vec![]),
+        (
+            15,
+            ack(6, 15, 15),
+            Some(hull(15, 3, 30.0, 0.0, 3.0)),
+            vec![],
+        ),
+    ];
+    let (mut host, mut client) = (SeatReference::default(), SeatReference::default());
+    let mut sizes = Vec::new();
+    for (tick, ack, hull, bodies) in &seats {
+        let mut message = Vec::new();
+        write_seat(
+            &mut message,
+            ack,
+            hull.as_ref().map(|hull| (hull, &bodies[..])),
+            &mut host,
+        );
+        sizes.push(message.len());
+        let seat = read_seat(&message, &mut client, *tick).unwrap();
+        assert_eq!(
+            (seat.ack as i64, seat.ack_tick, seat.ack_arrival),
+            (ack.input_seq, ack.applied_tick, ack.arrival_tick)
+        );
+        assert_eq!(seat.hull, hull.map(|hull| hull.as_sent()), "tick {tick}");
+        assert_eq!(&seat.bodies, bodies);
+        assert_eq!(client, host, "both ends hold the same reference");
+    }
+    assert!(
+        sizes[2] < sizes[0] / 2,
+        "a hull rolling on costs a fraction of a whole one: {sizes:?}"
+    );
+    assert_eq!(
+        sizes[4], 2,
+        "nothing changed but the hull's death: {sizes:?}"
+    );
+
+    // A change from a hull the reader no longer holds (it took a baseline since) fails
+    // whole and leaves its reference as it was.
+    let mut message = Vec::new();
+    write_seat(
+        &mut message,
+        &ack(7, 16, 16),
+        Some((&hull(16, 3, 30.1, 0.5, 3.0), &[])),
+        &mut host,
+    );
+    let mut fresh = SeatReference::default();
+    assert_eq!(
+        read_seat(&message, &mut fresh, 16),
+        Err("No previous hull".to_string())
+    );
+    assert_eq!(fresh, SeatReference::default());
+    let mut longer = message.clone();
+    longer.push(0);
+    assert_eq!(
+        read_seat(&longer, &mut client, 16),
+        Err("Trailing data".to_string())
+    );
+    read_seat(&message, &mut client, 16).unwrap();
+    assert_eq!(client, host);
+}
+
 fn frame_body(sections: u64, write: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let mut body = Vec::new();
     put_signed(&mut body, 0);
@@ -376,17 +506,17 @@ fn mirror_rejects_corrupt_or_skipped_deltas_atomically_and_a_full_baseline_repai
         put_varint(&mut changes, 5);
         records(out, TANKS, &[(tank, changes)]);
     });
-    assert!(apply_one(&mut mirror, &batch(1, 0, 1, &[(3, bad.clone())])).is_none());
+    assert!(apply_one(&mut mirror, &batch(1, 1, &[(3, bad.clone())])).is_none());
     assert_eq!(mirror.state.as_ref().unwrap().to_value(), before);
     assert!(mirror.needs_full);
     mirror.apply_full(&baseline(&full_message), "r", 1).unwrap();
     let good = frame_body(UPDATES_SECTION, |out| {
         records(out, TANKS, &[(tank, hp_change(-100))])
     });
-    assert!(apply_one(&mut mirror, &batch(1, 0, 9, &[(3, good.clone())])).is_none());
+    assert!(apply_one(&mut mirror, &batch(1, 9, &[(3, good.clone())])).is_none());
     assert_eq!(mirror.state.as_ref().unwrap().to_value(), before);
     mirror.apply_full(&baseline(&full_message), "r", 1).unwrap();
-    let mut truncated = batch(1, 0, 1, &[(3, good)]);
+    let mut truncated = batch(1, 1, &[(3, good)]);
     truncated.pop();
     assert!(apply_one(&mut mirror, &truncated).is_none());
     assert_eq!(mirror.state.as_ref().unwrap().to_value(), before);
@@ -412,7 +542,7 @@ fn record_counts_that_would_overflow_their_sum_reject_the_frame() {
             out.extend_from_slice(&hp_change(-1));
             put_varint(out, mines);
         });
-        let message = batch(1, 0, 1, &[(1, body)]);
+        let message = batch(1, 1, &[(1, body)]);
         let error = mirror
             .decode(&mut snapshot_batch(&message), false)
             .unwrap_err();
@@ -428,7 +558,7 @@ fn paths_frame(seq: u64, tick: u64, entries: &[PathEntry]) -> Vec<u8> {
             entry.write_binary(out, tick);
         }
     });
-    batch(1, 0, seq, &[(tick, body)])
+    batch(1, seq, &[(tick, body)])
 }
 
 fn path(id: u32, tick: f64, x: f64, z: f64, vx: f64, vz: f64, launch: ShotLaunch) -> ShotPath {
@@ -549,7 +679,7 @@ fn mirror_allows_one_change_per_entity_of_each_kind_in_a_frame() {
         put_varint(out, 1);
         put_varint(out, u64::from(tank));
     });
-    let message = batch(1, 0, 1, &[(1, conflicting)]);
+    let message = batch(1, 1, &[(1, conflicting)]);
     assert!(apply_one(&mut mirror, &message).is_none());
     assert_eq!(mirror.state.as_ref().unwrap().to_value(), before);
     assert!(mirror.needs_full);
@@ -576,7 +706,7 @@ fn mirror_allows_one_change_per_entity_of_each_kind_in_a_frame() {
             out.extend_from_slice(&changes);
         }
     });
-    apply_batch(&mut mirror, &batch(1, 0, 1, &[(1, shared)]));
+    apply_batch(&mut mirror, &batch(1, 1, &[(1, shared)]));
     let scene = mirror.state.as_ref().unwrap();
     assert_eq!(scene.tanks.records[0].value.hp, 1.0);
     assert_eq!(scene.mines.records.last().unwrap().wire, mine_record);
@@ -586,7 +716,7 @@ fn mirror_allows_one_change_per_entity_of_each_kind_in_a_frame() {
         put_varint(out, 1);
         put_varint(out, u64::from(tank));
     });
-    apply_batch(&mut mirror, &batch(1, 0, 2, &[(1, removal)]));
+    apply_batch(&mut mirror, &batch(1, 2, &[(1, removal)]));
     assert!(!mirror.state.as_ref().unwrap().tanks.contains(tank));
 }
 
@@ -1057,7 +1187,7 @@ fn snapshot_scratch_does_not_leak_updates_removals_or_events_into_the_next_frame
         })
         .collect();
     let body = stream.snapshot(&mut scene, 1, &events, &[]);
-    let message = batch(1, 0, 1, &[(1, body)]);
+    let message = batch(1, 1, &[(1, body)]);
     let decoded = mirror.decode(&mut snapshot_batch(&message), true).unwrap();
     let ids: Vec<u32> = decoded.changed.iter().map(|change| change.id).collect();
     assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));

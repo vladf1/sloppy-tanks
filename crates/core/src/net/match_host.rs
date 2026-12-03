@@ -25,7 +25,10 @@ use super::protocol::{
     Player, ROOM_IDLE_MS, RoomPhase, RoomSettings, Welcome, error_message, read_player_kind,
     read_team, room_reset_message,
 };
-use super::replication::{StateStream, TimedEvent, write_snapshot_header};
+use super::replication::{
+    SeatReference, StateStream, TimedEvent, write_seat, write_snapshot_frame,
+    write_snapshot_header,
+};
 use super::room_list::RoomListing;
 use super::scene_codec::Scene;
 use super::quick_message::QuickMessage;
@@ -56,6 +59,12 @@ pub enum HostEvent {
     Send {
         connection: ConnectionId,
         message: Message,
+    },
+    /// The same binary message to each of `connections`, in order with what each gets
+    /// otherwise: the room's snapshot batches, which a server may compress once for all.
+    Broadcast {
+        connections: Vec<ConnectionId>,
+        message: Vec<u8>,
     },
     Close {
         connection: ConnectionId,
@@ -103,8 +112,9 @@ struct Client {
     count: u32,
     full_window_ms: u64,
     full_count: u32,
-    /// The stream position of this client's latest baseline; batches skip frames up to it.
-    baseline_seq: u64,
+    /// What this connection's last seat message left its reader with; every baseline
+    /// starts it again on both ends.
+    seat_reference: SeatReference,
 }
 
 /// The tank a seat's player claims in the simulation.
@@ -250,8 +260,8 @@ pub struct MatchHost {
     /// tick's awake bodies, read once for every seat.
     moving: Vec<MovingBody>,
     awake: MovingBodies,
-    /// One seat's batch header, written first so its message is sized in one allocation.
-    header: Vec<u8>,
+    /// The connections a batch goes to, kept between batches.
+    streaming: Vec<ConnectionId>,
     empty_since_ms: Option<u64>,
     active_ms: u64,
     scene: Scene,
@@ -297,7 +307,7 @@ impl MatchHost {
             commanded: Vec::new(),
             moving: Vec::new(),
             awake: MovingBodies::default(),
-            header: Vec::new(),
+            streaming: Vec::new(),
             empty_since_ms: Some(options.now_ms),
             active_ms: options.now_ms,
             scene: Scene::default(),
@@ -357,6 +367,26 @@ impl MatchHost {
     /// The events produced since the last call, in order.
     pub fn take_events(&mut self) -> Vec<HostEvent> {
         std::mem::take(&mut self.out)
+    }
+
+    /// [`take_events`](Self::take_events) with every broadcast written out as one `Send`
+    /// per recipient, in place, for runtimes and tests that handle each connection's
+    /// messages on their own.
+    pub fn take_sends(&mut self) -> Vec<HostEvent> {
+        let mut sends = Vec::with_capacity(self.out.len());
+        for event in self.out.drain(..) {
+            match event {
+                HostEvent::Broadcast {
+                    connections,
+                    message,
+                } => sends.extend(connections.into_iter().map(|connection| HostEvent::Send {
+                    connection,
+                    message: Message::Binary(message.clone()),
+                })),
+                event => sends.push(event),
+            }
+        }
+        sends
     }
 
     /// [`take_events`](Self::take_events) as a drain, keeping the queue's capacity.
@@ -838,7 +868,7 @@ impl MatchHost {
                 count: 0,
                 full_window_ms: now_ms,
                 full_count: 0,
-                baseline_seq: 0,
+                seat_reference: SeatReference::default(),
             },
         ));
         self.empty_since_ms = None;
@@ -1030,8 +1060,6 @@ impl MatchHost {
         self.stream = Some(StateStream::new(&self.room_epoch, self.round_id));
         for (_, client) in &mut self.clients {
             client.observed_tick = 0;
-            // Each round's stream numbers its frames from zero again.
-            client.baseline_seq = 0;
         }
         let bot_takeover = !simulation.humans_only;
         self.simulation = Some(simulation);
@@ -1292,22 +1320,51 @@ impl MatchHost {
         {
             self.capture_frame(tick);
         }
+        // Hidden or preparing clients receive a fresh baseline on resume, not an
+        // accumulating stream; a client watching behind its menu keeps the stream.
+        let mut streaming = std::mem::take(&mut self.streaming);
+        streaming.clear();
+        streaming.extend(self.clients.iter().filter_map(|(connection, client)| {
+            let seat = self.seat_index(&client.player_id)?;
+            let seat = &self.seats[seat];
+            (!seat.suspended || seat.watching).then_some(*connection)
+        }));
         let mut frames = std::mem::take(&mut self.frames);
+        if !streaming.is_empty() {
+            // Every client gets the same batches, in sequence order; one that took a
+            // baseline since some of their frames were captured skips those. Clients read at
+            // most MAX_BATCH_FRAMES per message; seats joining between two intervals each
+            // add a frame, so a longer run goes out as several batches.
+            for chunk in frames.chunks(MAX_BATCH_FRAMES) {
+                let (first_seq, last_tick) = (chunk[0].1, chunk[chunk.len() - 1].0);
+                // Room for the header, and for each frame its body, tick offset and length.
+                let size = 16 + chunk
+                    .iter()
+                    .map(|(_, _, body)| body.len() + 6)
+                    .sum::<usize>();
+                let mut message = Vec::with_capacity(size);
+                write_snapshot_header(&mut message, self.round_id, last_tick, first_seq, chunk.len());
+                for (index, (frame_tick, _, body)) in chunk.iter().enumerate() {
+                    let last = index + 1 == chunk.len();
+                    write_snapshot_frame(&mut message, last_tick, *frame_tick, body, last);
+                }
+                self.out.push(HostEvent::Broadcast {
+                    connections: streaming.clone(),
+                    message,
+                });
+            }
+        }
         let mut moving = std::mem::take(&mut self.moving);
         let mut awake = std::mem::take(&mut self.awake);
         let mut awake_read = false;
-        let mut header = std::mem::take(&mut self.header);
-        // Sends follow whatever this advance already queued, in client order.
-        let mut out = std::mem::take(&mut self.out);
-        for (connection, client) in &self.clients {
-            let Some(seat) = self.seat_index(&client.player_id) else {
+        // Then each seat's own message: what the host applied and holds for it.
+        for &connection in &streaming {
+            let Some(client) = self.client_index(connection) else {
                 continue;
             };
-            // Hidden or preparing clients receive a fresh baseline on resume, not an
-            // accumulating stream; a client watching behind its menu keeps the stream.
-            if self.seats[seat].suspended && !self.seats[seat].watching {
+            let Some(seat) = self.seat_index(&self.clients[client].1.player_id) else {
                 continue;
-            }
+            };
             let controls = self.seats[seat].controls.as_ref();
             let ack = controls.map(|controls| controls.ack).unwrap_or_default();
             // The viewer's own hull, for its client to predict from.
@@ -1323,45 +1380,21 @@ impl MatchHost {
                 }
                 awake.near(simulation, index, &mut moving);
             }
-            // A baseline sent since the previous batch already shows its earlier frames;
-            // frames are in sequence order.
-            let seen = frames.partition_point(|(_, seq, _)| *seq <= client.baseline_seq);
-            let unseen = &frames[seen..];
-            // Clients read at most MAX_BATCH_FRAMES per message; seats joining between
-            // two intervals each add a frame, so a longer run goes out as several batches.
-            for chunk in unseen.chunks(MAX_BATCH_FRAMES) {
-                let (first_seq, last_tick) = (chunk[0].1, chunk[chunk.len() - 1].0);
-                header.clear();
-                write_snapshot_header(
-                    &mut header,
-                    self.round_id,
-                    last_tick,
-                    &ack,
-                    first_seq,
-                    chunk.len(),
-                    hull.as_ref().map(|hull| (hull, moving.as_slice())),
-                );
-                // Room for each frame and the varint of its tick offset.
-                let size = chunk
-                    .iter()
-                    .map(|(_, _, body)| body.len() + 3)
-                    .sum::<usize>();
-                let mut message = Vec::with_capacity(header.len() + size);
-                message.extend_from_slice(&header);
-                for (frame_tick, _, body) in chunk {
-                    super::wire::put_varint(&mut message, last_tick - frame_tick);
-                    message.extend_from_slice(body);
-                }
-                out.push(HostEvent::Send {
-                    connection: *connection,
-                    message: Message::Binary(message),
-                });
-            }
+            let mut message = Vec::with_capacity(64);
+            write_seat(
+                &mut message,
+                &ack,
+                hull.as_ref().map(|hull| (hull, moving.as_slice())),
+                &mut self.clients[client].1.seat_reference,
+            );
+            self.out.push(HostEvent::Send {
+                connection,
+                message: Message::Binary(message),
+            });
         }
-        self.out = out;
+        self.streaming = streaming;
         self.moving = moving;
         self.awake = awake;
-        self.header = header;
         for (_, _, body) in frames.drain(..) {
             if self.spare_frames.len() < MAX_BATCH_FRAMES {
                 self.spare_frames.push(body);
@@ -1473,9 +1506,9 @@ impl MatchHost {
         let message = stream.full(tick, self.cursor, self.shot_paths.paths(), || {
             Scene::capture(simulation)
         });
-        let seq = stream.seq;
         if let Some(index) = self.client_index(connection) {
-            self.clients[index].1.baseline_seq = seq;
+            // The client starts reading seat messages again from this baseline.
+            self.clients[index].1.seat_reference = SeatReference::default();
         }
         self.out.push(HostEvent::Send {
             connection,

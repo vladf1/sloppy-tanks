@@ -562,7 +562,7 @@ fn broken_parts_and_falling_bodies_reach_room_clients_and_late_joiners() {
             s.step_with(&BTreeMap::new());
             let mut next = Scene::capture(&s);
             let body = stream.snapshot(&mut next, tick, &[], &[]);
-            apply_batch(&mut mirror, &batch(1, 0, stream.seq, &[(tick, body)]));
+            apply_batch(&mut mirror, &batch(1, stream.seq, &[(tick, body)]));
             let shown = mirror.render(viewer).unwrap();
             let cover = shown.covers.iter().find(|cover| cover.id == id).unwrap();
             assert_eq!(cover.broken, gone(&s, tower), "tick {tick}");
