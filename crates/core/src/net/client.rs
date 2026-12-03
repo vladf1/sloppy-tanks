@@ -422,6 +422,10 @@ pub struct NetworkClient {
     /// The newest batch's hull and when it arrived, for prediction to restart from on the
     /// next drawn frame: batches arriving together restart it once.
     pending_hull: Option<(HostUpdate, f64)>,
+    /// Set when a frame was drawn while batches waited for their seat message, so it
+    /// found no hull to restart from: the next batch then restarts from that seat
+    /// message's hull before replacing its scene, rather than dropping it.
+    drawn_awaiting_seat: bool,
     /// What the connection's seat messages are read against; the welcome and every
     /// baseline start it again, as the host does.
     seat_reference: SeatReference,
@@ -504,6 +508,7 @@ impl NetworkClient {
             applied_input: 0,
             prediction: HullPrediction::default(),
             pending_hull: None,
+            drawn_awaiting_seat: false,
             seat_reference: SeatReference::default(),
             seat_tick: 0,
             unacknowledged: None,
@@ -1064,6 +1069,17 @@ impl NetworkClient {
                 if self.mirror.round_id == batch.round_id && !self.mirror.needs_full {
                     batch.skip_through(self.mirror.seq)?;
                 }
+                // Drawing between every batch and its seat message would otherwise leave
+                // each hull to be dropped by the next batch, and prediction would never
+                // restart; so a hull a frame has waited for restarts it here, while the
+                // mirror still holds its scene. Batches arriving together still restart
+                // it once, at the next frame.
+                if batch.remaining() > 0
+                    && std::mem::take(&mut self.drawn_awaiting_seat)
+                    && let Some((host, arrived_ms)) = self.pending_hull.take()
+                {
+                    self.predict_from(host, arrived_ms)?;
+                }
                 let mut pushed = false;
                 let gun = self.gun();
                 while batch.remaining() > 0 {
@@ -1584,6 +1600,7 @@ impl NetworkClient {
             self.receive_failure();
             return None;
         }
+        self.drawn_awaiting_seat = self.unacknowledged.is_some();
         // This frame's input drives the predicted hull and gun before they are drawn,
         // rounded as the host will read it.
         let active = self.active_input();

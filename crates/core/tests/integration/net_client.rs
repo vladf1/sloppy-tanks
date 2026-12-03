@@ -421,6 +421,11 @@ fn a_frame_between_a_batch_and_its_seat_message_waits_for_the_matching_hull() {
     };
     net.run(500.0);
     let acknowledged = net.peers[alice].client.stats(net.now).input_ack;
+    let restarts = |net: &Network| {
+        let stats = net.peers[alice].client.prediction_stats();
+        stats.confirmed + stats.replays
+    };
+    let received = restarts(&net);
     // Each batch's seat message now arrives after a frame and stays waiting until the
     // next batch has reached the mirror.
     let mut between = 0;
@@ -453,6 +458,12 @@ fn a_frame_between_a_batch_and_its_seat_message_waits_for_the_matching_hull() {
     assert!(
         stats.input_ack > acknowledged,
         "acks still arrive: {stats:?}"
+    );
+    // Prediction still restarts from (or is confirmed by) nearly every batch's hull.
+    let received = restarts(&net) - received;
+    assert!(
+        received > 100,
+        "prediction took only {received} hulls in 120 batches"
     );
 }
 
