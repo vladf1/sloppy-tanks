@@ -830,6 +830,46 @@ fn a_resting_drum_near_the_hull_costs_no_replay_until_the_hull_pushes_it() {
     assert!(stats.correction_max_m < 0.05, "{stats:?}");
 }
 
+#[test]
+fn a_resting_drum_that_moves_while_it_sleeps_replays_the_prediction() {
+    let (mut net, alice, tank_id) = alone_with_a_clear_lane();
+    let aim = net.peers[alice].input.aim_angle;
+    let drum_id = drum_down_the_lane(&mut net, alice, tank_id);
+    net.run(1500.0);
+    let replays = |net: &Network| net.peers[alice].client.prediction_stats().replays;
+    let before = replays(&net);
+    net.run(500.0);
+    assert_eq!(replays(&net), before, "the resting drum replays nothing");
+    // The drum turns up 3 m down the lane, asleep (as a Scrap Yard drum rebuilds), so
+    // the host reports it in no snapshot's moving bodies. The ticks the client predicted
+    // ahead of the host ran without it there.
+    let sim = net.host.simulation.as_mut().unwrap();
+    let from = sim
+        .body_translation(sim.tanks[sim.tank_index(tank_id).unwrap()].body)
+        .planar();
+    let index = sim
+        .covers
+        .iter()
+        .position(|cover| cover.id == drum_id)
+        .unwrap();
+    let body = &mut sim.world.bodies[sim.covers[index].body];
+    let height = body.translation().y;
+    body.set_translation(
+        sloppy_core::sim::physics::vector(
+            from.x + 3.0 * aim.sin(),
+            f64::from(height),
+            from.z + 3.0 * aim.cos(),
+        ),
+        false,
+    );
+    body.sleep();
+    net.run(500.0);
+    assert!(
+        replays(&net) > before,
+        "a drum that moved near the hull replays the prediction"
+    );
+}
+
 fn percentile_of(values: &mut [f64], fraction: f64) -> f64 {
     values.sort_by(f64::total_cmp);
     values[((values.len() - 1) as f64 * fraction).round() as usize]
