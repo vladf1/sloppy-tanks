@@ -165,7 +165,7 @@ impl Network {
                 self.respond(index, &notices);
                 self.peers[index].notices.extend(notices);
             }
-            let mut events = self.host.take_events();
+            let mut events = self.host.take_sends();
             busy |= !events.is_empty();
             if self.now < self.stalled_until {
                 self.held.append(&mut events);
@@ -264,6 +264,7 @@ impl Network {
                     self.peers[peer].client.socket_closed(socket, code, now);
                 }
             }
+            HostEvent::Broadcast { .. } => unreachable!("take_sends writes broadcasts out"),
             HostEvent::Changed => {}
         }
     }

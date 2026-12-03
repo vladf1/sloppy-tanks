@@ -907,7 +907,7 @@ fn resync_skips_events_already_included_in_its_baseline_and_repeated_rounds_reta
         })
         .collect();
     let frame = stream.snapshot(&mut state, 3, &events, &[]);
-    let result = apply_batch(&mut mirror, &batch(1, 0, 1, &[(3, frame)]));
+    let result = apply_batch(&mut mirror, &batch(1, 1, &[(3, frame)]));
     assert_eq!(
         result[0]
             .events
@@ -1300,15 +1300,11 @@ fn a_mid_round_join_gets_the_streamed_scene_and_every_client_keeps_matching_the_
     h.advance();
     let alice_batch = h.latest_binary("alice", SNAPSHOT_MESSAGE);
     let bob_batch = h.latest_binary("bob", SNAPSHOT_MESSAGE);
+    assert_eq!(alice_batch, bob_batch, "every client gets the room's batch");
     assert_eq!(
         first_seq(&alice_batch),
         baseline_seq,
-        "alice receives the join frame"
-    );
-    assert_eq!(
-        first_seq(&bob_batch),
-        baseline_seq + 1,
-        "bob's baseline already shows it"
+        "it starts with the join frame, which bob's baseline already shows and bob skips"
     );
     let truth = capture(&h);
     assert_eq!(h.mirrored("alice"), truth);
@@ -1352,7 +1348,7 @@ fn seats_joining_between_intervals_reach_clients_in_batches_they_accept() {
 
 /// Input between two timer callbacks drives from the tick after its arrival, not from the
 /// start of the next batch; a requested later tick is honoured, an earlier one is clamped
-/// to arrival; each snapshot reports the acknowledged input's ticks and the viewer's hull.
+/// to arrival; each seat message reports the acknowledged input's ticks and the viewer's hull.
 #[test]
 fn input_drives_from_its_arrival_or_requested_tick_never_retroactively() {
     let mut h = harness();
@@ -1385,7 +1381,7 @@ fn input_drives_from_its_arrival_or_requested_tick_never_retroactively() {
     h.now += 20;
     send(&mut h, 1, json!({ "moveZ": 1 }));
     h.tick_only(30);
-    let snapshot = h.latest("alice", "snapshot");
+    let snapshot = h.latest("alice", "seat");
     assert_eq!(acks(&snapshot), (json!(1), json!(5), json!(5)));
     assert_eq!(
         *driven.lock().unwrap(),
@@ -1404,12 +1400,12 @@ fn input_drives_from_its_arrival_or_requested_tick_never_retroactively() {
     h.now += 10;
     send(&mut h, 2, json!({ "moveZ": -1, "tick": 9 }));
     h.tick_only(40);
-    let snapshot = h.latest("alice", "snapshot");
+    let snapshot = h.latest("alice", "seat");
     assert_eq!(acks(&snapshot), (json!(2), json!(9), json!(7)));
     assert_eq!(*driven.lock().unwrap(), [(7, 1.0), (8, 1.0), (9, -1.0)]);
     h.now += 5;
     send(&mut h, 3, json!({ "moveZ": 0.5, "tick": 2 }));
     h.tick_only(45);
-    let snapshot = h.latest("alice", "snapshot");
+    let snapshot = h.latest("alice", "seat");
     assert_eq!(acks(&snapshot), (json!(3), json!(10), json!(10)));
 }

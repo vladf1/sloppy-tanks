@@ -64,7 +64,9 @@ use super::protocol::{
     MAX_SERVER_MESSAGE_BYTES, Message, PROTOCOL_VERSION, ROOM_IDLE_MS, RoomPhase, RoomSettings,
     client_message,
 };
-use super::replication::{BinaryMessage, StateMirror, TimedEvent, read_binary_message};
+use super::replication::{
+    BinaryMessage, SeatReference, StateMirror, TimedEvent, read_binary_message,
+};
 use super::schema::{ReadResult, id, parse_record, string, text_length};
 use super::transport_delay::{DelaySettings, TransportDelay};
 use crate::sim::ammunition::{equipped_weapon_for, step_ammo};
@@ -419,6 +421,16 @@ pub struct NetworkClient {
     /// The newest batch's hull and when it arrived, for prediction to restart from on the
     /// next drawn frame: batches arriving together restart it once.
     pending_hull: Option<(HostUpdate, f64)>,
+    /// What the connection's seat messages are read against; the welcome and every
+    /// baseline start it again, as the host does.
+    seat_reference: SeatReference,
+    /// The newest batch's tick, which the seat message after it describes the hull at.
+    seat_tick: u64,
+    /// Set when batches since the last seat message reached the timeline: whether they
+    /// carried a blast near the viewer or a hit on it.
+    unacknowledged: Option<bool>,
+    /// Where those batches' explosions went off: near the hull, they may have pushed it.
+    explosions: Vec<Vec2>,
     /// The newest received scene, refilled for prediction.
     prediction_scene: RenderState,
     /// The predicted bodies held this frame, kept between frames.
@@ -491,6 +503,10 @@ impl NetworkClient {
             applied_input: 0,
             prediction: HullPrediction::default(),
             pending_hull: None,
+            seat_reference: SeatReference::default(),
+            seat_tick: 0,
+            unacknowledged: None,
+            explosions: Vec::new(),
             prediction_scene: RenderState::default(),
             held_poses: Vec::new(),
             displayed: Vec::new(),
@@ -873,6 +889,9 @@ impl NetworkClient {
                 }
                 self.prediction.reset();
                 self.pending_hull = None;
+                self.seat_reference = SeatReference::default();
+                self.unacknowledged = None;
+                self.explosions.clear();
                 self.own_shots.reset();
                 self.mirror.needs_full = true;
                 self.active = false;
@@ -993,6 +1012,10 @@ impl NetworkClient {
         self.last_message_at = now_ms;
         match read_binary_message(bytes)? {
             BinaryMessage::Full(baseline) => {
+                // The host starts the seat messages again with every baseline it sends.
+                self.seat_reference = SeatReference::default();
+                self.unacknowledged = None;
+                self.explosions.clear();
                 self.last_snapshot_ms = now_ms;
                 self.last_batch_ms = Some(now_ms);
                 self.applied_input = 0;
@@ -1014,20 +1037,7 @@ impl NetworkClient {
                 }
             }
             BinaryMessage::Snapshot(mut batch) => {
-                self.applied_input = i64::try_from(batch.ack).map_err(|_| "Invalid ack")?;
-                let ack = Ack {
-                    input_seq: self.applied_input,
-                    applied_tick: batch.ack_tick,
-                    arrival_tick: batch.ack_arrival,
-                };
-                let mut host = HostUpdate {
-                    hull: batch.hull,
-                    bodies: std::mem::take(&mut batch.bodies),
-                    blast: self
-                        .pending_hull
-                        .as_ref()
-                        .is_some_and(|(pending, _)| pending.blast),
-                };
+                let mut blast = false;
                 self.last_snapshot_ms = now_ms;
                 if let Some(previous) = self.last_batch_ms.replace(now_ms) {
                     let gap = now_ms - previous;
@@ -1040,12 +1050,17 @@ impl NetworkClient {
                     return Err("Invalid frame batch".into());
                 }
                 self.received_updates += 1;
+                self.seat_tick = batch.tick;
                 if batch.round_id != self.round_id {
                     return Ok(());
                 }
+                // Frames captured before this round's baseline was taken came with it.
+                if self.mirror.round_id == batch.round_id && !self.mirror.needs_full {
+                    batch.skip_through(self.mirror.seq)?;
+                }
                 let mut pushed = false;
                 let gun = self.gun();
-                for _ in 0..batch.count {
+                while batch.remaining() > 0 {
                     let Some(mut extras) = self.mirror.apply_snapshot(&mut batch) else {
                         self.request_full(now_ms);
                         break;
@@ -1064,12 +1079,12 @@ impl NetworkClient {
                         if let Ok(state) = &rendered {
                             self.feel.received(self.mirror.tick as f64, state);
                         }
-                        host.blast |= read_own_events(
+                        blast |= read_own_events(
                             &mut self.feel,
                             &extras.events,
                             control.tank_id,
                             self.display.as_ref(),
-                            host.hull.map(|hull| hull.position.planar()),
+                            &mut self.explosions,
                             now_ms,
                         );
                         if let Some(gun) = gun {
@@ -1121,7 +1136,37 @@ impl NetworkClient {
                 }
                 if pushed {
                     self.timeline.arrive(self.last_snapshot_ms);
-                    self.prediction.acknowledge(&ack);
+                    self.unacknowledged = Some(self.unacknowledged.unwrap_or(false) || blast);
+                }
+            }
+            BinaryMessage::Seat(message) => {
+                let seat = message.read(&mut self.seat_reference, self.seat_tick)?;
+                self.applied_input = i64::try_from(seat.ack).map_err(|_| "Invalid ack")?;
+                // A seat message completes the batches before it; without new frames there
+                // is nothing to acknowledge.
+                let near_blast = seat.hull.as_ref().is_some_and(|hull| {
+                    let at = hull.position.planar();
+                    let near = |blast: &Vec2| crate::sim::math::distance(at, *blast) < BLAST_REACH;
+                    self.explosions.iter().any(near)
+                });
+                self.explosions.clear();
+                if let Some(blast) = self.unacknowledged.take() {
+                    self.prediction.acknowledge(&Ack {
+                        input_seq: self.applied_input,
+                        applied_tick: seat.ack_tick,
+                        arrival_tick: seat.ack_arrival,
+                    });
+                    let blast = blast
+                        || near_blast
+                        || self
+                            .pending_hull
+                            .as_ref()
+                            .is_some_and(|(pending, _)| pending.blast);
+                    let host = HostUpdate {
+                        hull: seat.hull,
+                        bodies: seat.bodies,
+                        blast,
+                    };
                     self.pending_hull = Some((host, now_ms));
                 }
             }
@@ -1789,14 +1834,14 @@ fn fired(event: &SimEvent) -> bool {
 }
 
 /// Feeds the viewer's own shots and hits in one received frame to the feel readings, and
-/// says whether the frame holds a blast near the viewer (at `hull`, when known) or a hit
-/// on it, which may have pushed its hull.
+/// says whether the frame holds a hit on the viewer, which may have pushed its hull. Its
+/// explosions go to `explosions`, to compare with the hull the seat message brings.
 fn read_own_events(
     feel: &mut FeelReadings,
     events: &[TimedEvent],
     viewer_id: u32,
     display: Option<&RenderState>,
-    hull: Option<Vec2>,
+    explosions: &mut Vec<Vec2>,
     now_ms: f64,
 ) -> bool {
     let viewer_team = display
@@ -1829,11 +1874,7 @@ fn read_own_events(
                 feel.own_hit(*tick, event.id.expect("checked"), &impacts);
             }
             SimEventType::Hurt if event.id == Some(viewer_id) => blast = true,
-            SimEventType::Explosion => {
-                blast |= hull.is_some_and(|hull| {
-                    crate::sim::math::distance(hull, Vec2::new(event.x, event.z)) < BLAST_REACH
-                });
-            }
+            SimEventType::Explosion => explosions.push(Vec2::new(event.x, event.z)),
             _ => {}
         }
     }

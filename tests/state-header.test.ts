@@ -8,20 +8,27 @@ import { readStateHeader } from "../bots/state-header";
 // 300 = 0xac 0x02 and 1000 = 0xe8 0x07 take two bytes each; the bytes after the header
 // stand in for the room epoch, scene or frames.
 const FULL = Uint8Array.of(1, 0xac, 0x02, 0xe8, 0x07, 5, 9, 2, 0x61, 0x62);
-const SNAPSHOT = Uint8Array.of(2, 0xac, 0x02, 0xe8, 0x07, 0x81, 0x01, 0x90, 0x03, 3, 0xff);
+const SNAPSHOT = Uint8Array.of(2, 0xac, 0x02, 0xe8, 0x07, 0x90, 0x03, 3, 0xff);
+// A seat message: flags (ack, hull), then zigzag changes; 0x81 0x02 is -129.
+const SEAT = Uint8Array.of(3, 3, 0x81, 0x02, 4, 2, 0xff);
 
 test("reads a full baseline's round and tick", () => {
   assert.deepEqual(readStateHeader(FULL), { type: "full", roundId: 300, tick: 1000 });
 });
 
-test("reads a snapshot's round, newest tick, ack and frame count", () => {
+test("reads a snapshot's round, newest tick and frame count", () => {
   assert.deepEqual(readStateHeader(SNAPSHOT), {
     type: "snapshot",
     roundId: 300,
     tick: 1000,
-    ack: 129,
     frames: 3,
   });
+});
+
+test("reads a seat message's acknowledged input change", () => {
+  assert.deepEqual(readStateHeader(SEAT), { type: "seat", ackChange: -129 });
+  assert.deepEqual(readStateHeader(Uint8Array.of(3, 2, 0xff)), { type: "seat", ackChange: 0 });
+  assert.throws(() => readStateHeader(Uint8Array.of(3)), /Truncated/);
 });
 
 test("rejects unknown types and truncated headers", () => {
@@ -38,6 +45,7 @@ test("a bot observes binary ticks of its own round and counts their bytes", () =
   const lobby = JSON.stringify({ type: "lobby", roundId: 300, phase: "lobby", hostId: "h" });
   bot.receive(lobby, 0);
   bot.receive(SNAPSHOT.slice().buffer, 0);
+  bot.receive(SEAT, 0);
   // Another round's baseline at a later tick is ignored.
   const otherRound = Uint8Array.of(1, 7, 0xf4, 0x03);
   bot.receive(otherRound, 0);
@@ -46,8 +54,8 @@ test("a bot observes binary ticks of its own round and counts their bytes", () =
     { type: sent.at(-1)?.type, observedTick: sent.at(-1)?.observedTick },
     { type: "ping", observedTick: 1000 },
   );
-  assert.equal(bot.stats.messagesIn, 3);
-  assert.equal(bot.stats.bytesIn, lobby.length + SNAPSHOT.length + otherRound.length);
+  assert.equal(bot.stats.messagesIn, 4);
+  assert.equal(bot.stats.bytesIn, lobby.length + SNAPSHOT.length + SEAT.length + otherRound.length);
 });
 
 test("reads the headers of the Rust host's pinned binary messages", () => {
@@ -59,14 +67,26 @@ test("reads the headers of the Rust host's pinned binary messages", () => {
       "utf8",
     ),
   ) as {
-    messages: { type: "full" | "snapshot"; roundId: number; tick: number; header: string }[];
+    messages: (
+      | { type: "full" | "snapshot"; roundId: number; tick: number; header: string }
+      | { type: "seat"; ackChange: number; header: string }
+    )[];
   };
-  assert.ok(fixture.messages.some((message) => message.type === "full"));
-  assert.ok(fixture.messages.some((message) => message.type === "snapshot"));
+  for (const type of ["full", "snapshot", "seat"]) {
+    assert.ok(fixture.messages.some((message) => message.type === type));
+  }
+  assert.ok(fixture.messages.some((message) => message.type === "seat" && message.ackChange));
   for (const message of fixture.messages) {
     const header = readStateHeader(Buffer.from(message.header, "hex"));
-    assert.equal(header.type, message.type);
-    assert.equal(header.roundId, message.roundId);
-    assert.equal(header.tick, message.tick);
+    if (message.type === "seat") {
+      assert.deepEqual(header, { type: "seat", ackChange: message.ackChange });
+    } else {
+      assert.deepEqual(header, {
+        type: message.type,
+        roundId: message.roundId,
+        tick: message.tick,
+        ...(header.type === "snapshot" ? { frames: header.frames } : {}),
+      });
+    }
   }
 });

@@ -187,7 +187,11 @@ export class BotPlayer {
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
       this.stats.bytesIn += bytes.length;
       const header = readStateHeader(bytes);
-      if (header.roundId === this.roundId && (header.type === "full" || header.frames)) {
+      if (
+        header.type !== "seat" &&
+        header.roundId === this.roundId &&
+        (header.type === "full" || header.frames)
+      ) {
         this.observe(header.tick);
       }
       return;

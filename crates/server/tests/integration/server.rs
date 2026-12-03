@@ -12,7 +12,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use sloppy_core::net::match_host::{ConnectionId, MatchHostOptions};
 use sloppy_core::net::player_names::NameRule;
+use sloppy_core::net::protocol::{FULL_MESSAGE, SNAPSHOT_MESSAGE};
 use sloppy_core::net::room_list::RoomListing;
+use sloppy_core::net::wire_view::WireView;
 use sloppy_server::config::BuildInfo;
 use sloppy_server::dashboard::MAX_DASHBOARD_VIEWERS;
 use sloppy_server::host::{HostOutput, RoomHost};
@@ -763,6 +765,128 @@ async fn an_independent_client_without_deflate_gets_plain_frames() {
     assert_eq!(pong.unwrap(), r#"{"type":"pong","t":5,"tick":0}"#);
     socket.close(None).await.unwrap();
     while let Some(Ok(_)) = socket.next().await {}
+    server.close().await;
+}
+
+/// One snapshot message as a client got it: its frames' JSON by tick, and whether it
+/// arrived compressed.
+struct Received {
+    frames: Vec<(u64, Value)>,
+    compressed: bool,
+}
+
+impl Client {
+    /// Reads until `count` snapshot messages arrived (after the round's baseline unless
+    /// `started`), then decodes every binary message as the page does: decoding to JSON
+    /// waits for the end, since a debug build does it slower than the room streams. Pings
+    /// report the room's latest tick as observed, so the host keeps streaming meanwhile.
+    async fn snapshots(
+        &mut self,
+        view: &mut WireView,
+        count: usize,
+        mut started: bool,
+    ) -> Vec<Received> {
+        let mut messages = Vec::new();
+        let (mut snapshots, mut tick) = (0, 0);
+        while snapshots < count {
+            let (event, compressed) = self.event().await.expect("connection ended");
+            match event {
+                Event::Binary(bytes) => {
+                    started |= bytes.first() == Some(&FULL_MESSAGE);
+                    if started && bytes.first() == Some(&SNAPSHOT_MESSAGE) {
+                        snapshots += 1;
+                        if snapshots % 10 == 1 {
+                            self.send(&format!(
+                                r#"{{"type":"ping","roundId":1,"t":1,"observedTick":{tick}}}"#
+                            ))
+                            .await;
+                        }
+                    }
+                    messages.push((bytes, compressed));
+                }
+                Event::Text(_) => {
+                    let pong = self.messages.last().filter(|text| text["type"] == "pong");
+                    tick = pong.map_or(tick, |pong| pong["tick"].as_u64().unwrap());
+                }
+                Event::Close(code, reason) => panic!("closed with {code:?} {reason}"),
+                _ => {}
+            }
+        }
+        let mut received = Vec::new();
+        for (bytes, compressed) in messages {
+            let message = view.binary(&bytes).unwrap();
+            if message["type"] != "snapshot" {
+                continue;
+            }
+            let frames = message["snapshots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|frame| (frame["tick"].as_u64().unwrap(), frame.clone()))
+                .collect();
+            received.push(Received { frames, compressed });
+        }
+        received
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clients_with_full_windows_share_one_compressed_snapshot_stream() {
+    let (server, base, _) = start().await;
+    let mut alice = open(&base, "SHAREDFR", &[]).await.client();
+    alice
+        .send(&join("alice").replace(
+            r#""kind":"balanced""#,
+            r#""kind":"balanced","create":{"mapMode":"village","difficulty":"easy","humansOnly":false}"#,
+        ))
+        .await;
+    let mut alice_view = WireView::default();
+    alice.snapshots(&mut alice_view, 5, false).await;
+
+    // Bob limited the server's window, so his own codec compresses his batches; Carol
+    // joins the shared stream mid-round, which restarts it for Alice too.
+    let limited = "permessage-deflate; client_max_window_bits; server_max_window_bits=10";
+    let mut bob = open(&base, "SHAREDFR", &[("Sec-WebSocket-Extensions", limited)])
+        .await
+        .client();
+    assert!(bob.extensions.contains("server_max_window_bits=10"));
+    let existing = r#""kind":"balanced","existingRoom":true"#;
+    bob.send(&join("bob").replace(r#""kind":"balanced""#, existing))
+        .await;
+    let mut carol = open(&base, "SHAREDFR", &[]).await.client();
+    carol
+        .send(&join("carol").replace(r#""kind":"balanced""#, existing))
+        .await;
+    let mut bob_view = WireView::default();
+    let mut carol_view = WireView::default();
+    let (alices, bobs, carols) = tokio::join!(
+        alice.snapshots(&mut alice_view, 50, true),
+        bob.snapshots(&mut bob_view, 30, false),
+        carol.snapshots(&mut carol_view, 30, false),
+    );
+
+    let by_tick = |received: &[Received]| -> std::collections::BTreeMap<u64, Value> {
+        received
+            .iter()
+            .flat_map(|message| message.frames.iter().cloned())
+            .collect()
+    };
+    let (alice_frames, bob_frames) = (by_tick(&alices), by_tick(&bobs));
+    let carol_frames = by_tick(&carols);
+    let mut compared = 0;
+    for (tick, frame) in &carol_frames {
+        assert_eq!(alice_frames.get(tick), Some(frame), "alice's tick {tick}");
+        if let Some(bobs_frame) = bob_frames.get(tick) {
+            assert_eq!(bobs_frame, frame, "bob's tick {tick}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 15, "only {compared} ticks in common");
+
+    for (name, received) in [("alice", &alices), ("carol", &carols)] {
+        let compressed = received.iter().filter(|message| message.compressed).count();
+        assert!(compressed > 15, "{name} inflated only {compressed} batches");
+    }
     server.close().await;
 }
 

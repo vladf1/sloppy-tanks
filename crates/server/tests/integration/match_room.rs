@@ -144,13 +144,14 @@ async fn a_created_room_plays_streams_acks_input_and_keeps_a_dropped_seat() {
             .send(json!({ "type": "ping", "roundId": 1, "t": seq * 50, "observedTick": tick }))
             .await;
     }
-    let acked = alice
+    alice
         .until("an acknowledged input", |message| {
-            message["type"] == "snapshot" && message["ack"].as_u64().is_some_and(|ack| ack > 0)
+            message["type"] == "seat" && message["ack"].as_u64().is_some_and(|ack| ack > 0)
         })
         .await;
+    let snapshot = alice.next("snapshot").await;
     assert!(
-        acked["snapshots"]
+        snapshot["snapshots"]
             .as_array()
             .is_some_and(|frames| !frames.is_empty())
     );

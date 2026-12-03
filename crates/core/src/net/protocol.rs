@@ -12,10 +12,11 @@
 //! | `error`      | `type code message fatal`                                                       |
 //! | `room-reset` | `type roomEpoch reason`                                                         |
 //!
-//! State travels in binary frames whose first byte is the type ([`FULL_MESSAGE`] or
-//! [`SNAPSHOT_MESSAGE`]), then varints `roundId tick`; see `replication` for the rest. A
-//! snapshot's `tick` is its newest frame's, and its next varint is `ack`, the latest
-//! input seq applied for this seat.
+//! State travels in binary frames whose first byte is the type ([`FULL_MESSAGE`],
+//! [`SNAPSHOT_MESSAGE`] or [`SEAT_MESSAGE`]); a baseline and a snapshot then give varints
+//! `roundId tick`; see `replication` for the rest. A snapshot's `tick` is its newest
+//! frame's. Snapshots are the room's, the same bytes for every client; the seat message
+//! after them carries `ack`, the latest input seq applied for this seat, and its hull.
 //!
 //! Client messages carry `type` and `roundId` (the socket already names the room):
 //! `join` (see [`JoinRequest`]), `input` (see `player_controls`), `ping {t, observedTick}`,
@@ -45,12 +46,17 @@ pub use super::room_list::RoomPhase;
 /// launch the ticks it rewinds the tanks it meets; 7: entity fields move on by their last
 /// change (baselines carry it), timers count steps, and the hull and bodies travel as
 /// fixed point (the hull's position still as `f32`); 8: tanks, lobby seats and joins
-/// carry `bot`, and a room seats players only under drawn names.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// carry `bot`, and a room seats players only under drawn names; 9: snapshots are the
+/// room's (the same bytes for every client, compressed once), and each seat's
+/// acknowledgement, hull and moving bodies follow in a seat message of its own, coded
+/// against the previous one.
+pub const PROTOCOL_VERSION: u32 = 9;
 /// First byte of a binary baseline message.
 pub const FULL_MESSAGE: u8 = 1;
-/// First byte of a binary snapshot batch.
+/// First byte of a binary snapshot batch: the room's frames.
 pub const SNAPSHOT_MESSAGE: u8 = 2;
+/// First byte of a seat message: one seat's acknowledgement and hull after a batch.
+pub const SEAT_MESSAGE: u8 = 3;
 /// Most snapshot frames one batch message carries; the host splits a longer run of
 /// frames (many seats joining within one interval) into several batches.
 pub const MAX_BATCH_FRAMES: usize = 8;
@@ -150,11 +156,12 @@ impl Message {
         self.len() == 0
     }
 
-    /// The binary state message's name: `"full"`, `"snapshot"` or `"other"`.
+    /// The binary state message's name: `"full"`, `"snapshot"`, `"seat"` or `"other"`.
     pub fn binary_type(bytes: &[u8]) -> &'static str {
         match bytes.first() {
             Some(&FULL_MESSAGE) => "full",
             Some(&SNAPSHOT_MESSAGE) => "snapshot",
+            Some(&SEAT_MESSAGE) => "seat",
             _ => "other",
         }
     }

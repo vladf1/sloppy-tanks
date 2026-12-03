@@ -280,7 +280,7 @@ impl Room {
                     self.perform(index, action);
                 }
             }
-            let events = self.host.take_events();
+            let events = self.host.take_sends();
             busy |= !events.is_empty();
             for event in events {
                 self.receive(event);
@@ -344,6 +344,7 @@ impl Room {
                 self.queue
                     .push_back((at, Delivery::Close { connection, code }));
             }
+            HostEvent::Broadcast { .. } => unreachable!("take_sends writes broadcasts out"),
             HostEvent::Changed => {}
         }
     }

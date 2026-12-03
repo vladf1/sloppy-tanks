@@ -942,7 +942,7 @@ fn replay(mut sim: Simulation, ticks: u64, mut before: impl FnMut(&mut Simulatio
         recorder.clear_entries();
         let extras = net_support::apply_batch(
             &mut mirror,
-            &net_support::batch(1, 0, stream.seq, &[(tick, frame)]),
+            &net_support::batch(1, stream.seq, &[(tick, frame)]),
         )
         .pop()
         .expect("a valid frame");

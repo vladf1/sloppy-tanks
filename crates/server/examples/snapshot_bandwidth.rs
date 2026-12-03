@@ -6,16 +6,22 @@
 //! `MatchHost` on a manual clock that fires as the host's next tick falls due, rounded up
 //! to the whole millisecond as the server's room timer does (60 Hz while a round runs),
 //! with four scripted players that send input every interval, drive, sweep their turrets
-//! and fire like the traffic bots. Every message goes through a server-role
-//! WebSocket codec per connection (permessage-deflate with context takeover, as the server
-//! negotiates with browsers), so the report has raw and on-the-wire bytes per message type,
-//! the host's interval time, the codec's encode time, each client's decode time (parse,
-//! apply and project one batch), and the projectile path entries received with their raw
-//! bytes. Every projected frame is hashed into `<label>-<room>-<seed>-frames.txt`, so two
-//! builds can show they replicate identical state. With `SLOPPY_VERIFY=1` every client's
-//! mirror is also compared with the host's own capture after every frame and batch;
+//! and fire like the traffic bots. Every message goes out as the server's session sends
+//! it: the room's batches compressed once for every connection (`shared_frames`), seat
+//! messages plain and the rest through a server-role WebSocket codec per connection
+//! (permessage-deflate with context takeover, as the server negotiates with browsers), and
+//! each client inflates what reached it through a client-role codec. The report has raw
+//! and on-the-wire bytes per message type, the host's interval time, the encode time (the
+//! shared compression and every codec), each client's decode time (parse, apply and
+//! project one batch), and the projectile path entries received with their raw
+//! bytes. Every projected frame is hashed into `<label>-<room>-<seed>-frames.txt` and every
+//! seat message's acknowledgement, hull and bodies into `...-seats.txt`, so two builds can
+//! show they replicate identical state. With `SLOPPY_VERIFY=1` every client's mirror is
+//! also compared with the host's own capture after every frame and batch, and every hull
+//! a seat message brings with the host's;
 //! `SLOPPY_DUMP=1` writes every message sent; `SLOPPY_SERVER_WINDOW_BITS=<9-15>` limits
-//! the server's compression window as a client's offer can; `SLOPPY_PLAYERS=<1-8>` seats
+//! the server's compression window as a client's offer can (below 15 each connection
+//! compresses the batches itself, as the server then does); `SLOPPY_PLAYERS=<1-8>` seats
 //! that many players instead of four. Results land in the ignored
 //! `artifacts/performance/snapshot-bandwidth/`. Manual evidence, not a CI gate.
 
@@ -30,14 +36,21 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sloppy_core::net::match_host::{HostEvent, MatchHost, MatchHostOptions};
 use sloppy_core::net::player_names::NameRule;
-use sloppy_core::net::protocol::{CONTENT_VERSION, Message, PROTOCOL_VERSION};
-use sloppy_core::net::replication::{BinaryMessage, StateMirror, read_binary_message};
+use sloppy_core::net::prediction::{HullState, MovingBody};
+use sloppy_core::net::protocol::{
+    CONTENT_VERSION, MAX_SERVER_MESSAGE_BYTES, Message, PROTOCOL_VERSION,
+};
+use sloppy_core::net::replication::{
+    BinaryMessage, SeatReference, StateMirror, read_binary_message,
+};
 use sloppy_core::net::scene_codec::Scene;
 use sloppy_core::net::schema::parse_record;
 use sloppy_core::net::shot_paths::PathEntry;
 use sloppy_core::sim::math::Random;
 use sloppy_server::session::HOST_INTERVAL_MS;
-use sloppy_server::websocket::{Codec, DeflateParams, Role};
+use sloppy_server::shared_frames::{SharedFrames, Sharing};
+use sloppy_server::websocket::codec::worth_compressing;
+use sloppy_server::websocket::{Codec, DeflateParams, Event, Role};
 
 const ROOMS: [(&str, &str); 3] = [
     ("standard", "village"),
@@ -58,8 +71,15 @@ const INPUT_INTERVAL_MS: u64 = 50;
 
 struct Player {
     name: String,
+    /// The server's end of the connection, and the client's, which inflates what it sends.
     codec: Codec,
+    client: Codec,
     mirror: StateMirror,
+    seat: SeatReference,
+    /// The newest batch's tick, which the seat message after it gives the hull at.
+    seat_tick: u64,
+    /// One line per seat message: the player, the tick and a hash of what it says.
+    seats: Vec<String>,
     room_epoch: String,
     round_id: u64,
     tank_id: Option<u32>,
@@ -82,7 +102,8 @@ struct Player {
     path_bytes: u64,
 }
 
-type Truth = std::sync::Arc<std::sync::Mutex<BTreeMap<u64, Scene>>>;
+/// The host's scene after each tick, and each tank's hull as a seat message sends it.
+type Truth = std::sync::Arc<std::sync::Mutex<BTreeMap<u64, (Scene, BTreeMap<u32, HullState>)>>>;
 
 #[derive(Default)]
 struct Traffic {
@@ -163,6 +184,7 @@ impl Player {
         let start = Instant::now();
         match read_binary_message(bytes).expect("readable state") {
             BinaryMessage::Full(baseline) => {
+                self.seat = SeatReference::default();
                 self.mirror
                     .apply_full(&baseline, &self.room_epoch, self.round_id)
                     .expect("valid baseline");
@@ -171,14 +193,16 @@ impl Player {
             BinaryMessage::Snapshot(mut batch) => {
                 let mut rendered = Vec::new();
                 let batch_tick = batch.tick;
+                self.seat_tick = batch_tick;
                 let mut entries = Vec::new();
-                for _ in 0..batch.count {
+                batch.skip_through(self.mirror.seq).expect("frame lengths");
+                while batch.remaining() > 0 {
                     let extras = self
                         .mirror
                         .apply_snapshot(&mut batch)
                         .expect("contiguous frames");
                     entries.extend(extras.paths);
-                    if let Some(scene) = self.truth.lock().unwrap().get(&self.mirror.tick)
+                    if let Some((scene, _)) = self.truth.lock().unwrap().get(&self.mirror.tick)
                         && self.mirror.state.as_ref().unwrap().to_scene() != *scene
                     {
                         self.mismatches
@@ -204,6 +228,27 @@ impl Player {
                 for (tick, state) in rendered {
                     self.frames.push(frame_line(&self.name, tick, &state));
                 }
+            }
+            BinaryMessage::Seat(message) => {
+                let seat = message
+                    .read(&mut self.seat, self.seat_tick)
+                    .expect("valid seat message");
+                if let (Some(hull), Some((_, hulls))) =
+                    (&seat.hull, self.truth.lock().unwrap().get(&self.seat_tick))
+                    && hulls.get(&self.tank_id.unwrap_or(u32::MAX)) != Some(hull)
+                {
+                    self.mismatches
+                        .push(format!("{} hull tick {}", self.name, self.seat_tick));
+                }
+                let said = json!({
+                    "ack": seat.ack,
+                    "ackTick": seat.ack_tick,
+                    "ackArrival": seat.ack_arrival,
+                    "hull": seat.hull.as_ref().map(HullState::to_json),
+                    "bodies": seat.bodies.iter().map(MovingBody::to_json).collect::<Vec<_>>(),
+                });
+                self.seats
+                    .push(frame_line(&self.name, self.seat_tick, &said));
             }
         }
     }
@@ -275,10 +320,16 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
     if verify {
         let truth = truth.clone();
         host.tick_hook = Some(Box::new(move |simulation, tick| {
+            let hulls = (0..simulation.tanks.len())
+                .filter_map(|index| {
+                    let hull = HullState::capture(simulation, index, tick)?;
+                    Some((simulation.tanks[index].id, hull.as_sent()))
+                })
+                .collect();
             truth
                 .lock()
                 .unwrap()
-                .insert(tick, Scene::capture(simulation));
+                .insert(tick, (Scene::capture(simulation), hulls));
         }));
     }
     // A client may limit the server's compression window, as a browser's offer can.
@@ -292,7 +343,11 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
         .map(|index| Player {
             name: format!("p{index}"),
             codec: Codec::new(Role::Server, Some(&deflate), usize::MAX),
+            client: Codec::new(Role::Client, Some(&deflate), MAX_SERVER_MESSAGE_BYTES),
             mirror: StateMirror::default(),
+            seat: SeatReference::default(),
+            seat_tick: 0,
+            seats: Vec::new(),
             room_epoch: String::new(),
             round_id: 0,
             tank_id: None,
@@ -325,22 +380,36 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
                 .unwrap(),
         )
     });
+    // The room's batches, compressed once for every connection that can share them, as
+    // the server's session sends them.
+    let sharing = Sharing::negotiated(Some(&deflate));
+    let mut shared = SharedFrames::new();
     let mut deliver =
         |host: &mut MatchHost, players: &mut [Player], traffic: &mut Traffic, measuring: bool| {
             for event in host.take_events() {
-                if let HostEvent::Close {
-                    connection,
-                    code,
-                    reason,
-                } = &event
-                {
-                    panic!("the host closed connection {connection}: {code} {reason}");
-                }
-                if let HostEvent::Send {
-                    connection,
-                    message,
-                } = event
-                {
+                let (connections, message, frame, mut encode) = match event {
+                    HostEvent::Close {
+                        connection,
+                        code,
+                        reason,
+                    } => panic!("the host closed connection {connection}: {code} {reason}"),
+                    HostEvent::Changed => continue,
+                    HostEvent::Send {
+                        connection,
+                        message,
+                    } => (vec![connection], message, None, 0.0),
+                    HostEvent::Broadcast {
+                        connections,
+                        message,
+                    } => {
+                        let start = Instant::now();
+                        let frame = (sharing == Sharing::Shared)
+                            .then(|| shared.frame(&connections, &message));
+                        let encode = start.elapsed().as_secs_f64() * 1000.0;
+                        (connections, Message::Binary(message), frame, encode)
+                    }
+                };
+                for connection in connections {
                     if let Some(dump) = dump.as_mut() {
                         let payload = match &message {
                             Message::Text(text) => json!(text),
@@ -356,19 +425,51 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
                     let player = &mut players[connection as usize - 1];
                     let mut framed = BytesMut::new();
                     let start = Instant::now();
-                    match &message {
-                        Message::Text(text) => player.codec.encode_text(text, &mut framed),
-                        Message::Binary(bytes) => player.codec.encode_binary(bytes, &mut framed),
+                    match (&message, &frame) {
+                        (Message::Binary(_), Some(frame)) => player.codec.encode_encoded_binary(
+                            &frame.payload,
+                            frame.compressed,
+                            &mut framed,
+                        ),
+                        (Message::Binary(bytes), None) if Message::binary_type(bytes) == "seat" => {
+                            player.codec.encode_plain_binary(bytes, &mut framed)
+                        }
+                        (message, None) => {
+                            let compressed = match message {
+                                Message::Text(text) => worth_compressing(false, text.len()),
+                                Message::Binary(bytes) => worth_compressing(true, bytes.len()),
+                            };
+                            if compressed && sharing == Sharing::Shared {
+                                shared.diverged(connection);
+                            }
+                            match message {
+                                Message::Text(text) => player.codec.encode_text(text, &mut framed),
+                                Message::Binary(bytes) => {
+                                    player.codec.encode_binary(bytes, &mut framed)
+                                }
+                            }
+                        }
+                        (Message::Text(_), Some(_)) => unreachable!("batches are binary"),
                     }
-                    let encode = start.elapsed().as_secs_f64() * 1000.0;
+                    encode += start.elapsed().as_secs_f64() * 1000.0;
                     if measuring {
                         let kind = message_type(&message);
                         *traffic.raw.entry(kind.clone()).or_default() += message.len() as u64;
                         *traffic.wire.entry(kind.clone()).or_default() += framed.len() as u64;
                         *traffic.count.entry(kind).or_default() += 1;
-                        traffic.encode_ms.push(encode);
                     }
-                    player.receive(&message);
+                    // The client reads exactly what it was sent, through its own inflater.
+                    let received = match player.client.decode(&mut framed).expect("readable frame")
+                    {
+                        Some(Event::Text(text)) => Message::Text(text),
+                        Some(Event::Binary(bytes)) => Message::Binary(bytes),
+                        other => panic!("unexpected frame {other:?}"),
+                    };
+                    assert_eq!(received, message, "the client inflates what the host sent");
+                    player.receive(&received);
+                }
+                if measuring {
+                    traffic.encode_ms.push(encode);
                 }
             }
         };
@@ -444,6 +545,13 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
             writeln!(frames, "{line}").expect("write");
         }
     }
+    let mut seats = std::fs::File::create(output.join(format!("{label}-{room}-{seed}-seats.txt")))
+        .expect("seats file");
+    for player in &players {
+        for line in &player.seats {
+            writeln!(seats, "{line}").expect("write");
+        }
+    }
     let decode: Vec<f64> = players.iter().flat_map(|p| p.decode_ms.clone()).collect();
     let per_client = |totals: &BTreeMap<String, u64>| {
         totals
@@ -480,6 +588,8 @@ fn run(label: &str, room: &str, map: &str, seed: u32, seconds: u64, output: &Pat
         "encodeMsPerInterval": (traffic.encode_ms.iter().sum::<f64>() / advance_ms.len() as f64 * 10_000.0).round() / 10_000.0,
         "decodeMsPerBatch": summary(&decode),
         "frameHashes": players.iter().map(|p| p.frames.len()).sum::<usize>(),
+        "seatHashes": players.iter().map(|p| p.seats.len()).sum::<usize>(),
+        "sharedRestarts": shared.restarts,
         "pathsPerClientSecond": {
             "launch": per_client_second(paths[0]),
             "change": per_client_second(paths[1]),

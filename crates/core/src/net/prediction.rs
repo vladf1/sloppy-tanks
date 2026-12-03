@@ -1,7 +1,8 @@
 //! Client-side prediction of the viewer's own hull.
 //!
 //! The host sends the viewer its hull ([`HullState`]: the position bit for bit, the rest in
-//! units far finer than prediction's tolerances) with every snapshot batch. [`TankPredictor`] keeps a small Rapier world (the ground, the arena's
+//! units far finer than prediction's tolerances) in the seat message after every snapshot
+//! batch. [`TankPredictor`] keeps a small Rapier world (the ground, the arena's
 //! cover and the other tanks as the newest snapshot placed them) and drives one hull
 //! through the simulation's own drive model at the fixed step, so replaying the inputs
 //! the host has not applied yet reproduces what the host will compute. Everything else
@@ -109,6 +110,42 @@ fn read_fixed(reader: &mut WireReader<'_>, scale: f64) -> ReadResult<f64> {
     }
 }
 
+/// `value`'s change from `previous` in whole units of `scale`.
+fn put_change(out: &mut Vec<u8>, value: f64, previous: f64, scale: f64) {
+    put_signed(out, units(value, scale).saturating_sub(units(previous, scale)));
+}
+
+fn read_change(reader: &mut WireReader<'_>, previous: f64, scale: f64) -> ReadResult<f64> {
+    let value = units(previous, scale)
+        .checked_add(reader.signed()?)
+        .ok_or("Invalid hull number")? as f64
+        / scale;
+    if value.abs() <= NUMBER_BOUND {
+        Ok(value)
+    } else {
+        Err("Invalid hull number".into())
+    }
+}
+
+/// Where a coordinate at `position` is after one step at `velocity`, as the `f32` the
+/// physics holds.
+fn moved_on(position: f64, velocity: f64) -> f32 {
+    (position + velocity * STEP) as f32
+}
+
+/// An `f32` as an integer in the order of the values, so close values differ by little
+/// even across zero.
+fn f32_order(value: f32) -> i64 {
+    let bits = value.to_bits() as i32;
+    i64::from(if bits < 0 { bits ^ i32::MAX } else { bits })
+}
+
+fn f32_from_order(order: i64) -> Option<f32> {
+    let order = i32::try_from(order).ok()?;
+    let bits = if order < 0 { order ^ i32::MAX } else { order };
+    Some(f32::from_bits(bits as u32))
+}
+
 fn read_point(reader: &mut WireReader<'_>, scale: f64) -> ReadResult<Point3> {
     Ok(Point3::new(
         read_fixed(reader, scale)?,
@@ -137,35 +174,132 @@ impl HullState {
         })
     }
 
-    /// The wire form: tick, life and kind, the position as little-endian `f32`, then the
-    /// rest as signed whole units (`HULL_*_SCALE`).
-    pub fn write(&self, out: &mut Vec<u8>) {
-        put_varint(out, self.tick);
-        put_varint(out, u64::from(self.life));
-        out.push(index_of(&VEHICLE_KINDS, self.kind) as u8);
-        put_f32s(out, self.position);
-        put_point(out, self.velocity, HULL_VELOCITY_SCALE);
-        put_fixed(out, self.spin, HULL_SPIN_SCALE);
-        put_fixed(out, self.heading, HULL_HEADING_SCALE);
-        put_fixed(out, self.speed, HULL_SPEED_SCALE);
+    /// The hull as a reader of its wire form holds it: every field rounded to its unit.
+    /// The previous hull a writer codes the next one against must be this, as its reader's
+    /// is.
+    pub fn as_sent(&self) -> Self {
+        let sent = |value: f64, scale: f64| units(value, scale) as f64 / scale;
+        let point = |p: Point3, scale: f64| {
+            Point3::new(sent(p.x, scale), sent(p.y, scale), sent(p.z, scale))
+        };
+        Self {
+            position: Point3::new(
+                self.position.x as f32 as f64,
+                self.position.y as f32 as f64,
+                self.position.z as f32 as f64,
+            ),
+            velocity: point(self.velocity, HULL_VELOCITY_SCALE),
+            spin: sent(self.spin, HULL_SPIN_SCALE),
+            heading: sent(self.heading, HULL_HEADING_SCALE),
+            speed: sent(self.speed, HULL_SPEED_SCALE),
+            ..*self
+        }
     }
 
-    pub fn read(reader: &mut WireReader<'_>) -> ReadResult<Self> {
-        let tick = reader.varint()?;
-        let life = reader.varint32()?;
-        let kind = VEHICLE_KINDS
-            .get(reader.byte()? as usize)
-            .ok_or("Invalid hull kind")?
-            .1;
+    /// Whether this hull may be written as a change from `previous`: the same tank life.
+    pub fn continues(&self, previous: &HullState) -> bool {
+        self.life == previous.life && self.kind == previous.kind
+    }
+
+    /// The wire form, without the tick (the message it travels in gives it). Whole: life
+    /// and kind, the position as little-endian `f32`, then the rest as signed whole units
+    /// (`HULL_*_SCALE`). After `previous` (the last hull sent, [`as_sent`](Self::as_sent),
+    /// which this one [`continues`](Self::continues)): the changes in velocity and spin
+    /// units, each position coordinate as the distance in `f32` steps from where the
+    /// previous one moves in one step at the new velocity, the heading's from where the new
+    /// spin turns the previous one, and the speed pickup's change. A hull rolling freely
+    /// then costs a byte or two a field instead of the four of each `f32`.
+    pub fn write(&self, previous: Option<&HullState>, out: &mut Vec<u8>) {
+        let Some(previous) = previous else {
+            put_varint(out, u64::from(self.life));
+            out.push(index_of(&VEHICLE_KINDS, self.kind) as u8);
+            put_f32s(out, self.position);
+            put_point(out, self.velocity, HULL_VELOCITY_SCALE);
+            put_fixed(out, self.spin, HULL_SPIN_SCALE);
+            put_fixed(out, self.heading, HULL_HEADING_SCALE);
+            put_fixed(out, self.speed, HULL_SPEED_SCALE);
+            return;
+        };
+        let sent = self.as_sent();
+        let velocity = [
+            (sent.velocity.x, previous.velocity.x),
+            (sent.velocity.y, previous.velocity.y),
+            (sent.velocity.z, previous.velocity.z),
+        ];
+        for (value, before) in velocity {
+            put_change(out, value, before, HULL_VELOCITY_SCALE);
+        }
+        put_change(out, sent.spin, previous.spin, HULL_SPIN_SCALE);
+        let position = [
+            (sent.position.x, previous.position.x, sent.velocity.x),
+            (sent.position.y, previous.position.y, sent.velocity.y),
+            (sent.position.z, previous.position.z, sent.velocity.z),
+        ];
+        for (value, before, velocity) in position {
+            let steps = f32_order(value as f32) - f32_order(moved_on(before, velocity));
+            put_signed(out, steps);
+        }
+        put_change(
+            out,
+            sent.heading,
+            previous.heading + sent.spin * STEP,
+            HULL_HEADING_SCALE,
+        );
+        put_change(out, sent.speed, previous.speed, HULL_SPEED_SCALE);
+    }
+
+    /// Reads a hull [`write`](Self::write) wrote after `previous` (or whole), as at `tick`.
+    pub fn read(
+        reader: &mut WireReader<'_>,
+        previous: Option<&HullState>,
+        tick: u64,
+    ) -> ReadResult<Self> {
+        let Some(previous) = previous else {
+            let life = reader.varint32()?;
+            let kind = VEHICLE_KINDS
+                .get(reader.byte()? as usize)
+                .ok_or("Invalid hull kind")?
+                .1;
+            return Ok(Self {
+                tick,
+                life,
+                kind,
+                position: Point3::new(read_f32(reader)?, read_f32(reader)?, read_f32(reader)?),
+                velocity: read_point(reader, HULL_VELOCITY_SCALE)?,
+                spin: read_fixed(reader, HULL_SPIN_SCALE)?,
+                heading: read_fixed(reader, HULL_HEADING_SCALE)?,
+                speed: read_fixed(reader, HULL_SPEED_SCALE)?,
+            });
+        };
+        let velocity = Point3::new(
+            read_change(reader, previous.velocity.x, HULL_VELOCITY_SCALE)?,
+            read_change(reader, previous.velocity.y, HULL_VELOCITY_SCALE)?,
+            read_change(reader, previous.velocity.z, HULL_VELOCITY_SCALE)?,
+        );
+        let spin = read_change(reader, previous.spin, HULL_SPIN_SCALE)?;
+        let mut coordinate = |before: f64, velocity: f64| -> ReadResult<f64> {
+            let order = f32_order(moved_on(before, velocity))
+                .checked_add(reader.signed()?)
+                .ok_or("Invalid hull number")?;
+            match f32_from_order(order) {
+                Some(value) if value.is_finite() => Ok(value as f64),
+                _ => Err("Invalid hull number".into()),
+            }
+        };
+        let position = Point3::new(
+            coordinate(previous.position.x, velocity.x)?,
+            coordinate(previous.position.y, velocity.y)?,
+            coordinate(previous.position.z, velocity.z)?,
+        );
         Ok(Self {
             tick,
-            life,
-            kind,
-            position: Point3::new(read_f32(reader)?, read_f32(reader)?, read_f32(reader)?),
-            velocity: read_point(reader, HULL_VELOCITY_SCALE)?,
-            spin: read_fixed(reader, HULL_SPIN_SCALE)?,
-            heading: read_fixed(reader, HULL_HEADING_SCALE)?,
-            speed: read_fixed(reader, HULL_SPEED_SCALE)?,
+            life: previous.life,
+            kind: previous.kind,
+            position,
+            velocity,
+            spin,
+            heading: read_change(reader, previous.heading + spin * STEP, HULL_HEADING_SCALE)?,
+            speed: read_change(reader, previous.speed, HULL_SPEED_SCALE)?,
         })
     }
 

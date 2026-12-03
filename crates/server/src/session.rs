@@ -19,7 +19,9 @@ use sloppy_core::net::room_list::{RoomListing, RoomPhase};
 use crate::host::{HostFactory, HostOutput, RoomHost};
 use crate::protocol::{MAX_CLIENT_MESSAGE_BYTES, Message};
 use crate::random;
+use crate::shared_frames::{SharedFrame, SharedFrames, Sharing};
 use crate::tcp_path::TcpReading;
+use crate::websocket::codec::worth_compressing;
 
 /// Open sockets per room, joined or not.
 pub const MAX_PENDING_CONNECTIONS: usize = 16;
@@ -98,8 +100,16 @@ pub fn message_type(text: &str) -> &'static str {
 
 /// The part of a WebSocket that a room needs.
 pub trait RoomSocket {
-    /// Queues a message. Sending to a socket that is already closing is ignored.
+    /// Queues a message, which the connection's codec compresses when worth it. Sending
+    /// to a socket that is already closing is ignored.
     fn send(&self, message: Message);
+    /// Queues a binary message that goes out uncompressed: a seat message, which must not
+    /// disturb the connection's inflater.
+    fn send_plain(&self, bytes: Vec<u8>);
+    /// Queues a room batch already encoded for every [`Sharing::Shared`] connection.
+    fn send_shared(&self, frame: &Arc<SharedFrame>);
+    /// How this connection takes the room's batches.
+    fn sharing(&self) -> Sharing;
     /// Starts the closing handshake. Later calls are ignored.
     fn close(&self, code: u16, reason: &str);
     /// The connection's TCP round trip and retransmissions so far, where the transport
@@ -233,6 +243,10 @@ pub struct RoomSession<F: HostFactory, S: RoomSocket> {
     sampled_lapses: u64,
     /// What host calls queue, kept between calls (a nested call starts its own).
     output: HostOutput,
+    /// The room's batches, compressed once for the sockets that share them.
+    shared: SharedFrames,
+    /// A batch's sharing recipients, kept between batches.
+    sharing: Vec<ConnectionId>,
 }
 
 impl<F: HostFactory, S: RoomSocket> RoomSession<F, S> {
@@ -259,6 +273,8 @@ impl<F: HostFactory, S: RoomSocket> RoomSession<F, S> {
             load: Load::default(),
             sampled_lapses: 0,
             output: HostOutput::default(),
+            shared: SharedFrames::new(),
+            sharing: Vec::new(),
         }
     }
 
@@ -504,7 +520,21 @@ impl<F: HostFactory, S: RoomSocket> RoomSession<F, S> {
                         }
                         Message::Binary(bytes) => (Message::binary_type(bytes), false),
                     };
-                    entry.socket.send(message);
+                    match message {
+                        // A seat message goes out as it is: compressed, it would take its
+                        // socket out of step with the room's shared batches every tick.
+                        Message::Binary(bytes) if kind == "seat" => entry.socket.send_plain(bytes),
+                        message => {
+                            let compressed = match &message {
+                                Message::Text(text) => worth_compressing(false, text.len()),
+                                Message::Binary(bytes) => worth_compressing(true, bytes.len()),
+                            };
+                            if compressed && entry.socket.sharing() == Sharing::Shared {
+                                self.shared.diverged(connection);
+                            }
+                            entry.socket.send(message);
+                        }
+                    }
                     self.load.sent_bytes += bytes;
                     *self.load.sent_messages.entry(kind).or_default() += 1;
                     if welcome {
@@ -513,6 +543,10 @@ impl<F: HostFactory, S: RoomSocket> RoomSession<F, S> {
                         self.events.activity(RoomActivity::Joined { players });
                     }
                 }
+                HostEvent::Broadcast {
+                    connections,
+                    message,
+                } => self.broadcast(&connections, message),
                 HostEvent::Close {
                     connection,
                     code,
@@ -521,6 +555,34 @@ impl<F: HostFactory, S: RoomSocket> RoomSession<F, S> {
                 HostEvent::Changed => self.publish_listing(true),
             }
         }
+    }
+
+    /// Sends one room batch to `connections`: compressed once for the sockets that share
+    /// the room's stream, through its own codec for each other one.
+    fn broadcast(&mut self, connections: &[ConnectionId], message: Vec<u8>) {
+        let mut sharing = std::mem::take(&mut self.sharing);
+        sharing.clear();
+        sharing.extend(connections.iter().copied().filter(|id| {
+            self.sockets
+                .get(id)
+                .is_some_and(|entry| entry.socket.sharing() == Sharing::Shared)
+        }));
+        let frame = (!sharing.is_empty()).then(|| self.shared.frame(&sharing, &message));
+        let kind = Message::binary_type(&message);
+        for connection in connections {
+            let Some(entry) = self.sockets.get(connection) else {
+                continue;
+            };
+            match &frame {
+                Some(frame) if entry.socket.sharing() == Sharing::Shared => {
+                    entry.socket.send_shared(frame)
+                }
+                _ => entry.socket.send(Message::Binary(message.clone())),
+            }
+            self.load.sent_bytes += message.len() as u64;
+            *self.load.sent_messages.entry(kind).or_default() += 1;
+        }
+        self.sharing = sharing;
     }
 
     fn publish_listing(&mut self, force: bool) {
@@ -538,6 +600,7 @@ impl<F: HostFactory, S: RoomSocket> RoomSession<F, S> {
 
     fn forget(&mut self, id: ConnectionId) -> Option<SocketEntry<S>> {
         let entry = self.sockets.remove(&id)?;
+        self.shared.diverged(id);
         let now = (self.clock)();
         self.with_host(|host, out| host.disconnect(id, now, out));
         Some(entry)

@@ -22,6 +22,7 @@ pub mod room_catalog;
 pub mod room_task;
 pub mod server;
 pub mod session;
+pub mod shared_frames;
 pub mod socket;
 pub mod tcp_path;
 pub mod websocket;

@@ -16,6 +16,7 @@ use crate::host::{HostOutput, RoomHost};
 use crate::match_room::MatchRoom;
 use crate::protocol::{CONTENT_VERSION, Message, PROTOCOL_VERSION};
 use crate::session::*;
+use crate::shared_frames::{SharedFrame, Sharing};
 use crate::tcp_path::TcpReading;
 
 #[derive(Default)]
@@ -23,6 +24,8 @@ struct SocketLog {
     sent: Vec<Value>,
     /// Binary state messages (baselines and snapshot batches) sent during a round.
     states: usize,
+    /// Seat messages, which follow each interval's batches.
+    seats: usize,
     closed: Option<(u16, String)>,
     tcp: Option<TcpReading>,
 }
@@ -58,6 +61,15 @@ impl RoomSocket for FakeSocket {
             .borrow_mut()
             .sent
             .push(serde_json::from_str(&text).expect("server messages are JSON"));
+    }
+    fn send_plain(&self, _: Vec<u8>) {
+        self.0.borrow_mut().seats += 1;
+    }
+    fn send_shared(&self, _: &Arc<SharedFrame>) {
+        self.0.borrow_mut().states += 1;
+    }
+    fn sharing(&self) -> Sharing {
+        Sharing::Own
     }
     fn close(&self, code: u16, reason: &str) {
         self.0

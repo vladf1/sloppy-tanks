@@ -40,6 +40,7 @@ use crate::room_task::{
     Admission, Registry, RoomCommand, RoomHandle, ServerRoomEvents, spawn_room,
 };
 use crate::session::{Clock, MAX_PENDING_CONNECTIONS, RoomSample, RoomSocket};
+use crate::shared_frames::Sharing;
 use crate::socket::{self, Ending, RoomLink, SocketHandle};
 use crate::websocket::{self, Codec, Role, extension};
 use crate::wire::{ConnectionBytes, CountingIo, WireTotals};
@@ -821,7 +822,9 @@ fn upgrade(
     // Node admitted the socket in the same turn as the handshake, so the next request
     // already saw the new room and the address's socket. Reserve both before answering.
     let (handle, output) = socket::socket_pair();
-    let handle = handle.measured_by(bytes.clone());
+    let handle = handle
+        .measured_by(bytes.clone())
+        .sharing(Sharing::negotiated(deflate.as_ref()));
     if let Some(client) = forwarded_client(shared, headers, &ip) {
         bytes.forwarded_from(client);
     }

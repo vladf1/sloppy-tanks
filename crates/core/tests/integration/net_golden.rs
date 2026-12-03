@@ -11,6 +11,9 @@
 //! format change. Protocol 4's additions (each tank's `drive`, the snapshot's `ackTick`,
 //! `ackArrival` and `hull`) and protocol 5's (the snapshot's `bodies`) were added to the
 //! JSON signatures by hand, as were protocol 8's `bot` fields and drawn player names.
+//! Protocol 9 sends a seat's `ack`, `ackTick`, `ackArrival`, `hull` and `bodies` in a seat
+//! message after the snapshot; the runner folds each into the snapshot before it, and the
+//! binary fixture pins each seat message's flags and acknowledgement changes too.
 
 use crate::net_support;
 
@@ -80,6 +83,9 @@ struct Runner {
     /// Each connection's binary state as the former JSON.
     views: BTreeMap<String, WireView>,
     binary: Vec<Value>,
+    /// Each connection's acknowledged input sequence from its seat messages since its
+    /// last baseline.
+    acks: BTreeMap<String, i64>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -87,7 +93,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The length of a binary state message's fixed header: the type byte and its varints
-/// (`roundId tick ack firstSeq count` for a snapshot, `roundId tick seq eventCursor` and
+/// (`roundId tick firstSeq count` for a snapshot, `roundId tick seq eventCursor` and
 /// the room epoch for a baseline). Frame contents follow the physics, which differs in
 /// the last bits between platforms, so the fixture pins only the header.
 fn header_len(bytes: &[u8]) -> usize {
@@ -106,7 +112,7 @@ fn header_len(bytes: &[u8]) -> usize {
         }
     };
     let snapshot = bytes[0] == SNAPSHOT_MESSAGE;
-    for _ in 0..if snapshot { 5 } else { 4 } {
+    for _ in 0..4 {
         varint(&mut at);
     }
     if !snapshot {
@@ -115,29 +121,53 @@ fn header_len(bytes: &[u8]) -> usize {
     at
 }
 
+/// The length of a seat message's leading part: the type and flags bytes and, when its
+/// acknowledgement changed, the three changes.
+fn seat_header_len(bytes: &[u8]) -> usize {
+    const SEAT_ACK: u8 = 1;
+    if bytes[1] & SEAT_ACK == 0 {
+        return 2;
+    }
+    let mut at = 2;
+    for _ in 0..3 {
+        while bytes[at] & 0x80 != 0 {
+            at += 1;
+        }
+        at += 1;
+    }
+    at
+}
+
 impl Runner {
     fn drain(&mut self) {
-        for event in self.host.take_events() {
+        for event in self.host.take_sends() {
             match event {
                 HostEvent::Send {
                     connection,
                     message,
                 } => {
                     let name = self.names[connection as usize - 1].clone();
+                    let mut seat_header = None;
                     if let Message::Binary(bytes) = &message {
                         let header = match read_binary_message(bytes).unwrap() {
-                            BinaryMessage::Full(full) => ("full", full.round_id, full.tick),
+                            BinaryMessage::Full(full) => Some(("full", full.round_id, full.tick)),
                             BinaryMessage::Snapshot(batch) => {
-                                ("snapshot", batch.round_id, batch.tick)
+                                Some(("snapshot", batch.round_id, batch.tick))
+                            }
+                            BinaryMessage::Seat(_) => {
+                                seat_header = Some(hex(&bytes[..seat_header_len(bytes)]));
+                                None
                             }
                         };
-                        self.binary.push(json!({
-                            "connection": name,
-                            "type": header.0,
-                            "roundId": header.1,
-                            "tick": header.2,
-                            "header": hex(&bytes[..header_len(bytes)]),
-                        }));
+                        if let Some(header) = header {
+                            self.binary.push(json!({
+                                "connection": name,
+                                "type": header.0,
+                                "roundId": header.1,
+                                "tick": header.2,
+                                "header": hex(&bytes[..header_len(bytes)]),
+                            }));
+                        }
                     }
                     let message: Value = match &message {
                         Message::Text(text) => serde_json::from_str(text).unwrap(),
@@ -149,6 +179,32 @@ impl Runner {
                             .unwrap(),
                     };
                     let kind = message["type"].as_str().unwrap().to_string();
+                    if kind == "full" {
+                        self.acks.insert(name.clone(), 0);
+                    }
+                    if kind == "seat" {
+                        let ack = message["ack"].as_i64().unwrap();
+                        let previous = self.acks.insert(name.clone(), ack).unwrap_or(0);
+                        self.binary.push(json!({
+                            "connection": name,
+                            "type": "seat",
+                            "ackChange": ack - previous,
+                            "header": seat_header,
+                        }));
+                        // Protocol 9 sends each seat's part of a batch after it; the recorded
+                        // sequence has it inside the snapshot.
+                        let key = (name.clone(), "snapshot".to_string());
+                        let Some(Value::Object(snapshot)) = self.record.latest.get_mut(&key) else {
+                            continue;
+                        };
+                        let Value::Object(seat) = message else {
+                            unreachable!("a seat message is an object")
+                        };
+                        snapshot.extend(seat.into_iter().filter(|(key, _)| key != "type"));
+                        let snapshot = Value::Object(snapshot.clone());
+                        signature(&snapshot, "snapshot", &mut self.record.snapshot);
+                        continue;
+                    }
                     let exact = EXACT.contains(&kind.as_str()).then(|| message.clone());
                     match kind.as_str() {
                         "full" => signature(&message, "full", &mut self.record.full),
@@ -178,6 +234,7 @@ impl Runner {
                         .push((format!("close:{code}"), None));
                     self.record.closed.insert(name);
                 }
+                HostEvent::Broadcast { .. } => unreachable!("take_sends writes broadcasts out"),
                 HostEvent::Changed => {}
             }
         }
@@ -316,6 +373,7 @@ fn the_rust_host_speaks_the_typescript_wire_format_for_a_scripted_room() {
         seqs: BTreeMap::new(),
         views: BTreeMap::new(),
         binary: Vec::new(),
+        acks: BTreeMap::new(),
     };
     for step in script["steps"].as_array().unwrap() {
         runner.run(step.as_object().unwrap());
