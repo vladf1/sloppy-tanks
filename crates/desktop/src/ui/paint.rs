@@ -1521,7 +1521,6 @@ pub fn vignette_at(
     painter.with_clip_rect(rect).add(mesh);
 }
 
-/// The mesh of [`vignette_at`]: rings of `radius` round `center`.
 /// A vignette whose opacity changes from frame to frame (a pulse, a fading flash),
 /// as [`vignette`] draws one but in a pooled mesh ([`frame_mesh`]): a kept one would be
 /// built afresh every frame anyway, in new buffers, and let go at the next.
@@ -1540,6 +1539,7 @@ pub fn frame_vignette(
     painter.with_clip_rect(rect).add(mesh);
 }
 
+/// The mesh of [`vignette_at`]: rings of `radius` round `center`.
 fn vignette_mesh(center: Pos2, radius: Vec2, stops: &[(f32, Color32)], opacity: f32) -> Mesh {
     let mut mesh = Mesh::default();
     fill_vignette(&mut mesh, center, radius, stops, opacity);
