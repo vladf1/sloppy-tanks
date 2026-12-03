@@ -374,10 +374,6 @@ impl Pipelines {
                 },
                 Pipeline {
                     program: bloom,
-                    raster: Raster::PLAIN,
-                },
-                Pipeline {
-                    program: bloom,
                     raster: Raster {
                         blend: BlendMode::Additive,
                         ..Raster::PLAIN

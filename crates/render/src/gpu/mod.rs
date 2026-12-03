@@ -87,16 +87,17 @@ use crate::material::MaterialInterner;
 use crate::mesh_pages::MeshRange;
 use crate::model::{
     CullTree, InstanceData, MergedPart, ModelNode, PartMesh, PreparedModel, Segment, cut_scenery,
-    prepare_combined, prepare_merged, prepare_model, prepare_scenery,
+    prepare_combined, prepare_combined_owned, prepare_merged, prepare_model, prepare_scenery,
+    prepare_scenery_owned,
 };
 use crate::presentation::theme::SHADOW_DEPTH;
 use crate::presentation::theme::{Grade, Tone};
 use crate::quality::{Tier, TierFeatures};
-use crate::reflection_cull::{ReflectionMask, WaterFootprint};
+use crate::reflection_cull::{REFLECTION_SMEAR_REACH, ReflectionMask, WaterFootprint};
 use crate::shader::{PipelineKey, ShaderKey};
 use crate::shadow_merge::{
-    MAX_STILL_GROUP_VERTICES, MIN_CACHED_SHADOW_TRIANGLES, MergeKind, ShadowMerge,
-    caster_triangles, merge_shadows, merged_draw_order, shadow_merge_kind,
+    MAX_STILL_GROUP_VERTICES, MIN_CACHED_SHADOW_TRIANGLES, MergeKind, ShadowGroup, ShadowPlan,
+    caster_triangles, merged_draw_order, plan_shadows, shadow_merge_kind,
 };
 use backend::{Frame, Gpu, Pipelines, WaterGpu};
 use pools::PoolEntry;
@@ -134,7 +135,7 @@ pub struct InstanceId {
 /// the GPU yet ([`Renderer::add_pending_scenery`]).
 pub struct PendingModel {
     prepared: PreparedModel,
-    merge: ShadowMerge,
+    merge: ShadowPlan,
 }
 
 /// Three linear `Fog`.
@@ -711,9 +712,10 @@ struct FixedPipelines<P> {
     output: P,
     /// The far-plane sky of the main view and the reflection.
     sky: P,
-    /// Bloom prefilter, downsample and additive upsample, in `BloomPass` order: one
-    /// fragment stage (`fs_bloom`) that the instance index tells which pass it draws.
-    bloom: [P; 3],
+    /// Bloom prefilter and downsample, then additive upsample
+    /// ([`BloomPass::pipeline`]): one fragment stage (`fs_bloom`) that the instance
+    /// index tells which pass it draws, so the first two are one pipeline.
+    bloom: [P; 2],
     /// Screen-space ambient occlusion, and its blur for the output pass.
     occlusion: P,
     occlusion_blur: P,
@@ -726,12 +728,12 @@ struct FixedPipelines<P> {
 
 impl<P> FixedPipelines<P> {
     fn count(&self) -> usize {
-        8 + self.shadow_merged.len()
+        7 + self.shadow_merged.len()
     }
 }
 
 /// The bloom chain's passes, the instance index each draws with (`fs_bloom` in
-/// `output.wgsl`) and their pipelines' order in `FixedPipelines::bloom`.
+/// `output.wgsl`).
 #[derive(Clone, Copy)]
 enum BloomPass {
     Prefilter = 0,
@@ -744,6 +746,18 @@ enum BloomPass {
     /// down its columns and desaturated into the canvas (`FixedPipelines::backdrop`).
     BackdropRows = 4,
     BackdropColumns = 5,
+}
+
+impl BloomPass {
+    /// Its pipeline in `FixedPipelines::bloom`: the prefilter and downsample write
+    /// alike, the upsample adds onto its target.
+    #[cfg(feature = "webgl")]
+    fn pipeline(self) -> usize {
+        match self {
+            Self::Up => 1,
+            _ => 0,
+        }
+    }
 }
 
 /// A merged, depth-only caster mesh (`shadow_merge.rs`).
@@ -770,28 +784,33 @@ enum MergedBase {
 #[derive(Clone, Copy)]
 struct MergedItem {
     /// Its place in draw order, from its pipeline, the caster's mesh pages, model
-    /// and group (`merged_draw_order`).
+    /// and group (`merged_draw_order`), the cached items of a group before the rest.
     order: u128,
     model: u32,
     group: u32,
     base: MergedBase,
+    /// It draws into the cached fixed-scenery shadow rather than this frame's.
+    cached: bool,
 }
 
 impl MergedItem {
-    fn new(mesh: &ShadowMesh, model: u32, group: usize, base: MergedBase) -> Self {
+    fn new(mesh: &ShadowMesh, model: u32, group: usize, base: MergedBase, cached: bool) -> Self {
         let group = group as u32;
         Self {
-            // A handful of merged pipelines (`shadow_merged_index`).
+            // A handful of merged pipelines (`shadow_merged_index`). A group's posed
+            // joints draw apart from its cached records (`InstanceEntry::posed`).
             order: merged_draw_order(
                 mesh.pipeline as u32,
                 mesh.range.vertex_page,
                 mesh.range.index_page,
                 model,
                 group,
-            ),
+            ) << 1
+                | u128::from(!cached),
             model,
             group,
             base,
+            cached,
         }
     }
 }
@@ -803,7 +822,13 @@ struct MergedDraw {
     group: u32,
     first: u32,
     count: u32,
+    cached: bool,
 }
+
+/// `FrameUniform::quality[0]` for a view whose shadows skip the blocker search for
+/// their sky fill (`standard.wgsl` `search_casters`): the water reflection, where the
+/// ripples blur it away. It moves the picture by at most 1/255 in a few hundred pixels.
+const SKIP_BLOCKER_SEARCH: f32 = 1.0;
 
 /// Shadow merge cells for static scenery, in metres.
 const SHADOW_MERGE_CELL: f32 = 60.0;
@@ -821,13 +846,30 @@ const ZERO_RECORD: InstanceRecord = InstanceRecord {
     data: [0.0; 4],
 };
 
+/// Which of a still instance's merged shadow slots a block of records places
+/// (`InstanceEntry::posed`); the others take [`ZERO_RECORD`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PosedSlots {
+    All,
+    /// Those of joints no pose moves, for the cached map.
+    Still,
+    /// Those of posed joints, for each frame's map.
+    Posed,
+}
+
 struct ModelEntry {
     skeleton: PreparedModel,
+    /// Its joints' world transforms at rest at the origin, the pose of every frame for
+    /// an instance placed there and never posed (the round's combined covers, the
+    /// scenery): worked out once, at the first such instance's draw.
+    rest_joints: std::cell::OnceCell<Vec<Mat4>>,
     parts: Vec<PartEntry>,
     /// Merged shadow casters, and for movable models the parts (entry indices) and
     /// segments whose posed records fill slots 0.. (`None`: a part that was skipped).
     shadow: Vec<ShadowMesh>,
     shadow_slots: Vec<Option<(usize, Option<usize>)>>,
+    /// Per slot: the group of `shadow` its vertices are in.
+    shadow_slot_groups: Vec<u32>,
     owned_meshes: Vec<u32>,
     lifetime: Lifetime,
     scenery: bool,
@@ -861,6 +903,11 @@ struct InstanceEntry {
     /// first posed (most instances never are: debris, wreck parts, pickups), and a
     /// joint past its end keeps its rest pose.
     overrides: Vec<Option<Mat4>>,
+    /// How many joints `overrides` poses. A still instance's posed joints (a tree's
+    /// crown shuddering from a hit) cast their merged shadow into each frame's map,
+    /// and the cached one leaves them out, so it is rebuilt only when a joint starts
+    /// or stops being posed, not on every frame of the motion.
+    posed: u32,
     /// Per joint: whether it draws. Empty until a joint is first shown or hidden, and
     /// a joint past its end draws as its model's node says.
     node_visible: Vec<bool>,
@@ -1032,8 +1079,14 @@ pub struct Renderer {
     views: [ViewDraws; VIEW_COUNT],
     joints: Vec<Mat4>,
     joint_visible: Vec<bool>,
+    /// Per joint of a posed still instance: whether it or a parent is posed.
+    joint_posed: Vec<bool>,
+    /// Per merged shadow group of a posed still instance: whether a posed slot is in it.
+    posed_groups: Vec<bool>,
     culls: [ViewCull; VIEW_COUNT],
     shadow_reach: ShadowReach,
+    /// The texels of the reflection the water samples this frame (`scissor`).
+    reflection_scissor: [u32; 4],
     /// Merged shadow casters this frame: records, items, draws and their bases.
     merged_records: Vec<InstanceRecord>,
     merged_items: Vec<MergedItem>,
@@ -1058,6 +1111,8 @@ pub struct Renderer {
     /// The dialog backdrop's blur in canvas pixels of standard deviation; 0 while no
     /// dialog blurs the arena.
     backdrop_blur: f32,
+    /// The output pass's uniform as last written (`write_output`).
+    written_output: Option<OutputUniform>,
     /// Development switches a measurement flips within one page (`debug_set_off`).
     pub debug_off: DebugOff,
 }
@@ -1108,6 +1163,9 @@ struct Scene<'a> {
     /// Start the sun shadow from the cached fixed-scenery shadow instead of clearing it.
     copy_static: bool,
     reflection: bool,
+    /// What the reflection pass draws into: the texels the water samples, as
+    /// (x, y, width, height) with rows from the top (`ReflectionBounds::scissor`).
+    reflection_scissor: [u32; 4],
     /// Draw the sky behind the main view and the reflection.
     sky: bool,
     /// Run the bloom chain, and the ambient occlusion pass.
@@ -1126,8 +1184,11 @@ impl Renderer {
         msaa: bool,
     ) -> Result<Renderer, String> {
         let (gpu, canvas) = Gpu::new(canvas, msaa).await?;
-        let pipelines = Pipelines::new(&gpu);
+        // The texture store's mip blits queue to compile ahead of the fixed pipelines:
+        // no texture uploads, and no bake draws, until they are ready, and Safari's
+        // pipeline workers take their jobs in order.
         let textures = TextureStore::new(&gpu, asset_base);
+        let pipelines = Pipelines::new(&gpu);
         let sun_shadow = SunShadow::default();
         let frame = Frame::new(&gpu, canvas, sun_shadow.map_size, INITIAL_INSTANCE_CAPACITY);
         // A target the browser cannot draw into fails here, where the page can tell
@@ -1168,8 +1229,11 @@ impl Renderer {
             views: Default::default(),
             joints: Vec::new(),
             joint_visible: Vec::new(),
+            joint_posed: Vec::new(),
+            posed_groups: Vec::new(),
             culls: std::array::from_fn(|_| ViewCull::inactive()),
             shadow_reach: ShadowReach::everywhere(),
+            reflection_scissor: [0; 4],
             merged_records: Vec::new(),
             merged_items: Vec::new(),
             merged_draws: Vec::new(),
@@ -1183,6 +1247,7 @@ impl Renderer {
             scene_load: 1.0,
             pacing_reset_due: false,
             backdrop_blur: 0.0,
+            written_output: None,
             debug_off: DebugOff::default(),
             frame,
             gpu,
@@ -1250,8 +1315,7 @@ impl Renderer {
     pub fn set_backdrop_blur(&mut self, sigma: f32) {
         if sigma != self.backdrop_blur {
             self.backdrop_blur = sigma;
-            let uniform = self.output_uniform();
-            self.frame.write_output(&self.gpu, uniform);
+            self.write_output();
         }
     }
 
@@ -1420,6 +1484,17 @@ impl Renderer {
         self.textures.end_prefetch();
     }
 
+    /// Upload the textures that have arrived, and start compiling the bakes the
+    /// registered materials ask for, while an arena builds: otherwise both waited for
+    /// the first [`Self::prepare_step`], behind every pipeline the build queued. The
+    /// bakes draw there as before, once the arena's light is set.
+    pub fn load_textures(&mut self) {
+        self.update_textures();
+        for (_, bake) in self.textures.bakes_due() {
+            self.textures.bake_ready(&self.gpu, bake);
+        }
+    }
+
     /// Textures still loading; wait for 0 before the warm-up frame.
     pub fn textures_pending(&self) -> usize {
         self.textures.pending()
@@ -1571,15 +1646,15 @@ impl Renderer {
     }
 
     /// A prepared model's merged shadow casters, in groups of up to `group_vertices`
-    /// ([`merge_shadows`]).
+    /// ([`plan_shadows`]), filled as they upload.
     fn merge_for(
         &self,
         prepared: &PreparedModel,
         scenery: bool,
         group_vertices: usize,
-    ) -> ShadowMerge {
+    ) -> ShadowPlan {
         let effects = &self.effects;
-        merge_shadows(
+        plan_shadows(
             prepared,
             |index| shadow_merge_kind(effects, &prepared.parts[index].material),
             scenery,
@@ -1588,24 +1663,25 @@ impl Renderer {
         )
     }
 
-    /// [`Self::register`] with the model's shadow merge already made.
+    /// [`Self::register`] with the model's shadow merge already planned.
+    ///
+    /// The merged casters are filled a group at a time through one buffer the size of
+    /// the largest, each uploaded before the next: filled all at once, every group sat
+    /// in the Wasm heap beside the model's meshes, at the peak it keeps for good. The
+    /// uploads keep their order (merged meshes, then the parts' shared meshes, then
+    /// the casters), so every mesh lands where it did.
     fn register_merged(
         &mut self,
         mut prepared: PreparedModel,
-        merge: ShadowMerge,
+        merge: ShadowPlan,
         lifetime: Lifetime,
         scenery: bool,
         fades: bool,
     ) -> ModelId {
         let gpu = self.gpu.clone();
-        let ShadowMerge {
-            groups,
-            slots,
-            merged,
-        } = merge;
         // The whole model is known before anything uploads, so a large one gets batch
         // pages of its own.
-        let reservation = self.meshes.reserve(&gpu, &prepared.meshes, &groups);
+        let reservation = self.meshes.reserve(&gpu, &prepared.meshes, &merge.groups);
         let mut entry_of = vec![None; prepared.parts.len()];
         // Whether a double-sided material draws each owned mesh, the only kind that
         // asks whether it is planar.
@@ -1615,9 +1691,10 @@ impl Renderer {
                 double_sided[index] |= part.material.side == Side::Double;
             }
         }
+        // The merged meshes stay until the casters are filled from them.
         let owned: Vec<u32> = prepared
             .meshes
-            .iter_mut()
+            .iter()
             .zip(reservation.owned)
             .zip(double_sided)
             .map(|((data, placement), double_sided)| {
@@ -1625,9 +1702,7 @@ impl Renderer {
             })
             .collect();
         let mut parts = Vec::with_capacity(prepared.parts.len());
-        // The parts' instance lists move into the entries: only the joints outlive
-        // registration.
-        for (prepared_index, part) in std::mem::take(&mut prepared.parts).into_iter().enumerate() {
+        for (prepared_index, part) in prepared.parts.iter().enumerate() {
             let material = self.materials.get_or_create(
                 &gpu,
                 &mut self.textures,
@@ -1683,50 +1758,71 @@ impl Renderer {
                 render_order: part.render_order,
                 frustum_culled: part.frustum_culled,
                 bounds: self.meshes.get(mesh).bounds,
-                instances: part.instances,
-                segments: part.segments,
-                cull: part.cull,
-                merged_shadow: merged[prepared_index],
+                // Moved in below, once the casters no longer read them.
+                instances: None,
+                segments: None,
+                cull: None,
+                merged_shadow: merge.merged[prepared_index],
                 fixed_shadow: shadow_merge_kind(&self.effects, &part.material)
                     != MergeKind::Separate,
             });
         }
-        let shadow_slots = slots
+        let (most_vertices, most_indices) = merge.largest();
+        let mut scratch = ShadowGroup {
+            vertices: Vec::with_capacity(most_vertices),
+            indices: Vec::with_capacity(most_indices),
+            ..ShadowGroup::default()
+        };
+        let mut shadow = Vec::with_capacity(merge.groups.len());
+        for (group, placement) in reservation.shadow.into_iter().enumerate() {
+            merge.fill(&prepared, group, &mut scratch);
+            let material = scratch.cutout.as_ref().map(|material| {
+                let index = self.materials.get_or_create(
+                    &gpu,
+                    &mut self.textures,
+                    &self.effects,
+                    material,
+                    false,
+                );
+                self.materials.get_mut(index).users += 1;
+                index
+            });
+            shadow.push(ShadowMesh {
+                range: self.meshes.shadow(&gpu, &scratch, placement),
+                pipeline: shadow_merged_index(scratch.side, material.is_some()),
+                material,
+                bounds: scratch.bounds,
+            });
+        }
+        drop(scratch);
+        drop(std::mem::take(&mut prepared.meshes));
+        // The parts' instance lists move into the entries: only the joints outlive
+        // registration.
+        for (prepared_index, part) in std::mem::take(&mut prepared.parts).into_iter().enumerate() {
+            if let Some(entry) = entry_of[prepared_index] {
+                let entry: &mut PartEntry = &mut parts[entry];
+                entry.instances = part.instances;
+                entry.segments = part.segments;
+                entry.cull = part.cull;
+            }
+        }
+        let shadow_slots = merge
+            .slots
             .iter()
             .map(|slot| entry_of[slot.part].map(|entry| (entry, slot.segment)))
             .collect();
-        let shadow = groups
-            .into_iter()
-            .zip(reservation.shadow)
-            .map(|(mut group, placement)| {
-                let material = group.cutout.as_ref().map(|material| {
-                    let index = self.materials.get_or_create(
-                        &gpu,
-                        &mut self.textures,
-                        &self.effects,
-                        material,
-                        false,
-                    );
-                    self.materials.get_mut(index).users += 1;
-                    index
-                });
-                ShadowMesh {
-                    range: self.meshes.shadow(&gpu, &mut group, placement),
-                    pipeline: shadow_merged_index(group.side, material.is_some()),
-                    material,
-                    bounds: group.bounds,
-                }
-            })
-            .collect();
+        let shadow_slot_groups = merge.slots.iter().map(|slot| slot.group).collect();
         let skeleton = PreparedModel {
             nodes: prepared.nodes,
             ..Default::default()
         };
         let (index, generation) = self.models.insert(ModelEntry {
             skeleton,
+            rest_joints: std::cell::OnceCell::new(),
             parts,
             shadow,
             shadow_slots,
+            shadow_slot_groups,
             owned_meshes: owned,
             lifetime,
             scenery,
@@ -1767,13 +1863,13 @@ impl Renderer {
     /// changes their merged shadow stays in the cached fixed-scenery shadow
     /// (`ModelEntry::still`) rather than being drawn again every frame.
     ///
-    /// It takes the tree to drop it once prepared, before the shadow merge and the
-    /// uploads: the merged parts copy its meshes, and the Wasm heap keeps its peak, so
-    /// the tree and its copies should not all be alive at once (a round's covers). Its
-    /// shadow merges in bounded groups ([`MAX_STILL_GROUP_VERTICES`]).
+    /// It takes the tree to drop each drawable as its merge takes it in
+    /// (`model::prepare_combined_owned`): the merged parts copy its meshes, and the Wasm
+    /// heap keeps its peak, so the tree and its copies should not all be alive at once
+    /// (a round's covers). Its shadow merges in bounded groups
+    /// ([`MAX_STILL_GROUP_VERTICES`]).
     pub fn add_combined_model(&mut self, root: Node, lifetime: Lifetime) -> ModelId {
-        let prepared = prepare_combined(&root, &mut self.interner);
-        drop(root);
+        let prepared = prepare_combined_owned(root, &mut self.interner);
         // Its groups split only where the cached fixed shadow will hold them: drawn
         // every frame (a Stress Grid's), each would be a draw.
         let effects = &self.effects;
@@ -1903,6 +1999,7 @@ impl Renderer {
             data: [0.0; 4],
             reflected: true,
             overrides: Vec::new(),
+            posed: 0,
             node_visible: Vec::new(),
             static_ranges: Vec::new(),
         });
@@ -1921,12 +2018,12 @@ impl Renderer {
     /// The CPU half of [`Self::add_scenery`]: the scenery prepared for upload and its
     /// shadow casters merged, so a caller building an arena over frames uploads it in a
     /// later one.
-    /// It takes the scenery: its meshes go once the batches hold their copies, before
-    /// the shadow merge copies the casters again, so a theme's 20 MB of source
-    /// geometry and every merge of it never all sit in the Wasm heap at once.
+    /// It takes the scenery: each source mesh goes as its batch takes it in
+    /// (`model::prepare_scenery_owned`), before the shadow merge copies the casters
+    /// again, so a theme's 20 MB of source geometry and every merge of it never all
+    /// sit in the Wasm heap at once.
     pub fn prepare_pending_scenery(&mut self, root: Node) -> PendingModel {
-        let mut prepared = prepare_scenery(&root, &mut self.interner);
-        drop(root);
+        let mut prepared = prepare_scenery_owned(root, &mut self.interner);
         self.cut(&mut prepared);
         let merge = self.merge_for(&prepared, true, usize::MAX);
         PendingModel { prepared, merge }
@@ -2049,10 +2146,18 @@ impl Renderer {
             }
             instance.overrides.resize(joints, None);
         }
+        let was_posed = instance.overrides[node].is_some();
         instance.overrides[node] = local;
+        match (was_posed, local.is_some()) {
+            (false, true) => instance.posed += 1,
+            (true, false) => instance.posed -= 1,
+            _ => {}
+        }
         // Scenery bakes its instance state into the static records.
         self.static_dirty |= instance.scenery;
-        self.static_shadow_dirty |= instance.still;
+        // A still instance's posed joints are left out of the cached shadow and
+        // drawn each frame: only starting or ending a pose changes the cached map.
+        self.static_shadow_dirty |= instance.still && was_posed != local.is_some();
     }
 
     pub fn set_node_visible(&mut self, id: InstanceId, node: usize, visible: bool) {
@@ -2336,6 +2441,7 @@ impl Renderer {
                         group: group as u32,
                         first: 0,
                         count: 1,
+                        cached: false,
                     });
                 }
             }
@@ -2514,28 +2620,56 @@ impl Renderer {
     }
 
     /// The tier's shader switch (`common.wgsl` `fine_detail`) and the scene's scale
-    /// against the canvas.
+    /// against the canvas. Only the reflection sets x ([`SKIP_BLOCKER_SEARCH`]).
     fn quality_uniform(&self) -> [f32; 4] {
         let fine_detail = if self.features.fine_detail { 1.0 } else { 0.0 };
         [0.0, fine_detail, 0.0, self.render_scale * self.scene_load]
     }
 
-    /// A view's uniform; `sky_rays` is its plain view projection, which the sky
-    /// inverts for view rays (the mirror's oblique one would bend them).
-    fn frame_uniform(
+    /// `shared` ([`Self::shared_frame_uniform`]) as one view's uniform; `sky_rays` is
+    /// its plain view projection, which the sky inverts for view rays (the mirror's
+    /// oblique one would bend them).
+    fn view_uniform(
         &self,
+        shared: &FrameUniform,
         view_projection: Mat4,
         view: Mat4,
         eye: Vec3,
         size: (u32, u32),
         sky_rays: Mat4,
     ) -> FrameUniform {
+        let world = view.inverse();
+        FrameUniform {
+            view_projection: view_projection.to_cols_array(),
+            view: view.to_cols_array(),
+            camera_position: [eye.x, eye.y, eye.z, self.time],
+            viewport: [
+                size.0 as f32,
+                size.1 as f32,
+                1.0 / size.0 as f32,
+                1.0 / size.1 as f32,
+            ],
+            camera_right: rgb4(world.x_axis.truncate().into(), 0.0),
+            camera_up: rgb4(world.y_axis.truncate().into(), 0.0),
+            // Zero, like the rest of the atmosphere's fields, while it is off.
+            sky_rays: if self.atmosphere.enabled {
+                sky_rays.inverse().to_cols_array()
+            } else {
+                [0.0; 16]
+            },
+            ..*shared
+        }
+    }
+
+    /// The fields of a frame uniform that every view shares (lights, fog, sky, the
+    /// sun's shadow and the atmosphere), worked out once a frame rather than per view:
+    /// their colours alone take about fifty `powf`.
+    fn shared_frame_uniform(&self) -> FrameUniform {
         let env = &self.environment;
         let shadow = self.shadow_camera();
         let shadow_matrix = Mat4::from_cols_array(&[
             0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.5, 0.0, 1.0,
         ]) * shadow.view_projection();
-        let world = view.inverse();
         let [penumbra_u, penumbra_v, penumbra_depth, penumbra_steps] =
             penumbra_terms(shadow_matrix, self.sun_shadow.map_size as f32);
         let mut point_lights = [[0.0; 8]; MAX_POINT_LIGHTS];
@@ -2582,11 +2716,9 @@ impl Renderer {
             ),
             None => ([0.0; 4], [0.0; 4]),
         };
+        // The view's own fields stay zero until `view_uniform` places it.
         FrameUniform {
-            view_projection: view_projection.to_cols_array(),
-            view: view.to_cols_array(),
             shadow_matrix: shadow_matrix.to_cols_array(),
-            camera_position: [eye.x, eye.y, eye.z, self.time],
             fog_color,
             fog_range,
             sky_color: rgb4(
@@ -2610,14 +2742,6 @@ impl Renderer {
                 self.sun_shadow.map_size as f32,
                 self.sun_shadow.radius,
             ],
-            viewport: [
-                size.0 as f32,
-                size.1 as f32,
-                1.0 / size.0 as f32,
-                1.0 / size.1 as f32,
-            ],
-            camera_right: rgb4(world.x_axis.truncate().into(), 0.0),
-            camera_up: rgb4(world.y_axis.truncate().into(), 0.0),
             point_lights,
             light_blocks,
             quality: self.quality_uniform(),
@@ -2625,12 +2749,13 @@ impl Renderer {
             penumbra_v,
             penumbra_depth,
             penumbra_steps,
-            ..self.atmosphere_uniform(sky_rays)
+            ..self.atmosphere_uniform()
         }
     }
 
-    /// The atmosphere's fields of a view uniform, all zero while it is off.
-    fn atmosphere_uniform(&self, sky_rays: Mat4) -> FrameUniform {
+    /// The atmosphere's fields of a view uniform, all zero while it is off; its view
+    /// rays (`sky_rays`) are each view's own.
+    fn atmosphere_uniform(&self) -> FrameUniform {
         let a = &self.atmosphere;
         if !a.enabled {
             return FrameUniform::zeroed();
@@ -2666,7 +2791,6 @@ impl Renderer {
             cloud_tiles: [slant.x, slant.y, drift_x, drift_z],
             bounce: rgb4(bounce.into(), 0.0),
             rim: rgb4(rim.into(), 0.0),
-            sky_rays: sky_rays.inverse().to_cols_array(),
             sky_zenith: rgb4(sky(a.zenith), 1.0),
             sky_horizon: rgb4(sky(a.horizon), a.sun_radius.cos()),
             sky_sun: rgb4(hex_to_linear_scaled(a.sun_glow, a.sun_glow_intensity), 0.0),
@@ -2821,8 +2945,7 @@ impl Renderer {
     fn write_view_uniforms(&mut self) {
         let views = self.view_uniforms();
         self.frame.write_views(&self.gpu, &views);
-        let output = self.output_uniform();
-        self.frame.write_output(&self.gpu, output);
+        self.write_output();
         if self.occlusion_on() {
             self.frame
                 .write_occlusion(&self.gpu, &self.occlusion_uniform());
@@ -2832,11 +2955,27 @@ impl Renderer {
         }
     }
 
+    /// Write the output pass's uniform when it differs from the one written last: it
+    /// changes with the theme, the quality, the canvas and a dialog's blur, not from
+    /// frame to frame.
+    fn write_output(&mut self) {
+        let output = self.output_uniform();
+        let written = self
+            .written_output
+            .is_some_and(|written| bytemuck::bytes_of(&written) == bytemuck::bytes_of(&output));
+        if !written {
+            self.frame.write_output(&self.gpu, output);
+            self.written_output = Some(output);
+        }
+    }
+
     /// The frame uniform of each view (`MAIN_VIEW`, `REFLECTION_VIEW`, `SHADOW_VIEW`).
     fn view_uniforms(&self) -> [FrameUniform; VIEW_COUNT] {
         let camera = self.camera();
         let size = self.scene_size();
-        let main = self.frame_uniform(
+        let shared = self.shared_frame_uniform();
+        let main = self.view_uniform(
+            &shared,
             camera.view_projection(),
             camera.view(),
             camera.position,
@@ -2844,7 +2983,8 @@ impl Renderer {
             camera.view_projection(),
         );
         let shadow_camera = self.shadow_camera();
-        let shadow = self.frame_uniform(
+        let shadow = self.view_uniform(
+            &shared,
             shadow_camera.view_projection(),
             shadow_camera.view(),
             shadow_camera.position,
@@ -2857,7 +2997,7 @@ impl Renderer {
                 let size = water.settings.reflection_size.max(1);
                 let rays = camera.projection() * view;
                 let mut mirrored =
-                    self.frame_uniform(projection * view, view, eye, (size, size), rays);
+                    self.view_uniform(&shared, projection * view, view, eye, (size, size), rays);
                 mirrored.haze_shape[2] *= REFLECTED_CLOUDS;
                 mirrored
             }
@@ -2869,6 +3009,11 @@ impl Renderer {
         // Only the main view renders at the dynamic scale.
         views[REFLECTION_VIEW].quality[3] = 1.0;
         views[SHADOW_VIEW].quality[3] = 1.0;
+        // The rippled reflection gets no blocker search for its shadows' sky fill,
+        // and no ground macro variation (`common.wgsl` `ground_macro`: its relief
+        // map's fetch), which moves its pixels by at most 1/255.
+        views[REFLECTION_VIEW].quality[0] = SKIP_BLOCKER_SEARCH;
+        views[REFLECTION_VIEW].ground = [0.0; 4];
         views
     }
 
@@ -2929,10 +3074,17 @@ impl Renderer {
             )
         {
             let world = view.inverse();
+            // Only the harbor's far water streaks its reflection (`water.wgsl`).
+            let reach = match water.settings.shore {
+                WaterShore::Basin { .. } => REFLECTION_SMEAR_REACH,
+                WaterShore::Creek => Vec2::ZERO,
+            };
+            self.reflection_scissor = bounds.scissor(water.settings.reflection_size.max(1), reach);
             // Cull with the plain projection: the oblique near plane also skews
             // the far plane, which would reject most of the reflected scene.
             let plain = camera.projection() * view;
-            reflection_shadow_view = Some(Frustum::from_view_projection(&plain));
+            // A shadow reaches the reflection only where its pass draws.
+            reflection_shadow_view = Some(bounds.widened(reach).frustum(plain));
             self.culls[REFLECTION_VIEW] = ViewCull {
                 active: true,
                 frustum: bounds.frustum(plain),
@@ -2952,9 +3104,12 @@ impl Renderer {
         let Self {
             instances,
             models,
+            classes,
             builder,
             joints,
             joint_visible,
+            joint_posed,
+            posed_groups,
             culls,
             shadow_reach,
             static_shadow_dirty,
@@ -2976,9 +3131,23 @@ impl Renderer {
             let Some(model) = models.at(instance.model) else {
                 continue;
             };
-            model
-                .skeleton
-                .joint_transforms(instance.world, &instance.overrides, joints);
+            // The same products `joint_transforms` would make again, bit for bit.
+            let at_rest =
+                instance.world == Mat4::IDENTITY && instance.overrides.iter().all(Option::is_none);
+            let joints: &[Mat4] = if at_rest {
+                model.rest_joints.get_or_init(|| {
+                    let mut rest = Vec::new();
+                    model
+                        .skeleton
+                        .joint_transforms(Mat4::IDENTITY, &[], &mut rest);
+                    rest
+                })
+            } else {
+                model
+                    .skeleton
+                    .joint_transforms(instance.world, &instance.overrides, joints);
+                joints
+            };
             joint_visible.clear();
             for (index, node) in model.skeleton.nodes.iter().enumerate() {
                 let parent = node.parent.is_none_or(|parent| joint_visible[parent]);
@@ -3019,7 +3188,19 @@ impl Renderer {
                                         && part.fixed_shadow
                                         && !faded)
                             }
-                            REFLECTION_VIEW => instance.reflected,
+                            // Instanced scenery that casts no shadow is detail
+                            // on the ground (Village's flowers and vegetable
+                            // beds), hidden from the mirror by the banks; the
+                            // meadow's tufts, which hold the reeds, stay.
+                            REFLECTION_VIEW => {
+                                instance.reflected
+                                    && !(model.scenery
+                                        && part.instances.is_some()
+                                        && !part.cast_shadow
+                                        && !classes
+                                            .at(part.class)
+                                            .is_some_and(|class| class.skips_occlusion))
+                            }
                             _ => true,
                         }
                 });
@@ -3184,11 +3365,20 @@ impl Renderer {
                             end - first,
                         );
                     };
+                    // A combined model's merged parts sit at its root, at rest at the
+                    // origin: their segments' bounds are already where they stand.
+                    let moved = transform != Mat4::IDENTITY;
                     for segment in segments {
-                        let shown = joint_visible[segment.node];
-                        let sphere = segment.bounds.transformed(&transform);
+                        // A hidden joint's segment (a destroyed cover's) shows in no view.
+                        let sphere = joint_visible[segment.node].then(|| {
+                            if moved {
+                                segment.bounds.transformed(&transform)
+                            } else {
+                                segment.bounds
+                            }
+                        });
                         for (view, run) in runs.iter_mut().enumerate() {
-                            if shown && in_view(view, &sphere) {
+                            if sphere.as_ref().is_some_and(|sphere| in_view(view, sphere)) {
                                 match run {
                                     Some((_, end)) if *end == segment.indices.start => {
                                         *end = segment.indices.end;
@@ -3266,56 +3456,101 @@ impl Renderer {
                                 instance.model,
                                 group,
                                 MergedBase::Static(0),
+                                *cache_static_shadow,
                             ));
                         }
                     }
                 } else {
                     // A still model's shadow is in the cached map until something of
                     // it changes; like the scenery's, it must then cover every camera.
+                    // Its posed joints stay out of the cached map and draw into each
+                    // frame's: the depth both leave is the same.
                     let cached = model.still && *cache_static_shadow;
-                    if cached && !*static_shadow_dirty {
-                        continue;
+                    let posed = cached && instance.posed > 0;
+                    if posed {
+                        joint_posed.clear();
+                        for (index, node) in model.skeleton.nodes.iter().enumerate() {
+                            let parent = node.parent.is_some_and(|parent| joint_posed[parent]);
+                            let own = instance.overrides.get(index).is_some_and(Option::is_some);
+                            joint_posed.push(parent || own);
+                        }
                     }
-                    let first = merged_records.len();
-                    let mut sphere: Option<Sphere> = None;
-                    for slot in &model.shadow_slots {
-                        // A segment hides with its fixed joint; its vertices lie in
-                        // its part's space.
-                        let posed = slot.map(|(index, segment)| {
-                            let part = &model.parts[index];
-                            match segment.and_then(|s| part.segments.as_ref().map(|all| &all[s])) {
-                                Some(segment) => (part, segment.node, segment.bounds),
-                                None => (part, part.node, part.bounds),
-                            }
-                        });
-                        let record = match posed {
-                            Some((part, node, bounds))
-                                if joint_visible[part.node] && joint_visible[node] =>
+                    let mut block = |slots: PosedSlots, into_cache: bool| {
+                        let first = merged_records.len();
+                        let mut sphere: Option<Sphere> = None;
+                        if slots == PosedSlots::Posed {
+                            posed_groups.clear();
+                            posed_groups.resize(model.shadow.len(), false);
+                        }
+                        for (slot_index, slot) in model.shadow_slots.iter().enumerate() {
+                            // A segment hides with its fixed joint; its vertices lie in
+                            // its part's space.
+                            let placed = slot.map(|(index, segment)| {
+                                let part = &model.parts[index];
+                                match segment
+                                    .and_then(|s| part.segments.as_ref().map(|all| &all[s]))
+                                {
+                                    Some(segment) => (part, segment.node, segment.bounds),
+                                    None => (part, part.node, part.bounds),
+                                }
+                            });
+                            let record = match placed {
+                                Some((part, node, bounds))
+                                    if joint_visible[part.node]
+                                        && joint_visible[node]
+                                        && match slots {
+                                            PosedSlots::All => true,
+                                            PosedSlots::Still => !joint_posed[part.node],
+                                            PosedSlots::Posed => joint_posed[part.node],
+                                        } =>
+                                {
+                                    let world = joints[part.node] * part.local;
+                                    let bounds = bounds.transformed(&world);
+                                    sphere = Some(sphere.map_or(bounds, |s| s.union(&bounds)));
+                                    if slots == PosedSlots::Posed {
+                                        posed_groups
+                                            [model.shadow_slot_groups[slot_index] as usize] = true;
+                                    }
+                                    InstanceRecord::new(&world, tint, instance.data)
+                                }
+                                _ => ZERO_RECORD,
+                            };
+                            merged_records.push(record);
+                        }
+                        match sphere {
+                            Some(sphere)
+                                if shadow.intersects_sphere(&sphere)
+                                    && (into_cache || shadow_reach.reaches(&sphere)) =>
                             {
-                                let world = joints[part.node] * part.local;
-                                let bounds = bounds.transformed(&world);
-                                sphere = Some(sphere.map_or(bounds, |s| s.union(&bounds)));
-                                InstanceRecord::new(&world, tint, instance.data)
+                                for (group, mesh) in model.shadow.iter().enumerate() {
+                                    if slots == PosedSlots::Posed && !posed_groups[group] {
+                                        continue;
+                                    }
+                                    merged_items.push(MergedItem::new(
+                                        mesh,
+                                        instance.model,
+                                        group,
+                                        MergedBase::Dynamic(first as u32),
+                                        into_cache,
+                                    ));
+                                }
                             }
-                            _ => ZERO_RECORD,
-                        };
-                        merged_records.push(record);
-                    }
-                    match sphere {
-                        Some(sphere)
-                            if shadow.intersects_sphere(&sphere)
-                                && (cached || shadow_reach.reaches(&sphere)) =>
-                        {
-                            for (group, mesh) in model.shadow.iter().enumerate() {
-                                merged_items.push(MergedItem::new(
-                                    mesh,
-                                    instance.model,
-                                    group,
-                                    MergedBase::Dynamic(first as u32),
-                                ));
+                            _ => merged_records.truncate(first),
+                        }
+                    };
+                    match (cached, posed) {
+                        (false, _) => block(PosedSlots::All, false),
+                        (true, false) => {
+                            if *static_shadow_dirty {
+                                block(PosedSlots::All, true);
                             }
                         }
-                        _ => merged_records.truncate(first),
+                        (true, true) => {
+                            if *static_shadow_dirty {
+                                block(PosedSlots::Still, true);
+                            }
+                            block(PosedSlots::Posed, false);
+                        }
                     }
                 }
             }
@@ -3327,12 +3562,7 @@ impl Renderer {
             .finish(base, &mut self.views, [main, main, shadow]);
         self.finish_merged(base + self.builder.records.len() as u32);
         self.merged_draws.retain(|draw| {
-            if self.cache_static_shadow
-                && self
-                    .models
-                    .at(draw.model)
-                    .is_some_and(|model| model.scenery || model.still)
-            {
+            if draw.cached {
                 self.static_merged_draws.push(*draw);
                 false
             } else {
@@ -3356,7 +3586,11 @@ impl Renderer {
                 MergedBase::Dynamic(offset) => dynamic + offset,
             });
             match self.merged_draws.last_mut() {
-                Some(last) if last.model == item.model && last.group == item.group => {
+                Some(last)
+                    if last.model == item.model
+                        && last.group == item.group
+                        && last.cached == item.cached =>
+                {
                     last.count += 1;
                 }
                 _ => self.merged_draws.push(MergedDraw {
@@ -3364,6 +3598,7 @@ impl Renderer {
                     group: item.group,
                     first: at,
                     count: 1,
+                    cached: item.cached,
                 }),
             }
         }
@@ -3525,6 +3760,7 @@ impl Renderer {
             rebuild_static: copy_static && self.static_shadow_dirty,
             copy_static,
             reflection,
+            reflection_scissor: self.reflection_scissor,
             // Warm-up draws every pass, so their pipelines are ready either way.
             sky: warm_up || (self.atmosphere.enabled && !self.debug_off.sky),
             bloom: warm_up || (self.bloom_on() && !self.debug_off.bloom),

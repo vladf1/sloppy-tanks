@@ -13,7 +13,10 @@
 //! world model's sync and the brain), and the wall clock times the same calls. The host's
 //! work is counted apart. `commands` hashes every text a pilot sends (joins and inputs),
 //! so two builds that play the seed the same way print the same number: a change meant to
-//! leave the pilots' play alone must keep it. Then `sync` replays the scenes the first
+//! leave the pilots' play alone must keep it. `prediction` counts the pilots' own-hull
+//! prediction while measured: snapshots that confirmed it, replays, and the physics ticks
+//! stepped in replays and in the present, which unlike the times do not depend on what
+//! else the machine runs. Then `sync` replays the scenes the first
 //! pilot displayed through a fresh `WorldModel` and times its `sync` alone, the part of a
 //! frame the model's refresh costs. Manual evidence, not a CI gate.
 
@@ -128,7 +131,40 @@ struct Room {
     scenes: Vec<RenderState>,
 }
 
+/// The pilots' own-hull prediction counts, summed: physics steps, unlike times, do not
+/// depend on what else the machine runs.
+#[derive(Clone, Copy, Default)]
+struct PredictionCounts {
+    confirmed: u64,
+    replays: u64,
+    replayed_ticks: u64,
+    advanced_ticks: u64,
+}
+
+impl PredictionCounts {
+    fn since(&self, before: &Self) -> Self {
+        Self {
+            confirmed: self.confirmed.saturating_sub(before.confirmed),
+            replays: self.replays.saturating_sub(before.replays),
+            replayed_ticks: self.replayed_ticks.saturating_sub(before.replayed_ticks),
+            advanced_ticks: self.advanced_ticks.saturating_sub(before.advanced_ticks),
+        }
+    }
+}
+
 impl Room {
+    fn prediction(&self) -> PredictionCounts {
+        let mut counts = PredictionCounts::default();
+        for seat in &self.seats {
+            let stats = seat.pilot.prediction_stats();
+            counts.confirmed += stats.confirmed;
+            counts.replays += stats.replays;
+            counts.replayed_ticks += stats.replayed_ticks;
+            counts.advanced_ticks += stats.advanced_ticks;
+        }
+        counts
+    }
+
     fn new(seed: u32, latency: f64) -> Self {
         let mut token = 0;
         Self {
@@ -398,9 +434,11 @@ fn main() {
                 .is_some()
         })
         .count();
+    let before = room.prediction();
     room.measuring = true;
     room.run(seconds * 1000.0);
     room.measuring = false;
+    let prediction = room.prediction().since(&before);
 
     // The model's refresh alone, over the first pilot's displayed scenes.
     let mut sync = Cost::default();
@@ -447,6 +485,14 @@ fn main() {
         "pilotBytes": room.pilots.bytes,
         "hostMsPerSecond": room.host_cost.nanos as f64 / 1e6 / seconds,
         "commands": format!("{:016x}", room.commands.finish()),
+        "prediction": {
+            "confirmed": prediction.confirmed,
+            "replays": prediction.replays,
+            "replayedTicks": prediction.replayed_ticks,
+            "advancedTicks": prediction.advanced_ticks,
+            "stepsPerFrame": (prediction.replayed_ticks + prediction.advanced_ticks) as f64
+                / room.frames.max(1) as f64,
+        },
         "sends": room.sends,
         "sync": {
             "calls": syncs,

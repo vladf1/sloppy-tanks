@@ -707,9 +707,8 @@ fn an_own_shell_strikes_near_cover_close_to_when_it_is_drawn_there() {
     );
 }
 
-#[test]
-fn a_pushed_drum_is_drawn_ahead_of_the_hull_and_handed_back_without_a_jump() {
-    let (mut net, alice, tank_id) = alone_with_a_clear_lane();
+/// Stands an unbreakable drum 6 m down Alice's lane; returns its id.
+fn drum_down_the_lane(net: &mut Network, alice: usize, tank_id: u32) -> u32 {
     let aim = net.peers[alice].input.aim_angle;
     let sim = net.host.simulation.as_mut().unwrap();
     let from = sim
@@ -728,7 +727,14 @@ fn a_pushed_drum_is_drawn_ahead_of_the_hull_and_handed_back_without_a_jump() {
         timber_bays: None,
         house_plan: None,
     });
-    let drum_id = sim.covers[index].id;
+    sim.covers[index].id
+}
+
+#[test]
+fn a_pushed_drum_is_drawn_ahead_of_the_hull_and_handed_back_without_a_jump() {
+    let (mut net, alice, tank_id) = alone_with_a_clear_lane();
+    let aim = net.peers[alice].input.aim_angle;
+    let drum_id = drum_down_the_lane(&mut net, alice, tank_id);
     net.run(500.0);
     net.peers[alice].recording = true;
     net.peers[alice].input.move_x = aim.sin();
@@ -769,6 +775,48 @@ fn a_pushed_drum_is_drawn_ahead_of_the_hull_and_handed_back_without_a_jump() {
         largest < 0.25,
         "the drum never jumps between frames: {largest} m"
     );
+}
+
+#[test]
+fn a_resting_drum_near_the_hull_costs_no_replay_until_the_hull_pushes_it() {
+    let (mut net, alice, tank_id) = alone_with_a_clear_lane();
+    let aim = net.peers[alice].input.aim_angle;
+    drum_down_the_lane(&mut net, alice, tank_id);
+    net.run(500.0);
+    let counts = |net: &Network| {
+        let stats = net.peers[alice].client.prediction_stats();
+        (stats.confirmed, stats.replays)
+    };
+    // The drum rests 6 m away, where it stands in the predicted world as in the scene:
+    // each snapshot confirms the idle hull, replaying nothing.
+    let (confirmed, replays) = counts(&net);
+    net.run(1000.0);
+    let (idle_confirmed, idle_replays) = counts(&net);
+    assert_eq!(idle_replays, replays, "the resting drum replays nothing");
+    assert!(
+        idle_confirmed - confirmed > 30,
+        "{}",
+        idle_confirmed - confirmed
+    );
+    // Driven into, it is pushed in the predicted world, and pushed again from where the
+    // host has it by every snapshot's replay, so the hull barely corrects.
+    net.peers[alice].input.move_x = aim.sin();
+    net.peers[alice].input.move_z = aim.cos();
+    net.run(1500.0);
+    let (_, pushed_replays) = counts(&net);
+    let stats = net.peers[alice].client.stats(net.now);
+    eprintln!(
+        "{} snapshots confirmed by the resting drum, {} replays pushing it, largest \
+         correction {:.4} m",
+        idle_confirmed - confirmed,
+        pushed_replays - idle_replays,
+        stats.correction_max_m
+    );
+    assert!(
+        pushed_replays - idle_replays > 20,
+        "pushing the drum replays"
+    );
+    assert!(stats.correction_max_m < 0.05, "{stats:?}");
 }
 
 fn percentile_of(values: &mut [f64], fraction: f64) -> f64 {

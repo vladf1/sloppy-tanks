@@ -2,7 +2,8 @@
 
 use std::cmp::Ordering;
 
-use rapier3d::parry::shape::Ball;
+use rapier3d::parry::bounding_volume::BoundingVolume;
+use rapier3d::parry::shape::{Ball, Shape};
 use rapier3d::prelude::Pose;
 
 use super::ammunition::can_collect_ammo;
@@ -32,7 +33,7 @@ const PREFERRED_AMMO_DISTANCE_BONUS: f64 = 3.0;
 const HUMVEE_CROWD_RADIUS: f64 = 14.0;
 const HUMVEE_CROWD_PENALTY: f64 = 12.0;
 
-// Shared across sequential bot decisions; order remains the broad phase's reported order.
+// Shared across sequential bot decisions; between equal scores the broad phase's order decides.
 #[derive(Default)]
 pub(crate) struct TargetScratch {
     enemies: Vec<usize>,
@@ -40,6 +41,16 @@ pub(crate) struct TargetScratch {
     scores: Vec<f64>,
     ranked: Vec<usize>,
     pickups: Vec<usize>,
+    /// The enemy the last decision chose on seeing it: a sight line from the bot to it
+    /// held (`Simulation::visible`), so the same tick's sight check need not cast it again.
+    sighted: Option<usize>,
+}
+
+impl TargetScratch {
+    /// The enemy the decision just made chose on seeing it, if it did; taken once.
+    pub(crate) fn take_sighted(&mut self) -> Option<usize> {
+        self.sighted.take()
+    }
 }
 
 /// A shell from an enemy makes a bot reconsider on its next tick, favoring the shooter even
@@ -71,6 +82,73 @@ pub fn notice_hit(
     }
 }
 
+/// List in `enemies`, in the tanks' order, the living tanks not of `team` whose hulls meet
+/// `sight` at `eye`: exactly those Rapier's `intersect_shape` over the tank query reports.
+/// That query walks the broad phase's tree to the leaves whose boxes meet the sight's box
+/// (a parent's box holds its children's, so a leaf's own box decides), keeps the colliders
+/// its filter accepts and tests each hull against the sight; this tests each enemy's
+/// collider the same way, through the box of its own leaf, without walking the tree past
+/// cover and debris.
+fn enemies_in_sight(
+    simulation: &Simulation,
+    eye: Pose,
+    sight: &Ball,
+    team: Team,
+    enemies: &mut Vec<usize>,
+) {
+    let pipeline = simulation
+        .world
+        .query_pipeline_with_filter(query_filter(group::TANK_QUERY));
+    let reach = sight.compute_aabb(&eye);
+    for (index, tank) in simulation.tanks.iter().enumerate() {
+        if !tank.alive || tank.team == team {
+            continue;
+        }
+        let Some(collider) = pipeline.colliders.get(tank.collider) else {
+            continue;
+        };
+        let in_reach = pipeline
+            .bvh
+            .leaf_node(tank.collider.into_raw_parts().0)
+            .is_some_and(|leaf| leaf.aabb().intersects(&reach));
+        if in_reach
+            && pipeline.filter.test(pipeline.bodies, tank.collider, collider)
+            && pipeline
+                .dispatcher
+                .intersection_test(&eye.inv_mul(collider.position()), sight, collider.shape())
+                .is_ok_and(|hit| hit.intersecting)
+        {
+            enemies.push(index);
+        }
+    }
+    if cfg!(debug_assertions) {
+        let mut reported = Vec::new();
+        enemies_in_sight_by_broad_phase(simulation, eye, sight, team, &mut reported);
+        reported.sort_unstable();
+        assert_eq!(*enemies, reported, "the broad phase sees the same enemies");
+    }
+}
+
+/// [`enemies_in_sight`] in the order the broad phase reports them.
+fn enemies_in_sight_by_broad_phase(
+    simulation: &Simulation,
+    eye: Pose,
+    sight: &Ball,
+    team: Team,
+    enemies: &mut Vec<usize>,
+) {
+    for (handle, _) in simulation
+        .world
+        .intersect_shape(eye, sight, query_filter(group::TANK_QUERY))
+    {
+        if let Some(enemy) = simulation.tanks.iter().position(|candidate| {
+            candidate.alive && candidate.team != team && candidate.collider == handle
+        }) {
+            enemies.push(enemy);
+        }
+    }
+}
+
 /// Choose a target, retreat/pickup/patrol goal and route; called only on decision ticks.
 pub fn update_bot_goal(
     simulation: &mut Simulation,
@@ -95,9 +173,8 @@ pub fn update_bot_goal(
     simulation.tanks[tank_index].brain.decision = simulation
         .rng
         .range(DECISION_MIN_SECONDS, DECISION_MAX_SECONDS);
-    // Rapier broad phase gathers local actors; team and perception rules are controller-level
-    // filters. The group filter skips cover and debris.
     let sight = Ball::new(profile.sight as f32);
+    let eye = Pose::from_translation(vector(position3.x, position3.y, position3.z));
     let mut scratch = std::mem::take(&mut simulation.bot_targets);
     let TargetScratch {
         enemies,
@@ -106,23 +183,6 @@ pub fn update_bot_goal(
         ranked,
         ..
     } = &mut scratch;
-    enemies.clear();
-    for (handle, _) in simulation.world.intersect_shape(
-        Pose::from_translation(vector(position3.x, position3.y, position3.z)),
-        &sight,
-        query_filter(group::TANK_QUERY),
-    ) {
-        if let Some(enemy) = simulation.tanks.iter().position(|candidate| {
-            candidate.alive && candidate.team != team && candidate.collider == handle
-        }) {
-            enemies.push(enemy);
-        }
-    }
-    if let Some(attacker) = attacker
-        && !enemies.contains(&attacker)
-    {
-        enemies.push(attacker);
-    }
     let seen = |simulation: &Simulation, enemy: usize| {
         aggressive || simulation.visible(position, simulation.tank_planar(enemy))
     };
@@ -140,48 +200,84 @@ pub fn update_bot_goal(
                 1.0
             }
     };
-    let target = if kind == VehicleKind::Humvee {
-        // A HMMWV avoids crowds, so each score counts the other visible threats nearby.
-        threats.clear();
-        threats.extend(
-            enemies
+    // The enemies in sight range are listed in the tanks' order, which decides only between
+    // equal scores. Their order was the broad phase's, so where scores tie the choice is
+    // made again from the broad phase's list; sight lines take nothing from the match.
+    let mut broad_phase_order = false;
+    let target = loop {
+        enemies.clear();
+        if broad_phase_order {
+            enemies_in_sight_by_broad_phase(simulation, eye, &sight, team, enemies);
+        } else {
+            enemies_in_sight(simulation, eye, &sight, team, enemies);
+        }
+        if let Some(attacker) = attacker
+            && !enemies.contains(&attacker)
+        {
+            enemies.push(attacker);
+        }
+        let (target, tied) = if kind == VehicleKind::Humvee {
+            // A HMMWV avoids crowds, so each score counts the other visible threats nearby.
+            threats.clear();
+            threats.extend(
+                enemies
+                    .iter()
+                    .copied()
+                    .filter(|&enemy| seen(simulation, enemy)),
+            );
+            scores.clear();
+            scores.extend(threats.iter().map(|&candidate| {
+                let crowd = threats
+                    .iter()
+                    .filter(|&&other| {
+                        other != candidate
+                            && distance(
+                                simulation.tank_planar(other),
+                                simulation.tank_planar(candidate),
+                            ) < HUMVEE_CROWD_RADIUS
+                    })
+                    .count();
+                closeness(simulation, candidate) - crowd as f64 * HUMVEE_CROWD_PENALTY
+            }));
+            let best = best_by(0..threats.len(), |&index| scores[index]);
+            // best_by keeps the first of equal highest scores.
+            let tied = best.is_some_and(|best| {
+                scores.iter().filter(|&&score| score == scores[best]).count() > 1
+            });
+            (best.map(|index| threats[index]), tied)
+        } else {
+            // Other scores ignore the rest of the threats, so sight lines are tested from the
+            // best score down (ties in listed order, as best_by keeps them). The first visible
+            // enemy is best_by's choice, without a ray to every enemy in sight range.
+            scores.clear();
+            scores.extend(enemies.iter().map(|&enemy| closeness(simulation, enemy)));
+            ranked.clear();
+            ranked.extend(0..enemies.len());
+            ranked.sort_unstable_by(|&a, &b| {
+                scores[b]
+                    .partial_cmp(&scores[a])
+                    .unwrap_or(Ordering::Equal)
+                    .then(a.cmp(&b))
+            });
+            // Distinct scores rank the same whatever order the enemies are listed in.
+            let tied = scores.iter().any(|score| score.is_nan())
+                || ranked
+                    .windows(2)
+                    .any(|pair| scores[pair[0]] == scores[pair[1]]);
+            let target = ranked
                 .iter()
                 .copied()
-                .filter(|&enemy| seen(simulation, enemy)),
-        );
-        best_by(threats.iter().copied(), |&candidate| {
-            let crowd = threats
-                .iter()
-                .filter(|&&other| {
-                    other != candidate
-                        && distance(
-                            simulation.tank_planar(other),
-                            simulation.tank_planar(candidate),
-                        ) < HUMVEE_CROWD_RADIUS
-                })
-                .count();
-            closeness(simulation, candidate) - crowd as f64 * HUMVEE_CROWD_PENALTY
-        })
-    } else {
-        // Other scores ignore the rest of the threats, so sight lines are tested from the best
-        // score down (ties in reported order, as best_by keeps them). The first visible enemy is
-        // best_by's choice, without a ray to every enemy in sight range.
-        scores.clear();
-        scores.extend(enemies.iter().map(|&enemy| closeness(simulation, enemy)));
-        ranked.clear();
-        ranked.extend(0..enemies.len());
-        ranked.sort_unstable_by(|&a, &b| {
-            scores[b]
-                .partial_cmp(&scores[a])
-                .unwrap_or(Ordering::Equal)
-                .then(a.cmp(&b))
-        });
-        ranked
-            .iter()
-            .copied()
-            .find(|&index| seen(simulation, enemies[index]))
-            .map(|index| enemies[index])
+                .find(|&index| seen(simulation, enemies[index]))
+                .map(|index| enemies[index]);
+            (target, tied)
+        };
+        if !tied || broad_phase_order {
+            break target;
+        }
+        broad_phase_order = true;
     };
+    // An aggressive bot's choice took no sight line.
+    scratch.sighted = target.filter(|_| !aggressive);
     simulation.bot_targets = scratch;
     let tuning = enemy_difficulty(simulation, &simulation.tanks[tank_index]);
     let react_to = |simulation: &mut Simulation, target_id: u32| {

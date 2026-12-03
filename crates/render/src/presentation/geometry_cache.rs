@@ -284,10 +284,13 @@ mod page {
         let encoded = encode(root, key);
         let buffer = ArrayBuffer::new(encoded.len() as u32);
         let view = Uint8Array::new(&buffer);
-        view.subarray(0, encoded.structure.len() as u32)
-            .copy_from(&encoded.structure);
-        let mut at = encoded.structure.len();
-        for slice in &encoded.data {
+        let mut at = 0;
+        for slice in encoded
+            .structure
+            .iter()
+            .map(Vec::as_slice)
+            .chain(encoded.data.iter().copied())
+        {
             if !slice.is_empty() {
                 view.subarray(at as u32, (at + slice.len()) as u32)
                     .copy_from(slice);

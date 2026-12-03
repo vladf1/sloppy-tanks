@@ -120,7 +120,7 @@ pub fn hud(
     if critical {
         // A slow red pulse at the screen's edges while the hull is critical.
         let beat = ((time / 1.6 * std::f64::consts::TAU).cos() * 0.5 + 0.5) as f32;
-        paint::vignette(
+        paint::frame_vignette(
             &painter,
             viewport,
             vec2(0.8, 0.75),
@@ -134,7 +134,7 @@ pub fn hud(
     }
     if let Some(age) = state.hit_flash.filter(|_| playing) {
         // A hit flashes the screen's rim, never the middle where the fight is.
-        paint::vignette(
+        paint::frame_vignette(
             &painter,
             viewport,
             vec2(0.85, 0.8),

@@ -722,6 +722,41 @@ async fn shutdown_resets_live_rooms() {
     assert_eq!(reset["reason"], "server-restart");
 }
 
+/// The room task waits on its timer and its inbox at once: a socket that keeps sending
+/// must not keep the timer from stepping the round, nor a step leave it unarmed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_round_keeps_stepping_while_its_player_keeps_sending() {
+    // Half a second of ticks, a ping every other one (under the host's message rate).
+    const SNAPSHOTS: usize = 30;
+    let (server, base, _) = start().await;
+    let mut player = open(&base, "BUSYROOM", &[]).await.client();
+    player.send(&join("player")).await;
+    player.next("welcome").await;
+    let round = player.next("lobby").await["roundId"].as_u64().unwrap();
+    player
+        .send(&format!(r#"{{"type":"start","roundId":{round}}}"#))
+        .await;
+    let mut snapshots = 0;
+    while snapshots < SNAPSHOTS {
+        match player.event().await {
+            Some((Event::Binary(_), _)) => {
+                snapshots += 1;
+                if snapshots % 2 == 0 {
+                    player
+                        .send(&format!(
+                            r#"{{"type":"ping","roundId":{round},"t":{snapshots}}}"#
+                        ))
+                        .await;
+                }
+            }
+            Some((Event::Close(code, reason), _)) => panic!("closed with {code:?} {reason}"),
+            Some(_) => {}
+            None => panic!("the connection ended"),
+        }
+    }
+    server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_independent_client_without_deflate_gets_plain_frames() {
     let (server, base, _) = start().await;

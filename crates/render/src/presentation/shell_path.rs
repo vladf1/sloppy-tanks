@@ -49,23 +49,27 @@ impl Leg {
     }
 }
 
-/// A box on the ground plane: its centre, its yaw (the game's bearing of its local +z)
-/// and its half extents along its local x and z.
+/// Slack (m²) on the squared reach a leg must come within to test a cover's box: far
+/// above the rounding of the box test itself, so it never skips a box the leg enters.
+const NEAR_SLACK: f64 = 1e-6;
+
+/// A box on the ground plane: its centre, the sine and cosine of its yaw (the game's
+/// bearing of its local +z) and its half extents along its local x and z.
 struct Footprint {
     center: (f64, f64),
-    yaw: f64,
+    turn: (f64, f64),
     half: (f64, f64),
 }
 
 impl Footprint {
     fn local(&self, (x, z): (f64, f64)) -> (f64, f64) {
         let (dx, dz) = (x - self.center.0, z - self.center.1);
-        let (sin, cos) = self.yaw.sin_cos();
+        let (sin, cos) = self.turn;
         (dx * cos - dz * sin, dx * sin + dz * cos)
     }
 
     fn world_direction(&self, (x, z): (f64, f64)) -> (f64, f64) {
-        let (sin, cos) = self.yaw.sin_cos();
+        let (sin, cos) = self.turn;
         (x * cos + z * sin, -x * sin + z * cos)
     }
 
@@ -104,6 +108,17 @@ impl Footprint {
     }
 }
 
+/// A cover's box centre and half extents, which its turn leaves as they are.
+fn cover_box(cover: &RenderCover) -> ((f64, f64), (f64, f64)) {
+    (
+        (cover.position.x, cover.position.z),
+        (
+            cover.w / 2.0 + SHELL_HIT_RADIUS,
+            cover.d / 2.0 + SHELL_HIT_RADIUS,
+        ),
+    )
+}
+
 fn cover_footprint(cover: &RenderCover) -> Footprint {
     let rotation = glam::DQuat::from_xyzw(
         cover.rotation.x,
@@ -112,15 +127,28 @@ fn cover_footprint(cover: &RenderCover) -> Footprint {
         cover.rotation.w,
     );
     let forward = rotation * DVec3::Z;
+    // A planned house's structure turns its box past its square body.
+    let yaw = forward.x.atan2(forward.z) + structure_turn(cover.kind, cover.house_plan);
+    let (center, half) = cover_box(cover);
     Footprint {
-        center: (cover.position.x, cover.position.z),
-        // A planned house's structure turns its box past its square body.
-        yaw: forward.x.atan2(forward.z) + structure_turn(cover.kind, cover.house_plan),
-        half: (
-            cover.w / 2.0 + SHELL_HIT_RADIUS,
-            cover.d / 2.0 + SHELL_HIT_RADIUS,
-        ),
+        center,
+        turn: yaw.sin_cos(),
+        half,
     }
+}
+
+/// Whether the segment from `a` to `b` comes within reach of the box of `center` and
+/// `half` extents, whatever its turn: within its corners' distance of the centre (and
+/// [`NEAR_SLACK`]). A leg passes most covers far off, which then skip turning their box
+/// into its frame.
+fn passes_near(center: (f64, f64), half: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+    let along =
+        (((center.0 - a.0) * dx + (center.1 - a.1) * dz) / (dx * dx + dz * dz)).clamp(0.0, 1.0);
+    let (x, z) = (a.0 + dx * along - center.0, a.1 + dz * along - center.1);
+    let squared = x * x + z * z;
+    // A leg of no length (NaN) is tested in full.
+    squared.is_nan() || squared <= half.0 * half.0 + half.1 * half.1 + NEAR_SLACK
 }
 
 /// A hull's hit box (`hitboxes::hit_shape`) about its measured centre.
@@ -133,7 +161,7 @@ fn hull_footprint(tank: &RenderTank) -> Footprint {
             tank.position.x + cx * cos + cz * sin,
             tank.position.z - cx * sin + cz * cos,
         ),
-        yaw: tank.heading,
+        turn: (sin, cos),
         half: (
             hull.size.x / 2.0 + SHELL_HIT_RADIUS,
             hull.size.z / 2.0 + SHELL_HIT_RADIUS,
@@ -172,6 +200,10 @@ pub fn trace(
             .covers
             .iter()
             .filter(|cover| cover.alive && cover.position.y + cover.h / 2.0 >= SIGHT_HEIGHT)
+            .filter(|cover| {
+                let (center, half) = cover_box(cover);
+                passes_near(center, half, start, end)
+            })
             .filter_map(|cover| {
                 let (t, normal) = cover_footprint(cover).entry(start, end)?;
                 Some((t, Hit::Cover(normal)))
@@ -427,5 +459,50 @@ mod tests {
         assert!(legs[1].end.1 < -5.0 && legs[2].end.1 > 5.0, "{legs:?}");
         // The last bounce spent, the wall it meets takes the shell.
         assert_eq!(legs[MAX_LEGS - 1].stop, Stop::Cover);
+    }
+
+    /// The trace tests a cover's box only when a leg comes within its corners' reach:
+    /// over many turned boxes and legs, every box a leg enters is one it reaches, and
+    /// most far ones are skipped.
+    #[test]
+    fn a_leg_reaches_every_box_it_enters() {
+        // A fixed stream of numbers in 0..1 (an LCG), so the cases are the same each run.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let (mut entered, mut skipped) = (0, 0);
+        for _ in 0..200_000 {
+            let center = (next() * 40.0 - 20.0, next() * 40.0 - 20.0);
+            let half = (next() * 6.0 + 0.1, next() * 6.0 + 0.1);
+            let footprint = Footprint {
+                center,
+                turn: (next() * std::f64::consts::TAU).sin_cos(),
+                half,
+            };
+            let a = (next() * 60.0 - 30.0, next() * 60.0 - 30.0);
+            // Some legs graze a corner: aimed at one, ending near it.
+            let b = if next() < 0.5 {
+                let corner = footprint.world_direction((half.0, half.1));
+                let reach = 1.0 + (next() - 0.5) * 1e-9;
+                (
+                    a.0 + (center.0 + corner.0 - a.0) * reach,
+                    a.1 + (center.1 + corner.1 - a.1) * reach,
+                )
+            } else {
+                (next() * 60.0 - 30.0, next() * 60.0 - 30.0)
+            };
+            let near = passes_near(center, half, a, b);
+            if footprint.entry(a, b).is_some() {
+                entered += 1;
+                assert!(near, "{center:?} {half:?} {a:?} {b:?}");
+            } else if !near {
+                skipped += 1;
+            }
+        }
+        assert!(entered > 10_000 && skipped > 50_000, "{entered} {skipped}");
     }
 }

@@ -909,6 +909,9 @@ struct FragmentView {
     /// seconds), for it to grow out of the falling wreck ([`LOOSE_EMERGE`]); None
     /// for every other piece.
     emerges_from: Option<f64>,
+    /// The colour a piece's tint was last set from, which a fragment keeps for life:
+    /// set again only when it differs.
+    tint: Option<u32>,
 }
 
 struct PickupView {
@@ -3661,21 +3664,26 @@ impl Presentation {
                     let scale = fragment
                         .dimensions
                         .map_or(Vec3::splat(size), |d| vec3(d) * size);
-                    let bounds = &self.library.debris[&shape].bounds;
-                    // Project the piece's bounds onto world Y at its resting
-                    // rotation: a flat panel descends by its thickness.
-                    let matrix = Mat4::from_scale_rotation_translation(scale, rotation, position);
-                    let extent = (bounds.max - bounds.min).as_vec3();
-                    let height = matrix.x_axis.y.abs() * extent.x
-                        + matrix.y_axis.y.abs() * extent.y
-                        + matrix.z_axis.y.abs() * extent.z;
-                    position.y -= cleanup * (height + SINK_MARGIN);
-                    self.renderer.set_transform(
-                        view.instance,
-                        Mat4::from_scale_rotation_translation(scale, rotation, position),
-                    );
-                    self.renderer
-                        .set_tint(view.instance, hex_to_linear(fragment.color));
+                    let mut matrix =
+                        Mat4::from_scale_rotation_translation(scale, rotation, position);
+                    // Sinking only moves the matrix's translation.
+                    if cleanup != 0.0 {
+                        // Project the piece's bounds onto world Y at its resting
+                        // rotation: a flat panel descends by its thickness.
+                        let bounds = &self.library.debris[&shape].bounds;
+                        let extent = (bounds.max - bounds.min).as_vec3();
+                        let height = matrix.x_axis.y.abs() * extent.x
+                            + matrix.y_axis.y.abs() * extent.y
+                            + matrix.z_axis.y.abs() * extent.z;
+                        position.y -= cleanup * (height + SINK_MARGIN);
+                        matrix.w_axis.y = position.y;
+                    }
+                    self.renderer.set_transform(view.instance, matrix);
+                    if view.tint != Some(fragment.color) {
+                        self.renderer
+                            .set_tint(view.instance, hex_to_linear(fragment.color));
+                        view.tint = Some(fragment.color);
+                    }
                 }
                 FragmentLook::Wreck(..) | FragmentLook::Owned(..) | FragmentLook::Shared(..) => {
                     let (scale, bounds) = match &view.look {
@@ -3689,18 +3697,17 @@ impl Presentation {
                         FragmentLook::Piece => unreachable!("handled above"),
                     };
                     let scale = Vec3::splat(scale);
+                    let mut world =
+                        Mat4::from_scale_rotation_translation(scale, rotation, position);
+                    // Sinking only moves the matrix's translation.
                     if cleanup > 0.0 {
-                        let world =
-                            Mat4::from_scale_rotation_translation(scale, rotation, position);
                         let sink = *view
                             .sink
                             .get_or_insert_with(|| world_height(&bounds, &world) + SINK_MARGIN);
                         position.y -= cleanup * sink;
+                        world.w_axis.y = position.y;
                     }
-                    self.renderer.set_transform(
-                        view.instance,
-                        Mat4::from_scale_rotation_translation(scale, rotation, position),
-                    );
+                    self.renderer.set_transform(view.instance, world);
                     if let FragmentLook::Wreck(..) = view.look {
                         // Burnt paint and team glow darken over the first seconds
                         // (`wreck-aging.ts`), fed per instance to the aging effect.
@@ -3835,6 +3842,7 @@ impl Presentation {
             emerges_from: (fragment.source_kind == Some(CoverKind::House)
                 && fragment.structure_parts.is_none())
             .then_some(self.time),
+            tint: None,
         })
     }
 

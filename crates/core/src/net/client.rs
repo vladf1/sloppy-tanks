@@ -51,7 +51,8 @@ use serde_json::Value;
 use super::feel_readings::{FeelReadings, ShellEnd};
 use super::fixed_step_clock::SIMULATION_STEP_MS;
 use super::hull_prediction::{
-    CorrectionCause, HOLD_TICKS, HeldPose, HostUpdate, HullPrediction, PredictedInput,
+    CorrectionCause, CorrectionStats, HOLD_TICKS, HeldPose, HostUpdate, HullPrediction,
+    PredictedInput,
 };
 use super::input_cadence::InputCadence;
 use super::json;
@@ -594,6 +595,11 @@ impl NetworkClient {
                 .is_some_and(|control| control.driver == Driver::Human)
             && viewer_ok
             && !self.mirror.needs_full
+    }
+
+    /// The own hull's prediction statistics, replays and physics steps included.
+    pub fn prediction_stats(&self) -> &CorrectionStats {
+        &self.prediction.stats
     }
 
     pub fn stats(&self, now_ms: f64) -> NetworkStats {

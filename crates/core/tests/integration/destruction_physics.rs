@@ -692,7 +692,8 @@ fn steel_hedgehogs_keep_open_compound_geometry_and_move_settle_and_update_naviga
     let mut expected_nav = Navigation::new();
     expected_nav.rebuild(&s.covers, None);
     assert_eq!(
-        s.nav.blocked, expected_nav.blocked,
+        s.nav.blocked(),
+        expected_nav.blocked(),
         "navigation follows the displaced steel footprint"
     );
     assert!(s.events.iter().any(|e| {

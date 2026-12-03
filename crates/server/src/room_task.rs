@@ -16,7 +16,7 @@ use crate::host::HostFactory;
 use crate::monitor::ServerMonitor;
 use crate::room_catalog::RoomCatalog;
 use crate::session::{Clock, Incoming, RoomActivity, RoomEvents, RoomSample, RoomSession};
-use crate::socket::{SocketHandle, sleep_until_some};
+use crate::socket::SocketHandle;
 
 /// Commands queued for one room. The queue is bounded, so a flooding client slows its
 /// own socket's reads instead of growing server memory.
@@ -152,14 +152,28 @@ async fn run<F: HostFactory>(
     epoch: Instant,
 ) {
     let mut resets = Vec::new();
+    // One timer for the room's life, moved only when the session's deadline does: most
+    // turns of the loop are socket messages that leave it where it was, and a timer made
+    // per turn was registered with the runtime and cancelled again for each.
+    let timer = tokio::time::sleep_until(epoch);
+    tokio::pin!(timer);
+    let mut armed = None;
     loop {
         let deadline = session
             .deadline()
             .map(|ms| epoch + Duration::from_millis(ms));
+        if let Some(due) = deadline.filter(|due| armed != Some(*due)) {
+            timer.as_mut().reset(due);
+        }
+        armed = deadline;
         tokio::select! {
             // The timer goes first so a burst of messages cannot starve the simulation.
             biased;
-            () = sleep_until_some(deadline) => session.on_timer(),
+            () = &mut timer, if armed.is_some() => {
+                // Spent: the next deadline re-arms it, even one at the same instant.
+                armed = None;
+                session.on_timer();
+            }
             command = inbox.recv() => match command {
                 Some(command) => handle(&mut session, command, &mut resets),
                 // Every sender is gone, which the registry prevents while the room lives.

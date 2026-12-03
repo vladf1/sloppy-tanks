@@ -63,6 +63,8 @@ struct State {
     draw_framebuffer: Option<glow::Framebuffer>,
     read_framebuffer: Option<glow::Framebuffer>,
     viewport: [i32; 4],
+    /// The scissor rectangle while the test is on.
+    scissor: Option<[i32; 4]>,
     clear_color: [f32; 4],
     flip_y: bool,
     raster: Raster,
@@ -224,6 +226,7 @@ impl State {
             draw_framebuffer: None,
             read_framebuffer: None,
             viewport: [0, 0, width as i32, height as i32],
+            scissor: None,
             clear_color: [0.0; 4],
             flip_y: false,
             raster: Raster::PLAIN,
@@ -504,6 +507,29 @@ impl Gl {
             state.viewport = viewport;
             unsafe { self.gl.viewport(0, 0, viewport[2], viewport[3]) };
         }
+    }
+
+    /// Limit drawing to `rect` (x, y, width, height, rows from the framebuffer's
+    /// first, which offscreen targets store as WebGPU's top row), or draw anywhere.
+    /// Clears and blits obey it too: turn it off before them.
+    pub fn scissor(&self, rect: Option<[u32; 4]>) {
+        let rect = rect.map(|rect| rect.map(|value| value as i32));
+        let mut state = self.state.borrow_mut();
+        if state.scissor == rect {
+            return;
+        }
+        unsafe {
+            match rect {
+                Some([x, y, width, height]) => {
+                    if state.scissor.is_none() {
+                        self.gl.enable(glow::SCISSOR_TEST);
+                    }
+                    self.gl.scissor(x, y, width, height);
+                }
+                None => self.gl.disable(glow::SCISSOR_TEST),
+            }
+        }
+        state.scissor = rect;
     }
 
     /// Clear the bound framebuffer's color to `color` (if any) and its depth to 1.

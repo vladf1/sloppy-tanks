@@ -272,13 +272,21 @@ impl StateStream {
                     .and_then(|held| held_motion[kind].get_mut(held))
                     .map(std::mem::take)
                     .unwrap_or_default();
-                // Cover written from the same inputs as the client's copy, and standing
-                // still, sends nothing and stays still.
-                if kind == COVERS
-                    && same
-                    && is_still(&motion)
-                    && previous.is_some_and(|previous| scene.same_cover(previous, at))
-                {
+                // Cover or a fragment written from the same inputs as the client's copy,
+                // and standing still, sends nothing and stays still.
+                let unchanged = match (kind, previous, held) {
+                    (COVERS, Some(previous), _) => same && scene.same_cover(previous, at),
+                    (FRAGMENTS, Some(previous), Some(held)) => {
+                        scene.same_fragment(previous, at, held)
+                    }
+                    _ => false,
+                };
+                if unchanged && is_still(&motion) {
+                    debug_assert_eq!(
+                        before.zip(held).map(|(before, held)| &before[held]),
+                        Some(next),
+                        "a skipped record is the client's copy"
+                    );
                     motion.clear();
                     next_motion[at] = motion;
                     continue;

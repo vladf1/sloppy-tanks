@@ -3,12 +3,15 @@
 
 use crate::support;
 
+use rapier3d::parry::shape::Ball;
+use rapier3d::prelude::Pose;
 use sloppy_core::sim::ai::bot_command;
 use sloppy_core::sim::bot_movement::route_direction;
 use sloppy_core::sim::bot_personalities::BotPersonality;
 use sloppy_core::sim::data::STEP;
+use sloppy_core::sim::data::group;
 use sloppy_core::sim::math::{Vec2, angle_delta, distance};
-use sloppy_core::sim::physics::vector;
+use sloppy_core::sim::physics::{query_filter, vector};
 use sloppy_core::sim::{
     BotMode, DamageCause, DamageSource, PickupKind, Simulation, Team, VehicleCommand, VehicleKind,
 };
@@ -169,6 +172,57 @@ fn bots_retain_comparable_visible_targets_but_react_to_a_substantially_closer_en
     s.world.step();
     decide(&mut s, bot);
     assert_eq!(s.tanks[bot].brain.target, s.tanks[b].id);
+}
+
+#[test]
+fn between_equally_close_enemies_bots_pick_the_one_the_broad_phase_reports_first() {
+    // Seeded matches keep the broad phase's order between equal scores, though bots list
+    // enemies in the tanks' order: mirrored enemies tie exactly, for HMMWVs too.
+    let mut orders_differ = [false; 2];
+    for (kind, spread) in [
+        (VehicleKind::Balanced, 6.0),
+        (VehicleKind::Balanced, -6.0),
+        (VehicleKind::Humvee, 6.0),
+        (VehicleKind::Humvee, -6.0),
+    ] {
+        let mut s = arena();
+        let bot = s.add_tank(Team::Blue, false, kind, 1);
+        let a = s.add_tank(Team::Red, true, VehicleKind::Balanced, 0);
+        let b = s.add_tank(Team::Red, true, VehicleKind::Balanced, 0);
+        // Moved after their first step, the hulls' leaves may swap places in the tree.
+        s.world.step();
+        place(&mut s, bot, 0.0, 0.0);
+        place(&mut s, a, spread, 12.0);
+        place(&mut s, b, -spread, 12.0);
+        s.world.step();
+        let bot_at = s.tank_planar(bot);
+        assert_eq!(
+            distance(bot_at, s.tank_planar(a)),
+            distance(bot_at, s.tank_planar(b)),
+            "the enemies tie"
+        );
+        let eye = s.body_translation(s.tanks[bot].body);
+        let reported: Vec<_> = s
+            .world
+            .intersect_shape(
+                Pose::from_translation(vector(eye.x, eye.y, eye.z)),
+                &Ball::new(60.0),
+                query_filter(group::TANK_QUERY),
+            )
+            .filter_map(|(handle, _)| [a, b].into_iter().find(|&i| s.tanks[i].collider == handle))
+            .collect();
+        assert_eq!(reported.len(), 2);
+        orders_differ[usize::from(kind == VehicleKind::Humvee)] |= reported[0] != a;
+        decide(&mut s, bot);
+        assert_eq!(
+            s.tanks[bot].brain.target, s.tanks[reported[0]].id,
+            "{kind:?} with enemies at ±{spread}"
+        );
+    }
+    assert_eq!(
+        orders_differ, [true; 2],
+        "for each kind, some layout reports the later tank first"
+    );
 }
 
 #[test]

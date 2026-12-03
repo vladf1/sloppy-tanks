@@ -912,7 +912,7 @@ fn the_wall_closes_round_every_house_spawn_and_pickup_and_no_tank_can_leave() {
     let cell_of = |at: DVec2| sim.nav.index(world(at));
     for &pad in &pads {
         let start = cell_of(pad);
-        let mut seen = vec![false; sim.nav.blocked.len()];
+        let mut seen = vec![false; sim.nav.blocked().len()];
         let mut open = vec![start];
         seen[start] = true;
         while let Some(cell) = open.pop() {
@@ -932,7 +932,7 @@ fn the_wall_closes_round_every_house_spawn_and_pickup_and_no_tank_can_leave() {
                     continue;
                 }
                 let next = (nz * size + nx) as usize;
-                if !seen[next] && sim.nav.blocked[next] == 0 {
+                if !seen[next] && sim.nav.blocked()[next] == 0 {
                     seen[next] = true;
                     open.push(next);
                 }
@@ -1304,9 +1304,9 @@ fn each_turning_circle_has_homes_round_it_and_a_bruiser_drives_round_its_island(
         let in_ring = |cell: usize| {
             let p = sim.nav.point(cell);
             let gap = DVec2::new(p.x, p.z).distance(middle);
-            (island..radius).contains(&gap) && sim.nav.blocked[cell] == 0
+            (island..radius).contains(&gap) && sim.nav.blocked()[cell] == 0
         };
-        let start = (0..sim.nav.blocked.len())
+        let start = (0..sim.nav.blocked().len())
             .find(|&cell| in_ring(cell))
             .expect("an open cell round the island");
         let mut seen = HashSet::from([start]);

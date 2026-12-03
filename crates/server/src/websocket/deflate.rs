@@ -5,14 +5,14 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
 use super::codec::{INVALID_COMPRESSED, ProtocolError, Role, TOO_LARGE};
 use super::extension::DeflateParams;
 
-/// Consecutive snapshot batches repeat each other's structure and small differences, so
-/// permessage-deflate still sends about a third less of the binary state. zlib-rs level 1
-/// (zlib-ng's quick strategy, static Huffman codes only) sends 4-12% more of it for less
-/// than half the CPU; level 2, the fast strategy, is where the curve bends: levels 4 and 6 save
-/// only 1-3% more bytes for 12-25% more time. Bytes count against the host's monthly
-/// transfer, while deflate is a small share of a room's interval next to the simulation,
-/// the smaller since a room compresses its batches once for every client
-/// (`crate::shared_frames`).
+/// Consecutive snapshot messages repeat each other's structure and small differences, so
+/// permessage-deflate still sends about a quarter less of the binary state at one message
+/// per tick (`snapshot_bandwidth`). zlib-rs level 1 (zlib-ng's quick strategy, static
+/// Huffman codes only) sends 4-13% more of it for about half the CPU; level 2, the fast
+/// strategy, is where the curve bends: levels 3 to 6 save only 1-2% more bytes for more
+/// time. Bytes count against the host's monthly transfer, while deflate is a small share
+/// of a room's interval next to the simulation, the smaller since a room compresses its
+/// snapshots once for every client (`crate::shared_frames`).
 pub const COMPRESSION_LEVEL: u32 = 2;
 /// Text messages shorter than this go out uncompressed, like `ws`'s default threshold:
 /// the deflate block overhead outweighs the saving on pongs and control messages.
@@ -23,6 +23,10 @@ pub const COMPRESSION_THRESHOLD: usize = 1024;
 pub const BINARY_COMPRESSION_THRESHOLD: usize = 64;
 /// The empty stored block a sync flush ends with; senders strip it and receivers add it.
 const SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
+/// The window a side compresses with unless its peer limits it, and the one it inflates
+/// with (which reads any smaller). A smaller compression window would keep less per
+/// socket (a server codec holds about 265 KB at 12 bits against 380 KB), but the
+/// Village's snapshots then find fewer earlier ones to repeat and send 4% more.
 const DEFAULT_WINDOW_BITS: u8 = 15;
 
 pub struct Deflate {

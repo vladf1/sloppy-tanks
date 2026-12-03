@@ -132,7 +132,8 @@ bun run server:build && bun run pilot:build && bun test tests/pilots.test.ts
 ## Build
 
 `bun run pilot:build` compiles the engine with the `pilot` profile in the root
-`Cargo.toml`: release optimization without LTO, in 16 codegen units. The browser's
+`Cargo.toml`: release without LTO, in 16 codegen units, and optimized for speed
+(`opt-level = 3`) rather than release's size. The browser's
 release profile spends about 40 s of every build on its fat-LTO link to save download
 size, which a Worker does not need. Without it, the dependencies compile once (about 70 s
 cold on 4 cores) and stay cached. A change to the pilot crate then rebuilds in about 2 s,
@@ -143,15 +144,18 @@ and a change to `crates/core` in about 23 s instead of 45 s.
 These are rough measurements, taken in a shared Linux container. The pilots ran in Node's V8
 at 30 frames a second, with the server on the same machine:
 
-| Measurement                      | Value                             |
-| -------------------------------- | --------------------------------- |
-| CPU per pilot (village)          | about 60–80 ms per second of play |
-| CPU for 8 pilots in one instance | about half a core                 |
-| Wasm memory, 8 pilots            | 18 MiB                            |
-| Engine size                      | 2.7 MB without LTO (2.5 MB with)  |
+| Measurement                      | Value                              |
+| -------------------------------- | ---------------------------------- |
+| CPU per pilot (village)          | about 60–80 ms per second of play  |
+| CPU for 8 pilots in one instance | about half a core                  |
+| Wasm memory, 8 pilots            | 18 MiB                             |
+| Engine size                      | 4.0 MiB, 1.4 MB gzipped (Dec 2026) |
 
 Dropping LTO cost no measurable CPU: 8 pilots took about 60 ms per pilot-second with
 either build, over three alternating runs each. An `opt-level = 3` build measured 20–30%
 less CPU in two of four runs, which is within this machine's noise. That is not proven
-yet. Most of the cost is probably the client's own hull prediction (a Rapier world
-stepped at 60 Hz, as in the browser) plus the model's query refresh.
+yet; the size-optimized engine was 3.4 MiB (1.2 MB gzipped), and native builds of both
+play the same seeds alike. Most of the cost is the client's own hull prediction (a Rapier
+world stepped at 60 Hz, as in the browser, and its replays after each snapshot): two
+thirds to three quarters of the native pilot benchmark's time on the Village and the
+Stress Grid. `pilot_benchmark` counts its physics steps per frame.

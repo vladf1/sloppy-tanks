@@ -9,7 +9,7 @@
 //! the host simulates (shells, blasts, debris, pickups, other players' steering) is
 //! absent; the client corrects for it when the next snapshot arrives.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rapier3d::prelude::*;
@@ -608,6 +608,16 @@ pub struct BodyPose {
 /// Debris this far from the viewer's hull (metres) joins the predicted world: farther
 /// than the hull can drive in a prediction window.
 const DEBRIS_REACH: f64 = 12.0;
+
+/// How far, in metres, a held piece of debris may lie from its replicated position and
+/// still count as where the scene has it: `sync_bodies` places it there exactly, up to
+/// the `f32` of the physics world.
+const DEBRIS_POSE_TOLERANCE: f64 = 0.01;
+
+/// How far, in radians, a held piece of debris may turn from its replicated rotation and
+/// still count as the scene has it, for the same reason.
+const DEBRIS_TURN_TOLERANCE: f64 = 0.01;
+
 /// A tank stays in the predicted world until it is this much (metres) beyond the reach
 /// it joined within, so one driving along its edge does not leave and join again at
 /// every snapshot.
@@ -677,6 +687,9 @@ pub struct TankPredictor {
     // order bodies leave and join the world decides its handles and its solver's order,
     // so a hashed order made each run of the same frames predict a little differently.
     covers: BTreeMap<u32, CoverBody>,
+    /// The covers with a [`CoverBody::thin`] shape, which every step checks the hull
+    /// against: a few dozen among hundreds of covers.
+    thin_covers: BTreeSet<u32>,
     tanks: BTreeMap<u32, OtherTank>,
     debris: BTreeMap<u32, DebrisBody>,
     /// Counts scene syncs, to find replicated records that disappeared.
@@ -697,6 +710,7 @@ impl Default for TankPredictor {
             world: arena_world(1.0),
             hull: None,
             covers: BTreeMap::new(),
+            thin_covers: BTreeSet::new(),
             tanks: BTreeMap::new(),
             debris: BTreeMap::new(),
             sync: 0,
@@ -745,8 +759,7 @@ impl TankPredictor {
             let current = self.covers.get(&cover.id).map(|existing| existing.form);
             if current != Some(form) && !self.break_parts(cover.id, form) {
                 let mut layout = None;
-                if let Some(old) = self.covers.remove(&cover.id) {
-                    self.world.remove_body(old.body);
+                if let Some(old) = self.remove_cover(cover.id) {
                     layout = old.layout;
                 }
                 // A structure's layout is built once; a break only changes its parts.
@@ -758,6 +771,10 @@ impl TankPredictor {
                 let body = self.insert_cover(cover, form, layout.as_deref());
                 self.world.bodies[body].user_data = Owner::Cover(cover.id).user_data();
                 let movable = cover.kind.movable();
+                let thin = thin_cover(cover);
+                if thin.is_some() {
+                    self.thin_covers.insert(cover.id);
+                }
                 self.covers.insert(
                     cover.id,
                     CoverBody {
@@ -771,7 +788,7 @@ impl TankPredictor {
                         },
                         layout,
                         cracked: PartSet::EMPTY,
-                        thin: thin_cover(cover),
+                        thin,
                         seen: sync,
                     },
                 );
@@ -795,11 +812,19 @@ impl TankPredictor {
                 .filter(|(_, cover)| cover.seen != sync)
                 .map(|(id, _)| *id),
         );
-        for id in self.gone.drain(..) {
-            if let Some(old) = self.covers.remove(&id) {
-                self.world.remove_body(old.body);
-            }
+        let mut gone = std::mem::take(&mut self.gone);
+        for id in gone.drain(..) {
+            self.remove_cover(id);
         }
+        self.gone = gone;
+    }
+
+    /// Takes a cover out of the predicted world.
+    fn remove_cover(&mut self, id: u32) -> Option<CoverBody> {
+        let old = self.covers.remove(&id)?;
+        self.world.remove_body(old.body);
+        self.thin_covers.remove(&id);
+        Some(old)
     }
 
     /// Takes the parts that broke out of a structure standing as its parts, as the host
@@ -856,13 +881,7 @@ impl TankPredictor {
             }
         }
         for fragment in &state.fragments {
-            // Replicated life stops at the cleanup's length: below it the piece is sinking
-            // and no longer blocks tanks.
-            if !solid_debris(fragment)
-                || fragment.life < DEBRIS_CLEANUP_SECONDS
-                || crate::sim::math::distance(fragment.position.planar(), around.planar())
-                    > DEBRIS_REACH + debris_offset(fragment)
-            {
+            if !debris_within(fragment, around) {
                 continue;
             }
             if !self.debris.contains_key(&fragment.id) {
@@ -958,6 +977,68 @@ impl TankPredictor {
                 self.world.remove_body(old.body);
             }
         }
+    }
+
+    /// Whether the solid debris replicated within `reach` of `around` (metres, to its
+    /// replicated position) stands in the predicted world as `state` has it: no piece a
+    /// [`sync_bodies`](Self::sync_bodies) there would place is missing, and each rests and
+    /// passes through what stands as there. Pieces the world already holds lie where it
+    /// put them, moved only by what the predicted hull touched.
+    pub fn debris_in_sync(&self, state: &RenderState, around: Point3, reach: f64) -> bool {
+        state.fragments.iter().all(|fragment| {
+            let near = crate::sim::math::distance(fragment.position.planar(), around.planar())
+                < reach;
+            if !near || !debris_within(fragment, around) {
+                return true;
+            }
+            let Some(debris) = self.debris.get(&fragment.id) else {
+                // A piece that would join, unless it cannot: a structure's parts without
+                // the structure's layout, or a fragment without a body.
+                return !match (fragment.structure_id, fragment.structure_parts) {
+                    (Some(structure), Some(_)) => self
+                        .covers
+                        .get(&structure)
+                        .is_some_and(|cover| cover.layout.is_some()),
+                    _ => {
+                        (fragment.wreck.is_some() && fragment.part.is_some())
+                            || fragment.dimensions.is_some()
+                    }
+                };
+            };
+            debris.rested == fragment.rested
+                && (!debris.structure || debris.through == fragment.passes_through)
+                && self.debris_stands_at(debris, fragment)
+        }) && self.debris.iter().all(|(&id, debris)| {
+            // And no piece the world holds near the hull has left the scene's solid debris
+            // there (cleaned up, sinking or gone): only a replay's
+            // [`sync_bodies`](Self::sync_bodies) takes it out, and until then the hull
+            // would meet a body the host no longer has.
+            let at = from_vector(self.world.bodies[debris.body].translation());
+            crate::sim::math::distance(at.planar(), around.planar()) >= reach
+                || state
+                    .fragments
+                    .iter()
+                    .any(|fragment| fragment.id == id && debris_within(fragment, around))
+        })
+    }
+
+    /// Whether a held piece lies and turns as the scene has it: the host may have moved or
+    /// turned a resting piece while it lay beyond [`MOVING_BODY_REACH`] of the hull, where
+    /// no snapshot reports it moving, and come to rest again otherwise.
+    fn debris_stands_at(&self, debris: &DebrisBody, fragment: &RenderFragment) -> bool {
+        let body = &self.world.bodies[debris.body];
+        let at = from_vector(body.translation());
+        let (dx, dy, dz) = (
+            at.x - fragment.position.x,
+            at.y - fragment.position.y,
+            at.z - fragment.position.z,
+        );
+        let turn = crate::sim::physics::from_rotation(*body.rotation());
+        let (a, b) = (turn, fragment.rotation);
+        // Both signs of a quaternion are one rotation.
+        let alignment = (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs();
+        dx * dx + dy * dy + dz * dz <= DEBRIS_POSE_TOLERANCE * DEBRIS_POSE_TOLERANCE
+            && alignment >= (DEBRIS_TURN_TOLERANCE / 2.0).cos()
     }
 
     /// Places every live tank other than the viewer's (within `reach`, if given) as a
@@ -1174,7 +1255,8 @@ impl TankPredictor {
         let Some(hull) = self.hull.as_ref() else {
             return;
         };
-        let body = &self.world.bodies[hull.body];
+        let hull_body = hull.body;
+        let body = &self.world.bodies[hull_body];
         let Some(ram) = RamHull::moving(
             hull.hull.kind,
             from_vector(body.translation()).planar(),
@@ -1183,7 +1265,9 @@ impl TankPredictor {
         ) else {
             return;
         };
-        self.gone.extend(self.covers.iter().filter_map(|(id, cover)| {
+        let covers = &self.covers;
+        self.gone.extend(self.thin_covers.iter().filter_map(|id| {
+            let cover = &covers[id];
             let (at, radius) = cover.thin?;
             // A tree whose stump the host already tore out stands in nothing's way.
             let stands = match cover.form {
@@ -1193,14 +1277,14 @@ impl TankPredictor {
             (stands && ram.meets(at, radius).is_some()).then_some(*id)
         }));
         let struck = self.gone.len() as i32;
-        for id in self.gone.drain(..) {
-            if let Some(old) = self.covers.remove(&id) {
-                self.world.remove_body(old.body);
-            }
+        let mut gone = std::mem::take(&mut self.gone);
+        for id in gone.drain(..) {
+            self.remove_cover(id);
         }
+        self.gone = gone;
         if struck > 0 {
             let kept = ram.speed_kept(struck) as f32;
-            let body = &mut self.world.bodies[hull.body];
+            let body = &mut self.world.bodies[hull_body];
             let velocity = body.linvel();
             body.set_linvel(Vector::new(velocity.x * kept, velocity.y, velocity.z * kept), true);
         }
@@ -1468,6 +1552,16 @@ fn structure_debris_body() -> RigidBodyBuilder {
     RigidBodyBuilder::dynamic().can_sleep(true)
 }
 
+/// Whether a replicated fragment is solid debris the predicted world holds around
+/// `around`. Replicated life stops at the cleanup's length: below it the piece is sinking
+/// and no longer blocks tanks.
+fn debris_within(fragment: &RenderFragment, around: Point3) -> bool {
+    solid_debris(fragment)
+        && fragment.life >= DEBRIS_CLEANUP_SECONDS
+        && crate::sim::math::distance(fragment.position.planar(), around.planar())
+            <= DEBRIS_REACH + debris_offset(fragment)
+}
+
 /// How far a fragment's solid parts may lie from its replicated position: a structure's
 /// fallen parts hang off the ground centre of the structure they fell from.
 pub fn debris_offset(fragment: &RenderFragment) -> f64 {
@@ -1689,5 +1783,77 @@ mod tests {
         predictor.sync_bodies(&thrown, &[], piece.position);
         assert!(turns(&predictor, piece.id), "thrown again, it turns as it flies");
         assert!(!predictor.debris[&piece.id].rested);
+    }
+
+    #[test]
+    fn held_debris_the_scene_moved_or_dropped_is_out_of_sync() {
+        // The prediction confirms without a replay only while the debris it holds near
+        // the hull is the scene's: a piece cleaned up, sinking or moved while no snapshot
+        // reported it would otherwise stay in the predicted world as a ghost body.
+        let mut sim = Simulation::with_seed(731.0);
+        sim.start();
+        let house = sim.add_cover(&CoverDef::house(0.0, 60.0, 7.0, 5.0, 4.9, 0xb87b4c));
+        let layout = sim.covers[house].structure.as_ref().unwrap().layout.clone();
+        let walls = PartSet::from_indices(
+            (0..layout.parts.len()).filter(|&index| layout.parts[index].grounded),
+        );
+        sim.break_structure(house, walls, PartSet::EMPTY, None, None);
+        for _ in 0..600 {
+            sim.step(VehicleCommand::idle(), false);
+        }
+        let scene = mirrored(&sim);
+        let piece = *scene
+            .fragments
+            .iter()
+            .find(|fragment| fragment.structure_parts.is_some() && fragment.rested)
+            .expect("a piece at rest");
+        let around = piece.position;
+        let mut predictor = TankPredictor::default();
+        predictor.sync_scene(&scene);
+        predictor.sync_bodies(&scene, &[], around);
+        assert!(predictor.debris.contains_key(&piece.id));
+        assert!(predictor.debris_in_sync(&scene, around, MOVING_BODY_REACH));
+
+        let changed = |change: &dyn Fn(&mut RenderState)| {
+            let mut changed = scene.clone();
+            change(&mut changed);
+            predictor.debris_in_sync(&changed, around, MOVING_BODY_REACH)
+        };
+        assert!(
+            !changed(&|state| state.fragments.retain(|fragment| fragment.id != piece.id)),
+            "a piece cleaned up from the scene"
+        );
+        assert!(
+            !changed(&|state| {
+                for fragment in &mut state.fragments {
+                    if fragment.id == piece.id {
+                        fragment.life = 0.0;
+                    }
+                }
+            }),
+            "a piece sinking in the scene"
+        );
+        assert!(
+            !changed(&|state| {
+                for fragment in &mut state.fragments {
+                    if fragment.id == piece.id {
+                        fragment.position.x += 0.5;
+                    }
+                }
+            }),
+            "a piece the host moved and rested elsewhere"
+        );
+        assert!(
+            !changed(&|state| {
+                for fragment in &mut state.fragments {
+                    if fragment.id == piece.id {
+                        let turned = crate::sim::physics::to_rotation(fragment.rotation)
+                            * rapier3d::math::Rotation::from_rotation_y(0.3);
+                        fragment.rotation = crate::sim::physics::from_rotation(turned);
+                    }
+                }
+            }),
+            "a piece the host turned in place"
+        );
     }
 }
