@@ -480,6 +480,10 @@ const DEBRIS_REACH: f64 = 12.0;
 /// the `f32` of the physics world.
 const DEBRIS_POSE_TOLERANCE: f64 = 0.01;
 
+/// How far, in radians, a held piece of debris may turn from its replicated rotation and
+/// still count as the scene has it, for the same reason.
+const DEBRIS_TURN_TOLERANCE: f64 = 0.01;
+
 /// A tank stays in the predicted world until it is this much (metres) beyond the reach
 /// it joined within, so one driving along its edge does not leave and join again at
 /// every snapshot.
@@ -884,17 +888,23 @@ impl TankPredictor {
         })
     }
 
-    /// Whether a held piece lies where the scene has it: the host may have moved a resting
-    /// piece while it lay beyond [`MOVING_BODY_REACH`] of the hull, where no snapshot
-    /// reports it moving, and come to rest again somewhere else.
+    /// Whether a held piece lies and turns as the scene has it: the host may have moved or
+    /// turned a resting piece while it lay beyond [`MOVING_BODY_REACH`] of the hull, where
+    /// no snapshot reports it moving, and come to rest again otherwise.
     fn debris_stands_at(&self, debris: &DebrisBody, fragment: &RenderFragment) -> bool {
-        let at = from_vector(self.world.bodies[debris.body].translation());
+        let body = &self.world.bodies[debris.body];
+        let at = from_vector(body.translation());
         let (dx, dy, dz) = (
             at.x - fragment.position.x,
             at.y - fragment.position.y,
             at.z - fragment.position.z,
         );
+        let turn = crate::sim::physics::from_rotation(*body.rotation());
+        let (a, b) = (turn, fragment.rotation);
+        // Both signs of a quaternion are one rotation.
+        let alignment = (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs();
         dx * dx + dy * dy + dz * dz <= DEBRIS_POSE_TOLERANCE * DEBRIS_POSE_TOLERANCE
+            && alignment >= (DEBRIS_TURN_TOLERANCE / 2.0).cos()
     }
 
     /// Places every live tank other than the viewer's (within `reach`, if given) as a
@@ -1698,6 +1708,18 @@ mod tests {
                 }
             }),
             "a piece the host moved and rested elsewhere"
+        );
+        assert!(
+            !changed(&|state| {
+                for fragment in &mut state.fragments {
+                    if fragment.id == piece.id {
+                        let turned = crate::sim::physics::to_rotation(fragment.rotation)
+                            * rapier3d::math::Rotation::from_rotation_y(0.3);
+                        fragment.rotation = crate::sim::physics::from_rotation(turned);
+                    }
+                }
+            }),
+            "a piece the host turned in place"
         );
     }
 }
