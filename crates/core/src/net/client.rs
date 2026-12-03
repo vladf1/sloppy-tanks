@@ -1136,6 +1136,12 @@ impl NetworkClient {
                 }
                 if pushed {
                     self.timeline.arrive(self.last_snapshot_ms);
+                    // A hull no frame has restarted from yet belongs to the scene this
+                    // batch replaced: a frame drawn before the seat message must not pair
+                    // the two. The seat message brings this batch's hull; a blast stays
+                    // noted for it.
+                    let replaced = self.pending_hull.take();
+                    let blast = blast || replaced.is_some_and(|(pending, _)| pending.blast);
                     self.unacknowledged = Some(self.unacknowledged.unwrap_or(false) || blast);
                 }
             }
@@ -1156,16 +1162,10 @@ impl NetworkClient {
                         applied_tick: seat.ack_tick,
                         arrival_tick: seat.ack_arrival,
                     });
-                    let blast = blast
-                        || near_blast
-                        || self
-                            .pending_hull
-                            .as_ref()
-                            .is_some_and(|(pending, _)| pending.blast);
                     let host = HostUpdate {
                         hull: seat.hull,
                         bodies: seat.bodies,
-                        blast,
+                        blast: blast || near_blast,
                     };
                     self.pending_hull = Some((host, now_ms));
                 }
@@ -1248,6 +1248,10 @@ impl NetworkClient {
         let Some(control) = &self.control else {
             return Ok(());
         };
+        debug_assert!(
+            self.mirror.needs_full || host.hull.is_none_or(|hull| hull.tick == self.mirror.tick),
+            "a restart's hull belongs to the scene it restarts in"
+        );
         host.hull = host
             .hull
             .filter(|hull| control.driver == Driver::Human && hull.life == control.life);
