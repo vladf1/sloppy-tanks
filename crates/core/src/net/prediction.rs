@@ -609,14 +609,14 @@ pub struct BodyPose {
 /// than the hull can drive in a prediction window.
 const DEBRIS_REACH: f64 = 12.0;
 
-/// How far, in metres, a held piece of debris may lie from its replicated position and
-/// still count as where the scene has it: `sync_bodies` places it there exactly, up to
-/// the `f32` of the physics world.
-const DEBRIS_POSE_TOLERANCE: f64 = 0.01;
+/// How far, in metres, a held piece of debris or movable cover may lie from its
+/// replicated position and still count as where the scene has it: `sync_bodies` and
+/// `sync_covers` place it there exactly, up to the `f32` of the physics world.
+const BODY_POSE_TOLERANCE: f64 = 0.01;
 
-/// How far, in radians, a held piece of debris may turn from its replicated rotation and
-/// still count as the scene has it, for the same reason.
-const DEBRIS_TURN_TOLERANCE: f64 = 0.01;
+/// How far, in radians, a held piece of debris or movable cover may turn from its
+/// replicated rotation and still count as the scene has it, for the same reason.
+const BODY_TURN_TOLERANCE: f64 = 0.01;
 
 /// A tank stays in the predicted world until it is this much (metres) beyond the reach
 /// it joined within, so one driving along its edge does not leave and join again at
@@ -1007,7 +1007,7 @@ impl TankPredictor {
             };
             debris.rested == fragment.rested
                 && (!debris.structure || debris.through == fragment.passes_through)
-                && self.debris_stands_at(debris, fragment)
+                && self.stands_at(debris.body, fragment.position, fragment.rotation)
         }) && self.debris.iter().all(|(&id, debris)| {
             // And no piece the world holds near the hull has left the scene's solid debris
             // there (cleaned up, sinking or gone): only a replay's
@@ -1022,23 +1022,41 @@ impl TankPredictor {
         })
     }
 
-    /// Whether a held piece lies and turns as the scene has it: the host may have moved or
-    /// turned a resting piece while it lay beyond [`MOVING_BODY_REACH`] of the hull, where
-    /// no snapshot reports it moving, and come to rest again otherwise.
-    fn debris_stands_at(&self, debris: &DebrisBody, fragment: &RenderFragment) -> bool {
-        let body = &self.world.bodies[debris.body];
+    /// Whether the movable cover replicated within `reach` of `around` (metres, to its
+    /// replicated position) stands in the predicted world as `state` has it. A confirmed
+    /// snapshot places it at the scene's pose, but the ticks already predicted past the
+    /// host's ran with it where the world had it: a drum the host moved, rebuilt or added
+    /// while it slept, which no snapshot reports moving, must replay them.
+    pub fn movable_cover_in_sync(&self, state: &RenderState, around: Point3, reach: f64) -> bool {
+        state.covers.iter().all(|cover| {
+            if !cover.kind.movable()
+                || crate::sim::math::distance(cover.position.planar(), around.planar()) >= reach
+            {
+                return true;
+            }
+            let Some(form) = cover_form(cover) else {
+                return true;
+            };
+            self.covers.get(&cover.id).is_some_and(|existing| {
+                existing.form == form
+                    && self.stands_at(existing.body, cover.position, cover.rotation)
+            })
+        })
+    }
+
+    /// Whether a held body lies and turns as the scene has it: the host may have moved or
+    /// turned a resting piece of debris or movable cover while it lay beyond
+    /// [`MOVING_BODY_REACH`] of the hull, or slept, where no snapshot reports it moving.
+    fn stands_at(&self, body: RigidBodyHandle, position: Point3, rotation: Quat4) -> bool {
+        let body = &self.world.bodies[body];
         let at = from_vector(body.translation());
-        let (dx, dy, dz) = (
-            at.x - fragment.position.x,
-            at.y - fragment.position.y,
-            at.z - fragment.position.z,
-        );
+        let (dx, dy, dz) = (at.x - position.x, at.y - position.y, at.z - position.z);
         let turn = crate::sim::physics::from_rotation(*body.rotation());
-        let (a, b) = (turn, fragment.rotation);
+        let (a, b) = (turn, rotation);
         // Both signs of a quaternion are one rotation.
         let alignment = (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs();
-        dx * dx + dy * dy + dz * dz <= DEBRIS_POSE_TOLERANCE * DEBRIS_POSE_TOLERANCE
-            && alignment >= (DEBRIS_TURN_TOLERANCE / 2.0).cos()
+        dx * dx + dy * dy + dz * dz <= BODY_POSE_TOLERANCE * BODY_POSE_TOLERANCE
+            && alignment >= (BODY_TURN_TOLERANCE / 2.0).cos()
     }
 
     /// Places every live tank other than the viewer's (within `reach`, if given) as a

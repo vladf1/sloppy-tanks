@@ -455,7 +455,8 @@ impl HullPrediction {
         // its velocity) or one the predicted hull touched (held, and a replay pushes it
         // from where the host has it). Resting cover and debris stand where the scene has
         // them in both, so they replay only when a piece would join the world or change
-        // its rest, which the steps already predicted did not meet.
+        // its rest, which the steps already predicted did not meet, or when a piece of
+        // movable cover stands elsewhere than the world has it (moved or rebuilt asleep).
         if !restart
             && !update.blast
             && let Some(difference) = predicted.and_then(|pose| agreement(&pose, &hull))
@@ -465,6 +466,9 @@ impl HullPrediction {
             && self
                 .predictor
                 .debris_in_sync(scene, hull.position, MOVER_REACH)
+            && self
+                .predictor
+                .movable_cover_in_sync(scene, hull.position, MOVER_REACH)
         {
             self.confirm_ahead(&hull, scene);
             self.touched = HullContacts::default();
