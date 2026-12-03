@@ -30,6 +30,26 @@ The whole-build timings and heap measurements against `main` are in the descript
 
 The paired render benchmark is biased under Playwright WebKit: the build listed second reads slower GPU time, even in an A/A run of one build against itself. Run WebKit comparisons with the builds in both orders until that is fixed.
 
+### Beyond the proposals
+
+- **Measurement tools:** the paired render benchmark steps frames at 120 Hz (`--hz`), and the pilot benchmark counts prediction replays and physics ticks, which is how #8 and #11 were judged.
+- **Review fixes:** an independent review of the merged branch found that a confirmed prediction kept debris the scene had removed or moved, leaving a ghost body beside the hull. Prediction now replays when held debris within reach is gone from the scene, or stands or turns more than a centimetre or a hundredth of a radian from it. A unit test covers each case. The review also found that the merge-split test did not check that no joint spans two parts; it does now.
+
+### Checked after merging
+
+- On six maps, both cameras and both graphics backends, the pixels match `main`. The only differences are the reflection trims of #2 on Village and Harbor.
+- On Village, the benchmark's "scenes differ" warning is #3 working: during a tree's shudder `main` redraws the cached shadow map and this round does not.
+- On Quarry, a difference of up to 2/255 at the screen's rim also appears when `main` is compared with itself. The critical-hull pulse runs on egui's clock, which is real time, not the clock the benchmark holds.
+- Client mirrors matched the host on every frame on the standard map, the Stress Grid and the Scrap Yard.
+- An eight-minute autoplay soak on the Stress Grid and the Scrap Yard kept the Wasm heap, physics bodies, fragments and GPU objects bounded, with no late pipelines.
+
+### Still open
+
+- **Protocol v9:** a shared room frame compression, in its own pull request (vladf1/sloppy-tanks#204).
+- **Safari cold start:** #15's build-time changes were not timed in the Safari app.
+- **WebKit benchmark bias:** the ordering bias described above is not fixed.
+- **Held clock and the HUD:** the HUD's pulse ignores the benchmark's held clock (`sloppyShell.hold`), so pixel comparisons at critical hull carry a small rim difference.
+
 ## Review notes
 
 A second pass checked about ten of the claims below against the source at `0ffab17`; each matched the code. The cost figures (triangles, megabytes, percentages, call counts) are the audit's estimates, not measurements. Read these notes with the proposals:
