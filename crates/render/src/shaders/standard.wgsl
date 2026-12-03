@@ -179,9 +179,10 @@ fn sun_shadow(world: vec3f, normal: vec3f) -> f32 {
     let inside = smoothstep(0.0, SHADOW_EDGE_FADE, edge);
     let result = mix(1.0, sum, inside);
     // `shadow_fill` only dims sky fill on upward-facing ground inside a cast shadow
-    // (`mix(1.0, shadow_fill, 1.0 - sunlit)` and `smoothstep(0.5, 0.8, receiver_normal.y)`).
+    // (`mix(1.0, shadow_fill, 1.0 - sunlit)` and `smoothstep(0.5, 0.8, receiver_normal.y)`),
+    // and the reflection's ripples blur it away (`frame.quality.x`).
     if !LITE {
-        if atmosphere_on() && result < 1.0 && receiver_normal.y > 0.5 {
+        if atmosphere_on() && frame.quality.x == 0.0 && result < 1.0 && receiver_normal.y > 0.5 {
             search_casters(coord, size);
         }
     }

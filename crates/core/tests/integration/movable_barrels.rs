@@ -103,7 +103,7 @@ fn a_displaced_tipped_barrel_updates_navigation_and_can_be_shot_to_chain_explode
     let drum = barrel(&mut sim, 0.0, 0.0);
     sim.nav.rebuild(&sim.covers, None);
     let old = sim.nav.index(Vec2::ZERO);
-    assert_eq!(sim.nav.blocked[old], 1);
+    assert_eq!(sim.nav.blocked()[old], 1);
     let drum_body = sim.covers[drum].body;
     sim.world.bodies[drum_body].set_translation(vector(12.0, 0.61, 0.0), true);
     // Lay its cylinder axis along X.
@@ -118,7 +118,7 @@ fn a_displaced_tipped_barrel_updates_navigation_and_can_be_shot_to_chain_explode
     );
     barrel(&mut sim, 15.0, 0.0);
     sim.step(VehicleCommand::idle(), false);
-    assert_eq!(sim.nav.blocked[old], 0);
+    assert_eq!(sim.nav.blocked()[old], 0);
     assert!(sim.nav.is_blocked(cover_at(&sim, drum)));
     let position = sim.body_translation(drum_body);
     let handle = sim.covers[drum].collider;
@@ -177,7 +177,7 @@ fn destroying_a_barrel_between_navigation_updates_clears_its_old_footprint() {
     sim.world.bodies[drum_body].set_translation(vector(8.0, 0.85, 0.0), true);
     // Destroy before update_movable_cover has synchronized its location or navigation.
     sim.damage_cover(drum, 40.0, 999, Team::Blue, None, None);
-    assert_eq!(sim.nav.blocked[old], 0);
+    assert_eq!(sim.nav.blocked()[old], 0);
     let explosion = sim
         .events
         .iter()

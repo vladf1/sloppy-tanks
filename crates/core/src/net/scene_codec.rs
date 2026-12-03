@@ -751,20 +751,70 @@ fn write_cover(record: &mut WireRecord, cover: &CoverInputs) {
     }
 }
 
-fn write_fragment(record: &mut WireRecord, simulation: &Simulation, fragment: &Fragment) {
+/// Everything a fragment's wire record is written from, read from the simulation. Like
+/// [`CoverInputs`], the record is a function of these alone ([`write_fragment`] sees
+/// nothing else), so a scene skips rewriting and re-diffing a fragment that reads as it
+/// last wrote: most debris lies settled, its replicated life held at the cap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FragmentInputs {
+    id: u32,
+    position: Point3,
+    rotation: Quat4,
+    /// The life it travels with ([`replicated_life`]), not the simulation's.
+    life: f64,
+    size: f64,
+    color: u32,
+    shape: Option<FragmentShape>,
+    dimensions: Option<Point3>,
+    material: Option<DebrisMaterial>,
+    source_kind: Option<CoverKind>,
+    /// A structure's fallen parts: the parts, the structure's cover id and the damping.
+    structure: Option<(PartSet, u32, Damping)>,
+    passes_through: bool,
+    created_at: Option<f64>,
+    expires_at: Option<f64>,
+    wreck: Option<VehicleKind>,
+    part: Option<WreckPart>,
+    team: Option<Team>,
+}
+
+impl FragmentInputs {
+    fn read(simulation: &Simulation, fragment: &Fragment) -> Self {
+        Self {
+            id: fragment.id,
+            position: simulation.body_translation(fragment.body),
+            rotation: simulation.body_rotation(fragment.body),
+            life: replicated_life(fragment.life, fragment.wreck.is_some()),
+            size: fragment.size,
+            color: fragment.color,
+            shape: fragment.shape,
+            dimensions: fragment.dimensions,
+            material: fragment.material,
+            source_kind: fragment.source_kind,
+            structure: fragment.structure.map(|debris| {
+                (
+                    debris.parts,
+                    simulation.covers[debris.cover].id,
+                    debris.damping,
+                )
+            }),
+            passes_through: fragment.structure.is_some()
+                && passes_through(&simulation.world, fragment.body),
+            created_at: fragment.created_at,
+            expires_at: fragment.expires_at,
+            wreck: fragment.wreck,
+            part: fragment.part,
+            team: fragment.team,
+        }
+    }
+}
+
+fn write_fragment(record: &mut WireRecord, fragment: &FragmentInputs) {
     use fragment::*;
     record.reset(fragment.id, FRAGMENT_FIELDS.len());
-    set_point(
-        record,
-        POSITION_X,
-        simulation.body_translation(fragment.body),
-    );
-    set_rotation(record, ROTATION_X, simulation.body_rotation(fragment.body));
-    record.set_fixed(
-        LIFE,
-        replicated_life(fragment.life, fragment.wreck.is_some()),
-        TIMER_SCALE,
-    );
+    set_point(record, POSITION_X, fragment.position);
+    set_rotation(record, ROTATION_X, fragment.rotation);
+    record.set_fixed(LIFE, fragment.life, TIMER_SCALE);
     record.set_fixed(SIZE, fragment.size, POSITION_SCALE);
     record.set_count(COLOR, u64::from(fragment.color));
     set_choice(record, SHAPE, &FRAGMENT_SHAPES, fragment.shape);
@@ -774,15 +824,20 @@ fn write_fragment(record: &mut WireRecord, simulation: &Simulation, fragment: &F
     set_choice(record, MATERIAL, &MATERIALS, fragment.material);
     set_choice(record, SOURCE_KIND, &COVER_KINDS, fragment.source_kind);
     match &fragment.structure {
-        Some(debris) => {
-            record.set_blob(STRUCTURE_PARTS, |out| write_part_set(out, &debris.parts));
-            record.set_count(STRUCTURE_ID, u64::from(simulation.covers[debris.cover].id));
+        Some((parts, cover_id, _)) => {
+            record.set_blob(STRUCTURE_PARTS, |out| write_part_set(out, parts));
+            record.set_count(STRUCTURE_ID, u64::from(*cover_id));
         }
         None => record.clear(STRUCTURE_PARTS),
     }
-    set_choice(record, DAMPING, &DAMPINGS, fragment.structure.map(|debris| debris.damping));
+    set_choice(
+        record,
+        DAMPING,
+        &DAMPINGS,
+        fragment.structure.map(|(_, _, damping)| damping),
+    );
     // Sent only while it passes through: absent is the usual case.
-    if fragment.structure.is_some() && passes_through(&simulation.world, fragment.body) {
+    if fragment.passes_through {
         record.set_flag(PASSES_THROUGH, true);
     }
     set_optional(record, CREATED_AT, fragment.created_at, VALUE_SCALE);
@@ -918,10 +973,47 @@ pub struct Scene {
     /// [`capture_from`](Self::capture_from) alone writes the cover records: a scene filled
     /// otherwise starts without it (`Scene::default()`, [`MirrorScene::to_scene`]).
     cover_inputs: Vec<CoverInputs>,
+    /// The same for the fragment records. Fragments come and go, so a record's place can
+    /// hold another fragment's inputs; the id they carry tells them apart.
+    fragment_inputs: Vec<FragmentInputs>,
 }
 
-/// Scenes are equal when their records are: `Scene::cover_inputs` only remembers how
-/// they were written.
+/// Writes one kind's records from `sources` in order, rewriting only those whose inputs
+/// differ from what `inputs` says their place was last written from.
+fn capture_records<S, I: Copy + PartialEq + std::fmt::Debug>(
+    records: &mut Vec<WireRecord>,
+    inputs: &mut Vec<I>,
+    sources: &[S],
+    read: impl Fn(&S) -> I,
+    write: fn(&mut WireRecord, &I),
+) {
+    inputs.truncate(sources.len());
+    records.resize_with(sources.len(), WireRecord::default);
+    for (index, (record, source)) in records.iter_mut().zip(sources).enumerate() {
+        let next = read(source);
+        match inputs.get_mut(index) {
+            Some(held) if *held == next => {
+                #[cfg(debug_assertions)]
+                {
+                    let mut written = WireRecord::default();
+                    write(&mut written, &next);
+                    debug_assert_eq!(*record, written, "a kept record is current");
+                }
+            }
+            Some(held) => {
+                write(record, &next);
+                *held = next;
+            }
+            None => {
+                write(record, &next);
+                inputs.push(next);
+            }
+        }
+    }
+}
+
+/// Scenes are equal when their records are: `Scene::cover_inputs` and
+/// `Scene::fragment_inputs` only remember how they were written.
 impl PartialEq for Scene {
     fn eq(&self, other: &Self) -> bool {
         self.entities == other.entities
@@ -945,33 +1037,20 @@ impl Scene {
         fill_each(tanks, &simulation.tanks, |record, tank| {
             write_tank(record, simulation, tank)
         });
-        let inputs = &mut self.cover_inputs;
-        inputs.truncate(simulation.covers.len());
-        covers.resize_with(simulation.covers.len(), WireRecord::default);
-        for (index, (record, cover)) in covers.iter_mut().zip(&simulation.covers).enumerate() {
-            let next = CoverInputs::read(simulation, cover);
-            match inputs.get_mut(index) {
-                Some(held) if *held == next => {
-                    #[cfg(debug_assertions)]
-                    {
-                        let mut written = WireRecord::default();
-                        write_cover(&mut written, &next);
-                        debug_assert_eq!(*record, written, "a kept cover record is current");
-                    }
-                }
-                Some(held) => {
-                    write_cover(record, &next);
-                    *held = next;
-                }
-                None => {
-                    write_cover(record, &next);
-                    inputs.push(next);
-                }
-            }
-        }
-        fill_each(fragments, &simulation.fragments, |record, fragment| {
-            write_fragment(record, simulation, fragment)
-        });
+        capture_records(
+            covers,
+            &mut self.cover_inputs,
+            &simulation.covers,
+            |cover| CoverInputs::read(simulation, cover),
+            write_cover,
+        );
+        capture_records(
+            fragments,
+            &mut self.fragment_inputs,
+            &simulation.fragments,
+            |fragment| FragmentInputs::read(simulation, fragment),
+            write_fragment,
+        );
         fill_each(mines, &simulation.mines, write_mine);
         fill_each(pickups, &simulation.pickups, write_pickup);
         self.elapsed = json::position(simulation.elapsed);
@@ -985,6 +1064,16 @@ impl Scene {
         matches!(
             (self.cover_inputs.get(at), previous.cover_inputs.get(at)),
             (Some(next), Some(held)) if next == held
+        )
+    }
+
+    /// Whether the fragment record at `at` was written from the same inputs as
+    /// `previous`'s at `held`, so the two are equal. The inputs carry the id, so a place
+    /// that came to hold another fragment never matches.
+    pub(crate) fn same_fragment(&self, previous: &Scene, at: usize, held: usize) -> bool {
+        matches!(
+            (self.fragment_inputs.get(at), previous.fragment_inputs.get(held)),
+            (Some(next), Some(before)) if next == before
         )
     }
 
@@ -1709,6 +1798,7 @@ impl MirrorScene {
             match_record: self.match_wire.clone(),
             map: self.map_wire.clone(),
             cover_inputs: Vec::new(),
+            fragment_inputs: Vec::new(),
         }
     }
 

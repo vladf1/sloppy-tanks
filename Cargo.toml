@@ -158,8 +158,11 @@ debug = false
 # build: without LTO, the dependencies compile once and stay cached, so a pilot change
 # rebuilds in ~2 s and a core change in ~23 s instead of ~45 s (4 cores). Eight pilots
 # measured the same CPU either way (about 60 ms per pilot-second, three alternating runs
-# each in Node), for a 2.7 MB module instead of 2.5 MB.
+# each in Node). The Worker is never downloaded by players, so the whole engine is
+# optimized for speed rather than size, like the desktop app: 4.0 MiB (1.4 MB gzipped)
+# instead of release's size-optimized 3.4 MiB (1.2 MB), with the same play.
 [profile.pilot]
 inherits = "release"
+opt-level = 3
 lto = false
 codegen-units = 16

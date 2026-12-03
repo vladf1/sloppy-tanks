@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Mutex;
 
+use rapier3d::glamx::Vec3A;
+use rapier3d::parry::partitioning::{BvhNode, TraversalAction};
+use rapier3d::parry::shape::TypedCompositeShape;
 use rapier3d::prelude::*;
 
 use super::math::{Point3, Quat4};
@@ -51,6 +54,85 @@ pub fn interaction_groups(bits: u32) -> InteractionGroups {
 /// A scene-query filter accepting colliders compatible with the packed `groups`.
 pub fn query_filter(groups: u32) -> QueryFilter<'static> {
     QueryFilter::default().groups(interaction_groups(groups))
+}
+
+/// Whether `world.cast_ray(ray, max_toi, solid, filter)` hits anything, answered at the
+/// first collider it hits rather than after searching on for the nearest one.
+///
+/// The world's cast (`Bvh::cast_ray`, a best-first `find_best`) visits a node only while its
+/// box's entry time is below the best time found so far, which stays `max_toi` until a
+/// collider is hit, and reports a hit once some visited collider's own cast returns a time
+/// below `max_toi`. This walk prunes by the same box entry time (`entry_time`, the same
+/// arithmetic as parry's private SIMD box test) against `max_toi` and tests each leaf with
+/// the same cast, so it reaches every collider the world's cast could report first and
+/// stops at the first one: whether anything was hit is the same, bit for bit.
+pub fn ray_hits_any(
+    world: &PhysicsWorld,
+    ray: &Ray,
+    max_toi: Real,
+    solid: bool,
+    filter: QueryFilter<'_>,
+) -> bool {
+    let pipeline = world.query_pipeline_with_filter(filter);
+    let inverse = InverseRay::new(ray);
+    let mut hit = false;
+    pipeline.bvh.traverse(|node| {
+        let entry = inverse.entry_time(node);
+        if !(entry < max_toi && entry != Real::MAX) {
+            return TraversalAction::Prune;
+        }
+        if let Some(leaf) = node.leaf_data()
+            && pipeline
+                .map_typed_part_at(leaf, |pose, part, _| match pose {
+                    Some(pose) => part.cast_ray(pose, ray, max_toi, solid),
+                    None => part.cast_local_ray(ray, max_toi, solid),
+                })
+                .flatten()
+                .is_some_and(|time| time < max_toi)
+        {
+            hit = true;
+            return TraversalAction::EarlyExit;
+        }
+        TraversalAction::Continue
+    });
+    hit
+}
+
+/// A ray as parry's BVH ray cast tests boxes with it: its origin and the reciprocal of its
+/// direction, a direction component below `f32::EPSILON` standing for `±1/EPSILON`.
+struct InverseRay {
+    origin: Vec3A,
+    inverse_direction: Vec3A,
+}
+
+impl InverseRay {
+    fn new(ray: &Ray) -> Self {
+        let inverse = ray.dir.map(|component| {
+            if component.abs() < Real::EPSILON {
+                component.signum() / Real::EPSILON
+            } else {
+                1.0 / component
+            }
+        });
+        Self {
+            origin: Vec3A::from(ray.origin),
+            inverse_direction: Vec3A::from(inverse),
+        }
+    }
+
+    /// The ray's time entering `node`'s box, or `Real::MAX` when it misses: parry's
+    /// `BvhNode::cast_inv_ray_simd`, operation for operation.
+    fn entry_time(&self, node: &BvhNode) -> Real {
+        let near = (Vec3A::from(node.mins()) - self.origin) * self.inverse_direction;
+        let far = (Vec3A::from(node.maxs()) - self.origin) * self.inverse_direction;
+        let entry = near.min(far).max_element();
+        let exit = near.max(far).min_element();
+        if exit >= entry && exit >= 0.0 {
+            entry
+        } else {
+            Real::MAX
+        }
+    }
 }
 
 pub fn vector(x: f64, y: f64, z: f64) -> Vector {

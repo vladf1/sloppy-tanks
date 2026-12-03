@@ -93,7 +93,7 @@ fn a_larger_maps_navigation_covers_its_level_and_a_standard_maps_is_unchanged() 
     assert_eq!(sim.nav.half_extent(), ARENA * SENDA_SCALE);
     assert_eq!(sim.nav.cell_size(), standard.cell_size());
     assert_eq!(sim.nav.grid_size(), 100);
-    assert_eq!(sim.nav.blocked.len(), 100 * 100);
+    assert_eq!(sim.nav.blocked().len(), 100 * 100);
     let corner = sim.nav.point(0);
     assert!(corner.x < -ARENA * SENDA_SCALE + sim.nav.cell_size());
     // Every corner of the wall falls inside it, and a route crosses the whole of it.
@@ -115,7 +115,7 @@ fn a_larger_maps_navigation_covers_its_level_and_a_standard_maps_is_unchanged() 
     nav.clear();
     nav.set_map_scale(1.0);
     assert_eq!(
-        (nav.grid_size(), nav.blocked.len()),
+        (nav.grid_size(), nav.blocked().len()),
         (GRID_SIZE, GRID_SIZE * GRID_SIZE)
     );
     // A standard map's simulation keeps the standard grid.

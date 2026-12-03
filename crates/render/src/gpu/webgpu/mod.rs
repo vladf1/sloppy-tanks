@@ -942,6 +942,9 @@ impl Frame {
         if let (true, Some(water)) = (scene.reflection, scene.water) {
             let target = &water.gpu.target;
             let mut pass = scene_pass(encoder, "water reflection", target, clear);
+            // The clear covers the whole target; the draws only what the water reads.
+            let [x, y, width, height] = scene.reflection_scissor;
+            pass.set_scissor_rect(x, y, width, height);
             pass.set_bind_group(0, &self.view_groups.0[REFLECTION_VIEW], &[]);
             let view = &scene.views[REFLECTION_VIEW];
             let mut count = draws.encode(&mut pass, &view.opaque, REFLECTION_VIEW, Lit, stats);
@@ -1003,11 +1006,11 @@ impl Frame {
         }
         if scene.bloom {
             let post = &self.post;
-            let [prefilter, down, up] = &fixed.bloom;
+            let [down, up] = &fixed.bloom;
             post_draw(
                 encoder,
                 "bloom",
-                prefilter,
+                down,
                 &post.frame_group,
                 &post.bloom[0].1,
                 false,

@@ -1521,27 +1521,56 @@ pub fn vignette_at(
     painter.with_clip_rect(rect).add(mesh);
 }
 
+/// A vignette whose opacity changes from frame to frame (a pulse, a fading flash),
+/// as [`vignette`] draws one but in a pooled mesh ([`frame_mesh`]): a kept one would be
+/// built afresh every frame anyway, in new buffers, and let go at the next.
+pub fn frame_vignette(
+    painter: &Painter,
+    rect: Rect,
+    radii: Vec2,
+    stops: &[(f32, Color32)],
+    opacity: f32,
+) {
+    if opacity <= 0.0 {
+        return;
+    }
+    let radius = vec2(rect.width() * radii.x, rect.height() * radii.y);
+    let mesh = frame_mesh(|mesh| fill_vignette(mesh, rect.center(), radius, stops, opacity));
+    painter.with_clip_rect(rect).add(mesh);
+}
+
 /// The mesh of [`vignette_at`]: rings of `radius` round `center`.
 fn vignette_mesh(center: Pos2, radius: Vec2, stops: &[(f32, Color32)], opacity: f32) -> Mesh {
+    let mut mesh = Mesh::default();
+    fill_vignette(&mut mesh, center, radius, stops, opacity);
+    mesh
+}
+
+/// Add a vignette's rings to `mesh`, an empty untextured one.
+fn fill_vignette(
+    mesh: &mut Mesh,
+    center: Pos2,
+    radius: Vec2,
+    stops: &[(f32, Color32)],
+    opacity: f32,
+) {
     let segments = 48;
     // The last stop's colour carries on past the corners.
-    let mut rings: Vec<(f32, Color32)> = Vec::with_capacity(stops.len() + 1);
-    rings.extend_from_slice(stops);
-    if let Some(&(_, last)) = stops.last() {
-        rings.push((3.0, last));
-    }
-    let mut mesh = mesh_with_capacity(
-        rings.len() * segments as usize,
-        rings.len().saturating_sub(1) * 2 * segments as usize,
+    let past_corners = stops.last().map(|&(_, last)| (3.0, last));
+    let rings = stops.len() + usize::from(past_corners.is_some());
+    reserve(
+        mesh,
+        rings * segments as usize,
+        rings.saturating_sub(1) * 2 * segments as usize,
     );
-    for &(share, color) in &rings {
+    for &(share, color) in stops.iter().chain(&past_corners) {
         for segment in 0..segments {
             let angle = segment as f32 / segments as f32 * std::f32::consts::TAU;
             let point = center + vec2(angle.cos() * radius.x, angle.sin() * radius.y) * share;
             mesh.colored_vertex(point, fade(color, opacity));
         }
     }
-    for ring in 0..rings.len() as u32 - 1 {
+    for ring in 0..rings as u32 - 1 {
         for segment in 0..segments {
             let a = ring * segments + segment;
             let b = ring * segments + (segment + 1) % segments;
@@ -1551,7 +1580,6 @@ fn vignette_mesh(center: Pos2, radius: Vec2, stops: &[(f32, Color32)], opacity: 
             mesh.add_triangle(b, d, c);
         }
     }
-    mesh
 }
 
 /// How a dialog button looks.

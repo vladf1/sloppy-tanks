@@ -34,16 +34,23 @@ const MAGIC: u32 = u32::from_le_bytes(*b"STGC");
 /// Magic, format, structure length, data length.
 const HEADER_BYTES: usize = 16;
 
-/// A tree written for the cache: `structure` then the `data` slices in order make
-/// the file; the slices borrow the tree's meshes.
+/// A tree written for the cache: the `structure` sections then the `data` slices in
+/// order make the file; the slices borrow the tree's meshes. The structure stays in
+/// the pieces it was written in (the header with the tables, the tree, its padding):
+/// joined, a village's 2 MB tree was copied twice more, beside the scenery, at the
+/// Wasm heap's peak.
 pub struct Encoded<'a> {
-    pub structure: Vec<u8>,
+    pub structure: Vec<Vec<u8>>,
     pub data: Vec<&'a [u8]>,
 }
 
 impl Encoded<'_> {
     pub fn len(&self) -> usize {
-        self.structure.len() + self.data_len()
+        self.structure_len() + self.data_len()
+    }
+
+    pub fn structure_len(&self) -> usize {
+        self.structure.iter().map(Vec::len).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -57,7 +64,9 @@ impl Encoded<'_> {
     /// The whole file in one buffer (natively and in tests).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.len());
-        bytes.extend_from_slice(&self.structure);
+        for section in &self.structure {
+            bytes.extend_from_slice(section);
+        }
         for slice in &self.data {
             bytes.extend_from_slice(slice);
         }
@@ -93,40 +102,44 @@ pub fn encode<'a>(root: &'a Node, key: &str) -> Encoded<'a> {
             }
         }
     }
+    // The body: these tables, the shared stores, the tree, padded to four bytes.
     let string_count = encoder.strings.len();
-    let mut body = Writer::default();
-    body.str(key);
-    body.u32(string_count as u32);
+    let mut tables = Writer::default();
+    tables.str(key);
+    tables.u32(string_count as u32);
     for text in &encoder.strings {
-        body.str(text);
+        tables.str(text);
     }
-    body.u32(encoder.meshes.len() as u32);
+    tables.u32(encoder.meshes.len() as u32);
     for mesh in &encoder.meshes {
-        mesh_shape(mesh, &mut body);
+        mesh_shape(mesh, &mut tables);
     }
-    body.u32(encoder.materials.len() as u32);
+    tables.u32(encoder.materials.len() as u32);
     for material in encoder.materials.clone() {
-        encoder.material_body(material, &mut body);
+        encoder.material_body(material, &mut tables);
     }
     debug_assert_eq!(encoder.strings.len(), string_count);
-    body.u32(shared_count);
-    body.bytes(&shared.0);
-    body.bytes(&tree.0);
-    while body.0.len() % 4 != 0 {
-        body.0.push(0);
-    }
+    tables.u32(shared_count);
+    tables.bytes(&shared.0);
+    let unpadded = tables.0.len() + tree.0.len();
+    let padding = vec![0; unpadded.next_multiple_of(4) - unpadded];
+    let body_len = unpadded + padding.len();
     let mut data: Vec<&'a [u8]> = Vec::new();
     for mesh in &encoder.meshes {
         mesh_data(mesh, &mut data);
     }
     let data_len: usize = data.iter().map(|slice| slice.len()).sum();
-    let mut structure = Vec::with_capacity(HEADER_BYTES + body.0.len());
-    structure.extend_from_slice(&MAGIC.to_le_bytes());
-    structure.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-    structure.extend_from_slice(&(body.0.len() as u32).to_le_bytes());
-    structure.extend_from_slice(&(data_len as u32).to_le_bytes());
-    structure.extend_from_slice(&body.0);
-    Encoded { structure, data }
+    let mut head = Vec::with_capacity(HEADER_BYTES + tables.0.len());
+    head.extend_from_slice(&MAGIC.to_le_bytes());
+    head.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    head.extend_from_slice(&(body_len as u32).to_le_bytes());
+    head.extend_from_slice(&(data_len as u32).to_le_bytes());
+    head.extend_from_slice(&tables.0);
+    drop(tables);
+    Encoded {
+        structure: vec![head, tree.0, padding],
+        data,
+    }
 }
 
 /// The lengths of a file's structure (header included) and its data, read from its

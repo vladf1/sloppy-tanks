@@ -17,7 +17,7 @@ use super::hitboxes::{HullAt, SHELL_HIT_RADIUS, ShotProbe, tank_hit_time};
 use super::laser_defense::laser_contact_time;
 use super::math::{Point3, Vec2, angle_delta, distance};
 use super::model_data::ARENA;
-use super::physics::{from_vector, query_filter, vector};
+use super::physics::{from_vector, query_filter, ray_hits_any, vector};
 use super::shooter_rewind::{ShooterRewind, target_ticks};
 use super::simulation::{ProjectileMove, Simulation, SweptShot};
 use super::structure_physics::{
@@ -260,10 +260,20 @@ pub fn step_projectiles(simulation: &mut Simulation, dt: f64, sweep_tank_motion:
 /// A shell in a standing tree's leaves rustles them once on its way through: they spray
 /// where it passes, and it flies on unhurt (`Structure::foliage`).
 fn rustle_leaves(simulation: &mut Simulation) {
+    if simulation.shots.is_empty() {
+        return;
+    }
+    // Only covers with leaves, and only those whose leaves reach the shell's place.
+    simulation.refresh_foliage_covers();
     for si in 0..simulation.shots.len() {
         let shot = &simulation.shots[si];
         let point = Point3::new(shot.x, shot.combat_y(), shot.z);
-        let rustled = simulation.covers.iter().find(|cover| {
+        let mut in_reach = simulation.foliage_covers.iter().filter_map(|&(index, reach)| {
+            let cover = &simulation.covers[index];
+            let (dx, dz) = (point.x - cover.x, point.z - cover.z);
+            (dx * dx + dz * dz <= reach).then_some(cover)
+        });
+        let rustled = in_reach.find(|cover| {
             let Some(state) = &cover.structure else {
                 return false;
             };
@@ -568,16 +578,13 @@ fn find_next_contact(
                     vector(ax, 1.0, az),
                     vector((bx - ax) / separation, 0.0, (bz - az) / separation),
                 );
-                if simulation
-                    .world
-                    .cast_ray(
-                        &ray,
-                        separation as f32,
-                        true,
-                        query_filter(group::COVER_QUERY),
-                    )
-                    .is_some()
-                {
+                if ray_hits_any(
+                    &simulation.world,
+                    &ray,
+                    separation as f32,
+                    true,
+                    query_filter(group::COVER_QUERY),
+                ) {
                     continue;
                 }
             }
@@ -1001,4 +1008,69 @@ fn fly_past_loosened(simulation: &mut Simulation, si: usize, first: u32) {
             .filter(|fragment| fragment.id >= first && structure_debris(fragment))
             .map(|fragment| fragment.body),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::DVec3;
+
+    use super::super::extra_levels::extra_level;
+    use super::super::level_rules::single_player_rules;
+    use super::super::map_options::MapId;
+    use super::super::{Simulation, SimulationSetup};
+
+    /// Every corner of every leaf box lies within the reach its cover is listed with (the
+    /// farthest point of a box is a corner), so passing over the covers out of reach
+    /// rustles exactly the leaves a scan of every cover would.
+    #[test]
+    fn listed_foliage_reach_holds_every_leaf_box() {
+        for map in [MapId::Village, MapId::StressTest, MapId::Neighborhood] {
+            let mut simulation = Simulation::new(
+                31.0,
+                SimulationSetup {
+                    map_mode: Some(map),
+                    ..SimulationSetup::default()
+                }
+                .merged(extra_level(map).map(single_player_rules).unwrap_or_default()),
+            );
+            simulation.refresh_foliage_covers();
+            let leafy = simulation
+                .covers
+                .iter()
+                .filter(|cover| {
+                    cover
+                        .structure
+                        .as_ref()
+                        .is_some_and(|state| !state.layout.foliage.is_empty())
+                })
+                .count();
+            assert!(leafy > 0, "{map:?} has trees");
+            assert_eq!(simulation.foliage_covers.len(), leafy, "{map:?}");
+            for &(index, reach) in &simulation.foliage_covers {
+                let layout = &simulation.covers[index]
+                    .structure
+                    .as_ref()
+                    .expect("a structure")
+                    .layout;
+                for &(_, low, high) in &layout.foliage {
+                    for corner in 0..8 {
+                        let pick = |bit: usize, low: f64, high: f64| {
+                            if corner & bit == 0 { low } else { high }
+                        };
+                        let local = DVec3::new(
+                            pick(1, low.x, high.x),
+                            pick(2, low.y, high.y),
+                            pick(4, low.z, high.z),
+                        );
+                        // The corner's offset from the cover's centre on the ground.
+                        let offset = layout.to_world(local);
+                        assert!(
+                            offset.x * offset.x + offset.z * offset.z <= reach,
+                            "{map:?} cover {index}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

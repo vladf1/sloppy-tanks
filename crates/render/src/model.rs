@@ -12,6 +12,7 @@
 //! material within spatial cells (so it can still be frustum culled), and turns
 //! meshes repeated many times into static instanced draws.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::Range;
@@ -223,15 +224,16 @@ impl PreparedModel {
     }
 }
 
-struct Pending<'a> {
-    drawable: &'a Drawable,
+/// A drawable to place: its index among the builder's sources, and its transform.
+struct Pending {
+    source: usize,
     transform: DMat4,
 }
 
 /// A drawable of a combined model's fixed joint: placed in the model's space, and
 /// relative to its joint.
-struct Fixed<'a> {
-    pending: Pending<'a>,
+struct Fixed {
+    pending: Pending,
     relative: DMat4,
     joint: usize,
 }
@@ -248,6 +250,13 @@ fn merges_across_joints(material: &Material) -> bool {
 /// A mesh alone in its fixed joint merges with other joints' only up to this many
 /// vertices: a larger one is drawn as it was, from its shared mesh.
 const MAX_LONE_MERGE_VERTICES: usize = 2048;
+
+/// The most vertices one part merged across fixed joints holds (3 MB of them): a larger
+/// group splits between joints into parts of up to this many. A round's combined covers
+/// once merged a village's cottage walls into one 11 MB mesh, a single allocation the
+/// Wasm heap, holed by the covers' models it was taking in, could only find room for by
+/// growing, for good; its shadow caster group was another 6 MB.
+const MAX_MERGED_VERTICES: usize = 65_536;
 
 /// The cell edge (m) by which a merged part orders its joints, so the joints a view
 /// shows lie in few runs of its mesh.
@@ -317,19 +326,49 @@ fn instances_of(drawable: &Drawable) -> Option<Vec<InstanceData>> {
 struct Builder<'a, 'b> {
     interner: &'b mut MaterialInterner,
     model: PreparedModel,
-    groups: Groups<GroupKey, Pending<'a>>,
+    /// Every drawable added, borrowed from the caller's tree or taken from a tree the
+    /// preparation owns. An owned one goes once a part holds what it needs of it (its
+    /// mesh merged, or its `Arc`s cloned), so a tree's meshes leave the Wasm heap as
+    /// their merges fill it: its peak (which it keeps for good) never holds a whole
+    /// tree and all its merged copies.
+    sources: Vec<Option<Cow<'a, Drawable>>>,
+    groups: Groups<GroupKey, Pending>,
     /// Drawables that are placed individually (instanced meshes).
-    single: Vec<(usize, Pending<'a>)>,
+    single: Vec<(usize, Pending)>,
     /// Merge cell edge in metres; 0 merges each material into one draw.
     cell_size: f32,
     /// A combined model's fixed joints (by node) and their rest in the model's
     /// space; empty for other models.
     fixed: Vec<Option<DMat4>>,
     /// Plain opaque drawables of fixed joints, grouped across the joints.
-    across: Groups<GroupKey, Fixed<'a>>,
+    across: Groups<GroupKey, Fixed>,
 }
 
-impl<'a> Builder<'a, '_> {
+impl<'a, 'b> Builder<'a, 'b> {
+    fn new(interner: &'b mut MaterialInterner, cell_size: f32) -> Self {
+        Self {
+            interner,
+            model: PreparedModel::default(),
+            sources: Vec::new(),
+            groups: Groups::new(),
+            single: Vec::new(),
+            cell_size,
+            fixed: Vec::new(),
+            across: Groups::new(),
+        }
+    }
+
+    fn drawable(&self, source: usize) -> &Drawable {
+        self.sources[source]
+            .as_deref()
+            .expect("a drawable is placed once")
+    }
+
+    /// Done with a drawable: a taken one goes, with its meshes unless another holds them.
+    fn release(&mut self, source: usize) {
+        self.sources[source] = None;
+    }
+
     fn draw_material(&mut self, material: &Arc<Material>) -> (Arc<Material>, bool) {
         if is_paintable(material) {
             (self.interner.intern(&Arc::new(painted(material))), true)
@@ -352,32 +391,37 @@ impl<'a> Builder<'a, '_> {
         )
     }
 
-    fn add(&mut self, node: usize, drawable: &'a Drawable, transform: DMat4) {
-        let pending = Pending {
-            drawable,
-            transform,
-        };
+    fn add(&mut self, node: usize, drawable: Cow<'a, Drawable>, transform: DMat4) {
+        let source = self.sources.len();
+        self.sources.push(Some(drawable));
+        let pending = Pending { source, transform };
+        let drawable = self.drawable(source);
         if drawable.instances.is_some() {
             self.single.push((node, pending));
             return;
         }
-        let (material, painted) = self.draw_material(&drawable.material);
+        let source_material = drawable.material.clone();
+        let cell = self.cell(drawable, &transform);
+        let drawable = self.drawable(source);
+        let (cast_shadow, receive_shadow) = (drawable.cast_shadow, drawable.receive_shadow);
+        let (render_order, frustum_culled) = (drawable.render_order, drawable.frustum_culled);
+        let (material, painted) = self.draw_material(&source_material);
         let mut key = GroupKey {
             node,
             material: Arc::as_ptr(&material) as usize,
             painted,
-            cast_shadow: drawable.cast_shadow,
-            receive_shadow: drawable.receive_shadow,
-            render_order: drawable.render_order,
-            frustum_culled: drawable.frustum_culled,
-            cell: self.cell(drawable, &transform),
+            cast_shadow,
+            receive_shadow,
+            render_order,
+            frustum_culled,
+            cell,
         };
         if let Some(Some(rest)) = self.fixed.get(node)
-            && merges_across_joints(&drawable.material)
+            && merges_across_joints(&source_material)
         {
             key.node = 0;
             let pending = Pending {
-                drawable,
+                source,
                 transform: *rest * transform,
             };
             self.across.push(
@@ -400,7 +444,7 @@ impl<'a> Builder<'a, '_> {
         mesh: PartMesh,
         material: Arc<Material>,
     ) -> PreparedPart {
-        let drawable = pending.drawable;
+        let drawable = self.drawable(pending.source);
         PreparedPart {
             node,
             local: pending.transform.as_mat4(),
@@ -416,24 +460,31 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
-    /// A part drawing the drawable's shared mesh with its exact material.
+    /// A part drawing the drawable's shared mesh with its exact material; the drawable
+    /// is released.
     fn shared_part(&mut self, node: usize, pending: &Pending) -> PreparedPart {
-        let material = self.interner.intern(&pending.drawable.material);
-        let mesh = PartMesh::Shared(pending.drawable.mesh.clone());
-        self.part(node, pending, mesh, material)
+        let source_material = self.drawable(pending.source).material.clone();
+        let material = self.interner.intern(&source_material);
+        let mesh = PartMesh::Shared(self.drawable(pending.source).mesh.clone());
+        let part = self.part(node, pending, mesh, material);
+        self.release(pending.source);
+        part
     }
 
-    /// Merge each group of fixed joints' drawables into one part with a segment per
-    /// joint. A group within one joint, or of one shared mesh and material (drawn
+    /// Merge each group of fixed joints' drawables into parts with a segment per joint,
+    /// whole joints in ground order, up to [`MAX_MERGED_VERTICES`] a part. A group within
+    /// one joint, or of one shared mesh and material (drawn
     /// instanced), goes the way it would in any model.
     fn merge_across(&mut self) {
         let across = std::mem::take(&mut self.across.order);
         for (key, members) in across {
-            let first = members[0].pending.drawable;
+            let first = self.drawable(members[0].pending.source);
             let instanced = members.iter().all(|m| {
-                Arc::ptr_eq(&m.pending.drawable.mesh, &first.mesh)
-                    && Arc::ptr_eq(&m.pending.drawable.material, &first.material)
+                let drawable = self.drawable(m.pending.source);
+                Arc::ptr_eq(&drawable.mesh, &first.mesh)
+                    && Arc::ptr_eq(&drawable.material, &first.material)
             });
+            let first_material = first.material.clone();
             // A large mesh alone in its joint stays a shared part, streamed to the GPU
             // from the caller's mesh: merged, it would be copied whole into the merge,
             // and the Wasm heap keeps its peak for good. (A joint's members arrive
@@ -447,7 +498,11 @@ impl<'a> Builder<'a, '_> {
                             .is_none_or(|next| next.joint != joint);
                     instanced
                         || (alone
-                            && members[index].pending.drawable.mesh.positions.len()
+                            && self
+                                .drawable(members[index].pending.source)
+                                .mesh
+                                .positions
+                                .len()
                                 > MAX_LONE_MERGE_VERTICES)
                 })
                 .collect();
@@ -463,7 +518,7 @@ impl<'a> Builder<'a, '_> {
                     ..key.clone()
                 };
                 let pending = Pending {
-                    drawable: member.pending.drawable,
+                    source: member.pending.source,
                     transform: member.relative,
                 };
                 self.groups.push(key, pending);
@@ -495,56 +550,90 @@ impl<'a> Builder<'a, '_> {
                     .map_or(slots.len(), |offset| start + offset);
                 members.extend(slots[start..end].iter_mut().filter_map(Option::take));
             }
-            let (material, _) = self.draw_material(&first.material);
-            // Sized up front: growing by doubling would leave the heap at its peak.
-            let mut data = MeshData::default();
-            let meshes = members.iter().map(|m| &m.pending.drawable.mesh);
-            data.vertices
-                .reserve_exact(meshes.clone().map(|mesh| mesh.positions.len()).sum());
-            data.indices.reserve_exact(
-                meshes
-                    .map(|mesh| mesh.indices.as_ref().map_or(mesh.positions.len(), Vec::len))
-                    .sum(),
-            );
-            let mut segments: Vec<Segment> = Vec::new();
-            for member in &members {
-                let drawable = member.pending.drawable;
-                let paint = key
-                    .painted
-                    .then(|| hex_to_linear(drawable.material.color.0));
-                let (vertex, index) = (data.vertices.len() as u32, data.indices.len() as u32);
-                data.append(
-                    &drawable.mesh,
-                    Some(&member.pending.transform.as_mat4()),
-                    paint,
-                );
-                let (vertices, indices) = (data.vertices.len() as u32, data.indices.len() as u32);
-                match segments.last_mut() {
-                    Some(segment) if segment.node == member.joint => {
-                        segment.vertices.end = vertices;
-                        segment.indices.end = indices;
+            let (material, _) = self.draw_material(&first_material);
+            // Whole joints to a part, up to MAX_MERGED_VERTICES unless one alone has more.
+            let mut start = 0;
+            while start < members.len() {
+                let (mut end, mut vertices) = (start, 0);
+                while end < members.len() {
+                    let joint = members[end].joint;
+                    let block = members[end..]
+                        .iter()
+                        .position(|m| m.joint != joint)
+                        .map_or(members.len(), |offset| end + offset);
+                    let more: usize = members[end..block]
+                        .iter()
+                        .map(|m| self.drawable(m.pending.source).mesh.positions.len())
+                        .sum();
+                    if end > start && vertices + more > MAX_MERGED_VERTICES {
+                        break;
                     }
-                    _ => segments.push(Segment {
-                        node: member.joint,
-                        indices: index..indices,
-                        vertices: vertex..vertices,
-                        bounds: Sphere::default(),
-                    }),
+                    vertices += more;
+                    end = block;
                 }
+                self.merge_joints(&key, &members[start..end], material.clone());
+                start = end;
             }
-            for segment in &mut segments {
-                let range = segment.vertices.start as usize..segment.vertices.end as usize;
-                segment.bounds = Sphere::from_points(
-                    data.vertices[range].iter().map(|v| Vec3::from(v.position)),
-                );
-            }
-            self.model.meshes.push(data.finish());
-            let mesh = PartMesh::Owned(self.model.meshes.len() - 1);
-            let mut part = self.part(0, &members[0].pending, mesh, material);
-            part.local = Mat4::IDENTITY;
-            part.segments = Some(segments);
-            self.model.parts.push(part);
         }
+    }
+
+    /// Merge `members`, whole fixed joints in their order, into one part of `material`
+    /// with a segment per joint; each drawable is released once merged.
+    fn merge_joints(&mut self, key: &GroupKey, members: &[Fixed], material: Arc<Material>) {
+        // Sized up front: growing by doubling would leave the heap at its peak.
+        let mut data = MeshData::default();
+        let meshes = members
+            .iter()
+            .map(|m| &self.drawable(m.pending.source).mesh);
+        data.vertices
+            .reserve_exact(meshes.clone().map(|mesh| mesh.positions.len()).sum());
+        data.indices.reserve_exact(
+            meshes
+                .map(|mesh| mesh.indices.as_ref().map_or(mesh.positions.len(), Vec::len))
+                .sum(),
+        );
+        let mut segments: Vec<Segment> = Vec::new();
+        for (number, member) in members.iter().enumerate() {
+            let drawable = self.drawable(member.pending.source);
+            let paint = key
+                .painted
+                .then(|| hex_to_linear(drawable.material.color.0));
+            let (vertex, index) = (data.vertices.len() as u32, data.indices.len() as u32);
+            data.append(
+                &drawable.mesh,
+                Some(&member.pending.transform.as_mat4()),
+                paint,
+            );
+            // The first stays until its part is made from it.
+            if number > 0 {
+                self.release(member.pending.source);
+            }
+            let (vertices, indices) = (data.vertices.len() as u32, data.indices.len() as u32);
+            match segments.last_mut() {
+                Some(segment) if segment.node == member.joint => {
+                    segment.vertices.end = vertices;
+                    segment.indices.end = indices;
+                }
+                _ => segments.push(Segment {
+                    node: member.joint,
+                    indices: index..indices,
+                    vertices: vertex..vertices,
+                    bounds: Sphere::default(),
+                }),
+            }
+        }
+        for segment in &mut segments {
+            let range = segment.vertices.start as usize..segment.vertices.end as usize;
+            segment.bounds =
+                Sphere::from_points(data.vertices[range].iter().map(|v| Vec3::from(v.position)));
+        }
+        self.model.meshes.push(data.finish());
+        let mesh = PartMesh::Owned(self.model.meshes.len() - 1);
+        let mut part = self.part(0, &members[0].pending, mesh, material);
+        self.release(members[0].pending.source);
+        part.local = Mat4::IDENTITY;
+        part.segments = Some(segments);
+        self.model.parts.push(part);
     }
 
     fn finish(mut self) -> PreparedModel {
@@ -562,11 +651,14 @@ impl<'a> Builder<'a, '_> {
                 self.model.parts.push(part);
                 continue;
             }
-            let (material, _) = self.draw_material(&members[0].drawable.material);
+            let source_material = self.drawable(members[0].source).material.clone();
+            let (material, _) = self.draw_material(&source_material);
             // Sized up front: growing it part by part left up to twice the merged
             // vertices allocated, and old and new buffers side by side at each
             // growth, at the heap's peak (a round's combined covers, about 20 MB).
-            let meshes = members.iter().map(|pending| &pending.drawable.mesh);
+            let meshes = members
+                .iter()
+                .map(|pending| &self.drawable(pending.source).mesh);
             let vertices = meshes.clone().map(|mesh| mesh.positions.len()).sum();
             let indices = meshes
                 .map(|mesh| mesh.indices.as_ref().map_or(mesh.positions.len(), Vec::len))
@@ -576,15 +668,16 @@ impl<'a> Builder<'a, '_> {
                 indices: Vec::with_capacity(indices),
                 ..MeshData::default()
             };
-            for pending in &members {
+            for (number, pending) in members.iter().enumerate() {
+                let drawable = self.drawable(pending.source);
                 let paint = key
                     .painted
-                    .then(|| hex_to_linear(pending.drawable.material.color.0));
-                data.append(
-                    &pending.drawable.mesh,
-                    Some(&pending.transform.as_mat4()),
-                    paint,
-                );
+                    .then(|| hex_to_linear(drawable.material.color.0));
+                data.append(&drawable.mesh, Some(&pending.transform.as_mat4()), paint);
+                // The first stays until its part is made from it.
+                if number > 0 {
+                    self.release(pending.source);
+                }
             }
             self.model.meshes.push(data.finish());
             let first = &members[0];
@@ -594,6 +687,7 @@ impl<'a> Builder<'a, '_> {
                 PartMesh::Owned(self.model.meshes.len() - 1),
                 material,
             );
+            self.release(first.source);
             part.local = Mat4::IDENTITY;
             self.model.parts.push(part);
         }
@@ -610,31 +704,83 @@ pub fn prepare_model(root: &Node, interner: &mut MaterialInterner) -> PreparedMo
 /// Prepare a model whose named children of the root are fixed: they only ever show
 /// or hide, never move (the round's static covers, a joint each). Their plain opaque
 /// parts merge across the joints per material into parts with a [`Segment`] per
-/// joint, drawn in runs of the joints that show, so a few dozen covers cost a few
-/// draws per material instead of one per cover and material. Named joints below
-/// them (a tree's crown and boughs) still move as in any model.
+/// joint (up to `MAX_MERGED_VERTICES` a part), drawn in runs of the joints that
+/// show, so a few dozen covers cost a few draws per material instead of one per cover
+/// and material. Named joints below them (a tree's crown and boughs) still move as in
+/// any model.
 pub fn prepare_combined(root: &Node, interner: &mut MaterialInterner) -> PreparedModel {
     prepare_joints(root, interner, true)
 }
 
-fn prepare_joints(root: &Node, interner: &mut MaterialInterner, fixed: bool) -> PreparedModel {
-    let mut builder = Builder {
-        interner,
-        model: PreparedModel::default(),
-        groups: Groups::new(),
-        single: Vec::new(),
-        cell_size: 0.0,
-        fixed: vec![None],
-        across: Groups::new(),
-    };
+/// [`prepare_combined`] of a tree it takes: each drawable goes once merged (or once its
+/// part holds its mesh), so the tree and its merged copies are never all in the Wasm
+/// heap at once.
+pub fn prepare_combined_owned(mut root: Node, interner: &mut MaterialInterner) -> PreparedModel {
+    let mut builder = joints_builder(&root, interner);
+    if let Some(drawable) = root.drawable.take() {
+        builder.add(0, Cow::Owned(drawable), DMat4::IDENTITY);
+    }
+    fn visit(builder: &mut Builder<'_, '_>, node: &mut Node, joint: usize, relative: DMat4) {
+        for child in &mut node.children {
+            let Some((joint, relative)) = builder.enter(child, joint, relative, true) else {
+                continue;
+            };
+            if let Some(drawable) = child.drawable.take() {
+                builder.add(joint, Cow::Owned(drawable), relative);
+            }
+            visit(builder, child, joint, relative);
+        }
+    }
+    visit(&mut builder, &mut root, 0, DMat4::IDENTITY);
+    drop(root);
+    builder.finish()
+}
+
+/// A builder of a model of joints, its root joint added.
+fn joints_builder<'a, 'b>(root: &Node, interner: &'b mut MaterialInterner) -> Builder<'a, 'b> {
+    let mut builder = Builder::new(interner, 0.0);
+    builder.fixed.push(None);
     builder.model.nodes.push(ModelNode {
         name: root.name.clone(),
         parent: None,
         rest: Mat4::IDENTITY,
         visible: root.visible,
     });
+    builder
+}
+
+impl Builder<'_, '_> {
+    /// Enter `child` of a node in joint `joint`, `relative` to it: its joint and its
+    /// transform relative to that, or `None` to leave it out (a hidden unnamed node). A
+    /// named child is a joint of its own, fixed when `fixed` and the root's own child.
+    fn enter(
+        &mut self,
+        child: &Node,
+        joint: usize,
+        relative: DMat4,
+        fixed: bool,
+    ) -> Option<(usize, DMat4)> {
+        let local = relative * child.local_matrix();
+        if child.name.is_empty() {
+            return child.visible.then_some((joint, local));
+        }
+        self.model.nodes.push(ModelNode {
+            name: child.name.clone(),
+            parent: Some(joint),
+            rest: local.as_mat4(),
+            visible: child.visible,
+        });
+        // Only the root's own named children are fixed.
+        let rest = (fixed && joint == 0).then_some(local);
+        self.fixed.push(rest);
+        Some((self.model.nodes.len() - 1, DMat4::IDENTITY))
+    }
+}
+
+fn prepare_joints(root: &Node, interner: &mut MaterialInterner, fixed: bool) -> PreparedModel {
+    let mut builder = joints_builder(root, interner);
     if let Some(drawable) = &root.drawable {
-        builder.add(0, drawable, DMat4::IDENTITY);
+        builder.add(0, Cow::Borrowed(drawable), DMat4::IDENTITY);
     }
     fn visit<'a>(
         builder: &mut Builder<'a, '_>,
@@ -644,26 +790,11 @@ fn prepare_joints(root: &Node, interner: &mut MaterialInterner, fixed: bool) -> 
         fixed: bool,
     ) {
         for child in &node.children {
-            let local = relative * child.local_matrix();
-            let (joint, relative) = if child.name.is_empty() {
-                if !child.visible {
-                    continue;
-                }
-                (joint, local)
-            } else {
-                builder.model.nodes.push(ModelNode {
-                    name: child.name.clone(),
-                    parent: Some(joint),
-                    rest: local.as_mat4(),
-                    visible: child.visible,
-                });
-                // Only the root's own named children are fixed.
-                let rest = (fixed && joint == 0).then_some(local);
-                builder.fixed.push(rest);
-                (builder.model.nodes.len() - 1, DMat4::IDENTITY)
+            let Some((joint, relative)) = builder.enter(child, joint, relative, fixed) else {
+                continue;
             };
             if let Some(drawable) = &child.drawable {
-                builder.add(joint, drawable, relative);
+                builder.add(joint, Cow::Borrowed(drawable), relative);
             }
             visit(builder, child, joint, relative, fixed);
         }
@@ -728,6 +859,35 @@ const SCENERY_INSTANCE_THRESHOLD: usize = 24;
 pub fn prepare_scenery(root: &Node, interner: &mut MaterialInterner) -> PreparedModel {
     let mut all = Vec::new();
     collect_visible(root, DMat4::IDENTITY, &mut all);
+    let all = all
+        .into_iter()
+        .map(|(drawable, world)| (Cow::Borrowed(drawable), world))
+        .collect();
+    prepare_drawables(root.name.clone(), all, interner)
+}
+
+/// [`prepare_scenery`] of a tree it takes: each drawable goes once merged (or once its
+/// part holds its mesh), so a theme's source meshes and their batches are never all in
+/// the Wasm heap at once (a Neighborhood's are 33 and 39 MB).
+pub fn prepare_scenery_owned(mut root: Node, interner: &mut MaterialInterner) -> PreparedModel {
+    let mut all = Vec::new();
+    take_visible(&mut root, DMat4::IDENTITY, &mut all);
+    let name = std::mem::take(&mut root.name);
+    drop(root);
+    let all = all
+        .into_iter()
+        .map(|(drawable, world)| (Cow::Owned(drawable), world))
+        .collect();
+    prepare_drawables(name, all, interner)
+}
+
+/// Static scenery of the drawables of a tree named `name`, each with its world
+/// transform.
+fn prepare_drawables(
+    name: String,
+    all: Vec<(Cow<'_, Drawable>, DMat4)>,
+    interner: &mut MaterialInterner,
+) -> PreparedModel {
     // Count repeated (mesh, material, flags) so crowds of identical props become
     // one instanced draw instead of copied vertices.
     let repeat_key = |d: &Drawable| {
@@ -745,29 +905,23 @@ pub fn prepare_scenery(root: &Node, interner: &mut MaterialInterner) -> Prepared
             *counts.entry(repeat_key(drawable)).or_default() += 1;
         }
     }
-    let mut builder = Builder {
-        interner,
-        model: PreparedModel::default(),
-        groups: Groups::new(),
-        single: Vec::new(),
-        cell_size: SCENERY_CELL_SIZE,
-        fixed: Vec::new(),
-        across: Groups::new(),
-    };
+    let mut builder = Builder::new(interner, SCENERY_CELL_SIZE);
     builder.model.nodes.push(ModelNode {
-        name: root.name.clone(),
+        name,
         parent: None,
         rest: Mat4::IDENTITY,
         visible: true,
     });
     let mut repeated: Groups<(usize, usize, bool, bool, i32), Pending> = Groups::new();
     for (drawable, world) in all {
-        let key = repeat_key(drawable);
+        let key = repeat_key(&drawable);
         if drawable.instances.is_none() && counts[&key] >= SCENERY_INSTANCE_THRESHOLD {
+            let source = builder.sources.len();
+            builder.sources.push(Some(drawable));
             repeated.push(
                 key,
                 Pending {
-                    drawable,
+                    source,
                     transform: world,
                 },
             );
@@ -777,6 +931,9 @@ pub fn prepare_scenery(root: &Node, interner: &mut MaterialInterner) -> Prepared
     }
     for (_, members) in repeated.order {
         let mut part = builder.shared_part(0, &members[0]);
+        for member in &members[1..] {
+            builder.release(member.source);
+        }
         part.local = Mat4::IDENTITY;
         part.instances = Some(
             members
@@ -1112,6 +1269,20 @@ fn collect_visible<'a>(node: &'a Node, parent: DMat4, out: &mut Vec<(&'a Drawabl
     }
 }
 
+/// [`collect_visible`], taking the drawables out of the tree.
+fn take_visible(node: &mut Node, parent: DMat4, out: &mut Vec<(Drawable, DMat4)>) {
+    if !node.visible {
+        return;
+    }
+    let world = parent * node.local_matrix();
+    if let Some(drawable) = node.drawable.take() {
+        out.push((drawable, world));
+    }
+    for child in &mut node.children {
+        take_visible(child, world, out);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1372,6 +1543,58 @@ mod tests {
             3,
             "the small ones merge"
         );
+    }
+
+    #[test]
+    fn a_large_merge_splits_between_joints() {
+        // Two meshes: members of one mesh and material alone are drawn instanced.
+        let big = Arc::new(sloppy_core::geometry::sphere_geometry(1.0, 64, 48));
+        let other = Arc::new(sloppy_core::geometry::sphere_geometry(0.5, 64, 48));
+        let paint = Arc::new(Material::standard(0x887766, 0.0, 0.9));
+        let mut root = Node::group("static-covers");
+        let joints = 30;
+        for i in 0..joints {
+            let mut joint = Node::group(format!("cover:{i}"));
+            let x = f64::from(i) * 10.0;
+            joint.children = vec![part(&big, &paint, x), part(&other, &paint, x + 2.0)];
+            root.children.push(joint);
+        }
+        let mut interner = MaterialInterner::default();
+        let model = prepare_combined(&root, &mut interner);
+        let merged: Vec<_> = model
+            .parts
+            .iter()
+            .filter(|p| p.segments.is_some())
+            .collect();
+        assert!(merged.len() > 1, "the merge splits");
+        let mut nodes = Vec::new();
+        let mut vertices = 0;
+        for part in &merged {
+            let PartMesh::Owned(index) = part.mesh else {
+                panic!("a merged part owns its mesh");
+            };
+            let count = model.meshes[index].vertices.len();
+            assert!(count <= MAX_MERGED_VERTICES);
+            vertices += count;
+            let segments = part.segments.as_ref().unwrap();
+            assert_eq!(segments.last().unwrap().vertices.end as usize, count);
+            // A part's joints, each once: a part holds a joint's meshes in one segment.
+            let mut part_nodes: Vec<_> = segments.iter().map(|segment| segment.node).collect();
+            part_nodes.sort_unstable();
+            part_nodes.dedup();
+            assert_eq!(
+                part_nodes.len(),
+                segments.len(),
+                "a joint split within a part"
+            );
+            nodes.extend(part_nodes);
+        }
+        assert_eq!(vertices, joints as usize * 2 * big.positions.len());
+        // Whole joints: every joint in exactly one part, never split between two.
+        assert_eq!(nodes.len(), joints as usize, "a joint split between parts");
+        nodes.sort_unstable();
+        nodes.dedup();
+        assert_eq!(nodes.len(), joints as usize);
     }
 
     #[test]
@@ -1811,5 +2034,44 @@ mod tests {
             "the leaves reach the last instance"
         );
         assert!(tree.nodes.len() > 1);
+    }
+
+    /// The same model, part for part, whether prepared from a borrowed tree or one the
+    /// preparation takes and empties as it merges; shared meshes stay the same `Arc`s.
+    fn assert_same_preparation(borrowed: &PreparedModel, owned: &PreparedModel) {
+        assert_eq!(format!("{borrowed:?}"), format!("{owned:?}"));
+        for (borrowed, owned) in borrowed.parts.iter().zip(&owned.parts) {
+            if let (PartMesh::Shared(borrowed), PartMesh::Shared(owned)) =
+                (&borrowed.mesh, &owned.mesh)
+            {
+                assert!(Arc::ptr_eq(borrowed, owned));
+            }
+            assert!(Arc::ptr_eq(&borrowed.material, &owned.material));
+        }
+    }
+
+    #[test]
+    fn taking_the_tree_prepares_the_same_model() {
+        let mut interner = MaterialInterner::default();
+        let (covers, _) = yard();
+        let borrowed = prepare_combined(&covers, &mut interner);
+        let owned = prepare_combined_owned(covers, &mut interner);
+        assert_same_preparation(&borrowed, &owned);
+        // Thirty repeats instance; the rest merge by cell or stay alone.
+        let (mut scenery, _) = cut_yard();
+        let mesh = quad();
+        let stone = Arc::new(Material::standard(0x888888, 0.0, 0.9));
+        for i in 0..30 {
+            scenery.children.push(part(&mesh, &stone, i as f64 * 3.0));
+        }
+        let (scattered, _, _) = scattered_yard();
+        scenery.children.push(scattered);
+        let borrowed = prepare_scenery(&scenery, &mut interner);
+        assert!(borrowed.parts.iter().any(|part| part.instances.is_some()));
+        let owned = prepare_scenery_owned(scenery, &mut interner);
+        assert_same_preparation(&borrowed, &owned);
+        // The repeats' mesh: here and in each model's instanced part, the taken tree's
+        // thirty references gone.
+        assert_eq!(Arc::strong_count(&mesh), 3);
     }
 }

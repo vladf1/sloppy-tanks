@@ -64,6 +64,8 @@ const USAGE = `bun scripts/paired-render-benchmark.mjs --build base=<dir> --buil
   --soak s              simulate s seconds at once after GO (Game.debug_soak), before --warm
   --blocks n            measured blocks per pass (10)
   --block-frames n      frames per block (40)
+  --hz n                the stepped frames' rate: 120 runs a simulation step every other
+                        frame, as a ProMotion display does (60)
   --passes n            1, or 2 to repeat with the pages created in reverse order (2)
   --mode time|pixels    time frames, or capture held frames and diff them (time)
   --pixel-frames list   frames after the warm-up to capture in pixel mode (0,60)
@@ -92,6 +94,7 @@ const { values: options } = parseArgs({
     soak: { type: "string", default: "0" },
     blocks: { type: "string", default: "10" },
     "block-frames": { type: "string", default: "40" },
+    hz: { type: "string", default: "60" },
     passes: { type: "string", default: "2" },
     mode: { type: "string", default: "time" },
     "pixel-frames": { type: "string", default: "0,60" },
@@ -171,12 +174,14 @@ const settings = {
   soak: Number(options.soak),
   blocks: Number(options.blocks),
   blockFrames: Number(options["block-frames"]),
+  hz: Number(options.hz),
   passes: options.mode === "pixels" ? 1 : Number(options.passes),
   mode: options.mode,
   pixelFrames: options["pixel-frames"].split(",").map(Number),
   masks: options.mask.map((mask) => mask.split(",").map(Number)),
 };
 if (!["play", "overview"].includes(settings.camera)) throw new Error("--camera play|overview");
+if (!(settings.hz > 0)) throw new Error("--hz is a frame rate");
 if (!["time", "pixels"].includes(settings.mode)) throw new Error("--mode time|pixels");
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 const outFile =
@@ -239,7 +244,7 @@ function serve(dir, port) {
  * Installed in every page before its scripts: the pinned settings, and `window.__bench`,
  * which holds the page's animation frames and times the frames it steps.
  */
-function pageInstruments({ settingsJson, freezeClock }) {
+function pageInstruments({ settingsJson, freezeClock, hz }) {
   localStorage.setItem("sloppy-shell-settings", settingsJson);
   const bench = (window.__bench = { held: false, commands: [] });
   const realNow = performance.now.bind(performance);
@@ -581,12 +586,12 @@ function pageInstruments({ settingsJson, freezeClock }) {
     return row;
   };
 
-  /** `count` frames from frame `first` of the 60 Hz timeline starting at `origin` (ms). */
+  /** `count` frames from frame `first` of the `--hz` timeline starting at `origin` (ms). */
   bench.run = async ({ first, count, origin, probeLast }) => {
     const rows = [];
     for (let index = 0; index < count; index++) {
       const frame = first + index;
-      const row = await bench.step(origin + frame * (1000 / 60), probeLast && index === count - 1);
+      const row = await bench.step(origin + frame * (1000 / hz), probeLast && index === count - 1);
       row.frame = frame;
       rows.push(row);
     }
@@ -626,6 +631,7 @@ async function openBuild(browser, build) {
   await context.addInitScript(pageInstruments, {
     settingsJson: JSON.stringify(prefs),
     freezeClock: settings.mode === "pixels",
+    hz: settings.hz,
   });
   const page = await context.newPage();
   collectErrors(page, errors, { consoleErrors: true, prefix: `${build.label}: ` });

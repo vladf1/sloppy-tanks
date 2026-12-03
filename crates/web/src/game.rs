@@ -125,10 +125,11 @@ use sloppy_core::sim::match_state::end_battle;
 use sloppy_core::sim::render_state::RenderTank;
 #[cfg(target_arch = "wasm32")]
 use sloppy_core::sim::round_recap::{RecordStorage, StorageUnavailable};
+use sloppy_core::sim::simulation::WreckView;
 use sloppy_core::sim::types::{DamageCause, DamageSource};
 use sloppy_core::sim::{
-    CoverKind, FragmentShape, GameMode, MatchPhase, RenderState, Shot, SimEventType, Simulation,
-    SimulationSetup, Team, VehicleCommand, VehicleKind, Weapon,
+    CoverKind, FragmentShape, GameMode, MatchPhase, RenderState, Shot, SimEvent, SimEventType,
+    Simulation, SimulationSetup, Team, VehicleCommand, VehicleKind, Weapon,
 };
 use sloppy_render::presentation::aim_line::TouchAim;
 use sloppy_render::presentation::input::{CommandBuilder, InputFrame};
@@ -147,6 +148,57 @@ const FIRST_ROUND: u32 = 3;
 const AUTOPLAY_AIM_RANGE: f64 = 14.0;
 const AUTOPLAY_MIN_AIM_RANGE: f64 = 7.0;
 const AUTOPLAY_MAX_AIM_RANGE: f64 = 26.0;
+
+/// The game's simulation, noting whether anything changed it since the render state
+/// was last filled from it. A frame that runs no step (every other one at 120 Hz, and
+/// every paused, ready or results frame) draws the state it already has: filling it
+/// copies every tank, cover and fragment. Every mutable borrow counts as a change, so
+/// no path that changes the simulation can leave the state stale.
+struct TrackedSimulation {
+    simulation: Simulation,
+    changed: bool,
+}
+
+impl TrackedSimulation {
+    fn new(simulation: Simulation) -> Self {
+        Self {
+            simulation,
+            changed: true,
+        }
+    }
+
+    /// Whether the simulation changed since the last call.
+    fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// Tell the simulation what the camera placed on the viewer sees
+    /// ([`Simulation::set_wreck_view`]): read by its steps, never by the render state.
+    fn set_wreck_view(&mut self, view: WreckView) {
+        self.simulation.set_wreck_view(Some(view));
+    }
+
+    /// The simulation's pending events, which the render state does not hold: routing
+    /// them after a step leaves the next frame's state as it is.
+    fn events_mut(&mut self) -> &mut Vec<SimEvent> {
+        &mut self.simulation.events
+    }
+}
+
+impl std::ops::Deref for TrackedSimulation {
+    type Target = Simulation;
+
+    fn deref(&self) -> &Simulation {
+        &self.simulation
+    }
+}
+
+impl std::ops::DerefMut for TrackedSimulation {
+    fn deref_mut(&mut self) -> &mut Simulation {
+        self.changed = true;
+        &mut self.simulation
+    }
+}
 
 /// Battle Setup's choices with the map's level rules: extra levels bring their own
 /// arena and play endless; a standard map with streets of its own (the Neighborhood)
@@ -254,7 +306,7 @@ pub struct Game {
     /// The shell drawing this game, for the wording the page and the desktop app say
     /// differently.
     shell: Shell,
-    sim: Simulation,
+    sim: TrackedSimulation,
     view: Presentation,
     state: RenderState,
     options: GameOptions,
@@ -474,7 +526,7 @@ impl Game {
                     && self.sim.tanks[human].alive;
                 let command = self.commands.command(&input, angle, active);
                 let command = self.view.rig.first_person.steer(command);
-                self.sim.set_wreck_view(Some(self.view.wreck_view()));
+                self.sim.set_wreck_view(self.view.wreck_view());
                 self.sim.step(command, self.autoplay);
             }
         } else {
@@ -484,7 +536,9 @@ impl Game {
             self.commands.clear();
         }
         self.times.sim_ms = now_ms() - sim_start;
-        self.fill_state();
+        if self.sim.take_changed() {
+            self.fill_state();
+        }
         self.route_events();
         let render_start = now_ms();
         if self.sim.match_state.phase != MatchPhase::Ready {
@@ -497,7 +551,7 @@ impl Game {
             self.view
                 .render(&self.state, alpha, dt, self.overview)
                 .map_err(js_error)?;
-            self.sim.set_wreck_view(Some(self.view.wreck_view()));
+            self.sim.set_wreck_view(self.view.wreck_view());
         }
         self.times.render_ms = now_ms() - render_start;
         let playing = self.sim.match_state.phase == MatchPhase::Playing;
@@ -958,7 +1012,7 @@ impl Game {
             view.build_scenery(&state.map_theme);
         }
         let mut game = Game {
-            sim,
+            sim: TrackedSimulation::new(sim),
             view,
             state,
             options,
@@ -1230,6 +1284,7 @@ impl Game {
     }
 
     fn fill_state(&mut self) {
+        self.sim.take_changed();
         self.sim.fill_render_state(&mut self.state, None);
     }
 
@@ -1281,7 +1336,7 @@ impl Game {
     fn build_piece(&mut self) -> bool {
         let built = self.view.build_step(&self.state);
         if built {
-            self.sim.set_wreck_view(Some(self.view.wreck_view()));
+            self.sim.set_wreck_view(self.view.wreck_view());
         }
         built
     }
@@ -1305,7 +1360,7 @@ impl Game {
         }
         let human = self.sim.human();
         let (human_id, human_team) = (human.id, human.team);
-        let mut events = std::mem::take(&mut self.sim.events);
+        let mut events = std::mem::take(self.sim.events_mut());
         for event in events.drain(..) {
             let player_hit = matches!(event.kind, SimEventType::Hurt | SimEventType::Death)
                 && event.owner == Some(human_id)
@@ -1324,7 +1379,7 @@ impl Game {
         }
         // Keep the simulation's allocation for the next tick.
         if self.sim.events.is_empty() {
-            self.sim.events = events;
+            *self.sim.events_mut() = events;
         }
     }
 }

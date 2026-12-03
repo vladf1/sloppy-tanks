@@ -13,7 +13,7 @@ struct Route {
 /// The original linear-scan A*. Seeded bot routes depend on its tie order: among equal
 /// estimates it expands the cell that entered the append-only open list first.
 fn linear_scan_route(nav: &Navigation, from: Vec2, to: Vec2) -> Route {
-    let cells = nav.blocked.len();
+    let cells = nav.blocked().len();
     let size = (cells as f64).sqrt() as i64;
     let start = nav.nearest(nav.index(from));
     let goal = nav.nearest(nav.index(to));
@@ -54,7 +54,7 @@ fn linear_scan_route(nav: &Navigation, from: Vec2, to: Vec2) -> Route {
                 continue;
             }
             let next = (nz * size + nx) as usize;
-            if nav.blocked[next] != 0 || closed[next] {
+            if nav.blocked()[next] != 0 || closed[next] {
                 continue;
             }
             let cost = costs[current] + 1.0;
@@ -82,7 +82,7 @@ fn linear_scan_route(nav: &Navigation, from: Vec2, to: Vec2) -> Route {
 fn heap_a_star_returns_exactly_the_routes_of_the_linear_scan_search_it_replaced() {
     let mut random = Random::new(9001.0);
     let mut nav = Navigation::new();
-    let cells = nav.blocked.len();
+    let cells = nav.blocked().len();
     let size = (cells as f64).sqrt() as usize;
     let point =
         |random: &mut Random| Vec2::new(random.range(-62.0, 62.0), random.range(-62.0, 62.0));
@@ -92,7 +92,7 @@ fn heap_a_star_returns_exactly_the_routes_of_the_linear_scan_search_it_replaced(
         // Open ground has many equal-cost routes; scattered blocks and long walls force the
         // search to reopen cells through cheaper detours.
         let density = 0.05 + layout as f64 * 0.03;
-        for blocked in &mut nav.blocked[..cells] {
+        for blocked in &mut nav.blocked_mut()[..cells] {
             *blocked = if random.next() < density { 1 } else { 0 };
         }
         for wall in 0..layout {
@@ -105,7 +105,7 @@ fn heap_a_star_returns_exactly_the_routes_of_the_linear_scan_search_it_replaced(
                     } else {
                         row * size + x
                     };
-                    nav.blocked[cell] = 1;
+                    nav.blocked_mut()[cell] = 1;
                 }
             }
         }
@@ -146,9 +146,9 @@ fn refilling_a_route_reuses_storage_and_clears_an_unreachable_or_empty_route() {
     assert_eq!(path.capacity(), capacity);
 
     // A wall spanning the whole grid makes the other half unreachable.
-    let size = (nav.blocked.len() as f64).sqrt() as usize;
+    let size = (nav.blocked().len() as f64).sqrt() as usize;
     for row in 0..size {
-        nav.blocked[row * size + size / 2] = 1;
+        nav.blocked_mut()[row * size + size / 2] = 1;
     }
     nav.find_into(from, to, &mut path);
     assert!(path.is_empty());
@@ -157,4 +157,59 @@ fn refilling_a_route_reuses_storage_and_clears_an_unreachable_or_empty_route() {
     nav.find_into(from, from, &mut path);
     assert!(path.is_empty());
     assert_eq!(path.as_ptr(), pointer);
+}
+
+#[test]
+fn searches_after_a_failed_one_return_the_routes_of_a_fresh_search() {
+    // A failed search remembers the region it drained; later searches from that region to
+    // a goal outside it return no route without searching. Rooms walled off on a grid
+    // checked against the linear scan, many searches per layout, so most start where an
+    // earlier one failed, and the walls move between layouts.
+    let mut random = Random::new(4711.0);
+    let mut nav = Navigation::new();
+    let cells = nav.blocked().len();
+    let size = (cells as f64).sqrt() as usize;
+    let point =
+        |random: &mut Random| Vec2::new(random.range(-62.0, 62.0), random.range(-62.0, 62.0));
+    let mut unreachable = 0;
+    for layout in 0..6 {
+        nav.blocked_mut().fill(0);
+        // Closed walls on both axes cut the grid into rooms; a gap joins some of them.
+        for wall in 0..2 + layout {
+            let line = random.range(4.0, size as f64 - 4.0).floor() as usize;
+            let gap = (layout % 2 == 0).then(|| random.range(0.0, size as f64).floor() as usize);
+            for along in 0..size {
+                if gap.is_some_and(|gap| along.abs_diff(gap) <= 1) {
+                    continue;
+                }
+                let cell = if wall % 2 == 0 {
+                    line * size + along
+                } else {
+                    along * size + line
+                };
+                nav.blocked_mut()[cell] = 1;
+            }
+        }
+        for search in 0..60 {
+            let from = point(&mut random);
+            // Every third goal sits on a wall, where `nearest` may leave it blocked.
+            let to = if search % 3 == 2 {
+                let wall_cell = (0..cells)
+                    .find(|&cell| nav.blocked()[cell] != 0 && random.next() < 0.01)
+                    .unwrap_or(0);
+                nav.point(wall_cell)
+            } else {
+                point(&mut random)
+            };
+            let expected = linear_scan_route(&nav, from, to);
+            assert_eq!(
+                nav.find(from, to),
+                expected.path,
+                "layout {layout}, search {search}"
+            );
+            assert_eq!(nav.find(to, from), linear_scan_route(&nav, to, from).path);
+            unreachable += usize::from(expected.path.is_empty());
+        }
+    }
+    assert!(unreachable > 30, "{unreachable} searches failed");
 }
