@@ -113,6 +113,9 @@ enum PaintMode {
 }
 
 const MARKING_WHITE: u32 = 0xdce7ee;
+/// The water's colour from overhead: its scatter colour under the sky's reflection.
+const CREEK_WATER: u32 = 0x2f6276;
+const HARBOR_WATER: u32 = 0x1d4b5a;
 const LAMP_LENS: u32 = 0xe8dcc0;
 /// The paint shader's dark link steel for track belts.
 const BELT_STEEL: u32 = 0x3b3934;
@@ -123,6 +126,13 @@ fn paint_mode(material: &Material) -> Option<PaintMode> {
     let sloppy_core::scene::Effect::Custom { name, params } = &material.effect else {
         return None;
     };
+    if *name == "water" {
+        // The water pass mirrors the sky over a depth-tinted scatter colour
+        // (`water.wgsl`, `WaterSettings`); seen from the overhead camera the creek
+        // reads as the sky's blue over its deep green, the harbor basin darker.
+        let creek = params.first().is_some_and(|height| *height < -2.4);
+        return Some(PaintMode::Flat(hex_linear(if creek { CREEK_WATER } else { HARBOR_WATER })));
+    }
     if *name != sloppy_core::models::VEHICLE_PAINT_EFFECT || params.len() < 16 {
         return None;
     }
