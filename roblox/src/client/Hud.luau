@@ -1,7 +1,12 @@
--- The HUD, built in code: score and clock, hull and shield, power-ups, the ammo strip and
--- mine, the kill feed (the kill confirmation: no banners over the field), notices, the
--- tank picker, the round report, nameplates over tanks and the touch stick.
+-- The HUD, after the original's egui shell (crates/desktop/src/ui/hud.rs): the score bar
+-- and clock at the top, the corner toolbar, the kill feed under it (the kill
+-- confirmation: no banners over the field and no hit markers), toasts, the tank panel
+-- in the bottom-left corner, the screen-edge glows, Battle Setup, the respawn card, the
+-- round's report, name tags and hull bars over tanks and the touch stick. The parts are
+-- built by the Hud* modules beside this one; this module reads the match and the
+-- player's tank each frame and lays them out.
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
@@ -11,639 +16,218 @@ local Config = require(Shared.Config)
 local Net = require(Shared.Net)
 
 local Controls = require(script.Parent.Controls)
+local HudFeed = require(script.Parent.HudFeed)
+local HudKit = require(script.Parent.HudKit)
+local HudMenus = require(script.Parent.HudMenus)
+local HudPanel = require(script.Parent.HudPanel)
+local HudScore = require(script.Parent.HudScore)
+
+local hex = HudKit.hex
+local create = HudKit.create
 
 local player = Players.LocalPlayer
 local Hud = {}
 Hud.onChooseVehicle = nil :: ((string) -> ())?
 
-local FONT = Enum.Font.GothamBold
-local FONT_HEAVY = Enum.Font.GothamBlack
-local PANEL = Color3.fromRGB(20, 22, 20)
-local TEXT = Color3.fromRGB(240, 238, 228)
-local OVERTIME_COLOR = Color3.fromRGB(255, 210, 90)
-local MAP_COLOR = Color3.fromRGB(200, 198, 186)
-local MUTED = Color3.fromRGB(170, 170, 160)
-local HULL_GREEN = Color3.fromRGB(70, 200, 100)
-local SHIELD_BLUE = Color3.fromRGB(79, 148, 255)
-local FEED_SECONDS = 7
-local FEED_ROWS = 6
-local NOTICE_SECONDS = 2.6
+-- The screen edge the HUD keeps clear, the gap where the toolbar stacks under the
+-- score bar, and the feed's place under the toolbar (hud.rs).
+local EDGE = 16
+local STACK_GAP = 8
+-- Big screens draw the HUD larger so its type holds its size against the arena
+-- (hud.rs `BIG_SCREEN_ZOOMS`): the screen's smallest size for each zoom, largest first.
+local BIG_SCREEN_ZOOMS = {
+	{ Vector2.new(2400, 1300), 1.5 },
+	{ Vector2.new(1800, 1000), 1.2 },
+}
+-- Screen-edge feedback (feedback.rs, ui/mod.rs): a hit flashes the rim, a critical hull
+-- pulses it, and the hull bar's ghost trails a hit.
+local HIT_FLASH_SECONDS = 0.6
+local CRITICAL_BEAT_SECONDS = 1.6
+local HULL_GHOST_DELAY = 0.35
+local HULL_GHOST_SECONDS = 0.55
+-- The top edge's shade, which keeps the score, buttons and feed legible.
+local TOP_SHADE_HEIGHT = 120
+-- A death's feed line arrives just before its Hurt; one older than this is not it.
+local DEATH_LINE_SECONDS = 1
+-- Name tags (hud.rs `name_tags`) and the bars over tanks (presentation/hud.rs).
+local TAG_WIDTH = 120
+local TAG_TYPE = 14
+local SHIELD_INK = hex(0x6fe6ff)
+local SPAWN_INK = HudKit.GOLD_HOT
 
 local gui: ScreenGui
-local scoreLabels: { TextLabel } = {}
-local clockLabel: TextLabel
-local overtimeLabel: TextLabel
-local reportNext: TextLabel
-local statusFrame: Frame
-local nameLabel: TextLabel
-local hullBar: Frame
-local hullText: TextLabel
-local shieldBar: Frame
-local powerLabel: TextLabel
-local ammoSlots: { [string]: { frame: TextButton, count: TextLabel, stroke: UIStroke } } = {}
-local mineSlot: { frame: TextButton, fill: Frame }
-local feedFrame: Frame
-local feedEntries: { { frame: Frame, born: number } } = {}
-local noticeLabel: TextLabel
-local noticeUntil = 0
-local deathLabel: TextLabel
-local picker: Frame
-local report: Frame
-local reportBody: Frame
-local reportTitle: TextLabel
+local layer: Frame
+local layerScale: UIScale
+local edgeHit: Frame
+local edgeCritical: Frame
+local scoreBar: Frame
+local scoreScale: UIScale
+local updateScore: (HudScore.ScoreState) -> ()
+local toolbar: Frame
+local toolbarSize: Vector2
+local feed: HudFeed.Feed
+local toast: HudFeed.Toast
+local panel: HudPanel.Panel
+local panelScale: UIScale
+local setup: HudMenus.Setup
+local respawn: HudMenus.Respawn
+local report: HudMenus.Report
 local stickBase: Frame
 local stickKnob: Frame
 local nameplates: { [Model]: BillboardGui } = {}
-local diedAt: number? = nil
-local killerName: string? = nil
-local chosen = false
 
-local function create(className: string, props: { [string]: any }, children: { Instance }?): any
-	local instance = Instance.new(className)
-	for key, value in props do
-		if key ~= "Parent" then
-			(instance :: any)[key] = value
+local chosen = false
+local wanted: string? = nil
+local diedAt: number? = nil
+local death: HudMenus.Death? = nil
+local respawnShown = false
+local lastOwnLine: { entry: any, at: number }? = nil
+local hitAt: number? = nil
+local hullGhost = 1
+local hullGhostWait = 0
+local lastRankIndex: number? = nil
+local protectedSince: number? = nil
+local longest: { [string]: number } = {}
+local reportToken = 0
+
+local function now(): number
+	return os.clock()
+end
+
+local function scaleOf(frame: GuiObject): UIScale
+	local scale = frame:FindFirstChildOfClass("UIScale")
+	if not scale then
+		scale = create("UIScale", { Parent = frame })
+	end
+	return scale :: UIScale
+end
+
+local function bigScreenZoom(size: Vector2): number
+	for _, step in BIG_SCREEN_ZOOMS do
+		if size.X >= step[1].X and size.Y >= step[1].Y then
+			return step[2]
 		end
 	end
-	for _, child in children or {} do
-		child.Parent = instance
-	end
-	if props.Parent then
-		instance.Parent = props.Parent
-	end
-	return instance
+	return 1
 end
 
-local function corner(radius: number): UICorner
-	return create("UICorner", { CornerRadius = UDim.new(0, radius) })
-end
-
-local function label(props: { [string]: any }): TextLabel
-	local defaults = {
-		BackgroundTransparency = 1,
-		Font = FONT,
-		TextColor3 = TEXT,
-		TextScaled = false,
-		TextSize = 16,
-	}
-	for key, value in props do
-		defaults[key] = value
-	end
-	return create("TextLabel", defaults)
-end
-
-local function panel(props: { [string]: any }): Frame
-	local defaults =
-		{ BackgroundColor3 = PANEL, BackgroundTransparency = 0.25, BorderSizePixel = 0 }
-	for key, value in props do
-		defaults[key] = value
-	end
-	return create("Frame", defaults, { corner(8) })
-end
-
-local function formatTime(seconds: number): string
+local function formatClock(seconds: number): string
 	seconds = math.max(0, math.ceil(seconds))
 	return string.format("%d:%02d", seconds // 60, seconds % 60)
 end
 
-local function buildScoreboard()
-	local frame = panel({
-		Name = "Score",
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 8),
-		Size = UDim2.fromOffset(260, 46),
-		Parent = gui,
-	})
-	for i, team in Config.Teams do
-		local x = if i == 1 then 0 else 1
-		local holder = create("Frame", {
-			BackgroundColor3 = team.color,
-			BackgroundTransparency = 0.15,
-			AnchorPoint = Vector2.new(x, 0.5),
-			Position = UDim2.new(x, if i == 1 then 4 else -4, 0.5, 0),
-			Size = UDim2.fromOffset(80, 38),
-			Parent = frame,
-		}, { corner(6) })
-		scoreLabels[i] = label({
-			Size = UDim2.fromScale(1, 1),
-			Font = FONT_HEAVY,
-			TextSize = 26,
-			Text = "0",
-			Parent = holder,
-		})
+-- The viewer's team: their tank's, else the Roblox team the match seated them on.
+local function ownTeam(own: Model?): number?
+	local team = own and own:GetAttribute("Team")
+	if team then
+		return team
 	end
-	clockLabel = label({
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(90, 30),
-		Font = FONT_HEAVY,
-		TextSize = 22,
-		Text = "5:00",
-		Parent = frame,
-	})
-	overtimeLabel = label({
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 1, 4),
-		Size = UDim2.fromOffset(220, 18),
-		TextSize = 14,
-		Text = "",
-		TextColor3 = OVERTIME_COLOR,
-		Parent = frame,
-	})
-end
-
-local function bar(parent: Instance, y: number, color: Color3): (Frame, TextLabel)
-	local back = create("Frame", {
-		BackgroundColor3 = Color3.fromRGB(50, 50, 46),
-		BorderSizePixel = 0,
-		Position = UDim2.fromOffset(10, y),
-		Size = UDim2.new(1, -20, 0, 14),
-		Parent = parent,
-	}, { corner(4) })
-	local fill = create("Frame", {
-		BackgroundColor3 = color,
-		BorderSizePixel = 0,
-		Size = UDim2.fromScale(1, 1),
-		Parent = back,
-	}, { corner(4) })
-	local text = label({
-		Size = UDim2.fromScale(1, 1),
-		TextSize = 12,
-		Text = "",
-		ZIndex = 2,
-		Parent = back,
-	})
-	return fill, text
-end
-
-local function buildStatus()
-	statusFrame = panel({
-		Name = "Status",
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 10, 1, -10),
-		Size = UDim2.fromOffset(250, 92),
-		Parent = gui,
-	})
-	nameLabel = label({
-		Position = UDim2.fromOffset(10, 4),
-		Size = UDim2.new(1, -20, 0, 20),
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = "",
-		Parent = statusFrame,
-	})
-	hullBar, hullText = bar(statusFrame, 28, HULL_GREEN)
-	shieldBar = bar(statusFrame, 46, SHIELD_BLUE)
-	powerLabel = label({
-		Position = UDim2.fromOffset(10, 64),
-		Size = UDim2.new(1, -20, 0, 20),
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextSize = 13,
-		TextColor3 = Color3.fromRGB(255, 210, 90),
-		Text = "",
-		Parent = statusFrame,
-	})
-end
-
-local function buildAmmo()
-	local strip = create("Frame", {
-		Name = "Ammo",
-		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, -10),
-		Size = UDim2.fromOffset(6 * 84, 62),
-		Parent = gui,
-	}, {
-		create("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
-			HorizontalAlignment = Enum.HorizontalAlignment.Center,
-			Padding = UDim.new(0, 6),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}),
-	})
-	for i, weapon in Config.AmmoOrder do
-		local stats = Config.Weapons[weapon]
-		local button = create("TextButton", {
-			Name = weapon,
-			LayoutOrder = i,
-			AutoButtonColor = true,
-			BackgroundColor3 = PANEL,
-			BackgroundTransparency = 0.25,
-			Size = UDim2.fromOffset(78, 62),
-			Text = "",
-			Parent = strip,
-		}, { corner(8) })
-		-- A stroke inside a TextButton outlines its text unless told to draw the border.
-		local stroke = create("UIStroke", {
-			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-			Color = stats.color,
-			Thickness = 0,
-			Parent = button,
-		})
-		create("Frame", {
-			BackgroundColor3 = stats.color,
-			BorderSizePixel = 0,
-			Position = UDim2.fromOffset(8, 6),
-			Size = UDim2.new(1, -16, 0, 4),
-			Parent = button,
-		}, { corner(2) })
-		label({
-			Position = UDim2.fromOffset(0, 14),
-			Size = UDim2.new(1, 0, 0, 16),
-			TextSize = 12,
-			Text = string.format("%d %s", i, stats.label),
-			Parent = button,
-		})
-		local count = label({
-			Position = UDim2.fromOffset(0, 32),
-			Size = UDim2.new(1, 0, 0, 24),
-			Font = FONT_HEAVY,
-			TextSize = 20,
-			Text = if weapon == "Standard" then "∞" else "0",
-			Parent = button,
-		})
-		button.Activated:Connect(function()
-			Controls.command({ kind = "ammo", weapon = weapon })
-		end)
-		ammoSlots[weapon] = { frame = button, count = count, stroke = stroke }
-	end
-	local mine = create("TextButton", {
-		Name = "Mine",
-		LayoutOrder = 10,
-		BackgroundColor3 = PANEL,
-		BackgroundTransparency = 0.25,
-		Size = UDim2.fromOffset(78, 62),
-		Text = "",
-		ClipsDescendants = true,
-		Parent = strip,
-	}, { corner(8) })
-	local fill = create("Frame", {
-		BackgroundColor3 = Color3.fromRGB(120, 120, 110),
-		BackgroundTransparency = 0.5,
-		BorderSizePixel = 0,
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.fromScale(0, 1),
-		Size = UDim2.fromScale(1, 0),
-		Parent = mine,
-	})
-	label({
-		Size = UDim2.fromScale(1, 1),
-		TextSize = 13,
-		Text = "MINE\n(RMB / F)",
-		Parent = mine,
-	})
-	mine.Activated:Connect(function()
-		Controls.command({ kind = "mine" })
-	end)
-	mineSlot = { frame = mine, fill = fill }
-end
-
-local function buildFeed()
-	feedFrame = create("Frame", {
-		Name = "Feed",
-		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -10, 0, 60),
-		Size = UDim2.fromOffset(330, FEED_ROWS * 26),
-		Parent = gui,
-	}, {
-		create("UIListLayout", {
-			HorizontalAlignment = Enum.HorizontalAlignment.Right,
-			Padding = UDim.new(0, 4),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}),
-	})
-end
-
-local feedOrder = 0
-local function addFeed(entry)
-	feedOrder += 1
-	local function name(text: string?, team: number?, bot: boolean?): string
-		if not text then
-			return ""
+	if player.Team then
+		for index, info in Config.Teams do
+			if string.upper(player.Team.Name) == info.name then
+				return index
+			end
 		end
-		local color = if team then Config.Teams[team].color else TEXT
-		local suffix = if bot then ' <font color="#999988" size="11">BOT</font>' else ""
-		return string.format('<font color="#%s">%s</font>%s', color:ToHex(), text, suffix)
 	end
-	local weapon = Config.Weapons[entry.weapon]
-	local how = if weapon
-		then weapon.label
-		elseif entry.weapon == "Mine" then "MINE"
-		elseif entry.weapon == "Drum" then "DRUM"
-		else ""
-	local text
-	if entry.killer and entry.killer ~= entry.victim then
-		text = string.format(
-			'%s  <font color="#bbbbaa" size="11">[%s]</font>  %s',
-			name(entry.killer, entry.killerTeam, entry.killerBot),
-			how,
-			name(entry.victim, entry.victimTeam, entry.victimBot)
-		)
+	return nil
+end
+
+local function ownName(): string
+	return player.DisplayName
+end
+
+local function choose(id: string)
+	chosen = true
+	wanted = id
+	if Hud.onChooseVehicle then
+		Hud.onChooseVehicle(id)
+	end
+end
+
+local function toggleSetup()
+	if not chosen then
+		return
+	end
+	if setup.isOpen() then
+		setup.close()
 	else
-		text = string.format(
-			'%s  <font color="#bbbbaa" size="11">self-destructed</font>',
-			name(entry.victim, entry.victimTeam, entry.victimBot)
-		)
-	end
-	local mine = entry.killer == player.DisplayName or entry.victim == player.DisplayName
-	local row = panel({
-		LayoutOrder = feedOrder,
-		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 22),
-		BackgroundTransparency = if mine then 0.05 else 0.35,
-		Parent = feedFrame,
-	})
-	create(
-		"UIPadding",
-		{ PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), Parent = row }
-	)
-	label({
-		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 22),
-		RichText = true,
-		TextSize = 14,
-		Text = text,
-		Parent = row,
-	})
-	table.insert(feedEntries, { frame = row, born = os.clock() })
-	while #feedEntries > FEED_ROWS do
-		table.remove(feedEntries, 1).frame:Destroy()
+		setup.open(false, wanted, ownTeam(nil) or 1)
 	end
 end
 
-local function buildNotices()
-	noticeLabel = label({
-		AnchorPoint = Vector2.new(0.5, 1),
-		Position = UDim2.new(0.5, 0, 1, -86),
-		Size = UDim2.fromOffset(500, 26),
-		Font = FONT_HEAVY,
-		TextSize = 20,
-		TextStrokeTransparency = 0.4,
-		Text = "",
-		Parent = gui,
+-- The kill feed --------------------------------------------------------------------
+
+local function onFeed(line)
+	local me = ownName()
+	local victim = line.victim or ""
+	local selfKill = line.killer == nil or line.killer == victim
+	local ownDeath = victim == me
+	local ownKill = line.killer == me and not selfKill
+	local killer = if line.killer == nil then HudFeed.YARD_NAME else line.killer
+	HudFeed.add(feed, {
+		killer = if line.killer == me then HudFeed.VIEWER_NAME else killer,
+		victim = if ownDeath then HudFeed.VIEWER_NAME else victim,
+		killerTeam = line.killerTeam,
+		victimTeam = line.victimTeam,
+		killerBot = line.killerBot == true,
+		victimBot = line.victimBot == true,
+		weapon = line.weapon,
+		ownKill = ownKill,
+		ownDeath = ownDeath,
+		born = now(),
 	})
-	deathLabel = label({
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.32),
-		Size = UDim2.fromOffset(560, 60),
-		Font = FONT_HEAVY,
-		TextSize = 24,
-		TextStrokeTransparency = 0.3,
-		Text = "",
-		Parent = gui,
-	})
+	if ownDeath then
+		lastOwnLine = { entry = line, at = now() }
+	end
 end
 
-local function card(parent: Instance, vehicleId: string, order: number)
-	local stats = Config.Vehicles[vehicleId]
-	local button = create("TextButton", {
-		LayoutOrder = order,
-		BackgroundColor3 = Color3.fromRGB(46, 50, 42),
-		Size = UDim2.fromOffset(170, 150),
-		Text = "",
-		AutoButtonColor = true,
-		Parent = parent,
-	}, {
-		corner(10),
-		create("UIStroke", {
-			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-			Color = Color3.fromRGB(120, 130, 100),
-			Thickness = 1,
-		}),
-	})
-	label({
-		Position = UDim2.fromOffset(0, 12),
-		Size = UDim2.new(1, 0, 0, 28),
-		Font = FONT_HEAVY,
-		TextSize = 22,
-		Text = stats.name,
-		Parent = button,
-	})
-	label({
-		Position = UDim2.fromOffset(0, 42),
-		Size = UDim2.new(1, 0, 0, 18),
-		TextSize = 13,
-		TextColor3 = MUTED,
-		Text = stats.blurb,
-		Parent = button,
-	})
-	local rows = {
-		{ "HULL", stats.health / 140 },
-		{ "SPEED", stats.speed / Config.Vehicles.Scout.speed },
-	}
-	for i, row in rows do
-		label({
-			Position = UDim2.fromOffset(12, 68 + (i - 1) * 26),
-			Size = UDim2.fromOffset(50, 18),
-			TextSize = 12,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Text = row[1],
-			Parent = button,
-		})
-		local back = create("Frame", {
-			BackgroundColor3 = Color3.fromRGB(30, 32, 28),
-			BorderSizePixel = 0,
-			Position = UDim2.fromOffset(62, 72 + (i - 1) * 26),
-			Size = UDim2.new(1, -74, 0, 10),
-			Parent = button,
-		}, { corner(3) })
-		create("Frame", {
-			BackgroundColor3 = Color3.fromRGB(200, 190, 120),
-			BorderSizePixel = 0,
-			Size = UDim2.fromScale(row[2], 1),
-			Parent = back,
-		}, { corner(3) })
+-- Hurt: a hit flashes the screen's rim; a death opens the respawn card, filled from the
+-- feed's line for it when that came first.
+local function onHurt(event)
+	if event.died then
+		diedAt = now()
+		respawnShown = false
+		local line = lastOwnLine
+			and now() - lastOwnLine.at < DEATH_LINE_SECONDS
+			and lastOwnLine.entry
+		local killer = if line then line.killer else event.killer
+		death = {
+			killer = killer,
+			killerTeam = if line then line.killerTeam else nil,
+			ownGoal = killer ~= nil and killer == ownName(),
+			weapon = if line then line.weapon else nil,
+		}
+	elseif (event.amount or 0) > 0 then
+		hitAt = now()
 	end
-	label({
-		Position = UDim2.new(0, 0, 1, -30),
-		Size = UDim2.new(1, 0, 0, 20),
-		TextSize = 14,
-		TextColor3 = Color3.fromRGB(255, 210, 90),
-		Text = "DEPLOY",
-		Parent = button,
-	})
-	button.Activated:Connect(function()
-		chosen = true
-		picker.Visible = false
-		if Hud.onChooseVehicle then
-			Hud.onChooseVehicle(vehicleId)
-		end
-	end)
 end
 
-local function buildPicker()
-	picker = panel({
-		Name = "Picker",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(600, 270),
-		BackgroundTransparency = 0.1,
-		ZIndex = 10,
-		Parent = gui,
-	})
-	label({
-		Position = UDim2.fromOffset(0, 14),
-		Size = UDim2.new(1, 0, 0, 34),
-		Font = FONT_HEAVY,
-		TextSize = 30,
-		Text = "SLOPPY TANKS",
-		Parent = picker,
-	})
-	label({
-		Position = UDim2.fromOffset(0, 48),
-		Size = UDim2.new(1, 0, 0, 20),
-		TextSize = 14,
-		TextColor3 = MUTED,
-		Text = "TEAM BATTLE · 6 v 6 · first to " .. Config.Match.scoreLimit .. " kills",
-		Parent = picker,
-	})
-	local row = create("Frame", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(0, 84),
-		Size = UDim2.new(1, 0, 0, 160),
-		Parent = picker,
-	}, {
-		create("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
-			HorizontalAlignment = Enum.HorizontalAlignment.Center,
-			Padding = UDim.new(0, 14),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}),
-	})
-	for i, id in Config.VehicleOrder do
-		card(row, id, i)
+-- A pickup's notice comes with its colour and shows as a toast; one without (a round
+-- type run dry) is the ammo notice over the tank panel.
+local function onNotice(notice)
+	if notice.color then
+		HudFeed.show(toast, string.upper(notice.text), "pickup", now())
+	else
+		panel.notice(notice.text, now())
 	end
-	-- The tank button reopens the picker; a change applies on the next life.
-	local change = create("TextButton", {
-		Name = "ChangeTank",
-		BackgroundColor3 = PANEL,
-		BackgroundTransparency = 0.25,
-		Position = UDim2.fromOffset(10, 10),
-		Size = UDim2.fromOffset(100, 30),
-		Font = FONT,
-		TextSize = 13,
-		TextColor3 = TEXT,
-		Text = "TANK (T)",
-		Parent = gui,
-	}, { corner(6) })
-	change.Activated:Connect(function()
-		picker.Visible = not picker.Visible
-	end)
-	UserInputService.InputBegan:Connect(function(input, processed)
-		if not processed and input.KeyCode == Enum.KeyCode.T and chosen then
-			picker.Visible = not picker.Visible
-		end
-	end)
 end
 
-local function buildReport()
-	report = panel({
-		Name = "Report",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(560, 420),
-		BackgroundTransparency = 0.08,
-		Visible = false,
-		ZIndex = 20,
-		Parent = gui,
-	})
-	reportTitle = label({
-		Position = UDim2.fromOffset(0, 12),
-		Size = UDim2.new(1, 0, 0, 36),
-		Font = FONT_HEAVY,
-		TextSize = 28,
-		Text = "",
-		Parent = report,
-	})
-	reportNext = label({
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 0, 1, -10),
-		Size = UDim2.new(1, 0, 0, 20),
-		TextSize = 15,
-		Text = "",
-		TextColor3 = MAP_COLOR,
-		Parent = report,
-	})
-	reportBody = create("Frame", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(16, 60),
-		Size = UDim2.new(1, -32, 1, -76),
-		Parent = report,
-	}, {
-		create("UIGridLayout", {
-			CellSize = UDim2.new(0.5, -6, 0, 22),
-			CellPadding = UDim2.fromOffset(12, 4),
-			FillDirection = Enum.FillDirection.Vertical,
-			SortOrder = Enum.SortOrder.LayoutOrder,
-			FillDirectionMaxCells = 14,
-		}),
-	})
-end
-
-local function showReport(result)
-	for _, child in reportBody:GetChildren() do
-		if child:IsA("TextLabel") then
-			child:Destroy()
-		end
-	end
-	local winner = result.winner and Config.Teams[result.winner]
-	reportTitle.Text = if winner
-		then winner.name .. " WINS  " .. result.scores[1] .. " – " .. result.scores[2]
-		else "DRAW"
-	reportTitle.TextColor3 = if winner then winner.color else TEXT
-	reportNext.Text = if result.nextMap then "NEXT MAP: " .. string.upper(result.nextMap) else ""
-	table.sort(result.rows, function(a, b)
-		if a.team ~= b.team then
-			return a.team < b.team
-		end
-		return a.kills > b.kills
-	end)
-	for i, row in result.rows do
-		local color = Config.Teams[row.team].color
-		local you = row.userId == player.UserId
-		label({
-			LayoutOrder = (row.team - 1) * 100 + i,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextSize = 14,
-			RichText = true,
-			Text = string.format(
-				'<font color="#%s">%s%s</font>  %d / %d  <font color="#999988">%d dmg</font>',
-				color:ToHex(),
-				if you then "▶ " else "",
-				row.name .. (if row.bot then " ·BOT" else ""),
-				row.kills,
-				row.deaths,
-				row.damage
-			),
-			Parent = reportBody,
-		})
-	end
-	report.Visible = true
+local function onRoundOver(result)
+	report.show(result)
+	reportToken += 1
+	local token = reportToken
 	task.delay(Config.Match.intermissionSeconds - 0.5, function()
-		report.Visible = false
+		if token == reportToken then
+			report.hide()
+		end
 	end)
 end
 
-local function buildStick()
-	stickBase = create("Frame", {
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BackgroundTransparency = 0.8,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromOffset(140, 140),
-		Visible = false,
-		Parent = gui,
-	}, { corner(70) })
-	stickKnob = create("Frame", {
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BackgroundTransparency = 0.45,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromOffset(56, 56),
-		Visible = false,
-		Parent = gui,
-	}, { corner(28) })
-end
+-- Name tags and hull bars over tanks ------------------------------------------------
 
--- A nameplate with a hull bar over every tank; the player's own shows only the bar.
+-- A tank's bar (presentation/hud.rs): green, orange or red by its share, never its team's
+-- colour; the team shows in the pointer under it. Names show over other players'
+-- tanks only, as the original's name tags do; fill bots and the viewer wear none.
 local function nameplate(model: Model)
 	local hull = model.PrimaryPart
 	if not hull or nameplates[model] then
@@ -651,49 +235,66 @@ local function nameplate(model: Model)
 	end
 	local team = model:GetAttribute("Team") or 1
 	local own = model:GetAttribute("OwnerUserId") == player.UserId
+	local named = not own and not model:GetAttribute("IsBot")
 	local board = create("BillboardGui", {
 		Name = "Nameplate",
 		Adornee = hull,
 		AlwaysOnTop = true,
-		Size = UDim2.fromOffset(110, 34),
+		Size = UDim2.fromOffset(TAG_WIDTH, 40),
 		StudsOffsetWorldSpace = Vector3.new(0, 3.2 * Config.M, 0),
 		MaxDistance = 400,
 		ResetOnSpawn = false,
 		-- Billboards draw from PlayerGui, not from inside a ScreenGui.
 		Parent = gui.Parent,
 	})
-	if not own then
-		label({
-			Size = UDim2.new(1, 0, 0, 16),
-			TextSize = 13,
-			TextStrokeTransparency = 0.4,
-			Text = (model:GetAttribute("DisplayName") or "")
-				.. (if model:GetAttribute("IsBot") then " ·BOT" else ""),
-			TextColor3 = Config.Teams[team].color:Lerp(Color3.new(1, 1, 1), 0.35),
+	if named then
+		HudKit.shadowed({
+			Position = UDim2.fromOffset(0, 0),
+			Size = UDim2.new(1, 0, 0, 18),
+			FontFace = HudKit.BOLD,
+			TextSize = TAG_TYPE,
+			TextColor3 = HudKit.mix(HudKit.teamColor(team), HudKit.WHITE, 0.55),
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Text = model:GetAttribute("DisplayName") or "",
 			Parent = board,
-		})
+		}, 1.5, 0.6)
 	end
 	local back = create("Frame", {
 		Name = "Back",
-		BackgroundColor3 = Color3.fromRGB(20, 20, 18),
-		BorderSizePixel = 0,
-		Position = UDim2.new(0.15, 0, 0, 19),
-		Size = UDim2.new(0.7, 0, 0, 6),
+		BackgroundColor3 = hex(0x0a1428),
+		BackgroundTransparency = 0.25,
+		Position = UDim2.new(0.2, 0, 0, 22),
+		Size = UDim2.new(0.6, 0, 0, 6),
 		Parent = board,
-	}, { corner(3) })
+	}, { HudKit.corner(2), HudKit.stroke(HudKit.BLACK, 1, 0.5) })
 	create("Frame", {
 		Name = "Fill",
-		BackgroundColor3 = Config.Teams[team].color,
-		BorderSizePixel = 0,
+		BackgroundColor3 = HudKit.HEALTHY,
 		Size = UDim2.fromScale(1, 1),
 		Parent = back,
-	}, { corner(3) })
+	}, { HudKit.corner(2) })
 	create("Frame", {
 		Name = "Shield",
-		BackgroundColor3 = SHIELD_BLUE,
-		BorderSizePixel = 0,
-		Position = UDim2.new(0, 0, 1, 1),
-		Size = UDim2.fromOffset(0, 3),
+		BackgroundColor3 = SHIELD_INK,
+		Position = UDim2.new(0, 0, 1, 2),
+		Size = UDim2.fromOffset(0, 2),
+		Parent = back,
+	})
+	create("Frame", {
+		Name = "Spawn",
+		AnchorPoint = Vector2.new(0, 1),
+		BackgroundColor3 = SPAWN_INK,
+		Position = UDim2.fromOffset(0, -2),
+		Size = UDim2.fromOffset(0, 2),
+		Parent = back,
+	})
+	-- The team's pointer under the bar.
+	create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		BackgroundColor3 = HudKit.teamColor(team),
+		Position = UDim2.new(0.5, 0, 1, 5),
+		Rotation = 45,
+		Size = UDim2.fromOffset(5, 5),
 		Parent = back,
 	})
 	nameplates[model] = board
@@ -714,139 +315,375 @@ local function updateNameplates()
 			nameplates[model] = nil
 		else
 			local back = board:FindFirstChild("Back") :: Frame
-			local health = model:GetAttribute("Health") or 0
-			local max = math.max(1, model:GetAttribute("MaxHealth") or 1)
+			local ratio = math.clamp(
+				(model:GetAttribute("Health") or 0)
+					/ math.max(1, model:GetAttribute("MaxHealth") or 1),
+				0,
+				1
+			)
 			local fill = back:FindFirstChild("Fill") :: Frame
-			fill.Size = UDim2.fromScale(math.clamp(health / max, 0, 1), 1)
+			fill.Size = UDim2.fromScale(ratio, 1)
+			local tone = HudKit.hullTone(ratio)
+			fill.BackgroundColor3 = if tone == "critical"
+				then HudKit.CRITICAL
+				elseif tone == "damaged" then HudKit.WARNING
+				else HudKit.HEALTHY
 			local shield = back:FindFirstChild("Shield") :: Frame
 			shield.Size = UDim2.new(
 				math.clamp((model:GetAttribute("Shield") or 0) / Config.Combat.shieldCapacity, 0, 1),
 				0,
 				0,
-				3
+				2
 			)
+			local spawn = back:FindFirstChild("Spawn") :: Frame
+			spawn.Size = UDim2.new(if model:GetAttribute("Protected") then 1 else 0, 0, 0, 2)
 		end
 	end
+end
+
+-- The tank panel's state ------------------------------------------------------------
+
+-- A timed effect's share of the longest time seen since it began, so its ring drains
+-- from full whatever the pickup's length (hud.rs `EffectTimers`).
+local function timedShare(kind: string, seconds: number): number
+	if seconds <= 0 then
+		longest[kind] = nil
+		return 0
+	end
+	longest[kind] = math.max(longest[kind] or 0, seconds)
+	return math.min(1, seconds / longest[kind])
+end
+
+local function whole(seconds: number): number
+	return math.max(0, math.ceil(seconds))
+end
+
+local function effectsOf(own: Model, rankIndex: number, clock: number): { HudPanel.Effect }
+	local effects = {}
+	if own:GetAttribute("Protected") then
+		protectedSince = protectedSince or clock
+		local left = Config.Match.spawnProtection - (clock - (protectedSince :: number))
+		table.insert(effects, {
+			kind = "spawn",
+			name = "SPAWN SHIELD",
+			detail = "",
+			share = math.clamp(left / Config.Match.spawnProtection, 0, 1),
+		})
+	else
+		protectedSince = nil
+	end
+	local shieldTime = own:GetAttribute("ShieldTime") or 0
+	local shieldShare = timedShare("shield", shieldTime)
+	if shieldTime > 0 then
+		table.insert(effects, {
+			kind = "shield",
+			name = "SHIELD",
+			detail = string.format(
+				"%d HP · %ds",
+				whole(own:GetAttribute("Shield") or 0),
+				whole(shieldTime)
+			),
+			share = shieldShare,
+		})
+	end
+	for _, timed in
+		{
+			{ "Rapid", "rapid", "RAPID" },
+			{ "Boost", "boost", "BOOST" },
+			{ "Laser", "laser", "LASER DEFENSE" },
+		}
+	do
+		local left = own:GetAttribute(timed[1]) or 0
+		local share = timedShare(timed[2], left)
+		if left > 0 then
+			table.insert(effects, {
+				kind = timed[2],
+				name = timed[3],
+				detail = string.format("%ds", whole(left)),
+				share = share,
+			})
+		end
+	end
+	local rank = Config.Ranks[rankIndex]
+	if rank and rank.repair > 0 then
+		table.insert(effects, { kind = "repair", name = "SELF-REPAIR", detail = "", share = 1 })
+	end
+	return effects
+end
+
+local function trailGhost(ratio: number, dt: number)
+	if ratio >= hullGhost then
+		hullGhost = ratio
+		hullGhostWait = 0
+		return
+	end
+	hullGhostWait += dt
+	if hullGhostWait > HULL_GHOST_DELAY then
+		hullGhost = math.max(ratio, hullGhost - dt / HULL_GHOST_SECONDS)
+	end
+end
+
+-- Building ----------------------------------------------------------------------------
+
+local function buildTouchStick()
+	stickBase = create("Frame", {
+		Name = "StickBase",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = hex(0x0a1830),
+		BackgroundTransparency = 0.55,
+		Size = UDim2.fromOffset(140, 140),
+		Visible = false,
+		Parent = gui,
+	}, { HudKit.round(), HudKit.stroke(hex(0x9fd0ff), 1.5, 0.6) })
+	stickKnob = create("Frame", {
+		Name = "StickKnob",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = HudKit.WHITE,
+		Size = UDim2.fromOffset(56, 56),
+		Visible = false,
+		Parent = gui,
+	}, {
+		HudKit.round(),
+		HudKit.vgradient({ { 0, hex(0x3d659e) }, { 1, hex(0x1f3b66) } }),
+		HudKit.stroke(hex(0x8bb9dc), 1.5, 0.4),
+	})
 end
 
 function Hud.init()
 	gui = create("ScreenGui", {
 		Name = "SloppyTanksHud",
 		ResetOnSpawn = false,
-		IgnoreGuiInset = false,
+		IgnoreGuiInset = true,
+		ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 		Parent = player:WaitForChild("PlayerGui"),
 	})
-	buildScoreboard()
-	buildStatus()
-	buildAmmo()
-	buildFeed()
-	buildNotices()
-	buildStick()
-	buildReport()
-	buildPicker()
+	-- The edge glows and the top shade cover the whole screen, under the HUD.
+	edgeCritical = HudKit.edgeGlow(gui, hex(0xd01025), hex(0x8a0014), 0.2)
+	edgeHit = HudKit.edgeGlow(gui, hex(0xff1f3d), hex(0xb00020), 0.14)
+	create("Frame", {
+		Name = "TopShade",
+		BackgroundColor3 = hex(0x030a18),
+		Size = UDim2.new(1, 0, 0, TOP_SHADE_HEIGHT),
+		Parent = gui,
+	}, {
+		HudKit.vgradient({ { 0, hex(0x030a18) } }, { { 0, 0.45 }, { 0.55, 0.15 }, { 1, 0 } }),
+	})
+	-- Everything else sits on one layer in the original's CSS pixels, scaled by the
+	-- big-screen zoom.
+	layer = create("Frame", {
+		Name = "Layer",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Parent = gui,
+	})
+	layerScale = create("UIScale", { Parent = layer })
 
-	Net.remote("Feed").OnClientEvent:Connect(addFeed)
-	Net.remote("Notice").OnClientEvent:Connect(function(notice)
-		noticeLabel.Text = notice.text
-		noticeLabel.TextColor3 = notice.color or TEXT
-		noticeUntil = os.clock() + NOTICE_SECONDS
+	scoreBar, updateScore = HudScore.build(layer)
+	scoreScale = scaleOf(scoreBar)
+	toolbar, toolbarSize = HudScore.toolbar(layer, {
+		{
+			icon = "minus",
+			tip = "Zoom out",
+			action = function()
+				if Controls.onZoom then
+					Controls.onZoom(1)
+				end
+			end,
+		},
+		{
+			icon = "plus",
+			tip = "Zoom in",
+			action = function()
+				if Controls.onZoom then
+					Controls.onZoom(-1)
+				end
+			end,
+		},
+		{ icon = "gear", tip = "Battle Setup", action = toggleSetup },
+	})
+	feed = HudFeed.build(layer)
+	toast = HudFeed.toast(layer)
+	panel = HudPanel.build(layer)
+	panelScale = scaleOf(panel.frame)
+	respawn = HudMenus.respawn(layer, function(id: string)
+		choose(id)
 	end)
-	Net.remote("Hurt").OnClientEvent:Connect(function(event)
-		if event.died then
-			diedAt = os.clock()
-			killerName = event.killer
+	report = HudMenus.report(layer)
+	setup = HudMenus.setup(layer, choose)
+	buildTouchStick()
+
+	setup.open(true, nil, ownTeam(nil) or 1)
+	UserInputService.InputBegan:Connect(function(input, processed)
+		if not processed and input.KeyCode == Enum.KeyCode.T then
+			toggleSetup()
 		end
 	end)
-	Net.remote("RoundOver").OnClientEvent:Connect(showReport)
+
+	Net.remote("Feed").OnClientEvent:Connect(onFeed)
+	Net.remote("Notice").OnClientEvent:Connect(onNotice)
+	Net.remote("Hurt").OnClientEvent:Connect(onHurt)
+	Net.remote("RoundOver").OnClientEvent:Connect(onRoundOver)
 end
 
-function Hud.update(own: Model?, _dt: number)
-	local match = ReplicatedStorage:FindFirstChild("Match")
-	if match then
-		scoreLabels[1].Text = tostring(match:GetAttribute("Score1") or 0)
-		scoreLabels[2].Text = tostring(match:GetAttribute("Score2") or 0)
-		clockLabel.Text = formatTime(match:GetAttribute("TimeLeft") or 0)
-		overtimeLabel.Text = if match:GetAttribute("Overtime")
-			then "OVERTIME — NEXT KILL WINS"
-			else string.upper(match:GetAttribute("MapName") or "")
-		overtimeLabel.TextColor3 = if match:GetAttribute("Overtime")
-			then OVERTIME_COLOR
-			else MAP_COLOR
-	end
+-- Layout --------------------------------------------------------------------------------
 
+-- Places the score bar, toolbar and feed (hud.rs `hud`): the score bar shrinks to the
+-- screen's width; where the toolbar would cover it, the toolbar and the feed move
+-- under it.
+local function layout(width: number, height: number)
+	local fit = math.min(1, (width - 2 * EDGE) / HudScore.SIZE.X)
+	scoreScale.Scale = fit
+	local scoreRight = width / 2 + HudScore.SIZE.X * fit / 2
+	local scoreBottom = HudScore.SIZE.Y * fit
+	local stacked = scoreRight + STACK_GAP > width - (EDGE + toolbarSize.X)
+	local toolbarTop = if stacked then scoreBottom + STACK_GAP else HudScore.TOOLBAR_TOP
+	toolbar.Position = UDim2.new(1, -EDGE, 0, toolbarTop)
+
+	local feedWidth = math.min(HudFeed.WIDTH, HudFeed.WIDTH_SHARE * width)
+	local underScore = scoreRight + STACK_GAP > width - (EDGE + feedWidth)
+	local feedTop = if stacked
+		then toolbarTop + toolbarSize.Y + STACK_GAP
+		elseif underScore then math.max(HudFeed.TOP, scoreBottom + STACK_GAP)
+		else HudFeed.TOP
+	feed.frame.Position = UDim2.new(1, -EDGE, 0, feedTop)
+
+	panel.frame.Position = UDim2.new(0, EDGE, 1, -EDGE)
+	panelScale.Scale = math.min(1, (width - 2 * EDGE) / HudPanel.SIZE.X)
+
+	scaleOf(setup.frame).Scale = math.min(
+		1,
+		(width - 2 * EDGE) / HudMenus.SETUP_SIZE.X,
+		(height - 2 * EDGE) / HudMenus.SETUP_SIZE.Y
+	)
+	scaleOf(respawn.frame).Scale = math.min(
+		1,
+		(width - 2 * EDGE) / HudMenus.RESPAWN_WIDTH,
+		(height - HudMenus.RESPAWN_BOTTOM - HudMenus.RESPAWN_TOP_ROOM) / HudMenus.RESPAWN_HEIGHT
+	)
+	scaleOf(report.frame).Scale = math.min(
+		1,
+		(width - 2 * EDGE) / report.frame.Size.X.Offset,
+		(height - 2 * EDGE) / report.frame.Size.Y.Offset
+	)
+	return feedWidth
+end
+
+-- Each frame ----------------------------------------------------------------------------
+
+function Hud.update(own: Model?, dt: number)
+	local clock = now()
+	local screen = gui.AbsoluteSize
+	local zoom = bigScreenZoom(screen)
+	layerScale.Scale = zoom
+	layer.Size = UDim2.fromOffset(screen.X / zoom, screen.Y / zoom)
+	local width, height = screen.X / zoom, screen.Y / zoom
+	local feedWidth = layout(width, height)
+
+	local match = ReplicatedStorage:FindFirstChild("Match")
+	local playing = match == nil or match:GetAttribute("Phase") == "playing"
 	local alive = own ~= nil and own.Parent ~= nil and not own:GetAttribute("Wreck")
-	statusFrame.Visible = alive
+	local team = ownTeam(if alive then own else nil)
+
+	if match then
+		local overtime = match:GetAttribute("Overtime") == true
+		updateScore({
+			scores = { match:GetAttribute("Score1") or 0, match:GetAttribute("Score2") or 0 },
+			limit = match:GetAttribute("ScoreLimit") or Config.Match.scoreLimit,
+			clock = if overtime
+				then "NEXT KILL"
+				else formatClock(match:GetAttribute("TimeLeft") or 0),
+			overtime = overtime,
+			yourTeam = team,
+		})
+	end
+	toolbar.Visible = playing
+
+	HudFeed.update(feed, clock, feedWidth)
+	if not playing then
+		toast.untilTime = 0
+	end
+	HudFeed.updateToast(toast, clock)
+
+	-- The tank panel, while the tank lives.
+	panel.frame.Visible = alive and chosen
 	if alive and own then
 		diedAt = nil
-		local vehicle = Config.Vehicles[own:GetAttribute("Vehicle")]
-		local rank = own:GetAttribute("Rank") or "Rookie"
-		nameLabel.Text =
-			string.format("%s  ·  %s", vehicle and vehicle.name or "", string.upper(rank))
+		death = nil
 		local health = own:GetAttribute("Health") or 0
-		local max = math.max(1, own:GetAttribute("MaxHealth") or 1)
-		hullBar.Size = UDim2.fromScale(math.clamp(health / max, 0, 1), 1)
-		hullBar.BackgroundColor3 = if health / max < 0.3
-			then Color3.fromRGB(230, 70, 60)
-			else HULL_GREEN
-		hullText.Text = string.format("HULL %d / %d", health, max)
-		local shield = own:GetAttribute("Shield") or 0
-		shieldBar.Size = UDim2.fromScale(math.clamp(shield / Config.Combat.shieldCapacity, 0, 1), 1)
-		local powers = {}
-		if own:GetAttribute("Protected") then
-			table.insert(powers, "SPAWN PROTECTION")
+		local maxHealth = math.max(1, own:GetAttribute("MaxHealth") or 1)
+		trailGhost(math.clamp(health / maxHealth, 0, 1), dt)
+		local rankIndex = own:GetAttribute("RankIndex") or 1
+		local rankName = own:GetAttribute("Rank") or "Rookie"
+		if lastRankIndex and rankIndex > lastRankIndex then
+			HudFeed.show(toast, "PROMOTED TO " .. string.upper(rankName), "promotion", clock)
 		end
-		for _, item in
-			{
-				{ "Rapid", "RAPID" },
-				{ "Boost", "SPEED" },
-				{ "ShieldTime", "SHIELD" },
-				{ "Laser", "LASER" },
-			}
-		do
-			local left = own:GetAttribute(item[1]) or 0
-			if left > 0 then
-				table.insert(powers, string.format("%s %ds", item[2], math.ceil(left)))
-			end
-		end
-		powerLabel.Text = table.concat(powers, "  ·  ")
-		local selected = own:GetAttribute("Selected") or "Standard"
-		for weapon, slot in ammoSlots do
+		lastRankIndex = rankIndex
+		local vehicle = own:GetAttribute("Vehicle")
+		wanted = wanted or vehicle
+		local stats = Config.Vehicles[vehicle or ""]
+		local ammo = {}
+		for _, weapon in Config.AmmoOrder do
 			if weapon ~= "Standard" then
-				local count = own:GetAttribute("Ammo_" .. weapon) or 0
-				slot.count.Text = tostring(count)
-				slot.frame.BackgroundTransparency = if count > 0 then 0.25 else 0.6
+				ammo[weapon] = own:GetAttribute("Ammo_" .. weapon) or 0
 			end
-			slot.stroke.Thickness = if weapon == selected then 3 else 0
 		end
-		local cooldown = own:GetAttribute("MineCooldown") or 0
-		mineSlot.fill.Size =
-			UDim2.fromScale(1, math.clamp(cooldown / Config.Mine.cooldownSeconds, 0, 1))
-	end
-
-	if diedAt then
-		local left = Config.Match.respawnSeconds - (os.clock() - diedAt)
-		local by = if killerName then "DESTROYED BY " .. killerName else "DESTROYED"
-		deathLabel.Text = if left > 0
-			then string.format("%s\nrespawning in %d", by, math.ceil(left))
-			else by
+		panel.update({
+			vehicle = if stats then stats.name else "",
+			rank = rankName,
+			rankIndex = rankIndex,
+			hp = health,
+			maxHp = maxHealth,
+			ghost = hullGhost,
+			team = team,
+			selected = own:GetAttribute("Selected") or "Standard",
+			ammo = ammo,
+			mineCooldown = own:GetAttribute("MineCooldown") or 0,
+			effects = effectsOf(own, rankIndex, clock),
+			playing = playing,
+			now = clock,
+		})
 	else
-		deathLabel.Text = ""
+		hullGhost = 1
+		hullGhostWait = 0
+		protectedSince = nil
+		table.clear(longest)
 	end
 
-	noticeLabel.Visible = os.clock() < noticeUntil
-	for i = #feedEntries, 1, -1 do
-		if os.clock() - feedEntries[i].born > FEED_SECONDS then
-			table.remove(feedEntries, i).frame:Destroy()
+	-- The screen's rim: a slow red pulse while the hull is critical, a flash on a hit.
+	local ratio = if alive and own
+		then (own:GetAttribute("Health") or 0) / math.max(1, own:GetAttribute("MaxHealth") or 1)
+		else 1
+	if playing and alive and ratio < HudPanel.CRITICAL_HULL then
+		local beat = 0.5 - 0.5 * math.cos(clock / CRITICAL_BEAT_SECONDS * 2 * math.pi)
+		HudKit.setEdgeGlow(edgeCritical, 0.45 + 0.55 * beat)
+	else
+		HudKit.setEdgeGlow(edgeCritical, 0)
+	end
+	local hitAge = if hitAt then clock - hitAt else math.huge
+	HudKit.setEdgeGlow(edgeHit, if playing then 1 - hitAge / HIT_FLASH_SECONDS else 0)
+
+	-- The respawn card while dead: the killer, the countdown and the next tank.
+	if diedAt and chosen and playing and not setup.isOpen() then
+		local nextTank = wanted or Config.VehicleOrder[1]
+		if not respawnShown then
+			respawn.show(death or { ownGoal = false }, nextTank, team or 1)
+			respawnShown = true
 		end
+		respawn.update(clock, Config.Match.respawnSeconds - (clock - diedAt), nextTank)
+	elseif respawnShown then
+		respawn.hide()
+		respawnShown = false
 	end
 
+	-- The touch stick, in the screen's pixels below the top bar's inset.
 	local stick = Controls.stick
 	stickBase.Visible = stick ~= nil
 	stickKnob.Visible = stick ~= nil
 	if stick then
-		stickBase.Position = UDim2.fromOffset(stick.center.X, stick.center.Y)
-		stickKnob.Position = UDim2.fromOffset(stick.knob.X, stick.knob.Y)
+		local inset = GuiService:GetGuiInset()
+		stickBase.Position = UDim2.fromOffset(stick.center.X, stick.center.Y + inset.Y)
+		stickKnob.Position = UDim2.fromOffset(stick.knob.X, stick.knob.Y + inset.Y)
 	end
 
 	updateNameplates()

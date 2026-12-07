@@ -1,0 +1,297 @@
+-- The score bar and the corner toolbar (crates/desktop/src/ui/hud.rs `score_bar`,
+-- `toolbar`): two team plates cut toward the clock between them, each with a bar racing
+-- toward the score limit and your side in gold with a YOUR TEAM tab, and the clock with
+-- the goal under it; and the glass toolbar in the top-right corner.
+
+local HudIcons = require(script.Parent.HudIcons)
+local HudKit = require(script.Parent.HudKit)
+
+local create = HudKit.create
+local hex = HudKit.hex
+
+local HudScore = {}
+
+-- The desktop score bar (hud.rs): plate and clock widths for its fixed labels, the
+-- plates' height and slant, the insets of the names and scores, and the YOUR TEAM tab.
+local PLATE_WIDTH = 156
+local CLOCK_WIDTH = 136
+local HEIGHT = 62
+local SLANT = 16
+local LABEL_INSET = 24
+local SCORE_INSET = 18
+local TAB_WIDTH = 118
+local TAB_HEIGHT = 19
+-- With the tab under a plate.
+HudScore.SIZE = Vector2.new(2 * PLATE_WIDTH + CLOCK_WIDTH, HEIGHT + 26)
+
+-- The toolbar's buttons and its plate's padding.
+local BUTTON = 38
+HudScore.TOOLBAR_TOP = 14
+
+export type ScoreState = {
+	scores: { number },
+	limit: number,
+	clock: string,
+	overtime: boolean,
+	yourTeam: number?,
+}
+
+-- The plate's light-to-deep gradient with the gloss over its top 46% baked in: white at
+-- a fifth over the top, fading out by 46%.
+local function plateColors(light: Color3, deep: Color3): ColorSequence
+	local stops = {}
+	for _, t in { 0, 0.23, 0.46, 1 } do
+		local gloss = if t < 0.46 then 0.2 * (1 - t / 0.46) else 0
+		table.insert(stops, { t, light:Lerp(deep, t):Lerp(HudKit.WHITE, gloss) })
+	end
+	return HudKit.colors(stops)
+end
+
+local function teamPlate(parent: Instance, team: number, x: number)
+	local colors = HudKit.TEAM_PLATES[team]
+	local holder = create("Frame", {
+		Name = if team == 1 then "Blue" else "Red",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(x, 0),
+		Size = UDim2.fromOffset(PLATE_WIDTH, HEIGHT + 26),
+		Parent = parent,
+	})
+	local group = HudKit.shapeGroup(
+		holder,
+		Vector2.new(PLATE_WIDTH, HEIGHT),
+		create("UIGradient", { Rotation = 90, Color = plateColors(colors.light, colors.deep) })
+	)
+	HudKit.trapezoid(
+		group,
+		PLATE_WIDTH,
+		HEIGHT,
+		if team == 1 then SLANT else 0,
+		if team == 2 then SLANT else 0
+	)
+	-- Your side's gold: a rim along the top over a glow fading down.
+	local gold = create("Frame", {
+		Name = "Gold",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(PLATE_WIDTH, HEIGHT),
+		Visible = false,
+		Parent = holder,
+	})
+	create("Frame", {
+		BackgroundColor3 = HudKit.GOLD,
+		Position = UDim2.fromOffset(0, 3),
+		Size = UDim2.fromOffset(PLATE_WIDTH, 13),
+		Parent = gold,
+	}, { HudKit.vgradient({ { 0, HudKit.GOLD } }, { { 0, 0.4 }, { 1, 0 } }) })
+	HudKit.rect(gold, 0, 0, PLATE_WIDTH, 3, HudKit.GOLD)
+	local middle = HEIGHT / 2 - 2
+	local left = team == 1
+	local name = HudKit.shadowed({
+		AnchorPoint = Vector2.new(if left then 0 else 1, 0.5),
+		Position = UDim2.fromOffset(
+			if left then LABEL_INSET else PLATE_WIDTH - LABEL_INSET,
+			middle
+		),
+		Size = UDim2.fromOffset(60, 18),
+		FontFace = HudKit.BOLD,
+		TextSize = 14,
+		TextColor3 = HudKit.WHITE,
+		TextXAlignment = if left then Enum.TextXAlignment.Left else Enum.TextXAlignment.Right,
+		Text = if left then "BLUE" else "RED",
+		Parent = holder,
+	})
+	local score = HudKit.shadowed({
+		AnchorPoint = Vector2.new(if left then 1 else 0, 0.5),
+		Position = UDim2.fromOffset(
+			if left then PLATE_WIDTH - SCORE_INSET else SCORE_INSET,
+			middle
+		),
+		Size = UDim2.fromOffset(70, 44),
+		FontFace = HudKit.DISPLAY,
+		TextSize = 38,
+		TextColor3 = HudKit.WHITE,
+		TextXAlignment = if left then Enum.TextXAlignment.Right else Enum.TextXAlignment.Left,
+		Text = "0",
+		Parent = holder,
+	})
+	-- The race bar fills from the clock's side.
+	local trackLeft = if left then 22 else 8
+	local trackWidth = PLATE_WIDTH - 30
+	local track = HudKit.rect(holder, trackLeft, HEIGHT - 7, trackWidth, 3, hex(0x0a1428), 0.33, 2)
+	local glow = create("Frame", {
+		AnchorPoint = Vector2.new(if left then 1 else 0, 0.5),
+		BackgroundColor3 = HudKit.WHITE,
+		BackgroundTransparency = 0.7,
+		Position = UDim2.new(if left then 1 else 0, if left then 1.5 else -1.5, 0.5, 0),
+		Size = UDim2.new(0, 0, 1, 3),
+		Parent = track,
+	}, { HudKit.corner(3) })
+	local fill = create("Frame", {
+		AnchorPoint = Vector2.new(if left then 1 else 0, 0),
+		BackgroundColor3 = HudKit.WHITE,
+		Position = UDim2.fromScale(if left then 1 else 0, 0),
+		Size = UDim2.fromScale(0, 1),
+		Parent = track,
+	}, { HudKit.corner(2) })
+	-- A gold tab under the plate names it YOUR TEAM.
+	local tab = create("Frame", {
+		Name = "YourTeam",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset((PLATE_WIDTH - TAB_WIDTH) / 2, HEIGHT + 9 - TAB_HEIGHT / 2),
+		Size = UDim2.fromOffset(TAB_WIDTH, TAB_HEIGHT),
+		Visible = false,
+		Parent = holder,
+	})
+	local tabGroup = HudKit.shapeGroup(
+		tab,
+		Vector2.new(TAB_WIDTH, TAB_HEIGHT),
+		HudKit.vgradient({ { 0, HudKit.GOLD_HOT }, { 1, HudKit.GOLD } })
+	)
+	HudKit.trapezoid(tabGroup, TAB_WIDTH, TAB_HEIGHT, 8, 8)
+	HudKit.label({
+		Size = UDim2.fromScale(1, 1),
+		TextSize = 12,
+		TextColor3 = hex(0x10213a),
+		Text = "YOUR TEAM",
+		Parent = tab,
+	})
+	return {
+		name = name,
+		score = score,
+		gold = gold,
+		tab = tab,
+		track = track,
+		fill = fill,
+		glow = glow,
+	}
+end
+
+-- Builds the score bar in `parent`; returns its frame and an update function.
+function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
+	local bar = create("Frame", {
+		Name = "Score",
+		AnchorPoint = Vector2.new(0.5, 0),
+		BackgroundTransparency = 1,
+		Position = UDim2.fromScale(0.5, 0),
+		Size = UDim2.fromOffset(HudScore.SIZE.X, HudScore.SIZE.Y),
+		Parent = parent,
+	})
+	local plates = {
+		teamPlate(bar, 1, 0),
+		teamPlate(bar, 2, PLATE_WIDTH + CLOCK_WIDTH),
+	}
+	-- The clock between the plates.
+	local clock = create("Frame", {
+		Name = "Clock",
+		BackgroundColor3 = HudKit.WHITE,
+		Position = UDim2.fromOffset(PLATE_WIDTH, 0),
+		Size = UDim2.fromOffset(CLOCK_WIDTH, HEIGHT),
+		Parent = bar,
+	}, { HudKit.vgradient({ { 0, hex(0x0f2140) }, { 1, hex(0x07111f) } }) })
+	HudKit.rect(clock, 0, HEIGHT - 1, CLOCK_WIDTH, 1, hex(0x9fd0ff), 0.2)
+	local time = HudKit.shadowed({
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(CLOCK_WIDTH / 2, 20),
+		Size = UDim2.fromOffset(CLOCK_WIDTH, 34),
+		FontFace = HudKit.DISPLAY,
+		TextSize = 30,
+		TextColor3 = HudKit.WHITE,
+		Text = "5:00",
+		Parent = clock,
+	})
+	local objective = HudKit.label({
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromOffset(CLOCK_WIDTH / 2, 42),
+		Size = UDim2.fromOffset(CLOCK_WIDTH, 16),
+		TextSize = 13,
+		TextColor3 = HudKit.GOLD_HOT,
+		Text = "FIRST TO 100",
+		Parent = clock,
+	})
+
+	local shown: { [string]: any } = {}
+	local function update(state: ScoreState)
+		for team, plate in plates do
+			local score = state.scores[team] or 0
+			if shown["score" .. team] ~= score then
+				shown["score" .. team] = score
+				plate.score.Text = tostring(score)
+			end
+			local yours = state.yourTeam == team
+			plate.gold.Visible = yours
+			plate.tab.Visible = yours
+			local share = math.clamp(score / math.max(1, state.limit), 0, 1)
+			plate.track.BackgroundColor3 = if yours then hex(0x1a1200) else hex(0x0a1428)
+			plate.track.BackgroundTransparency = if yours then 1 - 0.54 else 1 - 0.33
+			local ink = if yours then HudKit.GOLD_HOT else HudKit.WHITE
+			plate.fill.BackgroundColor3 = ink
+			plate.fill.Size = UDim2.fromScale(share, 1)
+			plate.glow.BackgroundColor3 = ink
+			plate.glow.Size = UDim2.new(share, if share > 0 then 3 else 0, 1, 3)
+			plate.glow.Visible = share > 0
+		end
+		if shown.clock ~= state.clock or shown.overtime ~= state.overtime then
+			shown.clock, shown.overtime = state.clock, state.overtime
+			-- Overtime waits for a kill: the clock says so, smaller and in red.
+			time.Text = if state.overtime then "NEXT KILL" else state.clock
+			time.TextSize = if state.overtime then 22 else 30
+			time.TextColor3 = if state.overtime then hex(0xff8a96) else HudKit.WHITE
+		end
+		local goal = "FIRST TO " .. state.limit
+		if objective.Text ~= goal then
+			objective.Text = goal
+		end
+	end
+	return bar, update
+end
+
+export type Tool = { icon: string, tip: string, action: () -> () }
+
+-- The corner toolbar: glass buttons on one plate, a hairline between them; the one
+-- under the pointer lights. Returns its frame and its width.
+function HudScore.toolbar(parent: Instance, tools: { Tool }): (Frame, Vector2)
+	local size = Vector2.new(BUTTON * #tools + 6, BUTTON + 6)
+	local holder = create("Frame", {
+		Name = "Toolbar",
+		AnchorPoint = Vector2.new(1, 0),
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(size.X, size.Y),
+		Parent = parent,
+	})
+	HudKit.plate(holder, UDim2.new(), size, 9, nil)
+	for index, tool in tools do
+		local x = 3 + (index - 1) * BUTTON
+		local hover = HudKit.rect(holder, x + 1, 4, BUTTON - 2, BUTTON - 2, HudKit.WHITE, 0.08, 7)
+		hover.Visible = false
+		if index > 1 then
+			HudKit.rect(holder, x, 3 + 9, 1, BUTTON - 18, hex(0x9fd0ff), 0.14)
+		end
+		local icon = HudIcons.make(
+			holder,
+			tool.icon,
+			Vector2.new(x + BUTTON / 2, 3 + BUTTON / 2),
+			20,
+			hex(0xe9f2fb)
+		)
+		local button = create("TextButton", {
+			Name = tool.tip,
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(x, 3),
+			Size = UDim2.fromOffset(BUTTON, BUTTON),
+			Text = "",
+			Parent = holder,
+		})
+		button.MouseEnter:Connect(function()
+			hover.Visible = true
+			HudIcons.tint(icon, HudKit.WHITE)
+		end)
+		button.MouseLeave:Connect(function()
+			hover.Visible = false
+			HudIcons.tint(icon, hex(0xe9f2fb))
+		end)
+		button.Activated:Connect(tool.action)
+	end
+	return holder, size
+end
+
+return HudScore
