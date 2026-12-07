@@ -4,6 +4,7 @@
 
 local PhysicsService = game:GetService("PhysicsService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
@@ -841,6 +842,26 @@ local function toDebris(p: BasePart, push: Vector3)
 	) * 8
 end
 
+-- How long a dressed cover's model takes to sink out of sight when it breaks.
+local COLLAPSE_SECONDS = 1.2
+
+-- Sinks a broken cover's model into the ground, then removes it.
+local function collapse(mesh: BasePart)
+	mesh.Parent = Arena.debrisFolder
+	mesh.CanCollide = false
+	mesh.CanQuery = false
+	local sunk = mesh.CFrame - Vector3.new(0, mesh.Size.Y, 0)
+	local tween = TweenService:Create(
+		mesh,
+		TweenInfo.new(COLLAPSE_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+		{ CFrame = sunk }
+	)
+	tween.Completed:Once(function()
+		mesh:Destroy()
+	end)
+	tween:Play()
+end
+
 -- Remove a broken cover's pieces after DEBRIS_LIFETIME, unless the level keeps them.
 local function retireDebris(pieces: { BasePart })
 	local theme = Arena.themes[Arena.map.id]
@@ -933,9 +954,14 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			if child.Name == "Hitbox" then
 				continue
 			end
-			if dressed and child.Transparency >= 1 then
-				child:Destroy()
+			if dressed and child:IsA("MeshPart") and child.Transparency < 1 then
+				-- The original's model is one mesh: it collapses into the ground
+				-- while its stand-in blocks fly off as the debris.
+				collapse(child)
 				continue
+			end
+			if dressed then
+				child.Transparency = 0
 			end
 			local outward = (child.Position - center) * Vector3.new(1, 0, 1)
 			local push = away * 5 * M

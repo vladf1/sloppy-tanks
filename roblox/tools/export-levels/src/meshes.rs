@@ -150,6 +150,7 @@ pub fn scenery(dir: &Path) {
             }
         };
         root.visible = true;
+        baker.set_ground(id, crate::ground::grounds(id));
         let mut mesh = Baked::default();
         baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
         let mut group = encode::Group::new(&format!(

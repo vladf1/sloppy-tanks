@@ -307,8 +307,7 @@ const IMAGE_SIZE: usize = 256;
 
 /// Every image meshes name, by file and colour space, across all the groups one
 /// export writes: their ids are shared.
-static IMAGES: std::sync::Mutex<Vec<(&'static str, bool, Image)>> =
-    std::sync::Mutex::new(Vec::new());
+static IMAGES: std::sync::Mutex<Vec<(String, bool, Image)>> = std::sync::Mutex::new(Vec::new());
 
 /// The images registered so far, in id order.
 pub fn images() -> Vec<Image> {
@@ -318,6 +317,50 @@ pub fn images() -> Vec<Image> {
         .iter()
         .map(|(_, _, image)| image.clone())
         .collect()
+}
+
+/// One ground image's square over world X/Z (row 0 at its northern, -Z edge).
+pub struct GroundTile {
+    pub min_x: f64,
+    pub min_z: f64,
+    pub size: f64,
+    pub image: u16,
+}
+
+/// A square RGB8 image at half its size, each pixel the mean of four.
+fn halve(pixels: usize, rgb: &[u8]) -> (usize, Vec<u8>) {
+    let half = pixels / 2;
+    let mut out = Vec::with_capacity(half * half * 3);
+    for row in 0..half {
+        for col in 0..half {
+            for c in 0..3 {
+                let at = |r: usize, k: usize| rgb[(r * pixels + k) * 3 + c] as u32;
+                let sum = at(row * 2, col * 2)
+                    + at(row * 2, col * 2 + 1)
+                    + at(row * 2 + 1, col * 2)
+                    + at(row * 2 + 1, col * 2 + 1);
+                out.push(((sum + 2) / 4) as u8);
+            }
+        }
+    }
+    (half, out)
+}
+
+/// Whether `material` is a map's ground, which the original paints in its ground
+/// shaders (the village meadow with its plan, the harbor apron, the quarry soil) and
+/// the port draws from the ground images.
+fn is_ground(material: &Material) -> bool {
+    let sloppy_core::scene::Effect::Custom { name, .. } = &material.effect else {
+        return false;
+    };
+    match *name {
+        "meadow-sway" => material
+            .extra_textures
+            .iter()
+            .any(|(key, _)| *key == "plan"),
+        "harbor-apron" | "quarry-soil" => true,
+        _ => false,
+    }
 }
 
 pub struct Baker {
@@ -332,6 +375,8 @@ pub struct Baker {
     /// Ship texture maps as images that textured triangles sample, rather than
     /// sampling them into vertex colours.
     pub textured: bool,
+    /// The current map's ground images, arena tiles before wider ones.
+    pub ground: Vec<GroundTile>,
 }
 
 impl Baker {
@@ -342,6 +387,7 @@ impl Baker {
             skip_translucent: true,
             pickup_tile: [0.0, 0.0],
             textured: true,
+            ground: Vec::new(),
         }
     }
 
@@ -366,7 +412,7 @@ impl Baker {
             .lock()
             .unwrap()
             .iter()
-            .position(|(p, s, _)| *p == path && *s == srgb)
+            .position(|(p, s, _)| p == path && *s == srgb)
         {
             return index as u16 + 1;
         }
@@ -405,8 +451,94 @@ impl Baker {
             pixels: bytes,
         };
         let mut images = IMAGES.lock().unwrap();
-        images.push((path, srgb, image));
+        images.push((path.to_string(), srgb, image));
         images.len() as u16
+    }
+
+    /// Registers the map's ground images (`ground::grounds`) for its ground
+    /// material's triangles to sample by world position; replaces earlier ones.
+    pub fn set_ground(&mut self, map_id: &str, grounds: Vec<crate::ground::GroundImage>) {
+        self.ground.clear();
+        for (n, ground) in grounds.into_iter().enumerate() {
+            // Halved: a 12.5 cm texel still reads at the gameplay camera, at a quarter
+            // of the download.
+            let (pixels, rgb) = halve(ground.pixels, &ground.rgb);
+            let image = Image {
+                width: pixels,
+                height: pixels,
+                channels: 3,
+                pixels: rgb,
+            };
+            let mut images = IMAGES.lock().unwrap();
+            images.push((format!("ground:{map_id}:{n}"), true, image));
+            let id = images.len() as u16;
+            self.ground.push(GroundTile {
+                min_x: ground.min_x,
+                min_z: ground.min_z,
+                size: ground.size,
+                image: id,
+            });
+        }
+    }
+
+    /// Bakes a ground mesh's triangles, each sampling the ground image under its
+    /// centroid at world-planar UVs, tinted by the mesh's vertex colours.
+    #[allow(clippy::too_many_arguments)]
+    fn bake_ground(
+        &self,
+        mesh: &sloppy_core::geometry::Mesh,
+        material: &Material,
+        indices: &[u32],
+        positions: &[DVec3],
+        normal_matrix: DMat3,
+        mirrored: bool,
+        out: &mut Baked,
+    ) {
+        let count = positions.len();
+        let base = hex_linear(material.color.0);
+        let vertex_colors = material.vertex_colors && mesh.colors.len() == count;
+        let smooth = mesh.normals.len() == count && !material.flat_shading;
+        for tri in indices.chunks_exact(3) {
+            let corners = if mirrored {
+                [tri[0], tri[2], tri[1]]
+            } else {
+                [tri[0], tri[1], tri[2]]
+            };
+            let [a, b, c] = corners.map(|i| positions[i as usize]);
+            let centroid = (a + b + c) / 3.0;
+            let tile = self.ground.iter().find(|t| {
+                centroid.x >= t.min_x
+                    && centroid.x < t.min_x + t.size
+                    && centroid.z >= t.min_z
+                    && centroid.z < t.min_z + t.size
+            });
+            let face = (b - a).cross(c - a).normalize_or_zero();
+            for i in corners {
+                let i = i as usize;
+                let p = positions[i];
+                out.positions.push(p);
+                out.normals.push(if smooth {
+                    let n = mesh.normals[i];
+                    (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                        .normalize_or_zero()
+                } else {
+                    face
+                });
+                let mut color = base;
+                if vertex_colors {
+                    let v = mesh.colors[i];
+                    color *= DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
+                }
+                out.colors.push(color);
+                out.uvs.push(match tile {
+                    Some(t) => DVec2::new((p.x - t.min_x) / t.size, (p.z - t.min_z) / t.size),
+                    None => DVec2::ZERO,
+                });
+            }
+            let start = out.positions.len() as u32 - 3;
+            out.indices.extend([start, start + 1, start + 2]);
+            out.textures.push(tile.map_or(0, |t| t.image));
+        }
     }
 
     fn drawn(&self, material: &Material) -> bool {
@@ -444,6 +576,18 @@ impl Baker {
             .map(|p| matrix.transform_point3(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)))
             .collect();
         let flat = material.flat_shading || mesh.normals.len() != count;
+        if !self.ground.is_empty() && is_ground(material) {
+            self.bake_ground(
+                mesh,
+                material,
+                &indices,
+                &positions,
+                normal_matrix,
+                mirrored,
+                out,
+            );
+            return;
+        }
 
         let mut base = hex_linear(material.color.0);
         if let Some(t) = tint {
@@ -476,7 +620,9 @@ impl Baker {
                 }
                 uv * repeat + offset
             };
-            if self.textured {
+            // Surfaces the original paints in its own shader (water, vehicle paint)
+            // read their map as data, not colour.
+            if self.textured && map.srgb && paint_mode(material).is_none() {
                 image = self.image(map);
             }
             if image != 0 {
