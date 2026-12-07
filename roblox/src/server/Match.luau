@@ -115,6 +115,11 @@ local function currentMap(): Layout.MapInfo
 	return Layout.maps[currentId]
 end
 
+-- The id of the map the current (or, before `init`, the first) round plays.
+function Match.mapId(): string
+	return currentId
+end
+
 local function nextMap(): Layout.MapInfo
 	return Layout.maps[followingId()]
 end

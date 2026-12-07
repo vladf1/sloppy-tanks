@@ -5,6 +5,9 @@
     "ReplicatedStorage": {
       "Shared": { "$path": "src/shared" }
     },
+    "ReplicatedFirst": {
+      "SloppyTanks": { "$path": "src/first" }
+    },
     "ServerScriptService": {
       "SloppyTanks": { "$path": "src/server" }
     },

@@ -63,8 +63,8 @@ Hud.onChooseVehicle = function(vehicle: string)
 end
 
 -- No character, so none of the character's default UI either. The player list would
--- cover the kill feed and toolbar where the original keeps them; the round report
--- lists the teams instead.
+-- cover the kill feed and toolbar where the original keeps them (the round report
+-- lists the teams instead), and the original has no chat window over the field.
 local StarterGui = game:GetService("StarterGui")
 for _, kind in
 	{
@@ -72,6 +72,7 @@ for _, kind in
 		Enum.CoreGuiType.Health,
 		Enum.CoreGuiType.EmotesMenu,
 		Enum.CoreGuiType.PlayerList,
+		Enum.CoreGuiType.Chat,
 	}
 do
 	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, kind, false)

@@ -26,8 +26,8 @@
 -- degrees down through a 21.5-degree half field of view), cloud shadows, the sky rim
 -- light, the dome's directional fill (walls get a third of the sky), the fill's turn to
 -- neutral grey in sunlight, contact-hardening shadow penumbrae, its ambient occlusion
--- (Roblox's Future lighting occludes OutdoorAmbient by itself), the grade's hue-specific
--- steps (lime grass deepened, orange earth calmed, red hulls kept from pink), split
+-- (Roblox's Future lighting occludes OutdoorAmbient by itself), the grade's red hulls kept
+-- from pink (its lime and earth steps are in the exported colours), split
 -- toning, sharpening and dithering.
 
 local Lighting = game:GetService("Lighting")
@@ -180,10 +180,6 @@ local HAZE_REFERENCE_DISTANCE = 200
 -- Atmosphere.Haze and Glare run 0..10 where the original's mist and sunward glow run
 -- 0..1.
 local ATMOSPHERE_SCALE = 10
--- Vibrance lifts only muted colours in sunlight (output.wgsl `grade`): about half its
--- strength at the chroma of sunlit grass or dirt, over about half an overhead frame.
--- ColorCorrectionEffect has one saturation for everything, so it takes this share.
-local VIBRANCE_SHARE = 0.25
 -- Glossy finishes reflect the sky at this strength (standard.wgsl ATMOSPHERE_REFLECTION);
 -- matte ones not at all, which Roblox's materials decide by their own roughness.
 local SKY_REFLECTION = 0.45
@@ -196,6 +192,21 @@ local BLOOM_THRESHOLD = 3.0
 local BLOOM_SIZE = 24
 -- Roblox's default: the original's 3×3 tent gives penumbrae about 20 cm wide.
 local SHADOW_SOFTNESS = 0.2
+-- Roblox's lighting and tone mapper do not follow the formulas above at face value.
+-- Measured on flat SmoothPlastic cards under Pine Village's light, against the
+-- original's frames (its grass, earth and a mid-grey card's expected value): the sun's
+-- Brightness must be this many times the formula's for a lit mid grey to land where
+-- the original's filmic curve puts it ...
+local SUN_CALIBRATION = 2.6
+-- ... and its colour (ColorShift_Top) tints far harder than the original's warm key,
+-- so it takes this share of the sun's hue (0 white, 1 the full colour).
+local SUN_TINT = 0.5
+-- Roblox's Atmosphere hazes a steep overhead view far more than its Density suggests:
+-- at the formula's value the field took a cool veil the original's frames lack.
+local ATMOSPHERE_CALIBRATION = 0.3
+-- The original's sky reflection rides on its own sky; Roblox's default skybox is a
+-- saturated blue that turned glossy finishes (the creek above all) navy.
+local SKY_REFLECTION_CALIBRATION = 0.35
 -- How far the sun may miss the original's direction, degrees, before Look warns.
 local SUN_TOLERANCE = 0.5
 
@@ -319,8 +330,11 @@ function Look.apply(mapId: string)
 	-- the harbor's lower sun, as the original's is), so ColorShift_Top stays black.
 	placeSun(theme.sunPosition)
 	local brightness = luminance(linear(theme.sunColor, theme.sunIntensity / math.pi))
-	Lighting.Brightness = brightness
-	Lighting.ColorShift_Top = Color3.new(0, 0, 0)
+	Lighting.Brightness = brightness * SUN_CALIBRATION
+	Lighting.ColorShift_Top = Color3.new(1, 1, 1):Lerp(
+		Color3.fromRGB(bit32.extract(theme.sunColor, 16, 8), bit32.extract(theme.sunColor, 8, 8), bit32.extract(theme.sunColor, 0, 8)),
+		SUN_TINT
+	)
 	Lighting.GlobalShadows = true
 	Lighting.ShadowSoftness = SHADOW_SOFTNESS
 
@@ -331,7 +345,7 @@ function Look.apply(mapId: string)
 	-- OutdoorAmbient carries the whole sky fill; Roblox's sky-derived fill would add a
 	-- second one.
 	Lighting.EnvironmentDiffuseScale = 0
-	Lighting.EnvironmentSpecularScale = SKY_REFLECTION
+	Lighting.EnvironmentSpecularScale = SKY_REFLECTION * SKY_REFLECTION_CALIBRATION
 
 	-- Ground bounce (gpu/mod.rs `atmosphere_uniform` `bounce`): the ground fill's hue at
 	-- `bounce` × the sun's luminance / π, in full on a wall the sun misses. Roblox's
@@ -340,7 +354,7 @@ function Look.apply(mapId: string)
 	local sunLevel = luminance(linear(theme.sunColor, theme.sunIntensity))
 	local bounce = ground / math.max(luminance(ground), 1e-4) * (theme.bounce * sunLevel / math.pi)
 	local across = math.sqrt(1 - theme.sunPosition.Unit.Y ^ 2)
-	Lighting.ColorShift_Bottom = color(bounce / (brightness * across))
+	Lighting.ColorShift_Bottom = color(bounce / (brightness * SUN_CALIBRATION * across))
 
 	-- The output: exposure in stops; the filmic curve lands scene mid grey 0.18 on
 	-- display 0.26 (`TONE` mid), about where an ACES fit does, so Roblox's own tone
@@ -355,11 +369,11 @@ function Look.apply(mapId: string)
 	Lighting.FogStart = 0
 	Lighting.FogEnd = 100000
 	local atmosphere = child("Atmosphere")
-	atmosphere.Density = hazeAmount(theme, HAZE_REFERENCE_DISTANCE) * STEEP_RAY_RESIDUAL
+	atmosphere.Density = hazeAmount(theme, HAZE_REFERENCE_DISTANCE) * STEEP_RAY_RESIDUAL * ATMOSPHERE_CALIBRATION
 	atmosphere.Offset = 0
 	atmosphere.Color = color(linear(theme.horizon, theme.skyIntensity))
 	atmosphere.Decay = color(linear(theme.aerial, theme.skyIntensity))
-	atmosphere.Haze = theme.mist * ATMOSPHERE_SCALE * STEEP_RAY_RESIDUAL
+	atmosphere.Haze = theme.mist * ATMOSPHERE_SCALE * STEEP_RAY_RESIDUAL * ATMOSPHERE_CALIBRATION
 	atmosphere.Glare = theme.sunScatter * ATMOSPHERE_SCALE
 
 	-- A plain sky (Roblox's default skybox; the original draws its own, which no
@@ -368,14 +382,16 @@ function Look.apply(mapId: string)
 	sky.CelestialBodiesShown = true
 	sky.StarCount = 0
 
-	-- The grade (output.wgsl `grade`): saturation with vibrance's share, contrast about
+	-- The grade (output.wgsl `grade`): saturation (its hue steps are in the exported
+	-- colours, export-levels grade.rs; vibrance, measured, would only push the earth
+	-- further toward orange), contrast about
 	-- mid grey, no tint (the highlights' warm toning, at most 8-12% on the brightest
 	-- tenth of a frame, is left out), no lift, gain or vignette.
 	local grade = child("ColorCorrectionEffect")
 	grade.Enabled = true
 	grade.Brightness = 0
 	grade.Contrast = theme.contrast - 1
-	grade.Saturation = theme.saturation * (1 + theme.vibrance * VIBRANCE_SHARE) - 1
+	grade.Saturation = theme.saturation - 1
 	grade.TintColor = Color3.new(1, 1, 1)
 
 	local bloom = child("BloomEffect")

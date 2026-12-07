@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 mod bake;
 mod encode;
+mod grade;
 mod ground;
 mod meshes;
 mod models;

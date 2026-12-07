@@ -113,6 +113,7 @@ const SERVICE_ROOTS: Record<string, string> = {
   "src/server": "ServerScriptService.SloppyTanks",
   "src/client": "StarterPlayer.StarterPlayerScripts.SloppyTanks",
   "src/shared": "ReplicatedStorage.Shared",
+  "src/first": "ReplicatedFirst.SloppyTanks",
 };
 
 type ScriptFile = { path: string[]; className: string; source: string };

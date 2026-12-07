@@ -184,13 +184,28 @@ fn paint_mode(material: &Material) -> Option<PaintMode> {
     };
     match params[15] as i32 {
         1 => Some(PaintMode::Paint {
-            paint: rgb(0),
+            paint: round_paint(rgb(0)),
             trim: rgb(4),
         }),
         2 => Some(PaintMode::Flat(rgb(0))),
         3 => Some(PaintMode::Flat(hex_linear(BELT_STEEL))),
         _ => None,
     }
+}
+
+/// In a round the original keeps this share of team paint's saturation
+/// (vehicle_paint.wgsl VEHICLE_ROUND_SATURATION) ...
+const VEHICLE_ROUND_SATURATION: f64 = 0.88;
+/// ... and its fill light, ACES shoulder and dust film take more: measured against
+/// the original's frames, a hull's sunlit blue keeps about this share of the
+/// saturation the port's lighting would give the raw paint.
+const PAINT_LIGHTING_SATURATION: f64 = 0.8;
+
+/// Team paint as the original's round shows it: less saturated than its swatch.
+fn round_paint(paint: DVec3) -> DVec3 {
+    let luma = paint.dot(DVec3::new(0.2126, 0.7152, 0.0722));
+    let keep = VEHICLE_ROUND_SATURATION * PAINT_LIGHTING_SATURATION;
+    DVec3::splat(luma) + (paint - DVec3::splat(luma)) * keep
 }
 
 impl PaintMode {
@@ -328,6 +343,16 @@ pub struct GroundTile {
 }
 
 /// A square RGB8 image at half its size, each pixel the mean of four.
+/// Applies the grade's hue steps (`grade::hues`) to sRGB RGB8 pixels in place.
+fn grade_srgb(rgb: &mut [u8]) {
+    let decode = |b: u8| srgb_to_linear(b as f64 / 255.0);
+    let encode = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
+    for p in rgb.chunks_exact_mut(3) {
+        let graded = crate::grade::hues(DVec3::new(decode(p[0]), decode(p[1]), decode(p[2])));
+        p.copy_from_slice(&[encode(graded.x), encode(graded.y), encode(graded.z)]);
+    }
+}
+
 fn halve(pixels: usize, rgb: &[u8]) -> (usize, Vec<u8>) {
     let half = pixels / 2;
     let mut out = Vec::with_capacity(half * half * 3);
@@ -439,6 +464,12 @@ impl Baker {
         let channels = if cuts_out { 4 } else { 3 };
         let mut bytes = Vec::with_capacity(width * height * channels);
         for p in pixels {
+            let p = if srgb {
+                let graded = crate::grade::hues(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
+                [graded.x as f32, graded.y as f32, graded.z as f32, p[3]]
+            } else {
+                *p
+            };
             bytes.extend([encode(p[0]), encode(p[1]), encode(p[2])]);
             if cuts_out {
                 bytes.push((p[3].clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -462,7 +493,8 @@ impl Baker {
         for (n, ground) in grounds.into_iter().enumerate() {
             // Halved: a 12.5 cm texel still reads at the gameplay camera, at a quarter
             // of the download.
-            let (pixels, rgb) = halve(ground.pixels, &ground.rgb);
+            let (pixels, mut rgb) = halve(ground.pixels, &ground.rgb);
+            grade_srgb(&mut rgb);
             let image = Image {
                 width: pixels,
                 height: pixels,

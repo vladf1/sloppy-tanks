@@ -11,6 +11,7 @@ local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
 
+local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
@@ -19,12 +20,34 @@ local TankVisuals = require(Shared.TankVisuals)
 local Weapons = require(script.Parent.Weapons)
 
 Players.CharacterAutoLoads = false
+-- Clients keep their loading view (ReplicatedFirst Loading) up until this turns true:
+-- the first round's map, the tanks and the supply drops are built from the original's
+-- meshes first, together, so no one sees the stand-in parts they replace.
+ReplicatedStorage:SetAttribute("WorldReady", false)
 Tanks.init()
--- The original's tank meshes build in the background; tanks spawned before they are
--- ready keep their stand-in parts.
-task.spawn(TankVisuals.prepare, Tanks.folder)
-task.spawn(Pickups.prepare)
+do
+	local building = 3
+	local function built()
+		building -= 1
+	end
+	task.spawn(function()
+		TankVisuals.prepare(Tanks.folder)
+		built()
+	end)
+	task.spawn(function()
+		Pickups.prepare()
+		built()
+	end)
+	task.spawn(function()
+		Arena.prepare(Match.mapId())
+		built()
+	end)
+	while building > 0 do
+		task.wait()
+	end
+end
 Match.init()
+ReplicatedStorage:SetAttribute("WorldReady", true)
 
 local Input = Net.remote("Input")
 local Command = Net.remote("Command")
