@@ -7,7 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local RELIABLE = {
-	"Command", -- client → server: { kind = "ammo" | "mine" | "vehicle" | "cycle", ... }
+	"Command", -- client → server: { kind = "ammo" | "mine" | "vehicle" | "cycle" | "map" | "difficulty", ... }
 	"Shot", -- server → all: a round left a muzzle
 	"ShotUpdate", -- server → all: a round bounced or pierced and flies on
 	"ShotEnd", -- server → all: a round stopped (hit, blast, intercepted, expired)

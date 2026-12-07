@@ -23,6 +23,7 @@ local FirstPerson = require(script.Parent.FirstPerson)
 local HudCockpit = require(script.Parent.HudCockpit)
 local HudFeed = require(script.Parent.HudFeed)
 local HudKit = require(script.Parent.HudKit)
+local HudBattle = require(script.Parent.HudBattle)
 local HudMenus = require(script.Parent.HudMenus)
 local HudPanel = require(script.Parent.HudPanel)
 local HudScore = require(script.Parent.HudScore)
@@ -80,6 +81,7 @@ local toast: HudFeed.Toast
 local panel: HudPanel.Panel
 local panelScale: UIScale
 local setup: HudMenus.Setup
+local battle: HudBattle.Battle
 local respawn: HudMenus.Respawn
 local report: HudMenus.Report
 local stickBase: Frame
@@ -154,9 +156,10 @@ local function choose(id: string)
 	end
 end
 
--- Battle Setup covers the battle: first person waits, and the mouse is free for it.
+-- Battle Setup or the battle sheet covers the battle: first person waits, and the
+-- mouse is free for it.
 function Hud.menuOpen(): boolean
-	return setup ~= nil and setup.isOpen()
+	return (setup ~= nil and setup.isOpen()) or (battle ~= nil and battle.isOpen())
 end
 
 local function toggleSetup()
@@ -166,7 +169,23 @@ local function toggleSetup()
 	if setup.isOpen() then
 		setup.close()
 	else
+		battle.close()
 		setup.open(false, wanted, ownTeam(nil) or 1)
+	end
+end
+
+-- The battle sheet (the original's pause sheet; a Roblox room never pauses).
+local function toggleBattle()
+	if not chosen then
+		return
+	end
+	if battle.isOpen() then
+		battle.close()
+	else
+		if setup.isOpen() then
+			setup.close()
+		end
+		battle.open()
 	end
 end
 
@@ -476,6 +495,13 @@ function Hud.init()
 				end
 			end,
 		},
+		{
+			icon = "pause",
+			tip = "Battle sheet (P)",
+			action = function()
+				toggleBattle()
+			end,
+		},
 		{ icon = "gear", tip = "Battle Setup", action = toggleSetup },
 	})
 	feed = HudFeed.build(layer)
@@ -487,12 +513,22 @@ function Hud.init()
 	end)
 	report = HudMenus.report(layer)
 	setup = HudMenus.setup(layer, choose)
+	battle = HudBattle.build(layer, {
+		endBattle = function()
+			setup.open(false, wanted, ownTeam(nil) or 1)
+		end,
+		settings = function(onClosed)
+			HudMenus.openSettings(onClosed)
+		end,
+	})
 	buildTouchStick()
 
 	setup.open(true, nil, ownTeam(nil) or 1)
 	UserInputService.InputBegan:Connect(function(input, processed)
 		if not processed and input.KeyCode == Enum.KeyCode.T then
 			toggleSetup()
+		elseif not processed and input.KeyCode == Enum.KeyCode.P then
+			toggleBattle()
 		end
 	end)
 

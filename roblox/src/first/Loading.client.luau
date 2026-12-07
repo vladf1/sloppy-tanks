@@ -37,10 +37,18 @@ local BOLD = Font.new(Font.fromEnum(Enum.Font.Roboto).Family, Enum.FontWeight.He
 local GOLD = Color3.fromRGB(0xff, 0xcf, 0x38)
 
 local function hex(value: number): Color3
-	return Color3.fromRGB(bit32.extract(value, 16, 8), bit32.extract(value, 8, 8), bit32.extract(value, 0, 8))
+	return Color3.fromRGB(
+		bit32.extract(value, 16, 8),
+		bit32.extract(value, 8, 8),
+		bit32.extract(value, 0, 8)
+	)
 end
 
-local function create(className: string, properties: { [string]: any }, children: { Instance }?): any
+local function create(
+	className: string,
+	properties: { [string]: any },
+	children: { Instance }?
+): any
 	local instance = Instance.new(className)
 	for key, value in properties do
 		(instance :: any)[key] = value
@@ -259,7 +267,9 @@ while os.clock() - waitStarted < PRELOAD_LIMIT do
 	end
 end
 progress = 1
-print(string.format("Loading: the world showed after %.1f s of downloads", os.clock() - waitStarted))
+print(
+	string.format("Loading: the world showed after %.1f s of downloads", os.clock() - waitStarted)
+)
 
 -- The sky fades over the game; the logo and the card go at once.
 center.Visible = false

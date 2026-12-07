@@ -332,7 +332,11 @@ function Look.apply(mapId: string)
 	local brightness = luminance(linear(theme.sunColor, theme.sunIntensity / math.pi))
 	Lighting.Brightness = brightness * SUN_CALIBRATION
 	Lighting.ColorShift_Top = Color3.new(1, 1, 1):Lerp(
-		Color3.fromRGB(bit32.extract(theme.sunColor, 16, 8), bit32.extract(theme.sunColor, 8, 8), bit32.extract(theme.sunColor, 0, 8)),
+		Color3.fromRGB(
+			bit32.extract(theme.sunColor, 16, 8),
+			bit32.extract(theme.sunColor, 8, 8),
+			bit32.extract(theme.sunColor, 0, 8)
+		),
 		SUN_TINT
 	)
 	Lighting.GlobalShadows = true
@@ -369,7 +373,9 @@ function Look.apply(mapId: string)
 	Lighting.FogStart = 0
 	Lighting.FogEnd = 100000
 	local atmosphere = child("Atmosphere")
-	atmosphere.Density = hazeAmount(theme, HAZE_REFERENCE_DISTANCE) * STEEP_RAY_RESIDUAL * ATMOSPHERE_CALIBRATION
+	atmosphere.Density = hazeAmount(theme, HAZE_REFERENCE_DISTANCE)
+		* STEEP_RAY_RESIDUAL
+		* ATMOSPHERE_CALIBRATION
 	atmosphere.Offset = 0
 	atmosphere.Color = color(linear(theme.horizon, theme.skyIntensity))
 	atmosphere.Decay = color(linear(theme.aerial, theme.skyIntensity))

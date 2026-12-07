@@ -116,6 +116,18 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 			Match.chooseVehicle(player, vehicle)
 		end
 		return
+	elseif kind == "map" then
+		-- Battle Setup's MAP and DIFFICULTY: only the room's host steers them, and Match
+		-- checks that along with the choice.
+		if type(command.id) == "string" then
+			Match.pickMap(player, command.id)
+		end
+		return
+	elseif kind == "difficulty" then
+		if type(command.value) == "string" then
+			Match.setDifficulty(player, command.value)
+		end
+		return
 	end
 	local tank = Tanks.ofPlayer(player)
 	if not tank or not tank.alive then

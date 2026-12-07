@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Teams = game:GetService("Teams")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Catalog = require(Shared.Catalog)
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
@@ -82,6 +83,17 @@ local intermission = 0
 -- Workspace attributes steer it on a server: `ExtraLevels` (true adds the Stress Grid
 -- and the Scrap Yard) and `Level` (a map id every round plays, for testing a level).
 local currentId = Layout.order[1]
+-- The room's host is its longest-connected player, as the original's room belongs to the
+-- player who opened it. The host's MAP in Battle Setup becomes the next round's map
+-- (`pickedId`, cleared once a round starts on it) and their DIFFICULTY sets the bots'.
+local joinOrder: { [Player]: number } = {}
+local joinCount = 0
+local pickedId: string? = nil
+local roundStartedAt = os.clock()
+-- A host's pick restarts the round on it at once while the round is this young, or when
+-- the host has the room to themself; otherwise it waits for the round to end, so a fight
+-- other players are in is never cut short.
+local RESTART_GRACE_SECONDS = 20
 
 local function forcedLevel(): string?
 	local forced = workspace:GetAttribute("Level")
@@ -106,6 +118,9 @@ local function followingId(): string
 	if forced then
 		return forced
 	end
+	if pickedId then
+		return pickedId
+	end
 	local list = rotation()
 	local index = table.find(list, currentId) or 0
 	return list[index % #list + 1]
@@ -124,7 +139,32 @@ local function nextMap(): Layout.MapInfo
 	return Layout.maps[followingId()]
 end
 
+-- The longest-connected player still here.
+local function host(): Player?
+	local best: Player? = nil
+	for _, player in Players:GetPlayers() do
+		local order = joinOrder[player]
+		if order and (best == nil or order < (joinOrder[best] or math.huge)) then
+			best = player
+		end
+	end
+	return best
+end
+
+local function noteJoin(player: Player)
+	if not joinOrder[player] then
+		joinCount += 1
+		joinOrder[player] = joinCount
+	end
+end
+
 local function publish()
+	local hostPlayer = host()
+	state:SetAttribute("HostUserId", if hostPlayer then hostPlayer.UserId else 0)
+	state:SetAttribute("HostName", if hostPlayer then hostPlayer.DisplayName else "")
+	state:SetAttribute("NextMapId", followingId())
+	state:SetAttribute("PickedMapId", pickedId or "")
+	state:SetAttribute("Difficulty", Config.BotDifficulty)
 	state:SetAttribute("Phase", phase)
 	state:SetAttribute("TimeLeft", math.max(0, timeLeft))
 	state:SetAttribute("Score1", scores[1])
@@ -252,6 +292,9 @@ local function leaderstats(player: Player)
 end
 
 local function syncLeaderstats()
+	-- Every tank's tally, bots too, for the battle sheet's team rank (battle_report.rs
+	-- `team_place`): "tankId,team,kills,deaths,userId" a tank, ";" between them.
+	local standings = {}
 	for _, tank in Tanks.list do
 		local player = tank.player
 		local stats = player and player:FindFirstChild("leaderstats")
@@ -259,6 +302,20 @@ local function syncLeaderstats()
 			(stats :: any).Kills.Value = tank.kills;
 			(stats :: any).Deaths.Value = tank.deaths
 		end
+		table.insert(
+			standings,
+			string.format(
+				"%d,%d,%d,%d,%d",
+				tank.id,
+				tank.team,
+				tank.kills,
+				tank.deaths,
+				if player then player.UserId else 0
+			)
+		)
+	end
+	if state then
+		state:SetAttribute("Standings", table.concat(standings, ";"))
 	end
 end
 
@@ -317,12 +374,10 @@ local function finish(winner: number?)
 	publish()
 end
 
-local function startRound(advance: boolean)
-	if advance then
-		currentId = followingId()
-	else
-		currentId = forcedLevel() or currentId
-	end
+local function startRound(mapId: string)
+	currentId = mapId
+	pickedId = nil
+	roundStartedAt = os.clock()
 	scores = { 0, 0 }
 	timeLeft = Config.Match.roundTime
 	overtime = false
@@ -365,19 +420,27 @@ function Match.init()
 	state.Name = "Match"
 	state.Parent = ReplicatedStorage
 	setupTeams()
-	startRound(false)
+	startRound(forcedLevel() or currentId)
 	balanceBots()
-	Players.PlayerAdded:Connect(leaderstats)
+	Players.PlayerAdded:Connect(function(player)
+		noteJoin(player)
+		leaderstats(player)
+		publish()
+	end)
 	for _, player in Players:GetPlayers() do
+		noteJoin(player)
 		leaderstats(player)
 	end
 	Players.PlayerRemoving:Connect(function(player)
+		joinOrder[player] = nil
 		local tank = Tanks.ofPlayer(player)
 		if tank then
 			removeTank(tank)
 		end
 		balanceBots()
+		publish()
 	end)
+	publish()
 end
 
 local publishClock = 0
@@ -397,7 +460,7 @@ function Match.step(dt: number)
 	else
 		intermission -= dt
 		if intermission <= 0 then
-			startRound(true)
+			startRound(followingId())
 		end
 	end
 	if publishClock >= 0.5 then
@@ -408,6 +471,38 @@ end
 
 function Match.phase(): string
 	return phase
+end
+
+function Match.isHost(player: Player): boolean
+	return host() == player
+end
+
+-- The host picks the next map from Battle Setup's MAP row: any map of the rotation (the
+-- extra levels only where the server offers them). Early in a round, or with no one
+-- else in the room, the round restarts on it now; otherwise it plays next.
+function Match.pickMap(player: Player, id: string)
+	if not Match.isHost(player) or not table.find(rotation(), id) then
+		return
+	end
+	pickedId = if id == currentId then nil else id
+	local alone = #Players:GetPlayers() <= 1
+	local young = os.clock() - roundStartedAt < RESTART_GRACE_SECONDS
+	if pickedId and phase == "playing" and (alone or young) and not forcedLevel() then
+		startRound(pickedId)
+	else
+		publish()
+	end
+end
+
+-- The host sets the bots' difficulty from Battle Setup. The server's Config.BotDifficulty
+-- is what Bots and Weapons read each time a bot thinks or fires, so it takes effect at
+-- once; clients read it from the Difficulty attribute.
+function Match.setDifficulty(player: Player, id: string)
+	if not Match.isHost(player) or not Catalog.difficulty(id) or not Config.Difficulty[id] then
+		return
+	end
+	Config.BotDifficulty = id
+	publish()
 end
 
 return Match
