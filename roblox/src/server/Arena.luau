@@ -8,6 +8,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
+local Look = require(Shared.Look)
 local Net = require(Shared.Net)
 
 local M = Config.M
@@ -65,24 +66,6 @@ local function setupCollisionGroups()
 	end
 	-- Broken pieces tumble on the ground and each other, never pinning a tank.
 	PhysicsService:CollisionGroupSetCollidable("Debris", "Tanks", false)
-end
-
--- A clear afternoon: the field must read from above, so a light haze and soft shadows.
-local function setupLighting()
-	local Lighting = game:GetService("Lighting")
-	Lighting.ClockTime = 14.5
-	Lighting.Brightness = 2.5
-	Lighting.GlobalShadows = true
-	Lighting.EnvironmentDiffuseScale = 0.6
-	Lighting.EnvironmentSpecularScale = 0.4
-	Lighting.Ambient = Color3.fromRGB(90, 90, 96)
-	Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 132)
-	local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere") or Instance.new("Atmosphere")
-	atmosphere.Density = 0.22
-	atmosphere.Haze = 0.6
-	atmosphere.Color = Color3.fromRGB(200, 210, 220)
-	atmosphere.Decay = Color3.fromRGB(110, 120, 130)
-	atmosphere.Parent = Lighting
 end
 
 local function part(props: { [string]: any }): Part
@@ -749,7 +732,7 @@ function Arena.build(mapId: string)
 			leftover:Destroy()
 		end
 	end
-	setupLighting()
+	Look.apply(map.id)
 	local folder = Instance.new("Folder")
 	folder.Name = "Arena"
 	local coverFolder = Instance.new("Folder")

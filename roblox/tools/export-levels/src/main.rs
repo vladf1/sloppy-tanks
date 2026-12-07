@@ -6,6 +6,7 @@ use std::fmt::Write;
 mod bake;
 mod encode;
 mod meshes;
+mod ground;
 mod models;
 mod neighborhood;
 
@@ -96,8 +97,13 @@ fn map(out: &mut String, id: &str, map: &ArenaMap) {
 }
 
 fn main() {
-    // `--meshes <dir>` writes the original's meshes as module folders under `dir`.
     let args: Vec<String> = std::env::args().collect();
+    // `--ground-preview <dir>` writes the ground bakes as PNGs to look at.
+    if let Some(at) = args.iter().position(|arg| arg == "--ground-preview") {
+        ground::preview(std::path::Path::new(&args[at + 1]));
+        return;
+    }
+    // `--meshes <dir>` writes the original's meshes as module folders under `dir`.
     if let Some(at) = args.iter().position(|arg| arg == "--meshes") {
         let dir = std::path::PathBuf::from(&args[at + 1]);
         meshes::tanks(&dir);
