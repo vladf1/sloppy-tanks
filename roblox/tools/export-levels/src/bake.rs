@@ -149,8 +149,8 @@ enum PaintMode {
 
 const MARKING_WHITE: u32 = 0xdce7ee;
 /// The water's colour from overhead: its scatter colour under the sky's reflection.
-const CREEK_WATER: u32 = 0x2f6276;
-const HARBOR_WATER: u32 = 0x1d4b5a;
+const CREEK_WATER: u32 = 0x3c5866;
+const HARBOR_WATER: u32 = 0x2a4752;
 const LAMP_LENS: u32 = 0xe8dcc0;
 /// The paint shader's dark link steel for track belts.
 const BELT_STEEL: u32 = 0x3b3934;
