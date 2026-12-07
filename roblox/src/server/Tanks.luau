@@ -10,6 +10,7 @@ local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
+local TankVisuals = require(Shared.TankVisuals)
 local TankModel = require(Shared.TankModel)
 
 local Arena = require(script.Parent.Arena)
@@ -332,6 +333,7 @@ function Tanks.spawn(tank: Tank)
 	model:SetAttribute("TankId", tank.id)
 	model:SetAttribute("DisplayName", tank.name)
 	model:SetAttribute("OwnerUserId", if tank.player then tank.player.UserId else 0)
+	TankVisuals.dress(model)
 	model:SetAttribute("IsBot", tank.isBot)
 	tank.model = model
 	tank.alive = true

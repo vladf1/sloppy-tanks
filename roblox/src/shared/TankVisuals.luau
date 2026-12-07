@@ -1,0 +1,124 @@
+--!strict
+-- Dresses a tank in the original's model (Meshes.Tanks). The server builds the meshes
+-- once (`prepare`), as data-model content that replicates to every client, and each
+-- new tank gets clones welded on: the turret and everything above it to the turret
+-- part, which each client turns to the aim, the rest to the hull. The tank's own parts
+-- keep the physics, hit boxes and joint and are hidden. Bots wear the first liveries
+-- by tank id and players the crew livery, as the original shows them.
+
+local MeshData = require(script.Parent.MeshData)
+local TankMeshes = require(script.Parent.Meshes.Tanks) :: MeshData.Group
+local TankModel = require(script.Parent.TankModel)
+
+local TankVisuals = {}
+
+local BOT_LIVERIES = { "livery-0", "livery-1", "livery-2" }
+local CREW_LIVERY = "livery-crew"
+
+-- Builds every tank chunk, then dresses the tanks in `folder` that spawned meanwhile;
+-- yields. Until it finishes tanks keep their stand-in parts.
+function TankVisuals.prepare(folder: Instance?)
+	local started = os.clock()
+	MeshData.prepare(TankMeshes)
+	print(string.format("TankVisuals: tank meshes ready in %.1f s", os.clock() - started))
+	if folder then
+		for _, model in folder:GetChildren() do
+			if model:IsA("Model") and not model:GetAttribute("Wreck") then
+				TankVisuals.dress(model)
+			end
+		end
+	end
+end
+
+local function underTurret(meshModel: MeshData.Model, index: number): boolean
+	local i: number? = index
+	while i do
+		if meshModel[i].name == "turret" then
+			return true
+		end
+		i = meshModel[i].parent
+	end
+	return false
+end
+
+-- Shown unless it is, or sits on, a livery other than the chosen one.
+local function hidden(meshModel: MeshData.Model, index: number, chosen: string): boolean
+	local i: number? = index
+	while i do
+		local name = meshModel[i].name
+		if string.sub(name, 1, 7) == "livery-" and name ~= chosen then
+			return true
+		end
+		i = meshModel[i].parent
+	end
+	return false
+end
+
+local function livery(model: Model): string
+	if (model:GetAttribute("OwnerUserId") or 0) ~= 0 then
+		return CREW_LIVERY
+	end
+	local id = model:GetAttribute("TankId")
+	return BOT_LIVERIES[(if type(id) == "number" then id else 0) % #BOT_LIVERIES + 1]
+end
+
+-- Welds the original's pieces onto a tank (its Vehicle, Team, TankId and OwnerUserId
+-- attributes set), turret straight ahead. Returns false, changing nothing, while the
+-- meshes are still being prepared or once it is dressed.
+function TankVisuals.dress(model: Model): boolean
+	if model:GetAttribute("Dressed") then
+		return false
+	end
+	local vehicleId = model:GetAttribute("Vehicle") or ""
+	local teamIndex = model:GetAttribute("Team") or 1
+	local liveryName = livery(model)
+	local hull = model.PrimaryPart
+	local turret = model:FindFirstChild("Turret") :: BasePart?
+	local joint = hull and hull:FindFirstChild("TurretJoint") :: Motor6D?
+	local kinds = TankMeshes.models[vehicleId]
+	local meshModel = kinds and kinds[teamIndex] :: MeshData.Model?
+	if not hull or not turret or not joint or not meshModel or not MeshData.ready(TankMeshes) then
+		return false
+	end
+	local standIns = {}
+	for _, child in model:GetDescendants() do
+		if child:IsA("BasePart") then
+			table.insert(standIns, child)
+		end
+	end
+	model:SetAttribute("Dressed", true)
+	local origin = TankModel.modelOrigin(hull)
+	local frames = MeshData.restFrames(meshModel)
+	-- The turret part's frame with the turret straight ahead, and where the turret
+	-- part is now (a tank dressed late may have turned it).
+	local turretRest = CFrame.new(joint.C0.Position)
+	local turretNow = hull.CFrame * turretRest
+	for index, piece in meshModel do
+		if hidden(meshModel, index, liveryName) then
+			continue
+		end
+		local onTurret = underTurret(meshModel, index)
+		local anchor = if onTurret then turret else hull
+		for _, chunk in piece.chunks do
+			local part, center = MeshData.part(TankMeshes, chunk)
+			if not part then
+				continue
+			end
+			local inHull = origin * frames[index] * CFrame.new(center)
+			local offset = if onTurret then turretRest:Inverse() * inHull else inHull
+			part.Name = piece.name
+			part.CFrame = (if onTurret then turretNow else hull.CFrame) * offset
+			part.Parent = model
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = anchor
+			weld.Part1 = part
+			weld.Parent = part
+		end
+	end
+	for _, part in standIns do
+		part.Transparency = 1
+	end
+	return true
+end
+
+return TankVisuals

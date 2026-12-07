@@ -12,3 +12,4 @@ publish = false
 [dependencies]
 sloppy-core = { path = "../../../crates/core" }
 glam = "0.33"
+image = { version = "0.25", default-features = false, features = ["webp", "png"] }

@@ -3,6 +3,10 @@
 
 use std::fmt::Write;
 
+mod bake;
+mod encode;
+mod meshes;
+mod models;
 mod neighborhood;
 
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
@@ -92,6 +96,17 @@ fn map(out: &mut String, id: &str, map: &ArenaMap) {
 }
 
 fn main() {
+    // `--meshes <dir>` writes the original's meshes as module folders under `dir`.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|arg| arg == "--meshes") {
+        let dir = std::path::PathBuf::from(&args[at + 1]);
+        meshes::tanks(&dir);
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--model-stats") {
+        models::report();
+        return;
+    }
     // `--neighborhood` prints the Neighborhood's scenery (NeighborhoodData.luau) instead.
     if std::env::args().any(|arg| arg == "--neighborhood") {
         print!("{}", neighborhood::module());

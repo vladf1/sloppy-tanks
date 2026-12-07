@@ -5,6 +5,8 @@
 
 local Config = require(script.Parent.Config)
 local Driving = require(script.Parent.Driving)
+local MeshData = require(script.Parent.MeshData)
+local TankMeshes = require(script.Parent.Meshes.Tanks).models :: any
 
 local M = Config.M
 local TankModel = {}
@@ -19,6 +21,22 @@ local HITBOX_MARGIN = 0.25 * M
 -- spawned into each other fling apart; this still turns at full rate within a frame or
 -- two and holds the hull upright against bumps.
 local MAX_TURN_ACCELERATION = 400
+
+-- The original model's origin (on the ground under the hull's centre, +Z ahead) in
+-- the hull part's frame, whose -Z is ahead.
+function TankModel.modelOrigin(hull: BasePart): CFrame
+	return CFrame.new(0, -hull.Size.Y / 2 - GROUND_CLEARANCE, 0) * CFrame.Angles(0, math.pi, 0)
+end
+
+-- Where the original's muzzle sits in its model, turret straight ahead (studs).
+local function originalMuzzle(vehicleId: string, teamIndex: number): Vector3?
+	local model = TankMeshes[vehicleId] and TankMeshes[vehicleId][teamIndex]
+	local index = model and MeshData.find(model, "muzzle")
+	if not index then
+		return nil
+	end
+	return MeshData.restFrames(model)[index].Position
+end
 
 local function part(name: string, size: Vector3, color: Color3, material: Enum.Material?): Part
 	local p = Instance.new("Part")
@@ -128,7 +146,8 @@ function TankModel.build(
 	joint.Name = "TurretJoint"
 	joint.Part0 = hull
 	joint.Part1 = turret
-	joint.C0 = CFrame.new(0, h / 2 + turretSize.Y / 2, l * 0.06)
+	-- The original turns its turret about the vertical through the hull's centre.
+	joint.C0 = CFrame.new(0, h / 2 + turretSize.Y / 2, 0)
 	joint.Parent = hull
 	turret.CFrame = hull.CFrame * joint.C0
 
@@ -152,6 +171,12 @@ function TankModel.build(
 	muzzle.Name = "Muzzle"
 	muzzle.Position = Vector3.new(0, 0, -barrelLength / 2)
 	muzzle.Parent = barrel
+	-- Shells leave from the original's muzzle, which the clients draw.
+	local original = originalMuzzle(vehicleId, teamIndex)
+	if original then
+		local world = hull.CFrame * TankModel.modelOrigin(hull) * original
+		muzzle.Position = barrel.CFrame:PointToObjectSpace(world)
+	end
 
 	-- The movers: planar velocity on the tracks and an upright, steered heading.
 	local root = Instance.new("Attachment")

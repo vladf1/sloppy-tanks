@@ -15,10 +15,14 @@ local Bots = require(script.Parent.Bots)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
 local Tanks = require(script.Parent.Tanks)
+local TankVisuals = require(Shared.TankVisuals)
 local Weapons = require(script.Parent.Weapons)
 
 Players.CharacterAutoLoads = false
 Tanks.init()
+-- The original's tank meshes build in the background; tanks spawned before they are
+-- ready keep their stand-in parts.
+task.spawn(TankVisuals.prepare, Tanks.folder)
 Match.init()
 
 local Input = Net.remote("Input")

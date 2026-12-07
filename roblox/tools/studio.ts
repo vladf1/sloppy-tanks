@@ -122,7 +122,12 @@ function collectScripts(): ScriptFile[] {
   for (const [dir, target] of Object.entries(SERVICE_ROOTS)) {
     const base = join(ROOT, dir);
     const walk = (folder: string) => {
-      for (const entry of readdirSync(folder).sort()) {
+      // A folder's init script first: it becomes the folder's own instance, which its
+      // siblings then sit under.
+      const entries = readdirSync(folder).sort((a, b) =>
+        a.startsWith("init.") ? -1 : b.startsWith("init.") ? 1 : a < b ? -1 : a > b ? 1 : 0,
+      );
+      for (const entry of entries) {
         const full = join(folder, entry);
         if (statSync(full).isDirectory()) {
           walk(full);
@@ -235,3 +240,5 @@ async function main() {
 }
 
 await main();
+// Pending request timers would otherwise hold the process open for minutes.
+process.exit(process.exitCode ?? 0);
