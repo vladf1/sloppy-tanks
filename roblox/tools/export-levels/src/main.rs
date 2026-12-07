@@ -110,6 +110,7 @@ fn main() {
         meshes::covers(&dir);
         meshes::scenery(&dir);
         meshes::pickups(&dir);
+        encode::images(&dir.join("Images"), &bake::images());
         return;
     }
     if std::env::args().any(|arg| arg == "--model-stats") {

@@ -11,13 +11,18 @@ use std::path::{Path, PathBuf};
 use glam::{DMat3, DMat4, DVec2, DVec3};
 use sloppy_core::scene::{Blending, Material, Node, TextureRef, TextureSource, Wrap};
 
-/// A baked mesh in some frame, in metres, colours as linear RGB.
+/// A baked mesh in some frame, in metres, colours as linear RGB. Textured triangles
+/// keep their UVs (Roblox's: `v` down from the image's top row) and name their image
+/// (`images`, 1-based; 0 is untextured), whose texels their colours multiply.
 #[derive(Clone, Default)]
 pub struct Baked {
     pub positions: Vec<DVec3>,
     pub normals: Vec<DVec3>,
     pub colors: Vec<DVec3>,
+    pub uvs: Vec<DVec2>,
     pub indices: Vec<u32>,
+    /// Per triangle.
+    pub textures: Vec<u16>,
 }
 
 impl Baked {
@@ -30,14 +35,25 @@ impl Baked {
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         self.colors.extend_from_slice(&other.colors);
+        self.uvs.extend_from_slice(&other.uvs);
         self.indices.extend(other.indices.iter().map(|i| i + base));
+        self.textures.extend_from_slice(&other.textures);
+    }
+
+    fn push_vertex(&mut self, from: &Baked, index: u32) -> u32 {
+        let i = index as usize;
+        self.positions.push(from.positions[i]);
+        self.normals.push(from.normals[i]);
+        self.colors.push(from.colors[i]);
+        self.uvs.push(from.uvs[i]);
+        (self.positions.len() - 1) as u32
     }
 
     /// The triangles whose centroid `keep` accepts, with only the vertices they use.
     pub fn filter(&self, keep: impl Fn(DVec3) -> bool) -> Baked {
         let mut out = Baked::default();
         let mut remap: HashMap<u32, u32> = HashMap::new();
-        for tri in self.indices.chunks_exact(3) {
+        for (t, tri) in self.indices.chunks_exact(3).enumerate() {
             let centroid = (self.positions[tri[0] as usize]
                 + self.positions[tri[1] as usize]
                 + self.positions[tri[2] as usize])
@@ -46,41 +62,60 @@ impl Baked {
                 continue;
             }
             for &index in tri {
-                let mapped = *remap.entry(index).or_insert_with(|| {
-                    out.positions.push(self.positions[index as usize]);
-                    out.normals.push(self.normals[index as usize]);
-                    out.colors.push(self.colors[index as usize]);
-                    (out.positions.len() - 1) as u32
-                });
+                let mapped = match remap.get(&index) {
+                    Some(&mapped) => mapped,
+                    None => {
+                        let mapped = out.push_vertex(self, index);
+                        remap.insert(index, mapped);
+                        mapped
+                    }
+                };
                 out.indices.push(mapped);
             }
+            out.textures.push(self.textures[t]);
         }
         out
     }
 
-    /// Splits into meshes of at most `max_triangles` triangles and 65535 vertices, in
-    /// index order (the order builders emit parts, so chunks stay compact).
+    /// Splits into meshes of one texture each, of at most `max_triangles` triangles and
+    /// 65535 vertices, in index order within a texture (the order builders emit parts,
+    /// so chunks stay compact).
     pub fn chunks(&self, max_triangles: usize) -> Vec<Baked> {
-        let mut out = Vec::new();
-        let mut current = Baked::default();
-        let mut remap: HashMap<u32, u32> = HashMap::new();
-        for tri in self.indices.chunks_exact(3) {
-            if current.triangle_count() >= max_triangles || current.positions.len() + 3 > 65535 {
-                out.push(std::mem::take(&mut current));
-                remap.clear();
-            }
-            for &index in tri {
-                let mapped = *remap.entry(index).or_insert_with(|| {
-                    current.positions.push(self.positions[index as usize]);
-                    current.normals.push(self.normals[index as usize]);
-                    current.colors.push(self.colors[index as usize]);
-                    (current.positions.len() - 1) as u32
-                });
-                current.indices.push(mapped);
+        let mut textures: Vec<u16> = Vec::new();
+        for &texture in &self.textures {
+            if !textures.contains(&texture) {
+                textures.push(texture);
             }
         }
-        if !current.indices.is_empty() {
-            out.push(current);
+        let mut out = Vec::new();
+        for texture in textures {
+            let mut current = Baked::default();
+            let mut remap: HashMap<u32, u32> = HashMap::new();
+            for (t, tri) in self.indices.chunks_exact(3).enumerate() {
+                if self.textures[t] != texture {
+                    continue;
+                }
+                if current.triangle_count() >= max_triangles || current.positions.len() + 3 > 65535
+                {
+                    out.push(std::mem::take(&mut current));
+                    remap.clear();
+                }
+                for &index in tri {
+                    let mapped = match remap.get(&index) {
+                        Some(&mapped) => mapped,
+                        None => {
+                            let mapped = current.push_vertex(self, index);
+                            remap.insert(index, mapped);
+                            mapped
+                        }
+                    };
+                    current.indices.push(mapped);
+                }
+                current.textures.push(texture);
+            }
+            if !current.indices.is_empty() {
+                out.push(current);
+            }
         }
         out
     }
@@ -256,6 +291,35 @@ impl Texture {
     }
 }
 
+/// A texture the port ships (`Meshes/Images`): sRGB bytes, rows from the top, RGB or
+/// RGBA when it cuts out.
+#[derive(Clone)]
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub channels: usize,
+    pub pixels: Vec<u8>,
+}
+
+/// The longest side a shipped texture keeps: the gameplay camera sees most surfaces
+/// from 30 metres or more, where a larger image only costs download and memory.
+const IMAGE_SIZE: usize = 256;
+
+/// Every image meshes name, by file and colour space, across all the groups one
+/// export writes: their ids are shared.
+static IMAGES: std::sync::Mutex<Vec<(&'static str, bool, Image)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The images registered so far, in id order.
+pub fn images() -> Vec<Image> {
+    IMAGES
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, _, image)| image.clone())
+        .collect()
+}
+
 pub struct Baker {
     public: PathBuf,
     textures: HashMap<&'static str, Option<Texture>>,
@@ -265,6 +329,9 @@ pub struct Baker {
     /// The instance data's `xy` for the `pickup-face` effect: where the kind's atlas
     /// tile lies from the first one (`pickup_tile_offset`).
     pub pickup_tile: [f32; 2],
+    /// Ship texture maps as images that textured triangles sample, rather than
+    /// sampling them into vertex colours.
+    pub textured: bool,
 }
 
 impl Baker {
@@ -274,6 +341,7 @@ impl Baker {
             textures: HashMap::new(),
             skip_translucent: true,
             pickup_tile: [0.0, 0.0],
+            textured: true,
         }
     }
 
@@ -286,6 +354,59 @@ impl Baker {
             .entry(path)
             .or_insert_with(|| Texture::load(&public.join(path)))
             .as_ref()
+    }
+
+    /// The id of `reference`'s image (registering it), or 0 if it has none.
+    fn image(&mut self, reference: &TextureRef) -> u16 {
+        let TextureSource::File(path) = reference.source else {
+            return 0;
+        };
+        let srgb = reference.srgb;
+        if let Some(index) = IMAGES
+            .lock()
+            .unwrap()
+            .iter()
+            .position(|(p, s, _)| *p == path && *s == srgb)
+        {
+            return index as u16 + 1;
+        }
+        let Some(texture) = self.texture(reference) else {
+            return 0;
+        };
+        let (width, height, pixels) = texture
+            .levels
+            .iter()
+            .find(|(w, h, _)| *w.max(h) <= IMAGE_SIZE)
+            .unwrap_or(texture.levels.last().unwrap());
+        // The loader decoded sRGB to linear; a data texture's raw values are what the
+        // original shades with as linear colour.
+        let encode = |c: f32| {
+            let c = c as f64;
+            let srgb_value = if srgb {
+                linear_to_srgb(c)
+            } else {
+                linear_to_srgb(linear_to_srgb(c))
+            };
+            (srgb_value.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        let cuts_out = pixels.iter().any(|p| p[3] < 0.98);
+        let channels = if cuts_out { 4 } else { 3 };
+        let mut bytes = Vec::with_capacity(width * height * channels);
+        for p in pixels {
+            bytes.extend([encode(p[0]), encode(p[1]), encode(p[2])]);
+            if cuts_out {
+                bytes.push((p[3].clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+        }
+        let image = Image {
+            width: *width,
+            height: *height,
+            channels,
+            pixels: bytes,
+        };
+        let mut images = IMAGES.lock().unwrap();
+        images.push((path, srgb, image));
+        images.len() as u16
     }
 
     fn drawn(&self, material: &Material) -> bool {
@@ -332,28 +453,39 @@ impl Baker {
         let vertex_colors = material.vertex_colors && mesh.colors.len() == count;
 
         // Mip level per vertex: the texture's texels across the triangles round it,
-        // so a wall's brick averages out and an atlas cell keeps its colour.
+        // so a wall's brick averages out and an atlas cell keeps its colour; or, when
+        // textured, the image and its UVs.
         let map = material.map.clone().filter(|_| mesh.uvs.len() == count);
         let tile = DVec2::new(self.pickup_tile[0] as f64, self.pickup_tile[1] as f64);
         let mut texel_color: Vec<DVec3> = vec![DVec3::ONE; count];
+        let mut image = 0u16;
+        let mut vertex_uvs: Vec<DVec2> = vec![DVec2::ZERO; count];
         if let Some(map) = &map {
             let repeat = DVec2::new(map.repeat[0] as f64, map.repeat[1] as f64);
             let offset = DVec2::new(map.offset[0] as f64, map.offset[1] as f64);
             let wrap = map.wrap;
             let flip_y = map.flip_y;
-            if let Some(texture) = self.texture(map) {
+            // `pickup_face.wgsl`: kind faces map to the first tile and move into the
+            // instance's.
+            let pickup = matches!(&material.effect,
+                sloppy_core::scene::Effect::Custom { name, .. } if *name == sloppy_core::models::PICKUP_FACE_EFFECT);
+            let uv = |i: usize| {
+                let mut uv = DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64);
+                if pickup && uv.x < 0.25 && uv.y > 0.75 {
+                    uv += tile;
+                }
+                uv * repeat + offset
+            };
+            if self.textured {
+                image = self.image(map);
+            }
+            if image != 0 {
+                for (i, out_uv) in vertex_uvs.iter_mut().enumerate() {
+                    let t = uv(i);
+                    *out_uv = DVec2::new(t.x, if flip_y { 1.0 - t.y } else { t.y });
+                }
+            } else if let Some(texture) = self.texture(map) {
                 let (w, h, _) = texture.levels[0];
-                // `pickup_face.wgsl`: kind faces map to the first tile and move into
-                // the instance's.
-                let pickup = matches!(&material.effect,
-                    sloppy_core::scene::Effect::Custom { name, .. } if *name == sloppy_core::models::PICKUP_FACE_EFFECT);
-                let uv = |i: usize| {
-                    let mut uv = DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64);
-                    if pickup && uv.x < 0.25 && uv.y > 0.75 {
-                        uv += tile;
-                    }
-                    uv * repeat + offset
-                };
                 let mut footprint = vec![0.0f64; count];
                 for tri in indices.chunks_exact(3) {
                     let (a, b, c) = (
@@ -407,8 +539,10 @@ impl Baker {
                     out.positions.push(positions[i]);
                     out.normals.push(normal);
                     out.colors.push(color_of(i));
+                    out.uvs.push(vertex_uvs[i]);
                 }
                 out.indices.extend([start, start + 1, start + 2]);
+                out.textures.push(image);
             }
         } else {
             let start = out.positions.len() as u32;
@@ -420,8 +554,10 @@ impl Baker {
                         .normalize_or_zero(),
                 );
                 out.colors.push(color_of(i));
+                out.uvs.push(vertex_uvs[i]);
             }
             for tri in indices.chunks_exact(3) {
+                out.textures.push(image);
                 if mirrored {
                     out.indices
                         .extend([start + tri[0], start + tri[2], start + tri[1]]);
@@ -439,7 +575,10 @@ impl Baker {
                 .collect();
             // Back faces share the front's vertices; their lighting uses the front
             // normal, which reads as a darker inside, close enough for leaves and cloth.
+            let back_triangles = back.len() / 3;
             out.indices.extend(back);
+            out.textures
+                .extend(std::iter::repeat_n(image, back_triangles));
         }
     }
 

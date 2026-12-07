@@ -3,20 +3,25 @@
 //! triangle corners index, as an EditableMesh stores them, so flat shading and
 //! vertex colours cost no duplicated positions. Little endian:
 //!
-//! - u32 counts of positions, normals, colours and triangles
+//! - u32 counts of positions, normals, colours, UVs and triangles
 //! - f32 × 3 bounds minimum, f32 × 3 quantization step (metres)
+//! - f32 × 2 UV minimum, f32 × 2 UV step
 //! - u16 × 3 per position: `min + q * step`
 //! - i8 × 3 per normal: normal × 127
 //! - u8 × 3 per colour: sRGB
+//! - u16 × 2 per UV: `uv_min + q * uv_step` (Roblox's UVs, `v` down)
 //! - per triangle, counter-clockwise from the front: three position indices (u16),
-//!   three normal indices and three colour indices, each u8 when its table has at
-//!   most 256 entries, else u16
+//!   three normal indices, three colour indices and, when the chunk has UVs, three UV
+//!   indices, each u8 when its table has at most 256 entries, else u16
+//!
+//! A chunk samples one image (`Meshes/Images`), which its entry names. Images are
+//! their sRGB bytes, rows from the top, RGB or RGBA.
 
 use std::fmt::Write;
 
-use glam::{DMat4, DVec3};
+use glam::{DMat4, DVec2, DVec3};
 
-use crate::bake::{Baked, Piece, linear_to_srgb};
+use crate::bake::{Baked, Image, Piece, linear_to_srgb};
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -84,6 +89,21 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
         max = max.max(*p);
     }
     let step = ((max - min) / 65535.0).max(DVec3::splat(1e-6));
+    let textured = mesh.textures.first().is_some_and(|&t| t != 0);
+    let mut uv_min = DVec2::splat(f64::INFINITY);
+    let mut uv_max = DVec2::splat(f64::NEG_INFINITY);
+    if textured {
+        for &i in &mesh.indices {
+            uv_min = uv_min.min(mesh.uvs[i as usize]);
+            uv_max = uv_max.max(mesh.uvs[i as usize]);
+        }
+    } else {
+        uv_min = DVec2::ZERO;
+        uv_max = DVec2::ZERO;
+    }
+    let uv_step = ((uv_max - uv_min) / 65535.0).max(DVec2::splat(1e-6));
+    let mut uvs = Table::new();
+    let mut corner_uvs = Vec::new();
     let mut positions = Table::new();
     let mut normals = Table::new();
     let mut colors = Table::new();
@@ -98,6 +118,12 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
             .clamp(DVec3::splat(-127.0), DVec3::splat(127.0));
         let byte = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
         let c = mesh.colors[i];
+        if textured {
+            let q = ((mesh.uvs[i] - uv_min) / uv_step)
+                .round()
+                .clamp(DVec2::ZERO, DVec2::splat(65535.0));
+            corner_uvs.push(uvs.add([q.x as u16, q.y as u16]));
+        }
         corners.push((
             positions.add([q.x as u16, q.y as u16, q.z as u16]),
             normals.add([n.x as i8, n.y as i8, n.z as i8]),
@@ -109,16 +135,20 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
         "a chunk holds at most 65535 positions"
     );
     assert!(normals.values.len() <= 65535 && colors.values.len() <= 65535);
+    assert!(uvs.values.len() <= 65535);
     let mut out = Vec::new();
     for count in [
         positions.values.len(),
         normals.values.len(),
         colors.values.len(),
+        uvs.values.len(),
         mesh.triangle_count(),
     ] {
         out.extend((count as u32).to_le_bytes());
     }
-    for v in [min.x, min.y, min.z, step.x, step.y, step.z] {
+    for v in [
+        min.x, min.y, min.z, step.x, step.y, step.z, uv_min.x, uv_min.y, uv_step.x, uv_step.y,
+    ] {
         out.extend((v as f32).to_le_bytes());
     }
     for p in &positions.values {
@@ -132,9 +162,15 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
     for c in &colors.values {
         out.extend(c);
     }
+    for uv in &uvs.values {
+        for v in uv {
+            out.extend(v.to_le_bytes());
+        }
+    }
     let wide_normals = normals.values.len() > 256;
     let wide_colors = colors.values.len() > 256;
-    for tri in corners.chunks_exact(3) {
+    let wide_uvs = uvs.values.len() > 256;
+    for (t, tri) in corners.chunks_exact(3).enumerate() {
         for corner in tri {
             out.extend((corner.0 as u16).to_le_bytes());
         }
@@ -143,6 +179,11 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
         }
         for corner in tri {
             push_index(&mut out, corner.2, wide_colors);
+        }
+        if textured {
+            for &uv in &corner_uvs[t * 3..t * 3 + 3] {
+                push_index(&mut out, uv, wide_uvs);
+            }
         }
     }
     out
@@ -188,10 +229,12 @@ pub struct Group {
     modules: Vec<String>,
     current: String,
     current_segments: usize,
-    /// Per chunk, its segments as (data module, segment) pairs, 1-based.
-    chunks: Vec<Vec<(usize, usize)>>,
-    /// Chunk ids by their encoding, so a mesh repeated across models is stored once.
-    seen: std::collections::HashMap<Vec<u8>, usize>,
+    /// Per chunk, its segments as (data module, segment) pairs, 1-based, and its image
+    /// (0 for none).
+    chunks: Vec<(Vec<(usize, usize)>, u16)>,
+    /// Chunk ids by their encoding and image, so a mesh repeated across models is
+    /// stored once.
+    seen: std::collections::HashMap<(Vec<u8>, u16), usize>,
     /// The `models` table's Luau.
     pub models: String,
 }
@@ -218,11 +261,17 @@ impl Group {
 
     /// Stores one chunk's mesh and returns its 1-based id.
     pub fn chunk(&mut self, mesh: &Baked) -> usize {
-        let bytes = encode(mesh);
-        if let Some(&id) = self.seen.get(&bytes) {
+        self.store(encode(mesh), mesh.textures.first().copied().unwrap_or(0))
+    }
+
+    /// Stores bytes as a chunk sampling `image` and returns its 1-based id.
+    pub fn store(&mut self, bytes: Vec<u8>, image: u16) -> usize {
+        let key = (bytes, image);
+        if let Some(&id) = self.seen.get(&key) {
             return id;
         }
-        let text = base64(&bytes);
+        let (bytes, _) = &key;
+        let text = base64(bytes);
         let mut refs = Vec::new();
         let mut rest = text.as_str();
         while !rest.is_empty() {
@@ -237,8 +286,8 @@ impl Group {
             self.current_segments += 1;
             refs.push((self.modules.len() + 1, self.current_segments));
         }
-        self.chunks.push(refs);
-        self.seen.insert(bytes, self.chunks.len());
+        self.chunks.push((refs, image));
+        self.seen.insert(key, self.chunks.len());
         self.chunks.len()
     }
 
@@ -259,10 +308,13 @@ impl Group {
              return {{\n\tscript = script,\n\tchunks = {{\n",
             self.what
         );
-        for refs in &self.chunks {
+        for (refs, image) in &self.chunks {
             init.push_str("\t\t{");
             for (module, segment) in refs {
                 write!(init, " {module}, {segment},").unwrap();
+            }
+            if *image != 0 {
+                write!(init, " image = {image},").unwrap();
             }
             init.push_str(" },\n");
         }
@@ -308,4 +360,23 @@ pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str
         });
     }
     write!(out, "{indent}}}").unwrap();
+}
+
+/// Writes every image the meshes sample as the group `dir` (`Meshes/Images`): each
+/// image's bytes are a chunk, and `models` lists its chunk, size and channels.
+pub fn images(dir: &std::path::Path, images: &[Image]) {
+    let mut group = Group::new("The textures the meshes sample, by image id.");
+    let mut out = String::from("{\n");
+    for image in images {
+        let chunk = group.store(image.pixels.clone(), 0);
+        writeln!(
+            out,
+            "\t\t{{ chunk = {chunk}, width = {}, height = {}, channels = {} }},",
+            image.width, image.height, image.channels
+        )
+        .unwrap();
+    }
+    out.push_str("\t}");
+    group.models = out;
+    group.write(dir);
 }

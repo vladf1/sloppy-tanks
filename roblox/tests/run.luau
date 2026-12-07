@@ -395,18 +395,36 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 		return
 	end
 	local checked = 0
+	local imageCount = #load(`{meshes}/Images/init.luau`).models
+	local function chunkBytes(name: string, refs: { number }): buffer
+		local segments = {}
+		for i = 1, #refs, 2 do
+			local data = load(string.format("%s/%s/Data_%03d.luau", meshes, name, refs[i]))
+			table.insert(segments, data[refs[i + 1]])
+		end
+		return MeshData.decode(table.concat(segments))
+	end
 	for _, name in fs.readDir(meshes) do
 		local group = load(`{meshes}/{name}/init.luau`)
-		for id, refs in group.chunks do
-			local segments = {}
-			for i = 1, #refs, 2 do
-				local data = load(string.format("%s/%s/Data_%03d.luau", meshes, name, refs[i]))
-				table.insert(segments, data[refs[i + 1]])
+		if name == "Images" then
+			for id, image in group.models do
+				local bytes = chunkBytes(name, group.chunks[image.chunk])
+				check(
+					buffer.len(bytes) == image.width * image.height * image.channels,
+					`image {id}: {buffer.len(bytes)} bytes for {image.width}×{image.height}×{image.channels}`
+				)
 			end
-			local bytes = MeshData.decode(table.concat(segments))
+			continue
+		end
+		for id, refs in group.chunks do
+			local bytes = chunkBytes(name, refs)
 			check(
 				MeshData.size(bytes) == buffer.len(bytes),
 				`{name} chunk {id}: header says {MeshData.size(bytes)} bytes, has {buffer.len(bytes)}`
+			)
+			check(
+				refs.image == nil or (refs.image >= 1 and refs.image <= imageCount),
+				`{name} chunk {id} samples image {refs.image} of {imageCount}`
 			)
 			checked += 1
 		end

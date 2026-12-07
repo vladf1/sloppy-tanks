@@ -24,9 +24,13 @@ export type Model = { Piece }
 -- as (data module, segment) pairs in the `Data_NNN` modules beside it.
 export type Group = {
 	script: ModuleScript,
-	chunks: { { number } },
+	chunks: { { number } & { image: number? } },
 	models: any,
 }
+-- Meshes/Images: each image's bytes (sRGB, rows from the top, RGB or RGBA) as a chunk.
+type ImageEntry = { chunk: number, width: number, height: number, channels: number }
+
+local HEADER = 60
 
 local DECODE = table.create(256, -1)
 do
@@ -71,14 +75,17 @@ function MeshData.size(data: buffer): number
 	local positions = buffer.readu32(data, 0)
 	local normals = buffer.readu32(data, 4)
 	local colors = buffer.readu32(data, 8)
-	local triangles = buffer.readu32(data, 12)
+	local uvs = buffer.readu32(data, 12)
+	local triangles = buffer.readu32(data, 16)
 	local normalIndex = if normals > 256 then 2 else 1
 	local colorIndex = if colors > 256 then 2 else 1
-	return 40
+	local uvIndex = if uvs == 0 then 0 elseif uvs > 256 then 2 else 1
+	return HEADER
 		+ positions * 6
 		+ normals * 3
 		+ colors * 3
-		+ triangles * (6 + 3 * normalIndex + 3 * colorIndex)
+		+ uvs * 4
+		+ triangles * (6 + 3 * normalIndex + 3 * colorIndex + 3 * uvIndex)
 end
 
 -- An EditableMesh from one chunk, in studs about its bounds' centre, and where that
@@ -89,12 +96,15 @@ local function editable(data: buffer): (EditableMesh, Vector3)
 	local positionCount = buffer.readu32(data, 0)
 	local normalCount = buffer.readu32(data, 4)
 	local colorCount = buffer.readu32(data, 8)
-	local triangles = buffer.readu32(data, 12)
+	local uvCount = buffer.readu32(data, 12)
+	local triangles = buffer.readu32(data, 16)
 	local minX, minY, minZ =
-		buffer.readf32(data, 16), buffer.readf32(data, 20), buffer.readf32(data, 24)
+		buffer.readf32(data, 20), buffer.readf32(data, 24), buffer.readf32(data, 28)
 	local stepX, stepY, stepZ =
-		buffer.readf32(data, 28), buffer.readf32(data, 32), buffer.readf32(data, 36)
-	local at = 40
+		buffer.readf32(data, 32), buffer.readf32(data, 36), buffer.readf32(data, 40)
+	local minU, minV = buffer.readf32(data, 44), buffer.readf32(data, 48)
+	local stepU, stepV = buffer.readf32(data, 52), buffer.readf32(data, 56)
+	local at = HEADER
 
 	local mesh = AssetService:CreateEditableMesh({ FixedSize = true })
 	local positions = table.create(positionCount)
@@ -138,12 +148,25 @@ local function editable(data: buffer): (EditableMesh, Vector3)
 		)
 		at += 3
 	end
+	local uvs = table.create(uvCount)
+	for i = 1, uvCount do
+		uvs[i] = mesh:AddUV(
+			Vector2.new(
+				minU + buffer.readu16(data, at) * stepU,
+				minV + buffer.readu16(data, at + 2) * stepV
+			)
+		)
+		at += 4
+	end
 	local wideNormals = normalCount > 256
 	local wideColors = colorCount > 256
+	local wideUvs = uvCount > 256
 	local readNormal = if wideNormals then buffer.readu16 else buffer.readu8
 	local readColor = if wideColors then buffer.readu16 else buffer.readu8
+	local readUv = if wideUvs then buffer.readu16 else buffer.readu8
 	local normalSize = if wideNormals then 2 else 1
 	local colorSize = if wideColors then 2 else 1
+	local uvSize = if wideUvs then 2 else 1
 	for _ = 1, triangles do
 		local a = buffer.readu16(data, at) + 1
 		local b = buffer.readu16(data, at + 2) + 1
@@ -162,6 +185,14 @@ local function editable(data: buffer): (EditableMesh, Vector3)
 			colors[readColor(data, at + colorSize * 2) + 1],
 		})
 		at += colorSize * 3
+		if uvCount > 0 then
+			mesh:SetFaceUVs(face, {
+				uvs[readUv(data, at) + 1],
+				uvs[readUv(data, at + uvSize) + 1],
+				uvs[readUv(data, at + uvSize * 2) + 1],
+			})
+			at += uvSize * 3
+		end
 	end
 	return mesh, center
 end
@@ -172,6 +203,10 @@ local prepared: { [Group]: boolean } = {}
 -- What has been built, for the failure warning.
 local totals = { meshes = 0, vertices = 0, triangles = 0 }
 
+-- The images' group, once its module exists (the exporter always writes it).
+local imageGroup: Group? = nil
+local images: { [number]: { content: Content?, waiting: { thread }? } } = {}
+
 local function chunkText(group: Group, id: number): string
 	local refs = group.chunks[id]
 	local segments = table.create(#refs // 2)
@@ -181,6 +216,59 @@ local function chunkText(group: Group, id: number): string
 		segments[#segments + 1] = (require(module) :: any)[refs[i + 1]]
 	end
 	return table.concat(segments)
+end
+
+-- Image `id` as data-model content, built once on first use (yields); nil if it
+-- could not be built.
+local function image(id: number): Content?
+	if not imageGroup then
+		imageGroup = require(script.Parent:WaitForChild("Meshes"):WaitForChild("Images")) :: any
+	end
+	local group = imageGroup :: Group
+	local found = images[id]
+	if found and found.waiting then
+		table.insert(found.waiting, coroutine.running())
+		coroutine.yield()
+		return images[id].content
+	elseif found then
+		return found.content
+	end
+	found = { content = nil, waiting = {} }
+	images[id] = found
+	local entry: ImageEntry = group.models[id]
+	local made, content = pcall(function()
+		local bytes = MeshData.decode(chunkText(group, entry.chunk))
+		local count = entry.width * entry.height
+		local rgba = bytes
+		if entry.channels == 3 then
+			rgba = buffer.create(count * 4)
+			for i = 0, count - 1 do
+				buffer.writeu8(rgba, i * 4, buffer.readu8(bytes, i * 3))
+				buffer.writeu8(rgba, i * 4 + 1, buffer.readu8(bytes, i * 3 + 1))
+				buffer.writeu8(rgba, i * 4 + 2, buffer.readu8(bytes, i * 3 + 2))
+				buffer.writeu8(rgba, i * 4 + 3, 255)
+			end
+		end
+		local size = Vector2.new(entry.width, entry.height)
+		local editableImage = AssetService:CreateEditableImage({ Size = size })
+		editableImage:WritePixelsBuffer(Vector2.zero, size, rgba)
+		local result, built =
+			AssetService:CreateDataModelContentAsync(Content.fromObject(editableImage))
+		editableImage:Destroy()
+		if result ~= Enum.CreateContentResult.Success then
+			error(tostring(result))
+		end
+		return built
+	end)
+	if not made then
+		warn(string.format("MeshData: image %d failed: %s", id, tostring(content)))
+	end
+	local waiting = found.waiting :: { thread }
+	found.content, found.waiting = if made then content else nil, nil
+	for _, thread in waiting do
+		task.spawn(thread)
+	end
+	return found.content
 end
 
 local function build(group: Group, id: number): (MeshPart?, Vector3)
@@ -214,7 +302,14 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	end
 	totals.meshes += 1
 	totals.vertices += buffer.readu32(data, 0)
-	totals.triangles += buffer.readu32(data, 12)
+	totals.triangles += buffer.readu32(data, 16)
+	local imageId = group.chunks[id].image
+	if imageId then
+		local content = image(imageId)
+		if content then
+			part.TextureContent = content
+		end
+	end
 	part.Anchored = false
 	part.CanCollide = false
 	part.CanQuery = false
