@@ -17,6 +17,9 @@
 # App Store Connect API key in the repository's secrets (NOTARY_API_KEY, the .p8's text,
 # NOTARY_API_KEY_ID and NOTARY_API_ISSUER) and numbered with this workflow's run number.
 # Without those secrets the job uploads nothing.
+# The macOS jobs run on GitHub's Xcode 27 image (macOS 27): App Store Connect takes iOS
+# uploads only from the iOS 27 SDK on from April 2027 (ITMS-90725), and macos-latest's
+# Xcode 26 builds with the iOS 26.5 SDK.
 # Builds carry the three-part release and the commit: the fourth part is the Pages
 # workflow's run number, which this workflow does not have.
 # On main the Windows executable replaces the repository's latest release, whose file
@@ -55,7 +58,7 @@ concurrency:
 jobs:
   macos-check:
     name: macOS clippy and tests
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -70,7 +73,7 @@ jobs:
 
   ios:
     name: iOS app (simulator)
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -99,7 +102,7 @@ jobs:
     # wait for Apple's processing.
     needs: macos-check
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: xcode-27
     outputs:
       server-image: ${{ steps.server-image.outputs.image }}
     strategy:

@@ -82,6 +82,9 @@ const WINDOWS_TARGET = "x86_64-pc-windows-msvc";
 // the 8 and iPadOS 16 every iPad since 2017.
 const MINIMUM_IOS = "16.0";
 const IOS_TARGET = "aarch64-apple-ios";
+// App Store Connect takes iOS and iPadOS uploads only from the iOS 27 SDK on from April
+// 2027 (ITMS-90725), the SDK Xcode 27 brings, beside the macOS 27 SDK.
+const MINIMUM_APP_STORE_XCODE = 27;
 const IOS_SIMULATOR_TARGET = "aarch64-apple-ios-sim";
 // The launch screen's colour, Battle Setup's backdrop (`theme::BACKDROP`).
 const LAUNCH_BACKGROUND = [0x0a, 0x15, 0x27];
@@ -269,6 +272,7 @@ async function buildMac(appStore) {
   rmSync(scratch, { recursive: true, force: true });
   mkdirSync(scratch, { recursive: true });
   // What an App Store build needs is found before it compiles.
+  if (appStore) requireAppStoreXcode();
   const store = appStore ? macAppStoreSigning(scratch) : null;
   const destination = process.argv.includes("--upload") ? await appStoreDestination() : null;
   ensureTargets([MAC_TARGET]);
@@ -520,13 +524,32 @@ function compileAssets(app, scratch, platform) {
   return JSON.parse(capture("plutil", ["-convert", "json", "-o", "-", partial]) || "{}");
 }
 
+/** Stops an App Store build on an Xcode older than App Store Connect takes uploads from,
+ * which would otherwise reach it and draw a warning, or a refusal once Apple enforces it. */
+function requireAppStoreXcode() {
+  const xcode = xcodeVersion().version;
+  if (Number(xcode.split(".")[0]) < MINIMUM_APP_STORE_XCODE) {
+    console.error(
+      `App Store builds need Xcode ${MINIMUM_APP_STORE_XCODE} or later; the selected one is ` +
+        `${xcode || "unknown"} (xcode-select, or DEVELOPER_DIR, picks another).`,
+    );
+    process.exit(1);
+  }
+}
+
+/** The selected Xcode's version and build, as `xcodebuild -version` prints them. */
+function xcodeVersion() {
+  const [, version = "", build = ""] =
+    capture("xcodebuild", ["-version"]).match(/^Xcode (\S+)\nBuild version (\S+)/) ?? [];
+  return { version, build };
+}
+
 /** The Info.plist entries Xcode records about the SDK and toolchain of a build, which App
  * Store Connect reads to hold uploads to its minimum SDK and Xcode. */
 function toolchainInfo(platform) {
   const sdkVersion = capture("xcrun", ["--sdk", platform, "--show-sdk-version"]);
   const sdkBuild = capture("xcrun", ["--sdk", platform, "--show-sdk-build-version"]);
-  const [, xcode = "", xcodeBuild = ""] =
-    capture("xcodebuild", ["-version"]).match(/^Xcode (\S+)\nBuild version (\S+)/) ?? [];
+  const { version: xcode, build: xcodeBuild } = xcodeVersion();
   // Xcode writes 26.4.1 as 2641 and 26.6 as 2660.
   const [major = "0", minor = "0", patch = "0"] = xcode.split(".");
   return {
@@ -590,6 +613,7 @@ async function buildIos(simulator, appStore) {
   rmSync(scratch, { recursive: true, force: true });
   mkdirSync(scratch, { recursive: true });
   // What an App Store build needs is found before it compiles.
+  if (appStore) requireAppStoreXcode();
   const signing = simulator ? null : profileSigning(scratch, "iOS", appStore);
   if (appStore && !signing) {
     console.error(
