@@ -23,6 +23,11 @@ type Flight = {
 	velocity: Vector3,
 	weapon: string,
 	age: number,
+	-- Where the round was first drawn: its tracer grows out of the muzzle from here.
+	origin: Vector3,
+	-- The tracer's tail end, and how long the tail grows to (studs); nil for missiles.
+	tail: Attachment?,
+	tailLength: number,
 }
 
 local flights: { [number]: Flight } = {}
@@ -157,15 +162,44 @@ local function fireball(position: Vector3, radius: number)
 	Debris:AddItem(scorch, 6.1)
 end
 
-local function flightPart(weapon: string): BasePart
-	local stats = Config.Weapons[weapon]
+-- Shell tracers (crates/render/src/effects/tracers.rs): a streak in the firing team's
+-- colour behind every shell, pellet and disc, with a hot glow on its head, so shots
+-- read from the overhead camera as bright lines across the arena. Per munition: tail
+-- length, streak width and head glow diameter (m), `tracer`; missiles carry their own
+-- flame and smoke instead.
+local TRACERS: { [string]: { tail: number, width: number, head: number } } = {
+	Standard = { tail = 5.5, width = 0.2, head = 1.1 },
+	Spread = { tail = 2.4, width = 0.13, head = 0.65 },
+	Piercing = { tail = 7.0, width = 0.14, head = 0.9 },
+	Ricochet = { tail = 3.0, width = 0.18, head = 1.0 },
+}
+-- The tracer burns hot over its team's colour (TRACER_GAIN 3.6 with TRACER_WHITE 0.7
+-- added, on an additive streak): in Roblox's display range that reads as the team
+-- colour pushed this far toward white, at full light emission.
+local TRACER_WHITE = 0.35
+local TRACER_OPACITY = 0.9
+-- The head's halo (HALO_OPACITY) and its white-hot point (HEAD_WHITE), drawn as a
+-- glowing ball of this share of the head's diameter: Roblox has no soft sprite.
+local HALO_OPACITY = 0.55
+local HEAD_CORE = 0.3
+-- The shell's own body is small dark steel (projectiles.rs `authored`: a steel tube
+-- and point), its colour from the team stripe, not the munition's HUD colour.
+local SHELL_STEEL = Color3.fromRGB(58, 61, 66)
+
+local function tracerColor(team: number?): Color3
+	local teamInfo = team and Config.Teams[team]
+	local color = if teamInfo then teamInfo.color else Color3.new(1, 0.9, 0.6)
+	return color:Lerp(Color3.new(1, 1, 1), TRACER_WHITE)
+end
+
+local function flightPart(weapon: string, team: number?): (BasePart, Attachment?, number)
 	local rocket = weapon == "Rocket"
 	local length = if rocket then 0.9 * M else 0.55 * M
 	local width = if rocket then 0.28 * M else 0.18 * M
 	local part = effectPart({
 		Size = Vector3.new(width, width, length),
-		Color = stats.color,
-		Material = if rocket then Enum.Material.Metal else Enum.Material.Neon,
+		Color = SHELL_STEEL,
+		Material = Enum.Material.Metal,
 	})
 	if rocket then
 		local attachment = Instance.new("Attachment")
@@ -198,28 +232,51 @@ local function flightPart(weapon: string): BasePart
 		w.Part0 = part
 		w.Part1 = flame
 		w.Parent = flame
-	else
-		local a0 = Instance.new("Attachment")
-		a0.Position = Vector3.new(0, 0, length / 2)
-		a0.Parent = part
-		local a1 = Instance.new("Attachment")
-		a1.Position = Vector3.new(0, 0, -length / 2)
-		a1.Parent = part
-		local trail = Instance.new("Trail")
-		trail.Attachment0 = a0
-		trail.Attachment1 = a1
-		trail.Color = ColorSequence.new(stats.color)
-		trail.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.4),
-			NumberSequenceKeypoint.new(1, 1),
-		})
-		trail.Lifetime = 0.12
-		trail.LightEmission = 0.6
-		trail.FaceCamera = true
-		trail.WidthScale = NumberSequence.new(1)
-		trail.Parent = part
 	end
-	return part
+	local tracer = TRACERS[weapon]
+	if not tracer then
+		return part, nil, 0
+	end
+	local color = tracerColor(team)
+	-- The streak: a beam from the head back along the flight, fading to its tail and
+	-- tapering, at the munition's width (tracers.rs `tracer_streak`).
+	local head = Instance.new("Attachment")
+	head.Position = Vector3.new(0, 0, -length / 2)
+	head.Parent = part
+	local tail = Instance.new("Attachment")
+	tail.Position = head.Position
+	tail.Parent = part
+	local streak = Instance.new("Beam")
+	streak.Attachment0 = head
+	streak.Attachment1 = tail
+	streak.Color = ColorSequence.new(color)
+	streak.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1 - TRACER_OPACITY),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	streak.Width0 = tracer.width * M
+	streak.Width1 = tracer.width * M * 0.4
+	streak.LightEmission = 1
+	streak.LightInfluence = 0
+	streak.FaceCamera = true
+	streak.Segments = 1
+	streak.Parent = part
+	-- The head: a halo in the tracer's colour around a white-hot point.
+	local halo = effectPart({
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.one * tracer.head * HEAD_CORE * M,
+		Color = color,
+		Transparency = 1 - HALO_OPACITY,
+	})
+	halo.Anchored = false
+	halo.Massless = true
+	halo.CFrame = part.CFrame * CFrame.new(head.Position)
+	halo.Parent = part
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = part
+	weld.Part1 = halo
+	weld.Parent = halo
+	return part, tail, tracer.tail * M
 end
 
 local function place(flight: Flight)
@@ -227,6 +284,14 @@ local function place(flight: Flight)
 		then flight.velocity.Unit
 		else Vector3.new(0, 0, 1)
 	flight.part.CFrame = CFrame.lookAt(flight.position, flight.position + direction)
+	-- The tracer grows out of the muzzle rather than reaching back into the tank that
+	-- fired it, and after a bounce out of the bounce point.
+	local tail = flight.tail
+	if tail then
+		local travelled = (flight.position - flight.origin).Magnitude
+		local head = tail.Parent and (tail.Parent :: BasePart).Size.Z / 2 or 0
+		tail.Position = Vector3.new(0, 0, -head + math.min(travelled, flight.tailLength))
+	end
 end
 
 local function muzzleFlash(position: Vector3, weapon: string)
@@ -416,12 +481,16 @@ function Effects.init()
 	folder.Parent = workspace
 
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
+		local part, tail, tailLength = flightPart(shot.weapon, shot.team)
 		local flight: Flight = {
-			part = flightPart(shot.weapon),
+			part = part,
 			position = shot.position,
 			velocity = shot.velocity,
 			weapon = shot.weapon,
 			age = 0,
+			origin = shot.position,
+			tail = tail,
+			tailLength = tailLength,
 		}
 		place(flight)
 		flights[shot.id] = flight
@@ -434,6 +503,7 @@ function Effects.init()
 		if flight then
 			flight.position = update.position
 			flight.velocity = update.velocity
+			flight.origin = update.position
 			place(flight)
 		end
 		Sounds.play("ricochet", update.position)

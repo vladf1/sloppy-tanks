@@ -271,6 +271,16 @@ local function image(id: number): Content?
 	return found.content
 end
 
+-- The least transparency that makes Roblox draw a part as transparent.
+local CUTOUT_TRANSPARENCY = 0.02
+
+-- Whether image `id` carries alpha (the exporter ships RGBA only for images that cut
+-- out, export-levels bake.rs `Baker::image`).
+local function cutsOut(id: number): boolean
+	local entry: ImageEntry? = imageGroup and (imageGroup :: Group).models[id]
+	return entry ~= nil and entry.channels == 4
+end
+
 local function build(group: Group, id: number): (MeshPart?, Vector3)
 	local data = MeshData.decode(chunkText(group, id))
 	local made, part, partCenter = pcall(function()
@@ -308,6 +318,14 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 		local content = image(imageId)
 		if content then
 			part.TextureContent = content
+			if cutsOut(imageId) then
+				-- Alpha-tested cards (the trees' leaf sprigs and needle sprays): an opaque
+				-- MeshPart fills transparent texels with its colour; one drawn as
+				-- transparent, however slightly, lets them show through. (A
+				-- SurfaceAppearance would cut out without blending, but scripts cannot set
+				-- its colour map.)
+				part.Transparency = CUTOUT_TRANSPARENCY
+			end
 		end
 	end
 	part.Anchored = false
