@@ -1,5 +1,6 @@
 -- Client entry point: drives the player's own tank (its physics belong to this client),
--- aims the turret, sends input, and runs the overhead camera, HUD and effects.
+-- aims the turret, sends input, and runs the camera (overhead or first person), HUD and
+-- effects.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -15,6 +16,7 @@ local TankModel = require(Shared.TankModel)
 local Camera = require(script.Parent.Camera)
 local Controls = require(script.Parent.Controls)
 local Effects = require(script.Parent.Effects)
+local FirstPerson = require(script.Parent.FirstPerson)
 local Hud = require(script.Parent.Hud)
 
 local player = Players.LocalPlayer
@@ -62,6 +64,20 @@ Hud.onChooseVehicle = function(vehicle: string)
 	Command:FireServer({ kind = "vehicle", vehicle = vehicle })
 end
 
+-- V, the gamepad's Y or the toolbar's eye: enter or leave first person, only during a
+-- battle with no menu over it (game.rs and net_game.rs `toggle_first_person`). Entering
+-- looks where the turret aims.
+local function toggleView()
+	local match = ReplicatedStorage:FindFirstChild("Match")
+	local playing = match == nil or match:GetAttribute("Phase") == "playing"
+	if playing and not Hud.menuOpen() then
+		FirstPerson.toggle(lastAim)
+	end
+end
+Controls.onToggleView = toggleView
+Hud.onToggleView = toggleView
+Camera.menuOpen = Hud.menuOpen
+
 -- No character, so none of the character's default UI either. The player list would
 -- cover the kill feed and toolbar where the original keeps them (the round report
 -- lists the teams instead), and the original has no chat window over the field.
@@ -102,15 +118,19 @@ RunService.Heartbeat:Connect(function(dt: number)
 	if model and hull and ownAlive() then
 		local stats = Config.Vehicles[model:GetAttribute("Vehicle") or ""]
 		local boosted = (model:GetAttribute("Boost") or 0) > 0
-		local move = if live then controls.move else Vector2.zero
+		-- First person drives relative to the view and aims where it looks.
+		local move = if live then FirstPerson.steer(controls.move) else Vector2.zero
 		if stats then
 			local result = Driving.step(heading, move, stats.speed, boosted, true, dt)
 			heading = result.heading
 			Driving.apply(model, result)
 		end
-		if controls.aim then
+		if FirstPerson.enabled then
+			lastAim = FirstPerson.yaw
+		elseif controls.aim then
 			lastAim = controls.aim
 		end
+		FirstPerson.aim = lastAim
 		inputClock += dt
 		local firing = controls.firing and live
 		if inputClock >= INPUT_INTERVAL or firing ~= lastFiring then
@@ -137,7 +157,8 @@ RunService.RenderStepped:Connect(function(dt: number)
 			continue
 		end
 		if model == own then
-			TankModel.aim(model, lastAim)
+			-- Heading into the seat, the turret follows the look from the flight's start.
+			TankModel.aim(model, if FirstPerson.seatWanted then FirstPerson.yaw else lastAim)
 			continue
 		end
 		local target = model:GetAttribute("Aim")

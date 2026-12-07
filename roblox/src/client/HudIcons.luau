@@ -249,6 +249,20 @@ DRAW.gear = function(b)
 	ring(b, 12, 12, 3.2, 1.8)
 end
 
+-- First person's toggle: an almond outline from (2, 12) to (22, 12), 6.2 units tall
+-- each way, as two ring arcs, and the pupil.
+DRAW.eye = function(b)
+	local chord, rise = 10, 6.2
+	local radius = (chord * chord + rise * rise) / (2 * rise)
+	clipped(b, 0, 0, 24, 12, function(inner)
+		ring(inner, 12, 12 - rise + radius, radius, 2)
+	end)
+	clipped(b, 0, 12, 24, 12, function(inner)
+		ring(inner, 12, 12 + rise - radius, radius, 2)
+	end)
+	disc(b, 12, 12, 3)
+end
+
 DRAW.pause = function(b)
 	box(b, 6.5, 4, 4, 16)
 	box(b, 13.5, 4, 4, 16)

@@ -2,9 +2,11 @@
 -- and clock at the top, the corner toolbar, the kill feed under it (the kill
 -- confirmation: no banners over the field and no hit markers), toasts, the tank panel
 -- in the bottom-left corner, the screen-edge glows, Battle Setup, the respawn card, the
--- round's report, name tags and hull bars over tanks and the touch stick. The parts are
--- built by the Hud* modules beside this one; this module reads the match and the
--- player's tank each frame and lays them out.
+-- round's report, name tags and hull bars over tanks and the touch stick. In first person
+-- the toolbar's eye shows gold, a hull compass joins the tank panel, the kill feed keeps
+-- two lines, the player's own bar hides, and HudCockpit adds the vignette and reticle
+-- beneath it all. The parts are built by the Hud* modules beside this one; this module
+-- reads the match and the player's tank each frame and lays them out.
 
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
@@ -13,9 +15,12 @@ local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
+local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
 
 local Controls = require(script.Parent.Controls)
+local FirstPerson = require(script.Parent.FirstPerson)
+local HudCockpit = require(script.Parent.HudCockpit)
 local HudFeed = require(script.Parent.HudFeed)
 local HudKit = require(script.Parent.HudKit)
 local HudMenus = require(script.Parent.HudMenus)
@@ -28,6 +33,7 @@ local create = HudKit.create
 local player = Players.LocalPlayer
 local Hud = {}
 Hud.onChooseVehicle = nil :: ((string) -> ())?
+Hud.onToggleView = nil :: (() -> ())?
 
 -- The screen edge the HUD keeps clear, the gap where the toolbar stacks under the
 -- score bar, and the feed's place under the toolbar (hud.rs).
@@ -54,6 +60,10 @@ local TAG_WIDTH = 120
 local TAG_TYPE = 14
 local SHIELD_INK = hex(0x6fe6ff)
 local SPAWN_INK = HudKit.GOLD_HOT
+-- First person's kill feed keeps this many lines (hud.rs `kill_feed`), and the toolbar's
+-- first button is its eye.
+local COCKPIT_FEED_LINES = 2
+local EYE_TOOL = 1
 
 local gui: ScreenGui
 local layer: Frame
@@ -65,6 +75,7 @@ local scoreScale: UIScale
 local updateScore: (HudScore.ScoreState) -> ()
 local toolbar: Frame
 local toolbarSize: Vector2
+local setToolLit: (number, boolean) -> ()
 local feed: HudFeed.Feed
 local toast: HudFeed.Toast
 local panel: HudPanel.Panel
@@ -142,6 +153,11 @@ local function choose(id: string)
 	if Hud.onChooseVehicle then
 		Hud.onChooseVehicle(id)
 	end
+end
+
+-- Battle Setup covers the battle: first person waits, and the mouse is free for it.
+function Hud.menuOpen(): boolean
+	return setup ~= nil and setup.isOpen()
 end
 
 local function toggleSetup()
@@ -314,6 +330,10 @@ local function updateNameplates()
 			board:Destroy()
 			nameplates[model] = nil
 		else
+			-- The camera flies through the player's own bar on the way into the turret.
+			if model:GetAttribute("OwnerUserId") == player.UserId then
+				board.Enabled = FirstPerson.seatBlend == 0
+			end
 			local back = board:FindFirstChild("Back") :: Frame
 			local ratio = math.clamp(
 				(model:GetAttribute("Health") or 0)
@@ -450,8 +470,11 @@ local function buildTouchStick()
 end
 
 function Hud.init()
+	-- First person's vignette and reticle sit under the HUD, in a screen of their own.
+	HudCockpit.init(player:WaitForChild("PlayerGui"))
 	gui = create("ScreenGui", {
 		Name = "SloppyTanksHud",
+		DisplayOrder = 1,
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
 		ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets,
@@ -481,7 +504,16 @@ function Hud.init()
 
 	scoreBar, updateScore = HudScore.build(layer)
 	scoreScale = scaleOf(scoreBar)
-	toolbar, toolbarSize = HudScore.toolbar(layer, {
+	toolbar, toolbarSize, setToolLit = HudScore.toolbar(layer, {
+		{
+			icon = "eye",
+			tip = "First-person view (V)",
+			action = function()
+				if Hud.onToggleView then
+					Hud.onToggleView()
+				end
+			end,
+		},
 		{
 			icon = "minus",
 			tip = "Zoom out",
@@ -549,7 +581,8 @@ local function layout(width: number, height: number)
 	feed.frame.Position = UDim2.new(1, -EDGE, 0, feedTop)
 
 	panel.frame.Position = UDim2.new(0, EDGE, 1, -EDGE)
-	panelScale.Scale = math.min(1, (width - 2 * EDGE) / HudPanel.SIZE.X)
+	-- Its width grows by the compass in first person.
+	panelScale.Scale = math.min(1, (width - 2 * EDGE) / panel.frame.Size.X.Offset)
 
 	scaleOf(setup.frame).Scale = math.min(
 		1,
@@ -598,8 +631,12 @@ function Hud.update(own: Model?, dt: number)
 		})
 	end
 	toolbar.Visible = playing
+	-- First person's cockpit shows from the start of the flight into the turret.
+	local cockpit = playing and FirstPerson.seatWanted
+	setToolLit(EYE_TOOL, cockpit)
+	HudCockpit.update(cockpit, dt)
 
-	HudFeed.update(feed, clock, feedWidth)
+	HudFeed.update(feed, clock, feedWidth, if cockpit then COCKPIT_FEED_LINES else nil)
 	if not playing then
 		toast.untilTime = 0
 	end
@@ -642,6 +679,9 @@ function Hud.update(own: Model?, dt: number)
 			effects = effectsOf(own, rankIndex, clock),
 			playing = playing,
 			now = clock,
+			compass = if cockpit and own.PrimaryPart
+				then FirstPerson.screenAngle(Driving.headingOf(own.PrimaryPart.CFrame))
+				else nil,
 		})
 	else
 		hullGhost = 1

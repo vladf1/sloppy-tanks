@@ -246,9 +246,17 @@ end
 
 export type Tool = { icon: string, tip: string, action: () -> () }
 
+-- The toolbar's icon ink: plain, under the pointer, and on a lit (gold) button.
+local ICON_INK = hex(0xe9f2fb)
+local LIT_ICON_INK = hex(0x10233c)
+
 -- The corner toolbar: glass buttons on one plate, a hairline between them; the one
--- under the pointer lights. Returns its frame and its width.
-function HudScore.toolbar(parent: Instance, tools: { Tool }): (Frame, Vector2)
+-- under the pointer lights, and a button whose mode is on (first person's eye) shows
+-- gold. Returns its frame, its size and a function that sets a button's mode by index.
+function HudScore.toolbar(
+	parent: Instance,
+	tools: { Tool }
+): (Frame, Vector2, (number, boolean) -> ())
 	local size = Vector2.new(BUTTON * #tools + 6, BUTTON + 6)
 	local holder = create("Frame", {
 		Name = "Toolbar",
@@ -258,10 +266,14 @@ function HudScore.toolbar(parent: Instance, tools: { Tool }): (Frame, Vector2)
 		Parent = parent,
 	})
 	HudKit.plate(holder, UDim2.new(), size, 9, nil)
+	local setters: { (boolean) -> () } = {}
 	for index, tool in tools do
 		local x = 3 + (index - 1) * BUTTON
 		local hover = HudKit.rect(holder, x + 1, 4, BUTTON - 2, BUTTON - 2, HudKit.WHITE, 0.08, 7)
 		hover.Visible = false
+		local lit = HudKit.rect(holder, x + 2, 5, BUTTON - 4, BUTTON - 4, HudKit.WHITE, 1, 7)
+		HudKit.vgradient({ { 0, HudKit.GOLD_HOT }, { 1, HudKit.GOLD } }).Parent = lit
+		lit.Visible = false
 		if index > 1 then
 			HudKit.rect(holder, x, 3 + 9, 1, BUTTON - 18, hex(0x9fd0ff), 0.14)
 		end
@@ -270,7 +282,7 @@ function HudScore.toolbar(parent: Instance, tools: { Tool }): (Frame, Vector2)
 			tool.icon,
 			Vector2.new(x + BUTTON / 2, 3 + BUTTON / 2),
 			20,
-			hex(0xe9f2fb)
+			ICON_INK
 		)
 		local button = create("TextButton", {
 			Name = tool.tip,
@@ -281,17 +293,37 @@ function HudScore.toolbar(parent: Instance, tools: { Tool }): (Frame, Vector2)
 			Text = "",
 			Parent = holder,
 		})
+		local hovered = false
+		local function paint()
+			hover.Visible = hovered and not lit.Visible
+			HudIcons.tint(
+				icon,
+				if lit.Visible then LIT_ICON_INK elseif hovered then HudKit.WHITE else ICON_INK
+			)
+		end
 		button.MouseEnter:Connect(function()
-			hover.Visible = true
-			HudIcons.tint(icon, HudKit.WHITE)
+			hovered = true
+			paint()
 		end)
 		button.MouseLeave:Connect(function()
-			hover.Visible = false
-			HudIcons.tint(icon, hex(0xe9f2fb))
+			hovered = false
+			paint()
 		end)
 		button.Activated:Connect(tool.action)
+		setters[index] = function(on: boolean)
+			if lit.Visible ~= on then
+				lit.Visible = on
+				paint()
+			end
+		end
 	end
-	return holder, size
+	local function setLit(index: number, on: boolean)
+		local set = setters[index]
+		if set then
+			set(on)
+		end
+	end
+	return holder, size, setLit
 end
 
 return HudScore

@@ -1,28 +1,46 @@
--- The overhead camera, ported from crates/render/src/presentation/camera_rig.rs
--- (`CameraRig::update`, `CameraShake`) with view_settings.rs `CAMERA` and `CAMERA_FEEL`:
--- the eye sits at a fixed offset of zoom × (0, 0.93, 0.72) metres from a point 0.7 m
--- over the player's tank (+Z is toward the viewer, so north is up) and looks straight
--- at it through a 43-degree vertical field of view. No lean toward the pointer, no
--- lagging springs and no automatic zoom. It shakes only when the viewer is hit or
--- destroyed, and never rolls. While destroyed it holds over where the tank died.
+-- The camera, ported from crates/render/src/presentation/camera_rig.rs (`CameraRig::update`,
+-- `place_eye`, `CameraShake`) with view_settings.rs `CAMERA`, `CAMERA_FEEL` and
+-- `FIRST_PERSON`.
+--
+-- Overhead, the eye sits at a fixed offset of zoom × (0, 0.93, 0.72) metres from a point
+-- 0.7 m over the player's tank (+Z is toward the viewer, so north is up) and looks
+-- straight at it through a 43-degree vertical field of view. No lean toward the pointer,
+-- no lagging springs and no automatic zoom. It shakes only when the viewer is hit or
+-- destroyed. While destroyed it holds over where the tank died.
+--
+-- First person (FirstPerson.luau) seats it in the turret, 58 degrees wide: switching
+-- flies it along the line between the overhead pose and the eye over 0.8 s, keeping the
+-- gaze on the tank before swinging to the turret's heading. Seated, it rides part of the
+-- hull's tilt and sways with the treads, shakes at 0.55 of the overhead's, and the mouse
+-- (locked to the screen's centre) turns the view. Destroyed while seated, it eases back
+-- and up out of the wreck and seats itself in the next tank directly; a new round starts
+-- in the chosen view rather than flying into it.
 --
 -- What Roblox does not let a script set: the near plane (the original's overhead near
 -- is clamp(0.08 × zoom, 1, 8) m) and the far plane (320 m, past which the original's
 -- scenery melts into the sky; Look.luau's Atmosphere stands in for that).
 
+local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
+local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
+local TankModel = require(Shared.TankModel)
 
 local Controls = require(script.Parent.Controls)
+local FirstPerson = require(script.Parent.FirstPerson)
 
 local Camera = {}
+-- Whether a menu (Battle Setup) covers the battle: the mouse is freed for it.
+Camera.menuOpen = nil :: (() -> boolean)?
 
 local M = Config.M
 local settings = Config.Camera
+local seat = Config.FirstPerson
 -- The kick spring's integration step (camera_rig.rs `CameraShake::step`).
 local KICK_SUBSTEP = 1 / 240
 local KICK_MAX_DT = 0.1
@@ -35,6 +53,30 @@ local trauma = 0
 local shakeClock = 0
 local kickOffset = Vector3.zero -- metres, world
 local kickVelocity = Vector3.zero
+
+-- The seat (camera_rig.rs): a new round starts in the chosen view (`snap_seat`), held
+-- until the round's tank exists; the last eye the camera sat in, which a player
+-- destroyed while seated keeps watching from (studs); the step out of the wreck (0..1);
+-- metres driven and the eased speed share (0..1) the seat's sway follows.
+local snapSeat = true
+local heldEye: Vector3? = nil
+local destroyedStep = 0
+local swayTravel = 0
+local swaySpeed = 0
+-- A new round's tank brings its own aim for the look (presentation/view/build.rs
+-- `begin_build`).
+local adoptAim = true
+local lastPhase: string? = nil
+local mouseLocked = false
+
+local function lerp(a: number, b: number, t: number): number
+	return a + (b - a) * t
+end
+
+local function smoothstep(t: number): number
+	t = math.clamp(t, 0, 1)
+	return t * t * (3 - 2 * t)
+end
 
 -- The overview's zoom for the map up (`frame_map`): a larger map from as much further,
 -- a compact yard (the Scrap Yard) as the standard arena.
@@ -66,6 +108,74 @@ local function stepShake(dt: number)
 	end
 end
 
+-- This frame's shake (`CameraShake::sample`): yaw, then pitch about the view (never
+-- roll), and the kick's offset in studs, both at `scale`.
+local function sampleShake(scale: number): (CFrame, Vector3)
+	local shake = trauma * trauma * scale
+	local rotation = CFrame.identity
+	if shake > 0 then
+		local t = shakeClock * settings.shakeFrequency
+		local yaw = settings.shakeAngles.yaw * shake * shakeNoise(t)
+		local pitch = settings.shakeAngles.pitch
+			* shake
+			* shakeNoise(t + settings.shakeChannelSpacing)
+		rotation = CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
+	end
+	return rotation, kickOffset * scale * M
+end
+
+-- The turret's frame in the original model's axes (+Z ahead, +X left, origin on the
+-- ground under the hull's centre) turned to world `yaw`, and the eye in it (studs). The
+-- turret turns about the hull's vertical, so the frame rides the hull's tilt.
+local function turretEye(hull: BasePart, vehicleId: string, yaw: number): (CFrame, Vector3)
+	local eye = seat.eyes[vehicleId] or seat.eyes.Balanced
+	local relative = yaw - Driving.headingOf(hull.CFrame)
+	local turret = hull.CFrame * CFrame.Angles(0, relative, 0) * TankModel.modelOrigin(hull)
+	local offset = Vector3.new(seat.eyeSide, eye.height - seat.eyeDrop, eye.forward + seat.eyeAhead)
+	return turret, turret * (offset * eye.scale * M)
+end
+
+-- The hull's tilt the seat rides (`first_person_tilt` of the turret's lean) and the
+-- tread sway's roll about the turret's forward axis, as one world rotation.
+local function seatTilt(turret: CFrame, flight: number, roll: number): CFrame
+	local up = turret.UpVector
+	-- The arc from world up to the turret's up: about (0, 1, 0) × up.
+	local axis = Vector3.new(up.Z, 0, -up.X)
+	local tilt = CFrame.identity
+	if axis.Magnitude > 1e-6 then
+		local angle = math.atan2(axis.Magnitude, up.Y)
+		tilt = CFrame.fromAxisAngle(axis.Unit, angle * seat.tilt * flight)
+	end
+	local forward = turret:VectorToWorldSpace(Vector3.zAxis)
+	return tilt * CFrame.fromAxisAngle(forward, roll)
+end
+
+-- Lock the mouse to the screen's centre while first person steers a running battle, so
+-- its travel turns the view (pointer_lock.rs), and give it back otherwise. Roblox locks
+-- again without a click, so a death frees it for the respawn card's tank choice.
+local function holdMouse(wanted: boolean)
+	if wanted then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+		UserInputService.MouseIconEnabled = false
+	elseif mouseLocked then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+	end
+	mouseLocked = wanted
+end
+
+-- A new round: no shake left over, and the seat snaps into the chosen view (`settle`,
+-- `begin_build`).
+local function newRound()
+	trauma = 0
+	kickOffset = Vector3.zero
+	kickVelocity = Vector3.zero
+	swaySpeed = 0
+	snapSeat = true
+	heldEye = nil
+	adoptAim = true
+end
+
 function Camera.camera(): Camera
 	return workspace.CurrentCamera
 end
@@ -73,6 +183,15 @@ end
 function Camera.follow(model: Model)
 	target = model
 	overview = false
+	if adoptAim then
+		adoptAim = false
+		local hull = model.PrimaryPart
+		local aim = model:GetAttribute("Aim")
+		if type(aim) ~= "number" then
+			aim = if hull then Driving.headingOf(hull.CFrame) else FirstPerson.yaw
+		end
+		FirstPerson.yaw = Driving.angleDelta(0, aim)
+	end
 end
 
 -- Add trauma (0..1); the shake grows with its square.
@@ -100,6 +219,164 @@ function Camera.zoom(steps: number)
 	zoom = math.clamp(zoom + steps * settings.zoomStep, settings.minZoom, settings.maxZoom)
 end
 
+local function update(camera: Camera, dt: number)
+	camera.CameraType = Enum.CameraType.Scriptable
+	local match = ReplicatedStorage:FindFirstChild("Match")
+	local phase = if match then match:GetAttribute("Phase") else "playing"
+	if phase == "playing" and lastPhase ~= nil and lastPhase ~= "playing" then
+		newRound()
+	end
+	lastPhase = phase
+	local playing = phase == "playing"
+	local model = target
+	local hasModel = model ~= nil and model.Parent ~= nil
+	local hull = if model and hasModel then model.PrimaryPart else nil
+	local alive = model ~= nil and hull ~= nil and not model:GetAttribute("Wreck")
+	local menuOpen = GuiService.MenuIsOpen or (Camera.menuOpen ~= nil and Camera.menuOpen())
+
+	-- The look: mouse travel while locked, a finger dragged on the field and the sticks,
+	-- only while the tank can act (game.rs `aim`). The frame that locks the mouse moves
+	-- it to the centre, which is no look.
+	local steering = playing and alive and not menuOpen
+	local wasLocked = mouseLocked
+	holdMouse(FirstPerson.enabled and steering and not Controls.touchEnabled())
+	local lookPixels, stickTurn = Controls.takeLook()
+	if mouseLocked and wasLocked then
+		lookPixels += UserInputService:GetMouseDelta().X
+	end
+	if FirstPerson.enabled and steering then
+		FirstPerson.turn(lookPixels, stickTurn, dt)
+	end
+
+	local drawnZoom
+	if overview then
+		-- The overview looks at the arena's centre on the ground.
+		follow = Vector3.zero
+		drawnZoom = overviewZoom()
+	else
+		if hull then
+			follow = Vector3.new(hull.Position.X, settings.followHeight * M, hull.Position.Z)
+		end
+		drawnZoom = zoom
+	end
+	local overheadEye = follow
+		+ Vector3.new(0, drawnZoom * settings.height, drawnZoom * settings.back) * M
+	local overhead = CFrame.lookAt(overheadEye, follow)
+
+	-- The seat's sway eases toward the tank's speed.
+	local speed = 0
+	if alive and hull then
+		local velocity = hull.AssemblyLinearVelocity
+		speed = Vector2.new(velocity.X, velocity.Z).Magnitude / M
+		swayTravel += speed * dt
+	end
+	local swayTarget = if alive then math.min(speed / seat.fullSpeed, 1) else 0
+	swaySpeed += (swayTarget - swaySpeed) * (1 - math.exp(-seat.swayRate * dt))
+
+	stepShake(dt)
+	local shakeRotation, shakeOffset = sampleShake(lerp(1, seat.shake, FirstPerson.seatBlend))
+
+	-- Destroyed while seated, the player keeps the seat's view; one who switches to
+	-- first person while destroyed waits for the respawn.
+	local seatedWhileDestroyed = not alive and heldEye ~= nil
+	local seatWanted = FirstPerson.enabled and not overview and (alive or seatedWhileDestroyed)
+	FirstPerson.seatWanted = seatWanted
+	if snapSeat or not hasModel then
+		-- Roblox spawns a round's tanks a moment after it starts: the snap waits for one.
+		if alive then
+			snapSeat = false
+		end
+		FirstPerson.seatBlend = if seatWanted then 1 else 0
+	else
+		local step = dt / seat.transitionSeconds
+		FirstPerson.seatBlend =
+			math.clamp(FirstPerson.seatBlend + (if seatWanted then step else -step), 0, 1)
+	end
+	local blend = FirstPerson.seatBlend
+	if blend == 0 then
+		heldEye = nil
+	end
+	destroyedStep = if seatedWhileDestroyed and seatWanted
+		then math.min(1, destroyedStep + dt / seat.destroyedStepSeconds)
+		else 0
+	FirstPerson.inFirstPerson = blend == 1
+	local flight = FirstPerson.seatFlight(blend)
+	-- Speed widens a live seat's view; a destroyed one shows the plain lens.
+	local speedFov = if alive then seat.speedFieldOfView * swaySpeed else 0
+	camera.FieldOfView = lerp(settings.fieldOfView, seat.fieldOfView + speedFov, flight)
+
+	local cframe
+	if blend > 0 then
+		-- In flight the camera keeps the overhead gaze on the tank, then turns to the
+		-- turret's heading.
+		local yaw = if FirstPerson.enabled then FirstPerson.yaw else FirstPerson.aim
+		local gaze = overhead.LookVector
+		local overheadPitch = math.asin(math.clamp(gaze.Y, -1, 1))
+		local overheadYaw = math.atan2(-gaze.X, -gaze.Z)
+		local turn = FirstPerson.seatTurn(blend)
+		local step = smoothstep(destroyedStep)
+		local seatPitch = lerp(seat.pitch, seat.destroyedPitch, step)
+		local rotation = CFrame.fromEulerAnglesYXZ(
+			lerp(overheadPitch, seatPitch, turn),
+			overheadYaw + Driving.angleDelta(overheadYaw, yaw + math.pi) * turn,
+			0
+		)
+		local position = overheadEye
+		local tilt = CFrame.identity
+		if alive and hull and model then
+			-- Seated in the turret as it is posed, riding the hull's tilt. Driving sways
+			-- the seat side to side with the treads and bobs it twice a cycle, both
+			-- growing with speed; standing still, it holds still.
+			local turret, eye = turretEye(hull, model:GetAttribute("Vehicle") or "", yaw)
+			local phaseAngle = swayTravel / seat.bobMetres * 2 * math.pi
+			local sway = swaySpeed * flight
+			local roll = seat.swayRoll * sway * math.sin(phaseAngle)
+			local bob = seat.bob * sway * math.abs(math.cos(phaseAngle * 2))
+			tilt = seatTilt(turret, flight, roll)
+			position = overheadEye:Lerp(eye + turret.UpVector * bob * M, flight)
+			heldEye = eye
+			-- The drawn turret turns with the view in this same frame, so the barrel
+			-- holds its place in the seat however the render steps are ordered.
+			TankModel.aim(model, yaw)
+		elseif heldEye then
+			-- A destroyed tank has no turret to sit in: the camera steps back and up
+			-- from the last eye, out of the wreck, still facing the look.
+			local back = Vector3.new(-math.sin(yaw), 0, -math.cos(yaw))
+			local out = (back * seat.destroyedBack + Vector3.yAxis * seat.destroyedRise) * M
+			position = overheadEye:Lerp(heldEye + out * step, flight)
+		end
+		cframe = CFrame.new(position + shakeOffset) * tilt * rotation * shakeRotation
+		Controls.overheadView = overhead
+	else
+		cframe = CFrame.new(overheadEye + shakeOffset) * overhead.Rotation * shakeRotation
+		Controls.overheadView = nil
+	end
+	camera.CFrame = cframe
+	-- Roblox centres lighting, shadow and level-of-detail quality on the focus.
+	camera.Focus = CFrame.new(follow)
+
+	-- The reticle floats on the shell lane at a typical range: shells fly level at their
+	-- height, below the eye, so on screen it sits under the horizon
+	-- (`first_person_reticle`). It shows only while seated and aiming.
+	FirstPerson.reticle = nil
+	if FirstPerson.inFirstPerson and playing and alive then
+		local yaw = FirstPerson.yaw
+		local lane = Vector3.new(
+			follow.X + math.sin(yaw) * seat.reticleRange * M,
+			Config.Combat.shellHeight,
+			follow.Z + math.cos(yaw) * seat.reticleRange * M
+		)
+		local point, inFront = camera:WorldToViewportPoint(lane)
+		if inFront then
+			local focal = camera.ViewportSize.Y / 2 / math.tan(math.rad(camera.FieldOfView) / 2)
+			FirstPerson.reticle = {
+				position = Vector2.new(point.X, point.Y),
+				unit = focal * seat.reticleScale / seat.reticleDistance,
+			}
+		end
+	end
+end
+
 function Camera.init()
 	local camera = workspace.CurrentCamera
 	camera.CameraType = Enum.CameraType.Scriptable
@@ -113,38 +390,7 @@ function Camera.init()
 		"SloppyTanksCamera",
 		Enum.RenderPriority.Camera.Value + 1,
 		function(dt: number)
-			camera.CameraType = Enum.CameraType.Scriptable
-			camera.FieldOfView = settings.fieldOfView
-			local hull = target and target.Parent and target.PrimaryPart
-			local drawnZoom
-			if overview then
-				-- The overview looks at the arena's centre on the ground.
-				follow = Vector3.zero
-				drawnZoom = overviewZoom()
-			else
-				if hull then
-					follow =
-						Vector3.new(hull.Position.X, settings.followHeight * M, hull.Position.Z)
-				end
-				drawnZoom = zoom
-			end
-			local eye = follow
-				+ Vector3.new(0, drawnZoom * settings.height, drawnZoom * settings.back) * M
-			local cframe = CFrame.lookAt(eye, follow)
-			stepShake(dt)
-			local shake = trauma * trauma
-			if shake > 0 then
-				-- Yaw, then pitch about the view (never roll).
-				local t = shakeClock * settings.shakeFrequency
-				local yaw = settings.shakeAngles.yaw * shake * shakeNoise(t)
-				local pitch = settings.shakeAngles.pitch
-					* shake
-					* shakeNoise(t + settings.shakeChannelSpacing)
-				cframe = cframe * CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
-			end
-			camera.CFrame = cframe + kickOffset * M
-			-- Roblox centres lighting, shadow and level-of-detail quality on the focus.
-			camera.Focus = CFrame.new(follow)
+			update(workspace.CurrentCamera, dt)
 		end
 	)
 end

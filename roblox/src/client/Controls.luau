@@ -5,19 +5,31 @@
 --
 -- Keyboard and mouse: WASD / arrows steer, the mouse aims, hold left click to fire, right
 -- click or F drops a mine, 1-5 pick ammunition, Q / E / the wheel cycle it, Shift + wheel
--- zooms. Gamepad: left stick drives, right stick aims, R2 fires, L2 mines, L1 / R1 cycle.
--- Touch: the left third is a drive stick; touching the field elsewhere aims and fires.
+-- zooms, V toggles first person. Gamepad: left stick drives, right stick aims, R2 fires,
+-- L2 mines, L1 / R1 cycle, Y toggles first person. Touch: the left third is a drive
+-- stick; touching the field elsewhere aims and fires.
+--
+-- In first person (FirstPerson.luau) the drive turns with the view, the locked mouse's
+-- travel turns it (Camera.luau reads that), and so do a finger dragged across the field,
+-- the touch stick's sideways push (which then no longer strafes) and the right stick
+-- (crates/desktop/src/input.rs `stick_turns`, `look`).
 
 local ContextActionService = game:GetService("ContextActionService")
+local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 
+local FirstPerson = require(script.Parent.FirstPerson)
+
 local Controls = {}
 Controls.onCommand = nil :: ((any) -> ())?
 Controls.onZoom = nil :: ((number) -> ())?
+Controls.onToggleView = nil :: (() -> ())?
+-- The overhead camera's pose while the drawn camera is in or flying to the turret.
+Controls.overheadView = nil :: CFrame?
 -- (center, knob) in screen pixels while a touch drive stick is held, for the HUD.
 Controls.stick = nil :: { center: Vector2, knob: Vector2 }?
 
@@ -34,6 +46,11 @@ local stickCenter = Vector2.zero
 local stickVector = Vector2.zero
 local aimTouch: InputObject? = nil
 local usingTouch = false
+-- First person's look: horizontal pixels a field finger dragged since the last frame,
+-- that finger's last X, and the right stick's sideways push.
+local lookPixels = 0
+local aimTouchX = 0
+local gamepadTurn = 0
 
 local function command(payload: any)
 	if Controls.onCommand then
@@ -71,6 +88,8 @@ function Controls.release()
 	stickVector = Vector2.zero
 	Controls.stick = nil
 	aimTouch = nil
+	lookPixels = 0
+	gamepadTurn = 0
 end
 
 -- Stop the default character controls and camera from claiming these keys.
@@ -101,6 +120,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			Controls.stick = { center = stickCenter, knob = stickCenter }
 		elseif not aimTouch then
 			aimTouch = input
+			aimTouchX = position.X
 		end
 		return
 	end
@@ -124,6 +144,10 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			command({ kind = "mine" })
 		elseif input.KeyCode == Enum.KeyCode.ButtonR2 then
 			gamepadFiring = true
+		elseif input.KeyCode == Enum.KeyCode.V or input.KeyCode == Enum.KeyCode.ButtonY then
+			if Controls.onToggleView then
+				Controls.onToggleView()
+			end
 		end
 	end
 end)
@@ -153,6 +177,9 @@ UserInputService.InputChanged:Connect(function(input: InputObject, processed: bo
 		end
 		stickVector = offset / STICK_RADIUS
 		Controls.stick = { center = stickCenter, knob = stickCenter + offset }
+	elseif input == aimTouch then
+		lookPixels += input.Position.X - aimTouchX
+		aimTouchX = input.Position.X
 	elseif input.UserInputType == Enum.UserInputType.MouseWheel and not processed then
 		local shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
 			or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
@@ -169,15 +196,34 @@ UserInputService.InputChanged:Connect(function(input: InputObject, processed: bo
 	elseif input.KeyCode == Enum.KeyCode.Thumbstick2 then
 		local v = Vector2.new(input.Position.X, -input.Position.Y)
 		gamepadAim = if v.Magnitude > 0.4 then v else gamepadAim
+		gamepadTurn = if math.abs(v.X) > GAMEPAD_DEADZONE then v.X else 0
 	end
 end)
+
+-- The ray through a viewport point of the overhead pose, which the drawn camera leaves
+-- while it flies to or from the turret: overhead aim reads that pose (camera_rig.rs
+-- `aim`), so the turret never swings toward where the flying camera happens to look.
+local function overheadRay(camera: Camera, view: CFrame, point: Vector2): Ray
+	local size = camera.ViewportSize
+	local tanHalf = math.tan(math.rad(Config.Camera.fieldOfView) / 2)
+	local x = (point.X / size.X * 2 - 1) * tanHalf * size.X / size.Y
+	local y = (1 - point.Y / size.Y * 2) * tanHalf
+	return Ray.new(view.Position, view:VectorToWorldSpace(Vector3.new(x, y, -1).Unit))
+end
 
 -- Where a screen point meets the plane shells fly in.
 -- Touch positions are GUI coordinates (below the top bar); the mouse location is not.
 local function groundPoint(camera: Camera, screen: Vector2, gui: boolean): Vector3?
-	local ray = if gui
-		then camera:ScreenPointToRay(screen.X, screen.Y)
-		else camera:ViewportPointToRay(screen.X, screen.Y)
+	local view = Controls.overheadView
+	local ray
+	if view then
+		local inset = if gui then GuiService:GetGuiInset() else Vector2.zero
+		ray = overheadRay(camera, view, screen + inset)
+	elseif gui then
+		ray = camera:ScreenPointToRay(screen.X, screen.Y)
+	else
+		ray = camera:ViewportPointToRay(screen.X, screen.Y)
+	end
 	local height = Config.Combat.shellHeight
 	if math.abs(ray.Direction.Y) < 1e-4 then
 		return nil
@@ -205,7 +251,8 @@ function Controls.read(tankPosition: Vector3?, camera: Camera): Reading
 		move = gamepadMove
 	end
 	if stickTouch then
-		move = stickVector
+		-- In first person the stick's sideways push turns the view instead of strafing.
+		move = if FirstPerson.enabled then Vector2.new(0, stickVector.Y) else stickVector
 	end
 
 	local aim: number? = nil
@@ -235,6 +282,19 @@ function Controls.read(tankPosition: Vector3?, camera: Camera): Reading
 		aim = aim,
 		firing = mouseFiring or gamepadFiring or aimTouch ~= nil,
 	}
+end
+
+-- First person's look since the last call: pixels of horizontal travel (a finger on
+-- the field; Camera.luau adds the locked mouse's) and the stick push that turns the view
+-- (-1..1, right positive).
+function Controls.takeLook(): (number, number)
+	local pixels = lookPixels
+	lookPixels = 0
+	local stick = 0
+	if FirstPerson.enabled then
+		stick = if stickTouch then stickVector.X else gamepadTurn
+	end
+	return pixels, stick
 end
 
 function Controls.touchEnabled(): boolean

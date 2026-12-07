@@ -540,15 +540,17 @@ function HudKit.setEdgeGlow(glow: Frame, opacity: number)
 	group.GroupTransparency = 1 - math.clamp(opacity, 0, 1)
 end
 
--- A key cap (`paint::kbd`): blue glass with a hairline and white bold type.
+-- A key cap (`paint::kbd`): blue glass with a hairline and white bold type, its height
+-- the type's line and padding unless given (`paint::kbd_in`'s box).
 function HudKit.keyCap(
 	parent: Instance,
 	center: Vector2,
 	text: string,
 	size: number,
-	width: number
+	width: number,
+	boxHeight: number?
 ): Frame
-	local height = size * 1.3 + 10
+	local height = boxHeight or size * 1.3 + 10
 	create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		BackgroundColor3 = hex(0x050c18),

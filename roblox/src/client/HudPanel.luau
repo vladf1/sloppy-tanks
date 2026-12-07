@@ -3,7 +3,7 @@
 -- name and rank, the hull readout and its segmented bar on the left, the ammunition
 -- rack (the loaded round's slot wide and named, a round not carried a dim ghost) and the
 -- mine socket on the right; power-up tabs stand on its top edge and the ammunition
--- notice above its left end.
+-- notice above its left end. In first person a hull compass joins its right end.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -62,6 +62,12 @@ local EFFECT_ART = {
 	repair = { "repair", hex(0x8ff0b0) },
 }
 HudPanel.EFFECT_ORDER = { "spawn", "shield", "rapid", "boost", "laser", "repair" }
+-- First person's hull compass (hud.rs `COMPASS_WIDTH`, `compass_dial`): the segment's
+-- width, the dial's middle under the panel's top (a touch screen centres it, having no
+-- key), and the key back to the overhead view at its foot.
+HudPanel.COMPASS_WIDTH = 68
+local DIAL_TOP = 8 + 20
+local COMPASS_KEY = Vector2.new(26, 18)
 
 local RACK_WIDTH = SELECTED_SLOT_WIDTH + (#Config.AmmoOrder - 1) * (SLOT_WIDTH + SLOT_GAP)
 local INNER = Vector2.new(STATUS_WIDTH + 20 + RACK_WIDTH + 20 + MINE_WIDTH, CONTENT_HEIGHT)
@@ -83,6 +89,9 @@ export type PanelState = {
 	effects: { Effect },
 	playing: boolean,
 	now: number,
+	-- First person's hull angle (clockwise screen radians from the view's straight up),
+	-- which shows the compass; nil overhead.
+	compass: number?,
 }
 
 -- A round's count (`count_mark`): its number in the display face, or ∞.
@@ -117,6 +126,96 @@ end
 
 local function selectAmmo(weapon: string)
 	Controls.command({ kind = "ammo", weapon = weapon })
+end
+
+-- The cockpit's hull compass in its segment `height` tall: a top-down hull turned against
+-- the turret's straight up, with the key back to the overhead view at its foot. Returns
+-- a function that turns the hull to an angle and places the dial for the input in use.
+local function compassDial(parent: Instance, height: number): (number) -> ()
+	-- The dial's pieces sit about its middle, a point that moves with `place`.
+	local dial = create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(HudPanel.COMPASS_WIDTH / 2 - 2, DIAL_TOP),
+		Size = UDim2.fromOffset(0, 0),
+		Parent = parent,
+	})
+	local function disc(radius: number, color: Color3, alpha: number?)
+		return create("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = color,
+			BackgroundTransparency = 1 - (alpha or 1),
+			Size = UDim2.fromOffset(2 * radius, 2 * radius),
+			Parent = dial,
+		}, { HudKit.round() })
+	end
+	disc(20, hex(0x050d1c), 0.6)
+	create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(26, 26),
+		Parent = dial,
+	}, { HudKit.round(), HudKit.stroke(hex(0x9fd0ff), 1, 0.81) })
+	-- The hull: its body, two track runs and the white bow, as (left, top, right,
+	-- bottom) about the dial's middle with the bow up.
+	local hullParts = {}
+	for _, quad in
+		{
+			{ -9, -12.5, 9, 12.5, hex(0x2a4466) },
+			{ -9, -12.5, -4, 12.5, hex(0x9fb4c9) },
+			{ 4, -12.5, 9, 12.5, hex(0x9fb4c9) },
+			{ -9, -12.5, 9, -9.5, hex(0xe6eef8) },
+		}
+	do
+		local middle = Vector2.new((quad[1] + quad[3]) / 2, (quad[2] + quad[4]) / 2)
+		local frame = create("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = quad[5],
+			Size = UDim2.fromOffset(quad[3] - quad[1], quad[4] - quad[2]),
+			Parent = dial,
+		})
+		table.insert(hullParts, { frame = frame, middle = middle })
+	end
+	-- The turret and gun always point up: the way the view looks.
+	create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		BackgroundColor3 = HudKit.GOLD,
+		Size = UDim2.fromOffset(3, 19),
+		Parent = dial,
+	}, { HudKit.corner(1) })
+	disc(7.5, hex(0x0b1a33))
+	disc(5.5, HudKit.GOLD)
+	local key = create("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Parent = parent,
+	})
+	HudKit.keyCap(
+		key,
+		Vector2.new(HudPanel.COMPASS_WIDTH / 2 - 2, height - COMPASS_KEY.Y / 2),
+		"V",
+		12,
+		COMPASS_KEY.X,
+		COMPASS_KEY.Y
+	)
+	local shownAngle: number? = nil
+	return function(angle: number)
+		-- A touch screen has the eye button instead of the key, and centres the dial.
+		local touch = Controls.touchEnabled()
+		key.Visible = not touch
+		dial.Position =
+			UDim2.fromOffset(HudPanel.COMPASS_WIDTH / 2 - 2, if touch then height / 2 else DIAL_TOP)
+		if shownAngle == angle then
+			return
+		end
+		shownAngle = angle
+		-- Turned clockwise on screen, as the rotation the original paints.
+		local sin, cos = math.sin(angle), math.cos(angle)
+		for _, part in hullParts do
+			local m = part.middle
+			part.frame.Position = UDim2.fromOffset(m.X * cos - m.Y * sin, m.X * sin + m.Y * cos)
+			part.frame.Rotation = math.deg(angle)
+		end
+	end
 end
 
 -- The rack's slots, rebuilt when what they show changes.
@@ -440,7 +539,23 @@ function HudPanel.build(parent: Instance): Panel
 		Size = UDim2.fromOffset(size.X, size.Y),
 		Parent = parent,
 	})
-	local _, wash = HudKit.plate(frame, UDim2.new(), size, CUT, HudKit.BLUE)
+	local plate, wash = HudKit.plate(frame, UDim2.new(), size, CUT, HudKit.BLUE)
+	-- In first person the plate reaches past the panel over the compass's segment: one
+	-- outline, untinted, keeping only the top-left and bottom-right cuts, with a
+	-- hairline between the panel and the dial.
+	local cockpitSize = size + Vector2.new(HudPanel.COMPASS_WIDTH, 0)
+	local cockpitPlate = HudKit.plate(frame, UDim2.new(), cockpitSize, CUT, nil)
+	cockpitPlate.Visible = false
+	HudKit.rect(cockpitPlate, size.X, 10, 1, size.Y - 20, HudKit.WHITE, 0.09)
+	local compass = create("Frame", {
+		Name = "Compass",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(size.X, 0),
+		Size = UDim2.fromOffset(HudPanel.COMPASS_WIDTH, size.Y),
+		Visible = false,
+		Parent = frame,
+	})
+	local turnCompass = compassDial(compass, size.Y)
 	local left, top = PADDING[1], PADDING[2]
 
 	-- A slow red pulse behind the hull's status while it is critical.
@@ -729,6 +844,14 @@ function HudPanel.build(parent: Instance): Panel
 
 	local shown: { [string]: any } = {}
 	local function update(state: PanelState)
+		local cockpit = state.compass ~= nil
+		plate.Visible = not cockpit
+		cockpitPlate.Visible = cockpit
+		compass.Visible = cockpit
+		frame.Size = UDim2.fromOffset(if cockpit then cockpitSize.X else size.X, size.Y)
+		if state.compass then
+			turnCompass(state.compass)
+		end
 		local ratio = math.clamp(state.hp / math.max(1, state.maxHp), 0, 1)
 		local ramp = HudKit.hullRamp(ratio)
 		local tone = HudKit.hullTone(ratio)

@@ -281,8 +281,9 @@ function HudFeed.add(feed: Feed, entry: Entry)
 	rebuild(feed)
 end
 
--- Ages the rows out, grows the newest in and follows the column's width.
-function HudFeed.update(feed: Feed, now: number, width: number)
+-- Ages the rows out, grows the newest in and follows the column's width. `lines` caps
+-- the rows shown (first person keeps two, hud.rs `kill_feed`).
+function HudFeed.update(feed: Feed, now: number, width: number, lines: number?)
 	local changed = math.abs(width - feed.width) > 0.5
 	feed.width = width
 	feed.frame.Size = UDim2.fromOffset(width, HudFeed.LINES * (ROW_HEIGHT + ROW_GAP))
@@ -294,6 +295,10 @@ function HudFeed.update(feed: Feed, now: number, width: number)
 	end
 	if changed then
 		rebuild(feed)
+	end
+	local shown = lines or HudFeed.LINES
+	for index, row in feed.rows do
+		row.Visible = index <= shown
 	end
 	local newest = feed.entries[1]
 	local row = feed.rows[1]

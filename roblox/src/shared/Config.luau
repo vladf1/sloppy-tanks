@@ -347,4 +347,67 @@ Config.Camera = {
 	maxKickOffset = 0.35,
 }
 
+-- The vehicles' scale in the original (sim/model_data.rs `vehicle_scale`): its model
+-- units times this are metres.
+local VEHICLE_SCALE = {
+	Scout = (3.59 / 2.3) * (1.95 / 3.66),
+	Balanced = 1.95 / 2.42,
+	Heavy = (3.5 / 2.5) * (1.95 / 3.66) * 1.15,
+}
+
+-- The camera mounted on the player's turret (view_settings.rs `FIRST_PERSON`,
+-- `first_person_eye` and the seat's share of `CAMERA_FEEL`). Metres, seconds and radians
+-- unless named otherwise; the eye's offsets are the original's model units, which the
+-- vehicle's `scale` turns into metres.
+Config.FirstPerson = {
+	fieldOfView = 58,
+	-- Where the eye sits in the turret (+Z ahead, +X left), behind the mantlet and raised
+	-- like a commander standing in the hatch: `height` and `forward` per vehicle, then
+	-- this far left of the gun's axis (so the barrel runs in from the lower right), this
+	-- much lower and this much further ahead.
+	eyes = {
+		Scout = { height = 2.22, forward = -0.55, scale = VEHICLE_SCALE.Scout },
+		Balanced = { height = 2.32, forward = -0.75, scale = VEHICLE_SCALE.Balanced },
+		Heavy = { height = 2.36, forward = -0.7, scale = VEHICLE_SCALE.Heavy },
+	},
+	eyeSide = 0.3,
+	eyeDrop = 0.05,
+	eyeAhead = -0.1,
+	-- A slight downward tilt shows the ground ahead without hiding the horizon.
+	pitch = -0.1,
+	-- Mouse travel turns the view; a touch drive stick's sideways push (and here a
+	-- gamepad's right stick) turns it at this rate at full push.
+	mouseRadiansPerPixel = 0.0032,
+	stickTurnRadiansPerSecond = 2.4,
+	-- The reticle floats on the shell lane `reticleRange` along the look, drawn as if
+	-- `reticleDistance` from the eye at `reticleScale`.
+	reticleDistance = 12,
+	reticleScale = 0.3,
+	reticleRange = 25,
+	-- Pickups stand near eye height; fading them keeps tanks behind them visible.
+	pickupOpacity = 0.7,
+	-- Switching views flies the camera between the overhead pose and the eye; the gaze
+	-- stays on the tank until this share of the flight, then swings to the turret.
+	transitionSeconds = 0.8,
+	transitionTurnStart = 0.4,
+	-- Destroyed while seated, the camera eases out of the wreck to this far behind
+	-- (along the look) and above the last eye, tilted down to watch it.
+	destroyedBack = 13,
+	destroyedRise = 4,
+	destroyedPitch = -0.36,
+	destroyedStepSeconds = 0.6,
+	-- The seat's feel (`CAMERA_FEEL`): shake share, share of the hull's pitch and roll it
+	-- rides, degrees it widens at full speed, and the tread sway (one cycle per
+	-- `bobMetres` driven, its bob in metres and roll in radians at full speed). Sway and
+	-- widening ease toward the tank's speed over `fullSpeed` at `swayRate` per second.
+	shake = 0.55,
+	tilt = 0.65,
+	speedFieldOfView = 6,
+	bobMetres = 3.2,
+	bob = 0.045,
+	swayRoll = 0.016,
+	fullSpeed = 8,
+	swayRate = 5,
+}
+
 return Config
