@@ -1,0 +1,14 @@
+# Writes every level's authored layout from crates/core into the Roblox port's
+# src/shared/LevelData.luau, so the Luau maps match the Rust ones exactly. Its own
+# workspace keeps it out of the game's builds: run `bun roblox/tools/export-levels.ts`.
+[package]
+name = "sloppy-roblox-export"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+sloppy-core = { path = "../../../crates/core" }
+glam = "0.33"

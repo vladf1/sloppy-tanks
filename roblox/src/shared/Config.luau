@@ -1,0 +1,325 @@
+--!strict
+-- Gameplay balance, ported from crates/core/src/sim/{data,combat_rules,veterancy}.rs.
+-- The Rust game works in metres; Roblox in studs. Every distance and speed here is
+-- converted once with `M`, so the numbers beside it read as the original metres.
+
+local M = 3 -- studs per metre
+
+local Config = {}
+
+Config.M = M
+
+-- The original reference speed: V-Tanks' dodge ratio kept at a 19.2 m/s shell, the
+-- 20% tank pacing and the shared 13% increase (data.rs `reference_speed`).
+local BASE_SPEED_MULTIPLIER = 1.13
+local BASE_STANDARD_SHELL_SPEED = 19.2
+local function referenceSpeed(multiplier: number): number
+	return ((BASE_STANDARD_SHELL_SPEED * 184) / 535) * multiplier * 1.2 * BASE_SPEED_MULTIPLIER
+end
+
+Config.Match = {
+	roundTime = 300,
+	scoreLimit = 100,
+	teamSize = 6,
+	respawnSeconds = 3,
+	spawnProtection = 2,
+	intermissionSeconds = 12,
+}
+
+Config.Arena = {
+	half = 60 * M, -- the playable square's half size
+	wallThickness = 2 * M,
+	wallHeight = 2.2 * M,
+}
+
+Config.Driving = {
+	acceleration = 100 * M, -- studs/s² of bounded track acceleration
+	hullTurnSpeed = 3.5, -- rad/s: a quarter turn takes about 0.45 s
+	reverseSpeed = 0.8, -- fraction of forward speed in reverse gear
+	deadzone = 0.05,
+	speedBoost = 1.5,
+}
+
+export type VehicleStats = {
+	id: string,
+	name: string,
+	health: number,
+	speed: number,
+	mass: number,
+	-- Hull footprint (studs): width across, length along, hull height.
+	width: number,
+	length: number,
+	height: number,
+	blurb: string,
+}
+
+local function vehicle(
+	id: string,
+	name: string,
+	health: number,
+	speedMultiplier: number,
+	mass: number,
+	widthM: number,
+	lengthM: number,
+	heightM: number,
+	blurb: string
+): VehicleStats
+	return {
+		id = id,
+		name = name,
+		health = health,
+		speed = referenceSpeed(speedMultiplier) * M,
+		mass = mass,
+		width = widthM * M,
+		length = lengthM * M,
+		height = heightM * M,
+		blurb = blurb,
+	}
+end
+
+Config.Vehicles = {
+	Scout = vehicle("Scout", "SKIPPER", 80, 1.24, 1.0, 1.9, 3.0, 0.75, "Fast and light"),
+	Balanced = vehicle("Balanced", "BRUISER", 100, 1.0, 1.45, 1.95, 3.4, 0.85, "All-rounder"),
+	Heavy = vehicle("Heavy", "BIG RIG", 140, 0.76, 2.5, 2.25, 3.9, 0.95, "Slow, tough"),
+}
+Config.VehicleOrder = { "Scout", "Balanced", "Heavy" }
+
+export type WeaponStats = {
+	id: string,
+	label: string,
+	unit: string,
+	interval: number,
+	damage: number,
+	speed: number,
+	bounces: number,
+	color: Color3,
+	perCrate: number,
+	carryLimit: number,
+	key: Enum.KeyCode?,
+}
+
+local function weapon(
+	id: string,
+	label: string,
+	unit: string,
+	interval: number,
+	damage: number,
+	speedM: number,
+	bounces: number,
+	color: number,
+	perCrate: number,
+	carryLimit: number
+): WeaponStats
+	return {
+		id = id,
+		label = label,
+		unit = unit,
+		interval = interval,
+		damage = damage,
+		speed = speedM * M,
+		bounces = bounces,
+		color = Color3.fromHex(string.format("%06x", color)),
+		perCrate = perCrate,
+		carryLimit = carryLimit,
+	}
+end
+
+local standardSpeed = BASE_STANDARD_SHELL_SPEED * BASE_SPEED_MULTIPLIER
+Config.Weapons = {
+	Standard = weapon(
+		"Standard",
+		"STANDARD",
+		"SHELLS",
+		0.85,
+		40,
+		standardSpeed,
+		0,
+		0xffdf00,
+		0,
+		math.huge
+	),
+	Spread = weapon(
+		"Spread",
+		"SPREAD",
+		"SPREAD VOLLEYS",
+		1.1,
+		27,
+		17.6 * BASE_SPEED_MULTIPLIER,
+		0,
+		0xff38d4,
+		18,
+		36
+	),
+	Rocket = weapon(
+		"Rocket",
+		"ROCKET",
+		"ROCKETS",
+		1.3,
+		65,
+		13.6 * BASE_SPEED_MULTIPLIER,
+		0,
+		0xff591c,
+		12,
+		24
+	),
+	Ricochet = weapon(
+		"Ricochet",
+		"RICOCHET",
+		"RICOCHET SHELLS",
+		0.85,
+		60,
+		standardSpeed,
+		3,
+		0xb19afc,
+		24,
+		48
+	),
+	Piercing = weapon(
+		"Piercing",
+		"PIERCING",
+		"PIERCING SHELLS",
+		0.85,
+		40,
+		standardSpeed,
+		0,
+		0x54e6dc,
+		24,
+		48
+	),
+}
+Config.AmmoOrder = { "Standard", "Spread", "Rocket", "Ricochet", "Piercing" }
+
+Config.Combat = {
+	playerFireRateMultiplier = 1.2,
+	rapidReloadMultiplier = 0.5,
+	spreadAngle = 0.19,
+	projectileLifetime = 10,
+	rocketBlastRadius = 5.3 * M,
+	rocketTopSpeedMultiplier = 2.5,
+	rocketAccelerationSeconds = 1.0,
+	minimumBlastDamageFraction = 0.25,
+	blastImpulse = 9 * M,
+	shellHeight = 0.9 * M, -- shells fly level at this height over the ground
+	shellRadius = 0.12 * M,
+	interceptionRadius = 0.8 * M,
+	interceptionBlastRadius = 3 * M,
+	drumBlastRadius = 6 * M,
+	drumDamage = 75,
+	shieldCapacity = 120,
+}
+
+Config.Mine = {
+	damage = 100,
+	armSeconds = 0.8,
+	lifetimeSeconds = 25,
+	cooldownSeconds = 7,
+	triggerRadius = 2.5 * M,
+	blastRadius = 5.7 * M,
+	perTank = 4,
+}
+
+export type PickupStats = {
+	id: string,
+	name: string,
+	color: Color3,
+	duration: number,
+	ammo: string?,
+}
+
+local function pickup(
+	id: string,
+	name: string,
+	color: number,
+	duration: number,
+	ammo: string?
+): PickupStats
+	return {
+		id = id,
+		name = name,
+		color = Color3.fromHex(string.format("%06x", color)),
+		duration = duration,
+		ammo = ammo,
+	}
+end
+
+Config.Pickups = {
+	Rapid = pickup("Rapid", "RAPID FIRE", 0xffb02a, 20),
+	Spread = pickup("Spread", "SPREAD AMMO", 0xff38d4, 0, "Spread"),
+	Rocket = pickup("Rocket", "ROCKET AMMO", 0xff591c, 0, "Rocket"),
+	Ricochet = pickup("Ricochet", "RICOCHET AMMO", 0xb19afc, 0, "Ricochet"),
+	Piercing = pickup("Piercing", "PIERCING AMMO", 0x54e6dc, 0, "Piercing"),
+	Shield = pickup("Shield", "SHIELD", 0x4f94ff, 20),
+	Speed = pickup("Speed", "SPEED BOOST", 0xf2f53a, 20),
+	Repair = pickup("Repair", "REPAIR", 0x2edb6e, 0),
+	Laser = pickup("Laser", "LASER DEFENSE", 0xe6f6ff, 20),
+}
+Config.PickupRespawnSeconds = 13
+
+-- The rare laser defense crate (data.rs `LASER_DEFENSE`): while it lasts, an enemy round
+-- heading for the tank has an even chance of being zapped as it comes into range, one
+-- zap per recharge. Its crate first appears 25 s into a round and returns after 45 s.
+Config.LaserDefense = {
+	chance = 0.5,
+	range = 7 * M,
+	threatRadius = 3 * M, -- rounds passing wider than this are left alone
+	recharge = 0.2,
+	initialDelay = 25,
+	respawn = 45,
+}
+Config.PickupRadius = 1.6 * M
+
+export type Rank = {
+	name: string,
+	xp: number,
+	damage: number,
+	fireRate: number,
+	health: number,
+	repair: number,
+}
+
+Config.Ranks = {
+	{ name = "Rookie", xp = 0, damage = 1.0, fireRate = 1.0, health = 1.0, repair = 0 },
+	{ name = "Veteran", xp = 300, damage = 1.1, fireRate = 1.1, health = 1.1, repair = 0 },
+	{ name = "Elite", xp = 750, damage = 1.2, fireRate = 1.15, health = 1.15, repair = 0.01 },
+	{ name = "Heroic", xp = 1500, damage = 1.3, fireRate = 1.2, health = 1.2, repair = 0.02 },
+} :: { Rank }
+Config.KillXp = 50
+Config.RepairDelay = 5
+
+function Config.rankFor(xp: number): (Rank, number)
+	local index = 1
+	for i, rank in Config.Ranks do
+		if xp >= rank.xp then
+			index = i
+		end
+	end
+	return Config.Ranks[index], index
+end
+
+Config.Difficulty = {
+	Easy = { reaction = 1.2, aimError = 1.2, reload = 1.1, damage = 0.9 },
+	Normal = { reaction = 1.0, aimError = 1.0, reload = 1.0, damage = 1.0 },
+	Hard = { reaction = 0.7, aimError = 0.65, reload = 0.85, damage = 1.15 },
+}
+Config.BotDifficulty = "Normal"
+
+Config.Teams = {
+	{ name = "BLUE", color = Color3.fromHex("008cff") },
+	{ name = "RED", color = Color3.fromHex("ff303e") },
+}
+
+-- The overhead camera: fixed on the player's tank at about 52 degrees, default zoom
+-- 34 m, looking straight at it. No lean, lag or automatic zoom (AGENTS.md).
+Config.Camera = {
+	pitch = math.rad(52),
+	distance = 34 * M,
+	minDistance = 20 * M,
+	maxDistance = 60 * M,
+	zoomStep = 3 * M,
+	-- Shake only when the viewer is hit or destroyed, and never roll.
+	hitShake = 0.6,
+	deathShake = 1.6,
+	shakeDecay = 3,
+}
+
+return Config

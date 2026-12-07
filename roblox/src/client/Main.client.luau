@@ -1,0 +1,161 @@
+-- Client entry point: drives the player's own tank (its physics belong to this client),
+-- aims the turret, sends input, and runs the overhead camera, HUD and effects.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local Driving = require(Shared.Driving)
+local Net = require(Shared.Net)
+local TankModel = require(Shared.TankModel)
+
+local Camera = require(script.Parent.Camera)
+local Controls = require(script.Parent.Controls)
+local Effects = require(script.Parent.Effects)
+local Hud = require(script.Parent.Hud)
+
+local player = Players.LocalPlayer
+local Input = Net.remote("Input")
+local Command = Net.remote("Command")
+
+local INPUT_INTERVAL = 1 / 20
+-- How fast other tanks' turrets close on their published aim (1/s): the aim arrives at
+-- about 20 Hz, so they glide between updates rather than step.
+local TURRET_FOLLOW_RATE = 18
+
+local own: Model? = nil
+local heading = 0
+local inputClock = 0
+local lastFiring = false
+local lastAim = 0
+
+local function findOwnTank(): Model?
+	local folder = workspace:FindFirstChild("Tanks")
+	if not folder then
+		return nil
+	end
+	for _, model in folder:GetChildren() do
+		if
+			model:GetAttribute("OwnerUserId") == player.UserId and not model:GetAttribute("Wreck")
+		then
+			return model :: Model
+		end
+	end
+	return nil
+end
+
+local function ownAlive(): boolean
+	return own ~= nil
+		and own.Parent ~= nil
+		and not own:GetAttribute("Wreck")
+		and own.PrimaryPart ~= nil
+end
+
+Controls.onCommand = function(command)
+	Command:FireServer(command)
+end
+
+Hud.onChooseVehicle = function(vehicle: string)
+	Command:FireServer({ kind = "vehicle", vehicle = vehicle })
+end
+
+-- No character, so none of the character's default UI either; keep the player list.
+local StarterGui = game:GetService("StarterGui")
+for _, kind in { Enum.CoreGuiType.Backpack, Enum.CoreGuiType.Health, Enum.CoreGuiType.EmotesMenu } do
+	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, kind, false)
+end
+
+Hud.init()
+Effects.init()
+Camera.init()
+
+RunService.Heartbeat:Connect(function(dt: number)
+	if not ownAlive() then
+		local found = findOwnTank()
+		if found and found.PrimaryPart then
+			own = found
+			heading = Driving.headingOf(found.PrimaryPart.CFrame)
+			lastAim = found:GetAttribute("Aim") or heading
+			Camera.follow(found)
+		else
+			own = nil
+		end
+	end
+	local model = own
+	local hull = model and model.PrimaryPart
+	local playing = ReplicatedStorage:FindFirstChild("Match") :: any
+	local live = playing == nil or playing:GetAttribute("Phase") == "playing"
+	local controls = Controls.read(hull and hull.Position, Camera.camera())
+	if model and hull and ownAlive() then
+		local stats = Config.Vehicles[model:GetAttribute("Vehicle") or ""]
+		local boosted = (model:GetAttribute("Boost") or 0) > 0
+		local move = if live then controls.move else Vector2.zero
+		if stats then
+			local result = Driving.step(heading, move, stats.speed, boosted, true, dt)
+			heading = result.heading
+			Driving.apply(model, result)
+		end
+		if controls.aim then
+			lastAim = controls.aim
+		end
+		inputClock += dt
+		local firing = controls.firing and live
+		if inputClock >= INPUT_INTERVAL or firing ~= lastFiring then
+			inputClock = 0
+			lastFiring = firing
+			Input:FireServer(lastAim, firing)
+		end
+	end
+	Hud.update(own, dt)
+end)
+
+-- Turrets are drawn by each client: its own from local input, so aiming never waits
+-- for the server, and everyone else's from the "Aim" the server publishes. The server
+-- never turns a turret joint, so nothing it replicates fights these.
+local shownAim: { [Model]: number } = {}
+RunService.RenderStepped:Connect(function(dt: number)
+	local folder = workspace:FindFirstChild("Tanks")
+	if not folder then
+		return
+	end
+	local follow = 1 - math.exp(-TURRET_FOLLOW_RATE * dt)
+	for _, model in folder:GetChildren() do
+		if not model:IsA("Model") or model:GetAttribute("Wreck") or not model.PrimaryPart then
+			continue
+		end
+		if model == own then
+			TankModel.aim(model, lastAim)
+			continue
+		end
+		local target = model:GetAttribute("Aim")
+		if type(target) ~= "number" then
+			continue
+		end
+		local shown = shownAim[model]
+		shown = if shown then shown + Driving.angleDelta(shown, target) * follow else target
+		shownAim[model] = shown
+		TankModel.aim(model, shown)
+	end
+	for model in shownAim do
+		if model.Parent ~= folder then
+			shownAim[model] = nil
+		end
+	end
+end)
+
+-- A blast's push on our hull: the server cannot move a hull this client simulates.
+Net.remote("Knockback").OnClientEvent:Connect(function(velocityChange: Vector3)
+	local hull = own and own.PrimaryPart
+	if hull and ownAlive() and typeof(velocityChange) == "Vector3" then
+		hull:ApplyImpulse(velocityChange * hull.AssemblyMass)
+	end
+end)
+
+UserInputService.WindowFocusReleased:Connect(function()
+	-- Losing focus clears held input.
+	Controls.release()
+	Input:FireServer(lastAim, false)
+end)

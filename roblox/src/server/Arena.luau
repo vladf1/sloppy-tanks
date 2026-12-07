@@ -1,0 +1,952 @@
+-- Builds a map from the shared layout and owns its destructible cover: each cover keeps
+-- its hit points, its parts (what shells and tanks meet) and what is left after it
+-- breaks. Pathfinding reads the parts, so a broken cover opens its route.
+
+local PhysicsService = game:GetService("PhysicsService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local Layout = require(Shared.Layout)
+local Net = require(Shared.Net)
+
+local M = Config.M
+local Effect = Net.remote("Effect")
+
+local Arena = {}
+
+export type CoverState = {
+	id: number,
+	def: Layout.Cover,
+	model: Model,
+	hp: number,
+	alive: boolean,
+	position: Vector3,
+}
+
+Arena.covers = {} :: { [number]: CoverState }
+Arena.map = Layout.maps.Village
+
+-- A builder draws one cover into its model, its box centred on `at` and square to the
+-- world; the arena turns the model by the cover's `turn` afterwards.
+export type Builder = (def: Layout.Cover, model: Model, at: Vector3) -> ()
+
+-- What a level module (src/server/Levels/) adds to the shared arena: its own ground,
+-- builders that replace the shared ones for some kinds, and hooks for level rules.
+export type Theme = {
+	-- Paints the level's roads and scenery into `parent` and returns the floor's look.
+	ground: ((parent: Instance, map: Layout.MapInfo) -> (Color3, Enum.Material))?,
+	builders: { [string]: Builder }?,
+	-- Called after a cover breaks, and every server step while the level is up.
+	onDestroyed: ((cover: CoverState) -> ())?,
+	step: ((dt: number) -> ())?,
+	-- Takes charge of a broken cover's fallen pieces, which otherwise go `lifetime`
+	-- seconds after the break (the Scrap Yard keeps them while it has room).
+	retireDebris: ((pieces: { BasePart }, lifetime: number) -> ())?,
+}
+
+Arena.themes = {} :: { [string]: Theme }
+Arena.folder = nil :: Folder?
+Arena.coverFolder = nil :: Folder?
+Arena.debrisFolder = nil :: Folder?
+-- Called with (cover, position, cause) when a drum blows: Weapons resolves the blast.
+Arena.onDrumExploded = nil :: ((CoverState, Vector3, any) -> ())?
+
+local DEBRIS_LIFETIME = 7
+-- Each felled tree's stump, until the tree is restored over it. Weak keys: a new build
+-- replaces every cover record and destroys the stumps with the old arena.
+local stumps: { [CoverState]: BasePart } = setmetatable({}, { __mode = "k" }) :: any
+
+local function setupCollisionGroups()
+	for _, name in { "Tanks", "Debris", "Cover" } do
+		if not PhysicsService:IsCollisionGroupRegistered(name) then
+			PhysicsService:RegisterCollisionGroup(name)
+		end
+	end
+	-- Broken pieces tumble on the ground and each other, never pinning a tank.
+	PhysicsService:CollisionGroupSetCollidable("Debris", "Tanks", false)
+end
+
+-- A clear afternoon: the field must read from above, so a light haze and soft shadows.
+local function setupLighting()
+	local Lighting = game:GetService("Lighting")
+	Lighting.ClockTime = 14.5
+	Lighting.Brightness = 2.5
+	Lighting.GlobalShadows = true
+	Lighting.EnvironmentDiffuseScale = 0.6
+	Lighting.EnvironmentSpecularScale = 0.4
+	Lighting.Ambient = Color3.fromRGB(90, 90, 96)
+	Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 132)
+	local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere") or Instance.new("Atmosphere")
+	atmosphere.Density = 0.22
+	atmosphere.Haze = 0.6
+	atmosphere.Color = Color3.fromRGB(200, 210, 220)
+	atmosphere.Decay = Color3.fromRGB(110, 120, 130)
+	atmosphere.Parent = Lighting
+end
+
+local function part(props: { [string]: any }): Part
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.Material = Enum.Material.SmoothPlastic
+	for key, value in props do
+		(p :: any)[key] = value
+	end
+	return p
+end
+
+local function vertical(): CFrame
+	-- Roblox cylinders run along X; stand them up.
+	return CFrame.Angles(0, 0, math.pi / 2)
+end
+
+local function paint(
+	parent: Instance,
+	name: string,
+	size: Vector3,
+	at: Vector3,
+	color: Color3,
+	material: Enum.Material
+)
+	part({
+		Name = name,
+		Size = size,
+		CFrame = CFrame.new(at),
+		Color = color,
+		Material = material,
+		CanCollide = false,
+		CanQuery = false,
+		Parent = parent,
+	})
+end
+
+-- Each theme paints its roads, lanes or haul tracks and returns its floor's look.
+local grounds = {}
+
+function grounds.Village(parent: Instance): (Color3, Enum.Material)
+	local road = Color3.fromRGB(150, 128, 96)
+	-- The outer roads behind the row houses and the lane through the middle.
+	for _, x in { -40, 40 } do
+		paint(
+			parent,
+			"Road",
+			Vector3.new(5 * M, 0.2, 118 * M),
+			Vector3.new(x * M, 0.05, 0),
+			road,
+			Enum.Material.Ground
+		)
+	end
+	paint(
+		parent,
+		"Road",
+		Vector3.new(80 * M, 0.2, 4 * M),
+		Vector3.new(0, 0.05, 0),
+		road,
+		Enum.Material.Ground
+	)
+	return Color3.fromRGB(104, 134, 72), Enum.Material.Grass
+end
+
+function grounds.Harbor(parent: Instance): (Color3, Enum.Material)
+	-- Yellow lane markings between the container rows, and the water past the quay.
+	local marking = Color3.fromRGB(222, 184, 60)
+	for _, x in { -21.5, 21.5 } do
+		paint(
+			parent,
+			"Lane",
+			Vector3.new(0.4 * M, 0.2, 100 * M),
+			Vector3.new(x * M, 0.05, 0),
+			marking,
+			Enum.Material.SmoothPlastic
+		)
+	end
+	paint(
+		parent,
+		"Lane",
+		Vector3.new(60 * M, 0.2, 0.4 * M),
+		Vector3.new(0, 0.05, 0),
+		marking,
+		Enum.Material.SmoothPlastic
+	)
+	local half = (Arena.map.half + 2) * M
+	local water = Color3.fromRGB(46, 96, 120)
+	for _, side in { -1, 1 } do
+		paint(
+			parent,
+			"Water",
+			Vector3.new(40 * M, 0.3, half * 2 + 80 * M),
+			Vector3.new(side * (half + 20 * M), 0.1, 0),
+			water,
+			Enum.Material.Glass
+		)
+	end
+	return Color3.fromRGB(128, 130, 128), Enum.Material.Concrete
+end
+
+function grounds.Quarry(parent: Instance): (Color3, Enum.Material)
+	-- The broad east/west haul road, in tyre-packed dirt.
+	paint(
+		parent,
+		"HaulRoad",
+		Vector3.new(118 * M, 0.2, 10 * M),
+		Vector3.new(0, 0.05, 0),
+		Color3.fromRGB(164, 132, 96),
+		Enum.Material.Ground
+	)
+	return Color3.fromRGB(196, 170, 128), Enum.Material.Sand
+end
+
+-- The stress levels reuse the standard grounds without a theme's scenery
+-- (stress_test_level.rs, superstress_level.rs): dry grass in a packed-dirt surround, and
+-- the Scrap Yard's packed dirt in a grass one.
+local function surround(parent: Instance, color: Color3, material: Enum.Material)
+	local half = Arena.map.half * M
+	paint(
+		parent,
+		"Yard",
+		Vector3.new(half * 2, 0.2, half * 2),
+		Vector3.new(0, 0.05, 0),
+		color,
+		material
+	)
+end
+
+function grounds.StressTest(parent: Instance): (Color3, Enum.Material)
+	surround(parent, Color3.fromRGB(128, 140, 78), Enum.Material.Grass)
+	return Color3.fromRGB(150, 122, 90), Enum.Material.Ground
+end
+
+function grounds.Superstress(parent: Instance): (Color3, Enum.Material)
+	surround(parent, Color3.fromRGB(150, 122, 90), Enum.Material.Ground)
+	return Color3.fromRGB(104, 134, 72), Enum.Material.Grass
+end
+
+local function buildGround(parent: Instance, map: Layout.MapInfo)
+	local theme = Arena.themes[map.id]
+	local paintGround = if theme and theme.ground then theme.ground else nil
+	local color, material
+	if paintGround then
+		color, material = paintGround(parent, map)
+	elseif grounds[map.id] then
+		color, material = grounds[map.id](parent)
+	else
+		color, material = Color3.fromRGB(104, 134, 72), Enum.Material.Grass
+	end
+	local size = (map.half * 2 + 80) * M
+	part({
+		Name = "Ground",
+		Size = Vector3.new(size, 4, size),
+		CFrame = CFrame.new(0, -2, 0),
+		Color = color,
+		Material = material,
+		Parent = parent,
+	})
+end
+
+-- Each builder returns the cover's model at its world position; parts named "Hitbox"
+-- are invisible volumes shells meet, everything else is drawn.
+local builders = {}
+
+local BOUNDARY_MATERIAL = {
+	Village = Enum.Material.Cobblestone,
+	Harbor = Enum.Material.Concrete,
+	Quarry = Enum.Material.Sandstone,
+	Superstress = Enum.Material.CorrodedMetal,
+}
+
+function builders.Boundary(def: Layout.Cover, model: Model, at: Vector3)
+	part({
+		Name = "Wall",
+		Size = Vector3.new(def.w * M, def.h * M, def.d * M),
+		CFrame = CFrame.new(at + Vector3.new(0, def.h * M / 2, 0)),
+		Color = def.color,
+		Material = BOUNDARY_MATERIAL[Arena.map.id] or Enum.Material.Cobblestone,
+		Parent = model,
+	})
+end
+
+function builders.Tree(def: Layout.Cover, model: Model, at: Vector3)
+	local h = def.h * M
+	part({
+		Name = "Trunk",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(h * 0.45, 0.7 * M, 0.7 * M),
+		CFrame = CFrame.new(at + Vector3.new(0, h * 0.225, 0)) * vertical(),
+		Color = Color3.fromRGB(96, 66, 42),
+		Material = Enum.Material.Wood,
+		Parent = model,
+	})
+	-- Pine boughs: stacked tapering tiers. Tanks pass under them; shells meet them.
+	local tiers = 4
+	for i = 0, tiers - 1 do
+		local t = i / tiers
+		local diameter = def.w * M * (1.25 - t * 0.85)
+		part({
+			Name = "Bough",
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(h * 0.24, diameter, diameter),
+			CFrame = CFrame.new(at + Vector3.new(0, h * (0.34 + t * 0.2), 0)) * vertical(),
+			Color = def.color:Lerp(Color3.fromRGB(30, 70, 40), t * 0.5),
+			Material = Enum.Material.Grass,
+			CanCollide = false,
+			Parent = model,
+		})
+	end
+	part({
+		Name = "Hitbox",
+		Size = Vector3.new(def.w * M * 0.7, h, def.d * M * 0.7),
+		CFrame = CFrame.new(at + Vector3.new(0, h / 2, 0)),
+		Transparency = 1,
+		CanCollide = false,
+		Parent = model,
+	})
+end
+
+function builders.House(def: Layout.Cover, model: Model, at: Vector3)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	local wallHeight = h * 0.62
+	part({
+		Name = "Walls",
+		Size = Vector3.new(w, wallHeight, d),
+		CFrame = CFrame.new(at + Vector3.new(0, wallHeight / 2, 0)),
+		Color = Color3.fromRGB(226, 214, 190),
+		Material = Enum.Material.Plaster,
+		Parent = model,
+	})
+	-- Timber framing at the corners in the cottage's own colour.
+	for _, sx in { -1, 1 } do
+		for _, sz in { -1, 1 } do
+			part({
+				Name = "Frame",
+				Size = Vector3.new(0.35 * M, wallHeight, 0.35 * M),
+				CFrame = CFrame.new(at + Vector3.new(sx * (w / 2), wallHeight / 2, sz * (d / 2))),
+				Color = def.color:Lerp(Color3.new(0, 0, 0), 0.35),
+				Material = Enum.Material.Wood,
+				CanCollide = false,
+				Parent = model,
+			})
+		end
+	end
+	-- A gabled roof of two wedges along the longer side.
+	local roofHeight = h - wallHeight
+	local alongX = w >= d
+	local span = if alongX then d else w
+	local length = (if alongX then w else d) + 0.6 * M
+	for _, side in { -1, 1 } do
+		local wedge = Instance.new("WedgePart")
+		wedge.Anchored = true
+		wedge.Size = Vector3.new(length, roofHeight, span / 2 + 0.3 * M)
+		wedge.Color = Color3.fromRGB(150, 62, 48)
+		wedge.Material = Enum.Material.Slate
+		wedge.TopSurface = Enum.SurfaceType.Smooth
+		wedge.BottomSurface = Enum.SurfaceType.Smooth
+		local offset = side * (span / 4 + 0.15 * M)
+		local base = CFrame.new(at + Vector3.new(0, wallHeight + roofHeight / 2, 0))
+		local turn = if alongX then 0 else math.pi / 2
+		-- A wedge slopes up toward its -Z; face each half toward the ridge.
+		wedge.CFrame = base
+			* CFrame.Angles(0, turn, 0)
+			* CFrame.new(0, 0, offset)
+			* CFrame.Angles(0, if side > 0 then 0 else math.pi, 0)
+		wedge.Name = "Roof"
+		wedge.Parent = model
+	end
+	-- Windows and a door: dark panes set into the plaster.
+	for _, sz in { -1, 1 } do
+		for _, sx in { -0.25, 0.25 } do
+			part({
+				Name = "Window",
+				Size = Vector3.new(0.8 * M, 0.8 * M, 0.1),
+				CFrame = CFrame.new(
+					at + Vector3.new(sx * w, wallHeight * 0.6, sz * (d / 2 + 0.05))
+				),
+				Color = Color3.fromRGB(52, 66, 78),
+				Material = Enum.Material.Glass,
+				CanCollide = false,
+				CanQuery = false,
+				Parent = model,
+			})
+		end
+	end
+end
+
+local function timberWall(def: Layout.Cover, model: Model, at: Vector3, material: Enum.Material)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	part({
+		Name = "Timber",
+		Size = Vector3.new(w, h, d),
+		CFrame = CFrame.new(at + Vector3.new(0, h / 2, 0)),
+		Color = def.color,
+		Material = material,
+		Parent = model,
+	})
+	-- A darker rail along the top so the bays read as a fence from above.
+	part({
+		Name = "Rail",
+		Size = Vector3.new(w + 0.05, 0.2 * M, d + 0.05),
+		CFrame = CFrame.new(at + Vector3.new(0, h - 0.1 * M, 0)),
+		Color = def.color:Lerp(Color3.new(0, 0, 0), 0.3),
+		Material = Enum.Material.Wood,
+		CanCollide = false,
+		CanQuery = false,
+		Parent = model,
+	})
+end
+
+function builders.Timber(def: Layout.Cover, model: Model, at: Vector3)
+	timberWall(def, model, at, Enum.Material.WoodPlanks)
+end
+
+function builders.Post(def: Layout.Cover, model: Model, at: Vector3)
+	timberWall(def, model, at, Enum.Material.Wood)
+end
+
+function builders.Drum(def: Layout.Cover, model: Model, at: Vector3)
+	local h = def.h * M
+	part({
+		Name = "Drum",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(h, def.w * M, def.w * M),
+		CFrame = CFrame.new(at + Vector3.new(0, h / 2, 0)) * vertical(),
+		Color = def.color,
+		Material = Enum.Material.Metal,
+		Parent = model,
+	})
+	for _, y in { 0.3, 0.7 } do
+		part({
+			Name = "Hoop",
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(0.12 * M, def.w * M + 0.1, def.w * M + 0.1),
+			CFrame = CFrame.new(at + Vector3.new(0, h * y, 0)) * vertical(),
+			Color = Color3.fromRGB(40, 36, 32),
+			Material = Enum.Material.Metal,
+			CanCollide = false,
+			CanQuery = false,
+			Parent = model,
+		})
+	end
+end
+
+function builders.Tower(def: Layout.Cover, model: Model, at: Vector3)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	local leg = 0.45 * M
+	local deckY = h * 0.62
+	for _, sx in { -1, 1 } do
+		for _, sz in { -1, 1 } do
+			part({
+				Name = "Leg",
+				Size = Vector3.new(leg, deckY, leg),
+				CFrame = CFrame.new(
+					at + Vector3.new(sx * (w / 2 - leg), deckY / 2, sz * (d / 2 - leg))
+				),
+				Color = def.color,
+				Material = Enum.Material.Wood,
+				Parent = model,
+			})
+		end
+		-- Cross braces along each side at shell height.
+		part({
+			Name = "Brace",
+			Size = Vector3.new(0.25 * M, 0.3 * M, d - leg * 2),
+			CFrame = CFrame.new(at + Vector3.new(sx * (w / 2 - leg), deckY * 0.35, 0)),
+			Color = def.color:Lerp(Color3.new(0, 0, 0), 0.2),
+			Material = Enum.Material.Wood,
+			Parent = model,
+		})
+	end
+	part({
+		Name = "Deck",
+		Size = Vector3.new(w, 0.4 * M, d),
+		CFrame = CFrame.new(at + Vector3.new(0, deckY, 0)),
+		Color = def.color,
+		Material = Enum.Material.WoodPlanks,
+		Parent = model,
+	})
+	part({
+		Name = "Hut",
+		Size = Vector3.new(w * 0.8, h - deckY - 0.8 * M, d * 0.8),
+		CFrame = CFrame.new(at + Vector3.new(0, deckY + (h - deckY - 0.8 * M) / 2, 0)),
+		Color = def.color:Lerp(Color3.new(1, 1, 1), 0.1),
+		Material = Enum.Material.WoodPlanks,
+		Parent = model,
+	})
+	part({
+		Name = "Roof",
+		Size = Vector3.new(w * 1.05, 0.6 * M, d * 1.05),
+		CFrame = CFrame.new(at + Vector3.new(0, h - 0.3 * M, 0)),
+		Color = Color3.fromRGB(90, 70, 52),
+		Material = Enum.Material.Slate,
+		Parent = model,
+	})
+end
+
+-- A shipping container: a ribbed steel box with darker door ends.
+function builders.Container(def: Layout.Cover, model: Model, at: Vector3)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	part({
+		Name = "Box",
+		Size = Vector3.new(w, h, d),
+		CFrame = CFrame.new(at + Vector3.new(0, h / 2, 0)),
+		Color = def.color,
+		Material = Enum.Material.CorrodedMetal,
+		Parent = model,
+	})
+	local alongX = w >= d
+	local length = if alongX then w else d
+	local ribs = math.floor(length / (1.2 * M))
+	local dark = def.color:Lerp(Color3.new(0, 0, 0), 0.25)
+	for i = 1, ribs - 1 do
+		local offset = -length / 2 + i * length / ribs
+		part({
+			Name = "Rib",
+			Size = if alongX
+				then Vector3.new(0.15 * M, h - 0.1, d + 0.1)
+				else Vector3.new(w + 0.1, h - 0.1, 0.15 * M),
+			CFrame = CFrame.new(
+				at
+					+ (
+						if alongX
+							then Vector3.new(offset, h / 2, 0)
+							else Vector3.new(0, h / 2, offset)
+					)
+			),
+			Color = dark,
+			Material = Enum.Material.Metal,
+			CanCollide = false,
+			CanQuery = false,
+			Parent = model,
+		})
+	end
+	for _, side in { -1, 1 } do
+		part({
+			Name = "Doors",
+			Size = if alongX
+				then Vector3.new(0.12, h - 0.2, d - 0.2)
+				else Vector3.new(w - 0.2, h - 0.2, 0.12),
+			CFrame = CFrame.new(
+				at
+					+ (
+						if alongX
+							then Vector3.new(side * w / 2, h / 2, 0)
+							else Vector3.new(0, h / 2, side * d / 2)
+					)
+			),
+			Color = dark,
+			Material = Enum.Material.DiamondPlate,
+			CanCollide = false,
+			CanQuery = false,
+			Parent = model,
+		})
+	end
+end
+
+-- A wooden cargo crate with darker battens round it.
+function builders.Cargo(def: Layout.Cover, model: Model, at: Vector3)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	part({
+		Name = "Crate",
+		Size = Vector3.new(w, h, d),
+		CFrame = CFrame.new(at + Vector3.new(0, h / 2, 0)),
+		Color = def.color,
+		Material = Enum.Material.WoodPlanks,
+		Parent = model,
+	})
+	local batten = def.color:Lerp(Color3.new(0, 0, 0), 0.35)
+	for _, y in { 0.12, 0.88 } do
+		part({
+			Name = "Batten",
+			Size = Vector3.new(w + 0.1, 0.25 * M, d + 0.1),
+			CFrame = CFrame.new(at + Vector3.new(0, h * y, 0)),
+			Color = batten,
+			Material = Enum.Material.Wood,
+			CanCollide = false,
+			CanQuery = false,
+			Parent = model,
+		})
+	end
+end
+
+-- A low concrete barrier: a slab with a narrower cap and a hazard stripe on top.
+function builders.Concrete(def: Layout.Cover, model: Model, at: Vector3)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	local alongX = w > d
+	part({
+		Name = "Barrier",
+		Size = Vector3.new(w, h * 0.75, d),
+		CFrame = CFrame.new(at + Vector3.new(0, h * 0.375, 0)),
+		Color = def.color,
+		Material = Enum.Material.Concrete,
+		Parent = model,
+	})
+	part({
+		Name = "Cap",
+		Size = Vector3.new(
+			w * (if alongX then 1 else 0.6),
+			h * 0.25,
+			d * (if alongX then 0.6 else 1)
+		),
+		CFrame = CFrame.new(at + Vector3.new(0, h * 0.875, 0)),
+		Color = def.color:Lerp(Color3.new(1, 1, 1), 0.08),
+		Material = Enum.Material.Concrete,
+		Parent = model,
+	})
+	part({
+		Name = "Stripe",
+		Size = Vector3.new(
+			if alongX then w * 0.9 else 0.1 * M,
+			0.05,
+			if alongX then 0.1 * M else d * 0.9
+		),
+		CFrame = CFrame.new(at + Vector3.new(0, h + 0.03, 0)),
+		Color = Color3.fromRGB(222, 184, 60),
+		Material = Enum.Material.SmoothPlastic,
+		CanCollide = false,
+		CanQuery = false,
+		Parent = model,
+	})
+end
+
+-- A rock island: the box is what tanks and shells meet; chunks of the same stone stay
+-- inside its footprint so it reads as rock without growing past its collider.
+local ROCK_CHUNKS = { -- x, z offsets and width, depth, height fractions, yaw
+	{ -0.22, -0.18, 0.5, 0.5, 0.3, 0.3 },
+	{ 0.2, 0.15, 0.5, 0.55, 0.25, -0.4 },
+	{ 0.02, -0.04, 0.4, 0.4, 0.35, 0.9 },
+}
+
+function builders.Rock(def: Layout.Cover, model: Model, at: Vector3)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	local body = h * 0.75
+	part({
+		Name = "Rock",
+		Size = Vector3.new(w, body, d),
+		CFrame = CFrame.new(at + Vector3.new(0, body / 2, 0)),
+		Color = def.color,
+		Material = Enum.Material.Rock,
+		Parent = model,
+	})
+	for index, chunk in ROCK_CHUNKS do
+		local size = Vector3.new(w * chunk[3], h * chunk[5], d * chunk[4])
+		part({
+			Name = "Chunk",
+			Size = size,
+			CFrame = CFrame.new(
+				at + Vector3.new(w * chunk[1], body + size.Y / 2 - 0.2 * M, d * chunk[2])
+			) * CFrame.Angles(0, chunk[6], 0),
+			Color = def.color:Lerp(Color3.fromRGB(120, 104, 84), 0.15 * index),
+			Material = Enum.Material.Rock,
+			Parent = model,
+		})
+	end
+end
+
+-- A dragon's tooth: a stepped concrete block narrowing to the top.
+function builders.Teeth(def: Layout.Cover, model: Model, at: Vector3)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	local tiers = 3
+	local tierHeight = h / tiers
+	for i = 0, tiers - 1 do
+		local scale = 1 - i * 0.25
+		part({
+			Name = if i == 0 then "Tooth" else "Tier",
+			Size = Vector3.new(w * scale, tierHeight, d * scale),
+			CFrame = CFrame.new(at + Vector3.new(0, tierHeight * (i + 0.5), 0)),
+			Color = def.color:Lerp(Color3.fromRGB(150, 150, 140), 0.4),
+			Material = Enum.Material.Concrete,
+			Parent = model,
+		})
+	end
+end
+
+-- A Czech hedgehog: three crossed steel beams. Its footprint box is the collider, so
+-- tanks and shells meet the same shape as in the original.
+function builders.Hedgehog(def: Layout.Cover, model: Model, at: Vector3)
+	local w, d, h = def.w * M, def.d * M, def.h * M
+	local beam = math.sqrt(w * w + h * h)
+	local centre = CFrame.new(at + Vector3.new(0, h / 2, 0))
+	for _, angles in
+		{
+			CFrame.Angles(0, 0, math.rad(45)),
+			CFrame.Angles(0, 0, math.rad(-45)),
+			CFrame.Angles(0, math.rad(90), math.rad(45)),
+		}
+	do
+		part({
+			Name = "Beam",
+			Size = Vector3.new(beam * 0.95, 0.22 * M, 0.22 * M),
+			CFrame = centre * angles,
+			Color = Color3.fromRGB(70, 66, 60),
+			Material = Enum.Material.CorrodedMetal,
+			CanCollide = false,
+			CanQuery = false,
+			Parent = model,
+		})
+	end
+	part({
+		Name = "Hitbox",
+		Size = Vector3.new(w, h, d),
+		CFrame = centre,
+		Transparency = 1,
+		Parent = model,
+	})
+end
+
+local function builderFor(kind: string): Builder
+	local theme = Arena.themes[Arena.map.id]
+	local own = theme and theme.builders and theme.builders[kind]
+	return own or builders[kind]
+end
+
+-- Draw a cover's model at its place: built square at the origin and turned into place
+-- when the layout turns it, so builders never deal with rotation.
+local function coverModel(id: number, def: Layout.Cover): Model
+	local model = Instance.new("Model")
+	model.Name = def.kind
+	local place = Vector3.new(def.x * M, 0, def.z * M)
+	local turned = def.turn ~= 0
+	builderFor(def.kind)(def, model, if turned then Vector3.zero else place)
+	if turned then
+		model.WorldPivot = CFrame.new()
+		model:PivotTo(CFrame.new(place) * CFrame.Angles(0, def.turn, 0))
+	end
+	for _, child in model:GetDescendants() do
+		if child:IsA("BasePart") then
+			child.CollisionGroup = "Cover"
+		end
+	end
+	model:SetAttribute("CoverId", id)
+	model:SetAttribute("Kind", def.kind)
+	return model
+end
+
+local function buildCover(id: number, def: Layout.Cover, parent: Instance): CoverState
+	local model = coverModel(id, def)
+	model.Parent = parent
+	local at = Vector3.new(def.x * M, 0, def.z * M)
+	return {
+		id = id,
+		def = def,
+		model = model,
+		hp = def.hp,
+		alive = true,
+		position = at + Vector3.new(0, Config.Combat.shellHeight, 0),
+	}
+end
+
+function Arena.build(mapId: string)
+	local map = Layout.maps[mapId] or Layout.maps.Village
+	Arena.map = map
+	setupCollisionGroups()
+	local old = workspace:FindFirstChild("Arena")
+	if old then
+		old:Destroy()
+	end
+	for _, name in { "Baseplate", "SpawnLocation" } do
+		local leftover = workspace:FindFirstChild(name)
+		if leftover then
+			leftover:Destroy()
+		end
+	end
+	setupLighting()
+	local folder = Instance.new("Folder")
+	folder.Name = "Arena"
+	local coverFolder = Instance.new("Folder")
+	coverFolder.Name = "Cover"
+	coverFolder.Parent = folder
+	local debrisFolder = Instance.new("Folder")
+	debrisFolder.Name = "Debris"
+	debrisFolder.Parent = folder
+	buildGround(folder, map)
+	Arena.covers = {}
+	for id, def in map.cover do
+		Arena.covers[id] = buildCover(id, def, coverFolder)
+	end
+	folder.Parent = workspace
+	Arena.folder = folder
+	Arena.coverFolder = coverFolder
+	Arena.debrisFolder = debrisFolder
+end
+
+-- The playable square's half size in studs for the map that is up.
+function Arena.half(): number
+	return Arena.map.half * M
+end
+
+-- Raise a broken cover again in its place, whole (the Scrap Yard's rebuilding cover).
+function Arena.restore(cover: CoverState)
+	if cover.alive or not Arena.coverFolder then
+		return
+	end
+	local model = coverModel(cover.id, cover.def)
+	model.Parent = Arena.coverFolder
+	cover.model = model
+	cover.hp = cover.def.hp
+	cover.alive = true
+	-- A felled tree grows back over its stump (simulation.rs `restore_cover`).
+	local stump = stumps[cover]
+	if stump then
+		stumps[cover] = nil
+		stump:Destroy()
+	end
+end
+
+-- Run the level's own rules for a step, if it has any.
+function Arena.step(dt: number)
+	local theme = Arena.themes[Arena.map.id]
+	if theme and theme.step then
+		theme.step(dt)
+	end
+end
+
+-- The cover a part belongs to, if any.
+function Arena.coverOf(instance: Instance): CoverState?
+	local model = instance:FindFirstAncestorOfClass("Model")
+	while model and model:GetAttribute("CoverId") == nil do
+		model = model:FindFirstAncestorOfClass("Model")
+	end
+	if not model then
+		return nil
+	end
+	local cover = Arena.covers[model:GetAttribute("CoverId")]
+	if cover and cover.alive then
+		return cover
+	end
+	return nil
+end
+
+local function toDebris(p: BasePart, push: Vector3)
+	p.Anchored = false
+	p.CanQuery = false
+	p.CanCollide = true
+	p.CollisionGroup = "Debris"
+	p.Parent = Arena.debrisFolder
+	p.AssemblyLinearVelocity = push + Vector3.new(0, math.random() * 6 * M, 0)
+	p.AssemblyAngularVelocity = Vector3.new(
+		math.random() - 0.5,
+		math.random() - 0.5,
+		math.random() - 0.5
+	) * 8
+end
+
+-- Remove a broken cover's pieces after DEBRIS_LIFETIME, unless the level keeps them.
+local function retireDebris(pieces: { BasePart })
+	local theme = Arena.themes[Arena.map.id]
+	if theme and theme.retireDebris then
+		theme.retireDebris(pieces, DEBRIS_LIFETIME)
+		return
+	end
+	task.delay(DEBRIS_LIFETIME, function()
+		for _, p in pieces do
+			if p.Parent then
+				p:Destroy()
+			end
+		end
+	end)
+end
+
+local function destroyed(cover: CoverState)
+	local theme = Arena.themes[Arena.map.id]
+	if theme and theme.onDestroyed then
+		theme.onDestroyed(cover)
+	end
+end
+
+-- Break a cover apart: its parts fall as debris thrown away from `from`, a tree topples
+-- and leaves its stump, a drum blows up.
+local function destroy(cover: CoverState, from: Vector3, cause: any)
+	cover.alive = false
+	local kind = cover.def.kind
+	local center = cover.position
+	local away = Vector3.new(center.X - from.X, 0, center.Z - from.Z)
+	away = if away.Magnitude > 1e-3 then away.Unit else Vector3.new(1, 0, 0)
+	Effect:FireAllClients({
+		kind = "break",
+		position = center,
+		cover = kind,
+		color = cover.def.color,
+	})
+
+	if kind == "Tree" then
+		-- A stump remains for tanks to steer round; the rest falls away from the hit.
+		local stumpHeight = 0.6 * M
+		local stump = part({
+			Name = "Stump",
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(stumpHeight, 0.75 * M, 0.75 * M),
+			CFrame = CFrame.new(Vector3.new(center.X, stumpHeight / 2, center.Z)) * vertical(),
+			Color = Color3.fromRGB(96, 66, 42),
+			Material = Enum.Material.Wood,
+			CanQuery = false,
+			Parent = Arena.folder,
+		})
+		stump.CollisionGroup = "Cover"
+		stumps[cover] = stump
+		local pieces = {}
+		for _, child in cover.model:GetChildren() do
+			if child:IsA("BasePart") and child.Name ~= "Hitbox" then
+				table.insert(pieces, child)
+			end
+		end
+		local root = pieces[1]
+		for i = 2, #pieces do
+			local w = Instance.new("WeldConstraint")
+			w.Part0 = root
+			w.Part1 = pieces[i]
+			w.Parent = pieces[i]
+		end
+		for _, p in pieces do
+			p.Anchored = false
+			p.CanQuery = false
+			p.CollisionGroup = "Debris"
+			p.Parent = Arena.debrisFolder
+		end
+		root.AssemblyAngularVelocity = Vector3.new(away.Z, 0, -away.X) * 1.6
+		root.AssemblyLinearVelocity = away * 2 * M
+		retireDebris(pieces)
+		cover.model:Destroy()
+		destroyed(cover)
+		return
+	end
+
+	local pieces = {}
+	for _, child in cover.model:GetDescendants() do
+		if child:IsA("BasePart") then
+			if child.Name == "Hitbox" then
+				continue
+			end
+			local outward = (child.Position - center) * Vector3.new(1, 0, 1)
+			local push = away * 5 * M
+				+ (if outward.Magnitude > 1e-3 then outward.Unit * 3 * M else Vector3.zero)
+			toDebris(child, push)
+			table.insert(pieces, child)
+		end
+	end
+	retireDebris(pieces)
+	cover.model:Destroy()
+	destroyed(cover)
+
+	if kind == "Drum" and Arena.onDrumExploded then
+		Arena.onDrumExploded(cover, center, cause)
+	end
+end
+
+-- Damage a cover; returns true if it broke. Boundaries never break.
+function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: any): boolean
+	if not cover.alive or cover.hp == math.huge then
+		return false
+	end
+	cover.hp -= amount
+	if cover.hp <= 0 then
+		destroy(cover, from, cause)
+		return true
+	end
+	return false
+end
+
+function Arena.isDestructible(cover: CoverState): boolean
+	return cover.hp ~= math.huge
+end
+
+return Arena

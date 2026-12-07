@@ -1,0 +1,493 @@
+-- What the client draws from the server's events: rounds in flight (flown locally from
+-- their launch, corrected at each bounce), muzzle flashes, explosions, breaking cover,
+-- burning wrecks and pickup puffs. Everything here is cosmetic; nothing feeds back.
+
+local Debris = game:GetService("Debris")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local Net = require(Shared.Net)
+
+local Camera = require(script.Parent.Camera)
+local Sounds = require(script.Parent.Sounds)
+
+local M = Config.M
+local Effects = {}
+
+type Flight = {
+	part: BasePart,
+	position: Vector3,
+	velocity: Vector3,
+	weapon: string,
+	age: number,
+}
+
+local flights: { [number]: Flight } = {}
+local folder: Folder
+
+local FIRE_COLOR = Color3.fromRGB(255, 170, 60)
+local SMOKE_COLOR = Color3.fromRGB(70, 66, 62)
+local DUST_COLOR = Color3.fromRGB(150, 132, 104)
+
+local function effectPart(props: { [string]: any }): Part
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Material = Enum.Material.Neon
+	for key, value in props do
+		(p :: any)[key] = value
+	end
+	p.Parent = folder
+	return p
+end
+
+-- A one-off burst of particles from a point, cleaned up after they fade.
+local function burst(
+	position: Vector3,
+	options: {
+		color: ColorSequence,
+		count: number,
+		size: NumberSequence,
+		speed: NumberRange,
+		lifetime: NumberRange,
+		transparency: NumberSequence?,
+		acceleration: Vector3?,
+		spread: number?,
+		light: number?,
+		drag: number?,
+	}
+)
+	local anchor = effectPart({
+		Transparency = 1,
+		Size = Vector3.new(0.2, 0.2, 0.2),
+		CFrame = CFrame.new(position),
+	})
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Enabled = false
+	emitter.Color = options.color
+	emitter.Size = options.size
+	emitter.Speed = options.speed
+	emitter.Lifetime = options.lifetime
+	emitter.Transparency = options.transparency
+		or NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.1),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+	emitter.Acceleration = options.acceleration or Vector3.zero
+	emitter.SpreadAngle = Vector2.new(options.spread or 180, options.spread or 180)
+	emitter.LightEmission = options.light or 0
+	emitter.Drag = options.drag or 0
+	emitter.RotSpeed = NumberRange.new(-60, 60)
+	emitter.Rotation = NumberRange.new(0, 360)
+	emitter.Parent = anchor
+	emitter:Emit(options.count)
+	Debris:AddItem(anchor, options.lifetime.Max + 0.2)
+end
+
+local function fireball(position: Vector3, radius: number)
+	local ball = effectPart({
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.one * radius * 0.4,
+		CFrame = CFrame.new(position),
+		Color = FIRE_COLOR,
+		Transparency = 0.05,
+	})
+	local grow = TweenService:Create(
+		ball,
+		TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{
+			Size = Vector3.one * radius * 1.1,
+			Transparency = 1,
+			Color = Color3.fromRGB(255, 90, 30),
+		}
+	)
+	grow:Play()
+	Debris:AddItem(ball, 0.4)
+	local light = Instance.new("PointLight")
+	light.Color = FIRE_COLOR
+	light.Range = radius * 2
+	light.Brightness = 3
+	light.Parent = ball
+	burst(position, {
+		color = ColorSequence.new(Color3.fromRGB(255, 200, 90), Color3.fromRGB(230, 80, 20)),
+		count = 14,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, radius * 0.25),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+		speed = NumberRange.new(radius * 1.5, radius * 3),
+		lifetime = NumberRange.new(0.25, 0.45),
+		light = 1,
+		drag = 4,
+	})
+	-- Smoke rises and drifts; it does not tremble.
+	burst(position, {
+		color = ColorSequence.new(SMOKE_COLOR, Color3.fromRGB(120, 116, 110)),
+		count = 10,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, radius * 0.35),
+			NumberSequenceKeypoint.new(1, radius * 0.9),
+		}),
+		speed = NumberRange.new(radius * 0.4, radius * 1.0),
+		lifetime = NumberRange.new(1.4, 2.4),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.3),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0.4 * M, 1.4 * M, 0),
+		drag = 2,
+	})
+	-- A scorch on the ground that fades.
+	local scorch = effectPart({
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(0.05, radius * 1.2, radius * 1.2),
+		CFrame = CFrame.new(position.X, 0.06, position.Z) * CFrame.Angles(0, 0, math.pi / 2),
+		Color = Color3.fromRGB(30, 28, 26),
+		Material = Enum.Material.SmoothPlastic,
+		Transparency = 0.35,
+	})
+	TweenService:Create(scorch, TweenInfo.new(6, Enum.EasingStyle.Linear), { Transparency = 1 })
+		:Play()
+	Debris:AddItem(scorch, 6.1)
+end
+
+local function flightPart(weapon: string): BasePart
+	local stats = Config.Weapons[weapon]
+	local rocket = weapon == "Rocket"
+	local length = if rocket then 0.9 * M else 0.55 * M
+	local width = if rocket then 0.28 * M else 0.18 * M
+	local part = effectPart({
+		Size = Vector3.new(width, width, length),
+		Color = stats.color,
+		Material = if rocket then Enum.Material.Metal else Enum.Material.Neon,
+	})
+	if rocket then
+		local attachment = Instance.new("Attachment")
+		attachment.Position = Vector3.new(0, 0, length / 2)
+		attachment.Parent = part
+		local smoke = Instance.new("ParticleEmitter")
+		smoke.Color = ColorSequence.new(Color3.fromRGB(200, 196, 188))
+		smoke.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.3 * M),
+			NumberSequenceKeypoint.new(1, 1.0 * M),
+		})
+		smoke.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.4),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		smoke.Lifetime = NumberRange.new(0.6, 0.9)
+		smoke.Rate = 60
+		smoke.Speed = NumberRange.new(0)
+		smoke.LockedToPart = false
+		smoke.Parent = attachment
+		local flame =
+			effectPart({ Size = Vector3.new(width * 0.8, width * 0.8, width), Color = FIRE_COLOR })
+		-- At the tail (+Z, the part looks along -Z) before welding, since the weld keeps
+		-- whatever offset the two parts have; unanchored so it rides the rocket's CFrame.
+		flame.CFrame = part.CFrame * CFrame.new(0, 0, length / 2 + width / 2)
+		flame.Anchored = false
+		flame.Massless = true
+		flame.Parent = part
+		local w = Instance.new("WeldConstraint")
+		w.Part0 = part
+		w.Part1 = flame
+		w.Parent = flame
+	else
+		local a0 = Instance.new("Attachment")
+		a0.Position = Vector3.new(0, 0, length / 2)
+		a0.Parent = part
+		local a1 = Instance.new("Attachment")
+		a1.Position = Vector3.new(0, 0, -length / 2)
+		a1.Parent = part
+		local trail = Instance.new("Trail")
+		trail.Attachment0 = a0
+		trail.Attachment1 = a1
+		trail.Color = ColorSequence.new(stats.color)
+		trail.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.4),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		trail.Lifetime = 0.12
+		trail.LightEmission = 0.6
+		trail.FaceCamera = true
+		trail.WidthScale = NumberSequence.new(1)
+		trail.Parent = part
+	end
+	return part
+end
+
+local function place(flight: Flight)
+	local direction = if flight.velocity.Magnitude > 1e-3
+		then flight.velocity.Unit
+		else Vector3.new(0, 0, 1)
+	flight.part.CFrame = CFrame.lookAt(flight.position, flight.position + direction)
+end
+
+local function muzzleFlash(position: Vector3, weapon: string)
+	local size = if weapon == "Rocket" then 1.2 * M else 0.8 * M
+	local flash = effectPart({
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.one * size,
+		CFrame = CFrame.new(position),
+		Color = Color3.fromRGB(255, 220, 140),
+		Transparency = 0.1,
+	})
+	TweenService
+		:Create(flash, TweenInfo.new(0.08), { Transparency = 1, Size = Vector3.one * size * 1.5 })
+		:Play()
+	Debris:AddItem(flash, 0.1)
+end
+
+local function impact(position: Vector3, weapon: string)
+	local stats = Config.Weapons[weapon]
+	burst(position, {
+		color = ColorSequence.new(stats.color, Color3.fromRGB(255, 240, 200)),
+		count = 8,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.25 * M),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+		speed = NumberRange.new(3 * M, 7 * M),
+		lifetime = NumberRange.new(0.15, 0.3),
+		light = 1,
+		drag = 3,
+	})
+	burst(position, {
+		color = ColorSequence.new(DUST_COLOR),
+		count = 4,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.4 * M),
+			NumberSequenceKeypoint.new(1, 1.2 * M),
+		}),
+		speed = NumberRange.new(0.5 * M, 1.5 * M),
+		lifetime = NumberRange.new(0.6, 1.0),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.5),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 1 * M, 0),
+	})
+end
+
+-- A wreck keeps burning where it stands: low flames and a column of drifting smoke.
+local function burningWreck(position: Vector3)
+	local anchor = effectPart({
+		Transparency = 1,
+		Size = Vector3.new(0.2, 0.2, 0.2),
+		CFrame = CFrame.new(position + Vector3.new(0, 0.8 * M, 0)),
+	})
+	local fire = Instance.new("ParticleEmitter")
+	fire.Color = ColorSequence.new(Color3.fromRGB(255, 190, 80), Color3.fromRGB(220, 70, 20))
+	fire.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.7 * M),
+		NumberSequenceKeypoint.new(1, 0.1 * M),
+	})
+	fire.Lifetime = NumberRange.new(0.4, 0.7)
+	fire.Rate = 30
+	fire.Speed = NumberRange.new(1.5 * M, 2.5 * M)
+	fire.SpreadAngle = Vector2.new(18, 18)
+	fire.LightEmission = 0.9
+	fire.Parent = anchor
+	local smoke = Instance.new("ParticleEmitter")
+	smoke.Color = ColorSequence.new(Color3.fromRGB(40, 38, 36), Color3.fromRGB(110, 106, 100))
+	smoke.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.8 * M),
+		NumberSequenceKeypoint.new(1, 3 * M),
+	})
+	smoke.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.35),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	smoke.Lifetime = NumberRange.new(2.5, 3.5)
+	smoke.Rate = 10
+	smoke.Speed = NumberRange.new(2 * M, 3 * M)
+	smoke.SpreadAngle = Vector2.new(10, 10)
+	smoke.Acceleration = Vector3.new(0.6 * M, 0, 0.2 * M)
+	smoke.Drag = 0.6
+	smoke.Parent = anchor
+	task.delay(4.2, function()
+		fire.Enabled = false
+		smoke.Enabled = false
+	end)
+	Debris:AddItem(anchor, 8)
+end
+
+local handlers = {}
+
+function handlers.explosion(event)
+	fireball(event.position, event.radius)
+	Sounds.play("explosion", event.position)
+end
+
+function handlers.tankDeath(event)
+	fireball(event.position + Vector3.new(0, 0.6 * M, 0), 4 * M)
+	burningWreck(event.position)
+	Sounds.play("tankDeath", event.position)
+end
+
+handlers["break"] = function(event)
+	local color = event.color or DUST_COLOR
+	burst(event.position, {
+		color = ColorSequence.new(color, DUST_COLOR),
+		count = 16,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.35 * M),
+			NumberSequenceKeypoint.new(1, 0.1 * M),
+		}),
+		speed = NumberRange.new(3 * M, 7 * M),
+		lifetime = NumberRange.new(0.5, 1.0),
+		acceleration = Vector3.new(0, -12 * M, 0),
+	})
+	burst(event.position, {
+		color = ColorSequence.new(DUST_COLOR),
+		count = 8,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1 * M),
+			NumberSequenceKeypoint.new(1, 2.5 * M),
+		}),
+		speed = NumberRange.new(0.5 * M, 1.5 * M),
+		lifetime = NumberRange.new(1.2, 2.0),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.45),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 0.6 * M, 0),
+	})
+	Sounds.play("break", event.position)
+end
+
+-- Laser defense: a brief pale flash from the tank's lens to the round it vaporised.
+function handlers.laser(event)
+	local from: Vector3, to: Vector3 = event.from, event.to
+	local length = (to - from).Magnitude
+	if length < 0.1 then
+		return
+	end
+	local beam = Instance.new("Part")
+	beam.Name = "LaserFlash"
+	beam.Anchored = true
+	beam.CanCollide = false
+	beam.CanQuery = false
+	beam.CastShadow = false
+	beam.Material = Enum.Material.Neon
+	beam.Color = event.color
+	beam.Size = Vector3.new(0.12 * M, 0.12 * M, length)
+	beam.CFrame = CFrame.lookAt((from + to) / 2, to)
+	beam.Parent = workspace
+	TweenService
+		:Create(
+			beam,
+			TweenInfo.new(0.15),
+			{ Transparency = 1, Size = Vector3.new(0.02, 0.02, length) }
+		)
+		:Play()
+	Debris:AddItem(beam, 0.2)
+	impact(to, event.weapon)
+end
+
+function handlers.pickup(event)
+	burst(event.position + Vector3.new(0, 0.6 * M, 0), {
+		color = ColorSequence.new(event.color, Color3.fromRGB(220, 220, 220)),
+		count = 10,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.5 * M),
+			NumberSequenceKeypoint.new(1, 1.4 * M),
+		}),
+		speed = NumberRange.new(1 * M, 2 * M),
+		lifetime = NumberRange.new(0.6, 1.0),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.4),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 1.5 * M, 0),
+	})
+	Sounds.play("pickup", event.position)
+end
+
+function Effects.init()
+	folder = Instance.new("Folder")
+	folder.Name = "Effects"
+	folder.Parent = workspace
+
+	Net.remote("Shot").OnClientEvent:Connect(function(shot)
+		local flight: Flight = {
+			part = flightPart(shot.weapon),
+			position = shot.position,
+			velocity = shot.velocity,
+			weapon = shot.weapon,
+			age = 0,
+		}
+		place(flight)
+		flights[shot.id] = flight
+		muzzleFlash(shot.position, shot.weapon)
+		Sounds.play(if shot.weapon == "Rocket" then "rocket" else "shot", shot.position)
+	end)
+
+	Net.remote("ShotUpdate").OnClientEvent:Connect(function(update)
+		local flight = flights[update.id]
+		if flight then
+			flight.position = update.position
+			flight.velocity = update.velocity
+			place(flight)
+		end
+		Sounds.play("ricochet", update.position)
+	end)
+
+	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
+		local flight = flights[ending.id]
+		flights[ending.id] = nil
+		if flight then
+			flight.part:Destroy()
+		end
+		if ending.how ~= "expired" and ending.how ~= "zapped" and ending.weapon ~= "Rocket" then
+			impact(ending.position, ending.weapon)
+			Sounds.play("hit", ending.position)
+		end
+	end)
+
+	Net.remote("Effect").OnClientEvent:Connect(function(event)
+		local handler = handlers[event.kind]
+		if handler then
+			handler(event)
+		end
+	end)
+
+	Net.remote("Hurt").OnClientEvent:Connect(function(event)
+		if event.died then
+			Camera.shake(Config.Camera.deathShake)
+		else
+			Camera.shake(Config.Camera.hitShake * math.clamp((event.amount or 40) / 40, 0.4, 1.5))
+		end
+	end)
+
+	RunService.RenderStepped:Connect(function(dt: number)
+		for id, flight in flights do
+			flight.age += dt
+			if
+				flight.weapon == "Rocket"
+				and flight.age < Config.Combat.rocketAccelerationSeconds
+			then
+				local base = Config.Weapons.Rocket.speed
+				local top = base * Config.Combat.rocketTopSpeedMultiplier
+				local speed = base
+					+ (top - base)
+						* math.min(1, flight.age / Config.Combat.rocketAccelerationSeconds)
+				flight.velocity = flight.velocity.Unit * speed
+			end
+			flight.position += flight.velocity * dt
+			place(flight)
+			if flight.age > Config.Combat.projectileLifetime + 1 then
+				flight.part:Destroy()
+				flights[id] = nil
+			end
+		end
+	end)
+end
+
+return Effects

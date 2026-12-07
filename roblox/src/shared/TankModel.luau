@@ -1,0 +1,216 @@
+--!strict
+-- Builds a tank from parts: an invisible collision hull that carries the physics and
+-- the movers, track and deck visuals welded to it, and a turret on a Motor6D whose C0
+-- turns it. The turret's -Z, like the hull's, faces where it points.
+
+local Config = require(script.Parent.Config)
+local Driving = require(script.Parent.Driving)
+
+local M = Config.M
+local TankModel = {}
+
+local TRACK_COLOR = Color3.fromRGB(38, 38, 36)
+local METAL_COLOR = Color3.fromRGB(58, 60, 56)
+local GROUND_CLEARANCE = 0.05 * M
+-- How far the shell hitbox reaches above shell height, so a hull rocking on its
+-- suspension still meets a level shell.
+local HITBOX_MARGIN = 0.25 * M
+-- The steering's angular acceleration limit (rad/s²). Unbounded torque let two hulls
+-- spawned into each other fling apart; this still turns at full rate within a frame or
+-- two and holds the hull upright against bumps.
+local MAX_TURN_ACCELERATION = 400
+
+local function part(name: string, size: Vector3, color: Color3, material: Enum.Material?): Part
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Size = size
+	p.Color = color
+	p.Material = material or Enum.Material.SmoothPlastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.CanCollide = false
+	p.CanTouch = false
+	p.Massless = true
+	p.CastShadow = true
+	return p
+end
+
+local function weld(base: BasePart, attached: BasePart, offset: CFrame)
+	attached.CFrame = base.CFrame * offset
+	attached.Parent = base.Parent
+	local w = Instance.new("WeldConstraint")
+	w.Part0 = base
+	w.Part1 = attached
+	w.Parent = attached
+end
+
+-- The team colour, muted toward a paint a tank would wear.
+local function paint(team: Color3): Color3
+	return team:Lerp(Color3.fromRGB(70, 78, 60), 0.35)
+end
+
+function TankModel.build(
+	vehicleId: string,
+	teamIndex: number,
+	position: Vector3,
+	heading: number
+): Model
+	local stats = Config.Vehicles[vehicleId]
+	local teamColor = Config.Teams[teamIndex].color
+	local body = paint(teamColor)
+	local w, h, l = stats.width, stats.height, stats.length
+
+	local model = Instance.new("Model")
+	model.Name = stats.name
+
+	local hull = part("Hull", Vector3.new(w, h, l), body)
+	hull.Transparency = 1
+	hull.CanCollide = true
+	hull.Massless = false
+	-- Frictionless: the tracks' mover alone drives and brakes the hull.
+	local volume = w * h * l
+	hull.CustomPhysicalProperties =
+		PhysicalProperties.new(math.clamp(stats.mass * 600 / volume, 0.01, 100), 0, 0, 100, 100)
+	hull.CFrame = CFrame.new(position + Vector3.new(0, h / 2 + GROUND_CLEARANCE, 0))
+		* Driving.orientation(heading)
+	hull.Parent = model
+	model.PrimaryPart = hull
+
+	-- Shells fly level at shell height, above the lighter hulls' decks, so the hull's
+	-- footprint gets an invisible volume up past that height for shells and lane checks
+	-- to meet. It neither collides nor weighs anything, so it changes no physics.
+	local hitboxTop = math.max(h, Config.Combat.shellHeight - GROUND_CLEARANCE + HITBOX_MARGIN)
+	local hitbox = part("Hitbox", Vector3.new(w, hitboxTop, l), body)
+	hitbox.Transparency = 1
+	hitbox.CastShadow = false
+	hitbox.CanQuery = true
+	weld(hull, hitbox, CFrame.new(0, (hitboxTop - h) / 2, 0))
+
+	-- Visible lower hull between the tracks, and the deck above them.
+	local trackWidth = w * 0.24
+	weld(
+		hull,
+		part("Body", Vector3.new(w - trackWidth * 2, h * 0.7, l * 0.96), body),
+		CFrame.new(0, -h * 0.05, 0)
+	)
+	weld(
+		hull,
+		part("Deck", Vector3.new(w * 1.02, h * 0.28, l * 0.9), body),
+		CFrame.new(0, h * 0.32, l * 0.02)
+	)
+	weld(
+		hull,
+		part(
+			"Glacis",
+			Vector3.new(w * 0.9, h * 0.25, l * 0.12),
+			body:Lerp(Color3.new(0, 0, 0), 0.15)
+		),
+		CFrame.new(0, h * 0.18, -l * 0.47)
+	)
+	for _, side in { -1, 1 } do
+		local track =
+			part("Track", Vector3.new(trackWidth, h * 0.72, l), TRACK_COLOR, Enum.Material.Slate)
+		weld(hull, track, CFrame.new(side * (w / 2 - trackWidth / 2), -h * 0.12, 0))
+		-- The team's band along the fender, so sides read at a glance from above.
+		local band = part(
+			"TeamBand",
+			Vector3.new(trackWidth * 0.9, h * 0.06, l * 0.7),
+			teamColor,
+			Enum.Material.SmoothPlastic
+		)
+		weld(hull, band, CFrame.new(side * (w / 2 - trackWidth / 2), h * 0.48, 0))
+	end
+
+	local turretSize = Vector3.new(w * 0.58, h * 0.55, l * 0.42)
+	local turret = part("Turret", turretSize, body:Lerp(Color3.new(1, 1, 1), 0.06))
+	turret.Parent = model
+	local joint = Instance.new("Motor6D")
+	joint.Name = "TurretJoint"
+	joint.Part0 = hull
+	joint.Part1 = turret
+	joint.C0 = CFrame.new(0, h / 2 + turretSize.Y / 2, l * 0.06)
+	joint.Parent = hull
+	turret.CFrame = hull.CFrame * joint.C0
+
+	local hatch =
+		part("Hatch", Vector3.new(turretSize.X * 0.35, 0.12 * M, turretSize.Z * 0.35), METAL_COLOR)
+	weld(
+		turret,
+		hatch,
+		CFrame.new(turretSize.X * 0.15, turretSize.Y / 2 + 0.06 * M, turretSize.Z * 0.12)
+	)
+
+	local barrelLength = l * 0.55
+	local barrel = part(
+		"Barrel",
+		Vector3.new(0.22 * M, 0.22 * M, barrelLength),
+		METAL_COLOR,
+		Enum.Material.Metal
+	)
+	weld(turret, barrel, CFrame.new(0, 0.02 * M, -turretSize.Z / 2 - barrelLength / 2 + 0.1 * M))
+	local muzzle = Instance.new("Attachment")
+	muzzle.Name = "Muzzle"
+	muzzle.Position = Vector3.new(0, 0, -barrelLength / 2)
+	muzzle.Parent = barrel
+
+	-- The movers: planar velocity on the tracks and an upright, steered heading.
+	local root = Instance.new("Attachment")
+	root.Name = "Root"
+	root.Parent = hull
+	local drive = Instance.new("LinearVelocity")
+	drive.Name = "Drive"
+	drive.Attachment0 = root
+	drive.RelativeTo = Enum.ActuatorRelativeTo.World
+	drive.VelocityConstraintMode = Enum.VelocityConstraintMode.Plane
+	drive.PrimaryTangentAxis = Vector3.new(1, 0, 0)
+	drive.SecondaryTangentAxis = Vector3.new(0, 0, 1)
+	drive.ForceLimitMode = Enum.ForceLimitMode.Magnitude
+	drive.MaxForce = hull.Mass * Config.Driving.acceleration
+	drive.PlaneVelocity = Vector2.zero
+	drive.Parent = hull
+	local align = Instance.new("AlignOrientation")
+	align.Name = "Align"
+	align.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	align.Attachment0 = root
+	align.Responsiveness = 60
+	-- The hull's moment of inertia about its vertical axis bounds the steering torque.
+	align.MaxTorque = hull.Mass * (w * w + l * l) / 12 * MAX_TURN_ACCELERATION
+	align.CFrame = Driving.orientation(heading)
+	align.Parent = hull
+
+	model:SetAttribute("Vehicle", vehicleId)
+	model:SetAttribute("Team", teamIndex)
+	return model
+end
+
+-- Turn the turret to a world yaw, given the hull's current orientation.
+function TankModel.aim(model: Model, worldYaw: number)
+	local hull = model.PrimaryPart
+	local joint = hull and hull:FindFirstChild("TurretJoint") :: Motor6D?
+	if not hull or not joint then
+		return
+	end
+	local relative = worldYaw - Driving.headingOf(hull.CFrame)
+	joint.C0 = CFrame.new(joint.C0.Position) * CFrame.Angles(0, relative, 0)
+end
+
+-- The muzzle's world position with the turret turned to a world yaw, or the hull centre
+-- if the model lost its barrel. Computed from the joint rather than read off the barrel:
+-- the server never turns turrets (each client draws them), so its barrel points ahead.
+function TankModel.muzzle(model: Model, worldYaw: number): Vector3
+	local hull = model.PrimaryPart :: BasePart
+	local joint = hull:FindFirstChild("TurretJoint") :: Motor6D?
+	local turret = model:FindFirstChild("Turret") :: BasePart?
+	local barrel = model:FindFirstChild("Barrel")
+	local muzzle = barrel and barrel:FindFirstChild("Muzzle") :: Attachment?
+	if not joint or not turret or not muzzle then
+		return hull.Position
+	end
+	-- The barrel is welded to the turret, so the muzzle's place on the turret is fixed.
+	local onTurret = turret.CFrame:PointToObjectSpace(muzzle.WorldPosition)
+	local relative = worldYaw - Driving.headingOf(hull.CFrame)
+	local aimed = hull.CFrame * CFrame.new(joint.C0.Position) * CFrame.Angles(0, relative, 0)
+	return aimed * onTurret
+end
+
+return TankModel
