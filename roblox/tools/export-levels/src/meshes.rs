@@ -2,14 +2,182 @@
 
 use std::path::{Path, PathBuf};
 
-use sloppy_core::models::{part, tank_model};
+use glam::{DMat4, DVec3};
+use sloppy_core::models::{
+    CoverShape, TreeDetail, build_scenery, cover_model, create_arena_floor, create_spawn_pads,
+    part, tank_model,
+};
+use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::kinds::{Team, VehicleKind};
+use sloppy_core::sim::maps::{ArenaMap, MAPS};
+use sloppy_core::sim::senda_layout::SENDA_MAP;
+use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
+use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
 
-use crate::bake::{Baker, pieces};
+use crate::bake::{Baked, Baker, Piece, pieces};
 use crate::encode;
 
+/// Every map by the port's id, in its order.
+fn maps() -> [(&'static str, &'static ArenaMap); 6] {
+    [
+        ("Village", &MAPS[0]),
+        ("Harbor", &MAPS[1]),
+        ("Quarry", &MAPS[2]),
+        ("Neighborhood", &SENDA_MAP),
+        ("StressTest", &STRESS_TEST_MAP),
+        ("Superstress", &SUPERSTRESS_MAP),
+    ]
+}
+
+/// Metres per side of the squares scenery splits into, so Roblox can cull it and
+/// no chunk spans the map.
+const SCENERY_CELL: f64 = 48.0;
+
+fn shape(def: &CoverDef) -> CoverShape {
+    CoverShape {
+        kind: def.kind,
+        x: def.x,
+        z: def.z,
+        w: def.w,
+        d: def.d,
+        h: def.h,
+        color: def.color,
+        timber_join: def.timber_join,
+        house_plan: def.house_plan,
+        broken: Default::default(),
+        cracked: Default::default(),
+    }
+}
+
+/// `node` baked as one piece in its own frame (its scale kept in the mesh, which a
+/// Roblox frame cannot carry), the frame placing it: covers that share a model then
+/// share their mesh chunks.
+fn placed_piece(baker: &mut Baker, node: &sloppy_core::scene::Node) -> Vec<Piece> {
+    let (_, rotation, translation) = node.local_matrix().to_scale_rotation_translation();
+    let at_origin = sloppy_core::scene::Node {
+        position: DVec3::ZERO,
+        rotation: glam::DQuat::IDENTITY,
+        ..node.clone()
+    };
+    let mut mesh = Baked::default();
+    baker.bake_into(&at_origin, DMat4::IDENTITY, &mut mesh, &|_| false);
+    vec![Piece {
+        name: "root".into(),
+        parent: None,
+        local: DMat4::from_rotation_translation(rotation, translation),
+        mesh,
+        hidden: false,
+    }]
+}
+
+/// Each map's cover, one world-space model per cover in layout order (the order
+/// LevelData lists them).
+pub fn covers(dir: &Path) {
+    let mut baker = baker();
+    for (id, map) in maps() {
+        let mut group = encode::Group::new(&format!(
+            "{id}'s cover in layout order, each one piece placed in the world."
+        ));
+        let mut out = String::from("{\n");
+        for def in (map.layout)() {
+            let node = cover_model(&shape(&def), TreeDetail::Full);
+            out.push_str("\t\t");
+            encode::model(
+                &mut group,
+                &mut out,
+                &placed_piece(&mut baker, &node),
+                "\t\t",
+            );
+            out.push_str(",\n");
+        }
+        out.push_str("\t}");
+        group.models = out;
+        group.write(&dir.join(format!("Cover_{id}")));
+    }
+}
+
+/// Splits a world-space mesh into square cells by triangle centroid.
+fn cells(mesh: &Baked) -> Vec<Baked> {
+    let mut keys: Vec<(i64, i64)> = Vec::new();
+    for tri in mesh.indices.chunks_exact(3) {
+        let c = (mesh.positions[tri[0] as usize]
+            + mesh.positions[tri[1] as usize]
+            + mesh.positions[tri[2] as usize])
+            / 3.0;
+        let key = (
+            (c.x / SCENERY_CELL).floor() as i64,
+            (c.z / SCENERY_CELL).floor() as i64,
+        );
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys.sort();
+    keys.iter()
+        .map(|&(i, j)| {
+            mesh.filter(|c: DVec3| {
+                (c.x / SCENERY_CELL).floor() as i64 == i && (c.z / SCENERY_CELL).floor() as i64 == j
+            })
+        })
+        .collect()
+}
+
+/// Each map's scenery (ground, roads, valley, backdrops, spawn pads) as one
+/// world-space model, split into cells.
+pub fn scenery(dir: &Path) {
+    let mut baker = baker();
+    for (id, map) in maps() {
+        let mut root = match map.theme {
+            Some(theme) => build_scenery(theme).root().clone(),
+            None => {
+                // Extra levels: their floors and spawn pads (presentation's
+                // `customFloor` and `customSpawnPad`).
+                let scale = map.scale.unwrap_or(1.0);
+                let mut node = sloppy_core::scene::Node::default();
+                if let Some(kind) = map.floor {
+                    node.children.push(create_arena_floor(
+                        kind,
+                        sloppy_core::sim::data::ARENA * scale,
+                        0.0,
+                    ));
+                }
+                if let (Some(kind), Some(extent)) = (map.outer_floor, map.outer_floor_extent) {
+                    node.children.push(create_arena_floor(kind, extent, -0.02));
+                }
+                node.children.push(create_spawn_pads(scale));
+                node
+            }
+        };
+        root.visible = true;
+        let mut mesh = Baked::default();
+        baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
+        let mut group = encode::Group::new(&format!(
+            "{id}'s scenery in world space, by {SCENERY_CELL} m cells."
+        ));
+        let mut out = String::from("{\n\t\t");
+        // Each cell is its own piece so its chunks stay within the cell.
+        let mut pieces = Vec::new();
+        for cell in cells(&mesh) {
+            pieces.push(Piece {
+                name: "cell".into(),
+                parent: None,
+                local: DMat4::IDENTITY,
+                mesh: cell,
+                hidden: false,
+            });
+        }
+        encode::model(&mut group, &mut out, &pieces, "\t\t");
+        out.push_str(",\n\t}");
+        group.models = out;
+        group.write(&dir.join(format!("Scenery_{id}")));
+    }
+}
+
 pub fn baker() -> Baker {
-    Baker::new(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public")))
+    Baker::new(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../public"
+    )))
 }
 
 /// Every tank for both teams, split at the joints the port moves or chooses between.
@@ -24,12 +192,21 @@ pub fn tanks(dir: &Path) {
     };
     let mut group = encode::Group::new("The tanks by kind, then team (1 blue, 2 red).");
     let mut out = String::from("{\n");
-    for kind in [VehicleKind::Scout, VehicleKind::Balanced, VehicleKind::Heavy] {
+    for kind in [
+        VehicleKind::Scout,
+        VehicleKind::Balanced,
+        VehicleKind::Heavy,
+    ] {
         out.push_str(&format!("\t\t{kind:?} = {{\n"));
         for team in [Team::Blue, Team::Red] {
             let model = tank_model(kind, team);
             out.push_str("\t\t\t");
-            encode::model(&mut group, &mut out, &pieces(&mut baker, &model, &joints), "\t\t\t");
+            encode::model(
+                &mut group,
+                &mut out,
+                &pieces(&mut baker, &model, &joints),
+                "\t\t\t",
+            );
             out.push_str(",\n");
         }
         out.push_str("\t\t},\n");

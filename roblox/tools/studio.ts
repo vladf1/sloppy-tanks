@@ -4,11 +4,11 @@
 //   bun roblox/tools/studio.ts tools                      list the server's tools
 //   bun roblox/tools/studio.ts call <tool> '<json args>'  call one tool
 //   bun roblox/tools/studio.ts luau <file|-> [Edit|Server|Client]
-//   bun roblox/tools/studio.ts sync                       push roblox/src into the open place
+//   bun roblox/tools/studio.ts sync [--full]              push changed roblox/src scripts into the open place
 //   bun roblox/tools/studio.ts shot <out.png>             capture the viewport
 
 import { spawn } from "node:child_process";
-import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const STUDIO_MCP = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP";
@@ -156,41 +156,86 @@ function luauString(text: string): string {
   return `[${eq}[\n${text}]${eq}]`;
 }
 
-// One Luau chunk that replaces the managed roots with the files on disk.
-function syncChunk(scripts: ScriptFile[]): string {
-  const lines = [
-    "local roots = {}",
-    "local function resolve(path, className, leaf)",
-    "  local node = game:GetService(path[1])",
-    "  for i = 2, #path do",
-    "    local name = path[i]",
-    "    local child = node:FindFirstChild(name)",
-    "    local want = (i == #path and leaf) and className or 'Folder'",
-    // Only a leaf of the wrong class is replaced: existing containers on the way
-    // (services' own children such as StarterPlayerScripts) stay.
-    "    if child and i == #path and child.ClassName ~= want then child:Destroy() child = nil end",
-    "    if not child then child = Instance.new(want) child.Name = name child.Parent = node end",
-    "    node = child",
-    "  end",
-    "  return node",
-    "end",
-  ];
-  for (const target of Object.values(SERVICE_ROOTS)) {
-    const path = target.split(".");
-    lines.push(
-      `do local parent = game:GetService(${JSON.stringify(path[0])})`,
-      ...path.slice(1, -1).map((name) => `parent = parent:WaitForChild(${JSON.stringify(name)})`),
-      `local old = parent:FindFirstChild(${JSON.stringify(path.at(-1))}) if old then old:Destroy() end end`,
-    );
-  }
+const RESOLVE = [
+  "local function resolve(path, className, leaf)",
+  "  local node = game:GetService(path[1])",
+  "  for i = 2, #path do",
+  "    local name = path[i]",
+  "    local child = node:FindFirstChild(name)",
+  "    local want = (i == #path and leaf) and className or 'Folder'",
+  // Only a leaf of the wrong class is replaced: existing containers on the way
+  // (services' own children such as StarterPlayerScripts) stay, and so do a module's
+  // children when it is rewritten.
+  "    if child and i == #path and child.ClassName ~= want then",
+  "      local replacement = Instance.new(want) replacement.Name = name",
+  "      for _, kid in child:GetChildren() do kid.Parent = replacement end",
+  "      child:Destroy() replacement.Parent = node child = replacement",
+  "    end",
+  "    if not child then child = Instance.new(want) child.Name = name child.Parent = node end",
+  "    node = child",
+  "  end",
+  "  return node",
+  "end",
+];
+
+// Luau chunks that write `scripts` into the open place, at most about BATCH_CHARS of
+// source each (one huge chunk overwhelms the MCP bridge).
+const BATCH_CHARS = 4_000_000;
+function syncChunks(scripts: ScriptFile[]): string[] {
+  const chunks: string[] = [];
+  let lines: string[] = [];
+  let size = 0;
+  const flush = () => {
+    if (lines.length === 0) return;
+    chunks.push([...RESOLVE, ...lines, `return "wrote ${lines.length / 2} scripts"`].join("\n"));
+    lines = [];
+    size = 0;
+  };
   for (const script of scripts) {
+    if (size + script.source.length > BATCH_CHARS) flush();
     lines.push(
       `do local s = resolve({ ${script.path.map((name) => JSON.stringify(name)).join(", ")} }, ${JSON.stringify(script.className)}, true)`,
       `s.Source = ${luauString(script.source)} end`,
     );
+    size += script.source.length;
   }
-  lines.push(`return "synced ${scripts.length} scripts"`);
-  return lines.join("\n");
+  flush();
+  return chunks;
+}
+
+// A Luau chunk that removes scripts under the managed roots that are no longer on disk,
+// and the folders they leave empty.
+function pruneChunk(scripts: ScriptFile[]): string {
+  const keep = scripts.map((script) => JSON.stringify(script.path.join("."))).join(",\n");
+  const roots = Object.values(SERVICE_ROOTS).map((target) => JSON.stringify(target)).join(", ");
+  return [
+    `local keep = {} for _, path in { ${keep} } do keep[path] = true end`,
+    "local removed = 0",
+    "local function pathOf(instance)",
+    "  local names = {}",
+    "  while instance and instance ~= game do table.insert(names, 1, instance.Name) instance = instance.Parent end",
+    "  return table.concat(names, '.')",
+    "end",
+    `for _, target in { ${roots} } do`,
+    "  local node = game",
+    "  for name in string.gmatch(target, '[^.]+') do node = node and node:FindFirstChild(name) end",
+    "  if node then",
+    "    for _, child in node:GetDescendants() do",
+    "      if child:IsA('LuaSourceContainer') and not keep[pathOf(child)] then child:Destroy() removed += 1 end",
+    "    end",
+    "    for _, child in node:GetDescendants() do",
+    "      if child:IsA('Folder') and #child:GetDescendants() == 0 then child:Destroy() end",
+    "    end",
+    "  end",
+    "end",
+    "return 'removed ' .. removed .. ' stale scripts'",
+  ].join("\n");
+}
+
+// What the open place was last synced with, so unchanged scripts are not sent again.
+const SYNC_STATE = join(ROOT, "build", "sync-state.json");
+function hashOf(script: ScriptFile): string {
+  return `${script.className}:${Bun.hash(script.source).toString(16)}`;
 }
 
 async function main() {
@@ -212,9 +257,33 @@ async function main() {
         result = await client.call("execute_luau", { code, datamodel_type: rest[1] ?? "Edit" });
         break;
       }
-      case "sync":
-        result = await client.call("execute_luau", { code: syncChunk(collectScripts()), datamodel_type: "Edit" });
+      case "sync": {
+        // `sync --full` resends everything (after reopening the place or Studio).
+        const scripts = collectScripts();
+        let state: Record<string, string> = {};
+        if (rest[0] !== "--full") {
+          try {
+            state = JSON.parse(readFileSync(SYNC_STATE, "utf8"));
+          } catch {}
+        }
+        const changed = scripts.filter((script) => state[script.path.join(".")] !== hashOf(script));
+        for (const code of syncChunks(changed)) {
+          const written = await client.call("execute_luau", { code, datamodel_type: "Edit" });
+          if (written?.isError) {
+            console.error(textOf(written));
+            process.exitCode = 1;
+            return;
+          }
+          console.log(textOf(written));
+        }
+        result = await client.call("execute_luau", { code: pruneChunk(scripts), datamodel_type: "Edit" });
+        const next: Record<string, string> = {};
+        for (const script of scripts) next[script.path.join(".")] = hashOf(script);
+        mkdirSync(join(ROOT, "build"), { recursive: true });
+        writeFileSync(SYNC_STATE, JSON.stringify(next));
+        console.log(`${changed.length} of ${scripts.length} scripts changed`);
         break;
+      }
       case "shot": {
         result = await client.call("screen_capture", rest[1] ? JSON.parse(rest[1]) : {});
         const image = (result?.content ?? []).find((part: any) => part.type === "image");

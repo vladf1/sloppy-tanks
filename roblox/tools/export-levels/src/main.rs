@@ -5,8 +5,8 @@ use std::fmt::Write;
 
 mod bake;
 mod encode;
-mod meshes;
 mod ground;
+mod meshes;
 mod models;
 mod neighborhood;
 
@@ -107,6 +107,8 @@ fn main() {
     if let Some(at) = args.iter().position(|arg| arg == "--meshes") {
         let dir = std::path::PathBuf::from(&args[at + 1]);
         meshes::tanks(&dir);
+        meshes::covers(&dir);
+        meshes::scenery(&dir);
         return;
     }
     if std::env::args().any(|arg| arg == "--model-stats") {

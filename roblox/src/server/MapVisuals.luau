@@ -1,0 +1,128 @@
+--!strict
+-- The original's look for each map: its scenery (ground, roads, valley, backdrops,
+-- spawn pads) and its cover, baked from the Rust models into Meshes/Scenery_<map> and
+-- Meshes/Cover_<map>. The server builds a map's meshes once (`prepare`, yielding) as
+-- data-model content that replicates to clients; afterwards `placeScenery` and
+-- `dressCover` clone them without yielding. The port's own ground and cover parts stay
+-- for collision and hit tests, hidden once the original's stand in for them.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local MeshData = require(Shared.MeshData)
+
+local MapVisuals = {}
+
+local preparing: { [string]: boolean } = {}
+
+local function group(kind: string, mapId: string): MeshData.Group?
+	local module = Shared.Meshes:FindFirstChild(kind .. "_" .. mapId)
+	return if module then require(module :: ModuleScript) :: any else nil
+end
+
+-- Builds `mapId`'s scenery and cover meshes; yields. Calls made while another
+-- preparation of the same map runs return at once.
+function MapVisuals.prepare(mapId: string)
+	if preparing[mapId] then
+		return
+	end
+	preparing[mapId] = true
+	local started = os.clock()
+	for _, kind in { "Scenery", "Cover" } do
+		local meshes = group(kind, mapId)
+		if meshes then
+			MeshData.prepare(meshes)
+		end
+	end
+	print(string.format("MapVisuals: %s ready in %.1f s", mapId, os.clock() - started))
+end
+
+function MapVisuals.ready(mapId: string): boolean
+	local scenery = group("Scenery", mapId)
+	local cover = group("Cover", mapId)
+	return (scenery == nil or MeshData.ready(scenery)) and (cover == nil or MeshData.ready(cover))
+end
+
+local function hide(container: Instance)
+	for _, child in container:GetDescendants() do
+		if child:IsA("BasePart") or child:IsA("Decal") then
+			(child :: any).Transparency = 1
+		end
+	end
+end
+
+-- Clones every piece of `model` into `parent`, anchored, placed by `place` (the
+-- model's frame in the world). Returns the parts.
+local function clone(
+	meshes: MeshData.Group,
+	model: MeshData.Model,
+	place: CFrame,
+	parent: Instance
+): { MeshPart }
+	local parts = {}
+	local frames = MeshData.restFrames(model)
+	for index, piece in model do
+		for _, chunk in piece.chunks do
+			local part, center = MeshData.part(meshes, chunk)
+			if part then
+				part.Anchored = true
+				part.CFrame = place * frames[index] * CFrame.new(center)
+				part.Parent = parent
+				table.insert(parts, part)
+			end
+		end
+	end
+	return parts
+end
+
+-- Puts the map's scenery into `parent` and hides the port's own ground drawing in
+-- `ground`. Returns false, changing nothing, until the meshes are ready.
+function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instance): boolean
+	local meshes = group("Scenery", mapId)
+	if not meshes or not MapVisuals.ready(mapId) or parent:FindFirstChild("Scenery") then
+		return false
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "Scenery"
+	for _, model in meshes.models do
+		clone(meshes, model, CFrame.identity, folder)
+	end
+	folder.Parent = parent
+	hide(ground)
+	return true
+end
+
+-- Dresses cover `coverId` (its model built and placed) in the original's model and
+-- hides its stand-in parts. Returns false, changing nothing, until the meshes are ready.
+function MapVisuals.dressCover(mapId: string, coverId: number, model: Model): boolean
+	local meshes = group("Cover", mapId)
+	local coverModel = meshes and meshes.models[coverId]
+	if
+		not meshes
+		or not coverModel
+		or not MapVisuals.ready(mapId)
+		or model:GetAttribute("Dressed")
+	then
+		return false
+	end
+	model:SetAttribute("Dressed", true)
+	local standIns = {}
+	for _, child in model:GetDescendants() do
+		if child:IsA("BasePart") then
+			table.insert(standIns, child)
+		end
+	end
+	local parts = clone(meshes, coverModel, CFrame.identity, model)
+	if #parts == 0 then
+		return false
+	end
+	for _, part in standIns do
+		part.Transparency = 1
+	end
+	for _, part in parts do
+		part.CollisionGroup = "Cover"
+	end
+	return true
+end
+
+return MapVisuals

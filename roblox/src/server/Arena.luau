@@ -9,6 +9,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Look = require(Shared.Look)
+local MapVisuals = require(script.Parent.MapVisuals)
 local Net = require(Shared.Net)
 
 local M = Config.M
@@ -206,7 +207,12 @@ function grounds.Superstress(parent: Instance): (Color3, Enum.Material)
 	return Color3.fromRGB(104, 134, 72), Enum.Material.Grass
 end
 
-local function buildGround(parent: Instance, map: Layout.MapInfo)
+local function buildGround(folder: Instance, map: Layout.MapInfo)
+	-- Everything the port draws for the ground sits in one folder, which the original's
+	-- scenery hides once it is in place.
+	local parent = Instance.new("Folder")
+	parent.Name = "Ground"
+	parent.Parent = folder
 	local theme = Arena.themes[map.id]
 	local paintGround = if theme and theme.ground then theme.ground else nil
 	local color, material
@@ -701,6 +707,7 @@ local function coverModel(id: number, def: Layout.Cover): Model
 	end
 	model:SetAttribute("CoverId", id)
 	model:SetAttribute("Kind", def.kind)
+	MapVisuals.dressCover(Arena.map.id, id, model)
 	return model
 end
 
@@ -750,6 +757,27 @@ function Arena.build(mapId: string)
 	Arena.folder = folder
 	Arena.coverFolder = coverFolder
 	Arena.debrisFolder = debrisFolder
+	local ground = folder:FindFirstChild("Ground") :: Instance
+	if not MapVisuals.placeScenery(map.id, folder, ground) then
+		-- The first round on a map builds its meshes, then dresses what still stands.
+		task.spawn(function()
+			MapVisuals.prepare(map.id)
+			if Arena.folder ~= folder then
+				return
+			end
+			MapVisuals.placeScenery(map.id, folder, ground)
+			for _, cover in Arena.covers do
+				if cover.alive then
+					MapVisuals.dressCover(map.id, cover.id, cover.model)
+				end
+			end
+		end)
+	end
+end
+
+-- Builds a map's meshes ahead of its round (the next map in the rotation); yields.
+function Arena.prepare(mapId: string)
+	MapVisuals.prepare(mapId)
 end
 
 -- The playable square's half size in studs for the map that is up.
@@ -867,9 +895,14 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		stump.CollisionGroup = "Cover"
 		stumps[cover] = stump
 		local pieces = {}
+		local dressed = cover.model:GetAttribute("Dressed") == true
 		for _, child in cover.model:GetChildren() do
 			if child:IsA("BasePart") and child.Name ~= "Hitbox" then
-				table.insert(pieces, child)
+				if dressed and child.Transparency >= 1 then
+					child:Destroy()
+				else
+					table.insert(pieces, child)
+				end
 			end
 		end
 		local root = pieces[1]
@@ -894,9 +927,14 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	end
 
 	local pieces = {}
+	local dressed = cover.model:GetAttribute("Dressed") == true
 	for _, child in cover.model:GetDescendants() do
 		if child:IsA("BasePart") then
 			if child.Name == "Hitbox" then
+				continue
+			end
+			if dressed and child.Transparency >= 1 then
+				child:Destroy()
 				continue
 			end
 			local outward = (child.Position - center) * Vector3.new(1, 0, 1)

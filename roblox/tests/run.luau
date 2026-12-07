@@ -377,6 +377,53 @@ test("every spawn and pickup is reachable by the largest hull", function()
 	end)
 end)
 
+-- Meshes ---------------------------------------------------------------------------
+
+-- MeshData reaches for AssetService only when it builds a mesh.
+GLOBALS.game = {
+	GetService = function()
+		return {}
+	end,
+}
+GLOBALS.buffer = buffer
+
+test("every exported mesh chunk decodes to the size its header gives", function()
+	local MeshData = shared("MeshData")
+	local meshes = `{ROOT}/src/shared/Meshes`
+	if not fs.isDir(meshes) then
+		print("      (no Meshes/: run `bun roblox/tools/export-levels.ts`)")
+		return
+	end
+	local checked = 0
+	for _, name in fs.readDir(meshes) do
+		local group = load(`{meshes}/{name}/init.luau`)
+		for id, refs in group.chunks do
+			local segments = {}
+			for i = 1, #refs, 2 do
+				local data = load(string.format("%s/%s/Data_%03d.luau", meshes, name, refs[i]))
+				table.insert(segments, data[refs[i + 1]])
+			end
+			local bytes = MeshData.decode(table.concat(segments))
+			check(
+				MeshData.size(bytes) == buffer.len(bytes),
+				`{name} chunk {id}: header says {MeshData.size(bytes)} bytes, has {buffer.len(bytes)}`
+			)
+			checked += 1
+		end
+		for _, model in (if name == "Tanks" then {} else group.models) do
+			for _, piece in model do
+				for _, chunk in piece.chunks do
+					check(
+						group.chunks[chunk] ~= nil,
+						`{name}: piece {piece.name} names chunk {chunk}`
+					)
+				end
+			end
+		end
+	end
+	check(checked > 0, "some chunks")
+end)
+
 -- Run ------------------------------------------------------------------------------
 
 local failed = 0

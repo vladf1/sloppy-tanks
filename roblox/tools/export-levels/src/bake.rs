@@ -38,8 +38,10 @@ impl Baked {
         let mut out = Baked::default();
         let mut remap: HashMap<u32, u32> = HashMap::new();
         for tri in self.indices.chunks_exact(3) {
-            let centroid =
-                (self.positions[tri[0] as usize] + self.positions[tri[1] as usize] + self.positions[tri[2] as usize]) / 3.0;
+            let centroid = (self.positions[tri[0] as usize]
+                + self.positions[tri[1] as usize]
+                + self.positions[tri[2] as usize])
+                / 3.0;
             if !keep(centroid) {
                 continue;
             }
@@ -85,12 +87,82 @@ impl Baked {
 }
 
 pub fn srgb_to_linear(c: f64) -> f64 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 pub fn linear_to_srgb(c: f64) -> f64 {
     let c = c.max(0.0);
-    if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The original's vehicle paint shader (`vehicle_paint.wgsl`) paints its team colour
+/// itself from the material's params and the vertex data `tank_surfaces.rs` writes
+/// (the blue channel codes paint or trim and a value, plus 1 for markings and 2 for
+/// lamp lenses); the bake paints the same clean colour into the vertices.
+enum PaintMode {
+    Paint { paint: DVec3, trim: DVec3 },
+    Flat(DVec3),
+}
+
+const MARKING_WHITE: u32 = 0xdce7ee;
+const LAMP_LENS: u32 = 0xe8dcc0;
+/// The paint shader's dark link steel for track belts.
+const BELT_STEEL: u32 = 0x3b3934;
+/// `tank_surfaces.rs` `VALUE_RANGE`.
+const VALUE_RANGE: f64 = 1.45;
+
+fn paint_mode(material: &Material) -> Option<PaintMode> {
+    let sloppy_core::scene::Effect::Custom { name, params } = &material.effect else {
+        return None;
+    };
+    if *name != sloppy_core::models::VEHICLE_PAINT_EFFECT || params.len() < 16 {
+        return None;
+    }
+    let rgb = |at: usize| {
+        DVec3::new(
+            params[at] as f64,
+            params[at + 1] as f64,
+            params[at + 2] as f64,
+        )
+    };
+    match params[15] as i32 {
+        1 => Some(PaintMode::Paint {
+            paint: rgb(0),
+            trim: rgb(4),
+        }),
+        2 => Some(PaintMode::Flat(rgb(0))),
+        3 => Some(PaintMode::Flat(hex_linear(BELT_STEEL))),
+        _ => None,
+    }
+}
+
+impl PaintMode {
+    fn color(&self, vertex: Option<&[f32; 3]>) -> Option<DVec3> {
+        match self {
+            PaintMode::Flat(color) => Some(*color),
+            PaintMode::Paint { paint, trim } => {
+                let code = vertex?[2] as f64;
+                if code >= 2.0 {
+                    return Some(hex_linear(LAMP_LENS));
+                }
+                if code >= 1.0 {
+                    return Some(hex_linear(MARKING_WHITE));
+                }
+                let is_paint = code >= 0.5;
+                let fraction = if is_paint { code - 0.5 } else { code };
+                let value = fraction * 2.0 * VALUE_RANGE;
+                Some(if is_paint { *paint } else { *trim } * value)
+            }
+        }
+    }
 }
 
 fn hex_linear(hex: u32) -> DVec3 {
@@ -180,7 +252,11 @@ pub struct Baker {
 
 impl Baker {
     pub fn new(public: PathBuf) -> Baker {
-        Baker { public, textures: HashMap::new(), skip_translucent: true }
+        Baker {
+            public,
+            textures: HashMap::new(),
+            skip_translucent: true,
+        }
     }
 
     fn texture(&mut self, reference: &TextureRef) -> Option<&Texture> {
@@ -248,10 +324,16 @@ impl Baker {
             let flip_y = map.flip_y;
             if let Some(texture) = self.texture(map) {
                 let (w, h, _) = texture.levels[0];
-                let uv = |i: usize| DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64) * repeat + offset;
+                let uv = |i: usize| {
+                    DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64) * repeat + offset
+                };
                 let mut footprint = vec![0.0f64; count];
                 for tri in indices.chunks_exact(3) {
-                    let (a, b, c) = (uv(tri[0] as usize), uv(tri[1] as usize), uv(tri[2] as usize));
+                    let (a, b, c) = (
+                        uv(tri[0] as usize),
+                        uv(tri[1] as usize),
+                        uv(tri[2] as usize),
+                    );
                     let span = ((b - a) * DVec2::new(w as f64, h as f64))
                         .length()
                         .max(((c - a) * DVec2::new(w as f64, h as f64)).length())
@@ -268,7 +350,13 @@ impl Baker {
             }
         }
 
+        let paint = paint_mode(material);
         let color_of = |i: usize| {
+            if let Some(paint) = &paint {
+                if let Some(color) = paint.color(mesh.colors.get(i)) {
+                    return color;
+                }
+            }
             let mut color = base * texel_color[i];
             if vertex_colors {
                 let c = mesh.colors[i];
@@ -300,14 +388,19 @@ impl Baker {
             for i in 0..count {
                 let n = mesh.normals[i];
                 out.positions.push(positions[i]);
-                out.normals.push((normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64)).normalize_or_zero());
+                out.normals.push(
+                    (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                        .normalize_or_zero(),
+                );
                 out.colors.push(color_of(i));
             }
             for tri in indices.chunks_exact(3) {
                 if mirrored {
-                    out.indices.extend([start + tri[0], start + tri[2], start + tri[1]]);
+                    out.indices
+                        .extend([start + tri[0], start + tri[2], start + tri[1]]);
                 } else {
-                    out.indices.extend([start + tri[0], start + tri[1], start + tri[2]]);
+                    out.indices
+                        .extend([start + tri[0], start + tri[1], start + tri[2]]);
                 }
             }
         }
@@ -325,7 +418,13 @@ impl Baker {
 
     /// Bakes `node` and its subtree in `parent`'s frame into `out`, leaving out
     /// subtrees `stop` claims (named joints baked as their own pieces).
-    pub fn bake_into(&mut self, node: &Node, parent: DMat4, out: &mut Baked, stop: &dyn Fn(&Node) -> bool) {
+    pub fn bake_into(
+        &mut self,
+        node: &Node,
+        parent: DMat4,
+        out: &mut Baked,
+        stop: &dyn Fn(&Node) -> bool,
+    ) {
         if !node.visible {
             return;
         }
@@ -335,7 +434,13 @@ impl Baker {
                 match &drawable.instances {
                     Some(instances) => {
                         for instance in instances {
-                            self.bake_mesh(&drawable.mesh, &drawable.material, world * instance.matrix, instance.color, out);
+                            self.bake_mesh(
+                                &drawable.mesh,
+                                &drawable.material,
+                                world * instance.matrix,
+                                instance.color,
+                                out,
+                            );
                         }
                     }
                     None => self.bake_mesh(&drawable.mesh, &drawable.material, world, None, out),
@@ -364,13 +469,28 @@ pub struct Piece {
 
 /// Splits `root` at every node `split` names into pieces, the root first.
 pub fn pieces(baker: &mut Baker, root: &Node, split: &dyn Fn(&str) -> bool) -> Vec<Piece> {
-    let mut out = vec![Piece { name: "root".into(), parent: None, local: DMat4::IDENTITY, mesh: Baked::default(), hidden: false }];
+    let mut out = vec![Piece {
+        name: "root".into(),
+        parent: None,
+        local: DMat4::IDENTITY,
+        mesh: Baked::default(),
+        hidden: false,
+    }];
     let stop = |node: &Node| split(&node.name);
     let mut root_mesh = Baked::default();
     // The root node's own transform stays in its piece, like any other.
     baker.bake_into(root, DMat4::IDENTITY, &mut root_mesh, &stop);
     out[0].mesh = root_mesh;
-    collect_joints(baker, root, DMat4::IDENTITY, 0, DMat4::IDENTITY, &mut out, split, true);
+    collect_joints(
+        baker,
+        root,
+        DMat4::IDENTITY,
+        0,
+        DMat4::IDENTITY,
+        &mut out,
+        split,
+        true,
+    );
     out
 }
 
@@ -396,7 +516,13 @@ fn collect_joints(
         let mut mesh = Baked::default();
         let stop = |n: &Node| split(&n.name);
         // Bake the joint's children in the joint's own frame (its drawable too).
-        let joint_only = Node { position: DVec3::ZERO, rotation: glam::DQuat::IDENTITY, scale: DVec3::ONE, visible: true, ..node.clone() };
+        let joint_only = Node {
+            position: DVec3::ZERO,
+            rotation: glam::DQuat::IDENTITY,
+            scale: DVec3::ONE,
+            visible: true,
+            ..node.clone()
+        };
         baker.bake_into(&joint_only, DMat4::IDENTITY, &mut mesh, &stop);
         // Undo the joint's own scale in its frame: Roblox frames carry none, so the
         // mesh keeps it.

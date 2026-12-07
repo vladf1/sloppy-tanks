@@ -1,12 +1,16 @@
 //! Packs baked meshes into the compact binary the Roblox port's `MeshData` decodes,
-//! base64 in a Luau string. Little endian:
+//! base64 in a Luau string. Positions, normals and colours are separate tables that
+//! triangle corners index, as an EditableMesh stores them, so flat shading and
+//! vertex colours cost no duplicated positions. Little endian:
 //!
-//! - u32 vertex count, u32 triangle count
+//! - u32 counts of positions, normals, colours and triangles
 //! - f32 × 3 bounds minimum, f32 × 3 quantization step (metres)
-//! - u16 × 3 per vertex: position, `min + q * step`
-//! - i8 × 3 per vertex: normal × 127
-//! - u8 × 3 per vertex: sRGB colour
-//! - u16 × 3 per triangle: vertex indices, counter-clockwise from the front
+//! - u16 × 3 per position: `min + q * step`
+//! - i8 × 3 per normal: normal × 127
+//! - u8 × 3 per colour: sRGB
+//! - per triangle, counter-clockwise from the front: three position indices (u16),
+//!   three normal indices and three colour indices, each u8 when its table has at
+//!   most 256 entries, else u16
 
 use std::fmt::Write;
 
@@ -19,18 +23,60 @@ const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
 pub fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
         out.push(BASE64[(n >> 18) as usize & 63] as char);
         out.push(BASE64[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { BASE64[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { BASE64[n as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            BASE64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
 
+/// Indexes values by their exact bytes, in first-seen order.
+struct Table<K: std::hash::Hash + Eq + Copy> {
+    index: std::collections::HashMap<K, u32>,
+    values: Vec<K>,
+}
+
+impl<K: std::hash::Hash + Eq + Copy> Table<K> {
+    fn new() -> Self {
+        Table {
+            index: std::collections::HashMap::new(),
+            values: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, key: K) -> u32 {
+        let next = self.values.len() as u32;
+        *self.index.entry(key).or_insert_with(|| {
+            self.values.push(key);
+            next
+        })
+    }
+}
+
+fn push_index(out: &mut Vec<u8>, index: u32, wide: bool) {
+    if wide {
+        out.extend((index as u16).to_le_bytes());
+    } else {
+        out.push(index as u8);
+    }
+}
+
 pub fn encode(mesh: &Baked) -> Vec<u8> {
-    assert!(mesh.positions.len() <= 65535, "a chunk holds at most 65535 vertices");
     let mut min = DVec3::splat(f64::INFINITY);
     let mut max = DVec3::splat(f64::NEG_INFINITY);
     for p in &mesh.positions {
@@ -38,28 +84,66 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
         max = max.max(*p);
     }
     let step = ((max - min) / 65535.0).max(DVec3::splat(1e-6));
+    let mut positions = Table::new();
+    let mut normals = Table::new();
+    let mut colors = Table::new();
+    let mut corners = Vec::with_capacity(mesh.indices.len());
+    for &i in &mesh.indices {
+        let i = i as usize;
+        let q = ((mesh.positions[i] - min) / step)
+            .round()
+            .clamp(DVec3::ZERO, DVec3::splat(65535.0));
+        let n = (mesh.normals[i] * 127.0)
+            .round()
+            .clamp(DVec3::splat(-127.0), DVec3::splat(127.0));
+        let byte = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
+        let c = mesh.colors[i];
+        corners.push((
+            positions.add([q.x as u16, q.y as u16, q.z as u16]),
+            normals.add([n.x as i8, n.y as i8, n.z as i8]),
+            colors.add([byte(c.x), byte(c.y), byte(c.z)]),
+        ));
+    }
+    assert!(
+        positions.values.len() <= 65535,
+        "a chunk holds at most 65535 positions"
+    );
+    assert!(normals.values.len() <= 65535 && colors.values.len() <= 65535);
     let mut out = Vec::new();
-    out.extend((mesh.positions.len() as u32).to_le_bytes());
-    out.extend((mesh.triangle_count() as u32).to_le_bytes());
+    for count in [
+        positions.values.len(),
+        normals.values.len(),
+        colors.values.len(),
+        mesh.triangle_count(),
+    ] {
+        out.extend((count as u32).to_le_bytes());
+    }
     for v in [min.x, min.y, min.z, step.x, step.y, step.z] {
         out.extend((v as f32).to_le_bytes());
     }
-    for p in &mesh.positions {
-        let q = ((*p - min) / step).round().clamp(DVec3::ZERO, DVec3::splat(65535.0));
-        out.extend((q.x as u16).to_le_bytes());
-        out.extend((q.y as u16).to_le_bytes());
-        out.extend((q.z as u16).to_le_bytes());
+    for p in &positions.values {
+        for v in p {
+            out.extend(v.to_le_bytes());
+        }
     }
-    for n in &mesh.normals {
-        let q = (*n * 127.0).round().clamp(DVec3::splat(-127.0), DVec3::splat(127.0));
-        out.extend([q.x as i8 as u8, q.y as i8 as u8, q.z as i8 as u8]);
+    for n in &normals.values {
+        out.extend([n[0] as u8, n[1] as u8, n[2] as u8]);
     }
-    for c in &mesh.colors {
-        let byte = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
-        out.extend([byte(c.x), byte(c.y), byte(c.z)]);
+    for c in &colors.values {
+        out.extend(c);
     }
-    for i in &mesh.indices {
-        out.extend((*i as u16).to_le_bytes());
+    let wide_normals = normals.values.len() > 256;
+    let wide_colors = colors.values.len() > 256;
+    for tri in corners.chunks_exact(3) {
+        for corner in tri {
+            out.extend((corner.0 as u16).to_le_bytes());
+        }
+        for corner in tri {
+            push_index(&mut out, corner.1, wide_normals);
+        }
+        for corner in tri {
+            push_index(&mut out, corner.2, wide_colors);
+        }
     }
     out
 }
@@ -106,6 +190,8 @@ pub struct Group {
     current_segments: usize,
     /// Per chunk, its segments as (data module, segment) pairs, 1-based.
     chunks: Vec<Vec<(usize, usize)>>,
+    /// Chunk ids by their encoding, so a mesh repeated across models is stored once.
+    seen: std::collections::HashMap<Vec<u8>, usize>,
     /// The `models` table's Luau.
     pub models: String,
 }
@@ -118,6 +204,7 @@ impl Group {
             current: String::new(),
             current_segments: 0,
             chunks: Vec::new(),
+            seen: std::collections::HashMap::new(),
             models: String::new(),
         }
     }
@@ -131,7 +218,11 @@ impl Group {
 
     /// Stores one chunk's mesh and returns its 1-based id.
     pub fn chunk(&mut self, mesh: &Baked) -> usize {
-        let text = base64(&encode(mesh));
+        let bytes = encode(mesh);
+        if let Some(&id) = self.seen.get(&bytes) {
+            return id;
+        }
+        let text = base64(&bytes);
         let mut refs = Vec::new();
         let mut rest = text.as_str();
         while !rest.is_empty() {
@@ -147,6 +238,7 @@ impl Group {
             refs.push((self.modules.len() + 1, self.current_segments));
         }
         self.chunks.push(refs);
+        self.seen.insert(bytes, self.chunks.len());
         self.chunks.len()
     }
 
@@ -181,7 +273,9 @@ impl Group {
         for (i, module) in self.modules.iter().enumerate() {
             std::fs::write(
                 dir.join(format!("Data_{:03}.luau", i + 1)),
-                format!("-- GENERATED mesh data (see init.luau): do not edit.\nreturn {{\n{module}}}\n"),
+                format!(
+                    "-- GENERATED mesh data (see init.luau): do not edit.\nreturn {{\n{module}}}\n"
+                ),
             )
             .unwrap();
         }
@@ -197,7 +291,9 @@ pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str
             out,
             "{indent}\t{{ name = {:?}, parent = {}, cframe = {}, chunks = {{",
             piece.name,
-            piece.parent.map_or("nil".to_string(), |p| (p + 1).to_string()),
+            piece
+                .parent
+                .map_or("nil".to_string(), |p| (p + 1).to_string()),
             cframe(piece.local)
         )
         .unwrap();
@@ -205,7 +301,11 @@ pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str
             let id = group.chunk(&chunk);
             write!(out, " {id},").unwrap();
         }
-        out.push_str(if piece.hidden { " }, hidden = true },\n" } else { " } },\n" });
+        out.push_str(if piece.hidden {
+            " }, hidden = true },\n"
+        } else {
+            " } },\n"
+        });
     }
     write!(out, "{indent}}}").unwrap();
 }

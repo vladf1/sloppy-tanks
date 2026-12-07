@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use glam::DMat4;
-use sloppy_core::models::{CoverShape, MapTheme, TreeDetail, build_scenery, cover_model, tank_model};
+use sloppy_core::models::{
+    CoverShape, MapTheme, TreeDetail, build_scenery, cover_model, tank_model,
+};
 use sloppy_core::scene::{Effect, Node};
 use sloppy_core::sim::kinds::{Team, VehicleKind};
 use sloppy_core::sim::maps::MAPS;
@@ -37,7 +39,10 @@ fn walk(node: &Node, parent: DMat4, stats: &mut Stats) {
         };
         *stats.effects.entry(effect).or_default() += triangles;
         for texture in material.map.iter() {
-            *stats.textures.entry(format!("{:?}", texture.source)).or_default() += 1;
+            *stats
+                .textures
+                .entry(format!("{:?}", texture.source))
+                .or_default() += 1;
         }
     }
     for child in &node.children {
@@ -61,10 +66,22 @@ fn print(label: &str, stats: &Stats) {
 }
 
 pub fn report() {
-    for kind in [VehicleKind::Scout, VehicleKind::Balanced, VehicleKind::Heavy] {
-        print(&format!("tank {kind:?}"), &measure(&tank_model(kind, Team::Red)));
+    for kind in [
+        VehicleKind::Scout,
+        VehicleKind::Balanced,
+        VehicleKind::Heavy,
+    ] {
+        print(
+            &format!("tank {kind:?}"),
+            &measure(&tank_model(kind, Team::Red)),
+        );
     }
-    for theme in [MapTheme::Village, MapTheme::Harbor, MapTheme::Quarry, MapTheme::Neighborhood] {
+    for theme in [
+        MapTheme::Village,
+        MapTheme::Harbor,
+        MapTheme::Quarry,
+        MapTheme::Neighborhood,
+    ] {
         let scenery = build_scenery(theme);
         print(&format!("scenery {theme:?}"), &measure(scenery.root()));
     }
