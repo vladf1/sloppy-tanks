@@ -26,6 +26,7 @@ local HudKit = require(script.Parent.HudKit)
 local HudMenus = require(script.Parent.HudMenus)
 local HudPanel = require(script.Parent.HudPanel)
 local HudScore = require(script.Parent.HudScore)
+local WorldHud = require(script.Parent.WorldHud)
 
 local hex = HudKit.hex
 local create = HudKit.create
@@ -58,8 +59,6 @@ local DEATH_LINE_SECONDS = 1
 -- Name tags (hud.rs `name_tags`) and the bars over tanks (presentation/hud.rs).
 local TAG_WIDTH = 120
 local TAG_TYPE = 14
-local SHIELD_INK = hex(0x6fe6ff)
-local SPAWN_INK = HudKit.GOLD_HOT
 -- First person's kill feed keeps this many lines (hud.rs `kill_feed`), and the toolbar's
 -- first button is its eye.
 local COCKPIT_FEED_LINES = 2
@@ -239,80 +238,38 @@ local function onRoundOver(result)
 	end)
 end
 
--- Name tags and hull bars over tanks ------------------------------------------------
+-- Name tags over tanks ----------------------------------------------------------------
 
--- A tank's bar (presentation/hud.rs): green, orange or red by its share, never its team's
--- colour; the team shows in the pointer under it. Names show over other players'
--- tanks only, as the original's name tags do; fill bots and the viewer wear none.
+-- Names show over other players' tanks only, as the original's name tags do; fill bots
+-- and the viewer wear none. The bars under them are WorldHud's (presentation/hud.rs),
+-- and a name fades with its tank's bar behind cover.
 local function nameplate(model: Model)
 	local hull = model.PrimaryPart
 	if not hull or nameplates[model] then
 		return
 	end
 	local team = model:GetAttribute("Team") or 1
-	local own = model:GetAttribute("OwnerUserId") == player.UserId
-	local named = not own and not model:GetAttribute("IsBot")
 	local board = create("BillboardGui", {
 		Name = "Nameplate",
 		Adornee = hull,
 		AlwaysOnTop = true,
-		Size = UDim2.fromOffset(TAG_WIDTH, 40),
+		Size = UDim2.fromOffset(TAG_WIDTH, 18),
 		StudsOffsetWorldSpace = Vector3.new(0, 3.2 * Config.M, 0),
 		MaxDistance = 400,
 		ResetOnSpawn = false,
 		-- Billboards draw from PlayerGui, not from inside a ScreenGui.
 		Parent = gui.Parent,
 	})
-	if named then
-		HudKit.shadowed({
-			Position = UDim2.fromOffset(0, 0),
-			Size = UDim2.new(1, 0, 0, 18),
-			FontFace = HudKit.BOLD,
-			TextSize = TAG_TYPE,
-			TextColor3 = HudKit.mix(HudKit.teamColor(team), HudKit.WHITE, 0.55),
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Text = model:GetAttribute("DisplayName") or "",
-			Parent = board,
-		}, 1.5, 0.6)
-	end
-	local back = create("Frame", {
-		Name = "Back",
-		BackgroundColor3 = hex(0x0a1428),
-		BackgroundTransparency = 0.25,
-		Position = UDim2.new(0.2, 0, 0, 22),
-		Size = UDim2.new(0.6, 0, 0, 6),
-		Parent = board,
-	}, { HudKit.corner(2), HudKit.stroke(HudKit.BLACK, 1, 0.5) })
-	create("Frame", {
-		Name = "Fill",
-		BackgroundColor3 = HudKit.HEALTHY,
+	HudKit.shadowed({
+		Position = UDim2.fromOffset(0, 0),
 		Size = UDim2.fromScale(1, 1),
-		Parent = back,
-	}, { HudKit.corner(2) })
-	create("Frame", {
-		Name = "Shield",
-		BackgroundColor3 = SHIELD_INK,
-		Position = UDim2.new(0, 0, 1, 2),
-		Size = UDim2.fromOffset(0, 2),
-		Parent = back,
-	})
-	create("Frame", {
-		Name = "Spawn",
-		AnchorPoint = Vector2.new(0, 1),
-		BackgroundColor3 = SPAWN_INK,
-		Position = UDim2.fromOffset(0, -2),
-		Size = UDim2.fromOffset(0, 2),
-		Parent = back,
-	})
-	-- The team's pointer under the bar.
-	create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0),
-		BackgroundColor3 = HudKit.teamColor(team),
-		Position = UDim2.new(0.5, 0, 1, 5),
-		Rotation = 45,
-		Size = UDim2.fromOffset(5, 5),
-		Parent = back,
-	})
+		FontFace = HudKit.BOLD,
+		TextSize = TAG_TYPE,
+		TextColor3 = HudKit.mix(HudKit.teamColor(team), HudKit.WHITE, 0.55),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = model:GetAttribute("DisplayName") or "",
+		Parent = board,
+	}, 1.5, 0.6)
 	nameplates[model] = board
 end
 
@@ -320,7 +277,12 @@ local function updateNameplates()
 	local folder = workspace:FindFirstChild("Tanks")
 	if folder then
 		for _, model in folder:GetChildren() do
-			if model:IsA("Model") and not model:GetAttribute("Wreck") then
+			if
+				model:IsA("Model")
+				and not model:GetAttribute("Wreck")
+				and not model:GetAttribute("IsBot")
+				and model:GetAttribute("OwnerUserId") ~= player.UserId
+			then
 				nameplate(model)
 			end
 		end
@@ -330,33 +292,15 @@ local function updateNameplates()
 			board:Destroy()
 			nameplates[model] = nil
 		else
-			-- The camera flies through the player's own bar on the way into the turret.
-			if model:GetAttribute("OwnerUserId") == player.UserId then
-				board.Enabled = FirstPerson.seatBlend == 0
+			local _, fade = WorldHud.tagPoint(model)
+			board.Enabled = fade > 0.01
+			for _, label in board:GetDescendants() do
+				if label:IsA("TextLabel") then
+					-- The drop shadow keeps its own 0.6 under the fade.
+					local opacity = if label.TextColor3 == HudKit.BLACK then 0.6 else 1
+					label.TextTransparency = 1 - opacity * fade
+				end
 			end
-			local back = board:FindFirstChild("Back") :: Frame
-			local ratio = math.clamp(
-				(model:GetAttribute("Health") or 0)
-					/ math.max(1, model:GetAttribute("MaxHealth") or 1),
-				0,
-				1
-			)
-			local fill = back:FindFirstChild("Fill") :: Frame
-			fill.Size = UDim2.fromScale(ratio, 1)
-			local tone = HudKit.hullTone(ratio)
-			fill.BackgroundColor3 = if tone == "critical"
-				then HudKit.CRITICAL
-				elseif tone == "damaged" then HudKit.WARNING
-				else HudKit.HEALTHY
-			local shield = back:FindFirstChild("Shield") :: Frame
-			shield.Size = UDim2.new(
-				math.clamp((model:GetAttribute("Shield") or 0) / Config.Combat.shieldCapacity, 0, 1),
-				0,
-				0,
-				2
-			)
-			local spawn = back:FindFirstChild("Spawn") :: Frame
-			spawn.Size = UDim2.new(if model:GetAttribute("Protected") then 1 else 0, 0, 0, 2)
 		end
 	end
 end

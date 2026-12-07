@@ -18,6 +18,7 @@ local Controls = require(script.Parent.Controls)
 local Effects = require(script.Parent.Effects)
 local FirstPerson = require(script.Parent.FirstPerson)
 local Hud = require(script.Parent.Hud)
+local WorldHud = require(script.Parent.WorldHud)
 
 local player = Players.LocalPlayer
 local Input = Net.remote("Input")
@@ -97,6 +98,7 @@ end
 Hud.init()
 Effects.init()
 Camera.init()
+WorldHud.init()
 
 RunService.Heartbeat:Connect(function(dt: number)
 	if not ownAlive() then
