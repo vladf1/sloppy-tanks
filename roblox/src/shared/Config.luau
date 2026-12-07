@@ -345,11 +345,6 @@ Config.Camera = {
 	kickFrequency = 15,
 	kickDamping = 0.55,
 	maxKickOffset = 0.35,
-	-- Effects.luau calls Camera.shake(hitShake × clamp(damage / 40, 0.4, 1.5)) and
-	-- Camera.shake(deathShake): 40 × hurtTraumaPerDamage gives the original's trauma per
-	-- hit point between 16 and 60 damage. Camera.hurt and Camera.destroyed are exact.
-	hitShake = 40 * 0.008,
-	deathShake = 0.6,
 }
 
 return Config

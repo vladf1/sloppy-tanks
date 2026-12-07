@@ -460,9 +460,9 @@ function Effects.init()
 
 	Net.remote("Hurt").OnClientEvent:Connect(function(event)
 		if event.died then
-			Camera.shake(Config.Camera.deathShake)
+			Camera.destroyed()
 		else
-			Camera.shake(Config.Camera.hitShake * math.clamp((event.amount or 40) / 40, 0.4, 1.5))
+			Camera.hurt(event.amount or 0, event.from)
 		end
 	end)
 
