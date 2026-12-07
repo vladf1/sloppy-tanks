@@ -309,17 +309,47 @@ Config.Teams = {
 }
 
 -- The overhead camera: fixed on the player's tank at about 52 degrees, default zoom
--- 34 m, looking straight at it. No lean, lag or automatic zoom (AGENTS.md).
+-- 34 m, looking straight at it. No lean, lag or automatic zoom (AGENTS.md). Metres,
+-- seconds and radians, as in crates/render/src/presentation/view_settings.rs `CAMERA`
+-- and `CAMERA_FEEL` and camera_rig.rs; Camera.luau converts with M.
 Config.Camera = {
-	pitch = math.rad(52),
-	distance = 34 * M,
-	minDistance = 20 * M,
-	maxDistance = 60 * M,
-	zoomStep = 3 * M,
-	-- Shake only when the viewer is hit or destroyed, and never roll.
-	hitShake = 0.6,
-	deathShake = 1.6,
-	shakeDecay = 3,
+	-- Vertical field of view in degrees (`CAMERA.field_of_view`; the original's
+	-- PerspectiveCamera takes it as fov_y, like Roblox's Camera.FieldOfView).
+	fieldOfView = 43,
+	-- "Zoom" is not the eye's distance: the eye sits zoom × (0, height, back) from the
+	-- followed point (camera_rig.rs OVERHEAD_HEIGHT and OVERHEAD_BACK), atan(0.93 /
+	-- 0.72) = 52.3 degrees down and zoom × 1.176 away.
+	zoom = 34,
+	minZoom = 17,
+	maxZoom = 52,
+	height = 0.93,
+	back = 0.72,
+	zoomStep = 2, -- per Shift + wheel notch (presentation/input.rs `ZOOM_STEP`)
+	-- The followed point stands this high over the tank's ground position (FOLLOW_HEIGHT).
+	followHeight = 0.7,
+	-- The overview frames the arena's centre (at the ground) from ARENA × 1.8, and a
+	-- larger map from as much further as it is larger (OVERVIEW_ZOOM, `frame_map`).
+	overviewZoom = 60 * 1.8,
+	-- Shake only when the viewer is hit or destroyed, and never roll (`CAMERA_FEEL`):
+	-- trauma 0..1 decays linearly; the shake grows with its square.
+	traumaDecay = 2,
+	shakeAngles = { yaw = 0.007, pitch = 0.007 }, -- radians at full trauma
+	shakeFrequency = 9, -- Hz of the two-sine noise
+	shakeChannelSpacing = 37.1,
+	hurtTraumaPerDamage = 0.008,
+	maxHurtTrauma = 0.45,
+	deathTrauma = 0.6,
+	-- A hit also kicks the camera along the shot (m/s) on a spring (rad/s, damping ratio)
+	-- that never carries it more than `maxKickOffset` metres.
+	hurtKick = 3.5,
+	kickFrequency = 15,
+	kickDamping = 0.55,
+	maxKickOffset = 0.35,
+	-- Effects.luau calls Camera.shake(hitShake × clamp(damage / 40, 0.4, 1.5)) and
+	-- Camera.shake(deathShake): 40 × hurtTraumaPerDamage gives the original's trauma per
+	-- hit point between 16 and 60 damage. Camera.hurt and Camera.destroyed are exact.
+	hitShake = 40 * 0.008,
+	deathShake = 0.6,
 }
 
 return Config

@@ -1,24 +1,399 @@
 --!strict
--- Each map's light, sky and atmosphere. (Placeholder until it is ported from the
--- original's crates/render/src/presentation/theme.rs.)
+-- Each map's light, sky and atmosphere, ported from the original's
+-- crates/render/src/presentation/theme.rs (`theme_look`, `theme_atmosphere`,
+-- `senda_atmosphere`) and the shaders that use them: standard.wgsl `shade_standard`
+-- (sun, sky fill, ground bounce), common.wgsl `haze_weights` (aerial haze) and
+-- output.wgsl (exposure, filmic curve, grade, bloom). The server calls Look.apply on
+-- every map build; Lighting and its children replicate to the clients.
+--
+-- How the original lights a surface (Three's conventions: colours are sRGB hex decoded
+-- to linear, intensities multiply them, the diffuse BRDF divides by π):
+--   radiance = albedo / π × (sunColor × sunIntensity × max(n·l, 0) × shadow
+--                            + hemisphere(fillGround → fillColor) × fillIntensity)
+--              + albedo × bounce (faces the sun misses)
+-- and Roblox's (its forward shader: Lamp0 is the sun, Lamp1 the opposite light, colours
+-- sRGB decoded to linear, no π):
+--   radiance = albedo × (Brightness × sunColor × max(n·l, 0) × shadow
+--                        + Brightness × ColorShift_Bottom × max(-n·l, 0)
+--                        + OutdoorAmbient × skyVisibility + Ambient)
+-- so Brightness takes the original's sun / π, OutdoorAmbient + Ambient its sky fill / π
+-- on an upward face (the ground, roofs and decks most of an overhead frame shows) and
+-- ColorShift_Bottom its ground bounce. Roblox derives the sun's own colour from the
+-- time of day, which takes the place of the original's warm key (see Look.apply).
+--
+-- Not mapped, for want of a Roblox equivalent: the original's drawn sky (gradient,
+-- clouds, ridges; neither gameplay camera sees the sky: the overhead one looks 52
+-- degrees down through a 21.5-degree half field of view), cloud shadows, the sky rim
+-- light, the dome's directional fill (walls get a third of the sky), the fill's turn to
+-- neutral grey in sunlight, contact-hardening shadow penumbrae, its ambient occlusion
+-- (Roblox's Future lighting occludes OutdoorAmbient by itself), the grade's hue-specific
+-- steps (lime grass deepened, orange earth calmed, red hulls kept from pink), split
+-- toning, sharpening and dithering.
+
+local Lighting = game:GetService("Lighting")
 
 local Look = {}
 
-function Look.apply(_mapId: string)
-	local Lighting = game:GetService("Lighting")
-	Lighting.ClockTime = 14.5
-	Lighting.Brightness = 2.5
+type Theme = {
+	-- theme.rs `ThemeLook`: where the sun stands seen from the arena centre (metres,
+	-- x/z as the port's X/Z, y up), its colour and intensity, and the hemisphere fill.
+	sunPosition: Vector3,
+	sunColor: number,
+	sunIntensity: number,
+	fillColor: number,
+	fillGround: number,
+	fillIntensity: number,
+	-- `Atmosphere`: the sky's horizon (what thick haze becomes) times its intensity,
+	-- the cool aerial tint thin haze shifts toward, the exposure and the sun's halo.
+	horizon: number,
+	skyIntensity: number,
+	aerial: number,
+	exposure: number,
+	-- `Haze`: extinction per metre near the ground and where it begins, the most it
+	-- hides, the far layer's extinction and start, the sunward glow and the low mist.
+	hazeDensity: number,
+	hazeStart: number,
+	hazeMax: number,
+	farDensity: number,
+	farStart: number,
+	sunScatter: number,
+	mist: number,
+	-- `Ground::bounce`: share of the sun's brightness reaching shade off the ground.
+	bounce: number,
+	-- `Grade`: saturation, vibrance (extra saturation for muted colours) and contrast.
+	saturation: number,
+	vibrance: number,
+	contrast: number,
+}
+
+-- Pine Village: a crisp, clear late morning (theme.rs `Theme::Village`). Extra levels
+-- (`Theme::Custom`) take this look.
+local VILLAGE: Theme = {
+	sunPosition = Vector3.new(-45, 46, 28),
+	sunColor = 0xffeacc,
+	sunIntensity = 4.0,
+	fillColor = 0x9eb6da,
+	fillGround = 0x8c8c5e,
+	fillIntensity = 1.8,
+	horizon = 0xc6dcee,
+	skyIntensity = 1.15,
+	aerial = 0x86a4c8,
+	exposure = 1.06,
+	hazeDensity = 0.0016,
+	hazeStart = 55,
+	hazeMax = 0.8,
+	farDensity = 0.009,
+	farStart = 135,
+	sunScatter = 0.3,
+	mist = 0.2,
+	bounce = 0.08,
+	saturation = 1.15,
+	vibrance = 0.4,
+	contrast = 1.1,
+}
+
+-- Harbor Havoc: a low, golden late afternoon over a cool sea.
+local HARBOR: Theme = {
+	sunPosition = Vector3.new(-50, 30, 38),
+	sunColor = 0xffcf9c,
+	sunIntensity = 3.9,
+	fillColor = 0xa0b2cc,
+	fillGround = 0x8e8a82,
+	fillIntensity = 1.85,
+	horizon = 0xe2dcd4,
+	skyIntensity = 1.15,
+	aerial = 0x7c9cc4,
+	exposure = 1.15,
+	hazeDensity = 0.0009,
+	hazeStart = 55,
+	hazeMax = 0.8,
+	farDensity = 0.009,
+	farStart = 125,
+	sunScatter = 0.3,
+	mist = 0.18,
+	bounce = 0.08,
+	saturation = 1.18,
+	vibrance = 0.4,
+	contrast = 1.1,
+}
+
+-- Dusty Dig: a bright, hot desert day under a raking sun.
+local QUARRY: Theme = {
+	sunPosition = Vector3.new(-50, 34, 29),
+	sunColor = 0xffeedc,
+	sunIntensity = 4.1,
+	fillColor = 0x9cb4da,
+	fillGround = 0xbc8862,
+	fillIntensity = 1.55,
+	horizon = 0xd6dde4,
+	skyIntensity = 1.1,
+	aerial = 0xb69c86,
+	exposure = 0.86,
+	hazeDensity = 0.0013,
+	hazeStart = 55,
+	hazeMax = 0.78,
+	farDensity = 0.0026,
+	farStart = 110,
+	sunScatter = 0.45,
+	mist = 0.16,
+	bounce = 0.1,
+	saturation = 1.12,
+	vibrance = 0.3,
+	contrast = 1.1,
+}
+
+-- The Neighborhood (Senda): the village's sky fill under an early-afternoon autumn sun
+-- (SENDA_SUN, SENDA_FILL, SENDA_FILL_GROUND) and `senda_atmosphere`'s warmer haze.
+local SENDA: Theme = table.clone(VILLAGE)
+SENDA.sunPosition = Vector3.new(-42, 52, 36)
+SENDA.sunColor = 0xffe8cc
+SENDA.sunIntensity = 4.1
+SENDA.fillGround = 0xa08e74
+SENDA.horizon = 0xdcd8cc
+SENDA.aerial = 0x92a2bc
+SENDA.hazeDensity = 0.0018
+SENDA.farDensity = 0.007
+SENDA.sunScatter = 0.4
+
+local THEMES: { [string]: Theme } = {
+	Village = VILLAGE,
+	Harbor = HARBOR,
+	Quarry = QUARRY,
+	Neighborhood = SENDA,
+}
+
+-- The share of the sky fill that still reaches the deepest crease: the original's
+-- ambient occlusion never takes more than 55% of the light (output.wgsl
+-- OCCLUSION_FLOOR). Roblox's Ambient lights every surface and OutdoorAmbient only
+-- those that see the sky, so this share of the fill goes to Ambient and the rest to
+-- OutdoorAmbient: open ground takes the whole fill, a hull's underside this share.
+local OCCLUSION_FLOOR = 0.45
+-- Gameplay cameras look steeply down, through which the original thins its haze to
+-- this share (common.wgsl STEEP_RAY_RESIDUAL); and the far haze never hides more than
+-- FAR_HAZE_MOST of a surface.
+local STEEP_RAY_RESIDUAL = 0.3
+local FAR_HAZE_MOST = 0.78
+-- Roblox's Atmosphere.Density has no published extinction law. It is set to the share
+-- of the original's haze a gameplay camera sees on ground this far from its eye, the
+-- far side of the overview: the arena stays clear, the backdrop takes a faint tint.
+local HAZE_REFERENCE_DISTANCE = 200
+-- Atmosphere.Haze and Glare run 0..10 where the original's mist and sunward glow run
+-- 0..1.
+local ATMOSPHERE_SCALE = 10
+-- Vibrance lifts only muted colours in sunlight (output.wgsl `grade`): about half its
+-- strength at the chroma of sunlit grass or dirt, over about half an overhead frame.
+-- ColorCorrectionEffect has one saturation for everything, so it takes this share.
+local VIBRANCE_SHARE = 0.25
+-- Glossy finishes reflect the sky at this strength (standard.wgsl ATMOSPHERE_REFLECTION);
+-- matte ones not at all, which Roblox's materials decide by their own roughness.
+local SKY_REFLECTION = 0.45
+-- Bloom only what is hotter than sunlit white: emissives, fire and the sun (theme.rs
+-- `BLOOM`, strength and threshold in linear scene units, before exposure).
+local BLOOM_STRENGTH = 0.12
+local BLOOM_THRESHOLD = 3.0
+-- Roblox's default bloom spread (pixels): the original's chain reaches a few tank
+-- lengths, from a quarter to a sixteenth of the canvas.
+local BLOOM_SIZE = 24
+-- Roblox's default: the original's 3×3 tent gives penumbrae about 20 cm wide.
+local SHADOW_SOFTNESS = 0.2
+-- How far the sun may miss the original's direction, degrees, before Look warns.
+local SUN_TOLERANCE = 0.5
+
+local function toLinear(channel: number): number
+	return if channel <= 0.04045 then channel / 12.92 else ((channel + 0.055) / 1.055) ^ 2.4
+end
+
+local function toSrgb(channel: number): number
+	local c = math.clamp(channel, 0, 1)
+	return if c <= 0.0031308 then c * 12.92 else 1.055 * c ^ (1 / 2.4) - 0.055
+end
+
+-- An sRGB hex colour in linear light, times `scale` (color.rs `hex_to_linear_scaled`).
+local function linear(hex: number, scale: number?): Vector3
+	local s = scale or 1
+	local r = bit32.extract(hex, 16, 8) / 255
+	local g = bit32.extract(hex, 8, 8) / 255
+	local b = bit32.extract(hex, 0, 8) / 255
+	return Vector3.new(toLinear(r), toLinear(g), toLinear(b)) * s
+end
+
+-- A linear colour as the sRGB Color3 Roblox's lighting properties take.
+local function color(value: Vector3): Color3
+	return Color3.new(toSrgb(value.X), toSrgb(value.Y), toSrgb(value.Z))
+end
+
+local function luminance(value: Vector3): number
+	return value.X * 0.2126 + value.Y * 0.7152 + value.Z * 0.0722
+end
+
+-- The original's haze over ground `distance` metres from the eye (common.wgsl
+-- `haze_weights` at ground height outside the arena square), 0..1.
+local function hazeAmount(theme: Theme, distance: number): number
+	local near = theme.hazeDensity * math.max(distance - theme.hazeStart, 0)
+	local farTravel = math.max(distance - theme.farStart, 0)
+	local far = theme.farDensity * farTravel * farTravel / (farTravel + 40)
+	local nearAmount = math.min(1 - math.exp(-near), theme.hazeMax)
+	local farAmount = (1 - math.exp(-far)) * FAR_HAZE_MOST
+	return math.min(1 - (1 - nearAmount) * (1 - farAmount), theme.hazeMax)
+end
+
+-- Roblox places the sun by ClockTime and GeographicLatitude (with the Earth's tilt);
+-- rather than lean on an unpublished formula, search for the pair whose
+-- Lighting:GetSunDirection() matches the original's: a grid, then a pattern search.
+-- The original sets its sun by direction alone, and Roblox reaches every direction at
+-- least as high above the horizon as its tilt.
+local SUN_GRID_LATITUDE = 5
+local SUN_GRID_CLOCK = 0.25
+local SUN_FINEST_CLOCK = 1e-4
+local SUN_MOST_MOVES = 2000
+local sunSettings: { [string]: { clock: number, latitude: number, miss: number } } = {}
+
+local function placeSun(toward: Vector3)
+	local key = tostring(toward)
+	local found = sunSettings[key]
+	if not found then
+		local target = toward.Unit
+		local bestClock, bestLatitude, bestAlignment = 12, 0, -math.huge
+		local function try(clock: number, latitude: number): boolean
+			clock %= 24
+			latitude = math.clamp(latitude, -90, 90)
+			Lighting.ClockTime = clock
+			Lighting.GeographicLatitude = latitude
+			local alignment = Lighting:GetSunDirection():Dot(target)
+			if alignment > bestAlignment then
+				bestClock, bestLatitude, bestAlignment = clock, latitude, alignment
+				return true
+			end
+			return false
+		end
+		for latitude = -90, 90, SUN_GRID_LATITUDE do
+			for clock = 0, 24 - SUN_GRID_CLOCK, SUN_GRID_CLOCK do
+				try(clock, latitude)
+			end
+		end
+		local clockStep, latitudeStep = SUN_GRID_CLOCK, SUN_GRID_LATITUDE
+		local moves = 0
+		while clockStep > SUN_FINEST_CLOCK and moves < SUN_MOST_MOVES do
+			moves += 1
+			local moved = try(bestClock + clockStep, bestLatitude)
+				or try(bestClock - clockStep, bestLatitude)
+				or try(bestClock, bestLatitude + latitudeStep)
+				or try(bestClock, bestLatitude - latitudeStep)
+			if not moved then
+				clockStep /= 2
+				latitudeStep /= 2
+			end
+		end
+		found = {
+			clock = bestClock,
+			latitude = bestLatitude,
+			miss = math.deg(math.acos(math.clamp(bestAlignment, -1, 1))),
+		}
+		sunSettings[key] = found
+		if found.miss > SUN_TOLERANCE then
+			warn(string.format("Look: the sun misses the original's by %.2f degrees", found.miss))
+		end
+	end
+	Lighting.ClockTime = found.clock
+	Lighting.GeographicLatitude = found.latitude
+end
+
+-- Lighting's child of `className` (Roblox draws only one Atmosphere and one Sky), made
+-- if missing.
+local function child(className: string): any
+	local existing = Lighting:FindFirstChildOfClass(className)
+	if existing then
+		return existing
+	end
+	local made = Instance.new(className)
+	made.Parent = Lighting
+	return made
+end
+
+function Look.apply(mapId: string)
+	local theme = THEMES[mapId] or VILLAGE
+
+	-- The sun: Roblox's sun at the original's direction (`sun_position` toward the
+	-- target at the origin). Its light, the original's sun / π, gives Brightness its
+	-- luminance; Roblox's own time-of-day sun colour supplies the warmth (warmer for
+	-- the harbor's lower sun, as the original's is), so ColorShift_Top stays black.
+	placeSun(theme.sunPosition)
+	local brightness = luminance(linear(theme.sunColor, theme.sunIntensity / math.pi))
+	Lighting.Brightness = brightness
+	Lighting.ColorShift_Top = Color3.new(0, 0, 0)
 	Lighting.GlobalShadows = true
-	Lighting.EnvironmentDiffuseScale = 0.6
-	Lighting.EnvironmentSpecularScale = 0.4
-	Lighting.Ambient = Color3.fromRGB(90, 90, 96)
-	Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 132)
-	local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere") or Instance.new("Atmosphere")
-	atmosphere.Density = 0.22
-	atmosphere.Haze = 0.6
-	atmosphere.Color = Color3.fromRGB(200, 210, 220)
-	atmosphere.Decay = Color3.fromRGB(110, 120, 130)
-	atmosphere.Parent = Lighting
+	Lighting.ShadowSoftness = SHADOW_SOFTNESS
+
+	-- The sky fill on an upward face: fillColor × fillIntensity / π.
+	local fill = linear(theme.fillColor, theme.fillIntensity / math.pi)
+	Lighting.OutdoorAmbient = color(fill * (1 - OCCLUSION_FLOOR))
+	Lighting.Ambient = color(fill * OCCLUSION_FLOOR)
+	-- OutdoorAmbient carries the whole sky fill; Roblox's sky-derived fill would add a
+	-- second one.
+	Lighting.EnvironmentDiffuseScale = 0
+	Lighting.EnvironmentSpecularScale = SKY_REFLECTION
+
+	-- Ground bounce (gpu/mod.rs `atmosphere_uniform` `bounce`): the ground fill's hue at
+	-- `bounce` × the sun's luminance / π, in full on a wall the sun misses. Roblox's
+	-- opposite light reaches such a wall at cos(sun elevation) × Brightness.
+	local ground = linear(theme.fillGround, theme.fillIntensity)
+	local sunLevel = luminance(linear(theme.sunColor, theme.sunIntensity))
+	local bounce = ground / math.max(luminance(ground), 1e-4) * (theme.bounce * sunLevel / math.pi)
+	local across = math.sqrt(1 - theme.sunPosition.Unit.Y ^ 2)
+	Lighting.ColorShift_Bottom = color(bounce / (brightness * across))
+
+	-- The output: exposure in stops; the filmic curve lands scene mid grey 0.18 on
+	-- display 0.26 (`TONE` mid), about where an ACES fit does, so Roblox's own tone
+	-- mapper stands in for it.
+	Lighting.ExposureCompensation = math.log(theme.exposure, 2)
+
+	-- Aerial haze. The original's atmosphere replaces its linear fog, as Roblox's
+	-- Atmosphere does; thick haze takes the sky's horizon, thin haze away from the sun
+	-- the cool aerial tint (`haze_tint_over`), so Color is the horizon and Decay (the
+	-- hue away from the sun) the aerial tint. Offset 0 melts the distance into the sky
+	-- as the original's far fade does.
+	Lighting.FogStart = 0
+	Lighting.FogEnd = 100000
+	local atmosphere = child("Atmosphere")
+	atmosphere.Density = hazeAmount(theme, HAZE_REFERENCE_DISTANCE) * STEEP_RAY_RESIDUAL
+	atmosphere.Offset = 0
+	atmosphere.Color = color(linear(theme.horizon, theme.skyIntensity))
+	atmosphere.Decay = color(linear(theme.aerial, theme.skyIntensity))
+	atmosphere.Haze = theme.mist * ATMOSPHERE_SCALE * STEEP_RAY_RESIDUAL
+	atmosphere.Glare = theme.sunScatter * ATMOSPHERE_SCALE
+
+	-- A plain sky (Roblox's default skybox; the original draws its own, which no
+	-- gameplay camera sees) with the sun shown, as the original draws its disc.
+	local sky = child("Sky")
+	sky.CelestialBodiesShown = true
+	sky.StarCount = 0
+
+	-- The grade (output.wgsl `grade`): saturation with vibrance's share, contrast about
+	-- mid grey, no tint (the highlights' warm toning, at most 8-12% on the brightest
+	-- tenth of a frame, is left out), no lift, gain or vignette.
+	local grade = child("ColorCorrectionEffect")
+	grade.Enabled = true
+	grade.Brightness = 0
+	grade.Contrast = theme.contrast - 1
+	grade.Saturation = theme.saturation * (1 + theme.vibrance * VIBRANCE_SHARE) - 1
+	grade.TintColor = Color3.new(1, 1, 1)
+
+	local bloom = child("BloomEffect")
+	bloom.Enabled = true
+	bloom.Intensity = BLOOM_STRENGTH
+	bloom.Threshold = BLOOM_THRESHOLD
+	bloom.Size = BLOOM_SIZE
+
+	-- The original has no sun rays, depth of field or blur over the field.
+	for _, other in Lighting:GetChildren() do
+		if
+			other:IsA("SunRaysEffect")
+			or other:IsA("DepthOfFieldEffect")
+			or other:IsA("BlurEffect")
+		then
+			other.Enabled = false
+		end
+	end
 end
 
 return Look

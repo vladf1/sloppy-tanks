@@ -21,8 +21,7 @@
     },
     "Lighting": {
       "$properties": {
-        "ClockTime": 14.5,
-        "Brightness": 2.5,
+        "Technology": "Future",
         "GlobalShadows": true
       }
     }

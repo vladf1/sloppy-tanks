@@ -9,6 +9,7 @@ local Config = require(Shared.Config)
 local Net = require(Shared.Net)
 
 local Arena = require(script.Parent.Arena)
+local MapVisuals = require(script.Parent.MapVisuals)
 local Tanks = require(script.Parent.Tanks)
 
 local M = Config.M
@@ -28,6 +29,23 @@ Pickups.list = {} :: { Supply }
 
 local WOOD = Color3.fromRGB(122, 94, 58)
 local STEEL = Color3.fromRGB(74, 82, 64)
+
+-- Where the signal smoke leaves the original's drop: its grenade by the pallet's
+-- corner (`SMOKE_MARKER` × `SUPPLY_SCALE`), metres.
+local SMOKE_MARKER = Vector3.new(1.1, 0.35, -0.82) * 1.2
+
+-- Dresses a stand-in crate in the original's pallet and load once their meshes are
+-- built, moving its signal smoke to the drop's grenade.
+local function dress(model: Model)
+	local box = model.PrimaryPart :: BasePart
+	local place = CFrame.new(box.Position.X, 0, box.Position.Z) * box.CFrame.Rotation
+	if MapVisuals.dressPickup(model:GetAttribute("Kind"), model, place) then
+		local attachment = box:FindFirstChildOfClass("Attachment")
+		if attachment then
+			attachment.WorldPosition = (place * CFrame.new(SMOKE_MARKER * M)).Position
+		end
+	end
+end
 
 local function crate(kind: string, at: Vector3): Model
 	local stats = Config.Pickups[kind]
@@ -82,16 +100,25 @@ local function crate(kind: string, at: Vector3): Model
 	smoke.Parent = attachment
 	model.PrimaryPart = box
 	model:SetAttribute("Kind", kind)
+	dress(model)
 	return model
 end
 
 local function setVisible(supply: Supply, visible: boolean)
 	for _, child in supply.model:GetDescendants() do
-		if child:IsA("BasePart") then
+		if child:IsA("BasePart") and not child:GetAttribute("StandIn") then
 			child.Transparency = if visible then 0 else 1
 		elseif child:IsA("ParticleEmitter") then
 			child.Enabled = visible
 		end
+	end
+end
+
+-- Builds the drops' meshes (yields), then dresses the crates already on the field.
+function Pickups.prepare()
+	MapVisuals.preparePickups()
+	for _, supply in Pickups.list do
+		dress(supply.model)
 	end
 end
 

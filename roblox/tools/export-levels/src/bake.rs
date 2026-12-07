@@ -131,7 +131,11 @@ fn paint_mode(material: &Material) -> Option<PaintMode> {
         // (`water.wgsl`, `WaterSettings`); seen from the overhead camera the creek
         // reads as the sky's blue over its deep green, the harbor basin darker.
         let creek = params.first().is_some_and(|height| *height < -2.4);
-        return Some(PaintMode::Flat(hex_linear(if creek { CREEK_WATER } else { HARBOR_WATER })));
+        return Some(PaintMode::Flat(hex_linear(if creek {
+            CREEK_WATER
+        } else {
+            HARBOR_WATER
+        })));
     }
     if *name != sloppy_core::models::VEHICLE_PAINT_EFFECT || params.len() < 16 {
         return None;
@@ -258,6 +262,9 @@ pub struct Baker {
     /// Drop drawables that only make sense with the original's shaders: transparent
     /// cards, additive glows, decals. Opaque geometry only.
     pub skip_translucent: bool,
+    /// The instance data's `xy` for the `pickup-face` effect: where the kind's atlas
+    /// tile lies from the first one (`pickup_tile_offset`).
+    pub pickup_tile: [f32; 2],
 }
 
 impl Baker {
@@ -266,6 +273,7 @@ impl Baker {
             public,
             textures: HashMap::new(),
             skip_translucent: true,
+            pickup_tile: [0.0, 0.0],
         }
     }
 
@@ -326,6 +334,7 @@ impl Baker {
         // Mip level per vertex: the texture's texels across the triangles round it,
         // so a wall's brick averages out and an atlas cell keeps its colour.
         let map = material.map.clone().filter(|_| mesh.uvs.len() == count);
+        let tile = DVec2::new(self.pickup_tile[0] as f64, self.pickup_tile[1] as f64);
         let mut texel_color: Vec<DVec3> = vec![DVec3::ONE; count];
         if let Some(map) = &map {
             let repeat = DVec2::new(map.repeat[0] as f64, map.repeat[1] as f64);
@@ -334,8 +343,16 @@ impl Baker {
             let flip_y = map.flip_y;
             if let Some(texture) = self.texture(map) {
                 let (w, h, _) = texture.levels[0];
+                // `pickup_face.wgsl`: kind faces map to the first tile and move into
+                // the instance's.
+                let pickup = matches!(&material.effect,
+                    sloppy_core::scene::Effect::Custom { name, .. } if *name == sloppy_core::models::PICKUP_FACE_EFFECT);
                 let uv = |i: usize| {
-                    DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64) * repeat + offset
+                    let mut uv = DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64);
+                    if pickup && uv.x < 0.25 && uv.y > 0.75 {
+                        uv += tile;
+                    }
+                    uv * repeat + offset
                 };
                 let mut footprint = vec![0.0f64; count];
                 for tri in indices.chunks_exact(3) {

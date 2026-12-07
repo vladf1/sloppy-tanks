@@ -125,4 +125,45 @@ function MapVisuals.dressCover(mapId: string, coverId: number, model: Model): bo
 	return true
 end
 
+-- The pickups' drops (Meshes/Pickups): built once with the first map, small enough
+-- to build alongside it.
+local function pickups(): MeshData.Group?
+	local module = Shared.Meshes:FindFirstChild("Pickups")
+	return if module then require(module :: ModuleScript) :: any else nil
+end
+
+-- Builds the pickups' meshes; yields.
+function MapVisuals.preparePickups()
+	local meshes = pickups()
+	if meshes then
+		MeshData.prepare(meshes)
+	end
+end
+
+-- Dresses a supply drop of `kind` (its stand-in model placed at `place`, standing on
+-- the ground) in the original's pallet and load, hiding the stand-ins. Returns false,
+-- changing nothing, until the meshes are ready.
+function MapVisuals.dressPickup(kind: string, model: Model, place: CFrame): boolean
+	local meshes = pickups()
+	local drop = meshes and meshes.models[kind]
+	if not meshes or not drop or not MeshData.ready(meshes) or model:GetAttribute("Dressed") then
+		return false
+	end
+	local standIns = {}
+	for _, child in model:GetDescendants() do
+		if child:IsA("BasePart") then
+			table.insert(standIns, child)
+		end
+	end
+	if #clone(meshes, drop, place, model) == 0 then
+		return false
+	end
+	model:SetAttribute("Dressed", true)
+	for _, part in standIns do
+		part.Transparency = 1
+		part:SetAttribute("StandIn", true)
+	end
+	return true
+end
+
 return MapVisuals

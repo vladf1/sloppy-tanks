@@ -109,6 +109,7 @@ fn main() {
         meshes::tanks(&dir);
         meshes::covers(&dir);
         meshes::scenery(&dir);
+        meshes::pickups(&dir);
         return;
     }
     if std::env::args().any(|arg| arg == "--model-stats") {

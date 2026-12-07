@@ -23,6 +23,7 @@ Tanks.init()
 -- The original's tank meshes build in the background; tanks spawned before they are
 -- ready keep their stand-in parts.
 task.spawn(TankVisuals.prepare, Tanks.folder)
+task.spawn(Pickups.prepare)
 Match.init()
 
 local Input = Net.remote("Input")

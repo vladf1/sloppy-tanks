@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use glam::{DMat4, DVec3};
 use sloppy_core::models::{
-    CoverShape, TreeDetail, build_scenery, cover_model, create_arena_floor, create_spawn_pads,
-    part, tank_model,
+    CoverShape, LOAD_SCALE, PALLET_HEIGHT, SUPPLY_SCALE, TreeDetail, build_scenery, cover_model,
+    create_arena_floor, create_spawn_pads, part, pickup_cube, pickup_pallet, pickup_tile_offset,
+    tank_model,
 };
 use sloppy_core::sim::arena::CoverDef;
-use sloppy_core::sim::kinds::{Team, VehicleKind};
+use sloppy_core::sim::kinds::{PickupKind, Team, VehicleKind};
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
 use sloppy_core::sim::senda_layout::SENDA_MAP;
 use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
@@ -214,4 +215,53 @@ pub fn tanks(dir: &Path) {
     out.push_str("\t}");
     group.models = out;
     group.write(&dir.join("Tanks"));
+}
+
+/// Every pickup kind's drop as the original stands it (`View::add_pickup`): the
+/// pallet at `SUPPLY_SCALE` and the load `LOAD_SCALE` larger again on its deck, each
+/// painted from the kind's atlas tile. Pieces: the pallet, then the load on it.
+pub fn pickups(dir: &Path) {
+    let mut baker = baker();
+    let mut group = encode::Group::new("Each pickup kind's drop: its pallet and the load on it.");
+    let mut out = String::from("{\n");
+    for kind in PickupKind::ALL {
+        baker.pickup_tile = pickup_tile_offset(kind);
+        let mut pallet = Baked::default();
+        baker.bake_into(
+            &pickup_pallet(),
+            DMat4::from_scale(DVec3::splat(SUPPLY_SCALE)),
+            &mut pallet,
+            &|_| false,
+        );
+        let mut load = Baked::default();
+        baker.bake_into(
+            &pickup_cube(kind),
+            DMat4::from_scale(DVec3::splat(SUPPLY_SCALE * LOAD_SCALE)),
+            &mut load,
+            &|_| false,
+        );
+        let deck = DMat4::from_translation(DVec3::Y * PALLET_HEIGHT * SUPPLY_SCALE);
+        let pieces = vec![
+            Piece {
+                name: "pallet".into(),
+                parent: None,
+                local: DMat4::IDENTITY,
+                mesh: pallet,
+                hidden: false,
+            },
+            Piece {
+                name: "load".into(),
+                parent: Some(0),
+                local: deck,
+                mesh: load,
+                hidden: false,
+            },
+        ];
+        out.push_str(&format!("\t\t{kind:?} = "));
+        encode::model(&mut group, &mut out, &pieces, "\t\t");
+        out.push_str(",\n");
+    }
+    out.push_str("\t}");
+    group.models = out;
+    group.write(&dir.join("Pickups"));
 }
