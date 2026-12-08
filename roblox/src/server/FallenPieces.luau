@@ -67,6 +67,12 @@ export type Drop = {
 	-- The level's keeper for fallen pieces, if it has one (Arena.Theme.retireDebris).
 	retire: ((pieces: { BasePart }, lifetime: number) -> ())?,
 	watch: ((Fallen, number) -> ())?,
+	-- Parts that ride on the body without meeting anything or weighing anything (a
+	-- felled tree's drawn trunk and crown on the log that stands in for them).
+	carried: { BasePart }?,
+	-- Its collision group: "Debris" unless given (a building's "Rubble" meets
+	-- neither itself nor standing cover).
+	group: string?,
 }
 
 local fallen: { Fallen } = {}
@@ -167,13 +173,14 @@ end
 -- `drop.velocity` (studs/s) and turning at `drop.spin` (rad/s) about its middle.
 function FallenPieces.drop(drop: Drop): Fallen
 	local parts = drop.parts
+	local group = drop.group or "Debris"
 	local root = FallenPieces.weld(parts)
 	for _, part in parts do
 		part.Anchored = false
 		part.CanCollide = true
 		part.CanQuery = false
 		part.CanTouch = false
-		part.CollisionGroup = "Debris"
+		part.CollisionGroup = group
 		part.Parent = drop.folder
 		if not drop.retire then
 			-- Tanks drive through debris, so bots may path through it too (a level
@@ -183,13 +190,31 @@ function FallenPieces.drop(drop: Drop): Fallen
 			modifier.Parent = part
 		end
 	end
+	local all = parts
+	if drop.carried then
+		all = table.clone(parts)
+		for _, part in drop.carried do
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = root
+			weld.Part1 = part
+			weld.Parent = part
+			part.Anchored = false
+			part.CanCollide = false
+			part.CanQuery = false
+			part.CanTouch = false
+			part.Massless = true
+			part.CollisionGroup = group
+			part.Parent = drop.folder
+			table.insert(all, part)
+		end
+	end
 	root:SetNetworkOwner(nil)
 	local force = lighten(root)
 	root.AssemblyLinearVelocity = drop.velocity
 	root.AssemblyAngularVelocity = drop.spin
 	local piece: Fallen = {
 		root = root,
-		parts = parts,
+		parts = all,
 		force = force,
 		fellAt = clock,
 		life = drop.life + CLEANUP_SECONDS,
@@ -202,7 +227,7 @@ function FallenPieces.drop(drop: Drop): Fallen
 	}
 	table.insert(fallen, piece)
 	if drop.retire then
-		drop.retire(parts, piece.life)
+		drop.retire(all, piece.life)
 	end
 	return piece
 end

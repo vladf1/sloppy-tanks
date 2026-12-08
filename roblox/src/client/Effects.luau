@@ -17,6 +17,7 @@ local Camera = require(script.Parent.Camera)
 local Chips = require(script.Parent.Chips)
 local Sounds = require(script.Parent.Sounds)
 local Tracks = require(script.Parent.Tracks)
+local Trees = require(script.Parent.Trees)
 local WreckFires = require(script.Parent.WreckFires)
 
 local M = Config.M
@@ -357,6 +358,49 @@ handlers["break"] = function(event)
 	Sounds.play("break", event.position)
 end
 
+-- A shell's hit on a standing tree: its crown shudders and sheds leaves (Trees).
+function handlers.treeHit(event)
+	Trees.hit(event)
+end
+
+-- A tree felled: its butt snaps at the stump in splinters and a skirt of dust
+-- (explosions.rs TREE_SNAP_DUST), and its crown sheds leaves as it goes over.
+local BARK = Color3.fromRGB(0x6b, 0x4a, 0x2f)
+function handlers.treeFell(event)
+	Trees.fell(event)
+	local cut: Vector3 = event.pivot
+	for _ = 1, 2 do
+		Chips.shatter({ position = cut, from = event.from, size = 3, color = BARK })
+	end
+	burst(cut, {
+		color = ColorSequence.new(Color3.fromRGB(0xc9, 0xa8, 0x7a)),
+		count = 12,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.12 * M),
+			NumberSequenceKeypoint.new(1, 0.04 * M),
+		}),
+		speed = NumberRange.new(2 * M, 5 * M),
+		lifetime = NumberRange.new(0.4, 0.8),
+		acceleration = Vector3.new(0, -12 * M, 0),
+	})
+	burst(cut, {
+		color = ColorSequence.new(DUST_COLOR),
+		count = 5,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.5 * M),
+			NumberSequenceKeypoint.new(1, 1.3 * M),
+		}),
+		speed = NumberRange.new(0.3 * M, 0.9 * M),
+		lifetime = NumberRange.new(1.0, 1.6),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.55),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 0.4 * M, 0),
+	})
+	Sounds.play("break", cut)
+end
+
 -- A panel of a house broken out by a blow: its chips flung from the hole (Chips), a
 -- spray of splinters and a puff of plaster dust where it was.
 function handlers.shatter(event)
@@ -548,6 +592,29 @@ function handlers.houseFall(event)
 end
 
 -- Laser defense: a brief pale flash from the tank's lens to the round it vaporised.
+-- A felled crown striking the ground: dust thrown up along it (tree_structure.rs
+-- TREE_DUST), drifting off with the wind.
+local TREE_LAND_PUFFS = 6
+function handlers.treeLand(event)
+	local along: Vector3 = event.along
+	local across = Vector3.new(-along.Z, 0, along.X)
+	for i = 1, TREE_LAND_PUFFS do
+		local t = (i - 0.5) / TREE_LAND_PUFFS - 0.5
+		local at = event.position + along * t * event.length
+		local side = if i % 2 == 0 then 1 else -1
+		dustPuff(
+			at + Vector3.new(0, 0.3 * M, 0),
+			across * side * (0.6 + math.random() * 0.8) * M + Vector3.new(0, 0.5 * M, 0),
+			1.6,
+			0.5,
+			1.4 + math.random() * 0.5,
+			2.2 + math.random() * 0.6,
+			0.45,
+			0.9
+		)
+	end
+end
+
 function handlers.laser(event)
 	local from: Vector3, to: Vector3 = event.from, event.to
 	local length = (to - from).Magnitude

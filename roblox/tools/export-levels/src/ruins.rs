@@ -27,14 +27,16 @@ use std::path::Path;
 
 use glam::{DMat4, DVec3};
 use sloppy_core::models::{
-    HouseDebris, TreeDetail, cover_model, structural_house, tower_debris,
+    HouseDebris, TreeDetail, TreeShape, cover_model, structural_house, tower_debris,
+    tree_foliage,
 };
 use sloppy_core::scene::Node;
 use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::house_layout::HouseDesign;
 use sloppy_core::sim::house_structure::shared_house_structure;
-use sloppy_core::sim::structure::{Breaking, PartSet, Structure};
+use sloppy_core::sim::structure::{Breaking, PartSet, PartShape, Structure};
 use sloppy_core::sim::tower_structure::tower_structure;
+use sloppy_core::sim::tree_proportions::tree_proportions;
 use sloppy_core::sim::types::CoverKind;
 
 use crate::bake::{Baked, Baker};
@@ -59,6 +61,9 @@ pub struct HouseSplit {
     /// tower's is its footings' spread, which it tips over the edge of.
     plinth: [f64; 4],
     tower: bool,
+    /// A tower's parts as shells meet them while it stands, in the build frame (m):
+    /// each box's centre, half size and turn (a quaternion, x y z w); a hull's bounds.
+    hits: Vec<[f64; 10]>,
 }
 
 /// The part a unit (a part, or a landing piece broken from a sheet) stands for.
@@ -292,6 +297,7 @@ pub fn split_house(
             design.roof().plinth * scale,
         ],
         tower: false,
+        hits: Vec::new(),
     }
 }
 
@@ -341,13 +347,62 @@ pub fn split_tower(baker: &mut Baker, def: &CoverDef, group: &mut encode::Group)
         ruin,
         plinth: [layout.yaw, high.x - low.x, high.z - low.z, high.y.max(0.0)],
         tower: true,
+        hits: standing
+            .iter()
+            .flat_map(|index| layout.parts[index].shapes.iter())
+            .map(|shape| match shape {
+                PartShape::Box {
+                    center,
+                    half,
+                    rotation,
+                } => [
+                    center.x, center.y, center.z, half.x, half.y, half.z, rotation.x,
+                    rotation.y, rotation.z, rotation.w,
+                ],
+                PartShape::Hull(points) => {
+                    let (low, high) = points.iter().fold(
+                        (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+                        |(low, high), p| (low.min(*p), high.max(*p)),
+                    );
+                    let (center, half) = ((low + high) / 2.0, (high - low) / 2.0);
+                    [center.x, center.y, center.z, half.x, half.y, half.z, 0.0, 0.0, 0.0, 1.0]
+                }
+            })
+            .collect(),
     }
 }
 
-/// Writes `Ruins_<map>.luau`: by cover index, each split house's and tower's bodies.
-pub fn write(dir: &Path, map: &str, houses: &[(usize, HouseSplit)]) {
+/// What the port's tree fall (`TreeFall`) needs of cover tree `def`, as a Luau
+/// field: the original's foliage it sheds leaves from (`tree_foliage`: conifer, colour,
+/// the crown's bottom, top and radius) and its stump's height, where it snaps, and
+/// radius, which tanks meet once it is felled (`tree_proportions`), in metres.
+pub fn tree_entry(def: &CoverDef) -> String {
+    let own = tree_proportions(def.x, def.z, def.w, def.d, def.h);
+    let foliage = tree_foliage(&TreeShape {
+        x: def.x,
+        z: def.z,
+        w: def.w,
+        d: def.d,
+        h: def.h,
+    });
+    format!(
+        "tree = {{ conifer = {}, foliage = 0x{:06x}, bottom = {:.3}, top = {:.3}, radius = {:.3}, \
+         stump = {:.3}, stumpRadius = {:.3} }}",
+        foliage.conifer,
+        foliage.color,
+        foliage.bottom,
+        foliage.top,
+        foliage.radius,
+        own.stump_height,
+        own.stump_radius
+    )
+}
+
+/// Writes `Ruins_<map>.luau`: by cover index, each split house's and tower's bodies
+/// and each tree's `tree_entry`.
+pub fn write(dir: &Path, map: &str, houses: &[(usize, HouseSplit)], trees: &[(usize, String)]) {
     let path = dir.join(format!("Ruins_{map}.luau"));
-    if houses.is_empty() {
+    if houses.is_empty() && trees.is_empty() {
         let _ = std::fs::remove_file(&path);
         return;
     }
@@ -367,13 +422,22 @@ pub fn write(dir: &Path, map: &str, houses: &[(usize, HouseSplit)]) {
          -- `box` is its centre and size in the build frame (m), turned by `plinth.turn`.\n\
          -- `plinth` is the plinth's box in the cover's frame (turn about Y, then width,\n\
          -- depth and height in metres, standing on the ground at its centre), which the\n\
-         -- fallen pieces land on.\n\n\
+         -- fallen pieces land on. A tree's `tree` is what its fall needs (ruins.rs\n\
+         -- `tree_entry`).\n\n\
          return {{\n"
     );
     for (index, house) in houses {
         writeln!(out, "\t[{}] = {{", index + 1).unwrap();
         if house.tower {
-            out.push_str("\t\ttower = true,\n");
+            out.push_str("\t\ttower = true,\n\t\thits = {\n");
+            for hit in &house.hits {
+                out.push_str("\t\t\t{");
+                for value in hit {
+                    write!(out, " {value:.4},").unwrap();
+                }
+                out.push_str(" },\n");
+            }
+            out.push_str("\t\t},\n");
         }
         out.push_str("\t\tbodies = {\n");
         for body in &house.bodies {
@@ -389,6 +453,9 @@ pub fn write(dir: &Path, map: &str, houses: &[(usize, HouseSplit)]) {
             " }},\n\t\tplinth = {{ turn = {yaw:.6}, w = {w:.4}, d = {d:.4}, h = {h:.4} }},\n\t}},"
         )
         .unwrap();
+    }
+    for (index, tree) in trees {
+        writeln!(out, "\t[{}] = {{ {tree} }},", index + 1).unwrap();
     }
     out.push_str("}\n");
     std::fs::write(path, out).unwrap();

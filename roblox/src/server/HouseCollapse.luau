@@ -107,7 +107,7 @@ local function houseData(mapId: string, coverId: number): HouseData?
 		return nil
 	end
 	local data = (require(found) :: any)[coverId]
-	return if data and not data.tower then data else nil
+	return if data and data.bodies and not data.tower then data else nil
 end
 
 local function bodiesGroup(mapId: string): MeshData.Group?
@@ -247,6 +247,7 @@ local function dropBody(cover: any, state: Standing, body: number, debris: Insta
 		spin = if info.upright then Vector3.new(out.Z, 0, -out.X) * SLUMP_TIP else Vector3.zero,
 		life = LIFE + LIFE_SPREAD * stagger,
 		deadline = DEADLINE,
+		group = "Rubble",
 	})
 end
 
@@ -550,7 +551,7 @@ function HouseCollapse.collapse(options: Options): boolean
 	plinth.CanQuery = false
 	plinth.CanTouch = false
 	plinth.Transparency = 1
-	plinth.CollisionGroup = "Debris"
+	plinth.CollisionGroup = "Footing"
 	plinth.Size = Vector3.new(data.plinth.w, data.plinth.h, data.plinth.d) * M
 	plinth.CFrame = state.frame
 		* CFrame.Angles(0, data.plinth.turn, 0)
@@ -631,6 +632,7 @@ function HouseCollapse.collapse(options: Options): boolean
 			life = LIFE + LIFE_SPREAD * stagger,
 			deadline = DEADLINE,
 			retire = options.retire,
+			group = "Rubble",
 		})
 	end
 	-- Whatever is left of the model (its stand-in boxes, the emptied bodies folder).
@@ -648,6 +650,29 @@ function HouseCollapse.clear(cover: any)
 			part:Destroy()
 		end
 	end
+end
+
+-- A watchtower's exported fall (TowerFall): its Ruins entry (bodies, ruin, plinth and
+-- hit boxes), its map's Bodies group and its cover's frame; nil if it has none.
+function HouseCollapse.tower(mapId: string, coverId: number): (any, MeshData.Group?, CFrame?)
+	local found = module("Ruins", mapId)
+	local data = if found then (require(found) :: any)[coverId] else nil
+	if not (data and data.tower and data.bodies) then
+		return nil, nil, nil
+	end
+	local group = bodiesGroup(mapId)
+	local frame = coverFrame(mapId, coverId)
+	if not (group and frame) then
+		return nil, nil, nil
+	end
+	return data, group, frame
+end
+
+HouseCollapse.cloneBody = cloneBody
+
+-- Keeps `parts` as cover `cover`'s ruin, which `clear` removes when it is rebuilt.
+function HouseCollapse.keepRuin(cover: any, parts: { BasePart })
+	ruins[cover] = parts
 end
 
 return HouseCollapse

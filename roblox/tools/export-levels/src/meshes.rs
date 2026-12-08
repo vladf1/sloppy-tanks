@@ -213,6 +213,7 @@ pub fn covers(output: &encode::Output) {
         ));
         let mut out = String::from("{\n");
         let mut houses = Vec::new();
+        let mut trees = Vec::new();
         let mut bodies = encode::Group::new(&format!(
             "{id}'s houses' bodies as they come apart (Ruins_{id}), each in its cover's frame."
         ));
@@ -227,6 +228,7 @@ pub fn covers(output: &encode::Output) {
             } else if is_yard_wall(def) {
                 yard_wall_piece(&mut baker, def)
             } else if def.kind == CoverKind::Tree {
+                trees.push((index, crate::ruins::tree_entry(def)));
                 tree_piece(&mut baker, def, &mut grown)
             } else {
                 placed_piece(&mut baker, &cover_model(&shape(def), TreeDetail::Full))
@@ -254,7 +256,7 @@ pub fn covers(output: &encode::Output) {
             bodies.models = "{}".into();
             bodies.write(output, &format!("Bodies_{id}"));
         }
-        crate::ruins::write(&output.modules, id, &houses);
+        crate::ruins::write(&output.modules, id, &houses, &trees);
     }
 }
 

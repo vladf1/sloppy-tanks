@@ -94,6 +94,12 @@ local function clone(
 				part.Anchored = true
 				part.Size *= scale
 				part.CFrame = place * frames[index] * CFrame.new(center * scale)
+				-- Named by its piece, which a tree's fall moves or shows on its own; a
+				-- hidden piece (a felled tree's cut) waits unseen.
+				part.Name = piece.name
+				if piece.hidden then
+					part.Transparency = 1
+				end
 				part.Parent = parent
 				table.insert(parts, part)
 			end

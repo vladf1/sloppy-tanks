@@ -14,6 +14,8 @@ local Look = require(Shared.Look)
 local HouseCollapse = require(script.Parent.HouseCollapse)
 local MapVisuals = require(script.Parent.MapVisuals)
 local TerrainWater = require(script.Parent.TerrainWater)
+local TowerFall = require(script.Parent.TowerFall)
+local TreeFall = require(script.Parent.TreeFall)
 local Net = require(Shared.Net)
 
 local M = Config.M
@@ -61,16 +63,30 @@ Arena.onDrumExploded = nil :: ((CoverState, Vector3, any) -> ())?
 local DEBRIS_LIFETIME = 7
 -- Each felled tree's stump, until the tree is restored over it. Weak keys: a new build
 -- replaces every cover record and destroys the stumps with the old arena.
-local stumps: { [CoverState]: BasePart } = setmetatable({}, { __mode = "k" }) :: any
+local stumps: { [CoverState]: Instance } = setmetatable({}, { __mode = "k" }) :: any
 
 local function setupCollisionGroups()
-	for _, name in { "Tanks", "Debris", "Cover" } do
+	for _, name in { "Tanks", "Debris", "Cover", "Rubble", "Footing", "Stump" } do
 		if not PhysicsService:IsCollisionGroupRegistered(name) then
 			PhysicsService:RegisterCollisionGroup(name)
 		end
 	end
 	-- Broken pieces tumble on the ground and each other, never pinning a tank.
 	PhysicsService:CollisionGroupSetCollidable("Debris", "Tanks", false)
+	-- A building's bodies start out touching where they were cut apart: meeting each
+	-- other or the stubs they stood on, Roblox would push them apart across the yard.
+	-- They fall through one another onto the ground and the plinth, into the footprint.
+	PhysicsService:CollisionGroupSetCollidable("Rubble", "Tanks", false)
+	PhysicsService:CollisionGroupSetCollidable("Rubble", "Rubble", false)
+	PhysicsService:CollisionGroupSetCollidable("Rubble", "Cover", false)
+	-- A ruin's plinth holds up its rubble alone.
+	for _, other in { "Default", "Tanks", "Debris", "Cover", "Footing", "Stump" } do
+		PhysicsService:CollisionGroupSetCollidable("Footing", other, false)
+	end
+	-- A felled tree's stump stands in the way of tanks alone (tree_structure.rs).
+	for _, other in { "Default", "Debris", "Cover", "Rubble", "Stump" } do
+		PhysicsService:CollisionGroupSetCollidable("Stump", other, false)
+	end
 end
 
 local function part(props: { [string]: any }): Part
@@ -692,6 +708,42 @@ local function builderFor(kind: string): Builder
 	return own or builders[kind]
 end
 
+-- A watchtower as the original's structure meets shells and tanks: each of its parts'
+-- boxes (Meshes/Ruins_<map> `hits`, the exporter's ruins.rs `split_tower`) in its build
+-- frame, turned by its yaw about the cover's centre. The stand-in's square posts stood
+-- inside the drawn tower's splayed legs, so shells that struck a leg flew on.
+local function towerHits(id: number, place: Vector3, model: Model): boolean
+	local meshes = Shared:FindFirstChild("Meshes")
+	local found = meshes and meshes:FindFirstChild("Ruins_" .. Arena.map.id)
+	if not (found and found:IsA("ModuleScript")) then
+		return false
+	end
+	local entry = (require(found) :: any)[id]
+	if not (entry and entry.tower and entry.hits) then
+		return false
+	end
+	for _, child in model:GetDescendants() do
+		if child:IsA("BasePart") then
+			child.CanQuery = false
+			child.CanCollide = false
+		end
+	end
+	local frame = CFrame.new(place) * CFrame.Angles(0, entry.plinth.turn, 0)
+	for _, hit in entry.hits do
+		local box = part({
+			Name = "Hit",
+			Size = Vector3.new(hit[4], hit[5], hit[6]) * 2 * M,
+			CFrame = frame
+				* CFrame.new(hit[1] * M, hit[2] * M, hit[3] * M, hit[7], hit[8], hit[9], hit[10]),
+			Transparency = 1,
+			CanTouch = false,
+			Parent = model,
+		})
+		box.CollisionGroup = "Cover"
+	end
+	return true
+end
+
 -- Draw a cover's model at its place: built square at the origin and turned into place
 -- when the layout turns it, so builders never deal with rotation.
 local function coverModel(id: number, def: Layout.Cover): Model
@@ -708,6 +760,9 @@ local function coverModel(id: number, def: Layout.Cover): Model
 		if child:IsA("BasePart") then
 			child.CollisionGroup = "Cover"
 		end
+	end
+	if def.kind == "Tower" then
+		towerHits(id, place, model)
 	end
 	model:SetAttribute("CoverId", id)
 	model:SetAttribute("Kind", def.kind)
@@ -957,6 +1012,57 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		destroyed(cover)
 		return
 	end
+	if
+		kind == "Tower"
+		and Arena.coverFolder
+		and Arena.debrisFolder
+		and cover.model:GetAttribute("Dressed") == true
+		and TowerFall.has(Arena.map.id, cover)
+	then
+		local theme = Arena.themes[Arena.map.id]
+		local arena = Arena.coverFolder :: Instance
+		local ruins = arena:FindFirstChild("Ruins")
+		if not ruins then
+			ruins = Instance.new("Folder")
+			ruins.Name = "Ruins"
+			ruins.Parent = arena
+		end
+		local mapId = Arena.map.id
+		local debris = Arena.debrisFolder :: Instance
+		task.spawn(TowerFall.fall, {
+			mapId = mapId,
+			cover = cover,
+			from = from,
+			debris = debris,
+			ruins = ruins :: Instance,
+			retire = theme and theme.retireDebris,
+			budget = Arena.map.rules.debrisBudget,
+		})
+		destroyed(cover)
+		return
+	end
+	if
+		kind == "Tree"
+		and Arena.folder
+		and Arena.debrisFolder
+		and TreeFall.has(Arena.map.id, cover)
+	then
+		local theme = Arena.themes[Arena.map.id]
+		local stump = TreeFall.fell({
+			mapId = Arena.map.id,
+			cover = cover,
+			from = from,
+			debris = Arena.debrisFolder :: Instance,
+			keep = Arena.folder :: Instance,
+			retire = theme and theme.retireDebris,
+			budget = Arena.map.rules.debrisBudget,
+		})
+		if stump then
+			stumps[cover] = stump
+		end
+		destroyed(cover)
+		return
+	end
 	local center = cover.position
 	local away = Vector3.new(center.X - from.X, 0, center.Z - from.Z)
 	away = if away.Magnitude > 1e-3 then away.Unit else Vector3.new(1, 0, 0)
@@ -1018,7 +1124,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	local dressed = cover.model:GetAttribute("Dressed") == true
 	for _, child in cover.model:GetDescendants() do
 		if child:IsA("BasePart") then
-			if child.Name == "Hitbox" then
+			if child.Name == "Hitbox" or child.Name == "Hit" then
 				continue
 			end
 			if dressed and child:IsA("MeshPart") and child.Transparency < 1 then
@@ -1064,6 +1170,20 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 			from,
 			1 - cover.hp / cover.def.hp,
 			Arena.debrisFolder
+		)
+	elseif
+		cover.def.kind == "Tree"
+		and Arena.debrisFolder
+		and TreeFall.has(Arena.map.id, cover)
+	then
+		-- The crown shakes, and the boughs its damage stage has lost drop.
+		local theme = Arena.themes[Arena.map.id]
+		TreeFall.hit(
+			Arena.map.id,
+			cover,
+			from,
+			Arena.debrisFolder :: Instance,
+			theme and theme.retireDebris
 		)
 	end
 	return false
