@@ -439,6 +439,41 @@ pub fn pickups(output: &encode::Output) {
 mod tests {
     use super::*;
 
+    /// The harbor apron's concrete and lanes take their tones from the ground image
+    /// under each cut cell: no corner draws black, and the concrete stays near the
+    /// images' own mean (a cell read from its triangle's image once fell outside it).
+    #[test]
+    fn harbor_apron_takes_the_image_under_each_cell() {
+        let mut baker = baker();
+        let map = &MAPS[1];
+        let mut root = build_scenery(map.theme.unwrap()).root().clone();
+        root.visible = true;
+        baker.set_ground("Harbor", crate::ground::grounds("Harbor", &root));
+        let image_mean = baker.ground.iter().map(|t| t.mean.x).sum::<f64>() / 4.0;
+        let mut mesh = Baked::default();
+        baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
+        for name in ["Concrete", "Asphalt"] {
+            let material = crate::native::id(name);
+            let (mut sum, mut n, mut darkest) = (0.0, 0.0, f64::INFINITY);
+            for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+                if mesh.textures[t] != material {
+                    continue;
+                }
+                for &i in tri {
+                    let c = mesh.colors[i as usize];
+                    sum += c.x;
+                    n += 1.0;
+                    darkest = darkest.min(c.element_sum());
+                }
+            }
+            assert!(n > 0.0 && darkest > 0.03, "{name}: darkest corner {darkest}");
+            if name == "Concrete" {
+                let mean = sum / n;
+                assert!(mean > image_mean * 0.7, "concrete {mean} against {image_mean}");
+            }
+        }
+    }
+
     /// Harbor's spawn pads are baked round their own centres: every top within a
     /// pad's radius is that pad's steel or paint, nothing on the lanes between and
     /// round them is the pads' dark paint, and no pad leaves a bare underside.

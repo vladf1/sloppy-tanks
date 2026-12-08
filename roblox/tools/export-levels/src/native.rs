@@ -46,7 +46,7 @@ const MATERIALS: [&str; 13] = [
     "WoodPlanks",
 ];
 
-fn id(name: &str) -> u16 {
+pub(crate) fn id(name: &str) -> u16 {
     let index = MATERIALS
         .iter()
         .position(|m| *m == name)

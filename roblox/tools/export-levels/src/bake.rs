@@ -445,7 +445,7 @@ impl GroundTile {
 
     /// The ground's mean linear colour, before the grade, over the square `reach`
     /// metres either side of (`x`, `z`).
-    fn mean_around(&self, x: f64, z: f64, reach: f64) -> DVec3 {
+    pub(crate) fn mean_around(&self, x: f64, z: f64, reach: f64) -> DVec3 {
         let texel = self.size / self.pixels as f64;
         let at = |v: f64, min: f64| ((v - min) / texel).floor() as i64;
         let (col, row) = (at(x, self.min_x), at(z, self.min_z));
@@ -1042,10 +1042,20 @@ impl Baker {
                         tint,
                     }
                 });
+                // Each cut cell samples the image under it: the apron's few triangles
+                // span all four of the harbor's images, and a cell read from the image
+                // that holds its triangle's centroid fell outside it and drew black.
+                let ground = &self.ground;
                 crate::native::push_ground(
                     native_corners,
                     &native,
-                    |p| t.mean_around(p.x, p.z, native.reach),
+                    |p| {
+                        ground
+                            .iter()
+                            .find(|g| g.native && g.contains(p.x, p.z))
+                            .unwrap_or(t)
+                            .mean_around(p.x, p.z, native.reach)
+                    },
                     out,
                 );
                 continue;

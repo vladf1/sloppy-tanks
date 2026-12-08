@@ -13,6 +13,8 @@ const ARRAY_BUFFER: u32 = 34962;
 const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 const FLOAT: u32 = 5126;
 const UNSIGNED_INT: u32 = 5125;
+const UNSIGNED_SHORT: u32 = 5123;
+const UNSIGNED_BYTE: u32 = 5121;
 
 struct Builder {
     bin: Vec<u8>,
@@ -70,12 +72,34 @@ impl Builder {
         self.accessors.len() - 1
     }
 
+    /// Triangle corners, as 16-bit indices when every vertex fits (most chunks).
     fn indices(&mut self, values: &[u32]) -> usize {
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let short = values.iter().all(|&v| v <= u16::MAX as u32);
+        let (bytes, kind): (Vec<u8>, u32) = if short {
+            let bytes = values.iter().flat_map(|&v| (v as u16).to_le_bytes()).collect();
+            (bytes, UNSIGNED_SHORT)
+        } else {
+            (values.iter().flat_map(|v| v.to_le_bytes()).collect(), UNSIGNED_INT)
+        };
         let view = self.view(&bytes, ELEMENT_ARRAY_BUFFER);
         self.accessors.push(format!(
-            "{{\"bufferView\":{view},\"componentType\":{UNSIGNED_INT},\"count\":{},\"type\":\"SCALAR\"}}",
+            "{{\"bufferView\":{view},\"componentType\":{kind},\"count\":{},\"type\":\"SCALAR\"}}",
             values.len()
+        ));
+        self.accessors.len() - 1
+    }
+
+    /// Vertex colours (sRGB and opacity, 0 to 1) as normalized bytes, four to a vertex
+    /// so each element keeps the 4-byte alignment vertex attributes need: the port's
+    /// colours are bytes already, so this loses nothing against floats.
+    fn colors(&mut self, values: impl Iterator<Item = [f32; 4]>) -> usize {
+        let bytes: Vec<u8> = values
+            .flat_map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+            .collect();
+        let view = self.view(&bytes, ARRAY_BUFFER);
+        self.accessors.push(format!(
+            "{{\"bufferView\":{view},\"componentType\":{UNSIGNED_BYTE},\"normalized\":true,\"count\":{},\"type\":\"VEC4\"}}",
+            bytes.len() / 4
         ));
         self.accessors.len() - 1
     }
@@ -109,12 +133,10 @@ pub fn write(path: &Path, pieces: &[Piece]) {
             };
             let position = builder.floats(&flat3(&mesh.positions), 3, true);
             let normal = builder.floats(&flat3(&mesh.normals), 3, false);
-            let srgb: Vec<glam::DVec3> = mesh
-                .colors
-                .iter()
-                .map(|c| c.map(crate::bake::linear_to_srgb))
-                .collect();
-            let color = builder.floats(&flat3(&srgb), 3, false);
+            let color = builder.colors(mesh.colors.iter().map(|c| {
+                let c = c.map(crate::bake::linear_to_srgb);
+                [c.x as f32, c.y as f32, c.z as f32, 1.0]
+            }));
             let indices = builder.indices(&mesh.indices);
             meshes.push(format!(
                 "{{\"name\":\"{}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":{position},\"NORMAL\":{normal},\"COLOR_0\":{color}}},\"indices\":{indices},\"material\":0}}]}}",
@@ -172,7 +194,7 @@ pub struct Chunk<'a> {
     pub id: usize,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
-    /// Linear RGB and opacity.
+    /// sRGB and opacity, 0 to 1.
     pub colors: Vec<[f32; 4]>,
     pub uvs: Option<Vec<[f32; 2]>>,
     pub see_through: bool,
@@ -234,17 +256,7 @@ pub fn write_chunks(path: &Path, chunks: &[Chunk]) {
             |v: &[[f32; 3]]| -> Vec<f32> { v.iter().flat_map(|p| [-p[0], p[1], -p[2]]).collect() };
         let position = builder.floats(&turned(&chunk.positions), 3, true);
         let normal = builder.floats(&turned(&chunk.normals), 3, false);
-        let color = if chunk.see_through {
-            let flat: Vec<f32> = chunk.colors.iter().flatten().copied().collect();
-            builder.floats(&flat, 4, false)
-        } else {
-            let flat: Vec<f32> = chunk
-                .colors
-                .iter()
-                .flat_map(|c| [c[0], c[1], c[2]])
-                .collect();
-            builder.floats(&flat, 3, false)
-        };
+        let color = builder.colors(chunk.colors.iter().copied());
         let mut attributes =
             format!("\"POSITION\":{position},\"NORMAL\":{normal},\"COLOR_0\":{color}");
         if let Some(uvs) = &chunk.uvs {

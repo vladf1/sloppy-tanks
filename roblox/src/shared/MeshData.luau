@@ -424,19 +424,15 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 end
 
 -- Gives a chunk's part its texture, surface, shadow and physics settings, whichever way
--- its mesh came. An uploaded part keeps the texture its upload gave it, except a
--- cut-out one: Roblox's copy of a leaf atlas drew the crowns blue-grey where the place's
--- own image draws them green, so cards take the image built from the place's bytes.
+-- its mesh came. Its texture is always the image built from the place's bytes
+-- (Meshes/Images): uploaded models carry none, since Roblox's processed copies drew a
+-- leaf atlas blue-grey and the harbor's asphalt black.
 function dress(group: Group, id: number, part: MeshPart, seeThrough: boolean)
 	local imageId = group.chunks[id].image
 	if imageId then
-		local content = if part.TextureID ~= "" and not cutsOut(imageId)
-			then nil
-			else image(imageId)
+		local content = image(imageId)
 		if content then
 			part.TextureContent = content
-		end
-		if content or part.TextureID ~= "" then
 			if cutsOut(imageId) then
 				-- Alpha-tested cards (the trees' leaf sprigs and needle sprays): an opaque
 				-- MeshPart fills transparent texels with its colour; one drawn as

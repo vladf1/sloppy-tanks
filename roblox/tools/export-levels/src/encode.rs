@@ -444,7 +444,6 @@ impl Group {
              return {{\n\tscript = script,\n\thash = \"{hash}\",\n\tpageBytes = {PAGE_BYTES},\n\tchunks = {{\n",
             self.what
         );
-        let images = crate::bake::images();
         let mut gltf_chunks = Vec::new();
         for (id, &(at, size, image)) in self.chunks.iter().enumerate() {
             write!(module, "\t\t{{ {at}, {size}").unwrap();
@@ -488,12 +487,11 @@ impl Group {
             )
             .unwrap();
             module.push_str(" },\n");
-            let sampled = (image != 0
-                && !crate::native::is_material(image)
-                && image != crate::native::SEE_THROUGH)
-                .then(|| (image, &images[image as usize - 1]));
+            // No texture: the port textures an uploaded part from the place's own images
+            // (`MeshData` dress), since Roblox's processed copies drew some wrongly. The
+            // chunk keeps its UVs for them.
             gltf_chunks.push(crate::gltf::Chunk {
-                image: sampled,
+                image: None,
                 ..chunk
             });
         }
