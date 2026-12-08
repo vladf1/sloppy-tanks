@@ -179,9 +179,9 @@ local SHOCK_OPACITY = 0.2
 local SHOCK_HOT = { 1.6, 0.75, 0.28 }
 -- How strongly fire lights the smoke over it from below, averaged over the puff. The
 -- shader lights only a billow's belly where no fire covers it, over the sunlit soot;
--- spread over a whole particle a quarter of it turned the soot round a fireball an
--- even orange-brown.
-local UNDERGLOW_SHARE = 0.1
+-- spread over a whole particle even a tenth of it (0.13 of red against near-black
+-- soot) turned the cloud round a fireball an even see-through brown.
+local UNDERGLOW_SHARE = 0.03
 -- The puff shader lights its lumpy ball by the sun and sky, albedo × (sun × 1.6 +
 -- fill × 0.85) / π, which takes the soot's sunlit tops to about 1.6 times its albedo
 -- before tone mapping; the part-lit particle keeps the shading but not that lift, so
@@ -190,9 +190,10 @@ local UNDERGLOW_SHARE = 0.1
 local SOOT_SUNLIT = 1.3
 -- A lobe's fire burns hottest at its core and in its lumps (the shader's
 -- (0.14 + 0.86 core²)(0.15 + 1.05 lobes), up to 1.2 of its heat), cooling to its rim.
--- A particle is one colour, so it takes the core's heat; the texture's darker curls
--- stand in for the cooler rim.
-local FIRE_GLOW_HEAT = 1.0
+-- A particle is one colour, so it takes the bright lumps' heat; the texture's darker
+-- curls stand in for the cooler rim. At the core's plain heat a lobe was deep red by
+-- 0.3 s, where the original's lumps are still orange.
+local FIRE_GLOW_HEAT = 1.2
 -- Sparks leave the fire up and out (sparks.rs `burst` lifts their heading by 0.4 to 1
 -- of the burst's lift over its random bearing: 20 to 90 degrees up) and embers more
 -- steeply. A spark draws as wide as its width over the glow texture's visible heart,
