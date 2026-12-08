@@ -66,7 +66,7 @@ local DEBRIS_LIFETIME = 7
 local stumps: { [CoverState]: Instance } = setmetatable({}, { __mode = "k" }) :: any
 
 local function setupCollisionGroups()
-	for _, name in { "Tanks", "Debris", "Cover", "Rubble", "Footing", "Stump" } do
+	for _, name in { "Tanks", "Debris", "Cover", "Rubble", "Footing", "Stump", "Toppling" } do
 		if not PhysicsService:IsCollisionGroupRegistered(name) then
 			PhysicsService:RegisterCollisionGroup(name)
 		end
@@ -82,6 +82,11 @@ local function setupCollisionGroups()
 	-- A ruin's plinth holds up its rubble alone.
 	for _, other in { "Default", "Tanks", "Debris", "Cover", "Footing", "Stump" } do
 		PhysicsService:CollisionGroupSetCollidable("Footing", other, false)
+	end
+	-- A watchtower going over meets the ground alone: it swings clear of its footings
+	-- and through what stands round it, and breaks up where it lands (TowerFall).
+	for _, other in { "Tanks", "Debris", "Cover", "Rubble", "Footing", "Stump", "Toppling" } do
+		PhysicsService:CollisionGroupSetCollidable("Toppling", other, false)
 	end
 	-- A felled tree's stump stands in the way of tanks alone (tree_structure.rs).
 	for _, other in { "Default", "Debris", "Cover", "Rubble", "Stump" } do

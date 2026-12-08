@@ -28,11 +28,15 @@ local LIFE, DEADLINE = 16, 24
 -- The frame's first turn (rad/s) toward the broken leg: gravity tips it the rest.
 local TIP_START = 0.4
 -- It leaves its footings once leaned this far (rad), once the ground stops it, or at
--- the latest after LET_GO_AFTER s; it breaks up BREAK_AFTER s after.
-local LET_GO_LEAN = math.rad(60)
+-- the latest after LET_GO_AFTER s. It breaks up as it strikes the ground: when its
+-- turn drops under STRUCK of the fastest it reached, once it lies flatter than
+-- LIES_AT (rad) or at the latest BREAK_AFTER s after letting go.
+local LET_GO_LEAN = math.rad(80)
 local LET_GO_AFTER = 5
 local STOPPED_TURNING = 0.15
-local BREAK_AFTER = 0.35
+local STRUCK = 0.5
+local LIES_AT = math.rad(85)
+local BREAK_AFTER = 1.2
 -- How hard the bodies scatter as it breaks up (m/s) and tumble (rad/s).
 local SCATTER = 1.2
 local TUMBLE = 1.5
@@ -153,10 +157,24 @@ function TowerFall.fall(options: {
 	local axis = up:Cross(toward).Unit
 	-- Rotating about `axis` turns up toward `toward`: the tower falls toward the gap.
 
+	-- It goes over whole: its drawn model rides the frame, and the bodies it lands as
+	-- (broken already, as the original's pieces lie) ride hidden until it strikes.
 	local carried: { BasePart } = {}
+	local shown: { [BasePart]: number } = {}
 	for _, parts in bodies do
 		for _, part in parts do
+			shown[part] = part.Transparency
+			part.Transparency = 1
 			table.insert(carried, part)
+		end
+	end
+	local drawn: { BasePart } = {}
+	for _, child in model:GetDescendants() do
+		if child:IsA("BasePart") and child.Name ~= "Hit" and child.Transparency < 1 then
+			child.CanCollide = false
+			child.CanQuery = false
+			table.insert(drawn, child)
+			table.insert(carried, child)
 		end
 	end
 	for _, box in boxes do
@@ -178,6 +196,7 @@ function TowerFall.fall(options: {
 	local hinge: HingeConstraint? = nil
 	local start: CFrame? = nil
 	local releasedAt: number? = nil
+	local fastest = 0
 	local broken = false
 	local fallen: FallenPieces.Fallen
 	local function breakUp(age: number)
@@ -189,21 +208,26 @@ function TowerFall.fall(options: {
 		for _, box in boxes do
 			box:Destroy()
 		end
-		local where = Vector3.zero
+		for _, part in drawn do
+			part:Destroy()
+		end
+		local where, count = Vector3.zero, 0
 		for _, parts in bodies do
 			for _, part in parts do
 				unweld(part)
 				part.Massless = false
+				part.Transparency = shown[part] or 0
 				where += part.Position
+				count += 1
 			end
 		end
-		where /= math.max(1, #carried)
+		where /= math.max(1, count)
 		for _, parts in bodies do
 			local scatter = Vector3.new(math.random() - 0.5, 0, math.random() - 0.5) * 2 * SCATTER
 			FallenPieces.drop({
 				parts = parts,
 				folder = options.debris,
-				velocity = velocity * 0.5 + scatter * M,
+				velocity = velocity + scatter * M,
 				spin = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
 					* 2
 					* TUMBLE,
@@ -227,7 +251,7 @@ function TowerFall.fall(options: {
 		life = LIFE,
 		deadline = DEADLINE,
 		retire = options.retire,
-		group = "Rubble",
+		group = "Toppling",
 		watch = function(piece, age: number)
 			if broken then
 				return
@@ -236,6 +260,8 @@ function TowerFall.fall(options: {
 			start = start or root.CFrame
 			local lean =
 				math.acos(math.clamp((start :: CFrame).UpVector:Dot(root.CFrame.UpVector), -1, 1))
+			local turning = root.AssemblyAngularVelocity.Magnitude
+			fastest = math.max(fastest, turning)
 			if not releasedAt then
 				if
 					lean >= LET_GO_LEAN
@@ -247,7 +273,11 @@ function TowerFall.fall(options: {
 						hinge:Destroy()
 					end
 				end
-			elseif age - (releasedAt :: number) >= BREAK_AFTER then
+			elseif
+				lean >= LIES_AT
+				or turning < fastest * STRUCK
+				or age - (releasedAt :: number) >= BREAK_AFTER
+			then
 				breakUp(age)
 			end
 		end,
@@ -270,7 +300,7 @@ function TowerFall.fall(options: {
 	local spin = axis * TIP_START
 	fallen.root.AssemblyAngularVelocity = spin
 	fallen.root.AssemblyLinearVelocity = spin:Cross(fallen.root.AssemblyCenterOfMass - pivot)
-	-- Its hit boxes left it for the fall; its drawn model goes as its bodies take over.
+	-- Its hit boxes and drawn parts left it for the fall; what stood in for it goes.
 	model:Destroy()
 	Effect:FireAllClients({
 		kind = "break",
