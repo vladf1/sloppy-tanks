@@ -7,9 +7,12 @@
 //   bun roblox/tools/studio.ts sync [--full]              push changed roblox/src scripts and build/meshes
 //                                                        groups into the open place
 //   bun roblox/tools/studio.ts shot <out.png>             capture the viewport
+//
+// STUDIO_SLOT=<n>, STUDIO_NAME=<part of the place's name> or STUDIO_ID=<id> picks the
+// Studio when several are open (studio-slots.ts); none drives slot 1, the published place.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const STUDIO_MCP = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP";
@@ -18,7 +21,7 @@ const CALL_TIMEOUT_MS = 180_000;
 
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void };
 
-class StudioClient {
+export class StudioClient {
   private child = spawn(STUDIO_MCP, [], { stdio: ["pipe", "pipe", "inherit"] });
   private buffer = "";
   private nextId = 1;
@@ -73,30 +76,87 @@ class StudioClient {
     );
   }
 
-  async studioId(): Promise<string | undefined> {
+  async studios(): Promise<Studio[]> {
     const result = await this.request("tools/call", { name: "list_roblox_studios", arguments: {} });
-    const text = textOf(result);
-    const match = text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
-    if (match) return match[0];
     try {
-      const parsed = JSON.parse(text);
-      const list = Array.isArray(parsed) ? parsed : (parsed.studios ?? parsed.instances ?? []);
-      return list[0]?.studio_id ?? list[0]?.id;
+      const parsed = JSON.parse(textOf(result));
+      return Array.isArray(parsed) ? parsed : (parsed.studios ?? []);
     } catch {
-      return undefined;
+      return [];
     }
+  }
+
+  // The Studio this command drives (see `pickStudio`), looked up once.
+  private selected?: Promise<Studio>;
+  studio(): Promise<Studio> {
+    this.selected ??= this.studios().then(pickStudio);
+    return this.selected;
   }
 
   async call(name: string, args: Record<string, unknown>) {
     if (name !== "list_roblox_studios" && args.studio_id === undefined) {
-      const id = process.env.STUDIO_ID ?? (await this.studioId());
-      if (id) args = { studio_id: id, ...args };
+      args = { studio_id: (await this.studio()).id, ...args };
     }
     return this.request("tools/call", { name, arguments: args });
   }
 
   close() {
     this.child.kill();
+  }
+}
+
+// One open Studio, as list_roblox_studios describes it: `file` is set for a place opened
+// from a local file, `persistedToCloud` for the published place.
+type Studio = { id: string; name: string; file?: string; persistedToCloud?: boolean };
+
+// Several Studios can run at once (studio-slots.ts), each an agent's own. Slot 1 is the
+// published place; slot N > 1 is a local copy, SloppyTanks-slot<N>.rbxl. A command picks
+// its Studio by STUDIO_SLOT, STUDIO_NAME (part of the place's name) or STUDIO_ID, and
+// otherwise drives slot 1, so a command that names none never lands in someone's slot.
+export const SLOTS_DIR = process.env.STUDIO_SLOTS_DIR ?? join(ROOT, "build", "studio-slots");
+export const slotPlace = (slot: number) => `SloppyTanks-slot${slot}.rbxl`;
+export const slotLock = (slot: number) => join(SLOTS_DIR, `slot${slot}.lock`);
+
+export function slotOf(studio: Studio): number | undefined {
+  if (studio.persistedToCloud) return 1;
+  const match = (studio.file ?? studio.name).match(/^SloppyTanks-slot(\d+)\.rbxl$/);
+  return match ? Number(match[1]) : undefined;
+}
+
+function pickStudio(studios: Studio[]): Studio {
+  const { STUDIO_ID, STUDIO_NAME, STUDIO_SLOT } = process.env;
+  let found: Studio[];
+  let wanted: string;
+  if (STUDIO_ID) {
+    found = studios.filter((studio) => studio.id === STUDIO_ID);
+    wanted = `STUDIO_ID=${STUDIO_ID}`;
+  } else if (STUDIO_NAME) {
+    const part = STUDIO_NAME.toLowerCase();
+    found = studios.filter((studio) => studio.name.toLowerCase().includes(part));
+    wanted = `STUDIO_NAME=${STUDIO_NAME}`;
+  } else {
+    const slot = Number(STUDIO_SLOT ?? 1);
+    found = studios.filter((studio) => slotOf(studio) === slot);
+    // With one Studio open, that one is slot 1 whatever it holds (a built place file).
+    if (STUDIO_SLOT === undefined && found.length === 0 && studios.length === 1) found = studios;
+    wanted = STUDIO_SLOT === undefined ? "slot 1 (no STUDIO_SLOT)" : `STUDIO_SLOT=${slot}`;
+  }
+  if (found.length === 1) return found[0];
+  const open = studios.map((studio) => `  ${studio.id}  ${studio.name}`).join("\n") || "  none";
+  throw new Error(
+    `${found.length === 0 ? "no" : "more than one"} Studio for ${wanted}; open:\n${open}`,
+  );
+}
+
+// Marks the claimed slot's lock as in use, so studio-slots.ts does not count it stale.
+function touchSlotLock() {
+  const slot = process.env.STUDIO_SLOT;
+  if (!slot) return;
+  const now = new Date();
+  try {
+    utimesSync(slotLock(Number(slot)), now, now);
+  } catch {
+    // No claim to mark: the slot was released, or the Studio was picked another way.
   }
 }
 
@@ -236,8 +296,10 @@ function pruneChunk(scripts: ScriptFile[]): string {
   ].join("\n");
 }
 
-// What the open place was last synced with, so unchanged scripts are not sent again.
-const SYNC_STATE = join(ROOT, "build", "sync-state.json");
+// What each open Studio's place was last synced with, so unchanged scripts are not sent
+// again. Keyed by the Studio's id, which lasts as long as its process: a reopened Studio
+// gets a new one, so its first sync sends everything.
+const syncState = (studio: Studio) => join(ROOT, "build", "sync-state", `${studio.id}.json`);
 function hashOf(script: ScriptFile): string {
   return `${script.className}:${Bun.hash(script.source).toString(16)}`;
 }
@@ -329,6 +391,86 @@ function pruneMeshChunk(files: MeshFile[]): string {
   ].join("\n");
 }
 
+// The Studio MCP's HTTP allowlist (Assistant Settings → MCP Permissions) matches
+// `127.0.0.1` with no port, so the files go out on port 80, which only one process can
+// hold. Every sync, from any worktree and for any Studio, therefore shares one file
+// server: the first sync that finds none starts it (`serve-meshes`, detached), each sync
+// registers its files with it by content hash, and it quits once idle. A file is served
+// under its hash and only while its bytes still have that hash, so syncs of different
+// exports never hand a Studio the wrong group.
+const MESH_SERVER = "sloppy-mesh-server 1";
+const MESH_SERVER_IDLE_MS = 10 * 60_000;
+const MESH_SERVER_WAIT_MS = 90_000;
+const meshOrigin = `http://127.0.0.1${MESH_PORT === 80 ? "" : `:${MESH_PORT}`}`;
+
+function serveMeshes() {
+  const registered = new Map<string, string>(); // hash → path
+  let lastRequest = Date.now();
+  // macOS lets a user bind a port below 1024 only on every interface, so requests from
+  // anywhere but this machine are refused.
+  const server = Bun.serve({
+    hostname: "0.0.0.0",
+    port: MESH_PORT,
+    async fetch(request, server) {
+      lastRequest = Date.now();
+      const from = server.requestIP(request)?.address ?? "";
+      if (from !== "127.0.0.1" && from !== "::1" && from !== "::ffff:127.0.0.1") {
+        return new Response("forbidden", { status: 403 });
+      }
+      const { pathname } = new URL(request.url);
+      if (pathname === "/health") return new Response(MESH_SERVER);
+      if (pathname === "/register" && request.method === "POST") {
+        const files = (await request.json()) as { path: string; hash: string }[];
+        for (const { path, hash } of files) {
+          if (!path.endsWith(".rbxm")) return new Response("not a model", { status: 400 });
+          registered.set(hash, path);
+        }
+        return new Response("ok");
+      }
+      const hash = pathname.match(/^\/([0-9a-f]+)\.rbxm$/)?.[1];
+      const path = hash && registered.get(hash);
+      if (!path) return new Response("not found", { status: 404 });
+      const bytes = await Bun.file(path).bytes();
+      if (Bun.hash(bytes).toString(16) !== hash) {
+        return new Response("changed since registered", { status: 409 });
+      }
+      return new Response(bytes, { headers: { "Content-Type": "application/octet-stream" } });
+    },
+  });
+  console.log(`serving meshes on ${server.url}`);
+  setInterval(() => {
+    if (Date.now() - lastRequest > MESH_SERVER_IDLE_MS) process.exit(0);
+  }, 10_000);
+}
+
+async function meshServerUp(): Promise<boolean> {
+  try {
+    const response = await fetch(`${meshOrigin}/health`, { signal: AbortSignal.timeout(2_000) });
+    return (await response.text()) === MESH_SERVER;
+  } catch {
+    return false;
+  }
+}
+
+// Starts the shared server if none answers, and waits (bounded) until one does. The port
+// can be held briefly by another sync's server starting, or by an older studio.ts that
+// served it for the length of its own sync.
+async function ensureMeshServer() {
+  const deadline = Date.now() + MESH_SERVER_WAIT_MS;
+  let startedAt = 0;
+  while (!(await meshServerUp())) {
+    if (Date.now() > deadline) throw new Error(`no mesh server on ${meshOrigin}`);
+    if (Date.now() - startedAt > 5_000) {
+      startedAt = Date.now();
+      spawn(process.execPath, [import.meta.path, "serve-meshes"], {
+        detached: true,
+        stdio: "ignore",
+      }).unref();
+    }
+    await Bun.sleep(250);
+  }
+}
+
 // Sends the changed mesh files into the open place; returns false if one failed.
 async function syncMeshFiles(
   client: StudioClient,
@@ -337,44 +479,24 @@ async function syncMeshFiles(
 ): Promise<boolean> {
   const changed = files.filter((file) => state[`bytes:${file.name}`] !== file.hash);
   if (changed.length > 0) {
-    const byName = new Map(changed.map((file) => [`/${file.name}.rbxm`, file.path]));
-    // The Studio MCP's HTTP allowlist (Assistant Settings → MCP Permissions) matches
-    // `127.0.0.1` with no port, so the files go out on port 80. macOS lets a user bind
-    // a port below 1024 only on every interface, so requests from anywhere but this
-    // machine are refused.
-    const server = Bun.serve({
-      hostname: "0.0.0.0",
-      port: MESH_PORT,
-      fetch(request, server) {
-        const from = server.requestIP(request)?.address ?? "";
-        if (from !== "127.0.0.1" && from !== "::1" && from !== "::ffff:127.0.0.1") {
-          return new Response("forbidden", { status: 403 });
-        }
-        const path = byName.get(new URL(request.url).pathname);
-        return path
-          ? new Response(Bun.file(path), {
-              headers: { "Content-Type": "application/octet-stream" },
-            })
-          : new Response("not found", { status: 404 });
-      },
+    await ensureMeshServer();
+    const registered = await fetch(`${meshOrigin}/register`, {
+      method: "POST",
+      body: JSON.stringify(changed.map(({ path, hash }) => ({ path, hash }))),
     });
-    try {
-      const started = performance.now();
-      const port = MESH_PORT === 80 ? "" : `:${MESH_PORT}`;
-      const urls = changed.map((file) => `http://127.0.0.1${port}/${file.name}.rbxm`);
-      const loaded = await client.call("execute_luau", {
-        code: loadMeshChunk(urls),
-        datamodel_type: "Edit",
-      });
-      if (loaded?.isError) {
-        console.error(textOf(loaded));
-        return false;
-      }
-      console.log(textOf(loaded));
-      console.log(`loaded in ${((performance.now() - started) / 1000).toFixed(2)} s`);
-    } finally {
-      server.stop(true);
+    if (!registered.ok) throw new Error(`mesh server: ${await registered.text()}`);
+    const started = performance.now();
+    const urls = changed.map((file) => `${meshOrigin}/${file.hash}.rbxm`);
+    const loaded = await client.call("execute_luau", {
+      code: loadMeshChunk(urls),
+      datamodel_type: "Edit",
+    });
+    if (loaded?.isError) {
+      console.error(textOf(loaded));
+      return false;
     }
+    console.log(textOf(loaded));
+    console.log(`loaded in ${((performance.now() - started) / 1000).toFixed(2)} s`);
   }
   const pruned = await client.call("execute_luau", {
     code: pruneMeshChunk(files),
@@ -387,6 +509,8 @@ async function syncMeshFiles(
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
+  if (command === "serve-meshes") return serveMeshes();
+  touchSlotLock();
   const client = new StudioClient();
   try {
     await client.start();
@@ -409,11 +533,14 @@ async function main() {
       case "sync": {
         // `sync --full` resends everything (after reopening the place or Studio).
         const scripts = collectScripts();
+        const stateFile = syncState(await client.studio());
         let state: Record<string, string> = {};
         if (rest[0] !== "--full") {
           try {
-            state = JSON.parse(readFileSync(SYNC_STATE, "utf8"));
-          } catch {}
+            state = JSON.parse(readFileSync(stateFile, "utf8"));
+          } catch {
+            // Never synced: send everything.
+          }
         }
         const changed = scripts.filter((script) => state[script.path.join(".")] !== hashOf(script));
         for (const code of syncChunks(changed)) {
@@ -431,8 +558,8 @@ async function main() {
         });
         const next: Record<string, string> = {};
         for (const script of scripts) next[script.path.join(".")] = hashOf(script);
-        mkdirSync(join(ROOT, "build"), { recursive: true });
-        writeFileSync(SYNC_STATE, JSON.stringify(next));
+        mkdirSync(join(ROOT, "build", "sync-state"), { recursive: true });
+        writeFileSync(stateFile, JSON.stringify(next));
         console.log(`${changed.length} of ${scripts.length} scripts changed`);
         const files = collectMeshFiles();
         const synced = await syncMeshFiles(client, files, state);
@@ -441,7 +568,7 @@ async function main() {
           const before = state[`bytes:${file.name}`];
           next[`bytes:${file.name}`] = synced ? file.hash : before;
         }
-        writeFileSync(SYNC_STATE, JSON.stringify(next));
+        writeFileSync(stateFile, JSON.stringify(next));
         if (!synced) process.exitCode = 1;
         break;
       }
@@ -463,7 +590,7 @@ async function main() {
       }
       default:
         console.error(
-          "usage: studio.ts tools | call <tool> [json] | luau <file|-> [Edit|Server|Client] | sync | shot <out.png>",
+          "usage: studio.ts tools | call <tool> [json] | luau <file|-> [Edit|Server|Client] | sync [--full] | shot <out.png>",
         );
         process.exitCode = 2;
         return;
@@ -471,11 +598,17 @@ async function main() {
     const text = textOf(result);
     console.log(text || JSON.stringify(result, null, 2));
     if (result?.isError) process.exitCode = 1;
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exitCode = 1;
   } finally {
     client.close();
   }
 }
 
-await main();
-// Pending request timers would otherwise hold the process open for minutes.
-process.exit(process.exitCode ?? 0);
+if (import.meta.main) {
+  await main();
+  // Pending request timers would otherwise hold the process open for minutes; the mesh
+  // server alone stays.
+  if (process.argv[2] !== "serve-meshes") process.exit(process.exitCode ?? 0);
+}

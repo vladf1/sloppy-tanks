@@ -44,6 +44,7 @@ crates, and the rare laser defense at the centre; Veteran, Elite and Heroic rank
 | `build/meshes/`              | `ServerStorage.MeshBytes`                          | Generated mesh and texture bytes, one binary model a group |
 | `tests/run.luau`             | —                                                  | Headless tests of the shared modules, run with Lune      |
 | `tools/studio.ts`            | —                                                  | A command-line client for Studio's built-in MCP server   |
+| `tools/studio-slots.ts`      | —                                                  | Opens and hands out several Studios, one per agent       |
 | `default.project.json`       | —                                                  | The Rojo project                                         |
 
 The server owns the rules: rounds, damage, pickups, mines, bots and the score. Each
@@ -71,14 +72,40 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
   `build/meshes/` and `src/shared/Meshes/`, and both are ignored build outputs.
 - Build a place file: `rojo build -o build/SloppyTanks.rbxl` (from `roblox/`; `build/` is ignored), then open it in Studio.
 - Push the scripts and the mesh bytes into the open place through Studio's MCP server:
-  `bun roblox/tools/studio.ts sync` (`--full` after reopening the place). It sends only
-  what changed since the last sync (`build/sync-state.json`): scripts as source, and each
-  changed mesh group over HTTP. For that, it serves `build/meshes/` on port 80 for the
-  length of the sync, refusing every address but this machine's, and Studio loads each
-  file with `SerializationService:DeserializeInstancesAsync`. It needs `127.0.0.1` on
-  Studio's Assistant HTTP allowlist (Assistant settings → MCP permissions), which
-  matches port 80 alone. `luau <file> [Edit|Server|Client]` runs code in Studio,
-  `call <tool> '<json>'` calls any Studio MCP tool and `shot <out.png>` captures the viewport.
+  `bun roblox/tools/studio.ts sync` (`--full` resends everything). It sends only what
+  changed since that Studio's last sync (`build/sync-state/<studio id>.json`; a reopened
+  Studio has a new id, so its first sync is full): scripts as source, and each changed
+  mesh group over HTTP. For that, a file server on port 80 that every sync shares (the
+  first sync starts it, and it quits after 10 idle minutes) serves the registered files by
+  content hash, refusing every address but this machine's, and Studio loads each file
+  with `SerializationService:DeserializeInstancesAsync`. It needs `127.0.0.1` on Studio's
+  Assistant HTTP allowlist (Assistant settings → MCP permissions), which matches port 80
+  alone. `luau <file> [Edit|Server|Client]` runs code in Studio, `call <tool> '<json>'`
+  calls any Studio MCP tool and `shot <out.png>` captures the viewport.
+- Several Studios at once (one per agent, so nobody queues on a single Studio):
+  `bun roblox/tools/studio-slots.ts start 2` opens slots 2 and 3, each a Studio of its own
+  on a fresh Rojo build of this checkout (`build/studio-slots/SloppyTanks-slot<N>.rbxl`,
+  a local file, so nothing reaches the published place), and waits until Studio's MCP
+  lists them. Slot 1 is the Studio on the published place, the one to publish from.
+  An agent then claims a slot, prefixes every `studio.ts` command with it, and releases it:
+
+  ```sh
+  bun roblox/tools/studio-slots.ts claim "house collapse"  # prints STUDIO_SLOT=2, or exits 1
+  STUDIO_SLOT=2 bun roblox/tools/studio.ts sync --full
+  STUDIO_SLOT=2 bun roblox/tools/studio.ts call start_stop_play '{"is_start":true}'
+  STUDIO_SLOT=2 bun roblox/tools/studio.ts shot out.png
+  bun roblox/tools/studio-slots.ts release 2
+  ```
+
+  `claim` hands out slots 2 and up; `claim <n> [note]` takes a given one, and slot 1 only
+  that way. A claim is a lock directory that each `studio.ts` command with `STUDIO_SLOT`
+  touches; one idle for 30 minutes may be taken over. `status` shows each Studio's memory, CPU and holder, and
+  `stop <n>` quits a slot's Studio. `studio.ts` also takes `STUDIO_NAME` (part of the
+  place's name) or `STUDIO_ID`, and with none of them drives slot 1. A slot starts from
+  this checkout's scripts and mesh bytes; uploaded models load from Roblox as in the
+  published place. Each Studio takes 5–6 GB of memory (2.5–3 GB resident, the rest
+  compressed), so `start` stops at four Studios in all (`STUDIO_MAX`). A Studio behind other
+  windows draws its play tests at 15 fps; captures still work.
 - Live sync with Rojo also works (`rojo serve`, then Connect in Studio's Rojo plugin;
   `rojo plugin install` installs it), but it sends the mesh bytes as base64 inside its
   messages: about 96 MB on every connect.
