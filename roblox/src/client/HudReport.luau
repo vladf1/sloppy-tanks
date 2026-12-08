@@ -367,14 +367,14 @@ local function recapBody(
 		0.15
 	)
 	-- `.recap-tank`: 300 by 158, 8 past the tile's right and 20 under its foot, clipped;
-	-- a clone of a tank of the viewer's kind, in their team's paint.
+	-- the original's render of the viewer's kind, in their team's paint.
 	local tankClip = HudKit.clip(parent, heroX, y, width, heroHeight)
-	local viewport = Parts.viewport(tankClip, width - 292, heroHeight - 138, 300, 158)
+	local picture = Parts.tankPicture(tankClip, width - 292, heroHeight - 138, 300, 158)
 	local vehicle = body.viewer and body.viewer.vehicle
 	if vehicle then
 		task.spawn(function()
 			for _ = 1, TANK_TRIES do
-				if not viewport.Parent or Parts.fillPreview(viewport, vehicle, body.team) then
+				if not picture.Parent or Parts.fillPreview(picture, vehicle, body.team) then
 					return
 				end
 				task.wait(TANK_RETRY_SECONDS)

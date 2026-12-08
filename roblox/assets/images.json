@@ -78,6 +78,30 @@
       "hash": "c42cdbb260e38a6b",
       "bytes": 9046,
       "imageId": "127368149673344"
+    },
+    "previews_tanks_blue": {
+      "decalId": "109082563490941",
+      "hash": "c284dafb8d5d2fb0",
+      "bytes": 480148,
+      "imageId": "133879948399448"
+    },
+    "previews_tanks_blue_mirrored": {
+      "decalId": "121731444893975",
+      "hash": "aae5d9c311d53498",
+      "bytes": 491360,
+      "imageId": "128305408026289"
+    },
+    "previews_tanks_red": {
+      "decalId": "108900944879249",
+      "hash": "f55fe1576567186c",
+      "bytes": 481448,
+      "imageId": "104996535031762"
+    },
+    "previews_tanks_red_mirrored": {
+      "decalId": "128541028800980",
+      "hash": "f14bd9cb27661e44",
+      "bytes": 492970,
+      "imageId": "115419830569172"
     }
   }
 }

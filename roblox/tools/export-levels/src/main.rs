@@ -17,6 +17,7 @@ mod models;
 mod native;
 mod neighborhood;
 mod paint;
+mod previews;
 mod prints;
 mod ruins;
 mod water;
@@ -135,6 +136,7 @@ fn main() {
         let uploads = args.get(at + 3).map(std::path::Path::new);
         let mut images = bake::images();
         images.push(prints::track_print());
+        images.extend(previews::tank_previews());
         encode::images(&output, &images, uploads);
         return;
     }

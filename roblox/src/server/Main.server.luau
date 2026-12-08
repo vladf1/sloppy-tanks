@@ -18,7 +18,6 @@ local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
 local ServerStats = require(script.Parent.ServerStats)
 local Tanks = require(script.Parent.Tanks)
-local TankModel = require(Shared.TankModel)
 local TankVisuals = require(Shared.TankVisuals)
 local Weapons = require(script.Parent.Weapons)
 
@@ -26,33 +25,6 @@ Players.CharacterAutoLoads = false
 -- Clients keep their loading view (ReplicatedFirst Loading) up until this turns true:
 -- the first round's map, the tanks and the supply drops are built from the original's
 -- meshes first, together, so no one sees the stand-in parts they replace.
--- One dressed tank of every kind in every team's paint, `ReplicatedStorage.TankPreviews`
--- `<kind>-<team>`, for the menus' pictures: the paint is baked into each team's meshes,
--- whose bytes stay on the server, so a client cannot paint or build one itself.
-local function publishTankPreviews()
-	local folder = Instance.new("Folder")
-	folder.Name = "TankPreviews"
-	for kind in Config.Vehicles do
-		for team in Config.Teams do
-			local model = TankModel.build(kind, team, Vector3.new(0, -500, 0), 0)
-			model.Name = kind .. "-" .. tostring(team)
-			-- A player's tank wears the crew livery.
-			model:SetAttribute("OwnerUserId", -1)
-			TankVisuals.dress(model)
-			for _, part in model:GetDescendants() do
-				if part:IsA("BasePart") then
-					part.Anchored = true
-					part.CanCollide = false
-					part.CanQuery = false
-					part.CanTouch = false
-				end
-			end
-			model.Parent = folder
-		end
-	end
-	folder.Parent = ReplicatedStorage
-end
-
 -- How often the build reports its progress to the loading views.
 local BUILD_PROGRESS_SECONDS = 0.1
 
@@ -65,7 +37,6 @@ do
 	end
 	task.spawn(function()
 		TankVisuals.prepare(Tanks.folder)
-		publishTankPreviews()
 		built()
 	end)
 	task.spawn(function()

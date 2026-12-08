@@ -78,7 +78,7 @@ export type Card = {
 	frame: Frame,
 	button: TextButton,
 	setSelected: (boolean) -> (),
-	-- Fills the picture once a tank of its kind is on the field; returns whether it is.
+	-- Fills the picture once its image has loaded; returns whether it has.
 	refresh: (number) -> boolean,
 }
 
@@ -186,16 +186,7 @@ local function vehicleCard(
 		nil,
 		1
 	)
-	local viewport = create("ViewportFrame", {
-		BackgroundTransparency = 1,
-		Ambient = Color3.fromRGB(185, 190, 205),
-		LightColor = Color3.fromRGB(255, 250, 240),
-		LightDirection = Vector3.new(-0.4, -1, -0.3),
-		Position = UDim2.fromOffset(stage.x, stage.y),
-		Size = UDim2.fromOffset(stage.w, stage.h),
-		Parent = frame,
-	})
-	viewport.CurrentCamera = create("Camera", { Parent = viewport })
+	local picture = Parts.tankPicture(frame, stage.x, stage.y, stage.w, stage.h)
 	-- Hull and speed as bars that fill by each tank's share of the best.
 	local specTop = h - 26 - 11
 	local half = (w - 2 * padding - 16) / 2
@@ -299,10 +290,9 @@ local function vehicleCard(
 		end,
 		refresh = function(team: number): boolean
 			return Parts.fillPreview(
-				viewport,
+				picture,
 				id,
 				team,
-				nil,
 				nil,
 				if compact then Parts.cardTankScale(id, true) else nil
 			)
@@ -867,8 +857,8 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			setGoText(if first then "GO!" else "NEXT LIFE")
 			refresh()
 			frame.Visible = true
-			-- The pictures are clones of tanks on the field, which the first open can come
-			-- before: look again while the sheet stays open until every picture is in.
+			-- The pictures are uploaded images, which the first open can come before: look
+			-- again while the sheet stays open until every picture is in.
 			opened += 1
 			local this = opened
 			task.spawn(function()

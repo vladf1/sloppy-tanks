@@ -8,8 +8,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextService = game:GetService("TextService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
-local Config = require(Shared:WaitForChild("Config"))
-local TankModel = require(Shared:WaitForChild("TankModel"))
+local MeshData = require(Shared:WaitForChild("MeshData"))
 
 local HudArt = require(script.Parent.HudArt)
 local HudIcons = require(script.Parent.HudIcons)
@@ -19,7 +18,6 @@ local HudMapArt = require(script.Parent.HudMapArt)
 local create = HudKit.create
 local hex = HudKit.hex
 local GOLD = HudKit.GOLD
-local M = Config.M
 
 local Parts = {}
 
@@ -705,52 +703,31 @@ end
 
 -- Tank pictures ------------------------------------------------------------------------
 
--- The original's tank pictures are renders (tools/tank-previews.ts) that icons.rs
--- `Art::tank` draws: a near-orthographic view from (8, 6, 6) toward (0, 0.6, 0.65) in
--- the model's frame (metres, +Z ahead) at one scale, 200 sheet pixels for 2.1875 m, each
--- tank cut from its 640 by 400 cell in a 560 by 300 window round its visible bounds.
--- Every chassis keeps that scale, so they stay comparable: a picture fits the window to
--- its box, not the tank's own bounds.
-local PREVIEW_CAMERA_FROM = Vector3.new(8, 6, 6)
-local PREVIEW_CAMERA_TARGET = Vector3.new(0, 0.6, 0.65)
-local PREVIEW_PIXELS_PER_METRE = 200 / 2.1875
-local PREVIEW_CELL = Vector2.new(640, 400)
+-- The original's tank pictures are renders (scripts/generate-previews.mjs) that icons.rs
+-- `Art::tank` cuts from its sheet, a 560 by 300 window a tank. The exporter
+-- (export-levels previews.rs) stacks each team's three windows, Scout, Balanced, Heavy
+-- from the top, into an atlas of their own, and a flipped one for pictures that face
+-- right; they are uploaded images, so a picture shows the original's own render in the
+-- right paint as soon as its atlas loads, with no tank built or copied for it.
 local PREVIEW_WINDOW = Vector2.new(560, 300)
--- A narrow view from far back stands in for the orthographic camera: the tank's near
--- and far ends differ by a few percent in size, and the depth buffer still parts the
--- paint from the hull at that range.
-local PREVIEW_FIELD_OF_VIEW = 5
+local PREVIEW_ROWS = { Scout = 0, Balanced = 1, Heavy = 2 }
+local PREVIEW_TEAMS = { "blue", "red" }
 
--- Each chassis' window in its cell (`Art::tank`), its turn on the card (radians about
--- up, positive turns the nose toward the viewer: `POSE_YAW`) and its tracks' footprint,
--- width by length in metres (`FOOTPRINTS`).
-local PORTRAITS = {
-	Scout = { window = Vector2.new(64, 38), yaw = 0.2, footprint = Vector2.new(1.91, 3.72) },
-	Balanced = { window = Vector2.new(75.5, 31), yaw = 0, footprint = Vector2.new(1.95, 4.27) },
-	Heavy = { window = Vector2.new(58.5, 32.5), yaw = -0.16, footprint = Vector2.new(2.14, 4.7) },
-}
+-- Each atlas's content once loaded, or false while it loads or if it cannot.
+local atlases: { [string]: Content | false } = {}
 
--- The render's light (`SCENE`): a warm key from (5, 6, 3), over the flank, deck and
--- turret the card shows, its front shaded, and a dim warm hemisphere fill, here a flat
--- ambient of its sky's colour. A ViewportFrame has one light and no tone mapping, so the
--- cool rim light low from behind is left out.
-local PREVIEW_SUN_FROM = Vector3.new(5, 6, 3)
-local PREVIEW_SUN = hex(0xffeed8)
--- The render's fill is 42% of its sky, but Roblox's viewport, without the render's tone
--- mapping and rim light, left the cobalt hulls dull at that; 70% matched them by eye.
-local PREVIEW_AMBIENT = hex(0xf4ece4):Lerp(HudKit.BLACK, 0.3)
-
--- The contact shadow painted under each render (`contactShadow`): the footprint grown
--- by `SHADOW_GROW` on the ground, blurred by 11 sheet pixels (the Gaussian's standard
--- deviation, here in metres) at 82% black, built as nested slabs out to
--- `SHADOW_REACH` deviations either side of the edge, each a hair (studs) below the last.
-local SHADOW_GROUND = -0.17
-local SHADOW_GROW = 0.35
-local SHADOW_SPREAD = 11 / PREVIEW_PIXELS_PER_METRE
-local SHADOW_OPACITY = 0.82
-local SHADOW_REACH = 2.5
-local SHADOW_LAYERS = 6
-local SHADOW_LAYER_GAP = 0.02
+-- The atlas named `name` if it has loaded; else starts loading it.
+local function atlas(name: string): Content?
+	local loaded = atlases[name]
+	if loaded == nil then
+		atlases[name] = false
+		task.spawn(function()
+			atlases[name] = MeshData.namedImage(name) or false
+		end)
+		return nil
+	end
+	return loaded or nil
+end
 
 -- A card tank's size in its box: its class's scale (catalog.rs `TANK_CARDS`, with the
 -- desktop garage's heavy at 1) and the growth every card tank takes (setup.rs
@@ -763,355 +740,52 @@ function Parts.cardTankScale(id: string, compact: boolean?): number
 	return class * CARD_GROWTH
 end
 
--- Lights a picture as the render is lit; a mirrored one has its light mirrored too.
-local function lightPreview(viewport: ViewportFrame, mirrored: boolean)
-	local side = if mirrored then -1 else 1
-	viewport.Ambient = PREVIEW_AMBIENT
-	viewport.LightColor = PREVIEW_SUN
-	-- The way the light travels, from the sun toward the tank.
-	viewport.LightDirection =
-		-Vector3.new(PREVIEW_SUN_FROM.X * side, PREVIEW_SUN_FROM.Y, PREVIEW_SUN_FROM.Z)
-end
-
--- A viewport for a tank's picture.
-function Parts.viewport(parent: Instance, x: number, y: number, w: number, h: number): ViewportFrame
-	local viewport = create("ViewportFrame", {
+-- A box for a tank's picture.
+function Parts.tankPicture(parent: Instance, x: number, y: number, w: number, h: number): Frame
+	return create("Frame", {
+		Name = "TankPicture",
 		BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(x, y),
 		Size = UDim2.fromOffset(w, h),
 		Parent = parent,
 	})
-	lightPreview(viewport, false)
-	viewport.CurrentCamera = create("Camera", { Parent = viewport })
-	return viewport
 end
 
--- Points the viewport's camera at a tank of kind `id` standing at the origin in its
--- model's frame, as the original draws its render in a box of the viewport's size: the
--- window fit to the box at `scale` of its height, centred. A mirrored picture (CSS
--- `scaleX(-1)`) is the view from the camera's mirror image across the tank's middle,
--- which the caller has turned the other way: a tank is near enough the same either side.
-local function frameTank(viewport: ViewportFrame, id: string, mirrored: boolean, scale: number)
-	local portrait = PORTRAITS[id] or PORTRAITS.Balanced
-	local side = if mirrored then -1 else 1
-	local target = PREVIEW_CAMERA_TARGET * M
-	local from = Vector3.new(
-		PREVIEW_CAMERA_FROM.X * side,
-		PREVIEW_CAMERA_FROM.Y,
-		PREVIEW_CAMERA_FROM.Z
-	) * M
-	local view = CFrame.lookAt(from, target)
-	-- The window's centre: sheet pixels from the cell's centre, where the target falls.
-	local offset = portrait.window + PREVIEW_WINDOW / 2 - PREVIEW_CELL / 2
-	local center = target
-		+ (view.RightVector * offset.X * side - view.UpVector * offset.Y)
-			* (M / PREVIEW_PIXELS_PER_METRE)
-	local width, height = viewport.Size.X.Offset, math.max(viewport.Size.Y.Offset, 1)
-	local pictureHeight = math.min(height, width * PREVIEW_WINDOW.Y / PREVIEW_WINDOW.X) * scale
-	local halfHeight = height / 2 * PREVIEW_WINDOW.Y / PREVIEW_PIXELS_PER_METRE / pictureHeight * M
-	local distance = halfHeight / math.tan(math.rad(PREVIEW_FIELD_OF_VIEW) / 2)
-	local camera = viewport:FindFirstChildOfClass("Camera") :: Camera
-	camera.FieldOfView = PREVIEW_FIELD_OF_VIEW
-	camera.CFrame = CFrame.lookAt(center - view.LookVector * distance, center)
-end
-
--- The standard normal distribution's share below `x`, near enough (a logistic fit).
-local function belowNormal(x: number): number
-	return 1 / (1 + math.exp(-1.702 * x))
-end
-
--- The render's soft contact shadow under a tank of kind `id`, turned by `turn` as the
--- tank is: black slabs on the ground, one colour, so their order does not matter.
-local function contactShadow(model: Model, id: string, turn: CFrame)
-	local portrait = PORTRAITS[id] or PORTRAITS.Balanced
-	local reach = SHADOW_REACH * SHADOW_SPREAD
-	local edges = table.create(SHADOW_LAYERS)
-	local bands = table.create(SHADOW_LAYERS)
-	local inner = -reach
-	for layer = 1, SHADOW_LAYERS do
-		local edge = reach * (2 * layer / SHADOW_LAYERS - 1)
-		edges[layer] = edge
-		bands[layer] = SHADOW_OPACITY * belowNormal(-(inner + edge) / 2 / SHADOW_SPREAD)
-		inner = edge
-	end
-	for layer, alpha in layerAlphas(bands) do
-		local half = portrait.footprint / 2 + Vector2.one * (SHADOW_GROW + edges[layer])
-		create("Part", {
-			Name = "ContactShadow",
-			Anchored = true,
-			CanCollide = false,
-			CanQuery = false,
-			CanTouch = false,
-			CastShadow = false,
-			Color = HudKit.BLACK,
-			Material = Enum.Material.SmoothPlastic,
-			Transparency = 1 - alpha,
-			Size = Vector3.new(2 * half.X * M, 0.01, 2 * half.Y * M),
-			CFrame = turn * CFrame.new(0, SHADOW_GROUND * M - layer * SHADOW_LAYER_GAP, 0),
-			Parent = model,
-		})
-	end
-end
-
--- Where a picture's tank comes from. The original's meshes carry their paint in their
--- vertex colours, one set of chunks a team (Meshes.Tanks: the Bruiser's hull is chunk
--- 19 in blue and 30 in red), and a MeshPart's colour only multiplies them, so a red tank
--- cannot be repainted blue here; nor can the client build a tank, whose mesh bytes stay
--- in ServerStorage. A picture copies, in order:
--- 1. the server's dressed template of that kind and team, `ReplicatedStorage.TankPreviews`
---    `<kind>-<team>`, where the server publishes one;
--- 2. else a tank of that kind and team the client has seen on the field, kept from the
---    first sighting, so the respawn picker still shows the player's own after it burns;
--- 3. else, unless the team is strict, one of the other team, as a stand-in the caller
---    replaces by asking again.
-local TEMPLATES = "TankPreviews"
--- How long a newly dressed tank is given for its pieces to arrive before it is copied.
-local DRESS_SETTLE_SECONDS = 1
-
-local TankMeshes = require(Shared:WaitForChild("Meshes"):WaitForChild("Tanks")) :: any
-
--- Kept copies of dressed tanks at rest, by `<kind>-<team>`.
-local restingCopies: { [string]: Model } = {}
-
-local function copyKey(id: string, team: number): string
-	return id .. "-" .. tostring(team)
-end
-
--- How many mesh pieces a dressed tank of kind `id` and `team` wears (TankVisuals.dress:
--- every piece's chunks but the liveries', and one livery's), so a copy waits for all.
-local function dressedPieces(id: string, team: number): number
-	local kinds = TankMeshes.models[id]
-	local model = kinds and kinds[team]
-	if not model then
-		return 0
-	end
-	local count, livery = 0, math.huge
-	for _, piece in model do
-		if string.sub(piece.name, 1, 7) == "livery-" then
-			livery = math.min(livery, #piece.chunks)
-		else
-			count += #piece.chunks
-		end
-	end
-	return count + (if livery == math.huge then 0 else livery)
-end
-
--- Whether `model` is a dressed tank, alive.
-local function dressed(model: Instance): boolean
-	return model:IsA("Model")
-		and model:GetAttribute("Dressed") == true
-		and not model:GetAttribute("Wreck")
-		and type(model:GetAttribute("Vehicle")) == "string"
-		and type(model:GetAttribute("Team")) == "number"
-end
-
--- Whether `model`, a dressed tank, wears every piece of its kind yet: only a whole one is
--- kept for good.
-local function whole(model: Instance): boolean
-	local id, team = model:GetAttribute("Vehicle") :: string, model:GetAttribute("Team") :: number
-	local pieces = 0
-	for _, part in model:GetDescendants() do
-		if part:IsA("MeshPart") then
-			pieces += 1
-		end
-	end
-	return pieces >= dressedPieces(id, team)
-end
-
--- A copy of a dressed tank at rest: anchored, its joints gone, its turret straight
--- ahead, and the original model's origin (on the ground under the hull, +Z ahead) at
--- the world's. Each part moves itself, since a clone of a welded tank does not always
--- follow `PivotTo` out of the world.
-local function restingCopy(source: Model): Model?
-	local ok, clone = pcall(function()
-		local wasArchivable = source.Archivable
-		source.Archivable = true
-		local copy = source:Clone()
-		source.Archivable = wasArchivable
-		return copy
-	end)
-	if not ok or not clone then
-		return nil
-	end
-	local hull = clone.PrimaryPart
-	-- The turret as it rests, straight ahead: it and the pieces welded to it turn back
-	-- from wherever the tank on the field aims.
-	local straighten = CFrame.identity
-	local onTurret: { BasePart } = {}
-	local joint = hull and hull:FindFirstChild("TurretJoint")
-	local turret = clone:FindFirstChild("Turret")
-	if hull and joint and joint:IsA("Motor6D") and turret and turret:IsA("BasePart") then
-		straighten = hull.CFrame
-			* CFrame.new(joint.C0.Position)
-			* joint.C1:Inverse()
-			* turret.CFrame:Inverse()
-		table.insert(onTurret, turret)
-		for _, weld in clone:GetDescendants() do
-			if weld:IsA("WeldConstraint") then
-				if weld.Part0 == turret and weld.Part1 then
-					table.insert(onTurret, weld.Part1)
-				elseif weld.Part1 == turret and weld.Part0 then
-					table.insert(onTurret, weld.Part0)
-				end
-			end
-		end
-	end
-	for _, child in clone:GetDescendants() do
-		if
-			child:IsA("Constraint")
-			or child:IsA("JointInstance")
-			or child:IsA("WeldConstraint")
-			or child:IsA("BillboardGui")
-			or child:IsA("LuaSourceContainer")
-		then
-			child:Destroy()
-		elseif child:IsA("BasePart") then
-			child.Anchored = true
-		end
-	end
-	for _, part in onTurret do
-		part.CFrame = straighten * part.CFrame
-	end
-	local origin = if hull then hull.CFrame * TankModel.modelOrigin(hull) else clone:GetPivot()
-	local toOrigin = origin:Inverse()
-	for _, part in clone:GetDescendants() do
-		if part:IsA("BasePart") then
-			part.CFrame = toOrigin * part.CFrame
-		end
-	end
-	clone.WorldPivot = toOrigin * clone.WorldPivot
-	return clone
-end
-
--- Keeps a resting copy of `model` (a whole tank) unless one of its kind and team is
--- kept already; returns the kept copy.
-local function remember(model: Model): Model?
-	local key =
-		copyKey(model:GetAttribute("Vehicle") :: string, model:GetAttribute("Team") :: number)
-	local kept = restingCopies[key]
-	if not kept then
-		kept = restingCopy(model)
-		if kept then
-			restingCopies[key] = kept
-		end
-	end
-	return kept
-end
-
--- Watches the field once, from the first picture on, keeping a copy of each kind and
--- team as it is first seen dressed.
-local watching = false
-local function watchField()
-	if watching then
-		return
-	end
-	watching = true
-	task.spawn(function()
-		local folder = workspace:WaitForChild("Tanks", math.huge) :: Instance
-		local function consider(model: Instance)
-			task.delay(DRESS_SETTLE_SECONDS, function()
-				if model.Parent == folder and dressed(model) and whole(model) then
-					remember(model :: Model)
-				end
-			end)
-		end
-		local function watch(model: Instance)
-			if model:IsA("Model") then
-				model:GetAttributeChangedSignal("Dressed"):Connect(function()
-					consider(model)
-				end)
-				consider(model)
-			end
-		end
-		folder.ChildAdded:Connect(watch)
-		for _, model in folder:GetChildren() do
-			watch(model)
-		end
-	end)
-end
-
--- A resting copy of a tank of kind `id` for `team`'s picture, and whether it wears
--- that team's paint; nil if none is to be had.
-local function previewSource(id: string, team: number, strictTeam: boolean?): (Model?, boolean)
-	local key = copyKey(id, team)
-	local templates = ReplicatedStorage:FindFirstChild(TEMPLATES)
-	local template = templates and templates:FindFirstChild(key)
-	if not restingCopies[key] and template and template:IsA("Model") then
-		local copy = restingCopy(template)
-		if copy then
-			copy:SetAttribute("Team", team)
-			restingCopies[key] = copy
-		end
-	end
-	if restingCopies[key] then
-		return restingCopies[key], true
-	end
-	-- A tank still taking its pieces on shows as it is, but is not kept.
-	local function copyOf(model: Model): Model?
-		return if whole(model) then remember(model) else restingCopy(model)
-	end
-	local folder = workspace:FindFirstChild("Tanks")
-	local stand: Model? = nil
-	for _, model in if folder then folder:GetChildren() else {} do
-		if model:GetAttribute("Vehicle") == id and dressed(model) then
-			if model:GetAttribute("Team") == team then
-				return copyOf(model :: Model), true
-			elseif not stand then
-				stand = model :: Model
-			end
-		end
-	end
-	if strictTeam then
-		return nil, false
-	end
-	local other = restingCopies[copyKey(id, if team == 1 then 2 else 1)]
-	if other then
-		return other, false
-	end
-	return if stand then copyOf(stand) else nil, false
-end
-
--- A tank's picture: a copy of a dressed tank of its kind in `team`'s paint (see
--- `previewSource`), turret straight ahead, posed and framed as the original's render,
--- facing left, or right when `mirrored` (the poster's blue tank). `scale` sizes it in
--- its box as `Art::tank` does: a garage card's (`cardTankScale`) unless given. Returns
--- whether it shows the team's own paint; a stand-in of the other team shows meanwhile
--- unless `strictTeam`, and callers keep asking until it is replaced.
+-- Shows a tank of kind `id` in `team`'s paint in `box` (`Art::tank`): its window fit to
+-- the box at `scale` (a garage card's, `cardTankScale`, unless given) and centred,
+-- facing left, or right when `mirrored` (the poster's blue tank). Returns whether it
+-- shows; callers ask again until it does, while its atlas loads.
 function Parts.fillPreview(
-	viewport: ViewportFrame,
+	box: Frame,
 	id: string,
 	team: number,
 	mirrored: boolean?,
-	strictTeam: boolean?,
 	scale: number?
 ): boolean
-	watchField()
-	local shown = viewport:FindFirstChildOfClass("Model")
-	if shown and shown:GetAttribute("Team") == team then
-		return true
-	end
-	local source, exact = previewSource(id, team, strictTeam)
-	if not source or (shown and not exact) then
+	local name = `previews_tanks_{PREVIEW_TEAMS[team] or PREVIEW_TEAMS[1]}`
+		.. if mirrored then "_mirrored" else ""
+	local content = atlas(name)
+	if not content then
 		return false
 	end
-	if shown then
-		shown:Destroy()
+	local fit = scale or Parts.cardTankScale(id)
+	local aspect = PREVIEW_WINDOW.X / PREVIEW_WINDOW.Y
+	local height = box.Size.Y.Offset * fit
+	if height * aspect > box.Size.X.Offset * fit then
+		height = box.Size.X.Offset * fit / aspect
 	end
-	local clone = source:Clone()
-	-- Turned as the card shows the chassis.
-	local yaw = (PORTRAITS[id] or PORTRAITS.Balanced).yaw
-	local turn = CFrame.Angles(0, if mirrored then -yaw else yaw, 0)
-	for _, part in clone:GetDescendants() do
-		if part:IsA("BasePart") then
-			part.CFrame = turn * part.CFrame
-		end
-	end
-	clone.WorldPivot = turn * clone.WorldPivot
-	contactShadow(clone, id, turn)
-	clone.Parent = viewport
-	lightPreview(viewport, mirrored == true)
-	frameTank(viewport, id, mirrored == true, scale or Parts.cardTankScale(id))
-	return exact
+	local picture = box:FindFirstChildOfClass("ImageLabel")
+		or create("ImageLabel", {
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			ImageRectSize = PREVIEW_WINDOW,
+			Parent = box,
+		})
+	picture.ImageContent = content
+	picture.ImageRectOffset = Vector2.new(0, (PREVIEW_ROWS[id] or 1) * PREVIEW_WINDOW.Y)
+	picture.Size = UDim2.fromOffset(height * aspect, height)
+	return true
 end
 
 -- Choice cards -------------------------------------------------------------------------
@@ -1555,10 +1229,21 @@ function Parts.battleCard(
 			box = Rect.new((w - tankWidth) / 2, top, (w + tankWidth) / 2, top + tankHeight),
 		})
 	end
-	local viewports: { ViewportFrame } = {}
+	-- The pictures fade together with the scene when the format is unavailable.
+	local pictureLayer = create("CanvasGroup", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Parent = frame,
+	})
+	local pictures: { Frame } = {}
 	for index, tank in tanks do
-		viewports[index] =
-			Parts.viewport(frame, tank.box.Min.X, tank.box.Min.Y, tank.box.Width, tank.box.Height)
+		pictures[index] = Parts.tankPicture(
+			pictureLayer,
+			tank.box.Min.X,
+			tank.box.Min.Y,
+			tank.box.Width,
+			tank.box.Height
+		)
 	end
 	local front = create("CanvasGroup", {
 		BackgroundTransparency = 1,
@@ -1624,9 +1309,7 @@ function Parts.battleCard(
 		local fade = if available then 0 else 1 - Parts.UNAVAILABLE_OPACITY
 		scene.GroupTransparency = fade
 		front.GroupTransparency = fade
-		for _, viewport in viewports do
-			viewport.ImageTransparency = fade
-		end
+		pictureLayer.GroupTransparency = fade
 		choice.glow.BackgroundTransparency = 1 - 0.08 * (1 - fade)
 	end
 	button.MouseEnter:Connect(function()
@@ -1651,14 +1334,8 @@ function Parts.battleCard(
 			local complete = true
 			for index, tank in tanks do
 				-- A poster's box is the render's window: it fills it at full scale.
-				complete = Parts.fillPreview(
-					viewports[index],
-					tank.id,
-					tank.team,
-					tank.mirrored,
-					nil,
-					1
-				) and complete
+				complete = Parts.fillPreview(pictures[index], tank.id, tank.team, tank.mirrored, 1)
+					and complete
 			end
 			return complete
 		end,
