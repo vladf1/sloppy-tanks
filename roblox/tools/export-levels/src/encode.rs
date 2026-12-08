@@ -180,6 +180,127 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
     out
 }
 
+/// A chunk's bytes read back as `MeshData` reads them into an EditableMesh: positions
+/// in metres in its piece's frame, unit normals, linear colours with opacity and UVs,
+/// as a vertex per distinct corner (an EditableMesh keeps those tables apart; glTF
+/// wants one index per vertex).
+pub fn decode(data: &[u8], id: usize) -> crate::gltf::Chunk<'static> {
+    let u32_at = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+    let f32_at = |at: usize| f32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as f64;
+    let u16_at = |at: usize| u16::from_le_bytes(data[at..at + 2].try_into().unwrap()) as usize;
+    let position_count = u32_at(0) as usize;
+    let normal_count = u32_at(4) as usize;
+    let raw_colors = u32_at(8);
+    let see_through = raw_colors & 0x8000_0000 != 0;
+    let color_count = (raw_colors & 0x7fff_ffff) as usize;
+    let uv_count = u32_at(12) as usize;
+    let triangles = u32_at(16) as usize;
+    let min = [f32_at(20), f32_at(24), f32_at(28)];
+    let step = [f32_at(32), f32_at(36), f32_at(40)];
+    let (min_u, min_v, step_u, step_v) = (f32_at(44), f32_at(48), f32_at(52), f32_at(56));
+    let mut at = 60;
+    let mut positions = Vec::with_capacity(position_count);
+    for _ in 0..position_count {
+        positions.push([0, 1, 2].map(|k| (min[k] + u16_at(at + k * 2) as f64 * step[k]) as f32));
+        at += 6;
+    }
+    let mut normals = Vec::with_capacity(normal_count);
+    for _ in 0..normal_count {
+        let n = DVec3::new(
+            data[at] as i8 as f64,
+            data[at + 1] as i8 as f64,
+            data[at + 2] as i8 as f64,
+        );
+        let n = if n.length() > 0.0 {
+            n.normalize()
+        } else {
+            DVec3::Y
+        };
+        normals.push([n.x as f32, n.y as f32, n.z as f32]);
+        at += 3;
+    }
+    let mut colors = Vec::with_capacity(color_count);
+    for _ in 0..color_count {
+        let linear = |b: u8| crate::bake::srgb_to_linear(b as f64 / 255.0) as f32;
+        let alpha = if see_through {
+            data[at + 3] as f32 / 255.0
+        } else {
+            1.0
+        };
+        colors.push([
+            linear(data[at]),
+            linear(data[at + 1]),
+            linear(data[at + 2]),
+            alpha,
+        ]);
+        at += if see_through { 4 } else { 3 };
+    }
+    let mut uvs = Vec::with_capacity(uv_count);
+    for _ in 0..uv_count {
+        uvs.push([
+            (min_u + u16_at(at) as f64 * step_u) as f32,
+            (min_v + u16_at(at + 2) as f64 * step_v) as f32,
+        ]);
+        at += 4;
+    }
+    let width = |count: usize| if count > 256 { 2 } else { 1 };
+    let index = |at: usize, wide: usize| {
+        if wide == 2 {
+            u16_at(at)
+        } else {
+            data[at] as usize
+        }
+    };
+    let (nw, cw, uw) = (width(normal_count), width(color_count), width(uv_count));
+    let mut vertex_of: std::collections::HashMap<[usize; 4], u32> = Default::default();
+    let mut out = crate::gltf::Chunk {
+        id,
+        positions: Vec::new(),
+        normals: Vec::new(),
+        colors: Vec::new(),
+        uvs: (uv_count > 0).then(Vec::new),
+        see_through,
+        indices: Vec::with_capacity(triangles * 3),
+        image: None,
+    };
+    for _ in 0..triangles {
+        let corner_positions = [0, 1, 2].map(|k| u16_at(at + k * 2));
+        at += 6;
+        let corner_normals = [0, 1, 2].map(|k| index(at + k * nw, nw));
+        at += 3 * nw;
+        let corner_colors = [0, 1, 2].map(|k| index(at + k * cw, cw));
+        at += 3 * cw;
+        let corner_uvs = if uv_count > 0 {
+            let uv = [0, 1, 2].map(|k| index(at + k * uw, uw));
+            at += 3 * uw;
+            uv
+        } else {
+            [usize::MAX; 3]
+        };
+        for k in 0..3 {
+            let key = [
+                corner_positions[k],
+                corner_normals[k],
+                corner_colors[k],
+                corner_uvs[k],
+            ];
+            let next = out.positions.len() as u32;
+            let vertex = *vertex_of.entry(key).or_insert_with(|| {
+                out.positions.push(positions[key[0]]);
+                out.normals.push(normals[key[1]]);
+                out.colors.push(colors[key[2]]);
+                if let Some(list) = &mut out.uvs {
+                    list.push(uvs[key[3]]);
+                }
+                next
+            });
+            out.indices.push(vertex);
+        }
+    }
+    assert_eq!(at, data.len(), "chunk {id} decodes to its size");
+    out
+}
+
 /// A Luau table literal of 12 CFrame components (position then rotation rows) for a
 /// transform without scale.
 pub fn cframe(matrix: DMat4) -> String {
@@ -206,7 +327,11 @@ pub fn cframe(matrix: DMat4) -> String {
     )
 }
 
-pub const MAX_TRIANGLES: usize = 20_000;
+/// The most triangles a chunk holds. Roblox caps an EditableMesh at 20,000 triangles
+/// and 60,000 vertices (create.roblox.com, `EditableMesh` "Limitations") and decimates
+/// an imported mesh past 20,000 ("Mesh requirements": "Individual meshes can not exceed
+/// 20,000 triangles"), so a chunk stays under both.
+pub const MAX_TRIANGLES: usize = 19_000;
 
 /// The most bytes one page of a group's binary holds. Each page is a binary string
 /// attribute (`Bytes`) on its own Folder; Roblox caps attribute values far below a
@@ -232,8 +357,12 @@ pub struct Group {
     /// Chunk ids by their encoding and image, so a mesh repeated across models is
     /// stored once.
     seen: std::collections::HashMap<(Vec<u8>, u16), usize>,
+    /// Chunks that hold data rather than a mesh (clones' placements), by id.
+    data: std::collections::BTreeSet<usize>,
     /// The `models` table's Luau.
     pub models: String,
+    /// The `instances` table's Luau (`instancing::write`), if the group places clones.
+    pub instances: Option<String>,
 }
 
 /// FNV-1a of `bytes` as hex: names a group's binary, so the server can tell whether
@@ -254,8 +383,18 @@ impl Group {
             bytes: Vec::new(),
             chunks: Vec::new(),
             seen: std::collections::HashMap::new(),
+            data: std::collections::BTreeSet::new(),
             models: String::new(),
+            instances: None,
         }
+    }
+
+    /// Stores bytes that are not a mesh (`MeshData.prepare` builds nothing of them)
+    /// and returns their 1-based chunk id.
+    pub fn data(&mut self, bytes: Vec<u8>) -> usize {
+        let id = self.store(bytes, 0);
+        self.data.insert(id);
+        id
     }
 
     /// Stores one chunk's mesh and returns its 1-based id.
@@ -290,24 +429,82 @@ impl Group {
              -- GENERATED by roblox/tools/export-levels from crates/core's models: do not edit.\n\
              -- {} Each model is a list of pieces: a name, its parent piece's index, its rest\n\
              -- frame in the parent's (metres, CFrame components) and mesh chunk ids. `chunks`\n\
-             -- gives each chunk's byte offset and size in the group's binary and the image it\n\
-             -- samples. The binary is build/meshes/{name}.rbxm, which the place keeps as\n\
-             -- ServerStorage.MeshBytes.{name}: pages of `pageBytes` whose Folder's `Hash`\n\
-             -- attribute matches `hash` when the two are in step.\n\n\
+             -- gives each chunk's byte offset and size in the group's binary, the image it\n\
+             -- samples or material it draws with, and its bounds (metres); `data` marks bytes\n\
+             -- that are no mesh. The binary is build/meshes/{name}.rbxm, which the place keeps\n\
+             -- as ServerStorage.MeshBytes.{name}: pages of `pageBytes` whose Folder's `Hash`\n\
+             -- attribute matches `hash` when the two are in step. The same meshes are\n\
+             -- build/models/{name}.glb, one node `c<id>` per mesh chunk, for upload.\n\n\
              return {{\n\tscript = script,\n\thash = \"{hash}\",\n\tpageBytes = {PAGE_BYTES},\n\tchunks = {{\n",
             self.what
         );
-        for (at, size, image) in &self.chunks {
+        let images = crate::bake::images();
+        let mut gltf_chunks = Vec::new();
+        for (id, &(at, size, image)) in self.chunks.iter().enumerate() {
             write!(module, "\t\t{{ {at}, {size}").unwrap();
-            if let Some(material) = crate::native::name(*image) {
+            if self.data.contains(&(id + 1)) {
+                module.push_str(", data = true");
+                module.push_str(" },\n");
+                continue;
+            }
+            if let Some(material) = crate::native::name(image) {
                 write!(module, ", material = \"{material}\"").unwrap();
-            } else if *image != 0 && *image != crate::native::SEE_THROUGH {
+            } else if image != 0 && image != crate::native::SEE_THROUGH {
                 write!(module, ", image = {image}").unwrap();
             }
+            let chunk = decode(&self.bytes[at..at + size], id + 1);
+            if chunk.see_through {
+                module.push_str(", seeThrough = true");
+            }
+            // The chunk's vertex bounds (metres, the port's frame), where an uploaded
+            // copy's part goes and how big it is.
+            let (low, high) = chunk.positions.iter().fold(
+                (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+                |(l, h), p| {
+                    let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                    (l.min(p), h.max(p))
+                },
+            );
+            let round = |v: f64| {
+                let v = (v * 1e4).round() / 1e4;
+                if v == 0.0 { 0.0 } else { v }
+            };
+            let (center, extent) = ((low + high) / 2.0, high - low);
+            write!(
+                module,
+                ", center = {{ {}, {}, {} }}, size = {{ {}, {}, {} }}",
+                round(center.x),
+                round(center.y),
+                round(center.z),
+                round(extent.x),
+                round(extent.y),
+                round(extent.z)
+            )
+            .unwrap();
             module.push_str(" },\n");
+            let sampled = (image != 0
+                && !crate::native::is_material(image)
+                && image != crate::native::SEE_THROUGH)
+                .then(|| (image, &images[image as usize - 1]));
+            gltf_chunks.push(crate::gltf::Chunk {
+                image: sampled,
+                ..chunk
+            });
+        }
+        if !gltf_chunks.is_empty() {
+            // The group as one scene to upload as a Roblox model (`gltf::write_chunks`).
+            let models = out.bytes.with_file_name("models");
+            std::fs::create_dir_all(&models).unwrap();
+            crate::gltf::write_chunks(&models.join(format!("{name}.glb")), &gltf_chunks);
         }
         module.push_str("\t},\n\tmodels = ");
         module.push_str(&self.models);
+        if let Some(instances) = &self.instances {
+            // Clones of shared meshes: each entry's chunks, placed and coloured by the
+            // data chunk `placements` (`instancing.rs`, `MeshData.placements`).
+            module.push_str(",\n\tinstances = ");
+            module.push_str(instances);
+        }
         module.push_str(",\n}\n");
         std::fs::write(out.modules.join(format!("{name}.luau")), module).unwrap();
         write_pages(
@@ -380,7 +577,7 @@ pub fn images(out: &Output, images: &[Image]) {
     let mut group = Group::new("The textures the meshes sample, by image id.");
     let mut models = String::from("{\n");
     for image in images {
-        let chunk = group.store(image.pixels.clone(), 0);
+        let chunk = group.data(image.pixels.clone());
         writeln!(
             models,
             "\t\t{{ chunk = {chunk}, width = {}, height = {}, channels = {} }},",

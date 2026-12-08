@@ -54,10 +54,20 @@ export type Group = {
 			-- The chunk's bounds in metres (port frame), for the uploaded-model path.
 			center: { number }?,
 			size: { number }?,
+			-- Bytes that are no mesh (an image's pixels, a variant's placements).
+			data: boolean?,
 		}
 	},
 	models: any,
+	instances: { Instances }?,
 }
+-- A scenery group's shared variants (`instancing.rs`: the forests' trees, the meadows'
+-- tufts and flowers), each exported once and cloned at every placement: its mesh
+-- chunks, the data chunk of its placements (`MeshData.placements`) and their count.
+export type Instances = { chunks: { number }, placements: number, count: number }
+-- One clone of a variant: where it stands and how it turns (studs), its scale along its
+-- own axes, and the colour each of the variant's chunks takes there, in chunk order.
+export type Placement = { cframe: CFrame, scale: Vector3, colors: { Color3 } }
 -- Meshes/Images: each image's bytes (sRGB, rows from the top, RGB or RGBA) as a chunk.
 type ImageEntry = { chunk: number, width: number, height: number, channels: number }
 
@@ -560,8 +570,10 @@ end
 -- returns without yielding.
 function MeshData.prepare(group: Group)
 	local ids = {}
-	for id in group.chunks do
-		table.insert(ids, id)
+	for id, entry in group.chunks do
+		if not entry.data then
+			table.insert(ids, id)
+		end
 	end
 	buildCounts.queued += #ids
 	local nextIndex = 1
@@ -592,6 +604,48 @@ function MeshData.prepare(group: Group)
 		coroutine.yield()
 	end
 	prepared[group] = true
+end
+
+-- A variant's placements from their data chunk's bytes (`instancing.rs`
+-- `placement_bytes`): a count and colours per clone, then per clone its position
+-- (metres), rotation quaternion (x, y, z, w) and scale as f32s and an sRGB byte triple
+-- per colour.
+function MeshData.decodePlacements(data: buffer): { Placement }
+	local count = buffer.readu32(data, 0)
+	local colorCount = buffer.readu32(data, 4)
+	local out = table.create(count)
+	local at = 8
+	for i = 1, count do
+		local function float(k: number): number
+			return buffer.readf32(data, at + 4 * k)
+		end
+		local cframe = CFrame.new(
+			float(0) * M,
+			float(1) * M,
+			float(2) * M,
+			float(3),
+			float(4),
+			float(5),
+			float(6)
+		)
+		local scale = Vector3.new(float(7), float(8), float(9))
+		at += 40
+		local colors = table.create(colorCount)
+		for k = 1, colorCount do
+			colors[k] = Color3.fromRGB(
+				buffer.readu8(data, at),
+				buffer.readu8(data, at + 1),
+				buffer.readu8(data, at + 2)
+			)
+			at += 3
+		end
+		out[i] = { cframe = cframe, scale = scale, colors = colors }
+	end
+	return out
+end
+
+function MeshData.placements(group: Group, id: number): { Placement }
+	return MeshData.decodePlacements(MeshData.chunkBytes(group, id))
 end
 
 function MeshData.ready(group: Group): boolean

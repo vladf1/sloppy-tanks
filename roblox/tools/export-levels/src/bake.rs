@@ -15,6 +15,10 @@ use sloppy_core::scene::{Blending, Material, Node, TextureRef, TextureSource, Wr
 /// steps applied (`grade`), once for a colour and the texture it multiplies. Textured triangles
 /// keep their UVs (Roblox's: `v` down from the image's top row) and name their image
 /// (`images`, 1-based; 0 is untextured), whose texels their colours multiply.
+/// The most vertices a chunk holds: an EditableMesh takes at most 60,000
+/// (create.roblox.com, `EditableMesh` "Limitations"); this keeps a fifth clear of it.
+pub const MAX_VERTICES: usize = 48_000;
+
 #[derive(Clone, Default)]
 pub struct Baked {
     pub positions: Vec<DVec3>,
@@ -76,14 +80,25 @@ impl Baked {
 
     /// The triangles whose centroid `keep` accepts, with only the vertices they use.
     pub fn filter(&self, keep: impl Fn(DVec3) -> bool) -> Baked {
+        self.select(|_, centroid| keep(centroid))
+    }
+
+    /// Triangle `t`'s centroid.
+    pub fn centroid(&self, t: usize) -> DVec3 {
+        let tri = &self.indices[t * 3..t * 3 + 3];
+        (self.positions[tri[0] as usize]
+            + self.positions[tri[1] as usize]
+            + self.positions[tri[2] as usize])
+            / 3.0
+    }
+
+    /// The triangles `keep` accepts by index and centroid, with only the vertices they
+    /// use.
+    pub fn select(&self, keep: impl Fn(usize, DVec3) -> bool) -> Baked {
         let mut out = Baked::default();
         let mut remap: HashMap<u32, u32> = HashMap::new();
         for (t, tri) in self.indices.chunks_exact(3).enumerate() {
-            let centroid = (self.positions[tri[0] as usize]
-                + self.positions[tri[1] as usize]
-                + self.positions[tri[2] as usize])
-                / 3.0;
-            if !keep(centroid) {
+            if !keep(t, self.centroid(t)) {
                 continue;
             }
             for &index in tri {
@@ -103,8 +118,8 @@ impl Baked {
     }
 
     /// Splits into meshes of one texture each, of at most `max_triangles` triangles and
-    /// 65535 vertices, in index order within a texture (the order builders emit parts,
-    /// so chunks stay compact).
+    /// [`MAX_VERTICES`] vertices, in index order within a texture (the order builders
+    /// emit parts, so chunks stay compact).
     pub fn chunks(&self, max_triangles: usize) -> Vec<Baked> {
         let mut textures: Vec<u16> = Vec::new();
         for &texture in &self.textures {
@@ -120,7 +135,8 @@ impl Baked {
                 if self.textures[t] != texture {
                     continue;
                 }
-                if current.triangle_count() >= max_triangles || current.positions.len() + 3 > 65535
+                if current.triangle_count() >= max_triangles
+                    || current.positions.len() + 3 > MAX_VERTICES
                 {
                     out.push(std::mem::take(&mut current));
                     remap.clear();
@@ -1082,7 +1098,7 @@ impl Baker {
 
     /// Bakes one drawable mesh into `out` through `matrix`, optionally tinted per
     /// instance.
-    fn bake_mesh(
+    pub(crate) fn bake_mesh(
         &mut self,
         mesh: &sloppy_core::geometry::Mesh,
         material: &Material,

@@ -31,10 +31,6 @@ fn maps() -> [(&'static str, &'static ArenaMap); 6] {
     ]
 }
 
-/// Metres per side of the squares scenery splits into, so Roblox can cull it and
-/// no chunk spans the map.
-const SCENERY_CELL: f64 = 48.0;
-
 fn shape(def: &CoverDef) -> CoverShape {
     CoverShape {
         kind: def.kind,
@@ -103,34 +99,66 @@ pub fn covers(output: &encode::Output) {
     }
 }
 
-/// Splits a world-space mesh into square cells by triangle centroid.
-fn cells(mesh: &Baked) -> Vec<Baked> {
-    let mut keys: Vec<(i64, i64)> = Vec::new();
-    for tri in mesh.indices.chunks_exact(3) {
-        let c = (mesh.positions[tri[0] as usize]
-            + mesh.positions[tri[1] as usize]
-            + mesh.positions[tri[2] as usize])
-            / 3.0;
-        let key = (
-            (c.x / SCENERY_CELL).floor() as i64,
-            (c.z / SCENERY_CELL).floor() as i64,
-        );
-        if !keys.contains(&key) {
-            keys.push(key);
+/// The most triangles and vertices a merged scenery piece holds: Roblox caps an
+/// EditableMesh at 20,000 triangles and 60,000 vertices and a mesh at 20,000
+/// triangles (create.roblox.com: `EditableMesh` "Limitations", and "Mesh
+/// requirements": "Individual meshes can not exceed 20,000 triangles"), so pieces stay
+/// a fifth under both.
+pub const PIECE_TRIANGLES: usize = 16_000;
+pub const PIECE_VERTICES: usize = 48_000;
+/// The widest a scenery piece may be across the ground, metres, once it holds more
+/// than `PIECE_SPLIT` triangles: Roblox skips drawing a part whose bounds are off
+/// screen, so the arena's surroundings stay in pieces a view can skip, while the far
+/// backdrop's sparse triangles merge into a few wide pieces.
+const PIECE_EXTENT: f64 = 96.0;
+const PIECE_SPLIT: usize = 2_000;
+
+/// Splits a world-space mesh into pieces of one image or material each (their
+/// surfaces, transparency and shadows differ), each within the caps above: halved
+/// across its wider side at the median triangle until it fits.
+fn scenery_pieces(mesh: &Baked) -> Vec<Baked> {
+    let mut textures: Vec<u16> = Vec::new();
+    for &texture in &mesh.textures {
+        if !textures.contains(&texture) {
+            textures.push(texture);
         }
     }
-    keys.sort();
-    keys.iter()
-        .map(|&(i, j)| {
-            mesh.filter(|c: DVec3| {
-                (c.x / SCENERY_CELL).floor() as i64 == i && (c.z / SCENERY_CELL).floor() as i64 == j
-            })
-        })
-        .collect()
+    textures.sort();
+    let mut out = Vec::new();
+    for texture in textures {
+        split_piece(mesh.select(|t, _| mesh.textures[t] == texture), &mut out);
+    }
+    out
 }
 
+fn split_piece(mesh: Baked, out: &mut Vec<Baked>) {
+    let count = mesh.triangle_count();
+    let centroids: Vec<DVec3> = (0..count).map(|t| mesh.centroid(t)).collect();
+    let (low, high) = centroids.iter().fold(
+        (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+        |(l, h), &c| (l.min(c), h.max(c)),
+    );
+    let extent = high - low;
+    let wide = extent.x.max(extent.z) > PIECE_EXTENT && count > PIECE_SPLIT;
+    if count <= 1 || (count <= PIECE_TRIANGLES && mesh.positions.len() <= PIECE_VERTICES && !wide) {
+        out.push(mesh);
+        return;
+    }
+    let along = |c: DVec3| if extent.x >= extent.z { c.x } else { c.z };
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by(|&a, &b| along(centroids[a]).total_cmp(&along(centroids[b])));
+    let mut first = vec![false; count];
+    for &t in &order[..count / 2] {
+        first[t] = true;
+    }
+    split_piece(mesh.select(|t, _| first[t]), out);
+    split_piece(mesh.select(|t, _| !first[t]), out);
+}
+
+/// Splits a world-space mesh into square cells by triangle centroid.
 /// Each map's scenery (ground, roads, valley, backdrops, spawn pads) as one
-/// world-space model, split into cells.
+/// world-space model, split into pieces, with its trees and instanced meshes as
+/// clones of shared variants (`instancing`).
 pub fn scenery(output: &encode::Output) {
     let mut baker = baker();
     for (id, map) in maps() {
@@ -157,18 +185,19 @@ pub fn scenery(output: &encode::Output) {
         };
         root.visible = true;
         baker.set_ground(id, crate::ground::grounds(id, &root));
+        let extracted = crate::instancing::extract(&mut root);
         let mut mesh = Baked::default();
         baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
         crate::haze::apply(crate::haze::for_map(id), &mut mesh, |image, at| {
             baker.image_mean(image, at)
         });
         let mut group = encode::Group::new(&format!(
-            "{id}'s scenery in world space, by {SCENERY_CELL} m cells."
+            "{id}'s scenery in world space, in pieces of one surface at most {PIECE_EXTENT} m wide."
         ));
         let mut out = String::from("{\n\t\t");
-        // Each cell is its own piece so its chunks stay within the cell.
+        // Each piece is its own so its chunk stays within its bounds.
         let mut pieces = Vec::new();
-        for cell in cells(&mesh) {
+        for cell in scenery_pieces(&mesh) {
             pieces.push(Piece {
                 name: "cell".into(),
                 parent: None,
@@ -180,6 +209,9 @@ pub fn scenery(output: &encode::Output) {
         encode::model(&mut group, &mut out, &pieces, "\t\t");
         out.push_str(",\n\t}");
         group.models = out;
+        group.instances = Some(crate::instancing::write(
+            &mut group, &mut baker, id, extracted,
+        ));
         group.write(output, &format!("Scenery_{id}"));
     }
 }
@@ -248,7 +280,10 @@ pub fn tank_gltf(path: &std::path::Path) {
             continue;
         }
         index[i] = Some(kept.len());
-        kept.push(Piece { parent: piece.parent.and_then(|p| index[p]), ..piece });
+        kept.push(Piece {
+            parent: piece.parent.and_then(|p| index[p]),
+            ..piece
+        });
     }
     crate::gltf::write(path, &kept);
 }

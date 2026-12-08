@@ -458,6 +458,9 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 			continue
 		end
 		for id, entry in group.chunks do
+			if entry.data then
+				continue
+			end
 			local data = chunkBytes(group, bytes, id)
 			check(
 				MeshData.size(data) == buffer.len(data),
@@ -481,6 +484,48 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 		end
 	end
 	check(checked > 0, "some chunks")
+end)
+
+test("every scenery variant's placements decode, one colour per chunk", function()
+	local MeshData = shared("MeshData")
+	local clones = 0
+	for _, name in meshGroups() do
+		local group, bytes = meshGroup(name)
+		for v, variant in group.instances or {} do
+			local entry = group.chunks[variant.placements]
+			check(entry ~= nil and entry.data == true, `{name} variant {v}'s placements are data`)
+			for _, chunk in variant.chunks do
+				local mesh = group.chunks[chunk]
+				check(mesh ~= nil and not mesh.data, `{name} variant {v} draws mesh chunk {chunk}`)
+			end
+			local data = chunkBytes(group, bytes, variant.placements)
+			local placements = MeshData.decodePlacements(data)
+			check(#placements == variant.count, `{name} variant {v}: {#placements} placements`)
+			check(
+				buffer.len(data) == 8 + variant.count * (40 + 3 * #variant.chunks),
+				`{name} variant {v}: {buffer.len(data)} bytes of placements`
+			)
+			for _, placement in placements do
+				check(
+					#placement.colors == #variant.chunks,
+					`{name} variant {v}: a colour per chunk`
+				)
+				local scale = placement.scale
+				check(
+					scale.X > 0 and scale.Y > 0 and scale.Z > 0 and scale.Magnitude < 10,
+					`{name} variant {v}: scale {scale}`
+				)
+				check(
+					math.abs(placement.cframe.UpVector.Magnitude - 1) < 1e-4,
+					`{name} variant {v}: a turn, not a skew`
+				)
+			end
+			clones += #placements
+		end
+	end
+	if #meshGroups() > 0 then
+		check(clones > 0, "some scenery clones")
+	end
 end)
 
 test("every house's collapse runs cover its mesh chunks", function()

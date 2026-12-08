@@ -75,6 +75,26 @@ local function clone(
 	return parts
 end
 
+-- Clones `meshes`' shared variants (the forests' trees, the meadows' tufts and flowers)
+-- into `parent` at each of their placements: turned, scaled along the variant's own
+-- axes and tinted per chunk as the tree or tuft they stand in for.
+local function placeClones(meshes: MeshData.Group, parent: Instance)
+	for _, variant in meshes.instances or {} do
+		for _, placement in MeshData.placements(meshes, variant.placements) do
+			for k, chunk in variant.chunks do
+				local part, center = MeshData.part(meshes, chunk)
+				if part then
+					part.Anchored = true
+					part.Size *= placement.scale
+					part.CFrame = placement.cframe * CFrame.new(center * placement.scale)
+					part.Color = placement.colors[k]
+					part.Parent = parent
+				end
+			end
+		end
+	end
+end
+
 -- Puts the map's scenery into `parent` and hides the port's own ground drawing in
 -- `ground`. Returns false, changing nothing, until the meshes are ready.
 function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instance): boolean
@@ -87,6 +107,7 @@ function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instan
 	for _, model in meshes.models do
 		clone(meshes, model, CFrame.identity, folder)
 	end
+	placeClones(meshes, folder)
 	folder.Parent = parent
 	hide(ground)
 	return true

@@ -159,3 +159,188 @@ pub fn write(path: &Path, pieces: &[Piece]) {
     glb.extend_from_slice(&builder.bin);
     std::fs::write(path, glb).expect("write the glb");
 }
+
+/// One mesh chunk of a group as its bytes decode (`encode::decode`, what `MeshData`
+/// builds an EditableMesh from): a vertex per distinct corner, in its piece's frame.
+pub struct Chunk<'a> {
+    /// Its 1-based id in the group's index: its node is `c<id>`.
+    pub id: usize,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    /// Linear RGB and opacity.
+    pub colors: Vec<[f32; 4]>,
+    pub uvs: Option<Vec<[f32; 2]>>,
+    pub see_through: bool,
+    pub indices: Vec<u32>,
+    /// The image it samples (`Meshes/Images` id), embedded as its material's texture.
+    pub image: Option<(u16, &'a crate::bake::Image)>,
+}
+
+/// The texture alpha below which a cut-out image is clear (the trees'
+/// `FOLIAGE_CUTOFF`).
+const CUTOUT: f32 = 0.35;
+
+/// Writes a group's mesh chunks as `path`: a node `c<id>` per chunk at the identity,
+/// each with its own mesh (a group stores identical chunks once), on one white
+/// vertex-colour material or on its image's material, the image embedded as a PNG.
+/// Roblox's importer turns a scene 180° about Y (glTF's +Z forward to Roblox's −Z),
+/// so positions and normals are written as (−x, y, −z): imported, a part's vertices lie
+/// as the EditableMesh path places them.
+pub fn write_chunks(path: &Path, chunks: &[Chunk]) {
+    let mut builder = Builder {
+        bin: Vec::new(),
+        views: Vec::new(),
+        accessors: Vec::new(),
+    };
+    let mut materials = vec![
+        "{\"name\":\"vertex colour\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0,\"roughnessFactor\":1}}".to_string(),
+    ];
+    let mut textures = Vec::new();
+    let mut images = Vec::new();
+    let mut image_materials: Vec<(u16, usize)> = Vec::new();
+    let mut meshes = Vec::new();
+    let mut nodes = Vec::new();
+    for chunk in chunks {
+        let material = match chunk.image {
+            None => 0,
+            Some((id, image)) => match image_materials.iter().find(|(known, _)| *known == id) {
+                Some(&(_, material)) => material,
+                None => {
+                    let view = builder.image(&png_bytes(image));
+                    images.push(format!(
+                        "{{\"name\":\"image {id}\",\"bufferView\":{view},\"mimeType\":\"image/png\"}}"
+                    ));
+                    textures.push(format!("{{\"sampler\":0,\"source\":{}}}", images.len() - 1));
+                    let alpha = if image.channels == 4 {
+                        format!(",\"alphaMode\":\"MASK\",\"alphaCutoff\":{CUTOUT}")
+                    } else {
+                        String::new()
+                    };
+                    materials.push(format!(
+                        "{{\"name\":\"image {id}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[1,1,1,1],\"baseColorTexture\":{{\"index\":{}}},\"metallicFactor\":0,\"roughnessFactor\":1}}{alpha}}}",
+                        textures.len() - 1
+                    ));
+                    image_materials.push((id, materials.len() - 1));
+                    materials.len() - 1
+                }
+            },
+        };
+        let turned =
+            |v: &[[f32; 3]]| -> Vec<f32> { v.iter().flat_map(|p| [-p[0], p[1], -p[2]]).collect() };
+        let position = builder.floats(&turned(&chunk.positions), 3, true);
+        let normal = builder.floats(&turned(&chunk.normals), 3, false);
+        let color = if chunk.see_through {
+            let flat: Vec<f32> = chunk.colors.iter().flatten().copied().collect();
+            builder.floats(&flat, 4, false)
+        } else {
+            let flat: Vec<f32> = chunk
+                .colors
+                .iter()
+                .flat_map(|c| [c[0], c[1], c[2]])
+                .collect();
+            builder.floats(&flat, 3, false)
+        };
+        let mut attributes =
+            format!("\"POSITION\":{position},\"NORMAL\":{normal},\"COLOR_0\":{color}");
+        if let Some(uvs) = &chunk.uvs {
+            let flat: Vec<f32> = uvs.iter().flatten().copied().collect();
+            let uv = builder.floats(&flat, 2, false);
+            write!(attributes, ",\"TEXCOORD_0\":{uv}").unwrap();
+        }
+        let indices = builder.indices(&chunk.indices);
+        meshes.push(format!(
+            "{{\"name\":\"c{}\",\"primitives\":[{{\"attributes\":{{{attributes}}},\"indices\":{indices},\"material\":{material}}}]}}",
+            chunk.id
+        ));
+        nodes.push(format!(
+            "{{\"name\":\"c{}\",\"mesh\":{}}}",
+            chunk.id,
+            meshes.len() - 1
+        ));
+    }
+    let roots: Vec<String> = (0..nodes.len()).map(|n| n.to_string()).collect();
+    let mut json = format!(
+        "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"sloppy-roblox-export\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}],\"meshes\":[{}],\"materials\":[{}]",
+        roots.join(","),
+        nodes.join(","),
+        meshes.join(","),
+        materials.join(",")
+    );
+    if !images.is_empty() {
+        // Linear magnification, trilinear minification, repeating.
+        write!(
+            json,
+            ",\"textures\":[{}],\"images\":[{}],\"samplers\":[{{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}}]",
+            textures.join(","),
+            images.join(",")
+        )
+        .unwrap();
+    }
+    write!(
+        json,
+        ",\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}",
+        builder.accessors.join(","),
+        builder.views.join(","),
+        builder.bin.len()
+    )
+    .unwrap();
+    std::fs::write(path, pack(json, builder.bin)).expect("write the glb");
+}
+
+impl Builder {
+    /// A view of image bytes (no buffer target).
+    fn image(&mut self, bytes: &[u8]) -> usize {
+        while !self.bin.len().is_multiple_of(4) {
+            self.bin.push(0);
+        }
+        let offset = self.bin.len();
+        self.bin.extend_from_slice(bytes);
+        self.views.push(format!(
+            "{{\"buffer\":0,\"byteOffset\":{offset},\"byteLength\":{}}}",
+            bytes.len()
+        ));
+        self.views.len() - 1
+    }
+}
+
+/// A binary glTF of `json` and its buffer.
+fn pack(json: String, mut bin: Vec<u8>) -> Vec<u8> {
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+    let mut json = json.into_bytes();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let total = 12 + 8 + json.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total);
+    glb.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total as u32).to_le_bytes());
+    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    glb.extend_from_slice(&json);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    glb.extend_from_slice(&bin);
+    glb
+}
+
+/// An image's sRGB bytes (rows from the top) as a PNG.
+fn png_bytes(image: &crate::bake::Image) -> Vec<u8> {
+    let color = if image.channels == 4 {
+        image::ExtendedColorType::Rgba8
+    } else {
+        image::ExtendedColorType::Rgb8
+    };
+    let mut out = Vec::new();
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut out),
+        &image.pixels,
+        image.width as u32,
+        image.height as u32,
+        color,
+    )
+    .expect("encode a png");
+    out
+}
