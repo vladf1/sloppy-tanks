@@ -27,9 +27,9 @@
     },
     "Cover_Quarry": {
       "assetId": "107017263115800",
-      "hash": "fdff42adce90df96c24165515b7d37c131bd539dcb893aa161343db25de40603",
-      "bytes": 2486160,
-      "version": "4"
+      "hash": "6f576c601522a93d8848f4fe30111daf7fb527e4da4c73c8518442bc64897756",
+      "bytes": 2405628,
+      "version": "7"
     },
     "Cover_Village": {
       "assetId": "105194912490334",
@@ -51,9 +51,9 @@
     },
     "Scenery_Quarry": {
       "assetId": "89495987233310",
-      "hash": "ee724cb56cb1943c3c44337292b4cc2ab70b0e484dcab0971f99ba7cf09d952a",
-      "bytes": 12668028,
-      "version": "5"
+      "hash": "881b180b690e1f300111437016f8b42cccbff181b1db94e2ecee74807818de00",
+      "bytes": 12105204,
+      "version": "8"
     },
     "Scenery_Village": {
       "assetId": "109829232727146",

@@ -20,6 +20,7 @@ mod paint;
 mod previews;
 mod prints;
 mod ruins;
+mod sandstone;
 mod water;
 
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};

@@ -686,6 +686,16 @@ const GROUND_CUT_EPSILON: f64 = 1e-6;
 const APRON_PAD: f32 = 8.0;
 const APRON_PARAPET: f32 = 11.0;
 
+/// The quarry's sandstone (`sandstone.wgsl`), coloured by `crate::sandstone`.
+fn is_sandstone(material: &Material) -> bool {
+    matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, .. } if *name == "sandstone")
+}
+
+/// The soil a sandstone vertex off every ground image stands on (linear), and how far
+/// round a vertex the ground image's soil is gathered.
+const SANDSTONE_SOIL: DVec3 = DVec3::new(0.42, 0.2, 0.1);
+const SANDSTONE_SOIL_REACH: f64 = 1.0;
+
 /// Whether a ground material's colour is already in the ground image: the harbor
 /// apron's shader multiplies its concrete or asphalt colour in itself
 /// (`harbor_apron.wgsl`), and so does the image's bake, so the vertices stay white
@@ -1503,6 +1513,45 @@ impl Baker {
             }
         }
 
+        // The quarry's sandstone colours itself by bed and wear (`uv`), which are no
+        // texture coordinates: the photo is sampled triplanar in world space, so the
+        // Roblox material under it tiles the same way.
+        let sandstone = is_sandstone(material) && mesh.uvs.len() == count;
+        // The floor's soil under each sandstone vertex, which its feet and skirt take.
+        let soils: Vec<DVec3> = if sandstone {
+            positions
+                .iter()
+                .map(|p| {
+                    self.ground
+                        .iter()
+                        .find(|t| t.contains(p.x, p.z))
+                        .map_or(SANDSTONE_SOIL, |t| {
+                            t.mean_around(p.x, p.z, SANDSTONE_SOIL_REACH)
+                        })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let world_normal = |i: usize| {
+            mesh.normals.get(i).map_or(DVec3::Y, |n| {
+                (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                    .normalize_or_zero()
+            })
+        };
+        if sandstone {
+            for (i, out_uv) in vertex_uvs.iter_mut().enumerate() {
+                let (p, n) = (positions[i], world_normal(i).abs());
+                let plane = if n.y >= n.x && n.y >= n.z {
+                    DVec2::new(p.x, p.z)
+                } else if n.x >= n.z {
+                    DVec2::new(p.z, p.y)
+                } else {
+                    DVec2::new(p.x, p.y)
+                };
+                *out_uv = plane / crate::native::GROUND_TILE;
+            }
+        }
         let paint = paint_mode(material);
         // A meadow tuft takes most of its colour from the ground it stands on.
         let origin = DVec2::new(matrix.w_axis.x, matrix.w_axis.z);
@@ -1524,7 +1573,14 @@ impl Baker {
                     return crate::grade::hues(color);
                 }
             }
-            let mut color = base * texel_color[i];
+            let mut color = if sandstone {
+                let p = positions[i];
+                let soil = soils[i];
+                let uv = DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64);
+                base * crate::sandstone::color(p, world_normal(i), uv, soil)
+            } else {
+                base * texel_color[i]
+            };
             let mut vertex = DVec3::ONE;
             if vertex_colors {
                 let c = mesh.colors[i];
