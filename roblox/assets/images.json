@@ -102,6 +102,26 @@
       "hash": "f14bd9cb27661e44",
       "bytes": 492970,
       "imageId": "115419830569172"
+    },
+    "ground_Quarry_0": {
+      "decalId": "118480382978021",
+      "hash": "8f6241ec36b6e0bd",
+      "bytes": 451677
+    },
+    "ground_Quarry_1": {
+      "decalId": "96123706606001",
+      "hash": "13a4cbd3ee211ff3",
+      "bytes": 451382
+    },
+    "ground_Quarry_2": {
+      "decalId": "103380765182778",
+      "hash": "c6da1f21a596d3d7",
+      "bytes": 451326
+    },
+    "ground_Quarry_3": {
+      "decalId": "115242611174756",
+      "hash": "3397491498551c49",
+      "bytes": 440405
     }
   }
 }

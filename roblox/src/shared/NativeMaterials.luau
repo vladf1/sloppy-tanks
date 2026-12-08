@@ -1,8 +1,8 @@
 --!strict
 -- Chunks the exporter draws with Roblox's own materials instead of a shipped image
 -- (tools/export-levels `native.rs`: the houses' boards, brick, render and shingles, the
--- walls' stone and concrete, the quarry's sandstone, the lawns, and the harbor's,
--- quarry's and valley's ground). Their index entry names the material
+-- walls' stone and concrete, the quarry's sandstone, the lawns, and the harbor's and
+-- valley's ground). Their index entry names the material
 -- (`{ at, size, material = "Brick" }`); their vertex colours carry the colour the image
 -- used to multiply in, and their UVs tile the material, one tile per UV unit on a
 -- MeshPart. Roblox ships those textures with every client, so they cost no download,

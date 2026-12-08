@@ -705,6 +705,10 @@ pub struct Baker {
     pub textured: bool,
     /// The current map's ground images, arena tiles before wider ones.
     pub ground: Vec<GroundTile>,
+    /// The current map's ground variation (`ground::ground_macro`), which the
+    /// original's lit shader gives every flat, rough surface; the ground images carry
+    /// it already, so it colours only the vertex-coloured surfaces.
+    ground_macro: Option<crate::ground::GroundMacro>,
     /// Cut-out images by id, with where they are opaque.
     opacity: HashMap<u16, Opacity>,
     /// The vehicle paint's wear tiles by file.
@@ -829,6 +833,7 @@ impl Baker {
             pickup_tile: [0.0, 0.0],
             textured: true,
             ground: Vec::new(),
+            ground_macro: None,
             opacity: HashMap::new(),
             paint_tiles: HashMap::new(),
         }
@@ -996,6 +1001,7 @@ impl Baker {
     /// material's triangles to sample by world position; replaces earlier ones.
     pub fn set_ground(&mut self, map_id: &str, grounds: Vec<crate::ground::GroundImage>) {
         self.ground.clear();
+        self.ground_macro = crate::ground::ground_macro(map_id);
         for (n, ground) in grounds.into_iter().enumerate() {
             // Halved: a 12.5 cm texel still reads at the gameplay camera, at a quarter
             // of the download. Not where that would leave texels coarser than the
@@ -1438,6 +1444,10 @@ impl Baker {
         let instance_tint = tint.map_or(DVec3::ONE, |t| {
             DVec3::new(t[0] as f64, t[1] as f64, t[2] as f64)
         });
+        let ground_macro = self.ground_macro.filter(|_| {
+            material.shading == sloppy_core::scene::Shading::Standard && meadow.is_none()
+        });
+        let roughness = material.roughness as f64;
         let color_of = |i: usize| {
             if let Some(paint) = &paint {
                 if let Some(color) = paint.color(mesh.colors.get(i)) {
@@ -1458,6 +1468,14 @@ impl Baker {
                 let normal = (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
                     .normalize_or_zero();
                 color = crate::harbor_surfaces::parapet_color(color, positions[i], normal);
+            }
+            if let Some(ground_macro) = ground_macro
+                && let Some(n) = mesh.normals.get(i)
+            {
+                let normal = (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                    .normalize_or_zero();
+                let at = DVec2::new(positions[i].x, positions[i].z);
+                color = ground_macro.apply_around(color, at, normal.y, roughness);
             }
             match under.get(i) {
                 Some(&under) => crate::grade::hues_over(color + emissive, under),

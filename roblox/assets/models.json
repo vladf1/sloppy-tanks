@@ -15,51 +15,51 @@
     },
     "Cover_Harbor": {
       "assetId": "124593156215386",
-      "hash": "30fbe4e4f609ea3523a118070061372f1b5a9c36e87a818623b785a6c55e3a0a",
-      "bytes": 1054388,
-      "version": "2"
+      "hash": "304320a16de6f6c2346b98060078f3b09fa9f567d8cfa451feb2c16f6b46b00f",
+      "bytes": 1054244,
+      "version": "4"
     },
     "Cover_Neighborhood": {
       "assetId": "89618513693704",
-      "hash": "c8ec615e6a13459c6715bcef4c81a24293ed3014445173bbf8d0c37cc1f23612",
-      "bytes": 26906408,
-      "version": "2"
+      "hash": "e9aca9ea9c05aee6594d4738b7fae1661befb53fbfbf37476a4d13ce099dfec4",
+      "bytes": 26905904,
+      "version": "4"
     },
     "Cover_Quarry": {
       "assetId": "107017263115800",
-      "hash": "d45f50171af837e4c45e4f3bc178bd8834802df5b05f84f790371ea782194896",
-      "bytes": 2486880,
-      "version": "2"
+      "hash": "fdff42adce90df96c24165515b7d37c131bd539dcb893aa161343db25de40603",
+      "bytes": 2486160,
+      "version": "4"
     },
     "Cover_Village": {
       "assetId": "105194912490334",
-      "hash": "08fe0cfe960cbb964dedec79213435b294f0852dd60edb9d2adbf9218dfddbec",
-      "bytes": 8569992,
-      "version": "2"
+      "hash": "fc9dc38aa0eb9261266dfc0fd035b85131a40f4fb22b28d084be8492a79f1ca5",
+      "bytes": 8570172,
+      "version": "4"
     },
     "Scenery_Harbor": {
       "assetId": "82575652248154",
-      "hash": "36b642fed04a2127ef2ceba9e5087556afba1d2fe873b288bd2c4098791d473c",
-      "bytes": 5746556,
-      "version": "2"
+      "hash": "9e17a4f433144bee1b95c856fae83fa8d5cbce8627edcf15ac05c0647102cdfd",
+      "bytes": 5747456,
+      "version": "4"
     },
     "Scenery_Neighborhood": {
       "assetId": "99846627303934",
-      "hash": "0e603e1f5141062e2b98366a1dd7458b5633cace859ad6a8f05cc0a9c4be3586",
-      "bytes": 16859056,
-      "version": "3"
+      "hash": "36e77a4bcfd3db37adec643db7af158581de7fa587b4949b2a7f42480af665fd",
+      "bytes": 16859020,
+      "version": "5"
     },
     "Scenery_Quarry": {
       "assetId": "89495987233310",
-      "hash": "8a23327f477ed143d123573222cd95e675fa2831399f9e4a17018adc843c0f05",
-      "bytes": 12633488,
-      "version": "2"
+      "hash": "db61733f81931f86740f99d0545854adc107ed269876180e8128c73d5c7e8c2b",
+      "bytes": 12656820,
+      "version": "4"
     },
     "Scenery_Village": {
       "assetId": "109829232727146",
-      "hash": "47c9aea64f6a7a8d7666646e0c92fa6324ad514331369f937036f46e8a28c4fa",
+      "hash": "9702d2ffbe355d00b2d0542454df96b09ce84b0c61ec4c930fad0411354a6c00",
       "bytes": 5271488,
-      "version": "3"
+      "version": "5"
     }
   }
 }

@@ -589,16 +589,61 @@ fn tiles(min: f64, size: f64, per_side: usize) -> Vec<(f64, f64, f64)> {
 /// and acid yellow-greens calmed toward sap green. It changes the base colour the
 /// lighting sees, so it belongs in the albedo. A map's strengths are its
 /// `theme_atmosphere` `Ground` `tone` and `dry_bleach`.
-struct GroundMacro {
+#[derive(Clone, Copy, Debug)]
+pub struct GroundMacro {
     tone: f64,
     dry_bleach: f64,
 }
 
+/// The Neighborhood's (`senda_atmosphere`): the village's tone, drier crests.
+const SENDA_MACRO: GroundMacro = GroundMacro {
+    tone: 0.16,
+    dry_bleach: 0.2,
+};
+
+/// The ground variation of map `map_id`'s lit surfaces, or None where its theme has
+/// none (the extra levels draw with the custom theme's `Ground::NONE`).
+pub fn ground_macro(map_id: &str) -> Option<GroundMacro> {
+    match map_id {
+        "Village" => Some(village::MACRO),
+        "Harbor" => Some(harbor::MACRO),
+        "Quarry" => Some(quarry::MACRO),
+        "Neighborhood" => Some(SENDA_MACRO),
+        _ => None,
+    }
+}
+
+/// Metres between the samples [`GroundMacro::apply_around`] averages, on a 3 x 3 grid:
+/// a third of the Neighborhood's 2.75 m ground grid, so a vertex carries the relief's
+/// mean over the ground round it rather than aliasing its few-metre hummocks.
+const MACRO_FOOTPRINT_STEP: f64 = 0.9;
+
 impl GroundMacro {
     /// The colour of flat ground at `p` with this variation, for its `roughness`.
     fn apply(&self, color: DVec3, p: DVec2, roughness: f64) -> DVec3 {
-        // `smoothstep(0.8, 0.95, normal.y)` is 1 on the flat ground.
-        let weight = smoothstep(0.55, 0.7, roughness);
+        self.apply_weighted(color, p, smoothstep(0.55, 0.7, roughness))
+    }
+
+    /// The colour of a lit surface at `p` facing `normal_y` (world up is 1) with this
+    /// variation (`ground_macro`'s weight: flat and rough), averaged over the ground
+    /// round `p`, for a vertex colour that stands for a few metres of surface.
+    pub fn apply_around(&self, color: DVec3, p: DVec2, normal_y: f64, roughness: f64) -> DVec3 {
+        let weight = smoothstep(0.8, 0.95, normal_y) * smoothstep(0.55, 0.7, roughness);
+        if weight <= 0.0 {
+            return color;
+        }
+        let mut sum = DVec3::ZERO;
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let at = p + DVec2::new(dx as f64, dz as f64) * MACRO_FOOTPRINT_STEP;
+                sum += self.apply_weighted(color, at, weight);
+            }
+        }
+        sum / 9.0
+    }
+
+    // `ground_macro`'s per-pixel weight, then `apply_ground_macro`.
+    fn apply_weighted(&self, color: DVec3, p: DVec2, weight: f64) -> DVec3 {
         if weight <= 0.0 {
             return color;
         }
@@ -701,7 +746,7 @@ mod village {
     const PLAN_TEXEL: f64 = 2.0 * VG_ARENA_PLAN / VG_PLAN_HEIGHT;
 
     /// The lit shader's ground variation over the village (`theme_atmosphere`).
-    const MACRO: GroundMacro = GroundMacro {
+    pub(super) const MACRO: GroundMacro = GroundMacro {
         tone: 0.16,
         dry_bleach: 0.14,
     };
@@ -1971,7 +2016,7 @@ mod quarry {
     /// `SOIL_PLATE_CELL`.
     const SOIL_PLATE_CELL: f64 = 0.55;
     /// The lit shader's ground variation over the quarry (`theme_atmosphere`).
-    const MACRO: GroundMacro = GroundMacro {
+    pub(super) const MACRO: GroundMacro = GroundMacro {
         tone: 0.14,
         dry_bleach: 0.1,
     };
@@ -2113,7 +2158,7 @@ mod harbor {
     /// `WEAR_CONCRETE_ROUGHNESS`, the bare concrete's.
     const WEAR_CONCRETE_ROUGHNESS: f64 = 0.92;
     /// The lit shader's ground variation over the harbor (`theme_atmosphere`).
-    const MACRO: GroundMacro = GroundMacro {
+    pub(super) const MACRO: GroundMacro = GroundMacro {
         tone: 0.1,
         dry_bleach: 0.0,
     };
@@ -2866,5 +2911,29 @@ mod harbor {
             color
         };
         MACRO.apply(color * wear, p, roughness)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lit shader's ground variation reaches only flat, rough surfaces: walls and
+    /// smooth paint keep their colour, while a lawn's swings between hollows and crests.
+    #[test]
+    fn the_ground_variation_keeps_to_flat_rough_surfaces() {
+        let grass = DVec3::new(0.2, 0.22, 0.08);
+        let senda = ground_macro("Neighborhood").expect("the neighbourhood's variation");
+        let at = DVec2::new(12.0, -30.0);
+        assert_eq!(senda.apply_around(grass, at, 0.0, 1.0), grass);
+        assert_eq!(senda.apply_around(grass, at, 1.0, 0.3), grass);
+        let lawn: Vec<f64> = (0..40)
+            .map(|k| luma(senda.apply_around(grass, DVec2::new(k as f64 * 4.0, 0.0), 1.0, 1.0)))
+            .collect();
+        let (low, high) = lawn
+            .iter()
+            .fold((f64::INFINITY, 0.0f64), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(high - low > 0.01 * luma(grass), "flat: {low}..{high}");
+        assert!(ground_macro("StressTest").is_none());
     }
 }

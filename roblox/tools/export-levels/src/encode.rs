@@ -99,7 +99,10 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
             .round()
             .clamp(DVec3::splat(-127.0), DVec3::splat(127.0));
         let byte = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
-        let c = mesh.colors[i];
+        let c = crate::native::under_material(
+            mesh.textures.first().copied().unwrap_or(0),
+            mesh.colors[i],
+        );
         if textured {
             let q = ((mesh.uvs[i] - uv_min) / uv_step)
                 .round()

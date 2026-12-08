@@ -12,8 +12,9 @@
 //!
 //! What stays an image: cut-out cards (the tree atlas), the tanks' armour wear, the
 //! pickups' stencils, the drums' hazard bands, the containers' ribbing and the solar
-//! panels' cells, which no Roblox material draws, and the Village arena's ground,
-//! whose crisp paths, ruts and paving a vertex colour cannot carry.
+//! panels' cells, which no Roblox material draws, and the Village arena's and the
+//! Quarry's ground, whose crisp paths, ruts, paving and soil plates a vertex colour
+//! cannot carry.
 
 use glam::{DVec2, DVec3};
 use sloppy_core::scene::{Effect, Material, TextureRef, TextureSource};
@@ -45,6 +46,40 @@ const MATERIALS: [&str; 13] = [
     "Wood",
     "WoodPlanks",
 ];
+
+/// Each material's brightness in Roblox, as a share of a SmoothPlastic face's of the
+/// same colour (linear luma), by [`MATERIALS`]' order: Roblox multiplies a part's vertex
+/// colours by its material's own texture, which is far from white (Ground draws under
+/// half as bright). Measured in Studio from grey (0.5) slabs of each material laid flat
+/// side by side in a match's sun, seen from the gameplay camera. Only the brightness is
+/// divided out: dividing each channel (Grass measured 0.69, 0.67, 0.56) also took the
+/// materials' warmth out and left the Neighborhood's lawn grey (saturation 0.24 against
+/// the web's 0.47-0.52), where keeping it gave 0.40-0.43 at the same brightness.
+const MATERIAL_BRIGHTNESS: [f64; 13] = [
+    1.13, // Asphalt
+    1.09, // Brick
+    0.89, // Cobblestone
+    0.79, // Concrete
+    0.67, // Grass
+    0.43, // Ground
+    0.70, // Metal
+    0.73, // Plaster
+    0.55, // RoofShingles
+    0.94, // Sand
+    1.01, // Sandstone
+    0.63, // Wood
+    0.67, // WoodPlanks
+];
+
+/// The vertex colour (linear) that draws as bright as `color` under texture id `id`:
+/// divided by its Roblox material's brightness; other ids keep theirs. Clamped at
+/// white, the most a vertex colour holds.
+pub fn under_material(id: u16, color: DVec3) -> DVec3 {
+    if !is_material(id) {
+        return color;
+    }
+    (color / MATERIAL_BRIGHTNESS[(id - MATERIAL_BIT) as usize]).min(DVec3::ONE)
+}
 
 pub(crate) fn id(name: &str) -> u16 {
     let index = MATERIALS
@@ -91,11 +126,13 @@ pub fn tile_material(map: &TextureRef) -> Option<u16> {
 }
 
 /// Whether ground image `index` of map `map_id` (`ground::grounds`) gives way to Roblox
-/// materials: the harbor's concrete and the quarry's soil whole, the village's valley
-/// (its fifth, 340 m image) but not its arena, whose paths and ruts need the image.
+/// materials: the harbor's concrete whole and the village's valley (its fifth, 340 m
+/// image), but not the village's arena, whose paths and ruts need the image, nor the
+/// quarry's soil, whose light and dark zones, ruts and plate cracks Sand under a
+/// 1.8 m vertex grid flattened to one even brown.
 pub fn native_ground_tile(map_id: &str, index: usize) -> bool {
     match map_id {
-        "Harbor" | "Quarry" => true,
+        "Harbor" => true,
         "Village" => index == 4,
         _ => false,
     }
@@ -131,12 +168,6 @@ pub fn ground(material: &Material) -> Option<NativeGround> {
             }),
             cell: Some(3.0),
             reach: 1.5,
-        }),
-        // The soil's mesh is about 1.8 m apart already.
-        "quarry-soil" => Some(NativeGround {
-            material: id("Sand"),
-            cell: None,
-            reach: 0.9,
         }),
         // The valley's grid is 3 m: its fields and the creek's muddy banks keep their
         // place, its hedgerows and furrows go.
@@ -264,6 +295,26 @@ pub fn push_ground(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A colour under a material comes out as bright as that colour once Roblox
+    /// multiplies the material's brightness back in, up to white; images and plain
+    /// triangles keep theirs.
+    #[test]
+    fn vertex_colours_undo_their_materials_brightness() {
+        let color = DVec3::new(0.2, 0.18, 0.12);
+        for (index, brightness) in MATERIAL_BRIGHTNESS.iter().enumerate() {
+            let id = MATERIAL_BIT + index as u16;
+            let drawn = under_material(id, color) * *brightness;
+            assert!(
+                (drawn - color).abs().max_element() < 1e-9,
+                "{}",
+                MATERIALS[index]
+            );
+        }
+        assert_eq!(under_material(id("Ground"), DVec3::ONE), DVec3::ONE);
+        assert_eq!(under_material(0, color), color);
+        assert_eq!(under_material(7, color), color);
+    }
 
     fn corner(x: f64, z: f64) -> GroundVertex {
         GroundVertex {
