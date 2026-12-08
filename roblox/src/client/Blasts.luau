@@ -7,7 +7,8 @@
 -- round it. A tank's death adds its ammunition cooking off up the turret ring.
 --
 -- The original rebuilds every puff each frame from its analytic path; here each puff is
--- one particle (a few overlapping for smoke) emitted when the puff is born and locked to
+-- one particle, the exporter's bake of the puff shader for smoke (`effects_puff`),
+-- emitted when the puff is born and locked to
 -- a tiny invisible part of its own that the blast moves along that same path every
 -- frame (a locked particle follows its emitter's part, not an attachment's offset, so
 -- each puff needs its own part), its size, density and colour over its life sampled
@@ -22,6 +23,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BlastLook = require(Shared.BlastLook)
 local Config = require(Shared.Config)
+local ImageAssets = require(Shared.ImageAssets) :: { [string]: { id: number, hash: string } }
 
 local BlastDebris = require(script.Parent.BlastDebris)
 local GroundHeight = require(script.Parent.GroundHeight)
@@ -33,6 +35,12 @@ local Blasts = {}
 -- round glow (alpha 0.86 at its heart, gone by 0.6 of its half-width) for flashes, sparks
 -- and the scorch's charred heart, and its soft ring for the ground rings.
 local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+-- A blast's soot puffs: puff.wgsl baked by the exporter (puffs.rs), four lumpy,
+-- sun-lit billows in a 2 × 2 atlas, opaque at their hearts. Soft round cloud particles
+-- stacked into one smooth, evenly shaded disc where the original's puffs pile up as
+-- separate cauliflower lumps.
+local PUFF_IMAGE = ImageAssets.effects_puff
+local PUFF_TEXTURE = if PUFF_IMAGE then `rbxassetid://{PUFF_IMAGE.id}` else SMOKE_TEXTURE
 local GLOW_TEXTURE = "rbxasset://textures/particles/explosion01_implosion_main.dds"
 local RING_TEXTURE = "rbxasset://textures/particles/explosion01_shockwave_main.dds"
 -- Fire lobes are Roblox's lumpy fireball: dense (alpha 0.65 over its heart), orange with
@@ -41,19 +49,24 @@ local RING_TEXTURE = "rbxasset://textures/particles/explosion01_shockwave_main.d
 -- original's yellow-white.
 local FIRE_TEXTURE = "rbxasset://textures/particles/explosion01_core_main.dds"
 local FIRE_ALPHA = 0.65
-local FIRE_BRIGHTNESS = 3
+-- With the baked puff, fire lobes draw on it too, as the shader burns its fire in the
+-- same lumpy ball: its sunlit lumps and shaded folds become the bright billows and
+-- dark creases that split a fireball into lobes, where Roblox's fireball texture ran
+-- them together into one blob. The fire burns hottest at the ball's core and cools
+-- out to its rim, so it fills FIRE_CARD of the card.
+local FIRE_CARD = 0.65
+local FIRE_BRIGHTNESS = if PUFF_IMAGE then 1.2 else 3
 -- The textures' densest alpha, which a fully opaque particle or decal shows.
 local SMOKE_ALPHA = 0.33
--- The cloud texture's lumps average well under its peak: puffs are solved against
--- this effective density.
-local PUFF_ALPHA = 0.25
--- The share of a puff's peak opacity its whole disc shows, by slot group: the
--- original's puffs thin through their noise and toward their rims, while a cloud
--- particle is near even. The fireball's soot and the column build the dark mass
--- that climbs off a kill, overlapping where the original's lumps meet, so they are
--- solved past their peak (1.3); solved at full opacity the ground's dust read as a
--- flat disc and a burnout's dark billows as a solid ball.
-local PUFF_FILL = { fireball = 1.3, column = 1.3, jet = 0.8, skirt = 0.3, billow = 0.55 }
+-- The puff texture's density: the shader's own, opaque at a billow's heart, thinning
+-- through its lumps to its rim (the cloud texture stood in with 0.25).
+local PUFF_ALPHA = if PUFF_IMAGE then 1 else 0.25
+-- The share of a puff's opacity it shows, by slot group: the baked billow carries the
+-- shader's thinning to its rim, so soot shows its own opacity; the ground's dust
+-- skirt stays thinner, low and wide, where it read as a flat tan disc.
+local PUFF_FILL = if PUFF_IMAGE
+	then { fireball = 1, column = 1.5, jet = 0.9, skirt = 0.5, billow = 0.8 }
+	else { fireball = 1.3, column = 1.3, jet = 0.8, skirt = 0.3, billow = 0.55 }
 -- How much the sun lights smoke: fully lit, the village's warm light turned the
 -- original's grey soot beige; part-lit it keeps its grey and still shades.
 local SMOKE_LIGHT_INFLUENCE = 0.5
@@ -62,7 +75,10 @@ local RING_ALPHA = 0.34
 -- Smoke and dust puffs emit this many overlapping particles, turned at random, so a
 -- billow reaches the original's density (1 - (1 - 0.33)⁴ = 0.8 at most) and its lumps
 -- differ from its neighbour's.
-local SMOKE_LAYERS = 4
+local SMOKE_LAYERS = if PUFF_IMAGE then 1 else 4
+-- The baked puff's lighting comes from above, so its particles turn only a little;
+-- each takes one of the atlas's four billows at random, held for its life.
+local PUFF_TURN = 12
 -- A puff of radius r fills to its rim at about 0.87 r (the puff shader's rim); the
 -- cloud texture's density reaches 0.75 of its half-width. A fire lobe draws 0.7 as wide
 -- as the puff: the fireball texture's soft edge stands in for the puff's rim, and
@@ -187,13 +203,15 @@ local UNDERGLOW_SHARE = 0.03
 -- before tone mapping; the part-lit particle keeps the shading but not that lift, so
 -- the soot's colour carries some of it (1.3: the shader's shaded bellies and folds
 -- keep the rest dark), and the billows read grey over the fire.
-local SOOT_SUNLIT = 1.3
+local SOOT_SUNLIT = if PUFF_IMAGE then 3 else 1.3
 -- A lobe's fire burns hottest at its core and in its lumps (the shader's
 -- (0.14 + 0.86 core²)(0.15 + 1.05 lobes), up to 1.2 of its heat), cooling to its rim.
 -- A particle is one colour, so it takes the bright lumps' heat; the texture's darker
 -- curls stand in for the cooler rim. At the core's plain heat a lobe was deep red by
--- 0.3 s, where the original's lumps are still orange.
-local FIRE_GLOW_HEAT = 1.2
+-- 0.3 s, where the original's lumps are still orange. On the baked puff, whose grey
+-- lumps carry no orange of their own, that heat drew the young fireball yellow-white:
+-- it takes the lobes' middling heat (0.6), orange with its lit lumps the brightest.
+local FIRE_GLOW_HEAT = if PUFF_IMAGE then 0.6 else 1.2
 -- Sparks leave the fire up and out (sparks.rs `burst` lifts their heading by 0.4 to 1
 -- of the burst's lift over its random bearing: 20 to 90 degrees up) and embers more
 -- steeply. A spark draws as wide as its width over the glow texture's visible heart,
@@ -327,6 +345,21 @@ local function emitter(parent: Instance, texture: string, lit: boolean): Particl
 	return e
 end
 
+-- A puff's soot or fire: the baked billow, a random one of the atlas's four held for
+-- its life, barely turned so its sunlit top stays up.
+local function puffEmitter(parent: Instance, lit: boolean): ParticleEmitter
+	local e = emitter(parent, PUFF_TEXTURE, lit)
+	if PUFF_IMAGE then
+		e.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid2x2
+		e.FlipbookMode = Enum.ParticleFlipbookMode.Loop
+		e.FlipbookFramerate = NumberRange.new(0)
+		e.FlipbookStartRandom = true
+		e.Rotation = NumberRange.new(-PUFF_TURN, PUFF_TURN)
+		e.RotSpeed = NumberRange.new(0)
+	end
+	return e
+end
+
 -- A fiery blast's sparks or embers (`burst`): streaks of hot metal that leave the
 -- fire, arc down and cool to deep red, or embers that ride the fire's heat up,
 -- flickering as they die. Their count and speed are set per blast.
@@ -427,7 +460,11 @@ local function makeRig(): Rig
 		for j = 1, count do
 			local part = flatPart("BlastPuff")
 			part.Size = Vector3.one * PUFF_PART_SIZE
-			local fire = if fiery then emitter(part, FIRE_TEXTURE, false) else nil
+			local fire = if fiery
+				then (if PUFF_IMAGE
+					then puffEmitter(part, false)
+					else emitter(part, FIRE_TEXTURE, false))
+				else nil
 			if fire then
 				fire.ZOffset = FIRE_Z_OFFSET
 				fire.LightEmission = FIRE_LIGHT_EMISSION
@@ -437,7 +474,7 @@ local function makeRig(): Rig
 				group = group,
 				index = j,
 				part = part,
-				soot = emitter(part, SMOKE_TEXTURE, true),
+				soot = puffEmitter(part, true),
 				fire = fire,
 				born = 0,
 				life = 0,
@@ -581,6 +618,8 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		local radius = if p then p.size else lastSize
 		lastSize = radius
 		local size = 2 * radius * PUFF_RIM * M / PARTICLE_SPAN
+		-- The baked puff fills its card as the shader's does its quad (corners at ±r).
+		local sootSize = if PUFF_IMAGE then 2 * radius * M / PARTICLE_SPAN else size / SMOKE_REACH
 		local cover = if p and fiery then BlastLook.fireCover(p.heat) else 0
 		local smoke = if p then p.color else { 0, 0, 0 }
 		local glow = if p then p.underglow * UNDERGLOW_SHARE else 0
@@ -590,7 +629,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 			smoke[2] * SOOT_SUNLIT + under[2] * glow,
 			smoke[3] * SOOT_SUNLIT + under[3] * glow,
 		}
-		table.insert(sizes, NumberSequenceKeypoint.new(share, size / SMOKE_REACH))
+		table.insert(sizes, NumberSequenceKeypoint.new(share, sootSize))
 		table.insert(
 			sootAlpha,
 			NumberSequenceKeypoint.new(
@@ -608,10 +647,19 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		if fiery then
 			local heat = if p then p.heat else 0
 			local fireColor = BlastLook.toneMap(BlastLook.fireRamp(heat * FIRE_GLOW_HEAT))
-			table.insert(fireSizes, NumberSequenceKeypoint.new(share, size / FIRE_REACH))
+			table.insert(
+				fireSizes,
+				NumberSequenceKeypoint.new(
+					share,
+					if PUFF_IMAGE then sootSize * FIRE_CARD else size / FIRE_REACH
+				)
+			)
 			table.insert(
 				fireAlpha,
-				NumberSequenceKeypoint.new(share, transparency(opacity * cover, FIRE_ALPHA, 1))
+				NumberSequenceKeypoint.new(
+					share,
+					transparency(opacity * cover, if PUFF_IMAGE then 1 else FIRE_ALPHA, 1)
+				)
 			)
 			table.insert(fireColors, ColorSequenceKeypoint.new(share, color3(fireColor)))
 		end

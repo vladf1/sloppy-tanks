@@ -5,6 +5,7 @@
 -- has the same hash, and the place's own bytes otherwise.
 
 return {
+	effects_puff = { id = 116933416804561, hash = "17e4d4748ef4dd3a" },
 	effects_track_print = { id = 127368149673344, hash = "c42cdbb260e38a6b" },
 	generated_harbor_container_liveries = { id = 128607883909579, hash = "a034c0d3672fd028" },
 	generated_hazard_stripes = { id = 98752624725697, hash = "e1f4d5fb60947378" },

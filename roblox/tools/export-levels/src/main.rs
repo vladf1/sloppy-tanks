@@ -20,6 +20,7 @@ mod neighborhood;
 mod paint;
 mod previews;
 mod prints;
+mod puffs;
 mod ruins;
 mod sandstone;
 mod water;
@@ -138,6 +139,7 @@ fn main() {
         let uploads = args.get(at + 3).map(std::path::Path::new);
         let mut images = bake::images();
         images.push(prints::track_print());
+        images.push(puffs::puff());
         images.extend(previews::tank_previews());
         encode::images(&output, &images, uploads);
         return;
