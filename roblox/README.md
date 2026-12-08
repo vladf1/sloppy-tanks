@@ -58,7 +58,9 @@ Luau modules, and the bytes as binary models (`build/meshes/<group>.rbxm`, a fol
 1 MB binary-string attributes) that live in `ServerStorage.MeshBytes`. The server reads
 them into EditableMeshes and EditableImages (`MeshData`) and the MeshParts it builds
 replicate, so clients never download the bytes themselves and a player's join carries
-only scripts. Distances in `Config` and `Layout` are written in the original's metres and
+only scripts. The main maps', tanks' and pickups' meshes and every texture are uploaded
+assets instead (see Uploaded assets below), which the server clones or names and players
+fetch from Roblox's CDN. Distances in `Config` and `Layout` are written in the original's metres and
 converted once with `Config.M` (3 studs per metre).
 
 ## Working on it

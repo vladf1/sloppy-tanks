@@ -4,7 +4,74 @@
     "textures_trees_atlas": {
       "decalId": "92873700530878",
       "hash": "72e25246a5795241",
-      "bytes": 34270
+      "bytes": 34270,
+      "imageId": "79804047224994"
+    },
+    "ground_Village_0": {
+      "decalId": "111941589438129",
+      "hash": "bc308af811f09606",
+      "bytes": 381442,
+      "imageId": "118557813098278"
+    },
+    "ground_Village_1": {
+      "decalId": "91125232708657",
+      "hash": "ffe120dab3d26a76",
+      "bytes": 384621,
+      "imageId": "86442684395545"
+    },
+    "ground_Village_2": {
+      "decalId": "105026129450872",
+      "hash": "4c4e5f9084772fe1",
+      "bytes": 388675,
+      "imageId": "113282380565569"
+    },
+    "ground_Village_3": {
+      "decalId": "115535112726353",
+      "hash": "54612b58f6f27fd9",
+      "bytes": 386590,
+      "imageId": "139897301935391"
+    },
+    "textures_barrels_painted_drum": {
+      "decalId": "87433444785313",
+      "hash": "ade6ee93c6a9aa24",
+      "bytes": 49507,
+      "imageId": "113774327224925"
+    },
+    "textures_harbor_container": {
+      "decalId": "101130788298808",
+      "hash": "870887c4f2d0615a",
+      "bytes": 70385,
+      "imageId": "127885060775346"
+    },
+    "textures_harbor_container_ribbed": {
+      "decalId": "124719786817345",
+      "hash": "4c9563febfab29c8",
+      "bytes": 68905,
+      "imageId": "103457221294817"
+    },
+    "textures_houses_solar": {
+      "decalId": "90472634891873",
+      "hash": "d834a13c9c988ddf",
+      "bytes": 7995,
+      "imageId": "126049802506728"
+    },
+    "textures_pickups_atlas": {
+      "decalId": "103373969707908",
+      "hash": "828399c935003bd1",
+      "bytes": 26262,
+      "imageId": "78021455534405"
+    },
+    "textures_tanks_armor_wear": {
+      "decalId": "89810954018461",
+      "hash": "c364cac071856c69",
+      "bytes": 67119,
+      "imageId": "71305573042882"
+    },
+    "textures_trees_atlas_opaque": {
+      "decalId": "78578608435706",
+      "hash": "85896737fc7ec766",
+      "bytes": 27979,
+      "imageId": "117359264092385"
     }
   }
 }
