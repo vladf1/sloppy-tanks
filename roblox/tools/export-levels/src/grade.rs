@@ -4,13 +4,24 @@
 //! The original grades its whole frame after tone mapping (output.wgsl `grade`): lime
 //! foliage turns toward a deeper, cooler green, orange earth gives up some chroma and
 //! broad foliage greens a little. Roblox's ColorCorrectionEffect has one saturation
-//! and contrast for every colour, so the port grades the albedos instead: lighting
-//! keeps a surface's hue, so grading the colour that light multiplies lands close to
-//! grading the lit pixel. The steps' strengths are Pine Village's (theme.rs `Grade`:
-//! foliage 1, earth 0.45), whose meadows the other maps' palettes share; the theme's
-//! overall saturation and contrast stay with the ColorCorrectionEffect (Look.luau).
+//! and contrast for every colour, so the port grades the albedos instead. The steps
+//! scale an albedo's channels as they would the lit pixel's, but which steps apply is
+//! read from the colour the albedo shows in sunlight ([`SUNLIT`]): the sun is warmer
+//! than white, so a dry lawn whose albedo sits at the lime band's yellow edge lights
+//! well clear of it, and grading the albedo's own hue took its red (the Neighborhood's
+//! lawn read hue 58 against the web's 50). The steps' strengths are Pine Village's
+//! (theme.rs `Grade`: foliage 1, earth 0.45), whose meadows the other maps' palettes
+//! share; the theme's overall saturation and contrast stay with the
+//! ColorCorrectionEffect (Look.luau).
 
 use glam::DVec3;
+
+/// The colour of the light on sunlit open ground, linear and red at 1: the sun (theme.rs
+/// `Theme::Village` 0xffeacc at 4.0, 41° up) plus the sky fill (0x9eb6da at 1.8). The
+/// Neighborhood's sun gives (1, 0.91, 0.86), Dusty Dig's (1, 0.96, 0.99) and Harbor's
+/// low golden one (1, 0.8, 0.72); textures shared across maps take one light, the
+/// meadow maps'.
+const SUNLIT: DVec3 = DVec3::new(1.0, 0.926, 0.879);
 
 const LIME_HUE: f64 = 0.215;
 const EARTH_HUE: f64 = 0.088;
@@ -54,13 +65,15 @@ fn hue_band(hue: f64, center: f64, width: f64) -> f64 {
 
 /// A linear colour with the grade's hue steps applied.
 pub fn hues(color: DVec3) -> DVec3 {
-    let high = color.max_element();
-    let chroma = high - color.min_element();
-    let colourful = chroma / high.max(1e-4);
-    if colourful <= 0.05 {
+    // Greys stay grey: in the sun's warmth they sit far below the bands' chroma.
+    if color.max_element() - color.min_element() <= 0.05 * color.max_element() {
         return color;
     }
-    let hue = hue_of(color);
+    let lit = color * SUNLIT;
+    let high = lit.max_element();
+    let chroma = high - lit.min_element();
+    let colourful = chroma / high.max(1e-4);
+    let hue = hue_of(lit);
     let vivid = smoothstep(0.05, 0.25, colourful);
     let mut c = color;
     let lime = hue_band(hue, LIME_HUE, 0.08) * FOLIAGE * vivid;
@@ -100,6 +113,14 @@ mod tests {
     fn greys_pass_through() {
         let grey = DVec3::splat(0.18);
         assert_eq!(hues(grey), grey);
+    }
+
+    /// A dry lawn's albedo (the Neighborhood's, linear hue 56) lights warmer than the
+    /// lime band, so it keeps its red, as the original's lit lawn does.
+    #[test]
+    fn sunlit_dry_grass_keeps_its_red() {
+        let lawn = DVec3::new(0.12, 0.115, 0.05);
+        assert!(hues(lawn).x > lawn.x * 0.97, "{:?}", hues(lawn));
     }
 
     #[test]

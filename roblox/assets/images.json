@@ -2,52 +2,52 @@
   "creatorUserId": "27600498",
   "images": {
     "textures_trees_atlas": {
-      "decalId": "92873700530878",
-      "hash": "72e25246a5795241",
-      "bytes": 34270,
-      "imageId": "79804047224994"
+      "decalId": "138071872868450",
+      "hash": "42a35445fa05a4e7",
+      "bytes": 34267,
+      "imageId": "88203639449023"
     },
     "ground_Village_0": {
-      "decalId": "111941589438129",
-      "hash": "bc308af811f09606",
-      "bytes": 381442,
-      "imageId": "118557813098278"
+      "decalId": "110239501473393",
+      "hash": "bc4a5b9b77003e98",
+      "bytes": 380914,
+      "imageId": "89977844683443"
     },
     "ground_Village_1": {
-      "decalId": "91125232708657",
-      "hash": "ffe120dab3d26a76",
-      "bytes": 384621,
-      "imageId": "86442684395545"
+      "decalId": "89380273149059",
+      "hash": "e396a8a4846233aa",
+      "bytes": 383856,
+      "imageId": "123020229366117"
     },
     "ground_Village_2": {
-      "decalId": "105026129450872",
-      "hash": "4c4e5f9084772fe1",
-      "bytes": 388675,
-      "imageId": "113282380565569"
+      "decalId": "81635199673599",
+      "hash": "d3009eaacb4dcf07",
+      "bytes": 388340,
+      "imageId": "101007231571151"
     },
     "ground_Village_3": {
-      "decalId": "115535112726353",
-      "hash": "54612b58f6f27fd9",
-      "bytes": 386590,
-      "imageId": "139897301935391"
+      "decalId": "130916616293163",
+      "hash": "8dd488b7bc00a51d",
+      "bytes": 385759,
+      "imageId": "121093152618010"
     },
     "textures_barrels_painted_drum": {
-      "decalId": "87433444785313",
-      "hash": "ade6ee93c6a9aa24",
-      "bytes": 49507,
-      "imageId": "113774327224925"
+      "decalId": "100433309384204",
+      "hash": "3a6a5ec92e74738c",
+      "bytes": 49517,
+      "imageId": "125824739897089"
     },
     "textures_harbor_container": {
-      "decalId": "101130788298808",
-      "hash": "870887c4f2d0615a",
-      "bytes": 70385,
-      "imageId": "127885060775346"
+      "decalId": "101876681622492",
+      "hash": "6d604aad3c419bd2",
+      "bytes": 70452,
+      "imageId": "110402702119694"
     },
     "textures_harbor_container_ribbed": {
-      "decalId": "124719786817345",
-      "hash": "4c9563febfab29c8",
-      "bytes": 68905,
-      "imageId": "103457221294817"
+      "decalId": "101319545235513",
+      "hash": "96e9e24438d08544",
+      "bytes": 68930,
+      "imageId": "134186683386902"
     },
     "textures_houses_solar": {
       "decalId": "90472634891873",
@@ -56,10 +56,10 @@
       "imageId": "126049802506728"
     },
     "textures_pickups_atlas": {
-      "decalId": "103373969707908",
-      "hash": "828399c935003bd1",
-      "bytes": 26262,
-      "imageId": "78021455534405"
+      "decalId": "137568131590625",
+      "hash": "aadddf61dd87c621",
+      "bytes": 26458,
+      "imageId": "128289439532777"
     },
     "textures_tanks_armor_wear": {
       "decalId": "89810954018461",
@@ -68,10 +68,10 @@
       "imageId": "71305573042882"
     },
     "textures_trees_atlas_opaque": {
-      "decalId": "78578608435706",
-      "hash": "85896737fc7ec766",
-      "bytes": 27979,
-      "imageId": "117359264092385"
+      "decalId": "112707998979647",
+      "hash": "07c3093add0f5c0c",
+      "bytes": 27949,
+      "imageId": "72514737263666"
     },
     "effects_track_print": {
       "decalId": "72955931830093",
@@ -104,52 +104,52 @@
       "imageId": "115419830569172"
     },
     "ground_Quarry_0": {
-      "decalId": "118480382978021",
-      "hash": "8f6241ec36b6e0bd",
-      "bytes": 451677,
-      "imageId": "131169080179653"
+      "decalId": "97176073891180",
+      "hash": "2ce49c95a9a921bc",
+      "bytes": 452034,
+      "imageId": "115854553673675"
     },
     "ground_Quarry_1": {
-      "decalId": "96123706606001",
-      "hash": "13a4cbd3ee211ff3",
-      "bytes": 451382,
-      "imageId": "119552535751312"
+      "decalId": "113852439111854",
+      "hash": "58a56ecba144ae29",
+      "bytes": 451693,
+      "imageId": "82399110821975"
     },
     "ground_Quarry_2": {
-      "decalId": "103380765182778",
-      "hash": "c6da1f21a596d3d7",
-      "bytes": 451326,
-      "imageId": "80528100331286"
+      "decalId": "135312042627622",
+      "hash": "2dbd37399a40181d",
+      "bytes": 451026,
+      "imageId": "82046133385982"
     },
     "ground_Quarry_3": {
-      "decalId": "115242611174756",
-      "hash": "3397491498551c49",
-      "bytes": 440405,
-      "imageId": "72965255580927"
+      "decalId": "107584189060982",
+      "hash": "55810f3d695f3d31",
+      "bytes": 439731,
+      "imageId": "103355355748862"
     },
     "ground_Harbor_0": {
-      "decalId": "118555680622256",
-      "hash": "5301693ff01b3bb2",
-      "bytes": 380777,
-      "imageId": "138022373528954"
+      "decalId": "120826482886216",
+      "hash": "ad9c5e07cc6e7d5c",
+      "bytes": 374782,
+      "imageId": "116425977997015"
     },
     "ground_Harbor_1": {
-      "decalId": "114638904100801",
-      "hash": "316e28bc203594d5",
-      "bytes": 386259,
-      "imageId": "124316438469761"
+      "decalId": "106886555628234",
+      "hash": "913b803703b86fe2",
+      "bytes": 379699,
+      "imageId": "90528625691201"
     },
     "ground_Harbor_2": {
-      "decalId": "116535635350436",
-      "hash": "64bea429d64dd690",
-      "bytes": 378301,
-      "imageId": "74476193070714"
+      "decalId": "107123854478211",
+      "hash": "796c6ed6aa13c321",
+      "bytes": 372511,
+      "imageId": "90615796175988"
     },
     "ground_Harbor_3": {
-      "decalId": "89425357122001",
-      "hash": "46e4dd8649daa311",
-      "bytes": 383563,
-      "imageId": "114024449145989"
+      "decalId": "91060157890512",
+      "hash": "95bf044a09edffa1",
+      "bytes": 377652,
+      "imageId": "131213626794640"
     }
   }
 }
