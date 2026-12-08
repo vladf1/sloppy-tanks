@@ -56,6 +56,13 @@ local TRAIL_DRIFT = Vector3.new(WreckFire.WIND.X, 0.6, WreckFire.WIND.Z) * 0.4
 -- out of its hatches, so it reads as dead from across the field. Its turret stays on
 -- and trails no smoke.
 local BURNOUT_FIRE = 0.85
+-- A wreck's burnt paint (wreck_model.rs `burn_paint`, `scorch`): the original repaints
+-- its team paint as pale ash under a dark scorch tile. The port's meshes multiply their
+-- vertex colours by the part's, which can darken the paint (the server sooted it) but
+-- never grey it, so each client lays a sooty ash over the whole wreck, all of its
+-- pieces. It goes with the wreck.
+local ASH = Color3.fromRGB(96, 92, 86)
+local ASH_TRANSPARENCY = 0.35
 -- Only a strength change this large rewrites an emitter's sequences.
 local REWRITE_STEP = 0.02
 
@@ -319,6 +326,17 @@ local function makeBurner(event: { [string]: any }): Burner
 		emitter.Rotation = NumberRange.new(0, 360)
 		emitter.Parent = at
 		trail = emitter
+	end
+
+	if model and not model:FindFirstChild("WreckAsh") then
+		local ash = Instance.new("Highlight")
+		ash.Name = "WreckAsh"
+		ash.FillColor = ASH
+		ash.FillTransparency = ASH_TRANSPARENCY
+		ash.OutlineTransparency = 1
+		ash.DepthMode = Enum.HighlightDepthMode.Occluded
+		ash.Adornee = model
+		ash.Parent = model
 	end
 
 	anchor.Parent = folder

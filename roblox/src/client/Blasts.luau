@@ -30,24 +30,31 @@ local M = Config.M
 local Blasts = {}
 
 -- Roblox's own soft cloud (alpha up to about 0.33, lumpy) for smoke and dust, its soft
--- round glow (alpha 0.86 at its heart, gone by 0.6 of its half-width) for fire, flashes
+-- round glow (alpha 0.86 at its heart, gone by 0.6 of its half-width) for flashes, sparks
 -- and the scorch's charred heart, and its soft ring for the ground rings.
 local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 local GLOW_TEXTURE = "rbxasset://textures/particles/explosion01_implosion_main.dds"
 local RING_TEXTURE = "rbxasset://textures/particles/explosion01_shockwave_main.dds"
+-- Fire lobes are Roblox's lumpy fireball: dense (alpha 0.65 over its heart), orange with
+-- darker curls, so a lobe reads as burning gas with an edge rather than a soft glow. Its
+-- own orange takes the fire ramp's tint, and BRIGHTNESS lifts a hot lobe's heart to the
+-- original's yellow-white.
+local FIRE_TEXTURE = "rbxasset://textures/particles/explosion01_core_main.dds"
+local FIRE_ALPHA = 0.65
+local FIRE_BRIGHTNESS = 2.4
 -- The textures' densest alpha, which a fully opaque particle or decal shows.
 local SMOKE_ALPHA = 0.33
 local GLOW_ALPHA = 0.86
 local RING_ALPHA = 0.34
 -- Smoke and dust puffs emit this many overlapping particles, turned at random, so a
--- billow reaches the original's density (1 - (1 - 0.33)² = 0.55 at most) and its lumps
+-- billow reaches the original's density (1 - (1 - 0.33)⁴ = 0.8 at most) and its lumps
 -- differ from its neighbour's.
-local SMOKE_LAYERS = 2
+local SMOKE_LAYERS = 4
 -- A puff of radius r fills to its rim at about 0.87 r (the puff shader's rim); the
 -- cloud texture's density reaches 0.75 and the glow's 0.5 of their half-widths.
 local PUFF_RIM = 0.87
 local SMOKE_REACH = 0.75
-local FIRE_REACH = 0.5
+local FIRE_REACH = 0.55
 -- A glow sprite's particle is as wide as the sprite: the glow texture's falloff stands
 -- in for the sprite's own.
 local GLOW_SPREAD = 1
@@ -386,10 +393,11 @@ local function makeRig(): Rig
 		for j = 1, count do
 			local part = flatPart("BlastPuff")
 			part.Size = Vector3.one * PUFF_PART_SIZE
-			local fire = if fiery then emitter(part, GLOW_TEXTURE, false) else nil
+			local fire = if fiery then emitter(part, FIRE_TEXTURE, false) else nil
 			if fire then
 				fire.ZOffset = FIRE_Z_OFFSET
 				fire.LightEmission = FIRE_LIGHT_EMISSION
+				fire.Brightness = FIRE_BRIGHTNESS
 			end
 			table.insert(slots, {
 				group = group,
@@ -561,7 +569,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 			table.insert(fireSizes, NumberSequenceKeypoint.new(share, size / FIRE_REACH))
 			table.insert(
 				fireAlpha,
-				NumberSequenceKeypoint.new(share, transparency(opacity * cover, GLOW_ALPHA, 1))
+				NumberSequenceKeypoint.new(share, transparency(opacity * cover, FIRE_ALPHA, 1))
 			)
 			table.insert(fireColors, ColorSequenceKeypoint.new(share, color3(fireColor)))
 		end
