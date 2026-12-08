@@ -556,21 +556,31 @@ function handlers.houseFall(event)
 	Sounds.play("break", center)
 end
 
+-- A hit tree's dust: its puffs and how far (m) they roll out from the trunk.
+local TREE_HIT_PUFFS = 3
+local TREE_HIT_ROLL = 1.6
+
 -- A shell's hit on a standing tree: its crown shudders and sheds leaves (Trees).
 function handlers.treeHit(event)
 	Trees.hit(event)
-	-- A puff of bark dust where the shell struck the trunk.
+	-- Bark dust where the shell struck the trunk, rolling out low from under the crown
+	-- (from above the crown hides the trunk, so a puff that stays there goes unseen).
 	local base: Vector3 = event.pivot
-	dustPuff(
-		base + Vector3.new(0, 0.6 * M, 0),
-		Vector3.new(0, 0.6 * M, 0),
-		1.8,
-		0.35,
-		0.9,
-		1.1,
-		0.4,
-		0.95
-	)
+	local phase = math.random() * math.pi * 2
+	for k = 1, TREE_HIT_PUFFS do
+		local angle = phase + k * 2 * math.pi / TREE_HIT_PUFFS + (math.random() - 0.5) * 0.7
+		local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		dustPuff(
+			base + out * 0.3 * M + Vector3.new(0, 0.4 * M, 0),
+			(out * TREE_HIT_ROLL + Vector3.new(0, 0.3, 0)) * M,
+			1.6,
+			0.4,
+			1.3,
+			1.4 + 0.4 * math.random(),
+			0.42,
+			0.85
+		)
+	end
 end
 
 -- A tree felled: its butt snaps at the stump in splinters and a skirt of dust
