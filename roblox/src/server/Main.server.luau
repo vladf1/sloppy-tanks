@@ -9,6 +9,7 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
+local MeshData = require(Shared.MeshData)
 local Net = require(Shared.Net)
 
 local Arena = require(script.Parent.Arena)
@@ -52,6 +53,9 @@ local function publishTankPreviews()
 	folder.Parent = ReplicatedStorage
 end
 
+-- How often the build reports its progress to the loading views.
+local BUILD_PROGRESS_SECONDS = 0.1
+
 ReplicatedStorage:SetAttribute("WorldReady", false)
 Tanks.init()
 do
@@ -72,9 +76,16 @@ do
 		Arena.prepare(Match.mapId())
 		built()
 	end)
+	-- The loading view fills its bar with this share of the meshes built so far.
+	ReplicatedStorage:SetAttribute("BuildProgress", 0)
 	while building > 0 do
-		task.wait()
+		task.wait(BUILD_PROGRESS_SECONDS)
+		local done, queued = MeshData.buildProgress()
+		if queued > 0 then
+			ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
+		end
 	end
+	ReplicatedStorage:SetAttribute("BuildProgress", 1)
 end
 Match.init()
 ServerStats.start()

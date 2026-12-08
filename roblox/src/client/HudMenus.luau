@@ -372,6 +372,9 @@ local KEY_LABEL_SIZE = 13
 local KEY_GAP = 3
 local KEY_LABEL_GAP = 7
 local KEY_HINT_GAP = 18
+-- A cap's room each side of its label and its least width (`paint::kbd_width`).
+local KEY_PADDING = 8
+local KEY_MIN_WIDTH = 24
 
 local function keyStrip(parent: Instance, center: Vector2)
 	local hints = if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
@@ -397,43 +400,53 @@ local function keyStrip(parent: Instance, center: Vector2)
 	for index, item in hints do
 		for _, key in item[1] do
 			order += 1
+			-- The cap (`paint::kbd_width`: the text and 8 each side, at least 24 wide) is a
+			-- face over its shade a pixel lower. The face holds the letter as a child: a
+			-- UIGradient tints its parent's text too, so a label could not carry it. Only
+			-- the face sizes the cell: a child sized from the cell would widen it.
 			local cell = create("Frame", {
 				LayoutOrder = order,
 				AutomaticSize = Enum.AutomaticSize.X,
 				BackgroundTransparency = 1,
 				Size = UDim2.fromOffset(0, capHeight + 1),
 				Parent = strip,
-			}, {
-				create("UISizeConstraint", { MinSize = Vector2.new(24, 0) }),
-				create(
-					"UIPadding",
-					{ PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }
-				),
 			})
-			-- The cap's face sized by its label, over its shade a pixel lower.
 			create("Frame", {
 				BackgroundColor3 = hex(0x050c18),
-				Position = UDim2.fromOffset(-8, 1),
-				Size = UDim2.new(1, 16, 0, capHeight),
+				Position = UDim2.fromOffset(0, 1),
+				Size = UDim2.new(1, 0, 0, capHeight),
+				ZIndex = 1,
 				Parent = cell,
 			}, { HudKit.corner(4) })
-			create("Frame", {
+			local face = create("Frame", {
+				AutomaticSize = Enum.AutomaticSize.X,
 				BackgroundColor3 = HudKit.WHITE,
-				Position = UDim2.fromOffset(-8, 0),
-				Size = UDim2.new(1, 16, 0, capHeight),
+				Size = UDim2.fromOffset(0, capHeight),
+				ZIndex = 2,
 				Parent = cell,
 			}, {
 				HudKit.corner(4),
 				HudKit.vgradient({ { 0, hex(0x3d659e) }, { 1, hex(0x1f3b66) } }),
 				HudKit.stroke(hex(0x8bb9dc), 1, 0.6),
+				create("UIPadding", {
+					PaddingLeft = UDim.new(0, KEY_PADDING),
+					PaddingRight = UDim.new(0, KEY_PADDING),
+				}),
 			})
-			HudKit.label({
+			local letter = HudKit.label({
 				AutomaticSize = Enum.AutomaticSize.X,
-				Size = UDim2.fromOffset(0, capHeight),
+				Size = UDim2.new(0, 0, 1, 0),
 				TextSize = KEY_SIZE,
 				TextColor3 = HudKit.WHITE,
 				Text = key,
-				Parent = cell,
+				ZIndex = 3,
+				Parent = face,
+			})
+			-- The minimum goes on the letter: an automatically sized frame applies its
+			-- own minimum before adding its padding, which made every one-letter cap 40.
+			create("UISizeConstraint", {
+				MinSize = Vector2.new(KEY_MIN_WIDTH - 2 * KEY_PADDING, 0),
+				Parent = letter,
 			})
 		end
 		order += 1

@@ -31,6 +31,8 @@ local PRELOAD_LIMIT = 45
 -- queue has stayed empty this long; the first requests join it within the grace.
 local SETTLED_SECONDS = 0.5
 local QUEUE_GRACE_SECONDS = 2
+-- The share of the bar the server's build fills; the downloads fill the rest.
+local BUILD_SHARE = 0.6
 
 local DISPLAY = Font.new(Font.fromEnum(Enum.Font.Oswald).Family, Enum.FontWeight.Bold)
 local BOLD = Font.new(Font.fromEnum(Enum.Font.Roboto).Family, Enum.FontWeight.Heavy)
@@ -214,7 +216,7 @@ local bar = create("Frame", {
 local player = Players.LocalPlayer
 gui.Parent = player:WaitForChild("PlayerGui")
 
--- The bar sweeps until there is a count to show (`boot-sweep`, ease-in-out), then
+-- The bar sweeps until there is progress to show (`boot-sweep`, ease-in-out), then
 -- fills with it.
 local progress: number? = nil
 local started = os.clock()
@@ -241,28 +243,46 @@ end
 print(string.format("Loading: the game loaded after %.1f s", os.clock() - started))
 
 say("Building the battlefield…")
+-- One bar for both steps that never runs back: the server's build fills the first
+-- BUILD_SHARE of it and the downloads the rest. A step's own share can fall when more
+-- work joins it (another batch of requests reaching the queue), so the bar keeps the
+-- furthest it has shown.
+local function advance(share: number)
+	progress = math.max(progress or 0, math.clamp(share, 0, 1))
+end
+local function showBuild()
+	local built = ReplicatedStorage:GetAttribute("BuildProgress")
+	if type(built) == "number" then
+		advance(built * BUILD_SHARE)
+	end
+end
+showBuild()
+local buildChanged = ReplicatedStorage:GetAttributeChangedSignal("BuildProgress"):Connect(showBuild)
 while ReplicatedStorage:GetAttribute("WorldReady") ~= true do
 	ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
 end
+buildChanged:Disconnect()
+advance(BUILD_SHARE)
 print(string.format("Loading: the server's world was ready after %.1f s", os.clock() - started))
 
--- Wait for the arena's and tanks' meshes and textures to arrive: the bar shows the
--- share of the queue drained since its longest.
+-- Wait for the arena's and tanks' meshes and textures to arrive: the downloads' share
+-- is the requests served out of all those seen so far.
 say("Loading the battlefield…")
-progress = 0
 local waitStarted = os.clock()
-local longest = 0
+local served = 0
+local lastQueued = 0
 local emptySince: number? = nil
 while os.clock() - waitStarted < PRELOAD_LIMIT do
 	task.wait()
 	local queued = ContentProvider.RequestQueueSize
-	longest = math.max(longest, queued)
-	if longest > 0 then
-		progress = 1 - queued / longest
+	served += math.max(lastQueued - queued, 0)
+	lastQueued = queued
+	if served + queued > 0 then
+		advance(BUILD_SHARE + (1 - BUILD_SHARE) * served / (served + queued))
 	end
 	if queued > 0 then
 		emptySince = nil
-	elseif longest > 0 or os.clock() - waitStarted >= QUEUE_GRACE_SECONDS then
+	elseif served > 0 or os.clock() - waitStarted >= QUEUE_GRACE_SECONDS then
 		emptySince = emptySince or os.clock()
 		if os.clock() - (emptySince :: number) >= SETTLED_SECONDS then
 			break
