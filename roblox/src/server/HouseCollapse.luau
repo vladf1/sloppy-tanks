@@ -72,6 +72,9 @@ local FALL_BELOW = 0.33
 -- they fall inward, and lie broken on the floor inside the walls left.
 local TOP_COURSE = 2.6
 local TORN_TOPS = 0.6
+-- A wall standing farther inside the outer walls than this share of the plinth's half
+-- width is a partition, which the roof falling into the house takes down.
+local PARTITION_INSIDE = 0.75
 -- Blows landing while a house's bodies are still being built, kept to show once they are.
 local MAX_WAITING = 24
 
@@ -639,9 +642,16 @@ function HouseCollapse.collapse(options: Options): boolean
 		for _, part in parts do
 			bottom = math.min(bottom, part.Position.Y - part.Size.Y / 2)
 		end
+		local at = turned:PointToObjectSpace(middleOf(parts)) / M
+		if
+			math.abs(at.X) < data.plinth.w / 2 * PARTITION_INSIDE
+			and math.abs(at.Z) < data.plinth.d / 2 * PARTITION_INSIDE
+		then
+			falls[body] = true
+			continue
+		end
 		if underRoof and bottom - ground > TOP_COURSE * M then
 			-- Its face: the side of the plinth it stands nearest.
-			local at = turned:PointToObjectSpace(middleOf(parts)) / M
 			local acrossX = math.abs(at.X) / data.plinth.w >= math.abs(at.Z) / data.plinth.d
 			local face = if acrossX
 				then (if at.X > 0 then "+x" else "-x")
