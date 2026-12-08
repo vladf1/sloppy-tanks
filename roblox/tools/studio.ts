@@ -277,17 +277,17 @@ function collectMeshFiles(): MeshFile[] {
     return [];
   }
   const uploaded = uploadedGroups();
+  // An uploaded group keeps only its data chunks (`<group>.data.rbxm`, its placements),
+  // when it has any; another group keeps all its bytes.
   return entries
-    .filter((entry) => entry.endsWith(".rbxm"))
-    .filter((entry) => !uploaded.has(entry.slice(0, -".rbxm".length)))
+    .filter((entry) => entry.endsWith(".rbxm") && !entry.endsWith(".data.rbxm"))
+    .map((entry) => entry.slice(0, -".rbxm".length))
     .sort()
-    .map((entry) => {
-      const path = join(MESH_BYTES, entry);
-      return {
-        name: entry.slice(0, -".rbxm".length),
-        path,
-        hash: Bun.hash(readFileSync(path)).toString(16),
-      };
+    .flatMap((name) => {
+      const file = uploaded.has(name) ? `${name}.data.rbxm` : `${name}.rbxm`;
+      if (!entries.includes(file)) return [];
+      const path = join(MESH_BYTES, file);
+      return [{ name, path, hash: Bun.hash(readFileSync(path)).toString(16) }];
     });
 }
 

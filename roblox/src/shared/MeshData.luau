@@ -284,13 +284,17 @@ local totals = { meshes = 0, vertices = 0, triangles = 0 }
 local imageGroup: Group? = nil
 local images: { [number]: { content: Content?, waiting: { thread }? } } = {}
 
--- Image `id` as data-model content, built once on first use (yields); nil if it
--- could not be built.
-local function image(id: number): Content?
+local function imagesGroup(): Group
 	if not imageGroup then
 		imageGroup = require(script.Parent:WaitForChild("Meshes"):WaitForChild("Images")) :: any
 	end
-	local group = imageGroup :: Group
+	return imageGroup :: Group
+end
+
+-- Image `id` as data-model content, built once on first use (yields); nil if it
+-- could not be built.
+local function image(id: number): Content?
+	local group = imagesGroup()
 	local found = images[id]
 	if found and found.waiting then
 		table.insert(found.waiting, coroutine.running())
@@ -351,7 +355,9 @@ local CUTOUTS_CAST_SHADOWS = false
 -- Whether image `id` carries alpha (the exporter ships RGBA only for images that cut
 -- out, export-levels bake.rs `Baker::image`).
 local function cutsOut(id: number): boolean
-	local entry: ImageEntry? = imageGroup and (imageGroup :: Group).models[id]
+	-- Read here too: an uploaded part brings its own texture, so nothing else may have
+	-- loaded the group, and its cards then filled their cut-out texels black.
+	local entry: ImageEntry? = imagesGroup().models[id]
 	return entry ~= nil and entry.channels == 4
 end
 
@@ -418,11 +424,15 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 end
 
 -- Gives a chunk's part its texture, surface, shadow and physics settings, whichever way
--- its mesh came. An uploaded part keeps the texture its upload gave it.
+-- its mesh came. An uploaded part keeps the texture its upload gave it, except a
+-- cut-out one: Roblox's copy of a leaf atlas drew the crowns blue-grey where the place's
+-- own image draws them green, so cards take the image built from the place's bytes.
 function dress(group: Group, id: number, part: MeshPart, seeThrough: boolean)
 	local imageId = group.chunks[id].image
 	if imageId then
-		local content = if part.TextureID ~= "" then nil else image(imageId)
+		local content = if part.TextureID ~= "" and not cutsOut(imageId)
+			then nil
+			else image(imageId)
 		if content then
 			part.TextureContent = content
 		end

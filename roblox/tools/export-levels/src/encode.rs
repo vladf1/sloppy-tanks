@@ -419,13 +419,14 @@ impl Group {
 
     /// Writes the group `name` into `out`, replacing what an earlier export left there
     /// (the former module folder of base64 data modules included).
-    pub fn write(self, out: &Output, name: &str) {
+    pub fn write(mut self, out: &Output, name: &str) {
         let folder = out.modules.join(name);
         if folder.is_dir() {
             std::fs::remove_dir_all(&folder).unwrap();
         }
         std::fs::create_dir_all(&out.modules).unwrap();
         std::fs::create_dir_all(&out.bytes).unwrap();
+        let data_bytes = self.data_first();
         let hash = hash(&self.bytes);
         let mut module = format!(
             "--!strict\n\
@@ -437,7 +438,9 @@ impl Group {
              -- that are no mesh. The binary is build/meshes/{name}.rbxm, which the place keeps\n\
              -- as ServerStorage.MeshBytes.{name}: pages of `pageBytes` whose Folder's `Hash`\n\
              -- attribute matches `hash` when the two are in step. The same meshes are\n\
-             -- build/models/{name}.glb, one node `c<id>` per mesh chunk, for upload.\n\n\
+             -- build/models/{name}.glb, one node `c<id>` per mesh chunk, for upload; the data\n\
+             -- chunks come first, and build/meshes/{name}.data.rbxm holds them alone for an\n\
+             -- uploaded group's place.\n\n\
              return {{\n\tscript = script,\n\thash = \"{hash}\",\n\tpageBytes = {PAGE_BYTES},\n\tchunks = {{\n",
             self.what
         );
@@ -516,6 +519,32 @@ impl Group {
             &hash,
             &self.bytes,
         );
+        // The data chunks alone, which an uploaded group still reads from the place
+        // (its placements): the first pages of the binary, cut where the data ends.
+        let data_path = out.bytes.join(format!("{name}.data.rbxm"));
+        if data_bytes > 0 && data_bytes < self.bytes.len() {
+            write_pages(&data_path, name, &hash, &self.bytes[..data_bytes]);
+        } else if data_path.exists() {
+            std::fs::remove_file(&data_path).unwrap();
+        }
+    }
+
+    /// Moves the data chunks to the front of the binary, keeping every chunk's id, and
+    /// returns how many bytes they take.
+    fn data_first(&mut self) -> usize {
+        let order = (1..=self.chunks.len())
+            .filter(|id| self.data.contains(id))
+            .chain((1..=self.chunks.len()).filter(|id| !self.data.contains(id)));
+        let mut bytes = Vec::with_capacity(self.bytes.len());
+        let mut chunks = self.chunks.clone();
+        for id in order {
+            let (at, size, _) = self.chunks[id - 1];
+            chunks[id - 1].0 = bytes.len();
+            bytes.extend_from_slice(&self.bytes[at..at + size]);
+        }
+        self.bytes = bytes;
+        self.chunks = chunks;
+        self.data.iter().map(|&id| self.chunks[id - 1].1).sum()
     }
 }
 
