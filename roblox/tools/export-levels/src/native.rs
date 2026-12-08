@@ -56,7 +56,11 @@ const MATERIALS: [&str; 13] = [
 /// materials' warmth out and left the Neighborhood's lawn grey (saturation 0.24 against
 /// the web's 0.47-0.52), where keeping it gave 0.40-0.43 at the same brightness.
 const MATERIAL_BRIGHTNESS: [f64; 13] = [
-    1.13, // Asphalt
+    // Asphalt lifts dark vertex colours far more than the grey slab showed (1.13), and
+    // the more the darker they are: calibrated instead on its one use, the harbor's
+    // lanes, against the web (value 0.26-0.32, which the same lanes on SmoothPlastic
+    // matched). 2.67 left them at 0.34-0.37; this gives 0.30-0.32.
+    4.2, // Asphalt
     1.09, // Brick
     0.89, // Cobblestone
     0.79, // Concrete
