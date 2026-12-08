@@ -1,0 +1,70 @@
+{
+  "creatorUserId": "27600498",
+  "audio": {
+    "explosion": {
+      "assetId": "103028016901766",
+      "hash": "7402f5c4945071cf",
+      "bytes": 4968
+    },
+    "hit": {
+      "assetId": "126871667417222",
+      "hash": "c827c079d787108b",
+      "bytes": 1173
+    },
+    "impact": {
+      "assetId": "74603775907475",
+      "hash": "93f695756b6bfe57",
+      "bytes": 1798
+    },
+    "laser": {
+      "assetId": "80246020885715",
+      "hash": "164ad8b6af8bd30a",
+      "bytes": 1224
+    },
+    "pickup": {
+      "assetId": "110645748376047",
+      "hash": "44e70ef41b2382c4",
+      "bytes": 2550
+    },
+    "promotion": {
+      "assetId": "131293557707153",
+      "hash": "d63699f7b69378b2",
+      "bytes": 2602
+    },
+    "rubble-break": {
+      "assetId": "110827895276764",
+      "hash": "c5e0165273f4889c",
+      "bytes": 3174
+    },
+    "shot": {
+      "assetId": "95160293784437",
+      "hash": "48a63632034c2d61",
+      "bytes": 1614
+    },
+    "shot-piercing": {
+      "assetId": "128966483638202",
+      "hash": "c1594131cc675b86",
+      "bytes": 1616
+    },
+    "shot-ricochet": {
+      "assetId": "120850368259796",
+      "hash": "5f68e3e617adaa0f",
+      "bytes": 1822
+    },
+    "shot-rocket": {
+      "assetId": "128129560488938",
+      "hash": "8fb7dbb51a5626f3",
+      "bytes": 3044
+    },
+    "shot-spread": {
+      "assetId": "127180021868047",
+      "hash": "c6d05b9a20936d6a",
+      "bytes": 1615
+    },
+    "wood-break": {
+      "assetId": "121754473532774",
+      "hash": "35dfcc06d5ba26af",
+      "bytes": 2394
+    }
+  }
+}

@@ -1,24 +1,63 @@
--- Positional sound effects. The original game's samples (public/audio/*.mp3) must be
--- uploaded to Roblox as audio assets before a game can play them; until an id is filled
--- in below, a sound falls back to the client's built-in explosion or stays silent.
+-- Positional sound effects: the original game's samples (public/audio/<name>.mp3,
+-- uploaded by roblox/tools/upload-audio.ts into AudioAssets), played as the web game's
+-- sounds.rs picks them, at its gains (doubled: Roblox's volume is not Web Audio's gain).
+-- Blasts and deaths play the client's built-in explosion recording, fuller than the
+-- original's short synthesised one.
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
+
+local AudioAssets = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("AudioAssets"))
 
 local Sounds = {}
 
 local BUILT_IN_EXPLOSION = "rbxasset://sounds/impact_explosion_03.mp3"
 
--- name → { id, volume }. Ids are rbxassetid:// strings of the uploaded samples.
-local CATALOG: { [string]: { id: string?, volume: number, fallback: string? } } = {
-	shot = { id = nil, volume = 0.45 },
-	rocket = { id = nil, volume = 0.55 },
-	ricochet = { id = nil, volume = 0.4 },
-	hit = { id = nil, volume = 0.5 },
-	explosion = { id = nil, volume = 0.7, fallback = BUILT_IN_EXPLOSION },
-	tankDeath = { id = nil, volume = 0.9, fallback = BUILT_IN_EXPLOSION },
-	["break"] = { id = nil, volume = 0.5 },
-	pickup = { id = nil, volume = 0.5 },
+-- Sample name -> its asset and volume (sounds.rs SHOT_GAIN 0.25, EXPLOSION_GAIN 0.45,
+-- DESTRUCTION_GAIN 0.24, OTHER_GAIN 0.18, LASER_GAIN 0.12, HIT_GAIN 0.14).
+local function sample(name: string, volume: number): { id: string?, volume: number }
+	return { id = AudioAssets[name], volume = volume }
+end
+local CATALOG: { [string]: { id: string?, volume: number } } = {
+	shot = sample("shot", 0.5),
+	["shot-spread"] = sample("shot-spread", 0.5),
+	["shot-rocket"] = sample("shot-rocket", 0.5),
+	["shot-ricochet"] = sample("shot-ricochet", 0.5),
+	["shot-piercing"] = sample("shot-piercing", 0.5),
+	explosion = { id = BUILT_IN_EXPLOSION, volume = 0.9 },
+	["wood-break"] = sample("wood-break", 0.5),
+	["rubble-break"] = sample("rubble-break", 0.5),
+	impact = sample("impact", 0.36),
+	pickup = sample("pickup", 0.36),
+	hit = sample("hit", 0.3),
+	laser = sample("laser", 0.25),
+	promotion = sample("promotion", 0.36),
 }
+
+-- A weapon's firing sound (sounds.rs `shot_sound`).
+local SHOT_BY_WEAPON: { [string]: string } = {
+	Standard = "shot",
+	Spread = "shot-spread",
+	Rocket = "shot-rocket",
+	Tow = "shot-rocket",
+	Ricochet = "shot-ricochet",
+	Piercing = "shot-piercing",
+}
+
+function Sounds.shot(weapon: string?): string
+	return SHOT_BY_WEAPON[weapon or "Standard"] or "shot"
+end
+
+-- What a cover breaking sounds like (sounds.rs `destruction_sound`): wood for trees and
+-- timber, nothing for a drum (its blast plays), rubble for the rest.
+function Sounds.destruction(cover: string?): string?
+	if cover == "Drum" then
+		return nil
+	elseif cover == "Tree" or cover == "Timber" then
+		return "wood-break"
+	end
+	return "rubble-break"
+end
 
 local MAX_DISTANCE = 300
 local MAX_PLAYING = 24
@@ -48,9 +87,12 @@ local function emitterAt(position: Vector3): Attachment
 	return attachment
 end
 
-function Sounds.play(name: string, position: Vector3?)
+function Sounds.play(name: string?, position: Vector3?)
+	if not name then
+		return
+	end
 	local entry = CATALOG[name]
-	local id = entry and (entry.id or entry.fallback)
+	local id = entry and entry.id
 	if not id or playing >= MAX_PLAYING then
 		return
 	end

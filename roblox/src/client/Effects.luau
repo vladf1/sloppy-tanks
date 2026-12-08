@@ -324,7 +324,7 @@ end
 function handlers.tankDeath(event)
 	Blasts.tankDeath(event)
 	WreckFires.start(event)
-	Sounds.play("tankDeath", event.position)
+	Sounds.play("explosion", event.position)
 end
 
 handlers["break"] = function(event)
@@ -355,7 +355,7 @@ handlers["break"] = function(event)
 		}),
 		acceleration = Vector3.new(0, 0.6 * M, 0),
 	})
-	Sounds.play("break", event.position)
+	Sounds.play(Sounds.destruction(event.cover), event.position)
 end
 
 -- A panel of a house broken out by a blow: its chips flung from the hole (Chips), a
@@ -389,7 +389,7 @@ function handlers.shatter(event)
 		}),
 		acceleration = Vector3.new(0, 0.5 * M, 0),
 	})
-	Sounds.play("break", event.position)
+	Sounds.play("wood-break", event.position)
 end
 
 -- A collapsed house's dust (the original's `Kind::HouseFall`, crates/render's
@@ -553,7 +553,7 @@ function handlers.houseFall(event)
 			)
 		end)
 	end
-	Sounds.play("break", center)
+	Sounds.play("rubble-break", center)
 end
 
 -- A hit tree's dust: its puffs and how far (m) they roll out from the trunk.
@@ -633,7 +633,7 @@ function handlers.treeFell(event)
 			0.95
 		)
 	end
-	Sounds.play("break", cut)
+	Sounds.play("wood-break", cut)
 end
 
 -- A felled crown striking the ground: dust thrown up along it (tree_structure.rs
@@ -686,6 +686,7 @@ function handlers.laser(event)
 		:Play()
 	Debris:AddItem(beam, 0.2)
 	impact(to, event.weapon)
+	Sounds.play("laser", from)
 end
 
 function handlers.pickup(event)
@@ -732,7 +733,7 @@ function Effects.init()
 		place(flight)
 		flights[shot.id] = flight
 		muzzleFlash(shot.position + correction, shot.weapon)
-		Sounds.play(if shot.weapon == "Rocket" then "rocket" else "shot", shot.position)
+		Sounds.play(Sounds.shot(shot.weapon), shot.position)
 	end)
 
 	Net.remote("ShotUpdate").OnClientEvent:Connect(function(update)
@@ -744,7 +745,7 @@ function Effects.init()
 			flight.correction = Vector3.zero
 			place(flight)
 		end
-		Sounds.play("ricochet", update.position)
+		Sounds.play("impact", update.position)
 	end)
 
 	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
@@ -755,7 +756,7 @@ function Effects.init()
 		end
 		if ending.how ~= "expired" and ending.how ~= "zapped" and ending.weapon ~= "Rocket" then
 			impact(ending.position, ending.weapon)
-			Sounds.play("hit", ending.position)
+			Sounds.play("impact", ending.position)
 		end
 	end)
 

@@ -27,6 +27,7 @@ local HudBattle = require(script.Parent.HudBattle)
 local HudMenus = require(script.Parent.HudMenus)
 local HudPanel = require(script.Parent.HudPanel)
 local HudScore = require(script.Parent.HudScore)
+local Sounds = require(script.Parent.Sounds)
 local WorldHud = require(script.Parent.WorldHud)
 
 local hex = HudKit.hex
@@ -105,6 +106,11 @@ local hitAt: number? = nil
 local hullGhost = 1
 local hullGhostWait = 0
 local lastRankIndex: number? = nil
+-- The player's own hull health last frame: a drop plays the hit tick, at most once per
+-- HIT_TICK_INTERVAL s (sounds.rs HIT_INTERVAL_MS) when spread pellets land together.
+local lastHealth: number? = nil
+local lastHitTick = -math.huge
+local HIT_TICK_INTERVAL = 0.08
 local protectedSince: number? = nil
 local longest: { [string]: number } = {}
 local reportToken = 0
@@ -710,7 +716,13 @@ function Hud.update(own: Model?, dt: number)
 		local rankName = own:GetAttribute("Rank") or "Rookie"
 		if lastRankIndex and rankIndex > lastRankIndex then
 			HudFeed.show(toast, "PROMOTED TO " .. string.upper(rankName), "promotion", clock)
+			Sounds.play("promotion")
 		end
+		if lastHealth and health < lastHealth and clock - lastHitTick >= HIT_TICK_INTERVAL then
+			lastHitTick = clock
+			Sounds.play("hit")
+		end
+		lastHealth = health
 		lastRankIndex = rankIndex
 		local vehicle = own:GetAttribute("Vehicle")
 		wanted = wanted or vehicle
