@@ -181,10 +181,8 @@ local function fireInterval(tank: Tanks.Tank, weapon: string): number
 	if tank.rapid > 0 then
 		interval *= Combat.rapidReloadMultiplier
 	end
+	-- A bot's gun cycles like anyone's; its difficulty and role space its shots in Bots.
 	local rate = rank.fireRate * (if tank.isBot then 1 else Combat.playerFireRateMultiplier)
-	if tank.isBot then
-		interval *= Config.Difficulty[Config.BotDifficulty].reload
-	end
 	return interval / rate
 end
 
@@ -214,10 +212,8 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 		then math.max(0, blocked.Distance - CONTACT_CLEARANCE)
 		else reach
 	local rank = Config.rankFor(tank.xp)
+	-- A bot's difficulty scales what it deals to tanks, in Tanks.damage, not to cover.
 	local damage = stats.damage * rank.damage
-	if tank.isBot then
-		damage *= Config.Difficulty[Config.BotDifficulty].damage
-	end
 	local offsets = if weapon == "Spread"
 		then { -Combat.spreadAngle, 0, Combat.spreadAngle }
 		else { 0 }

@@ -74,6 +74,8 @@ Tanks.folder = nil :: Folder?
 -- (victim, killer?) after a kill counts; Match keeps the score.
 Tanks.onKill = nil :: ((Tank, Tank?) -> ())?
 Tanks.acceptingRespawns = true
+-- (victim, attacker?, weapon?) for every blow the victim takes; Bots notices its shooter.
+Tanks.onHit = nil :: ((Tank, Tank?, string?) -> ())?
 
 local nextId = 0
 -- A sinking wreck piece ends this far below the ground beyond its own height (view.rs
@@ -541,6 +543,14 @@ function Tanks.damage(
 	end
 	if target.protection > 0 then
 		return 0
+	end
+	-- A bot's ordnance is scaled by the room's difficulty, as whoever fired it was
+	-- (damage.rs): Easy's bots deal 10% less, Hard's 15% more.
+	if attacker and attacker.isBot then
+		amount *= (Config.Difficulty[Config.BotDifficulty] or Config.Difficulty.Normal).damage
+	end
+	if Tanks.onHit then
+		Tanks.onHit(target, attacker, weapon)
 	end
 	local dealt = amount
 	if target.shield > 0 then

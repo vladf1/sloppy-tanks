@@ -238,14 +238,16 @@ local function balanceBots()
 			removeTank(bot)
 		end
 		while #side.bots < wanted do
-			local vehicle = Config.VehicleOrder[math.random(1, #Config.VehicleOrder)]
+			-- Each bot takes the next team slot's role and drives its chassis, as the
+			-- original's fill bots do (bot_personalities.rs `bot_assignment`).
+			local seat = Bots.seat(team, side.bots, { sides[1].humans, sides[2].humans })
 			local bot = Tanks.create({
 				name = unusedBotName(),
 				team = team,
-				vehicle = vehicle,
+				vehicle = seat.vehicle,
 				isBot = true,
 			})
-			Bots.attach(bot)
+			Bots.attach(bot, seat)
 			table.insert(side.bots, bot)
 		end
 	end

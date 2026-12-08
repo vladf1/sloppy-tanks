@@ -1,0 +1,318 @@
+--!strict
+-- The bots' roles and how hard they fight, ported from crates/core/src/sim/
+-- bot_personalities.rs (profiles, roster, ammunition, cadence, fighting range),
+-- difficulty.rs (the Battle Setup tuning) and the constants of ai.rs and
+-- bot_strategy.rs. Distances here are the original's metres; callers pass studs where a
+-- function says so and it converts with Config.M. Angles are radians, times seconds.
+
+local Config = require(script.Parent.Config)
+
+local M = Config.M
+
+local BotRules = {}
+
+export type Profile = {
+	chassis: string, -- the vehicle the role drives
+	range: number, -- metres it keeps from its target while fighting
+	sight: number, -- metres it sees, picks targets and fires within
+	speed: number, -- share of the drive stick it pushes
+	turn: number, -- turret slew, radians per second
+	reload: number, -- seconds between its shots, before jitter and weapon floors
+	aimError: number, -- the widest aim error it rolls, radians either side
+	stationary: boolean, -- holds still inside its range instead of strafing
+}
+
+-- bot_personalities.rs `bot_profile_for`.
+BotRules.profiles = {
+	Scout = {
+		chassis = "Scout",
+		range = 11,
+		sight = 30,
+		speed = 1.0,
+		turn = 3.3,
+		reload = 1.45,
+		aimError = 0.27,
+		stationary = false,
+	},
+	Guard = {
+		chassis = "Balanced",
+		range = 18,
+		sight = 30,
+		speed = 0.78,
+		turn = 3.3,
+		reload = 1.15,
+		aimError = 0.21,
+		stationary = false,
+	},
+	Sniper = {
+		chassis = "Balanced",
+		range = 24,
+		sight = 44,
+		speed = 0.7,
+		turn = 1.7,
+		reload = 2.3,
+		aimError = 0.15,
+		stationary = true,
+	},
+	Heavy = {
+		chassis = "Heavy",
+		range = 18,
+		sight = 30,
+		speed = 0.7,
+		turn = 3.3,
+		reload = 2.05,
+		aimError = 0.21,
+		stationary = false,
+	},
+	Minelayer = {
+		chassis = "Scout",
+		range = 8,
+		sight = 30,
+		speed = 0.85,
+		turn = 3.3,
+		reload = 1.75,
+		aimError = 0.25,
+		stationary = false,
+	},
+	-- The original's Team Battle seats this role in its HMMWV hunter, which the port
+	-- does not have; it drives the profile's own chassis, as the original's Solo does.
+	Support = {
+		chassis = "Balanced",
+		range = 22,
+		sight = 34,
+		speed = 0.78,
+		turn = 3.3,
+		reload = 1.15,
+		aimError = 0.21,
+		stationary = false,
+	},
+	Artillery = {
+		chassis = "Heavy",
+		range = 26,
+		sight = 42,
+		speed = 0.65,
+		turn = 1.7,
+		reload = 3.4,
+		aimError = 0.23,
+		stationary = true,
+	},
+} :: { [string]: Profile }
+
+-- Each role's favourite ammunition (`bot_ammo`).
+BotRules.favouriteAmmo = {
+	Scout = "Spread",
+	Guard = "Ricochet",
+	Sniper = "Piercing",
+	Heavy = "Rocket",
+	Minelayer = "Spread",
+	Support = "Ricochet",
+	Artillery = "Rocket",
+} :: { [string]: string }
+
+-- ai.rs and bot_strategy.rs.
+BotRules.DECISION_MIN_SECONDS = 0.22
+BotRules.DECISION_MAX_SECONDS = 0.42
+BotRules.DECISION_STAGGER_SECONDS = 0.05 -- a new bot's first decision waits this per slot
+BotRules.SPAWN_REACTION_SECONDS = 0.3
+BotRules.TARGET_STICKINESS = 0.75
+BotRules.HIT_ALARM_SECONDS = 4.0
+BotRules.ATTACKER_PRIORITY = BotRules.TARGET_STICKINESS / 2
+BotRules.MEMORY_SECONDS = 1.5
+BotRules.AGGRESSIVE_MEMORY_SECONDS = 3.0
+BotRules.REPAIR_SEEK_HEALTH_FRACTION = 0.4
+BotRules.REPAIR_COLLECT_HEALTH_FRACTION = 0.8
+BotRules.EFFECT_REFRESH_SECONDS = 2.0
+BotRules.PREFERRED_AMMO_DISTANCE_BONUS = 3 -- metres
+BotRules.MINE_RANGE = 17 -- metres
+BotRules.LEAD = 0.65 -- share of the target's travel during the shell's flight aimed ahead
+BotRules.FIRE_ANGLE = 0.2 -- radians the turret may still be off its aim when firing
+BotRules.STATIONARY_FIRE_ANGLE = 0.13
+BotRules.RELOAD_JITTER = { 0.1, 0.25 } -- seconds added to each shot's delay
+BotRules.WEAPON_INTERVAL_FLOOR = 1.15 -- a bot never fires faster than this × the gun's interval
+BotRules.ESCORT_OFFSET = 4 -- metres behind the escorted ally
+BotRules.PATROL_ARRIVED = 2 -- metres
+BotRules.FLANK_REACHED = 4 -- metres
+
+local function roster(team: number): { string }
+	-- Matching frontline roles on each team, sniper and artillery alternating across
+	-- the two backline slots. Team 1 is Blue.
+	local blue = team == 1
+	return {
+		"Scout",
+		"Guard",
+		if blue then "Sniper" else "Artillery",
+		"Heavy",
+		"Minelayer",
+		"Support",
+		if blue then "Artillery" else "Sniper",
+	}
+end
+
+-- A bot's role from its team slot and how many bots came before it (`bot_assignment`):
+-- every tenth bot is ultra-aggressive.
+function BotRules.assignment(slot: number, team: number, ordinal: number): (string, boolean)
+	local list = roster(team)
+	return list[slot % #list + 1], (ordinal + 1) % 10 == 0
+end
+
+-- How many bots the original adds before the bot in `team`'s `slot`: it seats slot 0
+-- of Blue, then of Red, then slot 1 of each and so on, players taking their team's
+-- first slots (`humans[team]` of them).
+function BotRules.ordinal(team: number, slot: number, humans: { number }): number
+	local seat = slot * 2 + (team - 1)
+	local count = 0
+	for before = 0, seat - 1 do
+		local beforeTeam = before % 2 + 1
+		local beforeSlot = before // 2
+		if beforeSlot >= (humans[beforeTeam] or 0) then
+			count += 1
+		end
+	end
+	return count
+end
+
+-- The difficulty's tuning: Battle Setup's choice, Normal for an unknown one.
+function BotRules.tuning(difficulty: string): { [string]: number }
+	return Config.Difficulty[difficulty] or Config.Difficulty.Normal
+end
+
+-- The ammunition a bot loads when it sees its target (`preferred_ammo`): its favourite
+-- while it lasts, else the first special it carries, else Standard.
+function BotRules.preferredAmmo(personality: string, ammo: { [string]: number }): string
+	local favourite = BotRules.favouriteAmmo[personality]
+	if (ammo[favourite] or 0) > 0 then
+		return favourite
+	end
+	for _, weapon in Config.AmmoOrder do
+		if weapon ~= "Standard" and (ammo[weapon] or 0) > 0 then
+			return weapon
+		end
+	end
+	return "Standard"
+end
+
+-- Seconds between a bot's shots with `weapon` (`bot_reload`), before the difficulty.
+function BotRules.reload(
+	profile: Profile,
+	ultra: boolean,
+	jitter: number,
+	weapon: string,
+	rapid: boolean,
+	fireRate: number
+): number
+	local base = profile.reload * (if ultra then 0.48 else 1)
+	local floor = Config.Weapons[weapon].interval * BotRules.WEAPON_INTERVAL_FLOOR
+	return math.max(base + jitter, floor)
+		* (if rapid then Config.Combat.rapidReloadMultiplier else 1)
+		/ fireRate
+end
+
+-- Radians per second the turret slews (ai.rs `turn_speed`).
+function BotRules.turretTurnSpeed(profile: Profile, aggressive: boolean): number
+	return if aggressive then math.max(5.2, profile.turn * 1.4) else profile.turn
+end
+
+-- Share of the drive stick a bot pushes (ai.rs `movement_scale`).
+function BotRules.movementScale(profile: Profile, aggressive: boolean): number
+	return if aggressive then math.min(1, profile.speed * 1.35 + 0.15) else profile.speed
+end
+
+-- How far the turret may be off its aim when it fires.
+function BotRules.fireAngle(profile: Profile): number
+	return if profile.stationary then BotRules.STATIONARY_FIRE_ANGLE else BotRules.FIRE_ANGLE
+end
+
+-- Seconds a bot takes before firing on a new target (bot_strategy.rs `react_to`), drawn
+-- with `random` (a 0..1 roll) and scaled by the difficulty.
+function BotRules.reaction(
+	aggressive: boolean,
+	tuning: { [string]: number },
+	random: number
+): number
+	local low, high = 0.4, 0.8
+	if aggressive then
+		low, high = 0.3, 0.5
+	end
+	return (low + (high - low) * random) * tuning.reaction
+end
+
+-- The aim error a decision rolls (bot_strategy.rs), from a 0..1 `random`, in radians.
+function BotRules.aimError(profile: Profile, tuning: { [string]: number }, random: number): number
+	return (random * 2 - 1) * profile.aimError * tuning.aimError
+end
+
+-- Seconds until the next shot may leave (ai.rs), with 0..1 rolls for the jitter.
+function BotRules.fireDelay(
+	profile: Profile,
+	ultra: boolean,
+	weapon: string,
+	rapid: boolean,
+	fireRate: number,
+	tuning: { [string]: number },
+	random: number
+): number
+	local jitter = BotRules.RELOAD_JITTER[1]
+		+ (BotRules.RELOAD_JITTER[2] - BotRules.RELOAD_JITTER[1]) * random
+	return BotRules.reload(profile, ultra, jitter, weapon, rapid, fireRate) * tuning.reload
+end
+
+-- Where a fighting bot drives (`combat_movement`): toward its target beyond its range,
+-- away inside it, else strafing to `strafe`'s side (or holding, for the stationary
+-- roles). `dx`, `dz` lead to the target in studs; the result is a direction.
+function BotRules.combatMovement(
+	profile: Profile,
+	ultra: boolean,
+	dx: number,
+	dz: number,
+	strafe: number
+): Vector2
+	local d = math.sqrt(dx * dx + dz * dz)
+	if d == 0 then
+		d = 1
+	end
+	local range = (if ultra then 7 else profile.range) * M
+	if d < range - 2 * M then
+		return Vector2.new(-dx / d, -dz / d)
+	end
+	if d > range + 2.5 * M then
+		return Vector2.new(dx / d, dz / d)
+	end
+	if profile.stationary and not ultra then
+		return Vector2.zero
+	end
+	return Vector2.new((dz / d) * strafe, (-dx / d) * strafe)
+end
+
+-- How near a pickup must be for a bot to detour for it (bot_strategy.rs), metres.
+function BotRules.pickupReach(profile: Profile, aggressive: boolean, engaged: boolean): number
+	if profile.stationary and engaged then
+		return 5
+	elseif aggressive then
+		return 7
+	end
+	return 12
+end
+
+-- Where a bot with nothing to fight heads (bot_strategy.rs): its flank waypoint, then a
+-- random point deep on the enemy's side once there. `position` and the result are in
+-- studs; `random` is a 0..1 roll used only for the deep point.
+function BotRules.patrolGoal(
+	team: number,
+	slot: number,
+	scale: number,
+	position: Vector2,
+	random: number
+): Vector2
+	local blue = team == 1
+	local lanes = { -38, 0, 38 }
+	local flank = Vector2.new(
+		(if blue then 20 else -20) * scale,
+		lanes[slot % 3 + 1] * (if blue then 1 else -1) * scale
+	) * M
+	if (position - flank).Magnitude < BotRules.FLANK_REACHED * M then
+		return Vector2.new((if blue then 46 else -46) * scale, (-44 + 88 * random) * scale) * M
+	end
+	return flank
+end
+
+return BotRules
