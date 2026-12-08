@@ -538,7 +538,8 @@ test("every scenery variant's placements decode, one colour per chunk", function
 	end
 end)
 
-test("every house's collapse runs cover its mesh chunks", function()
+-- Identical covers share their meshes, so a chunk is unique only within one cover.
+test("every house's bodies and ruin name their own mesh chunks once", function()
 	if #meshGroups() == 0 then
 		return
 	end
@@ -549,32 +550,32 @@ test("every house's collapse runs cover its mesh chunks", function()
 			continue
 		end
 		local ruins = load(`{MESHES}/{file}`)
-		local group, bytes = meshGroup(`Cover_{mapId}`)
-		for coverId, house in ruins do
-			houses += 1
-			local model = group.models[coverId]
-			check(model ~= nil and #model == 1, `{mapId} house {coverId} is one exported piece`)
-			local chunks = model[1].chunks
+		local group, bytes = meshGroup(`Bodies_{mapId}`)
+		local used: { [number]: string } = {}
+		local function claim(chunk: number, what: string)
+			check(group.chunks[chunk] ~= nil, `{what}: chunk {chunk} is in Bodies_{mapId}`)
+			check(used[chunk] == nil, `{what}: chunk {chunk} also belongs to {used[chunk]}`)
+			used[chunk] = what
 			check(
-				#house.runs == #chunks,
-				`{mapId} house {coverId}: runs for {#house.runs} of {#chunks} chunks`
+				buffer.readu32(chunkBytes(group, bytes, chunk), 16) > 0,
+				`{what}: chunk {chunk} has triangles`
 			)
-			for k, runs in house.runs do
-				local triangles = buffer.readu32(chunkBytes(group, bytes, chunks[k]), 16)
-				local total = 0
-				for i = 1, #runs, 2 do
-					local body, count = runs[i], runs[i + 1]
-					check(
-						body == 0 or house.bodies[body] ~= nil,
-						`{mapId} house {coverId} names body {body}`
-					)
-					check(count > 0, `{mapId} house {coverId}: an empty run`)
-					total += count
+		end
+		for coverId, house in ruins do
+			-- A tree's entry is how it falls, not a split of its mesh.
+			if house.tree then
+				continue
+			end
+			houses += 1
+			table.clear(used)
+			for b, body in house.bodies do
+				check(#body.chunks > 0, `{mapId} cover {coverId} body {b} has chunks`)
+				for _, chunk in body.chunks do
+					claim(chunk, `{mapId} cover {coverId} body {b}`)
 				end
-				check(
-					total == triangles,
-					`{mapId} house {coverId} chunk {k}: runs cover {total} of {triangles} triangles`
-				)
+			end
+			for _, chunk in house.ruin do
+				claim(chunk, `{mapId} cover {coverId} ruin`)
 			end
 		end
 	end
@@ -717,6 +718,10 @@ test("every house has wall bodies for its blows to break out", function()
 			continue
 		end
 		for coverId, house in load(`{MESHES}/{file}`) do
+			-- Trees fall whole and a watchtower's blows break its legs, not walls.
+			if house.tree or house.tower then
+				continue
+			end
 			local walls = 0
 			for _, body in house.bodies do
 				if body.upright and not body.glass then
