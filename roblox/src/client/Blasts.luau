@@ -49,10 +49,11 @@ local SMOKE_ALPHA = 0.33
 local PUFF_ALPHA = 0.25
 -- The share of a puff's peak opacity its whole disc shows, by slot group: the
 -- original's puffs thin through their noise and toward their rims, while a cloud
--- particle is near even. The fireball's soot and the column build the grey mass
--- that climbs off a kill; solved at full opacity the ground's dust read as a flat
--- disc and a burnout's dark billows as a solid ball.
-local PUFF_FILL = { fireball = 1, column = 1, jet = 0.8, skirt = 0.3, billow = 0.55 }
+-- particle is near even. The fireball's soot and the column build the dark mass
+-- that climbs off a kill, overlapping where the original's lumps meet, so they are
+-- solved past their peak (1.3); solved at full opacity the ground's dust read as a
+-- flat disc and a burnout's dark billows as a solid ball.
+local PUFF_FILL = { fireball = 1.3, column = 1.3, jet = 0.8, skirt = 0.3, billow = 0.55 }
 -- How much the sun lights smoke: fully lit, the village's warm light turned the
 -- original's grey soot beige; part-lit it keeps its grey and still shades.
 local SMOKE_LIGHT_INFLUENCE = 0.5
@@ -168,20 +169,25 @@ local SCORCH_EMBERS = 0.1
 local EMBER_ALPHA = 0.3
 local EMBER_COOL = { 1.1, 0.1, 0.02 }
 local EMBER_HOT = { 3.2, 0.95, 0.15 }
--- The rings' densities against their textures' (the dust ring's clumpy band peaks at
--- 0.48 × its clumps; the shock's crest at 0.55, frayed), the shock's pale crest and its
--- hot front's colour.
-local RING_OPACITY = 0.31
-local SHOCK_OPACITY = 0.38
+-- The rings' densities against their textures', the shock's pale crest and its hot
+-- front's colour. The shader's dust ring is a clumpy band (0.48 × its clumps) and the
+-- shock a frayed crest (0.55), but the shockwave texture fills far inside its rim, so
+-- at those densities each read as a flat tan disc round the blast; half as dense they
+-- show as the original's faint rings.
+local RING_OPACITY = 0.15
+local SHOCK_OPACITY = 0.2
 local SHOCK_HOT = { 1.6, 0.75, 0.28 }
--- How strongly fire lights the smoke over it from below, averaged over the puff (its
--- lower half, through the noise).
-local UNDERGLOW_SHARE = 0.25
+-- How strongly fire lights the smoke over it from below, averaged over the puff. The
+-- shader lights only a billow's belly where no fire covers it, over the sunlit soot;
+-- spread over a whole particle a quarter of it turned the soot round a fireball an
+-- even orange-brown.
+local UNDERGLOW_SHARE = 0.1
 -- The puff shader lights its lumpy ball by the sun and sky, albedo × (sun × 1.6 +
 -- fill × 0.85) / π, which takes the soot's sunlit tops to about 1.6 times its albedo
 -- before tone mapping; the part-lit particle keeps the shading but not that lift, so
--- the soot's colour carries it, and the grey billows read pale over the fire.
-local SOOT_SUNLIT = 1.6
+-- the soot's colour carries some of it (1.3: the shader's shaded bellies and folds
+-- keep the rest dark), and the billows read grey over the fire.
+local SOOT_SUNLIT = 1.3
 -- A lobe's fire burns hottest at its core and in its lumps (the shader's
 -- (0.14 + 0.86 core²)(0.15 + 1.05 lobes), up to 1.2 of its heat), cooling to its rim.
 -- A particle is one colour, so it takes the core's heat; the texture's darker curls
