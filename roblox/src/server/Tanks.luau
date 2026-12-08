@@ -249,12 +249,8 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 			local relative = cframe:ToObjectSpace(other.CFrame)
 			local otherHalf = other.Size / 2
 			local x, y, z = relative.XVector, relative.YVector, relative.ZVector
-			local extentX = math.abs(x.X) * otherHalf.X
-				+ math.abs(y.X) * otherHalf.Y
-				+ math.abs(z.X) * otherHalf.Z
-			local extentZ = math.abs(x.Z) * otherHalf.X
-				+ math.abs(y.Z) * otherHalf.Y
-				+ math.abs(z.Z) * otherHalf.Z
+			local extentX = math.abs(x.X) * otherHalf.X + math.abs(y.X) * otherHalf.Y + math.abs(z.X) * otherHalf.Z
+			local extentZ = math.abs(x.Z) * otherHalf.X + math.abs(y.Z) * otherHalf.Y + math.abs(z.Z) * otherHalf.Z
 			if
 				math.abs(relative.X) < size.X / 2 + extentX + SPAWN_GAP
 				and math.abs(relative.Z) < size.Z / 2 + extentZ + SPAWN_GAP
@@ -472,8 +468,8 @@ local WHOLE_WRECK_REST = 11
 -- colour left (wreck_model.rs's scorched paint, the presentation darkening it). A
 -- textured piece's texture ignores the part's colour: the wreck drops it, as the
 -- original repaints its camouflage (`burn_paint`), for ash under its soot, ASH_SCORCH
--- of the way to SOOT. The clients lay ash over the vertex-coloured paint
--- (WreckFires.luau).
+-- of the way to SOOT. The clients then char the vertex-coloured paint itself
+-- (WreckChar.luau); this darkening holds where they cannot.
 local SOOT = Color3.fromRGB(46, 43, 40)
 local SCORCH = 0.5
 local ASH = Color3.fromHex("b3aba1")
@@ -546,21 +542,13 @@ end
 
 -- Throw `root`'s assembly to land at (x, z) metres on ground `ground` (studs) after
 -- rising `peak` metres, spinning at `spin` (rad/s, world); returns its flight time (s).
-local function throw(
-	root: BasePart,
-	x: number,
-	z: number,
-	peak: number,
-	spin: Vector3,
-	ground: number
-): number
+local function throw(root: BasePart, x: number, z: number, peak: number, spin: Vector3, ground: number): number
 	local start = root.Position / M
 	-- It comes down to rest about LANDED_HEIGHT over the ground (`break_tank`'s 0.3).
 	local drop = math.max(start.Y - ground / M - LANDED_HEIGHT, 0)
 	local vy = math.sqrt(2 * WRECK_GRAVITY * peak)
 	local flight = (vy + math.sqrt(vy * vy + 2 * WRECK_GRAVITY * drop)) / WRECK_GRAVITY
-	root.AssemblyLinearVelocity = Vector3.new((x - start.X) / flight, vy, (z - start.Z) / flight)
-		* M
+	root.AssemblyLinearVelocity = Vector3.new((x - start.X) / flight, vy, (z - start.Z) / flight) * M
 	root.AssemblyAngularVelocity = spin
 	return flight
 end
@@ -571,11 +559,7 @@ local function tumble(rate: number, tip: number): Vector3
 	local axisY = throwRandom:NextNumber(-1, 1)
 	local azimuth = throwRandom:NextNumber(0, 2 * math.pi)
 	local radius = math.sqrt(1 - axisY * axisY)
-	return Vector3.new(
-		radius * math.cos(azimuth) * rate * tip,
-		axisY * rate,
-		radius * math.sin(azimuth) * rate * tip
-	)
+	return Vector3.new(radius * math.cos(azimuth) * rate * tip, axisY * rate, radius * math.sin(azimuth) * rate * tip)
 end
 
 -- Once `root` has flown `flight` seconds and come to rest, drop its lift and anchor it
@@ -678,24 +662,14 @@ local function wreck(model: Model, burnout: boolean)
 		else
 			joint:Destroy()
 			loosen(turret)
-			local gun = if throwRandom:NextNumber() < DETACHED_GUN
-				then detachGun(model, turret)
-				else nil
+			local gun = if throwRandom:NextNumber() < DETACHED_GUN then detachGun(model, turret) else nil
 			local separation = between(WRECK_SEPARATION)
 			local angle = throwRandom:NextNumber(-THROW_ANGLE, THROW_ANGLE)
 			local high = throwRandom:NextNumber() < COOK_OFF_CHANCE
 			local throwX, throwZ = math.cos(angle), math.sin(angle)
-			local function send(
-				root: BasePart,
-				side: number,
-				drop: number,
-				peak: number,
-				spin: Vector3
-			)
-				local x, z = landing(
-					origin.X + side * separation * throwX,
-					origin.Z + side * separation * throwZ - drop
-				)
+			local function send(root: BasePart, side: number, drop: number, peak: number, spin: Vector3)
+				local x, z =
+					landing(origin.X + side * separation * throwX, origin.Z + side * separation * throwZ - drop)
 				local lift = release(root)
 				local flight = throw(root, x, z, peak, spin, ground)
 				settle(root, lift, flight)
@@ -703,13 +677,7 @@ local function wreck(model: Model, burnout: boolean)
 				longest = math.max(longest, flight)
 			end
 			local turretPeak = if high then COOK_OFF_PEAK else TURRET_PEAK
-			send(
-				hull,
-				-HULL_SHOVE,
-				0,
-				between(HULL_PEAK),
-				tumble(between(PIECE_SPIN) * HULL_SPIN, HULL_TIP)
-			)
+			send(hull, -HULL_SHOVE, 0, between(HULL_PEAK), tumble(between(PIECE_SPIN) * HULL_SPIN, HULL_TIP))
 			send(turret, 1, 0, between(turretPeak), tumble(between(PIECE_SPIN), 1))
 			if gun then
 				send(gun, 1, GUN_DROP, between(turretPeak), tumble(between(PIECE_SPIN), 1))
@@ -792,13 +760,7 @@ end
 
 -- Route all tank damage through here. Allies are immune (they still block shells, which
 -- the projectile code decides); a tank may hurt itself with its own blasts.
-function Tanks.damage(
-	target: Tank,
-	amount: number,
-	attacker: Tank?,
-	weapon: string?,
-	from: Vector3?
-): number
+function Tanks.damage(target: Tank, amount: number, attacker: Tank?, weapon: string?, from: Vector3?): number
 	if not target.alive or amount <= 0 then
 		return 0
 	end
@@ -894,10 +856,7 @@ function Tanks.publishAim(tank: Tank)
 		return
 	end
 	local shown = model:GetAttribute("Aim")
-	if
-		type(shown) ~= "number"
-		or math.abs(Driving.angleDelta(shown, tank.aim)) > AIM_PUBLISH_STEP
-	then
+	if type(shown) ~= "number" or math.abs(Driving.angleDelta(shown, tank.aim)) > AIM_PUBLISH_STEP then
 		model:SetAttribute("Aim", tank.aim)
 	end
 end
@@ -930,8 +889,7 @@ local function checkOwnedHull(tank: Tank, t: number)
 		return
 	end
 	local stats = Config.Vehicles[tank.vehicle]
-	local topSpeed = stats.speed * Config.Driving.speedBoost * HULL_SPEED_ALLOWANCE
-		+ Config.Combat.blastImpulse * 2
+	local topSpeed = stats.speed * Config.Driving.speedBoost * HULL_SPEED_ALLOWANCE + Config.Combat.blastImpulse * 2
 	local position = hull.Position
 	local moved = ((position - check.cframe.Position) * Vector3.new(1, 0, 1)).Magnitude
 	local half = Arena.half()
@@ -985,10 +943,7 @@ function Tanks.step(dt: number)
 			end
 			local rank = Config.rankFor(tank.xp)
 			if rank.repair > 0 and t - tank.lastCombat > Config.RepairDelay then
-				tank.hp = math.min(
-					Tanks.maxHealth(tank),
-					tank.hp + Tanks.maxHealth(tank) * rank.repair * dt
-				)
+				tank.hp = math.min(Tanks.maxHealth(tank), tank.hp + Tanks.maxHealth(tank) * rank.repair * dt)
 			end
 			if tank.player then
 				checkOwnedHull(tank, t)

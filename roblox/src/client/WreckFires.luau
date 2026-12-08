@@ -18,6 +18,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local TankGeometry = require(Shared.TankGeometry)
 local WreckFire = require(Shared.WreckFire)
+local WreckChar = require(script.Parent.WreckChar)
 
 local M = Config.M
 -- Roblox draws a particle this many times wider than its Size (Blasts.luau
@@ -92,13 +93,6 @@ local TRAIL_MIN_SPEED = 1.5
 -- out of its hatches, so it reads as dead from across the field. Its turret stays on
 -- and trails no smoke.
 local BURNOUT_FIRE = 0.85
--- A wreck's burnt paint (wreck_model.rs `burn_paint`, `scorch`): the original repaints
--- its team paint as ash under soot. The port's paint is in the meshes' vertex colours,
--- which a part's colour only darkens, so each client lays a sooty ash over the whole
--- wreck, every piece; part-transparent, the hull's own shading shows through. It goes
--- with the wreck.
-local ASH = Color3.fromRGB(92, 88, 82)
-local ASH_TRANSPARENCY = 0.45
 -- Only a strength change this large rewrites an emitter's sequences.
 local REWRITE_STEP = 0.02
 
@@ -374,15 +368,9 @@ local function makeBurner(event: { [string]: any }): Burner
 		trail = emitter
 	end
 
-	if model and not model:FindFirstChild("WreckAsh") then
-		local ash = Instance.new("Highlight")
-		ash.Name = "WreckAsh"
-		ash.FillColor = ASH
-		ash.FillTransparency = ASH_TRANSPARENCY
-		ash.OutlineTransparency = 1
-		ash.DepthMode = Enum.HighlightDepthMode.Occluded
-		ash.Adornee = model
-		ash.Parent = model
+	-- Its paint chars as it burns.
+	if model then
+		WreckChar.start(model)
 	end
 
 	anchor.Parent = folder

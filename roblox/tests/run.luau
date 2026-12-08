@@ -1708,6 +1708,35 @@ test("a burnout's blast is a hull-held share of a cook-off's", function()
 	near(BlastLook.clodColors(BlastLook.SAND_DUST)[1], 0xa86a48, 0, "the quarry's clods")
 end)
 
+test("a wreck's paint chars to dark, greyed steel as it ages", function()
+	local WreckPaint = shared("WreckPaint")
+	near(WreckPaint.brightness(0), 0.8, 1e-9, "bright at the death")
+	near(WreckPaint.brightness(WreckPaint.AGING_SECONDS), 0.2, 1e-9, "dim once aged")
+	local red = WreckPaint.toLinear(roblox.Color3.fromRGB(168, 52, 44))
+	local function spread(c): number
+		return math.max(c.X, c.Y, c.Z) - math.min(c.X, c.Y, c.Z)
+	end
+	-- Over many places on the hull the team red goes dark and greyish.
+	local fresh, aged, total = 0, 0, 0
+	for i = 0, 99 do
+		local at =
+			roblox.Vector3.new((i % 10) * 0.37 - 1.8, 0.2 + (i // 10) * 0.15, (i % 7) * 0.5 - 1.5)
+		local up = if i % 3 == 0 then 1 else 0
+		local scorched = WreckPaint.scorch(red, at, up)
+		local start, char = WreckPaint.charring(scorched, at, up)
+		local first = WreckPaint.aged(start, char, WreckPaint.brightness(0))
+		local last = WreckPaint.aged(start, char, WreckPaint.brightness(10))
+		fresh += spread(first) / math.max(first.X, 1e-6)
+		aged += spread(last) / math.max(last.X, 1e-6)
+		total += last.X + last.Y + last.Z
+	end
+	check(aged < fresh, "the red fades from the char as the wreck ages")
+	check(aged / 100 < 0.6, "aged char has lost most of the red")
+	check(total / 100 < (red.X + red.Y + red.Z) * 0.5, "aged char is dark")
+	local back = WreckPaint.toColor3(WreckPaint.toLinear(roblox.Color3.fromRGB(200, 100, 50)))
+	near(back.R * 255, 200, 0.01, "sRGB round trip")
+end)
+
 -- Run ------------------------------------------------------------------------------
 
 local failed = 0
