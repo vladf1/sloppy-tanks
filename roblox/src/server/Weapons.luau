@@ -11,6 +11,7 @@ local Net = require(Shared.Net)
 local TankModel = require(Shared.TankModel)
 
 local Arena = require(script.Parent.Arena)
+local MovableCover = require(script.Parent.MovableCover)
 local Tanks = require(script.Parent.Tanks)
 
 local M = Config.M
@@ -124,6 +125,7 @@ function Weapons.blast(
 	-- Buildings take the original's structure blast (Buildings.blastDamage); other cover
 	-- inside the blast takes the same falloff as tanks. A broken drum chains its own blast.
 	Arena.blastBuildings(position, weapon, damage, { owner = credited, weapon = weapon })
+	MovableCover.blast(position, radius, damage)
 	for _, cover in Arena.covers do
 		if cover.alive and Arena.isDestructible(cover) and not Buildings.levelling(cover.def) then
 			local footprint = math.max(cover.def.w, cover.def.d) * M * 0.35
@@ -396,6 +398,8 @@ local function contact(shot: Shot, result: RaycastResult): string
 	end
 	local cover = Arena.coverOf(result.Instance)
 	if cover then
+		-- Dragon's teeth take the shove whatever the round does next.
+		MovableCover.hit(cover, shot.weapon, shot.velocity, result.Position)
 		local destructible = Arena.isDestructible(cover)
 		-- A cover the original builds of parts (projectiles.rs `strike_structure_part`):
 		-- an armour-piercing round breaks through it and flies on, keeping its piercing
