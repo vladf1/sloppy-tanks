@@ -247,6 +247,9 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 			weapon = weapon,
 			team = tank.team,
 			shooter = tank.id,
+			-- Where the server had the barrel's tip: each client measures from it to the
+			-- tip it draws, to launch the round from there.
+			muzzle = muzzle,
 		})
 	end
 	if weapon ~= "Standard" then
