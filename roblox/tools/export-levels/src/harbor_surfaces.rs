@@ -11,12 +11,15 @@
 //!
 //! The parapet's faces keep their geometry; each corner takes the shader's mean
 //! there: the cap paler, the flat top trodden dark, rain and splashed road dirt down
-//! the faces, salt on the sea side and the coping stripe of hazard paint along the
-//! inner chamfer.
+//! the faces and salt on the sea side. The hazard paint keeps its diagonal stripes
+//! ([`paint_hazard`]): from the air they are what edges the quay, and at their mean
+//! they read as an olive smear. The inner chamfer and a kerb band cut from the foot of
+//! the apron side sample one tile of stripes, run by run along the wall, each run
+//! painted or left to the ghost of its old coat as the shader's are.
 
 use glam::{DVec2, DVec3};
 
-use crate::bake::Baked;
+use crate::bake::{Baked, Image};
 use crate::harbor_water::{light_up, mirrored_sky, water_noise};
 
 const APRON_LUMA: DVec3 = DVec3::new(0.2126, 0.7152, 0.0722);
@@ -480,7 +483,6 @@ pub fn parapet_color(color: DVec3, p: DVec3, n: DVec3) -> DVec3 {
     let inner_side = if outward < PARAPET_MIDDLE { 1.0 } else { 0.0 };
     let inner = inner_side * face;
     let outer = face - inner;
-    let chamfer = if top && n.y < 0.95 { 1.0 } else { 0.0 };
     let flat_top = if n.y >= 0.95 { 1.0 } else { 0.0 };
     // The capping beam overhangs the panels, so its faces stand further out.
     let cap = if top || (outward - PARAPET_MIDDLE).abs() > PARAPET_HALF + PARAPET_OVERHANG * 0.5 {
@@ -500,18 +502,9 @@ pub fn parapet_color(color: DVec3, p: DVec3, n: DVec3) -> DVec3 {
     // Road dirt splashed up the apron side, to 0.3-0.65 m.
     let splash = (1.0 - smoothstep(0.0, 0.48, y)) * inner;
     c = c.lerp(c * DVec3::new(0.6, 0.55, 0.48), splash * 0.6);
-    // The bare aggregate at the joints' chipped edges.
+    // The bare aggregate at the joints' chipped edges. The hazard paint on the inner
+    // chamfer and the kerb band is [`paint_hazard`]'s.
     c *= 0.98;
-    // The coping stripe of hazard paint down the inner chamfer: yellow and black at
-    // their mean on the runs that keep their coat, its ghost on the rest.
-    let coat = 0.84 * 0.85;
-    let hazard = HAZARD_YELLOW.lerp(HAZARD_BLACK, 0.5) * 0.98;
-    let bevel = chamfer * inner_side;
-    c = c.lerp(
-        c * DVec3::new(0.78, 0.74, 0.62),
-        bevel * (1.0 - coat) * 0.55,
-    );
-    c = c.lerp(hazard, bevel * coat);
     let scuff = shares.scuff * (1.0 - smoothstep(0.22, 0.7, y)) * inner;
     c = c.lerp(c * DVec3::new(0.3, 0.3, 0.31), scuff * 0.7);
     // The flat top: dirt trodden along its middle (a fifth of its width at the
@@ -519,8 +512,212 @@ pub fn parapet_color(color: DVec3, p: DVec3, n: DVec3) -> DVec3 {
     let trodden = 0.2;
     c *= mix(1.0, mix(0.64, 0.52, trodden) * 0.96, flat_top);
     // Contact shade at the apron's edge.
-    c *= mix(1.0, mix(0.6, 1.0, smoothstep(0.0, 0.32, y)), inner);
+    c *= mix(1.0, contact_shade(y), inner);
     c
+}
+
+/// The apron's contact shade on the wall's apron side `y` metres up.
+fn contact_shade(y: f64) -> f64 {
+    mix(0.6, 1.0, smoothstep(0.0, PARAPET_KERB, y))
+}
+
+// `harbor_apron.wgsl`'s hazard paint: the kerb band's height, the stripes' periods
+// along the kerb and down the chamfer, the cap's top, the runs painted in their own
+// year (metres), and the share of runs left to the ghost of their old coat, on the
+// chamfer and on the kerb.
+const PARAPET_KERB: f64 = 0.32;
+const PARAPET_KERB_STRIPE: f64 = 1.1;
+const PARAPET_TOP: f64 = 1.2;
+const PARAPET_TOP_STRIPE: f64 = 1.2;
+const PARAPET_PAINT_RUN: f64 = 9.0;
+const BEVEL_GHOSTS: f64 = 0.16;
+const KERB_GHOSTS: f64 = 0.24;
+/// The paint's mean age (`age`: the panels' wear at its mean, half to all of it by run).
+const HAZARD_AGE: f64 = 0.375;
+/// The stain a ghost run's old coat leaves on the concrete, and how much of it shows.
+const GHOST_STAIN: DVec3 = DVec3::new(0.78, 0.74, 0.62);
+const GHOST_SHOWS: f64 = 0.55 * 0.45;
+/// Pixels per side of the stripe tile, and samples per pixel side its edges average.
+const HAZARD_PIXELS: usize = 64;
+const HAZARD_SAMPLES: usize = 4;
+
+/// One tile of the hazard paint, sRGB and graded: yellow where `fract(u + v)` is
+/// under a half and black above, so a face whose UVs run `(along + y) / period` (the
+/// kerb) or `(along + 4 (top - y)) / period` (the chamfer) slants its stripes as the
+/// shader's do.
+pub fn hazard_stripes() -> Image {
+    let yellow = HAZARD_YELLOW.lerp(
+        DVec3::splat(HAZARD_YELLOW.dot(APRON_LUMA)) * DVec3::new(1.25, 1.1, 0.85),
+        HAZARD_AGE * 0.35,
+    ) * mix(1.0, 0.82, HAZARD_AGE);
+    let black = HAZARD_BLACK + 0.01 * HAZARD_AGE;
+    let encode = |v: f64| (crate::bake::linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut pixels = Vec::with_capacity(HAZARD_PIXELS * HAZARD_PIXELS * 3);
+    for row in 0..HAZARD_PIXELS {
+        for col in 0..HAZARD_PIXELS {
+            let mut dark = 0.0;
+            for sy in 0..HAZARD_SAMPLES {
+                for sx in 0..HAZARD_SAMPLES {
+                    let at = |k: usize, s: usize| {
+                        (k as f64 + (s as f64 + 0.5) / HAZARD_SAMPLES as f64) / HAZARD_PIXELS as f64
+                    };
+                    if (at(col, sx) + at(row, sy)).fract() >= 0.5 {
+                        dark += 1.0;
+                    }
+                }
+            }
+            let share = dark / (HAZARD_SAMPLES * HAZARD_SAMPLES) as f64;
+            let color = crate::grade::hues(yellow.lerp(black, share));
+            pixels.extend([encode(color.x), encode(color.y), encode(color.z)]);
+        }
+    }
+    Image {
+        width: HAZARD_PIXELS,
+        height: HAZARD_PIXELS,
+        channels: 3,
+        pixels,
+    }
+}
+
+/// A corner of a parapet triangle while it is cut into the paint's bands and runs.
+#[derive(Clone, Copy)]
+struct Corner {
+    p: DVec3,
+    n: DVec3,
+    c: DVec3,
+    uv: DVec2,
+}
+
+impl Corner {
+    fn lerp(&self, other: &Corner, t: f64) -> Corner {
+        Corner {
+            p: self.p.lerp(other.p, t),
+            n: self.n.lerp(other.n, t),
+            c: self.c.lerp(other.c, t),
+            uv: self.uv.lerp(other.uv, t),
+        }
+    }
+}
+
+/// Clips convex `polygon` to the side of `along(v) = level` that `keep_above` picks.
+fn clip(
+    polygon: &[Corner],
+    along: &dyn Fn(&Corner) -> f64,
+    level: f64,
+    keep_above: bool,
+) -> Vec<Corner> {
+    let inside = |v: &Corner| (along(v) >= level) == keep_above || along(v) == level;
+    let mut out = Vec::with_capacity(polygon.len() + 2);
+    for (i, a) in polygon.iter().enumerate() {
+        let b = &polygon[(i + 1) % polygon.len()];
+        if inside(a) {
+            out.push(*a);
+        }
+        if inside(a) != inside(b) {
+            let t = (level - along(a)) / (along(b) - along(a));
+            out.push(a.lerp(b, t));
+        }
+    }
+    out
+}
+
+/// Appends convex `polygon` as a fan of triangles sampling `texture`.
+fn push_polygon(out: &mut Baked, polygon: &[Corner], texture: u16) {
+    if polygon.len() < 3 {
+        return;
+    }
+    let start = out.positions.len() as u32;
+    for corner in polygon {
+        out.positions.push(corner.p);
+        out.normals.push(corner.n.normalize_or_zero());
+        out.colors.push(corner.c);
+        out.uvs.push(corner.uv);
+    }
+    for k in 1..polygon.len() as u32 - 1 {
+        out.indices.extend([start, start + k, start + k + 1]);
+        out.textures.push(texture);
+    }
+}
+
+/// Paints the hazard stripes on the parapet triangles baked from `first_index` on
+/// (`parapet_color`'s): the inner chamfer whole, and the apron side below the kerb
+/// line, cut off the rest of the face. Each stretch is cut at the paint runs; a
+/// painted run samples `image` ([`hazard_stripes`]) under the apron's splash and
+/// contact shade, a ghost run keeps the concrete under its old coat's stain.
+pub fn paint_hazard(out: &mut Baked, first_index: usize, image: u16) {
+    let triangles = out.indices[first_index..].as_chunks::<3>().0.to_vec();
+    let textures = out.textures.split_off(first_index / 3);
+    out.indices.truncate(first_index);
+    for (triangle, texture) in triangles.into_iter().zip(textures) {
+        let corners = triangle.map(|i| {
+            let i = i as usize;
+            Corner {
+                p: out.positions[i],
+                n: out.normals[i],
+                c: out.colors[i],
+                uv: out.uvs[i],
+            }
+        });
+        let centre = (corners[0].p + corners[1].p + corners[2].p) / 3.0;
+        let normal = (corners[0].n + corners[1].n + corners[2].n).normalize_or_zero();
+        let inner_side = centre.x.abs().max(centre.z.abs()) < PARAPET_MIDDLE;
+        let chamfer = inner_side && normal.y > 0.5 && normal.y < 0.95;
+        let low = corners.iter().map(|c| c.p.y).fold(f64::INFINITY, f64::min);
+        let kerb = inner_side && normal.y <= 0.5 && low < PARAPET_KERB;
+        if !chamfer && !kerb {
+            out.indices.extend(triangle);
+            out.textures.push(texture);
+            continue;
+        }
+        let height = |c: &Corner| c.p.y;
+        let band = if chamfer {
+            corners.to_vec()
+        } else {
+            push_polygon(out, &clip(&corners, &height, PARAPET_KERB, true), texture);
+            clip(&corners, &height, PARAPET_KERB, false)
+        };
+        // Which of the four walls, and the runs along it (`run`'s cell).
+        let runs_z = centre.x.abs() > centre.z.abs();
+        let wall =
+            if runs_z { 2.0 } else { 0.0 } + if centre.x + centre.z > 0.0 { 1.0 } else { 0.0 };
+        let along = move |c: &Corner| if runs_z { c.p.z } else { c.p.x };
+        let run_of = |a: f64| a / PARAPET_PAINT_RUN + wall * 0.37;
+        let (first, last) = band
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+                (lo.min(run_of(along(c))), hi.max(run_of(along(c))))
+            });
+        let mut rest = band;
+        for run in first.floor() as i64..last.ceil() as i64 {
+            let end = ((run + 1) as f64 - wall * 0.37) * PARAPET_PAINT_RUN;
+            let mut piece = clip(&rest, &along, end, false);
+            rest = clip(&rest, &along, end, true);
+            if piece.len() < 3 {
+                continue;
+            }
+            let coat =
+                crate::ground::ground_hash(DVec2::new(run as f64 + 113.0, wall * 13.0 + 62.0));
+            let painted = if chamfer {
+                coat.x >= BEVEL_GHOSTS
+            } else {
+                coat.y >= KERB_GHOSTS
+            };
+            for corner in &mut piece {
+                let (a, y) = (along(corner), corner.p.y);
+                if !painted {
+                    corner.c *= DVec3::ONE.lerp(GHOST_STAIN, GHOST_SHOWS);
+                } else if chamfer {
+                    corner.uv = DVec2::new(a, (PARAPET_TOP - y) * 4.0) / PARAPET_TOP_STRIPE;
+                    corner.c = DVec3::ONE;
+                } else {
+                    corner.uv = DVec2::new(a, y) / PARAPET_KERB_STRIPE;
+                    let splash = 1.0 - smoothstep(0.0, 0.48, y);
+                    corner.c = DVec3::splat(mix(1.0, 0.7, splash) * contact_shade(y));
+                }
+            }
+            push_polygon(out, &piece, if painted { image } else { texture });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -556,19 +753,110 @@ mod tests {
         assert!(colors.light.z > 0.2, "the ring glows: {}", colors.light);
     }
 
-    /// The parapet's flat top is darker than its faces' clean concrete, and the inner
-    /// chamfer carries the hazard paint's yellow.
+    /// The parapet's flat top is darker than its faces' clean concrete.
     #[test]
-    fn the_parapet_top_is_trodden_and_the_chamfer_painted() {
+    fn the_parapet_top_is_trodden() {
         let concrete = hex(0xb8b3a6);
         let face = parapet_color(concrete, DVec3::new(-30.0, 0.8, -62.0), DVec3::Z * -1.0);
         let top = parapet_color(concrete, DVec3::new(-30.0, 1.2, -61.0), DVec3::Y);
         assert!(top.y < face.y * 0.75, "trodden top {top} vs face {face}");
-        let n = DVec3::new(0.0, 0.7, 0.7).normalize();
-        let bevel = parapet_color(concrete, DVec3::new(-30.0, 1.1, -60.0), n);
+    }
+
+    /// The stripe tile is yellow and black in about equal shares, not their mean.
+    #[test]
+    fn the_hazard_tile_is_striped() {
+        let tile = hazard_stripes();
+        let (mut yellow, mut black) = (0, 0);
+        for p in tile.pixels.chunks_exact(3) {
+            if p[0] > 150 && u32::from(p[2]) * 5 < u32::from(p[0]) * 3 {
+                yellow += 1;
+            } else if p[0] < 40 {
+                black += 1;
+            }
+        }
+        let total = tile.width * tile.height;
         assert!(
-            bevel.x > bevel.z * 2.0,
-            "hazard paint on the chamfer: {bevel}"
+            yellow * 10 > total * 4 && black * 10 > total * 4,
+            "{yellow} yellow, {black} black of {total}"
+        );
+    }
+
+    /// Along the south wall's inner side: the chamfer takes the stripes run by run, and
+    /// the apron side's kerb band is cut off the face below it, which keeps its own
+    /// image and colour.
+    #[test]
+    fn the_quay_edge_is_painted_in_stripes() {
+        let mut out = Baked::default();
+        let quad = |out: &mut Baked, corners: [DVec3; 4], normal: DVec3| {
+            let start = out.positions.len() as u32;
+            for p in corners {
+                out.positions.push(p);
+                out.normals.push(normal);
+                out.colors.push(DVec3::splat(0.4));
+                out.uvs.push(DVec2::ZERO);
+            }
+            out.indices
+                .extend([start, start + 1, start + 2, start, start + 2, start + 3]);
+            out.textures.extend([7, 7]);
+        };
+        let z = -60.0;
+        quad(
+            &mut out,
+            [(-30.0, 0.0), (30.0, 0.0), (30.0, 1.0), (-30.0, 1.0)]
+                .map(|(x, y)| DVec3::new(x, y, z)),
+            DVec3::Z,
+        );
+        quad(
+            &mut out,
+            [
+                (-30.0, 1.0, z),
+                (30.0, 1.0, z),
+                (30.0, 1.2, z - 0.2),
+                (-30.0, 1.2, z - 0.2),
+            ]
+            .map(|(x, y, z)| DVec3::new(x, y, z)),
+            DVec3::new(0.0, 0.7, 0.7).normalize(),
+        );
+        paint_hazard(&mut out, 0, 99);
+        let mut painted = 0;
+        let mut kept_face_low = f64::INFINITY;
+        for (t, tri) in out
+            .textures
+            .iter()
+            .zip(out.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]))
+        {
+            let ys = tri.map(|i| out.positions[i as usize].y);
+            if *t == 99 {
+                painted += 1;
+                let uvs = tri.map(|i| out.uvs[i as usize]);
+                assert!(
+                    uvs.iter().any(|uv| uv.x.abs() > 1.0),
+                    "stripes tile along the wall"
+                );
+            } else if ys.iter().all(|y| *y <= 1.0) {
+                kept_face_low = kept_face_low.min(ys.iter().cloned().fold(f64::INFINITY, f64::min));
+            }
+        }
+        assert!(
+            painted >= 8,
+            "most runs of both bands are painted: {painted}"
+        );
+        assert!(
+            kept_face_low >= 0.0,
+            "the face above the kerb keeps its image"
+        );
+        assert!(
+            out.textures
+                .iter()
+                .zip(out.indices.chunks_exact(3))
+                .any(|(t, tri)| *t == 7
+                    && tri
+                        .iter()
+                        .all(|&i| out.positions[i as usize].y >= PARAPET_KERB - 1e-9)
+                    && tri
+                        .iter()
+                        .any(|&i| (out.positions[i as usize].y - PARAPET_KERB).abs() < 1e-9)),
+            "the face is cut at the kerb line"
         );
     }
 }

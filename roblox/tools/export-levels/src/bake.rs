@@ -828,6 +828,22 @@ fn bake_creek(
 /// the original draws double-sided materials from both sides. They share the front's
 /// vertices; their lighting uses the front normal, which reads as a darker inside,
 /// close enough for leaves and cloth.
+/// The id of the hazard paint's stripe tile (`harbor_surfaces::hazard_stripes`),
+/// registering it the first time.
+fn hazard_image() -> u16 {
+    const KEY: &str = "generated:hazard-stripes";
+    let mut images = IMAGES.lock().unwrap();
+    if let Some(index) = images.iter().position(|(key, _, _)| key == KEY) {
+        return index as u16 + 1;
+    }
+    images.push((
+        KEY.to_string(),
+        true,
+        crate::harbor_surfaces::hazard_stripes(),
+    ));
+    images.len() as u16
+}
+
 fn add_back_faces(out: &mut Baked, first_index: usize) {
     let back: Vec<u32> = out.indices[first_index..]
         .chunks_exact(3)
@@ -1653,6 +1669,9 @@ impl Baker {
                         .extend([start + tri[0], start + tri[1], start + tri[2]]);
                 }
             }
+        }
+        if parapet && self.textured {
+            crate::harbor_surfaces::paint_hazard(out, first_index, hazard_image());
         }
         if material.side != sloppy_core::scene::Side::Front {
             add_back_faces(out, first_index);

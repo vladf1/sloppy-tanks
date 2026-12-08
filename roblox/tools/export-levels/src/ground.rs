@@ -397,7 +397,7 @@ fn ground_noise(p: DVec2) -> DVec2 {
 }
 
 /// `ground_hash`: two random numbers for the lattice cell holding `cell`.
-fn ground_hash(cell: DVec2) -> DVec2 {
+pub(crate) fn ground_hash(cell: DVec2) -> DVec2 {
     let t = noise_tile::tile().load(
         (cell.x.floor() as i64).rem_euclid(256),
         (cell.y.floor() as i64).rem_euclid(256),

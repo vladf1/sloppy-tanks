@@ -150,6 +150,12 @@
       "hash": "95bf044a09edffa1",
       "bytes": 377652,
       "imageId": "131213626794640"
+    },
+    "generated_hazard_stripes": {
+      "decalId": "119227237926028",
+      "hash": "e1f4d5fb60947378",
+      "bytes": 1658,
+      "imageId": "98752624725697"
     }
   }
 }
