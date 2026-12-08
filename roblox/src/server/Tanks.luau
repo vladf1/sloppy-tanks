@@ -475,7 +475,7 @@ local WHOLE_WRECK_REST = 11
 -- of the way to SOOT. The clients lay ash over the vertex-coloured paint
 -- (WreckFires.luau).
 local SOOT = Color3.fromRGB(46, 43, 40)
-local SCORCH = 0.65
+local SCORCH = 0.5
 local ASH = Color3.fromHex("b3aba1")
 local ASH_SCORCH = 0.5
 

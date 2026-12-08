@@ -41,11 +41,11 @@ local FLAME_LIGHT_EMISSION = 0.6
 -- original's additive flames show through its smoke.
 local FLAME_Z_OFFSET = 6
 -- The original's flame is a plume of tongues that licks up and breaks off; one stack of
--- sprites climbing its full reach read as a single tall pillar. They leave from
--- FLAME_SCATTER times the mouth's width, so they burn in patches across the deck, and
--- climb FLAME_RISE of the reach before they burn out.
-local FLAME_SCATTER = 1.6
-local FLAME_RISE = 0.6
+-- sprites climbing its full reach read as a tall pillar, and spread over 1.6 times the
+-- mouth as stickers dotted over the deck. They leave from FLAME_SCATTER times the
+-- mouth's width and climb FLAME_RISE of the reach before they burn out.
+local FLAME_SCATTER = 1.1
+local FLAME_RISE = 0.75
 -- From above the column's widening top spread into a pall over the field; it widens
 -- this share of the original's 2.9 m.
 local COLUMN_SPREAD = 0.6
@@ -98,7 +98,7 @@ local BURNOUT_FIRE = 0.85
 -- wreck, every piece; part-transparent, the hull's own shading shows through. It goes
 -- with the wreck.
 local ASH = Color3.fromRGB(92, 88, 82)
-local ASH_TRANSPARENCY = 0.55
+local ASH_TRANSPARENCY = 0.6
 -- Only a strength change this large rewrites an emitter's sequences.
 local REWRITE_STEP = 0.02
 

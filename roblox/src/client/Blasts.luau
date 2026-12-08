@@ -44,25 +44,31 @@ local FIRE_ALPHA = 0.65
 local FIRE_BRIGHTNESS = 3
 -- The textures' densest alpha, which a fully opaque particle or decal shows.
 local SMOKE_ALPHA = 0.33
--- The share of a puff's peak opacity its whole disc shows: the original's puffs thin
--- through their noise and toward their rims, while a cloud particle is near even, so
--- solved at full opacity a billow read as a solid ball.
-local PUFF_FILL = 0.8
+-- The cloud texture's lumps average well under its peak: puffs are solved against
+-- this effective density.
+local PUFF_ALPHA = 0.25
+-- The share of a puff's peak opacity its whole disc shows, by slot group: the
+-- original's puffs thin through their noise and toward their rims, while a cloud
+-- particle is near even. The fireball's soot and the column build the grey mass
+-- that climbs off a kill; solved at full opacity the ground's dust read as a flat
+-- disc and a burnout's dark billows as a solid ball.
+local PUFF_FILL = { fireball = 1, column = 1, jet = 0.8, skirt = 0.5, billow = 0.55 }
 -- How much the sun lights smoke: fully lit, the village's warm light turned the
 -- original's grey soot beige; part-lit it keeps its grey and still shades.
 local SMOKE_LIGHT_INFLUENCE = 0.5
 local GLOW_ALPHA = 0.86
 local RING_ALPHA = 0.34
 -- Smoke and dust puffs emit this many overlapping particles, turned at random, so a
--- billow reaches the original's density (1 - (1 - 0.33)³ = 0.7 at most) and its lumps
+-- billow reaches the original's density (1 - (1 - 0.33)⁴ = 0.8 at most) and its lumps
 -- differ from its neighbour's.
-local SMOKE_LAYERS = 3
+local SMOKE_LAYERS = 4
 -- A puff of radius r fills to its rim at about 0.87 r (the puff shader's rim); the
--- cloud texture's density reaches 0.75 and the fireball's lumps about 0.8 of their
--- half-widths.
+-- cloud texture's density reaches 0.75 of its half-width. A fire lobe draws as wide
+-- as the puff: the fireball texture's soft edge stands in for the puff's rim, and
+-- wider its lobes ran together into one blob.
 local PUFF_RIM = 0.87
 local SMOKE_REACH = 0.75
-local FIRE_REACH = 0.8
+local FIRE_REACH = 1
 -- Roblox draws a particle this many times wider than its Size (measured: a Size 10
 -- square spans 12.2 studs beside a 10-stud part); every size here is the drawn one.
 local PARTICLE_SPAN = 1.22
@@ -572,7 +578,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 			sootAlpha,
 			NumberSequenceKeypoint.new(
 				share,
-				transparency(opacity * PUFF_FILL, SMOKE_ALPHA, SMOKE_LAYERS)
+				transparency(opacity * PUFF_FILL[slot.group], PUFF_ALPHA, SMOKE_LAYERS)
 			)
 		)
 		table.insert(sootColors, ColorSequenceKeypoint.new(share, color3(tinted)))
