@@ -1,4 +1,17 @@
 {
   "creatorUserId": "27600498",
-  "groups": {}
+  "groups": {
+    "Pickups": {
+      "assetId": "82871828743258",
+      "hash": "a031745ab7d2e99da5e18b511b34bc858f8b9337f79f815e1bdbf156f86af2b2",
+      "bytes": 434772,
+      "version": "1"
+    },
+    "Tanks": {
+      "assetId": "87890075714053",
+      "hash": "7a8676c75f9196e90f6ca8c7b208f13b5724ff2b09826c7f08504085549cf112",
+      "bytes": 5789824,
+      "version": "2"
+    }
+  }
 }

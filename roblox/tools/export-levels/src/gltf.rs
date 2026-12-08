@@ -1,8 +1,8 @@
 //! Writes baked pieces as one binary glTF (`.glb`) scene, for uploading a whole group
 //! to Roblox as a single Model asset (Open Cloud's Assets API) instead of building
 //! its meshes in the server at startup. Each piece is a node in its parent's frame, in
-//! metres, with its vertex colours (linear, as glTF's COLOR_0 is) and one white
-//! material that lets them through.
+//! metres, with its vertex colours and one white material that lets them through. The
+//! colours are sRGB, not glTF's linear: Roblox's importer reads COLOR_0 as sRGB.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -109,7 +109,12 @@ pub fn write(path: &Path, pieces: &[Piece]) {
             };
             let position = builder.floats(&flat3(&mesh.positions), 3, true);
             let normal = builder.floats(&flat3(&mesh.normals), 3, false);
-            let color = builder.floats(&flat3(&mesh.colors), 3, false);
+            let srgb: Vec<glam::DVec3> = mesh
+                .colors
+                .iter()
+                .map(|c| c.map(crate::bake::linear_to_srgb))
+                .collect();
+            let color = builder.floats(&flat3(&srgb), 3, false);
             let indices = builder.indices(&mesh.indices);
             meshes.push(format!(
                 "{{\"name\":\"{}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":{position},\"NORMAL\":{normal},\"COLOR_0\":{color}}},\"indices\":{indices},\"material\":0}}]}}",

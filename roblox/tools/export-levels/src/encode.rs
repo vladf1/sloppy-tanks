@@ -221,7 +221,10 @@ pub fn decode(data: &[u8], id: usize) -> crate::gltf::Chunk<'static> {
     }
     let mut colors = Vec::with_capacity(color_count);
     for _ in 0..color_count {
-        let linear = |b: u8| crate::bake::srgb_to_linear(b as f64 / 255.0) as f32;
+        // Kept in sRGB, though glTF's COLOR_0 is linear: Roblox's importer takes vertex
+        // colours as sRGB (as EditableMesh's AddColor does), and linear ones drew the
+        // uploaded tanks far too dark.
+        let linear = |b: u8| (b as f64 / 255.0) as f32;
         let alpha = if see_through {
             data[at + 3] as f32 / 255.0
         } else {

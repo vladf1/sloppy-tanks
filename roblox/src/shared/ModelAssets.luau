@@ -3,4 +3,7 @@
 -- Each mesh group's uploaded Model asset (one MeshPart per chunk, named `c<id>`).
 -- A group listed here loads from Roblox instead of being built from MeshBytes.
 
-return {}
+return {
+	Pickups = 82871828743258,
+	Tanks = 87890075714053,
+}
