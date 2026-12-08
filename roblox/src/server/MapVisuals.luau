@@ -28,11 +28,30 @@ function MapVisuals.prepare(mapId: string)
 	end
 	preparing[mapId] = true
 	local started = os.clock()
+	-- Both groups at once: each waits mostly on its model's download, so the map is
+	-- ready when the slower one is rather than after the two in turn.
+	local waiter = coroutine.running()
+	local groups = {}
 	for _, kind in { "Scenery", "Cover" } do
 		local meshes = group(kind, mapId)
 		if meshes then
-			MeshData.prepare(meshes)
+			table.insert(groups, meshes)
 		end
+	end
+	local pending = #groups
+	for _, meshes in groups do
+		task.spawn(function()
+			MeshData.prepare(meshes)
+			pending -= 1
+			if pending == 0 then
+				-- Deferred: it runs once this thread has yielded below, even when the
+				-- last group finished without yielding.
+				task.defer(waiter)
+			end
+		end)
+	end
+	if #groups > 0 then
+		coroutine.yield()
 	end
 	print(string.format("MapVisuals: %s ready in %.1f s", mapId, os.clock() - started))
 end
