@@ -64,6 +64,13 @@ local STRIKE_REACH = 1.4
 local LOST_WHEN_LEVELLED = 0.55
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
+-- The falling roof tears the top courses of the walls it sat on: a wall body standing
+-- higher than TOP_COURSE (m) above the ground that the roof held comes down with it
+-- this often, so the walls left stand ragged, as the web's ruins do wherever the
+-- shells struck (its roof's landing breaks what it strikes). The roof drags them in:
+-- they fall inward, and lie broken on the floor inside the walls left.
+local TOP_COURSE = 2.6
+local TORN_TOPS = 0.6
 -- Blows landing while a house's bodies are still being built, kept to show once they are.
 local MAX_WAITING = 24
 
@@ -610,6 +617,31 @@ function HouseCollapse.collapse(options: Options): boolean
 	for body in struckFace(state, options.from) do
 		falls[body] = true
 	end
+	local ground = state.frame.Position.Y
+	local torn: { [number]: boolean } = {}
+	for body, info in data.bodies do
+		local parts = pieces[body]
+		if falls[body] or state.gone[body] or not parts or not info.upright or info.stub then
+			continue
+		end
+		local underRoof = false
+		for k = 1, #info.held, 2 do
+			local by = info.held[k]
+			local holder = data.bodies[by]
+			if by ~= 0 and holder and holder.roof then
+				underRoof = true
+				break
+			end
+		end
+		local bottom = math.huge
+		for _, part in parts do
+			bottom = math.min(bottom, part.Position.Y - part.Size.Y / 2)
+		end
+		if underRoof and bottom - ground > TOP_COURSE * M and math.random() < TORN_TOPS then
+			falls[body] = true
+			torn[body] = true
+		end
+	end
 	for body in falls do
 		state.gone[body] = true
 	end
@@ -722,6 +754,9 @@ function HouseCollapse.collapse(options: Options): boolean
 		-- its foot, and what the blow tore loose thrown from it.
 		local out = (center - middle) * Vector3.new(1, 0, 1)
 		out = if out.Magnitude > 1e-3 then out.Unit else Vector3.zero
+		if torn[key] then
+			out = -out
+		end
 		local velocity = Vector3.new(out.X * SLUMP_SPEED, -SLUMP_SPEED, out.Z * SLUMP_SPEED) * M
 		if roofs[key] then
 			-- A roof slope slides off down its pitch, past the walls left standing.
