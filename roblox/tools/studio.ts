@@ -9,7 +9,7 @@
 //   bun roblox/tools/studio.ts shot <out.png>             capture the viewport
 
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const STUDIO_MCP = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP";
@@ -255,10 +255,15 @@ type MeshFile = { name: string; path: string; hash: string };
 
 // Groups uploaded as Roblox models (roblox/assets/models.json, upload-models.ts): the
 // place loads those from Roblox, so their bytes stay out of it (and a sync removes them).
+// A map's cover keeps its bytes while the map has houses (Meshes/Ruins_<map>): a house
+// comes apart by splitting its mesh's own triangles (HouseCollapse, MeshData.splitChunk).
 function uploadedGroups(): Set<string> {
   try {
     const manifest = JSON.parse(readFileSync(join(ROOT, "assets", "models.json"), "utf8"));
-    return new Set(Object.keys(manifest.groups ?? {}));
+    const ruins = (group: string) =>
+      group.startsWith("Cover_") &&
+      existsSync(join(ROOT, "src", "shared", "Meshes", `Ruins_${group.slice("Cover_".length)}.luau`));
+    return new Set(Object.keys(manifest.groups ?? {}).filter((group) => !ruins(group)));
   } catch {
     return new Set();
   }

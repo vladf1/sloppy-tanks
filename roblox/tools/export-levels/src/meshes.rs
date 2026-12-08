@@ -10,11 +10,15 @@ use sloppy_core::models::{
     tank_model,
 };
 use sloppy_core::sim::arena::CoverDef;
-use sloppy_core::sim::kinds::{PickupKind, Team, VehicleKind};
+use sloppy_core::sim::kinds::{CoverKind, PickupKind, Team, VehicleKind};
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
 use sloppy_core::sim::senda_layout::SENDA_MAP;
+use sloppy_core::sim::senda_yards::{
+    YARD_GATE_COLOR, YARD_PERIMETER_COLOR, YARD_VIEW_COLOR, YARD_WALL_COLOR,
+};
 use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
 use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
+use sloppy_core::sim::tree_proportions::tree_proportions;
 
 use crate::bake::{Baked, Baker, Piece, pieces};
 use crate::encode;
@@ -65,22 +69,112 @@ fn placed_piece(baker: &mut Baker, node: &sloppy_core::scene::Node) -> Vec<Piece
         local: DMat4::from_rotation_translation(rotation, translation),
         mesh,
         hidden: false,
+        stretch: DVec3::ONE,
     }]
 }
 
+/// A lot wall's length snaps to this step (m) so Senda's yard walls share their meshes,
+/// each stretched back to its own length: at most half a step, under 4% of the
+/// shortest wall. Roblox stores every distinct uploaded mesh as an asset of its own.
+const WALL_LENGTH_STEP: f64 = 0.25;
+
+/// Whether a cover never falls: the level's boundary, drawn with its scenery
+/// (`fixed_covers`) rather than as a model of its own.
+fn is_fixed(def: &CoverDef) -> bool {
+    def.kind == CoverKind::Boundary
+}
+
+/// Whether `cover_model` draws `def` as a lot's wall or gate (`yard_wall`), whose mesh
+/// depends on its size, colour and turn alone.
+fn is_yard_wall(def: &CoverDef) -> bool {
+    def.kind == CoverKind::Concrete
+        && [
+            YARD_WALL_COLOR,
+            YARD_VIEW_COLOR,
+            YARD_GATE_COLOR,
+            YARD_PERIMETER_COLOR,
+        ]
+        .contains(&def.color)
+}
+
+/// A lot wall built along x at its length snapped to [`WALL_LENGTH_STEP`], turned into
+/// its place and stretched back to its length.
+fn yard_wall_piece(baker: &mut Baker, def: &CoverDef) -> Vec<Piece> {
+    let mut wall = shape(def);
+    let along_z = wall.w < wall.d;
+    let (length, thick) = if along_z {
+        (wall.d, wall.w)
+    } else {
+        (wall.w, wall.d)
+    };
+    let snapped = ((length / WALL_LENGTH_STEP).round() * WALL_LENGTH_STEP).max(WALL_LENGTH_STEP);
+    (wall.w, wall.d) = (snapped, thick);
+    let mut node = cover_model(&wall, TreeDetail::Full);
+    // `yard_wall` turns a run along z a quarter about +y inside its model.
+    if along_z {
+        node.rotation *= glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    }
+    let mut pieces = placed_piece(baker, &node);
+    pieces[0].stretch = DVec3::new(length / snapped, 1.0, 1.0);
+    pieces
+}
+
+/// A cover tree drawn as the first tree of its colour and family the map grows (its
+/// mesh shared), turned to the tree's own twist and stretched to its size: a tree's
+/// proportions scale with its footprint and height (`tree_proportions`).
+fn tree_piece(
+    baker: &mut Baker,
+    def: &CoverDef,
+    grown: &mut std::collections::HashMap<(u32, u32), CoverDef>,
+) -> Vec<Piece> {
+    let own = tree_proportions(def.x, def.z, def.w, def.d, def.h);
+    let first = grown
+        .entry((def.color, own.family))
+        .or_insert_with(|| def.clone())
+        .clone();
+    let model = tree_proportions(first.x, first.z, first.w, first.d, first.h);
+    let mut pieces = placed_piece(baker, &cover_model(&shape(&first), TreeDetail::Full));
+    pieces[0].local = DMat4::from_rotation_translation(
+        glam::DQuat::from_rotation_y(own.twist - model.twist),
+        DVec3::new(def.x, 0.0, def.z),
+    );
+    pieces[0].stretch = DVec3::new(def.w / first.w, own.height / model.height, def.d / first.d);
+    pieces
+}
+
+/// The map's fixed covers baked in world space, for its scenery to draw.
+pub fn fixed_covers(map: &ArenaMap) -> Baked {
+    let mut baker = baker();
+    let mut mesh = Baked::default();
+    for def in (map.layout)().iter().filter(|def| is_fixed(def)) {
+        let node = cover_model(&shape(def), TreeDetail::Full);
+        baker.bake_into(&node, DMat4::IDENTITY, &mut mesh, &|_| false);
+    }
+    mesh
+}
+
 /// Each map's cover, one world-space model per cover in layout order (the order
-/// LevelData lists them).
+/// LevelData lists them); a fixed cover's model is empty, its scenery drawing it.
 pub fn covers(output: &encode::Output) {
     let mut baker = baker();
     for (id, map) in maps() {
         let mut group = encode::Group::new(&format!(
-            "{id}'s cover in layout order, each one piece placed in the world."
+            "{id}'s cover in layout order, each one piece placed in the world (none for \
+             the boundary, which the scenery draws)."
         ));
         let mut out = String::from("{\n");
         let mut houses = Vec::new();
+        let mut grown = std::collections::HashMap::new();
         for (index, def) in (map.layout)().iter().enumerate() {
-            let node = cover_model(&shape(def), TreeDetail::Full);
-            let mut pieces = placed_piece(&mut baker, &node);
+            let mut pieces = if is_fixed(def) {
+                Vec::new()
+            } else if is_yard_wall(def) {
+                yard_wall_piece(&mut baker, def)
+            } else if def.kind == CoverKind::Tree {
+                tree_piece(&mut baker, def, &mut grown)
+            } else {
+                placed_piece(&mut baker, &cover_model(&shape(def), TreeDetail::Full))
+            };
             // A house's mesh split by the bodies it comes apart as (`ruins`).
             if crate::ruins::is_house(def) {
                 houses.push((
@@ -191,6 +285,7 @@ pub fn scenery(output: &encode::Output) {
         crate::haze::apply(crate::haze::for_map(id), &mut mesh, |image, at| {
             baker.image_mean(image, at)
         });
+        mesh.append(&fixed_covers(map));
         let mut group = encode::Group::new(&format!(
             "{id}'s scenery in world space, in pieces of one surface at most {PIECE_EXTENT} m wide."
         ));
@@ -204,6 +299,7 @@ pub fn scenery(output: &encode::Output) {
                 local: DMat4::IDENTITY,
                 mesh: cell,
                 hidden: false,
+                stretch: DVec3::ONE,
             });
         }
         encode::model(&mut group, &mut out, &pieces, "\t\t");
@@ -319,6 +415,7 @@ pub fn pickups(output: &encode::Output) {
                 local: DMat4::IDENTITY,
                 mesh: pallet,
                 hidden: false,
+                stretch: DVec3::ONE,
             },
             Piece {
                 name: "load".into(),
@@ -326,6 +423,7 @@ pub fn pickups(output: &encode::Output) {
                 local: deck,
                 mesh: load,
                 hidden: false,
+                stretch: DVec3::ONE,
             },
         ];
         out.push_str(&format!("\t\t{kind:?} = "));

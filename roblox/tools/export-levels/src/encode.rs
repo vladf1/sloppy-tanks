@@ -565,10 +565,15 @@ pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str
             let id = group.chunk(&chunk);
             write!(out, " {id},").unwrap();
         }
+        out.push_str(" }");
+        if piece.stretch != DVec3::ONE {
+            let s = piece.stretch;
+            write!(out, ", scale = {{ {:.5}, {:.5}, {:.5} }}", s.x, s.y, s.z).unwrap();
+        }
         out.push_str(if piece.hidden {
-            " }, hidden = true },\n"
+            ", hidden = true },\n"
         } else {
-            " } },\n"
+            " },\n"
         });
     }
     write!(out, "{indent}}}").unwrap();

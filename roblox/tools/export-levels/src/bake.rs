@@ -1529,6 +1529,9 @@ pub struct Piece {
     pub mesh: Baked,
     /// Drawn only when the port picks it (a tank's other liveries).
     pub hidden: bool,
+    /// How much the port stretches the piece's mesh along the piece's own axes: covers
+    /// whose models differ only in size share one mesh (`meshes::covers`).
+    pub stretch: DVec3,
 }
 
 /// Splits `root` at every node `split` names into pieces, the root first.
@@ -1539,6 +1542,7 @@ pub fn pieces(baker: &mut Baker, root: &Node, split: &dyn Fn(&str) -> bool) -> V
         local: DMat4::IDENTITY,
         mesh: Baked::default(),
         hidden: false,
+        stretch: DVec3::ONE,
     }];
     let stop = |node: &Node| split(&node.name);
     let mut root_mesh = Baked::default();
@@ -1602,6 +1606,7 @@ fn collect_joints(
             local: piece_world.inverse() * frame,
             mesh,
             hidden: !node.visible,
+            stretch: DVec3::ONE,
         });
         piece = out.len() - 1;
         piece_world = frame;

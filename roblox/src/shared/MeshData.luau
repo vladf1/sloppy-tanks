@@ -35,6 +35,9 @@ export type Piece = {
 	cframe: { number },
 	chunks: { number },
 	hidden: boolean?,
+	-- How much the piece's meshes stretch along the piece's axes: covers that differ
+	-- only in size share one mesh (the exporter's `meshes::covers`).
+	scale: { number }?,
 }
 export type Model = { Piece }
 -- A generated index module (`Meshes/*`): its models, and each chunk's byte offset and

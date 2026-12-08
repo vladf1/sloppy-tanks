@@ -62,11 +62,15 @@ local function clone(
 	local parts = {}
 	local frames = MeshData.restFrames(model)
 	for index, piece in model do
+		local scale = if piece.scale
+			then Vector3.new(piece.scale[1], piece.scale[2], piece.scale[3])
+			else Vector3.one
 		for _, chunk in piece.chunks do
 			local part, center = MeshData.part(meshes, chunk)
 			if part then
 				part.Anchored = true
-				part.CFrame = place * frames[index] * CFrame.new(center)
+				part.Size *= scale
+				part.CFrame = place * frames[index] * CFrame.new(center * scale)
 				part.Parent = parent
 				table.insert(parts, part)
 			end
@@ -134,7 +138,9 @@ function MapVisuals.dressCover(mapId: string, coverId: number, model: Model): bo
 		end
 	end
 	local parts = clone(meshes, coverModel, CFrame.identity, model)
-	if #parts == 0 then
+	-- An empty model is a fixed cover, which the scenery draws (the exporter's
+	-- `fixed_covers`).
+	if #parts == 0 and #coverModel > 0 then
 		return false
 	end
 	for _, part in standIns do

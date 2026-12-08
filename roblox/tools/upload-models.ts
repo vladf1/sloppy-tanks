@@ -28,6 +28,10 @@ const API = "https://apis.roblox.com/assets/v1";
 // How long one upload's processing may take before the tool gives up on it.
 const OPERATION_LIMIT_MS = 180_000;
 const POLL_MS = 2_000;
+// The test levels (Stress Grid, Scrap Yard) stay built from the place's mesh bytes: each
+// uploaded mesh is an asset of its own, and they are not worth their hundreds. Naming
+// one on the command line uploads it anyway.
+const NOT_UPLOADED = /_(StressTest|Superstress)$/;
 
 type Entry = { assetId: string; hash: string; bytes: number; version: string };
 type Manifest = { creatorUserId: string; groups: Record<string, Entry> };
@@ -110,7 +114,7 @@ async function main() {
   const files = readdirSync(MODELS)
     .filter((name) => name.endsWith(".glb"))
     .map((name) => basename(name, ".glb"))
-    .filter((group) => only.length === 0 || only.includes(group))
+    .filter((group) => (only.length === 0 ? !NOT_UPLOADED.test(group) : only.includes(group)))
     .sort();
   const changed = files.filter((group) => {
     const hash = createHash("sha256").update(readFileSync(join(MODELS, `${group}.glb`))).digest("hex");
