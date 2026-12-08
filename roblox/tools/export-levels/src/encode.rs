@@ -3,12 +3,13 @@
 //! an EditableMesh stores them, so flat shading and vertex colours cost no duplicated
 //! positions. Little endian:
 //!
-//! - u32 counts of positions, normals, colours, UVs and triangles
+//! - u32 counts of positions, normals, colours, UVs and triangles; the colours'
+//!   count has its top bit set when the chunk is see-through (`native::SEE_THROUGH`)
 //! - f32 × 3 bounds minimum, f32 × 3 quantization step (metres)
 //! - f32 × 2 UV minimum, f32 × 2 UV step
 //! - u16 × 3 per position: `min + q * step`
 //! - i8 × 3 per normal: normal × 127
-//! - u8 × 3 per colour: sRGB
+//! - u8 × 3 per colour: sRGB, or u8 × 4 in a see-through chunk: sRGB and opacity
 //! - u16 × 2 per UV: `uv_min + q * uv_step` (Roblox's UVs, `v` down)
 //! - per triangle, counter-clockwise from the front: three position indices (u16),
 //!   three normal indices, three colour indices and, when the chunk has UVs, three UV
@@ -69,7 +70,8 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
         max = max.max(*p);
     }
     let step = ((max - min) / 65535.0).max(DVec3::splat(1e-6));
-    let textured = mesh.textures.first().is_some_and(|&t| t != 0);
+    let see_through = mesh.textures.first() == Some(&crate::native::SEE_THROUGH);
+    let textured = mesh.textures.first().is_some_and(|&t| t != 0) && !see_through;
     let mut uv_min = DVec2::splat(f64::INFINITY);
     let mut uv_max = DVec2::splat(f64::NEG_INFINITY);
     if textured {
@@ -107,7 +109,16 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
         corners.push((
             positions.add([q.x as u16, q.y as u16, q.z as u16]),
             normals.add([n.x as i8, n.y as i8, n.z as i8]),
-            colors.add([byte(c.x), byte(c.y), byte(c.z)]),
+            colors.add([
+                byte(c.x),
+                byte(c.y),
+                byte(c.z),
+                if see_through {
+                    (mesh.alpha(i).clamp(0.0, 1.0) * 255.0).round() as u8
+                } else {
+                    255
+                },
+            ]),
         ));
     }
     assert!(
@@ -120,7 +131,7 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
     for count in [
         positions.values.len(),
         normals.values.len(),
-        colors.values.len(),
+        colors.values.len() | if see_through { 1 << 31 } else { 0 },
         uvs.values.len(),
         mesh.triangle_count(),
     ] {
@@ -140,7 +151,7 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
         out.extend([n[0] as u8, n[1] as u8, n[2] as u8]);
     }
     for c in &colors.values {
-        out.extend(c);
+        out.extend(if see_through { &c[..] } else { &c[..3] });
     }
     for uv in &uvs.values {
         for v in uv {
@@ -288,7 +299,9 @@ impl Group {
         );
         for (at, size, image) in &self.chunks {
             write!(module, "\t\t{{ {at}, {size}").unwrap();
-            if *image != 0 {
+            if let Some(material) = crate::native::name(*image) {
+                write!(module, ", material = \"{material}\"").unwrap();
+            } else if *image != 0 && *image != crate::native::SEE_THROUGH {
                 write!(module, ", image = {image}").unwrap();
             }
             module.push_str(" },\n");

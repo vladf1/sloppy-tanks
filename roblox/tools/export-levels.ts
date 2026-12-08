@@ -1,4 +1,4 @@
-// Regenerates roblox/src/shared/LevelData.luau, NeighborhoodData.luau and Meshes/ (the
+// Regenerates roblox/src/shared/LevelData.luau, NeighborhoodData.luau, WaterData.luau and Meshes/ (the
 // mesh indexes), and roblox/build/meshes/ (the mesh and texture bytes, one binary model
 // per group, for ServerStorage.MeshBytes) from crates/core's layouts and models: builds the standalone exporter crate (into the repository's
 // target directory) and writes its output. Run from anywhere: `bun roblox/tools/export-levels.ts`.
@@ -20,10 +20,12 @@ if (build.exitCode !== 0) {
 }
 
 // Every level's cover into LevelData, and the Neighborhood's scenery (streets, driveways,
-// lots, house fronts and roofs) into NeighborhoodData.
+// lots, house fronts and roofs) into NeighborhoodData, and the creek's and the harbor's
+// water regions, which the place fills with terrain water, into WaterData.
 for (const [args, file] of [
   [[], "LevelData.luau"],
   [["--neighborhood"], "NeighborhoodData.luau"],
+  [["--water"], "WaterData.luau"],
 ] as const) {
   const run = Bun.spawnSync([join(target, "release", "sloppy-roblox-export"), ...args], {
     stderr: "inherit",

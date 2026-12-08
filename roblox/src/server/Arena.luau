@@ -13,6 +13,7 @@ local Layout = require(Shared.Layout)
 local Look = require(Shared.Look)
 local HouseCollapse = require(script.Parent.HouseCollapse)
 local MapVisuals = require(script.Parent.MapVisuals)
+local TerrainWater = require(script.Parent.TerrainWater)
 local Net = require(Shared.Net)
 
 local M = Config.M
@@ -743,6 +744,7 @@ function Arena.build(mapId: string)
 		end
 	end
 	Look.apply(map.id)
+	TerrainWater.apply(map.id)
 	local folder = Instance.new("Folder")
 	folder.Name = "Arena"
 	local coverFolder = Instance.new("Folder")

@@ -1400,6 +1400,207 @@ test("the setup floor fades in from the horizon and stops at the screen's foot",
 	end
 end)
 
+test("the creek's and the harbor's terrain water lies outside the arena", function()
+	local WaterPlan = shared("WaterPlan")
+	local M = shared("Config").M
+	local arenaEdge = 60 * M
+	for _, mapId in { "Village", "Harbor" } do
+		local fills = WaterPlan.fills(mapId)
+		check(#fills > 0, `{mapId} has water`)
+		for _, fill in fills do
+			local at = fill.cframe.Position
+			check(at.Y < WaterPlan.surface(mapId), `{mapId} fill centred below its surface`)
+			if mapId == "Village" then
+				-- The creek's fills, at their widest, stay clear of the arena.
+				local reach = if fill.shape == "Cylinder"
+					then fill.radius
+					else math.max(fill.size.X, fill.size.Z) / 2
+				check(
+					math.max(math.abs(at.X), math.abs(at.Z)) - reach >= arenaEdge,
+					`creek fill at {at} reaches into the arena`
+				)
+			end
+		end
+	end
+	-- The harbor's rectangles leave the apron's square dry.
+	for _, fill in WaterPlan.fills("Harbor") do
+		local at, size = fill.cframe.Position, fill.size
+		local inside = math.abs(at.X) + size.X / 2 <= arenaEdge + 1e-6
+			and math.abs(at.Z) + size.Z / 2 <= arenaEdge + 1e-6
+		check(not inside, `harbor water at {at} under the apron`)
+		check(math.abs(at.Y + size.Y / 2 - WaterPlan.surface("Harbor")) < 1e-6, "level")
+	end
+	check(#WaterPlan.fills("Quarry") == 0, "the quarry is dry")
+end)
+
+test("every native material is a Roblox material", function()
+	local NativeMaterials = shared("NativeMaterials")
+	for name in NativeMaterials.uvScale do
+		local ok, found = pcall(function()
+			return (roblox.Enum.Material :: any)[name]
+		end)
+		check(ok and found ~= nil, `Enum.Material.{name}`)
+	end
+end)
+
+-- Bots ------------------------------------------------------------------------------
+
+local Vector2 = GLOBALS.Vector2
+
+-- difficulty.rs `EASY`, `NORMAL`, `HARD`.
+test("each difficulty tunes the bots as the original's does", function()
+	local expected = {
+		Easy = { reaction = 1.2, aimError = 1.2, reload = 1.1, damage = 0.9 },
+		Normal = { reaction = 1.0, aimError = 1.0, reload = 1.0, damage = 1.0 },
+		Hard = { reaction = 0.7, aimError = 0.65, reload = 0.85, damage = 1.15 },
+	}
+	local BotRules = shared("BotRules")
+	for id, values in expected do
+		for key, value in values do
+			near(Config.Difficulty[id][key], value, 1e-12, `{id}.{key}`)
+		end
+		check(BotRules.tuning(id) == Config.Difficulty[id], `{id} looks itself up`)
+	end
+	check(Config.BotDifficulty == "Normal", "a room starts on Normal, the original's default")
+	check(BotRules.tuning("nonsense") == Config.Difficulty.Normal, "an unknown level plays Normal")
+end)
+
+-- bot_personalities.rs `bot_profile_for` and `bot_ammo`.
+test("every bot role keeps the original's profile, chassis and ammunition", function()
+	local BotRules = shared("BotRules")
+	local expected = {
+		Scout = { "Scout", 11, 30, 1.0, 3.3, 1.45, 0.27, false, "Spread" },
+		Guard = { "Balanced", 18, 30, 0.78, 3.3, 1.15, 0.21, false, "Ricochet" },
+		Sniper = { "Balanced", 24, 44, 0.7, 1.7, 2.3, 0.15, true, "Piercing" },
+		Heavy = { "Heavy", 18, 30, 0.7, 3.3, 2.05, 0.21, false, "Rocket" },
+		Minelayer = { "Scout", 8, 30, 0.85, 3.3, 1.75, 0.25, false, "Spread" },
+		Support = { "Balanced", 22, 34, 0.78, 3.3, 1.15, 0.21, false, "Ricochet" },
+		Artillery = { "Heavy", 26, 42, 0.65, 1.7, 3.4, 0.23, true, "Rocket" },
+	}
+	for name, row in expected do
+		local profile = BotRules.profiles[name]
+		check(profile, `{name} has a profile`)
+		check(profile.chassis == row[1] and Config.Vehicles[profile.chassis], `{name} chassis`)
+		near(profile.range, row[2], 0, `{name} range`)
+		near(profile.sight, row[3], 0, `{name} sight`)
+		near(profile.speed, row[4], 0, `{name} speed`)
+		near(profile.turn, row[5], 0, `{name} turn`)
+		near(profile.reload, row[6], 0, `{name} reload`)
+		near(profile.aimError, row[7], 0, `{name} aim error`)
+		check(profile.stationary == row[8], `{name} stationary`)
+		check(BotRules.favouriteAmmo[name] == row[9], `{name} favourite ammunition`)
+	end
+end)
+
+test("bots aim wider and react slower on Easy than on Hard", function()
+	local BotRules = shared("BotRules")
+	local scout = BotRules.profiles.Scout
+	local easy, normal, hard =
+		Config.Difficulty.Easy, Config.Difficulty.Normal, Config.Difficulty.Hard
+	-- A decision rolls its error evenly within the role's width times the difficulty's.
+	near(BotRules.aimError(scout, normal, 1), 0.27, 1e-12, "Normal's widest error")
+	near(BotRules.aimError(scout, easy, 0), -0.27 * 1.2, 1e-12, "Easy's widest error")
+	near(BotRules.aimError(scout, hard, 1), 0.27 * 0.65, 1e-12, "Hard's widest error")
+	near(BotRules.aimError(scout, easy, 0.5), 0, 1e-12, "a middle roll aims true")
+	-- A new target waits 0.4-0.8 s (0.3-0.5 s ultra-aggressive) times the difficulty.
+	near(BotRules.reaction(false, easy, 0), 0.48, 1e-12, "Easy's quickest reaction")
+	near(BotRules.reaction(false, easy, 1), 0.96, 1e-12, "Easy's slowest reaction")
+	near(BotRules.reaction(false, hard, 0), 0.28, 1e-12, "Hard's quickest reaction")
+	near(BotRules.reaction(true, normal, 1), 0.5, 1e-12, "an ultra-aggressive bot's slowest")
+end)
+
+test("bots space their shots by role and difficulty, never faster than their gun", function()
+	local BotRules = shared("BotRules")
+	local scout, sniper = BotRules.profiles.Scout, BotRules.profiles.Sniper
+	local easy, normal, hard =
+		Config.Difficulty.Easy, Config.Difficulty.Normal, Config.Difficulty.Hard
+	local function delay(profile, ultra, weapon, rapid, rate, tuning, roll)
+		return BotRules.fireDelay(profile, ultra, weapon, rapid, rate, tuning, roll)
+	end
+	-- bot_reload: (role reload + 0.1-0.25 s jitter), at least 1.15 × the gun's interval,
+	-- halved by rapid fire, over the rank's fire rate; then the difficulty's reload.
+	near(delay(scout, false, "Standard", false, 1, normal, 0), 1.55, 1e-12, "Scout")
+	near(delay(scout, false, "Standard", false, 1, easy, 1), 1.7 * 1.1, 1e-12, "Easy")
+	near(delay(scout, false, "Standard", false, 1, hard, 0), 1.55 * 0.85, 1e-12, "Hard")
+	near(delay(sniper, false, "Piercing", false, 1, normal, 0), 2.4, 1e-12, "Sniper")
+	near(delay(scout, false, "Standard", true, 1.1, normal, 0), 1.55 * 0.5 / 1.1, 1e-12, "rapid")
+	-- An ultra-aggressive bot halves its role's reload down to the gun's floor.
+	near(delay(scout, true, "Standard", false, 1, normal, 0), 0.85 * 1.15, 1e-12, "floor")
+	for _, profile in BotRules.profiles do
+		for weapon, stats in Config.Weapons do
+			local seconds = delay(profile, true, weapon, false, 1, hard, 0)
+			check(seconds >= stats.interval * 1.15 * 0.85 - 1e-12, `{weapon} floor on Hard`)
+		end
+	end
+end)
+
+test("bots load their favourite ammunition, then the first special they carry", function()
+	local BotRules = shared("BotRules")
+	check(BotRules.preferredAmmo("Heavy", {}) == "Standard", "nothing special aboard")
+	check(BotRules.preferredAmmo("Heavy", { Rocket = 3, Spread = 2 }) == "Rocket", "favourite")
+	local fallback = BotRules.preferredAmmo("Heavy", { Rocket = 0, Piercing = 1, Spread = 2 })
+	check(fallback == "Spread", "the ammunition order")
+end)
+
+test("bots fill their team slots with the original's roster", function()
+	local BotRules = shared("BotRules")
+	-- One player on Blue, as in single player: Blue's bots take slots 1-5, Red's 0-5.
+	local humans = { 1, 0 }
+	local roles, ultras = { {}, {} }, {}
+	for team = 1, 2 do
+		for slot = humans[team], 5 do
+			local personality, ultra =
+				BotRules.assignment(slot, team, BotRules.ordinal(team, slot, humans))
+			roles[team][slot] = personality
+			if ultra then
+				table.insert(ultras, `{team}:{slot}`)
+			end
+		end
+	end
+	local blue = { "Guard", "Sniper", "Heavy", "Minelayer", "Support" }
+	local red = { "Scout", "Guard", "Artillery", "Heavy", "Minelayer", "Support" }
+	for i, role in blue do
+		check(roles[1][i] == role, `Blue slot {i} is a {role}, got {roles[1][i]}`)
+	end
+	for i, role in red do
+		check(roles[2][i - 1] == role, `Red slot {i - 1} is a {role}, got {roles[2][i - 1]}`)
+	end
+	-- The tenth bot the original adds (Blue's slot 5) is the one ultra-aggressive bot.
+	check(#ultras == 1 and ultras[1] == "1:5", `ultra-aggressive: {table.concat(ultras, ", ")}`)
+	check(BotRules.ordinal(1, 0, { 0, 0 }) == 0, "Blue's slot 0 is the first bot")
+	check(BotRules.ordinal(2, 0, { 0, 0 }) == 1, "Red's slot 0 the second")
+end)
+
+test("a fighting bot closes, backs off or strafes round its role's range", function()
+	local BotRules = shared("BotRules")
+	local M = Config.M
+	local scout, sniper = BotRules.profiles.Scout, BotRules.profiles.Sniper
+	check(BotRules.combatMovement(scout, false, 0, 20 * M, 1).Y > 0.99, "closes from afar")
+	check(BotRules.combatMovement(scout, false, 0, 5 * M, 1).Y < -0.99, "backs off when close")
+	local strafe = BotRules.combatMovement(scout, false, 0, 11 * M, 1)
+	check(math.abs(strafe.X) > 0.99 and math.abs(strafe.Y) < 1e-9, "strafes at its range")
+	check(BotRules.combatMovement(sniper, false, 0, 24 * M, 1) == Vector2.zero, "a sniper holds")
+	check(BotRules.combatMovement(scout, true, 0, 11 * M, 1).Y > 0.99, "an ultra closes to 7 m")
+	near(BotRules.movementScale(scout, false), 1, 0, "Scout's full stick")
+	near(BotRules.movementScale(sniper, false), 0.7, 0, "Sniper's slow drive")
+	near(BotRules.movementScale(sniper, true), 1, 0, "an ultra pushes the full stick")
+	near(BotRules.turretTurnSpeed(sniper, false), 1.7, 0, "Sniper's slow turret")
+	near(BotRules.turretTurnSpeed(scout, true), 5.2, 0, "an ultra's turret")
+end)
+
+test("an idle bot patrols to its flank, then deep on the enemy's side", function()
+	local BotRules = shared("BotRules")
+	local M = Config.M
+	local flank = BotRules.patrolGoal(1, 0, 1, Vector2.new(-53 * M, 0), 0.5)
+	check((flank - Vector2.new(20, -38) * M).Magnitude < 1e-6, `Blue's slot 0 flank, got {flank}`)
+	local red = BotRules.patrolGoal(2, 2, 1, Vector2.new(53 * M, 0), 0.5)
+	check((red - Vector2.new(-20, -38) * M).Magnitude < 1e-6, `Red's slot 2 flank, got {red}`)
+	local deep = BotRules.patrolGoal(1, 1, 1, Vector2.new(20, 0) * M, 1)
+	check((deep - Vector2.new(46, 44) * M).Magnitude < 1e-6, `deep point, got {deep}`)
+	local yard = BotRules.patrolGoal(1, 1, 0.65, Vector2.zero, 0)
+	check((yard - Vector2.new(20 * 0.65, 0) * M).Magnitude < 1e-6, "the map's scale")
+end)
+
 -- Run ------------------------------------------------------------------------------
 
 local failed = 0

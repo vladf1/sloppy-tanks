@@ -24,6 +24,10 @@ pub struct Baked {
     pub indices: Vec<u32>,
     /// Per triangle.
     pub textures: Vec<u16>,
+    /// Per vertex, the opacity of the see-through ones (the harbor's foam band,
+    /// `native::SEE_THROUGH`); vertices past its end are opaque, so the many builders
+    /// that never make one leave it empty.
+    pub alphas: Vec<f64>,
 }
 
 impl Baked {
@@ -31,8 +35,27 @@ impl Baked {
         self.indices.len() / 3
     }
 
+    /// Vertex `i`'s opacity.
+    pub fn alpha(&self, i: usize) -> f64 {
+        self.alphas.get(i).copied().unwrap_or(1.0)
+    }
+
+    /// Records the opacity of the vertex about to be pushed (call before pushing its
+    /// position).
+    pub fn push_alpha(&mut self, alpha: f64) {
+        if alpha < 1.0 || !self.alphas.is_empty() {
+            self.alphas.resize(self.positions.len(), 1.0);
+            self.alphas.push(alpha);
+        }
+    }
+
     pub fn append(&mut self, other: &Baked) {
         let base = self.positions.len() as u32;
+        if !other.alphas.is_empty() {
+            self.alphas.resize(base as usize, 1.0);
+            self.alphas
+                .extend((0..other.positions.len()).map(|i| other.alpha(i)));
+        }
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         self.colors.extend_from_slice(&other.colors);
@@ -43,6 +66,7 @@ impl Baked {
 
     fn push_vertex(&mut self, from: &Baked, index: u32) -> u32 {
         let i = index as usize;
+        self.push_alpha(from.alpha(i));
         self.positions.push(from.positions[i]);
         self.normals.push(from.normals[i]);
         self.colors.push(from.colors[i]);
@@ -177,6 +201,12 @@ fn harbor_water(material: &Material) -> bool {
     matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, .. } if *name == "water")
         && !creek_water(material)
 }
+
+/// Whether the port fills the water with Roblox terrain (`water.rs`, the server's
+/// `TerrainWater`) instead of baking the water surfaces into the scenery: the creek
+/// then bakes nothing and the harbor only its foam along the quays, piers and hulls
+/// (`harbor_water::bake_foam`), a see-through band over the terrain water.
+const TERRAIN_WATER: bool = true;
 
 fn paint_mode(material: &Material) -> Option<PaintMode> {
     let sloppy_core::scene::Effect::Custom { name, params } = &material.effect else {
@@ -380,6 +410,9 @@ pub struct GroundTile {
     pub mean: DVec3,
     /// The image carries the meshes' vertex colours (`GroundImage::tinted`).
     pub tinted: bool,
+    /// Drawn with Roblox materials (`native::native_ground_tile`): its image is not
+    /// shipped, only sampled into vertex colours, and `image` is 0.
+    pub native: bool,
     /// Pixels per side, and the image before the grade (sRGB RGB8), for what stands
     /// on the ground and takes its colour.
     pub pixels: usize,
@@ -864,6 +897,21 @@ impl Baker {
             }
             mean /= (rgb.len() / 3).max(1) as f64;
             let ungraded = rgb.clone();
+            let native = crate::native::native_ground_tile(map_id, n);
+            if native {
+                self.ground.push(GroundTile {
+                    min_x: ground.min_x,
+                    min_z: ground.min_z,
+                    size: ground.size,
+                    image: 0,
+                    mean,
+                    tinted: ground.tinted,
+                    native,
+                    pixels,
+                    ungraded,
+                });
+                continue;
+            }
             grade_srgb(&mut rgb);
             let image = Image {
                 width: pixels,
@@ -881,6 +929,7 @@ impl Baker {
                 image: id,
                 mean,
                 tinted: ground.tinted,
+                native,
                 pixels,
                 ungraded,
             });
@@ -955,6 +1004,36 @@ impl Baker {
                 .iter()
                 .find(|t| t.contains(centroid.x, centroid.z));
             let face = (b - a).cross(c - a).normalize_or_zero();
+            if let Some(t) = tile.filter(|t| t.native)
+                && let Some(native) = crate::native::ground(material)
+            {
+                let native_corners = corners.map(|i| {
+                    let i = i as usize;
+                    let mut tint = base;
+                    if vertex_colors && !t.tinted {
+                        let v = mesh.colors[i];
+                        tint *= DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
+                    }
+                    crate::native::GroundVertex {
+                        position: positions[i],
+                        normal: if smooth {
+                            let n = mesh.normals[i];
+                            (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                                .normalize_or_zero()
+                        } else {
+                            face
+                        },
+                        tint,
+                    }
+                });
+                crate::native::push_ground(
+                    native_corners,
+                    &native,
+                    |p| t.mean_around(p.x, p.z, native.reach),
+                    out,
+                );
+                continue;
+            }
             for i in corners {
                 let i = i as usize;
                 let p = positions[i];
@@ -987,6 +1066,9 @@ impl Baker {
     }
 
     fn drawn(&self, material: &Material) -> bool {
+        if TERRAIN_WATER && creek_water(material) {
+            return false;
+        }
         if !self.skip_translucent {
             return true;
         }
@@ -1091,7 +1173,11 @@ impl Baker {
             && harbor_water(material)
         {
             let first_index = out.indices.len();
-            crate::harbor_water::bake(&positions, &indices, water, out);
+            if TERRAIN_WATER {
+                crate::harbor_water::bake_foam(&positions, &indices, out);
+            } else {
+                crate::harbor_water::bake(&positions, &indices, water, out);
+            }
             if material.side != sloppy_core::scene::Side::Front {
                 add_back_faces(out, first_index);
             }
@@ -1164,19 +1250,23 @@ impl Baker {
             // Surfaces the original paints in its own shader (water, vehicle paint)
             // read their map as data, not colour.
             if self.textured && map.srgb && paint_mode(material).is_none() {
-                image = self.image(map);
+                image = crate::native::tile_material(map).unwrap_or_else(|| self.image(map));
             }
+            let native = crate::native::is_material(image);
             if image != 0 {
                 for (i, out_uv) in vertex_uvs.iter_mut().enumerate() {
                     let t = uv(i);
                     *out_uv = DVec2::new(t.x, if flip_y { 1.0 - t.y } else { t.y });
                 }
-                if let Some(texture) = self.texture(map) {
+                if !native && let Some(texture) = self.texture(map) {
                     under = (0..count)
                         .map(|i| texture.broad_color(uv(i), wrap, flip_y))
                         .collect();
                 }
-            } else if let Some(texture) = self.texture(map) {
+            }
+            if (image == 0 || native)
+                && let Some(texture) = self.texture(map)
+            {
                 let (w, h, _) = texture.levels[0];
                 let mut footprint = vec![0.0f64; count];
                 for tri in indices.chunks_exact(3) {

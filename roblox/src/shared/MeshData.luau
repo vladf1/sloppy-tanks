@@ -8,11 +8,15 @@
 -- The chunks' bytes live in ServerStorage.MeshBytes (binary models the exporter
 -- writes and `studio.ts sync` loads), so they never replicate: a client joins with the
 -- small index modules under Shared.Meshes and receives only the built meshes.
+--
+-- A chunk names the image it samples (`Meshes/Images`) or the Roblox material it
+-- draws with (`NativeMaterials`), whose texture every client already has.
 
 local AssetService = game:GetService("AssetService")
 local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(script.Parent.Config)
+local NativeMaterials = require(script.Parent.NativeMaterials)
 
 local M = Config.M
 local MeshData = {}
@@ -28,18 +32,28 @@ export type Model = { Piece }
 -- A generated index module (`Meshes/*`): its models, and each chunk's byte offset and
 -- size in the group's binary (ServerStorage.MeshBytes.<name>: Folders `P001`, ...
 -- carrying `pageBytes` each as a binary string attribute `Bytes`), and the image it
--- samples. `hash` names the binary the module indexes.
+-- samples or the Roblox material it draws with. `hash` names the binary the module
+-- indexes.
 export type Group = {
 	script: ModuleScript,
 	hash: string,
 	pageBytes: number,
-	chunks: { { number } & { image: number? } },
+	chunks: { { number } & { image: number?, material: string? } },
 	models: any,
 }
 -- Meshes/Images: each image's bytes (sRGB, rows from the top, RGB or RGBA) as a chunk.
 type ImageEntry = { chunk: number, width: number, height: number, channels: number }
 
 local HEADER = 60
+-- The colours' count's top bit marks a see-through chunk (`encode.rs`: the harbor's foam
+-- band over the terrain water), whose colours carry an opacity byte.
+local SEE_THROUGH = 0x80000000
+
+-- A chunk's colour count and whether it is see-through.
+function MeshData.colorCount(data: buffer): (number, boolean)
+	local raw = buffer.readu32(data, 8)
+	return bit32.band(raw, 0x7fffffff), bit32.band(raw, SEE_THROUGH) ~= 0
+end
 
 -- Each group's folder of pages, once found and checked against its module.
 local pageFolders: { [Group]: Instance } = {}
@@ -106,7 +120,7 @@ end
 function MeshData.size(data: buffer): number
 	local positions = buffer.readu32(data, 0)
 	local normals = buffer.readu32(data, 4)
-	local colors = buffer.readu32(data, 8)
+	local colors, seeThrough = MeshData.colorCount(data)
 	local uvs = buffer.readu32(data, 12)
 	local triangles = buffer.readu32(data, 16)
 	local normalIndex = if normals > 256 then 2 else 1
@@ -115,7 +129,7 @@ function MeshData.size(data: buffer): number
 	return HEADER
 		+ positions * 6
 		+ normals * 3
-		+ colors * 3
+		+ colors * (if seeThrough then 4 else 3)
 		+ uvs * 4
 		+ triangles * (6 + 3 * normalIndex + 3 * colorIndex + 3 * uvIndex)
 end
@@ -127,7 +141,8 @@ end
 local function editable(data: buffer): (EditableMesh, Vector3)
 	local positionCount = buffer.readu32(data, 0)
 	local normalCount = buffer.readu32(data, 4)
-	local colorCount = buffer.readu32(data, 8)
+	local colorCount, seeThrough = MeshData.colorCount(data)
+	local colorBytes = if seeThrough then 4 else 3
 	local uvCount = buffer.readu32(data, 12)
 	local triangles = buffer.readu32(data, 16)
 	local minX, minY, minZ =
@@ -176,9 +191,9 @@ local function editable(data: buffer): (EditableMesh, Vector3)
 				buffer.readu8(data, at + 1),
 				buffer.readu8(data, at + 2)
 			),
-			1
+			if seeThrough then buffer.readu8(data, at + 3) / 255 else 1
 		)
-		at += 3
+		at += colorBytes
 	end
 	local uvs = table.create(uvCount)
 	for i = 1, uvCount do
@@ -326,6 +341,7 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	end
 	local made, part, partCenter = pcall(function()
 		local mesh, center = editable(data)
+		NativeMaterials.scaleUVs(mesh, group.chunks[id].material)
 		local result, content = AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
 		mesh:Destroy()
 		if result ~= Enum.CreateContentResult.Success then
@@ -375,8 +391,15 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	part.CanTouch = false
 	part.Massless = true
 	part.Color = Color3.new(1, 1, 1)
-	part.Material = Enum.Material.SmoothPlastic
+	part.Material = NativeMaterials.material(group.chunks[id].material)
 	part.CastShadow = not (imageId and cutsOut(imageId)) or CUTOUTS_CAST_SHADOWS
+	local _, seeThrough = MeshData.colorCount(data)
+	if seeThrough then
+		-- The harbor's foam over the terrain water: its vertices' opacity blends only on
+		-- a part Roblox draws as transparent, and foam casts no shadow.
+		part.Transparency = CUTOUT_TRANSPARENCY
+		part.CastShadow = false
+	end
 	return part, partCenter
 end
 
@@ -407,13 +430,54 @@ function MeshData.part(group: Group, id: number): (MeshPart?, Vector3)
 	return if entry.part then entry.part:Clone() else nil, entry.center
 end
 
--- Builds every chunk of `group`; yields. Afterwards `part` returns without yielding.
+-- How many chunks build at once. A chunk's build is mostly waiting on Roblox's two
+-- asynchronous calls (about 16 ms each in Studio, against 1.5 ms of decoding), so one at
+-- a time left the server idle: Pine Village's 60 first scenery chunks took 2.05 s in
+-- turn and 0.08 s together. The cap bounds the editable meshes alive at once.
+local BUILDS_IN_FLIGHT = 48
+
+-- Chunks queued to build by `prepare` and how many of them are built, over every group,
+-- for the loading view's progress.
+local buildCounts = { queued = 0, built = 0 }
+
+function MeshData.buildProgress(): (number, number)
+	return buildCounts.built, buildCounts.queued
+end
+
+-- Builds every chunk of `group`, `BUILDS_IN_FLIGHT` at a time; yields. Afterwards `part`
+-- returns without yielding.
 function MeshData.prepare(group: Group)
+	local ids = {}
 	for id in group.chunks do
-		local part = MeshData.part(group, id)
-		if part then
-			part:Destroy()
+		table.insert(ids, id)
+	end
+	buildCounts.queued += #ids
+	local nextIndex = 1
+	local running = 0
+	local waiter = coroutine.running()
+	local function worker()
+		while nextIndex <= #ids do
+			local id = ids[nextIndex]
+			nextIndex += 1
+			local part = MeshData.part(group, id)
+			if part then
+				part:Destroy()
+			end
+			buildCounts.built += 1
 		end
+		running -= 1
+		if running == 0 then
+			-- Deferred: the last worker may finish before `prepare` has yielded.
+			task.defer(waiter)
+		end
+	end
+	local workers = math.min(BUILDS_IN_FLIGHT, #ids)
+	if workers > 0 then
+		running = workers
+		for _ = 1, workers do
+			task.spawn(worker)
+		end
+		coroutine.yield()
 	end
 	prepared[group] = true
 end
@@ -435,7 +499,8 @@ type Decoded = {
 local function decodeTables(data: buffer): Decoded
 	local positionCount = buffer.readu32(data, 0)
 	local normalCount = buffer.readu32(data, 4)
-	local colorCount = buffer.readu32(data, 8)
+	local colorCount, seeThrough = MeshData.colorCount(data)
+	local colorBytes = if seeThrough then 4 else 3
 	local uvCount = buffer.readu32(data, 12)
 	local triangles = buffer.readu32(data, 16)
 	local minX, minY, minZ =
@@ -475,7 +540,8 @@ local function decodeTables(data: buffer): Decoded
 			buffer.readu8(data, at + 1),
 			buffer.readu8(data, at + 2)
 		)
-		at += 3
+		-- A see-through chunk's opacity byte goes unread: houses are never see-through.
+		at += colorBytes
 	end
 	for i = 1, uvCount do
 		out.uvs[i] = Vector2.new(
@@ -615,11 +681,13 @@ function MeshData.splitChunk(group: Group, id: number, runs: { number }): { RunP
 			local decoded = decodeTables(MeshData.chunkBytes(group, id))
 			local imageId = group.chunks[id].image
 			local content = if imageId then image(imageId) else nil
+			local material = group.chunks[id].material
 			local first = 1
 			for i = 1, #runs, 2 do
 				local body, count = runs[i], runs[i + 1]
 				local last = first + count - 1
 				local mesh, center = editableRun(decoded, first, last)
+				NativeMaterials.scaleUVs(mesh, material)
 				first = last + 1
 				local result, meshContent =
 					AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
@@ -638,7 +706,7 @@ function MeshData.splitChunk(group: Group, id: number, runs: { number }): { RunP
 					part.CanQuery = false
 					part.CanTouch = false
 					part.Color = Color3.new(1, 1, 1)
-					part.Material = Enum.Material.SmoothPlastic
+					part.Material = NativeMaterials.material(material)
 					part.CastShadow = true
 					table.insert(pieces, { body = body, part = part, center = center })
 				end

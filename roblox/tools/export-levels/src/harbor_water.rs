@@ -449,6 +449,85 @@ pub fn bake(positions: &[DVec3], indices: &[u32], water: DVec3, out: &mut Baked)
     }
 }
 
+/// The least mean foam a grid cell's corner needs for the foam band to keep the cell.
+const FOAM_MIN: f64 = 0.02;
+/// Metres the foam band floats over the water's mirror height: above the terrain
+/// water's waves (`WaterPlan`: the harbor's are 0.1 studs), still flush from overhead.
+pub const FOAM_LIFT: f64 = 0.12;
+
+/// The harbor's foam alone, for the port's terrain water (`bake::TERRAIN_WATER`): the
+/// same grid as [`bake`], kept only where some corner foams, `FOAM_LIFT` above the
+/// water, each corner the original's lit foam white at the opacity the original mixes
+/// it in with (`fs_water`: `mix(albedo, lit_foam, foam * 0.92)`), so the band blends
+/// over Roblox's water as the original's foam over its own. Its triangles are
+/// see-through (`native::SEE_THROUGH`).
+pub fn bake_foam(positions: &[DVec3], indices: &[u32], out: &mut Baked) {
+    let lit_foam =
+        crate::grade::hues((FOAM_COLOR * (0.7 + 0.3 * sun().y) / light_up()).min(DVec3::ONE));
+    let mut rectangles: Vec<[f64; 4]> = Vec::new();
+    let mut height = 0.0;
+    for tri in indices.chunks_exact(3) {
+        let corners = [0, 1, 2].map(|k| positions[tri[k] as usize]);
+        height = corners[0].y;
+        let lo = corners[0].min(corners[1]).min(corners[2]);
+        let hi = corners[0].max(corners[1]).max(corners[2]);
+        let rect = [lo.x, lo.z, hi.x, hi.z].map(|v| (v * 1000.0).round() / 1000.0);
+        if !rectangles.contains(&rect) {
+            rectangles.push(rect);
+        }
+    }
+    let (across_x, across_z) = faces();
+    for [x0, z0, x1, z1] in rectangles {
+        let span = (x1 - x0).max(z1 - z0);
+        let nearest = [
+            DVec2::new(x0, z0),
+            DVec2::new(x1, z0),
+            DVec2::new(x0, z1),
+            DVec2::new(x1, z1),
+            DVec2::new((x0 + x1) / 2.0, (z0 + z1) / 2.0),
+        ]
+        .iter()
+        .map(|&c| shore(c).0)
+        .fold(f64::INFINITY, f64::min);
+        // The open sea's broad quads and tiles far from every face never foam.
+        if span > 100.0 || nearest - span >= NEAR_REACH {
+            continue;
+        }
+        let xs = lines(x0, x1, NEAR_CELL, &across_x);
+        let zs = lines(z0, z1, NEAR_CELL, &across_z);
+        let foam: Vec<Vec<f64>> = zs
+            .iter()
+            .map(|&z| {
+                xs.iter()
+                    .map(|&x| water_at(DVec2::new(x, z), false).1)
+                    .collect()
+            })
+            .collect();
+        for j in 0..zs.len() - 1 {
+            for i in 0..xs.len() - 1 {
+                let corners = [(i, j), (i, j + 1), (i + 1, j), (i + 1, j + 1)];
+                if corners.iter().all(|&(a, b)| foam[b][a] < FOAM_MIN) {
+                    continue;
+                }
+                let start = out.positions.len() as u32;
+                for (a, b) in corners {
+                    out.push_alpha((foam[b][a] * 0.92).clamp(0.0, 1.0));
+                    out.positions
+                        .push(DVec3::new(xs[a], height + FOAM_LIFT, zs[b]));
+                    out.normals.push(DVec3::Y);
+                    out.colors.push(lit_foam);
+                    out.uvs.push(DVec2::ZERO);
+                }
+                // Facing up, as `bake` winds its grid.
+                let (a, c, b, d) = (start, start + 1, start + 2, start + 3);
+                out.indices.extend([a, c, b, b, c, d]);
+                out.textures
+                    .extend([crate::native::SEE_THROUGH, crate::native::SEE_THROUGH]);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +558,38 @@ mod tests {
         let xs = lines(-80.0, -60.0, NEAR_CELL, &faces().0);
         assert!(xs.iter().any(|&x| (x + 62.25).abs() < 1e-9));
         assert!(xs.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    /// Over terrain water only the foam stays: a see-through band hugging the faces,
+    /// opaque nowhere, lifted off the mirror height.
+    #[test]
+    fn the_foam_band_hugs_the_faces() {
+        // A 20 m tile off the west quay (x -80..-60 holds its face at -62).
+        let positions = [
+            DVec3::new(-80.0, -2.2, 40.0),
+            DVec3::new(-60.0, -2.2, 40.0),
+            DVec3::new(-60.0, -2.2, 60.0),
+            DVec3::new(-80.0, -2.2, 60.0),
+        ];
+        let mut out = Baked::default();
+        bake_foam(&positions, &[0, 1, 2, 0, 2, 3], &mut out);
+        assert!(out.triangle_count() > 0);
+        assert!(
+            out.textures
+                .iter()
+                .all(|&t| t == crate::native::SEE_THROUGH)
+        );
+        for (i, p) in out.positions.iter().enumerate() {
+            assert!((p.y - (-2.2 + FOAM_LIFT)).abs() < 1e-9);
+            assert!(out.alpha(i) < 0.95);
+            assert!(
+                shore(DVec2::new(p.x, p.z)).0 < NEAR_REACH,
+                "{p} far from a face"
+            );
+        }
+        assert!(
+            (0..out.positions.len()).any(|i| out.alpha(i) > 0.3),
+            "the line is white"
+        );
     }
 }

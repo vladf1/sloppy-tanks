@@ -9,12 +9,15 @@ mod grade;
 mod ground;
 mod harbor_surfaces;
 mod harbor_water;
+mod instancing;
 mod haze;
 mod meshes;
 mod models;
+mod native;
 mod neighborhood;
 mod paint;
 mod ruins;
+mod water;
 
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
@@ -121,6 +124,11 @@ fn main() {
         meshes::scenery(&output);
         meshes::pickups(&output);
         encode::images(&output, &bake::images());
+        return;
+    }
+    // `--water` prints the water regions (WaterData.luau) instead.
+    if std::env::args().any(|arg| arg == "--water") {
+        print!("{}", water::module());
         return;
     }
     if std::env::args().any(|arg| arg == "--model-stats") {
