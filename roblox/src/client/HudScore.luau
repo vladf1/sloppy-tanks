@@ -76,8 +76,9 @@ local function teamPlate(parent: Instance, team: number, x: number)
 		Visible = false,
 		Parent = holder,
 	})
+	-- The gradient carries the gold; a gold fill under it would square the colour.
 	create("Frame", {
-		BackgroundColor3 = HudKit.GOLD,
+		BackgroundColor3 = HudKit.WHITE,
 		Position = UDim2.fromOffset(0, 3),
 		Size = UDim2.fromOffset(PLATE_WIDTH, 13),
 		Parent = gold,

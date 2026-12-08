@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Look = require(Shared.Look)
@@ -926,6 +927,7 @@ local function fallHouse(cover: CoverState, from: Vector3)
 				debris = debris :: Instance,
 				ruins = ruins :: Instance,
 				retire = theme and theme.retireDebris,
+				budget = Arena.map.rules.debrisBudget,
 			})
 		if not fell and model.Parent then
 			for _, mesh in drawn do
@@ -1055,11 +1057,30 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 		destroy(cover, from, cause)
 		return true
 	end
+	if cover.def.kind == "House" then
+		-- The blow shows on it: the walls nearest it break out as its hit points go.
+		HouseCollapse.strike(Arena.map.id, cover, from, 1 - cover.hp / cover.def.hp)
+	end
 	return false
 end
 
 function Arena.isDestructible(cover: CoverState): boolean
 	return cover.hp ~= math.huge
+end
+
+-- A blast of `weapon` dealing `amount` at `position` (studs) on every standing building
+-- in its reach, as the original's structure blast meets one (Buildings.blastDamage): a
+-- rocket's, a mine's or a drum's, or a tank blowing up beside it ("Death", amount 1).
+function Arena.blastBuildings(position: Vector3, weapon: string, amount: number, cause: any)
+	for _, cover in Arena.covers do
+		if cover.alive and Arena.isDestructible(cover) then
+			local damage =
+				Buildings.blastDamage(cover.def, weapon, amount, position.X / M, position.Z / M)
+			if damage and damage > 0 then
+				Arena.damage(cover, damage, position, cause)
+			end
+		end
+	end
 end
 
 return Arena

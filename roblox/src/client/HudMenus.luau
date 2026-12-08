@@ -19,6 +19,7 @@ local Layout = require(Shared:WaitForChild("Layout"))
 local Net = require(Shared:WaitForChild("Net"))
 
 local HudArt = require(script.Parent.HudArt)
+local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudIcons = require(script.Parent.HudIcons)
 local HudKit = require(script.Parent.HudKit)
 local HudReport = require(script.Parent.HudReport)
@@ -457,8 +458,27 @@ end
 -- faint blue glow, the gradient pane, its hairline and the light along its top.
 local function sheetGlass(parent: Instance, rect: Rect)
 	local w, h = rect.Width, rect.Height
-	HudKit.rect(parent, rect.Min.X - 10, rect.Min.Y + 14, w + 20, h + 20, HudKit.BLACK, 0.35, 24)
-	HudKit.rect(parent, rect.Min.X - 6, rect.Min.Y - 6, w + 12, h + 12, hex(0x2a6fd0), 0.06, 22)
+	-- Its soft drop shadow (`0 40px 140px #000c`) and the faint blue glow round it.
+	HudArt.softShadow(
+		parent,
+		rect.Min,
+		Vector2.new(w, h),
+		16,
+		Vector2.new(0, 40),
+		200,
+		HudKit.BLACK,
+		0.7
+	)
+	HudArt.softShadow(
+		parent,
+		rect.Min,
+		Vector2.new(w, h),
+		16,
+		Vector2.zero,
+		170,
+		hex(0x2a6fd0),
+		0.13
+	)
 	create("Frame", {
 		BackgroundColor3 = HudKit.WHITE,
 		Position = UDim2.fromOffset(rect.Min.X, rect.Min.Y),
@@ -549,6 +569,8 @@ local function send(payload: { [string]: any })
 end
 
 function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
+	-- The dusk battlefield under the sheet (`backdrop::backdrop`).
+	local _, showBackdropWith = HudBackdrop.setup(parent :: GuiObject)
 	local frame = create("Frame", {
 		Name = "BattleSetup",
 		AnchorPoint = Vector2.new(0.5, 0.5),
@@ -559,6 +581,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 		Parent = parent,
 	})
 	create("UIScale", { Parent = frame })
+	showBackdropWith(frame)
 	local canvas = create("Frame", {
 		BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(-FRAME.Min.X, -FRAME.Min.Y),
@@ -903,12 +926,14 @@ function HudMenus.respawn(parent: Instance, onPick: (string) -> ()): Respawn
 		Parent = parent,
 	})
 	create("UIScale", { Parent = frame })
+	-- A dark red glow rises from the screen's bottom edge behind the card.
+	HudBackdrop.respawnGlow(parent, frame)
 	HudKit.plate(frame, UDim2.new(), Vector2.new(w, h), RESPAWN_CUT, nil)
 	-- The head's red treatment: a wash from the left, a bar down the left edge under the
 	-- cut corner, and a rule under it all.
 	local headBottom = HEAD_HEIGHT + 14
 	create("Frame", {
-		BackgroundColor3 = HudKit.RED,
+		BackgroundColor3 = HudKit.WHITE,
 		Position = UDim2.fromOffset(RESPAWN_CUT, 0),
 		Size = UDim2.fromOffset(w * 0.55 - RESPAWN_CUT, headBottom),
 		Parent = frame,
@@ -1114,6 +1139,8 @@ function HudMenus.respawn(parent: Instance, onPick: (string) -> ()): Respawn
 	end
 
 	local total = Config.Match.respawnSeconds
+	-- Each showing asks again for the cards' tanks until they wear the team's paint.
+	local showings = 0
 	return {
 		frame = frame,
 		show = function(death: Death, wanted: string, team: number)
@@ -1158,9 +1185,22 @@ function HudMenus.respawn(parent: Instance, onPick: (string) -> ()): Respawn
 			end
 			for id, card in cards do
 				card.setSelected(id == wanted)
-				card.refresh(team)
 			end
 			frame.Visible = true
+			showings += 1
+			local this = showings
+			task.spawn(function()
+				for _ = 1, PREVIEW_TRIES do
+					local complete = true
+					for _, card in cards do
+						complete = card.refresh(team) and complete
+					end
+					if complete or showings ~= this or not frame.Visible then
+						return
+					end
+					task.wait(PREVIEW_RETRY_SECONDS)
+				end
+			end)
 		end,
 		hide = function()
 			frame.Visible = false

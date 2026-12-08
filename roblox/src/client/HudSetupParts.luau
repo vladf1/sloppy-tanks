@@ -11,6 +11,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local TankModel = require(Shared:WaitForChild("TankModel"))
 
+local HudArt = require(script.Parent.HudArt)
 local HudIcons = require(script.Parent.HudIcons)
 local HudKit = require(script.Parent.HudKit)
 local HudMapArt = require(script.Parent.HudMapArt)
@@ -318,7 +319,17 @@ function Parts.tray(
 	openLeft: boolean,
 	openRight: boolean
 ): Frame
-	HudKit.rect(parent, x - 4, y + 10, w + 8, h + 4, HudKit.BLACK, 0.22, 20)
+	-- `soft_shadow(rect, radius, [0, 10], 45, #0006)`.
+	HudArt.softShadow(
+		parent,
+		Vector2.new(x, y),
+		Vector2.new(w, h),
+		16,
+		Vector2.new(0, 10),
+		45,
+		HudKit.BLACK,
+		0.4
+	)
 	local tray = create("Frame", {
 		BackgroundColor3 = HudKit.WHITE,
 		Position = UDim2.fromOffset(x, y),
@@ -446,7 +457,8 @@ local SPACE_WIDTH = 0.25
 -- the layout's padding spaces them: Roblox's text has no tracking.
 local function setLetters(row: Frame, text: string, font: Font, size: number, color: Color3)
 	for _, child in row:GetChildren() do
-		if child:IsA("GuiObject") then
+		-- A mark ahead of the letters (`buttonMark`) stays.
+		if child:IsA("GuiObject") and child.LayoutOrder >= 0 then
 			child:Destroy()
 		end
 	end
@@ -524,9 +536,37 @@ function Parts.letters(
 	end
 end
 
+-- A button's mark before its label (paint.rs `lettered_button`'s icon): 16 points,
+-- `BUTTON_ICON_GAP` before the letters, in the letters' row and ink.
+local BUTTON_ICON = 16
+local BUTTON_ICON_GAP = 8
+
+local function buttonMark(row: Frame, name: string, color: Color3, spacing: number): ImageLabel
+	local icon = HudArt.image(row, name, Vector2.zero, Vector2.new(BUTTON_ICON, BUTTON_ICON), color)
+	icon.LayoutOrder = -2
+	-- The layout's padding stands on either side of the gap's frame.
+	create("Frame", {
+		BackgroundTransparency = 1,
+		LayoutOrder = -1,
+		Size = UDim2.fromOffset(math.max(BUTTON_ICON_GAP - 2 * spacing, 0), BUTTON_ICON),
+		Parent = row,
+	})
+	return icon
+end
+
+-- The gold button's warm glow (paint.rs `PRIMARY_GLOW`, `PRIMARY_GLOW_HOVER`): its
+-- offset down, blur and strength, at rest and under the pointer.
+local PRIMARY_GLOW_COLOR = hex(0xffb21c)
+local PRIMARY_GLOW = { offset = 8, blur = 36, alpha = 0x33 / 255 }
+local PRIMARY_GLOW_HOVER = { offset = 10, blur = 45, alpha = 0x66 / 255 }
+local BUTTON_RADIUS = 10
+-- How far a button rises under the pointer.
+local HOVER_LIFT = 1
+
 -- The gold primary button (paint.rs `lettered_button`, `ButtonStyle::Primary`): a warm
 -- gradient with a light rim, a darker ledge along its foot and a soft glow, lifted a
--- pixel under the pointer. Returns the button and a function that sets its label.
+-- pixel under the pointer, its glow growing. `icon` names a mark (HudArt) before the
+-- label. Returns the button and a function that sets its label.
 function Parts.primaryButton(
 	parent: Instance,
 	position: Vector2,
@@ -534,7 +574,8 @@ function Parts.primaryButton(
 	text: string,
 	font: Font?,
 	textSize: number?,
-	spacing: number?
+	spacing: number?,
+	icon: string?
 ): (TextButton, (string) -> ())
 	local holder = create("Frame", {
 		BackgroundTransparency = 1,
@@ -542,13 +583,27 @@ function Parts.primaryButton(
 		Size = UDim2.fromOffset(size.X, size.Y),
 		Parent = parent,
 	})
-	HudKit.rect(holder, -6, 2, size.X + 12, size.Y + 12, hex(0xffb21c), 0.12, 16)
+	local function glow(style: { offset: number, blur: number, alpha: number }, lift: number)
+		return HudArt.softShadow(
+			holder,
+			Vector2.new(0, -lift),
+			size,
+			BUTTON_RADIUS,
+			Vector2.new(0, style.offset),
+			style.blur,
+			PRIMARY_GLOW_COLOR,
+			style.alpha
+		)
+	end
+	local restGlow = glow(PRIMARY_GLOW, 0)
+	local hoverGlow = glow(PRIMARY_GLOW_HOVER, HOVER_LIFT)
+	hoverGlow.Visible = false
 	local face = create("Frame", {
 		BackgroundColor3 = HudKit.WHITE,
 		Size = UDim2.fromScale(1, 1),
 		Parent = holder,
 	}, {
-		HudKit.corner(10),
+		HudKit.corner(BUTTON_RADIUS),
 		HudKit.vgradient({
 			{ 0, HudKit.mix(hex(0xffe46e), HudKit.WHITE, 0.6) },
 			{ 1 / size.Y, hex(0xffe46e) },
@@ -558,8 +613,13 @@ function Parts.primaryButton(
 			{ 1, hex(0xc97d0e) },
 		}),
 	})
-	local _, setText =
-		Parts.spacedText(face, font or HudKit.BOLD, textSize or 15, hex(0x1a2233), spacing or 1.5)
+	local ink = hex(0x1a2233)
+	local letterSpacing = spacing or 1.5
+	local row, setText =
+		Parts.spacedText(face, font or HudKit.BOLD, textSize or 15, ink, letterSpacing)
+	if icon then
+		buttonMark(row, icon, ink, letterSpacing)
+	end
 	setText(text)
 	local button = create("TextButton", {
 		AutoButtonColor = false,
@@ -568,23 +628,30 @@ function Parts.primaryButton(
 		Text = "",
 		Parent = holder,
 	})
+	local function hover(on: boolean)
+		face.Position = UDim2.fromOffset(0, if on then -HOVER_LIFT else 0)
+		restGlow.Visible = not on
+		hoverGlow.Visible = on
+	end
 	button.MouseEnter:Connect(function()
-		face.Position = UDim2.fromOffset(0, -1)
+		hover(true)
 	end)
 	button.MouseLeave:Connect(function()
-		face.Position = UDim2.fromOffset(0, 0)
+		hover(false)
 	end)
 	return button, setText
 end
 
--- The secondary button (`ButtonStyle::Secondary`): a faint glass fill inside a blue rim,
--- whiter under the pointer. `icon` names a HudIcons glyph before the label.
+-- The secondary button (`ButtonStyle::Secondary`, or `Danger` when `danger`): a faint
+-- glass fill inside a blue rim (red when it throws progress away), whiter under the
+-- pointer. `icon` names a mark (HudArt) before the label.
 function Parts.secondaryButton(
 	parent: Instance,
 	position: Vector2,
 	size: Vector2,
 	text: string,
-	danger: boolean?
+	danger: boolean?,
+	icon: string?
 ): TextButton
 	local holder = create("Frame", {
 		BackgroundColor3 = HudKit.WHITE,
@@ -592,10 +659,12 @@ function Parts.secondaryButton(
 		Position = UDim2.fromOffset(position.X, position.Y),
 		Size = UDim2.fromOffset(size.X, size.Y),
 		Parent = parent,
-	}, { HudKit.corner(10) })
-	local _, rim = Parts.innerRing(holder, 10)
+	}, { HudKit.corner(BUTTON_RADIUS) })
+	local _, rim = Parts.innerRing(holder, BUTTON_RADIUS)
 	local ink = if danger then hex(0xffb2a7) else hex(0xe6f1f9)
-	local _, setText = Parts.spacedText(holder, HudKit.BOLD, 15, ink, 1.5)
+	local spacing = 1.5
+	local row, setText = Parts.spacedText(holder, HudKit.BOLD, 15, ink, spacing)
+	local mark = if icon then buttonMark(row, icon, ink, spacing) else nil
 	setText(text)
 	local button = create("TextButton", {
 		AutoButtonColor = false,
@@ -606,6 +675,16 @@ function Parts.secondaryButton(
 	})
 	local function paint(hovered: boolean)
 		holder.BackgroundTransparency = 1 - (if hovered then 0.09 else 0.035)
+		-- A secondary button's ink goes white under the pointer; a danger one's stays.
+		local shown = if hovered and not danger then HudKit.WHITE else ink
+		for _, letter in row:GetChildren() do
+			if letter:IsA("TextLabel") then
+				letter.TextColor3 = shown
+			end
+		end
+		if mark then
+			mark.ImageColor3 = shown
+		end
 		if danger then
 			rim(1.5, hex(0xff6f5e), 0.6)
 		elseif hovered then
@@ -774,52 +853,76 @@ local function contactShadow(model: Model, id: string, turn: CFrame)
 	end
 end
 
--- A tank's picture: a clone of a dressed tank of its kind already on the field (the
--- original's meshes, which the server builds), turret straight ahead, posed and framed
--- as the original's render, facing left, or right when `mirrored` (the poster's blue
--- tank). A tank of `team` is preferred. `scale` sizes it in its box as `Art::tank`
--- does: a garage card's (`cardTankScale`) unless given. Returns whether it found one.
-function Parts.fillPreview(
-	viewport: ViewportFrame,
-	id: string,
-	team: number,
-	mirrored: boolean?,
-	strictTeam: boolean?,
-	scale: number?
-): boolean
-	-- A preview of the other team (the first tank of its kind to show up) stands in
-	-- until a tank of `team` exists, and counts as incomplete so callers keep asking.
-	local shown = viewport:FindFirstChildOfClass("Model")
-	if shown and shown:GetAttribute("Team") == team then
-		return true
+-- Where a picture's tank comes from. The original's meshes carry their paint in their
+-- vertex colours, one set of chunks a team (Meshes.Tanks: the Bruiser's hull is chunk
+-- 19 in blue and 30 in red), and a MeshPart's colour only multiplies them, so a red tank
+-- cannot be repainted blue here; nor can the client build a tank, whose mesh bytes stay
+-- in ServerStorage. A picture copies, in order:
+-- 1. the server's dressed template of that kind and team, `ReplicatedStorage.TankPreviews`
+--    `<kind>-<team>`, where the server publishes one;
+-- 2. else a tank of that kind and team the client has seen on the field, kept from the
+--    first sighting, so the respawn picker still shows the player's own after it burns;
+-- 3. else, unless the team is strict, one of the other team, as a stand-in the caller
+--    replaces by asking again.
+local TEMPLATES = "TankPreviews"
+-- How long a newly dressed tank is given for its pieces to arrive before it is copied.
+local DRESS_SETTLE_SECONDS = 1
+
+local TankMeshes = require(Shared:WaitForChild("Meshes"):WaitForChild("Tanks")) :: any
+
+-- Kept copies of dressed tanks at rest, by `<kind>-<team>`.
+local restingCopies: { [string]: Model } = {}
+
+local function copyKey(id: string, team: number): string
+	return id .. "-" .. tostring(team)
+end
+
+-- How many mesh pieces a dressed tank of kind `id` and `team` wears (TankVisuals.dress:
+-- every piece's chunks but the liveries', and one livery's), so a copy waits for all.
+local function dressedPieces(id: string, team: number): number
+	local kinds = TankMeshes.models[id]
+	local model = kinds and kinds[team]
+	if not model then
+		return 0
 	end
-	local folder = workspace:FindFirstChild("Tanks")
-	if not folder then
-		return false
-	end
-	local best: Model? = nil
-	for _, model in folder:GetChildren() do
-		if
-			model:IsA("Model")
-			and model:GetAttribute("Vehicle") == id
-			and model:GetAttribute("Dressed")
-			and not model:GetAttribute("Wreck")
-		then
-			if model:GetAttribute("Team") == team then
-				best = model
-				break
-			elseif best == nil and not strictTeam then
-				best = model
-			end
+	local count, livery = 0, math.huge
+	for _, piece in model do
+		if string.sub(piece.name, 1, 7) == "livery-" then
+			livery = math.min(livery, #piece.chunks)
+		else
+			count += #piece.chunks
 		end
 	end
-	if not best or (shown and best:GetAttribute("Team") ~= team) then
-		return false
+	return count + (if livery == math.huge then 0 else livery)
+end
+
+-- Whether `model` is a dressed tank, alive.
+local function dressed(model: Instance): boolean
+	return model:IsA("Model")
+		and model:GetAttribute("Dressed") == true
+		and not model:GetAttribute("Wreck")
+		and type(model:GetAttribute("Vehicle")) == "string"
+		and type(model:GetAttribute("Team")) == "number"
+end
+
+-- Whether `model`, a dressed tank, wears every piece of its kind yet: only a whole one is
+-- kept for good.
+local function whole(model: Instance): boolean
+	local id, team = model:GetAttribute("Vehicle") :: string, model:GetAttribute("Team") :: number
+	local pieces = 0
+	for _, part in model:GetDescendants() do
+		if part:IsA("MeshPart") then
+			pieces += 1
+		end
 	end
-	if shown then
-		shown:Destroy()
-	end
-	local source = best :: Model
+	return pieces >= dressedPieces(id, team)
+end
+
+-- A copy of a dressed tank at rest: anchored, its joints gone, its turret straight
+-- ahead, and the original model's origin (on the ground under the hull, +Z ahead) at
+-- the world's. Each part moves itself, since a clone of a welded tank does not always
+-- follow `PivotTo` out of the world.
+local function restingCopy(source: Model): Model?
 	local ok, clone = pcall(function()
 		local wasArchivable = source.Archivable
 		source.Archivable = true
@@ -828,7 +931,7 @@ function Parts.fillPreview(
 		return copy
 	end)
 	if not ok or not clone then
-		return false
+		return nil
 	end
 	local hull = clone.PrimaryPart
 	-- The turret as it rests, straight ahead: it and the pieces welded to it turn back
@@ -869,24 +972,146 @@ function Parts.fillPreview(
 	for _, part in onTurret do
 		part.CFrame = straighten * part.CFrame
 	end
-	-- The original model's origin (on the ground under the hull, +Z ahead) to the
-	-- viewport's origin, turned as the card shows the chassis. Each part moves itself,
-	-- since a clone of a welded tank does not always follow `PivotTo` out of the world.
 	local origin = if hull then hull.CFrame * TankModel.modelOrigin(hull) else clone:GetPivot()
-	local yaw = (PORTRAITS[id] or PORTRAITS.Balanced).yaw
-	local turn = CFrame.Angles(0, if mirrored then -yaw else yaw, 0)
-	local toCard = turn * origin:Inverse()
+	local toOrigin = origin:Inverse()
 	for _, part in clone:GetDescendants() do
 		if part:IsA("BasePart") then
-			part.CFrame = toCard * part.CFrame
+			part.CFrame = toOrigin * part.CFrame
 		end
 	end
-	clone.WorldPivot = toCard * clone.WorldPivot
+	clone.WorldPivot = toOrigin * clone.WorldPivot
+	return clone
+end
+
+-- Keeps a resting copy of `model` (a whole tank) unless one of its kind and team is
+-- kept already; returns the kept copy.
+local function remember(model: Model): Model?
+	local key =
+		copyKey(model:GetAttribute("Vehicle") :: string, model:GetAttribute("Team") :: number)
+	local kept = restingCopies[key]
+	if not kept then
+		kept = restingCopy(model)
+		if kept then
+			restingCopies[key] = kept
+		end
+	end
+	return kept
+end
+
+-- Watches the field once, from the first picture on, keeping a copy of each kind and
+-- team as it is first seen dressed.
+local watching = false
+local function watchField()
+	if watching then
+		return
+	end
+	watching = true
+	task.spawn(function()
+		local folder = workspace:WaitForChild("Tanks", math.huge) :: Instance
+		local function consider(model: Instance)
+			task.delay(DRESS_SETTLE_SECONDS, function()
+				if model.Parent == folder and dressed(model) and whole(model) then
+					remember(model :: Model)
+				end
+			end)
+		end
+		local function watch(model: Instance)
+			if model:IsA("Model") then
+				model:GetAttributeChangedSignal("Dressed"):Connect(function()
+					consider(model)
+				end)
+				consider(model)
+			end
+		end
+		folder.ChildAdded:Connect(watch)
+		for _, model in folder:GetChildren() do
+			watch(model)
+		end
+	end)
+end
+
+-- A resting copy of a tank of kind `id` for `team`'s picture, and whether it wears
+-- that team's paint; nil if none is to be had.
+local function previewSource(id: string, team: number, strictTeam: boolean?): (Model?, boolean)
+	local key = copyKey(id, team)
+	local templates = ReplicatedStorage:FindFirstChild(TEMPLATES)
+	local template = templates and templates:FindFirstChild(key)
+	if not restingCopies[key] and template and template:IsA("Model") then
+		local copy = restingCopy(template)
+		if copy then
+			copy:SetAttribute("Team", team)
+			restingCopies[key] = copy
+		end
+	end
+	if restingCopies[key] then
+		return restingCopies[key], true
+	end
+	-- A tank still taking its pieces on shows as it is, but is not kept.
+	local function copyOf(model: Model): Model?
+		return if whole(model) then remember(model) else restingCopy(model)
+	end
+	local folder = workspace:FindFirstChild("Tanks")
+	local stand: Model? = nil
+	for _, model in if folder then folder:GetChildren() else {} do
+		if model:GetAttribute("Vehicle") == id and dressed(model) then
+			if model:GetAttribute("Team") == team then
+				return copyOf(model :: Model), true
+			elseif not stand then
+				stand = model :: Model
+			end
+		end
+	end
+	if strictTeam then
+		return nil, false
+	end
+	local other = restingCopies[copyKey(id, if team == 1 then 2 else 1)]
+	if other then
+		return other, false
+	end
+	return if stand then copyOf(stand) else nil, false
+end
+
+-- A tank's picture: a copy of a dressed tank of its kind in `team`'s paint (see
+-- `previewSource`), turret straight ahead, posed and framed as the original's render,
+-- facing left, or right when `mirrored` (the poster's blue tank). `scale` sizes it in
+-- its box as `Art::tank` does: a garage card's (`cardTankScale`) unless given. Returns
+-- whether it shows the team's own paint; a stand-in of the other team shows meanwhile
+-- unless `strictTeam`, and callers keep asking until it is replaced.
+function Parts.fillPreview(
+	viewport: ViewportFrame,
+	id: string,
+	team: number,
+	mirrored: boolean?,
+	strictTeam: boolean?,
+	scale: number?
+): boolean
+	watchField()
+	local shown = viewport:FindFirstChildOfClass("Model")
+	if shown and shown:GetAttribute("Team") == team then
+		return true
+	end
+	local source, exact = previewSource(id, team, strictTeam)
+	if not source or (shown and not exact) then
+		return false
+	end
+	if shown then
+		shown:Destroy()
+	end
+	local clone = source:Clone()
+	-- Turned as the card shows the chassis.
+	local yaw = (PORTRAITS[id] or PORTRAITS.Balanced).yaw
+	local turn = CFrame.Angles(0, if mirrored then -yaw else yaw, 0)
+	for _, part in clone:GetDescendants() do
+		if part:IsA("BasePart") then
+			part.CFrame = turn * part.CFrame
+		end
+	end
+	clone.WorldPivot = turn * clone.WorldPivot
 	contactShadow(clone, id, turn)
 	clone.Parent = viewport
 	lightPreview(viewport, mirrored == true)
 	frameTank(viewport, id, mirrored == true, scale or Parts.cardTankScale(id))
-	return true
+	return exact
 end
 
 -- Choice cards -------------------------------------------------------------------------
@@ -900,6 +1125,8 @@ export type ChoiceFrame = {
 	glow: Frame,
 	fill: Frame,
 	set: (selected: boolean, hovered: boolean) -> (),
+	-- One colour over the whole fill, unlit.
+	flat: (color: Color3) -> (),
 }
 
 -- A selectable card's frame (setup.rs `choice_frame`): lit glass with a gold glow when
@@ -926,6 +1153,12 @@ local function choiceFrame(outside: Instance, inside: Instance, size: Vector2): 
 			else
 				gradient.Color = ColorSequence.new(cardFill(hovered))
 			end
+		end,
+		-- The fill stays white: the gradient carries the colour, and a UIGradient
+		-- multiplies the frame's own.
+		flat = function(color: Color3)
+			glow.Visible = false
+			gradient.Color = ColorSequence.new(color)
 		end,
 	}
 end
@@ -1021,7 +1254,7 @@ function Parts.mapCard(
 	HudKit.adopt(body, frame)
 	-- The tint from 30% down to half strength at the foot.
 	create("Frame", {
-		BackgroundColor3 = tint,
+		BackgroundColor3 = HudKit.WHITE,
 		Size = UDim2.fromScale(1, 1),
 		Parent = body,
 	}, { HudKit.vgradient({ { 0, tint } }, { { 0, 0 }, { 0.3, 0 }, { 1, 0.5 } }) })
@@ -1073,7 +1306,7 @@ function Parts.mapCard(
 			then { { 0, 1 }, { solid, 1 }, { clear, 0 }, { 1, 0 } }
 			else { { 0, 1 }, { clear, 0 }, { 1, 0 } }
 		create("Frame", {
-			BackgroundColor3 = hex(0x0b1b36),
+			BackgroundColor3 = HudKit.WHITE,
 			Size = UDim2.fromScale(1, 1),
 			Parent = body,
 		}, { HudKit.hgradient({ { 0, hex(0x0b1b36) } }, stops) })
@@ -1167,9 +1400,7 @@ function Parts.mapCard(
 		local hover = hovered and state.enabled
 		local chosen = state.chosen and not state.outOfPlay
 		if state.fixed then
-			choice.set(false, false)
-			choice.glow.Visible = false
-			choice.fill.BackgroundColor3 = CARD_SELECTED
+			choice.flat(CARD_SELECTED)
 		else
 			choice.set(chosen, hover)
 		end
@@ -1265,7 +1496,7 @@ function Parts.battleCard(
 		)
 	end
 	create("Frame", {
-		BackgroundColor3 = hex(0x050c1a),
+		BackgroundColor3 = HudKit.WHITE,
 		Size = UDim2.fromScale(1, 1),
 		Parent = scene,
 	}, { HudKit.vgradient({ { 0, hex(0x050c1a) } }, { { 0, 0 }, { 0.55, 0 }, { 1, 0.6 } }) })

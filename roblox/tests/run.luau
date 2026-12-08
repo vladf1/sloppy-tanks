@@ -526,6 +526,154 @@ test("every house's collapse runs cover its mesh chunks", function()
 	check(houses > 0, "some houses")
 end)
 
+-- Buildings ------------------------------------------------------------------------
+
+-- Rounds of `damage` until a pool of `hp` runs out, each taking `each`.
+local function blowsToLevel(hp: number, each: number): number
+	local blows = 0
+	while hp > 1e-9 and blows < 1000 do
+		hp -= each
+		blows += 1
+	end
+	return blows
+end
+
+test("each round and blast levels a building in as many as the original takes", function()
+	local Buildings = shared("Buildings")
+	local cottage = { kind = "House", hp = 600, x = 0, z = 0, w = 5, d = 6, turn = 0 }
+	local house =
+		{ kind = "House", hp = 600, x = 0, z = 0, w = 7.75, d = 9.25, turn = 0, plan = {} }
+	local tower = { kind = "Tower", hp = 180, x = 0, z = 0, w = 6, d = 5, turn = 0 }
+	for def, counts in
+		{
+			[cottage] = Buildings.LEVELLING.Cottage,
+			[house] = Buildings.LEVELLING.House,
+			[tower] = Buildings.LEVELLING.Tower,
+		}
+	do
+		check(Buildings.levelling(def) == counts, `{def.kind} picks its counts`)
+		for _, weapon in { "Standard", "Spread", "Ricochet", "Piercing" } do
+			local base = Config.Weapons[weapon].damage
+			local each = Buildings.hitDamage(def, weapon, base)
+			check(
+				blowsToLevel(def.hp, each) == counts[weapon],
+				`{def.kind} {weapon}: {blowsToLevel(def.hp, each)} of {counts[weapon]}`
+			)
+			-- A veteran's stronger round takes more.
+			near(Buildings.hitDamage(def, weapon, base * 1.2), each * 1.2, 1e-9, `{weapon} scales`)
+		end
+		-- A rocket bursting on the wall; a mine, a drum and a dying tank a metre off it.
+		local face = def.w / 2
+		for weapon, damage in
+			{
+				Rocket = Config.Weapons.Rocket.damage,
+				Mine = Config.Mine.damage,
+				Drum = Config.Combat.drumDamage,
+				Death = 1,
+			}
+		do
+			local at = if weapon == "Rocket" then face else face + 1
+			local each = Buildings.blastDamage(def, weapon, damage, at, 0) :: number
+			check(
+				blowsToLevel(def.hp, each) == counts[weapon],
+				`{def.kind} {weapon}: {blowsToLevel(def.hp, each)} of {counts[weapon]}`
+			)
+		end
+	end
+	-- Rounds glance off what is not built of parts, and other cover keeps its own damage.
+	local drum = { kind = "Drum", hp = 30, x = 0, z = 0, w = 1, d = 1, turn = 0 }
+	check(Buildings.hitDamage(drum, "Standard", 40) == 40, "a drum takes a round's damage")
+	check(
+		Buildings.blastDamage(drum, "Mine", 100, 1, 0) == nil,
+		"a drum's blast falloff is its own"
+	)
+	for kind, built in
+		{
+			House = true,
+			Tower = true,
+			Timber = true,
+			Cargo = true,
+			Tree = true,
+			Drum = false,
+			Concrete = false,
+			Container = false,
+		}
+	do
+		check(Buildings.isStructure(kind) == built, `{kind} built of parts: {built}`)
+	end
+end)
+
+test("a blast reaches a building by its gap to the turned walls", function()
+	local Buildings = shared("Buildings")
+	local def = { kind = "House", hp = 600, x = 10, z = -4, w = 6, d = 2, turn = math.pi / 2 }
+	-- Turned a quarter, its 6 m width runs along the world's Z.
+	near(Buildings.gap(def, 10, -4), 0, 1e-9, "inside")
+	near(Buildings.gap(def, 10, -4 + 3.5), 0.5, 1e-9, "past the turned width")
+	near(Buildings.gap(def, 10 + 1.5, -4), 0.5, 1e-9, "past the turned depth")
+	near(Buildings.gap(def, 10 + 4, -4 + 7), 5, 1e-9, "off a corner")
+	-- A mine reaches half its blast radius over the walls, falling off evenly; nothing past.
+	local mine = Config.Mine.damage
+	local touching = Buildings.blastDamage(def, "Mine", mine, 11, -4) :: number
+	local far = Buildings.blastDamage(def, "Mine", mine, 11 + 2.84, -4) :: number
+	check(touching > 0 and far > 0 and far < touching * 0.01, `falls off: {touching} to {far}`)
+	check(Buildings.blastDamage(def, "Mine", mine, 11 + 2.86, -4) == 0, "nothing past its reach")
+	-- A drum's blast wave: whole out to a metre, then the inverse square.
+	local drum = Config.Combat.drumDamage
+	local core = Buildings.blastDamage(def, "Drum", drum, 11 + 1, -4) :: number
+	near(Buildings.blastDamage(def, "Drum", drum, 11 + 0.5, -4) :: number, core, 1e-9, "core")
+	near(Buildings.blastDamage(def, "Drum", drum, 11 + 2, -4) :: number, core / 4, 1e-9, "square")
+	check(Buildings.blastDamage(def, "Drum", drum, 11 + 6.01, -4) == 0, "past the drum's reach")
+	-- A dying tank reaches 3 m.
+	check((Buildings.blastDamage(def, "Death", 1, 11 + 2.9, -4) :: number) > 0, "a death 2.9 m off")
+	check(Buildings.blastDamage(def, "Death", 1, 11 + 3.1, -4) == 0, "a death 3.1 m off")
+end)
+
+test("every map's houses and watchtowers fall to rounds as the original's do", function()
+	local Buildings = shared("Buildings")
+	local seen = 0
+	for id, map in Layout.maps do
+		for _, def in map.cover do
+			if def.kind == "House" or def.kind == "Tower" then
+				seen += 1
+				local counts = Buildings.levelling(def)
+				check(counts ~= nil, `{id} {def.kind} has levelling counts`)
+				check(def.hp > 0 and def.hp < math.huge, `{id} {def.kind} is destructible`)
+				if def.kind == "House" then
+					local expected = if id == "Neighborhood"
+						then Buildings.LEVELLING.House
+						else Buildings.LEVELLING.Cottage
+					check(counts == expected, `{id} house at ({def.x}, {def.z}) counts as its kind`)
+				end
+			end
+		end
+	end
+	check(seen > 0, "some buildings")
+	check(Layout.maps.Superstress.rules.debrisBudget == 240, "the Scrap Yard's debris budget")
+	check(Layout.maps.Village.rules.debrisBudget == nil, "the standard debris budget")
+end)
+
+test("every house has wall bodies for its blows to break out", function()
+	if #meshGroups() == 0 then
+		return
+	end
+	for _, file in fs.readDir(MESHES) do
+		local mapId = string.match(file, "^Ruins_(.+)%.luau$")
+		if not mapId then
+			continue
+		end
+		for coverId, house in load(`{MESHES}/{file}`) do
+			local walls = 0
+			for _, body in house.bodies do
+				if body.upright and not body.glass then
+					walls += 1
+				end
+			end
+			-- At least a few, so a house shows its blows before it falls.
+			check(walls >= 4, `{mapId} house {coverId}: {walls} wall bodies`)
+		end
+	end
+end)
+
 -- Battle Setup ---------------------------------------------------------------------
 
 test("battle setup has a card for every map and every bot difficulty", function()
@@ -829,21 +977,427 @@ test("the wreck's flame and column keep the original's sizes", function()
 	near(low, 0.85, 1e-9, "the low column's opacity")
 end)
 
+-- Blasts ---------------------------------------------------------------------------
+
+-- Every puff of `b`, by group, with its start and end (blast seconds).
+local function blastPuffs(BlastLook, b)
+	local groups = {
+		fireball = BlastLook.FIRE_PUFFS,
+		column = BlastLook.SMOKE_PUFFS,
+		skirt = BlastLook.SKIRT_PUFFS,
+	}
+	if b.kind == "Tank" then
+		groups.jet = BlastLook.JET_PUFFS
+	end
+	local puffs = {}
+	for group, count in groups do
+		for j = 1, count do
+			local born, life = BlastLook.span(b, group, j)
+			table.insert(puffs, { group = group, index = j, born = born, ends = born + life })
+		end
+	end
+	return puffs
+end
+
+test("a blast's puffs fit the original's budget and are gone by its lifetime", function()
+	local BlastLook = shared("BlastLook")
+	local dust = BlastLook.linear(BlastLook.LANE_DUST)
+	local functions = {
+		fireball = BlastLook.lobe,
+		column = BlastLook.column,
+		skirt = BlastLook.skirt,
+		jet = BlastLook.jet,
+	}
+	for _, case in { { "Blast", 1, 1 }, { "Tank", 1.2, 2 }, { "Barrel", 0.8, 3 } } do
+		for shape = 1, #BlastLook.SHAPES do
+			local b = BlastLook.new(case[1], case[2], 1.7 + shape, shape, case[3], 1, dust)
+			local puffs = blastPuffs(BlastLook, b)
+			check(#puffs <= BlastLook.PUFFS_PER_BLAST, `{case[1]}: {#puffs} puffs`)
+			for _, puff in puffs do
+				check(
+					puff.ends <= b.look.lifetime + 1e-9,
+					`{case[1]} {puff.group} {puff.index} outlives the blast`
+				)
+				local f = functions[puff.group]
+				check(f(b, puff.index, puff.born) == nil, "not yet born")
+				local mid = f(b, puff.index, (puff.born + puff.ends) / 2)
+				check(mid ~= nil and mid.size > 0, `{puff.group} {puff.index} shows`)
+				check(f(b, puff.index, puff.ends + 1e-9) == nil, "spent")
+			end
+		end
+	end
+	near(#blastPuffs(BlastLook, BlastLook.new("Blast", 1, 0.3, 1, 1, 1, dust)), 25, 0, "a blast")
+	near(#blastPuffs(BlastLook, BlastLook.new("Tank", 1, 0.3, 1, 1, 1, dust)), 28, 0, "a death")
+end)
+
+test("a blast's fire is white-hot at first and cools into soot that climbs away", function()
+	local BlastLook = shared("BlastLook")
+	local b = BlastLook.new("Blast", 1, 2.2, 1, 1, 1, BlastLook.linear(BlastLook.MEADOW_DUST))
+	local first = BlastLook.lobe(b, 1, 0.02) :: any
+	check(first.heat > 1.4, `heat {first.heat} at the flash`)
+	near(BlastLook.fireCover(first.heat), 1, 1e-9, "the fire covers its soot")
+	local later = BlastLook.lobe(b, 1, 0.9) :: any
+	check(later.heat < 0.1, `heat {later.heat} once the fire life is past`)
+	near(BlastLook.fireCover(later.heat), 0, 1e-9, "soot only")
+	check(later.y > first.y, "the soot climbs")
+	-- The white flash core outshines the orange fire, both in display range.
+	local flash = BlastLook.toneMap(BlastLook.FLASH_COLOR)
+	local fire = BlastLook.toneMap(BlastLook.fireRamp(0.5))
+	check(flash[3] > fire[3] and fire[1] > fire[3] * 3, "white flash, orange fire")
+	for _, c in flash do
+		check(c >= 0 and c <= 1, "display range")
+	end
+end)
+
+test("rings spread and vanish on time and a scorch lasts 45 s in a pool of 40", function()
+	local BlastLook = shared("BlastLook")
+	local b = BlastLook.new("Blast", 1, 0.5, 2, 1, 1, BlastLook.linear(BlastLook.SAND_DUST))
+	local early = BlastLook.ring(b, 0.05)
+	local late = BlastLook.ring(b, 0.7)
+	check(early and late and late > early, "the ring spreads")
+	check(BlastLook.ring(b, BlastLook.RING_SECONDS) == nil, "the ring is gone at 0.75 s")
+	local shock, strength = BlastLook.shock(b, 0)
+	near(shock :: number, BlastLook.SHOCK_START, 1e-9, "the shock starts at 0.6 m")
+	near(strength, 1, 1e-9, "at full strength")
+	check(BlastLook.shock(b, BlastLook.SHOCK_SECONDS) == nil, "the shock is gone at 0.42 s")
+	near(BlastLook.SCORCH_LIFETIME, 45, 0, "SCORCH_LIFETIME")
+	near(BlastLook.MAX_SCORCHES, 40, 0, "MAX_SCORCHES")
+	near(BlastLook.scorch(1), 1, 1e-9, "a fresh scorch")
+	near(BlastLook.scorch(45 * 0.55), 1, 1e-9, "full until its fade")
+	check(BlastLook.scorch(40) < 0.2, "nearly faded at 40 s")
+	near(BlastLook.scorch(45), 0, 0, "gone at 45 s")
+	local _, hot = BlastLook.scorch(0.1)
+	local _, cold = BlastLook.scorch(20)
+	check(hot > 0.9 and cold < 1e-3, "the embers cool")
+	near(BlastLook.blastScale(5.3), 5.3 / 5.2, 1e-9, "a rocket's scale")
+	near(BlastLook.blastScale(1), 0.55, 1e-9, "the smallest pop")
+	near(BlastLook.blastScale(9), 1.1, 1e-9, "the largest")
+end)
+
+test("blasts throw each map's own dust", function()
+	local BlastLook = shared("BlastLook")
+	near(BlastLook.groundDust("Village", 0, 20), BlastLook.LANE_DUST, 0, "the middle road")
+	near(BlastLook.groundDust("Village", 20, 20), BlastLook.MEADOW_DUST, 0, "a village meadow")
+	near(BlastLook.groundDust("Harbor", 20, 20), BlastLook.CONCRETE_DUST, 0, "the harbor")
+	near(BlastLook.groundDust("Quarry", 20, 20), BlastLook.SAND_DUST, 0, "the quarry")
+	local senda = shared("NeighborhoodData")
+	local street = senda.streets[1].points[3]
+	near(
+		BlastLook.groundDust("Neighborhood", street[1], street[2], senda),
+		BlastLook.CONCRETE_DUST,
+		0,
+		"a Senda street"
+	)
+	near(BlastLook.groundDust("Neighborhood", 0, 0, senda), BlastLook.MEADOW_DUST, 0, "a lawn")
+end)
+
+-- Tread marks and track dust --------------------------------------------------------
+
+-- Drives a tank along +X at `speed` m/s for `seconds` at `fps`, laying marks.
+local function drive(TrackLook, fps: number, speed: number, seconds: number, scale: number)
+	local pose = TrackLook.newPose(0, 0, math.pi / 2)
+	local laid = {}
+	for i = 1, math.floor(seconds * fps) do
+		TrackLook.stamp(pose, speed * i / fps, 0, math.pi / 2, scale, false, function(x, z, angle)
+			table.insert(laid, { x = x, z = z, angle = angle })
+		end)
+	end
+	return laid
+end
+
+test("tread marks are laid in pairs, evenly spaced at any frame rate", function()
+	local TrackLook = shared("TrackLook")
+	local scale = Config.VehicleScale.Balanced
+	local slow = drive(TrackLook, 30, 6, 2, scale)
+	local fast = drive(TrackLook, 120, 6, 2, scale)
+	local expected = 2 * math.floor(12 / (TrackLook.SPACING * scale))
+	near(#slow, expected, 2, "marks at 30 fps")
+	near(#fast, #slow, 2, "the same marks at 120 fps")
+	-- Each pair straddles the hull's line a track either side, behind its middle.
+	for i = 1, #fast - 3, 2 do
+		local a, b = fast[i], fast[i + 1]
+		near(math.abs(a.z - b.z), 2 * TrackLook.TRACK_SIDE * scale, 1e-9, "the tracks' gap")
+		near(fast[i + 2].x - a.x, TrackLook.SPACING * scale, 1e-6, "the spacing")
+	end
+	near(fast[1].x, (TrackLook.SPACING - TrackLook.MARK_BEHIND) * scale, 1e-6, "behind")
+	near(TrackLook.markStrength(TrackLook.FULL_SECONDS), 1, 1e-9, "full for 4 s")
+	near(TrackLook.markStrength(TrackLook.TRACK_LIFETIME), 0, 1e-9, "gone at 24 s")
+end)
+
+test("a still, teleported or airborne tank lays no marks", function()
+	local TrackLook = shared("TrackLook")
+	local laid = 0
+	local function lay()
+		laid += 1
+	end
+	local pose = TrackLook.newPose(0, 0, 0)
+	for _ = 1, 60 do
+		TrackLook.stamp(pose, 0, 0, 0, 1, false, lay)
+	end
+	near(laid, 0, 0, "standing still")
+	TrackLook.stamp(pose, 0, 20, 0, 1, false, lay)
+	near(laid, 0, 0, "a teleport")
+	TrackLook.stamp(pose, 0, 21, 0, 1, true, lay)
+	near(laid, 0, 0, "airborne")
+	TrackLook.stamp(pose, 0, 22, 0, 1, false, lay)
+	check(laid > 0, "driving again")
+end)
+
+test("track dust leaves the trailing end of both tracks and follows the map", function()
+	local TrackLook = shared("TrackLook")
+	check(TrackLook.dustLook("Neighborhood") == nil, "Senda's lawns raise none")
+	check(TrackLook.dustLook("StressTest") == nil, "the Stress Grid's grass raises none")
+	local quarry = TrackLook.dustLook("Quarry") :: any
+	check(quarry.gravel and quarry.spacing == 1.0, "the quarry's dust and gravel")
+	local function stir(speed: number): ({ any }, number)
+		local look = TrackLook.dustLook("Village") :: any
+		local pose = TrackLook.newPose(0, 0, 0)
+		local puffs = {}
+		local chips = 0
+		local dt = 1 / 60
+		for i = 1, 60 do
+			TrackLook.stir(
+				pose,
+				0,
+				speed * i * dt,
+				0,
+				0,
+				speed,
+				dt,
+				1,
+				"Balanced",
+				false,
+				look,
+				function()
+					return true
+				end,
+				function(x, z, vx, vz)
+					table.insert(puffs, { x = x, z = z, vx = vx, vz = vz })
+				end,
+				function()
+					chips += 1
+				end
+			)
+		end
+		return puffs, chips
+	end
+	local forward, chips = stir(8)
+	check(#forward > 4, `{#forward} puffs driving forward`)
+	near(chips, 0, 0, "no gravel off the quarry")
+	local left, right = 0, 0
+	for _, puff in forward do
+		-- Behind the hull: the rear of the tracks, drifting back and out.
+		check(puff.vz < 0, "drifting back")
+		if puff.x > 0 then
+			left += 1
+		else
+			right += 1
+		end
+	end
+	check(left > 0 and right > 0, "from both tracks")
+	local reverse = stir(-8)
+	check(#reverse > 4 and reverse[1].vz > 0, "the front's dust in reverse")
+	local crawl = stir(1)
+	near(#crawl, 0, 0, "too slow to raise dust")
+end)
+
 -- Atmosphere -----------------------------------------------------------------------
 
-test("first person takes the calibrated level haze, overhead the thinned share", function()
+test("both cameras take the overhead's thinned haze; the far haze is baked", function()
 	local Look = shared("Look")
 	local overhead = Look.atmosphere("Village", 0)
 	local seated = Look.atmosphere("Village", 1)
 	-- Pine Village's haze over 200 m: near layer 0.207, far layer 0.237, together 0.395,
-	-- of which Roblox's Atmosphere takes the calibrated 0.3.
-	near(seated.density, 0.395 * 0.3, 0.001, "seated density")
-	near(overhead.density, seated.density * 0.3, 1e-9, "overhead density")
-	near(seated.haze, 0.6, 1e-9, "seated haze (mist 0.2)")
-	near(overhead.haze, 0.18, 1e-9, "overhead haze")
-	local half = Look.atmosphere("Village", 0.5)
-	near(half.density, (overhead.density + seated.density) / 2, 1e-9, "the flight lerps")
+	-- of which Roblox's Atmosphere takes the calibrated 0.3 of the steep ray's 0.3.
+	near(overhead.density, 0.395 * 0.3 * 0.3, 0.001, "overhead density")
+	near(seated.density, overhead.density, 1e-9, "seated density")
+	near(overhead.haze, 0.18, 1e-9, "overhead haze (mist 0.2)")
 	check(seated.color == overhead.color and seated.decay == overhead.decay, "same tints")
+end)
+
+test("the sky's faces carry the original's gradient, pale at the horizon", function()
+	local Look = shared("Look")
+	local function bytes(c: Color3): (number, number, number)
+		return math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255)
+	end
+	-- Pine Village's sky tone-mapped, before the grade: the horizon's pale blue-white
+	-- and, 25 degrees up, a clear mid blue (the original's frames sample about
+	-- 190,212,240 just over its first-person horizon, graded).
+	local r, g, b = bytes(Look.skyColor("Village", 0))
+	check(
+		math.abs(r - 209) <= 2 and math.abs(g - 223) <= 2 and math.abs(b - 233) <= 2,
+		`horizon {r},{g},{b}`
+	)
+	r, g, b = bytes(Look.skyColor("Village", math.sin(math.rad(25))))
+	check(
+		math.abs(r - 118) <= 2 and math.abs(g - 165) <= 2 and math.abs(b - 222) <= 2,
+		`25 degrees {r},{g},{b}`
+	)
+	check(Look.skyColor("Village", -0.5) == Look.skyColor("Village", 0), "below the horizon")
+	-- A side face rises from the horizon at its middle row to its top; the top face is
+	-- the zenith at its centre.
+	local size = 8
+	local side = Look.skyFace("Village", "side", size)
+	local function green(face: buffer, row: number, column: number): number
+		return buffer.readu8(face, (row * size + column) * 4 + 1)
+	end
+	check(green(side, 0, 4) < green(side, 3, 4), "the side face darkens upward")
+	check(green(side, size - 1, 4) == green(side, size - 2, 4), "below the horizon is flat")
+	local top = Look.skyFace("Village", "up", size)
+	check(green(top, 4, 4) <= green(top, 0, 0), "the top face's centre is the deepest")
+end)
+
+-- Stats for nerds ------------------------------------------------------------------
+
+test("stats for nerds lists the original's sections, every row explained", function()
+	local NerdRows = shared("NerdRows")
+	local titles = {}
+	for _, section in NerdRows.sections({}) do
+		table.insert(titles, section.title)
+		local seen = {}
+		for _, row in section.rows do
+			check(row.label ~= "" and row.hint ~= "", `{section.title} row {row.label}`)
+			check(not seen[row.label], `{row.label} appears once in {section.title}`)
+			seen[row.label] = true
+			-- Nothing measured yet reads as a dash, not as zero.
+			check(row.value == "—" or row.label == "Connection", `{row.label}: {row.value}`)
+		end
+	end
+	check(
+		table.concat(titles, ",") == "Performance,Network,Physics,Render,Battle,Configuration",
+		table.concat(titles, ",")
+	)
+	check(NerdRows.FOLDED.Configuration and not NerdRows.FOLDED.Performance, "folded")
+end)
+
+test("stats for nerds averages frames and formats its numbers as the original", function()
+	local NerdRows = shared("NerdRows")
+	local average = NerdRows.average(nil, 1 / 30)
+	near(average, 1 / 30, 1e-12, "the first frame starts the average")
+	for _ = 1, 400 do
+		average = NerdRows.average(average, 1 / 60)
+	end
+	local rows = NerdRows.sections({ fps = 1 / average, tanksAlive = 9, tanks = 12 })
+	check(rows[1].rows[1].value == "60", `FPS {rows[1].rows[1].value}`)
+	check(rows[1].rows[2].value == "16.7 ms", `interval {rows[1].rows[2].value}`)
+	check(NerdRows.grouped(12408) == "12,408", NerdRows.grouped(12408))
+	check(NerdRows.pair(9, 12) == "9 / 12" and NerdRows.pair(nil, 12) == "—", "pairs")
+	check(NerdRows.millis(3.4, 2) == "3.40 ms" and NerdRows.millis(12.5) == "13 ms", "millis")
+end)
+
+-- Menu backdrops -------------------------------------------------------------------
+
+-- A client module that reaches the shared ones through ReplicatedStorage.Shared: its
+-- `game` finds them by name, as `shared` loads them.
+local function client(name: string): any
+	local before = GLOBALS.game
+	GLOBALS.game = {
+		GetService = function()
+			return {
+				WaitForChild = function()
+					return {
+						WaitForChild = function(_, module: string)
+							return { __module = `{ROOT}/src/shared/{module}.luau` }
+						end,
+					}
+				end,
+			}
+		end,
+	}
+	local module = load(`{ROOT}/src/client/{name}.luau`)
+	GLOBALS.game = before
+	return module
+end
+
+-- A picture's texel (column, row from 0) as 0-255 channels.
+local function texel(image, column: number, row: number): (number, number, number, number)
+	local at = (row * image.width + column) * 4
+	return buffer.readu8(image.pixels, at),
+		buffer.readu8(image.pixels, at + 1),
+		buffer.readu8(image.pixels, at + 2),
+		buffer.readu8(image.pixels, at + 3)
+end
+
+test("a soft shadow is solid inside, clear outside and half strength on its edge", function()
+	local BackdropArt = client("BackdropArt")
+	-- egui keeps a blur under the rect's smaller side.
+	near(BackdropArt.shadowBlur(300, 48, 60), 47.9, 1e-9, "clamped blur")
+	near(BackdropArt.shadowBlur(300, 48, 36), 36, 1e-9, "kept blur")
+	local image = BackdropArt.softShadow(400, 200, 10, 40)
+	local _, _, _, middle = texel(image, image.width // 2, image.height // 2)
+	local _, _, _, corner = texel(image, 0, 0)
+	check(middle == 255, `middle {middle}`)
+	check(corner == 0, `corner {corner}`)
+	-- The rect's left edge lies half a blur in from the picture's: half strength there.
+	local edgeColumn = math.floor(20 / 440 * image.width)
+	local _, _, _, edge = texel(image, edgeColumn, image.height // 2)
+	near(edge, 128, 40, "edge strength")
+	check(
+		image.width <= BackdropArt.MOST_TEXELS and image.height <= BackdropArt.MOST_TEXELS,
+		"size"
+	)
+end)
+
+test("a dialog's vignette darkens from its middle toward its corners", function()
+	local BackdropArt = client("BackdropArt")
+	local stops = { { 0, 0x071224, 0.24 }, { 1, 0x030812, 0.77 } }
+	local image = BackdropArt.wash(64, 0.7, 0.7, stops, true)
+	local _, _, _, middle = texel(image, 32, 32)
+	local _, _, _, corner = texel(image, 0, 0)
+	near(middle, 0.24 * 255, 4, "middle")
+	-- A corner lies just past the radii (0.7 of the screen from its middle each way).
+	near(corner, 0.77 * 255, 2, "corner")
+	-- A radial gradient is clear past its last stop; a vignette holds it.
+	local radial =
+		BackdropArt.wash(64, 0.5, 0.5, { { 0, 0x3a050c, 0.33 }, { 0.7, 0x3a050c, 0 } }, false)
+	local r, g, b, a = texel(radial, 32, 32)
+	check(a > 80 and r == 0x3a and g == 0x05 and b == 0x0c, `radial middle {r},{g},{b},{a}`)
+	local _, _, _, outside = texel(radial, 0, 32)
+	check(outside == 0, `radial outside {outside}`)
+end)
+
+test("the setup backdrop's land fills its ridges and stays within an EditableImage", function()
+	local BackdropArt = client("BackdropArt")
+	local scale = 0.25
+	local land = BackdropArt.land(scale)
+	check(land.top <= 519 and land.top > 519 - 1 / scale, `land top {land.top}`)
+	local covered = 0
+	for _, tile in land.tiles do
+		check(tile.image.width <= BackdropArt.MOST_TEXELS, "tile width")
+		covered += tile.width
+	end
+	near(covered, BackdropArt.LAND_VIEW.X, 1 / scale, "the tiles span the view")
+	-- The view's foot is the near ridge's solid colour, and the sky shows above a peak.
+	local image = land.tiles[1].image
+	local r, g, b, a = texel(image, image.width // 2, image.height - 1)
+	check(a == 255 and r == 0x0a and g == 0x12 and b == 0x22, `foot {r},{g},{b},{a}`)
+	local _, _, _, sky = texel(image, math.floor(20 * scale), 0)
+	check(sky == 0, `sky {sky}`)
+	-- The left tank on watch (#070d19) stands on the near ridge.
+	local tank =
+		{ texel(image, math.floor(130 * scale), math.floor((742 + 45 - land.top) * scale)) }
+	check(
+		tank[1] == 0x07 and tank[2] == 0x0d and tank[3] == 0x19,
+		`tank {tank[1]},{tank[2]},{tank[3]}`
+	)
+end)
+
+test("the setup floor fades in from the horizon and stops at the screen's foot", function()
+	local BackdropArt = client("BackdropArt")
+	local width, height = 1280, 800
+	local lines = BackdropArt.floorLines(width, height)
+	check(#lines > 10, `{#lines} lines`)
+	for _, line in lines do
+		check(line.from.Y >= height * BackdropArt.FLOOR_HORIZON - 1, "below the horizon")
+		check(line.to.Y <= height + 1, "above the foot")
+		check(#line.fades <= 20, "a gradient's keypoints")
+		for index, fade in line.fades do
+			check(fade[2] <= BackdropArt.FLOOR_LINE_ALPHA + 1e-9, "faint")
+			if index > 1 then
+				check(fade[1] > line.fades[index - 1][1], "rising shares")
+			end
+		end
+	end
 end)
 
 -- Run ------------------------------------------------------------------------------

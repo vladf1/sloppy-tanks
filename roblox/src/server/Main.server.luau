@@ -15,7 +15,9 @@ local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
+local ServerStats = require(script.Parent.ServerStats)
 local Tanks = require(script.Parent.Tanks)
+local TankModel = require(Shared.TankModel)
 local TankVisuals = require(Shared.TankVisuals)
 local Weapons = require(script.Parent.Weapons)
 
@@ -23,6 +25,33 @@ Players.CharacterAutoLoads = false
 -- Clients keep their loading view (ReplicatedFirst Loading) up until this turns true:
 -- the first round's map, the tanks and the supply drops are built from the original's
 -- meshes first, together, so no one sees the stand-in parts they replace.
+-- One dressed tank of every kind in every team's paint, `ReplicatedStorage.TankPreviews`
+-- `<kind>-<team>`, for the menus' pictures: the paint is baked into each team's meshes,
+-- whose bytes stay on the server, so a client cannot paint or build one itself.
+local function publishTankPreviews()
+	local folder = Instance.new("Folder")
+	folder.Name = "TankPreviews"
+	for kind in Config.Vehicles do
+		for team in Config.Teams do
+			local model = TankModel.build(kind, team, Vector3.new(0, -500, 0), 0)
+			model.Name = kind .. "-" .. tostring(team)
+			-- A player's tank wears the crew livery.
+			model:SetAttribute("OwnerUserId", -1)
+			TankVisuals.dress(model)
+			for _, part in model:GetDescendants() do
+				if part:IsA("BasePart") then
+					part.Anchored = true
+					part.CanCollide = false
+					part.CanQuery = false
+					part.CanTouch = false
+				end
+			end
+			model.Parent = folder
+		end
+	end
+	folder.Parent = ReplicatedStorage
+end
+
 ReplicatedStorage:SetAttribute("WorldReady", false)
 Tanks.init()
 do
@@ -32,6 +61,7 @@ do
 	end
 	task.spawn(function()
 		TankVisuals.prepare(Tanks.folder)
+		publishTankPreviews()
 		built()
 	end)
 	task.spawn(function()
@@ -47,6 +77,7 @@ do
 	end
 end
 Match.init()
+ServerStats.start()
 ReplicatedStorage:SetAttribute("WorldReady", true)
 
 local Input = Net.remote("Input")
@@ -146,6 +177,7 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 end)
 
 RunService.Heartbeat:Connect(function(dt: number)
+	local stepStarted = os.clock()
 	dt = math.min(dt, 1 / 20)
 	Match.step(dt)
 	local playing = Match.phase() == "playing"
@@ -165,4 +197,5 @@ RunService.Heartbeat:Connect(function(dt: number)
 	Tanks.step(dt)
 	Weapons.step(dt, playing)
 	Pickups.step(dt)
+	ServerStats.recordStep(os.clock() - stepStarted)
 end)

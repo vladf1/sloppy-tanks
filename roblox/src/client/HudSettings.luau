@@ -20,6 +20,7 @@ local UserInputService = game:GetService("UserInputService")
 local Catalog = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Catalog"))
 
 local Controls = require(script.Parent.Controls)
+local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudKit = require(script.Parent.HudKit)
 local Parts = require(script.Parent.HudSetupParts)
 
@@ -477,18 +478,17 @@ function HudSettings.build(parent: Instance): Settings
 	local controlWidth = math.min(376, width * 0.61)
 	local controlLeft = side + width - controlWidth
 
-	-- The arena stays readable behind the dialog, softened (`dim_backdrop`); it takes the
-	-- clicks meant for the sheet under it.
+	-- The arena stays readable behind the dialog, blurred and darkest at the edges
+	-- (`dim_backdrop`); it takes the clicks meant for the sheet under it.
 	local backdrop = create("TextButton", {
 		Name = "SettingsBackdrop",
 		AutoButtonColor = false,
-		BackgroundColor3 = hex(0x050c1a),
-		BackgroundTransparency = 0.45,
 		Size = UDim2.fromScale(1, 1),
 		Text = "",
 		Visible = false,
 		Parent = parent,
 	})
+	HudBackdrop.dim(backdrop)
 	local frame = create("Frame", {
 		Name = "Settings",
 		AnchorPoint = Vector2.new(0.5, 0.5),

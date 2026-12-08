@@ -46,6 +46,9 @@ local READOUT_NUMBER_LEFT = 26
 local READOUT_ICON_RISE = 2.5
 local READOUT_MAX_SIZE = 21
 local READOUT_MAX_GAP = 5
+-- The boxes the number and the maximum stand in: wider than any hull's digits and
+-- taller than Oswald's line box at the number's size, which HudKit makes 1.48 of it.
+local READOUT_BOX = Vector2.new(120, 56)
 -- Below this share of its hull the panel warns (feedback.rs `CRITICAL_HULL`).
 HudPanel.CRITICAL_HULL = 0.25
 -- The ammunition notice's gap over the plate and how long it shows (feedback.rs).
@@ -416,8 +419,9 @@ local function buildTab(parent: Instance, kind: string, order: number)
 		Size = UDim2.fromScale(1, 0.5),
 		Parent = tab,
 	})
+	-- White under the wash's gradient, whose colour multiplies the frame's.
 	create("Frame", {
-		BackgroundColor3 = color,
+		BackgroundColor3 = HudKit.WHITE,
 		Position = UDim2.fromOffset(0, 6),
 		Size = UDim2.new(1, 0, 1, -6),
 		Parent = tab,
@@ -625,50 +629,56 @@ function HudPanel.build(parent: Instance): Panel
 		20,
 		HudKit.HEALTHY
 	)
-	local readout = create("Frame", {
-		AnchorPoint = Vector2.new(0, 1),
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(left + READOUT_NUMBER_LEFT, middle + READOUT_NUMBER_DROP + 1.5),
-		Size = UDim2.fromOffset(110, 44),
-		Parent = frame,
-	}, {
-		create("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
-			VerticalAlignment = Enum.VerticalAlignment.Bottom,
-			Padding = UDim.new(0, READOUT_MAX_GAP),
-			SortOrder = Enum.SortOrder.LayoutOrder,
-		}),
-	})
+	-- The number and the maximum stand on their feet (`Align2::LEFT_BOTTOM`), the number's
+	-- `READOUT_NUMBER_DROP` and the maximum's `READOUT_MAX_DROP` under the middle, which
+	-- puts both on one baseline; the maximum starts `READOUT_MAX_GAP` past the number's
+	-- end. Fixed boxes, bottom-aligned, so HudKit's fit stands the type on the original's
+	-- baseline (a box sized to its text would ignore that padding and ride up).
+	local numberLeft = left + READOUT_NUMBER_LEFT
 	local number = HudKit.shadowed({
-		LayoutOrder = 1,
-		AutomaticSize = Enum.AutomaticSize.XY,
-		Size = UDim2.new(),
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromOffset(numberLeft, middle + READOUT_NUMBER_DROP),
+		Size = UDim2.fromOffset(READOUT_BOX.X, READOUT_BOX.Y),
 		FontFace = HudKit.DISPLAY,
 		TextSize = READOUT_SIZE,
 		TextColor3 = HudKit.WHITE,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Bottom,
 		Text = "100",
-		Parent = readout,
-	})
-	local maxHolder = create("Frame", {
-		LayoutOrder = 2,
-		AutomaticSize = Enum.AutomaticSize.XY,
-		BackgroundTransparency = 1,
-		Size = UDim2.new(),
-		Parent = readout,
-	}, {
-		create("UIPadding", {
-			PaddingBottom = UDim.new(0, READOUT_NUMBER_DROP - READOUT_MAX_DROP),
-		}),
+		Parent = frame,
 	})
 	local maximum = HudKit.shadowed({
-		AutomaticSize = Enum.AutomaticSize.XY,
-		Size = UDim2.new(),
+		AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromOffset(numberLeft, middle + READOUT_MAX_DROP),
+		Size = UDim2.fromOffset(READOUT_BOX.X, READOUT_BOX.Y),
 		FontFace = HudKit.DISPLAY,
 		TextSize = READOUT_MAX_SIZE,
 		TextColor3 = hex(0xb9cadd),
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Bottom,
 		Text = "/ 100",
-		Parent = maxHolder,
+		Parent = frame,
 	})
+	-- `shadowed` returns the type; its parent is the shadow that carries the place.
+	local maximumShadow = maximum.Parent :: TextLabel
+	local numberWidths: { [string]: number } = {}
+	local measuring: { [string]: boolean } = {}
+	-- The number's width as Roblox draws it. Measuring yields the first time it meets a
+	-- text, which the frame's update must not, so it runs beside it and the drawn
+	-- type's own bounds stand in until it lands.
+	local function numberWidth(text: string): number
+		local known = numberWidths[text]
+		if known then
+			return known
+		end
+		if not measuring[text] then
+			measuring[text] = true
+			task.spawn(function()
+				numberWidths[text] = HudKit.textWidth(text, HudKit.DISPLAY, READOUT_SIZE)
+			end)
+		end
+		return numberWidths[text] or number.TextBounds.X
+	end
 
 	-- The segmented hull bar: the fill drops at once; a ghost trails it to show the chunk.
 	local barTop = top + INNER.Y - 9
@@ -887,6 +897,11 @@ function HudPanel.build(parent: Instance): Panel
 		local maxText = "/ " .. tostring(math.floor(state.maxHp + 0.5))
 		if maximum.Text ~= maxText then
 			maximum.Text = maxText
+		end
+		local maxLeft = numberLeft + numberWidth(hp) + READOUT_MAX_GAP
+		local maxPlace = maximumShadow.Position
+		if maxPlace.X.Offset ~= maxLeft then
+			maximumShadow.Position = UDim2.fromOffset(maxLeft, maxPlace.Y.Offset)
 		end
 		local ink = if tone == "healthy" then HudKit.WHITE else HudKit.mix(HudKit.WHITE, ramp, 0.72)
 		if tone == "critical" and state.playing then

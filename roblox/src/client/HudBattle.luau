@@ -17,6 +17,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Catalog = require(Shared:WaitForChild("Catalog"))
 local Config = require(Shared:WaitForChild("Config"))
 
+local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudKit = require(script.Parent.HudKit)
 local Parts = require(script.Parent.HudSetupParts)
 
@@ -615,8 +616,10 @@ local function tabs(
 			local measured = Parts.textWidth(text, HudKit.BOLD, 13.5)
 			tab.Size = UDim2.fromOffset(measured + spacing, TAB_HEIGHT)
 		end)
+		-- White under the gradient, which carries the colour: a UIGradient multiplies
+		-- the frame's own colour, so gold under gold would draw gold squared.
 		local wash = create("Frame", {
-			BackgroundColor3 = HudKit.GOLD,
+			BackgroundColor3 = HudKit.WHITE,
 			Size = UDim2.fromScale(1, 1),
 			Parent = tab,
 		}, { HudKit.vgradient({ { 0, HudKit.GOLD } }, { { 0, 0 }, { 0.2, 0 }, { 1, 0.15 } }) })
@@ -663,18 +666,17 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 	local side, top, bottom = PADDING[1], PADDING[2], PADDING[3]
 	local width = WIDTH - 2 * side
 
-	-- The battle shows through, softened (`dim_backdrop`); it takes the clicks around the
-	-- sheet, so none fires the gun on the field under it.
+	-- The battle shows through, blurred and darkest at the edges (`dim_backdrop`); it
+	-- takes the clicks around the sheet, so none fires the gun on the field under it.
 	local backdrop = create("TextButton", {
 		Name = "BattleBackdrop",
 		AutoButtonColor = false,
 		Text = "",
-		BackgroundColor3 = hex(0x050c1a),
-		BackgroundTransparency = 0.45,
 		Size = UDim2.fromScale(1, 1),
 		Visible = false,
 		Parent = parent,
 	})
+	HudBackdrop.dim(backdrop)
 	local frame = create("Frame", {
 		Name = "BattleSheet",
 		AnchorPoint = Vector2.new(0.5, 0.5),
@@ -775,7 +777,8 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		Vector2.new(side, y),
 		Vector2.new(END_WIDTH, BUTTON_HEIGHT),
 		"END BATTLE",
-		true
+		true,
+		"end"
 	)
 	HudKit.rect(
 		content,
@@ -786,17 +789,24 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		hex(0x9fd0ff),
 		0.18
 	)
-	local resume = Parts.primaryButton(
-		content,
-		Vector2.new(resumeLeft, y),
-		Vector2.new(resumeWidth, BUTTON_HEIGHT),
-		"RESUME"
-	)
+	-- SETTINGS before RESUME, as the original paints them: the gold glow lies over it.
 	local settingsButton = Parts.secondaryButton(
 		content,
 		Vector2.new(resumeLeft + resumeWidth + ACTION_GAP, y),
 		Vector2.new(secondaryWidth, BUTTON_HEIGHT),
-		"SETTINGS"
+		"SETTINGS",
+		false,
+		"sliders"
+	)
+	local resume = Parts.primaryButton(
+		content,
+		Vector2.new(resumeLeft, y),
+		Vector2.new(resumeWidth, BUTTON_HEIGHT),
+		"RESUME",
+		nil,
+		nil,
+		nil,
+		"resume"
 	)
 	local height = y + BUTTON_HEIGHT + bottom
 	frame.Size = UDim2.fromOffset(WIDTH, height)

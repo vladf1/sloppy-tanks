@@ -18,6 +18,7 @@ local Controls = require(script.Parent.Controls)
 local Effects = require(script.Parent.Effects)
 local FirstPerson = require(script.Parent.FirstPerson)
 local Hud = require(script.Parent.Hud)
+local HudNerds = require(script.Parent.HudNerds)
 local WorldHud = require(script.Parent.WorldHud)
 
 local player = Players.LocalPlayer
@@ -96,11 +97,13 @@ do
 end
 
 Hud.init()
+HudNerds.init()
 Effects.init()
 Camera.init()
 WorldHud.init()
 
 RunService.Heartbeat:Connect(function(dt: number)
+	local updateStarted = os.clock()
 	if not ownAlive() then
 		local found = findOwnTank()
 		if found and found.PrimaryPart then
@@ -142,6 +145,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 		end
 	end
 	Hud.update(own, dt)
+	HudNerds.recordUpdate(os.clock() - updateStarted)
 end)
 
 -- Turrets are drawn by each client: its own from local input, so aiming never waits

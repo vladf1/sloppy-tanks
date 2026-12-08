@@ -1,6 +1,7 @@
 -- What the client draws from the server's events: rounds in flight (flown locally from
--- their launch, corrected at each bounce), muzzle flashes, explosions, breaking cover,
--- burning wrecks and pickup puffs. Everything here is cosmetic; nothing feeds back.
+-- their launch, corrected at each bounce), muzzle flashes, explosions (Blasts.luau),
+-- breaking cover, burning wrecks and pickup puffs; and, from the tanks it sees, their
+-- tread marks and dust (Tracks.luau). Everything here is cosmetic; nothing feeds back.
 
 local Debris = game:GetService("Debris")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -11,8 +12,10 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
 
+local Blasts = require(script.Parent.Blasts)
 local Camera = require(script.Parent.Camera)
 local Sounds = require(script.Parent.Sounds)
+local Tracks = require(script.Parent.Tracks)
 local WreckFires = require(script.Parent.WreckFires)
 
 local M = Config.M
@@ -35,7 +38,6 @@ local flights: { [number]: Flight } = {}
 local folder: Folder
 
 local FIRE_COLOR = Color3.fromRGB(255, 170, 60)
-local SMOKE_COLOR = Color3.fromRGB(70, 66, 62)
 local DUST_COLOR = Color3.fromRGB(150, 132, 104)
 
 local function effectPart(props: { [string]: any }): Part
@@ -94,73 +96,6 @@ local function burst(
 	emitter.Parent = anchor
 	emitter:Emit(options.count)
 	Debris:AddItem(anchor, options.lifetime.Max + 0.2)
-end
-
-local function fireball(position: Vector3, radius: number)
-	local ball = effectPart({
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.one * radius * 0.4,
-		CFrame = CFrame.new(position),
-		Color = FIRE_COLOR,
-		Transparency = 0.05,
-	})
-	local grow = TweenService:Create(
-		ball,
-		TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		{
-			Size = Vector3.one * radius * 1.1,
-			Transparency = 1,
-			Color = Color3.fromRGB(255, 90, 30),
-		}
-	)
-	grow:Play()
-	Debris:AddItem(ball, 0.4)
-	local light = Instance.new("PointLight")
-	light.Color = FIRE_COLOR
-	light.Range = radius * 2
-	light.Brightness = 3
-	light.Parent = ball
-	burst(position, {
-		color = ColorSequence.new(Color3.fromRGB(255, 200, 90), Color3.fromRGB(230, 80, 20)),
-		count = 14,
-		size = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, radius * 0.25),
-			NumberSequenceKeypoint.new(1, 0),
-		}),
-		speed = NumberRange.new(radius * 1.5, radius * 3),
-		lifetime = NumberRange.new(0.25, 0.45),
-		light = 1,
-		drag = 4,
-	})
-	-- Smoke rises and drifts; it does not tremble.
-	burst(position, {
-		color = ColorSequence.new(SMOKE_COLOR, Color3.fromRGB(120, 116, 110)),
-		count = 10,
-		size = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, radius * 0.35),
-			NumberSequenceKeypoint.new(1, radius * 0.9),
-		}),
-		speed = NumberRange.new(radius * 0.4, radius * 1.0),
-		lifetime = NumberRange.new(1.4, 2.4),
-		transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.3),
-			NumberSequenceKeypoint.new(1, 1),
-		}),
-		acceleration = Vector3.new(0.4 * M, 1.4 * M, 0),
-		drag = 2,
-	})
-	-- A scorch on the ground that fades.
-	local scorch = effectPart({
-		Shape = Enum.PartType.Cylinder,
-		Size = Vector3.new(0.05, radius * 1.2, radius * 1.2),
-		CFrame = CFrame.new(position.X, 0.06, position.Z) * CFrame.Angles(0, 0, math.pi / 2),
-		Color = Color3.fromRGB(30, 28, 26),
-		Material = Enum.Material.SmoothPlastic,
-		Transparency = 0.35,
-	})
-	TweenService:Create(scorch, TweenInfo.new(6, Enum.EasingStyle.Linear), { Transparency = 1 })
-		:Play()
-	Debris:AddItem(scorch, 6.1)
 end
 
 -- Shell tracers (crates/render/src/effects/tracers.rs): a streak in the firing team's
@@ -344,12 +279,12 @@ end
 local handlers = {}
 
 function handlers.explosion(event)
-	fireball(event.position, event.radius)
+	Blasts.explosion(event)
 	Sounds.play("explosion", event.position)
 end
 
 function handlers.tankDeath(event)
-	fireball(event.position + Vector3.new(0, 0.6 * M, 0), 4 * M)
+	Blasts.tankDeath(event)
 	WreckFires.start(event)
 	Sounds.play("tankDeath", event.position)
 end
@@ -594,6 +529,8 @@ function Effects.init()
 	folder.Name = "Effects"
 	folder.Parent = workspace
 	WreckFires.init(folder)
+	Blasts.init(folder)
+	Tracks.init(folder)
 
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
 		local part, tail, tailLength = flightPart(shot.weapon, shot.team)

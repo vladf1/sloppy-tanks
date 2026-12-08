@@ -494,6 +494,11 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 		killerBot = killer and killer.isBot,
 		victimBot = victim.isBot,
 	})
+	-- The hull blowing up tears the buildings beside it (damage.rs, the death structure
+	-- blast): a watchtower's leg, a cottage's wall.
+	if Tanks.position(victim) then
+		Arena.blastBuildings(position, "Death", 1, { owner = killer, weapon = "Death" })
+	end
 	-- The clients' fire follows the wreck the model becomes.
 	local model = victim.model
 	Effect:FireAllClients({

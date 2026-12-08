@@ -42,8 +42,35 @@ local OWN_KILL_POP = {
 	curve = { 0.2, 1.4, 0.4, 1.0 },
 }
 
+-- The newest row stays a little brighter for a few seconds (`feed_brightness`, the
+-- page's `feed-recent`): its own colours times `factor` until `hold`, easing out to
+-- plain by `ending` (seconds) on a curve close to CSS `ease-out`.
+local FEED_RECENT = { factor = 1.3, hold = 1.44, ending = 3.2, easing = 1.7 }
+
 local SIDE_COLORS = { hex(0x3d9cff), hex(0xff4d63) }
 local NEUTRAL = hex(0xc9b994)
+local ROW_TOP = hex(0x1f2735)
+local ROW_BASE = hex(0x11161f)
+
+-- The newest row's brightness `age` seconds after it arrived.
+local function recentBrightness(age: number): number
+	local recent = FEED_RECENT
+	if age >= recent.ending then
+		return 1
+	end
+	local share = math.max((age - recent.hold) / (recent.ending - recent.hold), 0)
+	local eased = 1 - (1 - share) ^ recent.easing
+	return recent.factor + (1 - recent.factor) * eased
+end
+
+-- `color` under CSS `filter: brightness(factor)` (hud.rs `brighten`): each channel
+-- scaled, up to full.
+local function brighten(color: Color3, factor: number): Color3
+	local function channel(value: number): number
+		return math.min(math.floor(value * 255 * factor + 0.5), 255)
+	end
+	return Color3.fromRGB(channel(color.R), channel(color.G), channel(color.B))
+end
 
 export type Entry = {
 	killer: string,
@@ -64,7 +91,8 @@ end
 
 -- A name and, for a bot, its muted tag (`paint::bot_tag`), laid out in a row from its
 -- anchor: right-aligned for the killer, whose tag sits between the name and the icon,
--- left-aligned for the victim. `ink` is nil for the drop shadow's copy.
+-- left-aligned for the victim. `ink` is nil for the drop shadow's copy. Returns the
+-- name's label.
 local function nameRow(
 	parent: Instance,
 	anchor: Vector2,
@@ -74,7 +102,7 @@ local function nameRow(
 	ink: Color3?,
 	opacity: number,
 	room: number
-)
+): TextLabel
 	local row = create("Frame", {
 		AnchorPoint = Vector2.new(if rightAligned then 1 else 0, 0.5),
 		BackgroundTransparency = 1,
@@ -93,7 +121,7 @@ local function nameRow(
 		}),
 	})
 	local tagWidth = if bot then 26 else 0
-	create("TextLabel", {
+	local label = create("TextLabel", {
 		LayoutOrder = 1,
 		AutomaticSize = Enum.AutomaticSize.X,
 		BackgroundTransparency = 1,
@@ -136,11 +164,18 @@ local function nameRow(
 			Parent = row,
 		})
 	end
-	return row
+	return label
 end
 
--- One row, `index` from the top.
-local function buildRow(parent: Instance, entry: Entry, index: number, width: number): Frame
+-- One row, `index` from the top, and how to light it: the newest row brightens its own
+-- colours (hud.rs `lit`), never a wash over them; the drop shadows, the bot tags and the
+-- white hairline stay as they are, as `brighten` leaves them.
+local function buildRow(
+	parent: Instance,
+	entry: Entry,
+	index: number,
+	width: number
+): (Frame, (number) -> ())
 	local top = (index - 1) * (ROW_HEIGHT + ROW_GAP)
 	local holder = create("Frame", {
 		Name = "Row" .. index,
@@ -155,49 +190,59 @@ local function buildRow(parent: Instance, entry: Entry, index: number, width: nu
 	local to = sideColor(entry.victimTeam)
 	local own = entry.ownKill or entry.ownDeath
 	local frame = if entry.ownDeath then hex(0xff5d70) else HudKit.GOLD
-	if own then
-		HudKit.rect(holder, -3, -3, width + 6, ROW_HEIGHT + 6, frame, 0.18, 5)
-	end
-	local base = hex(0x11161f)
-	local topColor = if own then HudKit.mix(hex(0x1f2735), frame, 0.24) else hex(0x1f2735)
+	-- A gradient's colours multiply its frame's: each team's wash is a frame of its
+	-- colour under a gradient of alphas alone, and the plate a white frame under the
+	-- plate's colours.
+	local glow = if own
+		then HudKit.rect(holder, -3, -3, width + 6, ROW_HEIGHT + 6, frame, 0.18, 5)
+		else nil
+	local plateGradient = HudKit.vgradient({ { 0, ROW_TOP } })
 	create("Frame", {
 		BackgroundColor3 = HudKit.WHITE,
 		Size = UDim2.fromScale(1, 1),
 		Parent = holder,
-	}, {
-		HudKit.vgradient({ { 0, topColor }, { if own then 0.85 else 1, base }, { 1, base } }),
-	})
-	create("Frame", {
+	}, { plateGradient })
+	local fromWash = create("Frame", {
 		BackgroundColor3 = from,
 		Size = UDim2.fromScale(1, 1),
 		Parent = holder,
-	}, { HudKit.hgradient({ { 0, from } }, { { 0, 0.3 }, { 0.4, 0 }, { 1, 0 } }) })
-	create("Frame", {
+	}, {
+		create("UIGradient", {
+			Transparency = HudKit.alphas({ { 0, 0.3 }, { 0.4, 0 }, { 1, 0 } }),
+		}),
+	})
+	local toWash = create("Frame", {
 		BackgroundColor3 = to,
 		Size = UDim2.fromScale(1, 1),
 		Parent = holder,
-	}, { HudKit.hgradient({ { 0, to } }, { { 0, 0 }, { 0.6, 0 }, { 1, 0.3 } }) })
+	}, {
+		create("UIGradient", {
+			Transparency = HudKit.alphas({ { 0, 0 }, { 0.6, 0 }, { 1, 0.3 } }),
+		}),
+	})
 	local edge = if own then 7 else 5
-	HudKit.rect(holder, 0, 0, edge, ROW_HEIGHT, from)
-	HudKit.rect(holder, width - edge, 0, edge, ROW_HEIGHT, to)
+	local fromEdge = HudKit.rect(holder, 0, 0, edge, ROW_HEIGHT, from)
+	local toEdge = HudKit.rect(holder, width - edge, 0, edge, ROW_HEIGHT, to)
 	HudKit.rect(holder, edge, 0, width - 2 * edge, 1, HudKit.WHITE, 0.15)
-	if own then
+	local frameStroke = if own then HudKit.stroke(frame, 2) else nil
+	if frameStroke then
 		-- A 2 px frame inside the row's edge.
 		create("Frame", {
 			BackgroundTransparency = 1,
 			Position = UDim2.fromOffset(2, 2),
 			Size = UDim2.new(1, -4, 1, -4),
 			Parent = holder,
-		}, { HudKit.corner(1), HudKit.stroke(frame, 2) })
+		}, { HudKit.corner(1), frameStroke })
 	end
 	local opacity = if own then 1 else ROW_OPACITY[math.min(index, #ROW_OPACITY)]
 	local room = (width - 32 - 26 - 16) / 2
 	local middle = Vector2.new(width / 2, ROW_HEIGHT / 2)
 	local killerInk = if entry.ownKill then HudKit.GOLD_HOT else HudKit.WHITE
 	local victimInk = if entry.ownDeath then hex(0xff9aa5) else HudKit.WHITE
+	local killerName: TextLabel, victimName: TextLabel
 	for _, shadow in { true, false } do
 		local drop = Vector2.new(0, if shadow then 1 else 0)
-		nameRow(
+		local killerLabel = nameRow(
 			holder,
 			middle + Vector2.new(-21, 0) + drop,
 			true,
@@ -207,7 +252,7 @@ local function buildRow(parent: Instance, entry: Entry, index: number, width: nu
 			opacity,
 			room
 		)
-		nameRow(
+		local victimLabel = nameRow(
 			holder,
 			middle + Vector2.new(21, 0) + drop,
 			false,
@@ -217,16 +262,39 @@ local function buildRow(parent: Instance, entry: Entry, index: number, width: nu
 			opacity,
 			room
 		)
+		if not shadow then
+			killerName, victimName = killerLabel, victimLabel
+		end
 	end
-	HudIcons.make(
-		holder,
-		HudIcons.cause(entry.weapon),
-		middle,
-		22,
-		if own then HudKit.WHITE else hex(0xb9cbe0),
-		opacity
-	)
-	return holder
+	local iconInk = if own then HudKit.WHITE else hex(0xb9cbe0)
+	local icon = HudIcons.make(holder, HudIcons.cause(entry.weapon), middle, 22, iconInk, opacity)
+
+	local function light(brightness: number)
+		local function lit(color: Color3): Color3
+			return brighten(color, brightness)
+		end
+		local litFrame = lit(frame)
+		local base = lit(ROW_BASE)
+		local topColor = if own then HudKit.mix(lit(ROW_TOP), litFrame, 0.24) else lit(ROW_TOP)
+		plateGradient.Color =
+			HudKit.colors({ { 0, topColor }, { if own then 0.85 else 1, base }, { 1, base } })
+		fromWash.BackgroundColor3 = lit(from)
+		toWash.BackgroundColor3 = lit(to)
+		fromEdge.BackgroundColor3 = lit(from)
+		toEdge.BackgroundColor3 = lit(to)
+		if glow and frameStroke then
+			glow.BackgroundColor3 = litFrame
+			frameStroke.Color = litFrame
+		end
+		killerName.TextColor3 = lit(killerInk)
+		victimName.TextColor3 = lit(victimInk)
+		-- The viewer's own row keeps its icon white.
+		if not own then
+			HudIcons.tint(icon, lit(iconInk), opacity)
+		end
+	end
+	light(1)
+	return holder, light
 end
 
 -- The newest row's scale `age` seconds in (hud.rs `feed_entrance`).
@@ -248,6 +316,9 @@ export type Feed = {
 	frame: Frame,
 	entries: { Entry },
 	rows: { Frame },
+	-- The newest row's lighting and the brightness it was last lit at.
+	lightNewest: ((number) -> ())?,
+	newestBrightness: number,
 	width: number,
 }
 
@@ -260,16 +331,30 @@ function HudFeed.build(parent: Instance): Feed
 		Size = UDim2.fromOffset(HudFeed.WIDTH, HudFeed.LINES * (ROW_HEIGHT + ROW_GAP)),
 		Parent = parent,
 	})
-	return { frame = frame, entries = {}, rows = {}, width = HudFeed.WIDTH }
+	return {
+		frame = frame,
+		entries = {},
+		rows = {},
+		lightNewest = nil,
+		newestBrightness = 1,
+		width = HudFeed.WIDTH,
+	}
 end
 
+-- Rows are built plain; `update` lights the newest.
 local function rebuild(feed: Feed)
 	for _, row in feed.rows do
 		row:Destroy()
 	end
 	table.clear(feed.rows)
+	feed.lightNewest = nil
+	feed.newestBrightness = 1
 	for index, entry in feed.entries do
-		feed.rows[index] = buildRow(feed.frame, entry, index, feed.width)
+		local row, light = buildRow(feed.frame, entry, index, feed.width)
+		feed.rows[index] = row
+		if index == 1 then
+			feed.lightNewest = light
+		end
 	end
 end
 
@@ -281,8 +366,8 @@ function HudFeed.add(feed: Feed, entry: Entry)
 	rebuild(feed)
 end
 
--- Ages the rows out, grows the newest in and follows the column's width. `lines` caps
--- the rows shown (first person keeps two, hud.rs `kill_feed`).
+-- Ages the rows out, grows and lights the newest and follows the column's width.
+-- `lines` caps the rows shown (first person keeps two, hud.rs `kill_feed`).
 function HudFeed.update(feed: Feed, now: number, width: number, lines: number?)
 	local changed = math.abs(width - feed.width) > 0.5
 	feed.width = width
@@ -305,6 +390,12 @@ function HudFeed.update(feed: Feed, now: number, width: number, lines: number?)
 	if newest and row then
 		local scale = row:FindFirstChild("Entrance") :: UIScale
 		scale.Scale = entrance(now - newest.born, newest.ownKill)
+		local brightness = recentBrightness(now - newest.born)
+		local light = feed.lightNewest
+		if light and brightness ~= feed.newestBrightness then
+			feed.newestBrightness = brightness
+			light(brightness)
+		end
 	end
 end
 
@@ -320,11 +411,12 @@ export type Toast = {
 
 -- The toast's place: centred, 150 px down, on a band that fades at both ends.
 function HudFeed.toast(parent: Instance): Toast
-	-- The band is sized to its text each frame (`TOAST_PADDING` round it).
+	-- The band is sized to its text each frame (`TOAST_PADDING` round it). White under
+	-- its gradient, whose colour multiplies the frame's.
 	local band = create("Frame", {
 		Name = "Toast",
 		AnchorPoint = Vector2.new(0.5, 0),
-		BackgroundColor3 = hex(0x08142a),
+		BackgroundColor3 = HudKit.WHITE,
 		Position = UDim2.new(0.5, 0, 0, 150),
 		Size = UDim2.fromOffset(200, 34),
 		Visible = false,

@@ -13,6 +13,13 @@
 -- so everything above the plinth comes down; the ruin blocks nothing (it neither
 -- collides nor stops shells, as a dead cover does not), and the fallen pieces, in the
 -- Debris collision group, never block a tank.
+--
+-- Before it falls a house shows the blows it took (`strike`): at its first damage its
+-- drawn mesh gives way to its bodies standing in place (the same look), and as its hit
+-- points go the wall bodies nearest each blow shatter out of it, glass with them, so
+-- that by the time it falls about as much of its walls is gone as the original's
+-- cottage has lost when it counts as levelled. Its roof stays on until then, as the
+-- original's does over a holed wall.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -21,8 +28,10 @@ local TweenService = game:GetService("TweenService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local MeshData = require(Shared.MeshData)
+local Net = require(Shared.Net)
 
 local M = Config.M
+local Effect = Net.remote("Effect")
 
 local HouseCollapse = {}
 
@@ -68,6 +77,15 @@ local TIMBER = PhysicalProperties.new(0.35, 0.7, 0.05, 1, 1)
 local BRICK = PhysicalProperties.new(0.8, 0.8, 0.02, 1, 1)
 -- How far a clearing piece sinks as it fades (m).
 local SINK = 0.4
+-- A blow breaks the wall bodies within an HE shell's burst of it (HE_BLAST_RADIUS, m),
+-- the nearest first, and shatters the glass there.
+local STRIKE_REACH = 1.4
+-- The share of its parts a cottage has lost when it counts as levelled (house_structure.rs
+-- LEVELLED: under 45% stand): a house down to no hit points has lost this share of its
+-- wall bodies to the blows before it falls.
+local LOST_WHEN_LEVELLED = 0.55
+-- Blows landing while a house's bodies are still being built, kept to show once they are.
+local MAX_WAITING = 24
 
 type BodyInfo = {
 	first: number,
@@ -97,9 +115,21 @@ type Fallen = {
 	clearing: boolean,
 }
 
+-- A house's bodies standing in place of its drawn mesh once it took damage (`strike`),
+-- for the model they stand in: the parts of each body by index, the bodies its blows
+-- broke out, and the blows that landed while they were being built.
+type Standing = {
+	model: Instance,
+	pieces: { [number]: { BasePart } }?,
+	broken: { [number]: boolean },
+	waiting: { { at: Vector3, lost: number } },
+	splitting: boolean,
+}
+
 local building: { [string]: { done: boolean, templates: Templates?, waiting: { thread } } } = {}
 local fallen: { Fallen } = {}
 local ruins: { [any]: { BasePart } } = setmetatable({}, { __mode = "k" }) :: any
+local standing: { [any]: Standing } = setmetatable({}, { __mode = "k" }) :: any
 local clock = 0
 
 local function houseData(mapId: string, coverId: number): HouseData?
@@ -215,6 +245,160 @@ local function templates(mapId: string, coverId: number): Templates?
 	return out
 end
 
+-- The bodies house `cover`'s blows broke out of it before it fell.
+local function brokenBodies(cover: any): { [number]: boolean }
+	local state = standing[cover]
+	return if state and state.model == cover.model then state.broken else {}
+end
+
+-- How far `point` lies from `part`'s box (studs).
+local function gapTo(part: BasePart, point: Vector3): number
+	local relative = part.CFrame:PointToObjectSpace(point)
+	local half = part.Size / 2
+	local outside = Vector3.new(
+		math.max(0, math.abs(relative.X) - half.X),
+		math.max(0, math.abs(relative.Y) - half.Y),
+		math.max(0, math.abs(relative.Z) - half.Z)
+	)
+	return outside.Magnitude
+end
+
+-- Stands house `model`'s bodies where its drawn mesh was, in its place: the same look,
+-- each body now its own parts.
+local function split(state: Standing, made: Templates)
+	local model = state.model
+	for _, child in model:GetDescendants() do
+		if child:IsA("MeshPart") and child.Transparency < 1 then
+			child:Destroy()
+		end
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "Bodies"
+	local pieces: { [number]: { BasePart } } = {}
+	for body, items in made do
+		local parts = {}
+		for _, item in items do
+			item.part.CFrame = item.cframe
+			item.part.CollisionGroup = "Cover"
+			item.part.Parent = folder
+			table.insert(parts, item.part)
+		end
+		pieces[body] = parts
+	end
+	folder.Parent = model
+	state.pieces = pieces
+end
+
+-- Shatters body `body` out of the standing house.
+local function shatter(state: Standing, body: number, color: Color3)
+	local parts = (state.pieces :: { [number]: { BasePart } })[body]
+	state.broken[body] = true
+	if not parts or #parts == 0 then
+		return
+	end
+	local center = Vector3.zero
+	for _, part in parts do
+		center += part.Position
+		part:Destroy()
+	end
+	Effect:FireAllClients({
+		kind = "break",
+		position = center / #parts,
+		cover = "House",
+		color = color,
+	})
+end
+
+-- A blow at `at` on a standing house that has lost `lost` of its hit points: the wall
+-- bodies nearest it shatter until the share broken keeps up with what it lost, and the
+-- glass in reach goes with them.
+local function breakNear(cover: any, state: Standing, data: HouseData, at: Vector3, lost: number)
+	local pieces = state.pieces :: { [number]: { BasePart } }
+	local walls, broken = 0, 0
+	local near: { { body: number, gap: number } } = {}
+	for body, info in data.bodies do
+		local parts = pieces[body]
+		if not parts or not (info.upright or info.glass) then
+			continue
+		end
+		if not info.glass then
+			walls += 1
+			if state.broken[body] then
+				broken += 1
+			end
+		end
+		if state.broken[body] then
+			continue
+		end
+		local gap = math.huge
+		for _, part in parts do
+			gap = math.min(gap, gapTo(part, at))
+		end
+		if gap < STRIKE_REACH * M then
+			table.insert(near, { body = body, gap = gap })
+		end
+	end
+	table.sort(near, function(a, b)
+		return a.gap < b.gap
+	end)
+	local due = math.floor(walls * math.clamp(lost, 0, 1) * LOST_WHEN_LEVELLED) - broken
+	local shattered = false
+	for _, candidate in near do
+		local glass = data.bodies[candidate.body].glass
+		if glass then
+			if shattered or due > 0 then
+				shatter(state, candidate.body, cover.def.color)
+			end
+		elseif due > 0 then
+			shatter(state, candidate.body, cover.def.color)
+			due -= 1
+			shattered = true
+		end
+	end
+end
+
+-- A blow at `at` (studs) on house `cover`, standing with `lost` of its hit points gone,
+-- shows on it: its first stands its bodies in place of its drawn mesh (once they are
+-- built; the blows before then show as they are), and each breaks out the wall nearest it
+-- as the house's hit points go.
+function HouseCollapse.strike(mapId: string, cover: any, at: Vector3, lost: number)
+	local data = houseData(mapId, cover.id)
+	local model = cover.model
+	if not data or not cover.alive or model:GetAttribute("Dressed") ~= true then
+		return
+	end
+	-- Blows land at shell height or on the ground; the walls are met at shell height.
+	at = Vector3.new(at.X, math.max(at.Y, Config.Combat.shellHeight), at.Z)
+	local state = standing[cover]
+	if not state or state.model ~= model then
+		state = { model = model, pieces = nil, broken = {}, waiting = {}, splitting = false }
+		standing[cover] = state
+	end
+	local current = state :: Standing
+	if current.pieces then
+		breakNear(cover, current, data, at, lost)
+		return
+	end
+	if #current.waiting < MAX_WAITING then
+		table.insert(current.waiting, { at = at, lost = lost })
+	end
+	if current.splitting then
+		return
+	end
+	current.splitting = true
+	task.spawn(function()
+		local made = templates(mapId, cover.id)
+		if not made or standing[cover] ~= current or not cover.alive or not model.Parent then
+			return
+		end
+		split(current, made)
+		for _, blow in current.waiting do
+			breakNear(cover, current, data, blow.at, blow.lost)
+		end
+		current.waiting = {}
+	end)
+end
+
 local function live(): number
 	local count = 0
 	for _, piece in fallen do
@@ -255,9 +439,9 @@ local function clear(piece: Fallen)
 	end)
 end
 
--- Makes room for `count` more bodies under MAX_FRAGMENTS: the oldest clear first.
-local function makeRoom(count: number)
-	local excess = live() + count - MAX_FRAGMENTS
+-- Makes room for `count` more bodies under `budget`: the oldest clear first.
+local function makeRoom(count: number, budget: number)
+	local excess = live() + count - budget
 	for _, piece in fallen do
 		if excess <= 0 then
 			break
@@ -280,6 +464,9 @@ export type Options = {
 	ruins: Instance,
 	-- The level's keeper for fallen pieces, if it has one (Arena.Theme.retireDebris).
 	retire: ((pieces: { BasePart }, lifetime: number) -> ())?,
+	-- The level's debris budget in fallen bodies, if not the standard MAX_FRAGMENTS (the
+	-- Scrap Yard's is three times it).
+	budget: number?,
 }
 
 -- Brings house `options.cover` down (yields until its bodies are built). Returns false,
@@ -327,14 +514,17 @@ function HouseCollapse.collapse(options: Options): boolean
 	table.insert(ruin, plinth)
 	ruins[cover] = ruin
 
-	-- With too little room left, a house lands in its coarse bodies.
+	-- With too little room left, a house lands in its coarse bodies. What its blows broke
+	-- out before it fell is gone already.
+	local broken = brokenBodies(cover)
+	local budget = options.budget or MAX_FRAGMENTS
 	local count = 0
 	for body, info in data.bodies do
-		if made[body] and not info.glass then
+		if made[body] and not info.glass and not broken[body] then
 			count += 1
 		end
 	end
-	local coarse = live() + count > MAX_FRAGMENTS
+	local coarse = live() + count > budget
 	local groups: { [number]: { BasePart } } = {}
 	local order: { number } = {}
 	for body, info in data.bodies do
@@ -342,7 +532,7 @@ function HouseCollapse.collapse(options: Options): boolean
 		if not items then
 			continue
 		end
-		if info.glass then
+		if info.glass or broken[body] then
 			-- Glass does not come down whole: it shatters as it loses its seat.
 			for _, item in items do
 				item.part:Destroy()
@@ -363,7 +553,8 @@ function HouseCollapse.collapse(options: Options): boolean
 			table.insert(list, part)
 		end
 	end
-	makeRoom(#order)
+	makeRoom(#order, budget)
+	standing[cover] = nil
 	options.model:Destroy()
 
 	local middle = Vector3.new(cover.def.x * M, 0, cover.def.z * M)
@@ -451,6 +642,7 @@ end
 
 -- Removes a house's ruin (its cover is raised again, the Scrap Yard's rebuilding).
 function HouseCollapse.clear(cover: any)
+	standing[cover] = nil
 	local ruin = ruins[cover]
 	if ruin then
 		ruins[cover] = nil

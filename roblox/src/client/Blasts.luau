@@ -1,0 +1,708 @@
+-- Fiery blasts (rockets, mines, drums, intercepted shells) and tank deaths, ported from
+-- crates/render's effects/explosions.rs; BlastLook.luau holds the rules and numbers. A
+-- white flash core and orange bloom, a fireball of lobes that burst out, cool from
+-- white through orange into soot and climb away on their own heat, smoke rolling up off
+-- its top, the ground's dust racing out low, a hot shockwave and a dusty ring over the
+-- ground, a scorch that cools and fades over 45 s, and the blast's light on everything
+-- round it. A tank's death adds its ammunition cooking off up the turret ring.
+--
+-- The original rebuilds every puff each frame from its analytic path; here each puff is
+-- one particle (a few overlapping for smoke) emitted when the puff is born and riding an
+-- attachment the blast moves along that same path every frame, its size, density and
+-- colour over its life sampled from the same functions into its emitter's sequences.
+-- Decals on flat parts stand in for the ground decals. Blasts are pooled (at most
+-- MAX_EXPLOSIONS rigs, the oldest reused) and so are scorches (MAX_SCORCHES); a new
+-- round clears them. No camera shake or pause anywhere here.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local BlastLook = require(Shared.BlastLook)
+local Config = require(Shared.Config)
+
+local GroundHeight = require(script.Parent.GroundHeight)
+
+local M = Config.M
+local Blasts = {}
+
+-- Roblox's own soft cloud (alpha up to about 0.33, lumpy) for smoke and dust, its soft
+-- round glow (alpha 0.86 at its heart, gone by 0.6 of its half-width) for fire, flashes
+-- and the scorch's charred heart, and its soft ring for the ground rings.
+local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+local GLOW_TEXTURE = "rbxasset://textures/particles/explosion01_implosion_main.dds"
+local RING_TEXTURE = "rbxasset://textures/particles/explosion01_shockwave_main.dds"
+-- The textures' densest alpha, which a fully opaque particle or decal shows.
+local SMOKE_ALPHA = 0.33
+local GLOW_ALPHA = 0.86
+local RING_ALPHA = 0.34
+-- Smoke and dust puffs emit this many overlapping particles, turned at random, so a
+-- billow reaches the original's density (1 - (1 - 0.33)² = 0.55 at most) and its lumps
+-- differ from its neighbour's.
+local SMOKE_LAYERS = 2
+-- A puff of radius r fills to its rim at about 0.87 r (the puff shader's rim); the
+-- cloud texture's density reaches 0.75 and the glow's 0.5 of their half-widths.
+local PUFF_RIM = 0.87
+local SMOKE_REACH = 0.75
+local FIRE_REACH = 0.5
+-- A glow sprite's particle is as wide as the sprite: the glow texture's falloff stands
+-- in for the sprite's own.
+local GLOW_SPREAD = 1
+-- The ring texture is densest this share of its half-width out (measured).
+local RING_TEXTURE_PEAK = 0.43
+-- Particles lie on their emitters' attachments, which the blast moves; puffs turn this
+-- slowly (degrees/s): smoke drifts and rises, it never trembles.
+local PUFF_SPIN = 8
+-- Fire draws over the soot it turns into, unlit, with a little glow.
+local FIRE_Z_OFFSET = 0.3
+local FIRE_LIGHT_EMISSION = 0.3
+-- The shares of a puff's life its sequences are sampled at: dense early, where the fire
+-- burns out within a few tenths of a second.
+local KEY_COUNT = 14
+local KEYS = table.create(KEY_COUNT)
+for i = 0, KEY_COUNT - 1 do
+	KEYS[i + 1] = (i / (KEY_COUNT - 1)) ^ 2
+end
+-- Roblox's PointLight has no physical units: brightness per unit of the original's light
+-- intensity (as WreckFires' firelight, 2 for 13), and its range (studs, at most 60).
+local LIGHT_PER_INTENSITY = 2 / 13
+local LIGHT_RANGE = math.min(BlastLook.BLAST_LIGHT_DISTANCE * M, 60)
+-- Ground decals' thickness (studs) and how much higher (studs) each newer scorch lies
+-- than the one before it, cycling through the pool, so overlapping scorches never fight.
+local DECAL_THICKNESS = 0.05
+local SCORCH_STEP = 0.0005
+-- The scorch (blast_ring.wgsl kind 2): its charred heart (the glow texture across this
+-- share of its diameter, soot black, densest at its middle), the rim of thrown dirt in
+-- the ground's dust and the soot rays blown out across the whole of it, and the embers
+-- cooling in a ring round the heart. Linear colours.
+local SCORCH_HEART = 0.85
+local SCORCH_SOOT = { 0.02, 0.017, 0.014 }
+local SCORCH_RAYS = { 0.06, 0.047, 0.036 }
+local SCORCH_RAY_ALPHA = 0.2
+local SCORCH_DIRT_ALPHA = 0.16
+local SCORCH_DIRT_SHADE = 0.8
+local SCORCH_EMBERS = 0.6
+local EMBER_ALPHA = 0.3
+local EMBER_COOL = { 1.1, 0.1, 0.02 }
+local EMBER_HOT = { 3.2, 0.95, 0.15 }
+-- The rings' densities against their textures' (the dust ring's clumpy band peaks at
+-- 0.48 × its clumps; the shock's crest at 0.55, frayed), the shock's pale crest and its
+-- hot front's colour.
+local RING_OPACITY = 0.31
+local SHOCK_OPACITY = 0.38
+local SHOCK_HOT = { 1.6, 0.75, 0.28 }
+-- How strongly fire lights the smoke over it from below, averaged over the puff (its
+-- lower half, through the noise).
+local UNDERGLOW_SHARE = 0.25
+
+local function color3(linearColor: { number }): Color3
+	local r, g, b = BlastLook.toSrgb(linearColor)
+	return Color3.new(r, g, b)
+end
+
+local function hexColor(hex: number): Color3
+	return Color3.fromRGB(
+		bit32.extract(hex, 16, 8),
+		bit32.extract(hex, 8, 8),
+		bit32.extract(hex, 0, 8)
+	)
+end
+
+-- A transparency that shows `opacity` through `layers` particles of a texture whose
+-- densest alpha is `alpha`.
+local function transparency(opacity: number, alpha: number, layers: number): number
+	local each = 1 - (1 - math.clamp(opacity, 0, 0.999)) ^ (1 / layers)
+	return math.clamp(1 - each / alpha, 0, 1)
+end
+
+type Slot = {
+	group: string,
+	index: number,
+	at: Attachment,
+	soot: ParticleEmitter,
+	fire: ParticleEmitter?,
+	-- When (blast time) it is born and how long it lives; whether it has been emitted.
+	born: number,
+	life: number,
+	emitted: boolean,
+	used: boolean,
+}
+
+type Rig = {
+	anchor: Part,
+	slots: { Slot },
+	glowAt: Attachment,
+	flash: ParticleEmitter,
+	bloom: ParticleEmitter,
+	lightAt: Attachment,
+	light: PointLight,
+	ring: Part,
+	ringDecal: Decal,
+	shock: Part,
+	shockDecal: Decal,
+	blast: BlastLook.Blast?,
+	age: number,
+	lifetime: number,
+	-- When it went off (for reuse, oldest first).
+	started: number,
+}
+
+type Scorch = {
+	part: Part,
+	heart: Texture,
+	rays: Texture,
+	dirt: Texture,
+	embers: Texture,
+	age: number,
+	-- The last strengths written, to skip unchanged writes.
+	shown: number,
+	shownEmbers: number,
+}
+
+local folder: Instance
+local rigs: { Rig } = {}
+local scorches: { Scorch } = {}
+local scorchCursor = 1
+local scorchSequence = 0
+local clock = 0
+local random = Random.new()
+local lastShape = 0
+local tankSequence = 0
+local barrelSequence = 0
+local lastPhase: string? = nil
+local senda: any? = nil
+
+local function flatPart(name: string): Part
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Transparency = 1
+	p.Size = Vector3.new(1, DECAL_THICKNESS, 1)
+	p.Parent = folder
+	return p
+end
+
+local function emitter(parent: Instance, texture: string, lit: boolean): ParticleEmitter
+	local e = Instance.new("ParticleEmitter")
+	e.Enabled = false
+	e.Texture = texture
+	e.LockedToPart = true
+	e.Speed = NumberRange.new(0)
+	e.Rotation = NumberRange.new(0, 360)
+	e.RotSpeed = NumberRange.new(-PUFF_SPIN, PUFF_SPIN)
+	e.LightInfluence = if lit then 1 else 0
+	e.Parent = parent
+	return e
+end
+
+local function makeRig(): Rig
+	local anchor = flatPart("Blast")
+	anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+	local slots = {}
+	local function add(group: string, count: number, fiery: boolean)
+		for j = 1, count do
+			local at = Instance.new("Attachment")
+			at.Parent = anchor
+			local fire = if fiery then emitter(at, GLOW_TEXTURE, false) else nil
+			if fire then
+				fire.ZOffset = FIRE_Z_OFFSET
+				fire.LightEmission = FIRE_LIGHT_EMISSION
+			end
+			table.insert(slots, {
+				group = group,
+				index = j,
+				at = at,
+				soot = emitter(at, SMOKE_TEXTURE, true),
+				fire = fire,
+				born = 0,
+				life = 0,
+				emitted = true,
+				used = false,
+			})
+		end
+	end
+	add("fireball", BlastLook.FIRE_PUFFS, true)
+	add("column", BlastLook.SMOKE_PUFFS, false)
+	add("skirt", BlastLook.SKIRT_PUFFS, false)
+	add("jet", BlastLook.JET_PUFFS, true)
+	local glowAt = Instance.new("Attachment")
+	glowAt.Parent = anchor
+	local flash = emitter(glowAt, GLOW_TEXTURE, false)
+	flash.LightEmission = 1
+	flash.RotSpeed = NumberRange.new(0)
+	local bloom = emitter(glowAt, GLOW_TEXTURE, false)
+	bloom.LightEmission = 1
+	bloom.RotSpeed = NumberRange.new(0)
+	local lightAt = Instance.new("Attachment")
+	lightAt.Parent = anchor
+	local light = Instance.new("PointLight")
+	light.Enabled = false
+	light.Shadows = false
+	light.Range = LIGHT_RANGE
+	light.Parent = lightAt
+	local function ringPart(name: string): (Part, Decal)
+		local p = flatPart(name)
+		local decal = Instance.new("Decal")
+		decal.Face = Enum.NormalId.Top
+		decal.Texture = RING_TEXTURE
+		decal.Transparency = 1
+		decal.Parent = p
+		return p, decal
+	end
+	local ring, ringDecal = ringPart("BlastRing")
+	local shock, shockDecal = ringPart("BlastShock")
+	return {
+		anchor = anchor,
+		slots = slots,
+		glowAt = glowAt,
+		flash = flash,
+		bloom = bloom,
+		lightAt = lightAt,
+		light = light,
+		ring = ring,
+		ringDecal = ringDecal,
+		shock = shock,
+		shockDecal = shockDecal,
+		blast = nil,
+		age = 0,
+		lifetime = 0,
+		started = 0,
+	}
+end
+
+-- A free rig, a new one while the pool has room, or the oldest blast's.
+local function takeRig(): Rig
+	local oldest: Rig? = nil
+	for _, rig in rigs do
+		if not rig.blast then
+			return rig
+		end
+		if not oldest or rig.started < oldest.started then
+			oldest = rig
+		end
+	end
+	if #rigs < BlastLook.MAX_EXPLOSIONS or not oldest then
+		local rig = makeRig()
+		table.insert(rigs, rig)
+		return rig
+	end
+	return oldest
+end
+
+local PUFFS = {
+	fireball = BlastLook.lobe,
+	column = BlastLook.column,
+	skirt = BlastLook.skirt,
+	jet = BlastLook.jet,
+}
+
+-- Samples puff `slot` of `b` over its life into its emitters' sequences.
+local function shapeSlot(b: BlastLook.Blast, slot: Slot)
+	local puff = PUFFS[slot.group]
+	local born, life = BlastLook.span(b, slot.group, slot.index)
+	slot.born, slot.life = born, life
+	local sizes, sootAlpha, sootColors = {}, {}, {}
+	local fireSizes, fireAlpha, fireColors = {}, {}, {}
+	local fiery = slot.fire ~= nil
+	local lastSize = 0.01
+	for k, share in KEYS do
+		-- Just inside both ends of its life, where the puff is still defined; the last
+		-- key shows it thinned to nothing.
+		local p = puff(b, slot.index, born + math.clamp(share, 0.002, 0.999) * life)
+		local opacity = if p and k < KEY_COUNT then p.opacity else 0
+		local radius = if p then p.size else lastSize
+		lastSize = radius
+		local size = 2 * radius * PUFF_RIM * M
+		local cover = if p and fiery then BlastLook.fireCover(p.heat) else 0
+		local smoke = if p then p.color else { 0, 0, 0 }
+		local glow = if p then p.underglow * UNDERGLOW_SHARE else 0
+		local under = BlastLook.UNDERGLOW_COLOR
+		local tinted = {
+			smoke[1] + under[1] * glow,
+			smoke[2] + under[2] * glow,
+			smoke[3] + under[3] * glow,
+		}
+		table.insert(sizes, NumberSequenceKeypoint.new(share, size / SMOKE_REACH))
+		table.insert(
+			sootAlpha,
+			NumberSequenceKeypoint.new(share, transparency(opacity, SMOKE_ALPHA, SMOKE_LAYERS))
+		)
+		table.insert(sootColors, ColorSequenceKeypoint.new(share, color3(tinted)))
+		if fiery then
+			local heat = if p then p.heat else 0
+			local fireColor =
+				BlastLook.toneMap(BlastLook.fireRamp(heat * BlastLook.FIRE_TEMPERATURE))
+			table.insert(fireSizes, NumberSequenceKeypoint.new(share, size / FIRE_REACH))
+			table.insert(
+				fireAlpha,
+				NumberSequenceKeypoint.new(share, transparency(opacity * cover, GLOW_ALPHA, 1))
+			)
+			table.insert(fireColors, ColorSequenceKeypoint.new(share, color3(fireColor)))
+		end
+	end
+	local seconds = life / b.tempo
+	local soot = slot.soot
+	soot:Clear()
+	soot.Lifetime = NumberRange.new(seconds)
+	soot.Size = NumberSequence.new(sizes)
+	soot.Transparency = NumberSequence.new(sootAlpha)
+	soot.Color = ColorSequence.new(sootColors)
+	local fire = slot.fire
+	if fire then
+		fire:Clear()
+		fire.Lifetime = NumberRange.new(seconds)
+		fire.Size = NumberSequence.new(fireSizes)
+		fire.Transparency = NumberSequence.new(fireAlpha)
+		fire.Color = ColorSequence.new(fireColors)
+	end
+	slot.emitted = false
+	slot.used = true
+end
+
+-- A glow of `diameter` (m) that grows to 1.2 times and fades as (1 - k)² × `peak` over
+-- `seconds`, in HDR `hdr` (sparks.rs `glow`, the blast's flash core and bloom).
+local function shapeGlow(
+	e: ParticleEmitter,
+	diameter: number,
+	seconds: number,
+	hdr: { number },
+	peak: number
+)
+	e:Clear()
+	e.Lifetime = NumberRange.new(seconds)
+	e.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.7 * diameter * M * GLOW_SPREAD),
+		NumberSequenceKeypoint.new(1, 1.2 * diameter * M * GLOW_SPREAD),
+	})
+	local keys = {}
+	for _, k in { 0, 0.25, 0.5, 0.75, 1 } do
+		table.insert(
+			keys,
+			NumberSequenceKeypoint.new(k, transparency((1 - k) ^ 2 * peak, GLOW_ALPHA, 1))
+		)
+	end
+	e.Transparency = NumberSequence.new(keys)
+	e.Color = ColorSequence.new(color3(BlastLook.toneMap(hdr)))
+	e:Emit(1)
+end
+
+local function groundY(x: number, z: number, above: number): number
+	return GroundHeight.at(x, z, above) or 0
+end
+
+-- Leave a scorch of `diameter` (m) at (x, z) studs on ground `y` (`stain`), in the
+-- ground's `dust` (linear), turned by `phase`; the oldest makes room.
+local function scorch(
+	x: number,
+	z: number,
+	y: number,
+	diameter: number,
+	phase: number,
+	dust: { number }
+)
+	local entry = scorches[scorchCursor]
+	if not entry then
+		local part = flatPart("Scorch")
+		local function layer(texture: string, share: number, order: number): Texture
+			local t = Instance.new("Texture")
+			t.Face = Enum.NormalId.Top
+			t.Texture = texture
+			t.ZIndex = order
+			t.Transparency = 1
+			t:SetAttribute("Share", share)
+			t.Parent = part
+			return t
+		end
+		entry = {
+			part = part,
+			dirt = layer(SMOKE_TEXTURE, 1, 1),
+			rays = layer(SMOKE_TEXTURE, 0.95, 2),
+			heart = layer(GLOW_TEXTURE, SCORCH_HEART, 3),
+			embers = layer(SMOKE_TEXTURE, 0.6, 4),
+			age = 0,
+			shown = -1,
+			shownEmbers = -1,
+		}
+		scorches[scorchCursor] = entry
+	end
+	local e = entry :: Scorch
+	scorchSequence += 1
+	local width = diameter * M
+	local lift = BlastLook.SCORCH_HEIGHT * M
+		+ (scorchSequence % BlastLook.MAX_SCORCHES) * SCORCH_STEP
+	e.part.Size = Vector3.new(width, DECAL_THICKNESS, width)
+	e.part.CFrame = CFrame.new(x, y + lift - DECAL_THICKNESS / 2, z) * CFrame.Angles(0, phase, 0)
+	-- Each layer one tile of its share of the face, centred: the textures fade out well
+	-- inside their edges, so the tiles' repeats past them never show.
+	for _, t in { e.dirt, e.rays, e.heart, e.embers } do
+		local share = t:GetAttribute("Share") :: number
+		t.StudsPerTileU = width * share
+		t.StudsPerTileV = width * share
+		t.OffsetStudsU = width * (1 - share) / 2
+		t.OffsetStudsV = width * (1 - share) / 2
+	end
+	e.dirt.Color3 = color3(BlastLook.scaled(dust, SCORCH_DIRT_SHADE))
+	e.rays.Color3 = color3(SCORCH_RAYS)
+	e.heart.Color3 = color3(SCORCH_SOOT)
+	e.age = 0
+	e.shown = -1
+	e.shownEmbers = -1
+	scorchCursor = scorchCursor % BlastLook.MAX_SCORCHES + 1
+end
+
+local function updateScorch(e: Scorch, dt: number)
+	if e.age >= BlastLook.SCORCH_LIFETIME then
+		return
+	end
+	e.age += dt
+	local strength, embers = BlastLook.scorch(e.age)
+	if math.abs(strength - e.shown) > 0.004 or (strength == 0 and e.shown ~= 0) then
+		e.shown = strength
+		e.heart.Transparency = transparency(strength, GLOW_ALPHA, 1)
+		e.rays.Transparency = transparency(SCORCH_RAY_ALPHA * strength, SMOKE_ALPHA, 1)
+		e.dirt.Transparency = transparency(SCORCH_DIRT_ALPHA * strength, SMOKE_ALPHA, 1)
+	end
+	local glow = embers * strength * SCORCH_EMBERS
+	if math.abs(glow - e.shownEmbers) > 0.01 or (glow < 0.01 and e.shownEmbers ~= 0) then
+		e.shownEmbers = if glow < 0.01 then 0 else glow
+		local cool = math.exp(-e.age / 1.8)
+		local ember = {
+			EMBER_COOL[1] + (EMBER_HOT[1] - EMBER_COOL[1]) * cool,
+			EMBER_COOL[2] + (EMBER_HOT[2] - EMBER_COOL[2]) * cool,
+			EMBER_COOL[3] + (EMBER_HOT[3] - EMBER_COOL[3]) * cool,
+		}
+		e.embers.Color3 = color3(BlastLook.toneMap(ember))
+		e.embers.Transparency = transparency(EMBER_ALPHA * e.shownEmbers, SMOKE_ALPHA, 1)
+	end
+end
+
+local function mapId(): string
+	local match = ReplicatedStorage:FindFirstChild("Match")
+	return if match then match:GetAttribute("MapId") or "" else ""
+end
+
+-- The ground's dust (linear) where a blast at (x, z) studs went off.
+local function groundDust(x: number, z: number): { number }
+	local map = mapId()
+	if map == "Neighborhood" and not senda then
+		local data = Shared:FindFirstChild("NeighborhoodData")
+		senda = if data then require(data :: ModuleScript) else nil
+	end
+	return BlastLook.linear(BlastLook.groundDust(map, x / M, z / M, senda))
+end
+
+-- Set off a blast of `kind` ("Blast", "Tank" or "Barrel") at `position` (studs; its foot
+-- is the ground under it) at `scale` and look `variant` (`ExplosionEffects::event`).
+local function explode(
+	kind: string,
+	position: Vector3,
+	scale: number,
+	variant: number,
+	tempo: number
+)
+	local x, z = position.X, position.Z
+	local y = groundY(x, z, position.Y)
+	local dust = groundDust(x, z)
+	local phase = random:NextNumber() * 2 * math.pi
+	-- A different eruption from the last one.
+	local step = 1 + math.floor(random:NextNumber() * (#BlastLook.SHAPES - 1))
+	lastShape = (lastShape + step) % #BlastLook.SHAPES
+	local b = BlastLook.new(kind, scale, phase, lastShape + 1, variant, tempo, dust)
+	local rig = takeRig()
+	rig.blast = b
+	rig.age = 0
+	rig.lifetime = b.look.lifetime
+	rig.started = clock
+	rig.anchor.CFrame = CFrame.new(x, y, z)
+	for _, slot in rig.slots do
+		if slot.group == "jet" and kind ~= "Tank" then
+			slot.used = false
+			slot.soot:Clear()
+			if slot.fire then
+				slot.fire:Clear()
+			end
+		else
+			shapeSlot(b, slot)
+		end
+	end
+	-- Low in the blast's middle: the flash core and its bloom.
+	rig.glowAt.Position = Vector3.new(0, BlastLook.FLASH_HEIGHT * scale * M, 0)
+	shapeGlow(
+		rig.flash,
+		BlastLook.FLASH_SIZE * scale,
+		BlastLook.FLASH_SECONDS / tempo,
+		BlastLook.FLASH_COLOR,
+		0.7
+	)
+	shapeGlow(
+		rig.bloom,
+		BlastLook.BLOOM_SIZE * scale,
+		BlastLook.BLOOM_SECONDS / tempo,
+		BlastLook.BLOOM_COLOR,
+		0.3
+	)
+	local _, height = BlastLook.light(b, 0)
+	rig.lightAt.Position = Vector3.new(0, height * M, 0)
+	rig.light.Enabled = true
+	rig.ringDecal.Color3 = color3(dust)
+	-- Fiery blasts char the ground where they went off.
+	local diameter = BlastLook.SCORCH_DIAMETER[kind] or BlastLook.SCORCH_DIAMETER.Blast
+	scorch(x, z, y, diameter * scale, phase, dust)
+end
+
+local function placeRing(p: Part, rig: Rig, radius: number, peak: number)
+	local width = 2 * radius * peak / RING_TEXTURE_PEAK * M
+	p.Size = Vector3.new(width, DECAL_THICKNESS, width)
+	p.CFrame = rig.anchor.CFrame * CFrame.new(0, BlastLook.RING_HEIGHT * M - DECAL_THICKNESS / 2, 0)
+end
+
+local function retire(rig: Rig)
+	rig.blast = nil
+	rig.light.Enabled = false
+	rig.ringDecal.Transparency = 1
+	rig.shockDecal.Transparency = 1
+end
+
+local function advance(rig: Rig, dt: number)
+	local b = rig.blast :: BlastLook.Blast
+	rig.age += dt
+	local t = rig.age * b.tempo
+	if t >= rig.lifetime then
+		retire(rig)
+		return
+	end
+	for _, slot in rig.slots do
+		if not slot.used or t < slot.born then
+			continue
+		end
+		local p = PUFFS[slot.group](b, slot.index, t)
+		if p then
+			slot.at.Position = Vector3.new(p.x, p.y, p.z) * M
+			if not slot.emitted then
+				slot.emitted = true
+				slot.soot:Emit(SMOKE_LAYERS)
+				if slot.fire then
+					slot.fire:Emit(1)
+				end
+			end
+		end
+	end
+	local ringRadius, ringFade = BlastLook.ring(b, t)
+	if ringRadius then
+		placeRing(rig.ring, rig, ringRadius, BlastLook.RING_PEAK)
+		rig.ringDecal.Transparency = transparency(ringFade * RING_OPACITY, RING_ALPHA, 1)
+	else
+		rig.ringDecal.Transparency = 1
+	end
+	local shockRadius, strength, hot = BlastLook.shock(b, t)
+	if shockRadius then
+		placeRing(rig.shock, rig, shockRadius, BlastLook.SHOCK_CREST)
+		rig.shockDecal.Transparency = transparency(strength * SHOCK_OPACITY, RING_ALPHA, 1)
+		-- The crest is lifted dust, a shade paler than the ground, hot for an instant.
+		local pale = { b.dust[1] * 1.12 + 0.03, b.dust[2] * 1.12 + 0.028, b.dust[3] * 1.12 + 0.024 }
+		local k = hot * 0.45
+		rig.shockDecal.Color3 = color3({
+			pale[1] + (SHOCK_HOT[1] - pale[1]) * k,
+			pale[2] + (SHOCK_HOT[2] - pale[2]) * k,
+			pale[3] + (SHOCK_HOT[3] - pale[3]) * k,
+		})
+	else
+		rig.shockDecal.Transparency = 1
+	end
+	local intensity = BlastLook.light(b, t)
+	rig.light.Brightness = intensity * LIGHT_PER_INTENSITY
+	rig.light.Color = hexColor(
+		if t < BlastLook.FLASH_LIGHT_SECONDS
+			then BlastLook.FLASH_LIGHT_COLOR
+			else BlastLook.FIRE_LIGHT_COLOR
+	)
+end
+
+-- An explosion event: `position` and `radius` (studs); `weapon` "Drum" marks a fuel
+-- drum's blast, if the server says so.
+function Blasts.explosion(event: { [string]: any })
+	local size = (event.radius or 3 * M) / M
+	local scale = BlastLook.blastScale(size)
+	if event.weapon == "Drum" then
+		barrelSequence += 1
+		local tempo = 0.9 + random:NextNumber() * 0.2
+		scale *= 0.74 + random:NextNumber() * 0.1
+		explode("Barrel", event.position, scale, (barrelSequence - 1) % 3 + 1, tempo)
+	else
+		explode("Blast", event.position, scale, 1, 1)
+	end
+end
+
+-- A tank's death: its kill blast, at the scale of its vehicle (`model`'s "Vehicle").
+function Blasts.tankDeath(event: { [string]: any })
+	local model = event.model
+	local vehicle = if typeof(model) == "Instance" then model:GetAttribute("Vehicle") else nil
+	tankSequence += 1
+	local tempo = 0.9 + random:NextNumber() * 0.2
+	local scale = BlastLook.deathSize(vehicle) / 3 * (1 + random:NextNumber() * 0.15)
+	explode("Tank", event.position, scale, (tankSequence - 1) % 3 + 1, tempo)
+end
+
+-- Clear every blast and scorch (a new round).
+function Blasts.clear()
+	for _, rig in rigs do
+		retire(rig)
+		for _, slot in rig.slots do
+			slot.soot:Clear()
+			if slot.fire then
+				slot.fire:Clear()
+			end
+		end
+	end
+	for _, e in scorches do
+		e.age = BlastLook.SCORCH_LIFETIME
+		for _, t in { e.dirt, e.rays, e.heart, e.embers } do
+			t.Transparency = 1
+		end
+	end
+end
+
+-- Live blasts and scorches, for checks.
+function Blasts.counts(): (number, number)
+	local blasts, marks = 0, 0
+	for _, rig in rigs do
+		if rig.blast then
+			blasts += 1
+		end
+	end
+	for _, e in scorches do
+		if e.age < BlastLook.SCORCH_LIFETIME then
+			marks += 1
+		end
+	end
+	return blasts, marks
+end
+
+local function step(dt: number)
+	clock += dt
+	local match = ReplicatedStorage:FindFirstChild("Match")
+	local phase = if match then match:GetAttribute("Phase") else nil
+	if phase == "playing" and lastPhase ~= nil and lastPhase ~= "playing" then
+		Blasts.clear()
+	end
+	lastPhase = phase
+	for _, rig in rigs do
+		if rig.blast then
+			advance(rig, dt)
+		end
+	end
+	for _, e in scorches do
+		updateScorch(e, dt)
+	end
+end
+
+function Blasts.init(effects: Instance)
+	folder = effects
+	RunService.RenderStepped:Connect(step)
+end
+
+return Blasts

@@ -21,10 +21,12 @@
 -- ColorShift_Bottom its ground bounce. Roblox derives the sun's own colour from the
 -- time of day, which takes the place of the original's warm key (see Look.apply).
 --
--- Not mapped, for want of a Roblox equivalent: the original's drawn sky (gradient,
--- clouds, ridges; the overhead camera, looking 52 degrees down through a 21.5-degree
--- half field of view, never sees it; first person's pale sky and blue distance come
--- from the Atmosphere at full strength, `Look.seatAtmosphere`), cloud shadows, the sky rim
+-- The original's drawn sky is its gradient here, painted into the Sky's faces (`skyFace`;
+-- the overhead camera, looking 52 degrees down through a 21.5-degree half field of view,
+-- never sees it), and its aerial haze over the far scenery is baked into the exported
+-- colours as first person sees it (export-levels haze.rs).
+-- Not mapped, for want of a Roblox equivalent: the sky's clouds, drawn ranges and
+-- brighter sunward side (Roblox's own sun glare stands in), cloud shadows, the sky rim
 -- light, the dome's directional fill (walls get a third of the sky), the fill's turn to
 -- neutral grey in sunlight, contact-hardening shadow penumbrae, its ambient occlusion
 -- (Roblox's Future lighting occludes OutdoorAmbient by itself), the grade's red hulls kept
@@ -44,8 +46,10 @@ type Theme = {
 	fillColor: number,
 	fillGround: number,
 	fillIntensity: number,
-	-- `Atmosphere`: the sky's horizon (what thick haze becomes) times its intensity,
-	-- the cool aerial tint thin haze shifts toward, the exposure and the sun's halo.
+	-- `Atmosphere`: the sky's zenith and horizon (what thick haze becomes) times its
+	-- intensity, the cool aerial tint thin haze shifts toward, the exposure and the
+	-- sun's halo.
+	zenith: number,
 	horizon: number,
 	skyIntensity: number,
 	aerial: number,
@@ -76,6 +80,7 @@ local VILLAGE: Theme = {
 	fillColor = 0x9eb6da,
 	fillGround = 0x8c8c5e,
 	fillIntensity = 1.8,
+	zenith = 0x2e6cc6,
 	horizon = 0xc6dcee,
 	skyIntensity = 1.15,
 	aerial = 0x86a4c8,
@@ -101,6 +106,7 @@ local HARBOR: Theme = {
 	fillColor = 0xa0b2cc,
 	fillGround = 0x8e8a82,
 	fillIntensity = 1.85,
+	zenith = 0x2e68c0,
 	horizon = 0xe2dcd4,
 	skyIntensity = 1.15,
 	aerial = 0x7c9cc4,
@@ -126,6 +132,7 @@ local QUARRY: Theme = {
 	fillColor = 0x9cb4da,
 	fillGround = 0xbc8862,
 	fillIntensity = 1.55,
+	zenith = 0x2a68c8,
 	horizon = 0xd6dde4,
 	skyIntensity = 1.1,
 	aerial = 0xb69c86,
@@ -150,6 +157,7 @@ SENDA.sunPosition = Vector3.new(-42, 52, 36)
 SENDA.sunColor = 0xffe8cc
 SENDA.sunIntensity = 4.1
 SENDA.fillGround = 0xa08e74
+SENDA.zenith = 0x3270c4
 SENDA.horizon = 0xdcd8cc
 SENDA.aerial = 0x92a2bc
 SENDA.hazeDensity = 0.0018
@@ -216,15 +224,14 @@ local ATMOSPHERE_CALIBRATION = 0.3
 -- The share of the original's haze the Atmosphere carries for each camera. The overhead
 -- one looks steeply down, through which the original thins its haze to
 -- STEEP_RAY_RESIDUAL, and Roblox's Atmosphere, measured from that view, takes
--- ATMOSPHERE_CALIBRATION of it on top. The seat in the turret looks along the ground
--- (pitch -0.1 rad, its rays far shallower than common.wgsl's STEEP_RAY_HAZY), where the
--- original's haze runs at full strength (`haze_weights` level 1): the sky behind it
--- pales toward the horizon colour and the far ranges go to the aerial tint. Roblox's
--- Atmosphere still renders denser than the formula there (at the formula's full value a
--- playtest washed out the far ranges the original shows crisp), so the seat takes the
--- same calibration.
+-- ATMOSPHERE_CALIBRATION of it on top. The seat in the turret looks along the ground,
+-- where the original's haze runs at full strength (`haze_weights` level 1), but that
+-- haze is in the far scenery's exported colours (export-levels haze.rs) and the pale
+-- horizon in the Sky's faces: the Atmosphere at more than the overhead share would haze
+-- the ranges twice (at the formula's full value a playtest washed them out), so the seat
+-- keeps the overhead share.
 local OVERHEAD_HAZE_SHARE = STEEP_RAY_RESIDUAL * ATMOSPHERE_CALIBRATION
-local SEATED_HAZE_SHARE = ATMOSPHERE_CALIBRATION
+local SEATED_HAZE_SHARE = OVERHEAD_HAZE_SHARE
 -- The original's sky reflection rides on its own sky; Roblox's default skybox is a
 -- saturated blue that turned glossy finishes (the creek above all) navy.
 local SKY_REFLECTION_CALIBRATION = 0.35
@@ -399,6 +406,140 @@ function Look.seatAtmosphere(mapId: string, seated: number)
 	seatedNow.map, seatedNow.seated, seatedNow.density = mapId, seated, atmosphere.Density
 end
 
+-- The sky's faces. The original draws its sky's gradient (common.wgsl `sky_dome`: the
+-- zenith blending into the horizon by this power of 1 - up) ...
+local SKY_HORIZON_EXPONENT = 3.2
+-- ... and tone-maps it with its filmic curve (theme.rs `TONE`, gpu/mod.rs `tone_curve`,
+-- output.wgsl `filmic`), the scene's mid grey landing on TONE_MID ...
+local TONE_CONTRAST = 1.5
+local TONE_SHOULDER = 0.98
+local TONE_MID = 0.26
+local TONE_WHITE = 5.0
+local SCENE_MID = 0.18
+local FILMIC_HUE_KEEP = 0.4
+-- ... before its grade, which the ColorCorrectionEffect applies over the whole frame,
+-- the sky included. Faces of this many pixels a side hold the gradient smoothly.
+local SKY_FACE_SIZE = 128
+-- Roblox's Sky faces by property, with the direction through each face's pixel
+-- (`u` across from the left, `v` down from the top, both -1..1) as its elevation's sine:
+-- only the gradient's rise from the horizon matters, so the side faces' azimuths and the
+-- top face's turn do not.
+local SKY_FACES = {
+	SkyboxUpContent = "up",
+	SkyboxDownContent = "down",
+	SkyboxFrontContent = "side",
+	SkyboxBackContent = "side",
+	SkyboxLeftContent = "side",
+	SkyboxRightContent = "side",
+}
+
+local function filmicCurve(x: number): number
+	if x <= 0 then
+		return 0
+	end
+	local mid = SCENE_MID ^ TONE_CONTRAST
+	local midShoulder = SCENE_MID ^ (TONE_CONTRAST * TONE_SHOULDER)
+	local white = TONE_WHITE ^ TONE_CONTRAST
+	local whiteShoulder = TONE_WHITE ^ (TONE_CONTRAST * TONE_SHOULDER)
+	local b = (white - mid / TONE_MID) / (whiteShoulder - midShoulder)
+	local c = white - whiteShoulder * b
+	return math.min(x ^ TONE_CONTRAST / (x ^ (TONE_CONTRAST * TONE_SHOULDER) * b + c), 1)
+end
+
+-- The original's sky `up` (the sine of the elevation; below the horizon its horizon
+-- colour) on its display, before the grade.
+function Look.skyColor(mapId: string, up: number): Color3
+	local theme = THEMES[mapId] or VILLAGE
+	local towardHorizon = (1 - math.clamp(up, 0, 1)) ^ SKY_HORIZON_EXPONENT
+	local zenith = linear(theme.zenith, theme.skyIntensity)
+	local scene = (zenith + (linear(theme.horizon, theme.skyIntensity) - zenith) * towardHorizon)
+		* theme.exposure
+	-- `filmic`: the curve per channel, part of the way toward the brightest channel's
+	-- curve with the others keeping their ratio (the sky is never hot enough to bleach).
+	local peak = math.max(scene.X, scene.Y, scene.Z)
+	local toned = Vector3.new(filmicCurve(scene.X), filmicCurve(scene.Y), filmicCurve(scene.Z))
+	local kept = scene * (filmicCurve(peak) / math.max(peak, 1e-6))
+	return color(toned + (kept - toned) * FILMIC_HUE_KEEP)
+end
+
+-- One Sky face (`kind` "up", "down" or "side") as RGBA bytes, rows from the top.
+function Look.skyFace(mapId: string, kind: string, size: number): buffer
+	local pixels = buffer.create(size * size * 4)
+	for row = 0, size - 1 do
+		local v = (row + 0.5) / size * 2 - 1
+		for column = 0, size - 1 do
+			local u = (column + 0.5) / size * 2 - 1
+			local reach = math.sqrt(1 + u * u + v * v)
+			local up = if kind == "up" then 1 / reach elseif kind == "side" then -v / reach else -1
+			local sky = Look.skyColor(mapId, up)
+			local at = (row * size + column) * 4
+			buffer.writeu8(pixels, at, math.round(sky.R * 255))
+			buffer.writeu8(pixels, at + 1, math.round(sky.G * 255))
+			buffer.writeu8(pixels, at + 2, math.round(sky.B * 255))
+			buffer.writeu8(pixels, at + 3, 255)
+		end
+	end
+	return pixels
+end
+
+-- Each map's Sky faces as data-model content, built once on the server (yields) and
+-- replicated with the Sky; nil where Roblox could not build them.
+local skyFaces: { [string]: { [string]: Content }? } = {}
+local function buildSky(mapId: string): { [string]: Content }?
+	local key = if THEMES[mapId] then mapId else "Village"
+	if skyFaces[key] ~= nil then
+		return skyFaces[key]
+	end
+	local AssetService = game:GetService("AssetService")
+	local built: { [string]: Content } = {}
+	local made, problem = pcall(function()
+		local byKind: { [string]: Content } = {}
+		for property, kind in SKY_FACES do
+			if not byKind[kind] then
+				local size = Vector2.new(SKY_FACE_SIZE, SKY_FACE_SIZE)
+				local image = AssetService:CreateEditableImage({ Size = size })
+				image:WritePixelsBuffer(Vector2.zero, size, Look.skyFace(key, kind, SKY_FACE_SIZE))
+				local result, content =
+					AssetService:CreateDataModelContentAsync(Content.fromObject(image))
+				image:Destroy()
+				if result ~= Enum.CreateContentResult.Success then
+					error(tostring(result))
+				end
+				byKind[kind] = content
+			end
+			built[property] = byKind[kind]
+		end
+	end)
+	if not made then
+		warn(`Look: the sky's faces failed: {problem}`)
+	end
+	skyFaces[key] = if made then built else nil
+	return skyFaces[key]
+end
+
+-- Paints the map's sky into the Sky's faces, unless another map's build replaced the
+-- map meanwhile.
+local skyFor: string? = nil
+local function paintSky(sky: Sky, mapId: string)
+	skyFor = mapId
+	task.spawn(function()
+		local faces = buildSky(mapId)
+		if not faces or skyFor ~= mapId then
+			return
+		end
+		local faceTarget: any = sky
+		for property, content in faces do
+			local set, problem = pcall(function()
+				faceTarget[property] = content
+			end)
+			if not set then
+				warn(`Look: the Sky takes no {property}: {problem}`)
+				return
+			end
+		end
+	end)
+end
+
 function Look.apply(mapId: string)
 	local theme = THEMES[mapId] or VILLAGE
 	local lowSun = LOW_SUN_CALIBRATION[mapId] or { stops = 0, sunTint = SUN_TINT }
@@ -453,11 +594,12 @@ function Look.apply(mapId: string)
 	Lighting.FogEnd = 100000
 	applyAtmosphere(Look.atmosphere(mapId, 0))
 
-	-- A plain sky (Roblox's default skybox, paled by the Atmosphere; the original draws
-	-- its own) with the sun shown, as the original draws its disc.
+	-- The original's sky gradient (`skyFace`) with the sun shown, as the original draws
+	-- its disc.
 	local sky = child("Sky")
 	sky.CelestialBodiesShown = true
 	sky.StarCount = 0
+	paintSky(sky, mapId)
 
 	-- The grade (output.wgsl `grade`): saturation (its hue steps are in the exported
 	-- colours, export-levels grade.rs; vibrance, measured, would only push the earth

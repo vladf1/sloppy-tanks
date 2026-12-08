@@ -5,6 +5,7 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
 local TankModel = require(Shared.TankModel)
@@ -83,7 +84,12 @@ function Weapons.blast(
 	weapon: string,
 	ownerLife: number?
 )
-	Effect:FireAllClients({ kind = "explosion", position = position, radius = radius })
+	Effect:FireAllClients({
+		kind = "explosion",
+		position = position,
+		radius = radius,
+		weapon = weapon,
+	})
 	-- Ordnance from an old life must not credit the tank's replacement.
 	local credited = owner
 	if owner and ownerLife and owner.life ~= ownerLife then
@@ -115,9 +121,11 @@ function Weapons.blast(
 			end
 		end
 	end
-	-- Cover inside the blast takes the same falloff; a broken drum chains its own blast.
+	-- Buildings take the original's structure blast (Buildings.blastDamage); other cover
+	-- inside the blast takes the same falloff as tanks. A broken drum chains its own blast.
+	Arena.blastBuildings(position, weapon, damage, { owner = credited, weapon = weapon })
 	for _, cover in Arena.covers do
-		if cover.alive and Arena.isDestructible(cover) then
+		if cover.alive and Arena.isDestructible(cover) and not Buildings.levelling(cover.def) then
 			local footprint = math.max(cover.def.w, cover.def.d) * M * 0.35
 			local distance = ((cover.position - position) * Vector3.new(1, 0, 1)).Magnitude
 			if distance <= radius + footprint then
@@ -390,16 +398,24 @@ local function contact(shot: Shot, result: RaycastResult): string
 	local cover = Arena.coverOf(result.Instance)
 	if cover then
 		local destructible = Arena.isDestructible(cover)
+		-- A cover the original builds of parts (projectiles.rs `strike_structure_part`):
+		-- an armour-piercing round breaks through it and flies on, keeping its piercing
+		-- for a tank behind; nothing glances off it, a ricochet round bursting on it as a
+		-- standard shell does.
+		local structure = destructible and Buildings.isStructure(cover.def.kind)
 		if destructible and shot.weapon ~= "Rocket" then
 			local broke = Arena.damage(
 				cover,
-				shot.damage,
+				Buildings.hitDamage(cover.def, shot.weapon, shot.damage),
 				result.Position,
 				{ owner = credit(shot), weapon = shot.weapon }
 			)
 			if broke and shot.weapon == "Piercing" then
 				return "pass"
 			end
+		end
+		if structure then
+			return if shot.weapon == "Piercing" then "pass" else "stop"
 		end
 		if shot.pierce > 0 and destructible then
 			shot.pierce -= 1

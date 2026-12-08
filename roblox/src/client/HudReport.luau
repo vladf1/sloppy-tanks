@@ -18,6 +18,7 @@ local Catalog = require(Shared:WaitForChild("Catalog"))
 local Config = require(Shared:WaitForChild("Config"))
 
 local HudArt = require(script.Parent.HudArt)
+local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudBattle = require(script.Parent.HudBattle)
 local HudKit = require(script.Parent.HudKit)
 local Parts = require(script.Parent.HudSetupParts)
@@ -52,11 +53,8 @@ local HERO_TANK_ROOM = 270
 local BOARD_HEADER = 34
 local BOARD_KEY = 30
 local BOARD_GAP = 8
--- The buttons (`button_at`): their height and their marks' size and gap.
+-- The buttons' height (`button_at`).
 local BUTTON_HEIGHT = 48
-local BUTTON_ICON = 16
-local BUTTON_ICON_GAP = 8
-local BUTTON_SPACING = 1.5
 -- How often and how long the hero tile looks for a tank of the viewer's kind to show.
 local TANK_RETRY_SECONDS = 0.5
 local TANK_TRIES = 20
@@ -193,27 +191,6 @@ local function boardTag(
 	return width
 end
 
--- A button's mark before its label (`button_at`'s icon): into its lettering's row,
--- ahead of the letters, `BUTTON_ICON_GAP` before them.
-local function buttonMark(button: TextButton, name: string, color: Color3)
-	local holder = button.Parent :: Instance
-	for _, layout in holder:GetDescendants() do
-		if layout:IsA("UIListLayout") then
-			local row = layout.Parent :: Instance
-			local icon =
-				HudArt.image(row, name, Vector2.zero, Vector2.new(BUTTON_ICON, BUTTON_ICON), color)
-			icon.LayoutOrder = -2
-			create("Frame", {
-				BackgroundTransparency = 1,
-				LayoutOrder = -1,
-				Size = UDim2.fromOffset(BUTTON_ICON_GAP - 2 * BUTTON_SPACING, BUTTON_ICON),
-				Parent = row,
-			})
-			return
-		end
-	end
-end
-
 -- Spaced type whose letters fade to `alpha`.
 local function fadeLetters(row: Frame, alpha: number)
 	for _, letter in row:GetChildren() do
@@ -327,7 +304,7 @@ local function banner(
 		})
 	else
 		create("Frame", {
-			BackgroundColor3 = light,
+			BackgroundColor3 = HudKit.WHITE,
 			Position = UDim2.fromOffset(0, h - 2),
 			Size = UDim2.fromOffset(w, 2),
 			Parent = holder,
@@ -667,7 +644,7 @@ local function board(
 			local yours = row.userId ~= 0 and row.userId == player.UserId
 			if yours then
 				create("Frame", {
-					BackgroundColor3 = HudKit.GOLD,
+					BackgroundColor3 = HudKit.WHITE,
 					Position = UDim2.fromOffset(x, lineTop),
 					Size = UDim2.fromOffset(teamWidth, rowHeight),
 					Parent = parent,
@@ -754,16 +731,14 @@ local function statsOf(row: ResultRow?): BattleReport.Stats
 end
 
 function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Report
-	-- The battle shows through, dimmed toward the edges (`dim_backdrop`).
+	-- The battle shows through, blurred and darkest at the edges (`dim_backdrop`).
 	local backdrop = create("Frame", {
 		Name = "ReportBackdrop",
-		BackgroundColor3 = hex(0x071224),
-		BackgroundTransparency = 1 - 0.24,
 		Size = UDim2.fromScale(1, 1),
 		Visible = false,
 		Parent = parent,
 	})
-	HudKit.setEdgeGlow(HudKit.edgeGlow(backdrop, hex(0x030812), hex(0x030812), 0.35), 1)
+	HudBackdrop.dim(backdrop)
 	local frame = create("Frame", {
 		Name = "Report",
 		AnchorPoint = Vector2.new(0.5, 0.5),
@@ -986,16 +961,20 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 			holder,
 			Vector2.new(SIDE, y),
 			Vector2.new(setupLeft - SIDE - 10, BUTTON_HEIGHT),
-			"PLAY AGAIN"
+			"PLAY AGAIN",
+			nil,
+			nil,
+			nil,
+			"again"
 		)
-		buttonMark(again, "again", hex(0x1a2233))
 		local setup = Parts.secondaryButton(
 			holder,
 			Vector2.new(setupLeft, y),
 			Vector2.new(setupWidth, BUTTON_HEIGHT),
-			"BATTLE SETUP"
+			"BATTLE SETUP",
+			false,
+			"setup"
 		)
-		buttonMark(setup, "setup", hex(0xe6f1f9))
 		-- The next round starts on the room's clock: PLAY AGAIN only clears the report.
 		again.Activated:Connect(hide)
 		setup.Activated:Connect(function()

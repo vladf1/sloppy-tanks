@@ -74,6 +74,7 @@ local layer: Frame
 local layerScale: UIScale
 local edgeHit: Frame
 local edgeCritical: Frame
+local topShade: Frame
 local scoreBar: Frame
 local scoreScale: UIScale
 local updateScore: (HudScore.ScoreState) -> ()
@@ -310,7 +311,7 @@ local function nameplate(model: Model)
 	nameplates[model] = board
 end
 
-local function updateNameplates()
+local function updateNameplates(shown: boolean)
 	local folder = workspace:FindFirstChild("Tanks")
 	if folder then
 		for _, model in folder:GetChildren() do
@@ -330,7 +331,7 @@ local function updateNameplates()
 			nameplates[model] = nil
 		else
 			local _, fade = WorldHud.tagPoint(model)
-			board.Enabled = fade > 0.01
+			board.Enabled = shown and fade > 0.01
 			for _, label in board:GetDescendants() do
 				if label:IsA("TextLabel") then
 					-- The drop shadow keeps its own 0.6 under the fade.
@@ -518,9 +519,10 @@ function Hud.init()
 	-- The edge glows and the top shade cover the whole screen, under the HUD.
 	edgeCritical = HudKit.edgeGlow(gui, hex(0xd01025), hex(0x8a0014), 0.2)
 	edgeHit = HudKit.edgeGlow(gui, hex(0xff1f3d), hex(0xb00020), 0.14)
-	create("Frame", {
+	-- White under its gradient, whose colour multiplies the frame's.
+	topShade = create("Frame", {
 		Name = "TopShade",
-		BackgroundColor3 = hex(0x030a18),
+		BackgroundColor3 = HudKit.WHITE,
 		Size = UDim2.new(1, 0, 0, TOP_SHADE_HEIGHT),
 		Parent = gui,
 	}, {
@@ -572,8 +574,13 @@ function Hud.init()
 		endBattle = function()
 			setup.open(false, wanted, ownTeam(nil) or 1)
 		end,
+		-- The sheet steps aside for Settings, which still cover the battle.
 		settings = function(onClosed)
-			HudMenus.openSettings(onClosed)
+			settingsOpen = true
+			HudMenus.openSettings(function()
+				settingsOpen = false
+				onClosed()
+			end)
 		end,
 	})
 	buildTouchStick()
@@ -654,6 +661,14 @@ function Hud.update(own: Model?, dt: number)
 	local playing = match == nil or match:GetAttribute("Phase") == "playing"
 	local alive = own ~= nil and own.Parent ~= nil and not own:GetAttribute("Wreck")
 	local team = ownTeam(if alive then own else nil)
+	-- The battle's HUD shows only over the battle itself (ui/mod.rs `draw`): Battle
+	-- Setup, the battle sheet (the original's pause), Settings and the round's report
+	-- each stand alone, with no score bar, kill feed, toolbar or tank panel under them.
+	-- The respawn card is part of the HUD.
+	local hudShown = playing and not Hud.menuOpen() and not report.frame.Visible
+	topShade.Visible = hudShown
+	scoreBar.Visible = hudShown
+	feed.frame.Visible = hudShown
 
 	if match then
 		local overtime = match:GetAttribute("Overtime") == true
@@ -667,20 +682,24 @@ function Hud.update(own: Model?, dt: number)
 			yourTeam = team,
 		})
 	end
-	toolbar.Visible = playing
-	-- First person's cockpit shows from the start of the flight into the turret.
+	toolbar.Visible = hudShown
+	-- First person's cockpit shows from the start of the flight into the turret; its
+	-- vignette is the HUD's too.
 	local cockpit = playing and FirstPerson.seatWanted
 	setToolLit(EYE_TOOL, cockpit)
-	HudCockpit.update(cockpit, dt)
+	HudCockpit.update(cockpit and hudShown, dt)
 
 	HudFeed.update(feed, clock, feedWidth, if cockpit then COCKPIT_FEED_LINES else nil)
 	if not playing then
 		toast.untilTime = 0
 	end
 	HudFeed.updateToast(toast, clock)
+	if not hudShown then
+		toast.band.Visible = false
+	end
 
 	-- The tank panel, while the tank lives.
-	panel.frame.Visible = alive and chosen
+	panel.frame.Visible = alive and chosen and hudShown
 	if alive and own then
 		diedAt = nil
 		death = nil
@@ -731,17 +750,17 @@ function Hud.update(own: Model?, dt: number)
 	local ratio = if alive and own
 		then (own:GetAttribute("Health") or 0) / math.max(1, own:GetAttribute("MaxHealth") or 1)
 		else 1
-	if playing and alive and ratio < HudPanel.CRITICAL_HULL then
+	if hudShown and alive and ratio < HudPanel.CRITICAL_HULL then
 		local beat = 0.5 - 0.5 * math.cos(clock / CRITICAL_BEAT_SECONDS * 2 * math.pi)
 		HudKit.setEdgeGlow(edgeCritical, 0.45 + 0.55 * beat)
 	else
 		HudKit.setEdgeGlow(edgeCritical, 0)
 	end
 	local hitAge = if hitAt then clock - hitAt else math.huge
-	HudKit.setEdgeGlow(edgeHit, if playing then 1 - hitAge / HIT_FLASH_SECONDS else 0)
+	HudKit.setEdgeGlow(edgeHit, if hudShown then 1 - hitAge / HIT_FLASH_SECONDS else 0)
 
 	-- The respawn card while dead: the killer, the countdown and the next tank.
-	if diedAt and chosen and playing and not setup.isOpen() then
+	if diedAt and chosen and hudShown then
 		local nextTank = wanted or Config.VehicleOrder[1]
 		if not respawnShown then
 			respawn.show(death or { ownGoal = false }, nextTank, team or 1)
@@ -755,7 +774,7 @@ function Hud.update(own: Model?, dt: number)
 
 	-- The touch stick, in the screen's pixels below the top bar's inset.
 	-- The touch layout's zoom pair: first person sits in the turret and has no zoom.
-	zoomPair.Visible = playing and Controls.touchEnabled() and not cockpit and not Hud.menuOpen()
+	zoomPair.Visible = hudShown and Controls.touchEnabled() and not cockpit
 	local stick = Controls.stick
 	stickBase.Visible = stick ~= nil
 	stickKnob.Visible = stick ~= nil
@@ -765,7 +784,7 @@ function Hud.update(own: Model?, dt: number)
 		stickKnob.Position = UDim2.fromOffset(stick.knob.X, stick.knob.Y + inset.Y)
 	end
 
-	updateNameplates()
+	updateNameplates(hudShown)
 end
 
 return Hud

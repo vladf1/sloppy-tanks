@@ -32,6 +32,9 @@ export type LevelRules = {
 	powerUpMultiplier: number, -- timed power-ups last this much longer
 	ammoCrateMultiplier: number, -- ammunition crates hold this much more
 	rebuildSeconds: number?, -- destroyed cover rises again after this long (Scrap Yard)
+	-- The most fallen pieces at once, if not the standard 80 (simulation_rules.rs
+	-- MAX_FRAGMENTS); a house falling with too little room lands in coarser pieces.
+	debrisBudget: number?,
 }
 
 export type MapInfo = {
@@ -120,6 +123,7 @@ Layout.maps = {
 		powerUpMultiplier = STRESS_RULES.powerUpMultiplier,
 		ammoCrateMultiplier = STRESS_RULES.ammoCrateMultiplier,
 		rebuildSeconds = 6, -- superstress_level.rs `REBUILD_SECONDS`
+		debrisBudget = 240, -- superstress_level.rs `SUPERSTRESS_MAX_FRAGMENTS`
 	}),
 } :: { [string]: MapInfo }
 
