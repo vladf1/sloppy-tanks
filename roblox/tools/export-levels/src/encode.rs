@@ -1,7 +1,7 @@
-//! Packs baked meshes into the compact binary the Roblox port's `MeshData` decodes,
-//! base64 in a Luau string. Positions, normals and colours are separate tables that
-//! triangle corners index, as an EditableMesh stores them, so flat shading and
-//! vertex colours cost no duplicated positions. Little endian:
+//! Packs baked meshes into the compact binary the Roblox port's `MeshData` decodes.
+//! Positions, normals and colours are separate tables that triangle corners index, as
+//! an EditableMesh stores them, so flat shading and vertex colours cost no duplicated
+//! positions. Little endian:
 //!
 //! - u32 counts of positions, normals, colours, UVs and triangles
 //! - f32 × 3 bounds minimum, f32 × 3 quantization step (metres)
@@ -16,39 +16,19 @@
 //!
 //! A chunk samples one image (`Meshes/Images`), which its entry names. Images are
 //! their sRGB bytes, rows from the top, RGB or RGBA.
+//!
+//! A group's chunks lie one after another in a binary model (`Group::write`), which
+//! the place keeps in ServerStorage: only the server builds meshes, so clients never
+//! download the bytes, only the small module that indexes them.
 
 use std::fmt::Write;
+use std::path::{Path, PathBuf};
 
 use glam::{DMat4, DVec2, DVec3};
+use rbx_dom_weak::types::{Attributes, BinaryString, Variant};
+use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
 use crate::bake::{Baked, Image, Piece, linear_to_srgb};
-
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-pub fn base64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        out.push(BASE64[(n >> 18) as usize & 63] as char);
-        out.push(BASE64[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            BASE64[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            BASE64[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
 
 /// Indexes values by their exact bytes, in first-seen order.
 struct Table<K: std::hash::Hash + Eq + Copy> {
@@ -117,7 +97,7 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
             .round()
             .clamp(DVec3::splat(-127.0), DVec3::splat(127.0));
         let byte = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
-        let c = crate::grade::hues(mesh.colors[i]);
+        let c = mesh.colors[i];
         if textured {
             let q = ((mesh.uvs[i] - uv_min) / uv_step)
                 .round()
@@ -216,22 +196,28 @@ pub fn cframe(matrix: DMat4) -> String {
 }
 
 pub const MAX_TRIANGLES: usize = 20_000;
-/// Roblox refuses a script source of 200,000 characters or more (when a plugin or
-/// Rojo's live sync sets it), so mesh data spreads over data modules below that.
-const MODULE_CHARS: usize = 190_000;
-const SEGMENT_CHARS: usize = 150_000;
 
-/// One generated mesh module: a folder whose `init.luau` holds the models and the
-/// map from each chunk to its base64 segments, and `Data_NNN.luau` modules that hold
-/// the segments.
+/// The most bytes one page of a group's binary holds. Each page is a binary string
+/// attribute (`Bytes`) on its own Folder; Roblox caps attribute values far below a
+/// group's size.
+pub const PAGE_BYTES: usize = 1 << 20;
+
+/// Where an export goes: the Luau modules (models and chunk indexes, which replicate)
+/// and the binary models (the chunks' bytes, which the server alone reads).
+pub struct Output {
+    pub modules: PathBuf,
+    pub bytes: PathBuf,
+}
+
+/// One generated mesh group: a module `<name>.luau` that holds the models and each
+/// chunk's place in the group's bytes, and `<name>.rbxm`, a Folder of pages holding
+/// those bytes, which the place keeps as ServerStorage.MeshBytes.<name>.
 pub struct Group {
     what: String,
-    modules: Vec<String>,
-    current: String,
-    current_segments: usize,
-    /// Per chunk, its segments as (data module, segment) pairs, 1-based, and its image
-    /// (0 for none).
-    chunks: Vec<(Vec<(usize, usize)>, u16)>,
+    /// Every chunk's bytes, one after another.
+    bytes: Vec<u8>,
+    /// Per chunk, its offset and size in `bytes` and its image (0 for none).
+    chunks: Vec<(usize, usize, u16)>,
     /// Chunk ids by their encoding and image, so a mesh repeated across models is
     /// stored once.
     seen: std::collections::HashMap<(Vec<u8>, u16), usize>,
@@ -239,23 +225,25 @@ pub struct Group {
     pub models: String,
 }
 
+/// FNV-1a of `bytes` as hex: names a group's binary, so the server can tell whether
+/// the place holds the bytes its module indexes, and a sync whether to send them.
+pub fn hash(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
 impl Group {
     pub fn new(what: &str) -> Group {
         Group {
             what: what.into(),
-            modules: Vec::new(),
-            current: String::new(),
-            current_segments: 0,
+            bytes: Vec::new(),
             chunks: Vec::new(),
             seen: std::collections::HashMap::new(),
             models: String::new(),
-        }
-    }
-
-    fn flush(&mut self) {
-        if self.current_segments > 0 {
-            self.modules.push(std::mem::take(&mut self.current));
-            self.current_segments = 0;
         }
     }
 
@@ -270,68 +258,79 @@ impl Group {
         if let Some(&id) = self.seen.get(&key) {
             return id;
         }
-        let (bytes, _) = &key;
-        let text = base64(bytes);
-        let mut refs = Vec::new();
-        let mut rest = text.as_str();
-        while !rest.is_empty() {
-            let (segment, tail) = rest.split_at(rest.len().min(SEGMENT_CHARS));
-            rest = tail;
-            if self.current.len() + segment.len() + 8 > MODULE_CHARS {
-                self.flush();
-            }
-            self.current.push_str("\t\"");
-            self.current.push_str(segment);
-            self.current.push_str("\",\n");
-            self.current_segments += 1;
-            refs.push((self.modules.len() + 1, self.current_segments));
-        }
-        self.chunks.push((refs, image));
+        self.chunks.push((self.bytes.len(), key.0.len(), image));
+        self.bytes.extend_from_slice(&key.0);
         self.seen.insert(key, self.chunks.len());
         self.chunks.len()
     }
 
-    /// Writes the folder `dir`, replacing what an earlier export left there.
-    pub fn write(mut self, dir: &std::path::Path) {
-        self.flush();
-        if dir.exists() {
-            std::fs::remove_dir_all(dir).unwrap();
+    /// Writes the group `name` into `out`, replacing what an earlier export left there
+    /// (the former module folder of base64 data modules included).
+    pub fn write(self, out: &Output, name: &str) {
+        let folder = out.modules.join(name);
+        if folder.is_dir() {
+            std::fs::remove_dir_all(&folder).unwrap();
         }
-        std::fs::create_dir_all(dir).unwrap();
-        let mut init = format!(
+        std::fs::create_dir_all(&out.modules).unwrap();
+        std::fs::create_dir_all(&out.bytes).unwrap();
+        let hash = hash(&self.bytes);
+        let mut module = format!(
             "--!strict\n\
              -- GENERATED by roblox/tools/export-levels from crates/core's models: do not edit.\n\
              -- {} Each model is a list of pieces: a name, its parent piece's index, its rest\n\
-             -- frame in the parent's (metres, CFrame components) and mesh chunk ids; `chunks`\n\
-             -- lists each chunk's base64 segments as (data module, segment) pairs, which\n\
-             -- `MeshData` joins and decodes.\n\n\
-             return {{\n\tscript = script,\n\tchunks = {{\n",
+             -- frame in the parent's (metres, CFrame components) and mesh chunk ids. `chunks`\n\
+             -- gives each chunk's byte offset and size in the group's binary and the image it\n\
+             -- samples. The binary is build/meshes/{name}.rbxm, which the place keeps as\n\
+             -- ServerStorage.MeshBytes.{name}: pages of `pageBytes` whose Folder's `Hash`\n\
+             -- attribute matches `hash` when the two are in step.\n\n\
+             return {{\n\tscript = script,\n\thash = \"{hash}\",\n\tpageBytes = {PAGE_BYTES},\n\tchunks = {{\n",
             self.what
         );
-        for (refs, image) in &self.chunks {
-            init.push_str("\t\t{");
-            for (module, segment) in refs {
-                write!(init, " {module}, {segment},").unwrap();
-            }
+        for (at, size, image) in &self.chunks {
+            write!(module, "\t\t{{ {at}, {size}").unwrap();
             if *image != 0 {
-                write!(init, " image = {image},").unwrap();
+                write!(module, ", image = {image}").unwrap();
             }
-            init.push_str(" },\n");
+            module.push_str(" },\n");
         }
-        init.push_str("\t},\n\tmodels = ");
-        init.push_str(&self.models);
-        init.push_str(",\n}\n");
-        std::fs::write(dir.join("init.luau"), init).unwrap();
-        for (i, module) in self.modules.iter().enumerate() {
-            std::fs::write(
-                dir.join(format!("Data_{:03}.luau", i + 1)),
-                format!(
-                    "-- GENERATED mesh data (see init.luau): do not edit.\nreturn {{\n{module}}}\n"
-                ),
-            )
-            .unwrap();
-        }
+        module.push_str("\t},\n\tmodels = ");
+        module.push_str(&self.models);
+        module.push_str(",\n}\n");
+        std::fs::write(out.modules.join(format!("{name}.luau")), module).unwrap();
+        write_pages(
+            &out.bytes.join(format!("{name}.rbxm")),
+            name,
+            &hash,
+            &self.bytes,
+        );
     }
+}
+
+/// Writes `bytes` as a binary model: a Folder `name` (attribute `Hash`) whose children
+/// `P001`, `P002`, ... each carry up to `PAGE_BYTES` of them as a binary string
+/// attribute `Bytes`. Attributes keep arbitrary bytes both in Roblox and in the
+/// rbx-dom tools (Rojo, Lune), which read a non-UTF-8 string property lossily.
+fn write_pages(path: &Path, name: &str, hash: &str, bytes: &[u8]) {
+    let mut attributes = Attributes::new();
+    attributes.insert("Hash".into(), Variant::String(hash.into()));
+    let mut root = InstanceBuilder::new("Folder")
+        .with_name(name)
+        .with_property("Attributes", attributes);
+    for (i, page) in bytes.chunks(PAGE_BYTES).enumerate() {
+        let mut attributes = Attributes::new();
+        attributes.insert(
+            "Bytes".into(),
+            Variant::BinaryString(BinaryString::from(page.to_vec())),
+        );
+        root.add_child(
+            InstanceBuilder::new("Folder")
+                .with_name(format!("P{:03}", i + 1))
+                .with_property("Attributes", attributes),
+        );
+    }
+    let dom = WeakDom::new(root);
+    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    rbx_binary::to_writer(file, &dom, &[dom.root_ref()]).unwrap();
 }
 
 /// Writes one model's pieces as a Luau table literal at `indent`, storing their
@@ -362,21 +361,21 @@ pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str
     write!(out, "{indent}}}").unwrap();
 }
 
-/// Writes every image the meshes sample as the group `dir` (`Meshes/Images`): each
-/// image's bytes are a chunk, and `models` lists its chunk, size and channels.
-pub fn images(dir: &std::path::Path, images: &[Image]) {
+/// Writes every image the meshes sample as the group `Images`: each image's bytes are
+/// a chunk, and `models` lists its chunk, size and channels.
+pub fn images(out: &Output, images: &[Image]) {
     let mut group = Group::new("The textures the meshes sample, by image id.");
-    let mut out = String::from("{\n");
+    let mut models = String::from("{\n");
     for image in images {
         let chunk = group.store(image.pixels.clone(), 0);
         writeln!(
-            out,
+            models,
             "\t\t{{ chunk = {chunk}, width = {}, height = {}, channels = {} }},",
             image.width, image.height, image.channels
         )
         .unwrap();
     }
-    out.push_str("\t}");
-    group.models = out;
-    group.write(dir);
+    models.push_str("\t}");
+    group.models = models;
+    group.write(out, "Images");
 }

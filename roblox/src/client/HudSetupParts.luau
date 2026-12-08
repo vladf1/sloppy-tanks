@@ -4,7 +4,12 @@
 -- person marks, the tank pictures, and the lettered buttons Battle Setup, Settings and
 -- the battle sheet share.
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextService = game:GetService("TextService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local TankModel = require(Shared:WaitForChild("TankModel"))
 
 local HudIcons = require(script.Parent.HudIcons)
 local HudKit = require(script.Parent.HudKit)
@@ -13,6 +18,7 @@ local HudMapArt = require(script.Parent.HudMapArt)
 local create = HudKit.create
 local hex = HudKit.hex
 local GOLD = HudKit.GOLD
+local M = Config.M
 
 local Parts = {}
 
@@ -66,7 +72,7 @@ function Parts.textWidth(text: string, font: Font, size: number): number
 	local params = Instance.new("GetTextBoundsParams")
 	params.Text = text
 	params.Font = font
-	params.Size = size
+	params.Size = HudKit.textSize(font, size)
 	params.Width = 100000
 	local ok, bounds = pcall(function()
 		return TextService:GetTextBoundsAsync(params)
@@ -101,29 +107,72 @@ function Parts.innerRing(
 	return frame, style
 end
 
--- A radial wash (`paint::radial`, clear by 0.7 of its radii) as nested ellipses, since
--- Roblox's gradients are linear: each adds a share, so the middle reaches `opacity`.
+-- Each of `n` nested layers' own opacity, innermost first, so that where layers k to n
+-- overlap (band k, between layer k - 1's edge and layer k's) they add up to `bands[k]`.
+-- `bands` falls outward and stays under 1.
+local function layerAlphas(bands: { number }): { number }
+	local alphas = table.create(#bands)
+	local outside = 0
+	for k = #bands, 1, -1 do
+		alphas[k] = 1 - (1 - bands[k]) / (1 - outside)
+		outside = bands[k]
+	end
+	return alphas
+end
+
+-- A radial wash's bands: the most and least ellipses it takes, and the widest band.
+local RADIAL_LEAST_STEPS = 16
+local RADIAL_MOST_STEPS = 32
+local RADIAL_BAND = 4
+
+-- A radial wash (`paint::radial` from `color` at `opacity` in the middle to clear at
+-- `reach` of its radii, 0.7 unless given) as nested ellipses, since Roblox's gradients
+-- are linear. Each band between two edges holds the straight fall's value at its
+-- middle, and they are a few pixels wide, so the wash shows no rings (layers of one
+-- colour, so their order does not matter). `steps` asks for more ellipses than the size
+-- needs. Returns the wash and a function that recolours it.
 function Parts.radial(
 	parent: Instance,
 	center: Vector2,
 	radii: Vector2,
 	color: Color3,
 	opacity: number,
-	steps: number?
-)
-	local count = steps or 5
-	local each = 1 - (1 - opacity) ^ (1 / count)
+	steps: number?,
+	reach: number?
+): (Frame, (color: Color3, opacity: number) -> ())
+	local share = reach or 0.7
+	local count = math.clamp(
+		math.max(steps or 0, math.ceil(math.max(radii.X, radii.Y) * share / RADIAL_BAND)),
+		RADIAL_LEAST_STEPS,
+		RADIAL_MOST_STEPS
+	)
+	local holder = create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(center.X, center.Y),
+		Size = UDim2.fromOffset(0, 0),
+		Parent = parent,
+	})
+	local discs = table.create(count)
 	for step = 1, count do
-		local share = 0.7 * (1 - (step - 1) / count)
-		create("Frame", {
+		local edge = share * step / count
+		discs[step] = create("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
-			BackgroundColor3 = color,
-			BackgroundTransparency = 1 - each,
-			Position = UDim2.fromOffset(center.X, center.Y),
-			Size = UDim2.fromOffset(2 * radii.X * share, 2 * radii.Y * share),
-			Parent = parent,
+			Size = UDim2.fromOffset(2 * radii.X * edge, 2 * radii.Y * edge),
+			Parent = holder,
 		}, { HudKit.round() })
 	end
+	local function paint(newColor: Color3, newOpacity: number)
+		local bands = table.create(count)
+		for step = 1, count do
+			bands[step] = newOpacity * (1 - (step - 0.5) / count)
+		end
+		for step, alpha in layerAlphas(bands) do
+			discs[step].BackgroundColor3 = newColor
+			discs[step].BackgroundTransparency = 1 - alpha
+		end
+	end
+	paint(color, opacity)
+	return holder, paint
 end
 
 -- A ring of `radius` through the middle of its `thickness`, centred at `center`.
@@ -331,7 +380,7 @@ function Parts.folderTab(
 		Parent = tab,
 	}, { HudKit.corner(14) })
 	if edge == GOLD then
-		Parts.radial(tab, Vector2.new(w / 2, 0), Vector2.new(w * 0.32, 22), GOLD, 0.25, 4)
+		Parts.radial(tab, Vector2.new(w / 2, 0), Vector2.new(w * 0.32, 22), GOLD, 0.25, nil, 1)
 	end
 	create("Frame", {
 		BackgroundTransparency = 1,
@@ -577,88 +626,171 @@ end
 
 -- Tank pictures ------------------------------------------------------------------------
 
--- A viewport for a tank's picture, lit as Battle Setup's showrooms.
+-- The original's tank pictures are renders (tools/tank-previews.ts) that icons.rs
+-- `Art::tank` draws: a near-orthographic view from (8, 6, 6) toward (0, 0.6, 0.65) in
+-- the model's frame (metres, +Z ahead) at one scale, 200 sheet pixels for 2.1875 m, each
+-- tank cut from its 640 by 400 cell in a 560 by 300 window round its visible bounds.
+-- Every chassis keeps that scale, so they stay comparable: a picture fits the window to
+-- its box, not the tank's own bounds.
+local PREVIEW_CAMERA_FROM = Vector3.new(8, 6, 6)
+local PREVIEW_CAMERA_TARGET = Vector3.new(0, 0.6, 0.65)
+local PREVIEW_PIXELS_PER_METRE = 200 / 2.1875
+local PREVIEW_CELL = Vector2.new(640, 400)
+local PREVIEW_WINDOW = Vector2.new(560, 300)
+-- A narrow view from far back stands in for the orthographic camera: the tank's near
+-- and far ends differ by a few percent in size, and the depth buffer still parts the
+-- paint from the hull at that range.
+local PREVIEW_FIELD_OF_VIEW = 5
+
+-- Each chassis' window in its cell (`Art::tank`), its turn on the card (radians about
+-- up, positive turns the nose toward the viewer: `POSE_YAW`) and its tracks' footprint,
+-- width by length in metres (`FOOTPRINTS`).
+local PORTRAITS = {
+	Scout = { window = Vector2.new(64, 38), yaw = 0.2, footprint = Vector2.new(1.91, 3.72) },
+	Balanced = { window = Vector2.new(75.5, 31), yaw = 0, footprint = Vector2.new(1.95, 4.27) },
+	Heavy = { window = Vector2.new(58.5, 32.5), yaw = -0.16, footprint = Vector2.new(2.14, 4.7) },
+}
+
+-- The render's light (`SCENE`): a warm key from (5, 6, 3), over the flank, deck and
+-- turret the card shows, its front shaded, and a dim warm hemisphere fill, here a flat
+-- ambient of its sky's colour. A ViewportFrame has one light and no tone mapping, so the
+-- cool rim light low from behind is left out.
+local PREVIEW_SUN_FROM = Vector3.new(5, 6, 3)
+local PREVIEW_SUN = hex(0xffeed8)
+-- The render's fill is 42% of its sky, but Roblox's viewport, without the render's tone
+-- mapping and rim light, left the cobalt hulls dull at that; 70% matched them by eye.
+local PREVIEW_AMBIENT = hex(0xf4ece4):Lerp(HudKit.BLACK, 0.3)
+
+-- The contact shadow painted under each render (`contactShadow`): the footprint grown
+-- by `SHADOW_GROW` on the ground, blurred by 11 sheet pixels (the Gaussian's standard
+-- deviation, here in metres) at 82% black, built as nested slabs out to
+-- `SHADOW_REACH` deviations either side of the edge, each a hair (studs) below the last.
+local SHADOW_GROUND = -0.17
+local SHADOW_GROW = 0.35
+local SHADOW_SPREAD = 11 / PREVIEW_PIXELS_PER_METRE
+local SHADOW_OPACITY = 0.82
+local SHADOW_REACH = 2.5
+local SHADOW_LAYERS = 6
+local SHADOW_LAYER_GAP = 0.02
+
+-- A card tank's size in its box: its class's scale (catalog.rs `TANK_CARDS`, with the
+-- desktop garage's heavy at 1) and the growth every card tank takes (setup.rs
+-- `tank_card`).
+local CLASS_SCALES = { Scout = 0.8, Balanced = 0.94, Heavy = 1.1 }
+local CARD_GROWTH = 1.05
+
+function Parts.cardTankScale(id: string, compact: boolean?): number
+	local class = if id == "Heavy" and not compact then 1 else CLASS_SCALES[id] or 1
+	return class * CARD_GROWTH
+end
+
+-- Lights a picture as the render is lit; a mirrored one has its light mirrored too.
+local function lightPreview(viewport: ViewportFrame, mirrored: boolean)
+	local side = if mirrored then -1 else 1
+	viewport.Ambient = PREVIEW_AMBIENT
+	viewport.LightColor = PREVIEW_SUN
+	-- The way the light travels, from the sun toward the tank.
+	viewport.LightDirection =
+		-Vector3.new(PREVIEW_SUN_FROM.X * side, PREVIEW_SUN_FROM.Y, PREVIEW_SUN_FROM.Z)
+end
+
+-- A viewport for a tank's picture.
 function Parts.viewport(parent: Instance, x: number, y: number, w: number, h: number): ViewportFrame
 	local viewport = create("ViewportFrame", {
 		BackgroundTransparency = 1,
-		Ambient = Color3.fromRGB(185, 190, 205),
-		LightColor = Color3.fromRGB(255, 250, 240),
-		LightDirection = Vector3.new(-0.4, -1, -0.3),
 		Position = UDim2.fromOffset(x, y),
 		Size = UDim2.fromOffset(w, h),
 		Parent = parent,
 	})
+	lightPreview(viewport, false)
 	viewport.CurrentCamera = create("Camera", { Parent = viewport })
 	return viewport
 end
 
--- How much of its picture a tank fills, like the original's tank icons, which reach
--- their image's edges (icons.rs `tank_icon`).
-local PREVIEW_FILL = 0.94
-local PREVIEW_FIELD_OF_VIEW = 30
-
--- Points the viewport's camera at a tank from three-quarters above, close enough that
--- its visible parts (not the invisible hitbox) just fit the viewport.
-local function frameTank(viewport: ViewportFrame, model: Model, mirrored: boolean)
-	local corners: { Vector3 } = {}
-	for _, part in model:GetDescendants() do
-		if part:IsA("BasePart") and part.Transparency < 1 then
-			local half = part.Size / 2
-			for _, sign in
-				{
-					Vector3.new(1, 1, 1),
-					Vector3.new(1, 1, -1),
-					Vector3.new(1, -1, 1),
-					Vector3.new(1, -1, -1),
-					Vector3.new(-1, 1, 1),
-					Vector3.new(-1, 1, -1),
-					Vector3.new(-1, -1, 1),
-					Vector3.new(-1, -1, -1),
-				}
-			do
-				table.insert(corners, part.CFrame:PointToWorldSpace(half * sign))
-			end
-		end
-	end
-	if #corners == 0 then
-		return
-	end
-	local low, high = corners[1], corners[1]
-	for _, corner in corners do
-		low, high = low:Min(corner), high:Max(corner)
-	end
-	local center = (low + high) / 2
+-- Points the viewport's camera at a tank of kind `id` standing at the origin in its
+-- model's frame, as the original draws its render in a box of the viewport's size: the
+-- window fit to the box at `scale` of its height, centred. A mirrored picture (CSS
+-- `scaleX(-1)`) is the view from the camera's mirror image across the tank's middle,
+-- which the caller has turned the other way: a tank is near enough the same either side.
+local function frameTank(viewport: ViewportFrame, id: string, mirrored: boolean, scale: number)
+	local portrait = PORTRAITS[id] or PORTRAITS.Balanced
 	local side = if mirrored then -1 else 1
-	local view = CFrame.lookAt(center + Vector3.new(side, 0.62, -0.9).Unit, center)
-	local tanY = math.tan(math.rad(PREVIEW_FIELD_OF_VIEW) / 2) * PREVIEW_FILL
-	local size = viewport.Size
-	local tanX = tanY * size.X.Offset / math.max(size.Y.Offset, 1)
-	-- Each corner, in the camera's axes about the centre, asks for a distance at which
-	-- it stays inside the frustum; the farthest ask wins.
-	local distance = 0
-	for _, corner in corners do
-		local local3 = view:VectorToObjectSpace(corner - center)
-		local depth = local3.Z
-		distance =
-			math.max(distance, math.abs(local3.X) / tanX + depth, math.abs(local3.Y) / tanY + depth)
-	end
+	local target = PREVIEW_CAMERA_TARGET * M
+	local from = Vector3.new(
+		PREVIEW_CAMERA_FROM.X * side,
+		PREVIEW_CAMERA_FROM.Y,
+		PREVIEW_CAMERA_FROM.Z
+	) * M
+	local view = CFrame.lookAt(from, target)
+	-- The window's centre: sheet pixels from the cell's centre, where the target falls.
+	local offset = portrait.window + PREVIEW_WINDOW / 2 - PREVIEW_CELL / 2
+	local center = target
+		+ (view.RightVector * offset.X * side - view.UpVector * offset.Y)
+			* (M / PREVIEW_PIXELS_PER_METRE)
+	local width, height = viewport.Size.X.Offset, math.max(viewport.Size.Y.Offset, 1)
+	local pictureHeight = math.min(height, width * PREVIEW_WINDOW.Y / PREVIEW_WINDOW.X) * scale
+	local halfHeight = height / 2 * PREVIEW_WINDOW.Y / PREVIEW_PIXELS_PER_METRE / pictureHeight * M
+	local distance = halfHeight / math.tan(math.rad(PREVIEW_FIELD_OF_VIEW) / 2)
 	local camera = viewport:FindFirstChildOfClass("Camera") :: Camera
 	camera.FieldOfView = PREVIEW_FIELD_OF_VIEW
-	camera.CFrame = CFrame.lookAt(center + view.LookVector * -distance, center)
+	camera.CFrame = CFrame.lookAt(center - view.LookVector * distance, center)
+end
+
+-- The standard normal distribution's share below `x`, near enough (a logistic fit).
+local function belowNormal(x: number): number
+	return 1 / (1 + math.exp(-1.702 * x))
+end
+
+-- The render's soft contact shadow under a tank of kind `id`, turned by `turn` as the
+-- tank is: black slabs on the ground, one colour, so their order does not matter.
+local function contactShadow(model: Model, id: string, turn: CFrame)
+	local portrait = PORTRAITS[id] or PORTRAITS.Balanced
+	local reach = SHADOW_REACH * SHADOW_SPREAD
+	local edges = table.create(SHADOW_LAYERS)
+	local bands = table.create(SHADOW_LAYERS)
+	local inner = -reach
+	for layer = 1, SHADOW_LAYERS do
+		local edge = reach * (2 * layer / SHADOW_LAYERS - 1)
+		edges[layer] = edge
+		bands[layer] = SHADOW_OPACITY * belowNormal(-(inner + edge) / 2 / SHADOW_SPREAD)
+		inner = edge
+	end
+	for layer, alpha in layerAlphas(bands) do
+		local half = portrait.footprint / 2 + Vector2.one * (SHADOW_GROW + edges[layer])
+		create("Part", {
+			Name = "ContactShadow",
+			Anchored = true,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+			CastShadow = false,
+			Color = HudKit.BLACK,
+			Material = Enum.Material.SmoothPlastic,
+			Transparency = 1 - alpha,
+			Size = Vector3.new(2 * half.X * M, 0.01, 2 * half.Y * M),
+			CFrame = turn * CFrame.new(0, SHADOW_GROUND * M - layer * SHADOW_LAYER_GAP, 0),
+			Parent = model,
+		})
+	end
 end
 
 -- A tank's picture: a clone of a dressed tank of its kind already on the field (the
--- original's meshes, which the server builds), in a viewport turned three-quarters on,
--- facing left, or right when `mirrored` (the poster's blue tank). A tank of `team` is
--- preferred. Returns whether it found one.
+-- original's meshes, which the server builds), turret straight ahead, posed and framed
+-- as the original's render, facing left, or right when `mirrored` (the poster's blue
+-- tank). A tank of `team` is preferred. `scale` sizes it in its box as `Art::tank`
+-- does: a garage card's (`cardTankScale`) unless given. Returns whether it found one.
 function Parts.fillPreview(
 	viewport: ViewportFrame,
 	id: string,
 	team: number,
 	mirrored: boolean?,
-	strictTeam: boolean?
+	strictTeam: boolean?,
+	scale: number?
 ): boolean
-	if viewport:FindFirstChildOfClass("Model") then
+	-- A preview of the other team (the first tank of its kind to show up) stands in
+	-- until a tank of `team` exists, and counts as incomplete so callers keep asking.
+	local shown = viewport:FindFirstChildOfClass("Model")
+	if shown and shown:GetAttribute("Team") == team then
 		return true
 	end
 	local folder = workspace:FindFirstChild("Tanks")
@@ -681,8 +813,11 @@ function Parts.fillPreview(
 			end
 		end
 	end
-	if not best then
+	if not best or (shown and best:GetAttribute("Team") ~= team) then
 		return false
+	end
+	if shown then
+		shown:Destroy()
 	end
 	local source = best :: Model
 	local ok, clone = pcall(function()
@@ -695,9 +830,34 @@ function Parts.fillPreview(
 	if not ok or not clone then
 		return false
 	end
+	local hull = clone.PrimaryPart
+	-- The turret as it rests, straight ahead: it and the pieces welded to it turn back
+	-- from wherever the tank on the field aims.
+	local straighten = CFrame.identity
+	local onTurret: { BasePart } = {}
+	local joint = hull and hull:FindFirstChild("TurretJoint")
+	local turret = clone:FindFirstChild("Turret")
+	if hull and joint and joint:IsA("Motor6D") and turret and turret:IsA("BasePart") then
+		straighten = hull.CFrame
+			* CFrame.new(joint.C0.Position)
+			* joint.C1:Inverse()
+			* turret.CFrame:Inverse()
+		table.insert(onTurret, turret)
+		for _, weld in clone:GetDescendants() do
+			if weld:IsA("WeldConstraint") then
+				if weld.Part0 == turret and weld.Part1 then
+					table.insert(onTurret, weld.Part1)
+				elseif weld.Part1 == turret and weld.Part0 then
+					table.insert(onTurret, weld.Part0)
+				end
+			end
+		end
+	end
 	for _, child in clone:GetDescendants() do
 		if
 			child:IsA("Constraint")
+			or child:IsA("JointInstance")
+			or child:IsA("WeldConstraint")
 			or child:IsA("BillboardGui")
 			or child:IsA("LuaSourceContainer")
 		then
@@ -706,20 +866,26 @@ function Parts.fillPreview(
 			child.Anchored = true
 		end
 	end
-	local hull = clone.PrimaryPart
-	local origin = if hull then hull.CFrame else clone:GetPivot()
-	-- The hull's own place and heading, undone: every picture shows its tank at the
-	-- origin the same way round. Each part moves itself, since a clone of a welded
-	-- tank does not always follow `PivotTo` out of the world.
-	local toOrigin = origin:Inverse()
+	for _, part in onTurret do
+		part.CFrame = straighten * part.CFrame
+	end
+	-- The original model's origin (on the ground under the hull, +Z ahead) to the
+	-- viewport's origin, turned as the card shows the chassis. Each part moves itself,
+	-- since a clone of a welded tank does not always follow `PivotTo` out of the world.
+	local origin = if hull then hull.CFrame * TankModel.modelOrigin(hull) else clone:GetPivot()
+	local yaw = (PORTRAITS[id] or PORTRAITS.Balanced).yaw
+	local turn = CFrame.Angles(0, if mirrored then -yaw else yaw, 0)
+	local toCard = turn * origin:Inverse()
 	for _, part in clone:GetDescendants() do
 		if part:IsA("BasePart") then
-			part.CFrame = toOrigin * part.CFrame
+			part.CFrame = toCard * part.CFrame
 		end
 	end
-	clone.WorldPivot = toOrigin * clone.WorldPivot
+	clone.WorldPivot = toCard * clone.WorldPivot
+	contactShadow(clone, id, turn)
 	clone.Parent = viewport
-	frameTank(viewport, clone, mirrored == true)
+	lightPreview(viewport, mirrored == true)
+	frameTank(viewport, id, mirrored == true, scale or Parts.cardTankScale(id))
 	return true
 end
 
@@ -1253,8 +1419,15 @@ function Parts.battleCard(
 		refresh = function(): boolean
 			local complete = true
 			for index, tank in tanks do
-				complete = Parts.fillPreview(viewports[index], tank.id, tank.team, tank.mirrored)
-					and complete
+				-- A poster's box is the render's window: it fills it at full scale.
+				complete = Parts.fillPreview(
+					viewports[index],
+					tank.id,
+					tank.team,
+					tank.mirrored,
+					nil,
+					1
+				) and complete
 			end
 			return complete
 		end,
@@ -1311,7 +1484,7 @@ function Parts.difficultySegment(
 		Size = UDim2.fromOffset(w - DIFFICULTY_TEXT_INSET, textHeight),
 		FontFace = HudKit.REGULAR,
 		TextSize = 13,
-		LineHeight = DIFFICULTY_LINE / 13 / 1.17,
+		LineHeight = DIFFICULTY_LINE / HudKit.textSize(HudKit.REGULAR, 13),
 		TextColor3 = hex(0xd0e4f3),
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,

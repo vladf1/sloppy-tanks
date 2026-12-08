@@ -4,7 +4,8 @@
 //   bun roblox/tools/studio.ts tools                      list the server's tools
 //   bun roblox/tools/studio.ts call <tool> '<json args>'  call one tool
 //   bun roblox/tools/studio.ts luau <file|-> [Edit|Server|Client]
-//   bun roblox/tools/studio.ts sync [--full]              push changed roblox/src scripts into the open place
+//   bun roblox/tools/studio.ts sync [--full]              push changed roblox/src scripts and build/meshes
+//                                                        groups into the open place
 //   bun roblox/tools/studio.ts shot <out.png>             capture the viewport
 
 import { spawn } from "node:child_process";
@@ -208,7 +209,9 @@ function syncChunks(scripts: ScriptFile[]): string[] {
 // and the folders they leave empty.
 function pruneChunk(scripts: ScriptFile[]): string {
   const keep = scripts.map((script) => JSON.stringify(script.path.join("."))).join(",\n");
-  const roots = Object.values(SERVICE_ROOTS).map((target) => JSON.stringify(target)).join(", ");
+  const roots = Object.values(SERVICE_ROOTS)
+    .map((target) => JSON.stringify(target))
+    .join(", ");
   return [
     `local keep = {} for _, path in { ${keep} } do keep[path] = true end`,
     "local removed = 0",
@@ -239,6 +242,136 @@ function hashOf(script: ScriptFile): string {
   return `${script.className}:${Bun.hash(script.source).toString(16)}`;
 }
 
+// The meshes' bytes: binary models the exporter writes (build/meshes/<group>.rbxm, each
+// one Folder), kept in the place as ServerStorage.MeshBytes.<group>, which never
+// replicates. Studio fetches each changed file as raw bytes from a server this command
+// runs on localhost and turns it into instances itself, so no file passes through Luau
+// source.
+const MESH_BYTES = join(ROOT, "build", "meshes");
+const MESH_STORE = "MeshBytes";
+const MESH_PORT = Number(process.env.MESH_PORT ?? 80);
+
+type MeshFile = { name: string; path: string; hash: string };
+
+function collectMeshFiles(): MeshFile[] {
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(MESH_BYTES);
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.endsWith(".rbxm"))
+    .sort()
+    .map((entry) => {
+      const path = join(MESH_BYTES, entry);
+      return {
+        name: entry.slice(0, -".rbxm".length),
+        path,
+        hash: Bun.hash(readFileSync(path)).toString(16),
+      };
+    });
+}
+
+// A Luau chunk that loads each of `urls` (one binary model per group) into
+// ServerStorage.MeshBytes, replacing the group of the same name, and reports how long
+// each step took. One chunk for every group: each Studio MCP call costs about 0.18 s.
+function loadMeshChunk(urls: string[]): string {
+  return [
+    "local HttpService = game:GetService('HttpService')",
+    "local SerializationService = game:GetService('SerializationService')",
+    "local ServerStorage = game:GetService('ServerStorage')",
+    `local store = ServerStorage:FindFirstChild(${JSON.stringify(MESH_STORE)})`,
+    "if not store then",
+    `  store = Instance.new('Folder') store.Name = ${JSON.stringify(MESH_STORE)} store.Parent = ServerStorage`,
+    "end",
+    "local lines = {}",
+    `for _, url in { ${urls.map((url) => JSON.stringify(url)).join(", ")} } do`,
+    "  local started = os.clock()",
+    "  local body = HttpService:GetAsync(url, true)",
+    "  local fetched = os.clock()",
+    "  local folder = SerializationService:DeserializeInstancesAsync(buffer.fromstring(body))[1]",
+    "  local old = store:FindFirstChild(folder.Name)",
+    "  if old then old:Destroy() end",
+    "  folder.Parent = store",
+    "  table.insert(lines, string.format('%s: %d bytes fetched in %.2f s, loaded in %.2f s (%d pages)',",
+    "    folder.Name, #body, fetched - started, os.clock() - fetched, #folder:GetChildren()))",
+    "end",
+    "return table.concat(lines, '\\n')",
+  ].join("\n");
+}
+
+// A Luau chunk that removes groups from ServerStorage.MeshBytes that are no longer on
+// disk.
+function pruneMeshChunk(files: MeshFile[]): string {
+  const keep = files.map((file) => JSON.stringify(file.name)).join(", ");
+  return [
+    `local keep = {} for _, name in { ${keep} } do keep[name] = true end`,
+    `local store = game:GetService('ServerStorage'):FindFirstChild(${JSON.stringify(MESH_STORE)})`,
+    "local removed = 0",
+    "for _, child in (if store then store:GetChildren() else {}) do",
+    "  if not keep[child.Name] then child:Destroy() removed += 1 end",
+    "end",
+    "return 'removed ' .. removed .. ' stale mesh groups'",
+  ].join("\n");
+}
+
+// Sends the changed mesh files into the open place; returns false if one failed.
+async function syncMeshFiles(
+  client: StudioClient,
+  files: MeshFile[],
+  state: Record<string, string>,
+): Promise<boolean> {
+  const changed = files.filter((file) => state[`bytes:${file.name}`] !== file.hash);
+  if (changed.length > 0) {
+    const byName = new Map(changed.map((file) => [`/${file.name}.rbxm`, file.path]));
+    // The Studio MCP's HTTP allowlist (Assistant Settings → MCP Permissions) matches
+    // `127.0.0.1` with no port, so the files go out on port 80. macOS lets a user bind
+    // a port below 1024 only on every interface, so requests from anywhere but this
+    // machine are refused.
+    const server = Bun.serve({
+      hostname: "0.0.0.0",
+      port: MESH_PORT,
+      fetch(request, server) {
+        const from = server.requestIP(request)?.address ?? "";
+        if (from !== "127.0.0.1" && from !== "::1" && from !== "::ffff:127.0.0.1") {
+          return new Response("forbidden", { status: 403 });
+        }
+        const path = byName.get(new URL(request.url).pathname);
+        return path
+          ? new Response(Bun.file(path), {
+              headers: { "Content-Type": "application/octet-stream" },
+            })
+          : new Response("not found", { status: 404 });
+      },
+    });
+    try {
+      const started = performance.now();
+      const port = MESH_PORT === 80 ? "" : `:${MESH_PORT}`;
+      const urls = changed.map((file) => `http://127.0.0.1${port}/${file.name}.rbxm`);
+      const loaded = await client.call("execute_luau", {
+        code: loadMeshChunk(urls),
+        datamodel_type: "Edit",
+      });
+      if (loaded?.isError) {
+        console.error(textOf(loaded));
+        return false;
+      }
+      console.log(textOf(loaded));
+      console.log(`loaded in ${((performance.now() - started) / 1000).toFixed(2)} s`);
+    } finally {
+      server.stop(true);
+    }
+  }
+  const pruned = await client.call("execute_luau", {
+    code: pruneMeshChunk(files),
+    datamodel_type: "Edit",
+  });
+  console.log(textOf(pruned));
+  console.log(`${changed.length} of ${files.length} mesh groups changed`);
+  return true;
+}
+
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const client = new StudioClient();
@@ -248,13 +381,15 @@ async function main() {
     switch (command) {
       case "tools":
         result = await client.request("tools/list", {});
-        for (const tool of result.tools) console.log(`${tool.name}: ${JSON.stringify(tool.inputSchema)}\n`);
+        for (const tool of result.tools)
+          console.log(`${tool.name}: ${JSON.stringify(tool.inputSchema)}\n`);
         return;
       case "call":
         result = await client.call(rest[0], rest[1] ? JSON.parse(rest[1]) : {});
         break;
       case "luau": {
-        const code = rest[0] === "-" || !rest[0] ? readFileSync(0, "utf8") : readFileSync(rest[0], "utf8");
+        const code =
+          rest[0] === "-" || !rest[0] ? readFileSync(0, "utf8") : readFileSync(rest[0], "utf8");
         result = await client.call("execute_luau", { code, datamodel_type: rest[1] ?? "Edit" });
         break;
       }
@@ -277,12 +412,24 @@ async function main() {
           }
           console.log(textOf(written));
         }
-        result = await client.call("execute_luau", { code: pruneChunk(scripts), datamodel_type: "Edit" });
+        result = await client.call("execute_luau", {
+          code: pruneChunk(scripts),
+          datamodel_type: "Edit",
+        });
         const next: Record<string, string> = {};
         for (const script of scripts) next[script.path.join(".")] = hashOf(script);
         mkdirSync(join(ROOT, "build"), { recursive: true });
         writeFileSync(SYNC_STATE, JSON.stringify(next));
         console.log(`${changed.length} of ${scripts.length} scripts changed`);
+        const files = collectMeshFiles();
+        const synced = await syncMeshFiles(client, files, state);
+        for (const file of files) {
+          // A group that failed keeps its old hash, so the next sync sends it again.
+          const before = state[`bytes:${file.name}`];
+          next[`bytes:${file.name}`] = synced ? file.hash : before;
+        }
+        writeFileSync(SYNC_STATE, JSON.stringify(next));
+        if (!synced) process.exitCode = 1;
         break;
       }
       case "shot": {
@@ -297,7 +444,9 @@ async function main() {
         return;
       }
       default:
-        console.error("usage: studio.ts tools | call <tool> [json] | luau <file|-> [Edit|Server|Client] | sync | shot <out.png>");
+        console.error(
+          "usage: studio.ts tools | call <tool> [json] | luau <file|-> [Edit|Server|Client] | sync | shot <out.png>",
+        );
         process.exitCode = 2;
         return;
     }

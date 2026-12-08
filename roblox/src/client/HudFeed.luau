@@ -101,7 +101,7 @@ local function nameRow(
 		Size = UDim2.fromOffset(0, 18),
 		Text = name,
 		TextColor3 = ink or HudKit.BLACK,
-		TextSize = NAME_FONT_SIZE,
+		TextSize = HudKit.textSize(HudKit.BOLD, NAME_FONT_SIZE),
 		TextTransparency = if ink then 1 - opacity else 1 - 0.8 * opacity,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Parent = row,
@@ -365,7 +365,7 @@ function HudFeed.show(toast: Toast, text: string, tone: string, now: number)
 	local ruleColor = if promotion then HudKit.GOLD else hex(0x6fe6ff)
 	local ruleAlpha = if promotion then 0.4 else 0.47
 	toast.text.Text = text
-	toast.text.TextSize = if promotion then 17 else 14
+	HudKit.setTextSize(toast.text, if promotion then 17 else 14)
 	toast.text.TextColor3 = if promotion then HudKit.GOLD_HOT else hex(0xbff6ff)
 	for _, rule in toast.rules do
 		rule.BackgroundColor3 = ruleColor

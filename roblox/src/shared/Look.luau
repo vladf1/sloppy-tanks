@@ -22,8 +22,9 @@
 -- time of day, which takes the place of the original's warm key (see Look.apply).
 --
 -- Not mapped, for want of a Roblox equivalent: the original's drawn sky (gradient,
--- clouds, ridges; neither gameplay camera sees the sky: the overhead one looks 52
--- degrees down through a 21.5-degree half field of view), cloud shadows, the sky rim
+-- clouds, ridges; the overhead camera, looking 52 degrees down through a 21.5-degree
+-- half field of view, never sees it; first person's pale sky and blue distance come
+-- from the Atmosphere at full strength, `Look.seatAtmosphere`), cloud shadows, the sky rim
 -- light, the dome's directional fill (walls get a third of the sky), the fill's turn to
 -- neutral grey in sunlight, contact-hardening shadow penumbrae, its ambient occlusion
 -- (Roblox's Future lighting occludes OutdoorAmbient by itself), the grade's red hulls kept
@@ -204,6 +205,18 @@ local SUN_TINT = 0.5
 -- Roblox's Atmosphere hazes a steep overhead view far more than its Density suggests:
 -- at the formula's value the field took a cool veil the original's frames lack.
 local ATMOSPHERE_CALIBRATION = 0.3
+-- The share of the original's haze the Atmosphere carries for each camera. The overhead
+-- one looks steeply down, through which the original thins its haze to
+-- STEEP_RAY_RESIDUAL, and Roblox's Atmosphere, measured from that view, takes
+-- ATMOSPHERE_CALIBRATION of it on top. The seat in the turret looks along the ground
+-- (pitch -0.1 rad, its rays far shallower than common.wgsl's STEEP_RAY_HAZY), where the
+-- original's haze runs at full strength (`haze_weights` level 1): the sky behind it
+-- pales toward the horizon colour and the far ranges go to the aerial tint. Roblox's
+-- Atmosphere still renders denser than the formula there (at the formula's full value a
+-- playtest washed out the far ranges the original shows crisp), so the seat takes the
+-- same calibration.
+local OVERHEAD_HAZE_SHARE = STEEP_RAY_RESIDUAL * ATMOSPHERE_CALIBRATION
+local SEATED_HAZE_SHARE = ATMOSPHERE_CALIBRATION
 -- The original's sky reflection rides on its own sky; Roblox's default skybox is a
 -- saturated blue that turned glossy finishes (the creek above all) navy.
 local SKY_REFLECTION_CALIBRATION = 0.35
@@ -321,6 +334,63 @@ local function child(className: string): any
 	return made
 end
 
+export type Atmosphere = {
+	density: number,
+	offset: number,
+	color: Color3,
+	decay: Color3,
+	haze: number,
+	glare: number,
+}
+
+-- A map's Atmosphere for a camera `seated` of the way (0 overhead, 1 in the turret)
+-- from the overhead view to first person's (see OVERHEAD_HAZE_SHARE).
+function Look.atmosphere(mapId: string, seated: number): Atmosphere
+	local theme = THEMES[mapId] or VILLAGE
+	local t = math.clamp(seated, 0, 1)
+	local share = OVERHEAD_HAZE_SHARE + (SEATED_HAZE_SHARE - OVERHEAD_HAZE_SHARE) * t
+	return {
+		density = hazeAmount(theme, HAZE_REFERENCE_DISTANCE) * share,
+		offset = 0,
+		color = color(linear(theme.horizon, theme.skyIntensity)),
+		decay = color(linear(theme.aerial, theme.skyIntensity)),
+		haze = theme.mist * ATMOSPHERE_SCALE * share,
+		glare = theme.sunScatter * ATMOSPHERE_SCALE,
+	}
+end
+
+local function applyAtmosphere(look: Atmosphere)
+	local atmosphere = child("Atmosphere")
+	atmosphere.Density = look.density
+	atmosphere.Offset = look.offset
+	atmosphere.Color = look.color
+	atmosphere.Decay = look.decay
+	atmosphere.Haze = look.haze
+	atmosphere.Glare = look.glare
+end
+
+-- The seat's haze, set on this client's Atmosphere as the camera flies into the turret
+-- (`seated` its share of the flight) and back. Overhead the server's values stand, so
+-- this writes only while the seat's share or the map changes, once more on the way back
+-- to 0, and again if the server's values replaced the seat's (a new map's build).
+local seatedNow: { map: string?, seated: number, density: number? } =
+	{ map = nil, seated = 0, density = nil }
+function Look.seatAtmosphere(mapId: string, seated: number)
+	local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+	if not atmosphere or (seated == 0 and seatedNow.seated == 0) then
+		return
+	end
+	if
+		seated == seatedNow.seated
+		and mapId == seatedNow.map
+		and atmosphere.Density == seatedNow.density
+	then
+		return
+	end
+	applyAtmosphere(Look.atmosphere(mapId, seated))
+	seatedNow.map, seatedNow.seated, seatedNow.density = mapId, seated, atmosphere.Density
+end
+
 function Look.apply(mapId: string)
 	local theme = THEMES[mapId] or VILLAGE
 
@@ -372,18 +442,10 @@ function Look.apply(mapId: string)
 	-- as the original's far fade does.
 	Lighting.FogStart = 0
 	Lighting.FogEnd = 100000
-	local atmosphere = child("Atmosphere")
-	atmosphere.Density = hazeAmount(theme, HAZE_REFERENCE_DISTANCE)
-		* STEEP_RAY_RESIDUAL
-		* ATMOSPHERE_CALIBRATION
-	atmosphere.Offset = 0
-	atmosphere.Color = color(linear(theme.horizon, theme.skyIntensity))
-	atmosphere.Decay = color(linear(theme.aerial, theme.skyIntensity))
-	atmosphere.Haze = theme.mist * ATMOSPHERE_SCALE * STEEP_RAY_RESIDUAL * ATMOSPHERE_CALIBRATION
-	atmosphere.Glare = theme.sunScatter * ATMOSPHERE_SCALE
+	applyAtmosphere(Look.atmosphere(mapId, 0))
 
-	-- A plain sky (Roblox's default skybox; the original draws its own, which no
-	-- gameplay camera sees) with the sun shown, as the original draws its disc.
+	-- A plain sky (Roblox's default skybox, paled by the Atmosphere; the original draws
+	-- its own) with the sun shown, as the original draws its disc.
 	local sky = child("Sky")
 	sky.CelestialBodiesShown = true
 	sky.StarCount = 0

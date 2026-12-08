@@ -40,6 +40,8 @@ crates, and the rare laser defense at the centre; Veteran, Elite and Heroic rank
 | `src/shared/`                | `ReplicatedStorage.Shared`                         | `Config` (balance), `Layout` (maps), `Driving`, `TankModel`, `Net` |
 | `src/server/`                | `ServerScriptService.SloppyTanks`                  | `Main` loop, `Match`, `Tanks`, `Weapons`, `Pickups`, `Bots`, `Arena` |
 | `src/client/`                | `StarterPlayer.StarterPlayerScripts.SloppyTanks`   | `Main`, `Controls`, `Camera`, `Hud`, `Effects`, `Sounds` |
+| `src/shared/Meshes/`         | `ReplicatedStorage.Shared.Meshes`                  | Generated mesh indexes: each group's chunks and models   |
+| `build/meshes/`              | `ServerStorage.MeshBytes`                          | Generated mesh and texture bytes, one binary model a group |
 | `tests/run.luau`             | —                                                  | Headless tests of the shared modules, run with Lune      |
 | `tools/studio.ts`            | —                                                  | A command-line client for Studio's built-in MCP server   |
 | `default.project.json`       | —                                                  | The Rojo project                                         |
@@ -50,7 +52,12 @@ the same `Driving.step` the bots use, so steering feels immediate; the server se
 replicated hull and fires from it. Rounds are swept with rays on the server and drawn by
 every client from one event per launch, bounce and stop.
 
-The map, tanks and crates are built by code when the server starts, so the place holds
+The map, tanks and crates are built by code when the server starts. Their meshes and
+textures are exported from the Rust models by `tools/export-levels.ts`: the indexes as
+Luau modules, and the bytes as binary models (`build/meshes/<group>.rbxm`, a folder of
+1 MB binary-string attributes) that live in `ServerStorage.MeshBytes`. The server reads
+them into EditableMeshes and EditableImages (`MeshData`) and the MeshParts it builds
+replicate, so clients never download the bytes themselves and a player's join carries
 only scripts. Distances in `Config` and `Layout` are written in the original's metres and
 converted once with `Config.M` (3 studs per metre).
 
@@ -58,14 +65,25 @@ converted once with `Config.M` (3 studs per metre).
 
 Install the tools (macOS): `brew install --cask robloxstudio` and `brew install rojo selene stylua lune`.
 
-- Build a place file: `rojo build -o build/SloppyTanks.rbxlx` (from `roblox/`; `build/` is ignored), then open it in Studio.
-- Live sync with Rojo: `rojo serve`, then Connect in Studio's Rojo plugin (`rojo plugin install` installs it).
-- Without Rojo, push the scripts into the open place through Studio's MCP server:
-  `bun roblox/tools/studio.ts sync`. `luau <file> [Edit|Server|Client]` runs code in Studio,
+- Generate the meshes first (`bun roblox/tools/export-levels.ts`): the project maps
+  `build/meshes/` and `src/shared/Meshes/`, and both are ignored build outputs.
+- Build a place file: `rojo build -o build/SloppyTanks.rbxl` (from `roblox/`; `build/` is ignored), then open it in Studio.
+- Push the scripts and the mesh bytes into the open place through Studio's MCP server:
+  `bun roblox/tools/studio.ts sync` (`--full` after reopening the place). It sends only
+  what changed since the last sync (`build/sync-state.json`): scripts as source, and each
+  changed mesh group over HTTP. For that, it serves `build/meshes/` on port 80 for the
+  length of the sync, refusing every address but this machine's, and Studio loads each
+  file with `SerializationService:DeserializeInstancesAsync`. It needs `127.0.0.1` on
+  Studio's Assistant HTTP allowlist (Assistant settings → MCP permissions), which
+  matches port 80 alone. `luau <file> [Edit|Server|Client]` runs code in Studio,
   `call <tool> '<json>'` calls any Studio MCP tool and `shot <out.png>` captures the viewport.
+- Live sync with Rojo also works (`rojo serve`, then Connect in Studio's Rojo plugin;
+  `rojo plugin install` installs it), but it sends the mesh bytes as base64 inside its
+  messages: about 96 MB on every connect.
 - Lint: `selene src` and `stylua --check src tests` (from `roblox/`).
-- Levels: `bun roblox/tools/export-levels.ts` regenerates `src/shared/LevelData.luau` from
-  `crates/core` (a standalone exporter crate in `tools/export-levels/`) after a layout changes.
+- Levels and meshes: `bun roblox/tools/export-levels.ts` regenerates `src/shared/LevelData.luau`,
+  the mesh indexes and `build/meshes/` from `crates/core` (a standalone exporter crate in
+  `tools/export-levels/`) after a layout or a model changes; then sync again.
 - Test: `lune run tests/run.luau` checks the balance tables, the track steering and every
   map's layout (spawn and pickup clearance, mirror symmetry, reachability for the widest
   hull, a builder for every cover kind) without Studio.
@@ -77,7 +95,10 @@ server). Claude Code reaches it through the user-scope `Roblox_Studio` server
 ## Publishing
 
 Open the built place in Studio and publish it (File → Publish to Roblox); the scripts run
-as they are on live servers, with no plugin. The project turns off streaming (the arena
+as they are on live servers, with no plugin. The place carries the mesh bytes in
+`ServerStorage.MeshBytes` (about 71 MB), which stays on the server: a group whose bytes
+are missing or from another export (its `Hash` attribute) keeps its plain stand-in parts
+and warns once. The project turns off streaming (the arena
 is small and built at runtime, and every client draws every tank) and character loading
 (players drive tanks, so there is no avatar). In the experience's settings set
 **Max Players** to twice the standard team size, 12, so every seat is a player's or a
@@ -90,5 +111,6 @@ last good place.
 
 Sounds (the original samples in `public/audio/` need uploading as Roblox audio assets; until
 then only explosions play, with the client's built-in sound), the Hunter Humvees,
-Solo Assault, movable cover (drums, dragon's teeth and hedgehogs are anchored here, where the original's shots and blasts push them), the battle report's callouts and first-person
-view.
+Solo Assault, movable cover (drums, dragon's teeth and hedgehogs are anchored here, where the
+original's shots and blasts push them), and the battle report's feats and highlights strip
+(rank, multikill and clutch kills are not tracked).

@@ -13,3 +13,5 @@ publish = false
 sloppy-core = { path = "../../../crates/core" }
 glam = "0.33"
 image = { version = "0.25", default-features = false, features = ["webp", "png"] }
+rbx_binary = "3.0"
+rbx_dom_weak = "4.2"

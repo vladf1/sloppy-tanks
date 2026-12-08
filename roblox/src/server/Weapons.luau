@@ -37,6 +37,7 @@ type Shot = {
 	ignoreOwner: boolean,
 	pierced: { [Instance]: boolean },
 	laserChecked: { [number]: boolean }, -- tank ids whose laser already took its chance
+	directHit: boolean, -- counted as a direct hit for the battle report
 }
 
 type Mine = {
@@ -231,8 +232,10 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 			ignoreOwner = true,
 			pierced = {},
 			laserChecked = {},
+			directHit = false,
 		}
 		table.insert(shots, shot)
+		tank.shots += 1
 		ShotEvent:FireAllClients({
 			id = shot.id,
 			position = shot.position,
@@ -360,6 +363,17 @@ local function contact(shot: Shot, result: RaycastResult): string
 		if hitTank.team == shot.team and hitTank ~= shot.owner then
 			-- Allies block the lane without losing hull or shield.
 			return "stop"
+		end
+		-- A round's first contact with an unprotected enemy is a direct hit for the report
+		-- (projectiles.rs `recap_hit`), whatever it does then.
+		if
+			not shot.directHit
+			and hitTank.team ~= shot.team
+			and hitTank.protection <= 0
+			and table.find(Tanks.list, shot.owner)
+		then
+			shot.directHit = true
+			shot.owner.directHits += 1
 		end
 		-- The model as hit: a killing round wrecks the tank, which clears `hitTank.model`.
 		local hitModel = hitTank.model :: Instance

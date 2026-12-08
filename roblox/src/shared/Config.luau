@@ -354,6 +354,7 @@ local VEHICLE_SCALE = {
 	Balanced = 1.95 / 2.42,
 	Heavy = (3.5 / 2.5) * (1.95 / 3.66) * 1.15,
 }
+Config.VehicleScale = VEHICLE_SCALE
 
 -- The camera mounted on the player's turret (view_settings.rs `FIRST_PERSON`,
 -- `first_person_eye` and the seat's share of `CAMERA_FEEL`). Metres, seconds and radians

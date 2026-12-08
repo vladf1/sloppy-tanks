@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Teams = game:GetService("Teams")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local BattleReport = require(Shared.BattleReport)
 local Catalog = require(Shared.Catalog)
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
@@ -353,15 +354,29 @@ local function finish(winner: number?)
 	for _, tank in Tanks.list do
 		tank.firing = false
 	end
+	-- Every tank's line for the battle report (HudReport.luau): the boards' tallies and
+	-- the round's numbers its owner's report shows (round_recap.rs `recap_stats`).
 	local rows = {}
+	local clock = os.clock()
 	for _, tank in Tanks.list do
 		table.insert(rows, {
+			id = tank.id,
 			name = tank.name,
 			team = tank.team,
 			bot = tank.isBot,
+			vehicle = tank.vehicle,
 			kills = tank.kills,
 			deaths = tank.deaths,
 			damage = math.floor(tank.damageDealt),
+			bestSpree = tank.bestLifeKills,
+			longestLife = BattleReport.longestLife(
+				tank.longestLife,
+				tank.lifeStartedAt,
+				clock,
+				tank.alive
+			),
+			shots = tank.shots,
+			hits = tank.directHits,
 			userId = if tank.player then tank.player.UserId else 0,
 		})
 	end
@@ -369,6 +384,12 @@ local function finish(winner: number?)
 		winner = winner,
 		scores = { scores[1], scores[2] },
 		rows = rows,
+		overtime = overtime,
+		-- No player ends a shared room's round: it always runs to its score or clock.
+		endedEarly = false,
+		mapId = currentId,
+		mapName = currentMap().name,
+		difficulty = Config.BotDifficulty,
 		nextMap = nextMap().name,
 	})
 	publish()

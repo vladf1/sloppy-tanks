@@ -1,6 +1,7 @@
-//! Writes the original's meshes as Luau modules for the Roblox port (see `encode`).
+//! Writes the original's meshes for the Roblox port: Luau index modules and binary
+//! models of their bytes (see `encode`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use glam::{DMat4, DVec3};
 use sloppy_core::models::{
@@ -73,27 +74,32 @@ fn placed_piece(baker: &mut Baker, node: &sloppy_core::scene::Node) -> Vec<Piece
 
 /// Each map's cover, one world-space model per cover in layout order (the order
 /// LevelData lists them).
-pub fn covers(dir: &Path) {
+pub fn covers(output: &encode::Output) {
     let mut baker = baker();
     for (id, map) in maps() {
         let mut group = encode::Group::new(&format!(
             "{id}'s cover in layout order, each one piece placed in the world."
         ));
         let mut out = String::from("{\n");
-        for def in (map.layout)() {
-            let node = cover_model(&shape(&def), TreeDetail::Full);
+        let mut houses = Vec::new();
+        for (index, def) in (map.layout)().iter().enumerate() {
+            let node = cover_model(&shape(def), TreeDetail::Full);
+            let mut pieces = placed_piece(&mut baker, &node);
+            // A house's mesh split by the bodies it comes apart as (`ruins`).
+            if crate::ruins::is_house(def) {
+                houses.push((
+                    index,
+                    crate::ruins::split_house(&mut baker, def, &mut pieces[0].mesh),
+                ));
+            }
             out.push_str("\t\t");
-            encode::model(
-                &mut group,
-                &mut out,
-                &placed_piece(&mut baker, &node),
-                "\t\t",
-            );
+            encode::model(&mut group, &mut out, &pieces, "\t\t");
             out.push_str(",\n");
         }
         out.push_str("\t}");
         group.models = out;
-        group.write(&dir.join(format!("Cover_{id}")));
+        group.write(output, &format!("Cover_{id}"));
+        crate::ruins::write(&output.modules, id, &houses);
     }
 }
 
@@ -125,7 +131,7 @@ fn cells(mesh: &Baked) -> Vec<Baked> {
 
 /// Each map's scenery (ground, roads, valley, backdrops, spawn pads) as one
 /// world-space model, split into cells.
-pub fn scenery(dir: &Path) {
+pub fn scenery(output: &encode::Output) {
     let mut baker = baker();
     for (id, map) in maps() {
         let mut root = match map.theme {
@@ -150,7 +156,7 @@ pub fn scenery(dir: &Path) {
             }
         };
         root.visible = true;
-        baker.set_ground(id, crate::ground::grounds(id));
+        baker.set_ground(id, crate::ground::grounds(id, &root));
         let mut mesh = Baked::default();
         baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
         let mut group = encode::Group::new(&format!(
@@ -171,7 +177,7 @@ pub fn scenery(dir: &Path) {
         encode::model(&mut group, &mut out, &pieces, "\t\t");
         out.push_str(",\n\t}");
         group.models = out;
-        group.write(&dir.join(format!("Scenery_{id}")));
+        group.write(output, &format!("Scenery_{id}"));
     }
 }
 
@@ -183,7 +189,7 @@ pub fn baker() -> Baker {
 }
 
 /// Every tank for both teams, split at the joints the port moves or chooses between.
-pub fn tanks(dir: &Path) {
+pub fn tanks(output: &encode::Output) {
     let mut baker = baker();
     let joints = |name: &str| {
         name == part::HULL
@@ -215,13 +221,13 @@ pub fn tanks(dir: &Path) {
     }
     out.push_str("\t}");
     group.models = out;
-    group.write(&dir.join("Tanks"));
+    group.write(output, "Tanks");
 }
 
 /// Every pickup kind's drop as the original stands it (`View::add_pickup`): the
 /// pallet at `SUPPLY_SCALE` and the load `LOAD_SCALE` larger again on its deck, each
 /// painted from the kind's atlas tile. Pieces: the pallet, then the load on it.
-pub fn pickups(dir: &Path) {
+pub fn pickups(output: &encode::Output) {
     let mut baker = baker();
     let mut group = encode::Group::new("Each pickup kind's drop: its pallet and the load on it.");
     let mut out = String::from("{\n");
@@ -264,5 +270,62 @@ pub fn pickups(dir: &Path) {
     }
     out.push_str("\t}");
     group.models = out;
-    group.write(&dir.join("Pickups"));
+    group.write(output, "Pickups");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tank pieces come out at the vehicle's size: the hull as wide as the
+    /// original's drawn hull (measured in sloppy-core at `vehicle_scale`), and the
+    /// muzzle's frame where the scaled model puts it.
+    #[test]
+    fn tanks_carry_their_vehicle_scale() {
+        let mut baker = baker();
+        let joints = |name: &str| {
+            name == part::HULL
+                || name == part::TURRET
+                || name == part::BARREL
+                || name == part::MUZZLE
+        };
+        for (kind, width) in [
+            (VehicleKind::Scout, 1.9127),
+            (VehicleKind::Balanced, 1.95),
+            (VehicleKind::Heavy, 2.1445),
+        ] {
+            let model = tank_model(kind, Team::Blue);
+            let pieces = pieces(&mut baker, &model, &joints);
+            let hull = pieces.iter().find(|p| p.name == part::HULL).unwrap();
+            let (min, max) = hull
+                .mesh
+                .positions
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                    (lo.min(p.x), hi.max(p.x))
+                });
+            assert!(
+                (max - min - width).abs() < 0.01,
+                "{kind:?} hull {} m wide, the original's {width}",
+                max - min
+            );
+            // The muzzle's rest point, composed down the piece chain, against the
+            // original's scaled model.
+            let mut at = pieces.iter().position(|p| p.name == part::MUZZLE);
+            let mut frame = DMat4::IDENTITY;
+            while let Some(index) = at {
+                frame = pieces[index].local * frame;
+                at = pieces[index].parent;
+            }
+            let (muzzle, parent) = model
+                .find_with_parent_world(part::MUZZLE, DMat4::IDENTITY)
+                .unwrap();
+            let expected = muzzle.world_matrix(parent).transform_point3(DVec3::ZERO);
+            let got = frame.transform_point3(DVec3::ZERO);
+            assert!(
+                (got - expected).length() < 1e-9,
+                "{kind:?} muzzle {got} vs {expected}"
+            );
+        }
+    }
 }

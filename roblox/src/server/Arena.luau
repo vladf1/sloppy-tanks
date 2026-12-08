@@ -10,6 +10,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Look = require(Shared.Look)
+local HouseCollapse = require(script.Parent.HouseCollapse)
 local MapVisuals = require(script.Parent.MapVisuals)
 local Net = require(Shared.Net)
 
@@ -796,6 +797,7 @@ function Arena.restore(cover: CoverState)
 	cover.model = model
 	cover.hp = cover.def.hp
 	cover.alive = true
+	HouseCollapse.clear(cover)
 	-- A felled tree grows back over its stump (simulation.rs `restore_cover`).
 	local stump = stumps[cover]
 	if stump then
@@ -885,11 +887,71 @@ local function destroyed(cover: CoverState)
 	end
 end
 
+-- A dressed house comes apart as the original's cottages do (HouseCollapse). Its
+-- stand-ins and hitbox go at once, so tanks, shells and paths pass where it stood the
+-- moment it breaks; its drawn model stays until its pieces take its place.
+local function fallHouse(cover: CoverState, from: Vector3)
+	local model = cover.model
+	local drawn = {}
+	for _, child in model:GetDescendants() do
+		if child:IsA("MeshPart") and child.Transparency < 1 then
+			table.insert(drawn, child)
+		elseif child:IsA("BasePart") then
+			child:Destroy()
+		end
+	end
+	Effect:FireAllClients({
+		kind = "houseFall",
+		position = Vector3.new(cover.def.x * M, 0, cover.def.z * M),
+	})
+	local arena = Arena.folder
+	local ruins = arena and arena:FindFirstChild("Ruins")
+	if arena and not ruins then
+		ruins = Instance.new("Folder")
+		ruins.Name = "Ruins"
+		ruins.Parent = arena
+	end
+	local debris = Arena.debrisFolder
+	local theme = Arena.themes[Arena.map.id]
+	local mapId = Arena.map.id
+	task.spawn(function()
+		local fell = ruins ~= nil
+			and debris ~= nil
+			and model.Parent ~= nil
+			and HouseCollapse.collapse({
+				mapId = mapId,
+				cover = cover,
+				from = from,
+				model = model,
+				debris = debris :: Instance,
+				ruins = ruins :: Instance,
+				retire = theme and theme.retireDebris,
+			})
+		if not fell and model.Parent then
+			for _, mesh in drawn do
+				if mesh.Parent then
+					collapse(mesh)
+				end
+			end
+			model:Destroy()
+		end
+	end)
+end
+
 -- Break a cover apart: its parts fall as debris thrown away from `from`, a tree topples
 -- and leaves its stump, a drum blows up.
 local function destroy(cover: CoverState, from: Vector3, cause: any)
 	cover.alive = false
 	local kind = cover.def.kind
+	if
+		kind == "House"
+		and cover.model:GetAttribute("Dressed") == true
+		and HouseCollapse.has(Arena.map.id, cover.id)
+	then
+		fallHouse(cover, from)
+		destroyed(cover)
+		return
+	end
 	local center = cover.position
 	local away = Vector3.new(center.X - from.X, 0, center.Z - from.Z)
 	away = if away.Magnitude > 1e-3 then away.Unit else Vector3.new(1, 0, 0)
@@ -983,6 +1045,10 @@ end
 function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: any): boolean
 	if not cover.alive or cover.hp == math.huge then
 		return false
+	end
+	if cover.def.kind == "House" then
+		-- Its pieces take a moment to build: start at the first blow.
+		HouseCollapse.prepare(Arena.map.id, cover.id)
 	end
 	cover.hp -= amount
 	if cover.hp <= 0 then

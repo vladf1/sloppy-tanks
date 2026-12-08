@@ -6,8 +6,9 @@
 -- Keyboard and mouse: WASD / arrows steer, the mouse aims, hold left click to fire, right
 -- click or F drops a mine, 1-5 pick ammunition, Q / E / the wheel cycle it, Shift + wheel
 -- zooms, V toggles first person. Gamepad: left stick drives, right stick aims, R2 fires,
--- L2 mines, L1 / R1 cycle, Y toggles first person. Touch: the left third is a drive
--- stick; touching the field elsewhere aims and fires.
+-- L2 mines, L1 / R1 cycle, Y toggles first person. Touch (unless Settings turns it off):
+-- the left third is a drive stick; touching the field elsewhere aims and fires; the
+-- HUD's zoom pair zooms.
 --
 -- In first person (FirstPerson.luau) the drive turns with the view, the locked mouse's
 -- travel turns it (Camera.luau reads that), and so do a finger dragged across the field,
@@ -32,6 +33,11 @@ Controls.onToggleView = nil :: (() -> ())?
 Controls.overheadView = nil :: CFrame?
 -- (center, knob) in screen pixels while a touch drive stick is held, for the HUD.
 Controls.stick = nil :: { center: Vector2, knob: Vector2 }?
+
+-- Settings' Touch controls (touch.rs `plays_by_touch`): "auto" plays by touch once a
+-- finger lands, "on" always offers the touch layout, "off" leaves touches on the arena
+-- alone. A touch-only device always plays by touch, whatever the setting.
+Controls.touchMode = "auto"
 
 local STICK_RADIUS = 70
 local GAMEPAD_DEADZONE = 0.2
@@ -105,8 +111,37 @@ ContextActionService:BindActionAtPriority(
 	Enum.KeyCode.Tab
 )
 
+-- A device with no keyboard plays by touch alone.
+local function touchOnly(): boolean
+	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+end
+
+-- Whether Settings offers Touch controls (touch.rs `offers_setting`): not where touch is
+-- the only way to play.
+function Controls.offersTouchSetting(): boolean
+	return not touchOnly()
+end
+
+local function touchOff(): boolean
+	return Controls.touchMode == "off" and not touchOnly()
+end
+
+function Controls.setTouchMode(mode: string)
+	Controls.touchMode = mode
+	if touchOff() then
+		usingTouch = false
+		stickTouch = nil
+		stickVector = Vector2.zero
+		Controls.stick = nil
+		aimTouch = nil
+	end
+end
+
 UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
 	if input.UserInputType == Enum.UserInputType.Touch then
+		if touchOff() then
+			return
+		end
 		usingTouch = true
 		if processed then
 			return
@@ -297,8 +332,16 @@ function Controls.takeLook(): (number, number)
 	return pixels, stick
 end
 
+-- Whether the player plays by touch: the touch layout shows and the mouse stays free.
 function Controls.touchEnabled(): boolean
-	return usingTouch or UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+	if touchOnly() then
+		return true
+	elseif Controls.touchMode == "on" then
+		return true
+	elseif Controls.touchMode == "off" then
+		return false
+	end
+	return usingTouch
 end
 
 return Controls

@@ -2,7 +2,10 @@
 -- (crates/desktop/src/ui/theme.rs, paint.rs): dark steel-glass plates with a steel
 -- hairline, gold for what is selected, blue and red for the teams, a condensed display face
 -- for numbers and headings and a bold UI face for the rest. Sizes are the original's CSS
--- pixels (egui points); a ScreenGui's offsets are the same units.
+-- pixels (egui points); a ScreenGui's offsets are the same units, and type sizes are
+-- converted to Roblox's (`textSize`).
+
+local TextService = game:GetService("TextService")
 
 local HudKit = {}
 
@@ -37,11 +40,174 @@ HudKit.PLATE_EDGE = hex(0xa6d3ff)
 HudKit.PLATE_EDGE_TRANSPARENCY = 1 - 0x4d / 255
 
 -- The original's display type is Impact (Anton on the page): Oswald, a condensed
--- grotesque by Anton's designer, is Roblox's nearest. Its UI type is the system face
--- (Roboto on the page), which Roblox has.
-HudKit.DISPLAY = Font.new(Font.fromEnum(Enum.Font.Oswald).Family, Enum.FontWeight.Bold)
-HudKit.BOLD = Font.new(Font.fromEnum(Enum.Font.Roboto).Family, Enum.FontWeight.Bold)
-HudKit.REGULAR = Font.new(Font.fromEnum(Enum.Font.Roboto).Family, Enum.FontWeight.Regular)
+-- grotesque by Anton's designer, is Roblox's nearest (its built-in families have no
+-- Anton, Impact or other heavy condensed face). Its UI type is the system face (Roboto
+-- on the page), which Roblox has.
+local DISPLAY_FAMILY = Font.fromEnum(Enum.Font.Oswald).Family
+local BODY_FAMILY = Font.fromEnum(Enum.Font.Roboto).Family
+HudKit.DISPLAY = Font.new(DISPLAY_FAMILY, Enum.FontWeight.Bold)
+HudKit.BOLD = Font.new(BODY_FAMILY, Enum.FontWeight.Bold)
+HudKit.REGULAR = Font.new(BODY_FAMILY, Enum.FontWeight.Regular)
+
+-- Type sizes ---------------------------------------------------------------------------
+
+-- The original's sizes are egui's, an em (theme.rs, with Anton drawn at ANTON_SCALE in
+-- Impact's line box); Roblox's TextSize is a face's whole line box (hhea ascent to
+-- descent), so the same number draws smaller, by how far the line box exceeds the em.
+-- Font units, from the faces' files: Anton-Regular (assets/fonts, public/fonts/
+-- interface.ttc), Impact's line box, and the Oswald-Bold and Roboto files Roblox ships
+-- (RobloxStudio.app/Contents/Resources/content/fonts).
+local ANTON_SCALE = 0.975
+local ANTON = { em = 2048, cap = 1760 }
+local IMPACT = { em = 2048, ascent = 2066, descent = 432 }
+local OSWALD = { em = 1000, ascent = 1193, descent = 289, cap = 810 }
+local ROBOTO = { em = 2048, ascent = 1900, descent = 500 }
+
+-- Display type: Oswald's capitals are 0.547 of its line box, Anton's 0.838 of the
+-- original's size, so matching cap heights takes 1.53; but Oswald is wider for its
+-- height than Anton (as widened to Impact), so matching the advance of the HUD's
+-- capitals and digits takes 1.43 (1.35 for GO!, 1.52 for digits). The factor splits
+-- the two: capitals 3.5% short of the original's, words about as much wider.
+local DISPLAY_CAP_SCALE = (ANTON_SCALE * ANTON.cap / ANTON.em)
+	/ (OSWALD.cap / (OSWALD.ascent + OSWALD.descent))
+local DISPLAY_WIDTH_SCALE = 1.43
+HudKit.DISPLAY_SCALE = math.sqrt(DISPLAY_CAP_SCALE * DISPLAY_WIDTH_SCALE)
+-- Body type is Roboto on both sides, the same file: its line box is 1.172 em.
+HudKit.BODY_SCALE = (ROBOTO.ascent + ROBOTO.descent) / ROBOTO.em
+
+local function faceScale(face: Font): number
+	if face.Family == DISPLAY_FAMILY then
+		return HudKit.DISPLAY_SCALE
+	elseif face.Family == BODY_FAMILY then
+		return HudKit.BODY_SCALE
+	end
+	return 1
+end
+
+-- The TextSize that draws `face` as large as the original draws it at `px`. Labels made
+-- by `label`, `shadowed` and `keyCap` take their TextSize in the original's px and
+-- convert it; anything that sets TextSize itself goes through this or `setTextSize`.
+function HudKit.textSize(face: Font, px: number): number
+	return px * faceScale(face)
+end
+
+-- Sets a label's type to the original's `px` in its own face.
+function HudKit.setTextSize(label: TextLabel | TextButton, px: number)
+	label.TextSize = HudKit.textSize(label.FontFace, px)
+end
+
+-- The width `text` takes in `face` at the original's `px`, measured by Roblox. Yields
+-- the first time it meets a text.
+local measured: { [string]: number } = {}
+function HudKit.textWidth(text: string, face: Font, px: number): number
+	local size = HudKit.textSize(face, px)
+	local key = string.format("%s|%s|%s|%s", text, face.Family, tostring(face.Weight), size)
+	local known = measured[key]
+	if known then
+		return known
+	end
+	local params = Instance.new("GetTextBoundsParams")
+	params.Text = text
+	params.Font = face
+	params.Size = size
+	params.Width = 100000
+	local ok, bounds = pcall(function()
+		return TextService:GetTextBoundsAsync(params)
+	end)
+	local width = if ok then (bounds :: Vector2).X else #text * px * 0.55
+	measured[key] = width
+	return width
+end
+
+-- Where display type's capitals stand in its box differs too: Roblox draws Oswald's
+-- line box 1.48 of the size tall with the capitals low in it, the original Anton's in
+-- Impact's, 1.22 tall. Per px of the original's size, how far Roblox's capitals must
+-- rise for each vertical alignment: centred (cap middles), top (cap tops) and bottom
+-- (baselines; negative sinks them).
+local DISPLAY_RISE = (function()
+	local scale = HudKit.DISPLAY_SCALE
+	local line = OSWALD.ascent + OSWALD.descent
+	local robloxBaseline = OSWALD.ascent / line * scale
+	local robloxCap = OSWALD.cap / line * scale
+	local robloxDescent = OSWALD.descent / line * scale
+	local antonCap = ANTON_SCALE * ANTON.cap / ANTON.em
+	local impactAscent = IMPACT.ascent / IMPACT.em
+	local impactDescent = IMPACT.descent / IMPACT.em
+	local robloxMiddle = robloxBaseline - robloxCap / 2 - scale / 2
+	local originalMiddle = impactAscent - antonCap / 2 - (impactAscent + impactDescent) / 2
+	return {
+		[Enum.TextYAlignment.Center] = robloxMiddle - originalMiddle,
+		[Enum.TextYAlignment.Top] = (robloxBaseline - robloxCap) - (impactAscent - antonCap),
+		[Enum.TextYAlignment.Bottom] = impactDescent - robloxDescent,
+	}
+end)()
+
+local function sizedToText(label: TextLabel): boolean
+	return label.AutomaticSize == Enum.AutomaticSize.Y
+		or label.AutomaticSize == Enum.AutomaticSize.XY
+end
+
+-- The padding (top, bottom) that stands a display label's capitals where the original's
+-- do (`DISPLAY_RISE`) for its size and alignment; nil for other faces. A label sized to
+-- its text is cut to the original's line box round its capitals instead.
+local function facePadding(label: TextLabel): (number?, number?)
+	if label.FontFace.Family ~= DISPLAY_FAMILY then
+		return nil
+	end
+	local px = label.TextSize / HudKit.DISPLAY_SCALE
+	local top = DISPLAY_RISE[Enum.TextYAlignment.Top] * px
+	local bottom = DISPLAY_RISE[Enum.TextYAlignment.Bottom] * px
+	if sizedToText(label) then
+		return -top, bottom
+	elseif label.TextYAlignment == Enum.TextYAlignment.Center then
+		return 0, 2 * DISPLAY_RISE[Enum.TextYAlignment.Center] * px
+	elseif label.TextYAlignment == Enum.TextYAlignment.Top then
+		return -top, 0
+	end
+	return 0, bottom
+end
+
+-- Gives `target` the fit's padding (or none). A padding the caller adds to it later
+-- takes the fit into its own, and the fit stops following.
+local FACE_FIT = "FaceFit"
+local function setFit(target: TextLabel, top: number?, bottom: number?)
+	if target:GetAttribute("FaceFitFolded") then
+		return
+	end
+	local fit = target:FindFirstChild(FACE_FIT) :: UIPadding?
+	if top == nil or bottom == nil then
+		if fit then
+			fit:Destroy()
+		end
+		return
+	end
+	local padding = fit or Instance.new("UIPadding")
+	padding.Name = FACE_FIT
+	padding.PaddingTop = UDim.new(0, top)
+	padding.PaddingBottom = UDim.new(0, bottom)
+	padding.Parent = target
+end
+
+-- Keeps `label`'s fit as its type changes.
+local function watchFace(label: TextLabel)
+	local function fit()
+		local top, bottom = facePadding(label)
+		setFit(label, top, bottom)
+	end
+	fit()
+	for _, property in { "TextSize", "FontFace", "TextYAlignment", "AutomaticSize" } do
+		label:GetPropertyChangedSignal(property):Connect(fit)
+	end
+	label.ChildAdded:Connect(function(child)
+		local padding = label:FindFirstChild(FACE_FIT) :: UIPadding?
+		if child:IsA("UIPadding") and child.Name ~= FACE_FIT and padding then
+			child.PaddingTop += padding.PaddingTop
+			child.PaddingBottom += padding.PaddingBottom
+			padding:Destroy()
+			label:SetAttribute("FaceFitFolded", true)
+		end
+	end)
+end
 
 function HudKit.mix(a: Color3, b: Color3, t: number): Color3
 	return a:Lerp(b, math.clamp(t, 0, 1))
@@ -200,7 +366,10 @@ function HudKit.rect(
 	return frame
 end
 
-function HudKit.label(props: { [string]: any }): TextLabel
+-- A label in the original's terms: its TextSize is the original's px, drawn as large in
+-- the label's face (`textSize`), and display type stands where the original's does
+-- (`fitFace`) unless `unfitted` (a shadow's type, which its padded shadow places).
+local function makeLabel(props: { [string]: any }, unfitted: boolean?): TextLabel
 	local defaults: { [string]: any } = {
 		BackgroundTransparency = 1,
 		FontFace = HudKit.BOLD,
@@ -211,7 +380,16 @@ function HudKit.label(props: { [string]: any }): TextLabel
 	for key, value in props do
 		defaults[key] = value
 	end
-	return create("TextLabel", defaults)
+	defaults.TextSize = HudKit.textSize(defaults.FontFace, defaults.TextSize)
+	local label = create("TextLabel", defaults)
+	if not unfitted then
+		watchFace(label)
+	end
+	return label
+end
+
+function HudKit.label(props: { [string]: any }): TextLabel
+	return makeLabel(props)
 end
 
 -- The properties a shadow's type copies from what it shadows.
@@ -247,7 +425,8 @@ function HudKit.shadowed(props: { [string]: any }, drop: number?, alpha: number?
 	mainProps.Size = UDim2.fromScale(1, 1)
 	mainProps.Position = UDim2.fromOffset(0, -offset)
 	mainProps.Parent = shadow
-	local main = HudKit.label(mainProps)
+	-- The shadow's padding places the type too: it fills the shadow's padded box.
+	local main = makeLabel(mainProps, true)
 	main:GetPropertyChangedSignal("Text"):Connect(function()
 		shadow.Text = main.Text
 	end)

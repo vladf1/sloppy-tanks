@@ -4,6 +4,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
@@ -12,6 +13,7 @@ local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
 local TankVisuals = require(Shared.TankVisuals)
 local TankModel = require(Shared.TankModel)
+local WreckFire = require(Shared.WreckFire)
 
 local Arena = require(script.Parent.Arena)
 
@@ -55,6 +57,15 @@ export type Tank = {
 	kills: number,
 	deaths: number,
 	damageDealt: number,
+	-- The round's tallies for the battle report (combat_record.rs): kills in this life
+	-- and the most in any, when this life began and the longest finished one, and the
+	-- projectiles fired and the direct hits on enemies among them.
+	lifeKills: number,
+	bestLifeKills: number,
+	lifeStartedAt: number,
+	longestLife: number,
+	shots: number,
+	directHits: number,
 	wantsVehicle: string?,
 }
 
@@ -65,7 +76,9 @@ Tanks.onKill = nil :: ((Tank, Tank?) -> ())?
 Tanks.acceptingRespawns = true
 
 local nextId = 0
-local WRECK_SECONDS = 5
+-- A sinking wreck piece ends this far below the ground beyond its own height (view.rs
+-- SINK_MARGIN).
+local SINK_MARGIN = 0.03 * M
 
 local function now(): number
 	return os.clock()
@@ -122,6 +135,12 @@ function Tanks.create(options: {
 		kills = 0,
 		deaths = 0,
 		damageDealt = 0,
+		lifeKills = 0,
+		bestLifeKills = 0,
+		lifeStartedAt = now(),
+		longestLife = 0,
+		shots = 0,
+		directHits = 0,
 		wantsVehicle = nil,
 	}
 	table.insert(Tanks.list, tank)
@@ -338,6 +357,8 @@ function Tanks.spawn(tank: Tank)
 	tank.model = model
 	tank.alive = true
 	tank.life += 1
+	tank.lifeKills = 0
+	tank.lifeStartedAt = now()
 	tank.xp = 0
 	tank.hp = Tanks.maxHealth(tank)
 	tank.shield, tank.shieldTime, tank.rapid, tank.speed = 0, 0, 0, 0
@@ -365,7 +386,37 @@ function Tanks.spawn(tank: Tank)
 	end
 end
 
--- A destroyed tank's model becomes a wreck: anchored, scorched, its turret thrown.
+-- How tall the drawn parts of `root`'s assembly in `model` stand (studs).
+local function assemblyHeight(model: Model, root: BasePart): number
+	local top, bottom = -math.huge, math.huge
+	for _, part in model:GetDescendants() do
+		if part:IsA("BasePart") and part.Transparency < 1 and part:GetRootPart() == root then
+			local frame, half = part.CFrame, part.Size / 2
+			local reach = math.abs(frame.RightVector.Y) * half.X
+				+ math.abs(frame.UpVector.Y) * half.Y
+				+ math.abs(frame.LookVector.Y) * half.Z
+			top = math.max(top, frame.Y + reach)
+			bottom = math.min(bottom, frame.Y - reach)
+		end
+	end
+	return if top > bottom then top - bottom else root.Size.Y
+end
+
+-- Sinks a wreck piece (`root`, with everything welded to it) out of sight over its
+-- last second, as the original's cleanup does (debris_cleanup.rs).
+local function sink(model: Model, root: BasePart)
+	local depth = assemblyHeight(model, root) + SINK_MARGIN
+	root.Anchored = true
+	TweenService:Create(
+		root,
+		TweenInfo.new(WreckFire.CLEANUP_SECONDS, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+		{ CFrame = root.CFrame - Vector3.new(0, depth, 0) }
+	):Play()
+end
+
+-- A destroyed tank's model becomes a wreck: anchored, scorched, its turret thrown. It
+-- lies burning for the original's rest (WreckFire.WRECK_REST), then sinks away; the
+-- clients' fires read when from `WreckEnds` (server time).
 local function wreck(model: Model)
 	local hull = model.PrimaryPart
 	for _, child in model:GetDescendants() do
@@ -398,8 +449,23 @@ local function wreck(model: Model)
 			) * 10
 		end
 	end
-	task.delay(WRECK_SECONDS, function()
-		model:Destroy()
+	model:SetAttribute(
+		"WreckEnds",
+		workspace:GetServerTimeNow() + WreckFire.WRECK_REST + WreckFire.CLEANUP_SECONDS
+	)
+	task.delay(WreckFire.WRECK_REST, function()
+		if not model.Parent then
+			return
+		end
+		for _, name in { "Hull", "Turret" } do
+			local piece = model:FindFirstChild(name)
+			if piece and piece:IsA("BasePart") then
+				sink(model, piece)
+			end
+		end
+		task.delay(WreckFire.CLEANUP_SECONDS, function()
+			model:Destroy()
+		end)
 	end)
 end
 
@@ -409,12 +475,15 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 	end
 	victim.alive = false
 	victim.deaths += 1
+	victim.longestLife = math.max(victim.longestLife, now() - victim.lifeStartedAt)
 	victim.hp = 0
 	victim.respawnAt = now() + Config.Match.respawnSeconds
 	local position = Tanks.position(victim) or Vector3.zero
 	if killer and killer ~= victim and killer.team ~= victim.team then
 		killer.kills += 1
 		killer.xp += Config.KillXp
+		killer.lifeKills += 1
+		killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
 	end
 	Feed:FireAllClients({
 		killer = killer and killer.name,
@@ -425,11 +494,17 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 		killerBot = killer and killer.isBot,
 		victimBot = victim.isBot,
 	})
-	Effect:FireAllClients({ kind = "tankDeath", position = position, team = victim.team })
+	-- The clients' fire follows the wreck the model becomes.
+	local model = victim.model
+	Effect:FireAllClients({
+		kind = "tankDeath",
+		position = position,
+		team = victim.team,
+		model = model,
+	})
 	if victim.player then
 		Hurt:FireClient(victim.player, { died = true, killer = killer and killer.name })
 	end
-	local model = victim.model
 	victim.model = nil
 	if model then
 		model:SetAttribute("Health", 0)
@@ -651,8 +726,15 @@ function Tanks.step(dt: number)
 	end
 end
 
--- Drop every tank's model and bring them all back at once: a new round.
+-- Drop every tank's model and bring them all back at once: a new round. The last
+-- round's wrecks go with it, as the original's reset rebuilds its world.
 function Tanks.resetAll()
+	local folder = Tanks.folder
+	for _, model in if folder then folder:GetChildren() else {} do
+		if model:GetAttribute("Wreck") then
+			model:Destroy()
+		end
+	end
 	for _, tank in Tanks.list do
 		if tank.model then
 			tank.model:Destroy()
@@ -660,6 +742,8 @@ function Tanks.resetAll()
 		end
 		tank.alive = false
 		tank.kills, tank.deaths, tank.damageDealt = 0, 0, 0
+		tank.lifeKills, tank.bestLifeKills, tank.longestLife = 0, 0, 0
+		tank.shots, tank.directHits = 0, 0
 		tank.respawnAt = now()
 	end
 end

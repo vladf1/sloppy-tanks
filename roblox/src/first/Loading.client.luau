@@ -237,11 +237,14 @@ end
 if not game:IsLoaded() then
 	game.Loaded:Wait()
 end
+-- Join time is the initial replication of everything that replicates: keep it small.
+print(string.format("Loading: the game loaded after %.1f s", os.clock() - started))
 
 say("Building the battlefield…")
 while ReplicatedStorage:GetAttribute("WorldReady") ~= true do
 	ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
 end
+print(string.format("Loading: the server's world was ready after %.1f s", os.clock() - started))
 
 -- Wait for the arena's and tanks' meshes and textures to arrive: the bar shows the
 -- share of the queue drained since its longest.

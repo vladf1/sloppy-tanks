@@ -11,6 +11,9 @@
     "ServerScriptService": {
       "SloppyTanks": { "$path": "src/server" }
     },
+    "ServerStorage": {
+      "MeshBytes": { "$path": "build/meshes" }
+    },
     "StarterPlayer": {
       "StarterPlayerScripts": {
         "SloppyTanks": { "$path": "src/client" }

@@ -74,6 +74,24 @@ pub fn hues(color: DVec3) -> DVec3 {
     (grey + (c - grey) * saturation).max(DVec3::ZERO)
 }
 
+/// The grade for a colour that multiplies a texture's texels, which the export grades
+/// on their own: `under` is the texture's ungraded colour there. The port draws this
+/// times `hues(under)`, so the product it shows is `hues(color × under)`, graded once
+/// as the original grades its lit pixel. Grading both factors took the lime step's red
+/// twice off textured foliage, turning its leaves teal.
+pub fn hues_over(color: DVec3, under: DVec3) -> DVec3 {
+    let product = hues(color * under);
+    let texel = hues(under);
+    let share = |k: usize| {
+        if texel[k] > 1e-5 {
+            product[k] / texel[k]
+        } else {
+            color[k]
+        }
+    };
+    DVec3::new(share(0), share(1), share(2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +107,20 @@ mod tests {
         let lime = DVec3::new(0.3, 0.5, 0.05);
         let graded = hues(lime);
         assert!(graded.x / graded.y < lime.x / lime.y * 0.9);
+    }
+
+    #[test]
+    fn a_textured_product_is_graded_once() {
+        // A lime leaf tint over the sprig texture's green, both lime.
+        let tint = DVec3::new(0.35, 0.42, 0.2);
+        let texel = DVec3::new(0.16, 0.23, 0.056);
+        let drawn = hues_over(tint, texel) * hues(texel);
+        let once = hues(tint * texel);
+        assert!((drawn - once).length() < 1e-12);
+        let twice = hues(tint) * hues(texel);
+        assert!(
+            twice.x < once.x * 0.8,
+            "grading both factors takes red twice"
+        );
     }
 }

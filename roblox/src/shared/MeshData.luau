@@ -4,8 +4,13 @@
 -- EditableMesh and converts it to data-model content, which replicates to clients and
 -- costs them none of their small editable-mesh budget (about eight meshes); every
 -- further use is a clone of that part.
+--
+-- The chunks' bytes live in ServerStorage.MeshBytes (binary models the exporter
+-- writes and `studio.ts sync` loads), so they never replicate: a client joins with the
+-- small index modules under Shared.Meshes and receives only the built meshes.
 
 local AssetService = game:GetService("AssetService")
+local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(script.Parent.Config)
 
@@ -20,10 +25,14 @@ export type Piece = {
 	hidden: boolean?,
 }
 export type Model = { Piece }
--- A generated module folder (`Meshes/*`): its models, and each chunk's base64 segments
--- as (data module, segment) pairs in the `Data_NNN` modules beside it.
+-- A generated index module (`Meshes/*`): its models, and each chunk's byte offset and
+-- size in the group's binary (ServerStorage.MeshBytes.<name>: Folders `P001`, ...
+-- carrying `pageBytes` each as a binary string attribute `Bytes`), and the image it
+-- samples. `hash` names the binary the module indexes.
 export type Group = {
 	script: ModuleScript,
+	hash: string,
+	pageBytes: number,
 	chunks: { { number } & { image: number? } },
 	models: any,
 }
@@ -32,39 +41,62 @@ type ImageEntry = { chunk: number, width: number, height: number, channels: numb
 
 local HEADER = 60
 
-local DECODE = table.create(256, -1)
-do
-	local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	for i = 1, #alphabet do
-		DECODE[string.byte(alphabet, i) + 1] = i - 1
+-- Each group's folder of pages, once found and checked against its module.
+local pageFolders: { [Group]: Instance } = {}
+-- The page a group read last, kept because a group's chunks are read in order and
+-- several share a page.
+local lastPage: { [Group]: { index: number, data: buffer } } = {}
+
+local function pagesOf(group: Group): Instance
+	local found = pageFolders[group]
+	if found then
+		return found
 	end
+	local store = ServerStorage:FindFirstChild("MeshBytes")
+	local folder = store and store:FindFirstChild(group.script.Name)
+	if not folder then
+		error(
+			`ServerStorage.MeshBytes.{group.script.Name} is missing: run \`bun roblox/tools/studio.ts sync\``
+		)
+	end
+	if folder:GetAttribute("Hash") ~= group.hash then
+		-- Offsets into other bytes would build garbage, so refuse rather than guess.
+		error(
+			`ServerStorage.MeshBytes.{group.script.Name} holds bytes {folder:GetAttribute("Hash")}, its module indexes {group.hash}: run \`bun roblox/tools/studio.ts sync\``
+		)
+	end
+	pageFolders[group] = folder
+	return folder
 end
 
-function MeshData.decode(text: string): buffer
-	local length = #text
-	local padding = 0
-	if string.sub(text, -2) == "==" then
-		padding = 2
-	elseif string.sub(text, -1) == "=" then
-		padding = 1
+local function page(group: Group, index: number): buffer
+	local last = lastPage[group]
+	if last and last.index == index then
+		return last.data
 	end
-	local out = buffer.create(length // 4 * 3 - padding)
-	local size = buffer.len(out)
-	local o = 0
-	for i = 1, length, 4 do
-		local a, b, c, d = string.byte(text, i, i + 3)
-		local n = DECODE[a + 1] * 262144
-			+ DECODE[b + 1] * 4096
-			+ math.max(DECODE[c + 1], 0) * 64
-			+ math.max(DECODE[d + 1], 0)
-		buffer.writeu8(out, o, n // 65536)
-		if o + 1 < size then
-			buffer.writeu8(out, o + 1, n // 256 % 256)
-		end
-		if o + 2 < size then
-			buffer.writeu8(out, o + 2, n % 256)
-		end
-		o += 3
+	local holder = pagesOf(group):FindFirstChild(string.format("P%03d", index))
+	local bytes = holder and holder:GetAttribute("Bytes")
+	if type(bytes) ~= "string" then
+		error(`{group.script.Name} has no page {index}`)
+	end
+	local data = buffer.fromstring(bytes)
+	lastPage[group] = { index = index, data = data }
+	return data
+end
+
+-- Chunk `id` of `group`'s bytes, copied out of the pages it spans.
+function MeshData.chunkBytes(group: Group, id: number): buffer
+	local entry = group.chunks[id]
+	local at, size = entry[1], entry[2]
+	local out = buffer.create(size)
+	local written = 0
+	while written < size do
+		local offset = at + written
+		local data = page(group, offset // group.pageBytes + 1)
+		local inPage = offset % group.pageBytes
+		local count = math.min(size - written, buffer.len(data) - inPage)
+		buffer.copy(out, written, data, inPage, count)
+		written += count
 	end
 	return out
 end
@@ -207,17 +239,6 @@ local totals = { meshes = 0, vertices = 0, triangles = 0 }
 local imageGroup: Group? = nil
 local images: { [number]: { content: Content?, waiting: { thread }? } } = {}
 
-local function chunkText(group: Group, id: number): string
-	local refs = group.chunks[id]
-	local segments = table.create(#refs // 2)
-	for i = 1, #refs, 2 do
-		local module =
-			group.script:FindFirstChild(string.format("Data_%03d", refs[i])) :: ModuleScript
-		segments[#segments + 1] = (require(module) :: any)[refs[i + 1]]
-	end
-	return table.concat(segments)
-end
-
 -- Image `id` as data-model content, built once on first use (yields); nil if it
 -- could not be built.
 local function image(id: number): Content?
@@ -237,7 +258,7 @@ local function image(id: number): Content?
 	images[id] = found
 	local entry: ImageEntry = group.models[id]
 	local made, content = pcall(function()
-		local bytes = MeshData.decode(chunkText(group, entry.chunk))
+		local bytes = MeshData.chunkBytes(group, entry.chunk)
 		local count = entry.width * entry.height
 		local rgba = bytes
 		if entry.channels == 3 then
@@ -274,6 +295,14 @@ end
 -- The least transparency that makes Roblox draw a part as transparent.
 local CUTOUT_TRANSPARENCY = 0.02
 
+-- Whether cut-out cards (the trees' leaves and needles) cast shadows. Roblox's shadow map
+-- ignores a texture's alpha, so every card shadows as a solid quad: a broadleaf crown
+-- then shades itself almost whole (about 13% of its leaf texels see the sun against the
+-- original's 35%, which casts its cards' shadows cut out), and its leaves, left to the
+-- blue sky fill alone, draw dark navy and teal. Their trunks and limbs are opaque parts
+-- (the exporter gives them the atlas's opaque copy) and cast theirs.
+local CUTOUTS_CAST_SHADOWS = false
+
 -- Whether image `id` carries alpha (the exporter ships RGBA only for images that cut
 -- out, export-levels bake.rs `Baker::image`).
 local function cutsOut(id: number): boolean
@@ -281,8 +310,20 @@ local function cutsOut(id: number): boolean
 	return entry ~= nil and entry.channels == 4
 end
 
+-- Groups whose bytes could not be read, warned about once: their chunks build nothing,
+-- so the port's stand-in parts stay rather than the map never finishing.
+local unreadable: { [Group]: boolean } = {}
+
 local function build(group: Group, id: number): (MeshPart?, Vector3)
-	local data = MeshData.decode(chunkText(group, id))
+	if unreadable[group] then
+		return nil, Vector3.zero
+	end
+	local read, data = pcall(MeshData.chunkBytes, group, id)
+	if not read then
+		unreadable[group] = true
+		warn(`MeshData: {data}`)
+		return nil, Vector3.zero
+	end
 	local made, part, partCenter = pcall(function()
 		local mesh, center = editable(data)
 		local result, content = AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
@@ -335,7 +376,7 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	part.Massless = true
 	part.Color = Color3.new(1, 1, 1)
 	part.Material = Enum.Material.SmoothPlastic
-	part.CastShadow = true
+	part.CastShadow = not (imageId and cutsOut(imageId)) or CUTOUTS_CAST_SHADOWS
 	return part, partCenter
 end
 
@@ -379,6 +420,251 @@ end
 
 function MeshData.ready(group: Group): boolean
 	return prepared[group] == true
+end
+
+-- A chunk's tables as `encode.rs` writes them: positions in studs (piece frame), unit
+-- normals, colours and UVs, and each triangle's corner indices into them (1-based).
+type Decoded = {
+	positions: { Vector3 },
+	normals: { Vector3 },
+	colors: { Color3 },
+	uvs: { Vector2 },
+	corners: { { number } }, -- per triangle: 3 positions, 3 normals, 3 colours, 3 UVs
+}
+
+local function decodeTables(data: buffer): Decoded
+	local positionCount = buffer.readu32(data, 0)
+	local normalCount = buffer.readu32(data, 4)
+	local colorCount = buffer.readu32(data, 8)
+	local uvCount = buffer.readu32(data, 12)
+	local triangles = buffer.readu32(data, 16)
+	local minX, minY, minZ =
+		buffer.readf32(data, 20), buffer.readf32(data, 24), buffer.readf32(data, 28)
+	local stepX, stepY, stepZ =
+		buffer.readf32(data, 32), buffer.readf32(data, 36), buffer.readf32(data, 40)
+	local minU, minV = buffer.readf32(data, 44), buffer.readf32(data, 48)
+	local stepU, stepV = buffer.readf32(data, 52), buffer.readf32(data, 56)
+	local at = HEADER
+	local out: Decoded = {
+		positions = table.create(positionCount),
+		normals = table.create(normalCount),
+		colors = table.create(colorCount),
+		uvs = table.create(uvCount),
+		corners = table.create(triangles),
+	}
+	for i = 1, positionCount do
+		out.positions[i] = Vector3.new(
+			(minX + buffer.readu16(data, at) * stepX) * M,
+			(minY + buffer.readu16(data, at + 2) * stepY) * M,
+			(minZ + buffer.readu16(data, at + 4) * stepZ) * M
+		)
+		at += 6
+	end
+	for i = 1, normalCount do
+		local normal = Vector3.new(
+			buffer.readi8(data, at),
+			buffer.readi8(data, at + 1),
+			buffer.readi8(data, at + 2)
+		)
+		at += 3
+		out.normals[i] = if normal.Magnitude > 0 then normal.Unit else Vector3.yAxis
+	end
+	for i = 1, colorCount do
+		out.colors[i] = Color3.fromRGB(
+			buffer.readu8(data, at),
+			buffer.readu8(data, at + 1),
+			buffer.readu8(data, at + 2)
+		)
+		at += 3
+	end
+	for i = 1, uvCount do
+		out.uvs[i] = Vector2.new(
+			minU + buffer.readu16(data, at) * stepU,
+			minV + buffer.readu16(data, at + 2) * stepV
+		)
+		at += 4
+	end
+	local readNormal = if normalCount > 256 then buffer.readu16 else buffer.readu8
+	local readColor = if colorCount > 256 then buffer.readu16 else buffer.readu8
+	local readUv = if uvCount > 256 then buffer.readu16 else buffer.readu8
+	local normalSize = if normalCount > 256 then 2 else 1
+	local colorSize = if colorCount > 256 then 2 else 1
+	local uvSize = if uvCount > 256 then 2 else 1
+	for t = 1, triangles do
+		local c = table.create(12, 0)
+		for k = 0, 2 do
+			c[k + 1] = buffer.readu16(data, at + k * 2) + 1
+		end
+		at += 6
+		for k = 0, 2 do
+			c[k + 4] = readNormal(data, at + k * normalSize) + 1
+		end
+		at += normalSize * 3
+		for k = 0, 2 do
+			c[k + 7] = readColor(data, at + k * colorSize) + 1
+		end
+		at += colorSize * 3
+		if uvCount > 0 then
+			for k = 0, 2 do
+				c[k + 10] = readUv(data, at + k * uvSize) + 1
+			end
+			at += uvSize * 3
+		end
+		out.corners[t] = c
+	end
+	return out
+end
+
+-- An EditableMesh of triangles `first` to `last` of a decoded chunk, about their bounds'
+-- centre, and that centre in the piece's frame. Each triangle is added a second time
+-- facing the other way: a fallen piece shows its back (Roblox culls back faces, and a
+-- standing house's mesh draws only the faces seen from outside).
+local function editableRun(decoded: Decoded, first: number, last: number): (EditableMesh, Vector3)
+	local low = Vector3.new(math.huge, math.huge, math.huge)
+	local high = -low
+	for t = first, last do
+		local c = decoded.corners[t]
+		for k = 1, 3 do
+			local p = decoded.positions[c[k]]
+			low = low:Min(p)
+			high = high:Max(p)
+		end
+	end
+	local center = (low + high) / 2
+	local mesh = AssetService:CreateEditableMesh({ FixedSize = true })
+	local positions, normals, flipped, colors, uvs = {}, {}, {}, {}, {}
+	local function position(i: number): number
+		local id = positions[i]
+		if not id then
+			id = mesh:AddVertex(decoded.positions[i] - center)
+			positions[i] = id
+		end
+		return id
+	end
+	local function normal(i: number, back: boolean): number
+		local store = if back then flipped else normals
+		local id = store[i]
+		if not id then
+			id = mesh:AddNormal(if back then -decoded.normals[i] else decoded.normals[i])
+			store[i] = id
+		end
+		return id
+	end
+	local function color(i: number): number
+		local id = colors[i]
+		if not id then
+			id = mesh:AddColor(decoded.colors[i], 1)
+			colors[i] = id
+		end
+		return id
+	end
+	local function uv(i: number): number
+		local id = uvs[i]
+		if not id then
+			id = mesh:AddUV(decoded.uvs[i])
+			uvs[i] = id
+		end
+		return id
+	end
+	local textured = #decoded.uvs > 0
+	for t = first, last do
+		local c = decoded.corners[t]
+		for _, back in { false, true } do
+			-- The back face winds the other way round.
+			local order = if back then { 1, 3, 2 } else { 1, 2, 3 }
+			local a, b, d = order[1], order[2], order[3]
+			local face = mesh:AddTriangle(position(c[a]), position(c[b]), position(c[d]))
+			mesh:SetFaceNormals(
+				face,
+				{ normal(c[a + 3], back), normal(c[b + 3], back), normal(c[d + 3], back) }
+			)
+			mesh:SetFaceColors(face, { color(c[a + 6]), color(c[b + 6]), color(c[d + 6]) })
+			if textured then
+				mesh:SetFaceUVs(face, { uv(c[a + 9]), uv(c[b + 9]), uv(c[d + 9]) })
+			end
+		end
+	end
+	return mesh, center
+end
+
+export type RunPart = { body: number, part: MeshPart, center: Vector3 }
+
+-- Chunk `id` of `group` split into its runs (`runs`: body, count pairs, in triangle
+-- order; see the exporter's `ruins.rs`): a MeshPart per run, double-sided, its
+-- collision the hull of its triangles, and its centre in the piece's frame. Built once
+-- (yields) and cloned on every call; nil entries for runs that failed to build.
+local splits: { [Group]: { [number]: { RunPart } } } = {}
+local splitting: { [Group]: { [number]: { thread } } } = {}
+
+function MeshData.splitChunk(group: Group, id: number, runs: { number }): { RunPart }
+	local cache = splits[group]
+	if not cache then
+		cache = {}
+		splits[group] = cache
+		splitting[group] = {}
+	end
+	local waiting = splitting[group][id]
+	if waiting then
+		table.insert(waiting, coroutine.running())
+		coroutine.yield()
+	elseif not cache[id] then
+		local threads = {}
+		splitting[group][id] = threads
+		local pieces: { RunPart } = {}
+		local made, problem = pcall(function()
+			local decoded = decodeTables(MeshData.chunkBytes(group, id))
+			local imageId = group.chunks[id].image
+			local content = if imageId then image(imageId) else nil
+			local first = 1
+			for i = 1, #runs, 2 do
+				local body, count = runs[i], runs[i + 1]
+				local last = first + count - 1
+				local mesh, center = editableRun(decoded, first, last)
+				first = last + 1
+				local result, meshContent =
+					AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
+				mesh:Destroy()
+				if result == Enum.CreateContentResult.Success then
+					local part = AssetService:CreateMeshPartAsync(meshContent, {
+						CollisionFidelity = if body == 0
+							then Enum.CollisionFidelity.Box
+							else Enum.CollisionFidelity.Hull,
+					})
+					if content then
+						part.TextureContent = content
+					end
+					part.Anchored = true
+					part.CanCollide = false
+					part.CanQuery = false
+					part.CanTouch = false
+					part.Color = Color3.new(1, 1, 1)
+					part.Material = Enum.Material.SmoothPlastic
+					part.CastShadow = true
+					table.insert(pieces, { body = body, part = part, center = center })
+				end
+			end
+		end)
+		if not made then
+			warn(
+				string.format(
+					"MeshData: splitting chunk %d of %s failed: %s",
+					id,
+					group.script.Name,
+					tostring(problem)
+				)
+			)
+		end
+		cache[id] = pieces
+		splitting[group][id] = nil
+		for _, thread in threads do
+			task.spawn(thread)
+		end
+	end
+	local out = {}
+	for _, entry in cache[id] or {} do
+		table.insert(out, { body = entry.body, part = entry.part:Clone(), center = entry.center })
+	end
+	return out
 end
 
 function MeshData.cframe(components: { number }): CFrame

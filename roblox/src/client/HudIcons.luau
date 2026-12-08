@@ -130,10 +130,21 @@ end
 
 local DRAW: { [string]: (Builder) -> () } = {}
 
+-- A shell (`M5 9h8.6c3.2 0 6 1.4 7.9 3-1.9 1.6-4.7 3-7.9 3H5z` and its rim): the body,
+-- the base rim behind it, and the ogive nose from (13.6, 9 ± 3) to its point at
+-- (21.5, 12), each half the inside of the circle tangent to the body there (radius
+-- (7.9² + 3²) / 6) clipped to its side of the axis.
+local NOSE_LENGTH = 7.9
+local NOSE_RADIUS = (NOSE_LENGTH * NOSE_LENGTH + 9) / 6
 DRAW.standard = function(b)
 	box(b, 2, 8.4, 2, 7.2)
-	box(b, 5, 9, 8, 6)
-	bar(b, v(13, 12), v(18.5, 12), 6)
+	box(b, 5, 9, 8.7, 6)
+	clipped(b, 13.6, 9, NOSE_LENGTH, 3, function(inner)
+		disc(inner, 13.6, 9 + NOSE_RADIUS, NOSE_RADIUS)
+	end)
+	clipped(b, 13.6, 12, NOSE_LENGTH, 3, function(inner)
+		disc(inner, 13.6, 15 - NOSE_RADIUS, NOSE_RADIUS)
+	end)
 end
 
 DRAW.spread = function(b)
@@ -266,15 +277,6 @@ end
 DRAW.pause = function(b)
 	box(b, 6.5, 4, 4, 16)
 	box(b, 13.5, 4, 4, 16)
-end
-
-DRAW.minus = function(b)
-	box(b, 5, 11, 14, 2.4, 0, 1)
-end
-
-DRAW.plus = function(b)
-	box(b, 5, 10.8, 14, 2.4, 0, 1)
-	box(b, 10.8, 5, 2.4, 14, 0, 1)
 end
 
 -- Recolour an icon: its ink to `color`, the whole of it at `alpha`.

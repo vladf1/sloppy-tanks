@@ -18,8 +18,10 @@ local Config = require(Shared:WaitForChild("Config"))
 local Layout = require(Shared:WaitForChild("Layout"))
 local Net = require(Shared:WaitForChild("Net"))
 
+local HudArt = require(script.Parent.HudArt)
 local HudIcons = require(script.Parent.HudIcons)
 local HudKit = require(script.Parent.HudKit)
+local HudReport = require(script.Parent.HudReport)
 local HudSettings = require(script.Parent.HudSettings)
 local Parts = require(script.Parent.HudSetupParts)
 
@@ -31,6 +33,9 @@ local HudMenus = {}
 -- Opens Settings over the sheet (the battle sheet's SETTINGS uses it too); `onClosed`
 -- runs when it closes. Battle Setup builds Settings, so this works once it is set up.
 HudMenus.openSettings = function(_onClosed: (() -> ())?) end
+-- Opens Battle Setup for a player of `team` (the battle report's BATTLE SETUP uses it),
+-- once it is set up.
+HudMenus.openSetup = function(_team: number) end
 
 -- The tank cards' classes (crates/web/src/catalog.rs `TANK_CARDS`).
 local TANK_CARDS = {
@@ -104,18 +109,14 @@ local function vehicleCard(
 	}, { HudKit.corner(10) })
 	local roomGradient = HudKit.vgradient({ { 0, HudKit.WHITE } })
 	roomGradient.Parent = room
-	-- The spotlight: a soft ellipse round the stage, as nested discs fading out.
-	local spots = {}
-	for step = 1, 3 do
-		local scale = 1 - (step - 1) * 0.28
-		spots[step] = create("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			BackgroundColor3 = HudKit.WHITE,
-			Position = UDim2.fromScale(0.5, 0.42),
-			Size = UDim2.fromScale(0.84 * scale, 0.77 * scale),
-			Parent = room,
-		}, { HudKit.round() })
-	end
+	-- The spotlight: a soft ellipse round the stage; `paint` recolours it.
+	local _, paintSpot = Parts.radial(
+		room,
+		Vector2.new(w / 2, h * 0.42),
+		Vector2.new(w * 0.6, h * 0.55),
+		HudKit.WHITE,
+		0
+	)
 	local padding = if compact then 10 else 14
 	HudKit.shadowed({
 		Position = UDim2.fromOffset(padding, 10),
@@ -173,14 +174,17 @@ local function vehicleCard(
 	local stage = if compact
 		then { x = 6, y = 31, w = w - 12, h = h - 31 - 40 }
 		else { x = w * 0.075, y = 73 - 48, w = w * 0.85, h = 96 }
-	create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = hex(0x020a14),
-		BackgroundTransparency = 0.6,
-		Position = UDim2.fromOffset(stage.x + stage.w / 2, stage.y + stage.h * 0.88),
-		Size = UDim2.fromOffset(stage.h * 1.6, stage.h * 0.2),
-		Parent = frame,
-	}, { HudKit.round() })
+	-- The tank's soft ground shadow, as wide as the tank the card shows.
+	local scale = Parts.cardTankScale(id, compact) / 1.05
+	Parts.radial(
+		frame,
+		Vector2.new(stage.x + stage.w / 2, stage.y + stage.h * 0.88),
+		Vector2.new(stage.h * 1.2 * scale, stage.h * 0.16),
+		hex(0x020a14),
+		0.55,
+		nil,
+		1
+	)
 	local viewport = create("ViewportFrame", {
 		BackgroundTransparency = 1,
 		Ambient = Color3.fromRGB(185, 190, 205),
@@ -257,10 +261,7 @@ local function vehicleCard(
 		local band = 10 / h
 		roomGradient.Color =
 			HudKit.colors({ { 0, top }, { band, top }, { 1 - band, bottom }, { 1, bottom } })
-		for _, disc in spots do
-			disc.BackgroundColor3 = spot
-			disc.BackgroundTransparency = 1 - spotAlpha / 3
-		end
+		paintSpot(spot, spotAlpha)
 		glow.Visible = selected
 		ringStroke.Color = if selected then HudKit.GOLD else hex(0x9fd0ff)
 		ringStroke.Thickness = if selected then 2 else 1
@@ -296,13 +297,22 @@ local function vehicleCard(
 			end
 		end,
 		refresh = function(team: number): boolean
-			return Parts.fillPreview(viewport, id, team)
+			return Parts.fillPreview(
+				viewport,
+				id,
+				team,
+				nil,
+				nil,
+				if compact then Parts.cardTankScale(id, true) else nil
+			)
 		end,
 	}
 end
 
--- The logo (`.setup-brand`): SLOPPY over a gold TANKS on tight lines, tilted a little,
--- each word over its hard drop.
+-- The logo (`.setup-brand`, icons.rs `Art::logo`): the original's picture, its words in
+-- Anton's outlines, rasterized from its paths (HudArt). Until it is in, or where the
+-- client makes no EditableImages, SLOPPY over a gold TANKS in Roblox's type stands in,
+-- tilted a little, each word over its hard drop.
 local function logo(parent: Instance, position: Vector2)
 	local holder = create("Frame", {
 		BackgroundTransparency = 1,
@@ -330,6 +340,11 @@ local function logo(parent: Instance, position: Vector2)
 			})
 		end
 	end
+	HudArt.logo(parent, position, function(ready: boolean)
+		if ready then
+			holder:Destroy()
+		end
+	end)
 end
 
 -- The key strip (setup.rs `key_strip`, `KEY_STRIP`): key caps and what they do, one line
@@ -806,7 +821,8 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 		close()
 		onDeploy(chosen)
 	end)
-	return {
+	local sheet: Setup
+	sheet = {
 		frame = frame,
 		open = function(first: boolean, current: string?, team: number)
 			if current and cards[current] then
@@ -840,6 +856,10 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			return frame.Visible
 		end,
 	}
+	HudMenus.openSetup = function(team: number)
+		sheet.open(false, nil, team)
+	end
+	return sheet
 end
 
 -- The respawn card ------------------------------------------------------------------
@@ -1161,161 +1181,13 @@ end
 
 -- The round's report -----------------------------------------------------------------
 
-export type Report = { frame: Frame, show: (any) -> (), hide: () -> () }
+export type Report = HudReport.Report
 
+-- The battle report (HudReport); its BATTLE SETUP opens Battle Setup.
 function HudMenus.report(parent: Instance): Report
-	local w, h = 600, 440
-	local frame = create("Frame", {
-		Name = "Report",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundTransparency = 1,
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(w, h),
-		Visible = false,
-		Parent = parent,
-	})
-	create("UIScale", { Parent = frame })
-	HudKit.plate(frame, UDim2.new(), Vector2.new(w, h), RESPAWN_CUT, nil)
-	HudKit.label({
-		Position = UDim2.fromOffset(24, 18),
-		Size = UDim2.fromOffset(w - 48, 15),
-		TextSize = 12,
-		TextColor3 = HudKit.TEXT_LABEL,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = "BATTLE REPORT",
-		Parent = frame,
-	})
-	local title = HudKit.shadowed({
-		Position = UDim2.fromOffset(24, 34),
-		Size = UDim2.fromOffset(w - 48, 44),
-		FontFace = HudKit.DISPLAY,
-		TextSize = 38,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Parent = frame,
-	})
-	local nextMap = HudKit.label({
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 24, 1, -16),
-		Size = UDim2.new(1, -48, 0, 16),
-		TextSize = 13,
-		TextColor3 = HudKit.GOLD_HOT,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		Parent = frame,
-	})
-	HudKit.rect(frame, 0, 88, w, 1, hex(0x9fd0ff), 0.1)
-	local body = create("Frame", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(24, 100),
-		Size = UDim2.new(1, -48, 1, -140),
-		Parent = frame,
-	})
-	local columns = {}
-	for team = 1, 2 do
-		columns[team] = create("Frame", {
-			BackgroundTransparency = 1,
-			Position = UDim2.new((team - 1) * 0.5, if team == 2 then 8 else 0, 0, 0),
-			Size = UDim2.new(0.5, -8, 1, 0),
-			Parent = body,
-		}, {
-			create("UIListLayout", {
-				Padding = UDim.new(0, 4),
-				SortOrder = Enum.SortOrder.LayoutOrder,
-			}),
-		})
-	end
-	return {
-		frame = frame,
-		show = function(result)
-			for _, column in columns do
-				for _, child in column:GetChildren() do
-					if child:IsA("GuiObject") then
-						child:Destroy()
-					end
-				end
-			end
-			local winner = result.winner and Config.Teams[result.winner]
-			title.Text = if winner
-				then string.format(
-					"%s WINS  %d – %d",
-					winner.name,
-					result.scores[1],
-					result.scores[2]
-				)
-				else string.format("DRAW  %d – %d", result.scores[1], result.scores[2])
-			title.TextColor3 = if winner then HudKit.teamColor(result.winner) else HudKit.WHITE
-			nextMap.Text = if result.nextMap
-				then "NEXT MAP · " .. string.upper(result.nextMap)
-				else ""
-			table.sort(result.rows, function(a, b)
-				if a.kills ~= b.kills then
-					return a.kills > b.kills
-				end
-				return a.deaths < b.deaths
-			end)
-			for team = 1, 2 do
-				create("Frame", {
-					LayoutOrder = 0,
-					BackgroundTransparency = 1,
-					Size = UDim2.new(1, 0, 0, 22),
-					Parent = columns[team],
-				}, {
-					HudKit.label({
-						Size = UDim2.fromScale(1, 1),
-						FontFace = HudKit.DISPLAY,
-						TextSize = 18,
-						TextColor3 = HudKit.teamColor(team),
-						TextXAlignment = Enum.TextXAlignment.Left,
-						Text = Config.Teams[team].name,
-					}),
-					HudKit.label({
-						Size = UDim2.fromScale(1, 1),
-						TextSize = 11,
-						TextColor3 = HudKit.TEXT_DIM,
-						TextXAlignment = Enum.TextXAlignment.Right,
-						Text = "KILLS · DEATHS · DAMAGE",
-					}),
-				})
-			end
-			for index, row in result.rows do
-				local you = row.userId == player.UserId
-				local line = create("Frame", {
-					LayoutOrder = index,
-					BackgroundColor3 = if you then HudKit.GOLD else hex(0x0a1830),
-					BackgroundTransparency = if you then 0.82 else 0.35,
-					Size = UDim2.new(1, 0, 0, 24),
-					Parent = columns[row.team] or columns[1],
-				}, { HudKit.corner(4) })
-				HudKit.rect(line, 0, 0, 3, 24, HudKit.teamColor(row.team))
-				HudKit.label({
-					Position = UDim2.fromOffset(10, 0),
-					Size = UDim2.new(0.6, -10, 1, 0),
-					TextSize = 13,
-					TextColor3 = if you then HudKit.GOLD_HOT else HudKit.WHITE,
-					TextXAlignment = Enum.TextXAlignment.Left,
-					TextTruncate = Enum.TextTruncate.AtEnd,
-					RichText = true,
-					Text = string.upper(row.name)
-						.. (if row.bot then '  <font color="#b4c2cf" size="9">BOT</font>' else ""),
-					Parent = line,
-				})
-				HudKit.label({
-					AnchorPoint = Vector2.new(1, 0),
-					Position = UDim2.new(1, -8, 0, 0),
-					Size = UDim2.fromScale(0.4, 1),
-					FontFace = HudKit.DISPLAY,
-					TextSize = 15,
-					TextColor3 = HudKit.TEXT,
-					TextXAlignment = Enum.TextXAlignment.Right,
-					Text = string.format("%d · %d · %d", row.kills, row.deaths, row.damage),
-					Parent = line,
-				})
-			end
-			frame.Visible = true
-		end,
-		hide = function()
-			frame.Visible = false
-		end,
-	}
+	return HudReport.build(parent, function(team: number)
+		HudMenus.openSetup(team)
+	end)
 end
 
 return HudMenus

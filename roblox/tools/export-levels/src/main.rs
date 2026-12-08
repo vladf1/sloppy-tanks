@@ -10,6 +10,8 @@ mod ground;
 mod meshes;
 mod models;
 mod neighborhood;
+mod paint;
+mod ruins;
 
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
@@ -104,14 +106,18 @@ fn main() {
         ground::preview(std::path::Path::new(&args[at + 1]));
         return;
     }
-    // `--meshes <dir>` writes the original's meshes as module folders under `dir`.
+    // `--meshes <dir> <bytes dir>` writes the original's meshes: their index modules
+    // under `dir`, and their bytes as binary models under `bytes dir`.
     if let Some(at) = args.iter().position(|arg| arg == "--meshes") {
-        let dir = std::path::PathBuf::from(&args[at + 1]);
-        meshes::tanks(&dir);
-        meshes::covers(&dir);
-        meshes::scenery(&dir);
-        meshes::pickups(&dir);
-        encode::images(&dir.join("Images"), &bake::images());
+        let output = encode::Output {
+            modules: std::path::PathBuf::from(&args[at + 1]),
+            bytes: std::path::PathBuf::from(&args[at + 2]),
+        };
+        meshes::tanks(&output);
+        meshes::covers(&output);
+        meshes::scenery(&output);
+        meshes::pickups(&output);
+        encode::images(&output, &bake::images());
         return;
     }
     if std::env::args().any(|arg| arg == "--model-stats") {

@@ -64,6 +64,10 @@ local TAG_TYPE = 14
 -- first button is its eye.
 local COCKPIT_FEED_LINES = 2
 local EYE_TOOL = 1
+-- The touch zoom keys' radius and the gap between them (touch.rs `ZOOM_RADIUS`,
+-- `ZOOM_GAP`).
+local ZOOM_RADIUS = 26
+local ZOOM_GAP = 8
 
 local gui: ScreenGui
 local layer: Frame
@@ -86,9 +90,11 @@ local respawn: HudMenus.Respawn
 local report: HudMenus.Report
 local stickBase: Frame
 local stickKnob: Frame
+local zoomPair: Frame
 local nameplates: { [Model]: BillboardGui } = {}
 
 local chosen = false
+local settingsOpen = false
 local wanted: string? = nil
 local diedAt: number? = nil
 local death: HudMenus.Death? = nil
@@ -156,10 +162,10 @@ local function choose(id: string)
 	end
 end
 
--- Battle Setup or the battle sheet covers the battle: first person waits, and the
--- mouse is free for it.
+-- Battle Setup, the battle sheet or Settings covers the battle: first person waits, and
+-- the mouse is free for it.
 function Hud.menuOpen(): boolean
-	return (setup ~= nil and setup.isOpen()) or (battle ~= nil and battle.isOpen())
+	return (setup ~= nil and setup.isOpen()) or (battle ~= nil and battle.isOpen()) or settingsOpen
 end
 
 local function toggleSetup()
@@ -187,6 +193,18 @@ local function toggleBattle()
 		end
 		battle.open()
 	end
+end
+
+-- Settings from the toolbar's gear, over the battle: a room never pauses, so nothing
+-- resumes when it closes.
+local function openSettings()
+	if settingsOpen then
+		return
+	end
+	settingsOpen = true
+	HudMenus.openSettings(function()
+		settingsOpen = false
+	end)
 end
 
 -- The kill feed --------------------------------------------------------------------
@@ -432,6 +450,59 @@ local function buildTouchStick()
 	})
 end
 
+-- The touch layout's zoom pair (ui/touch.rs `zoom_key`): round navy keys, + over −, in
+-- the bottom-right corner, where the original stands them over its fire stick.
+local function buildZoomPair()
+	zoomPair = create("Frame", {
+		Name = "ZoomPair",
+		AnchorPoint = Vector2.new(1, 1),
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 4 * ZOOM_RADIUS + ZOOM_GAP),
+		Visible = false,
+		Parent = layer,
+	})
+	for index, key in { { label = "+", step = -1 }, { label = "−", step = 1 } } do
+		local top = (index - 1) * (2 * ZOOM_RADIUS + ZOOM_GAP)
+		create("Frame", {
+			BackgroundColor3 = HudKit.BLACK,
+			BackgroundTransparency = 0.7,
+			Position = UDim2.fromOffset(0, top + 5),
+			Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 2 * ZOOM_RADIUS),
+			Parent = zoomPair,
+		}, { HudKit.round() })
+		local face = create("Frame", {
+			BackgroundColor3 = HudKit.WHITE,
+			Position = UDim2.fromOffset(0, top),
+			Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 2 * ZOOM_RADIUS),
+			Parent = zoomPair,
+		}, {
+			HudKit.round(),
+			HudKit.vgradient({ { 0, hex(0x183460) }, { 1, hex(0x0b1a33) } }),
+			HudKit.stroke(hex(0xbfe2ff), 2, 0.7),
+		})
+		HudKit.label({
+			Size = UDim2.fromScale(1, 1),
+			TextSize = 24,
+			TextColor3 = hex(0xe9f2fb),
+			Text = key.label,
+			Parent = face,
+		})
+		local button = create("TextButton", {
+			Name = if key.step < 0 then "Zoom in" else "Zoom out",
+			AutoButtonColor = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Text = "",
+			Parent = face,
+		})
+		button.Activated:Connect(function()
+			if Controls.onZoom then
+				Controls.onZoom(key.step)
+			end
+		end)
+	end
+end
+
 function Hud.init()
 	-- First person's vignette and reticle sit under the HUD, in a screen of their own.
 	HudCockpit.init(player:WaitForChild("PlayerGui"))
@@ -467,6 +538,8 @@ function Hud.init()
 
 	scoreBar, updateScore = HudScore.build(layer)
 	scoreScale = scaleOf(scoreBar)
+	-- The corner toolbar (hud.rs `toolbar`): first person, pause and Settings. The
+	-- original's fullscreen button is Roblox's own, in its menu.
 	toolbar, toolbarSize, setToolLit = HudScore.toolbar(layer, {
 		{
 			icon = "eye",
@@ -478,31 +551,13 @@ function Hud.init()
 			end,
 		},
 		{
-			icon = "minus",
-			tip = "Zoom out",
-			action = function()
-				if Controls.onZoom then
-					Controls.onZoom(1)
-				end
-			end,
-		},
-		{
-			icon = "plus",
-			tip = "Zoom in",
-			action = function()
-				if Controls.onZoom then
-					Controls.onZoom(-1)
-				end
-			end,
-		},
-		{
 			icon = "pause",
 			tip = "Battle sheet (P)",
 			action = function()
 				toggleBattle()
 			end,
 		},
-		{ icon = "gear", tip = "Battle Setup", action = toggleSetup },
+		{ icon = "gear", tip = "Settings", action = openSettings },
 	})
 	feed = HudFeed.build(layer)
 	toast = HudFeed.toast(layer)
@@ -522,6 +577,7 @@ function Hud.init()
 		end,
 	})
 	buildTouchStick()
+	buildZoomPair()
 
 	setup.open(true, nil, ownTeam(nil) or 1)
 	UserInputService.InputBegan:Connect(function(input, processed)
@@ -561,6 +617,7 @@ local function layout(width: number, height: number)
 	feed.frame.Position = UDim2.new(1, -EDGE, 0, feedTop)
 
 	panel.frame.Position = UDim2.new(0, EDGE, 1, -EDGE)
+	zoomPair.Position = UDim2.new(1, -EDGE, 1, -EDGE)
 	-- Its width grows by the compass in first person.
 	panelScale.Scale = math.min(1, (width - 2 * EDGE) / panel.frame.Size.X.Offset)
 
@@ -697,6 +754,8 @@ function Hud.update(own: Model?, dt: number)
 	end
 
 	-- The touch stick, in the screen's pixels below the top bar's inset.
+	-- The touch layout's zoom pair: first person sits in the turret and has no zoom.
+	zoomPair.Visible = playing and Controls.touchEnabled() and not cockpit and not Hud.menuOpen()
 	local stick = Controls.stick
 	stickBase.Visible = stick ~= nil
 	stickKnob.Visible = stick ~= nil

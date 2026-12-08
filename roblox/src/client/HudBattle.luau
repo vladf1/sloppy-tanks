@@ -420,6 +420,7 @@ local function scorePlates(
 	})
 	return holder
 end
+HudBattle.scorePlates = scorePlates
 
 type FactCell = { caption: (string) -> (), value: TextLabel, note: (string) -> () }
 
@@ -841,7 +842,7 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		for index, fact in now.facts do
 			local cell = cells[index]
 			cell.caption(string.upper(fact.label))
-			cell.value.TextSize = if #fact.value > 14 then 20 else 28
+			HudKit.setTextSize(cell.value, if #fact.value > 14 then 20 else 28)
 			cell.value.Text = fact.value
 			cell.note(string.upper(fact.note))
 		end

@@ -6,6 +6,7 @@
 local Config = require(script.Parent.Config)
 local Driving = require(script.Parent.Driving)
 local MeshData = require(script.Parent.MeshData)
+local TankGeometry = require(script.Parent.TankGeometry)
 local TankMeshes = require(script.Parent.Meshes.Tanks).models :: any
 
 local M = Config.M
@@ -22,13 +23,15 @@ local HITBOX_MARGIN = 0.25 * M
 -- two and holds the hull upright against bumps.
 local MAX_TURN_ACCELERATION = 400
 
--- The original model's origin (on the ground under the hull's centre, +Z ahead) in
--- the hull part's frame, whose -Z is ahead.
+-- The original model's origin (+Z ahead, raised over the ground under the hull's centre
+-- as the original draws it: TankGeometry.MODEL_RISE) in the hull part's frame, whose -Z
+-- is ahead. The hull part rests on the ground.
 function TankModel.modelOrigin(hull: BasePart): CFrame
-	return CFrame.new(0, -hull.Size.Y / 2 - GROUND_CLEARANCE, 0) * CFrame.Angles(0, math.pi, 0)
+	return TankGeometry.modelOrigin(hull.Size.Y)
 end
 
--- Where the original's muzzle sits in its model, turret straight ahead (studs).
+-- Where the original's muzzle sits in its model, turret straight ahead (studs; the
+-- exported frames carry the vehicle's scale).
 local function originalMuzzle(vehicleId: string, teamIndex: number): Vector3?
 	local model = TankMeshes[vehicleId] and TankMeshes[vehicleId][teamIndex]
 	local index = model and MeshData.find(model, "muzzle")

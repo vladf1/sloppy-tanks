@@ -29,6 +29,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
+local Look = require(Shared.Look)
 local TankModel = require(Shared.TankModel)
 
 local Controls = require(script.Parent.Controls)
@@ -124,9 +125,11 @@ local function sampleShake(scale: number): (CFrame, Vector3)
 	return rotation, kickOffset * scale * M
 end
 
--- The turret's frame in the original model's axes (+Z ahead, +X left, origin on the
--- ground under the hull's centre) turned to world `yaw`, and the eye in it (studs). The
--- turret turns about the hull's vertical, so the frame rides the hull's tilt.
+-- The turret's frame in the original model's axes (+Z ahead, +X left, origin where the
+-- original draws it over the ground under the hull's centre, TankModel.modelOrigin)
+-- turned to world `yaw`, and the eye in it (studs): the eye's offsets are model units at
+-- the vehicle's scale, as the drawn turret is. The turret turns about the hull's
+-- vertical, so the frame rides the hull's tilt.
 local function turretEye(hull: BasePart, vehicleId: string, yaw: number): (CFrame, Vector3)
 	local eye = seat.eyes[vehicleId] or seat.eyes.Balanced
 	local relative = yaw - Driving.headingOf(hull.CFrame)
@@ -301,6 +304,9 @@ local function update(camera: Camera, dt: number)
 		else 0
 	FirstPerson.inFirstPerson = blend == 1
 	local flight = FirstPerson.seatFlight(blend)
+	-- The seat looks out over the distance and the sky, which take the original's full
+	-- aerial haze; overhead the server's thinned haze stands.
+	Look.seatAtmosphere(if match then match:GetAttribute("MapId") or "" else "", flight)
 	-- Speed widens a live seat's view; a destroyed one shows the plain lens.
 	local speedFov = if alive then seat.speedFieldOfView * swaySpeed else 0
 	camera.FieldOfView = lerp(settings.fieldOfView, seat.fieldOfView + speedFov, flight)

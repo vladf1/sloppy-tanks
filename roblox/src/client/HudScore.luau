@@ -122,7 +122,7 @@ local function teamPlate(parent: Instance, team: number, x: number)
 		BackgroundColor3 = HudKit.WHITE,
 		BackgroundTransparency = 0.7,
 		Position = UDim2.new(if left then 1 else 0, if left then 1.5 else -1.5, 0.5, 0),
-		Size = UDim2.new(0, 0, 1, 3),
+		Size = UDim2.new(0, 3, 1, 3),
 		Parent = track,
 	}, { HudKit.corner(3) })
 	local fill = create("Frame", {
@@ -226,14 +226,15 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 			plate.fill.BackgroundColor3 = ink
 			plate.fill.Size = UDim2.fromScale(share, 1)
 			plate.glow.BackgroundColor3 = ink
-			plate.glow.Size = UDim2.new(share, if share > 0 then 3 else 0, 1, 3)
-			plate.glow.Visible = share > 0
+			-- The glow is the fill grown 1.5 px all round, so a side with no kills yet
+			-- still shows it as a dot at the clock's end of its hairline.
+			plate.glow.Size = UDim2.new(share, 3, 1, 3)
 		end
 		if shown.clock ~= state.clock or shown.overtime ~= state.overtime then
 			shown.clock, shown.overtime = state.clock, state.overtime
 			-- Overtime waits for a kill: the clock says so, smaller and in red.
 			time.Text = if state.overtime then "NEXT KILL" else state.clock
-			time.TextSize = if state.overtime then 22 else 30
+			HudKit.setTextSize(time, if state.overtime then 22 else 30)
 			time.TextColor3 = if state.overtime then hex(0xff8a96) else HudKit.WHITE
 		end
 		local goal = "FIRST TO " .. state.limit

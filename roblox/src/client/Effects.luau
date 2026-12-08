@@ -13,6 +13,7 @@ local Net = require(Shared.Net)
 
 local Camera = require(script.Parent.Camera)
 local Sounds = require(script.Parent.Sounds)
+local WreckFires = require(script.Parent.WreckFires)
 
 local M = Config.M
 local Effects = {}
@@ -340,49 +341,6 @@ local function impact(position: Vector3, weapon: string)
 	})
 end
 
--- A wreck keeps burning where it stands: low flames and a column of drifting smoke.
-local function burningWreck(position: Vector3)
-	local anchor = effectPart({
-		Transparency = 1,
-		Size = Vector3.new(0.2, 0.2, 0.2),
-		CFrame = CFrame.new(position + Vector3.new(0, 0.8 * M, 0)),
-	})
-	local fire = Instance.new("ParticleEmitter")
-	fire.Color = ColorSequence.new(Color3.fromRGB(255, 190, 80), Color3.fromRGB(220, 70, 20))
-	fire.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.7 * M),
-		NumberSequenceKeypoint.new(1, 0.1 * M),
-	})
-	fire.Lifetime = NumberRange.new(0.4, 0.7)
-	fire.Rate = 30
-	fire.Speed = NumberRange.new(1.5 * M, 2.5 * M)
-	fire.SpreadAngle = Vector2.new(18, 18)
-	fire.LightEmission = 0.9
-	fire.Parent = anchor
-	local smoke = Instance.new("ParticleEmitter")
-	smoke.Color = ColorSequence.new(Color3.fromRGB(40, 38, 36), Color3.fromRGB(110, 106, 100))
-	smoke.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.8 * M),
-		NumberSequenceKeypoint.new(1, 3 * M),
-	})
-	smoke.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.35),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	smoke.Lifetime = NumberRange.new(2.5, 3.5)
-	smoke.Rate = 10
-	smoke.Speed = NumberRange.new(2 * M, 3 * M)
-	smoke.SpreadAngle = Vector2.new(10, 10)
-	smoke.Acceleration = Vector3.new(0.6 * M, 0, 0.2 * M)
-	smoke.Drag = 0.6
-	smoke.Parent = anchor
-	task.delay(4.2, function()
-		fire.Enabled = false
-		smoke.Enabled = false
-	end)
-	Debris:AddItem(anchor, 8)
-end
-
 local handlers = {}
 
 function handlers.explosion(event)
@@ -392,7 +350,7 @@ end
 
 function handlers.tankDeath(event)
 	fireball(event.position + Vector3.new(0, 0.6 * M, 0), 4 * M)
-	burningWreck(event.position)
+	WreckFires.start(event)
 	Sounds.play("tankDeath", event.position)
 end
 
@@ -425,6 +383,162 @@ handlers["break"] = function(event)
 		acceleration = Vector3.new(0, 0.6 * M, 0),
 	})
 	Sounds.play("break", event.position)
+end
+
+-- A collapsed house's dust (the original's `Kind::HouseFall`, crates/render's
+-- effects/explosions.rs `house_dust`): bursts where the walls strike the ground round
+-- the footprint, one after another; the surge the roof drives out along the ground as
+-- it lands; and plaster dust boiling up off the pile. Metres and seconds as there.
+local HOUSE_IMPACT = 0.4
+local HOUSE_LANDINGS = 0.9
+local HOUSE_BILLOWS = 8
+local HOUSE_FOOT = 2.7
+local HOUSE_ROLL = 2.0
+local SURGE_AT, SURGE_SPAN = 0.5, 0.35
+local SURGE_BILLOWS = 14
+local SURGE_RATE = 2.2
+local SURGE_REACH = 3.8
+local SURGE_RISE = 1.6
+local SURGE_END, SURGE_END_SPAN = 2.4, 0.7
+local HOUSE_CORE = 4
+local CORE_STAGGER = 0.07
+local CORE_RATE = 0.9
+local CORE_RISE = 2.0
+local CORE_END, CORE_END_SPAN = 2.7, 0.6
+-- Plaster, mortar and soot (0x8e8476) mixed three to one with the ground's dust.
+local RUBBLE_DUST = Color3.fromRGB(144, 132, 115)
+-- The original's wind (m/s), which carries its dust off at 0.3 of it.
+local WIND = Vector3.new(0.9, 0, -0.35)
+local DUST_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+
+-- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
+-- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
+-- swelling from `size` to `swell` (m, as the original's puffs) and thinning away by
+-- `lifetime`.
+local function dustPuff(
+	at: Vector3,
+	travel: Vector3,
+	rate: number,
+	size: number,
+	swell: number,
+	lifetime: number,
+	opacity: number,
+	shade: number
+)
+	local speed = travel.Magnitude * rate
+	local anchor = effectPart({
+		Transparency = 1,
+		Size = Vector3.new(0.2, 0.2, 0.2),
+		CFrame = if speed > 1e-3 then CFrame.lookAt(at, at + travel) else CFrame.new(at),
+	})
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Enabled = false
+	emitter.Texture = DUST_TEXTURE
+	emitter.EmissionDirection = Enum.NormalId.Front
+	emitter.SpreadAngle = Vector2.new(4, 4)
+	emitter.Speed = NumberRange.new(speed)
+	-- Roblox's drag halves a particle's speed every 1/Drag s; the original's settle
+	-- decays at `rate`. The wind's pull balances the drag at the original's drift.
+	emitter.Drag = rate / math.log(2)
+	emitter.Acceleration = WIND * 0.3 * rate * M
+	emitter.Lifetime = NumberRange.new(lifetime)
+	emitter.Color =
+		ColorSequence.new(RUBBLE_DUST:Lerp(Color3.new(0, 0, 0), 1 - math.clamp(shade, 0, 1)))
+	emitter.LightInfluence = 1
+	emitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 2 * size * M),
+		NumberSequenceKeypoint.new(
+			math.min(0.5, 1.2 / lifetime),
+			2 * (size + 0.7 * (swell - size)) * M
+		),
+		NumberSequenceKeypoint.new(1, 2 * swell * M),
+	})
+	local fadeIn = math.min(0.05, 0.08 / lifetime)
+	local thinFrom = math.clamp(0.6 / lifetime, fadeIn + 0.01, 0.9)
+	emitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(fadeIn, 1 - opacity),
+		NumberSequenceKeypoint.new(thinFrom, 1 - opacity),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	emitter.RotSpeed = NumberRange.new(-12, 12)
+	emitter.Rotation = NumberRange.new(0, 360)
+	emitter.Parent = anchor
+	emitter:Emit(1)
+	Debris:AddItem(anchor, lifetime + 0.2)
+end
+
+function handlers.houseFall(event)
+	local center: Vector3 = event.position
+	local phase = math.random() * math.pi * 2
+	local function around(angle: number, reach: number, height: number): Vector3
+		return center + Vector3.new(math.cos(angle) * reach, height, math.sin(angle) * reach) * M
+	end
+	-- The surge: every other billow rolls along the ground, dark with soil; the rest
+	-- climb off it paler and thinner.
+	for j = 0, SURGE_BILLOWS - 1 do
+		local r1, r2, r3 = math.random(), math.random(), math.random()
+		local ground = j % 2 == 0
+		local angle = phase * 0.9 + j * 2 * math.pi / SURGE_BILLOWS + (r2 - 0.5) * 0.9
+		local reach = HOUSE_FOOT * (0.6 + 0.25 * r3)
+		local roll = SURGE_REACH * (0.65 + 0.35 * r2) * (if ground then 1 else 0.75)
+		local rise = SURGE_RISE * (if ground then 0.2 else 1) * (0.5 + 0.5 * r1)
+		local size = if ground then 1.3 + 0.5 * r2 else 1.0 + 0.4 * r2
+		local swell = size + (if ground then 1.8 else 1.5)
+		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		task.delay(SURGE_AT + r1 * SURGE_SPAN, function()
+			dustPuff(
+				around(angle, reach, 0.08 + size * 0.3),
+				(dir * roll + Vector3.new(0, rise, 0)) * M,
+				SURGE_RATE * (0.8 + 0.4 * r3),
+				size,
+				swell,
+				SURGE_END + SURGE_END_SPAN * r3,
+				if ground then 0.56 + 0.12 * r1 else 0.32 + 0.1 * r1,
+				(if ground then 0.5 else 0.78) + 0.12 * r3 + 0.1
+			)
+		end)
+	end
+	-- The walls striking the ground round the footprint.
+	for j = 0, HOUSE_BILLOWS - 1 do
+		local r1, r2, r3 = math.random(), math.random(), math.random()
+		local angle = phase + j * 2 * math.pi / HOUSE_BILLOWS + (r2 - 0.5) * 0.5
+		local size = 0.7 + 0.3 * r2
+		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		task.delay(HOUSE_IMPACT + r1 * HOUSE_LANDINGS, function()
+			dustPuff(
+				around(angle, HOUSE_FOOT * (0.85 + 0.3 * r3), 0.1 + size * 0.26),
+				(dir * HOUSE_ROLL + Vector3.new(0, 0.4, 0)) * M,
+				1.4 + 0.4 * r2,
+				size,
+				size + 1.3,
+				2.2 + 0.8 * r3,
+				0.36 + 0.1 * r1,
+				0.74 + 0.2 * r3
+			)
+		end)
+	end
+	-- Plaster dust driven up out of the pile as the roof lands on it.
+	for j = 0, HOUSE_CORE - 1 do
+		local r1, r2, r3 = math.random(), math.random(), math.random()
+		local angle = phase * 1.7 + j * 2.399 + (r2 - 0.5) * 0.6
+		local size = 0.8 + 0.3 * r2
+		local height = CORE_RISE * (0.45 + 0.55 * j / HOUSE_CORE)
+		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		task.delay(SURGE_AT + j * CORE_STAGGER, function()
+			dustPuff(
+				around(angle, HOUSE_FOOT * (0.15 + 0.3 * r3), 0.6 + size * 0.3),
+				(dir * 0.6 + Vector3.new(0, height, 0)) * M,
+				CORE_RATE * (0.8 + 0.4 * r1),
+				size,
+				size + 1.2,
+				CORE_END + CORE_END_SPAN * r3,
+				0.28 + 0.08 * r3,
+				0.6 + 0.3 * height / CORE_RISE + 0.08 * r2
+			)
+		end)
+	end
+	Sounds.play("break", center)
 end
 
 -- Laser defense: a brief pale flash from the tank's lens to the round it vaporised.
@@ -479,6 +593,7 @@ function Effects.init()
 	folder = Instance.new("Folder")
 	folder.Name = "Effects"
 	folder.Parent = workspace
+	WreckFires.init(folder)
 
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
 		local part, tail, tailLength = flightPart(shot.weapon, shot.team)

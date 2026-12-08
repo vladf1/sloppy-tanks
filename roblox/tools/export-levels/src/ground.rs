@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use glam::{DVec2, DVec3, DVec4};
-use sloppy_core::scene::Wrap;
+use sloppy_core::scene::{Node, Wrap};
 
 /// One square of ground colour over world X/Z. Pixel (`col`, `row`), at byte
 /// `(row * pixels + col) * 3` of `rgb`, covers the texel centred at
@@ -37,6 +37,11 @@ pub struct GroundImage {
     pub pixels: usize,
     /// sRGB RGB8, row by row.
     pub rgb: Vec<u8>,
+    /// Whether the image already carries what the ground meshes' vertex colours do to
+    /// it, so the meshes it lies on take their material's colour alone. The village's
+    /// does: the original tints only its grass by the valley's vertex colours, never
+    /// the earth.
+    pub tinted: bool,
 }
 
 impl GroundImage {
@@ -58,9 +63,11 @@ const IMAGE_PIXELS: usize = 1024;
 /// with nothing placed per square metre, so a repeating Roblox texture of the same
 /// tile over vertex or part colours gives the same picture without any unique
 /// image. The extra levels' floors are the same plain tiles.
-pub fn grounds(map_id: &str) -> Vec<GroundImage> {
+///
+/// `scenery` is the map's scenery root, whose ground meshes the images lie on.
+pub fn grounds(map_id: &str, scenery: &Node) -> Vec<GroundImage> {
     match map_id {
-        "Village" => village::grounds(),
+        "Village" => village::grounds(scenery),
         "Harbor" => harbor::grounds(),
         "Quarry" => quarry::grounds(),
         _ => Vec::new(),
@@ -70,8 +77,15 @@ pub fn grounds(map_id: &str) -> Vec<GroundImage> {
 /// Writes every map's ground images into `dir` as `<map>-<n>.png`.
 pub fn preview(dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    for map in ["Village", "Harbor", "Quarry", "Neighborhood"] {
-        for (n, image) in grounds(map).iter().enumerate() {
+    use sloppy_core::sim::maps::MapTheme;
+    for (map, theme) in [
+        ("Village", MapTheme::Village),
+        ("Harbor", MapTheme::Harbor),
+        ("Quarry", MapTheme::Quarry),
+        ("Neighborhood", MapTheme::Neighborhood),
+    ] {
+        let scenery = sloppy_core::models::build_scenery(theme);
+        for (n, image) in grounds(map, scenery.root()).iter().enumerate() {
             let path = dir.join(format!("{map}-{n}.png"));
             image::save_buffer(
                 &path,
@@ -435,6 +449,76 @@ fn image(min_x: f64, min_z: f64, size: f64, pixels: usize, colors: &[DVec3]) -> 
         size,
         pixels,
         rgb,
+        tinted: false,
+    }
+}
+
+/// A ground mesh's vertex colours over its regular X/Z grid (`plane_geometry_segments`),
+/// read back between the vertices bilinearly.
+struct VertexTint {
+    min: DVec2,
+    step: f64,
+    side: usize,
+    colors: Vec<DVec3>,
+}
+
+impl VertexTint {
+    /// The first mesh under the node named `group` that carries vertex colours, in
+    /// the group's frame, which must only move it.
+    fn find(root: &Node, group: &str) -> Option<VertexTint> {
+        fn named<'a>(node: &'a Node, name: &str) -> Option<&'a Node> {
+            if node.name == name {
+                return Some(node);
+            }
+            node.children.iter().find_map(|child| named(child, name))
+        }
+        let group = named(root, group)?;
+        let node = group.children.iter().find(|child| {
+            child
+                .drawable
+                .as_ref()
+                .is_some_and(|d| !d.mesh.colors.is_empty())
+        })?;
+        let mesh = &node.drawable.as_ref()?.mesh;
+        let offset = DVec2::new(
+            group.position.x + node.position.x,
+            group.position.z + node.position.z,
+        );
+        let side = (mesh.positions.len() as f64).sqrt().round() as usize;
+        if side < 2 || side * side != mesh.positions.len() {
+            return None;
+        }
+        let at = |p: &[f32; 3]| DVec2::new(p[0] as f64, p[2] as f64) + offset;
+        let (mut min, mut max) = (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN));
+        for p in &mesh.positions {
+            min = min.min(at(p));
+            max = max.max(at(p));
+        }
+        let step = (max.x - min.x) / (side - 1) as f64;
+        let mut colors = vec![DVec3::ONE; side * side];
+        for (p, c) in mesh.positions.iter().zip(&mesh.colors) {
+            let cell = ((at(p) - min) / step).round();
+            colors[cell.y as usize * side + cell.x as usize] =
+                DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+        }
+        Some(VertexTint {
+            min,
+            step,
+            side,
+            colors,
+        })
+    }
+
+    fn at(&self, p: DVec2) -> DVec3 {
+        let last = (self.side - 1) as f64;
+        let f = ((p - self.min) / self.step).clamp(DVec2::ZERO, DVec2::splat(last));
+        let i = f.floor().min(DVec2::splat(last - 1.0));
+        let t = f - i;
+        let (x, y) = (i.x as usize, i.y as usize);
+        let c = |dx: usize, dy: usize| self.colors[(y + dy) * self.side + x + dx];
+        let top = c(0, 0).lerp(c(1, 0), t.x);
+        let bottom = c(0, 1).lerp(c(1, 1), t.x);
+        top.lerp(bottom, t.y)
     }
 }
 
@@ -575,6 +659,8 @@ fn calm_yellow_green(color: DVec3, weight: f64) -> DVec3 {
 /// (`village_ground_bake`), evaluated directly at each texel rather than through the
 /// bake's pages. Two images: the arena out to the plan's ±64 m, and the valley out to
 /// ±170 m (the bake's second row; its middle repeats the arena at a coarser texel).
+pub(crate) use village::tuft_color;
+
 mod village {
     use super::*;
 
@@ -620,13 +706,19 @@ mod village {
         dry_bleach: 0.14,
     };
 
-    pub(super) fn grounds() -> Vec<GroundImage> {
-        let village = Village::load();
+    /// The valley terrain's group (`village_landscape`).
+    const LANDSCAPE: &str = "pine-valley-landscape";
+
+    pub(super) fn grounds(scenery: &Node) -> Vec<GroundImage> {
+        let village = Village::load(scenery);
         let mut images: Vec<GroundImage> = tiles(-VG_ARENA_PLAN, 2.0 * VG_ARENA_PLAN, ARENA_TILES)
             .into_iter()
             .map(|(min_x, min_z, size)| village.image(min_x, min_z, size))
             .collect();
         images.push(village.image(-VG_VALLEY_PLAN, -VG_VALLEY_PLAN, 2.0 * VG_VALLEY_PLAN));
+        for image in &mut images {
+            image.tinted = true;
+        }
         images
     }
 
@@ -639,6 +731,11 @@ mod village {
         /// The baked plan (`village_ground.rs`): linear data, rows from the most
         /// negative z, clamped.
         plan: Texture,
+        /// The valley terrain's vertex colours: broad patches, and the creek's muddy
+        /// bank (`village_landscape`'s `bank`). `meadow_sway.wgsl` multiplies them
+        /// into the grass alone (the crops take little of them), so the images carry
+        /// them; the arena's floor has white ones.
+        valley_tint: VertexTint,
     }
 
     /// `VgPlan`.
@@ -906,11 +1003,23 @@ mod village {
     }
 
     impl Village {
-        fn load() -> Village {
+        fn load(scenery: &Node) -> Village {
             Village {
                 grass: Texture::file("textures/ground/dry-grass.webp", true, true),
                 dirt: Texture::file("textures/ground/packed-dirt.webp", true, true),
                 plan: Texture::file("textures/ground/village-ground.webp", false, false),
+                valley_tint: VertexTint::find(scenery, LANDSCAPE)
+                    .expect("the village scenery has its valley terrain"),
+            }
+        }
+
+        /// The vertex colour of the ground mesh showing at `p`: the arena's floor
+        /// (white) within the arena, the valley terrain beyond it.
+        fn vertex_tint(&self, p: DVec2) -> DVec3 {
+            if p.x.abs().max(p.y.abs()) < EXTENT {
+                DVec3::ONE
+            } else {
+                self.valley_tint.at(p)
             }
         }
 
@@ -1524,6 +1633,15 @@ mod village {
                 grass = self.grass_bake(p, &plan, &edge, bake_texel(p))
                     * mix(0.84, 1.16, ((grass_detail - 0.55) * 0.9).clamp(0.0, 1.0));
                 grass = mix3(grass, hex(0xe8d68a), meadow * 0.12);
+                // The valley's patches and creek bank tint the grass, the crops only a
+                // little; the earth keeps its own colour.
+                let field = if on_square {
+                    0.0
+                } else {
+                    (1.0 - fields_a * 2.0).max(0.0)
+                };
+                let tint = self.vertex_tint(p);
+                grass *= mix3(tint, DVec3::splat(mix(0.9, 1.0, tint.y)), field);
             }
 
             let mut soil = DVec3::ZERO;
@@ -1761,6 +1879,80 @@ mod village {
         paved: f64,
         crown: f64,
         stone: f64,
+    }
+
+    /// `meadow_sway.wgsl`'s `VG_TUFT_LUMA` and `VG_TUFT_ROOT_SHADE`.
+    const VG_TUFT_LUMA: f64 = 0.27;
+    const VG_TUFT_ROOT_SHADE: f64 = 0.72;
+
+    /// A meadow tuft's colour (`vg_tuft_surface`): most of it from the `meadow` it
+    /// stands in (the ground's grass round its `origin`, linear), keeping its own
+    /// shade (its instance `tint`), the root-to-tip ramp of its blades (`vertex`) and
+    /// the seeded or fresher clumps; `own` is the plain standard colour.
+    pub(crate) fn tuft_color(
+        own: DVec3,
+        vertex: DVec3,
+        tint: DVec3,
+        meadow: DVec3,
+        origin: DVec2,
+    ) -> DVec3 {
+        let shade = luma(tint) / VG_TUFT_LUMA;
+        let turf = meadow * vertex * shade;
+        let mut tuft = mix3(own, turf, 0.65);
+        let pick = vg_hash(origin * 0.731 + 11.0);
+        let tip = smoothstep(0.7, 1.1, vertex.y);
+        let seeded = smoothstep(0.62, 0.81, pick) * tip;
+        tuft = mix3(tuft, hex(0x9c9160) * shade * vertex, seeded * 0.55);
+        tuft = mix3(
+            tuft,
+            tuft * DVec3::new(0.86, 0.98, 1.02),
+            smoothstep(0.25, 0.08, pick) * 0.6,
+        );
+        tuft * mix(VG_TUFT_ROOT_SHADE, 1.0, smoothstep(0.68, 1.13, vertex.y))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The valley's vertex colours, read back from the scenery, warm toward the
+        /// creek's muddy bank; the images tint only the grass with them, so bare
+        /// earth on the bank keeps the bake's own colour, as the original's does.
+        #[test]
+        fn the_valley_tints_its_grass_and_not_its_earth() {
+            let scenery =
+                sloppy_core::models::build_scenery(sloppy_core::sim::maps::MapTheme::Village);
+            let village = Village::load(scenery.root());
+            assert_eq!(village.valley_tint.side, 113);
+            // On the creek's line at its third control point, and well clear of it.
+            let bank = village.vertex_tint(DVec2::new(15.0, -82.0));
+            let meadow = village.vertex_tint(DVec2::new(15.0, -110.0));
+            assert!(bank.z / bank.x < 0.75, "bank tint {bank}");
+            assert!(meadow.z / meadow.x > 0.9, "meadow tint {meadow}");
+            assert_eq!(village.vertex_tint(DVec2::ZERO), DVec3::ONE);
+            let mut untinted = Village::load(scenery.root());
+            untinted.valley_tint.colors.fill(DVec3::ONE);
+            // Bare earth on the bank, then grass up the slope.
+            let earth = DVec2::new(15.0, -75.0);
+            let grass = DVec2::new(15.0, -71.0);
+            let shade = |v: &Village, p: DVec2| v.shade(p, 0.33, v.cover_drive(p, 0.33), 0.0, 0.0);
+            assert!((shade(&village, earth) - shade(&untinted, earth)).length() < 0.02);
+            let tint = village.vertex_tint(grass);
+            let tinted = shade(&village, grass);
+            assert!((tinted - shade(&untinted, grass) * tint).length() < 0.02);
+        }
+
+        /// A tuft takes most of its colour from the meadow under it.
+        #[test]
+        fn tufts_take_the_meadow_colour() {
+            let own = DVec3::new(0.3, 0.05, 0.05);
+            let meadow = DVec3::new(0.08, 0.16, 0.04);
+            let tint = DVec3::splat(VG_TUFT_LUMA);
+            // Below the blades' tips, which some clumps dry to straw.
+            let blade = DVec3::splat(0.6);
+            let tuft = tuft_color(own, blade, tint, meadow, DVec2::new(3.0, 4.0));
+            assert!(tuft.y / tuft.x > own.y / own.x * 3.0, "{tuft}");
+        }
     }
 }
 

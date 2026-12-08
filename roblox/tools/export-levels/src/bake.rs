@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use glam::{DMat3, DMat4, DVec2, DVec3};
 use sloppy_core::scene::{Blending, Material, Node, TextureRef, TextureSource, Wrap};
 
-/// A baked mesh in some frame, in metres, colours as linear RGB. Textured triangles
+/// A baked mesh in some frame, in metres, colours as linear RGB with the grade's hue
+/// steps applied (`grade`), once for a colour and the texture it multiplies. Textured triangles
 /// keep their UVs (Roblox's: `v` down from the image's top row) and name their image
 /// (`images`, 1-based; 0 is untextured), whose texels their colours multiply.
 #[derive(Clone, Default)]
@@ -149,13 +150,23 @@ enum PaintMode {
 
 const MARKING_WHITE: u32 = 0xdce7ee;
 /// The water's colour from overhead: its scatter colour under the sky's reflection.
-const CREEK_WATER: u32 = 0x3c5866;
+/// Calibrated in a playtest so the lit creek samples like the original's (#2b4759 on
+/// the Village gameplay camera); the earlier 0x3c5866 rendered a greener #314948.
+const CREEK_WATER: u32 = 0x34567d;
 const HARBOR_WATER: u32 = 0x2a4752;
 const LAMP_LENS: u32 = 0xe8dcc0;
 /// The paint shader's dark link steel for track belts.
 const BELT_STEEL: u32 = 0x3b3934;
 /// `tank_surfaces.rs` `VALUE_RANGE`.
-const VALUE_RANGE: f64 = 1.45;
+pub const VALUE_RANGE: f64 = 1.45;
+
+/// Whether `material` is the village creek's water: the water effect whose mirror
+/// plane (its one param) lies at the creek's height (`village_landscape::CREEK_HEIGHT`,
+/// -2.65), not the harbor's.
+fn creek_water(material: &Material) -> bool {
+    matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, params }
+        if *name == "water" && params.first().is_some_and(|height| *height < -2.4))
+}
 
 fn paint_mode(material: &Material) -> Option<PaintMode> {
     let sloppy_core::scene::Effect::Custom { name, params } = &material.effect else {
@@ -165,8 +176,7 @@ fn paint_mode(material: &Material) -> Option<PaintMode> {
         // The water pass mirrors the sky over a depth-tinted scatter colour
         // (`water.wgsl`, `WaterSettings`); seen from the overhead camera the creek
         // reads as the sky's blue over its deep green, the harbor basin darker.
-        let creek = params.first().is_some_and(|height| *height < -2.4);
-        return Some(PaintMode::Flat(hex_linear(if creek {
+        return Some(PaintMode::Flat(hex_linear(if creek_water(material) {
             CREEK_WATER
         } else {
             HARBOR_WATER
@@ -283,6 +293,18 @@ impl Texture {
         Some(Texture { levels })
     }
 
+    /// The texture's colour round `uv` for grading what multiplies it: its mip at most
+    /// `GRADE_MIP_SIZE` texels a side (the tree atlas's surfaces one texel a column).
+    fn broad_color(&self, uv: DVec2, wrap: Wrap, flip_y: bool) -> DVec3 {
+        let level = self
+            .levels
+            .iter()
+            .position(|(w, h, _)| *w.max(h) <= GRADE_MIP_SIZE)
+            .unwrap_or(self.levels.len() - 1);
+        let texel = self.sample(uv, level, wrap, flip_y);
+        DVec3::new(texel[0] as f64, texel[1] as f64, texel[2] as f64)
+    }
+
     /// Nearest texel of `level` at `uv`, wrapped like the material samples it (v up, as
     /// flipY images are).
     fn sample(&self, uv: DVec2, level: usize, wrap: Wrap, flip_y: bool) -> [f32; 4] {
@@ -305,6 +327,10 @@ impl Texture {
         pixels[y * w + x]
     }
 }
+
+/// The longest side of the mip whose colour stands for a texture's under a vertex when
+/// grading the vertex's colour (`grade::hues_over`).
+const GRADE_MIP_SIZE: usize = 8;
 
 /// A texture the port ships (`Meshes/Images`): sRGB bytes, rows from the top, RGB or
 /// RGBA when it cuts out.
@@ -340,7 +366,84 @@ pub struct GroundTile {
     pub min_z: f64,
     pub size: f64,
     pub image: u16,
+    /// The image's mean linear colour before the grade, for grading what tints it.
+    pub mean: DVec3,
+    /// The image carries the meshes' vertex colours (`GroundImage::tinted`).
+    pub tinted: bool,
+    /// Pixels per side, and the image before the grade (sRGB RGB8), for what stands
+    /// on the ground and takes its colour.
+    pub pixels: usize,
+    pub ungraded: Vec<u8>,
 }
+
+impl GroundTile {
+    fn contains(&self, x: f64, z: f64) -> bool {
+        x >= self.min_x
+            && x < self.min_x + self.size
+            && z >= self.min_z
+            && z < self.min_z + self.size
+    }
+
+    /// The ground's mean linear colour, before the grade, over the square `reach`
+    /// metres either side of (`x`, `z`).
+    fn mean_around(&self, x: f64, z: f64, reach: f64) -> DVec3 {
+        let texel = self.size / self.pixels as f64;
+        let at = |v: f64, min: f64| ((v - min) / texel).floor() as i64;
+        let (col, row) = (at(x, self.min_x), at(z, self.min_z));
+        let span = (reach / texel).round().max(0.0) as i64;
+        let last = self.pixels as i64 - 1;
+        let mut sum = DVec3::ZERO;
+        let mut count = 0.0f64;
+        for r in (row - span).max(0)..=(row + span).min(last) {
+            for c in (col - span).max(0)..=(col + span).min(last) {
+                let i = (r as usize * self.pixels + c as usize) * 3;
+                let p = &self.ungraded[i..i + 3];
+                sum += DVec3::new(
+                    srgb_to_linear(p[0] as f64 / 255.0),
+                    srgb_to_linear(p[1] as f64 / 255.0),
+                    srgb_to_linear(p[2] as f64 / 255.0),
+                );
+                count += 1.0;
+            }
+        }
+        sum / count.max(1.0)
+    }
+}
+
+/// Whether `material` is the village meadow's tufts: the meadow effect reading the
+/// ground's bake rather than painting the ground (`village_vegetation`).
+fn is_tuft(material: &Material) -> bool {
+    matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, .. }
+        if *name == sloppy_core::models::effects_scenery::MEADOW_SWAY)
+        && material
+            .extra_textures
+            .iter()
+            .any(|(key, _)| *key == "bake")
+        && !material
+            .extra_textures
+            .iter()
+            .any(|(key, _)| *key == "plan")
+}
+
+/// How far round a tuft its meadow colour is gathered, metres: `vg_tuft_surface`
+/// samples the bake's grass page at level 2, 1 m texels over the arena.
+const TUFT_MEADOW_REACH: f64 = 1.0;
+
+/// Where a cut-out image is opaque, so triangles sampling only its opaque texels (the
+/// tree atlas's bark, birch and cut-wood columns) take an RGB copy of it: Roblox draws
+/// those as opaque parts, sorted, shadowed and casting shadows like any solid, and
+/// only the foliage cards as cut-outs.
+struct Opacity {
+    width: usize,
+    height: usize,
+    /// Summed-area table of texels below full alpha, `(width + 1) × (height + 1)`.
+    clear: Vec<u32>,
+    /// The opaque copy's id once registered.
+    twin: u16,
+}
+
+/// The least alpha (of 255) a texel needs to count as opaque.
+const OPAQUE_ALPHA: u8 = 250;
 
 /// A square RGB8 image at half its size, each pixel the mean of four.
 /// Applies the grade's hue steps (`grade::hues`) to sRGB RGB8 pixels in place.
@@ -352,6 +455,10 @@ fn grade_srgb(rgb: &mut [u8]) {
         p.copy_from_slice(&[encode(graded.x), encode(graded.y), encode(graded.z)]);
     }
 }
+
+/// The coarsest texel (metres) a ground image is halved to: the village bake's over
+/// its arena (`meadow_bake.wgsl`, 128 m on a 512-texel page).
+const MAX_HALVED_TEXEL: f64 = 0.25;
 
 fn halve(pixels: usize, rgb: &[u8]) -> (usize, Vec<u8>) {
     let half = pixels / 2;
@@ -402,6 +509,119 @@ pub struct Baker {
     pub textured: bool,
     /// The current map's ground images, arena tiles before wider ones.
     pub ground: Vec<GroundTile>,
+    /// Cut-out images by id, with where they are opaque.
+    opacity: HashMap<u16, Opacity>,
+    /// The vehicle paint's wear tiles by file.
+    paint_tiles: HashMap<&'static str, Option<std::sync::Arc<crate::paint::Tile>>>,
+}
+
+/// `tank_surfaces.rs` `PAINT_WEAR_TILE`: the key of the vehicle paint's wear tile
+/// among its material's extra textures.
+const PAINT_WEAR_TILE: &str = "wear";
+
+fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// `water.wgsl`'s creek branch: `shore`, metres in from the ribbon's edge, is
+/// `(1 - |2 uv.x - 1|)` times this.
+const CREEK_SHORE_SPAN: f64 = 6.5;
+/// The creek's foam colour there, mixed in at half the foam's strength.
+const CREEK_FOAM: DVec3 = DVec3::new(0.54, 0.67, 0.61);
+/// The original's creek as its gameplay camera shows it, which `CREEK_WATER` was
+/// calibrated against: the foam takes the same step per channel from the original's
+/// colour to the port's.
+const CREEK_SEEN: u32 = 0x2b4759;
+/// Shore distances (metres) the ribbon is cut along, so its vertex colours carry the
+/// wash's ramp from the bank (it fades out between 0.12 and 0.85 m, plus the swell).
+const CREEK_FOAM_CUTS: [f64; 4] = [0.15, 0.4, 0.65, 0.95];
+
+/// The creek's wash `shore` metres from the ribbon's edge (`water.wgsl`:
+/// `1 - smoothstep(0.12, 0.85, shore + sin(t * 1.8 + ..) * 0.18)`), averaged over the
+/// swell's phase.
+fn creek_wash(shore: f64) -> f64 {
+    const PHASES: usize = 16;
+    let sum: f64 = (0..PHASES)
+        .map(|k| {
+            let swell = (std::f64::consts::TAU * (k as f64 + 0.5) / PHASES as f64).sin() * 0.18;
+            1.0 - smoothstep(0.12, 0.85, shore + swell)
+        })
+        .sum();
+    sum / PHASES as f64
+}
+
+/// The creek's ribbon in the flat `water` colour with the original's foam along its
+/// banks: each triangle cut along the ribbon at `CREEK_FOAM_CUTS` and coloured by its
+/// wash times `breakup`, the share of the water its lace covers.
+fn bake_creek(
+    mesh: &sloppy_core::geometry::Mesh,
+    indices: &[u32],
+    positions: &[DVec3],
+    mirrored: bool,
+    water: DVec3,
+    breakup: f64,
+    out: &mut Baked,
+) {
+    let foam_color =
+        (CREEK_FOAM * hex_linear(CREEK_WATER) / hex_linear(CREEK_SEEN)).min(DVec3::ONE);
+    for tri in indices.chunks_exact(3) {
+        let corners = [tri[0], tri[1], tri[2]].map(|i| {
+            let i = i as usize;
+            crate::paint::Corner {
+                position: positions[i],
+                normal: DVec3::Y,
+                uv: DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64),
+                channels: DVec3::ZERO,
+                alpha: 0.0,
+            }
+        });
+        let mut pieces = vec![corners];
+        for shore in CREEK_FOAM_CUTS {
+            let across = shore / (2.0 * CREEK_SHORE_SPAN);
+            for level in [across, 1.0 - across] {
+                let mut next = Vec::with_capacity(pieces.len() + 2);
+                for piece in pieces {
+                    crate::paint::cut(piece, piece.map(|c| c.uv.x), level, &mut next);
+                }
+                pieces = next;
+            }
+        }
+        for piece in pieces {
+            let [a, b, c] = piece.map(|corner| corner.position);
+            let mut normal = (b - a).cross(c - a).normalize_or_zero();
+            if mirrored {
+                normal = -normal;
+            }
+            let start = out.positions.len() as u32;
+            let order = if mirrored { [0, 2, 1] } else { [0, 1, 2] };
+            for k in order {
+                let corner = piece[k];
+                let shore = (1.0 - (corner.uv.x * 2.0 - 1.0).abs()) * CREEK_SHORE_SPAN;
+                let foam = creek_wash(shore) * breakup * 0.5;
+                out.positions.push(corner.position);
+                out.normals.push(normal);
+                out.colors
+                    .push(crate::grade::hues(water.lerp(foam_color, foam)));
+                out.uvs.push(DVec2::ZERO);
+            }
+            out.indices.extend([start, start + 1, start + 2]);
+            out.textures.push(0);
+        }
+    }
+}
+
+/// Adds back faces for the triangles from `first_index` on: Roblox culls them, where
+/// the original draws double-sided materials from both sides. They share the front's
+/// vertices; their lighting uses the front normal, which reads as a darker inside,
+/// close enough for leaves and cloth.
+fn add_back_faces(out: &mut Baked, first_index: usize) {
+    let back: Vec<u32> = out.indices[first_index..]
+        .chunks_exact(3)
+        .flat_map(|t| [t[0], t[2], t[1]])
+        .collect();
+    out.indices.extend(back);
+    out.textures.extend_from_within(first_index / 3..);
 }
 
 impl Baker {
@@ -413,6 +633,8 @@ impl Baker {
             pickup_tile: [0.0, 0.0],
             textured: true,
             ground: Vec::new(),
+            opacity: HashMap::new(),
+            paint_tiles: HashMap::new(),
         }
     }
 
@@ -433,13 +655,17 @@ impl Baker {
             return 0;
         };
         let srgb = reference.srgb;
-        if let Some(index) = IMAGES
+        let known = IMAGES
             .lock()
             .unwrap()
             .iter()
-            .position(|(p, s, _)| p == path && *s == srgb)
-        {
-            return index as u16 + 1;
+            .position(|(p, s, _)| p == path && *s == srgb);
+        if let Some(index) = known {
+            let id = index as u16 + 1;
+            if !self.opacity.contains_key(&id) && IMAGES.lock().unwrap()[index].2.channels == 4 {
+                self.note_opacity(id);
+            }
+            return id;
         }
         let Some(texture) = self.texture(reference) else {
             return 0;
@@ -483,7 +709,88 @@ impl Baker {
         };
         let mut images = IMAGES.lock().unwrap();
         images.push((path.to_string(), srgb, image));
-        images.len() as u16
+        let id = images.len() as u16;
+        drop(images);
+        if cuts_out {
+            self.note_opacity(id);
+        }
+        id
+    }
+
+    /// Records where cut-out image `id` is opaque, finding a twin another baker of
+    /// this export registered.
+    fn note_opacity(&mut self, id: u16) {
+        let images = IMAGES.lock().unwrap();
+        let (path, srgb, image) = &images[id as usize - 1];
+        let (w, h) = (image.width, image.height);
+        let mut clear = vec![0u32; (w + 1) * (h + 1)];
+        for y in 0..h {
+            for x in 0..w {
+                let below = (image.pixels[(y * w + x) * 4 + 3] < OPAQUE_ALPHA) as u32;
+                clear[(y + 1) * (w + 1) + x + 1] =
+                    below + clear[y * (w + 1) + x + 1] + clear[(y + 1) * (w + 1) + x]
+                        - clear[y * (w + 1) + x];
+            }
+        }
+        let twin_key = format!("{path}#opaque");
+        let twin = images
+            .iter()
+            .position(|(p, s, _)| *p == twin_key && s == srgb)
+            .map_or(0, |index| index as u16 + 1);
+        drop(images);
+        self.opacity.insert(
+            id,
+            Opacity {
+                width: w,
+                height: h,
+                clear,
+                twin,
+            },
+        );
+    }
+
+    /// The image a triangle sampling `image` at `uvs` (Roblox's) takes: the opaque
+    /// copy of a cut-out image when every texel under it is opaque, else `image`.
+    fn triangle_image(&mut self, image: u16, uvs: [DVec2; 3]) -> u16 {
+        let Some(opacity) = self.opacity.get(&image) else {
+            return image;
+        };
+        let lo = uvs[0].min(uvs[1]).min(uvs[2]);
+        let hi = uvs[0].max(uvs[1]).max(uvs[2]);
+        if lo.x < 0.0 || lo.y < 0.0 || hi.x > 1.0 || hi.y > 1.0 {
+            return image;
+        }
+        let (w, h) = (opacity.width, opacity.height);
+        // Every texel the triangle's box touches, and the next one round it, which
+        // filtering reaches.
+        let x0 = ((lo.x * w as f64).floor() as usize).saturating_sub(1);
+        let y0 = ((lo.y * h as f64).floor() as usize).saturating_sub(1);
+        let x1 = ((hi.x * w as f64).ceil() as usize + 1).min(w);
+        let y1 = ((hi.y * h as f64).ceil() as usize + 1).min(h);
+        let at = |x: usize, y: usize| opacity.clear[y * (w + 1) + x];
+        if at(x1, y1) + at(x0, y0) - at(x0, y1) - at(x1, y0) != 0 {
+            return image;
+        }
+        if opacity.twin != 0 {
+            return opacity.twin;
+        }
+        let mut images = IMAGES.lock().unwrap();
+        let (path, srgb, source) = &images[image as usize - 1];
+        let mut pixels = Vec::with_capacity(source.width * source.height * 3);
+        for texel in source.pixels.chunks_exact(4) {
+            pixels.extend_from_slice(&texel[..3]);
+        }
+        let twin = Image {
+            width: source.width,
+            height: source.height,
+            channels: 3,
+            pixels,
+        };
+        let key = (format!("{path}#opaque"), *srgb);
+        images.push((key.0, key.1, twin));
+        let id = images.len() as u16;
+        self.opacity.get_mut(&image).unwrap().twin = id;
+        id
     }
 
     /// Registers the map's ground images (`ground::grounds`) for its ground
@@ -492,8 +799,24 @@ impl Baker {
         self.ground.clear();
         for (n, ground) in grounds.into_iter().enumerate() {
             // Halved: a 12.5 cm texel still reads at the gameplay camera, at a quarter
-            // of the download.
-            let (pixels, mut rgb) = halve(ground.pixels, &ground.rgb);
+            // of the download. Not where that would leave texels coarser than the
+            // original's own bake over its arena: halved, the village valley's 66 cm
+            // texels smeared its grass and creek banks into smudges.
+            let (pixels, mut rgb) = if ground.texel() * 2.0 <= MAX_HALVED_TEXEL {
+                halve(ground.pixels, &ground.rgb)
+            } else {
+                (ground.pixels, ground.rgb.clone())
+            };
+            let mut mean = DVec3::ZERO;
+            for p in rgb.chunks_exact(3) {
+                mean += DVec3::new(
+                    srgb_to_linear(p[0] as f64 / 255.0),
+                    srgb_to_linear(p[1] as f64 / 255.0),
+                    srgb_to_linear(p[2] as f64 / 255.0),
+                );
+            }
+            mean /= (rgb.len() / 3).max(1) as f64;
+            let ungraded = rgb.clone();
             grade_srgb(&mut rgb);
             let image = Image {
                 width: pixels,
@@ -509,12 +832,17 @@ impl Baker {
                 min_z: ground.min_z,
                 size: ground.size,
                 image: id,
+                mean,
+                tinted: ground.tinted,
+                pixels,
+                ungraded,
             });
         }
     }
 
     /// Bakes a ground mesh's triangles, each sampling the ground image under its
-    /// centroid at world-planar UVs, tinted by the mesh's vertex colours.
+    /// centroid at world-planar UVs, tinted by the mesh's vertex colours unless the
+    /// image carries them.
     #[allow(clippy::too_many_arguments)]
     fn bake_ground(
         &self,
@@ -538,12 +866,10 @@ impl Baker {
             };
             let [a, b, c] = corners.map(|i| positions[i as usize]);
             let centroid = (a + b + c) / 3.0;
-            let tile = self.ground.iter().find(|t| {
-                centroid.x >= t.min_x
-                    && centroid.x < t.min_x + t.size
-                    && centroid.z >= t.min_z
-                    && centroid.z < t.min_z + t.size
-            });
+            let tile = self
+                .ground
+                .iter()
+                .find(|t| t.contains(centroid.x, centroid.z));
             let face = (b - a).cross(c - a).normalize_or_zero();
             for i in corners {
                 let i = i as usize;
@@ -557,11 +883,14 @@ impl Baker {
                     face
                 });
                 let mut color = base;
-                if vertex_colors {
+                if vertex_colors && !tile.is_some_and(|t| t.tinted) {
                     let v = mesh.colors[i];
                     color *= DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
                 }
-                out.colors.push(color);
+                out.colors.push(match tile {
+                    Some(t) => crate::grade::hues_over(color, t.mean),
+                    None => crate::grade::hues(color),
+                });
                 out.uvs.push(match tile {
                     Some(t) => DVec2::new((p.x - t.min_x) / t.size, (p.z - t.min_z) / t.size),
                     None => DVec2::ZERO,
@@ -620,6 +949,47 @@ impl Baker {
             );
             return;
         }
+        if let Some(PaintMode::Flat(water)) = paint_mode(material)
+            && creek_water(material)
+            && mesh.uvs.len() == count
+        {
+            let first_index = out.indices.len();
+            let share = self.creek_breakup_share(material);
+            bake_creek(mesh, &indices, &positions, mirrored, water, share, out);
+            if material.side != sloppy_core::scene::Side::Front {
+                add_back_faces(out, first_index);
+            }
+            return;
+        }
+        if let Some(PaintMode::Paint { paint, trim }) = paint_mode(material)
+            && let Some(alpha) = mesh.vertex_alpha()
+            && mesh.colors.len() == count
+            && alpha.len() == count
+        {
+            let corners: Vec<crate::paint::Corner> = (0..count)
+                .map(|i| {
+                    let n = mesh.normals.get(i).copied().unwrap_or([0.0; 3]);
+                    let uv = mesh.uvs.get(i).copied().unwrap_or([0.0; 2]);
+                    let c = mesh.colors[i];
+                    crate::paint::Corner {
+                        position: positions[i],
+                        normal: (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                            .normalize_or_zero(),
+                        uv: DVec2::new(uv[0] as f64, uv[1] as f64),
+                        channels: DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64),
+                        alpha: alpha[i] as f64,
+                    }
+                })
+                .collect();
+            let first_index = out.indices.len();
+            self.bake_paint(
+                &corners, &indices, flat, mirrored, paint, trim, material, out,
+            );
+            if material.side != sloppy_core::scene::Side::Front {
+                add_back_faces(out, first_index);
+            }
+            return;
+        }
 
         let mut base = hex_linear(material.color.0);
         if let Some(t) = tint {
@@ -636,6 +1006,9 @@ impl Baker {
         let mut texel_color: Vec<DVec3> = vec![DVec3::ONE; count];
         let mut image = 0u16;
         let mut vertex_uvs: Vec<DVec2> = vec![DVec2::ZERO; count];
+        // The shipped image's ungraded colour under each vertex, which its colour's
+        // grade allows for (`grade::hues_over`).
+        let mut under: Vec<DVec3> = Vec::new();
         if let Some(map) = &map {
             let repeat = DVec2::new(map.repeat[0] as f64, map.repeat[1] as f64);
             let offset = DVec2::new(map.offset[0] as f64, map.offset[1] as f64);
@@ -661,6 +1034,11 @@ impl Baker {
                 for (i, out_uv) in vertex_uvs.iter_mut().enumerate() {
                     let t = uv(i);
                     *out_uv = DVec2::new(t.x, if flip_y { 1.0 - t.y } else { t.y });
+                }
+                if let Some(texture) = self.texture(map) {
+                    under = (0..count)
+                        .map(|i| texture.broad_color(uv(i), wrap, flip_y))
+                        .collect();
                 }
             } else if let Some(texture) = self.texture(map) {
                 let (w, h, _) = texture.levels[0];
@@ -688,18 +1066,35 @@ impl Baker {
         }
 
         let paint = paint_mode(material);
+        // A meadow tuft takes most of its colour from the ground it stands on.
+        let origin = DVec2::new(matrix.w_axis.x, matrix.w_axis.z);
+        let meadow = is_tuft(material)
+            .then(|| self.ground.iter().find(|t| t.contains(origin.x, origin.y)))
+            .flatten()
+            .map(|tile| tile.mean_around(origin.x, origin.y, TUFT_MEADOW_REACH));
+        let instance_tint = tint.map_or(DVec3::ONE, |t| {
+            DVec3::new(t[0] as f64, t[1] as f64, t[2] as f64)
+        });
         let color_of = |i: usize| {
             if let Some(paint) = &paint {
                 if let Some(color) = paint.color(mesh.colors.get(i)) {
-                    return color;
+                    return crate::grade::hues(color);
                 }
             }
             let mut color = base * texel_color[i];
+            let mut vertex = DVec3::ONE;
             if vertex_colors {
                 let c = mesh.colors[i];
-                color *= DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+                vertex = DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+                color *= vertex;
             }
-            color + emissive
+            if let Some(meadow) = meadow {
+                color = crate::ground::tuft_color(color, vertex, instance_tint, meadow, origin);
+            }
+            match under.get(i) {
+                Some(&under) => crate::grade::hues_over(color + emissive, under),
+                None => crate::grade::hues(color + emissive),
+            }
         };
 
         let first_index = out.indices.len();
@@ -720,7 +1115,8 @@ impl Baker {
                     out.uvs.push(vertex_uvs[i]);
                 }
                 out.indices.extend([start, start + 1, start + 2]);
-                out.textures.push(image);
+                let uvs = [vertex_uvs[i0], vertex_uvs[i1], vertex_uvs[i2]];
+                out.textures.push(self.triangle_image(image, uvs));
             }
         } else {
             let start = out.positions.len() as u32;
@@ -735,7 +1131,8 @@ impl Baker {
                 out.uvs.push(vertex_uvs[i]);
             }
             for tri in indices.chunks_exact(3) {
-                out.textures.push(image);
+                let uvs = [0, 1, 2].map(|k| vertex_uvs[tri[k] as usize]);
+                out.textures.push(self.triangle_image(image, uvs));
                 if mirrored {
                     out.indices
                         .extend([start + tri[0], start + tri[2], start + tri[1]]);
@@ -745,19 +1142,94 @@ impl Baker {
                 }
             }
         }
-        // Double-sided materials get their back faces too: Roblox culls them.
         if material.side != sloppy_core::scene::Side::Front {
-            let back: Vec<u32> = out.indices[first_index..]
-                .chunks_exact(3)
-                .flat_map(|t| [t[0], t[2], t[1]])
-                .collect();
-            // Back faces share the front's vertices; their lighting uses the front
-            // normal, which reads as a darker inside, close enough for leaves and cloth.
-            let back_triangles = back.len() / 3;
-            out.indices.extend(back);
-            out.textures
-                .extend(std::iter::repeat_n(image, back_triangles));
+            add_back_faces(out, first_index);
         }
+    }
+
+    /// The tank livery's painted triangles (`paint`): each cut along its plate's
+    /// border bands and coloured with the original's worn paint at every corner.
+    #[allow(clippy::too_many_arguments)]
+    fn bake_paint(
+        &mut self,
+        corners: &[crate::paint::Corner],
+        indices: &[u32],
+        flat: bool,
+        mirrored: bool,
+        paint: DVec3,
+        trim: DVec3,
+        material: &Material,
+        out: &mut Baked,
+    ) {
+        let tile = self.paint_tile(material);
+        let livery = crate::paint::Livery { paint };
+        let mode = PaintMode::Paint { paint, trim };
+        for tri in indices.chunks_exact(3) {
+            let order = if mirrored {
+                [tri[0], tri[2], tri[1]]
+            } else {
+                [tri[0], tri[1], tri[2]]
+            };
+            let mut source = order.map(|i| corners[i as usize]);
+            if flat {
+                let face = (source[1].position - source[0].position)
+                    .cross(source[2].position - source[0].position)
+                    .normalize_or_zero();
+                for corner in &mut source {
+                    corner.normal = face;
+                }
+            }
+            for piece in crate::paint::split(source) {
+                let start = out.positions.len() as u32;
+                for corner in &piece {
+                    let channels = corner.channels.to_array().map(|c| c as f32);
+                    let base = mode.color(Some(&channels)).unwrap_or(DVec3::ZERO);
+                    let (color, normal) =
+                        crate::paint::shade(&source, corner, base, &livery, tile.as_deref());
+                    out.positions.push(corner.position);
+                    out.normals.push(normal);
+                    out.colors.push(crate::grade::hues(color));
+                    out.uvs.push(DVec2::ZERO);
+                }
+                out.indices.extend([start, start + 1, start + 2]);
+                out.textures.push(0);
+            }
+        }
+    }
+
+    /// The vehicle paint's wear tile (its extra texture `PAINT_WEAR_TILE`), loaded once.
+    fn paint_tile(&mut self, material: &Material) -> Option<std::sync::Arc<crate::paint::Tile>> {
+        let (_, reference) = material
+            .extra_textures
+            .iter()
+            .find(|(key, _)| *key == PAINT_WEAR_TILE)?;
+        let TextureSource::File(path) = reference.source else {
+            return None;
+        };
+        let public = &self.public;
+        self.paint_tiles
+            .entry(path)
+            .or_insert_with(|| {
+                crate::paint::Tile::load(&public.join(path)).map(std::sync::Arc::new)
+            })
+            .clone()
+    }
+
+    /// The share of the creek that breaks into foam (`water.wgsl`: `smoothstep(0.46,
+    /// 0.64, breakup)`, `breakup` the red of its ripple tile, its map), averaged over
+    /// the tile: the foam's lace drifts with the ripples, so the vertex colours carry
+    /// its mean.
+    fn creek_breakup_share(&mut self, material: &Material) -> f64 {
+        let Some(texture) = material.map.as_ref().and_then(|map| self.texture(map)) else {
+            return 0.0;
+        };
+        let (_, _, texels) = &texture.levels[0];
+        let sum: f64 = texels
+            .iter()
+            // The tile is data: `Texture` decoded it as sRGB, so encode it back.
+            .map(|t| smoothstep(0.46, 0.64, linear_to_srgb(t[0] as f64)))
+            .sum();
+        sum / texels.len().max(1) as f64
     }
 
     /// Bakes `node` and its subtree in `parent`'s frame into `out`, leaving out
@@ -857,9 +1329,17 @@ fn collect_joints(
     let world = node.world_matrix(parent);
     let (mut piece, mut piece_world) = (piece, piece_world);
     if joint {
+        // A Roblox frame carries no scale, so a joint's frame is its world rotation and
+        // translation alone, and its mesh keeps every scale above it: the joint's own
+        // and its ancestors', the model root's vehicle scale among them. The frames'
+        // translations and the meshes are then both in metres, the vehicle's size.
+        let (_, rotation, translation) = world.to_scale_rotation_translation();
+        let frame = DMat4::from_rotation_translation(rotation, translation);
         let mut mesh = Baked::default();
         let stop = |n: &Node| split(&n.name);
-        // Bake the joint's children in the joint's own frame (its drawable too).
+        // Bake the joint's subtree (its drawable too) through what of its world
+        // matrix the frame leaves: its scale, and any shear a parent's uneven scale
+        // gives it.
         let joint_only = Node {
             position: DVec3::ZERO,
             rotation: glam::DQuat::IDENTITY,
@@ -867,25 +1347,69 @@ fn collect_joints(
             visible: true,
             ..node.clone()
         };
-        baker.bake_into(&joint_only, DMat4::IDENTITY, &mut mesh, &stop);
-        // Undo the joint's own scale in its frame: Roblox frames carry none, so the
-        // mesh keeps it.
-        let scale = DMat4::from_scale(node.scale);
-        for p in &mut mesh.positions {
-            *p = scale.transform_point3(*p);
-        }
-        let unscaled = world * DMat4::from_scale(node.scale).inverse();
+        baker.bake_into(&joint_only, frame.inverse() * world, &mut mesh, &stop);
         out.push(Piece {
             name: node.name.clone(),
             parent: Some(piece),
-            local: piece_world.inverse() * unscaled,
+            local: piece_world.inverse() * frame,
             mesh,
             hidden: !node.visible,
         });
         piece = out.len() - 1;
-        piece_world = unscaled;
+        piece_world = frame;
     }
     for child in &node.children {
         collect_joints(baker, child, world, piece, piece_world, out, split, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The creek's ribbon is cut along its banks and pales into foam at them, the
+    /// open water keeping its flat colour.
+    #[test]
+    fn the_creek_foams_along_its_banks() {
+        assert!(creek_wash(0.0) > 0.9);
+        assert_eq!(creek_wash(1.2), 0.0);
+        // A ribbon 1 m long, 13 m across, as `stream_geometry` lays it out.
+        let positions = [
+            [0.0, 0.0, 0.0],
+            [13.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [13.0, 0.0, 1.0],
+        ];
+        let uvs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+        let mesh = sloppy_core::geometry::Mesh::from_f64(
+            &positions.concat(),
+            &[],
+            &uvs.concat(),
+            Some(vec![0, 1, 2, 1, 3, 2]),
+        );
+        let world: Vec<DVec3> = positions.iter().map(|&p| DVec3::from(p)).collect();
+        let water = hex_linear(CREEK_WATER);
+        let mut out = Baked::default();
+        bake_creek(
+            &mesh,
+            &[0, 1, 2, 1, 3, 2],
+            &world,
+            false,
+            water,
+            0.4,
+            &mut out,
+        );
+        assert!(out.indices.len() > 6 * 4, "the bank bands cut the ribbon");
+        let open = crate::grade::hues(water);
+        let at = |x: f64| {
+            let i = out
+                .positions
+                .iter()
+                .position(|p| (p.x - x).abs() < 1e-9)
+                .unwrap();
+            (out.colors[i] - open).length()
+        };
+        assert!(at(0.0) > 0.05 && (at(0.0) - at(13.0)).abs() < 1e-9);
+        assert!(at(0.95) < at(0.4) && at(0.4) < at(0.0));
     }
 }
