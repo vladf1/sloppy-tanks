@@ -56,8 +56,8 @@ export type Group = {
 			material: string?,
 			seeThrough: boolean?,
 			-- The chunk's bounds in metres (port frame), for the uploaded-model path.
-			center: { number }?,
-			size: { number }?,
+			-- The chunk's bounds: centre then size (metres).
+			box: { number }?,
 			-- Bytes that are no mesh (an image's pixels, a variant's placements).
 			data: boolean?,
 		}
@@ -466,11 +466,27 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 		if result ~= Enum.CreateContentResult.Success then
 			error(tostring(result))
 		end
-		return AssetService:CreateMeshPartAsync(
+		-- A structure's bodies fall and land on their hulls (a box would stand a roof
+		-- sheet's slope off the ground); everything else stands still.
+		local fidelity = if string.sub(group.script.Name, 1, 7) == "Bodies_"
+			then Enum.CollisionFidelity.Hull
+			else Enum.CollisionFidelity.Box
+		local madePart, meshPart = pcall(
+			AssetService.CreateMeshPartAsync,
+			AssetService,
 			content,
-			{ CollisionFidelity = Enum.CollisionFidelity.Box }
-		),
-			center
+			{ CollisionFidelity = fidelity }
+		)
+		if not madePart and fidelity ~= Enum.CollisionFidelity.Box then
+			-- A sliver too thin for a hull still lands on its box.
+			meshPart = AssetService:CreateMeshPartAsync(
+				content,
+				{ CollisionFidelity = Enum.CollisionFidelity.Box }
+			)
+		elseif not madePart then
+			error(meshPart)
+		end
+		return meshPart, center
 	end)
 	if not made then
 		warn(
@@ -596,12 +612,9 @@ function fromUpload(group: Group, id: number, parts: { [string]: MeshPart }): (M
 	local entry = group.chunks[id]
 	local part = template:Clone()
 	-- The importer keeps the file's units, metres, as studs.
-	local center = if entry.center
-		then Vector3.new(entry.center[1], entry.center[2], entry.center[3]) * M
-		else template.Position * M
-	part.Size = if entry.size
-		then Vector3.new(entry.size[1], entry.size[2], entry.size[3]) * M
-		else template.Size * M
+	local box = entry.box
+	local center = if box then Vector3.new(box[1], box[2], box[3]) * M else template.Position * M
+	part.Size = if box then Vector3.new(box[4], box[5], box[6]) * M else template.Size * M
 	part.CFrame = CFrame.new(center)
 	dress(group, id, part, entry.seeThrough == true)
 	return part, center
@@ -732,272 +745,6 @@ end
 
 function MeshData.ready(group: Group): boolean
 	return prepared[group] == true
-end
-
--- A chunk's tables as `encode.rs` writes them: positions in studs (piece frame), unit
--- normals, colours and UVs, and each triangle's corner indices into them (1-based).
-type Decoded = {
-	positions: { Vector3 },
-	normals: { Vector3 },
-	colors: { Color3 },
-	uvs: { Vector2 },
-	corners: { { number } }, -- per triangle: 3 positions, 3 normals, 3 colours, 3 UVs
-}
-
-local function decodeTables(data: buffer): Decoded
-	local positionCount = buffer.readu32(data, 0)
-	local normalCount = buffer.readu32(data, 4)
-	local colorCount, seeThrough = MeshData.colorCount(data)
-	local colorBytes = if seeThrough then 4 else 3
-	local uvCount = buffer.readu32(data, 12)
-	local triangles = buffer.readu32(data, 16)
-	local minX, minY, minZ =
-		buffer.readf32(data, 20), buffer.readf32(data, 24), buffer.readf32(data, 28)
-	local stepX, stepY, stepZ =
-		buffer.readf32(data, 32), buffer.readf32(data, 36), buffer.readf32(data, 40)
-	local minU, minV = buffer.readf32(data, 44), buffer.readf32(data, 48)
-	local stepU, stepV = buffer.readf32(data, 52), buffer.readf32(data, 56)
-	local at = HEADER
-	local out: Decoded = {
-		positions = table.create(positionCount),
-		normals = table.create(normalCount),
-		colors = table.create(colorCount),
-		uvs = table.create(uvCount),
-		corners = table.create(triangles),
-	}
-	for i = 1, positionCount do
-		out.positions[i] = Vector3.new(
-			(minX + buffer.readu16(data, at) * stepX) * M,
-			(minY + buffer.readu16(data, at + 2) * stepY) * M,
-			(minZ + buffer.readu16(data, at + 4) * stepZ) * M
-		)
-		at += 6
-	end
-	for i = 1, normalCount do
-		local normal = Vector3.new(
-			buffer.readi8(data, at),
-			buffer.readi8(data, at + 1),
-			buffer.readi8(data, at + 2)
-		)
-		at += 3
-		out.normals[i] = if normal.Magnitude > 0 then normal.Unit else Vector3.yAxis
-	end
-	for i = 1, colorCount do
-		out.colors[i] = Color3.fromRGB(
-			buffer.readu8(data, at),
-			buffer.readu8(data, at + 1),
-			buffer.readu8(data, at + 2)
-		)
-		-- A see-through chunk's opacity byte goes unread: houses are never see-through.
-		at += colorBytes
-	end
-	for i = 1, uvCount do
-		out.uvs[i] = Vector2.new(
-			minU + buffer.readu16(data, at) * stepU,
-			minV + buffer.readu16(data, at + 2) * stepV
-		)
-		at += 4
-	end
-	local readNormal = if normalCount > 256 then buffer.readu16 else buffer.readu8
-	local readColor = if colorCount > 256 then buffer.readu16 else buffer.readu8
-	local readUv = if uvCount > 256 then buffer.readu16 else buffer.readu8
-	local normalSize = if normalCount > 256 then 2 else 1
-	local colorSize = if colorCount > 256 then 2 else 1
-	local uvSize = if uvCount > 256 then 2 else 1
-	for t = 1, triangles do
-		local c = table.create(12, 0)
-		for k = 0, 2 do
-			c[k + 1] = buffer.readu16(data, at + k * 2) + 1
-		end
-		at += 6
-		for k = 0, 2 do
-			c[k + 4] = readNormal(data, at + k * normalSize) + 1
-		end
-		at += normalSize * 3
-		for k = 0, 2 do
-			c[k + 7] = readColor(data, at + k * colorSize) + 1
-		end
-		at += colorSize * 3
-		if uvCount > 0 then
-			for k = 0, 2 do
-				c[k + 10] = readUv(data, at + k * uvSize) + 1
-			end
-			at += uvSize * 3
-		end
-		out.corners[t] = c
-	end
-	return out
-end
-
--- An EditableMesh of triangles `first` to `last` of a decoded chunk, about their bounds'
--- centre, and that centre in the piece's frame. Each triangle is added a second time
--- facing the other way: a fallen piece shows its back (Roblox culls back faces, and a
--- standing house's mesh draws only the faces seen from outside).
-local function editableRun(decoded: Decoded, first: number, last: number): (EditableMesh, Vector3)
-	local low = Vector3.new(math.huge, math.huge, math.huge)
-	local high = -low
-	for t = first, last do
-		local c = decoded.corners[t]
-		for k = 1, 3 do
-			local p = decoded.positions[c[k]]
-			low = low:Min(p)
-			high = high:Max(p)
-		end
-	end
-	local center = (low + high) / 2
-	local mesh = AssetService:CreateEditableMesh({ FixedSize = true })
-	local positions, normals, flipped, colors, uvs = {}, {}, {}, {}, {}
-	local function position(i: number): number
-		local id = positions[i]
-		if not id then
-			id = mesh:AddVertex(decoded.positions[i] - center)
-			positions[i] = id
-		end
-		return id
-	end
-	local function normal(i: number, back: boolean): number
-		local store = if back then flipped else normals
-		local id = store[i]
-		if not id then
-			id = mesh:AddNormal(if back then -decoded.normals[i] else decoded.normals[i])
-			store[i] = id
-		end
-		return id
-	end
-	local function color(i: number): number
-		local id = colors[i]
-		if not id then
-			id = mesh:AddColor(decoded.colors[i], 1)
-			colors[i] = id
-		end
-		return id
-	end
-	local function uv(i: number): number
-		local id = uvs[i]
-		if not id then
-			id = mesh:AddUV(decoded.uvs[i])
-			uvs[i] = id
-		end
-		return id
-	end
-	local textured = #decoded.uvs > 0
-	for t = first, last do
-		local c = decoded.corners[t]
-		for _, back in { false, true } do
-			-- The back face winds the other way round.
-			local order = if back then { 1, 3, 2 } else { 1, 2, 3 }
-			local a, b, d = order[1], order[2], order[3]
-			local face = mesh:AddTriangle(position(c[a]), position(c[b]), position(c[d]))
-			mesh:SetFaceNormals(
-				face,
-				{ normal(c[a + 3], back), normal(c[b + 3], back), normal(c[d + 3], back) }
-			)
-			mesh:SetFaceColors(face, { color(c[a + 6]), color(c[b + 6]), color(c[d + 6]) })
-			if textured then
-				mesh:SetFaceUVs(face, { uv(c[a + 9]), uv(c[b + 9]), uv(c[d + 9]) })
-			end
-		end
-	end
-	return mesh, center
-end
-
-export type RunPart = { body: number, part: MeshPart, center: Vector3 }
-
--- Chunk `id` of `group` split into its runs (`runs`: body, count pairs, in triangle
--- order; see the exporter's `ruins.rs`): a MeshPart per run, double-sided, its
--- collision the hull of its triangles, and its centre in the piece's frame. Built once
--- (yields) and cloned on every call; nil entries for runs that failed to build.
-local splits: { [Group]: { [number]: { RunPart } } } = {}
-local splitting: { [Group]: { [number]: { thread } } } = {}
-
-function MeshData.splitChunk(group: Group, id: number, runs: { number }): { RunPart }
-	local cache = splits[group]
-	if not cache then
-		cache = {}
-		splits[group] = cache
-		splitting[group] = {}
-	end
-	local waiting = splitting[group][id]
-	if waiting then
-		table.insert(waiting, coroutine.running())
-		coroutine.yield()
-	elseif not cache[id] then
-		local threads = {}
-		splitting[group][id] = threads
-		local pieces: { RunPart } = {}
-		local made, problem = pcall(function()
-			local decoded = decodeTables(MeshData.chunkBytes(group, id))
-			local imageId = group.chunks[id].image
-			local content = if imageId then image(imageId) else nil
-			local material = group.chunks[id].material
-			local first = 1
-			for i = 1, #runs, 2 do
-				local body, count = runs[i], runs[i + 1]
-				local last = first + count - 1
-				local mesh, center = editableRun(decoded, first, last)
-				NativeMaterials.scaleUVs(mesh, material)
-				first = last + 1
-				local result, meshContent =
-					AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
-				mesh:Destroy()
-				if result == Enum.CreateContentResult.Success then
-					-- A sliver of a run can be too thin for a hull; a box still lets the
-					-- piece fall and land, where failing would drop the chunk's every run.
-					local fidelity = if body == 0
-						then Enum.CollisionFidelity.Box
-						else Enum.CollisionFidelity.Hull
-					local madePart, part = pcall(
-						AssetService.CreateMeshPartAsync,
-						AssetService,
-						meshContent,
-						{ CollisionFidelity = fidelity }
-					)
-					if not madePart and fidelity ~= Enum.CollisionFidelity.Box then
-						madePart, part = pcall(
-							AssetService.CreateMeshPartAsync,
-							AssetService,
-							meshContent,
-							{ CollisionFidelity = Enum.CollisionFidelity.Box }
-						)
-					end
-					if not madePart then
-						error(part)
-					end
-					if content then
-						part.TextureContent = content
-					end
-					part.Anchored = true
-					part.CanCollide = false
-					part.CanQuery = false
-					part.CanTouch = false
-					part.Color = Color3.new(1, 1, 1)
-					part.Material = NativeMaterials.material(material)
-					part.CastShadow = true
-					table.insert(pieces, { body = body, part = part, center = center })
-				end
-			end
-		end)
-		if not made then
-			warn(
-				string.format(
-					"MeshData: splitting chunk %d of %s failed: %s",
-					id,
-					group.script.Name,
-					tostring(problem)
-				)
-			)
-		end
-		cache[id] = pieces
-		splitting[group][id] = nil
-		for _, thread in threads do
-			task.spawn(thread)
-		end
-	end
-	local out = {}
-	for _, entry in cache[id] or {} do
-		table.insert(out, { body = entry.body, part = entry.part:Clone(), center = entry.center })
-	end
-	return out
 end
 
 function MeshData.cframe(components: { number }): CFrame

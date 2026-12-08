@@ -79,11 +79,6 @@ impl Baked {
         (self.positions.len() - 1) as u32
     }
 
-    /// The triangles whose centroid `keep` accepts, with only the vertices they use.
-    pub fn filter(&self, keep: impl Fn(DVec3) -> bool) -> Baked {
-        self.select(|_, centroid| keep(centroid))
-    }
-
     /// Triangle `t`'s centroid.
     pub fn centroid(&self, t: usize) -> DVec3 {
         let tri = &self.indices[t * 3..t * 3 + 3];

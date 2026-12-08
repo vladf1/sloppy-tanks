@@ -14,6 +14,7 @@ local Net = require(Shared.Net)
 
 local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
+local DebugHook = require(script.Parent.DebugHook)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
 local ServerStats = require(script.Parent.ServerStats)
@@ -30,6 +31,7 @@ local BUILD_PROGRESS_SECONDS = 0.1
 
 ReplicatedStorage:SetAttribute("WorldReady", false)
 Tanks.init()
+DebugHook.init()
 do
 	local building = 3
 	local function built()

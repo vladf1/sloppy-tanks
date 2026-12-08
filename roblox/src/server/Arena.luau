@@ -907,7 +907,8 @@ local function fallHouse(cover: CoverState, from: Vector3)
 		kind = "houseFall",
 		position = Vector3.new(cover.def.x * M, 0, cover.def.z * M),
 	})
-	local arena = Arena.folder
+	-- The ruin lies among the cover, where shells meet its stubs of wall.
+	local arena = Arena.coverFolder
 	local ruins = arena and arena:FindFirstChild("Ruins")
 	if arena and not ruins then
 		ruins = Instance.new("Folder")
@@ -1050,10 +1051,6 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 	if not cover.alive or cover.hp == math.huge then
 		return false
 	end
-	if cover.def.kind == "House" then
-		-- Its pieces take a moment to build: start at the first blow.
-		HouseCollapse.prepare(Arena.map.id, cover.id)
-	end
 	cover.hp -= amount
 	if cover.hp <= 0 then
 		destroy(cover, from, cause)
@@ -1061,7 +1058,13 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 	end
 	if cover.def.kind == "House" then
 		-- The blow shows on it: the walls nearest it break out as its hit points go.
-		HouseCollapse.strike(Arena.map.id, cover, from, 1 - cover.hp / cover.def.hp)
+		HouseCollapse.strike(
+			Arena.map.id,
+			cover,
+			from,
+			1 - cover.hp / cover.def.hp,
+			Arena.debrisFolder
+		)
 	end
 	return false
 end

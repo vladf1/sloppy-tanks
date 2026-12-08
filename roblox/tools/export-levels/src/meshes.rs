@@ -21,6 +21,7 @@ use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
 use sloppy_core::sim::tree_proportions::tree_proportions;
 
 use crate::bake::{Baked, Baker, Piece, pieces};
+use sloppy_core::models::tree_part;
 use crate::encode;
 
 /// Every map by the port's id, in its order.
@@ -35,7 +36,7 @@ fn maps() -> [(&'static str, &'static ArenaMap); 6] {
     ]
 }
 
-fn shape(def: &CoverDef) -> CoverShape {
+pub(crate) fn shape(def: &CoverDef) -> CoverShape {
     CoverShape {
         kind: def.kind,
         x: def.x,
@@ -133,12 +134,60 @@ fn tree_piece(
         .or_insert_with(|| def.clone())
         .clone();
     let model = tree_proportions(first.x, first.z, first.w, first.d, first.h);
-    let mut pieces = placed_piece(baker, &cover_model(&shape(&first), TreeDetail::Full));
-    pieces[0].local = DMat4::from_rotation_translation(
-        glam::DQuat::from_rotation_y(own.twist - model.twist),
-        DVec3::new(def.x, 0.0, def.z),
-    );
-    pieces[0].stretch = DVec3::new(def.w / first.w, own.height / model.height, def.d / first.d);
+    let node = cover_model(&shape(&first), TreeDetail::Full);
+    let at_origin = sloppy_core::scene::Node {
+        position: DVec3::ZERO,
+        rotation: glam::DQuat::IDENTITY,
+        ..node.clone()
+    };
+    // Split where the port moves or shows a part of it on its own: the stump that stays,
+    // its splintered top shown once felled, the trunk and crown that fall, and the
+    // boughs that drop as it is hurt. Each is baked in the tree's own frame: a Roblox
+    // frame carries no scale, and the tree's stretch along its own axes would not hold
+    // in a turned joint's.
+    let names = [
+        tree_part::STUMP,
+        tree_part::CUT_SURFACE,
+        tree_part::CROWN,
+        tree_part::BRANCH_STAGE_1,
+        tree_part::BRANCH_STAGE_2,
+    ];
+    let stop = |node: &sloppy_core::scene::Node| names.contains(&node.name.as_str());
+    let stretch = DVec3::new(def.w / first.w, own.height / model.height, def.d / first.d);
+    let mut root = Baked::default();
+    baker.bake_into(&at_origin, DMat4::IDENTITY, &mut root, &stop);
+    let mut pieces = vec![Piece {
+        name: "root".into(),
+        parent: None,
+        local: DMat4::from_rotation_translation(
+            glam::DQuat::from_rotation_y(own.twist - model.twist),
+            DVec3::new(def.x, 0.0, def.z),
+        ),
+        mesh: root,
+        hidden: false,
+        stretch,
+    }];
+    for name in names {
+        let Some((node, parent)) = at_origin.find_with_parent_world(name, DMat4::IDENTITY) else {
+            continue;
+        };
+        let shown = sloppy_core::scene::Node {
+            visible: true,
+            ..node.clone()
+        };
+        let mut mesh = Baked::default();
+        baker.bake_into(&shown, parent, &mut mesh, &|child: &sloppy_core::scene::Node| {
+            child.name != name && stop(child)
+        });
+        pieces.push(Piece {
+            name: name.into(),
+            parent: Some(0),
+            local: DMat4::IDENTITY,
+            mesh,
+            hidden: !node.visible,
+            stretch,
+        });
+    }
     pieces
 }
 
@@ -164,9 +213,16 @@ pub fn covers(output: &encode::Output) {
         ));
         let mut out = String::from("{\n");
         let mut houses = Vec::new();
+        let mut bodies = encode::Group::new(&format!(
+            "{id}'s houses' bodies as they come apart (Ruins_{id}), each in its cover's frame."
+        ));
         let mut grown = std::collections::HashMap::new();
+        let house_count = (map.layout)()
+            .iter()
+            .filter(|def| crate::ruins::is_house(def))
+            .count();
         for (index, def) in (map.layout)().iter().enumerate() {
-            let mut pieces = if is_fixed(def) {
+            let pieces = if is_fixed(def) {
                 Vec::new()
             } else if is_yard_wall(def) {
                 yard_wall_piece(&mut baker, def)
@@ -175,11 +231,16 @@ pub fn covers(output: &encode::Output) {
             } else {
                 placed_piece(&mut baker, &cover_model(&shape(def), TreeDetail::Full))
             };
-            // A house's mesh split by the bodies it comes apart as (`ruins`).
+            // The bodies a house or a watchtower comes apart as (`ruins`).
             if crate::ruins::is_house(def) {
                 houses.push((
                     index,
-                    crate::ruins::split_house(&mut baker, def, &mut pieces[0].mesh),
+                    crate::ruins::split_house(&mut baker, def, &mut bodies, house_count),
+                ));
+            } else if crate::ruins::is_tower(def) {
+                houses.push((
+                    index,
+                    crate::ruins::split_tower(&mut baker, def, &mut bodies),
                 ));
             }
             out.push_str("\t\t");
@@ -189,6 +250,10 @@ pub fn covers(output: &encode::Output) {
         out.push_str("\t}");
         group.models = out;
         group.write(output, &format!("Cover_{id}"));
+        if !houses.is_empty() {
+            bodies.models = "{}".into();
+            bodies.write(output, &format!("Bodies_{id}"));
+        }
         crate::ruins::write(&output.modules, id, &houses);
     }
 }

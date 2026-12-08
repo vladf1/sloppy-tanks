@@ -483,7 +483,7 @@ impl Group {
             let (center, extent) = ((low + high) / 2.0, high - low);
             write!(
                 module,
-                ", center = {{ {}, {}, {} }}, size = {{ {}, {}, {} }}",
+                ", box = {{ {}, {}, {}, {}, {}, {} }}",
                 round(center.x),
                 round(center.y),
                 round(center.z),

@@ -425,6 +425,10 @@ local function contact(shot: Shot, result: RaycastResult): string
 		end
 		return "stop"
 	end
+	-- A fallen house's stubs of wall stop a shell, as the original's do.
+	if result.Instance:GetAttribute("Ruin") then
+		return "stop"
+	end
 	return "pass"
 end
 

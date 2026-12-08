@@ -14,6 +14,7 @@ local Net = require(Shared.Net)
 
 local Blasts = require(script.Parent.Blasts)
 local Camera = require(script.Parent.Camera)
+local Chips = require(script.Parent.Chips)
 local Sounds = require(script.Parent.Sounds)
 local Tracks = require(script.Parent.Tracks)
 local WreckFires = require(script.Parent.WreckFires)
@@ -32,7 +33,19 @@ type Flight = {
 	-- The tracer's tail end, and how long the tail grows to (studs); nil for missiles.
 	tail: Attachment?,
 	tailLength: number,
+	-- From the server's round to the drawn one at launch (studs), eased out over
+	-- MUZZLE_SETTLE of flight.
+	correction: Vector3,
 }
+
+-- A round leaves the barrel's tip as this client draws it, which is not where the server
+-- had it: the player's own hull runs ahead of what the server knows of it by the round
+-- trip (its client drives it), others' trail behind. Leaving the drawn tip, the round
+-- eases onto the server's path over this much flight, curving least where it starts.
+local MUZZLE_SETTLE = 6 * M
+-- A drawn tip further than this from the server's belongs to a model the server has
+-- moved on from (a respawn): the round is drawn where the server has it.
+local MAX_MUZZLE_CORRECTION = 6 * M
 
 local flights: { [number]: Flight } = {}
 local folder: Folder
@@ -219,15 +232,39 @@ local function place(flight: Flight)
 	local direction = if flight.velocity.Magnitude > 1e-3
 		then flight.velocity.Unit
 		else Vector3.new(0, 0, 1)
-	flight.part.CFrame = CFrame.lookAt(flight.position, flight.position + direction)
+	local travelled = (flight.position - flight.origin).Magnitude
+	local settled = math.min(1, travelled / MUZZLE_SETTLE)
+	local shown = flight.position + flight.correction * (1 - settled * settled * (3 - 2 * settled))
+	flight.part.CFrame = CFrame.lookAt(shown, shown + direction)
 	-- The tracer grows out of the muzzle rather than reaching back into the tank that
 	-- fired it, and after a bounce out of the bounce point.
 	local tail = flight.tail
 	if tail then
-		local travelled = (flight.position - flight.origin).Magnitude
 		local head = tail.Parent and (tail.Parent :: BasePart).Size.Z / 2 or 0
 		tail.Position = Vector3.new(0, 0, -head + math.min(travelled, flight.tailLength))
 	end
+end
+
+-- From where the server launched a round to where it leaves the shooter's barrel as this
+-- client draws it: the tip's offset across the ground, the round keeping its height.
+local function launchCorrection(shot): Vector3
+	local tanks = workspace:FindFirstChild("Tanks")
+	if not tanks or typeof(shot.muzzle) ~= "Vector3" then
+		return Vector3.zero
+	end
+	for _, model in tanks:GetChildren() do
+		if model:GetAttribute("TankId") ~= shot.shooter or model:GetAttribute("Wreck") then
+			continue
+		end
+		local barrel = model:FindFirstChild("Barrel")
+		local muzzle = barrel and barrel:FindFirstChild("Muzzle")
+		if not muzzle or not muzzle:IsA("Attachment") then
+			return Vector3.zero
+		end
+		local gap = (muzzle.WorldPosition - shot.muzzle) * Vector3.new(1, 0, 1)
+		return if gap.Magnitude <= MAX_MUZZLE_CORRECTION then gap else Vector3.zero
+	end
+	return Vector3.zero
 end
 
 local function muzzleFlash(position: Vector3, weapon: string)
@@ -316,6 +353,40 @@ handlers["break"] = function(event)
 			NumberSequenceKeypoint.new(1, 1),
 		}),
 		acceleration = Vector3.new(0, 0.6 * M, 0),
+	})
+	Sounds.play("break", event.position)
+end
+
+-- A panel of a house broken out by a blow: its chips flung from the hole (Chips), a
+-- spray of splinters and a puff of plaster dust where it was.
+function handlers.shatter(event)
+	Chips.shatter(event)
+	local color = event.color or DUST_COLOR
+	burst(event.position, {
+		color = ColorSequence.new(color, DUST_COLOR),
+		count = 10,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.18 * M),
+			NumberSequenceKeypoint.new(1, 0.06 * M),
+		}),
+		speed = NumberRange.new(2.5 * M, 6 * M),
+		lifetime = NumberRange.new(0.4, 0.8),
+		acceleration = Vector3.new(0, -12 * M, 0),
+	})
+	burst(event.position, {
+		color = ColorSequence.new(Color3.fromRGB(0xb9, 0xab, 0x95)),
+		count = 5,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.6 * M),
+			NumberSequenceKeypoint.new(1, 1.6 * M),
+		}),
+		speed = NumberRange.new(0.3 * M, 1.0 * M),
+		lifetime = NumberRange.new(1.0, 1.8),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.55),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 0.5 * M, 0),
 	})
 	Sounds.play("break", event.position)
 end
@@ -534,6 +605,7 @@ function Effects.init()
 
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
 		local part, tail, tailLength = flightPart(shot.weapon, shot.team)
+		local correction = launchCorrection(shot)
 		local flight: Flight = {
 			part = part,
 			position = shot.position,
@@ -543,10 +615,11 @@ function Effects.init()
 			origin = shot.position,
 			tail = tail,
 			tailLength = tailLength,
+			correction = correction,
 		}
 		place(flight)
 		flights[shot.id] = flight
-		muzzleFlash(shot.position, shot.weapon)
+		muzzleFlash(shot.position + correction, shot.weapon)
 		Sounds.play(if shot.weapon == "Rocket" then "rocket" else "shot", shot.position)
 	end)
 
@@ -556,6 +629,7 @@ function Effects.init()
 			flight.position = update.position
 			flight.velocity = update.velocity
 			flight.origin = update.position
+			flight.correction = Vector3.zero
 			place(flight)
 		end
 		Sounds.play("ricochet", update.position)
