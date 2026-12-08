@@ -52,7 +52,7 @@ local PUFF_ALPHA = 0.25
 -- particle is near even. The fireball's soot and the column build the grey mass
 -- that climbs off a kill; solved at full opacity the ground's dust read as a flat
 -- disc and a burnout's dark billows as a solid ball.
-local PUFF_FILL = { fireball = 1, column = 1, jet = 0.8, skirt = 0.5, billow = 0.55 }
+local PUFF_FILL = { fireball = 1, column = 1, jet = 0.8, skirt = 0.3, billow = 0.55 }
 -- How much the sun lights smoke: fully lit, the village's warm light turned the
 -- original's grey soot beige; part-lit it keeps its grey and still shades.
 local SMOKE_LIGHT_INFLUENCE = 0.5
