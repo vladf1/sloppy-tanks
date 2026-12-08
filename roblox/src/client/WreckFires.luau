@@ -98,7 +98,7 @@ local BURNOUT_FIRE = 0.85
 -- wreck, every piece; part-transparent, the hull's own shading shows through. It goes
 -- with the wreck.
 local ASH = Color3.fromRGB(92, 88, 82)
-local ASH_TRANSPARENCY = 0.6
+local ASH_TRANSPARENCY = 0.45
 -- Only a strength change this large rewrites an emitter's sequences.
 local REWRITE_STEP = 0.02
 

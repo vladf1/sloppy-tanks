@@ -63,12 +63,12 @@ local RING_ALPHA = 0.34
 -- differ from its neighbour's.
 local SMOKE_LAYERS = 4
 -- A puff of radius r fills to its rim at about 0.87 r (the puff shader's rim); the
--- cloud texture's density reaches 0.75 of its half-width. A fire lobe draws as wide
+-- cloud texture's density reaches 0.75 of its half-width. A fire lobe draws 0.7 as wide
 -- as the puff: the fireball texture's soft edge stands in for the puff's rim, and
 -- wider its lobes ran together into one blob.
 local PUFF_RIM = 0.87
 local SMOKE_REACH = 0.75
-local FIRE_REACH = 1
+local FIRE_REACH = 1.4
 -- Roblox draws a particle this many times wider than its Size (measured: a Size 10
 -- square spans 12.2 studs beside a 10-stud part); every size here is the drawn one.
 local PARTICLE_SPAN = 1.22
@@ -578,7 +578,13 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 			sootAlpha,
 			NumberSequenceKeypoint.new(
 				share,
-				transparency(opacity * PUFF_FILL[slot.group], PUFF_ALPHA, SMOKE_LAYERS)
+				-- Fire covers the soot it burns in (puff.wgsl); drawn apart, soot
+				-- left showing round the lobes made one smooth orange dome.
+				transparency(
+					opacity * (1 - cover) * PUFF_FILL[slot.group],
+					PUFF_ALPHA,
+					SMOKE_LAYERS
+				)
 			)
 		)
 		table.insert(sootColors, ColorSequenceKeypoint.new(share, color3(tinted)))
