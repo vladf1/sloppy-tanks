@@ -417,6 +417,11 @@ local RUBBLE_DUST = Color3.fromRGB(144, 132, 115)
 -- The original's wind (m/s), which carries its dust off at 0.3 of it.
 local WIND = Vector3.new(0.9, 0, -0.35)
 local DUST_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+-- The texture's alpha over a puff's body (its densest is 0.33, as Blasts measures it,
+-- and it thins to nothing at the rim, where the original's puffs stay dense), and the
+-- particles a puff stacks to reach the original's opacity.
+local DUST_ALPHA = 0.2
+local DUST_LAYERS = 4
 
 -- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
 -- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
@@ -462,16 +467,19 @@ local function dustPuff(
 	})
 	local fadeIn = math.min(0.05, 0.08 / lifetime)
 	local thinFrom = math.clamp(0.6 / lifetime, fadeIn + 0.01, 0.9)
+	-- DUST_LAYERS particles at `each` show the original's `opacity` together.
+	local each = 1 - (1 - math.clamp(opacity, 0, 0.999)) ^ (1 / DUST_LAYERS)
+	local thin = math.clamp(1 - each / DUST_ALPHA, 0, 1)
 	emitter.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 1),
-		NumberSequenceKeypoint.new(fadeIn, 1 - opacity),
-		NumberSequenceKeypoint.new(thinFrom, 1 - opacity),
+		NumberSequenceKeypoint.new(fadeIn, thin),
+		NumberSequenceKeypoint.new(thinFrom, thin),
 		NumberSequenceKeypoint.new(1, 1),
 	})
 	emitter.RotSpeed = NumberRange.new(-12, 12)
 	emitter.Rotation = NumberRange.new(0, 360)
 	emitter.Parent = anchor
-	emitter:Emit(1)
+	emitter:Emit(DUST_LAYERS)
 	Debris:AddItem(anchor, lifetime + 0.2)
 end
 

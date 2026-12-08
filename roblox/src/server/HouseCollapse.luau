@@ -42,6 +42,10 @@ local ROOF_SLIDE = 1.6
 -- shell's reach (HE_BLAST_RADIUS).
 local BLAST_THROW = 2.5
 local BLAST_REACH = 1.4
+-- A wall body of the struck face is thinner than this across it and broader along it
+-- (m), and lies within FACE_DEPTH (m) of the face's outermost wall.
+local FACE_THICKNESS = 0.5
+local FACE_DEPTH = 0.4
 -- A cottage's fallen piece lies LIFE plus up to LIFE_SPREAD by its lowest part, and is
 -- gone by DEADLINE (house_structure.rs COTTAGE_DEBRIS).
 local LIFE = 11
@@ -516,6 +520,59 @@ local function stubBlock(state: Standing, info: BodyInfo, folder: Instance): Bas
 	return block
 end
 
+-- The wall bodies on the face of house `state` that `from` lies off: those thinner
+-- than FACE_THICKNESS across that face and broader than it along it, within FACE_DEPTH
+-- of the face's outermost wall. Stubs and bodies already gone are left out.
+local function struckFace(state: Standing, from: Vector3): { [number]: boolean }
+	local data = state.data
+	local pieces = state.pieces :: { [number]: { BasePart } }
+	local turned = state.frame * CFrame.Angles(0, data.plinth.turn, 0)
+	local at = turned:PointToObjectSpace(from) / M
+	local acrossX = math.abs(at.X) / data.plinth.w >= math.abs(at.Z) / data.plinth.d
+	local side = if acrossX then math.sign(at.X) else math.sign(at.Z)
+	local outward: { [number]: number } = {}
+	local outermost = -math.huge
+	for body, info in data.bodies do
+		local parts = pieces[body]
+		if state.gone[body] or info.stub or not isWall(info) or not parts or #parts == 0 then
+			continue
+		end
+		local low = Vector3.one * math.huge
+		local high = -Vector3.one * math.huge
+		for _, part in parts do
+			local frame = turned:ToObjectSpace(part.CFrame)
+			local half = part.Size / 2
+			local r = frame - frame.Position
+			local reach = Vector3.new(
+				math.abs(r.XVector.X) * half.X
+					+ math.abs(r.YVector.X) * half.Y
+					+ math.abs(r.ZVector.X) * half.Z,
+				0,
+				math.abs(r.XVector.Z) * half.X
+					+ math.abs(r.YVector.Z) * half.Y
+					+ math.abs(r.ZVector.Z) * half.Z
+			)
+			low = low:Min(frame.Position - reach)
+			high = high:Max(frame.Position + reach)
+		end
+		local size = (high - low) / M
+		local thick, broad = if acrossX then size.X else size.Z, if acrossX then size.Z else size.X
+		if thick < FACE_THICKNESS and broad > FACE_THICKNESS then
+			local middle = (low + high) / 2 / M
+			local out = (if acrossX then middle.X else middle.Z) * side
+			outward[body] = out
+			outermost = math.max(outermost, out)
+		end
+	end
+	local face: { [number]: boolean } = {}
+	for body, out in outward do
+		if out > outermost - FACE_DEPTH then
+			face[body] = true
+		end
+	end
+	return face
+end
+
 -- Brings house `options.cover` down (yields until its bodies stand). Returns false,
 -- changing nothing, if it has no bodies.
 function HouseCollapse.collapse(options: Options): boolean
@@ -547,6 +604,11 @@ function HouseCollapse.collapse(options: Options): boolean
 				falls[body] = true
 			end
 		end
+	end
+	-- The face the blows came through comes down to its stubs, its gable with it, as
+	-- the original's struck front does under the shells that level it.
+	for body in struckFace(state, options.from) do
+		falls[body] = true
 	end
 	for body in falls do
 		state.gone[body] = true

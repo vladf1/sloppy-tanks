@@ -43,6 +43,8 @@ local SECOND_BOUGH_BELOW = 0.35
 local BOUGH_SPEED = { 1.2, 2.2 }
 local BOUGH_SINK = 0.5
 local BOUGH_TUMBLE = 1.8
+-- How fast (rad/s) a shed bough tips outward as it drops.
+local BOUGH_TIP = 2.2
 local BOUGH_LIFE = 9
 -- tree_structure.rs TREE_DEBRIS: how long the felled tree lies (s).
 local LIFE, LIFE_SPREAD, DEADLINE = 9.5, 2.0, 18.0
@@ -145,8 +147,11 @@ local function shed(cover: any, stage: number, debris: Instance, retire: any)
 		parts = parts,
 		folder = debris,
 		velocity = (outward * random(BOUGH_SPEED) - Vector3.new(0, BOUGH_SINK, 0)) * M,
-		spin = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
-			* BOUGH_TUMBLE,
+		-- Tipped outward as it goes, so it lies on its side rather than landing on its
+		-- base and standing like a sapling, and tumbling a little besides.
+		spin = Vector3.new(0, 1, 0):Cross(outward) * BOUGH_TIP
+			+ Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
+				* BOUGH_TUMBLE,
 		life = BOUGH_LIFE,
 		deadline = BOUGH_LIFE,
 		retire = retire,

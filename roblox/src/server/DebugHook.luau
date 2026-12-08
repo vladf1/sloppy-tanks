@@ -8,8 +8,8 @@
 -- `SloppyDebug:Invoke("strike", x, z, hits, seconds, ox, oy, oz, weapon)` lands `hits`
 -- rounds of `weapon` (Standard by default), `seconds` apart, on the standing
 -- destructible cover nearest (x, z) (metres), each at the cover's centre plus (ox, oy,
--- oz) metres, through `Arena.damage` as a shell's hit is; it returns the cover's kind
--- and id at once and strikes in the background.
+-- oz) metres, through `Arena.damage` and with the impact a shell's hit draws; it
+-- returns the cover's kind and id at once and strikes in the background.
 
 local RunService = game:GetService("RunService")
 local ServerStorage = game:GetService("ServerStorage")
@@ -18,10 +18,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
+local Net = require(Shared.Net)
 
 local Arena = require(script.Parent.Arena)
 
 local M = Config.M
+local ShotEnd = Net.remote("ShotEnd")
 
 local DebugHook = {}
 
@@ -57,11 +59,8 @@ function commands.strike(
 	local round = weapon or "Standard"
 	local stats = Config.Weapons[round]
 	local amount = Buildings.hitDamage(cover.def, round, if stats then stats.damage else 40)
-	local at = Vector3.new(
-		(cover.def.x + (ox or 0)) * M,
-		(oy or 1.5) * M,
-		(cover.def.z + (oz or 0)) * M
-	)
+	local at =
+		Vector3.new((cover.def.x + (ox or 0)) * M, (oy or 1.5) * M, (cover.def.z + (oz or 0)) * M)
 	task.spawn(function()
 		for hit = 1, hits or 1 do
 			if not cover.alive then
@@ -70,6 +69,8 @@ function commands.strike(
 			if hit > 1 then
 				task.wait(seconds or 1)
 			end
+			-- The round's own impact, as a shell's end draws it (no shell flies, so no id).
+			ShotEnd:FireAllClients({ id = 0, position = at, how = "hit", weapon = round })
 			Arena.damage(cover, amount, at, { weapon = round })
 		end
 	end)
