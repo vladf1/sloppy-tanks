@@ -471,7 +471,7 @@ local WHOLE_WRECK_REST = 11
 -- A wreck's paint is scorched: soot over most of it with only a trace of the team's
 -- colour left (wreck_model.rs's scorched paint, the presentation darkening it).
 local SOOT = Color3.fromRGB(46, 43, 40)
-local SCORCH = 0.62
+local SCORCH = 0.65
 
 -- The match's stand-in seed for which deaths are burnouts (WreckFire.burnout).
 local DESTRUCTION_SEED = Random.new():NextInteger(0, 0x7fffffff)

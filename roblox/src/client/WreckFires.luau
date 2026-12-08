@@ -20,26 +20,50 @@ local TankGeometry = require(Shared.TankGeometry)
 local WreckFire = require(Shared.WreckFire)
 
 local M = Config.M
+-- Roblox draws a particle this many times wider than its Size (Blasts.luau
+-- PARTICLE_SPAN); the sizes here are the drawn ones.
+local PARTICLE_SPAN = 1.22
 local WreckFires = {}
 
-local FIRE_TEXTURE = "rbxasset://textures/particles/fire_main.dds"
+-- Flames are Roblox's lumpy fireball (dense, orange with darker curls; its fire_main
+-- is a dark brown that added nothing over sunlit ground), their tint lifting it from
+-- yellow at the root to deep red at the tips, BRIGHTNESS taking the root to the
+-- original's hot yellow.
+local FIRE_TEXTURE = "rbxasset://textures/particles/explosion01_core_main.dds"
 local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 -- A flame particle's climb (s) and how many leave the ring each second at full burn.
 local FLAME_LIFETIME = 0.6
 local FLAME_RATE = 30
--- Flame colours from the root to the tips.
+local FLAME_BRIGHTNESS = 2.2
+local FLAME_LIGHT_EMISSION = 0.6
+-- The flames climb into the smoke column, which starts over their roots and would
+-- bury them; they draw this far (studs) toward the camera, in front of it, as the
+-- original's additive flames show through its smoke.
+local FLAME_Z_OFFSET = 6
+-- Flame tints from the root to the tips, over the texture's own orange.
 local FLAME_COLORS = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 236, 170)),
-	ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 160, 60)),
-	ColorSequenceKeypoint.new(0.75, Color3.fromRGB(220, 80, 25)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(110, 40, 20)),
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 235)),
+	ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 215, 150)),
+	ColorSequenceKeypoint.new(0.75, Color3.fromRGB(230, 140, 90)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 70, 50)),
 })
+-- The cloud texture's densest alpha: the column emits COLUMN_LAYERS particles per
+-- puff, turned at random, whose transparency is solved so the stack shows
+-- PUFF_FILL of the puff's opacity (as Blasts.luau's puffs: the original's thin
+-- through their noise and toward their rims, a cloud particle is near even).
+local SMOKE_ALPHA = 0.33
+local COLUMN_LAYERS = 2
+local PUFF_FILL = 0.65
+-- Part-lit, as the blasts' smoke (Blasts.luau SMOKE_LIGHT_INFLUENCE): fully lit, the
+-- warm sun turned the soot beige.
+local SMOKE_LIGHT_INFLUENCE = 0.5
 -- The firelight's colour (FIRE_LIGHT_COLOR). Roblox's PointLight has no physical units:
 -- its brightness at full fire and its reach (m) stand in for the original's light of
--- intensity 13.
+-- intensity 13, on the blasts' scale (Blasts.luau LIGHT_PER_INTENSITY, 1/26 per unit;
+-- 2 washed the field round a wreck orange).
 local FIRE_LIGHT_COLOR = Color3.fromHex("ff9a55")
-local FIRE_LIGHT_BRIGHTNESS = 2
-local FIRE_LIGHT_RANGE = 12
+local FIRE_LIGHT_BRIGHTNESS = 0.5
+local FIRE_LIGHT_RANGE = 10
 -- Embers (sparks.rs `EMBERS`): speed (m/s), life (s), fall (m/s²), width (m), scatter.
 local EMBER_SPEED = NumberRange.new(1.2 * M, 4.5 * M)
 local EMBER_LIFE = NumberRange.new(0.9, 2.0)
@@ -52,17 +76,12 @@ local EMBER_SPREAD = 35
 local TRAIL_SAMPLE = 0.03
 local TRAIL_PUFFS = 6
 local TRAIL_DRIFT = Vector3.new(WreckFire.WIND.X, 0.6, WreckFire.WIND.Z) * 0.4
+-- The trail leaves puffs only while the turret moves faster than this (m/s).
+local TRAIL_MIN_SPEED = 1.5
 -- A burnout's fire against a cook-off's (BURNOUT_FIRE): the hull burns from the inside,
 -- out of its hatches, so it reads as dead from across the field. Its turret stays on
 -- and trails no smoke.
 local BURNOUT_FIRE = 0.85
--- A wreck's burnt paint (wreck_model.rs `burn_paint`, `scorch`): the original repaints
--- its team paint as pale ash under a dark scorch tile. The port's meshes multiply their
--- vertex colours by the part's, which can darken the paint (the server sooted it) but
--- never grey it, so each client lays a sooty ash over the whole wreck, all of its
--- pieces. It goes with the wreck.
-local ASH = Color3.fromRGB(96, 92, 86)
-local ASH_TRANSPARENCY = 0.35
 -- Only a strength change this large rewrites an emitter's sequences.
 local REWRITE_STEP = 0.02
 
@@ -136,7 +155,7 @@ local function columnSizes(vigour: number): NumberSequence
 	local keys = {}
 	for _, a in COLUMN_KEYS do
 		local _, radius = WreckFire.puff(a)
-		table.insert(keys, NumberSequenceKeypoint.new(a, 2 * radius * vigour * M))
+		table.insert(keys, NumberSequenceKeypoint.new(a, 2 * radius * vigour * M / PARTICLE_SPAN))
 	end
 	return NumberSequence.new(keys)
 end
@@ -145,7 +164,9 @@ local function columnTransparency(strength: number): NumberSequence
 	local keys = {}
 	for _, a in COLUMN_KEYS do
 		local _, _, opacity = WreckFire.puff(a)
-		table.insert(keys, NumberSequenceKeypoint.new(a, 1 - opacity * strength))
+		local shown = math.clamp(opacity * strength * PUFF_FILL, 0, 0.999)
+		local each = 1 - (1 - shown) ^ (1 / COLUMN_LAYERS)
+		table.insert(keys, NumberSequenceKeypoint.new(a, math.clamp(1 - each / SMOKE_ALPHA, 0, 1)))
 	end
 	return NumberSequence.new(keys)
 end
@@ -158,11 +179,15 @@ local function trailTransparency(fade: number): NumberSequence
 	})
 end
 
+-- A flame leaves the ring as wide as the mouth and narrows to a tip; the fireball
+-- texture's body fills FLAME_REACH of its particle's width.
+local FLAME_REACH = 0.55
 local function flameSizes(mouth: number): NumberSequence
+	local width = 2 * mouth * M / FLAME_REACH / PARTICLE_SPAN
 	return NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 1.6 * mouth * M),
-		NumberSequenceKeypoint.new(0.35, 1.4 * mouth * M),
-		NumberSequenceKeypoint.new(1, 0.4 * mouth * M),
+		NumberSequenceKeypoint.new(0, 0.42 * width),
+		NumberSequenceKeypoint.new(0.35, 0.37 * width),
+		NumberSequenceKeypoint.new(1, 0.11 * width),
 	})
 end
 
@@ -239,7 +264,9 @@ local function makeBurner(event: { [string]: any }): Burner
 	flame.Size = flameSizes(mouth)
 	flame.Transparency = flameTransparency(0)
 	flame.Color = FLAME_COLORS
-	flame.LightEmission = 1
+	flame.LightEmission = FLAME_LIGHT_EMISSION
+	flame.Brightness = FLAME_BRIGHTNESS
+	flame.ZOffset = FLAME_Z_OFFSET
 	flame.LightInfluence = 0
 	flame.Rotation = NumberRange.new(0, 360)
 	flame.RotSpeed = NumberRange.new(-40, 40)
@@ -273,7 +300,7 @@ local function makeBurner(event: { [string]: any }): Burner
 	smoke.Texture = SMOKE_TEXTURE
 	smoke.Enabled = false
 	smoke.EmissionDirection = Enum.NormalId.Top
-	smoke.Rate = WreckFire.SMOKE_PUFFS / WreckFire.SMOKE_CYCLE
+	smoke.Rate = WreckFire.SMOKE_PUFFS * COLUMN_LAYERS / WreckFire.SMOKE_CYCLE
 	smoke.Lifetime = NumberRange.new(WreckFire.SMOKE_CYCLE)
 	smoke.Speed = NumberRange.new(WreckFire.COLUMN_HEIGHT / WreckFire.SMOKE_CYCLE * M)
 	-- A puff's swirl wanders it about half a metre off the column's line.
@@ -283,7 +310,7 @@ local function makeBurner(event: { [string]: any }): Burner
 	smoke.Size = columnSizes(vigour)
 	smoke.Transparency = columnTransparency(0)
 	smoke.Color = SMOKE_COLORS
-	smoke.LightInfluence = 1
+	smoke.LightInfluence = SMOKE_LIGHT_INFLUENCE
 	smoke.LightEmission = 0
 	smoke.Rotation = NumberRange.new(0, 360)
 	smoke.RotSpeed = NumberRange.new(-12, 12)
@@ -317,8 +344,8 @@ local function makeBurner(event: { [string]: any }): Burner
 		emitter.Speed = NumberRange.new(0)
 		emitter.Acceleration = TRAIL_DRIFT * (2 / trailSeconds ^ 2) * M
 		emitter.Size = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 2 * 0.4 * M),
-			NumberSequenceKeypoint.new(1, 2 * 1.15 * M),
+			NumberSequenceKeypoint.new(0, 2 * 0.4 * M / PARTICLE_SPAN),
+			NumberSequenceKeypoint.new(1, 2 * 1.15 * M / PARTICLE_SPAN),
 		})
 		emitter.Transparency = trailTransparency(1)
 		emitter.Color = ColorSequence.new(SOOT)
@@ -326,17 +353,6 @@ local function makeBurner(event: { [string]: any }): Burner
 		emitter.Rotation = NumberRange.new(0, 360)
 		emitter.Parent = at
 		trail = emitter
-	end
-
-	if model and not model:FindFirstChild("WreckAsh") then
-		local ash = Instance.new("Highlight")
-		ash.Name = "WreckAsh"
-		ash.FillColor = ASH
-		ash.FillTransparency = ASH_TRANSPARENCY
-		ash.OutlineTransparency = 1
-		ash.DepthMode = Enum.HighlightDepthMode.Occluded
-		ash.Adornee = model
-		ash.Parent = model
 	end
 
 	anchor.Parent = folder
@@ -476,7 +492,13 @@ local function update(burner: Burner, dt: number): boolean
 				WreckFire.TRAIL_SECONDS * 0.55,
 				WreckFire.TRAIL_SECONDS
 			)
-		trail.Enabled = fade > 0
+		-- Its puffs mark where it flew: once it lies still they would pile up into a
+		-- black blot on one spot.
+		local turret = burner.turret
+		local flying = turret ~= nil
+			and turret.Parent ~= nil
+			and turret.AssemblyLinearVelocity.Magnitude > TRAIL_MIN_SPEED * M
+		trail.Enabled = fade > 0 and flying
 		if math.abs(fade - burner.shownTrail) > REWRITE_STEP then
 			burner.shownTrail = fade
 			trail.Transparency = trailTransparency(fade)

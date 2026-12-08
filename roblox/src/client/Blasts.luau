@@ -44,20 +44,31 @@ local FIRE_ALPHA = 0.65
 local FIRE_BRIGHTNESS = 2.4
 -- The textures' densest alpha, which a fully opaque particle or decal shows.
 local SMOKE_ALPHA = 0.33
+-- The share of a puff's peak opacity its whole disc shows: the original's puffs thin
+-- through their noise and toward their rims, while a cloud particle is near even, so
+-- solved at full opacity a billow read as a solid ball.
+local PUFF_FILL = 0.65
+-- How much the sun lights smoke: fully lit, the village's warm light turned the
+-- original's grey soot beige; part-lit it keeps its grey and still shades.
+local SMOKE_LIGHT_INFLUENCE = 0.5
 local GLOW_ALPHA = 0.86
 local RING_ALPHA = 0.34
 -- Smoke and dust puffs emit this many overlapping particles, turned at random, so a
--- billow reaches the original's density (1 - (1 - 0.33)⁴ = 0.8 at most) and its lumps
+-- billow reaches the original's density (1 - (1 - 0.33)³ = 0.7 at most) and its lumps
 -- differ from its neighbour's.
-local SMOKE_LAYERS = 4
+local SMOKE_LAYERS = 3
 -- A puff of radius r fills to its rim at about 0.87 r (the puff shader's rim); the
--- cloud texture's density reaches 0.75 and the glow's 0.5 of their half-widths.
+-- cloud texture's density reaches 0.75 and the fireball's lumps about 0.8 of their
+-- half-widths.
 local PUFF_RIM = 0.87
 local SMOKE_REACH = 0.75
-local FIRE_REACH = 0.55
+local FIRE_REACH = 0.8
+-- Roblox draws a particle this many times wider than its Size (measured: a Size 10
+-- square spans 12.2 studs beside a 10-stud part); every size here is the drawn one.
+local PARTICLE_SPAN = 1.22
 -- A glow sprite's particle is as wide as the sprite: the glow texture's falloff stands
 -- in for the sprite's own.
-local GLOW_SPREAD = 1
+local GLOW_SPREAD = 1 / PARTICLE_SPAN
 -- The ring texture is densest this share of its half-width out (measured).
 local RING_TEXTURE_PEAK = 0.43
 -- Particles are locked to their puffs' parts, which the blast moves; puffs turn this
@@ -147,7 +158,7 @@ local TEXTURE_ALPHA = {
 	[RING_TEXTURE] = RING_ALPHA,
 }
 local SCORCH_DIRT_SHADE = 0.8
-local SCORCH_EMBERS = 0.6
+local SCORCH_EMBERS = 0.3
 local EMBER_ALPHA = 0.3
 local EMBER_COOL = { 1.1, 0.1, 0.02 }
 local EMBER_HOT = { 3.2, 0.95, 0.15 }
@@ -169,7 +180,7 @@ local SPARK_SPREAD = Vector2.new(70, 70)
 local EMBER_SPREAD = Vector2.new(45, 45)
 local GLOW_SPREAD_CORE = 0.6
 local SPARK_WIDEN = 1.5
-local SPARK_SQUASH = -1.6
+local SPARK_SQUASH = -0.8
 local SPARK_BRIGHTNESS = 3
 -- Flame tongues per blast (a cook-off's two up the turret ring) and their brightness.
 local TONGUES = 2
@@ -288,7 +299,7 @@ local function emitter(parent: Instance, texture: string, lit: boolean): Particl
 	e.Speed = NumberRange.new(0)
 	e.Rotation = NumberRange.new(0, 360)
 	e.RotSpeed = NumberRange.new(-PUFF_SPIN, PUFF_SPIN)
-	e.LightInfluence = if lit then 1 else 0
+	e.LightInfluence = if lit then SMOKE_LIGHT_INFLUENCE else 0
 	e.Parent = parent
 	return e
 end
@@ -546,7 +557,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		local opacity = if p and k < KEY_COUNT then p.opacity else 0
 		local radius = if p then p.size else lastSize
 		lastSize = radius
-		local size = 2 * radius * PUFF_RIM * M
+		local size = 2 * radius * PUFF_RIM * M / PARTICLE_SPAN
 		local cover = if p and fiery then BlastLook.fireCover(p.heat) else 0
 		local smoke = if p then p.color else { 0, 0, 0 }
 		local glow = if p then p.underglow * UNDERGLOW_SHARE else 0
@@ -559,7 +570,10 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		table.insert(sizes, NumberSequenceKeypoint.new(share, size / SMOKE_REACH))
 		table.insert(
 			sootAlpha,
-			NumberSequenceKeypoint.new(share, transparency(opacity, SMOKE_ALPHA, SMOKE_LAYERS))
+			NumberSequenceKeypoint.new(
+				share,
+				transparency(opacity * PUFF_FILL, SMOKE_ALPHA, SMOKE_LAYERS)
+			)
 		)
 		table.insert(sootColors, ColorSequenceKeypoint.new(share, color3(tinted)))
 		if fiery then
