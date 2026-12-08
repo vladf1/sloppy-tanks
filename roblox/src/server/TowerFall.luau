@@ -39,7 +39,7 @@ local LIES_AT = math.rad(85)
 local BREAK_AFTER = 1.2
 -- How hard the bodies scatter as it breaks up (m/s) and tumble (rad/s).
 local SCATTER = 1.2
-local TUMBLE = 1.5
+local TUMBLE = 0.6
 -- A lower leg's foot stands on its footing within this (m).
 local LEG_FOOT = 0.05
 
@@ -203,6 +203,9 @@ function TowerFall.fall(options: {
 		broken = true
 		local root = fallen.root
 		local velocity = root.AssemblyLinearVelocity
+		-- Each body goes on as its own point of the turning frame moved, still turning.
+		local turn = root.AssemblyAngularVelocity
+		local middleOfMass = root.AssemblyCenterOfMass
 		FallenPieces.forget(fallen)
 		anchor:Destroy()
 		for _, box in boxes do
@@ -223,14 +226,22 @@ function TowerFall.fall(options: {
 		end
 		where /= math.max(1, count)
 		for _, parts in bodies do
+			local middle = Vector3.zero
+			for _, part in parts do
+				middle += part.Position
+			end
+			middle /= math.max(1, #parts)
 			local scatter = Vector3.new(math.random() - 0.5, 0, math.random() - 0.5) * 2 * SCATTER
+			local tumble = Vector3.new(
+				math.random() - 0.5,
+				math.random() - 0.5,
+				math.random() - 0.5
+			) * 2 * TUMBLE
 			FallenPieces.drop({
 				parts = parts,
 				folder = options.debris,
-				velocity = velocity + scatter * M,
-				spin = Vector3.new(math.random() - 0.5, math.random() - 0.5, math.random() - 0.5)
-					* 2
-					* TUMBLE,
+				velocity = velocity + turn:Cross(middle - middleOfMass) + scatter * M,
+				spin = turn + tumble,
 				life = LIFE - age,
 				deadline = DEADLINE - age,
 				retire = options.retire,
