@@ -36,6 +36,8 @@ local BREAK_AFTER = 0.35
 -- How hard the bodies scatter as it breaks up (m/s) and tumble (rad/s).
 local SCATTER = 1.2
 local TUMBLE = 1.5
+-- A lower leg's foot stands on its footing within this (m).
+local LEG_FOOT = 0.05
 
 local Effect = Net.remote("Effect")
 
@@ -104,16 +106,52 @@ function TowerFall.fall(options: {
 	end
 	HouseCollapse.keepRuin(cover, ruin)
 
-	-- It tips toward the leg the blow broke, over its footings' edge on that side.
+	-- The leg nearest the blow is shot out from under it, and the frame tips toward that
+	-- corner about the line between the two legs beside the gap, as the original's does
+	-- (tower_structure.rs STAND_MARGIN: its weight lies on that line). The hinge sits at
+	-- those legs' feet on the side it falls, so they turn off their footings, not into them.
 	local center = frame.Position
-	local toward = (options.from - center) * Vector3.new(1, 0, 1)
-	toward = if toward.Magnitude > 1e-3 then toward.Unit else Vector3.new(1, 0, 0)
 	local plinth = data.plinth
-	local inFrame = CFrame.Angles(0, -plinth.turn, 0) * toward
-	local reach = math.abs(inFrame.X) * plinth.w / 2 + math.abs(inFrame.Z) * plinth.d / 2
-	local pivot = center + toward * reach * M + Vector3.new(0, plinth.h * M, 0)
-	local axis = Vector3.new(0, 1, 0):Cross(toward).Unit
-	-- Rotating about `axis` turns up toward `toward`; the tower falls toward its blow.
+	local foot = plinth.h * M
+	local up = Vector3.new(0, 1, 0)
+	local flat = Vector3.new(1, 0, 1)
+	local legs: { BasePart } = {}
+	for _, box in boxes do
+		if math.abs(box.Position.Y - box.Size.Y / 2 - foot) < LEG_FOOT * M then
+			table.insert(legs, box)
+		end
+	end
+	local toward: Vector3, pivot: Vector3
+	if #legs == 4 then
+		table.sort(legs, function(a, b)
+			return ((a.Position - options.from) * flat).Magnitude
+				< ((b.Position - options.from) * flat).Magnitude
+		end)
+		local shot = legs[1]
+		-- The leg across the diagonal from the gap is the farthest from it.
+		table.sort(legs, function(a, b)
+			return ((a.Position - shot.Position) * flat).Magnitude
+				< ((b.Position - shot.Position) * flat).Magnitude
+		end)
+		local a, b = legs[2], legs[3]
+		local along = ((b.Position - a.Position) * flat).Unit
+		local out = (shot.Position - a.Position) * flat
+		toward = (out - along * out:Dot(along)).Unit
+		local half = a.Size / 2
+		local edge = math.abs(toward.X) * half.X + math.abs(toward.Z) * half.Z
+		pivot = Vector3.new(a.Position.X, foot, a.Position.Z) + toward * edge
+		table.remove(boxes, table.find(boxes, shot))
+		shot:Destroy()
+	else
+		-- No four legs to stand on: over its footings' edge toward the blow.
+		toward = (options.from - center) * flat
+		toward = if toward.Magnitude > 1e-3 then toward.Unit else Vector3.new(1, 0, 0)
+		local inFrame = CFrame.Angles(0, -plinth.turn, 0) * toward
+		local reach = math.abs(inFrame.X) * plinth.w / 2 + math.abs(inFrame.Z) * plinth.d / 2
+		pivot = center + toward * reach * M + Vector3.new(0, foot, 0)
+	end
+	local axis = up:Cross(toward).Unit
+	-- Rotating about `axis` turns up toward `toward`: the tower falls toward the gap.
 
 	local carried: { BasePart } = {}
 	for _, parts in bodies do
@@ -227,7 +265,11 @@ function TowerFall.fall(options: {
 	joint.Attachment1 = onFrame
 	joint.Parent = anchor
 	hinge = joint
-	fallen.root.AssemblyAngularVelocity = axis * TIP_START
+	-- It starts turning about the hinge, not about its middle: a spin about its centre of
+	-- mass alone would mostly go into the hinge, and the frame would hang at the balance.
+	local spin = axis * TIP_START
+	fallen.root.AssemblyAngularVelocity = spin
+	fallen.root.AssemblyLinearVelocity = spin:Cross(fallen.root.AssemblyCenterOfMass - pivot)
 	-- Its hit boxes left it for the fall; its drawn model goes as its bodies take over.
 	model:Destroy()
 	Effect:FireAllClients({
