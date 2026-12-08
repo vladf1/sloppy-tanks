@@ -23,7 +23,7 @@
       "assetId": "89618513693704",
       "hash": "e9aca9ea9c05aee6594d4738b7fae1661befb53fbfbf37476a4d13ce099dfec4",
       "bytes": 26905904,
-      "version": "4"
+      "version": "6"
     },
     "Cover_Quarry": {
       "assetId": "107017263115800",
@@ -35,7 +35,7 @@
       "assetId": "105194912490334",
       "hash": "fc9dc38aa0eb9261266dfc0fd035b85131a40f4fb22b28d084be8492a79f1ca5",
       "bytes": 8570172,
-      "version": "4"
+      "version": "6"
     },
     "Scenery_Harbor": {
       "assetId": "82575652248154",
@@ -47,7 +47,7 @@
       "assetId": "99846627303934",
       "hash": "36e77a4bcfd3db37adec643db7af158581de7fa587b4949b2a7f42480af665fd",
       "bytes": 16859020,
-      "version": "5"
+      "version": "8"
     },
     "Scenery_Quarry": {
       "assetId": "89495987233310",
@@ -59,7 +59,7 @@
       "assetId": "109829232727146",
       "hash": "9702d2ffbe355d00b2d0542454df96b09ce84b0c61ec4c930fad0411354a6c00",
       "bytes": 5271488,
-      "version": "5"
+      "version": "7"
     }
   }
 }

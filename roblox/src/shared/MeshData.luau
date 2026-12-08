@@ -393,7 +393,11 @@ local CUTOUT_TRANSPARENCY = 0.02
 -- then shades itself almost whole (about 13% of its leaf texels see the sun against the
 -- original's 35%, which casts its cards' shadows cut out), and its leaves, left to the
 -- blue sky fill alone, draw dark navy and teal. Their trunks and limbs are opaque parts
--- (the exporter gives them the atlas's opaque copy) and cast theirs.
+-- (the exporter gives them the atlas's opaque copy) and cast theirs. Roblox has no
+-- shadow-only part to stand in for the cards either: a part casts a full shadow up to
+-- Transparency 0.9 and none from 0.92, and casters drawn at 0.9 (each card shrunk to its
+-- leaves' share) still showed as a pale veil over the crowns; LocalTransparencyModifier
+-- hides a part's shadow with it.
 local CUTOUTS_CAST_SHADOWS = false
 
 -- The cut-out cards' surface. Roblox's environment specular puts its blue sky on every
