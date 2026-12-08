@@ -177,6 +177,16 @@ local SHOCK_HOT = { 1.6, 0.75, 0.28 }
 -- How strongly fire lights the smoke over it from below, averaged over the puff (its
 -- lower half, through the noise).
 local UNDERGLOW_SHARE = 0.25
+-- The puff shader lights its lumpy ball by the sun and sky, albedo × (sun × 1.6 +
+-- fill × 0.85) / π, which takes the soot's sunlit tops to about 1.6 times its albedo
+-- before tone mapping; the part-lit particle keeps the shading but not that lift, so
+-- the soot's colour carries it, and the grey billows read pale over the fire.
+local SOOT_SUNLIT = 1.6
+-- A lobe's fire burns hottest at its core and in its lumps (the shader's
+-- (0.14 + 0.86 core²)(0.15 + 1.05 lobes), up to 1.2 of its heat), cooling to its rim.
+-- A particle is one colour, so it takes the core's heat; the texture's darker curls
+-- stand in for the cooler rim.
+local FIRE_GLOW_HEAT = 1.0
 -- Sparks leave the fire up and out (sparks.rs `burst` lifts their heading by 0.4 to 1
 -- of the burst's lift over its random bearing: 20 to 90 degrees up) and embers more
 -- steeply. A spark draws as wide as its width over the glow texture's visible heart,
@@ -569,9 +579,9 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		local glow = if p then p.underglow * UNDERGLOW_SHARE else 0
 		local under = BlastLook.UNDERGLOW_COLOR
 		local tinted = {
-			smoke[1] + under[1] * glow,
-			smoke[2] + under[2] * glow,
-			smoke[3] + under[3] * glow,
+			smoke[1] * SOOT_SUNLIT + under[1] * glow,
+			smoke[2] * SOOT_SUNLIT + under[2] * glow,
+			smoke[3] * SOOT_SUNLIT + under[3] * glow,
 		}
 		table.insert(sizes, NumberSequenceKeypoint.new(share, size / SMOKE_REACH))
 		table.insert(
@@ -590,8 +600,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		table.insert(sootColors, ColorSequenceKeypoint.new(share, color3(tinted)))
 		if fiery then
 			local heat = if p then p.heat else 0
-			local fireColor =
-				BlastLook.toneMap(BlastLook.fireRamp(heat * BlastLook.FIRE_TEMPERATURE))
+			local fireColor = BlastLook.toneMap(BlastLook.fireRamp(heat * FIRE_GLOW_HEAT))
 			table.insert(fireSizes, NumberSequenceKeypoint.new(share, size / FIRE_REACH))
 			table.insert(
 				fireAlpha,
