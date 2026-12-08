@@ -33,6 +33,10 @@ local SHRINK = 1.2
 local HIT_LEAVES = 26
 local FELL_LEAVES = 64
 local YELLOWED, WITHERED = 0.12, 0.05
+local LEAF_LIGHT = { 0.5, 0.85 }
+-- How much smaller a leaf is drawn than the original's: a flat part at its full size
+-- reads as a card from the gameplay camera.
+local LEAF_SCALE = 0.7
 local YELLOW = Color3.fromRGB(0xb8, 0xa5, 0x48)
 local BROWN = Color3.fromRGB(0x7a, 0x5b, 0x34)
 
@@ -120,7 +124,9 @@ local function shed(event: TreeEvent, count: number, burst: { number })
 		local distance = math.sqrt(math.random()) * event.radius
 		local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
 		local speed = burst[1] + math.random() * (burst[2] - burst[1])
-		local light = 0.72 + math.random() * 0.5
+		-- Darker than the original's 0.72 to 1.22: its lighting dims a leaf in the
+		-- crown's shade, while a Roblox part in plain colour reads as bright confetti.
+		local light = LEAF_LIGHT[1] + math.random() * (LEAF_LIGHT[2] - LEAF_LIGHT[1])
 		local base = event.color
 		local color = Color3.new(
 			math.min(base.R * light, 1),
@@ -131,7 +137,7 @@ local function shed(event: TreeEvent, count: number, burst: { number })
 		if turn < WITHERED then
 			color = BROWN
 		elseif turn < WITHERED + YELLOWED then
-			color = color:Lerp(YELLOW, 0.45 + math.random() * 0.4)
+			color = color:Lerp(YELLOW, 0.3 + math.random() * 0.3)
 		end
 		local length = if event.conifer
 			then 0.1 + math.random() * 0.07
@@ -142,7 +148,7 @@ local function shed(event: TreeEvent, count: number, burst: { number })
 			+ Vector3.new(0, event.bottom + math.random() * (event.top - event.bottom), 0)
 		local ground = GroundHeight.at(position.X, position.Z, event.pivot.Y)
 			or (event.pivot.Y - 0.5 * M)
-		local size = Vector3.new(length, 0.012, width) * M
+		local size = Vector3.new(length, 0.012, width) * LEAF_SCALE * M
 		local part = Instance.new("Part")
 		part.Size = size
 		part.Color = color

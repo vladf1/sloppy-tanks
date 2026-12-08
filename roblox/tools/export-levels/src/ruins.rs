@@ -34,7 +34,8 @@ use sloppy_core::scene::Node;
 use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::house_layout::HouseDesign;
 use sloppy_core::sim::house_structure::shared_house_structure;
-use sloppy_core::sim::structure::{Breaking, PartSet, PartShape, Structure};
+use sloppy_core::sim::house_structure::PartKind;
+use sloppy_core::sim::structure::{Breaking, PartSet, PartShape, Role, Structure};
 use sloppy_core::sim::tower_structure::tower_structure;
 use sloppy_core::sim::tree_proportions::tree_proportions;
 use sloppy_core::sim::types::CoverKind;
@@ -132,6 +133,10 @@ struct Body {
     brick: bool,
     glass: bool,
     stub: bool,
+    /// Of the roof the levelled cottage loses (its sheets, ridge or chimney, or nothing
+    /// but gable and attic floor): it falls when the house is levelled, while walls
+    /// still held up stand on as the ruin (house_structure.rs `LEVELLED`).
+    roof: bool,
     /// The coarse landing's body it lands whole with when the debris budget is short.
     coarse: usize,
 }
@@ -179,8 +184,21 @@ pub fn split_house(
                 .iter()
                 .all(|unit| layout.part(unit).material.breaking == breaking)
         };
+        let kind = |unit: usize| match &layout.part(unit).role {
+            Role::House(role) => Some(role.kind),
+            _ => None,
+        };
+        let roof = parts.iter().any(|unit| {
+            matches!(
+                kind(unit),
+                Some(PartKind::Sheet | PartKind::Ridge | PartKind::Chimney)
+            )
+        }) || parts
+            .iter()
+            .all(|unit| matches!(kind(unit), Some(PartKind::Gable | PartKind::Floor)));
         bodies.push(Body {
             parts: *parts,
+            roof,
             chunks,
             first,
             upright: parts.iter().all(|unit| layout.part(unit).upright),
@@ -251,6 +269,7 @@ pub fn split_house(
                 (body.brick, "brick"),
                 (body.glass, "glass"),
                 (body.stub, "stub"),
+                (body.roof, "roof"),
             ] {
                 if flag {
                     write!(entry, ", {name} = true").unwrap();

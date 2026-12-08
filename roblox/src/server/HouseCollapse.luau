@@ -35,6 +35,9 @@ local HouseCollapse = {}
 -- SLUMP_TIP).
 local SLUMP_SPEED = 0.6
 local SLUMP_TIP = 0.6
+-- A levelled cottage's roof slopes slide off down their pitch this fast (m/s), so they
+-- come to rest beside the walls left standing, as the web's do, not inside them.
+local ROOF_SLIDE = 1.6
 -- A blast throws what it tears loose this fast from it (BLAST_THROW), over an HE
 -- shell's reach (HE_BLAST_RADIUS).
 local BLAST_THROW = 2.5
@@ -67,6 +70,7 @@ type BodyInfo = {
 	brick: boolean?,
 	glass: boolean?,
 	stub: boolean?,
+	roof: boolean?,
 	chunks: { number },
 	held: { number },
 	box: { number }?,
@@ -523,25 +527,64 @@ function HouseCollapse.collapse(options: Options): boolean
 	end
 	local data = state.data
 	local pieces = state.pieces :: { [number]: { BasePart } }
-	-- The ruin stays where it stood: the plinth, yard and floor, and the stubs of wall
-	-- the shells left.
+	-- What falls: the roof (the original levels a cottage once its roof is down,
+	-- house_structure.rs LEVELLED), its glass, the walls the last blow tore out, and
+	-- whatever that leaves without support. Walls still held up stand on, roofless.
+	local falls: { [number]: boolean } = {}
+	for body, info in data.bodies do
+		local parts = pieces[body]
+		if state.gone[body] or not parts or info.stub then
+			continue
+		end
+		if info.roof or info.glass then
+			falls[body] = true
+		elseif isWall(info) then
+			local gap = math.huge
+			for _, part in parts do
+				gap = math.min(gap, gapTo(part, options.from))
+			end
+			if gap < BLAST_REACH * M then
+				falls[body] = true
+			end
+		end
+	end
+	for body in falls do
+		state.gone[body] = true
+	end
+	local support = supports(state)
+	for body in data.bodies do
+		if not state.gone[body] and pieces[body] and (support[body] or 0) < FALL_BELOW then
+			falls[body] = true
+		end
+	end
+	-- The ruin stays where it stood: the plinth, yard and floor, the stubs of wall the
+	-- shells left and the walls still standing, which tanks and shells meet.
 	local ruin = {}
 	for _, part in pieces[0] or {} do
 		part.Parent = options.ruins
 		table.insert(ruin, part)
 	end
 	for body, info in data.bodies do
-		if info.stub and not state.gone[body] then
-			state.gone[body] = true
-			for _, part in pieces[body] or {} do
-				part.Parent = options.ruins
-				table.insert(ruin, part)
-			end
-			local block = stubBlock(state, info, options.ruins)
-			if block then
-				table.insert(ruin, block)
-			end
+		if falls[body] or state.gone[body] then
+			continue
 		end
+		state.gone[body] = true
+		for _, part in pieces[body] or {} do
+			part.Parent = options.ruins
+			if not info.stub then
+				part.CanCollide = true
+				part.CanQuery = true
+				part:SetAttribute("Ruin", true)
+			end
+			table.insert(ruin, part)
+		end
+		local block = stubBlock(state, info, options.ruins)
+		if block then
+			table.insert(ruin, block)
+		end
+	end
+	for body in falls do
+		state.gone[body] = false
 	end
 	-- The pieces land on the plinth, not through it to the ground: a box only debris
 	-- meets (tanks drive over the ruin's floor as over any broken cover).
@@ -576,6 +619,7 @@ function HouseCollapse.collapse(options: Options): boolean
 	local order: { number } = {}
 	local firsts: { [number]: number } = {}
 	local uprights: { [number]: boolean } = {}
+	local roofs: { [number]: boolean } = {}
 	for body, info in data.bodies do
 		local parts = pieces[body]
 		if state.gone[body] or not parts then
@@ -596,6 +640,7 @@ function HouseCollapse.collapse(options: Options): boolean
 			firsts[key] = info.first
 			uprights[key] = info.upright == true
 		end
+		roofs[key] = roofs[key] or info.roof == true
 		firsts[key] = math.min(firsts[key], info.first)
 		uprights[key] = uprights[key] and info.upright == true
 		for _, part in parts do
@@ -616,6 +661,10 @@ function HouseCollapse.collapse(options: Options): boolean
 		local out = (center - middle) * Vector3.new(1, 0, 1)
 		out = if out.Magnitude > 1e-3 then out.Unit else Vector3.zero
 		local velocity = Vector3.new(out.X * SLUMP_SPEED, -SLUMP_SPEED, out.Z * SLUMP_SPEED) * M
+		if roofs[key] then
+			-- A roof slope slides off down its pitch, past the walls left standing.
+			velocity += out * ROOF_SLIDE * M
+		end
 		local away = (center - hit) * Vector3.new(1, 0, 1)
 		if away.Magnitude < (BLAST_REACH + extentOf(parts) / 2) * M and away.Magnitude > 1e-3 then
 			velocity += away.Unit * BLAST_THROW * M
@@ -626,7 +675,7 @@ function HouseCollapse.collapse(options: Options): boolean
 			parts = parts,
 			folder = options.debris,
 			velocity = velocity,
-			spin = if uprights[key]
+			spin = if uprights[key] or roofs[key]
 				then Vector3.new(out.Z, 0, -out.X) * SLUMP_TIP
 				else Vector3.zero,
 			life = LIFE + LIFE_SPREAD * stagger,

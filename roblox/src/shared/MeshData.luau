@@ -24,7 +24,8 @@ local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(script.Parent.Config)
 local ImageAssets = require(script.Parent.ImageAssets) :: { [string]: { id: number, hash: string } }
-local ModelAssets = require(script.Parent.ModelAssets) :: { [string]: number }
+local ModelAssets =
+	require(script.Parent.ModelAssets) :: { [string]: { id: number, hash: string? } }
 local NativeMaterials = require(script.Parent.NativeMaterials)
 
 local M = Config.M
@@ -556,11 +557,18 @@ local loadedModels: { [Group]: Loaded } = {}
 -- The parts of `group`'s uploaded model, loading it on first use (yields), or nil when
 -- the group has no upload or it could not be loaded.
 function uploadedParts(group: Group): { [string]: MeshPart }?
-	local assetId = ModelAssets[group.script.Name]
-	if not assetId then
+	local upload = ModelAssets[group.script.Name]
+	if not upload then
 		return nil
 	end
 	local found = loadedModels[group]
+	if not found and upload.hash ~= group.hash then
+		-- Exported again since it went up: its chunks' numbers name other meshes.
+		warn(`MeshData: {group.script.Name}'s upload holds older meshes; building it`)
+		loadedModels[group] = { parts = false }
+		return nil
+	end
+	local assetId = upload.id
 	if found and found.waiting then
 		table.insert(found.waiting, coroutine.running())
 		coroutine.yield()

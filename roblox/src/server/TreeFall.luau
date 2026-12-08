@@ -58,6 +58,8 @@ local STOPPED_TURNING = 0.15
 -- The log that meets the ground for the trunk and crown: this share of the crown's
 -- width thick (the crown's limbs hold the trunk up off the ground as they strike it).
 local LOG_THICKNESS = 0.5
+-- How fast (m/s) the trunk slides on along its fall as it leaves the stump.
+local BUTT_KICK = 1.2
 
 local Effect = Net.remote("Effect")
 
@@ -259,6 +261,8 @@ function TreeFall.fell(options: {
 				if hinge then
 					hinge:Destroy()
 				end
+				-- Its butt kicks off the stump along the fall, so the stump stands clear.
+				log.AssemblyLinearVelocity += push * BUTT_KICK * M
 				-- Where the crown strikes the ground.
 				local crown = pivot + push * (tree.bottom + tree.top) / 2 * M
 				Effect:FireAllClients({

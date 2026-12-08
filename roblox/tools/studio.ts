@@ -317,12 +317,30 @@ type MeshFile = { name: string; path: string; hash: string };
 
 // Groups uploaded as Roblox models (roblox/assets/models.json, upload-models.ts): the
 // place loads those from Roblox, so their bytes stay out of it (and a sync removes them).
+// The groups whose uploaded model holds the meshes their module indexes now: the
+// manifest's `module` is the module's `hash` the upload was made from. A group exported
+// again since builds from its bytes until it is uploaded again (MeshData checks the same).
 function uploadedGroups(): Set<string> {
   try {
     const manifest = JSON.parse(readFileSync(join(ROOT, "assets", "models.json"), "utf8"));
-    return new Set(Object.keys(manifest.groups ?? {}));
+    const groups = Object.entries(manifest.groups ?? {}) as [string, { module?: string }][];
+    return new Set(
+      groups
+        .filter(([name, entry]) => entry.module !== undefined && entry.module === moduleHash(name))
+        .map(([name]) => name),
+    );
   } catch {
     return new Set();
+  }
+}
+
+// The `hash` of mesh group `name`'s generated module (src/shared/Meshes/<name>.luau).
+function moduleHash(name: string): string | undefined {
+  try {
+    const source = readFileSync(join(ROOT, "src", "shared", "Meshes", `${name}.luau`), "utf8");
+    return /^\thash = "([0-9a-f]+)",$/m.exec(source)?.[1];
+  } catch {
+    return undefined;
   }
 }
 
