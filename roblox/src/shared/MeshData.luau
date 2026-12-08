@@ -11,11 +11,19 @@
 --
 -- A chunk names the image it samples (`Meshes/Images`) or the Roblox material it
 -- draws with (`NativeMaterials`), whose texture every client already has.
+--
+-- A group uploaded as a Roblox Model (`ModelAssets`, roblox/tools/upload-models.ts)
+-- builds nothing: the server loads the model once and clones each chunk's MeshPart
+-- (`c<id>`) from it, sized and placed from the chunk's bounds in the index. Uploaded
+-- meshes reach players from Roblox's CDN and stay cached between visits, where built
+-- content downloads from the server on every join.
 
 local AssetService = game:GetService("AssetService")
+local InsertService = game:GetService("InsertService")
 local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(script.Parent.Config)
+local ModelAssets = require(script.Parent.ModelAssets) :: { [string]: number }
 local NativeMaterials = require(script.Parent.NativeMaterials)
 
 local M = Config.M
@@ -38,7 +46,16 @@ export type Group = {
 	script: ModuleScript,
 	hash: string,
 	pageBytes: number,
-	chunks: { { number } & { image: number?, material: string? } },
+	chunks: {
+		{ number } & {
+			image: number?,
+			material: string?,
+			seeThrough: boolean?,
+			-- The chunk's bounds in metres (port frame), for the uploaded-model path.
+			center: { number }?,
+			size: { number }?,
+		}
+	},
 	models: any,
 }
 -- Meshes/Images: each image's bytes (sRGB, rows from the top, RGB or RGBA) as a chunk.
@@ -329,7 +346,19 @@ end
 -- so the port's stand-in parts stay rather than the map never finishing.
 local unreadable: { [Group]: boolean } = {}
 
+-- Defined below `build`, which they serve.
+local dress: (group: Group, id: number, part: MeshPart, seeThrough: boolean) -> ()
+local uploadedParts: (group: Group) -> { [string]: MeshPart }?
+local fromUpload: (group: Group, id: number, parts: { [string]: MeshPart }) -> (MeshPart?, Vector3)
+
 local function build(group: Group, id: number): (MeshPart?, Vector3)
+	local parts = uploadedParts(group)
+	if parts then
+		local part, center = fromUpload(group, id, parts)
+		if part then
+			return part, center
+		end
+	end
 	if unreadable[group] then
 		return nil, Vector3.zero
 	end
@@ -370,11 +399,21 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	totals.meshes += 1
 	totals.vertices += buffer.readu32(data, 0)
 	totals.triangles += buffer.readu32(data, 16)
+	local _, seeThrough = MeshData.colorCount(data)
+	dress(group, id, part, seeThrough)
+	return part, partCenter
+end
+
+-- Gives a chunk's part its texture, surface, shadow and physics settings, whichever way
+-- its mesh came. An uploaded part keeps the texture its upload gave it.
+function dress(group: Group, id: number, part: MeshPart, seeThrough: boolean)
 	local imageId = group.chunks[id].image
 	if imageId then
-		local content = image(imageId)
+		local content = if part.TextureID ~= "" then nil else image(imageId)
 		if content then
 			part.TextureContent = content
+		end
+		if content or part.TextureID ~= "" then
 			if cutsOut(imageId) then
 				-- Alpha-tested cards (the trees' leaf sprigs and needle sprays): an opaque
 				-- MeshPart fills transparent texels with its colour; one drawn as
@@ -393,14 +432,87 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	part.Color = Color3.new(1, 1, 1)
 	part.Material = NativeMaterials.material(group.chunks[id].material)
 	part.CastShadow = not (imageId and cutsOut(imageId)) or CUTOUTS_CAST_SHADOWS
-	local _, seeThrough = MeshData.colorCount(data)
 	if seeThrough then
 		-- The harbor's foam over the terrain water: its vertices' opacity blends only on
 		-- a part Roblox draws as transparent, and foam casts no shadow.
 		part.Transparency = CUTOUT_TRANSPARENCY
 		part.CastShadow = false
 	end
-	return part, partCenter
+end
+
+-- Each uploaded group's loaded model: its chunks' parts by name (`c<id>`), or false if
+-- the load failed (the group then builds from its bytes, as before).
+type Loaded = { parts: { [string]: MeshPart } | false, waiting: { thread }? }
+local loadedModels: { [Group]: Loaded } = {}
+
+-- The parts of `group`'s uploaded model, loading it on first use (yields), or nil when
+-- the group has no upload or it could not be loaded.
+function uploadedParts(group: Group): { [string]: MeshPart }?
+	local assetId = ModelAssets[group.script.Name]
+	if not assetId then
+		return nil
+	end
+	local found = loadedModels[group]
+	if found and found.waiting then
+		table.insert(found.waiting, coroutine.running())
+		coroutine.yield()
+		found = loadedModels[group]
+	elseif not found then
+		found = { parts = false, waiting = {} }
+		loadedModels[group] = found
+		local started = os.clock()
+		local ok, model = pcall(InsertService.LoadAsset, InsertService, assetId)
+		local parts: { [string]: MeshPart } | false = false
+		if ok then
+			local byName = {}
+			for _, descendant in model:GetDescendants() do
+				if descendant:IsA("MeshPart") then
+					byName[descendant.Name] = descendant
+				end
+			end
+			parts = byName
+			print(
+				string.format(
+					"MeshData: %s loaded from asset %d in %.2f s",
+					group.script.Name,
+					assetId,
+					os.clock() - started
+				)
+			)
+		else
+			warn(
+				`MeshData: {group.script.Name}'s asset {assetId} did not load ({model}); building it`
+			)
+		end
+		local waiting = found.waiting :: { thread }
+		found.parts, found.waiting = parts, nil
+		for _, thread in waiting do
+			task.spawn(thread)
+		end
+	end
+	local parts = (found :: Loaded).parts
+	return if parts then parts else nil
+end
+
+-- Chunk `id` cloned from its group's uploaded model, sized and placed from the chunk's
+-- bounds, and its centre in its piece's frame; nil if the model lacks it.
+function fromUpload(group: Group, id: number, parts: { [string]: MeshPart }): (MeshPart?, Vector3)
+	local template = parts["c" .. id]
+	if not template then
+		return nil, Vector3.zero
+	end
+	local entry = group.chunks[id]
+	local part = template:Clone()
+	-- The importer keeps the file's units, metres, as studs.
+	local center = if entry.center
+		then Vector3.new(entry.center[1], entry.center[2], entry.center[3]) * M
+		else template.Position * M
+	part.Size = if entry.size
+		then Vector3.new(entry.size[1], entry.size[2], entry.size[3]) * M
+		else template.Size * M
+	part.CFrame = CFrame.new(center)
+	dress(group, id, part, entry.seeThrough == true)
+	return part, center
 end
 
 -- A MeshPart of chunk `id` of `group` (a fresh clone each call) and its centre in its

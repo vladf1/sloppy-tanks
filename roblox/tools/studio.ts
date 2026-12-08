@@ -253,6 +253,17 @@ const MESH_PORT = Number(process.env.MESH_PORT ?? 80);
 
 type MeshFile = { name: string; path: string; hash: string };
 
+// Groups uploaded as Roblox models (roblox/assets/models.json, upload-models.ts): the
+// place loads those from Roblox, so their bytes stay out of it (and a sync removes them).
+function uploadedGroups(): Set<string> {
+  try {
+    const manifest = JSON.parse(readFileSync(join(ROOT, "assets", "models.json"), "utf8"));
+    return new Set(Object.keys(manifest.groups ?? {}));
+  } catch {
+    return new Set();
+  }
+}
+
 function collectMeshFiles(): MeshFile[] {
   let entries: string[] = [];
   try {
@@ -260,8 +271,10 @@ function collectMeshFiles(): MeshFile[] {
   } catch {
     return [];
   }
+  const uploaded = uploadedGroups();
   return entries
     .filter((entry) => entry.endsWith(".rbxm"))
+    .filter((entry) => !uploaded.has(entry.slice(0, -".rbxm".length)))
     .sort()
     .map((entry) => {
       const path = join(MESH_BYTES, entry);
