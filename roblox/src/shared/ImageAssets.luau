@@ -5,6 +5,7 @@
 -- has the same hash, and the place's own bytes otherwise.
 
 return {
+	effects_track_print = { id = 127368149673344, hash = "c42cdbb260e38a6b" },
 	ground_Village_0 = { id = 118557813098278, hash = "bc308af811f09606" },
 	ground_Village_1 = { id = 86442684395545, hash = "ffe120dab3d26a76" },
 	ground_Village_2 = { id = 113282380565569, hash = "4c4e5f9084772fe1" },

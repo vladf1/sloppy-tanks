@@ -373,6 +373,18 @@ local function image(id: number): Content?
 	return found.content
 end
 
+-- The exported image named `name` (an image of its own, not a mesh's, such as
+-- `effects_track_print`) as content, the way meshes get theirs; nil if the export has
+-- none by that name or it cannot be built. May yield.
+function MeshData.namedImage(name: string): Content?
+	for id, entry: ImageEntry in imagesGroup().models do
+		if entry.name == name then
+			return image(id)
+		end
+	end
+	return nil
+end
+
 -- The least transparency that makes Roblox draw a part as transparent.
 local CUTOUT_TRANSPARENCY = 0.02
 

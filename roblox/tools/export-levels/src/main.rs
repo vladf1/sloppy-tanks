@@ -17,6 +17,7 @@ mod models;
 mod native;
 mod neighborhood;
 mod paint;
+mod prints;
 mod ruins;
 mod water;
 
@@ -132,7 +133,9 @@ fn main() {
         meshes::scenery(&output);
         meshes::pickups(&output);
         let uploads = args.get(at + 3).map(std::path::Path::new);
-        encode::images(&output, &bake::images(), uploads);
+        let mut images = bake::images();
+        images.push(prints::track_print());
+        encode::images(&output, &images, uploads);
         return;
     }
     // `--water` prints the water regions (WaterData.luau) instead.

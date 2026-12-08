@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use glam::{DMat3, DMat4, DVec2, DVec3};
 use sloppy_core::scene::{Blending, Material, Node, TextureRef, TextureSource, Wrap};
+use sloppy_core::sim::model_data::TEAM_COLORS;
 
 /// A baked mesh in some frame, in metres, colours as linear RGB with the grade's hue
 /// steps applied (`grade`), once for a colour and the texture it multiplies. Textured triangles
@@ -493,6 +494,18 @@ pub fn bleed(pixels: &mut [u8], width: usize, height: usize) {
     }
 }
 
+/// The share of its saturation team paint (`TEAM_COLORS`: spawn pads, flags, markings)
+/// gives up. The original's filmic curve calms the pure team colours; Roblox's tone
+/// mapper kept them neon (a blue pad #05a8fa against the original's #4490e2), and the
+/// theme's saturation boost then pushed them further. A quarter toward grey puts the
+/// blue at about #488be9.
+const TEAM_PAINT_CALM: f64 = 0.25;
+
+fn calm_team_paint(color: DVec3) -> DVec3 {
+    let grey = DVec3::splat(color.dot(DVec3::new(0.2126, 0.7152, 0.0722)));
+    color + (grey - color) * TEAM_PAINT_CALM
+}
+
 /// One ground image's square over world X/Z (row 0 at its northern, -Z edge).
 pub struct GroundTile {
     pub min_x: f64,
@@ -513,6 +526,16 @@ pub struct GroundTile {
 }
 
 impl GroundTile {
+    /// Where (`x`, `z`) samples the tile's image, kept half a texel inside it. Roblox
+    /// repeats a texture, so its filter at an edge texel blends in the opposite edge, and
+    /// a triangle whose centroid picked this tile may reach past it: unclamped, the
+    /// seams between the village arena's tiles drew as thin green lines across the field.
+    fn uv(&self, x: f64, z: f64) -> DVec2 {
+        let inset = 0.5 / self.pixels.max(1) as f64;
+        DVec2::new((x - self.min_x) / self.size, (z - self.min_z) / self.size)
+            .clamp(DVec2::splat(inset), DVec2::splat(1.0 - inset))
+    }
+
     fn contains(&self, x: f64, z: f64) -> bool {
         x >= self.min_x
             && x < self.min_x + self.size
@@ -1161,7 +1184,7 @@ impl Baker {
                     None => crate::grade::hues(color),
                 });
                 out.uvs.push(match tile {
-                    Some(t) => DVec2::new((p.x - t.min_x) / t.size, (p.z - t.min_z) / t.size),
+                    Some(t) => t.uv(p.x, p.z),
                     None => DVec2::ZERO,
                 });
             }
@@ -1320,10 +1343,17 @@ impl Baker {
         }
 
         let mut base = hex_linear(material.color.0);
+        if TEAM_COLORS.contains(&material.color.0) {
+            base = calm_team_paint(base);
+        }
         if let Some(t) = tint {
             base *= DVec3::new(t[0] as f64, t[1] as f64, t[2] as f64);
         }
-        let emissive = hex_linear(material.emissive.0) * material.emissive_intensity as f64;
+        let emissive = if TEAM_COLORS.contains(&material.color.0) {
+            calm_team_paint(hex_linear(material.emissive.0))
+        } else {
+            hex_linear(material.emissive.0)
+        } * material.emissive_intensity as f64;
         let vertex_colors = material.vertex_colors && mesh.colors.len() == count;
 
         // Mip level per vertex: the texture's texels across the triangles round it,
@@ -1709,6 +1739,32 @@ fn collect_joints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ground tile's UVs stay half a texel inside its image, at its own edges and past
+    /// them, so the repeating filter never blends in the image's opposite edge.
+    #[test]
+    fn ground_uvs_stay_inside_their_tile() {
+        let tile = GroundTile {
+            min_x: -64.0,
+            min_z: -64.0,
+            size: 64.0,
+            image: 1,
+            mean: DVec3::ONE,
+            tinted: false,
+            native: false,
+            pixels: 512,
+            ungraded: Vec::new(),
+        };
+        let inset = 0.5 / 512.0;
+        assert_eq!(tile.uv(-32.0, -32.0), DVec2::splat(0.5));
+        for (x, z) in [(0.0, 0.0), (1.5, -64.0), (-64.0, -70.0)] {
+            let uv = tile.uv(x, z);
+            assert!(
+                uv.min_element() >= inset && uv.max_element() <= 1.0 - inset,
+                "{uv}"
+            );
+        }
+    }
 
     /// A cut-out's transparent texels take the colour of the shown texels beside them,
     /// however far away, and keep their alpha; shown texels keep their colour.

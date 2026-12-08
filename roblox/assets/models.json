@@ -45,9 +45,9 @@
     },
     "Scenery_Neighborhood": {
       "assetId": "99846627303934",
-      "hash": "f6b757d945d3460b9bfca3a8a587fd0b100d45ccf4b1e0d421681a1be2ecd901",
+      "hash": "0e603e1f5141062e2b98366a1dd7458b5633cace859ad6a8f05cc0a9c4be3586",
       "bytes": 16859056,
-      "version": "2"
+      "version": "3"
     },
     "Scenery_Quarry": {
       "assetId": "89495987233310",
@@ -57,9 +57,9 @@
     },
     "Scenery_Village": {
       "assetId": "109829232727146",
-      "hash": "cb00204f7345dcfc9f0363a285cd7b2d6a9505a9f95b031092f4e8a8531178e7",
+      "hash": "47c9aea64f6a7a8d7666646e0c92fa6324ad514331369f937036f46e8a28c4fa",
       "bytes": 5271488,
-      "version": "2"
+      "version": "3"
     }
   }
 }

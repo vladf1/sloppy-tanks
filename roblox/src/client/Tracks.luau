@@ -22,6 +22,8 @@ local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local TrackLook = require(Shared.TrackLook)
 
+local MeshData = require(Shared.MeshData)
+
 local GroundHeight = require(script.Parent.GroundHeight)
 
 local M = Config.M
@@ -36,6 +38,13 @@ local MARK_THICKNESS = 0.04
 -- The original's prints are unlit decals of TRACK_COLOR over the lit ground; a lit
 -- smooth part of that colour reads the same in sun and darkens with the ground in shade.
 local MARK_MATERIAL = Enum.Material.SmoothPlastic
+-- The print's face: the exporter's bake of track_mark.wgsl (prints.rs), four variants
+-- in a 2 × 2 atlas, its colour a fraction of PRINT_TINT times the mark colour and its
+-- alpha the shader's imprint and grain. Until it loads no print is laid; if it cannot
+-- load, prints fall back to flat boxes of the mark colour (PRINT_WIDTH, PRINT_OPACITY).
+local PRINT_IMAGE = "effects_track_print"
+local PRINT_TINT = 1.25
+local ATLAS_CELLS = 2
 -- A hull's floor rests this far over the ground (TankModel's clearance, m).
 local REST_CLEARANCE = 0.05
 
@@ -67,6 +76,10 @@ type TankTrail = {
 local folder: Instance
 local holder: Part
 local marks: { Part } = {}
+-- Each print's textured face, when the print image loaded.
+local faces: { Texture } = {}
+local printFace: "pending" | "textured" | "flat" = "pending"
+local printContent: Content? = nil
 local born: { number } = table.create(MARK_CAPACITY, 0)
 local level: { number } = table.create(MARK_CAPACITY, 0)
 -- The ring of prints: the next slot to write, how many are live, the sweep's place.
@@ -99,11 +112,16 @@ local function mapId(): string
 	return if match then match:GetAttribute("MapId") or "" else ""
 end
 
-local function opacityAt(lvl: number): number
-	return TrackLook.PRINT_OPACITY * lvl / FADE_STEPS
+-- Shows print `slot` at fade level `lvl` (0 hides it).
+local function show(slot: number, lvl: number)
+	if printFace == "textured" then
+		faces[slot].Transparency = 1 - TrackLook.TRACK_OPACITY * lvl / FADE_STEPS
+	else
+		marks[slot].Transparency = 1 - TrackLook.PRINT_OPACITY * lvl / FADE_STEPS
+	end
 end
 
-local function newMark(): Part
+local function newMark(slot: number): Part
 	local p = Instance.new("Part")
 	p.Name = "TreadMark"
 	p.Anchored = true
@@ -114,6 +132,16 @@ local function newMark(): Part
 	p.Material = MARK_MATERIAL
 	p.Color = markColor
 	p.Transparency = 1
+	if printFace == "textured" then
+		local face = Instance.new("Texture")
+		face.Face = Enum.NormalId.Top
+		face.TextureContent = printContent :: Content
+		face.Color3 =
+			Color3.new(markColor.R * PRINT_TINT, markColor.G * PRINT_TINT, markColor.B * PRINT_TINT)
+		face.Transparency = 1
+		face.Parent = p
+		faces[slot] = face
+	end
 	p.Parent = folder
 	return p
 end
@@ -121,6 +149,9 @@ end
 -- Lays one print at (x, z) metres turned to `angle`, `scale` its vehicle's, on the
 -- ground under it (`TrackTrails::lay`).
 local function lay(x: number, z: number, angle: number, scale: number, above: number)
+	if printFace == "pending" then
+		return
+	end
 	local y = GroundHeight.at(x * M, z * M, above)
 	if not y then
 		return
@@ -128,7 +159,7 @@ local function lay(x: number, z: number, angle: number, scale: number, above: nu
 	local slot = head
 	local part = marks[slot]
 	if not part then
-		part = newMark()
+		part = newMark(slot)
 		marks[slot] = part
 	end
 	if count == MARK_CAPACITY then
@@ -137,12 +168,25 @@ local function lay(x: number, z: number, angle: number, scale: number, above: nu
 	end
 	head = head % MARK_CAPACITY + 1
 	count += 1
-	part.Size = Vector3.new(
-		TrackLook.MARK_WIDTH * TrackLook.PRINT_WIDTH * scale * M,
-		MARK_THICKNESS,
-		TrackLook.MARK_LENGTH * TrackLook.PRINT_LENGTH * scale * M
-	)
-	part.Transparency = 1 - opacityAt(FADE_STEPS)
+	if printFace == "textured" then
+		local width = TrackLook.MARK_WIDTH * scale * M
+		local length = TrackLook.MARK_LENGTH * scale * M
+		part.Size = Vector3.new(width, MARK_THICKNESS, length)
+		-- The variants in turn, each a cell of the atlas tiled over twice the print.
+		local face = faces[slot]
+		local cell = slot % (ATLAS_CELLS * ATLAS_CELLS)
+		face.StudsPerTileU = width * ATLAS_CELLS
+		face.StudsPerTileV = length * ATLAS_CELLS
+		face.OffsetStudsU = width * (cell % ATLAS_CELLS)
+		face.OffsetStudsV = length * (cell // ATLAS_CELLS)
+	else
+		part.Size = Vector3.new(
+			TrackLook.MARK_WIDTH * TrackLook.PRINT_WIDTH * scale * M,
+			MARK_THICKNESS,
+			TrackLook.MARK_LENGTH * TrackLook.PRINT_LENGTH * scale * M
+		)
+	end
+	show(slot, FADE_STEPS)
 	table.insert(pendingParts, part)
 	table.insert(
 		pendingFrames,
@@ -161,7 +205,7 @@ local function fade()
 		if clock - born[tail] < TrackLook.TRACK_LIFETIME then
 			break
 		end
-		marks[tail].Transparency = 1
+		show(tail, 0)
 		level[tail] = 0
 		count -= 1
 	end
@@ -179,7 +223,7 @@ local function fade()
 		local lvl = math.floor(TrackLook.markStrength(clock - born[sweep]) * FADE_STEPS + 0.5)
 		if lvl ~= level[sweep] then
 			level[sweep] = lvl
-			marks[sweep].Transparency = 1 - opacityAt(lvl)
+			show(sweep, lvl)
 		end
 		sweep = sweep % MARK_CAPACITY + 1
 	end
@@ -250,7 +294,7 @@ end
 -- Forget every trail and clear the ground (a new round, `TrackTrails::reset`).
 function Tracks.clear()
 	for slot = 1, #marks do
-		marks[slot].Transparency = 1
+		show(slot, 0)
 		level[slot] = 0
 	end
 	count, head, sweep = 0, 1, 1
@@ -397,6 +441,10 @@ function Tracks.init(effects: Instance)
 	})
 	gravel.Transparency = NumberSequence.new(0)
 	gravel.Parent = gravelAt
+	task.spawn(function()
+		printContent = MeshData.namedImage(PRINT_IMAGE)
+		printFace = if printContent then "textured" else "flat"
+	end)
 	RunService.RenderStepped:Connect(step)
 end
 
