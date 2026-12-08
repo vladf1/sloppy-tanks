@@ -65,8 +65,9 @@ local LOST_WHEN_LEVELLED = 0.55
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
 -- The falling roof tears the top courses of the walls it sat on: a wall body standing
--- higher than TOP_COURSE (m) above the ground that the roof held comes down with it
--- this often, so the walls left stand ragged, as the web's ruins do wherever the
+-- higher than TOP_COURSE (m) above the ground that the roof held comes down with it:
+-- this share of each face's (at least one), chosen at random, so every wall left
+-- stands ragged, as the web's ruins do wherever the
 -- shells struck (its roof's landing breaks what it strikes). The roof drags them in:
 -- they fall inward, and lie broken on the floor inside the walls left.
 local TOP_COURSE = 2.6
@@ -618,7 +619,8 @@ function HouseCollapse.collapse(options: Options): boolean
 		falls[body] = true
 	end
 	local ground = state.frame.Position.Y
-	local torn: { [number]: boolean } = {}
+	local turned = state.frame * CFrame.Angles(0, data.plinth.turn, 0)
+	local tops: { [string]: { number } } = {}
 	for body, info in data.bodies do
 		local parts = pieces[body]
 		if falls[body] or state.gone[body] or not parts or not info.upright or info.stub then
@@ -637,9 +639,26 @@ function HouseCollapse.collapse(options: Options): boolean
 		for _, part in parts do
 			bottom = math.min(bottom, part.Position.Y - part.Size.Y / 2)
 		end
-		if underRoof and bottom - ground > TOP_COURSE * M and math.random() < TORN_TOPS then
-			falls[body] = true
-			torn[body] = true
+		if underRoof and bottom - ground > TOP_COURSE * M then
+			-- Its face: the side of the plinth it stands nearest.
+			local at = turned:PointToObjectSpace(middleOf(parts)) / M
+			local acrossX = math.abs(at.X) / data.plinth.w >= math.abs(at.Z) / data.plinth.d
+			local face = if acrossX
+				then (if at.X > 0 then "+x" else "-x")
+				else (if at.Z > 0 then "+z" else "-z")
+			tops[face] = tops[face] or {}
+			table.insert(tops[face], body)
+		end
+	end
+	local torn: { [number]: boolean } = {}
+	for _, courses in tops do
+		for k = #courses, 2, -1 do
+			local j = math.random(k)
+			courses[k], courses[j] = courses[j], courses[k]
+		end
+		for k = 1, math.max(1, math.round(#courses * TORN_TOPS)) do
+			falls[courses[k]] = true
+			torn[courses[k]] = true
 		end
 	end
 	for body in falls do
