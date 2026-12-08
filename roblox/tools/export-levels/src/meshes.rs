@@ -159,6 +159,9 @@ pub fn scenery(output: &encode::Output) {
         baker.set_ground(id, crate::ground::grounds(id, &root));
         let mut mesh = Baked::default();
         baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
+        crate::haze::apply(crate::haze::for_map(id), &mut mesh, |image, at| {
+            baker.image_mean(image, at)
+        });
         let mut group = encode::Group::new(&format!(
             "{id}'s scenery in world space, by {SCENERY_CELL} m cells."
         ));
@@ -276,6 +279,84 @@ pub fn pickups(output: &encode::Output) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Harbor's spawn pads are baked round their own centres: every top within a
+    /// pad's radius is that pad's steel or paint, nothing on the lanes between and
+    /// round them is the pads' dark paint, and no pad leaves a bare underside.
+    #[test]
+    fn harbor_pads_sit_on_their_own_spawns() {
+        let mut baker = baker();
+        let map = &MAPS[1];
+        let mut root = build_scenery(map.theme.unwrap()).root().clone();
+        root.visible = true;
+        baker.set_ground("Harbor", crate::ground::grounds("Harbor", &root));
+        let mut mesh = Baked::default();
+        baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
+        // Untextured triangles round the surface whose corners lie within `reach` of
+        // (x, z), with their colours.
+        let near = |x: f64, z: f64, reach: f64| {
+            mesh.indices
+                .chunks_exact(3)
+                .enumerate()
+                .filter(|(t, _)| mesh.textures[*t] == 0)
+                .map(|(_, tri)| tri.iter().map(|&i| i as usize).collect::<Vec<_>>())
+                .filter(|tri| {
+                    tri.iter().all(|&i| {
+                        let p = mesh.positions[i];
+                        p.y.abs() < 0.5 && (p.x - x).hypot(p.z - z) < reach
+                    })
+                })
+                .map(|tri| (mesh.positions[tri[0]].y, mesh.colors[tri[0]]))
+                .collect::<Vec<_>>()
+        };
+        for team in [Team::Blue, Team::Red] {
+            for at in sloppy_core::sim::arena::spawn_positions(team, 1.0) {
+                let pad = near(at.x, at.z, 0.6);
+                assert!(!pad.is_empty(), "a pad deck at ({}, {})", at.x, at.z);
+                for (_, color) in pad {
+                    // The hatch: grey steel, never the team paint's navy or red.
+                    assert!(color.max_element() < color.min_element() * 4.0, "{color}");
+                }
+            }
+        }
+        // The cross lane by the blue spawn, where the port drew the pads' undersides.
+        // Every untextured triangle over (-53, 46) near the surface.
+        let at = glam::DVec2::new(-53.0, 46.0);
+        let lane: Vec<(f64, DVec3)> = mesh
+            .indices
+            .chunks_exact(3)
+            .enumerate()
+            .filter(|(t, _)| mesh.textures[*t] == 0)
+            .map(|(_, tri)| {
+                tri.iter()
+                    .map(|&i| mesh.positions[i as usize])
+                    .collect::<Vec<_>>()
+            })
+            .zip(
+                mesh.indices
+                    .chunks_exact(3)
+                    .enumerate()
+                    .filter(|(t, _)| mesh.textures[*t] == 0),
+            )
+            .filter(|(corners, _)| {
+                let flat = |p: DVec3| glam::DVec2::new(p.x, p.z);
+                let (a, b, c) = (flat(corners[0]), flat(corners[1]), flat(corners[2]));
+                let side = |p: glam::DVec2, q: glam::DVec2| (q - p).perp_dot(at - p);
+                let (d0, d1, d2) = (side(a, b), side(b, c), side(c, a));
+                corners.iter().all(|p| p.y.abs() < 0.5)
+                    && ((d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0)
+                        || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0))
+            })
+            .map(|(corners, (_, tri))| (corners[0].y, mesh.colors[tri[0] as usize]))
+            .collect();
+        for (y, color) in &lane {
+            println!("lane at y {y:.2}: {color}");
+        }
+        assert!(
+            lane.iter().all(|(_, c)| c.min_element() > 0.03),
+            "no dark paint on the lane: {lane:?}"
+        );
+    }
 
     /// The tank pieces come out at the vehicle's size: the hull as wide as the
     /// original's drawn hull (measured in sloppy-core at `vehicle_scale`), and the

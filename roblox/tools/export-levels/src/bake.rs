@@ -153,9 +153,11 @@ const MARKING_WHITE: u32 = 0xdce7ee;
 /// Calibrated in a playtest so the lit creek samples like the original's (#2b4759 on
 /// the Village gameplay camera); the earlier 0x3c5866 rendered a greener #314948.
 const CREEK_WATER: u32 = 0x34567d;
-/// Calibrated the same way on the harbor's west spawn (the original's basin samples
-/// #0d5476 there, under its low-sun calibration in Look.luau).
-const HARBOR_WATER: u32 = 0x224d6e;
+/// The harbor's open basin, 15 m off a quay (`harbor_water.rs` shades the rest from
+/// it). Calibrated against the original's basin: 0x224d6e under Look.luau's low-sun
+/// calibration rendered (7,71,109) where the original's open water reads (22,88,125)
+/// and its lee (13,60,83), so it is lifted toward teal by about 15%.
+const HARBOR_WATER: u32 = 0x325e7e;
 const LAMP_LENS: u32 = 0xe8dcc0;
 /// The paint shader's dark link steel for track belts.
 const BELT_STEEL: u32 = 0x3b3934;
@@ -168,6 +170,12 @@ pub const VALUE_RANGE: f64 = 1.45;
 fn creek_water(material: &Material) -> bool {
     matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, params }
         if *name == "water" && params.first().is_some_and(|height| *height < -2.4))
+}
+
+/// The harbor's basin: water that is not the creek (vehicle paint is flat too).
+fn harbor_water(material: &Material) -> bool {
+    matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, .. } if *name == "water")
+        && !creek_water(material)
 }
 
 fn paint_mode(material: &Material) -> Option<PaintMode> {
@@ -462,6 +470,10 @@ fn grade_srgb(rgb: &mut [u8]) {
 /// its arena (`meadow_bake.wgsl`, 128 m on a 512-texel page).
 const MAX_HALVED_TEXEL: f64 = 0.25;
 
+/// How far round a far vertex the ground image's colour is gathered when hazing it
+/// (`haze`), metres: about the spacing of the valley mesh's vertices.
+const GROUND_MEAN_REACH: f64 = 4.0;
+
 fn halve(pixels: usize, rgb: &[u8]) -> (usize, Vec<u8>) {
     let half = pixels / 2;
     let mut out = Vec::with_capacity(half * half * 3);
@@ -507,6 +519,20 @@ fn apron_marking(material: &Material) -> bool {
     matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, params }
         if *name == "harbor-apron" && params.first() == Some(&3.0))
 }
+
+/// The harbor apron effect's mode (`ApronMode`, its one param) for `material`.
+fn apron_mode(material: &Material) -> Option<f32> {
+    match &material.effect {
+        sloppy_core::scene::Effect::Custom { name, params } if *name == "harbor-apron" => {
+            params.first().copied()
+        }
+        _ => None,
+    }
+}
+
+/// `ApronMode::Pad` and `ApronMode::Parapet`.
+const APRON_PAD: f32 = 8.0;
+const APRON_PARAPET: f32 = 11.0;
 
 /// Whether a ground material's colour is already in the ground image: the harbor
 /// apron's shader multiplies its concrete or asphalt colour in itself
@@ -861,6 +887,39 @@ impl Baker {
         }
     }
 
+    /// The mean linear colour image `image` shows round `at`, as shipped (graded): a
+    /// ground image's over `GROUND_MEAN_REACH` metres there, any other's over its opaque
+    /// texels.
+    pub fn image_mean(&self, image: u16, at: DVec3) -> DVec3 {
+        if let Some(tile) = self.ground.iter().find(|t| t.image == image) {
+            return crate::grade::hues(tile.mean_around(at.x, at.z, GROUND_MEAN_REACH));
+        }
+        let images = IMAGES.lock().unwrap();
+        let Some((_, _, shipped)) = images.get(image as usize - 1) else {
+            return DVec3::ONE;
+        };
+        let mut sum = DVec3::ZERO;
+        let mut weight = 0.0;
+        for texel in shipped.pixels.chunks_exact(shipped.channels) {
+            let alpha = if shipped.channels == 4 {
+                texel[3] as f64 / 255.0
+            } else {
+                1.0
+            };
+            sum += DVec3::new(
+                srgb_to_linear(texel[0] as f64 / 255.0),
+                srgb_to_linear(texel[1] as f64 / 255.0),
+                srgb_to_linear(texel[2] as f64 / 255.0),
+            ) * alpha;
+            weight += alpha;
+        }
+        if weight > 0.0 {
+            sum / weight
+        } else {
+            DVec3::ONE
+        }
+    }
+
     /// Bakes a ground mesh's triangles, each sampling the ground image under its
     /// centroid at world-planar UVs, tinted by the mesh's vertex colours unless the
     /// image carries them.
@@ -989,6 +1048,55 @@ impl Baker {
             }
             return;
         }
+        if apron_mode(material) == Some(APRON_PAD)
+            && mesh.colors.len() == count
+            && mesh.uvs.len() == count
+            && mesh.normals.len() == count
+        {
+            let first_index = out.indices.len();
+            let normals: Vec<DVec3> = mesh
+                .normals
+                .iter()
+                .map(|n| {
+                    (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                        .normalize_or_zero()
+                })
+                .collect();
+            let uvs: Vec<DVec2> = mesh
+                .uvs
+                .iter()
+                .map(|uv| DVec2::new(uv[0] as f64, uv[1] as f64))
+                .collect();
+            let teams: Vec<DVec3> = mesh
+                .colors
+                .iter()
+                .map(|c| DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64))
+                .collect();
+            crate::harbor_surfaces::bake_pad(
+                &positions,
+                &normals,
+                &uvs,
+                &teams,
+                hex_linear(material.color.0),
+                &indices,
+                mirrored,
+                out,
+            );
+            if material.side != sloppy_core::scene::Side::Front {
+                add_back_faces(out, first_index);
+            }
+            return;
+        }
+        if let Some(PaintMode::Flat(water)) = paint_mode(material)
+            && harbor_water(material)
+        {
+            let first_index = out.indices.len();
+            crate::harbor_water::bake(&positions, &indices, water, out);
+            if material.side != sloppy_core::scene::Side::Front {
+                add_back_faces(out, first_index);
+            }
+            return;
+        }
         if let Some(PaintMode::Paint { paint, trim }) = paint_mode(material)
             && let Some(alpha) = mesh.vertex_alpha()
             && mesh.colors.len() == count
@@ -1100,6 +1208,7 @@ impl Baker {
             .then(|| self.ground.iter().find(|t| t.contains(origin.x, origin.y)))
             .flatten()
             .map(|tile| tile.mean_around(origin.x, origin.y, TUFT_MEADOW_REACH));
+        let parapet = apron_mode(material) == Some(APRON_PARAPET);
         let instance_tint = tint.map_or(DVec3::ONE, |t| {
             DVec3::new(t[0] as f64, t[1] as f64, t[2] as f64)
         });
@@ -1118,6 +1227,11 @@ impl Baker {
             }
             if let Some(meadow) = meadow {
                 color = crate::ground::tuft_color(color, vertex, instance_tint, meadow, origin);
+            }
+            if parapet && let Some(n) = mesh.normals.get(i) {
+                let normal = (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                    .normalize_or_zero();
+                color = crate::harbor_surfaces::parapet_color(color, positions[i], normal);
             }
             match under.get(i) {
                 Some(&under) => crate::grade::hues_over(color + emissive, under),

@@ -214,9 +214,11 @@ local SUN_TINT = 0.5
 -- Pine Village's sun, 41 degrees up) does not see: under the harbor's 25-degree sun the
 -- apron's lit concrete and lanes came out at about half the original's light and greyer
 -- than its golden afternoon. Measured on the harbor's west spawn against the original's
--- frame from the same camera: extra exposure in stops, and the sun's tint share.
+-- frame from the same camera: extra exposure in stops, and the sun's tint share. At
+-- 0.6 stops and 0.8 the concrete still came out about 9% bright and less golden than
+-- the original's (red over blue 1.42 against 1.64).
 local LOW_SUN_CALIBRATION: { [string]: { stops: number, sunTint: number } } = {
-	Harbor = { stops = 0.6, sunTint = 0.8 },
+	Harbor = { stops = 0.5, sunTint = 0.9 },
 }
 -- Roblox's Atmosphere hazes a steep overhead view far more than its Density suggests:
 -- at the formula's value the field took a cool veil the original's frames lack.
