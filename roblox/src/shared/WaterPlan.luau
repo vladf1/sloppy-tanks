@@ -47,8 +47,9 @@ export type Fill = {
 -- web captures on the gameplay camera (roblox-critic round 4): the creek's open water
 -- reads #1c5b88 mid-stream and #285675 by the banks (the sky's blue over its deep
 -- green), the basin #14597a in open water and #064163 in the quays' lee. Terrain water
--- adds its own sky reflection on top of `color`, so the colours sit a little darker
--- than the captures and the reflectance stays moderate. The harbor's foam is a baked
+-- draws far lighter and more saturated than `color`, and adds its own sky reflection on
+-- top, so the colours sit well darker and greyer than the captures and the
+-- reflectance stays low; each map's pair is measured below. The harbor's foam is a baked
 -- see-through band `harbor_water.rs` lifts 0.12 m above the surface; its waves stay
 -- well under that so the swell never covers the foam.
 export type Look = {
@@ -61,20 +62,28 @@ export type Look = {
 
 WaterPlan.looks = {
 	Village = {
-		color = Color3.fromRGB(0x1f, 0x52, 0x74),
+		-- At 0x1f5274 and reflectance 0.35 the creek read #1e85ba from the overview
+		-- against the original's #26638c; deeper blues came out more saturated still
+		-- (0x0a2e4a read #013a73), so the creek takes a greyer colour: this pair reads
+		-- #236994 (roblox-critic round 4).
+		color = Color3.fromRGB(0x28, 0x48, 0x60),
 		-- Mostly opaque: the original's scatter colour hides the bed but for the
 		-- shallows, where the baked bank shows through.
 		transparency = 0.25,
-		reflectance = 0.35,
+		reflectance = 0.15,
 		-- `WaterSettings::creek`: a gentle 7 m ripple on a slower clock (0.65).
 		waveSize = 0.05,
 		waveSpeed = 6,
 	},
 	Harbor = {
-		color = Color3.fromRGB(0x10, 0x50, 0x70),
+		-- Terrain water draws far lighter and more saturated than its colour: at 0x105070
+		-- and reflectance 0.35 the basin read #286e92 (and #0683ab on the gameplay
+		-- camera) against the original's #145271. This pair reads #114a72 from the
+		-- overview (roblox-critic round 4).
+		color = Color3.fromRGB(0x0a, 0x2e, 0x4a),
 		-- Deep water: the original shows no bed through the basin.
 		transparency = 0.05,
-		reflectance = 0.35,
+		reflectance = 0.15,
 		-- `WaterSettings::harbor`: stronger normals and a shorter 4 m ripple; Roblox's
 		-- swell at 0.1 studs stays under the foam band.
 		waveSize = 0.1,

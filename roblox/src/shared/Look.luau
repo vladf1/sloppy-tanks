@@ -210,15 +210,23 @@ local SUN_CALIBRATION = 2.6
 -- ... and its colour (ColorShift_Top) tints far harder than the original's warm key,
 -- so it takes this share of the sun's hue (0 white, 1 the full colour).
 local SUN_TINT = 0.5
+-- ... and the whole frame still came out about a third of a stop dark against the
+-- original's: over Pine Village's overview its earth's median value was 0.54 against
+-- 0.62 and its meadows' 0.46 against 0.50. This many stops more put them at 0.61 and
+-- 0.53 (more washed the meadows out: tone mapping takes saturation as it brightens).
+local EXPOSURE_CALIBRATION = 0.25
 -- Roblox dims and cools its own sun as it sinks, which the calibration above (made under
 -- Pine Village's sun, 41 degrees up) does not see: under the harbor's 25-degree sun the
 -- apron's lit concrete and lanes came out at about half the original's light and greyer
 -- than its golden afternoon. Measured on the harbor's west spawn against the original's
 -- frame from the same camera: extra exposure in stops, and the sun's tint share. At
 -- 0.6 stops and 0.8 the concrete still came out about 9% bright and less golden than
--- the original's (red over blue 1.42 against 1.64).
+-- the original's (red over blue 1.42 against 1.64). The stops are on top of
+-- EXPOSURE_CALIBRATION, which this calibration predates: the harbor's total stays the
+-- 0.5 it was measured at (with the calibration in full its apron's warm concrete came
+-- out at median value 0.56 against the original's 0.46).
 local LOW_SUN_CALIBRATION: { [string]: { stops: number, sunTint: number } } = {
-	Harbor = { stops = 0.5, sunTint = 0.9 },
+	Harbor = { stops = 0.25, sunTint = 0.9 },
 }
 -- Roblox's Atmosphere hazes a steep overhead view far more than its Density suggests:
 -- at the formula's value the field took a cool veil the original's frames lack.
@@ -571,6 +579,9 @@ function Look.apply(mapId: string)
 	-- OutdoorAmbient carries the whole sky fill; Roblox's sky-derived fill would add a
 	-- second one.
 	Lighting.EnvironmentDiffuseScale = 0
+	-- Roblox's environment specular also carries much of the light in shade: without it a
+	-- roof slope facing away from the sun went from value 0.59 to 0.09. The leaf cards,
+	-- which it turned teal, get a rough material instead (MeshData `dress`).
 	Lighting.EnvironmentSpecularScale = SKY_REFLECTION * SKY_REFLECTION_CALIBRATION
 
 	-- Ground bounce (gpu/mod.rs `atmosphere_uniform` `bounce`): the ground fill's hue at
@@ -585,7 +596,9 @@ function Look.apply(mapId: string)
 	-- The output: exposure in stops; the filmic curve lands scene mid grey 0.18 on
 	-- display 0.26 (`TONE` mid), about where an ACES fit does, so Roblox's own tone
 	-- mapper stands in for it.
-	Lighting.ExposureCompensation = math.log(theme.exposure, 2) + lowSun.stops
+	Lighting.ExposureCompensation = math.log(theme.exposure, 2)
+		+ EXPOSURE_CALIBRATION
+		+ lowSun.stops
 
 	-- Aerial haze. The original's atmosphere replaces its linear fog, as Roblox's
 	-- Atmosphere does; thick haze takes the sky's horizon, thin haze away from the sun

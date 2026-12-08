@@ -384,6 +384,14 @@ local CUTOUT_TRANSPARENCY = 0.02
 -- (the exporter gives them the atlas's opaque copy) and cast theirs.
 local CUTOUTS_CAST_SHADOWS = false
 
+-- The cut-out cards' surface. Roblox's environment specular puts its blue sky on every
+-- SmoothPlastic face whatever its colour, and on the cards' backs, which the sun misses,
+-- it outweighed the leaves' own green: a close-up's broadleaf crown drew teal (median hue
+-- 164; the original's foliage sits at 56 to 90). Fabric, rough, takes little of it, and
+-- the crown draws green. (The environment specular stays on: it carries much of the
+-- light in shade, Look.luau.)
+local CUTOUT_MATERIAL = Enum.Material.Fabric
+
 -- Whether image `id` carries alpha (the exporter ships RGBA only for images that cut
 -- out, export-levels bake.rs `Baker::image`).
 local function cutsOut(id: number): boolean
@@ -480,8 +488,11 @@ function dress(group: Group, id: number, part: MeshPart, seeThrough: boolean)
 	part.CanTouch = false
 	part.Massless = true
 	part.Color = Color3.new(1, 1, 1)
-	part.Material = NativeMaterials.material(group.chunks[id].material)
-	part.CastShadow = not (imageId and cutsOut(imageId)) or CUTOUTS_CAST_SHADOWS
+	local cutout = imageId ~= nil and cutsOut(imageId)
+	part.Material = if cutout
+		then CUTOUT_MATERIAL
+		else NativeMaterials.material(group.chunks[id].material)
+	part.CastShadow = not cutout or CUTOUTS_CAST_SHADOWS
 	if seeThrough then
 		-- The harbor's foam over the terrain water: its vertices' opacity blends only on
 		-- a part Roblox draws as transparent, and foam casts no shadow.
