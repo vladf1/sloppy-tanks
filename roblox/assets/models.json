@@ -12,6 +12,54 @@
       "hash": "7a8676c75f9196e90f6ca8c7b208f13b5724ff2b09826c7f08504085549cf112",
       "bytes": 5789824,
       "version": "2"
+    },
+    "Cover_Harbor": {
+      "assetId": "124593156215386",
+      "hash": "0e1099b64267da9742c02b0225926f02357e8a2c0b3ec5d0ca4a7cbf69a3d75f",
+      "bytes": 1480384,
+      "version": "1"
+    },
+    "Cover_Neighborhood": {
+      "assetId": "89618513693704",
+      "hash": "55b9ddf685169676a09ebbb96d9462eceb338f50684129fa7c532e1d0c136b29",
+      "bytes": 36466580,
+      "version": "1"
+    },
+    "Cover_Quarry": {
+      "assetId": "107017263115800",
+      "hash": "6cdcf47a972a9744049cc887a796d3cabf98e49ff5c52817c69f23ae49541e84",
+      "bytes": 3226900,
+      "version": "1"
+    },
+    "Cover_Village": {
+      "assetId": "105194912490334",
+      "hash": "083f9e987722a77f329378a33e8ef087e146956b558eb3bade2e6442050326ca",
+      "bytes": 11657224,
+      "version": "1"
+    },
+    "Scenery_Harbor": {
+      "assetId": "82575652248154",
+      "hash": "4cbdf5cbe34ebef045aa1b2bd62378d17c217afcdea2746b93eec6e14d85f236",
+      "bytes": 8163984,
+      "version": "1"
+    },
+    "Scenery_Neighborhood": {
+      "assetId": "99846627303934",
+      "hash": "e7f3ab03dacfd046eb9e29a8ca7f9f3bbee6065be8269682b088ce080cdb5873",
+      "bytes": 22915236,
+      "version": "1"
+    },
+    "Scenery_Quarry": {
+      "assetId": "89495987233310",
+      "hash": "44547fb29761a4d9cf6e7da72c877fc8f741b290c4420cc612d1b632a969c36f",
+      "bytes": 16632944,
+      "version": "1"
+    },
+    "Scenery_Village": {
+      "assetId": "109829232727146",
+      "hash": "1e37d3ad2bb6791df7f8534d8c925b7b786575c6d95257f6e9ab262360c9cec1",
+      "bytes": 8731668,
+      "version": "1"
     }
   }
 }

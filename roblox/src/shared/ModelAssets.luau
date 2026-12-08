@@ -4,6 +4,14 @@
 -- A group listed here loads from Roblox instead of being built from MeshBytes.
 
 return {
+	Cover_Harbor = 124593156215386,
+	Cover_Neighborhood = 89618513693704,
+	Cover_Quarry = 107017263115800,
+	Cover_Village = 105194912490334,
 	Pickups = 82871828743258,
+	Scenery_Harbor = 82575652248154,
+	Scenery_Neighborhood = 99846627303934,
+	Scenery_Quarry = 89495987233310,
+	Scenery_Village = 109829232727146,
 	Tanks = 87890075714053,
 }
