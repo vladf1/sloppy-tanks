@@ -464,7 +464,7 @@ mod tests {
             assert!(!mesh.textures.contains(&material), "{name} on the apron");
         }
         let (mut n, mut darkest) = (0, f64::INFINITY);
-        for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+        for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
             if !images.contains(&mesh.textures[t]) {
                 continue;
             }
@@ -514,7 +514,9 @@ mod tests {
         // (x, z), with their colours.
         let near = |x: f64, z: f64, reach: f64| {
             mesh.indices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .enumerate()
                 .filter(|(t, _)| mesh.textures[*t] == 0)
                 .map(|(_, tri)| tri.iter().map(|&i| i as usize).collect::<Vec<_>>())
@@ -542,7 +544,9 @@ mod tests {
         let at = glam::DVec2::new(-53.0, 46.0);
         let lane: Vec<(f64, DVec3)> = mesh
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .enumerate()
             .filter(|(t, _)| mesh.textures[*t] == 0)
             .map(|(_, tri)| {
@@ -552,7 +556,9 @@ mod tests {
             })
             .zip(
                 mesh.indices
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .enumerate()
                     .filter(|(t, _)| mesh.textures[*t] == 0),
             )

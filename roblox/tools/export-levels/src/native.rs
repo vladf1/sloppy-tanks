@@ -323,7 +323,7 @@ mod tests {
         let tri = [corner(0.0, 0.0), corner(0.0, 10.0), corner(10.0, 0.0)];
         push_ground(tri, &native, |p| DVec3::splat(0.1 + p.x * 0.01), &mut out);
         let mut area = 0.0;
-        for t in out.indices.chunks_exact(3) {
+        for t in out.indices.as_chunks::<3>().0 {
             let [a, b, c] = [0, 1, 2].map(|k| out.positions[t[k] as usize]);
             area += (b - a).cross(c - a).length() / 2.0;
             let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));

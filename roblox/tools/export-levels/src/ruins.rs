@@ -148,7 +148,7 @@ impl Index {
             let mesh = &body.mesh;
             let mut low = DVec3::splat(f64::INFINITY);
             let mut high = DVec3::splat(f64::NEG_INFINITY);
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let corners = [
                     mesh.positions[tri[0] as usize],
                     mesh.positions[tri[1] as usize],
@@ -612,7 +612,9 @@ pub fn split_house(baker: &mut Baker, def: &CoverDef, mesh: &mut Baked) -> House
     let triangles: Vec<([u32; 3], u16)> = halving
         .mesh
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .zip(&halving.mesh.textures)
         .map(|(tri, &texture)| ([tri[0], tri[1], tri[2]], texture))
         .collect();
@@ -627,7 +629,7 @@ pub fn split_house(baker: &mut Baker, def: &CoverDef, mesh: &mut Baked) -> House
     halving.mesh.normals.extend(&floor.normals);
     halving.mesh.colors.extend(&floor.colors);
     halving.mesh.uvs.extend(&floor.uvs);
-    for (tri, &texture) in floor.indices.chunks_exact(3).zip(&floor.textures) {
+    for (tri, &texture) in floor.indices.as_chunks::<3>().0.iter().zip(&floor.textures) {
         owned.push((0, [tri[0] + base, tri[1] + base, tri[2] + base], texture));
     }
     // By body, stably: each body a run of every texture's triangles.
@@ -686,7 +688,7 @@ fn chunk_runs(mesh: &Baked, owners: &[usize]) -> Vec<Vec<(usize, usize)>> {
     for texture in textures {
         let mut runs: Vec<(usize, usize)> = Vec::new();
         let (mut triangles, mut vertices) = (0usize, std::collections::HashSet::new());
-        for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+        for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
             if mesh.textures[t] != texture {
                 continue;
             }
@@ -800,7 +802,7 @@ fn preview(dir: &Path, def: &CoverDef, mesh: &Baked, owners: &[usize]) {
         };
         let mut depth = vec![f64::NEG_INFINITY; SIZE * SIZE];
         let (ox, oy) = ((view % 2) * SIZE, (view / 2) * SIZE);
-        for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+        for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
             let p = [0, 1, 2].map(|k| mesh.positions[tri[k] as usize]);
             let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
             let shade = 0.35 + 0.65 * normal.dot(light).abs();

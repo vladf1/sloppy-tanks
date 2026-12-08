@@ -98,7 +98,7 @@ impl Baked {
     pub fn select(&self, keep: impl Fn(usize, DVec3) -> bool) -> Baked {
         let mut out = Baked::default();
         let mut remap: HashMap<u32, u32> = HashMap::new();
-        for (t, tri) in self.indices.chunks_exact(3).enumerate() {
+        for (t, tri) in self.indices.as_chunks::<3>().0.iter().enumerate() {
             if !keep(t, self.centroid(t)) {
                 continue;
             }
@@ -132,7 +132,7 @@ impl Baked {
         for texture in textures {
             let mut current = Baked::default();
             let mut remap: HashMap<u32, u32> = HashMap::new();
-            for (t, tri) in self.indices.chunks_exact(3).enumerate() {
+            for (t, tri) in self.indices.as_chunks::<3>().0.iter().enumerate() {
                 if self.textures[t] != texture {
                     continue;
                 }
@@ -453,7 +453,9 @@ const BLEED_SOURCE_ALPHA: u8 = 128;
 /// left black or grey, those texels drew the tree leaf atlas blue-grey.
 pub fn bleed(pixels: &mut [u8], width: usize, height: usize) {
     let mut known: Vec<bool> = pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|texel| texel[3] >= BLEED_SOURCE_ALPHA)
         .collect();
     if !known.contains(&true) {
@@ -609,7 +611,7 @@ const OPAQUE_ALPHA: u8 = 250;
 fn grade_srgb(rgb: &mut [u8]) {
     let decode = |b: u8| srgb_to_linear(b as f64 / 255.0);
     let encode = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
-    for p in rgb.chunks_exact_mut(3) {
+    for p in rgb.as_chunks_mut::<3>().0 {
         let graded = crate::grade::hues(DVec3::new(decode(p[0]), decode(p[1]), decode(p[2])));
         p.copy_from_slice(&[encode(graded.x), encode(graded.y), encode(graded.z)]);
     }
@@ -778,7 +780,7 @@ fn bake_creek(
 ) {
     let foam_color =
         (CREEK_FOAM * hex_linear(CREEK_WATER) / hex_linear(CREEK_SEEN)).min(DVec3::ONE);
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let corners = [tri[0], tri[1], tri[2]].map(|i| {
             let i = i as usize;
             crate::paint::Corner {
@@ -846,7 +848,9 @@ fn hazard_image() -> u16 {
 
 fn add_back_faces(out: &mut Baked, first_index: usize) {
     let back: Vec<u32> = out.indices[first_index..]
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|t| [t[0], t[2], t[1]])
         .collect();
     out.indices.extend(back);
@@ -1010,7 +1014,7 @@ impl Baker {
         let mut images = IMAGES.lock().unwrap();
         let (path, srgb, source) = &images[image as usize - 1];
         let mut pixels = Vec::with_capacity(source.width * source.height * 3);
-        for texel in source.pixels.chunks_exact(4) {
+        for texel in source.pixels.as_chunks::<4>().0 {
             pixels.extend_from_slice(&texel[..3]);
         }
         let twin = Image {
@@ -1042,7 +1046,7 @@ impl Baker {
                 (ground.pixels, ground.rgb.clone())
             };
             let mut mean = DVec3::ZERO;
-            for p in rgb.chunks_exact(3) {
+            for p in rgb.as_chunks::<3>().0 {
                 mean += DVec3::new(
                     srgb_to_linear(p[0] as f64 / 255.0),
                     srgb_to_linear(p[1] as f64 / 255.0),
@@ -1145,7 +1149,7 @@ impl Baker {
         };
         let vertex_colors = material.vertex_colors && mesh.colors.len() == count;
         let smooth = mesh.normals.len() == count && !material.flat_shading;
-        for tri in indices.chunks_exact(3) {
+        for tri in indices.as_chunks::<3>().0 {
             let corners = if mirrored {
                 [tri[0], tri[2], tri[1]]
             } else {
@@ -1507,7 +1511,7 @@ impl Baker {
             {
                 let (w, h, _) = texture.levels[0];
                 let mut footprint = vec![0.0f64; count];
-                for tri in indices.chunks_exact(3) {
+                for tri in indices.as_chunks::<3>().0 {
                     let (a, b, c) = (
                         uv(tri[0] as usize),
                         uv(tri[1] as usize),
@@ -1584,10 +1588,10 @@ impl Baker {
         });
         let roughness = material.roughness as f64;
         let color_of = |i: usize| {
-            if let Some(paint) = &paint {
-                if let Some(color) = paint.color(mesh.colors.get(i)) {
-                    return crate::grade::hues(color);
-                }
+            if let Some(paint) = &paint
+                && let Some(color) = paint.color(mesh.colors.get(i))
+            {
+                return crate::grade::hues(color);
             }
             let mut color = if sandstone {
                 let p = positions[i];
@@ -1627,7 +1631,7 @@ impl Baker {
 
         let first_index = out.indices.len();
         if flat {
-            for tri in indices.chunks_exact(3) {
+            for tri in indices.as_chunks::<3>().0 {
                 let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                 let (a, b, c) = (positions[i0], positions[i1], positions[i2]);
                 let mut normal = (b - a).cross(c - a).normalize_or_zero();
@@ -1658,7 +1662,7 @@ impl Baker {
                 out.colors.push(color_of(i));
                 out.uvs.push(vertex_uvs[i]);
             }
-            for tri in indices.chunks_exact(3) {
+            for tri in indices.as_chunks::<3>().0 {
                 let uvs = [0, 1, 2].map(|k| vertex_uvs[tri[k] as usize]);
                 out.textures.push(self.triangle_image(image, uvs));
                 if mirrored {
@@ -1695,7 +1699,7 @@ impl Baker {
         let tile = self.paint_tile(material);
         let livery = crate::paint::Livery { paint };
         let mode = PaintMode::Paint { paint, trim };
-        for tri in indices.chunks_exact(3) {
+        for tri in indices.as_chunks::<3>().0 {
             let order = if mirrored {
                 [tri[0], tri[2], tri[1]]
             } else {
@@ -1776,22 +1780,22 @@ impl Baker {
             return;
         }
         let world = node.world_matrix(parent);
-        if let Some(drawable) = &node.drawable {
-            if self.drawn(&drawable.material) {
-                match &drawable.instances {
-                    Some(instances) => {
-                        for instance in instances {
-                            self.bake_mesh(
-                                &drawable.mesh,
-                                &drawable.material,
-                                world * instance.matrix,
-                                instance.color,
-                                out,
-                            );
-                        }
+        if let Some(drawable) = &node.drawable
+            && self.drawn(&drawable.material)
+        {
+            match &drawable.instances {
+                Some(instances) => {
+                    for instance in instances {
+                        self.bake_mesh(
+                            &drawable.mesh,
+                            &drawable.material,
+                            world * instance.matrix,
+                            instance.color,
+                            out,
+                        );
                     }
-                    None => self.bake_mesh(&drawable.mesh, &drawable.material, world, None, out),
                 }
+                None => self.bake_mesh(&drawable.mesh, &drawable.material, world, None, out),
             }
         }
         for child in &node.children {

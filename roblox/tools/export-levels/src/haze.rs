@@ -352,7 +352,7 @@ impl Haze {
 /// where it has none) from its triangle's image and its position.
 pub fn apply(haze: &Haze, mesh: &mut Baked, under: impl Fn(u16, DVec3) -> DVec3) {
     let mut image_of = vec![0u16; mesh.positions.len()];
-    for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+    for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
         for &i in tri {
             image_of[i as usize] = mesh.textures[t];
         }

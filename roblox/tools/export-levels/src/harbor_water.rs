@@ -391,7 +391,7 @@ fn faces() -> (Faces, Faces) {
 pub fn bake(positions: &[DVec3], indices: &[u32], water: DVec3, out: &mut Baked) {
     let mut rectangles: Vec<[f64; 4]> = Vec::new();
     let mut height = 0.0;
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let corners = [0, 1, 2].map(|k| positions[tri[k] as usize]);
         height = corners[0].y;
         let lo = corners[0].min(corners[1]).min(corners[2]);
@@ -466,7 +466,7 @@ pub fn bake_foam(positions: &[DVec3], indices: &[u32], out: &mut Baked) {
         crate::grade::hues((FOAM_COLOR * (0.7 + 0.3 * sun().y) / light_up()).min(DVec3::ONE));
     let mut rectangles: Vec<[f64; 4]> = Vec::new();
     let mut height = 0.0;
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let corners = [0, 1, 2].map(|k| positions[tri[k] as usize]);
         height = corners[0].y;
         let lo = corners[0].min(corners[1]).min(corners[2]);

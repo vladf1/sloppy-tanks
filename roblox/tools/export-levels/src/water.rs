@@ -64,7 +64,9 @@ pub fn creek(scenery: &Node) -> (f64, Vec<CreekSample>) {
     let (positions, _) = world_mesh(node, parent);
     let height = positions[0].y;
     let samples = positions
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let centre = (pair[0] + pair[1]) / 2.0;
             CreekSample {
@@ -123,7 +125,9 @@ pub fn harbor(scenery: &Node) -> (f64, Vec<Rect>) {
     let height = positions[0].y;
     // `harbor_water_mesh` writes each quad as two triangles over four vertices.
     let rects = indices
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .map(|quad| {
             let mut rect = [
                 f64::INFINITY,

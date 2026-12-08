@@ -301,7 +301,7 @@ pub fn bake_pad(
     };
     let mut tops: Vec<[usize; 3]> = Vec::new();
     let mut emitted: Vec<([usize; 3], DVec3)> = Vec::new();
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let order = if mirrored {
             [tri[0], tri[2], tri[1]]
         } else {
@@ -767,7 +767,7 @@ mod tests {
     fn the_hazard_tile_is_striped() {
         let tile = hazard_stripes();
         let (mut yellow, mut black) = (0, 0);
-        for p in tile.pixels.chunks_exact(3) {
+        for p in tile.pixels.as_chunks::<3>().0 {
             if p[0] > 150 && u32::from(p[2]) * 5 < u32::from(p[0]) * 3 {
                 yellow += 1;
             } else if p[0] < 40 {
@@ -820,11 +820,13 @@ mod tests {
         paint_hazard(&mut out, 0, 99);
         let mut painted = 0;
         let mut kept_face_low = f64::INFINITY;
-        for (t, tri) in out
-            .textures
-            .iter()
-            .zip(out.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]))
-        {
+        for (t, tri) in out.textures.iter().zip(
+            out.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| [t[0], t[1], t[2]]),
+        ) {
             let ys = tri.map(|i| out.positions[i as usize].y);
             if *t == 99 {
                 painted += 1;
@@ -848,7 +850,7 @@ mod tests {
         assert!(
             out.textures
                 .iter()
-                .zip(out.indices.chunks_exact(3))
+                .zip(out.indices.as_chunks::<3>().0)
                 .any(|(t, tri)| *t == 7
                     && tri
                         .iter()

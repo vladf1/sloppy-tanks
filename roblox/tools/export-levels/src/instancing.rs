@@ -321,7 +321,7 @@ fn linear(c: DVec3) -> DVec3 {
 fn mean_color(mesh: &Baked, texture: u16) -> Option<DVec3> {
     let mut sum = DVec3::ZERO;
     let mut count = 0.0;
-    for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+    for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
         if mesh.textures[t] != texture {
             continue;
         }

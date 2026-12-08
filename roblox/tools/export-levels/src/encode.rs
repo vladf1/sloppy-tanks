@@ -164,7 +164,7 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
     let wide_normals = normals.values.len() > 256;
     let wide_colors = colors.values.len() > 256;
     let wide_uvs = uvs.values.len() > 256;
-    for (t, tri) in corners.chunks_exact(3).enumerate() {
+    for (t, tri) in corners.as_chunks::<3>().0.iter().enumerate() {
         for corner in tri {
             out.extend((corner.0 as u16).to_le_bytes());
         }
