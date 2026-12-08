@@ -53,8 +53,9 @@ local FIRE_ALPHA = 0.65
 -- same lumpy ball: its sunlit lumps and shaded folds become the bright billows and
 -- dark creases that split a fireball into lobes, where Roblox's fireball texture ran
 -- them together into one blob. The fire burns hottest at the ball's core and cools
--- out to its rim, so it fills FIRE_CARD of the card.
-local FIRE_CARD = 0.65
+-- out to its rim, so it fills FIRE_CARD of the card; at 0.65 the young lobes still
+-- merged into one ball half again as wide as the original's cluster.
+local FIRE_CARD = 0.5
 local FIRE_BRIGHTNESS = if PUFF_IMAGE then 1.2 else 3
 -- The textures' densest alpha, which a fully opaque particle or decal shows.
 local SMOKE_ALPHA = 0.33
@@ -79,6 +80,12 @@ local SMOKE_LAYERS = if PUFF_IMAGE then 1 else 4
 -- The baked puff's lighting comes from above, so its particles turn only a little;
 -- each takes one of the atlas's four billows at random, held for its life.
 local PUFF_TURN = 12
+-- puff.wgsl's erosion frays an ageing puff in from its rim, and the texture is baked
+-- fresh, so a particle shrinks instead: the radius holding half a puff's ink falls
+-- to about 1 - 0.85 erosion of a fresh one's (0.49 at erosion 0.6) while the ink
+-- left inside it stays as dense (integrated over the shader's noise). Drawn at full
+-- size, old billows piled into one heavy dome over the wreck.
+local ERODED_REACH = 0.85
 -- A puff of radius r fills to its rim at about 0.87 r (the puff shader's rim); the
 -- cloud texture's density reaches 0.75 of its half-width. A fire lobe draws 0.7 as wide
 -- as the puff: the fireball texture's soft edge stands in for the puff's rim, and
@@ -609,7 +616,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 	local sizes, sootAlpha, sootColors = {}, {}, {}
 	local fireSizes, fireAlpha, fireColors = {}, {}, {}
 	local fiery = slot.fire ~= nil
-	local lastSize = 0.01
+	local lastSize, lastFrayed = 0.01, 1
 	for k, share in KEYS do
 		-- Just inside both ends of its life, where the puff is still defined; the last
 		-- key shows it thinned to nothing.
@@ -619,7 +626,11 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		lastSize = radius
 		local size = 2 * radius * PUFF_RIM * M / PARTICLE_SPAN
 		-- The baked puff fills its card as the shader's does its quad (corners at ±r).
-		local sootSize = if PUFF_IMAGE then 2 * radius * M / PARTICLE_SPAN else size / SMOKE_REACH
+		local frayed = if p and PUFF_IMAGE then 1 - ERODED_REACH * p.erosion else lastFrayed
+		lastFrayed = frayed
+		local sootSize = if PUFF_IMAGE
+			then 2 * radius * frayed * M / PARTICLE_SPAN
+			else size / SMOKE_REACH
 		local cover = if p and fiery then BlastLook.fireCover(p.heat) else 0
 		local smoke = if p then p.color else { 0, 0, 0 }
 		local glow = if p then p.underglow * UNDERGLOW_SHARE else 0

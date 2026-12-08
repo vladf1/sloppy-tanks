@@ -462,6 +462,8 @@ export type Puff = {
 	heat: number,
 	color: { number },
 	underglow: number,
+	-- How far the puff has frayed in from its rim (puff.wgsl's erosion, 0..1).
+	erosion: number,
 }
 
 -- When (blast seconds) a puff starts and how long it lasts, by group and index (1..).
@@ -560,6 +562,7 @@ function BlastLook.lobe(b: Blast, j: number, t: number): Puff?
 		heat = heat,
 		color = scaled(linear(blastLook.smoke), 0.42 + 0.75 * pale),
 		underglow = math.min(heat / 0.45, 1) * 0.85,
+		erosion = math.max(smoothstep(sootAge, 0, 1.4 + 0.6 * r3) * 0.85, 0.25 * (1 - fire)),
 	}
 end
 
@@ -602,6 +605,7 @@ function BlastLook.column(b: Blast, j: number, t: number): Puff?
 		heat = 0,
 		color = scaled(linear(blastLook.smoke), 0.85 + 0.3 * r3),
 		underglow = fire * (1 - smoothstep(age, 0.2, 1.4)),
+		erosion = smoothstep(age, life * 0.25, life) * 0.85,
 	}
 end
 
@@ -631,6 +635,7 @@ function BlastLook.skirt(b: Blast, j: number, t: number): Puff?
 		heat = 0,
 		color = scaled(b.dust, 0.8 + 0.25 * r2),
 		underglow = 0,
+		erosion = smoothstep(age, 0.2, ends) * 0.9,
 	}
 end
 
@@ -659,6 +664,7 @@ function BlastLook.jet(b: Blast, j: number, t: number): Puff?
 		heat = heat,
 		color = scaled(linear(b.look.smoke), 0.7),
 		underglow = 0,
+		erosion = (1 - smoothstep(heat, 0.3, 1.2)) * 0.8,
 	}
 end
 
@@ -687,6 +693,7 @@ function BlastLook.billow(b: Blast, j: number, t: number): Puff?
 		heat = heat,
 		color = scaled(linear(TANK_SMOKE), 0.6),
 		underglow = math.min(heat / 0.45, 1) * 0.8,
+		erosion = smoothstep(age, 0.4, BlastLook.BURNOUT_LIFETIME) * 0.8,
 	}
 end
 
@@ -713,6 +720,7 @@ function BlastLook.exhaust(b: Blast, j: number, t: number): Puff?
 		heat = 0,
 		color = linear(TANK_SMOKE),
 		underglow = 0.6 * math.exp(-age * 3),
+		erosion = smoothstep(t, 1.0, 2.7) * 0.8,
 	}
 end
 
