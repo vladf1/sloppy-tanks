@@ -416,52 +416,305 @@ local function sink(model: Model, root: BasePart)
 	):Play()
 end
 
--- A destroyed tank's model becomes a wreck: anchored, scorched, its turret thrown. It
--- lies burning for the original's rest (WreckFire.WRECK_REST), then sinks away; the
--- clients' fires read when from `WreckEnds` (server time).
-local function wreck(model: Model)
+-- How a destroyed tank comes apart (crates/core's sim/wrecks.rs `break_tank`): one
+-- death in five is a quiet burnout whose hull holds and only hops; the rest break up,
+-- the heavy hull shoved a little one way and the turret (with its gun, or the gun
+-- apart in DETACHED_GUN of them) thrown WRECK_SEPARATION metres the other, mostly along
+-- x so the pieces part across the overhead view, a quarter of turrets flung high by
+-- the ammunition cooking off. Metres, seconds and radians.
+local WRECK_SEPARATION = { 2.5, 5.0 }
+local HULL_SHOVE = 0.35
+local GUN_DROP = 2.0
+local THROW_ANGLE = 0.45
+local DETACHED_GUN = 0.4
+local COOK_OFF_CHANCE = 0.25
+-- Peak heights a breakup lifts the hull, the turret and a cooked-off turret: tens of
+-- tonnes jump, they do not fly; a burnout's hop.
+local HULL_PEAK = { 0.5, 1.2 }
+local TURRET_PEAK = { 1.5, 3.0 }
+local COOK_OFF_PEAK = { 3.4, 5.0 }
+local BURNOUT_HOP = 0.35
+-- Spin of a thrown turret or gun (rad/s) about a random axis; the hull turns at
+-- HULL_SPIN of it and tips at HULL_TIP of that, landing on its tracks a little askew. A
+-- burnout's hull rocks forward or back at BURNOUT_PITCH.
+local PIECE_SPIN = { 4.0, 8.0 }
+local HULL_SPIN = 0.2
+local HULL_TIP = 0.35
+local BURNOUT_PITCH = 0.85
+-- Where a landing blocked by cover looks next (m), in turn.
+local CLEAR_LANDINGS = {
+	{ 2.5, 0 },
+	{ -2.5, 0 },
+	{ 0, 2.5 },
+	{ 0, -2.5 },
+	{ 4, 4 },
+	{ -4, 4 },
+	{ 4, -4 },
+	{ -4, -4 },
+}
+-- A landing keeps this far (m) from cover and from the arena's edge.
+local LANDING_CLEARANCE = 1.5
+local LANDING_EDGE = 3
+-- The original's gravity (simulation_rules.rs GRAVITY, m/s²), lighter than Roblox's: a
+-- wreck piece carries a lift making up the difference while it flies.
+local WRECK_GRAVITY = 22
+local LANDED_HEIGHT = 0.3
+-- A landed piece rests once slower than this (m/s), or this long (s) after its flight
+-- should have ended, and is then anchored where it lies.
+local SETTLE_SPEED = 0.4
+local SETTLE_GRACE = 1.5
+local SETTLE_POLL = 0.1
+-- Wreck steel grips the ground (the live hull is frictionless for its tracks' mover).
+local WRECK_FRICTION = 0.8
+-- A whole hull (a burnout's) rests longer than a broken one (WHOLE_WRECK_REST).
+local WHOLE_WRECK_REST = 11
+-- A wreck's paint is scorched: soot over most of it with only a trace of the team's
+-- colour left (wreck_model.rs's scorched paint, the presentation darkening it).
+local SOOT = Color3.fromRGB(46, 43, 40)
+local SCORCH = 0.62
+
+-- The match's stand-in seed for which deaths are burnouts (WreckFire.burnout).
+local DESTRUCTION_SEED = Random.new():NextInteger(0, 0x7fffffff)
+-- A check may force the next death's style ("burnout" or "breakup").
+Tanks.forcedDeath = nil :: string?
+
+local throwRandom = Random.new()
+local function between(range: { number }): number
+	return throwRandom:NextNumber(range[1], range[2])
+end
+
+local landingQuery = OverlapParams.new()
+landingQuery.FilterType = Enum.RaycastFilterType.Include
+
+-- Whether a piece landing at (x, z) metres would land on solid cover.
+local function landingBlocked(x: number, z: number): boolean
+	if not Arena.folder then
+		return false
+	end
+	landingQuery.FilterDescendantsInstances = { Arena.folder }
+	local box = CFrame.new(x * M, 2 * M, z * M)
+	local reach = 2 * LANDING_CLEARANCE * M
+	for _, part in workspace:GetPartBoundsInBox(box, Vector3.new(reach, 3 * M, reach), landingQuery) do
+		if part.CanCollide and part.CollisionGroup ~= "Debris" then
+			return true
+		end
+	end
+	return false
+end
+
+-- Where a piece aimed at (x, z) metres lands: inside the arena, clear of cover.
+local function landing(x: number, z: number): (number, number)
+	local edge = Arena.half() / M - LANDING_EDGE
+	x, z = math.clamp(x, -edge, edge), math.clamp(z, -edge, edge)
+	if not landingBlocked(x, z) then
+		return x, z
+	end
+	for _, offset in CLEAR_LANDINGS do
+		local nx = math.clamp(x + offset[1], -edge, edge)
+		local nz = math.clamp(z + offset[2], -edge, edge)
+		if not landingBlocked(nx, nz) then
+			return nx, nz
+		end
+	end
+	return x, z
+end
+
+-- Free `root`'s assembly to fly under the original's gravity; returns the lift.
+local function release(root: BasePart): VectorForce
+	root.Anchored = false
+	pcall(function()
+		root:SetNetworkOwner(nil)
+	end)
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "WreckLift"
+	attachment.Parent = root
+	local lift = Instance.new("VectorForce")
+	lift.Name = "WreckLift"
+	lift.Attachment0 = attachment
+	lift.RelativeTo = Enum.ActuatorRelativeTo.World
+	lift.ApplyAtCenterOfMass = true
+	lift.Force = Vector3.new(0, root.AssemblyMass * (workspace.Gravity - WRECK_GRAVITY * M), 0)
+	lift.Parent = root
+	return lift
+end
+
+-- Throw `root`'s assembly to land at (x, z) metres on ground `ground` (studs) after
+-- rising `peak` metres, spinning at `spin` (rad/s, world); returns its flight time (s).
+local function throw(
+	root: BasePart,
+	x: number,
+	z: number,
+	peak: number,
+	spin: Vector3,
+	ground: number
+): number
+	local start = root.Position / M
+	-- It comes down to rest about LANDED_HEIGHT over the ground (`break_tank`'s 0.3).
+	local drop = math.max(start.Y - ground / M - LANDED_HEIGHT, 0)
+	local vy = math.sqrt(2 * WRECK_GRAVITY * peak)
+	local flight = (vy + math.sqrt(vy * vy + 2 * WRECK_GRAVITY * drop)) / WRECK_GRAVITY
+	root.AssemblyLinearVelocity = Vector3.new((x - start.X) / flight, vy, (z - start.Z) / flight)
+		* M
+	root.AssemblyAngularVelocity = spin
+	return flight
+end
+
+-- A random axis on the sphere (cartwheels and barrel rolls as often as yaw spins),
+-- `rate` rad/s about it, its tip about the horizontal axes scaled by `tip`.
+local function tumble(rate: number, tip: number): Vector3
+	local axisY = throwRandom:NextNumber(-1, 1)
+	local azimuth = throwRandom:NextNumber(0, 2 * math.pi)
+	local radius = math.sqrt(1 - axisY * axisY)
+	return Vector3.new(
+		radius * math.cos(azimuth) * rate * tip,
+		axisY * rate,
+		radius * math.sin(azimuth) * rate * tip
+	)
+end
+
+-- Once `root` has flown `flight` seconds and come to rest, drop its lift and anchor it
+-- where it lies.
+local function settle(root: BasePart, lift: VectorForce, flight: number)
+	task.spawn(function()
+		local started = os.clock()
+		task.wait(flight)
+		while root.Parent and not root.Anchored do
+			local slow = root.AssemblyLinearVelocity.Magnitude / M < SETTLE_SPEED
+				and root.AssemblyAngularVelocity.Magnitude < SETTLE_SPEED
+			if slow or os.clock() - started > flight + SETTLE_GRACE then
+				root.Anchored = true
+				break
+			end
+			task.wait(SETTLE_POLL)
+		end
+		local at = lift.Attachment0
+		lift:Destroy()
+		if at then
+			at:Destroy()
+		end
+	end)
+end
+
+-- Make `part` (a turret or gun) a loose wreck piece of its own.
+local function loosen(part: BasePart)
+	part.Massless = false
+	part.CanCollide = true
+	part.CollisionGroup = "Debris"
+end
+
+-- Split the gun off `turret`: its stand-in and the original's barrel pieces welded to
+-- the turret are welded to the gun instead. Returns the gun, or nil.
+local function detachGun(model: Model, turret: BasePart): BasePart?
+	local gun = model:FindFirstChild("Barrel") :: BasePart?
+	if not gun then
+		return nil
+	end
+	for _, child in gun:GetChildren() do
+		if child:IsA("WeldConstraint") then
+			child:Destroy()
+		end
+	end
+	for _, part in model:GetChildren() do
+		if part:IsA("BasePart") and (part.Name == "barrel" or part.Name == "muzzle") then
+			local weld = part:FindFirstChildOfClass("WeldConstraint")
+			if weld and weld.Part0 == turret then
+				weld.Part0 = gun
+			end
+		end
+	end
+	loosen(gun)
+	return gun
+end
+
+-- A destroyed tank's model becomes a wreck (`break_tank`): scorched, and broken up or
+-- hopping whole as above. Each piece lands, rests for the original's WRECK_REST (a
+-- whole hull WHOLE_WRECK_REST), then sinks away; the clients' fires read when from
+-- `WreckEnds` (server time).
+local function wreck(model: Model, burnout: boolean)
 	local hull = model.PrimaryPart
 	for _, child in model:GetDescendants() do
 		if child:IsA("BasePart") then
 			child.CanQuery = false
 			if child.Name ~= "Hull" then
-				child.Color = child.Color:Lerp(Color3.fromRGB(28, 26, 24), 0.75)
+				child.Color = child.Color:Lerp(SOOT, SCORCH)
 			end
 		elseif child:IsA("Constraint") then
 			child:Destroy()
 		end
 	end
 	model:SetAttribute("Wreck", true)
+	model:SetAttribute("Burnout", burnout)
+	local pieces: { BasePart } = {}
+	local longest = 0
 	if hull then
-		hull.Anchored = true
-		local joint = hull:FindFirstChild("TurretJoint")
+		local props = hull.CustomPhysicalProperties
+		hull.CustomPhysicalProperties =
+			PhysicalProperties.new(if props then props.Density else 1, WRECK_FRICTION, 0, 1, 1)
+		local origin = hull.Position / M
+		local velocity = hull.AssemblyLinearVelocity / M
+		local ground = hull.Position.Y - hull.Size.Y / 2
 		local turret = model:FindFirstChild("Turret") :: BasePart?
-		if joint and turret then
+		local joint = hull:FindFirstChild("TurretJoint")
+		if burnout or not turret or not joint then
+			-- The ammunition goes inside: a jolt, not a launch.
+			local hop = BURNOUT_HOP + throwRandom:NextInteger(0, 2) * 0.08
+			local pitch = if throwRandom:NextNumber() < 0.5 then BURNOUT_PITCH else -BURNOUT_PITCH
+			local lift = release(hull)
+			local x, z = origin.X + velocity.X * 0.2, origin.Z + velocity.Z * 0.2
+			local spin = hull.CFrame.RightVector * pitch + Vector3.yAxis * pitch * 0.15
+			local flight = throw(hull, x, z, hop, spin, ground)
+			settle(hull, lift, flight)
+			table.insert(pieces, hull)
+			longest = flight + WHOLE_WRECK_REST - WreckFire.WRECK_REST
+		else
 			joint:Destroy()
-			-- The turret pops off with its barrel and hatch still welded to it.
-			turret.Massless = false
-			turret.CanCollide = true
-			turret.CollisionGroup = "Debris"
-			turret.AssemblyLinearVelocity =
-				Vector3.new((math.random() - 0.5) * 6 * M, 9 * M, (math.random() - 0.5) * 6 * M)
-			turret.AssemblyAngularVelocity = Vector3.new(
-				math.random() - 0.5,
-				math.random() - 0.5,
-				math.random() - 0.5
-			) * 10
+			loosen(turret)
+			local gun = if throwRandom:NextNumber() < DETACHED_GUN
+				then detachGun(model, turret)
+				else nil
+			local separation = between(WRECK_SEPARATION)
+			local angle = throwRandom:NextNumber(-THROW_ANGLE, THROW_ANGLE)
+			local high = throwRandom:NextNumber() < COOK_OFF_CHANCE
+			local throwX, throwZ = math.cos(angle), math.sin(angle)
+			local function send(
+				root: BasePart,
+				side: number,
+				drop: number,
+				peak: number,
+				spin: Vector3
+			)
+				local x, z = landing(
+					origin.X + side * separation * throwX,
+					origin.Z + side * separation * throwZ - drop
+				)
+				local lift = release(root)
+				local flight = throw(root, x, z, peak, spin, ground)
+				settle(root, lift, flight)
+				table.insert(pieces, root)
+				longest = math.max(longest, flight)
+			end
+			local turretPeak = if high then COOK_OFF_PEAK else TURRET_PEAK
+			send(
+				hull,
+				-HULL_SHOVE,
+				0,
+				between(HULL_PEAK),
+				tumble(between(PIECE_SPIN) * HULL_SPIN, HULL_TIP)
+			)
+			send(turret, 1, 0, between(turretPeak), tumble(between(PIECE_SPIN), 1))
+			if gun then
+				send(gun, 1, GUN_DROP, between(turretPeak), tumble(between(PIECE_SPIN), 1))
+			end
 		end
 	end
-	model:SetAttribute(
-		"WreckEnds",
-		workspace:GetServerTimeNow() + WreckFire.WRECK_REST + WreckFire.CLEANUP_SECONDS
-	)
-	task.delay(WreckFire.WRECK_REST, function()
+	local rest = longest + WreckFire.WRECK_REST
+	model:SetAttribute("WreckEnds", workspace:GetServerTimeNow() + rest + WreckFire.CLEANUP_SECONDS)
+	task.delay(rest, function()
 		if not model.Parent then
 			return
 		end
-		for _, name in { "Hull", "Turret" } do
-			local piece = model:FindFirstChild(name)
-			if piece and piece:IsA("BasePart") then
+		for _, piece in pieces do
+			if piece.Parent then
 				sink(model, piece)
 			end
 		end
@@ -496,9 +749,14 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 		killerBot = killer and killer.isBot,
 		victimBot = victim.isBot,
 	})
-	-- The hull blowing up tears the buildings beside it (damage.rs, the death structure
-	-- blast): a watchtower's leg, a cottage's wall.
-	if Tanks.position(victim) then
+	-- A quiet burnout's hull holds (`tank_burnout`); only a breakup's blast tears the
+	-- buildings beside it (damage.rs, the death structure blast): a watchtower's leg, a
+	-- cottage's wall.
+	local forced = Tanks.forcedDeath
+	local burnout = if forced
+		then forced == "burnout"
+		else WreckFire.burnout(DESTRUCTION_SEED, victim.id, victim.deaths)
+	if Tanks.position(victim) and not burnout then
 		Arena.blastBuildings(position, "Death", 1, { owner = killer, weapon = "Death" })
 	end
 	-- The clients' fire follows the wreck the model becomes.
@@ -508,6 +766,7 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 		position = position,
 		team = victim.team,
 		model = model,
+		burnout = burnout,
 	})
 	if victim.player then
 		Hurt:FireClient(victim.player, { died = true, killer = killer and killer.name })
@@ -515,7 +774,7 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 	victim.model = nil
 	if model then
 		model:SetAttribute("Health", 0)
-		wreck(model)
+		wreck(model, burnout)
 	end
 	if Tanks.onKill then
 		Tanks.onKill(victim, killer)

@@ -69,6 +69,29 @@ WreckFire.WRECK_REST = 9
 WreckFire.CLEANUP_SECONDS = 1
 WreckFire.DIE_DOWN_SECONDS = 1.5
 
+-- `a × b` wrapped to 32 bits, as Rust's `wrapping_mul` on the bits (`a`, `b` < 2^32).
+local function mul32(a: number, b: number): number
+	local low = bit32.band(a, 0xffff) * b
+	local high = bit32.band(bit32.rshift(a, 16) * b, 0xffff)
+	return bit32.band(low + bit32.lshift(high, 16), 0xffffffff)
+end
+
+-- The stable cosmetic hash a destroyed tank's aftermath is chosen by
+-- (tank_destruction.rs `destruction_hash`), from the match `seed` (32 bits), the tank's
+-- id and its deaths; it draws nothing from any random stream.
+function WreckFire.destructionHash(seed: number, id: number, deaths: number): number
+	local hash = bit32.bxor(seed, mul32(id, 0x9e3779b1), mul32(deaths, 0x85ebca6b))
+	hash = mul32(bit32.bxor(hash, bit32.rshift(hash, 16)), 0x7feb352d)
+	hash = mul32(bit32.bxor(hash, bit32.rshift(hash, 15)), 0x846ca68b)
+	return bit32.bxor(hash, bit32.rshift(hash, 16))
+end
+
+-- Whether this death is a quiet burnout rather than a violent breakup (`tank_burnout`):
+-- one in five.
+function WreckFire.burnout(seed: number, id: number, deaths: number): boolean
+	return WreckFire.destructionHash(seed, id, deaths) % 5 == 0
+end
+
 -- `geometry::math::smoothstep(x, min, max)`.
 function WreckFire.smoothstep(x: number, min: number, max: number): number
 	if x <= min then

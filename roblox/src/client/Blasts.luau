@@ -23,6 +23,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BlastLook = require(Shared.BlastLook)
 local Config = require(Shared.Config)
 
+local BlastDebris = require(script.Parent.BlastDebris)
 local GroundHeight = require(script.Parent.GroundHeight)
 
 local M = Config.M
@@ -152,6 +153,25 @@ local SHOCK_HOT = { 1.6, 0.75, 0.28 }
 -- How strongly fire lights the smoke over it from below, averaged over the puff (its
 -- lower half, through the noise).
 local UNDERGLOW_SHARE = 0.25
+-- Sparks leave the fire up and out (sparks.rs `burst` lifts their heading by 0.4 to 1
+-- of the burst's lift over its random bearing: 20 to 90 degrees up) and embers more
+-- steeply. A spark draws as wide as its width over the glow texture's visible heart,
+-- a little wider than the original's 1 px streaks would be at this camera, squashed
+-- along its flight into a streak, and HDR-bright like the original's additive pool.
+local SPARK_SPREAD = Vector2.new(70, 70)
+local EMBER_SPREAD = Vector2.new(45, 45)
+local GLOW_SPREAD_CORE = 0.6
+local SPARK_WIDEN = 1.5
+local SPARK_SQUASH = -1.6
+local SPARK_BRIGHTNESS = 3
+-- Flame tongues per blast (a cook-off's two up the turret ring) and their brightness.
+local TONGUES = 2
+local TONGUE_BRIGHTNESS = 2
+-- A tongue's beam starts this share of its length below its base, narrows to this
+-- share of its width at the tip, and its glow is this dense at full strength.
+local TONGUE_ROOT = 0.2
+local TONGUE_TAPER = 0.45
+local TONGUE_DENSITY = 1
 
 local function color3(linearColor: { number }): Color3
 	local r, g, b = BlastLook.toSrgb(linearColor)
@@ -192,6 +212,16 @@ type Rig = {
 	glowAt: Attachment,
 	flash: ParticleEmitter,
 	bloom: ParticleEmitter,
+	sparksAt: Attachment,
+	sparks: ParticleEmitter,
+	embersAt: Attachment,
+	embers: ParticleEmitter,
+	-- This blast's sparks and embers, and how many are still to leave the fire.
+	sparkCount: number,
+	emberCount: number,
+	sparksLeft: number,
+	embersLeft: number,
+	tongues: { Tongue },
 	lightAt: Attachment,
 	light: PointLight,
 	ring: Part,
@@ -256,6 +286,98 @@ local function emitter(parent: Instance, texture: string, lit: boolean): Particl
 	return e
 end
 
+-- A fiery blast's sparks or embers (`burst`): streaks of hot metal that leave the
+-- fire, arc down and cool to deep red, or embers that ride the fire's heat up,
+-- flickering as they die. Their count and speed are set per blast.
+local function sparkEmitter(
+	parent: Instance,
+	burst: BlastLook.Burst,
+	ember: boolean
+): ParticleEmitter
+	local e = Instance.new("ParticleEmitter")
+	e.Enabled = false
+	e.Texture = GLOW_TEXTURE
+	e.EmissionDirection = Enum.NormalId.Top
+	e.SpreadAngle = if ember then EMBER_SPREAD else SPARK_SPREAD
+	e.Lifetime = NumberRange.new(burst.life[1], burst.life[2])
+	e.Acceleration = Vector3.new(0, -burst.gravity * M, 0)
+	e.Drag = burst.drag
+	e.LightEmission = 1
+	e.LightInfluence = 0
+	e.Brightness = SPARK_BRIGHTNESS
+	-- A hot spark draws as a streak along its flight; an ember as a fleck.
+	e.Orientation = if ember
+		then Enum.ParticleOrientation.FacingCamera
+		else Enum.ParticleOrientation.VelocityParallel
+	e.Rotation = NumberRange.new(0)
+	local width = burst.width * SPARK_WIDEN * M
+	local sizes, alphas, colors = {}, {}, {}
+	for i = 0, 6 do
+		local k = i / 6
+		local fade = 1 - k
+		table.insert(
+			sizes,
+			NumberSequenceKeypoint.new(k, width * (0.5 + 0.5 * fade) / GLOW_SPREAD_CORE)
+		)
+		local flicker = if ember then (if i % 2 == 0 then 1 else 0.55) else 1
+		table.insert(
+			alphas,
+			NumberSequenceKeypoint.new(k, if i == 6 then 1 else 1 - math.sqrt(fade) * flicker)
+		)
+		local c = burst.color
+		table.insert(
+			colors,
+			ColorSequenceKeypoint.new(
+				k,
+				color3(BlastLook.toneMap({
+					c[1],
+					c[2] * (0.4 + 0.6 * fade),
+					c[3] * (0.1 + 0.9 * fade * fade),
+				}))
+			)
+		)
+	end
+	e.Size = NumberSequence.new(sizes)
+	e.Transparency = NumberSequence.new(alphas)
+	e.Color = ColorSequence.new(colors)
+	if not ember then
+		e.Squash = NumberSequence.new(SPARK_SQUASH)
+	end
+	e.Parent = parent
+	return e
+end
+
+type Tongue = { beam: Beam, base: Attachment, tip: Attachment }
+
+-- A flame tongue: a camera-facing beam from its base up to its tip, white-hot at the
+-- root and orange where it frays out.
+local function makeTongue(anchor: Part): Tongue
+	local base = Instance.new("Attachment")
+	base.Parent = anchor
+	local tip = Instance.new("Attachment")
+	tip.Parent = anchor
+	local beam = Instance.new("Beam")
+	beam.Enabled = false
+	beam.Texture = GLOW_TEXTURE
+	beam.TextureMode = Enum.TextureMode.Stretch
+	beam.TextureLength = 1
+	beam.FaceCamera = true
+	beam.LightEmission = 1
+	beam.LightInfluence = 0
+	beam.Brightness = TONGUE_BRIGHTNESS
+	beam.Segments = 4
+	beam.Attachment0 = base
+	beam.Attachment1 = tip
+	local white = color3(BlastLook.toneMap(BlastLook.JET_COLOR))
+	beam.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, white),
+		ColorSequenceKeypoint.new(0.45, color3(BlastLook.toneMap(BlastLook.fireRamp(1.2)))),
+		ColorSequenceKeypoint.new(1, color3(BlastLook.toneMap(BlastLook.fireRamp(0.5)))),
+	})
+	beam.Parent = anchor
+	return { beam = beam, base = base, tip = tip }
+end
+
 local function makeRig(): Rig
 	local anchor = flatPart("Blast")
 	anchor.Size = Vector3.new(0.2, 0.2, 0.2)
@@ -286,6 +408,7 @@ local function makeRig(): Rig
 	add("column", BlastLook.SMOKE_PUFFS, false)
 	add("skirt", BlastLook.SKIRT_PUFFS, false)
 	add("jet", BlastLook.JET_PUFFS, true)
+	add("billow", BlastLook.BILLOW_PUFFS, true)
 	local glowAt = Instance.new("Attachment")
 	glowAt.Parent = anchor
 	local flash = emitter(glowAt, GLOW_TEXTURE, false)
@@ -294,6 +417,16 @@ local function makeRig(): Rig
 	local bloom = emitter(glowAt, GLOW_TEXTURE, false)
 	bloom.LightEmission = 1
 	bloom.RotSpeed = NumberRange.new(0)
+	local sparksAt = Instance.new("Attachment")
+	sparksAt.Parent = anchor
+	local sparks = sparkEmitter(sparksAt, BlastLook.BLAST_SPARKS, false)
+	local embersAt = Instance.new("Attachment")
+	embersAt.Parent = anchor
+	local embers = sparkEmitter(embersAt, BlastLook.EMBERS, true)
+	local tongues = {}
+	for _ = 1, TONGUES do
+		table.insert(tongues, makeTongue(anchor))
+	end
 	local lightAt = Instance.new("Attachment")
 	lightAt.Parent = anchor
 	local light = Instance.new("PointLight")
@@ -319,6 +452,15 @@ local function makeRig(): Rig
 		glowAt = glowAt,
 		flash = flash,
 		bloom = bloom,
+		sparksAt = sparksAt,
+		sparks = sparks,
+		embersAt = embersAt,
+		embers = embers,
+		sparkCount = 0,
+		emberCount = 0,
+		sparksLeft = 0,
+		embersLeft = 0,
+		tongues = tongues,
 		lightAt = lightAt,
 		light = light,
 		ring = ring,
@@ -356,12 +498,34 @@ local PUFFS = {
 	column = BlastLook.column,
 	skirt = BlastLook.skirt,
 	jet = BlastLook.jet,
+	billow = BlastLook.billow,
 }
+-- A burnout's column slots carry its exhaust.
+local BURNOUT_PUFFS = table.clone(PUFFS)
+BURNOUT_PUFFS.column = BlastLook.exhaust
+
+-- Which slot groups a blast of `kind` draws: only a kill's cook-off jets fire up the
+-- turret ring, and only a burnout rolls billows off its hull.
+local function draws(kind: string, group: string): boolean
+	if group == "jet" then
+		return kind == "Tank"
+	elseif group == "billow" then
+		return kind == "Burnout"
+	end
+	return true
+end
+
+local function puffsOf(
+	b: BlastLook.Blast
+): { [string]: (BlastLook.Blast, number, number) -> BlastLook.Puff? }
+	return if b.kind == "Burnout" then BURNOUT_PUFFS else PUFFS
+end
 
 -- Samples puff `slot` of `b` over its life into its emitters' sequences.
 local function shapeSlot(b: BlastLook.Blast, slot: Slot)
-	local puff = PUFFS[slot.group]
-	local born, life = BlastLook.span(b, slot.group, slot.index)
+	local puff = puffsOf(b)[slot.group]
+	local group = if b.kind == "Burnout" and slot.group == "column" then "exhaust" else slot.group
+	local born, life = BlastLook.span(b, group, slot.index)
 	slot.born, slot.life = born, life
 	local sizes, sootAlpha, sootColors = {}, {}, {}
 	local fireSizes, fireAlpha, fireColors = {}, {}, {}
@@ -544,28 +708,31 @@ local function mapId(): string
 	return if match then match:GetAttribute("MapId") or "" else ""
 end
 
--- The ground's dust (linear) where a blast at (x, z) studs went off.
-local function groundDust(x: number, z: number): { number }
+-- The ground's dust (sRGB hex) where a blast at (x, z) studs went off.
+local function groundDust(x: number, z: number): number
 	local map = mapId()
 	if map == "Neighborhood" and not senda then
 		local data = Shared:FindFirstChild("NeighborhoodData")
 		senda = if data then require(data :: ModuleScript) else nil
 	end
-	return BlastLook.linear(BlastLook.groundDust(map, x / M, z / M, senda))
+	return BlastLook.groundDust(map, x / M, z / M, senda)
 end
 
--- Set off a blast of `kind` ("Blast", "Tank" or "Barrel") at `position` (studs; its foot
--- is the ground under it) at `scale` and look `variant` (`ExplosionEffects::event`).
+-- Set off a blast of `kind` ("Blast", "Tank", "Burnout" or "Barrel") at `position`
+-- (studs; its foot is the ground under it) at `scale` and look `variant`, `size` (m) the
+-- event's (`ExplosionEffects::event`, `sparks_for`, `clods`).
 local function explode(
 	kind: string,
 	position: Vector3,
 	scale: number,
 	variant: number,
-	tempo: number
+	tempo: number,
+	size: number
 )
 	local x, z = position.X, position.Z
 	local y = groundY(x, z, position.Y)
-	local dust = groundDust(x, z)
+	local dustHex = groundDust(x, z)
+	local dust = BlastLook.linear(dustHex)
 	local phase = random:NextNumber() * 2 * math.pi
 	-- A different eruption from the last one.
 	local step = 1 + math.floor(random:NextNumber() * (#BlastLook.SHAPES - 1))
@@ -574,36 +741,53 @@ local function explode(
 	local rig = takeRig()
 	rig.blast = b
 	rig.age = 0
-	rig.lifetime = b.look.lifetime
+	rig.lifetime = b.lifetime
 	rig.started = clock
 	rig.anchor.CFrame = CFrame.new(x, y, z)
 	for _, slot in rig.slots do
-		if slot.group == "jet" and kind ~= "Tank" then
+		if draws(kind, slot.group) then
+			shapeSlot(b, slot)
+		else
 			slot.used = false
 			slot.soot:Clear()
 			if slot.fire then
 				slot.fire:Clear()
 			end
-		else
-			shapeSlot(b, slot)
 		end
 	end
-	-- Low in the blast's middle: the flash core and its bloom.
+	-- Low in the blast's middle: the flash core and its bloom. A burnout's flash stays
+	-- inside the hull.
 	rig.glowAt.Position = Vector3.new(0, BlastLook.FLASH_HEIGHT * scale * M, 0)
-	shapeGlow(
-		rig.flash,
-		BlastLook.FLASH_SIZE * scale,
-		BlastLook.FLASH_SECONDS / tempo,
-		BlastLook.FLASH_COLOR,
-		0.7
-	)
-	shapeGlow(
-		rig.bloom,
-		BlastLook.BLOOM_SIZE * scale,
-		BlastLook.BLOOM_SECONDS / tempo,
-		BlastLook.BLOOM_COLOR,
-		0.3
-	)
+	rig.flash:Clear()
+	rig.bloom:Clear()
+	if kind ~= "Burnout" then
+		shapeGlow(
+			rig.flash,
+			BlastLook.FLASH_SIZE * scale,
+			BlastLook.FLASH_SECONDS / tempo,
+			BlastLook.FLASH_COLOR,
+			0.7
+		)
+		shapeGlow(
+			rig.bloom,
+			BlastLook.BLOOM_SIZE * scale,
+			BlastLook.BLOOM_SECONDS / tempo,
+			BlastLook.BLOOM_COLOR,
+			0.3
+		)
+	end
+	-- Sparks streak out of the fire and embers ride its heat up, over their stagger.
+	local speed = BlastLook.sparkSpeed(size)
+	local sparks, embers = BlastLook.BLAST_SPARKS, BlastLook.EMBERS
+	rig.sparksAt.Position = Vector3.new(0, sparks.height * M, 0)
+	rig.embersAt.Position = Vector3.new(0, embers.height * M, 0)
+	rig.sparks.Speed = NumberRange.new(sparks.speed[1] * speed * M, sparks.speed[2] * speed * M)
+	rig.embers.Speed = NumberRange.new(embers.speed[1] * M, embers.speed[2] * M)
+	rig.sparkCount = BlastLook.SPARK_COUNTS[kind] or sparks.count
+	rig.emberCount = BlastLook.EMBER_COUNTS[kind] or embers.count
+	rig.sparksLeft, rig.embersLeft = rig.sparkCount, rig.emberCount
+	-- Earth flung out of the fire, and a kill's torn hull plate.
+	BlastDebris.throw(kind, Vector3.new(x, y, z), size, dustHex)
 	local intensity, height = BlastLook.light(b, 0)
 	rig.lightAt.Position = Vector3.new(0, height * M, 0)
 	rig.light.Brightness = intensity * LIGHT_PER_INTENSITY
@@ -612,7 +796,7 @@ local function explode(
 	rig.ringDecal.Color3 = color3(dust)
 	-- Fiery blasts char the ground where they went off.
 	local diameter = BlastLook.SCORCH_DIAMETER[kind] or BlastLook.SCORCH_DIAMETER.Blast
-	scorch(x, z, y, diameter * scale, phase, dust)
+	scorch(x, z, y, diameter * b.hullScale, phase, dust)
 end
 
 local function placeRing(p: Part, rig: Rig, radius: number, peak: number)
@@ -626,6 +810,58 @@ local function retire(rig: Rig)
 	rig.light.Enabled = false
 	rig.ringDecal.Transparency = 1
 	rig.shockDecal.Transparency = 1
+	rig.sparksLeft, rig.embersLeft = 0, 0
+	for _, tongue in rig.tongues do
+		tongue.beam.Enabled = false
+	end
+end
+
+-- The share of a burst that has left the fire `t` seconds in: each spark waits
+-- `stagger` × u × v for uniform u and v (`burst`), so most leave at once.
+local function leftShare(t: number, stagger: number): number
+	if t >= stagger then
+		return 1
+	end
+	local k = math.max(t, 1e-6) / stagger
+	return k * (1 - math.log(k))
+end
+
+-- Release the sparks and embers due by blast time `t`.
+local function releaseSparks(rig: Rig, t: number)
+	local due = rig.sparkCount
+		- math.floor(rig.sparkCount * leftShare(t, BlastLook.BLAST_SPARKS.stagger) + 0.5)
+	if rig.sparksLeft > due then
+		rig.sparks:Emit(rig.sparksLeft - due)
+		rig.sparksLeft = due
+	end
+	local emberDue = rig.emberCount
+		- math.floor(rig.emberCount * leftShare(t, BlastLook.EMBERS.stagger) + 0.5)
+	if rig.embersLeft > emberDue then
+		rig.embers:Emit(rig.embersLeft - emberDue)
+		rig.embersLeft = emberDue
+	end
+end
+
+-- Stand the blast's flame tongues on its foot.
+local function placeTongues(rig: Rig, b: BlastLook.Blast, t: number)
+	for i, tongue in rig.tongues do
+		local shape = BlastLook.tongue(b, i, t)
+		if not shape then
+			tongue.beam.Enabled = false
+			continue
+		end
+		local direction = Vector3.new(shape.leanX, 1, shape.leanZ).Unit
+		-- The glow texture is densest at its middle: the beam starts below the base
+		-- so the white root sits at the hull.
+		local root = Vector3.new(0, shape.base * M, 0)
+			- direction * (TONGUE_ROOT * shape.length * M)
+		tongue.base.Position = root
+		tongue.tip.Position = root + direction * ((1 + TONGUE_ROOT) * shape.length * M)
+		tongue.beam.Width0 = shape.width * M
+		tongue.beam.Width1 = shape.width * TONGUE_TAPER * M
+		tongue.beam.Transparency = NumberSequence.new(1 - shape.opacity * TONGUE_DENSITY)
+		tongue.beam.Enabled = true
+	end
 end
 
 -- This frame's puff parts and where they go, moved together, and the puffs born this
@@ -647,7 +883,7 @@ local function advance(rig: Rig, dt: number)
 		if not slot.used or t < slot.born then
 			continue
 		end
-		local p = PUFFS[slot.group](b, slot.index, t)
+		local p = puffsOf(b)[slot.group](b, slot.index, t)
 		if p then
 			table.insert(moveParts, slot.part)
 			table.insert(moveFrames, CFrame.new(foot + Vector3.new(p.x, p.y, p.z) * M))
@@ -664,8 +900,11 @@ local function advance(rig: Rig, dt: number)
 	else
 		rig.ringDecal.Transparency = 1
 	end
+	releaseSparks(rig, t)
+	placeTongues(rig, b, t)
+	-- A burnout's hull holds its shockwave in.
 	local shockRadius, strength, hot = BlastLook.shock(b, t)
-	if shockRadius then
+	if shockRadius and b.kind ~= "Burnout" then
 		placeRing(rig.shock, rig, shockRadius, BlastLook.SHOCK_CREST)
 		rig.shockDecal.Transparency = transparency(strength * SHOCK_OPACITY, RING_ALPHA, 1)
 		-- The crest is lifted dust, a shade paler than the ground, hot for an instant.
@@ -697,26 +936,32 @@ function Blasts.explosion(event: { [string]: any })
 		barrelSequence += 1
 		local tempo = 0.9 + random:NextNumber() * 0.2
 		scale *= 0.74 + random:NextNumber() * 0.1
-		explode("Barrel", event.position, scale, (barrelSequence - 1) % 3 + 1, tempo)
+		explode("Barrel", event.position, scale, (barrelSequence - 1) % 3 + 1, tempo, size)
 	else
-		explode("Blast", event.position, scale, 1, 1)
+		explode("Blast", event.position, scale, 1, 1, size)
 	end
 end
 
--- A tank's death: its kill blast, at the scale of its vehicle (`model`'s "Vehicle").
+-- A tank's death: its kill blast, at the scale of its vehicle (`model`'s "Vehicle"); a
+-- quiet burnout's (`burnout`) when its ammunition went inside a hull that held.
 function Blasts.tankDeath(event: { [string]: any })
 	local model = event.model
 	local vehicle = if typeof(model) == "Instance" then model:GetAttribute("Vehicle") else nil
 	tankSequence += 1
 	local tempo = 0.9 + random:NextNumber() * 0.2
-	local scale = BlastLook.deathSize(vehicle) / 3 * (1 + random:NextNumber() * 0.15)
-	explode("Tank", event.position, scale, (tankSequence - 1) % 3 + 1, tempo)
+	local size = BlastLook.deathSize(vehicle)
+	local scale = size / 3 * (1 + random:NextNumber() * 0.15)
+	local kind = if event.burnout then "Burnout" else "Tank"
+	explode(kind, event.position, scale, (tankSequence - 1) % 3 + 1, tempo, size)
 end
 
 -- Clear every blast and scorch (a new round).
 function Blasts.clear()
+	BlastDebris.clear()
 	for _, rig in rigs do
 		retire(rig)
+		rig.sparks:Clear()
+		rig.embers:Clear()
 		for _, slot in rig.slots do
 			slot.soot:Clear()
 			if slot.fire then
@@ -780,6 +1025,7 @@ end
 
 function Blasts.init(effects: Instance)
 	folder = effects
+	BlastDebris.init(effects)
 	RunService.RenderStepped:Connect(step)
 end
 

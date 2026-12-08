@@ -1656,6 +1656,53 @@ test("an idle bot patrols to its flank, then deep on the enemy's side", function
 	check((yard - Vector2.new(20 * 0.65, 0) * M).Magnitude < 1e-6, "the map's scale")
 end)
 
+test("a death's style follows the original's destruction hash", function()
+	local WreckFire = shared("WreckFire")
+	-- Reference values from tank_destruction.rs's `destruction_hash`.
+	check(WreckFire.destructionHash(0, 1, 1) == 3955302380, "seed 0, tank 1, death 1")
+	check(WreckFire.destructionHash(12345, 7, 3) == 2392402232, "seed 12345, tank 7, death 3")
+	check(WreckFire.destructionHash(2147483647, 105, 2) == 1544040586, "the largest seed")
+	check(WreckFire.burnout(24852890, 104, 0), "a burnout")
+	check(not WreckFire.burnout(12345, 7, 3), "a breakup")
+	local burnouts = 0
+	for id = 0, 99 do
+		for deaths = 0, 9 do
+			if WreckFire.burnout(99, id, deaths) then
+				burnouts += 1
+			end
+		end
+	end
+	check(burnouts == 203, `about one death in five burns out, got {burnouts} of 1000`)
+end)
+
+test("a burnout's blast is a hull-held share of a cook-off's", function()
+	local BlastLook = shared("BlastLook")
+	local dust = BlastLook.linear(BlastLook.LANE_DUST)
+	local tank = BlastLook.new("Tank", 1, 0.3, 1, 1, 1, dust)
+	local burnout = BlastLook.new("Burnout", 1, 0.3, 1, 1, 1, dust)
+	near(burnout.scale, BlastLook.BURNOUT_FIRE_SCALE, 1e-12, "fire scale")
+	near(burnout.hullScale, 1, 1e-12, "hull scale")
+	near(burnout.lifetime, BlastLook.BURNOUT_LIFETIME, 1e-12, "lifetime")
+	near(tank.lifetime, BlastLook.TANK_BLASTS[1].lifetime, 1e-12, "a kill's lifetime")
+	check(burnout.vehicle, "a burnout bursts from the hull's seams")
+	-- A kill's two tongues up the turret ring; a burnout's one out of its hatches; a
+	-- plain blast's none; all out by JET_SECONDS.
+	check(BlastLook.tongue(tank, 2, 0.1) ~= nil and BlastLook.tongue(tank, 3, 0.1) == nil, "two")
+	check(
+		BlastLook.tongue(burnout, 1, 0.1) ~= nil and BlastLook.tongue(burnout, 2, 0.1) == nil,
+		"one"
+	)
+	check(BlastLook.tongue(tank, 1, BlastLook.JET_SECONDS) == nil, "out")
+	local blast = BlastLook.new("Blast", 1, 0.3, 1, 1, 1, dust)
+	check(BlastLook.tongue(blast, 1, 0.1) == nil, "a plain blast has none")
+	-- The billows roll up off the hull and thin away before the blast ends.
+	local billow = BlastLook.billow(burnout, 1, 0.5) :: any
+	check(billow and billow.y > 1 and billow.heat > 0, "a billow climbs, burning")
+	check(BlastLook.billow(burnout, 1, BlastLook.BURNOUT_LIFETIME) == nil, "spent")
+	check(BlastLook.exhaust(burnout, 4, 1) == nil, "three exhaust puffs")
+	near(BlastLook.clodColors(BlastLook.SAND_DUST)[1], 0xa86a48, 0, "the quarry's clods")
+end)
+
 -- Run ------------------------------------------------------------------------------
 
 local failed = 0

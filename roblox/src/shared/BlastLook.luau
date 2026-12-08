@@ -23,13 +23,25 @@ BlastLook.FIRE_PUFFS = 12
 BlastLook.SMOKE_PUFFS = 6
 BlastLook.SKIRT_PUFFS = 7
 BlastLook.JET_PUFFS = 3
+-- A burnout's billows of fire and smoke rolling up off the hull (BURNOUT_BILLOWS) and
+-- the thin exhaust-like smoke after them, which takes the first column slots.
+BlastLook.BILLOW_PUFFS = 4
+BlastLook.EXHAUST_PUFFS = 3
 -- Scorches left on the ground at once, the oldest making room, and how long one lasts,
 -- fading over its last 45% (MAX_SCORCHES, SCORCH_LIFETIME, `scorch_decals`).
 BlastLook.MAX_SCORCHES = 40
 BlastLook.SCORCH_LIFETIME = 45
 BlastLook.SCORCH_FADE_FROM = 0.55
 -- A scorch's diameter per blast kind at scale 1 (`event`'s `scorch`).
-BlastLook.SCORCH_DIAMETER = { Blast = 5.2, Barrel = 6.2, Tank = 7.4 }
+BlastLook.SCORCH_DIAMETER = { Blast = 5.2, Barrel = 6.2, Tank = 7.4, Burnout = 4.4 }
+-- A burnout (one death in five: the ammunition goes inside the hull, which stays
+-- whole) lasts this long, and its fireball is this share of a cook-off's.
+BlastLook.BURNOUT_LIFETIME = 3.6
+BlastLook.BURNOUT_FIRE_SCALE = 0.72
+-- The white-hot tongues of a cook-off shooting up the turret ring, and a burnout's one
+-- out of its hatches, burn this long (s) in this HDR colour (JET_SECONDS, JET_COLOR).
+BlastLook.JET_SECONDS = 0.45
+BlastLook.JET_COLOR = { 1.3, 1.1, 1.0 }
 -- The dust ring shows for the first RING_SECONDS, spreading from RING_START to
 -- RING_START + RING_SPREAD (times the scale); the shockwave for SHOCK_SECONDS.
 BlastLook.RING_SECONDS = 0.75
@@ -339,8 +351,10 @@ BlastLook.UNDERGLOW_COLOR = { 1.5, 0.56, 0.12 }
 export type Draw = { r: { number }, cos: number, sin: number }
 
 export type Blast = {
-	kind: string, -- "Blast", "Tank" or "Barrel"
+	kind: string, -- "Blast", "Tank", "Burnout" or "Barrel"
 	scale: number,
+	hullScale: number,
+	lifetime: number,
 	phase: number,
 	shape: Shape,
 	look: Look,
@@ -373,7 +387,7 @@ function BlastLook.new(
 	dust: { number }
 ): Blast
 	local chosen = BlastLook.SHAPES[shape]
-	local blastLook = if kind == "Tank"
+	local blastLook = if kind == "Tank" or kind == "Burnout"
 		then BlastLook.TANK_BLASTS[variant]
 		elseif kind == "Barrel" then BlastLook.BARREL_BLASTS[variant]
 		else BlastLook.BLAST
@@ -413,15 +427,20 @@ function BlastLook.new(
 		-- Uneven gaps and reaches: a burst of billows, not a stamped ring.
 		skirt[j + 1] = draw(r, phase + j * 2.399 + (r[2] - 0.5) * 1.1)
 	end
+	local burnout = kind == "Burnout"
 	return {
 		kind = kind,
-		scale = scale,
+		-- A burnout's fireball, skirt and ring are the hull-held share of a cook-off's;
+		-- its flare and exhaust keep the hull's scale.
+		scale = if burnout then scale * BlastLook.BURNOUT_FIRE_SCALE else scale,
+		hullScale = scale,
+		lifetime = if burnout then BlastLook.BURNOUT_LIFETIME else blastLook.lifetime,
 		phase = phase,
 		shape = chosen,
 		look = blastLook,
 		tempo = tempo,
 		dust = dust,
-		vehicle = kind == "Tank",
+		vehicle = kind == "Tank" or burnout,
 		phaseCos = math.cos(phase),
 		phaseSin = math.sin(phase),
 		build = hash(phase * 4.13 + 0.37),
@@ -461,6 +480,12 @@ function BlastLook.span(b: Blast, group: string, j: number): (number, number)
 	elseif group == "skirt" then
 		local r = b.skirt[j].r
 		return r[1] * 0.07, 1.1 + 0.8 * r[3]
+	elseif group == "billow" then
+		local born = 0.02 + jf * 0.05
+		return born, BlastLook.BURNOUT_LIFETIME - 0.3 - born
+	elseif group == "exhaust" then
+		local born = jf * 0.18
+		return born, BlastLook.BURNOUT_LIFETIME - born
 	else
 		-- A turret jet's gout burns out as its heat falls to BURN_OUT's foot.
 		return 0.05 + jf * 0.07, math.log(FIRE_HEAT / BURN_OUT[1]) / (4.5 + jf * 0.8)
@@ -635,6 +660,195 @@ function BlastLook.jet(b: Blast, j: number, t: number): Puff?
 		color = scaled(linear(b.look.smoke), 0.7),
 		underglow = 0,
 	}
+end
+
+-- A burnout's billows (`burnout_flare`): gouts of fire and black smoke rolling up off
+-- the hull, much smaller than a cook-off's fireball, each burning out on its own.
+function BlastLook.billow(b: Blast, j: number, t: number): Puff?
+	local s = b.hullScale
+	local jf = j - 1
+	local born, life = BlastLook.span(b, "billow", j)
+	local age = t - born
+	if age <= 0 or age >= life then
+		return nil
+	end
+	local angle = b.phase + jf * 2.399
+	local heat = fireHeat(age, 4.2 + jf * 0.6)
+	local reach = (0.3 + 0.5 * settle(age, 6)) * s
+	local wind = BlastLook.WIND
+	return {
+		x = math.cos(angle) * reach + wind[1] * age * 0.5,
+		y = (1.0 + 2.2 * settle(age, 2.5) + 0.3 * jf) * s,
+		z = math.sin(angle) * reach + wind[2] * age * 0.5,
+		size = (0.75 + 0.9 * math.sqrt(age)) * s,
+		opacity = math.min(age / 0.03, 1)
+			* 0.9
+			* (1 - smoothstep(age, 0.6, BlastLook.BURNOUT_LIFETIME - 0.3)),
+		heat = heat,
+		color = scaled(linear(TANK_SMOKE), 0.6),
+		underglow = math.min(heat / 0.45, 1) * 0.8,
+	}
+end
+
+-- A burnout's thin exhaust-like smoke rising off the hull after its billows
+-- (`burnout`), its underside lit a moment by the fire inside.
+function BlastLook.exhaust(b: Blast, j: number, t: number): Puff?
+	if j > BlastLook.EXHAUST_PUFFS then
+		return nil
+	end
+	local s = b.hullScale
+	local jf = j - 1
+	local born, life = BlastLook.span(b, "exhaust", j)
+	local age = t - born
+	if age <= 0 or age >= life then
+		return nil
+	end
+	local wind = BlastLook.WIND
+	return {
+		x = wind[1] * age * 0.6,
+		y = (1.1 + jf * 0.3 + age * 0.85) * s,
+		z = wind[2] * age * 0.6,
+		size = (0.4 + math.sqrt(age) * 0.5) * s,
+		opacity = math.min(age * 7, 1) * (1 - smoothstep(t, 1.5, 2.7)) * 0.6,
+		heat = 0,
+		color = linear(TANK_SMOKE),
+		underglow = 0.6 * math.exp(-age * 3),
+	}
+end
+
+-- A flame tongue standing on the blast's foot `t` seconds in (`turret_jet`'s two for a
+-- cook-off, `burnout_flare`'s one), or nil once it is out: its base height, width and
+-- length (m), lean (x and z of its direction, whose y is 1) and opacity.
+export type Tongue = {
+	base: number,
+	width: number,
+	length: number,
+	leanX: number,
+	leanZ: number,
+	opacity: number,
+}
+function BlastLook.tongue(b: Blast, i: number, t: number): Tongue?
+	if t >= BlastLook.JET_SECONDS or t < 0 then
+		return nil
+	end
+	local s = b.hullScale
+	local k = t / BlastLook.JET_SECONDS
+	local fade = (1 - k) * math.sqrt(1 - k)
+	local wind = BlastLook.WIND
+	if b.kind == "Burnout" then
+		if i > 1 then
+			return nil
+		end
+		return {
+			base = 0.9 * s,
+			width = 1.1 * s * (1 - 0.3 * k),
+			length = (1.6 + 2.0 * settle(t, 9)) * s,
+			leanX = wind[1] * 0.1,
+			leanZ = wind[2] * 0.1,
+			opacity = fade * 0.85,
+		}
+	elseif b.kind ~= "Tank" or i > 2 then
+		return nil
+	end
+	local lean = math.cos(b.phase + (i - 1) * 2.1) * 0.15
+	return {
+		base = 0.8 * s,
+		width = 1.5 * s * (1 - 0.3 * k) * (1 - 0.3 * (i - 1)),
+		length = (2.4 + 3.2 * settle(t, 9)) * s * (1 - 0.25 * (i - 1)),
+		leanX = wind[1] * 0.1 + lean,
+		leanZ = wind[2] * 0.1 - lean,
+		opacity = fade,
+	}
+end
+
+-- Sparks a fiery blast throws (sparks.rs `Burst`): count, speed (m/s), life (s), width
+-- (m), HDR colour, fall (m/s², negative rises), drag (1/s), scatter radius (m), the
+-- seconds they leave over, and the height (m) they leave from. Hot sparks streak out
+-- and arc down, cooling to deep red; embers ride the fire's heat up, flickering.
+export type Burst = {
+	count: number,
+	speed: { number },
+	life: { number },
+	width: number,
+	color: { number },
+	gravity: number,
+	drag: number,
+	scatter: number,
+	stagger: number,
+	height: number,
+}
+BlastLook.BLAST_SPARKS = {
+	count = 20,
+	speed = { 6, 22 },
+	life = { 0.35, 1.2 },
+	width = 0.12,
+	color = { 3.4, 1.15, 0.2 },
+	gravity = 14,
+	drag = 1.5,
+	scatter = 0.9,
+	stagger = 0.14,
+	height = 0.9,
+} :: Burst
+BlastLook.EMBERS = {
+	count = 14,
+	speed = { 1.2, 4.5 },
+	life = { 0.9, 2.0 },
+	width = 0.08,
+	color = { 3.6, 0.95, 0.14 },
+	gravity = -1.8,
+	drag = 2.2,
+	scatter = 0.6,
+	stagger = 0.3,
+	height = 1.3,
+} :: Burst
+-- How many of each a blast kind throws (`sparks_for`): a kill's are the most, a
+-- burnout's few.
+BlastLook.SPARK_COUNTS = { Tank = 40, Burnout = 6 }
+BlastLook.EMBER_COUNTS = { Tank = 22, Burnout = 5 }
+
+-- A blast's sparks fly faster the bigger it is (`sparks_for`): their speed's factor
+-- for a blast of `size` (m).
+function BlastLook.sparkSpeed(size: number): number
+	return math.clamp(size / 4.5, 0.7, 1.25)
+end
+
+-- Clods of the ground a fiery blast throws up and out, and the torn hull plate a kill
+-- scatters round its wreck (particles.rs `clods`, `scrap`): counts, lives (s, least
+-- and spread), sizes (m), the scrap's scorched steel (sRGB) and how long the hot ones
+-- glow (s). They fall at PIECE_GRAVITY, bounce off the ground keeping CLOD_BOUNCE of
+-- their fall and CLOD_SLIDE of their slide, slide to a stop at SLIDE_DRAG (1/s), and
+-- shrink away over their last CLOD_SHRINK of life.
+BlastLook.CLODS = 14
+BlastLook.CLOD_LIFE = { 5, 3 }
+BlastLook.CLOD_SIZE = { 0.1, 0.2 }
+BlastLook.CLOD_HOT = 0.4
+BlastLook.SCRAP = 10
+BlastLook.SCRAP_LIFE = { 16, 8 }
+BlastLook.SCRAP_SIZE = { 0.1, 0.18 }
+BlastLook.SCRAP_HOT = 0.3
+BlastLook.SCRAP_COLORS = { 0x55534d, 0x6a5444, 0x45433f }
+BlastLook.CLOD_GLOW = { 2.2, 0.62, 0.09 }
+BlastLook.PIECE_GRAVITY = 15
+BlastLook.CLOD_BOUNCE = 0.32
+BlastLook.CLOD_SLIDE = 0.55
+BlastLook.SLIDE_DRAG = 18
+BlastLook.CLOD_SHRINK = 0.2
+-- A clod's and a plate's shape (times its size), and how high over the ground (times
+-- its size) its middle lies when it rests.
+BlastLook.CHIP_STRETCH = { 1.0, 0.62, 0.84 }
+BlastLook.PLATE_STRETCH = { 1.5, 0.26, 1.05 }
+BlastLook.CHIP_REST = 0.55
+BlastLook.PLATE_REST = 0.26
+
+-- The clods each ground throws (ground.rs `Soil`, sRGB), by the dust it raises.
+local CLOD_COLORS = {
+	[0xc29a6b] = { 0x6b4a2c, 0x8a6440, 0x4d3520 },
+	[0x77706a] = { 0x4a3a26, 0x3f5a26, 0x5c4a30 },
+	[0xa9a7a0] = { 0x7d7b76, 0x5e5c58, 0x9a978f },
+	[0xd4a07a] = { 0xa86a48, 0xc68a60, 0x80503a },
+}
+function BlastLook.clodColors(dust: number): { number }
+	return CLOD_COLORS[dust] or CLOD_COLORS[BlastLook.MEADOW_DUST]
 end
 
 -- The dust ring's radius (m) `t` seconds in and how strongly it shows (blast_ring.wgsl

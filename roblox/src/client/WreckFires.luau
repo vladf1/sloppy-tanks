@@ -52,6 +52,10 @@ local EMBER_SPREAD = 35
 local TRAIL_SAMPLE = 0.03
 local TRAIL_PUFFS = 6
 local TRAIL_DRIFT = Vector3.new(WreckFire.WIND.X, 0.6, WreckFire.WIND.Z) * 0.4
+-- A burnout's fire against a cook-off's (BURNOUT_FIRE): the hull burns from the inside,
+-- out of its hatches, so it reads as dead from across the field. Its turret stays on
+-- and trails no smoke.
+local BURNOUT_FIRE = 0.85
 -- Only a strength change this large rewrites an emitter's sequences.
 local REWRITE_STEP = 0.02
 
@@ -73,6 +77,8 @@ type Burner = {
 	light: PointLight,
 	trail: ParticleEmitter?,
 	emberDelay: number,
+	-- A burnout smokes without much fire.
+	fireShare: number,
 	-- The strengths last written into the emitters.
 	shownSmoke: number,
 	shownFlame: number,
@@ -292,7 +298,7 @@ local function makeBurner(event: { [string]: any }): Burner
 	-- The tossed turret trails smoke as it flies. Client-side, so it never replicates,
 	-- and it goes with the turret.
 	local trail: ParticleEmitter? = nil
-	if turret then
+	if turret and not event.burnout then
 		local at = Instance.new("Attachment")
 		at.Name = "WreckTrail"
 		at.Parent = turret
@@ -333,6 +339,7 @@ local function makeBurner(event: { [string]: any }): Burner
 		light = light,
 		trail = trail,
 		emberDelay = 0,
+		fireShare = if event.burnout then BURNOUT_FIRE else 1,
 		shownSmoke = 0,
 		shownFlame = -1,
 		shownTrail = 1,
@@ -396,7 +403,7 @@ local function update(burner: Burner, dt: number): boolean
 	end
 
 	local upturned = found and (hull :: BasePart).CFrame.UpVector.Y < WreckFire.UPTURNED
-	local fire = WreckFire.fire(burn, upturned)
+	local fire = WreckFire.fire(burn, upturned) * burner.fireShare
 	local smoke = WreckFire.smoke(burn)
 	if found and standing then
 		burner.anchor.CFrame = frame
