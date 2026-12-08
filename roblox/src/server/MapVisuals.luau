@@ -10,7 +10,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextService = game:GetService("TextService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
 local MeshData = require(Shared.MeshData)
+
+local M = Config.M
 
 local MapVisuals = {}
 
@@ -144,11 +147,13 @@ local function paintLabels(labels: { MeshData.Label }, parent: Instance)
 		part.CanTouch = false
 		part.CastShadow = false
 		part.Transparency = 1
-		part.Size = Vector3.new(label.depth, LABEL_THICKNESS, label.width)
+		part.Size = Vector3.new(label.depth * M, LABEL_THICKNESS * M, label.width * M)
 		local center = label.center
-		part.CFrame = CFrame.new(center[1], center[2] - LABEL_THICKNESS / 2, center[3])
-			* CFrame.Angles(0, label.yaw, 0)
-			* LABEL_TURN
+		part.CFrame = CFrame.new(
+			center[1] * M,
+			(center[2] - LABEL_THICKNESS / 2) * M,
+			center[3] * M
+		) * CFrame.Angles(0, label.yaw, 0) * LABEL_TURN
 		local shrink = math.min(1, MAX_TEXT_SIZE / label.fontPx)
 		local fontSize = label.fontPx * shrink
 		local run = TextService:GetTextSize(

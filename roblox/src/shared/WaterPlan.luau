@@ -78,9 +78,10 @@ WaterPlan.looks = {
 	Harbor = {
 		-- Terrain water draws far lighter and more saturated than its colour: at 0x105070
 		-- and reflectance 0.35 the basin read #286e92 (and #0683ab on the gameplay
-		-- camera) against the original's #145271. This pair reads #114a72 from the
-		-- overview (roblox-critic round 4).
-		color = Color3.fromRGB(0x0a, 0x2e, 0x4a),
+		-- camera) against the original's #145271. Under the port's current lighting
+		-- 0x0a2e4a read #00345c on the gameplay camera against the web's #174f73 (open
+		-- water west of the spawn quay); this colour reads #155170 there.
+		color = Color3.fromRGB(0x1e, 0x40, 0x5c),
 		-- Deep water: the original shows no bed through the basin.
 		transparency = 0.05,
 		reflectance = 0.15,
