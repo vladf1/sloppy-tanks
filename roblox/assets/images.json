@@ -106,22 +106,50 @@
     "ground_Quarry_0": {
       "decalId": "118480382978021",
       "hash": "8f6241ec36b6e0bd",
-      "bytes": 451677
+      "bytes": 451677,
+      "imageId": "131169080179653"
     },
     "ground_Quarry_1": {
       "decalId": "96123706606001",
       "hash": "13a4cbd3ee211ff3",
-      "bytes": 451382
+      "bytes": 451382,
+      "imageId": "119552535751312"
     },
     "ground_Quarry_2": {
       "decalId": "103380765182778",
       "hash": "c6da1f21a596d3d7",
-      "bytes": 451326
+      "bytes": 451326,
+      "imageId": "80528100331286"
     },
     "ground_Quarry_3": {
       "decalId": "115242611174756",
       "hash": "3397491498551c49",
-      "bytes": 440405
+      "bytes": 440405,
+      "imageId": "72965255580927"
+    },
+    "ground_Harbor_0": {
+      "decalId": "118555680622256",
+      "hash": "5301693ff01b3bb2",
+      "bytes": 380777,
+      "imageId": "138022373528954"
+    },
+    "ground_Harbor_1": {
+      "decalId": "114638904100801",
+      "hash": "316e28bc203594d5",
+      "bytes": 386259,
+      "imageId": "124316438469761"
+    },
+    "ground_Harbor_2": {
+      "decalId": "116535635350436",
+      "hash": "64bea429d64dd690",
+      "bytes": 378301,
+      "imageId": "74476193070714"
+    },
+    "ground_Harbor_3": {
+      "decalId": "89425357122001",
+      "hash": "46e4dd8649daa311",
+      "bytes": 383563,
+      "imageId": "114024449145989"
     }
   }
 }

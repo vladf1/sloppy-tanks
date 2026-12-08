@@ -57,10 +57,9 @@ const MATERIALS: [&str; 13] = [
 /// the web's 0.47-0.52), where keeping it gave 0.40-0.43 at the same brightness.
 const MATERIAL_BRIGHTNESS: [f64; 13] = [
     // Asphalt lifts dark vertex colours far more than the grey slab showed (1.13), and
-    // the more the darker they are: calibrated instead on its one use, the harbor's
-    // lanes, against the web (value 0.26-0.32, which the same lanes on SmoothPlastic
-    // matched). 2.67 left them at 0.34-0.37; this gives 0.30-0.32.
-    4.2, // Asphalt
+    // the more the darker they are: calibrated on the harbor's dark lanes, against the
+    // web (value 0.26-0.32, which the same lanes on SmoothPlastic matched).
+    4.2,  // Asphalt
     1.09, // Brick
     0.89, // Cobblestone
     0.79, // Concrete
@@ -130,16 +129,11 @@ pub fn tile_material(map: &TextureRef) -> Option<u16> {
 }
 
 /// Whether ground image `index` of map `map_id` (`ground::grounds`) gives way to Roblox
-/// materials: the harbor's concrete whole and the village's valley (its fifth, 340 m
-/// image), but not the village's arena, whose paths and ruts need the image, nor the
-/// quarry's soil, whose light and dark zones, ruts and plate cracks Sand under a
-/// 1.8 m vertex grid flattened to one even brown.
+/// materials: the village's valley (its fifth, 340 m image) alone. The village's arena,
+/// the harbor's apron and the quarry's soil keep their images: under a vertex grid their
+/// paths, ruts, slab joints, sealant, gutters and soil plates flattened to even colour.
 pub fn native_ground_tile(map_id: &str, index: usize) -> bool {
-    match map_id {
-        "Harbor" => true,
-        "Village" => index == 4,
-        _ => false,
-    }
+    map_id == "Village" && index == 4
 }
 
 /// How a ground material draws natively: its Roblox material, the grid (metres) its
@@ -157,22 +151,10 @@ pub const GROUND_TILE: f64 = 4.0;
 /// The native look of a ground material (`bake::is_ground`), or None to keep the
 /// image.
 pub fn ground(material: &Material) -> Option<NativeGround> {
-    let Effect::Custom { name, params } = &material.effect else {
+    let Effect::Custom { name, .. } = &material.effect else {
         return None;
     };
     match *name {
-        // The apron's twelve triangles span the quay: cut them to 3 m, so a vertex
-        // stands at the middle of each six-metre slab (keeping its own tone) and on
-        // each joint, and the oil stains keep their place as broad patches.
-        "harbor-apron" => Some(NativeGround {
-            material: id(if params.first() == Some(&0.0) {
-                "Concrete"
-            } else {
-                "Asphalt"
-            }),
-            cell: Some(3.0),
-            reach: 1.5,
-        }),
         // The valley's grid is 3 m: its fields and the creek's muddy banks keep their
         // place, its hedgerows and furrows go.
         "meadow-sway" => Some(NativeGround {
@@ -194,7 +176,7 @@ pub struct GroundVertex {
 }
 
 impl GroundVertex {
-    fn lerp(&self, other: &GroundVertex, t: f64) -> GroundVertex {
+    pub(crate) fn lerp(&self, other: &GroundVertex, t: f64) -> GroundVertex {
         GroundVertex {
             position: self.position.lerp(other.position, t),
             normal: self.normal.lerp(other.normal, t),
@@ -205,7 +187,7 @@ impl GroundVertex {
 
 /// Clips convex `polygon` to the side of the plane `along(v) = level` that `keep_above`
 /// picks (Sutherland-Hodgman).
-fn clip(
+pub(crate) fn clip(
     polygon: &[GroundVertex],
     along: impl Fn(&GroundVertex) -> f64,
     level: f64,

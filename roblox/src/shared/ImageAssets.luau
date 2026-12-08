@@ -6,6 +6,14 @@
 
 return {
 	effects_track_print = { id = 127368149673344, hash = "c42cdbb260e38a6b" },
+	ground_Harbor_0 = { id = 138022373528954, hash = "5301693ff01b3bb2" },
+	ground_Harbor_1 = { id = 124316438469761, hash = "316e28bc203594d5" },
+	ground_Harbor_2 = { id = 74476193070714, hash = "64bea429d64dd690" },
+	ground_Harbor_3 = { id = 114024449145989, hash = "46e4dd8649daa311" },
+	ground_Quarry_0 = { id = 131169080179653, hash = "8f6241ec36b6e0bd" },
+	ground_Quarry_1 = { id = 119552535751312, hash = "13a4cbd3ee211ff3" },
+	ground_Quarry_2 = { id = 80528100331286, hash = "c6da1f21a596d3d7" },
+	ground_Quarry_3 = { id = 72965255580927, hash = "3397491498551c49" },
 	ground_Village_0 = { id = 118557813098278, hash = "bc308af811f09606" },
 	ground_Village_1 = { id = 86442684395545, hash = "ffe120dab3d26a76" },
 	ground_Village_2 = { id = 113282380565569, hash = "4c4e5f9084772fe1" },

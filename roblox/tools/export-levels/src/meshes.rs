@@ -439,45 +439,59 @@ pub fn pickups(output: &encode::Output) {
 mod tests {
     use super::*;
 
-    /// The harbor apron's concrete and lanes take their tones from the ground image
-    /// under each cut cell: no corner draws black, and the concrete stays near the
-    /// images' own mean (a cell read from its triangle's image once fell outside it).
+    /// The harbor apron's concrete and lanes draw from the ground images, whose slab
+    /// joints, sealant and gutters a material under vertex colours flattened: no apron
+    /// triangle draws with a Roblox material, and its corners keep the images' colour
+    /// (no black corner, as a cell read from the wrong image once gave), each triangle
+    /// within the image it samples.
     #[test]
-    fn harbor_apron_takes_the_image_under_each_cell() {
+    fn harbor_apron_draws_from_its_ground_images() {
         let mut baker = baker();
         let map = &MAPS[1];
         let mut root = build_scenery(map.theme.unwrap()).root().clone();
         root.visible = true;
         baker.set_ground("Harbor", crate::ground::grounds("Harbor", &root));
-        let image_mean = baker.ground.iter().map(|t| t.mean.x).sum::<f64>() / 4.0;
+        let images: Vec<u16> = baker.ground.iter().map(|t| t.image).collect();
+        assert!(images.len() == 4 && images.iter().all(|&id| id != 0));
         let mut mesh = Baked::default();
         baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
         for name in ["Concrete", "Asphalt"] {
             let material = crate::native::id(name);
-            let (mut sum, mut n, mut darkest) = (0.0, 0.0, f64::INFINITY);
-            for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
-                if mesh.textures[t] != material {
-                    continue;
-                }
-                for &i in tri {
-                    let c = mesh.colors[i as usize];
-                    sum += c.x;
-                    n += 1.0;
-                    darkest = darkest.min(c.element_sum());
-                }
+            assert!(!mesh.textures.contains(&material), "{name} on the apron");
+        }
+        let (mut n, mut darkest) = (0, f64::INFINITY);
+        for (t, tri) in mesh.indices.chunks_exact(3).enumerate() {
+            if !images.contains(&mesh.textures[t]) {
+                continue;
             }
-            assert!(
-                n > 0.0 && darkest > 0.03,
-                "{name}: darkest corner {darkest}"
-            );
-            if name == "Concrete" {
-                let mean = sum / n;
+            n += 1;
+            let tile = baker
+                .ground
+                .iter()
+                .find(|g| g.image == mesh.textures[t])
+                .unwrap();
+            for &i in tri {
+                darkest = darkest.min(mesh.colors[i as usize].element_sum());
+                // Within its own image: a corner past it clamps to the edge texels and
+                // smears them over the triangle.
+                let p = mesh.positions[i as usize];
+                let slack = 1e-3;
                 assert!(
-                    mean > image_mean * 0.7,
-                    "concrete {mean} against {image_mean}"
+                    p.x >= tile.min_x - slack
+                        && p.x <= tile.min_x + tile.size + slack
+                        && p.z >= tile.min_z - slack
+                        && p.z <= tile.min_z + tile.size + slack,
+                    "corner ({}, {}) outside image {}",
+                    p.x,
+                    p.z,
+                    tile.image
                 );
             }
         }
+        assert!(
+            n > 0 && darkest > 0.03,
+            "{n} triangles, darkest corner {darkest}"
+        );
     }
 
     /// Harbor's spawn pads are baked round their own centres: every top within a

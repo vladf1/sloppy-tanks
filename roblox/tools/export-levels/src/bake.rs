@@ -679,6 +679,9 @@ fn apron_mode(material: &Material) -> Option<f32> {
     }
 }
 
+/// How far (metres) past an image's edge a triangle must reach to be cut there.
+const GROUND_CUT_EPSILON: f64 = 1e-6;
+
 /// `ApronMode::Pad` and `ApronMode::Parapet`.
 const APRON_PAD: f32 = 8.0;
 const APRON_PARAPET: f32 = 11.0;
@@ -1169,35 +1172,102 @@ impl Baker {
                 );
                 continue;
             }
-            for i in corners {
+            let image_corners = corners.map(|i| {
                 let i = i as usize;
-                let p = positions[i];
-                out.positions.push(p);
-                out.normals.push(if smooth {
-                    let n = mesh.normals[i];
-                    (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
-                        .normalize_or_zero()
-                } else {
-                    face
-                });
-                let mut color = base;
+                let mut tint = base;
                 if vertex_colors && !tile.is_some_and(|t| t.tinted) {
                     let v = mesh.colors[i];
-                    color *= DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
+                    tint *= DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
                 }
-                out.colors.push(match tile {
-                    Some(t) => crate::grade::hues_over(color, t.mean),
-                    None => crate::grade::hues(color),
-                });
-                out.uvs.push(match tile {
-                    Some(t) => t.uv(p.x, p.z),
-                    None => DVec2::ZERO,
-                });
+                crate::native::GroundVertex {
+                    position: positions[i],
+                    normal: if smooth {
+                        let n = mesh.normals[i];
+                        (normal_matrix * DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64))
+                            .normalize_or_zero()
+                    } else {
+                        face
+                    },
+                    tint,
+                }
+            });
+            // Cut along the images' edges, each piece sampling the image under it: the
+            // harbor apron's few big triangles span all four of its images, and a
+            // triangle drawn from the one under its centroid smeared that image's edge
+            // texels over the rest (its concrete slabs came out as dark streaks).
+            for piece in self.split_at_ground_edges(image_corners) {
+                let centroid = piece.iter().map(|v| v.position).sum::<DVec3>() / piece.len() as f64;
+                let tile = self
+                    .ground
+                    .iter()
+                    .find(|t| !t.native && t.contains(centroid.x, centroid.z));
+                let start = out.positions.len() as u32;
+                for v in &piece {
+                    out.positions.push(v.position);
+                    out.normals.push(v.normal);
+                    out.colors.push(match tile {
+                        Some(t) => crate::grade::hues_over(v.tint, t.mean),
+                        None => crate::grade::hues(v.tint),
+                    });
+                    out.uvs.push(match tile {
+                        Some(t) => t.uv(v.position.x, v.position.z),
+                        None => DVec2::ZERO,
+                    });
+                }
+                for k in 1..piece.len() as u32 - 1 {
+                    out.indices.extend([start, start + k, start + k + 1]);
+                    out.textures.push(tile.map_or(0, |t| t.image));
+                }
             }
-            let start = out.positions.len() as u32 - 3;
-            out.indices.extend([start, start + 1, start + 2]);
-            out.textures.push(tile.map_or(0, |t| t.image));
         }
+    }
+
+    /// Splits triangle `corners` along the edges of the map's shipped ground images
+    /// into convex pieces that each lie within one image (or outside them all).
+    fn split_at_ground_edges(
+        &self,
+        corners: [crate::native::GroundVertex; 3],
+    ) -> Vec<Vec<crate::native::GroundVertex>> {
+        use crate::native::{GroundVertex, clip};
+        let mut pieces = vec![corners.to_vec()];
+        let edges = |axis: fn(&GroundTile) -> f64| {
+            let mut levels: Vec<f64> = self
+                .ground
+                .iter()
+                .filter(|t| !t.native)
+                .flat_map(|t| [axis(t), axis(t) + t.size])
+                .collect();
+            levels.sort_by(f64::total_cmp);
+            levels.dedup();
+            levels
+        };
+        let x_edges = edges(|t| t.min_x);
+        let z_edges = edges(|t| t.min_z);
+        let cut = |pieces: Vec<Vec<GroundVertex>>, along: fn(&GroundVertex) -> f64, level: f64| {
+            pieces
+                .into_iter()
+                .flat_map(|piece| {
+                    let below = piece.iter().any(|v| along(v) < level - GROUND_CUT_EPSILON);
+                    let above = piece.iter().any(|v| along(v) > level + GROUND_CUT_EPSILON);
+                    if below && above {
+                        vec![
+                            clip(&piece, along, level, false),
+                            clip(&piece, along, level, true),
+                        ]
+                    } else {
+                        vec![piece]
+                    }
+                })
+                .filter(|piece| piece.len() >= 3)
+                .collect()
+        };
+        for &level in &x_edges {
+            pieces = cut(pieces, |v| v.position.x, level);
+        }
+        for &level in &z_edges {
+            pieces = cut(pieces, |v| v.position.z, level);
+        }
+        pieces
     }
 
     fn drawn(&self, material: &Material) -> bool {
