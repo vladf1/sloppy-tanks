@@ -628,7 +628,10 @@ local function interceptions()
 	end
 end
 
+-- Triggered mines blast after the sweep: a blast takes the mines it catches off the list,
+-- which would shift the indices still to visit.
 local function stepMines(dt: number)
+	local triggeredMines: { Mine } = {}
 	for i = #mines, 1, -1 do
 		local mine = mines[i]
 		mine.arm -= dt
@@ -650,18 +653,21 @@ local function stepMines(dt: number)
 		if triggered then
 			table.remove(mines, i)
 			mine.part:Destroy()
-			Weapons.blast(
-				mine.position + Vector3.new(0, 0.5 * M, 0),
-				Config.Mine.blastRadius,
-				mine.damage,
-				mine.owner,
-				"Mine",
-				mine.ownerLife
-			)
+			table.insert(triggeredMines, mine)
 		elseif mine.life <= 0 then
 			table.remove(mines, i)
 			mine.part:Destroy()
 		end
+	end
+	for _, mine in triggeredMines do
+		Weapons.blast(
+			mine.position + Vector3.new(0, 0.5 * M, 0),
+			Config.Mine.blastRadius,
+			mine.damage,
+			mine.owner,
+			"Mine",
+			mine.ownerLife
+		)
 	end
 end
 

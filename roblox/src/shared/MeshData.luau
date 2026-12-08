@@ -922,11 +922,28 @@ function MeshData.splitChunk(group: Group, id: number, runs: { number }): { RunP
 					AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
 				mesh:Destroy()
 				if result == Enum.CreateContentResult.Success then
-					local part = AssetService:CreateMeshPartAsync(meshContent, {
-						CollisionFidelity = if body == 0
-							then Enum.CollisionFidelity.Box
-							else Enum.CollisionFidelity.Hull,
-					})
+					-- A sliver of a run can be too thin for a hull; a box still lets the
+					-- piece fall and land, where failing would drop the chunk's every run.
+					local fidelity = if body == 0
+						then Enum.CollisionFidelity.Box
+						else Enum.CollisionFidelity.Hull
+					local madePart, part = pcall(
+						AssetService.CreateMeshPartAsync,
+						AssetService,
+						meshContent,
+						{ CollisionFidelity = fidelity }
+					)
+					if not madePart and fidelity ~= Enum.CollisionFidelity.Box then
+						madePart, part = pcall(
+							AssetService.CreateMeshPartAsync,
+							AssetService,
+							meshContent,
+							{ CollisionFidelity = Enum.CollisionFidelity.Box }
+						)
+					end
+					if not madePart then
+						error(part)
+					end
 					if content then
 						part.TextureContent = content
 					end
