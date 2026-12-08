@@ -153,7 +153,9 @@ const MARKING_WHITE: u32 = 0xdce7ee;
 /// Calibrated in a playtest so the lit creek samples like the original's (#2b4759 on
 /// the Village gameplay camera); the earlier 0x3c5866 rendered a greener #314948.
 const CREEK_WATER: u32 = 0x34567d;
-const HARBOR_WATER: u32 = 0x2a4752;
+/// Calibrated the same way on the harbor's west spawn (the original's basin samples
+/// #0d5476 there, under its low-sun calibration in Look.luau).
+const HARBOR_WATER: u32 = 0x224d6e;
 const LAMP_LENS: u32 = 0xe8dcc0;
 /// The paint shader's dark link steel for track belts.
 const BELT_STEEL: u32 = 0x3b3934;

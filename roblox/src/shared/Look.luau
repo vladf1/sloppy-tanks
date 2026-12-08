@@ -202,6 +202,14 @@ local SUN_CALIBRATION = 2.6
 -- ... and its colour (ColorShift_Top) tints far harder than the original's warm key,
 -- so it takes this share of the sun's hue (0 white, 1 the full colour).
 local SUN_TINT = 0.5
+-- Roblox dims and cools its own sun as it sinks, which the calibration above (made under
+-- Pine Village's sun, 41 degrees up) does not see: under the harbor's 25-degree sun the
+-- apron's lit concrete and lanes came out at about half the original's light and greyer
+-- than its golden afternoon. Measured on the harbor's west spawn against the original's
+-- frame from the same camera: extra exposure in stops, and the sun's tint share.
+local LOW_SUN_CALIBRATION: { [string]: { stops: number, sunTint: number } } = {
+	Harbor = { stops = 0.6, sunTint = 0.8 },
+}
 -- Roblox's Atmosphere hazes a steep overhead view far more than its Density suggests:
 -- at the formula's value the field took a cool veil the original's frames lack.
 local ATMOSPHERE_CALIBRATION = 0.3
@@ -393,6 +401,7 @@ end
 
 function Look.apply(mapId: string)
 	local theme = THEMES[mapId] or VILLAGE
+	local lowSun = LOW_SUN_CALIBRATION[mapId] or { stops = 0, sunTint = SUN_TINT }
 
 	-- The sun: Roblox's sun at the original's direction (`sun_position` toward the
 	-- target at the origin). Its light, the original's sun / π, gives Brightness its
@@ -407,7 +416,7 @@ function Look.apply(mapId: string)
 			bit32.extract(theme.sunColor, 8, 8),
 			bit32.extract(theme.sunColor, 0, 8)
 		),
-		SUN_TINT
+		lowSun.sunTint
 	)
 	Lighting.GlobalShadows = true
 	Lighting.ShadowSoftness = SHADOW_SOFTNESS
@@ -433,7 +442,7 @@ function Look.apply(mapId: string)
 	-- The output: exposure in stops; the filmic curve lands scene mid grey 0.18 on
 	-- display 0.26 (`TONE` mid), about where an ACES fit does, so Roblox's own tone
 	-- mapper stands in for it.
-	Lighting.ExposureCompensation = math.log(theme.exposure, 2)
+	Lighting.ExposureCompensation = math.log(theme.exposure, 2) + lowSun.stops
 
 	-- Aerial haze. The original's atmosphere replaces its linear fog, as Roblox's
 	-- Atmosphere does; thick haze takes the sky's horizon, thin haze away from the sun
