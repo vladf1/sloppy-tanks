@@ -7,6 +7,7 @@
 -- for collision and hit tests, hidden once the original's stand in for them.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TextService = game:GetService("TextService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local MeshData = require(Shared.MeshData)
@@ -118,6 +119,68 @@ local function placeClones(meshes: MeshData.Group, parent: Instance)
 	end
 end
 
+-- A label's canvas row (pixels), stretched over its plane as the original's sheet row
+-- is; the canvas's "900 <px> sans-serif" as Roblox's Arial-metric bold; and the
+-- thickness of the invisible part that carries it (metres).
+local LABEL_ROW = Vector2.new(1024, 256)
+local LABEL_FONT = Enum.Font.ArimoBold
+local LABEL_THICKNESS = 0.02
+-- Roblox's largest TextSize; a bigger canvas font shrinks the whole canvas instead.
+local MAX_TEXT_SIZE = 100
+-- A Top-face SurfaceGui lays its canvas's X along the part's Z, reading the right
+-- way up from above once the part is turned a quarter back.
+local LABEL_TURN = CFrame.Angles(0, -math.pi / 2, 0)
+
+-- Paints `labels` as text lying on the ground, each on an invisible part whose top
+-- face is the label's plane. Text wider than the canvas's widest run is condensed, as
+-- `fillText`'s maxWidth does, by widening the canvas the face shows.
+local function paintLabels(labels: { MeshData.Label }, parent: Instance)
+	for _, label in labels do
+		local part = Instance.new("Part")
+		part.Name = "Label"
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanQuery = false
+		part.CanTouch = false
+		part.CastShadow = false
+		part.Transparency = 1
+		part.Size = Vector3.new(label.depth, LABEL_THICKNESS, label.width)
+		local center = label.center
+		part.CFrame = CFrame.new(center[1], center[2] - LABEL_THICKNESS / 2, center[3])
+			* CFrame.Angles(0, label.yaw, 0)
+			* LABEL_TURN
+		local shrink = math.min(1, MAX_TEXT_SIZE / label.fontPx)
+		local fontSize = label.fontPx * shrink
+		local run = TextService:GetTextSize(
+			label.text,
+			fontSize,
+			LABEL_FONT,
+			Vector2.new(math.huge, math.huge)
+		).X
+		local gui = Instance.new("SurfaceGui")
+		gui.Face = Enum.NormalId.Top
+		gui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+		gui.CanvasSize = LABEL_ROW
+			* shrink
+			* Vector2.new(math.max(1, run / (label.maxWidth * shrink)), 1)
+		gui.LightInfluence = 1
+		local text = Instance.new("TextLabel")
+		text.BackgroundTransparency = 1
+		text.Size = UDim2.fromScale(1, 1)
+		text.Font = LABEL_FONT
+		text.TextSize = fontSize
+		text.TextColor3 = Color3.fromRGB(
+			bit32.extract(label.color, 16, 8),
+			bit32.extract(label.color, 8, 8),
+			bit32.extract(label.color, 0, 8)
+		)
+		text.Text = label.text
+		text.Parent = gui
+		gui.Parent = part
+		part.Parent = parent
+	end
+end
+
 -- Puts the map's scenery into `parent` and hides the port's own ground drawing in
 -- `ground`. Returns false, changing nothing, until the meshes are ready.
 function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instance): boolean
@@ -131,6 +194,7 @@ function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instan
 		clone(meshes, model, CFrame.identity, folder)
 	end
 	placeClones(meshes, folder)
+	paintLabels(meshes.labels or {}, folder)
 	folder.Parent = parent
 	hide(ground)
 	return true

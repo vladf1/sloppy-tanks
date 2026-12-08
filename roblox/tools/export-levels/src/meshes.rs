@@ -280,6 +280,7 @@ pub fn scenery(output: &encode::Output) {
         root.visible = true;
         baker.set_ground(id, crate::ground::grounds(id, &root));
         let extracted = crate::instancing::extract(&mut root);
+        let labels = crate::labels::take(&mut root);
         let mut mesh = Baked::default();
         baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
         crate::haze::apply(crate::haze::for_map(id), &mut mesh, |image, at| {
@@ -308,6 +309,9 @@ pub fn scenery(output: &encode::Output) {
         group.instances = Some(crate::instancing::write(
             &mut group, &mut baker, id, extracted,
         ));
+        if !labels.is_empty() {
+            group.labels = Some(crate::labels::luau(&labels));
+        }
         group.write(output, &format!("Scenery_{id}"));
     }
 }

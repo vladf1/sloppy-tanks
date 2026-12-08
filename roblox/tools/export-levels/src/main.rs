@@ -12,6 +12,7 @@ mod harbor_surfaces;
 mod harbor_water;
 mod haze;
 mod instancing;
+mod labels;
 mod meshes;
 mod models;
 mod native;

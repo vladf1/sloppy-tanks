@@ -369,6 +369,8 @@ pub struct Group {
     pub models: String,
     /// The `instances` table's Luau (`instancing::write`), if the group places clones.
     pub instances: Option<String>,
+    /// The `labels` table's Luau (`labels::luau`), if the group paints lettering.
+    pub labels: Option<String>,
 }
 
 /// FNV-1a of `bytes` as hex: names a group's binary, so the server can tell whether
@@ -392,6 +394,7 @@ impl Group {
             data: std::collections::BTreeSet::new(),
             models: String::new(),
             instances: None,
+            labels: None,
         }
     }
 
@@ -511,6 +514,11 @@ impl Group {
             // data chunk `placements` (`instancing.rs`, `MeshData.placements`).
             module.push_str(",\n\tinstances = ");
             module.push_str(instances);
+        }
+        if let Some(labels) = &self.labels {
+            // Lettering the port writes as text (`labels.rs`, `MapVisuals.placeScenery`).
+            module.push_str(",\n\tlabels = ");
+            module.push_str(labels);
         }
         module.push_str(",\n}\n");
         std::fs::write(out.modules.join(format!("{name}.luau")), module).unwrap();

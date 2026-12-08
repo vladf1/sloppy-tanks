@@ -64,6 +64,21 @@ export type Group = {
 	},
 	models: any,
 	instances: { Instances }?,
+	labels: { Label }?,
+}
+-- Lettering the original paints from a browser-drawn sheet (the exporter's `labels.rs`):
+-- its text and paint, its plane's centre, width along the reading direction and depth
+-- toward the text's top (metres), its turn about +Y from reading along +X with its top
+-- toward -Z, and the canvas text's em size and widest run in a 1024 x 256 sheet row.
+export type Label = {
+	text: string,
+	color: number,
+	center: { number },
+	width: number,
+	depth: number,
+	yaw: number,
+	fontPx: number,
+	maxWidth: number,
 }
 -- A scenery group's shared variants (`instancing.rs`: the forests' trees, the meadows'
 -- tufts and flowers), each exported once and cloned at every placement: its mesh
