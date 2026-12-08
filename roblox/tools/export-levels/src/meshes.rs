@@ -227,6 +227,32 @@ pub fn tanks(output: &encode::Output) {
     group.write(output, "Tanks");
 }
 
+/// The Balanced blue tank, split as `tanks` splits it, as one glTF scene with its
+/// other liveries left out.
+pub fn tank_gltf(path: &std::path::Path) {
+    let mut baker = baker();
+    let joints = |name: &str| {
+        name == part::HULL
+            || name == part::TURRET
+            || name == part::BARREL
+            || name == part::MUZZLE
+            || part::LIVERIES.contains(&name)
+    };
+    let model = tank_model(VehicleKind::Balanced, Team::Blue);
+    let all = pieces(&mut baker, &model, &joints);
+    // Drop the hidden liveries, renumbering the parents that remain.
+    let mut index = vec![None; all.len()];
+    let mut kept = Vec::new();
+    for (i, piece) in all.into_iter().enumerate() {
+        if piece.hidden || piece.parent.is_some_and(|p| index[p].is_none()) {
+            continue;
+        }
+        index[i] = Some(kept.len());
+        kept.push(Piece { parent: piece.parent.and_then(|p| index[p]), ..piece });
+    }
+    crate::gltf::write(path, &kept);
+}
+
 /// Every pickup kind's drop as the original stands it (`View::add_pickup`): the
 /// pallet at `SUPPLY_SCALE` and the load `LOAD_SCALE` larger again on its deck, each
 /// painted from the kind's atlas tile. Pieces: the pallet, then the load on it.

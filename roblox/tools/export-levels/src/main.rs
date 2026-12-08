@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 mod bake;
 mod encode;
+mod gltf;
 mod grade;
 mod ground;
 mod harbor_surfaces;
@@ -110,6 +111,12 @@ fn main() {
     // `--ground-preview <dir>` writes the ground bakes as PNGs to look at.
     if let Some(at) = args.iter().position(|arg| arg == "--ground-preview") {
         ground::preview(std::path::Path::new(&args[at + 1]));
+        return;
+    }
+    // `--gltf-tank <out.glb>` writes the Balanced blue tank as a glTF scene, to try
+    // uploading a model to Roblox as one asset.
+    if let Some(at) = args.iter().position(|arg| arg == "--gltf-tank") {
+        meshes::tank_gltf(std::path::Path::new(&args[at + 1]));
         return;
     }
     // `--meshes <dir> <bytes dir>` writes the original's meshes: their index modules
