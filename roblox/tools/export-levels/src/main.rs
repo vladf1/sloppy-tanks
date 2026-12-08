@@ -119,8 +119,9 @@ fn main() {
         meshes::tank_gltf(std::path::Path::new(&args[at + 1]));
         return;
     }
-    // `--meshes <dir> <bytes dir>` writes the original's meshes: their index modules
-    // under `dir`, and their bytes as binary models under `bytes dir`.
+    // `--meshes <dir> <bytes dir> [image uploads]` writes the original's meshes: their
+    // index modules under `dir`, and their bytes as binary models under `bytes dir`,
+    // leaving out the images `image uploads` (roblox/assets/images.json) has uploaded.
     if let Some(at) = args.iter().position(|arg| arg == "--meshes") {
         let output = encode::Output {
             modules: std::path::PathBuf::from(&args[at + 1]),
@@ -130,7 +131,8 @@ fn main() {
         meshes::covers(&output);
         meshes::scenery(&output);
         meshes::pickups(&output);
-        encode::images(&output, &bake::images());
+        let uploads = args.get(at + 3).map(std::path::Path::new);
+        encode::images(&output, &bake::images(), uploads);
         return;
     }
     // `--water` prints the water regions (WaterData.luau) instead.

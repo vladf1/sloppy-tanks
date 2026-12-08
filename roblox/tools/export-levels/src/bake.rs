@@ -406,14 +406,91 @@ const IMAGE_SIZE: usize = 256;
 /// export writes: their ids are shared.
 static IMAGES: std::sync::Mutex<Vec<(String, bool, Image)>> = std::sync::Mutex::new(Vec::new());
 
-/// The images registered so far, in id order.
-pub fn images() -> Vec<Image> {
+/// The images registered so far, in id order, each with a name that stays the same
+/// across exports (its file and colour space, or its map's ground tile), which the
+/// uploaded copies (`roblox/assets/images.json`) are known by.
+pub fn images() -> Vec<(String, Image)> {
     IMAGES
         .lock()
         .unwrap()
         .iter()
-        .map(|(_, _, image)| image.clone())
+        .map(|(key, srgb, image)| (image_name(key, *srgb), image.clone()))
         .collect()
+}
+
+/// `key` (a texture's path, `#opaque` for a cut-out's opaque copy, or `ground:<map>:<n>`)
+/// as a file name: its extension dropped, every other character but letters and digits
+/// an underscore, and `_linear` for a data texture.
+fn image_name(key: &str, srgb: bool) -> String {
+    let (path, twin) = key.split_once('#').unwrap_or((key, ""));
+    let stem = match path.rsplit_once('.') {
+        Some((stem, extension)) if !extension.contains('/') => stem,
+        _ => path,
+    };
+    let mut name: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if !twin.is_empty() {
+        name.push('_');
+        name.push_str(twin);
+    }
+    if !srgb {
+        name.push_str("_linear");
+    }
+    name
+}
+
+/// The least alpha whose texel keeps its own colour when a cut-out bleeds (`bleed`):
+/// the texels a card shows.
+const BLEED_SOURCE_ALPHA: u8 = 128;
+
+/// Spreads a cut-out image's (RGBA) shown colours into its transparent texels, ring by
+/// ring: each texel next to a coloured one takes their mean, until every texel has one.
+/// Alpha stays as it is. Filtering and mipmapping mix a transparent texel's colour
+/// into its shown neighbours, and Roblox compresses and mipmaps an uploaded image:
+/// left black or grey, those texels drew the tree leaf atlas blue-grey.
+pub fn bleed(pixels: &mut [u8], width: usize, height: usize) {
+    let mut known: Vec<bool> = pixels
+        .chunks_exact(4)
+        .map(|texel| texel[3] >= BLEED_SOURCE_ALPHA)
+        .collect();
+    if !known.contains(&true) {
+        return;
+    }
+    let mut ring = Vec::new();
+    loop {
+        ring.clear();
+        for y in 0..height {
+            for x in 0..width {
+                if known[y * width + x] {
+                    continue;
+                }
+                let (mut sum, mut count) = ([0u32; 3], 0u32);
+                for ny in y.saturating_sub(1)..(y + 2).min(height) {
+                    for nx in x.saturating_sub(1)..(x + 2).min(width) {
+                        let n = ny * width + nx;
+                        if known[n] {
+                            for (total, &c) in sum.iter_mut().zip(&pixels[n * 4..n * 4 + 3]) {
+                                *total += c as u32;
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    ring.push((y * width + x, sum.map(|c| ((c + count / 2) / count) as u8)));
+                }
+            }
+        }
+        if ring.is_empty() {
+            return;
+        }
+        for &(i, color) in &ring {
+            pixels[i * 4..i * 4 + 3].copy_from_slice(&color);
+            known[i] = true;
+        }
+    }
 }
 
 /// One ground image's square over world X/Z (row 0 at its northern, -Z edge).
@@ -796,6 +873,9 @@ impl Baker {
             if cuts_out {
                 bytes.push((p[3].clamp(0.0, 1.0) * 255.0).round() as u8);
             }
+        }
+        if cuts_out {
+            bleed(&mut bytes, *width, *height);
         }
         let image = Image {
             width: *width,
@@ -1629,6 +1709,52 @@ fn collect_joints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cut-out's transparent texels take the colour of the shown texels beside them,
+    /// however far away, and keep their alpha; shown texels keep their colour.
+    #[test]
+    fn cut_outs_bleed_their_colours_into_transparent_texels() {
+        // A 4 × 2 image: red and blue shown at the left, black transparent texels and
+        // a faint grey edge texel elsewhere.
+        let mut pixels = vec![
+            255, 0, 0, 255, /**/ 0, 0, 0, 0, /**/ 0, 0, 0, 0, /**/ 0, 0, 0,
+            0, //
+            0, 0, 255, 200, /**/ 90, 90, 90, 40, /**/ 0, 0, 0, 0, /**/ 0, 0, 0, 0,
+        ];
+        let alpha: Vec<u8> = pixels.chunks(4).map(|t| t[3]).collect();
+        bleed(&mut pixels, 4, 2);
+        let texel = |x: usize, y: usize| &pixels[(y * 4 + x) * 4..(y * 4 + x) * 4 + 3];
+        assert_eq!(texel(0, 0), [255, 0, 0]);
+        assert_eq!(texel(0, 1), [0, 0, 255]);
+        // Next to both shown texels: their mean.
+        assert_eq!(texel(1, 0), [128, 0, 128]);
+        assert_eq!(texel(1, 1), [128, 0, 128]);
+        // Further out, the ring before's colour; no texel stays black.
+        for x in 2..4 {
+            for y in 0..2 {
+                assert_eq!(texel(x, y), [128, 0, 128], "texel {x}, {y}");
+            }
+        }
+        assert_eq!(pixels.chunks(4).map(|t| t[3]).collect::<Vec<_>>(), alpha);
+        // Nothing shown: nothing to spread.
+        let mut clear = vec![7, 8, 9, 0];
+        bleed(&mut clear, 1, 1);
+        assert_eq!(clear, [7, 8, 9, 0]);
+    }
+
+    #[test]
+    fn image_names_are_file_names() {
+        assert_eq!(
+            image_name("textures/trees/leaf-atlas.webp", true),
+            "textures_trees_leaf_atlas"
+        );
+        assert_eq!(
+            image_name("textures/trees/leaf-atlas.webp#opaque", true),
+            "textures_trees_leaf_atlas_opaque"
+        );
+        assert_eq!(image_name("ground:Harbor:2", true), "ground_Harbor_2");
+        assert_eq!(image_name("textures/x.png", false), "textures_x_linear");
+    }
 
     /// The harbor apron's concrete and lanes draw from the ground images in white,
     /// since the images hold their colour; its paint and walls keep their own.

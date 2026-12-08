@@ -76,10 +76,16 @@ impl Builder {
     fn indices(&mut self, values: &[u32]) -> usize {
         let short = values.iter().all(|&v| v <= u16::MAX as u32);
         let (bytes, kind): (Vec<u8>, u32) = if short {
-            let bytes = values.iter().flat_map(|&v| (v as u16).to_le_bytes()).collect();
+            let bytes = values
+                .iter()
+                .flat_map(|&v| (v as u16).to_le_bytes())
+                .collect();
             (bytes, UNSIGNED_SHORT)
         } else {
-            (values.iter().flat_map(|v| v.to_le_bytes()).collect(), UNSIGNED_INT)
+            (
+                values.iter().flat_map(|v| v.to_le_bytes()).collect(),
+                UNSIGNED_INT,
+            )
         };
         let view = self.view(&bytes, ELEMENT_ARRAY_BUFFER);
         self.accessors.push(format!(

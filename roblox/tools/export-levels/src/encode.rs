@@ -606,21 +606,83 @@ pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str
     write!(out, "{indent}}}").unwrap();
 }
 
+/// The longest side Roblox draws an uploaded image at: it scales larger ones down.
+const UPLOADED_IMAGE_SIZE: usize = 1024;
+
 /// Writes every image the meshes sample as the group `Images`: each image's bytes are
-/// a chunk, and `models` lists its chunk, size and channels.
-pub fn images(out: &Output, images: &[Image]) {
+/// a chunk, and `models` lists its name, chunk, size, channels and hash. Each is also
+/// written as `build/images/<name>.png`, with `build/images/index.json` giving their
+/// hashes, for `roblox/tools/upload-images.ts` to upload. An image already uploaded
+/// from the same pixels (`uploads`, that tool's manifest) keeps no chunk: players get it
+/// from Roblox's CDN (`MeshData` reads `ImageAssets`), so the place need not carry it.
+pub fn images(out: &Output, images: &[(String, Image)], uploads: Option<&Path>) {
+    let uploaded = uploaded_images(uploads);
+    let pngs = out.bytes.with_file_name("images");
+    if pngs.is_dir() {
+        std::fs::remove_dir_all(&pngs).unwrap();
+    }
+    std::fs::create_dir_all(&pngs).unwrap();
     let mut group = Group::new("The textures the meshes sample, by image id.");
     let mut models = String::from("{\n");
-    for image in images {
-        let chunk = group.data(image.pixels.clone());
+    let mut index = serde_json::Map::new();
+    for (name, image) in images {
+        assert!(
+            image.width.max(image.height) <= UPLOADED_IMAGE_SIZE,
+            "{name} is {}x{}, more than Roblox draws an uploaded image at",
+            image.width,
+            image.height
+        );
+        let mut keyed =
+            format!("{}x{}x{}:", image.width, image.height, image.channels).into_bytes();
+        keyed.extend_from_slice(&image.pixels);
+        let image_hash = hash(&keyed);
+        write!(models, "\t\t{{ name = {name:?}, ").unwrap();
+        if uploaded.get(name) != Some(&image_hash) {
+            let chunk = group.data(image.pixels.clone());
+            write!(models, "chunk = {chunk}, ").unwrap();
+        }
         writeln!(
             models,
-            "\t\t{{ chunk = {chunk}, width = {}, height = {}, channels = {} }},",
+            "width = {}, height = {}, channels = {}, hash = \"{image_hash}\" }},",
             image.width, image.height, image.channels
         )
         .unwrap();
+        let color = if image.channels == 4 {
+            image::ExtendedColorType::Rgba8
+        } else {
+            image::ExtendedColorType::Rgb8
+        };
+        image::save_buffer(
+            pngs.join(format!("{name}.png")),
+            &image.pixels,
+            image.width as u32,
+            image.height as u32,
+            color,
+        )
+        .unwrap();
+        index.insert(name.clone(), serde_json::json!({ "hash": image_hash }));
     }
     models.push_str("\t}");
     group.models = models;
     group.write(out, "Images");
+    std::fs::write(
+        pngs.join("index.json"),
+        serde_json::to_string_pretty(&index).unwrap() + "\n",
+    )
+    .unwrap();
+}
+
+/// The hash each uploaded image was uploaded from, by name, from the upload manifest.
+fn uploaded_images(uploads: Option<&Path>) -> std::collections::HashMap<String, String> {
+    let Some(text) = uploads.and_then(|path| std::fs::read_to_string(path).ok()) else {
+        return Default::default();
+    };
+    let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+    manifest["images"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| entry["imageId"].is_string())
+        .filter_map(|(name, entry)| Some((name.clone(), entry["hash"].as_str()?.to_string())))
+        .collect()
 }

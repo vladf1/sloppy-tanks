@@ -466,10 +466,16 @@ mod tests {
                     darkest = darkest.min(c.element_sum());
                 }
             }
-            assert!(n > 0.0 && darkest > 0.03, "{name}: darkest corner {darkest}");
+            assert!(
+                n > 0.0 && darkest > 0.03,
+                "{name}: darkest corner {darkest}"
+            );
             if name == "Concrete" {
                 let mean = sum / n;
-                assert!(mean > image_mean * 0.7, "concrete {mean} against {image_mean}");
+                assert!(
+                    mean > image_mean * 0.7,
+                    "concrete {mean} against {image_mean}"
+                );
             }
         }
     }

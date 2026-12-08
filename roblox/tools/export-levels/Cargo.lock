@@ -1034,6 +1034,7 @@ dependencies = [
  "image",
  "rbx_binary",
  "rbx_dom_weak",
+ "serde_json",
  "sloppy-core",
 ]
 

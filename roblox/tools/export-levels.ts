@@ -45,7 +45,13 @@ for (const [args, file] of [
 const meshes = join(roblox, "src", "shared", "Meshes");
 const bytes = join(roblox, "build", "meshes");
 const run = Bun.spawnSync(
-  [join(target, "release", "sloppy-roblox-export"), "--meshes", meshes, bytes],
+  [
+    join(target, "release", "sloppy-roblox-export"),
+    "--meshes",
+    meshes,
+    bytes,
+    join(roblox, "assets", "images.json"),
+  ],
   { stdout: "inherit", stderr: "inherit" },
 );
 if (run.exitCode !== 0) {
