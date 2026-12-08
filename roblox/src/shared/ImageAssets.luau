@@ -6,7 +6,10 @@
 
 return {
 	effects_track_print = { id = 127368149673344, hash = "c42cdbb260e38a6b" },
+	generated_harbor_container_liveries = { id = 128607883909579, hash = "a034c0d3672fd028" },
 	generated_hazard_stripes = { id = 98752624725697, hash = "e1f4d5fb60947378" },
+	generated_quarry_sign = { id = 113152271710567, hash = "82fcfcebd7b2713f" },
+	generated_village_sign = { id = 118236890203925, hash = "665971cc288e5615" },
 	ground_Harbor_0 = { id = 116425977997015, hash = "ad9c5e07cc6e7d5c" },
 	ground_Harbor_1 = { id = 90528625691201, hash = "913b803703b86fe2" },
 	ground_Harbor_2 = { id = 90615796175988, hash = "796c6ed6aa13c321" },

@@ -11,6 +11,8 @@ publish = false
 
 [dependencies]
 sloppy-core = { path = "../../../crates/core" }
+# The desktop app's canvas drawing (signs, liveries) for the images the port ships.
+sloppy-render = { path = "../../../crates/render", features = ["native"] }
 glam = "0.33"
 image = { version = "0.25", default-features = false, features = ["webp", "png"] }
 rbx_binary = "3.0"

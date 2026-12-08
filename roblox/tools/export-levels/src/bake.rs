@@ -313,9 +313,47 @@ impl Texture {
     fn load(path: &Path) -> Option<Texture> {
         let image = image::open(path).ok()?.to_rgba8();
         let (w, h) = (image.width() as usize, image.height() as usize);
+        Some(Texture::from_rgba8(w, h, image.as_raw()))
+    }
+
+    /// The canvas the original draws in the browser for `key` (signs, liveries),
+    /// drawn as the desktop app does. Its clear texels take the mean colour of its
+    /// ink, so the mips fade the ink's edges out rather than darkening them.
+    fn canvas(key: &str) -> Option<Texture> {
+        let canvas = sloppy_core::models::effects_scenery::canvas_texture(key)?;
+        let image = sloppy_render::presentation::generated::native::draw_canvas(&canvas)
+            .inspect_err(|error| eprintln!("canvas {key}: {error}"))
+            .ok()?;
+        let mut pixels = image.pixels.to_vec();
+        let mut ink = [0u64; 4];
+        for pixel in pixels.as_chunks::<4>().0.iter().filter(|p| p[3] > 0) {
+            for c in 0..3 {
+                ink[c] += u64::from(pixel[c]) * u64::from(pixel[3]);
+            }
+            ink[3] += u64::from(pixel[3]);
+        }
+        if ink[3] > 0 {
+            let mean = [0, 1, 2].map(|c| (ink[c] / ink[3]) as u8);
+            for pixel in pixels
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .filter(|p| p[3] == 0)
+            {
+                pixel[..3].copy_from_slice(&mean);
+            }
+        }
+        Some(Texture::from_rgba8(
+            image.width() as usize,
+            image.height() as usize,
+            &pixels,
+        ))
+    }
+
+    /// From sRGB RGBA8 rows, top first.
+    fn from_rgba8(w: usize, h: usize, bytes: &[u8]) -> Texture {
         let mut base = Vec::with_capacity(w * h);
-        for pixel in image.pixels() {
-            let [r, g, b, a] = pixel.0;
+        for &[r, g, b, a] in bytes.as_chunks::<4>().0 {
             base.push([
                 srgb_to_linear(r as f64 / 255.0) as f32,
                 srgb_to_linear(g as f64 / 255.0) as f32,
@@ -347,7 +385,7 @@ impl Texture {
             }
             levels.push((nw, nh, next));
         }
-        Some(Texture { levels })
+        Texture { levels }
     }
 
     /// The texture's colour round `uv` for grading what multiplies it: its mip at most
@@ -872,22 +910,30 @@ impl Baker {
         }
     }
 
+    /// A file under `public/`, or a canvas the original draws in the browser (keyed
+    /// by its generated key, which no file path matches).
     fn texture(&mut self, reference: &TextureRef) -> Option<&Texture> {
-        let TextureSource::File(path) = reference.source else {
-            return None;
-        };
         let public = &self.public;
-        self.textures
-            .entry(path)
-            .or_insert_with(|| Texture::load(&public.join(path)))
-            .as_ref()
+        match reference.source {
+            TextureSource::File(path) => self
+                .textures
+                .entry(path)
+                .or_insert_with(|| Texture::load(&public.join(path))),
+            TextureSource::Generated(key) => self
+                .textures
+                .entry(key)
+                .or_insert_with(|| Texture::canvas(key)),
+        }
+        .as_ref()
     }
 
     /// The id of `reference`'s image (registering it), or 0 if it has none.
     fn image(&mut self, reference: &TextureRef) -> u16 {
-        let TextureSource::File(path) = reference.source else {
-            return 0;
+        let path = match reference.source {
+            TextureSource::File(path) => path.to_string(),
+            TextureSource::Generated(key) => format!("generated:{key}"),
         };
+        let path = path.as_str();
         let srgb = reference.srgb;
         let known = IMAGES
             .lock()
@@ -2049,5 +2095,22 @@ mod tests {
         };
         assert!(at(0.0) > 0.05 && (at(0.0) - at(13.0)).abs() < 1e-9);
         assert!(at(0.95) < at(0.4) && at(0.4) < at(0.0));
+    }
+
+    #[test]
+    fn the_container_liveries_draw_white_ink_on_clear() {
+        let liveries =
+            Texture::canvas(sloppy_core::models::effects_scenery::CONTAINER_LIVERY_TEXTURE)
+                .expect("the liveries are a canvas");
+        let (_, _, texels) = &liveries.levels[0];
+        let inked = texels.iter().filter(|t| t[3] > 0.5).count();
+        assert!(inked > texels.len() / 50 && inked < texels.len() / 2);
+        // Clear texels carry the ink's colour, so mips fade the ink out, not to black.
+        assert!(
+            texels
+                .iter()
+                .filter(|t| t[3] == 0.0)
+                .all(|t| t[0] > 0.5 && t[1] > 0.5 && t[2] > 0.5)
+        );
     }
 }

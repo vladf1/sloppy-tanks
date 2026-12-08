@@ -156,6 +156,24 @@
       "hash": "e1f4d5fb60947378",
       "bytes": 1658,
       "imageId": "98752624725697"
+    },
+    "generated_harbor_container_liveries": {
+      "decalId": "108743669044299",
+      "hash": "a034c0d3672fd028",
+      "bytes": 29904,
+      "imageId": "128607883909579"
+    },
+    "generated_quarry_sign": {
+      "decalId": "71055677543272",
+      "hash": "82fcfcebd7b2713f",
+      "bytes": 13875,
+      "imageId": "113152271710567"
+    },
+    "generated_village_sign": {
+      "decalId": "109331894378748",
+      "hash": "665971cc288e5615",
+      "bytes": 4272,
+      "imageId": "118236890203925"
     }
   }
 }
