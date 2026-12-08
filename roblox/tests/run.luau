@@ -448,7 +448,17 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 	for _, name in names do
 		local group, bytes = meshGroup(name)
 		if name == "Images" then
+			-- Every image is in the place or uploaded from the same pixels.
+			local uploads = load(`{ROOT}/src/shared/ImageAssets.luau`)
 			for id, image in group.models do
+				if image.chunk == nil then
+					local upload = uploads[image.name]
+					check(
+						upload ~= nil and upload.hash == image.hash,
+						`image {id} ({image.name}) has neither bytes nor an upload of its pixels`
+					)
+					continue
+				end
 				local pixels = chunkBytes(group, bytes, image.chunk)
 				check(
 					buffer.len(pixels) == image.width * image.height * image.channels,

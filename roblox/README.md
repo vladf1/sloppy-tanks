@@ -84,6 +84,19 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
 - Levels and meshes: `bun roblox/tools/export-levels.ts` regenerates `src/shared/LevelData.luau`,
   the mesh indexes and `build/meshes/` from `crates/core` (a standalone exporter crate in
   `tools/export-levels/`) after a layout or a model changes; then sync again.
+- Uploaded assets: `bun roblox/tools/upload-models.ts` uploads the main maps', tanks' and
+  pickups' meshes (`build/models/*.glb`) as Model assets (`assets/models.json`,
+  `src/shared/ModelAssets.luau`), and `bun roblox/tools/upload-images.ts` the textures
+  (`build/images/*.png`) as image assets (`assets/images.json`,
+  `src/shared/ImageAssets.luau`); both upload only what changed and read the Open Cloud
+  key from `~/roblox-sloppy-tanks-assets-api-key.txt`. Players then fetch those from
+  Roblox's CDN and keep them cached, and the place drops their bytes: the sync for an
+  uploaded model group, the next export for an uploaded image. Open Cloud uploads an
+  image as a Decal and cannot replace a Decal's content, so a changed image gets new
+  ids; the tool finds the Image asset the upload made (the id texture properties need)
+  through the Assets API. Cut-out textures (the tree leaves) have their shown colours
+  spread into their transparent texels at export, so Roblox's compression and mipmaps
+  rim no leaf in black or grey.
 - Test: `lune run tests/run.luau` checks the balance tables, the track steering and every
   map's layout (spawn and pickup clearance, mirror symmetry, reachability for the widest
   hull, a builder for every cover kind) without Studio.

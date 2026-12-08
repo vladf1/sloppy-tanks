@@ -23,6 +23,7 @@ local InsertService = game:GetService("InsertService")
 local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(script.Parent.Config)
+local ImageAssets = require(script.Parent.ImageAssets) :: { [string]: { id: number, hash: string } }
 local ModelAssets = require(script.Parent.ModelAssets) :: { [string]: number }
 local NativeMaterials = require(script.Parent.NativeMaterials)
 
@@ -71,8 +72,16 @@ export type Instances = { chunks: { number }, placements: number, count: number 
 -- One clone of a variant: where it stands and how it turns (studs), its scale along its
 -- own axes, and the colour each of the variant's chunks takes there, in chunk order.
 export type Placement = { cframe: CFrame, scale: Vector3, colors: { Color3 } }
--- Meshes/Images: each image's bytes (sRGB, rows from the top, RGB or RGBA) as a chunk.
-type ImageEntry = { chunk: number, width: number, height: number, channels: number }
+-- Meshes/Images: each image's name, size, channels and the hash of its pixels, and its
+-- bytes (sRGB, rows from the top, RGB or RGBA) as a chunk unless it was uploaded.
+type ImageEntry = {
+	name: string,
+	chunk: number?,
+	width: number,
+	height: number,
+	channels: number,
+	hash: string,
+}
 
 local HEADER = 60
 -- The colours' count's top bit marks a see-through chunk (`encode.rs`: the harbor's foam
@@ -291,10 +300,17 @@ local function imagesGroup(): Group
 	return imageGroup :: Group
 end
 
--- Image `id` as data-model content, built once on first use (yields); nil if it
--- could not be built.
+-- Image `id` as content: its uploaded Image asset (`ImageAssets`,
+-- roblox/tools/upload-images.ts) when one was uploaded from the same pixels, which
+-- players fetch from Roblox's CDN and keep cached; otherwise built once from the place's
+-- bytes on first use (yields) as data-model content. Nil if it has neither.
 local function image(id: number): Content?
 	local group = imagesGroup()
+	local entry: ImageEntry = group.models[id]
+	local uploaded = ImageAssets[entry.name]
+	if uploaded and uploaded.hash == entry.hash then
+		return Content.fromUri(`rbxassetid://{uploaded.id}`)
+	end
 	local found = images[id]
 	if found and found.waiting then
 		table.insert(found.waiting, coroutine.running())
@@ -305,8 +321,12 @@ local function image(id: number): Content?
 	end
 	found = { content = nil, waiting = {} }
 	images[id] = found
-	local entry: ImageEntry = group.models[id]
+	local started = os.clock()
+	local converted = started
 	local made, content = pcall(function()
+		if not entry.chunk then
+			error(`{entry.name} is neither in the place nor uploaded from these pixels`)
+		end
 		local bytes = MeshData.chunkBytes(group, entry.chunk)
 		local count = entry.width * entry.height
 		local rgba = bytes
@@ -319,6 +339,7 @@ local function image(id: number): Content?
 				buffer.writeu8(rgba, i * 4 + 3, 255)
 			end
 		end
+		converted = os.clock()
 		local size = Vector2.new(entry.width, entry.height)
 		local editableImage = AssetService:CreateEditableImage({ Size = size })
 		editableImage:WritePixelsBuffer(Vector2.zero, size, rgba)
@@ -330,8 +351,19 @@ local function image(id: number): Content?
 		end
 		return built
 	end)
-	if not made then
-		warn(string.format("MeshData: image %d failed: %s", id, tostring(content)))
+	if made then
+		print(
+			string.format(
+				"MeshData: image %s (%dx%d) built in %.3f s (%.3f s reading)",
+				entry.name,
+				entry.width,
+				entry.height,
+				os.clock() - started,
+				converted - started
+			)
+		)
+	else
+		warn(string.format("MeshData: image %s failed: %s", entry.name, tostring(content)))
 	end
 	local waiting = found.waiting :: { thread }
 	found.content, found.waiting = if made then content else nil, nil
@@ -424,9 +456,8 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 end
 
 -- Gives a chunk's part its texture, surface, shadow and physics settings, whichever way
--- its mesh came. Its texture is always the image built from the place's bytes
--- (Meshes/Images): uploaded models carry none, since Roblox's processed copies drew a
--- leaf atlas blue-grey and the harbor's asphalt black.
+-- its mesh came. Its texture is the image `image` gives: uploaded models carry none, so
+-- one image serves both a built and an uploaded part.
 function dress(group: Group, id: number, part: MeshPart, seeThrough: boolean)
 	local imageId = group.chunks[id].image
 	if imageId then
