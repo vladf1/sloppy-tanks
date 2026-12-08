@@ -40,6 +40,15 @@ local FLAME_LIGHT_EMISSION = 0.6
 -- bury them; they draw this far (studs) toward the camera, in front of it, as the
 -- original's additive flames show through its smoke.
 local FLAME_Z_OFFSET = 6
+-- The original's flame is a plume of tongues that licks up and breaks off; one stack of
+-- sprites climbing its full reach read as a single tall pillar. They leave from
+-- FLAME_SCATTER times the mouth's width, so they burn in patches across the deck, and
+-- climb FLAME_RISE of the reach before they burn out.
+local FLAME_SCATTER = 1.6
+local FLAME_RISE = 0.6
+-- From above the column's widening top spread into a pall over the field; it widens
+-- this share of the original's 2.9 m.
+local COLUMN_SPREAD = 0.6
 -- Flame tints from the root to the tips, over the texture's own orange.
 local FLAME_COLORS = ColorSequence.new({
 	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 235)),
@@ -59,10 +68,11 @@ local PUFF_FILL = 0.65
 local SMOKE_LIGHT_INFLUENCE = 0.5
 -- The firelight's colour (FIRE_LIGHT_COLOR). Roblox's PointLight has no physical units:
 -- its brightness at full fire and its reach (m) stand in for the original's light of
--- intensity 13, on the blasts' scale (Blasts.luau LIGHT_PER_INTENSITY, 1/26 per unit;
--- 2 washed the field round a wreck orange).
+-- intensity 13. Roblox's pool peaks under the light, which the hull hides, so only a
+-- bright spot showed past the hull's front: 2 washed the field orange, and even the
+-- blasts' scale (Blasts.luau LIGHT_PER_INTENSITY, 0.5) left a glowing pad there.
 local FIRE_LIGHT_COLOR = Color3.fromHex("ff9a55")
-local FIRE_LIGHT_BRIGHTNESS = 0.5
+local FIRE_LIGHT_BRIGHTNESS = 0.2
 local FIRE_LIGHT_RANGE = 10
 -- Embers (sparks.rs `EMBERS`): speed (m/s), life (s), fall (m/s²), width (m), scatter.
 local EMBER_SPEED = NumberRange.new(1.2 * M, 4.5 * M)
@@ -82,6 +92,13 @@ local TRAIL_MIN_SPEED = 1.5
 -- out of its hatches, so it reads as dead from across the field. Its turret stays on
 -- and trails no smoke.
 local BURNOUT_FIRE = 0.85
+-- A wreck's burnt paint (wreck_model.rs `burn_paint`, `scorch`): the original repaints
+-- its team paint as ash under soot. The port's paint is in the meshes' vertex colours,
+-- which a part's colour only darkens, so each client lays a sooty ash over the whole
+-- wreck, every piece; part-transparent, the hull's own shading shows through. It goes
+-- with the wreck.
+local ASH = Color3.fromRGB(92, 88, 82)
+local ASH_TRANSPARENCY = 0.55
 -- Only a strength change this large rewrites an emitter's sequences.
 local REWRITE_STEP = 0.02
 
@@ -154,7 +171,8 @@ local COLUMN_KEYS = { 0, 0.04, 0.08, 0.15, 0.25, 0.35, 0.5, 0.65, 0.8, 0.9, 1 }
 local function columnSizes(vigour: number): NumberSequence
 	local keys = {}
 	for _, a in COLUMN_KEYS do
-		local _, radius = WreckFire.puff(a)
+		local _, puffRadius = WreckFire.puff(a)
+		local radius = 1 + (puffRadius - 1) * COLUMN_SPREAD
 		table.insert(keys, NumberSequenceKeypoint.new(a, 2 * radius * vigour * M / PARTICLE_SPAN))
 	end
 	return NumberSequence.new(keys)
@@ -248,7 +266,8 @@ local function makeBurner(event: { [string]: any }): Burner
 	anchor.CanTouch = false
 	anchor.CastShadow = false
 	anchor.Transparency = 1
-	anchor.Size = Vector3.new(2 * mouth * M, 0.05, 2 * mouth * M)
+	local patch = 2 * mouth * M * FLAME_SCATTER
+	anchor.Size = Vector3.new(patch, 0.05, patch)
 	anchor.CFrame = frame
 
 	-- Flames rise out of the ring's mouth along the hull's up.
@@ -355,6 +374,17 @@ local function makeBurner(event: { [string]: any }): Burner
 		trail = emitter
 	end
 
+	if model and not model:FindFirstChild("WreckAsh") then
+		local ash = Instance.new("Highlight")
+		ash.Name = "WreckAsh"
+		ash.FillColor = ASH
+		ash.FillTransparency = ASH_TRANSPARENCY
+		ash.OutlineTransparency = 1
+		ash.DepthMode = Enum.HighlightDepthMode.Occluded
+		ash.Adornee = model
+		ash.Parent = model
+	end
+
 	anchor.Parent = folder
 	return {
 		burn = WreckFire.newBurn(),
@@ -456,7 +486,7 @@ local function update(burner: Burner, dt: number): boolean
 	then
 		burner.shownFlame = fire
 		local height = WreckFire.flameHeight(burner.ring.radius, burner.vigour, fire)
-		flame.Speed = NumberRange.new(height * M / FLAME_LIFETIME)
+		flame.Speed = NumberRange.new(height * FLAME_RISE * M / FLAME_LIFETIME)
 		flame.Transparency = flameTransparency(fire)
 	end
 	local light = burner.light

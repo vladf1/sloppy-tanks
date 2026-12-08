@@ -469,9 +469,15 @@ local WRECK_FRICTION = 0.8
 -- A whole hull (a burnout's) rests longer than a broken one (WHOLE_WRECK_REST).
 local WHOLE_WRECK_REST = 11
 -- A wreck's paint is scorched: soot over most of it with only a trace of the team's
--- colour left (wreck_model.rs's scorched paint, the presentation darkening it).
+-- colour left (wreck_model.rs's scorched paint, the presentation darkening it). A
+-- textured piece's texture ignores the part's colour: the wreck drops it, as the
+-- original repaints its camouflage (`burn_paint`), for ash under its soot, ASH_SCORCH
+-- of the way to SOOT. The clients lay ash over the vertex-coloured paint
+-- (WreckFires.luau).
 local SOOT = Color3.fromRGB(46, 43, 40)
 local SCORCH = 0.65
+local ASH = Color3.fromHex("b3aba1")
+local ASH_SCORCH = 0.5
 
 -- The match's stand-in seed for which deaths are burnouts (WreckFire.burnout).
 local DESTRUCTION_SEED = Random.new():NextInteger(0, 0x7fffffff)
@@ -635,7 +641,10 @@ local function wreck(model: Model, burnout: boolean)
 	for _, child in model:GetDescendants() do
 		if child:IsA("BasePart") then
 			child.CanQuery = false
-			if child.Name ~= "Hull" then
+			if child:IsA("MeshPart") and child.TextureID ~= "" then
+				child.TextureID = ""
+				child.Color = ASH:Lerp(SOOT, ASH_SCORCH)
+			elseif child.Name ~= "Hull" then
 				child.Color = child.Color:Lerp(SOOT, SCORCH)
 			end
 		elseif child:IsA("Constraint") then

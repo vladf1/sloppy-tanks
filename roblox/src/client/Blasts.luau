@@ -41,13 +41,13 @@ local RING_TEXTURE = "rbxasset://textures/particles/explosion01_shockwave_main.d
 -- original's yellow-white.
 local FIRE_TEXTURE = "rbxasset://textures/particles/explosion01_core_main.dds"
 local FIRE_ALPHA = 0.65
-local FIRE_BRIGHTNESS = 2.4
+local FIRE_BRIGHTNESS = 3
 -- The textures' densest alpha, which a fully opaque particle or decal shows.
 local SMOKE_ALPHA = 0.33
 -- The share of a puff's peak opacity its whole disc shows: the original's puffs thin
 -- through their noise and toward their rims, while a cloud particle is near even, so
 -- solved at full opacity a billow read as a solid ball.
-local PUFF_FILL = 0.65
+local PUFF_FILL = 0.8
 -- How much the sun lights smoke: fully lit, the village's warm light turned the
 -- original's grey soot beige; part-lit it keeps its grey and still shades.
 local SMOKE_LIGHT_INFLUENCE = 0.5
@@ -158,7 +158,7 @@ local TEXTURE_ALPHA = {
 	[RING_TEXTURE] = RING_ALPHA,
 }
 local SCORCH_DIRT_SHADE = 0.8
-local SCORCH_EMBERS = 0.3
+local SCORCH_EMBERS = 0.1
 local EMBER_ALPHA = 0.3
 local EMBER_COOL = { 1.1, 0.1, 0.02 }
 local EMBER_HOT = { 3.2, 0.95, 0.15 }
