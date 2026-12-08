@@ -108,6 +108,31 @@ local SOOT_TOP = 0.12
 local SCORCH_FREQUENCY = 2.3
 local RUST_STRENGTH = 0.55
 
+-- `burn_paint`: the pale ash a camouflaged hull's paint burns to, and the share of
+-- the paint left on its lower sides.
+local ASH = hexLinear(0xb3aba1)
+local PAINT_LEFT = 0.35
+-- The original burns its camouflage paint (the team paint) to ash and scorches its
+-- other materials. The port's paint is vertex colours like the rest, so a colour this
+-- saturated (sRGB max - min) counts as paint; steel, rubber and glass are greys.
+local PAINT_CHROMA = 0.22
+-- The burnt paint draws with the scorch tile (tank_surfaces.rs
+-- `scorched_paint_material`, armor-scorch.webp) over its ash; per vertex the tile is its
+-- mean colour, linear.
+local SCORCH_TILE = Vector3.new(0.316, 0.277, 0.249)
+
+function WreckPaint.isPaint(color: Color3): boolean
+	return math.max(color.R, color.G, color.B) - math.min(color.R, color.G, color.B) > PAINT_CHROMA
+end
+
+-- A camouflaged hull's burnt paint (`burn_paint`): ash, keeping blotches of the paint
+-- low on its sides, under the scorch tile.
+function WreckPaint.burnPaint(paint: Vector3, at: Vector3, up: number): Vector3
+	local blotch = noise3(at * SCORCH_FREQUENCY)
+	local left = PAINT_LEFT * (1 - math.max(up, 0)) * smoothstep(0, 1, (blotch - 0.35) / 0.3)
+	return (ASH + (paint * 0.7 - ASH) * left) * SCORCH_TILE
+end
+
 -- The batched wreck's scorched paint (`scorch`), from its live paint at `at` with
 -- `up` its normal's upward part.
 function WreckPaint.scorch(paint: Vector3, at: Vector3, up: number): Vector3

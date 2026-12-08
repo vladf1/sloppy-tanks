@@ -1713,6 +1713,8 @@ test("a wreck's paint chars to dark, greyed steel as it ages", function()
 	near(WreckPaint.brightness(0), 0.8, 1e-9, "bright at the death")
 	near(WreckPaint.brightness(WreckPaint.AGING_SECONDS), 0.2, 1e-9, "dim once aged")
 	local red = WreckPaint.toLinear(roblox.Color3.fromRGB(168, 52, 44))
+	check(WreckPaint.isPaint(roblox.Color3.fromRGB(168, 52, 44)), "team red is paint")
+	check(not WreckPaint.isPaint(roblox.Color3.fromRGB(70, 72, 68)), "gunmetal is not")
 	local function spread(c): number
 		return math.max(c.X, c.Y, c.Z) - math.min(c.X, c.Y, c.Z)
 	end
@@ -1722,7 +1724,7 @@ test("a wreck's paint chars to dark, greyed steel as it ages", function()
 		local at =
 			roblox.Vector3.new((i % 10) * 0.37 - 1.8, 0.2 + (i // 10) * 0.15, (i % 7) * 0.5 - 1.5)
 		local up = if i % 3 == 0 then 1 else 0
-		local scorched = WreckPaint.scorch(red, at, up)
+		local scorched = WreckPaint.burnPaint(red, at, up)
 		local start, char = WreckPaint.charring(scorched, at, up)
 		local first = WreckPaint.aged(start, char, WreckPaint.brightness(0))
 		local last = WreckPaint.aged(start, char, WreckPaint.brightness(10))
@@ -1730,9 +1732,10 @@ test("a wreck's paint chars to dark, greyed steel as it ages", function()
 		aged += spread(last) / math.max(last.X, 1e-6)
 		total += last.X + last.Y + last.Z
 	end
-	check(aged < fresh, "the red fades from the char as the wreck ages")
+	check(fresh / 100 < spread(red) / red.X * 0.5, "the paint burns to ash at the death")
 	check(aged / 100 < 0.6, "aged char has lost most of the red")
-	check(total / 100 < (red.X + red.Y + red.Z) * 0.5, "aged char is dark")
+	-- Under about sRGB 108 on average: dark steel and soot.
+	check(total / 300 < 0.15, "aged char is dark")
 	local back = WreckPaint.toColor3(WreckPaint.toLinear(roblox.Color3.fromRGB(200, 100, 50)))
 	near(back.R * 255, 200, 0.01, "sRGB round trip")
 end)

@@ -3,10 +3,13 @@
 -- charring). The tanks take their paint from their meshes' vertex colours, which a
 -- part's colour only darkens, so each wreck piece's mesh is opened as an EditableMesh,
 -- its vertex colours charred, and the result worn in its place, in a few steps over the
--- original's aging rather than every frame. A charred mesh is kept per mesh and step, so
--- every wreck of the same model shares it. Each is turned into data-model content and
--- its editable freed at once, so wrecks spend none of the client's small editable-mesh
--- budget.
+-- original's aging rather than every frame. A mesh is charred once for every step, and
+-- every wreck of the same model shares the result. Each step is turned into data-model
+-- content and the editable freed at once, so wrecks spend none of the client's small
+-- editable-mesh budget.
+--
+-- The tanks on the field are charred ahead, one mesh at a time in the background, so a
+-- model's first death already wears its char.
 
 local AssetService = game:GetService("AssetService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,12 +24,15 @@ local WreckChar = {}
 -- The ages (s after the death) a wreck's char steps to: at the death, partway and
 -- once the original's aging ends.
 local STEPS = { 0, 1.2, WreckPaint.AGING_SECONDS }
--- Charred meshes kept while no wreck wears them, the least recently worn going first.
-local MAX_IDLE = 48
--- Colours charred between yields, so a new model's char spreads over frames.
+-- Charred meshes kept while no wreck wears them, the least recently worn going first:
+-- every step of every piece of about eight vehicle and team pairs.
+local MAX_IDLE = 200
+-- Colours charred between yields, so a mesh's char spreads over frames.
 local COLORS_PER_FRAME = 2500
--- How long a wreck waits (s) for another wreck's char of the same mesh and step.
+-- How long a wreck waits (s) for a mesh another wreck or the warm-up is charring.
 local SHARED_WAIT = 10
+-- A tank is charred ahead this long (s) after it appears, once the round has settled.
+local PREPARE_DELAY = 3
 
 type Charred = { part: MeshPart, users: number, idleSince: number }
 type Piece = {
@@ -51,8 +57,12 @@ local function warnOnce(message: string)
 	end
 end
 
--- A charred copy of `piece`'s mesh at `brightness`, as a MeshPart to apply.
-local function build(piece: Piece, brightness: number): MeshPart?
+local function keyOf(mesh: string, step: number): string
+	return `{mesh}#{step}`
+end
+
+-- `piece`'s mesh charred at every step, as MeshParts to apply, or nil.
+local function build(piece: Piece): { MeshPart }?
 	local opened, editable =
 		pcall(AssetService.CreateEditableMeshAsync, AssetService, Content.fromUri(piece.mesh))
 	if not opened then
@@ -72,8 +82,11 @@ local function build(piece: Piece, brightness: number): MeshPart?
 	local center = (low + high) / 2
 	local extent = (high - low):Max(Vector3.one * 1e-6)
 	local scale = piece.size / extent
+	-- Every colour's scorched paint and the char it ages toward, once.
+	local ids: { number } = {}
+	local starts: { Vector3 } = {}
+	local chars: { Vector3 } = {}
 	local done: { [number]: boolean } = {}
-	local count = 0
 	for _, face in mesh:GetFaces() do
 		local vertices = mesh:GetFaceVertices(face)
 		local colors = mesh:GetFaceColors(face)
@@ -89,32 +102,54 @@ local function build(piece: Piece, brightness: number): MeshPart?
 					local turned = piece.frame:VectorToWorldSpace(normal / scale)
 					up = if turned.Magnitude > 0 then turned.Unit.Y else 1
 				end
-				local paint = WreckPaint.scorch(WreckPaint.toLinear(mesh:GetColor(color)), at, up)
+				local live = mesh:GetColor(color)
+				local paint = if WreckPaint.isPaint(live)
+					then WreckPaint.burnPaint(WreckPaint.toLinear(live), at, up)
+					else WreckPaint.scorch(WreckPaint.toLinear(live), at, up)
 				local start, char = WreckPaint.charring(paint, at, up)
-				mesh:SetColor(color, WreckPaint.toColor3(WreckPaint.aged(start, char, brightness)))
-				count += 1
-				if count % COLORS_PER_FRAME == 0 then
+				table.insert(ids, color)
+				table.insert(starts, start)
+				table.insert(chars, char)
+				if #ids % COLORS_PER_FRAME == 0 then
 					task.wait()
 				end
 			end
 		end
 	end
-	local made, part = pcall(function(): MeshPart
-		local result, content = AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
-		if result ~= Enum.CreateContentResult.Success then
-			error(tostring(result))
+	local made, parts = pcall(function(): { MeshPart }
+		local result = {}
+		for _, age in STEPS do
+			local brightness = WreckPaint.brightness(age)
+			for i, color in ids do
+				mesh:SetColor(
+					color,
+					WreckPaint.toColor3(WreckPaint.aged(starts[i], chars[i], brightness))
+				)
+				if i % COLORS_PER_FRAME == 0 then
+					task.wait()
+				end
+			end
+			local outcome, content =
+				AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
+			if outcome ~= Enum.CreateContentResult.Success then
+				error(tostring(outcome))
+			end
+			table.insert(
+				result,
+				AssetService:CreateMeshPartAsync(
+					content,
+					{ CollisionFidelity = Enum.CollisionFidelity.Box }
+				)
+			)
 		end
-		return AssetService:CreateMeshPartAsync(
-			content,
-			{ CollisionFidelity = Enum.CollisionFidelity.Box }
-		)
+		return result
 	end)
 	mesh:Destroy()
 	if not made then
-		warnOnce(tostring(part))
+		warnOnce(tostring(parts))
 		return nil
 	end
-	return part
+	return parts
 end
 
 -- Free the least recently worn charred meshes past MAX_IDLE.
@@ -149,30 +184,32 @@ local function takeOff(piece: Piece)
 	piece.worn = nil
 end
 
--- The charred mesh for `piece` at step `step`, built by this wreck or another.
-local function obtain(piece: Piece, step: number): (string, Charred?)
-	local key = `{piece.mesh}#{step}`
+-- Char `piece`'s mesh at every step unless it is charred, being charred or failed.
+local function charMesh(piece: Piece)
 	local deadline = os.clock() + SHARED_WAIT
-	while building[key] and os.clock() < deadline do
+	while building[piece.mesh] and os.clock() < deadline do
 		task.wait()
 	end
-	if charred[key] or failed[key] or building[key] then
-		return key, charred[key]
+	if charred[keyOf(piece.mesh, 1)] or failed[piece.mesh] or building[piece.mesh] then
+		return
 	end
-	building[key] = true
-	local part = build(piece, WreckPaint.brightness(STEPS[step]))
-	building[key] = nil
-	if not part then
-		failed[key] = true
-		return key, nil
+	building[piece.mesh] = true
+	local parts = build(piece)
+	building[piece.mesh] = nil
+	if not parts then
+		failed[piece.mesh] = true
+		return
 	end
-	local entry = { part = part, users = 0, idleSince = os.clock() }
-	charred[key] = entry
-	return key, entry
+	for step, part in parts do
+		charred[keyOf(piece.mesh, step)] = { part = part, users = 0, idleSince = os.clock() }
+	end
+	trim()
 end
 
-local function wear(piece: Piece, key: string, entry: Charred)
-	if piece.worn == key then
+local function wear(piece: Piece, step: number)
+	local key = keyOf(piece.mesh, step)
+	local entry = charred[key]
+	if not entry or piece.worn == key then
 		return
 	end
 	takeOff(piece)
@@ -185,18 +222,19 @@ local function wear(piece: Piece, key: string, entry: Charred)
 	piece.part.Color = Color3.new(1, 1, 1)
 end
 
--- Char `model`, a wreck the server just made, through its aging.
-function WreckChar.start(model: Model)
+-- The pieces of `model` whose paint chars: its visible uploaded meshes, placed in the
+-- frame of the ground under its hull.
+local function piecesOf(model: Model): { Piece }
+	local pieces: { Piece } = {}
 	local hull = model.PrimaryPart
 	if not hull then
-		return
+		return pieces
 	end
 	local ground = hull.CFrame * CFrame.new(0, -hull.Size.Y / 2, 0)
-	local pieces: { Piece } = {}
 	for _, part in model:GetDescendants() do
 		if part:IsA("MeshPart") and part.Transparency < 1 then
 			local mesh = part.MeshContent.Uri
-			if mesh and mesh ~= "" then
+			if mesh and mesh ~= "" and string.sub(mesh, 1, 13) == "rbxassetid://" then
 				table.insert(pieces, {
 					part = part,
 					mesh = mesh,
@@ -206,6 +244,12 @@ function WreckChar.start(model: Model)
 			end
 		end
 	end
+	return pieces
+end
+
+-- Char `model`, a wreck the server just made, through its aging.
+function WreckChar.start(model: Model)
+	local pieces = piecesOf(model)
 	for _, piece in pieces do
 		piece.part.AncestryChanged:Connect(function()
 			if not piece.part:IsDescendantOf(game) then
@@ -222,14 +266,47 @@ function WreckChar.start(model: Model)
 			end
 			for _, piece in pieces do
 				if piece.part:IsDescendantOf(workspace) then
-					local key, entry = obtain(piece, step)
-					if entry and piece.part:IsDescendantOf(workspace) then
-						wear(piece, key, entry)
+					charMesh(piece)
+					if piece.part:IsDescendantOf(workspace) then
+						wear(piece, step)
 					end
 				end
 			end
 		end
 	end)
+end
+
+-- Char the live tanks' meshes ahead, one at a time, as they come onto the field.
+function WreckChar.init(tanks: Instance)
+	local queue: { Model } = {}
+	local working = false
+	local function work()
+		if working then
+			return
+		end
+		working = true
+		while #queue > 0 do
+			local model = table.remove(queue, 1) :: Model
+			if model:IsDescendantOf(workspace) and not model:GetAttribute("Wreck") then
+				for _, piece in piecesOf(model) do
+					charMesh(piece)
+				end
+			end
+		end
+		working = false
+	end
+	local function prepare(model: Instance)
+		if model:IsA("Model") then
+			task.delay(PREPARE_DELAY, function()
+				table.insert(queue, model)
+				work()
+			end)
+		end
+	end
+	tanks.ChildAdded:Connect(prepare)
+	for _, model in tanks:GetChildren() do
+		prepare(model)
+	end
 end
 
 return WreckChar

@@ -547,6 +547,9 @@ end
 function WreckFires.init(effects: Instance)
 	folder = effects
 	RunService.RenderStepped:Connect(step)
+	task.spawn(function()
+		WreckChar.init(workspace:WaitForChild("Tanks"))
+	end)
 end
 
 return WreckFires
