@@ -482,7 +482,7 @@ fn halve(pixels: usize, rgb: &[u8]) -> (usize, Vec<u8>) {
 /// shaders (the village meadow with its plan, the harbor apron, the quarry soil) and
 /// the port draws from the ground images.
 fn is_ground(material: &Material) -> bool {
-    let sloppy_core::scene::Effect::Custom { name, .. } = &material.effect else {
+    let sloppy_core::scene::Effect::Custom { name, params } = &material.effect else {
         return false;
     };
     match *name {
@@ -490,9 +490,28 @@ fn is_ground(material: &Material) -> bool {
             .extra_textures
             .iter()
             .any(|(key, _)| *key == "plan"),
-        "harbor-apron" | "quarry-soil" => true,
+        // Only the apron's concrete and lanes (`ApronMode` 0-2); its paint, quay walls,
+        // pads and parapet keep their own colours.
+        "harbor-apron" => params.first().is_some_and(|mode| *mode <= 2.0),
+        "quarry-soil" => true,
         _ => false,
     }
+}
+
+/// Whether `material` is the harbor's lane and bay paint (`ApronMode::Marking`):
+/// transparent and without depth writes in the original only so its chips blend
+/// away, so the port draws it as the opaque strips it mostly is.
+fn apron_marking(material: &Material) -> bool {
+    matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, params }
+        if *name == "harbor-apron" && params.first() == Some(&3.0))
+}
+
+/// Whether a ground material's colour is already in the ground image: the harbor
+/// apron's shader multiplies its concrete or asphalt colour in itself
+/// (`harbor_apron.wgsl`), and so does the image's bake, so the vertices stay white
+/// rather than darkening it twice (which left the lanes black).
+fn ground_holds_color(material: &Material) -> bool {
+    matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, .. } if *name == "harbor-apron")
 }
 
 pub struct Baker {
@@ -855,7 +874,11 @@ impl Baker {
         out: &mut Baked,
     ) {
         let count = positions.len();
-        let base = hex_linear(material.color.0);
+        let base = if ground_holds_color(material) {
+            DVec3::ONE
+        } else {
+            hex_linear(material.color.0)
+        };
         let vertex_colors = material.vertex_colors && mesh.colors.len() == count;
         let smooth = mesh.normals.len() == count && !material.flat_shading;
         for tri in indices.chunks_exact(3) {
@@ -904,6 +927,9 @@ impl Baker {
 
     fn drawn(&self, material: &Material) -> bool {
         if !self.skip_translucent {
+            return true;
+        }
+        if apron_marking(material) {
             return true;
         }
         material.blending == Blending::Normal
@@ -1366,6 +1392,32 @@ fn collect_joints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The harbor apron's concrete and lanes draw from the ground images in white,
+    /// since the images hold their colour; its paint and walls keep their own.
+    #[test]
+    fn the_apron_ground_is_not_tinted_twice() {
+        let apron = |mode: f32| Material {
+            effect: sloppy_core::scene::Effect::Custom {
+                name: "harbor-apron",
+                params: vec![mode],
+            },
+            ..Material::standard(0x4b5052, 0.0, 1.0)
+        };
+        for lane in [0.0, 1.0, 2.0] {
+            assert!(is_ground(&apron(lane)) && ground_holds_color(&apron(lane)));
+        }
+        for own in [3.0, 5.0, 8.0, 11.0] {
+            assert!(!is_ground(&apron(own)));
+        }
+        // The lane paint is drawn, though the original blends it without depth writes.
+        let marking = Material {
+            transparent: true,
+            depth_write: false,
+            ..apron(3.0)
+        };
+        assert!(Baker::new(PathBuf::new()).drawn(&marking));
+    }
 
     /// The creek's ribbon is cut along its banks and pales into foam at them, the
     /// open water keeping its flat colour.

@@ -433,7 +433,12 @@ async function main() {
         break;
       }
       case "shot": {
-        result = await client.call("screen_capture", rest[1] ? JSON.parse(rest[1]) : {});
+        // screen_capture needs an id of its own for each capture.
+        const options = rest[1] ? JSON.parse(rest[1]) : {};
+        result = await client.call("screen_capture", {
+          capture_id: `ScreenCapture_${Date.now()}`,
+          ...options,
+        });
         const image = (result?.content ?? []).find((part: any) => part.type === "image");
         if (image && rest[0]) {
           writeFileSync(rest[0], Buffer.from(image.data, "base64"));
