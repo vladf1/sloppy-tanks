@@ -408,10 +408,14 @@ local HOUSE_BILLOWS = 8
 local HOUSE_FOOT = 2.7
 local HOUSE_ROLL = 2.0
 local SURGE_AT, SURGE_SPAN = 0.5, 0.35
--- Fewer and shorter-rolling surge billows than the original's 14 out to 3.8 m, and a
--- core of seven: drawn on the baked billow, its surge washed the whole yard in an even
--- haze, where the original's cloud is thickest rising out of the room.
-local SURGE_BILLOWS = 10
+-- Fewer and shorter-rolling surge billows than the original's 14 out to 3.8 m, the
+-- ground ones at SURGE_GROUND of the original's opacity, and a core of seven at
+-- CORE_FILL of it, rising CORE_RISE: drawn on the baked billow, its surge washed the
+-- whole yard in an even haze, where the original's cloud is separate grey puffs,
+-- thickest rising out of the room.
+local SURGE_BILLOWS = 8
+local SURGE_GROUND = 0.75
+local CORE_FILL = 1.45
 local SURGE_RATE = 2.2
 local SURGE_REACH = 2.8
 local SURGE_RISE = 1.6
@@ -422,7 +426,7 @@ local SURGE_END, SURGE_END_SPAN = 3.6, 1.0
 local HOUSE_CORE = 7
 local CORE_STAGGER = 0.07
 local CORE_RATE = 0.9
-local CORE_RISE = 2.0
+local CORE_RISE = 2.8
 local CORE_END, CORE_END_SPAN = 4.0, 0.9
 -- Plaster, mortar and soot (0x8e8476) mixed three to one with the ground's dust.
 local RUBBLE_DUST = Color3.fromRGB(144, 132, 115)
@@ -452,7 +456,7 @@ local PUFF_LIFT = 0.55
 -- The baked billow's dust, mixed PUFF_PLASTER of the way to pale plaster: the
 -- original's collapse cloud is grey, and the earth-mixed dust read as a sepia tint.
 local PLASTER = Color3.fromRGB(176, 172, 164)
-local PUFF_PLASTER = 0.5
+local PUFF_PLASTER = 0.65
 
 -- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
 -- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
@@ -559,7 +563,7 @@ function handlers.houseFall(event)
 				size,
 				swell,
 				SURGE_END + SURGE_END_SPAN * r3,
-				if ground then 0.56 + 0.12 * r1 else 0.32 + 0.1 * r1,
+				if ground then (0.56 + 0.12 * r1) * SURGE_GROUND else 0.32 + 0.1 * r1,
 				(if ground then 0.5 else 0.78) + 0.12 * r3 + 0.1,
 				true
 			)
@@ -600,7 +604,7 @@ function handlers.houseFall(event)
 				size,
 				size + 1.2,
 				CORE_END + CORE_END_SPAN * r3,
-				0.28 + 0.08 * r3,
+				(0.28 + 0.08 * r3) * CORE_FILL,
 				0.6 + 0.3 * height / CORE_RISE + 0.08 * r2,
 				true
 			)
