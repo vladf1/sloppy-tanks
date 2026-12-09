@@ -417,7 +417,7 @@ local SURGE_BILLOWS = 8
 local SURGE_GROUND = 0.75
 local CORE_FILL = 1.45
 local SURGE_RATE = 2.2
-local SURGE_REACH = 2.8
+local SURGE_REACH = 2.2
 local SURGE_RISE = 1.6
 -- The surge and core billows last half again the original's 2.4 and 2.7 s: the
 -- baked billow thins out sooner than the original's layered puffs, and its cloud was
@@ -456,7 +456,7 @@ local PUFF_LIFT = 0.55
 -- The baked billow's dust, mixed PUFF_PLASTER of the way to pale plaster: the
 -- original's collapse cloud is grey, and the earth-mixed dust read as a sepia tint.
 local PLASTER = Color3.fromRGB(176, 172, 164)
-local PUFF_PLASTER = 0.65
+local PUFF_PLASTER = 0.85
 
 -- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
 -- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
