@@ -117,6 +117,10 @@ local TORN_TOPS = 0.75
 -- A wall standing farther inside the outer walls than this share of the plinth's half
 -- width is a partition, which the roof falling into the house takes down.
 local PARTITION_INSIDE = 0.75
+-- A partition falls tipping over at this rate (rad/s) about a random level axis: it
+-- stands near the house's middle, so it slumped out hardly at all, dropped straight
+-- down and stood on end in the rubble like a stuck bundle of boards.
+local PARTITION_TIP = 2.5
 -- Blows landing while a house's bodies are still being built, kept to show once they are.
 local MAX_WAITING = 24
 
@@ -819,6 +823,7 @@ function HouseCollapse.collapse(options: Options): boolean
 	local ground = state.frame.Position.Y
 	local turned = state.frame * CFrame.Angles(0, data.plinth.turn, 0)
 	local tops: { [string]: { number } } = {}
+	local partitions: { [number]: boolean } = {}
 	for body, info in data.bodies do
 		local parts = pieces[body]
 		if falls[body] or state.gone[body] or not parts or not info.upright or info.stub then
@@ -834,6 +839,7 @@ function HouseCollapse.collapse(options: Options): boolean
 			and math.abs(at.Z) < data.plinth.d / 2 * PARTITION_INSIDE
 		then
 			falls[body] = true
+			partitions[body] = true
 			continue
 		end
 		if bottom - ground > TOP_COURSE * M then
@@ -1015,12 +1021,14 @@ function HouseCollapse.collapse(options: Options): boolean
 		end
 		-- Its life, staggered by its lowest part (structure_physics.rs `add_debris`).
 		local stagger = (firsts[key] * 7 % 13) / 12
+		local tip = math.random() * 2 * math.pi
 		FallenPieces.drop({
 			parts = parts,
 			folder = options.debris,
 			velocity = velocity,
-			spin = if uprights[key] or roofs[key]
-				then Vector3.new(out.Z, 0, -out.X) * SLUMP_TIP
+			spin = if partitions[key]
+				then Vector3.new(math.cos(tip), 0, math.sin(tip)) * PARTITION_TIP
+				elseif uprights[key] or roofs[key] then Vector3.new(out.Z, 0, -out.X) * SLUMP_TIP
 				else Vector3.zero,
 			life = if roofs[key]
 				then ROOF_LIFE + ROOF_LIFE_SPREAD * stagger
