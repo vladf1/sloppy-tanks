@@ -107,10 +107,10 @@ local ROOF_PANELS = 3
 local ROOF_SAG_LEAST, ROOF_SAG_MOST = 0.55, 1.35
 local ROOF_SAG_TIME = 0.45
 -- A fallen roof piece lies ROOF_LIFE plus up to ROOF_LIFE_SPREAD (s), then breaks up:
--- the original's slopes lie broken round the walls a few seconds after the fall, and
--- its ruin is open by the time its dust clears; kept as long as the rubble, they lay
+-- in a full-rate video beside the web, the web's roof lay as a big slab beside its
+-- ruin seven seconds after the fall and more; kept as long as the rubble, they lay
 -- round it like an unfolded box, and gone within 5 s it looked swept.
-local ROOF_LIFE = 5.5
+local ROOF_LIFE = 8
 -- A roof panel still inside the walls (within ROOF_INSIDE of the plinth's half-extents)
 -- ROOF_LANDED s after the fall lies ROOF_INSIDE_LIES s more and breaks up there: whole,
 -- clean-edged teal sheets lay flat over the ruin's floor for seconds, where the

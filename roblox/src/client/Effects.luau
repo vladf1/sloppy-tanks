@@ -415,19 +415,20 @@ local SURGE_AT, SURGE_SPAN = 0.5, 0.35
 -- thickest rising out of the room.
 local SURGE_BILLOWS = 8
 local SURGE_GROUND = 0.75
-local CORE_FILL = 1.45
+local CORE_FILL = 1.1
 local SURGE_RATE = 2.2
 local SURGE_REACH = 2.2
 local SURGE_RISE = 1.6
--- The surge and core billows last half again the original's 2.4 and 2.7 s: the
--- baked billow thins out sooner than the original's layered puffs, and its cloud was
--- gone two seconds after the fall, where the original's lingers low round the walls.
-local SURGE_END, SURGE_END_SPAN = 3.6, 1.0
+-- The surge and core billows last a little past the original's 2.4 and 2.7 s: the
+-- baked billow thins out sooner than the original's layered puffs. At half again as
+-- long (judged from stills), a full-rate video showed the cloud burying the whole fall
+-- for two and a half seconds, where the web's dust stays low and the fall shows.
+local SURGE_END, SURGE_END_SPAN = 2.7, 0.8
 local HOUSE_CORE = 7
 local CORE_STAGGER = 0.07
 local CORE_RATE = 0.9
 local CORE_RISE = 2.8
-local CORE_END, CORE_END_SPAN = 4.0, 0.9
+local CORE_END, CORE_END_SPAN = 3.0, 0.8
 -- Plaster, mortar and soot (0x8e8476) mixed three to one with the ground's dust.
 local RUBBLE_DUST = Color3.fromRGB(144, 132, 115)
 -- The original's wind (m/s), which carries its dust off at 0.3 of it.
@@ -447,8 +448,9 @@ local PUFF_IMAGE = ImageAssets.effects_puff
 local PUFF_TEXTURE = if PUFF_IMAGE then `rbxassetid://{PUFF_IMAGE.id}` else DUST_TEXTURE
 local PUFF_TURN = 12
 -- The share of a puff's opacity the baked billow shows: at the original's opacity its
--- collapse dust barely showed where the original's hides the fall for a second.
-local PUFF_FILL = 1.8
+-- collapse dust barely showed in stills, but at 1.8 a full-rate video showed it a solid
+-- wall over the fall, thicker and higher than the web's.
+local PUFF_FILL = 1.2
 -- How far the baked billow's shade is lifted toward full light: its own lit crown and
 -- shadowed foot already shade it, and shaded again it read as brown haze where the
 -- original's collapse dust is a pale grey cloud.

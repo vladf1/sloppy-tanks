@@ -56,14 +56,22 @@ house disappeared for half a second at the first hit; the user saw it at once in
 time. So:
 
 - Record both games at full frame rate and look at them side by side:
-  `web-record.mjs` (about 60 fps), `studio-record.ts --screen` (the display's rate;
-  without `--screen` it gets about 1.5 fps), then
+  `web-record.mjs` (about 60 fps), `studio-record.ts` (Studio's `video_capture`: 30 fps
+  with Studio in front, 15 behind other windows), then
   `swiftc -O roblox/tools/video/compose.swift -o /tmp/compose` and
   `/tmp/compose out.mp4 <webDir> <webFirstHit> <robloxDir> <robloxFirstHit> 1 11`, which
   lines the clips up on the first hit. `frames.swift` pulls single frames out of the
   result to look at.
 - Step through the first half second after every hit, frame by frame. That is where
-  swaps, reloads and pops show.
+  swaps, reloads and pops show. For timing, crop the subject from both halves every
+  0.2 s and lay the pairs side by side: a glance at the video said the port's house fell
+  a rocket early; the pairs showed both falling together after the third.
+- Give both takes the same blows. `web-record.mjs` fires six rockets, the last ones into
+  the rubble, which scatters it across the yard; `SloppyDebug`'s strike only aims at
+  standing cover. Tell a critic which differences come from the takes, not the port.
+- Numbers tuned from stills are suspect in motion: critics on stills pushed the collapse
+  dust to 1.8 times the original's opacity and half again its life, and the video showed
+  a cloud burying the fall. Re-check older tuning against video before building on it.
 - Send the user the video (not stills) when they should judge it.
 
 ## Critic rounds

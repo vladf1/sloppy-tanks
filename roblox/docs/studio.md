@@ -75,13 +75,21 @@ Rules that cost hours to learn:
   or covered. Set `settings().Rendering.QualityLevel = Enum.QualityLevel.Level21` from a
   `Client` probe before capturing. A Studio behind other windows runs its play test at
   15 fps; captures still work.
+- **Screen GUIs draw into every capture.** Battle Setup stays open until a vehicle is
+  picked and covers the field; disable the `PlayerGui`'s `LayerCollector`s from a
+  `Client` probe (and any added later) before capturing the world.
 - **`screen_capture` gives about 1.5 frames a second** however it is called (requests in
   parallel do not help). That is enough for a pose and useless for motion: see
-  [practices](practices.md#judge-motion-from-video). For video,
-  `roblox/tools/video/studio-record.ts --screen` records Studio's window with macOS's
-  `screencapture -v` at the display's rate. It needs the display awake and Screen
-  Recording permission for the app the shell runs under (without it `screencapture`
-  says "could not create image from display" and window titles come back empty).
+  [practices](practices.md#judge-motion-from-video).
+- **For motion, use `video_capture`**: `{"is_start":true,"datamodel_type":"Client"}`
+  during a play test, act, then `is_start:false`, which returns the paths of an H.264
+  file of the play test's own frames, its `manifest.json` (`creation_timestamp_ms`, the
+  frame count) and per-frame times, under `~/Library/Roblox/tmp-capture-storage/mcp/`.
+  It records 30 frames a second with Studio in front and 15 behind other windows,
+  whatever covers it. `roblox/tools/video/studio-record.ts` wraps it. macOS's own
+  `screencapture -v` is no substitute: it records a region of the screen, so it records
+  the window in front of Studio, and it needs Screen Recording permission, which takes
+  effect only once the app the shell runs under is relaunched.
 
 ## When Studio misbehaves
 
