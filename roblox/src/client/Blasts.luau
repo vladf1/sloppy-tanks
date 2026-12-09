@@ -61,6 +61,16 @@ local FIRE_CARD = 0.46
 -- How much of the soot a lobe's fire hides: the original's young lobes show dark
 -- creases of soot between them, where hiding it all left one even orange mass.
 local FIRE_HIDES_SOOT = 0.75
+-- The shader grades a lobe from a yellow-white heart to its orange rim; a particle is
+-- one colour, so a hot lobe carries a second, small one at its heart: CORE_CARD of the
+-- puff, the ramp at CORE_GLOW[1] + CORE_GLOW[2] × heat, showing from heat CORE_HEAT[1]
+-- to fully at [2]. Without it the young fireball read as flat mustard lumps with no
+-- hot centre.
+local CORE_CARD = 0.3
+local CORE_GLOW = { 0.45, 0.35 }
+local CORE_HEAT = { 0.5, 1.1 }
+local CORE_LIGHT_EMISSION = 0.5
+local CORE_Z_OFFSET = 0.35
 -- The shader's fire reaches out toward the rim the hotter the puff: a young lobe burns
 -- through most of its ball, merging with its neighbours into one fireball, and its fire
 -- draws back to FIRE_CARD of it as it cools (heat FIRE_FILL_HEAT[2] down to [1]). At
@@ -279,6 +289,7 @@ type Slot = {
 	part: Part,
 	soot: ParticleEmitter,
 	fire: ParticleEmitter?,
+	core: ParticleEmitter?,
 	-- When (blast time) it is born and how long it lives; whether it has been emitted.
 	born: number,
 	life: number,
@@ -491,12 +502,18 @@ local function makeRig(): Rig
 				fire.LightEmission = FIRE_LIGHT_EMISSION
 				fire.Brightness = FIRE_BRIGHTNESS
 			end
+			local core = if fire and PUFF_IMAGE then puffEmitter(part, false) else nil
+			if core then
+				core.ZOffset = CORE_Z_OFFSET
+				core.LightEmission = CORE_LIGHT_EMISSION
+			end
 			table.insert(slots, {
 				group = group,
 				index = j,
 				part = part,
 				soot = puffEmitter(part, true),
 				fire = fire,
+				core = core,
 				born = 0,
 				life = 0,
 				emitted = true,
@@ -629,6 +646,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 	slot.born, slot.life = born, life
 	local sizes, sootAlpha, sootColors = {}, {}, {}
 	local fireSizes, fireAlpha, fireColors = {}, {}, {}
+	local coreSizes, coreAlpha, coreColors = {}, {}, {}
 	local fiery = slot.fire ~= nil
 	local lastSize, lastFrayed = 0.01, 1
 	for k, share in KEYS do
@@ -699,6 +717,17 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 				)
 			)
 			table.insert(fireColors, ColorSequenceKeypoint.new(share, color3(fireColor)))
+			local glow = BlastLook.fireRamp(CORE_GLOW[1] + CORE_GLOW[2] * heat)
+			local hot = BlastLook.smoothstep(heat, CORE_HEAT[1], CORE_HEAT[2])
+			table.insert(coreSizes, NumberSequenceKeypoint.new(share, sootSize * CORE_CARD))
+			table.insert(
+				coreAlpha,
+				NumberSequenceKeypoint.new(share, transparency(opacity * hot, 1, 1))
+			)
+			table.insert(
+				coreColors,
+				ColorSequenceKeypoint.new(share, color3(BlastLook.toneMap(glow)))
+			)
 		end
 	end
 	local seconds = life / b.tempo
@@ -715,6 +744,14 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		fire.Size = NumberSequence.new(fireSizes)
 		fire.Transparency = NumberSequence.new(fireAlpha)
 		fire.Color = ColorSequence.new(fireColors)
+	end
+	local core = slot.core
+	if core then
+		core:Clear()
+		core.Lifetime = NumberRange.new(seconds)
+		core.Size = NumberSequence.new(coreSizes)
+		core.Transparency = NumberSequence.new(coreAlpha)
+		core.Color = ColorSequence.new(coreColors)
 	end
 	slot.emitted = false
 	slot.used = true
@@ -887,6 +924,9 @@ local function explode(
 			slot.soot:Clear()
 			if slot.fire then
 				slot.fire:Clear()
+			end
+			if slot.core then
+				slot.core:Clear()
 			end
 		end
 	end
@@ -1102,6 +1142,9 @@ function Blasts.clear()
 			if slot.fire then
 				slot.fire:Clear()
 			end
+			if slot.core then
+				slot.core:Clear()
+			end
 		end
 	end
 	for _, e in scorches do
@@ -1150,6 +1193,9 @@ local function step(dt: number)
 		slot.soot:Emit(SMOKE_LAYERS)
 		if slot.fire then
 			slot.fire:Emit(1)
+		end
+		if slot.core then
+			slot.core:Emit(1)
 		end
 	end
 	table.clear(births)
