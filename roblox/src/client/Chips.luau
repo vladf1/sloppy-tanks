@@ -137,6 +137,8 @@ export type Shatter = {
 	color: Color3?,
 	glass: boolean?,
 	brick: boolean?,
+	-- A sheet breaking up where it lies rather than a hole blown in it.
+	lay: boolean?,
 }
 
 -- One chip of `kind` (scaled by `scale`), painted `paint` where it has no colour of its
@@ -183,12 +185,21 @@ local function turned(): CFrame
 end
 
 -- Throws the chips of one shatter.
+-- A sheet that breaks up where it lies (`lay`) spreads its pieces over LAY_SPREAD of its
+-- size and throws them at LAY_THROW of a blow's speed.
+local LAY_SPREAD = 0.6
+local LAY_THROW = 0.3
+
 function Chips.shatter(event: Shatter)
 	local count = math.clamp(math.round(event.size * PER_METRE), FEWEST, MOST)
 	local at = event.position
 	local away = if event.from then (at - event.from) * Vector3.new(1, 0, 1) else Vector3.zero
 	away = if away.Magnitude > 1e-3 then away.Unit else Vector3.new(1, 0, 0)
 	local paint = event.color or Color3.fromRGB(0xd8, 0xcf, 0xbd)
+	-- A sheet breaking up where it lies spreads its splinters over its own area and
+	-- tosses them gently: thrown from its middle, they fanned out like pick-up sticks.
+	local area = if event.lay then event.size * LAY_SPREAD * M else 0.5 * M
+	local throwScale = if event.lay then LAY_THROW else 1
 	for i = 1, count do
 		local kind = if event.glass
 			then SHARD
@@ -199,15 +210,17 @@ function Chips.shatter(event: Shatter)
 		-- Out of the hole across its face, fanned about the way the blow drove.
 		local sideways = Vector3.new(-away.Z, 0, away.X) * (math.random() - 0.5) * 1.6
 		local direction = (away + sideways).Unit
-		local spread = Vector3.new(math.random() - 0.5, math.random() - 0.3, math.random() - 0.5)
-			* 0.5
-			* M
+		local spread = Vector3.new(
+			(math.random() - 0.5) * area,
+			(math.random() - 0.3) * 0.5 * M,
+			(math.random() - 0.5) * area
+		)
 		throw(
 			kind,
 			1,
 			paint,
 			CFrame.new(at + spread) * turned(),
-			(direction * range(THROW_OUT) + Vector3.new(0, range(THROW_UP), 0)) * M
+			(direction * range(THROW_OUT) + Vector3.new(0, range(THROW_UP), 0)) * M * throwScale
 		)
 	end
 	trim()

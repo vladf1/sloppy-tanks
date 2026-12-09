@@ -375,6 +375,7 @@ local function breakUpRoof(parts: { BasePart })
 		size = extentOf(alive),
 		cover = "House",
 		color = alive[1].Color,
+		lay = true,
 	})
 end
 
