@@ -62,14 +62,12 @@ local STRIKE_REACH = 1.4
 -- LEVELLED: under 45% stand): a house down to no hit points has lost this share of its
 -- wall bodies to the blows before it falls.
 local LOST_WHEN_LEVELLED = 0.55
--- Once a house has lost ROOF_GIVES_FROM of its hit points, each blow also breaks the
--- roof body nearest it: the web's roof cracks open over the struck side before the
--- house falls, where the port's stood a perfect gable over an emptied box. When it
--- falls, ROOF_SHATTERED of the roof left breaks up in the fall rather than landing
--- whole: landing body by body, side by side, the slopes lay round the ruin as a few
--- huge clean sheets.
-local ROOF_GIVES_FROM = 0.6
-local ROOF_SHATTERED = 0.4
+-- The roof holds until the house falls, whatever the blows take from under it: given
+-- way body by body as the blows went, it vanished a strip at a time. When it falls,
+-- ROOF_SHATTERED of it breaks up in the fall rather than landing whole: landing body
+-- by body, side by side, the slopes lay round the ruin as a few huge clean sheets,
+-- and each slope welded whole hung tilted on the walls or flew off as a raft.
+local ROOF_SHATTERED = 0.35
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
 -- The falling roof and upper floor tear the walls' top courses: a wall body standing
@@ -311,8 +309,10 @@ local function giveWay(cover: any, state: Standing, debris: Instance?, from: Vec
 	end
 	local support = supports(state)
 	for b, info in state.data.bodies do
-		if not state.gone[b] and (support[b] or 0) < FALL_BELOW then
-			if info.glass then
+		if not state.gone[b] and not info.roof and (support[b] or 0) < FALL_BELOW then
+			-- Under the shells what hangs loose breaks up into planks, where whole panels
+			-- dropped flat round the house, gables like paper triangles.
+			if info.glass or not info.brick then
 				shatter(cover, state, b, from or middleOf((state.pieces :: any)[b] or {}))
 			else
 				dropBody(cover, state, b, debris, from)
@@ -359,24 +359,6 @@ local function breakNear(cover: any, state: Standing, at: Vector3, lost: number,
 	-- the house whole above it until it fell.
 	local due =
 		math.max(1, math.floor(walls * math.clamp(lost, 0, 1) * LOST_WHEN_LEVELLED) - broken)
-	if lost >= ROOF_GIVES_FROM then
-		local nearest, nearestGap = nil, math.huge
-		for body, info in state.data.bodies do
-			local parts = pieces[body]
-			if info.roof and not state.gone[body] and parts and #parts > 0 then
-				local gap = gapTo(parts[1], at)
-				for k = 2, #parts do
-					gap = math.min(gap, gapTo(parts[k], at))
-				end
-				if gap < nearestGap then
-					nearest, nearestGap = body, gap
-				end
-			end
-		end
-		if nearest then
-			shatter(cover, state, nearest, at)
-		end
-	end
 	for _, candidate in near do
 		local reached = candidate.gap < STRIKE_REACH * M
 		if state.data.bodies[candidate.body].glass then
