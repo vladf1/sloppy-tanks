@@ -30,6 +30,11 @@ local FADE = 1
 local MOST_LYING = 220
 -- A chip still after this long rests for good (anchored: no more physics).
 local SETTLE_AFTER = 2.5
+-- A chip resting with its long axis steeper than this (the sine of its slope) is on
+-- end; it is knocked over at NUDGE_SPIN (rad/s), up to NUDGES times, before it anchors.
+local ON_END = 0.7
+local NUDGE_SPIN = 6
+local NUDGES = 2
 -- How far below a resting chip (m) to look for what it lies on.
 local RUBBLE_PROBE = 0.5
 
@@ -74,7 +79,14 @@ local BRICK: Kind = {
 	material = Enum.Material.Brick,
 }
 
-type Chip = { part: BasePart, born: number, lies: number, settled: boolean, still: number }
+type Chip = {
+	part: BasePart,
+	born: number,
+	lies: number,
+	settled: boolean,
+	still: number,
+	nudges: number,
+}
 
 local lying: { Chip } = {}
 local folder: Folder? = nil
@@ -155,6 +167,7 @@ local function throw(kind: Kind, scale: number, paint: Color3, frame: CFrame, ve
 		lies = LIE + LIE_SPREAD * math.random(),
 		settled = false,
 		still = 0,
+		nudges = 0,
 	})
 end
 
@@ -302,7 +315,18 @@ local function step(dt: number)
 			else
 				chip.still = 0
 			end
-			if chip.still > 0.3 or age > SETTLE_AFTER + 4 then
+			local onEnd = math.abs(part.CFrame.RightVector.Y) > ON_END
+			if (chip.still > 0.3 or age > SETTLE_AFTER + 4) and onEnd and chip.nudges < NUDGES then
+				-- Come to rest on end, leaning on its neighbours: knock it over about the
+				-- level axis across it, so no board stands frozen upright in the ruin.
+				chip.nudges += 1
+				chip.still = 0
+				local across = part.CFrame.RightVector:Cross(Vector3.yAxis)
+				if across.Magnitude > 1e-3 then
+					local side = if math.random() < 0.5 then -1 else 1
+					part.AssemblyAngularVelocity = across.Unit * NUDGE_SPIN * side
+				end
+			elseif chip.still > 0.3 or age > SETTLE_AFTER + 4 then
 				chip.settled = true
 				-- On fallen rubble it stays loose, to drop when the piece under it goes:
 				-- anchored, it hung in the air where a roof slab broke up.
