@@ -55,6 +55,7 @@ export type Fallen = {
 	clearing: boolean,
 	-- Called each step while it falls (a watchtower watches its frame land).
 	watch: ((Fallen, number) -> ())?,
+	breakUp: (({ BasePart }) -> ())?,
 }
 
 export type Drop = {
@@ -67,6 +68,9 @@ export type Drop = {
 	-- The level's keeper for fallen pieces, if it has one (Arena.Theme.retireDebris).
 	retire: ((pieces: { BasePart }, lifetime: number) -> ())?,
 	watch: ((Fallen, number) -> ())?,
+	-- Called with its parts at the end of its life in place of its sinking away (a
+	-- roof sheet breaks up in splinters: faded, it lay a second like a pane of glass).
+	breakUp: (({ BasePart }) -> ())?,
 	-- Parts that ride on the body without meeting anything or weighing anything (a
 	-- felled tree's drawn trunk and crown on the log that stands in for them).
 	carried: { BasePart }?,
@@ -102,6 +106,13 @@ function FallenPieces.clear(piece: Fallen)
 	if piece.force then
 		piece.force:Destroy()
 		piece.force = nil
+	end
+	if piece.breakUp then
+		piece.breakUp(piece.parts)
+		for _, part in piece.parts do
+			part:Destroy()
+		end
+		return
 	end
 	for _, part in piece.parts do
 		if part.Parent then
@@ -224,6 +235,7 @@ function FallenPieces.drop(drop: Drop): Fallen
 		window = nil,
 		clearing = false,
 		watch = drop.watch,
+		breakUp = drop.breakUp,
 	}
 	table.insert(fallen, piece)
 	if drop.retire then

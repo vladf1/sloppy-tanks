@@ -198,10 +198,10 @@ end
 -- A fallen house's floor litter: LITTER pieces, LITTER_SCALE times a chip's size, drop
 -- from LITTER_HEIGHT (m) over the floor within LITTER_SPAN of its half width and depth,
 -- over LITTER_SPAN_TIME (s) from LITTER_AT, as the roof lands on what is left.
-local LITTER = 34
+local LITTER = 42
 local LITTER_SCALE = 1.7
 local LITTER_HEIGHT = { 1.2, 3.2 }
-local LITTER_SPAN = 0.8
+local LITTER_SPAN = 0.92
 local LITTER_AT = 0.25
 local LITTER_SPAN_TIME = 1.1
 
@@ -218,7 +218,7 @@ export type Litter = {
 function Chips.litter(event: Litter)
 	local paint = event.color or Color3.fromRGB(0xd8, 0xcf, 0xbd)
 	for i = 1, LITTER do
-		local kind = if i % 3 == 0 then FLAKE elseif i % 3 == 1 then STUD_KIND else BOARD
+		local kind = if i % 4 == 0 then FLAKE elseif i % 4 == 1 then BOARD else STUD_KIND
 		local x = (math.random() - 0.5) * event.width * LITTER_SPAN
 		local z = (math.random() - 0.5) * event.depth * LITTER_SPAN
 		local y = range(LITTER_HEIGHT) * M

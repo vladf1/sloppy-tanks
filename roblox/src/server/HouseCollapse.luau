@@ -76,11 +76,12 @@ local ROOF_LOOSE_MAX = 2
 -- Only the main roof loosens: a roof body centred lower than this (m) over the ground
 -- is the porch's awning, which hid the loosening under the eaves.
 local ROOF_LOOSE_ABOVE = 3.2
--- A fallen roof piece lies ROOF_LIFE plus up to ROOF_LIFE_SPREAD (s): the original's
--- ruin is open a few seconds after the fall, its slopes gone from round the walls,
--- where kept as long as the rubble they lay round it like an unfolded box.
-local ROOF_LIFE = 3.5
-local ROOF_LIFE_SPREAD = 2
+-- A fallen roof piece lies ROOF_LIFE plus up to ROOF_LIFE_SPREAD (s), then breaks up:
+-- the original's slopes lie broken round the walls a few seconds after the fall, and
+-- its ruin is open by the time its dust clears; kept as long as the rubble, they lay
+-- round it like an unfolded box, and gone within 5 s it looked swept.
+local ROOF_LIFE = 5.5
+local ROOF_LIFE_SPREAD = 3
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
 -- The falling roof and upper floor tear the walls' top courses: a wall body standing
@@ -313,6 +314,39 @@ local function shatter(cover: any, state: Standing, body: number, from: Vector3)
 		glass = info.glass,
 		brick = info.brick,
 	})
+end
+
+-- A fallen roof sheet's or chimney's end: it breaks up in splinters or bricks of its
+-- own paint, scattered every way from where it lies.
+local function breakUp(parts: { BasePart }, brick: boolean)
+	local alive = {}
+	for _, part in parts do
+		if part.Parent then
+			table.insert(alive, part)
+		end
+	end
+	if #alive == 0 then
+		return
+	end
+	local center = middleOf(alive)
+	local angle = math.random() * 2 * math.pi
+	Effect:FireAllClients({
+		kind = "shatter",
+		position = center,
+		from = center - Vector3.new(math.cos(angle), 0, math.sin(angle)) * M,
+		size = extentOf(alive),
+		cover = "House",
+		color = alive[1].Color,
+		brick = brick,
+	})
+end
+
+local function breakUpRoof(parts: { BasePart })
+	breakUp(parts, false)
+end
+
+local function breakUpBrick(parts: { BasePart })
+	breakUp(parts, true)
 end
 
 -- What a hole leaves hanging comes down.
@@ -786,6 +820,7 @@ function HouseCollapse.collapse(options: Options): boolean
 	local firsts: { [number]: number } = {}
 	local uprights: { [number]: boolean } = {}
 	local roofs: { [number]: boolean } = {}
+	local bricks: { [number]: boolean } = {}
 	for body, info in data.bodies do
 		local parts = pieces[body]
 		if state.gone[body] or not parts then
@@ -808,6 +843,7 @@ function HouseCollapse.collapse(options: Options): boolean
 			uprights[key] = info.upright == true
 		end
 		roofs[key] = roofs[key] or info.roof == true
+		bricks[key] = bricks[key] or info.brick == true
 		firsts[key] = math.min(firsts[key], info.first)
 		uprights[key] = uprights[key] and info.upright == true
 		for _, part in parts do
@@ -871,6 +907,7 @@ function HouseCollapse.collapse(options: Options): boolean
 			deadline = DEADLINE,
 			retire = options.retire,
 			group = "Rubble",
+			breakUp = if roofs[key] then breakUpRoof elseif bricks[key] then breakUpBrick else nil,
 		})
 	end
 	-- The roof and the upper floor landing on it break up over the floor: the original's
