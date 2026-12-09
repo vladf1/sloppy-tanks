@@ -434,6 +434,10 @@ local PUFF_TURN = 12
 -- The share of a puff's opacity the baked billow shows: at the original's opacity its
 -- collapse dust barely showed where the original's hides the fall for a second.
 local PUFF_FILL = 1.8
+-- How far the baked billow's shade is lifted toward full light: its own lit crown and
+-- shadowed foot already shade it, and shaded again it read as brown haze where the
+-- original's collapse dust is a pale grey cloud.
+local PUFF_LIFT = 0.55
 
 -- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
 -- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
@@ -470,8 +474,9 @@ local function dustPuff(
 	emitter.Drag = rate / math.log(2)
 	emitter.Acceleration = WIND * 0.3 * rate * M
 	emitter.Lifetime = NumberRange.new(lifetime)
+	local lit = if baked then shade + (1 - shade) * PUFF_LIFT else shade
 	emitter.Color =
-		ColorSequence.new(RUBBLE_DUST:Lerp(Color3.new(0, 0, 0), 1 - math.clamp(shade, 0, 1)))
+		ColorSequence.new(RUBBLE_DUST:Lerp(Color3.new(0, 0, 0), 1 - math.clamp(lit, 0, 1)))
 	emitter.LightInfluence = 1
 	emitter.Size = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 2 * size * M),

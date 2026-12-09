@@ -37,7 +37,7 @@ local SLUMP_SPEED = 0.6
 local SLUMP_TIP = 0.6
 -- A levelled cottage's roof slopes slide off down their pitch this fast (m/s), so they
 -- come to rest beside the walls left standing, as the web's do, not inside them.
-local ROOF_SLIDE = 1.6
+local ROOF_SLIDE = 3.2
 -- A blast throws what it tears loose this fast from it (BLAST_THROW), over an HE
 -- shell's reach (HE_BLAST_RADIUS).
 local BLAST_THROW = 2.5
@@ -68,6 +68,11 @@ local LOST_WHEN_LEVELLED = 0.55
 -- by body, side by side, the slopes lay round the ruin as a few huge clean sheets,
 -- and each slope welded whole hung tilted on the walls or flew off as a raft.
 local ROOF_SHATTERED = 0.35
+-- From ROOF_LOOSENS_FROM of its hit points lost, each blow knocks loose the roof panel
+-- nearest it, up to ROOF_LOOSE_MAX of them: they slide off askew over the struck side,
+-- so the roof gets worse under the shells, as the original's does, without vanishing.
+local ROOF_LOOSENS_FROM = 0.5
+local ROOF_LOOSE_MAX = 3
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
 -- The falling roof and upper floor tear the walls' top courses: a wall body standing
@@ -368,6 +373,28 @@ local function breakNear(cover: any, state: Standing, at: Vector3, lost: number,
 		elseif due > 0 then
 			shatter(cover, state, candidate.body, at)
 			due -= 1
+		end
+	end
+	if debris and lost >= ROOF_LOOSENS_FROM then
+		local loose, nearest, nearestGap = 0, nil, math.huge
+		for body, info in state.data.bodies do
+			local parts = pieces[body]
+			if not info.roof or not parts or #parts == 0 then
+				continue
+			elseif state.gone[body] then
+				loose += 1
+				continue
+			end
+			local gap = math.huge
+			for _, part in parts do
+				gap = math.min(gap, gapTo(part, at))
+			end
+			if gap < nearestGap then
+				nearest, nearestGap = body, gap
+			end
+		end
+		if nearest and loose < ROOF_LOOSE_MAX then
+			dropBody(cover, state, nearest, debris, at)
 		end
 	end
 	giveWay(cover, state, debris, at)
@@ -793,11 +820,28 @@ function HouseCollapse.collapse(options: Options): boolean
 		end
 		local velocity = Vector3.new(out.X * SLUMP_SPEED, -SLUMP_SPEED, out.Z * SLUMP_SPEED) * M
 		if roofs[key] then
-			-- A roof slope slides off down its pitch, past the walls left standing.
-			velocity += out * ROOF_SLIDE * M
+			-- A roof slope slides off down its pitch, past the walls left standing: across
+			-- the ridge (which runs along the plinth's longer side), toward the side it
+			-- lies on. Pushed straight out from the middle, the slopes over the gutted
+			-- front slid forward and lay flat over the floor.
+			local local_ = turned:PointToObjectSpace(center)
+			local across = if data.plinth.w <= data.plinth.d
+				then turned:VectorToWorldSpace(Vector3.new(if local_.X >= 0 then 1 else -1, 0, 0))
+				else turned:VectorToWorldSpace(
+					Vector3.new(0, 0, if local_.Z >= 0 then 1 else -1)
+				)
+			out = (across * Vector3.new(1, 0, 1)).Unit
+			velocity = Vector3.new(out.X * SLUMP_SPEED, -SLUMP_SPEED, out.Z * SLUMP_SPEED) * M
+				+ out * ROOF_SLIDE * M
 		end
 		local away = (center - hit) * Vector3.new(1, 0, 1)
-		if away.Magnitude < (BLAST_REACH + extentOf(parts) / 2) * M and away.Magnitude > 1e-3 then
+		-- The roof comes down on the house, not thrown off it by the last blow: thrown, its
+		-- panels landed a house's width out in front, on the path.
+		if
+			not roofs[key]
+			and away.Magnitude < (BLAST_REACH + extentOf(parts) / 2) * M
+			and away.Magnitude > 1e-3
+		then
 			velocity += away.Unit * BLAST_THROW * M
 		end
 		-- Its life, staggered by its lowest part (structure_physics.rs `add_debris`).
