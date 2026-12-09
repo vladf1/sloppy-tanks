@@ -5,7 +5,9 @@
 -- every broken edge, into Meshes/Bodies_<map> (uploaded as a Roblox model like the
 -- rest), and lists them in Meshes/Ruins_<map> with the bodies holding each one up.
 --
--- At its first damage a house's drawn mesh gives way to its bodies standing in place.
+-- Each house's bodies stand hidden in it from when it is dressed (`prepare`), so that
+-- at its first damage its drawn mesh gives way to them in the same frame: built then,
+-- they took half a second to reach the clients, and the house vanished meanwhile.
 -- Each blow then breaks out the wall nearest it, in splinters and chips (the client's
 -- `shatter`), and more as its hit points go, so that by the time it falls about as much
 -- of its walls is gone as the original's cottage has lost when it counts as levelled;
@@ -66,8 +68,13 @@ local DUSTED = Color3.fromRGB(196, 182, 162)
 local STRIKE_REACH = 1.4
 -- The share of its parts a cottage has lost when it counts as levelled (house_structure.rs
 -- LEVELLED: under 45% stand): a house down to no hit points has lost this share of its
--- wall bodies to the blows before it falls.
+-- wall bodies to the blows before it falls. The share broken grows as the square of the
+-- hit points lost (BREAK_GROWTH): the original's first blows only hole the wall they
+-- strike, and the house goes in its last ones; in proportion, a cottage's first rocket
+-- (a third of its hit points) broke seven of its forty wall bodies, and everything they
+-- held went with them: the whole front, both storeys, at once.
 local LOST_WHEN_LEVELLED = 0.55
+local BREAK_GROWTH = 2
 -- The roof holds until the house falls, whatever the blows take from under it: given
 -- way body by body as the blows went, it vanished a strip at a time. When it falls,
 -- ROOF_SHATTERED of it breaks up in the fall rather than landing whole: landing body
@@ -163,6 +170,8 @@ type Standing = {
 	gone: { [number]: boolean },
 	waiting: { { at: Vector3, lost: number } },
 	building: boolean,
+	-- Standing hidden behind the drawn mesh, untouched yet (`prepare`).
+	hidden: boolean,
 	-- Its roof's sag at the ridge, once it began: the tweens turning its parts, which
 	-- the fall stops (a tween still running would hold a falling part in place).
 	sagging: { Tween }?,
@@ -524,8 +533,10 @@ local function breakNear(cover: any, state: Standing, at: Vector3, lost: number,
 	-- and widens until what it held gives way. Broken only within the shell's reach,
 	-- blows at shell height took out the porch and the ground floor's front and left
 	-- the house whole above it until it fell.
-	local due =
-		math.max(1, math.floor(walls * math.clamp(lost, 0, 1) * LOST_WHEN_LEVELLED) - broken)
+	local due = math.max(
+		1,
+		math.floor(walls * math.clamp(lost, 0, 1) ^ BREAK_GROWTH * LOST_WHEN_LEVELLED) - broken
+	)
 	for _, candidate in near do
 		local reached = candidate.gap < STRIKE_REACH * M
 		if state.data.bodies[candidate.body].glass then
@@ -567,15 +578,40 @@ local function breakNear(cover: any, state: Standing, at: Vector3, lost: number,
 	giveWay(cover, state, debris, at)
 end
 
--- Stands house `cover`'s bodies in place of its drawn mesh (yields while they build,
--- if they are not uploaded).
-local function standIn(mapId: string, cover: any): Standing?
+-- Shows a house's hidden bodies and takes its drawn mesh away, in one frame.
+local function reveal(state: Standing)
+	if not state.hidden then
+		return
+	end
+	state.hidden = false
+	for _, parts in state.pieces or {} do
+		for _, part in parts do
+			part.Transparency = part:GetAttribute("Shown") :: number? or 0
+		end
+	end
+	for _, child in state.model:GetDescendants() do
+		if
+			child:IsA("MeshPart")
+			and child.Transparency < 1
+			and child:GetAttribute("Shown") == nil
+		then
+			child:Destroy()
+		end
+	end
+end
+
+-- Stands house `cover`'s bodies in its model (yields while they build), shown in place
+-- of its drawn mesh, or `hidden` behind it until `reveal`.
+local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 	local model = cover.model
 	local state = standing[cover]
 	if state and state.model == model then
 		if not state.pieces then
 			table.insert(state.ready, coroutine.running())
 			coroutine.yield()
+		end
+		if not hidden then
+			reveal(state)
 		end
 		return state
 	end
@@ -593,6 +629,7 @@ local function standIn(mapId: string, cover: any): Standing?
 		gone = {},
 		waiting = {},
 		building = true,
+		hidden = true,
 		ready = {},
 	}
 	standing[cover] = current
@@ -630,17 +667,18 @@ local function standIn(mapId: string, cover: any): Standing?
 	folder.Name = "Bodies"
 	for _, parts in pieces do
 		for _, part in parts do
+			-- Hidden, a body still reaches the clients with its mesh.
+			part:SetAttribute("Shown", part.Transparency)
+			part.Transparency = 1
 			part.Parent = folder
-		end
-	end
-	for _, child in model:GetDescendants() do
-		if child:IsA("MeshPart") and child.Transparency < 1 then
-			child:Destroy()
 		end
 	end
 	folder.Parent = model
 	current.pieces = pieces
 	current.building = false
+	if not hidden then
+		reveal(current)
+	end
 	if os.clock() - started > 0.05 then
 		print(
 			string.format(
@@ -675,6 +713,7 @@ function HouseCollapse.strike(
 	at = Vector3.new(at.X, math.max(at.Y, Config.Combat.shellHeight), at.Z)
 	local state = standing[cover]
 	if state and state.model == cover.model and state.pieces then
+		reveal(state)
 		breakNear(cover, state, at, lost, debris)
 		return
 	end
@@ -686,18 +725,39 @@ function HouseCollapse.strike(
 	end
 	task.spawn(function()
 		local made = standIn(mapId, cover)
-		if not made then
-			return
-		end
-		local blows = made.waiting
-		made.waiting = {}
-		if cover.alive then
-			breakNear(cover, made, at, lost, debris)
-			for _, blow in blows do
-				breakNear(cover, made, blow.at, blow.lost, debris)
-			end
+		if made then
+			table.insert(made.waiting, 1, { at = at, lost = lost })
+			HouseCollapse.settle(cover, made, debris)
 		end
 	end)
+end
+
+-- Shows the blows that landed on house `cover` while its bodies were building.
+function HouseCollapse.settle(cover: any, state: Standing, debris: Instance?)
+	local blows = state.waiting
+	state.waiting = {}
+	if #blows == 0 or not cover.alive then
+		return
+	end
+	reveal(state)
+	for _, blow in blows do
+		breakNear(cover, state, blow.at, blow.lost, debris)
+	end
+end
+
+-- Stands house `cover`'s bodies hidden in it, so that its first blow shows them at
+-- once; yields while they build. `debris` takes what the blows landing meanwhile break.
+function HouseCollapse.prepare(mapId: string, cover: any, debris: Instance?)
+	if not cover.alive or cover.model:GetAttribute("Dressed") ~= true then
+		return
+	end
+	if not HouseCollapse.has(mapId, cover.id) then
+		return
+	end
+	local made = standIn(mapId, cover, true)
+	if made then
+		HouseCollapse.settle(cover, made, debris)
+	end
 end
 
 export type Options = {

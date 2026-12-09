@@ -775,6 +775,16 @@ local function coverModel(id: number, def: Layout.Cover): Model
 	return model
 end
 
+-- Stands a dressed house's bodies hidden in it, so its first blow shows them at once
+-- (HouseCollapse.prepare); builds in the background.
+local function prepareHouse(cover: CoverState)
+	if cover.def.kind ~= "House" or not cover.alive then
+		return
+	end
+	local mapId = Arena.map.id
+	task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
+end
+
 local function buildCover(id: number, def: Layout.Cover, parent: Instance): CoverState
 	local model = coverModel(id, def)
 	model.Parent = parent
@@ -834,9 +844,14 @@ function Arena.build(mapId: string)
 			for _, cover in Arena.covers do
 				if cover.alive then
 					MapVisuals.dressCover(map.id, cover.id, cover.model)
+					prepareHouse(cover)
 				end
 			end
 		end)
+	else
+		for _, cover in Arena.covers do
+			prepareHouse(cover)
+		end
 	end
 end
 
@@ -861,6 +876,7 @@ function Arena.restore(cover: CoverState)
 	cover.hp = cover.def.hp
 	cover.alive = true
 	HouseCollapse.clear(cover)
+	prepareHouse(cover)
 	-- A felled tree grows back over its stump (simulation.rs `restore_cover`).
 	local stump = stumps[cover]
 	if stump then
