@@ -37,8 +37,9 @@ local HouseCollapse = {}
 local SLUMP_SPEED = 0.6
 local SLUMP_TIP = 0.6
 -- A levelled cottage's roof slopes slide off down their pitch this fast (m/s), so they
--- come to rest beside the walls left standing, as the web's do, not inside them.
-local ROOF_SLIDE = 3.2
+-- come to rest beside the walls left standing, as the web's do, not inside them, and
+-- lean on them: at 3.2 they slid clear and lay flat on the ground like floors.
+local ROOF_SLIDE = 1.6
 -- A blast throws what it tears loose this fast from it (BLAST_THROW), over an HE
 -- shell's reach (HE_BLAST_RADIUS).
 local BLAST_THROW = 2.5
