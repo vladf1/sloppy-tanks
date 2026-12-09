@@ -438,6 +438,10 @@ local PUFF_FILL = 1.8
 -- shadowed foot already shade it, and shaded again it read as brown haze where the
 -- original's collapse dust is a pale grey cloud.
 local PUFF_LIFT = 0.55
+-- The baked billow's dust, mixed PUFF_PLASTER of the way to pale plaster: the
+-- original's collapse cloud is grey, and the earth-mixed dust read as a sepia tint.
+local PLASTER = Color3.fromRGB(176, 172, 164)
+local PUFF_PLASTER = 0.5
 
 -- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
 -- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
@@ -475,8 +479,12 @@ local function dustPuff(
 	emitter.Acceleration = WIND * 0.3 * rate * M
 	emitter.Lifetime = NumberRange.new(lifetime)
 	local lit = if baked then shade + (1 - shade) * PUFF_LIFT else shade
-	emitter.Color =
-		ColorSequence.new(RUBBLE_DUST:Lerp(Color3.new(0, 0, 0), 1 - math.clamp(lit, 0, 1)))
+	emitter.Color = ColorSequence.new(
+		(if baked then RUBBLE_DUST:Lerp(PLASTER, PUFF_PLASTER) else RUBBLE_DUST):Lerp(
+			Color3.new(0, 0, 0),
+			1 - math.clamp(lit, 0, 1)
+		)
+	)
 	emitter.LightInfluence = 1
 	emitter.Size = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 2 * size * M),

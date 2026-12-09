@@ -67,12 +67,20 @@ local LOST_WHEN_LEVELLED = 0.55
 -- ROOF_SHATTERED of it breaks up in the fall rather than landing whole: landing body
 -- by body, side by side, the slopes lay round the ruin as a few huge clean sheets,
 -- and each slope welded whole hung tilted on the walls or flew off as a raft.
-local ROOF_SHATTERED = 0.35
+local ROOF_SHATTERED = 0.5
 -- From ROOF_LOOSENS_FROM of its hit points lost, each blow knocks loose the roof panel
 -- nearest it, up to ROOF_LOOSE_MAX of them: they slide off askew over the struck side,
 -- so the roof gets worse under the shells, as the original's does, without vanishing.
-local ROOF_LOOSENS_FROM = 0.5
-local ROOF_LOOSE_MAX = 3
+local ROOF_LOOSENS_FROM = 0.65
+local ROOF_LOOSE_MAX = 2
+-- Only the main roof loosens: a roof body centred lower than this (m) over the ground
+-- is the porch's awning, which hid the loosening under the eaves.
+local ROOF_LOOSE_ABOVE = 3.2
+-- A fallen roof piece lies ROOF_LIFE plus up to ROOF_LIFE_SPREAD (s): the original's
+-- ruin is open a few seconds after the fall, its slopes gone from round the walls,
+-- where kept as long as the rubble they lay round it like an unfolded box.
+local ROOF_LIFE = 3.5
+local ROOF_LIFE_SPREAD = 2
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
 -- The falling roof and upper floor tear the walls' top courses: a wall body standing
@@ -81,8 +89,8 @@ local FALL_BELOW = 0.33
 -- web's ruins do wherever the
 -- shells struck (its roof's landing breaks what it strikes). The roof drags them in:
 -- they fall inward, and lie broken on the floor inside the walls left.
-local TOP_COURSE = 2.6
-local TORN_TOPS = 0.6
+local TOP_COURSE = 2.0
+local TORN_TOPS = 0.75
 -- A wall standing farther inside the outer walls than this share of the plinth's half
 -- width is a partition, which the roof falling into the house takes down.
 local PARTITION_INSIDE = 0.75
@@ -335,7 +343,9 @@ local function breakNear(cover: any, state: Standing, at: Vector3, lost: number,
 	local near: { { body: number, gap: number } } = {}
 	for body, info in state.data.bodies do
 		local parts = pieces[body]
-		if not parts or not isWall(info) then
+		-- The stubs are what the ruin keeps of its walls: broken by the shells, the
+		-- struck front left nothing standing over a bare floor.
+		if not parts or not isWall(info) or info.stub then
 			continue
 		end
 		if not info.glass then
@@ -380,6 +390,8 @@ local function breakNear(cover: any, state: Standing, at: Vector3, lost: number,
 		for body, info in state.data.bodies do
 			local parts = pieces[body]
 			if not info.roof or not parts or #parts == 0 then
+				continue
+			elseif middleOf(parts).Y - state.frame.Position.Y < ROOF_LOOSE_ABOVE * M then
 				continue
 			elseif state.gone[body] then
 				loose += 1
@@ -853,7 +865,9 @@ function HouseCollapse.collapse(options: Options): boolean
 			spin = if uprights[key] or roofs[key]
 				then Vector3.new(out.Z, 0, -out.X) * SLUMP_TIP
 				else Vector3.zero,
-			life = LIFE + LIFE_SPREAD * stagger,
+			life = if roofs[key]
+				then ROOF_LIFE + ROOF_LIFE_SPREAD * stagger
+				else LIFE + LIFE_SPREAD * stagger,
 			deadline = DEADLINE,
 			retire = options.retire,
 			group = "Rubble",
