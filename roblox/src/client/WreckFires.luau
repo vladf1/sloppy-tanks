@@ -67,17 +67,10 @@ local FLAME_COLORS = ColorSequence.new({
 -- The cloud texture's densest alpha: the column emits COLUMN_LAYERS particles per
 -- puff, turned at random, whose transparency is solved so the stack shows
 -- PUFF_FILL of the puff's opacity (as Blasts.luau's puffs: the original's thin
--- through their noise and toward their rims, a cloud particle is near even). On the
--- baked puff (the original's own billow, its density in its alpha) each puff is one
--- particle at its opacity, and its soot takes COLUMN_SUNLIT of the sun the texture's
--- shading leaves out (Blasts.luau SOOT_SUNLIT, whose soot starts far paler than the
--- column's): on the soft cloud in two layers the column read as a dark brown mass,
--- (109, 91, 76) where the original's is grey; on the baked puff at the blasts' 3 its
--- middle was (65, 53, 46) beside the original's (96 to 110, 85 to 90, 67).
+-- through their noise and toward their rims, a cloud particle is near even).
 local SMOKE_ALPHA = 0.33
-local COLUMN_LAYERS = if ImageAssets.effects_puff then 1 else 2
-local PUFF_FILL = if ImageAssets.effects_puff then 1 else 0.65
-local COLUMN_SUNLIT = if ImageAssets.effects_puff then 8 else 1
+local COLUMN_LAYERS = 2
+local PUFF_FILL = 0.65
 -- Part-lit, as the blasts' smoke (Blasts.luau SMOKE_LIGHT_INFLUENCE): fully lit, the
 -- warm sun turned the soot beige.
 local SMOKE_LIGHT_INFLUENCE = 0.5
@@ -203,22 +196,12 @@ local function mixLinear(from: Color3, to: Color3, a: number): Color3
 	return Color3.new(channel(from.R, to.R), channel(from.G, to.G), channel(from.B, to.B))
 end
 
--- `c` brightened `gain` times in linear light.
-local function brightened(c: Color3, gain: number): Color3
-	return Color3.new(
-		toSrgb(toLinear(c.R) * gain),
-		toSrgb(toLinear(c.G) * gain),
-		toSrgb(toLinear(c.B) * gain)
-	)
-end
-
 -- The column's soot paling to grey as a puff climbs.
 local SMOKE_COLORS = (function()
 	local keys = {}
 	for _, a in { 0, 0.05, 0.3, 0.5, 0.7, 0.9, 1 } do
 		local pale = WreckFire.smoothstep(a, 0.05, 0.9)
-		local soot = brightened(mixLinear(SOOT, SOOT_HIGH, pale), COLUMN_SUNLIT)
-		table.insert(keys, ColorSequenceKeypoint.new(a, soot))
+		table.insert(keys, ColorSequenceKeypoint.new(a, mixLinear(SOOT, SOOT_HIGH, pale)))
 	end
 	return ColorSequence.new(keys)
 end)()
@@ -231,10 +214,6 @@ local function columnSizes(vigour: number): NumberSequence
 	for _, a in COLUMN_KEYS do
 		local _, puffRadius = WreckFire.puff(a)
 		local radius = 1 + (puffRadius - 1) * COLUMN_SPREAD
-		-- A puff frays from a third of the way up (`smoke_puff`'s erosion).
-		if ImageAssets.effects_puff then
-			radius *= BlastLook.frayed(WreckFire.smoothstep(a, 0.35, 1) * 0.8)
-		end
 		table.insert(keys, NumberSequenceKeypoint.new(a, 2 * radius * vigour * M / PARTICLE_SPAN))
 	end
 	return NumberSequence.new(keys)
@@ -495,7 +474,7 @@ local function makeBurner(event: { [string]: any }): Burner
 	smokeAt.WorldCFrame = CFrame.new(frame.Position + Vector3.yAxis * WreckFire.COLUMN_BASE * M)
 	local smoke = Instance.new("ParticleEmitter")
 	smoke.Name = "Smoke"
-	puffTexture(smoke)
+	smoke.Texture = SMOKE_TEXTURE
 	smoke.Enabled = false
 	smoke.EmissionDirection = Enum.NormalId.Top
 	smoke.Rate = WreckFire.SMOKE_PUFFS * COLUMN_LAYERS / WreckFire.SMOKE_CYCLE
@@ -510,8 +489,8 @@ local function makeBurner(event: { [string]: any }): Burner
 	smoke.Color = SMOKE_COLORS
 	smoke.LightInfluence = SMOKE_LIGHT_INFLUENCE
 	smoke.LightEmission = 0
-	-- The baked billow keeps its sunlit top up; the soft cloud turns as it climbs.
-	smoke.RotSpeed = if PUFF_IMAGE then NumberRange.new(0) else NumberRange.new(-12, 12)
+	smoke.Rotation = NumberRange.new(0, 360)
+	smoke.RotSpeed = NumberRange.new(-12, 12)
 	smoke.Parent = smokeAt
 
 	local lightAt = Instance.new("Attachment")

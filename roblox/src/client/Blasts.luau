@@ -54,9 +54,16 @@ local FIRE_ALPHA = 0.65
 -- dark creases that split a fireball into lobes, where Roblox's fireball texture ran
 -- them together into one blob. The fire burns hottest at the ball's core and cools
 -- out to its rim, so it fills FIRE_CARD of the card; at 0.65 the young lobes still
--- merged into one ball half again as wide as the original's cluster.
-local FIRE_CARD = 0.5
-local FIRE_BRIGHTNESS = if PUFF_IMAGE then 1.2 else 3
+-- merged into one ball half again as wide as the original's cluster, and at 0.5 a
+-- fireball 0.1 s old (in captures that land on time) still burned over three times
+-- the original's area.
+local FIRE_CARD = 0.46
+-- How much of the soot a lobe's fire hides: the original's young lobes show dark
+-- creases of soot between them, where hiding it all left one even orange mass.
+local FIRE_HIDES_SOOT = 0.75
+-- On the baked puff the fire draws at its colour: brighter, its red clipped while its
+-- green climbed, and every lobe turned yellow.
+local FIRE_BRIGHTNESS = if PUFF_IMAGE then 1 else 3
 -- The textures' densest alpha, which a fully opaque particle or decal shows.
 local SMOKE_ALPHA = 0.33
 -- The puff texture's density: the shader's own, opaque at a billow's heart, thinning
@@ -211,8 +218,12 @@ local SOOT_SUNLIT = if PUFF_IMAGE then 3 else 1.3
 -- curls stand in for the cooler rim. At the core's plain heat a lobe was deep red by
 -- 0.3 s, where the original's lumps are still orange. On the baked puff, whose grey
 -- lumps carry no orange of their own, that heat drew the young fireball yellow-white:
--- it takes the lobes' middling heat (0.6), orange with its lit lumps the brightest.
-local FIRE_GLOW_HEAT = if PUFF_IMAGE then 0.6 else 1.2
+-- it takes a narrow band of the ramp, FIRE_GLOW[1] + FIRE_GLOW[2] × heat: orange-gold
+-- young, orange at 0.3 s, red-orange as it dies, with its lit lumps the brightest. A
+-- plain share of the heat could not hold both ends: at 0.6 (judged on captures that
+-- landed 0.2 s late) a fireball 0.1 s old drew flat lemon yellow where the original's
+-- is orange lobes round yellow hearts, and at 0.4 still amber.
+local FIRE_GLOW = if PUFF_IMAGE then { 0.15, 0.2 } else { 0, 1.2 }
 -- Sparks leave the fire up and out (sparks.rs `burst` lifts their heading by 0.4 to 1
 -- of the burst's lift over its random bearing: 20 to 90 degrees up) and embers more
 -- steeply. A spark draws as wide as its width over the glow texture's visible heart,
@@ -642,7 +653,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 				-- Fire covers the soot it burns in (puff.wgsl); drawn apart, soot
 				-- left showing round the lobes made one smooth orange dome.
 				transparency(
-					opacity * (1 - cover) * PUFF_FILL[slot.group],
+					opacity * (1 - FIRE_HIDES_SOOT * cover) * PUFF_FILL[slot.group],
 					PUFF_ALPHA,
 					SMOKE_LAYERS
 				)
@@ -651,7 +662,8 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		table.insert(sootColors, ColorSequenceKeypoint.new(share, color3(tinted)))
 		if fiery then
 			local heat = if p then p.heat else 0
-			local fireColor = BlastLook.toneMap(BlastLook.fireRamp(heat * FIRE_GLOW_HEAT))
+			local fireColor =
+				BlastLook.toneMap(BlastLook.fireRamp(FIRE_GLOW[1] + FIRE_GLOW[2] * heat))
 			table.insert(
 				fireSizes,
 				NumberSequenceKeypoint.new(
