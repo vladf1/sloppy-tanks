@@ -72,7 +72,7 @@ local LOST_WHEN_LEVELLED = 0.55
 -- ROOF_SHATTERED of it breaks up in the fall rather than landing whole: landing body
 -- by body, side by side, the slopes lay round the ruin as a few huge clean sheets,
 -- and each slope welded whole hung tilted on the walls or flew off as a raft.
-local ROOF_SHATTERED = 0.65
+local ROOF_SHATTERED = 0.45
 -- From ROOF_LOOSENS_FROM of its hit points lost, each blow knocks loose the roof panel
 -- nearest it, up to ROOF_LOOSE_MAX of them: they slide off askew over the struck side,
 -- so the roof gets worse under the shells, as the original's does, without vanishing.

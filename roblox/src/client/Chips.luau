@@ -207,6 +207,14 @@ local LITTER_HEIGHT = { 0.6, 1.8 }
 local LITTER_SPAN = 0.92
 local LITTER_AT = 0.25
 local LITTER_SPAN_TIME = 1.1
+-- And LITTER_OUT more thrown out through the walls as they go, from LITTER_OUT_HEIGHT
+-- (m) over the floor's edge, outward at LITTER_OUT_THROW and up at LITTER_OUT_UP (m/s):
+-- the original's ruin lies ringed with boards and frames, thickest at the front, where
+-- every piece stayed inside the walls.
+local LITTER_OUT = 18
+local LITTER_OUT_HEIGHT = { 0.8, 2.4 }
+local LITTER_OUT_THROW = { 1.5, 4.0 }
+local LITTER_OUT_UP = { 0.5, 2.5 }
 
 export type Litter = {
 	-- The floor's frame: its centre, turned as the house is.
@@ -229,6 +237,21 @@ function Chips.litter(event: Litter)
 		local drift = Vector3.new(math.random() - 0.5, -1.5, math.random() - 0.5) * 1.5 * M
 		task.delay(LITTER_AT + LITTER_SPAN_TIME * math.random(), function()
 			throw(kind, LITTER_SCALE, paint, CFrame.new(at.Position) * turned(), drift)
+			trim()
+		end)
+	end
+	for i = 1, LITTER_OUT do
+		local kind = if i % 3 == 0 then FLAKE elseif i % 3 == 1 then BOARD else STUD_KIND
+		-- A point on the floor's edge, and the way out through it.
+		local angle = math.random() * 2 * math.pi
+		local dx, dz = math.cos(angle), math.sin(angle)
+		local reach = 0.5 / math.max(math.abs(dx) / event.width, math.abs(dz) / event.depth)
+		local at = event.frame * CFrame.new(dx * reach, range(LITTER_OUT_HEIGHT) * M, dz * reach)
+		local out = event.frame:VectorToWorldSpace(Vector3.new(dx, 0, dz))
+		local velocity = (out * range(LITTER_OUT_THROW) + Vector3.new(0, range(LITTER_OUT_UP), 0))
+			* M
+		task.delay(LITTER_AT + LITTER_SPAN_TIME * math.random(), function()
+			throw(kind, LITTER_SCALE, paint, CFrame.new(at.Position) * turned(), velocity)
 			trim()
 		end)
 	end
