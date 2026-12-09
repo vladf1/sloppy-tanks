@@ -1,6 +1,7 @@
-// Records the Roblox port's cottage at (-45, -39) on Pine Village taking rockets, from
-// where the web game's camera sits over a tank at (-42, -30) (zoom 34, 43 degree
-// vertical field of view), to pair with web-record.mjs. Start a Village play test
+// Records the Roblox port's cottage at (-45, -39) on Pine Village taking rockets from a
+// tank parked at (-42, -30) as web-record.mjs parks its own (DebugHook's `shoot`), from
+// where the web game's camera sits over that tank (zoom 34, 43 degree vertical field of
+// view), to pair with web-record.mjs. Start a Village play test
 // first (playtest.ts Village); the cottage must still stand (bots shell houses, and a
 // recording's rockets level it, so restart the play test between takes).
 //
@@ -14,7 +15,7 @@
 // records whatever window is in front of Studio. The screen GUIs are hidden for the
 // take, as Battle Setup and the HUD draw into the video. Writes the video, its frames
 // (frames.txt: "<epoch seconds> <file>", movframes.swift) and meta.json ({ struck: the
-// epoch of the first rocket }) into <outDir>.
+// epoch the first rocket lands }) into <outDir>.
 
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -30,6 +31,11 @@ const rockets = Number(rocketsArg ?? 4);
 const seconds = Number(secondsArg ?? 12);
 const LEAD_SECONDS = 1;
 const ROCKET_GAP = 1.18;
+// Where web-record.mjs parks its tank and the cottage it shoots (metres); a rocket
+// reaches the cottage about FLIGHT_SECONDS after it leaves, as web-record's do.
+const SHOOTER = { x: -42, z: -30 };
+const COTTAGE = { x: -45, z: -39 };
+const FLIGHT_SECONDS = 0.25;
 mkdirSync(out, { recursive: true });
 const deadline = setTimeout(() => {
   console.error("FAILED: no recording within 3 minutes");
@@ -65,14 +71,19 @@ end
 gui.ChildAdded:Connect(hide)
 return "ready"
 `;
-// DebugHook's strike: rockets at the cottage's front wall (+z faces the camera), after a
-// moment of the house standing, then the fall settling until the take's end.
+// DebugHook's shoot: a tank parked where the web take's sits, its gun on the cottage,
+// fires real rockets after a moment of the house standing; then the fall settles until
+// the take's end. The tank is placed before the take, so it is in view throughout.
+const place = `
+local id = game.ServerStorage.SloppyDebug:Invoke("shoot", ${SHOOTER.x}, ${SHOOTER.z}, ${COTTAGE.x}, ${COTTAGE.z}, 0, 0, "Rocket")
+return tostring(id)
+`;
 const strike = `
 task.wait(${LEAD_SECONDS})
 local at = DateTime.now().UnixTimestampMillis / 1000
-local kind = game.ServerStorage.SloppyDebug:Invoke("strike", -45, -39, ${rockets}, ${ROCKET_GAP}, 0, 1.0, 3.2, "Rocket")
+local id = game.ServerStorage.SloppyDebug:Invoke("shoot", ${SHOOTER.x}, ${SHOOTER.z}, ${COTTAGE.x}, ${COTTAGE.z}, ${rockets}, ${ROCKET_GAP}, "Rocket")
 task.wait(${Math.max(0, seconds - LEAD_SECONDS)})
-return string.format("%s %.3f", tostring(kind), at)
+return string.format("%s %.3f", tostring(id), at)
 `;
 
 const textOf = (result: any): string =>
@@ -81,15 +92,19 @@ const client = new StudioClient();
 await client.start();
 const ready = textOf(await client.call("execute_luau", { code: prepare, datamodel_type: "Client" }));
 if (!ready.includes("ready")) throw new Error(`could not prepare the client: ${ready}`);
+const parked = textOf(await client.call("execute_luau", { code: place, datamodel_type: "Server" }));
+if (!/\d/.test(parked)) throw new Error(`could not park the shooter: ${parked}`);
+// The parked tank settles on its tracks before the take.
+await new Promise((resolve) => setTimeout(resolve, 1500));
 const started = textOf(await client.call("video_capture", { is_start: true, datamodel_type: "Client" }));
 if (!started.includes("Success")) throw new Error(`could not start recording: ${started}`);
-const struckText = textOf(await client.call("execute_luau", { code: strike, datamodel_type: "Server" }));
+const firedText = textOf(await client.call("execute_luau", { code: strike, datamodel_type: "Server" }));
 const stopped = JSON.parse(
   textOf(await client.call("video_capture", { is_start: false, datamodel_type: "Client" })),
 );
-const [kind, atText] = struckText.trim().split(/\s+/);
-if (kind !== "House") console.warn(`struck ${kind}, not the cottage: is it still standing?`);
-const struck = Number(atText);
+const [, firedAt] = firedText.trim().split(/\s+/);
+const struck = Number(firedAt) + FLIGHT_SECONDS;
+if (!Number.isFinite(struck)) throw new Error(`the shooter did not fire: ${firedText}`);
 
 const manifest = JSON.parse(readFileSync(stopped.artifacts.manifest, "utf8"));
 const video = join(out, "studio.mp4");

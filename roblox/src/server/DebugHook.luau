@@ -10,6 +10,11 @@
 -- destructible cover nearest (x, z) (metres), each at the cover's centre plus (ox, oy,
 -- oz) metres, through `Arena.damage` and with the impact a shell's hit draws; it
 -- returns the cover's kind and id at once and strikes in the background.
+--
+-- `SloppyDebug:Invoke("shoot", x, z, tx, tz, rounds, seconds, weapon)` parks a
+-- driverless tank at (x, z) metres aimed at (tx, tz) and fires `rounds` real shells of
+-- `weapon` (Rocket by default) from it, `seconds` apart, as a player's gun does; it
+-- returns the tank's id and fires in the background.
 
 local RunService = game:GetService("RunService")
 local ServerStorage = game:GetService("ServerStorage")
@@ -20,7 +25,11 @@ local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
 
+local Driving = require(Shared.Driving)
+
 local Arena = require(script.Parent.Arena)
+local Tanks = require(script.Parent.Tanks)
+local Weapons = require(script.Parent.Weapons)
 
 local M = Config.M
 local ShotEnd = Net.remote("ShotEnd")
@@ -75,6 +84,65 @@ function commands.strike(
 		end
 	end)
 	return cover.def.kind, cover.id
+end
+
+-- A driverless tank on team 1, parked at (x, z) metres with its gun on (tx, tz): created
+-- once and kept (the server owns its physics, so it can be placed, where a player's
+-- hull is the client's and the server's hull check puts it back).
+local shooter: Tanks.Tank? = nil
+
+function commands.shoot(
+	x: number,
+	z: number,
+	tx: number,
+	tz: number,
+	rounds: number?,
+	seconds: number?,
+	weapon: string?
+): number?
+	local tank = shooter
+	if not tank or not table.find(Tanks.list, tank) then
+		tank = Tanks.create({ name = "Shooter", team = 1, vehicle = "Balanced", isBot = false })
+		shooter = tank
+	end
+	assert(tank, "no shooter")
+	if not tank.alive then
+		Tanks.spawn(tank)
+	end
+	local model = tank.model
+	if not model then
+		return nil
+	end
+	local aim = math.atan2(tx - x, tz - z)
+	local pivot = model:GetPivot()
+	model:PivotTo(CFrame.new(x * M, pivot.Y, z * M) * Driving.orientation(aim))
+	local hull = model.PrimaryPart :: BasePart
+	hull.AssemblyLinearVelocity = Vector3.zero
+	hull.AssemblyAngularVelocity = Vector3.zero
+	tank.heading = aim
+	tank.aim = aim
+	Tanks.publishAim(tank)
+	local round = weapon or "Rocket"
+	local count = rounds or 1
+	if round ~= "Standard" then
+		tank.ammo[round] = (tank.ammo[round] or 0) + count
+	end
+	Tanks.select(tank, round)
+	Tanks.publish(tank)
+	task.spawn(function()
+		for shot = 1, count do
+			if shot > 1 then
+				task.wait(seconds or 1)
+			end
+			if not tank.alive then
+				break
+			end
+			tank.aim = aim
+			tank.cooldown = 0
+			Weapons.fire(tank)
+		end
+	end)
+	return tank.id
 end
 
 function DebugHook.init()
