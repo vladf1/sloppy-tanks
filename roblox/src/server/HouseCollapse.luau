@@ -86,7 +86,12 @@ local ROOF_LOOSE_ABOVE = 3.2
 -- splits and its halves tilt apart in the last blows before the house goes, where
 -- this one stood whole until it dropped all at once.
 local ROOF_SAGS_FROM = 0.7
-local ROOF_SAG = math.rad(11)
+local ROOF_SAG = math.rad(13)
+-- Each slope sags in ROOF_PANELS panels along the ridge, each turned between
+-- ROOF_SAG_LEAST and ROOF_SAG_MOST times ROOF_SAG at random: sagging as one sheet, a
+-- slope only tilted, where the original's halves break into panels at odd angles.
+local ROOF_PANELS = 3
+local ROOF_SAG_LEAST, ROOF_SAG_MOST = 0.45, 1.5
 local ROOF_SAG_TIME = 0.45
 -- A fallen roof piece lies ROOF_LIFE plus up to ROOF_LIFE_SPREAD (s), then breaks up:
 -- the original's slopes lie broken round the walls a few seconds after the fall, and
@@ -413,12 +418,22 @@ local function sagRoof(state: Standing): { Tween }
 		local hinge = Vector3.new(eave.X, slope.low, eave.Z)
 		-- Turned the way that lowers its inner (ridge) side.
 		local inner = -across * side + Vector3.yAxis
-		local turn = CFrame.fromAxisAngle(along, ROOF_SAG)
-		if (turn * inner).Y > inner.Y then
-			turn = CFrame.fromAxisAngle(along, -ROOF_SAG)
+		local sign = if (CFrame.fromAxisAngle(along, ROOF_SAG) * inner).Y > inner.Y then -1 else 1
+		-- Its panels: the slope's run along the ridge in ROOF_PANELS equal lengths.
+		local first, last = math.huge, -math.huge
+		for _, part in slope.parts do
+			local at = (part.Position - middle):Dot(along)
+			first, last = math.min(first, at), math.max(last, at)
+		end
+		local turns = {}
+		for panel = 1, ROOF_PANELS do
+			local share = ROOF_SAG_LEAST + (ROOF_SAG_MOST - ROOF_SAG_LEAST) * math.random()
+			turns[panel] = CFrame.fromAxisAngle(along, sign * ROOF_SAG * share)
 		end
 		local pivot = CFrame.new(hinge)
 		for _, part in slope.parts do
+			local at = ((part.Position - middle):Dot(along) - first) / math.max(last - first, 1e-3)
+			local turn = turns[math.clamp(math.floor(at * ROOF_PANELS) + 1, 1, ROOF_PANELS)]
 			local goal = pivot * turn * pivot:Inverse() * part.CFrame
 			local tween = TweenService:Create(
 				part,
