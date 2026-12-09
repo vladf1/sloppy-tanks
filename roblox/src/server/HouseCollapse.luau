@@ -824,6 +824,7 @@ function HouseCollapse.collapse(options: Options): boolean
 	local turned = state.frame * CFrame.Angles(0, data.plinth.turn, 0)
 	local tops: { [string]: { number } } = {}
 	local partitions: { [number]: boolean } = {}
+	local floors: { [number]: boolean } = {}
 	for body, info in data.bodies do
 		local parts = pieces[body]
 		if falls[body] or state.gone[body] or not parts or not info.upright or info.stub then
@@ -966,7 +967,9 @@ function HouseCollapse.collapse(options: Options): boolean
 			table.insert(order, key)
 			firsts[key] = info.first
 			uprights[key] = info.upright == true
+			floors[key] = upperFloor
 		end
+		floors[key] = floors[key] and upperFloor
 		roofs[key] = roofs[key] or info.roof == true
 		firsts[key] = math.min(firsts[key], info.first)
 		uprights[key] = uprights[key] and info.upright == true
@@ -994,6 +997,11 @@ function HouseCollapse.collapse(options: Options): boolean
 			out = -out
 		end
 		local velocity = Vector3.new(out.X * SLUMP_SPEED, -SLUMP_SPEED, out.Z * SLUMP_SPEED) * M
+		if floors[key] then
+			-- The upper floor drops straight down between the walls: slumping out, it lay
+			-- through the side walls and stuck out past them like shelves.
+			velocity = Vector3.new(0, -SLUMP_SPEED, 0) * M
+		end
 		if roofs[key] then
 			-- A roof slope slides off down its pitch, past the walls left standing: across
 			-- the ridge (which runs along the plinth's longer side), toward the side it
@@ -1036,7 +1044,9 @@ function HouseCollapse.collapse(options: Options): boolean
 			deadline = DEADLINE,
 			retire = options.retire,
 			group = "Rubble",
-			breakUp = if roofs[key] then breakUpRoof else nil,
+			-- A roof slope or the upper floor breaks up as it goes, rather than vanishing to
+			-- leave the boards on it hanging or bare dirt under them.
+			breakUp = if roofs[key] or floors[key] then breakUpRoof else nil,
 		})
 	end
 	-- The roof and the upper floor landing on it break up over the floor: the original's
