@@ -449,7 +449,7 @@ local PUFF_LIFT = 0.55
 -- The baked billow's dust, mixed PUFF_PLASTER of the way to pale plaster: the
 -- original's collapse cloud is grey, and the earth-mixed dust read as a sepia tint.
 local PLASTER = Color3.fromRGB(176, 172, 164)
-local PUFF_PLASTER = 0.6
+local PUFF_PLASTER = 0.5
 
 -- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
 -- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
