@@ -73,6 +73,11 @@ local LOST_WHEN_LEVELLED = 0.55
 -- by body, side by side, the slopes lay round the ruin as a few huge clean sheets,
 -- and each slope welded whole hung tilted on the walls or flew off as a raft.
 local ROOF_SHATTERED = 0.45
+-- FLOOR_SHATTERED of the upper floor (a flat body, neither wall nor roof, centred
+-- higher than UPPER_FLOOR_ABOVE m over the ground) breaks up in the fall too: whole,
+-- it landed as a deck that stuck out past the walls on both sides.
+local FLOOR_SHATTERED = 0.5
+local UPPER_FLOOR_ABOVE = 1.5
 -- From ROOF_LOOSENS_FROM of its hit points lost, each blow knocks loose the roof panel
 -- nearest it, up to ROOF_LOOSE_MAX of them: they slide off askew over the struck side,
 -- so the roof gets worse under the shells, as the original's does, without vanishing.
@@ -929,10 +934,20 @@ function HouseCollapse.collapse(options: Options): boolean
 		if state.gone[body] or not parts then
 			continue
 		end
-		if info.glass or info.brick or (info.roof and math.random() < ROOF_SHATTERED) then
+		local upperFloor = not info.roof
+			and not info.upright
+			and not info.brick
+			and not info.stub
+			and middleOf(parts).Y - ground > UPPER_FLOOR_ABOVE * M
+		if
+			info.glass
+			or info.brick
+			or (info.roof and math.random() < ROOF_SHATTERED)
+			or (upperFloor and math.random() < FLOOR_SHATTERED)
+		then
 			-- Glass does not come down whole: it shatters as it loses its seat; and part
-			-- of the roof breaks up in the fall, and the chimney (whole, it lay on the
-			-- fallen roof like a toy).
+			-- of the roof and the upper floor break up in the fall, and the chimney
+			-- (whole, it lay on the fallen roof like a toy).
 			shatter(cover, state, body, options.from)
 			continue
 		end
