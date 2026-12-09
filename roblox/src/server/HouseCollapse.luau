@@ -86,12 +86,12 @@ local ROOF_LOOSE_ABOVE = 3.2
 -- splits and its halves tilt apart in the last blows before the house goes, where
 -- this one stood whole until it dropped all at once.
 local ROOF_SAGS_FROM = 0.7
-local ROOF_SAG = math.rad(13)
+local ROOF_SAG = math.rad(22)
 -- Each slope sags in ROOF_PANELS panels along the ridge, each turned between
 -- ROOF_SAG_LEAST and ROOF_SAG_MOST times ROOF_SAG at random: sagging as one sheet, a
 -- slope only tilted, where the original's halves break into panels at odd angles.
 local ROOF_PANELS = 3
-local ROOF_SAG_LEAST, ROOF_SAG_MOST = 0.45, 1.5
+local ROOF_SAG_LEAST, ROOF_SAG_MOST = 0.55, 1.35
 local ROOF_SAG_TIME = 0.45
 -- A fallen roof piece lies ROOF_LIFE plus up to ROOF_LIFE_SPREAD (s), then breaks up:
 -- the original's slopes lie broken round the walls a few seconds after the fall, and
