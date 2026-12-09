@@ -1,0 +1,89 @@
+{
+  "creatorUserId": "27600498",
+  "groups": {
+    "Pickups": {
+      "assetId": "82871828743258",
+      "hash": "c548feb2088d255c7f9913ba82f3e46524c029ea29ea7bc55faefddd46a947a7",
+      "bytes": 319276,
+      "version": "2",
+      "module": "9abce32a4397d8ef"
+    },
+    "Tanks": {
+      "assetId": "87890075714053",
+      "hash": "d01d6365f2507dcadd634330c38bbd1eac4ea5f18af069822b37e38f5092b0a0",
+      "bytes": 4112788,
+      "version": "4",
+      "module": "5040a8848df3e1c4"
+    },
+    "Cover_Harbor": {
+      "assetId": "124593156215386",
+      "hash": "fd2a2f6b7259168b2d2b7b3daea9f8642fe62f3520edaf6fa02b989e9b8af622",
+      "bytes": 1069136,
+      "version": "6",
+      "module": "8ac0919624de7b8b"
+    },
+    "Cover_Neighborhood": {
+      "assetId": "89618513693704",
+      "hash": "3587f605c3165239d12dc23f0ac9f6df99b2a8f4c8821965c823c5119b96afd5",
+      "bytes": 22781864,
+      "version": "8",
+      "module": "40078e2a2daed0ff"
+    },
+    "Cover_Quarry": {
+      "assetId": "107017263115800",
+      "hash": "5f8926989232a5ed61af770c773469b96853415f5e00d2d3ecf98918246ba003",
+      "bytes": 2404980,
+      "version": "8",
+      "module": "022732b6dee335e1"
+    },
+    "Cover_Village": {
+      "assetId": "105194912490334",
+      "hash": "971689ed521f5f928e745a6708b465be264cc088fc72cbe456d47182507b19fd",
+      "bytes": 7298892,
+      "version": "8",
+      "module": "640463d59b026e10"
+    },
+    "Scenery_Harbor": {
+      "assetId": "82575652248154",
+      "hash": "d369d17c6cd4b7bb68d182216f85dd5feae5775a17ef17f92a8a217c0c3c87d5",
+      "bytes": 5351100,
+      "version": "11",
+      "module": "3e8f8f7bc798acdf"
+    },
+    "Scenery_Neighborhood": {
+      "assetId": "99846627303934",
+      "hash": "fff28053b3caafdc28b0ec022fef8318dc68d8290abbf26fda8fcae2fad32b09",
+      "bytes": 16859020,
+      "version": "9",
+      "module": "2c3742b8fed503dc"
+    },
+    "Scenery_Quarry": {
+      "assetId": "89495987233310",
+      "hash": "a418789be00173710099ceedf8a90aef905bf4c17590827ee0c027bcfa845d61",
+      "bytes": 12106488,
+      "version": "10",
+      "module": "3829512a80c1af06"
+    },
+    "Scenery_Village": {
+      "assetId": "109829232727146",
+      "hash": "e8aa597feca0aad9fd3a8448bfb7fd281e9b7b32bf3e450e37704665be27de2f",
+      "bytes": 5272884,
+      "version": "9",
+      "module": "329222160fa0c872"
+    },
+    "Bodies_Neighborhood": {
+      "assetId": "127226560402974",
+      "hash": "1115931c9e0f1d7811a3e9bc89fbf1e9269e29f2bbc69ba74cc875214fc80223",
+      "bytes": 66333424,
+      "version": "1",
+      "module": "70511070c4b80d69"
+    },
+    "Bodies_Village": {
+      "assetId": "139677055449968",
+      "hash": "fe0510e19a67e9f0ababc3bec3d3494bcd97fc7f2cfbcae29360bcbd9dd46ab6",
+      "bytes": 33129968,
+      "version": "1",
+      "module": "3cdbdf46c8e7c53f"
+    }
+  }
+}

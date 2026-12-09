@@ -74,6 +74,11 @@ the server:
   phone and tablet layouts on resize, as when an iPhone Duo opens or closes. The
   phone edition uses separate `phone_*` layouts beside the full ones; keep it limited.
 
+Beside it, `roblox/` is a Luau port of the game for Roblox, outside the Rust workspace and
+`bun run check`. Before working there read [`roblox/AGENTS.md`](roblox/AGENTS.md), which
+links its guides: driving Roblox Studio through its MCP server, and the port's
+practices.
+
 ## Code style
 
 - Code should be easy to trace from a player action to its simulation result

@@ -5,7 +5,7 @@
   "categories": { "correctness": "error" },
   "env": { "browser": true, "node": true, "es2024": true },
   "globals": { "Bun": "readonly" },
-  "ignorePatterns": [".claude/**", "public/**", "scripts/benchmarks/**"],
+  "ignorePatterns": [".claude/**", "public/**", "scripts/benchmarks/**", "roblox/**"],
   "rules": {
     "no-case-declarations": "error",
     "no-empty": "error",

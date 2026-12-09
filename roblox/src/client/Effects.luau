@@ -1,0 +1,859 @@
+-- What the client draws from the server's events: rounds in flight (flown locally from
+-- their launch, corrected at each bounce), muzzle flashes, explosions (Blasts.luau),
+-- breaking cover, burning wrecks and pickup puffs; and, from the tanks it sees, their
+-- tread marks and dust (Tracks.luau). Everything here is cosmetic; nothing feeds back.
+
+local Debris = game:GetService("Debris")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local ImageAssets = require(Shared.ImageAssets)
+local Net = require(Shared.Net)
+
+local Blasts = require(script.Parent.Blasts)
+local Camera = require(script.Parent.Camera)
+local Chips = require(script.Parent.Chips)
+local Sounds = require(script.Parent.Sounds)
+local Tracks = require(script.Parent.Tracks)
+local Trees = require(script.Parent.Trees)
+local WreckFires = require(script.Parent.WreckFires)
+
+local M = Config.M
+local Effects = {}
+
+type Flight = {
+	part: BasePart,
+	position: Vector3,
+	velocity: Vector3,
+	weapon: string,
+	age: number,
+	-- Where the round was first drawn: its tracer grows out of the muzzle from here.
+	origin: Vector3,
+	-- The tracer's tail end, and how long the tail grows to (studs); nil for missiles.
+	tail: Attachment?,
+	tailLength: number,
+	-- From the server's round to the drawn one at launch (studs), eased out over
+	-- MUZZLE_SETTLE of flight.
+	correction: Vector3,
+}
+
+-- A round leaves the barrel's tip as this client draws it, which is not where the server
+-- had it: the player's own hull runs ahead of what the server knows of it by the round
+-- trip (its client drives it), others' trail behind. Leaving the drawn tip, the round
+-- eases onto the server's path over this much flight, curving least where it starts.
+local MUZZLE_SETTLE = 6 * M
+-- A drawn tip further than this from the server's belongs to a model the server has
+-- moved on from (a respawn): the round is drawn where the server has it.
+local MAX_MUZZLE_CORRECTION = 6 * M
+
+local flights: { [number]: Flight } = {}
+local folder: Folder
+
+local FIRE_COLOR = Color3.fromRGB(255, 170, 60)
+local DUST_COLOR = Color3.fromRGB(150, 132, 104)
+
+local function effectPart(props: { [string]: any }): Part
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Material = Enum.Material.Neon
+	for key, value in props do
+		(p :: any)[key] = value
+	end
+	p.Parent = folder
+	return p
+end
+
+-- A one-off burst of particles from a point, cleaned up after they fade.
+local function burst(
+	position: Vector3,
+	options: {
+		color: ColorSequence,
+		count: number,
+		size: NumberSequence,
+		speed: NumberRange,
+		lifetime: NumberRange,
+		transparency: NumberSequence?,
+		acceleration: Vector3?,
+		spread: number?,
+		light: number?,
+		drag: number?,
+	}
+)
+	local anchor = effectPart({
+		Transparency = 1,
+		Size = Vector3.new(0.2, 0.2, 0.2),
+		CFrame = CFrame.new(position),
+	})
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Enabled = false
+	emitter.Color = options.color
+	emitter.Size = options.size
+	emitter.Speed = options.speed
+	emitter.Lifetime = options.lifetime
+	emitter.Transparency = options.transparency
+		or NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.1),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+	emitter.Acceleration = options.acceleration or Vector3.zero
+	emitter.SpreadAngle = Vector2.new(options.spread or 180, options.spread or 180)
+	emitter.LightEmission = options.light or 0
+	emitter.Drag = options.drag or 0
+	emitter.RotSpeed = NumberRange.new(-60, 60)
+	emitter.Rotation = NumberRange.new(0, 360)
+	emitter.Parent = anchor
+	emitter:Emit(options.count)
+	Debris:AddItem(anchor, options.lifetime.Max + 0.2)
+end
+
+-- Shell tracers (crates/render/src/effects/tracers.rs): a streak in the firing team's
+-- colour behind every shell, pellet and disc, with a hot glow on its head, so shots
+-- read from the overhead camera as bright lines across the arena. Per munition: tail
+-- length, streak width and head glow diameter (m), `tracer`; missiles carry their own
+-- flame and smoke instead.
+local TRACERS: { [string]: { tail: number, width: number, head: number } } = {
+	Standard = { tail = 5.5, width = 0.2, head = 1.1 },
+	Spread = { tail = 2.4, width = 0.13, head = 0.65 },
+	Piercing = { tail = 7.0, width = 0.14, head = 0.9 },
+	Ricochet = { tail = 3.0, width = 0.18, head = 1.0 },
+}
+-- The tracer burns hot over its team's colour (TRACER_GAIN 3.6 with TRACER_WHITE 0.7
+-- added, on an additive streak): in Roblox's display range that reads as the team
+-- colour pushed this far toward white, at full light emission.
+local TRACER_WHITE = 0.35
+local TRACER_OPACITY = 0.9
+-- The head's halo (HALO_OPACITY) and its white-hot point (HEAD_WHITE), drawn as a
+-- glowing ball of this share of the head's diameter: Roblox has no soft sprite.
+local HALO_OPACITY = 0.55
+local HEAD_CORE = 0.3
+-- The shell's own body is small dark steel (projectiles.rs `authored`: a steel tube
+-- and point), its colour from the team stripe, not the munition's HUD colour.
+local SHELL_STEEL = Color3.fromRGB(58, 61, 66)
+
+local function tracerColor(team: number?): Color3
+	local teamInfo = team and Config.Teams[team]
+	local color = if teamInfo then teamInfo.color else Color3.new(1, 0.9, 0.6)
+	return color:Lerp(Color3.new(1, 1, 1), TRACER_WHITE)
+end
+
+local function flightPart(weapon: string, team: number?): (BasePart, Attachment?, number)
+	local rocket = weapon == "Rocket"
+	local length = if rocket then 0.9 * M else 0.55 * M
+	local width = if rocket then 0.28 * M else 0.18 * M
+	local part = effectPart({
+		Size = Vector3.new(width, width, length),
+		Color = SHELL_STEEL,
+		Material = Enum.Material.Metal,
+	})
+	if rocket then
+		local attachment = Instance.new("Attachment")
+		attachment.Position = Vector3.new(0, 0, length / 2)
+		attachment.Parent = part
+		local smoke = Instance.new("ParticleEmitter")
+		smoke.Color = ColorSequence.new(Color3.fromRGB(200, 196, 188))
+		smoke.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.3 * M),
+			NumberSequenceKeypoint.new(1, 1.0 * M),
+		})
+		smoke.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.4),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		smoke.Lifetime = NumberRange.new(0.6, 0.9)
+		smoke.Rate = 60
+		smoke.Speed = NumberRange.new(0)
+		smoke.LockedToPart = false
+		smoke.Parent = attachment
+		local flame =
+			effectPart({ Size = Vector3.new(width * 0.8, width * 0.8, width), Color = FIRE_COLOR })
+		-- At the tail (+Z, the part looks along -Z) before welding, since the weld keeps
+		-- whatever offset the two parts have; unanchored so it rides the rocket's CFrame.
+		flame.CFrame = part.CFrame * CFrame.new(0, 0, length / 2 + width / 2)
+		flame.Anchored = false
+		flame.Massless = true
+		flame.Parent = part
+		local w = Instance.new("WeldConstraint")
+		w.Part0 = part
+		w.Part1 = flame
+		w.Parent = flame
+	end
+	local tracer = TRACERS[weapon]
+	if not tracer then
+		return part, nil, 0
+	end
+	local color = tracerColor(team)
+	-- The streak: a beam from the head back along the flight, fading to its tail and
+	-- tapering, at the munition's width (tracers.rs `tracer_streak`).
+	local head = Instance.new("Attachment")
+	head.Position = Vector3.new(0, 0, -length / 2)
+	head.Parent = part
+	local tail = Instance.new("Attachment")
+	tail.Position = head.Position
+	tail.Parent = part
+	local streak = Instance.new("Beam")
+	streak.Attachment0 = head
+	streak.Attachment1 = tail
+	streak.Color = ColorSequence.new(color)
+	streak.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1 - TRACER_OPACITY),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	streak.Width0 = tracer.width * M
+	streak.Width1 = tracer.width * M * 0.4
+	streak.LightEmission = 1
+	streak.LightInfluence = 0
+	streak.FaceCamera = true
+	streak.Segments = 1
+	streak.Parent = part
+	-- The head: a halo in the tracer's colour around a white-hot point.
+	local halo = effectPart({
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.one * tracer.head * HEAD_CORE * M,
+		Color = color,
+		Transparency = 1 - HALO_OPACITY,
+	})
+	halo.Anchored = false
+	halo.Massless = true
+	halo.CFrame = part.CFrame * CFrame.new(head.Position)
+	halo.Parent = part
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = part
+	weld.Part1 = halo
+	weld.Parent = halo
+	return part, tail, tracer.tail * M
+end
+
+local function place(flight: Flight)
+	local direction = if flight.velocity.Magnitude > 1e-3
+		then flight.velocity.Unit
+		else Vector3.new(0, 0, 1)
+	local travelled = (flight.position - flight.origin).Magnitude
+	local settled = math.min(1, travelled / MUZZLE_SETTLE)
+	local shown = flight.position + flight.correction * (1 - settled * settled * (3 - 2 * settled))
+	flight.part.CFrame = CFrame.lookAt(shown, shown + direction)
+	-- The tracer grows out of the muzzle rather than reaching back into the tank that
+	-- fired it, and after a bounce out of the bounce point.
+	local tail = flight.tail
+	if tail then
+		local head = tail.Parent and (tail.Parent :: BasePart).Size.Z / 2 or 0
+		tail.Position = Vector3.new(0, 0, -head + math.min(travelled, flight.tailLength))
+	end
+end
+
+-- From where the server launched a round to where it leaves the shooter's barrel as this
+-- client draws it: the tip's offset across the ground, the round keeping its height.
+local function launchCorrection(shot): Vector3
+	local tanks = workspace:FindFirstChild("Tanks")
+	if not tanks or typeof(shot.muzzle) ~= "Vector3" then
+		return Vector3.zero
+	end
+	for _, model in tanks:GetChildren() do
+		if model:GetAttribute("TankId") ~= shot.shooter or model:GetAttribute("Wreck") then
+			continue
+		end
+		local barrel = model:FindFirstChild("Barrel")
+		local muzzle = barrel and barrel:FindFirstChild("Muzzle")
+		if not muzzle or not muzzle:IsA("Attachment") then
+			return Vector3.zero
+		end
+		local gap = (muzzle.WorldPosition - shot.muzzle) * Vector3.new(1, 0, 1)
+		return if gap.Magnitude <= MAX_MUZZLE_CORRECTION then gap else Vector3.zero
+	end
+	return Vector3.zero
+end
+
+local function muzzleFlash(position: Vector3, weapon: string)
+	local size = if weapon == "Rocket" then 1.2 * M else 0.8 * M
+	local flash = effectPart({
+		Shape = Enum.PartType.Ball,
+		Size = Vector3.one * size,
+		CFrame = CFrame.new(position),
+		Color = Color3.fromRGB(255, 220, 140),
+		Transparency = 0.1,
+	})
+	TweenService
+		:Create(flash, TweenInfo.new(0.08), { Transparency = 1, Size = Vector3.one * size * 1.5 })
+		:Play()
+	Debris:AddItem(flash, 0.1)
+end
+
+local function impact(position: Vector3, weapon: string)
+	local stats = Config.Weapons[weapon]
+	burst(position, {
+		color = ColorSequence.new(stats.color, Color3.fromRGB(255, 240, 200)),
+		count = 8,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.25 * M),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+		speed = NumberRange.new(3 * M, 7 * M),
+		lifetime = NumberRange.new(0.15, 0.3),
+		light = 1,
+		drag = 3,
+	})
+	burst(position, {
+		color = ColorSequence.new(DUST_COLOR),
+		count = 4,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.4 * M),
+			NumberSequenceKeypoint.new(1, 1.2 * M),
+		}),
+		speed = NumberRange.new(0.5 * M, 1.5 * M),
+		lifetime = NumberRange.new(0.6, 1.0),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.5),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 1 * M, 0),
+	})
+end
+
+local handlers = {}
+
+function handlers.explosion(event)
+	Blasts.explosion(event)
+	Sounds.play("explosion", event.position)
+end
+
+function handlers.tankDeath(event)
+	Blasts.tankDeath(event)
+	WreckFires.start(event)
+	Sounds.play("explosion", event.position)
+end
+
+handlers["break"] = function(event)
+	local color = event.color or DUST_COLOR
+	burst(event.position, {
+		color = ColorSequence.new(color, DUST_COLOR),
+		count = 16,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.35 * M),
+			NumberSequenceKeypoint.new(1, 0.1 * M),
+		}),
+		speed = NumberRange.new(3 * M, 7 * M),
+		lifetime = NumberRange.new(0.5, 1.0),
+		acceleration = Vector3.new(0, -12 * M, 0),
+	})
+	burst(event.position, {
+		color = ColorSequence.new(DUST_COLOR),
+		count = 8,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1 * M),
+			NumberSequenceKeypoint.new(1, 2.5 * M),
+		}),
+		speed = NumberRange.new(0.5 * M, 1.5 * M),
+		lifetime = NumberRange.new(1.2, 2.0),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.45),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 0.6 * M, 0),
+	})
+	Sounds.play(Sounds.destruction(event.cover), event.position)
+end
+
+-- A fallen house's floor strewn with what broke up on it (Chips).
+function handlers.litter(event)
+	Chips.litter(event)
+end
+
+-- A panel of a house broken out by a blow: its chips flung from the hole (Chips), a
+-- spray of splinters and a puff of plaster dust where it was.
+function handlers.shatter(event)
+	Chips.shatter(event)
+	local color = event.color or DUST_COLOR
+	burst(event.position, {
+		color = ColorSequence.new(color, DUST_COLOR),
+		count = 10,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.18 * M),
+			NumberSequenceKeypoint.new(1, 0.06 * M),
+		}),
+		speed = NumberRange.new(2.5 * M, 6 * M),
+		lifetime = NumberRange.new(0.4, 0.8),
+		acceleration = Vector3.new(0, -12 * M, 0),
+	})
+	burst(event.position, {
+		color = ColorSequence.new(Color3.fromRGB(0xb9, 0xab, 0x95)),
+		count = 5,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.6 * M),
+			NumberSequenceKeypoint.new(1, 1.6 * M),
+		}),
+		speed = NumberRange.new(0.3 * M, 1.0 * M),
+		lifetime = NumberRange.new(1.0, 1.8),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.55),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 0.5 * M, 0),
+	})
+	Sounds.play("wood-break", event.position)
+end
+
+-- A collapsed house's dust (the original's `Kind::HouseFall`, crates/render's
+-- effects/explosions.rs `house_dust`): bursts where the walls strike the ground round
+-- the footprint, one after another; the surge the roof drives out along the ground as
+-- it lands; and plaster dust boiling up off the pile. Metres and seconds as there.
+local HOUSE_IMPACT = 0.4
+local HOUSE_LANDINGS = 0.9
+local HOUSE_BILLOWS = 8
+local HOUSE_FOOT = 2.7
+local HOUSE_ROLL = 2.0
+local SURGE_AT, SURGE_SPAN = 0.5, 0.35
+-- Fewer and shorter-rolling surge billows than the original's 14 out to 3.8 m, the
+-- ground ones at SURGE_GROUND of the original's opacity, and a core of seven at
+-- CORE_FILL of it, rising CORE_RISE: drawn on the baked billow, its surge washed the
+-- whole yard in an even haze, where the original's cloud is separate grey puffs,
+-- thickest rising out of the room.
+local SURGE_BILLOWS = 8
+local SURGE_GROUND = 0.75
+local CORE_FILL = 1.45
+local SURGE_RATE = 2.2
+local SURGE_REACH = 2.2
+local SURGE_RISE = 1.6
+-- The surge and core billows last half again the original's 2.4 and 2.7 s: the
+-- baked billow thins out sooner than the original's layered puffs, and its cloud was
+-- gone two seconds after the fall, where the original's lingers low round the walls.
+local SURGE_END, SURGE_END_SPAN = 3.6, 1.0
+local HOUSE_CORE = 7
+local CORE_STAGGER = 0.07
+local CORE_RATE = 0.9
+local CORE_RISE = 2.8
+local CORE_END, CORE_END_SPAN = 4.0, 0.9
+-- Plaster, mortar and soot (0x8e8476) mixed three to one with the ground's dust.
+local RUBBLE_DUST = Color3.fromRGB(144, 132, 115)
+-- The original's wind (m/s), which carries its dust off at 0.3 of it.
+local WIND = Vector3.new(0.9, 0, -0.35)
+local DUST_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
+-- The texture's alpha over a puff's body (its densest is 0.33, as Blasts measures it,
+-- and it thins to nothing at the rim, where the original's puffs stay dense), and the
+-- particles a puff stacks to reach the original's opacity.
+local DUST_ALPHA = 0.2
+local DUST_LAYERS = 4
+-- A fallen house's dust draws on the baked puff (the original's own lumpy billow, its
+-- density in its alpha, as Blasts' smoke does), one particle per puff at its opacity,
+-- a random one of the atlas's four held for its life and barely turned so its sunlit
+-- top stays up: stacked from the soft cloud, the collapse filled the frame with an
+-- even brown haze where the original's dust rolls out in lumpy billows.
+local PUFF_IMAGE = ImageAssets.effects_puff
+local PUFF_TEXTURE = if PUFF_IMAGE then `rbxassetid://{PUFF_IMAGE.id}` else DUST_TEXTURE
+local PUFF_TURN = 12
+-- The share of a puff's opacity the baked billow shows: at the original's opacity its
+-- collapse dust barely showed where the original's hides the fall for a second.
+local PUFF_FILL = 1.8
+-- How far the baked billow's shade is lifted toward full light: its own lit crown and
+-- shadowed foot already shade it, and shaded again it read as brown haze where the
+-- original's collapse dust is a pale grey cloud.
+local PUFF_LIFT = 0.55
+-- The baked billow's dust, mixed PUFF_PLASTER of the way to pale plaster: the
+-- original's collapse cloud is grey, and the earth-mixed dust read as a sepia tint.
+local PLASTER = Color3.fromRGB(176, 172, 164)
+local PUFF_PLASTER = 0.85
+
+-- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
+-- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
+-- swelling from `size` to `swell` (m, as the original's puffs) and thinning away by
+-- `lifetime`.
+local function dustPuff(
+	at: Vector3,
+	travel: Vector3,
+	rate: number,
+	size: number,
+	swell: number,
+	lifetime: number,
+	opacity: number,
+	shade: number,
+	lumpy: boolean?
+)
+	local baked = lumpy == true and PUFF_IMAGE ~= nil
+	local layers = if baked then 1 else DUST_LAYERS
+	local alpha = if baked then 1 else DUST_ALPHA
+	local speed = travel.Magnitude * rate
+	local anchor = effectPart({
+		Transparency = 1,
+		Size = Vector3.new(0.2, 0.2, 0.2),
+		CFrame = if speed > 1e-3 then CFrame.lookAt(at, at + travel) else CFrame.new(at),
+	})
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Enabled = false
+	emitter.Texture = if baked then PUFF_TEXTURE else DUST_TEXTURE
+	emitter.EmissionDirection = Enum.NormalId.Front
+	emitter.SpreadAngle = Vector2.new(4, 4)
+	emitter.Speed = NumberRange.new(speed)
+	-- Roblox's drag halves a particle's speed every 1/Drag s; the original's settle
+	-- decays at `rate`. The wind's pull balances the drag at the original's drift.
+	emitter.Drag = rate / math.log(2)
+	emitter.Acceleration = WIND * 0.3 * rate * M
+	emitter.Lifetime = NumberRange.new(lifetime)
+	local lit = if baked then shade + (1 - shade) * PUFF_LIFT else shade
+	emitter.Color = ColorSequence.new(
+		(if baked then RUBBLE_DUST:Lerp(PLASTER, PUFF_PLASTER) else RUBBLE_DUST):Lerp(
+			Color3.new(0, 0, 0),
+			1 - math.clamp(lit, 0, 1)
+		)
+	)
+	emitter.LightInfluence = 1
+	emitter.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 2 * size * M),
+		NumberSequenceKeypoint.new(
+			math.min(0.5, 1.2 / lifetime),
+			2 * (size + 0.7 * (swell - size)) * M
+		),
+		NumberSequenceKeypoint.new(1, 2 * swell * M),
+	})
+	local fadeIn = math.min(0.05, 0.08 / lifetime)
+	local thinFrom = math.clamp(0.6 / lifetime, fadeIn + 0.01, 0.9)
+	-- `layers` particles at `each` show the original's `opacity` together.
+	local shown = if baked then opacity * PUFF_FILL else opacity
+	local each = 1 - (1 - math.clamp(shown, 0, 0.999)) ^ (1 / layers)
+	local thin = math.clamp(1 - each / alpha, 0, 1)
+	emitter.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(fadeIn, thin),
+		NumberSequenceKeypoint.new(thinFrom, thin),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	if baked then
+		emitter.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid2x2
+		emitter.FlipbookMode = Enum.ParticleFlipbookMode.Loop
+		emitter.FlipbookFramerate = NumberRange.new(0)
+		emitter.FlipbookStartRandom = true
+		emitter.Rotation = NumberRange.new(-PUFF_TURN, PUFF_TURN)
+		emitter.RotSpeed = NumberRange.new(0)
+	else
+		emitter.RotSpeed = NumberRange.new(-12, 12)
+		emitter.Rotation = NumberRange.new(0, 360)
+	end
+	emitter.Parent = anchor
+	emitter:Emit(layers)
+	Debris:AddItem(anchor, lifetime + 0.2)
+end
+
+function handlers.houseFall(event)
+	local center: Vector3 = event.position
+	local phase = math.random() * math.pi * 2
+	local function around(angle: number, reach: number, height: number): Vector3
+		return center + Vector3.new(math.cos(angle) * reach, height, math.sin(angle) * reach) * M
+	end
+	-- The surge: every other billow rolls along the ground, dark with soil; the rest
+	-- climb off it paler and thinner.
+	for j = 0, SURGE_BILLOWS - 1 do
+		local r1, r2, r3 = math.random(), math.random(), math.random()
+		local ground = j % 2 == 0
+		local angle = phase * 0.9 + j * 2 * math.pi / SURGE_BILLOWS + (r2 - 0.5) * 0.9
+		local reach = HOUSE_FOOT * (0.6 + 0.25 * r3)
+		local roll = SURGE_REACH * (0.65 + 0.35 * r2) * (if ground then 1 else 0.75)
+		local rise = SURGE_RISE * (if ground then 0.2 else 1) * (0.5 + 0.5 * r1)
+		local size = if ground then 1.3 + 0.5 * r2 else 1.0 + 0.4 * r2
+		local swell = size + (if ground then 1.8 else 1.5)
+		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		task.delay(SURGE_AT + r1 * SURGE_SPAN, function()
+			dustPuff(
+				around(angle, reach, 0.08 + size * 0.3),
+				(dir * roll + Vector3.new(0, rise, 0)) * M,
+				SURGE_RATE * (0.8 + 0.4 * r3),
+				size,
+				swell,
+				SURGE_END + SURGE_END_SPAN * r3,
+				if ground then (0.56 + 0.12 * r1) * SURGE_GROUND else 0.32 + 0.1 * r1,
+				(if ground then 0.5 else 0.78) + 0.12 * r3 + 0.1,
+				true
+			)
+		end)
+	end
+	-- The walls striking the ground round the footprint.
+	for j = 0, HOUSE_BILLOWS - 1 do
+		local r1, r2, r3 = math.random(), math.random(), math.random()
+		local angle = phase + j * 2 * math.pi / HOUSE_BILLOWS + (r2 - 0.5) * 0.5
+		local size = 0.7 + 0.3 * r2
+		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		task.delay(HOUSE_IMPACT + r1 * HOUSE_LANDINGS, function()
+			dustPuff(
+				around(angle, HOUSE_FOOT * (0.85 + 0.3 * r3), 0.1 + size * 0.26),
+				(dir * HOUSE_ROLL + Vector3.new(0, 0.4, 0)) * M,
+				1.4 + 0.4 * r2,
+				size,
+				size + 1.3,
+				2.2 + 0.8 * r3,
+				0.36 + 0.1 * r1,
+				0.74 + 0.2 * r3,
+				true
+			)
+		end)
+	end
+	-- Plaster dust driven up out of the pile as the roof lands on it.
+	for j = 0, HOUSE_CORE - 1 do
+		local r1, r2, r3 = math.random(), math.random(), math.random()
+		local angle = phase * 1.7 + j * 2.399 + (r2 - 0.5) * 0.6
+		local size = 0.8 + 0.3 * r2
+		local height = CORE_RISE * (0.45 + 0.55 * j / HOUSE_CORE)
+		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		task.delay(SURGE_AT + j * CORE_STAGGER, function()
+			dustPuff(
+				around(angle, HOUSE_FOOT * (0.15 + 0.3 * r3), 0.6 + size * 0.3),
+				(dir * 0.6 + Vector3.new(0, height, 0)) * M,
+				CORE_RATE * (0.8 + 0.4 * r1),
+				size,
+				size + 1.2,
+				CORE_END + CORE_END_SPAN * r3,
+				(0.28 + 0.08 * r3) * CORE_FILL,
+				0.6 + 0.3 * height / CORE_RISE + 0.08 * r2,
+				true
+			)
+		end)
+	end
+	Sounds.play("rubble-break", center)
+end
+
+-- A hit tree's dust: its puffs and how far (m) they roll out from the trunk.
+local TREE_HIT_PUFFS = 3
+local TREE_HIT_ROLL = 1.6
+
+-- A shell's hit on a standing tree: its crown shudders and sheds leaves (Trees).
+function handlers.treeHit(event)
+	Trees.hit(event)
+	-- Bark dust where the shell struck the trunk, rolling out low from under the crown
+	-- (from above the crown hides the trunk, so a puff that stays there goes unseen).
+	local base: Vector3 = event.pivot
+	local phase = math.random() * math.pi * 2
+	for k = 1, TREE_HIT_PUFFS do
+		local angle = phase + k * 2 * math.pi / TREE_HIT_PUFFS + (math.random() - 0.5) * 0.7
+		local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		dustPuff(
+			base + out * 0.3 * M + Vector3.new(0, 0.4 * M, 0),
+			(out * TREE_HIT_ROLL + Vector3.new(0, 0.3, 0)) * M,
+			1.6,
+			0.4,
+			1.3,
+			1.4 + 0.4 * math.random(),
+			0.42,
+			0.85
+		)
+	end
+end
+
+-- A tree felled: its butt snaps at the stump in splinters and a skirt of dust
+-- (explosions.rs TREE_SNAP_DUST), and its crown sheds leaves as it goes over.
+local BARK = Color3.fromRGB(0x6b, 0x4a, 0x2f)
+function handlers.treeFell(event)
+	Trees.fell(event)
+	local cut: Vector3 = event.pivot
+	for _ = 1, 2 do
+		Chips.shatter({ position = cut, from = event.from, size = 3, color = BARK })
+	end
+	burst(cut, {
+		color = ColorSequence.new(Color3.fromRGB(0xc9, 0xa8, 0x7a)),
+		count = 12,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.12 * M),
+			NumberSequenceKeypoint.new(1, 0.04 * M),
+		}),
+		speed = NumberRange.new(2 * M, 5 * M),
+		lifetime = NumberRange.new(0.4, 0.8),
+		acceleration = Vector3.new(0, -12 * M, 0),
+	})
+	burst(cut, {
+		color = ColorSequence.new(DUST_COLOR),
+		count = 5,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.5 * M),
+			NumberSequenceKeypoint.new(1, 1.3 * M),
+		}),
+		speed = NumberRange.new(0.3 * M, 0.9 * M),
+		lifetime = NumberRange.new(1.0, 1.6),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.55),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 0.4 * M, 0),
+	})
+	-- The snap's skirt of dust round the stump (explosions.rs TREE_SNAP_DUST).
+	for k = 1, 4 do
+		local angle = k * math.pi / 2 + math.random() * 0.8
+		local out = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		dustPuff(
+			cut + out * 0.3 * M,
+			out * 0.9 * M + Vector3.new(0, 0.4 * M, 0),
+			1.5,
+			0.45,
+			1.3,
+			2.0,
+			0.45,
+			0.95
+		)
+	end
+	Sounds.play("wood-break", cut)
+end
+
+-- A felled crown striking the ground: dust thrown up along it (tree_structure.rs
+-- TREE_DUST), drifting off with the wind.
+local TREE_LAND_PUFFS = 6
+function handlers.treeLand(event)
+	local along: Vector3 = event.along
+	local across = Vector3.new(-along.Z, 0, along.X)
+	for i = 1, TREE_LAND_PUFFS do
+		local t = (i - 0.5) / TREE_LAND_PUFFS - 0.5
+		local at = event.position + along * t * event.length
+		local side = if i % 2 == 0 then 1 else -1
+		dustPuff(
+			at + Vector3.new(0, 0.3 * M, 0),
+			across * side * (0.6 + math.random() * 0.8) * M + Vector3.new(0, 0.5 * M, 0),
+			1.6,
+			0.5,
+			1.4 + math.random() * 0.5,
+			2.2 + math.random() * 0.6,
+			0.45,
+			0.9
+		)
+	end
+end
+
+-- Laser defense: a brief pale flash from the tank's lens to the round it vaporised.
+function handlers.laser(event)
+	local from: Vector3, to: Vector3 = event.from, event.to
+	local length = (to - from).Magnitude
+	if length < 0.1 then
+		return
+	end
+	local beam = Instance.new("Part")
+	beam.Name = "LaserFlash"
+	beam.Anchored = true
+	beam.CanCollide = false
+	beam.CanQuery = false
+	beam.CastShadow = false
+	beam.Material = Enum.Material.Neon
+	beam.Color = event.color
+	beam.Size = Vector3.new(0.12 * M, 0.12 * M, length)
+	beam.CFrame = CFrame.lookAt((from + to) / 2, to)
+	beam.Parent = workspace
+	TweenService
+		:Create(
+			beam,
+			TweenInfo.new(0.15),
+			{ Transparency = 1, Size = Vector3.new(0.02, 0.02, length) }
+		)
+		:Play()
+	Debris:AddItem(beam, 0.2)
+	impact(to, event.weapon)
+	Sounds.play("laser", from)
+end
+
+function handlers.pickup(event)
+	burst(event.position + Vector3.new(0, 0.6 * M, 0), {
+		color = ColorSequence.new(event.color, Color3.fromRGB(220, 220, 220)),
+		count = 10,
+		size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.5 * M),
+			NumberSequenceKeypoint.new(1, 1.4 * M),
+		}),
+		speed = NumberRange.new(1 * M, 2 * M),
+		lifetime = NumberRange.new(0.6, 1.0),
+		transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.4),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		acceleration = Vector3.new(0, 1.5 * M, 0),
+	})
+	Sounds.play("pickup", event.position)
+end
+
+function Effects.init()
+	folder = Instance.new("Folder")
+	folder.Name = "Effects"
+	folder.Parent = workspace
+	WreckFires.init(folder)
+	Blasts.init(folder)
+	Tracks.init(folder)
+
+	Net.remote("Shot").OnClientEvent:Connect(function(shot)
+		local part, tail, tailLength = flightPart(shot.weapon, shot.team)
+		local correction = launchCorrection(shot)
+		local flight: Flight = {
+			part = part,
+			position = shot.position,
+			velocity = shot.velocity,
+			weapon = shot.weapon,
+			age = 0,
+			origin = shot.position,
+			tail = tail,
+			tailLength = tailLength,
+			correction = correction,
+		}
+		place(flight)
+		flights[shot.id] = flight
+		muzzleFlash(shot.position + correction, shot.weapon)
+		Sounds.play(Sounds.shot(shot.weapon), shot.position)
+	end)
+
+	Net.remote("ShotUpdate").OnClientEvent:Connect(function(update)
+		local flight = flights[update.id]
+		if flight then
+			flight.position = update.position
+			flight.velocity = update.velocity
+			flight.origin = update.position
+			flight.correction = Vector3.zero
+			place(flight)
+		end
+		Sounds.play("impact", update.position)
+	end)
+
+	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
+		local flight = flights[ending.id]
+		flights[ending.id] = nil
+		if flight then
+			flight.part:Destroy()
+		end
+		if ending.how ~= "expired" and ending.how ~= "zapped" and ending.weapon ~= "Rocket" then
+			impact(ending.position, ending.weapon)
+			Sounds.play("impact", ending.position)
+		end
+	end)
+
+	Net.remote("Effect").OnClientEvent:Connect(function(event)
+		local handler = handlers[event.kind]
+		if handler then
+			handler(event)
+		end
+	end)
+
+	Net.remote("Hurt").OnClientEvent:Connect(function(event)
+		if event.died then
+			Camera.destroyed()
+		else
+			Camera.hurt(event.amount or 0, event.from)
+		end
+	end)
+
+	RunService.RenderStepped:Connect(function(dt: number)
+		for id, flight in flights do
+			flight.age += dt
+			if
+				flight.weapon == "Rocket"
+				and flight.age < Config.Combat.rocketAccelerationSeconds
+			then
+				local base = Config.Weapons.Rocket.speed
+				local top = base * Config.Combat.rocketTopSpeedMultiplier
+				local speed = base
+					+ (top - base)
+						* math.min(1, flight.age / Config.Combat.rocketAccelerationSeconds)
+				flight.velocity = flight.velocity.Unit * speed
+			end
+			flight.position += flight.velocity * dt
+			place(flight)
+			if flight.age > Config.Combat.projectileLifetime + 1 then
+				flight.part:Destroy()
+				flights[id] = nil
+			end
+		end
+	end)
+end
+
+return Effects

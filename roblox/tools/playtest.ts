@@ -1,0 +1,84 @@
+// Restarts a Studio play test on a chosen map with no clicks, every wait bounded:
+//
+//   bun roblox/tools/playtest.ts <MapId> [--no-sync]
+//
+// Stops any play test, sends the scripts (`studio.ts sync --full`), starts playing, waits
+// for the client's world, picks the map through the `Command` remote Battle Setup's map
+// cards send (so it works with the display asleep or Studio behind other windows, where
+// clicks on GUI coordinates miss), and waits for "<MapId> ready". It fails fast, with
+// exit code 1, on a script error, on "Place is not open", when Studio stops answering or
+// when a deadline passes. Map ids: Layout.order and Layout.extraOrder (Village, Harbor,
+// Quarry, Neighborhood, StressTest, Superstress). STUDIO_SLOT and the other studio.ts
+// selectors pick the Studio.
+
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { StudioClient } from "./studio.ts";
+
+const WORLD_SECONDS = 90;
+const MAP_SECONDS = 90;
+const POLL_MS = 2500;
+const SCRIPT_ERROR =
+  /experienced an error|is not a valid member|Script '.*', Line|attempt to (index|call|perform)/;
+
+const [mapId, ...flags] = process.argv.slice(2);
+if (!mapId) {
+  console.error("usage: playtest.ts <MapId> [--no-sync]");
+  process.exit(2);
+}
+
+const textOf = (result: any): string =>
+  (result?.content ?? []).map((part: any) => part.text ?? "").join("\n");
+
+if (!flags.includes("--no-sync")) {
+  const studio = join(import.meta.dir, "studio.ts");
+  spawnSync("bun", [studio, "call", "start_stop_play", '{"is_start":false}'], { stdio: "ignore" });
+  const sync = spawnSync("bun", [studio, "sync", "--full"], { encoding: "utf8", timeout: 300_000 });
+  if (sync.status !== 0) {
+    console.error("sync failed:", sync.stderr || sync.stdout);
+    process.exit(1);
+  }
+}
+
+const client = new StudioClient();
+await client.start();
+
+async function fail(message: string): Promise<never> {
+  console.error(`FAILED: ${message}`);
+  client.close();
+  process.exit(1);
+}
+
+// Polls the console until `pattern` shows, failing on errors and at the deadline.
+async function waitFor(pattern: string, seconds: number) {
+  const end = Date.now() + seconds * 1000;
+  while (Date.now() < end) {
+    let out: string;
+    try {
+      out = textOf(await client.call("get_console_output", {}));
+    } catch (error) {
+      return fail(`Studio did not answer (${(error as Error).message})`);
+    }
+    if (out.includes("Place is not open")) return fail("no place open in Studio");
+    const error = out.split("\n").find((line) => SCRIPT_ERROR.test(line));
+    if (error) return fail(`script error: ${error}`);
+    if (out.includes(pattern)) return;
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+  return fail(`no "${pattern}" after ${seconds} s`);
+}
+
+await client.call("start_stop_play", { is_start: false });
+await client.call("start_stop_play", { is_start: true });
+await waitFor("world showed", WORLD_SECONDS);
+const pick = `
+local Net = require(game:GetService("ReplicatedStorage").Shared.Net)
+Net.remote("Command"):FireServer({ kind = "map", id = ${JSON.stringify(mapId)} })
+return "picked"
+`;
+const picked = await client.call("execute_luau", { code: pick, datamodel_type: "Client" });
+if (picked?.isError) await fail(`could not pick ${mapId}: ${textOf(picked)}`);
+await waitFor(`${mapId} ready`, MAP_SECONDS);
+console.log(`${mapId} is playing`);
+client.close();
+process.exit(0);

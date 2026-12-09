@@ -1,0 +1,368 @@
+--!strict
+-- The battle report in words (crates/web/src/battle_report.rs): the outcome, its title
+-- and sentence, the stat tiles with their standout, the hero tile's measure against the
+-- personal best, the personal-bests note and the team board's order and MVP. The client
+-- lays them out (HudReport.luau); neither it nor the server derives them.
+--
+-- Also the round's tallies the server keeps per tank for it (crates/core/src/sim/
+-- combat_record.rs, round_recap.rs `recap_stats`): kills in one life, the longest life,
+-- projectiles fired and direct hits.
+
+local BattleReport = {}
+
+-- The hero tile and the tiles beside it (`FEATURED`), with each one's label; accuracy
+-- follows them. The report's other metrics (rank, multikills, clutch kills…) are not
+-- tracked here.
+BattleReport.FEATURED = { "kills", "damage", "bestLife", "longestLife" }
+local LABELS: { [string]: string } = {
+	kills = "Kills",
+	damage = "Damage dealt",
+	bestLife = "Best spree",
+	longestLife = "Longest life",
+}
+
+-- Accuracy worth lighting (`STANDOUT_ACCURACY`, `STANDOUT_SHOTS`) and a spree worth
+-- lighting (`STANDOUT_SPREE`).
+local STANDOUT_ACCURACY = 0.6
+local STANDOUT_SHOTS = 5
+local STANDOUT_SPREE = 3
+
+export type Outcome = "won" | "lost" | "draw" | "endedAhead" | "endedBehind" | "endedEven"
+
+-- What the report needs of the match (the RoundOver payload, Match.luau `finish`).
+export type MatchResult = {
+	scores: { number },
+	winner: number?,
+	overtime: boolean?,
+	endedEarly: boolean?,
+}
+
+-- A tank's line on the boards.
+export type Row = {
+	id: number,
+	name: string,
+	team: number,
+	kills: number,
+	deaths: number,
+}
+
+export type Stats = { [string]: number }
+
+export type Tile = {
+	label: string,
+	value: string,
+	footer: string,
+	record: boolean,
+	standout: boolean,
+}
+
+export type Progress = { text: string, record: boolean, meter: number? }
+
+-- Numbers ------------------------------------------------------------------------------
+
+-- JavaScript's `Math.round`: halves round up.
+local function jsRound(value: number): number
+	return math.floor(value + 0.5)
+end
+BattleReport.jsRound = jsRound
+
+-- `m:ss`, the menus' one clock format. Negative times read 0:00.
+function BattleReport.duration(seconds: number): string
+	local value = math.max(0, seconds)
+	return string.format("%d:%02d", math.floor(value / 60), math.floor(value % 60))
+end
+
+-- 1234 as "1,234".
+function BattleReport.thousands(value: number): string
+	local rounded = jsRound(value)
+	local digits = tostring(math.abs(rounded))
+	local grouped = {}
+	for index = 1, #digits do
+		if index > 1 and (#digits - index + 1) % 3 == 0 then
+			table.insert(grouped, ",")
+		end
+		table.insert(grouped, string.sub(digits, index, index))
+	end
+	return (if rounded < 0 then "-" else "") .. table.concat(grouped)
+end
+
+-- "1 kill", "3 kills".
+function BattleReport.countLine(count: number, noun: string): string
+	return string.format("%d %s%s", count, noun, if count == 1 then "" else "s")
+end
+
+-- "BIG RIG" in a sentence: "Big Rig".
+function BattleReport.titleCase(name: string): string
+	local words = {}
+	for _, word in string.split(name, " ") do
+		table.insert(
+			words,
+			string.upper(string.sub(word, 1, 1)) .. string.lower(string.sub(word, 2))
+		)
+	end
+	return table.concat(words, " ")
+end
+
+-- "BLUE" as the report says it: "Blue team".
+local function teamLabel(name: string): string
+	return BattleReport.titleCase(name) .. " team"
+end
+
+-- The `side` as the viewer on `team` reads it: "Your team", or "Blue team".
+local function sideLabel(side: number, team: number, names: { string }): string
+	return if side == team then "Your team" else teamLabel(names[side])
+end
+
+-- The team ahead, or nil when the scores are level.
+local function leadingTeam(scores: { number }): number?
+	if scores[1] == scores[2] then
+		return nil
+	end
+	return if scores[1] > scores[2] then 1 else 2
+end
+
+-- The outcome --------------------------------------------------------------------------
+
+-- A win or a lead held, which the report crowns in gold.
+function BattleReport.won(outcome: Outcome): boolean
+	return outcome == "won" or outcome == "endedAhead"
+end
+
+-- A loss or a battle ended behind.
+function BattleReport.lost(outcome: Outcome): boolean
+	return outcome == "lost" or outcome == "endedBehind"
+end
+
+-- How the round came out for the viewer's `team`, its title and the sentence under it
+-- (`outcome`). A battle ended early has no winner: it is called by where the viewer's
+-- team stood, never a victory or a defeat the score never decided.
+function BattleReport.outcome(
+	result: MatchResult,
+	team: number,
+	names: { string }
+): (Outcome, string, string)
+	local scores = result.scores
+	local leader = leadingTeam(scores)
+	local margin = math.abs(scores[1] - scores[2])
+	if result.endedEarly then
+		local lede = if leader
+			then string.format(
+				"%s led by %s when you ended the battle.",
+				sideLabel(leader, team, names),
+				BattleReport.countLine(margin, "kill")
+			)
+			else "The teams were level when you ended the battle."
+		if leader == nil then
+			return "endedEven", "STALEMATE", lede
+		elseif leader == team then
+			return "endedAhead", "LEAD HELD", lede
+		end
+		return "endedBehind", "CUT SHORT", lede
+	end
+	-- The plates carry the scores; the sentence names who was ahead and by how much.
+	local side = sideLabel(result.winner or 1, team, names)
+	local how = if result.overtime
+		then " in overtime"
+		elseif margin > 0 then string.format(" by %d", margin)
+		else ""
+	local lede = string.format("%s took the round%s.", side, how)
+	local winner = result.winner or leader
+	if winner == nil then
+		return "draw", "DRAW", lede
+	elseif winner == team then
+		return "won", "VICTORY", lede
+	end
+	return "lost", "DEFEAT", lede
+end
+
+-- Personal bests -----------------------------------------------------------------------
+
+-- The round's `stats` against the bests saved before it (`save_personal_bests`): the
+-- bests after the round and the metrics it improved. With nothing saved yet the round
+-- sets the bests without improving any.
+function BattleReport.compareBests(
+	saved: Stats?,
+	stats: Stats
+): (Stats, { [string]: boolean }, number)
+	local best = table.clone(stats)
+	local improved = {}
+	local count = 0
+	if saved then
+		for _, metric in BattleReport.FEATURED do
+			local previous = saved[metric]
+			if previous and previous >= 0 then
+				local value = stats[metric] or 0
+				best[metric] = math.max(previous, value)
+				if value > previous then
+					improved[metric] = true
+					count += 1
+				end
+			end
+		end
+	end
+	return best, improved, count
+end
+
+-- The tiles ----------------------------------------------------------------------------
+
+local function metricValue(metric: string, value: number): string
+	if metric == "longestLife" then
+		return BattleReport.duration(value)
+	end
+	return BattleReport.thousands(value)
+end
+
+-- The one small tile lit as the round's standout (`standout`): a personal best first,
+-- then sharp shooting, then a long spree; nil when nothing stands out. Returns a metric,
+-- or "accuracy".
+function BattleReport.standout(
+	stats: Stats,
+	improved: { [string]: boolean },
+	shots: number,
+	hits: number
+): string?
+	for index = 2, #BattleReport.FEATURED do
+		local metric = BattleReport.FEATURED[index]
+		if improved[metric] then
+			return metric
+		end
+	end
+	if shots >= STANDOUT_SHOTS and hits / shots >= STANDOUT_ACCURACY then
+		return "accuracy"
+	end
+	if (stats.bestLife or 0) >= STANDOUT_SPREE then
+		return "bestLife"
+	end
+	return nil
+end
+
+-- Kills first, which the report draws as the hero tile, then the featured metrics and
+-- the hit rate (`tiles`).
+function BattleReport.tiles(
+	stats: Stats,
+	best: Stats,
+	improved: { [string]: boolean },
+	shots: number,
+	hits: number
+): { Tile }
+	local lit = BattleReport.standout(stats, improved, shots, hits)
+	local tiles: { Tile } = {}
+	for _, metric in BattleReport.FEATURED do
+		local stat, record = stats[metric] or 0, improved[metric] == true
+		local footer = ""
+		if metric ~= "kills" then
+			if record then
+				footer = "NEW BEST"
+			elseif (best[metric] or 0) > stat then
+				footer = "BEST " .. metricValue(metric, best[metric])
+			end
+		end
+		table.insert(tiles, {
+			label = LABELS[metric],
+			value = metricValue(metric, stat),
+			footer = footer,
+			record = record,
+			standout = lit == metric,
+		})
+	end
+	table.insert(tiles, {
+		label = "Accuracy",
+		value = if shots > 0 then string.format("%d%%", jsRound(hits / shots * 100)) else "—",
+		footer = string.format("%d / %d HITS", hits, shots),
+		record = false,
+		standout = lit == "accuracy",
+	})
+	return tiles
+end
+
+-- The hero tile's measure of the round's kills against the best (`best_progress`). A
+-- meter only measures a gap: a record or a tie is named in gold, with no bar.
+function BattleReport.progress(kills: number, best: number, improved: boolean): Progress
+	if improved then
+		return { text = "NEW PERSONAL BEST", record = true, meter = nil }
+	elseif best > kills then
+		return {
+			text = string.format(
+				"%s short of your best · %s",
+				BattleReport.thousands(best - kills),
+				BattleReport.thousands(best)
+			),
+			record = false,
+			meter = math.clamp(kills / best, 0, 1),
+		}
+	elseif kills > 0 then
+		return { text = "Ties your personal best", record = true, meter = nil }
+	end
+	return { text = "No kills this round", record = false, meter = 0 }
+end
+
+-- What the round did to the personal bests (`note`): nil when nothing improved.
+function BattleReport.note(
+	improved: number,
+	mapName: string,
+	difficulty: string
+): (string?, string?)
+	if improved <= 0 then
+		return nil, nil
+	end
+	return string.format("%d NEW PERSONAL BEST%s", improved, if improved == 1 then "" else "S"),
+		string.format("on %s · %s", mapName, difficulty)
+end
+
+-- The boards ---------------------------------------------------------------------------
+
+-- The scoreboard's order (`by_score`): most kills, then fewest wrecks, then by name with
+-- letters alike whatever their case, lower case first on a tie.
+local function before(a: Row, b: Row): boolean
+	if a.kills ~= b.kills then
+		return a.kills > b.kills
+	end
+	if a.deaths ~= b.deaths then
+		return a.deaths < b.deaths
+	end
+	local foldedA, foldedB = string.lower(a.name), string.lower(b.name)
+	if foldedA ~= foldedB then
+		return foldedA < foldedB
+	end
+	return a.name > b.name
+end
+BattleReport.before = before
+
+-- `team`'s rows in the scoreboard's order (`ranked`).
+function BattleReport.ranked(rows: { Row }, team: number): { Row }
+	local members = {}
+	for _, row in rows do
+		if row.team == team then
+			table.insert(members, row)
+		end
+	end
+	table.sort(members, before)
+	return members
+end
+
+-- The round's most valuable tank's id (`most_valuable`): the most kills, fewest wrecks
+-- breaking a tie; nil before anyone scores.
+function BattleReport.mostValuable(rows: { Row }): number?
+	local best: Row? = nil
+	for _, row in rows do
+		if best == nil or before(row, best) then
+			best = row
+		end
+	end
+	return if best and best.kills > 0 then best.id else nil
+end
+
+-- The server's tallies -----------------------------------------------------------------
+
+-- The longest life so far: the longest finished one, or the current one if longer
+-- (combat_record.rs `longest_life`), in whole seconds as the report shows it.
+function BattleReport.longestLife(
+	longest: number,
+	lifeStarted: number,
+	now: number,
+	alive: boolean
+): number
+	return math.floor(math.max(longest, if alive then now - lifeStarted else 0))
+end
+
+return BattleReport

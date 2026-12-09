@@ -1,0 +1,703 @@
+//! Writes the original's meshes for the Roblox port: Luau index modules and binary
+//! models of their bytes (see `encode`).
+
+use std::path::PathBuf;
+
+use glam::{DMat4, DVec3};
+use sloppy_core::models::{
+    CoverShape, LOAD_SCALE, PALLET_HEIGHT, SUPPLY_SCALE, TreeDetail, build_scenery, cover_model,
+    create_arena_floor, create_spawn_pads, part, pickup_cube, pickup_pallet, pickup_tile_offset,
+    tank_model,
+};
+use sloppy_core::sim::arena::CoverDef;
+use sloppy_core::sim::kinds::{CoverKind, PickupKind, Team, VehicleKind};
+use sloppy_core::sim::maps::{ArenaMap, MAPS};
+use sloppy_core::sim::senda_layout::SENDA_MAP;
+use sloppy_core::sim::senda_yards::{
+    YARD_GATE_COLOR, YARD_PERIMETER_COLOR, YARD_VIEW_COLOR, YARD_WALL_COLOR,
+};
+use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
+use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
+use sloppy_core::sim::tree_proportions::tree_proportions;
+
+use crate::bake::{Baked, Baker, Piece, pieces};
+use sloppy_core::models::tree_part;
+use crate::encode;
+
+/// Every map by the port's id, in its order.
+fn maps() -> [(&'static str, &'static ArenaMap); 6] {
+    [
+        ("Village", &MAPS[0]),
+        ("Harbor", &MAPS[1]),
+        ("Quarry", &MAPS[2]),
+        ("Neighborhood", &SENDA_MAP),
+        ("StressTest", &STRESS_TEST_MAP),
+        ("Superstress", &SUPERSTRESS_MAP),
+    ]
+}
+
+pub(crate) fn shape(def: &CoverDef) -> CoverShape {
+    CoverShape {
+        kind: def.kind,
+        x: def.x,
+        z: def.z,
+        w: def.w,
+        d: def.d,
+        h: def.h,
+        color: def.color,
+        timber_join: def.timber_join,
+        house_plan: def.house_plan,
+        broken: Default::default(),
+        cracked: Default::default(),
+    }
+}
+
+/// `node` baked as one piece in its own frame (its scale kept in the mesh, which a
+/// Roblox frame cannot carry), the frame placing it: covers that share a model then
+/// share their mesh chunks.
+fn placed_piece(baker: &mut Baker, node: &sloppy_core::scene::Node) -> Vec<Piece> {
+    let (_, rotation, translation) = node.local_matrix().to_scale_rotation_translation();
+    let at_origin = sloppy_core::scene::Node {
+        position: DVec3::ZERO,
+        rotation: glam::DQuat::IDENTITY,
+        ..node.clone()
+    };
+    let mut mesh = Baked::default();
+    baker.bake_into(&at_origin, DMat4::IDENTITY, &mut mesh, &|_| false);
+    vec![Piece {
+        name: "root".into(),
+        parent: None,
+        local: DMat4::from_rotation_translation(rotation, translation),
+        mesh,
+        hidden: false,
+        stretch: DVec3::ONE,
+    }]
+}
+
+/// A lot wall's length snaps to this step (m) so Senda's yard walls share their meshes,
+/// each stretched back to its own length: at most half a step, under 4% of the
+/// shortest wall. Roblox stores every distinct uploaded mesh as an asset of its own.
+const WALL_LENGTH_STEP: f64 = 0.25;
+
+/// Whether a cover never falls: the level's boundary, drawn with its scenery
+/// (`fixed_covers`) rather than as a model of its own.
+fn is_fixed(def: &CoverDef) -> bool {
+    def.kind == CoverKind::Boundary
+}
+
+/// Whether `cover_model` draws `def` as a lot's wall or gate (`yard_wall`), whose mesh
+/// depends on its size, colour and turn alone.
+fn is_yard_wall(def: &CoverDef) -> bool {
+    def.kind == CoverKind::Concrete
+        && [
+            YARD_WALL_COLOR,
+            YARD_VIEW_COLOR,
+            YARD_GATE_COLOR,
+            YARD_PERIMETER_COLOR,
+        ]
+        .contains(&def.color)
+}
+
+/// A lot wall built along x at its length snapped to [`WALL_LENGTH_STEP`], turned into
+/// its place and stretched back to its length.
+fn yard_wall_piece(baker: &mut Baker, def: &CoverDef) -> Vec<Piece> {
+    let mut wall = shape(def);
+    let along_z = wall.w < wall.d;
+    let (length, thick) = if along_z {
+        (wall.d, wall.w)
+    } else {
+        (wall.w, wall.d)
+    };
+    let snapped = ((length / WALL_LENGTH_STEP).round() * WALL_LENGTH_STEP).max(WALL_LENGTH_STEP);
+    (wall.w, wall.d) = (snapped, thick);
+    let mut node = cover_model(&wall, TreeDetail::Full);
+    // `yard_wall` turns a run along z a quarter about +y inside its model.
+    if along_z {
+        node.rotation *= glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    }
+    let mut pieces = placed_piece(baker, &node);
+    pieces[0].stretch = DVec3::new(length / snapped, 1.0, 1.0);
+    pieces
+}
+
+/// A cover tree drawn as the first tree of its colour and family the map grows (its
+/// mesh shared), turned to the tree's own twist and stretched to its size: a tree's
+/// proportions scale with its footprint and height (`tree_proportions`).
+fn tree_piece(
+    baker: &mut Baker,
+    def: &CoverDef,
+    grown: &mut std::collections::HashMap<(u32, u32), CoverDef>,
+) -> Vec<Piece> {
+    let own = tree_proportions(def.x, def.z, def.w, def.d, def.h);
+    let first = grown
+        .entry((def.color, own.family))
+        .or_insert_with(|| def.clone())
+        .clone();
+    let model = tree_proportions(first.x, first.z, first.w, first.d, first.h);
+    let node = cover_model(&shape(&first), TreeDetail::Full);
+    let at_origin = sloppy_core::scene::Node {
+        position: DVec3::ZERO,
+        rotation: glam::DQuat::IDENTITY,
+        ..node.clone()
+    };
+    // Split where the port moves or shows a part of it on its own: the stump that stays,
+    // its splintered top shown once felled, the trunk and crown that fall, and the
+    // boughs that drop as it is hurt. Each is baked in the tree's own frame: a Roblox
+    // frame carries no scale, and the tree's stretch along its own axes would not hold
+    // in a turned joint's.
+    let names = [
+        tree_part::STUMP,
+        tree_part::CUT_SURFACE,
+        tree_part::CROWN,
+        tree_part::BRANCH_STAGE_1,
+        tree_part::BRANCH_STAGE_2,
+    ];
+    let stop = |node: &sloppy_core::scene::Node| names.contains(&node.name.as_str());
+    let stretch = DVec3::new(def.w / first.w, own.height / model.height, def.d / first.d);
+    let mut root = Baked::default();
+    baker.bake_into(&at_origin, DMat4::IDENTITY, &mut root, &stop);
+    let mut pieces = vec![Piece {
+        name: "root".into(),
+        parent: None,
+        local: DMat4::from_rotation_translation(
+            glam::DQuat::from_rotation_y(own.twist - model.twist),
+            DVec3::new(def.x, 0.0, def.z),
+        ),
+        mesh: root,
+        hidden: false,
+        stretch,
+    }];
+    for name in names {
+        let Some((node, parent)) = at_origin.find_with_parent_world(name, DMat4::IDENTITY) else {
+            continue;
+        };
+        let shown = sloppy_core::scene::Node {
+            visible: true,
+            ..node.clone()
+        };
+        let mut mesh = Baked::default();
+        baker.bake_into(&shown, parent, &mut mesh, &|child: &sloppy_core::scene::Node| {
+            child.name != name && stop(child)
+        });
+        pieces.push(Piece {
+            name: name.into(),
+            parent: Some(0),
+            local: DMat4::IDENTITY,
+            mesh,
+            hidden: !node.visible,
+            stretch,
+        });
+    }
+    pieces
+}
+
+/// The map's fixed covers baked in world space, for its scenery to draw.
+pub fn fixed_covers(map: &ArenaMap) -> Baked {
+    let mut baker = baker();
+    let mut mesh = Baked::default();
+    for def in (map.layout)().iter().filter(|def| is_fixed(def)) {
+        let node = cover_model(&shape(def), TreeDetail::Full);
+        baker.bake_into(&node, DMat4::IDENTITY, &mut mesh, &|_| false);
+    }
+    mesh
+}
+
+/// Each map's cover, one world-space model per cover in layout order (the order
+/// LevelData lists them); a fixed cover's model is empty, its scenery drawing it.
+pub fn covers(output: &encode::Output) {
+    let mut baker = baker();
+    for (id, map) in maps() {
+        let mut group = encode::Group::new(&format!(
+            "{id}'s cover in layout order, each one piece placed in the world (none for \
+             the boundary, which the scenery draws)."
+        ));
+        let mut out = String::from("{\n");
+        let mut houses = Vec::new();
+        let mut trees = Vec::new();
+        let mut bodies = encode::Group::new(&format!(
+            "{id}'s houses' bodies as they come apart (Ruins_{id}), each in its cover's frame."
+        ));
+        let mut grown = std::collections::HashMap::new();
+        let house_count = (map.layout)()
+            .iter()
+            .filter(|def| crate::ruins::is_house(def))
+            .count();
+        for (index, def) in (map.layout)().iter().enumerate() {
+            let pieces = if is_fixed(def) {
+                Vec::new()
+            } else if is_yard_wall(def) {
+                yard_wall_piece(&mut baker, def)
+            } else if def.kind == CoverKind::Tree {
+                trees.push((index, crate::ruins::tree_entry(def)));
+                tree_piece(&mut baker, def, &mut grown)
+            } else {
+                placed_piece(&mut baker, &cover_model(&shape(def), TreeDetail::Full))
+            };
+            // The bodies a house or a watchtower comes apart as (`ruins`).
+            if crate::ruins::is_house(def) {
+                houses.push((
+                    index,
+                    crate::ruins::split_house(&mut baker, def, &mut bodies, house_count),
+                ));
+            } else if crate::ruins::is_tower(def) {
+                houses.push((
+                    index,
+                    crate::ruins::split_tower(&mut baker, def, &mut bodies),
+                ));
+            }
+            out.push_str("\t\t");
+            encode::model(&mut group, &mut out, &pieces, "\t\t");
+            out.push_str(",\n");
+        }
+        out.push_str("\t}");
+        group.models = out;
+        group.write(output, &format!("Cover_{id}"));
+        if !houses.is_empty() {
+            bodies.models = "{}".into();
+            bodies.write(output, &format!("Bodies_{id}"));
+        }
+        crate::ruins::write(&output.modules, id, &houses, &trees);
+    }
+}
+
+/// The most triangles and vertices a merged scenery piece holds: Roblox caps an
+/// EditableMesh at 20,000 triangles and 60,000 vertices and a mesh at 20,000
+/// triangles (create.roblox.com: `EditableMesh` "Limitations", and "Mesh
+/// requirements": "Individual meshes can not exceed 20,000 triangles"), so pieces stay
+/// a fifth under both.
+pub const PIECE_TRIANGLES: usize = 16_000;
+pub const PIECE_VERTICES: usize = 48_000;
+/// The widest a scenery piece may be across the ground, metres, once it holds more
+/// than `PIECE_SPLIT` triangles: Roblox skips drawing a part whose bounds are off
+/// screen, so the arena's surroundings stay in pieces a view can skip, while the far
+/// backdrop's sparse triangles merge into a few wide pieces.
+const PIECE_EXTENT: f64 = 96.0;
+const PIECE_SPLIT: usize = 2_000;
+
+/// Splits a world-space mesh into pieces of one image or material each (their
+/// surfaces, transparency and shadows differ), each within the caps above: halved
+/// across its wider side at the median triangle until it fits.
+fn scenery_pieces(mesh: &Baked) -> Vec<Baked> {
+    let mut textures: Vec<u16> = Vec::new();
+    for &texture in &mesh.textures {
+        if !textures.contains(&texture) {
+            textures.push(texture);
+        }
+    }
+    textures.sort();
+    let mut out = Vec::new();
+    for texture in textures {
+        split_piece(mesh.select(|t, _| mesh.textures[t] == texture), &mut out);
+    }
+    out
+}
+
+fn split_piece(mesh: Baked, out: &mut Vec<Baked>) {
+    let count = mesh.triangle_count();
+    let centroids: Vec<DVec3> = (0..count).map(|t| mesh.centroid(t)).collect();
+    let (low, high) = centroids.iter().fold(
+        (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+        |(l, h), &c| (l.min(c), h.max(c)),
+    );
+    let extent = high - low;
+    let wide = extent.x.max(extent.z) > PIECE_EXTENT && count > PIECE_SPLIT;
+    if count <= 1 || (count <= PIECE_TRIANGLES && mesh.positions.len() <= PIECE_VERTICES && !wide) {
+        out.push(mesh);
+        return;
+    }
+    let along = |c: DVec3| if extent.x >= extent.z { c.x } else { c.z };
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by(|&a, &b| along(centroids[a]).total_cmp(&along(centroids[b])));
+    let mut first = vec![false; count];
+    for &t in &order[..count / 2] {
+        first[t] = true;
+    }
+    split_piece(mesh.select(|t, _| first[t]), out);
+    split_piece(mesh.select(|t, _| !first[t]), out);
+}
+
+/// Splits a world-space mesh into square cells by triangle centroid.
+/// Each map's scenery (ground, roads, valley, backdrops, spawn pads) as one
+/// world-space model, split into pieces, with its trees and instanced meshes as
+/// clones of shared variants (`instancing`).
+pub fn scenery(output: &encode::Output) {
+    let mut baker = baker();
+    for (id, map) in maps() {
+        let mut root = match map.theme {
+            Some(theme) => build_scenery(theme).root().clone(),
+            None => {
+                // Extra levels: their floors and spawn pads (presentation's
+                // `customFloor` and `customSpawnPad`).
+                let scale = map.scale.unwrap_or(1.0);
+                let mut node = sloppy_core::scene::Node::default();
+                if let Some(kind) = map.floor {
+                    node.children.push(create_arena_floor(
+                        kind,
+                        sloppy_core::sim::data::ARENA * scale,
+                        0.0,
+                    ));
+                }
+                if let (Some(kind), Some(extent)) = (map.outer_floor, map.outer_floor_extent) {
+                    node.children.push(create_arena_floor(kind, extent, -0.02));
+                }
+                node.children.push(create_spawn_pads(scale));
+                node
+            }
+        };
+        root.visible = true;
+        baker.set_ground(id, crate::ground::grounds(id, &root));
+        let extracted = crate::instancing::extract(&mut root);
+        let labels = crate::labels::take(&mut root);
+        let mut mesh = Baked::default();
+        baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
+        crate::haze::apply(crate::haze::for_map(id), &mut mesh, |image, at| {
+            baker.image_mean(image, at)
+        });
+        mesh.append(&fixed_covers(map));
+        let mut group = encode::Group::new(&format!(
+            "{id}'s scenery in world space, in pieces of one surface at most {PIECE_EXTENT} m wide."
+        ));
+        let mut out = String::from("{\n\t\t");
+        // Each piece is its own so its chunk stays within its bounds.
+        let mut pieces = Vec::new();
+        for cell in scenery_pieces(&mesh) {
+            pieces.push(Piece {
+                name: "cell".into(),
+                parent: None,
+                local: DMat4::IDENTITY,
+                mesh: cell,
+                hidden: false,
+                stretch: DVec3::ONE,
+            });
+        }
+        encode::model(&mut group, &mut out, &pieces, "\t\t");
+        out.push_str(",\n\t}");
+        group.models = out;
+        group.instances = Some(crate::instancing::write(
+            &mut group, &mut baker, id, extracted,
+        ));
+        if !labels.is_empty() {
+            group.labels = Some(crate::labels::luau(&labels));
+        }
+        group.write(output, &format!("Scenery_{id}"));
+    }
+}
+
+pub fn baker() -> Baker {
+    Baker::new(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../public"
+    )))
+}
+
+/// Every tank for both teams, split at the joints the port moves or chooses between.
+pub fn tanks(output: &encode::Output) {
+    let mut baker = baker();
+    let joints = |name: &str| {
+        name == part::HULL
+            || name == part::TURRET
+            || name == part::BARREL
+            || name == part::MUZZLE
+            || part::LIVERIES.contains(&name)
+    };
+    let mut group = encode::Group::new("The tanks by kind, then team (1 blue, 2 red).");
+    let mut out = String::from("{\n");
+    for kind in [
+        VehicleKind::Scout,
+        VehicleKind::Balanced,
+        VehicleKind::Heavy,
+    ] {
+        out.push_str(&format!("\t\t{kind:?} = {{\n"));
+        for team in [Team::Blue, Team::Red] {
+            let model = tank_model(kind, team);
+            out.push_str("\t\t\t");
+            encode::model(
+                &mut group,
+                &mut out,
+                &pieces(&mut baker, &model, &joints),
+                "\t\t\t",
+            );
+            out.push_str(",\n");
+        }
+        out.push_str("\t\t},\n");
+    }
+    out.push_str("\t}");
+    group.models = out;
+    group.write(output, "Tanks");
+}
+
+/// The Balanced blue tank, split as `tanks` splits it, as one glTF scene with its
+/// other liveries left out.
+pub fn tank_gltf(path: &std::path::Path) {
+    let mut baker = baker();
+    let joints = |name: &str| {
+        name == part::HULL
+            || name == part::TURRET
+            || name == part::BARREL
+            || name == part::MUZZLE
+            || part::LIVERIES.contains(&name)
+    };
+    let model = tank_model(VehicleKind::Balanced, Team::Blue);
+    let all = pieces(&mut baker, &model, &joints);
+    // Drop the hidden liveries, renumbering the parents that remain.
+    let mut index = vec![None; all.len()];
+    let mut kept = Vec::new();
+    for (i, piece) in all.into_iter().enumerate() {
+        if piece.hidden || piece.parent.is_some_and(|p| index[p].is_none()) {
+            continue;
+        }
+        index[i] = Some(kept.len());
+        kept.push(Piece {
+            parent: piece.parent.and_then(|p| index[p]),
+            ..piece
+        });
+    }
+    crate::gltf::write(path, &kept);
+}
+
+/// Every pickup kind's drop as the original stands it (`View::add_pickup`): the
+/// pallet at `SUPPLY_SCALE` and the load `LOAD_SCALE` larger again on its deck, each
+/// painted from the kind's atlas tile. Pieces: the pallet, then the load on it.
+pub fn pickups(output: &encode::Output) {
+    let mut baker = baker();
+    let mut group = encode::Group::new("Each pickup kind's drop: its pallet and the load on it.");
+    let mut out = String::from("{\n");
+    for kind in PickupKind::ALL {
+        baker.pickup_tile = pickup_tile_offset(kind);
+        let mut pallet = Baked::default();
+        baker.bake_into(
+            &pickup_pallet(),
+            DMat4::from_scale(DVec3::splat(SUPPLY_SCALE)),
+            &mut pallet,
+            &|_| false,
+        );
+        let mut load = Baked::default();
+        baker.bake_into(
+            &pickup_cube(kind),
+            DMat4::from_scale(DVec3::splat(SUPPLY_SCALE * LOAD_SCALE)),
+            &mut load,
+            &|_| false,
+        );
+        let deck = DMat4::from_translation(DVec3::Y * PALLET_HEIGHT * SUPPLY_SCALE);
+        let pieces = vec![
+            Piece {
+                name: "pallet".into(),
+                parent: None,
+                local: DMat4::IDENTITY,
+                mesh: pallet,
+                hidden: false,
+                stretch: DVec3::ONE,
+            },
+            Piece {
+                name: "load".into(),
+                parent: Some(0),
+                local: deck,
+                mesh: load,
+                hidden: false,
+                stretch: DVec3::ONE,
+            },
+        ];
+        out.push_str(&format!("\t\t{kind:?} = "));
+        encode::model(&mut group, &mut out, &pieces, "\t\t");
+        out.push_str(",\n");
+    }
+    out.push_str("\t}");
+    group.models = out;
+    group.write(output, "Pickups");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The harbor apron's concrete and lanes draw from the ground images, whose slab
+    /// joints, sealant and gutters a material under vertex colours flattened: no apron
+    /// triangle draws with a Roblox material, and its corners keep the images' colour
+    /// (no black corner, as a cell read from the wrong image once gave), each triangle
+    /// within the image it samples.
+    #[test]
+    fn harbor_apron_draws_from_its_ground_images() {
+        let mut baker = baker();
+        let map = &MAPS[1];
+        let mut root = build_scenery(map.theme.unwrap()).root().clone();
+        root.visible = true;
+        baker.set_ground("Harbor", crate::ground::grounds("Harbor", &root));
+        let images: Vec<u16> = baker.ground.iter().map(|t| t.image).collect();
+        assert!(images.len() == 4 && images.iter().all(|&id| id != 0));
+        let mut mesh = Baked::default();
+        baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
+        for name in ["Concrete", "Asphalt"] {
+            let material = crate::native::id(name);
+            assert!(!mesh.textures.contains(&material), "{name} on the apron");
+        }
+        let (mut n, mut darkest) = (0, f64::INFINITY);
+        for (t, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            if !images.contains(&mesh.textures[t]) {
+                continue;
+            }
+            n += 1;
+            let tile = baker
+                .ground
+                .iter()
+                .find(|g| g.image == mesh.textures[t])
+                .unwrap();
+            for &i in tri {
+                darkest = darkest.min(mesh.colors[i as usize].element_sum());
+                // Within its own image: a corner past it clamps to the edge texels and
+                // smears them over the triangle.
+                let p = mesh.positions[i as usize];
+                let slack = 1e-3;
+                assert!(
+                    p.x >= tile.min_x - slack
+                        && p.x <= tile.min_x + tile.size + slack
+                        && p.z >= tile.min_z - slack
+                        && p.z <= tile.min_z + tile.size + slack,
+                    "corner ({}, {}) outside image {}",
+                    p.x,
+                    p.z,
+                    tile.image
+                );
+            }
+        }
+        assert!(
+            n > 0 && darkest > 0.03,
+            "{n} triangles, darkest corner {darkest}"
+        );
+    }
+
+    /// Harbor's spawn pads are baked round their own centres: every top within a
+    /// pad's radius is that pad's steel or paint, nothing on the lanes between and
+    /// round them is the pads' dark paint, and no pad leaves a bare underside.
+    #[test]
+    fn harbor_pads_sit_on_their_own_spawns() {
+        let mut baker = baker();
+        let map = &MAPS[1];
+        let mut root = build_scenery(map.theme.unwrap()).root().clone();
+        root.visible = true;
+        baker.set_ground("Harbor", crate::ground::grounds("Harbor", &root));
+        let mut mesh = Baked::default();
+        baker.bake_into(&root, DMat4::IDENTITY, &mut mesh, &|_| false);
+        // Untextured triangles round the surface whose corners lie within `reach` of
+        // (x, z), with their colours.
+        let near = |x: f64, z: f64, reach: f64| {
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(t, _)| mesh.textures[*t] == 0)
+                .map(|(_, tri)| tri.iter().map(|&i| i as usize).collect::<Vec<_>>())
+                .filter(|tri| {
+                    tri.iter().all(|&i| {
+                        let p = mesh.positions[i];
+                        p.y.abs() < 0.5 && (p.x - x).hypot(p.z - z) < reach
+                    })
+                })
+                .map(|tri| (mesh.positions[tri[0]].y, mesh.colors[tri[0]]))
+                .collect::<Vec<_>>()
+        };
+        for team in [Team::Blue, Team::Red] {
+            for at in sloppy_core::sim::arena::spawn_positions(team, 1.0) {
+                let pad = near(at.x, at.z, 0.6);
+                assert!(!pad.is_empty(), "a pad deck at ({}, {})", at.x, at.z);
+                for (_, color) in pad {
+                    // The hatch: grey steel, never the team paint's navy or red.
+                    assert!(color.max_element() < color.min_element() * 4.0, "{color}");
+                }
+            }
+        }
+        // The cross lane by the blue spawn, where the port drew the pads' undersides.
+        // Every untextured triangle over (-53, 46) near the surface.
+        let at = glam::DVec2::new(-53.0, 46.0);
+        let lane: Vec<(f64, DVec3)> = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(t, _)| mesh.textures[*t] == 0)
+            .map(|(_, tri)| {
+                tri.iter()
+                    .map(|&i| mesh.positions[i as usize])
+                    .collect::<Vec<_>>()
+            })
+            .zip(
+                mesh.indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter(|(t, _)| mesh.textures[*t] == 0),
+            )
+            .filter(|(corners, _)| {
+                let flat = |p: DVec3| glam::DVec2::new(p.x, p.z);
+                let (a, b, c) = (flat(corners[0]), flat(corners[1]), flat(corners[2]));
+                let side = |p: glam::DVec2, q: glam::DVec2| (q - p).perp_dot(at - p);
+                let (d0, d1, d2) = (side(a, b), side(b, c), side(c, a));
+                corners.iter().all(|p| p.y.abs() < 0.5)
+                    && ((d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0)
+                        || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0))
+            })
+            .map(|(corners, (_, tri))| (corners[0].y, mesh.colors[tri[0] as usize]))
+            .collect();
+        for (y, color) in &lane {
+            println!("lane at y {y:.2}: {color}");
+        }
+        assert!(
+            lane.iter().all(|(_, c)| c.min_element() > 0.03),
+            "no dark paint on the lane: {lane:?}"
+        );
+    }
+
+    /// The tank pieces come out at the vehicle's size: the hull as wide as the
+    /// original's drawn hull (measured in sloppy-core at `vehicle_scale`), and the
+    /// muzzle's frame where the scaled model puts it.
+    #[test]
+    fn tanks_carry_their_vehicle_scale() {
+        let mut baker = baker();
+        let joints = |name: &str| {
+            name == part::HULL
+                || name == part::TURRET
+                || name == part::BARREL
+                || name == part::MUZZLE
+        };
+        for (kind, width) in [
+            (VehicleKind::Scout, 1.9127),
+            (VehicleKind::Balanced, 1.95),
+            (VehicleKind::Heavy, 2.1445),
+        ] {
+            let model = tank_model(kind, Team::Blue);
+            let pieces = pieces(&mut baker, &model, &joints);
+            let hull = pieces.iter().find(|p| p.name == part::HULL).unwrap();
+            let (min, max) = hull
+                .mesh
+                .positions
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                    (lo.min(p.x), hi.max(p.x))
+                });
+            assert!(
+                (max - min - width).abs() < 0.01,
+                "{kind:?} hull {} m wide, the original's {width}",
+                max - min
+            );
+            // The muzzle's rest point, composed down the piece chain, against the
+            // original's scaled model.
+            let mut at = pieces.iter().position(|p| p.name == part::MUZZLE);
+            let mut frame = DMat4::IDENTITY;
+            while let Some(index) = at {
+                frame = pieces[index].local * frame;
+                at = pieces[index].parent;
+            }
+            let (muzzle, parent) = model
+                .find_with_parent_world(part::MUZZLE, DMat4::IDENTITY)
+                .unwrap();
+            let expected = muzzle.world_matrix(parent).transform_point3(DVec3::ZERO);
+            let got = frame.transform_point3(DVec3::ZERO);
+            assert!(
+                (got - expected).length() < 1e-9,
+                "{kind:?} muzzle {got} vs {expected}"
+            );
+        }
+    }
+}

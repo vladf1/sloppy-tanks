@@ -7,3 +7,5 @@ scripts/benchmarks/
 bunfig.toml
 # Written by the Blender house scripts (assets/blender/), which reproduce them byte for byte.
 crates/core/data/houses/
+# The Roblox fork has its own tools (selene, StyLua) and stays out of the web gate.
+roblox/

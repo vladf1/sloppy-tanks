@@ -1,0 +1,35 @@
+{
+  "name": "SloppyTanks",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Shared": { "$path": "src/shared" }
+    },
+    "ReplicatedFirst": {
+      "SloppyTanks": { "$path": "src/first" }
+    },
+    "ServerScriptService": {
+      "SloppyTanks": { "$path": "src/server" }
+    },
+    "ServerStorage": {
+      "MeshBytes": { "$path": "build/meshes" }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "SloppyTanks": { "$path": "src/client" }
+      }
+    },
+    "Workspace": {
+      "$properties": { "StreamingEnabled": false }
+    },
+    "Players": {
+      "$properties": { "CharacterAutoLoads": false }
+    },
+    "Lighting": {
+      "$properties": {
+        "Technology": "Future",
+        "GlobalShadows": true
+      }
+    }
+  }
+}

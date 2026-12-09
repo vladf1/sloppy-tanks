@@ -310,7 +310,7 @@ mod browser {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
-mod native;
+pub mod native;
 
 #[cfg(test)]
 mod tests {

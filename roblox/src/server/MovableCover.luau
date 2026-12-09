@@ -1,0 +1,420 @@
+--!strict
+-- Dragon's teeth move as the original's do (simulation.rs `cover_parts`,
+-- debris_physics.rs `hit_movable_cover` and `blast_loose_debris`): a block of concrete
+-- of the original's mass that a shell shoves a few centimetres, a blast near it hops and
+-- rocks, and a tank drives aside if it has the weight (a Bruiser or a Big Rig at
+-- nearly its own speed, a Skipper slowly, a Hunter not at all).
+--
+-- At rest a tooth is anchored, as the arena builds it, so pathfinding and every query
+-- meet it as solid cover. A shell, a blast or a tank's hull against it wakes it: its
+-- parts, welded to its base, fall under the original's gravity with its friction and
+-- mass, until it lies still with no tank against it and is anchored where it lies. It
+-- never breaks and never leaves the field: what moves is still the cover, blocking
+-- shells and tanks as before.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared").Config)
+local Arena = require(script.Parent.Arena)
+local Tanks = require(script.Parent.Tanks)
+
+local M = Config.M
+
+local MovableCover = {}
+
+-- The original's gravity (simulation_rules.rs GRAVITY, m/s²); Roblox's is stronger.
+local GRAVITY = 22
+-- Roblox mass per unit of the original's mass: the tanks' hulls (TankModel) weigh their
+-- stats' mass times this, so the tooth weighs against them as in the original.
+local MASS_UNITS = 600
+-- quarry_barrier_shapes.rs DRAGON_TOOTH_MASS: 9.6 at the quarry's 0.9 scale, cubed.
+local TOOTH_MASS = 9.6 * 0.9 ^ 3
+-- Concrete on the ground (debris_physics.rs `debris_material`: 0.65, Rapier averaging
+-- it with the ground's default 0.5) and its low bounce. The weight makes the tooth's
+-- own friction the pair's, whatever it rests on.
+local FRICTION = 0.575
+local ELASTICITY = 0.02
+local WEIGHT = 100
+-- A shell's shove along its flight (debris_physics.rs `hit_movable_cover` and
+-- `shell_impulse`), the original's mass times m/s: a standard round moves a tooth
+-- 0.86 m/s, which friction stops within 3 cm.
+local SHELL_IMPULSE = { Rocket = 10, Piercing = 8.4 }
+local DEFAULT_SHELL_IMPULSE = 6
+-- A blast's push on heavy movable cover (`blast_body` with `heavy`): bounded at
+-- HEAVY_IMPULSE (the tooth's mass times MAX_BLAST_SPEED is more), its rise a fraction
+-- of it, struck LEVER above and before the middle so the block pitches and rolls.
+local HEAVY_IMPULSE = 24
+local MAX_BLAST_SPEED = 4
+local BLAST_RISE = 0.65
+local LEVER = 0.35
+-- Height (m) above which a blast's distance counts vertically too.
+local BLAST_HEIGHT = 0.75
+-- A tank's hull this close (m) to a tooth's footprint is against it.
+local CONTACT_MARGIN = 0.15
+-- A tooth slower than REST_SPEED (m/s) and REST_TURN (rad/s) for REST_WINDOW seconds,
+-- with no tank against it, lies still and is anchored again.
+local REST_SPEED = 0.05
+local REST_TURN = 0.05
+local REST_WINDOW = 0.3
+-- After the server shoves a tooth it keeps its physics this long before a player's
+-- tank pushing it may take it over (only the owner's impulses act).
+local SERVER_HOLD = 0.5
+-- Bounds that keep a tooth on the field however the solver resolves a pile-up: its
+-- speeds (m/s; tanks push one at up to 7.7, blasts start it at up to 4) and how far
+-- below the ground it may sink before it is set back where it stood.
+local MAX_ACROSS = 12
+local MAX_RISE = 6
+local LOST_DEPTH = 2
+
+type Tooth = {
+	cover: Arena.CoverState,
+	model: Model,
+	root: BasePart,
+	parts: { BasePart },
+	home: CFrame, -- the root where the arena built it
+	middle: Vector3, -- the centre of mass in the root's frame, studs
+	size: Vector3, -- the footprint and height, studs
+	anchored: boolean,
+	owner: Player?,
+	serverUntil: number,
+	stillFor: number,
+	connection: RBXScriptConnection?,
+}
+
+local teeth: { [Arena.CoverState]: Tooth } = {}
+local builtFrom: { [number]: Arena.CoverState }? = nil
+local clock = 0
+
+local function setAnchored(tooth: Tooth, anchored: boolean)
+	tooth.anchored = anchored
+	for _, part in tooth.parts do
+		part.Anchored = anchored
+	end
+end
+
+local function setOwner(tooth: Tooth, owner: Player?)
+	if tooth.anchored or tooth.owner == owner then
+		return
+	end
+	tooth.owner = owner
+	pcall(tooth.root.SetNetworkOwner, tooth.root, owner)
+end
+
+-- Joins a part drawn onto the tooth (the original's dressed mesh, possibly after it
+-- moved) to its body, placed as it would sit on the tooth where it was built.
+local function join(tooth: Tooth, part: BasePart)
+	if part == tooth.root or table.find(tooth.parts, part) then
+		return
+	end
+	part.Anchored = tooth.anchored
+	part.CFrame = tooth.root.CFrame * tooth.home:ToObjectSpace(part.CFrame)
+	part.Massless = true
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = tooth.root
+	weld.Part1 = part
+	weld.Parent = part
+	table.insert(tooth.parts, part)
+end
+
+local function setup(cover: Arena.CoverState): Tooth?
+	local model = cover.model
+	local root = model:FindFirstChild("Tooth") :: BasePart?
+	if not root then
+		return nil
+	end
+	local standIns: { BasePart } = {}
+	local volume = 0
+	local weighted = Vector3.zero
+	for _, child in model:GetDescendants() do
+		if child:IsA("BasePart") and (child.Name == "Tooth" or child.Name == "Tier") then
+			table.insert(standIns, child)
+			local size = child.Size.X * child.Size.Y * child.Size.Z
+			volume += size
+			weighted += child.Position * size
+		end
+	end
+	-- The original's mass spread over the stepped stand-ins, which carry it.
+	local density = TOOTH_MASS * MASS_UNITS / volume
+	local tooth: Tooth = {
+		cover = cover,
+		model = model,
+		root = root,
+		parts = { root },
+		home = root.CFrame,
+		-- Kept, not read from the assembly: an anchored one reports its root's place.
+		middle = root.CFrame:PointToObjectSpace(weighted / volume),
+		size = Vector3.new(cover.def.w * M, cover.def.h * M, cover.def.d * M),
+		anchored = true,
+		owner = nil,
+		serverUntil = 0,
+		stillFor = 0,
+		connection = nil,
+	}
+	for _, part in standIns do
+		part.CustomPhysicalProperties =
+			PhysicalProperties.new(density, FRICTION, ELASTICITY, WEIGHT, WEIGHT)
+		if part ~= root then
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = root
+			weld.Part1 = part
+			weld.Parent = part
+			table.insert(tooth.parts, part)
+		end
+	end
+	for _, child in model:GetDescendants() do
+		if child:IsA("BasePart") then
+			join(tooth, child)
+		end
+	end
+	tooth.connection = model.DescendantAdded:Connect(function(child)
+		if child:IsA("BasePart") then
+			join(tooth, child)
+		end
+	end)
+	-- Roblox's gravity, less the difference to the original's while it moves.
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "Lift"
+	attachment.Parent = root
+	local lift = Instance.new("VectorForce")
+	lift.Attachment0 = attachment
+	lift.RelativeTo = Enum.ActuatorRelativeTo.World
+	lift.ApplyAtCenterOfMass = true
+	lift.Force = Vector3.new(0, TOOTH_MASS * MASS_UNITS * (workspace.Gravity - GRAVITY * M), 0)
+	lift.Parent = root
+	return tooth
+end
+
+-- Finds the teeth of a newly built arena.
+local function refresh()
+	if builtFrom == Arena.covers then
+		return
+	end
+	builtFrom = Arena.covers
+	for _, tooth in teeth do
+		if tooth.connection then
+			tooth.connection:Disconnect()
+		end
+	end
+	table.clear(teeth)
+	for _, cover in Arena.covers do
+		if cover.def.kind == "Teeth" and cover.alive then
+			local tooth = setup(cover)
+			if tooth then
+				teeth[cover] = tooth
+			end
+		end
+	end
+end
+
+local function wake(tooth: Tooth)
+	if tooth.anchored then
+		setAnchored(tooth, false)
+		tooth.owner = nil
+		pcall(tooth.root.SetNetworkOwner, tooth.root, nil)
+	end
+	tooth.stillFor = 0
+end
+
+-- Wakes `tooth` in the server's hands and shoves it by `impulse` (the original's mass
+-- times m/s) at `at` (studs).
+local function shove(tooth: Tooth, impulse: Vector3, at: Vector3)
+	wake(tooth)
+	setOwner(tooth, nil)
+	tooth.serverUntil = clock + SERVER_HOLD
+	tooth.root:ApplyImpulseAtPosition(impulse * MASS_UNITS * M, at)
+end
+
+-- A round meeting `cover` at `at` (studs) while flying at `velocity` (studs/s).
+function MovableCover.hit(cover: Arena.CoverState, weapon: string, velocity: Vector3, at: Vector3)
+	refresh()
+	local tooth = teeth[cover]
+	local flat = Vector3.new(velocity.X, 0, velocity.Z)
+	if not tooth or flat.Magnitude == 0 then
+		return
+	end
+	local strength = SHELL_IMPULSE[weapon] or DEFAULT_SHELL_IMPULSE
+	shove(tooth, flat.Unit * strength, at)
+end
+
+-- A blast of `power` (its damage) and `radius` (studs) at `position` (studs).
+function MovableCover.blast(position: Vector3, radius: number, power: number)
+	refresh()
+	if radius <= 0 or power <= 0 then
+		return
+	end
+	local reach = radius / M
+	for _, tooth in teeth do
+		if not tooth.cover.alive then
+			continue
+		end
+		local middle = tooth.root.CFrame:PointToWorldSpace(tooth.middle) / M
+		local dx = middle.X - position.X / M
+		local dz = middle.Z - position.Z / M
+		local dy = math.max(0, middle.Y - BLAST_HEIGHT)
+		local distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+		if distance >= reach then
+			continue
+		end
+		local across = math.sqrt(dx * dx + dz * dz)
+		-- At the epicentre the pressure has no preferred direction across.
+		local nx, nz = 0, 0
+		if across > 0.001 then
+			nx, nz = dx / across, dz / across
+		end
+		local strength = math.min(power / 60, 1.8) * (1 - distance / reach) ^ 2
+		local impulse = math.min(TOOTH_MASS * MAX_BLAST_SPEED, HEAVY_IMPULSE) * strength
+		-- The pressure catches a facing edge above the middle, pitching and rolling it.
+		local point = Vector3.new(
+			middle.X - nx * LEVER + nz * LEVER * 0.5,
+			middle.Y + LEVER * 0.5,
+			middle.Z - nz * LEVER - nx * LEVER * 0.5
+		)
+		shove(tooth, Vector3.new(nx * impulse, impulse * BLAST_RISE, nz * impulse), point * M)
+	end
+end
+
+local overlap = OverlapParams.new()
+overlap.FilterType = Enum.RaycastFilterType.Include
+
+-- The tank whose hull is against `tooth`, if any: a player's first.
+local function pusher(tooth: Tooth): (boolean, Player?)
+	local folder = Tanks.folder
+	if not folder then
+		return false, nil
+	end
+	overlap.FilterDescendantsInstances = { folder }
+	local root = tooth.root
+	local _, yaw, _ = root.CFrame:ToEulerAnglesYXZ()
+	local margin = 2 * CONTACT_MARGIN * M
+	local box = CFrame.new(root.Position.X, tooth.size.Y / 2, root.Position.Z)
+		* CFrame.Angles(0, yaw, 0)
+	local found, player = false, nil
+	for _, part in
+		workspace:GetPartBoundsInBox(box, tooth.size + Vector3.new(margin, 0, margin), overlap)
+	do
+		local tank = Tanks.ofPart(part)
+		local model = tank and tank.alive and tank.model
+		if tank and model and part == model.PrimaryPart then
+			found = true
+			player = player or tank.player
+		end
+	end
+	return found, player
+end
+
+local function step(dt: number)
+	clock += dt
+	refresh()
+	for cover, tooth in teeth do
+		if not cover.alive or not tooth.model.Parent then
+			continue
+		end
+		local touched, player = pusher(tooth)
+		if tooth.anchored then
+			if touched then
+				wake(tooth)
+			else
+				continue
+			end
+		end
+		local root = tooth.root
+		-- A player's tank against it simulates it with the tank, so the push feels as
+		-- solid as the original's; otherwise (and right after a shove) the server does.
+		setOwner(tooth, if clock >= tooth.serverUntil then player else nil)
+		if tooth.owner == nil then
+			local v = root.AssemblyLinearVelocity / M
+			local across = Vector3.new(v.X, 0, v.Z)
+			if across.Magnitude > MAX_ACROSS or v.Y > MAX_RISE then
+				across = if across.Magnitude > MAX_ACROSS then across.Unit * MAX_ACROSS else across
+				root.AssemblyLinearVelocity = (across + Vector3.new(0, math.min(v.Y, MAX_RISE), 0))
+					* M
+			end
+			if root.Position.Y < -LOST_DEPTH * M then
+				-- Fallen through the world: it stands where the arena built it.
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = tooth.home
+			end
+		end
+		local still = root.AssemblyLinearVelocity.Magnitude < REST_SPEED * M
+			and root.AssemblyAngularVelocity.Magnitude < REST_TURN
+		tooth.stillFor = if still and not touched then tooth.stillFor + dt else 0
+		if tooth.stillFor >= REST_WINDOW then
+			setOwner(tooth, nil)
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			setAnchored(tooth, true)
+		end
+	end
+end
+
+-- Studio checks' hold on the teeth, as DebugHook's on the match (Studio's scripts have
+-- module caches of their own): `SloppyTeeth:Invoke("hit", id, weapon, dx, dz, height)`
+-- shoves cover `id` as a round of `weapon` flying along (dx, dz) at `height` metres
+-- would; `("blast", x, z, radius, power)` (metres) blasts; `("watch", id, seconds)`
+-- yields for `seconds` and reports how far the tooth went, its highest rise and tilt,
+-- and whether it lies anchored again.
+local function studioHook()
+	local hook = Instance.new("BindableFunction")
+	hook.Name = "SloppyTeeth"
+	hook.OnInvoke = function(command: string, ...: any): any
+		refresh()
+		local args = { ... }
+		if command == "blast" then
+			MovableCover.blast(Vector3.new(args[1] * M, 0, args[2] * M), args[3] * M, args[4])
+			return "blasted"
+		end
+		local cover = Arena.covers[args[1]]
+		local tooth = cover and teeth[cover]
+		if not tooth then
+			return "no tooth"
+		end
+		local root = tooth.root
+		if command == "hit" then
+			local dir = Vector3.new(args[3], 0, args[4]).Unit
+			local middle = root.Position
+			local at = Vector3.new(middle.X, args[5] * M, middle.Z) - dir * tooth.size.X / 2
+			MovableCover.hit(cover, args[2], dir * 100, at)
+			return "hit"
+		elseif command == "watch" then
+			local start = root.Position
+			local rise, tilt, elapsed = 0, 0, 0
+			while elapsed < args[2] do
+				elapsed += RunService.Heartbeat:Wait()
+				rise = math.max(rise, root.Position.Y - start.Y)
+				tilt =
+					math.max(tilt, math.deg(math.acos(math.clamp(root.CFrame.UpVector.Y, -1, 1))))
+			end
+			local moved = (root.Position - start) / M
+			return string.format(
+				"moved x %.3f z %.3f m, rise %.3f m, peak tilt %.1f deg, anchored %s, owner %s",
+				moved.X,
+				moved.Z,
+				rise / M,
+				tilt,
+				tostring(tooth.anchored),
+				tostring(tooth.owner)
+			)
+		end
+		return "unknown command"
+	end
+	hook.Parent = game:GetService("ServerStorage")
+end
+
+if RunService:IsServer() then
+	RunService.Heartbeat:Connect(step)
+	Players.PlayerRemoving:Connect(function(player)
+		for _, tooth in teeth do
+			if tooth.owner == player then
+				setOwner(tooth, nil)
+			end
+		end
+	end)
+	if RunService:IsStudio() then
+		studioHook()
+	end
+end
+
+return MovableCover

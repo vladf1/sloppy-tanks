@@ -1,0 +1,1771 @@
+--!nocheck
+-- Headless tests for the shared modules, run with Lune outside Roblox:
+--   lune run roblox/tests/run.luau
+-- Each module loads with a stand-in `script` whose Parent resolves siblings by name,
+-- the way `require(script.Parent.Config)` resolves in the Rojo tree. Lune's
+-- @lune/roblox provides Vector2, Vector3, CFrame, Color3 and Enum with Roblox's maths.
+
+local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local process = require("@lune/process")
+local roblox = require("@lune/roblox")
+
+local ROOT = string.match(debug.info(1, "s"), "^@?(.*)/tests/run") or "roblox"
+
+local GLOBALS = {
+	Vector2 = roblox.Vector2,
+	Vector3 = roblox.Vector3,
+	CFrame = roblox.CFrame,
+	Color3 = roblox.Color3,
+	Enum = roblox.Enum,
+}
+
+-- One loaded module per path, as Roblox caches a ModuleScript's result.
+local loaded: { [string]: any } = {}
+
+local function folder(path: string)
+	return setmetatable({}, {
+		__index = function(_, name: string)
+			return { __module = `{path}/{name}.luau` }
+		end,
+	})
+end
+
+local function load(path: string): any
+	if loaded[path] ~= nil then
+		return loaded[path]
+	end
+	local directory = string.match(path, "^(.*)/[^/]+$")
+	local environment = table.clone(GLOBALS)
+	environment.script = { Parent = folder(directory), Name = path }
+	environment.require = function(target)
+		return load(target.__module)
+	end
+	local chunk = luau.load(fs.readFile(path), { debugName = path, environment = environment })
+	local result = chunk()
+	loaded[path] = result
+	return result
+end
+
+local function shared(name: string): any
+	return load(`{ROOT}/src/shared/{name}.luau`)
+end
+
+-- A minimal runner: each test is a function that errors on failure.
+local tests: { { name: string, run: () -> () } } = {}
+local function test(name: string, run: () -> ())
+	table.insert(tests, { name = name, run = run })
+end
+
+local function check(condition: any, message: string)
+	if not condition then
+		error(message, 2)
+	end
+end
+
+local function near(actual: number, expected: number, tolerance: number, message: string)
+	if math.abs(actual - expected) > tolerance then
+		error(`{message}: expected {expected} ± {tolerance}, got {actual}`, 2)
+	end
+end
+
+local Config = shared("Config")
+local Driving = shared("Driving")
+local Layout = shared("Layout")
+
+local STEP = 1 / 60
+
+-- Config ---------------------------------------------------------------------------
+
+test("ranks rise at their xp thresholds", function()
+	local cases =
+		{ { 0, 1 }, { 299, 1 }, { 300, 2 }, { 749, 2 }, { 750, 3 }, { 1500, 4 }, { 99999, 4 } }
+	for _, case in cases do
+		local rank, index = Config.rankFor(case[1])
+		check(index == case[2], `xp {case[1]} gave rank {index}, expected {case[2]}`)
+		check(rank == Config.Ranks[case[2]], "rank table entry")
+	end
+end)
+
+test("every ammo kind has a pickup and the order lists them all", function()
+	check(#Config.AmmoOrder == 5, "five ammo kinds")
+	for _, id in Config.AmmoOrder do
+		check(Config.Weapons[id], `weapon {id}`)
+		if id ~= "Standard" then
+			check(Config.Pickups[id] and Config.Pickups[id].ammo == id, `pickup refills {id}`)
+		end
+	end
+end)
+
+test("lighter tanks are faster and frailer", function()
+	local scout, balanced, heavy =
+		Config.Vehicles.Scout, Config.Vehicles.Balanced, Config.Vehicles.Heavy
+	check(scout.speed > balanced.speed and balanced.speed > heavy.speed, "speed order")
+	check(scout.health < balanced.health and balanced.health < heavy.health, "health order")
+	-- A tank must not outrun the standard shell, or it could dodge its own fire.
+	check(
+		scout.speed * Config.Driving.speedBoost < Config.Weapons.Standard.speed * 1.5,
+		"shell outruns a boosted scout"
+	)
+end)
+
+-- Driving --------------------------------------------------------------------------
+
+local function drive(heading: number, move, seconds: number, reverseGear: boolean?)
+	local result = { heading = heading, velocity = roblox.Vector2.zero }
+	for _ = 1, math.round(seconds / STEP) do
+		result = Driving.step(result.heading, move, 30, false, reverseGear == true, STEP)
+	end
+	return result
+end
+
+test("a held stick along the hull drives at top speed", function()
+	local result = drive(0, roblox.Vector2.new(0, 1), 0.5)
+	near(result.heading, 0, 1e-9, "heading")
+	near(result.velocity.Y, 30, 1e-6, "forward speed")
+	near(result.velocity.X, 0, 1e-6, "sideways speed")
+end)
+
+test("forward matches the velocity direction and the orientation's look vector", function()
+	for _, heading in { 0, 0.7, -2.1, math.pi / 2 } do
+		local forward = Driving.forward(heading)
+		local look = Driving.orientation(heading).LookVector
+		near(forward.X, look.X, 1e-5, "look X")
+		near(forward.Z, look.Z, 1e-5, "look Z")
+		near(Driving.headingOf(Driving.orientation(heading)), heading, 1e-5, "heading round trip")
+	end
+end)
+
+test("a quarter turn takes about 0.45 s and sheds speed while turning", function()
+	local move = roblox.Vector2.new(1, 0) -- +X is a quarter turn from heading 0
+	local early = drive(0, move, 0.1)
+	check(early.velocity.Magnitude < 30 * 0.9, "still slowed mid-turn")
+	local turned = drive(0, move, 0.5)
+	near(turned.heading, math.pi / 2, 1e-6, "turned onto +X")
+	near(turned.velocity.X, 30, 1e-6, "full speed once aligned")
+end)
+
+test("reverse gear backs toward a target behind instead of turning around", function()
+	local result = drive(0, roblox.Vector2.new(0, -1), 0.3, true)
+	near(result.heading, 0, 1e-9, "kept its heading")
+	near(result.velocity.Y, -30 * Config.Driving.reverseSpeed, 1e-6, "reverse speed")
+	local turned = drive(0, roblox.Vector2.new(0, -1), 1.2, false)
+	near(math.abs(turned.heading), math.pi, 1e-6, "without reverse gear it turns around")
+end)
+
+test("the deadzone holds the tank still", function()
+	local result = Driving.step(1, roblox.Vector2.new(0.03, 0.02), 30, false, false, STEP)
+	near(result.heading, 1, 1e-9, "heading")
+	check(result.velocity.Magnitude == 0, "no drive")
+end)
+
+-- Layout ---------------------------------------------------------------------------
+
+local largest = Config.Vehicles.Heavy
+local HULL_RADIUS = math.sqrt(largest.width ^ 2 + largest.length ^ 2) / 2 / Config.M
+
+-- Whether a point lies within `margin` of a cover's box, turned as the arena turns it:
+-- CFrame.Angles(0, turn, 0) takes the box's local X to (cos, 0, -sin) in the world.
+local function inside(cover, x: number, z: number, margin: number): boolean
+	local dx, dz = x - cover.x, z - cover.z
+	local c, s = math.cos(cover.turn), math.sin(cover.turn)
+	local localX = dx * c - dz * s
+	local localZ = dx * s + dz * c
+	return math.abs(localX) < cover.w / 2 + margin and math.abs(localZ) < cover.d / 2 + margin
+end
+
+-- Every cover blocks, Boundary too: the Neighborhood's yard walls are Boundary cover
+-- inside the playable square, and the arena's own walls stand outside it.
+local function solid(_cover): boolean
+	return true
+end
+
+-- Runs a check on every map in the rotation, naming the map that fails.
+local function eachMap(run: (map: any) -> ())
+	local ids = table.clone(Layout.order)
+	for _, id in Layout.extraOrder do
+		table.insert(ids, id)
+	end
+	for _, id in ids do
+		local map = Layout.maps[id]
+		check(map and map.id == id, `map {id} is defined`)
+		local ok, message = pcall(run, map)
+		if not ok then
+			error(`{map.name}: {message}`, 2)
+		end
+	end
+end
+
+test("every spawn lane clears cover by a hull's reach", function()
+	eachMap(function(map)
+		for team = 1, 2 do
+			for _, spawn in Layout.spawns(team, map.scale) do
+				check(
+					math.abs(spawn.X) + HULL_RADIUS < map.half
+						and math.abs(spawn.Y) + HULL_RADIUS < map.half,
+					"inside the walls"
+				)
+				for _, cover in map.cover do
+					if solid(cover) then
+						check(
+							not inside(cover, spawn.X, spawn.Y, HULL_RADIUS),
+							`spawn {spawn} overlaps {cover.kind} at {cover.x},{cover.z}`
+						)
+					end
+				end
+			end
+		end
+	end)
+end)
+
+test("every pickup sits in the open where a tank can reach it", function()
+	eachMap(function(map)
+		local reach = Config.PickupRadius / Config.M
+		for _, pickup in map.pickups do
+			check(Config.Pickups[pickup.kind], `known kind {pickup.kind}`)
+			check(
+				math.abs(pickup.x) < map.half - 1 and math.abs(pickup.z) < map.half - 1,
+				`{pickup.kind} inside the walls`
+			)
+			for _, cover in map.cover do
+				if solid(cover) then
+					check(
+						not inside(cover, pickup.x, pickup.z, 0.5),
+						`{pickup.kind} at {pickup.x},{pickup.z} inside {cover.kind}`
+					)
+				end
+			end
+			check(reach > 0, "pickup radius")
+		end
+	end)
+end)
+
+test("cover and pickups are mirrored by 180 degrees for equal team access", function()
+	eachMap(function(map)
+		-- The Neighborhood is traced from a real street plan and the Stress Grid's obstacle
+		-- pattern is not point-symmetric in the original either.
+		if map.id == "Neighborhood" or map.id == "StressTest" then
+			return
+		end
+		local function has(list, kind: string, x: number, z: number): boolean
+			for _, item in list do
+				if
+					item.kind == kind
+					and math.abs(item.x - x) < 1e-6
+					and math.abs(item.z - z) < 1e-6
+				then
+					return true
+				end
+			end
+			return false
+		end
+		for _, cover in map.cover do
+			check(
+				has(map.cover, cover.kind, -cover.x, -cover.z),
+				`{cover.kind} at {cover.x},{cover.z} has no mirror`
+			)
+		end
+		for _, pickup in map.pickups do
+			check(
+				has(map.pickups, pickup.kind, -pickup.x, -pickup.z),
+				`{pickup.kind} at {pickup.x},{pickup.z} has no mirror`
+			)
+		end
+		local blue, red = Layout.spawns(1, map.scale), Layout.spawns(2, map.scale)
+		for i, spawn in blue do
+			check(spawn == -red[i], `spawn lane {i} mirrors`)
+		end
+	end)
+end)
+
+test("cover stays inside the arena and destructibles have health", function()
+	eachMap(function(map)
+		for _, cover in map.cover do
+			if cover.kind == "Boundary" then
+				check(cover.hp == math.huge, "boundary walls never break")
+			else
+				check(
+					math.abs(cover.x) + cover.w / 2 <= map.half
+						and math.abs(cover.z) + cover.d / 2 <= map.half,
+					`{cover.kind} at {cover.x},{cover.z} inside`
+				)
+				check(cover.hp > 0, `{cover.kind} health`)
+			end
+		end
+	end)
+end)
+
+test("the arena has a builder and a ground for every map's cover", function()
+	local arena = fs.readFile(`{ROOT}/src/server/Arena.luau`)
+	eachMap(function(map)
+		local levelFile = `{ROOT}/src/server/Levels/{map.id}.luau`
+		local themed = fs.isFile(levelFile)
+			and string.find(fs.readFile(levelFile), "ground =", 1, true)
+		check(
+			string.find(arena, `function grounds.{map.id}(`, 1, true) or themed,
+			`ground for {map.id}`
+		)
+		for _, cover in map.cover do
+			check(
+				string.find(arena, `function builders.{cover.kind}(`, 1, true),
+				`builder for {cover.kind}`
+			)
+		end
+	end)
+end)
+
+-- A coarse reachability check: flood the open cells a hull can occupy from one spawn
+-- and require every other spawn and every pickup to be reachable.
+test("every spawn and pickup is reachable by the largest hull", function()
+	eachMap(function(map)
+		local CELL = 1
+		local cells = math.floor(map.half * 2 / CELL)
+		local function blocked(i: number, j: number): boolean
+			local x = -map.half + (i + 0.5) * CELL
+			local z = -map.half + (j + 0.5) * CELL
+			local clearance = largest.width / 2 / Config.M
+			if math.abs(x) > map.half - clearance or math.abs(z) > map.half - clearance then
+				return true
+			end
+			for _, cover in map.cover do
+				if solid(cover) and inside(cover, x, z, clearance) then
+					return true
+				end
+			end
+			return false
+		end
+		local function cellOf(x: number, z: number): (number, number)
+			return math.floor((x + map.half) / CELL), math.floor((z + map.half) / CELL)
+		end
+		local seen = {}
+		local start = Layout.spawns(1, map.scale)[1]
+		local si, sj = cellOf(start.X, start.Y)
+		local queue = { { si, sj } }
+		seen[si * cells + sj] = true
+		local head = 1
+		while head <= #queue do
+			local i, j = queue[head][1], queue[head][2]
+			head += 1
+			for _, step in { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } } do
+				local ni, nj = i + step[1], j + step[2]
+				local key = ni * cells + nj
+				if
+					ni >= 0
+					and nj >= 0
+					and ni < cells
+					and nj < cells
+					and not seen[key]
+					and not blocked(ni, nj)
+				then
+					seen[key] = true
+					table.insert(queue, { ni, nj })
+				end
+			end
+		end
+		local function reachable(x: number, z: number): boolean
+			local i, j = cellOf(x, z)
+			return seen[i * cells + j] == true
+		end
+		for team = 1, 2 do
+			for _, spawn in Layout.spawns(team, map.scale) do
+				check(reachable(spawn.X, spawn.Y), `spawn {spawn} reachable`)
+			end
+		end
+		for _, pickup in map.pickups do
+			check(reachable(pickup.x, pickup.z), `{pickup.kind} at {pickup.x},{pickup.z} reachable`)
+		end
+	end)
+end)
+
+-- Meshes ---------------------------------------------------------------------------
+
+-- MeshData reaches for AssetService only when it builds a mesh.
+GLOBALS.game = {
+	GetService = function()
+		return {}
+	end,
+}
+GLOBALS.buffer = buffer
+
+-- A group's index module and its bytes, read back from the binary model the exporter
+-- wrote (build/meshes/<name>.rbxm: a Folder of pages, each a binary string attribute).
+local MESHES = `{ROOT}/src/shared/Meshes`
+local MESH_BYTES = `{ROOT}/build/meshes`
+
+local function meshGroup(name: string): (any, string)
+	local group = load(`{MESHES}/{name}.luau`)
+	local folder = roblox.deserializeModel(fs.readFile(`{MESH_BYTES}/{name}.rbxm`))[1]
+	check(folder.Name == name, `{name}.rbxm holds {folder.Name}`)
+	check(
+		folder:GetAttribute("Hash") == group.hash,
+		`{name}.rbxm holds bytes {folder:GetAttribute("Hash")}, its module indexes {group.hash}`
+	)
+	local pages = {}
+	for index = 1, #folder:GetChildren() do
+		local page = folder:FindFirstChild(string.format("P%03d", index))
+		check(page ~= nil, `{name} page {index}`)
+		local bytes = page:GetAttribute("Bytes")
+		check(type(bytes) == "string", `{name} page {index} carries its bytes`)
+		check(
+			index == #folder:GetChildren() or #bytes == group.pageBytes,
+			`{name} page {index} is full`
+		)
+		table.insert(pages, bytes)
+	end
+	return group, table.concat(pages)
+end
+
+local function chunkBytes(group: any, bytes: string, id: number): buffer
+	local entry = group.chunks[id]
+	check(entry[1] + entry[2] <= #bytes, `chunk {id} lies within the group's bytes`)
+	return buffer.fromstring(string.sub(bytes, entry[1] + 1, entry[1] + entry[2]))
+end
+
+local function meshGroups(): { string }
+	local names = {}
+	if fs.isDir(MESHES) and fs.isDir(MESH_BYTES) then
+		for _, file in fs.readDir(MESHES) do
+			local name = string.match(file, "^(.+)%.luau$")
+			if name and not string.match(name, "^Ruins_") then
+				table.insert(names, name)
+			end
+		end
+	end
+	if #names == 0 then
+		print("      (no Meshes/ or build/meshes/: run `bun roblox/tools/export-levels.ts`)")
+	end
+	return names
+end
+
+test("every exported mesh chunk decodes to the size its header gives", function()
+	local MeshData = shared("MeshData")
+	local names = meshGroups()
+	if #names == 0 then
+		return
+	end
+	local checked = 0
+	local imageCount = #load(`{MESHES}/Images.luau`).models
+	for _, name in names do
+		local group, bytes = meshGroup(name)
+		if name == "Images" then
+			-- Every image is in the place or uploaded from the same pixels.
+			local uploads = load(`{ROOT}/src/shared/ImageAssets.luau`)
+			for id, image in group.models do
+				if image.chunk == nil then
+					local upload = uploads[image.name]
+					check(
+						upload ~= nil and upload.hash == image.hash,
+						`image {id} ({image.name}) has neither bytes nor an upload of its pixels`
+					)
+					continue
+				end
+				local pixels = chunkBytes(group, bytes, image.chunk)
+				check(
+					buffer.len(pixels) == image.width * image.height * image.channels,
+					`image {id}: {buffer.len(pixels)} bytes for {image.width}×{image.height}×{image.channels}`
+				)
+			end
+			continue
+		end
+		for id, entry in group.chunks do
+			if entry.data then
+				continue
+			end
+			local data = chunkBytes(group, bytes, id)
+			check(
+				MeshData.size(data) == buffer.len(data),
+				`{name} chunk {id}: header says {MeshData.size(data)} bytes, has {buffer.len(data)}`
+			)
+			check(
+				entry.image == nil or (entry.image >= 1 and entry.image <= imageCount),
+				`{name} chunk {id} samples image {entry.image} of {imageCount}`
+			)
+			checked += 1
+		end
+		for _, model in (if name == "Tanks" then {} else group.models) do
+			for _, piece in model do
+				for _, chunk in piece.chunks do
+					check(
+						group.chunks[chunk] ~= nil,
+						`{name}: piece {piece.name} names chunk {chunk}`
+					)
+				end
+			end
+		end
+	end
+	check(checked > 0, "some chunks")
+end)
+
+test("every scenery variant's placements decode, one colour per chunk", function()
+	local MeshData = shared("MeshData")
+	local clones = 0
+	for _, name in meshGroups() do
+		local group, bytes = meshGroup(name)
+		for v, variant in group.instances or {} do
+			local entry = group.chunks[variant.placements]
+			check(entry ~= nil and entry.data == true, `{name} variant {v}'s placements are data`)
+			for _, chunk in variant.chunks do
+				local mesh = group.chunks[chunk]
+				check(mesh ~= nil and not mesh.data, `{name} variant {v} draws mesh chunk {chunk}`)
+			end
+			local data = chunkBytes(group, bytes, variant.placements)
+			local placements = MeshData.decodePlacements(data)
+			check(#placements == variant.count, `{name} variant {v}: {#placements} placements`)
+			check(
+				buffer.len(data) == 8 + variant.count * (40 + 3 * #variant.chunks),
+				`{name} variant {v}: {buffer.len(data)} bytes of placements`
+			)
+			for _, placement in placements do
+				check(
+					#placement.colors == #variant.chunks,
+					`{name} variant {v}: a colour per chunk`
+				)
+				local scale = placement.scale
+				check(
+					scale.X > 0 and scale.Y > 0 and scale.Z > 0 and scale.Magnitude < 10,
+					`{name} variant {v}: scale {scale}`
+				)
+				check(
+					math.abs(placement.cframe.UpVector.Magnitude - 1) < 1e-4,
+					`{name} variant {v}: a turn, not a skew`
+				)
+			end
+			clones += #placements
+		end
+	end
+	if #meshGroups() > 0 then
+		check(clones > 0, "some scenery clones")
+	end
+end)
+
+-- Identical covers share their meshes, so a chunk is unique only within one cover.
+test("every house's bodies and ruin name their own mesh chunks once", function()
+	if #meshGroups() == 0 then
+		return
+	end
+	local houses = 0
+	for _, file in fs.readDir(MESHES) do
+		local mapId = string.match(file, "^Ruins_(.+)%.luau$")
+		if not mapId then
+			continue
+		end
+		local ruins = load(`{MESHES}/{file}`)
+		local group, bytes = meshGroup(`Bodies_{mapId}`)
+		local used: { [number]: string } = {}
+		local function claim(chunk: number, what: string)
+			check(group.chunks[chunk] ~= nil, `{what}: chunk {chunk} is in Bodies_{mapId}`)
+			check(used[chunk] == nil, `{what}: chunk {chunk} also belongs to {used[chunk]}`)
+			used[chunk] = what
+			check(
+				buffer.readu32(chunkBytes(group, bytes, chunk), 16) > 0,
+				`{what}: chunk {chunk} has triangles`
+			)
+		end
+		for coverId, house in ruins do
+			-- A tree's entry is how it falls, not a split of its mesh.
+			if house.tree then
+				continue
+			end
+			houses += 1
+			table.clear(used)
+			for b, body in house.bodies do
+				check(#body.chunks > 0, `{mapId} cover {coverId} body {b} has chunks`)
+				for _, chunk in body.chunks do
+					claim(chunk, `{mapId} cover {coverId} body {b}`)
+				end
+			end
+			for _, chunk in house.ruin do
+				claim(chunk, `{mapId} cover {coverId} ruin`)
+			end
+		end
+	end
+	check(houses > 0, "some houses")
+end)
+
+-- Buildings ------------------------------------------------------------------------
+
+-- Rounds of `damage` until a pool of `hp` runs out, each taking `each`.
+local function blowsToLevel(hp: number, each: number): number
+	local blows = 0
+	while hp > 1e-9 and blows < 1000 do
+		hp -= each
+		blows += 1
+	end
+	return blows
+end
+
+test("each round and blast levels a building in as many as the original takes", function()
+	local Buildings = shared("Buildings")
+	local cottage = { kind = "House", hp = 600, x = 0, z = 0, w = 5, d = 6, turn = 0 }
+	local house =
+		{ kind = "House", hp = 600, x = 0, z = 0, w = 7.75, d = 9.25, turn = 0, plan = {} }
+	local tower = { kind = "Tower", hp = 180, x = 0, z = 0, w = 6, d = 5, turn = 0 }
+	for def, counts in
+		{
+			[cottage] = Buildings.LEVELLING.Cottage,
+			[house] = Buildings.LEVELLING.House,
+			[tower] = Buildings.LEVELLING.Tower,
+		}
+	do
+		check(Buildings.levelling(def) == counts, `{def.kind} picks its counts`)
+		for _, weapon in { "Standard", "Spread", "Ricochet", "Piercing" } do
+			local base = Config.Weapons[weapon].damage
+			local each = Buildings.hitDamage(def, weapon, base)
+			check(
+				blowsToLevel(def.hp, each) == counts[weapon],
+				`{def.kind} {weapon}: {blowsToLevel(def.hp, each)} of {counts[weapon]}`
+			)
+			-- A veteran's stronger round takes more.
+			near(Buildings.hitDamage(def, weapon, base * 1.2), each * 1.2, 1e-9, `{weapon} scales`)
+		end
+		-- A rocket bursting on the wall; a mine, a drum and a dying tank a metre off it.
+		local face = def.w / 2
+		for weapon, damage in
+			{
+				Rocket = Config.Weapons.Rocket.damage,
+				Mine = Config.Mine.damage,
+				Drum = Config.Combat.drumDamage,
+				Death = 1,
+			}
+		do
+			local at = if weapon == "Rocket" then face else face + 1
+			local each = Buildings.blastDamage(def, weapon, damage, at, 0) :: number
+			check(
+				blowsToLevel(def.hp, each) == counts[weapon],
+				`{def.kind} {weapon}: {blowsToLevel(def.hp, each)} of {counts[weapon]}`
+			)
+		end
+	end
+	-- Rounds glance off what is not built of parts, and other cover keeps its own damage.
+	local drum = { kind = "Drum", hp = 30, x = 0, z = 0, w = 1, d = 1, turn = 0 }
+	check(Buildings.hitDamage(drum, "Standard", 40) == 40, "a drum takes a round's damage")
+	check(
+		Buildings.blastDamage(drum, "Mine", 100, 1, 0) == nil,
+		"a drum's blast falloff is its own"
+	)
+	for kind, built in
+		{
+			House = true,
+			Tower = true,
+			Timber = true,
+			Cargo = true,
+			Tree = true,
+			Drum = false,
+			Concrete = false,
+			Container = false,
+		}
+	do
+		check(Buildings.isStructure(kind) == built, `{kind} built of parts: {built}`)
+	end
+end)
+
+test("a blast reaches a building by its gap to the turned walls", function()
+	local Buildings = shared("Buildings")
+	local def = { kind = "House", hp = 600, x = 10, z = -4, w = 6, d = 2, turn = math.pi / 2 }
+	-- Turned a quarter, its 6 m width runs along the world's Z.
+	near(Buildings.gap(def, 10, -4), 0, 1e-9, "inside")
+	near(Buildings.gap(def, 10, -4 + 3.5), 0.5, 1e-9, "past the turned width")
+	near(Buildings.gap(def, 10 + 1.5, -4), 0.5, 1e-9, "past the turned depth")
+	near(Buildings.gap(def, 10 + 4, -4 + 7), 5, 1e-9, "off a corner")
+	-- A mine reaches half its blast radius over the walls, falling off evenly; nothing past.
+	local mine = Config.Mine.damage
+	local touching = Buildings.blastDamage(def, "Mine", mine, 11, -4) :: number
+	local far = Buildings.blastDamage(def, "Mine", mine, 11 + 2.84, -4) :: number
+	check(touching > 0 and far > 0 and far < touching * 0.01, `falls off: {touching} to {far}`)
+	check(Buildings.blastDamage(def, "Mine", mine, 11 + 2.86, -4) == 0, "nothing past its reach")
+	-- A drum's blast wave: whole out to a metre, then the inverse square.
+	local drum = Config.Combat.drumDamage
+	local core = Buildings.blastDamage(def, "Drum", drum, 11 + 1, -4) :: number
+	near(Buildings.blastDamage(def, "Drum", drum, 11 + 0.5, -4) :: number, core, 1e-9, "core")
+	near(Buildings.blastDamage(def, "Drum", drum, 11 + 2, -4) :: number, core / 4, 1e-9, "square")
+	check(Buildings.blastDamage(def, "Drum", drum, 11 + 6.01, -4) == 0, "past the drum's reach")
+	-- A dying tank reaches 3 m.
+	check((Buildings.blastDamage(def, "Death", 1, 11 + 2.9, -4) :: number) > 0, "a death 2.9 m off")
+	check(Buildings.blastDamage(def, "Death", 1, 11 + 3.1, -4) == 0, "a death 3.1 m off")
+end)
+
+test("every map's houses and watchtowers fall to rounds as the original's do", function()
+	local Buildings = shared("Buildings")
+	local seen = 0
+	for id, map in Layout.maps do
+		for _, def in map.cover do
+			if def.kind == "House" or def.kind == "Tower" then
+				seen += 1
+				local counts = Buildings.levelling(def)
+				check(counts ~= nil, `{id} {def.kind} has levelling counts`)
+				check(def.hp > 0 and def.hp < math.huge, `{id} {def.kind} is destructible`)
+				if def.kind == "House" then
+					local expected = if id == "Neighborhood"
+						then Buildings.LEVELLING.House
+						else Buildings.LEVELLING.Cottage
+					check(counts == expected, `{id} house at ({def.x}, {def.z}) counts as its kind`)
+				end
+			end
+		end
+	end
+	check(seen > 0, "some buildings")
+	check(Layout.maps.Superstress.rules.debrisBudget == 240, "the Scrap Yard's debris budget")
+	check(Layout.maps.Village.rules.debrisBudget == nil, "the standard debris budget")
+end)
+
+test("every house has wall bodies for its blows to break out", function()
+	if #meshGroups() == 0 then
+		return
+	end
+	for _, file in fs.readDir(MESHES) do
+		local mapId = string.match(file, "^Ruins_(.+)%.luau$")
+		if not mapId then
+			continue
+		end
+		for coverId, house in load(`{MESHES}/{file}`) do
+			-- Trees fall whole and a watchtower's blows break its legs, not walls.
+			if house.tree or house.tower then
+				continue
+			end
+			local walls = 0
+			for _, body in house.bodies do
+				if body.upright and not body.glass then
+					walls += 1
+				end
+			end
+			-- At least a few, so a house shows its blows before it falls.
+			check(walls >= 4, `{mapId} house {coverId}: {walls} wall bodies`)
+		end
+	end
+end)
+
+-- Battle Setup ---------------------------------------------------------------------
+
+test("battle setup has a card for every map and every bot difficulty", function()
+	local Catalog = shared("Catalog")
+	for _, list in { Layout.order, Layout.extraOrder } do
+		for _, id in list do
+			local card = Catalog.MAP_CARDS[id]
+			check(card and card.description ~= "", `map card for {id}`)
+		end
+	end
+	local offered = 0
+	for _, option in Catalog.DIFFICULTY_OPTIONS do
+		check(Config.Difficulty[option.id], `{option.id} is a bot difficulty`)
+		check(Catalog.difficulty(option.id) == option, `{option.id} looks itself up`)
+		offered += 1
+	end
+	local known = 0
+	for _ in Config.Difficulty do
+		known += 1
+	end
+	check(offered == known, "every bot difficulty is offered")
+	check(Config.Difficulty[Config.BotDifficulty], "the default difficulty is offered")
+end)
+
+-- The battle report -----------------------------------------------------------------
+
+test("the report titles the round from the viewer's side", function()
+	local Report = shared("BattleReport")
+	local names = { "BLUE", "RED" }
+	local outcome, title, lede = Report.outcome({ scores = { 5, 1 }, endedEarly = true }, 1, names)
+	check(outcome == "endedAhead" and title == "LEAD HELD", `early lead: {title}`)
+	check(lede == "Your team led by 4 kills when you ended the battle.", lede)
+	check(Report.won(outcome), "a lead held is crowned")
+	outcome, title, lede = Report.outcome({ scores = { 5, 1 }, endedEarly = true }, 2, names)
+	check(
+		title == "CUT SHORT" and lede == "Blue team led by 4 kills when you ended the battle.",
+		lede
+	)
+	_, title, lede = Report.outcome({ scores = { 3, 3 }, endedEarly = true }, 1, names)
+	check(title == "STALEMATE" and lede == "The teams were level when you ended the battle.", lede)
+	outcome, title, lede = Report.outcome({ scores = { 100, 97 }, winner = 1 }, 1, names)
+	check(
+		outcome == "won" and title == "VICTORY" and lede == "Your team took the round by 3.",
+		lede
+	)
+	outcome, title, lede =
+		Report.outcome({ scores = { 41, 42 }, winner = 2, overtime = true }, 1, names)
+	check(outcome == "lost" and title == "DEFEAT", title)
+	check(lede == "Red team took the round in overtime.", lede)
+	check(Report.lost(outcome), "a defeat is a loss")
+end)
+
+test("the report's tiles, standout and measure follow the original's rules", function()
+	local Report = shared("BattleReport")
+	local stats = { kills = 0, damage = 0, bestLife = 0, longestLife = 16 }
+	local best, improved, count = Report.compareBests(nil, stats)
+	check(count == 0 and next(improved) == nil, "a first round improves nothing")
+	local tiles = Report.tiles(stats, best, improved, 0, 0)
+	check(#tiles == 5 and tiles[1].label == "Kills", "kills then four tiles")
+	check(tiles[2].label == "Damage dealt" and tiles[3].label == "Best spree", "tile order")
+	check(tiles[4].value == "0:16" and tiles[5].value == "—", "longest life and no shots")
+	check(tiles[5].footer == "0 / 0 HITS", tiles[5].footer)
+	local progress = Report.progress(0, best.kills, false)
+	check(progress.text == "No kills this round" and progress.meter == 0, progress.text)
+
+	-- A second round: damage beats the best, accuracy is sharp, kills fall short.
+	local second = { kills = 2, damage = 1234.4, bestLife = 3, longestLife = 75 }
+	local saved = { kills = 5, damage = 900, bestLife = 4, longestLife = 200 }
+	best, improved, count = Report.compareBests(saved, second)
+	check(count == 1 and improved.damage, "damage improved")
+	check(best.kills == 5 and best.damage == 1234.4, "bests keep the higher")
+	tiles = Report.tiles(second, best, improved, 10, 7)
+	check(tiles[2].value == "1,234" and tiles[2].footer == "NEW BEST", tiles[2].footer)
+	check(tiles[2].record and tiles[2].standout, "a new best is the standout")
+	check(tiles[3].footer == "BEST 4" and not tiles[3].standout, tiles[3].footer)
+	check(tiles[4].footer == "BEST 3:20", tiles[4].footer)
+	check(tiles[5].value == "70%" and tiles[5].footer == "7 / 10 HITS", tiles[5].value)
+	check(Report.standout(second, {}, 10, 7) == "accuracy", "sharp shooting next")
+	check(Report.standout(second, {}, 4, 4) == "bestLife", "too few shots: the spree")
+	check(Report.standout({ bestLife = 2 }, {}, 4, 4) == nil, "nothing stands out")
+	progress = Report.progress(2, 5, false)
+	check(progress.text == "3 short of your best · 5" and progress.meter == 0.4, progress.text)
+	check(Report.progress(5, 5, false).record, "a tie is named in gold")
+	check(Report.progress(6, 6, true).text == "NEW PERSONAL BEST", "a record")
+	local record, text = Report.note(2, "Pine Village", "Hard")
+	check(record == "2 NEW PERSONAL BESTS" and text == "on Pine Village · Hard", record)
+	check(Report.note(0, "Pine Village", "Hard") == nil, "no note without a best")
+	check(Report.thousands(1234567) == "1,234,567" and Report.thousands(999) == "999", "thousands")
+	check(Report.longestLife(40, 100, 160, true) == 60, "the current life counts while it lasts")
+	check(Report.longestLife(40, 100, 160, false) == 40, "a wreck counts only finished lives")
+end)
+
+test("the boards rank by kills then wrecks and crown one MVP", function()
+	local Report = shared("BattleReport")
+	local rows = {
+		{ id = 1, name = "rivet", team = 1, kills = 3, deaths = 1 },
+		{ id = 2, name = "RUMBLE", team = 1, kills = 3, deaths = 0 },
+		{ id = 3, name = "Flint", team = 2, kills = 1, deaths = 2 },
+		{ id = 4, name = "anvil", team = 1, kills = 0, deaths = 0 },
+	}
+	local blue = Report.ranked(rows, 1)
+	check(blue[1].id == 2 and blue[2].id == 1 and blue[3].id == 4, "kills, then fewer wrecks")
+	check(#Report.ranked(rows, 2) == 1, "each team its own")
+	check(Report.mostValuable(rows) == 2, "the MVP")
+	check(
+		Report.mostValuable({ { id = 9, name = "A", team = 1, kills = 0, deaths = 0 } }) == nil,
+		"no MVP before a kill"
+	)
+end)
+
+test("the logo and the report's marks rasterize from their paths", function()
+	local VectorArt = shared("VectorArt")
+	local logo = VectorArt.rasterize(VectorArt.SOURCES.logo)
+	check(logo.width == 456 and logo.height == 312, `logo size {logo.width}×{logo.height}`)
+	-- The texel at a point of the logo's layout box, before its tilt.
+	local function alphaAt(image, x: number, y: number): number
+		local column = math.floor((x - VectorArt.LOGO_VIEW[1]) * 3)
+		local row = math.floor((y - VectorArt.LOGO_VIEW[2]) * 3)
+		return buffer.readu8(image.pixels, (row * image.width + column) * 4 + 3)
+	end
+	local function colorAt(image, x: number, y: number): (number, number, number)
+		local column = math.floor((x - VectorArt.LOGO_VIEW[1]) * 3)
+		local row = math.floor((y - VectorArt.LOGO_VIEW[2]) * 3)
+		local at = (row * image.width + column) * 4
+		return buffer.readu8(image.pixels, at),
+			buffer.readu8(image.pixels, at + 1),
+			buffer.readu8(image.pixels, at + 2)
+	end
+	-- TANKS's T stem is gold; the O of SLOPPY has a hole (darker than the white letter).
+	local r, g, b = colorAt(logo, 9, 45)
+	check(r > 240 and g > 190 and b < 90, `T is gold: {r},{g},{b}`)
+	check(alphaAt(logo, 9, 45) == 255, "T is opaque")
+	local holeR = colorAt(logo, 31.6, 11)
+	local letterR, letterG, letterB = colorAt(logo, 27, 11)
+	check(letterR > 240 and letterG > 240 and letterB > 240, "the O's ring is white")
+	check(holeR < 200, "the O's counter is not filled")
+	for _, name in { "star", "again", "setup" } do
+		local image = VectorArt.rasterize(VectorArt.SOURCES[name])
+		local covered = 0
+		for index = 0, image.width * image.height - 1 do
+			if buffer.readu8(image.pixels, index * 4 + 3) > 128 then
+				covered += 1
+			end
+		end
+		check(covered > 400, `{name} covers {covered} texels`)
+	end
+	local setup = VectorArt.rasterize(VectorArt.SOURCES.setup)
+	check(buffer.readu8(setup.pixels, (36 * 72 + 36) * 4 + 3) == 0, "the setup mark's gap is clear")
+	local rays = VectorArt.rays(312, 0.5)
+	check(rays.width == 312, "the rays' image")
+end)
+
+-- Tank geometry --------------------------------------------------------------------
+
+local Vector3, CFrame = GLOBALS.Vector3, GLOBALS.CFrame
+
+-- Measured in the original (sloppy-core): the live body's resting height (m) and each
+-- tracked hull's width (m) at its vehicle's scale.
+local ORIGINAL_BODY_REST = 0.6
+local ORIGINAL_HULL_WIDTH = { Scout = 1.9127, Balanced = 1.95, Heavy = 2.1445 }
+
+test("tanks stand and seat their eye where the original draws them", function()
+	local TankGeometry = shared("TankGeometry")
+	local M = Config.M
+	local seat = Config.FirstPerson
+	for _, id in Config.VehicleOrder do
+		local scale = TankGeometry.modelScale(id)
+		-- A hull part resting on the ground: the model's origin rides 0.2 m above it.
+		local h = Config.Vehicles[id].height
+		local hullCentre = h / 2
+		local origin = hullCentre + TankGeometry.modelOrigin(h).Y
+		near(origin / M, ORIGINAL_BODY_REST - 0.4, 1e-6, `{id} model origin`)
+		-- Its tracks just clear the ground, as the original's do.
+		local tracks = origin / M + TankGeometry.TRACK_GROUND * scale
+		check(tracks > 0.02 and tracks < 0.05, `{id} tracks {tracks} m over the ground`)
+		-- The seat: the original's eye over the ground (`place_eye` on the instance).
+		local eye = seat.eyes[id]
+		local expected = ORIGINAL_BODY_REST - 0.4 + (eye.height - seat.eyeDrop) * scale
+		local turret = CFrame.new(0, hullCentre, 0) * TankGeometry.modelOrigin(h)
+		local offset =
+			Vector3.new(seat.eyeSide, eye.height - seat.eyeDrop, eye.forward + seat.eyeAhead)
+		local placed = turret * (offset * eye.scale * M)
+		near(placed.Y / M, expected, 1e-6, `{id} eye height`)
+		near(eye.scale, scale, 1e-12, `{id} eye scale`)
+	end
+	near(
+		ORIGINAL_BODY_REST - 0.4 + (2.32 - 0.05) * TankGeometry.modelScale("Balanced"),
+		2.029,
+		0.001,
+		"the Bruiser's eye height"
+	)
+end)
+
+test("the exported tank meshes carry their vehicle's scale", function()
+	if not fs.isFile(`{MESH_BYTES}/Tanks.rbxm`) then
+		return
+	end
+	local group, bytes = meshGroup("Tanks")
+	for _, id in Config.VehicleOrder do
+		local model = group.models[id][1]
+		local hull
+		for _, piece in model do
+			if piece.name == "hull" then
+				hull = piece
+			end
+		end
+		check(hull ~= nil, `{id} has a hull piece`)
+		-- The widest of the hull's chunks (its x extent from the header's quantisation),
+		-- already in metres: the port draws the meshes as they are.
+		local width = 0
+		for _, chunk in hull.chunks do
+			local data = chunkBytes(group, bytes, chunk)
+			width = math.max(width, -2 * buffer.readf32(data, 20))
+		end
+		near(width, ORIGINAL_HULL_WIDTH[id], 0.01, `{id} hull width (m)`)
+	end
+end)
+
+-- Burning wrecks -------------------------------------------------------------------
+
+local function burnFor(WreckFire, burn, seconds: number, velocity, standing: boolean, left)
+	local alive = true
+	for _ = 1, math.floor(seconds / STEP + 0.5) do
+		alive = WreckFire.step(burn, STEP, velocity, standing, left and left(burn.age))
+		if not alive then
+			break
+		end
+	end
+	return alive
+end
+
+test("a wreck catches fire once it rests, burns 12 s and smoulders to 24 s", function()
+	local WreckFire = shared("WreckFire")
+	local burn = WreckFire.newBurn()
+	-- Thrown: it only trails smoke.
+	burnFor(WreckFire, burn, 0.5, Vector3.new(0, 4, 3), true)
+	check(WreckFire.fire(burn, false) == 0, "no fire while the hull flies")
+	check(WreckFire.smoke(burn) == 0, "no column while the hull flies")
+	-- At rest it catches within a third of a second.
+	burnFor(WreckFire, burn, 0.4, Vector3.zero, true)
+	check(burn.caught, "the fire took hold")
+	near(WreckFire.fire(burn, false), 1, 1e-9, "full fire")
+	check(WreckFire.fire(burn, true) == 0, "an upturned hull vents no flame")
+	-- Shoved along the ground it burns on; thrown again it is blown out.
+	burnFor(WreckFire, burn, 0.2, Vector3.new(3, 0, 0), true)
+	check(burn.caught, "a shove leaves the fire burning")
+	burnFor(WreckFire, burn, 0.3, Vector3.new(0, 5, 0), true)
+	check(not burn.caught, "a throw blows it out")
+	burnFor(WreckFire, burn, 0.4, Vector3.zero, true)
+	-- The flames die down from 55% of BURN_SECONDS and are out at it.
+	burnFor(WreckFire, burn, 12 - burn.age, Vector3.zero, true)
+	check(WreckFire.fire(burn, false) < 1e-6, "the flames are out at 12 s")
+	check(WreckFire.smoke(burn) > 0.2, "the column still rises after the flames")
+	check(not burnFor(WreckFire, burn, 12.1, Vector3.zero, true), "the burn ends at 24 s")
+	near(burn.age, WreckFire.SMOULDER_SECONDS, STEP * 1.5, "it ends at SMOULDER_SECONDS")
+end)
+
+test("a wreck's fire dies down before it sinks and goes with it", function()
+	local WreckFire = shared("WreckFire")
+	-- The port's wreck lies WRECK_REST + CLEANUP_SECONDS (10 s) after its death.
+	local lies = WreckFire.WRECK_REST + WreckFire.CLEANUP_SECONDS
+	local function left(age: number): number
+		return lies - age
+	end
+	local burn = WreckFire.newBurn()
+	burnFor(
+		WreckFire,
+		burn,
+		lies - WreckFire.CLEANUP_SECONDS - WreckFire.DIE_DOWN_SECONDS,
+		nil,
+		true,
+		left
+	)
+	-- Unfound hulls catch after UNFOUND_CATCH_SECONDS; this one is long caught.
+	near(burn.fuel, 1, 1e-9, "full fuel until the die-down")
+	burnFor(WreckFire, burn, WreckFire.DIE_DOWN_SECONDS, nil, true, left)
+	check(burn.fuel < 0.01, `fuel {burn.fuel} spent as the sink begins`)
+	check(WreckFire.fire(burn, false) < 0.01, "the flames are out before the hull sinks")
+	check(WreckFire.smoke(burn) > 0, "smoke lingers while the hull sinks")
+	-- Gone, its smoke clears within 1 / CLEAR_RATE seconds.
+	check(burnFor(WreckFire, burn, 1, nil, false, left), "still clearing")
+	check(not burnFor(WreckFire, burn, 0.2, nil, false, left), "cleared")
+end)
+
+test("the wreck's flame and column keep the original's sizes", function()
+	local WreckFire = shared("WreckFire")
+	local TankGeometry = shared("TankGeometry")
+	local ring = TankGeometry.wreckRing("Balanced")
+	near(ring.radius, 0.65 * TankGeometry.modelScale("Balanced"), 1e-9, "ring radius")
+	-- The ring's top over the model's origin (m), from `wreck_vents`.
+	near(ring.top.Y / Config.M, 0.695 * TankGeometry.modelScale("Balanced"), 1e-6, "ring height")
+	-- √(2 r) × 3.8 m at full fire and vigour 1; 18% of it as the fire catches.
+	local full = WreckFire.flameHeight(ring.radius, 1, 1)
+	near(full, math.sqrt(2 * ring.radius) * 3.8, 1e-9, "full flame")
+	near(WreckFire.flameHeight(ring.radius, 1, 0), full * 0.18, 1e-9, "a catching flame")
+	local rise, radius, opacity = WreckFire.puff(1)
+	near(rise, WreckFire.COLUMN_HEIGHT, 1e-9, "the column's height")
+	near(radius, 3.9, 1e-9, "the top puff's radius")
+	near(opacity, 0, 1e-9, "the top puff has faded")
+	local _, _, low = WreckFire.puff(0.2)
+	near(low, 0.85, 1e-9, "the low column's opacity")
+end)
+
+-- Blasts ---------------------------------------------------------------------------
+
+-- Every puff of `b`, by group, with its start and end (blast seconds).
+local function blastPuffs(BlastLook, b)
+	local groups = {
+		fireball = BlastLook.FIRE_PUFFS,
+		column = BlastLook.SMOKE_PUFFS,
+		skirt = BlastLook.SKIRT_PUFFS,
+	}
+	if b.kind == "Tank" then
+		groups.jet = BlastLook.JET_PUFFS
+	end
+	local puffs = {}
+	for group, count in groups do
+		for j = 1, count do
+			local born, life = BlastLook.span(b, group, j)
+			table.insert(puffs, { group = group, index = j, born = born, ends = born + life })
+		end
+	end
+	return puffs
+end
+
+test("a blast's puffs fit the original's budget and are gone by its lifetime", function()
+	local BlastLook = shared("BlastLook")
+	local dust = BlastLook.linear(BlastLook.LANE_DUST)
+	local functions = {
+		fireball = BlastLook.lobe,
+		column = BlastLook.column,
+		skirt = BlastLook.skirt,
+		jet = BlastLook.jet,
+	}
+	for _, case in { { "Blast", 1, 1 }, { "Tank", 1.2, 2 }, { "Barrel", 0.8, 3 } } do
+		for shape = 1, #BlastLook.SHAPES do
+			local b = BlastLook.new(case[1], case[2], 1.7 + shape, shape, case[3], 1, dust)
+			local puffs = blastPuffs(BlastLook, b)
+			check(#puffs <= BlastLook.PUFFS_PER_BLAST, `{case[1]}: {#puffs} puffs`)
+			for _, puff in puffs do
+				check(
+					puff.ends <= b.look.lifetime + 1e-9,
+					`{case[1]} {puff.group} {puff.index} outlives the blast`
+				)
+				local f = functions[puff.group]
+				check(f(b, puff.index, puff.born) == nil, "not yet born")
+				local mid = f(b, puff.index, (puff.born + puff.ends) / 2)
+				check(mid ~= nil and mid.size > 0, `{puff.group} {puff.index} shows`)
+				check(f(b, puff.index, puff.ends + 1e-9) == nil, "spent")
+			end
+		end
+	end
+	near(#blastPuffs(BlastLook, BlastLook.new("Blast", 1, 0.3, 1, 1, 1, dust)), 25, 0, "a blast")
+	near(#blastPuffs(BlastLook, BlastLook.new("Tank", 1, 0.3, 1, 1, 1, dust)), 28, 0, "a death")
+end)
+
+test("a blast's fire is white-hot at first and cools into soot that climbs away", function()
+	local BlastLook = shared("BlastLook")
+	local b = BlastLook.new("Blast", 1, 2.2, 1, 1, 1, BlastLook.linear(BlastLook.MEADOW_DUST))
+	local first = BlastLook.lobe(b, 1, 0.02) :: any
+	check(first.heat > 1.4, `heat {first.heat} at the flash`)
+	near(BlastLook.fireCover(first.heat), 1, 1e-9, "the fire covers its soot")
+	local later = BlastLook.lobe(b, 1, 0.9) :: any
+	check(later.heat < 0.1, `heat {later.heat} once the fire life is past`)
+	near(BlastLook.fireCover(later.heat), 0, 1e-9, "soot only")
+	check(later.y > first.y, "the soot climbs")
+	-- The white flash core outshines the orange fire, both in display range.
+	local flash = BlastLook.toneMap(BlastLook.FLASH_COLOR)
+	local fire = BlastLook.toneMap(BlastLook.fireRamp(0.5))
+	check(flash[3] > fire[3] and fire[1] > fire[3] * 3, "white flash, orange fire")
+	for _, c in flash do
+		check(c >= 0 and c <= 1, "display range")
+	end
+end)
+
+test("rings spread and vanish on time and a scorch lasts 45 s in a pool of 40", function()
+	local BlastLook = shared("BlastLook")
+	local b = BlastLook.new("Blast", 1, 0.5, 2, 1, 1, BlastLook.linear(BlastLook.SAND_DUST))
+	local early = BlastLook.ring(b, 0.05)
+	local late = BlastLook.ring(b, 0.7)
+	check(early and late and late > early, "the ring spreads")
+	check(BlastLook.ring(b, BlastLook.RING_SECONDS) == nil, "the ring is gone at 0.75 s")
+	local shock, strength = BlastLook.shock(b, 0)
+	near(shock :: number, BlastLook.SHOCK_START, 1e-9, "the shock starts at 0.6 m")
+	near(strength, 1, 1e-9, "at full strength")
+	check(BlastLook.shock(b, BlastLook.SHOCK_SECONDS) == nil, "the shock is gone at 0.42 s")
+	near(BlastLook.SCORCH_LIFETIME, 45, 0, "SCORCH_LIFETIME")
+	near(BlastLook.MAX_SCORCHES, 40, 0, "MAX_SCORCHES")
+	near(BlastLook.scorch(1), 1, 1e-9, "a fresh scorch")
+	near(BlastLook.scorch(45 * 0.55), 1, 1e-9, "full until its fade")
+	check(BlastLook.scorch(40) < 0.2, "nearly faded at 40 s")
+	near(BlastLook.scorch(45), 0, 0, "gone at 45 s")
+	local _, hot = BlastLook.scorch(0.1)
+	local _, cold = BlastLook.scorch(20)
+	check(hot > 0.9 and cold < 1e-3, "the embers cool")
+	near(BlastLook.blastScale(5.3), 5.3 / 5.2, 1e-9, "a rocket's scale")
+	near(BlastLook.blastScale(1), 0.55, 1e-9, "the smallest pop")
+	near(BlastLook.blastScale(9), 1.1, 1e-9, "the largest")
+end)
+
+test("blasts throw each map's own dust", function()
+	local BlastLook = shared("BlastLook")
+	near(BlastLook.groundDust("Village", 0, 20), BlastLook.LANE_DUST, 0, "the middle road")
+	near(BlastLook.groundDust("Village", 20, 20), BlastLook.MEADOW_DUST, 0, "a village meadow")
+	near(BlastLook.groundDust("Harbor", 20, 20), BlastLook.CONCRETE_DUST, 0, "the harbor")
+	near(BlastLook.groundDust("Quarry", 20, 20), BlastLook.SAND_DUST, 0, "the quarry")
+	local senda = shared("NeighborhoodData")
+	local street = senda.streets[1].points[3]
+	near(
+		BlastLook.groundDust("Neighborhood", street[1], street[2], senda),
+		BlastLook.CONCRETE_DUST,
+		0,
+		"a Senda street"
+	)
+	near(BlastLook.groundDust("Neighborhood", 0, 0, senda), BlastLook.MEADOW_DUST, 0, "a lawn")
+end)
+
+-- Tread marks and track dust --------------------------------------------------------
+
+-- Drives a tank along +X at `speed` m/s for `seconds` at `fps`, laying marks.
+local function drive(TrackLook, fps: number, speed: number, seconds: number, scale: number)
+	local pose = TrackLook.newPose(0, 0, math.pi / 2)
+	local laid = {}
+	for i = 1, math.floor(seconds * fps) do
+		TrackLook.stamp(pose, speed * i / fps, 0, math.pi / 2, scale, false, function(x, z, angle)
+			table.insert(laid, { x = x, z = z, angle = angle })
+		end)
+	end
+	return laid
+end
+
+test("tread marks are laid in pairs, evenly spaced at any frame rate", function()
+	local TrackLook = shared("TrackLook")
+	local scale = Config.VehicleScale.Balanced
+	local slow = drive(TrackLook, 30, 6, 2, scale)
+	local fast = drive(TrackLook, 120, 6, 2, scale)
+	local expected = 2 * math.floor(12 / (TrackLook.SPACING * scale))
+	near(#slow, expected, 2, "marks at 30 fps")
+	near(#fast, #slow, 2, "the same marks at 120 fps")
+	-- Each pair straddles the hull's line a track either side, behind its middle.
+	for i = 1, #fast - 3, 2 do
+		local a, b = fast[i], fast[i + 1]
+		near(math.abs(a.z - b.z), 2 * TrackLook.TRACK_SIDE * scale, 1e-9, "the tracks' gap")
+		near(fast[i + 2].x - a.x, TrackLook.SPACING * scale, 1e-6, "the spacing")
+	end
+	near(fast[1].x, (TrackLook.SPACING - TrackLook.MARK_BEHIND) * scale, 1e-6, "behind")
+	near(TrackLook.markStrength(TrackLook.FULL_SECONDS), 1, 1e-9, "full for 4 s")
+	near(TrackLook.markStrength(TrackLook.TRACK_LIFETIME), 0, 1e-9, "gone at 24 s")
+end)
+
+test("a still, teleported or airborne tank lays no marks", function()
+	local TrackLook = shared("TrackLook")
+	local laid = 0
+	local function lay()
+		laid += 1
+	end
+	local pose = TrackLook.newPose(0, 0, 0)
+	for _ = 1, 60 do
+		TrackLook.stamp(pose, 0, 0, 0, 1, false, lay)
+	end
+	near(laid, 0, 0, "standing still")
+	TrackLook.stamp(pose, 0, 20, 0, 1, false, lay)
+	near(laid, 0, 0, "a teleport")
+	TrackLook.stamp(pose, 0, 21, 0, 1, true, lay)
+	near(laid, 0, 0, "airborne")
+	TrackLook.stamp(pose, 0, 22, 0, 1, false, lay)
+	check(laid > 0, "driving again")
+end)
+
+test("track dust leaves the trailing end of both tracks and follows the map", function()
+	local TrackLook = shared("TrackLook")
+	check(TrackLook.dustLook("Neighborhood") == nil, "Senda's lawns raise none")
+	check(TrackLook.dustLook("StressTest") == nil, "the Stress Grid's grass raises none")
+	local quarry = TrackLook.dustLook("Quarry") :: any
+	check(quarry.gravel and quarry.spacing == 1.0, "the quarry's dust and gravel")
+	local function stir(speed: number): ({ any }, number)
+		local look = TrackLook.dustLook("Village") :: any
+		local pose = TrackLook.newPose(0, 0, 0)
+		local puffs = {}
+		local chips = 0
+		local dt = 1 / 60
+		for i = 1, 60 do
+			TrackLook.stir(
+				pose,
+				0,
+				speed * i * dt,
+				0,
+				0,
+				speed,
+				dt,
+				1,
+				"Balanced",
+				false,
+				look,
+				function()
+					return true
+				end,
+				function(x, z, vx, vz)
+					table.insert(puffs, { x = x, z = z, vx = vx, vz = vz })
+				end,
+				function()
+					chips += 1
+				end
+			)
+		end
+		return puffs, chips
+	end
+	local forward, chips = stir(8)
+	check(#forward > 4, `{#forward} puffs driving forward`)
+	near(chips, 0, 0, "no gravel off the quarry")
+	local left, right = 0, 0
+	for _, puff in forward do
+		-- Behind the hull: the rear of the tracks, drifting back and out.
+		check(puff.vz < 0, "drifting back")
+		if puff.x > 0 then
+			left += 1
+		else
+			right += 1
+		end
+	end
+	check(left > 0 and right > 0, "from both tracks")
+	local reverse = stir(-8)
+	check(#reverse > 4 and reverse[1].vz > 0, "the front's dust in reverse")
+	local crawl = stir(1)
+	near(#crawl, 0, 0, "too slow to raise dust")
+end)
+
+-- Atmosphere -----------------------------------------------------------------------
+
+test("both cameras take the overhead's thinned haze; the far haze is baked", function()
+	local Look = shared("Look")
+	local overhead = Look.atmosphere("Village", 0)
+	local seated = Look.atmosphere("Village", 1)
+	-- Pine Village's haze over 200 m: near layer 0.207, far layer 0.237, together 0.395,
+	-- of which Roblox's Atmosphere takes the calibrated 0.3 of the steep ray's 0.3.
+	near(overhead.density, 0.395 * 0.3 * 0.3, 0.001, "overhead density")
+	near(seated.density, overhead.density, 1e-9, "seated density")
+	near(overhead.haze, 0.18, 1e-9, "overhead haze (mist 0.2)")
+	check(seated.color == overhead.color and seated.decay == overhead.decay, "same tints")
+end)
+
+test("the sky's faces carry the original's gradient, pale at the horizon", function()
+	local Look = shared("Look")
+	local function bytes(c: Color3): (number, number, number)
+		return math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255)
+	end
+	-- Pine Village's sky tone-mapped, before the grade: the horizon's pale blue-white
+	-- and, 25 degrees up, a clear mid blue (the original's frames sample about
+	-- 190,212,240 just over its first-person horizon, graded).
+	local r, g, b = bytes(Look.skyColor("Village", 0))
+	check(
+		math.abs(r - 209) <= 2 and math.abs(g - 223) <= 2 and math.abs(b - 233) <= 2,
+		`horizon {r},{g},{b}`
+	)
+	r, g, b = bytes(Look.skyColor("Village", math.sin(math.rad(25))))
+	check(
+		math.abs(r - 118) <= 2 and math.abs(g - 165) <= 2 and math.abs(b - 222) <= 2,
+		`25 degrees {r},{g},{b}`
+	)
+	check(Look.skyColor("Village", -0.5) == Look.skyColor("Village", 0), "below the horizon")
+	-- A side face rises from the horizon at its middle row to its top; the top face is
+	-- the zenith at its centre.
+	local size = 8
+	local side = Look.skyFace("Village", "side", size)
+	local function green(face: buffer, row: number, column: number): number
+		return buffer.readu8(face, (row * size + column) * 4 + 1)
+	end
+	check(green(side, 0, 4) < green(side, 3, 4), "the side face darkens upward")
+	check(green(side, size - 1, 4) == green(side, size - 2, 4), "below the horizon is flat")
+	local top = Look.skyFace("Village", "up", size)
+	check(green(top, 4, 4) <= green(top, 0, 0), "the top face's centre is the deepest")
+end)
+
+-- Stats for nerds ------------------------------------------------------------------
+
+test("stats for nerds lists the original's sections, every row explained", function()
+	local NerdRows = shared("NerdRows")
+	local titles = {}
+	for _, section in NerdRows.sections({}) do
+		table.insert(titles, section.title)
+		local seen = {}
+		for _, row in section.rows do
+			check(row.label ~= "" and row.hint ~= "", `{section.title} row {row.label}`)
+			check(not seen[row.label], `{row.label} appears once in {section.title}`)
+			seen[row.label] = true
+			-- Nothing measured yet reads as a dash, not as zero.
+			check(row.value == "—" or row.label == "Connection", `{row.label}: {row.value}`)
+		end
+	end
+	check(
+		table.concat(titles, ",") == "Performance,Network,Physics,Render,Battle,Configuration",
+		table.concat(titles, ",")
+	)
+	check(NerdRows.FOLDED.Configuration and not NerdRows.FOLDED.Performance, "folded")
+end)
+
+test("stats for nerds averages frames and formats its numbers as the original", function()
+	local NerdRows = shared("NerdRows")
+	local average = NerdRows.average(nil, 1 / 30)
+	near(average, 1 / 30, 1e-12, "the first frame starts the average")
+	for _ = 1, 400 do
+		average = NerdRows.average(average, 1 / 60)
+	end
+	local rows = NerdRows.sections({ fps = 1 / average, tanksAlive = 9, tanks = 12 })
+	check(rows[1].rows[1].value == "60", `FPS {rows[1].rows[1].value}`)
+	check(rows[1].rows[2].value == "16.7 ms", `interval {rows[1].rows[2].value}`)
+	check(NerdRows.grouped(12408) == "12,408", NerdRows.grouped(12408))
+	check(NerdRows.pair(9, 12) == "9 / 12" and NerdRows.pair(nil, 12) == "—", "pairs")
+	check(NerdRows.millis(3.4, 2) == "3.40 ms" and NerdRows.millis(12.5) == "13 ms", "millis")
+end)
+
+-- Menu backdrops -------------------------------------------------------------------
+
+-- A client module that reaches the shared ones through ReplicatedStorage.Shared: its
+-- `game` finds them by name, as `shared` loads them.
+local function client(name: string): any
+	local before = GLOBALS.game
+	GLOBALS.game = {
+		GetService = function()
+			return {
+				WaitForChild = function()
+					return {
+						WaitForChild = function(_, module: string)
+							return { __module = `{ROOT}/src/shared/{module}.luau` }
+						end,
+					}
+				end,
+			}
+		end,
+	}
+	local module = load(`{ROOT}/src/client/{name}.luau`)
+	GLOBALS.game = before
+	return module
+end
+
+-- A picture's texel (column, row from 0) as 0-255 channels.
+local function texel(image, column: number, row: number): (number, number, number, number)
+	local at = (row * image.width + column) * 4
+	return buffer.readu8(image.pixels, at),
+		buffer.readu8(image.pixels, at + 1),
+		buffer.readu8(image.pixels, at + 2),
+		buffer.readu8(image.pixels, at + 3)
+end
+
+test("a soft shadow is solid inside, clear outside and half strength on its edge", function()
+	local BackdropArt = client("BackdropArt")
+	-- egui keeps a blur under the rect's smaller side.
+	near(BackdropArt.shadowBlur(300, 48, 60), 47.9, 1e-9, "clamped blur")
+	near(BackdropArt.shadowBlur(300, 48, 36), 36, 1e-9, "kept blur")
+	local image = BackdropArt.softShadow(400, 200, 10, 40)
+	local _, _, _, middle = texel(image, image.width // 2, image.height // 2)
+	local _, _, _, corner = texel(image, 0, 0)
+	check(middle == 255, `middle {middle}`)
+	check(corner == 0, `corner {corner}`)
+	-- The rect's left edge lies half a blur in from the picture's: half strength there.
+	local edgeColumn = math.floor(20 / 440 * image.width)
+	local _, _, _, edge = texel(image, edgeColumn, image.height // 2)
+	near(edge, 128, 40, "edge strength")
+	check(
+		image.width <= BackdropArt.MOST_TEXELS and image.height <= BackdropArt.MOST_TEXELS,
+		"size"
+	)
+end)
+
+test("a dialog's vignette darkens from its middle toward its corners", function()
+	local BackdropArt = client("BackdropArt")
+	local stops = { { 0, 0x071224, 0.24 }, { 1, 0x030812, 0.77 } }
+	local image = BackdropArt.wash(64, 0.7, 0.7, stops, true)
+	local _, _, _, middle = texel(image, 32, 32)
+	local _, _, _, corner = texel(image, 0, 0)
+	near(middle, 0.24 * 255, 4, "middle")
+	-- A corner lies just past the radii (0.7 of the screen from its middle each way).
+	near(corner, 0.77 * 255, 2, "corner")
+	-- A radial gradient is clear past its last stop; a vignette holds it.
+	local radial =
+		BackdropArt.wash(64, 0.5, 0.5, { { 0, 0x3a050c, 0.33 }, { 0.7, 0x3a050c, 0 } }, false)
+	local r, g, b, a = texel(radial, 32, 32)
+	check(a > 80 and r == 0x3a and g == 0x05 and b == 0x0c, `radial middle {r},{g},{b},{a}`)
+	local _, _, _, outside = texel(radial, 0, 32)
+	check(outside == 0, `radial outside {outside}`)
+end)
+
+test("the setup backdrop's land fills its ridges and stays within an EditableImage", function()
+	local BackdropArt = client("BackdropArt")
+	local scale = 0.25
+	local land = BackdropArt.land(scale)
+	check(land.top <= 519 and land.top > 519 - 1 / scale, `land top {land.top}`)
+	local covered = 0
+	for _, tile in land.tiles do
+		check(tile.image.width <= BackdropArt.MOST_TEXELS, "tile width")
+		covered += tile.width
+	end
+	near(covered, BackdropArt.LAND_VIEW.X, 1 / scale, "the tiles span the view")
+	-- The view's foot is the near ridge's solid colour, and the sky shows above a peak.
+	local image = land.tiles[1].image
+	local r, g, b, a = texel(image, image.width // 2, image.height - 1)
+	check(a == 255 and r == 0x0a and g == 0x12 and b == 0x22, `foot {r},{g},{b},{a}`)
+	local _, _, _, sky = texel(image, math.floor(20 * scale), 0)
+	check(sky == 0, `sky {sky}`)
+	-- The left tank on watch (#070d19) stands on the near ridge.
+	local tank =
+		{ texel(image, math.floor(130 * scale), math.floor((742 + 45 - land.top) * scale)) }
+	check(
+		tank[1] == 0x07 and tank[2] == 0x0d and tank[3] == 0x19,
+		`tank {tank[1]},{tank[2]},{tank[3]}`
+	)
+end)
+
+test("the setup floor fades in from the horizon and stops at the screen's foot", function()
+	local BackdropArt = client("BackdropArt")
+	local width, height = 1280, 800
+	local lines = BackdropArt.floorLines(width, height)
+	check(#lines > 10, `{#lines} lines`)
+	for _, line in lines do
+		check(line.from.Y >= height * BackdropArt.FLOOR_HORIZON - 1, "below the horizon")
+		check(line.to.Y <= height + 1, "above the foot")
+		check(#line.fades <= 20, "a gradient's keypoints")
+		for index, fade in line.fades do
+			check(fade[2] <= BackdropArt.FLOOR_LINE_ALPHA + 1e-9, "faint")
+			if index > 1 then
+				check(fade[1] > line.fades[index - 1][1], "rising shares")
+			end
+		end
+	end
+end)
+
+test("the creek's and the harbor's terrain water lies outside the arena", function()
+	local WaterPlan = shared("WaterPlan")
+	local M = shared("Config").M
+	local arenaEdge = 60 * M
+	for _, mapId in { "Village", "Harbor" } do
+		local fills = WaterPlan.fills(mapId)
+		check(#fills > 0, `{mapId} has water`)
+		for _, fill in fills do
+			local at = fill.cframe.Position
+			check(at.Y < WaterPlan.surface(mapId), `{mapId} fill centred below its surface`)
+			if mapId == "Village" then
+				-- The creek's fills, at their widest, stay clear of the arena.
+				local reach = if fill.shape == "Cylinder"
+					then fill.radius
+					else math.max(fill.size.X, fill.size.Z) / 2
+				check(
+					math.max(math.abs(at.X), math.abs(at.Z)) - reach >= arenaEdge,
+					`creek fill at {at} reaches into the arena`
+				)
+			end
+		end
+	end
+	-- The harbor's rectangles leave the apron's square dry.
+	for _, fill in WaterPlan.fills("Harbor") do
+		local at, size = fill.cframe.Position, fill.size
+		local inside = math.abs(at.X) + size.X / 2 <= arenaEdge + 1e-6
+			and math.abs(at.Z) + size.Z / 2 <= arenaEdge + 1e-6
+		check(not inside, `harbor water at {at} under the apron`)
+		check(math.abs(at.Y + size.Y / 2 - WaterPlan.surface("Harbor")) < 1e-6, "level")
+	end
+	check(#WaterPlan.fills("Quarry") == 0, "the quarry is dry")
+end)
+
+test("every native material is a Roblox material", function()
+	local NativeMaterials = shared("NativeMaterials")
+	for name in NativeMaterials.uvScale do
+		local ok, found = pcall(function()
+			return (roblox.Enum.Material :: any)[name]
+		end)
+		check(ok and found ~= nil, `Enum.Material.{name}`)
+	end
+end)
+
+-- Bots ------------------------------------------------------------------------------
+
+local Vector2 = GLOBALS.Vector2
+
+-- difficulty.rs `EASY`, `NORMAL`, `HARD`.
+test("each difficulty tunes the bots as the original's does", function()
+	local expected = {
+		Easy = { reaction = 1.2, aimError = 1.2, reload = 1.1, damage = 0.9 },
+		Normal = { reaction = 1.0, aimError = 1.0, reload = 1.0, damage = 1.0 },
+		Hard = { reaction = 0.7, aimError = 0.65, reload = 0.85, damage = 1.15 },
+	}
+	local BotRules = shared("BotRules")
+	for id, values in expected do
+		for key, value in values do
+			near(Config.Difficulty[id][key], value, 1e-12, `{id}.{key}`)
+		end
+		check(BotRules.tuning(id) == Config.Difficulty[id], `{id} looks itself up`)
+	end
+	check(Config.BotDifficulty == "Normal", "a room starts on Normal, the original's default")
+	check(BotRules.tuning("nonsense") == Config.Difficulty.Normal, "an unknown level plays Normal")
+end)
+
+-- bot_personalities.rs `bot_profile_for` and `bot_ammo`.
+test("every bot role keeps the original's profile, chassis and ammunition", function()
+	local BotRules = shared("BotRules")
+	local expected = {
+		Scout = { "Scout", 11, 30, 1.0, 3.3, 1.45, 0.27, false, "Spread" },
+		Guard = { "Balanced", 18, 30, 0.78, 3.3, 1.15, 0.21, false, "Ricochet" },
+		Sniper = { "Balanced", 24, 44, 0.7, 1.7, 2.3, 0.15, true, "Piercing" },
+		Heavy = { "Heavy", 18, 30, 0.7, 3.3, 2.05, 0.21, false, "Rocket" },
+		Minelayer = { "Scout", 8, 30, 0.85, 3.3, 1.75, 0.25, false, "Spread" },
+		Support = { "Balanced", 22, 34, 0.78, 3.3, 1.15, 0.21, false, "Ricochet" },
+		Artillery = { "Heavy", 26, 42, 0.65, 1.7, 3.4, 0.23, true, "Rocket" },
+	}
+	for name, row in expected do
+		local profile = BotRules.profiles[name]
+		check(profile, `{name} has a profile`)
+		check(profile.chassis == row[1] and Config.Vehicles[profile.chassis], `{name} chassis`)
+		near(profile.range, row[2], 0, `{name} range`)
+		near(profile.sight, row[3], 0, `{name} sight`)
+		near(profile.speed, row[4], 0, `{name} speed`)
+		near(profile.turn, row[5], 0, `{name} turn`)
+		near(profile.reload, row[6], 0, `{name} reload`)
+		near(profile.aimError, row[7], 0, `{name} aim error`)
+		check(profile.stationary == row[8], `{name} stationary`)
+		check(BotRules.favouriteAmmo[name] == row[9], `{name} favourite ammunition`)
+	end
+end)
+
+test("bots aim wider and react slower on Easy than on Hard", function()
+	local BotRules = shared("BotRules")
+	local scout = BotRules.profiles.Scout
+	local easy, normal, hard =
+		Config.Difficulty.Easy, Config.Difficulty.Normal, Config.Difficulty.Hard
+	-- A decision rolls its error evenly within the role's width times the difficulty's.
+	near(BotRules.aimError(scout, normal, 1), 0.27, 1e-12, "Normal's widest error")
+	near(BotRules.aimError(scout, easy, 0), -0.27 * 1.2, 1e-12, "Easy's widest error")
+	near(BotRules.aimError(scout, hard, 1), 0.27 * 0.65, 1e-12, "Hard's widest error")
+	near(BotRules.aimError(scout, easy, 0.5), 0, 1e-12, "a middle roll aims true")
+	-- A new target waits 0.4-0.8 s (0.3-0.5 s ultra-aggressive) times the difficulty.
+	near(BotRules.reaction(false, easy, 0), 0.48, 1e-12, "Easy's quickest reaction")
+	near(BotRules.reaction(false, easy, 1), 0.96, 1e-12, "Easy's slowest reaction")
+	near(BotRules.reaction(false, hard, 0), 0.28, 1e-12, "Hard's quickest reaction")
+	near(BotRules.reaction(true, normal, 1), 0.5, 1e-12, "an ultra-aggressive bot's slowest")
+end)
+
+test("bots space their shots by role and difficulty, never faster than their gun", function()
+	local BotRules = shared("BotRules")
+	local scout, sniper = BotRules.profiles.Scout, BotRules.profiles.Sniper
+	local easy, normal, hard =
+		Config.Difficulty.Easy, Config.Difficulty.Normal, Config.Difficulty.Hard
+	local function delay(profile, ultra, weapon, rapid, rate, tuning, roll)
+		return BotRules.fireDelay(profile, ultra, weapon, rapid, rate, tuning, roll)
+	end
+	-- bot_reload: (role reload + 0.1-0.25 s jitter), at least 1.15 × the gun's interval,
+	-- halved by rapid fire, over the rank's fire rate; then the difficulty's reload.
+	near(delay(scout, false, "Standard", false, 1, normal, 0), 1.55, 1e-12, "Scout")
+	near(delay(scout, false, "Standard", false, 1, easy, 1), 1.7 * 1.1, 1e-12, "Easy")
+	near(delay(scout, false, "Standard", false, 1, hard, 0), 1.55 * 0.85, 1e-12, "Hard")
+	near(delay(sniper, false, "Piercing", false, 1, normal, 0), 2.4, 1e-12, "Sniper")
+	near(delay(scout, false, "Standard", true, 1.1, normal, 0), 1.55 * 0.5 / 1.1, 1e-12, "rapid")
+	-- An ultra-aggressive bot halves its role's reload down to the gun's floor.
+	near(delay(scout, true, "Standard", false, 1, normal, 0), 0.85 * 1.15, 1e-12, "floor")
+	for _, profile in BotRules.profiles do
+		for weapon, stats in Config.Weapons do
+			local seconds = delay(profile, true, weapon, false, 1, hard, 0)
+			check(seconds >= stats.interval * 1.15 * 0.85 - 1e-12, `{weapon} floor on Hard`)
+		end
+	end
+end)
+
+test("bots load their favourite ammunition, then the first special they carry", function()
+	local BotRules = shared("BotRules")
+	check(BotRules.preferredAmmo("Heavy", {}) == "Standard", "nothing special aboard")
+	check(BotRules.preferredAmmo("Heavy", { Rocket = 3, Spread = 2 }) == "Rocket", "favourite")
+	local fallback = BotRules.preferredAmmo("Heavy", { Rocket = 0, Piercing = 1, Spread = 2 })
+	check(fallback == "Spread", "the ammunition order")
+end)
+
+test("bots fill their team slots with the original's roster", function()
+	local BotRules = shared("BotRules")
+	-- One player on Blue, as in single player: Blue's bots take slots 1-5, Red's 0-5.
+	local humans = { 1, 0 }
+	local roles, ultras = { {}, {} }, {}
+	for team = 1, 2 do
+		for slot = humans[team], 5 do
+			local personality, ultra =
+				BotRules.assignment(slot, team, BotRules.ordinal(team, slot, humans))
+			roles[team][slot] = personality
+			if ultra then
+				table.insert(ultras, `{team}:{slot}`)
+			end
+		end
+	end
+	local blue = { "Guard", "Sniper", "Heavy", "Minelayer", "Support" }
+	local red = { "Scout", "Guard", "Artillery", "Heavy", "Minelayer", "Support" }
+	for i, role in blue do
+		check(roles[1][i] == role, `Blue slot {i} is a {role}, got {roles[1][i]}`)
+	end
+	for i, role in red do
+		check(roles[2][i - 1] == role, `Red slot {i - 1} is a {role}, got {roles[2][i - 1]}`)
+	end
+	-- The tenth bot the original adds (Blue's slot 5) is the one ultra-aggressive bot.
+	check(#ultras == 1 and ultras[1] == "1:5", `ultra-aggressive: {table.concat(ultras, ", ")}`)
+	check(BotRules.ordinal(1, 0, { 0, 0 }) == 0, "Blue's slot 0 is the first bot")
+	check(BotRules.ordinal(2, 0, { 0, 0 }) == 1, "Red's slot 0 the second")
+end)
+
+test("a fighting bot closes, backs off or strafes round its role's range", function()
+	local BotRules = shared("BotRules")
+	local M = Config.M
+	local scout, sniper = BotRules.profiles.Scout, BotRules.profiles.Sniper
+	check(BotRules.combatMovement(scout, false, 0, 20 * M, 1).Y > 0.99, "closes from afar")
+	check(BotRules.combatMovement(scout, false, 0, 5 * M, 1).Y < -0.99, "backs off when close")
+	local strafe = BotRules.combatMovement(scout, false, 0, 11 * M, 1)
+	check(math.abs(strafe.X) > 0.99 and math.abs(strafe.Y) < 1e-9, "strafes at its range")
+	check(BotRules.combatMovement(sniper, false, 0, 24 * M, 1) == Vector2.zero, "a sniper holds")
+	check(BotRules.combatMovement(scout, true, 0, 11 * M, 1).Y > 0.99, "an ultra closes to 7 m")
+	near(BotRules.movementScale(scout, false), 1, 0, "Scout's full stick")
+	near(BotRules.movementScale(sniper, false), 0.7, 0, "Sniper's slow drive")
+	near(BotRules.movementScale(sniper, true), 1, 0, "an ultra pushes the full stick")
+	near(BotRules.turretTurnSpeed(sniper, false), 1.7, 0, "Sniper's slow turret")
+	near(BotRules.turretTurnSpeed(scout, true), 5.2, 0, "an ultra's turret")
+end)
+
+test("an idle bot patrols to its flank, then deep on the enemy's side", function()
+	local BotRules = shared("BotRules")
+	local M = Config.M
+	local flank = BotRules.patrolGoal(1, 0, 1, Vector2.new(-53 * M, 0), 0.5)
+	check((flank - Vector2.new(20, -38) * M).Magnitude < 1e-6, `Blue's slot 0 flank, got {flank}`)
+	local red = BotRules.patrolGoal(2, 2, 1, Vector2.new(53 * M, 0), 0.5)
+	check((red - Vector2.new(-20, -38) * M).Magnitude < 1e-6, `Red's slot 2 flank, got {red}`)
+	local deep = BotRules.patrolGoal(1, 1, 1, Vector2.new(20, 0) * M, 1)
+	check((deep - Vector2.new(46, 44) * M).Magnitude < 1e-6, `deep point, got {deep}`)
+	local yard = BotRules.patrolGoal(1, 1, 0.65, Vector2.zero, 0)
+	check((yard - Vector2.new(20 * 0.65, 0) * M).Magnitude < 1e-6, "the map's scale")
+end)
+
+test("a death's style follows the original's destruction hash", function()
+	local WreckFire = shared("WreckFire")
+	-- Reference values from tank_destruction.rs's `destruction_hash`.
+	check(WreckFire.destructionHash(0, 1, 1) == 3955302380, "seed 0, tank 1, death 1")
+	check(WreckFire.destructionHash(12345, 7, 3) == 2392402232, "seed 12345, tank 7, death 3")
+	check(WreckFire.destructionHash(2147483647, 105, 2) == 1544040586, "the largest seed")
+	check(WreckFire.burnout(24852890, 104, 0), "a burnout")
+	check(not WreckFire.burnout(12345, 7, 3), "a breakup")
+	local burnouts = 0
+	for id = 0, 99 do
+		for deaths = 0, 9 do
+			if WreckFire.burnout(99, id, deaths) then
+				burnouts += 1
+			end
+		end
+	end
+	check(burnouts == 203, `about one death in five burns out, got {burnouts} of 1000`)
+end)
+
+test("a burnout's blast is a hull-held share of a cook-off's", function()
+	local BlastLook = shared("BlastLook")
+	local dust = BlastLook.linear(BlastLook.LANE_DUST)
+	local tank = BlastLook.new("Tank", 1, 0.3, 1, 1, 1, dust)
+	local burnout = BlastLook.new("Burnout", 1, 0.3, 1, 1, 1, dust)
+	near(burnout.scale, BlastLook.BURNOUT_FIRE_SCALE, 1e-12, "fire scale")
+	near(burnout.hullScale, 1, 1e-12, "hull scale")
+	near(burnout.lifetime, BlastLook.BURNOUT_LIFETIME, 1e-12, "lifetime")
+	near(tank.lifetime, BlastLook.TANK_BLASTS[1].lifetime, 1e-12, "a kill's lifetime")
+	check(burnout.vehicle, "a burnout bursts from the hull's seams")
+	-- A kill's two tongues up the turret ring; a burnout's one out of its hatches; a
+	-- plain blast's none; all out by JET_SECONDS.
+	check(BlastLook.tongue(tank, 2, 0.1) ~= nil and BlastLook.tongue(tank, 3, 0.1) == nil, "two")
+	check(
+		BlastLook.tongue(burnout, 1, 0.1) ~= nil and BlastLook.tongue(burnout, 2, 0.1) == nil,
+		"one"
+	)
+	check(BlastLook.tongue(tank, 1, BlastLook.JET_SECONDS) == nil, "out")
+	local blast = BlastLook.new("Blast", 1, 0.3, 1, 1, 1, dust)
+	check(BlastLook.tongue(blast, 1, 0.1) == nil, "a plain blast has none")
+	-- The billows roll up off the hull and thin away before the blast ends.
+	local billow = BlastLook.billow(burnout, 1, 0.5) :: any
+	check(billow and billow.y > 1 and billow.heat > 0, "a billow climbs, burning")
+	check(BlastLook.billow(burnout, 1, BlastLook.BURNOUT_LIFETIME) == nil, "spent")
+	check(BlastLook.exhaust(burnout, 4, 1) == nil, "three exhaust puffs")
+	near(BlastLook.clodColors(BlastLook.SAND_DUST)[1], 0xa86a48, 0, "the quarry's clods")
+end)
+
+test("an ageing blast puff frays in to a smaller ball", function()
+	local BlastLook = shared("BlastLook")
+	local dust = BlastLook.linear(BlastLook.LANE_DUST)
+	local tank = BlastLook.new("Tank", 1, 0.3, 1, 1, 1, dust)
+	-- A fresh puff draws whole; one eroded 0.6 at about half its size.
+	near(BlastLook.frayed(0), 1, 1e-12, "fresh")
+	near(BlastLook.frayed(0.6), 0.49, 1e-12, "eroded")
+	-- A column billow starts whole and erodes toward the original's 0.85 as it thins.
+	local young = BlastLook.column(tank, 1, 0.3) :: any
+	near(young.erosion, 0, 1e-12, "a young billow is whole")
+	local born, ends = BlastLook.span(tank, "column", 1)
+	local old = BlastLook.column(tank, 1, born + ends * 0.99) :: any
+	check(old.erosion > 0.6 and old.erosion <= 0.85, "an old billow has frayed")
+end)
+
+test("a wreck's paint chars to dark, greyed steel as it ages", function()
+	local WreckPaint = shared("WreckPaint")
+	near(WreckPaint.brightness(0), 0.8, 1e-9, "bright at the death")
+	near(WreckPaint.brightness(WreckPaint.AGING_SECONDS), 0.2, 1e-9, "dim once aged")
+	local red = WreckPaint.toLinear(roblox.Color3.fromRGB(168, 52, 44))
+	check(WreckPaint.isPaint(roblox.Color3.fromRGB(168, 52, 44)), "team red is paint")
+	check(not WreckPaint.isPaint(roblox.Color3.fromRGB(70, 72, 68)), "gunmetal is not")
+	local function spread(c): number
+		return math.max(c.X, c.Y, c.Z) - math.min(c.X, c.Y, c.Z)
+	end
+	-- Over many places on the hull the team red goes dark and greyish.
+	local fresh, aged, total = 0, 0, 0
+	for i = 0, 99 do
+		local at =
+			roblox.Vector3.new((i % 10) * 0.37 - 1.8, 0.2 + (i // 10) * 0.15, (i % 7) * 0.5 - 1.5)
+		local up = if i % 3 == 0 then 1 else 0
+		local scorched = WreckPaint.burnPaint(red, at, up)
+		local start, char = WreckPaint.charring(scorched, at, up)
+		local first = WreckPaint.aged(start, char, WreckPaint.brightness(0))
+		local last = WreckPaint.aged(start, char, WreckPaint.brightness(10))
+		fresh += spread(first) / math.max(first.X, 1e-6)
+		aged += spread(last) / math.max(last.X, 1e-6)
+		total += last.X + last.Y + last.Z
+	end
+	check(fresh / 100 < spread(red) / red.X * 0.5, "the paint burns to ash at the death")
+	check(aged / 100 < 0.6, "aged char has lost most of the red")
+	-- Under about sRGB 108 on average: dark steel and soot.
+	check(total / 300 < 0.15, "aged char is dark")
+	local back = WreckPaint.toColor3(WreckPaint.toLinear(roblox.Color3.fromRGB(200, 100, 50)))
+	near(back.R * 255, 200, 0.01, "sRGB round trip")
+end)
+
+-- Run ------------------------------------------------------------------------------
+
+local failed = 0
+for _, entry in tests do
+	local ok, message = pcall(entry.run)
+	if ok then
+		print(`ok    {entry.name}`)
+	else
+		failed += 1
+		print(`FAIL  {entry.name}\n      {message}`)
+	end
+end
+print(`{#tests - failed} passed, {failed} failed`)
+process.exit(if failed > 0 then 1 else 0)
