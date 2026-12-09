@@ -61,6 +61,13 @@ local FIRE_CARD = 0.46
 -- How much of the soot a lobe's fire hides: the original's young lobes show dark
 -- creases of soot between them, where hiding it all left one even orange mass.
 local FIRE_HIDES_SOOT = 0.75
+-- The shader's fire reaches out toward the rim the hotter the puff: a young lobe burns
+-- through most of its ball, merging with its neighbours into one fireball, and its fire
+-- draws back to FIRE_CARD of it as it cools (heat FIRE_FILL_HEAT[2] down to [1]). At
+-- FIRE_CARD throughout, the fireball 0.1 s old was a ring of separate puffs round the
+-- hull.
+local FIRE_YOUNG_CARD = 0.6
+local FIRE_FILL_HEAT = { 0.5, 1.3 }
 -- On the baked puff the fire draws at its colour: brighter, its red clipped while its
 -- green climbed, and every lobe turned yellow.
 local FIRE_BRIGHTNESS = if PUFF_IMAGE then 1 else 3
@@ -107,9 +114,10 @@ local RING_TEXTURE_PEAK = 0.43
 local PUFF_SPIN = 8
 -- A puff's part (studs): small enough that the emitter's box emits at its centre.
 local PUFF_PART_SIZE = 0.05
--- Fire draws over the soot it turns into, unlit, with a little glow.
+-- Fire draws over the soot it turns into, unlit, with a little glow. Each overlapping
+-- lobe adds its glow, so at 0.3 a merged young fireball summed to yellow-white.
 local FIRE_Z_OFFSET = 0.3
-local FIRE_LIGHT_EMISSION = 0.3
+local FIRE_LIGHT_EMISSION = 0.1
 -- The shares of a puff's life its sequences are sampled at: dense early, where the fire
 -- burns out within a few tenths of a second.
 local KEY_COUNT = 14
@@ -219,11 +227,12 @@ local SOOT_SUNLIT = if PUFF_IMAGE then 3 else 1.3
 -- 0.3 s, where the original's lumps are still orange. On the baked puff, whose grey
 -- lumps carry no orange of their own, that heat drew the young fireball yellow-white:
 -- it takes a narrow band of the ramp, FIRE_GLOW[1] + FIRE_GLOW[2] × heat: orange-gold
--- young, orange at 0.3 s, red-orange as it dies, with its lit lumps the brightest. A
+-- young, orange at 0.3 s, red-orange as it dies, with its lit lumps the brightest
+-- (0.15 + 0.2 × heat still drew the youngest lobes amber). A
 -- plain share of the heat could not hold both ends: at 0.6 (judged on captures that
 -- landed 0.2 s late) a fireball 0.1 s old drew flat lemon yellow where the original's
 -- is orange lobes round yellow hearts, and at 0.4 still amber.
-local FIRE_GLOW = if PUFF_IMAGE then { 0.15, 0.2 } else { 0, 1.2 }
+local FIRE_GLOW = if PUFF_IMAGE then { 0.17, 0.15 } else { 0, 1.2 }
 -- Sparks leave the fire up and out (sparks.rs `burst` lifts their heading by 0.4 to 1
 -- of the burst's lift over its random bearing: 20 to 90 degrees up) and embers more
 -- steeply. A spark draws as wide as its width over the glow texture's visible heart,
@@ -668,7 +677,18 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 				fireSizes,
 				NumberSequenceKeypoint.new(
 					share,
-					if PUFF_IMAGE then sootSize * FIRE_CARD else size / FIRE_REACH
+					if PUFF_IMAGE
+						then sootSize
+							* (
+								FIRE_CARD
+								+ (FIRE_YOUNG_CARD - FIRE_CARD)
+									* BlastLook.smoothstep(
+										heat,
+										FIRE_FILL_HEAT[1],
+										FIRE_FILL_HEAT[2]
+									)
+							)
+						else size / FIRE_REACH
 				)
 			)
 			table.insert(
