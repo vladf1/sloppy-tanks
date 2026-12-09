@@ -2,3 +2,5 @@
 src/shared/LevelData.luau
 src/shared/NeighborhoodData.luau
 src/shared/Meshes/
+src/shared/WaterData.luau
+src/shared/GameData.luau

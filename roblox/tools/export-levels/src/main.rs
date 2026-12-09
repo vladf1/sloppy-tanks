@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 mod bake;
 mod encode;
+mod game_data;
 mod gltf;
 mod grade;
 mod ground;
@@ -142,6 +143,11 @@ fn main() {
         images.push(puffs::puff());
         images.extend(previews::tank_previews());
         encode::images(&output, &images, uploads);
+        return;
+    }
+    // `--game-data` prints the rules and tuning (GameData.luau) instead.
+    if std::env::args().any(|arg| arg == "--game-data") {
+        print!("{}", game_data::module());
         return;
     }
     // `--water` prints the water regions (WaterData.luau) instead.

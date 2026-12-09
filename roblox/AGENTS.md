@@ -16,8 +16,14 @@ Read before changing anything:
 
 The short version:
 
-- Port values and rules from `crates/core` and cite their source; regenerate exported
-  data (`bun roblox/tools/export-levels.ts`), never edit it.
+- The Rust game is the single source of truth. Levels, scenery, water, balance, map
+  rules, bot profiles, cameras, meshes and textures are generated from it
+  (`bun roblox/tools/export-levels.ts`); never edit the generated files. Add a value the
+  Rust code exposes to the exporter (`tools/export-levels/src/game_data.rs`) rather than
+  typing it into Luau; port only what it keeps private, and cite its source.
+- `bun roblox/tools/export-levels.ts --check` (CI: `.github/workflows/roblox.yml`) fails
+  while the generated modules are older than the Rust game; add `--assets` to check the
+  uploaded models and images too.
 - `bun roblox/tools/studio.ts sync --full` before a play test after any restart;
   `bun roblox/tools/playtest.ts <MapId>` starts one without clicks.
 - Every wait on Studio is bounded and fails fast on script errors.

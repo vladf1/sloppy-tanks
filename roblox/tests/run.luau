@@ -77,6 +77,19 @@ local STEP = 1 / 60
 
 -- Config ---------------------------------------------------------------------------
 
+test("every level has its layout and its rules generated from the Rust game", function()
+	local GameData = shared("GameData")
+	local LevelData = shared("LevelData")
+	for _, id in GameData.mapOrder do
+		check(LevelData[id] ~= nil, `{id} has a layout in LevelData`)
+		check(Layout.maps[id] ~= nil, `{id} is in Layout`)
+	end
+	for id in LevelData do
+		check(id == "sharedPickups" or GameData.maps[id] ~= nil, `{id} has rules in GameData`)
+	end
+	check(#Layout.order + #Layout.extraOrder == #GameData.mapOrder, "every map in a rotation")
+end)
+
 test("ranks rise at their xp thresholds", function()
 	local cases =
 		{ { 0, 1 }, { 299, 1 }, { 300, 2 }, { 749, 2 }, { 750, 3 }, { 1500, 4 }, { 99999, 4 } }
@@ -705,7 +718,7 @@ test("every map's houses and watchtowers fall to rounds as the original's do", f
 	end
 	check(seen > 0, "some buildings")
 	check(Layout.maps.Superstress.rules.debrisBudget == 240, "the Scrap Yard's debris budget")
-	check(Layout.maps.Village.rules.debrisBudget == nil, "the standard debris budget")
+	check(Layout.maps.Village.rules.debrisBudget == 80, "the standard debris budget")
 end)
 
 test("every house has wall bodies for its blows to break out", function()

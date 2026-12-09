@@ -5,7 +5,7 @@
 // building one from the place's bytes. Players fetch uploaded images from Roblox's CDN
 // and keep them cached between visits, as they do the uploaded models.
 //
-//   bun roblox/tools/upload-images.ts [--dry-run] [name ...]
+//   bun roblox/tools/upload-images.ts [--dry-run | --check] [name ...]
 //
 // An image uploads only when its hash differs from the one recorded in
 // roblox/assets/images.json. Open Cloud uploads an image as a Decal, which also creates
@@ -189,7 +189,9 @@ async function resolve(manifest: Manifest, key: string) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const dryRun = args.includes("--dry-run");
+  // `--check` is a dry run that exits 1 when anything would upload.
+  const checkOnly = args.includes("--check");
+  const dryRun = checkOnly || args.includes("--dry-run");
   const only = args.filter((arg) => !arg.startsWith("--"));
   const indexPath = join(IMAGES, "index.json");
   if (!existsSync(indexPath)) {
@@ -205,6 +207,7 @@ async function main() {
     .sort();
   const changed = names.filter((name) => manifest.images[name]?.hash !== index[name].hash);
   console.log(`${changed.length} of ${names.length} images changed: ${changed.join(", ") || "none"}`);
+  if (checkOnly) process.exit(changed.length === 0 ? 0 : 1);
   if (dryRun) return;
   const key = readFileSync(KEY_FILE, "utf8").trim();
   for (const name of changed) {

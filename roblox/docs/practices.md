@@ -9,12 +9,25 @@ The port should look and play nearly the same as the web game. Take its numbers,
 colours, lighting and rules from the Rust source (`crates/core`, `crates/render`), not
 from screenshots alone:
 
-- Layouts and meshes are exported from the Rust code (`roblox/tools/export-levels`,
-  `bun roblox/tools/export-levels.ts`); never edit the generated `LevelData.luau`,
-  `Meshes/*` or `build/` files by hand.
-- A value ported from the original keeps its source's name or cites it in a comment
-  (`-- structure_physics.rs SLUMP_SPEED`). Distances in `Config` and `Layout` stay in the
-  original's metres and convert once through `Config.M` (3 studs a metre).
+- The Rust code is the single source of truth: the port never types in a value it can
+  generate. `roblox/tools/export-levels` (`bun roblox/tools/export-levels.ts`) writes
+  the layouts (`LevelData.luau`), the Neighborhood's scenery (`NeighborhoodData.luau`),
+  the water (`WaterData.luau`), the rules and tuning (`GameData.luau`: balance, maps,
+  spawn lanes, bot profiles, cameras) and the meshes and textures (`Meshes/*`,
+  `build/`). Never edit those by hand. `Config`, `Layout` and `BotRules` read
+  `GameData` and add only the conversion to studs and the port's own values.
+- A value the Rust code exposes (`pub`) belongs in the exporter (`game_data.rs`), not
+  in Luau. Only a value private to its algorithm there, or a rule the port plays its own
+  way, is written in Luau, and it keeps its source's name or cites it in a comment
+  (`-- structure_physics.rs SLUMP_SPEED`) or says it is the port's own. Distances in
+  `Config` and `Layout` stay in the original's metres and convert once through
+  `Config.M` (3 studs a metre).
+- `bun roblox/tools/export-levels.ts --check` fails when a checked-in module is older
+  than the Rust game; the Roblox data workflow (`.github/workflows/roblox.yml`) runs it
+  on every pull request that touches `crates/core`, `crates/render` or the exporter.
+  `--check --assets` also re-exports the meshes and textures and fails while an
+  uploaded model or image is older than them (upload them with `upload-models.ts` and
+  `upload-images.ts`).
 - Where Roblox cannot do what the original does, comment the gap and the stand-in, and
   what the obvious alternatives looked like when tried. The comments in
   `src/server/HouseCollapse.luau` are the model: each tuned number says what it fixed
