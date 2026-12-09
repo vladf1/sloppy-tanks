@@ -2,6 +2,7 @@
 -- aims the turret, sends input, and runs the camera (overhead or first person), HUD and
 -- effects.
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -35,6 +36,7 @@ local heading = 0
 local inputClock = 0
 local lastFiring = false
 local lastAim = 0
+local wasCovered = false
 
 local function findOwnTank(): Model?
 	local folder = workspace:FindFirstChild("Tanks")
@@ -118,7 +120,15 @@ RunService.Heartbeat:Connect(function(dt: number)
 	local model = own
 	local hull = model and model.PrimaryPart
 	local playing = ReplicatedStorage:FindFirstChild("Match") :: any
-	local live = playing == nil or playing:GetAttribute("Phase") == "playing"
+	-- Behind a menu (Battle Setup, the battle sheet, Settings, Roblox's own) the tank
+	-- neither drives, fires nor turns its turret, and input held as the menu opened is
+	-- dropped: its key-up may go to the menu, which would leave it held for good.
+	local covered = Hud.menuOpen() or GuiService.MenuIsOpen
+	if covered and not wasCovered then
+		Controls.release()
+	end
+	wasCovered = covered
+	local live = (playing == nil or playing:GetAttribute("Phase") == "playing") and not covered
 	local controls = Controls.read(hull and hull.Position, Camera.camera())
 	if model and hull and ownAlive() then
 		local stats = Config.Vehicles[model:GetAttribute("Vehicle") or ""]
@@ -132,7 +142,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 		end
 		if FirstPerson.enabled then
 			lastAim = FirstPerson.yaw
-		elseif controls.aim then
+		elseif controls.aim and not covered then
 			lastAim = controls.aim
 		end
 		FirstPerson.aim = lastAim

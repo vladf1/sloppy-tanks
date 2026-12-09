@@ -345,7 +345,9 @@ function Match.chooseVehicle(player: Player, vehicle: string)
 		-- Takes effect on the next life, as in the original's pause-and-pick.
 		tank.wantsVehicle = vehicle
 	else
+		-- The latest pick wins over one made before this death.
 		tank.vehicle = vehicle
+		tank.wantsVehicle = nil
 	end
 end
 

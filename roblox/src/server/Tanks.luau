@@ -912,13 +912,15 @@ function Tanks.publishAim(tank: Tank)
 end
 
 -- A client owns its hull's physics, so the server checks where it reports the hull: one
--- that moved faster than its tracks and a blast could push it, left the arena or took to
--- the air goes back to its last good place. Checked over short windows rather than per
--- step, as owned positions arrive in bursts.
+-- that moved faster than its tracks and a blast could push it, left the arena, took to
+-- the air or sank under the ground goes back to its last good place (sunk, its hitboxes
+-- sat below the shells while its own still left at shell height). Checked over short
+-- windows rather than per step, as owned positions arrive in bursts.
 local HULL_CHECK_INTERVAL = 0.25 -- seconds
 local HULL_SPEED_ALLOWANCE = 1.5 -- times the boosted top speed, for replication jitter
 local HULL_CHECK_SLACK = 3 * M -- studs
 local MAX_HULL_HEIGHT = 6 * M -- studs above the ground
+local MIN_HULL_HEIGHT = -1 * M -- studs: the hull's centre a metre under the ground
 type HullCheck = { model: Model, cframe: CFrame, clock: number }
 -- Weak keys: a removed tank's entry goes with its record.
 local hullChecks: { [Tank]: HullCheck } = setmetatable({}, { __mode = "k" }) :: any
@@ -949,6 +951,7 @@ local function checkOwnedHull(tank: Tank, t: number)
 		and math.abs(position.X) <= half
 		and math.abs(position.Z) <= half
 		and position.Y <= MAX_HULL_HEIGHT
+		and position.Y >= MIN_HULL_HEIGHT
 	if plausible then
 		check.cframe = hull.CFrame
 	else
