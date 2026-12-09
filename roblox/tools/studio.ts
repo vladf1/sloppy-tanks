@@ -12,7 +12,15 @@
 // Studio when several are open (studio-slots.ts); none drives slot 1, the published place.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join, relative } from "node:path";
 
 const STUDIO_MCP = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP";
@@ -174,6 +182,7 @@ const SERVICE_ROOTS: Record<string, string> = {
   "src/server": "ServerScriptService.SloppyTanks",
   "src/client": "StarterPlayer.StarterPlayerScripts.SloppyTanks",
   "src/shared": "ReplicatedStorage.Shared",
+  "src/meshes": "ServerStorage.MeshIndexes",
   "src/first": "ReplicatedFirst.SloppyTanks",
 };
 
@@ -183,6 +192,7 @@ function collectScripts(): ScriptFile[] {
   const scripts: ScriptFile[] = [];
   for (const [dir, target] of Object.entries(SERVICE_ROOTS)) {
     const base = join(ROOT, dir);
+    if (!existsSync(base)) continue;
     const walk = (folder: string) => {
       // A folder's init script first: it becomes the folder's own instance, which its
       // siblings then sit under.
@@ -334,10 +344,10 @@ function uploadedGroups(): Set<string> {
   }
 }
 
-// The `hash` of mesh group `name`'s generated module (src/shared/Meshes/<name>.luau).
+// The `hash` of mesh group `name`'s generated module (src/meshes/<name>.luau).
 function moduleHash(name: string): string | undefined {
   try {
-    const source = readFileSync(join(ROOT, "src", "shared", "Meshes", `${name}.luau`), "utf8");
+    const source = readFileSync(join(ROOT, "src", "meshes", `${name}.luau`), "utf8");
     return /^\thash = "([0-9a-f]+)",$/m.exec(source)?.[1];
   } catch {
     return undefined;

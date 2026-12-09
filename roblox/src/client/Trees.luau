@@ -8,7 +8,9 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
-local Config = require(ReplicatedStorage:WaitForChild("Shared").Config)
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local PerfTier = require(Shared.PerfTier)
 local GroundHeight = require(script.Parent.GroundHeight)
 
 local M = Config.M
@@ -22,9 +24,9 @@ local LEAN, DECAY, RATE, SETTLED = 0.04, 0.5, 9.0, 2.5
 local SWAYING =
 	{ ["trunk-and-crown"] = true, ["shedding-branch-1"] = true, ["shedding-branch-2"] = true }
 
--- leaves.rs: the most leaves at once (fewer here: each is a part), their fall under drag,
--- how long they lie and shrink, how many a hit or a fall sheds and how many have turned.
-local MAX_LEAVES = 320
+-- leaves.rs: base leaf budget (scaled by PerfTier.current().maxLeaves), their fall under
+-- drag, how long they lie and shrink, how many a hit or a fall sheds and how many have turned.
+local BASE_MAX_LEAVES = 180
 local GRAVITY = 9.8
 local DRAG = 7.5
 local REST_HEIGHT = 0.025
@@ -60,6 +62,7 @@ type Leaf = {
 	size: Vector3,
 }
 local leaves: { Leaf } = {}
+local leafPool: { Part } = {}
 local folder: Folder? = nil
 local clock = 0
 
@@ -67,11 +70,43 @@ local function holder(): Folder
 	if folder and folder.Parent then
 		return folder
 	end
+	table.clear(leafPool)
 	local made = Instance.new("Folder")
 	made.Name = "Leaves"
 	made.Parent = workspace
 	folder = made
 	return made
+end
+
+local function acquireLeaf(parent: Folder): Part
+	local count = #leafPool
+	if count > 0 then
+		local reused = leafPool[count]
+		leafPool[count] = nil
+		if reused.Parent == parent then
+			reused.Transparency = 0
+			return reused
+		end
+	end
+	local part = Instance.new("Part")
+	part.Material = Enum.Material.SmoothPlastic
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Parent = parent
+	return part
+end
+
+local function releaseLeaf(part: BasePart)
+	local cap = PerfTier.current().maxLeaves
+	if part:IsA("Part") and part.Parent == folder and #leafPool < cap then
+		part.Transparency = 1
+		table.insert(leafPool, part)
+	else
+		part:Destroy()
+	end
 end
 
 export type TreeEvent = {
@@ -111,14 +146,19 @@ end
 
 -- Shakes `count` leaves from all over the crown, flung out at `burst` m/s.
 local function shed(event: TreeEvent, count: number, burst: { number })
+	local maxLeaves = PerfTier.current().maxLeaves
 	if event.conifer then
 		count = count * 5 // 4
 	end
+	count = math.max(2, math.round(count * (maxLeaves / BASE_MAX_LEAVES)))
 	local parent = holder()
+	-- Sample ground height once at the tree's pivot rather than per leaf.
+	local ground = GroundHeight.at(event.pivot.X, event.pivot.Z, event.pivot.Y)
+		or (event.pivot.Y - 0.5 * M)
 	for _ = 1, count do
-		if #leaves >= MAX_LEAVES then
+		if #leaves >= maxLeaves then
 			local oldest = table.remove(leaves, 1) :: Leaf
-			oldest.part:Destroy()
+			releaseLeaf(oldest.part)
 		end
 		local angle = math.random() * 2 * math.pi
 		local distance = math.sqrt(math.random()) * event.radius
@@ -146,20 +186,11 @@ local function shed(event: TreeEvent, count: number, burst: { number })
 		local position = Vector3.new(event.pivot.X, 0, event.pivot.Z)
 			+ out * distance
 			+ Vector3.new(0, event.bottom + math.random() * (event.top - event.bottom), 0)
-		local ground = GroundHeight.at(position.X, position.Z, event.pivot.Y)
-			or (event.pivot.Y - 0.5 * M)
 		local size = Vector3.new(length, 0.012, width) * LEAF_SCALE * M
-		local part = Instance.new("Part")
+		local part = acquireLeaf(parent)
 		part.Size = size
 		part.Color = color
-		part.Material = Enum.Material.SmoothPlastic
-		part.Anchored = true
-		part.CanCollide = false
-		part.CanQuery = false
-		part.CanTouch = false
-		part.CastShadow = false
 		part.CFrame = CFrame.new(position)
-		part.Parent = parent
 		local swingAngle = math.random() * 2 * math.pi
 		table.insert(leaves, {
 			part = part,
@@ -242,7 +273,7 @@ local function step(dt: number)
 			rest -= dt
 			leaf.rest = rest
 			if rest <= -SHRINK then
-				leaf.part:Destroy()
+				releaseLeaf(leaf.part)
 				continue
 			elseif rest < 0 then
 				leaf.part.Size = leaf.size * (1 + rest / SHRINK)

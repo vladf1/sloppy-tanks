@@ -159,21 +159,27 @@ local function noteJoin(player: Player)
 	end
 end
 
+local function setAttr(name: string, value: any)
+	if state:GetAttribute(name) ~= value then
+		state:SetAttribute(name, value)
+	end
+end
+
 local function publish()
 	local hostPlayer = host()
-	state:SetAttribute("HostUserId", if hostPlayer then hostPlayer.UserId else 0)
-	state:SetAttribute("HostName", if hostPlayer then hostPlayer.DisplayName else "")
-	state:SetAttribute("NextMapId", followingId())
-	state:SetAttribute("PickedMapId", pickedId or "")
-	state:SetAttribute("Difficulty", Config.BotDifficulty)
-	state:SetAttribute("Phase", phase)
-	state:SetAttribute("TimeLeft", math.max(0, timeLeft))
-	state:SetAttribute("Score1", scores[1])
-	state:SetAttribute("Score2", scores[2])
-	state:SetAttribute("Overtime", overtime)
-	state:SetAttribute("ScoreLimit", Config.Match.scoreLimit)
-	state:SetAttribute("MapName", currentMap().name)
-	state:SetAttribute("MapId", currentId)
+	setAttr("HostUserId", if hostPlayer then hostPlayer.UserId else 0)
+	setAttr("HostName", if hostPlayer then hostPlayer.DisplayName else "")
+	setAttr("NextMapId", followingId())
+	setAttr("PickedMapId", pickedId or "")
+	setAttr("Difficulty", Config.BotDifficulty)
+	setAttr("Phase", phase)
+	setAttr("TimeLeft", math.ceil(math.max(0, timeLeft)))
+	setAttr("Score1", scores[1])
+	setAttr("Score2", scores[2])
+	setAttr("Overtime", overtime)
+	setAttr("ScoreLimit", Config.Match.scoreLimit)
+	setAttr("MapName", currentMap().name)
+	setAttr("MapId", currentId)
 end
 
 local function setupTeams()

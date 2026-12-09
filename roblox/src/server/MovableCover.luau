@@ -277,6 +277,9 @@ end
 
 local overlap = OverlapParams.new()
 overlap.FilterType = Enum.RaycastFilterType.Include
+local overlapFolder: Instance? = nil
+-- Broad-phase horizontal reach (studs): largest hull half-diagonal + tooth half-diagonal.
+local MAX_TANK_REACH = 4.5 * M
 
 -- The tank whose hull is against `tooth`, if any: a player's first.
 local function pusher(tooth: Tooth): (boolean, Player?)
@@ -284,12 +287,31 @@ local function pusher(tooth: Tooth): (boolean, Player?)
 	if not folder then
 		return false, nil
 	end
-	overlap.FilterDescendantsInstances = { folder }
 	local root = tooth.root
+	local rx, rz = root.Position.X, root.Position.Z
+	local reach = MAX_TANK_REACH + math.max(tooth.size.X, tooth.size.Z) * 0.5 + CONTACT_MARGIN * M
+	local reachSq = reach * reach
+	local nearby = false
+	for _, tank in Tanks.list do
+		local at = tank.alive and Tanks.position(tank)
+		if at then
+			local dx, dz = at.X - rx, at.Z - rz
+			if dx * dx + dz * dz <= reachSq then
+				nearby = true
+				break
+			end
+		end
+	end
+	if not nearby then
+		return false, nil
+	end
+	if overlapFolder ~= folder then
+		overlapFolder = folder
+		overlap.FilterDescendantsInstances = { folder }
+	end
 	local _, yaw, _ = root.CFrame:ToEulerAnglesYXZ()
 	local margin = 2 * CONTACT_MARGIN * M
-	local box = CFrame.new(root.Position.X, tooth.size.Y / 2, root.Position.Z)
-		* CFrame.Angles(0, yaw, 0)
+	local box = CFrame.new(rx, tooth.size.Y / 2, rz) * CFrame.Angles(0, yaw, 0)
 	local found, player = false, nil
 	for _, part in
 		workspace:GetPartBoundsInBox(box, tooth.size + Vector3.new(margin, 0, margin), overlap)

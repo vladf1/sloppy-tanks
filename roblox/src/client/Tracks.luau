@@ -20,6 +20,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BlastLook = require(Shared.BlastLook)
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
+local PerfTier = require(Shared.PerfTier)
 local TrackLook = require(Shared.TrackLook)
 
 local MeshData = require(Shared.MeshData)
@@ -29,8 +30,8 @@ local GroundHeight = require(script.Parent.GroundHeight)
 local M = Config.M
 local Tracks = {}
 
--- Prints kept at once (each a part), and how their fade is written.
-local MARK_CAPACITY = 6144
+-- Prints kept at once (each a part, scaled by PerfTier), and how their fade is written.
+local markCapacity = PerfTier.current().trackMarks
 local FADE_STEPS = 16
 local FADE_SWEEP_FRAMES = 20
 -- A print's thickness (studs) under its face.
@@ -80,8 +81,9 @@ local marks: { Part } = {}
 local faces: { Texture } = {}
 local printFace: "pending" | "textured" | "flat" = "pending"
 local printContent: Content? = nil
-local born: { number } = table.create(MARK_CAPACITY, 0)
-local level: { number } = table.create(MARK_CAPACITY, 0)
+local born: { number } = {}
+local level: { number } = {}
+local slotScale: { number } = {}
 -- The ring of prints: the next slot to write, how many are live, the sweep's place.
 local head = 1
 local count = 0
@@ -162,29 +164,32 @@ local function lay(x: number, z: number, angle: number, scale: number, above: nu
 		part = newMark(slot)
 		marks[slot] = part
 	end
-	if count == MARK_CAPACITY then
+	if count == markCapacity then
 		-- Full: the oldest, faintest print makes room.
 		count -= 1
 	end
-	head = head % MARK_CAPACITY + 1
+	head = head % markCapacity + 1
 	count += 1
-	if printFace == "textured" then
-		local width = TrackLook.MARK_WIDTH * scale * M
-		local length = TrackLook.MARK_LENGTH * scale * M
-		part.Size = Vector3.new(width, MARK_THICKNESS, length)
-		-- The variants in turn, each a cell of the atlas tiled over twice the print.
-		local face = faces[slot]
-		local cell = slot % (ATLAS_CELLS * ATLAS_CELLS)
-		face.StudsPerTileU = width * ATLAS_CELLS
-		face.StudsPerTileV = length * ATLAS_CELLS
-		face.OffsetStudsU = width * (cell % ATLAS_CELLS)
-		face.OffsetStudsV = length * (cell // ATLAS_CELLS)
-	else
-		part.Size = Vector3.new(
-			TrackLook.MARK_WIDTH * TrackLook.PRINT_WIDTH * scale * M,
-			MARK_THICKNESS,
-			TrackLook.MARK_LENGTH * TrackLook.PRINT_LENGTH * scale * M
-		)
+	if slotScale[slot] ~= scale then
+		slotScale[slot] = scale
+		if printFace == "textured" then
+			local width = TrackLook.MARK_WIDTH * scale * M
+			local length = TrackLook.MARK_LENGTH * scale * M
+			part.Size = Vector3.new(width, MARK_THICKNESS, length)
+			-- The variants in turn, each a cell of the atlas tiled over twice the print.
+			local face = faces[slot]
+			local cell = slot % (ATLAS_CELLS * ATLAS_CELLS)
+			face.StudsPerTileU = width * ATLAS_CELLS
+			face.StudsPerTileV = length * ATLAS_CELLS
+			face.OffsetStudsU = width * (cell % ATLAS_CELLS)
+			face.OffsetStudsV = length * (cell // ATLAS_CELLS)
+		else
+			part.Size = Vector3.new(
+				TrackLook.MARK_WIDTH * TrackLook.PRINT_WIDTH * scale * M,
+				MARK_THICKNESS,
+				TrackLook.MARK_LENGTH * TrackLook.PRINT_LENGTH * scale * M
+			)
+		end
 	end
 	show(slot, FADE_STEPS)
 	table.insert(pendingParts, part)
@@ -201,8 +206,8 @@ end
 -- the rest.
 local function fade()
 	while count > 0 do
-		local tail = (head - count - 1) % MARK_CAPACITY + 1
-		if clock - born[tail] < TrackLook.TRACK_LIFETIME then
+		local tail = (head - count - 1) % markCapacity + 1
+		if clock - (born[tail] or 0) < TrackLook.TRACK_LIFETIME then
 			break
 		end
 		show(tail, 0)
@@ -213,20 +218,46 @@ local function fade()
 		return
 	end
 	local visits = math.ceil(count / FADE_SWEEP_FRAMES)
-	local tail = (head - count - 1) % MARK_CAPACITY + 1
+	local tail = (head - count - 1) % markCapacity + 1
 	for _ = 1, visits do
 		-- Keep the sweep inside the live ring.
-		local offset = (sweep - tail) % MARK_CAPACITY
+		local offset = (sweep - tail) % markCapacity
 		if offset >= count then
 			sweep = tail
 		end
-		local lvl = math.floor(TrackLook.markStrength(clock - born[sweep]) * FADE_STEPS + 0.5)
+		local lvl =
+			math.floor(TrackLook.markStrength(clock - (born[sweep] or 0)) * FADE_STEPS + 0.5)
 		if lvl ~= level[sweep] then
 			level[sweep] = lvl
 			show(sweep, lvl)
 		end
-		sweep = sweep % MARK_CAPACITY + 1
+		sweep = sweep % markCapacity + 1
 	end
+end
+
+local function applyCapacity(nextCap: number)
+	if nextCap == markCapacity then
+		return
+	end
+	if nextCap < #marks then
+		for slot = nextCap + 1, #marks do
+			local p = marks[slot]
+			if p then
+				p:Destroy()
+			end
+			marks[slot] = nil
+			faces[slot] = nil
+			born[slot] = nil
+			level[slot] = nil
+			slotScale[slot] = nil
+		end
+	end
+	markCapacity = nextCap
+	for slot = 1, #marks do
+		show(slot, 0)
+		level[slot] = 0
+	end
+	count, head, sweep = 0, 1, 1
 end
 
 -- The map's dust (`look`), or none.
@@ -444,6 +475,9 @@ function Tracks.init(effects: Instance)
 	task.spawn(function()
 		printContent = MeshData.namedImage(PRINT_IMAGE)
 		printFace = if printContent then "textured" else "flat"
+	end)
+	PerfTier.onChange(function(budget)
+		applyCapacity(budget.trackMarks)
 	end)
 	RunService.RenderStepped:Connect(step)
 end

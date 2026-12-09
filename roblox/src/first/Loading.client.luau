@@ -19,18 +19,16 @@ ReplicatedFirst:RemoveDefaultLoadingScreen()
 -- The sweep's period and the share of the track the sweeping bar spans (`boot-sweep`).
 local SWEEP_SECONDS = 1.4
 local SWEEP_WIDTH = 0.38
--- The sky's fade (`transition: opacity 0.25s`).
-local FADE_SECONDS = 0.25
+-- The sky's fade (`transition: opacity 0.25s`, snappier so the player enters promptly).
+local FADE_SECONDS = 0.18
 -- The longest the view waits on the client's downloads once the world is ready: past
 -- it the game shows anyway, so a slow asset never locks a player out.
 local PRELOAD_LIMIT = 45
--- The meshes and textures are built on the server (EditableMesh and EditableImage
--- data-model content) and reach a client as opaque content no call can ask about, a
--- few hundred requests that join ContentProvider's queue as the parts replicate (about
--- 560 for Pine Village, drained at about 100 a second in Studio). They are in once the
--- queue has stayed empty this long; the first requests join it within the grace.
-local SETTLED_SECONDS = 0.5
-local QUEUE_GRACE_SECONDS = 2
+-- Once WorldReady replicates, queued asset downloads join ContentProvider's queue within
+-- a brief grace; once drained (or already cached on warm visits), finish promptly instead
+-- of idling for 2.5 seconds.
+local SETTLED_SECONDS = 0.15
+local QUEUE_GRACE_SECONDS = 0.35
 -- The share of the bar the server's build fills; the downloads fill the rest.
 local BUILD_SHARE = 0.6
 

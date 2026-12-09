@@ -389,7 +389,9 @@ GLOBALS.buffer = buffer
 
 -- A group's index module and its bytes, read back from the binary model the exporter
 -- wrote (build/meshes/<name>.rbxm: a Folder of pages, each a binary string attribute).
-local MESHES = `{ROOT}/src/shared/Meshes`
+local MESHES = if fs.isDir(`{ROOT}/src/meshes`)
+	then `{ROOT}/src/meshes`
+	else `{ROOT}/src/shared/Meshes`
 local MESH_BYTES = `{ROOT}/build/meshes`
 
 local function meshGroup(name: string): (any, string)
@@ -1753,6 +1755,139 @@ test("a wreck's paint chars to dark, greyed steel as it ages", function()
 	check(total / 300 < 0.15, "aged char is dark")
 	local back = WreckPaint.toColor3(WreckPaint.toLinear(roblox.Color3.fromRGB(200, 100, 50)))
 	near(back.R * 255, 200, 0.01, "sRGB round trip")
+end)
+
+-- PerfTier & Look symmetry ----------------------------------------------------------
+
+test("PerfTier chooses lighter starting budgets for handheld and low-slider devices", function()
+	local PerfTier = shared("PerfTier")
+	check(PerfTier.initialAuto(false, 0) == "high", "desktop automatic starts high")
+	check(PerfTier.initialAuto(false, 8) == "high", "desktop high slider starts high")
+	check(PerfTier.initialAuto(false, 2) == "medium", "desktop low slider starts medium")
+	check(PerfTier.initialAuto(true, 0) == "medium", "touch-only handheld starts medium")
+	check(PerfTier.initialAuto(true, 2) == "low", "touch-only handheld with low slider starts low")
+
+	local high = PerfTier.budget("high")
+	local medium = PerfTier.budget("medium")
+	local low = PerfTier.budget("low")
+	check(
+		high.particles > medium.particles and medium.particles > low.particles,
+		"particles scale down"
+	)
+	check(
+		high.trackMarks > medium.trackMarks and medium.trackMarks > low.trackMarks,
+		"track marks scale down"
+	)
+	check(
+		high.maxBlastRigs > medium.maxBlastRigs and medium.maxBlastRigs > low.maxBlastRigs,
+		"blast rigs scale down"
+	)
+	check(
+		high.blastScorchLayers >= medium.blastScorchLayers
+			and medium.blastScorchLayers >= low.blastScorchLayers,
+		"scorch overdraw scales down"
+	)
+	check(high.maxChips > medium.maxChips and medium.maxChips > low.maxChips, "chips scale down")
+	check(
+		high.maxLeaves > medium.maxLeaves and medium.maxLeaves > low.maxLeaves,
+		"leaves scale down"
+	)
+	check(
+		high.sceneryTuftDensity > medium.sceneryTuftDensity
+			and medium.sceneryTuftDensity > low.sceneryTuftDensity,
+		"tuft density scales down"
+	)
+	check(high.wreckChar and not medium.wreckChar and not low.wreckChar, "wreck char only on high")
+	check(high.blastLights and not low.blastLights, "blast lights dropped on low")
+	check(high.dialogBlur and not low.dialogBlur, "dialog blur dropped on low")
+end)
+
+test("PerfTier auto hysteresis resists single spikes and avoids oscillation", function()
+	local PerfTier = shared("PerfTier")
+	local tier, slow, fast, cooldown = "high", 0, 0, 0
+	-- Single slow window does not drop tier yet.
+	tier, slow, fast, cooldown = PerfTier.stepAuto(tier, 35, slow, fast, cooldown, 3)
+	check(tier == "high" and slow == 1, "one slow window holds tier")
+	-- Second consecutive slow window steps down to medium with cooldown.
+	tier, slow, fast, cooldown = PerfTier.stepAuto(tier, 35, slow, fast, cooldown, 3)
+	check(tier == "medium" and cooldown > 0, "two slow windows step down")
+	-- Cooldown blocks immediate re-stepping even on fast or slow windows.
+	for _ = 1, 5 do
+		tier, slow, fast, cooldown = PerfTier.stepAuto(tier, 14, slow, fast, cooldown, 3)
+	end
+	check(tier == "medium", "cooldown holds tier steady")
+	-- Once cooldown expires, sustained fast frames step back up.
+	for _ = 1, 3 do
+		tier, slow, fast, cooldown = PerfTier.stepAuto(tier, 14, slow, fast, cooldown, 3)
+	end
+	check(tier == "high", "sustained fast windows step back up after cooldown")
+end)
+
+test("PerfTier scenery thinning keeps trees and thins distant tufts deterministically", function()
+	local PerfTier = shared("PerfTier")
+	for i = 1, 50 do
+		check(PerfTier.shouldKeepScenery(200, 200, i, false, 0.15), "trees always stay")
+		check(not PerfTier.shouldKeepScenery(150, 0, i, true, 0.45), "far tufts dropped on medium")
+		check(not PerfTier.shouldKeepScenery(80, 0, i, true, 0.15), "mid tufts dropped on low")
+		local a = PerfTier.shouldKeepScenery(50, 40, i, true, 0.45)
+		local b = PerfTier.shouldKeepScenery(50, 40, i, true, 0.45)
+		check(a == b, "thinning decision is deterministic")
+	end
+	local keptNearHigh, keptNearMed, keptFarHigh = 0, 0, 0
+	for i = 1, 1000 do
+		if PerfTier.shouldKeepScenery(30, 30, i, true, 1.0) then
+			keptNearHigh += 1
+		end
+		if PerfTier.shouldKeepScenery(30, 30, i, true, 0.45) then
+			keptNearMed += 1
+		end
+		if PerfTier.shouldKeepScenery(160, 0, i, true, 1.0) then
+			keptFarHigh += 1
+		end
+	end
+	check(
+		keptNearHigh > 520 and keptNearHigh < 680,
+		`high near tufts ~60% (got {keptNearHigh}/1000)`
+	)
+	check(
+		keptNearMed > 210 and keptNearMed < 340,
+		`medium near tufts ~27% (got {keptNearMed}/1000)`
+	)
+	check(keptFarHigh > 30 and keptFarHigh < 100, `high far tufts ~6% (got {keptFarHigh}/1000)`)
+end)
+
+test("Look.skyFace symmetry matches direct skyColor pixel for pixel", function()
+	local Look = shared("Look")
+	local size = 16
+	for _, kind in { "up", "down", "side" } do
+		local pixels = Look.skyFace("Village", kind, size)
+		for row = 0, size - 1 do
+			local v = (row + 0.5) / size * 2 - 1
+			for col = 0, size - 1 do
+				local u = (col + 0.5) / size * 2 - 1
+				local reach = math.sqrt(1 + u * u + v * v)
+				local up = if kind == "up"
+					then 1 / reach
+					elseif kind == "side" then -v / reach
+					else -1
+				local want = Look.skyColor("Village", up)
+				local at = (row * size + col) * 4
+				check(
+					buffer.readu8(pixels, at) == math.round(want.R * 255),
+					`{kind} R ({row},{col})`
+				)
+				check(
+					buffer.readu8(pixels, at + 1) == math.round(want.G * 255),
+					`{kind} G ({row},{col})`
+				)
+				check(
+					buffer.readu8(pixels, at + 2) == math.round(want.B * 255),
+					`{kind} B ({row},{col})`
+				)
+				check(buffer.readu8(pixels, at + 3) == 255, `{kind} A ({row},{col})`)
+			end
+		end
+	end
 end)
 
 -- Run ------------------------------------------------------------------------------

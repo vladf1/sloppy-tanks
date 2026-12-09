@@ -7,7 +7,16 @@ local Config = require(script.Parent.Config)
 local Driving = require(script.Parent.Driving)
 local MeshData = require(script.Parent.MeshData)
 local TankGeometry = require(script.Parent.TankGeometry)
-local TankMeshes = require(script.Parent.Meshes.Tanks).models :: any
+local tankMeshesCache: any = nil
+
+local function tankMeshes(): any
+	if tankMeshesCache == nil then
+		local folder = MeshData.meshesFolder()
+		local mod = folder and folder:FindFirstChild("Tanks")
+		tankMeshesCache = if mod then (require(mod :: ModuleScript) :: any).models else false
+	end
+	return if tankMeshesCache then tankMeshesCache else nil
+end
 
 local M = Config.M
 local TankModel = {}
@@ -33,7 +42,8 @@ end
 -- Where the original's muzzle sits in its model, turret straight ahead (studs; the
 -- exported frames carry the vehicle's scale).
 local function originalMuzzle(vehicleId: string, teamIndex: number): Vector3?
-	local model = TankMeshes[vehicleId] and TankMeshes[vehicleId][teamIndex]
+	local meshes = tankMeshes()
+	local model = meshes and meshes[vehicleId] and meshes[vehicleId][teamIndex]
 	local index = model and MeshData.find(model, "muzzle")
 	if not index then
 		return nil

@@ -211,25 +211,38 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 
 	local shown: { [string]: any } = {}
 	local function update(state: ScoreState)
+		local limit = math.max(1, state.limit)
 		for team, plate in plates do
 			local score = state.scores[team] or 0
-			if shown["score" .. team] ~= score then
-				shown["score" .. team] = score
+			local scoreKey = "score" .. team
+			local scoreChanged = shown[scoreKey] ~= score
+			if scoreChanged then
+				shown[scoreKey] = score
 				plate.score.Text = tostring(score)
 			end
 			local yours = state.yourTeam == team
-			plate.gold.Visible = yours
-			plate.tab.Visible = yours
-			local share = math.clamp(score / math.max(1, state.limit), 0, 1)
-			plate.track.BackgroundColor3 = if yours then hex(0x1a1200) else hex(0x0a1428)
-			plate.track.BackgroundTransparency = if yours then 1 - 0.54 else 1 - 0.33
-			local ink = if yours then HudKit.GOLD_HOT else HudKit.WHITE
-			plate.fill.BackgroundColor3 = ink
-			plate.fill.Size = UDim2.fromScale(share, 1)
-			plate.glow.BackgroundColor3 = ink
-			-- The glow is the fill grown 1.5 px all round, so a side with no kills yet
-			-- still shows it as a dot at the clock's end of its hairline.
-			plate.glow.Size = UDim2.new(share, 3, 1, 3)
+			local yoursKey = "yours" .. team
+			if shown[yoursKey] ~= yours then
+				shown[yoursKey] = yours
+				plate.gold.Visible = yours
+				plate.tab.Visible = yours
+				plate.track.BackgroundColor3 = if yours then hex(0x1a1200) else hex(0x0a1428)
+				plate.track.BackgroundTransparency = if yours then 1 - 0.54 else 1 - 0.33
+				local ink = if yours then HudKit.GOLD_HOT else HudKit.WHITE
+				plate.fill.BackgroundColor3 = ink
+				plate.glow.BackgroundColor3 = ink
+			end
+			if scoreChanged or shown.limit ~= limit then
+				local share = math.clamp(score / limit, 0, 1)
+				plate.fill.Size = UDim2.fromScale(share, 1)
+				-- The glow is the fill grown 1.5 px all round, so a side with no kills yet
+				-- still shows it as a dot at the clock's end of its hairline.
+				plate.glow.Size = UDim2.new(share, 3, 1, 3)
+			end
+		end
+		if shown.limit ~= limit then
+			shown.limit = limit
+			objective.Text = "FIRST TO " .. state.limit
 		end
 		if shown.clock ~= state.clock or shown.overtime ~= state.overtime then
 			shown.clock, shown.overtime = state.clock, state.overtime
@@ -237,10 +250,6 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 			time.Text = if state.overtime then "NEXT KILL" else state.clock
 			HudKit.setTextSize(time, if state.overtime then 22 else 30)
 			time.TextColor3 = if state.overtime then hex(0xff8a96) else HudKit.WHITE
-		end
-		local goal = "FIRST TO " .. state.limit
-		if objective.Text ~= goal then
-			objective.Text = goal
 		end
 	end
 	return bar, update

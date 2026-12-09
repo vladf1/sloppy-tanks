@@ -7,10 +7,31 @@
 -- by tank id and players the crew livery, as the original shows them.
 
 local MeshData = require(script.Parent.MeshData)
-local TankMeshes = require(script.Parent.Meshes.Tanks) :: MeshData.Group
 local TankModel = require(script.Parent.TankModel)
 
 local TankVisuals = {}
+local tankMeshesCache: MeshData.Group? = nil
+
+local function tankMeshes(): MeshData.Group
+	if not tankMeshesCache then
+		local folder = MeshData.meshesFolder()
+		if not folder then
+			error("MeshIndexes folder is missing")
+		end
+		tankMeshesCache = require(folder:WaitForChild("Tanks") :: ModuleScript) :: any
+	end
+	return tankMeshesCache :: MeshData.Group
+end
+
+-- Stand-in parts that keep physics, hitboxes, the turret joint or the muzzle attachment.
+-- Purely decorative stand-ins (`Body`, `Deck`, `Glacis`, `Track`, `TeamBand`, `Hatch`)
+-- are destroyed once the tank is dressed so they never stay in the moving assembly.
+local KEEP_STANDINS: { [string]: boolean } = {
+	Hull = true,
+	Hitbox = true,
+	Turret = true,
+	Barrel = true,
+}
 
 local BOT_LIVERIES = { "livery-0", "livery-1", "livery-2" }
 local CREW_LIVERY = "livery-crew"
@@ -19,7 +40,7 @@ local CREW_LIVERY = "livery-crew"
 -- yields. Until it finishes tanks keep their stand-in parts.
 function TankVisuals.prepare(folder: Instance?)
 	local started = os.clock()
-	MeshData.prepare(TankMeshes)
+	MeshData.prepare(tankMeshes())
 	print(string.format("TankVisuals: tank meshes ready in %.1f s", os.clock() - started))
 	if folder then
 		for _, model in folder:GetChildren() do
@@ -75,9 +96,10 @@ function TankVisuals.dress(model: Model): boolean
 	local hull = model.PrimaryPart
 	local turret = model:FindFirstChild("Turret") :: BasePart?
 	local joint = hull and hull:FindFirstChild("TurretJoint") :: Motor6D?
-	local kinds = TankMeshes.models[vehicleId]
+	local meshes = tankMeshes()
+	local kinds = meshes.models[vehicleId]
 	local meshModel = kinds and kinds[teamIndex] :: MeshData.Model?
-	if not hull or not turret or not joint or not meshModel or not MeshData.ready(TankMeshes) then
+	if not hull or not turret or not joint or not meshModel or not MeshData.ready(meshes) then
 		return false
 	end
 	local standIns = {}
@@ -100,7 +122,7 @@ function TankVisuals.dress(model: Model): boolean
 		local onTurret = underTurret(meshModel, index)
 		local anchor = if onTurret then turret else hull
 		for _, chunk in piece.chunks do
-			local part, center = MeshData.part(TankMeshes, chunk)
+			local part, center = MeshData.part(meshes, chunk)
 			if not part then
 				continue
 			end
@@ -116,7 +138,12 @@ function TankVisuals.dress(model: Model): boolean
 		end
 	end
 	for _, part in standIns do
-		part.Transparency = 1
+		if KEEP_STANDINS[part.Name] then
+			part.Transparency = 1
+			part.CastShadow = false
+		else
+			part:Destroy()
+		end
 	end
 	return true
 end

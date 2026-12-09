@@ -217,7 +217,7 @@ local standing: { [any]: Standing } = setmetatable({}, { __mode = "k" }) :: any
 local ruins: { [any]: { BasePart } } = setmetatable({}, { __mode = "k" }) :: any
 
 local function module(prefix: string, mapId: string): ModuleScript?
-	local meshes = Shared:FindFirstChild("Meshes")
+	local meshes = MeshData.meshesFolder()
 	local found = meshes and meshes:FindFirstChild(prefix .. "_" .. mapId)
 	return if found and found:IsA("ModuleScript") then found else nil
 end
@@ -670,6 +670,10 @@ local function reveal(state: Standing)
 	for _, parts in state.pieces or {} do
 		for _, part in parts do
 			part.Transparency = part:GetAttribute("Shown") :: number? or 0
+			local shownShadow = part:GetAttribute("ShownShadow")
+			if shownShadow ~= nil then
+				part.CastShadow = shownShadow == true
+			end
 		end
 	end
 	for _, child in state.model:GetDescendants() do
@@ -717,27 +721,34 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 	}
 	standing[cover] = current
 	local started = os.clock()
-	-- Every body at once: a body building from the place's bytes mostly waits on Roblox.
 	local pieces: { [number]: { BasePart } } = {}
-	local pending = #data.bodies + 1
-	local me = coroutine.running()
-	local function built()
-		pending -= 1
-		if pending == 0 then
-			task.defer(me)
-		end
-	end
-	task.spawn(function()
+	if MeshData.ready(group) then
 		pieces[0] = cloneBody(group, data.ruin, frame)
-		built()
-	end)
-	for body, info in data.bodies do
-		task.spawn(function()
+		for body, info in data.bodies do
 			pieces[body] = cloneBody(group, info.chunks, frame)
+		end
+	else
+		-- Every body at once: a body building from the place's bytes mostly waits on Roblox.
+		local pending = #data.bodies + 1
+		local me = coroutine.running()
+		local function built()
+			pending -= 1
+			if pending == 0 then
+				task.defer(me)
+			end
+		end
+		task.spawn(function()
+			pieces[0] = cloneBody(group, data.ruin, frame)
 			built()
 		end)
+		for body, info in data.bodies do
+			task.spawn(function()
+				pieces[body] = cloneBody(group, info.chunks, frame)
+				built()
+			end)
+		end
+		coroutine.yield()
 	end
-	coroutine.yield()
 	if standing[cover] ~= current or not model.Parent then
 		for _, parts in pieces do
 			for _, part in parts do
@@ -750,9 +761,11 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 	folder.Name = "Bodies"
 	for _, parts in pieces do
 		for _, part in parts do
-			-- Hidden, a body still reaches the clients with its mesh.
+			-- Hidden, a body still reaches the clients with its mesh, without shadow cost.
 			part:SetAttribute("Shown", part.Transparency)
+			part:SetAttribute("ShownShadow", part.CastShadow)
 			part.Transparency = 1
+			part.CastShadow = false
 			part.Parent = folder
 		end
 	end

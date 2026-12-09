@@ -20,7 +20,8 @@ local MapVisuals = {}
 local preparing: { [string]: boolean } = {}
 
 local function group(kind: string, mapId: string): MeshData.Group?
-	local module = Shared.Meshes:FindFirstChild(kind .. "_" .. mapId)
+	local meshes = MeshData.meshesFolder()
+	local module = meshes and meshes:FindFirstChild(kind .. "_" .. mapId)
 	return if module then require(module :: ModuleScript) :: any else nil
 end
 
@@ -66,12 +67,43 @@ function MapVisuals.ready(mapId: string): boolean
 	return (scenery == nil or MeshData.ready(scenery)) and (cover == nil or MeshData.ready(cover))
 end
 
+-- Removes purely decorative stand-ins once the real meshes replace them, and keeps
+-- collision/query volumes invisible with shadows disabled.
 local function hide(container: Instance)
 	for _, child in container:GetDescendants() do
-		if child:IsA("BasePart") or child:IsA("Decal") then
-			(child :: any).Transparency = 1
+		if child:IsA("BasePart") then
+			if not child.CanCollide and not child.CanQuery then
+				child:Destroy()
+			else
+				child.Transparency = 1
+				child.CastShadow = false
+			end
+		elseif child:IsA("Decal") then
+			child:Destroy()
 		end
 	end
+end
+
+-- Flat ground slabs and backdrop cells completely outside this reach from the arena
+-- centre (metres) never cast shadows visible in gameplay.
+local SCENERY_SHADOW_REACH = 110
+local FLAT_SCENERY_HEIGHT = 1.0
+
+local function sceneryCastsShadow(meshes: MeshData.Group, chunkId: number): boolean
+	local box = meshes.chunks[chunkId].box
+	if not box then
+		return true
+	end
+	if box[5] <= FLAT_SCENERY_HEIGHT then
+		return false
+	end
+	if math.abs(box[1]) - box[4] * 0.5 > SCENERY_SHADOW_REACH then
+		return false
+	end
+	if math.abs(box[3]) - box[6] * 0.5 > SCENERY_SHADOW_REACH then
+		return false
+	end
+	return true
 end
 
 -- Clones every piece of `model` into `parent`, anchored, placed by `place` (the
@@ -80,7 +112,8 @@ local function clone(
 	meshes: MeshData.Group,
 	model: MeshData.Model,
 	place: CFrame,
-	parent: Instance
+	parent: Instance,
+	cullSceneryShadows: boolean?
 ): { MeshPart }
 	local parts = {}
 	local frames = MeshData.restFrames(model)
@@ -94,11 +127,19 @@ local function clone(
 				part.Anchored = true
 				part.Size *= scale
 				part.CFrame = place * frames[index] * CFrame.new(center * scale)
+				if
+					cullSceneryShadows
+					and part.CastShadow
+					and not sceneryCastsShadow(meshes, chunk)
+				then
+					part.CastShadow = false
+				end
 				-- Named by its piece, which a tree's fall moves or shows on its own; a
 				-- hidden piece (a felled tree's cut) waits unseen.
 				part.Name = piece.name
 				if piece.hidden then
 					part.Transparency = 1
+					part.CastShadow = false
 				end
 				part.Parent = parent
 				table.insert(parts, part)
@@ -108,24 +149,61 @@ local function clone(
 	return parts
 end
 
--- Clones `meshes`' shared variants (the forests' trees, the meadows' tufts and flowers)
--- into `parent` at each of their placements: turned, scaled along the variant's own
--- axes and tinted per chunk as the tree or tuft they stand in for.
-local function placeClones(meshes: MeshData.Group, parent: Instance)
-	for _, variant in meshes.instances or {} do
-		for _, placement in MeshData.placements(meshes, variant.placements) do
-			for k, chunk in variant.chunks do
-				local part, center = MeshData.part(meshes, chunk)
-				if part then
-					part.Anchored = true
-					part.Size *= placement.scale
-					part.CFrame = placement.cframe * CFrame.new(center * placement.scale)
-					part.Color = placement.colors[k]
-					part.Parent = parent
-				end
+-- Publishes `meshes`' shared scenery variants (trees, meadow tufts, flowers) as templates
+-- plus raw placement bytes under ReplicatedStorage.SceneryClones so clients instantiate
+-- them locally, avoiding replicating 12,000+ MeshParts per join and letting slower
+-- devices thin decorative tufts and drop distant shadows.
+local CLONE_PAGE_BYTES = 196608
+local SMALL_VARIANT_HEIGHT = 2.0
+local cloneVersion = 0
+
+local function publishClones(mapId: string, meshes: MeshData.Group)
+	local existing = ReplicatedStorage:FindFirstChild("SceneryClones")
+	if existing then
+		existing:Destroy()
+	end
+	local instances = meshes.instances
+	if not instances or #instances == 0 then
+		return
+	end
+	cloneVersion += 1
+	local root = Instance.new("Folder")
+	root.Name = "SceneryClones"
+	root:SetAttribute("MapId", mapId)
+	root:SetAttribute("Version", cloneVersion)
+	root:SetAttribute("VariantCount", #instances)
+	for index, variant in instances do
+		local holder = Instance.new("Folder")
+		holder.Name = string.format("V%03d", index)
+		local maxHeight = 0
+		for k, chunkId in variant.chunks do
+			local entry = meshes.chunks[chunkId]
+			if entry and entry.box then
+				maxHeight = math.max(maxHeight, entry.box[5])
+			end
+			local part, center = MeshData.part(meshes, chunkId)
+			if part then
+				part.Name = "C" .. k
+				part.Anchored = true
+				part:SetAttribute("Center", center)
+				part.Parent = holder
 			end
 		end
+		holder:SetAttribute("ChunkCount", #variant.chunks)
+		holder:SetAttribute("Small", maxHeight > 0 and maxHeight < SMALL_VARIANT_HEIGHT)
+		local raw = MeshData.chunkBytes(meshes, variant.placements)
+		local total = buffer.len(raw)
+		local pages = math.max(1, math.ceil(total / CLONE_PAGE_BYTES))
+		holder:SetAttribute("PageCount", pages)
+		holder:SetAttribute("ByteLength", total)
+		for page = 1, pages do
+			local offset = (page - 1) * CLONE_PAGE_BYTES
+			local count = math.min(CLONE_PAGE_BYTES, total - offset)
+			holder:SetAttribute("P" .. page, buffer.readstring(raw, offset, count))
+		end
+		holder.Parent = root
 	end
+	root.Parent = ReplicatedStorage
 end
 
 -- A label's canvas row (pixels), stretched over its plane as the original's sheet row
@@ -202,9 +280,9 @@ function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instan
 	local folder = Instance.new("Folder")
 	folder.Name = "Scenery"
 	for _, model in meshes.models do
-		clone(meshes, model, CFrame.identity, folder)
+		clone(meshes, model, CFrame.identity, folder, true)
 	end
-	placeClones(meshes, folder)
+	publishClones(mapId, meshes)
 	paintLabels(meshes.labels or {}, folder)
 	folder.Parent = parent
 	hide(ground)
@@ -238,7 +316,12 @@ function MapVisuals.dressCover(mapId: string, coverId: number, model: Model): bo
 		return false
 	end
 	for _, part in standIns do
-		part.Transparency = 1
+		if not part.CanCollide and not part.CanQuery then
+			part:Destroy()
+		else
+			part.Transparency = 1
+			part.CastShadow = false
+		end
 	end
 	for _, part in parts do
 		part.CollisionGroup = "Cover"
@@ -249,7 +332,8 @@ end
 -- The pickups' drops (Meshes/Pickups): built once with the first map, small enough
 -- to build alongside it.
 local function pickups(): MeshData.Group?
-	local module = Shared.Meshes:FindFirstChild("Pickups")
+	local meshes = MeshData.meshesFolder()
+	local module = meshes and meshes:FindFirstChild("Pickups")
 	return if module then require(module :: ModuleScript) :: any else nil
 end
 
@@ -282,6 +366,7 @@ function MapVisuals.dressPickup(kind: string, model: Model, place: CFrame): bool
 	model:SetAttribute("Dressed", true)
 	for _, part in standIns do
 		part.Transparency = 1
+		part.CastShadow = false
 		part:SetAttribute("StandIn", true)
 	end
 	return true

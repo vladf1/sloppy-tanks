@@ -243,9 +243,15 @@ type Bar = {
 	lift: number,
 	tag: Vector3?,
 	seen: number,
+	shownSize: number,
+	shownWorldY: number,
+	shownEdge: number,
 }
 local bars: { [Model]: Bar } = {}
 local frameNumber = 0
+local lastMouseLocation = Vector2.new(-1, -1)
+local lastOverButtonAt = 0
+local cachedOverButton = false
 
 -- Solid cover footprints, metres: axis-aligned boxes rising from the ground.
 type Footprint = { model: Instance, x: number, z: number, hw: number, hd: number, h: number }
@@ -1081,13 +1087,24 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 			applyFade(bar, fade)
 			local offset = anchor - eye
 			local size = barScale(offset.Magnitude / M, fovY, viewHeight)
-			board.Size = UDim2.fromScale(BOARD.width * size * M, BOARD.height * size * M)
-			board.StudsOffsetWorldSpace = Vector3.new(0, anchor.Y - position.Y, 0)
-			board.StudsOffset = Vector3.new(0, BOARD_CENTER_Y * size * M, 0)
+			if math.abs(size - (bar.shownSize or -1)) > 0.008 then
+				bar.shownSize = size
+				board.Size = UDim2.fromScale(BOARD.width * size * M, BOARD.height * size * M)
+				board.StudsOffset = Vector3.new(0, BOARD_CENTER_Y * size * M, 0)
+			end
+			local worldY = anchor.Y - position.Y
+			if math.abs(worldY - (bar.shownWorldY or -999)) > 0.02 then
+				bar.shownWorldY = worldY
+				board.StudsOffsetWorldSpace = Vector3.new(0, worldY, 0)
+			end
 			-- The edge's band in pixels at the bar's depth.
 			local depth = math.max(offset:Dot(look), 0.1)
 			local pixelsPerStud = viewHeight / (2 * depth * math.tan(fovY / 2))
-			bar.edge.Thickness = BAR_EDGE_BAND * size * M * pixelsPerStud
+			local edgeThickness = BAR_EDGE_BAND * size * M * pixelsPerStud
+			if math.abs(edgeThickness - (bar.shownEdge or -1)) > 0.2 then
+				bar.shownEdge = edgeThickness
+				bar.edge.Thickness = edgeThickness
+			end
 			bar.tag = anchor + up * (bar.lift * size * M)
 		end
 	end
@@ -1180,11 +1197,17 @@ local function updateReticle(camera: Camera, playing: boolean, t: number)
 	showSight(outline, visible)
 	showSight(ink, visible)
 	center.Visible = visible
-	local location = UserInputService:GetMouseLocation()
-	setCursorHidden(visible and not overButton(location))
 	if not visible then
+		setCursorHidden(false)
 		return
 	end
+	local location = UserInputService:GetMouseLocation()
+	if (location - lastMouseLocation).Magnitude > 1 or t - lastOverButtonAt > 0.15 then
+		lastMouseLocation = location
+		lastOverButtonAt = t
+		cachedOverButton = overButton(location)
+	end
+	setCursorHidden(not cachedOverButton)
 	-- The pointer's point on the aiming plane; a ray that misses it keeps the last one.
 	local ray = camera:ViewportPointToRay(location.X, location.Y)
 	if math.abs(ray.Direction.Y) > 1e-4 then

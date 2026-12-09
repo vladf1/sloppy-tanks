@@ -291,10 +291,13 @@ end
 -- Lighting:GetSunDirection() matches the original's: a grid, then a pattern search.
 -- The original sets its sun by direction alone, and Roblox reaches every direction at
 -- least as high above the horizon as its tilt.
-local SUN_GRID_LATITUDE = 5
-local SUN_GRID_CLOCK = 0.25
+-- Coarse-to-fine search over Roblox's ClockTime / GeographicLatitude: 7 × 16 = 112
+-- coarse probes instead of 3,552, followed by pattern refinement (~40 probes), cached
+-- per sun vector so repeated map builds take two property writes.
+local SUN_GRID_LATITUDE = 30
+local SUN_GRID_CLOCK = 1.5
 local SUN_FINEST_CLOCK = 1e-4
-local SUN_MOST_MOVES = 2000
+local SUN_MOST_MOVES = 400
 local sunSettings: { [string]: { clock: number, latitude: number, miss: number } } = {}
 
 local function placeSun(toward: Vector3)
@@ -428,8 +431,9 @@ local TONE_WHITE = 5.0
 local SCENE_MID = 0.18
 local FILMIC_HUE_KEEP = 0.4
 -- ... before its grade, which the ColorCorrectionEffect applies over the whole frame,
--- the sky included. Faces of this many pixels a side hold the gradient smoothly.
-local SKY_FACE_SIZE = 128
+-- the sky included. The sky is a smooth elevation gradient; 64 px a side bilinearly
+-- filters cleanly at a quarter of the memory and build time.
+local SKY_FACE_SIZE = 64
 -- Roblox's Sky faces by property, with the direction through each face's pixel
 -- (`u` across from the left, `v` down from the top, both -1..1) as its elevation's sine:
 -- only the gradient's rise from the horizon matters, so the side faces' azimuths and the
@@ -443,27 +447,42 @@ local SKY_FACES = {
 	SkyboxRightContent = "side",
 }
 
+local TONE_CONTRAST_SHOULDER = TONE_CONTRAST * TONE_SHOULDER
+local FILMIC_MID = SCENE_MID ^ TONE_CONTRAST
+local FILMIC_MID_SHOULDER = SCENE_MID ^ TONE_CONTRAST_SHOULDER
+local FILMIC_WHITE = TONE_WHITE ^ TONE_CONTRAST
+local FILMIC_WHITE_SHOULDER = TONE_WHITE ^ TONE_CONTRAST_SHOULDER
+local FILMIC_B = (FILMIC_WHITE - FILMIC_MID / TONE_MID)
+	/ (FILMIC_WHITE_SHOULDER - FILMIC_MID_SHOULDER)
+local FILMIC_C = FILMIC_WHITE - FILMIC_WHITE_SHOULDER * FILMIC_B
+
 local function filmicCurve(x: number): number
 	if x <= 0 then
 		return 0
 	end
-	local mid = SCENE_MID ^ TONE_CONTRAST
-	local midShoulder = SCENE_MID ^ (TONE_CONTRAST * TONE_SHOULDER)
-	local white = TONE_WHITE ^ TONE_CONTRAST
-	local whiteShoulder = TONE_WHITE ^ (TONE_CONTRAST * TONE_SHOULDER)
-	local b = (white - mid / TONE_MID) / (whiteShoulder - midShoulder)
-	local c = white - whiteShoulder * b
-	return math.min(x ^ TONE_CONTRAST / (x ^ (TONE_CONTRAST * TONE_SHOULDER) * b + c), 1)
+	return math.min(x ^ TONE_CONTRAST / (x ^ TONE_CONTRAST_SHOULDER * FILMIC_B + FILMIC_C), 1)
 end
 
--- The original's sky `up` (the sine of the elevation; below the horizon its horizon
--- colour) on its display, before the grade.
-function Look.skyColor(mapId: string, up: number): Color3
-	local theme = THEMES[mapId] or VILLAGE
-	local towardHorizon = (1 - math.clamp(up, 0, 1)) ^ SKY_HORIZON_EXPONENT
+-- Pre-decoded linear zenith and horizon delta per theme, avoiding repeated hex decoding
+-- inside skyFace's pixel loops.
+type SkyColors = { zenith: Vector3, span: Vector3, exposure: number }
+local skyColorsCache: { [Theme]: SkyColors } = {}
+
+local function skyColorsOf(theme: Theme): SkyColors
+	local cached = skyColorsCache[theme]
+	if cached then
+		return cached
+	end
 	local zenith = linear(theme.zenith, theme.skyIntensity)
-	local scene = (zenith + (linear(theme.horizon, theme.skyIntensity) - zenith) * towardHorizon)
-		* theme.exposure
+	local horizon = linear(theme.horizon, theme.skyIntensity)
+	cached = { zenith = zenith, span = horizon - zenith, exposure = theme.exposure }
+	skyColorsCache[theme] = cached
+	return cached
+end
+
+local function skyColorFrom(colors: SkyColors, up: number): Color3
+	local towardHorizon = (1 - math.clamp(up, 0, 1)) ^ SKY_HORIZON_EXPONENT
+	local scene = (colors.zenith + colors.span * towardHorizon) * colors.exposure
 	-- `filmic`: the curve per channel, part of the way toward the brightest channel's
 	-- curve with the others keeping their ratio (the sky is never hot enough to bleach).
 	local peak = math.max(scene.X, scene.Y, scene.Z)
@@ -472,21 +491,85 @@ function Look.skyColor(mapId: string, up: number): Color3
 	return color(toned + (kept - toned) * FILMIC_HUE_KEEP)
 end
 
+-- The original's sky `up` (the sine of the elevation; below the horizon its horizon
+-- colour) on its display, before the grade.
+function Look.skyColor(mapId: string, up: number): Color3
+	return skyColorFrom(skyColorsOf(THEMES[mapId] or VILLAGE), up)
+end
+
+local function writePixel(pixels: buffer, at: number, r: number, g: number, b: number)
+	buffer.writeu8(pixels, at, r)
+	buffer.writeu8(pixels, at + 1, g)
+	buffer.writeu8(pixels, at + 2, b)
+	buffer.writeu8(pixels, at + 3, 255)
+end
+
 -- One Sky face (`kind` "up", "down" or "side") as RGBA bytes, rows from the top.
+-- Exploits face symmetry and constant below-horizon rows to cut pixel evaluations by ~10x.
 function Look.skyFace(mapId: string, kind: string, size: number): buffer
 	local pixels = buffer.create(size * size * 4)
-	for row = 0, size - 1 do
+	local colors = skyColorsOf(THEMES[mapId] or VILLAGE)
+	if kind == "down" then
+		local sky = skyColorFrom(colors, -1)
+		local r, g, b = math.round(sky.R * 255), math.round(sky.G * 255), math.round(sky.B * 255)
+		for i = 0, size * size - 1 do
+			writePixel(pixels, i * 4, r, g, b)
+		end
+		return pixels
+	end
+	local halfCol = math.ceil(size / 2)
+	if kind == "side" then
+		local horizon = skyColorFrom(colors, 0)
+		local hr, hg, hb =
+			math.round(horizon.R * 255), math.round(horizon.G * 255), math.round(horizon.B * 255)
+		for row = 0, size - 1 do
+			local v = (row + 0.5) / size * 2 - 1
+			local rowBase = row * size
+			if v >= 0 then
+				for column = 0, size - 1 do
+					writePixel(pixels, (rowBase + column) * 4, hr, hg, hb)
+				end
+			else
+				local v2 = 1 + v * v
+				for column = 0, halfCol - 1 do
+					local u = (column + 0.5) / size * 2 - 1
+					local up = -v / math.sqrt(v2 + u * u)
+					local sky = skyColorFrom(colors, up)
+					local r, g, b =
+						math.round(sky.R * 255), math.round(sky.G * 255), math.round(sky.B * 255)
+					writePixel(pixels, (rowBase + column) * 4, r, g, b)
+					local mirror = size - 1 - column
+					if mirror ~= column then
+						writePixel(pixels, (rowBase + mirror) * 4, r, g, b)
+					end
+				end
+			end
+		end
+		return pixels
+	end
+	-- "up": 4-way symmetric across horizontal and vertical midlines.
+	local halfRow = math.ceil(size / 2)
+	for row = 0, halfRow - 1 do
 		local v = (row + 0.5) / size * 2 - 1
-		for column = 0, size - 1 do
+		local v2 = 1 + v * v
+		local mirrorRow = size - 1 - row
+		for column = 0, halfCol - 1 do
 			local u = (column + 0.5) / size * 2 - 1
-			local reach = math.sqrt(1 + u * u + v * v)
-			local up = if kind == "up" then 1 / reach elseif kind == "side" then -v / reach else -1
-			local sky = Look.skyColor(mapId, up)
-			local at = (row * size + column) * 4
-			buffer.writeu8(pixels, at, math.round(sky.R * 255))
-			buffer.writeu8(pixels, at + 1, math.round(sky.G * 255))
-			buffer.writeu8(pixels, at + 2, math.round(sky.B * 255))
-			buffer.writeu8(pixels, at + 3, 255)
+			local up = 1 / math.sqrt(v2 + u * u)
+			local sky = skyColorFrom(colors, up)
+			local r, g, b =
+				math.round(sky.R * 255), math.round(sky.G * 255), math.round(sky.B * 255)
+			local mirrorCol = size - 1 - column
+			writePixel(pixels, (row * size + column) * 4, r, g, b)
+			if mirrorCol ~= column then
+				writePixel(pixels, (row * size + mirrorCol) * 4, r, g, b)
+			end
+			if mirrorRow ~= row then
+				writePixel(pixels, (mirrorRow * size + column) * 4, r, g, b)
+				if mirrorCol ~= column then
+					writePixel(pixels, (mirrorRow * size + mirrorCol) * 4, r, g, b)
+				end
+			end
 		end
 	end
 	return pixels

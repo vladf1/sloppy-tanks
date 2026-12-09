@@ -855,21 +855,28 @@ function HudPanel.build(parent: Instance): Panel
 	local shown: { [string]: any } = {}
 	local function update(state: PanelState)
 		local cockpit = state.compass ~= nil
-		plate.Visible = not cockpit
-		cockpitPlate.Visible = cockpit
-		compass.Visible = cockpit
-		frame.Size = UDim2.fromOffset(if cockpit then cockpitSize.X else size.X, size.Y)
+		if shown.cockpit ~= cockpit then
+			shown.cockpit = cockpit
+			plate.Visible = not cockpit
+			cockpitPlate.Visible = cockpit
+			compass.Visible = cockpit
+			frame.Size = UDim2.fromOffset(if cockpit then cockpitSize.X else size.X, size.Y)
+		end
 		if state.compass then
 			turnCompass(state.compass)
 		end
 		local ratio = math.clamp(state.hp / math.max(1, state.maxHp), 0, 1)
 		local ramp = HudKit.hullRamp(ratio)
 		local tone = HudKit.hullTone(ratio)
-		wash.BackgroundTransparency = 0
-		wash.BackgroundColor3 = if tone == "critical"
+		local washColor = if tone == "critical"
 			then hex(0xff2a40)
 			elseif tone == "damaged" then hex(0xff8a2a)
 			else HudKit.teamColor(state.team)
+		if shown.washColor ~= washColor then
+			shown.washColor = washColor
+			wash.BackgroundTransparency = 0
+			wash.BackgroundColor3 = washColor
+		end
 		if shown.vehicle ~= state.vehicle then
 			shown.vehicle = state.vehicle
 			vehicleName.Text = string.upper(state.vehicle)
@@ -885,40 +892,59 @@ function HudPanel.build(parent: Instance): Panel
 		end
 
 		local isCritical = state.playing and ratio < HudPanel.CRITICAL_HULL
-		local beat = 0.5 - 0.5 * math.cos(state.now / 1.6 * 2 * math.pi)
-		critical.Visible = isCritical
-		critical.BackgroundTransparency = 1 - (0.06 + 0.14 * beat)
+		if shown.isCritical ~= isCritical then
+			shown.isCritical = isCritical
+			critical.Visible = isCritical
+		end
+		if isCritical then
+			local beat = 0.5 - 0.5 * math.cos(state.now / 1.6 * 2 * math.pi)
+			critical.BackgroundTransparency = 1 - (0.06 + 0.14 * beat)
+		end
 
-		HudIcons.tint(hullIcon, ramp)
 		local hp = tostring(math.max(0, math.ceil(state.hp)))
 		if number.Text ~= hp then
 			number.Text = hp
+			local maxLeft = numberLeft + numberWidth(hp) + READOUT_MAX_GAP
+			local maxPlace = maximumShadow.Position
+			if maxPlace.X.Offset ~= maxLeft then
+				maximumShadow.Position = UDim2.fromOffset(maxLeft, maxPlace.Y.Offset)
+			end
 		end
 		local maxText = "/ " .. tostring(math.floor(state.maxHp + 0.5))
 		if maximum.Text ~= maxText then
 			maximum.Text = maxText
-		end
-		local maxLeft = numberLeft + numberWidth(hp) + READOUT_MAX_GAP
-		local maxPlace = maximumShadow.Position
-		if maxPlace.X.Offset ~= maxLeft then
-			maximumShadow.Position = UDim2.fromOffset(maxLeft, maxPlace.Y.Offset)
 		end
 		local ink = if tone == "healthy" then HudKit.WHITE else HudKit.mix(HudKit.WHITE, ramp, 0.72)
 		if tone == "critical" and state.playing then
 			local flare = 0.5 - 0.5 * math.cos(state.now / 0.9 * 2 * math.pi)
 			ink = HudKit.mix(ink, HudKit.WHITE, flare)
 		end
-		number.TextColor3 = ink
+		if shown.ink ~= ink then
+			shown.ink = ink
+			number.TextColor3 = ink
+		end
 
-		fill.Size = UDim2.fromScale(ratio, 1)
-		fill.Visible = ratio > 0
-		fillGlow.Size = UDim2.new(ratio, 4, 1, 4)
-		fillGlow.Visible = ratio > 0
-		fillGlow.BackgroundColor3 = ramp
-		ghost.Size = UDim2.fromScale(math.clamp(state.ghost, 0, 1), 1)
-		ghost.Visible = state.ghost > ratio
+		if shown.ratio ~= ratio then
+			shown.ratio = ratio
+			fill.Size = UDim2.fromScale(ratio, 1)
+			fill.Visible = ratio > 0
+			fillGlow.Size = UDim2.new(ratio, 4, 1, 4)
+			fillGlow.Visible = ratio > 0
+		end
+		local ghostClamped = math.clamp(state.ghost, 0, 1)
+		local ghostShown = state.ghost > ratio
+		if shown.ghostShown ~= ghostShown then
+			shown.ghostShown = ghostShown
+			ghost.Visible = ghostShown
+		end
+		if ghostShown and shown.ghost ~= ghostClamped then
+			shown.ghost = ghostClamped
+			ghost.Size = UDim2.fromScale(ghostClamped, 1)
+		end
 		if shown.ramp ~= ramp then
 			shown.ramp = ramp
+			HudIcons.tint(hullIcon, ramp)
+			fillGlow.BackgroundColor3 = ramp
 			fillGradient.Color = HudKit.colors({
 				{ 0, HudKit.mix(HudKit.WHITE, ramp, 0.4) },
 				{ 0.45, ramp },
@@ -935,20 +961,28 @@ function HudPanel.build(parent: Instance): Panel
 
 		local total = Config.Mine.cooldownSeconds
 		local cooling = state.mineCooldown > 0
-		local armed = if cooling
-			then 1 - state.mineCooldown / math.max(total, state.mineCooldown)
-			else 1
-		socket.BackgroundColor3 = if cooling then hex(0x050d1c) else hex(0x081427)
-		socketFace.Visible = not cooling
-		armedFill.Size = UDim2.fromScale(1, math.clamp(armed, 0, 1))
-		armedFill.BackgroundTransparency = if cooling then 0.85 else 0.88
-		mineStripe.Visible = not cooling
-		mineIcon.Visible = not cooling
-		mineSeconds.Visible = cooling
-		if cooling then
-			mineSeconds.Text = tostring(math.ceil(state.mineCooldown))
+		if shown.cooling ~= cooling then
+			shown.cooling = cooling
+			socket.BackgroundColor3 = if cooling then hex(0x050d1c) else hex(0x081427)
+			socketFace.Visible = not cooling
+			armedFill.BackgroundTransparency = if cooling then 0.85 else 0.88
+			mineStripe.Visible = not cooling
+			mineIcon.Visible = not cooling
+			mineSeconds.Visible = cooling
+			keyShade.Visible = cooling
+			if not cooling then
+				armedFill.Size = UDim2.fromScale(1, 1)
+			end
 		end
-		keyShade.Visible = cooling
+		if cooling then
+			local armed =
+				math.clamp(1 - state.mineCooldown / math.max(total, state.mineCooldown), 0, 1)
+			armedFill.Size = UDim2.fromScale(1, armed)
+			local secs = tostring(math.ceil(state.mineCooldown))
+			if mineSeconds.Text ~= secs then
+				mineSeconds.Text = secs
+			end
+		end
 
 		local active = {}
 		for _, effect in state.effects do
@@ -956,7 +990,10 @@ function HudPanel.build(parent: Instance): Panel
 		end
 		for kind, tab in tabFor do
 			local effect = active[kind]
-			tab.frame.Visible = effect ~= nil
+			local visible = effect ~= nil
+			if tab.frame.Visible ~= visible then
+				tab.frame.Visible = visible
+			end
 			if effect then
 				if tab.name.Text ~= effect.name then
 					tab.name.Text = effect.name
@@ -964,14 +1001,20 @@ function HudPanel.build(parent: Instance): Panel
 				if tab.detail.Text ~= effect.detail then
 					tab.detail.Text = effect.detail
 				end
-				tab.detail.Visible = effect.detail ~= ""
+				local detailVisible = effect.detail ~= ""
+				if tab.detail.Visible ~= detailVisible then
+					tab.detail.Visible = detailVisible
+				end
 				tab.setShare(effect.share)
 				tab.foot.Size = UDim2.fromScale(math.clamp(effect.share, 0, 1), 1)
 			end
 		end
 
-		noticeHolder.Visible = state.now < noticeUntil
-		if noticeHolder.Visible then
+		local noticeVisible = state.now < noticeUntil
+		if noticeHolder.Visible ~= noticeVisible then
+			noticeHolder.Visible = noticeVisible
+		end
+		if noticeVisible then
 			local bounds = noticeText.TextBounds
 			noticeHolder.Size = UDim2.fromOffset(bounds.X + 23, bounds.Y + 14)
 		end

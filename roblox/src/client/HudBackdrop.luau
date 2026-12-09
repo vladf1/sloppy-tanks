@@ -5,7 +5,10 @@
 -- the respawn card (respawn.rs `card`). Shapes Roblox's GUI cannot draw are pictures
 -- BackdropArt computes, which HudArt makes once and every user shares.
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+
+local PerfTier = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PerfTier"))
 
 local BackdropArt = require(script.Parent.BackdropArt)
 local HudArt = require(script.Parent.HudArt)
@@ -460,12 +463,16 @@ local function refreshBlur()
 		})
 	end
 	local on = next(shownDims) ~= nil
-	for _, effect in { blur :: PostEffect, grade :: PostEffect } do
-		effect.Parent = camera
-		effect.Enabled = on
-	end
+	local blurOn = on and PerfTier.current().dialogBlur
+	local blurEffect = blur :: BlurEffect
+	local gradeEffect = grade :: ColorCorrectionEffect
+	blurEffect.Parent = camera
+	blurEffect.Enabled = blurOn
+	gradeEffect.Parent = camera
+	gradeEffect.Enabled = on
 end
 workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(refreshBlur)
+PerfTier.onChange(refreshBlur)
 
 -- Makes `backdrop` (a full-screen frame or button a dialog shows behind it) the arena's
 -- softening: the vignette over it, and the blur and the dimmed colour while it shows.

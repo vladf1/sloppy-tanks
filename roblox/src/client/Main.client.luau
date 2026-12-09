@@ -12,6 +12,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
+local PerfTier = require(Shared.PerfTier)
 local TankModel = require(Shared.TankModel)
 
 local Camera = require(script.Parent.Camera)
@@ -20,6 +21,7 @@ local Effects = require(script.Parent.Effects)
 local FirstPerson = require(script.Parent.FirstPerson)
 local Hud = require(script.Parent.Hud)
 local HudNerds = require(script.Parent.HudNerds)
+local SceneryClones = require(script.Parent.SceneryClones)
 local WorldHud = require(script.Parent.WorldHud)
 
 local player = Players.LocalPlayer
@@ -98,6 +100,7 @@ do
 	pcall(StarterGui.SetCoreGuiEnabled, StarterGui, kind, false)
 end
 
+SceneryClones.init()
 Hud.init()
 HudNerds.init()
 Effects.init()
@@ -163,6 +166,7 @@ end)
 -- never turns a turret joint, so nothing it replicates fights these.
 local shownAim: { [Model]: number } = {}
 RunService.RenderStepped:Connect(function(dt: number)
+	PerfTier.sample(dt, not Hud.menuOpen() and not GuiService.MenuIsOpen)
 	local folder = workspace:FindFirstChild("Tanks")
 	if not folder then
 		return

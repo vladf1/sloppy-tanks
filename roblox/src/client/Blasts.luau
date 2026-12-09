@@ -24,6 +24,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BlastLook = require(Shared.BlastLook)
 local Config = require(Shared.Config)
 local ImageAssets = require(Shared.ImageAssets) :: { [string]: { id: number, hash: string } }
+local PerfTier = require(Shared.PerfTier)
 
 local BlastDebris = require(script.Parent.BlastDebris)
 local GroundHeight = require(script.Parent.GroundHeight)
@@ -129,8 +130,9 @@ local PUFF_PART_SIZE = 0.05
 local FIRE_Z_OFFSET = 0.3
 local FIRE_LIGHT_EMISSION = 0.1
 -- The shares of a puff's life its sequences are sampled at: dense early, where the fire
--- burns out within a few tenths of a second.
-local KEY_COUNT = 14
+-- burns out within a few tenths of a second. 9 squared samples match the curve smoothly
+-- with 36% fewer keypoint allocations per blast.
+local KEY_COUNT = 9
 local KEYS = table.create(KEY_COUNT)
 for i = 0, KEY_COUNT - 1 do
 	KEYS[i + 1] = (i / (KEY_COUNT - 1)) ^ 2
@@ -602,7 +604,8 @@ local function takeRig(): Rig
 			oldest = rig
 		end
 	end
-	if #rigs < BlastLook.MAX_EXPLOSIONS or not oldest then
+	local maxRigs = math.min(BlastLook.MAX_EXPLOSIONS, PerfTier.current().maxBlastRigs)
+	if #rigs < maxRigs or not oldest then
 		local rig = makeRig()
 		table.insert(rigs, rig)
 		return rig
@@ -648,6 +651,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 	local fireSizes, fireAlpha, fireColors = {}, {}, {}
 	local coreSizes, coreAlpha, coreColors = {}, {}, {}
 	local fiery = slot.fire ~= nil
+	local useCore = slot.core ~= nil and PerfTier.current().blastCoreEmitter
 	local lastSize, lastFrayed = 0.01, 1
 	for k, share in KEYS do
 		-- Just inside both ends of its life, where the puff is still defined; the last
@@ -717,17 +721,19 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 				)
 			)
 			table.insert(fireColors, ColorSequenceKeypoint.new(share, color3(fireColor)))
-			local glow = BlastLook.fireRamp(CORE_GLOW[1] + CORE_GLOW[2] * heat)
-			local hot = BlastLook.smoothstep(heat, CORE_HEAT[1], CORE_HEAT[2])
-			table.insert(coreSizes, NumberSequenceKeypoint.new(share, sootSize * CORE_CARD))
-			table.insert(
-				coreAlpha,
-				NumberSequenceKeypoint.new(share, transparency(opacity * hot, 1, 1))
-			)
-			table.insert(
-				coreColors,
-				ColorSequenceKeypoint.new(share, color3(BlastLook.toneMap(glow)))
-			)
+			if useCore then
+				local coreGlow = BlastLook.fireRamp(CORE_GLOW[1] + CORE_GLOW[2] * heat)
+				local hot = BlastLook.smoothstep(heat, CORE_HEAT[1], CORE_HEAT[2])
+				table.insert(coreSizes, NumberSequenceKeypoint.new(share, sootSize * CORE_CARD))
+				table.insert(
+					coreAlpha,
+					NumberSequenceKeypoint.new(share, transparency(opacity * hot, 1, 1))
+				)
+				table.insert(
+					coreColors,
+					ColorSequenceKeypoint.new(share, color3(BlastLook.toneMap(coreGlow)))
+				)
+			end
 		end
 	end
 	local seconds = life / b.tempo
@@ -748,10 +754,12 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 	local core = slot.core
 	if core then
 		core:Clear()
-		core.Lifetime = NumberRange.new(seconds)
-		core.Size = NumberSequence.new(coreSizes)
-		core.Transparency = NumberSequence.new(coreAlpha)
-		core.Color = ColorSequence.new(coreColors)
+		if useCore then
+			core.Lifetime = NumberRange.new(seconds)
+			core.Size = NumberSequence.new(coreSizes)
+			core.Transparency = NumberSequence.new(coreAlpha)
+			core.Color = ColorSequence.new(coreColors)
+		end
 	end
 	slot.emitted = false
 	slot.used = true
@@ -846,22 +854,37 @@ local function scorch(
 	scorchCursor = scorchCursor % BlastLook.MAX_SCORCHES + 1
 end
 
+-- Which SCORCH_LAYERS indices stay enabled per blastScorchLayers budget (1=heart,
+-- 2=soot+heart, 3=dirt+soot+heart, 4+=all) to cut transparent ground overdraw.
+local function scorchLayerActive(index: number, budgetLayers: number): boolean
+	if budgetLayers >= 4 then
+		return true
+	elseif budgetLayers == 3 then
+		return index == 1 or index == 3 or index == 5
+	elseif budgetLayers == 2 then
+		return index == 3 or index == 5
+	end
+	return index == 5
+end
+
 local function updateScorch(e: Scorch, dt: number)
 	if e.age >= BlastLook.SCORCH_LIFETIME then
 		return
 	end
 	e.age += dt
+	local budgetLayers = PerfTier.current().blastScorchLayers
 	local strength, embers = BlastLook.scorch(e.age)
 	if math.abs(strength - e.shown) > 0.004 or (strength == 0 and e.shown ~= 0) then
 		e.shown = strength
 		for i, layer in SCORCH_LAYERS do
 			if e.decals[i] ~= e.embers then
-				e.decals[i].Transparency =
-					transparency(layer.opacity * strength, TEXTURE_ALPHA[layer.texture], 1)
+				e.decals[i].Transparency = if scorchLayerActive(i, budgetLayers)
+					then transparency(layer.opacity * strength, TEXTURE_ALPHA[layer.texture], 1)
+					else 1
 			end
 		end
 	end
-	local glow = embers * strength * SCORCH_EMBERS
+	local glow = if budgetLayers >= 4 then embers * strength * SCORCH_EMBERS else 0
 	if math.abs(glow - e.shownEmbers) > 0.01 or (glow < 0.01 and e.shownEmbers ~= 0) then
 		e.shownEmbers = if glow < 0.01 then 0 else glow
 		local cool = math.exp(-e.age / 1.8)
@@ -963,11 +986,15 @@ local function explode(
 	rig.sparksLeft, rig.embersLeft = rig.sparkCount, rig.emberCount
 	-- Earth flung out of the fire, and a kill's torn hull plate.
 	BlastDebris.throw(kind, Vector3.new(x, y, z), size, dustHex)
-	local intensity, height = BlastLook.light(b, 0)
-	rig.lightAt.Position = Vector3.new(0, height * M, 0)
-	rig.light.Brightness = intensity * LIGHT_PER_INTENSITY
-	rig.light.Color = hexColor(BlastLook.FLASH_LIGHT_COLOR)
-	rig.light.Enabled = true
+	if PerfTier.current().blastLights then
+		local intensity, height = BlastLook.light(b, 0)
+		rig.lightAt.Position = Vector3.new(0, height * M, 0)
+		rig.light.Brightness = intensity * LIGHT_PER_INTENSITY
+		rig.light.Color = hexColor(BlastLook.FLASH_LIGHT_COLOR)
+		rig.light.Enabled = true
+	else
+		rig.light.Enabled = false
+	end
 	rig.ringDecal.Color3 = color3(dust)
 	-- Fiery blasts char the ground where they went off.
 	local diameter = BlastLook.SCORCH_DIAMETER[kind] or BlastLook.SCORCH_DIAMETER.Blast
@@ -1189,12 +1216,13 @@ local function step(dt: number)
 		table.clear(moveParts)
 		table.clear(moveFrames)
 	end
+	local useCore = PerfTier.current().blastCoreEmitter
 	for _, slot in births do
 		slot.soot:Emit(SMOKE_LAYERS)
 		if slot.fire then
 			slot.fire:Emit(1)
 		end
-		if slot.core then
+		if slot.core and useCore then
 			slot.core:Emit(1)
 		end
 	end

@@ -63,14 +63,27 @@ local CONTACT_CLEARANCE = 0.05
 local params = RaycastParams.new()
 params.FilterType = Enum.RaycastFilterType.Include
 params.IgnoreWater = true
+local coverOnlyParams = RaycastParams.new()
+coverOnlyParams.FilterType = Enum.RaycastFilterType.Include
+coverOnlyParams.IgnoreWater = true
+local filterCover: Instance? = nil
+local filterTanks: Instance? = nil
 
 local function refreshFilter()
-	local include = {}
-	if Arena.coverFolder then
-		table.insert(include, Arena.coverFolder)
+	if Arena.coverFolder == filterCover and Tanks.folder == filterTanks then
+		return
 	end
-	if Tanks.folder then
-		table.insert(include, Tanks.folder)
+	filterCover = Arena.coverFolder
+	filterTanks = Tanks.folder
+	local include = {}
+	if filterCover then
+		table.insert(include, filterCover)
+		coverOnlyParams.FilterDescendantsInstances = { filterCover }
+	else
+		coverOnlyParams.FilterDescendantsInstances = {}
+	end
+	if filterTanks then
+		table.insert(include, filterTanks)
 	end
 	params.FilterDescendantsInstances = include
 end
@@ -206,10 +219,9 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 	-- shoot through it.
 	local reach = ((muzzle - hull.Position) * Vector3.new(1, 0, 1)).Magnitude
 	refreshFilter()
-	local exclude = RaycastParams.new()
-	exclude.FilterType = Enum.RaycastFilterType.Include
-	exclude.FilterDescendantsInstances = { Arena.coverFolder }
-	local blocked = workspace:Raycast(origin, direction * reach, exclude)
+	local blocked = if filterCover
+		then workspace:Raycast(origin, direction * reach, coverOnlyParams)
+		else nil
 	local spawnDistance = if blocked
 		then math.max(0, blocked.Distance - CONTACT_CLEARANCE)
 		else reach
@@ -643,21 +655,22 @@ end
 -- which would shift the indices still to visit.
 local function stepMines(dt: number)
 	local triggeredMines: { Mine } = {}
+	local triggerSq = Config.Mine.triggerRadius * Config.Mine.triggerRadius
 	for i = #mines, 1, -1 do
 		local mine = mines[i]
 		mine.arm -= dt
 		mine.life -= dt
 		local triggered = false
 		if mine.arm <= 0 then
+			local mx, mz = mine.position.X, mine.position.Z
 			for _, tank in Tanks.list do
 				local at = tank.alive and tank.team ~= mine.team and Tanks.position(tank)
-				if
-					at
-					and ((at - mine.position) * Vector3.new(1, 0, 1)).Magnitude
-						< Config.Mine.triggerRadius
-				then
-					triggered = true
-					break
+				if at then
+					local dx, dz = at.X - mx, at.Z - mz
+					if dx * dx + dz * dz < triggerSq then
+						triggered = true
+						break
+					end
 				end
 			end
 		end

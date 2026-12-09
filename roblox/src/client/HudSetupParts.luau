@@ -10,6 +10,7 @@ local TextService = game:GetService("TextService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local MeshData = require(Shared:WaitForChild("MeshData"))
 
+local BackdropArt = require(script.Parent.BackdropArt)
 local HudArt = require(script.Parent.HudArt)
 local HudIcons = require(script.Parent.HudIcons)
 local HudKit = require(script.Parent.HudKit)
@@ -106,71 +107,46 @@ function Parts.innerRing(
 	return frame, style
 end
 
--- Each of `n` nested layers' own opacity, innermost first, so that where layers k to n
--- overlap (band k, between layer k - 1's edge and layer k's) they add up to `bands[k]`.
--- `bands` falls outward and stays under 1.
-local function layerAlphas(bands: { number }): { number }
-	local alphas = table.create(#bands)
-	local outside = 0
-	for k = #bands, 1, -1 do
-		alphas[k] = 1 - (1 - bands[k]) / (1 - outside)
-		outside = bands[k]
-	end
-	return alphas
-end
-
--- A radial wash's bands: the most and least ellipses it takes, and the widest band.
-local RADIAL_LEAST_STEPS = 16
-local RADIAL_MOST_STEPS = 32
-local RADIAL_BAND = 4
+-- Single shared radial falloff texture (64x64 white-to-clear gradient), tinted per
+-- wash via ImageColor3 / ImageTransparency: 1 ImageLabel & 1 draw call instead of
+-- 16-32 nested rounded Frames per radial glow.
+local RADIAL_TEXELS = 64
+local RADIAL_STOPS = { { 0, 0xffffff, 1 }, { 1, 0xffffff, 0 } }
 
 -- A radial wash (`paint::radial` from `color` at `opacity` in the middle to clear at
--- `reach` of its radii, 0.7 unless given) as nested ellipses, since Roblox's gradients
--- are linear. Each band between two edges holds the straight fall's value at its
--- middle, and they are a few pixels wide, so the wash shows no rings (layers of one
--- colour, so their order does not matter). `steps` asks for more ellipses than the size
--- needs. Returns the wash and a function that recolours it.
+-- `reach` of its radii, 0.7 unless given) painted with one shared gradient texture.
+-- Returns the wash container and a function that recolours it.
 function Parts.radial(
 	parent: Instance,
 	center: Vector2,
 	radii: Vector2,
 	color: Color3,
 	opacity: number,
-	steps: number?,
+	_steps: number?,
 	reach: number?
 ): (Frame, (color: Color3, opacity: number) -> ())
 	local share = reach or 0.7
-	local count = math.clamp(
-		math.max(steps or 0, math.ceil(math.max(radii.X, radii.Y) * share / RADIAL_BAND)),
-		RADIAL_LEAST_STEPS,
-		RADIAL_MOST_STEPS
-	)
 	local holder = create("Frame", {
 		BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(center.X, center.Y),
 		Size = UDim2.fromOffset(0, 0),
 		Parent = parent,
 	})
-	local discs = table.create(count)
-	for step = 1, count do
-		local edge = share * step / count
-		discs[step] = create("Frame", {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Size = UDim2.fromOffset(2 * radii.X * edge, 2 * radii.Y * edge),
-			Parent = holder,
-		}, { HudKit.round() })
-	end
+	local image = create("ImageLabel", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(2 * radii.X * share, 2 * radii.Y * share),
+		ImageColor3 = color,
+		ImageTransparency = 1 - math.clamp(opacity, 0, 1),
+		Parent = holder,
+	})
+	HudArt.paint(image, "radial-unit", function()
+		return BackdropArt.wash(RADIAL_TEXELS, 0.5, 0.5, RADIAL_STOPS, false)
+	end)
 	local function paint(newColor: Color3, newOpacity: number)
-		local bands = table.create(count)
-		for step = 1, count do
-			bands[step] = newOpacity * (1 - (step - 0.5) / count)
-		end
-		for step, alpha in layerAlphas(bands) do
-			discs[step].BackgroundColor3 = newColor
-			discs[step].BackgroundTransparency = 1 - alpha
-		end
+		image.ImageColor3 = newColor
+		image.ImageTransparency = 1 - math.clamp(newOpacity, 0, 1)
 	end
-	paint(color, opacity)
 	return holder, paint
 end
 
