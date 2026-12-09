@@ -122,6 +122,48 @@ export type Shatter = {
 	brick: boolean?,
 }
 
+-- One chip of `kind` (scaled by `scale`), painted `paint` where it has no colour of its
+-- own, set flying from `frame` at `velocity` (studs/s), tumbling.
+local function throw(kind: Kind, scale: number, paint: Color3, frame: CFrame, velocity: Vector3)
+	local part = Instance.new("Part")
+	part.Size = pick(kind.size) * scale * M
+	part.Color = kind.color or paint
+	part.Material = kind.material
+	part.Transparency = kind.transparency or 0
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = part.Size.Magnitude > 0.5 * M
+	part.CollisionGroup = "Debris"
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.CFrame = frame
+	part.AssemblyLinearVelocity = velocity
+	part.AssemblyAngularVelocity = Vector3.new(
+		math.random() - 0.5,
+		math.random() - 0.5,
+		math.random() - 0.5
+	) * 2 * SPIN
+	part.Parent = holder()
+	table.insert(lying, {
+		part = part,
+		born = clock,
+		lies = LIE + LIE_SPREAD * math.random(),
+		settled = false,
+		still = 0,
+	})
+end
+
+-- The oldest go when too many lie.
+local function trim()
+	while #lying > MOST_LYING do
+		fade(table.remove(lying, 1) :: Chip)
+	end
+end
+
+local function turned(): CFrame
+	return CFrame.Angles(math.random() * 6.28, math.random() * 6.28, math.random() * 6.28)
+end
+
 -- Throws the chips of one shatter.
 function Chips.shatter(event: Shatter)
 	local count = math.clamp(math.round(event.size * PER_METRE), FEWEST, MOST)
@@ -129,7 +171,6 @@ function Chips.shatter(event: Shatter)
 	local away = if event.from then (at - event.from) * Vector3.new(1, 0, 1) else Vector3.zero
 	away = if away.Magnitude > 1e-3 then away.Unit else Vector3.new(1, 0, 0)
 	local paint = event.color or Color3.fromRGB(0xd8, 0xcf, 0xbd)
-	local parent = holder()
 	for i = 1, count do
 		local kind = if event.glass
 			then SHARD
@@ -137,45 +178,56 @@ function Chips.shatter(event: Shatter)
 			elseif i % 4 == 0 then FLAKE
 			elseif i % 4 == 3 then STUD_KIND
 			else BOARD
-		local part = Instance.new("Part")
-		part.Size = pick(kind.size) * M
-		part.Color = kind.color or paint
-		part.Material = kind.material
-		part.Transparency = kind.transparency or 0
-		part.CanQuery = false
-		part.CanTouch = false
-		part.CastShadow = part.Size.Magnitude > 0.5 * M
-		part.CollisionGroup = "Debris"
-		part.TopSurface = Enum.SurfaceType.Smooth
-		part.BottomSurface = Enum.SurfaceType.Smooth
 		-- Out of the hole across its face, fanned about the way the blow drove.
 		local sideways = Vector3.new(-away.Z, 0, away.X) * (math.random() - 0.5) * 1.6
 		local direction = (away + sideways).Unit
 		local spread = Vector3.new(math.random() - 0.5, math.random() - 0.3, math.random() - 0.5)
 			* 0.5
 			* M
-		part.CFrame = CFrame.new(at + spread)
-			* CFrame.Angles(math.random() * 6.28, math.random() * 6.28, math.random() * 6.28)
-		part.AssemblyLinearVelocity = (
-			direction * range(THROW_OUT) + Vector3.new(0, range(THROW_UP), 0)
-		) * M
-		part.AssemblyAngularVelocity = Vector3.new(
-			math.random() - 0.5,
-			math.random() - 0.5,
-			math.random() - 0.5
-		) * 2 * SPIN
-		part.Parent = parent
-		table.insert(lying, {
-			part = part,
-			born = clock,
-			lies = LIE + LIE_SPREAD * math.random(),
-			settled = false,
-			still = 0,
-		})
+		throw(
+			kind,
+			1,
+			paint,
+			CFrame.new(at + spread) * turned(),
+			(direction * range(THROW_OUT) + Vector3.new(0, range(THROW_UP), 0)) * M
+		)
 	end
-	-- The oldest go when too many lie.
-	while #lying > MOST_LYING do
-		fade(table.remove(lying, 1) :: Chip)
+	trim()
+end
+
+-- A fallen house's floor litter: LITTER pieces, LITTER_SCALE times a chip's size, drop
+-- from LITTER_HEIGHT (m) over the floor within LITTER_SPAN of its half width and depth,
+-- over LITTER_SPAN_TIME (s) from LITTER_AT, as the roof lands on what is left.
+local LITTER = 34
+local LITTER_SCALE = 1.7
+local LITTER_HEIGHT = { 1.2, 3.2 }
+local LITTER_SPAN = 0.8
+local LITTER_AT = 0.25
+local LITTER_SPAN_TIME = 1.1
+
+export type Litter = {
+	-- The floor's frame: its centre, turned as the house is.
+	frame: CFrame,
+	-- The floor's width and depth (studs).
+	width: number,
+	depth: number,
+	color: Color3?,
+}
+
+-- Strews a fallen house's floor with its broken boards, studs and plaster.
+function Chips.litter(event: Litter)
+	local paint = event.color or Color3.fromRGB(0xd8, 0xcf, 0xbd)
+	for i = 1, LITTER do
+		local kind = if i % 3 == 0 then FLAKE elseif i % 3 == 1 then STUD_KIND else BOARD
+		local x = (math.random() - 0.5) * event.width * LITTER_SPAN
+		local z = (math.random() - 0.5) * event.depth * LITTER_SPAN
+		local y = range(LITTER_HEIGHT) * M
+		local at = event.frame * CFrame.new(x, y, z)
+		local drift = Vector3.new(math.random() - 0.5, -0.5, math.random() - 0.5) * 1.5 * M
+		task.delay(LITTER_AT + LITTER_SPAN_TIME * math.random(), function()
+			throw(kind, LITTER_SCALE, paint, CFrame.new(at.Position) * turned(), drift)
+			trim()
+		end)
 	end
 end
 

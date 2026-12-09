@@ -873,6 +873,16 @@ function HouseCollapse.collapse(options: Options): boolean
 			group = "Rubble",
 		})
 	end
+	-- The roof and the upper floor landing on it break up over the floor: the original's
+	-- ruin lies strewn with boards and plaster inside the walls left, where the bodies
+	-- alone left it swept, a few big panels in a heap.
+	Effect:FireAllClients({
+		kind = "litter",
+		frame = turned * CFrame.new(0, data.plinth.h * M, 0),
+		width = data.plinth.w * M,
+		depth = data.plinth.d * M,
+		color = cover.def.color,
+	})
 	-- Whatever is left of the model (its stand-in boxes, the emptied bodies folder).
 	options.model:Destroy()
 	return true

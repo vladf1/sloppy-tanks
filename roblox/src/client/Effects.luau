@@ -359,6 +359,11 @@ handlers["break"] = function(event)
 	Sounds.play(Sounds.destruction(event.cover), event.position)
 end
 
+-- A fallen house's floor strewn with what broke up on it (Chips).
+function handlers.litter(event)
+	Chips.litter(event)
+end
+
 -- A panel of a house broken out by a blow: its chips flung from the hole (Chips), a
 -- spray of splinters and a puff of plaster dust where it was.
 function handlers.shatter(event)
@@ -403,12 +408,15 @@ local HOUSE_BILLOWS = 8
 local HOUSE_FOOT = 2.7
 local HOUSE_ROLL = 2.0
 local SURGE_AT, SURGE_SPAN = 0.5, 0.35
-local SURGE_BILLOWS = 14
+-- Fewer and shorter-rolling surge billows than the original's 14 out to 3.8 m, and a
+-- core of seven: drawn on the baked billow, its surge washed the whole yard in an even
+-- haze, where the original's cloud is thickest rising out of the room.
+local SURGE_BILLOWS = 10
 local SURGE_RATE = 2.2
-local SURGE_REACH = 3.8
+local SURGE_REACH = 2.8
 local SURGE_RISE = 1.6
 local SURGE_END, SURGE_END_SPAN = 2.4, 0.7
-local HOUSE_CORE = 4
+local HOUSE_CORE = 7
 local CORE_STAGGER = 0.07
 local CORE_RATE = 0.9
 local CORE_RISE = 2.0
