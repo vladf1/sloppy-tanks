@@ -137,6 +137,9 @@ struct Body {
     /// but gable and attic floor): it falls when the house is levelled, while walls
     /// still held up stand on as the ruin (house_structure.rs `LEVELLED`).
     roof: bool,
+    /// Holds a roof sheet: of a slope, which the port lets fall whole (where `roof` also
+    /// marks bodies of gable or attic floor alone).
+    sheet: bool,
     /// The coarse landing's body it lands whole with when the debris budget is short.
     coarse: usize,
 }
@@ -196,9 +199,13 @@ pub fn split_house(
         }) || parts
             .iter()
             .all(|unit| matches!(kind(unit), Some(PartKind::Gable | PartKind::Floor)));
+        let sheet = parts
+            .iter()
+            .any(|unit| matches!(kind(unit), Some(PartKind::Sheet)));
         bodies.push(Body {
             parts: *parts,
             roof,
+            sheet,
             chunks,
             first,
             upright: parts.iter().all(|unit| layout.part(unit).upright),
@@ -270,6 +277,7 @@ pub fn split_house(
                 (body.glass, "glass"),
                 (body.stub, "stub"),
                 (body.roof, "roof"),
+                (body.sheet, "sheet"),
             ] {
                 if flag {
                     write!(entry, ", {name} = true").unwrap();
