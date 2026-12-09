@@ -10,6 +10,7 @@ local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
+local ImageAssets = require(Shared.ImageAssets)
 local Net = require(Shared.Net)
 
 local Blasts = require(script.Parent.Blasts)
@@ -422,6 +423,17 @@ local DUST_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 -- particles a puff stacks to reach the original's opacity.
 local DUST_ALPHA = 0.2
 local DUST_LAYERS = 4
+-- A fallen house's dust draws on the baked puff (the original's own lumpy billow, its
+-- density in its alpha, as Blasts' smoke does), one particle per puff at its opacity,
+-- a random one of the atlas's four held for its life and barely turned so its sunlit
+-- top stays up: stacked from the soft cloud, the collapse filled the frame with an
+-- even brown haze where the original's dust rolls out in lumpy billows.
+local PUFF_IMAGE = ImageAssets.effects_puff
+local PUFF_TEXTURE = if PUFF_IMAGE then `rbxassetid://{PUFF_IMAGE.id}` else DUST_TEXTURE
+local PUFF_TURN = 12
+-- The share of a puff's opacity the baked billow shows: at the original's opacity its
+-- collapse dust barely showed where the original's hides the fall for a second.
+local PUFF_FILL = 1.8
 
 -- One puff of dust born at `at` that moves `travel` (studs) and eases to a stop at
 -- `rate` per second (the original's `settle`, 1 - e^(-rate t)), drifting with the wind,
@@ -435,8 +447,12 @@ local function dustPuff(
 	swell: number,
 	lifetime: number,
 	opacity: number,
-	shade: number
+	shade: number,
+	lumpy: boolean?
 )
+	local baked = lumpy == true and PUFF_IMAGE ~= nil
+	local layers = if baked then 1 else DUST_LAYERS
+	local alpha = if baked then 1 else DUST_ALPHA
 	local speed = travel.Magnitude * rate
 	local anchor = effectPart({
 		Transparency = 1,
@@ -445,7 +461,7 @@ local function dustPuff(
 	})
 	local emitter = Instance.new("ParticleEmitter")
 	emitter.Enabled = false
-	emitter.Texture = DUST_TEXTURE
+	emitter.Texture = if baked then PUFF_TEXTURE else DUST_TEXTURE
 	emitter.EmissionDirection = Enum.NormalId.Front
 	emitter.SpreadAngle = Vector2.new(4, 4)
 	emitter.Speed = NumberRange.new(speed)
@@ -467,19 +483,29 @@ local function dustPuff(
 	})
 	local fadeIn = math.min(0.05, 0.08 / lifetime)
 	local thinFrom = math.clamp(0.6 / lifetime, fadeIn + 0.01, 0.9)
-	-- DUST_LAYERS particles at `each` show the original's `opacity` together.
-	local each = 1 - (1 - math.clamp(opacity, 0, 0.999)) ^ (1 / DUST_LAYERS)
-	local thin = math.clamp(1 - each / DUST_ALPHA, 0, 1)
+	-- `layers` particles at `each` show the original's `opacity` together.
+	local shown = if baked then opacity * PUFF_FILL else opacity
+	local each = 1 - (1 - math.clamp(shown, 0, 0.999)) ^ (1 / layers)
+	local thin = math.clamp(1 - each / alpha, 0, 1)
 	emitter.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 1),
 		NumberSequenceKeypoint.new(fadeIn, thin),
 		NumberSequenceKeypoint.new(thinFrom, thin),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	emitter.RotSpeed = NumberRange.new(-12, 12)
-	emitter.Rotation = NumberRange.new(0, 360)
+	if baked then
+		emitter.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid2x2
+		emitter.FlipbookMode = Enum.ParticleFlipbookMode.Loop
+		emitter.FlipbookFramerate = NumberRange.new(0)
+		emitter.FlipbookStartRandom = true
+		emitter.Rotation = NumberRange.new(-PUFF_TURN, PUFF_TURN)
+		emitter.RotSpeed = NumberRange.new(0)
+	else
+		emitter.RotSpeed = NumberRange.new(-12, 12)
+		emitter.Rotation = NumberRange.new(0, 360)
+	end
 	emitter.Parent = anchor
-	emitter:Emit(DUST_LAYERS)
+	emitter:Emit(layers)
 	Debris:AddItem(anchor, lifetime + 0.2)
 end
 
@@ -510,7 +536,8 @@ function handlers.houseFall(event)
 				swell,
 				SURGE_END + SURGE_END_SPAN * r3,
 				if ground then 0.56 + 0.12 * r1 else 0.32 + 0.1 * r1,
-				(if ground then 0.5 else 0.78) + 0.12 * r3 + 0.1
+				(if ground then 0.5 else 0.78) + 0.12 * r3 + 0.1,
+				true
 			)
 		end)
 	end
@@ -529,7 +556,8 @@ function handlers.houseFall(event)
 				size + 1.3,
 				2.2 + 0.8 * r3,
 				0.36 + 0.1 * r1,
-				0.74 + 0.2 * r3
+				0.74 + 0.2 * r3,
+				true
 			)
 		end)
 	end
@@ -549,7 +577,8 @@ function handlers.houseFall(event)
 				size + 1.2,
 				CORE_END + CORE_END_SPAN * r3,
 				0.28 + 0.08 * r3,
-				0.6 + 0.3 * height / CORE_RISE + 0.08 * r2
+				0.6 + 0.3 * height / CORE_RISE + 0.08 * r2,
+				true
 			)
 		end)
 	end

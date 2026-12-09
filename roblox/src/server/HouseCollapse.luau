@@ -62,12 +62,20 @@ local STRIKE_REACH = 1.4
 -- LEVELLED: under 45% stand): a house down to no hit points has lost this share of its
 -- wall bodies to the blows before it falls.
 local LOST_WHEN_LEVELLED = 0.55
+-- Once a house has lost ROOF_GIVES_FROM of its hit points, each blow also breaks the
+-- roof body nearest it: the web's roof cracks open over the struck side before the
+-- house falls, where the port's stood a perfect gable over an emptied box. When it
+-- falls, ROOF_SHATTERED of the roof left breaks up in the fall rather than landing
+-- whole: landing body by body, side by side, the slopes lay round the ruin as a few
+-- huge clean sheets.
+local ROOF_GIVES_FROM = 0.6
+local ROOF_SHATTERED = 0.4
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
--- The falling roof tears the top courses of the walls it sat on: a wall body standing
--- higher than TOP_COURSE (m) above the ground that the roof held comes down with it:
--- this share of each face's (at least one), chosen at random, so every wall left
--- stands ragged, as the web's ruins do wherever the
+-- The falling roof and upper floor tear the walls' top courses: a wall body standing
+-- higher than TOP_COURSE (m) above the ground comes down with them, this share of each
+-- face's (at least one), chosen at random, so every wall left stands ragged, as the
+-- web's ruins do wherever the
 -- shells struck (its roof's landing breaks what it strikes). The roof drags them in:
 -- they fall inward, and lie broken on the floor inside the walls left.
 local TOP_COURSE = 2.6
@@ -338,20 +346,43 @@ local function breakNear(cover: any, state: Standing, at: Vector3, lost: number,
 		for _, part in parts do
 			gap = math.min(gap, gapTo(part, at))
 		end
-		if gap < STRIKE_REACH * M then
-			table.insert(near, { body = body, gap = gap })
-		end
+		table.insert(near, { body = body, gap = gap })
 	end
 	table.sort(near, function(a, b)
 		return a.gap < b.gap
 	end)
 	-- Each blow breaks the panel it strikes (a standard shell breaks a clapboard panel,
-	-- house_structure.rs), and more as the house's hit points go.
+	-- house_structure.rs), and more as the house's hit points go: the damage spreads
+	-- from the blow to the walls nearest it, whatever their height, so the hole climbs
+	-- and widens until what it held gives way. Broken only within the shell's reach,
+	-- blows at shell height took out the porch and the ground floor's front and left
+	-- the house whole above it until it fell.
 	local due =
 		math.max(1, math.floor(walls * math.clamp(lost, 0, 1) * LOST_WHEN_LEVELLED) - broken)
+	if lost >= ROOF_GIVES_FROM then
+		local nearest, nearestGap = nil, math.huge
+		for body, info in state.data.bodies do
+			local parts = pieces[body]
+			if info.roof and not state.gone[body] and parts and #parts > 0 then
+				local gap = gapTo(parts[1], at)
+				for k = 2, #parts do
+					gap = math.min(gap, gapTo(parts[k], at))
+				end
+				if gap < nearestGap then
+					nearest, nearestGap = body, gap
+				end
+			end
+		end
+		if nearest then
+			shatter(cover, state, nearest, at)
+		end
+	end
 	for _, candidate in near do
+		local reached = candidate.gap < STRIKE_REACH * M
 		if state.data.bodies[candidate.body].glass then
-			shatter(cover, state, candidate.body, at)
+			if reached then
+				shatter(cover, state, candidate.body, at)
+			end
 		elseif due > 0 then
 			shatter(cover, state, candidate.body, at)
 			due -= 1
@@ -629,15 +660,6 @@ function HouseCollapse.collapse(options: Options): boolean
 		if falls[body] or state.gone[body] or not parts or not info.upright or info.stub then
 			continue
 		end
-		local underRoof = false
-		for k = 1, #info.held, 2 do
-			local by = info.held[k]
-			local holder = data.bodies[by]
-			if by ~= 0 and holder and holder.roof then
-				underRoof = true
-				break
-			end
-		end
 		local bottom = math.huge
 		for _, part in parts do
 			bottom = math.min(bottom, part.Position.Y - part.Size.Y / 2)
@@ -650,7 +672,7 @@ function HouseCollapse.collapse(options: Options): boolean
 			falls[body] = true
 			continue
 		end
-		if underRoof and bottom - ground > TOP_COURSE * M then
+		if bottom - ground > TOP_COURSE * M then
 			-- Its face: the side of the plinth it stands nearest.
 			local acrossX = math.abs(at.X) / data.plinth.w >= math.abs(at.Z) / data.plinth.d
 			local face = if acrossX
@@ -748,8 +770,9 @@ function HouseCollapse.collapse(options: Options): boolean
 		if state.gone[body] or not parts then
 			continue
 		end
-		if info.glass then
-			-- Glass does not come down whole: it shatters as it loses its seat.
+		if info.glass or (info.roof and math.random() < ROOF_SHATTERED) then
+			-- Glass does not come down whole: it shatters as it loses its seat; and part
+			-- of the roof breaks up in the fall.
 			shatter(cover, state, body, options.from)
 			continue
 		end
