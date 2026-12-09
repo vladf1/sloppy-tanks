@@ -43,8 +43,9 @@ type Kind = { size: { Vector3 }, color: Color3?, material: Enum.Material, transp
 local PLASTER = Color3.fromRGB(0xb9, 0xab, 0x95)
 local STUD = Color3.fromRGB(0xa8, 0x82, 0x55)
 -- A board's paint, weathered this far toward bare timber: in the house's fresh cream,
--- they lay round the ruin like new white sticks.
-local WEATHERED = 0.45
+-- they lay round the ruin like new white sticks, and at 0.45 the ruin's pile still
+-- read as a fresh lumber stack.
+local WEATHERED = 0.6
 local BOARD: Kind = {
 	size = {
 		Vector3.new(0.7, 0.03, 0.16),
@@ -204,7 +205,7 @@ function Chips.shatter(event: Shatter)
 		local kind = if event.glass
 			then SHARD
 			elseif event.brick then BRICK
-			elseif i % 4 == 0 then FLAKE
+			elseif i % 4 == 0 and not event.lay then FLAKE
 			elseif i % 4 == 3 then STUD_KIND
 			else BOARD
 		-- Out of the hole across its face, fanned about the way the blow drove.
@@ -263,7 +264,8 @@ export type Litter = {
 function Chips.litter(event: Litter)
 	local paint = event.color or Color3.fromRGB(0xd8, 0xcf, 0xbd)
 	for i = 1, LITTER do
-		local kind = if i % 4 == 0 then FLAKE elseif i % 4 == 1 then BOARD else STUD_KIND
+		-- Few flakes of plaster: pale squares strewn over the ruin read as confetti.
+		local kind = if i % 12 == 0 then FLAKE elseif i % 2 == 1 then BOARD else STUD_KIND
 		local x = (math.random() - 0.5) * event.width * LITTER_SPAN
 		local z = (math.random() - 0.5) * event.depth * LITTER_SPAN
 		local y = range(LITTER_HEIGHT) * M
@@ -280,7 +282,7 @@ function Chips.litter(event: Litter)
 		front = if toward.Magnitude > 1e-3 then toward.Unit * LITTER_OUT_FRONT else Vector3.zero
 	end
 	for i = 1, LITTER_OUT do
-		local kind = if i % 3 == 0 then FLAKE elseif i % 3 == 1 then BOARD else STUD_KIND
+		local kind = if i % 9 == 0 then FLAKE elseif i % 2 == 1 then BOARD else STUD_KIND
 		-- A point on the floor's edge, and the way out through it.
 		local angle = math.random() * 2 * math.pi
 		local way = (Vector3.new(math.cos(angle), 0, math.sin(angle)) + front).Unit
