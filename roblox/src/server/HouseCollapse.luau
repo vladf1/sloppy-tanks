@@ -42,6 +42,11 @@ local SLUMP_TIP = 0.6
 -- come to rest beside the walls left standing, as the web's do, not inside them, and
 -- lean on them: at 3.2 they slid clear and lay flat on the ground like floors.
 local ROOF_SLIDE = 1.6
+-- A slope falling whole turns its ridge edge down at this rate (rad/s) as it slides,
+-- so it comes to rest tilted low on the wreck as the web's does: turned outward over its
+-- eave like a wall, it landed rafters up, and unturned, its foot caught the ground past
+-- the wall while its ridge edge stayed on the wall top, and it stood up on edge.
+local ROOF_SETTLE = 0.7
 -- A blast throws what it tears loose this fast from it (BLAST_THROW), over an HE
 -- shell's reach (HE_BLAST_RADIUS).
 local BLAST_THROW = 2.5
@@ -77,10 +82,14 @@ local LOST_WHEN_LEVELLED = 0.55
 local BREAK_GROWTH = 2
 -- The roof holds until the house falls, whatever the blows take from under it: given
 -- way body by body as the blows went, it vanished a strip at a time. When it falls,
--- ROOF_SHATTERED of it breaks up in the fall rather than landing whole: landing body
--- by body, side by side, the slopes lay round the ruin as a few huge clean sheets,
--- and each slope welded whole hung tilted on the walls or flew off as a raft.
-local ROOF_SHATTERED = 0.45
+-- each slope of the main roof comes down welded whole, as the web's does in a
+-- full-rate video (a big sheet sliding off and lying tilted on the wreck), less the
+-- ROOF_SHATTERED of its bodies that break up in the fall; the porch's awning falls body
+-- by body. Body by body with nearly half of them shattering, the roof came down as
+-- strips and lattice. (Judged from stills, a whole slope once read as a raft.)
+local ROOF_SHATTERED = 0.15
+-- Group keys for the two slopes, apart from bodies' (positive) and coarse groups'.
+local SLOPE_KEY = -1e6
 -- FLOOR_SHATTERED of the upper floor (a flat body, neither wall nor roof, centred
 -- higher than UPPER_FLOOR_ABOVE m over the ground) breaks up in the fall too: whole,
 -- it landed as a deck that stuck out past the walls on both sides.
@@ -124,13 +133,19 @@ local ROOF_LIFE_SPREAD = 3
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
 -- The falling roof and upper floor tear the walls' top courses: a wall body standing
--- higher than TOP_COURSE (m) above the ground comes down with them, this share of each
--- face's (at least one), chosen at random, so every wall left stands ragged, as the
--- web's ruins do wherever the
--- shells struck (its roof's landing breaks what it strikes). The roof drags them in:
--- they fall inward, and lie broken on the floor inside the walls left.
+-- higher than TOP_COURSE (m) above the ground comes down with them, all of every face's
+-- but the one farthest from the blows, which keeps KEPT_TOPS of its own (at least one
+-- falls), chosen at random, so it stands ragged: keeping 0.6, both storeys of the back
+-- stood, a gutted shell where the web keeps about one. The web's levelled cottage keeps one
+-- corner standing high, its chimney and a wall with a window, and low stubs elsewhere;
+-- keeping three quarters of every face's tops, the port's ruin stood as a full-height
+-- timber box. They topple outward over their feet, as the web's walls splay out.
 local TOP_COURSE = 2.0
-local TORN_TOPS = 0.75
+local KEPT_TOPS = 0.35
+-- LOW_FALLS of the ground course of the faces beside the kept one goes too, so their
+-- walls stand low and ragged: whole, they stood 3.5 m tall either side of the kept
+-- face, the box the ruin still made with only the tops gone.
+local LOW_FALLS = 0.6
 -- A wall standing farther inside the outer walls than this share of the plinth's half
 -- width is a partition, which the roof falling into the house takes down.
 local PARTITION_INSIDE = 0.75
@@ -894,6 +909,7 @@ function HouseCollapse.collapse(options: Options): boolean
 	local ground = state.frame.Position.Y
 	local turned = state.frame * CFrame.Angles(0, data.plinth.turn, 0)
 	local tops: { [string]: { number } } = {}
+	local lows: { [string]: { number } } = {}
 	local partitions: { [number]: boolean } = {}
 	local floors: { [number]: boolean } = {}
 	for body, info in data.bodies do
@@ -914,25 +930,39 @@ function HouseCollapse.collapse(options: Options): boolean
 			partitions[body] = true
 			continue
 		end
-		if bottom - ground > TOP_COURSE * M then
-			-- Its face: the side of the plinth it stands nearest.
-			local acrossX = math.abs(at.X) / data.plinth.w >= math.abs(at.Z) / data.plinth.d
-			local face = if acrossX
-				then (if at.X > 0 then "+x" else "-x")
-				else (if at.Z > 0 then "+z" else "-z")
-			tops[face] = tops[face] or {}
-			table.insert(tops[face], body)
-		end
+		-- Its face: the side of the plinth it stands nearest.
+		local acrossX = math.abs(at.X) / data.plinth.w >= math.abs(at.Z) / data.plinth.d
+		local face = if acrossX
+			then (if at.X > 0 then "+x" else "-x")
+			else (if at.Z > 0 then "+z" else "-z")
+		local courses = if bottom - ground > TOP_COURSE * M then tops else lows
+		courses[face] = courses[face] or {}
+		table.insert(courses[face], body)
 	end
-	local torn: { [number]: boolean } = {}
-	for _, courses in tops do
+	-- The face farthest from the blows keeps some of its height.
+	local from = turned:PointToObjectSpace(options.from) / M
+	local kept = if math.abs(from.X) / data.plinth.w >= math.abs(from.Z) / data.plinth.d
+		then (if from.X > 0 then "-x" else "+x")
+		else (if from.Z > 0 then "-z" else "+z")
+	for face, courses in tops do
 		for k = #courses, 2, -1 do
 			local j = math.random(k)
 			courses[k], courses[j] = courses[j], courses[k]
 		end
-		for k = 1, math.max(1, math.round(#courses * TORN_TOPS)) do
+		local count = if face == kept
+			then math.max(1, math.round(#courses * (1 - KEPT_TOPS)))
+			else #courses
+		for k = 1, count do
 			falls[courses[k]] = true
-			torn[courses[k]] = true
+		end
+	end
+	for face, courses in lows do
+		if face ~= kept then
+			for _, body in courses do
+				if math.random() < LOW_FALLS then
+					falls[body] = true
+				end
+			end
 		end
 	end
 	for body in falls do
@@ -1031,6 +1061,13 @@ function HouseCollapse.collapse(options: Options): boolean
 		end
 		state.gone[body] = true
 		local key = if coarse then -info.coarse else body
+		local center = middleOf(parts)
+		if info.roof and center.Y - ground > ROOF_LOOSE_ABOVE * M then
+			-- A main-roof slope falls as one sheet: keyed by its side of the ridge.
+			local at = turned:PointToObjectSpace(center)
+			local side = if data.plinth.w <= data.plinth.d then at.X else at.Z
+			key = if side >= 0 then SLOPE_KEY else SLOPE_KEY - 1
+		end
 		local list = groups[key]
 		if not list then
 			list = {}
@@ -1078,9 +1115,6 @@ function HouseCollapse.collapse(options: Options): boolean
 		-- its foot, and what the blow tore loose thrown from it.
 		local out = (center - middle) * Vector3.new(1, 0, 1)
 		out = if out.Magnitude > 1e-3 then out.Unit else Vector3.zero
-		if torn[key] then
-			out = -out
-		end
 		local velocity = Vector3.new(out.X * SLUMP_SPEED, -SLUMP_SPEED, out.Z * SLUMP_SPEED) * M
 		if floors[key] then
 			-- The upper floor drops straight down between the walls: slumping out, it lay
@@ -1121,10 +1155,16 @@ function HouseCollapse.collapse(options: Options): boolean
 			velocity = velocity,
 			spin = if partitions[key]
 				then Vector3.new(math.cos(tip), 0, math.sin(tip)) * PARTITION_TIP
-				elseif uprights[key] or roofs[key] then Vector3.new(out.Z, 0, -out.X) * SLUMP_TIP
+				elseif roofs[key] then Vector3.new(-out.Z, 0, out.X) * ROOF_SETTLE
+				elseif uprights[key] then Vector3.new(out.Z, 0, -out.X) * SLUMP_TIP
 				else Vector3.zero,
+			-- A whole slope lies as long as the rubble, as the web's slab does; the rest of
+			-- the roof breaks up sooner.
 			life = if roofs[key]
-				then ROOF_LIFE + ROOF_LIFE_SPREAD * stagger
+					and key > SLOPE_KEY - 2
+					and key <= SLOPE_KEY
+				then LIFE + LIFE_SPREAD * stagger
+				elseif roofs[key] then ROOF_LIFE + ROOF_LIFE_SPREAD * stagger
 				else LIFE + LIFE_SPREAD * stagger,
 			deadline = DEADLINE,
 			retire = options.retire,
