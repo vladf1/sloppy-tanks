@@ -45,6 +45,9 @@ crates, and the rare laser defense at the centre; Veteran, Elite and Heroic rank
 | `tests/run.luau`             | —                                                  | Headless tests of the shared modules, run with Lune      |
 | `tools/studio.ts`            | —                                                  | A command-line client for Studio's built-in MCP server   |
 | `tools/studio-slots.ts`      | —                                                  | Opens and hands out several Studios, one per agent       |
+| `tools/playtest.ts`          | —                                                  | Starts a play test on a map with no clicks, bounded      |
+| `tools/video/`               | —                                                  | Records the web game and Studio and puts them side by side |
+| `AGENTS.md`, `docs/`         | —                                                  | How to work on the port: Studio, practices               |
 | `default.project.json`       | —                                                  | The Rojo project                                         |
 
 The server owns the rules: rounds, damage, pickups, mines, bots and the score. Each
@@ -65,6 +68,11 @@ fetch from Roblox's CDN. Distances in `Config` and `Layout` are written in the o
 converted once with `Config.M` (3 studs per metre).
 
 ## Working on it
+
+Agents: start at [AGENTS.md](AGENTS.md), which links [docs/studio.md](docs/studio.md)
+(driving Studio through its MCP server: play tests, probes, captures, recovery,
+publishing) and [docs/practices.md](docs/practices.md) (porting from the Rust source,
+comparing with the web game, judging motion from video, critic rounds).
 
 Install the tools (macOS): `brew install --cask robloxstudio` and `brew install rojo selene stylua lune`.
 

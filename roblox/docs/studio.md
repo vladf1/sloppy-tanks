@@ -1,0 +1,119 @@
+# Driving Roblox Studio from an agent
+
+Everything here runs from the repository root. `roblox/README.md` covers installing the
+tools, the mesh export and the Studio slots; this page is how to work in Studio without
+touching it: play tests, probes, captures, recovery and publishing.
+
+## The MCP client
+
+Studio ships an MCP server (`/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`).
+Turn it on once in Studio (Assistant → … → Manage MCP Servers → Enable Studio as MCP
+server). `roblox/tools/studio.ts` is a command-line client for it, so any agent with a
+shell can use it; the same server can also be added to an agent as an MCP server.
+
+| Command | Does |
+| --- | --- |
+| `bun roblox/tools/studio.ts tools` | Lists Studio's tools with their argument schemas |
+| `bun roblox/tools/studio.ts call <tool> '<json>'` | Calls one tool (`studio_id` is filled in) |
+| `bun roblox/tools/studio.ts luau <file\|-> [Edit\|Server\|Client]` | Runs Luau in the edit place, or in a play test's server or client |
+| `bun roblox/tools/studio.ts sync [--full]` | Pushes the scripts and changed mesh bytes into the open place |
+| `bun roblox/tools/studio.ts shot <out.png>` | Captures the viewport (no Studio chrome, no dialogs) |
+| `bun roblox/tools/playtest.ts <MapId>` | Syncs, (re)starts a play test and brings up a map, bounded |
+
+Studio's own tools worth knowing: `start_stop_play` (`{"is_start":true}`; it rejects a
+call without `is_start`), `get_console_output` (the output of the edit place and the play
+test, server and client together), `screen_capture`, `user_mouse_input` and
+`user_keyboard_input` (input into the play test, by GUI coordinates or an instance path),
+`get_studio_state`, `list_roblox_studios`.
+
+Rules that cost hours to learn:
+
+- **Sync before you look.** A play test runs the place's scripts, not the checkout's.
+  `sync` sends what changed since that Studio's last sync; after Studio restarts or the
+  place is reopened, use `sync --full` (a reopened place lacks modules the cache thinks
+  it has). `playtest.ts` always syncs fully unless given `--no-sync`.
+- **Every wait has a deadline and fails fast.** Poll the console with a limit (about 90 s)
+  and stop at once on a script error (`experienced an error`, `is not a valid member`,
+  `Script '…', Line`) or `Place is not open`. A play test whose server never got ready
+  once sat for 15 minutes behind an unbounded wait. `playtest.ts` does this; copy its
+  `waitFor` for new waits. Wrap `timeout` around every shell call into Studio.
+- **Write probe code to a file.** `luau -` with code piped through `echo` can fail with
+  "Failed to parse command code" over shell quoting; a `.luau` file never does. Return a
+  string from a probe: it comes back as the tool's text.
+- **A probe cannot reach the match's modules.** Studio's Luau runs with module caches of
+  its own, so `require` gives fresh copies, not the running match's state. The server
+  publishes what checks need through `ServerStorage.SloppyDebug`, a BindableFunction
+  (`src/server/DebugHook.luau`, Studio only): `SloppyDebug:Invoke("strike", x, z, hits,
+  seconds, ox, oy, oz, weapon)` lands rounds on the destructible cover nearest (x, z)
+  metres and returns its kind. Add a command there rather than reaching into modules. The
+  workspace is shared, so probes can read instances directly (covers under
+  `workspace.Arena.Cover` carry `CoverId` and `Kind` attributes).
+- **Prefer remotes to clicks.** `user_mouse_input` at GUI coordinates misses whenever
+  Studio is not drawing (display asleep, window hidden) and when the layout moved: a map
+  card click picked Harbor three times running. Fire the remote the button would
+  (`Net.remote("Command"):FireServer({ kind = "map", id = "Village" })` is Battle Setup's
+  map card) from a `Client` probe. If you must click, read the button's centre first from
+  the client (`AbsolutePosition + AbsoluteSize / 2`).
+- **Bots play on.** In a play test the bots shell everything, houses included: a cottage
+  you mean to test may be rubble by the time you strike it. Check what `strike` returns
+  (`House`, not `Tree`), restart the play test for a fresh map, and test the first
+  houses soon after it starts.
+
+## Seeing the game
+
+- **Studio draws nothing while the display sleeps.** `screen_capture` and `shot` then hang
+  or return no image, and clicks land nowhere. Logic still runs, so part counts and
+  console checks work; captures do not. Do not keep the Mac awake on your own (no
+  `caffeinate`, no changes to sleep or lock settings): tell the user what you need and
+  ask them to wake the screen, or work on what needs no pictures meanwhile.
+- **Hold the camera** to compare like with like: bind a function at
+  `Enum.RenderPriority.Last.Value + 10` in a `Client` probe that sets
+  `workspace.CurrentCamera.CFrame` every frame (and `FieldOfView`, vertical). The game's
+  overhead camera is `Camera.luau`'s: the eye at zoom × (0, 0.93, 0.72) m from a point
+  0.7 m over the tank, 43° vertical field of view, zoom 34 by default.
+- **Quality:** Studio lowers its automatic quality (no shadows) when its window is small
+  or covered. Set `settings().Rendering.QualityLevel = Enum.QualityLevel.Level21` from a
+  `Client` probe before capturing. A Studio behind other windows runs its play test at
+  15 fps; captures still work.
+- **`screen_capture` gives about 1.5 frames a second** however it is called (requests in
+  parallel do not help). That is enough for a pose and useless for motion: see
+  [practices](practices.md#judge-motion-from-video). For video,
+  `roblox/tools/video/studio-record.ts --screen` records Studio's window with macOS's
+  `screencapture -v` at the display's rate. It needs the display awake and Screen
+  Recording permission for the app the shell runs under (without it `screencapture`
+  says "could not create image from display" and window titles come back empty).
+
+## When Studio misbehaves
+
+Studio hangs, stops answering MCP, or shows a dialog that blocks work (often "Auto
+Recovery File Found", which clicks cannot reach on a locked screen). Restart it rather
+than waiting:
+
+1. Quit it: `pkill -TERM -x RobloxStudio`, then `pkill -9 -x RobloxStudio` if it is still
+   running after 30 s.
+2. Move the place's recovery files,
+   `~/Library/Application Support/Roblox/RobloxStudio/AutoSaves/<placeId>_AutoRecovery_*.rbxl`,
+   into `AutoSaves/Archived/` with a timestamp suffix. This is what the dialog's Ignore
+   does. Never delete them.
+3. Reopen the published place in edit mode:
+   `open -a /Applications/RobloxStudio.app --args -task EditPlace -placeId <placeId> -universeId <universeId>`
+   (the `roblox-studio:` URL scheme is not registered). It stays signed in.
+4. Wait (bounded) until `list_roblox_studios` lists it, then `sync --full`.
+
+The published place is 138977177082568 in experience 10782200379.
+
+## Publishing
+
+Two routes, both described in the README's Publishing section:
+
+- `bun roblox/tools/publish-place.ts` builds with Rojo and publishes through Open Cloud. It
+  needs a key with `universe-places:write` in `~/roblox-sloppy-tanks-place-api-key.txt`,
+  which only the owner can create. Works with the screen locked.
+- Studio's File → Publish to Roblox, driven through the desktop's accessibility tools
+  (computer use, `app_menu` path `["File", "Publish to Roblox"]`). Needs the user to grant
+  access to Studio and the Mac unlocked: a locked Mac blocks Studio's menus.
+
+Sync first in either case, so the place holds the checkout's scripts. Keep the experience
+private and the place's `HttpService.HttpEnabled` off; Studio's MCP HTTP allowlist holds
+`127.0.0.1` alone (for `sync`'s file server). Never print, copy or commit an API key:
+tools read them from files in the home directory.

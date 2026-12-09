@@ -1,0 +1,107 @@
+# Practices for the Roblox port
+
+How the port is built and how changes to it are judged. Read [studio.md](studio.md) for
+the mechanics of driving Studio.
+
+## The original is the specification
+
+The port should look and play nearly the same as the web game. Take its numbers, meshes,
+colours, lighting and rules from the Rust source (`crates/core`, `crates/render`), not
+from screenshots alone:
+
+- Layouts and meshes are exported from the Rust code (`roblox/tools/export-levels`,
+  `bun roblox/tools/export-levels.ts`); never edit the generated `LevelData.luau`,
+  `Meshes/*` or `build/` files by hand.
+- A value ported from the original keeps its source's name or cites it in a comment
+  (`-- structure_physics.rs SLUMP_SPEED`). Distances in `Config` and `Layout` stay in the
+  original's metres and convert once through `Config.M` (3 studs a metre).
+- Where Roblox cannot do what the original does, comment the gap and the stand-in, and
+  what the obvious alternatives looked like when tried. The comments in
+  `src/server/HouseCollapse.luau` are the model: each tuned number says what it fixed
+  ("at 3.2 they slid clear and lay flat on the ground like floors").
+- The game rules stay on the server (`src/server/`); clients draw, play sounds and own
+  only their own tank's physics. Shared rule code lives in `src/shared/` so bots and
+  players use the same functions.
+
+Code style: `--!strict`, `stylua` and `selene` clean (run both from `roblox/`), the root
+AGENTS.md's naming and commenting rules. `lune run tests/run.luau` covers what runs
+without Studio (balance tables, steering, every map's layout); add a test there for
+anything testable headlessly.
+
+## Compare against the web game, in the same scene
+
+A change to how something looks is judged beside the web game showing the same thing:
+
+- The live site's automation hook drives the web game headlessly:
+  `https://sloppytanks.com/?automation&seed=7`, then `sloppyShell.widgets()` (labelled
+  widgets with CSS-pixel rects, to click map cards and GO), `sloppyShell.debug("start")`,
+  `debug("calm", true)` (bots hold still, but shells stop hurting cover until it is
+  `false` again), `debug("place", x, z, headingDegrees)`, `debug("giveAmmo", n)`,
+  `debug("zoom", z)`, `debug("collapse")` (fells every tower) and `sloppyShell.state()`.
+  `crates/desktop/src/automation.rs` lists them all. Launch Chrome through
+  `scripts/browser-helpers.mjs`' `launchChrome`, as the repository's checks do.
+- Put both cameras in the same place: the port's overhead camera follows Camera.luau's
+  offset, so a held Roblox camera at the web tank's position frames the same view
+  (`roblox/tools/video/studio-record.ts` does this for Pine Village's first cottage).
+- Use the same event. `roblox/tools/video/web-record.mjs` parks the web tank before the
+  cottage at (-45, -39) and fires rockets; `studio-record.ts` lands the same rockets on
+  the same cottage through `SloppyDebug`'s `strike`.
+
+## Judge motion from video
+
+Stills and contact sheets hide what players notice first: pops, flashes and things that
+vanish for a few frames. Thirteen rounds of critique from stills (a frame every half
+second or so) scored the port's house collapse at 6.5/10 and never saw that the whole
+house disappeared for half a second at the first hit; the user saw it at once in real
+time. So:
+
+- Record both games at full frame rate and look at them side by side:
+  `web-record.mjs` (about 60 fps), `studio-record.ts --screen` (the display's rate;
+  without `--screen` it gets about 1.5 fps), then
+  `swiftc -O roblox/tools/video/compose.swift -o /tmp/compose` and
+  `/tmp/compose out.mp4 <webDir> <webFirstHit> <robloxDir> <robloxFirstHit> 1 11`, which
+  lines the clips up on the first hit. `frames.swift` pulls single frames out of the
+  result to look at.
+- Step through the first half second after every hit, frame by frame. That is where
+  swaps, reloads and pops show.
+- Send the user the video (not stills) when they should judge it.
+
+## Critic rounds
+
+For a look that needs many iterations, run a loop of change, capture and critique:
+
+- The critic is a fresh subagent shown the reference (the web game's frames or video),
+  version A (before) and version B (after), and told what B changed. Ask for a score out
+  of 10 for each against the reference, which is better and why, and B's remaining
+  problems, most important first, at most five, each concrete (what, where, what the
+  reference does instead), in under 350 words. Tell it what to ignore (bots, the HUD,
+  run-to-run randomness, framing).
+- Scores are noisy (about ±1): keep a change only when it wins clearly or fixes a named
+  problem, and re-run a close call.
+- Stop and change approach when critics start contradicting each other (one round wants
+  the roof slabs beside the house, the next says they lie flat like floors) or when
+  rounds gain half a point each. That is the sign the remaining gap is structural, not a
+  matter of tuning.
+- The user's own reaction outranks any critic score.
+
+## Lessons about Roblox itself
+
+- **Server-made parts reach clients late.** MeshParts the server builds at the moment
+  they are needed arrive at clients a few hundred milliseconds later; anything removed
+  in the same step leaves a hole meanwhile. Build ahead (hidden, `Transparency = 1`,
+  which still replicates the mesh) and reveal in one step: `HouseCollapse.prepare`
+  stands every cottage's bodies hidden as the map is dressed.
+- **Probe logic without pictures.** Counting what a hit removes (parts shown, hidden and
+  gone) checked the house damage curve while the display slept; then confirm on screen.
+- **Uploaded assets beat place bytes** for anything big: players fetch them from Roblox's
+  CDN and keep them cached (README, Uploaded assets).
+- **Studio's MCP and Assistant settings** are the user's: do not widen the HTTP allowlist,
+  turn on `HttpEnabled`, grant API key scopes or change Robux or Assistant settings.
+
+## Keeping work safe
+
+- Commit and push to the port's branch after each meaningful fix (the draft pull
+  request is vladf1/sloppy-tanks#207), and republish the place after significant ones:
+  the user plays the published game from other devices.
+- Keep one-off captures and probes outside the repository (a scratch directory); keep
+  tools that the next agent will want under `roblox/tools/`.
