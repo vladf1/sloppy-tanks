@@ -2,7 +2,8 @@
 -- death blast, flames roar up out of the open turret ring of the hull it leaves,
 -- spitting embers and lighting the ground near it, and a thick black column of smoke
 -- rises off the blaze and leans away on the wind, thinning to a smoulder until the
--- wreck is gone. The tossed turret trails smoke as it flies. The fire follows the hull
+-- wreck is gone. The tossed turret, and the hull while it is thrown, trail smoke as
+-- they fly, burning at their heads while the blast is young. The fire follows the hull
 -- and takes hold only once it rests (WreckFire.luau holds the rules and timings). At
 -- most MAX_BURNING_WRECKS burn at once; a new round puts every fire out.
 --
@@ -16,6 +17,8 @@ local RunService = game:GetService("RunService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
+local BlastLook = require(Shared.BlastLook)
+local ImageAssets = require(Shared.ImageAssets)
 local TankGeometry = require(Shared.TankGeometry)
 local WreckFire = require(Shared.WreckFire)
 local WreckChar = require(script.Parent.WreckChar)
@@ -81,17 +84,42 @@ local EMBER_LIFE = NumberRange.new(0.9, 2.0)
 local EMBER_GRAVITY = 1.8
 local EMBER_WIDTH = 0.08
 local EMBER_SPREAD = 35
--- The turret's trail: puffs of a flight sampled TRAIL_SAMPLE apart, the last
--- TRAIL_PUFFS of them shown, each drifting `TRAIL_DRIFT` (m, times its share of the
--- trail) up and downwind.
+-- A thrown piece's trail (`trail`): puffs of its flight sampled TRAIL_SAMPLE apart,
+-- the last TRAIL_PUFFS of them shown, each drifting `TRAIL_DRIFT` (m, times its share
+-- of the trail) up and downwind. A puff k of the way along it has a radius of
+-- (0.4 + 0.75 k) m, eroded 0.2 + 0.6 k, at (0.62 - 0.4 k) of the trail's strength.
 local TRAIL_SAMPLE = 0.03
 local TRAIL_PUFFS = 6
 local TRAIL_DRIFT = Vector3.new(WreckFire.WIND.X, 0.6, WreckFire.WIND.Z) * 0.4
--- The trail leaves puffs only while the turret moves faster than this (m/s).
+-- The trail leaves puffs only while its piece moves faster than this (m/s), measured
+-- from frame to frame as the original does: the replicated velocity of a piece the
+-- server has anchored where it landed stays at its last value. A frame the piece's
+-- replicated position skipped keeps it flying for TRAIL_HOLD seconds.
 local TRAIL_MIN_SPEED = 1.5
+local TRAIL_HOLD = 0.1
+-- The trail's newest puff burns while the blast is young: its heat is TRAIL_HEAT of
+-- `hot`, which cools over TRAIL_COOLING seconds from its first flight (the throw
+-- reaches the client a moment after the death, and the original's pieces fly at
+-- once). Its fire draws as the blasts' does
+-- (Blasts.luau FIRE_CARD, FIRE_BRIGHTNESS, FIRE_LIGHT_EMISSION): a flame ball riding
+-- the piece, over its own smoke. One colour stands for the shader's temperature over
+-- the ball, heat × (0.14 + 0.86 core²)(0.15 + 1.05 lobes), at TRAIL_FIRE_GLOW of its
+-- heat: at the lumps' 0.6 the head burned yellow.
+local TRAIL_HEAT = 0.9
+local TRAIL_COOLING = { 0.2, 0.8 }
+local TRAIL_FIRE_CARD = 0.5
+local TRAIL_FIRE_GLOW = 0.35
+local TRAIL_FIRE_BRIGHTNESS = 1.2
+local TRAIL_FIRE_LIGHT_EMISSION = 0.3
+local TRAIL_FIRE_LIFETIME = 0.08
+local TRAIL_FIRE_RATE = 40
+-- The baked puff atlas (Blasts.luau PUFF_TEXTURE): each puff takes one of its four
+-- billows, held for its life, turned a little.
+local PUFF_IMAGE = ImageAssets.effects_puff
+local PUFF_TEXTURE = if PUFF_IMAGE then `rbxassetid://{PUFF_IMAGE.id}` else SMOKE_TEXTURE
+local PUFF_TURN = 12
 -- A burnout's fire against a cook-off's (BURNOUT_FIRE): the hull burns from the inside,
--- out of its hatches, so it reads as dead from across the field. Its turret stays on
--- and trails no smoke.
+-- out of its hatches, so it reads as dead from across the field. Its turret stays on.
 local BURNOUT_FIRE = 0.85
 -- Only a strength change this large rewrites an emitter's sequences.
 local REWRITE_STEP = 0.02
@@ -112,14 +140,29 @@ type Burner = {
 	smoke: ParticleEmitter,
 	lightAt: Attachment,
 	light: PointLight,
-	trail: ParticleEmitter?,
+	-- The turret's and the thrown hull's trails.
+	trails: { Trail },
 	emberDelay: number,
 	-- A burnout smokes without much fire.
 	fireShare: number,
 	-- The strengths last written into the emitters.
 	shownSmoke: number,
 	shownFlame: number,
-	shownTrail: number,
+}
+
+type Trail = {
+	piece: BasePart,
+	at: Attachment,
+	smoke: ParticleEmitter,
+	fire: ParticleEmitter,
+	-- Where its piece was last frame (studs), and the blast's age when it first and
+	-- last moved fast enough to trail.
+	last: Vector3,
+	thrownAt: number?,
+	movedAt: number,
+	-- The strengths last written into its emitters.
+	shownFade: number,
+	shownHot: number,
 }
 
 local folder: Instance
@@ -191,6 +234,124 @@ local function trailTransparency(fade: number): NumberSequence
 	})
 end
 
+-- A trail puff's drawn width k of the way along it, frayed by its erosion.
+local function trailWidth(k: number): number
+	return 2 * (0.4 + 0.75 * k) * BlastLook.frayed(0.2 + 0.6 * k) * M / PARTICLE_SPAN
+end
+
+local TRAIL_SIZES = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, trailWidth(0)),
+	NumberSequenceKeypoint.new(0.5, trailWidth(0.5)),
+	NumberSequenceKeypoint.new(1, trailWidth(1)),
+})
+
+local function color3(c: { number }): Color3
+	local function srgb(x: number): number
+		x = math.clamp(x, 0, 1)
+		return if x <= 0.0031308 then 12.92 * x else 1.055 * x ^ (1 / 2.4) - 0.055
+	end
+	return Color3.new(srgb(c[1]), srgb(c[2]), srgb(c[3]))
+end
+
+-- Draw `emitter` on the baked puff atlas.
+local function puffTexture(emitter: ParticleEmitter)
+	emitter.Texture = PUFF_TEXTURE
+	if PUFF_IMAGE then
+		emitter.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid2x2
+		emitter.FlipbookMode = Enum.ParticleFlipbookMode.Loop
+		emitter.FlipbookFramerate = NumberRange.new(0)
+		emitter.FlipbookStartRandom = true
+		emitter.Rotation = NumberRange.new(-PUFF_TURN, PUFF_TURN)
+	else
+		emitter.Rotation = NumberRange.new(0, 360)
+	end
+end
+
+-- A trail for `piece`, client-side so it never replicates, going with the piece.
+local function makeTrail(piece: BasePart): Trail
+	local at = Instance.new("Attachment")
+	at.Name = "WreckTrail"
+	at.Parent = piece
+	local smoke = Instance.new("ParticleEmitter")
+	smoke.Name = "Smoke"
+	puffTexture(smoke)
+	smoke.Enabled = false
+	smoke.Rate = 1 / TRAIL_SAMPLE
+	local trailSeconds = TRAIL_SAMPLE * TRAIL_PUFFS
+	smoke.Lifetime = NumberRange.new(trailSeconds)
+	smoke.Speed = NumberRange.new(0)
+	smoke.Acceleration = TRAIL_DRIFT * (2 / trailSeconds ^ 2) * M
+	smoke.Size = TRAIL_SIZES
+	smoke.Transparency = trailTransparency(1)
+	smoke.Color = ColorSequence.new(SOOT)
+	smoke.LightInfluence = 1
+	smoke.Parent = at
+	-- The head's fire rides the piece rather than staying where it was emitted.
+	local fire = Instance.new("ParticleEmitter")
+	fire.Name = "Fire"
+	puffTexture(fire)
+	fire.Enabled = false
+	fire.LockedToPart = true
+	fire.Rate = TRAIL_FIRE_RATE
+	fire.Lifetime = NumberRange.new(TRAIL_FIRE_LIFETIME)
+	fire.Speed = NumberRange.new(0)
+	fire.Size = NumberSequence.new(trailWidth(0) * TRAIL_FIRE_CARD)
+	fire.Transparency = NumberSequence.new(1)
+	fire.LightInfluence = 0
+	fire.LightEmission = TRAIL_FIRE_LIGHT_EMISSION
+	fire.Brightness = TRAIL_FIRE_BRIGHTNESS
+	fire.ZOffset = 0.3
+	fire.Parent = at
+	return {
+		piece = piece,
+		at = at,
+		smoke = smoke,
+		fire = fire,
+		last = piece.Position,
+		thrownAt = nil,
+		movedAt = -math.huge,
+		shownFade = 1,
+		shownHot = -1,
+	}
+end
+
+-- Trail `trail` `age` seconds into the blast: puffs while its piece flies, its head
+-- burning while the blast is young, all of it gone by TRAIL_SECONDS.
+local function updateTrail(trail: Trail, age: number, dt: number)
+	local fade = 1
+		- WreckFire.smoothstep(age, WreckFire.TRAIL_SECONDS * 0.55, WreckFire.TRAIL_SECONDS)
+	local piece = trail.piece
+	-- Its puffs mark where it flew: once it lies still they would pile up into a black
+	-- blot on one spot.
+	local position = piece.Position
+	if
+		piece.Parent ~= nil
+		and dt > 0
+		and (position - trail.last).Magnitude / dt > TRAIL_MIN_SPEED * M
+	then
+		trail.movedAt = age
+		trail.thrownAt = trail.thrownAt or age
+	end
+	trail.last = position
+	local flying = age - trail.movedAt < TRAIL_HOLD
+	local flown = age - (trail.thrownAt or age)
+	local hot = 1 - WreckFire.smoothstep(flown, TRAIL_COOLING[1], TRAIL_COOLING[2])
+	trail.smoke.Enabled = fade > 0 and flying
+	trail.fire.Enabled = hot > 0 and flying
+	if math.abs(fade - trail.shownFade) > REWRITE_STEP then
+		trail.shownFade = fade
+		trail.smoke.Transparency = trailTransparency(fade)
+	end
+	if math.abs(hot - trail.shownHot) > REWRITE_STEP or (hot == 0 and trail.shownHot ~= 0) then
+		trail.shownHot = hot
+		local heat = TRAIL_HEAT * hot
+		local cover = BlastLook.fireCover(heat)
+		trail.fire.Color =
+			ColorSequence.new(color3(BlastLook.toneMap(BlastLook.fireRamp(heat * TRAIL_FIRE_GLOW))))
+		trail.fire.Transparency = NumberSequence.new(1 - 0.62 * fade * cover)
+	end
+end
+
 -- A flame leaves the ring as wide as the mouth and narrows to a tip; the fireball
 -- texture's body fills FLAME_REACH of its particle's width.
 local FLAME_REACH = 0.55
@@ -221,18 +382,17 @@ local function ringFrame(hull: BasePart, ring: TankGeometry.Ring): CFrame
 	return hull.CFrame * TankGeometry.modelOrigin(hull.Size.Y) * CFrame.new(ring.top)
 end
 
--- Remove the turret's trail; its turret may be gone already.
-local function dropTrail(burner: Burner)
-	local at = burner.trail and burner.trail.Parent
-	if at then
-		at:Destroy()
+-- Remove the wreck's trails; their pieces may be gone already.
+local function dropTrails(burner: Burner)
+	for _, trail in burner.trails do
+		trail.at:Destroy()
 	end
-	burner.trail = nil
+	table.clear(burner.trails)
 end
 
 local function release(burner: Burner)
 	burner.anchor:Destroy()
-	dropTrail(burner)
+	dropTrails(burner)
 end
 
 local function makeBurner(event: { [string]: any }): Burner
@@ -342,30 +502,14 @@ local function makeBurner(event: { [string]: any }): Burner
 	light.Enabled = false
 	light.Parent = lightAt
 
-	-- The tossed turret trails smoke as it flies. Client-side, so it never replicates,
-	-- and it goes with the turret.
-	local trail: ParticleEmitter? = nil
+	-- The tossed turret trails smoke and fire as it flies, and so does the hull while
+	-- the blast throws it (a burnout keeps its turret on).
+	local trails: { Trail } = {}
 	if turret and not event.burnout then
-		local at = Instance.new("Attachment")
-		at.Name = "WreckTrail"
-		at.Parent = turret
-		local emitter = Instance.new("ParticleEmitter")
-		emitter.Texture = SMOKE_TEXTURE
-		emitter.Rate = 1 / TRAIL_SAMPLE
-		local trailSeconds = TRAIL_SAMPLE * TRAIL_PUFFS
-		emitter.Lifetime = NumberRange.new(trailSeconds)
-		emitter.Speed = NumberRange.new(0)
-		emitter.Acceleration = TRAIL_DRIFT * (2 / trailSeconds ^ 2) * M
-		emitter.Size = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 2 * 0.4 * M / PARTICLE_SPAN),
-			NumberSequenceKeypoint.new(1, 2 * 1.15 * M / PARTICLE_SPAN),
-		})
-		emitter.Transparency = trailTransparency(1)
-		emitter.Color = ColorSequence.new(SOOT)
-		emitter.LightInfluence = 1
-		emitter.Rotation = NumberRange.new(0, 360)
-		emitter.Parent = at
-		trail = emitter
+		table.insert(trails, makeTrail(turret))
+	end
+	if hull then
+		table.insert(trails, makeTrail(hull))
 	end
 
 	-- Its paint chars as it burns.
@@ -389,12 +533,11 @@ local function makeBurner(event: { [string]: any }): Burner
 		smoke = smoke,
 		lightAt = lightAt,
 		light = light,
-		trail = trail,
+		trails = trails,
 		emberDelay = 0,
 		fireShare = if event.burnout then BURNOUT_FIRE else 1,
 		shownSmoke = 0,
 		shownFlame = -1,
-		shownTrail = 1,
 	}
 end
 
@@ -501,28 +644,13 @@ local function update(burner: Burner, dt: number): boolean
 		burner.smoke.Transparency = columnTransparency(smoke)
 	end
 
-	-- The turret's trail burns out as it flies.
-	local trail = burner.trail
-	if trail then
-		local fade = 1
-			- WreckFire.smoothstep(
-				burn.age,
-				WreckFire.TRAIL_SECONDS * 0.55,
-				WreckFire.TRAIL_SECONDS
-			)
-		-- Its puffs mark where it flew: once it lies still they would pile up into a
-		-- black blot on one spot.
-		local turret = burner.turret
-		local flying = turret ~= nil
-			and turret.Parent ~= nil
-			and turret.AssemblyLinearVelocity.Magnitude > TRAIL_MIN_SPEED * M
-		trail.Enabled = fade > 0 and flying
-		if math.abs(fade - burner.shownTrail) > REWRITE_STEP then
-			burner.shownTrail = fade
-			trail.Transparency = trailTransparency(fade)
+	-- The thrown pieces' trails burn out as they fly.
+	if #burner.trails > 0 then
+		for _, trail in burner.trails do
+			updateTrail(trail, burn.age, dt)
 		end
 		if burn.age > WreckFire.TRAIL_SECONDS + TRAIL_SAMPLE * TRAIL_PUFFS then
-			dropTrail(burner)
+			dropTrails(burner)
 		end
 	end
 	return true

@@ -80,12 +80,6 @@ local SMOKE_LAYERS = if PUFF_IMAGE then 1 else 4
 -- The baked puff's lighting comes from above, so its particles turn only a little;
 -- each takes one of the atlas's four billows at random, held for its life.
 local PUFF_TURN = 12
--- puff.wgsl's erosion frays an ageing puff in from its rim, and the texture is baked
--- fresh, so a particle shrinks instead: the radius holding half a puff's ink falls
--- to about 1 - 0.85 erosion of a fresh one's (0.49 at erosion 0.6) while the ink
--- left inside it stays as dense (integrated over the shader's noise). Drawn at full
--- size, old billows piled into one heavy dome over the wreck.
-local ERODED_REACH = 0.85
 -- A puff of radius r fills to its rim at about 0.87 r (the puff shader's rim); the
 -- cloud texture's density reaches 0.75 of its half-width. A fire lobe draws 0.7 as wide
 -- as the puff: the fireball texture's soft edge stands in for the puff's rim, and
@@ -626,7 +620,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		lastSize = radius
 		local size = 2 * radius * PUFF_RIM * M / PARTICLE_SPAN
 		-- The baked puff fills its card as the shader's does its quad (corners at ±r).
-		local frayed = if p and PUFF_IMAGE then 1 - ERODED_REACH * p.erosion else lastFrayed
+		local frayed = if p and PUFF_IMAGE then BlastLook.frayed(p.erosion) else lastFrayed
 		lastFrayed = frayed
 		local sootSize = if PUFF_IMAGE
 			then 2 * radius * frayed * M / PARTICLE_SPAN

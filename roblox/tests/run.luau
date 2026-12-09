@@ -1708,6 +1708,21 @@ test("a burnout's blast is a hull-held share of a cook-off's", function()
 	near(BlastLook.clodColors(BlastLook.SAND_DUST)[1], 0xa86a48, 0, "the quarry's clods")
 end)
 
+test("an ageing blast puff frays in to a smaller ball", function()
+	local BlastLook = shared("BlastLook")
+	local dust = BlastLook.linear(BlastLook.LANE_DUST)
+	local tank = BlastLook.new("Tank", 1, 0.3, 1, 1, 1, dust)
+	-- A fresh puff draws whole; one eroded 0.6 at about half its size.
+	near(BlastLook.frayed(0), 1, 1e-12, "fresh")
+	near(BlastLook.frayed(0.6), 0.49, 1e-12, "eroded")
+	-- A column billow starts whole and erodes toward the original's 0.85 as it thins.
+	local young = BlastLook.column(tank, 1, 0.3) :: any
+	near(young.erosion, 0, 1e-12, "a young billow is whole")
+	local born, ends = BlastLook.span(tank, "column", 1)
+	local old = BlastLook.column(tank, 1, born + ends * 0.99) :: any
+	check(old.erosion > 0.6 and old.erosion <= 0.85, "an old billow has frayed")
+end)
+
 test("a wreck's paint chars to dark, greyed steel as it ages", function()
 	local WreckPaint = shared("WreckPaint")
 	near(WreckPaint.brightness(0), 0.8, 1e-9, "bright at the death")

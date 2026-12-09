@@ -345,6 +345,17 @@ function BlastLook.fireCover(heat: number): number
 	return smoothstep(heat * BlastLook.FIRE_TEMPERATURE, 0.05, 0.32)
 end
 
+-- puff.wgsl's erosion frays an ageing puff in from its rim, and the baked puff
+-- texture (`effects_puff`) is drawn fresh, so a particle shrinks instead: the radius
+-- holding half a puff's ink falls to about 1 - 0.85 erosion of a fresh one's (0.49 at
+-- erosion 0.6) while the ink left inside it stays as dense (integrated over the
+-- shader's noise). Drawn at full size, old billows piled into one heavy dome over a
+-- wreck. The share of its size a puff of `erosion` draws at.
+local ERODED_REACH = 0.85
+function BlastLook.frayed(erosion: number): number
+	return 1 - ERODED_REACH * erosion
+end
+
 -- The underglow a fire lights the smoke over it with (puff.wgsl), linear HDR.
 BlastLook.UNDERGLOW_COLOR = { 1.5, 0.56, 0.12 }
 
