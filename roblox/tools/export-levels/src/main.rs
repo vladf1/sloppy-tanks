@@ -32,14 +32,31 @@ use sloppy_core::sim::senda_layout::SENDA_MAP;
 use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
 use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
 
-fn number(value: f64) -> String {
+/// Significant digits the generated modules keep. Values the layouts compute with
+/// trigonometry differ in their last digits between macOS's and Linux's maths libraries,
+/// so writing every digit made the checked-in modules depend on where they were
+/// generated. Roblox keeps positions as 32-bit floats (about 7 digits) anyway.
+const SIGNIFICANT_DIGITS: usize = 7;
+
+/// A number as the generated Luau writes it: rounded to `SIGNIFICANT_DIGITS`, in the
+/// shortest text that reads back to that, with both zeros as 0.
+pub(crate) fn number(value: f64) -> String {
     if value.is_infinite() {
-        "math.huge".to_string()
-    } else {
-        // Shortest representation that reads back to the same double.
-        let text = format!("{value:?}");
-        text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
+        return if value > 0.0 {
+            "math.huge"
+        } else {
+            "-math.huge"
+        }
+        .to_string();
     }
+    let rounded: f64 = format!("{value:.prec$e}", prec = SIGNIFICANT_DIGITS - 1)
+        .parse()
+        .expect("a formatted double parses");
+    if rounded == 0.0 {
+        return "0".to_string();
+    }
+    let text = format!("{rounded:?}");
+    text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 
 fn cover(out: &mut String, cover: &CoverDef) {

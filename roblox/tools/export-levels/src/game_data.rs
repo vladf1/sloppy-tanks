@@ -35,18 +35,7 @@ use sloppy_render::presentation::view_settings::{
     CAMERA, CAMERA_FEEL, FIRST_PERSON, first_person_eye,
 };
 
-/// Shortest text that reads back to the same double, as `main.rs` writes layouts.
-fn number(value: f64) -> String {
-    if value.is_infinite() {
-        "math.huge".to_string()
-    } else if value == 0.0 {
-        // Both zeros, so a mirrored spawn lane reads 0 rather than -0.
-        "0".to_string()
-    } else {
-        let text = format!("{value:?}");
-        text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
-    }
-}
+use crate::number;
 
 /// A Luau table written field by field at one indentation.
 struct Table<'a> {
