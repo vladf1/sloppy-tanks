@@ -17,6 +17,7 @@
 -- stubs of wall the shells left, which block tanks and shells as the original's do.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
@@ -80,6 +81,13 @@ local ROOF_LOOSE_MAX = 2
 -- Only the main roof loosens: a roof body centred lower than this (m) over the ground
 -- is the porch's awning, which hid the loosening under the eaves.
 local ROOF_LOOSE_ABOVE = 3.2
+-- From ROOF_SAGS_FROM of its hit points lost, the roof's slopes sag in on their eaves
+-- by ROOF_SAG (rad) over ROOF_SAG_TIME (s), opening the ridge: the original's roof
+-- splits and its halves tilt apart in the last blows before the house goes, where
+-- this one stood whole until it dropped all at once.
+local ROOF_SAGS_FROM = 0.7
+local ROOF_SAG = math.rad(11)
+local ROOF_SAG_TIME = 0.45
 -- A fallen roof piece lies ROOF_LIFE plus up to ROOF_LIFE_SPREAD (s), then breaks up:
 -- the original's slopes lie broken round the walls a few seconds after the fall, and
 -- its ruin is open by the time its dust clears; kept as long as the rubble, they lay
@@ -131,6 +139,9 @@ type Standing = {
 	gone: { [number]: boolean },
 	waiting: { { at: Vector3, lost: number } },
 	building: boolean,
+	-- Its roof's sag at the ridge, once it began: the tweens turning its parts, which
+	-- the fall stops (a tween still running would hold a falling part in place).
+	sagging: { Tween }?,
 	-- Threads waiting for the bodies to stand.
 	ready: { thread },
 }
@@ -347,6 +358,80 @@ local function breakUpRoof(parts: { BasePart })
 	})
 end
 
+-- How far `part`'s box reaches from its centre along `direction` (a unit vector).
+local function reachAlong(part: BasePart, direction: Vector3): number
+	local frame, half = part.CFrame, part.Size / 2
+	return math.abs(frame.RightVector:Dot(direction)) * half.X
+		+ math.abs(frame.UpVector:Dot(direction)) * half.Y
+		+ math.abs(frame.LookVector:Dot(direction)) * half.Z
+end
+
+-- Sags the standing house's main roof in on its eaves: each slope turns whole about
+-- its eave, along the ridge, so the ridge drops and opens. Returns the tweens turning
+-- its parts.
+local function sagRoof(state: Standing): { Tween }
+	local tweens = {}
+	local pieces = state.pieces :: { [number]: { BasePart } }
+	local data = state.data
+	local turned = state.frame * CFrame.Angles(0, data.plinth.turn, 0)
+	-- The ridge runs along the plinth's longer side; the slopes fall away across it.
+	local acrossX = data.plinth.w <= data.plinth.d
+	local across =
+		turned:VectorToWorldSpace(if acrossX then Vector3.new(1, 0, 0) else Vector3.new(0, 0, 1))
+	local along =
+		turned:VectorToWorldSpace(if acrossX then Vector3.new(0, 0, 1) else Vector3.new(1, 0, 0))
+	local ground = state.frame.Position.Y
+	local middle = state.frame.Position
+	-- Each slope's parts, and its eave: the outermost, lowest reach of them.
+	local slopes = {
+		[1] = { parts = {}, outer = -math.huge, low = math.huge },
+		[-1] = { parts = {}, outer = -math.huge, low = math.huge },
+	}
+	for body, info in data.bodies do
+		local parts = pieces[body]
+		if not info.roof or state.gone[body] or not parts or #parts == 0 then
+			continue
+		end
+		local center = middleOf(parts)
+		if center.Y - ground < ROOF_LOOSE_ABOVE * M then
+			continue
+		end
+		local side = if (center - middle):Dot(across) >= 0 then 1 else -1
+		local slope = slopes[side]
+		for _, part in parts do
+			local reach = (part.Position - middle):Dot(across) * side + reachAlong(part, across)
+			slope.outer = math.max(slope.outer, reach)
+			slope.low = math.min(slope.low, part.Position.Y - reachAlong(part, Vector3.yAxis))
+			table.insert(slope.parts, part)
+		end
+	end
+	for side, slope in slopes do
+		if #slope.parts == 0 then
+			continue
+		end
+		local eave = middle + across * side * slope.outer
+		local hinge = Vector3.new(eave.X, slope.low, eave.Z)
+		-- Turned the way that lowers its inner (ridge) side.
+		local inner = -across * side + Vector3.yAxis
+		local turn = CFrame.fromAxisAngle(along, ROOF_SAG)
+		if (turn * inner).Y > inner.Y then
+			turn = CFrame.fromAxisAngle(along, -ROOF_SAG)
+		end
+		local pivot = CFrame.new(hinge)
+		for _, part in slope.parts do
+			local goal = pivot * turn * pivot:Inverse() * part.CFrame
+			local tween = TweenService:Create(
+				part,
+				TweenInfo.new(ROOF_SAG_TIME, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+				{ CFrame = goal }
+			)
+			tween:Play()
+			table.insert(tweens, tween)
+		end
+	end
+	return tweens
+end
+
 -- What a hole leaves hanging comes down.
 local function giveWay(cover: any, state: Standing, debris: Instance?, from: Vector3?)
 	if not debris then
@@ -440,6 +525,9 @@ local function breakNear(cover: any, state: Standing, at: Vector3, lost: number,
 		if nearest and loose < ROOF_LOOSE_MAX then
 			dropBody(cover, state, nearest, debris, at)
 		end
+	end
+	if lost >= ROOF_SAGS_FROM and not state.sagging then
+		state.sagging = sagRoof(state)
 	end
 	giveWay(cover, state, debris, at)
 end
@@ -679,6 +767,9 @@ function HouseCollapse.collapse(options: Options): boolean
 	end
 	local data = state.data
 	local pieces = state.pieces :: { [number]: { BasePart } }
+	for _, tween in state.sagging or {} do
+		tween:Cancel()
+	end
 	-- What falls: the roof (the original levels a cottage once its roof is down,
 	-- house_structure.rs LEVELLED), its glass, the walls the last blow tore out, and
 	-- whatever that leaves without support. Walls still held up stand on, roofless.
