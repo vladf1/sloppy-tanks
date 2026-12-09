@@ -1025,6 +1025,7 @@ function HouseCollapse.collapse(options: Options): boolean
 		width = data.plinth.w * M,
 		depth = data.plinth.d * M,
 		color = cover.def.color,
+		from = options.from,
 	})
 	-- Whatever is left of the model (its stand-in boxes, the emptied bodies folder).
 	options.model:Destroy()

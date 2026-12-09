@@ -30,6 +30,8 @@ local FADE = 1
 local MOST_LYING = 220
 -- A chip still after this long rests for good (anchored: no more physics).
 local SETTLE_AFTER = 2.5
+-- How far below a resting chip (m) to look for what it lies on.
+local RUBBLE_PROBE = 0.5
 
 -- Kinds of chip: a board (siding, a stud), a flake of plaster, a shard of glass, a brick.
 type Kind = { size: { Vector3 }, color: Color3?, material: Enum.Material, transparency: number? }
@@ -215,6 +217,10 @@ local LITTER_OUT = 18
 local LITTER_OUT_HEIGHT = { 0.8, 2.4 }
 local LITTER_OUT_THROW = { 1.5, 4.0 }
 local LITTER_OUT_UP = { 0.5, 2.5 }
+-- The thrown pieces lean this far toward the side the blows came from (a share of a
+-- unit direction added to a random one): thrown every way alike, they piled on one
+-- flank, where the original's spread widest forward over the porch and path.
+local LITTER_OUT_FRONT = 0.9
 
 export type Litter = {
 	-- The floor's frame: its centre, turned as the house is.
@@ -223,6 +229,8 @@ export type Litter = {
 	width: number,
 	depth: number,
 	color: Color3?,
+	-- Where the blows came from.
+	from: Vector3?,
 }
 
 -- Strews a fallen house's floor with its broken boards, studs and plaster.
@@ -240,11 +248,17 @@ function Chips.litter(event: Litter)
 			trim()
 		end)
 	end
+	local front = Vector3.zero
+	if event.from then
+		local toward = event.frame:PointToObjectSpace(event.from) * Vector3.new(1, 0, 1)
+		front = if toward.Magnitude > 1e-3 then toward.Unit * LITTER_OUT_FRONT else Vector3.zero
+	end
 	for i = 1, LITTER_OUT do
 		local kind = if i % 3 == 0 then FLAKE elseif i % 3 == 1 then BOARD else STUD_KIND
 		-- A point on the floor's edge, and the way out through it.
 		local angle = math.random() * 2 * math.pi
-		local dx, dz = math.cos(angle), math.sin(angle)
+		local way = (Vector3.new(math.cos(angle), 0, math.sin(angle)) + front).Unit
+		local dx, dz = way.X, way.Z
 		local reach = 0.5 / math.max(math.abs(dx) / event.width, math.abs(dz) / event.depth)
 		local at = event.frame * CFrame.new(dx * reach, range(LITTER_OUT_HEIGHT) * M, dz * reach)
 		local out = event.frame:VectorToWorldSpace(Vector3.new(dx, 0, dz))
@@ -255,6 +269,18 @@ function Chips.litter(event: Litter)
 			trim()
 		end)
 	end
+end
+
+local resting = RaycastParams.new()
+resting.FilterType = Enum.RaycastFilterType.Exclude
+resting.RespectCanCollide = true
+
+-- Whether `part` lies on a fallen piece of a building (the "Rubble" group) rather than
+-- the ground.
+local function onRubble(part: BasePart): boolean
+	resting.FilterDescendantsInstances = { holder() }
+	local hit = workspace:Raycast(part.Position, Vector3.new(0, -RUBBLE_PROBE * M, 0), resting)
+	return hit ~= nil and hit.Instance.CollisionGroup == "Rubble"
 end
 
 local function step(dt: number)
@@ -278,7 +304,9 @@ local function step(dt: number)
 			end
 			if chip.still > 0.3 or age > SETTLE_AFTER + 4 then
 				chip.settled = true
-				part.Anchored = true
+				-- On fallen rubble it stays loose, to drop when the piece under it goes:
+				-- anchored, it hung in the air where a roof slab broke up.
+				part.Anchored = not onRubble(part)
 			end
 		end
 		kept += 1
