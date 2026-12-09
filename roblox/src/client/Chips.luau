@@ -35,6 +35,9 @@ local SETTLE_AFTER = 2.5
 type Kind = { size: { Vector3 }, color: Color3?, material: Enum.Material, transparency: number? }
 local PLASTER = Color3.fromRGB(0xb9, 0xab, 0x95)
 local STUD = Color3.fromRGB(0xa8, 0x82, 0x55)
+-- A board's paint, weathered this far toward bare timber: in the house's fresh cream,
+-- they lay round the ruin like new white sticks.
+local WEATHERED = 0.45
 local BOARD: Kind = {
 	size = {
 		Vector3.new(0.7, 0.03, 0.16),
@@ -127,7 +130,7 @@ export type Shatter = {
 local function throw(kind: Kind, scale: number, paint: Color3, frame: CFrame, velocity: Vector3)
 	local part = Instance.new("Part")
 	part.Size = pick(kind.size) * scale * M
-	part.Color = kind.color or paint
+	part.Color = kind.color or (if kind == BOARD then paint:Lerp(STUD, WEATHERED) else paint)
 	part.Material = kind.material
 	part.Transparency = kind.transparency or 0
 	part.CanQuery = false
@@ -200,7 +203,7 @@ end
 -- over LITTER_SPAN_TIME (s) from LITTER_AT, as the roof lands on what is left.
 local LITTER = 42
 local LITTER_SCALE = 1.7
-local LITTER_HEIGHT = { 1.2, 3.2 }
+local LITTER_HEIGHT = { 0.6, 1.8 }
 local LITTER_SPAN = 0.92
 local LITTER_AT = 0.25
 local LITTER_SPAN_TIME = 1.1
@@ -223,7 +226,7 @@ function Chips.litter(event: Litter)
 		local z = (math.random() - 0.5) * event.depth * LITTER_SPAN
 		local y = range(LITTER_HEIGHT) * M
 		local at = event.frame * CFrame.new(x, y, z)
-		local drift = Vector3.new(math.random() - 0.5, -0.5, math.random() - 0.5) * 1.5 * M
+		local drift = Vector3.new(math.random() - 0.5, -1.5, math.random() - 0.5) * 1.5 * M
 		task.delay(LITTER_AT + LITTER_SPAN_TIME * math.random(), function()
 			throw(kind, LITTER_SCALE, paint, CFrame.new(at.Position) * turned(), drift)
 			trim()

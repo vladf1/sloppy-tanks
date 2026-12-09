@@ -55,6 +55,10 @@ local DEADLINE = 19.5
 -- TIMBER_DENSITY, BRICK_DENSITY), and how they grip.
 local TIMBER = PhysicalProperties.new(0.35, 0.7, 0.05, 1, 1)
 local BRICK = PhysicalProperties.new(0.8, 0.8, 0.02, 1, 1)
+-- A fallen wall piece's tint over its painted colours: down in the dust, its fresh
+-- cream siding read as new plywood, the brightest thing in the ruin, where the
+-- original's rubble is weathered brown.
+local DUSTED = Color3.fromRGB(196, 182, 162)
 -- A blow breaks the wall body nearest it within an HE shell's burst (HE_BLAST_RADIUS,
 -- m), and the glass there.
 local STRIKE_REACH = 1.4
@@ -262,6 +266,9 @@ local function dropBody(cover: any, state: Standing, body: number, debris: Insta
 	local info = state.data.bodies[body]
 	for _, part in parts do
 		part.CustomPhysicalProperties = if info.brick then BRICK else TIMBER
+		if not info.roof then
+			part.Color = DUSTED
+		end
 	end
 	FallenPieces.makeRoom(1)
 	local middle = Vector3.new(cover.def.x * M, 0, cover.def.z * M)
@@ -838,6 +845,9 @@ function HouseCollapse.collapse(options: Options): boolean
 		uprights[key] = uprights[key] and info.upright == true
 		for _, part in parts do
 			part.CustomPhysicalProperties = if info.brick then BRICK else TIMBER
+			if not info.roof then
+				part.Color = DUSTED
+			end
 			table.insert(list, part)
 		end
 	end
