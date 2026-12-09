@@ -47,8 +47,9 @@ local ROOF_SLIDE = 1.6
 -- eave like a wall, it landed rafters up, and unturned, its foot caught the ground past
 -- the wall while its ridge edge stayed on the wall top, and it stood up on edge. At 0.7,
 -- once the falling roof met the walls left (LANDING_CHECK), its eave reached the ground
--- still pitched and it came to rest leaning on a wall stub at 50 degrees.
-local ROOF_SETTLE = 1.2
+-- still pitched and it came to rest leaning on a wall stub at 50 degrees; at 1.2, with
+-- no gable left to stop them, both slopes turned past flat and landed rafters up.
+local ROOF_SETTLE = 0.9
 -- A blast throws what it tears loose this fast from it (BLAST_THROW), over an HE
 -- shell's reach (HE_BLAST_RADIUS).
 local BLAST_THROW = 2.5
@@ -107,7 +108,9 @@ local UPPER_FLOOR_ABOVE = 1.5
 -- From ROOF_LOOSENS_FROM of its hit points lost, each blow knocks loose the roof panel
 -- nearest it, up to ROOF_LOOSE_MAX of them: they slide off askew over the struck side,
 -- so the roof gets worse under the shells, as the original's does, without vanishing.
-local ROOF_LOOSENS_FROM = 0.65
+-- In the last blows only: from 0.65, a rocket's second hit holed the roof, where the
+-- web's stays whole until the hit that brings it down.
+local ROOF_LOOSENS_FROM = 0.9
 local ROOF_LOOSE_MAX = 2
 -- Only the main roof loosens: a roof body centred lower than this (m) over the ground
 -- is the porch's awning, which hid the loosening under the eaves.
@@ -151,6 +154,9 @@ local FALL_BELOW = 0.33
 -- timber box. They topple outward over their feet, as the web's walls splay out.
 local TOP_COURSE = 2.0
 local KEPT_TOPS = 0.35
+-- But never its gable (a wall body reaching more than GABLE_MARGIN m above the roof's
+-- eaves): kept, both slopes came to rest leaning on it in an A, a roof standing lower.
+local GABLE_MARGIN = 0.3
 -- LOW_FALLS of the ground course of the faces beside the kept one goes too, so their
 -- walls stand low and ragged: whole, they stood 3.5 m tall either side of the kept
 -- face, the box the ruin still made with only the tops gone; and keeping 0.4, once the
@@ -297,6 +303,21 @@ end
 -- Whether the bodies a cottage's walls are made of: what a blow breaks out.
 local function isWall(info: BodyInfo): boolean
 	return info.stub == true or info.upright == true or info.glass == true
+end
+
+-- Whether a body is the chimney's stack standing on the ground: brick exported with
+-- the roof, but held by the ground (body 0), not by the roof. The web's ruin keeps it
+-- standing; falling with the roof, it left the port's ruin without its one tall mark.
+local function standsOnGround(info: BodyInfo): boolean
+	if not info.brick then
+		return false
+	end
+	for k = 1, #info.held, 2 do
+		if info.held[k] == 0 then
+			return true
+		end
+	end
+	return false
 end
 
 -- How far `point` lies from `part`'s box (studs).
@@ -934,7 +955,7 @@ function HouseCollapse.collapse(options: Options): boolean
 		if state.gone[body] or not parts or info.stub then
 			continue
 		end
-		if info.roof or info.glass then
+		if (info.roof and not standsOnGround(info)) or info.glass then
 			falls[body] = true
 		elseif isWall(info) then
 			local gap = math.huge
@@ -957,14 +978,29 @@ function HouseCollapse.collapse(options: Options): boolean
 	local lows: { [string]: { number } } = {}
 	local partitions: { [number]: boolean } = {}
 	local floors: { [number]: boolean } = {}
+	-- The eaves: the main roof's lowest edge. A wall reaching above them is a gable.
+	local eaves = math.huge
+	for body, info in data.bodies do
+		local parts = if info.roof and not info.brick then pieces[body] else nil
+		if parts and middleOf(parts).Y - ground > ROOF_LOOSE_ABOVE * M then
+			for _, part in parts do
+				eaves = math.min(eaves, part.Position.Y - part.Size.Y / 2)
+			end
+		end
+	end
+	local gables: { [number]: boolean } = {}
 	for body, info in data.bodies do
 		local parts = pieces[body]
 		if falls[body] or state.gone[body] or not parts or not info.upright or info.stub then
 			continue
 		end
-		local bottom = math.huge
+		local bottom, top = math.huge, -math.huge
 		for _, part in parts do
 			bottom = math.min(bottom, part.Position.Y - part.Size.Y / 2)
+			top = math.max(top, part.Position.Y + part.Size.Y / 2)
+		end
+		if top > eaves + GABLE_MARGIN * M then
+			gables[body] = true
 		end
 		local at = turned:PointToObjectSpace(middleOf(parts)) / M
 		if
@@ -999,6 +1035,11 @@ function HouseCollapse.collapse(options: Options): boolean
 			else #courses
 		for k = 1, count do
 			falls[courses[k]] = true
+		end
+		for _, body in courses do
+			if gables[body] then
+				falls[body] = true
+			end
 		end
 	end
 	for face, courses in lows do
