@@ -103,6 +103,12 @@ local ROOF_SAG_TIME = 0.45
 -- its ruin is open by the time its dust clears; kept as long as the rubble, they lay
 -- round it like an unfolded box, and gone within 5 s it looked swept.
 local ROOF_LIFE = 5.5
+-- A roof panel still inside the walls (within ROOF_INSIDE of the plinth's half-extents)
+-- ROOF_LANDED s after the fall breaks up there and then: whole, clean-edged teal sheets
+-- lay flat over the ruin's floor for seconds, where the original's roof breaks up on
+-- the floor and leaves only boards inside the walls.
+local ROOF_INSIDE = 0.9
+local ROOF_LANDED = 0.9
 local ROOF_LIFE_SPREAD = 3
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
@@ -986,6 +992,18 @@ function HouseCollapse.collapse(options: Options): boolean
 
 	local middle = Vector3.new(cover.def.x * M, 0, cover.def.z * M)
 	local hit = options.from
+	local function landedInside(piece: FallenPieces.Fallen, age: number)
+		if age < ROOF_LANDED then
+			return
+		end
+		local at = turned:PointToObjectSpace(piece.root.Position) / M
+		if
+			math.abs(at.X) < data.plinth.w / 2 * ROOF_INSIDE
+			and math.abs(at.Z) < data.plinth.d / 2 * ROOF_INSIDE
+		then
+			FallenPieces.clear(piece)
+		end
+	end
 	for _, key in order do
 		local parts = groups[key]
 		local center = middleOf(parts)
@@ -1047,6 +1065,7 @@ function HouseCollapse.collapse(options: Options): boolean
 			-- A roof slope or the upper floor breaks up as it goes, rather than vanishing to
 			-- leave the boards on it hanging or bare dirt under them.
 			breakUp = if roofs[key] or floors[key] then breakUpRoof else nil,
+			watch = if roofs[key] then landedInside else nil,
 		})
 	end
 	-- The roof and the upper floor landing on it break up over the floor: the original's
