@@ -415,12 +415,15 @@ local SURGE_BILLOWS = 10
 local SURGE_RATE = 2.2
 local SURGE_REACH = 2.8
 local SURGE_RISE = 1.6
-local SURGE_END, SURGE_END_SPAN = 2.4, 0.7
+-- The surge and core billows last half again the original's 2.4 and 2.7 s: the
+-- baked billow thins out sooner than the original's layered puffs, and its cloud was
+-- gone two seconds after the fall, where the original's lingers low round the walls.
+local SURGE_END, SURGE_END_SPAN = 3.6, 1.0
 local HOUSE_CORE = 7
 local CORE_STAGGER = 0.07
 local CORE_RATE = 0.9
 local CORE_RISE = 2.0
-local CORE_END, CORE_END_SPAN = 2.7, 0.6
+local CORE_END, CORE_END_SPAN = 4.0, 0.9
 -- Plaster, mortar and soot (0x8e8476) mixed three to one with the ground's dust.
 local RUBBLE_DUST = Color3.fromRGB(144, 132, 115)
 -- The original's wind (m/s), which carries its dust off at 0.3 of it.
