@@ -6,6 +6,10 @@
 -- their lives. A burnout's hull holds together and throws none. BlastLook.luau holds the
 -- numbers.
 --
+-- A clod is a corner wedge, faceted and pointed like the original's jagged shard
+-- (particles.rs `shard_mesh`), where a box read as square confetti on the grass; a
+-- torn plate stays a thin box.
+--
 -- Each piece is a small anchored part this client moves along the original's path
 -- (its own gravity, bounce and slide, not Roblox physics), all of them in one
 -- BulkMoveTo a frame; a piece lying still is not moved again. The pool holds at most
@@ -36,7 +40,10 @@ local SIZE_STEP = 0.03
 local NEON_HEAT = 0.12
 
 type Piece = {
-	part: Part,
+	-- The shape it shows: `box` for a plate, `shard` for a clod.
+	part: BasePart,
+	box: Part,
+	shard: CornerWedgePart,
 	active: boolean,
 	-- Position (m, world; y over `ground`), velocity (m/s).
 	x: number,
@@ -72,8 +79,7 @@ local function color3(linear: { number }): Color3
 	return Color3.new(r, g, b)
 end
 
-local function makePiece(): Piece
-	local part = Instance.new("Part")
+local function hidden(part: BasePart): BasePart
 	part.Name = "BlastPiece"
 	part.Anchored = true
 	part.CanCollide = false
@@ -83,8 +89,16 @@ local function makePiece(): Piece
 	part.Transparency = 1
 	part.Size = Vector3.one * 0.2
 	part.Parent = folder
+	return part
+end
+
+local function makePiece(): Piece
+	local box = hidden(Instance.new("Part")) :: Part
+	local shard = hidden(Instance.new("CornerWedgePart")) :: CornerWedgePart
 	return {
-		part = part,
+		part = shard,
+		box = box,
+		shard = shard,
 		active = false,
 		x = 0,
 		y = 0,
@@ -143,8 +157,13 @@ local function launch(
 	p.lying = false
 	p.shownSize = -1
 	p.shownHeat = -1
-	p.part.Material = if plate then Enum.Material.Metal else Enum.Material.Slate
-	p.part.Transparency = 0
+	local part: BasePart = if plate then p.box else p.shard
+	if p.part ~= part then
+		p.part.Transparency = 1
+		p.part = part
+	end
+	part.Material = if plate then Enum.Material.Metal else Enum.Material.Slate
+	part.Transparency = 0
 end
 
 -- A blast of `kind` at `foot` (studs, on the ground) of `size` (m) on ground throwing

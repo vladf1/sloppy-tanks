@@ -464,8 +464,12 @@ local LANDED_HEIGHT = 0.3
 local SETTLE_SPEED = 0.4
 local SETTLE_GRACE = 1.5
 local SETTLE_POLL = 0.1
--- Wreck steel grips the ground (the live hull is frictionless for its tracks' mover).
-local WRECK_FRICTION = 0.8
+-- Wreck steel grips the ground and barely bounces (`add_wreck_piece`'s collider; the
+-- live hull is frictionless for its tracks' mover). Every thrown piece takes it: a
+-- turret on plain plastic bounced and rolled on its spin 2.5 to 3 m past where it
+-- landed, twice the original's spread from the hull.
+local WRECK_FRICTION = 0.95
+local WRECK_ELASTICITY = 0.05
 -- A whole hull (a burnout's) rests longer than a broken one (WHOLE_WRECK_REST).
 local WHOLE_WRECK_REST = 11
 -- A wreck's paint is scorched: soot over most of it with only a trace of the team's
@@ -528,6 +532,14 @@ end
 -- Free `root`'s assembly to fly under the original's gravity; returns the lift.
 local function release(root: BasePart): VectorForce
 	root.Anchored = false
+	local props = root.CustomPhysicalProperties
+	root.CustomPhysicalProperties = PhysicalProperties.new(
+		if props then props.Density else 1,
+		WRECK_FRICTION,
+		WRECK_ELASTICITY,
+		1,
+		1
+	)
 	pcall(function()
 		root:SetNetworkOwner(nil)
 	end)
@@ -656,9 +668,6 @@ local function wreck(model: Model, burnout: boolean)
 	local pieces: { BasePart } = {}
 	local longest = 0
 	if hull then
-		local props = hull.CustomPhysicalProperties
-		hull.CustomPhysicalProperties =
-			PhysicalProperties.new(if props then props.Density else 1, WRECK_FRICTION, 0, 1, 1)
 		local origin = hull.Position / M
 		local velocity = hull.AssemblyLinearVelocity / M
 		local ground = hull.Position.Y - hull.Size.Y / 2
