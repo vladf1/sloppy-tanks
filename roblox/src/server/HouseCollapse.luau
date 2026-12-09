@@ -105,11 +105,14 @@ local ROOF_SAG_TIME = 0.45
 -- round it like an unfolded box, and gone within 5 s it looked swept.
 local ROOF_LIFE = 5.5
 -- A roof panel still inside the walls (within ROOF_INSIDE of the plinth's half-extents)
--- ROOF_LANDED s after the fall breaks up there and then: whole, clean-edged teal sheets
--- lay flat over the ruin's floor for seconds, where the original's roof breaks up on
--- the floor and leaves only boards inside the walls.
+-- ROOF_LANDED s after the fall lies ROOF_INSIDE_LIES s more and breaks up there: whole,
+-- clean-edged teal sheets lay flat over the ruin's floor for seconds, where the
+-- original's roof breaks up on the floor and leaves only boards inside the walls; and
+-- broken up as it landed, the roof was gone a moment after the fall, where the
+-- original's panels lie tilted on the wreck a second or two.
 local ROOF_INSIDE = 0.9
 local ROOF_LANDED = 0.9
+local ROOF_INSIDE_LIES = 2.2
 local ROOF_LIFE_SPREAD = 3
 -- A part whose support falls under this gives way (structure.rs FALL_BELOW).
 local FALL_BELOW = 0.33
@@ -994,8 +997,9 @@ function HouseCollapse.collapse(options: Options): boolean
 
 	local middle = Vector3.new(cover.def.x * M, 0, cover.def.z * M)
 	local hit = options.from
+	local shortened: { [FallenPieces.Fallen]: boolean } = {}
 	local function landedInside(piece: FallenPieces.Fallen, age: number)
-		if age < ROOF_LANDED then
+		if age < ROOF_LANDED or shortened[piece] then
 			return
 		end
 		local at = turned:PointToObjectSpace(piece.root.Position) / M
@@ -1003,7 +1007,8 @@ function HouseCollapse.collapse(options: Options): boolean
 			math.abs(at.X) < data.plinth.w / 2 * ROOF_INSIDE
 			and math.abs(at.Z) < data.plinth.d / 2 * ROOF_INSIDE
 		then
-			FallenPieces.clear(piece)
+			shortened[piece] = true
+			piece.life = math.min(piece.life, age + ROOF_INSIDE_LIES + FallenPieces.CLEANUP_SECONDS)
 		end
 	end
 	for _, key in order do
