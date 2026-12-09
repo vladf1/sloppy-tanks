@@ -116,6 +116,9 @@ function commands.shoot(
 	local aim = math.atan2(tx - x, tz - z)
 	local pivot = model:GetPivot()
 	model:PivotTo(CFrame.new(x * M, pivot.Y, z * M) * Driving.orientation(aim))
+	-- Its tracks hold it there, facing the target: the hull's AlignOrientation kept the
+	-- spawn heading and turned it back.
+	Driving.apply(model, { heading = aim, velocity = Vector2.zero })
 	local hull = model.PrimaryPart :: BasePart
 	hull.AssemblyLinearVelocity = Vector3.zero
 	hull.AssemblyAngularVelocity = Vector3.zero

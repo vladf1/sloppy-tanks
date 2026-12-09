@@ -181,6 +181,8 @@ type BodyInfo = {
 	glass: boolean?,
 	stub: boolean?,
 	roof: boolean?,
+	-- Holds a roof sheet (`roof` also marks bodies of gable or attic floor alone).
+	sheet: boolean?,
 	chunks: { number },
 	held: { number },
 	box: { number }?,
@@ -1148,8 +1150,10 @@ function HouseCollapse.collapse(options: Options): boolean
 		state.gone[body] = true
 		local key = if coarse then -info.coarse else body
 		local center = middleOf(parts)
-		if info.roof and center.Y - ground > ROOF_LOOSE_ABOVE * M then
-			-- A main-roof slope falls as one sheet: keyed by its side of the ridge.
+		if info.sheet and center.Y - ground > ROOF_LOOSE_ABOVE * M then
+			-- A main-roof slope falls as one sheet: keyed by its side of the ridge. Only
+			-- its sheets: welded in, the gables and the attic floor (roof bodies too)
+			-- turned the slab over and stood up from it.
 			local at = turned:PointToObjectSpace(center)
 			local side = if data.plinth.w <= data.plinth.d then at.X else at.Z
 			key = if side >= 0 then SLOPE_KEY else SLOPE_KEY - 1
