@@ -50,6 +50,7 @@ for (const [args, file] of [
     const current = existsSync(output) ? readFileSync(output) : undefined;
     if (!current || !Buffer.from(run.stdout).equals(current)) {
       stale.push(relative(join(roblox, ".."), output));
+      if (current) showDifferences(current.toString(), run.stdout.toString());
     }
     continue;
   }
@@ -59,6 +60,19 @@ for (const [args, file] of [
 
 if (check && !checkAssets) {
   report();
+}
+
+// Prints the first lines that differ between a checked-in module and the generated one,
+// so a CI log shows what changed.
+function showDifferences(checkedIn: string, generated: string) {
+  const before = checkedIn.split("\n");
+  const after = generated.split("\n");
+  let shown = 0;
+  for (let line = 0; line < Math.max(before.length, after.length) && shown < 10; line++) {
+    if (before[line] === after[line]) continue;
+    console.error(`line ${line + 1}:\n  - ${before[line] ?? ""}\n  + ${after[line] ?? ""}`);
+    shown++;
+  }
 }
 
 // Names what the Rust game has moved on from, and exits: 1 if anything is stale.
