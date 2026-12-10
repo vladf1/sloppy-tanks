@@ -2,9 +2,12 @@
 
 A Roblox fork of Sloppy Tanks, written in Luau and kept apart from the Rust game: nothing
 here is built, linted or tested by the repository's `bun run check`, and nothing outside
-`roblox/` depends on it. The balance, every level's layout, the pickups and the camera
-and feel rules are ported from `crates/core` (each module names its source); the layouts
-are generated from the Rust code itself (`src/shared/LevelData.luau`).
+`roblox/` depends on it. The Rust game is its single source of truth: every level's
+layout, the Neighborhood's scenery, the water, the balance, the map rules, the bots'
+profiles, the cameras and every mesh and texture are generated from `crates/core` and
+`crates/render` by `tools/export-levels` (`src/shared/LevelData.luau`,
+`NeighborhoodData.luau`, `WaterData.luau`, `GameData.luau`, `Meshes/`), and the rest of
+the rules are ported by hand, each module naming its source.
 
 ## What it plays
 
@@ -37,7 +40,7 @@ crates, and the rare laser defense at the centre; Veteran, Elite and Heroic rank
 
 | Path                         | Becomes in the place                               | Owns                                                     |
 | ---------------------------- | -------------------------------------------------- | -------------------------------------------------------- |
-| `src/shared/`                | `ReplicatedStorage.Shared`                         | `Config` (balance), `Layout` (maps), `Driving`, `TankModel`, `Net` |
+| `src/shared/`                | `ReplicatedStorage.Shared`                         | `Config` (balance), `Layout` (maps), `GameData` (generated rules), `Driving`, `TankModel`, `Net` |
 | `src/server/`                | `ServerScriptService.SloppyTanks`                  | `Main` loop, `Match`, `Tanks`, `Weapons`, `Pickups`, `Bots`, `Arena` |
 | `src/client/`                | `StarterPlayer.StarterPlayerScripts.SloppyTanks`   | `Main`, `Controls`, `Camera`, `Hud`, `Effects`, `Sounds` |
 | `src/shared/Meshes/`         | `ReplicatedStorage.Shared.Meshes`                  | Generated mesh indexes: each group's chunks and models   |
@@ -118,9 +121,14 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
   `rojo plugin install` installs it), but it sends the mesh bytes as base64 inside its
   messages: about 96 MB on every connect.
 - Lint: `selene src` and `stylua --check src tests` (from `roblox/`).
-- Levels and meshes: `bun roblox/tools/export-levels.ts` regenerates `src/shared/LevelData.luau`,
-  the mesh indexes and `build/meshes/` from `crates/core` (a standalone exporter crate in
-  `tools/export-levels/`) after a layout or a model changes; then sync again.
+- Levels, rules and meshes: `bun roblox/tools/export-levels.ts` regenerates
+  `src/shared/LevelData.luau`, `NeighborhoodData.luau`, `WaterData.luau`, `GameData.luau`,
+  the mesh indexes and `build/meshes/` from `crates/core` and `crates/render` (a
+  standalone exporter crate in `tools/export-levels/`) after a layout, a rule or a model
+  changes; then sync again. `--check` writes nothing and exits 1, naming each module,
+  when a checked-in one is older than the Rust game (the Roblox data workflow runs it on
+  pull requests); `--check --assets` also exports the meshes and textures and fails while
+  an uploaded model or image is older than them.
 - Uploaded assets: `bun roblox/tools/upload-models.ts` uploads the main maps', tanks' and
   pickups' meshes (`build/models/*.glb`) as Model assets (`assets/models.json`,
   `src/shared/ModelAssets.luau`), and `bun roblox/tools/upload-images.ts` the textures

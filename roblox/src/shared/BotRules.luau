@@ -1,11 +1,13 @@
 --!strict
--- The bots' roles and how hard they fight, ported from crates/core/src/sim/
--- bot_personalities.rs (profiles, roster, ammunition, cadence, fighting range),
--- difficulty.rs (the Battle Setup tuning) and the constants of ai.rs and
--- bot_strategy.rs. Distances here are the original's metres; callers pass studs where a
--- function says so and it converts with Config.M. Angles are radians, times seconds.
+-- The bots' roles and how hard they fight: the profiles and ammunition generated from
+-- crates/core/src/sim/bot_personalities.rs (GameData), and ported by hand its roster,
+-- cadence and fighting range, difficulty.rs (the Battle Setup tuning) and the constants
+-- of ai.rs and bot_strategy.rs. Distances here are the original's metres; callers pass
+-- studs where a function says so and it converts with Config.M. Angles are radians,
+-- times seconds.
 
 local Config = require(script.Parent.Config)
+local GameData = require(script.Parent.GameData)
 
 local M = Config.M
 
@@ -22,94 +24,25 @@ export type Profile = {
 	stationary: boolean, -- holds still inside its range instead of strafing
 }
 
--- bot_personalities.rs `bot_profile_for`.
-BotRules.profiles = {
-	Scout = {
-		chassis = "Scout",
-		range = 11,
-		sight = 30,
-		speed = 1.0,
-		turn = 3.3,
-		reload = 1.45,
-		aimError = 0.27,
-		stationary = false,
-	},
-	Guard = {
-		chassis = "Balanced",
-		range = 18,
-		sight = 30,
-		speed = 0.78,
-		turn = 3.3,
-		reload = 1.15,
-		aimError = 0.21,
-		stationary = false,
-	},
-	Sniper = {
-		chassis = "Balanced",
-		range = 24,
-		sight = 44,
-		speed = 0.7,
-		turn = 1.7,
-		reload = 2.3,
-		aimError = 0.15,
-		stationary = true,
-	},
-	Heavy = {
-		chassis = "Heavy",
-		range = 18,
-		sight = 30,
-		speed = 0.7,
-		turn = 3.3,
-		reload = 2.05,
-		aimError = 0.21,
-		stationary = false,
-	},
-	Minelayer = {
-		chassis = "Scout",
-		range = 8,
-		sight = 30,
-		speed = 0.85,
-		turn = 3.3,
-		reload = 1.75,
-		aimError = 0.25,
-		stationary = false,
-	},
-	-- The original's Team Battle seats this role in its HMMWV hunter, which the port
-	-- does not have; it drives the profile's own chassis, as the original's Solo does.
-	Support = {
-		chassis = "Balanced",
-		range = 22,
-		sight = 34,
-		speed = 0.78,
-		turn = 3.3,
-		reload = 1.15,
-		aimError = 0.21,
-		stationary = false,
-	},
-	Artillery = {
-		chassis = "Heavy",
-		range = 26,
-		sight = 42,
-		speed = 0.65,
-		turn = 1.7,
-		reload = 3.4,
-		aimError = 0.23,
-		stationary = true,
-	},
-} :: { [string]: Profile }
+-- bot_personalities.rs `bot_profile_for` and `bot_ammo`, generated into GameData.
+BotRules.profiles = {} :: { [string]: Profile }
+-- Each role's favourite ammunition.
+BotRules.favouriteAmmo = {} :: { [string]: string }
+for role, data in GameData.bots do
+	BotRules.profiles[role] = {
+		chassis = data.chassis,
+		range = data.range,
+		sight = data.sight,
+		speed = data.speed,
+		turn = data.turn,
+		reload = data.reload,
+		aimError = data.aimError,
+		stationary = data.stationary,
+	}
+	BotRules.favouriteAmmo[role] = data.ammo
+end
 
--- Each role's favourite ammunition (`bot_ammo`).
-BotRules.favouriteAmmo = {
-	Scout = "Spread",
-	Guard = "Ricochet",
-	Sniper = "Piercing",
-	Heavy = "Rocket",
-	Minelayer = "Spread",
-	Support = "Ricochet",
-	Artillery = "Rocket",
-} :: { [string]: string }
-
--- ai.rs and bot_strategy.rs.
+-- The constants of ai.rs and bot_strategy.rs, private to them there.
 BotRules.DECISION_MIN_SECONDS = 0.22
 BotRules.DECISION_MAX_SECONDS = 0.42
 BotRules.DECISION_STAGGER_SECONDS = 0.05 -- a new bot's first decision waits this per slot

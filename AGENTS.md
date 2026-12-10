@@ -77,7 +77,12 @@ the server:
 Beside it, `roblox/` is a Luau port of the game for Roblox, outside the Rust workspace and
 `bun run check`. Before working there read [`roblox/AGENTS.md`](roblox/AGENTS.md), which
 links its guides: driving Roblox Studio through its MCP server, and the port's
-practices.
+practices. The Rust code is the port's single source of truth: its levels, balance, map
+rules, bot profiles, cameras, meshes and textures are generated from `crates/core` and
+`crates/render`. A pull request that changes them fails the Roblox data workflow
+(`.github/workflows/roblox.yml`, outside `check` and the deploy) until
+`bun roblox/tools/export-levels.ts` regenerates the port's modules, which are committed
+with it.
 
 ## Code style
 

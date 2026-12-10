@@ -4,7 +4,7 @@
 // loaded model instead of building it on the server. Players fetch uploaded meshes from
 // Roblox's CDN and keep them cached between visits; the place holds no mesh bytes.
 //
-//   bun roblox/tools/upload-models.ts [--dry-run] [group ...]
+//   bun roblox/tools/upload-models.ts [--dry-run | --check] [group ...]
 //
 // A group uploads only when its file's hash differs from the one recorded in
 // roblox/assets/models.json; a group uploaded before gets a new version of the same
@@ -118,7 +118,9 @@ async function upload(group: string, file: Uint8Array, manifest: Manifest, key: 
 
 async function main() {
   const args = process.argv.slice(2);
-  const dryRun = args.includes("--dry-run");
+  // `--check` is a dry run that exits 1 when anything would upload.
+  const checkOnly = args.includes("--check");
+  const dryRun = checkOnly || args.includes("--dry-run");
   const only = args.filter((arg) => !arg.startsWith("--"));
   const manifest = readManifest();
   if (!existsSync(MODELS)) {
@@ -135,6 +137,7 @@ async function main() {
     return manifest.groups[group]?.hash !== hash;
   });
   console.log(`${changed.length} of ${files.length} groups changed: ${changed.join(", ") || "none"}`);
+  if (checkOnly) process.exit(changed.length === 0 ? 0 : 1);
   if (dryRun) return;
   // An unchanged .glb holds the same meshes as the module it was exported with.
   let recorded = false;

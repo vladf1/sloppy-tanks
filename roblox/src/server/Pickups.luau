@@ -225,9 +225,11 @@ function Pickups.step(dt: number)
 		for _, tank in Tanks.list do
 			local at = tank.alive and Tanks.position(tank)
 			if at then
-				local reach = Config.PickupRadius + Config.Vehicles[tank.vehicle].width / 2
+				-- The original's rule: the crate's centre within the radius of the hull's
+				-- (simulation.rs), whatever the vehicle's size.
 				if
-					((at - supply.position) * Vector3.new(1, 0, 1)).Magnitude < reach
+					((at - supply.position) * Vector3.new(1, 0, 1)).Magnitude
+						< Config.PickupRadius
 					and canCollect(tank, supply.kind)
 				then
 					collect(tank, supply)

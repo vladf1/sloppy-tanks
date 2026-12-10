@@ -35,4 +35,5 @@ return {
 	textures_tanks_armor_wear = { id = 71305573042882, hash = "c364cac071856c69" },
 	textures_trees_atlas = { id = 88203639449023, hash = "42a35445fa05a4e7" },
 	textures_trees_atlas_opaque = { id = 72514737263666, hash = "07c3093add0f5c0c" },
+	textures_trees_rings = { id = 91032096282012, hash = "ce7569bf2170da7d" },
 }

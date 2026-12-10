@@ -1,0 +1,37 @@
+# Keeps the Roblox port's generated data in step with the Rust game: its levels, the
+# Neighborhood's scenery, the water regions and the rules and tuning (roblox/src/shared/
+# LevelData, NeighborhoodData, WaterData and GameData) are written by
+# roblox/tools/export-levels from crates/core and crates/render. This fails a pull request
+# that changes either side without regenerating them. It stays out of `bun run check` and
+# the deploy, which the Roblox port never blocks (roblox/AGENTS.md).
+name: Roblox data
+
+on:
+  pull_request:
+    paths:
+      - "crates/core/**"
+      - "crates/render/**"
+      - "roblox/src/shared/*Data.luau"
+      - "roblox/tools/export-levels/**"
+      - "roblox/tools/export-levels.ts"
+      - ".github/workflows/roblox.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: roblox-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  generated-data:
+    name: Generated data matches the Rust game
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          cargo-cache: roblox-export
+          js-dependencies: "false"
+      - run: bun roblox/tools/export-levels.ts --check

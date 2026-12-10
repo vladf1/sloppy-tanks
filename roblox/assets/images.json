@@ -180,6 +180,12 @@
       "hash": "17e4d4748ef4dd3a",
       "bytes": 171323,
       "imageId": "116933416804561"
+    },
+    "textures_trees_rings": {
+      "decalId": "72176810050869",
+      "hash": "ce7569bf2170da7d",
+      "bytes": 97372,
+      "imageId": "91032096282012"
     }
   }
 }
