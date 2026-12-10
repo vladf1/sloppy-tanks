@@ -109,9 +109,25 @@ For a look that needs many iterations, run a loop of change, capture and critiqu
 
 - **Server-made parts reach clients late.** MeshParts the server builds at the moment
   they are needed arrive at clients a few hundred milliseconds later; anything removed
-  in the same step leaves a hole meanwhile. Build ahead (hidden, `Transparency = 1`,
-  which still replicates the mesh) and reveal in one step: `HouseCollapse.prepare`
-  stands every cottage's bodies hidden as the map is dressed.
+  in the same step leaves a hole meanwhile. Build ahead and reveal in one step:
+  `HouseCollapse.prepare` stands every cottage's bodies hidden as the map is dressed.
+- **Keep what waits out of the Workspace.** Every client fetches the mesh of every
+  MeshPart in the Workspace, `Transparency = 1` or not; one in ReplicatedStorage
+  replicates without its mesh being fetched. The hidden house bodies in the houses made
+  each join download and wait on 33 MB of meshes (66 MB in the Neighborhood); parked in
+  `ReplicatedStorage.HouseBodies` and preloaded once the loading view is gone, the view
+  shows half as long. They are still about 2.5 MB of each join's replication.
+- **Preload what the first view shows, by name.** Waiting for ContentProvider's queue
+  to drain waited on whatever else joined it, plus a grace and a settle period;
+  `PreloadAsync` on the arena, the tanks, the scenery templates and the HUD returns when
+  those are in. Preload a mesh through an instance that uses it: an id string is fetched
+  as an image and fails ("Asset type does not match").
+- **Yield by time while the world builds.** The server's frames run 120-190 ms in Studio
+  while it loads the uploaded models, so each `task.wait()` in a startup loop costs one
+  of them: yield when a slice has run a few milliseconds, not every so many items.
+- **Time loads from one clock.** Studio's play test runs server and client in one
+  process; `DateTime.now().UnixTimestampMillis` printed on both sides lines up their
+  steps, where `os.clock()` on each does not.
 - **Probe logic without pictures.** Counting what a hit removes (parts shown, hidden and
   gone) checked the house damage curve while the display slept; then confirm on screen.
 - **Uploaded assets beat place bytes** for anything big: players fetch them from Roblox's

@@ -323,7 +323,7 @@ const MESH_BYTES = join(ROOT, "build", "meshes");
 const MESH_STORE = "MeshBytes";
 const MESH_PORT = Number(process.env.MESH_PORT ?? 80);
 
-type MeshFile = { name: string; path: string; hash: string };
+export type MeshFile = { name: string; path: string; hash: string };
 
 // Groups uploaded as Roblox models (roblox/assets/models.json, upload-models.ts): the
 // place loads those from Roblox, so their bytes stay out of it (and a sync removes them).
@@ -354,7 +354,9 @@ function moduleHash(name: string): string | undefined {
   }
 }
 
-function collectMeshFiles(): MeshFile[] {
+// The mesh bytes the place needs, one binary model a group, as `sync` loads them into
+// ServerStorage.MeshBytes and publish-place.ts packs them.
+export function collectMeshFiles(): MeshFile[] {
   let entries: string[] = [];
   try {
     entries = readdirSync(MESH_BYTES);

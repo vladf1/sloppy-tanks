@@ -8,6 +8,10 @@
 -- Each house's bodies stand hidden in it from when it is dressed (`prepare`), so that
 -- at its first damage its drawn mesh gives way to them in the same frame: built then,
 -- they took half a second to reach the clients, and the house vanished meanwhile.
+-- Until then they wait outside the Workspace, in ReplicatedStorage.HouseBodies: clients
+-- receive them there but fetch no mesh for them, so a join neither downloads nor waits
+-- on every house's bodies (33 MB of meshes on Pine Village, 66 MB in the Neighborhood);
+-- each client preloads them once its loading view is gone (Loading.client.luau).
 -- Each blow then breaks out the wall nearest it, in splinters and chips (the client's
 -- `shatter`), and more as its hit points go, so that by the time it falls about as much
 -- of its walls is gone as the original's cottage has lost when it counts as levelled;
@@ -206,12 +210,20 @@ type Standing = {
 	building: boolean,
 	-- Standing hidden behind the drawn mesh, untouched yet (`prepare`).
 	hidden: boolean,
+	-- The folder of its bodies: in HOLDER while hidden, in the house once shown.
+	folder: Folder?,
 	-- Its roof's sag at the ridge, once it began: the tweens turning its parts, which
 	-- the fall stops (a tween still running would hold a falling part in place).
 	sagging: { Tween }?,
 	-- Threads waiting for the bodies to stand.
 	ready: { thread },
 }
+
+-- Where hidden houses' bodies wait (see the top): replicated, so a reveal only moves
+-- them, but out of the Workspace, so no client fetches their meshes on joining.
+local HOLDER = Instance.new("Folder")
+HOLDER.Name = "HouseBodies"
+HOLDER.Parent = ReplicatedStorage
 
 local standing: { [any]: Standing } = setmetatable({}, { __mode = "k" }) :: any
 local ruins: { [any]: { BasePart } } = setmetatable({}, { __mode = "k" }) :: any
@@ -667,6 +679,10 @@ local function reveal(state: Standing)
 		return
 	end
 	state.hidden = false
+	local folder = state.folder
+	if folder and folder.Parent ~= state.model then
+		folder.Parent = state.model
+	end
 	for _, parts in state.pieces or {} do
 		for _, part in parts do
 			part.Transparency = part:GetAttribute("Shown") :: number? or 0
@@ -761,7 +777,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 	folder.Name = "Bodies"
 	for _, parts in pieces do
 		for _, part in parts do
-			-- Hidden, a body still reaches the clients with its mesh, without shadow cost.
+			-- Hidden until `reveal` restores what it shows, and casting no shadow.
 			part:SetAttribute("Shown", part.Transparency)
 			part:SetAttribute("ShownShadow", part.CastShadow)
 			part.Transparency = 1
@@ -769,7 +785,16 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 			part.Parent = folder
 		end
 	end
-	folder.Parent = model
+	if hidden then
+		-- Out in HOLDER, the bodies no longer go with the house: they go when it does.
+		model.Destroying:Once(function()
+			folder:Destroy()
+		end)
+		folder.Parent = HOLDER
+	else
+		folder.Parent = model
+	end
+	current.folder = folder
 	current.pieces = pieces
 	current.building = false
 	if not hidden then
