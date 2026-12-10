@@ -12,6 +12,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local ImageAssets = require(Shared.ImageAssets)
 local Net = require(Shared.Net)
+local PerfTier = require(Shared.PerfTier)
 
 local Blasts = require(script.Parent.Blasts)
 local Camera = require(script.Parent.Camera)
@@ -51,6 +52,29 @@ local MAX_MUZZLE_CORRECTION = 6 * M
 
 local flights: { [number]: Flight } = {}
 local folder: Folder
+local tanksById: { [number]: Model } = {}
+
+-- Pool of reusable one-off burst anchors + emitters. Entries are only reused after
+-- their previously emitted particles have expired (`freeAt`), so live particles are
+-- never repainted mid-flight; if all pooled entries are busy, grow up to MAX_BURST_POOL
+-- or fall back to a temporary Debris-managed anchor.
+local MAX_BURST_POOL = 64
+type BurstEntry = { part: Part, emitter: ParticleEmitter, freeAt: number }
+local burstPool: { BurstEntry } = {}
+local DEFAULT_BURST_TRANSPARENCY = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0.1),
+	NumberSequenceKeypoint.new(1, 1),
+})
+local BURST_ROT_SPEED = NumberRange.new(-60, 60)
+local BURST_ROTATION = NumberRange.new(0, 360)
+
+-- Reusable muzzle flash pool, also gated by `freeAt` so active tweens finish cleanly.
+local MAX_FLASH_POOL = 24
+type FlashEntry = { part: Part, freeAt: number }
+local flashPool: { FlashEntry } = {}
+local FLASH_COLOR = Color3.fromRGB(255, 220, 140)
+local FLASH_DURATION = 0.08
+local FLASH_TWEEN = TweenInfo.new(FLASH_DURATION)
 
 local FIRE_COLOR = Color3.fromRGB(255, 170, 60)
 local DUST_COLOR = Color3.fromRGB(150, 132, 104)
@@ -70,7 +94,23 @@ local function effectPart(props: { [string]: any }): Part
 	return p
 end
 
--- A one-off burst of particles from a point, cleaned up after they fade.
+local function makeBurstAnchor(position: Vector3): (Part, ParticleEmitter)
+	local anchor = effectPart({
+		Name = "BurstAnchor",
+		Transparency = 1,
+		Size = Vector3.new(0.2, 0.2, 0.2),
+		CFrame = CFrame.new(position),
+	})
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Enabled = false
+	emitter.RotSpeed = BURST_ROT_SPEED
+	emitter.Rotation = BURST_ROTATION
+	emitter.Parent = anchor
+	return anchor, emitter
+end
+
+-- A one-off burst of particles from a point, emitted from an idle pooled anchor whose
+-- previous particles have already expired.
 local function burst(
 	position: Vector3,
 	options: {
@@ -86,31 +126,56 @@ local function burst(
 		drag: number?,
 	}
 )
-	local anchor = effectPart({
-		Transparency = 1,
-		Size = Vector3.new(0.2, 0.2, 0.2),
-		CFrame = CFrame.new(position),
-	})
-	local emitter = Instance.new("ParticleEmitter")
-	emitter.Enabled = false
+	local scaled = math.max(1, math.round(options.count * PerfTier.current().particles))
+	local now = os.clock()
+	local entry: BurstEntry? = nil
+	for i = 1, #burstPool do
+		local candidate = burstPool[i]
+		if candidate.part.Parent ~= folder then
+			local anchor, emitter = makeBurstAnchor(position)
+			candidate.part = anchor
+			candidate.emitter = emitter
+			candidate.freeAt = 0
+			entry = candidate
+			break
+		elseif now >= candidate.freeAt then
+			entry = candidate
+			break
+		end
+	end
+	local anchor: Part
+	local emitter: ParticleEmitter
+	local temporary = false
+	if entry then
+		anchor = entry.part
+		emitter = entry.emitter
+		entry.freeAt = now + options.lifetime.Max + 0.05
+		anchor.CFrame = CFrame.new(position)
+	elseif #burstPool < MAX_BURST_POOL then
+		anchor, emitter = makeBurstAnchor(position)
+		table.insert(burstPool, {
+			part = anchor,
+			emitter = emitter,
+			freeAt = now + options.lifetime.Max + 0.05,
+		})
+	else
+		anchor, emitter = makeBurstAnchor(position)
+		temporary = true
+	end
 	emitter.Color = options.color
 	emitter.Size = options.size
 	emitter.Speed = options.speed
 	emitter.Lifetime = options.lifetime
-	emitter.Transparency = options.transparency
-		or NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.1),
-			NumberSequenceKeypoint.new(1, 1),
-		})
+	emitter.Transparency = options.transparency or DEFAULT_BURST_TRANSPARENCY
 	emitter.Acceleration = options.acceleration or Vector3.zero
-	emitter.SpreadAngle = Vector2.new(options.spread or 180, options.spread or 180)
+	local spread = options.spread or 180
+	emitter.SpreadAngle = Vector2.new(spread, spread)
 	emitter.LightEmission = options.light or 0
 	emitter.Drag = options.drag or 0
-	emitter.RotSpeed = NumberRange.new(-60, 60)
-	emitter.Rotation = NumberRange.new(0, 360)
-	emitter.Parent = anchor
-	emitter:Emit(options.count)
-	Debris:AddItem(anchor, options.lifetime.Max + 0.2)
+	emitter:Emit(scaled)
+	if temporary then
+		Debris:AddItem(anchor, options.lifetime.Max + 0.2)
+	end
 end
 
 -- Shell tracers (crates/render/src/effects/tracers.rs): a streak in the firing team's
@@ -247,41 +312,100 @@ local function place(flight: Flight)
 	end
 end
 
+local function watchTanks(tanks: Instance)
+	local function register(child: Instance)
+		if not child:IsA("Model") then
+			return
+		end
+		local function update()
+			local id = child:GetAttribute("TankId")
+			if type(id) == "number" and not child:GetAttribute("Wreck") then
+				tanksById[id] = child
+			elseif type(id) == "number" and tanksById[id] == child then
+				tanksById[id] = nil
+			end
+		end
+		update()
+		child:GetAttributeChangedSignal("TankId"):Connect(update)
+		child:GetAttributeChangedSignal("Wreck"):Connect(update)
+	end
+	for _, child in tanks:GetChildren() do
+		register(child)
+	end
+	tanks.ChildAdded:Connect(register)
+	tanks.ChildRemoved:Connect(function(child)
+		local id = child:GetAttribute("TankId")
+		if type(id) == "number" and tanksById[id] == child then
+			tanksById[id] = nil
+		end
+	end)
+end
+
 -- From where the server launched a round to where it leaves the shooter's barrel as this
 -- client draws it: the tip's offset across the ground, the round keeping its height.
 local function launchCorrection(shot): Vector3
-	local tanks = workspace:FindFirstChild("Tanks")
-	if not tanks or typeof(shot.muzzle) ~= "Vector3" then
+	if typeof(shot.muzzle) ~= "Vector3" or type(shot.shooter) ~= "number" then
 		return Vector3.zero
 	end
-	for _, model in tanks:GetChildren() do
-		if model:GetAttribute("TankId") ~= shot.shooter or model:GetAttribute("Wreck") then
-			continue
-		end
-		local barrel = model:FindFirstChild("Barrel")
-		local muzzle = barrel and barrel:FindFirstChild("Muzzle")
-		if not muzzle or not muzzle:IsA("Attachment") then
-			return Vector3.zero
-		end
-		local gap = (muzzle.WorldPosition - shot.muzzle) * Vector3.new(1, 0, 1)
-		return if gap.Magnitude <= MAX_MUZZLE_CORRECTION then gap else Vector3.zero
+	local model = tanksById[shot.shooter]
+	if not model or not model.Parent or model:GetAttribute("Wreck") then
+		return Vector3.zero
 	end
-	return Vector3.zero
+	local barrel = model:FindFirstChild("Barrel")
+	local muzzle = barrel and barrel:FindFirstChild("Muzzle")
+	if not muzzle or not muzzle:IsA("Attachment") then
+		return Vector3.zero
+	end
+	local gap = (muzzle.WorldPosition - shot.muzzle) * Vector3.new(1, 0, 1)
+	return if gap.Magnitude <= MAX_MUZZLE_CORRECTION then gap else Vector3.zero
 end
 
 local function muzzleFlash(position: Vector3, weapon: string)
 	local size = if weapon == "Rocket" then 1.2 * M else 0.8 * M
-	local flash = effectPart({
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.one * size,
-		CFrame = CFrame.new(position),
-		Color = Color3.fromRGB(255, 220, 140),
-		Transparency = 0.1,
-	})
-	TweenService
-		:Create(flash, TweenInfo.new(0.08), { Transparency = 1, Size = Vector3.one * size * 1.5 })
+	local now = os.clock()
+	local flash: Part? = nil
+	for i = 1, #flashPool do
+		local candidate = flashPool[i]
+		if candidate.part.Parent ~= folder then
+			candidate.part = effectPart({
+				Name = "MuzzleFlash",
+				Shape = Enum.PartType.Ball,
+				Color = FLASH_COLOR,
+				Transparency = 1,
+			})
+			candidate.freeAt = now + FLASH_DURATION + 0.02
+			flash = candidate.part
+			break
+		elseif now >= candidate.freeAt then
+			candidate.freeAt = now + FLASH_DURATION + 0.02
+			flash = candidate.part
+			break
+		end
+	end
+	local temporary = false
+	if not flash then
+		local made = effectPart({
+			Name = "MuzzleFlash",
+			Shape = Enum.PartType.Ball,
+			Color = FLASH_COLOR,
+			Transparency = 1,
+		})
+		if #flashPool < MAX_FLASH_POOL then
+			table.insert(flashPool, { part = made, freeAt = now + FLASH_DURATION + 0.02 })
+		else
+			temporary = true
+		end
+		flash = made
+	end
+	local part = flash :: Part
+	part.Size = Vector3.one * size
+	part.CFrame = CFrame.new(position)
+	part.Transparency = 0.1
+	TweenService:Create(part, FLASH_TWEEN, { Transparency = 1, Size = Vector3.one * size * 1.5 })
 		:Play()
-	Debris:AddItem(flash, 0.1)
+	if temporary then
+		Debris:AddItem(part, FLASH_DURATION + 0.05)
+	end
 end
 
 local function impact(position: Vector3, weapon: string)
@@ -771,6 +895,16 @@ function Effects.init()
 	folder = Instance.new("Folder")
 	folder.Name = "Effects"
 	folder.Parent = workspace
+	local tanks = workspace:FindFirstChild("Tanks")
+	if tanks then
+		watchTanks(tanks)
+	else
+		workspace.ChildAdded:Connect(function(child)
+			if child.Name == "Tanks" then
+				watchTanks(child)
+			end
+		end)
+	end
 	WreckFires.init(folder)
 	Blasts.init(folder)
 	Tracks.init(folder)

@@ -17,7 +17,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local SoundService = game:GetService("SoundService")
 local UserInputService = game:GetService("UserInputService")
 
-local Catalog = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Catalog"))
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Catalog = require(Shared:WaitForChild("Catalog"))
+local PerfTier = require(Shared:WaitForChild("PerfTier"))
 
 local Controls = require(script.Parent.Controls)
 local HudBackdrop = require(script.Parent.HudBackdrop)
@@ -67,22 +69,10 @@ local GRAPHICS_CHOICES = {
 
 -- Graphics --------------------------------------------------------------------------
 
--- What each Graphics tier keeps of the work this client can drop, after the original's
--- tiers (quality.rs `Tier::features`: Medium drops fine detail, Low bloom and half the
--- shadow map): the share of the continuous particle emitters' rate (smoke, fire, crate
--- signals), the bloom, and the scenery's and cover's shadows (Roblox has no shadow
--- resolution to halve; the tanks keep theirs). Auto leaves the server's look whole and
--- frame rate to Roblox's own automatic graphics quality, which scales the rest.
-type Tier = { particles: number, bloom: boolean, sceneryShadows: boolean }
-local GRAPHICS_TIERS: { [string]: Tier } = {
-	auto = { particles = 1, bloom = true, sceneryShadows = true },
-	high = { particles = 1, bloom = true, sceneryShadows = true },
-	medium = { particles = 0.5, bloom = true, sceneryShadows = true },
-	low = { particles = 0.3, bloom = false, sceneryShadows = false },
-}
-
+-- Driven by PerfTier: manual choices (`high`, `medium`, `low`) lock the budget directly,
+-- while `auto` starts from device cues and adapts smoothly on slower hardware.
 local graphics = "auto"
-local tier = GRAPHICS_TIERS.auto
+local tier: PerfTier.Budget = PerfTier.current()
 -- The emitters' own rates, the parts whose shadows this client turned off, and the
 -- bloom it turned off, so a richer tier puts them back.
 local emitterRates: { [ParticleEmitter]: number } = setmetatable({}, { __mode = "k" }) :: any
@@ -140,11 +130,8 @@ local function applyBloom()
 	end
 end
 
--- Applies the Graphics tier `name`. The world is watched from the first tier that drops
--- anything, so Auto and High cost nothing.
-local function applyGraphics(name: string)
-	graphics = name
-	tier = GRAPHICS_TIERS[name] or GRAPHICS_TIERS.auto
+local function applyBudget(nextTier: PerfTier.Budget)
+	tier = nextTier
 	local drops = tier.particles < 1 or not tier.bloom or not tier.sceneryShadows
 	if drops and not watching then
 		watching = true
@@ -175,6 +162,16 @@ local function applyGraphics(name: string)
 	end
 	applyBloom()
 end
+
+-- Applies the Graphics setting `name` (`auto`, `high`, `medium`, `low`).
+local function applyGraphics(name: string)
+	graphics = name
+	PerfTier.setSetting(name :: PerfTier.Setting)
+	applyBudget(PerfTier.current())
+end
+
+PerfTier.onChange(applyBudget)
+applyBudget(PerfTier.current())
 
 -- The sound group every effect plays through, so the volume reaches them all; Sounds
 -- makes its sounds under SoundService and the SoundHolder part.

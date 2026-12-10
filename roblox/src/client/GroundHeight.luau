@@ -1,7 +1,7 @@
 -- The arena floor's height under a point, for what lies on the ground (tread marks,
--- scorches, blast rings): a ray down onto the port's own ground volume (the Arena's
--- Ground folder), never cover, tanks, debris or the visual scenery, which does not
--- take queries.
+-- scorches, blast rings): uses the flat Ground slab directly in O(1) when `(x, z)` lies
+-- within its horizontal footprint, falling back to a ray down onto `Arena.Ground` if a
+-- map ever adds uneven ground volumes.
 
 local GroundHeight = {}
 
@@ -9,10 +9,39 @@ local params = RaycastParams.new()
 params.FilterType = Enum.RaycastFilterType.Include
 params.IgnoreWater = true
 local ground: Instance? = nil
+local flatSlab: BasePart? = nil
+local flatY = 0
+local flatMinX, flatMaxX = 0, 0
+local flatMinZ, flatMaxZ = 0, 0
 
 -- How far above `above` (studs) a ray starts, and how far below it reaches.
 local RAY_ABOVE = 20
 local RAY_BELOW = 60
+
+local function refreshFlat(folder: Instance?)
+	flatSlab = nil
+	if not folder then
+		return
+	end
+	local single: BasePart? = nil
+	for _, child in folder:GetChildren() do
+		if child:IsA("BasePart") and child.CanQuery then
+			if single ~= nil then
+				-- Multiple queryable ground volumes: fall back to raycasts.
+				return
+			end
+			single = child
+		end
+	end
+	if single and single.CFrame.UpVector.Y > 0.999 then
+		flatSlab = single
+		local pos = single.Position
+		local half = single.Size * 0.5
+		flatY = pos.Y + half.Y
+		flatMinX, flatMaxX = pos.X - half.X, pos.X + half.X
+		flatMinZ, flatMaxZ = pos.Z - half.Z, pos.Z + half.Z
+	end
+end
 
 local function current(): Instance?
 	if ground and ground.Parent then
@@ -23,6 +52,7 @@ local function current(): Instance?
 	if found ~= ground then
 		ground = found
 		params.FilterDescendantsInstances = if found then { found } else {}
+		refreshFlat(found)
 	end
 	return found
 end
@@ -31,6 +61,14 @@ end
 -- `above`; nil off the arena's ground or before it is built.
 function GroundHeight.at(x: number, z: number, above: number): number?
 	if not current() then
+		return nil
+	end
+	if flatSlab and flatSlab.Parent then
+		if x >= flatMinX and x <= flatMaxX and z >= flatMinZ and z <= flatMaxZ then
+			if above + RAY_ABOVE >= flatY and above - RAY_BELOW <= flatY then
+				return flatY
+			end
+		end
 		return nil
 	end
 	local result = workspace:Raycast(

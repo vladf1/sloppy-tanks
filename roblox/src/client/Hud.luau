@@ -90,10 +90,23 @@ local setup: HudMenus.Setup
 local battle: HudBattle.Battle
 local respawn: HudMenus.Respawn
 local report: HudMenus.Report
+local setupScale: UIScale
+local respawnScale: UIScale
+local reportScale: UIScale
 local stickBase: Frame
 local stickKnob: Frame
 local zoomPair: Frame
-local nameplates: { [Model]: BillboardGui } = {}
+type NameplateEntry = {
+	board: BillboardGui,
+	labels: { { label: TextLabel, opacity: number } },
+	fade: number,
+}
+local nameplates: { [Model]: NameplateEntry } = {}
+local lastScreen = Vector2.new(-1, -1)
+local lastPanelWidth = -1
+local lastReportWidth = -1
+local lastReportHeight = -1
+local cachedFeedWidth = HudFeed.WIDTH
 
 local chosen = false
 local settingsOpen = false
@@ -314,7 +327,16 @@ local function nameplate(model: Model)
 		Text = model:GetAttribute("DisplayName") or "",
 		Parent = board,
 	}, 1.5, 0.6)
-	nameplates[model] = board
+	local labels: { { label: TextLabel, opacity: number } } = {}
+	for _, d in board:GetDescendants() do
+		if d:IsA("TextLabel") then
+			table.insert(labels, {
+				label = d,
+				opacity = if d.TextColor3 == HudKit.BLACK then 0.6 else 1,
+			})
+		end
+	end
+	nameplates[model] = { board = board, labels = labels, fade = -1 }
 end
 
 local function updateNameplates(shown: boolean)
@@ -331,18 +353,20 @@ local function updateNameplates(shown: boolean)
 			end
 		end
 	end
-	for model, board in nameplates do
+	for model, entry in nameplates do
 		if not model.Parent or model:GetAttribute("Wreck") then
-			board:Destroy()
+			entry.board:Destroy()
 			nameplates[model] = nil
 		else
 			local _, fade = WorldHud.tagPoint(model)
-			board.Enabled = shown and fade > 0.01
-			for _, label in board:GetDescendants() do
-				if label:IsA("TextLabel") then
-					-- The drop shadow keeps its own 0.6 under the fade.
-					local opacity = if label.TextColor3 == HudKit.BLACK then 0.6 else 1
-					label.TextTransparency = 1 - opacity * fade
+			local enabled = shown and fade > 0.01
+			if entry.board.Enabled ~= enabled then
+				entry.board.Enabled = enabled
+			end
+			if enabled and math.abs(fade - entry.fade) > 0.01 then
+				entry.fade = fade
+				for _, item in entry.labels do
+					item.label.TextTransparency = 1 - item.opacity * fade
 				end
 			end
 		end
@@ -576,6 +600,9 @@ function Hud.init()
 	end)
 	report = HudMenus.report(layer)
 	setup = HudMenus.setup(layer, choose)
+	setupScale = scaleOf(setup.frame)
+	respawnScale = scaleOf(respawn.frame)
+	reportScale = scaleOf(report.frame)
 	battle = HudBattle.build(layer, {
 		endBattle = function()
 			setup.open(false, wanted, ownTeam(nil) or 1)
@@ -634,17 +661,17 @@ local function layout(width: number, height: number)
 	-- Its width grows by the compass in first person.
 	panelScale.Scale = math.min(1, (width - 2 * EDGE) / panel.frame.Size.X.Offset)
 
-	scaleOf(setup.frame).Scale = math.min(
+	setupScale.Scale = math.min(
 		1,
 		(width - 2 * EDGE) / HudMenus.SETUP_SIZE.X,
 		(height - 2 * EDGE) / HudMenus.SETUP_SIZE.Y
 	)
-	scaleOf(respawn.frame).Scale = math.min(
+	respawnScale.Scale = math.min(
 		1,
 		(width - 2 * EDGE) / HudMenus.RESPAWN_WIDTH,
 		(height - HudMenus.RESPAWN_BOTTOM - HudMenus.RESPAWN_TOP_ROOM) / HudMenus.RESPAWN_HEIGHT
 	)
-	scaleOf(report.frame).Scale = math.min(
+	reportScale.Scale = math.min(
 		1,
 		(width - 2 * EDGE) / report.frame.Size.X.Offset,
 		(height - 2 * EDGE) / report.frame.Size.Y.Offset
@@ -657,11 +684,25 @@ end
 function Hud.update(own: Model?, dt: number)
 	local clock = now()
 	local screen = gui.AbsoluteSize
-	local zoom = bigScreenZoom(screen)
-	layerScale.Scale = zoom
-	layer.Size = UDim2.fromOffset(screen.X / zoom, screen.Y / zoom)
-	local width, height = screen.X / zoom, screen.Y / zoom
-	local feedWidth = layout(width, height)
+	local panelW = panel.frame.Size.X.Offset
+	local reportW = report.frame.Size.X.Offset
+	local reportH = report.frame.Size.Y.Offset
+	if
+		screen ~= lastScreen
+		or panelW ~= lastPanelWidth
+		or reportW ~= lastReportWidth
+		or reportH ~= lastReportHeight
+	then
+		lastScreen = screen
+		lastPanelWidth = panelW
+		lastReportWidth = reportW
+		lastReportHeight = reportH
+		local zoom = bigScreenZoom(screen)
+		layerScale.Scale = zoom
+		layer.Size = UDim2.fromOffset(screen.X / zoom, screen.Y / zoom)
+		cachedFeedWidth = layout(screen.X / zoom, screen.Y / zoom)
+	end
+	local feedWidth = cachedFeedWidth
 
 	local match = ReplicatedStorage:FindFirstChild("Match")
 	local playing = match == nil or match:GetAttribute("Phase") == "playing"
@@ -672,11 +713,14 @@ function Hud.update(own: Model?, dt: number)
 	-- each stand alone, with no score bar, kill feed, toolbar or tank panel under them.
 	-- The respawn card is part of the HUD.
 	local hudShown = playing and not Hud.menuOpen() and not report.frame.Visible
-	topShade.Visible = hudShown
-	scoreBar.Visible = hudShown
-	feed.frame.Visible = hudShown
+	if topShade.Visible ~= hudShown then
+		topShade.Visible = hudShown
+		scoreBar.Visible = hudShown
+		feed.frame.Visible = hudShown
+		toolbar.Visible = hudShown
+	end
 
-	if match then
+	if hudShown and match then
 		local overtime = match:GetAttribute("Overtime") == true
 		updateScore({
 			scores = { match:GetAttribute("Score1") or 0, match:GetAttribute("Score2") or 0 },
@@ -688,14 +732,15 @@ function Hud.update(own: Model?, dt: number)
 			yourTeam = team,
 		})
 	end
-	toolbar.Visible = hudShown
 	-- First person's cockpit shows from the start of the flight into the turret; its
 	-- vignette is the HUD's too.
 	local cockpit = playing and FirstPerson.seatWanted
 	setToolLit(EYE_TOOL, cockpit)
 	HudCockpit.update(cockpit and hudShown, dt)
 
-	HudFeed.update(feed, clock, feedWidth, if cockpit then COCKPIT_FEED_LINES else nil)
+	if hudShown then
+		HudFeed.update(feed, clock, feedWidth, if cockpit then COCKPIT_FEED_LINES else nil)
+	end
 	if not playing then
 		toast.untilTime = 0
 	end

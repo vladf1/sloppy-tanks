@@ -16,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
+local MeshData = require(Shared.MeshData)
 local Net = require(Shared.Net)
 
 local FallenPieces = require(script.Parent.FallenPieces)
@@ -66,7 +67,7 @@ local BUTT_KICK = 1.2
 local Effect = Net.remote("Effect")
 
 local function treeData(mapId: string, coverId: number): Tree?
-	local meshes = Shared:FindFirstChild("Meshes")
+	local meshes = MeshData.meshesFolder()
 	local found = meshes and meshes:FindFirstChild("Ruins_" .. mapId)
 	if not (found and found:IsA("ModuleScript")) then
 		return nil

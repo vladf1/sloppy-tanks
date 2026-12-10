@@ -94,7 +94,7 @@ function report(): never {
 // under Meshes/, and their bytes as binary models under build/meshes/, which
 // `studio.ts sync` loads into the place's ServerStorage. Git ignores both: they are
 // rebuilt from the Rust models.
-const meshes = join(roblox, "src", "shared", "Meshes");
+const meshes = join(roblox, "src", "meshes");
 const bytes = join(roblox, "build", "meshes");
 const run = Bun.spawnSync(
   [

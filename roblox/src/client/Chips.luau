@@ -9,7 +9,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 
-local Config = require(ReplicatedStorage:WaitForChild("Shared").Config)
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared.Config)
+local PerfTier = require(Shared.PerfTier)
 
 local M = Config.M
 
@@ -26,8 +28,8 @@ local SPIN = 9
 -- How long a chip lies (s) before it sinks away over FADE seconds.
 local LIE, LIE_SPREAD = 16, 8
 local FADE = 1
--- The most chips lying at once: the oldest go first.
-local MOST_LYING = 220
+-- The base chip budget (scaled by PerfTier.current().maxChips).
+local BASE_MAX_CHIPS = 220
 -- A chip still after this long rests for good (anchored: no more physics).
 local SETTLE_AFTER = 2.5
 -- A chip resting with its long axis steeper than this (the sine of its slope) is on
@@ -152,7 +154,7 @@ local function throw(kind: Kind, scale: number, paint: Color3, frame: CFrame, ve
 	part.Transparency = kind.transparency or 0
 	part.CanQuery = false
 	part.CanTouch = false
-	part.CastShadow = part.Size.Magnitude > 0.5 * M
+	part.CastShadow = PerfTier.current().chipShadows and part.Size.Magnitude > 0.5 * M
 	part.CollisionGroup = "Debris"
 	part.TopSurface = Enum.SurfaceType.Smooth
 	part.BottomSurface = Enum.SurfaceType.Smooth
@@ -176,7 +178,8 @@ end
 
 -- The oldest go when too many lie.
 local function trim()
-	while #lying > MOST_LYING do
+	local cap = PerfTier.current().maxChips
+	while #lying > cap do
 		fade(table.remove(lying, 1) :: Chip)
 	end
 end
@@ -192,7 +195,11 @@ local LAY_SPREAD = 0.6
 local LAY_THROW = 0.3
 
 function Chips.shatter(event: Shatter)
-	local count = math.clamp(math.round(event.size * PER_METRE), FEWEST, MOST)
+	local share = PerfTier.current().maxChips / BASE_MAX_CHIPS
+	local count = math.max(
+		1,
+		math.round(math.clamp(math.round(event.size * PER_METRE), FEWEST, MOST) * share)
+	)
 	local at = event.position
 	local away = if event.from then (at - event.from) * Vector3.new(1, 0, 1) else Vector3.zero
 	away = if away.Magnitude > 1e-3 then away.Unit else Vector3.new(1, 0, 0)
@@ -262,8 +269,11 @@ export type Litter = {
 
 -- Strews a fallen house's floor with its broken boards, studs and plaster.
 function Chips.litter(event: Litter)
+	local share = PerfTier.current().maxChips / BASE_MAX_CHIPS
+	local litterCount = math.max(4, math.round(LITTER * share))
+	local litterOutCount = math.max(2, math.round(LITTER_OUT * share))
 	local paint = event.color or Color3.fromRGB(0xd8, 0xcf, 0xbd)
-	for i = 1, LITTER do
+	for i = 1, litterCount do
 		-- Few flakes of plaster: pale squares strewn over the ruin read as confetti.
 		local kind = if i % 12 == 0 then FLAKE elseif i % 2 == 1 then BOARD else STUD_KIND
 		local x = (math.random() - 0.5) * event.width * LITTER_SPAN
@@ -281,7 +291,7 @@ function Chips.litter(event: Litter)
 		local toward = event.frame:PointToObjectSpace(event.from) * Vector3.new(1, 0, 1)
 		front = if toward.Magnitude > 1e-3 then toward.Unit * LITTER_OUT_FRONT else Vector3.zero
 	end
-	for i = 1, LITTER_OUT do
+	for i = 1, litterOutCount do
 		local kind = if i % 9 == 0 then FLAKE elseif i % 2 == 1 then BOARD else STUD_KIND
 		-- A point on the floor's edge, and the way out through it.
 		local angle = math.random() * 2 * math.pi
@@ -302,11 +312,16 @@ end
 local resting = RaycastParams.new()
 resting.FilterType = Enum.RaycastFilterType.Exclude
 resting.RespectCanCollide = true
+local restingFolder: Instance? = nil
 
 -- Whether `part` lies on a fallen piece of a building (the "Rubble" group) rather than
 -- the ground.
 local function onRubble(part: BasePart): boolean
-	resting.FilterDescendantsInstances = { holder() }
+	local h = holder()
+	if restingFolder ~= h then
+		restingFolder = h
+		resting.FilterDescendantsInstances = { h }
+	end
 	local hit = workspace:Raycast(part.Position, Vector3.new(0, -RUBBLE_PROBE * M, 0), resting)
 	return hit ~= nil and hit.Instance.CollisionGroup == "Rubble"
 end

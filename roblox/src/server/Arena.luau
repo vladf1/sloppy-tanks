@@ -11,6 +11,7 @@ local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Look = require(Shared.Look)
+local MeshData = require(Shared.MeshData)
 local HouseCollapse = require(script.Parent.HouseCollapse)
 local MapVisuals = require(script.Parent.MapVisuals)
 local TerrainWater = require(script.Parent.TerrainWater)
@@ -244,19 +245,20 @@ end
 
 local function buildGround(folder: Instance, map: Layout.MapInfo)
 	-- Everything the port draws for the ground sits in one folder, which the original's
-	-- scenery hides once it is in place.
+	-- scenery replaces once it is in place. Skip building hundreds of decorative
+	-- stand-in parts when the real scenery meshes are already ready.
 	local parent = Instance.new("Folder")
 	parent.Name = "Ground"
 	parent.Parent = folder
-	local theme = Arena.themes[map.id]
-	local paintGround = if theme and theme.ground then theme.ground else nil
-	local color, material
-	if paintGround then
-		color, material = paintGround(parent, map)
-	elseif grounds[map.id] then
-		color, material = grounds[map.id](parent)
-	else
-		color, material = Color3.fromRGB(104, 134, 72), Enum.Material.Grass
+	local color, material = Color3.fromRGB(104, 134, 72), Enum.Material.Grass
+	if not MapVisuals.ready(map.id) then
+		local theme = Arena.themes[map.id]
+		local paintGround = if theme and theme.ground then theme.ground else nil
+		if paintGround then
+			color, material = paintGround(parent, map)
+		elseif grounds[map.id] then
+			color, material = grounds[map.id](parent)
+		end
 	end
 	local size = (map.half * 2 + 80) * M
 	part({
@@ -265,6 +267,7 @@ local function buildGround(folder: Instance, map: Layout.MapInfo)
 		CFrame = CFrame.new(0, -2, 0),
 		Color = color,
 		Material = material,
+		CastShadow = false,
 		Parent = parent,
 	})
 end
@@ -728,7 +731,7 @@ end
 -- frame, turned by its yaw about the cover's centre. The stand-in's square posts stood
 -- inside the drawn tower's splayed legs, so shells that struck a leg flew on.
 local function towerHits(id: number, place: Vector3, model: Model): boolean
-	local meshes = Shared:FindFirstChild("Meshes")
+	local meshes = MeshData.meshesFolder()
 	local found = meshes and meshes:FindFirstChild("Ruins_" .. Arena.map.id)
 	if not (found and found:IsA("ModuleScript")) then
 		return false
@@ -759,6 +762,13 @@ local function towerHits(id: number, place: Vector3, model: Model): boolean
 	return true
 end
 
+local function throwsStandIns(def: Layout.Cover): boolean
+	return def.hp ~= math.huge
+		and def.kind ~= "House"
+		and def.kind ~= "Tower"
+		and def.kind ~= "Tree"
+end
+
 -- Draw a cover's model at its place: built square at the origin and turned into place
 -- when the layout turns it, so builders never deal with rotation.
 local function coverModel(id: number, def: Layout.Cover): Model
@@ -781,18 +791,25 @@ local function coverModel(id: number, def: Layout.Cover): Model
 	end
 	model:SetAttribute("CoverId", id)
 	model:SetAttribute("Kind", def.kind)
-	MapVisuals.dressCover(Arena.map.id, id, model)
+	MapVisuals.dressCover(Arena.map.id, id, model, throwsStandIns(def))
 	return model
 end
 
--- Stands a dressed house's bodies hidden in it, so its first blow shows them at once
--- (HouseCollapse.prepare); builds in the background.
-local function prepareHouse(cover: CoverState)
-	if cover.def.kind ~= "House" or not cover.alive then
-		return
-	end
-	local mapId = Arena.map.id
-	task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
+-- Stands every dressed house's bodies hidden in it, staggered one per frame in its own
+-- task so round startup avoids an 800-coroutine spike on frame 1 while errors or yields
+-- in one house never block the rest.
+local function prepareHouses(folder: Folder, mapId: string, covers: { CoverState })
+	task.spawn(function()
+		for _, cover in covers do
+			if Arena.folder ~= folder then
+				return
+			end
+			if cover.def.kind == "House" and cover.alive then
+				task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
+				task.wait()
+			end
+		end
+	end)
 end
 
 local function buildCover(id: number, def: Layout.Cover, parent: Instance): CoverState
@@ -853,15 +870,13 @@ function Arena.build(mapId: string)
 			MapVisuals.placeScenery(map.id, folder, ground)
 			for _, cover in Arena.covers do
 				if cover.alive then
-					MapVisuals.dressCover(map.id, cover.id, cover.model)
-					prepareHouse(cover)
+					MapVisuals.dressCover(map.id, cover.id, cover.model, throwsStandIns(cover.def))
 				end
 			end
+			prepareHouses(folder, map.id, Arena.covers)
 		end)
 	else
-		for _, cover in Arena.covers do
-			prepareHouse(cover)
-		end
+		prepareHouses(folder, map.id, Arena.covers)
 	end
 end
 
@@ -886,7 +901,9 @@ function Arena.restore(cover: CoverState)
 	cover.hp = cover.def.hp
 	cover.alive = true
 	HouseCollapse.clear(cover)
-	prepareHouse(cover)
+	if cover.def.kind == "House" and cover.alive then
+		task.spawn(HouseCollapse.prepare, Arena.map.id, cover, Arena.debrisFolder)
+	end
 	-- A felled tree grows back over its stump (simulation.rs `restore_cover`).
 	local stump = stumps[cover]
 	if stump then
@@ -1166,6 +1183,10 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			end
 			if dressed then
 				child.Transparency = 0
+				local shownShadow = child:GetAttribute("ShownShadow")
+				if shownShadow ~= nil then
+					child.CastShadow = shownShadow == true
+				end
 			end
 			local outward = (child.Position - center) * Vector3.new(1, 0, 1)
 			local push = away * 5 * M

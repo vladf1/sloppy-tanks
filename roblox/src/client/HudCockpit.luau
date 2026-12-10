@@ -10,6 +10,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
 
 local FirstPerson = require(script.Parent.FirstPerson)
+local HudArt = require(script.Parent.HudArt)
 local HudKit = require(script.Parent.HudKit)
 
 local create = HudKit.create
@@ -29,8 +30,8 @@ local VIGNETTE_STOPS = {
 	{ 0.9, hex(0x0a121a), 0.6 },
 	{ 1, hex(0x05090d), 0.8 },
 }
-local VIGNETTE_STRIPS = 64
-local EDGE_CLEARANCE = 1e-3
+local VIGNETTE_TEXELS = 96
+local vignetteBuilt = false
 -- The reticle (`reticle_layer`) in its model units: the dark outline's ring (inner,
 -- outer radius) and ticks (length, width), the ink's, the ticks' distance from the
 -- middle, and the centre dot's radius. Ink and centre are the ready look's colours.
@@ -68,66 +69,40 @@ local function vignetteAt(share: number): (number, Color3)
 	return last[3], last[2]
 end
 
--- One row's gradient: keypoints at the screen's edges, where the row crosses each
--- stop's ellipse, and halfway between those (the opacity follows a square root there).
-local function stripGradient(rowShare: number): UIGradient?
-	local cx, rx = VIGNETTE_CENTER.X, VIGNETTE_RADII.X
-	local b = (rowShare - VIGNETTE_CENTER.Y) / VIGNETTE_RADII.Y
-	local cuts = { 0, 1 }
-	for _, stop in VIGNETTE_STOPS do
-		if stop[1] > math.abs(b) then
-			local reach = rx * math.sqrt(stop[1] * stop[1] - b * b)
-			for _, x in { cx - reach, cx + reach } do
-				-- Clear of the edges, whose keypoints a gradient needs at exactly 0 and 1.
-				if x > EDGE_CLEARANCE and x < 1 - EDGE_CLEARANCE then
-					table.insert(cuts, x)
-				end
-			end
-		end
-	end
-	table.sort(cuts)
-	local times = {}
-	for index, x in cuts do
-		if index > 1 then
-			local previous = cuts[index - 1]
-			if x - previous < 1e-4 then
-				continue
-			end
-			table.insert(times, (previous + x) / 2)
-		end
-		table.insert(times, x)
-	end
-	local colors, alphas = {}, {}
-	local darkest = 0
-	for _, x in times do
-		local a = (x - cx) / rx
-		local opacity, color = vignetteAt(math.sqrt(a * a + b * b))
-		darkest = math.max(darkest, opacity)
-		table.insert(colors, ColorSequenceKeypoint.new(x, color))
-		table.insert(alphas, NumberSequenceKeypoint.new(x, 1 - opacity))
-	end
-	if darkest <= 0 then
-		return nil
-	end
-	return create("UIGradient", {
-		Color = ColorSequence.new(colors),
-		Transparency = NumberSequence.new(alphas),
-	})
-end
-
+-- Single 96x96 EditableImage vignette painted lazily on first entry into first-person:
+-- 1 draw call instead of 64 full-screen gradient strips, and zero cost in overhead play.
 local function buildVignette()
-	for row = 0, VIGNETTE_STRIPS - 1 do
-		local gradient = stripGradient((row + 0.5) / VIGNETTE_STRIPS)
-		if gradient then
-			create("Frame", {
-				BackgroundColor3 = HudKit.WHITE,
-				BorderSizePixel = 0,
-				Position = UDim2.fromScale(0, row / VIGNETTE_STRIPS),
-				Size = UDim2.fromScale(1, 1 / VIGNETTE_STRIPS),
-				Parent = vignette,
-			}, { gradient })
-		end
+	if vignetteBuilt then
+		return
 	end
+	vignetteBuilt = true
+	local label = create("ImageLabel", {
+		Name = "VignetteImage",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Parent = vignette,
+	})
+	HudArt.paint(label, "cockpit-vignette", function()
+		local size = VIGNETTE_TEXELS
+		local pixels = buffer.create(size * size * 4)
+		local cx, cy = VIGNETTE_CENTER.X, VIGNETTE_CENTER.Y
+		local rx, ry = VIGNETTE_RADII.X, VIGNETTE_RADII.Y
+		for row = 0, size - 1 do
+			local b = ((row + 0.5) / size - cy) / ry
+			local b2 = b * b
+			local base = row * size
+			for col = 0, size - 1 do
+				local a = ((col + 0.5) / size - cx) / rx
+				local opacity, color = vignetteAt(math.sqrt(a * a + b2))
+				local at = (base + col) * 4
+				buffer.writeu8(pixels, at, math.round(color.R * 255))
+				buffer.writeu8(pixels, at + 1, math.round(color.G * 255))
+				buffer.writeu8(pixels, at + 2, math.round(color.B * 255))
+				buffer.writeu8(pixels, at + 3, math.round(opacity * 255))
+			end
+		end
+		return { width = size, height = size, pixels = pixels }
+	end)
 end
 
 -- One paint of the reticle: its ring and four ticks.
@@ -172,7 +147,6 @@ function HudCockpit.init(parent: Instance)
 		Visible = false,
 		Parent = gui,
 	})
-	buildVignette()
 	local span = 2 * (TICK_REACH + OUTLINE.tick[1] / 2) * RETICLE_BUILD_UNIT
 	reticle = create("Frame", {
 		Name = "Reticle",
@@ -238,9 +212,17 @@ end
 
 -- `cockpit` while the view heads into the turret during a battle.
 function HudCockpit.update(cockpit: boolean, dt: number)
-	vignette.Visible = cockpit
+	if cockpit and not vignetteBuilt then
+		buildVignette()
+	end
+	if vignette.Visible ~= cockpit then
+		vignette.Visible = cockpit
+	end
 	local sight = FirstPerson.reticle
-	reticle.Visible = sight ~= nil
+	local sightShown = sight ~= nil
+	if reticle.Visible ~= sightShown then
+		reticle.Visible = sightShown
+	end
 	if sight then
 		reticle.Position = UDim2.fromOffset(sight.position.X, sight.position.Y)
 		reticleScale.Scale = sight.unit / RETICLE_BUILD_UNIT

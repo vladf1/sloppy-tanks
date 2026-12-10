@@ -20,6 +20,7 @@
 
 local AssetService = game:GetService("AssetService")
 local InsertService = game:GetService("InsertService")
+local RunService = game:GetService("RunService")
 local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(script.Parent.Config)
@@ -309,9 +310,20 @@ local totals = { meshes = 0, vertices = 0, triangles = 0 }
 local imageGroup: Group? = nil
 local images: { [number]: { content: Content?, waiting: { thread }? } } = {}
 
+-- The server-only folder of generated mesh index modules (ServerStorage.MeshIndexes,
+-- kept out of ReplicatedStorage so clients never download ~1.3 MB of server-only mesh
+-- tables on join; falls back to Shared.Meshes in older places).
+function MeshData.meshesFolder(): Instance?
+	return ServerStorage:FindFirstChild("MeshIndexes") or script.Parent:FindFirstChild("Meshes")
+end
+
 local function imagesGroup(): Group
 	if not imageGroup then
-		imageGroup = require(script.Parent:WaitForChild("Meshes"):WaitForChild("Images")) :: any
+		local folder = MeshData.meshesFolder()
+		if not folder then
+			error("MeshIndexes folder is missing")
+		end
+		imageGroup = require(folder:WaitForChild("Images") :: ModuleScript) :: any
 	end
 	return imageGroup :: Group
 end
@@ -393,6 +405,15 @@ end
 -- `effects_track_print`) as content, the way meshes get theirs; nil if the export has
 -- none by that name or it cannot be built. May yield.
 function MeshData.namedImage(name: string): Content?
+	-- Clients never replicate ServerStorage.MeshIndexes and cannot build from MeshBytes,
+	-- so use the uploaded ImageAssets table directly on the client.
+	if RunService:IsClient() then
+		local uploaded = ImageAssets[name]
+		if uploaded then
+			return Content.fromUri(`rbxassetid://{uploaded.id}`)
+		end
+		return nil
+	end
 	for id, entry: ImageEntry in imagesGroup().models do
 		if entry.name == name then
 			return image(id)
@@ -583,9 +604,11 @@ function uploadedParts(group: Group): { [string]: MeshPart }?
 			local byName = {}
 			for _, descendant in model:GetDescendants() do
 				if descendant:IsA("MeshPart") then
+					descendant.Parent = nil
 					byName[descendant.Name] = descendant
 				end
 			end
+			model:Destroy()
 			parts = byName
 			print(
 				string.format(
@@ -610,28 +633,27 @@ function uploadedParts(group: Group): { [string]: MeshPart }?
 	return if parts then parts else nil
 end
 
--- Chunk `id` cloned from its group's uploaded model, sized and placed from the chunk's
--- bounds, and its centre in its piece's frame; nil if the model lacks it.
+-- Chunk `id` dressed in place from its group's uploaded model, sized and placed from
+-- the chunk's bounds, and its centre in its piece's frame; nil if the model lacks it.
 function fromUpload(group: Group, id: number, parts: { [string]: MeshPart }): (MeshPart?, Vector3)
 	local template = parts["c" .. id]
 	if not template then
 		return nil, Vector3.zero
 	end
+	parts["c" .. id] = nil
 	local entry = group.chunks[id]
-	local part = template:Clone()
 	-- The importer keeps the file's units, metres, as studs.
 	local box = entry.box
 	local center = if box then Vector3.new(box[1], box[2], box[3]) * M else template.Position * M
-	part.Size = if box then Vector3.new(box[4], box[5], box[6]) * M else template.Size * M
-	part.CFrame = CFrame.new(center)
-	dress(group, id, part, entry.seeThrough == true)
-	return part, center
+	template.Size = if box then Vector3.new(box[4], box[5], box[6]) * M else template.Size * M
+	template.CFrame = CFrame.new(center)
+	dress(group, id, template, entry.seeThrough == true)
+	return template, center
 end
 
--- A MeshPart of chunk `id` of `group` (a fresh clone each call) and its centre in its
--- piece's frame, or nil if it could not be built. The first call builds it and yields;
--- callers that ask meanwhile wait for it.
-function MeshData.part(group: Group, id: number): (MeshPart?, Vector3)
+-- Ensures chunk `id` of `group` is built and cached (without cloning); yields on first
+-- build while other callers wait.
+local function ensureBuilt(group: Group, id: number): Built
 	local cache = built[group]
 	if not cache then
 		cache = {}
@@ -651,7 +673,14 @@ function MeshData.part(group: Group, id: number): (MeshPart?, Vector3)
 			task.spawn(thread)
 		end
 	end
-	local entry = cache[id]
+	return cache[id]
+end
+
+-- A MeshPart of chunk `id` of `group` (a fresh clone each call) and its centre in its
+-- piece's frame, or nil if it could not be built. The first call builds it and yields;
+-- callers that ask meanwhile wait for it.
+function MeshData.part(group: Group, id: number): (MeshPart?, Vector3)
+	local entry = ensureBuilt(group, id)
 	return if entry.part then entry.part:Clone() else nil, entry.center
 end
 
@@ -660,6 +689,7 @@ end
 -- a time left the server idle: Pine Village's 60 first scenery chunks took 2.05 s in
 -- turn and 0.08 s together. The cap bounds the editable meshes alive at once.
 local BUILDS_IN_FLIGHT = 48
+local UPLOAD_DRESS_BATCH = 64
 
 -- Chunks queued to build by `prepare` and how many of them are built, over every group,
 -- for the loading view's progress.
@@ -672,6 +702,9 @@ end
 -- Builds every chunk of `group`, `BUILDS_IN_FLIGHT` at a time; yields. Afterwards `part`
 -- returns without yielding.
 function MeshData.prepare(group: Group)
+	if prepared[group] then
+		return
+	end
 	local ids = {}
 	for id, entry in group.chunks do
 		if not entry.data then
@@ -679,6 +712,19 @@ function MeshData.prepare(group: Group)
 		end
 	end
 	buildCounts.queued += #ids
+	-- Uploaded groups load once from Roblox's CDN and then dress synchronously without
+	-- per-chunk async calls, so avoid spawning 48 contending workers for them.
+	if uploadedParts(group) then
+		for index, id in ids do
+			ensureBuilt(group, id)
+			buildCounts.built += 1
+			if index % UPLOAD_DRESS_BATCH == 0 then
+				task.wait()
+			end
+		end
+		prepared[group] = true
+		return
+	end
 	local nextIndex = 1
 	local running = 0
 	local waiter = coroutine.running()
@@ -686,10 +732,7 @@ function MeshData.prepare(group: Group)
 		while nextIndex <= #ids do
 			local id = ids[nextIndex]
 			nextIndex += 1
-			local part = MeshData.part(group, id)
-			if part then
-				part:Destroy()
-			end
+			ensureBuilt(group, id)
 			buildCounts.built += 1
 		end
 		running -= 1
@@ -719,19 +762,20 @@ function MeshData.decodePlacements(data: buffer): { Placement }
 	local out = table.create(count)
 	local at = 8
 	for i = 1, count do
-		local function float(k: number): number
-			return buffer.readf32(data, at + 4 * k)
-		end
 		local cframe = CFrame.new(
-			float(0) * M,
-			float(1) * M,
-			float(2) * M,
-			float(3),
-			float(4),
-			float(5),
-			float(6)
+			buffer.readf32(data, at) * M,
+			buffer.readf32(data, at + 4) * M,
+			buffer.readf32(data, at + 8) * M,
+			buffer.readf32(data, at + 12),
+			buffer.readf32(data, at + 16),
+			buffer.readf32(data, at + 20),
+			buffer.readf32(data, at + 24)
 		)
-		local scale = Vector3.new(float(7), float(8), float(9))
+		local scale = Vector3.new(
+			buffer.readf32(data, at + 28),
+			buffer.readf32(data, at + 32),
+			buffer.readf32(data, at + 36)
+		)
 		at += 40
 		local colors = table.create(colorCount)
 		for k = 1, colorCount do

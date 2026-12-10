@@ -16,6 +16,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
+local PerfTier = require(Shared.PerfTier)
 local WreckPaint = require(Shared.WreckPaint)
 
 local M = Config.M
@@ -24,9 +25,8 @@ local WreckChar = {}
 -- The ages (s after the death) a wreck's char steps to: at the death, partway and
 -- once the original's aging ends.
 local STEPS = { 0, 1.2, WreckPaint.AGING_SECONDS }
--- Charred meshes kept while no wreck wears them, the least recently worn going first:
--- every step of every piece of about eight vehicle and team pairs.
-local MAX_IDLE = 200
+-- Charred meshes kept while no wreck wears them, the least recently worn going first.
+local MAX_IDLE = 80
 -- Colours charred between yields, so a mesh's char spreads over frames.
 local COLORS_PER_FRAME = 2500
 -- How long a wreck waits (s) for a mesh another wreck or the warm-up is charring.
@@ -247,8 +247,13 @@ local function piecesOf(model: Model): { Piece }
 	return pieces
 end
 
--- Char `model`, a wreck the server just made, through its aging.
+-- Char `model`, a wreck the server just made, through its aging. Skipped on Medium/Low
+-- tiers (slower devices already receive the server's darkened scorch paint without
+-- EditableMesh CPU/VRAM overhead).
 function WreckChar.start(model: Model)
+	if not PerfTier.current().wreckChar then
+		return
+	end
 	local pieces = piecesOf(model)
 	for _, piece in pieces do
 		piece.part.AncestryChanged:Connect(function()
@@ -281,14 +286,21 @@ function WreckChar.init(tanks: Instance)
 	local queue: { Model } = {}
 	local working = false
 	local function work()
+		if not PerfTier.current().wreckChar then
+			table.clear(queue)
+			return
+		end
 		if working then
 			return
 		end
 		working = true
-		while #queue > 0 do
+		while #queue > 0 and PerfTier.current().wreckChar do
 			local model = table.remove(queue, 1) :: Model
 			if model:IsDescendantOf(workspace) and not model:GetAttribute("Wreck") then
 				for _, piece in piecesOf(model) do
+					if not PerfTier.current().wreckChar then
+						break
+					end
 					charMesh(piece)
 				end
 			end
@@ -296,10 +308,12 @@ function WreckChar.init(tanks: Instance)
 		working = false
 	end
 	local function prepare(model: Instance)
-		if model:IsA("Model") then
+		if model:IsA("Model") and PerfTier.current().wreckChar then
 			task.delay(PREPARE_DELAY, function()
-				table.insert(queue, model)
-				work()
+				if PerfTier.current().wreckChar then
+					table.insert(queue, model)
+					work()
+				end
 			end)
 		end
 	end

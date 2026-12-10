@@ -78,6 +78,8 @@ Tanks.acceptingRespawns = true
 Tanks.onHit = nil :: ((Tank, Tank?, string?) -> ())?
 
 local nextId = 0
+local byModelMap: { [Instance]: Tank } = {}
+local spawnQueryFolder: Instance? = nil
 -- A sinking wreck piece ends this far below the ground beyond its own height (view.rs
 -- SINK_MARGIN).
 local SINK_MARGIN = 0.03 * M
@@ -188,8 +190,13 @@ function Tanks.byModel(model: Instance?): Tank?
 	if not model then
 		return nil
 	end
+	local cached = byModelMap[model]
+	if cached and cached.model == model then
+		return cached
+	end
 	for _, tank in Tanks.list do
 		if tank.model == model then
+			byModelMap[model] = tank
 			return tank
 		end
 	end
@@ -268,7 +275,10 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 	if not Arena.folder then
 		return false
 	end
-	spawnQuery.FilterDescendantsInstances = { Arena.folder }
+	if spawnQueryFolder ~= Arena.folder then
+		spawnQueryFolder = Arena.folder
+		spawnQuery.FilterDescendantsInstances = { Arena.folder }
+	end
 	local box = cframe * CFrame.new(0, 0.5 + size.Y / 2, 0)
 	local padded = size + Vector3.new(SPAWN_GAP, 0, SPAWN_GAP)
 	for _, part in workspace:GetPartBoundsInBox(box, padded, spawnQuery) do
@@ -317,28 +327,41 @@ local function chooseSpawn(tank: Tank, heading: number): Vector3
 	return scored[1].at
 end
 
+local function setAttr(model: Model, name: string, value: any)
+	if model:GetAttribute(name) ~= value then
+		model:SetAttribute(name, value)
+	end
+end
+
+local function tenth(seconds: number): number
+	if seconds <= 0 then
+		return 0
+	end
+	return math.ceil(seconds * 10) / 10
+end
+
 function Tanks.publish(tank: Tank)
 	local model = tank.model
 	if not model then
 		return
 	end
-	model:SetAttribute("Health", math.max(0, math.ceil(tank.hp)))
-	model:SetAttribute("MaxHealth", math.ceil(Tanks.maxHealth(tank)))
-	model:SetAttribute("Shield", math.ceil(tank.shield))
-	model:SetAttribute("ShieldTime", tank.shieldTime)
-	model:SetAttribute("Rapid", tank.rapid)
-	model:SetAttribute("Laser", tank.laser)
-	model:SetAttribute("Boost", tank.speed)
-	model:SetAttribute("Protected", tank.protection > 0)
+	setAttr(model, "Health", math.max(0, math.ceil(tank.hp)))
+	setAttr(model, "MaxHealth", math.ceil(Tanks.maxHealth(tank)))
+	setAttr(model, "Shield", math.ceil(tank.shield))
+	setAttr(model, "ShieldTime", tenth(tank.shieldTime))
+	setAttr(model, "Rapid", tenth(tank.rapid))
+	setAttr(model, "Laser", tenth(tank.laser))
+	setAttr(model, "Boost", tenth(tank.speed))
+	setAttr(model, "Protected", tank.protection > 0)
 	local rank, rankIndex = Config.rankFor(tank.xp)
-	model:SetAttribute("Rank", rank.name)
-	model:SetAttribute("RankIndex", rankIndex)
-	model:SetAttribute("Xp", tank.xp)
-	model:SetAttribute("Selected", Tanks.equipped(tank))
-	model:SetAttribute("MineCooldown", tank.mineCooldown)
+	setAttr(model, "Rank", rank.name)
+	setAttr(model, "RankIndex", rankIndex)
+	setAttr(model, "Xp", tank.xp)
+	setAttr(model, "Selected", Tanks.equipped(tank))
+	setAttr(model, "MineCooldown", tenth(tank.mineCooldown))
 	for _, weapon in Config.AmmoOrder do
 		if weapon ~= "Standard" then
-			model:SetAttribute("Ammo_" .. weapon, tank.ammo[weapon] or 0)
+			setAttr(model, "Ammo_" .. weapon, tank.ammo[weapon] or 0)
 		end
 	end
 end
@@ -356,7 +379,11 @@ function Tanks.spawn(tank: Tank)
 	model:SetAttribute("OwnerUserId", if tank.player then tank.player.UserId else 0)
 	TankVisuals.dress(model)
 	model:SetAttribute("IsBot", tank.isBot)
+	if tank.model then
+		byModelMap[tank.model] = nil
+	end
 	tank.model = model
+	byModelMap[model] = tank
 	tank.alive = true
 	tank.life += 1
 	tank.lifeKills = 0
@@ -868,6 +895,7 @@ end
 
 function Tanks.remove(tank: Tank)
 	if tank.model then
+		byModelMap[tank.model] = nil
 		tank.model:Destroy()
 		tank.model = nil
 	end
@@ -1030,6 +1058,7 @@ function Tanks.resetAll()
 			model:Destroy()
 		end
 	end
+	table.clear(byModelMap)
 	for _, tank in Tanks.list do
 		if tank.model then
 			tank.model:Destroy()

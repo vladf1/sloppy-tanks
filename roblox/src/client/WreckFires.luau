@@ -19,6 +19,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local BlastLook = require(Shared.BlastLook)
 local ImageAssets = require(Shared.ImageAssets)
+local PerfTier = require(Shared.PerfTier)
 local TankGeometry = require(Shared.TankGeometry)
 local WreckFire = require(Shared.WreckFire)
 local WreckChar = require(script.Parent.WreckChar)
@@ -625,8 +626,14 @@ local function update(burner: Burner, dt: number): boolean
 		flame.Transparency = flameTransparency(fire)
 	end
 	local light = burner.light
-	light.Enabled = fire > 0.003
-	light.Brightness = FIRE_LIGHT_BRIGHTNESS * fire * WreckFire.FIRE_LIGHT_SHARE
+	local budget = PerfTier.current()
+	local lightOn = budget.blastLights and fire > 0.003
+	if light.Enabled ~= lightOn then
+		light.Enabled = lightOn
+	end
+	if lightOn then
+		light.Brightness = FIRE_LIGHT_BRIGHTNESS * fire * WreckFire.FIRE_LIGHT_SHARE
+	end
 
 	-- Embers now and then, more often the fiercer the fire.
 	if fire > 0 then
@@ -634,7 +641,14 @@ local function update(burner: Burner, dt: number): boolean
 		if burner.emberDelay <= 0 then
 			local interval = WreckFire.EMBER_INTERVAL
 			burner.emberDelay = interval[1] + random:NextNumber() * (interval[2] - interval[1])
-			burner.embers:Emit(1 + math.floor(random:NextNumber() ^ 2 * WreckFire.EMBER_MOST))
+			local count = math.max(
+				1,
+				math.round(
+					(1 + math.floor(random:NextNumber() ^ 2 * WreckFire.EMBER_MOST))
+						* budget.particles
+				)
+			)
+			burner.embers:Emit(count)
 		end
 	end
 

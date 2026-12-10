@@ -34,8 +34,14 @@ Tanks.init()
 DebugHook.init()
 do
 	local building = 3
+	local waiter = coroutine.running()
+	local waiting = false
 	local function built()
 		building -= 1
+		if building == 0 and waiting then
+			waiting = false
+			task.defer(waiter)
+		end
 	end
 	task.spawn(function()
 		TankVisuals.prepare(Tanks.folder)
@@ -51,13 +57,20 @@ do
 	end)
 	-- The loading view fills its bar with this share of the meshes built so far.
 	ReplicatedStorage:SetAttribute("BuildProgress", 0)
-	while building > 0 do
-		task.wait(BUILD_PROGRESS_SECONDS)
-		local done, queued = MeshData.buildProgress()
-		if queued > 0 then
-			ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
+	local updater = task.spawn(function()
+		while building > 0 do
+			task.wait(BUILD_PROGRESS_SECONDS)
+			local done, queued = MeshData.buildProgress()
+			if queued > 0 then
+				ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
+			end
 		end
+	end)
+	if building > 0 then
+		waiting = true
+		coroutine.yield()
 	end
+	task.cancel(updater)
 	ReplicatedStorage:SetAttribute("BuildProgress", 1)
 end
 Match.init()

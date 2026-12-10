@@ -19,18 +19,17 @@ ReplicatedFirst:RemoveDefaultLoadingScreen()
 -- The sweep's period and the share of the track the sweeping bar spans (`boot-sweep`).
 local SWEEP_SECONDS = 1.4
 local SWEEP_WIDTH = 0.38
--- The sky's fade (`transition: opacity 0.25s`).
-local FADE_SECONDS = 0.25
+-- The sky's fade (`transition: opacity 0.25s`, snappier so the player enters promptly).
+local FADE_SECONDS = 0.18
 -- The longest the view waits on the client's downloads once the world is ready: past
 -- it the game shows anyway, so a slow asset never locks a player out.
 local PRELOAD_LIMIT = 45
--- The meshes and textures are built on the server (EditableMesh and EditableImage
--- data-model content) and reach a client as opaque content no call can ask about, a
--- few hundred requests that join ContentProvider's queue as the parts replicate (about
--- 560 for Pine Village, drained at about 100 a second in Studio). They are in once the
--- queue has stayed empty this long; the first requests join it within the grace.
-local SETTLED_SECONDS = 0.5
-local QUEUE_GRACE_SECONDS = 2
+-- Once WorldReady and Arena.Scenery have replicated, queued asset downloads join
+-- ContentProvider's queue within the grace; once drained (or already cached on warm
+-- visits), settle briefly and enter.
+local SETTLED_SECONDS = 0.25
+local QUEUE_GRACE_SECONDS = 0.75
+local SCENERY_WAIT_SECONDS = 3
 -- The share of the bar the server's build fills; the downloads fill the rest.
 local BUILD_SHARE = 0.6
 
@@ -265,9 +264,17 @@ buildChanged:Disconnect()
 advance(BUILD_SHARE)
 print(string.format("Loading: the server's world was ready after %.1f s", os.clock() - started))
 
--- Wait for the arena's and tanks' meshes and textures to arrive: the downloads' share
--- is the requests served out of all those seen so far.
+-- Wait for the arena's scenery container to replicate before starting the download
+-- grace so cold joins on slow links never fade in before mesh requests join the queue.
 say("Loading the battlefield…")
+local sceneryDeadline = os.clock() + SCENERY_WAIT_SECONDS
+while os.clock() < sceneryDeadline do
+	local arena = workspace:FindFirstChild("Arena")
+	if arena and arena:FindFirstChild("Scenery") then
+		break
+	end
+	task.wait(0.05)
+end
 local waitStarted = os.clock()
 local served = 0
 local lastQueued = 0

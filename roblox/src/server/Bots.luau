@@ -64,7 +64,12 @@ type Brain = {
 	stuckClock: number,
 	recovery: number,
 	recoveryMove: Vector2,
+	sightClock: number,
+	sightTarget: Tanks.Tank?,
+	targetVisible: boolean,
 }
+
+local SIGHT_REFRESH_SECONDS = 0.1
 
 local function newBrain(seat: Seat): Brain
 	return {
@@ -96,6 +101,9 @@ local function newBrain(seat: Seat): Brain
 		stuckClock = 0,
 		recovery = 0,
 		recoveryMove = Vector2.zero,
+		sightClock = 0,
+		sightTarget = nil,
+		targetVisible = false,
 	}
 end
 
@@ -122,6 +130,9 @@ local function resetLife(tank: Tanks.Tank, brain: Brain, position: Vector3)
 	brain.lastPosition = nil
 	brain.stuckClock = 0
 	brain.recovery = 0
+	brain.sightClock = 0
+	brain.sightTarget = nil
+	brain.targetVisible = false
 end
 
 local function flat(v: Vector3): Vector3
@@ -138,6 +149,7 @@ end
 
 local sightParams = RaycastParams.new()
 sightParams.FilterType = Enum.RaycastFilterType.Include
+local sightCover: Instance? = nil
 
 -- Whether cover leaves a sight line from `from` to `to` (simulation.rs `visible`): tanks
 -- never block sight.
@@ -151,12 +163,16 @@ local function visible(from: Vector3, to: Vector3): boolean
 	if offset.Magnitude < 0.01 * M then
 		return true
 	end
-	sightParams.FilterDescendantsInstances = { cover }
+	if sightCover ~= cover then
+		sightCover = cover
+		sightParams.FilterDescendantsInstances = { cover }
+	end
 	return workspace:Raycast(origin, offset, sightParams) == nil
 end
 
 local laneParams = RaycastParams.new()
 laneParams.FilterType = Enum.RaycastFilterType.Include
+local laneFolder: Instance? = nil
 
 -- Whether the first tank along a firing lane within `range` studs is an ally (ai.rs
 -- `friendly_blocks_shot`): each pellet's lane for Spread.
@@ -171,7 +187,10 @@ local function allyBlocks(
 	if not folder then
 		return false
 	end
-	laneParams.FilterDescendantsInstances = { folder }
+	if laneFolder ~= folder then
+		laneFolder = folder
+		laneParams.FilterDescendantsInstances = { folder }
+	end
 	local offsets = if weapon == "Spread"
 		then { -Config.Combat.spreadAngle, 0, Config.Combat.spreadAngle }
 		else { 0 }
@@ -563,7 +582,21 @@ local function step(tank: Tanks.Tank, dt: number)
 	local hullAt = if target and listed(target) then Tanks.position(target) else nil
 	if target and hullAt and brain.memory > 0 then
 		local actual = flat(hullAt)
-		local seen = sighted == target or visible(position, actual)
+		brain.sightClock -= dt
+		local seen: boolean
+		if sighted == target then
+			seen = true
+			brain.sightTarget = target
+			brain.targetVisible = true
+			brain.sightClock = SIGHT_REFRESH_SECONDS
+		elseif brain.sightTarget ~= target or brain.sightClock <= 0 then
+			seen = visible(position, actual)
+			brain.sightTarget = target
+			brain.targetVisible = seen
+			brain.sightClock = SIGHT_REFRESH_SECONDS
+		else
+			seen = brain.targetVisible
+		end
 		if seen then
 			tank.selected = preferred
 		end

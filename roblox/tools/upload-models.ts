@@ -45,7 +45,7 @@ function readManifest(): Manifest {
 
 // The `hash` the exporter wrote into group `group`'s module.
 function moduleHash(group: string): string | undefined {
-  const path = join(ROOT, "src", "shared", "Meshes", `${group}.luau`);
+  const path = join(ROOT, "src", "meshes", `${group}.luau`);
   if (!existsSync(path)) return undefined;
   return /^\thash = "([0-9a-f]+)",$/m.exec(readFileSync(path, "utf8"))?.[1];
 }

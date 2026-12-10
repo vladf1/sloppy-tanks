@@ -12,7 +12,8 @@
       "SloppyTanks": { "$path": "src/server" }
     },
     "ServerStorage": {
-      "MeshBytes": { "$path": "build/meshes" }
+      "MeshBytes": { "$path": "build/meshes" },
+      "MeshIndexes": { "$path": "src/meshes" }
     },
     "StarterPlayer": {
       "StarterPlayerScripts": {
