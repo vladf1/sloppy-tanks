@@ -150,8 +150,11 @@ local function spawnVariant(token: number, isSmall: boolean, templates: { Templa
 				return
 			end
 			local pos = placement.cframe.Position
+			-- A density change made while this record fills walks it too and may already
+			-- have cloned this placement; cloning it again would orphan that copy.
 			if
-				PerfTier.shouldKeepScenery(
+				not record.parts[i]
+				and PerfTier.shouldKeepScenery(
 					pos.X / M,
 					pos.Z / M,
 					baseIndex + i,

@@ -1246,8 +1246,8 @@ end
 local function destroyRig(rig: Rig)
 	retire(rig)
 	rig.anchor:Destroy()
-	rig.ringPart:Destroy()
-	rig.shockPart:Destroy()
+	rig.ring:Destroy()
+	rig.shock:Destroy()
 	for _, slot in rig.slots do
 		slot.part:Destroy()
 	end

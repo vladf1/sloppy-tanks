@@ -904,11 +904,13 @@ function HudPanel.build(parent: Instance): Panel
 		local hp = tostring(math.max(0, math.ceil(state.hp)))
 		if number.Text ~= hp then
 			number.Text = hp
-			local maxLeft = numberLeft + numberWidth(hp) + READOUT_MAX_GAP
-			local maxPlace = maximumShadow.Position
-			if maxPlace.X.Offset ~= maxLeft then
-				maximumShadow.Position = UDim2.fromOffset(maxLeft, maxPlace.Y.Offset)
-			end
+		end
+		-- Placed every frame, not only when the number changes: the number starts at its
+		-- spawn value, and a new number's measured width lands a few frames after it shows.
+		local maxLeft = numberLeft + numberWidth(hp) + READOUT_MAX_GAP
+		local maxPlace = maximumShadow.Position
+		if maxPlace.X.Offset ~= maxLeft then
+			maximumShadow.Position = UDim2.fromOffset(maxLeft, maxPlace.Y.Offset)
 		end
 		local maxText = "/ " .. tostring(math.floor(state.maxHp + 0.5))
 		if maximum.Text ~= maxText then
