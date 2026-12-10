@@ -38,10 +38,10 @@
     },
     "Cover_Village": {
       "assetId": "105194912490334",
-      "hash": "971689ed521f5f928e745a6708b465be264cc088fc72cbe456d47182507b19fd",
-      "bytes": 7298892,
-      "version": "8",
-      "module": "640463d59b026e10"
+      "hash": "9e05ed65ebcba227fd8469364a913f8434eb6479a69c0c33e05a964505de7a86",
+      "bytes": 7397232,
+      "version": "9",
+      "module": "64a864d521597681"
     },
     "Scenery_Harbor": {
       "assetId": "82575652248154",
@@ -84,6 +84,13 @@
       "bytes": 33129968,
       "version": "1",
       "module": "3cdbdf46c8e7c53f"
+    },
+    "Timber": {
+      "assetId": "88243417864036",
+      "hash": "d4fb7e04ab32605c68eeb47a3a58243418dd44ee8aebf798b39e77f5fc93e295",
+      "bytes": 1533136,
+      "version": "1",
+      "module": "6f1a1239fd41558a"
     }
   }
 }
