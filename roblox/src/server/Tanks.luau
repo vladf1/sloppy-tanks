@@ -236,6 +236,10 @@ table.sort(SPAWN_SLOTS, function(a, b)
 	return a.X * a.X * 2 + a.Y * a.Y < b.X * b.X * 2 + b.Y * b.Y
 end)
 
+-- Loose pieces never keep a tank from spawning or a pickup from landing: broken cover's
+-- debris, which tanks drive through, and a timber wall's fallen members, which they shove.
+local LOOSE_GROUPS = { Debris = true, Timber = true, TimberThrough = true }
+
 local spawnQuery = OverlapParams.new()
 spawnQuery.FilterType = Enum.RaycastFilterType.Include
 
@@ -282,7 +286,7 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 	local box = cframe * CFrame.new(0, 0.5 + size.Y / 2, 0)
 	local padded = size + Vector3.new(SPAWN_GAP, 0, SPAWN_GAP)
 	for _, part in workspace:GetPartBoundsInBox(box, padded, spawnQuery) do
-		if part.CanCollide and part.CollisionGroup ~= "Debris" then
+		if part.CanCollide and not LOOSE_GROUPS[part.CollisionGroup] then
 			return true
 		end
 	end
@@ -532,7 +536,7 @@ local function landingBlocked(x: number, z: number): boolean
 	local box = CFrame.new(x * M, 2 * M, z * M)
 	local reach = 2 * LANDING_CLEARANCE * M
 	for _, part in workspace:GetPartBoundsInBox(box, Vector3.new(reach, 3 * M, reach), landingQuery) do
-		if part.CanCollide and part.CollisionGroup ~= "Debris" then
+		if part.CanCollide and not LOOSE_GROUPS[part.CollisionGroup] then
 			return true
 		end
 	end

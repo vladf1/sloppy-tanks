@@ -27,14 +27,13 @@ use std::path::Path;
 
 use glam::{DMat4, DVec3};
 use sloppy_core::models::{
-    HouseDebris, TreeDetail, TreeShape, cover_model, structural_house, tower_debris,
-    tree_foliage,
+    HouseDebris, TreeDetail, TreeShape, cover_model, structural_house, tower_debris, tree_foliage,
 };
 use sloppy_core::scene::Node;
 use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::house_layout::HouseDesign;
-use sloppy_core::sim::house_structure::shared_house_structure;
 use sloppy_core::sim::house_structure::PartKind;
+use sloppy_core::sim::house_structure::shared_house_structure;
 use sloppy_core::sim::structure::{Breaking, PartSet, PartShape, Role, Structure};
 use sloppy_core::sim::tower_structure::tower_structure;
 use sloppy_core::sim::tree_proportions::tree_proportions;
@@ -348,7 +347,10 @@ pub fn split_tower(baker: &mut Baker, def: &CoverDef, group: &mut encode::Group)
         if chunks.is_empty() {
             continue;
         }
-        let mut entry = format!("{{ first = {}, chunks = {{", parts.iter().next().unwrap_or(0));
+        let mut entry = format!(
+            "{{ first = {}, chunks = {{",
+            parts.iter().next().unwrap_or(0)
+        );
         for id in &chunks {
             write!(entry, " {id},").unwrap();
         }
@@ -367,7 +369,12 @@ pub fn split_tower(baker: &mut Baker, def: &CoverDef, group: &mut encode::Group)
         .filter(|&index| layout.parts[index].footing)
         .fold(
             (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
-            |(low, high), index| (low.min(layout.parts[index].min), high.max(layout.parts[index].max)),
+            |(low, high), index| {
+                (
+                    low.min(layout.parts[index].min),
+                    high.max(layout.parts[index].max),
+                )
+            },
         );
     HouseSplit {
         bodies,
@@ -383,8 +390,8 @@ pub fn split_tower(baker: &mut Baker, def: &CoverDef, group: &mut encode::Group)
                     half,
                     rotation,
                 } => [
-                    center.x, center.y, center.z, half.x, half.y, half.z, rotation.x,
-                    rotation.y, rotation.z, rotation.w,
+                    center.x, center.y, center.z, half.x, half.y, half.z, rotation.x, rotation.y,
+                    rotation.z, rotation.w,
                 ],
                 PartShape::Hull(points) => {
                     let (low, high) = points.iter().fold(
@@ -392,7 +399,9 @@ pub fn split_tower(baker: &mut Baker, def: &CoverDef, group: &mut encode::Group)
                         |(low, high), p| (low.min(*p), high.max(*p)),
                     );
                     let (center, half) = ((low + high) / 2.0, (high - low) / 2.0);
-                    [center.x, center.y, center.z, half.x, half.y, half.z, 0.0, 0.0, 0.0, 1.0]
+                    [
+                        center.x, center.y, center.z, half.x, half.y, half.z, 0.0, 0.0, 0.0, 1.0,
+                    ]
                 }
             })
             .collect(),

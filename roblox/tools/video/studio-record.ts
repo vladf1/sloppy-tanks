@@ -6,6 +6,13 @@
 // recording's rockets level it, so restart the play test between takes).
 //
 //   bun roblox/tools/video/studio-record.ts <outDir> [rockets=4] [seconds=12]
+//     [--shooter x,z] [--target x,z] [--weapon Rocket] [--gap 1.18] [--calm]
+//
+// The flags film another scene: the shooter's place and its target (metres), the
+// weapon it fires (DebugHook's weapon names) and the seconds between rounds; --calm holds
+// the bots still for the take (DebugHook's `calm`). A timber wall on Pine Village, as
+// web-record.mjs films it with `--place -2,-6,180 --weapon 1 --gap 1500 --calm`:
+// `--shooter -2,-6 --target -2,-13 --weapon Standard --gap 1.5 --calm`.
 //
 // It records through Studio's MCP `video_capture`, which encodes the play test's own
 // frames: 30 a second with Studio in front, 15 behind other windows (Studio slows its
@@ -22,19 +29,34 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StudioClient } from "../studio.ts";
 
-const [out, rocketsArg, secondsArg] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const flags = new Map<string, string>();
+const positional: string[] = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--calm") flags.set("calm", "on");
+  else if (args[i].startsWith("--")) flags.set(args[i].slice(2), args[++i]);
+  else positional.push(args[i]);
+}
+const [out, rocketsArg, secondsArg] = positional;
 if (!out) {
-  console.error("usage: studio-record.ts <outDir> [rockets] [seconds]");
+  console.error(
+    "usage: studio-record.ts <outDir> [rounds] [seconds] [--shooter x,z] [--target x,z] [--weapon kind] [--gap s]",
+  );
   process.exit(2);
 }
+const point = (text: string) => {
+  const [x, z] = text.split(",").map(Number);
+  return { x, z };
+};
 const rockets = Number(rocketsArg ?? 4);
 const seconds = Number(secondsArg ?? 12);
 const LEAD_SECONDS = 1;
-const ROCKET_GAP = 1.18;
+const ROCKET_GAP = Number(flags.get("gap") ?? 1.18);
+const WEAPON = flags.get("weapon") ?? "Rocket";
 // Where web-record.mjs parks its tank and the cottage it shoots (metres); a rocket
 // reaches the cottage about FLIGHT_SECONDS after it leaves, as web-record's do.
-const SHOOTER = { x: -42, z: -30 };
-const COTTAGE = { x: -45, z: -39 };
+const SHOOTER = point(flags.get("shooter") ?? "-42,-30");
+const COTTAGE = point(flags.get("target") ?? "-45,-39");
 const FLIGHT_SECONDS = 0.25;
 mkdirSync(out, { recursive: true });
 const deadline = setTimeout(() => {
@@ -75,13 +97,14 @@ return "ready"
 // fires real rockets after a moment of the house standing; then the fall settles until
 // the take's end. The tank is placed before the take, so it is in view throughout.
 const place = `
-local id = game.ServerStorage.SloppyDebug:Invoke("shoot", ${SHOOTER.x}, ${SHOOTER.z}, ${COTTAGE.x}, ${COTTAGE.z}, 0, 0, "Rocket")
+game.ServerStorage.SloppyDebug:Invoke("calm", ${flags.has("calm")})
+local id = game.ServerStorage.SloppyDebug:Invoke("shoot", ${SHOOTER.x}, ${SHOOTER.z}, ${COTTAGE.x}, ${COTTAGE.z}, 0, 0, "${WEAPON}")
 return tostring(id)
 `;
 const strike = `
 task.wait(${LEAD_SECONDS})
 local at = DateTime.now().UnixTimestampMillis / 1000
-local id = game.ServerStorage.SloppyDebug:Invoke("shoot", ${SHOOTER.x}, ${SHOOTER.z}, ${COTTAGE.x}, ${COTTAGE.z}, ${rockets}, ${ROCKET_GAP}, "Rocket")
+local id = game.ServerStorage.SloppyDebug:Invoke("shoot", ${SHOOTER.x}, ${SHOOTER.z}, ${COTTAGE.x}, ${COTTAGE.z}, ${rockets}, ${ROCKET_GAP}, "${WEAPON}")
 task.wait(${Math.max(0, seconds - LEAD_SECONDS)})
 return string.format("%s %.3f", tostring(id), at)
 `;

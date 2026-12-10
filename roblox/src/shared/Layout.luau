@@ -23,6 +23,24 @@ export type Cover = {
 	join: { openMin: boolean, openMax: boolean, post: boolean }?,
 	-- A laid-out house's or yard wall's plan (house_layout.rs `HousePlan`).
 	plan: { style: number, street: number, angle: number, garage: string }?,
+	-- A timber wall's members as its structure numbers them (timber_layout.rs
+	-- `timber_parts`): beams bottom up, then posts, then their stumps.
+	members: { TimberMember }?,
+}
+
+-- One member of a timber wall: "Beam", "Post" or "Stump", its box (w along its grain,
+-- h up, d through) centred at (x, y, z) from the wall's ground centre, turned `yaw`.
+export type TimberMember = {
+	kind: string,
+	x: number,
+	y: number,
+	z: number,
+	w: number,
+	h: number,
+	d: number,
+	yaw: number,
+	-- A post's or stump's model torn apart, in Meshes/Timber.
+	torn: string?,
 }
 
 export type PickupPlacement = { kind: string, x: number, z: number }
@@ -70,6 +88,34 @@ local function hex(value: number): Color3
 	return Color3.fromHex(string.format("%06x", value))
 end
 
+-- LevelData writes a wall's members as rows ({ kind, x, y, z, w, h, d, yaw, torn? }),
+-- one table for every wall laid out alike; each becomes members once.
+local timberMembers: { [any]: { TimberMember } } = {}
+local function members(rows: { { any } }?): { TimberMember }?
+	if not rows then
+		return nil
+	end
+	local found = timberMembers[rows]
+	if not found then
+		found = {}
+		for _, row in rows do
+			table.insert(found, {
+				kind = row[1],
+				x = row[2],
+				y = row[3],
+				z = row[4],
+				w = row[5],
+				h = row[6],
+				d = row[7],
+				yaw = row[8],
+				torn = row[9],
+			})
+		end
+		timberMembers[rows] = found
+	end
+	return found
+end
+
 local function level(id: string): MapInfo
 	local data = (LevelData :: any)[id]
 	local option = GameData.maps[id]
@@ -88,6 +134,7 @@ local function level(id: string): MapInfo
 			bays = entry.bays,
 			join = entry.join,
 			plan = entry.plan,
+			members = members(entry.members),
 		})
 	end
 	local pickups: { PickupPlacement } = {}

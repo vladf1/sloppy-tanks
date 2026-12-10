@@ -27,10 +27,12 @@ mod sandstone;
 mod water;
 
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
+use sloppy_core::sim::kinds::CoverKind;
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
 use sloppy_core::sim::senda_layout::SENDA_MAP;
 use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
 use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
+use sloppy_core::sim::timber_layout::{TimberWall, timber_parts};
 
 /// Significant digits the generated modules keep. Values the layouts compute with
 /// trigonometry differ in their last digits between macOS's and Linux's maths libraries,
@@ -59,7 +61,7 @@ pub(crate) fn number(value: f64) -> String {
     text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 
-fn cover(out: &mut String, cover: &CoverDef) {
+fn cover(out: &mut String, cover: &CoverDef, timber: &mut Vec<String>) {
     let turn = box_turn(cover.kind, cover.house_plan);
     write!(
         out,
@@ -88,6 +90,9 @@ fn cover(out: &mut String, cover: &CoverDef) {
         )
         .unwrap();
     }
+    if cover.kind == CoverKind::Timber {
+        timber_members(out, cover, timber);
+    }
     if let Some(plan) = cover.house_plan {
         write!(
             out,
@@ -97,6 +102,53 @@ fn cover(out: &mut String, cover: &CoverDef) {
         .unwrap();
     }
     out.push_str(" },\n");
+}
+
+/// A timber wall's members as its structure numbers them (`timber_parts`: beams bottom
+/// up, then posts, then their stumps), each `{ kind, x, y, z, w, h, d, yaw }`: its box,
+/// its middle relative to the wall's ground centre and its turn about +Y (metres,
+/// radians). Walls of one size
+/// and joins share their members, written once in `timber` (the module's size counts:
+/// Studio refuses a script of 200,000 characters).
+fn timber_members(out: &mut String, cover: &CoverDef, timber: &mut Vec<String>) {
+    let members = timber_parts(&TimberWall {
+        x: cover.x,
+        z: cover.z,
+        w: cover.w,
+        h: cover.h,
+        d: cover.d,
+        color: cover.color,
+        join: cover.timber_join,
+    });
+    let mut list = String::from("{");
+    for (index, member) in members.into_iter().enumerate() {
+        // A post or stump also names the torn model it falls or stands on as.
+        let torn = meshes::torn_member(cover, index)
+            .map(|(key, _)| format!(", {key:?}"))
+            .unwrap_or_default();
+        write!(
+            list,
+            " {{ \"{:?}\", {}, {}, {}, {}, {}, {}, {}{torn} }},",
+            member.kind,
+            number(member.x),
+            number(member.y),
+            number(member.z),
+            number(member.w),
+            number(member.h),
+            number(member.d),
+            number(member.yaw),
+        )
+        .unwrap();
+    }
+    list.push_str(" }");
+    let index = match timber.iter().position(|known| *known == list) {
+        Some(index) => index,
+        None => {
+            timber.push(list);
+            timber.len() - 1
+        }
+    };
+    write!(out, ", members = timber[{}]", index + 1).unwrap();
 }
 
 fn pickups(out: &mut String, placements: &[PickupPlacement]) {
@@ -114,12 +166,12 @@ fn pickups(out: &mut String, placements: &[PickupPlacement]) {
     out.push_str("\t\t},\n");
 }
 
-fn map(out: &mut String, id: &str, map: &ArenaMap) {
+fn map(out: &mut String, id: &str, map: &ArenaMap, timber: &mut Vec<String>) {
     writeln!(out, "\t{id} = {{").unwrap();
     writeln!(out, "\t\tscale = {},", number(map.scale.unwrap_or(1.0))).unwrap();
     out.push_str("\t\tcover = {\n");
     for entry in (map.layout)() {
-        cover(out, &entry);
+        cover(out, &entry, timber);
     }
     out.push_str("\t\t},\n");
     let shared = std::ptr::eq(map.pickups, &PICKUP_LAYOUT[..]);
@@ -154,6 +206,7 @@ fn main() {
         meshes::covers(&output);
         meshes::scenery(&output);
         meshes::pickups(&output);
+        meshes::timber(&output);
         let uploads = args.get(at + 3).map(std::path::Path::new);
         let mut images = bake::images();
         images.push(prints::track_print());
@@ -181,6 +234,7 @@ fn main() {
         print!("{}", neighborhood::module());
         return;
     }
+    let mut timber = Vec::new();
     let mut out = String::new();
     out.push_str(
         "--!strict\n\
@@ -191,6 +245,7 @@ fn main() {
          -- by it; cover is already placed in metres).\n\n\
          return {\n",
     );
+    let header_end = out.len() - "return {\n".len();
     out.push_str("\tsharedPickups = {\n");
     for placement in PICKUP_LAYOUT.iter() {
         writeln!(
@@ -208,11 +263,18 @@ fn main() {
         ("Harbor", &MAPS[1]),
         ("Quarry", &MAPS[2]),
     ] {
-        map(&mut out, id, entry);
+        map(&mut out, id, entry, &mut timber);
     }
-    map(&mut out, "Neighborhood", &SENDA_MAP);
-    map(&mut out, "StressTest", &STRESS_TEST_MAP);
-    map(&mut out, "Superstress", &SUPERSTRESS_MAP);
+    map(&mut out, "Neighborhood", &SENDA_MAP, &mut timber);
+    map(&mut out, "StressTest", &STRESS_TEST_MAP, &mut timber);
+    map(&mut out, "Superstress", &SUPERSTRESS_MAP, &mut timber);
     out.push_str("}\n");
+    // The timber walls' member layouts, which the covers above name.
+    let mut layouts = String::from("local timber = {\n");
+    for list in &timber {
+        writeln!(layouts, "\t{list},").unwrap();
+    }
+    layouts.push_str("}\n\n");
+    out.insert_str(header_end, &layouts);
     print!("{out}");
 }

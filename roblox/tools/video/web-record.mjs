@@ -4,6 +4,14 @@
 // saved as a JPEG with its timestamp.
 //
 //   bun roblox/tools/video/web-record.mjs <outDir> [rockets=6] [seconds=14] [aimX=350] [aimY=170]
+//     [--place x,z,heading] [--weapon key] [--gap ms] [--calm]
+//
+// --place parks the tank elsewhere (metres, degrees; default -42,-30,180), --weapon picks
+// the ammunition by its key (default 3, rockets; 1 is the standard shell) and --gap sets
+// the time between shots (default 1100 ms). --calm keeps the bots still through the take
+// (calm spares the tanks, not the cover), so none of their shells lands in the scene.
+// For a timber wall: `--place -2,-6,180 --weapon 1 --gap 1500 --calm` with aim
+// (500, 222) shoots the wall at (-2, -13).
 //
 // Writes <outDir>/fNNNNN.jpg, frames.txt ("<epoch seconds> <file>" per frame) and
 // meta.json ({ t0, shots }: shots are seconds after t0 when each rocket was fired). The
@@ -13,7 +21,17 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { launchChrome } from "../../../scripts/browser-helpers.mjs";
 
-const [out, rocketsArg, secondsArg, aimXArg, aimYArg] = process.argv.slice(2);
+const flags = {};
+const positional = [];
+for (let i = 2; i < process.argv.length; i++) {
+  const arg = process.argv[i];
+  if (arg === "--calm") flags.calm = true;
+  else if (arg.startsWith("--")) flags[arg.slice(2)] = process.argv[++i];
+  else positional.push(arg);
+}
+const [out, rocketsArg, secondsArg, aimXArg, aimYArg] = positional;
+const [placeX, placeZ, heading] = (flags.place ?? "-42,-30,180").split(",").map(Number);
+const weaponKey = flags.weapon ?? "3";
 if (!out) {
   console.error("usage: web-record.mjs <outDir> [rockets] [seconds] [aimX] [aimY]");
   process.exit(2);
@@ -21,7 +39,7 @@ if (!out) {
 const rockets = Number(rocketsArg ?? 6);
 const seconds = Number(secondsArg ?? 14);
 const aim = { x: Number(aimXArg ?? 350), y: Number(aimYArg ?? 170) };
-const ROCKET_GAP_MS = 1100;
+const ROCKET_GAP_MS = Number(flags.gap ?? 1100);
 mkdirSync(out, { recursive: true });
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const deadline = setTimeout(() => {
@@ -49,18 +67,21 @@ await page.mouse.click(card.x + card.width / 2, card.y + card.height / 2);
 await until("GO", () => sloppyShell.widgets().some((w) => w.label === "GO!" && w.enabled));
 await page.evaluate(() => sloppyShell.debug("start"));
 await sleep(4000);
-await page.evaluate(async () => {
-  // Calm holds the bots still; giveAmmo stocks the rockets.
-  await sloppyShell.debug("calm", true);
-  await sloppyShell.debug("place", -42, -30, 180);
-  await sloppyShell.debug("giveAmmo", 20);
-});
+await page.evaluate(
+  async ([x, z, h]) => {
+    // Calm holds the bots still; giveAmmo stocks the rockets.
+    await sloppyShell.debug("calm", true);
+    await sloppyShell.debug("place", x, z, h);
+    await sloppyShell.debug("giveAmmo", 20);
+  },
+  [placeX, placeZ, heading],
+);
 await sleep(1500);
 await page.mouse.move(aim.x, aim.y);
-await page.keyboard.press("3");
+await page.keyboard.press(weaponKey);
 await sleep(500);
-// With calm on, shells do not hurt cover.
-await page.evaluate(() => sloppyShell.debug("calm", false));
+// Calm off lets the bots fight again, as the cottage's take has them.
+if (!flags.calm) await page.evaluate(() => sloppyShell.debug("calm", false));
 
 const cdp = await context.newCDPSession(page);
 const frames = [];
