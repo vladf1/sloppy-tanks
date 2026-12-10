@@ -574,7 +574,12 @@ fn next_angle_motion(
     }
 }
 
-fn store_hot_motion(motion: &mut Motion, field_count: usize, hot: &[i64], clear_tail: Option<std::ops::Range<usize>>) {
+fn store_hot_motion(
+    motion: &mut Motion,
+    field_count: usize,
+    hot: &[i64],
+    clear_tail: Option<std::ops::Range<usize>>,
+) {
     if hot.iter().any(|&word| word != 0) && motion.len() < field_count {
         motion.resize(field_count, 0);
     }
@@ -695,9 +700,8 @@ fn diff_tank(
     let aim_changed = aim_err != 0;
     let drive_changed = drive_err_x != 0 || drive_err_z != 0;
     let vel_changed = vel_err_x != 0 || vel_err_z != 0;
-    let ext = u64::from(drive_changed)
-        | (u64::from(vel_changed) << 1)
-        | (u64::from(rare_changed) << 2);
+    let ext =
+        u64::from(drive_changed) | (u64::from(vel_changed) << 1) | (u64::from(rare_changed) << 2);
     let low = u64::from(pos_changed)
         | (u64::from(heading_changed) << 1)
         | (u64::from(aim_changed) << 2)
@@ -976,7 +980,13 @@ struct PosePrediction {
     unsent_rot_motion: i64,
 }
 
-fn predict_pose(kind: usize, record: &WireRecord, motion: &[i64]) -> ReadResult<PosePrediction> {
+fn predict_pose_with_rot(
+    kind: usize,
+    record: &WireRecord,
+    motion: &[i64],
+    old_rot: i64,
+    (chart, a0, b0, c0): (u8, i64, i64, i64),
+) -> PosePrediction {
     let gravity_y = if kind == FRAGMENTS {
         FRAGMENT_GRAV_Q16
     } else {
@@ -997,9 +1007,6 @@ fn predict_pose(kind: usize, record: &WireRecord, motion: &[i64]) -> ReadResult<
     }
 
     let scale = pose_quat_scale(kind);
-    let old_rot = record.slots[3].number().unwrap_or(0);
-    let (chart, a0, b0, c0) =
-        unpack_quat_s3_parts_scaled(old_rot, scale).ok_or("Invalid rotation")?;
     let old_quat = [a0, b0, c0];
     let (rot_vel, rot_rem) = unpack_rot_sub(motion.get(3).copied().unwrap_or(0));
     let mut pred_quat = [0i64; 3];
@@ -1015,7 +1022,7 @@ fn predict_pose(kind: usize, record: &WireRecord, motion: &[i64]) -> ReadResult<
         pack_rot_sub(rot_vel, unsent_rot_rem)
     };
 
-    Ok(PosePrediction {
+    PosePrediction {
         old_pos,
         pred_pos,
         vel_pos_q16,
@@ -1027,7 +1034,14 @@ fn predict_pose(kind: usize, record: &WireRecord, motion: &[i64]) -> ReadResult<
         rot_vel,
         unsent_rot_rem,
         unsent_rot_motion,
-    })
+    }
+}
+
+fn predict_pose(kind: usize, record: &WireRecord, motion: &[i64]) -> ReadResult<PosePrediction> {
+    let scale = pose_quat_scale(kind);
+    let old_rot = record.slots[3].number().unwrap_or(0);
+    let parts = unpack_quat_s3_parts_scaled(old_rot, scale).ok_or("Invalid rotation")?;
+    Ok(predict_pose_with_rot(kind, record, motion, old_rot, parts))
 }
 
 fn next_rot_motion_same_chart(pred: &PosePrediction, new_quat: [i64; 3], rot_err: [i64; 3]) -> i64 {
@@ -1077,7 +1091,16 @@ fn diff_pose(
 ) -> Option<PoseDelta> {
     let fields = ENTITY_FIELDS[kind];
     let scale = pose_quat_scale(kind);
-    let pred = predict_pose(kind, previous, old_motion).expect("captured pose is valid");
+    let old_rot = previous.slots[3].number().unwrap_or(0);
+    let old_parts = unpack_quat_s3_parts_scaled(old_rot, scale);
+    debug_assert!(old_parts.is_some());
+    let pred = predict_pose_with_rot(
+        kind,
+        previous,
+        old_motion,
+        old_rot,
+        old_parts.unwrap_or((3, 0, 0, 0)),
+    );
 
     let mut pos_errs = [0i64; 3];
     let mut next_pos_motion = [0i64; 3];
@@ -1123,7 +1146,11 @@ fn diff_pose(
             next_chart,
             scale,
         );
-        let err = [new_quat[0] - proj_a, new_quat[1] - proj_b, new_quat[2] - proj_c];
+        let err = [
+            new_quat[0] - proj_a,
+            new_quat[1] - proj_b,
+            new_quat[2] - proj_c,
+        ];
         (err, true, next_rot_motion_chart_flip(err))
     };
 
@@ -1143,9 +1170,8 @@ fn diff_pose(
         None,
     );
 
-    let mask = u64::from(pos_changed)
-        | (u64::from(rot_changed) << 1)
-        | (u64::from(rare_changed) << 2);
+    let mask =
+        u64::from(pos_changed) | (u64::from(rot_changed) << 1) | (u64::from(rare_changed) << 2);
     (mask != 0).then_some(PoseDelta {
         prev_idx,
         prev_at,
@@ -1644,7 +1670,10 @@ impl StateStream {
             previous.is_some_and(|previous| {
                 let (before, records) = (&previous.entities[kind], &scene.entities[kind]);
                 before.len() == records.len()
-                    && before.iter().zip(records).all(|(old, new)| old.id == new.id)
+                    && before
+                        .iter()
+                        .zip(records)
+                        .all(|(old, new)| old.id == new.id)
             })
         });
         for (kind, ids) in self.current.iter_mut().enumerate() {
@@ -1678,7 +1707,11 @@ impl StateStream {
             let same = same_ids[kind];
             let before = previous.map(|scene| &scene.entities[kind]);
             let held_index = &self.index[kind];
-            let cur_index = if same { held_index } else { &self.current[kind] };
+            let cur_index = if same {
+                held_index
+            } else {
+                &self.current[kind]
+            };
 
             let order = &mut prev_order[kind];
             order.clear();
@@ -1711,9 +1744,7 @@ impl StateStream {
                 };
                 let old_rec = &before.expect("order built from before")[prev_at];
                 let next_rec = &records[next_at];
-                let old_m: &[i64] = held_motion[kind]
-                    .get(prev_at)
-                    .map_or(&[], |m| m.as_slice());
+                let old_m: &[i64] = held_motion[kind].get(prev_at).map_or(&[], |m| m.as_slice());
 
                 // Fast path: unchanged still cover or fragment sends nothing and stays still.
                 let unchanged = match (kind, previous) {
@@ -1974,9 +2005,7 @@ impl StateStream {
                 let consecutive = events
                     .windows(2)
                     .all(|pair| pair[1].event_id == pair[0].event_id + 1);
-                let all_frame_tick = events
-                    .iter()
-                    .all(|ev| thousandths(ev.tick) == frame_tick);
+                let all_frame_tick = events.iter().all(|ev| thousandths(ev.tick) == frame_tick);
                 bw.put_varint(events.len() as u64);
                 bw.put_bit(consecutive);
                 bw.put_bit(all_frame_tick);
@@ -2008,7 +2037,12 @@ impl StateStream {
             }
         }
 
-        out[flags_at] = sections | if custom_elapsed { CUSTOM_ELAPSED_FLAG } else { 0 };
+        out[flags_at] = sections
+            | if custom_elapsed {
+                CUSTOM_ELAPSED_FLAG
+            } else {
+                0
+            };
 
         let current = std::mem::take(scene);
         for (kind, same) in same_ids.into_iter().enumerate() {
@@ -2172,7 +2206,13 @@ pub fn write_snapshot_header(
 /// Writes one frame of a snapshot message whose last frame is at `tick`. Earlier frames
 /// prefix their tick back from `tick` and body length; the last frame is at `tick` and
 /// runs to the end of the message.
-pub fn write_snapshot_frame(out: &mut Vec<u8>, tick: u64, frame_tick: u64, body: &[u8], last: bool) {
+pub fn write_snapshot_frame(
+    out: &mut Vec<u8>,
+    tick: u64,
+    frame_tick: u64,
+    body: &[u8],
+    last: bool,
+) {
     if !last {
         put_varint(out, tick - frame_tick);
         put_varint(out, body.len() as u64);
@@ -2257,7 +2297,9 @@ pub fn write_seat(
                     body.write_bits(&reference.bodies, &mut bw);
                 }
                 reference.bodies.clear();
-                reference.bodies.extend(bodies.iter().map(MovingBody::as_sent));
+                reference
+                    .bodies
+                    .extend(bodies.iter().map(MovingBody::as_sent));
             } else {
                 reference.bodies.clear();
             }
@@ -2314,8 +2356,14 @@ impl SeatMessage<'_> {
         let (hull, bodies) = if has_tail {
             let mut br = BitReader::new(reader.rest());
             if flags & SEAT_ACK != 0 {
-                let d1 = br.read_rice_signed(1)?.checked_add(3).ok_or("Invalid ack")?;
-                let d2 = br.read_rice_signed(1)?.checked_add(3).ok_or("Invalid ack")?;
+                let d1 = br
+                    .read_rice_signed(1)?
+                    .checked_add(3)
+                    .ok_or("Invalid ack")?;
+                let d2 = br
+                    .read_rice_signed(1)?
+                    .checked_add(3)
+                    .ok_or("Invalid ack")?;
                 ack[1] = ack[1].checked_add_signed(d1).ok_or("Invalid ack")?;
                 ack[2] = ack[2].checked_add_signed(d2).ok_or("Invalid ack")?;
             }
@@ -2734,7 +2782,8 @@ fn read_kind_updates<T>(
             let (mut wire, mut motion, spare) = changes.entry();
             wire.id = id;
             motion.clear();
-            let changed = read_full_record_bits(ENTITY_FIELDS[kind], &mut wire, br).map_err(&label)?;
+            let changed =
+                read_full_record_bits(ENTITY_FIELDS[kind], &mut wire, br).map_err(&label)?;
             let value = read(&wire, spare).map_err(&label)?;
             if let Some(view) = view.as_deref_mut() {
                 view.push(ChangedRecord {
@@ -3365,8 +3414,15 @@ mod tests {
         decoded.reset(0, MATCH_FIELDS.len());
         let mut motion = Motion::new();
         let mut changed = ChangedFields::default();
-        read_slice_moving_bits(MATCH_FIELDS, 0, &mut decoded, &mut motion, &mut br, &mut changed)
-            .unwrap();
+        read_slice_moving_bits(
+            MATCH_FIELDS,
+            0,
+            &mut decoded,
+            &mut motion,
+            &mut br,
+            &mut changed,
+        )
+        .unwrap();
         assert_eq!(decoded, expected.match_record);
     }
 }
