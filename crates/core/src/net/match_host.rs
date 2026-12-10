@@ -53,11 +53,11 @@ const MAX_PARTICIPANTS: usize = 128;
 /// Mirrors `crates/render/src/effects/explosions.rs`'s `landing` filter: `DebrisImpact`
 /// events have no sound or HUD effect and only raise landing dust when they pass these
 /// thresholds, so the host drops contacts every client would immediately discard.
-const LANDING_FORCE_MIN: f64 = 140.0;
-const LANDING_HEIGHT_MAX: f64 = 2.4;
-const LANDING_REPEAT_SECONDS: f64 = 4.0;
-const LANDING_GAP_SECONDS: f64 = 0.06;
-const LANDING_MEMORY: usize = 24;
+use crate::sim::simulation_rules::{
+    DEBRIS_LANDING_FORCE_MIN as LANDING_FORCE_MIN, DEBRIS_LANDING_GAP_SECONDS as LANDING_GAP_SECONDS,
+    DEBRIS_LANDING_HEIGHT_MAX as LANDING_HEIGHT_MAX, DEBRIS_LANDING_MEMORY as LANDING_MEMORY,
+    DEBRIS_LANDING_REPEAT_SECONDS as LANDING_REPEAT_SECONDS,
+};
 
 #[derive(Clone, Debug)]
 struct LandingFilter {

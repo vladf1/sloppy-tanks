@@ -63,3 +63,11 @@ pub const SPAWN_SCORING: SpawnScoring = SpawnScoring {
     ally_clearance: 5.0,
     ally_proximity_penalty: 8.0,
 };
+
+/// Debris landing thresholds shared by the renderer's dust effects and the multiplayer
+/// host's `DebrisImpact` wire filter so silent or throttled landings are dropped once.
+pub const DEBRIS_LANDING_FORCE_MIN: f64 = 140.0;
+pub const DEBRIS_LANDING_HEIGHT_MAX: f64 = 2.4;
+pub const DEBRIS_LANDING_REPEAT_SECONDS: f64 = 4.0;
+pub const DEBRIS_LANDING_GAP_SECONDS: f64 = 0.06;
+pub const DEBRIS_LANDING_MEMORY: usize = 24;

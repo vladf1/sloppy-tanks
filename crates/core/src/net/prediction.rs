@@ -15,6 +15,7 @@ use std::sync::Arc;
 use rapier3d::prelude::*;
 use serde_json::{Value, json};
 
+use super::hull_prediction::STILL_BODY_SPEED;
 use super::own_shots::{CoverCast, CoverHit, PartHit, Struck};
 use super::scene_codec::{TIMER_SCALE, VEHICLE_KINDS, index_of};
 use super::schema::{NUMBER_BOUND, ReadResult};
@@ -75,9 +76,12 @@ const HULL_SPEED_SCALE: f64 = TIMER_SCALE;
 /// second: their poses replicate in centimetres/5 mm, and keeping mm/s preserves exact
 /// moving-body prediction fidelity.
 const BODY_MOTION_SCALE: f64 = 1e3;
-/// Bodies moving slower than this (m/s and rad/s) are ignored by `hull_prediction` anyway,
-/// so the host does not send them.
-const STILL_BODY_SPEED: f64 = 0.01;
+/// Golomb-Rice parameters for the 9 masked `HullState` delta slots (`dvx`, `dvy`, `dvz`,
+/// `dspin`, `dpx`, `dpy`, `dpz`, `dhead`, `speed`), shared by writer and reader.
+const HULL_DELTA_RICE_K: [u32; 9] = [8, 6, 8, 6, 5, 6, 5, 0, 0];
+
+const _: () = assert!(VEHICLE_KINDS.len() <= (1 << 2));
+const _: () = assert!(MAX_MOVING_BODIES <= (1 << 5));
 
 /// Gravity delta on a moving body's vertical velocity in one tick (`22.0 / 60.0 * 1000.0`).
 const BODY_GRAVITY_UNITS: i64 = 367;
@@ -276,13 +280,12 @@ impl HullState {
             }
         }
         bw.put_bits(mask, 9);
-        const KS: [u32; 9] = [8, 6, 8, 6, 5, 6, 5, 0, 0];
         for (i, &d) in deltas.iter().enumerate() {
             if d != 0 {
                 if i == 7 {
                     bw.put_compact_signed(d);
                 } else {
-                    bw.put_rice_signed(d, KS[i]);
+                    bw.put_rice_signed(d, HULL_DELTA_RICE_K[i]);
                 }
             }
         }
@@ -322,14 +325,13 @@ impl HullState {
             });
         };
         let mask = br.read_bits(9)?;
-        const KS: [u32; 9] = [8, 6, 8, 6, 5, 6, 5, 0, 0];
         let mut deltas = [0i64; 9];
         for i in 0..9 {
             if mask & (1 << i) != 0 {
                 deltas[i] = if i == 7 {
                     br.read_compact_signed()?
                 } else {
-                    br.read_rice_signed(KS[i])?
+                    br.read_rice_signed(HULL_DELTA_RICE_K[i])?
                 };
             }
         }

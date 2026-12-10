@@ -5,33 +5,58 @@
 //! projectile path entries (`shot_paths`) since the previous frame. Every frame moves each
 //! entity's fixed-point, angle and quaternion fields on by its [`Motion`] (quarter-unit
 //! sub-pixel velocity for tanks, sixteenth-unit velocity with gravity for fragments,
-//! wrapped angular velocity for headings/aim and smallest-three deltas for rotations, and
-//! whole-step motion for timers including the match clock). Frame bodies and seat messages
-//! are bit-packed with Golomb-Rice coding and dense presence bitmasks.
+//! wrapped angular velocity for headings/aim and smallest-three quarter-unit deltas for
+//! rotations, and whole-step motion for timers including the match clock). Frame bodies
+//! and seat messages are bit-packed with Golomb-Rice coding and dense presence bitmasks.
 //!
 //! Messages:
 //!
 //! - `full`: `[FULL_MESSAGE] roundId tick seq eventCursor roomEpoch(text)` then the scene
 //!   ([`Scene::write`]), every shell's path ([`LivePaths::write_baseline`]), the moving
 //!   records' motion and the match clock's motion.
-//! - `snapshot`: `[SNAPSHOT_MESSAGE] roundId tick firstSeq count`, then `count` frames
-//!   with consecutive sequence numbers. Every frame except the last prefixes its `tickBack`
-//!   and body length; the last frame is at `tick` and runs to the end of the message.
-//!   Every client of the round gets the same bytes, so the server compresses each once.
-//! - `seat`: `[SEAT_MESSAGE] flags`, optional byte-aligned zigzag `ack_seq` delta (so
-//!   header readers like the traffic bots read `ackChange` without bit-unpacking), then a
+//! - `snapshot`: `[SNAPSHOT_MESSAGE] flags [roundId] tick [firstSeq - tick] [count]`, then
+//!   `count` frames with consecutive sequence numbers. `flags` packs `roundId` in the low
+//!   nibble when `1..=15` (`0` means a varint follows), bit 4 flags a signed `firstSeq - tick`
+//!   varint (otherwise `firstSeq == tick`), and bit 5 flags a `count` varint (otherwise `1`).
+//!   Every frame except the last prefixes its `tickBack` and body length; the last frame is
+//!   at `tick` and runs to the end of the message. Every client of the round gets the same
+//!   bytes, so the server compresses each once.
+//! - Frame body: 1-byte header (`sections` bits 0..4 | `CUSTOM_ELAPSED_FLAG` bit 5), then a
+//!   single LSB-first bit stream carrying:
+//!   - optional `elapsed - prev_elapsed` (Rice `k = 4`) when `CUSTOM_ELAPSED_FLAG` is set;
+//!     otherwise `elapsed == tick * STEP`.
+//!   - `MATCH_SECTION` (bit 0): slice delta over `MATCH_FIELDS`.
+//!   - `UPDATES_SECTION` (bit 1): 5-bit kind mask; for each set kind, existing updated indices
+//!     (1-bit non-empty, then either a 1-bit-per-record dense presence mask or a sparse
+//!     varint count + Rice `k = 3` index gaps), their per-kind deltas, and optional newly
+//!     added records (1-bit flag, varint count, ascending id gaps + full bit-packed records).
+//!     - Tank delta: 4-bit `low` mask (`pos`, `heading`, `aim`, `has_ext`), optional 3-bit
+//!       `ext` mask (`drive`, `vel`, `rare`), Rice residuals, and optional rare slice (`8..`).
+//!     - Cover/fragment pose delta: 3-bit mask (`pos`, `rot`, `rare`), Rice position residuals,
+//!       rotation (`k_ch` flag: chart-flipped 2-bit `k1` + 3 Rice `k = 2` re-projected deltas,
+//!       or same-chart 3 Rice `k = 1` deltas), and optional rare slice (`4..`).
+//!   - `REMOVED_SECTION` (bit 2): 5-bit kind mask; for each set kind, varint count + ascending
+//!     id gaps.
+//!   - `EVENTS_SECTION` (bit 3): varint count, `consecutive` and `all_frame_tick` flags,
+//!     event ids/ticks, and compact bit-packed event records (4-bit kind, signed `x`/`z`,
+//!     split optional-field mask, delta-coded `from`/`damageSource.origin` offsets).
+//!   - Zero-padded to the next byte boundary, followed by `PATHS_SECTION` (bit 4) when set:
+//!     byte-aligned varint count + [`PathEntry::write_binary`] entries to the end of the body.
+//! - `seat`: `[SEAT_MESSAGE] flags`, optional byte-aligned zigzag `ack_seq` delta (so the
+//!   traffic bots' header reader extracts `ackChange` without bit-unpacking), then a
 //!   bit-packed tail carrying the remaining ack ticks, 9-bit masked Golomb-Rice [`HullState`]
-//!   deltas with 2nd-order velocity/spin motion, and delta-encoded [`MovingBody`] entries.
+//!   deltas with 2nd-order velocity/spin/ULP/heading motion, and masked delta-encoded
+//!   [`MovingBody`] entries with continuing-body indices and gravity prediction.
 
 use super::json::POSITION_SCALE;
 use super::player_controls::Ack;
 use super::prediction::{HullMotion, HullState, MAX_MOVING_BODIES, MovingBody};
 use super::protocol::{FULL_MESSAGE, SEAT_MESSAGE, SNAPSHOT_MESSAGE};
 use super::scene_codec::{
-    COVERS, ENTITY_FIELDS, ENTITY_LIMITS, ENTITY_TYPES, EVENT_FIELDS, EntityStore, FRAGMENTS,
-    IdIndex, MATCH_FIELDS, MINES, MirrorScene, Scene, Stored, TANK_AIM_STEPS, TANK_HEADING_STEPS,
-    TANKS, cover, event, fragment, read_cover, read_event, read_fragment, read_match, read_mine,
-    read_pickup, read_tank_reusing, tank, write_event,
+    COVERS, ENTITY_FIELDS, ENTITY_LIMITS, ENTITY_TYPES, EVENT_FIELDS, EVENT_TYPES, EntityStore,
+    FRAGMENTS, IdIndex, MATCH_FIELDS, MINES, MirrorScene, Scene, Stored, TANK_AIM_STEPS,
+    TANK_HEADING_STEPS, TANKS, cover, event, fragment, read_cover, read_event, read_fragment,
+    read_match, read_mine, read_pickup, read_tank_reusing, tank, write_event,
 };
 use super::schema::{NUMBER_BOUND, ReadResult};
 use super::shot_paths::{LivePaths, PathEntry, ShotPath};
@@ -61,6 +86,11 @@ const CUSTOM_ELAPSED_FLAG: u8 = 32;
 const MAX_EPOCH_BYTES: usize = 128;
 /// Gravity downward acceleration in 1/16 cm per tick² (`22.0 / 3600.0 * 100.0 * 16.0 ≈ 9.78`).
 const FRAGMENT_GRAV_Q16: i64 = 10;
+
+// Compile-time guards for fixed bit widths in the Protocol 10 wire layout.
+const _: () = assert!(ENTITY_TYPES.len() == 5);
+const _: () = assert!(EVENT_TYPES.len() <= (1 << 4));
+const _: () = assert!(MAX_MOVING_BODIES <= (1 << 5));
 
 /// Predicts a tank's wire velocity (`TANK_VELOCITY_SCALE = 4.0`, 0.25 m/s) from its
 /// quarter-unit position velocity (`vel_q4` in 1.25 mm/tick = 0.075 m/s -> `* 3 / 10`).
@@ -456,6 +486,109 @@ fn advance_slice_linear(
     }
 }
 
+/// Shared prediction state for a tank's four hot motion-tracked fields (`position.x/z`,
+/// `heading`, `aim`), used identically by the writer, reader and unsent-advance paths.
+struct TankHotPrediction {
+    old_pos: [i64; 2],
+    pred_pos: [i64; 2],
+    vel_pos_q4: [i64; 2],
+    unsent_pos_motion: [i64; 2],
+    old_heading: i64,
+    pred_heading: i64,
+    vel_heading_q4: i64,
+    unsent_heading_motion: i64,
+    old_aim: i64,
+    pred_aim: i64,
+    vel_aim_q4: i64,
+    unsent_aim_motion: i64,
+}
+
+fn predict_tank_hot(record: &WireRecord, motion: &[i64]) -> TankHotPrediction {
+    let old_pos = [
+        record.slots[tank::POSITION_X].number().unwrap_or(0),
+        record.slots[tank::POSITION_Z].number().unwrap_or(0),
+    ];
+    let motion_x = motion.get(tank::POSITION_X).copied().unwrap_or(0);
+    let motion_z = motion.get(tank::POSITION_Z).copied().unwrap_or(0);
+    let (pred_x, vel_x_q4, unsent_x) = advance_sub(old_pos[0], motion_x, 2, 0);
+    let (pred_z, vel_z_q4, unsent_z) = advance_sub(old_pos[1], motion_z, 2, 0);
+
+    let old_heading = record.slots[tank::HEADING].number().unwrap_or(0);
+    let heading_word = motion.get(tank::HEADING).copied().unwrap_or(0);
+    let (pred_heading, vel_heading_q4, unsent_heading_motion) =
+        advance_angle_sub(old_heading, heading_word, TANK_HEADING_STEPS);
+
+    let old_aim = record.slots[tank::AIM].number().unwrap_or(0);
+    let aim_word = motion.get(tank::AIM).copied().unwrap_or(0);
+    let (pred_aim, vel_aim_q4, unsent_aim_motion) =
+        advance_angle_sub(old_aim, aim_word, TANK_AIM_STEPS);
+
+    TankHotPrediction {
+        old_pos,
+        pred_pos: [pred_x, pred_z],
+        vel_pos_q4: [vel_x_q4, vel_z_q4],
+        unsent_pos_motion: [unsent_x, unsent_z],
+        old_heading,
+        pred_heading,
+        vel_heading_q4,
+        unsent_heading_motion,
+        old_aim,
+        pred_aim,
+        vel_aim_q4,
+        unsent_aim_motion,
+    }
+}
+
+#[inline]
+fn next_sub_motion(
+    old: i64,
+    new: i64,
+    error: i64,
+    vel_pred: i64,
+    unsent_motion: i64,
+    shift: u32,
+) -> i64 {
+    if error != 0 {
+        let vel = update_q(vel_pred, old, new, error, shift);
+        if vel == 0 { 0 } else { pack_sub(vel, 0) }
+    } else {
+        unsent_motion
+    }
+}
+
+#[inline]
+fn next_angle_motion(
+    old: i64,
+    new: i64,
+    error: i64,
+    vel_q4: i64,
+    unsent_motion: i64,
+    steps: u32,
+) -> i64 {
+    if error != 0 {
+        let raw_delta = wrap_angle_delta(old, new, steps);
+        let vel = update_angle_q(vel_q4, raw_delta, error);
+        if vel == 0 { 0 } else { pack_sub(vel, 0) }
+    } else {
+        unsent_motion
+    }
+}
+
+fn store_hot_motion(motion: &mut Motion, field_count: usize, hot: &[i64], clear_tail: Option<std::ops::Range<usize>>) {
+    if hot.iter().any(|&word| word != 0) && motion.len() < field_count {
+        motion.resize(field_count, 0);
+    }
+    if !motion.is_empty() {
+        motion[..hot.len()].copy_from_slice(hot);
+        if let Some(range) = clear_tail {
+            motion[range].fill(0);
+        }
+        if is_still(motion) {
+            motion.clear();
+        }
+    }
+}
+
 /// Diffs an existing tank against `previous` and `old_motion`, filling `out_motion` with the
 /// next frame's motion and returning `Some(TankDelta)` when bits must be sent.
 fn diff_tank(
@@ -468,110 +601,106 @@ fn diff_tank(
     out_motion: &mut Motion,
 ) -> Option<TankDelta> {
     let fields = ENTITY_FIELDS[TANKS];
-    let old_px = previous.slots[tank::POSITION_X].number().unwrap_or(0);
-    let old_pz = previous.slots[tank::POSITION_Z].number().unwrap_or(0);
-    let new_px = next.slots[tank::POSITION_X].number().unwrap_or(0);
-    let new_pz = next.slots[tank::POSITION_Z].number().unwrap_or(0);
-    let mx_word = old_motion.get(tank::POSITION_X).copied().unwrap_or(0);
-    let mz_word = old_motion.get(tank::POSITION_Z).copied().unwrap_or(0);
-    let (old_vx_q4, _) = unpack_sub(mx_word);
-    let (old_vz_q4, _) = unpack_sub(mz_word);
-    let (pred_px, _, unsent_mx) = advance_sub(old_px, mx_word, 2, 0);
-    let (pred_pz, _, unsent_mz) = advance_sub(old_pz, mz_word, 2, 0);
-    let epx = new_px.wrapping_sub(pred_px);
-    let epz = new_pz.wrapping_sub(pred_pz);
-    let next_mx = if epx != 0 {
-        let vq = update_q(old_vx_q4, old_px, new_px, epx, 2);
-        if vq == 0 { 0 } else { pack_sub(vq, 0) }
-    } else {
-        unsent_mx
-    };
-    let next_mz = if epz != 0 {
-        let vq = update_q(old_vz_q4, old_pz, new_pz, epz, 2);
-        if vq == 0 { 0 } else { pack_sub(vq, 0) }
-    } else {
-        unsent_mz
-    };
-    let (new_vx_q4, _) = unpack_sub(next_mx);
-    let (new_vz_q4, _) = unpack_sub(next_mz);
+    let pred = predict_tank_hot(previous, old_motion);
 
-    let old_h = previous.slots[tank::HEADING].number().unwrap_or(0);
-    let new_h = next.slots[tank::HEADING].number().unwrap_or(0);
-    let mh_word = old_motion.get(tank::HEADING).copied().unwrap_or(0);
-    let (pred_h, old_vh_q4, unsent_mh) = advance_angle_sub(old_h, mh_word, TANK_HEADING_STEPS);
-    let eh = wrap_angle_delta(pred_h, new_h, TANK_HEADING_STEPS);
-    let next_mh = if eh != 0 {
-        let raw_dh = wrap_angle_delta(old_h, new_h, TANK_HEADING_STEPS);
-        let vq = update_angle_q(old_vh_q4, raw_dh, eh);
-        if vq == 0 { 0 } else { pack_sub(vq, 0) }
-    } else {
-        unsent_mh
-    };
+    let new_pos_x = next.slots[tank::POSITION_X].number().unwrap_or(0);
+    let new_pos_z = next.slots[tank::POSITION_Z].number().unwrap_or(0);
+    let pos_err_x = new_pos_x.wrapping_sub(pred.pred_pos[0]);
+    let pos_err_z = new_pos_z.wrapping_sub(pred.pred_pos[1]);
+    let next_motion_x = next_sub_motion(
+        pred.old_pos[0],
+        new_pos_x,
+        pos_err_x,
+        pred.vel_pos_q4[0],
+        pred.unsent_pos_motion[0],
+        2,
+    );
+    let next_motion_z = next_sub_motion(
+        pred.old_pos[1],
+        new_pos_z,
+        pos_err_z,
+        pred.vel_pos_q4[1],
+        pred.unsent_pos_motion[1],
+        2,
+    );
+    let (new_vel_x_q4, _) = unpack_sub(next_motion_x);
+    let (new_vel_z_q4, _) = unpack_sub(next_motion_z);
 
-    let old_a = previous.slots[tank::AIM].number().unwrap_or(0);
-    let new_a = next.slots[tank::AIM].number().unwrap_or(0);
-    let ma_word = old_motion.get(tank::AIM).copied().unwrap_or(0);
-    let (pred_a, old_va_q4, unsent_ma) = advance_angle_sub(old_a, ma_word, TANK_AIM_STEPS);
-    let ea = wrap_angle_delta(pred_a, new_a, TANK_AIM_STEPS);
-    let next_ma = if ea != 0 {
-        let raw_da = wrap_angle_delta(old_a, new_a, TANK_AIM_STEPS);
-        let vq = update_angle_q(old_va_q4, raw_da, ea);
-        if vq == 0 { 0 } else { pack_sub(vq, 0) }
-    } else {
-        unsent_ma
-    };
+    let new_heading = next.slots[tank::HEADING].number().unwrap_or(0);
+    let heading_err = wrap_angle_delta(pred.pred_heading, new_heading, TANK_HEADING_STEPS);
+    let next_heading_motion = next_angle_motion(
+        pred.old_heading,
+        new_heading,
+        heading_err,
+        pred.vel_heading_q4,
+        pred.unsent_heading_motion,
+        TANK_HEADING_STEPS,
+    );
 
-    let old_vx = previous.slots[tank::VELOCITY_X].number().unwrap_or(0);
-    let old_vz = previous.slots[tank::VELOCITY_Z].number().unwrap_or(0);
-    let new_vx = next.slots[tank::VELOCITY_X].number().unwrap_or(0);
-    let new_vz = next.slots[tank::VELOCITY_Z].number().unwrap_or(0);
-    let pred_vx = if epx != 0 {
-        tank_vel_pred(new_vx_q4)
-    } else {
-        old_vx
-    };
-    let pred_vz = if epz != 0 {
-        tank_vel_pred(new_vz_q4)
-    } else {
-        old_vz
-    };
-    let evx = new_vx.wrapping_sub(pred_vx);
-    let evz = new_vz.wrapping_sub(pred_vz);
+    let new_aim = next.slots[tank::AIM].number().unwrap_or(0);
+    let aim_err = wrap_angle_delta(pred.pred_aim, new_aim, TANK_AIM_STEPS);
+    let next_aim_motion = next_angle_motion(
+        pred.old_aim,
+        new_aim,
+        aim_err,
+        pred.vel_aim_q4,
+        pred.unsent_aim_motion,
+        TANK_AIM_STEPS,
+    );
 
-    let old_dx = previous.slots[tank::DRIVE_X].number().unwrap_or(0);
-    let old_dz = previous.slots[tank::DRIVE_Z].number().unwrap_or(0);
-    let new_dx = next.slots[tank::DRIVE_X].number().unwrap_or(0);
-    let new_dz = next.slots[tank::DRIVE_Z].number().unwrap_or(0);
-    let edx = new_dx.wrapping_sub(old_dx);
-    let edz = new_dz.wrapping_sub(old_dz);
+    let old_vel_x = previous.slots[tank::VELOCITY_X].number().unwrap_or(0);
+    let old_vel_z = previous.slots[tank::VELOCITY_Z].number().unwrap_or(0);
+    let new_vel_x = next.slots[tank::VELOCITY_X].number().unwrap_or(0);
+    let new_vel_z = next.slots[tank::VELOCITY_Z].number().unwrap_or(0);
+    let pred_vel_x = if pos_err_x != 0 {
+        tank_vel_pred(new_vel_x_q4)
+    } else {
+        old_vel_x
+    };
+    let pred_vel_z = if pos_err_z != 0 {
+        tank_vel_pred(new_vel_z_q4)
+    } else {
+        old_vel_z
+    };
+    let vel_err_x = new_vel_x.wrapping_sub(pred_vel_x);
+    let vel_err_z = new_vel_z.wrapping_sub(pred_vel_z);
+
+    let drive_err_x = next.slots[tank::DRIVE_X]
+        .number()
+        .unwrap_or(0)
+        .wrapping_sub(previous.slots[tank::DRIVE_X].number().unwrap_or(0));
+    let drive_err_z = next.slots[tank::DRIVE_Z]
+        .number()
+        .unwrap_or(0)
+        .wrapping_sub(previous.slots[tank::DRIVE_Z].number().unwrap_or(0));
 
     let rare_changed = slice_has_changes(fields, 8, previous, next, old_motion);
 
     out_motion.clear();
     update_slice_motion(fields, 8, previous, next, out_motion);
-    let hot_motion = [next_mx, next_mz, next_mh, next_ma];
-    if hot_motion.iter().any(|&m| m != 0) && out_motion.len() < fields.len() {
-        out_motion.resize(fields.len(), 0);
-    }
-    if !out_motion.is_empty() {
-        for (i, &m) in hot_motion.iter().enumerate() {
-            out_motion[i] = m;
-        }
-        out_motion[4..8].fill(0);
-        if is_still(out_motion) {
-            out_motion.clear();
-        }
-    }
+    store_hot_motion(
+        out_motion,
+        fields.len(),
+        &[
+            next_motion_x,
+            next_motion_z,
+            next_heading_motion,
+            next_aim_motion,
+        ],
+        Some(4..8),
+    );
 
-    let pos_ch = epx != 0 || epz != 0;
-    let h_ch = eh != 0;
-    let a_ch = ea != 0;
-    let drive_ch = edx != 0 || edz != 0;
-    let vel_ch = evx != 0 || evz != 0;
-    let ext = (u64::from(drive_ch)) | (u64::from(vel_ch) << 1) | (u64::from(rare_changed) << 2);
-    let low = (u64::from(pos_ch))
-        | (u64::from(h_ch) << 1)
-        | (u64::from(a_ch) << 2)
+    let pos_changed = pos_err_x != 0 || pos_err_z != 0;
+    let heading_changed = heading_err != 0;
+    let aim_changed = aim_err != 0;
+    let drive_changed = drive_err_x != 0 || drive_err_z != 0;
+    let vel_changed = vel_err_x != 0 || vel_err_z != 0;
+    let ext = u64::from(drive_changed)
+        | (u64::from(vel_changed) << 1)
+        | (u64::from(rare_changed) << 2);
+    let low = u64::from(pos_changed)
+        | (u64::from(heading_changed) << 1)
+        | (u64::from(aim_changed) << 2)
         | (u64::from(ext != 0) << 3);
 
     (low != 0).then_some(TankDelta {
@@ -580,14 +709,14 @@ fn diff_tank(
         next_at,
         low,
         ext,
-        epx,
-        epz,
-        eh,
-        ea,
-        edx,
-        edz,
-        evx,
-        evz,
+        epx: pos_err_x,
+        epz: pos_err_z,
+        eh: heading_err,
+        ea: aim_err,
+        edx: drive_err_x,
+        edz: drive_err_z,
+        evx: vel_err_x,
+        evz: vel_err_z,
     })
 }
 
@@ -639,135 +768,129 @@ fn read_tank_delta(
         return Err("Invalid field mask".into());
     }
     let ext = if low & 8 != 0 {
-        let e = br.read_bits(3)?;
-        if e == 0 {
+        let ext_bits = br.read_bits(3)?;
+        if ext_bits == 0 {
             return Err("Invalid field mask".into());
         }
-        e
+        ext_bits
     } else {
         0
     };
 
-    let old_px = record.slots[tank::POSITION_X].number().unwrap_or(0);
-    let old_pz = record.slots[tank::POSITION_Z].number().unwrap_or(0);
-    let mx_word = motion.get(tank::POSITION_X).copied().unwrap_or(0);
-    let mz_word = motion.get(tank::POSITION_Z).copied().unwrap_or(0);
-    let (old_vx_q4, _) = unpack_sub(mx_word);
-    let (old_vz_q4, _) = unpack_sub(mz_word);
-    let (pred_px, _, unsent_mx) = advance_sub(old_px, mx_word, 2, 0);
-    let (pred_pz, _, unsent_mz) = advance_sub(old_pz, mz_word, 2, 0);
-    let (epx, epz) = if low & 1 != 0 {
+    let pred = predict_tank_hot(record, motion);
+
+    let (pos_err_x, pos_err_z) = if low & 1 != 0 {
         (br.read_rice_signed(0)?, br.read_rice_signed(0)?)
     } else {
         (0, 0)
     };
-    let new_px = pred_px.wrapping_add(epx);
-    let new_pz = pred_pz.wrapping_add(epz);
-    if new_px != old_px {
-        record.slots[tank::POSITION_X] = Slot::Number(new_px);
+    let new_pos_x = pred.pred_pos[0].wrapping_add(pos_err_x);
+    let new_pos_z = pred.pred_pos[1].wrapping_add(pos_err_z);
+    if new_pos_x != pred.old_pos[0] {
+        record.slots[tank::POSITION_X] = Slot::Number(new_pos_x);
         changed.set |= 1 << tank::POSITION_X;
     }
-    if new_pz != old_pz {
-        record.slots[tank::POSITION_Z] = Slot::Number(new_pz);
+    if new_pos_z != pred.old_pos[1] {
+        record.slots[tank::POSITION_Z] = Slot::Number(new_pos_z);
         changed.set |= 1 << tank::POSITION_Z;
     }
-    let next_mx = if epx != 0 {
-        let vq = update_q(old_vx_q4, old_px, new_px, epx, 2);
-        if vq == 0 { 0 } else { pack_sub(vq, 0) }
-    } else {
-        unsent_mx
-    };
-    let next_mz = if epz != 0 {
-        let vq = update_q(old_vz_q4, old_pz, new_pz, epz, 2);
-        if vq == 0 { 0 } else { pack_sub(vq, 0) }
-    } else {
-        unsent_mz
-    };
-    let (new_vx_q4, _) = unpack_sub(next_mx);
-    let (new_vz_q4, _) = unpack_sub(next_mz);
+    let next_motion_x = next_sub_motion(
+        pred.old_pos[0],
+        new_pos_x,
+        pos_err_x,
+        pred.vel_pos_q4[0],
+        pred.unsent_pos_motion[0],
+        2,
+    );
+    let next_motion_z = next_sub_motion(
+        pred.old_pos[1],
+        new_pos_z,
+        pos_err_z,
+        pred.vel_pos_q4[1],
+        pred.unsent_pos_motion[1],
+        2,
+    );
+    let (new_vel_x_q4, _) = unpack_sub(next_motion_x);
+    let (new_vel_z_q4, _) = unpack_sub(next_motion_z);
 
-    let old_h = record.slots[tank::HEADING].number().unwrap_or(0);
-    let mh_word = motion.get(tank::HEADING).copied().unwrap_or(0);
-    let (pred_h, old_vh_q4, unsent_mh) = advance_angle_sub(old_h, mh_word, TANK_HEADING_STEPS);
-    let eh = if low & 2 != 0 {
+    let heading_err = if low & 2 != 0 {
         br.read_rice_signed(0)?
     } else {
         0
     };
-    let new_h = add_angle_wrapped(pred_h, eh, TANK_HEADING_STEPS);
-    if new_h != old_h {
-        record.slots[tank::HEADING] = Slot::Number(new_h);
+    let new_heading = add_angle_wrapped(pred.pred_heading, heading_err, TANK_HEADING_STEPS);
+    if new_heading != pred.old_heading {
+        record.slots[tank::HEADING] = Slot::Number(new_heading);
         changed.set |= 1 << tank::HEADING;
     }
-    let next_mh = if eh != 0 {
-        let raw_dh = wrap_angle_delta(old_h, new_h, TANK_HEADING_STEPS);
-        let vq = update_angle_q(old_vh_q4, raw_dh, eh);
-        if vq == 0 { 0 } else { pack_sub(vq, 0) }
-    } else {
-        unsent_mh
-    };
+    let next_heading_motion = next_angle_motion(
+        pred.old_heading,
+        new_heading,
+        heading_err,
+        pred.vel_heading_q4,
+        pred.unsent_heading_motion,
+        TANK_HEADING_STEPS,
+    );
 
-    let old_a = record.slots[tank::AIM].number().unwrap_or(0);
-    let ma_word = motion.get(tank::AIM).copied().unwrap_or(0);
-    let (pred_a, old_va_q4, unsent_ma) = advance_angle_sub(old_a, ma_word, TANK_AIM_STEPS);
-    let ea = if low & 4 != 0 {
+    let aim_err = if low & 4 != 0 {
         br.read_rice_signed(1)?
     } else {
         0
     };
-    let new_a = add_angle_wrapped(pred_a, ea, TANK_AIM_STEPS);
-    if new_a != old_a {
-        record.slots[tank::AIM] = Slot::Number(new_a);
+    let new_aim = add_angle_wrapped(pred.pred_aim, aim_err, TANK_AIM_STEPS);
+    if new_aim != pred.old_aim {
+        record.slots[tank::AIM] = Slot::Number(new_aim);
         changed.set |= 1 << tank::AIM;
     }
-    let next_ma = if ea != 0 {
-        let raw_da = wrap_angle_delta(old_a, new_a, TANK_AIM_STEPS);
-        let vq = update_angle_q(old_va_q4, raw_da, ea);
-        if vq == 0 { 0 } else { pack_sub(vq, 0) }
-    } else {
-        unsent_ma
-    };
+    let next_aim_motion = next_angle_motion(
+        pred.old_aim,
+        new_aim,
+        aim_err,
+        pred.vel_aim_q4,
+        pred.unsent_aim_motion,
+        TANK_AIM_STEPS,
+    );
 
     if ext & 1 != 0 {
-        let old_dx = record.slots[tank::DRIVE_X].number().unwrap_or(0);
-        let old_dz = record.slots[tank::DRIVE_Z].number().unwrap_or(0);
-        let new_dx = old_dx.wrapping_add(br.read_rice_signed(1)?);
-        let new_dz = old_dz.wrapping_add(br.read_rice_signed(1)?);
-        if new_dx != old_dx {
-            record.slots[tank::DRIVE_X] = Slot::Number(new_dx);
+        let old_drive_x = record.slots[tank::DRIVE_X].number().unwrap_or(0);
+        let old_drive_z = record.slots[tank::DRIVE_Z].number().unwrap_or(0);
+        let new_drive_x = old_drive_x.wrapping_add(br.read_rice_signed(1)?);
+        let new_drive_z = old_drive_z.wrapping_add(br.read_rice_signed(1)?);
+        if new_drive_x != old_drive_x {
+            record.slots[tank::DRIVE_X] = Slot::Number(new_drive_x);
             changed.set |= 1 << tank::DRIVE_X;
         }
-        if new_dz != old_dz {
-            record.slots[tank::DRIVE_Z] = Slot::Number(new_dz);
+        if new_drive_z != old_drive_z {
+            record.slots[tank::DRIVE_Z] = Slot::Number(new_drive_z);
             changed.set |= 1 << tank::DRIVE_Z;
         }
     }
 
-    let old_vx = record.slots[tank::VELOCITY_X].number().unwrap_or(0);
-    let old_vz = record.slots[tank::VELOCITY_Z].number().unwrap_or(0);
-    let pred_vx = if epx != 0 {
-        tank_vel_pred(new_vx_q4)
+    let old_vel_x = record.slots[tank::VELOCITY_X].number().unwrap_or(0);
+    let old_vel_z = record.slots[tank::VELOCITY_Z].number().unwrap_or(0);
+    let pred_vel_x = if pos_err_x != 0 {
+        tank_vel_pred(new_vel_x_q4)
     } else {
-        old_vx
+        old_vel_x
     };
-    let pred_vz = if epz != 0 {
-        tank_vel_pred(new_vz_q4)
+    let pred_vel_z = if pos_err_z != 0 {
+        tank_vel_pred(new_vel_z_q4)
     } else {
-        old_vz
+        old_vel_z
     };
-    let (evx, evz) = if ext & 2 != 0 {
+    let (vel_err_x, vel_err_z) = if ext & 2 != 0 {
         (br.read_rice_signed(0)?, br.read_rice_signed(0)?)
     } else {
         (0, 0)
     };
-    let new_vx = pred_vx.wrapping_add(evx);
-    let new_vz = pred_vz.wrapping_add(evz);
-    if new_vx != old_vx {
-        record.slots[tank::VELOCITY_X] = Slot::Number(new_vx);
+    let new_vel_x = pred_vel_x.wrapping_add(vel_err_x);
+    let new_vel_z = pred_vel_z.wrapping_add(vel_err_z);
+    if new_vel_x != old_vel_x {
+        record.slots[tank::VELOCITY_X] = Slot::Number(new_vel_x);
         changed.set |= 1 << tank::VELOCITY_X;
     }
-    if new_vz != old_vz {
-        record.slots[tank::VELOCITY_Z] = Slot::Number(new_vz);
+    if new_vel_z != old_vel_z {
+        record.slots[tank::VELOCITY_Z] = Slot::Number(new_vel_z);
         changed.set |= 1 << tank::VELOCITY_Z;
     }
 
@@ -777,19 +900,17 @@ fn read_tank_delta(
         advance_slice_linear(fields, 8, record, motion, &mut changed);
     }
 
-    let hot_motion = [next_mx, next_mz, next_mh, next_ma];
-    if hot_motion.iter().any(|&m| m != 0) && motion.len() < fields.len() {
-        motion.resize(fields.len(), 0);
-    }
-    if !motion.is_empty() {
-        for (i, &m) in hot_motion.iter().enumerate() {
-            motion[i] = m;
-        }
-        motion[4..8].fill(0);
-        if is_still(motion) {
-            motion.clear();
-        }
-    }
+    store_hot_motion(
+        motion,
+        fields.len(),
+        &[
+            next_motion_x,
+            next_motion_z,
+            next_heading_motion,
+            next_aim_motion,
+        ],
+        Some(4..8),
+    );
     Ok(changed)
 }
 
@@ -797,30 +918,38 @@ fn read_tank_delta(
 fn advance_tank_unsent(record: &mut WireRecord, motion: &mut Motion) -> ChangedFields {
     let fields = ENTITY_FIELDS[TANKS];
     let mut changed = ChangedFields::default();
-    for slot in [tank::POSITION_X, tank::POSITION_Z] {
-        let word = motion.get(slot).copied().unwrap_or(0);
-        if word != 0 {
-            let old = record.slots[slot].number().unwrap_or(0);
-            let (pred, _, next_m) = advance_sub(old, word, 2, 0);
-            if pred != old {
-                record.slots[slot] = Slot::Number(pred);
-                changed.set |= 1 << slot;
-            }
-            motion[slot] = next_m;
-        }
-    }
-    for (slot, steps) in [
-        (tank::HEADING, TANK_HEADING_STEPS),
-        (tank::AIM, TANK_AIM_STEPS),
+    let pred = predict_tank_hot(record, motion);
+    for (slot, old, next, next_m) in [
+        (
+            tank::POSITION_X,
+            pred.old_pos[0],
+            pred.pred_pos[0],
+            pred.unsent_pos_motion[0],
+        ),
+        (
+            tank::POSITION_Z,
+            pred.old_pos[1],
+            pred.pred_pos[1],
+            pred.unsent_pos_motion[1],
+        ),
+        (
+            tank::HEADING,
+            pred.old_heading,
+            pred.pred_heading,
+            pred.unsent_heading_motion,
+        ),
+        (
+            tank::AIM,
+            pred.old_aim,
+            pred.pred_aim,
+            pred.unsent_aim_motion,
+        ),
     ] {
-        let word = motion.get(slot).copied().unwrap_or(0);
-        if word != 0 {
-            let old = record.slots[slot].number().unwrap_or(0);
-            let (next, _, next_m) = advance_angle_sub(old, word, steps);
-            if next != old {
-                record.slots[slot] = Slot::Number(next);
-                changed.set |= 1 << slot;
-            }
+        if next != old {
+            record.slots[slot] = Slot::Number(next);
+            changed.set |= 1 << slot;
+        }
+        if slot < motion.len() {
             motion[slot] = next_m;
         }
     }
@@ -829,6 +958,109 @@ fn advance_tank_unsent(record: &mut WireRecord, motion: &mut Motion) -> ChangedF
         motion.clear();
     }
     changed
+}
+
+/// Shared prediction state for a cover or fragment's 3D position and `QuatS3` rotation,
+/// used identically by the writer, reader and unsent-advance paths.
+struct PosePrediction {
+    old_pos: [i64; 3],
+    pred_pos: [i64; 3],
+    vel_pos_q16: [i64; 3],
+    unsent_pos_motion: [i64; 3],
+    old_rot: i64,
+    chart: u8,
+    old_quat: [i64; 3],
+    pred_quat: [i64; 3],
+    rot_vel: [i64; 3],
+    unsent_rot_rem: [i8; 3],
+    unsent_rot_motion: i64,
+}
+
+fn predict_pose(kind: usize, record: &WireRecord, motion: &[i64]) -> ReadResult<PosePrediction> {
+    let gravity_y = if kind == FRAGMENTS {
+        FRAGMENT_GRAV_Q16
+    } else {
+        0
+    };
+    let mut old_pos = [0i64; 3];
+    let mut pred_pos = [0i64; 3];
+    let mut vel_pos_q16 = [0i64; 3];
+    let mut unsent_pos_motion = [0i64; 3];
+    for axis in 0..3 {
+        old_pos[axis] = record.slots[axis].number().unwrap_or(0);
+        let word = motion.get(axis).copied().unwrap_or(0);
+        let gravity = if axis == 1 { gravity_y } else { 0 };
+        let (predicted, vel_pred, next_m) = advance_sub(old_pos[axis], word, 4, gravity);
+        pred_pos[axis] = predicted;
+        vel_pos_q16[axis] = vel_pred;
+        unsent_pos_motion[axis] = next_m;
+    }
+
+    let scale = pose_quat_scale(kind);
+    let old_rot = record.slots[3].number().unwrap_or(0);
+    let (chart, a0, b0, c0) =
+        unpack_quat_s3_parts_scaled(old_rot, scale).ok_or("Invalid rotation")?;
+    let old_quat = [a0, b0, c0];
+    let (rot_vel, rot_rem) = unpack_rot_sub(motion.get(3).copied().unwrap_or(0));
+    let mut pred_quat = [0i64; 3];
+    let mut unsent_rot_rem = [0i8; 3];
+    for axis in 0..3 {
+        let (step, next_rem) = step_q(rot_vel[axis], rot_rem[axis], 2);
+        pred_quat[axis] = (old_quat[axis] + step).clamp(-scale, scale);
+        unsent_rot_rem[axis] = next_rem;
+    }
+    let unsent_rot_motion = if rot_vel == [0; 3] && unsent_rot_rem == [0; 3] {
+        0
+    } else {
+        pack_rot_sub(rot_vel, unsent_rot_rem)
+    };
+
+    Ok(PosePrediction {
+        old_pos,
+        pred_pos,
+        vel_pos_q16,
+        unsent_pos_motion,
+        old_rot,
+        chart,
+        old_quat,
+        pred_quat,
+        rot_vel,
+        unsent_rot_rem,
+        unsent_rot_motion,
+    })
+}
+
+fn next_rot_motion_same_chart(pred: &PosePrediction, new_quat: [i64; 3], rot_err: [i64; 3]) -> i64 {
+    let mut next_vel = [0i64; 3];
+    let mut next_rem = [0i8; 3];
+    for axis in 0..3 {
+        if rot_err[axis] != 0 {
+            next_vel[axis] = update_q(
+                pred.rot_vel[axis],
+                pred.old_quat[axis],
+                new_quat[axis],
+                rot_err[axis],
+                2,
+            );
+            next_rem[axis] = 0;
+        } else {
+            next_vel[axis] = pred.rot_vel[axis];
+            next_rem[axis] = pred.unsent_rot_rem[axis];
+        }
+    }
+    if next_vel == [0; 3] && next_rem == [0; 3] {
+        0
+    } else {
+        pack_rot_sub(next_vel, next_rem)
+    }
+}
+
+fn next_rot_motion_chart_flip(rot_err: [i64; 3]) -> i64 {
+    if rot_err == [0; 3] {
+        0
+    } else {
+        pack_rot_sub([rot_err[0] << 2, rot_err[1] << 2, rot_err[2] << 2], [0; 3])
+    }
 }
 
 /// Diffs an existing fragment or cover against `previous` and `old_motion`.
@@ -844,113 +1076,87 @@ fn diff_pose(
     out_motion: &mut Motion,
 ) -> Option<PoseDelta> {
     let fields = ENTITY_FIELDS[kind];
-    let grav_y = if kind == FRAGMENTS {
-        FRAGMENT_GRAV_Q16
-    } else {
-        0
-    };
-    let mut errs = [0i64; 3];
-    let mut next_pm = [0i64; 3];
-    for i in 0..3 {
-        let old = previous.slots[i].number().unwrap_or(0);
-        let new = next.slots[i].number().unwrap_or(0);
-        let word = old_motion.get(i).copied().unwrap_or(0);
-        let grav = if i == 1 { grav_y } else { 0 };
-        let (pred, vel_pred, unsent_m) = advance_sub(old, word, 4, grav);
-        let err = new.wrapping_sub(pred);
-        errs[i] = err;
-        next_pm[i] = if err != 0 {
-            let vq = update_q(vel_pred, old, new, err, 4);
-            if vq == 0 { 0 } else { pack_sub(vq, 0) }
-        } else {
-            unsent_m
-        };
+    let scale = pose_quat_scale(kind);
+    let pred = predict_pose(kind, previous, old_motion).expect("captured pose is valid");
+
+    let mut pos_errs = [0i64; 3];
+    let mut next_pos_motion = [0i64; 3];
+    for axis in 0..3 {
+        let new_coord = next.slots[axis].number().unwrap_or(0);
+        let err = new_coord.wrapping_sub(pred.pred_pos[axis]);
+        pos_errs[axis] = err;
+        next_pos_motion[axis] = next_sub_motion(
+            pred.old_pos[axis],
+            new_coord,
+            err,
+            pred.vel_pos_q16[axis],
+            pred.unsent_pos_motion[axis],
+            4,
+        );
     }
-    let pos_ch = errs[0] != 0 || errs[1] != 0 || errs[2] != 0;
+    let pos_changed = pos_errs != [0; 3];
 
     let rot_slot = if kind == FRAGMENTS {
         fragment::ROTATION
     } else {
         cover::ROTATION
     };
-    let scale = pose_quat_scale(kind);
-    let (k0, a0, b0, c0) = unpack_quat_s3_parts_scaled(
-        previous.slots[rot_slot].number().unwrap_or(0),
-        scale,
-    )
-    .unwrap_or((3, 0, 0, 0));
-    let (k1, a1, b1, c1) =
+    let (next_chart, a1, b1, c1) =
         unpack_quat_s3_parts_scaled(next.slots[rot_slot].number().unwrap_or(0), scale)
             .unwrap_or((3, 0, 0, 0));
-    let (rvel, rrem) = unpack_rot_sub(old_motion.get(rot_slot).copied().unwrap_or(0));
-    let k_ch = k1 != k0;
-    let (ea, eb, ec, rot_ch, next_rm) = if !k_ch {
-        let old_c = [a0, b0, c0];
-        let new_c = [a1, b1, c1];
-        let mut e = [0i64; 3];
-        let mut nvel = [0i64; 3];
-        let mut nrem = [0i8; 3];
-        for j in 0..3 {
-            let (st, nr) = step_q(rvel[j], rrem[j], 2);
-            let pred = (old_c[j] + st).clamp(-scale, scale);
-            e[j] = new_c[j] - pred;
-            if e[j] != 0 {
-                nvel[j] = update_q(rvel[j], old_c[j], new_c[j], e[j], 2);
-                nrem[j] = 0;
-            } else {
-                nvel[j] = rvel[j];
-                nrem[j] = nr;
-            }
-        }
-        let ch = e[0] != 0 || e[1] != 0 || e[2] != 0;
-        let nm = if nvel == [0; 3] && nrem == [0; 3] {
-            0
-        } else {
-            pack_rot_sub(nvel, nrem)
-        };
-        (e[0], e[1], e[2], ch, nm)
+    let new_quat = [a1, b1, c1];
+    let chart_changed = next_chart != pred.chart;
+    let (rot_err, rot_changed, next_rot_motion) = if !chart_changed {
+        let err = [
+            new_quat[0] - pred.pred_quat[0],
+            new_quat[1] - pred.pred_quat[1],
+            new_quat[2] - pred.pred_quat[2],
+        ];
+        let next_rm = next_rot_motion_same_chart(&pred, new_quat, err);
+        (err, err != [0; 3], next_rm)
     } else {
-        let (pa, pb, pc) = project_quat_s3_scaled(k0, a0, b0, c0, k1, scale);
-        let ea = a1 - pa;
-        let eb = b1 - pb;
-        let ec = c1 - pc;
-        let nm = if ea == 0 && eb == 0 && ec == 0 {
-            0
-        } else {
-            pack_rot_sub([ea << 2, eb << 2, ec << 2], [0; 3])
-        };
-        (ea, eb, ec, true, nm)
+        let (proj_a, proj_b, proj_c) = project_quat_s3_scaled(
+            pred.chart,
+            pred.old_quat[0],
+            pred.old_quat[1],
+            pred.old_quat[2],
+            next_chart,
+            scale,
+        );
+        let err = [new_quat[0] - proj_a, new_quat[1] - proj_b, new_quat[2] - proj_c];
+        (err, true, next_rot_motion_chart_flip(err))
     };
 
-    let rare_ch = slice_has_changes(fields, 4, previous, next, old_motion);
+    let rare_changed = slice_has_changes(fields, 4, previous, next, old_motion);
 
     out_motion.clear();
     update_slice_motion(fields, 4, previous, next, out_motion);
-    let hot = [next_pm[0], next_pm[1], next_pm[2], next_rm];
-    if hot.iter().any(|&m| m != 0) && out_motion.len() < fields.len() {
-        out_motion.resize(fields.len(), 0);
-    }
-    if !out_motion.is_empty() {
-        for (i, &m) in hot.iter().enumerate() {
-            out_motion[i] = m;
-        }
-        if is_still(out_motion) {
-            out_motion.clear();
-        }
-    }
+    store_hot_motion(
+        out_motion,
+        fields.len(),
+        &[
+            next_pos_motion[0],
+            next_pos_motion[1],
+            next_pos_motion[2],
+            next_rot_motion,
+        ],
+        None,
+    );
 
-    let mask = (u64::from(pos_ch)) | (u64::from(rot_ch) << 1) | (u64::from(rare_ch) << 2);
+    let mask = u64::from(pos_changed)
+        | (u64::from(rot_changed) << 1)
+        | (u64::from(rare_changed) << 2);
     (mask != 0).then_some(PoseDelta {
         prev_idx,
         prev_at,
         next_at,
         mask,
-        errs,
-        k_ch,
-        k1,
-        ea,
-        eb,
-        ec,
+        errs: pos_errs,
+        k_ch: chart_changed,
+        k1: next_chart,
+        ea: rot_err[0],
+        eb: rot_err[1],
+        ec: rot_err[2],
     })
 }
 
@@ -995,182 +1201,147 @@ fn read_pose_delta(
     br: &mut BitReader<'_>,
 ) -> ReadResult<ChangedFields> {
     let fields = ENTITY_FIELDS[kind];
-    let grav_y = if kind == FRAGMENTS {
-        FRAGMENT_GRAV_Q16
-    } else {
-        0
-    };
     let scale = pose_quat_scale(kind);
     let mut changed = ChangedFields::default();
     let mask = br.read_bits(3)?;
     if mask == 0 {
         return Err("Invalid field mask".into());
     }
-    let pos_ch = mask & 1 != 0;
-    let rot_ch = mask & 2 != 0;
-    let rare_ch = mask & 4 != 0;
+    let pos_changed = mask & 1 != 0;
+    let rot_changed = mask & 2 != 0;
+    let rare_changed = mask & 4 != 0;
 
-    let mut next_pm = [0i64; 3];
-    for i in 0..3 {
-        let old = record.slots[i].number().unwrap_or(0);
-        let word = motion.get(i).copied().unwrap_or(0);
-        let grav = if i == 1 { grav_y } else { 0 };
-        let (pred, vel_pred, unsent_m) = advance_sub(old, word, 4, grav);
-        let err = if pos_ch { br.read_rice_signed(0)? } else { 0 };
-        let new = pred.wrapping_add(err);
-        if new != old {
-            record.slots[i] = Slot::Number(new);
-            changed.set |= 1 << i;
-        }
-        next_pm[i] = if err != 0 {
-            let vq = update_q(vel_pred, old, new, err, 4);
-            if vq == 0 { 0 } else { pack_sub(vq, 0) }
+    let pred = predict_pose(kind, record, motion)?;
+
+    let mut next_pos_motion = [0i64; 3];
+    for axis in 0..3 {
+        let err = if pos_changed {
+            br.read_rice_signed(0)?
         } else {
-            unsent_m
+            0
         };
+        let new_coord = pred.pred_pos[axis].wrapping_add(err);
+        if new_coord != pred.old_pos[axis] {
+            record.slots[axis] = Slot::Number(new_coord);
+            changed.set |= 1 << axis;
+        }
+        next_pos_motion[axis] = next_sub_motion(
+            pred.old_pos[axis],
+            new_coord,
+            err,
+            pred.vel_pos_q16[axis],
+            pred.unsent_pos_motion[axis],
+            4,
+        );
     }
 
-    let rot_slot = 3usize;
-    let old_rot = record.slots[rot_slot].number().unwrap_or(0);
-    let (k0, a0, b0, c0) =
-        unpack_quat_s3_parts_scaled(old_rot, scale).ok_or("Invalid rotation")?;
-    let (rvel, rrem) = unpack_rot_sub(motion.get(rot_slot).copied().unwrap_or(0));
-    let (new_rot, next_rm) = if rot_ch {
+    let (new_rot, next_rot_motion) = if rot_changed {
         if br.read_bit()? {
-            let k1 = br.read_bits(2)? as u8;
-            let (pa, pb, pc) = project_quat_s3_scaled(k0, a0, b0, c0, k1, scale);
-            let ea = br.read_rice_signed(2)?;
-            let eb = br.read_rice_signed(2)?;
-            let ec = br.read_rice_signed(2)?;
-            let a1 = pa.checked_add(ea).ok_or("Invalid rotation")?;
-            let b1 = pb.checked_add(eb).ok_or("Invalid rotation")?;
-            let c1 = pc.checked_add(ec).ok_or("Invalid rotation")?;
+            let next_chart = br.read_bits(2)? as u8;
+            let (proj_a, proj_b, proj_c) = project_quat_s3_scaled(
+                pred.chart,
+                pred.old_quat[0],
+                pred.old_quat[1],
+                pred.old_quat[2],
+                next_chart,
+                scale,
+            );
+            let rot_err = [
+                br.read_rice_signed(2)?,
+                br.read_rice_signed(2)?,
+                br.read_rice_signed(2)?,
+            ];
+            let a1 = proj_a.checked_add(rot_err[0]).ok_or("Invalid rotation")?;
+            let b1 = proj_b.checked_add(rot_err[1]).ok_or("Invalid rotation")?;
+            let c1 = proj_c.checked_add(rot_err[2]).ok_or("Invalid rotation")?;
             if a1.abs() > scale || b1.abs() > scale || c1.abs() > scale {
                 return Err("Invalid rotation".into());
             }
-            let nm = if ea == 0 && eb == 0 && ec == 0 {
-                0
-            } else {
-                pack_rot_sub([ea << 2, eb << 2, ec << 2], [0; 3])
-            };
-            (pack_quat_s3_parts(k1, a1, b1, c1), nm)
+            (
+                pack_quat_s3_parts(next_chart, a1, b1, c1),
+                next_rot_motion_chart_flip(rot_err),
+            )
         } else {
-            let old_c = [a0, b0, c0];
-            let mut new_c = [0i64; 3];
-            let mut nvel = [0i64; 3];
-            let mut nrem = [0i8; 3];
-            for j in 0..3 {
-                let (st, nr) = step_q(rvel[j], rrem[j], 2);
-                let pred = (old_c[j] + st).clamp(-scale, scale);
-                let e = br.read_rice_signed(1)?;
-                let v = pred.checked_add(e).ok_or("Invalid rotation")?;
-                if v.abs() > scale {
+            let mut new_quat = [0i64; 3];
+            let mut rot_err = [0i64; 3];
+            for axis in 0..3 {
+                let err = br.read_rice_signed(1)?;
+                let value = pred.pred_quat[axis]
+                    .checked_add(err)
+                    .ok_or("Invalid rotation")?;
+                if value.abs() > scale {
                     return Err("Invalid rotation".into());
                 }
-                new_c[j] = v;
-                if e != 0 {
-                    nvel[j] = update_q(rvel[j], old_c[j], v, e, 2);
-                    nrem[j] = 0;
-                } else {
-                    nvel[j] = rvel[j];
-                    nrem[j] = nr;
-                }
+                new_quat[axis] = value;
+                rot_err[axis] = err;
             }
-            let nm = if nvel == [0; 3] && nrem == [0; 3] {
-                0
-            } else {
-                pack_rot_sub(nvel, nrem)
-            };
-            (pack_quat_s3_parts(k0, new_c[0], new_c[1], new_c[2]), nm)
+            (
+                pack_quat_s3_parts(pred.chart, new_quat[0], new_quat[1], new_quat[2]),
+                next_rot_motion_same_chart(&pred, new_quat, rot_err),
+            )
         }
     } else {
-        let old_c = [a0, b0, c0];
-        let mut new_c = [0i64; 3];
-        let mut nrem = [0i8; 3];
-        for j in 0..3 {
-            let (st, nr) = step_q(rvel[j], rrem[j], 2);
-            new_c[j] = (old_c[j] + st).clamp(-scale, scale);
-            nrem[j] = nr;
-        }
-        let nm = if rvel == [0; 3] && nrem == [0; 3] {
-            0
-        } else {
-            pack_rot_sub(rvel, nrem)
-        };
-        (pack_quat_s3_parts(k0, new_c[0], new_c[1], new_c[2]), nm)
+        (
+            pack_quat_s3_parts(
+                pred.chart,
+                pred.pred_quat[0],
+                pred.pred_quat[1],
+                pred.pred_quat[2],
+            ),
+            pred.unsent_rot_motion,
+        )
     };
-    if new_rot != old_rot {
-        record.slots[rot_slot] = Slot::Number(new_rot);
-        changed.set |= 1 << rot_slot;
+    if new_rot != pred.old_rot {
+        record.slots[3] = Slot::Number(new_rot);
+        changed.set |= 1 << 3;
     }
 
-    if rare_ch {
+    if rare_changed {
         read_slice_moving_bits(fields, 4, record, motion, br, &mut changed)?;
     } else {
         advance_slice_linear(fields, 4, record, motion, &mut changed);
     }
 
-    let hot = [next_pm[0], next_pm[1], next_pm[2], next_rm];
-    if hot.iter().any(|&m| m != 0) && motion.len() < fields.len() {
-        motion.resize(fields.len(), 0);
-    }
-    if !motion.is_empty() {
-        for (i, &m) in hot.iter().enumerate() {
-            motion[i] = m;
-        }
-        if is_still(motion) {
-            motion.clear();
-        }
-    }
+    store_hot_motion(
+        motion,
+        fields.len(),
+        &[
+            next_pos_motion[0],
+            next_pos_motion[1],
+            next_pos_motion[2],
+            next_rot_motion,
+        ],
+        None,
+    );
     Ok(changed)
 }
 
 /// Moves an unsent fragment or cover on by its motion, updating sub-unit/gravity state.
 fn advance_pose_unsent(kind: usize, record: &mut WireRecord, motion: &mut Motion) -> ChangedFields {
     let fields = ENTITY_FIELDS[kind];
-    let grav_y = if kind == FRAGMENTS {
-        FRAGMENT_GRAV_Q16
-    } else {
-        0
-    };
-    let scale = pose_quat_scale(kind);
     let mut changed = ChangedFields::default();
-    for i in 0..3 {
-        let word = motion.get(i).copied().unwrap_or(0);
-        if word != 0 {
-            let old = record.slots[i].number().unwrap_or(0);
-            let grav = if i == 1 { grav_y } else { 0 };
-            let (pred, _, next_m) = advance_sub(old, word, 4, grav);
-            if pred != old {
-                record.slots[i] = Slot::Number(pred);
-                changed.set |= 1 << i;
+    if let Ok(pred) = predict_pose(kind, record, motion) {
+        for axis in 0..3 {
+            if pred.pred_pos[axis] != pred.old_pos[axis] {
+                record.slots[axis] = Slot::Number(pred.pred_pos[axis]);
+                changed.set |= 1 << axis;
             }
-            motion[i] = next_m;
+            if axis < motion.len() {
+                motion[axis] = pred.unsent_pos_motion[axis];
+            }
         }
-    }
-    let rm = motion.get(3).copied().unwrap_or(0);
-    if rm != 0 {
-        let old = record.slots[3].number().unwrap_or(0);
-        if let Some((k0, a0, b0, c0)) = unpack_quat_s3_parts_scaled(old, scale) {
-            let (rvel, rrem) = unpack_rot_sub(rm);
-            let old_c = [a0, b0, c0];
-            let mut new_c = [0i64; 3];
-            let mut nrem = [0i8; 3];
-            for j in 0..3 {
-                let (st, nr) = step_q(rvel[j], rrem[j], 2);
-                new_c[j] = (old_c[j] + st).clamp(-scale, scale);
-                nrem[j] = nr;
-            }
-            let next = pack_quat_s3_parts(k0, new_c[0], new_c[1], new_c[2]);
-            if next != old {
-                record.slots[3] = Slot::Number(next);
-                changed.set |= 1 << 3;
-            }
-            motion[3] = if rvel == [0; 3] && nrem == [0; 3] {
-                0
-            } else {
-                pack_rot_sub(rvel, nrem)
-            };
+        let next_rot = pack_quat_s3_parts(
+            pred.chart,
+            pred.pred_quat[0],
+            pred.pred_quat[1],
+            pred.pred_quat[2],
+        );
+        if next_rot != pred.old_rot {
+            record.slots[3] = Slot::Number(next_rot);
+            changed.set |= 1 << 3;
+        }
+        if 3 < motion.len() {
+            motion[3] = pred.unsent_rot_motion;
         }
     }
     advance_slice_linear(fields, 4, record, motion, &mut changed);
@@ -1330,7 +1501,7 @@ fn read_event_bits(record: &mut WireRecord, br: &mut BitReader<'_>) -> ReadResul
     record.slots.clear();
     record.slots.resize(EVENT_FIELDS.len(), Slot::Absent);
     let kind = br.read_bits(4)?;
-    if kind >= 15 {
+    if kind >= EVENT_TYPES.len() as u64 {
         return Err("type: Invalid choice".into());
     }
     let x = br.signed()?;
@@ -1410,6 +1581,7 @@ impl StateStream {
     /// A `full` baseline message: the stream's previous scene (the first baseline starts
     /// the stream with `capture`), at `tick` and the current `seq`, with the id of the last
     /// event it already reflects, the path of every shell in flight and the scene's motion.
+    /// Only that scene works as a baseline: the next frame's differences apply to it.
     pub fn full<'a>(
         &mut self,
         tick: u64,
@@ -1665,7 +1837,19 @@ impl StateStream {
                         );
                         debug_assert!(wrote);
                     }
-                    None => write_full_record_bits(MATCH_FIELDS, &scene.match_record, &mut bw),
+                    None => {
+                        let mut empty = WireRecord::default();
+                        empty.reset(0, MATCH_FIELDS.len());
+                        let wrote = write_slice_bits(
+                            MATCH_FIELDS,
+                            0,
+                            &empty,
+                            &scene.match_record,
+                            &[],
+                            &mut bw,
+                        );
+                        debug_assert!(wrote);
+                    }
                 }
             }
             match previous {
@@ -2023,8 +2207,8 @@ pub struct SeatReference {
 
 /// Writes a seat message after the snapshot message(s) of one host interval. Keeps the
 /// leading `[SEAT_MESSAGE, flags]` and optional byte-aligned zigzag `ack_seq` delta so
-/// lightweight header readers (`bots/state-header.ts`) read `ackChange` directly, then
-/// bit-packs the rest with Golomb-Rice coding.
+/// the traffic bots' header reader extracts `ackChange` directly, then bit-packs the rest
+/// with Golomb-Rice coding.
 pub fn write_seat(
     out: &mut Vec<u8>,
     ack: &Ack,
@@ -2047,7 +2231,7 @@ pub fn write_seat(
         for i in 0..3 {
             ack_deltas[i] = (acknowledged[i] as i64).wrapping_sub(reference.ack[i] as i64);
         }
-        // Keep `ack_seq` delta byte-aligned right after `flags` for `bots/state-header.ts`.
+        // Keep `ack_seq` delta byte-aligned right after `flags` for the traffic bots' header reader.
         put_signed(out, ack_deltas[0]);
         reference.ack = acknowledged;
     }
@@ -2329,6 +2513,8 @@ const MAX_SPARE_RECORDS: usize = 256;
 #[derive(Clone, Debug)]
 struct KindChanges<T> {
     updates: Vec<Stored<T>>,
+    /// Number of existing-entity updates at the front of `updates`, sorted by ascending id.
+    existing_updates: usize,
     removals: Vec<u32>,
     /// Entries the store gave back, refilled by later updates instead of allocating.
     spare: Vec<Stored<T>>,
@@ -2338,6 +2524,7 @@ impl<T> Default for KindChanges<T> {
     fn default() -> Self {
         Self {
             updates: Vec::new(),
+            existing_updates: 0,
             removals: Vec::new(),
             spare: Vec::new(),
         }
@@ -2354,12 +2541,14 @@ impl<T> KindChanges<T> {
     fn clear(&mut self) {
         let Self {
             updates,
+            existing_updates,
             removals,
             spare,
         } = self;
         for stored in updates.drain(..) {
             keep_spare(spare, stored);
         }
+        *existing_updates = 0;
         removals.clear();
     }
 
@@ -2386,6 +2575,7 @@ impl<T> KindChanges<T> {
     fn apply(&mut self, store: &mut EntityStore<T>) {
         let Self {
             updates,
+            existing_updates,
             removals,
             spare,
         } = self;
@@ -2394,6 +2584,7 @@ impl<T> KindChanges<T> {
                 keep_spare(spare, old);
             }
         }
+        *existing_updates = 0;
         store.remove_all(removals, |old| keep_spare(spare, old));
         removals.clear();
     }
@@ -2519,6 +2710,7 @@ fn read_kind_updates<T>(
             motion,
         });
     }
+    changes.existing_updates = changes.updates.len();
 
     // Newly added records.
     if br.read_bit()? {
@@ -2572,17 +2764,19 @@ fn move_held<T>(
     read: ReadValue<T>,
     mut view: Option<&mut Vec<ChangedRecord>>,
 ) -> ReadResult<()> {
-    let sent = changes.updates.len();
+    let existing = changes.existing_updates;
     for stored in store
         .records
         .iter()
         .filter(|stored| !stored.motion.is_empty())
     {
         let id = stored.wire.id;
-        // Existing updates were appended in ascending ID order (before any added records, whose
-        // IDs are not in `store`). Check `updates[..sent]`.
-        let already_updated = changes.updates[..sent].iter().any(|u| u.wire.id == id);
-        if already_updated || removed.contains(&id) {
+        // Existing updates were appended in ascending id order (before any added records, whose
+        // ids are not in `store`); removals are likewise ascending.
+        let already_updated = changes.updates[..existing]
+            .binary_search_by_key(&id, |u| u.wire.id)
+            .is_ok();
+        if already_updated || removed.binary_search(&id).is_ok() {
             continue;
         }
         let (mut wire, mut motion, spare) = changes.entry();
@@ -2716,6 +2910,7 @@ impl StateMirror {
 
     /// Applies the batch's next frame, returning its new events and path entries, or `None`
     /// (and `needs_full`) when the frame is invalid, out of order, or no baseline is held.
+    /// A failed frame leaves the rest of the batch unreadable.
     pub fn apply_snapshot(&mut self, batch: &mut SnapshotBatch<'_>) -> Option<FrameExtras> {
         if self.state.is_none() || self.needs_full {
             return None;
@@ -3140,5 +3335,38 @@ impl StateMirror {
             .as_ref()
             .ok_or_else(|| "No baseline".to_string())?
             .fill_render_state(state, viewer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::{Simulation, SimulationSetup};
+
+    #[test]
+    fn snapshot_without_baseline_encodes_match_section_as_slice() {
+        let mut sim = Simulation::new(4242.0, SimulationSetup::default());
+        sim.start();
+        let expected = Scene::capture(&sim);
+
+        let mut stream = StateStream::new("room", 1);
+        let mut scene = expected.clone();
+        let body = stream.snapshot(&mut scene, 1, &[], &[]);
+
+        let (&flags_byte, tail) = body.split_first().unwrap();
+        let sections = u64::from(flags_byte & 0x1f);
+        assert_ne!(sections & MATCH_SECTION, 0);
+
+        let mut br = BitReader::new(tail);
+        if flags_byte & CUSTOM_ELAPSED_FLAG != 0 {
+            let _ = br.read_rice_signed(4).unwrap();
+        }
+        let mut decoded = WireRecord::default();
+        decoded.reset(0, MATCH_FIELDS.len());
+        let mut motion = Motion::new();
+        let mut changed = ChangedFields::default();
+        read_slice_moving_bits(MATCH_FIELDS, 0, &mut decoded, &mut motion, &mut br, &mut changed)
+            .unwrap();
+        assert_eq!(decoded, expected.match_record);
     }
 }

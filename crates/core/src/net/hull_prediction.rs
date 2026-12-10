@@ -65,7 +65,7 @@ const MOVER_REACH: f64 = 8.0;
 /// prediction window of a dozen ticks it moves a couple of millimetres, under the
 /// distance that confirms a prediction. Most awake bodies the host reports stand still,
 /// waiting for its physics to put them to sleep.
-const STILL_BODY_SPEED: f64 = 0.01;
+pub(crate) const STILL_BODY_SPEED: f64 = 0.01;
 /// Other tanks this close to the hull (metres) are predicted in the present for drawing
 /// too: a tank about to be rammed must be drawn where the hull will meet it.
 const TANK_PRESENT_REACH: f64 = 10.0;
