@@ -29,7 +29,7 @@ local SPIN = 9
 local LIE, LIE_SPREAD = 16, 8
 local FADE = 1
 -- The base chip budget (scaled by PerfTier.current().maxChips).
-local BASE_MAX_CHIPS = 120
+local BASE_MAX_CHIPS = 220
 -- A chip still after this long rests for good (anchored: no more physics).
 local SETTLE_AFTER = 2.5
 -- A chip resting with its long axis steeper than this (the sine of its slope) is on
@@ -154,7 +154,7 @@ local function throw(kind: Kind, scale: number, paint: Color3, frame: CFrame, ve
 	part.Transparency = kind.transparency or 0
 	part.CanQuery = false
 	part.CanTouch = false
-	part.CastShadow = false
+	part.CastShadow = PerfTier.current().chipShadows and part.Size.Magnitude > 0.5 * M
 	part.CollisionGroup = "Debris"
 	part.TopSurface = Enum.SurfaceType.Smooth
 	part.BottomSurface = Enum.SurfaceType.Smooth

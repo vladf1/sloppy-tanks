@@ -65,6 +65,7 @@ type Brain = {
 	recovery: number,
 	recoveryMove: Vector2,
 	sightClock: number,
+	sightTarget: Tanks.Tank?,
 	targetVisible: boolean,
 }
 
@@ -101,6 +102,7 @@ local function newBrain(seat: Seat): Brain
 		recovery = 0,
 		recoveryMove = Vector2.zero,
 		sightClock = 0,
+		sightTarget = nil,
 		targetVisible = false,
 	}
 end
@@ -129,6 +131,7 @@ local function resetLife(tank: Tanks.Tank, brain: Brain, position: Vector3)
 	brain.stuckClock = 0
 	brain.recovery = 0
 	brain.sightClock = 0
+	brain.sightTarget = nil
 	brain.targetVisible = false
 end
 
@@ -583,10 +586,12 @@ local function step(tank: Tanks.Tank, dt: number)
 		local seen: boolean
 		if sighted == target then
 			seen = true
+			brain.sightTarget = target
 			brain.targetVisible = true
 			brain.sightClock = SIGHT_REFRESH_SECONDS
-		elseif brain.sightClock <= 0 then
+		elseif brain.sightTarget ~= target or brain.sightClock <= 0 then
 			seen = visible(position, actual)
+			brain.sightTarget = target
 			brain.targetVisible = seen
 			brain.sightClock = SIGHT_REFRESH_SECONDS
 		else

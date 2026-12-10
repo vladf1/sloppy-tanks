@@ -286,8 +286,11 @@ function WreckChar.init(tanks: Instance)
 	local queue: { Model } = {}
 	local working = false
 	local function work()
-		if working or not PerfTier.current().wreckChar then
+		if not PerfTier.current().wreckChar then
 			table.clear(queue)
+			return
+		end
+		if working then
 			return
 		end
 		working = true

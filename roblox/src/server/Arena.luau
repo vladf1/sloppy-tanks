@@ -762,6 +762,13 @@ local function towerHits(id: number, place: Vector3, model: Model): boolean
 	return true
 end
 
+local function throwsStandIns(def: Layout.Cover): boolean
+	return def.hp ~= math.huge
+		and def.kind ~= "House"
+		and def.kind ~= "Tower"
+		and def.kind ~= "Tree"
+end
+
 -- Draw a cover's model at its place: built square at the origin and turned into place
 -- when the layout turns it, so builders never deal with rotation.
 local function coverModel(id: number, def: Layout.Cover): Model
@@ -784,12 +791,13 @@ local function coverModel(id: number, def: Layout.Cover): Model
 	end
 	model:SetAttribute("CoverId", id)
 	model:SetAttribute("Kind", def.kind)
-	MapVisuals.dressCover(Arena.map.id, id, model)
+	MapVisuals.dressCover(Arena.map.id, id, model, throwsStandIns(def))
 	return model
 end
 
--- Stands every dressed house's bodies hidden in it, staggered one per frame so round
--- startup never spawns hundreds of concurrent coroutines on frame 1.
+-- Stands every dressed house's bodies hidden in it, staggered one per frame in its own
+-- task so round startup avoids an 800-coroutine spike on frame 1 while errors or yields
+-- in one house never block the rest.
 local function prepareHouses(folder: Folder, mapId: string, covers: { CoverState })
 	task.spawn(function()
 		for _, cover in covers do
@@ -797,7 +805,7 @@ local function prepareHouses(folder: Folder, mapId: string, covers: { CoverState
 				return
 			end
 			if cover.def.kind == "House" and cover.alive then
-				HouseCollapse.prepare(mapId, cover, Arena.debrisFolder)
+				task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
 				task.wait()
 			end
 		end
@@ -862,7 +870,7 @@ function Arena.build(mapId: string)
 			MapVisuals.placeScenery(map.id, folder, ground)
 			for _, cover in Arena.covers do
 				if cover.alive then
-					MapVisuals.dressCover(map.id, cover.id, cover.model)
+					MapVisuals.dressCover(map.id, cover.id, cover.model, throwsStandIns(cover.def))
 				end
 			end
 			prepareHouses(folder, map.id, Arena.covers)
@@ -1175,6 +1183,10 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			end
 			if dressed then
 				child.Transparency = 0
+				local shownShadow = child:GetAttribute("ShownShadow")
+				if shownShadow ~= nil then
+					child.CastShadow = shownShadow == true
+				end
 			end
 			local outward = (child.Position - center) * Vector3.new(1, 0, 1)
 			local push = away * 5 * M

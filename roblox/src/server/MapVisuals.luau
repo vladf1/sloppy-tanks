@@ -290,8 +290,16 @@ function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instan
 end
 
 -- Dresses cover `coverId` (its model built and placed) in the original's model and
--- hides its stand-in parts. Returns false, changing nothing, until the meshes are ready.
-function MapVisuals.dressCover(mapId: string, coverId: number, model: Model): boolean
+-- hides its stand-in parts. When `keepStandIns` is true (destructible non-structure
+-- covers whose stand-in blocks fly off as debris on destruction), decorative stand-ins
+-- stay hidden with their original CastShadow saved in `ShownShadow` rather than being
+-- destroyed. Returns false, changing nothing, until the meshes are ready.
+function MapVisuals.dressCover(
+	mapId: string,
+	coverId: number,
+	model: Model,
+	keepStandIns: boolean?
+): boolean
 	local meshes = group("Cover", mapId)
 	local coverModel = meshes and meshes.models[coverId]
 	if
@@ -316,9 +324,12 @@ function MapVisuals.dressCover(mapId: string, coverId: number, model: Model): bo
 		return false
 	end
 	for _, part in standIns do
-		if not part.CanCollide and not part.CanQuery then
+		if not keepStandIns and not part.CanCollide and not part.CanQuery then
 			part:Destroy()
 		else
+			if keepStandIns then
+				part:SetAttribute("ShownShadow", part.CastShadow)
+			end
 			part.Transparency = 1
 			part.CastShadow = false
 		end

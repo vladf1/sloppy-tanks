@@ -24,11 +24,12 @@ local FADE_SECONDS = 0.18
 -- The longest the view waits on the client's downloads once the world is ready: past
 -- it the game shows anyway, so a slow asset never locks a player out.
 local PRELOAD_LIMIT = 45
--- Once WorldReady replicates, queued asset downloads join ContentProvider's queue within
--- a brief grace; once drained (or already cached on warm visits), finish promptly instead
--- of idling for 2.5 seconds.
-local SETTLED_SECONDS = 0.15
-local QUEUE_GRACE_SECONDS = 0.35
+-- Once WorldReady and Arena.Scenery have replicated, queued asset downloads join
+-- ContentProvider's queue within the grace; once drained (or already cached on warm
+-- visits), settle briefly and enter.
+local SETTLED_SECONDS = 0.25
+local QUEUE_GRACE_SECONDS = 0.75
+local SCENERY_WAIT_SECONDS = 3
 -- The share of the bar the server's build fills; the downloads fill the rest.
 local BUILD_SHARE = 0.6
 
@@ -263,9 +264,17 @@ buildChanged:Disconnect()
 advance(BUILD_SHARE)
 print(string.format("Loading: the server's world was ready after %.1f s", os.clock() - started))
 
--- Wait for the arena's and tanks' meshes and textures to arrive: the downloads' share
--- is the requests served out of all those seen so far.
+-- Wait for the arena's scenery container to replicate before starting the download
+-- grace so cold joins on slow links never fade in before mesh requests join the queue.
 say("Loading the battlefield…")
+local sceneryDeadline = os.clock() + SCENERY_WAIT_SECONDS
+while os.clock() < sceneryDeadline do
+	local arena = workspace:FindFirstChild("Arena")
+	if arena and arena:FindFirstChild("Scenery") then
+		break
+	end
+	task.wait(0.05)
+end
 local waitStarted = os.clock()
 local served = 0
 local lastQueued = 0

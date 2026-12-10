@@ -595,16 +595,27 @@ end
 
 -- A free rig, a new one while the pool has room, or the oldest blast's.
 local function takeRig(): Rig
+	local maxRigs = math.min(BlastLook.MAX_EXPLOSIONS, PerfTier.current().maxBlastRigs)
+	local activeCount = 0
+	local idle: Rig? = nil
 	local oldest: Rig? = nil
 	for _, rig in rigs do
-		if not rig.blast then
-			return rig
-		end
-		if not oldest or rig.started < oldest.started then
-			oldest = rig
+		if rig.blast then
+			activeCount += 1
+			if not oldest or rig.started < oldest.started then
+				oldest = rig
+			end
+		elseif not idle then
+			idle = rig
 		end
 	end
-	local maxRigs = math.min(BlastLook.MAX_EXPLOSIONS, PerfTier.current().maxBlastRigs)
+	-- Enforce the active tier's rig cap even if a richer tier previously warmed more rigs.
+	if activeCount >= maxRigs and oldest then
+		return oldest
+	end
+	if idle then
+		return idle
+	end
 	if #rigs < maxRigs or not oldest then
 		local rig = makeRig()
 		table.insert(rigs, rig)
@@ -855,11 +866,11 @@ local function scorch(
 end
 
 -- Which SCORCH_LAYERS indices stay enabled per blastScorchLayers budget (1=heart,
--- 2=soot+heart, 3=dirt+soot+heart, 4+=all) to cut transparent ground overdraw.
+-- 2=soot+heart, 3=dirt+soot+heart, 4+=all including embers) to cut ground overdraw.
 local function scorchLayerActive(index: number, budgetLayers: number): boolean
-	if budgetLayers >= 4 then
+	if budgetLayers >= #SCORCH_LAYERS then
 		return true
-	elseif budgetLayers == 3 then
+	elseif budgetLayers >= 3 then
 		return index == 1 or index == 3 or index == 5
 	elseif budgetLayers == 2 then
 		return index == 3 or index == 5
@@ -1232,9 +1243,51 @@ local function step(dt: number)
 	end
 end
 
+local function destroyRig(rig: Rig)
+	retire(rig)
+	rig.anchor:Destroy()
+	rig.ringPart:Destroy()
+	rig.shockPart:Destroy()
+	for _, slot in rig.slots do
+		slot.part:Destroy()
+	end
+end
+
+local function trimRigs(maxRigs: number)
+	local limit = math.min(BlastLook.MAX_EXPLOSIONS, maxRigs)
+	-- Retire oldest active rigs above the new cap.
+	local active: { Rig } = {}
+	for _, rig in rigs do
+		if rig.blast then
+			table.insert(active, rig)
+		end
+	end
+	if #active > limit then
+		table.sort(active, function(a, b)
+			return a.started < b.started
+		end)
+		for i = 1, #active - limit do
+			retire(active[i])
+		end
+	end
+	-- Destroy excess idle rigs beyond the cap to reclaim instances and emitters.
+	for i = #rigs, 1, -1 do
+		if #rigs <= limit then
+			break
+		end
+		if not rigs[i].blast then
+			destroyRig(rigs[i])
+			table.remove(rigs, i)
+		end
+	end
+end
+
 function Blasts.init(effects: Instance)
 	folder = effects
 	BlastDebris.init(effects)
+	PerfTier.onChange(function(budget)
+		trimRigs(budget.maxBlastRigs)
+	end)
 	RunService.RenderStepped:Connect(step)
 end
 

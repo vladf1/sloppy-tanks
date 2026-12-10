@@ -3,6 +3,11 @@
 -- the client from `ReplicatedStorage.SceneryClones`, keeping 12,000+ decorative
 -- MeshParts off the server and out of join replication while scaling tuft density and
 -- shadow casting to the active PerfTier.
+--
+-- Trees live in their own folder and are never torn down on quality-tier changes (only
+-- their CastShadow toggles). Small tufts/flowers keep per-placement handles so tier
+-- changes add or remove only the delta without blinking or regrowing trees. Late-arriving
+-- variant folders or templates on slow joins are picked up via ChildAdded listeners.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -22,67 +27,224 @@ local TREE_SHADOW_REACH = 95 * M
 local FRAME_BUDGET_SECONDS = 0.0025
 
 type Template = { part: MeshPart, center: Vector3, castsShadow: boolean }
-type Variant = {
-	order: number,
-	small: boolean,
+type SmallRecord = {
 	templates: { Template },
-	bytes: buffer,
+	placements: { MeshData.Placement },
+	baseIndex: number,
+	-- Sparse array of spawned MeshPart tuples keyed by placement index (nil when thinned).
+	parts: { [number]: { MeshPart } },
 }
 
 local container: Folder? = nil
+local treesFolder: Folder? = nil
+local tuftsFolder: Folder? = nil
 local currentVersion = -1
 local buildToken = 0
+local densityToken = 0
 local lastTuftDensity = -1
 local lastShadows = true
 local shadowTrees: { MeshPart } = {}
+local smallRecords: { SmallRecord } = {}
+local sourceConnections: { RBXScriptConnection } = {}
+local nextPlacementIndex = 0
 
-local function readVariant(holder: Instance, order: number): Variant?
+local function disconnectSource()
+	for _, conn in sourceConnections do
+		conn:Disconnect()
+	end
+	table.clear(sourceConnections)
+end
+
+local function clear()
+	buildToken += 1
+	densityToken += 1
+	disconnectSource()
+	table.clear(shadowTrees)
+	table.clear(smallRecords)
+	nextPlacementIndex = 0
+	if container then
+		container:Destroy()
+		container = nil
+		treesFolder = nil
+		tuftsFolder = nil
+	end
+end
+
+-- Reads a variant folder's templates and raw placement bytes once all ChunkCount template
+-- MeshParts and PageCount byte slices have replicated. Returns nil if still incomplete.
+local function tryReadVariant(holder: Instance): (boolean, { Template }?, buffer?)
 	local chunkCount = holder:GetAttribute("ChunkCount") :: number? or 0
 	local pageCount = holder:GetAttribute("PageCount") :: number? or 0
 	local byteLength = holder:GetAttribute("ByteLength") :: number? or 0
 	if chunkCount <= 0 or pageCount <= 0 or byteLength < 8 then
-		return nil
+		return false, nil, nil
 	end
 	local templates: { Template } = {}
 	for k = 1, chunkCount do
-		local template = holder:FindFirstChild("C" .. k) or holder:WaitForChild("C" .. k, 10)
-		if template and template:IsA("MeshPart") then
-			local center = template:GetAttribute("Center")
-			table.insert(templates, {
-				part = template,
-				center = if typeof(center) == "Vector3" then center else Vector3.zero,
-				castsShadow = template.CastShadow,
-			})
+		local template = holder:FindFirstChild("C" .. k)
+		if not template or not template:IsA("MeshPart") then
+			return false, nil, nil
 		end
-	end
-	if #templates == 0 then
-		return nil
+		local center = template:GetAttribute("Center")
+		table.insert(templates, {
+			part = template,
+			center = if typeof(center) == "Vector3" then center else Vector3.zero,
+			castsShadow = template.CastShadow,
+		})
 	end
 	local raw = buffer.create(byteLength)
 	local offset = 0
 	for page = 1, pageCount do
 		local slice = holder:GetAttribute("P" .. page)
 		if type(slice) ~= "string" then
-			return nil
+			return false, nil, nil
 		end
 		buffer.writestring(raw, offset, slice)
 		offset += #slice
 	end
-	return {
-		order = order,
-		small = holder:GetAttribute("Small") == true,
-		templates = templates,
-		bytes = raw,
-	}
+	return holder:GetAttribute("Small") == true, templates, raw
 end
 
-local function clear()
-	buildToken += 1
-	table.clear(shadowTrees)
-	if container then
-		container:Destroy()
-		container = nil
+local function clonePlacement(
+	templates: { Template },
+	placement: MeshData.Placement,
+	parent: Instance,
+	castsShadow: boolean
+): { MeshPart }
+	local made = table.create(#templates)
+	for k, template in templates do
+		local part = template.part:Clone()
+		part.Size *= placement.scale
+		part.CFrame = placement.cframe * CFrame.new(template.center * placement.scale)
+		local color = placement.colors[k]
+		if color then
+			part.Color = color
+		end
+		part.CastShadow = castsShadow and template.castsShadow
+		part.Parent = parent
+		made[k] = part
 	end
+	return made
+end
+
+local function spawnVariant(token: number, isSmall: boolean, templates: { Template }, raw: buffer)
+	if token ~= buildToken or not treesFolder or not tuftsFolder then
+		return
+	end
+	local placements = MeshData.decodePlacements(raw)
+	local baseIndex = nextPlacementIndex
+	nextPlacementIndex += #placements
+
+	if isSmall then
+		local record: SmallRecord = {
+			templates = templates,
+			placements = placements,
+			baseIndex = baseIndex,
+			parts = {},
+		}
+		table.insert(smallRecords, record)
+		local targetParent = tuftsFolder :: Folder
+		local sliceStart = os.clock()
+		for i, placement in placements do
+			if token ~= buildToken then
+				return
+			end
+			local pos = placement.cframe.Position
+			if
+				PerfTier.shouldKeepScenery(
+					pos.X / M,
+					pos.Z / M,
+					baseIndex + i,
+					true,
+					lastTuftDensity
+				)
+			then
+				record.parts[i] = clonePlacement(templates, placement, targetParent, false)
+			end
+			if os.clock() - sliceStart >= FRAME_BUDGET_SECONDS then
+				task.wait()
+				if token ~= buildToken then
+					return
+				end
+				sliceStart = os.clock()
+			end
+		end
+	else
+		local targetParent = treesFolder :: Folder
+		local sliceStart = os.clock()
+		for _, placement in placements do
+			if token ~= buildToken then
+				return
+			end
+			local pos = placement.cframe.Position
+			local nearArena = math.abs(pos.X) <= TREE_SHADOW_REACH
+				and math.abs(pos.Z) <= TREE_SHADOW_REACH
+			local made =
+				clonePlacement(templates, placement, targetParent, nearArena and lastShadows)
+			if nearArena then
+				for k, part in made do
+					if templates[k].castsShadow then
+						table.insert(shadowTrees, part)
+					end
+				end
+			end
+			if os.clock() - sliceStart >= FRAME_BUDGET_SECONDS then
+				task.wait()
+				if token ~= buildToken then
+					return
+				end
+				sliceStart = os.clock()
+			end
+		end
+	end
+end
+
+-- Incrementally adjusts only small tufts/flowers when PerfTier changes tuftDensity,
+-- leaving all trees untouched so there is zero blink or tree re-cloning mid-match.
+local function updateTuftDensity(nextDensity: number)
+	lastTuftDensity = nextDensity
+	densityToken += 1
+	local myDensityToken = densityToken
+	local myBuildToken = buildToken
+	local targetParent = tuftsFolder
+	if not targetParent then
+		return
+	end
+	task.spawn(function()
+		local sliceStart = os.clock()
+		for _, record in smallRecords do
+			for i, placement in record.placements do
+				if myDensityToken ~= densityToken or myBuildToken ~= buildToken then
+					return
+				end
+				local pos = placement.cframe.Position
+				local want = PerfTier.shouldKeepScenery(
+					pos.X / M,
+					pos.Z / M,
+					record.baseIndex + i,
+					true,
+					nextDensity
+				)
+				local existing = record.parts[i]
+				if want and not existing then
+					record.parts[i] =
+						clonePlacement(record.templates, placement, targetParent, false)
+				elseif not want and existing then
+					for _, part in existing do
+						part:Destroy()
+					end
+					record.parts[i] = nil
+				end
+				if os.clock() - sliceStart >= FRAME_BUDGET_SECONDS then
+					task.wait()
+					if myDensityToken ~= densityToken or myBuildToken ~= buildToken then
+						return
+					end
+					sliceStart = os.clock()
+				end
+			end
+		end
+	end)
 end
 
 local function rebuild(source: Instance?)
@@ -97,96 +259,84 @@ local function rebuild(source: Instance?)
 	local token = buildToken
 	local folder = Instance.new("Folder")
 	folder.Name = "ClientScenery"
+	local trees = Instance.new("Folder")
+	trees.Name = "Trees"
+	trees.Parent = folder
+	local tufts = Instance.new("Folder")
+	tufts.Name = "Tufts"
+	tufts.Parent = folder
 	folder.Parent = workspace
 	container = folder
+	treesFolder = trees
+	tuftsFolder = tufts
 
-	task.spawn(function()
-		-- ReplicatedStorage.ChildAdded fires before child folders finish replicating;
-		-- wait until VariantCount children arrive (bounded so partial loads still proceed).
-		local expected = source:GetAttribute("VariantCount") :: number? or 0
-		if expected > 0 then
-			local deadline = os.clock() + 10
-			while #source:GetChildren() < expected and os.clock() < deadline do
-				if token ~= buildToken or not source.Parent then
-					return
-				end
-				task.wait(0.05)
-			end
-		end
-		if token ~= buildToken or not source.Parent then
+	local handled: { [Instance]: boolean } = {}
+	local queue: { { isSmall: boolean, templates: { Template }, raw: buffer } } = {}
+	local draining = false
+
+	local function drain()
+		if draining then
 			return
 		end
-
-		-- Collect variants and sort trees before small tufts so silhouettes appear first.
-		local variants: { Variant } = {}
-		for order, child in source:GetChildren() do
-			if token ~= buildToken then
-				return
+		draining = true
+		task.spawn(function()
+			while #queue > 0 and token == buildToken do
+				-- Trees ahead of small tufts so silhouettes appear first.
+				local pick = 1
+				for i, item in queue do
+					if not item.isSmall then
+						pick = i
+						break
+					end
+				end
+				local item = table.remove(queue, pick) :: any
+				spawnVariant(token, item.isSmall, item.templates, item.raw)
 			end
-			local parsed = readVariant(child, order)
-			if parsed then
-				table.insert(variants, parsed)
-			end
-		end
-		table.sort(variants, function(a, b)
-			if a.small ~= b.small then
-				return not a.small
-			end
-			return a.order < b.order
+			draining = false
 		end)
+	end
 
-		local sliceStart = os.clock()
-		local globalIndex = 0
-		for _, variant in variants do
-			if token ~= buildToken then
+	local function watchVariant(holder: Instance)
+		if handled[holder] or token ~= buildToken then
+			return
+		end
+		local conns: { RBXScriptConnection } = {}
+		local function cleanupConns()
+			for _, c in conns do
+				c:Disconnect()
+			end
+			table.clear(conns)
+		end
+		local function attempt()
+			if handled[holder] or token ~= buildToken or not holder.Parent then
+				cleanupConns()
 				return
 			end
-			local placements = MeshData.decodePlacements(variant.bytes)
-			local isSmall = variant.small
-			local templates = variant.templates
-			for _, placement in placements do
-				globalIndex += 1
-				local pos = placement.cframe.Position
-				if
-					not PerfTier.shouldKeepScenery(
-						pos.X / M,
-						pos.Z / M,
-						globalIndex,
-						isSmall,
-						lastTuftDensity
-					)
-				then
-					continue
-				end
-				local nearArena = not isSmall
-					and math.abs(pos.X) <= TREE_SHADOW_REACH
-					and math.abs(pos.Z) <= TREE_SHADOW_REACH
-				for k, template in templates do
-					local part = template.part:Clone()
-					part.Size *= placement.scale
-					part.CFrame = placement.cframe * CFrame.new(template.center * placement.scale)
-					local color = placement.colors[k]
-					if color then
-						part.Color = color
-					end
-					if nearArena and template.castsShadow then
-						part.CastShadow = lastShadows
-						table.insert(shadowTrees, part)
-					else
-						part.CastShadow = false
-					end
-					part.Parent = folder
-				end
-				if os.clock() - sliceStart >= FRAME_BUDGET_SECONDS then
-					task.wait()
-					if token ~= buildToken then
-						return
-					end
-					sliceStart = os.clock()
-				end
+			local isSmall, templates, raw = tryReadVariant(holder)
+			if templates and raw then
+				handled[holder] = true
+				cleanupConns()
+				table.insert(queue, { isSmall = isSmall, templates = templates, raw = raw })
+				drain()
 			end
 		end
-	end)
+		attempt()
+		if not handled[holder] and token == buildToken then
+			-- Slow join: retry automatically whenever a template MeshPart or page attribute
+			-- finishes replicating, with no hard timeout that permanently drops scenery.
+			local c1 = holder.ChildAdded:Connect(attempt)
+			local c2 = holder.AttributeChanged:Connect(attempt)
+			table.insert(conns, c1)
+			table.insert(conns, c2)
+			table.insert(sourceConnections, c1)
+			table.insert(sourceConnections, c2)
+		end
+	end
+
+	for _, child in source:GetChildren() do
+		watchVariant(child)
+	end
+	table.insert(sourceConnections, source.ChildAdded:Connect(watchVariant))
 end
 
 local function syncSource()
@@ -216,18 +366,16 @@ function SceneryClones.init()
 		end
 	end)
 	PerfTier.onChange(function(budget)
-		if budget.sceneryTuftDensity ~= lastTuftDensity then
-			local source = ReplicatedStorage:FindFirstChild("SceneryClones")
-			if source then
-				rebuild(source)
-			end
-		elseif budget.sceneryShadows ~= lastShadows then
+		if budget.sceneryShadows ~= lastShadows then
 			lastShadows = budget.sceneryShadows
 			for _, part in shadowTrees do
 				if part.Parent then
 					part.CastShadow = lastShadows
 				end
 			end
+		end
+		if budget.sceneryTuftDensity ~= lastTuftDensity then
+			updateTuftDensity(budget.sceneryTuftDensity)
 		end
 	end)
 	syncSource()

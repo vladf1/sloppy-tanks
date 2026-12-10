@@ -1798,6 +1798,18 @@ test("PerfTier chooses lighter starting budgets for handheld and low-slider devi
 		"tuft density scales down"
 	)
 	check(high.wreckChar and not medium.wreckChar and not low.wreckChar, "wreck char only on high")
+	check(
+		high.chipShadows and not medium.chipShadows and not low.chipShadows,
+		"chip shadows only on high"
+	)
+	check(
+		high.blastScorchLayers == 6 and high.maxBlastRigs == 40,
+		"high keeps full blast/scorch look"
+	)
+	check(
+		high.trackMarks == 6144 and high.maxChips == 220 and high.maxLeaves == 320,
+		"high keeps original caps"
+	)
 	check(high.blastLights and not low.blastLights, "blast lights dropped on low")
 	check(high.dialogBlur and not low.dialogBlur, "dialog blur dropped on low")
 end)

@@ -26,7 +26,7 @@ local SWAYING =
 
 -- leaves.rs: base leaf budget (scaled by PerfTier.current().maxLeaves), their fall under
 -- drag, how long they lie and shrink, how many a hit or a fall sheds and how many have turned.
-local BASE_MAX_LEAVES = 180
+local BASE_MAX_LEAVES = 320
 local GRAVITY = 9.8
 local DRAG = 7.5
 local REST_HEIGHT = 0.025
