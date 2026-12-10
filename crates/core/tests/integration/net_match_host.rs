@@ -1186,7 +1186,7 @@ fn wire_messages_keep_the_typescript_key_order() {
     assert!(
         binary
             .iter()
-            .any(|bytes| bytes[..2] == [SNAPSHOT_MESSAGE, 1])
+            .any(|bytes| bytes[0] == SNAPSHOT_MESSAGE && (bytes[1] & 0x0f) == 1)
     );
     assert!(starts(r#"{"type":"pong","t":50,"tick":0}"#));
     assert!(

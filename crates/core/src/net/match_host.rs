@@ -50,6 +50,58 @@ const MAX_RESYNCS_PER_SECOND: u32 = 2;
 /// Most distinct players one round may count on its scoreboard.
 const MAX_PARTICIPANTS: usize = 128;
 
+/// Mirrors `crates/render/src/effects/explosions.rs`'s `landing` filter: `DebrisImpact`
+/// events have no sound or HUD effect and only raise landing dust when they pass these
+/// thresholds, so the host drops contacts every client would immediately discard.
+use crate::sim::simulation_rules::{
+    DEBRIS_LANDING_FORCE_MIN as LANDING_FORCE_MIN, DEBRIS_LANDING_GAP_SECONDS as LANDING_GAP_SECONDS,
+    DEBRIS_LANDING_HEIGHT_MAX as LANDING_HEIGHT_MAX, DEBRIS_LANDING_MEMORY as LANDING_MEMORY,
+    DEBRIS_LANDING_REPEAT_SECONDS as LANDING_REPEAT_SECONDS,
+};
+
+#[derive(Clone, Debug)]
+struct LandingFilter {
+    last: f64,
+    recent: [(u32, f64); LANDING_MEMORY],
+    cursor: usize,
+}
+
+impl Default for LandingFilter {
+    fn default() -> Self {
+        Self {
+            last: -LANDING_GAP_SECONDS,
+            recent: [(0, -LANDING_REPEAT_SECONDS); LANDING_MEMORY],
+            cursor: 0,
+        }
+    }
+}
+
+impl LandingFilter {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn accept(&mut self, clock: f64, id: Option<u32>, height: Option<f64>, force: Option<f64>) -> bool {
+        let (Some(id), Some(height), Some(force)) = (id, height, force) else {
+            return false;
+        };
+        if height > LANDING_HEIGHT_MAX
+            || force < LANDING_FORCE_MIN
+            || clock - self.last < LANDING_GAP_SECONDS
+            || self
+                .recent
+                .iter()
+                .any(|&(piece, at)| piece == id && clock - at < LANDING_REPEAT_SECONDS)
+        {
+            return false;
+        }
+        self.recent[self.cursor] = (id, clock);
+        self.cursor = (self.cursor + 1) % LANDING_MEMORY;
+        self.last = clock;
+        true
+    }
+}
+
 /// A socket's identity inside the room, chosen by the runtime and never reused.
 pub type ConnectionId = u64;
 
@@ -265,6 +317,7 @@ pub struct MatchHost {
     empty_since_ms: Option<u64>,
     active_ms: u64,
     scene: Scene,
+    landings: LandingFilter,
     out: Vec<HostEvent>,
     input_lapses: u64,
 }
@@ -311,6 +364,7 @@ impl MatchHost {
             empty_since_ms: Some(options.now_ms),
             active_ms: options.now_ms,
             scene: Scene::default(),
+            landings: LandingFilter::default(),
             out: Vec::new(),
             input_lapses: 0,
         }
@@ -1033,6 +1087,7 @@ impl MatchHost {
         self.round_id += 1;
         self.cursor = 0;
         self.events.clear();
+        self.landings.reset();
         self.shot_paths.clear();
         self.owners.clear();
         self.participants.clear();
@@ -1120,7 +1175,15 @@ impl MatchHost {
             tank.and_then(|id| simulation.tank_index(id))
                 .is_some_and(|index| simulation.tanks[index].away_player.is_some())
         };
+        let elapsed = simulation.elapsed;
         for event in events.drain(..) {
+            if event.kind == SimEventType::DebrisImpact
+                && !self
+                    .landings
+                    .accept(elapsed, event.id, event.height, event.force)
+            {
+                continue;
+            }
             if event.kind == SimEventType::Death {
                 if let Some(victim) = self
                     .seats
@@ -1612,5 +1675,28 @@ impl MatchHost {
         self.clock = None;
         self.stream = None;
         self.out.push(HostEvent::Changed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn landing_filter_drops_silent_and_throttled_debris_impacts() {
+        let mut filter = LandingFilter::default();
+        // Missing fields, too high, or too weak.
+        assert!(!filter.accept(1.0, None, Some(1.0), Some(200.0)));
+        assert!(!filter.accept(1.0, Some(1), Some(3.0), Some(200.0)));
+        assert!(!filter.accept(1.0, Some(1), Some(1.0), Some(100.0)));
+        // First audible landing passes.
+        assert!(filter.accept(1.0, Some(1), Some(1.0), Some(200.0)));
+        // Within global 60 ms cooldown -> dropped.
+        assert!(!filter.accept(1.03, Some(2), Some(1.0), Some(200.0)));
+        // Same piece within 4 s repeat window -> dropped; another piece after 60 ms -> kept.
+        assert!(!filter.accept(2.0, Some(1), Some(1.0), Some(200.0)));
+        assert!(filter.accept(2.0, Some(2), Some(1.0), Some(200.0)));
+        // Same piece after 4 s -> kept again.
+        assert!(filter.accept(5.1, Some(1), Some(1.0), Some(200.0)));
     }
 }

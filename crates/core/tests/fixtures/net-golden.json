@@ -5,7 +5,7 @@
         "type": "welcome",
         "exact": {
           "type": "welcome",
-          "version": 9,
+          "version": 10,
           "contentVersion": "golden-content",
           "roomEpoch": "golden-room",
           "playerId": "credential-00000000000000000001",
@@ -1120,7 +1120,7 @@
         "type": "welcome",
         "exact": {
           "type": "welcome",
-          "version": 9,
+          "version": 10,
           "contentVersion": "golden-content",
           "roomEpoch": "golden-room",
           "playerId": "credential-00000000000000000003",
@@ -1835,7 +1835,7 @@
         "type": "welcome",
         "exact": {
           "type": "welcome",
-          "version": 9,
+          "version": 10,
           "contentVersion": "golden-content",
           "roomEpoch": "golden-room",
           "playerId": "credential-00000000000000000005",
@@ -1975,7 +1975,7 @@
         "type": "welcome",
         "exact": {
           "type": "welcome",
-          "version": 9,
+          "version": 10,
           "contentVersion": "golden-content",
           "roomEpoch": "golden-room",
           "playerId": "credential-00000000000000000005",

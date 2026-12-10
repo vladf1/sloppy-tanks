@@ -872,7 +872,9 @@ async fn clients_with_full_windows_share_one_compressed_snapshot_stream() {
     alice
         .send(&join("alice").replace(
             r#""kind":"balanced""#,
-            r#""kind":"balanced","create":{"mapMode":"village","difficulty":"easy","humansOnly":false}"#,
+            // Use the denser stress-test arena so Protocol 10 snapshots clear the 64-byte
+            // compression threshold and exercise the shared permessage-deflate stream.
+            r#""kind":"balanced","create":{"mapMode":"stress-test","difficulty":"easy","humansOnly":false}"#,
         ))
         .await;
     let mut alice_view = WireView::default();

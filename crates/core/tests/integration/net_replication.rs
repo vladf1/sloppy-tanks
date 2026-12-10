@@ -16,18 +16,22 @@ use sloppy_core::net::replication::{
     StateStream, TimedEvent, UPDATES_SECTION, read_binary_message, write_seat,
 };
 use sloppy_core::net::scene_codec::{
-    ENTITY_FIELDS, ENTITY_TYPES, MINE_FIELDS, MINES, MirrorScene, Scene, TANKS, TIMER_SCALE, mine,
-    tank,
+    COVER_POSITION_SCALE, ENTITY_FIELDS, ENTITY_TYPES, FRAGMENT_POSITION_SCALE, MINE_FIELDS, MINES,
+    MirrorScene, Scene, TANK_AIM_STEPS, TANK_DRIVE_SCALE, TANK_HEADING_STEPS, TANK_POSITION_SCALE,
+    TANK_VELOCITY_SCALE, TANKS, TIMER_SCALE, mine, tank,
 };
 use sloppy_core::net::shot_paths::{PathEntry, ShotLaunch, ShotPath};
-use sloppy_core::net::wire::{WireRecord, put_signed, put_varint, write_changes};
+use sloppy_core::net::wire::{
+    BitWriter, FRAG_QUAT_S3_SCALE, QUAT_S3_SCALE, WireRecord, pack_angle, pack_quat_s3_scaled,
+    put_varint, unpack_angle, unpack_quat_s3_scaled, write_value_bits,
+};
 use sloppy_core::net::wire_view::WireView;
 use sloppy_core::sim::Simulation;
 use sloppy_core::sim::debris_cleanup::{
     DEBRIS_CLEANUP_SECONDS, WRECK_FIRE_DIE_DOWN_SECONDS, replicated_life,
 };
 use sloppy_core::sim::map_options::MapId;
-use sloppy_core::sim::math::Point3;
+use sloppy_core::sim::math::{Point3, Quat4};
 use sloppy_core::sim::structure::PartSet;
 use sloppy_core::sim::types::{
     CoverKind, FragmentShape, PlayerAssignment, Team, VehicleCommand, VehicleKind, Weapon,
@@ -255,8 +259,8 @@ fn frames_omit_identity_and_unchanged_data_and_scenes_carry_only_presentation_fi
     let mut view = view_from(&full(&mut stream, &scene, 0));
     let mut same_scene = scene.clone();
     let message = frame(&mut stream, &mut same_scene, 1);
-    // Type, round, tick, seq and count; then tick back, elapsed and an empty section mask.
-    assert_eq!(message.len(), 5 + 3);
+    // Compact header (type, flags, tick) plus a 1-byte empty section header.
+    assert_eq!(message.len(), 3 + 1);
     let frame = frame_json(&mut view, &message);
     let keys: Vec<&String> = frame.as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 3);
@@ -458,31 +462,55 @@ fn seat_messages_code_acks_and_hulls_against_the_previous_one_and_reset_at_basel
     assert_eq!(client, host);
 }
 
-fn frame_body(sections: u64, write: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-    let mut body = Vec::new();
-    put_signed(&mut body, 0);
-    put_varint(&mut body, sections);
-    write(&mut body);
+fn frame_body(sections: u64, write: impl FnOnce(&mut BitWriter<'_>)) -> Vec<u8> {
+    let mut body = vec![sections as u8];
+    let mut bw = BitWriter::new(&mut body);
+    write(&mut bw);
+    bw.finish();
     body
 }
 
-/// One kind's records: the kind mask, the count, then each id difference and record.
-fn records(out: &mut Vec<u8>, kind: usize, records: &[(u32, Vec<u8>)]) {
-    put_varint(out, 1 << kind);
-    put_varint(out, records.len() as u64);
-    let mut last = 0;
-    for (id, changes) in records {
-        put_varint(out, u64::from(id - last));
-        last = *id;
-        out.extend_from_slice(changes);
-    }
+/// Writes an existing tank's rare-field HP delta in Protocol 10 bit-packed form.
+fn write_tank_hp_delta(bw: &mut BitWriter<'_>, hp_delta: i64) {
+    bw.put_bits(8, 4); // low: ext follows
+    bw.put_bits(4, 3); // ext: rare fields changed
+    let offset = tank::HP - 8;
+    bw.put_varint(1u64 << (offset + 1));
+    bw.put_compact_signed(hp_delta);
 }
 
-fn hp_change(hp: i64) -> Vec<u8> {
-    let mut out = Vec::new();
-    put_varint(&mut out, 1 << (tank::HP + 1));
-    put_signed(&mut out, hp);
-    out
+/// Writes an existing-record update for tank index `idx` (out of `prev_len`) with no adds.
+fn write_single_tank_update(
+    bw: &mut BitWriter<'_>,
+    idx: usize,
+    write_delta: impl FnOnce(&mut BitWriter<'_>),
+) {
+    bw.put_bit(true); // has existing
+    bw.put_bit(false); // sparse index list
+    bw.put_varint(1); // count = 1
+    bw.put_rice_unsigned(idx as u64, 3);
+    write_delta(bw);
+    bw.put_bit(false); // no added
+}
+
+/// Writes a full record's bit-packed fields (matching `write_full_record_bits`).
+fn write_full_bits(
+    fields: &[sloppy_core::net::wire::Field],
+    record: &WireRecord,
+    bw: &mut BitWriter<'_>,
+) {
+    let mut mask = 0u64;
+    for (i, slot) in record.slots.iter().enumerate() {
+        if !slot.is_absent() {
+            mask |= 1 << i;
+        }
+    }
+    bw.put_varint(mask);
+    for (i, (field, slot)) in fields.iter().zip(&record.slots).enumerate() {
+        if mask & (1 << i) != 0 {
+            write_value_bits(field, None, slot, bw);
+        }
+    }
 }
 
 #[test]
@@ -494,24 +522,26 @@ fn mirror_rejects_corrupt_or_skipped_deltas_atomically_and_a_full_baseline_repai
     let full_message = full(&mut stream, &state, 0);
     mirror.apply_full(&baseline(&full_message), "r", 1).unwrap();
     let before = mirror.state.as_ref().unwrap().to_value();
-    let tank = sim.tanks[0].id;
     // A team outside 0..=1 fails the tank reader after the hp change already decoded.
-    let bad = frame_body(UPDATES_SECTION, |out| {
-        let mut changes = Vec::new();
-        put_varint(
-            &mut changes,
-            (1 << (tank::HP + 1)) | (1 << (tank::TEAM + 1)),
-        );
-        put_signed(&mut changes, -100);
-        put_varint(&mut changes, 5);
-        records(out, TANKS, &[(tank, changes)]);
+    let bad = frame_body(UPDATES_SECTION, |bw| {
+        bw.put_bits(1 << TANKS, 5);
+        write_single_tank_update(bw, 0, |bw| {
+            bw.put_bits(8, 4);
+            bw.put_bits(4, 3);
+            let hp_off = tank::HP - 8;
+            let team_off = tank::TEAM - 8;
+            bw.put_varint((1u64 << (hp_off + 1)) | (1u64 << (team_off + 1)));
+            bw.put_compact_signed(-100);
+            bw.put_varint(5);
+        });
     });
     assert!(apply_one(&mut mirror, &batch(1, 1, &[(3, bad.clone())])).is_none());
     assert_eq!(mirror.state.as_ref().unwrap().to_value(), before);
     assert!(mirror.needs_full);
     mirror.apply_full(&baseline(&full_message), "r", 1).unwrap();
-    let good = frame_body(UPDATES_SECTION, |out| {
-        records(out, TANKS, &[(tank, hp_change(-100))])
+    let good = frame_body(UPDATES_SECTION, |bw| {
+        bw.put_bits(1 << TANKS, 5);
+        write_single_tank_update(bw, 0, |bw| write_tank_hp_delta(bw, -100));
     });
     assert!(apply_one(&mut mirror, &batch(1, 9, &[(3, good.clone())])).is_none());
     assert_eq!(mirror.state.as_ref().unwrap().to_value(), before);
@@ -531,16 +561,15 @@ fn record_counts_that_would_overflow_their_sum_reject_the_frame() {
     let mut mirror = StateMirror::default();
     let full_message = full(&mut StateStream::new("r", 1), &state, 0);
     mirror.apply_full(&baseline(&full_message), "r", 1).unwrap();
-    let tank = sim.tanks[0].id;
     // One tank, then a mine count that wraps the running total back under the limit
     // when added unchecked (and that a 32-bit cast would read as 0).
     for mines in [u64::MAX, 1 << 32] {
-        let body = frame_body(UPDATES_SECTION, |out| {
-            put_varint(out, (1 << TANKS) | (1 << MINES));
-            put_varint(out, 1);
-            put_varint(out, u64::from(tank));
-            out.extend_from_slice(&hp_change(-1));
-            put_varint(out, mines);
+        let body = frame_body(UPDATES_SECTION, |bw| {
+            bw.put_bits((1 << TANKS) | (1 << MINES), 5);
+            write_single_tank_update(bw, 0, |bw| write_tank_hp_delta(bw, -1));
+            bw.put_bit(false); // no existing mines
+            bw.put_bit(true); // has added mines
+            bw.put_varint(mines);
         });
         let message = batch(1, 1, &[(1, body)]);
         let error = mirror
@@ -552,12 +581,11 @@ fn record_counts_that_would_overflow_their_sum_reject_the_frame() {
 
 /// A frame of path entries alone, as a one-frame batch.
 fn paths_frame(seq: u64, tick: u64, entries: &[PathEntry]) -> Vec<u8> {
-    let body = frame_body(PATHS_SECTION, |out| {
-        put_varint(out, entries.len() as u64);
-        for entry in entries {
-            entry.write_binary(out, tick);
-        }
-    });
+    let mut body = vec![PATHS_SECTION as u8];
+    put_varint(&mut body, entries.len() as u64);
+    for entry in entries {
+        entry.write_binary(&mut body, tick);
+    }
     batch(1, seq, &[(tick, body)])
 }
 
@@ -673,11 +701,14 @@ fn mirror_allows_one_change_per_entity_of_each_kind_in_a_frame() {
     let before = mirror.state.as_ref().unwrap().to_value();
     let tank = sim.tanks[0].id;
     let hp = mirror.state.as_ref().unwrap().tanks.records[0].value.hp;
-    let conflicting = frame_body(UPDATES_SECTION | REMOVED_SECTION, |out| {
-        records(out, TANKS, &[(tank, hp_change(100 - (hp * 100.0) as i64))]);
-        put_varint(out, 1 << TANKS);
-        put_varint(out, 1);
-        put_varint(out, u64::from(tank));
+    let conflicting = frame_body(UPDATES_SECTION | REMOVED_SECTION, |bw| {
+        bw.put_bits(1 << TANKS, 5);
+        write_single_tank_update(bw, 0, |bw| {
+            write_tank_hp_delta(bw, 100 - (hp * 100.0) as i64)
+        });
+        bw.put_bits(1 << TANKS, 5);
+        bw.put_varint(1);
+        bw.put_varint(u64::from(tank));
     });
     let message = batch(1, 1, &[(1, conflicting)]);
     assert!(apply_one(&mut mirror, &message).is_none());
@@ -687,34 +718,32 @@ fn mirror_allows_one_change_per_entity_of_each_kind_in_a_frame() {
     // Ids are claimed per kind, so another kind may reuse a tank's id in the same frame.
     let mut mine_record = WireRecord::default();
     mine_record.reset(tank, MINE_FIELDS.len());
-    mine_record.set_fixed(mine::ARM, 0.0, 100.0);
-    mine_record.set_fixed(mine::LIFE, 1.0, 100.0);
+    mine_record.set_fixed(mine::ARM, 0.0, TIMER_SCALE);
+    mine_record.set_fixed(mine::LIFE, 1.0, TIMER_SCALE);
     mine_record.set_fixed(mine::X, 0.0, 1000.0);
     mine_record.set_fixed(mine::Z, 0.0, 1000.0);
     mine_record.set_count(mine::OWNER, u64::from(tank));
     mine_record.set_count(mine::TEAM, 0);
-    let mut mine_changes = Vec::new();
-    write_changes(MINE_FIELDS, None, &mine_record, &mut mine_changes);
-    let shared = frame_body(UPDATES_SECTION, |out| {
-        put_varint(out, (1 << TANKS) | (1 << MINES));
-        for (id, changes) in [
-            (tank, hp_change(100 - (hp * 100.0) as i64)),
-            (tank, mine_changes),
-        ] {
-            put_varint(out, 1);
-            put_varint(out, u64::from(id));
-            out.extend_from_slice(&changes);
-        }
+    let shared = frame_body(UPDATES_SECTION, |bw| {
+        bw.put_bits((1 << TANKS) | (1 << MINES), 5);
+        write_single_tank_update(bw, 0, |bw| {
+            write_tank_hp_delta(bw, 100 - (hp * 100.0) as i64)
+        });
+        bw.put_bit(false); // no existing mines
+        bw.put_bit(true); // has added mines
+        bw.put_varint(1);
+        bw.put_varint(u64::from(tank));
+        write_full_bits(MINE_FIELDS, &mine_record, bw);
     });
     apply_batch(&mut mirror, &batch(1, 1, &[(1, shared)]));
     let scene = mirror.state.as_ref().unwrap();
     assert_eq!(scene.tanks.records[0].value.hp, 1.0);
     assert_eq!(scene.mines.records.last().unwrap().wire, mine_record);
     // The removal that conflicted with the update above is valid in a frame of its own.
-    let removal = frame_body(REMOVED_SECTION, |out| {
-        put_varint(out, 1 << TANKS);
-        put_varint(out, 1);
-        put_varint(out, u64::from(tank));
+    let removal = frame_body(REMOVED_SECTION, |bw| {
+        bw.put_bits(1 << TANKS, 5);
+        bw.put_varint(1);
+        bw.put_varint(u64::from(tank));
     });
     apply_batch(&mut mirror, &batch(1, 2, &[(1, removal)]));
     assert!(!mirror.state.as_ref().unwrap().tanks.contains(tank));
@@ -722,10 +751,8 @@ fn mirror_allows_one_change_per_entity_of_each_kind_in_a_frame() {
 
 // ---- The capture against an independent reference ----------------------------------
 
-const ANGLES: [&str; 4] = ["aim", "heading", "yaw", "lean"];
-/// Entity timers counted down every step travel in steps; every other `VALUES` field (and
-/// the match `time`) in hundredths. A tank's `life` is a count, which steps keep whole.
-const TIMERS: [&str; 10] = [
+/// Entity timers counted down every step travel in steps (including `match.time`).
+const TIMERS: [&str; 11] = [
     "cooldown",
     "speed",
     "mineCooldown",
@@ -736,6 +763,7 @@ const TIMERS: [&str; 10] = [
     "rapid",
     "life",
     "arm",
+    "time",
 ];
 const VALUES: [&str; 20] = [
     "hp",
@@ -760,31 +788,70 @@ const VALUES: [&str; 20] = [
     "time",
 ];
 
-/// `rounded` from `scene-codec.ts`: numbers by field name, recursively, in place.
-fn round(value: &mut Value, key: &str, parent: &str) {
+/// Reference quantization matching Protocol 10's per-kind wire scales.
+fn round(value: &mut Value, key: &str, parent: &str, section: &str) {
     match value {
         Value::Number(number) => {
-            let scale = if parent == "rotation" || ANGLES.contains(&key) {
-                10000.0
-            } else if TIMERS.contains(&key) {
-                TIMER_SCALE
-            } else if VALUES.contains(&key) || parent == "drive" {
-                100.0
-            } else {
-                1000.0
-            };
             let x = number.as_f64().unwrap();
-            let r = sloppy_core::sim::math::js_round(x * scale) / scale;
+            let r = if section == "tanks" && key == "heading" {
+                unpack_angle(pack_angle(x, TANK_HEADING_STEPS), TANK_HEADING_STEPS)
+            } else if section == "tanks" && key == "aim" {
+                unpack_angle(pack_angle(x, TANK_AIM_STEPS), TANK_AIM_STEPS)
+            } else {
+                let scale = if section == "tanks" && parent == "position" {
+                    TANK_POSITION_SCALE
+                } else if section == "tanks" && parent == "velocity" {
+                    TANK_VELOCITY_SCALE
+                } else if section == "tanks" && parent == "drive" {
+                    TANK_DRIVE_SCALE
+                } else if section == "covers" && parent == "position" {
+                    COVER_POSITION_SCALE
+                } else if section == "fragments" && parent == "position" {
+                    FRAGMENT_POSITION_SCALE
+                } else if TIMERS.contains(&key) {
+                    TIMER_SCALE
+                } else if VALUES.contains(&key) {
+                    100.0
+                } else {
+                    1000.0
+                };
+                sloppy_core::sim::math::js_round(x * scale) / scale
+            };
             *value = json!(if r == 0.0 { 0.0 } else { r });
         }
         Value::Array(items) => {
+            let next_section = if parent == "entities" { key } else { section };
             for item in items {
-                round(item, key, parent);
+                round(item, key, parent, next_section);
             }
         }
         Value::Object(fields) => {
+            if key == "rotation" && (section == "covers" || section == "fragments") {
+                let scale = if section == "fragments" {
+                    FRAG_QUAT_S3_SCALE
+                } else {
+                    QUAT_S3_SCALE
+                };
+                let q = Quat4 {
+                    x: fields["x"].as_f64().unwrap(),
+                    y: fields["y"].as_f64().unwrap(),
+                    z: fields["z"].as_f64().unwrap(),
+                    w: fields["w"].as_f64().unwrap(),
+                };
+                let u = unpack_quat_s3_scaled(pack_quat_s3_scaled(q, scale), scale).unwrap();
+                fields.insert("x".into(), json!(if u.x == 0.0 { 0.0 } else { u.x }));
+                fields.insert("y".into(), json!(if u.y == 0.0 { 0.0 } else { u.y }));
+                fields.insert("z".into(), json!(if u.z == 0.0 { 0.0 } else { u.z }));
+                fields.insert("w".into(), json!(if u.w == 0.0 { 0.0 } else { u.w }));
+                return;
+            }
+            let next_section = if parent.is_empty() && key == "match" {
+                "match"
+            } else {
+                section
+            };
             for (field, item) in fields.iter_mut() {
-                round(item, field, key);
+                round(item, field, key, next_section);
             }
         }
         _ => {}
@@ -916,7 +983,7 @@ fn reference_scene(sim: &Simulation) -> Value {
     scene.insert("match".into(), Value::Object(match_state));
     scene.insert("map".into(), Value::Object(map));
     let mut scene = Value::Object(scene);
-    round(&mut scene, "", "");
+    round(&mut scene, "", "", "");
     scene
 }
 

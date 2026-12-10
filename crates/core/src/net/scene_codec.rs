@@ -16,12 +16,13 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 use serde_json::{Value, json};
 
-use super::json::{self, POSITION_SCALE, ROTATION_SCALE, VALUE_SCALE};
+use super::json::{self, POSITION_SCALE, VALUE_SCALE};
 use super::protocol::MAP_MODES;
 use super::schema::{NUMBER_BOUND, ReadResult, text_length};
 use super::wire::{
-    Field, FieldKind, Motion, Slot, WireReader, WireRecord, index_below, names, put_signed,
-    put_varint, read_changes, thousandths, wire_fields, write_changes,
+    FRAG_QUAT_S3_SCALE, Field, FieldKind, Motion, QUAT_S3_SCALE, Slot, WireReader, WireRecord,
+    index_below, names, pack_angle, pack_quat_s3_scaled, put_signed, put_varint, read_changes,
+    thousandths, unpack_angle, unpack_quat_s3_scaled, wire_fields, write_changes,
 };
 use crate::sim::data::STEP;
 use crate::sim::debris_cleanup::replicated_life;
@@ -188,7 +189,27 @@ pub(crate) fn index_of<T: PartialEq + Copy>(table: &[(&'static str, T)], value: 
 // ---------------------------------------------------------------------------------------
 
 const POSITION: FieldKind = FieldKind::Fixed(POSITION_SCALE);
-const ROTATION: FieldKind = FieldKind::Fixed(ROTATION_SCALE);
+/// Remote tank positions travel in 5 mm units (half the prediction confirmation radius).
+pub const TANK_POSITION_SCALE: f64 = 200.0;
+const TANK_POSITION: FieldKind = FieldKind::Fixed(TANK_POSITION_SCALE);
+/// Remote tank velocities travel in 0.25 m/s units, predicted from position motion.
+pub const TANK_VELOCITY_SCALE: f64 = 4.0;
+const TANK_VELOCITY: FieldKind = FieldKind::Fixed(TANK_VELOCITY_SCALE);
+/// Remote tank held drive input travels in 0.1 steps (1st-order delta).
+pub const TANK_DRIVE_SCALE: f64 = 10.0;
+const TANK_DRIVE: FieldKind = FieldKind::Fixed(TANK_DRIVE_SCALE);
+/// Wrapped angle resolution for tank headings (0.35°) and turret aim (0.70°).
+pub const TANK_HEADING_STEPS: u32 = 1024;
+pub const TANK_AIM_STEPS: u32 = 512;
+const TANK_HEADING: FieldKind = FieldKind::Angle(TANK_HEADING_STEPS);
+const TANK_AIM: FieldKind = FieldKind::Angle(TANK_AIM_STEPS);
+/// Moving cover positions travel in 5 mm units; debris fragment positions in 1 cm units.
+pub const COVER_POSITION_SCALE: f64 = 200.0;
+const COVER_POSITION: FieldKind = FieldKind::Fixed(COVER_POSITION_SCALE);
+pub const FRAGMENT_POSITION_SCALE: f64 = 100.0;
+const FRAGMENT_POSITION: FieldKind = FieldKind::Fixed(FRAGMENT_POSITION_SCALE);
+const COVER_QUAT: FieldKind = FieldKind::QuatS3(QUAT_S3_SCALE);
+const FRAG_QUAT: FieldKind = FieldKind::QuatS3(FRAG_QUAT_S3_SCALE);
 const VALUE: FieldKind = FieldKind::Fixed(VALUE_SCALE);
 /// Entity timers the simulation counts down by one [`STEP`] a step, in whole steps: a
 /// running timer changes by exactly one unit a frame, which its motion carries without
@@ -224,18 +245,18 @@ const DEATH_STYLE_NAMES: [&str; 1] = names(&DEATH_STYLES);
 wire_fields!(
     /// `tankReader`'s fields.
     TANK_FIELDS, tank {
-        POSITION_X = Field::new("position.x", POSITION),
-        POSITION_Z = Field::new("position.z", POSITION),
-        HEADING = Field::new("heading", ROTATION),
-        AIM = Field::new("aim", ROTATION),
-        VELOCITY_X = Field::new("velocity.x", POSITION),
-        VELOCITY_Z = Field::new("velocity.z", POSITION),
-        DRIVE_X = Field::new("drive.x", VALUE),
-        DRIVE_Z = Field::new("drive.z", VALUE),
+        POSITION_X = Field::new("position.x", TANK_POSITION),
+        POSITION_Z = Field::new("position.z", TANK_POSITION),
+        HEADING = Field::new("heading", TANK_HEADING),
+        AIM = Field::new("aim", TANK_AIM),
+        VELOCITY_X = Field::new("velocity.x", TANK_VELOCITY),
+        VELOCITY_Z = Field::new("velocity.z", TANK_VELOCITY),
+        DRIVE_X = Field::new("drive.x", TANK_DRIVE),
+        DRIVE_Z = Field::new("drive.z", TANK_DRIVE),
         COOLDOWN = Field::new("cooldown", TIMER),
         RECOIL = Field::new("recoil", VALUE),
-        POSITION_Y = Field::new("position.y", POSITION),
-        VELOCITY_Y = Field::new("velocity.y", POSITION),
+        POSITION_Y = Field::new("position.y", TANK_POSITION),
+        VELOCITY_Y = Field::new("velocity.y", TANK_VELOCITY),
         LAST_COMBAT = Field::new("lastCombat", VALUE),
         SPEED = Field::new("speed", TIMER),
         MINE_COOLDOWN = Field::new("mineCooldown", TIMER),
@@ -268,22 +289,20 @@ wire_fields!(
 wire_fields!(
     /// `coverReader`'s fields; `hp` and `maxHp` are absent (null) for indestructible cover.
     COVER_FIELDS, cover {
-        POSITION_X = Field::new("position.x", POSITION),
-        POSITION_Y = Field::new("position.y", POSITION),
-        POSITION_Z = Field::new("position.z", POSITION),
-        ROTATION_X = Field::new("rotation.x", ROTATION),
-        ROTATION_Y = Field::new("rotation.y", ROTATION),
-        ROTATION_Z = Field::new("rotation.z", ROTATION),
-        ROTATION_W = Field::new("rotation.w", ROTATION),
+        POSITION_X = Field::new("position.x", COVER_POSITION),
+        POSITION_Y = Field::new("position.y", COVER_POSITION),
+        POSITION_Z = Field::new("position.z", COVER_POSITION),
+        ROTATION = Field::new("rotation", COVER_QUAT),
         HP = Field::nullable("hp", VALUE),
         ALIVE = Field::new("alive", FLAG),
         BROKEN = Field::new("broken", FieldKind::Blob(PART_SET_BYTES, part_set_json)),
-        MAX_HP = Field::nullable("maxHp", VALUE),
+        CRACKED = Field::new("cracked", FieldKind::Blob(PART_SET_BYTES, part_set_json)),
         X = Field::new("x", POSITION),
         Z = Field::new("z", POSITION),
         W = Field::new("w", POSITION),
-        H = Field::new("h", POSITION),
         D = Field::new("d", POSITION),
+        H = Field::new("h", POSITION),
+        MAX_HP = Field::nullable("maxHp", VALUE),
         KIND = Field::new("kind", FieldKind::Choice(&COVER_NAMES)),
         DESTRUCTIBLE = Field::new("destructible", FLAG),
         COLOR = Field::new("color", COUNT),
@@ -292,7 +311,6 @@ wire_fields!(
         MOTION_ORIGIN_Z = Field::new("motion.originZ", POSITION),
         MOTION_W = Field::new("motion.w", POSITION),
         MOTION_D = Field::new("motion.d", POSITION),
-        CRACKED = Field::new("cracked", FieldKind::Blob(PART_SET_BYTES, part_set_json)),
         HOUSE_PLAN = Field::new("housePlan", FieldKind::Blob(HOUSE_PLAN_BYTES, house_plan_json)),
     }
 );
@@ -300,14 +318,15 @@ wire_fields!(
 wire_fields!(
     /// `fragmentReader`'s fields.
     FRAGMENT_FIELDS, fragment {
-        POSITION_X = Field::new("position.x", POSITION),
-        POSITION_Y = Field::new("position.y", POSITION),
-        POSITION_Z = Field::new("position.z", POSITION),
-        ROTATION_X = Field::new("rotation.x", ROTATION),
-        ROTATION_Y = Field::new("rotation.y", ROTATION),
-        ROTATION_Z = Field::new("rotation.z", ROTATION),
-        ROTATION_W = Field::new("rotation.w", ROTATION),
+        POSITION_X = Field::new("position.x", FRAGMENT_POSITION),
+        POSITION_Y = Field::new("position.y", FRAGMENT_POSITION),
+        POSITION_Z = Field::new("position.z", FRAGMENT_POSITION),
+        ROTATION = Field::new("rotation", FRAG_QUAT),
         LIFE = Field::new("life", TIMER),
+        DAMPING = Field::new("damping", FieldKind::Choice(&DAMPING_NAMES)),
+        PASSES_THROUGH = Field::new("passesThrough", FLAG),
+        CREATED_AT = Field::new("createdAt", VALUE),
+        EXPIRES_AT = Field::new("expiresAt", VALUE),
         SIZE = Field::new("size", POSITION),
         COLOR = Field::new("color", COUNT),
         SHAPE = Field::new("shape", FieldKind::Choice(&SHAPE_NAMES)),
@@ -320,14 +339,10 @@ wire_fields!(
             "structureParts",
             FieldKind::Blob(PART_SET_BYTES, part_set_json)
         ),
-        CREATED_AT = Field::new("createdAt", VALUE),
-        EXPIRES_AT = Field::new("expiresAt", VALUE),
         WRECK = Field::new("wreck", FieldKind::Choice(&VEHICLE_NAMES)),
         PART = Field::new("part", FieldKind::Choice(&WRECK_NAMES)),
         TEAM = Field::new("team", COUNT),
         STRUCTURE_ID = Field::new("structureId", COUNT),
-        DAMPING = Field::new("damping", FieldKind::Choice(&DAMPING_NAMES)),
-        PASSES_THROUGH = Field::new("passesThrough", FLAG),
     }
 );
 
@@ -360,7 +375,7 @@ wire_fields!(
 wire_fields!(
     /// `matchReader`'s fields; `winner` is absent (null) until a team wins.
     MATCH_FIELDS, match_record {
-        TIME = Field::new("time", VALUE),
+        TIME = Field::new("time", TIMER),
         PHASE = Field::new("phase", FieldKind::Choice(&PHASE_NAMES)),
         SCORES = Field::new("scores", FieldKind::Blob(SCORES_BYTES, scores_json)),
         OVERTIME = Field::new("overtime", FLAG),
@@ -529,16 +544,17 @@ fn scores_json(bytes: &[u8]) -> ReadResult<Value> {
 // ---------------------------------------------------------------------------------------
 
 fn set_point(record: &mut WireRecord, first: usize, point: Point3) {
-    record.set_fixed(first, point.x, POSITION_SCALE);
-    record.set_fixed(first + 1, point.y, POSITION_SCALE);
-    record.set_fixed(first + 2, point.z, POSITION_SCALE);
+    set_point_scaled(record, first, point, POSITION_SCALE);
 }
 
-fn set_rotation(record: &mut WireRecord, first: usize, rotation: Quat4) {
-    record.set_fixed(first, rotation.x, ROTATION_SCALE);
-    record.set_fixed(first + 1, rotation.y, ROTATION_SCALE);
-    record.set_fixed(first + 2, rotation.z, ROTATION_SCALE);
-    record.set_fixed(first + 3, rotation.w, ROTATION_SCALE);
+fn set_point_scaled(record: &mut WireRecord, first: usize, point: Point3, scale: f64) {
+    record.set_fixed(first, point.x, scale);
+    record.set_fixed(first + 1, point.y, scale);
+    record.set_fixed(first + 2, point.z, scale);
+}
+
+fn set_rotation(record: &mut WireRecord, field: usize, rotation: Quat4, scale: i64) {
+    record.set_number(field, pack_quat_s3_scaled(rotation, scale));
 }
 
 fn set_optional(record: &mut WireRecord, field: usize, value: Option<f64>, scale: f64) {
@@ -562,23 +578,23 @@ fn write_tank(record: &mut WireRecord, simulation: &Simulation, tank: &Tank) {
     use tank::*;
     record.reset(tank.id, TANK_FIELDS.len());
     let position = simulation.tank_position(tank);
-    record.set_fixed(POSITION_X, position.x, POSITION_SCALE);
-    record.set_fixed(POSITION_Y, position.y, POSITION_SCALE);
-    record.set_fixed(POSITION_Z, position.z, POSITION_SCALE);
+    record.set_fixed(POSITION_X, position.x, TANK_POSITION_SCALE);
+    record.set_fixed(POSITION_Y, position.y, TANK_POSITION_SCALE);
+    record.set_fixed(POSITION_Z, position.z, TANK_POSITION_SCALE);
     let velocity = simulation.tank_velocity(tank);
-    record.set_fixed(VELOCITY_X, velocity.x, POSITION_SCALE);
-    record.set_fixed(VELOCITY_Y, velocity.y, POSITION_SCALE);
-    record.set_fixed(VELOCITY_Z, velocity.z, POSITION_SCALE);
-    record.set_fixed(HEADING, tank.heading, ROTATION_SCALE);
-    record.set_fixed(AIM, tank.aim, ROTATION_SCALE);
+    record.set_fixed(VELOCITY_X, velocity.x, TANK_VELOCITY_SCALE);
+    record.set_fixed(VELOCITY_Y, velocity.y, TANK_VELOCITY_SCALE);
+    record.set_fixed(VELOCITY_Z, velocity.z, TANK_VELOCITY_SCALE);
+    record.set_number(HEADING, pack_angle(tank.heading, TANK_HEADING_STEPS));
+    record.set_number(AIM, pack_angle(tank.aim, TANK_AIM_STEPS));
     // The held move input, for client prediction to drive this tank with.
     let (move_x, move_z) = if tank.alive {
         (tank.command.move_x, tank.command.move_z)
     } else {
         (0.0, 0.0)
     };
-    record.set_fixed(DRIVE_X, move_x, VALUE_SCALE);
-    record.set_fixed(DRIVE_Z, move_z, VALUE_SCALE);
+    record.set_fixed(DRIVE_X, move_x, TANK_DRIVE_SCALE);
+    record.set_fixed(DRIVE_Z, move_z, TANK_DRIVE_SCALE);
     for (field, value) in [
         (RECOIL, tank.recoil),
         (LAST_COMBAT, tank.last_combat),
@@ -682,8 +698,8 @@ impl CoverInputs {
 fn write_cover(record: &mut WireRecord, cover: &CoverInputs) {
     use cover::*;
     record.reset(cover.id, COVER_FIELDS.len());
-    set_point(record, POSITION_X, cover.position);
-    set_rotation(record, ROTATION_X, cover.rotation);
+    set_point_scaled(record, POSITION_X, cover.position, COVER_POSITION_SCALE);
+    set_rotation(record, ROTATION, cover.rotation, QUAT_S3_SCALE);
     // Indestructible cover has infinite health, which travels as null.
     set_optional(
         record,
@@ -812,8 +828,8 @@ impl FragmentInputs {
 fn write_fragment(record: &mut WireRecord, fragment: &FragmentInputs) {
     use fragment::*;
     record.reset(fragment.id, FRAGMENT_FIELDS.len());
-    set_point(record, POSITION_X, fragment.position);
-    set_rotation(record, ROTATION_X, fragment.rotation);
+    set_point_scaled(record, POSITION_X, fragment.position, FRAGMENT_POSITION_SCALE);
+    set_rotation(record, ROTATION, fragment.rotation, FRAG_QUAT_S3_SCALE);
     record.set_fixed(LIFE, fragment.life, TIMER_SCALE);
     record.set_fixed(SIZE, fragment.size, POSITION_SCALE);
     record.set_count(COLOR, u64::from(fragment.color));
@@ -878,7 +894,7 @@ fn write_pickup(record: &mut WireRecord, pickup: &Pickup) {
 fn write_match(record: &mut WireRecord, state: &Match) {
     use match_record::*;
     record.reset(0, MATCH_FIELDS.len());
-    record.set_fixed(TIME, state.time, VALUE_SCALE);
+    record.set_fixed(TIME, state.time, TIMER_SCALE);
     set_choice(record, PHASE, &MATCH_PHASES, Some(state.phase));
     record.set_blob(SCORES, |out| {
         put_varint(out, u64::from(state.scores[0]));
@@ -1172,13 +1188,25 @@ impl<'a> Fields<'a> {
         self.required(field, self.opt_fixed(field)?, "Invalid number")
     }
 
-    /// A quaternion component, which must lie in [-1, 1].
-    fn unit(&self, field: usize) -> ReadResult<f64> {
-        let value = self.fixed(field)?;
-        if value.abs() <= 1.0 {
-            Ok(value)
-        } else {
-            self.error(field, "Invalid number")
+    fn angle(&self, field: usize) -> ReadResult<f64> {
+        let FieldKind::Angle(steps) = self.table[field].kind else {
+            unreachable!("not an angle field");
+        };
+        match self.number(field) {
+            Some(value) if value >= 0 && value < i64::from(steps) => {
+                Ok(unpack_angle(value, steps))
+            }
+            _ => self.error(field, "Invalid number"),
+        }
+    }
+
+    fn rotation(&self, field: usize) -> ReadResult<Quat4> {
+        let FieldKind::QuatS3(scale) = self.table[field].kind else {
+            unreachable!("rotation reads a QuatS3 field");
+        };
+        match self.number(field) {
+            Some(packed) => unpack_quat_s3_scaled(packed, scale),
+            None => Err("Invalid rotation".into()),
         }
     }
 
@@ -1276,27 +1304,6 @@ impl<'a> Fields<'a> {
     fn point(&self, first: usize) -> ReadResult<Point3> {
         self.required(first, self.opt_point(first)?, "Expected object")
     }
-
-    /// `projectScene`'s rotation check: a near-zero quaternion is rejected, others
-    /// normalized.
-    fn rotation(&self, first: usize) -> ReadResult<Quat4> {
-        let q = Quat4 {
-            x: self.unit(first)?,
-            y: self.unit(first + 1)?,
-            z: self.unit(first + 2)?,
-            w: self.unit(first + 3)?,
-        };
-        let length = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt();
-        if length < 0.5 {
-            return Err("Invalid rotation".into());
-        }
-        Ok(Quat4 {
-            x: q.x / length,
-            y: q.y / length,
-            z: q.z / length,
-            w: q.w / length,
-        })
-    }
 }
 
 /// `tankReader`, projected with `previous` at its position.
@@ -1333,8 +1340,8 @@ pub(crate) fn read_tank_reusing(
             fields.fixed(VELOCITY_Z)?,
         ),
         drive: Vec2::new(fields.fixed(DRIVE_X)?, fields.fixed(DRIVE_Z)?),
-        heading: fields.fixed(HEADING)?,
-        aim: fields.fixed(AIM)?,
+        heading: fields.angle(HEADING)?,
+        aim: fields.angle(AIM)?,
         hp: fields.fixed(HP)?,
         max_hp: fields.fixed(MAX_HP)?,
         xp: fields.fixed(XP)?,
@@ -1395,7 +1402,7 @@ pub fn read_cover(record: &WireRecord) -> ReadResult<RenderCover> {
         destructible: fields.flag(DESTRUCTIBLE)?,
         color: fields.count32(COLOR)?,
         position: fields.point(POSITION_X)?,
-        rotation: fields.rotation(ROTATION_X)?,
+        rotation: fields.rotation(ROTATION)?,
         broken: fields
             .blob(BROKEN)
             .map(read_part_set)
@@ -1432,7 +1439,7 @@ pub fn read_fragment(record: &WireRecord) -> ReadResult<RenderFragment> {
         size: fields.fixed(SIZE)?,
         color: fields.count32(COLOR)?,
         position: fields.point(POSITION_X)?,
-        rotation: fields.rotation(ROTATION_X)?,
+        rotation: fields.rotation(ROTATION)?,
         shape: fields.opt_choice(SHAPE, &FRAGMENT_SHAPES)?,
         dimensions: fields.opt_point(DIMENSIONS_X)?,
         material: fields.opt_choice(MATERIAL, &MATERIALS)?,
@@ -1705,6 +1712,7 @@ pub struct MirrorScene {
     pub pickups: EntityStore<Pickup>,
     pub elapsed: f64,
     pub match_wire: WireRecord,
+    pub match_motion: Motion,
     pub match_state: Match,
     pub map_wire: WireRecord,
     pub map: SceneMap,
@@ -1775,6 +1783,7 @@ impl MirrorScene {
             elapsed: scene.elapsed,
             match_state: read_match(&scene.match_record).map_err(|e| format!("match: {e}"))?,
             match_wire: scene.match_record,
+            match_motion: Motion::new(),
             map: read_map(&scene.map).map_err(|e| format!("map: {e}"))?,
             map_wire: scene.map,
         };

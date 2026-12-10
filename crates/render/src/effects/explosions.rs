@@ -16,6 +16,10 @@ use glam::{Mat4, Vec3};
 use sloppy_core::geometry::math::smoothstep;
 use sloppy_core::sim::math::Point3;
 
+use sloppy_core::sim::simulation_rules::{
+    DEBRIS_LANDING_FORCE_MIN, DEBRIS_LANDING_GAP_SECONDS, DEBRIS_LANDING_HEIGHT_MAX,
+    DEBRIS_LANDING_MEMORY, DEBRIS_LANDING_REPEAT_SECONDS,
+};
 use sloppy_core::sim::{CoverKind, DeathStyle, SimEvent, SimEventType};
 
 use super::Flash;
@@ -328,16 +332,16 @@ const STONE_BLOOM: [f32; 4] = [1.1, 0.95, 0.75, 0.2];
 /// than knocking against other debris in the air, and how soon (s) the same piece
 /// or any piece at all may raise dust again.
 const LANDING_LIFETIME: f64 = 1.7;
-const LANDING_FORCE: [f64; 2] = [140.0, 2500.0];
-const LANDING_HEIGHT: f64 = 2.4;
-const LANDING_REPEAT: f64 = 4.0;
-const LANDING_GAP: f64 = 0.06;
+const LANDING_FORCE: [f64; 2] = [DEBRIS_LANDING_FORCE_MIN, 2500.0];
+const LANDING_HEIGHT: f64 = DEBRIS_LANDING_HEIGHT_MAX;
+const LANDING_REPEAT: f64 = DEBRIS_LANDING_REPEAT_SECONDS;
+const LANDING_GAP: f64 = DEBRIS_LANDING_GAP_SECONDS;
 /// A landing's dust skirt scale: [lightest, added for the hardest].
 const LANDING_DUST: [f64; 2] = [0.45, 0.85];
 /// The dust a felled tree's snap shakes up round its stump (a landing's scale).
 const TREE_SNAP_DUST: f64 = 0.55;
 /// Pieces remembered for `LANDING_REPEAT`.
-const LANDING_MEMORY: usize = 24;
+const LANDING_MEMORY: usize = DEBRIS_LANDING_MEMORY;
 
 /// Wood dust: a struck face's puff and a burst crate's cloud last this long.
 const WOOD_HIT_LIFETIME: f64 = 0.9;
