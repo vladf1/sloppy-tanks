@@ -16,13 +16,26 @@ use super::replication::{
 use super::scene_codec::{ENTITY_FIELDS, ENTITY_TYPES, EVENT_FIELDS, MATCH_FIELDS, write_event};
 use super::schema::ReadResult;
 use super::shot_paths::PathEntry;
-use super::wire::{ChangedFields, Field, FieldKind, Slot, WireRecord, index_below};
+use super::wire::{
+    ChangedFields, Field, FieldKind, Slot, WireRecord, index_below, unpack_angle,
+    unpack_quat_s3_scaled,
+};
 use crate::sim::math::json_number;
 
 fn value_json(field: &Field, slot: &Slot) -> ReadResult<Value> {
     Ok(match (field.kind, slot) {
         (_, Slot::Absent) => Value::Null,
         (FieldKind::Fixed(scale), Slot::Number(units)) => json_number(*units as f64 / scale),
+        (FieldKind::Angle(steps), Slot::Number(units)) => json_number(unpack_angle(*units, steps)),
+        (FieldKind::QuatS3(scale), Slot::Number(packed)) => {
+            let q = unpack_quat_s3_scaled(*packed, scale)?;
+            json!({
+                "x": json_number(q.x),
+                "y": json_number(q.y),
+                "z": json_number(q.z),
+                "w": json_number(q.w),
+            })
+        }
         (FieldKind::Flag, Slot::Number(value)) => Value::Bool(*value != 0),
         (FieldKind::Choice(names), Slot::Number(index)) => match index_below(*index, names.len()) {
             Some(index) => Value::from(names[index]),

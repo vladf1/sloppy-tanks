@@ -68,14 +68,26 @@ export function readStateHeader(bytes: Uint8Array): StateHeader {
     const zigzag = varint();
     return { type: "seat", ackChange: zigzag % 2 === 0 ? zigzag / 2 : -(zigzag + 1) / 2 };
   }
-  if (kind !== FULL_MESSAGE && kind !== SNAPSHOT_MESSAGE) {
-    throw new Error(`Unknown state message ${kind}`);
-  }
-  const roundId = varint();
-  const tick = varint();
   if (kind === FULL_MESSAGE) {
+    const roundId = varint();
+    const tick = varint();
     return { type: "full", roundId, tick };
   }
-  varint(); // firstSeq
-  return { type: "snapshot", roundId, tick, frames: varint() };
+  if (kind !== SNAPSHOT_MESSAGE) {
+    throw new Error(`Unknown state message ${kind}`);
+  }
+  if (offset >= bytes.length) {
+    throw new Error("Truncated state header");
+  }
+  const flags = bytes[offset++];
+  if ((flags & 0xc0) !== 0) {
+    throw new Error("Invalid snapshot header");
+  }
+  const roundId = (flags & 0x0f) !== 0 ? flags & 0x0f : varint();
+  const tick = varint();
+  if ((flags & 0x10) !== 0) {
+    varint(); // firstSeq - tick
+  }
+  const frames = (flags & 0x20) !== 0 ? varint() : 1;
+  return { type: "snapshot", roundId, tick, frames };
 }

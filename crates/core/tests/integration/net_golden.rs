@@ -92,10 +92,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The length of a binary state message's fixed header: the type byte and its varints
-/// (`roundId tick firstSeq count` for a snapshot, `roundId tick seq eventCursor` and
-/// the room epoch for a baseline). Frame contents follow the physics, which differs in
-/// the last bits between platforms, so the fixture pins only the header.
+/// The length of a binary state message's fixed header: the type byte and its header
+/// fields (compact flags/round/tick/seq/count for a snapshot, `roundId tick seq
+/// eventCursor` and the room epoch for a baseline). Frame contents follow the physics,
+/// which differs in the last bits between platforms, so the fixture pins only the header.
 fn header_len(bytes: &[u8]) -> usize {
     let mut at = 1;
     let varint = |at: &mut usize| {
@@ -111,31 +111,40 @@ fn header_len(bytes: &[u8]) -> usize {
             }
         }
     };
-    let snapshot = bytes[0] == SNAPSHOT_MESSAGE;
+    if bytes[0] == SNAPSHOT_MESSAGE {
+        let flags = bytes[at];
+        at += 1;
+        if flags & 0x0f == 0 {
+            varint(&mut at);
+        }
+        varint(&mut at);
+        if flags & 0x10 != 0 {
+            varint(&mut at);
+        }
+        if flags & 0x20 != 0 {
+            varint(&mut at);
+        }
+        return at;
+    }
     for _ in 0..4 {
         varint(&mut at);
     }
-    if !snapshot {
-        at += varint(&mut at) as usize;
-    }
+    at += varint(&mut at) as usize;
     at
 }
 
-/// The length of a seat message's leading part: the type and flags bytes and, when its
-/// acknowledgement changed, the three changes.
+/// The length of a seat message's leading byte-aligned part: the type and flags bytes and,
+/// when its acknowledgement changed, the zigzag `ack_seq` delta.
 fn seat_header_len(bytes: &[u8]) -> usize {
     const SEAT_ACK: u8 = 1;
     if bytes[1] & SEAT_ACK == 0 {
         return 2;
     }
     let mut at = 2;
-    for _ in 0..3 {
-        while bytes[at] & 0x80 != 0 {
-            at += 1;
-        }
+    while bytes[at] & 0x80 != 0 {
         at += 1;
     }
-    at
+    at + 1
 }
 
 impl Runner {

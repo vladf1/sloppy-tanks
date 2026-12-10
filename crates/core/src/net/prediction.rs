@@ -16,9 +16,9 @@ use rapier3d::prelude::*;
 use serde_json::{Value, json};
 
 use super::own_shots::{CoverCast, CoverHit, PartHit, Struck};
-use super::scene_codec::{VEHICLE_KINDS, index_of};
+use super::scene_codec::{TIMER_SCALE, VEHICLE_KINDS, index_of};
 use super::schema::{NUMBER_BOUND, ReadResult};
-use super::wire::{WireReader, put_signed, put_varint, units};
+use super::wire::{BitReader, BitWriter, WireReader, units};
 use crate::sim::simulation::structure_parts;
 use crate::sim::structure::{PartSet, Structure, structure_of};
 use crate::sim::structure_physics::{
@@ -63,37 +63,45 @@ pub struct HullState {
 
 /// The hull's wire units besides its position: a tenth of a millimetre per second, a
 /// ten-thousandth of a radian per second of spin, a tenth of a microradian of heading and
-/// a tenth of a millisecond of speed pickup, far inside the tolerances a prediction is
+/// whole simulation steps of speed pickup, far inside the tolerances a prediction is
 /// confirmed within (centimetres per second, milliradians). The position stays Rapier's
 /// `f32` bit for bit: the ground contact a replay starts with moves a hull placed even a
 /// hundredth of a millimetre off by a millimetre within 200 ms.
 const HULL_VELOCITY_SCALE: f64 = 1e4;
 const HULL_SPIN_SCALE: f64 = 1e4;
 const HULL_HEADING_SCALE: f64 = 1e7;
-const HULL_SPEED_SCALE: f64 = 1e4;
+const HULL_SPEED_SCALE: f64 = TIMER_SCALE;
 /// Moving bodies' velocity in millimetres per second and spin in milliradians per
-/// second: their poses replicate in millimetres and ten-thousandths, so finer velocities
-/// would not carry them on any better.
+/// second: their poses replicate in centimetres/5 mm, and keeping mm/s preserves exact
+/// moving-body prediction fidelity.
 const BODY_MOTION_SCALE: f64 = 1e3;
+/// Bodies moving slower than this (m/s and rad/s) are ignored by `hull_prediction` anyway,
+/// so the host does not send them.
+const STILL_BODY_SPEED: f64 = 0.01;
 
-fn put_fixed(out: &mut Vec<u8>, value: f64, scale: f64) {
-    put_signed(out, units(value, scale));
+/// Gravity delta on a moving body's vertical velocity in one tick (`22.0 / 60.0 * 1000.0`).
+const BODY_GRAVITY_UNITS: i64 = 367;
+
+/// Second-order velocity, spin, position-ULP and heading motion carried across seat messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HullMotion {
+    pub dvx: i64,
+    pub dvz: i64,
+    pub dspin: i64,
+    pub dpx: i64,
+    pub dpz: i64,
+    pub dhead: i64,
 }
 
-fn put_point(out: &mut Vec<u8>, point: Point3, scale: f64) {
+fn put_f32s_bits(bw: &mut BitWriter<'_>, point: Point3) {
     for value in [point.x, point.y, point.z] {
-        put_fixed(out, value, scale);
+        bw.put_bytes(&(value as f32).to_le_bytes());
     }
 }
 
-fn put_f32s(out: &mut Vec<u8>, point: Point3) {
-    for value in [point.x, point.y, point.z] {
-        out.extend_from_slice(&(value as f32).to_le_bytes());
-    }
-}
-
-fn read_f32(reader: &mut WireReader<'_>) -> ReadResult<f64> {
-    let value = f32::from_le_bytes(reader.bytes(4)?.try_into().expect("four bytes"));
+fn read_f32_bits(br: &mut BitReader<'_>) -> ReadResult<f64> {
+    let bytes = br.read_bytes_vec(4)?;
+    let value = f32::from_le_bytes(bytes.try_into().expect("four bytes"));
     if value.is_finite() {
         Ok(value as f64)
     } else {
@@ -101,8 +109,8 @@ fn read_f32(reader: &mut WireReader<'_>) -> ReadResult<f64> {
     }
 }
 
-fn read_fixed(reader: &mut WireReader<'_>, scale: f64) -> ReadResult<f64> {
-    let value = reader.signed()? as f64 / scale;
+fn read_fixed_bits(br: &mut BitReader<'_>, k: u32, scale: f64) -> ReadResult<f64> {
+    let value = br.read_rice_signed(k)? as f64 / scale;
     if value.abs() <= NUMBER_BOUND {
         Ok(value)
     } else {
@@ -110,21 +118,9 @@ fn read_fixed(reader: &mut WireReader<'_>, scale: f64) -> ReadResult<f64> {
     }
 }
 
-/// `value`'s change from `previous` in whole units of `scale`.
-fn put_change(out: &mut Vec<u8>, value: f64, previous: f64, scale: f64) {
-    put_signed(out, units(value, scale).saturating_sub(units(previous, scale)));
-}
-
-fn read_change(reader: &mut WireReader<'_>, previous: f64, scale: f64) -> ReadResult<f64> {
-    let value = units(previous, scale)
-        .checked_add(reader.signed()?)
-        .ok_or("Invalid hull number")? as f64
-        / scale;
-    if value.abs() <= NUMBER_BOUND {
-        Ok(value)
-    } else {
-        Err("Invalid hull number".into())
-    }
+fn expected_speed_units(previous: f64) -> i64 {
+    let prev = units(previous, HULL_SPEED_SCALE);
+    if prev > 0 { prev - 1 } else { 0 }
 }
 
 /// Where a coordinate at `position` is after one step at `velocity`, as the `f32` the
@@ -144,14 +140,6 @@ fn f32_from_order(order: i64) -> Option<f32> {
     let order = i32::try_from(order).ok()?;
     let bits = if order < 0 { order ^ i32::MAX } else { order };
     Some(f32::from_bits(bits as u32))
-}
-
-fn read_point(reader: &mut WireReader<'_>, scale: f64) -> ReadResult<Point3> {
-    Ok(Point3::new(
-        read_fixed(reader, scale)?,
-        read_fixed(reader, scale)?,
-        read_fixed(reader, scale)?,
-    ))
 }
 
 impl HullState {
@@ -201,85 +189,175 @@ impl HullState {
         self.life == previous.life && self.kind == previous.kind
     }
 
-    /// The wire form, without the tick (the message it travels in gives it). Whole: life
-    /// and kind, the position as little-endian `f32`, then the rest as signed whole units
-    /// (`HULL_*_SCALE`). After `previous` (the last hull sent, [`as_sent`](Self::as_sent),
-    /// which this one [`continues`](Self::continues)): the changes in velocity and spin
-    /// units, each position coordinate as the distance in `f32` steps from where the
-    /// previous one moves in one step at the new velocity, the heading's from where the new
-    /// spin turns the previous one, and the speed pickup's change. A hull rolling freely
-    /// then costs a byte or two a field instead of the four of each `f32`.
+    /// The wire form, without the tick (standalone byte-aligned wrapper for tests).
     pub fn write(&self, previous: Option<&HullState>, out: &mut Vec<u8>) {
-        let Some(previous) = previous else {
-            put_varint(out, u64::from(self.life));
-            out.push(index_of(&VEHICLE_KINDS, self.kind) as u8);
-            put_f32s(out, self.position);
-            put_point(out, self.velocity, HULL_VELOCITY_SCALE);
-            put_fixed(out, self.spin, HULL_SPIN_SCALE);
-            put_fixed(out, self.heading, HULL_HEADING_SCALE);
-            put_fixed(out, self.speed, HULL_SPEED_SCALE);
-            return;
-        };
-        let sent = self.as_sent();
-        let velocity = [
-            (sent.velocity.x, previous.velocity.x),
-            (sent.velocity.y, previous.velocity.y),
-            (sent.velocity.z, previous.velocity.z),
-        ];
-        for (value, before) in velocity {
-            put_change(out, value, before, HULL_VELOCITY_SCALE);
-        }
-        put_change(out, sent.spin, previous.spin, HULL_SPIN_SCALE);
-        let position = [
-            (sent.position.x, previous.position.x, sent.velocity.x),
-            (sent.position.y, previous.position.y, sent.velocity.y),
-            (sent.position.z, previous.position.z, sent.velocity.z),
-        ];
-        for (value, before, velocity) in position {
-            let steps = f32_order(value as f32) - f32_order(moved_on(before, velocity));
-            put_signed(out, steps);
-        }
-        put_change(
-            out,
-            sent.heading,
-            previous.heading + sent.spin * STEP,
-            HULL_HEADING_SCALE,
-        );
-        put_change(out, sent.speed, previous.speed, HULL_SPEED_SCALE);
+        let mut motion = HullMotion::default();
+        let mut bw = BitWriter::new(out);
+        self.write_bits(previous, &mut motion, &mut bw);
+        bw.finish();
     }
 
-    /// Reads a hull [`write`](Self::write) wrote after `previous` (or whole), as at `tick`.
+    /// Reads a standalone hull [`write`](Self::write) wrote.
     pub fn read(
         reader: &mut WireReader<'_>,
         previous: Option<&HullState>,
         tick: u64,
     ) -> ReadResult<Self> {
+        let mut motion = HullMotion::default();
+        let mut br = BitReader::new(reader.rest());
+        let hull = Self::read_bits(&mut br, previous, &mut motion, tick)?;
+        br.finish()?;
+        reader.bytes(reader.rest().len())?;
+        Ok(hull)
+    }
+
+    /// Bit-packed wire form of the hull: whole, or 9-bit masked Golomb-Rice deltas with
+    /// 2nd-order velocity/spin motion and `f32` ULP position residuals.
+    pub fn write_bits(
+        &self,
+        previous: Option<&HullState>,
+        motion: &mut HullMotion,
+        bw: &mut BitWriter<'_>,
+    ) {
         let Some(previous) = previous else {
-            let life = reader.varint32()?;
+            *motion = HullMotion::default();
+            bw.put_varint(u64::from(self.life));
+            bw.put_bits(index_of(&VEHICLE_KINDS, self.kind) as u64, 2);
+            put_f32s_bits(bw, self.position);
+            bw.put_rice_signed(units(self.velocity.x, HULL_VELOCITY_SCALE), 3);
+            bw.put_rice_signed(units(self.velocity.y, HULL_VELOCITY_SCALE), 2);
+            bw.put_rice_signed(units(self.velocity.z, HULL_VELOCITY_SCALE), 3);
+            bw.put_rice_signed(units(self.spin, HULL_SPIN_SCALE), 2);
+            bw.put_rice_signed(units(self.heading, HULL_HEADING_SCALE), 5);
+            bw.put_rice_signed(units(self.speed, HULL_SPEED_SCALE), 2);
+            return;
+        };
+        let sent = self.as_sent();
+        let dvx = units(sent.velocity.x, HULL_VELOCITY_SCALE)
+            .saturating_sub(units(previous.velocity.x, HULL_VELOCITY_SCALE));
+        let dvy = units(sent.velocity.y, HULL_VELOCITY_SCALE)
+            .saturating_sub(units(previous.velocity.y, HULL_VELOCITY_SCALE));
+        let dvz = units(sent.velocity.z, HULL_VELOCITY_SCALE)
+            .saturating_sub(units(previous.velocity.z, HULL_VELOCITY_SCALE));
+        let dspin = units(sent.spin, HULL_SPIN_SCALE)
+            .saturating_sub(units(previous.spin, HULL_SPIN_SCALE));
+        let dpx = f32_order(sent.position.x as f32)
+            - f32_order(moved_on(previous.position.x, sent.velocity.x));
+        let dpy = f32_order(sent.position.y as f32)
+            - f32_order(moved_on(previous.position.y, sent.velocity.y));
+        let dpz = f32_order(sent.position.z as f32)
+            - f32_order(moved_on(previous.position.z, sent.velocity.z));
+        let dhead = units(sent.heading, HULL_HEADING_SCALE)
+            .saturating_sub(units(previous.heading + sent.spin * STEP, HULL_HEADING_SCALE));
+        let deltas = [
+            dvx.saturating_sub(motion.dvx),
+            dvy,
+            dvz.saturating_sub(motion.dvz),
+            dspin.saturating_sub(motion.dspin),
+            dpx.saturating_sub(motion.dpx),
+            dpy,
+            dpz.saturating_sub(motion.dpz),
+            dhead.saturating_sub(motion.dhead),
+            units(sent.speed, HULL_SPEED_SCALE)
+                .saturating_sub(expected_speed_units(previous.speed)),
+        ];
+        *motion = HullMotion {
+            dvx,
+            dvz,
+            dspin,
+            dpx,
+            dpz,
+            dhead,
+        };
+        let mut mask = 0u64;
+        for (i, &d) in deltas.iter().enumerate() {
+            if d != 0 {
+                mask |= 1 << i;
+            }
+        }
+        bw.put_bits(mask, 9);
+        const KS: [u32; 9] = [8, 6, 8, 6, 5, 6, 5, 0, 0];
+        for (i, &d) in deltas.iter().enumerate() {
+            if d != 0 {
+                if i == 7 {
+                    bw.put_compact_signed(d);
+                } else {
+                    bw.put_rice_signed(d, KS[i]);
+                }
+            }
+        }
+    }
+
+    /// Reads a bit-packed hull [`write_bits`](Self::write_bits) wrote.
+    pub fn read_bits(
+        br: &mut BitReader<'_>,
+        previous: Option<&HullState>,
+        motion: &mut HullMotion,
+        tick: u64,
+    ) -> ReadResult<Self> {
+        let Some(previous) = previous else {
+            *motion = HullMotion::default();
+            let life = br.varint32()?;
             let kind = VEHICLE_KINDS
-                .get(reader.byte()? as usize)
+                .get(br.read_bits(2)? as usize)
                 .ok_or("Invalid hull kind")?
                 .1;
             return Ok(Self {
                 tick,
                 life,
                 kind,
-                position: Point3::new(read_f32(reader)?, read_f32(reader)?, read_f32(reader)?),
-                velocity: read_point(reader, HULL_VELOCITY_SCALE)?,
-                spin: read_fixed(reader, HULL_SPIN_SCALE)?,
-                heading: read_fixed(reader, HULL_HEADING_SCALE)?,
-                speed: read_fixed(reader, HULL_SPEED_SCALE)?,
+                position: Point3::new(
+                    read_f32_bits(br)?,
+                    read_f32_bits(br)?,
+                    read_f32_bits(br)?,
+                ),
+                velocity: Point3::new(
+                    read_fixed_bits(br, 3, HULL_VELOCITY_SCALE)?,
+                    read_fixed_bits(br, 2, HULL_VELOCITY_SCALE)?,
+                    read_fixed_bits(br, 3, HULL_VELOCITY_SCALE)?,
+                ),
+                spin: read_fixed_bits(br, 2, HULL_SPIN_SCALE)?,
+                heading: read_fixed_bits(br, 5, HULL_HEADING_SCALE)?,
+                speed: read_fixed_bits(br, 2, HULL_SPEED_SCALE)?,
             });
         };
+        let mask = br.read_bits(9)?;
+        const KS: [u32; 9] = [8, 6, 8, 6, 5, 6, 5, 0, 0];
+        let mut deltas = [0i64; 9];
+        for i in 0..9 {
+            if mask & (1 << i) != 0 {
+                deltas[i] = if i == 7 {
+                    br.read_compact_signed()?
+                } else {
+                    br.read_rice_signed(KS[i])?
+                };
+            }
+        }
+        let dvx = motion.dvx.checked_add(deltas[0]).ok_or("Invalid hull number")?;
+        let dvy = deltas[1];
+        let dvz = motion.dvz.checked_add(deltas[2]).ok_or("Invalid hull number")?;
+        let dspin = motion.dspin.checked_add(deltas[3]).ok_or("Invalid hull number")?;
+        let dpx = motion.dpx.checked_add(deltas[4]).ok_or("Invalid hull number")?;
+        let dpy = deltas[5];
+        let dpz = motion.dpz.checked_add(deltas[6]).ok_or("Invalid hull number")?;
+        let dhead = motion.dhead.checked_add(deltas[7]).ok_or("Invalid hull number")?;
+        let checked_fixed = |base: i64, delta: i64, scale: f64| -> ReadResult<f64> {
+            let value = base.checked_add(delta).ok_or("Invalid hull number")? as f64 / scale;
+            if value.abs() <= NUMBER_BOUND {
+                Ok(value)
+            } else {
+                Err("Invalid hull number".into())
+            }
+        };
         let velocity = Point3::new(
-            read_change(reader, previous.velocity.x, HULL_VELOCITY_SCALE)?,
-            read_change(reader, previous.velocity.y, HULL_VELOCITY_SCALE)?,
-            read_change(reader, previous.velocity.z, HULL_VELOCITY_SCALE)?,
+            checked_fixed(units(previous.velocity.x, HULL_VELOCITY_SCALE), dvx, HULL_VELOCITY_SCALE)?,
+            checked_fixed(units(previous.velocity.y, HULL_VELOCITY_SCALE), dvy, HULL_VELOCITY_SCALE)?,
+            checked_fixed(units(previous.velocity.z, HULL_VELOCITY_SCALE), dvz, HULL_VELOCITY_SCALE)?,
         );
-        let spin = read_change(reader, previous.spin, HULL_SPIN_SCALE)?;
-        let mut coordinate = |before: f64, velocity: f64| -> ReadResult<f64> {
-            let order = f32_order(moved_on(before, velocity))
-                .checked_add(reader.signed()?)
+        let spin = checked_fixed(units(previous.spin, HULL_SPIN_SCALE), dspin, HULL_SPIN_SCALE)?;
+        let coordinate = |before: f64, vel: f64, step_delta: i64| -> ReadResult<f64> {
+            let order = f32_order(moved_on(before, vel))
+                .checked_add(step_delta)
                 .ok_or("Invalid hull number")?;
             match f32_from_order(order) {
                 Some(value) if value.is_finite() => Ok(value as f64),
@@ -287,10 +365,28 @@ impl HullState {
             }
         };
         let position = Point3::new(
-            coordinate(previous.position.x, velocity.x)?,
-            coordinate(previous.position.y, velocity.y)?,
-            coordinate(previous.position.z, velocity.z)?,
+            coordinate(previous.position.x, velocity.x, dpx)?,
+            coordinate(previous.position.y, velocity.y, dpy)?,
+            coordinate(previous.position.z, velocity.z, dpz)?,
         );
+        let heading = checked_fixed(
+            units(previous.heading + spin * STEP, HULL_HEADING_SCALE),
+            dhead,
+            HULL_HEADING_SCALE,
+        )?;
+        let speed = checked_fixed(
+            expected_speed_units(previous.speed),
+            deltas[8],
+            HULL_SPEED_SCALE,
+        )?;
+        *motion = HullMotion {
+            dvx,
+            dvz,
+            dspin,
+            dpx,
+            dpz,
+            dhead,
+        };
         Ok(Self {
             tick,
             life: previous.life,
@@ -298,8 +394,8 @@ impl HullState {
             position,
             velocity,
             spin,
-            heading: read_change(reader, previous.heading + spin * STEP, HULL_HEADING_SCALE)?,
-            speed: read_change(reader, previous.speed, HULL_SPEED_SCALE)?,
+            heading,
+            speed,
         })
     }
 
@@ -376,6 +472,15 @@ impl MovingBodies {
             if body.is_sleeping() {
                 return;
             }
+            let velocity = from_vector(body.linvel());
+            let spin = from_vector(body.angvel());
+            let speed_sq =
+                velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z;
+            let spin_sq = spin.x * spin.x + spin.y * spin.y + spin.z * spin.z;
+            let limit_sq = STILL_BODY_SPEED * STILL_BODY_SPEED;
+            if speed_sq < limit_sq && spin_sq < limit_sq {
+                return;
+            }
             let place = from_vector(if loose_parts {
                 body.center_of_mass()
             } else {
@@ -386,8 +491,8 @@ impl MovingBodies {
                 body: MovingBody {
                     kind,
                     id,
-                    velocity: from_vector(body.linvel()),
-                    spin: from_vector(body.angvel()),
+                    velocity,
+                    spin,
                 },
                 place,
             });
@@ -447,29 +552,137 @@ impl MovingBody {
         bodies.near(simulation, tank_index, out);
     }
 
-    /// The wire form: kind, id, then velocity and spin as signed whole units
-    /// (`BODY_MOTION_SCALE`).
-    pub fn write(&self, out: &mut Vec<u8>) {
-        out.push(match self.kind {
-            BodyKind::Cover => 0,
-            BodyKind::Fragment => 1,
-        });
-        put_varint(out, u64::from(self.id));
-        put_point(out, self.velocity, BODY_MOTION_SCALE);
-        put_point(out, self.spin, BODY_MOTION_SCALE);
+    /// This body as a reader of its wire form holds it.
+    pub fn as_sent(&self) -> Self {
+        let sent = |value: f64| units(value, BODY_MOTION_SCALE) as f64 / BODY_MOTION_SCALE;
+        let point = |p: Point3| Point3::new(sent(p.x), sent(p.y), sent(p.z));
+        Self {
+            kind: self.kind,
+            id: self.id,
+            velocity: point(self.velocity),
+            spin: point(self.spin),
+        }
     }
 
-    pub fn read(reader: &mut WireReader<'_>) -> ReadResult<Self> {
-        let kind = match reader.byte()? {
-            0 => BodyKind::Cover,
-            1 => BodyKind::Fragment,
-            _ => return Err("Invalid moving body".into()),
+    /// Bit-packed wire form, coded as masked deltas against the matching entry of `previous`
+    /// with gravity prediction on falling bodies.
+    pub fn write_bits(&self, previous: &[MovingBody], bw: &mut BitWriter<'_>) {
+        let found = previous
+            .iter()
+            .position(|body| body.kind == self.kind && body.id == self.id);
+        if !previous.is_empty() {
+            bw.put_bit(found.is_some());
+        }
+        let held = if let Some(idx) = found {
+            let bits = if previous.len() <= 1 {
+                0
+            } else {
+                (previous.len() - 1).ilog2() + 1
+            };
+            bw.put_bits(idx as u64, bits);
+            Some(&previous[idx])
+        } else {
+            bw.put_bit(matches!(self.kind, BodyKind::Fragment));
+            bw.put_rice_unsigned(u64::from(self.id), 5);
+            None
         };
+        let pred = |body: Option<&MovingBody>| -> [i64; 6] {
+            let Some(b) = body else {
+                return [0; 6];
+            };
+            let vy = units(b.velocity.y, BODY_MOTION_SCALE);
+            let pred_vy = if vy != 0 { vy - BODY_GRAVITY_UNITS } else { 0 };
+            [
+                units(b.velocity.x, BODY_MOTION_SCALE),
+                pred_vy,
+                units(b.velocity.z, BODY_MOTION_SCALE),
+                units(b.spin.x, BODY_MOTION_SCALE),
+                units(b.spin.y, BODY_MOTION_SCALE),
+                units(b.spin.z, BODY_MOTION_SCALE),
+            ]
+        };
+        let base = pred(held);
+        let cur = [
+            units(self.velocity.x, BODY_MOTION_SCALE),
+            units(self.velocity.y, BODY_MOTION_SCALE),
+            units(self.velocity.z, BODY_MOTION_SCALE),
+            units(self.spin.x, BODY_MOTION_SCALE),
+            units(self.spin.y, BODY_MOTION_SCALE),
+            units(self.spin.z, BODY_MOTION_SCALE),
+        ];
+        let mut deltas = [0i64; 6];
+        let mut mask = 0u64;
+        for i in 0..6 {
+            deltas[i] = cur[i].saturating_sub(base[i]);
+            if deltas[i] != 0 {
+                mask |= 1 << i;
+            }
+        }
+        bw.put_bits(mask, 6);
+        for (i, &d) in deltas.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                bw.put_compact_signed(d);
+            }
+        }
+    }
+
+    /// Reads a bit-packed moving body, applying masked deltas onto `previous`.
+    pub fn read_bits(br: &mut BitReader<'_>, previous: &[MovingBody]) -> ReadResult<Self> {
+        let is_prev = !previous.is_empty() && br.read_bit()?;
+        let (kind, id, held) = if is_prev {
+            let bits = if previous.len() <= 1 {
+                0
+            } else {
+                (previous.len() - 1).ilog2() + 1
+            };
+            let idx = br.read_bits(bits)? as usize;
+            let body = previous.get(idx).ok_or("Invalid moving body")?;
+            (body.kind, body.id, Some(body))
+        } else {
+            let kind = if br.read_bit()? {
+                BodyKind::Fragment
+            } else {
+                BodyKind::Cover
+            };
+            let id = u32::try_from(br.read_rice_unsigned(5)?).map_err(|_| "Invalid moving body")?;
+            (kind, id, None)
+        };
+        let base = if let Some(b) = held {
+            let vy = units(b.velocity.y, BODY_MOTION_SCALE);
+            let pred_vy = if vy != 0 { vy - BODY_GRAVITY_UNITS } else { 0 };
+            [
+                units(b.velocity.x, BODY_MOTION_SCALE),
+                pred_vy,
+                units(b.velocity.z, BODY_MOTION_SCALE),
+                units(b.spin.x, BODY_MOTION_SCALE),
+                units(b.spin.y, BODY_MOTION_SCALE),
+                units(b.spin.z, BODY_MOTION_SCALE),
+            ]
+        } else {
+            [0; 6]
+        };
+        let mask = br.read_bits(6)?;
+        let mut vals = [0.0f64; 6];
+        for i in 0..6 {
+            let delta = if mask & (1 << i) != 0 {
+                br.read_compact_signed()?
+            } else {
+                0
+            };
+            let val = base[i]
+                .checked_add(delta)
+                .ok_or("Invalid moving body")? as f64
+                / BODY_MOTION_SCALE;
+            if val.abs() > NUMBER_BOUND {
+                return Err("Invalid moving body".into());
+            }
+            vals[i] = val;
+        }
         Ok(Self {
             kind,
-            id: reader.varint32()?,
-            velocity: read_point(reader, BODY_MOTION_SCALE)?,
-            spin: read_point(reader, BODY_MOTION_SCALE)?,
+            id,
+            velocity: Point3::new(vals[0], vals[1], vals[2]),
+            spin: Point3::new(vals[3], vals[4], vals[5]),
         })
     }
 

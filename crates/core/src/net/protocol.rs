@@ -49,8 +49,10 @@ pub use super::room_list::RoomPhase;
 /// carry `bot`, and a room seats players only under drawn names; 9: snapshots are the
 /// room's (the same bytes for every client, compressed once), and each seat's
 /// acknowledgement, hull and moving bodies follow in a seat message of its own, coded
-/// against the previous one.
-pub const PROTOCOL_VERSION: u32 = 9;
+/// against the previous one; 10: bit-packed Golomb-Rice snapshot frames and seat deltas,
+/// presence bitmasks, sub-unit velocity/gravity motion, wrapped angles, smallest-three
+/// quaternions, match-timer motion, compact events and filtered moving bodies.
+pub const PROTOCOL_VERSION: u32 = 10;
 /// First byte of a binary baseline message.
 pub const FULL_MESSAGE: u8 = 1;
 /// First byte of a binary snapshot batch: the room's frames.
