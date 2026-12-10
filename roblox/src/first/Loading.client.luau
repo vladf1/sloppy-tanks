@@ -7,6 +7,7 @@
 -- (Main.server.luau); the client then fetches every mesh and texture the arena and
 -- the tanks use before the view fades.
 
+local AssetService = game:GetService("AssetService")
 local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
@@ -115,12 +116,18 @@ create("Frame", {
 	create("UIGradient", { Rotation = 90, Transparency = FADE_OUT }),
 })
 
--- The logo (`.boot-brand`): SLOPPY over a gold TANKS, tilted, each word on its drop.
+-- The logo (`.boot-brand`): its layout box, BOOT_LOGO_SCALE times Battle Setup's
+-- (VectorArt `LOGO_BOX`: TANKS's width in Impact by two 0.82 lines of 44 and 67 px),
+-- over the card (`.boot-card`, 58 px) across the page's 34 px gap.
+local LOGO_SCALE = 44 / 27
+local LOGO_BOX = Vector2.new(104.36, 55.76) * LOGO_SCALE
+local CARD_HEIGHT = 58
+local BRAND_GAP = 34
 local center = create("Frame", {
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	BackgroundTransparency = 1,
 	Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(380, 230),
+	Size = UDim2.fromOffset(380, LOGO_BOX.Y + BRAND_GAP + CARD_HEIGHT),
 	ZIndex = 2,
 	Parent = gui,
 })
@@ -128,14 +135,21 @@ local brand = create("Frame", {
 	AnchorPoint = Vector2.new(0.5, 0),
 	BackgroundTransparency = 1,
 	Position = UDim2.fromScale(0.5, 0),
-	Rotation = -4,
-	Size = UDim2.fromOffset(200, 110),
+	Size = UDim2.fromOffset(LOGO_BOX.X, LOGO_BOX.Y),
 	Parent = center,
+})
+-- Until the shared modules replicate, a stand-in in Roblox's Oswald, tilted, each word
+-- on its drop; then the original's logo in Anton's outlines (VectorArt `bootLogo`).
+local standIn = create("Frame", {
+	BackgroundTransparency = 1,
+	Rotation = -4,
+	Size = UDim2.fromScale(1, 1),
+	Parent = brand,
 })
 for _, word in
 	{
 		{ "SLOPPY", 44, 0, Color3.new(1, 1, 1), hex(0x0b1a30) },
-		{ "TANKS", 67, 34, GOLD, hex(0x7a4a0a) },
+		{ "TANKS", 67, 44 * 0.82, GOLD, hex(0x7a4a0a) },
 	}
 do
 	for _, drop in { 3, 0 } do
@@ -148,10 +162,40 @@ do
 			Text = word[1],
 			TextColor3 = if drop > 0 then word[5] else word[4],
 			TextSize = word[2],
-			Parent = brand,
+			Parent = standIn,
 		})
 	end
 end
+task.spawn(function()
+	local VectorArt = require(
+		ReplicatedStorage:WaitForChild("Shared"):WaitForChild("VectorArt") :: ModuleScript
+	) :: any
+	local view = VectorArt.LOGO_VIEW
+	local ok, problem = pcall(function()
+		-- A layer a frame, so the bar keeps sweeping.
+		local image = VectorArt.rasterize(VectorArt.SOURCES.bootLogo, task.wait)
+		local size = Vector2.new(image.width, image.height)
+		local editable = AssetService:CreateEditableImage({ Size = size })
+		if not editable then
+			error("no room for an EditableImage")
+		end
+		editable:WritePixelsBuffer(Vector2.zero, size, image.pixels)
+		if not brand.Parent then
+			return
+		end
+		create("ImageLabel", {
+			BackgroundTransparency = 1,
+			ImageContent = Content.fromObject(editable),
+			Position = UDim2.fromOffset(view[1] * LOGO_SCALE, view[2] * LOGO_SCALE),
+			Size = UDim2.fromOffset(view[3] * LOGO_SCALE, view[4] * LOGO_SCALE),
+			Parent = brand,
+		})
+		standIn:Destroy()
+	end)
+	if not ok then
+		warn("Loading: the logo stays a stand-in: " .. tostring(problem))
+	end
+end)
 
 -- The card (`.boot-card`): a status line with its dot and the sweeping bar.
 local card = create("Frame", {
@@ -159,7 +203,7 @@ local card = create("Frame", {
 	BackgroundColor3 = hex(0x0b1d36),
 	BackgroundTransparency = 0.1,
 	Position = UDim2.fromScale(0.5, 1),
-	Size = UDim2.fromOffset(380, 58),
+	Size = UDim2.fromOffset(380, CARD_HEIGHT),
 	Parent = center,
 }, {
 	create("UICorner", { CornerRadius = UDim.new(0, 10) }),

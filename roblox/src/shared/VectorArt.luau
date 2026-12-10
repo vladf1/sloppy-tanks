@@ -647,47 +647,70 @@ VectorArt.LOGO_BOX = { 104.36, 55.76 }
 VectorArt.LOGO_MARGIN = 24
 VectorArt.LOGO_VIEW = { -24, -24, 152, 104 }
 
-local function shadow(
-	offset: number,
-	blur: number,
-	color: number,
-	opacity: number,
-	path: string
-): Layer
-	return {
-		paint = "shadow",
-		color = color,
-		path = path,
-		offset = { 0, offset },
-		blur = blur,
-		opacity = opacity,
-	}
-end
-
 local function fill(color: number, path: string): Layer
 	return { paint = "fill", color = color, path = path }
 end
 
-VectorArt.SOURCES = {
-	-- Battle Setup's logo (`.setup-brand`): SLOPPY over a gold TANKS, each word over its
-	-- soft shadow and its hard drop, the second word over the first.
-	logo = {
+-- The loading view's logo (index.html `.boot-brand`) is Battle Setup's with SLOPPY at
+-- 44 px rather than 27, drawn this many times larger; its `text-shadow`s keep their
+-- pixels, so in the box's units they shrink by as much. It centres SLOPPY over TANKS
+-- (`justify-items: center`) where Battle Setup's sets it flush left: moved right by the
+-- difference of the words' ink centres (generate-logo-outlines.ts `WORDS`).
+VectorArt.BOOT_LOGO_SCALE = 44 / 27
+VectorArt.BOOT_SLOPPY_SHIFT = (0.07 + 102.93) / 2 - (0.49 + 79.96) / 2
+
+-- The logo shown at `zoom` times its layout box, with as many more texels: SLOPPY
+-- (moved right by `sloppyShift` box units) over a gold TANKS, each word over its soft
+-- shadow and its 3 px drop (CSS pixels, like the shadow's 6 px and blur), the second
+-- word over the first.
+local function logo(zoom: number, sloppyShift: number): Source
+	local layers: { Layer } = {}
+	local function word(
+		path: string,
+		shift: number,
+		color: number,
+		softColor: number,
+		softOpacity: number,
+		softBlur: number,
+		dropColor: number
+	)
+		table.insert(layers, {
+			paint = "shadow",
+			color = softColor,
+			path = path,
+			offset = { shift, 6 / zoom },
+			blur = softBlur / zoom,
+			opacity = softOpacity,
+		})
+		table.insert(layers, {
+			paint = "shadow",
+			color = dropColor,
+			path = path,
+			offset = { shift, 3 / zoom },
+			blur = 0,
+			opacity = 1,
+		})
+		table.insert(layers, { paint = "fill", color = color, path = path, offset = { shift, 0 } })
+	end
+	word(LOGO_SLOPPY, sloppyShift, 0xffffff, 0x000000, 0xaa / 255, 18, 0x0b1a30)
+	word(LOGO_TANKS, 0, 0xffcf38, 0xff9d1c, 0x55 / 255, 22, 0x7a4a0a)
+	return {
 		view = VectorArt.LOGO_VIEW,
-		scale = 3,
+		scale = 3 * zoom,
 		tilt = {
 			rotate = -4,
 			skewX = -6,
 			centre = { VectorArt.LOGO_BOX[1] / 2, VectorArt.LOGO_BOX[2] / 2 },
 		},
-		layers = {
-			shadow(6, 18, 0x000000, 0xaa / 255, LOGO_SLOPPY),
-			shadow(3, 0, 0x0b1a30, 1, LOGO_SLOPPY),
-			fill(0xffffff, LOGO_SLOPPY),
-			shadow(6, 22, 0xff9d1c, 0x55 / 255, LOGO_TANKS),
-			shadow(3, 0, 0x7a4a0a, 1, LOGO_TANKS),
-			fill(0xffcf38, LOGO_TANKS),
-		},
-	} :: Source,
+		layers = layers,
+	}
+end
+
+VectorArt.SOURCES = {
+	-- Battle Setup's logo (`.setup-brand`).
+	logo = logo(1, 0),
+	-- The loading view's (`.boot-brand`), shown BOOT_LOGO_SCALE times larger.
+	bootLogo = logo(VectorArt.BOOT_LOGO_SCALE, VectorArt.BOOT_SLOPPY_SHIFT),
 	-- White 24-unit icons the screens tint.
 	star = {
 		view = { 0, 0, 24, 24 },

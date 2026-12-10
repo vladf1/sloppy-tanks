@@ -885,6 +885,22 @@ test("the logo and the report's marks rasterize from their paths", function()
 	local letterR, letterG, letterB = colorAt(logo, 27, 11)
 	check(letterR > 240 and letterG > 240 and letterB > 240, "the O's ring is white")
 	check(holeR < 200, "the O's counter is not filled")
+	-- The loading view's logo is the same art larger, with as many more texels; its
+	-- drops keep the page's pixels, so in the box's units they shrink by as much.
+	local zoom = VectorArt.BOOT_LOGO_SCALE
+	local bootSource = VectorArt.SOURCES.bootLogo
+	check(bootSource.layers[2].offset[2] * zoom == 3, "the boot logo's drop is 3 px")
+	local boot = VectorArt.rasterize(bootSource)
+	check(boot.width == math.ceil(152 * 3 * zoom), `boot logo width {boot.width}`)
+	local column = math.floor((9 - VectorArt.LOGO_VIEW[1]) * 3 * zoom)
+	local row = math.floor((45 - VectorArt.LOGO_VIEW[2]) * 3 * zoom)
+	local at = (row * boot.width + column) * 4
+	check(
+		buffer.readu8(boot.pixels, at) > 240
+			and buffer.readu8(boot.pixels, at + 2) < 90
+			and buffer.readu8(boot.pixels, at + 3) == 255,
+		"the boot logo's T is gold"
+	)
 	for _, name in { "star", "again", "setup" } do
 		local image = VectorArt.rasterize(VectorArt.SOURCES[name])
 		local covered = 0
