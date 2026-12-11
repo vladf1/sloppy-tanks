@@ -8,17 +8,38 @@
 -- combat_record.rs, round_recap.rs `recap_stats`): kills in one life, the longest life,
 -- projectiles fired and direct hits.
 
+local Config = require(script.Parent.Config)
+
 local BattleReport = {}
 
 -- The hero tile and the tiles beside it (`FEATURED`), with each one's label; accuracy
--- follows them. The report's other metrics (rank, multikills, clutch kills…) are not
--- tracked here.
+-- follows them. The other metrics keep Metric::ALL order for the highlights.
 BattleReport.FEATURED = { "kills", "damage", "bestLife", "longestLife" }
+local HIGHLIGHTS = {
+	"rank",
+	"busiestMinute",
+	"multikill",
+	"clutchKills",
+	"revengeKills",
+	"posthumousKills",
+	"mineKills",
+	"coverDestroyed",
+	"pickups",
+}
 local LABELS: { [string]: string } = {
 	kills = "Kills",
 	damage = "Damage dealt",
 	bestLife = "Best spree",
 	longestLife = "Longest life",
+	rank = "Top rank",
+	busiestMinute = "Busiest minute",
+	multikill = "Best multikill",
+	clutchKills = "Clutch kills",
+	revengeKills = "Revenge kills",
+	posthumousKills = "Grave kills",
+	mineKills = "Mine kills",
+	coverDestroyed = "Cover razed",
+	pickups = "Pickups",
 }
 
 -- Accuracy worth lighting (`STANDOUT_ACCURACY`, `STANDOUT_SHOTS`) and a spree worth
@@ -188,7 +209,7 @@ function BattleReport.compareBests(
 	local improved = {}
 	local count = 0
 	if saved then
-		for _, metric in BattleReport.FEATURED do
+		for metric in LABELS do
 			local previous = saved[metric]
 			if previous and previous >= 0 then
 				local value = stats[metric] or 0
@@ -307,6 +328,89 @@ function BattleReport.note(
 	end
 	return string.format("%d NEW PERSONAL BEST%s", improved, if improved == 1 then "" else "S"),
 		string.format("on %s · %s", mapName, difficulty)
+end
+
+-- Highlights (battle_report.rs `details`) and feats (round_recap.rs `combat_feats`).
+local MAX_DETAILS = 3
+local MAX_FEATS = 3
+local NOTABLE_MULTIKILL = 3
+
+export type Detail = { label: string, value: string, record: boolean }
+export type Feat = { title: string, detail: string }
+
+-- A personal best gives even a quiet metric a line, ahead of the other highlights.
+function BattleReport.details(stats: Stats, improved: { [string]: boolean }): { Detail }
+	local details: { Detail } = {}
+	for _, records in { true, false } do
+		for _, metric in HIGHLIGHTS do
+			local value = stats[metric] or 0
+			local record = improved[metric] == true
+			local notable = metric ~= "busiestMinute"
+				and metric ~= "pickups"
+				and (metric ~= "multikill" or value >= NOTABLE_MULTIKILL)
+			if record == records and value > 0 and (record or notable) then
+				table.insert(details, {
+					label = LABELS[metric],
+					value = if metric == "rank"
+						then Config.Ranks[math.min(value + 1, #Config.Ranks)].name
+						else BattleReport.thousands(value),
+					record = record,
+				})
+				if #details == MAX_DETAILS then
+					return details
+				end
+			end
+		end
+	end
+	return details
+end
+
+-- The same priority, thresholds and singulars as the web game's gold slips.
+function BattleReport.feats(stats: Stats, shots: number, hits: number): { Feat }
+	local feats: { Feat } = {}
+	local function add(title: string, detail: string)
+		if #feats < MAX_FEATS then
+			table.insert(feats, { title = title, detail = detail })
+		end
+	end
+	if (stats.multikill or 0) >= NOTABLE_MULTIKILL then
+		add("ONE-TANK ARMY", `{stats.multikill} kills in five seconds`)
+	end
+	if (stats.clutchKills or 0) >= 2 then
+		add("TOO ANGRY TO DIE", `{stats.clutchKills} kills at 25% hull or less`)
+	end
+	if (stats.posthumousKills or 0) > 0 then
+		add(
+			"DEAD BUT DANGEROUS",
+			BattleReport.countLine(stats.posthumousKills, "kill")
+				.. " from a previous life's ordnance"
+		)
+	end
+	if (stats.mineKills or 0) >= 2 then
+		add("MIND YOUR STEP", `{stats.mineKills} mine-blast kills`)
+	end
+	if (stats.revengeKills or 0) > 0 then
+		add("NOTHING PERSONAL", BattleReport.countLine(stats.revengeKills, "score") .. " settled")
+	end
+	if (stats.coverDestroyed or 0) >= 10 then
+		add("URBAN REDEVELOPMENT", `{stats.coverDestroyed} pieces of cover demolished`)
+	end
+	if shots >= 20 and hits / shots >= 0.65 then
+		add(
+			"SURGICAL STRIKES",
+			`{jsRound(hits / shots * 100)}% direct hit rate across {shots} projectiles`
+		)
+	end
+	if (stats.longestLife or 0) >= 180 then
+		add("HARD TO KILL", BattleReport.duration(stats.longestLife) .. " without getting wrecked")
+	end
+	if (stats.busiestMinute or 0) >= 5 then
+		add("RUSH HOUR", `{stats.busiestMinute} kills in your busiest minute`)
+	end
+	if stats.rank == 3 then
+		add("LOCAL LEGEND", "Reached Heroic rank")
+	end
+	return feats
 end
 
 -- The boards ---------------------------------------------------------------------------

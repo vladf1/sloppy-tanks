@@ -25,6 +25,12 @@ local SLOT_WIDTH = 36
 local SELECTED_SLOT_WIDTH = 100
 local SLOT_GAP = 4
 local SLOT_RADIUS = 8
+-- ui/hud.rs TouchPanel: the status line and a thumb-sized rack below it.
+-- The mine lives by the fire stick. The gap between the sticks scales the plate.
+local TOUCH_RACK_WIDTH = 380
+local TOUCH_KEY_HEIGHT = 54
+local TOUCH_PANEL = Vector2.new(TOUCH_RACK_WIDTH + 23, 108)
+HudPanel.MIN_GAP_SHARE = 0.75 -- hud.rs MIN_PANEL_GAP_SHARE
 local MINE_WIDTH = 42
 local CONTENT_HEIGHT = 65.4
 local PADDING = { 14, 10, 11, 10 }
@@ -89,6 +95,7 @@ export type PanelState = {
 	selected: string,
 	ammo: { [string]: number },
 	mineCooldown: number,
+	panelSpan: number?, -- width between the drive stick and mine button
 	effects: { Effect },
 	playing: boolean,
 	now: number,
@@ -134,7 +141,7 @@ end
 -- The cockpit's hull compass in its segment `height` tall: a top-down hull turned against
 -- the turret's straight up, with the key back to the overhead view at its foot. Returns
 -- a function that turns the hull to an angle and places the dial for the input in use.
-local function compassDial(parent: Instance, height: number): (number) -> ()
+function HudPanel.compassDial(parent: Instance, height: number): (number) -> ()
 	-- The dial's pieces sit about its middle, a point that moves with `place`.
 	local dial = create("Frame", {
 		BackgroundTransparency = 1,
@@ -222,13 +229,16 @@ local function compassDial(parent: Instance, height: number): (number) -> ()
 end
 
 -- The rack's slots, rebuilt when what they show changes.
-local function buildRack(rack: Frame, state: PanelState)
+local function buildRack(rack: Frame, state: PanelState, touch: boolean)
 	for _, child in rack:GetChildren() do
 		if child.Name ~= "Channel" then
 			child:Destroy()
 		end
 	end
-	local height = CONTENT_HEIGHT
+	local height = rack.Size.Y.Offset
+	local slotWidth = if touch
+		then (TOUCH_RACK_WIDTH - SELECTED_SLOT_WIDTH) / (#Config.AmmoOrder - 1) - SLOT_GAP
+		else SLOT_WIDTH
 	local x = 0
 	for index, weapon in Config.AmmoOrder do
 		local stats = Config.Weapons[weapon]
@@ -236,7 +246,7 @@ local function buildRack(rack: Frame, state: PanelState)
 		local selected = weapon == state.selected
 		local count: number? = if weapon == "Standard" then nil else (state.ammo[weapon] or 0)
 		local available = selected or count == nil or (count :: number) > 0
-		local width = if selected then SELECTED_SLOT_WIDTH else SLOT_WIDTH
+		local width = if selected then SELECTED_SLOT_WIDTH else slotWidth
 		local slot = create("Frame", {
 			Name = weapon,
 			BackgroundTransparency = 1,
@@ -348,6 +358,9 @@ local function buildRack(rack: Frame, state: PanelState)
 					Text = stats.label,
 					Parent = slot,
 				})
+			elseif touch then
+				HudIcons.make(slot, weapon:lower(), Vector2.new(width / 2, 19), 22, color)
+				countMark(slot, Vector2.new(width / 2, height - 13), 0.5, count, 16, HudKit.TEXT)
 			else
 				-- The key at the top, the icon and the count under it.
 				local key =
@@ -534,8 +547,9 @@ export type Panel = {
 	notice: (string, number) -> (),
 }
 
-function HudPanel.build(parent: Instance): Panel
-	local size = HudPanel.SIZE
+function HudPanel.build(parent: Instance, tablet: boolean?): Panel
+	local touch = tablet == true
+	local size = if touch then TOUCH_PANEL else HudPanel.SIZE
 	local frame = create("Frame", {
 		Name = "TankPanel",
 		AnchorPoint = Vector2.new(0, 1),
@@ -559,18 +573,23 @@ function HudPanel.build(parent: Instance): Panel
 		Visible = false,
 		Parent = frame,
 	})
-	local turnCompass = compassDial(compass, size.Y)
+	local turnCompass = HudPanel.compassDial(compass, size.Y)
 	local left, top = PADDING[1], PADDING[2]
+	local readoutLeft = if touch then left + 148 else left
+	local readoutSize = if touch then 26 else READOUT_SIZE
 
 	-- A slow red pulse behind the hull's status while it is critical.
 	local critical =
 		HudKit.rect(frame, left - 5, top - 5, STATUS_WIDTH + 10, INNER.Y + 10, hex(0xff3b4a), 0, 8)
+	if touch then
+		critical.Size = UDim2.fromOffset(TOUCH_RACK_WIDTH + 10, 36)
+	end
 	critical.Visible = false
 
 	-- The tank's name and its rank's pill after it.
 	local label = create("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(left, top - 1),
+		Position = UDim2.fromOffset(left, if touch then 16 else top - 1),
 		Size = UDim2.fromOffset(STATUS_WIDTH + 30, 17),
 		Parent = frame,
 	}, {
@@ -621,11 +640,11 @@ function HudPanel.build(parent: Instance): Panel
 	})
 
 	-- The hull readout: the icon in the ramp's colour, the number and the maximum.
-	local middle = top + 36
+	local middle = if touch then 22 else top + 36
 	local hullIcon = HudIcons.make(
 		frame,
 		"hull",
-		Vector2.new(left + 10, middle - READOUT_ICON_RISE),
+		Vector2.new(readoutLeft + 10, middle - READOUT_ICON_RISE),
 		20,
 		HudKit.HEALTHY
 	)
@@ -634,13 +653,13 @@ function HudPanel.build(parent: Instance): Panel
 	-- puts both on one baseline; the maximum starts `READOUT_MAX_GAP` past the number's
 	-- end. Fixed boxes, bottom-aligned, so HudKit's fit stands the type on the original's
 	-- baseline (a box sized to its text would ignore that padding and ride up).
-	local numberLeft = left + READOUT_NUMBER_LEFT
+	local numberLeft = readoutLeft + READOUT_NUMBER_LEFT
 	local number = HudKit.shadowed({
 		AnchorPoint = Vector2.new(0, 1),
 		Position = UDim2.fromOffset(numberLeft, middle + READOUT_NUMBER_DROP),
 		Size = UDim2.fromOffset(READOUT_BOX.X, READOUT_BOX.Y),
 		FontFace = HudKit.DISPLAY,
-		TextSize = READOUT_SIZE,
+		TextSize = readoutSize,
 		TextColor3 = HudKit.WHITE,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Bottom,
@@ -674,15 +693,24 @@ function HudPanel.build(parent: Instance): Panel
 		if not measuring[text] then
 			measuring[text] = true
 			task.spawn(function()
-				numberWidths[text] = HudKit.textWidth(text, HudKit.DISPLAY, READOUT_SIZE)
+				numberWidths[text] = HudKit.textWidth(text, HudKit.DISPLAY, readoutSize)
 			end)
 		end
 		return numberWidths[text] or number.TextBounds.X
 	end
 
 	-- The segmented hull bar: the fill drops at once; a ghost trails it to show the chunk.
-	local barTop = top + INNER.Y - 9
-	local bar = HudKit.rect(frame, left, barTop, STATUS_WIDTH, 9, hex(0x030913), 1, 3)
+	local barTop = if touch then 20 else top + INNER.Y - 9
+	local bar = HudKit.rect(
+		frame,
+		if touch then left + 280 else left,
+		barTop,
+		if touch then TOUCH_RACK_WIDTH - 280 else STATUS_WIDTH,
+		9,
+		hex(0x030913),
+		1,
+		3
+	)
 	local ghost = HudKit.rect(bar, 0, 0, STATUS_WIDTH, 9, HudKit.WHITE, 0.22, 3)
 	local fillGlow = create("Frame", {
 		BackgroundColor3 = HudKit.HEALTHY,
@@ -709,16 +737,20 @@ function HudPanel.build(parent: Instance): Panel
 	end
 
 	-- Hairlines between the status column, the rack and the mine socket.
-	local rackLeft = left + STATUS_WIDTH + 20
+	local rackLeft = if touch then left else left + STATUS_WIDTH + 20
 	local mineLeft = rackLeft + RACK_WIDTH + 20
-	HudKit.rect(frame, rackLeft - 10, top, 1, INNER.Y, HudKit.WHITE, 0.09)
-	HudKit.rect(frame, mineLeft - 10, top, 1, INNER.Y, HudKit.WHITE, 0.09)
+	if not touch then
+		HudKit.rect(frame, rackLeft - 10, top, 1, INNER.Y, HudKit.WHITE, 0.09)
+		HudKit.rect(frame, mineLeft - 10, top, 1, INNER.Y, HudKit.WHITE, 0.09)
+	end
 
 	local rack = create("Frame", {
 		Name = "Rack",
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(rackLeft, top),
-		Size = UDim2.fromOffset(RACK_WIDTH, INNER.Y),
+		Position = UDim2.fromOffset(rackLeft, if touch then size.Y - 9 - TOUCH_KEY_HEIGHT else top),
+		Size = if touch
+			then UDim2.fromOffset(TOUCH_RACK_WIDTH, TOUCH_KEY_HEIGHT)
+			else UDim2.fromOffset(RACK_WIDTH, INNER.Y),
 		Parent = frame,
 	})
 	create("Frame", {
@@ -733,6 +765,7 @@ function HudPanel.build(parent: Instance): Panel
 	-- The mine socket: armed, or a dial that refills while the seconds count down.
 	local socket = create("Frame", {
 		Name = "Mine",
+		Visible = not touch,
 		BackgroundColor3 = hex(0x081427),
 		Position = UDim2.fromOffset(mineLeft, top),
 		Size = UDim2.fromOffset(MINE_WIDTH, INNER.Y),
@@ -855,6 +888,13 @@ function HudPanel.build(parent: Instance): Panel
 	local shown: { [string]: any } = {}
 	local function update(state: PanelState)
 		local cockpit = state.compass ~= nil
+		-- Leave the panel between the sticks when the compass alone would
+		-- move it up into the middle of the arena (ui/hud.rs tank_panel).
+		if touch and cockpit and state.panelSpan then
+			local span = state.panelSpan
+			cockpit = span >= cockpitSize.X * HudPanel.MIN_GAP_SHARE
+				or span < size.X * HudPanel.MIN_GAP_SHARE
+		end
 		if shown.cockpit ~= cockpit then
 			shown.cockpit = cockpit
 			plate.Visible = not cockpit
@@ -958,7 +998,7 @@ function HudPanel.build(parent: Instance): Panel
 		local signature = rackSignature(state)
 		if shown.rack ~= signature then
 			shown.rack = signature
-			buildRack(rack, state)
+			buildRack(rack, state, touch)
 		end
 
 		local total = Config.Mine.cooldownSeconds

@@ -90,7 +90,21 @@ local currentId = Layout.order[1]
 local joinOrder: { [Player]: number } = {}
 local joinCount = 0
 local pickedId: string? = nil
-local roundStartedAt = os.clock()
+-- A fresh room has a fully built field behind Battle Setup, but its bots, spawn
+-- protection and round clock only start with the first GO. Late joins and tank
+-- changes must never stop or rewind a live battle.
+local roundStartedAt: number? = nil
+
+function Match.deploy()
+	if not roundStartedAt then
+		roundStartedAt = os.clock()
+	end
+end
+
+function Match.awaitingDeployment(): boolean
+	return roundStartedAt == nil
+end
+
 -- A host's pick restarts the round on it at once while the round is this young, or when
 -- the host has the room to themself; otherwise it waits for the round to end, so a fight
 -- other players are in is never cut short.
@@ -345,6 +359,7 @@ function Match.chooseVehicle(player: Player, vehicle: string)
 		})
 		player.Team = robloxTeams[team]
 		balanceBots()
+		Match.deploy()
 		return
 	end
 	if tank.alive then
@@ -377,7 +392,8 @@ local function finish(winner: number?)
 			vehicle = tank.vehicle,
 			kills = tank.kills,
 			deaths = tank.deaths,
-			damage = math.floor(tank.damageDealt),
+			damage = BattleReport.jsRound(tank.damageDealt),
+			highlights = if tank.player then tank.record.stats else nil,
 			bestSpree = tank.bestLifeKills,
 			longestLife = BattleReport.longestLife(
 				tank.longestLife,
@@ -408,7 +424,9 @@ end
 local function startRound(mapId: string)
 	currentId = mapId
 	pickedId = nil
-	roundStartedAt = os.clock()
+	if roundStartedAt then
+		roundStartedAt = os.clock()
+	end
 	scores = { 0, 0 }
 	timeLeft = Config.Match.roundTime
 	overtime = false
@@ -517,7 +535,7 @@ function Match.pickMap(player: Player, id: string)
 	end
 	pickedId = if id == currentId then nil else id
 	local alone = #Players:GetPlayers() <= 1
-	local young = os.clock() - roundStartedAt < RESTART_GRACE_SECONDS
+	local young = not roundStartedAt or os.clock() - roundStartedAt < RESTART_GRACE_SECONDS
 	if pickedId and phase == "playing" and (alone or young) and not forcedLevel() then
 		startRound(pickedId)
 	else

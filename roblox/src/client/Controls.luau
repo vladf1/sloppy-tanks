@@ -1,3 +1,4 @@
+--!strict
 -- Player input as one reading per frame: the drive direction in world X/Z, the turret's
 -- world yaw and the fire button. The camera looks north-up (screen up is world -Z), so a
 -- screen direction maps straight onto the ground. One-shot actions (mines, ammo) go out
@@ -7,8 +8,7 @@
 -- click or F drops a mine, 1-5 pick ammunition, Q / E / the wheel cycle it, Shift + wheel
 -- zooms, V toggles first person. Gamepad: left stick drives, right stick aims, R2 fires,
 -- L2 mines, L1 / R1 cycle, Y toggles first person. Touch (unless Settings turns it off):
--- the left third is a drive stick; touching the field elsewhere aims and fires; the
--- HUD's zoom pair zooms.
+-- the corner sticks drive and aim. A finger on the field aims and fires directly.
 --
 -- In first person (FirstPerson.luau) the drive turns with the view, the locked mouse's
 -- travel turns it (Camera.luau reads that), and so do a finger dragged across the field,
@@ -23,6 +23,9 @@ local UserInputService = game:GetService("UserInputService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 
+local TouchInput = require(Shared.TouchInput)
+local TouchAim = require(Shared.TouchAim)
+local AimGuide = require(script.Parent.AimGuide)
 local FirstPerson = require(script.Parent.FirstPerson)
 
 local Controls = {}
@@ -31,15 +34,20 @@ Controls.onZoom = nil :: ((number) -> ())?
 Controls.onToggleView = nil :: (() -> ())?
 -- The overhead camera's pose while the drawn camera is in or flying to the turret.
 Controls.overheadView = nil :: CFrame?
--- (center, knob) in screen pixels while a touch drive stick is held, for the HUD.
-Controls.stick = nil :: { center: Vector2, knob: Vector2 }?
+Controls.drive = nil :: TouchInput.Finger?
+Controls.fire = nil :: TouchInput.Finger?
+Controls.path = nil :: TouchAim.Path?
+Controls.learned = false
+local layout: TouchInput.Layout? = nil
+local shot: TouchInput.Shot? = nil
+local fireTouch: InputObject? = nil
+local mouseLast = false
 
 -- Settings' Touch controls (touch.rs `plays_by_touch`): "auto" plays by touch once a
 -- finger lands, "on" always offers the touch layout, "off" leaves touches on the arena
 -- alone. A touch-only device always plays by touch, whatever the setting.
 Controls.touchMode = "auto"
 
-local STICK_RADIUS = 70
 local GAMEPAD_DEADZONE = 0.2
 
 local held: { [Enum.KeyCode]: boolean } = {}
@@ -48,7 +56,6 @@ local gamepadFiring = false
 local gamepadAim: Vector2? = nil
 local gamepadMove = Vector2.zero
 local stickTouch: InputObject? = nil
-local stickCenter = Vector2.zero
 local stickVector = Vector2.zero
 local aimTouch: InputObject? = nil
 local usingTouch = false
@@ -84,17 +91,35 @@ local AMMO_KEYS = {
 	[Enum.KeyCode.Five] = "Piercing",
 }
 
+local function clearTouch()
+	stickTouch = nil
+	stickVector = Vector2.zero
+	Controls.drive = nil
+	Controls.fire = nil
+	Controls.path = nil
+	fireTouch = nil
+	aimTouch = nil
+	shot = nil
+	lookPixels = 0
+	AimGuide.clear()
+end
+
+-- Hidden sticks never claim the arena. A wreck or a screen rotation releases
+-- existing fingers too, even if they never move again.
+function Controls.setLayout(nextLayout: TouchInput.Layout?)
+	if nextLayout ~= layout then
+		clearTouch()
+		layout = nextLayout
+	end
+end
+
 function Controls.release()
 	table.clear(held)
 	mouseFiring = false
 	gamepadFiring = false
 	gamepadMove = Vector2.zero
 	gamepadAim = nil
-	stickTouch = nil
-	stickVector = Vector2.zero
-	Controls.stick = nil
-	aimTouch = nil
-	lookPixels = 0
+	clearTouch()
 	gamepadTurn = 0
 end
 
@@ -130,12 +155,18 @@ function Controls.setTouchMode(mode: string)
 	Controls.touchMode = mode
 	if touchOff() then
 		usingTouch = false
-		stickTouch = nil
-		stickVector = Vector2.zero
-		Controls.stick = nil
-		aimTouch = nil
+		clearTouch()
 	end
 end
+
+-- InputObject coordinates start below the top bar. The HUD draws in the
+-- viewport's device-safe area, ignoring that bar.
+local function touchPoint(input: InputObject): Vector2
+	return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
+end
+
+-- The default avatar joystick must not eat the first finger on DRIVE.
+GuiService.TouchControlsEnabled = false
 
 UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
 	if input.UserInputType == Enum.UserInputType.Touch then
@@ -143,19 +174,30 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			return
 		end
 		usingTouch = true
-		if processed then
+		gamepadAim = nil
+		mouseLast = false
+		local area = layout
+		if processed or not area or GuiService.MenuIsOpen then
 			return
 		end
-		local position = Vector2.new(input.Position.X, input.Position.Y)
-		local viewport = workspace.CurrentCamera.ViewportSize
-		if position.X < viewport.X * 0.35 and not stickTouch then
-			stickTouch = input
-			stickCenter = position
-			stickVector = Vector2.zero
-			Controls.stick = { center = stickCenter, knob = stickCenter }
+		local position = touchPoint(input)
+		local control = TouchInput.hit(area, position)
+		if control == "drive" then
+			if not stickTouch then
+				stickTouch = input
+				Controls.drive = TouchInput.begin(area.drive, position, os.clock())
+				stickVector = TouchInput.drive(Controls.drive)
+			end
+		elseif control == "fire" then
+			if not fireTouch then
+				fireTouch = input
+				Controls.fire = TouchInput.begin(area.fire, position, os.clock())
+				Controls.learned = true
+			end
 		elseif not aimTouch then
 			aimTouch = input
-			aimTouchX = position.X
+			aimTouchX = input.Position.X
+			Controls.learned = true
 		end
 		return
 	end
@@ -163,11 +205,15 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		return
 	end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		mouseLast = true
+		gamepadAim = nil
 		mouseFiring = true
 	elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 		command({ kind = "mine" })
-	elseif input.KeyCode ~= Enum.KeyCode.Unknown then
-		held[input.KeyCode] = true
+	else
+		if KEY_DIRECTIONS[input.KeyCode] then
+			held[input.KeyCode] = true
+		end
 		local ammo = AMMO_KEYS[input.KeyCode]
 		if ammo then
 			command({ kind = "ammo", weapon = ammo })
@@ -193,10 +239,17 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 	elseif input == stickTouch then
 		stickTouch = nil
 		stickVector = Vector2.zero
-		Controls.stick = nil
+		Controls.drive = nil
+	elseif input == fireTouch then
+		local fire = Controls.fire
+		shot = if fire and input.UserInputState == Enum.UserInputState.End
+			then TouchInput.lift(fire, os.clock())
+			else nil
+		Controls.fire = nil
+		fireTouch = nil
 	elseif input == aimTouch then
 		aimTouch = nil
-	elseif input.KeyCode ~= Enum.KeyCode.Unknown then
+	else
 		held[input.KeyCode] = nil
 		if input.KeyCode == Enum.KeyCode.ButtonR2 then
 			gamepadFiring = false
@@ -205,13 +258,19 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 end)
 
 UserInputService.InputChanged:Connect(function(input: InputObject, processed: boolean)
-	if input == stickTouch then
-		local offset = Vector2.new(input.Position.X, input.Position.Y) - stickCenter
-		if offset.Magnitude > STICK_RADIUS then
-			offset = offset.Unit * STICK_RADIUS
-		end
-		stickVector = offset / STICK_RADIUS
-		Controls.stick = { center = stickCenter, knob = stickCenter + offset }
+	if input == stickTouch and Controls.drive then
+		TouchInput.move(Controls.drive, touchPoint(input))
+		stickVector = TouchInput.drive(Controls.drive)
+	elseif input == fireTouch and Controls.fire then
+		TouchInput.move(Controls.fire, touchPoint(input))
+	elseif
+		input.UserInputType == Enum.UserInputType.MouseMovement
+		and input.Delta.Magnitude > 0
+		and not touchOnly()
+		and not (stickTouch or fireTouch or aimTouch)
+	then
+		mouseLast = true
+		gamepadAim = nil
 	elseif input == aimTouch then
 		lookPixels += input.Position.X - aimTouchX
 		aimTouchX = input.Position.X
@@ -259,7 +318,7 @@ local function groundPoint(camera: Camera, screen: Vector2, gui: boolean): Vecto
 	else
 		ray = camera:ViewportPointToRay(screen.X, screen.Y)
 	end
-	local height = Config.Combat.shellHeight
+	local height = Config.Camera.aimPlaneHeight
 	if math.abs(ray.Direction.Y) < 1e-4 then
 		return nil
 	end
@@ -272,7 +331,7 @@ end
 
 export type Reading = { move: Vector2, aim: number?, firing: boolean }
 
-function Controls.read(tankPosition: Vector3?, camera: Camera): Reading
+function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local move = Vector2.zero
 	for key, direction in KEY_DIRECTIONS do
 		if held[key] then
@@ -291,31 +350,57 @@ function Controls.read(tankPosition: Vector3?, camera: Camera): Reading
 	end
 
 	local aim: number? = nil
-	if tankPosition then
-		local screen: Vector2? = nil
-		local gui = false
+	local hull = tank and tank.PrimaryPart
+	local trigger, knob = TouchInput.fire(Controls.fire, shot, os.clock(), FirstPerson.enabled)
+	local touchAims = layout and not mouseLast and not gamepadAim and not FirstPerson.enabled
+	if tank and hull and touchAims then
+		local pointer: number? = nil
+		local manual: number? = nil
+		local pos = hull.Position
 		if aimTouch then
-			screen = Vector2.new(aimTouch.Position.X, aimTouch.Position.Y)
-			gui = true
-		elseif not usingTouch and not gamepadAim then
-			screen = UserInputService:GetMouseLocation()
+			local at = aimTouch.Position
+			local ground = groundPoint(camera, Vector2.new(at.X, at.Y), true)
+			if ground then
+				pointer = math.atan2(ground.X - pos.X, ground.Z - pos.Z)
+			end
+		elseif knob then
+			-- aim_assist.rs stick_bearing: a drag is in screen space. Project
+			-- from the tank to account for the camera's foreshortening.
+			local at = AimGuide.project(
+				camera,
+				Controls.overheadView,
+				Vector3.new(pos.X, Config.Camera.aimPlaneHeight, pos.Z)
+			)
+			local ground = groundPoint(camera, Vector2.new(at.X, at.Y) + knob.Unit, false)
+			if ground then
+				manual = math.atan2(ground.X - pos.X, ground.Z - pos.Z)
+			end
 		end
-		if screen then
-			local point = groundPoint(camera, screen, gui)
-			if point then
-				local offset = point - tankPosition
+		aim, Controls.path =
+			AimGuide.update(tank, camera, Controls.overheadView, previous, pointer, manual)
+		-- page.rs touch_fires: while the line is hot, fire as the gun reloads.
+		trigger = trigger or (Controls.path ~= nil and Controls.path.hot)
+	else
+		if Controls.path then
+			Controls.path = nil
+			AimGuide.clear()
+		end
+		if gamepadAim then
+			aim = math.atan2(gamepadAim.X, gamepadAim.Y)
+		elseif hull and not FirstPerson.enabled then
+			local ground = groundPoint(camera, UserInputService:GetMouseLocation(), false)
+			if ground then
+				local offset = ground - hull.Position
 				if Vector2.new(offset.X, offset.Z).Magnitude > 0.5 then
 					aim = math.atan2(offset.X, offset.Z)
 				end
 			end
-		elseif gamepadAim then
-			aim = math.atan2(gamepadAim.X, gamepadAim.Y)
 		end
 	end
 	return {
 		move = move,
 		aim = aim,
-		firing = mouseFiring or gamepadFiring or aimTouch ~= nil,
+		firing = mouseFiring or gamepadFiring or aimTouch ~= nil or trigger,
 	}
 end
 
@@ -341,7 +426,19 @@ function Controls.touchEnabled(): boolean
 	elseif Controls.touchMode == "off" then
 		return false
 	end
+	-- A phone can have a hardware keyboard (including the Studio emulator).
+	-- Show its setup before the first tap so the tapped card cannot move.
+	local camera = workspace.CurrentCamera
 	return usingTouch
+		or (
+			UserInputService.TouchEnabled
+			and camera ~= nil
+			and TouchInput.phone(camera.ViewportSize)
+		)
+end
+
+function Controls.phone(size: Vector2): boolean
+	return Controls.touchEnabled() and TouchInput.phone(size)
 end
 
 return Controls

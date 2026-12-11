@@ -197,6 +197,7 @@ local function collect(tank: Tanks.Tank, supply: Supply)
 	elseif kind == "Laser" then
 		tank.laser = duration
 	end
+	tank.record.stats.pickups += 1
 	supply.available = false
 	supply.cooldown = if kind == "Laser"
 		then Config.LaserDefense.respawn

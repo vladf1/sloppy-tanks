@@ -20,6 +20,7 @@ end
 
 Config.Match = {
 	roundTime = GameData.match.roundTime,
+	inputLeaseSeconds = GameData.match.inputLeaseSeconds,
 	scoreLimit = GameData.match.scoreLimit,
 	teamSize = GameData.maps.Village.teamSize,
 	respawnSeconds = GameData.match.respawnSeconds,
@@ -235,6 +236,8 @@ end
 -- seconds and radians, as in crates/render/src/presentation/view_settings.rs `CAMERA`
 -- and `CAMERA_FEEL` and camera_rig.rs; Camera.luau converts with M.
 Config.Camera = {
+	aimPlaneHeight = GameData.camera.aimPlaneHeight * M,
+	reticleHeight = GameData.camera.reticleHeight * M,
 	-- Vertical field of view in degrees (`CAMERA.field_of_view`; the original's
 	-- PerspectiveCamera takes it as fov_y, like Roblox's Camera.FieldOfView).
 	fieldOfView = GameData.camera.fieldOfView,
@@ -345,5 +348,15 @@ Config.FirstPerson = {
 	fullSpeed = GameData.cameraFeel.fullSpeed,
 	swayRate = GameData.cameraFeel.swayRate,
 }
+
+-- app.rs starting_zoom: a phone needs more of the field, especially upright.
+local PHONE_ZOOM = 40
+
+function Config.startingZoom(phone: boolean, size: Vector2): number
+	if not phone then
+		return Config.Camera.zoom
+	end
+	return if size.Y > size.X then Config.Camera.maxZoom else PHONE_ZOOM
+end
 
 return Config

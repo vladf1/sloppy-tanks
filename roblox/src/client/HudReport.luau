@@ -2,7 +2,7 @@
 -- The battle report (crates/desktop/src/ui/recap.rs `results`), laid out from the words
 -- BattleReport chooses (crates/web/src/battle_report.rs): the angled banner with the mode
 -- and map, the outcome and its sentence and the score plates; the viewer's round, the
--- kills beside their tank over the stat tiles with the standout lit; the team boards
+-- feats, kills beside their tank, stat tiles with the standout lit and highlights; the boards
 -- with the MVP and the viewer's row; PLAY AGAIN and BATTLE SETUP.
 --
 -- The desktop layout at 1080 points (`RESULTS_WIDTH`), tighter on a short screen like
@@ -75,6 +75,7 @@ export type ResultRow = {
 	longestLife: number?,
 	shots: number?,
 	hits: number?,
+	highlights: BattleReport.Stats?,
 }
 
 -- Match.luau `finish`'s RoundOver payload.
@@ -318,11 +319,98 @@ type Body = {
 	viewer: ResultRow?,
 	team: number,
 	tiles: { BattleReport.Tile },
+	feats: { BattleReport.Feat },
+	details: { BattleReport.Detail },
 	progress: BattleReport.Progress,
 	noteRecord: string?,
 	noteText: string?,
 	compact: boolean,
 }
+
+-- Gold slips above the hero, wrapping as a row (recap.rs recap_body). Measure one
+-- pattern per digit count so each new score doesn't grow the text cache.
+local function featSlips(parent: Instance, origin: Vector2, width: number, body: Body): number
+	if #body.feats == 0 then
+		return origin.Y
+	end
+	local height = if body.compact then 39 else 43
+	local x, y = origin.X, origin.Y
+	local gold = hex(0xffda78)
+	for _, feat in body.feats do
+		local titleWidth = Parts.textWidth(feat.title, HudKit.BOLD, 11.5) + (#feat.title - 1) * 0.8
+		local pattern = string.gsub(feat.detail, "%d", "0")
+		local detailWidth = Parts.textWidth(pattern, HudKit.REGULAR, 11.5)
+		local w = math.min(width, math.max(titleWidth + 16, detailWidth) + 20)
+		if x > origin.X and x + w > origin.X + width then
+			x = origin.X
+			y += height + 6
+		end
+		local chip = HudKit.rect(parent, x, y, w, height, gold, 1, 8)
+		HudKit.vgradient({ { 0, HudKit.WHITE } }, { { 0, 0.15 }, { 1, 0.05 } }).Parent = chip
+		local _, edge = Parts.innerRing(chip, 8)
+		edge(1, gold, 0.4)
+		local top = if body.compact then 4 else 6
+		HudArt.icon(chip, "star", Vector2.new(16, top + 7), 11.5, gold)
+		local title, setTitle = Parts.letters(chip, HudKit.BOLD, 11.5, gold, 0.8, 14)
+		title.Position = UDim2.fromOffset(26, top)
+		setTitle(feat.title)
+		HudKit.label({
+			Position = UDim2.fromOffset(10, top + 15.5),
+			Size = UDim2.fromOffset(w - 20, 14),
+			FontFace = HudKit.REGULAR,
+			TextSize = 11.5,
+			TextColor3 = hex(0xe6dcc0),
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Text = feat.detail,
+			Parent = chip,
+		})
+		x += w + 6
+	end
+	return y + height + (if body.compact then 8 else 10)
+end
+
+local DETAIL_GAP = 10
+local DETAIL_HEIGHT = 46
+
+-- The strip under the tiles. In each cell the personal-best star and value centre
+-- together, so a longer rank name leaves the same space on both sides.
+local function highlights(
+	parent: Instance,
+	x: number,
+	y: number,
+	width: number,
+	details: { BattleReport.Detail }
+)
+	local strip = HudKit.rect(parent, x, y, width, DETAIL_HEIGHT, hex(0x060f1f), 0.9, 10)
+	local cellWidth = (width + 1) / #details
+	for index, detail in details do
+		local left = (index - 1) * cellWidth
+		if index > 1 then
+			HudKit.rect(strip, left - 1, 0, 1, DETAIL_HEIGHT, hex(0x9fd0ff), 0.08)
+		end
+		local center = left + (cellWidth - 1) / 2
+		local label, setLabel = Parts.letters(strip, HudKit.BOLD, 11, hex(0xa6c4d8), 1, 14)
+		label.AnchorPoint = Vector2.new(0.5, 0.5)
+		label.Position = UDim2.fromOffset(center, 14)
+		setLabel(string.upper(detail.label))
+		local value, setValue = Parts.letters(
+			strip,
+			HudKit.DISPLAY,
+			19,
+			if detail.record then HudKit.GOLD_HOT else HudKit.WHITE,
+			0.4,
+			24
+		)
+		value.AnchorPoint = Vector2.new(0.5, 0.5)
+		value.Position = UDim2.fromOffset(center, 32)
+		setValue(string.upper(detail.value))
+		if detail.record then
+			local mark = HudKit.rect(value, 0, 0, 15.6, 24, HudKit.WHITE, 0)
+			mark.LayoutOrder = -1
+			HudArt.icon(mark, "star", Vector2.new(6, 12), 12, HudKit.GOLD)
+		end
+	end
+end
 
 -- The viewer's part of the report (`recap_body`) from `origin`, `width` wide, its hero
 -- tile grown so the part is at least `fill` tall; returns the height used.
@@ -334,11 +422,14 @@ local function recapBody(
 	body: Body
 ): number
 	local compact = body.compact
-	local y = origin.Y
+	local y = featSlips(parent, origin, width, body)
 	-- The hero tile takes what the part has to grow; under it the tiles and the note keep
 	-- their own heights.
 	local tileHeight = if compact then 78 else 83
-	local below = TILE_GAP + tileHeight + (if body.noteText then 28 else 0)
+	local below = TILE_GAP
+		+ tileHeight
+		+ (if body.noteText then 28 else 0)
+		+ (if #body.details > 0 then DETAIL_GAP + DETAIL_HEIGHT else 0)
 	local numberSize = if compact then 58 else 84
 	-- The measure takes a line of its own under the count: beside the tank's 270 points
 	-- the tile never has room for it after KILLS (`HeroLines::inline`).
@@ -349,8 +440,11 @@ local function recapBody(
 	local meter = if progress.record then nil else progress.meter
 	local measureHeight = 4 + (if meter then 12 else 0) + 15.6
 	local linesHeight = countLine + 4 + measureHeight
-	local heroHeight =
-		math.max(if compact then 88 else 104, 2 + 2 * padding + linesHeight, fill - below)
+	local heroHeight = math.max(
+		if compact then 88 else 104,
+		2 + 2 * padding + linesHeight,
+		fill - (y - origin.Y) - below
+	)
 	local heroX = origin.X
 	glass(parent, heroX, y, width, heroHeight, hex(0x172b4a), hex(0x0a162c), HudKit.GOLD, 0.33)
 	local wash = create("CanvasGroup", {
@@ -540,6 +634,11 @@ local function recapBody(
 	local rows = math.max(1, math.ceil((#body.tiles - 1) / TILE_COLUMNS))
 	y += rows * (tileHeight + TILE_GAP) - TILE_GAP
 
+	if #body.details > 0 then
+		highlights(parent, origin.X, y + DETAIL_GAP, width, body.details)
+		y += DETAIL_GAP + DETAIL_HEIGHT
+	end
+
 	-- What the round did to the personal bests.
 	if body.noteText then
 		y += 12
@@ -722,12 +821,14 @@ end
 
 -- The viewer's round in the report's numbers (round_recap.rs `recap_stats`).
 local function statsOf(row: ResultRow?): BattleReport.Stats
-	return {
-		kills = if row then row.kills else 0,
-		damage = if row then BattleReport.jsRound(row.damage) else 0,
-		bestLife = if row then row.bestSpree or 0 else 0,
-		longestLife = if row then row.longestLife or 0 else 0,
-	}
+	local stats: BattleReport.Stats = if row and row.highlights
+		then table.clone(row.highlights)
+		else {}
+	stats.kills = if row then row.kills else 0
+	stats.damage = if row then BattleReport.jsRound(row.damage) else 0
+	stats.bestLife = if row then row.bestSpree or 0 else 0
+	stats.longestLife = if row then row.longestLife or 0 else 0
+	return stats
 end
 
 function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Report
@@ -935,6 +1036,8 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 				viewer = viewer,
 				team = team,
 				tiles = BattleReport.tiles(stats, best, improved, shots, hits),
+				feats = BattleReport.feats(stats, shots, hits),
+				details = BattleReport.details(stats, improved),
 				progress = BattleReport.progress(stats.kills, best.kills, improved.kills == true),
 				noteRecord = noteRecord,
 				noteText = noteText,

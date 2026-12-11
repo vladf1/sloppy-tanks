@@ -14,7 +14,6 @@
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local SoundService = game:GetService("SoundService")
 local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
@@ -22,6 +21,7 @@ local Catalog = require(Shared:WaitForChild("Catalog"))
 local PerfTier = require(Shared:WaitForChild("PerfTier"))
 
 local Controls = require(script.Parent.Controls)
+local Sounds = require(script.Parent.Sounds)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudKit = require(script.Parent.HudKit)
 local Parts = require(script.Parent.HudSetupParts)
@@ -173,31 +173,6 @@ end
 PerfTier.onChange(applyBudget)
 applyBudget(PerfTier.current())
 
--- The sound group every effect plays through, so the volume reaches them all; Sounds
--- makes its sounds under SoundService and the SoundHolder part.
-local effects = SoundService:FindFirstChild("Effects") :: SoundGroup?
-if not effects then
-	local group = Instance.new("SoundGroup")
-	group.Name = "Effects"
-	group.Parent = SoundService
-	effects = group
-end
-local function adopt(sound: Instance)
-	if sound:IsA("Sound") and sound.SoundGroup == nil then
-		sound.SoundGroup = effects
-	end
-end
-SoundService.DescendantAdded:Connect(adopt)
-local function watchHolder(child: Instance)
-	if child.Name == "SoundHolder" then
-		child.DescendantAdded:Connect(adopt)
-	end
-end
-workspace.ChildAdded:Connect(watchHolder)
-for _, child in workspace:GetChildren() do
-	watchHolder(child)
-end
-
 local function volume(): number
 	local saved = player:GetAttribute("SoundVolume")
 	return if type(saved) == "number" then saved else Catalog.DEFAULT_VOLUME
@@ -205,8 +180,8 @@ end
 
 -- The default volume plays the samples as tuned; the slider scales from there.
 local function applyVolume(value: number)
-	player:SetAttribute("SoundVolume", value);
-	(effects :: SoundGroup).Volume = value / Catalog.DEFAULT_VOLUME
+	player:SetAttribute("SoundVolume", value)
+	Sounds.setVolume(value / Catalog.DEFAULT_VOLUME)
 end
 applyVolume(volume())
 

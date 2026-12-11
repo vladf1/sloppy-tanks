@@ -17,18 +17,20 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
+local TouchInput = require(Shared.TouchInput)
 
 local Controls = require(script.Parent.Controls)
 local FirstPerson = require(script.Parent.FirstPerson)
 local HudCockpit = require(script.Parent.HudCockpit)
+local HudDamage = require(script.Parent.HudDamage)
 local HudFeed = require(script.Parent.HudFeed)
 local HudKit = require(script.Parent.HudKit)
 local HudBattle = require(script.Parent.HudBattle)
 local HudMenus = require(script.Parent.HudMenus)
 local HudPanel = require(script.Parent.HudPanel)
 local HudScore = require(script.Parent.HudScore)
+local HudTouch = require(script.Parent.HudTouch)
 local Sounds = require(script.Parent.Sounds)
-local WorldHud = require(script.Parent.WorldHud)
 
 local hex = HudKit.hex
 local create = HudKit.create
@@ -50,7 +52,7 @@ local BIG_SCREEN_ZOOMS = {
 }
 -- Screen-edge feedback (feedback.rs, ui/mod.rs): a hit flashes the rim, a critical hull
 -- pulses it, and the hull bar's ghost trails a hit.
-local HIT_FLASH_SECONDS = 0.6
+local HIT_FLASH_SECONDS = require(Shared.GameData).feedback.hitFlashSeconds
 local CRITICAL_BEAT_SECONDS = 1.6
 local HULL_GHOST_DELAY = 0.35
 local HULL_GHOST_SECONDS = 0.55
@@ -58,9 +60,6 @@ local HULL_GHOST_SECONDS = 0.55
 local TOP_SHADE_HEIGHT = 120
 -- A death's feed line arrives just before its Hurt; one older than this is not it.
 local DEATH_LINE_SECONDS = 1
--- Name tags (hud.rs `name_tags`) and the bars over tanks (presentation/hud.rs).
-local TAG_WIDTH = 120
-local TAG_TYPE = 14
 -- First person's kill feed keeps this many lines (hud.rs `kill_feed`), and the toolbar's
 -- first button is its eye.
 local COCKPIT_FEED_LINES = 2
@@ -74,6 +73,7 @@ local gui: ScreenGui
 local layer: Frame
 local layerScale: UIScale
 local edgeHit: Frame
+local damage: HudDamage.View
 local edgeCritical: Frame
 local topShade: Frame
 local scoreBar: Frame
@@ -85,6 +85,8 @@ local setToolLit: (number, boolean) -> ()
 local feed: HudFeed.Feed
 local toast: HudFeed.Toast
 local panel: HudPanel.Panel
+local tabletPanel: HudPanel.Panel? = nil
+local desktopPanel: HudPanel.Panel
 local panelScale: UIScale
 local setup: HudMenus.Setup
 local battle: HudBattle.Battle
@@ -93,17 +95,18 @@ local report: HudMenus.Report
 local setupScale: UIScale
 local respawnScale: UIScale
 local reportScale: UIScale
-local stickBase: Frame
-local stickKnob: Frame
+local touch: HudTouch.View?
+local lastTouch = false
+local phone = false
+local phoneScore: Frame
+local updatePhoneScore: (HudScore.ScoreState) -> ()
+local phoneTools: Frame
+local setPhoneLit: (number, boolean) -> ()
+local zoomFaces = {}
 local zoomPair: Frame
-type NameplateEntry = {
-	board: BillboardGui,
-	labels: { { label: TextLabel, opacity: number } },
-	fade: number,
-}
-local nameplates: { [Model]: NameplateEntry } = {}
 local lastScreen = Vector2.new(-1, -1)
 local lastPanelWidth = -1
+local panelSpan: number? = nil
 local lastReportWidth = -1
 local lastReportHeight = -1
 local cachedFeedWidth = HudFeed.WIDTH
@@ -119,11 +122,6 @@ local hitAt: number? = nil
 local hullGhost = 1
 local hullGhostWait = 0
 local lastRankIndex: number? = nil
--- The player's own hull health last frame: a drop plays the hit tick, at most once per
--- HIT_TICK_INTERVAL s (sounds.rs HIT_INTERVAL_MS) when spread pellets land together.
-local lastHealth: number? = nil
-local lastHitTick = -math.huge
-local HIT_TICK_INTERVAL = 0.08
 local protectedSince: number? = nil
 local longest: { [string]: number } = {}
 local reportToken = 0
@@ -182,10 +180,13 @@ local function choose(id: string)
 	end
 end
 
--- Battle Setup, the battle sheet or Settings covers the battle: first person waits, and
--- the mouse is free for it.
+-- The report also releases held input, even if its remote arrives before the
+-- replicated match phase changes. Nothing held should carry into the next round.
 function Hud.menuOpen(): boolean
-	return (setup ~= nil and setup.isOpen()) or (battle ~= nil and battle.isOpen()) or settingsOpen
+	return (setup ~= nil and setup.isOpen())
+		or (battle ~= nil and battle.isOpen())
+		or (report ~= nil and report.frame.Visible)
+		or settingsOpen
 end
 
 local function toggleSetup()
@@ -236,18 +237,20 @@ local function onFeed(line)
 	local ownDeath = victim == me
 	local ownKill = line.killer == me and not selfKill
 	local killer = if line.killer == nil then HudFeed.YARD_NAME else line.killer
-	HudFeed.add(feed, {
-		killer = if line.killer == me then HudFeed.VIEWER_NAME else killer,
-		victim = if ownDeath then HudFeed.VIEWER_NAME else victim,
-		killerTeam = line.killerTeam,
-		victimTeam = line.victimTeam,
-		killerBot = line.killerBot == true,
-		victimBot = line.victimBot == true,
-		weapon = line.weapon,
-		ownKill = ownKill,
-		ownDeath = ownDeath,
-		born = now(),
-	})
+	if not phone or ownKill then
+		HudFeed.add(feed, {
+			killer = if line.killer == me then HudFeed.VIEWER_NAME else killer,
+			victim = if ownDeath then HudFeed.VIEWER_NAME else victim,
+			killerTeam = line.killerTeam,
+			victimTeam = line.victimTeam,
+			killerBot = line.killerBot == true,
+			victimBot = line.victimBot == true,
+			weapon = line.weapon,
+			ownKill = ownKill,
+			ownDeath = ownDeath,
+			born = now(),
+		})
+	end
 	if ownDeath then
 		lastOwnLine = { entry = line, at = now() }
 	end
@@ -271,13 +274,16 @@ local function onHurt(event)
 		}
 	elseif (event.amount or 0) > 0 then
 		hitAt = now()
+		if event.toSource then
+			damage.hit(event.toSource, hitAt)
+		end
 	end
 end
 
 -- A pickup's notice comes with its colour and shows as a toast; one without (a round
 -- type run dry) is the ammo notice over the tank panel.
 local function onNotice(notice)
-	if notice.color then
+	if notice.color or phone then
 		HudFeed.show(toast, string.upper(notice.text), "pickup", now())
 	else
 		panel.notice(notice.text, now())
@@ -293,84 +299,6 @@ local function onRoundOver(result)
 			report.hide()
 		end
 	end)
-end
-
--- Name tags over tanks ----------------------------------------------------------------
-
--- Names show over other players' tanks only, as the original's name tags do; fill bots
--- and the viewer wear none. The bars under them are WorldHud's (presentation/hud.rs),
--- and a name fades with its tank's bar behind cover.
-local function nameplate(model: Model)
-	local hull = model.PrimaryPart
-	if not hull or nameplates[model] then
-		return
-	end
-	local team = model:GetAttribute("Team") or 1
-	local board = create("BillboardGui", {
-		Name = "Nameplate",
-		Adornee = hull,
-		AlwaysOnTop = true,
-		Size = UDim2.fromOffset(TAG_WIDTH, 18),
-		StudsOffsetWorldSpace = Vector3.new(0, 3.2 * Config.M, 0),
-		MaxDistance = 400,
-		ResetOnSpawn = false,
-		-- Billboards draw from PlayerGui, not from inside a ScreenGui.
-		Parent = gui.Parent,
-	})
-	HudKit.shadowed({
-		Position = UDim2.fromOffset(0, 0),
-		Size = UDim2.fromScale(1, 1),
-		FontFace = HudKit.BOLD,
-		TextSize = TAG_TYPE,
-		TextColor3 = HudKit.mix(HudKit.teamColor(team), HudKit.WHITE, 0.55),
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Text = model:GetAttribute("DisplayName") or "",
-		Parent = board,
-	}, 1.5, 0.6)
-	local labels: { { label: TextLabel, opacity: number } } = {}
-	for _, d in board:GetDescendants() do
-		if d:IsA("TextLabel") then
-			table.insert(labels, {
-				label = d,
-				opacity = if d.TextColor3 == HudKit.BLACK then 0.6 else 1,
-			})
-		end
-	end
-	nameplates[model] = { board = board, labels = labels, fade = -1 }
-end
-
-local function updateNameplates(shown: boolean)
-	local folder = workspace:FindFirstChild("Tanks")
-	if folder then
-		for _, model in folder:GetChildren() do
-			if
-				model:IsA("Model")
-				and not model:GetAttribute("Wreck")
-				and not model:GetAttribute("IsBot")
-				and model:GetAttribute("OwnerUserId") ~= player.UserId
-			then
-				nameplate(model)
-			end
-		end
-	end
-	for model, entry in nameplates do
-		if not model.Parent or model:GetAttribute("Wreck") then
-			entry.board:Destroy()
-			nameplates[model] = nil
-		else
-			local _, fade = WorldHud.tagPoint(model)
-			local enabled = shown and fade > 0.01
-			if entry.board.Enabled ~= enabled then
-				entry.board.Enabled = enabled
-			end
-			if enabled and math.abs(fade - entry.fade) > 0.01 then
-				entry.fade = fade
-				for _, item in entry.labels do
-					item.label.TextTransparency = 1 - item.opacity * fade
-				end
-			end
-		end
-	end
 end
 
 -- The tank panel's state ------------------------------------------------------------
@@ -457,30 +385,6 @@ end
 
 -- Building ----------------------------------------------------------------------------
 
-local function buildTouchStick()
-	stickBase = create("Frame", {
-		Name = "StickBase",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = hex(0x0a1830),
-		BackgroundTransparency = 0.55,
-		Size = UDim2.fromOffset(140, 140),
-		Visible = false,
-		Parent = gui,
-	}, { HudKit.round(), HudKit.stroke(hex(0x9fd0ff), 1.5, 0.6) })
-	stickKnob = create("Frame", {
-		Name = "StickKnob",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = HudKit.WHITE,
-		Size = UDim2.fromOffset(56, 56),
-		Visible = false,
-		Parent = gui,
-	}, {
-		HudKit.round(),
-		HudKit.vgradient({ { 0, hex(0x3d659e) }, { 1, hex(0x1f3b66) } }),
-		HudKit.stroke(hex(0x8bb9dc), 1.5, 0.4),
-	})
-end
-
 -- The touch layout's zoom pair (ui/touch.rs `zoom_key`): round navy keys, + over −, in
 -- the bottom-right corner, where the original stands them over its fire stick.
 local function buildZoomPair()
@@ -494,13 +398,6 @@ local function buildZoomPair()
 	})
 	for index, key in { { label = "+", step = -1 }, { label = "−", step = 1 } } do
 		local top = (index - 1) * (2 * ZOOM_RADIUS + ZOOM_GAP)
-		create("Frame", {
-			BackgroundColor3 = HudKit.BLACK,
-			BackgroundTransparency = 0.7,
-			Position = UDim2.fromOffset(0, top + 5),
-			Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 2 * ZOOM_RADIUS),
-			Parent = zoomPair,
-		}, { HudKit.round() })
 		local face = create("Frame", {
 			BackgroundColor3 = HudKit.WHITE,
 			Position = UDim2.fromOffset(0, top),
@@ -511,6 +408,7 @@ local function buildZoomPair()
 			HudKit.vgradient({ { 0, hex(0x183460) }, { 1, hex(0x0b1a33) } }),
 			HudKit.stroke(hex(0xbfe2ff), 2, 0.7),
 		})
+		zoomFaces[index] = face
 		HudKit.label({
 			Size = UDim2.fromScale(1, 1),
 			TextSize = 24,
@@ -535,8 +433,6 @@ local function buildZoomPair()
 end
 
 function Hud.init()
-	-- First person's vignette and reticle sit under the HUD, in a screen of their own.
-	HudCockpit.init(player:WaitForChild("PlayerGui"))
 	gui = create("ScreenGui", {
 		Name = "SloppyTanksHud",
 		DisplayOrder = 1,
@@ -547,14 +443,16 @@ function Hud.init()
 		Parent = player:WaitForChild("PlayerGui"),
 	})
 	-- The edge glows and the top shade cover the whole screen, under the HUD.
-	edgeCritical = HudKit.edgeGlow(gui, hex(0xd01025), hex(0x8a0014), 0.2)
-	edgeHit = HudKit.edgeGlow(gui, hex(0xff1f3d), hex(0xb00020), 0.14)
+	local backdrop = HudCockpit.init(player:WaitForChild("PlayerGui"), gui)
+	edgeCritical = HudKit.edgeGlow(backdrop, hex(0xd01025), hex(0x8a0014), 0.2)
+	edgeHit = HudKit.edgeGlow(backdrop, hex(0xff1f3d), hex(0xb00020), 0.14)
+	damage = HudDamage.build(gui, backdrop)
 	-- White under its gradient, whose colour multiplies the frame's.
 	topShade = create("Frame", {
 		Name = "TopShade",
 		BackgroundColor3 = HudKit.WHITE,
 		Size = UDim2.new(1, 0, 0, TOP_SHADE_HEIGHT),
-		Parent = gui,
+		Parent = backdrop,
 	}, {
 		HudKit.vgradient({ { 0, hex(0x030a18) } }, { { 0, 0.45 }, { 0.55, 0.15 }, { 1, 0 } }),
 	})
@@ -570,9 +468,10 @@ function Hud.init()
 
 	scoreBar, updateScore = HudScore.build(layer)
 	scoreScale = scaleOf(scoreBar)
+	buildZoomPair()
 	-- The corner toolbar (hud.rs `toolbar`): first person, pause and Settings. The
 	-- original's fullscreen button is Roblox's own, in its menu.
-	toolbar, toolbarSize, setToolLit = HudScore.toolbar(layer, {
+	local tools = {
 		{
 			icon = "eye",
 			tip = "First-person view (V)",
@@ -590,10 +489,16 @@ function Hud.init()
 			end,
 		},
 		{ icon = "gear", tip = "Settings", action = openSettings },
-	})
+	}
+	toolbar, toolbarSize, setToolLit = HudScore.toolbar(layer, tools)
+	local _phoneSize
+	phoneTools, _phoneSize, setPhoneLit = HudScore.toolbar(layer, { tools[1], tools[2] })
+	scaleOf(phoneTools).Scale = 44 / 38
+	phoneScore, updatePhoneScore = HudScore.phone(layer)
 	feed = HudFeed.build(layer)
 	toast = HudFeed.toast(layer)
-	panel = HudPanel.build(layer)
+	desktopPanel = HudPanel.build(layer)
+	panel = desktopPanel
 	panelScale = scaleOf(panel.frame)
 	respawn = HudMenus.respawn(layer, function(id: string)
 		choose(id)
@@ -616,8 +521,6 @@ function Hud.init()
 			end)
 		end,
 	})
-	buildTouchStick()
-	buildZoomPair()
 
 	setup.open(true, nil, ownTeam(nil) or 1)
 	UserInputService.InputBegan:Connect(function(input, processed)
@@ -657,14 +560,65 @@ local function layout(width: number, height: number)
 	feed.frame.Position = UDim2.new(1, -EDGE, 0, feedTop)
 
 	panel.frame.Position = UDim2.new(0, EDGE, 1, -EDGE)
-	zoomPair.Position = UDim2.new(1, -EDGE, 1, -EDGE)
+
 	-- Its width grows by the compass in first person.
 	panelScale.Scale = math.min(1, (width - 2 * EDGE) / panel.frame.Size.X.Offset)
 
-	setupScale.Scale = math.min(
-		1,
-		(width - 2 * EDGE) / HudMenus.SETUP_SIZE.X,
-		(height - 2 * EDGE) / HudMenus.SETUP_SIZE.Y
+	toast.band.Position = UDim2.new(0.5, 0, 0, if phone then height * 0.22 else 150)
+	panelSpan = nil
+	if lastTouch then
+		local area = TouchInput.layout(Vector2.new(width, height))
+		if not touch or touch.size ~= area.size then
+			if touch then
+				touch.frame:Destroy()
+			end
+			touch = HudTouch.build(layer, area)
+		end
+		if phone then
+			local bar = TouchInput.phoneBar(area.size)
+			phoneTools.Position = UDim2.fromOffset(bar.toolRight, bar.top)
+			phoneScore.Position = UDim2.fromOffset(bar.score, bar.top + 25 - 22 * bar.scale)
+			scaleOf(phoneScore).Scale = bar.scale
+			zoomPair.Position = UDim2.fromOffset(bar.zoomRight, bar.top + 47)
+			zoomPair.Size = UDim2.fromOffset(88, 44)
+			feedWidth = math.min(300, width - 16)
+			feed.frame.Position = UDim2.new(1, -8, 0, bar.top + 58)
+		else
+			zoomPair.Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 4 * ZOOM_RADIUS + ZOOM_GAP)
+			zoomPair.Position =
+				UDim2.fromOffset(area.fire.X + ZOOM_RADIUS, area.fire.Y - area.radius - ZOOM_GAP)
+			local left = area.drive.X + area.radius + 12
+			local right = area.mine.X - 38 - 16
+			local panelWidth = panel.frame.Size.X.Offset
+			local span = right - left
+			panelSpan = span
+			-- A narrow tablet puts the panel above the drive stick.
+			if span < panelWidth * HudPanel.MIN_GAP_SHARE then
+				panel.frame.Position = UDim2.new(0, EDGE, 1, -332)
+				panelScale.Scale = math.min(1, (width - 2 * EDGE) / panelWidth)
+			else
+				panelScale.Scale = math.min(1, span / panelWidth)
+				panel.frame.Position =
+					UDim2.new(0, left + (span - panelScale.Scale * panelWidth) / 2, 1, -EDGE)
+			end
+		end
+		for index, face in zoomFaces do
+			face.Position = if phone
+				then UDim2.fromOffset((2 - index) * 44, 0)
+				else UDim2.fromOffset(0, (index - 1) * (2 * ZOOM_RADIUS + ZOOM_GAP))
+			face.Size = if phone then UDim2.fromOffset(44, 44) else UDim2.fromOffset(52, 52)
+		end
+	end
+
+	local bounds = setup.layout(Vector2.new(width, height), phone)
+	local margin = if phone then 0 else 2 * EDGE
+	setupScale.Scale = math.max(
+		0.01,
+		math.min(
+			if phone then math.huge else 1,
+			(width - margin) / bounds.X,
+			(height - margin) / bounds.Y
+		)
 	)
 	respawnScale.Scale = math.min(
 		1,
@@ -684,20 +638,32 @@ end
 function Hud.update(own: Model?, dt: number)
 	local clock = now()
 	local screen = gui.AbsoluteSize
+	local byTouch = Controls.touchEnabled()
 	local panelW = panel.frame.Size.X.Offset
 	local reportW = report.frame.Size.X.Offset
 	local reportH = report.frame.Size.Y.Offset
 	if
 		screen ~= lastScreen
+		or byTouch ~= lastTouch
 		or panelW ~= lastPanelWidth
 		or reportW ~= lastReportWidth
 		or reportH ~= lastReportHeight
 	then
 		lastScreen = screen
-		lastPanelWidth = panelW
+		lastTouch = byTouch
+		phone = Controls.phone(screen)
+		panel.frame.Visible = false
+		if byTouch and not phone then
+			tabletPanel = tabletPanel or HudPanel.build(layer, true)
+			panel = tabletPanel
+		else
+			panel = desktopPanel
+		end
+		panelScale = scaleOf(panel.frame)
+		lastPanelWidth = panel.frame.Size.X.Offset
 		lastReportWidth = reportW
 		lastReportHeight = reportH
-		local zoom = bigScreenZoom(screen)
+		local zoom = if byTouch then 1 else bigScreenZoom(screen)
 		layerScale.Scale = zoom
 		layer.Size = UDim2.fromOffset(screen.X / zoom, screen.Y / zoom)
 		cachedFeedWidth = layout(screen.X / zoom, screen.Y / zoom)
@@ -712,17 +678,18 @@ function Hud.update(own: Model?, dt: number)
 	-- Setup, the battle sheet (the original's pause), Settings and the round's report
 	-- each stand alone, with no score bar, kill feed, toolbar or tank panel under them.
 	-- The respawn card is part of the HUD.
-	local hudShown = playing and not Hud.menuOpen() and not report.frame.Visible
-	if topShade.Visible ~= hudShown then
-		topShade.Visible = hudShown
-		scoreBar.Visible = hudShown
-		feed.frame.Visible = hudShown
-		toolbar.Visible = hudShown
-	end
+	local hudShown = playing and not Hud.menuOpen()
+	topShade.Visible = hudShown
+	feed.frame.Visible = hudShown
+	scoreBar.Visible = hudShown and not phone
+	toolbar.Visible = hudShown and not phone
+	phoneScore.Visible = hudShown and phone
+	phoneTools.Visible = hudShown and phone
 
 	if hudShown and match then
 		local overtime = match:GetAttribute("Overtime") == true
-		updateScore({
+		local score = if phone then updatePhoneScore else updateScore
+		score({
 			scores = { match:GetAttribute("Score1") or 0, match:GetAttribute("Score2") or 0 },
 			limit = match:GetAttribute("ScoreLimit") or Config.Match.scoreLimit,
 			clock = if overtime
@@ -736,6 +703,7 @@ function Hud.update(own: Model?, dt: number)
 	-- vignette is the HUD's too.
 	local cockpit = playing and FirstPerson.seatWanted
 	setToolLit(EYE_TOOL, cockpit)
+	setPhoneLit(EYE_TOOL, cockpit)
 	HudCockpit.update(cockpit and hudShown, dt)
 
 	if hudShown then
@@ -750,7 +718,8 @@ function Hud.update(own: Model?, dt: number)
 	end
 
 	-- The tank panel, while the tank lives.
-	panel.frame.Visible = alive and chosen and hudShown
+	local state: HudPanel.PanelState? = nil
+	panel.frame.Visible = alive and chosen and hudShown and not phone
 	if alive and own then
 		diedAt = nil
 		death = nil
@@ -763,11 +732,6 @@ function Hud.update(own: Model?, dt: number)
 			HudFeed.show(toast, "PROMOTED TO " .. string.upper(rankName), "promotion", clock)
 			Sounds.play("promotion")
 		end
-		if lastHealth and health < lastHealth and clock - lastHitTick >= HIT_TICK_INTERVAL then
-			lastHitTick = clock
-			Sounds.play("hit")
-		end
-		lastHealth = health
 		lastRankIndex = rankIndex
 		local vehicle = own:GetAttribute("Vehicle")
 		wanted = wanted or vehicle
@@ -778,7 +742,7 @@ function Hud.update(own: Model?, dt: number)
 				ammo[weapon] = own:GetAttribute("Ammo_" .. weapon) or 0
 			end
 		end
-		panel.update({
+		state = {
 			vehicle = if stats then stats.name else "",
 			rank = rankName,
 			rankIndex = rankIndex,
@@ -789,13 +753,17 @@ function Hud.update(own: Model?, dt: number)
 			selected = own:GetAttribute("Selected") or "Standard",
 			ammo = ammo,
 			mineCooldown = own:GetAttribute("MineCooldown") or 0,
+			panelSpan = panelSpan,
 			effects = effectsOf(own, rankIndex, clock),
 			playing = playing,
 			now = clock,
 			compass = if cockpit and own.PrimaryPart
 				then FirstPerson.screenAngle(Driving.headingOf(own.PrimaryPart.CFrame))
 				else nil,
-		})
+		}
+		if not phone then
+			panel.update(state)
+		end
 	else
 		hullGhost = 1
 		hullGhostWait = 0
@@ -815,6 +783,7 @@ function Hud.update(own: Model?, dt: number)
 	end
 	local hitAge = if hitAt then clock - hitAt else math.huge
 	HudKit.setEdgeGlow(edgeHit, if hudShown then 1 - hitAge / HIT_FLASH_SECONDS else 0)
+	damage.update(clock, if alive and own then own.PrimaryPart else nil, hudShown)
 
 	-- The respawn card while dead: the killer, the countdown and the next tank.
 	if diedAt and chosen and hudShown then
@@ -829,19 +798,11 @@ function Hud.update(own: Model?, dt: number)
 		respawnShown = false
 	end
 
-	-- The touch stick, in the screen's pixels below the top bar's inset.
-	-- The touch layout's zoom pair: first person sits in the turret and has no zoom.
-	zoomPair.Visible = hudShown and Controls.touchEnabled() and not cockpit
-	local stick = Controls.stick
-	stickBase.Visible = stick ~= nil
-	stickKnob.Visible = stick ~= nil
-	if stick then
-		local inset = GuiService:GetGuiInset()
-		stickBase.Position = UDim2.fromOffset(stick.center.X, stick.center.Y + inset.Y)
-		stickKnob.Position = UDim2.fromOffset(stick.knob.X, stick.knob.Y + inset.Y)
+	local showTouch = hudShown and byTouch and not GuiService.MenuIsOpen
+	zoomPair.Visible = showTouch and not cockpit
+	if touch then
+		touch.update(if showTouch and chosen then state else nil, dt)
 	end
-
-	updateNameplates(hudShown)
 end
 
 return Hud

@@ -371,13 +371,13 @@ local function image(id: number): Content?
 		local size = Vector2.new(entry.width, entry.height)
 		local editableImage = AssetService:CreateEditableImage({ Size = size })
 		editableImage:WritePixelsBuffer(Vector2.zero, size, rgba)
-		local result, built =
+		local result, imageContent =
 			AssetService:CreateDataModelContentAsync(Content.fromObject(editableImage))
 		editableImage:Destroy()
 		if result ~= Enum.CreateContentResult.Success then
 			error(tostring(result))
 		end
-		return built
+		return imageContent
 	end)
 	if made then
 		print(

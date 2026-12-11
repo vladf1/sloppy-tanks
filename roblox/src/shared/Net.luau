@@ -20,7 +20,7 @@ local RELIABLE = {
 }
 
 local UNRELIABLE = {
-	"Input", -- client → server: aim yaw and the fire button, ~20 times a second
+	"Input", -- client → server: aim yaw, fire button and sequence, ~20 times a second
 }
 
 local Net = {}

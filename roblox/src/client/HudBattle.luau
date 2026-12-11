@@ -17,6 +17,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Catalog = require(Shared:WaitForChild("Catalog"))
 local Config = require(Shared:WaitForChild("Config"))
 
+local Controls = require(script.Parent.Controls)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudKit = require(script.Parent.HudKit)
 local Parts = require(script.Parent.HudSetupParts)
@@ -488,14 +489,12 @@ end
 
 -- The controls card (`controls_card`, two columns): each action, its keys and a note
 -- over a faint hairline, then the TIP chip and its line. Measures the keys, so it yields.
-local function controlsCard(parent: Instance, origin: Vector2, width: number)
+local function controlsCard(parent: Instance, origin: Vector2, width: number, touch: boolean)
 	local columns = 2
 	local line = 40
 	local padX, padY = 18, 10
 	local gap = 26
 	local columnWidth = (width - 2 * padX - gap * (columns - 1)) / columns
-	local touch = game:GetService("UserInputService").TouchEnabled
-		and not game:GetService("UserInputService").KeyboardEnabled
 	local lines = if touch then TOUCH_LINES else CONTROL_LINES
 	local rows = math.ceil(#lines / columns)
 	local height = padY + rows * line + 12 + 23 + 12
@@ -752,7 +751,18 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		Parent = content,
 	})
 	local cells = factGrid(battlePane, Vector2.new(side, paneTop), width, 6)
-	task.spawn(controlsCard, controlsPane, Vector2.new(side, paneTop), width)
+	-- Settings can switch the controls on a hybrid device after the sheet
+	-- was built, so choose its card each time the sheet opens.
+	local touchCard: boolean? = nil
+	local function showControls()
+		local touch = Controls.touchEnabled()
+		if touch == touchCard then
+			return
+		end
+		touchCard = touch
+		controlsPane:ClearAllChildren()
+		task.spawn(controlsCard, controlsPane, Vector2.new(side, paneTop), width, touch)
+	end
 	local chooseTab: (number) -> () = function(_index: number) end
 	chooseTab = tabs(
 		content,
@@ -863,6 +873,7 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 	local function open()
 		opened += 1
 		local this = opened
+		showControls()
 		fit()
 		backdrop.Visible = true
 		frame.Visible = true

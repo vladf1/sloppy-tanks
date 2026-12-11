@@ -75,6 +75,9 @@ local Layout = shared("Layout")
 
 local STEP = 1 / 60
 
+require("./sounds")(test, shared)
+require("./touch")(test, shared)
+
 -- Config ---------------------------------------------------------------------------
 
 test("every level has its layout and its rules generated from the Rust game", function()
@@ -88,6 +91,12 @@ test("every level has its layout and its rules generated from the Rust game", fu
 		check(id == "sharedPickups" or GameData.maps[id] ~= nil, `{id} has rules in GameData`)
 	end
 	check(#Layout.order + #Layout.extraOrder == #GameData.mapOrder, "every map in a rotation")
+end)
+
+test("the first view gives narrow phones more of the arena", function()
+	near(Config.startingZoom(true, GLOBALS.Vector2.new(393, 852)), 52, 0, "portrait")
+	near(Config.startingZoom(true, GLOBALS.Vector2.new(852, 393)), 40, 0, "landscape")
+	near(Config.startingZoom(false, GLOBALS.Vector2.new(820, 1180)), 34, 0, "tablet")
 end)
 
 test("ranks rise at their xp thresholds", function()
@@ -816,6 +825,9 @@ test("battle setup has a card for every map and every bot difficulty", function(
 end)
 
 -- The battle report -----------------------------------------------------------------
+
+require("./round_recap")(test, shared)
+require("./damage_ring")(test, shared)
 
 test("the report titles the round from the viewer's side", function()
 	local Report = shared("BattleReport")

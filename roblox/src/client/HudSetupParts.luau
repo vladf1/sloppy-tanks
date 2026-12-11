@@ -1438,10 +1438,11 @@ function Parts.playTab(
 	w: number,
 	h: number,
 	multiplayer: boolean,
-	name: string
+	name: string,
+	leftInset: number?
 ): (string) -> ()
 	local tab = Parts.folderTab(parent, x, y, w, h, GOLD, 1)
-	local paddingLeft, badgeSize, gap = 17, 34, 12
+	local paddingLeft, badgeSize, gap = leftInset or 17, 34, 12
 	local middle = 10 + (h - 20) / 2
 	local badgeFrame = create("Frame", {
 		BackgroundColor3 = HudKit.WHITE,

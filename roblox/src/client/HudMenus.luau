@@ -22,6 +22,7 @@ local HudArt = require(script.Parent.HudArt)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudIcons = require(script.Parent.HudIcons)
 local HudKit = require(script.Parent.HudKit)
+local Phone = require(script.Parent.HudPhoneSetup)
 local HudReport = require(script.Parent.HudReport)
 local HudSettings = require(script.Parent.HudSettings)
 local Parts = require(script.Parent.HudSetupParts)
@@ -90,7 +91,8 @@ local function vehicleCard(
 	position: Vector2,
 	size: Vector2,
 	id: string,
-	compact: boolean
+	compact: boolean,
+	weight: number?
 ): Card
 	local w, h = size.X, size.Y
 	local stats = Config.Vehicles[id]
@@ -118,12 +120,12 @@ local function vehicleCard(
 		HudKit.WHITE,
 		0
 	)
-	local padding = if compact then 10 else 14
+	local padding = if compact or weight then 10 else 14
 	HudKit.shadowed({
-		Position = UDim2.fromOffset(padding, 10),
-		Size = UDim2.fromOffset(w - 2 * padding, if compact then 24 else 28),
+		Position = UDim2.fromOffset(padding, if weight and h < 110 then 5 else 10),
+		Size = UDim2.fromOffset(w - 2 * padding, if weight then 20 else if compact then 24 else 28),
 		FontFace = HudKit.DISPLAY,
-		TextSize = if compact then 20 else 24,
+		TextSize = if weight then 17 else if compact then 20 else 24,
 		TextColor3 = HudKit.WHITE,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = stats.name,
@@ -133,7 +135,10 @@ local function vehicleCard(
 	local classTag: Frame? = nil
 	local classDot: Frame? = nil
 	local classText: TextLabel? = nil
-	if compact then
+	local picture: Frame
+	if weight then
+		picture = Phone.showroom(frame, size, weight, card.color)
+	elseif compact then
 		nextPill = HudKit.rect(frame, w - 61, 10, 51, 19, HudKit.GOLD, 1, 4)
 		HudKit.label({
 			Size = UDim2.fromScale(1, 1),
@@ -171,56 +176,60 @@ local function vehicleCard(
 		})
 		classTag = tag
 	end
-	-- The stage the tank stands on, under the name line.
-	local stage = if compact
-		then { x = 6, y = 31, w = w - 12, h = h - 31 - 40 }
-		else { x = w * 0.075, y = 73 - 48, w = w * 0.85, h = 96 }
-	-- The tank's soft ground shadow, as wide as the tank the card shows.
-	local scale = Parts.cardTankScale(id, compact) / 1.05
-	Parts.radial(
-		frame,
-		Vector2.new(stage.x + stage.w / 2, stage.y + stage.h * 0.88),
-		Vector2.new(stage.h * 1.2 * scale, stage.h * 0.16),
-		hex(0x020a14),
-		0.55,
-		nil,
-		1
-	)
-	local picture = Parts.tankPicture(frame, stage.x, stage.y, stage.w, stage.h)
-	-- Hull and speed as bars that fill by each tank's share of the best.
-	local specTop = h - 26 - 11
-	local half = (w - 2 * padding - 16) / 2
-	local thickness = if compact then 6 else 4
-	local rows = {
-		{
-			hitPoints(id) .. " HIT POINTS",
-			shareOfMost(id, hitPoints),
-			hex(0x6fc6ff),
-			hex(0xb8e4ff),
-		},
-		{ kmPerHour(id) .. " KM/H", shareOfMost(id, kmPerHour), HudKit.GOLD_HOT, HudKit.GOLD },
-	}
-	for index, row in rows do
-		local x = padding + (index - 1) * (half + 16)
-		local right = index == 2
-		HudKit.label({
-			Position = UDim2.fromOffset(x, specTop + 4),
-			Size = UDim2.fromOffset(half, 16),
-			TextSize = 11,
-			TextColor3 = hex(0xdbe9f6),
-			TextXAlignment = if right then Enum.TextXAlignment.Right else Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Text = row[1],
-			Parent = frame,
-		})
-		local track = HudKit.rect(frame, x, specTop + 24, half, thickness, HudKit.WHITE, 0.1, 2)
-		create("Frame", {
-			AnchorPoint = Vector2.new(if right then 1 else 0, 0),
-			BackgroundColor3 = HudKit.WHITE,
-			Position = UDim2.fromScale(if right then 1 else 0, 0),
-			Size = UDim2.fromScale(row[2], 1),
-			Parent = track,
-		}, { HudKit.hgradient({ { 0, row[3] }, { 1, row[4] } }) })
+	if not weight then
+		-- The stage the tank stands on, under the name line.
+		local stage = if compact
+			then { x = 6, y = 31, w = w - 12, h = h - 31 - 40 }
+			else { x = w * 0.075, y = 73 - 48, w = w * 0.85, h = 96 }
+		-- The tank's soft ground shadow, as wide as the tank the card shows.
+		local scale = Parts.cardTankScale(id, compact) / 1.05
+		Parts.radial(
+			frame,
+			Vector2.new(stage.x + stage.w / 2, stage.y + stage.h * 0.88),
+			Vector2.new(stage.h * 1.2 * scale, stage.h * 0.16),
+			hex(0x020a14),
+			0.55,
+			nil,
+			1
+		)
+		picture = Parts.tankPicture(frame, stage.x, stage.y, stage.w, stage.h)
+		-- Hull and speed as bars that fill by each tank's share of the best.
+		local specTop = h - 26 - 11
+		local half = (w - 2 * padding - 16) / 2
+		local thickness = if compact then 6 else 4
+		local rows = {
+			{
+				hitPoints(id) .. " HIT POINTS",
+				shareOfMost(id, hitPoints),
+				hex(0x6fc6ff),
+				hex(0xb8e4ff),
+			},
+			{ kmPerHour(id) .. " KM/H", shareOfMost(id, kmPerHour), HudKit.GOLD_HOT, HudKit.GOLD },
+		}
+		for index, row in rows do
+			local x = padding + (index - 1) * (half + 16)
+			local right = index == 2
+			HudKit.label({
+				Position = UDim2.fromOffset(x, specTop + 4),
+				Size = UDim2.fromOffset(half, 16),
+				TextSize = 11,
+				TextColor3 = hex(0xdbe9f6),
+				TextXAlignment = if right
+					then Enum.TextXAlignment.Right
+					else Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				Text = row[1],
+				Parent = frame,
+			})
+			local track = HudKit.rect(frame, x, specTop + 24, half, thickness, HudKit.WHITE, 0.1, 2)
+			create("Frame", {
+				AnchorPoint = Vector2.new(if right then 1 else 0, 0),
+				BackgroundColor3 = HudKit.WHITE,
+				Position = UDim2.fromScale(if right then 1 else 0, 0),
+				Size = UDim2.fromScale(row[2], 1),
+				Parent = track,
+			}, { HudKit.hgradient({ { 0, row[3] }, { 1, row[4] } }) })
+		end
 	end
 	local ring = create("Frame", {
 		BackgroundTransparency = 1,
@@ -294,7 +303,10 @@ local function vehicleCard(
 				id,
 				team,
 				nil,
-				if compact then Parts.cardTankScale(id, true) else nil
+				if weight
+					then Parts.cardTankScale(id, true) * 1.1 / 1.05
+					elseif compact then Parts.cardTankScale(id, true)
+					else nil
 			)
 		end,
 	}
@@ -425,7 +437,7 @@ local function keyStrip(parent: Instance, center: Vector2)
 			})
 			local letter = HudKit.label({
 				AutomaticSize = Enum.AutomaticSize.X,
-				Size = UDim2.new(0, 0, 1, 0),
+				Size = UDim2.fromScale(0, 1),
 				TextSize = KEY_SIZE,
 				TextColor3 = HudKit.WHITE,
 				Text = key,
@@ -501,6 +513,7 @@ end
 export type Setup = {
 	frame: Frame,
 	open: (boolean, string?, number) -> (),
+	layout: (Vector2, boolean) -> Vector2,
 	close: () -> (),
 	isOpen: () -> boolean,
 }
@@ -632,9 +645,15 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 		Parent = canvas,
 	})
 	local cards: { [string]: Card } = {}
+	local phone: Phone.View? = nil
+	local firstPick = true
+	local previewTeam = 1
 	local chosen = Config.VehicleOrder[2]
 	local function choose(id: string)
 		chosen = id
+		if phone then
+			phone.selectTank(id)
+		end
 		for other, card in cards do
 			card.setSelected(other == id)
 		end
@@ -675,6 +694,22 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	local pendingDifficulty: string? = nil
 	local refresh: () -> () = function() end
 
+	local function pickMap(id: string)
+		if room().hostId == player.UserId then
+			pendingMap = id
+			send({ kind = "map", id = id })
+			refresh()
+		end
+	end
+
+	local function pickDifficulty(id: string)
+		if room().hostId == player.UserId then
+			pendingDifficulty = id
+			send({ kind = "difficulty", value = id })
+			refresh()
+		end
+	end
+
 	local function buildMaps()
 		for _, child in mapRow:GetChildren() do
 			child:Destroy()
@@ -697,11 +732,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 				info.extra
 			)
 			view.button.Activated:Connect(function()
-				if room().hostId == player.UserId then
-					pendingMap = id
-					send({ kind = "map", id = id })
-					refresh()
-				end
+				pickMap(id)
 			end)
 			mapCards[id] = view
 		end
@@ -737,11 +768,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			option.detail
 		)
 		segment.button.Activated:Connect(function()
-			if room().hostId == player.UserId then
-				pendingDifficulty = option.id
-				send({ kind = "difficulty", value = option.id })
-				refresh()
-			end
+			pickDifficulty(option.id)
 		end)
 		segments[option.id] = segment
 	end
@@ -815,6 +842,9 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			pendingDifficulty = nil
 		end
 		local level = pendingDifficulty or state.difficulty
+		if phone then
+			phone.update(isHost, state.current, nextMap, level, firstPick)
+		end
 		for id, segment in segments do
 			segment.set(id == level, isHost)
 		end
@@ -833,24 +863,67 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	Players.PlayerRemoving:Connect(function()
 		task.defer(refresh)
 	end)
-	workspace:GetAttributeChangedSignal("ExtraLevels"):Connect(function()
-		buildMaps()
-		refresh()
-	end)
-
 	local opened = 0
 	local function close()
 		frame.Visible = false
 		settings.close()
 	end
-	go.Activated:Connect(function()
+	local function deploy()
 		close()
 		onDeploy(chosen)
+	end
+	go.Activated:Connect(deploy)
+	local orientation: boolean? = nil
+	local function layout(size: Vector2, small: boolean): Vector2
+		canvas.Visible = not small
+		if phone then
+			phone.frame.Visible = small
+		end
+		if not small then
+			return SETUP_SIZE
+		end
+		local upright = size.Y > size.X
+		if not phone or orientation ~= upright then
+			if phone then
+				phone.frame:Destroy()
+			end
+			orientation = upright
+			phone = Phone.build(frame, upright, offeredMaps(), {
+				choose = choose,
+				map = pickMap,
+				difficulty = pickDifficulty,
+				deploy = deploy,
+				settings = function()
+					settings.open()
+				end,
+			}, vehicleCard, sheetGlass, logo)
+			phone.selectTank(chosen)
+			phone.refresh(previewTeam)
+			refresh()
+		end
+		local bounds = phone.frame.Size
+		return Vector2.new(bounds.X.Offset, bounds.Y.Offset)
+	end
+	workspace:GetAttributeChangedSignal("ExtraLevels"):Connect(function()
+		buildMaps()
+		orientation = nil
+		if phone then
+			local size = (parent :: GuiObject).AbsoluteSize
+			local bounds = layout(size, phone.frame.Visible)
+			local scale = frame:FindFirstChildOfClass("UIScale")
+			if scale and not canvas.Visible then
+				scale.Scale = math.min(size.X / bounds.X, size.Y / bounds.Y)
+			end
+		end
+		refresh()
 	end)
 	local sheet: Setup
 	sheet = {
 		frame = frame,
+		layout = layout,
 		open = function(first: boolean, current: string?, team: number)
+			firstPick = first
+			previewTeam = team
 			if current and cards[current] then
 				choose(current)
 			end
@@ -863,7 +936,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			local this = opened
 			task.spawn(function()
 				for _ = 1, PREVIEW_TRIES do
-					local complete = true
+					local complete = if phone then phone.refresh(team) else true
 					for _, card in cards do
 						complete = card.refresh(team) and complete
 					end

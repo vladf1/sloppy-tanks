@@ -32,6 +32,7 @@ local Driving = require(Shared.Driving)
 
 local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
+local Match = require(script.Parent.Match)
 local Tanks = require(script.Parent.Tanks)
 local Weapons = require(script.Parent.Weapons)
 
@@ -168,6 +169,8 @@ function DebugHook.init()
 		if not command then
 			error("no debug command " .. tostring(name))
 		end
+		-- Capture tools drive the field without opening a player seat.
+		Match.deploy()
 		return command(...)
 	end
 	hook.Parent = ServerStorage

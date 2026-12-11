@@ -15,6 +15,7 @@
       "MeshBytes": { "$path": "build/meshes" },
       "MeshIndexes": { "$path": "src/meshes" }
     },
+    "StarterGui": { "$properties": { "ScreenOrientation": "Sensor" } },
     "StarterPlayer": {
       "StarterPlayerScripts": {
         "SloppyTanks": { "$path": "src/client" }

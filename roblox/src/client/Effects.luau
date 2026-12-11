@@ -4,6 +4,7 @@
 -- tread marks and dust (Tracks.luau). Everything here is cosmetic; nothing feeds back.
 
 local Debris = game:GetService("Debris")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
@@ -13,6 +14,7 @@ local Config = require(Shared.Config)
 local ImageAssets = require(Shared.ImageAssets)
 local Net = require(Shared.Net)
 local PerfTier = require(Shared.PerfTier)
+local SoundPlanner = require(Shared.SoundPlanner)
 
 local Blasts = require(script.Parent.Blasts)
 local Camera = require(script.Parent.Camera)
@@ -441,6 +443,11 @@ end
 
 local handlers = {}
 
+-- game.rs player_hit: a quiet tick for enemy hull damage credited to us.
+function handlers.playerHit()
+	Sounds.play("hit")
+end
+
 function handlers.explosion(event)
 	Blasts.explosion(event)
 	Sounds.play("explosion", event.position)
@@ -480,7 +487,7 @@ handlers["break"] = function(event)
 		}),
 		acceleration = Vector3.new(0, 0.6 * M, 0),
 	})
-	Sounds.play(Sounds.destruction(event.cover), event.position)
+	Sounds.play(SoundPlanner.destruction(event.cover), event.position)
 end
 
 -- A fallen house's floor strewn with what broke up on it (Chips).
@@ -925,8 +932,12 @@ function Effects.init()
 		}
 		place(flight)
 		flights[shot.id] = flight
-		muzzleFlash(shot.position + correction, shot.weapon)
-		Sounds.play(Sounds.shot(shot.weapon), shot.position)
+		-- The original emits Shot once per volley, even with three flights.
+		if not shot.sidePellet then
+			local own = shot.shooter == Players.LocalPlayer:GetAttribute("TankId")
+			muzzleFlash(shot.position + correction, shot.weapon)
+			Sounds.play(SoundPlanner.shot(shot.weapon), shot.muzzle + correction, own)
+		end
 	end)
 
 	Net.remote("ShotUpdate").OnClientEvent:Connect(function(update)
@@ -964,7 +975,7 @@ function Effects.init()
 		if event.died then
 			Camera.destroyed()
 		else
-			Camera.hurt(event.amount or 0, event.from)
+			Camera.hurt(event.amount or 0, event.toSource)
 		end
 	end)
 

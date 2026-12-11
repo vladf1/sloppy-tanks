@@ -337,4 +337,53 @@ function HudScore.toolbar(
 	return holder, size, setLit
 end
 
+-- The compact score pill in ui/hud.rs phone_score. No team names or progress
+-- strips: the two scores, the clock and the goal share the top row of keys.
+function HudScore.phone(parent: Instance): (Frame, (ScoreState) -> ())
+	local bar = create("Frame", {
+		Name = "PhoneScore",
+		AnchorPoint = Vector2.new(0.5, 0),
+		BackgroundColor3 = hex(0x07111f),
+		Size = UDim2.fromOffset(168, 44),
+		Visible = false,
+		Parent = parent,
+	}, { HudKit.corner(9), HudKit.stroke(hex(0x9fd0ff), 1, 0.75) })
+	local function text(holder: Frame, top: number, height: number, size: number, color: Color3)
+		return HudKit.label({
+			Position = UDim2.fromOffset(0, top),
+			Size = UDim2.new(1, 0, 0, height),
+			TextSize = size,
+			FontFace = if size > 12 then HudKit.DISPLAY else HudKit.BOLD,
+			TextColor3 = color,
+			Parent = holder,
+		})
+	end
+	local scores, tags, rims = {}, {}, {}
+	for side = 1, 2 do
+		local plate = HudKit.rect(bar, if side == 1 then 0 else 120, 0, 48, 44, HudKit.WHITE, 1, 9)
+		local light = if side == 1 then hex(0x2f8ff2) else hex(0xff5367)
+		local deep = if side == 1 then hex(0x1252b0) else hex(0xb01b33)
+		HudKit.vgradient({ { 0, light }, { 1, deep } }).Parent = plate
+		rims[side] = HudKit.stroke(HudKit.GOLD, 2)
+		rims[side].Parent = plate
+		scores[side] = text(plate, 0, 28, 19, HudKit.WHITE)
+		tags[side] = text(plate, 25, 16, 11, HudKit.GOLD_HOT)
+		tags[side].Text = "YOU"
+	end
+	local time = text(bar, 2, 22, 16, HudKit.WHITE)
+	local goal = text(bar, 24, 16, 10, HudKit.GOLD_HOT)
+	return bar,
+		function(state: ScoreState)
+			for side = 1, 2 do
+				local yours = side == state.yourTeam
+				rims[side].Enabled = yours
+				tags[side].Visible = yours
+				scores[side].Position = UDim2.fromOffset(0, if yours then 0 else 8)
+				scores[side].Text = tostring(state.scores[side])
+			end
+			time.Text = if state.overtime then "OT" else state.clock
+			goal.Text = if state.overtime then "NEXT KILL" else "TO " .. tostring(state.limit)
+		end
+end
+
 return HudScore

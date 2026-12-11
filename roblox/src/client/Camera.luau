@@ -48,7 +48,7 @@ local KICK_MAX_DT = 0.1
 
 local target: Model? = nil
 local follow = Vector3.zero -- the looked-at point, studs
-local zoom = settings.zoom -- metres
+local zoom: number? = nil -- the player's choice, kept across rotation and respawn
 local overview = true
 local trauma = 0
 local shakeClock = 0
@@ -202,14 +202,11 @@ function Camera.shake(amount: number)
 	trauma = math.min(1, trauma + math.max(amount, 0))
 end
 
--- The viewer took `damage` from a shot or blast at `from` (`CameraRig::hurt`).
-function Camera.hurt(damage: number, from: Vector3?)
+-- The kick points away from the source at contact (`CameraRig::hurt`).
+function Camera.hurt(damage: number, toSource: Vector3?)
 	Camera.shake(math.min(damage * settings.hurtTraumaPerDamage, settings.maxHurtTrauma))
-	if from then
-		local push = Vector3.new(follow.X - from.X, 0, follow.Z - from.Z)
-		if push.Magnitude > 1e-6 then
-			kickVelocity += push.Unit * settings.hurtKick
-		end
+	if toSource and toSource.Magnitude > 1e-6 then
+		kickVelocity -= toSource.Unit * settings.hurtKick
 	end
 end
 
@@ -218,8 +215,17 @@ function Camera.destroyed()
 	Camera.shake(settings.deathTrauma)
 end
 
+local function currentZoom(camera: Camera): number
+	local size = camera.ViewportSize
+	return zoom or Config.startingZoom(Controls.phone(size), size)
+end
+
 function Camera.zoom(steps: number)
-	zoom = math.clamp(zoom + steps * settings.zoomStep, settings.minZoom, settings.maxZoom)
+	zoom = math.clamp(
+		currentZoom(Camera.camera()) + steps * settings.zoomStep,
+		settings.minZoom,
+		settings.maxZoom
+	)
 end
 
 local function update(camera: Camera, dt: number)
@@ -260,7 +266,7 @@ local function update(camera: Camera, dt: number)
 		if hull then
 			follow = Vector3.new(hull.Position.X, settings.followHeight * M, hull.Position.Z)
 		end
-		drawnZoom = zoom
+		drawnZoom = currentZoom(camera)
 	end
 	local overheadEye = follow
 		+ Vector3.new(0, drawnZoom * settings.height, drawnZoom * settings.back) * M

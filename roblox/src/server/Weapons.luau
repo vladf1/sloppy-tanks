@@ -105,11 +105,7 @@ function Weapons.blast(
 		radius = radius,
 		weapon = weapon,
 	})
-	-- Ordnance from an old life must not credit the tank's replacement.
-	local credited = owner
-	if owner and ownerLife and owner.life ~= ownerLife then
-		credited = nil
-	end
+	local cause = { owner = owner, ownerLife = ownerLife, weapon = weapon }
 	for _, tank in Tanks.list do
 		local at = tank.alive and Tanks.position(tank)
 		if at then
@@ -119,7 +115,7 @@ function Weapons.blast(
 				local factor = math.max(Combat.minimumBlastDamageFraction, 1 - distance / radius)
 				local ally = owner and tank ~= owner and tank.team == owner.team
 				if not ally then
-					Tanks.damage(tank, damage * factor, credited, weapon, position)
+					Tanks.damage(tank, damage * factor, owner, weapon, -flat, ownerLife)
 					local hull = tank.model and tank.model.PrimaryPart
 					if hull and tank.alive then
 						local push = if distance > 0.1 then flat.Unit else Vector3.new(0, 0, 1)
@@ -138,7 +134,7 @@ function Weapons.blast(
 	end
 	-- Buildings take the original's structure blast (Buildings.blastDamage); other cover
 	-- inside the blast takes the same falloff as tanks. A broken drum chains its own blast.
-	Arena.blastBuildings(position, weapon, damage, { owner = credited, weapon = weapon })
+	Arena.blastBuildings(position, weapon, damage, cause)
 	MovableCover.blast(position, radius, damage)
 	for _, cover in Arena.covers do
 		if
@@ -154,12 +150,7 @@ function Weapons.blast(
 					Combat.minimumBlastDamageFraction,
 					1 - math.max(0, distance - footprint) / radius
 				)
-				Arena.damage(
-					cover,
-					damage * factor,
-					position,
-					{ owner = credited, weapon = weapon }
-				)
+				Arena.damage(cover, damage * factor, position, cause)
 			end
 		end
 	end
@@ -192,7 +183,7 @@ Arena.onDrumExploded = function(_cover, position, cause)
 		Combat.drumDamage,
 		owner,
 		"Drum",
-		owner and owner.life
+		cause and cause.ownerLife
 	)
 end
 
@@ -267,6 +258,7 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 			weapon = weapon,
 			team = tank.team,
 			shooter = tank.id,
+			sidePellet = if offset ~= 0 then true else nil,
 			-- Where the server had the barrel's tip: each client measures from it to the
 			-- tip it draws, to launch the round from there.
 			muzzle = muzzle,
@@ -358,13 +350,6 @@ local function endShot(index: number, position: Vector3, how: string)
 	end
 end
 
-local function credit(shot: Shot): Tanks.Tank?
-	if shot.owner.life == shot.ownerLife then
-		return shot.owner
-	end
-	return nil
-end
-
 -- Reflect a round off a surface in the ground plane.
 local function reflect(velocity: Vector3, normal: Vector3): Vector3
 	local flat = Vector3.new(normal.X, 0, normal.Z)
@@ -389,17 +374,17 @@ local function strikeTimber(
 	local along = Vector3.new(shot.velocity.X, 0, shot.velocity.Z)
 	along = if along.Magnitude > 1e-6 then along.Unit else Vector3.new(0, 0, -1)
 	if shot.weapon == "Rocket" then
-		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along)
+		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along, shot)
 		return "stop", nil
 	elseif shot.weapon == "Piercing" then
-		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along)
+		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along, shot)
 		return "pass", nil
 	end
-	local broke = Arena.strikeTimber(wall, index, shot.damage, false, result.Position, along)
+	local broke = Arena.strikeTimber(wall, index, shot.damage, false, result.Position, along, shot)
 	local burst = if broke
 		then result.Position + along * Config.Structure.fuseDistance * M
 		else result.Position
-	Arena.timberBurst(burst, shot.damage)
+	Arena.timberBurst(burst, shot.damage, shot)
 	return "stop", burst
 end
 
@@ -411,7 +396,7 @@ local function strikeLying(shot: Shot, lying: RaycastResult): Vector3
 	if shot.weapon == "Piercing" then
 		TimberWall.throwLying(lying.Instance, shot.damage, point)
 	elseif shot.weapon ~= "Rocket" then
-		Arena.timberBurst(point, shot.damage)
+		Arena.timberBurst(point, shot.damage, shot)
 	end
 	return point
 end
@@ -447,7 +432,16 @@ local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
 		-- The model as hit: a killing round wrecks the tank, which clears `hitTank.model`.
 		local hitModel = hitTank.model :: Instance
 		if shot.weapon ~= "Rocket" then
-			Tanks.damage(hitTank, shot.damage, credit(shot), shot.weapon, result.Position)
+			-- projectiles.rs Contact::Tank puts the source a metre back along the
+			-- last leg, even for an off-centre hit or a shot that bounced.
+			Tanks.damage(
+				hitTank,
+				shot.damage,
+				shot.owner,
+				shot.weapon,
+				-shot.velocity.Unit * M,
+				shot.ownerLife
+			)
 		end
 		if shot.pierce > 0 then
 			shot.pierce -= 1
@@ -475,7 +469,7 @@ local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
 				cover,
 				Buildings.hitDamage(cover.def, shot.weapon, shot.damage),
 				result.Position,
-				{ owner = credit(shot), weapon = shot.weapon }
+				shot
 			)
 			if broke and shot.weapon == "Piercing" then
 				return "pass"

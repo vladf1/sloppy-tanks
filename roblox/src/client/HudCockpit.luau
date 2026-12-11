@@ -44,7 +44,6 @@ local RETICLE_BUILD_UNIT = 100
 -- How often (seconds) the field is searched for pickups to fade.
 local PICKUP_SCAN_SECONDS = 0.25
 
-local gui: ScreenGui
 local vignette: Frame
 local reticle: Frame
 local reticleScale: UIScale
@@ -130,13 +129,14 @@ local function reticleLayer(layer: { ring: { number }, tick: { number }, color: 
 	end
 end
 
-function HudCockpit.init(parent: Instance)
-	gui = create("ScreenGui", {
+function HudCockpit.init(parent: Instance, hud: ScreenGui): ScreenGui
+	local gui = create("ScreenGui", {
 		Name = "SloppyTanksCockpit",
 		DisplayOrder = 0,
 		IgnoreGuiInset = true,
 		ResetOnSpawn = false,
 		ScreenInsets = Enum.ScreenInsets.None,
+		ClipToDeviceSafeArea = false,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 		Parent = parent,
 	})
@@ -154,7 +154,8 @@ function HudCockpit.init(parent: Instance)
 		BackgroundTransparency = 1,
 		Size = UDim2.fromOffset(span, span),
 		Visible = false,
-		Parent = gui,
+		-- The sight uses WorldToViewportPoint, relative to the device-safe area.
+		Parent = hud,
 	})
 	reticleScale = create("UIScale", { Parent = reticle })
 	reticleLayer(OUTLINE)
@@ -169,6 +170,7 @@ function HudCockpit.init(parent: Instance)
 		),
 		Parent = reticle,
 	}, { HudKit.round() })
+	return gui
 end
 
 -- Fade the field's pickups while seated, and restore them otherwise.

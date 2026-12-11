@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local CombatRecord = require(Shared.CombatRecord)
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
@@ -51,6 +52,8 @@ export type Tank = {
 	mineCooldown: number,
 	aim: number,
 	firing: boolean,
+	inputSequence: number,
+	inputExpires: number,
 	heading: number,
 	protection: number,
 	respawnAt: number?,
@@ -66,6 +69,7 @@ export type Tank = {
 	longestLife: number,
 	shots: number,
 	directHits: number,
+	record: CombatRecord.Record,
 	wantsVehicle: string?,
 }
 
@@ -133,6 +137,8 @@ function Tanks.create(options: {
 		mineCooldown = 0,
 		aim = 0,
 		firing = false,
+		inputSequence = 0,
+		inputExpires = 0,
 		heading = 0,
 		protection = 0,
 		respawnAt = now(),
@@ -145,6 +151,7 @@ function Tanks.create(options: {
 		longestLife = 0,
 		shots = 0,
 		directHits = 0,
+		record = CombatRecord.new(),
 		wantsVehicle = nil,
 	}
 	table.insert(Tanks.list, tank)
@@ -773,21 +780,50 @@ local function wreck(model: Model, burnout: boolean)
 	end)
 end
 
-function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
+-- sim/veterancy.rs earn_experience. Promotion preserves hull percentage and the
+-- fraction of the reload left. The report remembers the peak even after respawn.
+local function earnExperience(tank: Tank, amount: number)
+	local before = Config.rankFor(tank.xp)
+	tank.xp = math.min(tank.xp + amount, Config.Ranks[#Config.Ranks].xp)
+	local after, index = Config.rankFor(tank.xp)
+	if after ~= before then
+		tank.record.stats.rank = math.max(tank.record.stats.rank, index - 1)
+		tank.hp = math.min(Tanks.maxHealth(tank), tank.hp * after.health / before.health)
+		local reloadScale = before.fireRate / after.fireRate
+		tank.cooldown *= reloadScale
+		if tank.brain then
+			tank.brain.fireDelay *= reloadScale
+		end
+	end
+end
+
+function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: number?)
 	if not victim.alive then
 		return
 	end
 	victim.alive = false
 	victim.deaths += 1
+	victim.record.revengeTarget = if killer and killer ~= victim then killer.id else nil
 	victim.longestLife = math.max(victim.longestLife, now() - victim.lifeStartedAt)
 	victim.hp = 0
 	victim.respawnAt = now() + Config.Match.respawnSeconds
 	local position = Tanks.position(victim) or Vector3.zero
 	if killer and killer ~= victim and killer.team ~= victim.team then
 		killer.kills += 1
-		killer.xp += Config.KillXp
-		killer.lifeKills += 1
-		killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
+		local current = CombatRecord.currentLife(killer.alive, killer.life, ownerLife)
+		CombatRecord.kill(
+			killer.record,
+			now(),
+			victim.id,
+			current,
+			killer.hp,
+			Tanks.maxHealth(killer),
+			weapon
+		)
+		if current then
+			killer.lifeKills += 1
+			killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
+		end
 	end
 	Feed:FireAllClients({
 		killer = killer and killer.name,
@@ -806,7 +842,12 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 		then forced == "burnout"
 		else WreckFire.burnout(DESTRUCTION_SEED, victim.id, victim.deaths)
 	if Tanks.position(victim) and not burnout then
-		Arena.blastBuildings(position, "Death", 1, { owner = killer, weapon = "Death" })
+		Arena.blastBuildings(
+			position,
+			"Death",
+			1,
+			{ owner = killer, ownerLife = ownerLife, weapon = "Death" }
+		)
 	end
 	-- The clients' fire follows the wreck the model becomes.
 	local model = victim.model
@@ -837,7 +878,8 @@ function Tanks.damage(
 	amount: number,
 	attacker: Tank?,
 	weapon: string?,
-	from: Vector3?
+	toSource: Vector3?,
+	ownerLife: number?
 ): number
 	if not target.alive or amount <= 0 then
 		return 0
@@ -874,15 +916,22 @@ function Tanks.damage(
 	target.lastCombat = now()
 	if attacker and attacker ~= target then
 		attacker.damageDealt += hullDamage
-		attacker.xp += hullDamage
-		attacker.lastCombat = now()
-	end
-	if target.player then
-		Hurt:FireClient(target.player, { amount = dealt, from = from })
+		if attacker.player and hullDamage > 0 then
+			Effect:FireClient(attacker.player, { kind = "playerHit" })
+		end
+		if CombatRecord.currentLife(attacker.alive, attacker.life, ownerLife) then
+			earnExperience(attacker, hullDamage + (if target.hp <= 0 then Config.KillXp else 0))
+			attacker.lastCombat = now()
+		end
 	end
 	if target.hp <= 0 then
-		Tanks.kill(target, attacker, weapon)
+		Tanks.kill(target, attacker, weapon, ownerLife)
 	else
+		-- damage.rs: a surviving hull hit emits Hurt. Send its X/Z displacement
+		-- to the source at contact, before the client's own tank moves on.
+		if target.player and hullDamage > 0 then
+			Hurt:FireClient(target.player, { amount = hullDamage, toSource = toSource })
+		end
 		Tanks.publish(target)
 	end
 	if attacker and attacker.alive then
@@ -1035,6 +1084,10 @@ function Tanks.step(dt: number)
 				)
 			end
 			if tank.player then
+				-- A suspended phone may never deliver its last button-up.
+				if t >= tank.inputExpires then
+					tank.firing = false
+				end
 				checkOwnedHull(tank, t)
 			end
 			local position = Tanks.position(tank)
@@ -1072,6 +1125,7 @@ function Tanks.resetAll()
 		tank.kills, tank.deaths, tank.damageDealt = 0, 0, 0
 		tank.lifeKills, tank.bestLifeKills, tank.longestLife = 0, 0, 0
 		tank.shots, tank.directHits = 0, 0
+		tank.record = CombatRecord.new()
 		tank.respawnAt = now()
 	end
 end

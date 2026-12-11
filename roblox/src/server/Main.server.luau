@@ -120,14 +120,17 @@ Players.PlayerRemoving:Connect(function(player: Player)
 	buckets[player] = nil
 end)
 
-Input.OnServerEvent:Connect(function(player: Player, aim: any, firing: any)
+Input.OnServerEvent:Connect(function(player: Player, aim: any, firing: any, sequence: any)
 	if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
 		return
 	end
 	local tank = Tanks.ofPlayer(player)
-	if not tank or not tank.alive then
+	if not tank or not tank.alive or not finite(sequence) or sequence <= tank.inputSequence then
 		return
 	end
+	-- A late unreliable packet must not press fire again after a release.
+	tank.inputSequence = sequence
+	tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
 	tank.aim = Driving.angleDelta(0, aim)
 	tank.firing = firing and Match.phase() == "playing"
 	Tanks.publishAim(tank)
@@ -174,6 +177,9 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 end)
 
 RunService.Heartbeat:Connect(function(dt: number)
+	if Match.awaitingDeployment() then
+		return
+	end
 	local stepStarted = os.clock()
 	dt = math.min(dt, 1 / 20)
 	Match.step(dt)

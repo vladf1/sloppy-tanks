@@ -19,11 +19,22 @@ end
 local Config = require(game:GetService("ReplicatedStorage"):WaitForChild("Shared").Config)
 local Tanks = require(script.Parent:WaitForChild("Tanks"))
 
+local Match = require(script.Parent:WaitForChild("Match"))
 local M = Config.M
+local SPAWN_WAIT_SECONDS = 3
 
 local commands: { [string]: (...any) -> ...any } = {}
 
 function commands.kill(x: number, z: number, style: string?): (string?, Vector3?)
+	-- A fresh room waits for GO. The probe may be its first action, before
+	-- the first heartbeat has spawned the bots.
+	if Match.awaitingDeployment() then
+		Match.deploy()
+		local deadline = os.clock() + SPAWN_WAIT_SECONDS
+		repeat
+			task.wait()
+		until (Tanks.list[1] and Tanks.list[1].alive) or os.clock() >= deadline
+	end
 	local best, bestGap = nil, math.huge
 	for _, tank in Tanks.list do
 		local at = tank.alive and tank.isBot and Tanks.position(tank)

@@ -1041,7 +1041,12 @@ local function retireDebris(pieces: { BasePart })
 	end)
 end
 
-local function destroyed(cover: CoverState)
+-- Count the cover once, including timber walls, whose surviving posts can still
+-- be hit after the wall has levelled (damage.rs, structure_physics.rs).
+local function destroyed(cover: CoverState, cause: any)
+	if cause and cause.owner then
+		cause.owner.record.stats.coverDestroyed += 1
+	end
 	local theme = Arena.themes[Arena.map.id]
 	if theme and theme.onDestroyed then
 		theme.onDestroyed(cover)
@@ -1112,7 +1117,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		and HouseCollapse.has(Arena.map.id, cover.id)
 	then
 		fallHouse(cover, from)
-		destroyed(cover)
+		destroyed(cover, cause)
 		return
 	end
 	if
@@ -1141,7 +1146,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			retire = theme and theme.retireDebris,
 			budget = Arena.map.rules.debrisBudget,
 		})
-		destroyed(cover)
+		destroyed(cover, cause)
 		return
 	end
 	if
@@ -1163,7 +1168,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		if stump then
 			stumps[cover] = stump
 		end
-		destroyed(cover)
+		destroyed(cover, cause)
 		return
 	end
 	local center = cover.position
@@ -1219,7 +1224,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		root.AssemblyLinearVelocity = away * 2 * M
 		retireDebris(pieces)
 		cover.model:Destroy()
-		destroyed(cover)
+		destroyed(cover, cause)
 		return
 	end
 
@@ -1252,7 +1257,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	end
 	retireDebris(pieces)
 	cover.model:Destroy()
-	destroyed(cover)
+	destroyed(cover, cause)
 
 	if kind == "Drum" and Arena.onDrumExploded then
 		Arena.onDrumExploded(cover, center, cause)
@@ -1261,7 +1266,7 @@ end
 
 -- How a timber wall's break reaches the arena: its fallen members lie with the other
 -- debris, and a levelled wall counts as destroyed while what is left of it stands.
-local function timberContext(): TimberWall.Context
+local function timberContext(cause: any): TimberWall.Context
 	local theme = Arena.themes[Arena.map.id]
 	return {
 		debris = Arena.debrisFolder :: Instance,
@@ -1269,7 +1274,7 @@ local function timberContext(): TimberWall.Context
 		budget = Arena.map.rules.debrisBudget,
 		levelled = function(cover: CoverState)
 			cover.alive = false
-			destroyed(cover)
+			destroyed(cover, cause)
 		end,
 	}
 end
@@ -1298,15 +1303,16 @@ function Arena.strikeTimber(
 	amount: number,
 	force: boolean,
 	point: Vector3,
-	along: Vector3
+	along: Vector3,
+	cause: any
 ): boolean
-	return TimberWall.strike(wall, index, amount, force, point, along, timberContext())
+	return TimberWall.strike(wall, index, amount, force, point, along, timberContext(cause))
 end
 
 -- A shell of `damage` bursting at `point` among the timber walls (HE_BLAST_RADIUS).
-function Arena.timberBurst(point: Vector3, damage: number)
+function Arena.timberBurst(point: Vector3, damage: number, cause: any)
 	if Arena.debrisFolder then
-		TimberWall.blast(Arena.covers, point, TimberWall.shellBurst(damage), timberContext())
+		TimberWall.blast(Arena.covers, point, TimberWall.shellBurst(damage), timberContext(cause))
 	end
 end
 
@@ -1321,7 +1327,7 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 		if wall and index then
 			local along = (cover.position - from) * Vector3.new(1, 0, 1)
 			along = if along.Magnitude > 1e-3 then along.Unit else Vector3.new(0, 0, -1)
-			TimberWall.strike(wall, index, amount, false, from, along, timberContext())
+			TimberWall.strike(wall, index, amount, false, from, along, timberContext(cause))
 			return not cover.alive
 		end
 	end
@@ -1395,7 +1401,7 @@ function Arena.blastBuildings(position: Vector3, weapon: string, amount: number,
 		else nil
 	if blast and Arena.debrisFolder then
 		local at = Vector3.new(position.X, structure.blastHeight * M, position.Z)
-		TimberWall.blast(Arena.covers, at, blast, timberContext())
+		TimberWall.blast(Arena.covers, at, blast, timberContext(cause))
 	end
 	for _, cover in Arena.covers do
 		if cover.alive and Arena.isDestructible(cover) then
