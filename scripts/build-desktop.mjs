@@ -484,9 +484,9 @@ function compileAssets(app, scratch, platform) {
   const iconSet = join(catalog, "AppIcon.appiconset");
   mkdirSync(iconSet, { recursive: true });
   writeFileSync(join(catalog, "Contents.json"), JSON.stringify(info));
-  // iOS draws every size from one 1024-point square, the web app's artwork scaled up.
+  // iOS draws every size from one 1024-point square, downsampled from the master.
   run("sips", [
-    ...["-z", "1024", "1024", join(root, "public/icons/icon-512.png")],
+    ...["-z", "1024", "1024", join(root, "assets/game-icon.png")],
     ...["--out", join(iconSet, "icon-1024.png")],
   ]);
   writeFileSync(
