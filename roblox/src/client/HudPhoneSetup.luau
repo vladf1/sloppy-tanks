@@ -60,7 +60,7 @@ function Phone.showroom(parent: Frame, size: Vector2, index: number, color: Colo
 	return Parts.tankPicture(stage, w / 2, 0, w / 2 - 12, h + 6)
 end
 
-type Actions = {
+export type Actions = {
 	choose: (string) -> (),
 	mode: (boolean) -> (),
 	map: (string) -> (),
@@ -68,12 +68,12 @@ type Actions = {
 	deploy: () -> (),
 	settings: () -> (),
 }
-type Card = {
+export type Card = {
 	button: TextButton,
 	setSelected: (boolean) -> (),
 	refresh: (number) -> boolean,
 }
-type CardBuilder = (Instance, Vector2, Vector2, string, boolean, number) -> Card
+export type CardBuilder = (Instance, Vector2, Vector2, string, boolean, number?) -> Card
 
 function Phone.build(
 	parent: Frame,

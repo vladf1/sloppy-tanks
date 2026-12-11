@@ -258,7 +258,7 @@ local function toggleSetup()
 	end
 end
 
--- The battle sheet (the original's pause sheet; a Roblox room never pauses).
+-- Only a private Solo run can pause under the battle sheet.
 local function toggleBattle()
 	if not chosen or report.frame.Visible or settingsOpen then
 		return
@@ -273,8 +273,7 @@ local function toggleBattle()
 	end
 end
 
--- Settings from the toolbar's gear, over the battle: a room never pauses, so nothing
--- resumes when it closes.
+-- Settings opened directly from the toolbar pause a Solo run too.
 local function openSettings()
 	if settingsOpen then
 		return
@@ -706,7 +705,10 @@ local function layout(width: number, height: number)
 		end
 	end
 
-	local bounds = setup.layout(Vector2.new(width, height), phone)
+	-- A tablet may report a hardware keyboard before the first tap. Keep
+	-- the tapped card in the same place when touch becomes active.
+	local tabletInput = lastTouch or (UserInputService.TouchEnabled and Controls.touchMode ~= "off")
+	local bounds = setup.layout(Vector2.new(width, height), phone, tabletInput)
 	local margin = if phone then 0 else 2 * EDGE
 	setupScale.Scale = math.max(
 		0.01,

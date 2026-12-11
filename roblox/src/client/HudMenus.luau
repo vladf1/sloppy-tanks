@@ -23,6 +23,7 @@ local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudIcons = require(script.Parent.HudIcons)
 local HudKit = require(script.Parent.HudKit)
 local Phone = require(script.Parent.HudPhoneSetup)
+local Tablet = require(script.Parent.HudTabletSetup)
 local HudReport = require(script.Parent.HudReport)
 local HudSettings = require(script.Parent.HudSettings)
 local Parts = require(script.Parent.HudSetupParts)
@@ -112,6 +113,7 @@ local function vehicleCard(
 		HudKit.WHITE,
 		0
 	)
+	local tall = not compact and not weight and h >= 185
 	local padding = if compact or weight then 10 else 14
 	HudKit.shadowed({
 		Position = UDim2.fromOffset(padding, if weight and h < 110 then 5 else 10),
@@ -142,10 +144,12 @@ local function vehicleCard(
 	else
 		-- The class tag, led by a dot in the class's colour.
 		local tag = create("Frame", {
-			AnchorPoint = Vector2.new(1, 0),
+			AnchorPoint = Vector2.new(if tall then 0 else 1, 0),
 			AutomaticSize = Enum.AutomaticSize.X,
 			BackgroundColor3 = HudKit.WHITE,
-			Position = UDim2.fromOffset(w - padding, 15),
+			Position = if tall
+				then UDim2.fromOffset(padding, 44)
+				else UDim2.fromOffset(w - padding, 15),
 			Size = UDim2.fromOffset(0, 19),
 			Parent = frame,
 		}, {
@@ -172,7 +176,7 @@ local function vehicleCard(
 		-- The stage the tank stands on, under the name line.
 		local stage = if compact
 			then { x = 6, y = 31, w = w - 12, h = h - 31 - 40 }
-			else { x = w * 0.075, y = 73 - 48, w = w * 0.85, h = 96 }
+			else { x = w * 0.075, y = if tall then 58 else 25, w = w * 0.85, h = 96 }
 		-- The tank's soft ground shadow, as wide as the tank the card shows.
 		local scale = Parts.cardTankScale(id, compact) / 1.05
 		Parts.radial(
@@ -370,8 +374,9 @@ local KEY_HINT_GAP = 18
 local KEY_PADDING = 8
 local KEY_MIN_WIDTH = 24
 
-local function keyStrip(parent: Instance, center: Vector2)
-	local hints = if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local function keyStrip(parent: Instance, center: Vector2, touch: boolean?)
+	local hints = if touch
+			or (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled)
 		then TOUCH_STRIP
 		else KEY_STRIP
 	local strip = create("Frame", {
@@ -508,7 +513,7 @@ export type Setup = {
 	frame: Frame,
 	open: (boolean, string?, number, SoloOptions?) -> (),
 	showError: (string) -> (),
-	layout: (Vector2, boolean) -> Vector2,
+	layout: (Vector2, boolean, boolean) -> Vector2,
 	close: () -> (),
 	isOpen: () -> boolean,
 }
@@ -642,14 +647,14 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 		Parent = canvas,
 	})
 	local cards: { [string]: Card } = {}
-	local phone: Phone.View? = nil
+	local touchView: Phone.View? = nil
 	local firstPick = true
 	local previewTeam = 1
 	local chosen = Config.VehicleOrder[2]
 	local function choose(id: string)
 		chosen = id
-		if phone then
-			phone.selectTank(id)
+		if touchView then
+			touchView.selectTank(id)
 		end
 		for other, card in cards do
 			card.setSelected(other == id)
@@ -880,7 +885,16 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 			pendingDifficulty = nil
 		end
 		local localPick = if solo then draft else nil
+		local map = Layout.maps[state.current]
+		local teamSize = if map then map.rules.teamSize else Config.Match.teamSize
 		local choices: Parts.Choices = {
+			mapNote = mapNote.Text,
+			teamDetail = string.format(
+				Catalog.BATTLE_FORMATS[1].detail,
+				teamSize,
+				teamSize,
+				state.scoreLimit
+			),
 			first = firstPick,
 			solo = solo,
 			canPick = solo or isHost,
@@ -896,8 +910,6 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 		for id, card in mapCards do
 			card.set(Parts.mapState(id, Layout.maps[id].extra, choices))
 		end
-		local map = Layout.maps[state.current]
-		local teamSize = if map then map.rules.teamSize else Config.Match.teamSize
 		for index, format in Catalog.BATTLE_FORMATS do
 			local team = format.id == "Team"
 			local selected = (format.id == "Solo") == solo
@@ -909,16 +921,10 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 					else INNER.Min.X + (LEFT_WIDTH - posterWidth) / 2,
 				362
 			)
-			poster.set(
-				selected,
-				firstPick,
-				if team
-					then string.format(format.detail, teamSize, teamSize, state.scoreLimit)
-					else format.detail
-			)
+			poster.set(selected, firstPick, if team then choices.teamDetail else format.detail)
 		end
-		if phone then
-			phone.update(choices)
+		if touchView then
+			touchView.update(choices)
 		end
 		for id, segment in segments do
 			segment.set(id == choices.difficulty, choices.canPick)
@@ -928,7 +934,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 	task.spawn(function()
 		local match = ReplicatedStorage:WaitForChild("Match", math.huge)
 		for _, name in
-			{ "MapId", "PickedMapId", "Difficulty", "HostUserId", "HostName", "ScoreLimit" }
+			{ "MapId", "PickedMapId", "Difficulty", "HostUserId", "HostName", "ScoreLimit", "Solo" }
 		do
 			match:GetAttributeChangedSignal(name):Connect(refresh)
 		end
@@ -953,21 +959,24 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 	end
 	go.Activated:Connect(deploy)
 	local orientation: boolean? = nil
-	local function layout(size: Vector2, small: boolean): Vector2
-		canvas.Visible = not small
-		if phone then
-			phone.frame.Visible = small
+	local tablet = false
+	local function layout(size: Vector2, small: boolean, touch: boolean): Vector2
+		local stacked = touch and not small and size.X < 1240
+		canvas.Visible = not (small or stacked)
+		if touchView then
+			touchView.frame.Visible = not canvas.Visible
 		end
-		if not small then
+		if canvas.Visible then
 			return SETUP_SIZE
 		end
 		local upright = size.Y > size.X
-		if not phone or orientation ~= upright then
-			if phone then
-				phone.frame:Destroy()
+		if not touchView or orientation ~= upright or tablet ~= stacked then
+			if touchView then
+				touchView.frame:Destroy()
 			end
 			orientation = upright
-			phone = Phone.build(frame, upright, offeredMaps(), {
+			tablet = stacked
+			local actions: Phone.Actions = {
 				choose = choose,
 				mode = pickMode,
 				map = pickMap,
@@ -976,20 +985,45 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 				settings = function()
 					settings.open()
 				end,
-			}, vehicleCard, sheetGlass, logo)
-			phone.selectTank(chosen)
-			phone.refresh(previewTeam)
+			}
+			if stacked then
+				touchView = Tablet.build(
+					frame,
+					upright,
+					offeredMaps(),
+					actions,
+					vehicleCard,
+					sheetGlass,
+					logo,
+					function(holder, position)
+						keyStrip(holder, position, true)
+					end
+				)
+			else
+				touchView = Phone.build(
+					frame,
+					upright,
+					offeredMaps(),
+					actions,
+					vehicleCard,
+					sheetGlass,
+					logo
+				)
+			end
+			touchView.selectTank(chosen)
+			touchView.refresh(previewTeam)
 			refresh()
 		end
-		local bounds = phone.frame.Size
+		local bounds = touchView.frame.Size
 		return Vector2.new(bounds.X.Offset, bounds.Y.Offset)
 	end
 	workspace:GetAttributeChangedSignal("ExtraLevels"):Connect(function()
 		buildMaps()
 		orientation = nil
-		if phone then
+		if touchView then
 			local size = (parent :: GuiObject).AbsoluteSize
-			local bounds = layout(size, phone.frame.Visible)
+			local bounds =
+				layout(size, touchView.frame.Visible and not tablet, touchView.frame.Visible)
 			local scale = frame:FindFirstChildOfClass("UIScale")
 			if scale and not canvas.Visible then
 				scale.Scale = math.min(size.X / bounds.X, size.Y / bounds.Y)
@@ -1021,7 +1055,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 			local this = opened
 			task.spawn(function()
 				for _ = 1, PREVIEW_TRIES do
-					local complete = if phone then phone.refresh(team) else true
+					local complete = if touchView then touchView.refresh(team) else true
 					for _, card in cards do
 						complete = card.refresh(team) and complete
 					end

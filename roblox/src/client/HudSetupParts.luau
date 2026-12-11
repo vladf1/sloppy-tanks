@@ -1212,7 +1212,7 @@ function Parts.battleCard(
 	local tanks: { PosterTank } = {}
 	if team then
 		local artHeight = h - 68
-		local tankWidth = w * 0.66
+		local tankWidth = if w > h then w * 0.46 else w * 0.66
 		local tankHeight = tankWidth * 300 / 560
 		table.insert(tanks, {
 			id = "Heavy",
@@ -1418,7 +1418,7 @@ function Parts.difficultySegment(
 	})
 	local choice = choiceFrame(frame, frame, size)
 	-- Two lines of what it changes, under the name, the pair centred.
-	local textHeight = 2 * DIFFICULTY_LINE
+	local textHeight = (if w >= 450 then 1 else 2) * DIFFICULTY_LINE
 	local top = math.max((h - DIFFICULTY_NAME_ROW - textHeight) / 2, DIFFICULTY_PADDING)
 	HudKit.shadowed({
 		Position = UDim2.fromOffset(18, top),
@@ -1500,6 +1500,8 @@ end
 -- What both sizes of Battle Setup show. The solo draft stays with the sheet,
 -- separate from the host's pending commands and the room's replicated state.
 export type Choices = {
+	mapNote: string,
+	teamDetail: string,
 	first: boolean,
 	solo: boolean,
 	canPick: boolean,
@@ -1549,25 +1551,31 @@ function Parts.playTab(
 		return art
 	end
 	local single, multi = badgeArt(false), badgeArt(true)
+	local stacked = w < 310
 	local row = create("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(paddingLeft + badgeSize + gap, middle - 15),
-		Size = UDim2.fromOffset(w - paddingLeft * 2 - badgeSize - gap, 30),
+		Position = UDim2.fromOffset(
+			paddingLeft + badgeSize + gap,
+			middle - (if stacked then 22 else 15)
+		),
+		Size = UDim2.fromOffset(w - paddingLeft * 2 - badgeSize - gap, if stacked then 44 else 30),
 		Parent = tab,
 	}, {
 		create("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
+			FillDirection = if stacked
+				then Enum.FillDirection.Vertical
+				else Enum.FillDirection.Horizontal,
 			VerticalAlignment = Enum.VerticalAlignment.Center,
-			Padding = UDim.new(0, gap),
+			Padding = UDim.new(0, if stacked then 0 else gap),
 			SortOrder = Enum.SortOrder.LayoutOrder,
 		}),
 	})
 	local title = HudKit.label({
 		LayoutOrder = 1,
 		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 30),
+		Size = UDim2.fromOffset(0, if stacked then 25 else 30),
 		FontFace = HudKit.DISPLAY,
-		TextSize = 23,
+		TextSize = if stacked then 21 else 23,
 		TextColor3 = HudKit.WHITE,
 		Parent = row,
 	})
@@ -1575,13 +1583,13 @@ function Parts.playTab(
 	local line = HudKit.label({
 		LayoutOrder = 2,
 		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 30),
+		Size = UDim2.fromOffset(0, if stacked then 17 else 30),
 		FontFace = HudKit.REGULAR,
 		TextSize = 13,
 		TextColor3 = hex(0xd3e7f5),
 		Parent = row,
 	})
-	create("UIPadding", { PaddingTop = UDim.new(0, 6), Parent = line })
+	create("UIPadding", { PaddingTop = UDim.new(0, if stacked then 0 else 6), Parent = line })
 	return function(solo: boolean, text: string)
 		single.Visible = solo
 		multi.Visible = not solo
