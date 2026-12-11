@@ -13,6 +13,7 @@ local TankModel = require(Shared.TankModel)
 local Arena = require(script.Parent.Arena)
 local MovableCover = require(script.Parent.MovableCover)
 local Tanks = require(script.Parent.Tanks)
+local TimberWall = require(script.Parent.TimberWall)
 
 local M = Config.M
 local Combat = Config.Combat
@@ -140,7 +141,12 @@ function Weapons.blast(
 	Arena.blastBuildings(position, weapon, damage, { owner = credited, weapon = weapon })
 	MovableCover.blast(position, radius, damage)
 	for _, cover in Arena.covers do
-		if cover.alive and Arena.isDestructible(cover) and not Buildings.levelling(cover.def) then
+		if
+			cover.alive
+			and Arena.isDestructible(cover)
+			and not Buildings.levelling(cover.def)
+			and cover.def.kind ~= "Timber"
+		then
 			local footprint = math.max(cover.def.w, cover.def.d) * M * 0.35
 			local distance = ((cover.position - position) * Vector3.new(1, 0, 1)).Magnitude
 			if distance <= radius + footprint then
@@ -369,8 +375,50 @@ local function reflect(velocity: Vector3, normal: Vector3): Vector3
 	return velocity - 2 * velocity:Dot(flat) * flat
 end
 
--- Resolve one contact. Returns "stop", "bounce" or "pass".
-local function contact(shot: Shot, result: RaycastResult): string
+-- A round meeting a timber wall's standing member (projectiles.rs
+-- `strike_structure_part`): a rocket breaks it and bursts (its blast at the shot's end);
+-- an armour-piercing round breaks it and flies on; any other breaks it if it can and,
+-- fused, flies on FUSE_DISTANCE through the gap to burst there (at once, as the port
+-- sweeps it), or bursts where it struck. Returns the outcome and where the round ended.
+local function strikeTimber(
+	shot: Shot,
+	result: RaycastResult,
+	wall: any,
+	index: number
+): (string, Vector3?)
+	local along = Vector3.new(shot.velocity.X, 0, shot.velocity.Z)
+	along = if along.Magnitude > 1e-6 then along.Unit else Vector3.new(0, 0, -1)
+	if shot.weapon == "Rocket" then
+		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along)
+		return "stop", nil
+	elseif shot.weapon == "Piercing" then
+		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along)
+		return "pass", nil
+	end
+	local broke = Arena.strikeTimber(wall, index, shot.damage, false, result.Position, along)
+	local burst = if broke
+		then result.Position + along * Config.Structure.fuseDistance * M
+		else result.Position
+	Arena.timberBurst(burst, shot.damage)
+	return "stop", burst
+end
+
+-- A round meeting a timber wall's fallen member lying in its path (`lying`, a cast of
+-- its low reach): a rocket goes off where it ends, an armour-piercing round knocks the
+-- member aside and stops, and the rest burst on it. Returns where the round ended.
+local function strikeLying(shot: Shot, lying: RaycastResult): Vector3
+	local point = lying.Position
+	if shot.weapon == "Piercing" then
+		TimberWall.throwLying(lying.Instance, shot.damage, point)
+	elseif shot.weapon ~= "Rocket" then
+		Arena.timberBurst(point, shot.damage)
+	end
+	return point
+end
+
+-- Resolve one contact. Returns "stop", "bounce" or "pass", and where a stopped round
+-- ended when not where it met the part.
+local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
 	local hitTank = Tanks.ofPart(result.Instance)
 	if hitTank then
 		if not hitTank.alive then
@@ -407,6 +455,10 @@ local function contact(shot: Shot, result: RaycastResult): string
 			return "pass"
 		end
 		return "stop"
+	end
+	local _, wall, member = Arena.timberMember(result.Instance)
+	if wall and member then
+		return strikeTimber(shot, result, wall, member)
 	end
 	local cover = Arena.coverOf(result.Instance)
 	if cover then
@@ -578,16 +630,22 @@ local function stepShot(index: number, dt: number): boolean
 	for _ = 1, MAX_CONTACTS_PER_STEP do
 		local travel = shot.velocity * remaining
 		local result = workspace:Raycast(shot.position, travel, params)
+		-- A timber wall's fallen member lying under the shell's path, if it comes first.
+		local lying = TimberWall.lyingInPath(shot.position, travel)
+		if lying and (not result or lying.Distance < result.Distance) then
+			endShot(index, strikeLying(shot, lying), "hit")
+			return false
+		end
 		if not result then
 			shot.position += travel
 			return true
 		end
 		local fraction = result.Distance / math.max(travel.Magnitude, 1e-6)
 		remaining *= 1 - fraction
-		local outcome = contact(shot, result)
+		local outcome, ended = contact(shot, result)
 		local direction = travel.Unit
 		if outcome == "stop" then
-			endShot(index, result.Position, "hit")
+			endShot(index, ended or result.Position, "hit")
 			return false
 		elseif outcome == "bounce" then
 			shot.position = result.Position + shot.velocity.Unit * CONTACT_CLEARANCE * M

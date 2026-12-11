@@ -9,12 +9,14 @@ local TweenService = game:GetService("TweenService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
+local GameData = require(Shared.GameData)
 local Layout = require(Shared.Layout)
 local Look = require(Shared.Look)
 local MeshData = require(Shared.MeshData)
 local HouseCollapse = require(script.Parent.HouseCollapse)
 local MapVisuals = require(script.Parent.MapVisuals)
 local TerrainWater = require(script.Parent.TerrainWater)
+local TimberWall = require(script.Parent.TimberWall)
 local TowerFall = require(script.Parent.TowerFall)
 local TreeFall = require(script.Parent.TreeFall)
 local Net = require(Shared.Net)
@@ -68,7 +70,18 @@ local stumps: { [CoverState]: Instance } = setmetatable({}, { __mode = "k" }) ::
 
 local function setupCollisionGroups()
 	for _, name in
-		{ "Tanks", "Debris", "Cover", "Rubble", "Landing", "Footing", "Stump", "Toppling" }
+		{
+			"Tanks",
+			"Debris",
+			"Cover",
+			"Rubble",
+			"Landing",
+			"Footing",
+			"Stump",
+			"Toppling",
+			"Timber",
+			"TimberThrough",
+		}
 	do
 		if not PhysicsService:IsCollisionGroupRegistered(name) then
 			PhysicsService:RegisterCollisionGroup(name)
@@ -88,19 +101,39 @@ local function setupCollisionGroups()
 	for _, other in { "Tanks", "Rubble", "Landing" } do
 		PhysicsService:CollisionGroupSetCollidable("Landing", other, false)
 	end
+	-- A timber wall's fallen members meet tanks, the ground, standing cover and each
+	-- other, as the original's structure debris does (data.rs `group::STRUCTURE_DEBRIS`);
+	-- one just knocked out passes through what stands round it until clear of it
+	-- (`STRUCTURE_DEBRIS_THROUGH`, TimberWall).
+	PhysicsService:CollisionGroupSetCollidable("TimberThrough", "Cover", false)
 	-- A ruin's plinth holds up its rubble alone.
-	for _, other in { "Default", "Tanks", "Debris", "Cover", "Footing", "Stump" } do
+	for _, other in
+		{ "Default", "Tanks", "Debris", "Cover", "Footing", "Stump", "Timber", "TimberThrough" }
+	do
 		PhysicsService:CollisionGroupSetCollidable("Footing", other, false)
 	end
 	-- A watchtower going over meets the ground alone: it swings clear of its footings
 	-- and through what stands round it, and breaks up where it lands (TowerFall).
 	for _, other in
-		{ "Tanks", "Debris", "Cover", "Rubble", "Landing", "Footing", "Stump", "Toppling" }
+		{
+			"Tanks",
+			"Debris",
+			"Cover",
+			"Rubble",
+			"Landing",
+			"Footing",
+			"Stump",
+			"Toppling",
+			"Timber",
+			"TimberThrough",
+		}
 	do
 		PhysicsService:CollisionGroupSetCollidable("Toppling", other, false)
 	end
 	-- A felled tree's stump stands in the way of tanks alone (tree_structure.rs).
-	for _, other in { "Default", "Debris", "Cover", "Rubble", "Landing", "Stump" } do
+	for _, other in
+		{ "Default", "Debris", "Cover", "Rubble", "Landing", "Stump", "Timber", "TimberThrough" }
+	do
 		PhysicsService:CollisionGroupSetCollidable("Stump", other, false)
 	end
 end
@@ -422,8 +455,13 @@ local function timberWall(def: Layout.Cover, model: Model, at: Vector3, material
 	})
 end
 
+-- A timber wall's beams, posts and stumps, which break one by one (TimberWall).
 function builders.Timber(def: Layout.Cover, model: Model, at: Vector3)
-	timberWall(def, model, at, Enum.Material.WoodPlanks)
+	if def.members then
+		TimberWall.build(def, model, at)
+	else
+		timberWall(def, model, at, Enum.Material.WoodPlanks)
+	end
 end
 
 function builders.Post(def: Layout.Cover, model: Model, at: Vector3)
@@ -795,6 +833,17 @@ local function coverModel(id: number, def: Layout.Cover): Model
 	return model
 end
 
+-- Loads the torn timber's meshes in the background once the map is up, if it has timber
+-- walls: a wall tears only once the battle is on, so they wait off the load's path.
+local function prepareTimber(covers: { CoverState })
+	for _, cover in covers do
+		if cover.def.kind == "Timber" then
+			task.spawn(MapVisuals.prepareTimber)
+			return
+		end
+	end
+end
+
 -- Stands every dressed house's bodies hidden in it, staggered one per frame in its own
 -- task so round startup avoids an 800-coroutine spike on frame 1 while errors or yields
 -- in one house never block the rest.
@@ -874,9 +923,11 @@ function Arena.build(mapId: string)
 				end
 			end
 			prepareHouses(folder, map.id, Arena.covers)
+			prepareTimber(Arena.covers)
 		end)
 	else
 		prepareHouses(folder, map.id, Arena.covers)
+		prepareTimber(Arena.covers)
 	end
 end
 
@@ -894,6 +945,10 @@ end
 function Arena.restore(cover: CoverState)
 	if cover.alive or not Arena.coverFolder then
 		return
+	end
+	-- What a levelled timber wall left standing makes way for the whole one.
+	if cover.model.Parent then
+		cover.model:Destroy()
 	end
 	local model = coverModel(cover.id, cover.def)
 	model.Parent = Arena.coverFolder
@@ -1204,10 +1259,71 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	end
 end
 
+-- How a timber wall's break reaches the arena: its fallen members lie with the other
+-- debris, and a levelled wall counts as destroyed while what is left of it stands.
+local function timberContext(): TimberWall.Context
+	local theme = Arena.themes[Arena.map.id]
+	return {
+		debris = Arena.debrisFolder :: Instance,
+		retire = theme and theme.retireDebris,
+		budget = Arena.map.rules.debrisBudget,
+		levelled = function(cover: CoverState)
+			cover.alive = false
+			destroyed(cover)
+		end,
+	}
+end
+
+-- The timber wall member `instance` stands for, standing, with its cover and wall;
+-- a levelled wall's members still count (its posts stand on).
+function Arena.timberMember(instance: Instance): (CoverState?, TimberWall.Wall?, number?)
+	local model = instance.Parent
+	if not (model and model:IsA("Model")) or not Arena.debrisFolder then
+		return nil, nil, nil
+	end
+	local id = model:GetAttribute("CoverId")
+	local cover = if type(id) == "number" then Arena.covers[id] else nil
+	if not cover or cover.model ~= model then
+		return nil, nil, nil
+	end
+	local wall, index = TimberWall.memberOf(cover, instance)
+	return cover, wall, index
+end
+
+-- A round of `amount` striking member `index` of `wall` at `point`, flying `along`
+-- (a flat unit vector); `force` breaks it whatever its strength. Returns whether it broke.
+function Arena.strikeTimber(
+	wall: TimberWall.Wall,
+	index: number,
+	amount: number,
+	force: boolean,
+	point: Vector3,
+	along: Vector3
+): boolean
+	return TimberWall.strike(wall, index, amount, force, point, along, timberContext())
+end
+
+-- A shell of `damage` bursting at `point` among the timber walls (HE_BLAST_RADIUS).
+function Arena.timberBurst(point: Vector3, damage: number)
+	if Arena.debrisFolder then
+		TimberWall.blast(Arena.covers, point, TimberWall.shellBurst(damage), timberContext())
+	end
+end
+
 -- Damage a cover; returns true if it broke. Boundaries never break.
 function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: any): boolean
 	if not cover.alive or cover.hp == math.huge then
 		return false
+	end
+	if cover.def.kind == "Timber" and cover.def.members and Arena.debrisFolder then
+		-- A blow that names no member strikes the one nearest it.
+		local wall, index = TimberWall.nearest(cover, from)
+		if wall and index then
+			local along = (cover.position - from) * Vector3.new(1, 0, 1)
+			along = if along.Magnitude > 1e-3 then along.Unit else Vector3.new(0, 0, -1)
+			TimberWall.strike(wall, index, amount, false, from, along, timberContext())
+			return not cover.alive
+		end
 	end
 	cover.hp -= amount
 	if cover.hp <= 0 then
@@ -1249,6 +1365,38 @@ end
 -- in its reach, as the original's structure blast meets one (Buildings.blastDamage): a
 -- rocket's, a mine's or a drum's, or a tank blowing up beside it ("Death", amount 1).
 function Arena.blastBuildings(position: Vector3, weapon: string, amount: number, cause: any)
+	-- Timber walls take the original's structure blast member by member: a rocket's and
+	-- a mine's over STRUCTURE_BLAST_REACH of their radius, falling off evenly, a drum's
+	-- and a dying tank's as their own (combat_rules.rs), a metre up (BLAST_HEIGHT).
+	local structure = GameData.structure
+	local radius = if weapon == "Rocket"
+		then Config.Combat.rocketBlastRadius / M
+		elseif weapon == "Mine" then Config.Mine.blastRadius / M
+		else nil
+	local big = if weapon == "Drum"
+		then structure.drumBlast
+		elseif weapon == "Death" then structure.deathBlast
+		else nil
+	local blast: TimberWall.Blast? = if radius
+		then {
+			pressure = amount,
+			reach = radius * structure.blastReach,
+			core = nil,
+			shatter = structure.blastCore,
+			throw = TimberWall.looseThrow(amount),
+		}
+		elseif big then {
+			pressure = big.pressure,
+			reach = big.reach,
+			core = big.core,
+			shatter = big.shatter,
+			throw = big.throw,
+		}
+		else nil
+	if blast and Arena.debrisFolder then
+		local at = Vector3.new(position.X, structure.blastHeight * M, position.Z)
+		TimberWall.blast(Arena.covers, at, blast, timberContext())
+	end
 	for _, cover in Arena.covers do
 		if cover.alive and Arena.isDestructible(cover) then
 			local damage =

@@ -554,6 +554,48 @@ test("every scenery variant's placements decode, one colour per chunk", function
 end)
 
 -- Identical covers share their meshes, so a chunk is unique only within one cover.
+test("every timber wall has its members and pieces to break into", function()
+	local walls = 0
+	-- The meshes are checked too where an export has written them.
+	local exported = #meshGroups() > 0
+	local timber = if exported then meshGroup("Timber") else nil
+	for id, map in Layout.maps do
+		local models = if exported then meshGroup(`Cover_{id}`).models else nil
+		for index, def in map.cover do
+			if def.kind ~= "Timber" then
+				continue
+			end
+			walls += 1
+			local members = def.members
+			check(members ~= nil and #members > 0, `{id} timber wall {index} has members`)
+			local names: { [string]: boolean } = {}
+			for _, piece in if models then models[index] else {} do
+				names[piece.name] = true
+			end
+			for number, member in members or {} do
+				local what = `{id} timber wall {index} member {number}`
+				check(member.w > 0 and member.h > 0 and member.d > 0, `{what} has a box`)
+				-- A beam has its own piece; a post is drawn whole with its stump, and
+				-- both tear apart into a model of the shared Timber group.
+				if member.kind == "Beam" then
+					check(member.torn == nil, `{what}: a beam never tears`)
+					check(models == nil or names[`m{number - 1}`], `{what} is drawn`)
+				else
+					check(member.torn ~= nil, `{what} names its torn model`)
+					check(
+						timber == nil or timber.models[member.torn] ~= nil,
+						`{what}'s torn model {member.torn} is in Timber`
+					)
+					if member.kind == "Post" then
+						check(models == nil or names[`w{number - 1}`], `{what} is drawn whole`)
+					end
+				end
+			end
+		end
+	end
+	check(walls > 0, "some map has timber walls")
+end)
+
 test("every house's bodies and ruin name their own mesh chunks once", function()
 	if #meshGroups() == 0 then
 		return

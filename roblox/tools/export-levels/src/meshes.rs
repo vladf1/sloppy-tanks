@@ -7,7 +7,7 @@ use glam::{DMat4, DVec3};
 use sloppy_core::models::{
     CoverShape, LOAD_SCALE, PALLET_HEIGHT, SUPPLY_SCALE, TreeDetail, build_scenery, cover_model,
     create_arena_floor, create_spawn_pads, part, pickup_cube, pickup_pallet, pickup_tile_offset,
-    tank_model,
+    tank_model, timber_part_model,
 };
 use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::kinds::{CoverKind, PickupKind, Team, VehicleKind};
@@ -18,11 +18,14 @@ use sloppy_core::sim::senda_yards::{
 };
 use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
 use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
+use sloppy_core::sim::timber_layout::{
+    TimberPart, TimberPartKind, TimberWall, timber_parts, whole_post,
+};
 use sloppy_core::sim::tree_proportions::tree_proportions;
 
 use crate::bake::{Baked, Baker, Piece, pieces};
-use sloppy_core::models::tree_part;
 use crate::encode;
+use sloppy_core::models::tree_part;
 
 /// Every map by the port's id, in its order.
 fn maps() -> [(&'static str, &'static ArenaMap); 6] {
@@ -176,9 +179,12 @@ fn tree_piece(
             ..node.clone()
         };
         let mut mesh = Baked::default();
-        baker.bake_into(&shown, parent, &mut mesh, &|child: &sloppy_core::scene::Node| {
-            child.name != name && stop(child)
-        });
+        baker.bake_into(
+            &shown,
+            parent,
+            &mut mesh,
+            &|child: &sloppy_core::scene::Node| child.name != name && stop(child),
+        );
         pieces.push(Piece {
             name: name.into(),
             parent: Some(0),
@@ -189,6 +195,152 @@ fn tree_piece(
         });
     }
     pieces
+}
+
+/// A timber wall's members as `timber_parts` lays them out for cover `def`, in the
+/// wall's own frame.
+fn timber_wall_parts(def: &CoverDef, x: f64, z: f64) -> Vec<TimberPart> {
+    timber_parts(&TimberWall {
+        x,
+        z,
+        w: def.w,
+        h: def.h,
+        d: def.d,
+        color: def.color,
+        join: def.timber_join,
+    })
+}
+
+/// A post or stump as it looks once the post has snapped off its stump
+/// (`timber_part_model`), drawn with the grain the same wall would have at the arena's
+/// middle, and the name it goes by in the `Timber` group (LevelData's member rows carry
+/// it). Every wall of one size shares these, so the port loads a handful of them for all
+/// its maps rather than two for every wall. None for a beam, which never tears.
+pub fn torn_member(def: &CoverDef, index: usize) -> Option<(String, TimberPart)> {
+    let member = timber_wall_parts(def, 0.0, 0.0)[index];
+    if member.kind == TimberPartKind::Beam {
+        return None;
+    }
+    let key = format!(
+        "{:?} {} {} {} {} {:06x}",
+        member.kind,
+        crate::number(member.w),
+        crate::number(member.h),
+        crate::number(member.d),
+        crate::number(member.y),
+        member.color
+    );
+    Some((key, member))
+}
+
+/// A timber wall in pieces, one per member, as the port knocks them out one at a time
+/// (`TimberWall.luau`, after timber_structure.rs): each beam and each whole post as the
+/// original's model draws the standing wall, named by its member's index in the wall's
+/// structure (`m<index>`, a whole post `w<index>`) and baked in its member's own frame.
+/// A post or stump torn apart comes from the shared `Timber` group (`timber`).
+fn timber_pieces(baker: &mut Baker, def: &CoverDef) -> Vec<Piece> {
+    let members = timber_wall_parts(def, def.x, def.z);
+    let whole = cover_model(&shape(def), TreeDetail::Full);
+    let mut pieces = vec![Piece {
+        name: "root".into(),
+        parent: None,
+        local: whole.local_matrix(),
+        mesh: Baked::default(),
+        hidden: false,
+        stretch: DVec3::ONE,
+    }];
+    for (index, member) in members.iter().enumerate() {
+        if member.kind == TimberPartKind::Stump {
+            // Drawn with its post (`whole_post`) while that stands.
+            continue;
+        }
+        // The standing wall's own node for it, placed at its middle.
+        let drawn = if member.kind == TimberPartKind::Post {
+            whole_post(member)
+        } else {
+            *member
+        };
+        let at = DVec3::new(drawn.x, drawn.y, drawn.z);
+        let mut mesh = Baked::default();
+        for child in whole
+            .children
+            .iter()
+            .filter(|child| child.position.distance(at) < 1e-9)
+        {
+            let in_frame = sloppy_core::scene::Node {
+                position: DVec3::ZERO,
+                rotation: glam::DQuat::IDENTITY,
+                ..child.clone()
+            };
+            baker.bake_into(&in_frame, DMat4::IDENTITY, &mut mesh, &|_| false);
+        }
+        let name = match member.kind {
+            TimberPartKind::Post => format!("w{index}"),
+            _ => format!("m{index}"),
+        };
+        assert!(
+            mesh.triangle_count() > 0,
+            "timber wall at ({}, {}) draws no {name}",
+            def.x,
+            def.z
+        );
+        pieces.push(Piece {
+            name,
+            parent: Some(0),
+            local: DMat4::from_rotation_translation(glam::DQuat::from_rotation_y(drawn.yaw), at),
+            mesh,
+            hidden: false,
+            stretch: DVec3::ONE,
+        });
+    }
+    pieces
+}
+
+/// Every map's torn timber posts and stumps (`torn_member`), each one piece in its
+/// member's frame, keyed by its name. The port loads them after the map is ready: a wall
+/// tears only once the battle is on.
+pub fn timber(output: &encode::Output) {
+    let mut baker = baker();
+    let mut group = encode::Group::new(
+        "Timber posts and stumps torn apart, shared by every wall of their size on every map.",
+    );
+    let mut torn = std::collections::BTreeMap::new();
+    for (_, map) in maps() {
+        for def in (map.layout)()
+            .iter()
+            .filter(|def| def.kind == CoverKind::Timber)
+        {
+            for index in 0..timber_wall_parts(def, 0.0, 0.0).len() {
+                if let Some((key, member)) = torn_member(def, index) {
+                    torn.entry(key).or_insert(member);
+                }
+            }
+        }
+    }
+    let mut out = String::from("{\n");
+    for (key, member) in &torn {
+        let mut mesh = Baked::default();
+        baker.bake_into(
+            &timber_part_model(member),
+            DMat4::IDENTITY,
+            &mut mesh,
+            &|_| false,
+        );
+        let pieces = [Piece {
+            name: "torn".into(),
+            parent: None,
+            local: DMat4::IDENTITY,
+            mesh,
+            hidden: false,
+            stretch: DVec3::ONE,
+        }];
+        out.push_str(&format!("\t\t[{key:?}] = "));
+        encode::model(&mut group, &mut out, &pieces, "\t\t");
+        out.push_str(",\n");
+    }
+    out.push_str("\t}");
+    group.models = out;
+    group.write(output, "Timber");
 }
 
 /// The map's fixed covers baked in world space, for its scenery to draw.
@@ -227,6 +379,8 @@ pub fn covers(output: &encode::Output) {
                 Vec::new()
             } else if is_yard_wall(def) {
                 yard_wall_piece(&mut baker, def)
+            } else if def.kind == CoverKind::Timber {
+                timber_pieces(&mut baker, def)
             } else if def.kind == CoverKind::Tree {
                 trees.push((index, crate::ruins::tree_entry(def)));
                 tree_piece(&mut baker, def, &mut grown)

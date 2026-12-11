@@ -10,11 +10,12 @@ return {
 	Cover_Harbor = { id = 124593156215386, hash = "8ac0919624de7b8b" },
 	Cover_Neighborhood = { id = 89618513693704, hash = "40078e2a2daed0ff" },
 	Cover_Quarry = { id = 107017263115800, hash = "022732b6dee335e1" },
-	Cover_Village = { id = 105194912490334, hash = "640463d59b026e10" },
+	Cover_Village = { id = 105194912490334, hash = "64a864d521597681" },
 	Pickups = { id = 82871828743258, hash = "9abce32a4397d8ef" },
 	Scenery_Harbor = { id = 82575652248154, hash = "3e8f8f7bc798acdf" },
 	Scenery_Neighborhood = { id = 99846627303934, hash = "2c3742b8fed503dc" },
 	Scenery_Quarry = { id = 89495987233310, hash = "3829512a80c1af06" },
 	Scenery_Village = { id = 109829232727146, hash = "329222160fa0c872" },
 	Tanks = { id = 87890075714053, hash = "5040a8848df3e1c4" },
+	Timber = { id = 88243417864036, hash = "6f1a1239fd41558a" },
 }

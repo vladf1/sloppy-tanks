@@ -15,6 +15,9 @@
 -- driverless tank at (x, z) metres aimed at (tx, tz) and fires `rounds` real shells of
 -- `weapon` (Rocket by default) from it, `seconds` apart, as a player's gun does; it
 -- returns the tank's id and fires in the background.
+--
+-- `SloppyDebug:Invoke("calm", on)` holds the bots still, neither moving nor firing, as
+-- the web page's `calm` does for its captures; the field's cover still takes damage.
 
 local RunService = game:GetService("RunService")
 local ServerStorage = game:GetService("ServerStorage")
@@ -28,6 +31,7 @@ local Net = require(Shared.Net)
 local Driving = require(Shared.Driving)
 
 local Arena = require(script.Parent.Arena)
+local Bots = require(script.Parent.Bots)
 local Tanks = require(script.Parent.Tanks)
 local Weapons = require(script.Parent.Weapons)
 
@@ -146,6 +150,11 @@ function commands.shoot(
 		end
 	end)
 	return tank.id
+end
+
+function commands.calm(on: boolean?)
+	Bots.calm = on ~= false
+	return Bots.calm
 end
 
 function DebugHook.init()
