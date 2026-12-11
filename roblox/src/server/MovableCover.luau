@@ -73,6 +73,7 @@ type Tooth = {
 	model: Model,
 	root: BasePart,
 	parts: { BasePart },
+	lastPose: CFrame,
 	home: CFrame, -- the root where the arena built it
 	middle: Vector3, -- the centre of mass in the root's frame, studs
 	size: Vector3, -- the footprint and height, studs
@@ -142,6 +143,7 @@ local function setup(cover: Arena.CoverState): Tooth?
 		model = model,
 		root = root,
 		parts = { root },
+		lastPose = root.CFrame,
 		home = root.CFrame,
 		-- Kept, not read from the assembly: an anchored one reports its root's place.
 		middle = root.CFrame:PointToObjectSpace(weighted / volume),
@@ -358,6 +360,19 @@ local function step(dt: number)
 				root.AssemblyLinearVelocity = Vector3.zero
 				root.AssemblyAngularVelocity = Vector3.zero
 				root.CFrame = tooth.home
+			end
+		end
+		if root.CFrame ~= tooth.lastPose then
+			-- Invalidate the vacated cells and the new footprint, including
+			-- rotations in place. Only awake teeth reach this step.
+			local changed = Arena.onFootprintChanged
+			if changed then
+				changed(cover)
+			end
+			tooth.lastPose = root.CFrame
+			cover.position = root.CFrame:PointToWorldSpace(tooth.middle)
+			if changed then
+				changed(cover)
 			end
 		end
 		local still = root.AssemblyLinearVelocity.Magnitude < REST_SPEED * M

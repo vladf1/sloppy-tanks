@@ -59,6 +59,7 @@ export type Theme = {
 Arena.themes = {} :: { [string]: Theme }
 Arena.folder = nil :: Folder?
 Arena.coverFolder = nil :: Folder?
+Arena.stumpFolder = nil :: Folder?
 Arena.debrisFolder = nil :: Folder?
 -- The navigation grid drops cached cells when a lane opens or closes.
 Arena.onFootprintChanged = nil :: ((CoverState) -> ())?
@@ -898,6 +899,10 @@ function Arena.build(mapId: string)
 	local coverFolder = Instance.new("Folder")
 	coverFolder.Name = "Cover"
 	coverFolder.Parent = folder
+	local stumpFolder = Instance.new("Folder")
+	stumpFolder.Name = "Stumps"
+	stumpFolder.Parent = folder
+	Arena.stumpFolder = stumpFolder
 	local debrisFolder = Instance.new("Folder")
 	debrisFolder.Name = "Debris"
 	debrisFolder.Parent = folder
@@ -1171,7 +1176,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			cover = cover,
 			from = from,
 			debris = Arena.debrisFolder :: Instance,
-			keep = Arena.folder :: Instance,
+			keep = Arena.stumpFolder :: Instance,
 			retire = theme and theme.retireDebris,
 			budget = Arena.map.rules.debrisBudget,
 		})
@@ -1202,7 +1207,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			Color = Color3.fromRGB(96, 66, 42),
 			Material = Enum.Material.Wood,
 			CanQuery = false,
-			Parent = Arena.folder,
+			Parent = Arena.stumpFolder,
 		})
 		stump.CollisionGroup = "Cover"
 		stumps[cover] = stump
@@ -1282,6 +1287,7 @@ local function timberContext(cause: any): TimberWall.Context
 		debris = Arena.debrisFolder :: Instance,
 		retire = theme and theme.retireDebris,
 		budget = Arena.map.rules.debrisBudget,
+		changed = Arena.onFootprintChanged,
 		levelled = function(cover: CoverState)
 			cover.alive = false
 			destroyed(cover, cause)

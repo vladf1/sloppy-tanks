@@ -164,14 +164,12 @@ local CLEARANCE = 1.35 * M
 local PROBE_HEIGHT = 0.5 * M
 local navBox = Vector3.new(2 * CLEARANCE, PROBE_HEIGHT, 2 * CLEARANCE)
 local navLift = Vector3.new(0, PROBE_HEIGHT, 0)
-local navRay = RaycastParams.new()
 local navOverlap = OverlapParams.new()
-navRay.FilterType = Enum.RaycastFilterType.Include
-navRay.RespectCanCollide = true
 navOverlap.FilterType = Enum.RaycastFilterType.Include
 navOverlap.RespectCanCollide = true
 navOverlap.MaxParts = 1
 local navFolder: Instance? = nil
+local grid: Navigation.Grid? = nil
 local hunterWorld: Hunter.World = {
 	half = Config.Arena.half,
 	visible = visible,
@@ -182,11 +180,10 @@ local hunterWorld: Hunter.World = {
 		return #workspace:GetPartBoundsInBox(CFrame.new(at + navLift), navBox, navOverlap) > 0
 	end,
 	clear = function(from, to)
-		return from == to
-			or workspace:Blockcast(CFrame.new(from + navLift), navBox, to - from, navRay) == nil
+		-- Planning and waypoint following must agree near a cell corner.
+		return (grid :: Navigation.Grid).clear(from, to)
 	end,
 }
-local grid: Navigation.Grid? = nil
 Arena.onFootprintChanged = function(cover)
 	if grid then
 		-- Include rotated cover and the hull margin beyond its last cell.
@@ -196,9 +193,8 @@ end
 local function prepareNavigation()
 	if navFolder ~= Arena.folder then
 		navFolder = Arena.folder
-		navRay.FilterDescendantsInstances = { Arena.folder }
-		navOverlap.FilterDescendantsInstances = { Arena.folder }
-		navRay.CollisionGroup = "Tanks"
+		-- A fallen member may roll or disappear. Only steering sees debris.
+		navOverlap.FilterDescendantsInstances = { Arena.coverFolder, Arena.stumpFolder }
 		navOverlap.CollisionGroup = "Tanks"
 		hunterWorld.half = Arena.half()
 		grid = Navigation.new(hunterWorld.half, hunterWorld.blocked)

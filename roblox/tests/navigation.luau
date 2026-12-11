@@ -28,12 +28,40 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		for i, p in first do
 			assert(path[i] == p, "stable discovery order")
 		end
+		-- The Hunter can physically fit down the east face. Its start cell
+		-- still overlaps the screen, so planning must request a grid route.
+		local corner = Vector3.new(-40.6 * M, 0, 0)
+		local exit = Vector3.new(-39.75 * M, 0, 8.25 * M)
+		assert(not blocked(corner) and not grid.clear(corner, exit))
+		assert(grid.find(corner, exit, path) and #path > 0)
 		closed = false
 		grid.invalidate(Vector3.new(-43 * M, 0, 0), 5.6 * M)
 		assert(grid.clear(from, to))
 		closed = true
 		grid.invalidate(Vector3.new(-43 * M, 0, 0), 5.6 * M)
 		assert(not grid.clear(from, to))
+	end)
+	test("moving cover releases old cells, and a missing member frees just its opening", function()
+		local old, new = Vector3.new(-8.25 * M, 0, 0), Vector3.new(8.25 * M, 0, 0)
+		local tooth = old
+		local post = true
+		local grid = Navigation.new(half, function(p)
+			local member = math.abs(p.X) < M and (post or p.Z > 2 * M)
+			return member or math.abs(p.X - tooth.X) < M
+		end)
+		local function clear(at)
+			return grid.clear(at, at)
+		end
+		local neighbour = Vector3.new(0, 0, 4 * M)
+		assert(not clear(old) and clear(new))
+		assert(not clear(Vector3.zero) and not clear(neighbour))
+		grid.invalidate(tooth, M)
+		tooth = new
+		grid.invalidate(tooth, M)
+		assert(clear(old) and not clear(new))
+		post = false
+		grid.invalidate(Vector3.zero, 5 * M)
+		assert(clear(Vector3.zero) and not clear(neighbour))
 	end)
 	test(
 		"a sealed lane clears an old route, and reopening it restores the shortest path",

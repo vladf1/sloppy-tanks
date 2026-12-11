@@ -133,6 +133,7 @@ export type Context = {
 	debris: Instance,
 	retire: any,
 	budget: number?,
+	changed: ((cover: any) -> ())?,
 	levelled: (cover: any) -> (),
 }
 
@@ -576,6 +577,9 @@ local function breakMembers(
 			color = cover.def.color,
 		})
 		context.levelled(cover)
+	elseif context.changed then
+		-- A gap may open before the wall falls, or a last post may go later.
+		context.changed(cover)
 	end
 end
 
