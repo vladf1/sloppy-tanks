@@ -14,7 +14,7 @@ use std::fmt::Write;
 use sloppy_core::sim::ammunition::AMMO_RESPAWN_SECONDS;
 use sloppy_core::sim::arena::spawn_positions;
 use sloppy_core::sim::bot_personalities::{BotPersonality, bot_ammo, bot_profile_for};
-use sloppy_core::sim::combat_rules::{COMBAT, MINE};
+use sloppy_core::sim::combat_rules::{BlastFalloff, COMBAT, MINE, StructureBlast};
 use sloppy_core::sim::data::{
     ARENA, HULL_TURN_SPEED, INTERCEPTION_BLAST_RADIUS, INTERCEPTION_RADIUS, LASER_DEFENSE,
     MOVE_ACCELERATION, PLAYER_FIRE_RATE_MULTIPLIER, REVERSE_SPEED, ROUND_TIME, SCORE_LIMIT,
@@ -22,12 +22,17 @@ use sloppy_core::sim::data::{
 };
 use sloppy_core::sim::difficulty::{Difficulty, difficulty_tuning};
 use sloppy_core::sim::extra_levels::extra_level;
+use sloppy_core::sim::hitboxes::SHELL_HIT_RADIUS;
 use sloppy_core::sim::level_rules::{single_player_rules, standard_rules};
 use sloppy_core::sim::map_options::{MAP_OPTIONS, MapId};
 use sloppy_core::sim::simulation_rules::SIMULATION_RULES;
+use sloppy_core::sim::structure_physics::{
+    BLAST_CORE, BLAST_HEIGHT, FUSE_DISTANCE, HE_BLAST_RADIUS, STRUCTURE_BLAST_REACH,
+};
 use sloppy_core::sim::superstress_level::REBUILD_SECONDS;
 use sloppy_core::sim::tank_dimensions::tank_hull;
 use sloppy_core::sim::tank_driving::SPEED_BOOST_MULTIPLIER;
+use sloppy_core::sim::timber_layout::BEAM_COUNT;
 use sloppy_core::sim::veterancy::{KILL_XP, RANKS, REPAIR_DELAY};
 use sloppy_core::sim::{PickupKind, Team, VehicleKind, Weapon};
 use sloppy_render::presentation::input::ZOOM_STEP;
@@ -199,6 +204,39 @@ fn combat(root: &mut Table) {
     table.number("drumBlastRadius", COMBAT.drum_blast_radius);
     table.number("drumDamage", COMBAT.drum_damage);
     table.number("shieldCapacity", SHIELD_CAPACITY);
+}
+
+/// How shells and blasts meet the structures built of parts (structure_physics.rs): the
+/// timber walls the port breaks member by member.
+fn structure(root: &mut Table) {
+    let mut table = root.table("structure");
+    table.number("fuseDistance", FUSE_DISTANCE);
+    table.number("heBlastRadius", HE_BLAST_RADIUS);
+    table.number("blastReach", STRUCTURE_BLAST_REACH);
+    table.number("blastHeight", BLAST_HEIGHT);
+    table.number("blastCore", BLAST_CORE);
+    table.number("timberBeams", BEAM_COUNT as f64);
+    // The ball a shell sweeps, whose low reach meets the parts lying under its path.
+    table.number("shellHitRadius", SHELL_HIT_RADIUS);
+    for (key, blast) in [
+        ("drumBlast", COMBAT.drum_structure_blast),
+        ("deathBlast", COMBAT.death_structure_blast),
+    ] {
+        structure_blast(&mut table, key, blast);
+    }
+}
+
+/// A big blast's pressure on a structure's parts: `core` set when it spreads (whole out
+/// to `core` m, then as the inverse square), none when it falls off evenly to its reach.
+fn structure_blast(root: &mut Table, key: &str, blast: StructureBlast) {
+    let mut table = root.table(key);
+    table.number("pressure", blast.pressure);
+    if let BlastFalloff::Spreading { core } = blast.falloff {
+        table.number("core", core);
+    }
+    table.number("reach", blast.reach);
+    table.number("shatter", blast.shatter);
+    table.number("throw", blast.throw);
 }
 
 fn mines(root: &mut Table) {
@@ -441,6 +479,7 @@ pub fn module() -> String {
         vehicles(&mut root);
         weapons(&mut root);
         combat(&mut root);
+        structure(&mut root);
         mines(&mut root);
         pickups(&mut root);
         veterancy(&mut root);

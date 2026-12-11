@@ -340,6 +340,44 @@ function MapVisuals.dressCover(
 	return true
 end
 
+-- Timber posts and stumps torn apart (Meshes/Timber), shared by every wall of their size:
+-- loaded once a map with timber walls is ready, as a wall tears only once the battle is
+-- on.
+local function timber(): MeshData.Group?
+	local meshes = MeshData.meshesFolder()
+	local module = meshes and meshes:FindFirstChild("Timber")
+	return if module then require(module :: ModuleScript) :: any else nil
+end
+
+-- Builds the torn timber's meshes; yields.
+function MapVisuals.prepareTimber()
+	local meshes = timber()
+	if meshes then
+		MeshData.prepare(meshes)
+	end
+end
+
+-- The torn timber model `name` placed at `place` (its member's middle) in `parent`, its
+-- parts named `partName`; nil, placing nothing, until the meshes are ready.
+function MapVisuals.placeTorn(
+	name: string,
+	place: CFrame,
+	parent: Instance,
+	partName: string
+): { MeshPart }?
+	local meshes = timber()
+	local model = meshes and meshes.models[name]
+	if not meshes or not model or not MeshData.ready(meshes) then
+		return nil
+	end
+	local parts = clone(meshes, model, place, parent)
+	for _, part in parts do
+		part.Name = partName
+		part.CollisionGroup = "Cover"
+	end
+	return parts
+end
+
 -- The pickups' drops (Meshes/Pickups): built once with the first map, small enough
 -- to build alongside it.
 local function pickups(): MeshData.Group?

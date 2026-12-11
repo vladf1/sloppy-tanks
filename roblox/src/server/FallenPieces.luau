@@ -56,6 +56,8 @@ export type Fallen = {
 	-- Called each step while it falls (a watchtower watches its frame land).
 	watch: ((Fallen, number) -> ())?,
 	breakUp: (({ BasePart }) -> ())?,
+	-- Still free to move once at rest: tanks shove it (a timber wall's members).
+	pushable: boolean,
 }
 
 export type Drop = {
@@ -77,6 +79,9 @@ export type Drop = {
 	-- Its collision group: "Debris" unless given (a building's "Rubble" meets
 	-- neither itself nor standing cover).
 	group: string?,
+	-- Left unanchored at rest, for tanks to shove (structure debris meets tanks in the
+	-- original: data.rs `group::STRUCTURE_DEBRIS`).
+	pushable: boolean?,
 }
 
 local fallen: { Fallen } = {}
@@ -236,6 +241,7 @@ function FallenPieces.drop(drop: Drop): Fallen
 		clearing = false,
 		watch = drop.watch,
 		breakUp = drop.breakUp,
+		pushable = drop.pushable == true,
 	}
 	table.insert(fallen, piece)
 	if drop.retire then
@@ -255,11 +261,31 @@ function FallenPieces.forget(piece: Fallen)
 	piece.parts = {}
 end
 
+-- Sets a fallen piece moving again at `velocity` (studs/s), as a blast throws it: under
+-- the original's gravity, its rest watched for afresh.
+function FallenPieces.wake(piece: Fallen, velocity: Vector3)
+	if piece.clearing or not piece.root.Parent then
+		return
+	end
+	for _, part in piece.parts do
+		part.Anchored = false
+	end
+	if piece.rested and not piece.force then
+		piece.force = lighten(piece.root)
+	end
+	piece.rested = false
+	piece.window = nil
+	piece.root.AssemblyLinearVelocity = velocity
+end
+
 local function rest(piece: Fallen)
 	piece.rested = true
 	if piece.force then
 		piece.force:Destroy()
 		piece.force = nil
+	end
+	if piece.pushable then
+		return
 	end
 	for _, part in piece.parts do
 		if part.Parent then

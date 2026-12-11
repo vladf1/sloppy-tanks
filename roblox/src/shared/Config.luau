@@ -146,6 +146,10 @@ Config.Combat = {
 	shieldCapacity = combat.shieldCapacity,
 }
 
+-- How shells and blasts meet the structures built of parts (structure_physics.rs), in
+-- the original's metres: TimberWall works in them.
+Config.Structure = GameData.structure
+
 local mine = GameData.mine
 Config.Mine = {
 	damage = mine.damage,

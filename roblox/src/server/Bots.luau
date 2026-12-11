@@ -706,13 +706,34 @@ function Bots.attach(tank: Tanks.Tank, seat: Seat?)
 	tank.brain = newBrain(seat or Bots.seat(tank.team, {}, { 0, 0 }))
 end
 
+-- A capture's still field (DebugHook's `calm`, after the web page's): bots neither think,
+-- move nor fire while it is on.
+Bots.calm = false
+
+-- A calm bot's command: stand where it is, holding its heading and its fire.
+local function hold(tank: Tanks.Tank, dt: number)
+	local model = tank.model
+	if not model then
+		return
+	end
+	tank.firing = false
+	local stats = Config.Vehicles[tank.vehicle]
+	local result = Driving.step(tank.heading, Vector2.zero, stats.speed, false, true, dt)
+	tank.heading = result.heading
+	Driving.apply(model, result)
+end
+
 function Bots.step(dt: number)
 	for _, tank in Tanks.list do
 		if tank.isBot and tank.alive then
 			if not tank.brain then
 				Bots.attach(tank)
 			end
-			step(tank, dt)
+			if Bots.calm then
+				hold(tank, dt)
+			else
+				step(tank, dt)
+			end
 		end
 	end
 end
