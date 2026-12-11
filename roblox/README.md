@@ -191,6 +191,7 @@ last good place.
 A live Solo Assault run uses a reserved Roblox server. Returning to Team Battle
 joins a public room where the host controls the map and difficulty. A local Studio
 file with one tester switches modes in place so both paths work without publishing.
-Dragon's teeth move under impact, while drums and hedgehogs remain anchored. Personal
-bests reset when you leave the server. On devices that cannot allocate an editable
-image, a dot shows the incoming damage direction.
+Roblox simulates the motion of drums, dragon's teeth and steel hedgehogs with its own
+physics solver, so their final positions can differ. Personal bests reset when you leave
+the server. On devices that cannot allocate an editable image, a dot shows the
+incoming damage direction.

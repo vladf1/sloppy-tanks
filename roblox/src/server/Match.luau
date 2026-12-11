@@ -20,6 +20,7 @@ local Bots = require(script.Parent.Bots)
 local Pickups = require(script.Parent.Pickups)
 local Tanks = require(script.Parent.Tanks)
 local Weapons = require(script.Parent.Weapons)
+local MovableCover = require(script.Parent.MovableCover)
 
 -- Level modules register their ground, builders and rules on the arena when loaded.
 for _, level in script.Parent.Levels:GetChildren() do
@@ -470,6 +471,7 @@ local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 	})
 	if Config.SoloActive then
 		Tanks.setPaused(true)
+		MovableCover.setPaused(true)
 	end
 	publish()
 end
@@ -485,6 +487,7 @@ local function startRound(mapId: string)
 	overtime = false
 	phase = "playing"
 	Weapons.clear()
+	MovableCover.setPaused(false)
 	Arena.build(currentMap().id)
 	Pickups.build()
 	Tanks.resetAll()
@@ -556,6 +559,7 @@ function Match.controlSolo(player: Player, action: string, value: boolean?)
 	elseif action == "pauseSolo" and type(value) == "boolean" and paused ~= value then
 		paused = value
 		Tanks.setPaused(paused)
+		MovableCover.setPaused(paused)
 		publish()
 	end
 end
@@ -610,6 +614,7 @@ function Match.init()
 		if player == soloPlayer then
 			if paused then
 				Tanks.setPaused(false)
+				MovableCover.setPaused(false)
 				paused = false
 			end
 			if game.PlaceId == 0 then

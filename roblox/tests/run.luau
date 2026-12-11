@@ -80,6 +80,7 @@ require("./touch")(test, shared)
 require("./solo")(test, shared)
 require("./hunter")(test, shared)
 require("./navigation")(test, shared)
+require("./cover_motion")(test, shared)
 require("./tow")(test, shared)
 require("./deployment")(test, shared)
 

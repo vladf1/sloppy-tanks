@@ -1,0 +1,17 @@
+--!strict
+return function(test: (string, () -> ()) -> (), shared: (string) -> any)
+	local motion = shared("CoverMotion")
+	test("only drums, teeth and hedgehogs move and respond to a nearby blast", function()
+		local drum = motion.profile("Drum")
+		local steel = motion.profile("Hedgehog")
+		local concrete = motion.profile("Teeth")
+		assert(not motion.profile("Rock") and not motion.profile("Concrete"))
+		assert(steel.mass == 6 and drum.mass == 0.45 and concrete.mass > steel.mass)
+		local push, rise = motion.blast(drum, 60, 0, 5)
+		assert(math.abs(push / drum.mass - 14) < 1e-9 and rise == push * 0.85)
+		local shove, lift = motion.blast(steel, 60, 2.5, 5)
+		assert(shove == 6 and lift == shove * 0.65)
+		assert(motion.blast(concrete, 60, 0, 5) == 24)
+		assert(motion.blast(drum, 60, 5, 5) == 0 and motion.blast(drum, 60, 0, 0) == 0)
+	end)
+end

@@ -61,6 +61,9 @@ Arena.folder = nil :: Folder?
 Arena.coverFolder = nil :: Folder?
 Arena.stumpFolder = nil :: Folder?
 Arena.debrisFolder = nil :: Folder?
+-- MovableCover owns the assembly only while its cover is intact.
+Arena.onRestore = nil :: ((CoverState) -> ())?
+Arena.beforeBreak = nil :: ((CoverState) -> ())?
 -- The navigation grid drops cached cells when a lane opens or closes.
 Arena.onFootprintChanged = nil :: ((CoverState) -> ())?
 -- Called with (cover, position, cause) when a drum blows: Weapons resolves the blast.
@@ -965,8 +968,16 @@ function Arena.restore(cover: CoverState)
 	local model = coverModel(cover.id, cover.def)
 	model.Parent = Arena.coverFolder
 	cover.model = model
+	cover.position = Vector3.new(cover.def.x * M, Config.Combat.shellHeight, cover.def.z * M)
+	if Arena.onRestore then
+		Arena.onRestore(cover)
+	end
 	cover.hp = cover.def.hp
 	cover.alive = true
+	if Arena.onFootprintChanged and cover.def.kind == "Drum" then
+		-- A rolling drum may have broken far from its original cell.
+		Arena.onFootprintChanged(cover)
+	end
 	HouseCollapse.clear(cover)
 	if cover.def.kind == "House" and cover.alive then
 		task.spawn(HouseCollapse.prepare, Arena.map.id, cover, Arena.debrisFolder)
@@ -1125,6 +1136,9 @@ end
 -- and leaves its stump, a drum blows up.
 local function destroy(cover: CoverState, from: Vector3, cause: any)
 	cover.alive = false
+	if Arena.beforeBreak then
+		Arena.beforeBreak(cover)
+	end
 	local kind = cover.def.kind
 	if
 		kind == "House"
