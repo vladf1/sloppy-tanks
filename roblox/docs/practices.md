@@ -128,6 +128,11 @@ For a look that needs many iterations, run a loop of change, capture and critiqu
 - **Time loads from one clock.** Studio's play test runs server and client in one
   process; `DateTime.now().UnixTimestampMillis` printed on both sides lines up their
   steps, where `os.clock()` on each does not.
+- **Studio hides a live server's downloads.** Its `InsertService:LoadAsset` answers from
+  the local cache in under a second, while a fresh live server waits seconds on each
+  model, and the call reports nothing until the model lands. The loading bar weights each
+  group's download by its chunks (`MeshData.buildProgress`), and every client logs the
+  server's `BuildReport` (each group's download and dressing time) to read a live run.
 - **Probe logic without pictures.** Counting what a hit removes (parts shown, hidden and
   gone) checked the house damage curve while the display slept; then confirm on screen.
 - **Uploaded assets beat place bytes** for anything big: players fetch them from Roblox's

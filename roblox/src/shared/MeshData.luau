@@ -695,12 +695,64 @@ local BUILDS_IN_FLIGHT = 48
 -- scenery and cover two such frames, a third of the world's build.
 local UPLOAD_DRESS_SLICE = 0.008
 
--- Chunks queued to build by `prepare` and how many of them are built, over every group,
--- for the loading view's progress.
-local buildCounts = { queued = 0, built = 0 }
+-- The share of an uploaded group's progress its model's download stands for; dressing
+-- its chunks is the rest. A live server spends nearly all of a group's time waiting on
+-- the download (Studio's cache hides it), which reports nothing until the model lands.
+local DOWNLOAD_SHARE = 0.9
 
-function MeshData.buildProgress(): (number, number)
-	return buildCounts.built, buildCounts.queued
+-- Each group `prepare` was asked for, in order, for the loading view's progress and the
+-- build report: its chunks, how many are built, whether its model must download first,
+-- and when its download and its build finished.
+type Tracked = {
+	name: string,
+	chunks: number,
+	built: number,
+	downloads: boolean,
+	started: number,
+	loaded: number?,
+	finished: number?,
+}
+local tracked: { Tracked } = {}
+
+-- How far every group asked for so far has come, from 0 to 1, each weighted by its
+-- chunks: an uploaded group's download counts DOWNLOAD_SHARE of it once its model has
+-- landed, and its chunks the rest as they are dressed.
+function MeshData.buildProgress(): number
+	local total, done = 0, 0
+	for _, entry in tracked do
+		local weight = math.max(entry.chunks, 1)
+		local dressed = if entry.chunks > 0 then entry.built / entry.chunks else 1
+		total += weight
+		if not entry.downloads then
+			done += weight * dressed
+		elseif entry.loaded then
+			done += weight * (DOWNLOAD_SHARE + (1 - DOWNLOAD_SHARE) * dressed)
+		end
+	end
+	return if total > 0 then done / total else 0
+end
+
+-- How long each group asked for so far took: "Tanks 1.20 + 0.05 s" (its download, then
+-- its dressing) or "Bodies 0.80 s" (built from the place's bytes), unfinished ones "…".
+function MeshData.buildReport(): string
+	local lines = {}
+	for _, entry in tracked do
+		local line
+		if not entry.finished then
+			line = `{entry.name} …`
+		elseif entry.downloads and entry.loaded then
+			line = string.format(
+				"%s %.2f + %.2f s",
+				entry.name,
+				entry.loaded - entry.started,
+				entry.finished - entry.loaded
+			)
+		else
+			line = string.format("%s %.2f s", entry.name, entry.finished - entry.started)
+		end
+		table.insert(lines, line)
+	end
+	return table.concat(lines, ", ")
 end
 
 -- Builds every chunk of `group`, `BUILDS_IN_FLIGHT` at a time; yields. Afterwards `part`
@@ -715,22 +767,34 @@ function MeshData.prepare(group: Group)
 			table.insert(ids, id)
 		end
 	end
-	buildCounts.queued += #ids
+	local entry: Tracked = {
+		name = group.script.Name,
+		chunks = #ids,
+		built = 0,
+		downloads = ModelAssets[group.script.Name] ~= nil and loadedModels[group] == nil,
+		started = os.clock(),
+	}
+	table.insert(tracked, entry)
 	-- Uploaded groups load once from Roblox's CDN and then dress synchronously without
 	-- per-chunk async calls, so avoid spawning 48 contending workers for them.
-	if uploadedParts(group) then
+	local parts = uploadedParts(group)
+	entry.loaded = os.clock()
+	if parts then
 		local sliceStarted = os.clock()
 		for _, id in ids do
 			ensureBuilt(group, id)
-			buildCounts.built += 1
+			entry.built += 1
 			if os.clock() - sliceStarted > UPLOAD_DRESS_SLICE then
 				task.wait()
 				sliceStarted = os.clock()
 			end
 		end
 		prepared[group] = true
+		entry.finished = os.clock()
 		return
 	end
+	-- No model after all (none uploaded, or it failed): its chunks build from the bytes.
+	entry.downloads = false
 	local nextIndex = 1
 	local running = 0
 	local waiter = coroutine.running()
@@ -739,7 +803,7 @@ function MeshData.prepare(group: Group)
 			local id = ids[nextIndex]
 			nextIndex += 1
 			ensureBuilt(group, id)
-			buildCounts.built += 1
+			entry.built += 1
 		end
 		running -= 1
 		if running == 0 then
@@ -756,6 +820,7 @@ function MeshData.prepare(group: Group)
 		coroutine.yield()
 	end
 	prepared[group] = true
+	entry.finished = os.clock()
 end
 
 -- A variant's placements from their data chunk's bytes (`instancing.rs`

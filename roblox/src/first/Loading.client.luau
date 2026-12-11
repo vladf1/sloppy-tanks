@@ -174,11 +174,24 @@ local status = create("TextLabel", {
 	BackgroundTransparency = 1,
 	FontFace = BOLD,
 	Position = UDim2.fromOffset(32, 13),
-	Size = UDim2.new(1, -48, 0, 20),
+	Size = UDim2.new(1, -96, 0, 20),
 	Text = "Loading game…",
 	TextColor3 = GOLD,
 	TextSize = 12,
 	TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = card,
+})
+-- How far the bar has come, once there is progress to show.
+local percent = create("TextLabel", {
+	AnchorPoint = Vector2.new(1, 0),
+	BackgroundTransparency = 1,
+	FontFace = BOLD,
+	Position = UDim2.new(1, -16, 0, 13),
+	Size = UDim2.fromOffset(56, 20),
+	Text = "",
+	TextColor3 = GOLD,
+	TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Right,
 	Parent = card,
 })
 local track = create("Frame", {
@@ -219,6 +232,7 @@ local sweep = RunService.RenderStepped:Connect(function()
 	if progress then
 		bar.Position = UDim2.fromScale(0, 0)
 		bar.Size = UDim2.fromScale(progress, 1)
+		percent.Text = `{math.floor(progress * 100)}%`
 		return
 	end
 	local t = ((os.clock() - started) / SWEEP_SECONDS) % 1
@@ -258,6 +272,10 @@ end
 buildChanged:Disconnect()
 advance(BUILD_SHARE)
 print(string.format("Loading: the server's world was ready after %.1f s", os.clock() - started))
+local report = ReplicatedStorage:GetAttribute("BuildReport")
+if type(report) == "string" then
+	print(`Loading: the server's world was ready {report}`)
+end
 
 -- Wait for the arena's scenery container to replicate, so that the preload below finds
 -- the whole arena on slow links too.
@@ -348,7 +366,9 @@ local preloaded = false
 task.spawn(function()
 	pcall(ContentProvider.PreloadAsync, ContentProvider, wanted, function()
 		done += 1
-		advance(BUILD_SHARE + (1 - BUILD_SHARE) * math.min(done / expected, 1))
+		-- Short of full until PreloadAsync returns: the count is an estimate of what it
+		-- reports, and the last assets can take a moment after it.
+		advance(BUILD_SHARE + (1 - BUILD_SHARE) * math.min(done / expected, 0.99))
 	end)
 	preloaded = true
 end)

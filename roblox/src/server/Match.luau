@@ -133,7 +133,7 @@ end
 
 -- The id of the map the current (or, before `init`, the first) round plays.
 function Match.mapId(): string
-	return currentId
+	return if state then currentId else forcedLevel() or currentId
 end
 
 local function nextMap(): Layout.MapInfo

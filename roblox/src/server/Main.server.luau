@@ -29,6 +29,7 @@ Players.CharacterAutoLoads = false
 -- How often the build reports its progress to the loading views.
 local BUILD_PROGRESS_SECONDS = 0.1
 
+local scriptStarted = os.clock()
 ReplicatedStorage:SetAttribute("WorldReady", false)
 Tanks.init()
 DebugHook.init()
@@ -55,15 +56,13 @@ do
 		Arena.prepare(Match.mapId())
 		built()
 	end)
-	-- The loading view fills its bar with this share of the meshes built so far.
+	-- The loading view fills its bar with how far the models' downloads and builds have
+	-- come (MeshData.buildProgress).
 	ReplicatedStorage:SetAttribute("BuildProgress", 0)
 	local updater = task.spawn(function()
 		while building > 0 do
 			task.wait(BUILD_PROGRESS_SECONDS)
-			local done, queued = MeshData.buildProgress()
-			if queued > 0 then
-				ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
-			end
+			ReplicatedStorage:SetAttribute("BuildProgress", MeshData.buildProgress())
 		end
 	end)
 	if building > 0 then
@@ -73,8 +72,17 @@ do
 	task.cancel(updater)
 	ReplicatedStorage:SetAttribute("BuildProgress", 1)
 end
+-- What the first world's build waited on, for the loading views to log: a live server's
+-- downloads are what Studio's cache hides.
+local buildReport = string.format(
+	"%.2f s after the server's scripts started: %s",
+	os.clock() - scriptStarted,
+	MeshData.buildReport()
+)
 Match.init()
 ServerStats.start()
+print(`Main: the world was ready {buildReport}`)
+ReplicatedStorage:SetAttribute("BuildReport", buildReport)
 ReplicatedStorage:SetAttribute("WorldReady", true)
 
 local Input = Net.remote("Input")
