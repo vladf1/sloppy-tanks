@@ -4,9 +4,9 @@
 -- (respawn.rs: who wrecked the tank, the countdown ring and the next tank) and the
 -- round's report.
 --
--- A Roblox server is one room its players share, as the original's multiplayer room: its
+-- In Team Battle, players share one room, as in the original's multiplayer game. Its
 -- longest-connected player hosts it, and the host's MAP and DIFFICULTY steer the room
--- (Match.pickMap, Match.setDifficulty). Other players see the host's choices fixed.
+-- (Match.pickMap, Match.setDifficulty). Solo Assault keeps those choices local until GO.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -48,15 +48,7 @@ local TANK_CARDS = {
 local KM_PER_HOUR = 3.6
 
 -- What wrecked a tank, as the respawn card names it (feedback.rs `damage_label`).
-local DAMAGE_LABELS = {
-	Standard = "Standard shell",
-	Spread = "Spread shot",
-	Rocket = "Rocket blast",
-	Ricochet = "Ricochet shell",
-	Piercing = "Piercing shell",
-	Mine = "Mine explosion",
-	Drum = "Exploding barrel",
-}
+local DAMAGE_LABELS = require(Shared:WaitForChild("BattleReport")).DAMAGE_LABELS
 
 local function hitPoints(id: string): number
 	return Config.Vehicles[id].health
@@ -510,9 +502,12 @@ local function sheetGlass(parent: Instance, rect: Rect)
 	HudKit.rect(parent, rect.Min.X + 16, rect.Min.Y, w - 32, 1, HudKit.WHITE, 0.11)
 end
 
+export type SoloOptions = { mapId: string, difficulty: string }
+
 export type Setup = {
 	frame: Frame,
-	open: (boolean, string?, number) -> (),
+	open: (boolean, string?, number, SoloOptions?) -> (),
+	showError: (string) -> (),
 	layout: (Vector2, boolean) -> Vector2,
 	close: () -> (),
 	isOpen: () -> boolean,
@@ -540,6 +535,7 @@ local LEFT_WIDTH = RIGHT_LEFT - 22 - INNER.Min.X
 -- What the room's state says Battle Setup shows: the map in play, the host's pending
 -- pick, the difficulty, who hosts and the score limit (Match publishes them).
 type Room = {
+	returning: boolean,
 	current: string,
 	picked: string,
 	difficulty: string,
@@ -555,6 +551,7 @@ local function room(): Room
 		return if value == nil then default else value
 	end
 	return {
+		returning = attribute("Solo", false),
 		current = attribute("MapId", Layout.order[1]),
 		picked = attribute("PickedMapId", ""),
 		difficulty = attribute("Difficulty", Config.BotDifficulty),
@@ -584,7 +581,7 @@ local function send(payload: { [string]: any })
 	Net.remote("Command"):FireServer(payload)
 end
 
-function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
+function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()): Setup
 	-- The dusk battlefield under the sheet (`backdrop::backdrop`).
 	local _, showBackdropWith = HudBackdrop.setup(parent :: GuiObject)
 	local frame = create("Frame", {
@@ -673,13 +670,12 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	end
 	choose(chosen)
 
-	-- The play tab over its panel. A Roblox server is one online room that everyone in
-	-- it shares, so the sheet keeps the multiplayer tab, open, naming the room.
+	-- The active play tab follows the battle format selected below.
 	Parts.tray(canvas, PANELS.Min.X, PANELS.Min.Y, PANELS.Width, PANELS.Height, true, false)
 	local tabWidth = (PANELS.Width - 6) / 2
-	local setTabLine = Parts.playTab(canvas, PANELS.Min.X, 135, tabWidth, 60, true, "MULTIPLAYER")
+	local setTabLine = Parts.playTab(canvas, PANELS.Min.X, 135, tabWidth, 60)
 
-	-- MAP over the panel's width: the host's pick plays next; others see it fixed.
+	-- MAP across the panel. In Team Battle, guests see the host's pick fixed.
 	local mapNote = Parts.sectionLabel(canvas, Vector2.new(INNER.Min.X, 208), "MAP")
 	Parts.well(canvas, INNER.Min.X, 235, INNER.Width, 82)
 	local mapRow = create("Frame", {
@@ -693,9 +689,44 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	local pendingMap: string? = nil
 	local pendingDifficulty: string? = nil
 	local refresh: () -> () = function() end
+	local solo = false
+	local draft: SoloOptions? = nil
+	local message: string? = nil
+
+	-- Extra levels are Team Battle only (catalog.rs unavailable_on). A guest
+	-- can start Solo even if the host has chosen one of those levels.
+	local function soloDraft(mapId: string, difficulty: string): SoloOptions
+		return {
+			mapId = if table.find(Layout.order, mapId) then mapId else Layout.order[1],
+			difficulty = if Catalog.difficulty(difficulty)
+				then difficulty
+				else Config.BotDifficulty,
+		}
+	end
+
+	local function pickMode(single: boolean)
+		if not firstPick or solo == single then
+			return
+		end
+		if single and not draft then
+			local state = room()
+			draft = soloDraft(
+				pendingMap or (if state.picked ~= "" then state.picked else state.current),
+				pendingDifficulty or state.difficulty
+			)
+		end
+		solo = single
+		message = nil
+		refresh()
+	end
 
 	local function pickMap(id: string)
-		if room().hostId == player.UserId then
+		if solo then
+			if draft and table.find(Layout.order, id) then
+				draft.mapId = id
+				refresh()
+			end
+		elseif not room().returning and room().hostId == player.UserId then
 			pendingMap = id
 			send({ kind = "map", id = id })
 			refresh()
@@ -703,7 +734,12 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	end
 
 	local function pickDifficulty(id: string)
-		if room().hostId == player.UserId then
+		if solo then
+			if draft then
+				draft.difficulty = id
+				refresh()
+			end
+		elseif not room().returning and room().hostId == player.UserId then
 			pendingDifficulty = id
 			send({ kind = "difficulty", value = id })
 			refresh()
@@ -752,6 +788,11 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			format.name,
 			format.id == "Team"
 		)
+		local button = posters[index].button
+		button.Name = format.name
+		button.Activated:Connect(function()
+			pickMode(format.id == "Solo")
+		end)
 	end
 
 	-- DIFFICULTY, and GO under it.
@@ -797,12 +838,31 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	-- The room's state into the sheet: the tab's line, who picks, the maps and the level.
 	refresh = function()
 		local state = room()
-		local isHost = state.hostId == player.UserId
+		local isHost = not state.returning and state.hostId == player.UserId
 		local players = #Players:GetPlayers()
 		setTabLine(
-			string.format("Online room · %d player%s", players, if players == 1 then "" else "s")
+			solo,
+			if solo
+				then "Solo Assault"
+				else string.format(
+					"Online room · %d player%s",
+					players,
+					if players == 1 then "" else "s"
+				)
 		)
-		if isHost then
+		mapNote.TextColor3 = if message then hex(0xffafb2) else hex(0xd3e7f5)
+		if message then
+			mapNote.Text = message
+			difficultyNote.Text = ""
+		elseif solo then
+			mapNote.Text = if workspace:GetAttribute("ExtraLevels")
+				then "Standard maps only"
+				else ""
+			difficultyNote.Text = ""
+		elseif state.returning then
+			mapNote.Text = "Join a public room · the host picks the map"
+			difficultyNote.Text = "The host’s pick"
+		elseif isHost then
 			mapNote.Text = "You host this room · your pick plays next"
 			difficultyNote.Text = ""
 		else
@@ -816,37 +876,52 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 		then
 			pendingMap = nil
 		end
-		local nextMap = pendingMap or (if state.picked ~= "" then state.picked else state.current)
+		if pendingDifficulty == state.difficulty then
+			pendingDifficulty = nil
+		end
+		local localPick = if solo then draft else nil
+		local choices: Parts.Choices = {
+			first = firstPick,
+			solo = solo,
+			canPick = solo or isHost,
+			current = state.current,
+			picked = if localPick
+				then localPick.mapId
+				else pendingMap or (if state.picked ~= "" then state.picked else state.current),
+			difficulty = if localPick
+				then localPick.difficulty
+				else pendingDifficulty or state.difficulty,
+			message = message,
+		}
 		for id, card in mapCards do
-			card.set({
-				chosen = isHost and id == nextMap,
-				fixed = not isHost and id == nextMap,
-				outOfPlay = not isHost and id ~= nextMap,
-				inPlay = id == state.current,
-				enabled = isHost,
-			})
+			card.set(Parts.mapState(id, Layout.maps[id].extra, choices))
 		end
 		local map = Layout.maps[state.current]
 		local teamSize = if map then map.rules.teamSize else Config.Match.teamSize
 		for index, format in Catalog.BATTLE_FORMATS do
 			local team = format.id == "Team"
-			posters[index].set(
-				team,
-				team,
+			local selected = (format.id == "Solo") == solo
+			local poster = posters[index]
+			poster.frame.Visible = firstPick or selected
+			poster.frame.Position = UDim2.fromOffset(
+				if firstPick
+					then INNER.Min.X + 5 + (index - 1) * (posterWidth + 6)
+					else INNER.Min.X + (LEFT_WIDTH - posterWidth) / 2,
+				362
+			)
+			poster.set(
+				selected,
+				firstPick,
 				if team
 					then string.format(format.detail, teamSize, teamSize, state.scoreLimit)
-					else Catalog.SOLO_UNAVAILABLE
+					else format.detail
 			)
 		end
-		if pendingDifficulty == state.difficulty then
-			pendingDifficulty = nil
-		end
-		local level = pendingDifficulty or state.difficulty
 		if phone then
-			phone.update(isHost, state.current, nextMap, level, firstPick)
+			phone.update(choices)
 		end
 		for id, segment in segments do
-			segment.set(id == level, isHost)
+			segment.set(id == choices.difficulty, choices.canPick)
 		end
 	end
 	refresh()
@@ -869,8 +944,12 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 		settings.close()
 	end
 	local function deploy()
+		if not frame.Visible then
+			return
+		end
 		close()
-		onDeploy(chosen)
+		message = nil
+		onDeploy(chosen, if solo and draft then table.clone(draft) else nil)
 	end
 	go.Activated:Connect(deploy)
 	local orientation: boolean? = nil
@@ -890,6 +969,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			orientation = upright
 			phone = Phone.build(frame, upright, offeredMaps(), {
 				choose = choose,
+				mode = pickMode,
 				map = pickMap,
 				difficulty = pickDifficulty,
 				deploy = deploy,
@@ -921,8 +1001,13 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	sheet = {
 		frame = frame,
 		layout = layout,
-		open = function(first: boolean, current: string?, team: number)
+		open = function(first: boolean, current: string?, team: number, options: SoloOptions?)
 			firstPick = first
+			message = nil
+			solo = options ~= nil
+			if options then
+				draft = soloDraft(options.mapId, options.difficulty)
+			end
 			previewTeam = team
 			if current and cards[current] then
 				choose(current)
@@ -949,6 +1034,11 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 					task.wait(PREVIEW_RETRY_SECONDS)
 				end
 			end)
+		end,
+		showError = function(reason: string)
+			message = reason
+			refresh()
+			frame.Visible = true
 		end,
 		close = close,
 		isOpen = function()

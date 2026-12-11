@@ -14,6 +14,21 @@ return {
 		respawnSeconds = 3,
 		spawnProtection = 2,
 	},
+	solo = {
+		time = 600,
+		activeEnemies = 6,
+		enemyHealthMultiplier = 0.4,
+		enemyDamageMultiplier = 0.4,
+		reinforcementSeconds = 1,
+		spawnX = 53,
+		spawnHalfSpanZ = 46,
+		spawnScoring = {
+			maximumEnemyDistance = 50,
+			visibleEnemyPenalty = 12,
+			allyClearance = 5,
+			allyProximityPenalty = 8,
+		},
+	},
 	driving = {
 		acceleration = 100,
 		hullTurnSpeed = 3.5,
@@ -159,6 +174,7 @@ return {
 		rocketTopSpeedMultiplier = 2.5,
 		rocketAccelerationSeconds = 1,
 		towTurnRate = 1.35,
+		pathTolerance = 0.05,
 		minimumBlastDamageFraction = 0.25,
 		blastImpulse = 9,
 		interceptionRadius = 0.8,
@@ -334,6 +350,11 @@ return {
 	spawns = {
 		{ { x = -53, z = -46 }, { x = -53, z = -23 }, { x = -53, z = 0 }, { x = -53, z = 23 }, { x = -53, z = 46 } },
 		{ { x = 53, z = 46 }, { x = 53, z = 23 }, { x = 53, z = 0 }, { x = 53, z = -23 }, { x = 53, z = -46 } },
+	},
+	humveeTrackStrength = 0.18,
+	hunter = {
+		aimSeconds = 0.75,
+		departureSeconds = 0.65,
 	},
 	bots = {
 		Scout = {

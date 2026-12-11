@@ -31,7 +31,8 @@ const POLL_MS = 2_000;
 // The test levels (Stress Grid, Scrap Yard) stay built from the place's mesh bytes: each
 // uploaded mesh is an asset of its own, and they are not worth their hundreds. Naming
 // one on the command line uploads it anyway.
-const NOT_UPLOADED = /_(StressTest|Superstress)$/;
+// Hunters also travel in the place until their separate group has a published asset.
+const NOT_UPLOADED = /^(?:Hunters|.*_(?:StressTest|Superstress))$/;
 
 // `hash` is the .glb's; `module` the group module's own `hash` (of the mesh bytes it
 // indexes), which MeshData and studio.ts match before trusting the upload.

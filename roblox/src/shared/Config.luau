@@ -18,6 +18,10 @@ local function hex(value: number): Color3
 	return Color3.fromHex(string.format("%06x", value))
 end
 
+Config.Solo = GameData.solo
+-- Set by Match only on an isolated Solo Assault server.
+Config.SoloActive = false
+
 Config.Match = {
 	roundTime = GameData.match.roundTime,
 	inputLeaseSeconds = GameData.match.inputLeaseSeconds,
@@ -63,6 +67,7 @@ local BLURBS = {
 	Scout = "Fast and light",
 	Balanced = "All-rounder",
 	Heavy = "Slow, tough",
+	Humvee = "Hunter",
 }
 
 local function vehicle(id: string): VehicleStats
@@ -80,11 +85,13 @@ local function vehicle(id: string): VehicleStats
 	}
 end
 
--- The port plays the three tanks; the Hunter Humvee is not ported yet.
+-- The Hunter belongs to Team Battle support bots only. VehicleOrder is the player menu.
+Config.Hunter = GameData.hunter
 Config.Vehicles = {
 	Scout = vehicle("Scout"),
 	Balanced = vehicle("Balanced"),
 	Heavy = vehicle("Heavy"),
+	Humvee = vehicle("Humvee"),
 }
 Config.VehicleOrder = { "Scout", "Balanced", "Heavy" }
 
@@ -118,15 +125,19 @@ local function weapon(id: string): WeaponStats
 	}
 end
 
--- The tanks' rounds; the Humvee's TOW missile is not ported yet.
+-- Only the five player rounds cycle through the ammunition strip.
 Config.AmmoOrder = { "Standard", "Spread", "Rocket", "Ricochet", "Piercing" }
 Config.Weapons = {} :: { [string]: WeaponStats }
 for _, id in Config.AmmoOrder do
 	Config.Weapons[id] = weapon(id)
 end
 
+Config.Weapons.Tow = weapon("Tow")
+
 local combat = GameData.combat
 Config.Combat = {
+	towTurnRate = combat.towTurnRate,
+	pathTolerance = combat.pathTolerance * M,
 	playerFireRateMultiplier = combat.playerFireRateMultiplier,
 	rapidReloadMultiplier = combat.rapidReloadMultiplier,
 	spreadAngle = combat.spreadAngle,
@@ -279,6 +290,7 @@ local VEHICLE_SCALE = {
 	Scout = GameData.vehicles.Scout.scale,
 	Balanced = GameData.vehicles.Balanced.scale,
 	Heavy = GameData.vehicles.Heavy.scale,
+	Humvee = GameData.vehicles.Humvee.scale,
 }
 Config.VehicleScale = VEHICLE_SCALE
 

@@ -1,6 +1,6 @@
 -- What every moving tank leaves behind it, ported from crates/render's effects/tracks.rs,
 -- track_dust.rs and track_gravel.rs; TrackLook.luau decides where and when. Tread marks:
--- one grouser's print under each track every 0.42 m (times the vehicle's scale), lying
+-- one print per track every 0.42 m, or 0.16 m for tires (times the vehicle scale), lying
 -- on the ground where the ray down finds it, full strength for 4 s and faded out by
 -- 24 s. Track dust: puffs of the map's dust kicked up behind the trailing end of each
 -- track, spaced by distance so they follow speed, thrown out sideways harder the more
@@ -58,7 +58,7 @@ local DUST_SPREAD = 1.6
 -- original's 0.65 aspect.
 local DUST_SQUASH = -0.6
 -- Every tank's puffs come from one emitter, whose sizes apply to the puffs in flight,
--- so they take the middle vehicle's scale: the three differ by under 6%.
+-- so they take the middle tracked vehicle's scale.
 local DUST_VEHICLE_SCALE = Config.VehicleScale.Balanced
 -- Gravel chips: tiny lit flecks.
 local GRAVEL_SIZE = { 0.055, 0.05 }
@@ -71,7 +71,7 @@ local GRAVEL_SHRINK = 0.14
 type TankTrail = {
 	marks: TrackLook.Pose,
 	dust: TrackLook.Pose,
-	vehicle: string?,
+	imprint: TrackLook.Imprint,
 }
 
 local folder: Instance
@@ -84,6 +84,7 @@ local printContent: Content? = nil
 local born: { number } = {}
 local level: { number } = {}
 local slotScale: { number } = {}
+local slotImprint: { TrackLook.Imprint } = {}
 -- The ring of prints: the next slot to write, how many are live, the sweep's place.
 local head = 1
 local count = 0
@@ -116,10 +117,11 @@ end
 
 -- Shows print `slot` at fade level `lvl` (0 hides it).
 local function show(slot: number, lvl: number)
+	local strength = slotImprint[slot].strength * lvl / FADE_STEPS
 	if printFace == "textured" then
-		faces[slot].Transparency = 1 - TrackLook.TRACK_OPACITY * lvl / FADE_STEPS
+		faces[slot].Transparency = 1 - TrackLook.TRACK_OPACITY * strength
 	else
-		marks[slot].Transparency = 1 - TrackLook.PRINT_OPACITY * lvl / FADE_STEPS
+		marks[slot].Transparency = 1 - TrackLook.PRINT_OPACITY * strength
 	end
 end
 
@@ -150,7 +152,14 @@ end
 
 -- Lays one print at (x, z) metres turned to `angle`, `scale` its vehicle's, on the
 -- ground under it (`TrackTrails::lay`).
-local function lay(x: number, z: number, angle: number, scale: number, above: number)
+local function lay(
+	x: number,
+	z: number,
+	angle: number,
+	scale: number,
+	above: number,
+	imprint: TrackLook.Imprint
+)
 	if printFace == "pending" then
 		return
 	end
@@ -170,11 +179,12 @@ local function lay(x: number, z: number, angle: number, scale: number, above: nu
 	end
 	head = head % markCapacity + 1
 	count += 1
-	if slotScale[slot] ~= scale then
+	if slotScale[slot] ~= scale or slotImprint[slot] ~= imprint then
+		slotImprint[slot] = imprint
 		slotScale[slot] = scale
 		if printFace == "textured" then
-			local width = TrackLook.MARK_WIDTH * scale * M
-			local length = TrackLook.MARK_LENGTH * scale * M
+			local width = imprint.width * scale * M
+			local length = imprint.length * scale * M
 			part.Size = Vector3.new(width, MARK_THICKNESS, length)
 			-- The variants in turn, each a cell of the atlas tiled over twice the print.
 			local face = faces[slot]
@@ -185,9 +195,9 @@ local function lay(x: number, z: number, angle: number, scale: number, above: nu
 			face.OffsetStudsV = length * (cell // ATLAS_CELLS)
 		else
 			part.Size = Vector3.new(
-				TrackLook.MARK_WIDTH * TrackLook.PRINT_WIDTH * scale * M,
+				imprint.width * TrackLook.PRINT_WIDTH * scale * M,
 				MARK_THICKNESS,
-				TrackLook.MARK_LENGTH * TrackLook.PRINT_LENGTH * scale * M
+				imprint.length * TrackLook.PRINT_LENGTH * scale * M
 			)
 		end
 	end
@@ -250,6 +260,7 @@ local function applyCapacity(nextCap: number)
 			born[slot] = nil
 			level[slot] = nil
 			slotScale[slot] = nil
+			slotImprint[slot] = nil
 		end
 	end
 	markCapacity = nextCap
@@ -376,13 +387,13 @@ local function step(dt: number)
 				trails[model :: Model] = {
 					marks = TrackLook.newPose(x, z, heading),
 					dust = TrackLook.newPose(x, z, heading),
-					vehicle = vehicle,
+					imprint = TrackLook.imprint(vehicle),
 				}
 				continue
 			end
 			TrackLook.stamp(trail.marks, x, z, heading, scale, airborne, function(mx, mz, angle)
-				lay(mx, mz, angle, scale, position.Y)
-			end)
+				lay(mx, mz, angle, scale, position.Y, trail.imprint)
+			end, trail.imprint)
 			-- Dust rises only while a round is played (`TrackDust::update`).
 			if look and phase == "playing" then
 				local velocity = hull.AssemblyLinearVelocity / M

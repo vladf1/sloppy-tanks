@@ -15,6 +15,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BotRules = require(Shared.BotRules)
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
+local Hunter = require(Shared.Hunter)
 
 local Arena = require(script.Parent.Arena)
 local Pickups = require(script.Parent.Pickups)
@@ -31,11 +32,11 @@ local PATH_GOAL_DRIFT = 4 * M -- a goal this far from the route's end asks for a
 local STUCK_SECONDS = 0.9
 local STUCK_CHECK_SECONDS = 0.12
 local RECOVERY_SECONDS = 0.8
-local SIGHT_HEIGHT = 1 * M -- simulation.rs `visible` casts this high over the ground
 
 export type Seat = { slot: number, personality: string, ultra: boolean, vehicle: string }
 
 type Brain = {
+	hunter: Hunter.State?,
 	slot: number,
 	personality: string,
 	ultra: boolean, -- ultra-aggressive: every tenth bot
@@ -73,6 +74,7 @@ local SIGHT_REFRESH_SECONDS = 0.1
 
 local function newBrain(seat: Seat): Brain
 	return {
+		hunter = nil,
 		slot = seat.slot,
 		personality = seat.personality,
 		ultra = seat.ultra,
@@ -111,8 +113,11 @@ end
 -- staggered by its slot as the original's tanks are.
 local function resetLife(tank: Tanks.Tank, brain: Brain, position: Vector3)
 	brain.life = tank.life
+	brain.hunter = if tank.vehicle == "Humvee" then Hunter.new(tank.team, position) else nil
 	brain.mode = "Advance"
-	brain.decision = brain.slot * BotRules.DECISION_STAGGER_SECONDS
+	brain.decision = if (Config.SoloActive or brain.hunter) and tank.deaths > 0
+		then 0
+		else brain.slot * BotRules.DECISION_STAGGER_SECONDS
 	brain.reaction = BotRules.SPAWN_REACTION_SECONDS
 	brain.fireDelay = 0
 	brain.memory = 0
@@ -147,27 +152,73 @@ local function listed(tank: Tanks.Tank?): boolean
 	return tank ~= nil and tank.alive and table.find(Tanks.list, tank) ~= nil
 end
 
-local sightParams = RaycastParams.new()
-sightParams.FilterType = Enum.RaycastFilterType.Include
-local sightCover: Instance? = nil
+local visible = Tanks.visible
 
--- Whether cover leaves a sight line from `from` to `to` (simulation.rs `visible`): tanks
--- never block sight.
-local function visible(from: Vector3, to: Vector3): boolean
-	local cover = Arena.coverFolder
-	if not cover then
-		return true
+-- navigation.rs grows obstacles by the game's hull clearance. Probe the
+-- current collidable cover here so a new opening is useful on the next plan.
+local CLEARANCE = 1.35 * M
+local PROBE_HEIGHT = 0.5 * M
+local navBox = Vector3.new(2 * CLEARANCE, PROBE_HEIGHT, 2 * CLEARANCE)
+local navLift = Vector3.new(0, PROBE_HEIGHT, 0)
+local navRay = RaycastParams.new()
+local navOverlap = OverlapParams.new()
+navRay.FilterType = Enum.RaycastFilterType.Include
+navRay.RespectCanCollide = true
+navOverlap.FilterType = Enum.RaycastFilterType.Include
+navOverlap.RespectCanCollide = true
+navOverlap.MaxParts = 1
+local navFolder: Instance? = nil
+local hunterWorld: Hunter.World = {
+	half = Config.Arena.half,
+	visible = visible,
+	blocked = function(at)
+		if math.max(math.abs(at.X), math.abs(at.Z)) + CLEARANCE > Arena.half() then
+			return true
+		end
+		return #workspace:GetPartBoundsInBox(CFrame.new(at + navLift), navBox, navOverlap) > 0
+	end,
+	clear = function(from, to)
+		return from == to
+			or workspace:Blockcast(CFrame.new(from + navLift), navBox, to - from, navRay) == nil
+	end,
+}
+local function hunterMap(): Hunter.World
+	if navFolder ~= Arena.folder then
+		navFolder = Arena.folder
+		navRay.FilterDescendantsInstances = { Arena.folder }
+		navOverlap.FilterDescendantsInstances = { Arena.folder }
+		navRay.CollisionGroup = "Tanks"
+		navOverlap.CollisionGroup = "Tanks"
+		hunterWorld.half = Arena.half()
 	end
-	local origin = Vector3.new(from.X, SIGHT_HEIGHT, from.Z)
-	local offset = Vector3.new(to.X, SIGHT_HEIGHT, to.Z) - origin
-	if offset.Magnitude < 0.01 * M then
-		return true
-	end
-	if sightCover ~= cover then
-		sightCover = cover
-		sightParams.FilterDescendantsInstances = { cover }
-	end
-	return workspace:Raycast(origin, offset, sightParams) == nil
+	return hunterWorld
+end
+
+-- Unlike route planning, local steering also sees other vehicles and loose
+-- obstacles. Reuse the cast across steering calls, excluding the moving bot.
+local steerRay = RaycastParams.new()
+steerRay.RespectCanCollide = true
+local function steer(
+	hunter: Hunter.State,
+	model: Model,
+	hull: BasePart,
+	move: Vector2,
+	dt: number
+): Vector2
+	steerRay.FilterDescendantsInstances = { model }
+	local origin = hull.Position
+	-- Leave a little room above the floor when a hull rocks on its tracks.
+	local size = hull.Size * Vector3.new(1, 0.9, 1)
+	return Hunter.steer(hunter, move, dt, function(direction, length)
+		local toward = Vector3.new(direction.X, 0, direction.Y)
+		local hit = workspace:Blockcast(
+			CFrame.lookAt(origin, origin + toward),
+			size,
+			toward * length,
+			steerRay
+		)
+		return if hit then hit.Distance else length
+	end)
 end
 
 local laneParams = RaycastParams.new()
@@ -273,16 +324,35 @@ local function requestPath(tank: Tanks.Tank, brain: Brain, from: Vector3, to: Ve
 		if brain.life ~= life then
 			return -- the tank died meanwhile; its next life routes afresh
 		end
+		local hunter = brain.hunter
+		if hunter and (brain.goal ~= to or brain.pathGoal ~= to) then
+			return -- a launch or a new decision has superseded this route
+		end
+		local threat = if hunter
+				and hunter.phase == "Attack"
+				and hunter.firingPoint == to
+			then hunter.plannedThreat
+			else nil
 		brain.pathFailed = not (ok and path.Status == Enum.PathStatus.Success)
 		if not brain.pathFailed then
 			local points = {}
 			for _, waypoint in path:GetWaypoints() do
+				if threat and not Hunter.safeWaypoint(flat(waypoint.Position), threat) then
+					brain.pathFailed = true
+					break
+				end
 				table.insert(points, waypoint.Position)
 			end
 			brain.waypoints = points
 			brain.waypointIndex = math.min(2, #points)
 		else
 			brain.waypoints = {}
+		end
+		if hunter and threat and brain.pathFailed then
+			brain.waypoints = {}
+			brain.pathGoal = nil
+			brain.goal = nil
+			Hunter.rejectPath(hunter)
 		end
 	end)
 end
@@ -309,6 +379,7 @@ local function usefulSupply(tank: Tanks.Tank, supply: Pickups.Supply, maxHealth:
 end
 
 local enemies: { Tanks.Tank } = {}
+local threats: { Tanks.Tank } = {}
 local enemyScore: { [Tanks.Tank]: number } = {}
 local enemyPosition: { [Tanks.Tank]: Vector3 } = {}
 local function byScore(a: Tanks.Tank, b: Tanks.Tank): boolean
@@ -325,6 +396,7 @@ local function decide(
 	preferred: string
 ): Tanks.Tank?
 	local profile = BotRules.profiles[brain.personality]
+	local solo = Config.SoloActive
 	local aggressive = brain.ultra
 	local tuning = BotRules.tuning(Config.BotDifficulty)
 	local previousMode, previousTarget = brain.mode, brain.target
@@ -354,18 +426,29 @@ local function decide(
 			end
 		end
 	end
-	table.sort(enemies, byScore)
+	local hunter = brain.hunter
 	local target: Tanks.Tank? = nil
-	for _, other in enemies do
-		if aggressive or visible(position, enemyPosition[other]) then
-			target = other
-			break
+	if hunter then
+		table.clear(threats)
+		for _, other in enemies do
+			if aggressive or visible(position, enemyPosition[other]) then
+				table.insert(threats, other)
+			end
+		end
+		target = Hunter.choose(threats, enemyPosition, enemyScore)
+	else
+		table.sort(enemies, byScore)
+		for _, other in enemies do
+			if aggressive or visible(position, enemyPosition[other]) then
+				target = other
+				break
+			end
 		end
 	end
 
 	local function reactTo(chosen: Tanks.Tank)
 		if chosen ~= previousTarget then
-			brain.reaction = BotRules.reaction(aggressive, tuning, math.random())
+			brain.reaction = BotRules.reaction(aggressive, tuning, math.random(), solo)
 		end
 	end
 	if target then
@@ -375,7 +458,9 @@ local function decide(
 			then BotRules.AGGRESSIVE_MEMORY_SECONDS
 			else BotRules.MEMORY_SECONDS
 		brain.lastSeen = enemyPosition[target]
-		brain.goal = brain.lastSeen
+		if not hunter then
+			brain.goal = brain.lastSeen
+		end
 		brain.mode = "Fight"
 	elseif attacker then
 		-- Nobody in sight: turn toward the shooter and close in to find it.
@@ -383,13 +468,49 @@ local function decide(
 		brain.target = attacker
 		brain.memory = brain.alarm
 		brain.lastSeen = brain.attackedFrom
-		brain.goal = brain.attackedFrom
+		if not hunter then
+			brain.goal = brain.attackedFrom
+		end
 		brain.mode = "Fight"
 	elseif brain.memory <= 0 then
 		brain.target = nil
 		brain.mode = "Advance"
 	end
-	brain.aimError = BotRules.aimError(profile, tuning, math.random())
+	brain.aimError =
+		BotRules.aimError(profile, tuning, math.random(), if solo then math.random() else nil)
+
+	if hunter then
+		local goal = Hunter.goal(
+			hunter,
+			hunterMap(),
+			position,
+			brain.lastSeen,
+			brain.target ~= nil and brain.memory > 0,
+			math.max(tank.cooldown, brain.fireDelay)
+		)
+		if goal then
+			brain.mode = if hunter.phase == "Attack" then "Fight" else "Retreat"
+			brain.pickupTarget = nil
+			if brain.goal ~= goal then
+				brain.waypoints = {}
+				brain.pathGoal = nil
+				brain.pathFailed = false
+			end
+			brain.goal = goal
+			if
+				(goal - position).Magnitude > WAYPOINT_RADIUS
+				and not hunterWorld.clear(position, goal)
+			then
+				if brain.pathGoal ~= goal or brain.pathClock <= 0 then
+					requestPath(tank, brain, position, goal)
+				end
+			else
+				table.clear(brain.waypoints)
+				brain.pathGoal = nil
+			end
+			return if aggressive then nil else target
+		end
+	end
 
 	-- Pickups: a repair when badly hurt, wherever it is; another useful crate close by.
 	local maxHealth = Tanks.maxHealth(tank)
@@ -434,6 +555,16 @@ local function decide(
 		brain.pickupTarget = nearest
 		brain.goal = nearest.position
 		brain.mode = "Pickup"
+	elseif solo and target == nil and brain.mode == "Advance" then
+		-- bot_strategy.rs: every Solo role, even Support, closes on the
+		-- player while advancing, including when out of sight.
+		for _, other in Tanks.list do
+			local at = not other.isBot and other.alive and Tanks.position(other)
+			if at then
+				brain.goal = flat(at)
+				break
+			end
+		end
 	elseif brain.target == nil and brain.memory <= 0 then
 		-- Keep the patrol point until arrival instead of flipping between a flank and a
 		-- new random point every decision.
@@ -454,7 +585,13 @@ local function decide(
 		end
 	end
 	-- Support escorts the nearest frontline ally while nothing is in sight.
-	if target == nil and brain.mode == "Advance" and brain.personality == "Support" then
+	if
+		not solo
+		and not hunter
+		and target == nil
+		and brain.mode == "Advance"
+		and brain.personality == "Support"
+	then
 		local closest, closestDistance = nil, math.huge
 		for _, other in Tanks.list do
 			local at = other ~= tank
@@ -554,14 +691,19 @@ local function step(tank: Tanks.Tank, dt: number)
 		resetLife(tank, brain, position)
 	end
 	local profile = BotRules.profiles[brain.personality]
+	local solo = Config.SoloActive
 	local aggressive = brain.ultra
 	local tuning = BotRules.tuning(Config.BotDifficulty)
-	local turnSpeed = BotRules.turretTurnSpeed(profile, aggressive)
+	local turnSpeed = BotRules.turretTurnSpeed(profile, aggressive, solo)
 	local function turn(desired: number): number
 		local limit = turnSpeed * dt
 		return tank.aim + math.clamp(Driving.angleDelta(tank.aim, desired), -limit, limit)
 	end
-	local preferred = BotRules.preferredAmmo(brain.personality, tank.ammo)
+	local hunter = brain.hunter
+	if hunter then
+		hunter.elapsed += dt
+	end
+	local preferred = if hunter then "Tow" else BotRules.preferredAmmo(brain.personality, tank.ammo)
 
 	brain.decision -= dt
 	brain.reaction -= dt
@@ -577,6 +719,7 @@ local function step(tank: Tanks.Tank, dt: number)
 	local move = routeDirection(brain, position)
 	local fire = false
 	local firingRange = 0
+	local hunterLane = false
 	tank.selected = "Standard"
 	local target = brain.target
 	local hullAt = if target and listed(target) then Tanks.position(target) else nil
@@ -589,7 +732,7 @@ local function step(tank: Tanks.Tank, dt: number)
 			brain.sightTarget = target
 			brain.targetVisible = true
 			brain.sightClock = SIGHT_REFRESH_SECONDS
-		elseif brain.sightTarget ~= target or brain.sightClock <= 0 then
+		elseif hunter or brain.sightTarget ~= target or brain.sightClock <= 0 then
 			seen = visible(position, actual)
 			brain.sightTarget = target
 			brain.targetVisible = seen
@@ -611,16 +754,23 @@ local function step(tank: Tanks.Tank, dt: number)
 		local d = (q - position).Magnitude
 		firingRange = d
 		-- Lead by a share of the target's travel while the shell flies (velocity × time).
-		local lead = velocity * (d * BotRules.LEAD / Config.Weapons[preferred].speed)
+		local leadScale = if solo then BotRules.SOLO_LEAD else BotRules.LEAD
+		local lead = velocity * (d * leadScale / Config.Weapons[preferred].speed)
 		local aimAt = q + lead - position
 		local desired = math.atan2(aimAt.X, aimAt.Z) + brain.aimError
 		tank.aim = turn(desired)
+		if hunter then
+			hunterLane = seen and Hunter.inPosition(hunter, position, q)
+		end
 		fire = seen
+			and (not hunter or hunterLane)
 			and d <= profile.sight * M
 			and brain.reaction <= 0
 			and math.abs(Driving.angleDelta(tank.aim, desired)) < BotRules.fireAngle(profile)
-		if brain.mode == "Fight" and seen and brain.recovery <= 0 then
-			local strafe = if brain.slot % 2 == 0 then -1 else 1
+		if not hunter and brain.mode == "Fight" and seen and brain.recovery <= 0 then
+			-- ai.rs role is half the tank index; Solo seats the player first.
+			local role = if solo then (brain.slot + 1) // 2 else brain.slot
+			local strafe = if role % 2 == 0 then -1 else 1
 			move = BotRules.combatMovement(
 				profile,
 				aggressive,
@@ -630,7 +780,8 @@ local function step(tank: Tanks.Tank, dt: number)
 			)
 		end
 		if
-			brain.personality == "Minelayer"
+			not solo
+			and brain.personality == "Minelayer"
 			and d < BotRules.MINE_RANGE * M
 			and tank.mineCooldown <= 0
 		then
@@ -643,10 +794,21 @@ local function step(tank: Tanks.Tank, dt: number)
 	-- The lanes only need checking for a shot that can leave now.
 	if
 		fire
-		and brain.fireDelay <= 0
+		and (brain.fireDelay <= 0 or hunterLane)
 		and allyBlocks(tank, position, tank.aim, Tanks.equipped(tank), firingRange)
 	then
 		fire = false
+		hunterLane = false
+	end
+	if hunter then
+		local steady = Hunter.steady(
+			hunter,
+			if target then target.id else nil,
+			hunterLane,
+			math.max(tank.cooldown, brain.fireDelay),
+			dt
+		)
+		fire = fire and steady
 	end
 	-- The personality's cadence: after each shot, wait its reload before the next.
 	if brain.fireDelay > 0 or tank.cooldown > 0 then
@@ -659,18 +821,27 @@ local function step(tank: Tanks.Tank, dt: number)
 			tank.rapid > 0,
 			Config.rankFor(tank.xp).fireRate,
 			tuning,
-			math.random()
+			math.random(),
+			solo
 		)
 	end
 	tank.firing = fire
 
-	checkStuck(tank, brain, position, move, dt)
-	if brain.recovery > 0 then
-		brain.recovery -= dt
-		move = brain.recoveryMove
+	if hunter and Hunter.holding(hunter) then
+		brain.stuckClock = 0
+		move = Vector2.zero
+	else
+		checkStuck(tank, brain, position, move, dt)
+		if brain.recovery > 0 then
+			brain.recovery -= dt
+			move = brain.recoveryMove
+		end
+		if hunter then
+			move = steer(hunter, model, hull, move, dt)
+		end
 	end
 	local length = math.max(1, move.Magnitude)
-	move = move / length * BotRules.movementScale(profile, aggressive)
+	move = move / length * BotRules.movementScale(profile, aggressive, solo)
 	local stats = Config.Vehicles[tank.vehicle]
 	local result = Driving.step(tank.heading, move, stats.speed, tank.speed > 0, true, dt)
 	tank.heading = result.heading
@@ -693,14 +864,10 @@ function Bots.seat(team: number, bots: { Tanks.Tank }, humans: { number }): Seat
 	while held[slot] do
 		slot += 1
 	end
-	local personality, ultra = BotRules.assignment(slot, team, BotRules.ordinal(team, slot, humans))
-	return {
-		slot = slot,
-		personality = personality,
-		ultra = ultra,
-		vehicle = BotRules.profiles[personality].chassis,
-	}
+	return BotRules.teamSeat(team, slot, humans)
 end
+
+Bots.soloSeat = BotRules.soloSeat
 
 function Bots.attach(tank: Tanks.Tank, seat: Seat?)
 	tank.brain = newBrain(seat or Bots.seat(tank.team, {}, { 0, 0 }))
@@ -735,6 +902,20 @@ function Bots.step(dt: number)
 				step(tank, dt)
 			end
 		end
+	end
+end
+
+Weapons.onTowFired = function(tank: Tanks.Tank)
+	local brain: Brain? = tank.brain
+	local at = Tanks.position(tank)
+	if brain and brain.hunter and at then
+		local hunter = brain.hunter
+		Hunter.fired(hunter, flat(at), math.max(tank.cooldown, brain.fireDelay))
+		brain.mode = "Retreat"
+		brain.recovery = 0
+		brain.goal = hunter.escape
+		brain.pathGoal = nil
+		brain.waypoints = {}
 	end
 end
 

@@ -4,6 +4,49 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local CombatRecord = shared("CombatRecord")
 	local Report = shared("BattleReport")
 
+	test("a solo run survives the clock, falls or ends early, regardless of the score", function()
+		local function run(winner: number?, early: boolean, cause: any?)
+			return Report.outcome({
+				solo = true,
+				scores = { 0, 12 },
+				winner = winner,
+				endedEarly = early,
+				cause = cause,
+			}, 1, { "BLUE", "RED" })
+		end
+		local result, title, line = run(1, false)
+		assert(
+			result == "won"
+				and title == "SURVIVED"
+				and line == "Ten minutes. One tank. Still standing.",
+			"surviving the clock wins even when behind on kills"
+		)
+		result, title, line = run(nil, true)
+		assert(
+			result == "ended" and title == "BATTLE ENDED" and line == "Run ended early.",
+			"early exit uses the neutral heading"
+		)
+		assert(not Report.lost(result) and not Report.won(result), "an early exit has no winner")
+		result, title, line = run(2, false, { killer = "Bob", weapon = "Rocket" })
+		assert(result == "lost" and title == "TANK DESTROYED", "a destroyed tank loses")
+		assert(
+			line == "Bob destroyed you with a rocket blast. One more run?",
+			"names the killer and weapon"
+		)
+		line = select(3, run(2, false, { killer = "Me", weapon = "Mine", ownGoal = true }))
+		assert(
+			line == "You destroyed yourself with a mine explosion. One more run?",
+			"a self kill overrides the name"
+		)
+		line = select(3, run(2, false, { weapon = "Drum" }))
+		assert(
+			line == "You were destroyed by an exploding barrel. One more run?",
+			"an unowned explosion uses the correct article"
+		)
+		line = select(3, run(2, false))
+		assert(line == "One more run?", "missing cause leaves the prompt intact")
+	end)
+
 	test("a multikill and busiest minute use rolling, half-open windows", function()
 		local record = CombatRecord.new()
 		for _, time in { 0, 5, 9, 60 } do

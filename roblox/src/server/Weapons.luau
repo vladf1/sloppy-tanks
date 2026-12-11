@@ -9,6 +9,7 @@ local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
 local TankModel = require(Shared.TankModel)
+local Tow = require(Shared.Tow)
 
 local Arena = require(script.Parent.Arena)
 local MovableCover = require(script.Parent.MovableCover)
@@ -24,11 +25,16 @@ local Effect = Net.remote("Effect")
 local Knockback = Net.remote("Knockback")
 
 local Weapons = {}
+-- Bots installs the Hunter's withdrawal here to avoid a circular require.
+Weapons.onTowFired = nil :: ((Tanks.Tank) -> ())?
 
 type Shot = {
 	id: number,
 	owner: Tanks.Tank,
 	ownerLife: number,
+	target: Tanks.Tank?,
+	targetLife: number?,
+	path: Tow.Path?,
 	team: number,
 	weapon: string,
 	position: Vector3,
@@ -204,6 +210,19 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 		return false
 	end
 	local weapon = Tanks.equipped(tank)
+	-- A Hunter may remember an enemy behind cover. Reject that stale request
+	-- before spending a cooldown or changing any other gameplay state.
+	local target: Tanks.Tank? = nil
+	if weapon == "Tow" then
+		target = tank.brain and tank.brain.target
+		if not target or not Tow.valid(tank.team, target, nil) then
+			return false
+		end
+		local at = Tanks.position(target)
+		if not at or not Tanks.visible((model.PrimaryPart :: BasePart).Position, at) then
+			return false
+		end
+	end
 	local stats = Config.Weapons[weapon]
 	tank.cooldown = fireInterval(tank, weapon)
 	tank.protection = 0
@@ -232,13 +251,17 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 		local angle = tank.aim + offset
 		local velocity = Vector3.new(math.sin(angle), 0, math.cos(angle)) * stats.speed
 		nextShotId += 1
+		local position = origin + direction * spawnDistance
 		local shot: Shot = {
 			id = nextShotId,
 			owner = tank,
 			ownerLife = tank.life,
 			team = tank.team,
 			weapon = weapon,
-			position = origin + direction * spawnDistance,
+			position = position,
+			target = target,
+			targetLife = if target then target.life else nil,
+			path = if target then { position = position, velocity = velocity, age = 0 } else nil,
 			velocity = velocity,
 			damage = damage,
 			bounces = stats.bounces,
@@ -264,7 +287,11 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 			muzzle = muzzle,
 		})
 	end
-	if weapon ~= "Standard" then
+	if weapon == "Tow" then
+		if tank.isBot and Weapons.onTowFired then
+			Weapons.onTowFired(tank)
+		end
+	elseif weapon ~= "Standard" then
 		tank.ammo[weapon] = math.max(0, (tank.ammo[weapon] or 0) - 1)
 		if tank.ammo[weapon] <= 0 then
 			tank.selected = "Standard"
@@ -598,8 +625,47 @@ local function tryLaser(index: number, dt: number): boolean
 	end
 end
 
+-- A Hunter turning away after firing, changing targets or dying cannot redirect a
+-- projectile. Only the original mark steers it, until that life ends.
+local function updatePath(shot: Shot, path: Tow.Path, dt: number)
+	local target = shot.target
+	if target then
+		local at = if Tow.valid(shot.team, target, shot.targetLife)
+			then Tanks.position(target)
+			else nil
+		if at then
+			shot.velocity = Tow.turn(shot.velocity, at - shot.position, dt)
+		else
+			shot.target = nil
+			shot.targetLife = nil
+		end
+	end
+	-- Keep checking after losing the mark. Even a very small final turn may
+	-- eventually leave the last straight path that clients are drawing.
+	if Tow.changePath(path, shot.position, shot.velocity, shot.age, dt) then
+		ShotUpdate:FireAllClients({
+			id = shot.id,
+			position = shot.position,
+			velocity = shot.velocity,
+			age = shot.age,
+		})
+	end
+end
+
 local function stepShot(index: number, dt: number): boolean
 	local shot = shots[index]
+	local half = Arena.half() + 4 * M
+	if
+		shot.age + dt > Combat.projectileLifetime
+		or math.abs(shot.position.X) > half
+		or math.abs(shot.position.Z) > half
+	then
+		endShot(index, shot.position, "expired")
+		return false
+	end
+	if shot.path then
+		updatePath(shot, shot.path, dt)
+	end
 	shot.age += dt
 	if shot.weapon == "Rocket" and shot.age < Combat.rocketAccelerationSeconds then
 		-- Rockets build up to their top speed over their first second.
@@ -607,15 +673,6 @@ local function stepShot(index: number, dt: number): boolean
 		local top = base * Combat.rocketTopSpeedMultiplier
 		local speed = base + (top - base) * math.min(1, shot.age / Combat.rocketAccelerationSeconds)
 		shot.velocity = shot.velocity.Unit * speed
-	end
-	local half = Arena.half() + 4 * M
-	if
-		shot.age > Combat.projectileLifetime
-		or math.abs(shot.position.X) > half
-		or math.abs(shot.position.Z) > half
-	then
-		endShot(index, shot.position, "expired")
-		return false
 	end
 	if tryLaser(index, dt) then
 		return false

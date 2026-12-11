@@ -1,5 +1,5 @@
 -- What the client draws from the server's events: rounds in flight (flown locally from
--- their launch, corrected at each bounce), muzzle flashes, explosions (Blasts.luau),
+-- their launch, corrected at bounces and turns), muzzle flashes, explosions (Blasts.luau),
 -- breaking cover, burning wrecks and pickup puffs; and, from the tanks it sees, their
 -- tread marks and dust (Tracks.luau). Everything here is cosmetic; nothing feeds back.
 
@@ -27,7 +27,19 @@ local WreckFires = require(script.Parent.WreckFires)
 local M = Config.M
 local Effects = {}
 
+type Plume = {
+	band: Part,
+	smoke: ParticleEmitter,
+	flame: Beam,
+	tip: Attachment,
+	spacing: number,
+	scale: number,
+	phase: number,
+}
+
 type Flight = {
+	plume: Plume?,
+	visualRise: number,
 	part: BasePart,
 	position: Vector3,
 	velocity: Vector3,
@@ -78,7 +90,7 @@ local FLASH_COLOR = Color3.fromRGB(255, 220, 140)
 local FLASH_DURATION = 0.08
 local FLASH_TWEEN = TweenInfo.new(FLASH_DURATION)
 
-local FIRE_COLOR = Color3.fromRGB(255, 170, 60)
+local DUST_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 local DUST_COLOR = Color3.fromRGB(150, 132, 104)
 
 local function effectPart(props: { [string]: any }): Part
@@ -210,50 +222,110 @@ local function tracerColor(team: number?): Color3
 	return color:Lerp(Color3.new(1, 1, 1), TRACER_WHITE)
 end
 
-local function flightPart(weapon: string, team: number?): (BasePart, Attachment?, number)
-	local rocket = weapon == "Rocket"
-	local length = if rocket then 0.9 * M else 0.55 * M
-	local width = if rocket then 0.28 * M else 0.18 * M
+-- effects/projectiles.rs authored, model_scale and rocket_exhaust. The two
+-- missile models share the animated flame, with a narrower olive body for Tow.
+local FLAME_COLOR = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromHex("ffd060")),
+	ColorSequenceKeypoint.new(0.12, Color3.fromHex("ff9a28")),
+	ColorSequenceKeypoint.new(0.45, Color3.fromHex("ff5c14")),
+	ColorSequenceKeypoint.new(1, Color3.fromHex("c0280a")),
+})
+local SMOKE_LIFE = NumberRange.new(0.8, 1.5)
+
+local function missilePlume(
+	part: BasePart,
+	weapon: string,
+	team: number,
+	phase: number,
+	scale: number
+): Plume
+	local band = effectPart({
+		Size = Vector3.new(part.Size.X * 1.04, part.Size.Y * 1.04, 0.3 * scale),
+		Color = Config.Teams[team].color,
+		Material = Enum.Material.SmoothPlastic,
+		CFrame = part.CFrame * CFrame.new(0, 0, 0.08 * scale),
+		Anchored = false,
+		Massless = true,
+	})
+	band.Parent = part
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = part
+	weld.Part1 = band
+	weld.Parent = band
+	local root = Instance.new("Attachment")
+	root.Position = Vector3.new(0, 0, 0.5 * scale)
+	root.Parent = part
+	local tip = Instance.new("Attachment")
+	tip.Parent = part
+	local flame = Instance.new("Beam")
+	flame.Attachment0 = root
+	flame.Attachment1 = tip
+	flame.Color = FLAME_COLOR
+	flame.Transparency = NumberSequence.new(0, 0.28)
+	flame.FaceCamera = true
+	flame.LightInfluence = 0
+	flame.LightEmission = 1
+	flame.Width1 = 0
+	flame.Segments = 4
+	flame.Parent = root
+	-- effects/rocket_smoke.rs: the distance between puffs is independent of
+	-- speed. Unlike a tracer, the smoke stays in the world after impact.
+	local smoke = Instance.new("ParticleEmitter")
+	smoke.Texture = DUST_TEXTURE
+	smoke.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromHex("ffb35a")),
+		ColorSequenceKeypoint.new(0.07, Color3.fromHex("c4c0b8")),
+		ColorSequenceKeypoint.new(1, Color3.fromHex("c4c0b8")),
+	})
+	smoke.Size = NumberSequence.new(0.3 * M, 1.15 * M)
+	smoke.Transparency = NumberSequence.new(0.68, 1)
+	smoke.Lifetime = SMOKE_LIFE
+	smoke.Speed = NumberRange.new(0.35 * M)
+	smoke.SpreadAngle = Vector2.new(40, 40)
+	smoke.LockedToPart = false
+	smoke.Parent = root
+	return {
+		band = band,
+		smoke = smoke,
+		flame = flame,
+		tip = tip,
+		spacing = (if weapon == "Tow" then 0.3 else 0.22) * M,
+		scale = scale,
+		phase = phase,
+	}
+end
+
+local function animatePlume(plume: Plume, age: number, speed: number)
+	local phase = plume.phase
+	local flicker = 1
+		- 0.22
+		+ 0.11 * (math.sin(age * 47 + phase) + math.sin(age * 29 + phase * 1.7))
+	local pulse = 1 + 0.1 * math.cos(age * 29 + phase)
+	plume.tip.Position = Vector3.new(0, 0, (0.5 + 1.05 * flicker) * plume.scale)
+	plume.flame.Width0 = 0.42 * plume.scale * pulse
+	plume.smoke.Rate = speed / plume.spacing
+end
+
+local function flightPart(
+	weapon: string,
+	team: number,
+	id: number
+): (BasePart, Attachment?, number, Plume?)
+	local tow = weapon == "Tow"
+	local scale = if tow then 0.74 * M elseif weapon == "Rocket" then 0.65 * M else nil
+	local length = if scale then (if tow then 1.17 else 1.37) * scale else 0.55 * M
+	local width = if scale then (if tow then 0.28 else 0.4) * scale else 0.18 * M
 	local part = effectPart({
 		Size = Vector3.new(width, width, length),
-		Color = SHELL_STEEL,
+		Color = if tow then Color3.fromHex("56645d") else SHELL_STEEL,
 		Material = Enum.Material.Metal,
 	})
-	if rocket then
-		local attachment = Instance.new("Attachment")
-		attachment.Position = Vector3.new(0, 0, length / 2)
-		attachment.Parent = part
-		local smoke = Instance.new("ParticleEmitter")
-		smoke.Color = ColorSequence.new(Color3.fromRGB(200, 196, 188))
-		smoke.Size = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.3 * M),
-			NumberSequenceKeypoint.new(1, 1.0 * M),
-		})
-		smoke.Transparency = NumberSequence.new({
-			NumberSequenceKeypoint.new(0, 0.4),
-			NumberSequenceKeypoint.new(1, 1),
-		})
-		smoke.Lifetime = NumberRange.new(0.6, 0.9)
-		smoke.Rate = 60
-		smoke.Speed = NumberRange.new(0)
-		smoke.LockedToPart = false
-		smoke.Parent = attachment
-		local flame =
-			effectPart({ Size = Vector3.new(width * 0.8, width * 0.8, width), Color = FIRE_COLOR })
-		-- At the tail (+Z, the part looks along -Z) before welding, since the weld keeps
-		-- whatever offset the two parts have; unanchored so it rides the rocket's CFrame.
-		flame.CFrame = part.CFrame * CFrame.new(0, 0, length / 2 + width / 2)
-		flame.Anchored = false
-		flame.Massless = true
-		flame.Parent = part
-		local w = Instance.new("WeldConstraint")
-		w.Part0 = part
-		w.Part1 = flame
-		w.Parent = flame
+	if scale then
+		return part, nil, 0, missilePlume(part, weapon, team, id, scale)
 	end
 	local tracer = TRACERS[weapon]
 	if not tracer then
-		return part, nil, 0
+		return part, nil, 0, nil
 	end
 	local color = tracerColor(team)
 	-- The streak: a beam from the head back along the flight, fading to its tail and
@@ -294,7 +366,7 @@ local function flightPart(weapon: string, team: number?): (BasePart, Attachment?
 	weld.Part0 = part
 	weld.Part1 = halo
 	weld.Parent = halo
-	return part, tail, tracer.tail * M
+	return part, tail, tracer.tail * M, nil
 end
 
 local function place(flight: Flight)
@@ -304,6 +376,10 @@ local function place(flight: Flight)
 	local travelled = (flight.position - flight.origin).Magnitude
 	local settled = math.min(1, travelled / MUZZLE_SETTLE)
 	local shown = flight.position + flight.correction * (1 - settled * settled * (3 - 2 * settled))
+	if flight.plume then
+		shown += Vector3.new(0, flight.visualRise, 0)
+		animatePlume(flight.plume, flight.age, flight.velocity.Magnitude)
+	end
 	flight.part.CFrame = CFrame.lookAt(shown, shown + direction)
 	-- The tracer grows out of the muzzle rather than reaching back into the tank that
 	-- fired it, and after a bounce out of the bounce point.
@@ -564,7 +640,6 @@ local CORE_END, CORE_END_SPAN = 3.0, 0.8
 local RUBBLE_DUST = Color3.fromRGB(144, 132, 115)
 -- The original's wind (m/s), which carries its dust off at 0.3 of it.
 local WIND = Vector3.new(0.9, 0, -0.35)
-local DUST_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
 -- The texture's alpha over a puff's body (its densest is 0.33, as Blasts measures it,
 -- and it thins to nothing at the rim, where the original's puffs stay dense), and the
 -- particles a puff stacks to reach the original's opacity.
@@ -915,11 +990,19 @@ function Effects.init()
 	WreckFires.init(folder)
 	Blasts.init(folder)
 	Tracks.init(folder)
+	local paused = false
 
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
-		local part, tail, tailLength = flightPart(shot.weapon, shot.team)
+		local part, tail, tailLength, plume = flightPart(shot.weapon, shot.team, shot.id)
+		if plume and paused then
+			plume.smoke.Enabled = false
+		end
+		-- Rust draws the Hunter shot at visual_y, above its simulation lane.
+		local visualRise = if shot.weapon == "Tow" then shot.muzzle.Y - shot.position.Y else 0
 		local correction = launchCorrection(shot)
 		local flight: Flight = {
+			plume = plume,
+			visualRise = visualRise,
 			part = part,
 			position = shot.position,
 			velocity = shot.velocity,
@@ -935,13 +1018,25 @@ function Effects.init()
 		-- The original emits Shot once per volley, even with three flights.
 		if not shot.sidePellet then
 			local own = shot.shooter == Players.LocalPlayer:GetAttribute("TankId")
-			muzzleFlash(shot.position + correction, shot.weapon)
+			local origin = if shot.weapon == "Tow" then shot.muzzle else shot.position
+			muzzleFlash(origin + correction, shot.weapon)
 			Sounds.play(SoundPlanner.shot(shot.weapon), shot.muzzle + correction, own)
 		end
 	end)
 
 	Net.remote("ShotUpdate").OnClientEvent:Connect(function(update)
 		local flight = flights[update.id]
+		-- A changed flight path has no impact. Keep time from launch so lag
+		-- between successive events cannot drag a turning shot backwards.
+		if update.age then
+			if flight then
+				flight.age = math.max(flight.age, update.age)
+				flight.position = update.position + update.velocity * (flight.age - update.age)
+				flight.velocity = update.velocity
+				place(flight)
+			end
+			return
+		end
 		if flight then
 			flight.position = update.position
 			flight.velocity = update.velocity
@@ -956,7 +1051,15 @@ function Effects.init()
 		local flight = flights[ending.id]
 		flights[ending.id] = nil
 		if flight then
-			flight.part:Destroy()
+			if flight.plume and ending.how ~= "expired" then
+				flight.plume.smoke.Enabled = false
+				flight.plume.flame.Enabled = false
+				flight.part.Transparency = 1
+				flight.plume.band:Destroy()
+				Debris:AddItem(flight.part, SMOKE_LIFE.Max)
+			else
+				flight.part:Destroy()
+			end
 		end
 		if ending.how ~= "expired" and ending.how ~= "zapped" and ending.weapon ~= "Rocket" then
 			impact(ending.position, ending.weapon)
@@ -980,6 +1083,19 @@ function Effects.init()
 	end)
 
 	RunService.RenderStepped:Connect(function(dt: number)
+		local match = ReplicatedStorage:FindFirstChild("Match")
+		local nowPaused = match ~= nil and match:GetAttribute("Paused") == true
+		if paused ~= nowPaused then
+			paused = nowPaused
+			for _, flight in flights do
+				if flight.plume then
+					flight.plume.smoke.Enabled = not paused
+				end
+			end
+		end
+		if paused then
+			return
+		end
 		for id, flight in flights do
 			flight.age += dt
 			if

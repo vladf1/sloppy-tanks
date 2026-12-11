@@ -8,6 +8,9 @@
 -- beneath it all. The parts are built by the Hud* modules beside this one; this module
 -- reads the match and the player's tank each frame and lays them out.
 
+local LoadingView = require(
+	game:GetService("ReplicatedFirst"):WaitForChild("SloppyTanks"):WaitForChild("LoadingView")
+)
 local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -37,7 +40,7 @@ local create = HudKit.create
 
 local player = Players.LocalPlayer
 local Hud = {}
-Hud.onChooseVehicle = nil :: ((string) -> ())?
+local command = Net.remote("Command")
 Hud.onToggleView = nil :: (() -> ())?
 
 -- The screen edge the HUD keeps clear, the gap where the toolbar stacks under the
@@ -112,6 +115,8 @@ local lastReportHeight = -1
 local cachedFeedWidth = HudFeed.WIDTH
 
 local chosen = false
+local solo: HudMenus.SoloOptions? = nil
+local waiting = nil
 local settingsOpen = false
 local wanted: string? = nil
 local diedAt: number? = nil
@@ -172,25 +177,77 @@ local function ownName(): string
 	return player.DisplayName
 end
 
-local function choose(id: string)
-	chosen = true
+local function choose(id: string, options: HudMenus.SoloOptions?)
 	wanted = id
-	if Hud.onChooseVehicle then
-		Hud.onChooseVehicle(id)
+	if chosen then
+		command:FireServer({ kind = "vehicle", vehicle = id })
+		return
 	end
+	if waiting then
+		return
+	end
+	waiting = LoadingView.show("BattleLoading")
+	waiting.say(if options then "Starting Solo Assault…" else "Joining battle…")
+	command:FireServer({
+		kind = "deploy",
+		vehicle = id,
+		solo = options ~= nil,
+		mapId = options and options.mapId,
+		difficulty = options and options.difficulty,
+	})
+end
+
+-- A round number keeps the previous arena from satisfying a replay's wait.
+local ARENA_LIMIT = 45
+local function deployment(status, result)
+	if status == "preparing" then
+		waiting = waiting or LoadingView.show("BattleLoading")
+		waiting.say("Building the battlefield…")
+		local deadline = os.clock() + ARENA_LIMIT
+		repeat
+			task.wait(0.05)
+			local arena = workspace:FindFirstChild("Arena")
+			if
+				arena
+				and arena:GetAttribute("SoloRound") == result
+				and arena:GetAttribute("Dressed")
+			then
+				break
+			end
+		until os.clock() >= deadline
+		waiting.downloads(0)
+		command:FireServer({ kind = "readySolo", round = result })
+		return
+	end
+	if waiting then
+		local view = waiting
+		waiting = nil
+		task.spawn(view.close)
+	end
+	if status == "error" then
+		setup.showError(result)
+		return
+	end
+	setup.close()
+	report.hide()
+	chosen = true
+	wanted = result.vehicle
+	solo = if result.solo then { mapId = result.mapId, difficulty = result.difficulty } else nil
+	diedAt, death, hitAt = nil, nil, nil
 end
 
 -- The report also releases held input, even if its remote arrives before the
 -- replicated match phase changes. Nothing held should carry into the next round.
 function Hud.menuOpen(): boolean
-	return (setup ~= nil and setup.isOpen())
+	return waiting ~= nil
+		or (setup ~= nil and setup.isOpen())
 		or (battle ~= nil and battle.isOpen())
 		or (report ~= nil and report.frame.Visible)
 		or settingsOpen
 end
 
 local function toggleSetup()
-	if not chosen then
+	if not chosen or solo or report.frame.Visible then
 		return
 	end
 	if setup.isOpen() then
@@ -203,7 +260,7 @@ end
 
 -- The battle sheet (the original's pause sheet; a Roblox room never pauses).
 local function toggleBattle()
-	if not chosen then
+	if not chosen or report.frame.Visible or settingsOpen then
 		return
 	end
 	if battle.isOpen() then
@@ -223,8 +280,14 @@ local function openSettings()
 		return
 	end
 	settingsOpen = true
+	if solo then
+		command:FireServer({ kind = "pauseSolo", paused = true })
+	end
 	HudMenus.openSettings(function()
 		settingsOpen = false
+		if solo then
+			command:FireServer({ kind = "pauseSolo", paused = false })
+		end
 	end)
 end
 
@@ -291,8 +354,22 @@ local function onNotice(notice)
 end
 
 local function onRoundOver(result)
-	report.show(result)
 	reportToken += 1
+	if result.solo then
+		battle.close()
+		chosen = false
+		report.show(result, function()
+			choose(wanted or Config.VehicleOrder[1], solo)
+		end, function()
+			command:FireServer({ kind = "setup" })
+			setup.open(true, wanted, 1, solo)
+		end)
+		return
+	end
+	if not chosen then
+		return
+	end
+	report.show(result)
 	local token = reportToken
 	task.delay(Config.Match.intermissionSeconds - 0.5, function()
 		if token == reportToken then
@@ -509,7 +586,14 @@ function Hud.init()
 	respawnScale = scaleOf(respawn.frame)
 	reportScale = scaleOf(report.frame)
 	battle = HudBattle.build(layer, {
+		pause = function(value)
+			command:FireServer({ kind = "pauseSolo", paused = value })
+		end,
 		endBattle = function()
+			if solo then
+				command:FireServer({ kind = "endSolo" })
+				return
+			end
 			setup.open(false, wanted, ownTeam(nil) or 1)
 		end,
 		-- The sheet steps aside for Settings, which still cover the battle.
@@ -535,6 +619,18 @@ function Hud.init()
 	Net.remote("Notice").OnClientEvent:Connect(onNotice)
 	Net.remote("Hurt").OnClientEvent:Connect(onHurt)
 	Net.remote("RoundOver").OnClientEvent:Connect(onRoundOver)
+	Net.remote("Deployment").OnClientEvent:Connect(deployment)
+	-- Start a transferred run only once the loading view has released input.
+	task.spawn(function()
+		while not ReplicatedStorage:GetAttribute("WorldReady") do
+			ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
+		end
+		local loading = player.PlayerGui:FindFirstChild("Loading")
+		if loading then
+			loading.Destroying:Wait()
+		end
+		command:FireServer({ kind = "arrival" })
+	end)
 end
 
 -- Layout --------------------------------------------------------------------------------
@@ -678,7 +774,7 @@ function Hud.update(own: Model?, dt: number)
 	-- Setup, the battle sheet (the original's pause), Settings and the round's report
 	-- each stand alone, with no score bar, kill feed, toolbar or tank panel under them.
 	-- The respawn card is part of the HUD.
-	local hudShown = playing and not Hud.menuOpen()
+	local hudShown = playing and chosen and not Hud.menuOpen()
 	topShade.Visible = hudShown
 	feed.frame.Visible = hudShown
 	scoreBar.Visible = hudShown and not phone
@@ -690,6 +786,9 @@ function Hud.update(own: Model?, dt: number)
 		local overtime = match:GetAttribute("Overtime") == true
 		local score = if phone then updatePhoneScore else updateScore
 		score({
+			solo = match:GetAttribute("Solo") == true,
+			kills = match:GetAttribute("Kills"),
+			enemies = match:GetAttribute("Enemies"),
 			scores = { match:GetAttribute("Score1") or 0, match:GetAttribute("Score2") or 0 },
 			limit = match:GetAttribute("ScoreLimit") or Config.Match.scoreLimit,
 			clock = if overtime
@@ -786,7 +885,7 @@ function Hud.update(own: Model?, dt: number)
 	damage.update(clock, if alive and own then own.PrimaryPart else nil, hudShown)
 
 	-- The respawn card while dead: the killer, the countdown and the next tank.
-	if diedAt and chosen and hudShown then
+	if diedAt and not solo and chosen and hudShown then
 		local nextTank = wanted or Config.VehicleOrder[1]
 		if not respawnShown then
 			respawn.show(death or { ownGoal = false }, nextTank, team or 1)

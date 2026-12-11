@@ -48,7 +48,24 @@ local STANDOUT_ACCURACY = 0.6
 local STANDOUT_SHOTS = 5
 local STANDOUT_SPREE = 3
 
-export type Outcome = "won" | "lost" | "draw" | "endedAhead" | "endedBehind" | "endedEven"
+export type Outcome = "won" | "lost" | "draw" | "endedAhead" | "endedBehind" | "endedEven" | "ended"
+
+-- The respawn card and the sentence ending a solo run share these names (feedback.rs).
+BattleReport.DAMAGE_LABELS = {
+	Standard = "Standard shell",
+	Spread = "Spread shot",
+	Rocket = "Rocket blast",
+	Tow = "TOW missile",
+	Ricochet = "Ricochet shell",
+	Piercing = "Piercing shell",
+	Mine = "Mine explosion",
+	Drum = "Exploding barrel",
+	Interception = "Shell collision blast",
+	Death = "Explosion",
+	Explosion = "Explosion",
+} :: { [string]: string }
+
+export type Cause = { killer: string?, weapon: string?, ownGoal: boolean? }
 
 -- What the report needs of the match (the RoundOver payload, Match.luau `finish`).
 export type MatchResult = {
@@ -56,6 +73,8 @@ export type MatchResult = {
 	winner: number?,
 	overtime: boolean?,
 	endedEarly: boolean?,
+	solo: boolean?,
+	cause: Cause?,
 }
 
 -- A tank's line on the boards.
@@ -154,6 +173,23 @@ function BattleReport.lost(outcome: Outcome): boolean
 	return outcome == "lost" or outcome == "endedBehind"
 end
 
+-- A solo loss opens with the same sentence as the engine's death report.
+local function deathSentence(cause: Cause): string
+	local killer = cause.killer
+	local label = cause.weapon and BattleReport.DAMAGE_LABELS[cause.weapon]
+	local weapon = ""
+	if label then
+		local lower = string.lower(label)
+		weapon = (if string.match(lower, "^[aeiou]") then "an " else "a ") .. lower
+	end
+	if cause.ownGoal then
+		return "You destroyed yourself" .. (if label then " with " .. weapon else "") .. "."
+	elseif killer and killer ~= "" then
+		return killer .. " destroyed you" .. (if label then " with " .. weapon else "") .. "."
+	end
+	return "You were destroyed" .. (if label then " by " .. weapon else "") .. "."
+end
+
 -- How the round came out for the viewer's `team`, its title and the sentence under it
 -- (`outcome`). A battle ended early has no winner: it is called by where the viewer's
 -- team stood, never a victory or a defeat the score never decided.
@@ -162,6 +198,15 @@ function BattleReport.outcome(
 	team: number,
 	names: { string }
 ): (Outcome, string, string)
+	if result.solo then
+		if result.endedEarly then
+			return "ended", "BATTLE ENDED", "Run ended early."
+		elseif result.winner == team then
+			return "won", "SURVIVED", "Ten minutes. One tank. Still standing."
+		end
+		local death = if result.cause then deathSentence(result.cause) .. " " else ""
+		return "lost", "TANK DESTROYED", death .. "One more run?"
+	end
 	local scores = result.scores
 	local leader = leadingTeam(scores)
 	local margin = math.abs(scores[1] - scores[2])

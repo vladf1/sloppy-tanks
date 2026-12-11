@@ -1,5 +1,5 @@
 --!strict
--- Dresses a tank in the original's model (Meshes.Tanks). The server builds the meshes
+-- Dresses a tank in the original's model (Tanks or Hunters). The server builds the meshes
 -- once (`prepare`), as data-model content that replicates to every client, and each
 -- new tank gets clones welded on: the turret and everything above it to the turret
 -- part, which each client turns to the aim, the rest to the hull. The tank's own parts
@@ -10,21 +10,9 @@ local MeshData = require(script.Parent.MeshData)
 local TankModel = require(script.Parent.TankModel)
 
 local TankVisuals = {}
-local tankMeshesCache: MeshData.Group? = nil
-
-local function tankMeshes(): MeshData.Group
-	if not tankMeshesCache then
-		local folder = MeshData.meshesFolder()
-		if not folder then
-			error("MeshIndexes folder is missing")
-		end
-		tankMeshesCache = require(folder:WaitForChild("Tanks") :: ModuleScript) :: any
-	end
-	return tankMeshesCache :: MeshData.Group
-end
 
 -- Stand-in parts that keep physics, hitboxes, the turret joint or the muzzle attachment.
--- Purely decorative stand-ins (`Body`, `Deck`, `Glacis`, `Track`, `TeamBand`, `Hatch`)
+-- Purely decorative stand-ins (e.g. the tracks, wheels, cab and deck)
 -- are destroyed once the tank is dressed so they never stay in the moving assembly.
 local KEEP_STANDINS: { [string]: boolean } = {
 	Hull = true,
@@ -40,7 +28,16 @@ local CREW_LIVERY = "livery-crew"
 -- yields. Until it finishes tanks keep their stand-in parts.
 function TankVisuals.prepare(folder: Instance?)
 	local started = os.clock()
-	MeshData.prepare(tankMeshes())
+	-- Each export builds once. A place missing either group keeps those vehicles'
+	-- stand-ins and still loads the others.
+	for _, vehicle in { "Balanced", "Humvee" } do
+		local group = TankModel.meshes(vehicle)
+		if group then
+			MeshData.prepare(group)
+		else
+			warn(`TankVisuals: missing mesh index for {vehicle}`)
+		end
+	end
 	print(string.format("TankVisuals: tank meshes ready in %.1f s", os.clock() - started))
 	if folder then
 		for _, model in folder:GetChildren() do
@@ -96,10 +93,13 @@ function TankVisuals.dress(model: Model): boolean
 	local hull = model.PrimaryPart
 	local turret = model:FindFirstChild("Turret") :: BasePart?
 	local joint = hull and hull:FindFirstChild("TurretJoint") :: Motor6D?
-	local meshes = tankMeshes()
+	local meshes = TankModel.meshes(vehicleId)
+	if not meshes or not MeshData.ready(meshes) then
+		return false
+	end
 	local kinds = meshes.models[vehicleId]
 	local meshModel = kinds and kinds[teamIndex] :: MeshData.Model?
-	if not hull or not turret or not joint or not meshModel or not MeshData.ready(meshes) then
+	if not hull or not turret or not joint or not meshModel then
 		return false
 	end
 	local standIns = {}
@@ -108,7 +108,7 @@ function TankVisuals.dress(model: Model): boolean
 			table.insert(standIns, child)
 		end
 	end
-	model:SetAttribute("Dressed", true)
+	local attached: { MeshPart } = {}
 	local origin = TankModel.modelOrigin(hull)
 	local frames = MeshData.restFrames(meshModel)
 	-- The turret part's frame with the turret straight ahead, and where the turret
@@ -124,8 +124,14 @@ function TankVisuals.dress(model: Model): boolean
 		for _, chunk in piece.chunks do
 			local part, center = MeshData.part(meshes, chunk)
 			if not part then
-				continue
+				-- A local build can fail, e.g. when mesh APIs are unavailable. Keep
+				-- the entire vehicle visible in its stand-ins in that case.
+				for _, clone in attached do
+					clone:Destroy()
+				end
+				return false
 			end
+			table.insert(attached, part)
 			local inHull = origin * frames[index] * CFrame.new(center)
 			local offset = if onTurret then turretRest:Inverse() * inHull else inHull
 			part.Name = piece.name
@@ -137,6 +143,7 @@ function TankVisuals.dress(model: Model): boolean
 			weld.Parent = part
 		end
 	end
+	model:SetAttribute("Dressed", true)
 	for _, part in standIns do
 		if KEEP_STANDINS[part.Name] then
 			part.Transparency = 1

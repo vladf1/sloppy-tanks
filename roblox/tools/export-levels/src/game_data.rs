@@ -25,7 +25,7 @@ use sloppy_core::sim::extra_levels::extra_level;
 use sloppy_core::sim::hitboxes::SHELL_HIT_RADIUS;
 use sloppy_core::sim::level_rules::{single_player_rules, standard_rules};
 use sloppy_core::sim::map_options::{MAP_OPTIONS, MapId};
-use sloppy_core::sim::simulation_rules::SIMULATION_RULES;
+use sloppy_core::sim::simulation_rules::{SIMULATION_RULES, SOLO, SPAWN_SCORING};
 use sloppy_core::sim::structure_physics::{
     BLAST_CORE, BLAST_HEIGHT, FUSE_DISTANCE, HE_BLAST_RADIUS, STRUCTURE_BLAST_REACH,
 };
@@ -138,6 +138,22 @@ fn match_rules(root: &mut Table) {
     table.number("spawnProtection", SIMULATION_RULES.spawn_protection_seconds);
 }
 
+fn solo_rules(root: &mut Table) {
+    let mut table = root.table("solo");
+    table.number("time", sloppy_core::sim::data::SOLO_TIME);
+    table.number("activeEnemies", SOLO.active_enemies as f64);
+    table.number("enemyHealthMultiplier", SOLO.enemy_health_multiplier);
+    table.number("enemyDamageMultiplier", SOLO.enemy_damage_multiplier);
+    table.number("reinforcementSeconds", SOLO.reinforcement_seconds);
+    table.number("spawnX", SOLO.spawn_x);
+    table.number("spawnHalfSpanZ", SOLO.spawn_half_span_z);
+    let mut scoring = table.table("spawnScoring");
+    scoring.number("maximumEnemyDistance", SPAWN_SCORING.maximum_enemy_distance);
+    scoring.number("visibleEnemyPenalty", SPAWN_SCORING.visible_enemy_penalty);
+    scoring.number("allyClearance", SPAWN_SCORING.ally_clearance);
+    scoring.number("allyProximityPenalty", SPAWN_SCORING.ally_proximity_penalty);
+}
+
 fn driving(root: &mut Table) {
     let mut table = root.table("driving");
     table.number("acceleration", MOVE_ACCELERATION);
@@ -202,6 +218,10 @@ fn combat(root: &mut Table) {
         COMBAT.rocket_acceleration_seconds,
     );
     table.number("towTurnRate", COMBAT.tow_turn_rate);
+    table.number(
+        "pathTolerance",
+        sloppy_core::net::shot_paths::PATH_TOLERANCE,
+    );
     table.number(
         "minimumBlastDamageFraction",
         COMBAT.minimum_blast_damage_fraction,
@@ -385,6 +405,16 @@ fn spawns(root: &mut Table) {
 }
 
 fn bots(root: &mut Table) {
+    root.number(
+        "humveeTrackStrength",
+        f64::from(sloppy_render::effects::tracks::HUMVEE_TRACK_STRENGTH),
+    );
+    {
+        use sloppy_core::sim::humvee_tactics::{HUMVEE_AIM_SECONDS, HUMVEE_DEPARTURE_SECONDS};
+        let mut hunter = root.table("hunter");
+        hunter.number("aimSeconds", HUMVEE_AIM_SECONDS);
+        hunter.number("departureSeconds", HUMVEE_DEPARTURE_SECONDS);
+    }
     let mut table = root.table("bots");
     for personality in BotPersonality::ALL {
         let profile = bot_profile_for(personality);
@@ -497,6 +527,7 @@ pub fn module() -> String {
         };
         root.number("arenaHalf", ARENA);
         match_rules(&mut root);
+        solo_rules(&mut root);
         driving(&mut root);
         vehicles(&mut root);
         weapons(&mut root);

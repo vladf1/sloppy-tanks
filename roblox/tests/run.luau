@@ -77,6 +77,10 @@ local STEP = 1 / 60
 
 require("./sounds")(test, shared)
 require("./touch")(test, shared)
+require("./solo")(test, shared)
+require("./hunter")(test, shared)
+require("./tow")(test, shared)
+require("./deployment")(test, shared)
 
 -- Config ---------------------------------------------------------------------------
 
@@ -506,7 +510,7 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 			)
 			checked += 1
 		end
-		for _, model in (if name == "Tanks" then {} else group.models) do
+		local function checkModel(model)
 			for _, piece in model do
 				for _, chunk in piece.chunks do
 					check(
@@ -514,6 +518,15 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 						`{name}: piece {piece.name} names chunk {chunk}`
 					)
 				end
+			end
+		end
+		for _, model in group.models do
+			if name == "Tanks" or name == "Hunters" then
+				for _, paint in model do
+					checkModel(paint)
+				end
+			else
+				checkModel(model)
 			end
 		end
 	end
@@ -1021,6 +1034,35 @@ test("the exported tank meshes carry their vehicle's scale", function()
 	end
 end)
 
+test("the Hunter keeps both team paints, its wheeled hull and the roof pivot", function()
+	if not fs.isFile(`{MESH_BYTES}/Tanks.rbxm`) then
+		return
+	end
+	local MeshData = shared("MeshData")
+	local group = meshGroup("Hunters")
+	local paints = group.models.Humvee
+	check(#paints == 2, "both Hunter teams")
+	local blue, red = paints[1], paints[2]
+	local function hull(model)
+		return model[MeshData.find(model, "hull")]
+	end
+	check(hull(blue).chunks[1] ~= hull(red).chunks[1], "distinct team paint")
+	for _, model in paints do
+		local width = 0
+		for _, chunk in hull(model).chunks do
+			width = math.max(width, group.chunks[chunk].box[4])
+		end
+		near(width * Config.M, Config.Vehicles.Humvee.width, 1e-3, "hub to hub")
+		local turret = MeshData.find(model, "turret")
+		local barrel = MeshData.find(model, "barrel")
+		local muzzle = MeshData.find(model, "muzzle")
+		check(model[barrel].parent == turret and model[muzzle].parent == barrel, "roof hierarchy")
+		local tip = MeshData.restFrames(model)[muzzle].Position / Config.M
+		near(tip.Y, 2.13 * Config.VehicleScale.Humvee, 1e-5, "roof height")
+		near(tip.Z, 1.7 * Config.VehicleScale.Humvee, 1e-5, "visual reach")
+	end
+end)
+
 -- Burning wrecks -------------------------------------------------------------------
 
 local function burnFor(WreckFire, burn, seconds: number, velocity, standing: boolean, left)
@@ -1223,13 +1265,20 @@ end)
 -- Tread marks and track dust --------------------------------------------------------
 
 -- Drives a tank along +X at `speed` m/s for `seconds` at `fps`, laying marks.
-local function drive(TrackLook, fps: number, speed: number, seconds: number, scale: number)
+local function driveTrail(
+	TrackLook,
+	fps: number,
+	speed: number,
+	seconds: number,
+	scale: number,
+	vehicle: string?
+)
 	local pose = TrackLook.newPose(0, 0, math.pi / 2)
 	local laid = {}
 	for i = 1, math.floor(seconds * fps) do
 		TrackLook.stamp(pose, speed * i / fps, 0, math.pi / 2, scale, false, function(x, z, angle)
 			table.insert(laid, { x = x, z = z, angle = angle })
-		end)
+		end, TrackLook.imprint(vehicle))
 	end
 	return laid
 end
@@ -1237,8 +1286,8 @@ end
 test("tread marks are laid in pairs, evenly spaced at any frame rate", function()
 	local TrackLook = shared("TrackLook")
 	local scale = Config.VehicleScale.Balanced
-	local slow = drive(TrackLook, 30, 6, 2, scale)
-	local fast = drive(TrackLook, 120, 6, 2, scale)
+	local slow = driveTrail(TrackLook, 30, 6, 2, scale)
+	local fast = driveTrail(TrackLook, 120, 6, 2, scale)
 	local expected = 2 * math.floor(12 / (TrackLook.SPACING * scale))
 	near(#slow, expected, 2, "marks at 30 fps")
 	near(#fast, #slow, 2, "the same marks at 120 fps")
@@ -1251,6 +1300,21 @@ test("tread marks are laid in pairs, evenly spaced at any frame rate", function(
 	near(fast[1].x, (TrackLook.SPACING - TrackLook.MARK_BEHIND) * scale, 1e-6, "behind")
 	near(TrackLook.markStrength(TrackLook.FULL_SECONDS), 1, 1e-9, "full for 4 s")
 	near(TrackLook.markStrength(TrackLook.TRACK_LIFETIME), 0, 1e-9, "gone at 24 s")
+end)
+
+test("the Hunter leaves overlapping narrow tire marks at the web game's strength", function()
+	local TrackLook = shared("TrackLook")
+	local scale = Config.VehicleScale.Humvee
+	local tire = TrackLook.imprint("Humvee")
+	local tread = TrackLook.imprint("Scout")
+	near(tire.strength, 0.18, 1e-6, "fainter wheel prints")
+	near(tire.width, 0.18, 1e-6, "tire width")
+	check(tire.spacing < tire.length and tread.spacing > tread.length, "only tires overlap")
+	local slow = driveTrail(TrackLook, 30, 6, 2, scale, "Humvee")
+	local fast = driveTrail(TrackLook, 120, 6, 2, scale, "Humvee")
+	near(#slow, 2 * math.floor(12 / (0.16 * scale)), 0, "paired tire marks")
+	near(#fast, #slow, 0, "same count at 120 fps")
+	near(fast[3].x - fast[1].x, 0.16 * scale, 1e-6, "wheel spacing")
 end)
 
 test("a still, teleported or airborne tank lays no marks", function()
@@ -1736,6 +1800,8 @@ test("a death's style follows the original's destruction hash", function()
 	check(WreckFire.destructionHash(0, 1, 1) == 3955302380, "seed 0, tank 1, death 1")
 	check(WreckFire.destructionHash(12345, 7, 3) == 2392402232, "seed 12345, tank 7, death 3")
 	check(WreckFire.destructionHash(2147483647, 105, 2) == 1544040586, "the largest seed")
+	local height, pitch, roll, yaw = WreckFire.hunterTumble(0x51ed270b, 1, 1)
+	check(height == 0.5 and pitch == 0 and roll == 5.5 and yaw == 0, "Hunter rolls whole")
 	check(WreckFire.burnout(24852890, 104, 0), "a burnout")
 	check(not WreckFire.burnout(12345, 7, 3), "a breakup")
 	local burnouts = 0

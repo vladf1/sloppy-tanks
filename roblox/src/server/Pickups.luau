@@ -155,6 +155,9 @@ local function canCollect(tank: Tanks.Tank, kind: string): boolean
 		return tank.hp < Tanks.maxHealth(tank) - 0.5
 	end
 	if stats.ammo then
+		if tank.vehicle == "Humvee" then
+			return false
+		end
 		local weapon = Config.Weapons[stats.ammo]
 		return (tank.ammo[stats.ammo] or 0)
 			< weapon.carryLimit * Arena.map.rules.ammoCrateMultiplier

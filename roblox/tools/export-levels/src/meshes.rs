@@ -544,23 +544,40 @@ pub fn baker() -> Baker {
     )))
 }
 
-/// Every tank for both teams, split at the joints the port moves or chooses between.
+/// The uploaded tanks retain their chunk ids and hash. The Hunter uses a separate
+/// group so its two team paints can ship from the place's own mesh bytes.
 pub fn tanks(output: &encode::Output) {
+    vehicles(
+        output,
+        "Tanks",
+        "The tanks by kind, then team (1 blue, 2 red).",
+        &[
+            VehicleKind::Scout,
+            VehicleKind::Balanced,
+            VehicleKind::Heavy,
+        ],
+    );
+    vehicles(
+        output,
+        "Hunters",
+        "The Hunter by team (1 blue, 2 red).",
+        &[VehicleKind::Humvee],
+    );
+}
+
+fn vehicle_joint(name: &str) -> bool {
+    name == part::HULL
+        || name == part::TURRET
+        || name == part::BARREL
+        || name == part::MUZZLE
+        || part::LIVERIES.contains(&name)
+}
+
+fn vehicles(output: &encode::Output, name: &str, description: &str, kinds: &[VehicleKind]) {
     let mut baker = baker();
-    let joints = |name: &str| {
-        name == part::HULL
-            || name == part::TURRET
-            || name == part::BARREL
-            || name == part::MUZZLE
-            || part::LIVERIES.contains(&name)
-    };
-    let mut group = encode::Group::new("The tanks by kind, then team (1 blue, 2 red).");
+    let mut group = encode::Group::new(description);
     let mut out = String::from("{\n");
-    for kind in [
-        VehicleKind::Scout,
-        VehicleKind::Balanced,
-        VehicleKind::Heavy,
-    ] {
+    for &kind in kinds {
         out.push_str(&format!("\t\t{kind:?} = {{\n"));
         for team in [Team::Blue, Team::Red] {
             let model = tank_model(kind, team);
@@ -568,7 +585,7 @@ pub fn tanks(output: &encode::Output) {
             encode::model(
                 &mut group,
                 &mut out,
-                &pieces(&mut baker, &model, &joints),
+                &pieces(&mut baker, &model, &vehicle_joint),
                 "\t\t\t",
             );
             out.push_str(",\n");
@@ -577,22 +594,15 @@ pub fn tanks(output: &encode::Output) {
     }
     out.push_str("\t}");
     group.models = out;
-    group.write(output, "Tanks");
+    group.write(output, name);
 }
 
 /// The Balanced blue tank, split as `tanks` splits it, as one glTF scene with its
 /// other liveries left out.
 pub fn tank_gltf(path: &std::path::Path) {
     let mut baker = baker();
-    let joints = |name: &str| {
-        name == part::HULL
-            || name == part::TURRET
-            || name == part::BARREL
-            || name == part::MUZZLE
-            || part::LIVERIES.contains(&name)
-    };
     let model = tank_model(VehicleKind::Balanced, Team::Blue);
-    let all = pieces(&mut baker, &model, &joints);
+    let all = pieces(&mut baker, &model, &vehicle_joint);
     // Drop the hidden liveries, renumbering the parents that remain.
     let mut index = vec![None; all.len()];
     let mut kept = Vec::new();

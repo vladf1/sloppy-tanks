@@ -57,6 +57,7 @@ BotRules.REPAIR_COLLECT_HEALTH_FRACTION = 0.8
 BotRules.EFFECT_REFRESH_SECONDS = 2.0
 BotRules.PREFERRED_AMMO_DISTANCE_BONUS = 3 -- metres
 BotRules.MINE_RANGE = 17 -- metres
+BotRules.SOLO_LEAD = 0.1
 BotRules.LEAD = 0.65 -- share of the target's travel during the shell's flight aimed ahead
 BotRules.FIRE_ANGLE = 0.2 -- radians the turret may still be off its aim when firing
 BotRules.STATIONARY_FIRE_ANGLE = 0.13
@@ -86,6 +87,32 @@ end
 function BotRules.assignment(slot: number, team: number, ordinal: number): (string, boolean)
 	local list = roster(team)
 	return list[slot % #list + 1], (ordinal + 1) % 10 == 0
+end
+
+-- Team Support slots have a dedicated vehicle. The profile itself remains
+-- unchanged for Solo and for all other roles (tank_lifecycle.rs add_tank).
+function BotRules.teamSeat(team: number, slot: number, humans: { number })
+	local personality, ultra = BotRules.assignment(slot, team, BotRules.ordinal(team, slot, humans))
+	return {
+		slot = slot,
+		personality = personality,
+		ultra = ultra,
+		vehicle = if personality == "Support"
+			then "Humvee"
+			else BotRules.profiles[personality].chassis,
+	}
+end
+
+-- tank_lifecycle.rs add_tank: a Solo slot is its own bot ordinal. Support
+-- drives the profile's Balanced tank, and no enemy is ultra-aggressive.
+function BotRules.soloSeat(slot: number)
+	local personality = BotRules.assignment(slot, 2, slot)
+	return {
+		slot = slot,
+		personality = personality,
+		ultra = false,
+		vehicle = BotRules.profiles[personality].chassis,
+	}
 end
 
 -- How many bots the original adds before the bot in `team`'s `slot`: it seats slot 0
@@ -141,12 +168,18 @@ function BotRules.reload(
 end
 
 -- Radians per second the turret slews (ai.rs `turn_speed`).
-function BotRules.turretTurnSpeed(profile: Profile, aggressive: boolean): number
+function BotRules.turretTurnSpeed(profile: Profile, aggressive: boolean, solo: boolean?): number
+	if solo then
+		return 1.5
+	end
 	return if aggressive then math.max(5.2, profile.turn * 1.4) else profile.turn
 end
 
 -- Share of the drive stick a bot pushes (ai.rs `movement_scale`).
-function BotRules.movementScale(profile: Profile, aggressive: boolean): number
+function BotRules.movementScale(profile: Profile, aggressive: boolean, solo: boolean?): number
+	if solo then
+		return 0.65
+	end
 	return if aggressive then math.min(1, profile.speed * 1.35 + 0.15) else profile.speed
 end
 
@@ -160,18 +193,28 @@ end
 function BotRules.reaction(
 	aggressive: boolean,
 	tuning: { [string]: number },
-	random: number
+	random: number,
+	solo: boolean?
 ): number
 	local low, high = 0.4, 0.8
-	if aggressive then
+	if solo then
+		low, high = 1, 1.6
+	elseif aggressive then
 		low, high = 0.3, 0.5
 	end
 	return (low + (high - low) * random) * tuning.reaction
 end
 
 -- The aim error a decision rolls (bot_strategy.rs), from a 0..1 `random`, in radians.
-function BotRules.aimError(profile: Profile, tuning: { [string]: number }, random: number): number
-	return (random * 2 - 1) * profile.aimError * tuning.aimError
+-- Solo adds an independent roll before the difficulty scale.
+function BotRules.aimError(
+	profile: Profile,
+	tuning: { [string]: number },
+	random: number,
+	soloRoll: number?
+): number
+	local extra = if soloRoll then (soloRoll * 2 - 1) * 0.2 else 0
+	return ((random * 2 - 1) * profile.aimError + extra) * tuning.aimError
 end
 
 -- Seconds until the next shot may leave (ai.rs), with 0..1 rolls for the jitter.
@@ -182,8 +225,12 @@ function BotRules.fireDelay(
 	rapid: boolean,
 	fireRate: number,
 	tuning: { [string]: number },
-	random: number
+	random: number,
+	solo: boolean?
 ): number
+	if solo then
+		return (2 + random) * tuning.reload
+	end
 	local jitter = BotRules.RELOAD_JITTER[1]
 		+ (BotRules.RELOAD_JITTER[2] - BotRules.RELOAD_JITTER[1]) * random
 	return BotRules.reload(profile, ultra, jitter, weapon, rapid, fireRate) * tuning.reload

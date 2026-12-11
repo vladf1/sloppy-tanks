@@ -77,10 +77,6 @@ Controls.onCommand = function(command)
 	end
 end
 
-Hud.onChooseVehicle = function(vehicle: string)
-	Command:FireServer({ kind = "vehicle", vehicle = vehicle })
-end
-
 -- V, the gamepad's Y or the toolbar's eye: enter or leave first person, only during a
 -- battle with no menu over it (game.rs and net_game.rs `toggle_first_person`). Entering
 -- looks where the turret aims.

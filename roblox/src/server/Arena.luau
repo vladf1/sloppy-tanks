@@ -922,10 +922,12 @@ function Arena.build(mapId: string)
 					MapVisuals.dressCover(map.id, cover.id, cover.model, throwsStandIns(cover.def))
 				end
 			end
+			folder:SetAttribute("Dressed", true)
 			prepareHouses(folder, map.id, Arena.covers)
 			prepareTimber(Arena.covers)
 		end)
 	else
+		folder:SetAttribute("Dressed", true)
 		prepareHouses(folder, map.id, Arena.covers)
 		prepareTimber(Arena.covers)
 	end

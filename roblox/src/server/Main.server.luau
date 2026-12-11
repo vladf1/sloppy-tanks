@@ -15,6 +15,7 @@ local Net = require(Shared.Net)
 local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
 local DebugHook = require(script.Parent.DebugHook)
+local Deployment = require(script.Parent.Deployment)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
 local ServerStats = require(script.Parent.ServerStats)
@@ -75,7 +76,6 @@ do
 end
 Match.init()
 ServerStats.start()
-ReplicatedStorage:SetAttribute("WorldReady", true)
 
 local Input = Net.remote("Input")
 local Command = Net.remote("Command")
@@ -125,7 +125,13 @@ Input.OnServerEvent:Connect(function(player: Player, aim: any, firing: any, sequ
 		return
 	end
 	local tank = Tanks.ofPlayer(player)
-	if not tank or not tank.alive or not finite(sequence) or sequence <= tank.inputSequence then
+	if
+		Match.paused()
+		or not tank
+		or not tank.alive
+		or not finite(sequence)
+		or sequence <= tank.inputSequence
+	then
 		return
 	end
 	-- A late unreliable packet must not press fire again after a release.
@@ -141,7 +147,15 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 		return
 	end
 	local kind = command.kind
-	if kind == "vehicle" then
+	if kind == "arrival" or kind == "deploy" or kind == "readySolo" or kind == "setup" then
+		Deployment.request(player, command)
+		return
+	elseif kind == "pauseSolo" or kind == "endSolo" then
+		Match.controlSolo(player, kind, command.paused)
+		return
+	elseif Match.paused() then
+		return
+	elseif kind == "vehicle" then
 		local vehicle = command.vehicle
 		if type(vehicle) == "string" and Config.Vehicles[vehicle] then
 			Match.chooseVehicle(player, vehicle)
@@ -165,7 +179,7 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 		return
 	end
 	local weapon = command.weapon
-	if kind == "ammo" and type(weapon) == "string" and Config.Weapons[weapon] then
+	if kind == "ammo" and type(weapon) == "string" and table.find(Config.AmmoOrder, weapon) then
 		Tanks.select(tank, weapon)
 		Tanks.publish(tank)
 	elseif kind == "cycle" and (command.direction == 1 or command.direction == -1) then
@@ -176,14 +190,23 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	end
 end)
 
+ReplicatedStorage:SetAttribute("WorldReady", true)
 RunService.Heartbeat:Connect(function(dt: number)
-	if Match.awaitingDeployment() then
+	if Match.awaitingDeployment() or Match.paused() then
 		return
 	end
 	local stepStarted = os.clock()
 	dt = math.min(dt, 1 / 20)
 	Match.step(dt)
 	local playing = Match.phase() == "playing"
+	if Config.SoloActive and not playing then
+		-- A death can occur inside Weapons.step. Clear its remaining shots only
+		-- once that pass has finished iterating over them.
+		if #Weapons.shots > 0 or #Weapons.mines > 0 then
+			Weapons.clear()
+		end
+		return
+	end
 	if playing then
 		Bots.step(dt)
 	else

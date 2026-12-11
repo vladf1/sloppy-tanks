@@ -24,6 +24,12 @@ level, for testing it. Skipper, Bruiser and Big Rig; Standard,
 Spread, Rocket, Ricochet and Piercing rounds; mines; rapid fire, speed, shield and repair
 crates, and the rare laser defense at the centre; Veteran, Elite and Heroic ranks.
 
+In Team Battle, Support bots drive Hunters. Their two team paints travel in the
+place's Hunters mesh group. Solo Assault keeps the three original tank classes.
+Pick a standard map and difficulty and survive ten minutes on one life against
+six bots. Reinforcements reuse defeated enemies' seats. The solo menu pauses
+the round and lets you end the run, replay or return to Battle Setup.
+
 A fresh room waits for the first GO before starting the clock and bots. Joining a battle
 in progress leaves it running. The first player hosts and can choose the map and bot
 difficulty. Phones support portrait and landscape, including rotation in Battle Setup.
@@ -178,7 +184,9 @@ last good place.
 
 ## Differences from the web game
 
-Roblox rooms play Team Battle. Solo Assault and the Hunter Humvees are still missing.
+A live Solo Assault run uses a reserved Roblox server. Returning to Team Battle
+joins a public room where the host controls the map and difficulty. A local Studio
+file with one tester switches modes in place so both paths work without publishing.
 Dragon's teeth move under impact, while drums and hedgehogs remain anchored. Personal
 bests reset when you leave the server. On devices that cannot allocate an editable
 image, a dot shows the incoming damage direction.

@@ -5,10 +5,8 @@
 -- stands, BATTLE and CONTROLS tabs over a 3 × 2 grid of facts or the controls card, and
 -- END BATTLE, RESUME and SETTINGS.
 --
--- Nothing pauses a shared Roblox server, so the sheet looks the same but the battle goes
--- on under it: its title says so (IN BATTLE, not PAUSED), its facts follow the round
--- while it is open, RESUME closes it, END BATTLE leaves for Battle Setup (the player
--- cannot end the room's round) and SETTINGS opens Settings, coming back when it closes.
+-- Shared battles keep running under IN BATTLE. A private Solo Assault waits while
+-- PAUSED, including visits to Settings, and END BATTLE takes it to the report.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -33,6 +31,11 @@ local HudBattle = {}
 -- panes' shared height, the fact rows and padding (`FACT_ROW`, `FACT_PADDING`) and the
 -- actions (`END_BATTLE_MARGIN`, `END_BATTLE_HAIRLINE`).
 local WIDTH = 780
+local PHONE_WIDTH = 420
+local PHONE_PADDING = 22
+local PHONE_MARGIN = 8
+local PHONE_BUTTON_HEIGHT = 52
+local TALLY_HEIGHT = 72
 local PADDING = { 42, 34, 36 }
 local EYEBROW_LINE = 22
 local TITLE_LINE = 58
@@ -90,7 +93,8 @@ local TOUCH_LINES = {
 local TIP = "Crates refill special ammo. Standard shells never run out."
 
 export type Actions = {
-	-- END BATTLE: back to Battle Setup.
+	pause: ((boolean) -> ())?,
+	-- END BATTLE: the solo report or a shared battle's setup.
 	endBattle: () -> (),
 	-- SETTINGS: opens Settings and calls `onClosed` when it closes.
 	settings: (onClosed: () -> ()) -> (),
@@ -226,11 +230,14 @@ type Report = {
 	scores: { number },
 	team: number,
 	standing: Standing,
+	kills: number,
+	survived: string,
 	facts: { Fact },
 }
 
--- The sheet's words for the round now (`pause_report` for a team battle).
+-- The sheet's words for the round now (`pause_report`).
 local function report(match: Instance): Report
+	local solo = match:GetAttribute("Solo") == true
 	local own = ownTank()
 	local list = tallies(match)
 	local mine: Tally? = nil
@@ -244,21 +251,25 @@ local function report(match: Instance): Report
 	local limit = match:GetAttribute("ScoreLimit") or 0
 	local overtime = match:GetAttribute("Overtime") == true
 	local phase = match:GetAttribute("Phase")
+	local timeLeft = match:GetAttribute("TimeLeft") or 0
 	local clock = if phase ~= "playing"
 		then "Round over"
 		elseif overtime then "Overtime · next kill wins"
-		else duration(match:GetAttribute("TimeLeft") or 0) .. " left"
+		else duration(timeLeft) .. " left"
 	local difficulty = Catalog.difficulty(match:GetAttribute("Difficulty") or "")
 	local vehicleId = own and own:GetAttribute("Vehicle")
 	local vehicle = if type(vehicleId) == "string" then Config.Vehicles[vehicleId] else nil
 	local stats = player:FindFirstChild("leaderstats")
-	local kills = if stats and stats:FindFirstChild("Kills") then (stats :: any).Kills.Value else 0
+	local kills = if solo
+		then match:GetAttribute("Kills") or (mine and mine.kills) or 0
+		elseif stats and stats:FindFirstChild("Kills") then (stats :: any).Kills.Value
+		else 0
 	local deaths = if stats and stats:FindFirstChild("Deaths")
 		then (stats :: any).Deaths.Value
 		else 0
 	-- The viewer's place on their own team by kills, then fewest wrecks (`team_place`).
 	local rank = "—"
-	if mine then
+	if mine and not solo then
 		local side = {}
 		for _, tally in list do
 			if tally.team == mine.team then
@@ -280,12 +291,23 @@ local function report(match: Instance): Report
 		end
 	end
 	return {
-		eyebrow = "TEAM BATTLE · " .. string.upper(match:GetAttribute("MapName") or ""),
+		eyebrow = (if solo then "SOLO ASSAULT · " else "TEAM BATTLE · ")
+			.. string.upper(match:GetAttribute("MapName") or ""),
+		kills = kills,
+		survived = duration(math.floor(Config.Solo.time - timeLeft)),
 		scores = scores,
 		team = team,
-		standing = standing(scores, team, limit, overtime),
+		standing = if solo
+			then { text = "The battle waits until you resume.", tone = "level" }
+			else standing(scores, team, limit, overtime),
 		facts = {
-			{ label = "Objective", value = string.format("First to %d", limit), note = "" },
+			if solo
+				then { label = "Objective", value = "Survive", note = "One life" }
+				else {
+					label = "Objective",
+					value = string.format("First to %d", limit),
+					note = "",
+				},
 			{ label = "Clock", value = clock, note = "" },
 			{
 				label = "Difficulty",
@@ -302,7 +324,13 @@ local function report(match: Instance): Report
 				value = string.format("%d / %d", kills, deaths),
 				note = "this battle",
 			},
-			{ label = "Team rank", value = rank, note = "by kills" },
+			if solo
+				then {
+					label = "Bots",
+					value = tostring(match:GetAttribute("Enemies") or 0),
+					note = "active",
+				}
+				else { label = "Team rank", value = rank, note = "by kills" },
 		},
 	}
 end
@@ -434,9 +462,10 @@ local function factGrid(
 	width: number,
 	count: number
 ): { FactCell }
+	local narrow = width < PHONE_WIDTH
 	local rows = math.ceil(count / FACT_COLUMNS)
 	local cellWidth = (width - (FACT_COLUMNS - 1)) / FACT_COLUMNS
-	local top, side = FACT_PADDING[1], FACT_PADDING[2]
+	local top, side = FACT_PADDING[1], if narrow then 5 else FACT_PADDING[2]
 	local grid = HudKit.rect(
 		parent,
 		origin.X,
@@ -466,7 +495,14 @@ local function factGrid(
 			hex(0x060f1f),
 			0.9
 		)
-		local caption, setCaption = Parts.letters(cell, HudKit.BOLD, 12, hex(0xa9c6dc), 1.4, 14.4)
+		local caption, setCaption = Parts.letters(
+			cell,
+			HudKit.BOLD,
+			if narrow then 11 else 12,
+			hex(0xa9c6dc),
+			if narrow then 0.4 else 1.4,
+			14.4
+		)
 		caption.AnchorPoint = Vector2.new(0.5, 0)
 		caption.Position = UDim2.fromOffset(cellWidth / 2, top)
 		local value = HudKit.label({
@@ -661,30 +697,67 @@ local function tabs(
 	end
 end
 
-function HudBattle.build(parent: Instance, actions: Actions): Battle
-	local side, top, bottom = PADDING[1], PADDING[2], PADDING[3]
-	local width = WIDTH - 2 * side
+-- The two gold tallies above the facts in a solo pause (menus.rs battle_pane).
+local function tallyTile(
+	parent: Frame,
+	x: number,
+	y: number,
+	width: number,
+	text: string,
+	phone: boolean
+): TextLabel
+	local tile = HudKit.rect(parent, x, y, width, TALLY_HEIGHT - 10, HudKit.WHITE, 1, 12)
+	HudKit.vgradient({ { 0, hex(0x172b4a) }, { 1, hex(0x0a162c) } }).Parent = tile
+	local _, style = Parts.innerRing(tile, 12)
+	style(1, HudKit.GOLD, 0.33)
+	local pad = if phone then 10 else 18
+	local caption, setText = Parts.letters(
+		tile,
+		HudKit.BOLD,
+		if phone then 11 else 13,
+		HudKit.WHITE,
+		if phone then 1 else 2.4,
+		16
+	)
+	caption.AnchorPoint = Vector2.new(1, 0.5)
+	caption.Position = UDim2.new(1, -pad, 0.5, 0)
+	setText(text)
+	return HudKit.shadowed({
+		Position = UDim2.fromOffset(pad, 0),
+		Size = UDim2.fromScale(0.5, 1),
+		FontFace = HudKit.DISPLAY,
+		TextSize = if phone then 32 else 40,
+		TextColor3 = HudKit.GOLD_HOT,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = tile,
+	})
+end
 
-	-- The battle shows through, blurred and darkest at the edges (`dim_backdrop`); it
-	-- takes the clicks around the sheet, so none fires the gun on the field under it.
-	local backdrop = create("TextButton", {
-		Name = "BattleBackdrop",
-		AutoButtonColor = false,
-		Text = "",
-		Size = UDim2.fromScale(1, 1),
-		Visible = false,
-		Parent = parent,
-	})
-	HudBackdrop.dim(backdrop)
-	local frame = create("Frame", {
-		Name = "BattleSheet",
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundTransparency = 1,
-		Position = UDim2.fromScale(0.5, 0.5),
-		Visible = false,
-		Parent = parent,
-	})
-	local scale = create("UIScale", { Parent = frame })
+type Sheet = {
+	holder: Frame,
+	solo: boolean,
+	phone: boolean,
+	refresh: (Instance) -> (),
+	showControls: () -> (),
+}
+
+local function buildSheet(
+	frame: Frame,
+	solo: boolean,
+	phone: boolean,
+	resumeBattle: () -> (),
+	endBattle: () -> (),
+	settings: () -> ()
+): Sheet
+	local side = if phone then PHONE_PADDING else PADDING[1]
+	local top = if phone then PHONE_PADDING else PADDING[2]
+	local bottom = if phone then PHONE_PADDING else PADDING[3]
+	local outerWidth = if phone then PHONE_WIDTH else WIDTH
+	local width = outerWidth - 2 * side
+	local holder = create(
+		"Frame",
+		{ BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = frame }
+	)
 	-- Everything on the plate goes in `content`, which joins the frame over the plate.
 	local content = create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) })
 
@@ -694,26 +767,27 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		Parts.letters(content, HudKit.BOLD, 12, HudKit.TEXT_LABEL, 2.4, 16)
 	eyebrow.Position = UDim2.fromOffset(side, y)
 	local setEyebrow = changes(setEyebrowLetters)
-	local titleTop = y + EYEBROW_LINE
+	eyebrow.Visible = not phone
+	local titleTop = y + (if phone then 0 else EYEBROW_LINE)
 	HudKit.shadowed({
 		Position = UDim2.fromOffset(side, titleTop),
-		Size = UDim2.fromOffset(400, TITLE_LINE),
+		Size = UDim2.fromOffset(width, TITLE_LINE),
 		FontFace = HudKit.DISPLAY,
 		TextSize = 50,
 		TextColor3 = HudKit.WHITE,
-		TextXAlignment = Enum.TextXAlignment.Left,
+		TextXAlignment = if phone then Enum.TextXAlignment.Center else Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,
-		Text = "IN BATTLE",
+		Text = if solo then "PAUSED" else "IN BATTLE",
 		Parent = content,
 	})
 	local platesAt = Vector2.new(side + width, titleTop + 26)
 	local plates: Frame? = nil
 	local platesKey = ""
-	y += EYEBROW_LINE + TITLE_LINE
+	y = titleTop + TITLE_LINE
 
 	-- The standing (`.dialog-standing`): an 8 point dot, glowing ahead or behind, and the
 	-- line beside it.
-	local lineY = y + 6 + 4 + 19.5 / 2
+	local lineY = y + (if solo then 10 else 6 + 4 + 19.5 / 2)
 	local glow = create("Frame", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
@@ -725,21 +799,22 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		Size = UDim2.fromOffset(8, 8),
 		Parent = content,
 	}, { HudKit.round() })
+	dot.Visible = not solo
 	local standingLine = HudKit.label({
 		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.fromOffset(side + 17, lineY),
-		Size = UDim2.fromOffset(width - 17 - 300, 20),
+		Position = UDim2.fromOffset(if solo then side else side + 17, lineY),
+		Size = UDim2.fromOffset(if solo then width else width - 17 - 300, 20),
 		FontFace = HudKit.REGULAR,
-		TextSize = 15,
-		TextColor3 = hex(0xd5e3f0),
+		TextSize = if solo then 14 else 15,
+		TextColor3 = if solo then hex(0xc4dbee) else hex(0xd5e3f0),
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Parent = content,
 	})
 	local shownTone = ""
-	y += 30 + 18
+	y += if phone then 30 else 30 + 18
 
 	-- BATTLE and CONTROLS over panes of one height, so switching never moves the buttons.
-	local paneTop = y + TAB_HEIGHT + 14
+	local paneTop = if phone then y else y + TAB_HEIGHT + 14
 	local battlePane = create(
 		"Frame",
 		{ BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = content }
@@ -750,42 +825,53 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		Visible = false,
 		Parent = content,
 	})
-	local cells = factGrid(battlePane, Vector2.new(side, paneTop), width, 6)
+	local kills, survived
+	local factsTop = paneTop
+	if solo then
+		local half = (width - 10) / 2
+		kills = tallyTile(battlePane, side, paneTop, half, "KILLS", phone)
+		survived = tallyTile(battlePane, side + half + 10, paneTop, half, "SURVIVED", phone)
+		factsTop += TALLY_HEIGHT
+	end
+	local cells = factGrid(battlePane, Vector2.new(side, factsTop), width, 6)
 	-- Settings can switch the controls on a hybrid device after the sheet
 	-- was built, so choose its card each time the sheet opens.
 	local touchCard: boolean? = nil
 	local function showControls()
 		local touch = Controls.touchEnabled()
-		if touch == touchCard then
+		if phone or touch == touchCard then
 			return
 		end
 		touchCard = touch
 		controlsPane:ClearAllChildren()
 		task.spawn(controlsCard, controlsPane, Vector2.new(side, paneTop), width, touch)
 	end
-	local chooseTab: (number) -> () = function(_index: number) end
-	chooseTab = tabs(
-		content,
-		Vector2.new(side, y),
-		width,
-		{ "BATTLE", "CONTROLS" },
-		function(index: number)
-			battlePane.Visible = index == 1
-			controlsPane.Visible = index == 2
-			chooseTab(index)
-		end
-	)
-	chooseTab(1)
-	y = paneTop + PANE_HEIGHT + 20
+	if not phone then
+		local chooseTab: (number) -> () = function(_index: number) end
+		chooseTab = tabs(
+			content,
+			Vector2.new(side, y),
+			width,
+			{ "BATTLE", "CONTROLS" },
+			function(index: number)
+				battlePane.Visible = index == 1
+				controlsPane.Visible = index == 2
+				chooseTab(index)
+			end
+		)
+		chooseTab(1)
+	end
+	y = factsTop + PANE_HEIGHT + (if phone then 16 else 20)
 
 	-- END BATTLE apart behind a hairline, then RESUME and SETTINGS.
+	local buttonHeight = if phone then PHONE_BUTTON_HEIGHT else BUTTON_HEIGHT
 	local resumeLeft = side + END_WIDTH + END_BATTLE_MARGIN + ACTION_GAP
-	local secondaryWidth = (side + width - resumeLeft - ACTION_GAP) / 2.4
-	local resumeWidth = secondaryWidth * 1.4
+	local secondaryWidth = if phone then width else (side + width - resumeLeft - ACTION_GAP) / 2.4
+	local resumeWidth = if phone then side + width - resumeLeft else secondaryWidth * 1.4
 	local endButton = Parts.secondaryButton(
 		content,
 		Vector2.new(side, y),
-		Vector2.new(END_WIDTH, BUTTON_HEIGHT),
+		Vector2.new(END_WIDTH, buttonHeight),
 		"END BATTLE",
 		true,
 		"end"
@@ -795,15 +881,17 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		side + END_WIDTH + END_BATTLE_HAIRLINE,
 		y + 8,
 		1,
-		BUTTON_HEIGHT - 16,
+		buttonHeight - 16,
 		hex(0x9fd0ff),
 		0.18
 	)
 	-- SETTINGS before RESUME, as the original paints them: the gold glow lies over it.
 	local settingsButton = Parts.secondaryButton(
 		content,
-		Vector2.new(resumeLeft + resumeWidth + ACTION_GAP, y),
-		Vector2.new(secondaryWidth, BUTTON_HEIGHT),
+		if phone
+			then Vector2.new(side, y + buttonHeight + ACTION_GAP)
+			else Vector2.new(resumeLeft + resumeWidth + ACTION_GAP, y),
+		Vector2.new(secondaryWidth, buttonHeight),
 		"SETTINGS",
 		false,
 		"sliders"
@@ -811,37 +899,36 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 	local resume = Parts.primaryButton(
 		content,
 		Vector2.new(resumeLeft, y),
-		Vector2.new(resumeWidth, BUTTON_HEIGHT),
+		Vector2.new(resumeWidth, buttonHeight),
 		"RESUME",
 		nil,
 		nil,
 		nil,
 		"resume"
 	)
-	local height = y + BUTTON_HEIGHT + bottom
-	frame.Size = UDim2.fromOffset(WIDTH, height)
-	HudKit.plate(frame, UDim2.new(), Vector2.new(WIDTH, height), 14, nil)
-	HudKit.adopt(content, frame)
+	local height = y + buttonHeight + bottom + (if phone then buttonHeight + ACTION_GAP else 0)
+	frame.Size = UDim2.fromOffset(outerWidth, height)
+	HudKit.plate(holder, UDim2.new(), Vector2.new(outerWidth, height), 14, nil)
+	HudKit.adopt(content, holder)
 	local close = Parts.closeButton(
 		content,
-		Vector2.new(WIDTH - CLOSE_INSET - CLOSE_SIZE, CLOSE_INSET),
+		Vector2.new(outerWidth - CLOSE_INSET - CLOSE_SIZE, CLOSE_INSET),
 		CLOSE_SIZE
 	)
 
-	local function fit()
-		local room = (parent :: GuiObject).AbsoluteSize
-		scale.Scale =
-			math.min(1, (room.X - 2 * DIALOG_MARGIN) / WIDTH, (room.Y - 2 * DIALOG_MARGIN) / height)
-	end
-	(parent :: GuiObject):GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-	fit()
+	close.Activated:Connect(resumeBattle)
+	resume.Activated:Connect(resumeBattle)
+	endButton.Activated:Connect(endBattle)
+	settingsButton.Activated:Connect(settings)
 
-	local function refresh()
-		local match = ReplicatedStorage:WaitForChild("Match", math.huge)
+	local function refresh(match: Instance)
 		local now = report(match)
 		setEyebrow(now.eyebrow)
 		local key = string.format("%d:%d:%d", now.scores[1], now.scores[2], now.team)
-		if key ~= platesKey then
+		if kills and survived then
+			kills.Text = tostring(now.kills)
+			survived.Text = now.survived
+		elseif key ~= platesKey then
 			platesKey = key
 			local fresh = scorePlates(content, platesAt, now.scores, now.team)
 			if plates then
@@ -862,52 +949,121 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		for index, fact in now.facts do
 			local cell = cells[index]
 			cell.caption(string.upper(fact.label))
-			HudKit.setTextSize(cell.value, if #fact.value > 14 then 20 else 28)
+			HudKit.setTextSize(cell.value, if phone then 26 elseif #fact.value > 14 then 20 else 28)
 			cell.value.Text = fact.value
 			cell.note(string.upper(fact.note))
 		end
 	end
 
-	-- Follow the round while open; a new opening starts a new loop.
-	local opened = 0
-	local function open()
-		opened += 1
-		local this = opened
-		showControls()
-		fit()
-		backdrop.Visible = true
-		frame.Visible = true
-		task.spawn(function()
-			while opened == this and frame.Visible do
-				refresh()
-				task.wait(REFRESH_SECONDS)
-			end
-		end)
+	return {
+		holder = holder,
+		solo = solo,
+		phone = phone,
+		refresh = refresh,
+		showControls = showControls,
+	}
+end
+
+function HudBattle.build(parent: Instance, actions: Actions): Battle
+	-- The battle shows through, blurred and darkest at the edges (`dim_backdrop`); it
+	-- takes the clicks around the sheet, so none fires the gun on the field under it.
+	local backdrop = create("TextButton", {
+		Name = "BattleBackdrop",
+		AutoButtonColor = false,
+		Text = "",
+		Size = UDim2.fromScale(1, 1),
+		Visible = false,
+		Parent = parent,
+	})
+	HudBackdrop.dim(backdrop)
+	local frame = create("Frame", {
+		Name = "BattleSheet",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundTransparency = 1,
+		Position = UDim2.fromScale(0.5, 0.5),
+		Visible = false,
+		Parent = parent,
+	})
+	local scale = create("UIScale", { Parent = frame })
+	local sheet: Sheet? = nil
+	local function fit()
+		if not sheet then
+			return
+		end
+		local room = (parent :: GuiObject).AbsoluteSize
+		local margin = if sheet.phone then PHONE_MARGIN else DIALOG_MARGIN
+		local size = frame.Size
+		scale.Scale = math.min(
+			1,
+			(room.X - 2 * margin) / size.X.Offset,
+			(room.Y - 2 * margin) / size.Y.Offset
+		)
 	end
+	(parent :: GuiObject):GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+
+	local opened = 0
+	local paused = false
 	local function hide()
 		opened += 1
 		frame.Visible = false
 		backdrop.Visible = false
 	end
-	close.Activated:Connect(hide)
-	resume.Activated:Connect(hide)
-	endButton.Activated:Connect(function()
+	local function resume()
 		hide()
+		if paused and actions.pause then
+			actions.pause(false)
+		end
+		paused = false
+	end
+	local function endBattle()
+		-- Ending while paused must not advance another simulation tick.
+		hide()
+		paused = false
 		actions.endBattle()
-	end)
-	settingsButton.Activated:Connect(function()
-		-- The sheet steps aside for Settings (`hidden` while a settings draft is open)
-		-- and comes back when Settings closes.
-		hide()
-		actions.settings(open)
-	end)
+	end
+
+	-- Keep one sheet and rebuild only when changing mode or phone layout.
+	local function open()
+		local match = ReplicatedStorage:WaitForChild("Match", math.huge)
+		local solo = match:GetAttribute("Solo") == true
+		local phone = solo and Controls.phone((parent :: GuiObject).AbsoluteSize)
+		if solo and not paused and actions.pause then
+			paused = true
+			actions.pause(true)
+		end
+		local current = sheet
+		if not current or current.solo ~= solo or current.phone ~= phone then
+			if current then
+				current.holder:Destroy()
+			end
+			current = buildSheet(frame, solo, phone, resume, endBattle, function()
+				-- Keep a solo run paused throughout Settings.
+				hide()
+				actions.settings(open)
+			end)
+			sheet = current
+		end
+		opened += 1
+		local this = opened
+		local refresh = current.refresh
+		current.showControls()
+		fit()
+		backdrop.Visible = true
+		frame.Visible = true
+		task.spawn(function()
+			while opened == this and frame.Visible do
+				refresh(match)
+				task.wait(REFRESH_SECONDS)
+			end
+		end)
+	end
 	return {
 		frame = frame,
 		open = open,
-		close = hide,
+		close = resume,
 		toggle = function()
 			if frame.Visible then
-				hide()
+				resume()
 			else
 				open()
 			end

@@ -115,7 +115,7 @@ export class StudioClient {
 
 // One open Studio, as list_roblox_studios describes it: `file` is set for a place opened
 // from a local file, `persistedToCloud` for the published place.
-type Studio = { id: string; name: string; file?: string; persistedToCloud?: boolean };
+type Studio = { id: string; name?: string | null; file?: string; persistedToCloud?: boolean };
 
 // Several Studios can run at once (studio-slots.ts), each an agent's own. Slot 1 is the
 // published place; slot N > 1 is a local copy, SloppyTanks-slot<N>.rbxl. A command picks
@@ -127,7 +127,8 @@ export const slotLock = (slot: number) => join(SLOTS_DIR, `slot${slot}.lock`);
 
 export function slotOf(studio: Studio): number | undefined {
   if (studio.persistedToCloud) return 1;
-  const match = (studio.file ?? studio.name).match(/^SloppyTanks-slot(\d+)\.rbxl$/);
+  // Studio may be listed before it reports the name of the opening file.
+  const match = (studio.file ?? studio.name ?? "").match(/^SloppyTanks-slot(\d+)\.rbxl$/);
   return match ? Number(match[1]) : undefined;
 }
 
@@ -140,7 +141,7 @@ function pickStudio(studios: Studio[]): Studio {
     wanted = `STUDIO_ID=${STUDIO_ID}`;
   } else if (STUDIO_NAME) {
     const part = STUDIO_NAME.toLowerCase();
-    found = studios.filter((studio) => studio.name.toLowerCase().includes(part));
+    found = studios.filter((studio) => studio.name?.toLowerCase().includes(part));
     wanted = `STUDIO_NAME=${STUDIO_NAME}`;
   } else {
     const slot = Number(STUDIO_SLOT ?? 1);

@@ -1,7 +1,7 @@
 --!strict
 -- setup.rs phone_setup: one row of showrooms and a map list upright, a two-column
--- map grid sideways. A Roblox server is already a multiplayer room. Its host can
--- cycle the difficulty, guests see the same choices locked. Use two design sizes
+-- map grid sideways. Both battle formats share the map and difficulty controls.
+-- Use two design sizes
 -- so rotating or resizing never grows HudArt's cache of sized shadows.
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Catalog = require(Shared.Catalog)
@@ -20,7 +20,7 @@ export type View = {
 	frame: Frame,
 	selectTank: (string) -> (),
 	refresh: (number) -> boolean,
-	update: (boolean, string, string, string, boolean) -> (),
+	update: (Parts.Choices) -> (),
 }
 
 -- phone_tank_card: weight steps replace the stat bars. The short card keeps
@@ -62,6 +62,7 @@ end
 
 type Actions = {
 	choose: (string) -> (),
+	mode: (boolean) -> (),
 	map: (string) -> (),
 	difficulty: (string) -> (),
 	deploy: () -> (),
@@ -117,17 +118,7 @@ function Phone.build(
 	)
 	-- The landscape tab sits alongside Roblox's menu, which stays on top of
 	-- every ScreenGui. Keep the icon and title together near the centre.
-	local line = Parts.playTab(
-		frame,
-		side,
-		tab,
-		trayWidth,
-		50,
-		true,
-		"MULTIPLAYER",
-		if upright then nil else 245
-	)
-	line(if upright then "" else "Online room")
+	local line = Parts.playTab(frame, side, tab, trayWidth, 50, if upright then nil else 245)
 	Parts.cornerGear(frame, size.X - side - 48, tab + 3).Activated:Connect(actions.settings)
 
 	local x = if upright then side else side + 10
@@ -157,6 +148,10 @@ function Phone.build(
 	width = size.X - 2 * x
 	y = if upright then 354 else 179
 	local note = Parts.sectionLabel(frame, Vector2.new(x, y), "MAP")
+	note.AutomaticSize = Enum.AutomaticSize.None
+	note.Size = UDim2.fromOffset(width - 66, 24)
+	note.TextTruncate = Enum.TextTruncate.AtEnd
+	note.TextXAlignment = Enum.TextXAlignment.Left
 	y += 26
 	Parts.well(frame, x, y, width, mapWellHeight)
 	local cards: { [string]: Parts.MapCardView } = {}
@@ -187,27 +182,45 @@ function Phone.build(
 	local goWidth = if upright then width else (width - 2 * GAP) / 3
 	local wellWidth = if upright then width else width - goWidth - GAP
 	Parts.well(frame, x, y, wellWidth, if upright then 111 else 62)
-	local teamWidth = if upright then width - 10 else (wellWidth - 10 - GAP) / 2
-	local team = HudKit.rect(frame, x + 5, y + 5, teamWidth, 50, HudKit.WHITE, 1, 9)
-	HudKit.hgradient({ { 0, hex(0x163d6b) }, { 1, hex(0x38304f) } }).Parent = team
-	HudKit.stroke(HudKit.GOLD, 2).Parent = team
-	HudKit.label({
-		Size = UDim2.fromScale(1, 1),
-		FontFace = HudKit.DISPLAY,
-		TextSize = 18,
-		Text = "TEAM BATTLE",
-		Parent = team,
-	})
+	local formatWidth = if upright
+		then (wellWidth - 10 - GAP) / 2
+		else (wellWidth - 10 - 2 * GAP) / 3
+	local modes = {}
+	for i, format in Catalog.BATTLE_FORMATS do
+		local single = format.id == "Solo"
+		local pos = Vector2.new(x + 5 + (i - 1) * (formatWidth + GAP), y + 5)
+		local key = Parts.formatKey(
+			frame,
+			pos,
+			Vector2.new(formatWidth, 50),
+			format.name,
+			not single,
+			upright
+		)
+		key.button.Activated:Connect(function()
+			actions.mode(single)
+		end)
+		modes[i] = function(choices: Parts.Choices)
+			local selected = single == choices.solo
+			key.frame.Visible = choices.first or selected
+			key.frame.Position = UDim2.fromOffset(
+				if choices.first then pos.X else x + 5 + (formatWidth + GAP) / 2,
+				pos.Y
+			)
+			key.set(selected, choices.first)
+		end
+	end
 
+	local levelWidth = if upright then wellWidth - 10 else formatWidth
 	local levelButton = create("TextButton", {
 		Name = "Difficulty",
 		Text = "",
 		BackgroundColor3 = hex(0x11294d),
 		Position = UDim2.fromOffset(
-			if upright then x + 5 else x + 5 + teamWidth + GAP,
+			if upright then x + 5 else x + 5 + 2 * (formatWidth + GAP),
 			if upright then y + 62 else y + 5
 		),
-		Size = UDim2.fromOffset(teamWidth, if upright then 44 else 50),
+		Size = UDim2.fromOffset(levelWidth, if upright then 44 else 50),
 		Parent = frame,
 	}, { HudKit.corner(9) })
 	HudKit.label({
@@ -231,7 +244,7 @@ function Phone.build(
 	for i = 1, 3 do
 		steps[i] = HudKit.rect(
 			levelButton,
-			teamWidth - 34 + (i - 1) * 8,
+			levelWidth - 34 + (i - 1) * 8,
 			32 - i * 6,
 			5,
 			i * 6,
@@ -270,21 +283,29 @@ function Phone.build(
 			end
 			return ready
 		end,
-		update = function(host, current, pick, difficulty, first)
-			note.Text = if host then "You host this room" else "Host’s pick"
-			for id, card in cards do
-				card.set({
-					chosen = host and id == pick,
-					fixed = not host and id == pick,
-					outOfPlay = not host and id ~= pick,
-					inPlay = id == current,
-					enabled = host,
-				})
+		update = function(choices: Parts.Choices)
+			line(
+				choices.solo,
+				if upright then "" elseif choices.solo then "Solo Assault" else "Online room"
+			)
+			note.TextColor3 = if choices.message then hex(0xffafb2) else hex(0xd3e7f5)
+			note.Text = if choices.message
+				then choices.message
+				elseif choices.solo then (if workspace:GetAttribute("ExtraLevels")
+					then "Standard maps only"
+					else "")
+				elseif choices.canPick then "You host this room"
+				else "Host’s pick"
+			for _, updateMode in modes do
+				updateMode(choices)
 			end
-			levelButton.Active = host
-			levelButton.Selectable = host
+			for id, card in cards do
+				card.set(Parts.mapState(id, Layout.maps[id].extra, choices))
+			end
+			levelButton.Active = choices.canPick
+			levelButton.Selectable = choices.canPick
 			for i, option in Catalog.DIFFICULTY_OPTIONS do
-				if option.id == difficulty then
+				if option.id == choices.difficulty then
 					level.Text = string.upper(option.name)
 					nextLevel = i % #Catalog.DIFFICULTY_OPTIONS + 1
 					for j, bar in steps do
@@ -293,7 +314,7 @@ function Phone.build(
 					end
 				end
 			end
-			local text = if first then "GO!" else "NEXT LIFE"
+			local text = if choices.first then "GO!" else "NEXT LIFE"
 			if text ~= goText then
 				setText(text)
 				goText = text
