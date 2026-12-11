@@ -68,6 +68,7 @@ type Body = {
 local bodies: { [Arena.CoverState]: Body } = {}
 local builtFrom: { [number]: Arena.CoverState }? = nil
 local clock = 0
+local paused = false
 
 local function setAnchored(body: Body, anchored: boolean)
 	body.anchored = anchored
@@ -253,6 +254,11 @@ end
 -- Wakes `body` in the server's hands and shoves it by `impulse` (the original's mass
 -- times m/s) at `at` (studs).
 local function shove(body: Body, impulse: Vector3, at: Vector3)
+	-- A fatal hit can freeze Solo mid-blast. A rising Scrap Yard
+	-- obstacle belongs to the rebuild animation until it is solid.
+	if paused or not body.root.CanCollide then
+		return
+	end
 	wake(body)
 	setOwner(body, nil)
 	body.serverUntil = clock + SERVER_HOLD
@@ -321,7 +327,7 @@ local function pusher(body: Body): (boolean, Player?)
 	end
 	local root = body.root
 	local rx, rz = root.Position.X, root.Position.Z
-	local reach = MAX_TANK_REACH + math.max(body.size.X, body.size.Z) * 0.5 + CONTACT_MARGIN * M
+	local reach = MAX_TANK_REACH + body.size.Magnitude * 0.5 + CONTACT_MARGIN * M
 	local reachSq = reach * reach
 	local nearby = false
 	for _, tank in Tanks.list do
@@ -341,13 +347,17 @@ local function pusher(body: Body): (boolean, Player?)
 		overlapFolder = folder
 		overlap.FilterDescendantsInstances = { folder }
 	end
-	local _, yaw, _ = root.CFrame:ToEulerAnglesYXZ()
+	-- Drums can come to rest on their sides. Follow the actual collider
+	-- so the longer axis and both ends turn with the drum.
 	local margin = 2 * CONTACT_MARGIN * M
-	local box = CFrame.new(rx, body.size.Y / 2, rz) * CFrame.Angles(0, yaw, 0)
+	local box, size = root.CFrame, root.Size + Vector3.one * margin
+	if body.cover.def.kind == "Teeth" then
+		-- The root is just the lowest of three concrete tiers.
+		box = root.CFrame * CFrame.new(0, (body.size.Y - root.Size.Y) / 2, 0)
+		size = body.size + Vector3.one * margin
+	end
 	local found, player = false, nil
-	for _, part in
-		workspace:GetPartBoundsInBox(box, body.size + Vector3.new(margin, 0, margin), overlap)
-	do
+	for _, part in workspace:GetPartBoundsInBox(box, size, overlap) do
 		local tank = Tanks.ofPart(part)
 		local model = tank and tank.alive and tank.model
 		if tank and model and part == model.PrimaryPart then
@@ -360,7 +370,6 @@ end
 
 -- A private pause freezes active assemblies and stops the wake checks.
 local frozen: { [Body]: { linear: Vector3, angular: Vector3 } } = {}
-local paused = false
 function MovableCover.setPaused(value: boolean)
 	if value == paused then
 		return
@@ -395,7 +404,7 @@ local function step(dt: number)
 	clock += dt
 	refresh()
 	for cover, body in bodies do
-		if not cover.alive or not body.model.Parent then
+		if not cover.alive or not body.model.Parent or not body.root.CanCollide then
 			continue
 		end
 		local touched, player = pusher(body)
