@@ -6,9 +6,8 @@
 -- flank when nothing is in sight. Every step it slews the turret toward a led aim and
 -- fires once it has reacted, the turret is on, and no ally stands in the lane; the
 -- personality's cadence spaces its shots. Bots drive with the same Driving.step players
--- use, path round cover through PathfindingService and back out when stuck.
+-- use, path round cover on the original's grid and back out when stuck.
 
-local PathfindingService = game:GetService("PathfindingService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
@@ -16,6 +15,7 @@ local BotRules = require(Shared.BotRules)
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Hunter = require(Shared.Hunter)
+local Navigation = require(Shared.Navigation)
 
 local Arena = require(script.Parent.Arena)
 local Pickups = require(script.Parent.Pickups)
@@ -26,8 +26,10 @@ local M = Config.M
 local Bots = {}
 
 local PATH_INTERVAL = 1.4
-local WAYPOINT_RADIUS = 3 * M
-local GOAL_RADIUS = 1 * M
+local WAYPOINT_RADIUS = 0.55 * M
+local GOAL_RADIUS = 0.25 * M
+local LOOKAHEAD_WAYPOINTS = 8
+local BRAKING_DISTANCE = 1.5 * M
 local PATH_GOAL_DRIFT = 4 * M -- a goal this far from the route's end asks for a new route
 local STUCK_SECONDS = 0.9
 local STUCK_CHECK_SECONDS = 0.12
@@ -58,7 +60,7 @@ type Brain = {
 	waypoints: { Vector3 },
 	waypointIndex: number,
 	pathClock: number,
-	pathBusy: boolean,
+	steering: Navigation.Steering,
 	pathFailed: boolean, -- the last search found no path: wait out pathClock before retrying
 	stuckCheck: number,
 	lastPosition: Vector3?,
@@ -96,7 +98,7 @@ local function newBrain(seat: Seat): Brain
 		waypoints = {},
 		waypointIndex = 1,
 		pathClock = 0,
-		pathBusy = false,
+		steering = { avoidance = Vector2.zero, avoidanceTime = 0 },
 		pathFailed = false,
 		stuckCheck = 0,
 		lastPosition = nil,
@@ -113,6 +115,8 @@ end
 -- staggered by its slot as the original's tanks are.
 local function resetLife(tank: Tanks.Tank, brain: Brain, position: Vector3)
 	brain.life = tank.life
+	brain.steering.avoidance = Vector2.zero
+	brain.steering.avoidanceTime = 0
 	brain.hunter = if tank.vehicle == "Humvee" then Hunter.new(tank.team, position) else nil
 	brain.mode = "Advance"
 	brain.decision = if (Config.SoloActive or brain.hunter) and tank.deaths > 0
@@ -182,7 +186,14 @@ local hunterWorld: Hunter.World = {
 			or workspace:Blockcast(CFrame.new(from + navLift), navBox, to - from, navRay) == nil
 	end,
 }
-local function hunterMap(): Hunter.World
+local grid: Navigation.Grid? = nil
+Arena.onFootprintChanged = function(cover)
+	if grid then
+		-- Include rotated cover and the hull margin beyond its last cell.
+		grid.invalidate(cover.position, (cover.def.w + cover.def.d) * M / 2 + CLEARANCE)
+	end
+end
+local function prepareNavigation()
 	if navFolder ~= Arena.folder then
 		navFolder = Arena.folder
 		navRay.FilterDescendantsInstances = { Arena.folder }
@@ -190,35 +201,36 @@ local function hunterMap(): Hunter.World
 		navRay.CollisionGroup = "Tanks"
 		navOverlap.CollisionGroup = "Tanks"
 		hunterWorld.half = Arena.half()
+		grid = Navigation.new(hunterWorld.half, hunterWorld.blocked)
 	end
-	return hunterWorld
 end
 
 -- Unlike route planning, local steering also sees other vehicles and loose
 -- obstacles. Reuse the cast across steering calls, excluding the moving bot.
 local steerRay = RaycastParams.new()
 steerRay.RespectCanCollide = true
-local function steer(
-	hunter: Hunter.State,
-	model: Model,
-	hull: BasePart,
-	move: Vector2,
-	dt: number
-): Vector2
+steerRay.CollisionGroup = "Tanks"
+local function steer(brain: Brain, model: Model, hull: BasePart, move: Vector2, dt: number): Vector2
 	steerRay.FilterDescendantsInstances = { model }
 	local origin = hull.Position
 	-- Leave a little room above the floor when a hull rocks on its tracks.
 	local size = hull.Size * Vector3.new(1, 0.9, 1)
-	return Hunter.steer(hunter, move, dt, function(direction, length)
-		local toward = Vector3.new(direction.X, 0, direction.Y)
-		local hit = workspace:Blockcast(
-			CFrame.lookAt(origin, origin + toward),
-			size,
-			toward * length,
-			steerRay
-		)
-		return if hit then hit.Distance else length
-	end)
+	return Navigation.steer(
+		brain.hunter or brain.steering,
+		brain.hunter ~= nil,
+		move,
+		dt,
+		function(direction, length)
+			local toward = Vector3.new(direction.X, 0, direction.Y)
+			local hit = workspace:Blockcast(
+				CFrame.lookAt(origin, origin + toward),
+				size,
+				toward * length,
+				steerRay
+			)
+			return if hit then hit.Distance else length
+		end
+	)
 end
 
 local laneParams = RaycastParams.new()
@@ -293,68 +305,41 @@ local function noticeHit(target: Tanks.Tank, attacker: Tanks.Tank?, weapon: stri
 	end
 end
 
--- Searches running at once across all bots. Thirty tanks' round start would otherwise
--- queue thirty ComputeAsync calls together and every route would arrive late.
-local MAX_PATHS_IN_FLIGHT = 4
-local pathsInFlight = 0
-
-local function requestPath(tank: Tanks.Tank, brain: Brain, from: Vector3, to: Vector3)
-	if brain.pathBusy or pathsInFlight >= MAX_PATHS_IN_FLIGHT then
-		return -- a bot turned away keeps its route and asks again at its next decision
+-- The arena's floor and narrow alleys frequently give Roblox's avatar
+-- pathfinder NoPath even when a tank has room. Use the same planar cells
+-- as the Rust game. Bound work on crowded maps and stagger new searches.
+local MAX_SEARCHES_PER_STEP = 2
+local searches = 0
+local function requestPath(brain: Brain, from: Vector3, to: Vector3)
+	local nav = grid :: Navigation.Grid
+	if searches >= MAX_SEARCHES_PER_STEP then
+		return
 	end
-	brain.pathBusy = true
-	brain.pathGoal = to
-	pathsInFlight += 1
+	searches += 1
 	brain.pathClock = PATH_INTERVAL * (0.8 + math.random() * 0.4)
-	local life = tank.life
-	task.spawn(function()
-		local stats = Config.Vehicles[tank.vehicle]
-		local path = PathfindingService:CreatePath({
-			AgentRadius = stats.width * 0.6,
-			AgentHeight = stats.height * 2,
-			AgentCanJump = false,
-			AgentCanClimb = false,
-			WaypointSpacing = 5 * M,
-		})
-		local ok = pcall(function()
-			path:ComputeAsync(Vector3.new(from.X, 1, from.Z), Vector3.new(to.X, 1, to.Z))
-		end)
-		pathsInFlight -= 1
-		brain.pathBusy = false
-		if brain.life ~= life then
-			return -- the tank died meanwhile; its next life routes afresh
-		end
-		local hunter = brain.hunter
-		if hunter and (brain.goal ~= to or brain.pathGoal ~= to) then
-			return -- a launch or a new decision has superseded this route
-		end
-		local threat = if hunter
-				and hunter.phase == "Attack"
-				and hunter.firingPoint == to
-			then hunter.plannedThreat
-			else nil
-		brain.pathFailed = not (ok and path.Status == Enum.PathStatus.Success)
-		if not brain.pathFailed then
-			local points = {}
-			for _, waypoint in path:GetWaypoints() do
-				if threat and not Hunter.safeWaypoint(flat(waypoint.Position), threat) then
-					brain.pathFailed = true
-					break
-				end
-				table.insert(points, waypoint.Position)
+	brain.pathGoal = to
+	brain.waypointIndex = 1
+	brain.pathFailed = not nav.find(from, to, brain.waypoints)
+	local hunter = brain.hunter
+	if
+		hunter
+		and hunter.phase == "Attack"
+		and hunter.firingPoint == to
+		and hunter.plannedThreat
+	then
+		for _, point in brain.waypoints do
+			if not Hunter.safeWaypoint(point, hunter.plannedThreat) then
+				brain.pathFailed = true
+				break
 			end
-			brain.waypoints = points
-			brain.waypointIndex = math.min(2, #points)
-		else
-			brain.waypoints = {}
 		end
-		if hunter and threat and brain.pathFailed then
-			brain.waypoints = {}
+		if brain.pathFailed then
+			table.clear(brain.waypoints)
 			brain.pathGoal = nil
 			brain.goal = nil
 			Hunter.rejectPath(hunter)
 		end
-	end)
+	end
 end
 
 -- Whether a bot would detour for this crate now (bot_strategy.rs `useful`).
@@ -482,7 +467,7 @@ local function decide(
 	if hunter then
 		local goal = Hunter.goal(
 			hunter,
-			hunterMap(),
+			hunterWorld,
 			position,
 			brain.lastSeen,
 			brain.target ~= nil and brain.memory > 0,
@@ -502,7 +487,7 @@ local function decide(
 				and not hunterWorld.clear(position, goal)
 			then
 				if brain.pathGoal ~= goal or brain.pathClock <= 0 then
-					requestPath(tank, brain, position, goal)
+					requestPath(brain, position, goal)
 				end
 			else
 				table.clear(brain.waypoints)
@@ -622,28 +607,43 @@ local function decide(
 			and not brain.pathFailed
 			and flat(goal - position).Magnitude > WAYPOINT_RADIUS
 		if drifted or needsPath or brain.pathClock <= 0 then
-			requestPath(tank, brain, position, goal)
+			requestPath(brain, position, goal)
 		end
 	end
 	return if aggressive then nil else target
 end
 
--- The stick toward the next waypoint, or the goal itself without a route.
+-- bot_movement.rs route_direction: skip only visible corners and brake
+-- toward the last cell. A failed search must not drive into a wall.
 local function routeDirection(brain: Brain, position: Vector3): Vector2
 	local goal = brain.goal
 	if not goal then
 		return Vector2.zero
 	end
-	local waypoint = brain.waypoints[brain.waypointIndex]
-	while waypoint and flat(waypoint - position).Magnitude < WAYPOINT_RADIUS do
-		brain.waypointIndex += 1
-		waypoint = brain.waypoints[brain.waypointIndex]
+	local nav = grid :: Navigation.Grid
+	local points = brain.waypoints
+	local index = brain.waypointIndex
+	while points[index] and (points[index] - position).Magnitude < WAYPOINT_RADIUS do
+		index += 1
+	end
+	for i = index + 1, math.min(index + LOOKAHEAD_WAYPOINTS - 1, #points) do
+		if not nav.clear(position, points[i]) then
+			break
+		end
+		index = i
+	end
+	brain.waypointIndex = index
+	local waypoint = points[index]
+	if not waypoint and not nav.clear(position, goal) then
+		return Vector2.zero
 	end
 	local toward = flat((waypoint or goal) - position)
-	if toward.Magnitude > GOAL_RADIUS then
-		return Vector2.new(toward.X, toward.Z).Unit
+	local distance = toward.Magnitude
+	if distance < GOAL_RADIUS then
+		return Vector2.zero
 	end
-	return Vector2.zero
+	local speed = if index < #points then 1 else math.min(1, distance / BRAKING_DISTANCE)
+	return Vector2.new(toward.X, toward.Z) * (speed / distance)
 end
 
 -- Pushing on the tracks but going nowhere: back out at a slant for a moment.
@@ -836,9 +836,7 @@ local function step(tank: Tanks.Tank, dt: number)
 			brain.recovery -= dt
 			move = brain.recoveryMove
 		end
-		if hunter then
-			move = steer(hunter, model, hull, move, dt)
-		end
+		move = steer(brain, model, hull, move, dt)
 	end
 	local length = math.max(1, move.Magnitude)
 	move = move / length * BotRules.movementScale(profile, aggressive, solo)
@@ -891,6 +889,8 @@ local function hold(tank: Tanks.Tank, dt: number)
 end
 
 function Bots.step(dt: number)
+	prepareNavigation()
+	searches = 0
 	for _, tank in Tanks.list do
 		if tank.isBot and tank.alive then
 			if not tank.brain then

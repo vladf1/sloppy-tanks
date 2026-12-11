@@ -3,6 +3,7 @@
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local roblox = require("@lune/roblox")
 	local Hunter = shared("Hunter")
+	local Navigation = shared("Navigation")
 	local Config = shared("Config")
 	local BotRules = shared("BotRules")
 	local M = Config.M
@@ -115,9 +116,9 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		local function clear(_: any, length: number): number
 			return length
 		end
-		local turn = Hunter.steer(state, forward, 0.1, probe)
+		local turn = Navigation.steer(state, true, forward, 0.1, probe)
 		assert(turn.X > 0.6 and turn.Y > 0.6)
-		assert(Hunter.steer(state, forward, 0.1, clear) == turn)
-		assert(Hunter.steer(state, forward, 0.6, clear) == forward)
+		assert(Navigation.steer(state, true, forward, 0.1, clear) == turn)
+		assert(Navigation.steer(state, true, forward, 0.6, clear) == forward)
 	end)
 end

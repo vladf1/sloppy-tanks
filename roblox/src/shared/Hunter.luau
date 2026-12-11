@@ -149,7 +149,7 @@ function Hunter.safeWaypoint(at: Vector3, threat: Vector3): boolean
 	return (at - threat).Magnitude >= MIN_RANGE - 2 * M
 end
 
--- Resume the candidate loop on a later decision when PathfindingService
+-- Resume the candidate loop on a later decision when the navigation grid
 -- reports that the first choice would require a route through the enemy.
 function Hunter.rejectPath(state: State)
 	state.rejected = true
@@ -289,63 +289,6 @@ function Hunter.fired(state: State, at: Vector3, reload: number)
 	state.deadline = state.elapsed + WITHDRAW_SECONDS
 	state.replanAt = state.elapsed + REPLAN_SECONDS
 	state.avoidanceTime = 0
-end
-
--- bot_movement.rs steer_bot. Only Hunters in this port use the longer
--- lookahead and steer around loose obstacles. The server supplies hull casts.
-local LOOKAHEAD = 2.4 * M
-local CLEAR_FRACTION = 0.9
-local MINIMUM_CLEARANCE = 0.2 * M
-local COMMITMENT_SECONDS = 0.55
-local ANGLES = {
-	math.pi / 4,
-	math.pi / 2,
-	-math.pi / 4,
-	-math.pi / 2,
-	math.pi * 0.75,
-	-math.pi * 0.75,
-	math.pi,
-}
-function Hunter.steer(
-	state: State,
-	desired: Vector2,
-	dt: number,
-	clearance: (Vector2, number) -> number
-): Vector2
-	state.avoidanceTime = math.max(0, state.avoidanceTime - dt)
-	local speed = desired.Magnitude
-	if speed < 0.01 then
-		state.avoidanceTime = 0
-		return Vector2.zero
-	end
-	local direction = desired.Unit
-	if
-		state.avoidanceTime > 0
-		and state.avoidance.Magnitude > 0
-		and clearance(state.avoidance, LOOKAHEAD) >= LOOKAHEAD * CLEAR_FRACTION
-	then
-		return state.avoidance * speed
-	end
-	if clearance(direction, LOOKAHEAD) >= LOOKAHEAD * CLEAR_FRACTION then
-		return desired
-	end
-	local best, high, room = Vector2.zero, -math.huge, 0
-	for _, angle in ANGLES do
-		local c, s = math.cos(angle), math.sin(angle)
-		local side =
-			Vector2.new(direction.X * c + direction.Y * s, direction.Y * c - direction.X * s)
-		local bias = c + 0.35 * side:Dot(state.avoidance)
-		if 4 + bias > high then
-			local open = clearance(side, LOOKAHEAD)
-			local score = math.min(1, open / LOOKAHEAD) * 4 + bias
-			if open > MINIMUM_CLEARANCE and score > high then
-				best, high, room = side, score, open
-			end
-		end
-	end
-	state.avoidance = best
-	state.avoidanceTime = COMMITMENT_SECONDS
-	return best * (speed * math.min(1, room / LOOKAHEAD))
 end
 
 return Hunter

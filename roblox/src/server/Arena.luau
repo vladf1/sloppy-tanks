@@ -60,6 +60,8 @@ Arena.themes = {} :: { [string]: Theme }
 Arena.folder = nil :: Folder?
 Arena.coverFolder = nil :: Folder?
 Arena.debrisFolder = nil :: Folder?
+-- The navigation grid drops cached cells when a lane opens or closes.
+Arena.onFootprintChanged = nil :: ((CoverState) -> ())?
 -- Called with (cover, position, cause) when a drum blows: Weapons resolves the blast.
 Arena.onDrumExploded = nil :: ((CoverState, Vector3, any) -> ())?
 
@@ -948,6 +950,9 @@ function Arena.restore(cover: CoverState)
 	if cover.alive or not Arena.coverFolder then
 		return
 	end
+	if Arena.onFootprintChanged then
+		Arena.onFootprintChanged(cover)
+	end
 	-- What a levelled timber wall left standing makes way for the whole one.
 	if cover.model.Parent then
 		cover.model:Destroy()
@@ -1046,6 +1051,9 @@ end
 -- Count the cover once, including timber walls, whose surviving posts can still
 -- be hit after the wall has levelled (damage.rs, structure_physics.rs).
 local function destroyed(cover: CoverState, cause: any)
+	if Arena.onFootprintChanged then
+		Arena.onFootprintChanged(cover)
+	end
 	if cause and cause.owner then
 		cause.owner.record.stats.coverDestroyed += 1
 	end

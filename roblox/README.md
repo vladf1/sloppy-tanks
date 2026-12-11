@@ -24,6 +24,10 @@ level, for testing it. Skipper, Bruiser and Big Rig; Standard,
 Spread, Rocket, Ricochet and Piercing rounds; mines; rapid fire, speed, shield and repair
 crates, and the rare laser defense at the centre; Veteran, Elite and Heroic ranks.
 
+Bots follow the same four-neighbor grid routes and steer around traffic as in
+the Rust game. The server checks the arena's colliders as cells are visited,
+then discards affected cells as cover falls or returns.
+
 In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.
 Pick a standard map and difficulty and survive ten minutes on one life against
