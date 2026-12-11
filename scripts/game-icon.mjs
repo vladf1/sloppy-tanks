@@ -8,13 +8,14 @@ export async function gameIcon(size) {
   let image = await master;
   if (image.width !== image.height || image.width < size)
     throw new Error("Invalid game icon master");
+  let canvas;
   do {
     const side = Math.max(size, Math.ceil(image.width / 2));
-    const canvas = createCanvas(side, side);
+    canvas = createCanvas(side, side);
     const context = canvas.getContext("2d");
     context.imageSmoothingQuality = "high";
     context.drawImage(image, 0, 0, side, side);
     image = canvas;
   } while (image.width > size);
-  return image;
+  return canvas;
 }
