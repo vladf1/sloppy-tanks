@@ -4,8 +4,8 @@
 -- first round shows is in place, so no one sees the port's grey stand-ins while the
 -- server builds the original's meshes. The server marks ReplicatedStorage's
 -- `WorldReady` once the map, tank and pickup meshes are built and the round is set up
--- (Main.server.luau); the client then fetches every mesh and texture the arena and
--- the tanks use before the view fades.
+-- (Main.server.luau); the client then fetches every mesh and texture the first view
+-- shows before the view fades, and the houses' collapse bodies behind the game after.
 
 local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
@@ -24,11 +24,7 @@ local FADE_SECONDS = 0.18
 -- The longest the view waits on the client's downloads once the world is ready: past
 -- it the game shows anyway, so a slow asset never locks a player out.
 local PRELOAD_LIMIT = 45
--- Once WorldReady and Arena.Scenery have replicated, queued asset downloads join
--- ContentProvider's queue within the grace; once drained (or already cached on warm
--- visits), settle briefly and enter.
-local SETTLED_SECONDS = 0.25
-local QUEUE_GRACE_SECONDS = 0.75
+-- How long the view waits for the arena's scenery to replicate after WorldReady.
 local SCENERY_WAIT_SECONDS = 3
 -- The share of the bar the server's build fills; the downloads fill the rest.
 local BUILD_SHARE = 0.6
@@ -178,11 +174,24 @@ local status = create("TextLabel", {
 	BackgroundTransparency = 1,
 	FontFace = BOLD,
 	Position = UDim2.fromOffset(32, 13),
-	Size = UDim2.new(1, -48, 0, 20),
+	Size = UDim2.new(1, -96, 0, 20),
 	Text = "Loading game…",
 	TextColor3 = GOLD,
 	TextSize = 12,
 	TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = card,
+})
+-- How far the bar has come, once there is progress to show.
+local percent = create("TextLabel", {
+	AnchorPoint = Vector2.new(1, 0),
+	BackgroundTransparency = 1,
+	FontFace = BOLD,
+	Position = UDim2.new(1, -16, 0, 13),
+	Size = UDim2.fromOffset(56, 20),
+	Text = "",
+	TextColor3 = GOLD,
+	TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Right,
 	Parent = card,
 })
 local track = create("Frame", {
@@ -223,6 +232,7 @@ local sweep = RunService.RenderStepped:Connect(function()
 	if progress then
 		bar.Position = UDim2.fromScale(0, 0)
 		bar.Size = UDim2.fromScale(progress, 1)
+		percent.Text = `{math.floor(progress * 100)}%`
 		return
 	end
 	local t = ((os.clock() - started) / SWEEP_SECONDS) % 1
@@ -243,9 +253,8 @@ print(string.format("Loading: the game loaded after %.1f s", os.clock() - starte
 
 say("Building the battlefield…")
 -- One bar for both steps that never runs back: the server's build fills the first
--- BUILD_SHARE of it and the downloads the rest. A step's own share can fall when more
--- work joins it (another batch of requests reaching the queue), so the bar keeps the
--- furthest it has shown.
+-- BUILD_SHARE of it and the downloads the rest, and the bar keeps the furthest it has
+-- shown.
 local function advance(share: number)
 	progress = math.max(progress or 0, math.clamp(share, 0, 1))
 end
@@ -263,9 +272,13 @@ end
 buildChanged:Disconnect()
 advance(BUILD_SHARE)
 print(string.format("Loading: the server's world was ready after %.1f s", os.clock() - started))
+local report = ReplicatedStorage:GetAttribute("BuildReport")
+if type(report) == "string" then
+	print(`Loading: the server's world was ready {report}`)
+end
 
--- Wait for the arena's scenery container to replicate before starting the download
--- grace so cold joins on slow links never fade in before mesh requests join the queue.
+-- Wait for the arena's scenery container to replicate, so that the preload below finds
+-- the whole arena on slow links too.
 say("Loading the battlefield…")
 local sceneryDeadline = os.clock() + SCENERY_WAIT_SECONDS
 while os.clock() < sceneryDeadline do
@@ -275,30 +288,101 @@ while os.clock() < sceneryDeadline do
 	end
 	task.wait(0.05)
 end
-local waitStarted = os.clock()
-local served = 0
-local lastQueued = 0
-local emptySince: number? = nil
-while os.clock() - waitStarted < PRELOAD_LIMIT do
-	task.wait()
-	local queued = ContentProvider.RequestQueueSize
-	served += math.max(lastQueued - queued, 0)
-	lastQueued = queued
-	if served + queued > 0 then
-		advance(BUILD_SHARE + (1 - BUILD_SHARE) * served / (served + queued))
+
+-- What the first view shows: the arena (ground, scenery, cover and supply drops), the
+-- tanks, the templates SceneryClones copies the trees and meadow from over the first
+-- frames (fetched here at once rather than as each variant's first copy lands), the sky,
+-- the HUD, and by id Battle Setup's tank pictures and the first shots' smoke and tread
+-- prints, which the HUD and effects may not have asked for yet. Preloaded by name rather
+-- than by waiting for ContentProvider's queue to drain, which held the view for a grace
+-- and a settle period and for anything else that joined the queue meanwhile.
+local FIRST_VIEW_IMAGES = { "previews_", "effects_" }
+
+local function firstView(): { Instance }
+	local list: { Instance } = { game:GetService("Lighting"), player:WaitForChild("PlayerGui") }
+	for _, holder in
+		{
+			workspace:FindFirstChild("Arena"),
+			workspace:FindFirstChild("Tanks"),
+			ReplicatedStorage:FindFirstChild("SceneryClones"),
+		}
+	do
+		table.insert(list, holder)
 	end
-	if queued > 0 then
-		emptySince = nil
-	elseif served > 0 or os.clock() - waitStarted >= QUEUE_GRACE_SECONDS then
-		emptySince = emptySince or os.clock()
-		if os.clock() - (emptySince :: number) >= SETTLED_SECONDS then
-			break
+	return list
+end
+
+local function firstViewImages(): { string }
+	local ids = {}
+	local shared = ReplicatedStorage:FindFirstChild("Shared")
+	local module = shared and shared:FindFirstChild("ImageAssets")
+	if not (module and module:IsA("ModuleScript")) then
+		return ids
+	end
+	for name, image in require(module) :: { [string]: { id: number } } do
+		for _, prefix in FIRST_VIEW_IMAGES do
+			if string.sub(name, 1, #prefix) == prefix then
+				table.insert(ids, `rbxassetid://{image.id}`)
+			end
 		end
 	end
+	return ids
+end
+
+-- The distinct assets under `roots`, for the bar: PreloadAsync reports each as it is
+-- done but not how many there are.
+local function assetCount(roots: { Instance }): number
+	local seen: { [string]: boolean } = {}
+	local count = 0
+	local function add(id: string)
+		if id ~= "" and not seen[id] then
+			seen[id] = true
+			count += 1
+		end
+	end
+	for _, root in roots do
+		for _, item in root:GetDescendants() do
+			if item:IsA("MeshPart") then
+				add(item.MeshId)
+				add(item.TextureID)
+			elseif item:IsA("Decal") then
+				add(item.Texture)
+			elseif item:IsA("ImageLabel") or item:IsA("ImageButton") then
+				add(item.Image)
+			end
+		end
+	end
+	return count
+end
+
+local waitStarted = os.clock()
+local roots = firstView()
+local images = firstViewImages()
+local expected = math.max(assetCount(roots) + #images, 1)
+local wanted: { any } = table.clone(roots)
+table.move(images, 1, #images, #wanted + 1, wanted)
+local done = 0
+local preloaded = false
+task.spawn(function()
+	pcall(ContentProvider.PreloadAsync, ContentProvider, wanted, function()
+		done += 1
+		-- Short of full until PreloadAsync returns: the count is an estimate of what it
+		-- reports, and the last assets can take a moment after it.
+		advance(BUILD_SHARE + (1 - BUILD_SHARE) * math.min(done / expected, 0.99))
+	end)
+	preloaded = true
+end)
+while not preloaded and os.clock() - waitStarted < PRELOAD_LIMIT do
+	task.wait()
 end
 progress = 1
 print(
-	string.format("Loading: the world showed after %.1f s of downloads", os.clock() - waitStarted)
+	string.format(
+		"Loading: the world showed after %.2f s of downloads (%d assets), %.2f s in all",
+		os.clock() - waitStarted,
+		done,
+		os.clock() - started
+	)
 )
 
 -- The sky fades over the game; the logo and the card go at once.
@@ -309,3 +393,34 @@ fade:Play()
 fade.Completed:Wait()
 sweep:Disconnect()
 gui:Destroy()
+
+-- The houses' collapse bodies wait in ReplicatedStorage.HouseBodies, whose meshes no
+-- client fetches on its own (HouseCollapse.luau). Fetched now, behind the game, a
+-- house's first blow shows them at once; a later round's houses join as they are
+-- dressed.
+local houseBodies = ReplicatedStorage:WaitForChild("HouseBodies", PRELOAD_LIMIT)
+if houseBodies then
+	local pending: { Instance } = {}
+	local fetching = false
+	local function fetch()
+		fetching = true
+		while #pending > 0 do
+			local batch = pending
+			pending = {}
+			pcall(ContentProvider.PreloadAsync, ContentProvider, batch)
+		end
+		fetching = false
+	end
+	local function add(folder: Instance)
+		table.insert(pending, folder)
+		if not fetching then
+			-- Deferred, so a batch of houses dressed together goes as one request.
+			task.defer(fetch)
+			fetching = true
+		end
+	end
+	houseBodies.ChildAdded:Connect(add)
+	for _, folder in houseBodies:GetChildren() do
+		add(folder)
+	end
+end

@@ -157,8 +157,9 @@ with no Studio and no screen (a locked Mac blocks Studio's menus):
 `bun roblox/tools/publish-place.ts` builds the place with Rojo and sends it through Open
 Cloud, with a key in `~/roblox-sloppy-tanks-place-api-key.txt` that has
 `universe-places:write` for this experience. The scripts run as they are on live
-servers, with no plugin. The place carries the mesh bytes in
-`ServerStorage.MeshBytes` (about 71 MB), which stays on the server: a group whose bytes
+servers, with no plugin. The place carries the mesh bytes it reads in
+`ServerStorage.MeshBytes` (about 12 MB: an uploaded group keeps only its placements, as
+`sync` leaves them), which stays on the server: a group whose bytes
 are missing or from another export (its `Hash` attribute) keeps its plain stand-in parts
 and warns once. The project turns off streaming (the arena
 is small and built at runtime, and every client draws every tank) and character loading
