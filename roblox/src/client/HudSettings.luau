@@ -54,7 +54,7 @@ local GRAPHICS_CHOICES = {
 	{ "low", "Low" },
 }
 
--- Graphics --------------------------------------------------------------------------
+-- Effects Quality --------------------------------------------------------------------------
 
 -- Driven by PerfTier: manual choices (`high`, `medium`, `low`) lock the budget directly,
 -- while `auto` starts from device cues and adapts smoothly on slower hardware.
@@ -150,7 +150,7 @@ local function applyBudget(nextTier: PerfTier.Budget)
 	applyBloom()
 end
 
--- Applies the Graphics setting `name` (`auto`, `high`, `medium`, `low`).
+-- Applies the Effects Quality setting `name` (`auto`, `high`, `medium`, `low`).
 local function applyGraphics(name: string)
 	graphics = name
 	PerfTier.setSetting(name :: PerfTier.Setting)
@@ -346,11 +346,11 @@ function HudSettings.build(parent: Instance): Settings
 	end
 	y = group(content, side, width, y, "DISPLAY")
 	local showGraphics: (string) -> () = function(_value: string) end
-	showGraphics = choice(content, control(y), "graphics", GRAPHICS_CHOICES, function(value)
+	showGraphics = choice(content, control(y), "effects quality", GRAPHICS_CHOICES, function(value)
 		draft.graphics = value
 		showGraphics(value)
 	end)
-	y = row(content, side, width, y, "Graphics", "Auto keeps the frame rate smooth")
+	y = row(content, side, width, y, "Effects Quality", "Auto adjusts effects for smoother play")
 	-- The original's privacy and support pages are the site's; a Roblox experience links
 	-- nowhere off Roblox, whose own are in its menu.
 	y = group(content, side, width, y + GROUP_GAP, "ABOUT")

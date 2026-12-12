@@ -106,7 +106,7 @@ enabled. A separate production experience will have its own data store.
 | Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo |
 | Touch                | Drive with the left stick. Tap the right stick to fire or drag to aim. Touch the field to aim and fire directly. |
 
-Adjust volume in the Roblox menu. In the game settings, leave **Graphics** on
+Adjust volume in the Roblox menu. In the game settings, leave **Effects Quality** on
 **Auto** to adapt effects like smoke, debris and shadows to your frame rate.
 
 ## Layout

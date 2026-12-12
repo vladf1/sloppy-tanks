@@ -20,6 +20,7 @@ local UserInputService = game:GetService("UserInputService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared:WaitForChild("Config"))
 local NerdRows = require(Shared:WaitForChild("NerdRows"))
+local PerfTier = require(Shared:WaitForChild("PerfTier"))
 
 local Controls = require(script.Parent.Controls)
 local HudKit = require(script.Parent.HudKit)
@@ -32,8 +33,6 @@ local player = Players.LocalPlayer
 local HudNerds = {}
 -- Whether the debug tools are on; nil decides by Studio, the place's owner and `ExtraLevels`.
 HudNerds.debugTools = nil :: boolean?
--- Settings' Graphics choice ("auto", "high"...), where Settings reports it.
-HudNerds.graphicsSetting = nil :: (() -> string)?
 
 -- The panel (nerd_stats.rs): 32 columns of row type plus 24 pixels wide, its rows,
 -- section heads, the gap between sections, the header and the padding round the rows.
@@ -331,9 +330,7 @@ local function read(now: number): NerdRows.Readings
 	readings.clientMoving = stat("MovingPrimitivesCount")
 
 	readings.qualityLevel = qualityLevel()
-	if HudNerds.graphicsSetting then
-		readings.graphicsSetting = capitalized(HudNerds.graphicsSetting())
-	end
+	readings.graphicsSetting = capitalized(PerfTier.setting())
 	readings.drawCalls = stat("SceneDrawcallCount")
 	readings.triangles = stat("SceneTriangleCount")
 	readings.shadowDrawCalls = stat("ShadowsDrawcallCount")

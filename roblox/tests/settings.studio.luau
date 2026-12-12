@@ -19,16 +19,31 @@ local ok, problem = pcall(function()
 		controls.offersTouchSetting = original
 		dialog.open()
 		local frame = viewport.Settings
-		local graphics = frame:FindFirstChild("graphics: Auto", true)
+		local effects = frame:FindFirstChild("effects quality: Auto", true)
 		local touch = frame:FindFirstChild("touch controls: Auto", true)
-		assert(graphics and (touch ~= nil) == offer, "wrong choices for device")
-		local first = touch or graphics
+		assert(effects and (touch ~= nil) == offer, "wrong choices for device")
+		local first = touch or effects
 		firstRow = firstRow or first.Position.Y
 		assert(first.Position.Y == firstRow, "hidden input section left a gap")
+		local label
 		for _, node in frame:GetDescendants() do
 			if node:IsA("TextLabel") then
+				if node.Text == "Effects Quality" then
+					label = node
+				end
 				assert(node.Text ~= "Sound" and node.Text ~= "Mute" and node.Text ~= "Loud")
 			end
+		end
+		assert(label, "missing Effects Quality label")
+		for _, size in { Vector2.new(1440, 900), Vector2.new(390, 844), Vector2.new(844, 390) } do
+			viewport.Size = UDim2.fromOffset(size.X, size.Y)
+			task.wait()
+			assert(
+				label.TextFits
+					and label.AbsolutePosition.X + label.TextBounds.X
+						< effects.AbsolutePosition.X,
+				`crowded Effects Quality at {size}`
+			)
 		end
 		dialog.close()
 		assert(not dialog.isOpen())
