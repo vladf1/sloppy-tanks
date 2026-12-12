@@ -656,6 +656,13 @@ end
 local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 	local puff = puffsOf(b)[slot.group]
 	local group = if b.kind == "Burnout" and slot.group == "column" then "exhaust" else slot.group
+	-- The thicker column for wrecks and drums hid whole roof sections in
+	-- repeated impact captures. Ordinary blasts keep the web puff opacity.
+	local fill = if PUFF_IMAGE
+			and b.kind == "Blast"
+			and group == "column"
+		then 1
+		else PUFF_FILL[slot.group]
 	local born, life = BlastLook.span(b, group, slot.index)
 	slot.born, slot.life = born, life
 	local sizes, sootAlpha, sootColors = {}, {}, {}
@@ -695,7 +702,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 				-- Fire covers the soot it burns in (puff.wgsl); drawn apart, soot
 				-- left showing round the lobes made one smooth orange dome.
 				transparency(
-					opacity * (1 - FIRE_HIDES_SOOT * cover) * PUFF_FILL[slot.group],
+					opacity * (1 - FIRE_HIDES_SOOT * cover) * fill,
 					PUFF_ALPHA,
 					SMOKE_LAYERS
 				)

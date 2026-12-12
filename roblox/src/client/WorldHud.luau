@@ -33,7 +33,9 @@ local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
 
 local Camera = require(script.Parent.Camera)
+local AimLine = require(script.Parent.AimLine)
 local Controls = require(script.Parent.Controls)
+local HudKit = require(script.Parent.HudKit)
 local FirstPerson = require(script.Parent.FirstPerson)
 
 local M = Config.M
@@ -49,8 +51,8 @@ end
 
 -- The overhead aiming plane the pointer is picked on, and the reticle lying just over
 -- it (`AIM_PLANE_HEIGHT`, `RETICLE_HEIGHT`).
-local AIM_PLANE_HEIGHT = 1.0
-local RETICLE_HEIGHT = 1.05
+local AIM_PLANE_HEIGHT = Config.Camera.aimPlaneHeight
+local RETICLE_HEIGHT = Config.Camera.reticleHeight
 -- The reticle's size at the default zoom; it grows with the zoom, within 0.5-1.6 of it,
 -- to keep its size on screen (`OVERHEAD_RETICLE_SCALE`, `update_player_indicators`).
 local OVERHEAD_RETICLE_SCALE = 0.9
@@ -167,7 +169,8 @@ local NAME_TAG_GAP = 0.1
 -- pointer's notch below.
 type Canvas = { left: number, top: number, width: number, height: number }
 local BOARD: Canvas = { left = -1.4, top = 1.0, width = 2.8, height = 1.4 }
-local BOARD_CENTER_Y = BOARD.top - BOARD.height / 2
+local TAG_WIDTH = 120
+local TAG_TYPE = 14
 -- Under the rim, where the notch and the team's pointer show.
 local RIM_BOTTOM = -BAR_RIM_HEIGHT / 2
 local UNDER_RIM: Canvas = {
@@ -188,11 +191,13 @@ local CONTACT_SLACK = 1
 
 local folder: Folder
 local playerGui: PlayerGui
+local barLayer: ScreenGui
 local ringAnchor: Part
 local ringRim: CylinderHandleAdornment
 local ringPaint: CylinderHandleAdornment
 local pulse: CylinderHandleAdornment
 local reticleAnchor: Part
+local lineAnchor: Part
 type Sight = { ring: CylinderHandleAdornment, ticks: { BoxHandleAdornment } }
 local outline: Sight
 local ink: Sight
@@ -203,11 +208,12 @@ local ownTeam: number? = nil
 local ownVehicle: string? = nil
 local wasAlive = false
 local spawnCue = 0
-local aimPoint = Vector3.new(0, AIM_PLANE_HEIGHT * M, 0)
+local aimPoint = Vector3.new(0, AIM_PLANE_HEIGHT, 0)
 local reticleScale = -1
 local reticleLook: string? = nil
 local cursorHidden = false
 local reloadUntil = 0
+local reloadDuration = SPAWN_RELOAD_SECONDS
 local confirmUntil = 0
 local myShots: { [any]: { weapon: string, at: number } } = {}
 local contacts: { { at: Vector3, reach: number, time: number } } = {}
@@ -219,7 +225,7 @@ type Trail = { ratio: number, last: number, hold: number, time: number }
 type Paint = { object: Instance, property: string, opacity: number }
 type Bar = {
 	model: Model,
-	board: BillboardGui,
+	board: Frame,
 	paints: { Paint },
 	edge: UIStroke,
 	trail: Frame,
@@ -241,10 +247,9 @@ type Bar = {
 	spawnY: number,
 	protectedSince: number?,
 	lift: number,
-	tag: Vector3?,
+	tag: Frame?,
 	seen: number,
-	shownSize: number,
-	shownWorldY: number,
+
 	shownEdge: number,
 }
 local bars: { [Model]: Bar } = {}
@@ -319,28 +324,21 @@ local function anchorPart(name: string): Part
 	return part
 end
 
-local function adorn(object: HandleAdornment, anchor: BasePart, onTop: boolean, z: number)
+local function adorn(object: HandleAdornment, anchor: BasePart)
 	object.Adornee = anchor
-	object.AlwaysOnTop = onTop
-	object.ZIndex = z
 	pcall(function()
 		object.AdornCullingMode = Enum.AdornCullingMode.Never
 	end)
 	object.Parent = anchor
 end
 
-local function ring(
-	anchor: BasePart,
-	color: Color3,
-	onTop: boolean,
-	z: number
-): CylinderHandleAdornment
+local function ring(anchor: BasePart, color: Color3): CylinderHandleAdornment
 	local object = Instance.new("CylinderHandleAdornment")
 	object.Color3 = color
 	object.Height = FLAT
 	object.Radius = 1
 	object.InnerRadius = 0
-	adorn(object, anchor, onTop, z)
+	adorn(object, anchor)
 	return object
 end
 
@@ -355,21 +353,21 @@ local function setRing(object: CylinderHandleAdornment, inner: number, outer: nu
 	end
 end
 
-local function sight(anchor: BasePart, color: Color3, z: number): Sight
+local function sight(anchor: BasePart, color: Color3): Sight
 	local ticks = {}
 	for i = 1, #TICK_DIRECTIONS do
 		local mark = Instance.new("BoxHandleAdornment")
 		mark.Color3 = color
-		adorn(mark, anchor, true, z)
+		adorn(mark, anchor)
 		ticks[i] = mark
 	end
-	return { ring = ring(anchor, color, true, z), ticks = ticks }
+	return { ring = ring(anchor, color), ticks = ticks }
 end
 
-local function sizeSight(target: Sight, spec: any, scale: number)
+local function sizeSight(target: Sight, spec: any, scale: number, height: number)
 	local unit = scale * M
 	setRing(target.ring, spec.inner * unit, spec.outer * unit)
-	target.ring.CFrame = LIE_FLAT
+	target.ring.CFrame = CFrame.new(0, height, 0) * LIE_FLAT
 	local length, width = spec.tickLength * unit, spec.tickWidth * unit
 	for i, mark in target.ticks do
 		local direction = TICK_DIRECTIONS[i]
@@ -378,7 +376,7 @@ local function sizeSight(target: Sight, spec: any, scale: number)
 			else Vector3.new(width, FLAT, length)
 		mark.CFrame = CFrame.new(
 			direction.X * RETICLE_TICK_OFFSET * unit,
-			0,
+			height,
 			direction.Y * RETICLE_TICK_OFFSET * unit
 		)
 	end
@@ -547,18 +545,16 @@ local function chevron(bar: Bar, parent: Instance, x: number, y: number): Frame
 	return group
 end
 
-local function buildBar(model: Model, hull: BasePart): Bar
+local function buildBar(model: Model): Bar
 	local team = model:GetAttribute("Team") or 1
 	local edgeColor = BAR_EDGE_COLORS[team] or BAR_EDGE_COLORS[1]
-	local board = Instance.new("BillboardGui")
+	-- In Studio recordings AlwaysOnTop can lose the entire billboard pass.
+	-- Project at the original depth and keep the same cover fade and size.
+	local board = Instance.new("Frame")
 	board.Name = "TankBar"
-	board.Adornee = hull
-	board.AlwaysOnTop = true
-	board.LightInfluence = 0
-	board.ClipsDescendants = false
-	board.ResetOnSpawn = false
-	board.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	board.Enabled = false
+	board.BackgroundTransparency = 1
+	board.AnchorPoint = Vector2.new(0.5, BOARD.top / BOARD.height)
+	board.Visible = false
 	local bar = {
 		model = model,
 		board = board,
@@ -680,8 +676,28 @@ local function buildBar(model: Model, hull: BasePart): Bar
 	for i = 0, 2 do
 		table.insert(bar.chevrons, chevron(bar, board, -1.2, 0.15 - i * 0.15))
 	end
-	-- Billboards draw from PlayerGui, not from inside a ScreenGui.
-	board.Parent = playerGui
+	-- A remote player's name sits above whichever meters are showing and
+	-- shares their exact position and opacity, even during a camera flight.
+	if not model:GetAttribute("IsBot") and model:GetAttribute("OwnerUserId") ~= player.UserId then
+		local tag = Instance.new("Frame")
+		tag.Name = "Nameplate"
+		tag.BackgroundTransparency = 1
+		tag.Size = UDim2.fromOffset(TAG_WIDTH, 18)
+		tag.AnchorPoint = Vector2.new(0.5, 1)
+		tag.Parent = board
+		local label = HudKit.shadowed({
+			Size = UDim2.fromScale(1, 1),
+			TextSize = TAG_TYPE,
+			TextColor3 = HudKit.mix(HudKit.teamColor(team), HudKit.WHITE, 0.55),
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Text = model:GetAttribute("DisplayName") or "",
+			Parent = tag,
+		}, 1.5, 0.6)
+		tint(bar, label, "TextTransparency", 1)
+		tint(bar, label.Parent :: Instance, "TextTransparency", 0.6)
+		bar.tag = tag
+	end
+	board.Parent = barLayer
 	return bar
 end
 
@@ -925,14 +941,8 @@ local function listen()
 			return
 		end
 		myShots[shot.id] = { weapon = shot.weapon, at = now() }
-		reloadUntil = now() + fireInterval(model, shot.weapon)
-	end)
-	Net.remote("ShotUpdate").OnClientEvent:Connect(function(update)
-		local shot = myShots[update.id]
-		-- A piercing round flies on through the tanks it hurts.
-		if shot and shot.weapon == "Piercing" then
-			addContact(update.position, 0)
-		end
+		reloadDuration = fireInterval(model, shot.weapon)
+		reloadUntil = now() + reloadDuration
 	end)
 	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
 		local shot = myShots[ending.id]
@@ -941,7 +951,11 @@ local function listen()
 		end
 		myShots[ending.id] = nil
 		local rocket = shot.weapon == "Rocket"
-		if ending.how == "hit" or (rocket and ending.how == "intercepted") then
+		if ending.how == "intercepted" then
+			addContact(ending.position, ending.radius or Config.Combat.interceptionBlastRadius)
+		elseif ending.how == "mine" then
+			addContact(ending.position, Config.Mine.blastRadius)
+		elseif ending.how == "hit" then
 			addContact(ending.position, if rocket then Config.Combat.rocketBlastRadius else 0)
 		end
 	end)
@@ -953,8 +967,6 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 	frameNumber += 1
 	local tanks = workspace:FindFirstChild("Tanks")
 	local eye = camera.CFrame.Position
-	local look = camera.CFrame.LookVector
-	local up = camera.CFrame.UpVector
 	local fovY = math.rad(camera.FieldOfView)
 	local viewHeight = camera.ViewportSize.Y
 	local blend = FirstPerson.seatBlend
@@ -970,14 +982,13 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 			end
 			local bar = bars[model]
 			if not bar then
-				bar = buildBar(model, hull)
+				bar = buildBar(model)
 				bars[model] = bar
 			end
 			bar.seen = frameNumber
 			local board = bar.board
 			if not playing then
-				board.Enabled = false
-				bar.tag = nil
+				board.Visible = false
 				continue
 			end
 			local viewer = model == own
@@ -1079,33 +1090,24 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 				fade = approach(bar.fade, if visible then 1 else 0, BAR_FADE_RATE, dt)
 			end
 			bar.fade = fade
-			board.Enabled = fade > 0.02
-			if fade <= 0.02 then
-				bar.tag = nil
+			local point, inView = camera:WorldToViewportPoint(anchor)
+			board.Visible = inView and fade > 0.02
+			if not board.Visible then
 				continue
 			end
 			applyFade(bar, fade)
-			local offset = anchor - eye
-			local size = barScale(offset.Magnitude / M, fovY, viewHeight)
-			if math.abs(size - (bar.shownSize or -1)) > 0.008 then
-				bar.shownSize = size
-				board.Size = UDim2.fromScale(BOARD.width * size * M, BOARD.height * size * M)
-				board.StudsOffset = Vector3.new(0, BOARD_CENTER_Y * size * M, 0)
-			end
-			local worldY = anchor.Y - position.Y
-			if math.abs(worldY - (bar.shownWorldY or -999)) > 0.02 then
-				bar.shownWorldY = worldY
-				board.StudsOffsetWorldSpace = Vector3.new(0, worldY, 0)
-			end
-			-- The edge's band in pixels at the bar's depth.
-			local depth = math.max(offset:Dot(look), 0.1)
-			local pixelsPerStud = viewHeight / (2 * depth * math.tan(fovY / 2))
-			local edgeThickness = BAR_EDGE_BAND * size * M * pixelsPerStud
+			local size = barScale((anchor - eye).Magnitude / M, fovY, viewHeight)
+			local pixels = size * M * viewHeight / (2 * point.Z * math.tan(fovY / 2))
+			board.Size = UDim2.fromOffset(BOARD.width * pixels, BOARD.height * pixels)
+			board.Position = UDim2.fromOffset(point.X, point.Y)
+			local edgeThickness = BAR_EDGE_BAND * pixels
 			if math.abs(edgeThickness - (bar.shownEdge or -1)) > 0.2 then
 				bar.shownEdge = edgeThickness
 				bar.edge.Thickness = edgeThickness
 			end
-			bar.tag = anchor + up * (bar.lift * size * M)
+			if bar.tag then
+				bar.tag.Position = UDim2.fromScale(0.5, (BOARD.top - bar.lift) / BOARD.height)
+			end
 		end
 	end
 	for model, bar in bars do
@@ -1181,19 +1183,23 @@ local function setCursorHidden(hidden: boolean)
 end
 
 local function pointerAims(): boolean
-	if Controls.touchEnabled() then
+	if Controls.path or Controls.phone(workspace.CurrentCamera.ViewportSize) then
 		return false
 	end
 	local last = UserInputService:GetLastInputType()
 	return last ~= Enum.UserInputType.Touch and string.sub(last.Name, 1, 7) ~= "Gamepad"
 end
 
-local function updateReticle(camera: Camera, playing: boolean, t: number)
+local function updateReticle(camera: Camera, playing: boolean, t: number, dt: number)
 	local overhead = not FirstPerson.enabled and FirstPerson.seatBlend == 0
 	local menuOpen = GuiService.MenuIsOpen or (Camera.menuOpen ~= nil and Camera.menuOpen())
-	-- A destroyed player keeps the view without aiming; phones and pads aim by touch and
-	-- stick and draw no overhead reticle.
-	local visible = playing and ownAlive() and overhead and not menuOpen and pointerAims()
+	local aiming = playing and ownAlive() and overhead and not menuOpen
+	local settings = Config.Camera
+	local zoom = (camera.CFrame.Position.Y / M - settings.followHeight) / settings.height
+	local scale = math.clamp(zoom / settings.zoom, RETICLE_ZOOM_RANGE[1], RETICLE_ZOOM_RANGE[2])
+	local charge = 1 - math.clamp((reloadUntil - t) / reloadDuration, 0, 1)
+	AimLine.update(lineAnchor, if aiming then Controls.path else nil, scale, charge, dt)
+	local visible = aiming and pointerAims()
 	showSight(outline, visible)
 	showSight(ink, visible)
 	center.Visible = visible
@@ -1211,12 +1217,13 @@ local function updateReticle(camera: Camera, playing: boolean, t: number)
 	-- The pointer's point on the aiming plane; a ray that misses it keeps the last one.
 	local ray = camera:ViewportPointToRay(location.X, location.Y)
 	if math.abs(ray.Direction.Y) > 1e-4 then
-		local along = (AIM_PLANE_HEIGHT * M - ray.Origin.Y) / ray.Direction.Y
+		local along = (AIM_PLANE_HEIGHT - ray.Origin.Y) / ray.Direction.Y
 		if along > 0 then
 			aimPoint = ray.Origin + ray.Direction * along
 		end
 	end
-	reticleAnchor.CFrame = CFrame.new(aimPoint.X, RETICLE_HEIGHT * M, aimPoint.Z)
+	local at = Vector3.new(aimPoint.X, RETICLE_HEIGHT, aimPoint.Z)
+	reticleAnchor.CFrame = CFrame.new(camera.CFrame.Position:Lerp(at, AimLine.DEPTH))
 
 	local lookName = if confirmUntil > t
 		then "confirmed"
@@ -1229,17 +1236,11 @@ local function updateReticle(camera: Camera, playing: boolean, t: number)
 		center.Color3 = look.center
 		center.Transparency = 1 - look.opacity
 	end
-	-- It keeps its size on screen as the overhead camera zooms: the eye stands
-	-- zoom × 0.93 m over the followed point, 0.7 m up.
-	local settings = Config.Camera
-	local zoom = (camera.CFrame.Position.Y / M - settings.followHeight) / settings.height
-	local scale = math.clamp(zoom / settings.zoom, RETICLE_ZOOM_RANGE[1], RETICLE_ZOOM_RANGE[2])
-		* OVERHEAD_RETICLE_SCALE
-		* look.scale
+	scale *= OVERHEAD_RETICLE_SCALE * look.scale * AimLine.DEPTH
 	if math.abs(scale - reticleScale) > 0.002 then
 		reticleScale = scale
-		sizeSight(outline, RETICLE_OUTLINE, scale)
-		sizeSight(ink, RETICLE_INK, scale)
+		sizeSight(outline, RETICLE_OUTLINE, scale, 0)
+		sizeSight(ink, RETICLE_INK, scale, FLAT * 1.1)
 		local radius = RETICLE_CENTER_RADIUS * scale * M
 		setRing(center, 0, radius)
 		center.CFrame = LIE_FLAT
@@ -1256,51 +1257,49 @@ local function update(dt: number)
 	if found ~= own then
 		own = found
 		if found then
-			reloadUntil = t + SPAWN_RELOAD_SECONDS
+			reloadDuration = SPAWN_RELOAD_SECONDS
+			reloadUntil = t + reloadDuration
 		end
 	end
 	if own then
 		ownTeam = own:GetAttribute("Team") or ownTeam
 	end
 	prune(t)
-	updateBars(camera, playing, dt, t)
+	updateBars(camera, playing and ownTeam ~= nil, dt, t)
 	updateRing(dt)
-	updateReticle(camera, playing, t)
-end
-
--- Where the name tag over `model`'s bar stands this frame (world, studs) and the bar's
--- opacity, so a tag fades behind cover with it; nil while the bar is hidden.
-function WorldHud.tagPoint(model: Model): (Vector3?, number)
-	local bar = bars[model]
-	if not bar or not bar.tag then
-		return nil, 0
-	end
-	return bar.tag, bar.fade
+	updateReticle(camera, playing, t, dt)
 end
 
 function WorldHud.init()
 	playerGui = player:WaitForChild("PlayerGui") :: PlayerGui
+	barLayer = Instance.new("ScreenGui")
+	barLayer.Name = "TankBars"
+	barLayer.ScreenInsets = Enum.ScreenInsets.DeviceSafeInsets
+	barLayer.ResetOnSpawn = false
+	barLayer.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	barLayer.Parent = playerGui
 	folder = Instance.new("Folder")
 	folder.Name = "WorldHud"
 	folder.Parent = workspace
 
 	-- The ring and pulse are depth-tested, so the hull covers their inner edge.
 	ringAnchor = anchorPart("PlayerRing")
-	ringRim = ring(ringAnchor, RING_RIM.color, false, 0)
+	ringRim = ring(ringAnchor, RING_RIM.color)
 	ringRim.CFrame = CFrame.new(0, RING_RIM.height * M, 0) * LIE_FLAT
-	ringPaint = ring(ringAnchor, RING_PAINT.color, false, 0)
+	ringPaint = ring(ringAnchor, RING_PAINT.color)
 	ringPaint.CFrame = CFrame.new(0, RING_PAINT.height * M, 0) * LIE_FLAT
-	pulse = ring(ringAnchor, PULSE.color, false, 0)
+	pulse = ring(ringAnchor, PULSE.color)
 	pulse.CFrame = CFrame.new(0, PULSE.height * M, 0) * LIE_FLAT
 	for _, object in { ringRim, ringPaint, pulse } do
 		object.Visible = false
 	end
 
 	-- The reticle draws over everything: the dark outline, the ink, then its centre.
+	lineAnchor = anchorPart("AimLine")
 	reticleAnchor = anchorPart("Reticle")
-	outline = sight(reticleAnchor, RETICLE_OUTLINE.color, 1)
-	ink = sight(reticleAnchor, RETICLE_LOOKS.ready.ink, 2)
-	center = ring(reticleAnchor, RETICLE_LOOKS.ready.center, true, 3)
+	outline = sight(reticleAnchor, RETICLE_OUTLINE.color)
+	ink = sight(reticleAnchor, RETICLE_LOOKS.ready.ink)
+	center = ring(reticleAnchor, RETICLE_LOOKS.ready.center)
 	showSight(outline, false)
 	showSight(ink, false)
 	center.Visible = false

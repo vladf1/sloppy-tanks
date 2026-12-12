@@ -1,5 +1,5 @@
 // movframes.swift <movie> <startEpoch> <fps> <outDir> [x y w h]: writes the movie's frames
-// at <fps> as JPEGs (cropped to the pixel rectangle, top-left origin, if given) with a
+// at <fps> (0 for every decoded frame) as JPEGs (cropped to the pixel rectangle, top-left origin, if given) with a
 // frames.txt of "<epoch> <file>" lines, epoch = startEpoch + the frame's time.
 import AVFoundation
 import CoreGraphics
@@ -28,8 +28,10 @@ var n = 0
 let context = CIContextShim()
 while let sample = output.copyNextSampleBuffer() {
   let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-  if t + 1e-6 < next { continue }
-  next = t + 1 / fps
+  if fps > 0 {
+    if t + 1e-6 < next { continue }
+    next = t + 1 / fps
+  }
   guard let buffer = CMSampleBufferGetImageBuffer(sample), var image = context.image(buffer) else {
     continue
   }

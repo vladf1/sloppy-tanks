@@ -135,7 +135,9 @@ copyFileSync(stopped.artifacts.video, video);
 const begun = manifest.creation_timestamp_ms / 1000;
 const split = spawnSync(
   "swift",
-  [join(import.meta.dir, "movframes.swift"), video, String(begun), "30", out],
+  // Preserve every frame. Studio's nominal 30 Hz timestamps can be just under
+  // 1/30 s apart, so resampling at 30 dropped 94 frames in an eight-second take.
+  [join(import.meta.dir, "movframes.swift"), video, String(begun), "0", out],
   { encoding: "utf8" },
 );
 const framesLine = split.stdout.split("\n").find((line) => line.startsWith("frames"));

@@ -70,6 +70,7 @@ pub fn report() {
         VehicleKind::Scout,
         VehicleKind::Balanced,
         VehicleKind::Heavy,
+        VehicleKind::Humvee,
     ] {
         print(
             &format!("tank {kind:?}"),

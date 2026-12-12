@@ -341,6 +341,7 @@ function HudIcons.cause(weapon: string?): string
 		Standard = "standard",
 		Spread = "spread",
 		Rocket = "rocket",
+		Tow = "rocket",
 		Ricochet = "ricochet",
 		Piercing = "piercing",
 		Mine = "mine",

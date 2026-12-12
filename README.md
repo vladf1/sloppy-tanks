@@ -400,8 +400,8 @@ Runtime textures, tank previews and sounds are checked in under `public/`. Devel
 | `bun run generate:pickup-atlas` | The shared pickup atlas, painted procedurally by its generator script alone; also run by `generate:textures` and `generate:ammo` |
 | `bun run generate:previews`     | Tank selection WebPs rendered from the actual models; requires Google Chrome                                                     |
 | `bun run generate:audio`        | The native apps' thirteen MP3 effects (the page makes its own, `src/sounds.ts`); requires FFmpeg                                 |
-| `bun run generate:favicon`      | `public/favicon.svg`, drawn as isometric vector shapes                                                                           |
-| `bun run generate:app-icons`    | The Home Screen icons in `public/icons/` and the Mac app icon; requires Google Chrome and `oxipng`                               |
+| `bun run generate:favicon`      | `public/favicon.svg`, from the square game icon                                                                                  |
+| `bun run generate:app-icons`    | The favicon, Home Screen icons in `public/icons/` and Mac app icon from `assets/game-icon.png`                                   |
 
 On macOS, install the offline encoders with `brew install webp ffmpeg`.
 

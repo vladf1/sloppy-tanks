@@ -32,6 +32,7 @@ local Driving = require(Shared.Driving)
 
 local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
+local Match = require(script.Parent.Match)
 local Tanks = require(script.Parent.Tanks)
 local Weapons = require(script.Parent.Weapons)
 
@@ -152,6 +153,30 @@ function commands.shoot(
 	return tank.id
 end
 
+-- Inspect the support seats during a live Studio match without replicating
+-- the server's navigation state or registering a remote on public servers.
+function commands.hunters()
+	local rows = {}
+	for _, tank in Tanks.list do
+		local brain = tank.brain
+		if tank.vehicle == "Humvee" and brain then
+			local hunter = brain.hunter
+			table.insert(rows, {
+				team = tank.team,
+				alive = tank.alive,
+				shots = tank.shots,
+				hits = tank.directHits,
+				deaths = tank.deaths,
+				phase = hunter and hunter.phase,
+				aim = hunter and hunter.aimSeconds,
+				mode = brain.mode,
+				seen = brain.targetVisible,
+			})
+		end
+	end
+	return rows
+end
+
 function commands.calm(on: boolean?)
 	Bots.calm = on ~= false
 	return Bots.calm
@@ -168,6 +193,8 @@ function DebugHook.init()
 		if not command then
 			error("no debug command " .. tostring(name))
 		end
+		-- Capture tools drive the field without opening a player seat.
+		Match.deploy()
 		return command(...)
 	end
 	hook.Parent = ServerStorage

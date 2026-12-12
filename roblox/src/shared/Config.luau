@@ -18,8 +18,13 @@ local function hex(value: number): Color3
 	return Color3.fromHex(string.format("%06x", value))
 end
 
+Config.Solo = GameData.solo
+-- Set by Match only on an isolated Solo Assault server.
+Config.SoloActive = false
+
 Config.Match = {
 	roundTime = GameData.match.roundTime,
+	inputLeaseSeconds = GameData.match.inputLeaseSeconds,
 	scoreLimit = GameData.match.scoreLimit,
 	teamSize = GameData.maps.Village.teamSize,
 	respawnSeconds = GameData.match.respawnSeconds,
@@ -49,6 +54,9 @@ export type VehicleStats = {
 	health: number,
 	speed: number,
 	mass: number,
+	muzzleReach: number,
+	muzzleHeight: number,
+	centerZ: number,
 	-- Hull footprint (studs): width across, length along, hull height. The original's
 	-- hull collider and shell hit box take the hull's measured bounds (hitboxes.rs).
 	width: number,
@@ -62,6 +70,7 @@ local BLURBS = {
 	Scout = "Fast and light",
 	Balanced = "All-rounder",
 	Heavy = "Slow, tough",
+	Humvee = "Hunter",
 }
 
 local function vehicle(id: string): VehicleStats
@@ -72,6 +81,9 @@ local function vehicle(id: string): VehicleStats
 		health = data.health,
 		speed = data.speed * M,
 		mass = data.mass,
+		muzzleReach = data.muzzleReach * M,
+		muzzleHeight = data.muzzleHeight * M,
+		centerZ = data.hull.centerZ * M,
 		width = data.hull.width * M,
 		length = data.hull.length * M,
 		height = data.hull.height * M,
@@ -79,11 +91,13 @@ local function vehicle(id: string): VehicleStats
 	}
 end
 
--- The port plays the three tanks; the Hunter Humvee is not ported yet.
+-- The Hunter belongs to Team Battle support bots only. VehicleOrder is the player menu.
+Config.Hunter = GameData.hunter
 Config.Vehicles = {
 	Scout = vehicle("Scout"),
 	Balanced = vehicle("Balanced"),
 	Heavy = vehicle("Heavy"),
+	Humvee = vehicle("Humvee"),
 }
 Config.VehicleOrder = { "Scout", "Balanced", "Heavy" }
 
@@ -94,6 +108,7 @@ export type WeaponStats = {
 	interval: number,
 	damage: number,
 	speed: number,
+	modelScale: number,
 	bounces: number,
 	color: Color3,
 	perCrate: number,
@@ -110,6 +125,7 @@ local function weapon(id: string): WeaponStats
 		interval = data.interval,
 		damage = data.damage,
 		speed = data.speed * M,
+		modelScale = data.modelScale,
 		bounces = data.bounces,
 		color = hex(data.color),
 		perCrate = data.perCrate,
@@ -117,15 +133,19 @@ local function weapon(id: string): WeaponStats
 	}
 end
 
--- The tanks' rounds; the Humvee's TOW missile is not ported yet.
+-- Only the five player rounds cycle through the ammunition strip.
 Config.AmmoOrder = { "Standard", "Spread", "Rocket", "Ricochet", "Piercing" }
 Config.Weapons = {} :: { [string]: WeaponStats }
 for _, id in Config.AmmoOrder do
 	Config.Weapons[id] = weapon(id)
 end
 
+Config.Weapons.Tow = weapon("Tow")
+
 local combat = GameData.combat
 Config.Combat = {
+	towTurnRate = combat.towTurnRate,
+	pathTolerance = combat.pathTolerance * M,
 	playerFireRateMultiplier = combat.playerFireRateMultiplier,
 	rapidReloadMultiplier = combat.rapidReloadMultiplier,
 	spreadAngle = combat.spreadAngle,
@@ -135,8 +155,15 @@ Config.Combat = {
 	rocketAccelerationSeconds = combat.rocketAccelerationSeconds,
 	minimumBlastDamageFraction = combat.minimumBlastDamageFraction,
 	blastImpulse = combat.blastImpulse * M,
-	-- The port's own: its rounds are rays swept level over the ground at this height,
-	-- drawn this thick.
+	minimumBlastDistance = combat.minimumBlastDistance * M,
+	coverBlastAllowance = combat.coverBlastAllowance,
+	contactsPerShot = combat.contactsPerShot,
+	contactTimeEpsilon = combat.contactTimeEpsilon,
+	muzzleClearance = combat.muzzleClearance * M,
+	bounceClearance = combat.bounceClearance * M,
+	shellHitRadius = GameData.structure.shellHitRadius * M,
+	-- Reference height for cover and the visual shell radius. Shots travel
+	-- at the selected vehicle's muzzle height.
 	shellHeight = 0.9 * M,
 	shellRadius = 0.12 * M,
 	interceptionRadius = combat.interceptionRadius * M,
@@ -158,8 +185,7 @@ Config.Mine = {
 	cooldownSeconds = mine.cooldownSeconds,
 	triggerRadius = mine.triggerRadius * M,
 	blastRadius = mine.blastRadius * M,
-	-- The port's own cap on a tank's live mines; the original has none.
-	perTank = 4,
+	radius = mine.radius * M,
 }
 
 export type PickupStats = {
@@ -235,6 +261,8 @@ end
 -- seconds and radians, as in crates/render/src/presentation/view_settings.rs `CAMERA`
 -- and `CAMERA_FEEL` and camera_rig.rs; Camera.luau converts with M.
 Config.Camera = {
+	aimPlaneHeight = GameData.camera.aimPlaneHeight * M,
+	reticleHeight = GameData.camera.reticleHeight * M,
 	-- Vertical field of view in degrees (`CAMERA.field_of_view`; the original's
 	-- PerspectiveCamera takes it as fov_y, like Roblox's Camera.FieldOfView).
 	fieldOfView = GameData.camera.fieldOfView,
@@ -276,6 +304,7 @@ local VEHICLE_SCALE = {
 	Scout = GameData.vehicles.Scout.scale,
 	Balanced = GameData.vehicles.Balanced.scale,
 	Heavy = GameData.vehicles.Heavy.scale,
+	Humvee = GameData.vehicles.Humvee.scale,
 }
 Config.VehicleScale = VEHICLE_SCALE
 
@@ -345,5 +374,15 @@ Config.FirstPerson = {
 	fullSpeed = GameData.cameraFeel.fullSpeed,
 	swayRate = GameData.cameraFeel.swayRate,
 }
+
+-- app.rs starting_zoom: a phone needs more of the field, especially upright.
+local PHONE_ZOOM = 40
+
+function Config.startingZoom(phone: boolean, size: Vector2): number
+	if not phone then
+		return Config.Camera.zoom
+	end
+	return if size.Y > size.X then Config.Camera.maxZoom else PHONE_ZOOM
+end
 
 return Config

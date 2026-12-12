@@ -4,9 +4,9 @@
 -- (respawn.rs: who wrecked the tank, the countdown ring and the next tank) and the
 -- round's report.
 --
--- A Roblox server is one room its players share, as the original's multiplayer room: its
+-- In Team Battle, players share one room, as in the original's multiplayer game. Its
 -- longest-connected player hosts it, and the host's MAP and DIFFICULTY steer the room
--- (Match.pickMap, Match.setDifficulty). Other players see the host's choices fixed.
+-- (Match.pickMap, Match.setDifficulty). Solo Assault keeps those choices local until GO.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -15,6 +15,7 @@ local UserInputService = game:GetService("UserInputService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Catalog = require(Shared:WaitForChild("Catalog"))
 local Config = require(Shared:WaitForChild("Config"))
+local DeploymentPlan = require(Shared:WaitForChild("DeploymentPlan"))
 local Layout = require(Shared:WaitForChild("Layout"))
 local Net = require(Shared:WaitForChild("Net"))
 
@@ -22,6 +23,8 @@ local HudArt = require(script.Parent.HudArt)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudIcons = require(script.Parent.HudIcons)
 local HudKit = require(script.Parent.HudKit)
+local Phone = require(script.Parent.HudPhoneSetup)
+local Tablet = require(script.Parent.HudTabletSetup)
 local HudReport = require(script.Parent.HudReport)
 local HudSettings = require(script.Parent.HudSettings)
 local Parts = require(script.Parent.HudSetupParts)
@@ -47,15 +50,7 @@ local TANK_CARDS = {
 local KM_PER_HOUR = 3.6
 
 -- What wrecked a tank, as the respawn card names it (feedback.rs `damage_label`).
-local DAMAGE_LABELS = {
-	Standard = "Standard shell",
-	Spread = "Spread shot",
-	Rocket = "Rocket blast",
-	Ricochet = "Ricochet shell",
-	Piercing = "Piercing shell",
-	Mine = "Mine explosion",
-	Drum = "Exploding barrel",
-}
+local DAMAGE_LABELS = require(Shared:WaitForChild("BattleReport")).DAMAGE_LABELS
 
 local function hitPoints(id: string): number
 	return Config.Vehicles[id].health
@@ -90,7 +85,8 @@ local function vehicleCard(
 	position: Vector2,
 	size: Vector2,
 	id: string,
-	compact: boolean
+	compact: boolean,
+	weight: number?
 ): Card
 	local w, h = size.X, size.Y
 	local stats = Config.Vehicles[id]
@@ -118,12 +114,13 @@ local function vehicleCard(
 		HudKit.WHITE,
 		0
 	)
-	local padding = if compact then 10 else 14
+	local tall = not compact and not weight and h >= 185
+	local padding = if compact or weight then 10 else 14
 	HudKit.shadowed({
-		Position = UDim2.fromOffset(padding, 10),
-		Size = UDim2.fromOffset(w - 2 * padding, if compact then 24 else 28),
+		Position = UDim2.fromOffset(padding, if weight and h < 110 then 5 else 10),
+		Size = UDim2.fromOffset(w - 2 * padding, if weight then 20 else if compact then 24 else 28),
 		FontFace = HudKit.DISPLAY,
-		TextSize = if compact then 20 else 24,
+		TextSize = if weight then 17 else if compact then 20 else 24,
 		TextColor3 = HudKit.WHITE,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		Text = stats.name,
@@ -133,7 +130,10 @@ local function vehicleCard(
 	local classTag: Frame? = nil
 	local classDot: Frame? = nil
 	local classText: TextLabel? = nil
-	if compact then
+	local picture: Frame
+	if weight then
+		picture = Phone.showroom(frame, size, weight, card.color)
+	elseif compact then
 		nextPill = HudKit.rect(frame, w - 61, 10, 51, 19, HudKit.GOLD, 1, 4)
 		HudKit.label({
 			Size = UDim2.fromScale(1, 1),
@@ -145,10 +145,12 @@ local function vehicleCard(
 	else
 		-- The class tag, led by a dot in the class's colour.
 		local tag = create("Frame", {
-			AnchorPoint = Vector2.new(1, 0),
+			AnchorPoint = Vector2.new(if tall then 0 else 1, 0),
 			AutomaticSize = Enum.AutomaticSize.X,
 			BackgroundColor3 = HudKit.WHITE,
-			Position = UDim2.fromOffset(w - padding, 15),
+			Position = if tall
+				then UDim2.fromOffset(padding, 44)
+				else UDim2.fromOffset(w - padding, 15),
 			Size = UDim2.fromOffset(0, 19),
 			Parent = frame,
 		}, {
@@ -171,56 +173,60 @@ local function vehicleCard(
 		})
 		classTag = tag
 	end
-	-- The stage the tank stands on, under the name line.
-	local stage = if compact
-		then { x = 6, y = 31, w = w - 12, h = h - 31 - 40 }
-		else { x = w * 0.075, y = 73 - 48, w = w * 0.85, h = 96 }
-	-- The tank's soft ground shadow, as wide as the tank the card shows.
-	local scale = Parts.cardTankScale(id, compact) / 1.05
-	Parts.radial(
-		frame,
-		Vector2.new(stage.x + stage.w / 2, stage.y + stage.h * 0.88),
-		Vector2.new(stage.h * 1.2 * scale, stage.h * 0.16),
-		hex(0x020a14),
-		0.55,
-		nil,
-		1
-	)
-	local picture = Parts.tankPicture(frame, stage.x, stage.y, stage.w, stage.h)
-	-- Hull and speed as bars that fill by each tank's share of the best.
-	local specTop = h - 26 - 11
-	local half = (w - 2 * padding - 16) / 2
-	local thickness = if compact then 6 else 4
-	local rows = {
-		{
-			hitPoints(id) .. " HIT POINTS",
-			shareOfMost(id, hitPoints),
-			hex(0x6fc6ff),
-			hex(0xb8e4ff),
-		},
-		{ kmPerHour(id) .. " KM/H", shareOfMost(id, kmPerHour), HudKit.GOLD_HOT, HudKit.GOLD },
-	}
-	for index, row in rows do
-		local x = padding + (index - 1) * (half + 16)
-		local right = index == 2
-		HudKit.label({
-			Position = UDim2.fromOffset(x, specTop + 4),
-			Size = UDim2.fromOffset(half, 16),
-			TextSize = 11,
-			TextColor3 = hex(0xdbe9f6),
-			TextXAlignment = if right then Enum.TextXAlignment.Right else Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			Text = row[1],
-			Parent = frame,
-		})
-		local track = HudKit.rect(frame, x, specTop + 24, half, thickness, HudKit.WHITE, 0.1, 2)
-		create("Frame", {
-			AnchorPoint = Vector2.new(if right then 1 else 0, 0),
-			BackgroundColor3 = HudKit.WHITE,
-			Position = UDim2.fromScale(if right then 1 else 0, 0),
-			Size = UDim2.fromScale(row[2], 1),
-			Parent = track,
-		}, { HudKit.hgradient({ { 0, row[3] }, { 1, row[4] } }) })
+	if not weight then
+		-- The stage the tank stands on, under the name line.
+		local stage = if compact
+			then { x = 6, y = 31, w = w - 12, h = h - 31 - 40 }
+			else { x = w * 0.075, y = if tall then 58 else 25, w = w * 0.85, h = 96 }
+		-- The tank's soft ground shadow, as wide as the tank the card shows.
+		local scale = Parts.cardTankScale(id, compact) / 1.05
+		Parts.radial(
+			frame,
+			Vector2.new(stage.x + stage.w / 2, stage.y + stage.h * 0.88),
+			Vector2.new(stage.h * 1.2 * scale, stage.h * 0.16),
+			hex(0x020a14),
+			0.55,
+			nil,
+			1
+		)
+		picture = Parts.tankPicture(frame, stage.x, stage.y, stage.w, stage.h)
+		-- Hull and speed as bars that fill by each tank's share of the best.
+		local specTop = h - 26 - 11
+		local half = (w - 2 * padding - 16) / 2
+		local thickness = if compact then 6 else 4
+		local rows = {
+			{
+				hitPoints(id) .. " HIT POINTS",
+				shareOfMost(id, hitPoints),
+				hex(0x6fc6ff),
+				hex(0xb8e4ff),
+			},
+			{ kmPerHour(id) .. " KM/H", shareOfMost(id, kmPerHour), HudKit.GOLD_HOT, HudKit.GOLD },
+		}
+		for index, row in rows do
+			local x = padding + (index - 1) * (half + 16)
+			local right = index == 2
+			HudKit.label({
+				Position = UDim2.fromOffset(x, specTop + 4),
+				Size = UDim2.fromOffset(half, 16),
+				TextSize = 11,
+				TextColor3 = hex(0xdbe9f6),
+				TextXAlignment = if right
+					then Enum.TextXAlignment.Right
+					else Enum.TextXAlignment.Left,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				Text = row[1],
+				Parent = frame,
+			})
+			local track = HudKit.rect(frame, x, specTop + 24, half, thickness, HudKit.WHITE, 0.1, 2)
+			create("Frame", {
+				AnchorPoint = Vector2.new(if right then 1 else 0, 0),
+				BackgroundColor3 = HudKit.WHITE,
+				Position = UDim2.fromScale(if right then 1 else 0, 0),
+				Size = UDim2.fromScale(row[2], 1),
+				Parent = track,
+			}, { HudKit.hgradient({ { 0, row[3] }, { 1, row[4] } }) })
+		end
 	end
 	local ring = create("Frame", {
 		BackgroundTransparency = 1,
@@ -294,7 +300,10 @@ local function vehicleCard(
 				id,
 				team,
 				nil,
-				if compact then Parts.cardTankScale(id, true) else nil
+				if weight
+					then Parts.cardTankScale(id, true) * 1.1 / 1.05
+					elseif compact then Parts.cardTankScale(id, true)
+					else nil
 			)
 		end,
 	}
@@ -366,8 +375,9 @@ local KEY_HINT_GAP = 18
 local KEY_PADDING = 8
 local KEY_MIN_WIDTH = 24
 
-local function keyStrip(parent: Instance, center: Vector2)
-	local hints = if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local function keyStrip(parent: Instance, center: Vector2, touch: boolean?)
+	local hints = if touch
+			or (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled)
 		then TOUCH_STRIP
 		else KEY_STRIP
 	local strip = create("Frame", {
@@ -425,7 +435,7 @@ local function keyStrip(parent: Instance, center: Vector2)
 			})
 			local letter = HudKit.label({
 				AutomaticSize = Enum.AutomaticSize.X,
-				Size = UDim2.new(0, 0, 1, 0),
+				Size = UDim2.fromScale(0, 1),
 				TextSize = KEY_SIZE,
 				TextColor3 = HudKit.WHITE,
 				Text = key,
@@ -498,9 +508,13 @@ local function sheetGlass(parent: Instance, rect: Rect)
 	HudKit.rect(parent, rect.Min.X + 16, rect.Min.Y, w - 32, 1, HudKit.WHITE, 0.11)
 end
 
+export type SoloOptions = { mapId: string, difficulty: string }
+
 export type Setup = {
 	frame: Frame,
-	open: (boolean, string?, number) -> (),
+	open: (boolean, string?, number, SoloOptions?) -> (),
+	showError: (string) -> (),
+	layout: (Vector2, boolean, boolean) -> Vector2,
 	close: () -> (),
 	isOpen: () -> boolean,
 }
@@ -527,6 +541,7 @@ local LEFT_WIDTH = RIGHT_LEFT - 22 - INNER.Min.X
 -- What the room's state says Battle Setup shows: the map in play, the host's pending
 -- pick, the difficulty, who hosts and the score limit (Match publishes them).
 type Room = {
+	returning: boolean,
 	current: string,
 	picked: string,
 	difficulty: string,
@@ -542,6 +557,7 @@ local function room(): Room
 		return if value == nil then default else value
 	end
 	return {
+		returning = attribute("Solo", false),
 		current = attribute("MapId", Layout.order[1]),
 		picked = attribute("PickedMapId", ""),
 		difficulty = attribute("Difficulty", Config.BotDifficulty),
@@ -571,7 +587,7 @@ local function send(payload: { [string]: any })
 	Net.remote("Command"):FireServer(payload)
 end
 
-function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
+function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()): Setup
 	-- The dusk battlefield under the sheet (`backdrop::backdrop`).
 	local _, showBackdropWith = HudBackdrop.setup(parent :: GuiObject)
 	local frame = create("Frame", {
@@ -632,9 +648,15 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 		Parent = canvas,
 	})
 	local cards: { [string]: Card } = {}
+	local touchView: Phone.View? = nil
+	local firstPick = true
+	local previewTeam = 1
 	local chosen = Config.VehicleOrder[2]
 	local function choose(id: string)
 		chosen = id
+		if touchView then
+			touchView.selectTank(id)
+		end
 		for other, card in cards do
 			card.setSelected(other == id)
 		end
@@ -654,13 +676,12 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	end
 	choose(chosen)
 
-	-- The play tab over its panel. A Roblox server is one online room that everyone in
-	-- it shares, so the sheet keeps the multiplayer tab, open, naming the room.
+	-- The active play tab follows the battle format selected below.
 	Parts.tray(canvas, PANELS.Min.X, PANELS.Min.Y, PANELS.Width, PANELS.Height, true, false)
 	local tabWidth = (PANELS.Width - 6) / 2
-	local setTabLine = Parts.playTab(canvas, PANELS.Min.X, 135, tabWidth, 60, true, "MULTIPLAYER")
+	local setTabLine = Parts.playTab(canvas, PANELS.Min.X, 135, tabWidth, 60)
 
-	-- MAP over the panel's width: the host's pick plays next; others see it fixed.
+	-- MAP across the panel. In Team Battle, guests see the host's pick fixed.
 	local mapNote = Parts.sectionLabel(canvas, Vector2.new(INNER.Min.X, 208), "MAP")
 	Parts.well(canvas, INNER.Min.X, 235, INNER.Width, 82)
 	local mapRow = create("Frame", {
@@ -674,6 +695,53 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	local pendingMap: string? = nil
 	local pendingDifficulty: string? = nil
 	local refresh: () -> () = function() end
+	local solo = false
+	local draft: SoloOptions? = nil
+	local message: string? = nil
+
+	local phoneLayout = false
+
+	local function pickMode(single: boolean)
+		if not firstPick or solo == single then
+			return
+		end
+		if single and not draft then
+			local state = room()
+			draft = DeploymentPlan.soloDraft(
+				pendingMap or (if state.picked ~= "" then state.picked else state.current),
+				phoneLayout
+			)
+		end
+		solo = single
+		message = nil
+		refresh()
+	end
+
+	local function pickMap(id: string)
+		if solo then
+			if draft and table.find(Layout.order, id) then
+				draft.mapId = id
+				refresh()
+			end
+		elseif not room().returning and room().hostId == player.UserId then
+			pendingMap = id
+			send({ kind = "map", id = id })
+			refresh()
+		end
+	end
+
+	local function pickDifficulty(id: string)
+		if solo then
+			if draft then
+				draft.difficulty = id
+				refresh()
+			end
+		elseif not room().returning and room().hostId == player.UserId then
+			pendingDifficulty = id
+			send({ kind = "difficulty", value = id })
+			refresh()
+		end
+	end
 
 	local function buildMaps()
 		for _, child in mapRow:GetChildren() do
@@ -697,11 +765,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 				info.extra
 			)
 			view.button.Activated:Connect(function()
-				if room().hostId == player.UserId then
-					pendingMap = id
-					send({ kind = "map", id = id })
-					refresh()
-				end
+				pickMap(id)
 			end)
 			mapCards[id] = view
 		end
@@ -721,6 +785,11 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			format.name,
 			format.id == "Team"
 		)
+		local button = posters[index].button
+		button.Name = format.name
+		button.Activated:Connect(function()
+			pickMode(format.id == "Solo")
+		end)
 	end
 
 	-- DIFFICULTY, and GO under it.
@@ -737,11 +806,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			option.detail
 		)
 		segment.button.Activated:Connect(function()
-			if room().hostId == player.UserId then
-				pendingDifficulty = option.id
-				send({ kind = "difficulty", value = option.id })
-				refresh()
-			end
+			pickDifficulty(option.id)
 		end)
 		segments[option.id] = segment
 	end
@@ -770,12 +835,31 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	-- The room's state into the sheet: the tab's line, who picks, the maps and the level.
 	refresh = function()
 		local state = room()
-		local isHost = state.hostId == player.UserId
+		local isHost = not state.returning and state.hostId == player.UserId
 		local players = #Players:GetPlayers()
 		setTabLine(
-			string.format("Online room · %d player%s", players, if players == 1 then "" else "s")
+			solo,
+			if solo
+				then "Solo Assault"
+				else string.format(
+					"Online room · %d player%s",
+					players,
+					if players == 1 then "" else "s"
+				)
 		)
-		if isHost then
+		mapNote.TextColor3 = if message then hex(0xffafb2) else hex(0xd3e7f5)
+		if message then
+			mapNote.Text = message
+			difficultyNote.Text = ""
+		elseif solo then
+			mapNote.Text = if workspace:GetAttribute("ExtraLevels")
+				then "Standard maps only"
+				else ""
+			difficultyNote.Text = ""
+		elseif state.returning then
+			mapNote.Text = "Join a public room · the host picks the map"
+			difficultyNote.Text = "The host’s pick"
+		elseif isHost then
 			mapNote.Text = "You host this room · your pick plays next"
 			difficultyNote.Text = ""
 		else
@@ -789,41 +873,60 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 		then
 			pendingMap = nil
 		end
-		local nextMap = pendingMap or (if state.picked ~= "" then state.picked else state.current)
-		for id, card in mapCards do
-			card.set({
-				chosen = isHost and id == nextMap,
-				fixed = not isHost and id == nextMap,
-				outOfPlay = not isHost and id ~= nextMap,
-				inPlay = id == state.current,
-				enabled = isHost,
-			})
-		end
-		local map = Layout.maps[state.current]
-		local teamSize = if map then map.rules.teamSize else Config.Match.teamSize
-		for index, format in Catalog.BATTLE_FORMATS do
-			local team = format.id == "Team"
-			posters[index].set(
-				team,
-				team,
-				if team
-					then string.format(format.detail, teamSize, teamSize, state.scoreLimit)
-					else Catalog.SOLO_UNAVAILABLE
-			)
-		end
 		if pendingDifficulty == state.difficulty then
 			pendingDifficulty = nil
 		end
-		local level = pendingDifficulty or state.difficulty
+		local localPick = if solo then draft else nil
+		local map = Layout.maps[state.current]
+		local teamSize = if map then map.rules.teamSize else Config.Match.teamSize
+		local choices: Parts.Choices = {
+			mapNote = mapNote.Text,
+			teamDetail = string.format(
+				Catalog.BATTLE_FORMATS[1].detail,
+				teamSize,
+				teamSize,
+				state.scoreLimit
+			),
+			first = firstPick,
+			solo = solo,
+			canPick = solo or isHost,
+			current = state.current,
+			picked = if localPick
+				then localPick.mapId
+				else pendingMap or (if state.picked ~= "" then state.picked else state.current),
+			difficulty = if localPick
+				then localPick.difficulty
+				else pendingDifficulty or state.difficulty,
+			message = message,
+		}
+		for id, card in mapCards do
+			card.set(Parts.mapState(id, Layout.maps[id].extra, choices))
+		end
+		for index, format in Catalog.BATTLE_FORMATS do
+			local team = format.id == "Team"
+			local selected = (format.id == "Solo") == solo
+			local poster = posters[index]
+			poster.frame.Visible = firstPick or selected
+			poster.frame.Position = UDim2.fromOffset(
+				if firstPick
+					then INNER.Min.X + 5 + (index - 1) * (posterWidth + 6)
+					else INNER.Min.X + (LEFT_WIDTH - posterWidth) / 2,
+				362
+			)
+			poster.set(selected, firstPick, if team then choices.teamDetail else format.detail)
+		end
+		if touchView then
+			touchView.update(choices)
+		end
 		for id, segment in segments do
-			segment.set(id == level, isHost)
+			segment.set(id == choices.difficulty, choices.canPick)
 		end
 	end
 	refresh()
 	task.spawn(function()
 		local match = ReplicatedStorage:WaitForChild("Match", math.huge)
 		for _, name in
-			{ "MapId", "PickedMapId", "Difficulty", "HostUserId", "HostName", "ScoreLimit" }
+			{ "MapId", "PickedMapId", "Difficulty", "HostUserId", "HostName", "ScoreLimit", "Solo" }
 		do
 			match:GetAttributeChangedSignal(name):Connect(refresh)
 		end
@@ -833,24 +936,106 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 	Players.PlayerRemoving:Connect(function()
 		task.defer(refresh)
 	end)
-	workspace:GetAttributeChangedSignal("ExtraLevels"):Connect(function()
-		buildMaps()
-		refresh()
-	end)
-
 	local opened = 0
 	local function close()
 		frame.Visible = false
 		settings.close()
 	end
-	go.Activated:Connect(function()
+	local function deploy()
+		if not frame.Visible then
+			return
+		end
 		close()
-		onDeploy(chosen)
+		message = nil
+		onDeploy(chosen, if solo and draft then table.clone(draft) else nil)
+	end
+	go.Activated:Connect(deploy)
+	local orientation: boolean? = nil
+	local tablet = false
+	local function layout(size: Vector2, small: boolean, touch: boolean): Vector2
+		phoneLayout = small
+		local stacked = touch and not small and size.X < 1240
+		canvas.Visible = not (small or stacked)
+		if touchView then
+			touchView.frame.Visible = not canvas.Visible
+		end
+		if canvas.Visible then
+			return SETUP_SIZE
+		end
+		local upright = size.Y > size.X
+		if not touchView or orientation ~= upright or tablet ~= stacked then
+			if touchView then
+				touchView.frame:Destroy()
+			end
+			orientation = upright
+			tablet = stacked
+			local actions: Phone.Actions = {
+				choose = choose,
+				mode = pickMode,
+				map = pickMap,
+				difficulty = pickDifficulty,
+				deploy = deploy,
+				settings = function()
+					settings.open()
+				end,
+			}
+			if stacked then
+				touchView = Tablet.build(
+					frame,
+					upright,
+					offeredMaps(),
+					actions,
+					vehicleCard,
+					sheetGlass,
+					logo,
+					function(holder, position)
+						keyStrip(holder, position, true)
+					end
+				)
+			else
+				touchView = Phone.build(
+					frame,
+					upright,
+					offeredMaps(),
+					actions,
+					vehicleCard,
+					sheetGlass,
+					logo
+				)
+			end
+			touchView.selectTank(chosen)
+			touchView.refresh(previewTeam)
+			refresh()
+		end
+		local bounds = touchView.frame.Size
+		return Vector2.new(bounds.X.Offset, bounds.Y.Offset)
+	end
+	workspace:GetAttributeChangedSignal("ExtraLevels"):Connect(function()
+		buildMaps()
+		orientation = nil
+		if touchView then
+			local size = (parent :: GuiObject).AbsoluteSize
+			local bounds =
+				layout(size, touchView.frame.Visible and not tablet, touchView.frame.Visible)
+			local scale = frame:FindFirstChildOfClass("UIScale")
+			if scale and not canvas.Visible then
+				scale.Scale = math.min(size.X / bounds.X, size.Y / bounds.Y)
+			end
+		end
+		refresh()
 	end)
 	local sheet: Setup
 	sheet = {
 		frame = frame,
-		open = function(first: boolean, current: string?, team: number)
+		layout = layout,
+		open = function(first: boolean, current: string?, team: number, options: SoloOptions?)
+			firstPick = first
+			message = nil
+			solo = options ~= nil
+			if options then
+				draft = DeploymentPlan.soloDraft(options.mapId, phoneLayout, options.difficulty)
+			end
+			previewTeam = team
 			if current and cards[current] then
 				choose(current)
 			end
@@ -863,7 +1048,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 			local this = opened
 			task.spawn(function()
 				for _ = 1, PREVIEW_TRIES do
-					local complete = true
+					local complete = if touchView then touchView.refresh(team) else true
 					for _, card in cards do
 						complete = card.refresh(team) and complete
 					end
@@ -876,6 +1061,11 @@ function HudMenus.setup(parent: Instance, onDeploy: (string) -> ()): Setup
 					task.wait(PREVIEW_RETRY_SECONDS)
 				end
 			end)
+		end,
+		showError = function(reason: string)
+			message = reason
+			refresh()
+			frame.Visible = true
 		end,
 		close = close,
 		isOpen = function()

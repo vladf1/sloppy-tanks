@@ -7,10 +7,13 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
+local Contacts = require(Shared.Contacts)
 local Net = require(Shared.Net)
 local TankModel = require(Shared.TankModel)
+local Tow = require(Shared.Tow)
 
 local Arena = require(script.Parent.Arena)
+local HouseCollapse = require(script.Parent.HouseCollapse)
 local MovableCover = require(script.Parent.MovableCover)
 local Tanks = require(script.Parent.Tanks)
 local TimberWall = require(script.Parent.TimberWall)
@@ -21,14 +24,18 @@ local ShotEvent = Net.remote("Shot")
 local ShotUpdate = Net.remote("ShotUpdate")
 local ShotEnd = Net.remote("ShotEnd")
 local Effect = Net.remote("Effect")
-local Knockback = Net.remote("Knockback")
 
 local Weapons = {}
+-- Bots installs the Hunter's withdrawal here to avoid a circular require.
+Weapons.onTowFired = nil :: ((Tanks.Tank) -> ())?
 
 type Shot = {
 	id: number,
 	owner: Tanks.Tank,
 	ownerLife: number,
+	target: Tanks.Tank?,
+	targetLife: number?,
+	path: Tow.Path?,
 	team: number,
 	weapon: string,
 	position: Vector3,
@@ -37,8 +44,9 @@ type Shot = {
 	bounces: number,
 	pierce: number,
 	age: number,
+	fresh: boolean,
 	ignoreOwner: boolean,
-	pierced: { [Instance]: boolean },
+	piercedShot: number?,
 	laserChecked: { [number]: boolean }, -- tank ids whose laser already took its chance
 	directHit: boolean, -- counted as a direct hit for the battle report
 }
@@ -58,35 +66,21 @@ type Mine = {
 local shots: { Shot } = {}
 local mines: { Mine } = {}
 local nextShotId = 0
-local MAX_CONTACTS_PER_STEP = 8
-local CONTACT_CLEARANCE = 0.05
-
-local params = RaycastParams.new()
-params.FilterType = Enum.RaycastFilterType.Include
-params.IgnoreWater = true
 local coverOnlyParams = RaycastParams.new()
 coverOnlyParams.FilterType = Enum.RaycastFilterType.Include
 coverOnlyParams.IgnoreWater = true
 local filterCover: Instance? = nil
-local filterTanks: Instance? = nil
-
 local function refreshFilter()
-	if Arena.coverFolder == filterCover and Tanks.folder == filterTanks then
-		return
+	if filterCover ~= Arena.coverFolder then
+		filterCover = Arena.coverFolder
+		coverOnlyParams.FilterDescendantsInstances = if filterCover then { filterCover } else {}
 	end
-	filterCover = Arena.coverFolder
-	filterTanks = Tanks.folder
-	local include = {}
-	if filterCover then
-		table.insert(include, filterCover)
-		coverOnlyParams.FilterDescendantsInstances = { filterCover }
-	else
-		coverOnlyParams.FilterDescendantsInstances = {}
-	end
-	if filterTanks then
-		table.insert(include, filterTanks)
-	end
-	params.FilterDescendantsInstances = include
+end
+
+local function removeMine(index: number): Mine
+	local mine = table.remove(mines, index) :: Mine
+	mine.part:Destroy()
+	return mine
 end
 
 -- Blast damage falls off with distance, but never below a quarter inside the radius.
@@ -105,11 +99,29 @@ function Weapons.blast(
 		radius = radius,
 		weapon = weapon,
 	})
-	-- Ordnance from an old life must not credit the tank's replacement.
-	local credited = owner
-	if owner and ownerLife and owner.life ~= ownerLife then
-		credited = nil
+	-- damage.rs removes the whole group before recursing. A chain keeps
+	-- its initiator (including life), even through another player's mine.
+	local chained = nil
+	for i = #mines, 1, -1 do
+		if ((mines[i].position - position) * Vector3.new(1, 0, 1)).Magnitude < radius then
+			chained = chained or {}
+			table.insert(chained, removeMine(i))
+		end
 	end
+	if chained then
+		for i = #chained, 1, -1 do
+			local mine = chained[i]
+			Weapons.blast(
+				mine.position,
+				Config.Mine.blastRadius,
+				mine.damage,
+				owner,
+				"Mine",
+				ownerLife
+			)
+		end
+	end
+	local cause = { owner = owner, ownerLife = ownerLife, weapon = weapon }
 	for _, tank in Tanks.list do
 		local at = tank.alive and Tanks.position(tank)
 		if at then
@@ -119,26 +131,17 @@ function Weapons.blast(
 				local factor = math.max(Combat.minimumBlastDamageFraction, 1 - distance / radius)
 				local ally = owner and tank ~= owner and tank.team == owner.team
 				if not ally then
-					Tanks.damage(tank, damage * factor, credited, weapon, position)
-					local hull = tank.model and tank.model.PrimaryPart
-					if hull and tank.alive then
-						local push = if distance > 0.1 then flat.Unit else Vector3.new(0, 0, 1)
-						local velocityChange = push * Combat.blastImpulse * factor
-						if tank.player then
-							-- A player's client owns its hull's physics, where a server impulse
-							-- does nothing: the owner applies the push.
-							Knockback:FireClient(tank.player, velocityChange)
-						else
-							hull:ApplyImpulse(velocityChange * hull.AssemblyMass)
-						end
-					end
+					Tanks.damage(tank, damage * factor, owner, weapon, -flat, ownerLife)
+					Tanks.push(
+						tank,
+						Contacts.push(flat, factor, Config.Vehicles[tank.vehicle].mass)
+					)
 				end
 			end
 		end
 	end
-	-- Buildings take the original's structure blast (Buildings.blastDamage); other cover
-	-- inside the blast takes the same falloff as tanks. A broken drum chains its own blast.
-	Arena.blastBuildings(position, weapon, damage, { owner = credited, weapon = weapon })
+	-- Plain cover in reach takes full damage. Structures have their own falloff.
+	Arena.blastBuildings(position, weapon, damage, cause)
 	MovableCover.blast(position, radius, damage)
 	for _, cover in Arena.covers do
 		if
@@ -147,52 +150,32 @@ function Weapons.blast(
 			and not Buildings.levelling(cover.def)
 			and cover.def.kind ~= "Timber"
 		then
-			local footprint = math.max(cover.def.w, cover.def.d) * M * 0.35
+			local footprint = math.max(cover.def.w, cover.def.d) * M * Combat.coverBlastAllowance
 			local distance = ((cover.position - position) * Vector3.new(1, 0, 1)).Magnitude
-			if distance <= radius + footprint then
-				local factor = math.max(
-					Combat.minimumBlastDamageFraction,
-					1 - math.max(0, distance - footprint) / radius
-				)
-				Arena.damage(
-					cover,
-					damage * factor,
-					position,
-					{ owner = credited, weapon = weapon }
-				)
+			if distance < radius + footprint then
+				-- Trees and cargo still approximate the structure wave with falloff.
+				local factor = if Buildings.isStructure(cover.def.kind)
+					then math.max(
+						Combat.minimumBlastDamageFraction,
+						1 - math.max(0, distance - footprint) / radius
+					)
+					else 1
+				Arena.damage(cover, damage * factor, position, cause)
 			end
-		end
-	end
-	-- Mines caught in a blast go off too.
-	for i = #mines, 1, -1 do
-		local mine = mines[i]
-		if ((mine.position - position) * Vector3.new(1, 0, 1)).Magnitude < radius then
-			table.remove(mines, i)
-			mine.part:Destroy()
-			task.defer(
-				Weapons.blast,
-				mine.position,
-				Config.Mine.blastRadius,
-				mine.damage,
-				mine.owner,
-				"Mine",
-				mine.ownerLife
-			)
 		end
 	end
 end
 
 Arena.onDrumExploded = function(_cover, position, cause)
+	-- Arena marks a drum dead before invoking us. Resolve it before the next contact.
 	local owner = cause and cause.owner
-	-- Defer so a chain of drums resolves one blast at a time, each exactly once.
-	task.defer(
-		Weapons.blast,
+	Weapons.blast(
 		position,
 		Combat.drumBlastRadius,
 		Combat.drumDamage,
 		owner,
 		"Drum",
-		owner and owner.life
+		cause and cause.ownerLife
 	)
 end
 
@@ -207,30 +190,76 @@ local function fireInterval(tank: Tanks.Tank, weapon: string): number
 	return interval / rate
 end
 
+-- ai.rs friendly_blocks_shot and weapons.rs probe the same current hulls.
+-- Return the unobstructed distance and the tank that ends the lane, if any.
+function Weapons.firstHull(
+	tank: Tanks.Tank,
+	origin: Vector3,
+	direction: Vector3,
+	distance: number
+): (number, Tanks.Tank?)
+	local first: Tanks.Tank? = nil
+	for _, candidate in Tanks.list do
+		local body = candidate ~= tank
+			and candidate.alive
+			and candidate.model
+			and candidate.model.PrimaryPart
+		if body then
+			local forward = (body.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
+			local hit = Contacts.hull(
+				origin - body.Position,
+				direction,
+				forward,
+				Config.Vehicles[candidate.vehicle],
+				distance
+			)
+			if hit then
+				distance = hit
+				first = candidate
+			end
+		end
+	end
+	return distance, first
+end
+
 function Weapons.fire(tank: Tanks.Tank): boolean
 	local model = tank.model
 	if not tank.alive or not model or tank.cooldown > 0 then
 		return false
 	end
 	local weapon = Tanks.equipped(tank)
+	-- A Hunter may remember an enemy behind cover. Reject that stale request
+	-- before spending a cooldown or changing any other gameplay state.
+	local target: Tanks.Tank? = nil
+	if weapon == "Tow" then
+		target = tank.brain and tank.brain.target
+		if not target or not Tow.valid(tank.team, target, nil) then
+			return false
+		end
+		local at = Tanks.position(target)
+		if not at or not Tanks.visible((model.PrimaryPart :: BasePart).Position, at) then
+			return false
+		end
+	end
 	local stats = Config.Weapons[weapon]
 	tank.cooldown = fireInterval(tank, weapon)
 	tank.protection = 0
 	tank.lastCombat = os.clock()
 	local hull = model.PrimaryPart :: BasePart
-	local origin = Vector3.new(hull.Position.X, Combat.shellHeight, hull.Position.Z)
+	local vehicle = Config.Vehicles[tank.vehicle]
+	local origin = Vector3.new(hull.Position.X, vehicle.muzzleHeight, hull.Position.Z)
 	local muzzle = TankModel.muzzle(model, tank.aim)
 	local direction = Vector3.new(math.sin(tank.aim), 0, math.cos(tank.aim))
-	-- Trace from the hull's centre to the muzzle so a barrel poking into cover cannot
-	-- shoot through it.
-	local reach = ((muzzle - hull.Position) * Vector3.new(1, 0, 1)).Magnitude
+	-- weapons.rs traces to the combat muzzle. The visible muzzle can be
+	-- farther away, and another tank can be closer than either one.
 	refreshFilter()
-	local blocked = if filterCover
-		then workspace:Raycast(origin, direction * reach, coverOnlyParams)
-		else nil
-	local spawnDistance = if blocked
-		then math.max(0, blocked.Distance - CONTACT_CLEARANCE)
-		else reach
+	local reach = vehicle.muzzleReach
+	local blocked = workspace:Raycast(origin, direction * reach, coverOnlyParams)
+	local spawnDistance = if blocked then blocked.Distance else reach
+	spawnDistance = Weapons.firstHull(tank, origin, direction, spawnDistance)
+	if spawnDistance < reach then
+		spawnDistance = math.max(0, spawnDistance - Combat.muzzleClearance)
+	end
 	local rank = Config.rankFor(tank.xp)
 	-- A bot's difficulty scales what it deals to tanks, in Tanks.damage, not to cover.
 	local damage = stats.damage * rank.damage
@@ -241,20 +270,25 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 		local angle = tank.aim + offset
 		local velocity = Vector3.new(math.sin(angle), 0, math.cos(angle)) * stats.speed
 		nextShotId += 1
+		local position = origin + direction * spawnDistance
 		local shot: Shot = {
 			id = nextShotId,
 			owner = tank,
 			ownerLife = tank.life,
 			team = tank.team,
 			weapon = weapon,
-			position = origin + direction * spawnDistance,
+			position = position,
+			target = target,
+			targetLife = if target then target.life else nil,
+			path = if target then { position = position, velocity = velocity, age = 0 } else nil,
 			velocity = velocity,
 			damage = damage,
 			bounces = stats.bounces,
 			pierce = if weapon == "Piercing" then 1 else 0,
 			age = 0,
+			fresh = true,
 			ignoreOwner = true,
-			pierced = {},
+			piercedShot = nil,
 			laserChecked = {},
 			directHit = false,
 		}
@@ -267,12 +301,17 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 			weapon = weapon,
 			team = tank.team,
 			shooter = tank.id,
+			sidePellet = if offset ~= 0 then true else nil,
 			-- Where the server had the barrel's tip: each client measures from it to the
 			-- tip it draws, to launch the round from there.
 			muzzle = muzzle,
 		})
 	end
-	if weapon ~= "Standard" then
+	if weapon == "Tow" then
+		if tank.isBot and Weapons.onTowFired then
+			Weapons.onTowFired(tank)
+		end
+	elseif weapon ~= "Standard" then
 		tank.ammo[weapon] = math.max(0, (tank.ammo[weapon] or 0) - 1)
 		if tank.ammo[weapon] <= 0 then
 			tank.selected = "Standard"
@@ -290,17 +329,6 @@ function Weapons.placeMine(tank: Tanks.Tank): boolean
 	end
 	tank.mineCooldown = Config.Mine.cooldownSeconds
 	tank.lastCombat = os.clock()
-	-- Each tank keeps a few mines on the field; the oldest goes when it lays another.
-	local owned = 0
-	for i = #mines, 1, -1 do
-		if mines[i].owner == tank then
-			owned += 1
-			if owned >= Config.Mine.perTank then
-				mines[i].part:Destroy()
-				table.remove(mines, i)
-			end
-		end
-	end
 	local rank = Config.rankFor(tank.xp)
 	local part = Instance.new("Part")
 	part.Name = "Mine"
@@ -341,12 +369,18 @@ function Weapons.placeMine(tank: Tanks.Tank): boolean
 	return true
 end
 
-local function endShot(index: number, position: Vector3, how: string)
+local function endShot(index: number, position: Vector3, how: string, radius: number?)
 	local shot = shots[index]
 	table.remove(shots, index)
-	ShotEnd:FireAllClients({ id = shot.id, position = position, how = how, weapon = shot.weapon })
+	ShotEnd:FireAllClients({
+		id = shot.id,
+		position = position,
+		how = how,
+		weapon = shot.weapon,
+		radius = radius,
+	})
 	-- An expired or zapped rocket vanishes without a blast.
-	if shot.weapon == "Rocket" and how ~= "expired" and how ~= "zapped" then
+	if shot.weapon == "Rocket" and how == "hit" then
 		Weapons.blast(
 			position,
 			Combat.rocketBlastRadius,
@@ -356,13 +390,6 @@ local function endShot(index: number, position: Vector3, how: string)
 			shot.ownerLife
 		)
 	end
-end
-
-local function credit(shot: Shot): Tanks.Tank?
-	if shot.owner.life == shot.ownerLife then
-		return shot.owner
-	end
-	return nil
 end
 
 -- Reflect a round off a surface in the ground plane.
@@ -389,73 +416,65 @@ local function strikeTimber(
 	local along = Vector3.new(shot.velocity.X, 0, shot.velocity.Z)
 	along = if along.Magnitude > 1e-6 then along.Unit else Vector3.new(0, 0, -1)
 	if shot.weapon == "Rocket" then
-		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along)
+		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along, shot)
 		return "stop", nil
 	elseif shot.weapon == "Piercing" then
-		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along)
+		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along, shot)
 		return "pass", nil
 	end
-	local broke = Arena.strikeTimber(wall, index, shot.damage, false, result.Position, along)
+	local broke = Arena.strikeTimber(wall, index, shot.damage, false, result.Position, along, shot)
 	local burst = if broke
 		then result.Position + along * Config.Structure.fuseDistance * M
 		else result.Position
-	Arena.timberBurst(burst, shot.damage)
+	Arena.timberBurst(burst, shot.damage, shot)
 	return "stop", burst
 end
 
--- A round meeting a timber wall's fallen member lying in its path (`lying`, a cast of
--- its low reach): a rocket goes off where it ends, an armour-piercing round knocks the
--- member aside and stops, and the rest burst on it. Returns where the round ended.
-local function strikeLying(shot: Shot, lying: RaycastResult): Vector3
+-- Returns whether the shot flew on through a shattered post.
+local function strikeLying(shot: Shot, lying: RaycastResult): boolean
 	local point = lying.Position
+	TimberWall.impact(lying.Instance, point)
 	if shot.weapon == "Piercing" then
-		TimberWall.throwLying(lying.Instance, shot.damage, point)
+		return TimberWall.pierceLying(lying.Instance, shot.damage, point)
 	elseif shot.weapon ~= "Rocket" then
-		Arena.timberBurst(point, shot.damage)
+		Arena.timberBurst(point, shot.damage, shot)
 	end
-	return point
+	return false
 end
 
--- Resolve one contact. Returns "stop", "bounce" or "pass", and where a stopped round
--- ended when not where it met the part.
-local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
-	local hitTank = Tanks.ofPart(result.Instance)
-	if hitTank then
-		if not hitTank.alive then
-			return "pass"
-		end
-		if
-			(hitTank == shot.owner and shot.ignoreOwner) or shot.pierced[hitTank.model :: Instance]
-		then
-			return "pass"
-		end
-		if hitTank.team == shot.team and hitTank ~= shot.owner then
-			-- Allies block the lane without losing hull or shield.
-			return "stop"
-		end
-		-- A round's first contact with an unprotected enemy is a direct hit for the report
-		-- (projectiles.rs `recap_hit`), whatever it does then.
-		if
-			not shot.directHit
-			and hitTank.team ~= shot.team
-			and hitTank.protection <= 0
-			and table.find(Tanks.list, shot.owner)
-		then
-			shot.directHit = true
-			shot.owner.directHits += 1
-		end
-		-- The model as hit: a killing round wrecks the tank, which clears `hitTank.model`.
-		local hitModel = hitTank.model :: Instance
-		if shot.weapon ~= "Rocket" then
-			Tanks.damage(hitTank, shot.damage, credit(shot), shot.weapon, result.Position)
-		end
-		if shot.pierce > 0 then
-			shot.pierce -= 1
-			shot.pierced[hitModel] = true
-			return "pass"
-		end
-		return "stop"
+-- projectiles.rs Contact::Tank. Piercing crosses structures and one
+-- opposing shot, but even an allied hull stops it. A returning bounce
+-- cannot hurt its owner. Rockets still burst at a friendly contact.
+local function hitHull(shot: Shot, hitTank: Tanks.Tank)
+	if hitTank.team == shot.team then
+		return
 	end
+	-- A round's first contact with an unprotected enemy is a direct hit for the report
+	-- (projectiles.rs `recap_hit`), whatever it does then.
+	if
+		not shot.directHit
+		and hitTank.team ~= shot.team
+		and hitTank.protection <= 0
+		and table.find(Tanks.list, shot.owner)
+	then
+		shot.directHit = true
+		shot.owner.directHits += 1
+	end
+	if shot.weapon ~= "Rocket" then
+		-- projectiles.rs Contact::Tank puts the source a metre back along the
+		-- last leg, even for an off-centre hit or a shot that bounced.
+		Tanks.damage(
+			hitTank,
+			shot.damage,
+			shot.owner,
+			shot.weapon,
+			-shot.velocity.Unit * M,
+			shot.ownerLife
+		)
+	end
+end
+
+local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
 	local _, wall, member = Arena.timberMember(result.Instance)
 	if wall and member then
 		return strikeTimber(shot, result, wall, member)
@@ -471,22 +490,18 @@ local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
 		-- standard shell does.
 		local structure = destructible and Buildings.isStructure(cover.def.kind)
 		if destructible and shot.weapon ~= "Rocket" then
-			local broke = Arena.damage(
+			Arena.damage(
 				cover,
 				Buildings.hitDamage(cover.def, shot.weapon, shot.damage),
 				result.Position,
-				{ owner = credit(shot), weapon = shot.weapon }
+				shot
 			)
-			if broke and shot.weapon == "Piercing" then
-				return "pass"
-			end
 		end
 		if structure then
 			return if shot.weapon == "Piercing" then "pass" else "stop"
 		end
-		if shot.pierce > 0 and destructible then
-			shot.pierce -= 1
-			return "pass"
+		if not cover.alive then
+			return "stop"
 		end
 		if shot.bounces > 0 and shot.weapon ~= "Rocket" then
 			shot.bounces -= 1
@@ -498,281 +513,371 @@ local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
 	end
 	-- A fallen house's stubs of wall stop a shell, as the original's do.
 	if result.Instance:GetAttribute("Ruin") then
+		local house = HouseCollapse.breakSill(result.Instance, result.Position)
+		if house and Arena.onFootprintChanged then
+			Arena.onFootprintChanged(house)
+		end
 		return "stop"
 	end
 	return "pass"
 end
 
--- Cover between a laser and a round shields the round (laser_defense.rs `visible`).
-local laserParams = RaycastParams.new()
-laserParams.FilterType = Enum.RaycastFilterType.Include
-laserParams.IgnoreWater = true
-
 local laserRandom = Random.new()
 
--- When, within the next `dt`, an enemy laser first gets a clear chance at this round:
--- its relative motion must bring it inside the laser's range, inbound and within the
--- threat radius, at a moment the laser has recharged. Returns the tank and that time.
-local function laserChance(shot: Shot, dt: number): (Tanks.Tank?, number)
-	local settings = Config.LaserDefense
-	local now = os.clock()
+-- A Hunter turning away after firing, changing targets or dying cannot redirect a
+-- projectile. Only the original mark steers it, until that life ends.
+local function updatePath(shot: Shot, path: Tow.Path, dt: number)
+	local target = shot.target
+	if target then
+		local at = if Tow.valid(shot.team, target, shot.targetLife)
+			then Tanks.position(target)
+			else nil
+		if at then
+			shot.velocity = Tow.turn(shot.velocity, at - shot.position, dt)
+		else
+			shot.target = nil
+			shot.targetLife = nil
+		end
+	end
+	-- Keep checking after losing the mark. Even a very small final turn may
+	-- eventually leave the last straight path that clients are drawing.
+	if Tow.changePath(path, shot.position, shot.velocity, shot.age, dt) then
+		ShotUpdate:FireAllClients({
+			id = shot.id,
+			position = shot.position,
+			velocity = shot.velocity,
+			age = shot.age,
+		})
+	end
+end
+
+-- Each step uses the hull's actual replicated displacement, including motion
+-- between two client updates. Never join a wreck to its replacement.
+type Hull = { tank: Tanks.Tank, at: Vector3, velocity: Vector3, forward: Vector3 }
+local hulls: { Hull } = {}
+local function snapshot(dt: number): number
+	local count, defenses = 0, 0
 	for _, tank in Tanks.list do
-		if
-			not tank.alive
-			or tank.laser <= 0
-			or tank.team == shot.team
-			or shot.laserChecked[tank.id]
-		then
-			continue
+		local body = tank.alive and tank.model and tank.model.PrimaryPart
+		if body then
+			local at = body.Position
+			if #shots > 0 then
+				count += 1
+				local h = hulls[count] or {} :: any
+				h.tank = tank
+				h.at = at
+				h.velocity = (at - (tank.previousPosition or at)) / dt
+				h.forward = (body.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
+				hulls[count] = h
+				if tank.laser > 0 then
+					defenses += 1
+				end
+			end
+			tank.previousPosition = at
 		end
-		local model = tank.model
-		local hull = model and model.PrimaryPart
-		if not hull then
-			continue
+	end
+	for i = #hulls, count + 1, -1 do
+		hulls[i] = nil
+	end
+	return defenses
+end
+
+-- Compare all contacts on one timeline, including reloads of laser defense.
+-- A bounce or destruction changes the very next query (projectiles.rs).
+local function nextContact(remaining: number, clock: number)
+	local time = remaining
+	local index, kind, other = 0, "", 0
+	local result: RaycastResult? = nil
+	local edge = Arena.half() + Config.Arena.wallThickness * math.max(1, Arena.map.scale)
+	for i, s in shots do
+		local p, v = s.position, s.velocity
+		local expiry = Combat.projectileLifetime - s.age
+		if v.X ~= 0 then
+			expiry = math.min(expiry, (math.sign(v.X) * edge - p.X) / v.X)
 		end
-		local tankVelocity = hull.AssemblyLinearVelocity
-		local dx = shot.position.X - hull.Position.X
-		local dz = shot.position.Z - hull.Position.Z
-		local vx = shot.velocity.X - tankVelocity.X
-		local vz = shot.velocity.Z - tankVelocity.Z
-		local speed2 = vx * vx + vz * vz
-		local approach = dx * vx + dz * vz
-		if speed2 < 1e-8 or approach >= 0 then
-			continue
+		if v.Z ~= 0 then
+			expiry = math.min(expiry, (math.sign(v.Z) * edge - p.Z) / v.Z)
 		end
-		local distance2 = dx * dx + dz * dz
-		if distance2 - approach * approach / speed2 > settings.threatRadius ^ 2 then
-			continue
+		if expiry <= time then
+			index, kind, time = i, "expired", math.max(0, expiry)
 		end
-		local c = distance2 - settings.range ^ 2
-		local discriminant = approach * approach - speed2 * c
-		if discriminant < 0 then
-			continue
+		local travel = v * time
+		if time > 0 then
+			local hit = workspace:Raycast(p, travel, coverOnlyParams)
+			local lying = TimberWall.lyingInPath(p, travel)
+			if lying and (not hit or lying.Distance < hit.Distance) then
+				index, kind, result, time =
+					i, "lying", lying, math.min(time, lying.Distance / v.Magnitude)
+			elseif hit then
+				index, kind, result, time =
+					i, "cover", hit, math.min(time, hit.Distance / v.Magnitude)
+			end
 		end
-		local entry = if c <= 0 then 0 else (-approach - math.sqrt(discriminant)) / speed2
-		if entry < 0 then
-			continue
-		end
-		local time = math.max(entry, tank.laserReady - now)
-		if time > dt then
-			continue
-		end
-		if time > entry then
-			local stillInbound = approach + speed2 * time < 0
-			local exit = (-approach + math.sqrt(discriminant)) / speed2
-			if not stillInbound or time > exit then
+		for j, h in hulls do
+			local tank = h.tank
+			if not tank.alive or (s.ignoreOwner and tank == s.owner) then
 				continue
 			end
+			-- A new shot starts at the post-physics muzzle. Movement before
+			-- its launch cannot intercept it, even after a bounce this step.
+			local motion = if s.fresh then Vector3.zero else h.velocity
+			local at = h.at - motion * remaining
+			local offset, relative = p - at, v - motion
+			local contactTime =
+				Contacts.hull(offset, relative, h.forward, Config.Vehicles[tank.vehicle], time)
+			if contactTime and (contactTime < time or index == 0) then
+				index, kind, other, time = i, "hull", j, contactTime
+			end
+			if tank.laser > 0 and tank.team ~= s.team and not s.laserChecked[tank.id] then
+				local t = Contacts.laser(offset, relative, tank.laserReady - clock, time)
+				if t and (t < time or index == 0) and Tanks.visible(at + motion * t, p + v * t) then
+					index, kind, other, time = i, "laser", j, t
+				end
+			end
 		end
-		local target = shot.position + shot.velocity * time
-		local origin = Vector3.new(hull.Position.X, target.Y, hull.Position.Z) + tankVelocity * time
-		laserParams.FilterDescendantsInstances = if Arena.coverFolder
-			then { Arena.coverFolder }
-			else {}
-		if workspace:Raycast(origin, target - origin, laserParams) then
-			continue
+		for j, mine in mines do
+			local t = Contacts.entry(
+				p - mine.position,
+				v,
+				Config.Mine.radius + Combat.shellHitRadius,
+				time
+			)
+			if t and (t < time or index == 0) then
+				index, kind, other, time = i, "mine", j, t
+			end
 		end
-		return tank, time
 	end
-	return nil, 0
+	for i, a in shots do
+		for j = i + 1, #shots do
+			local b = shots[j]
+			if a.team == b.team or a.piercedShot == b.id or b.piercedShot == a.id then
+				continue
+			end
+			local t = Contacts.entry(
+				a.position - b.position,
+				a.velocity - b.velocity,
+				Combat.interceptionRadius,
+				time
+			)
+			if
+				t
+				and (t < time or index == 0)
+				and Tanks.visible(a.position + a.velocity * t, b.position + b.velocity * t)
+			then
+				index, kind, other, time = i, "pair", j, t
+			end
+		end
+	end
+	return time, index, kind, other, result
 end
 
--- Give every enemy laser in reach its one chance at the round; returns true if zapped.
-local function tryLaser(index: number, dt: number): boolean
-	local shot = shots[index]
-	while true do
-		local tank, time = laserChance(shot, dt)
-		if not tank then
-			return false
+local function intercept(i: number, j: number)
+	local a, b = shots[i], shots[j]
+	local middle = (a.position + b.position) / 2
+	local keepA, keepB = a.pierce > 0, b.pierce > 0
+	local radius = nil
+	if keepA or keepB then
+		if keepA then
+			a.pierce -= 1
 		end
-		shot.laserChecked[tank.id] = true
+		if keepB then
+			b.pierce -= 1
+		end
+		if keepA and keepB then
+			a.piercedShot = b.id
+			b.piercedShot = a.id
+		end
+		Effect:FireAllClients({ kind = "pierce", position = middle })
+	else
+		-- One shared blast. Each side takes one standard hit from the other
+		-- side, without setting off any nearby drums or mines.
+		radius = if a.weapon == "Rocket" or b.weapon == "Rocket"
+			then Combat.rocketBlastRadius
+			else Combat.interceptionBlastRadius
+		Effect:FireAllClients({
+			kind = "explosion",
+			position = middle,
+			radius = radius,
+			weapon = "Interception",
+		})
+		for _, tank in Tanks.list do
+			local at = tank.alive and Tanks.position(tank)
+			if at then
+				local offset = (middle - at) * Vector3.new(1, 0, 1)
+				if offset.Magnitude < radius then
+					local enemy = if tank.team == a.team then b else a
+					Tanks.damage(
+						tank,
+						Config.Weapons.Standard.damage,
+						enemy.owner,
+						"Interception",
+						offset,
+						enemy.ownerLife
+					)
+				end
+			end
+		end
+	end
+	local how = if keepA or keepB then "pierced" else "intercepted"
+	if not keepB then
+		endShot(j, middle, how, radius)
+	end
+	if not keepA then
+		endShot(i, middle, how, radius)
+	end
+end
+
+local function resolve(
+	i: number,
+	kind: string,
+	other: number,
+	result: RaycastResult?,
+	clock: number
+)
+	local s = shots[i]
+	if kind == "expired" then
+		endShot(i, s.position, "expired")
+	elseif kind == "laser" then
+		local tank = hulls[other].tank
+		s.laserChecked[tank.id] = true
 		if laserRandom:NextNumber() < Config.LaserDefense.chance then
-			tank.laserReady = os.clock() + time + Config.LaserDefense.recharge
-			local at = shot.position + shot.velocity * time
-			local hull = (tank.model :: Model).PrimaryPart :: BasePart
+			tank.laserReady = clock + Config.LaserDefense.recharge
 			Effect:FireAllClients({
 				kind = "laser",
-				from = hull.Position
+				from = hulls[other].at
 					+ Vector3.new(0, Config.Vehicles[tank.vehicle].height + 0.6 * M, 0),
-				to = at,
+				to = s.position,
 				color = Config.Pickups.Laser.color,
-				weapon = shot.weapon,
+				weapon = s.weapon,
 			})
-			endShot(index, at, "zapped")
-			return true
+			endShot(i, s.position, "zapped")
 		end
-	end
-end
-
-local function stepShot(index: number, dt: number): boolean
-	local shot = shots[index]
-	shot.age += dt
-	if shot.weapon == "Rocket" and shot.age < Combat.rocketAccelerationSeconds then
-		-- Rockets build up to their top speed over their first second.
-		local base = Config.Weapons.Rocket.speed
-		local top = base * Combat.rocketTopSpeedMultiplier
-		local speed = base + (top - base) * math.min(1, shot.age / Combat.rocketAccelerationSeconds)
-		shot.velocity = shot.velocity.Unit * speed
-	end
-	local half = Arena.half() + 4 * M
-	if
-		shot.age > Combat.projectileLifetime
-		or math.abs(shot.position.X) > half
-		or math.abs(shot.position.Z) > half
-	then
-		endShot(index, shot.position, "expired")
-		return false
-	end
-	if tryLaser(index, dt) then
-		return false
-	end
-	local remaining = dt
-	for _ = 1, MAX_CONTACTS_PER_STEP do
-		local travel = shot.velocity * remaining
-		local result = workspace:Raycast(shot.position, travel, params)
-		-- A timber wall's fallen member lying under the shell's path, if it comes first.
-		local lying = TimberWall.lyingInPath(shot.position, travel)
-		if lying and (not result or lying.Distance < result.Distance) then
-			endShot(index, strikeLying(shot, lying), "hit")
-			return false
-		end
-		if not result then
-			shot.position += travel
-			return true
-		end
-		local fraction = result.Distance / math.max(travel.Magnitude, 1e-6)
-		remaining *= 1 - fraction
-		local outcome, ended = contact(shot, result)
-		local direction = travel.Unit
-		if outcome == "stop" then
-			endShot(index, ended or result.Position, "hit")
-			return false
-		elseif outcome == "bounce" then
-			shot.position = result.Position + shot.velocity.Unit * CONTACT_CLEARANCE * M
-			ShotUpdate:FireAllClients({
-				id = shot.id,
-				position = shot.position,
-				velocity = shot.velocity,
-			})
-		else
-			-- Pass through: step just past this part and keep sweeping.
-			shot.position = result.Position + direction * (CONTACT_CLEARANCE * M + 0.3 * M)
-			if Tanks.ofPart(result.Instance) and shot.weapon == "Piercing" then
-				ShotUpdate:FireAllClients({
-					id = shot.id,
-					position = shot.position,
-					velocity = shot.velocity,
-				})
-			end
-		end
-	end
-	return true
-end
-
--- Rounds of opposing teams that meet knock each other out of the air; a piercing round
--- survives the meeting once.
-local function interceptions()
-	local radius = Combat.interceptionRadius
-	local i = 1
-	while i <= #shots do
-		local a = shots[i]
-		local removedA = false
-		local j = i + 1
-		while j <= #shots do
-			local b = shots[j]
-			if a.team ~= b.team and (a.position - b.position).Magnitude < radius then
-				local middle = (a.position + b.position) / 2
-				local keepA, keepB = a.pierce > 0, b.pierce > 0
-				if keepA then
-					a.pierce -= 1
-				end
-				if keepB then
-					b.pierce -= 1
-				end
-				if not keepB then
-					endShot(j, middle, "intercepted")
-				else
-					j += 1
-				end
-				if not keepA then
-					endShot(i, middle, "intercepted")
-					removedA = true
-					break
-				end
-			else
-				j += 1
-			end
-		end
-		if not removedA then
-			i += 1
-		end
-	end
-end
-
--- Triggered mines blast after the sweep: a blast takes the mines it catches off the list,
--- which would shift the indices still to visit.
-local function stepMines(dt: number)
-	local triggeredMines: { Mine } = {}
-	local triggerSq = Config.Mine.triggerRadius * Config.Mine.triggerRadius
-	for i = #mines, 1, -1 do
-		local mine = mines[i]
-		mine.arm -= dt
-		mine.life -= dt
-		local triggered = false
-		if mine.arm <= 0 then
-			local mx, mz = mine.position.X, mine.position.Z
-			for _, tank in Tanks.list do
-				local at = tank.alive and tank.team ~= mine.team and Tanks.position(tank)
-				if at then
-					local dx, dz = at.X - mx, at.Z - mz
-					if dx * dx + dz * dz < triggerSq then
-						triggered = true
-						break
-					end
-				end
-			end
-		end
-		if triggered then
-			table.remove(mines, i)
-			mine.part:Destroy()
-			table.insert(triggeredMines, mine)
-		elseif mine.life <= 0 then
-			table.remove(mines, i)
-			mine.part:Destroy()
-		end
-	end
-	for _, mine in triggeredMines do
+	elseif kind == "pair" then
+		intercept(i, other)
+	elseif kind == "mine" then
+		local mine = removeMine(other)
+		endShot(i, s.position, "mine")
 		Weapons.blast(
-			mine.position + Vector3.new(0, 0.5 * M, 0),
+			mine.position,
 			Config.Mine.blastRadius,
 			mine.damage,
-			mine.owner,
+			s.owner,
 			"Mine",
-			mine.ownerLife
+			s.ownerLife
 		)
+	elseif kind == "hull" then
+		hitHull(s, hulls[other].tank)
+		endShot(i, s.position, "hit")
+	elseif result then
+		if kind == "lying" then
+			if not strikeLying(s, result) then
+				endShot(i, result.Position, "hit")
+			end
+			return
+		end
+		local outcome, ended = contact(s, result)
+		if outcome == "stop" then
+			endShot(i, ended or result.Position, "hit")
+		elseif outcome == "bounce" then
+			s.position = result.Position + result.Normal * Combat.bounceClearance
+			ShotUpdate:FireAllClients({ id = s.id, position = s.position, velocity = s.velocity })
+		else
+			s.position = result.Position + s.velocity.Unit * Combat.muzzleClearance
+		end
 	end
 end
 
--- Between rounds nothing fires and mines lie dormant; rounds already in flight land.
-function Weapons.step(dt: number, playing: boolean)
-	refreshFilter()
-	if playing then
-		for _, tank in Tanks.list do
-			if tank.firing and tank.alive then
-				Weapons.fire(tank)
+local function stepShots(dt: number)
+	local defenses = snapshot(dt)
+	if #shots == 0 then
+		return
+	end
+	for _, s in shots do
+		local step = math.min(dt, math.max(0, Combat.projectileLifetime - s.age))
+		if s.path then
+			updatePath(s, s.path, step)
+		end
+		if s.weapon == "Rocket" then
+			s.velocity = Contacts.accelerate(s.velocity, step)
+		end
+	end
+	local remaining = dt
+	local start = os.clock()
+	local budget = #shots * (Combat.contactsPerShot + defenses) + 1
+	while remaining > Combat.contactTimeEpsilon and #shots > 0 and budget > 0 do
+		local time, i, kind, other, result = nextContact(remaining, start + (dt - remaining))
+		for _, s in shots do
+			s.position += s.velocity * time
+			s.age += time
+		end
+		remaining -= time
+		if i == 0 then
+			break
+		end
+		resolve(i, kind, other, result, start + (dt - remaining))
+		budget -= 1
+	end
+	for _, shot in shots do
+		shot.fresh = false
+	end
+end
+
+-- As in mines.rs, an earlier trigger can consume later mines. Visit
+-- identities in placement order and skip entries removed by that chain.
+local pending: { Mine } = {}
+local function stepMines(dt: number)
+	for i, mine in mines do
+		pending[i] = mine
+	end
+	for _, mine in pending do
+		local i = table.find(mines, mine)
+		if not i then
+			continue
+		end
+		mine.arm -= dt
+		mine.life -= dt
+		if mine.arm <= 0 then
+			for _, tank in Tanks.list do
+				local at = tank.alive and tank.team ~= mine.team and Tanks.position(tank)
+				if
+					at
+					and ((at - mine.position) * Vector3.new(1, 0, 1)).Magnitude
+						< Config.Mine.triggerRadius
+				then
+					removeMine(i)
+					Weapons.blast(
+						mine.position,
+						Config.Mine.blastRadius,
+						mine.damage,
+						mine.owner,
+						"Mine",
+						mine.ownerLife
+					)
+					break
+				end
 			end
 		end
-	end
-	local i = 1
-	while i <= #shots do
-		if stepShot(i, dt) then
-			i += 1
+		if mine.life <= 0 and mines[i] == mine then
+			removeMine(i)
 		end
 	end
-	interceptions()
-	if playing then
-		stepMines(dt)
+	table.clear(pending)
+end
+
+function Weapons.step(dt: number, playing: boolean)
+	if not playing or dt <= 0 then
+		return
 	end
+	refreshFilter()
+	for _, tank in Tanks.list do
+		local fire = tank.firing or tank.firePressed
+		tank.firePressed = false
+		if fire and tank.alive then
+			Weapons.fire(tank)
+		end
+	end
+	stepShots(dt)
+	stepMines(dt)
 end
 
 -- A tank leaving the match takes its mines and rounds in flight with it, so nothing it
@@ -792,6 +897,7 @@ function Weapons.forget(tank: Tanks.Tank)
 end
 
 function Weapons.clear()
+	table.clear(hulls)
 	for _, mine in mines do
 		mine.part:Destroy()
 	end

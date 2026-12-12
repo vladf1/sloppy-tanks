@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local RELIABLE = {
+	"Deployment", -- server → player: transfer progress, arrival or setup error
 	"Command", -- client → server: { kind = "ammo" | "mine" | "vehicle" | "cycle" | "map" | "difficulty", ... }
 	"Shot", -- server → all: a round left a muzzle
 	"ShotUpdate", -- server → all: a round bounced or pierced and flies on
@@ -20,7 +21,7 @@ local RELIABLE = {
 }
 
 local UNRELIABLE = {
-	"Input", -- client → server: aim yaw and the fire button, ~20 times a second
+	"Input", -- client → server: aim yaw, fire button and sequence, ~20 times a second
 }
 
 local Net = {}

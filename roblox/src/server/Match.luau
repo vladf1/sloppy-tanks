@@ -1,3 +1,4 @@
+-- Solo Assault runs in a separate room and ends on death or survival.
 -- Team Battle: six a side (fifteen on the stress levels), humans first and bots filling the rest. First to the score
 -- limit, or the higher score when the clock runs out, wins; a timed tie goes to next-kill
 -- overtime. The round's state lives in attributes on ReplicatedStorage.Match.
@@ -8,6 +9,7 @@ local Teams = game:GetService("Teams")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BattleReport = require(Shared.BattleReport)
+local BotRules = require(Shared.BotRules)
 local Catalog = require(Shared.Catalog)
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
@@ -18,6 +20,8 @@ local Bots = require(script.Parent.Bots)
 local Pickups = require(script.Parent.Pickups)
 local Tanks = require(script.Parent.Tanks)
 local Weapons = require(script.Parent.Weapons)
+local FallenPieces = require(script.Parent.FallenPieces)
+local MovableCover = require(script.Parent.MovableCover)
 
 -- Level modules register their ground, builders and rules on the arena when loaded.
 for _, level in script.Parent.Levels:GetChildren() do
@@ -90,7 +94,43 @@ local currentId = Layout.order[1]
 local joinOrder: { [Player]: number } = {}
 local joinCount = 0
 local pickedId: string? = nil
-local roundStartedAt = os.clock()
+-- A fresh room has a fully built field behind Battle Setup, but its bots, spawn
+-- protection and round clock only start with the first GO. Late joins and tank
+-- changes must never stop or rewind a live battle.
+local roundStartedAt: number? = nil
+local paused = false
+local soloPlayer: Player? = nil
+local soloRound = 0
+
+function Match.paused(): boolean
+	return paused
+end
+
+-- Only the opening roster has fixed lanes. Late joiners and subsequent
+-- lives still need to avoid players and wrecks already on the field.
+local function planOpening()
+	local nextHuman = { 0, 0 }
+	for _, tank in Tanks.list do
+		if tank.isBot then
+			tank.openingSlot = tank.brain.slot
+		else
+			tank.openingSlot = nextHuman[tank.team]
+			nextHuman[tank.team] += 1
+		end
+	end
+end
+
+function Match.deploy()
+	if not roundStartedAt then
+		planOpening()
+		roundStartedAt = os.clock()
+	end
+end
+
+function Match.awaitingDeployment(): boolean
+	return roundStartedAt == nil
+end
+
 -- A host's pick restarts the round on it at once while the round is this young, or when
 -- the host has the room to themself; otherwise it waits for the round to end, so a fight
 -- other players are in is never cut short.
@@ -173,6 +213,22 @@ local function publish()
 	setAttr("PickedMapId", pickedId or "")
 	setAttr("Difficulty", Config.BotDifficulty)
 	setAttr("Phase", phase)
+	setAttr("Solo", Config.SoloActive)
+	setAttr("Paused", paused)
+	if Config.SoloActive then
+		local enemies, kills = 0, 0
+		for _, tank in Tanks.list do
+			if tank.isBot then
+				if tank.alive then
+					enemies += 1
+				end
+			else
+				kills = tank.kills
+			end
+		end
+		setAttr("Enemies", enemies)
+		setAttr("Kills", kills)
+	end
 	setAttr("TimeLeft", math.ceil(math.max(0, timeLeft)))
 	setAttr("Score1", scores[1])
 	setAttr("Score2", scores[2])
@@ -231,7 +287,10 @@ end
 
 -- Keep each side at the team size: humans take seats from bots, waiting or wrecked
 -- bots first so a seat is not pulled out from under a fight.
-local function balanceBots()
+local function balanceBots(newRound: boolean?)
+	if Config.SoloActive then
+		return
+	end
 	local sides = counts()
 	for team = 1, 2 do
 		local side = sides[team]
@@ -255,6 +314,20 @@ local function balanceBots()
 			})
 			Bots.attach(bot, seat)
 			table.insert(side.bots, bot)
+		end
+		-- Team slots start after the humans. On the opening GO there are
+		-- already six waiting bots, and simply dismissing one can lose the
+		-- Support slot. Reassign only before spawn, never during a fight.
+		if newRound or not roundStartedAt then
+			for i, bot in side.bots do
+				local seat = BotRules.teamSeat(
+					team,
+					side.humans + i - 1,
+					{ sides[1].humans, sides[2].humans }
+				)
+				bot.vehicle = seat.vehicle
+				Bots.attach(bot, seat)
+			end
 		end
 	end
 end
@@ -330,7 +403,7 @@ end
 
 -- A player picks (or changes) their tank. The first pick seats them on the smaller team.
 function Match.chooseVehicle(player: Player, vehicle: string)
-	if not Config.Vehicles[vehicle] then
+	if Config.SoloActive or not table.find(Config.VehicleOrder, vehicle) then
 		return
 	end
 	local tank = Tanks.ofPlayer(player)
@@ -345,6 +418,7 @@ function Match.chooseVehicle(player: Player, vehicle: string)
 		})
 		player.Team = robloxTeams[team]
 		balanceBots()
+		Match.deploy()
 		return
 	end
 	if tank.alive then
@@ -357,12 +431,17 @@ function Match.chooseVehicle(player: Player, vehicle: string)
 	end
 end
 
-local function finish(winner: number?)
+local function finish(winner: number?, endedEarly: boolean?, cause: any?)
+	if paused then
+		Tanks.setPaused(false)
+		paused = false
+	end
 	phase = "over"
 	intermission = Config.Match.intermissionSeconds
 	Tanks.acceptingRespawns = false
 	for _, tank in Tanks.list do
 		tank.firing = false
+		tank.firePressed = false
 	end
 	-- Every tank's line for the battle report (HudReport.luau): the boards' tallies and
 	-- the round's numbers its owner's report shows (round_recap.rs `recap_stats`).
@@ -377,7 +456,8 @@ local function finish(winner: number?)
 			vehicle = tank.vehicle,
 			kills = tank.kills,
 			deaths = tank.deaths,
-			damage = math.floor(tank.damageDealt),
+			damage = BattleReport.jsRound(tank.damageDealt),
+			highlights = if tank.player then tank.record.stats else nil,
 			bestSpree = tank.bestLifeKills,
 			longestLife = BattleReport.longestLife(
 				tank.longestLife,
@@ -395,50 +475,139 @@ local function finish(winner: number?)
 		scores = { scores[1], scores[2] },
 		rows = rows,
 		overtime = overtime,
-		-- No player ends a shared room's round: it always runs to its score or clock.
-		endedEarly = false,
+		endedEarly = endedEarly == true,
+		solo = Config.SoloActive,
+		elapsed = if Config.SoloActive then Config.Solo.time - timeLeft else nil,
+		cause = cause,
+		kills = state:GetAttribute("Kills"),
+		enemies = state:GetAttribute("Enemies"),
 		mapId = currentId,
 		mapName = currentMap().name,
 		difficulty = Config.BotDifficulty,
 		nextMap = nextMap().name,
 	})
+	if Config.SoloActive then
+		Tanks.setPaused(true)
+		MovableCover.setPaused(true)
+		FallenPieces.setPaused(true)
+	end
 	publish()
 end
 
 local function startRound(mapId: string)
 	currentId = mapId
 	pickedId = nil
-	roundStartedAt = os.clock()
+	if roundStartedAt then
+		roundStartedAt = os.clock()
+	end
 	scores = { 0, 0 }
-	timeLeft = Config.Match.roundTime
+	timeLeft = if Config.SoloActive then Config.Solo.time else Config.Match.roundTime
 	overtime = false
 	phase = "playing"
 	Weapons.clear()
+	MovableCover.setPaused(false)
+	FallenPieces.reset()
 	Arena.build(currentMap().id)
 	Pickups.build()
 	Tanks.resetAll()
 	Tanks.acceptingRespawns = true
 	-- Levels differ in team size: seat or dismiss bots for this one.
-	if state then
+	if state and not Config.SoloActive then
 		balanceHumans()
-		balanceBots()
+		balanceBots(true)
+		if roundStartedAt then
+			planOpening()
+		end
 	end
 	syncLeaderstats()
 	publish()
 end
 
-Tanks.onKill = function(victim, killer)
+-- Only Deployment may switch room types. A public room is never rebuilt to
+-- host another player's solo run, even when it currently has one occupant.
+local function resetRoster()
+	for i = #Tanks.list, 1, -1 do
+		removeTank(Tanks.list[i])
+	end
+end
+
+function Match.startSolo(player: Player, vehicle: string, mapId: string, difficulty: string)
+	resetRoster()
+	Config.SoloActive = true
+	Config.BotDifficulty = difficulty
+	soloPlayer = player
+	player.Team = robloxTeams[1]
+	Tanks.create({
+		name = player.DisplayName,
+		team = 1,
+		vehicle = vehicle,
+		player = player,
+		isBot = false,
+	})
+	for slot = 0, Config.Solo.activeEnemies - 1 do
+		local seat = Bots.soloSeat(slot)
+		local bot = Tanks.create({
+			name = unusedBotName(),
+			team = 2,
+			vehicle = seat.vehicle,
+			isBot = true,
+			soloSlot = slot,
+		})
+		Bots.attach(bot, seat)
+	end
+	roundStartedAt = nil
+	startRound(mapId)
+	soloRound += 1
+	local arena = assert(Arena.folder, "Solo requires a built arena")
+	arena:SetAttribute("SoloRound", soloRound)
+	return soloRound
+end
+
+-- In a local Studio file there is no public place to return to.
+function Match.restoreTeam()
+	resetRoster()
+	Config.SoloActive = false
+	soloPlayer = nil
+	roundStartedAt = nil
+	startRound(currentId)
+end
+
+function Match.controlSolo(player: Player, action: string, value: boolean?)
+	if player ~= soloPlayer or phase ~= "playing" or not roundStartedAt then
+		return
+	end
+	if action == "endSolo" then
+		finish(nil, true)
+	elseif action == "pauseSolo" and type(value) == "boolean" and paused ~= value then
+		paused = value
+		Tanks.setPaused(paused)
+		MovableCover.setPaused(paused)
+		FallenPieces.setPaused(paused)
+		publish()
+	end
+end
+
+Tanks.onKill = function(victim, killer, weapon)
 	if phase ~= "playing" then
 		return
 	end
-	if killer and killer.team ~= victim.team then
+	-- match_state.rs award_kill. Only an enemy kill can decide overtime.
+	if not Config.SoloActive and killer and killer.team ~= victim.team then
 		scores[killer.team] += 1
-	elseif not killer or killer == victim then
-		-- A self-destruction scores for the other side.
-		scores[3 - victim.team] += 1
 	end
 	syncLeaderstats()
 	publish()
+	if Config.SoloActive then
+		if not victim.isBot then
+			finish(2, false, {
+				killer = killer and killer.name,
+				vehicle = killer and killer.vehicle,
+				ownGoal = killer == victim,
+				weapon = weapon or "Standard",
+			})
+		end
+		return
+	end
 	local limitReached = scores[1] >= Config.Match.scoreLimit
 		or scores[2] >= Config.Match.scoreLimit
 	if limitReached or (overtime and scores[1] ~= scores[2]) then
@@ -452,7 +621,6 @@ function Match.init()
 	state.Parent = ReplicatedStorage
 	setupTeams()
 	startRound(forcedLevel() or currentId)
-	balanceBots()
 	Players.PlayerAdded:Connect(function(player)
 		noteJoin(player)
 		leaderstats(player)
@@ -464,6 +632,22 @@ function Match.init()
 	end
 	Players.PlayerRemoving:Connect(function(player)
 		joinOrder[player] = nil
+		if player == soloPlayer then
+			FallenPieces.setPaused(false)
+			if paused then
+				Tanks.setPaused(false)
+				MovableCover.setPaused(false)
+				paused = false
+			end
+			if game.PlaceId == 0 then
+				Match.restoreTeam()
+			else
+				resetRoster()
+				soloPlayer = nil
+				roundStartedAt = nil
+			end
+			return
+		end
 		local tank = Tanks.ofPlayer(player)
 		if tank then
 			removeTank(tank)
@@ -479,16 +663,20 @@ function Match.step(dt: number)
 	publishClock += dt
 	if phase == "playing" then
 		Arena.step(dt)
-		timeLeft -= dt
+		if not overtime then
+			timeLeft = math.max(0, timeLeft - dt)
+		end
 		if timeLeft <= 0 and not overtime then
 			timeLeft = 0
-			if scores[1] == scores[2] then
+			if Config.SoloActive then
+				finish(1)
+			elseif scores[1] == scores[2] then
 				overtime = true
 			else
 				finish(if scores[1] > scores[2] then 1 else 2)
 			end
 		end
-	else
+	elseif not Config.SoloActive then
 		intermission -= dt
 		if intermission <= 0 then
 			startRound(followingId())
@@ -512,12 +700,12 @@ end
 -- extra levels only where the server offers them). Early in a round, or with no one
 -- else in the room, the round restarts on it now; otherwise it plays next.
 function Match.pickMap(player: Player, id: string)
-	if not Match.isHost(player) or not table.find(rotation(), id) then
+	if Config.SoloActive or not Match.isHost(player) or not table.find(rotation(), id) then
 		return
 	end
 	pickedId = if id == currentId then nil else id
 	local alone = #Players:GetPlayers() <= 1
-	local young = os.clock() - roundStartedAt < RESTART_GRACE_SECONDS
+	local young = not roundStartedAt or os.clock() - roundStartedAt < RESTART_GRACE_SECONDS
 	if pickedId and phase == "playing" and (alone or young) and not forcedLevel() then
 		startRound(pickedId)
 	else
@@ -529,7 +717,12 @@ end
 -- is what Bots and Weapons read each time a bot thinks or fires, so it takes effect at
 -- once; clients read it from the Difficulty attribute.
 function Match.setDifficulty(player: Player, id: string)
-	if not Match.isHost(player) or not Catalog.difficulty(id) or not Config.Difficulty[id] then
+	if
+		Config.SoloActive
+		or not Match.isHost(player)
+		or not Catalog.difficulty(id)
+		or not Config.Difficulty[id]
+	then
 		return
 	end
 	Config.BotDifficulty = id

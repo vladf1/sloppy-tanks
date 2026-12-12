@@ -86,6 +86,23 @@ function WreckFire.destructionHash(seed: number, id: number, deaths: number): nu
 	return bit32.bxor(hash, bit32.rshift(hash, 16))
 end
 
+-- Hunter wrecks stay in one piece. The original's four throws and direction
+-- bit use a second hash so the choice is independent of the burnout roll.
+-- sim/tank_destruction.rs humvee_tumble, in metres and radians per second.
+local throws = {
+	{ height = 0.5, pitch = 0, roll = 5.5, yaw = 0 },
+	{ height = 1, pitch = 0.6, roll = 6, yaw = 0.5 },
+	{ height = 1.6, pitch = 4.7, roll = 0.7, yaw = 0.4 },
+	{ height = 1.3, pitch = 2.8, roll = 3.8, yaw = 1.4 },
+}
+
+function WreckFire.hunterTumble(seed: number, id: number, deaths: number)
+	local hash = WreckFire.destructionHash(bit32.bxor(seed, 0x51ed270b), id, deaths)
+	local direction = if bit32.band(hash, 4) ~= 0 then 1 else -1
+	local motion = throws[1 + hash % #throws]
+	return motion.height, motion.pitch * direction, motion.roll * direction, motion.yaw * direction
+end
+
 -- Whether this death is a quiet burnout rather than a violent breakup (`tank_burnout`):
 -- one in five.
 function WreckFire.burnout(seed: number, id: number, deaths: number): boolean

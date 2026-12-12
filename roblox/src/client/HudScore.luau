@@ -15,6 +15,7 @@ local HudScore = {}
 -- plates' height and slant, the insets of the names and scores, and the YOUR TEAM tab.
 local PLATE_WIDTH = 156
 local CLOCK_WIDTH = 136
+local SOLO_CLOCK_WIDTH = 188
 local HEIGHT = 62
 local SLANT = 16
 local LABEL_INSET = 24
@@ -34,6 +35,9 @@ export type ScoreState = {
 	clock: string,
 	overtime: boolean,
 	yourTeam: number?,
+	solo: boolean?,
+	kills: number?,
+	enemies: number?,
 }
 
 -- The plate's light-to-deep gradient with the gloss over its top 46% baked in: white at
@@ -156,6 +160,7 @@ local function teamPlate(parent: Instance, team: number, x: number)
 		Parent = tab,
 	})
 	return {
+		holder = holder,
 		name = name,
 		score = score,
 		gold = gold,
@@ -183,15 +188,26 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 	-- The clock between the plates.
 	local clock = create("Frame", {
 		Name = "Clock",
-		BackgroundColor3 = HudKit.WHITE,
+		BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(PLATE_WIDTH, 0),
 		Size = UDim2.fromOffset(CLOCK_WIDTH, HEIGHT),
 		Parent = bar,
-	}, { HudKit.vgradient({ { 0, hex(0x0f2140) }, { 1, hex(0x07111f) } }) })
-	HudKit.rect(clock, 0, HEIGHT - 1, CLOCK_WIDTH, 1, hex(0x9fd0ff), 0.2)
+	})
+	local function face(width: number, cut: number)
+		local group = HudKit.shapeGroup(
+			clock,
+			Vector2.new(width, HEIGHT),
+			HudKit.vgradient({ { 0, hex(0x0f2140) }, { 1, hex(0x07111f) } })
+		)
+		HudKit.trapezoid(group, width, HEIGHT, 0, cut)
+		return group
+	end
+	local teamFace = face(CLOCK_WIDTH, 0)
+	local soloFace = face(SOLO_CLOCK_WIDTH, SLANT)
+	local rule = HudKit.rect(clock, 0, HEIGHT - 1, CLOCK_WIDTH, 1, hex(0x9fd0ff), 0.2)
 	local time = HudKit.shadowed({
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromOffset(CLOCK_WIDTH / 2, 20),
+		Position = UDim2.new(0.5, 0, 0, 20),
 		Size = UDim2.fromOffset(CLOCK_WIDTH, 34),
 		FontFace = HudKit.DISPLAY,
 		TextSize = 30,
@@ -201,8 +217,8 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 	})
 	local objective = HudKit.label({
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromOffset(CLOCK_WIDTH / 2, 42),
-		Size = UDim2.fromOffset(CLOCK_WIDTH, 16),
+		Position = UDim2.new(0.5, 0, 0, 42),
+		Size = UDim2.new(1, 0, 0, 16),
 		TextSize = 13,
 		TextColor3 = HudKit.GOLD_HOT,
 		Text = "FIRST TO 100",
@@ -212,15 +228,30 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 	local shown: { [string]: any } = {}
 	local function update(state: ScoreState)
 		local limit = math.max(1, state.limit)
+		local solo = state.solo == true
+		if shown.solo ~= solo or shown.limit ~= limit then
+			shown.solo = solo
+			local width = if solo then SOLO_CLOCK_WIDTH else CLOCK_WIDTH
+			bar.Size = if solo
+				then UDim2.fromOffset(PLATE_WIDTH + width, HEIGHT)
+				else UDim2.fromOffset(HudScore.SIZE.X, HudScore.SIZE.Y)
+			teamFace.Visible, soloFace.Visible = not solo, solo
+			clock.Size = UDim2.fromOffset(if solo then width - 12 else width, HEIGHT)
+			rule.Size = UDim2.fromOffset(if solo then width - SLANT else width, 1)
+			plates[1].name.Text = if solo then "KILLS" else "BLUE"
+			plates[1].track.Visible = not solo
+			plates[2].holder.Visible = not solo
+			objective.Text = if solo then "SURVIVE · ONE LIFE" else "FIRST TO " .. state.limit
+		end
 		for team, plate in plates do
-			local score = state.scores[team] or 0
+			local score = if solo then state.kills or 0 else state.scores[team] or 0
 			local scoreKey = "score" .. team
 			local scoreChanged = shown[scoreKey] ~= score
 			if scoreChanged then
 				shown[scoreKey] = score
 				plate.score.Text = tostring(score)
 			end
-			local yours = state.yourTeam == team
+			local yours = not solo and state.yourTeam == team
 			local yoursKey = "yours" .. team
 			if shown[yoursKey] ~= yours then
 				shown[yoursKey] = yours
@@ -240,10 +271,7 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 				plate.glow.Size = UDim2.new(share, 3, 1, 3)
 			end
 		end
-		if shown.limit ~= limit then
-			shown.limit = limit
-			objective.Text = "FIRST TO " .. state.limit
-		end
+		shown.limit = limit
 		if shown.clock ~= state.clock or shown.overtime ~= state.overtime then
 			shown.clock, shown.overtime = state.clock, state.overtime
 			-- Overtime waits for a kill: the clock says so, smaller and in red.
@@ -335,6 +363,65 @@ function HudScore.toolbar(
 		end
 	end
 	return holder, size, setLit
+end
+
+-- The compact score pill in ui/hud.rs phone_score. No team names or progress
+-- strips: the two scores, the clock and the goal share the top row of keys.
+function HudScore.phone(parent: Instance): (Frame, (ScoreState) -> ())
+	local bar = create("Frame", {
+		Name = "PhoneScore",
+		AnchorPoint = Vector2.new(0.5, 0),
+		BackgroundColor3 = hex(0x07111f),
+		Size = UDim2.fromOffset(168, 44),
+		Visible = false,
+		Parent = parent,
+	}, { HudKit.corner(9), HudKit.stroke(hex(0x9fd0ff), 1, 0.75) })
+	local function text(holder: Frame, top: number, height: number, size: number, color: Color3)
+		return HudKit.label({
+			Position = UDim2.fromOffset(0, top),
+			Size = UDim2.new(1, 0, 0, height),
+			TextSize = size,
+			FontFace = if size > 12 then HudKit.DISPLAY else HudKit.BOLD,
+			TextColor3 = color,
+			Parent = holder,
+		})
+	end
+	local scores, tags, rims, plates = {}, {}, {}, {}
+	for side = 1, 2 do
+		local plate = HudKit.rect(bar, if side == 1 then 0 else 120, 0, 48, 44, HudKit.WHITE, 1, 9)
+		plates[side] = plate
+		local light = if side == 1 then hex(0x2f8ff2) else hex(0xff5367)
+		local deep = if side == 1 then hex(0x1252b0) else hex(0xb01b33)
+		HudKit.vgradient({ { 0, light }, { 1, deep } }).Parent = plate
+		rims[side] = HudKit.stroke(HudKit.GOLD, 2)
+		rims[side].Parent = plate
+		scores[side] = text(plate, 0, 28, 19, HudKit.WHITE)
+		tags[side] = text(plate, 25, 16, 11, HudKit.GOLD_HOT)
+		tags[side].Text = "YOU"
+	end
+	local time = text(bar, 2, 22, 16, HudKit.WHITE)
+	local goal = text(bar, 24, 16, 10, HudKit.GOLD_HOT)
+	return bar,
+		function(state: ScoreState)
+			local solo = state.solo == true
+			bar.Size = UDim2.fromOffset(if solo then 120 else 168, 44)
+			plates[2].Visible = not solo
+			time.Position = UDim2.fromOffset(if solo then 24 else 0, 2)
+			goal.Position = UDim2.fromOffset(if solo then 24 else 0, 24)
+			for side = 1, 2 do
+				local yours = not solo and side == state.yourTeam
+				rims[side].Enabled = yours
+				tags[side].Text = if solo then "KILLS" else "YOU"
+				tags[side].Visible = solo or yours
+				scores[side].Position = UDim2.fromOffset(0, if solo or yours then 0 else 8)
+				scores[side].Text = tostring(if solo then state.kills or 0 else state.scores[side])
+			end
+			time.Text = if state.overtime then "OT" else state.clock
+			goal.Text = if solo
+				then "SURVIVE"
+				elseif state.overtime then "NEXT KILL"
+				else "TO " .. tostring(state.limit)
+		end
 end
 
 return HudScore

@@ -36,6 +36,7 @@ export type CoverState = {
 }
 
 Arena.covers = {} :: { [number]: CoverState }
+Arena.thin = {} :: { CoverState }
 Arena.map = Layout.maps.Village
 
 -- A builder draws one cover into its model, its box centred on `at` and square to the
@@ -59,7 +60,13 @@ export type Theme = {
 Arena.themes = {} :: { [string]: Theme }
 Arena.folder = nil :: Folder?
 Arena.coverFolder = nil :: Folder?
+Arena.stumpFolder = nil :: Folder?
 Arena.debrisFolder = nil :: Folder?
+-- MovableCover owns the assembly only while its cover is intact.
+Arena.onRestore = nil :: ((CoverState) -> ())?
+Arena.beforeBreak = nil :: ((CoverState) -> ())?
+-- The navigation grid drops cached cells when a lane opens or closes.
+Arena.onFootprintChanged = nil :: ((CoverState) -> ())?
 -- Called with (cover, position, cause) when a drum blows: Weapons resolves the blast.
 Arena.onDrumExploded = nil :: ((CoverState, Vector3, any) -> ())?
 
@@ -76,6 +83,8 @@ local function setupCollisionGroups()
 			"Cover",
 			"Rubble",
 			"Landing",
+			"RoofSheet",
+			"FloorStrip",
 			"Footing",
 			"Stump",
 			"Toppling",
@@ -101,6 +110,14 @@ local function setupCollisionGroups()
 	for _, other in { "Tanks", "Rubble", "Landing" } do
 		PhysicsService:CollisionGroupSetCollidable("Landing", other, false)
 	end
+	-- A roof lands on the fallen floor. Keep neighbouring sheets and
+	-- adjacent strips non-colliding where their cut edges overlap.
+	for _, group in { "RoofSheet", "FloorStrip" } do
+		for _, other in { group, "Tanks", "Rubble", "Landing", "Toppling", "Stump" } do
+			PhysicsService:CollisionGroupSetCollidable(group, other, false)
+		end
+	end
+	PhysicsService:CollisionGroupSetCollidable("FloorStrip", "Cover", false)
 	-- A timber wall's fallen members meet tanks, the ground, standing cover and each
 	-- other, as the original's structure debris does (data.rs `group::STRUCTURE_DEBRIS`);
 	-- one just knocked out passes through what stands round it until clear of it
@@ -896,13 +913,22 @@ function Arena.build(mapId: string)
 	local coverFolder = Instance.new("Folder")
 	coverFolder.Name = "Cover"
 	coverFolder.Parent = folder
+	local stumpFolder = Instance.new("Folder")
+	stumpFolder.Name = "Stumps"
+	stumpFolder.Parent = folder
+	Arena.stumpFolder = stumpFolder
 	local debrisFolder = Instance.new("Folder")
 	debrisFolder.Name = "Debris"
 	debrisFolder.Parent = folder
 	buildGround(folder, map)
 	Arena.covers = {}
+	table.clear(Arena.thin)
 	for id, def in map.cover do
-		Arena.covers[id] = buildCover(id, def, coverFolder)
+		local cover = buildCover(id, def, coverFolder)
+		Arena.covers[id] = cover
+		if def.ramRadius then
+			table.insert(Arena.thin, cover)
+		end
 	end
 	folder.Parent = workspace
 	Arena.folder = folder
@@ -922,10 +948,12 @@ function Arena.build(mapId: string)
 					MapVisuals.dressCover(map.id, cover.id, cover.model, throwsStandIns(cover.def))
 				end
 			end
+			folder:SetAttribute("Dressed", true)
 			prepareHouses(folder, map.id, Arena.covers)
 			prepareTimber(Arena.covers)
 		end)
 	else
+		folder:SetAttribute("Dressed", true)
 		prepareHouses(folder, map.id, Arena.covers)
 		prepareTimber(Arena.covers)
 	end
@@ -946,6 +974,9 @@ function Arena.restore(cover: CoverState)
 	if cover.alive or not Arena.coverFolder then
 		return
 	end
+	if Arena.onFootprintChanged then
+		Arena.onFootprintChanged(cover)
+	end
 	-- What a levelled timber wall left standing makes way for the whole one.
 	if cover.model.Parent then
 		cover.model:Destroy()
@@ -953,8 +984,16 @@ function Arena.restore(cover: CoverState)
 	local model = coverModel(cover.id, cover.def)
 	model.Parent = Arena.coverFolder
 	cover.model = model
+	cover.position = Vector3.new(cover.def.x * M, Config.Combat.shellHeight, cover.def.z * M)
+	if Arena.onRestore then
+		Arena.onRestore(cover)
+	end
 	cover.hp = cover.def.hp
 	cover.alive = true
+	if Arena.onFootprintChanged and cover.def.kind == "Drum" then
+		-- A rolling drum may have broken far from its original cell.
+		Arena.onFootprintChanged(cover)
+	end
 	HouseCollapse.clear(cover)
 	if cover.def.kind == "House" and cover.alive then
 		task.spawn(HouseCollapse.prepare, Arena.map.id, cover, Arena.debrisFolder)
@@ -1041,7 +1080,15 @@ local function retireDebris(pieces: { BasePart })
 	end)
 end
 
-local function destroyed(cover: CoverState)
+-- Count the cover once, including timber walls, whose surviving posts can still
+-- be hit after the wall has levelled (damage.rs, structure_physics.rs).
+local function destroyed(cover: CoverState, cause: any)
+	if Arena.onFootprintChanged then
+		Arena.onFootprintChanged(cover)
+	end
+	if cause and cause.owner then
+		cause.owner.record.stats.coverDestroyed += 1
+	end
 	local theme = Arena.themes[Arena.map.id]
 	if theme and theme.onDestroyed then
 		theme.onDestroyed(cover)
@@ -1055,8 +1102,12 @@ local function fallHouse(cover: CoverState, from: Vector3)
 	local model = cover.model
 	local drawn = {}
 	for _, child in model:GetDescendants() do
-		if child:IsA("MeshPart") and child.Transparency < 1 then
-			table.insert(drawn, child)
+		if child:IsA("MeshPart") then
+			-- A single lethal hit can arrive before reveal. Keep staged
+			-- bodies in the model until collapse takes ownership of them.
+			if child.Transparency < 1 then
+				table.insert(drawn, child)
+			end
 		elseif child:IsA("BasePart") then
 			child:Destroy()
 		end
@@ -1090,6 +1141,17 @@ local function fallHouse(cover: CoverState, from: Vector3)
 				retire = theme and theme.retireDebris,
 				budget = Arena.map.rules.debrisBudget,
 			})
+		-- Building the pieces can yield after destroyed() opens the cells.
+		-- Recheck the sills once installed, only for this house in this round.
+		if
+			fell
+			and Arena.coverFolder == arena
+			and Arena.covers[cover.id] == cover
+			and cover.model == model
+			and Arena.onFootprintChanged
+		then
+			Arena.onFootprintChanged(cover)
+		end
 		if not fell and model.Parent then
 			for _, mesh in drawn do
 				if mesh.Parent then
@@ -1105,6 +1167,9 @@ end
 -- and leaves its stump, a drum blows up.
 local function destroy(cover: CoverState, from: Vector3, cause: any)
 	cover.alive = false
+	if Arena.beforeBreak then
+		Arena.beforeBreak(cover)
+	end
 	local kind = cover.def.kind
 	if
 		kind == "House"
@@ -1112,7 +1177,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		and HouseCollapse.has(Arena.map.id, cover.id)
 	then
 		fallHouse(cover, from)
-		destroyed(cover)
+		destroyed(cover, cause)
 		return
 	end
 	if
@@ -1141,7 +1206,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			retire = theme and theme.retireDebris,
 			budget = Arena.map.rules.debrisBudget,
 		})
-		destroyed(cover)
+		destroyed(cover, cause)
 		return
 	end
 	if
@@ -1152,18 +1217,19 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	then
 		local theme = Arena.themes[Arena.map.id]
 		local stump = TreeFall.fell({
+			way = cause and cause.fallDirection,
 			mapId = Arena.map.id,
 			cover = cover,
 			from = from,
 			debris = Arena.debrisFolder :: Instance,
-			keep = Arena.folder :: Instance,
+			keep = Arena.stumpFolder :: Instance,
 			retire = theme and theme.retireDebris,
 			budget = Arena.map.rules.debrisBudget,
 		})
 		if stump then
 			stumps[cover] = stump
 		end
-		destroyed(cover)
+		destroyed(cover, cause)
 		return
 	end
 	local center = cover.position
@@ -1187,7 +1253,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			Color = Color3.fromRGB(96, 66, 42),
 			Material = Enum.Material.Wood,
 			CanQuery = false,
-			Parent = Arena.folder,
+			Parent = Arena.stumpFolder,
 		})
 		stump.CollisionGroup = "Cover"
 		stumps[cover] = stump
@@ -1219,7 +1285,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		root.AssemblyLinearVelocity = away * 2 * M
 		retireDebris(pieces)
 		cover.model:Destroy()
-		destroyed(cover)
+		destroyed(cover, cause)
 		return
 	end
 
@@ -1252,7 +1318,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	end
 	retireDebris(pieces)
 	cover.model:Destroy()
-	destroyed(cover)
+	destroyed(cover, cause)
 
 	if kind == "Drum" and Arena.onDrumExploded then
 		Arena.onDrumExploded(cover, center, cause)
@@ -1261,15 +1327,16 @@ end
 
 -- How a timber wall's break reaches the arena: its fallen members lie with the other
 -- debris, and a levelled wall counts as destroyed while what is left of it stands.
-local function timberContext(): TimberWall.Context
+local function timberContext(cause: any): TimberWall.Context
 	local theme = Arena.themes[Arena.map.id]
 	return {
 		debris = Arena.debrisFolder :: Instance,
 		retire = theme and theme.retireDebris,
 		budget = Arena.map.rules.debrisBudget,
+		changed = Arena.onFootprintChanged,
 		levelled = function(cover: CoverState)
 			cover.alive = false
-			destroyed(cover)
+			destroyed(cover, cause)
 		end,
 	}
 end
@@ -1298,15 +1365,18 @@ function Arena.strikeTimber(
 	amount: number,
 	force: boolean,
 	point: Vector3,
-	along: Vector3
+	along: Vector3,
+	cause: any
 ): boolean
-	return TimberWall.strike(wall, index, amount, force, point, along, timberContext())
+	return TimberWall.strike(wall, index, amount, force, point, along, timberContext(cause))
 end
 
 -- A shell of `damage` bursting at `point` among the timber walls (HE_BLAST_RADIUS).
-function Arena.timberBurst(point: Vector3, damage: number)
+function Arena.timberBurst(point: Vector3, damage: number, cause: any)
 	if Arena.debrisFolder then
-		TimberWall.blast(Arena.covers, point, TimberWall.shellBurst(damage), timberContext())
+		local blast = TimberWall.shellBurst(damage)
+		HouseCollapse.blast(point, blast.reach, blast.throw)
+		TimberWall.blast(Arena.covers, point, blast, timberContext(cause))
 	end
 end
 
@@ -1321,7 +1391,7 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 		if wall and index then
 			local along = (cover.position - from) * Vector3.new(1, 0, 1)
 			along = if along.Magnitude > 1e-3 then along.Unit else Vector3.new(0, 0, -1)
-			TimberWall.strike(wall, index, amount, false, from, along, timberContext())
+			TimberWall.strike(wall, index, amount, false, from, along, timberContext(cause))
 			return not cover.alive
 		end
 	end
@@ -1332,13 +1402,24 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 	end
 	if cover.def.kind == "House" then
 		-- The blow shows on it: the walls nearest it break out as its hit points go.
-		HouseCollapse.strike(
-			Arena.map.id,
-			cover,
-			from,
-			1 - cover.hp / cover.def.hp,
-			Arena.debrisFolder
-		)
+		-- Preserve the triggering hit's credit when mesh loading defers the collapse.
+		local function level()
+			cover.hp = 0
+			destroy(cover, from, cause)
+		end
+		if
+			HouseCollapse.strike(
+				Arena.map.id,
+				cover,
+				from,
+				1 - cover.hp / cover.def.hp,
+				Arena.debrisFolder,
+				level
+			)
+		then
+			level()
+		end
+		return not cover.alive
 	elseif
 		cover.def.kind == "Tree"
 		and Arena.debrisFolder
@@ -1355,6 +1436,32 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 		)
 	end
 	return false
+end
+
+-- A shell leaves a tank-only stump. Running down a sapling also
+-- removes that footprint, even if a shell felled it earlier.
+function Arena.runDown(cover: CoverState, direction: Vector3, owner: any): boolean
+	if not cover.def.ramRadius or (not cover.alive and not stumps[cover]) then
+		return false
+	end
+	if cover.alive then
+		local from = Vector3.new(cover.position.X, 0.4 * M, cover.position.Z) - direction * M
+		Arena.damage(
+			cover,
+			cover.hp,
+			from,
+			{ owner = owner, ownerLife = owner.life, fallDirection = direction }
+		)
+	end
+	local stump = stumps[cover]
+	if stump then
+		stump:Destroy()
+		stumps[cover] = nil
+		if Arena.onFootprintChanged then
+			Arena.onFootprintChanged(cover)
+		end
+	end
+	return true
 end
 
 function Arena.isDestructible(cover: CoverState): boolean
@@ -1395,7 +1502,8 @@ function Arena.blastBuildings(position: Vector3, weapon: string, amount: number,
 		else nil
 	if blast and Arena.debrisFolder then
 		local at = Vector3.new(position.X, structure.blastHeight * M, position.Z)
-		TimberWall.blast(Arena.covers, at, blast, timberContext())
+		HouseCollapse.blast(at, blast.reach, blast.throw)
+		TimberWall.blast(Arena.covers, at, blast, timberContext(cause))
 	end
 	for _, cover in Arena.covers do
 		if cover.alive and Arena.isDestructible(cover) then

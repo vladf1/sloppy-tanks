@@ -19,6 +19,7 @@ export type Cover = {
 	hp: number,
 	color: Color3,
 	turn: number, -- radians about +Y; the box's w runs along its turned X
+	ramRadius: number?, -- ramming.rs ThinShape radius for a sapling or narrow post
 	bays: number?,
 	join: { openMin: boolean, openMax: boolean, post: boolean }?,
 	-- A laid-out house's or yard wall's plan (house_layout.rs `HousePlan`).
@@ -132,6 +133,7 @@ local function level(id: string): MapInfo
 			color = hex(entry.color),
 			turn = entry.turn or 0,
 			bays = entry.bays,
+			ramRadius = entry.ramRadius,
 			join = entry.join,
 			plan = entry.plan,
 			members = members(entry.members),

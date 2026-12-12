@@ -4,13 +4,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const source = new URL("../public/icons/icon-512.png", import.meta.url);
+const source = new URL("../assets/game-icon.png", import.meta.url);
 const icon = new URL("../assets/desktop/mac-app.icns", import.meta.url);
 const provenance = new URL("../assets/desktop/mac-app-icon.json", import.meta.url);
 // Apple's icon grid. Bump version when changing the drawing/scaling algorithm;
 // wording, formatting and verification changes do not change the artwork.
 const RECIPE = {
-  version: 2,
+  version: 3,
   canvas: 1024,
   body: 824,
   radius: 185.4,

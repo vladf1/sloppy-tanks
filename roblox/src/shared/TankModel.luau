@@ -1,25 +1,31 @@
 --!strict
 -- Builds a tank from parts: an invisible collision hull that carries the physics and
--- the movers, track and deck visuals welded to it, and a turret on a Motor6D whose C0
+-- the movers, track or wheel visuals welded to it, and a turret on a Motor6D whose C0
 -- turns it. The turret's -Z, like the hull's, faces where it points.
 
 local Config = require(script.Parent.Config)
 local Driving = require(script.Parent.Driving)
 local MeshData = require(script.Parent.MeshData)
 local TankGeometry = require(script.Parent.TankGeometry)
-local tankMeshesCache: any = nil
-
-local function tankMeshes(): any
-	if tankMeshesCache == nil then
-		local folder = MeshData.meshesFolder()
-		local mod = folder and folder:FindFirstChild("Tanks")
-		tankMeshesCache = if mod then (require(mod :: ModuleScript) :: any).models else false
-	end
-	return if tankMeshesCache then tankMeshesCache else nil
-end
 
 local M = Config.M
 local TankModel = {}
+
+-- Hunters are a separate export so the original tanks retain their uploaded chunk
+-- ids. Both the muzzle lookup and the visible model must read the same group.
+local groups: { [string]: MeshData.Group } = {}
+function TankModel.meshes(vehicleId: string): MeshData.Group?
+	local name = if vehicleId == "Humvee" then "Hunters" else "Tanks"
+	if not groups[name] then
+		local folder = MeshData.meshesFolder()
+		local mod = folder and folder:FindFirstChild(name)
+		if not mod then
+			return nil
+		end
+		groups[name] = require(mod :: ModuleScript) :: MeshData.Group
+	end
+	return groups[name]
+end
 
 local TRACK_COLOR = Color3.fromRGB(38, 38, 36)
 local METAL_COLOR = Color3.fromRGB(58, 60, 56)
@@ -42,8 +48,9 @@ end
 -- Where the original's muzzle sits in its model, turret straight ahead (studs; the
 -- exported frames carry the vehicle's scale).
 local function originalMuzzle(vehicleId: string, teamIndex: number): Vector3?
-	local meshes = tankMeshes()
-	local model = meshes and meshes[vehicleId] and meshes[vehicleId][teamIndex]
+	local group = TankModel.meshes(vehicleId)
+	local kinds = group and group.models[vehicleId]
+	local model = kinds and kinds[teamIndex]
 	local index = model and MeshData.find(model, "muzzle")
 	if not index then
 		return nil
@@ -60,6 +67,9 @@ local function part(name: string, size: Vector3, color: Color3, material: Enum.M
 	p.TopSurface = Enum.SurfaceType.Smooth
 	p.BottomSurface = Enum.SurfaceType.Smooth
 	p.CanCollide = false
+	-- hitboxes.rs tests the hull footprint alone. Hidden stand-ins (in
+	-- particular the barrel) must never extend a hit or block a firing lane.
+	p.CanQuery = false
 	p.CanTouch = false
 	p.Massless = true
 	p.CastShadow = true
@@ -80,43 +90,37 @@ local function paint(team: Color3): Color3
 	return team:Lerp(Color3.fromRGB(70, 78, 60), 0.35)
 end
 
-function TankModel.build(
-	vehicleId: string,
-	teamIndex: number,
-	position: Vector3,
-	heading: number
-): Model
-	local stats = Config.Vehicles[vehicleId]
-	local teamColor = Config.Teams[teamIndex].color
-	local body = paint(teamColor)
-	local w, h, l = stats.width, stats.height, stats.length
+-- Stand-ins while the original meshes are loading or unavailable. The Hunter
+-- follows the axle positions, cab roof and hood of models/humvee_model.rs.
+local function hunterHull(hull: BasePart, body: Color3, teamColor: Color3, unit: number)
+	local origin = TankModel.modelOrigin(hull)
+	local function place(name: string, size: Vector3, position: Vector3, color: Color3)
+		local piece = part(name, size * unit, color)
+		weld(hull, piece, origin * CFrame.new(position * unit))
+		return piece
+	end
+	place("Body", Vector3.new(1.85, 0.72, 4.78), Vector3.new(0, 0.72, 0), body)
+	place(
+		"Cab",
+		Vector3.new(1.94, 0.57, 2.25),
+		Vector3.new(0, 1.35, -0.16),
+		Color3.fromHex("1f3a40")
+	)
+	place("Roof", Vector3.new(2.02, 0.12, 2.35), Vector3.new(0, 1.64, -0.16), body)
+	place("TeamBand", Vector3.new(0.48, 0.04, 1.24), Vector3.new(0, 1.09, 1.63), teamColor)
+	for _, side in { -1, 1 } do
+		for _, axle in { -1.32, 1.3 } do
+			local at = Vector3.new(side, 0.25, axle * 1.16)
+			local wheel = place("Wheel", Vector3.new(0.31, 0.98, 0.98), at, TRACK_COLOR)
+			wheel.Shape = Enum.PartType.Cylinder
+			local hub = place("Hub", Vector3.new(0.33, 0.47, 0.47), at, body)
+			hub.Shape = Enum.PartType.Cylinder
+		end
+	end
+end
 
-	local model = Instance.new("Model")
-	model.Name = stats.name
-
-	local hull = part("Hull", Vector3.new(w, h, l), body)
-	hull.Transparency = 1
-	hull.CanCollide = true
-	hull.Massless = false
-	-- Frictionless: the tracks' mover alone drives and brakes the hull.
-	local volume = w * h * l
-	hull.CustomPhysicalProperties =
-		PhysicalProperties.new(math.clamp(stats.mass * 600 / volume, 0.01, 100), 0, 0, 100, 100)
-	hull.CFrame = CFrame.new(position + Vector3.new(0, h / 2 + GROUND_CLEARANCE, 0))
-		* Driving.orientation(heading)
-	hull.Parent = model
-	model.PrimaryPart = hull
-
-	-- Shells fly level at shell height, above the lighter hulls' decks, so the hull's
-	-- footprint gets an invisible volume up past that height for shells and lane checks
-	-- to meet. It neither collides nor weighs anything, so it changes no physics.
-	local hitboxTop = math.max(h, Config.Combat.shellHeight - GROUND_CLEARANCE + HITBOX_MARGIN)
-	local hitbox = part("Hitbox", Vector3.new(w, hitboxTop, l), body)
-	hitbox.Transparency = 1
-	hitbox.CastShadow = false
-	hitbox.CanQuery = true
-	weld(hull, hitbox, CFrame.new(0, (hitboxTop - h) / 2, 0))
-
+local function trackedHull(hull: BasePart, body: Color3, teamColor: Color3)
+	local w, h, l = hull.Size.X, hull.Size.Y, hull.Size.Z
 	-- Visible lower hull between the tracks, and the deck above them.
 	local trackWidth = w * 0.24
 	weld(
@@ -151,8 +155,59 @@ function TankModel.build(
 		)
 		weld(hull, band, CFrame.new(side * (w / 2 - trackWidth / 2), h * 0.48, 0))
 	end
+end
 
-	local turretSize = Vector3.new(w * 0.58, h * 0.55, l * 0.42)
+function TankModel.build(
+	vehicleId: string,
+	teamIndex: number,
+	position: Vector3,
+	heading: number
+): Model
+	local stats = Config.Vehicles[vehicleId]
+	local teamColor = Config.Teams[teamIndex].color
+	local body = paint(teamColor)
+	local w, h, l = stats.width, stats.height, stats.length
+
+	local model = Instance.new("Model")
+	model.Name = stats.name
+
+	local hull = part("Hull", Vector3.new(w, h, l), body)
+	hull.Transparency = 1
+	hull.CanQuery = true
+	hull.CanCollide = true
+	hull.Massless = false
+	-- Frictionless: the tracks' mover alone drives and brakes the hull.
+	local volume = w * h * l
+	hull.CustomPhysicalProperties =
+		PhysicalProperties.new(math.clamp(stats.mass * 600 / volume, 0.01, 100), 0, 0, 100, 100)
+	hull.CFrame = CFrame.new(position + Vector3.new(0, h / 2 + GROUND_CLEARANCE, 0))
+		* Driving.orientation(heading)
+	hull.Parent = model
+	model.PrimaryPart = hull
+
+	-- Shells fly level at shell height, above the lighter hulls' decks, so the hull's
+	-- footprint gets an invisible volume up past that height for shells and lane checks
+	-- to meet. It neither collides nor weighs anything, so it changes no physics.
+	local hitboxTop = math.max(h, Config.Combat.shellHeight - GROUND_CLEARANCE + HITBOX_MARGIN)
+	-- hitboxes.rs adds the shell radius to each side for lane queries.
+	local padding = 2 * Config.Combat.shellHitRadius
+	local hitbox = part("Hitbox", Vector3.new(w + padding, hitboxTop, l + padding), body)
+	hitbox.Transparency = 1
+	hitbox.CastShadow = false
+	hitbox.CanQuery = true
+	weld(hull, hitbox, CFrame.new(0, (hitboxTop - h) / 2, -stats.centerZ))
+
+	local hunter = vehicleId == "Humvee"
+	local unit = TankGeometry.modelScale(vehicleId) * M
+	if hunter then
+		hunterHull(hull, body, teamColor, unit)
+	else
+		trackedHull(hull, body, teamColor)
+	end
+
+	local turretSize = if hunter
+		then Vector3.new(1.25, 0.36, 1.25) * unit
+		else Vector3.new(w * 0.58, h * 0.55, l * 0.42)
 	local turret = part("Turret", turretSize, body:Lerp(Color3.new(1, 1, 1), 0.06))
 	turret.Parent = model
 	local joint = Instance.new("Motor6D")
@@ -160,7 +215,8 @@ function TankModel.build(
 	joint.Part0 = hull
 	joint.Part1 = turret
 	-- The original turns its turret about the vertical through the hull's centre.
-	joint.C0 = CFrame.new(0, h / 2 + turretSize.Y / 2, 0)
+	local roof = if hunter then TankGeometry.MODEL_RISE - h / 2 + 1.7 * unit else h / 2
+	joint.C0 = CFrame.new(0, roof + turretSize.Y / 2, 0)
 	joint.Parent = hull
 	turret.CFrame = hull.CFrame * joint.C0
 
@@ -172,14 +228,27 @@ function TankModel.build(
 		CFrame.new(turretSize.X * 0.15, turretSize.Y / 2 + 0.06 * M, turretSize.Z * 0.12)
 	)
 
-	local barrelLength = l * 0.55
+	local barrelLength = if hunter then 2.4 * unit else l * 0.55
 	local barrel = part(
 		"Barrel",
 		Vector3.new(0.22 * M, 0.22 * M, barrelLength),
 		METAL_COLOR,
 		Enum.Material.Metal
 	)
-	weld(turret, barrel, CFrame.new(0, 0.02 * M, -turretSize.Z / 2 - barrelLength / 2 + 0.1 * M))
+	local offset = if hunter
+		then CFrame.new(0, 0.25 * unit, -0.5 * unit)
+		else CFrame.new(0, 0.02 * M, -turretSize.Z / 2 - barrelLength / 2 + 0.1 * M)
+	-- Only clients animate this massless child. The server retains the
+	-- neutral muzzle and the hull alone owns driving and collision.
+	barrel.CFrame = turret.CFrame * offset
+	barrel.Parent = model
+	local gun = Instance.new("Motor6D")
+	gun.Name = "GunJoint"
+	gun.Part0 = turret
+	gun.Part1 = barrel
+	gun.C1 = CFrame.new(0, 0, barrelLength / 2)
+	gun.C0 = offset * gun.C1
+	gun.Parent = barrel
 	local muzzle = Instance.new("Attachment")
 	muzzle.Name = "Muzzle"
 	muzzle.Position = Vector3.new(0, 0, -barrelLength / 2)

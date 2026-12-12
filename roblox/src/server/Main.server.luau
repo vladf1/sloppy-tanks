@@ -15,12 +15,40 @@ local Net = require(Shared.Net)
 local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
 local DebugHook = require(script.Parent.DebugHook)
+local Deployment = require(script.Parent.Deployment)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
 local ServerStats = require(script.Parent.ServerStats)
 local Tanks = require(script.Parent.Tanks)
 local TankVisuals = require(Shared.TankVisuals)
 local Weapons = require(script.Parent.Weapons)
+
+-- Replicate one template per paint before play. A shot never waits for a mesh
+-- build or for a new server instance to arrive. MeshData recentres the vertices,
+-- so preserve the authored origin for the tracer, plume and spinning disc.
+local function prepareProjectiles()
+	local indexes = MeshData.meshesFolder()
+	local index = indexes and indexes:FindFirstChild("Projectiles")
+	if not index then
+		warn("Missing Projectiles mesh index, using simple rounds")
+		return
+	end
+	local group = require(index :: ModuleScript) :: MeshData.Group
+	MeshData.prepare(group)
+	local folder = Instance.new("Folder")
+	folder.Name = "Projectiles"
+	for name, model in group.models do
+		local part, center = MeshData.part(group, model[1].chunks[1])
+		if part then
+			part.Name = name
+			part.Anchored = true
+			part.CastShadow = false
+			part.PivotOffset = CFrame.new(-center)
+			part.Parent = folder
+		end
+	end
+	folder.Parent = ReplicatedStorage
+end
 
 Players.CharacterAutoLoads = false
 -- Clients keep their loading view (ReplicatedFirst Loading) up until this turns true:
@@ -33,7 +61,7 @@ ReplicatedStorage:SetAttribute("WorldReady", false)
 Tanks.init()
 DebugHook.init()
 do
-	local building = 3
+	local building = 4
 	local waiter = coroutine.running()
 	local waiting = false
 	local function built()
@@ -43,6 +71,10 @@ do
 			task.defer(waiter)
 		end
 	end
+	task.spawn(function()
+		prepareProjectiles()
+		built()
+	end)
 	task.spawn(function()
 		TankVisuals.prepare(Tanks.folder)
 		built()
@@ -75,7 +107,6 @@ do
 end
 Match.init()
 ServerStats.start()
-ReplicatedStorage:SetAttribute("WorldReady", true)
 
 local Input = Net.remote("Input")
 local Command = Net.remote("Command")
@@ -120,25 +151,55 @@ Players.PlayerRemoving:Connect(function(player: Player)
 	buckets[player] = nil
 end)
 
-Input.OnServerEvent:Connect(function(player: Player, aim: any, firing: any)
-	if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
-		return
+Input.OnServerEvent:Connect(
+	function(player: Player, aim: any, firing: any, sequence: any, drive: any)
+		if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
+			return
+		end
+		local tank = Tanks.ofPlayer(player)
+		if
+			Match.paused()
+			or not tank
+			or not tank.alive
+			or not finite(sequence)
+			or sequence <= tank.inputSequence
+		then
+			return
+		end
+		-- A late unreliable packet must not press fire again after a release.
+		tank.inputSequence = sequence
+		tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
+		tank.aim = Driving.angleDelta(0, aim)
+		tank.drive = if finite(drive)
+			then math.clamp(
+				drive,
+				-Config.Vehicles[tank.vehicle].speed,
+				Config.Vehicles[tank.vehicle].speed
+			)
+			else 0
+		-- Preserve a press and release delivered in the same server step.
+		if firing and not tank.firing and Match.phase() == "playing" then
+			tank.firePressed = true
+		end
+		tank.firing = firing and Match.phase() == "playing"
+		Tanks.publishAim(tank)
 	end
-	local tank = Tanks.ofPlayer(player)
-	if not tank or not tank.alive then
-		return
-	end
-	tank.aim = Driving.angleDelta(0, aim)
-	tank.firing = firing and Match.phase() == "playing"
-	Tanks.publishAim(tank)
-end)
+)
 
 Command.OnServerEvent:Connect(function(player: Player, command: any)
 	if not allow(player, "command") or type(command) ~= "table" then
 		return
 	end
 	local kind = command.kind
-	if kind == "vehicle" then
+	if kind == "arrival" or kind == "deploy" or kind == "readySolo" or kind == "setup" then
+		Deployment.request(player, command)
+		return
+	elseif kind == "pauseSolo" or kind == "endSolo" then
+		Match.controlSolo(player, kind, command.paused)
+		return
+	elseif Match.paused() then
+		return
+	elseif kind == "vehicle" then
 		local vehicle = command.vehicle
 		if type(vehicle) == "string" and Config.Vehicles[vehicle] then
 			Match.chooseVehicle(player, vehicle)
@@ -162,7 +223,7 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 		return
 	end
 	local weapon = command.weapon
-	if kind == "ammo" and type(weapon) == "string" and Config.Weapons[weapon] then
+	if kind == "ammo" and type(weapon) == "string" and table.find(Config.AmmoOrder, weapon) then
 		Tanks.select(tank, weapon)
 		Tanks.publish(tank)
 	elseif kind == "cycle" and (command.direction == 1 or command.direction == -1) then
@@ -173,14 +234,26 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	end
 end)
 
+ReplicatedStorage:SetAttribute("WorldReady", true)
+RunService.PreSimulation:Connect(function()
+	if not Match.awaitingDeployment() and not Match.paused() and Match.phase() == "playing" then
+		Tanks.runDown()
+	end
+end)
 RunService.Heartbeat:Connect(function(dt: number)
+	if Match.awaitingDeployment() or Match.paused() then
+		return
+	end
 	local stepStarted = os.clock()
 	dt = math.min(dt, 1 / 20)
 	Match.step(dt)
 	local playing = Match.phase() == "playing"
-	if playing then
-		Bots.step(dt)
-	else
+	if not playing then
+		-- A death can occur inside Weapons.step. Clear its remaining shots only
+		-- once that pass has finished iterating over them.
+		if #Weapons.shots > 0 or #Weapons.mines > 0 then
+			Weapons.clear()
+		end
 		-- Between rounds every tank holds still. Bots stop their tracks here; a player's
 		-- client stops its own (writing the movers of a client-owned hull would replicate
 		-- over the owner's).
@@ -190,9 +263,13 @@ RunService.Heartbeat:Connect(function(dt: number)
 				Driving.apply(tank.model, { heading = tank.heading, velocity = Vector2.zero })
 			end
 		end
+		return
 	end
+	Bots.step(dt)
 	Tanks.step(dt)
-	Weapons.step(dt, playing)
-	Pickups.step(dt)
+	Weapons.step(dt, true)
+	if Match.phase() == "playing" then
+		Pickups.step(dt)
+	end
 	ServerStats.recordStep(os.clock() - stepStarted)
 end)

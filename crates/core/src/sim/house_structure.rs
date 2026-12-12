@@ -441,7 +441,7 @@ impl FramePart {
             part.contacts = part.base();
         }
         part.upright = self.kind.upright();
-        // The stack stands on its footing whatever is left round it.
+        // The stack bears its own weight. The roof braces it laterally.
         part.anchor = self.kind == PartKind::Chimney && self.grounded;
         part.blocks_ground = self.min.y < GROUND_BLOCK && self.kind != PartKind::Floor;
         part.seat_needed = if self.kind == PartKind::Floor {
@@ -1654,6 +1654,11 @@ impl Frame {
         let part = &self.parts[index];
         let count = self.parts.len();
         match part.kind {
+            // Masonry carries none of the house. Once the last rafter or ridge
+            // around its opening goes, the unsupported stack can tip off its foot.
+            PartKind::Chimney if part.grounded => vec![Brace::any(
+                self.supports[CHIMNEY_PART].iter().map(|support| support.by as usize),
+            )],
             PartKind::Post if !part.grounded => vec![Brace::any((0..count).filter(|&other| {
                 let wall = &self.parts[other];
                 wall.wall.is_some()
@@ -2751,7 +2756,7 @@ mod tests {
     }
 
     #[test]
-    fn the_chimney_comes_down_with_the_roof_it_stands_on_and_its_stack_stands() {
+    fn the_chimney_stack_needs_lateral_bracing_but_carries_no_roof_load() {
         for design in village() {
             let structure = house_structure(&design);
             let roof = PartSet::from_indices((0..structure.parts.len()).filter(|&index| {
@@ -2761,15 +2766,16 @@ mod tests {
                 )
             }));
             assert!(structure.unsupported(&roof).contains(CHIMNEY_PART));
-            let all_else = PartSet::from_indices(
-                (0..structure.parts.len()).filter(|&index| index != CHIMNEY_STACK),
+            assert!(!structure.unsupported(&PartSet::from_indices([CHIMNEY_PART])).contains(CHIMNEY_STACK));
+            let opening = PartSet::from_indices(
+                structure.supports[CHIMNEY_PART].iter().map(|support| support.by as usize),
             );
             assert!(
-                !structure.unsupported(&all_else).contains(CHIMNEY_STACK),
+                structure.unsupported(&opening).contains(CHIMNEY_STACK),
                 "{:?}",
                 design.style.form
             );
-            // Clear of the roof's rafters over it: nothing holds it or rests on it.
+            // The stack and the rafters bear their weight independently.
             let (stack, roof) = (&structure.parts[CHIMNEY_STACK], design.roof());
             for (x, z) in [
                 (stack.min.x, stack.min.z),

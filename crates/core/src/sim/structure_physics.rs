@@ -78,6 +78,12 @@ const BLAST_THROW: f64 = 2.5;
 /// wedged there.
 const WEDGE_SPEED: f64 = 1.5;
 const WEDGE_HEIGHT: f64 = 1.0;
+/// Above the height of the low wall remnants (m), a fallen slab can
+/// bridge two other pieces without ever touching a standing wall.
+const PILE_HEIGHT: f32 = 1.65;
+/// A slab needs enough speed (m/s) to slide clear of the next board
+/// before the friction of the settled pile brings it to rest.
+const PILE_SLIDE: f64 = 2.4;
 /// A loose piece whose lowest point is this low (m) stands on the ground, not up on the
 /// remains.
 const WEDGE_FOOT: f64 = 0.3;
@@ -373,8 +379,8 @@ pub struct StructureDebris {
     pub parts: PartSet,
     /// Its velocity last tick, to tell a hard landing.
     pub velocity: Point3,
-    /// It has landed (or broke off a body that did): it never breaks up again, only
-    /// where something strikes it.
+    /// It has landed (or broke off a body that did). A new hit or a span
+    /// jammed across high rubble can still break it at its remaining cuts.
     pub landed: bool,
     /// The match time (s) it landed at.
     pub landed_at: f64,
@@ -1137,6 +1143,19 @@ impl Simulation {
         for fall in layout.falls_after(&gone, &loose, way) {
             self.remove_parts(cover, &fall.parts);
             left = left.union(&fall.parts);
+            // The frame tearing loose crushes the stack at its footing. Dropping
+            // a second full-height collider through the floors lifts the falling
+            // roof. A direct strike still knocks the stack free to land as bricks.
+            if fall.parts.iter().all(|index| {
+                let part = &layout.parts[index];
+                part.grounded && part.material.breaking == Breaking::Bricks && !loose.contains(index)
+            }) {
+                for index in fall.parts.iter() {
+                    let at = layout.to_world(layout.parts[index].mass_center);
+                    self.brick_burst(cover, &layout, index, Point3::new(at.x + x, at.y, at.z + z));
+                }
+                continue;
+            }
             let blast = fall
                 .parts
                 .iter()
@@ -1382,20 +1401,24 @@ impl Simulation {
         let fragment = self.fragments.remove(index);
         let body = &self.world.bodies[fragment.body];
         let at = from_vector(body.center_of_mass());
-        let mut event = SimEvent::at(SimEventType::Shatter, at.x, at.z);
-        event.height = Some(at.y);
-        event.size = Some(BRICKS_SIZE);
         if let Some(debris) = fragment.structure
             && let Some(layout) = self.covers[debris.cover].structure.as_ref().map(|state| state.layout.clone())
         {
-            let cover = &self.covers[debris.cover];
             let part = debris.parts.iter().next().unwrap_or(0);
-            event.color = Some(part_paint(cover, &layout, part));
-            event.cover_kind = Some(cover.kind);
-            event.id = Some(cover.id);
+            self.brick_burst(debris.cover, &layout, part, at);
         }
-        self.events.push(event);
         self.remove_body(fragment.body);
+    }
+
+    fn brick_burst(&mut self, cover: usize, layout: &Structure, part: usize, at: Point3) {
+        let cover = &self.covers[cover];
+        let mut event = SimEvent::at(SimEventType::Shatter, at.x, at.z);
+        event.height = Some(at.y);
+        event.size = Some(BRICKS_SIZE);
+        event.color = Some(part_paint(cover, layout, part));
+        event.cover_kind = Some(cover.kind);
+        event.id = Some(cover.id);
+        self.events.push(event);
     }
 
     /// Split fallen body `index` into `bodies`, each a body of its own moving as it was:
@@ -1902,6 +1925,23 @@ pub fn settle_structure_debris(simulation: &mut Simulation) {
             debris.landed_at = simulation.elapsed;
         }
         let body = &simulation.world.bodies[handle];
+        // A long span can bridge the pile even after sliding. If it
+        // stays jammed, the low end splinters and the rest falls free.
+        if alive && debris.landed && debris.parts.len() > 1
+            && debris.wedged.is_some_and(|since| simulation.elapsed - since > WEDGE_GIVE_UP)
+            && !simulation.covers[debris.cover].alive && layout.design().is_some()
+            && body.center_of_mass().y >= PILE_HEIGHT
+            && let Some((part, _)) = body.colliders().iter().map(|&handle| {
+                let collider = &simulation.world.colliders[handle];
+                (collider.user_data as usize, collider.compute_aabb().mins.y)
+            }).min_by(|a, b| a.1.total_cmp(&b.1))
+            && debris.parts.contains(part)
+            && layout.part(part).material.breaking == Breaking::Splinters
+        {
+            let point = from_vector(body.center_of_mass());
+            simulation.break_loose_body(index, part, point, 0.0);
+            continue;
+        }
         let up_on_remains = !debris.rested
             && f64::from(body.center_of_mass().y) >= WEDGE_HEIGHT
             && on_remains(simulation, handle);
@@ -1925,14 +1965,23 @@ pub fn settle_structure_debris(simulation: &mut Simulation) {
         // A lone part rests once it has had time to fall, not while it is still
         // starting to tip.
         let can_rest = debris.landed || (debris.parts.len() == 1 && age > REST_AFTER);
-        let mut just_rested = false;
-        if !debris.rested && (can_rest || age > REST_AFTER) && debris.wedged.is_none() {
+        // A frame caught on a single wall can break at its joints early.
+        // Give it the same grace as a wedged slab first: the initial
+        // tipping rate is already below REST_SPIN.
+        let caught = age >= WEDGE_AFTER && !can_rest && !layout.debris.firm_only
+            && debris.parts.len() > 1
+            && debris.parts.iter().any(|index| layout.part(index).upright)
+            && debris.parts.iter().any(|index| !layout.part(index).upright);
+        if !debris.rested && (caught || can_rest || age > REST_AFTER) && debris.wedged.is_none() {
             let still = body.linvel().length() < REST_SPEED && body.angvel().length() < REST_SPIN;
             match (still, debris.still_since) {
                 (false, _) => debris.still_since = None,
                 (true, None) => debris.still_since = Some(elapsed),
                 _ => {}
             }
+        }
+        let mut just_rested = false;
+        if !debris.rested && (can_rest || age > REST_AFTER) && debris.wedged.is_none() {
             // A window opens where it is, and opens again wherever it has got to once it
             // has moved or turned too far since.
             let (at, turn) = (body.center_of_mass(), *body.rotation());
@@ -2461,8 +2510,11 @@ fn unwedge(simulation: &mut Simulation) {
         let resting_up = f64::from(body.center_of_mass().y) >= WEDGE_HEIGHT
             && f64::from(foot) > WEDGE_FOOT
             && f64::from(body.linvel().length()) <= WEDGE_SPEED;
-        let on_remains = resting_up && on_remains(simulation, fragment.body);
-        if !on_remains {
+        let cover = &simulation.covers[debris.cover];
+        let on_pile = resting_up && debris.landed && !cover.alive
+            && body.center_of_mass().y >= PILE_HEIGHT
+            && cover.structure.as_ref().is_some_and(|state| state.layout.design().is_some());
+        if !(on_pile || resting_up && on_remains(simulation, fragment.body)) {
             if debris.wedged.is_some()
                 && !resting_up
                 && let Some(debris) = &mut simulation.fragments[index].structure
@@ -2471,7 +2523,6 @@ fn unwedge(simulation: &mut Simulation) {
             }
             continue;
         }
-        let cover = &simulation.covers[debris.cover];
         let at = from_vector(body.center_of_mass());
         let out = Vec2::new(at.x - cover.x, at.z - cover.z);
         let length = out.x.hypot(out.z).max(1e-6);
@@ -2487,11 +2538,8 @@ fn unwedge(simulation: &mut Simulation) {
         let body = &mut simulation.world.bodies[handle];
         body.set_linear_damping(FALLING_DAMPING.0);
         body.set_angular_damping(FALLING_DAMPING.1);
-        let push = vector(
-            out.x / length * WEDGE_PUSH,
-            -WEDGE_PUSH * 0.5,
-            out.z / length * WEDGE_PUSH,
-        );
+        let slide = if on_pile { PILE_SLIDE } else { WEDGE_PUSH };
+        let push = vector(out.x / length * slide, -WEDGE_PUSH * 0.5, out.z / length * slide);
         body.set_linvel(push, true);
     }
 }

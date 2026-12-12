@@ -98,7 +98,7 @@ test("icon provenance tolerates comment edits and identifies each mismatched inp
     mkdirSync(join(directory, folder), { recursive: true });
   }
   for (const file of [
-    "public/icons/icon-512.png",
+    "assets/game-icon.png",
     "assets/desktop/mac-app.icns",
     "assets/desktop/mac-app-icon.json",
   ]) {

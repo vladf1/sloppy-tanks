@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
+local PickupRules = require(Shared.PickupRules)
 
 local Arena = require(script.Parent.Arena)
 local MapVisuals = require(script.Parent.MapVisuals)
@@ -22,6 +23,9 @@ export type Supply = {
 	position: Vector3,
 	available: boolean,
 	cooldown: number,
+	cooldownDuration: number,
+	signal: ParticleEmitter,
+	signalStrength: number,
 	model: Model,
 }
 
@@ -47,7 +51,7 @@ local function dress(model: Model)
 	end
 end
 
-local function crate(kind: string, at: Vector3): Model
+local function crate(kind: string, at: Vector3, id: number): (Model, ParticleEmitter)
 	local stats = Config.Pickups[kind]
 	local model = Instance.new("Model")
 	model.Name = "Supply_" .. kind
@@ -58,7 +62,7 @@ local function crate(kind: string, at: Vector3): Model
 	box.Name = "Crate"
 	box.Size = size
 	box.CFrame = CFrame.new(at + Vector3.new(0, size.Y / 2, 0))
-		* CFrame.Angles(0, math.rad(math.random(-20, 20)), 0)
+		* CFrame.Angles(0, PickupRules.turn(id), 0)
 	box.Color = if steel then STEEL else WOOD
 	box.Material = if steel then Enum.Material.DiamondPlate else Enum.Material.WoodPlanks
 	box.Anchored = true
@@ -92,8 +96,7 @@ local function crate(kind: string, at: Vector3): Model
 		NumberSequenceKeypoint.new(1, 1.4 * M),
 	})
 	smoke.Lifetime = NumberRange.new(2.2, 3)
-	smoke.Rate = 4
-	smoke.Speed = NumberRange.new(1.2 * M, 1.8 * M)
+	smoke.Enabled = false
 	smoke.SpreadAngle = Vector2.new(8, 8)
 	smoke.Acceleration = Vector3.new(0.6 * M, 0, 0)
 	smoke.LightEmission = 0
@@ -101,17 +104,45 @@ local function crate(kind: string, at: Vector3): Model
 	model.PrimaryPart = box
 	model:SetAttribute("Kind", kind)
 	dress(model)
-	return model
+	return model, smoke
 end
 
-local function setVisible(supply: Supply, visible: boolean)
+-- The port uses one emitter per pallet. Step its density and rise in bands
+-- so a cooling crate does not replicate particle properties every frame.
+local SIGNAL_STEPS = 20
+local function signal(supply: Supply, progress: number)
+	local strength = math.round(PickupRules.signal(progress) * SIGNAL_STEPS) / SIGNAL_STEPS
+	if supply.signalStrength == strength then
+		return
+	end
+	supply.signalStrength = strength
+	local smoke = supply.signal
+	smoke.Enabled = strength > 0
+	if strength > 0 then
+		smoke.Rate = 4 * strength
+		local rise = math.sqrt(strength) * M
+		smoke.Speed = NumberRange.new(1.2 * rise, 1.8 * rise)
+	end
+end
+
+-- view.rs keeps the pallet on the ground between loads. A stand-in crate
+-- without a pallet is hidden as a whole while the load is unavailable.
+local function stock(supply: Supply, cooldown: number)
+	local ready = cooldown <= 0
+	supply.available = ready
+	supply.cooldown = cooldown
+	supply.cooldownDuration = cooldown
+	supply.model:SetAttribute("Available", ready)
 	for _, child in supply.model:GetDescendants() do
-		if child:IsA("BasePart") and not child:GetAttribute("StandIn") then
-			child.Transparency = if visible then 0 else 1
-		elseif child:IsA("ParticleEmitter") then
-			child.Enabled = visible
+		if
+			child:IsA("BasePart")
+			and not child:GetAttribute("StandIn")
+			and child.Name ~= "pallet"
+		then
+			child.Transparency = if ready then 0 else 1
 		end
 	end
+	signal(supply, if ready then 1 else 0)
 end
 
 -- Builds the drops' meshes (yields), then dresses the crates already on the field.
@@ -127,39 +158,33 @@ function Pickups.build()
 		supply.model:Destroy()
 	end
 	Pickups.list = {}
-	for _, placement in Arena.map.pickups do
+	for index, placement in Arena.map.pickups do
 		local at = Vector3.new(placement.x * M, 0, placement.z * M)
-		local model = crate(placement.kind, at)
+		-- simulation.rs reset assigns ids to the covers, then the pickups.
+		local model, smoke = crate(placement.kind, at, #Arena.map.cover + index)
 		model.Parent = Arena.folder
 		local supply = {
 			kind = placement.kind,
 			position = at,
 			available = true,
 			cooldown = 0,
+			cooldownDuration = 0,
+			signal = smoke,
+			signalStrength = -1,
 			model = model,
 		}
 		table.insert(Pickups.list, supply)
-		if placement.kind == "Laser" then
-			supply.available = false
-			supply.cooldown = Config.LaserDefense.initialDelay
-			setVisible(supply, false)
-		end
+		stock(supply, if placement.kind == "Laser" then Config.LaserDefense.initialDelay else 0)
 	end
 end
 
--- Whether the tank can use this crate: no repair at full hull, no ammunition past the
--- carry limit.
 local function canCollect(tank: Tanks.Tank, kind: string): boolean
-	local stats = Config.Pickups[kind]
-	if kind == "Repair" then
-		return tank.hp < Tanks.maxHealth(tank) - 0.5
-	end
-	if stats.ammo then
-		local weapon = Config.Weapons[stats.ammo]
-		return (tank.ammo[stats.ammo] or 0)
-			< weapon.carryLimit * Arena.map.rules.ammoCrateMultiplier
-	end
-	return true
+	return PickupRules.canCollect(
+		tank,
+		kind,
+		if kind == "Repair" then Tanks.maxHealth(tank) else 0,
+		Arena.map.rules.ammoCrateMultiplier
+	)
 end
 
 local function collect(tank: Tanks.Tank, supply: Supply)
@@ -197,11 +222,11 @@ local function collect(tank: Tanks.Tank, supply: Supply)
 	elseif kind == "Laser" then
 		tank.laser = duration
 	end
-	supply.available = false
-	supply.cooldown = if kind == "Laser"
-		then Config.LaserDefense.respawn
-		else Config.PickupRespawnSeconds
-	setVisible(supply, false)
+	tank.record.stats.pickups += 1
+	stock(
+		supply,
+		if kind == "Laser" then Config.LaserDefense.respawn else Config.PickupRespawnSeconds
+	)
 	Tanks.publish(tank)
 	Tanks.notice(tank, label, stats.color)
 	Effect:FireAllClients({
@@ -212,26 +237,35 @@ local function collect(tank: Tanks.Tank, supply: Supply)
 	})
 end
 
+-- Read each live hull once, as simulation.rs does for pickup_tank_positions.
+local order: { number } = {}
+local positions: { [number]: Vector3 } = {}
+local PLANAR = Vector3.new(1, 0, 1)
 function Pickups.step(dt: number)
+	local last = PickupRules.seatOrder(Tanks.list, Config.SoloActive, order)
+	table.clear(positions)
+	for i, tank in Tanks.list do
+		local at = tank.alive and Tanks.position(tank)
+		if at then
+			positions[i] = at * PLANAR
+		end
+	end
 	for _, supply in Pickups.list do
 		if not supply.available then
 			supply.cooldown -= dt
 			if supply.cooldown <= 0 then
-				supply.available = true
-				setVisible(supply, true)
+				stock(supply, 0)
+			else
+				signal(supply, 1 - supply.cooldown / supply.cooldownDuration)
 			end
 			continue
 		end
-		for _, tank in Tanks.list do
-			local at = tank.alive and Tanks.position(tank)
-			if at then
-				-- The original's rule: the crate's centre within the radius of the hull's
-				-- (simulation.rs), whatever the vehicle's size.
-				if
-					((at - supply.position) * Vector3.new(1, 0, 1)).Magnitude
-						< Config.PickupRadius
-					and canCollect(tank, supply.kind)
-				then
+		for seat = 1, last do
+			local i = order[seat]
+			local at = i and positions[i]
+			if at and (at - supply.position).Magnitude < Config.PickupRadius then
+				local tank = Tanks.list[i]
+				if canCollect(tank, supply.kind) then
 					collect(tank, supply)
 					break
 				end

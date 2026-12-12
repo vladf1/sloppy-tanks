@@ -29,6 +29,7 @@ mod water;
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
 use sloppy_core::sim::kinds::CoverKind;
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
+use sloppy_core::sim::ramming::ThinShape;
 use sloppy_core::sim::senda_layout::SENDA_MAP;
 use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
 use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
@@ -76,6 +77,28 @@ fn cover(out: &mut String, cover: &CoverDef, timber: &mut Vec<String>) {
         cover.color,
     )
     .unwrap();
+    // Use the engine's actual tree proportions and post eligibility.
+    let shape = ThinShape {
+        kind: cover.kind,
+        structure: matches!(
+            cover.kind,
+            CoverKind::Tree
+                | CoverKind::House
+                | CoverKind::Tower
+                | CoverKind::Timber
+                | CoverKind::Cargo
+        ),
+        destructible: cover.hp.is_finite(),
+        movable: cover.kind.movable(),
+        x: cover.x,
+        z: cover.z,
+        w: cover.w,
+        d: cover.d,
+        h: cover.h,
+    };
+    if let Some(radius) = shape.radius() {
+        write!(out, ", ramRadius = {}", number(radius)).unwrap();
+    }
     if turn != 0.0 {
         write!(out, ", turn = {}", number(turn)).unwrap();
     }
@@ -203,6 +226,7 @@ fn main() {
             bytes: std::path::PathBuf::from(&args[at + 2]),
         };
         meshes::tanks(&output);
+        meshes::projectiles(&output);
         meshes::covers(&output);
         meshes::scenery(&output);
         meshes::pickups(&output);

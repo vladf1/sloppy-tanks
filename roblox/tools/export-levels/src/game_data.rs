@@ -1,4 +1,4 @@
-//! The game's rules and tuning from crates/core and crates/render, printed as the Roblox
+//! The game's rules and tuning from crates/core, crates/render and crates/web, printed as the Roblox
 //! port's `src/shared/GameData.luau`: the match, driving, vehicles, weapons, combat,
 //! mines, pickups, ranks, difficulties, teams, every map's name and rules, the spawn
 //! lanes, the bots' profiles and the cameras. `Config`, `Layout` and `BotRules` read
@@ -11,21 +11,21 @@
 
 use std::fmt::Write;
 
-use sloppy_core::sim::ammunition::AMMO_RESPAWN_SECONDS;
+use sloppy_core::sim::ammunition::{AMMO_RESPAWN_SECONDS, AMMO_SCROLL_INTERVAL_MS};
 use sloppy_core::sim::arena::spawn_positions;
 use sloppy_core::sim::bot_personalities::{BotPersonality, bot_ammo, bot_profile_for};
 use sloppy_core::sim::combat_rules::{BlastFalloff, COMBAT, MINE, StructureBlast};
 use sloppy_core::sim::data::{
     ARENA, HULL_TURN_SPEED, INTERCEPTION_BLAST_RADIUS, INTERCEPTION_RADIUS, LASER_DEFENSE,
-    MOVE_ACCELERATION, PLAYER_FIRE_RATE_MULTIPLIER, REVERSE_SPEED, ROUND_TIME, SCORE_LIMIT,
-    SHIELD_CAPACITY, TEAM_COLORS, TEAM_NAMES, pickup, vehicle, weapon,
+    MINE_RADIUS, MOVE_ACCELERATION, PLAYER_FIRE_RATE_MULTIPLIER, REVERSE_SPEED, ROUND_TIME,
+    SCORE_LIMIT, SHIELD_CAPACITY, TEAM_COLORS, TEAM_NAMES, pickup, vehicle, weapon,
 };
 use sloppy_core::sim::difficulty::{Difficulty, difficulty_tuning};
 use sloppy_core::sim::extra_levels::extra_level;
 use sloppy_core::sim::hitboxes::SHELL_HIT_RADIUS;
 use sloppy_core::sim::level_rules::{single_player_rules, standard_rules};
 use sloppy_core::sim::map_options::{MAP_OPTIONS, MapId};
-use sloppy_core::sim::simulation_rules::SIMULATION_RULES;
+use sloppy_core::sim::simulation_rules::{SIMULATION_RULES, SOLO, SPAWN_SCORING};
 use sloppy_core::sim::structure_physics::{
     BLAST_CORE, BLAST_HEIGHT, FUSE_DISTANCE, HE_BLAST_RADIUS, STRUCTURE_BLAST_REACH,
 };
@@ -35,10 +35,15 @@ use sloppy_core::sim::tank_driving::SPEED_BOOST_MULTIPLIER;
 use sloppy_core::sim::timber_layout::BEAM_COUNT;
 use sloppy_core::sim::veterancy::{KILL_XP, RANKS, REPAIR_DELAY};
 use sloppy_core::sim::{PickupKind, Team, VehicleKind, Weapon};
-use sloppy_render::presentation::input::ZOOM_STEP;
-use sloppy_render::presentation::view_settings::{
-    CAMERA, CAMERA_FEEL, FIRST_PERSON, first_person_eye,
+use sloppy_render::presentation::input::{
+    STICK_ANCHOR_SHIFT, STICK_DEAD_ZONE, STICK_RADIUS, ZOOM_STEP,
 };
+use sloppy_render::presentation::view_settings::{
+    AIM_PLANE_HEIGHT, CAMERA, CAMERA_FEEL, FIRST_PERSON, RETICLE_HEIGHT, TANK_FEEL,
+    first_person_eye,
+};
+
+use sloppy_web::feedback::{DAMAGE_RING_SECONDS, HIT_FLASH_SECONDS};
 
 use crate::number;
 
@@ -125,9 +130,29 @@ fn map_key(id: MapId) -> &'static str {
 fn match_rules(root: &mut Table) {
     let mut table = root.table("match");
     table.number("roundTime", ROUND_TIME);
+    table.number(
+        "inputLeaseSeconds",
+        sloppy_core::net::player_controls::INPUT_LEASE_MS / 1000.0,
+    );
     table.number("scoreLimit", SCORE_LIMIT as f64);
     table.number("respawnSeconds", SIMULATION_RULES.respawn_seconds);
     table.number("spawnProtection", SIMULATION_RULES.spawn_protection_seconds);
+}
+
+fn solo_rules(root: &mut Table) {
+    let mut table = root.table("solo");
+    table.number("time", sloppy_core::sim::data::SOLO_TIME);
+    table.number("activeEnemies", SOLO.active_enemies as f64);
+    table.number("enemyHealthMultiplier", SOLO.enemy_health_multiplier);
+    table.number("enemyDamageMultiplier", SOLO.enemy_damage_multiplier);
+    table.number("reinforcementSeconds", SOLO.reinforcement_seconds);
+    table.number("spawnX", SOLO.spawn_x);
+    table.number("spawnHalfSpanZ", SOLO.spawn_half_span_z);
+    let mut scoring = table.table("spawnScoring");
+    scoring.number("maximumEnemyDistance", SPAWN_SCORING.maximum_enemy_distance);
+    scoring.number("visibleEnemyPenalty", SPAWN_SCORING.visible_enemy_penalty);
+    scoring.number("allyClearance", SPAWN_SCORING.ally_clearance);
+    scoring.number("allyProximityPenalty", SPAWN_SCORING.ally_proximity_penalty);
 }
 
 fn driving(root: &mut Table) {
@@ -148,6 +173,12 @@ fn vehicles(root: &mut Table) {
         entry.number("health", stats.health);
         entry.number("speed", stats.speed);
         entry.number("mass", stats.mass);
+        entry.number("muzzleReach", hull.muzzle.z);
+        entry.number(
+            "muzzleHeight",
+            SIMULATION_RULES.tank_body_height - sloppy_core::sim::weapons::MUZZLE_FRAME_OFFSET
+                + hull.muzzle.y,
+        );
         entry.number("scale", stats.scale);
         entry.text("weapon", &format!("{:?}", stats.weapon));
         // The hull's bounds as the model measures them (tank_dimensions.rs), which the
@@ -171,6 +202,10 @@ fn weapons(root: &mut Table) {
         entry.number("interval", stats.interval);
         entry.number("damage", stats.damage);
         entry.number("speed", stats.speed);
+        entry.number(
+            "modelScale",
+            sloppy_render::effects::projectiles::model_scale(kind),
+        );
         entry.number("bounces", stats.bounces as f64);
         entry.color("color", stats.color);
         entry.number("perCrate", stats.per_crate);
@@ -195,10 +230,20 @@ fn combat(root: &mut Table) {
     );
     table.number("towTurnRate", COMBAT.tow_turn_rate);
     table.number(
+        "pathTolerance",
+        sloppy_core::net::shot_paths::PATH_TOLERANCE,
+    );
+    table.number(
         "minimumBlastDamageFraction",
         COMBAT.minimum_blast_damage_fraction,
     );
     table.number("blastImpulse", COMBAT.blast_impulse);
+    table.number("minimumBlastDistance", COMBAT.minimum_blast_distance);
+    table.number("coverBlastAllowance", COMBAT.cover_blast_allowance);
+    table.number("contactsPerShot", COMBAT.contacts_per_shot as f64);
+    table.number("contactTimeEpsilon", COMBAT.contact_time_epsilon);
+    table.number("muzzleClearance", COMBAT.muzzle_clearance);
+    table.number("bounceClearance", COMBAT.bounce_clearance);
     table.number("interceptionRadius", INTERCEPTION_RADIUS);
     table.number("interceptionBlastRadius", INTERCEPTION_BLAST_RADIUS);
     table.number("drumBlastRadius", COMBAT.drum_blast_radius);
@@ -241,6 +286,7 @@ fn structure_blast(root: &mut Table, key: &str, blast: StructureBlast) {
 
 fn mines(root: &mut Table) {
     let mut table = root.table("mine");
+    table.number("radius", MINE_RADIUS);
     table.number("damage", MINE.damage);
     table.number("armSeconds", MINE.arm_seconds);
     table.number("lifetimeSeconds", MINE.lifetime_seconds);
@@ -260,6 +306,7 @@ fn pickups(root: &mut Table) {
             entry.number("duration", stats.duration);
         }
     }
+    root.number("ammoScrollIntervalMs", AMMO_SCROLL_INTERVAL_MS);
     root.number("pickupRespawnSeconds", AMMO_RESPAWN_SECONDS);
     // A tank collects a pickup whose centre lies within this of its own (simulation.rs).
     root.number("pickupRadius", SIMULATION_RULES.pickup_radius);
@@ -377,6 +424,16 @@ fn spawns(root: &mut Table) {
 }
 
 fn bots(root: &mut Table) {
+    root.number(
+        "humveeTrackStrength",
+        f64::from(sloppy_render::effects::tracks::HUMVEE_TRACK_STRENGTH),
+    );
+    {
+        use sloppy_core::sim::humvee_tactics::{HUMVEE_AIM_SECONDS, HUMVEE_DEPARTURE_SECONDS};
+        let mut hunter = root.table("hunter");
+        hunter.number("aimSeconds", HUMVEE_AIM_SECONDS);
+        hunter.number("departureSeconds", HUMVEE_DEPARTURE_SECONDS);
+    }
     let mut table = root.table("bots");
     for personality in BotPersonality::ALL {
         let profile = bot_profile_for(personality);
@@ -393,9 +450,32 @@ fn bots(root: &mut Table) {
     }
 }
 
+fn feedback(root: &mut Table) {
+    let mut table = root.table("feedback");
+    table.number("damageRingSeconds", DAMAGE_RING_SECONDS);
+    table.number("hitFlashSeconds", HIT_FLASH_SECONDS);
+}
+
 fn cameras(root: &mut Table) {
     {
+        let mut table = root.table("recoil");
+        table.number("travel", TANK_FEEL.recoil_travel);
+        table.number("climb", TANK_FEEL.recoil_climb);
+        table.number("slam", TANK_FEEL.recoil_slam);
+        table.number("hold", TANK_FEEL.recoil_hold);
+        table.number("returnTime", TANK_FEEL.recoil_return);
+        table.number("recovery", SIMULATION_RULES.recoil_recovery_per_second);
+    }
+    {
+        let mut table = root.table("stick");
+        table.number("radius", f64::from(STICK_RADIUS));
+        table.number("anchorShift", f64::from(STICK_ANCHOR_SHIFT));
+        table.number("deadZone", STICK_DEAD_ZONE);
+    }
+    {
         let mut table = root.table("camera");
+        table.number("aimPlaneHeight", AIM_PLANE_HEIGHT);
+        table.number("reticleHeight", RETICLE_HEIGHT);
         table.number("fieldOfView", CAMERA.field_of_view);
         table.number("zoom", CAMERA.default_zoom);
         table.number("minZoom", CAMERA.min_zoom);
@@ -461,10 +541,10 @@ fn cameras(root: &mut Table) {
 pub fn module() -> String {
     let mut out = String::from(
         "--!strict\n\
-         -- GENERATED by roblox/tools/export-levels from crates/core and crates/render: do not\n\
+         -- GENERATED by roblox/tools/export-levels from core, render and web: do not\n\
          -- edit by hand. Run `bun roblox/tools/export-levels.ts` after the Rust game's rules\n\
          -- change. The match, driving, vehicles, weapons, combat, mines, pickups, ranks,\n\
-         -- difficulties, teams, maps, spawn lanes, bots and cameras in the original's units:\n\
+         -- difficulties, teams, maps, spawn lanes, bots, hit feedback and cameras in the original's units:\n\
          -- metres, seconds, radians, hit points, colours as hex. Config converts them.\n\n",
     );
     out.push_str("return {\n");
@@ -475,6 +555,7 @@ pub fn module() -> String {
         };
         root.number("arenaHalf", ARENA);
         match_rules(&mut root);
+        solo_rules(&mut root);
         driving(&mut root);
         vehicles(&mut root);
         weapons(&mut root);
@@ -488,6 +569,7 @@ pub fn module() -> String {
         maps(&mut root);
         spawns(&mut root);
         bots(&mut root);
+        feedback(&mut root);
         cameras(&mut root);
         // The root's own closing brace is the module's.
         std::mem::forget(root);

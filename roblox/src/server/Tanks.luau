@@ -7,10 +7,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local CombatRecord = require(Shared.CombatRecord)
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
+local Ramming = require(Shared.Ramming)
+local Solo = require(Shared.Solo)
+local Spawn = require(Shared.Spawn)
 local TankVisuals = require(Shared.TankVisuals)
 local TankModel = require(Shared.TankModel)
 local WreckFire = require(Shared.WreckFire)
@@ -18,6 +22,7 @@ local WreckFire = require(Shared.WreckFire)
 local Arena = require(script.Parent.Arena)
 
 local M = Config.M
+local Knockback = Net.remote("Knockback")
 local Feed = Net.remote("Feed")
 local Effect = Net.remote("Effect")
 local Hurt = Net.remote("Hurt")
@@ -32,6 +37,7 @@ export type Tank = {
 	vehicle: string,
 	player: Player?,
 	isBot: boolean,
+	soloSlot: number?,
 	brain: any,
 	model: Model?,
 	alive: boolean,
@@ -51,9 +57,15 @@ export type Tank = {
 	mineCooldown: number,
 	aim: number,
 	firing: boolean,
+	firePressed: boolean,
+	previousPosition: Vector3?,
+	inputSequence: number,
+	inputExpires: number,
+	drive: number,
 	heading: number,
 	protection: number,
 	respawnAt: number?,
+	openingSlot: number?,
 	kills: number,
 	deaths: number,
 	damageDealt: number,
@@ -66,18 +78,20 @@ export type Tank = {
 	longestLife: number,
 	shots: number,
 	directHits: number,
+	record: CombatRecord.Record,
 	wantsVehicle: string?,
 }
 
 Tanks.list = {} :: { Tank }
 Tanks.folder = nil :: Folder?
--- (victim, killer?) after a kill counts; Match keeps the score.
-Tanks.onKill = nil :: ((Tank, Tank?) -> ())?
+-- (victim, killer?, weapon?) after a kill counts; Match keeps the score.
+Tanks.onKill = nil :: ((Tank, Tank?, string?) -> ())?
 Tanks.acceptingRespawns = true
 -- (victim, attacker?, weapon?) for every blow the victim takes; Bots notices its shooter.
 Tanks.onHit = nil :: ((Tank, Tank?, string?) -> ())?
 
 local nextId = 0
+local reinforcementDelay = 0
 local byModelMap: { [Instance]: Tank } = {}
 local spawnQueryFolder: Instance? = nil
 -- A sinking wreck piece ends this far below the ground beyond its own height (view.rs
@@ -105,6 +119,7 @@ function Tanks.create(options: {
 	vehicle: string,
 	player: Player?,
 	isBot: boolean,
+	soloSlot: number?,
 }): Tank
 	nextId += 1
 	local tank: Tank = {
@@ -114,6 +129,7 @@ function Tanks.create(options: {
 		vehicle = options.vehicle,
 		player = options.player,
 		isBot = options.isBot,
+		soloSlot = options.soloSlot,
 		brain = nil,
 		model = nil,
 		alive = false,
@@ -133,6 +149,10 @@ function Tanks.create(options: {
 		mineCooldown = 0,
 		aim = 0,
 		firing = false,
+		firePressed = false,
+		inputSequence = 0,
+		inputExpires = 0,
+		drive = 0,
 		heading = 0,
 		protection = 0,
 		respawnAt = now(),
@@ -145,6 +165,7 @@ function Tanks.create(options: {
 		longestLife = 0,
 		shots = 0,
 		directHits = 0,
+		record = CombatRecord.new(),
 		wantsVehicle = nil,
 	}
 	table.insert(Tanks.list, tank)
@@ -153,6 +174,14 @@ end
 
 function Tanks.maxHealth(tank: Tank): number
 	local rank = Config.rankFor(tank.xp)
+	if Config.SoloActive then
+		return Solo.health(
+			Config.Vehicles[tank.vehicle].health,
+			tank.isBot,
+			Arena.map.rules.humanHealthMultiplier,
+			rank.health
+		)
+	end
 	-- The stress levels give players a near-invulnerable hull (stress_test_level.rs).
 	local level = if tank.isBot then 1 else Arena.map.rules.humanHealthMultiplier
 	return Config.Vehicles[tank.vehicle].health * rank.health * level
@@ -160,6 +189,9 @@ end
 
 -- The weapon the next shot uses: the selected ammunition while it lasts.
 function Tanks.equipped(tank: Tank): string
+	if tank.vehicle == "Humvee" then
+		return "Tow"
+	end
 	if tank.selected ~= "Standard" and (tank.ammo[tank.selected] or 0) > 0 then
 		return tank.selected
 	end
@@ -169,6 +201,8 @@ end
 function Tanks.select(tank: Tank, weapon: string)
 	if weapon == "Standard" or (tank.ammo[weapon] or 0) > 0 then
 		tank.selected = weapon
+	elseif tank.player then
+		Tanks.notice(tank, string.upper(weapon) .. " EMPTY — collect an ammo crate")
 	end
 end
 
@@ -222,6 +256,31 @@ function Tanks.position(tank: Tank): Vector3?
 	return hull and hull.Position
 end
 
+local SIGHT_HEIGHT = 1 * M -- simulation.rs `visible` casts this high over the ground
+
+local sightParams = RaycastParams.new()
+sightParams.FilterType = Enum.RaycastFilterType.Include
+local sightCover: Instance? = nil
+
+-- Whether cover leaves a sight line from `from` to `to` (simulation.rs `visible`): tanks
+-- never block sight.
+function Tanks.visible(from: Vector3, to: Vector3): boolean
+	local cover = Arena.coverFolder
+	if not cover then
+		return true
+	end
+	local origin = Vector3.new(from.X, SIGHT_HEIGHT, from.Z)
+	local offset = Vector3.new(to.X, SIGHT_HEIGHT, to.Z) - origin
+	if offset.Magnitude < 0.01 * M then
+		return true
+	end
+	if sightCover ~= cover then
+		sightCover = cover
+		sightParams.FilterDescendantsInstances = { cover }
+	end
+	return workspace:Raycast(origin, offset, sightParams) == nil
+end
+
 -- Spawn slots round a lane: the lane itself, then hull-sized steps sideways along the
 -- team's edge and forward toward the middle, nearest first. Five lanes seat five tanks;
 -- a team of fifteen respawning together needs the rest.
@@ -245,8 +304,8 @@ spawnQuery.FilterType = Enum.RaycastFilterType.Include
 
 -- Whether a hull of `size` placed at `cframe` (its footprint centre on the ground) would
 -- overlap another tank or wreck, or solid cover, or poke past the arena's edge.
-local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
-	local reach = math.max(size.X, size.Z) / 2 + SPAWN_GAP
+local function spawnBlocked(cframe: CFrame, size: Vector3, gap: number): boolean
+	local reach = math.max(size.X, size.Z) / 2 + gap
 	local half = Arena.half()
 	if math.abs(cframe.X) + reach > half or math.abs(cframe.Z) + reach > half then
 		return true
@@ -267,8 +326,8 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 				+ math.abs(y.Z) * otherHalf.Y
 				+ math.abs(z.Z) * otherHalf.Z
 			if
-				math.abs(relative.X) < size.X / 2 + extentX + SPAWN_GAP
-				and math.abs(relative.Z) < size.Z / 2 + extentZ + SPAWN_GAP
+				math.abs(relative.X) < size.X / 2 + extentX + gap
+				and math.abs(relative.Z) < size.Z / 2 + extentZ + gap
 			then
 				return true
 			end
@@ -284,7 +343,7 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 		spawnQuery.FilterDescendantsInstances = { Arena.folder }
 	end
 	local box = cframe * CFrame.new(0, 0.5 + size.Y / 2, 0)
-	local padded = size + Vector3.new(SPAWN_GAP, 0, SPAWN_GAP)
+	local padded = size + Vector3.new(gap, 0, gap)
 	for _, part in workspace:GetPartBoundsInBox(box, padded, spawnQuery) do
 		if part.CanCollide and not LOOSE_GROUPS[part.CollisionGroup] then
 			return true
@@ -293,36 +352,52 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 	return false
 end
 
--- Spawn at the lane farthest from the nearest tank, facing the arena's middle, in the
--- first of its slots no other hull or cover occupies.
+-- Keep the authored opening whenever the hull fits. Respawns rank the
+-- lanes like the web game, then find room for the hull beside any wrecks.
 local function chooseSpawn(tank: Tank, heading: number): Vector3
-	local lanes = Layout.spawns(tank.team, Arena.map.scale)
-	local scored = {}
-	for _, lane in lanes do
-		local at = Vector3.new(lane.X * M, 0, lane.Y * M)
-		local nearest = math.huge
-		for _, other in Tanks.list do
-			local position = other.alive and Tanks.position(other)
-			if position then
-				nearest = math.min(nearest, ((position - at) * Vector3.new(1, 0, 1)).Magnitude)
-			end
-		end
-		table.insert(scored, { at = at, score = nearest + math.random() * 4 * M })
+	if Config.SoloActive then
+		return Solo.spawn(tank.soloSlot, Arena.map.scale)
 	end
-	table.sort(scored, function(a, b)
-		return a.score > b.score
-	end)
 	local stats = Config.Vehicles[tank.vehicle]
 	local size = Vector3.new(stats.width, stats.height, stats.length)
 	local orientation = Driving.orientation(heading)
-	local forward = Driving.forward(heading)
+	if tank.openingSlot ~= nil then
+		local at = Spawn.opening(tank.team, tank.openingSlot, Arena.map.scale)
+		-- The second row can have slightly less than a metre of clearance.
+		if not spawnBlocked(CFrame.new(at) * orientation, size, 0) then
+			return at
+		end
+	end
+	local lanes = Layout.spawns(tank.team, Arena.map.scale)
+	local enemies, allies = {}, {}
+	for _, other in Tanks.list do
+		local position = other.alive and Tanks.position(other)
+		if position then
+			table.insert(if other.team == tank.team then allies else enemies, position)
+		end
+	end
+	local scored = {}
+	for index, lane in lanes do
+		local at = Vector3.new(lane.X * M, 0, lane.Y * M)
+		table.insert(
+			scored,
+			{ at = at, score = Spawn.score(at, enemies, allies, Tanks.visible), index = index }
+		)
+	end
+	table.sort(scored, function(a, b)
+		if a.score == b.score then
+			return a.index < b.index
+		end
+		return a.score > b.score
+	end)
+	local forward = Vector3.new(if tank.team == 1 then 1 else -1, 0, 0)
 	local sideways = Vector3.new(forward.Z, 0, -forward.X)
 	for _, lane in scored do
 		for _, slot in SPAWN_SLOTS do
 			local at = lane.at
 				+ forward * slot.X * (stats.length + SPAWN_GAP)
 				+ sideways * slot.Y * (stats.width + SPAWN_GAP)
-			if not spawnBlocked(CFrame.new(at) * orientation, size) then
+			if not spawnBlocked(CFrame.new(at) * orientation, size, SPAWN_GAP) then
 				return at
 			end
 		end
@@ -370,13 +445,17 @@ function Tanks.publish(tank: Tank)
 	end
 end
 
-function Tanks.spawn(tank: Tank)
+function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	if tank.wantsVehicle then
 		tank.vehicle = tank.wantsVehicle
 		tank.wantsVehicle = nil
 	end
-	local heading = if tank.team == 1 then math.pi / 2 else -math.pi / 2
-	local at = chooseSpawn(tank, heading)
+	-- add_tank starts the hull at zero with only its turret downfield.
+	-- respawn keeps both headings, including the first tick before driving.
+	local returning = reinforcement ~= nil or tank.deaths > 0
+	local heading = if returning then tank.heading else 0
+	local at = reinforcement or chooseSpawn(tank, heading)
+	tank.openingSlot = nil
 	local model = TankModel.build(tank.vehicle, tank.team, at, heading)
 	model:SetAttribute("TankId", tank.id)
 	model:SetAttribute("DisplayName", tank.name)
@@ -397,12 +476,18 @@ function Tanks.spawn(tank: Tank)
 	tank.shield, tank.shieldTime, tank.rapid, tank.speed = 0, 0, 0, 0
 	tank.laser, tank.laserReady = 0, 0
 	tank.ammo = {}
-	tank.selected = "Standard"
-	tank.cooldown = 0.5
+	tank.selected = if tank.vehicle == "Humvee" then "Tow" else "Standard"
+	tank.cooldown = 0
+	tank.lastCombat = tank.lifeStartedAt
+	tank.previousPosition = nil
+	tank.drive = 0
 	tank.mineCooldown = 0
-	tank.aim = heading
+	if not returning then
+		tank.aim = if tank.team == 1 then math.pi / 2 else -math.pi / 2
+	end
 	tank.heading = heading
 	tank.firing = false
+	tank.firePressed = false
 	tank.protection = Config.Match.spawnProtection
 	tank.respawnAt = nil
 	Tanks.publish(tank)
@@ -413,7 +498,7 @@ function Tanks.spawn(tank: Tank)
 		end
 	end
 	Tanks.assertOwner(tank)
-	model:SetAttribute("Aim", heading)
+	model:SetAttribute("Aim", tank.aim)
 	if tank.player then
 		tank.player:SetAttribute("TankId", tank.id)
 	end
@@ -651,25 +736,15 @@ local function loosen(part: BasePart)
 	part.CollisionGroup = "Debris"
 end
 
--- Split the gun off `turret`: its stand-in and the original's barrel pieces welded to
--- the turret are welded to the gun instead. Returns the gun, or nil.
-local function detachGun(model: Model, turret: BasePart): BasePart?
+-- The dressed barrel and muzzle already travel with the gun.
+local function detachGun(model: Model): BasePart?
 	local gun = model:FindFirstChild("Barrel") :: BasePart?
 	if not gun then
 		return nil
 	end
-	for _, child in gun:GetChildren() do
-		if child:IsA("WeldConstraint") then
-			child:Destroy()
-		end
-	end
-	for _, part in model:GetChildren() do
-		if part:IsA("BasePart") and (part.Name == "barrel" or part.Name == "muzzle") then
-			local weld = part:FindFirstChildOfClass("WeldConstraint")
-			if weld and weld.Part0 == turret then
-				weld.Part0 = gun
-			end
-		end
+	local joint = gun:FindFirstChild("GunJoint")
+	if joint then
+		joint:Destroy()
 	end
 	loosen(gun)
 	return gun
@@ -679,7 +754,8 @@ end
 -- hopping whole as above. Each piece lands, rests for the original's WRECK_REST (a
 -- whole hull WHOLE_WRECK_REST), then sinks away; the clients' fires read when from
 -- `WreckEnds` (server time).
-local function wreck(model: Model, burnout: boolean)
+local HUNTER_THROW = 0.25 -- sim/wrecks.rs HUMVEE_THROW
+local function wreck(model: Model, burnout: boolean, tank: Tank)
 	local hull = model.PrimaryPart
 	for _, child in model:GetDescendants() do
 		if child:IsA("BasePart") then
@@ -704,23 +780,36 @@ local function wreck(model: Model, burnout: boolean)
 		local ground = hull.Position.Y - hull.Size.Y / 2
 		local turret = model:FindFirstChild("Turret") :: BasePart?
 		local joint = hull:FindFirstChild("TurretJoint")
-		if burnout or not turret or not joint then
+		if burnout or tank.vehicle == "Humvee" or not turret or not joint then
 			-- The ammunition goes inside: a jolt, not a launch.
 			local hop = BURNOUT_HOP + throwRandom:NextInteger(0, 2) * 0.08
 			local pitch = if throwRandom:NextNumber() < 0.5 then BURNOUT_PITCH else -BURNOUT_PITCH
 			local lift = release(hull)
 			local x, z = origin.X + velocity.X * 0.2, origin.Z + velocity.Z * 0.2
 			local spin = hull.CFrame.RightVector * pitch + Vector3.yAxis * pitch * 0.15
+			local hunter = tank.vehicle == "Humvee" and not burnout
+			local push = Vector3.zero
+			if hunter then
+				local height, tilt, roll, yaw =
+					WreckFire.hunterTumble(DESTRUCTION_SEED, tank.id, tank.deaths)
+				local c, s = math.cos(tank.heading), math.sin(tank.heading)
+				hop = height
+				spin = Vector3.new(c * tilt + s * roll, yaw, -s * tilt + c * roll)
+				push = Vector3.new(-c * roll + s * tilt, 0, s * roll + c * tilt) * HUNTER_THROW
+			end
 			local flight = throw(hull, x, z, hop, spin, ground)
+			if hunter then
+				hull.AssemblyLinearVelocity = (Vector3.new(velocity.X, 0, velocity.Z) * 0.2 + push)
+						* M
+					+ Vector3.yAxis * hull.AssemblyLinearVelocity.Y
+			end
 			settle(hull, lift, flight)
 			table.insert(pieces, hull)
 			longest = flight + WHOLE_WRECK_REST - WreckFire.WRECK_REST
 		else
 			joint:Destroy()
 			loosen(turret)
-			local gun = if throwRandom:NextNumber() < DETACHED_GUN
-				then detachGun(model, turret)
-				else nil
+			local gun = if throwRandom:NextNumber() < DETACHED_GUN then detachGun(model) else nil
 			local separation = between(WRECK_SEPARATION)
 			local angle = throwRandom:NextNumber(-THROW_ANGLE, THROW_ANGLE)
 			local high = throwRandom:NextNumber() < COOK_OFF_CHANCE
@@ -773,21 +862,56 @@ local function wreck(model: Model, burnout: boolean)
 	end)
 end
 
-function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
+-- sim/veterancy.rs earn_experience. Promotion preserves hull percentage and the
+-- fraction of the reload left. The report remembers the peak even after respawn.
+local function earnExperience(tank: Tank, amount: number)
+	local before = Config.rankFor(tank.xp)
+	tank.xp = math.min(tank.xp + amount, Config.Ranks[#Config.Ranks].xp)
+	local after, index = Config.rankFor(tank.xp)
+	if after ~= before then
+		tank.record.stats.rank = math.max(tank.record.stats.rank, index - 1)
+		tank.hp = math.min(Tanks.maxHealth(tank), tank.hp * after.health / before.health)
+		local reloadScale = before.fireRate / after.fireRate
+		tank.cooldown *= reloadScale
+		if tank.brain then
+			tank.brain.fireDelay *= reloadScale
+		end
+	end
+end
+
+function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: number?)
 	if not victim.alive then
 		return
 	end
 	victim.alive = false
 	victim.deaths += 1
+	victim.record.revengeTarget = if killer and killer ~= victim then killer.id else nil
 	victim.longestLife = math.max(victim.longestLife, now() - victim.lifeStartedAt)
 	victim.hp = 0
-	victim.respawnAt = now() + Config.Match.respawnSeconds
+	victim.firePressed = false
+	victim.firing = false
+	victim.laser = 0
+	victim.ammo = {}
+	victim.selected = "Standard"
+	-- Solo ends with the player's first death. Bot replacements share one clock.
+	victim.respawnAt = if Config.SoloActive then nil else now() + Config.Match.respawnSeconds
 	local position = Tanks.position(victim) or Vector3.zero
 	if killer and killer ~= victim and killer.team ~= victim.team then
 		killer.kills += 1
-		killer.xp += Config.KillXp
-		killer.lifeKills += 1
-		killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
+		local current = CombatRecord.currentLife(killer.alive, killer.life, ownerLife)
+		CombatRecord.kill(
+			killer.record,
+			now(),
+			victim.id,
+			current,
+			killer.hp,
+			Tanks.maxHealth(killer),
+			weapon
+		)
+		if current then
+			killer.lifeKills += 1
+			killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
+		end
 	end
 	Feed:FireAllClients({
 		killer = killer and killer.name,
@@ -806,7 +930,12 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 		then forced == "burnout"
 		else WreckFire.burnout(DESTRUCTION_SEED, victim.id, victim.deaths)
 	if Tanks.position(victim) and not burnout then
-		Arena.blastBuildings(position, "Death", 1, { owner = killer, weapon = "Death" })
+		Arena.blastBuildings(
+			position,
+			"Death",
+			1,
+			{ owner = killer, ownerLife = ownerLife, weapon = "Death" }
+		)
 	end
 	-- The clients' fire follows the wreck the model becomes.
 	local model = victim.model
@@ -820,13 +949,18 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?)
 	if victim.player then
 		Hurt:FireClient(victim.player, { died = true, killer = killer and killer.name })
 	end
+	-- Humans drive on the owning client. Capture the replicated pose before
+	-- the wreck can tumble. Bots already store the driver's heading.
+	if victim.player and model and model.PrimaryPart then
+		victim.heading = Driving.headingOf(model.PrimaryPart.CFrame)
+	end
 	victim.model = nil
 	if model then
 		model:SetAttribute("Health", 0)
-		wreck(model, burnout)
+		wreck(model, burnout, victim)
 	end
 	if Tanks.onKill then
-		Tanks.onKill(victim, killer)
+		Tanks.onKill(victim, killer, weapon)
 	end
 end
 
@@ -837,7 +971,8 @@ function Tanks.damage(
 	amount: number,
 	attacker: Tank?,
 	weapon: string?,
-	from: Vector3?
+	toSource: Vector3?,
+	ownerLife: number?
 ): number
 	if not target.alive or amount <= 0 then
 		return 0
@@ -855,7 +990,10 @@ function Tanks.damage(
 	-- A bot's ordnance is scaled by the room's difficulty, as whoever fired it was
 	-- (damage.rs): Easy's bots deal 10% less, Hard's 15% more.
 	if attacker and attacker.isBot then
-		amount *= (Config.Difficulty[Config.BotDifficulty] or Config.Difficulty.Normal).damage
+		local scale = (Config.Difficulty[Config.BotDifficulty] or Config.Difficulty.Normal).damage
+		amount = if Config.SoloActive
+			then Solo.botDamage(amount, target.isBot, scale)
+			else amount * scale
 	end
 	if Tanks.onHit then
 		Tanks.onHit(target, attacker, weapon)
@@ -874,15 +1012,23 @@ function Tanks.damage(
 	target.lastCombat = now()
 	if attacker and attacker ~= target then
 		attacker.damageDealt += hullDamage
-		attacker.xp += hullDamage
-		attacker.lastCombat = now()
-	end
-	if target.player then
-		Hurt:FireClient(target.player, { amount = dealt, from = from })
+		if attacker.player and hullDamage > 0 then
+			Effect:FireClient(attacker.player, { kind = "playerHit" })
+		end
+		if
+			hullDamage > 0 and CombatRecord.currentLife(attacker.alive, attacker.life, ownerLife)
+		then
+			earnExperience(attacker, hullDamage + (if target.hp <= 0 then Config.KillXp else 0))
+		end
 	end
 	if target.hp <= 0 then
-		Tanks.kill(target, attacker, weapon)
+		Tanks.kill(target, attacker, weapon, ownerLife)
 	else
+		-- damage.rs: a surviving hull hit emits Hurt. Send its X/Z displacement
+		-- to the source at contact, before the client's own tank moves on.
+		if target.player and hullDamage > 0 then
+			Hurt:FireClient(target.player, { amount = hullDamage, toSource = toSource })
+		end
 		Tanks.publish(target)
 	end
 	if attacker and attacker.alive then
@@ -1003,11 +1149,152 @@ function Tanks.ofPlayer(player: Player): Tank?
 	return nil
 end
 
+-- Solo pause stops Heartbeat updates in Main. Freeze the physical hulls too,
+-- then move absolute timestamps forward by the time spent in the menu.
+local pausedAt: number? = nil
+local frozen: { [Tank]: { hull: BasePart, linear: Vector3, angular: Vector3 } } = {}
+function Tanks.setPaused(paused: boolean)
+	if paused == (pausedAt ~= nil) then
+		return
+	end
+	if paused then
+		pausedAt = now()
+		for _, tank in Tanks.list do
+			local hull = tank.alive and tank.model and tank.model.PrimaryPart
+			if hull and not hull.Anchored then
+				frozen[tank] = {
+					hull = hull,
+					linear = hull.AssemblyLinearVelocity,
+					angular = hull.AssemblyAngularVelocity,
+				}
+				hull.Anchored = true
+			end
+			-- A button released in the menu must not fire on resuming.
+			tank.firing = false
+			tank.firePressed = false
+			tank.inputExpires = 0
+		end
+		return
+	end
+
+	local duration = now() - (pausedAt :: number)
+	pausedAt = nil
+	for _, tank in Tanks.list do
+		local motion = frozen[tank]
+		if motion and tank.model and tank.model.PrimaryPart == motion.hull then
+			local hull = motion.hull
+			hull.Anchored = false
+			hull.AssemblyLinearVelocity = motion.linear
+			hull.AssemblyAngularVelocity = motion.angular
+			Tanks.assertOwner(tank)
+		end
+		tank.lifeStartedAt += duration
+		tank.lastCombat += duration
+		tank.laserReady += duration
+		if tank.respawnAt then
+			tank.respawnAt += duration
+		end
+		for i, clock in tank.record.recentKills do
+			tank.record.recentKills[i] = clock + duration
+		end
+		local check = hullChecks[tank]
+		if check then
+			check.clock += duration
+		end
+	end
+	table.clear(frozen)
+end
+
+-- Only a vacancy calls for a lane search. Reuse the first dead enemy in
+-- roster order; a blocked field retries next tick without spending the delay.
+local livingBots: { Vector3 } = {}
+local function reinforceSolo(replacement: Tank)
+	local player: Vector3? = nil
+	table.clear(livingBots)
+	for _, tank in Tanks.list do
+		local at = tank.alive and Tanks.position(tank)
+		if at then
+			if tank.isBot then
+				table.insert(livingBots, at)
+			else
+				player = at
+			end
+		end
+	end
+	if player and #livingBots < Config.Solo.activeEnemies then
+		local at = Solo.reinforcement(player, livingBots, Tanks.visible)
+		if at then
+			Tanks.spawn(replacement, at)
+			reinforcementDelay = Config.Solo.reinforcementSeconds
+		end
+	end
+end
+
 -- Timers, veteran repair and respawns. Publishing every tick would flood replication,
 -- so attributes go out at a few hertz and on every change that matters.
 local publishClock = 0
+-- Apply the velocity change where the hull is simulated.
+function Tanks.push(tank: Tank, delta: Vector3)
+	local hull = tank.alive and tank.model and tank.model.PrimaryPart
+	if not hull then
+		return
+	end
+	if tank.player then
+		Knockback:FireClient(tank.player, delta)
+	else
+		hull:ApplyImpulse(delta * hull.AssemblyMass)
+	end
+end
+
+function Tanks.runDown()
+	if #Arena.thin == 0 then
+		return
+	end
+	for _, tank in Tanks.list do
+		local hull = tank.alive and tank.model and tank.model.PrimaryPart
+		if not hull then
+			continue
+		end
+		local position = hull.Position
+		local velocity = hull.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
+		local forward = (hull.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
+		local stats = Config.Vehicles[tank.vehicle]
+		-- PlaneVelocity is set locally on player-owned tanks. Use only
+		-- a leased forward/reverse command against the server's hull.
+		local drive = if now() < tank.inputExpires then tank.drive else 0
+		if tank.isBot then
+			local mover = hull:FindFirstChild("Drive") :: LinearVelocity?
+			if mover then
+				drive = mover.PlaneVelocity:Dot(Vector2.new(forward.X, forward.Z))
+			end
+		end
+		local struck = 0
+		for _, cover in Arena.thin do
+			local direction = Ramming.meets(
+				cover.position - position,
+				(cover.def.ramRadius :: number) * M,
+				forward,
+				velocity,
+				stats,
+				drive
+			)
+			if direction and Arena.runDown(cover, direction, tank) then
+				struck += 1
+			end
+		end
+		if struck > 0 then
+			Tanks.push(tank, velocity * (Ramming.kept(stats.mass, struck) - 1))
+		end
+	end
+end
+
 function Tanks.step(dt: number)
 	local t = now()
+	local replacement: Tank? = nil
+	local solo = Config.SoloActive and Tanks.acceptingRespawns
+	if solo then
+		reinforcementDelay = math.max(0, reinforcementDelay - dt)
+	end
 	publishClock += dt
 	local publishing = publishClock >= 0.2
 	if publishing then
@@ -1028,13 +1315,18 @@ function Tanks.step(dt: number)
 				end
 			end
 			local rank = Config.rankFor(tank.xp)
-			if rank.repair > 0 and t - tank.lastCombat > Config.RepairDelay then
+			if rank.repair > 0 and t - tank.lastCombat >= Config.RepairDelay then
 				tank.hp = math.min(
 					Tanks.maxHealth(tank),
 					tank.hp + Tanks.maxHealth(tank) * rank.repair * dt
 				)
 			end
 			if tank.player then
+				-- A suspended phone may never deliver its last button-up.
+				if t >= tank.inputExpires then
+					tank.firing = false
+					tank.firePressed = false
+				end
 				checkOwnedHull(tank, t)
 			end
 			local position = Tanks.position(tank)
@@ -1049,13 +1341,21 @@ function Tanks.step(dt: number)
 			if tank.isBot or (tank.player and tank.player.Parent == Players) then
 				Tanks.spawn(tank)
 			end
+		elseif solo and tank.isBot and not tank.respawnAt and not replacement then
+			replacement = tank
 		end
+	end
+	if replacement and reinforcementDelay == 0 and Tanks.acceptingRespawns then
+		reinforceSolo(replacement)
 	end
 end
 
 -- Drop every tank's model and bring them all back at once: a new round. The last
 -- round's wrecks go with it, as the original's reset rebuilds its world.
 function Tanks.resetAll()
+	pausedAt = nil
+	table.clear(frozen)
+	reinforcementDelay = 0
 	local folder = Tanks.folder
 	for _, model in if folder then folder:GetChildren() else {} do
 		if model:GetAttribute("Wreck") then
@@ -1072,6 +1372,7 @@ function Tanks.resetAll()
 		tank.kills, tank.deaths, tank.damageDealt = 0, 0, 0
 		tank.lifeKills, tank.bestLifeKills, tank.longestLife = 0, 0, 0
 		tank.shots, tank.directHits = 0, 0
+		tank.record = CombatRecord.new()
 		tank.respawnAt = now()
 	end
 end

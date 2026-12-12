@@ -35,12 +35,11 @@ Catalog.MAP_CARDS = {
 export type BattleFormat = { id: string, name: string, detail: string }
 
 -- Team Battle's line is the room's own (its roster and score limit), filled in by the
--- sheet. Solo Assault is not ported: its card shows, out of play, with this line.
+-- sheet. Solo Assault has the same objective on every standard map.
 Catalog.BATTLE_FORMATS = {
 	{ id = "Team", name = "Team Battle", detail = "%d vs %d · Respawns · First to %d" },
 	{ id = "Solo", name = "Solo Assault", detail = "Survive endless enemies" },
 } :: { BattleFormat }
-Catalog.SOLO_UNAVAILABLE = "Not in Roblox rooms yet · coming soon"
 
 export type DifficultyOption = { id: string, name: string, detail: string }
 

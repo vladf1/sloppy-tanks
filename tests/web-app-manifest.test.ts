@@ -35,3 +35,22 @@ test("the page links the manifest and Apple's Home Screen icon", async () => {
   assert.ok(touchIcon);
   assert.equal(await pngSize(touchIcon), "180x180");
 });
+
+test("the tab icon embeds the current Bruiser with no external image request", async () => {
+  const { gameIcon } = await import("../scripts/game-icon.mjs");
+  const svg = await readFile(publicFile("favicon.svg"), "utf8");
+  const pixels = svg.match(/href="data:image\/png;base64,([^"]+)"/)?.[1];
+  assert.ok(pixels);
+  const { loadImage } = await import("@napi-rs/canvas");
+  const icon = await loadImage(Buffer.from(pixels, "base64"));
+  const master = await gameIcon(64);
+  assert.equal(icon.width, 64);
+  assert.equal(icon.height, 64);
+  const context = master.getContext("2d");
+  const expected = context.getImageData(0, 0, 64, 64).data;
+  context.drawImage(icon, 0, 0);
+  const actual = context.getImageData(0, 0, 64, 64).data;
+  // Different systems can round the same resampling operation a shade apart.
+  const difference = actual.reduce((sum, value, i) => sum + Math.abs(value - expected[i]), 0);
+  assert.ok(difference / actual.length < 2);
+});

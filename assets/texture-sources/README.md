@@ -39,17 +39,16 @@ roads, cottages or fields.
 
 ## Home Screen icons
 
-`public/icons/` are drawn by `bun run generate:app-icons`: Chrome renders the favicon's
-tank on the menu's navy, and [oxipng](https://github.com/shssoichiro/oxipng)
-(`brew install oxipng`) then recompresses them losslessly. The page's own icons
-(`apple-touch-icon.png` and the manifest's `web-icon-192.png` and `web-icon-512.png`) add a
-gold bookmark ribbon, so a Home Screen bookmark of the site reads apart from the apps;
-the plain `icon-192.png` and `icon-512.png` are the desktop and iOS apps' icons. Keep them
-PNG: iOS takes only a PNG Home Screen icon.
+`assets/game-icon.png` is the approved square master for Roblox, the web and the
+native apps. Run `bun run generate:app-icons` after changing it. This updates the
+self-contained favicon, the Home Screen PNGs in `public/icons/` and the Mac icon.
+The site bookmark keeps a gold ribbon so it reads apart from the native app.
+iOS builds the 1024-pixel icon directly from the full-size master. The Roblox
+experience uses the same square artwork as its place icon, uploaded separately.
 
 ## macOS app icon
 
-`assets/desktop/mac-app.icns` is generated from the existing `public/icons/icon-512.png`
+`assets/desktop/mac-app.icns` is generated from `assets/game-icon.png`
 by `scripts/generate-desktop-icon.mjs`, using the project's Node canvas library and
 a portable ICNS writer. It retains the original app icon's rounded square, margin and
 shadow, halving the canvas at each step to keep small entries smooth. Run

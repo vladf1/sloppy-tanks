@@ -217,18 +217,9 @@ local function countArena(arena: Instance?): ArenaCounts
 	return counts
 end
 
--- Whether a supply drop shows: hidden drops turn every part but their stand-ins clear.
+-- A bare pallet remains visible between loads.
 local function pickupReady(model: Instance): boolean
-	for _, child in model:GetDescendants() do
-		if
-			child:IsA("BasePart")
-			and not child:GetAttribute("StandIn")
-			and child.Transparency < 1
-		then
-			return true
-		end
-	end
-	return false
+	return model:GetAttribute("Available") == true
 end
 
 local function readBattle(readings: NerdRows.Readings)
@@ -822,7 +813,8 @@ local function refresh(now: number)
 	if visible and not on then
 		HudNerds.setVisible(false)
 	end
-	link.Visible = on and not visible and inRound()
+	-- A thumb on the fire stick would open this link on small screens.
+	link.Visible = on and not visible and not Controls.phone(gui.AbsoluteSize) and inRound()
 	if visible and panel then
 		updateRows(NerdRows.sections(read(now)))
 		layoutPanel()

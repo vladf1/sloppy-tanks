@@ -6,6 +6,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TextService = game:GetService("TextService")
+local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local MeshData = require(Shared:WaitForChild("MeshData"))
@@ -27,9 +28,7 @@ local Parts = {}
 local CARD_SELECTED = hex(0x22477a)
 local UNCHOSEN_SCENE = 0.55
 local HOVERED_SCENE = 0.8
--- How far an unavailable battle format fades (`UNAVAILABLE_OPACITY`), and the maps out
--- of play beside a room's own (`OUT_OF_PLAY_OPACITY`).
-Parts.UNAVAILABLE_OPACITY = 0.45
+-- Opacity of the maps out of play beside a room's own (`OUT_OF_PLAY_OPACITY`).
 local OUT_OF_PLAY_OPACITY = 0.4
 -- A map card's words (setup.rs `MAP_PADDING`, `MAP_NAME_LINE`, `MAP_DETAIL_GAP`,
 -- `MAP_DETAIL_LINE`), the column its art keeps (`MAP_ART_COLUMN`), and the least card
@@ -1088,6 +1087,7 @@ function Parts.mapCard(
 		set = function(new: MapState)
 			state = new
 			button.Active = new.enabled
+			button.Selectable = new.enabled
 			paint()
 		end,
 	}
@@ -1096,13 +1096,92 @@ end
 export type BattleCardView = {
 	frame: Frame,
 	button: TextButton,
-	set: (selected: boolean, available: boolean, detail: string) -> (),
+	set: (selected: boolean, enabled: boolean, detail: string) -> (),
 	-- Fills the pictures from the tanks on the field; returns whether all are in.
 	refresh: () -> boolean,
 }
 
 -- A tank of a battle poster: its kind, team, whether it faces right, and its box.
 type PosterTank = { id: string, team: number, mirrored: boolean, box: Rect }
+
+local function battleScene(scene: Instance, w: number, h: number, team: boolean)
+	-- The scene's washes (`battle_scene`), which tell a two-sided fight from a lone tank.
+	local glows = if team
+		then { { 1, 0.1, 0.6, 0.7, 0xff4d5e, 0.3 }, { 0, 0.1, 0.6, 0.7, 0x3ea6ff, 0.28 } }
+		else {
+			{ 0.5, 0.62, 0.46, 0.4, 0xffd686, 0.32 },
+			{ 0.6, 0.35, 0.7, 0.7, 0xd0283f, 0.36 },
+			{ 0.2, 0, 0.8, 0.6, 0x3ea6ff, 0.18 },
+		}
+	for _, glow in glows do
+		Parts.radial(
+			scene,
+			Vector2.new(w * glow[1], h * glow[2]),
+			Vector2.new(w * glow[3], h * glow[4]),
+			hex(glow[5]),
+			glow[6]
+		)
+	end
+	create("Frame", {
+		BackgroundColor3 = HudKit.WHITE,
+		Size = UDim2.fromScale(1, 1),
+		Parent = scene,
+	}, { HudKit.vgradient({ { 0, hex(0x050c1a) } }, { { 0, 0 }, { 0.55, 0 }, { 1, 0.6 } }) })
+end
+
+-- setup.rs format_key: the same scene as a poster, with just the title.
+function Parts.formatKey(
+	parent: Instance,
+	position: Vector2,
+	size: Vector2,
+	name: string,
+	team: boolean,
+	upright: boolean
+)
+	local frame = create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(position.X, position.Y),
+		Size = UDim2.fromOffset(size.X, size.Y),
+		Parent = parent,
+	})
+	local scene = create(
+		"CanvasGroup",
+		{ BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) },
+		{ HudKit.corner(10) }
+	)
+	local choice = choiceFrame(frame, scene, size)
+	HudKit.adopt(scene, frame)
+	battleScene(scene, size.X, size.Y, team)
+	local dim = HudKit.rect(scene, 0, 0, size.X, size.Y, cardFill(false), 1 - UNCHOSEN_SCENE, 10)
+	local inset = if upright then 0 else 12
+	HudKit.shadowed({
+		Position = UDim2.fromOffset(inset, 0),
+		Size = UDim2.new(1, -inset, 1, 0),
+		FontFace = HudKit.DISPLAY,
+		TextSize = 19,
+		TextXAlignment = if upright then Enum.TextXAlignment.Center else Enum.TextXAlignment.Left,
+		Text = string.upper(name),
+		Parent = frame,
+	}, 1.5, 0.5)
+	local _, ringStyle = choiceRing(frame)
+	local button = hitButton(frame)
+	button.Name = name
+	return {
+		button = button,
+		frame = frame,
+		set = function(selected: boolean, enabled: boolean)
+			button.Active = enabled
+			button.Selectable = enabled
+			choice.set(selected, false)
+			ringStyle(selected)
+			dim.Visible = not selected
+		end,
+	}
+end
+
+-- setup.rs BATTLE_HOVER_STEP: the lead tanks lean into the fight on hover.
+local BATTLE_HOVER_STEP = 4
+local POSTER_TWEEN = TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 
 -- A battle format card (setup.rs `battle_card` with `GARAGE_TEAM_ART`): a tall poster of
 -- tanks over its scene's washes, its name and line. Team Battle sets a red heavy over a
@@ -1128,33 +1207,12 @@ function Parts.battleCard(
 	}, { HudKit.corner(10) })
 	local choice = choiceFrame(frame, scene, size)
 	HudKit.adopt(scene, frame)
-	-- The scene's washes (`battle_scene`), which tell a two-sided fight from a lone tank.
-	local glows = if team
-		then { { 1, 0.1, 0.6, 0.7, 0xff4d5e, 0.3 }, { 0, 0.1, 0.6, 0.7, 0x3ea6ff, 0.28 } }
-		else {
-			{ 0.5, 0.62, 0.46, 0.4, 0xffd686, 0.32 },
-			{ 0.6, 0.35, 0.7, 0.7, 0xd0283f, 0.36 },
-			{ 0.2, 0, 0.8, 0.6, 0x3ea6ff, 0.18 },
-		}
-	for _, glow in glows do
-		Parts.radial(
-			scene,
-			Vector2.new(w * glow[1], h * glow[2]),
-			Vector2.new(w * glow[3], h * glow[4]),
-			hex(glow[5]),
-			glow[6]
-		)
-	end
-	create("Frame", {
-		BackgroundColor3 = HudKit.WHITE,
-		Size = UDim2.fromScale(1, 1),
-		Parent = scene,
-	}, { HudKit.vgradient({ { 0, hex(0x050c1a) } }, { { 0, 0 }, { 0.55, 0 }, { 1, 0.6 } }) })
+	battleScene(scene, w, h, team)
 	-- The tanks, placed as the poster's art places them.
 	local tanks: { PosterTank } = {}
 	if team then
 		local artHeight = h - 68
-		local tankWidth = w * 0.66
+		local tankWidth = if w > h then w * 0.46 else w * 0.66
 		local tankHeight = tankWidth * 300 / 560
 		table.insert(tanks, {
 			id = "Heavy",
@@ -1205,7 +1263,7 @@ function Parts.battleCard(
 			box = Rect.new((w - tankWidth) / 2, top, (w + tankWidth) / 2, top + tankHeight),
 		})
 	end
-	-- The pictures fade together with the scene when the format is unavailable.
+	-- Keep the pictures above the scene and below the title and VS disc.
 	local pictureLayer = create("CanvasGroup", {
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
@@ -1273,37 +1331,47 @@ function Parts.battleCard(
 	-- An unchosen poster answers the pointer with a light rim.
 	local _, hoverRim = Parts.innerRing(front, 10)
 	local button = hitButton(frame)
-	local selected, available, hovered = false, true, false
+	local selected, enabled, hovered = false, true, false
 	local function paint()
-		choice.set(selected, hovered and available)
+		choice.set(selected, hovered and enabled)
 		setRing(selected)
-		if hovered and available and not selected then
+		if hovered and enabled and not selected then
 			hoverRim(2, hex(0xcfe8ff), 0x59 / 255)
 		else
 			hoverRim(1, hex(0xcfe8ff), 0)
 		end
-		local fade = if available then 0 else 1 - Parts.UNAVAILABLE_OPACITY
-		scene.GroupTransparency = fade
-		front.GroupTransparency = fade
-		pictureLayer.GroupTransparency = fade
-		choice.glow.BackgroundTransparency = 1 - 0.08 * (1 - fade)
+	end
+	local function hover(over: boolean)
+		hovered = over
+		for i, tank in tanks do
+			if team or tank.team == 2 then
+				local step = if over and enabled then BATTLE_HOVER_STEP else 0
+				local left = tank.box.Min.X + (if tank.mirrored then step else -step)
+				TweenService:Create(
+					pictures[i],
+					POSTER_TWEEN,
+					{ Position = UDim2.fromOffset(left, tank.box.Min.Y) }
+				):Play()
+			end
+		end
+		paint()
 	end
 	button.MouseEnter:Connect(function()
-		hovered = true
-		paint()
+		hover(true)
 	end)
 	button.MouseLeave:Connect(function()
-		hovered = false
-		paint()
+		hover(false)
 	end)
+
 	paint()
 	return {
 		frame = frame,
 		button = button,
-		set = function(isSelected: boolean, isAvailable: boolean, detail: string)
-			selected, available = isSelected, isAvailable
+		set = function(isSelected: boolean, isEnabled: boolean, detail: string)
+			selected, enabled = isSelected, isEnabled
 			detailLabel.Text = detail
-			button.Active = isAvailable
+			button.Active = isEnabled
+			button.Selectable = isEnabled
 			paint()
 		end,
 		refresh = function(): boolean
@@ -1350,7 +1418,7 @@ function Parts.difficultySegment(
 	})
 	local choice = choiceFrame(frame, frame, size)
 	-- Two lines of what it changes, under the name, the pair centred.
-	local textHeight = 2 * DIFFICULTY_LINE
+	local textHeight = (if w >= 450 then 1 else 2) * DIFFICULTY_LINE
 	local top = math.max((h - DIFFICULTY_NAME_ROW - textHeight) / 2, DIFFICULTY_PADDING)
 	HudKit.shadowed({
 		Position = UDim2.fromOffset(18, top),
@@ -1423,25 +1491,50 @@ function Parts.difficultySegment(
 		set = function(isSelected: boolean, isEnabled: boolean)
 			selected, enabled = isSelected, isEnabled
 			button.Active = isEnabled
+			button.Selectable = isEnabled
 			paint()
 		end,
 	}
 end
 
--- A play tab (setup.rs `play_tab` with `WIDE_TAB`, open): the folder tab lit gold, its
--- gold badge with the people, its name in the display face and its line beside it.
--- Returns a function that sets the line.
+-- What both sizes of Battle Setup show. The solo draft stays with the sheet,
+-- separate from the host's pending commands and the room's replicated state.
+export type Choices = {
+	mapNote: string,
+	teamDetail: string,
+	first: boolean,
+	solo: boolean,
+	canPick: boolean,
+	current: string,
+	picked: string,
+	difficulty: string,
+	message: string?,
+}
+
+function Parts.mapState(id: string, extra: boolean, choices: Choices): MapState
+	local picked = id == choices.picked
+	local enabled = choices.canPick and not (extra and choices.solo)
+	return {
+		chosen = enabled and picked,
+		fixed = not enabled and picked,
+		outOfPlay = not enabled and not picked,
+		inPlay = not choices.solo and id == choices.current,
+		enabled = enabled,
+	}
+end
+
+-- A play tab (setup.rs `play_tab`, open). The posters choose whether
+-- the active tab describes the shared room or a single-player run.
 function Parts.playTab(
 	parent: Instance,
 	x: number,
 	y: number,
 	w: number,
 	h: number,
-	multiplayer: boolean,
-	name: string
-): (string) -> ()
+	leftInset: number?
+): (boolean, string) -> ()
 	local tab = Parts.folderTab(parent, x, y, w, h, GOLD, 1)
-	local paddingLeft, badgeSize, gap = 17, 34, 12
+	local paddingLeft, badgeSize, gap = leftInset or 17, 34, 12
 	local middle = 10 + (h - 20) / 2
 	local badgeFrame = create("Frame", {
 		BackgroundColor3 = HudKit.WHITE,
@@ -1449,42 +1542,58 @@ function Parts.playTab(
 		Size = UDim2.fromOffset(badgeSize, badgeSize),
 		Parent = tab,
 	}, { HudKit.corner(9), HudKit.vgradient({ { 0, HudKit.GOLD_HOT }, { 1, GOLD } }) })
-	Parts.personIcon(badgeFrame, Vector2.new(6, 6), badgeSize - 12, multiplayer, hex(0x1a2233))
+	local function badgeArt(multiplayer: boolean)
+		local art = create(
+			"Frame",
+			{ BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = badgeFrame }
+		)
+		Parts.personIcon(art, Vector2.new(6, 6), badgeSize - 12, multiplayer, hex(0x1a2233))
+		return art
+	end
+	local single, multi = badgeArt(false), badgeArt(true)
+	local stacked = w < 310
 	local row = create("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(paddingLeft + badgeSize + gap, middle - 15),
-		Size = UDim2.fromOffset(w - paddingLeft * 2 - badgeSize - gap, 30),
+		Position = UDim2.fromOffset(
+			paddingLeft + badgeSize + gap,
+			middle - (if stacked then 22 else 15)
+		),
+		Size = UDim2.fromOffset(w - paddingLeft * 2 - badgeSize - gap, if stacked then 44 else 30),
 		Parent = tab,
 	}, {
 		create("UIListLayout", {
-			FillDirection = Enum.FillDirection.Horizontal,
+			FillDirection = if stacked
+				then Enum.FillDirection.Vertical
+				else Enum.FillDirection.Horizontal,
 			VerticalAlignment = Enum.VerticalAlignment.Center,
-			Padding = UDim.new(0, gap),
+			Padding = UDim.new(0, if stacked then 0 else gap),
 			SortOrder = Enum.SortOrder.LayoutOrder,
 		}),
 	})
 	local title = HudKit.label({
 		LayoutOrder = 1,
 		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 30),
+		Size = UDim2.fromOffset(0, if stacked then 25 else 30),
 		FontFace = HudKit.DISPLAY,
-		TextSize = 23,
+		TextSize = if stacked then 21 else 23,
 		TextColor3 = HudKit.WHITE,
-		Text = name,
 		Parent = row,
 	})
 	create("UIPadding", { PaddingTop = UDim.new(0, 2), Parent = title })
 	local line = HudKit.label({
 		LayoutOrder = 2,
 		AutomaticSize = Enum.AutomaticSize.X,
-		Size = UDim2.fromOffset(0, 30),
+		Size = UDim2.fromOffset(0, if stacked then 17 else 30),
 		FontFace = HudKit.REGULAR,
 		TextSize = 13,
 		TextColor3 = hex(0xd3e7f5),
 		Parent = row,
 	})
-	create("UIPadding", { PaddingTop = UDim.new(0, 6), Parent = line })
-	return function(text: string)
+	create("UIPadding", { PaddingTop = UDim.new(0, if stacked then 0 else 6), Parent = line })
+	return function(solo: boolean, text: string)
+		single.Visible = solo
+		multi.Visible = not solo
+		title.Text = if solo then "SINGLE PLAYER" else "MULTIPLAYER"
 		line.Text = text
 	end
 end

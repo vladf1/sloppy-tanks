@@ -8,6 +8,8 @@
 -- this module decides where and when, from each tank's pose frame to frame. Metres,
 -- seconds and radians; heading 0 faces +Z and forward is (sin h, cos h).
 
+local GameData = require(script.Parent.GameData)
+
 local TrackLook = {}
 
 -- A mark keeps its strength for FULL_SECONDS, then fades out by TRACK_LIFETIME
@@ -24,6 +26,26 @@ TrackLook.TRACK_SIDE = 1.0
 TrackLook.MARK_WIDTH = 0.48
 TrackLook.MARK_LENGTH = 0.24
 TrackLook.MARK_HEIGHT = 0.075
+-- The Hunter leaves a pair of overlapping, fainter tire trails. The dimensions
+-- and spacing are private to tracks.rs, the strength is exported from it.
+export type Imprint = { spacing: number, width: number, length: number, strength: number }
+local TREAD: Imprint = {
+	spacing = TrackLook.SPACING,
+	width = TrackLook.MARK_WIDTH,
+	length = TrackLook.MARK_LENGTH,
+	strength = 1,
+}
+local TIRE: Imprint = {
+	spacing = 0.16,
+	width = 0.18,
+	length = 0.3,
+	strength = GameData.humveeTrackStrength,
+}
+
+function TrackLook.imprint(vehicle: string?): Imprint
+	return if vehicle == "Humvee" then TIRE else TREAD
+end
+
 -- The marks' colour and opacity (looks.rs TRACK_COLOR, TRACK_OPACITY): a dark,
 -- unlit print over the ground.
 TrackLook.TRACK_COLOR = 0x283222
@@ -90,11 +112,12 @@ function TrackLook.stamp(
 	heading: number,
 	scale: number,
 	airborne: boolean,
-	lay: (x: number, z: number, angle: number) -> ()
+	lay: (x: number, z: number, angle: number) -> (),
+	imprint: Imprint?
 )
 	local distance = math.sqrt((x - pose.x) ^ 2 + (z - pose.z) ^ 2)
 	local turn = angleDelta(pose.heading, heading)
-	local spacing = TrackLook.SPACING * scale
+	local spacing = (imprint or TREAD).spacing * scale
 	local length = distance + math.abs(turn) * 1.5 * scale
 	if
 		distance > TrackLook.TELEPORT_DISTANCE

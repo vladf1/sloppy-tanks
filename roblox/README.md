@@ -4,9 +4,9 @@ A Roblox fork of Sloppy Tanks, written in Luau and kept apart from the Rust game
 here is built, linted or tested by the repository's `bun run check`, and nothing outside
 `roblox/` depends on it. The Rust game is its single source of truth: every level's
 layout, the Neighborhood's scenery, the water, the balance, the map rules, the bots'
-profiles, the cameras and every mesh and texture are generated from `crates/core` and
-`crates/render` by `tools/export-levels` (`src/shared/LevelData.luau`,
-`NeighborhoodData.luau`, `WaterData.luau`, `GameData.luau`, `Meshes/`), and the rest of
+profiles, the cameras, feedback timing and every mesh and texture are generated from
+`crates/core`, `crates/render` and `crates/web` by `tools/export-levels` (`src/shared/LevelData.luau`,
+`NeighborhoodData.luau`, `WaterData.luau`, `GameData.luau`, `src/meshes/`), and the rest of
 the rules are ported by hand, each module naming its source.
 
 ## What it plays
@@ -24,17 +24,37 @@ level, for testing it. Skipper, Bruiser and Big Rig; Standard,
 Spread, Rocket, Ricochet and Piercing rounds; mines; rapid fire, speed, shield and repair
 crates, and the rare laser defense at the centre; Veteran, Elite and Heroic ranks.
 
+The opening formation matches the Rust game. Respawns favor lanes out of enemy
+sight. Bots follow four-neighbor grid routes, steer around traffic and check
+sight each step. With no opponent in view, tracked bots can spend a shot and
+its normal reload clearing a weak barrier on their route. The server checks
+the arena's colliders as cells are visited, then discards affected cells as
+cover falls or returns.
+
+In Team Battle, Support bots drive Hunters. Their two team paints travel in the
+place's Hunters mesh group. Solo Assault keeps the three original tank classes.
+Pick a standard map and difficulty and survive ten minutes on one life against
+six bots. Reinforcements reuse defeated enemies' seats. The solo menu pauses
+the round and lets you end the run, replay or return to Battle Setup.
+
+A fresh room waits for the first GO before starting the clock and bots. Joining a battle
+in progress leaves it running. The first player hosts and can choose the map and bot
+difficulty. Phones support portrait and landscape, including rotation in Battle Setup.
+On the field, a hit indicator points toward the source of incoming damage. The battle
+report shows highlights and compares personal bests within this session.
+
 | Control              | Action                                    |
 | -------------------- | ----------------------------------------- |
 | WASD / arrows        | Steer toward a screen direction           |
 | Mouse                | Aim the turret                            |
-| Hold left click      | Fire                                      |
+| Left click / Space   | Fire                                      |
 | Right click / F      | Drop a mine                               |
 | 1–5, Q / E, wheel    | Select or cycle ammunition                |
 | Shift + wheel        | Zoom                                      |
+| V / P                | Toggle first person / open the battle menu |
 | T                    | Pick another tank (applies next life)     |
 | Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo |
-| Touch                | Left third: drive stick; touch the field to aim and fire |
+| Touch                | Drive with the left stick. Tap the right stick to fire or drag to aim. Touch the field to aim and fire directly. |
 
 ## Layout
 
@@ -43,7 +63,7 @@ crates, and the rare laser defense at the centre; Veteran, Elite and Heroic rank
 | `src/shared/`                | `ReplicatedStorage.Shared`                         | `Config` (balance), `Layout` (maps), `GameData` (generated rules), `Driving`, `TankModel`, `Net` |
 | `src/server/`                | `ServerScriptService.SloppyTanks`                  | `Main` loop, `Match`, `Tanks`, `Weapons`, `Pickups`, `Bots`, `Arena` |
 | `src/client/`                | `StarterPlayer.StarterPlayerScripts.SloppyTanks`   | `Main`, `Controls`, `Camera`, `Hud`, `Effects`, `Sounds` |
-| `src/shared/Meshes/`         | `ReplicatedStorage.Shared.Meshes`                  | Generated mesh indexes: each group's chunks and models   |
+| `src/meshes/`                | `ServerStorage.MeshIndexes`                  | Generated mesh indexes: each group's chunks and models   |
 | `build/meshes/`              | `ServerStorage.MeshBytes`                          | Generated mesh and texture bytes, one binary model a group |
 | `tests/run.luau`             | —                                                  | Headless tests of the shared modules, run with Lune      |
 | `tools/studio.ts`            | —                                                  | A command-line client for Studio's built-in MCP server   |
@@ -123,7 +143,8 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
 - Lint: `selene src` and `stylua --check src tests` (from `roblox/`).
 - Levels, rules and meshes: `bun roblox/tools/export-levels.ts` regenerates
   `src/shared/LevelData.luau`, `NeighborhoodData.luau`, `WaterData.luau`, `GameData.luau`,
-  the mesh indexes and `build/meshes/` from `crates/core` and `crates/render` (a
+  the mesh indexes, house support graphs (`src/meshes/Frame_*.luau`) and
+  `build/meshes/` from `crates/core` and `crates/render` (a
   standalone exporter crate in `tools/export-levels/`) after a layout, a rule or a model
   changes; then sync again. `--check` writes nothing and exits 1, naming each module,
   when a checked-in one is older than the Rust game (the Roblox data workflow runs it on
@@ -169,10 +190,12 @@ range-checks every remote, fires on its own reload clock, and sends a client-own
 that moves faster than its tracks and a blast allow, or leaves the arena, back to its
 last good place.
 
-## Not ported yet
+## Differences from the web game
 
-Sounds (the original samples in `public/audio/` need uploading as Roblox audio assets; until
-then only explosions play, with the client's built-in sound), the Hunter Humvees,
-Solo Assault, movable cover (drums, dragon's teeth and hedgehogs are anchored here, where the
-original's shots and blasts push them), and the battle report's feats and highlights strip
-(rank, multikill and clutch kills are not tracked).
+A live Solo Assault run uses a reserved Roblox server. Returning to Team Battle
+joins a public room where the host controls the map and difficulty. A local Studio
+file with one tester switches modes in place so both paths work without publishing.
+Roblox simulates the motion of drums, dragon's teeth and steel hedgehogs with its own
+physics solver, so their final positions can differ. Personal bests reset when you leave
+the server. On devices that cannot allocate an editable image, a dot shows the
+incoming damage direction.

@@ -39,6 +39,13 @@ local inputClock = 0
 local lastFiring = false
 local lastAim = 0
 local wasCovered = false
+local focused = true
+local inputSequence = 0
+
+local function sendInput(firing: boolean, drive: number?)
+	inputSequence += 1
+	Input:FireServer(lastAim, firing, inputSequence, drive or 0)
+end
 
 local function findOwnTank(): Model?
 	local folder = workspace:FindFirstChild("Tanks")
@@ -63,11 +70,11 @@ local function ownAlive(): boolean
 end
 
 Controls.onCommand = function(command)
-	Command:FireServer(command)
-end
-
-Hud.onChooseVehicle = function(vehicle: string)
-	Command:FireServer({ kind = "vehicle", vehicle = vehicle })
+	-- One-shot inputs bypass the heartbeat. They must respect the same menu
+	-- boundary, including keys pressed while the player is choosing a tank.
+	if focused and not Hud.menuOpen() and not GuiService.MenuIsOpen and ownAlive() then
+		Command:FireServer(command)
+	end
 end
 
 -- V, the gamepad's Y or the toolbar's eye: enter or leave first person, only during a
@@ -110,6 +117,9 @@ WorldHud.init()
 RunService.Heartbeat:Connect(function(dt: number)
 	local updateStarted = os.clock()
 	if not ownAlive() then
+		if own then
+			lastFiring = false
+		end
 		local found = findOwnTank()
 		if found and found.PrimaryPart then
 			own = found
@@ -126,21 +136,29 @@ RunService.Heartbeat:Connect(function(dt: number)
 	-- Behind a menu (Battle Setup, the battle sheet, Settings, Roblox's own) the tank
 	-- neither drives, fires nor turns its turret, and input held as the menu opened is
 	-- dropped: its key-up may go to the menu, which would leave it held for good.
-	local covered = Hud.menuOpen() or GuiService.MenuIsOpen
-	if covered and not wasCovered then
+	-- Clear again on respawn so a button pressed during the wait
+	-- cannot immediately fire or steer the next life (game.rs clear_input).
+	local covered = not model
+		or not focused
+		or Hud.menuOpen()
+		or GuiService.MenuIsOpen
+		or (playing ~= nil and playing:GetAttribute("Phase") ~= "playing")
+	if covered ~= wasCovered then
 		Controls.release()
 	end
 	wasCovered = covered
-	local live = (playing == nil or playing:GetAttribute("Phase") == "playing") and not covered
-	local controls = Controls.read(hull and hull.Position, Camera.camera())
+	local live = not covered
+	local controls = Controls.read(if live then model else nil, Camera.camera(), lastAim)
 	if model and hull and ownAlive() then
 		local stats = Config.Vehicles[model:GetAttribute("Vehicle") or ""]
 		local boosted = (model:GetAttribute("Boost") or 0) > 0
 		-- First person drives relative to the view and aims where it looks.
 		local move = if live then FirstPerson.steer(controls.move) else Vector2.zero
+		local drive = 0
 		if stats then
 			local result = Driving.step(heading, move, stats.speed, boosted, true, dt)
 			heading = result.heading
+			drive = result.velocity:Dot(Vector2.new(math.sin(heading), math.cos(heading)))
 			Driving.apply(model, result)
 		end
 		if FirstPerson.enabled then
@@ -154,7 +172,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 		if inputClock >= INPUT_INTERVAL or firing ~= lastFiring then
 			inputClock = 0
 			lastFiring = firing
-			Input:FireServer(lastAim, firing)
+			sendInput(firing, drive)
 		end
 	end
 	Hud.update(own, dt)
@@ -205,8 +223,14 @@ Net.remote("Knockback").OnClientEvent:Connect(function(velocityChange: Vector3)
 	end
 end)
 
+UserInputService.WindowFocused:Connect(function()
+	focused = true
+end)
+
 UserInputService.WindowFocusReleased:Connect(function()
+	-- The automatic touch trigger must stay released until focus returns.
+	focused = false
 	-- Losing focus clears held input.
 	Controls.release()
-	Input:FireServer(lastAim, false)
+	sendInput(false)
 end)

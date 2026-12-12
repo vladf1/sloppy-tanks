@@ -69,11 +69,32 @@ local function near(actual: number, expected: number, tolerance: number, message
 	end
 end
 
+local Vector3 = roblox.Vector3
 local Config = shared("Config")
 local Driving = shared("Driving")
 local Layout = shared("Layout")
 
 local STEP = 1 / 60
+
+require("./sounds")(test, shared)
+require("./touch")(test, shared)
+require("./solo")(test, shared)
+require("./hunter")(test, shared)
+require("./navigation")(test, shared)
+require("./bot_navigation")(test, shared)
+require("./player_input")(test, shared)
+require("./pickups")(test, shared)
+require("./cover_motion")(test, shared, ROOT)
+require("./tree_fall")(test, shared)
+require("./timber")(test, shared)
+require("./house_frame")(test, shared)
+require("./tow")(test, shared)
+require("./shot_motion")(test, shared)
+require("./contacts")(test, shared, ROOT)
+require("./cover_navigation")(test, shared, ROOT)
+require("./house_fall")(test, shared, ROOT)
+require("./fallen_pause")(test, shared, ROOT)
+require("./deployment")(test, shared)
 
 -- Config ---------------------------------------------------------------------------
 
@@ -88,6 +109,12 @@ test("every level has its layout and its rules generated from the Rust game", fu
 		check(id == "sharedPickups" or GameData.maps[id] ~= nil, `{id} has rules in GameData`)
 	end
 	check(#Layout.order + #Layout.extraOrder == #GameData.mapOrder, "every map in a rotation")
+end)
+
+test("the first view gives narrow phones more of the arena", function()
+	near(Config.startingZoom(true, GLOBALS.Vector2.new(393, 852)), 52, 0, "portrait")
+	near(Config.startingZoom(true, GLOBALS.Vector2.new(852, 393)), 40, 0, "landscape")
+	near(Config.startingZoom(false, GLOBALS.Vector2.new(820, 1180)), 34, 0, "tablet")
 end)
 
 test("ranks rise at their xp thresholds", function()
@@ -208,6 +235,39 @@ local function eachMap(run: (map: any) -> ())
 		end
 	end
 end
+
+test("opening slots keep both teams in the web formation, including the second row", function()
+	local Spawn = shared("Spawn")
+	local m = Config.M
+	for i, z in { -46, -23, 0, 23, 46 } do
+		local blue = Vector3.new(-53, 0, z) * m
+		check(Spawn.opening(1, i - 1, 1) == blue, "Blue lane")
+		check(Spawn.opening(2, i - 1, 1) == -blue, "Red lane")
+		check(
+			Spawn.opening(1, i + 4, 0.5) == blue * 0.5 + Vector3.new(3 * m, 0, 0),
+			"unscaled row offset"
+		)
+	end
+end)
+
+test("respawn scoring considers sight to every enemy and nearby allies", function()
+	local Spawn = shared("Spawn")
+	local function at(x)
+		return Vector3.new(x * Config.M, 10, 0)
+	end
+	local enemies = { at(25), at(32) }
+	local function exposed(_, enemy)
+		return enemy == enemies[2]
+	end
+	near(
+		Spawn.score(Vector3.zero, enemies, {}, exposed),
+		20,
+		1e-6,
+		"farther enemy has a clear shot"
+	)
+	near(Spawn.score(Vector3.zero, enemies, { at(4) }, exposed), 12, 1e-6, "crowded lane")
+	near(Spawn.score(Vector3.zero, { at(80) }, {}, exposed), 50, 1e-6, "maximum distance")
+end)
 
 test("every spawn lane clears cover by a hull's reach", function()
 	eachMap(function(map)
@@ -441,7 +501,7 @@ local function meshGroups(): { string }
 	if fs.isDir(MESHES) and fs.isDir(MESH_BYTES) then
 		for _, file in fs.readDir(MESHES) do
 			local name = string.match(file, "^(.+)%.luau$")
-			if name and not string.match(name, "^Ruins_") then
+			if name and not string.match(name, "^Ruins_") and not string.match(name, "^Frame_") then
 				table.insert(names, name)
 			end
 		end
@@ -497,7 +557,7 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 			)
 			checked += 1
 		end
-		for _, model in (if name == "Tanks" then {} else group.models) do
+		local function checkModel(model)
 			for _, piece in model do
 				for _, chunk in piece.chunks do
 					check(
@@ -507,8 +567,40 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 				end
 			end
 		end
+		for _, model in group.models do
+			if name == "Tanks" or name == "Hunters" then
+				for _, paint in model do
+					checkModel(paint)
+				end
+			else
+				checkModel(model)
+			end
+		end
 	end
 	check(checked > 0, "some chunks")
+end)
+
+test("each round has one drawable mesh per team at its authored pivot", function()
+	local groups = meshGroups()
+	if #groups == 0 then
+		return
+	end
+	check(table.find(groups, "Projectiles") ~= nil, "regenerate missing Projectiles group")
+	local group = meshGroup("Projectiles")
+	local config = shared("Config")
+	for kind, stats in config.Weapons do
+		check(stats.modelScale > 0, kind)
+		for team in config.Teams do
+			local name = `{kind}{team}`
+			local model = group.models[name]
+			check(model ~= nil and #model == 1 and #model[1].chunks == 1, name)
+			local chunk = group.chunks[model[1].chunks[1]]
+			check(not chunk.data and chunk.box ~= nil, name)
+			for axis = 1, 3 do
+				check(math.abs(chunk.box[axis]) < chunk.box[axis + 3] / 2, name)
+			end
+		end
+	end
 end)
 
 test("every scenery variant's placements decode, one colour per chunk", function()
@@ -624,6 +716,24 @@ test("every house's bodies and ruin name their own mesh chunks once", function()
 				continue
 			end
 			houses += 1
+			if not house.tower then
+				local frame = load(`{MESHES}/Frame_{mapId}_{coverId}.luau`)
+				local solver = shared("HouseFrame")
+				local fallen = solver.falls(frame, house.bodies, {})
+				check(not next(fallen), `{mapId} {coverId}: intact house stands`)
+				local roof = {}
+				for i, body in house.bodies do
+					if body.sheet then
+						roof[i] = true
+					end
+				end
+				local loose = solver.falls(frame, house.bodies, roof)
+				for i, body in house.bodies do
+					if body.brick then
+						check(loose[i] == true, `{mapId} {coverId}: unbraced masonry releases`)
+					end
+				end
+			end
 			table.clear(used)
 			for b, body in house.bodies do
 				check(#body.chunks > 0, `{mapId} cover {coverId} body {b} has chunks`)
@@ -817,6 +927,9 @@ end)
 
 -- The battle report -----------------------------------------------------------------
 
+require("./round_recap")(test, shared)
+require("./damage_ring")(test, shared)
+
 test("the report titles the round from the viewer's side", function()
 	local Report = shared("BattleReport")
 	local names = { "BLUE", "RED" }
@@ -1006,6 +1119,35 @@ test("the exported tank meshes carry their vehicle's scale", function()
 			width = math.max(width, -2 * buffer.readf32(data, 20))
 		end
 		near(width, ORIGINAL_HULL_WIDTH[id], 0.01, `{id} hull width (m)`)
+	end
+end)
+
+test("the Hunter keeps both team paints, its wheeled hull and the roof pivot", function()
+	if not fs.isFile(`{MESH_BYTES}/Tanks.rbxm`) then
+		return
+	end
+	local MeshData = shared("MeshData")
+	local group = meshGroup("Hunters")
+	local paints = group.models.Humvee
+	check(#paints == 2, "both Hunter teams")
+	local blue, red = paints[1], paints[2]
+	local function hull(model)
+		return model[MeshData.find(model, "hull")]
+	end
+	check(hull(blue).chunks[1] ~= hull(red).chunks[1], "distinct team paint")
+	for _, model in paints do
+		local width = 0
+		for _, chunk in hull(model).chunks do
+			width = math.max(width, group.chunks[chunk].box[4])
+		end
+		near(width * Config.M, Config.Vehicles.Humvee.width, 1e-3, "hub to hub")
+		local turret = MeshData.find(model, "turret")
+		local barrel = MeshData.find(model, "barrel")
+		local muzzle = MeshData.find(model, "muzzle")
+		check(model[barrel].parent == turret and model[muzzle].parent == barrel, "roof hierarchy")
+		local tip = MeshData.restFrames(model)[muzzle].Position / Config.M
+		near(tip.Y, 2.13 * Config.VehicleScale.Humvee, 1e-5, "roof height")
+		near(tip.Z, 1.7 * Config.VehicleScale.Humvee, 1e-5, "visual reach")
 	end
 end)
 
@@ -1211,13 +1353,20 @@ end)
 -- Tread marks and track dust --------------------------------------------------------
 
 -- Drives a tank along +X at `speed` m/s for `seconds` at `fps`, laying marks.
-local function drive(TrackLook, fps: number, speed: number, seconds: number, scale: number)
+local function driveTrail(
+	TrackLook,
+	fps: number,
+	speed: number,
+	seconds: number,
+	scale: number,
+	vehicle: string?
+)
 	local pose = TrackLook.newPose(0, 0, math.pi / 2)
 	local laid = {}
 	for i = 1, math.floor(seconds * fps) do
 		TrackLook.stamp(pose, speed * i / fps, 0, math.pi / 2, scale, false, function(x, z, angle)
 			table.insert(laid, { x = x, z = z, angle = angle })
-		end)
+		end, TrackLook.imprint(vehicle))
 	end
 	return laid
 end
@@ -1225,8 +1374,8 @@ end
 test("tread marks are laid in pairs, evenly spaced at any frame rate", function()
 	local TrackLook = shared("TrackLook")
 	local scale = Config.VehicleScale.Balanced
-	local slow = drive(TrackLook, 30, 6, 2, scale)
-	local fast = drive(TrackLook, 120, 6, 2, scale)
+	local slow = driveTrail(TrackLook, 30, 6, 2, scale)
+	local fast = driveTrail(TrackLook, 120, 6, 2, scale)
 	local expected = 2 * math.floor(12 / (TrackLook.SPACING * scale))
 	near(#slow, expected, 2, "marks at 30 fps")
 	near(#fast, #slow, 2, "the same marks at 120 fps")
@@ -1239,6 +1388,21 @@ test("tread marks are laid in pairs, evenly spaced at any frame rate", function(
 	near(fast[1].x, (TrackLook.SPACING - TrackLook.MARK_BEHIND) * scale, 1e-6, "behind")
 	near(TrackLook.markStrength(TrackLook.FULL_SECONDS), 1, 1e-9, "full for 4 s")
 	near(TrackLook.markStrength(TrackLook.TRACK_LIFETIME), 0, 1e-9, "gone at 24 s")
+end)
+
+test("the Hunter leaves overlapping narrow tire marks at the web game's strength", function()
+	local TrackLook = shared("TrackLook")
+	local scale = Config.VehicleScale.Humvee
+	local tire = TrackLook.imprint("Humvee")
+	local tread = TrackLook.imprint("Scout")
+	near(tire.strength, 0.18, 1e-6, "fainter wheel prints")
+	near(tire.width, 0.18, 1e-6, "tire width")
+	check(tire.spacing < tire.length and tread.spacing > tread.length, "only tires overlap")
+	local slow = driveTrail(TrackLook, 30, 6, 2, scale, "Humvee")
+	local fast = driveTrail(TrackLook, 120, 6, 2, scale, "Humvee")
+	near(#slow, 2 * math.floor(12 / (0.16 * scale)), 0, "paired tire marks")
+	near(#fast, #slow, 0, "same count at 120 fps")
+	near(fast[3].x - fast[1].x, 0.16 * scale, 1e-6, "wheel spacing")
 end)
 
 test("a still, teleported or airborne tank lays no marks", function()
@@ -1651,6 +1815,19 @@ test("bots space their shots by role and difficulty, never faster than their gun
 	end
 end)
 
+test("breaching needs nearby cover and a standing part in the same route arc", function()
+	local rules = shared("BotRules")
+	local fwd = Vector3.new(0, 0, -1)
+	local function offset(x, z)
+		return Vector3.new(x, 0, z) * Config.M
+	end
+	check(rules.onRoute(fwd, offset(4, -10), true), "wall on the route")
+	check(not rules.onRoute(fwd, offset(6, -10), false), "nearest post outside the route")
+	check(not rules.onRoute(fwd, offset(0, 1), true), "behind")
+	check(not rules.onRoute(fwd, offset(0, -14), true), "range excludes the boundary")
+	check(rules.onRoute(fwd, offset(0, -14), false), "range applies to centre only")
+end)
+
 test("bots load their favourite ammunition, then the first special they carry", function()
 	local BotRules = shared("BotRules")
 	check(BotRules.preferredAmmo("Heavy", {}) == "Standard", "nothing special aboard")
@@ -1724,6 +1901,8 @@ test("a death's style follows the original's destruction hash", function()
 	check(WreckFire.destructionHash(0, 1, 1) == 3955302380, "seed 0, tank 1, death 1")
 	check(WreckFire.destructionHash(12345, 7, 3) == 2392402232, "seed 12345, tank 7, death 3")
 	check(WreckFire.destructionHash(2147483647, 105, 2) == 1544040586, "the largest seed")
+	local height, pitch, roll, yaw = WreckFire.hunterTumble(0x51ed270b, 1, 1)
+	check(height == 0.5 and pitch == 0 and roll == 5.5 and yaw == 0, "Hunter rolls whole")
 	check(WreckFire.burnout(24852890, 104, 0), "a burnout")
 	check(not WreckFire.burnout(12345, 7, 3), "a breakup")
 	local burnouts = 0
