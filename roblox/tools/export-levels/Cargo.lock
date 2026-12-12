@@ -1438,6 +1438,7 @@ dependencies = [
  "glam 0.33.12",
  "image",
  "meshopt",
+ "parry3d",
  "rbx_binary",
  "rbx_dom_weak",
  "serde_json",

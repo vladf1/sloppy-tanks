@@ -400,7 +400,13 @@ pub fn covers(output: &encode::Output) {
                 ));
             }
             out.push_str("\t\t");
-            encode::model(&mut group, &mut out, &pieces, "\t\t");
+            encode::model_with(
+                &mut group,
+                &mut out,
+                &pieces,
+                "\t\t",
+                crate::simplify::visual,
+            );
             out.push_str(",\n");
         }
         out.push_str("\t}");
@@ -524,7 +530,13 @@ pub fn scenery(output: &encode::Output) {
                 stretch: DVec3::ONE,
             });
         }
-        encode::model(&mut group, &mut out, &pieces, "\t\t");
+        encode::model_with(
+            &mut group,
+            &mut out,
+            &pieces,
+            "\t\t",
+            crate::simplify::visual,
+        );
         out.push_str(",\n\t}");
         group.models = out;
         group.instances = Some(crate::instancing::write(
@@ -633,7 +645,7 @@ fn vehicles(output: &encode::Output, name: &str, description: &str, kinds: &[Veh
                 &mut out,
                 &pieces(&mut baker, &model, &vehicle_joint),
                 "\t\t\t",
-                crate::vehicle_mesh::encode,
+                crate::simplify::visual,
             );
             out.push_str(",\n");
         }
@@ -914,7 +926,7 @@ mod tests {
                 for piece in pieces(&mut baker, &model, &vehicle_joint) {
                     for mesh in piece.mesh.chunks(encode::MAX_TRIANGLES) {
                         let before = encode::decode(&encode::encode(&mesh), 0);
-                        let after = encode::decode(&crate::vehicle_mesh::encode(&mesh), 0);
+                        let after = encode::decode(&crate::simplify::visual(&mesh), 0);
                         assert_eq!(bounds(&before), bounds(&after));
                         assert!(corners(&after).is_subset(&corners(&before)));
                         assert!(!after.indices.is_empty());

@@ -66,7 +66,7 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
     encode_indices(mesh, &mesh.indices)
 }
 
-// Keep the original position and UV quantization grids when compacting a vehicle.
+// Keep the original position and UV quantization grids when compacting a mesh.
 pub fn encode_indices(mesh: &Baked, indices: &[u32]) -> Vec<u8> {
     let mut min = DVec3::splat(f64::INFINITY);
     let mut max = DVec3::splat(f64::NEG_INFINITY);
@@ -412,8 +412,8 @@ impl Group {
     }
 
     /// Stores one chunk's mesh and returns its 1-based id.
-    pub fn chunk(&mut self, mesh: &Baked) -> usize {
-        self.store(encode(mesh), mesh.textures.first().copied().unwrap_or(0))
+    pub fn chunk(&mut self, mesh: &Baked, pack: fn(&Baked) -> Vec<u8>) -> usize {
+        self.store(pack(mesh), mesh.textures.first().copied().unwrap_or(0))
     }
 
     /// Stores bytes as a chunk sampling `image` and returns its 1-based id.
@@ -615,7 +615,7 @@ pub fn model_with(
         )
         .unwrap();
         for chunk in piece.mesh.chunks(MAX_TRIANGLES) {
-            let id = group.store(pack(&chunk), chunk.textures[0]);
+            let id = group.chunk(&chunk, pack);
             write!(out, " {id},").unwrap();
         }
         out.push_str(" }");

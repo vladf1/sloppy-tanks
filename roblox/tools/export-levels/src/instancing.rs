@@ -653,7 +653,7 @@ pub fn write(group: &mut Group, baker: &mut Baker, map_id: &str, extracted: Extr
         let mut colors = Vec::new();
         for (k, chunk) in variant.chunks.iter().enumerate() {
             for part in chunk.chunks(MAX_TRIANGLES) {
-                ids.push(group.chunk(&part));
+                ids.push(group.chunk(&part, crate::simplify::visual));
                 colors.push(k);
             }
         }

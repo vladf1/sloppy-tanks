@@ -116,7 +116,7 @@ fn store(baker: &mut Baker, group: &mut encode::Group, node: &Node) -> Vec<usize
     mesh.chunks(MAX_TRIANGLES)
         .iter()
         .filter(|chunk| chunk.triangle_count() > 0)
-        .map(|chunk| group.chunk(chunk))
+        .map(|chunk| group.chunk(chunk, crate::simplify::debris))
         .collect()
 }
 
