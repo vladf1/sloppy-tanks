@@ -137,8 +137,9 @@ function HudVote.build(
 	local viewWidth = if tall then w else (w - GAP) / 2
 	local viewHeight = 124
 	local footer = viewY + 42 + viewHeight + (if tall then viewHeight + GAP else 0) + 28
-	local root = UI.canvas(parent, "RoundVote", w, footer + 88 + HudCareer.HEIGHT)
-	HudCareer.collection(root, footer + 88, w, function()
+	local actionsBottom = footer + 64
+	local root = UI.canvas(parent, "RoundVote", w, actionsBottom + HudCareer.HEIGHT)
+	HudCareer.collection(root, actionsBottom, w, function()
 		return vehicle
 	end, team)
 	local heading = UI.text(root, "", 0, 0, w - 120, 65, if tall then 35 else 48, K.WHITE, true)

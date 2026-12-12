@@ -309,9 +309,10 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 		close()
 		shade.Visible = true
 		local selected = current or "Balanced"
-		local root =
-			UI.canvas(shade, "PickTank", 772, (if options then 570 else 391) + HudCareer.HEIGHT)
-		HudCareer.collection(root, if options then 564 else 385, 772, function()
+		local bottom = if options then 490 else 310
+		local actionsBottom = bottom + 57
+		local root = UI.canvas(shade, "PickTank", 772, actionsBottom + HudCareer.HEIGHT)
+		HudCareer.collection(root, actionsBottom, 772, function()
 			return selected
 		end, team)
 		page = root
@@ -416,7 +417,6 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 				options.difficulty = id
 			end)
 		end
-		local bottom = if options then 490 else 310
 		UI.action(
 			root,
 			if returning then "TEAM BATTLE" else "BACK",

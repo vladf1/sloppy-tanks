@@ -65,35 +65,43 @@ end
 
 -- A compact garage remains available between rounds, even if the player
 -- missed an unlock on the six-second result screen.
-HudCareer.HEIGHT = 132
+local ROW_GAP = 22
+local ENTRY_HEIGHT = 44
+local TILE_HEIGHT = 86
+local BOTTOM_PAD = 14
+HudCareer.HEIGHT = ROW_GAP + ENTRY_HEIGHT + ROW_GAP + TILE_HEIGHT + BOTTOM_PAD
 function HudCareer.collection(
 	root: Frame,
-	y: number,
+	actionsBottom: number,
 	w: number,
 	vehicle: () -> string,
 	team: number
 )
 	local compact = w < 640
-	local entry = UI.action(
-		root,
-		"GARAGE",
-		0,
-		y - 9,
-		if compact then 172 else 216,
-		44,
-		true,
-		function()
-			Garage.open(root, vehicle(), team)
-		end
-	)
+	local y = actionsBottom + ROW_GAP
+	local tileY = y + ENTRY_HEIGHT + ROW_GAP
+	local entryWidth = if compact then 185 else 240
+	local entry = UI.action(root, "GARAGE", 0, y, entryWidth, ENTRY_HEIGHT, true, function()
+		Garage.open(root, vehicle(), team)
+	end)
 	local title = entry:FindFirstChildOfClass("TextLabel") :: TextLabel
 	K.setTextSize(title, if compact then 16 else 18)
-	local goal =
-		UI.text(root, "", w - 236, y, 236, 32, if compact then 16 else 18, K.TEXT_LABEL, true)
+	local goal = UI.text(
+		root,
+		"",
+		w - 236,
+		y,
+		236,
+		ENTRY_HEIGHT,
+		if compact then 16 else 18,
+		K.TEXT_LABEL,
+		true
+	)
 	goal.TextXAlignment = Enum.TextXAlignment.Right
-	local left = if compact then 184 else 230
-	local fill = progress(root, left, y + 12, w - left - (if compact then 200 else 250))
-	local gap = if compact then 7 else 13
+	local gap = if compact then 12 else 18
+	local left = entryWidth + gap
+	local fill =
+		progress(root, left, y + (ENTRY_HEIGHT - 10) / 2, w - left - (if compact then 200 else 250))
 	local width = (w - gap * (#Career.finishes - 1)) / #Career.finishes
 	local refresh = {}
 	for i, item in Career.finishes do
@@ -104,8 +112,8 @@ function HudCareer.collection(
 			Parent = root,
 			AutoButtonColor = true,
 			BackgroundColor3 = K.WHITE,
-			Position = UDim2.fromOffset((i - 1) * (width + gap), y + 41),
-			Size = UDim2.fromOffset(width, 86),
+			Position = UDim2.fromOffset((i - 1) * (width + gap), tileY),
+			Size = UDim2.fromOffset(width, TILE_HEIGHT),
 		}, {
 			K.corner(10),
 			rim,

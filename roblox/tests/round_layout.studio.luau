@@ -27,7 +27,27 @@ local ok, problem = pcall(function()
 		local canvas = vote.RoundVote
 		local button = canvas["LET’S GO!"]
 		local top = canvas.AbsolutePosition - vote.AbsolutePosition
-		local bottom = button.AbsolutePosition.Y - vote.AbsolutePosition.Y + button.AbsoluteSize.Y
+		local garage, first = canvas.GARAGE, canvas.Stock
+		local scale = canvas.UIScale.Scale
+		local function gap(a, b)
+			return b.AbsolutePosition.Y - a.AbsolutePosition.Y - a.AbsoluteSize.Y
+		end
+		assert(gap(button, garage) >= 20 * scale - 1, `crowded launch row at {size}`)
+		assert(gap(garage, first) >= 20 * scale - 1, `crowded garage row at {size}`)
+		local previous = first
+		for _, id in { "Solar", "Mint", "Nova", "Prism" } do
+			local tile = canvas[id]
+			local space = tile.AbsolutePosition.X
+				- previous.AbsolutePosition.X
+				- previous.AbsoluteSize.X
+			assert(
+				space >= (if size.Y > size.X then 10 else 17) * scale - 1,
+				`crowded trails at {size}`
+			)
+			previous = tile
+		end
+		local bottom = first.AbsolutePosition.Y - vote.AbsolutePosition.Y + first.AbsoluteSize.Y
+		assert(size.Y - bottom >= 12 + 12 * scale - 1, `crowded bottom edge at {size}`)
 		assert(top.Y >= inset and bottom <= size.Y, `vertical clipping at {size}`)
 		assert(
 			top.X >= 0 and top.X + canvas.AbsoluteSize.X <= size.X,
