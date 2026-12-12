@@ -1,6 +1,7 @@
 --!strict
 -- Solo Assault has one life, private map choices and a real pause. One fresh
 -- reserved server per player keeps all of that out of live team matches.
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TeleportService = game:GetService("TeleportService")
@@ -36,10 +37,14 @@ local function transfer(player: Player, plan: Plan.Plan, reserve: boolean)
 	end
 	lastRequest[player] = now
 	local options = Instance.new("TeleportOptions")
-	options.ShouldReserveServer = reserve
 	options:SetTeleportData({ sloppyTanks = plan })
 	transferring[player] = options
 	local ok = pcall(function()
+		-- A new ID starts a private run. Replays stay in that instance and
+		-- returning to Team Battle uses normal matchmaking with no ID set.
+		if reserve then
+			options.ReservedServerId = HttpService:GenerateGUID(false)
+		end
 		TeleportService:TeleportAsync(game.PlaceId, { player }, options)
 	end)
 	if not ok and transferring[player] == options then
