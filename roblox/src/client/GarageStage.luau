@@ -13,6 +13,7 @@ local Stage = {}
 local make, hex = K.create, K.hex
 local SPIN = math.rad(13)
 local REST = 2
+local RETRY_SECONDS = 0.2
 local CENTER = Vector3.new(1.05, 0, 0)
 local CAM_YAW = math.rad(121)
 
@@ -296,7 +297,19 @@ function Stage.build(parent: Frame, team: number)
 		if not tank or id ~= lastVehicle then
 			local templates = ReplicatedStorage:FindFirstChild("GarageTanks")
 			local source = templates and templates:FindFirstChild(id .. team)
-			if not source or not source:IsA("Model") or not source.PrimaryPart then
+			-- The invisible hull can arrive first. A clone never receives the
+			-- remaining parts, so wait for the entire static template.
+			if
+				not source
+				or not source:IsA("Model")
+				or not source.PrimaryPart
+				or #source:GetDescendants() ~= source:GetAttribute("PreviewDescendants")
+			then
+				if tank then
+					tank:Destroy()
+					tank = nil
+					lastVehicle = nil
+				end
 				return false
 			end
 			local copy = source:Clone()
@@ -341,8 +354,9 @@ function Stage.build(parent: Frame, team: number)
 		-- The ballot may arrive just ahead of the replicated display models.
 		local request = generation
 		task.spawn(function()
-			for _ = 1, 50 do
-				task.wait(0.1)
+			-- Only the current request retries, for as long as its viewport is open.
+			while world.Parent and request == generation do
+				task.wait(RETRY_SECONDS)
 				if not world.Parent or request ~= generation or draw(id, paint, flag, trail) then
 					return
 				end

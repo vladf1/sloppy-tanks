@@ -53,6 +53,28 @@ local ok, problem = pcall(function()
 			"preview changed a shared template"
 		)
 	end
+	-- Simulate a cold join where the hull arrives before one visible part.
+	local delayed = models.Scout1:Clone()
+	delayed.Name = "Delayed1"
+	local missing = nil
+	for _, part in delayed:GetDescendants() do
+		if part:IsA("BasePart") and part ~= delayed.PrimaryPart and part.Transparency < 1 then
+			missing = part
+			break
+		end
+	end
+	assert(missing, "missing visible test part")
+	missing.Name = "LatePart"
+	missing.Parent = nil
+	delayed.Parent = models
+	local world = viewport.Turntable.WorldModel
+	show("Delayed", "Stock", "Stock", "Stock", false)
+	local early = world:FindFirstChild("Delayed1")
+	missing.Parent = delayed
+	local finished = world:WaitForChild("Delayed1", 2)
+	delayed:Destroy()
+	assert(not early, "garage cloned a partially replicated vehicle")
+	assert(finished and finished:FindFirstChild("LatePart", true), "late part never appeared")
 	for _, source in models:GetChildren() do
 		local tank = source:Clone()
 		tank.Parent = viewport
@@ -70,4 +92,4 @@ local ok, problem = pcall(function()
 end)
 viewport:Destroy()
 assert(ok, problem)
-return "garage fits three viewports, closes with its owner and resets all six vehicle previews"
+return "garage fits three viewports, closes with its owner and resets all six previews and waits for late parts"

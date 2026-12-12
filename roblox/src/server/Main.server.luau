@@ -77,6 +77,7 @@ local function prepareGarage()
 				end
 			end
 			model.Name = id .. team
+			model:SetAttribute("PreviewDescendants", #model:GetDescendants())
 			model.Parent = folder
 		end
 	end
