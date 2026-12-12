@@ -90,6 +90,9 @@ require("./timber")(test, shared)
 require("./house_frame")(test, shared)
 require("./tow")(test, shared)
 require("./contacts")(test, shared, ROOT)
+require("./cover_navigation")(test, shared, ROOT)
+require("./house_fall")(test, shared, ROOT)
+require("./fallen_pause")(test, shared, ROOT)
 require("./deployment")(test, shared)
 
 -- Config ---------------------------------------------------------------------------

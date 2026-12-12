@@ -214,8 +214,8 @@ local function landOnWalls(ruin: { BasePart }, falling: { BasePart })
 	overlap.RespectCanCollide = false
 	task.spawn(function()
 		local waiting = table.clone(falling)
-		local started = os.clock()
-		while #waiting > 0 and os.clock() - started < LANDING_WINDOW do
+		local started = FallenPieces.now()
+		while #waiting > 0 and FallenPieces.now() - started < LANDING_WINDOW do
 			for index = #waiting, 1, -1 do
 				local part = waiting[index]
 				if not part.Parent or part.CollisionGroup ~= "Rubble" then
@@ -488,7 +488,8 @@ local function release(
 				if coarse then { parts } else runs,
 				hinge,
 				state.structure.landingSpeed,
-				budget
+				budget,
+				turned.Position
 			),
 		})
 	end

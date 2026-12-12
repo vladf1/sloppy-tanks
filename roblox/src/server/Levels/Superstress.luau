@@ -175,6 +175,11 @@ local function raiseCover()
 				entry.part.CanQuery = entry.canQuery
 			end
 			rising[cover] = nil
+			-- Arena.restore opened this lane while the wall was rising. Bots
+			-- may have cached it as empty while a tank held the wall up.
+			if Arena.onFootprintChanged then
+				Arena.onFootprintChanged(cover)
+			end
 		end
 	end
 end
@@ -192,6 +197,9 @@ local function brokeWhileRising(cover: CoverState)
 		if entry.part.Parent and not entry.part.CanCollide then
 			entry.part.CanCollide = entry.canCollide
 		end
+	end
+	if current(cover) and cover.model == rise.model and Arena.onFootprintChanged then
+		Arena.onFootprintChanged(cover)
 	end
 end
 

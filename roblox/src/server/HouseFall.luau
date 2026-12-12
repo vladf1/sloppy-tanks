@@ -22,6 +22,7 @@ local WEDGE_PUSH = 1.2
 local WEDGE_GIVE_UP = 1
 local STILL = 0.3
 local REST_HOLD = 0.2
+local REST_SPIN = 0.6
 -- structure_physics.rs lay_down_on_edge
 local LAY_AFTER = 1
 local LAY_SLOWER = 0.5
@@ -39,6 +40,15 @@ local function clearWelds(parts: { BasePart })
 	end
 end
 
+-- The clock belongs to this panel, even when it is a child of a
+-- section that split on landing. A fresh jam gets a full second to slide.
+local function settleFrom(center: Vector3)
+	local wedgedSince: number? = nil
+	return function(piece: FallenPieces.Fallen, age: number)
+		wedgedSince = HouseFall.settle(piece, age, center, wedgedSince)
+	end
+end
+
 -- The physics list compacts during a step. Defer new bodies until the
 -- traversal finishes. Under pressure keep the section whole as in Rust.
 local function split(
@@ -46,6 +56,7 @@ local function split(
 	age: number,
 	runs: { { BasePart } },
 	axis: Vector3,
+	structureCenter: Vector3,
 	budget: number
 )
 	local root = piece.root
@@ -77,7 +88,7 @@ local function split(
 			life = math.max(0, piece.life - age - FallenPieces.CLEANUP_SECONDS),
 			deadline = piece.deadline - age,
 			breakUp = piece.breakUp,
-			watch = HouseFall.settle,
+			watch = settleFrom(structureCenter),
 		})
 		HouseFall.landed[loose] = true
 	end
@@ -120,17 +131,22 @@ end
 
 -- Free a jammed panel before the rest detector can pin it up on a
 -- surviving sill. A panel reaching the ground can lean naturally.
-function HouseFall.settle(piece: FallenPieces.Fallen, age: number)
+function HouseFall.settle(
+	piece: FallenPieces.Fallen,
+	age: number,
+	center: Vector3,
+	wedgedSince: number?
+): number?
 	if age < WEDGE_AFTER then
-		return
+		return nil
 	end
 	local root = piece.root
 	if
 		tip(root, age)
-		or root.Position.Y < WEDGE_HEIGHT * M
+		or root.AssemblyCenterOfMass.Y < WEDGE_HEIGHT * M
 		or root.AssemblyLinearVelocity.Magnitude > WEDGE_SPEED * M
 	then
-		return
+		return nil
 	end
 	for _, part in piece.parts do
 		local cf = part.CFrame
@@ -140,25 +156,32 @@ function HouseFall.settle(piece: FallenPieces.Fallen, age: number)
 			math.abs(cf.ZVector.Y)
 		)
 			:Dot(part.Size) / 2
-		if part.Position.Y - extent < WEDGE_FOOT * M then
-			return
+		if part.Position.Y - extent <= WEDGE_FOOT * M then
+			return nil
 		end
 	end
-	-- The footing still catches it. It now passes through the wall it wedged on.
-	if age > WEDGE_GIVE_UP then
+	local since = wedgedSince or age
+	-- Do not let the rest detector anchor the panel while it tries to slide.
+	piece.window = nil
+	if age - since > WEDGE_GIVE_UP then
 		for _, part in piece.parts do
 			part.CollisionGroup = "Rubble"
 		end
 	end
-	root.AssemblyLinearVelocity = Vector3.new(0, -WEDGE_PUSH * M, 0)
+	local out = (root.AssemblyCenterOfMass - center) * Vector3.new(1, 0, 1)
+	root.AssemblyLinearVelocity = (out / math.max(out.Magnitude, 1e-6 * M) - Vector3.yAxis * 0.5)
+		* (WEDGE_PUSH * M)
+	return since
 end
 
 function HouseFall.watch(
 	runs: { { BasePart } },
 	axis: Vector3,
 	landingSpeed: number,
-	budget: number
+	budget: number,
+	structureCenter: Vector3
 )
+	local settle = settleFrom(structureCenter)
 	local previous: Vector3? = nil
 	local stillSince: number? = nil
 	return function(piece: FallenPieces.Fallen, age: number)
@@ -167,19 +190,23 @@ function HouseFall.watch(
 		-- contribution: a slow server frame is not an impact.
 		local landed = previous ~= nil and velocity.Y - previous.Y > landingSpeed
 		previous = velocity
-		if velocity.Magnitude < STILL then
+		if
+			age >= WEDGE_AFTER
+			and velocity.Magnitude < STILL
+			and piece.root.AssemblyAngularVelocity.Magnitude < REST_SPIN
+		then
 			stillSince = stillSince or age
 		else
 			stillSince = nil
 		end
 		if landed or (stillSince and age - stillSince >= REST_HOLD) then
-			piece.watch = HouseFall.settle
+			piece.watch = settle
 			HouseFall.landed[piece] = true
 			if #runs > 1 and not piece.kept then
-				task.defer(split, piece, age, runs, axis, budget)
+				task.defer(split, piece, age, runs, axis, structureCenter, budget)
 			end
 		else
-			HouseFall.settle(piece, age)
+			settle(piece, age)
 		end
 	end
 end

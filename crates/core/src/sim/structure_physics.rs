@@ -1965,10 +1965,10 @@ pub fn settle_structure_debris(simulation: &mut Simulation) {
         // A lone part rests once it has had time to fall, not while it is still
         // starting to tip.
         let can_rest = debris.landed || (debris.parts.len() == 1 && age > REST_AFTER);
-        // A floor and its roof may catch on a single wall. Once the frame
-        // has stopped, let it break at the joint instead of levering the
-        // roof up as it settles. Lone pieces still get time to tip.
-        let caught = !can_rest && !layout.debris.firm_only
+        // A frame caught on a single wall can break at its joints early.
+        // Give it the same grace as a wedged slab first: the initial
+        // tipping rate is already below REST_SPIN.
+        let caught = age >= WEDGE_AFTER && !can_rest && !layout.debris.firm_only
             && debris.parts.len() > 1
             && debris.parts.iter().any(|index| layout.part(index).upright)
             && debris.parts.iter().any(|index| !layout.part(index).upright);

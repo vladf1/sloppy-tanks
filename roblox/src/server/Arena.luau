@@ -1141,6 +1141,17 @@ local function fallHouse(cover: CoverState, from: Vector3)
 				retire = theme and theme.retireDebris,
 				budget = Arena.map.rules.debrisBudget,
 			})
+		-- Building the pieces can yield after destroyed() opens the cells.
+		-- Recheck the sills once installed, only for this house in this round.
+		if
+			fell
+			and Arena.coverFolder == arena
+			and Arena.covers[cover.id] == cover
+			and cover.model == model
+			and Arena.onFootprintChanged
+		then
+			Arena.onFootprintChanged(cover)
+		end
 		if not fell and model.Parent then
 			for _, mesh in drawn do
 				if mesh.Parent then

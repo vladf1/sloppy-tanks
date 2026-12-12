@@ -53,6 +53,8 @@ export type Fallen = {
 	rested: boolean,
 	window: { at: number, position: Vector3, look: CFrame }?,
 	clearing: boolean,
+	fades: { [BasePart]: Tween }?,
+	frozen: { linear: Vector3, angular: Vector3 }?,
 	-- Called each step while it falls (a watchtower watches its frame land).
 	watch: ((Fallen, number) -> ())?,
 	breakUp: (({ BasePart }) -> ())?,
@@ -86,6 +88,65 @@ export type Drop = {
 
 local fallen: { Fallen } = {}
 local clock = 0
+local paused = false
+
+-- Only the root needs anchoring to hold the whole welded assembly. Do not wake
+-- permanently rested debris when Solo resumes.
+local function freeze(piece: Fallen)
+	local root = piece.root
+	if root.Parent and not root.Anchored and not piece.clearing then
+		piece.frozen = {
+			linear = root.AssemblyLinearVelocity,
+			angular = root.AssemblyAngularVelocity,
+		}
+		root.Anchored = true
+	end
+end
+
+function FallenPieces.setPaused(value: boolean)
+	if paused == value then
+		return
+	end
+	paused = value
+	for _, piece in fallen do
+		if piece.fades then
+			for part, fade in piece.fades do
+				if part.Parent then
+					if paused then
+						fade:Pause()
+					else
+						fade:Play()
+					end
+				end
+			end
+		elseif paused then
+			freeze(piece)
+		elseif piece.frozen then
+			local motion = piece.frozen
+			piece.frozen = nil
+			local root = piece.root
+			if root.Parent then
+				root.Anchored = false
+				root:SetNetworkOwner(nil)
+				root.AssemblyLinearVelocity = motion.linear
+				root.AssemblyAngularVelocity = motion.angular
+			end
+		end
+	end
+end
+
+-- Arena.build destroys the old folder. Release paused tweens as well as bodies.
+function FallenPieces.reset()
+	for _, piece in fallen do
+		if piece.fades then
+			for _, fade in piece.fades do
+				fade:Destroy()
+			end
+		end
+	end
+	table.clear(fallen)
+	paused = false
+end
 
 function FallenPieces.now(): number
 	return clock
@@ -108,6 +169,7 @@ function FallenPieces.clear(piece: Fallen)
 		return
 	end
 	piece.clearing = true
+	piece.frozen = nil
 	if piece.force then
 		piece.force:Destroy()
 		piece.force = nil
@@ -119,24 +181,29 @@ function FallenPieces.clear(piece: Fallen)
 		end
 		return
 	end
+	local fades: { [BasePart]: Tween } = {}
+	piece.fades = fades
 	for _, part in piece.parts do
 		if part.Parent then
 			part.Anchored = true
 			part.CanCollide = false
-			TweenService:Create(
+			local fade = TweenService:Create(
 				part,
 				TweenInfo.new(CLEANUP_SECONDS, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
 				{ Transparency = 1, CFrame = part.CFrame - Vector3.new(0, SINK * M, 0) }
-			):Play()
-		end
-	end
-	task.delay(CLEANUP_SECONDS, function()
-		for _, part in piece.parts do
-			if part.Parent then
-				part:Destroy()
+			)
+			fades[part] = fade
+			fade.Completed:Once(function(state)
+				fades[part] = nil
+				if state == Enum.PlaybackState.Completed then
+					part:Destroy()
+				end
+			end)
+			if not paused then
+				fade:Play()
 			end
 		end
-	end)
+	end
 end
 
 -- Makes room for `count` more bodies under `budget`: the oldest clear first.
@@ -247,12 +314,16 @@ function FallenPieces.drop(drop: Drop): Fallen
 	if drop.retire then
 		drop.retire(all, piece.life)
 	end
+	if paused then
+		freeze(piece)
+	end
 	return piece
 end
 
 -- Takes `piece`'s parts out of the arena's fallen bodies without clearing them (a
 -- watchtower's frame breaking up into the bodies it lands as).
 function FallenPieces.forget(piece: Fallen)
+	piece.frozen = nil
 	if piece.force then
 		piece.force:Destroy()
 		piece.force = nil
@@ -267,6 +338,7 @@ function FallenPieces.wake(piece: Fallen, velocity: Vector3)
 	if piece.clearing or not piece.root.Parent then
 		return
 	end
+	local frozen = piece.frozen
 	for _, part in piece.parts do
 		part.Anchored = false
 	end
@@ -276,6 +348,12 @@ function FallenPieces.wake(piece: Fallen, velocity: Vector3)
 	piece.rested = false
 	piece.window = nil
 	piece.root.AssemblyLinearVelocity = velocity
+	if paused then
+		if frozen then
+			piece.root.AssemblyAngularVelocity = frozen.angular
+		end
+		freeze(piece)
+	end
 end
 
 local function rest(piece: Fallen)
@@ -295,11 +373,14 @@ local function rest(piece: Fallen)
 end
 
 local function step(dt: number)
+	if paused then
+		return
+	end
 	clock += dt
 	local kept = 0
 	for _, piece in fallen do
 		local root = piece.root
-		if not root.Parent or (piece.clearing and root.Transparency >= 1) then
+		if not root.Parent then
 			continue
 		end
 		kept += 1

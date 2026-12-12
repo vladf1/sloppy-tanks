@@ -357,29 +357,16 @@ end
 -- of the members still standing; until then it passes through them.
 local overlap = OverlapParams.new()
 overlap.FilterType = Enum.RaycastFilterType.Include
-local function settleThrough(box: BasePart, cover: Instance)
-	task.spawn(function()
-		task.wait(DISLODGE_CLEAR)
-		local waited = DISLODGE_CLEAR
-		while box.Parent and box.CollisionGroup == "TimberThrough" do
-			overlap.FilterDescendantsInstances = { cover }
-			local touching = false
-			if cover.Parent then
-				for _, part in workspace:GetPartsInPart(box, overlap) do
-					if part.CanCollide and part ~= box then
-						touching = true
-						break
-					end
-				end
+local function settleThrough(box: BasePart, cover: Instance, age: number)
+	if cover.Parent and age < CLEAR_LONGEST then
+		overlap.FilterDescendantsInstances = { cover }
+		for _, part in workspace:GetPartsInPart(box, overlap) do
+			if part.CanCollide and part ~= box then
+				return
 			end
-			if not touching or waited >= CLEAR_LONGEST then
-				box.CollisionGroup = "Timber"
-				break
-			end
-			task.wait(CLEAR_CHECK)
-			waited += CLEAR_CHECK
 		end
-	end)
+	end
+	box.CollisionGroup = "Timber"
 end
 
 -- Draws member `index` (a post or stump) as it looks torn apart, at its standing place;
@@ -418,12 +405,21 @@ local function propped(box: BasePart, model: Model): boolean
 end
 
 local function watch(model: Model, beam: boolean, motion: TimberMotion.Motion)
+	local nextCheck = DISLODGE_CLEAR
 	return function(piece: FallenPieces.Fallen, age: number)
 		local dt = age - motion.previousAge
 		motion.previousAge = age
 		local box = piece.root
 		if box.Anchored then
 			return
+		end
+		-- Check clearance in play time, even if the wall falls just before pause.
+		if box.CollisionGroup == "TimberThrough" then
+			piece.window = nil
+			if age >= nextCheck then
+				settleThrough(box, model, age)
+				nextCheck = age + CLEAR_CHECK
+			end
 		end
 		local velocity = box.AssemblyLinearVelocity
 		local spin = box.AssemblyAngularVelocity
@@ -510,9 +506,6 @@ local function fall(wall: Wall, index: number, from: Vector3?, loose: boolean, c
 		group = if dislodged then "TimberThrough" else "Timber",
 		pushable = true,
 	})
-	if dislodged then
-		settleThrough(box, wall.model)
-	end
 	local entry = { beam = member.kind == "Beam", piece = piece, box = box, motion = motion }
 	table.insert(lying, entry)
 	box.Destroying:Once(function()

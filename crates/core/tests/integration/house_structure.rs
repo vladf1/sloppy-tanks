@@ -1302,7 +1302,7 @@ fn a_levelled_two_storey_house_lies_in_pieces_at_nearby_sites() {
     }
 }
 
-fn check_cottage_at(site: f64) {
+fn release_cottage_at(site: f64) -> (Simulation, usize) {
     let mut s = Simulation::with_seed(731.0);
     s.start();
     let human = s.human_index().unwrap();
@@ -1332,7 +1332,46 @@ fn check_cottage_at(site: f64) {
             }
         }
     }
+    (s, house)
+}
+
+#[test]
+fn a_slowly_tipping_wall_and_floor_do_not_break_up_in_midair() {
+    use rapier3d::prelude::Vector;
+
+    let (mut s, house) = release_cottage_at(45.0);
+    let layout = &s.covers[house].structure.as_ref().unwrap().layout;
+    let fragment = s
+        .fragments
+        .iter_mut()
+        .find(|f| {
+            f.structure.is_some_and(|debris| {
+                debris.parts.iter().any(|p| layout.part(p).upright)
+                    && debris.parts.iter().any(|p| !layout.part(p).upright)
+                    && layout.landing(&debris.parts, false).len() > 1
+            })
+        })
+        .expect("a mixed section that will break on landing");
+    // Isolate the slow start of the turn from impacts with the rubble.
+    // Suspend gravity so it continues at the initial tipping rate.
+    let handle = fragment.body;
+    fragment.structure.as_mut().unwrap().velocity = Point3::default();
+    let body = &mut s.world.bodies[handle];
+    body.set_translation(Vector::new(0.0, 10.0, 0.0), true);
+    body.set_gravity_scale(0.0, true);
+    body.set_linvel(Vector::ZERO, true);
+    body.set_angvel(Vector::X * 0.35, true);
+    run(&mut s, 0.35);
+    assert!(
+        s.world.bodies.contains(handle),
+        "a slow release was mistaken for a jam"
+    );
+}
+
+fn check_cottage_at(site: f64) {
+    let (mut s, house) = release_cottage_at(site);
     run(&mut s, 5.0);
+    let layout = &s.covers[house].structure.as_ref().unwrap().layout;
     for f in s.fragments.iter().filter(|f| f.structure.is_some()) {
         let parts = f.structure_parts().unwrap();
         let floors = parts
