@@ -173,7 +173,7 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 		)
 	end
 	if mine then
-		HudCareer.result(root, 0, careerY, w, mine.earned or 0, false)
+		HudCareer.result(root, 0, careerY, w, mine.earned or 0, mine.reason)
 	end
 	UI.text(
 		root,

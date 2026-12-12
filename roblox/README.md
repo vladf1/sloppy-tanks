@@ -56,6 +56,26 @@ battle, the podium shows the top three, your stats and up to two side awards for
 human players. Six seconds later, vote on three other maps and both cameras.
 A lone player can start early. Phones support portrait and landscape.
 
+### Career points and trails
+
+Drive or fire and stay through the end of a Team Battle to earn 25 points.
+A win adds 15 and each side award adds 5. Solo pays the same participation and
+win bonuses on completed runs lasting at least one minute with player input. Ending
+a run early earns nothing. Points are permanent and separate from per-life ranks.
+
+Equip a new trail on the results screen or choose one under **Trails** on
+the ballot or in the tank picker. Solar Flare unlocks at 25 points, Mint Rush at
+100, Supernova at 250 and Prism at 500. Pick **Stock** to remove the effect.
+The paired trails and matching accents leave team paint and handling unchanged.
+
+Published servers save points and the selected finish per account in
+`SloppyTanksCareer_v1`. The server validates unlocks and merges each visit's
+earnings with `UpdateAsync`. Recent visit IDs prevent duplicate credits on a
+retry during a transfer. Studio uses temporary profiles even with API access
+enabled. A separate production experience will have its own data store.
+
+### Controls
+
 | Control              | Action                                    |
 | -------------------- | ----------------------------------------- |
 | WASD / arrows        | Steer toward a screen direction           |
@@ -205,8 +225,9 @@ last good place.
 
 ## Differences from the web game
 
-A live Solo Assault run uses Classic in a reserved Roblox server. Returning to Team Battle
-joins a public room with the shared map and camera vote. A local Studio
+A live Solo Assault run uses Classic in a reserved server of this same place.
+Each new visit gets a fresh `ReservedServerId`. Replays reuse that instance.
+Returning to Team Battle uses normal matchmaking. A local Studio
 file with one tester switches modes in place so both paths work without publishing.
 Roblox simulates the motion of drums, dragon's teeth and steel hedgehogs with its own
 physics solver, so their final positions can differ. Personal bests reset when you leave

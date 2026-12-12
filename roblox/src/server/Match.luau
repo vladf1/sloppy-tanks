@@ -439,7 +439,7 @@ local function awardCareer(rows, winner, endedEarly)
 	end
 	for index, tank in Tanks.list do
 		if tank.player then
-			local earned = Career.reward(
+			local earned, reason = Career.reward(
 				tank.participated or tank.kills > 0 or tank.damageDealt > 0,
 				tank.team == winner,
 				medalCounts[tank.id] or 0,
@@ -447,6 +447,7 @@ local function awardCareer(rows, winner, endedEarly)
 				endedEarly == true
 			)
 			rows[index].earned = earned
+			rows[index].reason = reason
 			CareerStore.award(tank.player, earned)
 		end
 	end

@@ -41,10 +41,23 @@ function Career.reward(
 	soloSeconds: number?,
 	endedEarly: boolean
 )
-	if endedEarly or not active or (soloSeconds ~= nil and soloSeconds < SOLO_MIN_SECONDS) then
-		return 0
+	if endedEarly then
+		return 0, "RUN ENDED EARLY"
 	end
-	return PLAY + (if won then VICTORY else 0) + medals * MEDAL
+	if not active then
+		return 0, "DRIVE OR FIRE TO EARN"
+	end
+	if soloSeconds ~= nil and soloSeconds < SOLO_MIN_SECONDS then
+		return 0, "SURVIVE " .. SOLO_MIN_SECONDS .. "s TO EARN"
+	end
+	local parts = { PLAY .. " PLAY" }
+	if won then
+		table.insert(parts, VICTORY .. " WIN")
+	end
+	if medals > 0 then
+		table.insert(parts, medals * MEDAL .. (if medals == 1 then " AWARD" else " AWARDS"))
+	end
+	return PLAY + (if won then VICTORY else 0) + medals * MEDAL, table.concat(parts, "   +   ")
 end
 
 -- A server sends its cumulative earnings on every save. Remember the most

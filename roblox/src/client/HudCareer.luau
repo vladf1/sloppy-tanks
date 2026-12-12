@@ -53,9 +53,6 @@ end
 
 local function saveState(): string?
 	local state = player:GetAttribute("CareerStatus")
-	if state == "Studio" then
-		return "STUDIO   /   SESSION ONLY"
-	end
 	if state == "Loading" then
 		return "LOADING CAREER…"
 	end
@@ -149,9 +146,7 @@ function HudCareer.collection(root: Frame, y: number, w: number)
 		goal.Text = if nextItem
 			then (nextItem.cost - points) .. " TO " .. string.upper(nextItem.name)
 			else "COLLECTION COMPLETE"
-		if saveState() and player:GetAttribute("CareerStatus") ~= "Studio" then
-			goal.Text = saveState() or ""
-		end
+		goal.Text = saveState() or goal.Text
 		fill.Size = UDim2.fromScale(if nextItem then points / nextItem.cost else 1, 1)
 		for _, paint in refresh do
 			paint(points, player:GetAttribute("CareerFinish") or "Stock")
@@ -166,7 +161,7 @@ function HudCareer.result(
 	y: number,
 	w: number,
 	earned: number,
-	solo: boolean
+	reason: string?
 )
 	local small = w < 660
 	local phone = w < 450
@@ -247,25 +242,18 @@ function HudCareer.result(
 		preview.Visible = not button.Visible
 		caption.Text = if selected then "EQUIPPED" else "EQUIP"
 		button.Interactable = not selected
-		if points == previous then
-			return
-		end
-		previous = points
 		local item = target or Career.finishes[#Career.finishes]
 		local label = string.upper(item.name)
 		headline.Text = if unlocked
 			then label .. " UNLOCKED!"
 			elseif target then label .. "   /   " .. points .. " OF " .. item.cost
 			else "ALL TRAILS UNLOCKED"
-		smallPrint.Text = if earned == 0
-			then (if solo then "FINISH A 60s+ RUN" else "DRIVE OR FIRE TO EARN")
-			elseif unlocked then points .. " PTS   /   NEW TRAIL"
-			elseif target then (item.cost - points) .. " POINTS TO GO"
-			else points .. " CAREER POINTS"
-		local warning = saveState()
-		if warning and player:GetAttribute("CareerStatus") ~= "Studio" then
-			smallPrint.Text = warning
+		smallPrint.Text = saveState() or reason or ""
+		if points == previous then
+			return
 		end
+		local first = previous < 0
+		previous = points
 		border.Color = if unlocked then K.GOLD else hex(item.from)
 		headline.TextColor3 = if unlocked then K.GOLD else K.WHITE
 		preview:ClearAllChildren()
@@ -273,12 +261,12 @@ function HudCareer.result(
 		swatch(preview, 6, 14, actionWidth - 14, item)
 		UI.text(
 			preview,
-			if target then "NEXT" else "MAX",
+			if target then (item.cost - points) .. " TO GO" else points .. " PTS",
 			0,
 			32,
 			actionWidth,
 			34,
-			18,
+			if phone then 13 else 18,
 			hex(item.from),
 			true,
 			true
@@ -289,7 +277,7 @@ function HudCareer.result(
 			TweenInfo.new(0.8, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
 			{ Size = UDim2.fromScale(math.min(1, points / item.cost), 1) }
 		):Play()
-		if earned > 0 then
+		if first and earned > 0 then
 			UI.pop(amount)
 		end
 	end)

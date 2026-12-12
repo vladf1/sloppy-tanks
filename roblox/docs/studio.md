@@ -59,6 +59,13 @@ Rules that cost hours to learn:
   To check results without playing a full match, invoke
   `game.ServerStorage.SloppyDebug:Invoke("finish")` on the server during Team Battle.
   It credits a knockout if possible, then advances to the time limit. A tie still goes to overtime.
+- **Check the ballot** on a fresh single-client Studio run before voting. From
+  `roblox/`, run `bun tools/studio.ts luau tests/round_layout.studio.luau Client`.
+  It checks both desktop zoom thresholds and phone layouts. For a career check,
+  start a team game, drive, then use `finish`. A first active match unlocks
+  Solar Flare. Equip it, start another round, and drive to see both trails.
+  A fresh Studio session resets the profile. The headless tests exercise saves
+  and reconnects against a simulated store.
 - **Bots play on.** In a play test the bots shell everything, houses included: a cottage
   you mean to test may be rubble by the time you strike it. Check what `strike` returns
   (`House`, not `Tree`), restart the play test for a fresh map, and test the first

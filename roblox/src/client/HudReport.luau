@@ -82,6 +82,7 @@ export type ResultRow = {
 	hits: number?,
 	highlights: BattleReport.Stats?,
 	earned: number?,
+	reason: string?,
 }
 
 -- Match.luau `finish`'s RoundOver payload.
@@ -979,7 +980,7 @@ function HudReport.build(parent: Instance): Report
 			frame.Visible = true
 		end
 		if solo and Controls.phone(screen) then
-			-- phone_results shows the outcome and the two actions alone.
+			-- phone_results shows the outcome, career and two actions.
 			local bannerBottom = 72
 			banner(holder, PHONE_WIDTH, bannerBottom, outcome, light, early)
 			HudKit.label({
@@ -997,7 +998,7 @@ function HudReport.build(parent: Instance): Report
 				bannerBottom + 12,
 				PHONE_WIDTH - 2 * PHONE_SIDE,
 				if viewer then viewer.earned or 0 else 0,
-				true
+				if viewer then viewer.reason else nil
 			)
 			present(
 				PHONE_WIDTH,
@@ -1171,7 +1172,7 @@ function HudReport.build(parent: Instance): Report
 		-- PLAY AGAIN and SOLO OPTIONS.
 		local y = bodyTop + body + (if compact then 14 else 22)
 		if solo and viewer then
-			HudCareer.result(holder, SIDE, y, width, viewer.earned or 0, true)
+			HudCareer.result(holder, SIDE, y, width, viewer.earned or 0, viewer.reason)
 			y += HudCareer.RESULT_HEIGHT
 		end
 		present(WIDTH, actions(holder, y, false, again, setup) + (if compact then 18 else 24))

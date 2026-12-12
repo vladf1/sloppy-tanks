@@ -96,6 +96,7 @@ require("./house_fall")(test, shared, ROOT)
 require("./fallen_pause")(test, shared, ROOT)
 require("./deployment")(test, shared)
 require("./career")(test, shared)
+require("./career_store")(test, shared, ROOT)
 require("./teleport")(test, shared, ROOT)
 require("./round_flow")(test, shared, ROOT)
 

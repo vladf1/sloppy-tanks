@@ -21,6 +21,8 @@ function TankFinish.apply(model: Model, id: string?)
 		end
 	end
 	local stock = not item or item.id == "Stock"
+	-- The blue mesh multiplies the bright yellow swatch toward green.
+	local accent = if id == "Solar" then 0xffac42 elseif item then item.from else 0
 	for _, part in model:GetChildren() do
 		if part:IsA("MeshPart") and (part.Name == "barrel" or part.Name == "livery-crew") then
 			if not stock and item then
@@ -29,7 +31,7 @@ function TankFinish.apply(model: Model, id: string?)
 					part:SetAttribute("OriginalMaterial", part.Material.Name)
 				end
 				part.Color = Color3.fromHex(
-					string.format("%06x", if part.Name == "barrel" then item.from else item.to)
+					string.format("%06x", if part.Name == "barrel" then accent else item.to)
 				)
 				part.Material = Enum.Material.Neon
 			elseif part:GetAttribute("OriginalColor") then
