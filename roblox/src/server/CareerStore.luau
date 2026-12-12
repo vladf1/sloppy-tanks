@@ -6,6 +6,7 @@ local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Career = require(Shared.Career)
+local Leaderboards = require(script.Parent.Leaderboards)
 local CareerStore = {}
 
 local store = if RunService:IsStudio()
@@ -15,6 +16,8 @@ local SAVE_DELAY = 3
 local RETRY_SECONDS = 5
 local MAX_CLOSE_ATTEMPTS = 3
 type Session = {
+	bests: Career.Bests,
+	indexed: { [string]: number },
 	gear: Career.Gear,
 	id: string,
 	key: string,
@@ -32,6 +35,19 @@ local sessions: { [Player]: Session } = {}
 
 local function publish(player: Player, s: Session, status: string)
 	player:SetAttribute("CareerPoints", s.points)
+	local team = s.bests.Team or {}
+	player:SetAttribute("BestKOs", team.kills)
+	player:SetAttribute("BestStreak", team.bestLife)
+	player:SetAttribute("BestDamage", team.damage)
+	local kills, seconds = 0, 0
+	for mode, stats in s.bests do
+		if mode ~= "Team" then
+			kills = math.max(kills, stats.kills or 0)
+			seconds = math.max(seconds, stats.longestLife or 0)
+		end
+	end
+	player:SetAttribute("SoloKOs", kills)
+	player:SetAttribute("SoloTime", seconds)
 	player:SetAttribute("FirstKO", s.firstKO)
 	for slot, choice in s.gear do
 		player:SetAttribute(Career.fields[slot], choice.id)
@@ -52,12 +68,15 @@ local function flush(player: Player, s: Session)
 		s.dirty = false
 		local earned, finish, changed, firstKO = s.earned, s.finish, s.changed, s.firstKO
 		local gear = table.clone(s.gear)
+		local bests = table.clone(s.bests)
 		local ok, data = pcall(function()
 			return store:UpdateAsync(s.key, function(old)
-				return Career.merge(old, s.id, earned, finish, changed, firstKO, gear)
+				return Career.merge(old, s.id, earned, finish, changed, firstKO, gear, bests)
 			end)
 		end)
 		if ok then
+			s.bests = Career.mergeBests(s.bests, data.bests)
+			Leaderboards.index(player.UserId, data, s.indexed)
 			s.firstKO = s.firstKO or data.firstKO
 			s.points = data.points + (s.earned - earned)
 			for slot, choice in data.gear do
@@ -104,6 +123,8 @@ local function join(player: Player)
 		return
 	end
 	local s: Session = {
+		bests = {},
+		indexed = {},
 		gear = Career.read(nil).gear,
 		id = HttpService:GenerateGUID(false),
 		key = "player-" .. player.UserId,
@@ -134,6 +155,9 @@ local function join(player: Player)
 			if ok then
 				local data = Career.read(raw)
 				s.gear = data.gear
+				s.bests = Career.mergeBests(s.bests, data.bests)
+				-- Backfill existing accounts and repair any missed secondary writes.
+				Leaderboards.index(player.UserId, data, s.indexed)
 				s.firstKO = s.firstKO or data.firstKO
 				s.points, s.finish, s.changed = data.points + s.earned, data.finish, data.changed
 				s.ready = true
@@ -182,20 +206,30 @@ function CareerStore.init(refresh: (Player) -> ())
 		for player in sessions do
 			leave(player)
 		end
-		while next(sessions) do
+		while next(sessions) or Leaderboards.busy() do
 			task.wait(0.1)
 		end
 	end)
 end
 
-function CareerStore.award(player: Player, amount: number)
+function CareerStore.award(
+	player: Player,
+	amount: number,
+	mode: string,
+	stats: { [string]: number }?
+): { [string]: number }?
 	local s = sessions[player]
 	if not s or s.leaving or amount <= 0 then
-		return
+		return nil
+	end
+	local previous = if s.ready then s.bests[mode] else nil
+	if stats then
+		s.bests = Career.mergeBests(s.bests, { [mode] = stats })
 	end
 	s.earned += amount
 	s.points += amount
 	queue(player, s)
+	return previous
 end
 
 -- A knockout can precede the initial read. Preserve it during the merge,

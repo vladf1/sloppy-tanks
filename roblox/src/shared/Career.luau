@@ -1,7 +1,34 @@
 --!strict
 -- Roblox career points are cumulative. Equipping a finish never spends points
 -- or affects the vehicle's stats, team paint or per-life veterancy.
+local BattleReport = require(script.Parent.BattleReport)
 local Career = {}
+
+-- Team records span all regular arenas. Solo comparisons belong to a map and difficulty.
+export type Bests = { [string]: BattleReport.Stats }
+
+function Career.mergeBests(saved: Bests, incoming: Bests?): Bests
+	local merged = table.clone(saved)
+	if type(incoming) == "table" then
+		for mode, stats in incoming do
+			if type(mode) == "string" and type(stats) == "table" then
+				local clean = {}
+				for name, value in stats do
+					if
+						type(name) == "string"
+						and type(value) == "number"
+						and value >= 0
+						and value < math.huge
+					then
+						clean[name] = math.floor(value)
+					end
+				end
+				merged[mode] = BattleReport.compareBests(saved[mode], clean)
+			end
+		end
+	end
+	return merged
+end
 
 Career.finishes = {
 	{ id = "Stock", rarity = "Common", name = "Stock", cost = 0, from = 0x7794b0, to = 0x374f70 },
@@ -224,6 +251,7 @@ local function readGear(raw: any, points: number): Gear
 end
 
 export type Profile = {
+	bests: Bests,
 	gear: Gear,
 	firstKO: boolean,
 	points: number,
@@ -236,6 +264,7 @@ function Career.read(raw: any): Profile
 	local data = if type(raw) == "table" then raw else {}
 	local points = math.max(0, math.floor(tonumber(data.points) or 0))
 	return {
+		bests = Career.mergeBests({}, data.bests),
 		gear = readGear(data.gear, points),
 		firstKO = data.firstKO == true,
 		points = points,
@@ -252,9 +281,11 @@ function Career.merge(
 	finish: string,
 	changed: number,
 	firstKO: boolean?,
-	gear: Gear?
+	gear: Gear?,
+	bests: Bests?
 ): Profile
 	local data = Career.read(raw)
+	data.bests = Career.mergeBests(data.bests, bests)
 	data.firstKO = data.firstKO or firstKO == true
 	local recent: { Receipt } = {}
 	local credited = 0

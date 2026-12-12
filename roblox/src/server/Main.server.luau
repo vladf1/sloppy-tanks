@@ -15,6 +15,7 @@ local Net = require(Shared.Net)
 local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
 local CareerStore = require(script.Parent.CareerStore)
+local Leaderboards = require(script.Parent.Leaderboards)
 local TankFinish = require(Shared.TankFinish)
 local DebugHook = require(script.Parent.DebugHook)
 local Deployment = require(script.Parent.Deployment)
@@ -236,7 +237,10 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 		return
 	end
 	local kind = command.kind
-	if kind == "finish" then
+	if kind == "leaders" then
+		Leaderboards.request(command.board)
+		return
+	elseif kind == "finish" then
 		CareerStore.equip(player, command.finish, command.slot)
 		return
 	elseif kind == "arrival" or kind == "deploy" or kind == "readySolo" then

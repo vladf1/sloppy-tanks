@@ -1,6 +1,30 @@
 --!strict
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local career = shared("Career")
+	test("records merge per metric across visits without mixing team and solo", function()
+		local first = career.merge({ points = 100 }, "a", 25, "Stock", 0, nil, nil, {
+			Team = { kills = 8, bestLife = 3, damage = 480 },
+			["Solo|Village|Easy"] = { kills = 60, longestLife = 170 },
+		})
+		local second = career.merge(first, "b", 40, "Stock", 0, nil, nil, {
+			Team = { kills = 4, bestLife = 4, damage = 550 },
+			["Solo|Village|Hard"] = { kills = 15, longestLife = 81 },
+		})
+		local retry = career.merge(second, "a", 25, "Stock", 0, nil, nil, first.bests)
+		local records = retry.bests
+		assert(
+			retry.points == 165
+				and records.Team.kills == 8
+				and records.Team.bestLife == 4
+				and records.Team.damage == 550
+		)
+		assert(
+			records["Solo|Village|Hard"].kills == 15
+				and records["Solo|Village|Easy"].longestLife == 170
+		)
+		assert(first.bests.Team.bestLife == 3)
+		assert(not career.read({ bests = { Team = { kills = "bad" } } }).bests.Team.kills)
+	end)
 	test("garage previews progress across independent slots and reject invalid equips", function()
 		for _, slot in career.slots do
 			for _, item in career.catalog[slot] do

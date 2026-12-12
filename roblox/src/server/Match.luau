@@ -448,7 +448,21 @@ local function awardCareer(rows, winner, endedEarly)
 			)
 			rows[index].earned = earned
 			rows[index].reason = reason
-			CareerStore.award(tank.player, earned)
+			local row = rows[index]
+			local solo = Config.SoloActive
+			local mode = if solo
+				then "Solo|" .. currentId .. "|" .. Config.BotDifficulty
+				else "Team"
+			local stats = if table.find(Layout.order, currentId)
+				then BattleReport.statsOf(row, if solo then Config.Solo.time - timeLeft else nil)
+				else nil
+			local previous = CareerStore.award(tank.player, earned, mode, stats)
+			if solo then
+				row.previous = previous
+			elseif previous and stats then
+				local _, improved = BattleReport.compareBests(previous, stats)
+				row.records = improved
+			end
 		end
 	end
 end

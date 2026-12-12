@@ -83,8 +83,13 @@ return function(test, shared, root)
 		local dressed = false
 		local server = {
 			CareerStore = {
-				award = function(player, amount)
+				award = function(player, amount, mode, stats)
+					player.mode, player.stats = mode, stats
+					if amount > 0 then
+						player.previous = { kills = 1, damage = 25 }
+					end
 					player.earned = (player.earned or 0) + amount
+					return player.previous
 				end,
 			},
 			Tanks = tanks,
@@ -172,9 +177,18 @@ return function(test, shared, root)
 		leave(c)
 		assert(#tanks.list == 12 and not tanks.ofPlayer(c))
 		tanks.ofPlayer(a).participated = true
+		tanks.ofPlayer(a).damageDealt = 35.6
 		tanks.onKill(tanks.ofPlayer(b), tanks.ofPlayer(a))
 		match.step(left)
 		assert(match.phase() == "over" and serde.decode("json", attributes.Results).winner == 1)
+		assert(a.mode == "Team" and a.stats.damage == 36)
+		for _, row in serde.decode("json", attributes.Results).rows do
+			if row.userId == a.UserId then
+				assert(row.records.damage and not row.records.kills)
+			else
+				assert(not row.records)
+			end
+		end
 		assert(a.earned == 40 and b.earned == 0 and not c.earned, "active winner only")
 		now += modules.RoundVote.RESULT_SECONDS
 		match.step(0)

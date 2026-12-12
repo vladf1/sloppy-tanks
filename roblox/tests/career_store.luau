@@ -35,6 +35,7 @@ return function(test, shared, root)
 				}
 			end
 			local data = { points = 75, finish = "Solar", changed = 1 }
+			local indexed = {}
 			local attempts, ids = 0, 0
 			local store = {
 				GetAsync = function(_, key)
@@ -85,6 +86,19 @@ return function(test, shared, root)
 			end
 			local career = luau.load(fs.readFile(root .. "/src/server/CareerStore.luau"), {
 				environment = {
+					script = {
+						Parent = {
+							Leaderboards = {
+								index = function(id, profile)
+									assert(id == 77)
+									table.insert(indexed, profile.points)
+								end,
+								busy = function()
+									return false
+								end,
+							},
+						},
+					},
 					game = {
 						GetService = function(_, name)
 							return services[name]
@@ -131,7 +145,8 @@ return function(test, shared, root)
 			assert(first.FirstKO and not career.knockout(first))
 			career.equip(first, "Arctic", "Paint")
 			career.equip(first, "Wave", "Flag")
-			career.award(first, 25)
+			assert(not career.award(first, 25, "Team", { kills = 7, damage = 900, bestLife = 3 }))
+			assert(first.BestKOs == 7 and first.BestStreak == 3 and #indexed == 1)
 			career.equip(first, "Mint")
 			assert(first.CareerPoints == 100 and #pending == 1)
 			removing(first)
@@ -143,11 +158,19 @@ return function(test, shared, root)
 			assert(second.CareerPoints == 100 and second.CareerFinish == "Mint")
 			assert(second.CareerPaint == "Arctic" and second.CareerFlag == "Wave")
 			career.equip(second, "Stock", "Paint")
-			career.award(second, 40)
+			assert(second.BestKOs == 7 and second.BestDamage == 900)
+			local prior =
+				career.award(second, 40, "Team", { kills = 5, damage = 950, bestLife = 4 })
+			assert(prior.kills == 7 and prior.bestLife == 3)
+			assert(second.BestKOs == 7 and second.BestStreak == 4)
+			assert(not career.award(second, 0, "Team", { kills = 100 }))
+			assert(second.BestKOs == 7)
 			career.equip(second, "Stock")
 			shutdown()
 			runDelayed()
 			assert(data.gear.Paint.id == "Stock" and data.gear.Flag.id == "Wave")
+			assert(data.bests.Team.kills == 7 and data.bests.Team.damage == 950)
+			assert(table.concat(indexed, ",") == "75,100,100,140")
 			assert(data.points == 140 and data.finish == "Stock" and attempts == 3)
 		end
 	)

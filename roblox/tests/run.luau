@@ -98,6 +98,7 @@ require("./deployment")(test, shared)
 require("./career")(test, shared)
 require("./arcade")(test, shared)
 require("./career_store")(test, shared, ROOT)
+require("./leaderboards")(test, shared, ROOT)
 require("./teleport")(test, shared, ROOT)
 require("./round_flow")(test, shared, ROOT)
 

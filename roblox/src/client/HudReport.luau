@@ -7,7 +7,7 @@
 --
 -- The desktop layout at 1080 points (`RESULTS_WIDTH`), tighter on a short screen like
 -- the original's; Hud scales it to the screen rather than restacking it. Personal bests
--- live for the session, per mode, map and difficulty, as the original keeps them per browser.
+-- come from the server for this map and difficulty.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -81,6 +81,7 @@ export type ResultRow = {
 	shots: number?,
 	hits: number?,
 	highlights: BattleReport.Stats?,
+	previous: BattleReport.Stats?,
 	earned: number?,
 	reason: string?,
 }
@@ -98,9 +99,6 @@ export type Result = BattleReport.MatchResult & {
 
 type Action = () -> ()
 export type Report = { frame: Frame, show: (Result, Action?, Action?) -> (), hide: () -> () }
-
--- The bests so far this session, per mode, map and difficulty.
-local bests: { [string]: BattleReport.Stats } = {}
 
 -- Pieces -------------------------------------------------------------------------------
 
@@ -834,18 +832,6 @@ end
 
 -- The report ------------------------------------------------------------------------------
 
--- The viewer's round in the report's numbers (round_recap.rs `recap_stats`).
-local function statsOf(row: ResultRow?): BattleReport.Stats
-	local stats: BattleReport.Stats = if row and row.highlights
-		then table.clone(row.highlights)
-		else {}
-	stats.kills = if row then row.kills else 0
-	stats.damage = if row then BattleReport.jsRound(row.damage) else 0
-	stats.bestLife = if row then row.bestSpree or 0 else 0
-	stats.longestLife = if row then row.longestLife or 0 else 0
-	return stats
-end
-
 -- The same two actions go below both reports. On a phone each gets a full row.
 local function actions(
 	parent: Frame,
@@ -951,15 +937,9 @@ function HudReport.build(parent: Instance): Report
 
 		-- One life lasts exactly as long as the solo run. Use its simulation clock
 		-- so the pause tally, the final time and the longest-life record agree.
-		local stats = statsOf(viewer)
-		if solo and result.elapsed then
-			stats.longestLife = math.floor(result.elapsed)
-		end
-		local key = string.format("%s|%s|%s", mode, result.mapId or "", result.difficulty or "")
-		local best, improved, improvedCount = BattleReport.compareBests(bests[key], stats)
-		if viewer then
-			bests[key] = best
-		end
+		local stats = BattleReport.statsOf(viewer, if solo then result.elapsed else nil)
+		local previous = if viewer then viewer.previous else nil
+		local best, improved, improvedCount = BattleReport.compareBests(previous, stats)
 		local function again()
 			-- Only a solo run restarts here. Shared rounds start on the room clock.
 			hide()
@@ -981,8 +961,23 @@ function HudReport.build(parent: Instance): Report
 		end
 		if solo and Controls.phone(screen) then
 			-- phone_results shows the outcome, career and two actions.
-			local bannerBottom = 72
+			local record = if improvedCount > 0
+				then BattleReport.note(improvedCount, "", "")
+				else nil
+			local bannerBottom = if record then 102 else 72
 			banner(holder, PHONE_WIDTH, bannerBottom, outcome, light, early)
+			if record then
+				HudKit.label({
+					Position = UDim2.fromOffset(PHONE_SIDE, 61),
+					Size = UDim2.fromOffset(PHONE_WIDTH - 2 * PHONE_SIDE, 26),
+					FontFace = HudKit.DISPLAY,
+					TextSize = 21,
+					TextColor3 = HudKit.GOLD,
+					Text = record,
+					Parent = holder,
+				})
+			end
+
 			HudKit.label({
 				Position = UDim2.fromOffset(PHONE_SIDE, 18),
 				Size = UDim2.fromOffset(PHONE_WIDTH - 2 * PHONE_SIDE, 38),
@@ -1149,7 +1144,15 @@ function HudReport.build(parent: Instance): Report
 			tiles = BattleReport.tiles(stats, best, improved, shots, hits),
 			feats = BattleReport.feats(stats, shots, hits),
 			details = BattleReport.details(stats, improved),
-			progress = BattleReport.progress(stats.kills, best.kills, improved.kills == true),
+			progress = if previous
+				then BattleReport.progress(stats.kills, best.kills, improved.kills == true)
+				else {
+					text = if not viewer or (viewer.earned or 0) == 0
+						then "UNRANKED RUN"
+						else "ROUND KOs",
+					record = false,
+					meter = nil,
+				},
 			noteRecord = noteRecord,
 			noteText = noteText,
 			compact = compact,
