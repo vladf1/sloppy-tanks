@@ -1290,12 +1290,25 @@ fn a_blown_out_cottage_falls_rather_than_flying_up() {
 
 #[test]
 fn a_levelled_two_storey_house_lies_in_pieces_not_one_propped_lump() {
+    check_cottage_at(45.0);
+}
+
+#[test]
+fn a_levelled_two_storey_house_lies_in_pieces_at_nearby_sites() {
+    // Millimetres change the contact order. These sites caught a gable,
+    // a slab and a ridge on other fallen pieces on x86-64 and arm64.
+    for site in [45.007, 45.027, 45.045] {
+        check_cottage_at(site);
+    }
+}
+
+fn check_cottage_at(site: f64) {
     let mut s = Simulation::with_seed(731.0);
     s.start();
     let human = s.human_index().unwrap();
     clear_arena(&mut s, &[human]);
     place_tank(&mut s, 0, -10.0, -40.0, None);
-    let house = s.add_cover(&CoverDef::house(45.0, -39.0, 5.0, 6.0, 6.8, 0xb87b4c));
+    let house = s.add_cover(&CoverDef::house(site, -39.0, 5.0, 6.0, 6.8, 0xb87b4c));
     let layout = s.covers[house].structure.as_ref().unwrap().layout.clone();
     assert_eq!(layout.design().unwrap().storeys(), 2);
     // Its ground floor's walls blown out round it: all above them comes down.
@@ -1333,7 +1346,7 @@ fn a_levelled_two_storey_house_lies_in_pieces_not_one_propped_lump() {
         let body = &s.world.bodies[f.body];
         assert!(
             f64::from(body.center_of_mass().y) < 2.0,
-            "a piece stands up {:?}: {:?}",
+            "at x={site} a piece stands up {:?}: {:?}",
             body.center_of_mass(),
             parts
                 .iter()
