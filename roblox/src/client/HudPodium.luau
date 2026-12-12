@@ -5,6 +5,7 @@ local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Awards = require(Shared.RoundAwards)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
+local HudCareer = require(script.Parent.HudCareer)
 local Sounds = require(script.Parent.Sounds)
 local HudPodium = {}
 local me = Players.LocalPlayer.UserId
@@ -60,7 +61,8 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 	local title = if not mine then "ROUND OVER" elseif won then "VICTORY!" else "DEFEAT"
 	local accent = if not mine then K.TEXT_LABEL elseif won then K.GOLD else K.hex(0xff7482)
 	local w = if tall then 540 else 970
-	local h = if tall then 804 else 588
+	local careerY = if #medals == 0 then 435 elseif tall then 451 + #medals * 122 else 554
+	local h = careerY + (if mine then HudCareer.RESULT_HEIGHT else 0) + 36
 	if won then
 		confetti(parent)
 	end
@@ -169,6 +171,9 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 			18,
 			K.WHITE
 		)
+	end
+	if mine then
+		HudCareer.result(root, 0, careerY, w, mine.earned or 0, false)
 	end
 	UI.text(
 		root,

@@ -6,6 +6,7 @@ local Net = require(Shared.Net)
 local Vote = require(Shared.RoundVote)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
+local HudCareer = require(script.Parent.HudCareer)
 local Sounds = require(script.Parent.Sounds)
 local make, hex = K.create, K.hex
 local HudVote = {}
@@ -129,7 +130,8 @@ function HudVote.build(parent: Frame, ballot: Vote.Ballot, tall: boolean, openSo
 	local viewWidth = if tall then w else (w - GAP) / 2
 	local viewHeight = 124
 	local footer = viewY + 42 + viewHeight + (if tall then viewHeight + GAP else 0) + 28
-	local root = UI.canvas(parent, "RoundVote", w, footer + 68)
+	local root = UI.canvas(parent, "RoundVote", w, footer + 88 + HudCareer.HEIGHT)
+	HudCareer.collection(root, footer + 88, w)
 	local heading = UI.text(root, "", 0, 0, w - 120, 65, if tall then 35 else 48, K.WHITE, true)
 	local timer = UI.text(root, "", w - 114, 0, 114, 65, 37, K.GOLD, true, true)
 	local track = K.rect(root, 0, 69, w, 5, K.PLATE_EDGE, 0.2, 3)

@@ -22,6 +22,7 @@ local HudArt = require(script.Parent.HudArt)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudBattle = require(script.Parent.HudBattle)
 local HudKit = require(script.Parent.HudKit)
+local HudCareer = require(script.Parent.HudCareer)
 local Parts = require(script.Parent.HudSetupParts)
 
 local create = HudKit.create
@@ -80,6 +81,7 @@ export type ResultRow = {
 	shots: number?,
 	hits: number?,
 	highlights: BattleReport.Stats?,
+	earned: number?,
 }
 
 -- Match.luau `finish`'s RoundOver payload.
@@ -989,7 +991,19 @@ function HudReport.build(parent: Instance): Report
 				Text = title,
 				Parent = holder,
 			})
-			present(PHONE_WIDTH, actions(holder, bannerBottom + 16, true, again, setup) + 18)
+			HudCareer.result(
+				holder,
+				PHONE_SIDE,
+				bannerBottom + 12,
+				PHONE_WIDTH - 2 * PHONE_SIDE,
+				if viewer then viewer.earned or 0 else 0,
+				true
+			)
+			present(
+				PHONE_WIDTH,
+				actions(holder, bannerBottom + 16 + HudCareer.RESULT_HEIGHT, true, again, setup)
+					+ 18
+			)
 			return
 		end
 		local shots = if viewer then viewer.shots or 0 else 0
@@ -1156,6 +1170,10 @@ function HudReport.build(parent: Instance): Report
 
 		-- PLAY AGAIN and SOLO OPTIONS.
 		local y = bodyTop + body + (if compact then 14 else 22)
+		if solo and viewer then
+			HudCareer.result(holder, SIDE, y, width, viewer.earned or 0, true)
+			y += HudCareer.RESULT_HEIGHT
+		end
 		present(WIDTH, actions(holder, y, false, again, setup) + (if compact then 18 else 24))
 	end
 

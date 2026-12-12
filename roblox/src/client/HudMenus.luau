@@ -1,5 +1,6 @@
 -- Optional vehicle selection and the respawn card. Public rounds start from HudVote.
 local UI = require(script.Parent.RoundUI)
+local HudCareer = require(script.Parent.HudCareer)
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
@@ -308,7 +309,9 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 		close()
 		shade.Visible = true
 		local selected = current or "Balanced"
-		local root = UI.canvas(shade, "PickTank", 772, if options then 562 else 367)
+		local root =
+			UI.canvas(shade, "PickTank", 772, (if options then 570 else 391) + HudCareer.HEIGHT)
+		HudCareer.collection(root, if options then 564 else 385, 772)
 		page = root
 		UI.text(
 			root,
