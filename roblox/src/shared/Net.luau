@@ -8,7 +8,7 @@ local RunService = game:GetService("RunService")
 
 local RELIABLE = {
 	"Deployment", -- server → player: transfer progress, arrival or transfer error
-	"Command", -- client → server: { kind = "ammo" | "mine" | "vehicle" | "cycle" | "vote" | "arrival" | "deploy" | "readySolo" | "pauseSolo" | "endSolo", ... }
+	"Command", -- client → server: { kind = "finish" | "ammo" | "mine" | "vehicle" | "cycle" | "vote" | "arrival" | "deploy" | "readySolo" | "pauseSolo" | "endSolo", ... }
 	"Shot", -- server → all: a round left a muzzle
 	"ShotUpdate", -- server → all: a round bounced or pierced and flies on
 	"ShotEnd", -- server → all: a round stopped (hit, blast, intercepted, expired)

@@ -37,7 +37,9 @@ return function(test, shared, root)
 			end,
 		}
 		local modules = { Net = { remote = noop } }
-		for _, name in { "BattleReport", "BotRules", "RoundVote", "Config", "Layout" } do
+		for _, name in
+			{ "RoundAwards", "Career", "BattleReport", "BotRules", "RoundVote", "Config", "Layout" }
+		do
 			modules[name] = shared(name)
 		end
 		local services = {
@@ -80,6 +82,11 @@ return function(test, shared, root)
 		end
 		local dressed = false
 		local server = {
+			CareerStore = {
+				award = function(player, amount)
+					player.earned = (player.earned or 0) + amount
+				end,
+			},
 			Tanks = tanks,
 			Levels = {
 				GetChildren = function()
@@ -164,9 +171,11 @@ return function(test, shared, root)
 		assert(attributes.Camera == "Cockpit" and attributes.TimeLeft == left and built == 2)
 		leave(c)
 		assert(#tanks.list == 12 and not tanks.ofPlayer(c))
+		tanks.ofPlayer(a).participated = true
 		tanks.onKill(tanks.ofPlayer(b), tanks.ofPlayer(a))
 		match.step(left)
 		assert(match.phase() == "over" and serde.decode("json", attributes.Results).winner == 1)
+		assert(a.earned == 40 and b.earned == 0 and not c.earned, "active winner only")
 		now += modules.RoundVote.RESULT_SECONDS
 		match.step(0)
 		assert(

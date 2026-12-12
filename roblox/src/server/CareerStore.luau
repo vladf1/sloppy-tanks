@@ -1,0 +1,194 @@
+--!strict
+-- The server owns awards and equips. No DataStore call can stall a round.
+-- Studio always uses an in-memory profile, even if API services are enabled.
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local Career = require(Shared.Career)
+local CareerStore = {}
+
+local store = if RunService:IsStudio()
+	then nil
+	else game:GetService("DataStoreService"):GetDataStore("SloppyTanksCareer_v1")
+local SAVE_DELAY = 3
+local RETRY_SECONDS = 5
+local MAX_CLOSE_ATTEMPTS = 3
+type Session = {
+	id: string,
+	key: string,
+	earned: number,
+	changed: number,
+	finish: string,
+	points: number,
+	ready: boolean,
+	dirty: boolean,
+	saving: boolean,
+	leaving: boolean,
+}
+local sessions: { [Player]: Session } = {}
+
+local function publish(player: Player, s: Session, status: string)
+	player:SetAttribute("CareerPoints", s.points)
+	player:SetAttribute("CareerFinish", s.finish)
+	player:SetAttribute("CareerStatus", if store then status else "Studio")
+end
+
+-- At most one writer per visit. A change during UpdateAsync stays dirty until
+-- its own save, even if it happens during a teleport or a server shutdown.
+local function flush(player: Player, s: Session)
+	if s.saving or not s.ready or not store then
+		return
+	end
+	s.saving = true
+	local failures = 0
+	while s.dirty do
+		s.dirty = false
+		local earned, finish, changed = s.earned, s.finish, s.changed
+		local ok, data = pcall(function()
+			return store:UpdateAsync(s.key, function(old)
+				return Career.merge(old, s.id, earned, finish, changed)
+			end)
+		end)
+		if ok then
+			s.points = data.points + (s.earned - earned)
+			if s.changed == changed then
+				s.finish, s.changed = data.finish, data.changed
+			end
+			publish(player, s, if s.dirty then "Saving" else "Saved")
+			failures = 0
+		else
+			s.dirty = true
+			failures += 1
+			publish(player, s, "Retrying")
+			if s.leaving and failures >= MAX_CLOSE_ATTEMPTS then
+				warn("Career save failed for " .. s.key)
+				break
+			end
+		end
+		if s.dirty then
+			task.wait(if s.leaving then 1 elseif ok then SAVE_DELAY else RETRY_SECONDS)
+		end
+	end
+	s.saving = false
+	if s.leaving then
+		sessions[player] = nil
+	end
+end
+
+local function queue(player: Player, s: Session)
+	if store and not s.dirty then
+		s.dirty = true
+		if not s.saving then
+			task.delay(SAVE_DELAY, flush, player, s)
+		end
+	end
+	publish(player, s, if s.ready then "Saving" else "Loading")
+end
+
+local function join(player: Player)
+	if sessions[player] then
+		return
+	end
+	local s: Session = {
+		id = HttpService:GenerateGUID(false),
+		key = "player-" .. player.UserId,
+		earned = 0,
+		changed = 0,
+		points = 0,
+		finish = "Stock",
+		ready = false,
+		dirty = false,
+		saving = false,
+		leaving = false,
+	}
+	sessions[player] = s
+	publish(player, s, "Loading")
+	if not store then
+		s.ready = true
+		return
+	end
+	task.spawn(function()
+		while sessions[player] == s do
+			local ok, raw = pcall(function()
+				return store:GetAsync(s.key)
+			end)
+			if sessions[player] ~= s or s.ready then
+				return
+			end
+			if ok then
+				local data = Career.read(raw)
+				s.points, s.finish, s.changed = data.points + s.earned, data.finish, data.changed
+				s.ready = true
+				publish(player, s, if s.dirty then "Saving" else "Saved")
+				if s.dirty then
+					flush(player, s)
+				end
+				return
+			end
+			publish(player, s, "Loading")
+			task.wait(RETRY_SECONDS)
+		end
+	end)
+end
+
+local function leave(player: Player)
+	local s = sessions[player]
+	if not s or s.leaving then
+		return
+	end
+	s.leaving = true
+	-- If loading failed, merge only earned points. No default selection
+	-- can overwrite a saved finish (its change time is zero).
+	s.ready = true
+	if not s.saving then
+		task.spawn(flush, player, s)
+	end
+	if not s.saving then
+		sessions[player] = nil
+	end
+end
+
+function CareerStore.init(refresh: (Player) -> ())
+	local function connect(player: Player)
+		player:GetAttributeChangedSignal("CareerFinish"):Connect(function()
+			refresh(player)
+		end)
+		join(player)
+	end
+	Players.PlayerAdded:Connect(connect)
+	Players.PlayerRemoving:Connect(leave)
+	for _, player in Players:GetPlayers() do
+		connect(player)
+	end
+	game:BindToClose(function()
+		for player in sessions do
+			leave(player)
+		end
+		while next(sessions) do
+			task.wait(0.1)
+		end
+	end)
+end
+
+function CareerStore.award(player: Player, amount: number)
+	local s = sessions[player]
+	if not s or s.leaving or amount <= 0 then
+		return
+	end
+	s.earned += amount
+	s.points += amount
+	queue(player, s)
+end
+
+function CareerStore.equip(player: Player, id: any)
+	local s = sessions[player]
+	if not s or not s.ready or s.leaving or s.finish == id or not Career.find(id, s.points) then
+		return
+	end
+	s.finish = id
+	s.changed = math.max(s.changed + 1, DateTime.now().UnixTimestampMillis)
+	queue(player, s)
+end
+
+return CareerStore

@@ -19,6 +19,7 @@ local TankVisuals = require(Shared.TankVisuals)
 local TankModel = require(Shared.TankModel)
 local WreckFire = require(Shared.WreckFire)
 
+local TankFinish = require(script.Parent.TankFinish)
 local Arena = require(script.Parent.Arena)
 
 local M = Config.M
@@ -79,6 +80,7 @@ export type Tank = {
 	shots: number,
 	directHits: number,
 	record: CombatRecord.Record,
+	participated: boolean,
 	wantsVehicle: string?,
 }
 
@@ -166,6 +168,7 @@ function Tanks.create(options: {
 		shots = 0,
 		directHits = 0,
 		record = CombatRecord.new(),
+		participated = false,
 		wantsVehicle = nil,
 	}
 	table.insert(Tanks.list, tank)
@@ -461,6 +464,9 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	model:SetAttribute("DisplayName", tank.name)
 	model:SetAttribute("OwnerUserId", if tank.player then tank.player.UserId else 0)
 	TankVisuals.dress(model)
+	if tank.player then
+		TankFinish.apply(model, tank.player:GetAttribute("CareerFinish"))
+	end
 	model:SetAttribute("IsBot", tank.isBot)
 	if tank.model then
 		byModelMap[tank.model] = nil
@@ -756,6 +762,9 @@ end
 -- `WreckEnds` (server time).
 local HUNTER_THROW = 0.25 -- sim/wrecks.rs HUMVEE_THROW
 local function wreck(model: Model, burnout: boolean, tank: Tank)
+	if tank.player then
+		TankFinish.apply(model, nil)
+	end
 	local hull = model.PrimaryPart
 	for _, child in model:GetDescendants() do
 		if child:IsA("BasePart") then
@@ -1386,6 +1395,7 @@ function Tanks.resetAll()
 		tank.kills, tank.deaths, tank.damageDealt = 0, 0, 0
 		tank.lifeKills, tank.bestLifeKills, tank.longestLife = 0, 0, 0
 		tank.shots, tank.directHits = 0, 0
+		tank.participated = false
 		tank.record = CombatRecord.new()
 		tank.respawnAt = now()
 	end

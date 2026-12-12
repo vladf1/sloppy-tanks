@@ -14,6 +14,8 @@ local Net = require(Shared.Net)
 
 local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
+local CareerStore = require(script.Parent.CareerStore)
+local TankFinish = require(script.Parent.TankFinish)
 local DebugHook = require(script.Parent.DebugHook)
 local Deployment = require(script.Parent.Deployment)
 local Match = require(script.Parent.Match)
@@ -59,6 +61,12 @@ local BUILD_PROGRESS_SECONDS = 0.1
 
 ReplicatedStorage:SetAttribute("WorldReady", false)
 Tanks.init()
+CareerStore.init(function(player)
+	local tank = Tanks.ofPlayer(player)
+	if tank and tank.alive and tank.model then
+		TankFinish.apply(tank.model, player:GetAttribute("CareerFinish"))
+	end
+end)
 DebugHook.init()
 do
 	local building = 4
@@ -183,6 +191,9 @@ Input.OnServerEvent:Connect(
 			tank.firePressed = true
 		end
 		tank.firing = firing and Match.phase() == "playing"
+		if Match.phase() == "playing" and (firing or tank.drive ~= 0) then
+			tank.participated = true
+		end
 		Tanks.publishAim(tank)
 	end
 )
@@ -192,7 +203,10 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 		return
 	end
 	local kind = command.kind
-	if kind == "arrival" or kind == "deploy" or kind == "readySolo" then
+	if kind == "finish" then
+		CareerStore.equip(player, command.finish)
+		return
+	elseif kind == "arrival" or kind == "deploy" or kind == "readySolo" then
 		Deployment.request(player, command)
 		return
 	elseif kind == "pauseSolo" or kind == "endSolo" then

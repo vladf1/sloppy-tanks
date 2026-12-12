@@ -9,6 +9,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Teams = game:GetService("Teams")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Career = require(Shared.Career)
+local Awards = require(Shared.RoundAwards)
+local CareerStore = require(script.Parent.CareerStore)
 local BattleReport = require(Shared.BattleReport)
 local BotRules = require(Shared.BotRules)
 local Vote = require(Shared.RoundVote)
@@ -424,6 +427,31 @@ function Match.chooseVehicle(player: Player, vehicle: string)
 	end
 end
 
+-- Use the same medal winners the podium shows. Only seated humans who
+-- actually played can earn points. Never trust client-submitted totals.
+local function awardCareer(rows, winner, endedEarly)
+	local medalCounts = {}
+	if not Config.SoloActive then
+		local _, medals = Awards.results(rows)
+		for _, medal in medals do
+			medalCounts[medal.row.id] = (medalCounts[medal.row.id] or 0) + 1
+		end
+	end
+	for index, tank in Tanks.list do
+		if tank.player then
+			local earned = Career.reward(
+				tank.participated or tank.kills > 0 or tank.damageDealt > 0,
+				tank.team == winner,
+				medalCounts[tank.id] or 0,
+				if Config.SoloActive then Config.Solo.time - timeLeft else nil,
+				endedEarly == true
+			)
+			rows[index].earned = earned
+			CareerStore.award(tank.player, earned)
+		end
+	end
+end
+
 local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 	if paused then
 		Tanks.setPaused(false)
@@ -463,6 +491,7 @@ local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 			userId = if tank.player then tank.player.UserId else 0,
 		})
 	end
+	awardCareer(rows, winner, endedEarly)
 	local result = {
 		winner = winner,
 		scores = { scores[1], scores[2] },
