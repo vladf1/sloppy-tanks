@@ -284,7 +284,7 @@ local PREVIEW_TRIES = 120
 
 -- An optional tank picker during play. Private Solo choices stay here, entirely
 -- outside the public map vote. Sharing cards keeps the respawn art consistent.
-function HudMenus.garage(parent: Frame, deploy: (string, SoloOptions?) -> ())
+function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ())
 	local shade = create("Frame", {
 		Name = "Garage",
 		Size = UDim2.fromScale(1, 1),

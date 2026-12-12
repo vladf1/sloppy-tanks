@@ -607,7 +607,7 @@ function Hud.init()
 	}, {
 		HudKit.vgradient({ { 0, hex(0x030a18) } }, { { 0, 0.45 }, { 0.55, 0.15 }, { 1, 0 } }),
 	})
-	-- Everything else sits on one layer in the original's CSS pixels, scaled by the
+	-- The battle HUD sits on one layer in the original's CSS pixels, scaled by the
 	-- big-screen zoom.
 	layer = create("Frame", {
 		Name = "Layer",
@@ -645,6 +645,8 @@ function Hud.init()
 		choose(id)
 	end)
 	report = HudReport.build(layer)
+	-- RoundUI fits these screens to the physical viewport. Keep them outside
+	-- the HUD's big-screen zoom so the available space is scaled only once.
 	rounds = create("Frame", {
 		Name = "Intermission",
 		Size = UDim2.fromScale(1, 1),
@@ -652,9 +654,9 @@ function Hud.init()
 		BackgroundColor3 = hex(0x03142d),
 		BackgroundTransparency = 0.12,
 		Active = true,
-		Parent = layer,
+		Parent = gui,
 	})
-	garage = HudMenus.garage(layer, deploy)
+	garage = HudMenus.garage(gui, deploy)
 	settings = HudSettings.build(layer)
 	respawnScale = scaleOf(respawn.frame)
 	reportScale = scaleOf(report.frame)
