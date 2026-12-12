@@ -217,18 +217,9 @@ local function countArena(arena: Instance?): ArenaCounts
 	return counts
 end
 
--- Whether a supply drop shows: hidden drops turn every part but their stand-ins clear.
+-- A bare pallet remains visible between loads.
 local function pickupReady(model: Instance): boolean
-	for _, child in model:GetDescendants() do
-		if
-			child:IsA("BasePart")
-			and not child:GetAttribute("StandIn")
-			and child.Transparency < 1
-		then
-			return true
-		end
-	end
-	return false
+	return model:GetAttribute("Available") == true
 end
 
 local function readBattle(readings: NerdRows.Readings)

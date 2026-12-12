@@ -8,6 +8,23 @@ local Layout = require(script.Parent.Layout)
 local DeploymentPlan = {}
 export type Plan = { vehicle: string, solo: boolean, mapId: string?, difficulty: string? }
 
+-- preferences.rs difficulty_on: a phone starts Solo on Easy, larger
+-- devices on Normal. Only a previous Solo choice can override the default.
+-- Public room settings remain the host's, even if the room is on Hard.
+function DeploymentPlan.soloDraft(
+	mapId: string,
+	phone: boolean,
+	previous: string?
+): { mapId: string, difficulty: string }
+	return {
+		mapId = if table.find(Layout.order, mapId) then mapId else Layout.order[1],
+		difficulty = if previous and Catalog.difficulty(previous)
+			then previous
+			elseif phone then "Easy"
+			else "Normal",
+	}
+end
+
 function DeploymentPlan.read(value: any): Plan?
 	if
 		type(value) ~= "table"

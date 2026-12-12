@@ -11,14 +11,14 @@
 
 use std::fmt::Write;
 
-use sloppy_core::sim::ammunition::AMMO_RESPAWN_SECONDS;
+use sloppy_core::sim::ammunition::{AMMO_RESPAWN_SECONDS, AMMO_SCROLL_INTERVAL_MS};
 use sloppy_core::sim::arena::spawn_positions;
 use sloppy_core::sim::bot_personalities::{BotPersonality, bot_ammo, bot_profile_for};
 use sloppy_core::sim::combat_rules::{BlastFalloff, COMBAT, MINE, StructureBlast};
 use sloppy_core::sim::data::{
     ARENA, HULL_TURN_SPEED, INTERCEPTION_BLAST_RADIUS, INTERCEPTION_RADIUS, LASER_DEFENSE,
-    MOVE_ACCELERATION, PLAYER_FIRE_RATE_MULTIPLIER, REVERSE_SPEED, ROUND_TIME, SCORE_LIMIT,
-    SHIELD_CAPACITY, TEAM_COLORS, TEAM_NAMES, pickup, vehicle, weapon,
+    MINE_RADIUS, MOVE_ACCELERATION, PLAYER_FIRE_RATE_MULTIPLIER, REVERSE_SPEED, ROUND_TIME,
+    SCORE_LIMIT, SHIELD_CAPACITY, TEAM_COLORS, TEAM_NAMES, pickup, vehicle, weapon,
 };
 use sloppy_core::sim::difficulty::{Difficulty, difficulty_tuning};
 use sloppy_core::sim::extra_levels::extra_level;
@@ -172,6 +172,12 @@ fn vehicles(root: &mut Table) {
         entry.number("health", stats.health);
         entry.number("speed", stats.speed);
         entry.number("mass", stats.mass);
+        entry.number("muzzleReach", hull.muzzle.z);
+        entry.number(
+            "muzzleHeight",
+            SIMULATION_RULES.tank_body_height - sloppy_core::sim::weapons::MUZZLE_FRAME_OFFSET
+                + hull.muzzle.y,
+        );
         entry.number("scale", stats.scale);
         entry.text("weapon", &format!("{:?}", stats.weapon));
         // The hull's bounds as the model measures them (tank_dimensions.rs), which the
@@ -227,6 +233,12 @@ fn combat(root: &mut Table) {
         COMBAT.minimum_blast_damage_fraction,
     );
     table.number("blastImpulse", COMBAT.blast_impulse);
+    table.number("minimumBlastDistance", COMBAT.minimum_blast_distance);
+    table.number("coverBlastAllowance", COMBAT.cover_blast_allowance);
+    table.number("contactsPerShot", COMBAT.contacts_per_shot as f64);
+    table.number("contactTimeEpsilon", COMBAT.contact_time_epsilon);
+    table.number("muzzleClearance", COMBAT.muzzle_clearance);
+    table.number("bounceClearance", COMBAT.bounce_clearance);
     table.number("interceptionRadius", INTERCEPTION_RADIUS);
     table.number("interceptionBlastRadius", INTERCEPTION_BLAST_RADIUS);
     table.number("drumBlastRadius", COMBAT.drum_blast_radius);
@@ -269,6 +281,7 @@ fn structure_blast(root: &mut Table, key: &str, blast: StructureBlast) {
 
 fn mines(root: &mut Table) {
     let mut table = root.table("mine");
+    table.number("radius", MINE_RADIUS);
     table.number("damage", MINE.damage);
     table.number("armSeconds", MINE.arm_seconds);
     table.number("lifetimeSeconds", MINE.lifetime_seconds);
@@ -288,6 +301,7 @@ fn pickups(root: &mut Table) {
             entry.number("duration", stats.duration);
         }
     }
+    root.number("ammoScrollIntervalMs", AMMO_SCROLL_INTERVAL_MS);
     root.number("pickupRespawnSeconds", AMMO_RESPAWN_SECONDS);
     // A tank collects a pickup whose centre lies within this of its own (simulation.rs).
     root.number("pickupRadius", SIMULATION_RULES.pickup_radius);

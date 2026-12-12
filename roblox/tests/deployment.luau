@@ -1,6 +1,15 @@
 --!strict
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local plan = shared("DeploymentPlan")
+	test("Solo defaults ignore the public room and respect replay choices", function()
+		local phone = plan.soloDraft("Village", true)
+		assert(phone.difficulty == "Easy")
+		assert(plan.soloDraft("Harbor", false).difficulty == "Normal")
+		assert(plan.soloDraft("Village", true, "Unknown").difficulty == "Easy")
+		assert(plan.soloDraft("Village", true, "Hard").difficulty == "Hard")
+		assert(plan.soloDraft("Harbor", false, phone.difficulty).difficulty == "Easy")
+		assert(plan.soloDraft("StressTest", true).mapId == "Village")
+	end)
 	test("a public room never becomes a solo run, even when one player is present", function()
 		for _, count in { 1, 2, 12 } do
 			assert(plan.route(true, false, false, count) == "reserve")

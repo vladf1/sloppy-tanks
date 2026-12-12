@@ -36,6 +36,7 @@ export type CoverState = {
 }
 
 Arena.covers = {} :: { [number]: CoverState }
+Arena.thin = {} :: { CoverState }
 Arena.map = Layout.maps.Village
 
 -- A builder draws one cover into its model, its box centred on `at` and square to the
@@ -921,8 +922,13 @@ function Arena.build(mapId: string)
 	debrisFolder.Parent = folder
 	buildGround(folder, map)
 	Arena.covers = {}
+	table.clear(Arena.thin)
 	for id, def in map.cover do
-		Arena.covers[id] = buildCover(id, def, coverFolder)
+		local cover = buildCover(id, def, coverFolder)
+		Arena.covers[id] = cover
+		if def.ramRadius then
+			table.insert(Arena.thin, cover)
+		end
 	end
 	folder.Parent = workspace
 	Arena.folder = folder
@@ -1200,6 +1206,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	then
 		local theme = Arena.themes[Arena.map.id]
 		local stump = TreeFall.fell({
+			way = cause and cause.fallDirection,
 			mapId = Arena.map.id,
 			cover = cover,
 			from = from,
@@ -1418,6 +1425,32 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 		)
 	end
 	return false
+end
+
+-- A shell leaves a tank-only stump. Running down a sapling also
+-- removes that footprint, even if a shell felled it earlier.
+function Arena.runDown(cover: CoverState, direction: Vector3, owner: any): boolean
+	if not cover.def.ramRadius or (not cover.alive and not stumps[cover]) then
+		return false
+	end
+	if cover.alive then
+		local from = Vector3.new(cover.position.X, 0.4 * M, cover.position.Z) - direction * M
+		Arena.damage(
+			cover,
+			cover.hp,
+			from,
+			{ owner = owner, ownerLife = owner.life, fallDirection = direction }
+		)
+	end
+	local stump = stumps[cover]
+	if stump then
+		stump:Destroy()
+		stumps[cover] = nil
+		if Arena.onFootprintChanged then
+			Arena.onFootprintChanged(cover)
+		end
+	end
+	return true
 end
 
 function Arena.isDestructible(cover: CoverState): boolean

@@ -117,6 +117,9 @@ WorldHud.init()
 RunService.Heartbeat:Connect(function(dt: number)
 	local updateStarted = os.clock()
 	if not ownAlive() then
+		if own then
+			lastFiring = false
+		end
 		local found = findOwnTank()
 		if found and found.PrimaryPart then
 			own = found
@@ -133,12 +136,18 @@ RunService.Heartbeat:Connect(function(dt: number)
 	-- Behind a menu (Battle Setup, the battle sheet, Settings, Roblox's own) the tank
 	-- neither drives, fires nor turns its turret, and input held as the menu opened is
 	-- dropped: its key-up may go to the menu, which would leave it held for good.
-	local covered = not focused or Hud.menuOpen() or GuiService.MenuIsOpen
+	-- Clear again on respawn so a button pressed during the wait
+	-- cannot immediately fire or steer the next life (game.rs clear_input).
+	local covered = not model
+		or not focused
+		or Hud.menuOpen()
+		or GuiService.MenuIsOpen
+		or (playing ~= nil and playing:GetAttribute("Phase") ~= "playing")
 	if covered ~= wasCovered then
 		Controls.release()
 	end
 	wasCovered = covered
-	local live = (playing == nil or playing:GetAttribute("Phase") == "playing") and not covered
+	local live = not covered
 	local controls = Controls.read(if live then model else nil, Camera.camera(), lastAim)
 	if model and hull and ownAlive() then
 		local stats = Config.Vehicles[model:GetAttribute("Vehicle") or ""]

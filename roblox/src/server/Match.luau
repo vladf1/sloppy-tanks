@@ -440,6 +440,7 @@ local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 	Tanks.acceptingRespawns = false
 	for _, tank in Tanks.list do
 		tank.firing = false
+		tank.firePressed = false
 	end
 	-- Every tank's line for the battle report (HudReport.luau): the boards' tallies and
 	-- the round's numbers its owner's report shows (round_recap.rs `recap_stats`).
@@ -586,11 +587,9 @@ Tanks.onKill = function(victim, killer, weapon)
 	if phase ~= "playing" then
 		return
 	end
-	if killer and killer.team ~= victim.team then
+	-- match_state.rs award_kill. Only an enemy kill can decide overtime.
+	if not Config.SoloActive and killer and killer.team ~= victim.team then
 		scores[killer.team] += 1
-	elseif not killer or killer == victim then
-		-- A self-destruction scores for the other side.
-		scores[3 - victim.team] += 1
 	end
 	syncLeaderstats()
 	publish()
@@ -659,7 +658,9 @@ function Match.step(dt: number)
 	publishClock += dt
 	if phase == "playing" then
 		Arena.step(dt)
-		timeLeft -= dt
+		if not overtime then
+			timeLeft = math.max(0, timeLeft - dt)
+		end
 		if timeLeft <= 0 and not overtime then
 			timeLeft = 0
 			if Config.SoloActive then

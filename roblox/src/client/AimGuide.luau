@@ -5,16 +5,13 @@
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
-local TankModel = require(Shared.TankModel)
+local Contacts = require(Shared.Contacts)
 local TouchAim = require(Shared.TouchAim)
 
 local AimGuide = {}
-local M = Config.M
 -- aim_assist.rs, NDC. Include half-visible tanks at the screen edge.
 local SCREEN_MARGIN = 0.05
-local CONTACT_CLEARANCE = 0.05 * M -- Weapons.luau
 local flat = Vector3.new(1, 0, 1)
-local elevation = Vector3.new(0, Config.Combat.shellHeight, 0)
 local tracked: Model? = nil
 local candidates: { TouchAim.Candidate } = {}
 local path: TouchAim.Path =
@@ -23,6 +20,10 @@ local params = RaycastParams.new()
 params.FilterType = Enum.RaycastFilterType.Include
 params.IgnoreWater = true
 local include: { Instance } = {}
+local coverParams = RaycastParams.new()
+coverParams.FilterType = Enum.RaycastFilterType.Include
+coverParams.IgnoreWater = true
+local tracedCover: Instance? = nil
 
 function AimGuide.clear()
 	tracked = nil
@@ -31,6 +32,8 @@ function AimGuide.clear()
 	table.clear(candidates)
 	table.clear(include)
 	params.FilterDescendantsInstances = {}
+	tracedCover = nil
+	coverParams.FilterDescendantsInstances = {}
 end
 
 local function enemy(model: Model, team: number): boolean
@@ -50,24 +53,38 @@ function AimGuide.project(camera: Camera, overhead: CFrame?, point: Vector3): Ve
 end
 
 local function visible(camera: Camera, overhead: CFrame?, point: Vector3): boolean
-	local p = AimGuide.project(camera, overhead, point)
+	-- aim_assist.rs on_screen projects all hulls on the same aim plane.
+	local at = Vector3.new(point.X, Config.Camera.aimPlaneHeight, point.Z)
+	local p = AimGuide.project(camera, overhead, at)
 	local half = camera.ViewportSize / 2
 	return p.Z > 0
 		and math.abs(p.X - half.X) <= half.X * (1 + SCREEN_MARGIN)
 		and math.abs(p.Y - half.Y) <= half.Y * (1 + SCREEN_MARGIN)
 end
 
-local function tankOf(instance: Instance, tanks: Instance): Model?
-	local model = instance
-	while model.Parent and model.Parent ~= tanks do
-		model = model.Parent
+-- shell_path.rs uses the same expanded, turned hull footprint as the
+-- simulation. A thin ray misses edge hits and hulls containing its origin.
+local function hitHull(from: Vector3, direction: Vector3, length: number): (Model?, number)
+	local struck: Model? = nil
+	for _, tank in include do
+		if tank:IsA("Model") and tank.PrimaryPart then
+			local body = tank.PrimaryPart
+			local vehicle = Config.Vehicles[tank:GetAttribute("Vehicle") or ""]
+			if vehicle then
+				local forward = (body.CFrame.LookVector * flat).Unit
+				local hit = Contacts.hull(from - body.Position, direction, forward, vehicle, length)
+				if hit and hit < length then
+					struck, length = tank, hit
+				end
+			end
+		end
 	end
-	return if model:IsA("Model") and model.Parent == tanks then model else nil
+	return struck, length
 end
 
 local function trace(
 	viewer: Model,
-	tanks: Instance,
+	muzzle: number,
 	from: Vector3,
 	angle: number,
 	stats: Config.WeaponStats,
@@ -76,13 +93,16 @@ local function trace(
 	table.clear(path.legs)
 	local direction = Driving.forward(angle)
 	local range = stats.speed * Config.Combat.projectileLifetime
-	local muzzle = ((TankModel.muzzle(viewer, angle) - from) * flat).Magnitude
 	local struck: Model? = nil
 	for index = 1, stats.bounces + 1 do
-		local result = workspace:Raycast(from, direction * range, params)
-		local length = if result then result.Distance else range
+		if index == 2 then
+			-- A returning bounce meets our own hull as well.
+			table.insert(include, viewer)
+		end
+		local result = workspace:Raycast(from, direction * range, coverParams)
+		local length: number
+		struck, length = hitHull(from, direction, if result then result.Distance else range)
 		local skip = if index == 1 then math.min(muzzle, length) else 0
-		struck = if result then tankOf(result.Instance, tanks) else nil
 		local bounce = result ~= nil and struck == nil and index <= stats.bounces
 		table.insert(path.legs, {
 			start = from + direction * skip,
@@ -90,23 +110,19 @@ local function trace(
 			length = length - skip,
 			bounce = bounce,
 		})
-		path.stopped = result ~= nil
+		path.stopped = result ~= nil or struck ~= nil
 		if not result or not bounce then
 			break
 		end
-		-- After the first bounce the viewer's own hull can block the lane.
-		if index == 1 then
-			params:AddToFilter(viewer)
-		end
 		range -= length
 		local normal = result.Normal * flat
-		if normal.Magnitude > 0 then
+		if normal.Magnitude >= 1e-3 then
 			normal = normal.Unit
 			direction -= 2 * direction:Dot(normal) * normal
 		else
 			direction = -direction
 		end
-		from = result.Position + direction * CONTACT_CLEARANCE
+		from = result.Position + result.Normal * Config.Combat.bounceClearance
 	end
 	path.hitTank = struck ~= nil
 	path.hot = struck ~= nil and enemy(struck, viewer:GetAttribute("Team"))
@@ -130,12 +146,20 @@ function AimGuide.update(
 	if not tanks or not hull then
 		return previous, nil
 	end
-	local from = hull.Position * flat + elevation
+	local vehicle = Config.Vehicles[viewer:GetAttribute("Vehicle") or ""]
+	if not vehicle then
+		return previous, nil
+	end
+	local from = Vector3.new(hull.Position.X, vehicle.muzzleHeight, hull.Position.Z)
 	local team = viewer:GetAttribute("Team")
 	local stats = Config.Weapons[viewer:GetAttribute("Selected") or "Standard"]
 		or Config.Weapons.Standard
 	local arena = workspace:FindFirstChild("Arena")
 	local cover = arena and arena:FindFirstChild("Cover")
+	if tracedCover ~= cover then
+		tracedCover = cover
+		coverParams.FilterDescendantsInstances = if cover then { cover } else {}
+	end
 	table.clear(include)
 	if cover then
 		table.insert(include, cover)
@@ -172,7 +196,7 @@ function AimGuide.update(
 		end
 	end
 	local yaw = angle or previous
-	trace(viewer, tanks, from, yaw, stats, target)
+	trace(viewer, vehicle.muzzleReach, from, yaw, stats, target)
 	return yaw, path
 end
 

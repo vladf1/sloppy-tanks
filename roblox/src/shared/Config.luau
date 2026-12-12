@@ -54,6 +54,9 @@ export type VehicleStats = {
 	health: number,
 	speed: number,
 	mass: number,
+	muzzleReach: number,
+	muzzleHeight: number,
+	centerZ: number,
 	-- Hull footprint (studs): width across, length along, hull height. The original's
 	-- hull collider and shell hit box take the hull's measured bounds (hitboxes.rs).
 	width: number,
@@ -78,6 +81,9 @@ local function vehicle(id: string): VehicleStats
 		health = data.health,
 		speed = data.speed * M,
 		mass = data.mass,
+		muzzleReach = data.muzzleReach * M,
+		muzzleHeight = data.muzzleHeight * M,
+		centerZ = data.hull.centerZ * M,
 		width = data.hull.width * M,
 		length = data.hull.length * M,
 		height = data.hull.height * M,
@@ -147,8 +153,15 @@ Config.Combat = {
 	rocketAccelerationSeconds = combat.rocketAccelerationSeconds,
 	minimumBlastDamageFraction = combat.minimumBlastDamageFraction,
 	blastImpulse = combat.blastImpulse * M,
-	-- The port's own: its rounds are rays swept level over the ground at this height,
-	-- drawn this thick.
+	minimumBlastDistance = combat.minimumBlastDistance * M,
+	coverBlastAllowance = combat.coverBlastAllowance,
+	contactsPerShot = combat.contactsPerShot,
+	contactTimeEpsilon = combat.contactTimeEpsilon,
+	muzzleClearance = combat.muzzleClearance * M,
+	bounceClearance = combat.bounceClearance * M,
+	shellHitRadius = GameData.structure.shellHitRadius * M,
+	-- Reference height for cover and the visual shell radius. Shots travel
+	-- at the selected vehicle's muzzle height.
 	shellHeight = 0.9 * M,
 	shellRadius = 0.12 * M,
 	interceptionRadius = combat.interceptionRadius * M,
@@ -170,8 +183,7 @@ Config.Mine = {
 	cooldownSeconds = mine.cooldownSeconds,
 	triggerRadius = mine.triggerRadius * M,
 	blastRadius = mine.blastRadius * M,
-	-- The port's own cap on a tank's live mines; the original has none.
-	perTank = 4,
+	radius = mine.radius * M,
 }
 
 export type PickupStats = {

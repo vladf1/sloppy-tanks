@@ -25,15 +25,12 @@ local Weapons = require(script.Parent.Weapons)
 local M = Config.M
 local Bots = {}
 
-local PATH_INTERVAL = 1.4
+local REPLAN_DISTANCE = 0.7 * M -- bot_strategy.rs: remaining distance after a route ends
 local WAYPOINT_RADIUS = 0.55 * M
 local GOAL_RADIUS = 0.25 * M
 local LOOKAHEAD_WAYPOINTS = 8
 local BRAKING_DISTANCE = 1.5 * M
 local PATH_GOAL_DRIFT = 4 * M -- a goal this far from the route's end asks for a new route
-local STUCK_SECONDS = 0.9
-local STUCK_CHECK_SECONDS = 0.12
-local RECOVERY_SECONDS = 0.8
 
 export type Seat = { slot: number, personality: string, ultra: boolean, vehicle: string }
 
@@ -59,14 +56,14 @@ type Brain = {
 	pathGoal: Vector3?,
 	waypoints: { Vector3 },
 	waypointIndex: number,
-	pathClock: number,
+	navVersion: number,
 	steering: Navigation.Steering,
-	pathFailed: boolean, -- the last search found no path: wait out pathClock before retrying
-	stuckCheck: number,
-	lastPosition: Vector3?,
+	lastPosition: Vector3,
+	recoveries: number,
+	nextDetour: number,
 	stuckClock: number,
 	recovery: number,
-	recoveryMove: Vector2,
+	recoveryGoal: Vector3,
 }
 
 local function newBrain(seat: Seat): Brain
@@ -92,28 +89,26 @@ local function newBrain(seat: Seat): Brain
 		pathGoal = nil,
 		waypoints = {},
 		waypointIndex = 1,
-		pathClock = 0,
+		navVersion = -1,
 		steering = { avoidance = Vector2.zero, avoidanceTime = 0 },
-		pathFailed = false,
-		stuckCheck = 0,
-		lastPosition = nil,
+		lastPosition = Vector3.zero,
+		recoveries = 0,
+		nextDetour = 1,
 		stuckClock = 0,
 		recovery = 0,
-		recoveryMove = Vector2.zero,
+		recoveryGoal = Vector3.zero,
 	}
 end
 
--- A new life starts with a clear head (tank_lifecycle.rs `respawn`), its first decision
--- staggered by its slot as the original's tanks are.
+-- tank_lifecycle.rs staggers the opening formation only. On a respawn
+-- every role makes its first decision immediately.
 local function resetLife(tank: Tanks.Tank, brain: Brain, position: Vector3)
 	brain.life = tank.life
 	brain.steering.avoidance = Vector2.zero
 	brain.steering.avoidanceTime = 0
 	brain.hunter = if tank.vehicle == "Humvee" then Hunter.new(tank.team, position) else nil
 	brain.mode = "Advance"
-	brain.decision = if (Config.SoloActive or brain.hunter) and tank.deaths > 0
-		then 0
-		else brain.slot * BotRules.DECISION_STAGGER_SECONDS
+	brain.decision = if tank.deaths > 0 then 0 else brain.slot * BotRules.DECISION_STAGGER_SECONDS
 	brain.reaction = BotRules.SPAWN_REACTION_SECONDS
 	brain.fireDelay = 0
 	brain.memory = 0
@@ -126,9 +121,11 @@ local function resetLife(tank: Tanks.Tank, brain: Brain, position: Vector3)
 	brain.pathGoal = nil
 	brain.waypoints = {}
 	brain.waypointIndex = 1
-	brain.pathClock = 0
-	brain.pathFailed = false
-	brain.lastPosition = nil
+	brain.navVersion = -1
+	brain.lastPosition = position
+	brain.recoveryGoal = position
+	brain.recoveries = 0
+	brain.nextDetour = 1
 	brain.stuckClock = 0
 	brain.recovery = 0
 end
@@ -179,6 +176,7 @@ Arena.onFootprintChanged = function(cover)
 		grid.invalidate(cover.position, (cover.def.w + cover.def.d) * M / 2 + CLEARANCE)
 	end
 end
+
 -- simulation.rs refresh_breachable_covers: keep map order, including
 -- destroyed entries so a rebuild can put them back in play.
 local breachable: { Arena.CoverState } = {}
@@ -369,10 +367,10 @@ local function requestPath(brain: Brain, from: Vector3, to: Vector3)
 		return
 	end
 	searches += 1
-	brain.pathClock = PATH_INTERVAL * (0.8 + math.random() * 0.4)
+	brain.navVersion = nav.revision()
 	brain.pathGoal = to
 	brain.waypointIndex = 1
-	brain.pathFailed = not nav.find(from, to, brain.waypoints)
+	local failed = not nav.find(from, to, brain.waypoints)
 	local hunter = brain.hunter
 	if
 		hunter
@@ -382,11 +380,11 @@ local function requestPath(brain: Brain, from: Vector3, to: Vector3)
 	then
 		for _, point in brain.waypoints do
 			if not Hunter.safeWaypoint(point, hunter.plannedThreat) then
-				brain.pathFailed = true
+				failed = true
 				break
 			end
 		end
-		if brain.pathFailed then
+		if failed then
 			table.clear(brain.waypoints)
 			brain.pathGoal = nil
 			brain.goal = nil
@@ -452,14 +450,22 @@ local function decide(
 	table.clear(enemyPosition)
 	local sight = profile.sight * M
 	for _, other in Tanks.list do
-		local at = other.alive and other.team ~= tank.team and Tanks.position(other)
-		if at then
-			local distance = flat(at - position).Magnitude
-			if distance <= sight or other == attacker then
+		local hull = other.alive
+			and other.team ~= tank.team
+			and other.model
+			and other.model.PrimaryPart
+		if hull then
+			local at = flat(hull.Position)
+			local distance = (at - position).Magnitude
+			if
+				distance <= sight
+				or other == attacker
+				or BotRules.hullInSight(position, sight, hull.CFrame, hull.Size)
+			then
 				enemyScore[other] = -distance
 					* (if other == previousTarget then BotRules.TARGET_STICKINESS else 1)
 					* (if other == attacker then BotRules.ATTACKER_PRIORITY else 1)
-				enemyPosition[other] = flat(at)
+				enemyPosition[other] = at
 				table.insert(enemies, other)
 			end
 		end
@@ -529,17 +535,25 @@ local function decide(
 		if goal then
 			brain.mode = if hunter.phase == "Attack" then "Fight" else "Retreat"
 			brain.pickupTarget = nil
+			-- Do not replace a committed local recovery with the attack route.
+			if brain.recovery > 0 then
+				brain.goal = goal
+				return if aggressive then nil else target
+			end
 			if brain.goal ~= goal then
 				brain.waypoints = {}
 				brain.pathGoal = nil
-				brain.pathFailed = false
+				brain.navVersion = -1
 			end
 			brain.goal = goal
 			if
 				(goal - position).Magnitude > WAYPOINT_RADIUS
 				and not hunterWorld.clear(position, goal)
 			then
-				if brain.pathGoal ~= goal or brain.pathClock <= 0 then
+				if
+					brain.pathGoal ~= goal
+					or brain.navVersion ~= (grid :: Navigation.Grid).revision()
+				then
 					requestPath(brain, position, goal)
 				end
 			else
@@ -651,15 +665,21 @@ local function decide(
 		end
 	end
 
-	-- The route: a new one when the goal moved off the last route's end or it ran out.
-	local goal = brain.goal
-	if goal and brain.recovery <= 0 then
-		local drifted = brain.pathGoal == nil
-			or flat(goal - brain.pathGoal).Magnitude > PATH_GOAL_DRIFT
-		local needsPath = #brain.waypoints == 0
-			and not brain.pathFailed
-			and flat(goal - position).Magnitude > WAYPOINT_RADIUS
-		if drifted or needsPath or brain.pathClock <= 0 then
+	local nav = grid :: Navigation.Grid
+	if brain.goal then
+		brain.goal = nav.destination(flat(brain.goal))
+	end
+	local goal = if brain.recovery > 0 then brain.recoveryGoal else brain.goal
+	if goal then
+		-- bot_strategy.rs: rebuild after a footprint change, when the path
+		-- is exhausted, or when the goal moved away from its last waypoint.
+		local last = brain.waypoints[#brain.waypoints]
+		local exhausted = brain.waypointIndex > #brain.waypoints
+		if
+			brain.navVersion ~= nav.revision()
+			or (exhausted and (goal - position).Magnitude > REPLAN_DISTANCE)
+			or (not exhausted and brain.recovery <= 0 and (last - goal).Magnitude > PATH_GOAL_DRIFT)
+		then
 			requestPath(brain, position, goal)
 		end
 	end
@@ -669,7 +689,7 @@ end
 -- bot_movement.rs route_direction: skip only visible corners and brake
 -- toward the last cell. A failed search must not drive into a wall.
 local function routeDirection(brain: Brain, position: Vector3): Vector2
-	local goal = brain.goal
+	local goal = if brain.recovery > 0 then brain.recoveryGoal else brain.goal
 	if not goal then
 		return Vector2.zero
 	end
@@ -697,39 +717,6 @@ local function routeDirection(brain: Brain, position: Vector3): Vector2
 	end
 	local speed = if index < #points then 1 else math.min(1, distance / BRAKING_DISTANCE)
 	return Vector2.new(toward.X, toward.Z) * (speed / distance)
-end
-
--- Pushing on the tracks but going nowhere: back out at a slant for a moment.
-local function checkStuck(
-	tank: Tanks.Tank,
-	brain: Brain,
-	position: Vector3,
-	move: Vector2,
-	dt: number
-)
-	brain.stuckCheck -= dt
-	if brain.stuckCheck > 0 then
-		return
-	end
-	brain.stuckCheck = STUCK_CHECK_SECONDS
-	if brain.lastPosition and move.Magnitude > 0.5 and brain.recovery <= 0 then
-		if flat(position - brain.lastPosition).Magnitude < 0.15 * M then
-			brain.stuckClock += STUCK_CHECK_SECONDS
-		else
-			brain.stuckClock = 0
-		end
-		if brain.stuckClock > STUCK_SECONDS then
-			brain.stuckClock = 0
-			brain.recovery = RECOVERY_SECONDS
-			local back = -Driving.forward(tank.heading)
-			local twist = Vector3.new(back.Z, 0, -back.X) * (math.random() - 0.5)
-			local away = back + twist
-			brain.recoveryMove = Vector2.new(away.X, away.Z).Unit
-			brain.waypoints = {}
-			brain.pathGoal = nil
-		end
-	end
-	brain.lastPosition = position
 end
 
 local function step(tank: Tanks.Tank, dt: number)
@@ -763,7 +750,6 @@ local function step(tank: Tanks.Tank, dt: number)
 	brain.fireDelay = math.max(0, brain.fireDelay - dt)
 	brain.memory -= dt
 	brain.alarm -= dt
-	brain.pathClock -= dt
 	local sighted: Tanks.Tank? = nil
 	if brain.decision <= 0 then
 		sighted = decide(tank, brain, position, preferred)
@@ -885,12 +871,22 @@ local function step(tank: Tanks.Tank, dt: number)
 
 	if hunter and Hunter.holding(hunter) then
 		brain.stuckClock = 0
+		brain.nextDetour = 1
 		move = Vector2.zero
 	else
-		checkStuck(tank, brain, position, move, dt)
+		local nav = grid :: Navigation.Grid
+		local recovered, used =
+			Navigation.recover(brain, position, move, dt, nav, MAX_SEARCHES_PER_STEP - searches)
+		searches += used
+		if recovered then
+			brain.waypointIndex = 1
+			brain.pathGoal = brain.recoveryGoal
+			brain.navVersion = nav.revision()
+			local steering = hunter or brain.steering
+			steering.avoidanceTime = 0
+		end
 		if brain.recovery > 0 then
-			brain.recovery -= dt
-			move = brain.recoveryMove
+			move = routeDirection(brain, position)
 		end
 		move = steer(brain, model, hull, move, dt)
 	end

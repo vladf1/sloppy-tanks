@@ -4,7 +4,7 @@
 -- screen direction maps straight onto the ground. One-shot actions (mines, ammo) go out
 -- as commands the server applies once.
 --
--- Keyboard and mouse: WASD / arrows steer, the mouse aims, hold left click to fire, right
+-- Keyboard and mouse: WASD / arrows steer, the mouse aims, hold Space or left click to fire, right
 -- click or F drops a mine, 1-5 pick ammunition, Q / E / the wheel cycle it, Shift + wheel
 -- zooms, V toggles first person. Gamepad: left stick drives, right stick aims, R2 fires,
 -- L2 mines, L1 / R1 cycle, Y toggles first person. Touch (unless Settings turns it off):
@@ -23,6 +23,7 @@ local UserInputService = game:GetService("UserInputService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 
+local PlayerInput = require(Shared.PlayerInput)
 local TouchInput = require(Shared.TouchInput)
 local TouchAim = require(Shared.TouchAim)
 local AimGuide = require(script.Parent.AimGuide)
@@ -32,7 +33,7 @@ local Controls = {}
 Controls.onCommand = nil :: ((any) -> ())?
 Controls.onZoom = nil :: ((number) -> ())?
 Controls.onToggleView = nil :: (() -> ())?
--- The overhead camera's pose while the drawn camera is in or flying to the turret.
+-- Unshaken overhead pose, even during a flight to or from the turret.
 Controls.overheadView = nil :: CFrame?
 Controls.drive = nil :: TouchInput.Finger?
 Controls.fire = nil :: TouchInput.Finger?
@@ -50,9 +51,7 @@ Controls.touchMode = "auto"
 
 local GAMEPAD_DEADZONE = 0.2
 
-local held: { [Enum.KeyCode]: boolean } = {}
-local mouseFiring = false
-local gamepadFiring = false
+local buttons = PlayerInput.new()
 local gamepadAim: Vector2? = nil
 local gamepadMove = Vector2.zero
 local stickTouch: InputObject? = nil
@@ -72,23 +71,18 @@ local function command(payload: any)
 end
 Controls.command = command
 
-local KEY_DIRECTIONS = {
-	[Enum.KeyCode.W] = Vector2.new(0, -1),
-	[Enum.KeyCode.Up] = Vector2.new(0, -1),
-	[Enum.KeyCode.S] = Vector2.new(0, 1),
-	[Enum.KeyCode.Down] = Vector2.new(0, 1),
-	[Enum.KeyCode.A] = Vector2.new(-1, 0),
-	[Enum.KeyCode.Left] = Vector2.new(-1, 0),
-	[Enum.KeyCode.D] = Vector2.new(1, 0),
-	[Enum.KeyCode.Right] = Vector2.new(1, 0),
-}
-
+local ammoOrder = Config.AmmoOrder
 local AMMO_KEYS = {
-	[Enum.KeyCode.One] = "Standard",
-	[Enum.KeyCode.Two] = "Spread",
-	[Enum.KeyCode.Three] = "Rocket",
-	[Enum.KeyCode.Four] = "Ricochet",
-	[Enum.KeyCode.Five] = "Piercing",
+	[Enum.KeyCode.One] = ammoOrder[1],
+	[Enum.KeyCode.Two] = ammoOrder[2],
+	[Enum.KeyCode.Three] = ammoOrder[3],
+	[Enum.KeyCode.Four] = ammoOrder[4],
+	[Enum.KeyCode.Five] = ammoOrder[5],
+	[Enum.KeyCode.KeypadOne] = ammoOrder[1],
+	[Enum.KeyCode.KeypadTwo] = ammoOrder[2],
+	[Enum.KeyCode.KeypadThree] = ammoOrder[3],
+	[Enum.KeyCode.KeypadFour] = ammoOrder[4],
+	[Enum.KeyCode.KeypadFive] = ammoOrder[5],
 }
 
 local function clearTouch()
@@ -114,9 +108,7 @@ function Controls.setLayout(nextLayout: TouchInput.Layout?)
 end
 
 function Controls.release()
-	table.clear(held)
-	mouseFiring = false
-	gamepadFiring = false
+	buttons = PlayerInput.new()
 	gamepadMove = Vector2.zero
 	gamepadAim = nil
 	clearTouch()
@@ -124,7 +116,16 @@ function Controls.release()
 end
 
 -- Stop the default character controls and camera from claiming these keys.
-local function sink()
+local function sink(_action: string, state: Enum.UserInputState, input: InputObject)
+	if input.KeyCode == Enum.KeyCode.Space then
+		if state == Enum.UserInputState.Begin then
+			if not UserInputService:GetFocusedTextBox() then
+				PlayerInput.fire(buttons, "space", true)
+			end
+		elseif state == Enum.UserInputState.End or state == Enum.UserInputState.Cancel then
+			PlayerInput.fire(buttons, "space", false)
+		end
+	end
 	return Enum.ContextActionResult.Sink
 end
 ContextActionService:BindActionAtPriority(
@@ -207,12 +208,12 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
 		mouseLast = true
 		gamepadAim = nil
-		mouseFiring = true
+		PlayerInput.fire(buttons, "mouse", true)
 	elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 		command({ kind = "mine" })
 	else
-		if KEY_DIRECTIONS[input.KeyCode] then
-			held[input.KeyCode] = true
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			buttons.keys[input.KeyCode] = true
 		end
 		local ammo = AMMO_KEYS[input.KeyCode]
 		if ammo then
@@ -224,7 +225,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		elseif input.KeyCode == Enum.KeyCode.F or input.KeyCode == Enum.KeyCode.ButtonL2 then
 			command({ kind = "mine" })
 		elseif input.KeyCode == Enum.KeyCode.ButtonR2 then
-			gamepadFiring = true
+			PlayerInput.fire(buttons, "gamepad", true)
 		elseif input.KeyCode == Enum.KeyCode.V or input.KeyCode == Enum.KeyCode.ButtonY then
 			if Controls.onToggleView then
 				Controls.onToggleView()
@@ -235,7 +236,7 @@ end)
 
 UserInputService.InputEnded:Connect(function(input: InputObject)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		mouseFiring = false
+		PlayerInput.fire(buttons, "mouse", false)
 	elseif input == stickTouch then
 		stickTouch = nil
 		stickVector = Vector2.zero
@@ -250,9 +251,9 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 	elseif input == aimTouch then
 		aimTouch = nil
 	else
-		held[input.KeyCode] = nil
+		buttons.keys[input.KeyCode] = nil
 		if input.KeyCode == Enum.KeyCode.ButtonR2 then
-			gamepadFiring = false
+			PlayerInput.fire(buttons, "gamepad", false)
 		end
 	end
 end)
@@ -279,10 +280,13 @@ UserInputService.InputChanged:Connect(function(input: InputObject, processed: bo
 			or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
 		if shift then
 			if Controls.onZoom then
-				Controls.onZoom(-input.Position.Z)
+				Controls.onZoom(-math.sign(input.Position.Z))
 			end
 		else
-			command({ kind = "cycle", direction = if input.Position.Z > 0 then -1 else 1 })
+			local direction = PlayerInput.wheel(buttons, input.Position.Z, os.clock() * 1000)
+			if direction ~= 0 then
+				command({ kind = "cycle", direction = direction })
+			end
 		end
 	elseif input.KeyCode == Enum.KeyCode.Thumbstick1 then
 		local v = Vector2.new(input.Position.X, -input.Position.Y)
@@ -294,61 +298,19 @@ UserInputService.InputChanged:Connect(function(input: InputObject, processed: bo
 	end
 end)
 
--- The ray through a viewport point of the overhead pose, which the drawn camera leaves
--- while it flies to or from the turret: overhead aim reads that pose (camera_rig.rs
--- `aim`), so the turret never swings toward where the flying camera happens to look.
-local function overheadRay(camera: Camera, view: CFrame, point: Vector2): Ray
-	local size = camera.ViewportSize
-	local tanHalf = math.tan(math.rad(Config.Camera.fieldOfView) / 2)
-	local x = (point.X / size.X * 2 - 1) * tanHalf * size.X / size.Y
-	local y = (1 - point.Y / size.Y * 2) * tanHalf
-	return Ray.new(view.Position, view:VectorToWorldSpace(Vector3.new(x, y, -1).Unit))
-end
-
--- Where a screen point meets the plane shells fly in.
--- Touch positions are GUI coordinates (below the top bar); the mouse location is not.
-local function groundPoint(camera: Camera, screen: Vector2, gui: boolean): Vector3?
-	local view = Controls.overheadView
-	local ray
-	if view then
-		local inset = if gui then GuiService:GetGuiInset() else Vector2.zero
-		ray = overheadRay(camera, view, screen + inset)
-	elseif gui then
-		ray = camera:ScreenPointToRay(screen.X, screen.Y)
-	else
-		ray = camera:ViewportPointToRay(screen.X, screen.Y)
-	end
-	local height = Config.Camera.aimPlaneHeight
-	if math.abs(ray.Direction.Y) < 1e-4 then
-		return nil
-	end
-	local t = (height - ray.Origin.Y) / ray.Direction.Y
-	if t < 0 then
-		return nil
-	end
-	return ray.Origin + ray.Direction * t
+local function groundPoint(camera: Camera, screen: Vector2): Vector3?
+	return PlayerInput.ground(Controls.overheadView or camera.CFrame, camera.ViewportSize, screen)
 end
 
 export type Reading = { move: Vector2, aim: number?, firing: boolean }
 
 function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
-	local move = Vector2.zero
-	for key, direction in KEY_DIRECTIONS do
-		if held[key] then
-			move += direction
-		end
-	end
-	if move.Magnitude > 1 then
-		move = move.Unit
-	end
-	if gamepadMove.Magnitude > 0 then
-		move = gamepadMove
-	end
+	local stick = gamepadMove
 	if stickTouch then
-		-- In first person the stick's sideways push turns the view instead of strafing.
-		move = if FirstPerson.enabled then Vector2.new(0, stickVector.Y) else stickVector
+		-- In first person only the touch stick's sideways push turns the view.
+		stick = if FirstPerson.enabled then Vector2.new(0, stickVector.Y) else stickVector
 	end
-
+	local move = PlayerInput.move(buttons, stick)
 	local aim: number? = nil
 	local hull = tank and tank.PrimaryPart
 	local trigger, knob = TouchInput.fire(Controls.fire, shot, os.clock(), FirstPerson.enabled)
@@ -358,8 +320,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		local manual: number? = nil
 		local pos = hull.Position
 		if aimTouch then
-			local at = aimTouch.Position
-			local ground = groundPoint(camera, Vector2.new(at.X, at.Y), true)
+			local ground = groundPoint(camera, touchPoint(aimTouch))
 			if ground then
 				pointer = math.atan2(ground.X - pos.X, ground.Z - pos.Z)
 			end
@@ -371,7 +332,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 				Controls.overheadView,
 				Vector3.new(pos.X, Config.Camera.aimPlaneHeight, pos.Z)
 			)
-			local ground = groundPoint(camera, Vector2.new(at.X, at.Y) + knob.Unit, false)
+			local ground = groundPoint(camera, Vector2.new(at.X, at.Y) + knob.Unit)
 			if ground then
 				manual = math.atan2(ground.X - pos.X, ground.Z - pos.Z)
 			end
@@ -388,19 +349,17 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		if gamepadAim then
 			aim = math.atan2(gamepadAim.X, gamepadAim.Y)
 		elseif hull and not FirstPerson.enabled then
-			local ground = groundPoint(camera, UserInputService:GetMouseLocation(), false)
+			local ground = groundPoint(camera, UserInputService:GetMouseLocation())
 			if ground then
 				local offset = ground - hull.Position
-				if Vector2.new(offset.X, offset.Z).Magnitude > 0.5 then
-					aim = math.atan2(offset.X, offset.Z)
-				end
+				aim = math.atan2(offset.X, offset.Z)
 			end
 		end
 	end
 	return {
 		move = move,
 		aim = aim,
-		firing = mouseFiring or gamepadFiring or aimTouch ~= nil or trigger,
+		firing = PlayerInput.takeFire(buttons) or aimTouch ~= nil or trigger,
 	}
 end
 

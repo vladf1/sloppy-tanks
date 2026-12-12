@@ -80,7 +80,27 @@ function Navigation.new(half: number, blocked: (Vector3) -> boolean)
 		return cell(at.X, at.Z)
 	end
 
+	-- A destination can be in a solid cell even if A* finds a nearby open
+	-- endpoint. Save the corrected goal too, so the final approach can finish.
+	local function isBlocked(at: Vector3): boolean
+		return solid(cell(at.X, at.Z))
+	end
+	local function destination(at: Vector3): Vector3
+		return if isBlocked(at) then point(nearest(at)) else at
+	end
+	-- navigation.rs wall_off. A failed search already visited its whole
+	-- connected region. Retry only if the occupancy changed or the new
+	-- destination is within it.
+	local region: { number } = table.create(capacity, 0)
+	local regionFloor = 1
+	local search = 0
+	local version = 0
+	local function revision(): number
+		return version
+	end
 	local function invalidate(at: Vector3, extent: number)
+		version += 1
+		regionFloor = search + 1
 		local radius = extent + REBUILD_PADDING
 		for z = axis(at.Z - radius), axis(at.Z + radius) do
 			for x = axis(at.X - radius), axis(at.X + radius) do
@@ -107,14 +127,13 @@ function Navigation.new(half: number, blocked: (Vector3) -> boolean)
 	local parent: { number } = table.create(capacity)
 	local cost: { number } = table.create(capacity)
 	local stamp: { number } = table.create(capacity, 0)
-	local search = 0
 	local function find(from: Vector3, to: Vector3, path: { Vector3 }): boolean
 		table.clear(path)
 		local start, goal = nearest(from), nearest(to)
 		if start == goal then
 			return clear(from, to)
 		end
-		if solid(goal) then
+		if solid(goal) or (region[start] >= regionFloor and region[start] ~= region[goal]) then
 			return false
 		end
 		search += 1
@@ -167,15 +186,108 @@ function Navigation.new(half: number, blocked: (Vector3) -> boolean)
 				end
 			end
 		end
+		if not solid(start) then
+			for i = 1, count do
+				region[discovered[i]] = search
+			end
+		end
 		return false
 	end
-	return { find = find, clear = clear, invalidate = invalidate }
+	return {
+		find = find,
+		clear = clear,
+		invalidate = invalidate,
+		blocked = isBlocked,
+		destination = destination,
+		revision = revision,
+	}
 end
 export type Grid = {
+	blocked: (Vector3) -> boolean,
+	destination: (Vector3) -> Vector3,
+	revision: () -> number,
 	find: (Vector3, Vector3, { Vector3 }) -> boolean,
 	clear: (Vector3, Vector3) -> boolean,
 	invalidate: (Vector3, number) -> (),
 }
+
+-- bot_movement.rs recover_bot. Progress is cumulative, so slowly backing
+-- out counts. Take the first reachable detour, alternating sides on each jam.
+local STUCK_SECONDS = 1.2
+local PROGRESS_DISTANCE = 0.8 * M
+local MOVEMENT_DEADZONE = 0.1
+local DETOUR_DISTANCE = 6 * M
+local RECOVERY_SECONDS = 1.8
+local TURNS = { math.pi / 2, -math.pi / 2, math.pi, math.pi / 4 }
+local detour: { Vector3 } = {}
+
+type Recovery = {
+	lastPosition: Vector3,
+	stuckClock: number,
+	recovery: number,
+	recoveryGoal: Vector3,
+	recoveries: number,
+	nextDetour: number,
+	waypoints: { Vector3 },
+	decision: number,
+}
+-- Searches share the server's per-step budget. If it runs out, resume
+-- with the untried directions next step, leaving the current path intact.
+function Navigation.recover(
+	state: Recovery,
+	position: Vector3,
+	desired: Vector2,
+	dt: number,
+	grid: Grid,
+	budget: number
+): (boolean, number)
+	state.recovery = math.max(0, state.recovery - dt)
+	if
+		(position - state.lastPosition).Magnitude > PROGRESS_DISTANCE
+		or desired.Magnitude < MOVEMENT_DEADZONE
+	then
+		state.lastPosition = position
+		state.stuckClock = 0
+		state.nextDetour = 1
+	else
+		state.stuckClock += dt
+	end
+	if state.recovery > 0 and (position - state.recoveryGoal).Magnitude < PROGRESS_DISTANCE then
+		state.recovery = 0
+	end
+	if state.stuckClock < STUCK_SECONDS or state.recovery > 0 then
+		return false, 0
+	end
+	local heading = math.atan2(desired.X, desired.Y)
+	local side = if state.recoveries % 2 == 0 then 1 else -1
+	local used = 0
+	for i = state.nextDetour, #TURNS do
+		local angle = heading + side * TURNS[i]
+		local goal = position + Vector3.new(math.sin(angle), 0, math.cos(angle)) * DETOUR_DISTANCE
+		if grid.blocked(goal) then
+			continue
+		end
+		if used >= budget then
+			state.nextDetour = i
+			return false, used
+		end
+		used += 1
+		if grid.find(position, goal, detour) and #detour > 0 then
+			state.waypoints, detour = detour, state.waypoints
+			state.recoveryGoal = goal
+			state.recovery = RECOVERY_SECONDS
+			state.recoveries += 1
+			state.lastPosition = position
+			state.nextDetour = 1
+			state.stuckClock = 0
+			return true, used
+		end
+	end
+	state.stuckClock = 0
+	state.nextDetour = 1
+	state.decision = 0
+	return false, used
+end
 
 -- sim/bot_movement.rs: probe the same candidate turns, keeping right on ties.
 local CLEAR_FRACTION = 0.9

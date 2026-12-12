@@ -944,13 +944,6 @@ local function listen()
 		reloadDuration = fireInterval(model, shot.weapon)
 		reloadUntil = now() + reloadDuration
 	end)
-	Net.remote("ShotUpdate").OnClientEvent:Connect(function(update)
-		local shot = myShots[update.id]
-		-- A piercing round flies on through the tanks it hurts.
-		if shot and shot.weapon == "Piercing" then
-			addContact(update.position, 0)
-		end
-	end)
 	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
 		local shot = myShots[ending.id]
 		if not shot then
@@ -958,7 +951,11 @@ local function listen()
 		end
 		myShots[ending.id] = nil
 		local rocket = shot.weapon == "Rocket"
-		if ending.how == "hit" or (rocket and ending.how == "intercepted") then
+		if ending.how == "intercepted" then
+			addContact(ending.position, ending.radius or Config.Combat.interceptionBlastRadius)
+		elseif ending.how == "mine" then
+			addContact(ending.position, Config.Mine.blastRadius)
+		elseif ending.how == "hit" then
 			addContact(ending.position, if rocket then Config.Combat.rocketBlastRadius else 0)
 		end
 	end)

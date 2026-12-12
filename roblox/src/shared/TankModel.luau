@@ -189,11 +189,13 @@ function TankModel.build(
 	-- footprint gets an invisible volume up past that height for shells and lane checks
 	-- to meet. It neither collides nor weighs anything, so it changes no physics.
 	local hitboxTop = math.max(h, Config.Combat.shellHeight - GROUND_CLEARANCE + HITBOX_MARGIN)
-	local hitbox = part("Hitbox", Vector3.new(w, hitboxTop, l), body)
+	-- hitboxes.rs adds the shell radius to each side for lane queries.
+	local padding = 2 * Config.Combat.shellHitRadius
+	local hitbox = part("Hitbox", Vector3.new(w + padding, hitboxTop, l + padding), body)
 	hitbox.Transparency = 1
 	hitbox.CastShadow = false
 	hitbox.CanQuery = true
-	weld(hull, hitbox, CFrame.new(0, (hitboxTop - h) / 2, 0))
+	weld(hull, hitbox, CFrame.new(0, (hitboxTop - h) / 2, -stats.centerZ))
 
 	local hunter = vehicleId == "Humvee"
 	local unit = TankGeometry.modelScale(vehicleId) * M

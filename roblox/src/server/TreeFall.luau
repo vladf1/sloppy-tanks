@@ -214,6 +214,7 @@ end
 -- its cut showing and a block only tanks meet.
 -- Returns the stump's model, which the tree regrows over (Arena.restore).
 function TreeFall.fell(options: {
+	way: Vector3?,
 	mapId: string,
 	cover: any,
 	from: Vector3,
@@ -279,7 +280,7 @@ function TreeFall.fell(options: {
 	-- The original's wood (tree_structure.rs WOOD: 0.6), little bounce.
 	log.CustomPhysicalProperties = WOOD
 
-	local way = Vector3.new(tree.tipX, 0, tree.tipZ)
+	local way = if options.way then options.way.Unit else Vector3.new(tree.tipX, 0, tree.tipZ)
 	local spin, velocity = TreeMotion.tip(way, pivot, log.Position)
 	local previous = velocity
 	local landed = false

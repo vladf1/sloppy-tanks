@@ -11,6 +11,7 @@ local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
+local Contacts = require(Shared.Contacts)
 local ImageAssets = require(Shared.ImageAssets)
 local Net = require(Shared.Net)
 local PerfTier = require(Shared.PerfTier)
@@ -522,6 +523,11 @@ local handlers = {}
 -- game.rs player_hit: a quiet tick for enemy hull damage credited to us.
 function handlers.playerHit()
 	Sounds.play("hit")
+end
+
+function handlers.pierce(event)
+	impact(event.position, "Piercing")
+	Sounds.play("impact", event.position)
 end
 
 function handlers.explosion(event)
@@ -1070,7 +1076,7 @@ function Effects.init()
 				flight.part:Destroy()
 			end
 		end
-		if ending.how ~= "expired" and ending.how ~= "zapped" and ending.weapon ~= "Rocket" then
+		if ending.how == "hit" and ending.weapon ~= "Rocket" then
 			impact(ending.position, ending.weapon)
 			Sounds.play("impact", ending.position)
 		end
@@ -1107,16 +1113,8 @@ function Effects.init()
 		end
 		for id, flight in flights do
 			flight.age += dt
-			if
-				flight.weapon == "Rocket"
-				and flight.age < Config.Combat.rocketAccelerationSeconds
-			then
-				local base = Config.Weapons.Rocket.speed
-				local top = base * Config.Combat.rocketTopSpeedMultiplier
-				local speed = base
-					+ (top - base)
-						* math.min(1, flight.age / Config.Combat.rocketAccelerationSeconds)
-				flight.velocity = flight.velocity.Unit * speed
+			if flight.weapon == "Rocket" then
+				flight.velocity = Contacts.accelerate(flight.velocity, dt)
 			end
 			flight.position += flight.velocity * dt
 			place(flight)

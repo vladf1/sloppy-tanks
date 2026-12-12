@@ -15,6 +15,7 @@ local UserInputService = game:GetService("UserInputService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Catalog = require(Shared:WaitForChild("Catalog"))
 local Config = require(Shared:WaitForChild("Config"))
+local DeploymentPlan = require(Shared:WaitForChild("DeploymentPlan"))
 local Layout = require(Shared:WaitForChild("Layout"))
 local Net = require(Shared:WaitForChild("Net"))
 
@@ -698,16 +699,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 	local draft: SoloOptions? = nil
 	local message: string? = nil
 
-	-- Extra levels are Team Battle only (catalog.rs unavailable_on). A guest
-	-- can start Solo even if the host has chosen one of those levels.
-	local function soloDraft(mapId: string, difficulty: string): SoloOptions
-		return {
-			mapId = if table.find(Layout.order, mapId) then mapId else Layout.order[1],
-			difficulty = if Catalog.difficulty(difficulty)
-				then difficulty
-				else Config.BotDifficulty,
-		}
-	end
+	local phoneLayout = false
 
 	local function pickMode(single: boolean)
 		if not firstPick or solo == single then
@@ -715,9 +707,9 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 		end
 		if single and not draft then
 			local state = room()
-			draft = soloDraft(
+			draft = DeploymentPlan.soloDraft(
 				pendingMap or (if state.picked ~= "" then state.picked else state.current),
-				pendingDifficulty or state.difficulty
+				phoneLayout
 			)
 		end
 		solo = single
@@ -961,6 +953,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 	local orientation: boolean? = nil
 	local tablet = false
 	local function layout(size: Vector2, small: boolean, touch: boolean): Vector2
+		phoneLayout = small
 		local stacked = touch and not small and size.X < 1240
 		canvas.Visible = not (small or stacked)
 		if touchView then
@@ -1040,7 +1033,7 @@ function HudMenus.setup(parent: Instance, onDeploy: (string, SoloOptions?) -> ()
 			message = nil
 			solo = options ~= nil
 			if options then
-				draft = soloDraft(options.mapId, options.difficulty)
+				draft = DeploymentPlan.soloDraft(options.mapId, phoneLayout, options.difficulty)
 			end
 			previewTeam = team
 			if current and cards[current] then

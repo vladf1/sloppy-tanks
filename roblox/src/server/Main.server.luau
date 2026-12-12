@@ -138,6 +138,10 @@ Input.OnServerEvent:Connect(function(player: Player, aim: any, firing: any, sequ
 	tank.inputSequence = sequence
 	tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
 	tank.aim = Driving.angleDelta(0, aim)
+	-- Preserve a press and release delivered in the same server step.
+	if firing and not tank.firing and Match.phase() == "playing" then
+		tank.firePressed = true
+	end
 	tank.firing = firing and Match.phase() == "playing"
 	Tanks.publishAim(tank)
 end)
@@ -191,6 +195,11 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 end)
 
 ReplicatedStorage:SetAttribute("WorldReady", true)
+RunService.PreSimulation:Connect(function()
+	if not Match.awaitingDeployment() and not Match.paused() and Match.phase() == "playing" then
+		Tanks.runDown()
+	end
+end)
 RunService.Heartbeat:Connect(function(dt: number)
 	if Match.awaitingDeployment() or Match.paused() then
 		return
@@ -199,17 +208,12 @@ RunService.Heartbeat:Connect(function(dt: number)
 	dt = math.min(dt, 1 / 20)
 	Match.step(dt)
 	local playing = Match.phase() == "playing"
-	if Config.SoloActive and not playing then
+	if not playing then
 		-- A death can occur inside Weapons.step. Clear its remaining shots only
 		-- once that pass has finished iterating over them.
 		if #Weapons.shots > 0 or #Weapons.mines > 0 then
 			Weapons.clear()
 		end
-		return
-	end
-	if playing then
-		Bots.step(dt)
-	else
 		-- Between rounds every tank holds still. Bots stop their tracks here; a player's
 		-- client stops its own (writing the movers of a client-owned hull would replicate
 		-- over the owner's).
@@ -219,9 +223,13 @@ RunService.Heartbeat:Connect(function(dt: number)
 				Driving.apply(tank.model, { heading = tank.heading, velocity = Vector2.zero })
 			end
 		end
+		return
 	end
+	Bots.step(dt)
 	Tanks.step(dt)
-	Weapons.step(dt, playing)
-	Pickups.step(dt)
+	Weapons.step(dt, true)
+	if Match.phase() == "playing" then
+		Pickups.step(dt)
+	end
 	ServerStats.recordStep(os.clock() - stepStarted)
 end)

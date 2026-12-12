@@ -263,7 +263,9 @@ local function update(camera: Camera, dt: number)
 		follow = Vector3.zero
 		drawnZoom = overviewZoom()
 	else
-		if hull then
+		-- A wreck can slide away. Hold the last live point, as CameraRig
+		-- uses the viewer's previous position throughout the respawn wait.
+		if alive and hull then
 			follow = Vector3.new(hull.Position.X, settings.followHeight * M, hull.Position.Z)
 		end
 		drawnZoom = currentZoom(camera)
@@ -358,11 +360,12 @@ local function update(camera: Camera, dt: number)
 			position = overheadEye:Lerp(heldEye + out * step, flight)
 		end
 		cframe = CFrame.new(position + shakeOffset) * tilt * rotation * shakeRotation
-		Controls.overheadView = overhead
 	else
 		cframe = CFrame.new(overheadEye + shakeOffset) * overhead.Rotation * shakeRotation
-		Controls.overheadView = nil
 	end
+	-- CameraRig::aim always picks against the steady overhead. The rendered
+	-- shake when hit must not move the player's aim or automatic touch shot.
+	Controls.overheadView = overhead
 	camera.CFrame = cframe
 	-- Roblox centres lighting, shadow and level-of-detail quality on the focus.
 	camera.Focus = CFrame.new(follow)
@@ -371,11 +374,15 @@ local function update(camera: Camera, dt: number)
 	-- height, below the eye, so on screen it sits under the horizon
 	-- (`first_person_reticle`). It shows only while seated and aiming.
 	FirstPerson.reticle = nil
-	if FirstPerson.inFirstPerson and playing and alive then
+	if FirstPerson.inFirstPerson and playing and alive and model then
+		local vehicle = Config.Vehicles[model:GetAttribute("Vehicle") or ""]
+		if not vehicle then
+			return
+		end
 		local yaw = FirstPerson.yaw
 		local lane = Vector3.new(
 			follow.X + math.sin(yaw) * seat.reticleRange * M,
-			Config.Combat.shellHeight,
+			vehicle.muzzleHeight,
 			follow.Z + math.cos(yaw) * seat.reticleRange * M
 		)
 		local point, inFront = camera:WorldToViewportPoint(lane)

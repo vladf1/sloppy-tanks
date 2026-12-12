@@ -67,6 +67,16 @@ BotRules.ESCORT_OFFSET = 4 -- metres behind the escorted ally
 BotRules.PATROL_ARRIVED = 2 -- metres
 BotRules.FLANK_REACHED = 4 -- metres
 
+-- bot_strategy.rs enemies_in_sight acquires an enemy as soon as its
+-- contact hull enters the sight radius. The later fire check in ai.rs
+-- still uses the distance to its centre. Project to the flat playfield.
+function BotRules.hullInSight(from: Vector3, sight: number, hull: CFrame, size: Vector3): boolean
+	local eye = hull:PointToObjectSpace(Vector3.new(from.X, hull.Position.Y, from.Z))
+	local dx = math.max(0, math.abs(eye.X) - size.X / 2)
+	local dz = math.max(0, math.abs(eye.Z) - size.Z / 2)
+	return dx * dx + dz * dz <= sight * sight
+end
+
 -- ai.rs breach_target. Both the obstacle and its nearest standing part
 -- must be on the intended route. A corner outside that arc is a detour.
 BotRules.BREACH_FIRE_ANGLE = 0.15

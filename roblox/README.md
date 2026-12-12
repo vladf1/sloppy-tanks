@@ -47,7 +47,7 @@ report shows highlights and compares personal bests within this session.
 | -------------------- | ----------------------------------------- |
 | WASD / arrows        | Steer toward a screen direction           |
 | Mouse                | Aim the turret                            |
-| Hold left click      | Fire                                      |
+| Left click / Space   | Fire                                      |
 | Right click / F      | Drop a mine                               |
 | 1–5, Q / E, wheel    | Select or cycle ammunition                |
 | Shift + wheel        | Zoom                                      |

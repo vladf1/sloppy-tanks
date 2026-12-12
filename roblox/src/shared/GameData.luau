@@ -41,6 +41,8 @@ return {
 			health = 80,
 			speed = 11.10316,
 			mass = 1,
+			muzzleReach = 3.09775,
+			muzzleHeight = 0.9568692,
 			scale = 0.8316108,
 			weapon = "Standard",
 			hull = {
@@ -56,6 +58,8 @@ return {
 			health = 100,
 			speed = 8.954162,
 			mass = 1.45,
+			muzzleReach = 3.098244,
+			muzzleHeight = 1.023554,
 			scale = 0.8057851,
 			weapon = "Standard",
 			hull = {
@@ -71,6 +75,8 @@ return {
 			health = 140,
 			speed = 6.805163,
 			mass = 2.5,
+			muzzleReach = 3.812863,
+			muzzleHeight = 1.090631,
 			scale = 0.8577869,
 			weapon = "Standard",
 			hull = {
@@ -86,6 +92,8 @@ return {
 			health = 35,
 			speed = 13.61033,
 			mass = 0.72,
+			muzzleReach = 1.53,
+			muzzleHeight = 1.4,
 			scale = 0.9,
 			weapon = "Tow",
 			hull = {
@@ -177,6 +185,12 @@ return {
 		pathTolerance = 0.05,
 		minimumBlastDamageFraction = 0.25,
 		blastImpulse = 9,
+		minimumBlastDistance = 0.1,
+		coverBlastAllowance = 0.35,
+		contactsPerShot = 8,
+		contactTimeEpsilon = 1e-8,
+		muzzleClearance = 0.001,
+		bounceClearance = 0.025,
 		interceptionRadius = 0.8,
 		interceptionBlastRadius = 3,
 		drumBlastRadius = 6,
@@ -207,6 +221,7 @@ return {
 		},
 	},
 	mine = {
+		radius = 0.5,
 		damage = 100,
 		armSeconds = 0.8,
 		lifetimeSeconds = 25,
@@ -261,6 +276,7 @@ return {
 			duration = 20,
 		},
 	},
+	ammoScrollIntervalMs = 120,
 	pickupRespawnSeconds = 13,
 	pickupRadius = 1.8,
 	laserDefense = {
