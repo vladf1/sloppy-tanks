@@ -192,7 +192,7 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 		return
 	end
 	local kind = command.kind
-	if kind == "arrival" or kind == "deploy" or kind == "readySolo" or kind == "setup" then
+	if kind == "arrival" or kind == "deploy" or kind == "readySolo" then
 		Deployment.request(player, command)
 		return
 	elseif kind == "pauseSolo" or kind == "endSolo" then

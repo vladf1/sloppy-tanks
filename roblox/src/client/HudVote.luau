@@ -137,6 +137,12 @@ function HudVote.build(parent: Frame, ballot: Vote.Ballot, tall: boolean, openSo
 	section(root, 83, w, "01    MAP")
 	section(root, viewY, w, "02    CAMERA")
 	local mineMap, mineView = ballot.suggested, "Classic"
+	-- Rebuilding after a device rotation must preserve the choices sent by Ready.
+	for _, voter in ballot.voters do
+		if voter.userId == me then
+			mineMap, mineView = voter.map or mineMap, voter.view or mineView
+		end
+	end
 	local deadline: number? = nil
 	local mapCards, viewCards = {}, {}
 	local function send(map: string?, view: string?, ready: boolean?)

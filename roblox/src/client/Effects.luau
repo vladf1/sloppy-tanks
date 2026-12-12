@@ -21,6 +21,7 @@ local SoundPlanner = require(Shared.SoundPlanner)
 local Blasts = require(script.Parent.Blasts)
 local Camera = require(script.Parent.Camera)
 local Chips = require(script.Parent.Chips)
+local Impact = require(script.Parent.HudImpact)
 local Sounds = require(script.Parent.Sounds)
 local Tracks = require(script.Parent.Tracks)
 local Trees = require(script.Parent.Trees)
@@ -583,7 +584,8 @@ end
 local handlers = {}
 
 -- game.rs player_hit: a quiet tick for enemy hull damage credited to us.
-function handlers.playerHit()
+function handlers.playerHit(event)
+	Impact.damage(event.target, event.position, event.amount)
 	Sounds.play("hit")
 end
 

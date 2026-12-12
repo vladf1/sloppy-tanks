@@ -1088,6 +1088,9 @@ local function destroyed(cover: CoverState, cause: any)
 	end
 	if cause and cause.owner then
 		cause.owner.record.stats.coverDestroyed += 1
+		if cover.def.kind == "Tree" then
+			cause.owner.record.stats.trees += 1
+		end
 	end
 	local theme = Arena.themes[Arena.map.id]
 	if theme and theme.onDestroyed then

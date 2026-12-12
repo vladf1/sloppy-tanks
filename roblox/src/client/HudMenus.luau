@@ -289,8 +289,8 @@ function HudMenus.garage(parent: Frame, deploy: (string, SoloOptions?) -> ())
 		Name = "Garage",
 		Size = UDim2.fromScale(1, 1),
 		Visible = false,
-		BackgroundColor3 = HudKit.INK_0,
-		BackgroundTransparency = 0.12,
+		BackgroundColor3 = HudKit.INK_1,
+		BackgroundTransparency = 0,
 		Active = true,
 		Parent = parent,
 	})
@@ -724,13 +724,13 @@ function HudMenus.respawn(parent: Instance, onPick: (string) -> ()): Respawn
 				end
 			end
 			if death.ownGoal then
-				eyebrow.Text = "OWN GOAL"
+				eyebrow.Text = "WELL, THAT BACKFIRED"
 				name.Text = "YOU"
 			elseif death.killer then
 				eyebrow.Text = "DESTROYED BY"
 				name.Text = string.upper(death.killer)
 			else
-				eyebrow.Text = "DESTROYED BY"
+				eyebrow.Text = "THE MAP FOUGHT BACK"
 				name.Text = "THE YARD"
 			end
 			name.TextColor3 = if death.killerTeam == 1

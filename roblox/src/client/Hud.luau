@@ -1,10 +1,9 @@
 -- Team battles enter straight from the server's round cycle. Only a private
 -- Solo Assault uses the original pause and replay flow.
 local HttpService = game:GetService("HttpService")
-local DeploymentPlan = require(
-	game:GetService("ReplicatedStorage"):WaitForChild("Shared"):WaitForChild("DeploymentPlan")
-)
 local UI = require(script.Parent.RoundUI)
+local Impact = require(script.Parent.HudImpact)
+local HudPodium = require(script.Parent.HudPodium)
 local HudVote = require(script.Parent.HudVote)
 local HudSettings = require(script.Parent.HudSettings)
 local HudReport = require(script.Parent.HudReport)
@@ -18,6 +17,7 @@ local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
+local DeploymentPlan = require(Shared.DeploymentPlan)
 local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
 local TouchInput = require(Shared.TouchInput)
@@ -93,6 +93,7 @@ local rounds: Frame
 local lastPhase: string?
 local lastVote: string?
 local lastResults: string?
+local celebrated = false
 local lastTall: boolean?
 local vote
 local battle: HudBattle.Battle
@@ -173,10 +174,6 @@ local function ownTeam(own: Model?): number?
 	return nil
 end
 
-local function ownName(): string
-	return player.DisplayName
-end
-
 local function choose(id: string)
 	wanted = id
 	command:FireServer({ kind = "vehicle", vehicle = id })
@@ -229,6 +226,9 @@ local function deployment(status, result)
 		task.spawn(view.close)
 	end
 	if status == "error" then
+		if not garage.isOpen() and solo then
+			garage.open(wanted, 1, table.clone(solo), true)
+		end
 		garage.showError(result)
 		return
 	end
@@ -299,15 +299,16 @@ end
 -- The kill feed --------------------------------------------------------------------
 
 local function onFeed(line)
-	local me = ownName()
 	local victim = line.victim or ""
-	local selfKill = line.killer == nil or line.killer == victim
-	local ownDeath = victim == me
-	local ownKill = line.killer == me and not selfKill
+	local ownDeath = line.victimId == player.UserId
+	local ownKill = line.killerId == player.UserId and line.multi > 0
+	if ownKill then
+		Impact.elimination(line.multi, line.streak, victim)
+	end
 	local killer = if line.killer == nil then HudFeed.YARD_NAME else line.killer
 	if not phone or ownKill then
 		HudFeed.add(feed, {
-			killer = if line.killer == me then HudFeed.VIEWER_NAME else killer,
+			killer = if line.killerId == player.UserId then HudFeed.VIEWER_NAME else killer,
 			victim = if ownDeath then HudFeed.VIEWER_NAME else victim,
 			killerTeam = line.killerTeam,
 			victimTeam = line.victimTeam,
@@ -337,7 +338,7 @@ local function onHurt(event)
 		death = {
 			killer = killer,
 			killerTeam = if line then line.killerTeam else nil,
-			ownGoal = killer ~= nil and killer == ownName(),
+			ownGoal = if line then line.killerId == player.UserId else event.ownGoal == true,
 			weapon = if line then line.weapon else nil,
 		}
 	elseif (event.amount or 0) > 0 then
@@ -377,10 +378,20 @@ local function updateRounds(match: Instance)
 	local tall = rounds.AbsoluteSize.Y > rounds.AbsoluteSize.X
 	if phase ~= lastPhase or lastTall ~= tall then
 		if phase ~= lastPhase then
+			celebrated = false
 			if lastPhase ~= nil then
 				settings.close()
 				battle.close()
 				garage.close()
+				if phase == "playing" then
+					Impact.announce(
+						string.upper(match:GetAttribute("MapName")),
+						if match:GetAttribute("Camera") == "Cockpit"
+							then "COCKPIT   /   FIRST-PERSON"
+							else "CLASSIC   /   TOP-DOWN",
+						HudKit.GOLD
+					)
+				end
 			end
 			diedAt, death, hitAt = nil, nil, nil
 			lastOwnLine, lastRankIndex = nil, nil
@@ -435,32 +446,8 @@ local function updateRounds(match: Instance)
 		local raw = match:GetAttribute("Results")
 		if raw and raw ~= lastResults then
 			lastResults = raw
-			local result = HttpService:JSONDecode(raw)
-			local root = UI.canvas(rounds, "Results", 560, 180)
-			UI.text(
-				root,
-				if result.winner == ownTeam(nil) then "VICTORY!" else "DEFEAT",
-				0,
-				0,
-				560,
-				100,
-				72,
-				HudKit.GOLD,
-				true,
-				true
-			)
-			UI.text(
-				root,
-				table.concat(result.scores, "   –   "),
-				0,
-				100,
-				560,
-				70,
-				48,
-				HudKit.WHITE,
-				true,
-				true
-			)
+			HudPodium.show(rounds, HttpService:JSONDecode(raw), tall, not celebrated)
+			celebrated = true
 		end
 	end
 end
@@ -650,6 +637,7 @@ function Hud.init()
 	phoneScore, updatePhoneScore = HudScore.phone(layer)
 	feed = HudFeed.build(layer)
 	toast = HudFeed.toast(layer)
+	Impact.init(layer)
 	desktopPanel = HudPanel.build(layer)
 	panel = desktopPanel
 	panelScale = scaleOf(panel.frame)
@@ -657,18 +645,15 @@ function Hud.init()
 		choose(id)
 	end)
 	report = HudReport.build(layer)
-	rounds = create(
-		"Frame",
-		{
-			Name = "Intermission",
-			Size = UDim2.fromScale(1, 1),
-			Visible = false,
-			BackgroundColor3 = hex(0x03142d),
-			BackgroundTransparency = 0.12,
-			Active = true,
-			Parent = layer,
-		}
-	)
+	rounds = create("Frame", {
+		Name = "Intermission",
+		Size = UDim2.fromScale(1, 1),
+		Visible = false,
+		BackgroundColor3 = hex(0x03142d),
+		BackgroundTransparency = 0.12,
+		Active = true,
+		Parent = layer,
+	})
 	garage = HudMenus.garage(layer, deploy)
 	settings = HudSettings.build(layer)
 	respawnScale = scaleOf(respawn.frame)
@@ -854,6 +839,7 @@ function Hud.update(own: Model?, dt: number)
 		lastPhase = nil
 	end
 	local hudShown = playing and chosen and not Hud.menuOpen()
+	Impact.update(clock, hudShown, phone)
 	topShade.Visible = hudShown
 	feed.frame.Visible = hudShown
 	scoreBar.Visible = hudShown and not phone

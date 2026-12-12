@@ -96,8 +96,6 @@ require("./house_fall")(test, shared, ROOT)
 require("./fallen_pause")(test, shared, ROOT)
 require("./deployment")(test, shared)
 
--- Config ---------------------------------------------------------------------------
-
 test("first player starts immediately until a second player arrives", function()
 	local Vote = shared("RoundVote")
 	local ballot = Vote.new(1, Layout.order, nil, 10)
@@ -150,6 +148,57 @@ test("map and perspective votes are independent, replaceable and scoped to one r
 	local pinned = Vote.new(5, { a }, a, 45)
 	check(#pinned.maps == 1 and Vote.resolve(pinned) == a, "pinned map")
 end)
+
+test(
+	"side awards credit human achievements even without kills and disappear on quiet rounds",
+	function()
+		local Awards = shared("RoundAwards")
+		local function row(id, kills, bot, stats)
+			return {
+				id = id,
+				name = "Player" .. id,
+				team = 1,
+				kills = kills,
+				deaths = 0,
+				bot = bot,
+				highlights = stats,
+			}
+		end
+		local rows = {
+			row(1, 0, false, { pickups = 6, trees = 2 }),
+			row(2, 3, false, { coverDestroyed = 7 }),
+			row(3, 8, true, { trees = 12 }),
+		}
+		local ranked, medals = Awards.results(rows)
+		check(
+			ranked[1].id == 3 and rows[1].id == 1,
+			"podium keeps original scores and order intact"
+		)
+		check(
+			#medals == 2 and medals[1].row.id == 1 and medals[2].row.id == 2,
+			"spread awards over players"
+		)
+		check(
+			medals[1].title == "LUMBERJACK" and medals[2].title == "WRECKING CREW",
+			"real category winners"
+		)
+		local _, quiet = Awards.results({ row(4, 0, false, {}) })
+		check(#quiet == 0, "no invented achievements")
+	end
+)
+
+test("combat callouts follow the current combo instead of the round high", function()
+	local Awards = shared("RoundAwards")
+	local Record = shared("CombatRecord")
+	local record = Record.new()
+	for i, expected in { "KNOCKOUT!", "DOUBLE KILL!", "TRIPLE KILL!", "RAMPAGE!", "KNOCKOUT!" } do
+		local count = Record.kill(record, if i == 5 then 10 else i, i, true, 100, 100, "Standard")
+		check(Awards.callout(count) == expected, "combo " .. i)
+	end
+	check(record.stats.multikill == 4, "best survives a gap")
+end)
+
+-- Config ---------------------------------------------------------------------------
 
 test("every level has its layout and its rules generated from the Rust game", function()
 	local GameData = shared("GameData")

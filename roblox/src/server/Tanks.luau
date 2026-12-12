@@ -896,10 +896,11 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 	-- Solo ends with the player's first death. Bot replacements share one clock.
 	victim.respawnAt = if Config.SoloActive then nil else now() + Config.Match.respawnSeconds
 	local position = Tanks.position(victim) or Vector3.zero
+	local multi, streak = 0, 0
 	if killer and killer ~= victim and killer.team ~= victim.team then
 		killer.kills += 1
 		local current = CombatRecord.currentLife(killer.alive, killer.life, ownerLife)
-		CombatRecord.kill(
+		multi = CombatRecord.kill(
 			killer.record,
 			now(),
 			victim.id,
@@ -910,10 +911,15 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 		)
 		if current then
 			killer.lifeKills += 1
+			streak = killer.lifeKills
 			killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
 		end
 	end
 	Feed:FireAllClients({
+		killerId = killer and killer.player and killer.player.UserId,
+		victimId = victim.player and victim.player.UserId,
+		multi = multi,
+		streak = streak,
 		killer = killer and killer.name,
 		killerTeam = killer and killer.team,
 		victim = victim.name,
@@ -947,7 +953,10 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 		burnout = burnout,
 	})
 	if victim.player then
-		Hurt:FireClient(victim.player, { died = true, killer = killer and killer.name })
+		Hurt:FireClient(
+			victim.player,
+			{ died = true, killer = killer and killer.name, ownGoal = victim == killer }
+		)
 	end
 	-- Humans drive on the owning client. Capture the replicated pose before
 	-- the wreck can tumble. Bots already store the driver's heading.
@@ -1013,7 +1022,15 @@ function Tanks.damage(
 	if attacker and attacker ~= target then
 		attacker.damageDealt += hullDamage
 		if attacker.player and hullDamage > 0 then
-			Effect:FireClient(attacker.player, { kind = "playerHit" })
+			Effect:FireClient(
+				attacker.player,
+				{
+					kind = "playerHit",
+					target = target.id,
+					amount = hullDamage,
+					position = Tanks.position(target),
+				}
+			)
 		end
 		if
 			hullDamage > 0 and CombatRecord.currentLife(attacker.alive, attacker.life, ownerLife)
