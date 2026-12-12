@@ -153,7 +153,8 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
 - The exporter simplifies vehicle, scenery, cover and house debris meshes after
   splitting by material and size. It targets half the triangles with meshoptimizer's
   5 mm absolute error setting in each chunk's local frame. It locks borders and
-  rejects changes to bounds. Falling pieces can collide, so their convex hull
+  two-sided faces (including pennants and foliage), and rejects changes to
+  bounds. Falling pieces can collide, so their convex hull
   vertices are locked and checked again after simplification. The server model
   and upload GLB use the same triangles. Studio builds changed groups from the
   place's mesh bytes until their uploads match again.

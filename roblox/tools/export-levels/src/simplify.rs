@@ -10,6 +10,21 @@ const ERROR_METRES: f32 = 0.005;
 // Normals, RGBA, then (for textured parts) UV.
 const WEIGHTS: [f32; 9] = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0, 1.0];
 
+// The baker adds reversed triangles for two-sided surfaces. Their edges
+// look interior to meshoptimizer, so LockBorder alone lets it erase whole
+// pennants and foliage cards at zero geometric error.
+fn lock_two_sided(indices: &[u32], locks: &mut [bool]) {
+    let mut faces = std::collections::HashSet::new();
+    for &[a, b, c] in indices.as_chunks::<3>().0 {
+        if faces.contains(&[a, c, b]) || faces.contains(&[c, b, a]) || faces.contains(&[b, a, c]) {
+            for i in [a, b, c] {
+                locks[i as usize] = true;
+            }
+        }
+        faces.insert([a, b, c]);
+    }
+}
+
 fn simplify(
     positions: &[[f32; 3]],
     attributes: &[[f32; 9]],
@@ -43,6 +58,7 @@ fn simplify(
     for i in original.into_iter().flatten() {
         locks[i] = true;
     }
+    lock_two_sided(indices, &mut locks);
     let result = simplify_with_attributes_and_locks_decoder(
         indices,
         positions,
@@ -156,6 +172,13 @@ fn pack(mesh: &Baked, collides: bool) -> Vec<u8> {
 mod tests {
     use super::*;
     use glam::DVec3;
+
+    #[test]
+    fn reversed_faces_lock_both_sides_even_with_rotated_indices() {
+        let mut locks = [false; 6];
+        lock_two_sided(&[0, 1, 2, 3, 4, 5, 2, 1, 0], &mut locks);
+        assert_eq!(locks, [true, true, true, false, false, false]);
+    }
 
     #[test]
     fn debris_keeps_non_extremal_hull_points_while_reducing_flat_faces() {
