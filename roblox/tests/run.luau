@@ -98,6 +98,59 @@ require("./deployment")(test, shared)
 
 -- Config ---------------------------------------------------------------------------
 
+test("first player starts immediately until a second player arrives", function()
+	local Vote = shared("RoundVote")
+	local ballot = Vote.new(1, Layout.order, nil, 10)
+	check(#ballot.maps == 4 and table.find(ballot.maps, ballot.suggested), "all opening maps")
+	Vote.join(ballot, 7, 12)
+	Vote.join(ballot, 7, 13)
+	local start = { id = 1, map = "Harbor", view = "Cockpit", ready = true }
+	local accepted, skip = Vote.cast(ballot, 7, start, 60)
+	check(accepted and skip and not ballot.deadline, "no solo countdown")
+	Vote.join(ballot, 8, 61)
+	Vote.join(ballot, 9, 62)
+	accepted, skip = Vote.cast(ballot, 7, start, 62)
+	check(accepted and not skip and ballot.deadline == 73, "cannot start over others")
+	Vote.leave(ballot, 7)
+	local map, view = Vote.resolve(ballot)
+	check(map == Layout.order[1] and view == "Classic", "leaving withdraws both votes")
+end)
+
+test("map and perspective votes are independent, replaceable and scoped to one round", function()
+	local Vote = shared("RoundVote")
+	local ballot = Vote.new(4, Layout.order, Layout.order[4], 30)
+	check(#ballot.maps == 3 and not table.find(ballot.maps, Layout.order[4]), "exclude last map")
+	local a, b = ballot.maps[1], ballot.maps[2]
+	for id = 1, 3 do
+		Vote.join(ballot, id, 31)
+	end
+	for _, bad in
+		{
+			{ id = 3, map = b },
+			{ id = 4, view = "Other" },
+			{ id = 4, map = {} },
+			{ id = 4, map = Layout.order[4] },
+			{ id = 4 },
+		}
+	do
+		check(not Vote.cast(ballot, 1, bad, 31), "reject stale or malformed vote")
+	end
+	local both = { id = 4, map = b, view = "Cockpit" }
+	check(not Vote.cast(ballot, 10, both, 31), "no unseated votes")
+	check(Vote.cast(ballot, 1, both, 31), "both")
+	Vote.cast(ballot, 2, both, 31)
+	Vote.cast(ballot, 2, { id = 4, map = a }, 33)
+	Vote.cast(ballot, 3, { id = 4, map = a, view = "Classic" }, 34)
+	check(not Vote.cast(ballot, 2, both, 42), "deadline enforced")
+	local map, view = Vote.resolve(ballot)
+	check(map == a and view == "Cockpit", "independent majorities")
+	Vote.leave(ballot, 2)
+	map, view = Vote.resolve(ballot)
+	check((map == a or map == b) and table.find(Vote.VIEWS, view), "ties only among leaders")
+	local pinned = Vote.new(5, { a }, a, 45)
+	check(#pinned.maps == 1 and Vote.resolve(pinned) == a, "pinned map")
+end)
+
 test("every level has its layout and its rules generated from the Rust game", function()
 	local GameData = shared("GameData")
 	local LevelData = shared("LevelData")
