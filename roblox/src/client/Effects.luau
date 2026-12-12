@@ -606,6 +606,9 @@ function handlers.tankDeath(event)
 end
 
 handlers["break"] = function(event)
+	if event.cover == "Cargo" then
+		Chips.shatter(event)
+	end
 	local color = event.color or DUST_COLOR
 	burst(event.position, {
 		color = ColorSequence.new(color, DUST_COLOR),

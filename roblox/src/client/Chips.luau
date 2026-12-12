@@ -152,6 +152,7 @@ local function range(span: { number }): number
 end
 
 export type Shatter = {
+	cover: string?,
 	position: Vector3,
 	from: Vector3?,
 	-- The broken part's size (m).
@@ -282,16 +283,23 @@ function Chips.shatter(event: Shatter)
 	-- tosses them gently: thrown from its middle, they fanned out like pick-up sticks.
 	local area = if event.lay then event.size * LAY_SPREAD * M else 0.5 * M
 	local throwScale = if event.lay then LAY_THROW else 1
+	local cargo = event.cover == "Cargo"
+	local phase = if cargo then math.random() * math.pi * 2 else 0
 	for i = 1, count do
 		local kind = if event.glass
 			then SHARD
 			elseif event.brick then BRICK
-			elseif i % 4 == 0 and not event.lay then FLAKE
+			elseif i % 4 == 0 and not event.lay and not cargo then FLAKE
 			elseif i % 4 == 3 then STUD_KIND
 			else BOARD
 		-- Out of the hole across its face, fanned about the way the blow drove.
 		local sideways = Vector3.new(-away.Z, 0, away.X) * (math.random() - 0.5) * 1.6
 		local direction = (away + sideways).Unit
+		if cargo then
+			-- All four sides give way together, scattering boards around the pallet.
+			local angle = phase + 2 * math.pi * i / count
+			direction = Vector3.new(math.cos(angle), 0, math.sin(angle))
+		end
 		local spread = Vector3.new(
 			(math.random() - 0.5) * area,
 			(math.random() - 0.3) * 0.5 * M,

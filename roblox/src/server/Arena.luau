@@ -1243,7 +1243,19 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		position = center,
 		cover = kind,
 		color = cover.def.color,
+		size = if kind == "Cargo" then math.max(cover.def.w, cover.def.d) else nil,
 	})
+
+	if kind == "Cargo" or kind == "Drum" then
+		-- Neither the full crate and battens nor the cylinder and solid hoops
+		-- are fragments. The client scatters boards or blast debris instead.
+		cover.model:Destroy()
+		destroyed(cover, cause)
+		if kind == "Drum" and Arena.onDrumExploded then
+			Arena.onDrumExploded(cover, center, cause)
+		end
+		return
+	end
 
 	if kind == "Tree" then
 		-- A stump remains for tanks to steer round; the rest falls away from the hit.
@@ -1322,10 +1334,6 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	retireDebris(pieces)
 	cover.model:Destroy()
 	destroyed(cover, cause)
-
-	if kind == "Drum" and Arena.onDrumExploded then
-		Arena.onDrumExploded(cover, center, cause)
-	end
 end
 
 -- How a timber wall's break reaches the arena: its fallen members lie with the other
