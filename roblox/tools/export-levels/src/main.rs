@@ -24,6 +24,7 @@ mod prints;
 mod puffs;
 mod ruins;
 mod sandstone;
+mod vehicle_mesh;
 mod water;
 
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
