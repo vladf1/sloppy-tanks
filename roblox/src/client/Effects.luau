@@ -220,7 +220,7 @@ local WIDTH_PER_SPEED = 0.0035
 local BEAM_CORE = 0.39
 -- The built-in sprite has transparent margins. Match its visible diameter
 -- and the streak's edge fade against the web shot over the Village dirt.
-local HALO_SIZE = 1.38
+local HALO_SIZE = 1.03
 local BEAM_BRIGHTNESS = 1.75
 local BEAM_EMISSION = 0.73
 local HALO_EMISSION = 0.55
@@ -338,14 +338,14 @@ local function flightPart(
 	local streak = Instance.new("Beam")
 	streak.Attachment0 = head
 	streak.Attachment1 = tail
-	streak.Color = ColorSequence.new(color:Lerp(Color3.new(1, 1, 1), 0.5), color)
+	streak.Color = ColorSequence.new(color:Lerp(Color3.new(1, 1, 1), 0.34), color)
 	streak.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 1 - TRACER_OPACITY),
 		NumberSequenceKeypoint.new(0.4, 1 - TRACER_OPACITY * math.exp(-0.4 * 3.2)),
 		NumberSequenceKeypoint.new(1, 1),
 	})
 	streak.Width0 = (tracer.width * M + Config.Weapons[weapon].speed * WIDTH_PER_SPEED) * BEAM_CORE
-	streak.Width1 = streak.Width0 * 0.55
+	streak.Width1 = streak.Width0 * 0.67
 	streak.LightEmission = BEAM_EMISSION
 	streak.Brightness = BEAM_BRIGHTNESS
 	streak.LightInfluence = 0
@@ -364,7 +364,7 @@ local function flightPart(
 	-- Against sunlit earth the stock additive sprite washes out to white.
 	-- Keep the team's hue in the halo and let the painted nose show through.
 	glow.Color = ColorSequence.new(color)
-	glow.Brightness = TRACER_GAIN
+	glow.Brightness = TRACER_GAIN + TRACER_WHITE
 	glow.Transparency = NumberSequence.new(1 - HALO_OPACITY)
 	glow.Size = NumberSequence.new(tracer.head * M * HALO_SIZE)
 	glow.Parent = head
