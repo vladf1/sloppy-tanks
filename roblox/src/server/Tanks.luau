@@ -21,7 +21,7 @@ local TankVisuals = require(Shared.TankVisuals)
 local TankModel = require(Shared.TankModel)
 local WreckFire = require(Shared.WreckFire)
 
-local TankFinish = require(script.Parent.TankFinish)
+local TankFinish = require(Shared.TankFinish)
 local Arena = require(script.Parent.Arena)
 
 local M = Config.M

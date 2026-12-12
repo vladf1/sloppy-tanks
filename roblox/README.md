@@ -62,19 +62,30 @@ battle, the podium shows the top three, your stats and up to two side awards for
 human players. Six seconds later, vote on three other maps and both cameras.
 A lone player can start early. Phones support portrait and landscape.
 
-### Career points and trails
+### Career points and the garage
 
 Drive or fire and stay through the end of a Team Battle to earn 25 points.
 A win adds 15 and each side award adds 5. Solo pays the same participation and
 win bonuses on completed runs lasting at least one minute with player input. Ending
 a run early earns nothing. Points are permanent and separate from per-life ranks.
 
-Equip a new trail on the results screen or choose one under **Trails** on
-the ballot or in the tank picker. Solar Flare unlocks at 25 points, Mint Rush at
-100, Supernova at 250 and Prism at 500. Pick **Stock** to remove the effect.
-The paired trails and matching accents leave team paint and handling unchanged.
+Open **Garage** on the ballot or in the tank picker. Drag to rotate the tank
+beside your avatar. The arrows preview other tanks without changing your next
+spawn. Tap any cosmetic to try it, including locked ones. Equip paint, a trail
+and a flag independently. Points are never spent. Voting continues while you
+browse. Select **Next** to try the next unlock, or equip a new reward directly
+on the results screen.
 
-Published servers save points, the first knockout and the selected finish per account in
+| Slot  | Free                 | Unlocks at career points                                           |
+| ----- | -------------------- | ------------------------------------------------------------------ |
+| Paint | Team Issue, Pit Crew | Arctic Camo 50, Neon Tiger 175, Molten Core 400                     |
+| Trail | Stock                | Solar Flare 25, Mint Rush 100, Supernova 250, Prism 500              |
+| Flag  | No Flag, Checkered   | High Tide 75, Nightfall 200, Gold Rush 350                          |
+
+Paint covers the track guards so the team turret stays recognizable. In Cockpit,
+your flag stays out of your sightline while other players can still see it.
+
+Published servers save points, first knockout and equipped cosmetics per account in
 `SloppyTanksCareer_v1`. The server validates unlocks and merges each visit's
 earnings with `UpdateAsync`. Recent visit IDs prevent duplicate credits on a
 retry during a transfer. Studio uses temporary profiles even with API access

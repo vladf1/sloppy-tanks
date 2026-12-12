@@ -162,10 +162,15 @@ end
 function Style.init()
 	local tanks = workspace:WaitForChild("Tanks")
 	local function dress(model: Model, player: Player)
+		-- A mast behind the driver's seat would cross the reticle when looking back.
+		local match = game.ReplicatedStorage:FindFirstChild("Match")
+		local hideFlag = player == Players.LocalPlayer
+			and match
+			and match:GetAttribute("Camera") == "Cockpit"
 		Style.apply(
 			model,
 			player:GetAttribute("CareerPaint") or "Stock",
-			player:GetAttribute("CareerFlag") or "Stock",
+			if hideFlag then "Stock" else player:GetAttribute("CareerFlag") or "Stock",
 			false
 		)
 	end

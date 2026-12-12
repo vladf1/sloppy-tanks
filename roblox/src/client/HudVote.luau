@@ -254,6 +254,9 @@ function HudVote.build(
 		tick = function(now: number)
 			local left = if deadline then math.max(0, deadline - now) else nil
 			timer.Text = if left then string.format("0:%02d", math.ceil(left)) else ""
+			if root:GetAttribute("Countdown") ~= timer.Text then
+				root:SetAttribute("Countdown", timer.Text)
+			end
 			bar.Size =
 				UDim2.fromScale(if left then math.clamp(left / Vote.VOTE_SECONDS, 0, 1) else 1, 1)
 		end,

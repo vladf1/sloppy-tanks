@@ -6,11 +6,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Input = game:GetService("UserInputService")
 local Career = require(ReplicatedStorage.Shared.Career)
+local TankFinish = require(ReplicatedStorage.Shared.TankFinish)
 local K = require(script.Parent.HudKit)
 local Style = require(script.Parent.TankStyle)
 local Stage = {}
 local make, hex = K.create, K.hex
-local SPIN = math.rad(15)
+local SPIN = math.rad(13)
 local REST = 2
 local CENTER = Vector3.new(1.05, 0, 0)
 local CAM_YAW = math.rad(121)
@@ -134,15 +135,22 @@ end
 -- Trails need movement to emit in a battle. Show their colours on the static
 -- preview as two tapered streaks behind the tracks.
 local function paintTrail(model: Model, id: string)
+	TankFinish.apply(model, id)
+	local previous = model:FindFirstChild("TrailPreview")
+	if previous then
+		previous:Destroy()
+	end
 	local item = Career.find(id, math.huge)
 	local hull = model.PrimaryPart
 	if not item or id == "Stock" or not hull then
 		return
 	end
+	local folder = make("Folder", { Name = "TrailPreview", Parent = model })
+	local start, finish = hex(item.from), hex(item.to)
 	for _, side in { -1, 1 } do
 		for i = 0, 5 do
 			local p = solid(
-				model,
+				folder,
 				Vector3.new(hull.Size.X * (0.19 - i * 0.023), 0.08, 0.63),
 				hull.CFrame
 					* CFrame.new(
@@ -150,7 +158,7 @@ local function paintTrail(model: Model, id: string)
 						-hull.Size.Y * 0.48,
 						hull.Size.Z * 0.48 + i * 0.63
 					),
-				hex(item.from):Lerp(hex(item.to), i / 5)
+				if id == "Prism" and (i == 2 or i == 3) then K.GOLD else start:Lerp(finish, i / 5)
 			)
 			p.Material = Enum.Material.Neon
 			p.Transparency = i / 8
@@ -158,10 +166,39 @@ local function paintTrail(model: Model, id: string)
 	end
 end
 
+-- Warm the three already-replicated display models only on visiting the garage.
+local warmed: { [number]: boolean } = {}
+local function preload(team: number)
+	local folder = ReplicatedStorage:FindFirstChild("GarageTanks")
+	if not folder or warmed[team] then
+		return
+	end
+	local items = {}
+	for _, model in folder:GetChildren() do
+		if model:GetAttribute("Team") == team then
+			table.insert(items, model)
+		end
+	end
+	if #items == 0 then
+		return
+	end
+	warmed[team] = true
+	task.spawn(function()
+		local ok = pcall(function()
+			game:GetService("ContentProvider"):PreloadAsync(items)
+		end)
+		if not ok then
+			warmed[team] = nil
+		end
+	end)
+end
+
 function Stage.build(parent: Frame, team: number)
+	preload(team)
 	local view = make("ViewportFrame", {
 		Name = "Turntable",
-		Size = UDim2.fromScale(1, 1),
+		Size = UDim2.new(1, 0, 1, -49),
+		Position = UDim2.fromOffset(0, 49),
 		BackgroundTransparency = 1,
 		Ambient = hex(0x9eb4ce),
 		LightColor = hex(0xffefcf),
@@ -171,7 +208,7 @@ function Stage.build(parent: Frame, team: number)
 	})
 	local world = make("WorldModel", { Parent = view })
 	local camera = make("Camera", {
-		FieldOfView = 27,
+		FieldOfView = 26,
 		CFrame = CFrame.lookAt(Vector3.new(0, 17, 29), Vector3.new(0, 1.25, 0)),
 		Parent = view,
 	})
@@ -198,7 +235,7 @@ function Stage.build(parent: Frame, team: number)
 	local yaw = CAM_YAW
 	local held: InputObject? = nil
 	local last = 0
-	local pause = 0
+	local pause = REST
 	local function pose()
 		if tank and tank.PrimaryPart then
 			tank:PivotTo(
@@ -255,40 +292,62 @@ function Stage.build(parent: Frame, team: number)
 		spin:Disconnect()
 	end)
 	local lastVehicle, lastPaint, lastFlag, lastTrail
-	local function rebuild(id: string, paint: string, flag: string, trail: string)
-		local templates = ReplicatedStorage:FindFirstChild("GarageTanks")
-		local source = templates and templates:FindFirstChild(id .. team)
-		if not source or not source:IsA("Model") then
-			return
+	local function draw(id: string, paint: string, flag: string, trail: string): boolean
+		if not tank or id ~= lastVehicle then
+			local templates = ReplicatedStorage:FindFirstChild("GarageTanks")
+			local source = templates and templates:FindFirstChild(id .. team)
+			if not source or not source:IsA("Model") or not source.PrimaryPart then
+				return false
+			end
+			local copy = source:Clone()
+			local hull = copy.PrimaryPart :: BasePart
+			local shadow = solid(
+				copy,
+				Vector3.new(hull.Size.X * 0.99, 0.035, hull.Size.Z * 0.88),
+				hull.CFrame * CFrame.new(0, -hull.Size.Y / 2 - 0.04, 0),
+				hex(0x061020)
+			)
+			shadow.Transparency = 0.42
+			if tank then
+				tank:Destroy()
+			end
+			tank = copy
+			pose()
+			copy.Parent = world
 		end
-		if tank then
-			tank:Destroy()
+		local shown = tank :: Model
+		if id ~= lastVehicle or paint ~= lastPaint or flag ~= lastFlag then
+			Style.apply(shown, paint, flag, true)
 		end
-		local copy = source:Clone()
-		local hull = copy.PrimaryPart
-		if not hull then
-			copy:Destroy()
-			return
+		if id ~= lastVehicle or trail ~= lastTrail then
+			paintTrail(shown, trail)
 		end
-		local shadow = solid(
-			copy,
-			Vector3.new(hull.Size.X * 1.04, 0.035, hull.Size.Z * 0.97),
-			hull.CFrame * CFrame.new(0, -hull.Size.Y / 2 - 0.04, 0),
-			hex(0x061020)
-		)
-		shadow.Transparency = 0.26
-		Style.apply(copy, paint, flag, true)
-		paintTrail(copy, trail)
-		tank = copy
-		pose()
-		copy.Parent = world
 		lastVehicle, lastPaint, lastFlag, lastTrail = id, paint, flag, trail
+		return true
 	end
-	return function(id: string, paint: string, flag: string, trail: string)
-		if id == lastVehicle and paint == lastPaint and flag == lastFlag and trail == lastTrail then
+	local generation = 0
+	return function(id: string, paint: string, flag: string, trail: string, focusTrail: boolean)
+		-- Face the tracks toward the viewer when trying a trail. The normal
+		-- front three-quarter view hides them behind the tank.
+		if focusTrail and trail ~= "Stock" and trail ~= lastTrail then
+			yaw = math.rad(56)
+			pause = REST
+			pose()
+		end
+		generation += 1
+		if draw(id, paint, flag, trail) then
 			return
 		end
-		rebuild(id, paint, flag, trail)
+		-- The ballot may arrive just ahead of the replicated display models.
+		local request = generation
+		task.spawn(function()
+			for _ = 1, 50 do
+				task.wait(0.1)
+				if not world.Parent or request ~= generation or draw(id, paint, flag, trail) then
+					return
+				end
+			end
+		end)
 	end
 end
 return Stage

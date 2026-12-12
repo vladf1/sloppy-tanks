@@ -124,14 +124,22 @@ function Garage.open(owner: Frame, vehicle: string, team: number)
 	local show = Stage.build(stage, team)
 	local name = UI.text(stage, "", 0, 9, stageW, 45, 27, K.WHITE, true, true)
 	local hint = K.rect(stage, stageW / 2 - 84, stageH - 35, 168, 27, K.INK_1, 0.88, 12)
-	UI.text(hint, "DRAG TO ROTATE", 0, 0, 168, 27, 14, K.TEXT_LABEL, false, true)
+	local prompt = UI.text(hint, "DRAG TO ROTATE", 0, 0, 168, 27, 14, K.TEXT_LABEL, false, true)
+	local function countdown()
+		local clock = owner:GetAttribute("Countdown")
+		local timed = clock and clock ~= ""
+		prompt.Text = if timed then "VOTE ENDS  " .. clock else "DRAG TO ROTATE"
+		prompt.TextColor3 = if timed then K.GOLD else K.TEXT_LABEL
+	end
+	table.insert(connections, owner:GetAttributeChangedSignal("Countdown"):Connect(countdown))
+	countdown()
 	local function preview()
 		local function pick(category: string)
 			return if category == slot then selected else equipped(category)
 		end
 		local id = Config.VehicleOrder[index]
 		name.Text = Config.Vehicles[id].name
-		show(id, pick("Paint"), pick("Flag"), pick("Trail"))
+		show(id, pick("Paint"), pick("Flag"), pick("Trail"), slot == "Trail")
 	end
 	for _, side in { -1, 1 } do
 		UI.action(
@@ -282,7 +290,16 @@ function Garage.open(owner: Frame, vehicle: string, team: number)
 		local using = selected == equipped(slot)
 		local missing = if item then item.cost - points else 0
 		action.Interactable = not using and missing <= 0 and state ~= "Loading"
-		action.BackgroundColor3 = if action.Interactable then K.WHITE else hex(0xa6bacb)
+		action.BackgroundColor3 = if action.Interactable then K.WHITE else hex(0x203e62)
+		local gradient = action:FindFirstChildOfClass("UIGradient")
+		if gradient then
+			gradient.Enabled = action.Interactable
+		end
+		local edge = action:FindFirstChildOfClass("UIStroke")
+		if edge then
+			edge.Color = if action.Interactable then K.GOLD_HOT else hex(0x36597d)
+		end
+		caption.TextColor3 = if action.Interactable then K.INK_1 else K.TEXT_LABEL
 		caption.Text = if state == "Loading"
 			then "LOADING…"
 			elseif using then "EQUIPPED"

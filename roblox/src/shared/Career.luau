@@ -90,7 +90,14 @@ Career.catalog = {
 	},
 	Trail = Career.finishes,
 	Flag = {
-		{ id = "Stock", name = "No Flag", rarity = "Common", cost = 0, from = 0x7794b0, to = 0x374f70 },
+		{
+			id = "Stock",
+			name = "No Flag",
+			rarity = "Common",
+			cost = 0,
+			from = 0x7794b0,
+			to = 0x374f70,
+		},
 		{
 			id = "Checkers",
 			name = "Checkered",
@@ -99,7 +106,14 @@ Career.catalog = {
 			from = 0xffffff,
 			to = 0x17243b,
 		},
-		{ id = "Wave", name = "High Tide", rarity = "Rare", cost = 75, from = 0x73ffdb, to = 0x1653bd },
+		{
+			id = "Wave",
+			name = "High Tide",
+			rarity = "Rare",
+			cost = 75,
+			from = 0x73ffdb,
+			to = 0x1653bd,
+		},
 		{
 			id = "Comet",
 			name = "Nightfall",
@@ -150,13 +164,17 @@ function Career.nextUnlock(points: number): (string?, Finish?)
 	return slot, target
 end
 
-function Career.nextFinish(points: number): Finish?
-	for _, item in Career.finishes do
-		if points < item.cost then
-			return item
+-- A match can cross two milestones. Offer the first for one-tap equip
+-- and name the second so the player knows to find it in the garage.
+function Career.rewardPreview(points: number, earned: number): (string?, Finish?, Finish?)
+	local slot, first = Career.nextUnlock(math.max(0, points - earned))
+	if first and points >= first.cost then
+		local _, second = Career.nextUnlock(first.cost)
+		if second and points >= second.cost then
+			return slot, first, second
 		end
 	end
-	return nil
+	return slot, first, nil
 end
 
 function Career.reward(

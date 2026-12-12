@@ -20,6 +20,12 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(not career.nextUnlock(500))
 		assert(not career.item("Paint", "Solar", 500))
 		assert(not career.item("bad", "Stock", 500))
+		local slot, first, second = career.rewardPreview(50, 50)
+		assert(slot == "Trail" and first.id == "Solar" and second.id == "Arctic")
+		local category, item, extra = career.rewardPreview(90, 45)
+		assert(category == "Paint" and item.id == "Arctic" and extra.id == "Wave")
+		local final, goal, other = career.rewardPreview(110, 25)
+		assert(final == "Trail" and goal.id == "Mint" and other == nil)
 	end)
 	test("concurrent visits merge each cosmetic independently and validate old saves", function()
 		local a = career.merge(
@@ -64,9 +70,12 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		for _, item in career.finishes do
 			assert(career.find(item.id, item.cost) == item)
 			assert(not career.find(item.id, item.cost - 1))
-			assert(career.nextFinish(item.cost - 1) == item)
+			if item.cost > 0 then
+				local category, nextItem = career.nextUnlock(item.cost - 1)
+				assert(category == "Trail" and nextItem == item)
+			end
 		end
-		assert(not career.nextFinish(500) and not career.find("forged", 1e6))
+		assert(not career.nextUnlock(500) and not career.find("forged", 1e6))
 	end)
 	test(
 		"career writes survive retries and overlapping rooms without rolling back an equip",

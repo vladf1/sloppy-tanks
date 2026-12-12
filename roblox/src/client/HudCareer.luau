@@ -15,7 +15,7 @@ local HudCareer = {}
 local hex = K.hex
 local function watch(root: Frame, update: () -> ())
 	local connections = {}
-	for _, field in { "CareerPoints", "CareerFinish", "CareerStatus" } do
+	for _, field in { "CareerPoints", "CareerFinish", "CareerStatus", "CareerPaint", "CareerFlag" } do
 		table.insert(connections, player:GetAttributeChangedSignal(field):Connect(update))
 	end
 	root.Destroying:Once(function()
@@ -26,8 +26,8 @@ local function watch(root: Frame, update: () -> ())
 	update()
 end
 
-local function equip(item: Career.Finish)
-	Net.remote("Command"):FireServer({ kind = "finish", finish = item.id })
+local function equip(item: Career.Finish, slot: string?)
+	Net.remote("Command"):FireServer({ kind = "finish", finish = item.id, slot = slot })
 	Sounds.play("pickup")
 end
 
@@ -78,9 +78,9 @@ function HudCareer.collection(
 		root,
 		"GARAGE",
 		0,
-		y - 4,
+		y - 9,
 		if compact then 172 else 216,
-		38,
+		44,
 		true,
 		function()
 			Garage.open(root, vehicle(), team)
@@ -151,7 +151,7 @@ function HudCareer.collection(
 	end
 	watch(root, function()
 		local points = player:GetAttribute("CareerPoints") or 0
-		local nextItem = Career.nextFinish(points)
+		local _, nextItem = Career.nextUnlock(points)
 		title.Text = "GARAGE    /    " .. points .. " PTS"
 		goal.Text = if points == 0
 			then "1 BATTLE  /  SOLAR FLARE"
@@ -235,24 +235,24 @@ function HudCareer.result(
 		true,
 		function()
 			local total = player:GetAttribute("CareerPoints") or 0
-			local unlocked = Career.nextFinish(total - earned)
+			local slot, unlocked = Career.rewardPreview(total, earned)
 			if unlocked and total >= unlocked.cost then
-				equip(unlocked)
+				equip(unlocked, slot)
 			end
 		end
 	)
 	local caption = button:FindFirstChildWhichIsA("TextLabel") :: TextLabel
 	caption.TextSize = if phone then 14 elseif small then 20 else 25
 	local preview = K.rect(panel, w - actionWidth - 14, 14, actionWidth, 72, K.INK_1, 0.4, 9)
-	local nextTrail =
+	local nextReward =
 		UI.text(panel, "", 0, 104, w, 27, if phone then 14 else 17, K.WHITE, true, true)
 	local previous = -1
 	watch(root, function()
 		local points = player:GetAttribute("CareerPoints") or 0
 		local before = math.max(0, points - earned)
-		local target = Career.nextFinish(before)
+		local slot, target, bonus = Career.rewardPreview(points, earned)
 		local unlocked = target and points >= target.cost
-		local selected = target and player:GetAttribute("CareerFinish") == target.id
+		local selected = slot and target and player:GetAttribute(Career.fields[slot]) == target.id
 		button.Visible = unlocked == true
 		preview.Visible = not button.Visible
 		caption.Text = if selected then "EQUIPPED" else "EQUIP"
@@ -262,13 +262,16 @@ function HudCareer.result(
 		headline.Text = if unlocked
 			then label .. " UNLOCKED!"
 			elseif target then label .. "   /   " .. points .. " OF " .. item.cost
-			else "ALL TRAILS UNLOCKED"
+			else "COLLECTION COMPLETE"
 		smallPrint.Text = saveState() or reason or ""
-		local nextItem = Career.nextFinish(points)
-		nextTrail.Visible = unlocked == true and nextItem ~= nil
-		if nextTrail.Visible and nextItem then
-			nextTrail.TextColor3 = hex(nextItem.from)
-			nextTrail.Text = string.format(
+		local _, nextItem = Career.nextUnlock(points)
+		nextReward.Visible = bonus ~= nil or (unlocked == true and nextItem ~= nil)
+		if bonus then
+			nextReward.TextColor3 = hex(bonus.from)
+			nextReward.Text = "ALSO UNLOCKED   /   " .. string.upper(bonus.name)
+		elseif nextReward.Visible and nextItem then
+			nextReward.TextColor3 = hex(nextItem.from)
+			nextReward.Text = string.format(
 				"NEXT   /   %s   ·   %d PTS TO GO",
 				string.upper(nextItem.name),
 				nextItem.cost - points
@@ -283,7 +286,22 @@ function HudCareer.result(
 		headline.TextColor3 = if unlocked then K.GOLD else K.WHITE
 		preview:ClearAllChildren()
 		K.corner(9).Parent = preview
-		swatch(preview, 6, 14, actionWidth - 14, item)
+		if slot == "Trail" then
+			swatch(preview, 6, 14, actionWidth - 14, item)
+		elseif slot then
+			UI.text(
+				preview,
+				string.upper(slot),
+				0,
+				6,
+				actionWidth,
+				28,
+				if phone then 14 else 18,
+				K.WHITE,
+				true,
+				true
+			)
+		end
 		UI.text(
 			preview,
 			if target then (item.cost - points) .. " TO GO" else points .. " PTS",
