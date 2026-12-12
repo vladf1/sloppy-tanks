@@ -1,0 +1,202 @@
+--!strict
+-- Shared type, artwork and actions for the Roblox intermission screens.
+local GuiService = game:GetService("GuiService")
+local EncodingService = game:GetService("EncodingService")
+local TweenService = game:GetService("TweenService")
+local HudArt = require(script.Parent.HudArt)
+local K = require(script.Parent.HudKit)
+local MapArt = require(script.Parent.HudMapArt)
+local shots = script.Parent:WaitForChild("VoteShots")
+
+local UI = {}
+local make, hex = K.create, K.hex
+
+function UI.text(
+	parent: Instance,
+	words: string,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	size: number,
+	color: Color3,
+	display: boolean?,
+	center: boolean?
+): TextLabel
+	return K.label({
+		Text = words,
+		Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(w, h),
+		TextColor3 = color,
+		FontFace = if display then K.DISPLAY else K.BOLD,
+		TextSize = size,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextXAlignment = if center then Enum.TextXAlignment.Center else Enum.TextXAlignment.Left,
+		Parent = parent,
+	})
+end
+
+function UI.pop(frame: GuiObject)
+	local scale = make("UIScale", { Scale = 0.84, Parent = frame })
+	TweenService:Create(
+		scale,
+		TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+		{ Scale = 1 }
+	):Play()
+end
+
+function UI.action(
+	parent: Instance,
+	caption: string,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	primary: boolean,
+	activated: () -> ()
+): TextButton
+	local button = make("TextButton", {
+		Name = caption,
+		Text = "",
+		Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(w, h),
+		BackgroundColor3 = K.WHITE,
+		Parent = parent,
+	}, {
+		K.corner(12),
+		K.stroke(if primary then K.GOLD_HOT else K.PLATE_EDGE, 2, if primary then 0 else 0.6),
+		K.vgradient(
+			if primary
+				then { { 0, hex(0xffe771) }, { 1, hex(0xffae21) } }
+				else { { 0, hex(0x22466c) }, { 1, hex(0x112844) } }
+		),
+	})
+	UI.text(
+		button,
+		caption,
+		0,
+		0,
+		w,
+		h,
+		if primary then 29 else 21,
+		if primary then K.INK_1 else K.WHITE,
+		true,
+		true
+	)
+	button.Activated:Connect(activated)
+	return button
+end
+
+function UI.portrait(
+	parent: Instance,
+	userId: number,
+	x: number,
+	y: number,
+	size: number,
+	rim: Color3
+)
+	local disk = K.rect(parent, x, y, size, size, hex(0x274969), 1, size / 2)
+	K.stroke(rim, 2).Parent = disk
+	if userId > 0 then
+		make("ImageLabel", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Image = string.format("rbxthumb://type=AvatarHeadShot&id=%d&w=100&h=100", userId),
+			Parent = disk,
+		}, { K.round() })
+	else
+		UI.text(
+			disk,
+			if userId == 0 then "BOT" else "P" .. math.abs(userId),
+			0,
+			0,
+			size,
+			size,
+			size * 0.34,
+			K.WHITE,
+			true,
+			true
+		)
+	end
+end
+
+-- Decode once per picture. HudArt caches the GPU image across votes and rotations.
+local function decode(shot: { width: number, height: number, pixels: string })
+	local packed = EncodingService:DecompressBuffer(
+		EncodingService:Base64Decode(buffer.fromstring(shot.pixels)),
+		Enum.CompressionAlgorithm.Zstd
+	)
+	local pixels = buffer.create(shot.width * shot.height * 4)
+	for i = 0, shot.width * shot.height - 1 do
+		local value = buffer.readu16(packed, i * 2)
+		local red = bit32.rshift(value, 11)
+		local green = bit32.extract(value, 5, 6)
+		local blue = bit32.band(value, 31)
+		buffer.writeu32(
+			pixels,
+			i * 4,
+			bit32.bor(
+				red * 255 // 31,
+				bit32.lshift(green * 255 // 63, 8),
+				bit32.lshift(blue * 255 // 31, 16),
+				0xff000000
+			)
+		)
+	end
+	return { width = shot.width, height = shot.height, pixels = pixels }
+end
+
+function UI.photo(parent: Instance, id: string, w: number, h: number)
+	local image = make("ImageLabel", {
+		Name = id .. "Preview",
+		Size = UDim2.fromOffset(w, h),
+		BackgroundColor3 = hex(0x23547b),
+		ClipsDescendants = true,
+		ScaleType = Enum.ScaleType.Crop,
+		Parent = parent,
+	}, { K.corner(10) })
+	local function fallback()
+		if image.Parent and MapArt.has(id) then
+			MapArt.draw(image, id, math.max(h, w / MapArt.VIEW.X * MapArt.VIEW.Y))
+		end
+	end
+	local source = shots:FindFirstChild(id)
+	if source then
+		HudArt.paint(image, "vote:" .. id, function()
+			return decode(require(source :: ModuleScript))
+		end, function(ok)
+			if not ok then
+				fallback()
+			end
+		end)
+	else
+		fallback()
+	end
+end
+
+-- Virtual canvases keep touch targets large in both phone orientations.
+function UI.canvas(parent: GuiObject, name: string, w: number, h: number): Frame
+	local root = make("Frame", {
+		Name = name,
+		Size = UDim2.fromOffset(w, h),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		BackgroundTransparency = 1,
+		Parent = parent,
+	})
+	local scale = make("UIScale", { Parent = root })
+	local function fit()
+		local size = parent.AbsoluteSize
+		local top = GuiService:GetGuiInset().Y
+		root.Position = UDim2.new(0.5, 0, 0.5, top / 2)
+		scale.Scale = math.clamp(math.min((size.X - 30) / w, (size.Y - top - 24) / h), 0.01, 1.35)
+	end
+	local resized = parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+	root.Destroying:Once(function()
+		resized:Disconnect()
+	end)
+	fit()
+	return root
+end
+
+return UI

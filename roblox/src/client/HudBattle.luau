@@ -75,11 +75,11 @@ local REFRESH_SECONDS = 0.25
 local CONTROL_LINES = {
 	{ "Drive", { "W", "A", "S", "D" }, "" },
 	{ "Aim", { "Mouse" }, "" },
-	{ "Fire", { "Left click" }, "hold" },
+	{ "Fire", { "Left click", "Space" }, "hold" },
 	{ "Drop mine", { "Right click", "F" }, "" },
 	{ "Ammo", { "Q", "E", "1–5" }, "" },
 	{ "Zoom", { "Shift", "Wheel" }, "" },
-	{ "Fire", { "Space" }, "hold" },
+	{ "Change tank", { "T" }, "on next life" },
 	{ "Battle sheet", { "P" }, "" },
 }
 local TOUCH_LINES = {
@@ -94,7 +94,7 @@ local TIP = "Crates refill special ammo. Standard shells never run out."
 
 export type Actions = {
 	pause: ((boolean) -> ())?,
-	-- END BATTLE: the solo report or a shared battle's setup.
+	-- END BATTLE: the solo report or the shared battle’s tank picker.
 	endBattle: () -> (),
 	-- SETTINGS: opens Settings and calls `onClosed` when it closes.
 	settings: (onClosed: () -> ()) -> (),
@@ -872,9 +872,9 @@ local function buildSheet(
 		content,
 		Vector2.new(side, y),
 		Vector2.new(END_WIDTH, buttonHeight),
-		"END BATTLE",
-		true,
-		"end"
+		if solo then "END BATTLE" else "NEXT TANK",
+		solo,
+		if solo then "end" else "setup"
 	)
 	HudKit.rect(
 		content,

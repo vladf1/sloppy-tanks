@@ -1,0 +1,246 @@
+--!strict
+local Players = game:GetService("Players")
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local Layout = require(Shared.Layout)
+local Net = require(Shared.Net)
+local Vote = require(Shared.RoundVote)
+local K = require(script.Parent.HudKit)
+local UI = require(script.Parent.RoundUI)
+local Sounds = require(script.Parent.Sounds)
+local make, hex = K.create, K.hex
+local HudVote = {}
+local me = Players.LocalPlayer.UserId
+local GAP = 18
+local FACE = 28
+
+local function section(root: Frame, y: number, width: number, label: string)
+	UI.text(root, label, 0, y, 180, 28, 18, K.TEXT_LABEL, true)
+	K.rect(root, 166, y + 14, width - 166, 2, K.PLATE_EDGE, 0.24)
+end
+
+-- Keep each button alive as votes move, including a gamepad's selection.
+local function card(
+	root: Frame,
+	id: string,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	view: boolean,
+	vote: () -> ()
+)
+	local rim = K.stroke(K.PLATE_EDGE, 2, 0.68)
+	local button = make("TextButton", {
+		Name = id,
+		Text = "",
+		Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(w, h),
+		BackgroundColor3 = hex(0x122b49),
+		AutoButtonColor = false,
+		Parent = root,
+	}, { K.corner(12), rim })
+	local inset = if view then math.floor(w * 0.46) else 0
+	local labelX = inset + 14
+	local labelY = if view then 13 else h - 76
+	UI.photo(button, id, if view then inset else w, if view then h else labelY - 6)
+	local title = UI.text(
+		button,
+		if view then string.upper(id) else string.upper(Layout.maps[id].name),
+		labelX,
+		labelY,
+		w - labelX - 6,
+		36,
+		if w < 190 then 18 else 24,
+		K.WHITE,
+		true
+	)
+	if view then
+		UI.text(
+			button,
+			if id == "Classic" then "Top-down" else "First-person",
+			labelX,
+			labelY + 36,
+			w - labelX - 8,
+			22,
+			17,
+			K.TEXT_DIM
+		)
+	end
+	local check = K.rect(button, 9, 9, 32, 32, K.GOLD, 1, 16)
+	K.stroke(K.INK_1, 2, 0.35).Parent = check
+	K.line(check, Vector2.new(8, 16), Vector2.new(14, 22), K.INK_1, 1, 4)
+	K.line(check, Vector2.new(14, 22), Vector2.new(24, 10), K.INK_1, 1, 4)
+	local faces = K.rect(button, labelX, h - 38, w - labelX - 6, FACE, K.BLACK, 0)
+	local count = UI.text(button, "", w - 52, h - 39, 48, 30, 19, K.TEXT_DIM, true, true)
+	local selected = false
+	local hovered = false
+	local function paint()
+		check.Visible = selected
+		title.TextColor3 = if selected then K.GOLD else K.WHITE
+		rim.Color = if selected then K.GOLD else K.PLATE_EDGE
+		rim.Thickness = if selected then 4 else 2
+		rim.Transparency = if selected or hovered then 0 else 0.68
+		button.BackgroundColor3 = if hovered or selected then hex(0x21456a) else hex(0x122b49)
+	end
+	button.MouseEnter:Connect(function()
+		hovered = true
+		paint()
+	end)
+	button.MouseLeave:Connect(function()
+		hovered = false
+		paint()
+	end)
+	button.Activated:Connect(vote)
+	return function(voters: { Vote.Choice }, choice: string?, alone: boolean)
+		selected = choice == id
+		paint()
+		faces:ClearAllChildren()
+		local ids = {}
+		for _, voter in voters do
+			local pick = if view then voter.view else voter.map
+			if pick == id or (alone and selected) then
+				table.insert(ids, voter.userId)
+			end
+		end
+		local n = #ids
+		count.Text = if alone then "" else tostring(n)
+		local step = math.min(23, (w - labelX - 60 - FACE) / math.max(n - 1, 1))
+		for index, userId in ids do
+			UI.portrait(
+				faces,
+				userId,
+				(index - 1) * step,
+				0,
+				FACE,
+				if userId == me then K.GOLD else K.INK_1
+			)
+		end
+	end
+end
+
+function HudVote.build(parent: Frame, ballot: Vote.Ballot, tall: boolean, openSolo: (string) -> ())
+	local n = #ballot.maps
+	local w = if tall then 522 else 1010
+	local cols = if tall then math.min(2, n) else n
+	local rows = math.ceil(n / cols)
+	local h = if rows == 3 then 145 elseif tall then 178 else 216
+	local cardWidth = (w - GAP * (cols - 1)) / cols
+	local viewY = 120 + rows * (h + GAP)
+	local viewWidth = if tall then w else (w - GAP) / 2
+	local viewHeight = 124
+	local footer = viewY + 42 + viewHeight + (if tall then viewHeight + GAP else 0) + 28
+	local root = UI.canvas(parent, "RoundVote", w, footer + 68)
+	local heading = UI.text(root, "", 0, 0, w - 120, 65, if tall then 35 else 48, K.WHITE, true)
+	local timer = UI.text(root, "", w - 114, 0, 114, 65, 37, K.GOLD, true, true)
+	local track = K.rect(root, 0, 69, w, 5, K.PLATE_EDGE, 0.2, 3)
+	local bar = K.rect(track, 0, 0, w, 5, K.GOLD, 1, 3)
+	section(root, 83, w, "01    MAP")
+	section(root, viewY, w, "02    CAMERA")
+	local mineMap, mineView = ballot.suggested, "Classic"
+	local deadline: number? = nil
+	local mapCards, viewCards = {}, {}
+	local function send(map: string?, view: string?, ready: boolean?)
+		Net.remote("Command")
+			:FireServer({ kind = "vote", id = ballot.id, map = map, view = view, ready = ready })
+		Sounds.play("pickup")
+	end
+	for i, id in ballot.maps do
+		local row = math.floor((i - 1) / cols)
+		local offset = if row == rows - 1 and n % cols == 1 then (cardWidth + GAP) / 2 else 0
+		mapCards[id] = card(
+			root,
+			id,
+			offset + ((i - 1) % cols) * (cardWidth + GAP),
+			120 + row * (h + GAP),
+			cardWidth,
+			h,
+			false,
+			function()
+				mineMap = id
+				send(id, nil)
+			end
+		)
+	end
+	for i, id in Vote.VIEWS do
+		viewCards[id] = card(
+			root,
+			id,
+			if tall then 0 else (i - 1) * (viewWidth + GAP),
+			viewY + 42 + (if tall then (i - 1) * (viewHeight + GAP) else 0),
+			viewWidth,
+			viewHeight,
+			true,
+			function()
+				mineView = id
+				send(nil, id)
+			end
+		)
+	end
+	local secondary = if tall then 185 else 240
+	UI.action(root, "SOLO ASSAULT", 0, footer, secondary, 64, false, function()
+		openSolo(mineMap)
+	end)
+	local start = UI.action(
+		root,
+		"LET’S GO!",
+		secondary + GAP,
+		footer,
+		w - secondary - GAP,
+		64,
+		true,
+		function()
+			send(mineMap, mineView, true)
+		end
+	)
+	local hint = UI.text(
+		root,
+		"Votes are live",
+		secondary + GAP,
+		footer,
+		w - secondary - GAP,
+		64,
+		if tall then 17 else 21,
+		K.TEXT_DIM,
+		false,
+		true
+	)
+	local function update(state: Vote.Ballot)
+		deadline = state.deadline
+		local alone = #state.voters == 1
+		local myMap, myView = nil, nil
+		for _, voter in state.voters do
+			if voter.userId == me then
+				myMap, myView = voter.map, voter.view
+			end
+		end
+		if alone then
+			myMap = myMap or mineMap
+			myView = myView or mineView
+		end
+		heading.Text = if not alone
+			then "VOTE FOR THE NEXT BATTLE"
+			elseif ballot.opening then "START THE FIRST BATTLE"
+			else "PICK THE NEXT BATTLE"
+		start.Visible = alone
+		hint.Visible = not alone
+		hint.Text = if myMap and myView then "Votes in! Tap to change." else "Pick a map and camera"
+		for _, paint in mapCards do
+			paint(state.voters, myMap, alone)
+		end
+		for _, paint in viewCards do
+			paint(state.voters, myView, alone)
+		end
+	end
+	update(ballot)
+	return {
+		update = update,
+		tick = function(now: number)
+			local left = if deadline then math.max(0, deadline - now) else nil
+			timer.Text = if left then string.format("0:%02d", math.ceil(left)) else ""
+			bar.Size =
+				UDim2.fromScale(if left then math.clamp(left / Vote.VOTE_SECONDS, 0, 1) else 1, 1)
+		end,
+	}
+end
+
+return HudVote

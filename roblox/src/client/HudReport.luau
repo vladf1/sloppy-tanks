@@ -3,7 +3,7 @@
 -- BattleReport chooses (crates/web/src/battle_report.rs): the angled banner with the mode
 -- and map, the outcome and its sentence and the score plates; the viewer's round, the
 -- feats, kills beside their tank, stat tiles with the standout lit and highlights; the boards
--- with the MVP and the viewer's row; PLAY AGAIN and BATTLE SETUP.
+-- with the MVP and the viewer's row; PLAY AGAIN and SOLO OPTIONS.
 --
 -- The desktop layout at 1080 points (`RESULTS_WIDTH`), tighter on a short screen like
 -- the original's; Hud scales it to the screen rather than restacking it. Personal bests
@@ -871,7 +871,7 @@ local function actions(
 		parent,
 		Vector2.new(setupLeft, setupTop),
 		Vector2.new(setupWidth, height),
-		"BATTLE SETUP",
+		"SOLO OPTIONS",
 		false,
 		"setup"
 	)
@@ -880,7 +880,7 @@ local function actions(
 	return setupTop + height
 end
 
-function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Report
+function HudReport.build(parent: Instance): Report
 	-- The battle shows through, blurred and darkest at the edges (`dim_backdrop`).
 	local backdrop = create("Frame", {
 		Name = "ReportBackdrop",
@@ -968,8 +968,6 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 			hide()
 			if solo and onSoloSetup then
 				onSoloSetup()
-			else
-				onSetup(team)
 			end
 		end
 		local function present(width: number, height: number)
@@ -1156,7 +1154,7 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 				)
 			)
 
-		-- PLAY AGAIN and BATTLE SETUP.
+		-- PLAY AGAIN and SOLO OPTIONS.
 		local y = bodyTop + body + (if compact then 14 else 22)
 		present(WIDTH, actions(holder, y, false, again, setup) + (if compact then 18 else 24))
 	end
