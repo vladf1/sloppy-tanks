@@ -48,6 +48,46 @@ pub struct MeshData {
 }
 
 impl MeshData {
+    /// Reuse identical corners of a triangle list in place. The written prefix never
+    /// overtakes the input. Keep triangle order and every index range intact for
+    /// culling and the shadow pass. Indexed sources already share their vertices.
+    fn reuse_vertices(&mut self) {
+        // Skip tiny merges where clearing the table would dominate the work.
+        const MIN_CORNERS: usize = 48;
+        const SLOTS: usize = 1024;
+        if self.vertices.len() < MIN_CORNERS
+            || self.indices.len() != self.vertices.len()
+            || !self
+                .indices
+                .iter()
+                .enumerate()
+                .all(|(i, &j)| i == j as usize)
+        {
+            return;
+        }
+
+        // Nearby triangles usually share corners. Remember one candidate per
+        // position hash in 4 KiB, independent of the size of the scenery. A
+        // collision just misses a reuse. Check all 48 bytes, including seams.
+        let mut recent = [u32::MAX; SLOTS];
+        let mut written = 0;
+        for (read, index) in self.indices.iter_mut().enumerate() {
+            let vertex = self.vertices[read];
+            let [x, y, z] = vertex.position.map(f32::to_bits);
+            let hash = (x ^ y.rotate_left(11) ^ z.rotate_left(22)).wrapping_mul(0x9e37_79b9);
+            let slot = &mut recent[(hash >> (u32::BITS - SLOTS.ilog2())) as usize];
+            if *slot == u32::MAX
+                || bytemuck::bytes_of(&self.vertices[*slot as usize]) != bytemuck::bytes_of(&vertex)
+            {
+                self.vertices[written] = vertex;
+                *slot = written as u32;
+                written += 1;
+            }
+            *index = *slot;
+        }
+        self.vertices.truncate(written);
+    }
+
     pub(crate) fn finish(mut self) -> Self {
         self.bounds = Sphere::from_points(self.vertices.iter().map(|v| Vec3::from(v.position)));
         self
@@ -679,6 +719,8 @@ impl<'a, 'b> Builder<'a, 'b> {
                     self.release(pending.source);
                 }
             }
+            // Only ordinary merges. Fixed joints keep disjoint vertex ranges.
+            data.reuse_vertices();
             self.model.meshes.push(data.finish());
             let first = &members[0];
             let mut part = self.part(
@@ -1288,6 +1330,67 @@ mod tests {
     use super::*;
     use glam::{DQuat, DVec3};
     use sloppy_core::scene::{Color, Instance};
+
+    #[test]
+    fn corner_reuse_preserves_the_exact_triangle_stream_and_seams() {
+        let corner = Vertex::default();
+        let vertices = [
+            corner,
+            Vertex {
+                position: [1., 0., 0.],
+                ..corner
+            },
+            Vertex {
+                position: [0., 1., 0.],
+                ..corner
+            },
+            corner,
+            Vertex {
+                normal: [0., 1., 0.],
+                ..corner
+            },
+            Vertex {
+                uv: [0., 1.],
+                ..corner
+            },
+            Vertex {
+                color: [0., 0., 0., 1.],
+                ..corner
+            },
+            Vertex {
+                color: [-0., 0., 0., 0.],
+                ..corner
+            },
+            corner,
+        ]
+        .repeat(12);
+        let mut data = MeshData {
+            indices: (0..vertices.len() as u32).collect(),
+            vertices: vertices.clone(),
+            ..Default::default()
+        };
+        data.reuse_vertices();
+        assert!(data.vertices.len() < vertices.len());
+        assert_eq!(data.indices.len(), vertices.len());
+        for (&i, original) in data.indices.iter().zip(&vertices) {
+            assert_eq!(
+                bytemuck::bytes_of(&data.vertices[i as usize]),
+                bytemuck::bytes_of(original)
+            );
+        }
+    }
+
+    #[test]
+    fn equal_vertex_and_index_counts_do_not_imply_sequential_indices() {
+        let mut data = MeshData {
+            vertices: vec![Vertex::default(); 96],
+            indices: (0..96).rev().collect(),
+            ..Default::default()
+        };
+        let original = data.clone();
+        data.reuse_vertices();
+        assert_eq!(data, original);
+    }
 
     fn quad() -> Arc<Mesh> {
         Arc::new(Mesh {
