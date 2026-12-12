@@ -71,9 +71,4 @@ function Catalog.difficulty(id: string): DifficultyOption?
 	return nil
 end
 
--- The sound volume Settings starts at and marks on its slider, and the step the slider
--- moves in (catalog.rs `DEFAULT_VOLUME`, `SLIDER_STEP`).
-Catalog.DEFAULT_VOLUME = 0.6
-Catalog.SLIDER_STEP = 0.05
-
 return Catalog

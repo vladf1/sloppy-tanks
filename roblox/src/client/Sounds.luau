@@ -6,7 +6,6 @@ local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local SoundService = game:GetService("SoundService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local AudioAssets = require(Shared:WaitForChild("AudioAssets"))
@@ -21,14 +20,6 @@ local last: { [string]: number } = {}
 local VOLUME_SCALE = 2
 local MAX_PLAYING = 24
 local BUILT_IN_EXPLOSION = "rbxasset://sounds/impact_explosion_03.mp3"
-
-local effects = Instance.new("SoundGroup")
-effects.Name = "Effects"
-effects.Parent = SoundService
-
-function Sounds.setVolume(multiplier: number)
-	effects.Volume = multiplier
-end
 
 -- A Sound has no pan control. Place its point source on a semicircle in the
 -- listener's frame, inside the full-volume radius. This holds the planned pan
@@ -58,7 +49,6 @@ local function voice(name: string, id: string): Voice
 	local emitter = Instance.new("Attachment")
 	emitter.Parent = holder
 	local sound = Instance.new("Sound")
-	sound.SoundGroup = effects
 	sound.RollOffMinDistance = PAN_RADIUS * 2
 	sound.Name = name
 	sound.SoundId = id
