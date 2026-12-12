@@ -21,6 +21,7 @@ type Session = {
 	changed: number,
 	finish: string,
 	points: number,
+	firstKO: boolean,
 	ready: boolean,
 	dirty: boolean,
 	saving: boolean,
@@ -30,6 +31,7 @@ local sessions: { [Player]: Session } = {}
 
 local function publish(player: Player, s: Session, status: string)
 	player:SetAttribute("CareerPoints", s.points)
+	player:SetAttribute("FirstKO", s.firstKO)
 	player:SetAttribute("CareerFinish", s.finish)
 	player:SetAttribute("CareerStatus", if store then status else "Studio")
 end
@@ -44,13 +46,14 @@ local function flush(player: Player, s: Session)
 	local failures = 0
 	while s.dirty do
 		s.dirty = false
-		local earned, finish, changed = s.earned, s.finish, s.changed
+		local earned, finish, changed, firstKO = s.earned, s.finish, s.changed, s.firstKO
 		local ok, data = pcall(function()
 			return store:UpdateAsync(s.key, function(old)
-				return Career.merge(old, s.id, earned, finish, changed)
+				return Career.merge(old, s.id, earned, finish, changed, firstKO)
 			end)
 		end)
 		if ok then
+			s.firstKO = s.firstKO or data.firstKO
 			s.points = data.points + (s.earned - earned)
 			if s.changed == changed then
 				s.finish, s.changed = data.finish, data.changed
@@ -97,6 +100,7 @@ local function join(player: Player)
 		changed = 0,
 		points = 0,
 		finish = "Stock",
+		firstKO = false,
 		ready = false,
 		dirty = false,
 		saving = false,
@@ -118,6 +122,7 @@ local function join(player: Player)
 			end
 			if ok then
 				local data = Career.read(raw)
+				s.firstKO = s.firstKO or data.firstKO
 				s.points, s.finish, s.changed = data.points + s.earned, data.finish, data.changed
 				s.ready = true
 				publish(player, s, if s.dirty then "Saving" else "Saved")
@@ -179,6 +184,18 @@ function CareerStore.award(player: Player, amount: number)
 	s.earned += amount
 	s.points += amount
 	queue(player, s)
+end
+
+-- A knockout can precede the initial read. Preserve it during the merge,
+-- but never announce a first while the saved state is unknown.
+function CareerStore.knockout(player: Player): boolean
+	local s = sessions[player]
+	if not s or s.leaving or s.firstKO then
+		return false
+	end
+	s.firstKO = true
+	queue(player, s)
+	return s.ready
 end
 
 function CareerStore.equip(player: Player, id: any)

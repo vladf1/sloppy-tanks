@@ -41,6 +41,7 @@ type Shot = {
 	position: Vector3,
 	velocity: Vector3,
 	damage: number,
+	launch: Vector3, -- Only for the knockout caption, in studs at fire time.
 	bounces: number,
 	pierce: number,
 	age: number,
@@ -91,7 +92,8 @@ function Weapons.blast(
 	damage: number,
 	owner: Tanks.Tank?,
 	weapon: string,
-	ownerLife: number?
+	ownerLife: number?,
+	launch: Vector3?
 )
 	Effect:FireAllClients({
 		kind = "explosion",
@@ -131,7 +133,7 @@ function Weapons.blast(
 				local factor = math.max(Combat.minimumBlastDamageFraction, 1 - distance / radius)
 				local ally = owner and tank ~= owner and tank.team == owner.team
 				if not ally then
-					Tanks.damage(tank, damage * factor, owner, weapon, -flat, ownerLife)
+					Tanks.damage(tank, damage * factor, owner, weapon, -flat, ownerLife, launch)
 					Tanks.push(
 						tank,
 						Contacts.push(flat, factor, Config.Vehicles[tank.vehicle].mass)
@@ -283,6 +285,7 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 			path = if target then { position = position, velocity = velocity, age = 0 } else nil,
 			velocity = velocity,
 			damage = damage,
+			launch = origin,
 			bounces = stats.bounces,
 			pierce = if weapon == "Piercing" then 1 else 0,
 			age = 0,
@@ -387,7 +390,8 @@ local function endShot(index: number, position: Vector3, how: string, radius: nu
 			shot.damage,
 			shot.owner,
 			"Rocket",
-			shot.ownerLife
+			shot.ownerLife,
+			shot.launch
 		)
 	end
 end
@@ -469,7 +473,9 @@ local function hitHull(shot: Shot, hitTank: Tanks.Tank)
 			shot.owner,
 			shot.weapon,
 			-shot.velocity.Unit * M,
-			shot.ownerLife
+			shot.ownerLife,
+			shot.launch,
+			shot.bounces < Config.Weapons[shot.weapon].bounces
 		)
 	end
 end

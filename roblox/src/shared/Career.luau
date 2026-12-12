@@ -64,12 +64,19 @@ end
 -- recent sessions to make a retry safe even after a teleport to another room.
 local RECEIPTS = 16
 export type Receipt = { id: string, earned: number }
-export type Profile = { points: number, finish: string, changed: number, receipts: { Receipt } }
+export type Profile = {
+	firstKO: boolean,
+	points: number,
+	finish: string,
+	changed: number,
+	receipts: { Receipt },
+}
 
 function Career.read(raw: any): Profile
 	local data = if type(raw) == "table" then raw else {}
 	local points = math.max(0, math.floor(tonumber(data.points) or 0))
 	return {
+		firstKO = data.firstKO == true,
 		points = points,
 		finish = if Career.find(data.finish, points) then data.finish else "Stock",
 		changed = tonumber(data.changed) or 0,
@@ -82,9 +89,11 @@ function Career.merge(
 	session: string,
 	earned: number,
 	finish: string,
-	changed: number
+	changed: number,
+	firstKO: boolean?
 ): Profile
 	local data = Career.read(raw)
+	data.firstKO = data.firstKO or firstKO == true
 	local recent: { Receipt } = {}
 	local credited = 0
 	for _, receipt in data.receipts do

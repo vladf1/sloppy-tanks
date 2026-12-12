@@ -8,6 +8,8 @@ local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local CombatRecord = require(Shared.CombatRecord)
+local Arcade = require(Shared.Arcade)
+local CareerStore = require(script.Parent.CareerStore)
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
@@ -888,7 +890,14 @@ local function earnExperience(tank: Tank, amount: number)
 	end
 end
 
-function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: number?)
+function Tanks.kill(
+	victim: Tank,
+	killer: Tank?,
+	weapon: string?,
+	ownerLife: number?,
+	launch: Vector3?,
+	bounced: boolean?
+)
 	if not victim.alive then
 		return
 	end
@@ -906,8 +915,16 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 	victim.respawnAt = if Config.SoloActive then nil else now() + Config.Match.respawnSeconds
 	local position = Tanks.position(victim) or Vector3.zero
 	local multi, streak = 0, 0
+	local feats, firstKO = nil, false
 	if killer and killer ~= victim and killer.team ~= victim.team then
 		killer.kills += 1
+		if killer.player then
+			local metres = if launch
+				then ((position - launch) * Vector3.new(1, 0, 1)).Magnitude / M
+				else nil
+			feats = Arcade.feats(killer.record.revengeTarget == victim.id, bounced == true, metres)
+			firstKO = CareerStore.knockout(killer.player)
+		end
 		local current = CombatRecord.currentLife(killer.alive, killer.life, ownerLife)
 		multi = CombatRecord.kill(
 			killer.record,
@@ -921,12 +938,17 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 		if current then
 			killer.lifeKills += 1
 			streak = killer.lifeKills
+			if killer.player and killer.model then
+				killer.model:SetAttribute("Streak", streak)
+			end
 			killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
 		end
 	end
 	Feed:FireAllClients({
 		killerId = killer and killer.player and killer.player.UserId,
 		victimId = victim.player and victim.player.UserId,
+		feats = feats,
+		firstKO = firstKO or nil,
 		multi = multi,
 		streak = streak,
 		killer = killer and killer.name,
@@ -956,6 +978,7 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 	local model = victim.model
 	Effect:FireAllClients({
 		kind = "tankDeath",
+		creditedTo = if multi > 0 and killer and killer.player then killer.player.UserId else nil,
 		position = position,
 		team = victim.team,
 		model = model,
@@ -990,7 +1013,9 @@ function Tanks.damage(
 	attacker: Tank?,
 	weapon: string?,
 	toSource: Vector3?,
-	ownerLife: number?
+	ownerLife: number?,
+	launch: Vector3?,
+	bounced: boolean?
 ): number
 	if not target.alive or amount <= 0 then
 		return 0
@@ -1045,7 +1070,7 @@ function Tanks.damage(
 		end
 	end
 	if target.hp <= 0 then
-		Tanks.kill(target, attacker, weapon, ownerLife)
+		Tanks.kill(target, attacker, weapon, ownerLife, launch, bounced)
 	else
 		-- damage.rs: a surviving hull hit emits Hurt. Send its X/Z displacement
 		-- to the source at contact, before the client's own tank moves on.
