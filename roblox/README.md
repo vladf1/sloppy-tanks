@@ -150,6 +150,11 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
   when a checked-in one is older than the Rust game (the Roblox data workflow runs it on
   pull requests); `--check --assets` also exports the meshes and textures and fails while
   an uploaded model or image is older than them.
+- The vehicle mesh exporter simplifies the Tanks and Hunters groups after splitting
+  each model into chunks. It targets half the triangles with meshoptimizer's 5 mm
+  absolute error setting, locks borders and rejects changes to chunk bounds. The server
+  model and the upload GLB use the same reduced triangles. After a new export, Studio
+  builds a changed group from the place's mesh bytes until its upload matches again.
 - Uploaded assets: `bun roblox/tools/upload-models.ts` uploads the main maps', tanks' and
   pickups' meshes (`build/models/*.glb`) as Model assets (`assets/models.json`,
   `src/shared/ModelAssets.luau`), and `bun roblox/tools/upload-images.ts` the textures

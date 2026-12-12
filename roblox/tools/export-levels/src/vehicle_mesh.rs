@@ -2,6 +2,10 @@
 //! A moved bound would change how MeshData sizes and places the uploaded MeshPart.
 use meshopt::{SimplifyOptions, simplify_with_attributes_and_locks_decoder};
 
+use crate::{bake::Baked, encode};
+
+// Aim for half the faces. The absolute error setting and the locks can stop us earlier.
+const TARGET_TRIANGLE_DIVISOR: usize = 2;
 const ERROR_METRES: f32 = 0.005;
 // Normals, RGBA, then (for textured parts) UV.
 const WEIGHTS: [f32; 9] = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0, 1.0];
@@ -13,7 +17,8 @@ fn simplify(
     indices: &[u32],
 ) -> Option<Vec<u32>> {
     assert_eq!(positions.len(), attributes.len());
-    if indices.len() < 6 {
+    let target_triangles = indices.len() / 3 / TARGET_TRIANGLE_DIVISOR;
+    if target_triangles == 0 {
         return None;
     }
     let extrema = |list: &[u32]| {
@@ -44,7 +49,7 @@ fn simplify(
         &WEIGHTS[..if textured { 9 } else { 7 }],
         size_of::<[f32; 9]>(),
         &locks,
-        indices.len() / 6 * 3,
+        target_triangles * 3,
         ERROR_METRES,
         SimplifyOptions::LockBorder | SimplifyOptions::ErrorAbsolute,
         None,
@@ -60,8 +65,6 @@ fn simplify(
     }
     Some(result)
 }
-
-use crate::{bake::Baked, encode};
 
 pub fn encode(mesh: &Baked) -> Vec<u8> {
     let bytes = encode::encode(mesh);
@@ -86,6 +89,8 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
     ) else {
         return bytes;
     };
+    // Every source corner welded to the same index packs to the same bytes on the
+    // original grid. Reuse one of those corners and drop the now-unused table entries.
     let mut source = vec![0; chunk.positions.len()];
     for (&corner, &original) in chunk.indices.iter().zip(&mesh.indices) {
         source[corner as usize] = original;
