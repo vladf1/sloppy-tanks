@@ -13,6 +13,14 @@ local function check(canvas, button, size)
 	local top = canvas.AbsolutePosition - viewport.AbsolutePosition
 	local garage, first = canvas.GARAGE, canvas.Stock
 	local scale = canvas.UIScale.Scale
+	local board = canvas.LEADERBOARDS
+	assert(
+		board.AbsolutePosition.X - garage.AbsolutePosition.X - garage.AbsoluteSize.X
+			>= 11 * scale - 1,
+		"leaderboard spacing"
+	)
+	assert(board:FindFirstChildOfClass("TextLabel").TextFits, "leaderboards clipped")
+	assert(garage:FindFirstChildOfClass("TextLabel").TextFits, "garage clipped")
 	local function gap(a, b)
 		return b.AbsolutePosition.Y - a.AbsolutePosition.Y - a.AbsoluteSize.Y
 	end

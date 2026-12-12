@@ -85,10 +85,27 @@ on the results screen.
 Paint covers the track guards so the team turret stays recognizable. In Cockpit,
 your flag stays out of your sightline while other players can still see it.
 
-Published servers save points, first knockout and equipped cosmetics per account in
+### Leaderboards and personal bests
+
+Open **Leaderboards** beside **Garage** on the ballot or in **Next Tank**.
+The global top ten ranks players by lifetime points, most KOs in one Team Battle,
+or longest KO streak in one Team Battle life. Your own scores stay visible
+outside the top ten. The first eligible result sets your baseline. Beat it and
+the podium calls out your new KO, streak or damage record in gold.
+
+Personal bests use the same participation rules as career points on standard
+maps. Solo Assault compares completed runs on the same map and difficulty.
+The leaderboard screen also shows your best solo KO count and survival time
+across all runs. Existing points count when you next join. Match records start
+with your first eligible round after the update.
+
+Published servers save points, personal bests, first knockout and equipped cosmetics per account in
 `SloppyTanksCareer_v1`. The server validates unlocks and merges each visit's
 earnings with `UpdateAsync`. Recent visit IDs prevent duplicate credits on a
-retry during a transfer. Studio uses temporary profiles even with API access
+retry during a transfer. Confirmed totals feed the ordered stores
+`SloppyTanksPoints_v1`, `SloppyTanksKOs_v1` and `SloppyTanksStreak_v1`. Each
+server caches requested boards for a minute and retries missed writes on the
+next visit. Studio shows local players and uses temporary profiles even with API access
 enabled. A separate production experience will have its own data store.
 
 ### Controls
@@ -250,6 +267,5 @@ Each new visit gets a fresh `ReservedServerId`. Replays reuse that instance.
 Returning to Team Battle uses normal matchmaking. A local Studio
 file with one tester switches modes in place so both paths work without publishing.
 Roblox simulates the motion of drums, dragon's teeth and steel hedgehogs with its own
-physics solver, so their final positions can differ. Personal bests reset when you leave
-the server. On devices that cannot allocate an editable image, a dot shows the
+physics solver, so their final positions can differ. On devices that cannot allocate an editable image, a dot shows the
 incoming damage direction.

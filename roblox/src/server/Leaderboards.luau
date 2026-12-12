@@ -54,6 +54,9 @@ local function include(rows: { Row }, entry: Row)
 	for _, row in rows do
 		if row.userId == entry.userId then
 			row.score = math.max(row.score, entry.score)
+			if row.name == "" then
+				row.name = entry.name
+			end
 			return
 		end
 	end
@@ -87,7 +90,8 @@ local function write(name: string, userId: number, score: number, indexed: { [st
 		return
 	end
 	local board = boards[name]
-	if board and board.rows then
+	if board then
+		board.rows = board.rows or {}
 		local player = Players:GetPlayerByUserId(userId)
 		include(
 			board.rows,

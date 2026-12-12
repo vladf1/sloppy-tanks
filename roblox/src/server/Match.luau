@@ -446,9 +446,9 @@ local function awardCareer(rows, winner, endedEarly)
 				if Config.SoloActive then Config.Solo.time - timeLeft else nil,
 				endedEarly == true
 			)
-			rows[index].earned = earned
-			rows[index].reason = reason
 			local row = rows[index]
+			row.earned = earned
+			row.reason = reason
 			local solo = Config.SoloActive
 			local mode = if solo
 				then "Solo|" .. currentId .. "|" .. Config.BotDifficulty

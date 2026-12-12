@@ -62,6 +62,20 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 	local accent = if not mine then K.TEXT_LABEL elseif won then K.GOLD else K.hex(0xff7482)
 	local w = if tall then 540 else 970
 	local careerY = if #medals == 0 then 435 elseif tall then 451 + #medals * 122 else 554
+	local records = {}
+	if mine and mine.records then
+		if mine.records.kills then
+			table.insert(records, mine.kills .. " KOs")
+		end
+		if mine.records.bestLife then
+			table.insert(records, mine.bestSpree .. " STREAK")
+		end
+		if mine.records.damage then
+			table.insert(records, mine.damage .. " DAMAGE")
+		end
+	end
+	local recordHeight = if #records > 0 then 54 else 0
+	careerY += recordHeight
 	local h = careerY + (if mine then HudCareer.RESULT_HEIGHT else 0) + 36
 	if won then
 		confetti(parent)
@@ -172,12 +186,29 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 		)
 		else "JOINING NEXT BATTLE"
 	UI.text(root, personal, 0, 368, w, 52, if tall then 21 else 25, K.WHITE, true, true)
+	if #records > 0 then
+		local ribbon = K.rect(root, 0, 423, w, 42, K.hex(0x503413), 1, 12)
+		ribbon.Name = "PersonalBest"
+		K.stroke(K.GOLD, 1.5).Parent = ribbon
+		UI.text(
+			ribbon,
+			"NEW BEST    /    " .. table.concat(records, "    +    "),
+			6,
+			0,
+			w - 12,
+			42,
+			if tall then 17 else 22,
+			K.GOLD,
+			true,
+			true
+		)
+	end
 	local tileWidth = if tall or #medals == 1 then math.min(w, 530) else (w - 18) / 2
 	for index, medal in medals do
 		local x = if tall or #medals == 1
 			then (w - tileWidth) / 2
 			else (index - 1) * (tileWidth + 18)
-		local y = if tall then 451 + (index - 1) * 122 else 439
+		local y = recordHeight + (if tall then 451 + (index - 1) * 122 else 439)
 		local tile = K.rect(root, x, y, tileWidth, 97, K.hex(0x153254), 1, 12)
 		UI.portrait(tile, medal.row.userId, 17, 16, 65, K.TEXT_LABEL)
 		UI.text(tile, medal.title, 101, 9, tileWidth - 112, 40, 26, K.GOLD, true)

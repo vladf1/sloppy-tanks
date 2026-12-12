@@ -179,7 +179,7 @@ local function leave(player: Player)
 		return
 	end
 	s.leaving = true
-	-- If loading failed, merge only earned points. No default selection
+	-- If loading failed, merge earned points and records. No default selection
 	-- can overwrite a saved finish (its change time is zero).
 	s.ready = true
 	if not s.saving then

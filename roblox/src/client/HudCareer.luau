@@ -11,6 +11,7 @@ local UI = require(script.Parent.RoundUI)
 
 local player = Players.LocalPlayer
 local Garage = require(script.Parent.HudGarage)
+local Leaders = require(script.Parent.HudLeaders)
 local HudCareer = {}
 local hex = K.hex
 local function watch(root: Frame, update: () -> ())
@@ -86,22 +87,29 @@ function HudCareer.collection(
 	end)
 	local title = entry:FindFirstChildOfClass("TextLabel") :: TextLabel
 	K.setTextSize(title, if compact then 16 else 18)
-	local goal = UI.text(
-		root,
-		"",
-		w - 236,
-		y,
-		236,
-		ENTRY_HEIGHT,
-		if compact then 16 else 18,
-		K.TEXT_LABEL,
-		true
-	)
-	goal.TextXAlignment = Enum.TextXAlignment.Right
 	local gap = if compact then 12 else 18
-	local left = entryWidth + gap
-	local fill =
-		progress(root, left, y + (ENTRY_HEIGHT - 10) / 2, w - left - (if compact then 200 else 250))
+	local boardWidth = if compact then 132 else 176
+	local leaders = UI.action(
+		root,
+		"LEADERBOARDS",
+		entryWidth + gap,
+		y,
+		boardWidth,
+		ENTRY_HEIGHT,
+		false,
+		function()
+			Leaders.open(root)
+		end
+	)
+	K.setTextSize(
+		leaders:FindFirstChildOfClass("TextLabel") :: TextLabel,
+		if compact then 15 else 18
+	)
+	local left = entryWidth + boardWidth + 2 * gap
+	local goal =
+		UI.text(root, "", left, y - 2, w - left, 29, if compact then 14 else 18, K.TEXT_LABEL, true)
+	goal.TextXAlignment = Enum.TextXAlignment.Right
+	local fill = progress(root, left, y + ENTRY_HEIGHT - 10, w - left)
 	local width = (w - gap * (#Career.finishes - 1)) / #Career.finishes
 	local refresh = {}
 	for i, item in Career.finishes do

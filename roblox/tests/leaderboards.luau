@@ -129,7 +129,10 @@ return function(test, _, root)
 			local boards, env = harness(false)
 			local profile = {
 				points = 45,
-				bests = { Team = { kills = 8, bestLife = 4 }, ["Solo|Quarry|Easy"] = { kills = 55 } },
+				bests = {
+					Team = { kills = 8, bestLife = 4 },
+					["Solo|Quarry|Easy"] = { kills = 55 },
+				},
 			}
 			local indexed = {}
 			env.failures = 1
