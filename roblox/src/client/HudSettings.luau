@@ -369,7 +369,7 @@ function HudSettings.build(parent: Instance): Settings
 		TextColor3 = HudKit.TEXT_DIM,
 		TextTransparency = 0.3,
 		TextXAlignment = Enum.TextXAlignment.Right,
-		Text = string.format("Roblox · place v%d", game.PlaceVersion),
+		Text = string.format("place v%d", game.PlaceVersion),
 		Parent = content,
 	})
 
