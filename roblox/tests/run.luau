@@ -81,6 +81,9 @@ require("./solo")(test, shared)
 require("./hunter")(test, shared)
 require("./navigation")(test, shared)
 require("./cover_motion")(test, shared, ROOT)
+require("./tree_fall")(test, shared)
+require("./timber")(test, shared)
+require("./house_frame")(test, shared)
 require("./tow")(test, shared)
 require("./deployment")(test, shared)
 
@@ -456,7 +459,7 @@ local function meshGroups(): { string }
 	if fs.isDir(MESHES) and fs.isDir(MESH_BYTES) then
 		for _, file in fs.readDir(MESHES) do
 			local name = string.match(file, "^(.+)%.luau$")
-			if name and not string.match(name, "^Ruins_") then
+			if name and not string.match(name, "^Ruins_") and not string.match(name, "^Frame_") then
 				table.insert(names, name)
 			end
 		end
@@ -648,6 +651,24 @@ test("every house's bodies and ruin name their own mesh chunks once", function()
 				continue
 			end
 			houses += 1
+			if not house.tower then
+				local frame = load(`{MESHES}/Frame_{mapId}_{coverId}.luau`)
+				local solver = shared("HouseFrame")
+				local fallen = solver.falls(frame, house.bodies, {})
+				check(not next(fallen), `{mapId} {coverId}: intact house stands`)
+				local roof = {}
+				for i, body in house.bodies do
+					if body.sheet then
+						roof[i] = true
+					end
+				end
+				local loose = solver.falls(frame, house.bodies, roof)
+				for i, body in house.bodies do
+					if body.brick then
+						check(loose[i] == true, `{mapId} {coverId}: unbraced masonry releases`)
+					end
+				end
+			end
 			table.clear(used)
 			for b, body in house.bodies do
 				check(#body.chunks > 0, `{mapId} cover {coverId} body {b} has chunks`)

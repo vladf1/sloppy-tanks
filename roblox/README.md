@@ -140,7 +140,8 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
 - Lint: `selene src` and `stylua --check src tests` (from `roblox/`).
 - Levels, rules and meshes: `bun roblox/tools/export-levels.ts` regenerates
   `src/shared/LevelData.luau`, `NeighborhoodData.luau`, `WaterData.luau`, `GameData.luau`,
-  the mesh indexes and `build/meshes/` from `crates/core` and `crates/render` (a
+  the mesh indexes, house support graphs (`src/meshes/Frame_*.luau`) and
+  `build/meshes/` from `crates/core` and `crates/render` (a
   standalone exporter crate in `tools/export-levels/`) after a layout, a rule or a model
   changes; then sync again. `--check` writes nothing and exits 1, naming each module,
   when a checked-in one is older than the Rust game (the Roblox data workflow runs it on

@@ -2024,7 +2024,7 @@ fn one_wall_run(shift: f64) -> (Simulation, usize) {
 }
 
 /// The critics' one-wall run levels the cottage, and 25 s on its ruin is not a bare pad:
-/// the chimney's stack stands (nothing is nailed to it), corner posts' feet and stubs of
+/// the unbraced stack is down, but corner posts' feet and stubs of
 /// wall stand where the walls tipped off them, and no resting piece wore them down.
 #[test]
 fn a_cottage_levelled_by_the_one_wall_run_leaves_a_ruin_standing() {
@@ -2043,8 +2043,8 @@ fn a_cottage_levelled_by_the_one_wall_run_leaves_a_ruin_standing() {
             })
             .count();
         assert!(
-            standing(CHIMNEY_STACK),
-            "shift {shift}: the chimney's stack is down"
+            !standing(CHIMNEY_STACK),
+            "shift {shift}: the chimney's stack stands without its roof"
         );
         assert!(feet >= 1, "shift {shift}: no corner post's foot stands");
         assert!(

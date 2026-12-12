@@ -240,7 +240,7 @@ pub fn fell_cottage(s: &mut Simulation, house: usize) {
 }
 
 /// A point of levelled cottage `house`'s ground a tank can drive onto: its middle, moved
-/// a metre and a half away from the chimney's stack that stands in the ruin.
+/// a metre and a half away from the chimney stack's footprint.
 pub fn open_ruin_ground(s: &Simulation, house: usize) -> Vec2 {
     let c = &s.covers[house];
     let layout = &c.structure.as_ref().expect("a cottage").layout;

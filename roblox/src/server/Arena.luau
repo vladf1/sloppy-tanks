@@ -82,6 +82,8 @@ local function setupCollisionGroups()
 			"Cover",
 			"Rubble",
 			"Landing",
+			"RoofSheet",
+			"FloorStrip",
 			"Footing",
 			"Stump",
 			"Toppling",
@@ -107,6 +109,14 @@ local function setupCollisionGroups()
 	for _, other in { "Tanks", "Rubble", "Landing" } do
 		PhysicsService:CollisionGroupSetCollidable("Landing", other, false)
 	end
+	-- A roof lands on the fallen floor. Keep neighbouring sheets and
+	-- adjacent strips non-colliding where their cut edges overlap.
+	for _, group in { "RoofSheet", "FloorStrip" } do
+		for _, other in { group, "Tanks", "Rubble", "Landing", "Toppling", "Stump" } do
+			PhysicsService:CollisionGroupSetCollidable(group, other, false)
+		end
+	end
+	PhysicsService:CollisionGroupSetCollidable("FloorStrip", "Cover", false)
 	-- A timber wall's fallen members meet tanks, the ground, standing cover and each
 	-- other, as the original's structure debris does (data.rs `group::STRUCTURE_DEBRIS`);
 	-- one just knocked out passes through what stands round it until clear of it
@@ -1086,8 +1096,12 @@ local function fallHouse(cover: CoverState, from: Vector3)
 	local model = cover.model
 	local drawn = {}
 	for _, child in model:GetDescendants() do
-		if child:IsA("MeshPart") and child.Transparency < 1 then
-			table.insert(drawn, child)
+		if child:IsA("MeshPart") then
+			-- A single lethal hit can arrive before reveal. Keep staged
+			-- bodies in the model until collapse takes ownership of them.
+			if child.Transparency < 1 then
+				table.insert(drawn, child)
+			end
 		elseif child:IsA("BasePart") then
 			child:Destroy()
 		end
@@ -1368,13 +1382,24 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 	end
 	if cover.def.kind == "House" then
 		-- The blow shows on it: the walls nearest it break out as its hit points go.
-		HouseCollapse.strike(
-			Arena.map.id,
-			cover,
-			from,
-			1 - cover.hp / cover.def.hp,
-			Arena.debrisFolder
-		)
+		-- Preserve the triggering hit's credit when mesh loading defers the collapse.
+		local function level()
+			cover.hp = 0
+			destroy(cover, from, cause)
+		end
+		if
+			HouseCollapse.strike(
+				Arena.map.id,
+				cover,
+				from,
+				1 - cover.hp / cover.def.hp,
+				Arena.debrisFolder,
+				level
+			)
+		then
+			level()
+		end
+		return not cover.alive
 	elseif
 		cover.def.kind == "Tree"
 		and Arena.debrisFolder

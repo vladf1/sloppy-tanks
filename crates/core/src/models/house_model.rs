@@ -5942,7 +5942,7 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
 
 /// A brick stack rising from the floor up through the attic and the roof with a
 /// corbelled top, a concrete cap, lead flashing at the roof and a clay pot; some
-/// cottages strap a TV aerial to it. A ruin keeps the stack under the roof standing.
+/// cottages strap a TV aerial to it. The roof braces the stack until it breaks away.
 fn chimney(kit: &mut Kit<Surface>, design: &HouseDesign, roof: &Roof) {
     let flue = design.flue();
     let (cx, cz) = (flue.x, flue.z);

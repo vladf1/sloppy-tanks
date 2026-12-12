@@ -12,6 +12,7 @@ local TweenService = game:GetService("TweenService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local PerfTier = require(Shared.PerfTier)
+local TimberChips = require(Shared.TimberChips)
 
 local M = Config.M
 
@@ -83,6 +84,7 @@ local BRICK: Kind = {
 }
 
 type Chip = {
+	wood: TimberChips.Chip?,
 	part: BasePart,
 	born: number,
 	lies: number,
@@ -109,6 +111,23 @@ end
 local function fade(chip: Chip)
 	local part = chip.part
 	if not part.Parent then
+		return
+	end
+	if chip.wood then
+		-- Excess over the budget drops immediately. A naturally expired
+		-- chip sinks and shrinks over wood_chips.rs SHRINK seconds.
+		if clock - chip.born < chip.lies then
+			part:Destroy()
+		else
+			local shrink = TimberChips.SHRINK
+			TweenService:Create(part, TweenInfo.new(shrink, Enum.EasingStyle.Linear), {
+				Size = Vector3.one * 0.001,
+				CFrame = part.CFrame - Vector3.yAxis * (part.CFrame.Y - TimberChips.CLEARANCE),
+			}):Play()
+			task.delay(shrink, function()
+				part:Destroy()
+			end)
+		end
 		return
 	end
 	part.Anchored = true
@@ -186,6 +205,61 @@ end
 
 local function turned(): CFrame
 	return CFrame.Angles(math.random() * 6.28, math.random() * 6.28, math.random() * 6.28)
+end
+
+-- The web game's flying slivers use lighter gravity than the wall itself
+-- and meet only the ground. They share the other chips' per-device cap.
+local cosmetic = Random.new()
+local function roll(): number
+	return cosmetic:NextNumber()
+end
+local WEDGE = CFrame.Angles(0, math.pi / 2, 0)
+local function placeWood(part: BasePart, wood: TimberChips.Chip)
+	local pose = CFrame.new(wood.position) * wood.rotation
+	part.CFrame = if wood.board then pose else pose * WEDGE
+end
+
+function Chips.timber(event: TimberChips.Event)
+	-- A debris hit carries no direction. As in splinter_face, pick one
+	-- face for the whole spray so the long slivers fly off together.
+	if event.face and not event.from then
+		local yaw = roll() * math.pi * 2
+		event = table.clone(event)
+		event.from = event.position + Vector3.new(math.cos(yaw), 0, math.sin(yaw))
+	end
+	local tier = PerfTier.current()
+	local count =
+		math.max(1, math.round(TimberChips.count(event, roll) * tier.maxChips / BASE_MAX_CHIPS))
+	for i = 1, count do
+		local wood = TimberChips.make(event, i, roll)
+		local part = Instance.new("Part")
+		part.Name = "TimberChip"
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanTouch = false
+		part.CanQuery = false
+		part.Material = Enum.Material.Wood
+		part.Color = wood.color
+		if wood.board then
+			part.Size = wood.size
+		else
+			part.Shape = Enum.PartType.Wedge
+			part.Size = Vector3.new(wood.size.Z, wood.size.Y, wood.size.X)
+		end
+		part.CastShadow = tier.chipShadows and wood.size.X > 0.5 * M
+		placeWood(part, wood)
+		part.Parent = holder()
+		table.insert(lying, {
+			part = part,
+			wood = wood,
+			born = clock,
+			lies = LIE + roll() * LIE_SPREAD,
+			settled = false,
+			still = 0,
+			nudges = 0,
+		})
+	end
+	trim()
 end
 
 -- Throws the chips of one shatter.
@@ -327,6 +401,13 @@ local function onRubble(part: BasePart): boolean
 end
 
 local function step(dt: number)
+	if #lying == 0 then
+		return
+	end
+	local match = ReplicatedStorage:FindFirstChild("Match")
+	if match and match:GetAttribute("Paused") then
+		return
+	end
 	clock += dt
 	local kept = 0
 	for _, chip in lying do
@@ -339,7 +420,13 @@ local function step(dt: number)
 			fade(chip)
 			continue
 		end
-		if not chip.settled and age > 0.4 then
+		if chip.wood and not chip.settled then
+			chip.settled = TimberChips.step(chip.wood, dt, roll)
+			placeWood(part, chip.wood)
+			if chip.settled then
+				chip.born = clock
+			end
+		elseif not chip.settled and age > 0.4 then
 			if part.AssemblyLinearVelocity.Magnitude < 0.15 * M then
 				chip.still += dt
 			else

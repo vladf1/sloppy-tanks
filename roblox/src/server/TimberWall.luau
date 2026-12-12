@@ -31,6 +31,7 @@ local Config = require(Shared.Config)
 local GameData = require(Shared.GameData)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
+local TimberMotion = require(Shared.TimberMotion)
 
 local FallenPieces = require(script.Parent.FallenPieces)
 local MapVisuals = require(script.Parent.MapVisuals)
@@ -71,22 +72,14 @@ local DISLODGE_CLEAR = 0.3
 local SLUMP_SPEED = 0.6
 local SLUMP_TIP = 0.6
 local BLAST_THROW = 2.5
--- structure_physics.rs LOOSE_THROW_OUT, LOOSE_THROW_UP, LOOSE_REACH, LOOSE_CORE_SHARE,
--- LOOSE_CORE_MAX, LOOSE_THROW_DAMAGE, LOOSE_THROW_MOST: how a blast throws the members
--- lying about (m/s out and up for a standard shell's burst), how much further than its
--- reach on what stands, the core where it throws them whole, and the damage that
--- throws them that hard (more, up to LOOSE_THROW_MOST times as hard).
-local LOOSE_THROW_OUT = 1.6
-local LOOSE_THROW_UP = 2.4
+-- structure_physics.rs: how much further a blast reaches on fallen
+-- members, the core where it breaks them, and the damage that throws
+-- them as hard as a standard shell (more, up to LOOSE_THROW_MOST times).
 local LOOSE_REACH = 1.8
 local LOOSE_CORE_SHARE = 0.35
 local LOOSE_CORE_MAX = 1.0
 local LOOSE_THROW_DAMAGE = 25
 local LOOSE_THROW_MOST = 1.8
--- A blast throws only what has landed (structure_physics.rs `throw_structure_debris`):
--- the port's stand-in, a piece this long down and falling slower than this (m/s).
-local LANDED_AFTER = 0.3
-local LANDED_FALL = 1.5
 -- structure_physics.rs SHRINK: a falling member's box sits this far (m) inside its
 -- faces, clear of the members it stood against.
 local SHRINK = 0.03
@@ -139,7 +132,9 @@ export type Context = {
 
 local walls: { [Model]: Wall } = setmetatable({}, { __mode = "k" }) :: any
 -- The members lying about, for blasts to throw.
-local lying: { { piece: FallenPieces.Fallen, box: BasePart } } = {}
+type Lying =
+	{ beam: boolean, piece: FallenPieces.Fallen, box: BasePart, motion: TimberMotion.Motion }
+local lying: { Lying } = {}
 
 -- Builds a wall's members (Arena's builder for Timber): one box per member, which tanks
 -- and shells meet and which stands in for its drawn piece until the meshes are ready.
@@ -226,6 +221,9 @@ local function wallOf(cover: any): Wall?
 		end
 	end
 	walls[model] = wall
+	model.Destroying:Once(function()
+		walls[model] = nil
+	end)
 	return wall
 end
 
@@ -406,13 +404,63 @@ local function tearStump(wall: Wall, index: number)
 	end
 end
 
+-- A board leaning on a post can stay there. Test that only once the
+-- long axis is near upright and the solver is about to let the piece rest.
+local function propped(box: BasePart, model: Model): boolean
+	if not model.Parent then
+		return false
+	end
+	overlap.FilterDescendantsInstances = { model }
+	local size = box.Size + Vector3.one * 2 * SHRINK * M
+	for _, part in workspace:GetPartBoundsInBox(box.CFrame, size, overlap) do
+		if part.CanCollide then
+			return true
+		end
+	end
+	return false
+end
+
+local function watch(model: Model, beam: boolean, motion: TimberMotion.Motion)
+	return function(piece: FallenPieces.Fallen, age: number)
+		local dt = age - motion.previousAge
+		motion.previousAge = age
+		local box = piece.root
+		if box.Anchored then
+			return
+		end
+		local velocity = box.AssemblyLinearVelocity
+		local spin = box.AssemblyAngularVelocity
+		local axis = if beam then box.CFrame.RightVector else box.CFrame.UpVector
+		local tip = if TimberMotion.tipping(motion, axis, velocity.Magnitude)
+				and not propped(box, model)
+			then axis
+			else nil
+		local move, turn = TimberMotion.step(motion, dt, velocity, spin, tip)
+		if tip then
+			piece.window = nil
+		end
+		if move ~= velocity then
+			box.AssemblyLinearVelocity = move
+		end
+		if turn ~= spin then
+			box.AssemblyAngularVelocity = turn
+		end
+	end
+end
+
+local function wake(entry: Lying, velocity: Vector3)
+	local piece = entry.piece
+	TimberMotion.wake(entry.motion, velocity, FallenPieces.now() - piece.fellAt)
+	FallenPieces.wake(piece, velocity)
+end
+
 -- Member `index` comes down whole: knocked out from a blow at `from` (a beam), torn
 -- loose by a blast there, or giving way with nothing to stand on.
 local function fall(wall: Wall, index: number, from: Vector3?, loose: boolean, context: Context)
 	local member = wall.members[index]
 	local box = member.box
 	local center = box.Position
-	local middle = wall.model:GetPivot().Position
+	local middle = Vector3.new(wall.cover.def.x, 0, wall.cover.def.z) * M
 	local carried = drawn(wall, "m" .. (index - 1))
 	if member.kind == "Post" then
 		-- The whole post standing on its stump goes; the post as it snapped falls, and
@@ -451,7 +499,9 @@ local function fall(wall: Wall, index: number, from: Vector3?, loose: boolean, c
 		spin = if member.kind == "Post" then UP:Cross(out) * SLUMP_TIP else Vector3.zero
 	end
 	FallenPieces.makeRoom(1, context.budget)
+	local motion = TimberMotion.start(velocity * M)
 	local piece = FallenPieces.drop({
+		watch = watch(wall.model, member.kind == "Beam", motion),
 		parts = { box },
 		carried = carried,
 		folder = context.debris,
@@ -466,14 +516,17 @@ local function fall(wall: Wall, index: number, from: Vector3?, loose: boolean, c
 	if dislodged then
 		settleThrough(box, wall.model)
 	end
-	table.insert(lying, { piece = piece, box = box })
+	local entry = { beam = member.kind == "Beam", piece = piece, box = box, motion = motion }
+	table.insert(lying, entry)
+	box.Destroying:Once(function()
+		local found = table.find(lying, entry)
+		if found then
+			table.remove(lying, found)
+		end
+	end)
 end
 
--- A member broken where it stands: it splinters away from `from`, and what it was drawn
--- as goes (a stump left standing shows its torn top).
-local function splinter(wall: Wall, index: number, from: Vector3?)
-	local member = wall.members[index]
-	local box = member.box
+local function splinters(box: BasePart, from: Vector3?)
 	Effect:FireAllClients({
 		kind = "shatter",
 		position = box.Position,
@@ -482,6 +535,14 @@ local function splinter(wall: Wall, index: number, from: Vector3?)
 		cover = "Timber",
 		color = box.Color,
 	})
+end
+
+-- A member broken where it stands: it splinters away from `from`, and what it was drawn
+-- as goes (a stump left standing shows its torn top).
+local function splinter(wall: Wall, index: number, from: Vector3?)
+	local member = wall.members[index]
+	local box = member.box
+	splinters(box, from)
 	destroyAll(drawn(wall, "m" .. (index - 1)))
 	destroyAll(drawn(wall, "w" .. (index - 1)))
 	local partner = member.partner and wall.members[member.partner]
@@ -608,6 +669,7 @@ function TimberWall.strike(
 end
 
 export type Blast = {
+	shell: boolean?,
 	-- Its pressure, how far (m) it reaches over standing members, `core` (m) when it
 	-- spreads (whole out to there, then as the inverse square) rather than falling off
 	-- evenly, the reach (m) inside which it splinters what it breaks, and how hard it
@@ -627,12 +689,25 @@ end
 -- A burst of a shell (HE_BLAST_RADIUS, its damage, falling off evenly).
 function TimberWall.shellBurst(damage: number): Blast
 	return {
+		shell = true,
 		pressure = damage,
 		reach = STRUCTURE.heBlastRadius,
 		core = nil,
 		shatter = STRUCTURE.blastCore,
 		throw = TimberWall.looseThrow(damage),
 	}
+end
+
+-- Returns true if the member splintered, clearing this path.
+local function strikeLoose(entry: Lying, point: Vector3, direct: boolean, strength: number): boolean
+	local push = TimberMotion.kick(entry.beam, direct, flat(entry.box.Position - point), strength)
+	if push then
+		wake(entry, entry.box.AssemblyLinearVelocity + push)
+		return false
+	end
+	splinters(entry.box, point)
+	destroyAll(entry.piece.parts)
+	return true
 end
 
 -- The members lying about within the blast's wider reach thrown up and out from it
@@ -643,33 +718,19 @@ local function throwLying(point: Vector3, reach: number, strength: number)
 	end
 	local far = reach * LOOSE_REACH
 	local core = math.clamp(far * LOOSE_CORE_SHARE, STRUCTURE.blastCore, LOOSE_CORE_MAX)
-	local kept = 0
-	for _, entry in lying do
+	-- Destroying a post can remove its entry during this pass.
+	for i = #lying, 1, -1 do
+		local entry = lying[i]
 		local piece = entry.piece
 		if piece.clearing or not entry.box.Parent then
-			continue
+			table.remove(lying, i)
+		elseif piece.rested or entry.motion.landed ~= nil then
+			local away = gap(entry.box, point)
+			if away < far then
+				local share = if away < core then 1 else 1 - away / far
+				strikeLoose(entry, point, away < core, strength * share)
+			end
 		end
-		kept += 1
-		lying[kept] = entry
-		local landed = piece.rested
-			or (
-				FallenPieces.now() - piece.fellAt >= LANDED_AFTER
-				and math.abs(piece.root.AssemblyLinearVelocity.Y) < LANDED_FALL * M
-			)
-		local away = gap(entry.box, point)
-		if landed and away < far then
-			local share = if away < core then 1 else 1 - away / far
-			local out = flat(entry.box.Position - point)
-			local push = Vector3.new(
-				out.X * LOOSE_THROW_OUT,
-				LOOSE_THROW_UP,
-				out.Z * LOOSE_THROW_OUT
-			) * strength * share
-			FallenPieces.wake(piece, piece.root.AssemblyLinearVelocity + push * M)
-		end
-	end
-	for i = #lying, kept + 1, -1 do
-		lying[i] = nil
 	end
 end
 
@@ -719,24 +780,45 @@ function TimberWall.lyingInPath(from: Vector3, travel: Vector3): RaycastResult?
 	return workspace:Blockcast(facing, size, travel, lyingParams)
 end
 
--- A lying member `instance` met by an armour-piercing round of `damage` at `point`
--- (studs): it throws the member, which stops it (projectiles.rs's structure debris
--- contact, `break_loose_body`: wood only knocked aside still lies in the shell's path).
--- Another round bursts on it (the arena's `timberBurst`), and a rocket goes off.
-function TimberWall.throwLying(instance: Instance, damage: number, point: Vector3)
+-- projectiles.rs Contact::Debris sends a timber impact even if the
+-- member survives whole. Only the actual contact throws face splinters.
+function TimberWall.impact(instance: Instance, point: Vector3)
+	local entry = lyingEntry(instance)
+	if entry then
+		Effect:FireAllClients({
+			kind = "shatter",
+			cover = "Timber",
+			position = point,
+			color = entry.box.Color,
+			face = true,
+			size = DISLODGED_DUST,
+		})
+	end
+end
+
+-- A piercing round flies on through a shattered post, but a fallen
+-- beam stops it and takes a shove (projectiles.rs Contact::Debris).
+function TimberWall.pierceLying(instance: Instance, damage: number, point: Vector3): boolean
 	local entry = lyingEntry(instance)
 	if not entry then
-		return
+		return false
 	end
-	local throw = TimberWall.looseThrow(damage) * PIERCING_THROW
-	local out = flat(entry.box.Position - point)
-	local push = Vector3.new(out.X * LOOSE_THROW_OUT, LOOSE_THROW_UP, out.Z * LOOSE_THROW_OUT)
-	FallenPieces.wake(entry.piece, entry.piece.root.AssemblyLinearVelocity + push * throw * M)
+	return strikeLoose(entry, point, true, TimberWall.looseThrow(damage) * PIERCING_THROW)
 end
 
 -- A blast at `point` (studs) on the timber walls among `covers` and the members lying
 -- about (structure_physics.rs `structure_blast_with`).
 function TimberWall.blast(covers: { any }, point: Vector3, blast: Blast, context: Context)
+	-- projectiles.rs burst_at: the burst is visible at the end of the
+	-- fuse, or on the fallen timber. Other blasts already have a visual.
+	if blast.shell then
+		Effect:FireAllClients({
+			kind = "explosion",
+			position = point,
+			radius = blast.reach * M,
+			cover = "Timber",
+		})
+	end
 	throwLying(point, blast.reach, blast.throw)
 	for _, cover in covers do
 		local def = cover.def

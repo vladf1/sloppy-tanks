@@ -1137,6 +1137,19 @@ impl Simulation {
         for fall in layout.falls_after(&gone, &loose, way) {
             self.remove_parts(cover, &fall.parts);
             left = left.union(&fall.parts);
+            // The frame tearing loose crushes the stack at its footing. Dropping
+            // a second full-height collider through the floors lifts the falling
+            // roof. A direct strike still knocks the stack free to land as bricks.
+            if fall.parts.iter().all(|index| {
+                let part = &layout.parts[index];
+                part.grounded && part.material.breaking == Breaking::Bricks && !loose.contains(index)
+            }) {
+                for index in fall.parts.iter() {
+                    let at = layout.to_world(layout.parts[index].mass_center);
+                    self.brick_burst(cover, &layout, index, Point3::new(at.x + x, at.y, at.z + z));
+                }
+                continue;
+            }
             let blast = fall
                 .parts
                 .iter()
@@ -1382,20 +1395,24 @@ impl Simulation {
         let fragment = self.fragments.remove(index);
         let body = &self.world.bodies[fragment.body];
         let at = from_vector(body.center_of_mass());
-        let mut event = SimEvent::at(SimEventType::Shatter, at.x, at.z);
-        event.height = Some(at.y);
-        event.size = Some(BRICKS_SIZE);
         if let Some(debris) = fragment.structure
             && let Some(layout) = self.covers[debris.cover].structure.as_ref().map(|state| state.layout.clone())
         {
-            let cover = &self.covers[debris.cover];
             let part = debris.parts.iter().next().unwrap_or(0);
-            event.color = Some(part_paint(cover, &layout, part));
-            event.cover_kind = Some(cover.kind);
-            event.id = Some(cover.id);
+            self.brick_burst(debris.cover, &layout, part, at);
         }
-        self.events.push(event);
         self.remove_body(fragment.body);
+    }
+
+    fn brick_burst(&mut self, cover: usize, layout: &Structure, part: usize, at: Point3) {
+        let cover = &self.covers[cover];
+        let mut event = SimEvent::at(SimEventType::Shatter, at.x, at.z);
+        event.height = Some(at.y);
+        event.size = Some(BRICKS_SIZE);
+        event.color = Some(part_paint(cover, layout, part));
+        event.cover_kind = Some(cover.kind);
+        event.id = Some(cover.id);
+        self.events.push(event);
     }
 
     /// Split fallen body `index` into `bodies`, each a body of its own moving as it was:
@@ -1925,14 +1942,23 @@ pub fn settle_structure_debris(simulation: &mut Simulation) {
         // A lone part rests once it has had time to fall, not while it is still
         // starting to tip.
         let can_rest = debris.landed || (debris.parts.len() == 1 && age > REST_AFTER);
-        let mut just_rested = false;
-        if !debris.rested && (can_rest || age > REST_AFTER) && debris.wedged.is_none() {
+        // A floor and its roof may catch on a single wall. Once the frame
+        // has stopped, let it break at the joint instead of levering the
+        // roof up as it settles. Lone pieces still get time to tip.
+        let caught = !can_rest && !layout.debris.firm_only
+            && debris.parts.len() > 1
+            && debris.parts.iter().any(|index| layout.part(index).upright)
+            && debris.parts.iter().any(|index| !layout.part(index).upright);
+        if !debris.rested && (caught || can_rest || age > REST_AFTER) && debris.wedged.is_none() {
             let still = body.linvel().length() < REST_SPEED && body.angvel().length() < REST_SPIN;
             match (still, debris.still_since) {
                 (false, _) => debris.still_since = None,
                 (true, None) => debris.still_since = Some(elapsed),
                 _ => {}
             }
+        }
+        let mut just_rested = false;
+        if !debris.rested && (can_rest || age > REST_AFTER) && debris.wedged.is_none() {
             // A window opens where it is, and opens again wherever it has got to once it
             // has moved or turned too far since.
             let (at, turn) = (body.center_of_mass(), *body.rotation());

@@ -574,6 +574,15 @@ end
 -- A panel of a house broken out by a blow: its chips flung from the hole (Chips), a
 -- spray of splinters and a puff of plaster dust where it was.
 function handlers.shatter(event)
+	if event.cover == "Timber" then
+		Chips.timber(event)
+		-- A hit on a fallen member already plays the impact. Save the
+		-- wood break for timber actually torn out of a standing wall.
+		if not event.face then
+			Sounds.play("wood-break", event.position)
+		end
+		return
+	end
 	Chips.shatter(event)
 	local color = event.color or DUST_COLOR
 	burst(event.position, {

@@ -12,6 +12,7 @@ local TankModel = require(Shared.TankModel)
 local Tow = require(Shared.Tow)
 
 local Arena = require(script.Parent.Arena)
+local HouseCollapse = require(script.Parent.HouseCollapse)
 local MovableCover = require(script.Parent.MovableCover)
 local Tanks = require(script.Parent.Tanks)
 local TimberWall = require(script.Parent.TimberWall)
@@ -415,17 +416,16 @@ local function strikeTimber(
 	return "stop", burst
 end
 
--- A round meeting a timber wall's fallen member lying in its path (`lying`, a cast of
--- its low reach): a rocket goes off where it ends, an armour-piercing round knocks the
--- member aside and stops, and the rest burst on it. Returns where the round ended.
-local function strikeLying(shot: Shot, lying: RaycastResult): Vector3
+-- Returns whether the shot flew on through a shattered post.
+local function strikeLying(shot: Shot, lying: RaycastResult): boolean
 	local point = lying.Position
+	TimberWall.impact(lying.Instance, point)
 	if shot.weapon == "Piercing" then
-		TimberWall.throwLying(lying.Instance, shot.damage, point)
+		return TimberWall.pierceLying(lying.Instance, shot.damage, point)
 	elseif shot.weapon ~= "Rocket" then
 		Arena.timberBurst(point, shot.damage, shot)
 	end
-	return point
+	return false
 end
 
 -- Resolve one contact. Returns "stop", "bounce" or "pass", and where a stopped round
@@ -519,6 +519,10 @@ local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
 	end
 	-- A fallen house's stubs of wall stop a shell, as the original's do.
 	if result.Instance:GetAttribute("Ruin") then
+		local house = HouseCollapse.breakSill(result.Instance, result.Position)
+		if house and Arena.onFootprintChanged then
+			Arena.onFootprintChanged(house)
+		end
 		return "stop"
 	end
 	return "pass"
@@ -684,7 +688,15 @@ local function stepShot(index: number, dt: number): boolean
 		-- A timber wall's fallen member lying under the shell's path, if it comes first.
 		local lying = TimberWall.lyingInPath(shot.position, travel)
 		if lying and (not result or lying.Distance < result.Distance) then
-			endShot(index, strikeLying(shot, lying), "hit")
+			if strikeLying(shot, lying) then
+				-- The broken member is gone. Keep the shell on its own
+				-- line, above the low cast's point on the post.
+				local fraction = lying.Distance / travel.Magnitude
+				shot.position += travel * fraction
+				remaining *= 1 - fraction
+				continue
+			end
+			endShot(index, lying.Position, "hit")
 			return false
 		end
 		if not result then
