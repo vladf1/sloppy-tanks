@@ -54,6 +54,17 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(post == thrown * 0.5, "a distant blast should toss the post")
 	end)
 
+	test("a later burst reaches landed panels and throws heavier groups less", function()
+		local reach, core = motion.radii(2, 0.5)
+		assert(reach == 3.6 and core == 1)
+		local _, small = motion.radii(0.4, 0.5)
+		assert(small == 0.5)
+		local out = v(-1, 0, 0)
+		local single = motion.throw(out, 1, 1)
+		assert(single.X < 0 and single.Y > 0)
+		assert(motion.throw(out, 1, 4) == single * 0.5)
+	end)
+
 	local function roll()
 		return 0.5
 	end

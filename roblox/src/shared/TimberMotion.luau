@@ -11,6 +11,19 @@ local LANDED_SETTLE, SETTLE_AFTER, CREEP_AFTER = 0.8, 2, 1.6
 local LAY_AFTER, LAY_SLOWER, LAY_RATE = 1, 0.5 * M, 2.5
 local ON_END, LAID_STICK = 0.7, 0.35
 local LOOSE_THROW_OUT, LOOSE_THROW_UP = 1.6, 2.4
+local LOOSE_REACH, LOOSE_CORE_SHARE, LOOSE_CORE_MAX = 1.8, 0.35, 1
+
+-- Both timber beams and fallen cottage panels use throw_structure_debris.
+function TimberMotion.radii(reach: number, minimum: number): (number, number)
+	local far = reach * LOOSE_REACH
+	return far, math.clamp(far * LOOSE_CORE_SHARE, minimum, LOOSE_CORE_MAX)
+end
+
+function TimberMotion.throw(out: Vector3, strength: number, parts: number): Vector3
+	return Vector3.new(out.X * LOOSE_THROW_OUT, LOOSE_THROW_UP, out.Z * LOOSE_THROW_OUT)
+		* (strength / math.sqrt(parts))
+		* M
+end
 
 export type Motion = {
 	previous: Vector3,
@@ -38,9 +51,7 @@ function TimberMotion.kick(beam: boolean, direct: boolean, out: Vector3, strengt
 	if direct and not beam then
 		return nil
 	end
-	return Vector3.new(out.X * LOOSE_THROW_OUT, LOOSE_THROW_UP, out.Z * LOOSE_THROW_OUT)
-		* strength
-		* M
+	return TimberMotion.throw(out, strength, 1)
 end
 
 -- In Roblox the solver owns contact, so turn a slow upright member with

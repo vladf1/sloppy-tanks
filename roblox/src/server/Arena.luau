@@ -1356,7 +1356,9 @@ end
 -- A shell of `damage` bursting at `point` among the timber walls (HE_BLAST_RADIUS).
 function Arena.timberBurst(point: Vector3, damage: number, cause: any)
 	if Arena.debrisFolder then
-		TimberWall.blast(Arena.covers, point, TimberWall.shellBurst(damage), timberContext(cause))
+		local blast = TimberWall.shellBurst(damage)
+		HouseCollapse.blast(point, blast.reach, blast.throw)
+		TimberWall.blast(Arena.covers, point, blast, timberContext(cause))
 	end
 end
 
@@ -1456,6 +1458,7 @@ function Arena.blastBuildings(position: Vector3, weapon: string, amount: number,
 		else nil
 	if blast and Arena.debrisFolder then
 		local at = Vector3.new(position.X, structure.blastHeight * M, position.Z)
+		HouseCollapse.blast(at, blast.reach, blast.throw)
 		TimberWall.blast(Arena.covers, at, blast, timberContext(cause))
 	end
 	for _, cover in Arena.covers do

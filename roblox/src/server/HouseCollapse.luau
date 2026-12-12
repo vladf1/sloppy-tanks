@@ -16,6 +16,8 @@ local HouseFall = require(script.Parent.HouseFall)
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local HouseFrame = require(Shared.HouseFrame)
+local TimberMotion = require(Shared.TimberMotion)
+local GameData = require(Shared.GameData)
 local MeshData = require(Shared.MeshData)
 local Net = require(Shared.Net)
 local FallenPieces = require(script.Parent.FallenPieces)
@@ -311,6 +313,38 @@ local function breakUpRoof(parts: { BasePart })
 	})
 end
 
+-- A later burst breaks a panel at its core and throws the surrounding
+-- pieces. Keep the original cleanup clock and the level's own debris cap.
+function HouseCollapse.blast(point: Vector3, reach: number, strength: number)
+	if reach <= 0 or strength <= 0 then
+		return
+	end
+	local far, core = TimberMotion.radii(reach, GameData.structure.blastCore)
+	for piece in HouseFall.landed do
+		local root = piece.root
+		if piece.clearing or not root.Parent then
+			HouseFall.landed[piece] = nil
+			continue
+		end
+		local gap = far
+		for _, part in piece.parts do
+			gap = math.min(gap, gapTo(part, point) / M)
+		end
+		if gap < core and piece.breakUp and not piece.kept then
+			FallenPieces.clear(piece)
+			HouseFall.landed[piece] = nil
+		elseif gap < far then
+			local out = (root.AssemblyCenterOfMass - point) * Vector3.new(1, 0, 1)
+			local push = TimberMotion.throw(
+				if out.Magnitude > 1e-5 then out.Unit else Vector3.zero,
+				strength * (1 - gap / far),
+				#piece.parts
+			)
+			FallenPieces.wake(piece, root.AssemblyLinearVelocity + push)
+		end
+	end
+end
+
 export type Options = {
 	mapId: string,
 	cover: any, -- Arena.CoverState
@@ -450,9 +484,12 @@ local function release(
 				elseif floor then "FloorStrip"
 				else "Rubble",
 			breakUp = if slope or floor then breakUpRoof else nil,
-			watch = if coarse or retire
-				then HouseFall.settle
-				else HouseFall.watch(runs, hinge, state.structure.landingSpeed, budget),
+			watch = HouseFall.watch(
+				if coarse then { parts } else runs,
+				hinge,
+				state.structure.landingSpeed,
+				budget
+			),
 		})
 	end
 	return falling

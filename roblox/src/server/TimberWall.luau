@@ -75,9 +75,6 @@ local BLAST_THROW = 2.5
 -- structure_physics.rs: how much further a blast reaches on fallen
 -- members, the core where it breaks them, and the damage that throws
 -- them as hard as a standard shell (more, up to LOOSE_THROW_MOST times).
-local LOOSE_REACH = 1.8
-local LOOSE_CORE_SHARE = 0.35
-local LOOSE_CORE_MAX = 1.0
 local LOOSE_THROW_DAMAGE = 25
 local LOOSE_THROW_MOST = 1.8
 -- structure_physics.rs SHRINK: a falling member's box sits this far (m) inside its
@@ -716,8 +713,7 @@ local function throwLying(point: Vector3, reach: number, strength: number)
 	if reach <= 0 or strength <= 0 then
 		return
 	end
-	local far = reach * LOOSE_REACH
-	local core = math.clamp(far * LOOSE_CORE_SHARE, STRUCTURE.blastCore, LOOSE_CORE_MAX)
+	local far, core = TimberMotion.radii(reach, STRUCTURE.blastCore)
 	-- Destroying a post can remove its entry during this pass.
 	for i = #lying, 1, -1 do
 		local entry = lying[i]

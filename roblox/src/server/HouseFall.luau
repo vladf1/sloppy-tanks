@@ -6,6 +6,9 @@ local Config = require(ReplicatedStorage.Shared.Config)
 local FallenPieces = require(script.Parent.FallenPieces)
 local M = Config.M
 local HouseFall = {}
+-- The bounded FallenPieces list owns these. Register only on landing,
+-- so the blast that opens the wall never kicks its falling roof twice.
+HouseFall.landed = setmetatable({}, { __mode = "k" }) :: { [FallenPieces.Fallen]: boolean }
 
 -- Match the web solver's angular inheritance, opening crease and safety
 -- release for a section hung up on the remains (structure_physics.rs).
@@ -59,12 +62,13 @@ local function split(
 	local v = root.AssemblyLinearVelocity
 	local w = root.AssemblyAngularVelocity
 	local group = root.CollisionGroup
+	HouseFall.landed[piece] = nil
 	FallenPieces.forget(piece)
 	for i, parts in runs do
 		clearWelds(parts)
 		local spin = w * LANDING_SPIN + axis * (if i % 2 == 0 then CREASE_SPIN else -CREASE_SPIN)
 		local at = parts[1].Position
-		FallenPieces.drop({
+		local loose = FallenPieces.drop({
 			parts = parts,
 			folder = folder,
 			group = group,
@@ -75,6 +79,7 @@ local function split(
 			breakUp = piece.breakUp,
 			watch = HouseFall.settle,
 		})
+		HouseFall.landed[loose] = true
 	end
 end
 
@@ -154,9 +159,6 @@ function HouseFall.watch(
 	landingSpeed: number,
 	budget: number
 )
-	if #runs == 1 then
-		return HouseFall.settle
-	end
 	local previous: Vector3? = nil
 	local stillSince: number? = nil
 	return function(piece: FallenPieces.Fallen, age: number)
@@ -172,7 +174,10 @@ function HouseFall.watch(
 		end
 		if landed or (stillSince and age - stillSince >= REST_HOLD) then
 			piece.watch = HouseFall.settle
-			task.defer(split, piece, age, runs, axis, budget)
+			HouseFall.landed[piece] = true
+			if #runs > 1 and not piece.kept then
+				task.defer(split, piece, age, runs, axis, budget)
+			end
 		else
 			HouseFall.settle(piece, age)
 		end
