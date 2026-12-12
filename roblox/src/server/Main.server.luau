@@ -204,7 +204,7 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	end
 	local kind = command.kind
 	if kind == "finish" then
-		CareerStore.equip(player, command.finish)
+		CareerStore.equip(player, command.finish, command.slot)
 		return
 	elseif kind == "arrival" or kind == "deploy" or kind == "readySolo" then
 		Deployment.request(player, command)

@@ -1,6 +1,58 @@
 --!strict
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local career = shared("Career")
+	test("garage previews progress across independent slots and reject invalid equips", function()
+		for _, slot in career.slots do
+			for _, item in career.catalog[slot] do
+				assert(career.item(slot, item.id, item.cost) == item)
+				assert(not career.item(slot, item.id, item.cost - 1))
+			end
+		end
+		for _, points in { 0, 25, 50, 75, 100, 175, 200, 250, 350, 400 } do
+			local slot, item = career.nextUnlock(points)
+			assert(item.cost > points and career.item(slot, item.id, item.cost) == item)
+			for _, category in career.slots do
+				for _, other in career.catalog[category] do
+					assert(other.cost <= points or other.cost >= item.cost)
+				end
+			end
+		end
+		assert(not career.nextUnlock(500))
+		assert(not career.item("Paint", "Solar", 500))
+		assert(not career.item("bad", "Stock", 500))
+	end)
+	test("concurrent visits merge each cosmetic independently and validate old saves", function()
+		local a = career.merge(
+			nil,
+			"one",
+			75,
+			"Solar",
+			2,
+			false,
+			{ Paint = { id = "Arctic", changed = 5 } }
+		)
+		local b = career.merge(
+			a,
+			"two",
+			0,
+			"Stock",
+			1,
+			false,
+			{ Flag = { id = "Wave", changed = 3 }, Paint = { id = "Rally", changed = 4 } }
+		)
+		assert(b.finish == "Solar" and b.gear.Paint.id == "Arctic" and b.gear.Flag.id == "Wave")
+		local c = career.merge(
+			b,
+			"three",
+			0,
+			"Stock",
+			0,
+			false,
+			{ Paint = { id = "Lava", changed = 9 }, Flag = { id = "Royal", changed = 9 } }
+		)
+		assert(c.gear.Paint.id == "Arctic" and c.gear.Flag.id == "Wave")
+		assert(career.read({ gear = { Paint = { id = "Lava" } } }).gear.Paint.id == "Stock")
+	end)
 	test("one active game unlocks Solar, wins and medals accelerate the next finish", function()
 		assert(career.reward(false, true, 2, nil, false) == 0)
 		assert(career.reward(true, false, 0, nil, false) == 25)

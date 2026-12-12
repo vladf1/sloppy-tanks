@@ -15,6 +15,7 @@ local SAVE_DELAY = 3
 local RETRY_SECONDS = 5
 local MAX_CLOSE_ATTEMPTS = 3
 type Session = {
+	gear: Career.Gear,
 	id: string,
 	key: string,
 	earned: number,
@@ -32,6 +33,9 @@ local sessions: { [Player]: Session } = {}
 local function publish(player: Player, s: Session, status: string)
 	player:SetAttribute("CareerPoints", s.points)
 	player:SetAttribute("FirstKO", s.firstKO)
+	for slot, choice in s.gear do
+		player:SetAttribute(Career.fields[slot], choice.id)
+	end
 	player:SetAttribute("CareerFinish", s.finish)
 	player:SetAttribute("CareerStatus", if store then status else "Studio")
 end
@@ -47,14 +51,20 @@ local function flush(player: Player, s: Session)
 	while s.dirty do
 		s.dirty = false
 		local earned, finish, changed, firstKO = s.earned, s.finish, s.changed, s.firstKO
+		local gear = table.clone(s.gear)
 		local ok, data = pcall(function()
 			return store:UpdateAsync(s.key, function(old)
-				return Career.merge(old, s.id, earned, finish, changed, firstKO)
+				return Career.merge(old, s.id, earned, finish, changed, firstKO, gear)
 			end)
 		end)
 		if ok then
 			s.firstKO = s.firstKO or data.firstKO
 			s.points = data.points + (s.earned - earned)
+			for slot, choice in data.gear do
+				if s.gear[slot] == gear[slot] then
+					s.gear[slot] = choice
+				end
+			end
 			if s.changed == changed then
 				s.finish, s.changed = data.finish, data.changed
 			end
@@ -94,6 +104,7 @@ local function join(player: Player)
 		return
 	end
 	local s: Session = {
+		gear = Career.read(nil).gear,
 		id = HttpService:GenerateGUID(false),
 		key = "player-" .. player.UserId,
 		earned = 0,
@@ -122,6 +133,7 @@ local function join(player: Player)
 			end
 			if ok then
 				local data = Career.read(raw)
+				s.gear = data.gear
 				s.firstKO = s.firstKO or data.firstKO
 				s.points, s.finish, s.changed = data.points + s.earned, data.finish, data.changed
 				s.ready = true
@@ -198,13 +210,32 @@ function CareerStore.knockout(player: Player): boolean
 	return s.ready
 end
 
-function CareerStore.equip(player: Player, id: any)
+function CareerStore.equip(player: Player, id: any, category: any?)
 	local s = sessions[player]
-	if not s or not s.ready or s.leaving or s.finish == id or not Career.find(id, s.points) then
+	local slot = if category == nil then "Trail" else category
+	if
+		not s
+		or not s.ready
+		or s.leaving
+		or type(slot) ~= "string"
+		or not Career.item(slot, id, s.points)
+	then
 		return
 	end
-	s.finish = id
-	s.changed = math.max(s.changed + 1, DateTime.now().UnixTimestampMillis)
+	local now = DateTime.now().UnixTimestampMillis
+	if slot == "Trail" then
+		if s.finish == id then
+			return
+		end
+		s.finish = id
+		s.changed = math.max(s.changed + 1, now)
+	else
+		local old = s.gear[slot]
+		if old.id == id then
+			return
+		end
+		s.gear[slot] = { id = id, changed = math.max(old.changed + 1, now) }
+	end
 	queue(player, s)
 end
 

@@ -4,11 +4,39 @@
 local Career = {}
 
 Career.finishes = {
-	{ id = "Stock", name = "Stock", cost = 0, from = 0x7794b0, to = 0x374f70 },
-	{ id = "Solar", name = "Solar Flare", cost = 25, from = 0xffec63, to = 0xff6022 },
-	{ id = "Mint", name = "Mint Rush", cost = 100, from = 0x96ffb8, to = 0x00cfed },
-	{ id = "Nova", name = "Supernova", cost = 250, from = 0xff81ed, to = 0x8445ff },
-	{ id = "Prism", name = "Prism", cost = 500, from = 0x64faff, to = 0xff67b4 },
+	{ id = "Stock", rarity = "Common", name = "Stock", cost = 0, from = 0x7794b0, to = 0x374f70 },
+	{
+		id = "Solar",
+		rarity = "Common",
+		name = "Solar Flare",
+		cost = 25,
+		from = 0xffec63,
+		to = 0xff6022,
+	},
+	{
+		id = "Mint",
+		rarity = "Rare",
+		name = "Mint Rush",
+		cost = 100,
+		from = 0x96ffb8,
+		to = 0x00cfed,
+	},
+	{
+		id = "Nova",
+		rarity = "Epic",
+		name = "Supernova",
+		cost = 250,
+		from = 0xff81ed,
+		to = 0x8445ff,
+	},
+	{
+		id = "Prism",
+		rarity = "Legendary",
+		name = "Prism",
+		cost = 500,
+		from = 0x64faff,
+		to = 0xff67b4,
+	},
 }
 export type Finish = typeof(Career.finishes[1])
 local PLAY = 25
@@ -16,13 +44,110 @@ local VICTORY = 15
 local MEDAL = 5
 local SOLO_MIN_SECONDS = 60
 
-function Career.find(id: any, points: number): Finish?
-	for _, item in Career.finishes do
-		if item.id == id and points >= item.cost then
-			return item
+-- Each slot is independent. A player can try a new look on the first visit.
+Career.catalog = {
+	Paint = {
+		{
+			id = "Stock",
+			name = "Team Issue",
+			rarity = "Common",
+			cost = 0,
+			from = 0x83caff,
+			to = 0x275aab,
+		},
+		{
+			id = "Rally",
+			name = "Pit Crew",
+			rarity = "Common",
+			cost = 0,
+			from = 0xffed97,
+			to = 0x20263c,
+		},
+		{
+			id = "Arctic",
+			name = "Arctic Camo",
+			rarity = "Rare",
+			cost = 50,
+			from = 0xc3fbff,
+			to = 0x387abc,
+		},
+		{
+			id = "Orchid",
+			name = "Neon Tiger",
+			rarity = "Epic",
+			cost = 175,
+			from = 0xff8cdc,
+			to = 0x6d25bb,
+		},
+		{
+			id = "Lava",
+			name = "Molten Core",
+			rarity = "Legendary",
+			cost = 400,
+			from = 0xffc13f,
+			to = 0xe93619,
+		},
+	},
+	Trail = Career.finishes,
+	Flag = {
+		{ id = "Stock", name = "No Flag", rarity = "Common", cost = 0, from = 0x7794b0, to = 0x374f70 },
+		{
+			id = "Checkers",
+			name = "Checkered",
+			rarity = "Common",
+			cost = 0,
+			from = 0xffffff,
+			to = 0x17243b,
+		},
+		{ id = "Wave", name = "High Tide", rarity = "Rare", cost = 75, from = 0x73ffdb, to = 0x1653bd },
+		{
+			id = "Comet",
+			name = "Nightfall",
+			rarity = "Epic",
+			cost = 200,
+			from = 0xfc93ff,
+			to = 0x552b9a,
+		},
+		{
+			id = "Royal",
+			name = "Gold Rush",
+			rarity = "Legendary",
+			cost = 350,
+			from = 0xffe265,
+			to = 0x492849,
+		},
+	},
+} :: { [string]: { Finish } }
+Career.slots = { "Paint", "Trail", "Flag" }
+Career.fields =
+	{ Paint = "CareerPaint", Trail = "CareerFinish", Flag = "CareerFlag" } :: { [string]: string }
+
+function Career.item(slot: string, id: any, points: number): Finish?
+	local items = Career.catalog[slot]
+	if items then
+		for _, item in items do
+			if item.id == id and points >= item.cost then
+				return item
+			end
 		end
 	end
 	return nil
+end
+
+function Career.find(id: any, points: number): Finish?
+	return Career.item("Trail", id, points)
+end
+
+function Career.nextUnlock(points: number): (string?, Finish?)
+	local slot: string?, target: Finish? = nil, nil
+	for _, category in Career.slots do
+		for _, item in Career.catalog[category] do
+			if item.cost > points and (not target or item.cost < target.cost) then
+				slot, target = category, item
+			end
+		end
+	end
+	return slot, target
 end
 
 function Career.nextFinish(points: number): Finish?
@@ -64,7 +189,24 @@ end
 -- recent sessions to make a retry safe even after a teleport to another room.
 local RECEIPTS = 16
 export type Receipt = { id: string, earned: number }
+export type Gear = { [string]: { id: string, changed: number } }
+-- The original trail stays in finish/changed for profiles saved before the garage.
+-- Keep separate clocks so equipping paint cannot undo a flag from another visit.
+local function readGear(raw: any, points: number): Gear
+	local selections: Gear = {}
+	for _, slot in { "Paint", "Flag" } do
+		local choice = if type(raw) == "table" then raw[slot] else nil
+		if type(choice) == "table" and Career.item(slot, choice.id, points) then
+			selections[slot] = { id = choice.id, changed = tonumber(choice.changed) or 0 }
+		else
+			selections[slot] = { id = "Stock", changed = 0 }
+		end
+	end
+	return selections
+end
+
 export type Profile = {
+	gear: Gear,
 	firstKO: boolean,
 	points: number,
 	finish: string,
@@ -76,6 +218,7 @@ function Career.read(raw: any): Profile
 	local data = if type(raw) == "table" then raw else {}
 	local points = math.max(0, math.floor(tonumber(data.points) or 0))
 	return {
+		gear = readGear(data.gear, points),
 		firstKO = data.firstKO == true,
 		points = points,
 		finish = if Career.find(data.finish, points) then data.finish else "Stock",
@@ -90,7 +233,8 @@ function Career.merge(
 	earned: number,
 	finish: string,
 	changed: number,
-	firstKO: boolean?
+	firstKO: boolean?,
+	gear: Gear?
 ): Profile
 	local data = Career.read(raw)
 	data.firstKO = data.firstKO or firstKO == true
@@ -108,6 +252,13 @@ function Career.merge(
 	data.receipts = recent
 	if changed > data.changed and Career.find(finish, data.points) then
 		data.finish, data.changed = finish, changed
+	end
+	if gear then
+		for slot, choice in readGear(gear, data.points) do
+			if choice.changed > data.gear[slot].changed then
+				data.gear[slot] = choice
+			end
+		end
 	end
 	return data
 end
