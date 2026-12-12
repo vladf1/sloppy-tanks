@@ -10,6 +10,7 @@ local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
 
 local player = Players.LocalPlayer
+local Garage = require(script.Parent.HudGarage)
 local HudCareer = {}
 local hex = K.hex
 local function watch(root: Frame, update: () -> ())
@@ -65,23 +66,32 @@ end
 -- A compact garage remains available between rounds, even if the player
 -- missed an unlock on the six-second result screen.
 HudCareer.HEIGHT = 132
-function HudCareer.collection(root: Frame, y: number, w: number)
+function HudCareer.collection(
+	root: Frame,
+	y: number,
+	w: number,
+	vehicle: () -> string,
+	team: number
+)
 	local compact = w < 640
-	local title = UI.text(
+	local entry = UI.action(
 		root,
-		"",
+		"GARAGE",
 		0,
-		y,
-		if compact then 184 else 235,
-		32,
-		if compact then 18 else 21,
-		K.GOLD,
-		true
+		y - 4,
+		if compact then 172 else 216,
+		38,
+		true,
+		function()
+			Garage.open(root, vehicle(), team)
+		end
 	)
+	local title = entry:FindFirstChildOfClass("TextLabel") :: TextLabel
+	K.setTextSize(title, if compact then 16 else 18)
 	local goal =
 		UI.text(root, "", w - 236, y, 236, 32, if compact then 16 else 18, K.TEXT_LABEL, true)
 	goal.TextXAlignment = Enum.TextXAlignment.Right
-	local left = if compact then 171 else 230
+	local left = if compact then 184 else 230
 	local fill = progress(root, left, y + 12, w - left - (if compact then 200 else 250))
 	local gap = if compact then 7 else 13
 	local width = (w - gap * (#Career.finishes - 1)) / #Career.finishes
@@ -142,7 +152,7 @@ function HudCareer.collection(root: Frame, y: number, w: number)
 	watch(root, function()
 		local points = player:GetAttribute("CareerPoints") or 0
 		local nextItem = Career.nextFinish(points)
-		title.Text = "TRAILS    /    " .. points .. " PTS"
+		title.Text = "GARAGE    /    " .. points .. " PTS"
 		goal.Text = if points == 0
 			then "1 BATTLE  /  SOLAR FLARE"
 			elseif nextItem then (nextItem.cost - points) .. " TO " .. string.upper(

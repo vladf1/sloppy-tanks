@@ -429,7 +429,14 @@ local function updateRounds(match: Instance)
 			if vote then
 				vote.update(ballot)
 			else
-				vote = HudVote.build(rounds, ballot, tall, openSolo)
+				vote = HudVote.build(
+					rounds,
+					ballot,
+					tall,
+					openSolo,
+					wanted or "Balanced",
+					ownTeam(nil) or 1
+				)
 			end
 		end
 		if vote then

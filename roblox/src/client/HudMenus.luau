@@ -311,7 +311,9 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 		local selected = current or "Balanced"
 		local root =
 			UI.canvas(shade, "PickTank", 772, (if options then 570 else 391) + HudCareer.HEIGHT)
-		HudCareer.collection(root, if options then 564 else 385, 772)
+		HudCareer.collection(root, if options then 564 else 385, 772, function()
+			return selected
+		end, team)
 		page = root
 		UI.text(
 			root,

@@ -1,0 +1,298 @@
+--!strict
+-- Previewing a locked item is local. Only an explicit equip asks the server
+-- to change the player's look. Voting continues behind this screen.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GuiService = game:GetService("GuiService")
+local Shared = ReplicatedStorage.Shared
+local Career = require(Shared.Career)
+local Config = require(Shared.Config)
+local Net = require(Shared.Net)
+local K = require(script.Parent.HudKit)
+local UI = require(script.Parent.RoundUI)
+local Stage = require(script.Parent.GarageStage)
+local Sounds = require(script.Parent.Sounds)
+local player = Players.LocalPlayer
+local hex = K.hex
+local Garage = {}
+local rarity = {
+	Common = K.TEXT_DIM,
+	Rare = hex(0x5fdcff),
+	Epic = hex(0xe59bff),
+	Legendary = K.GOLD,
+} :: { [string]: Color3 }
+local headings = { Paint = "PAINT", Trail = "TRAILS", Flag = "FLAGS" } :: { [string]: string }
+
+local function swatch(box: Frame, slot: string, item: Career.Finish)
+	box:ClearAllChildren()
+	K.corner(7).Parent = box
+	local a, b = hex(item.from), hex(item.to)
+	box.BackgroundColor3 = b
+	if item.id == "Stock" then
+		K.hgradient({ { 0, a }, { 1, b } }).Parent = box
+		K.rect(box, 18, 21, 28, 4, K.WHITE, 0.9, 2)
+	elseif slot == "Flag" then
+		K.rect(box, 13, 7, 3, 32, K.WHITE)
+		K.rect(box, 16, 8, 34, 20, a)
+		if item.id == "Checkers" then
+			for i = 0, 2 do
+				K.rect(box, 16 + i * 11, 8 + i % 2 * 10, 11, 10, b)
+			end
+		else
+			K.rect(box, 16, 16, 34, 4, b)
+		end
+	elseif slot == "Trail" then
+		box.BackgroundColor3 = K.INK_1
+		for i = 0, 1 do
+			local stripe = K.rect(box, 7 + 7 * i, 13 + 11 * i, 42, 6, K.WHITE, 1, 3)
+			K.hgradient({ { 0, b }, { 1, a } }).Parent = stripe
+		end
+	elseif item.id == "Arctic" then
+		for i = 0, 2 do
+			K.rect(box, 6 + 17 * i, 8 + 10 * (i % 2), 18, 19, a)
+			K.rect(box, 10 + 17 * i, 18 - 8 * (i % 2), 11, 14, hex(0x7aaad6))
+		end
+	else
+		for i = 0, 2 do
+			K.rect(box, 12 + 16 * i, 7, 8, 32, a).Rotation = if item.id == "Lava"
+					and i == 1
+				then -24
+				else 24
+		end
+	end
+end
+
+local function equipped(slot: string): string
+	return player:GetAttribute(Career.fields[slot]) or "Stock"
+end
+
+function Garage.open(owner: Frame, vehicle: string, team: number)
+	local parent = owner.Parent :: Frame
+	if not owner.Visible or not parent or parent:FindFirstChild("CustomGarage") then
+		return
+	end
+	local previous = GuiService.SelectedObject
+	owner.Visible = false
+	local shade = K.create("Frame", {
+		Name = "CustomGarage",
+		Active = true,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = K.WHITE,
+		Parent = parent,
+	}, { K.vgradient({ { 0, hex(0x142e50) }, { 1, hex(0x050e1e) } }) })
+	local tall = parent.AbsoluteSize.Y > parent.AbsoluteSize.X
+	local w, h = if tall then 550 else 1050, if tall then 967 else 620
+	local root = UI.canvas(shade, "Showroom", w, h)
+	local slot = "Paint"
+	local selected = equipped(slot)
+	local index = table.find(Config.VehicleOrder, vehicle) or 2
+	local connections = {}
+	local function close()
+		if not shade.Parent then
+			return
+		end
+		shade:Destroy()
+		owner.Visible = true
+		if previous and previous.Parent then
+			GuiService.SelectedObject = previous
+		end
+	end
+	table.insert(
+		connections,
+		owner.Destroying:Connect(function()
+			shade:Destroy()
+		end)
+	)
+	shade.Destroying:Once(function()
+		for _, connection in connections do
+			connection:Disconnect()
+		end
+	end)
+	local back = UI.action(root, "BACK", 0, 3, 116, 54, false, close)
+	if previous then
+		GuiService.SelectedObject = back
+	end
+	UI.text(root, "GARAGE", 137, -3, w - 314, 65, if tall then 36 else 46, K.WHITE, true)
+	local pointsLabel = UI.text(root, "", w - 175, 5, 175, 48, 26, K.GOLD, true)
+	pointsLabel.TextXAlignment = Enum.TextXAlignment.Right
+	local stageW, stageH = if tall then w else 579, if tall then 310 else 408
+	local stage = K.rect(root, 0, 76, stageW, stageH, K.WHITE, 1, 17)
+	stage.Name = "Display"
+	K.vgradient({ { 0, hex(0x1c3d67) }, { 0.54, hex(0x376695) }, { 1, hex(0x0b1c34) } }).Parent =
+		stage
+	K.stroke(K.TEXT_LABEL, 2, 0.47).Parent = stage
+	local show = Stage.build(stage, team)
+	local name = UI.text(stage, "", 0, 9, stageW, 45, 27, K.WHITE, true, true)
+	local hint = K.rect(stage, stageW / 2 - 84, stageH - 35, 168, 27, K.INK_1, 0.88, 12)
+	UI.text(hint, "DRAG TO ROTATE", 0, 0, 168, 27, 14, K.TEXT_LABEL, false, true)
+	local function preview()
+		local function pick(category: string)
+			return if category == slot then selected else equipped(category)
+		end
+		local id = Config.VehicleOrder[index]
+		name.Text = Config.Vehicles[id].name
+		show(id, pick("Paint"), pick("Flag"), pick("Trail"))
+	end
+	for _, side in { -1, 1 } do
+		UI.action(
+			stage,
+			if side < 0 then "◀" else "▶",
+			if side < 0 then 14 else stageW - 69,
+			10,
+			55,
+			49,
+			false,
+			function()
+				index = (index - 1 + side) % #Config.VehicleOrder + 1
+				preview()
+			end
+		)
+	end
+
+	local left, top = if tall then 0 else 605, if tall then 483 else 76
+	local width = w - left
+	local nextY = if tall then 402 else 506
+	local nextH = if tall then 65 else 105
+	local nextButton = K.create("TextButton", {
+		Name = "NextUnlock",
+		Text = "",
+		BackgroundColor3 = hex(0x142d4c),
+		Position = UDim2.fromOffset(0, nextY),
+		Size = UDim2.fromOffset(stageW, nextH),
+		Parent = root,
+	}, { K.corner(12) })
+	local nextText = UI.text(
+		nextButton,
+		"",
+		17,
+		if tall then 3 else 13,
+		stageW - 160,
+		35,
+		if tall then 17 else 21,
+		K.WHITE,
+		true
+	)
+	local remaining =
+		UI.text(nextButton, "", stageW - 160, if tall then 3 else 13, 142, 35, 18, K.GOLD, true)
+	remaining.TextXAlignment = Enum.TextXAlignment.Right
+	local track = K.rect(nextButton, 17, if tall then 44 else 62, stageW - 34, 11, K.INK_1, 1, 6)
+	local progress = K.rect(track, 0, 0, 0, 11, K.GOLD, 1, 6)
+	local rows, tabs = {}, {}
+	local refresh: () -> ()
+	local function selectItem(category: string, id: string)
+		slot, selected = category, id
+		refresh()
+	end
+	nextButton.Activated:Connect(function()
+		local category, target = Career.nextUnlock(player:GetAttribute("CareerPoints") or 0)
+		if category and target then
+			selectItem(category, target.id)
+		end
+	end)
+	local tabW = (width - 20) / 3
+	for i, category in Career.slots do
+		local tab = K.create("TextButton", {
+			Name = category,
+			Text = headings[category],
+			FontFace = K.DISPLAY,
+			TextSize = K.textSize(K.DISPLAY, 20),
+			Position = UDim2.fromOffset(left + (i - 1) * (tabW + 10), top),
+			Size = UDim2.fromOffset(tabW, 54),
+			Parent = root,
+		}, { K.corner(10) })
+		tabs[category] = tab
+		tab.Activated:Connect(function()
+			selectItem(category, equipped(category))
+		end)
+	end
+	local rowH = if tall then 59 else 66
+	for i = 1, #Career.finishes do
+		local edge = K.stroke(K.PLATE_EDGE, 2, 0.76)
+		local button = K.create("TextButton", {
+			Text = "",
+			Position = UDim2.fromOffset(left, top + 68 + (i - 1) * (rowH + 9)),
+			Size = UDim2.fromOffset(width, rowH),
+			Parent = root,
+		}, { K.corner(10), edge })
+		local icon = K.rect(button, 10, (rowH - 46) / 2, 64, 46, K.WHITE)
+		local label = UI.text(button, "", 87, 4, width - 202, 29, 20, K.WHITE, true)
+		local grade = UI.text(button, "", 87, 32, width - 202, 22, 13, K.TEXT_DIM)
+		local status = UI.text(button, "", width - 123, 0, 111, rowH, 16, K.TEXT_LABEL, true)
+		status.TextXAlignment = Enum.TextXAlignment.Right
+		button.Activated:Connect(function()
+			selectItem(slot, Career.catalog[slot][i].id)
+		end)
+		rows[i] = function(item: Career.Finish, points: number)
+			local active = selected == item.id
+			local owned = points >= item.cost
+			local color = rarity[item.rarity]
+			if button.Name ~= item.id or icon:GetAttribute("Slot") ~= slot then
+				button.Name = item.id
+				icon:SetAttribute("Slot", slot)
+				swatch(icon, slot, item)
+			end
+			button.BackgroundColor3 = if active then hex(0x22496e) else hex(0x122a47)
+			edge.Color = if active then K.GOLD else color
+			edge.Transparency = if active then 0 else 0.79
+			label.Text = string.upper(item.name)
+			grade.Text = string.upper(item.rarity)
+			grade.TextColor3 = color
+			status.Text = if equipped(slot) == item.id
+				then "EQUIPPED"
+				elseif owned then "OWNED"
+				else item.cost .. " PTS"
+			status.TextColor3 = if equipped(slot) == item.id
+				then K.GOLD
+				elseif owned then K.TEXT_LABEL
+				else K.TEXT_DIM
+		end
+	end
+	local action = UI.action(root, "EQUIP", left, h - 73, width, 66, true, function()
+		if
+			selected ~= equipped(slot)
+			and Career.item(slot, selected, player:GetAttribute("CareerPoints") or 0)
+		then
+			Net.remote("Command"):FireServer({ kind = "finish", slot = slot, finish = selected })
+			Sounds.play("pickup")
+		end
+	end)
+	local caption = action:FindFirstChildOfClass("TextLabel") :: TextLabel
+	K.setTextSize(caption, 24)
+	refresh = function()
+		local points = player:GetAttribute("CareerPoints") or 0
+		local state = player:GetAttribute("CareerStatus")
+		pointsLabel.Text = if state == "Loading"
+			then "LOADING…"
+			elseif state == "Retrying" then "SAVE PENDING"
+			else points .. " PTS"
+		for category, button in tabs do
+			button.BackgroundColor3 = if category == slot then K.GOLD else hex(0x203c5e)
+			button.TextColor3 = if category == slot then K.INK_1 else K.WHITE
+		end
+		for i, paint in rows do
+			paint(Career.catalog[slot][i], points)
+		end
+		local _, target = Career.nextUnlock(points)
+		nextText.Text = if target
+			then "NEXT   /   " .. string.upper(target.name)
+			else "COLLECTION COMPLETE"
+		remaining.Text = if target then (target.cost - points) .. " TO GO" else ""
+		progress.Size = UDim2.fromScale(if target then points / target.cost else 1, 1)
+		local item = Career.item(slot, selected, math.huge)
+		local using = selected == equipped(slot)
+		local missing = if item then item.cost - points else 0
+		action.Interactable = not using and missing <= 0 and state ~= "Loading"
+		action.BackgroundColor3 = if action.Interactable then K.WHITE else hex(0xa6bacb)
+		caption.Text = if state == "Loading"
+			then "LOADING…"
+			elseif using then "EQUIPPED"
+			elseif missing > 0 then "LOCKED   /   " .. missing .. " MORE PTS"
+			else "EQUIP " .. string.upper(slot)
+		preview()
+	end
+	for _, field in { "CareerPoints", "CareerStatus", "CareerFinish", "CareerFlag", "CareerPaint" } do
+		table.insert(connections, player:GetAttributeChangedSignal(field):Connect(refresh))
+	end
+	refresh()
+end
+return Garage

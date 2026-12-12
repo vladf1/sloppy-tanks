@@ -119,7 +119,14 @@ local function card(
 	end
 end
 
-function HudVote.build(parent: Frame, ballot: Vote.Ballot, tall: boolean, openSolo: (string) -> ())
+function HudVote.build(
+	parent: Frame,
+	ballot: Vote.Ballot,
+	tall: boolean,
+	openSolo: (string) -> (),
+	vehicle: string,
+	team: number
+)
 	local n = #ballot.maps
 	local w = if tall then 522 else 1010
 	local cols = if tall then math.min(2, n) else n
@@ -131,7 +138,9 @@ function HudVote.build(parent: Frame, ballot: Vote.Ballot, tall: boolean, openSo
 	local viewHeight = 124
 	local footer = viewY + 42 + viewHeight + (if tall then viewHeight + GAP else 0) + 28
 	local root = UI.canvas(parent, "RoundVote", w, footer + 88 + HudCareer.HEIGHT)
-	HudCareer.collection(root, footer + 88, w)
+	HudCareer.collection(root, footer + 88, w, function()
+		return vehicle
+	end, team)
 	local heading = UI.text(root, "", 0, 0, w - 120, 65, if tall then 35 else 48, K.WHITE, true)
 	local timer = UI.text(root, "", w - 114, 0, 114, 65, 37, K.GOLD, true, true)
 	local track = K.rect(root, 0, 69, w, 5, K.PLATE_EDGE, 0.2, 3)

@@ -23,6 +23,7 @@ local Pickups = require(script.Parent.Pickups)
 local ServerStats = require(script.Parent.ServerStats)
 local Tanks = require(script.Parent.Tanks)
 local TankVisuals = require(Shared.TankVisuals)
+local TankModel = require(Shared.TankModel)
 local Weapons = require(script.Parent.Weapons)
 
 -- Replicate one template per paint before play. A shot never waits for a mesh
@@ -47,6 +48,36 @@ local function prepareProjectiles()
 			part.CastShadow = false
 			part.PivotOffset = CFrame.new(-center)
 			part.Parent = folder
+		end
+	end
+	folder.Parent = ReplicatedStorage
+end
+
+-- The opening vote has no live tanks to clone. Share static display copies of
+-- the three player vehicles, using the same prepared assets as their first spawn.
+local function prepareGarage()
+	local folder = Instance.new("Folder")
+	folder.Name = "GarageTanks"
+	for _, id in Config.VehicleOrder do
+		for team = 1, 2 do
+			local model = TankModel.build(id, team, Vector3.zero, 0)
+			model:SetAttribute("OwnerUserId", -1)
+			TankVisuals.dress(model)
+			for _, part in model:GetChildren() do
+				if part:IsA("BasePart") then
+					if part.Transparency == 1 and part ~= model.PrimaryPart then
+						part:Destroy()
+					else
+						part:ClearAllChildren()
+						part.Anchored = true
+						part.CanCollide = false
+						part.CanQuery = false
+						part.CanTouch = false
+					end
+				end
+			end
+			model.Name = id .. team
+			model.Parent = folder
 		end
 	end
 	folder.Parent = ReplicatedStorage
@@ -85,6 +116,7 @@ do
 	end)
 	task.spawn(function()
 		TankVisuals.prepare(Tanks.folder)
+		prepareGarage()
 		built()
 	end)
 	task.spawn(function()
