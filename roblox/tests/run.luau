@@ -580,6 +580,29 @@ test("every exported mesh chunk decodes to the size its header gives", function(
 	check(checked > 0, "some chunks")
 end)
 
+test("each round has one drawable mesh per team at its authored pivot", function()
+	local groups = meshGroups()
+	if #groups == 0 then
+		return
+	end
+	check(table.find(groups, "Projectiles") ~= nil, "regenerate missing Projectiles group")
+	local group = meshGroup("Projectiles")
+	local config = shared("Config")
+	for kind, stats in config.Weapons do
+		check(stats.modelScale > 0, kind)
+		for team in config.Teams do
+			local name = `{kind}{team}`
+			local model = group.models[name]
+			check(model ~= nil and #model == 1 and #model[1].chunks == 1, name)
+			local chunk = group.chunks[model[1].chunks[1]]
+			check(not chunk.data and chunk.box ~= nil, name)
+			for axis = 1, 3 do
+				check(math.abs(chunk.box[axis]) < chunk.box[axis + 3] / 2, name)
+			end
+		end
+	end
+end)
+
 test("every scenery variant's placements decode, one colour per chunk", function()
 	local MeshData = shared("MeshData")
 	local clones = 0

@@ -544,6 +544,53 @@ pub fn baker() -> Baker {
     )))
 }
 
+/// Bake both painted layers once per team. Each flight then needs just one
+/// anchored client part. The animated exhaust stays separate in Effects.luau.
+fn projectile_mesh(baker: &mut Baker, kind: sloppy_core::sim::Weapon, color: u32) -> Baked {
+    use sloppy_core::scene::Material;
+    let model = sloppy_render::effects::projectiles::projectile_model(kind);
+    let paint = Material {
+        vertex_colors: true,
+        ..Material::default()
+    };
+    // The renderer authors forward along +Z. Roblox's lookAt faces -Z.
+    let forward = DMat4::from_scale(DVec3::new(-1.0, 1.0, -1.0));
+    let mut mesh = Baked::default();
+    baker.bake_mesh(&model.body, &paint, forward, None, &mut mesh);
+    baker.bake_mesh(
+        &model.team,
+        &Material::basic(color),
+        forward,
+        None,
+        &mut mesh,
+    );
+    mesh
+}
+
+pub fn projectiles(output: &encode::Output) {
+    let mut baker = baker();
+    let mut group = encode::Group::new("In-flight models by kind and team, facing -Z.");
+    let mut out = String::from("{\n");
+    for kind in sloppy_core::sim::ammunition::PROJECTILE_ORDER {
+        for (index, color) in sloppy_core::sim::data::TEAM_COLORS.into_iter().enumerate() {
+            let body = Piece {
+                name: "body".into(),
+                parent: None,
+                local: DMat4::IDENTITY,
+                mesh: projectile_mesh(&mut baker, kind, color),
+                hidden: false,
+                stretch: DVec3::ONE,
+            };
+            out.push_str(&format!("\t\t{kind:?}{} = ", index + 1));
+            encode::model(&mut group, &mut out, &[body], "\t\t");
+            out.push_str(",\n");
+        }
+    }
+    out.push_str("\t}");
+    group.models = out;
+    group.write(output, "Projectiles");
+}
+
 /// The uploaded tanks retain their chunk ids and hash. The Hunter uses a separate
 /// group so its two team paints can ship from the place's own mesh bytes.
 pub fn tanks(output: &encode::Output) {
@@ -673,6 +720,26 @@ pub fn pickups(output: &encode::Output) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flights_keep_the_original_paint_scale_and_forward_axis() {
+        use sloppy_core::sim::{ammunition::PROJECTILE_ORDER, data::TEAM_COLORS};
+        let mut baker = baker();
+        for kind in PROJECTILE_ORDER {
+            let source = sloppy_render::effects::projectiles::projectile_model(kind);
+            let [blue, red] = TEAM_COLORS.map(|color| projectile_mesh(&mut baker, kind, color));
+            assert_eq!(blue.positions, red.positions);
+            assert_eq!(blue.chunks(encode::MAX_TRIANGLES).len(), 1);
+            let body = source.body.positions.len();
+            assert_eq!(blue.colors[..body], red.colors[..body]);
+            assert_ne!(blue.colors[body..], red.colors[body..]);
+            let original = source.body.positions.iter().chain(&source.team.positions);
+            assert_eq!(blue.positions.len(), body + source.team.positions.len());
+            for (p, &[x, y, z]) in blue.positions.iter().zip(original) {
+                assert_eq!(*p, DVec3::new(-f64::from(x), f64::from(y), -f64::from(z)));
+            }
+        }
+    }
 
     /// The harbor apron's concrete and lanes draw from the ground images, whose slab
     /// joints, sealant and gutters a material under vertex colours flattened: no apron

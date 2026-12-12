@@ -23,6 +23,33 @@ local Tanks = require(script.Parent.Tanks)
 local TankVisuals = require(Shared.TankVisuals)
 local Weapons = require(script.Parent.Weapons)
 
+-- Replicate one template per paint before play. A shot never waits for a mesh
+-- build or for a new server instance to arrive. MeshData recentres the vertices,
+-- so preserve the authored origin for the tracer, plume and spinning disc.
+local function prepareProjectiles()
+	local indexes = MeshData.meshesFolder()
+	local index = indexes and indexes:FindFirstChild("Projectiles")
+	if not index then
+		warn("Missing Projectiles mesh index, using simple rounds")
+		return
+	end
+	local group = require(index :: ModuleScript) :: MeshData.Group
+	MeshData.prepare(group)
+	local folder = Instance.new("Folder")
+	folder.Name = "Projectiles"
+	for name, model in group.models do
+		local part, center = MeshData.part(group, model[1].chunks[1])
+		if part then
+			part.Name = name
+			part.Anchored = true
+			part.CastShadow = false
+			part.PivotOffset = CFrame.new(-center)
+			part.Parent = folder
+		end
+	end
+	folder.Parent = ReplicatedStorage
+end
+
 Players.CharacterAutoLoads = false
 -- Clients keep their loading view (ReplicatedFirst Loading) up until this turns true:
 -- the first round's map, the tanks and the supply drops are built from the original's
@@ -34,7 +61,7 @@ ReplicatedStorage:SetAttribute("WorldReady", false)
 Tanks.init()
 DebugHook.init()
 do
-	local building = 3
+	local building = 4
 	local waiter = coroutine.running()
 	local waiting = false
 	local function built()
@@ -44,6 +71,10 @@ do
 			task.defer(waiter)
 		end
 	end
+	task.spawn(function()
+		prepareProjectiles()
+		built()
+	end)
 	task.spawn(function()
 		TankVisuals.prepare(Tanks.folder)
 		built()

@@ -30,7 +30,6 @@ local M = Config.M
 local Effects = {}
 
 type Plume = {
-	band: Part,
 	smoke: ParticleEmitter,
 	flame: Beam,
 	tip: Attachment,
@@ -42,6 +41,7 @@ type Plume = {
 type Flight = {
 	plume: Plume?,
 	visualRise: number,
+	spin: number?,
 	part: BasePart,
 	position: Vector3,
 	velocity: Vector3,
@@ -206,25 +206,32 @@ local TRACERS = {
 	Piercing = { tail = 7.0, width = 0.14, head = 0.9, body = Vector3.new(0.19, 0.19, 1.2) * 0.8 },
 	Ricochet = { tail = 3.0, width = 0.18, head = 1.0, body = Vector3.new(0.62, 0.24, 0.62) * 0.65 },
 } :: { [string]: { tail: number, width: number, head: number, body: Vector3 } }
--- The tracer burns hot over its team's colour (TRACER_GAIN 3.6 with TRACER_WHITE 0.7
--- added, on an additive streak): in Roblox's display range that reads as the team
--- colour pushed this far toward white, at full light emission.
-local TRACER_WHITE = 0.35
+-- effects/tracers.rs. Normalise the HDR tint for ColorSequence and
+-- recover its intensity with the emitter's brightness.
+local TRACER_GAIN = 3.6
+local TRACER_WHITE = 0.7
 local TRACER_OPACITY = 0.9
 local HALO_OPACITY = 0.55
-local HEAD_CORE = 0.21
+-- effects/projectiles.rs RICOCHET_SPIN, radians per second.
+local RICOCHET_SPIN = 12
 local WIDTH_PER_SPEED = 0.0035
 -- streak.wgsl softens the sides of the line twice. A solid beam needs
 -- only the bright centre of that envelope.
-local BEAM_CORE = 0.43
+local BEAM_CORE = 0.39
+-- The built-in sprite has transparent margins. Match its visible diameter
+-- and the streak's edge fade against the web shot over the Village dirt.
+local HALO_SIZE = 1.38
+local BEAM_BRIGHTNESS = 1.75
+local BEAM_EMISSION = 0.73
+local HALO_EMISSION = 0.55
 local GLOW_TEXTURE = "rbxasset://textures/particles/explosion01_implosion_main.dds"
--- Steel on the rocket body. Smaller rounds show the team stripe.
-local SHELL_STEEL = Color3.fromRGB(58, 61, 66)
 
-local function tracerColor(team: number?): Color3
-	local teamInfo = team and Config.Teams[team]
-	local color = if teamInfo then teamInfo.color else Color3.new(1, 0.9, 0.6)
-	return color:Lerp(Color3.new(1, 1, 1), TRACER_WHITE)
+local function tracerColor(team: number): Color3
+	local color = Config.Teams[team].color
+	local function channel(c: number): number
+		return (c ^ 2.2 * TRACER_GAIN + TRACER_WHITE) / (TRACER_GAIN + TRACER_WHITE)
+	end
+	return Color3.new(channel(color.R), channel(color.G), channel(color.B))
 end
 
 -- effects/projectiles.rs authored, model_scale and rocket_exhaust. The two
@@ -237,28 +244,9 @@ local FLAME_COLOR = ColorSequence.new({
 })
 local SMOKE_LIFE = NumberRange.new(0.8, 1.5)
 
-local function missilePlume(
-	part: BasePart,
-	weapon: string,
-	team: number,
-	phase: number,
-	scale: number
-): Plume
-	local band = effectPart({
-		Size = Vector3.new(part.Size.X * 1.04, part.Size.Y * 1.04, 0.3 * scale),
-		Color = Config.Teams[team].color,
-		Material = Enum.Material.SmoothPlastic,
-		CFrame = part.CFrame * CFrame.new(0, 0, 0.08 * scale),
-		Anchored = false,
-		Massless = true,
-	})
-	band.Parent = part
-	local weld = Instance.new("WeldConstraint")
-	weld.Part0 = part
-	weld.Part1 = band
-	weld.Parent = band
+local function missilePlume(part: BasePart, weapon: string, phase: number, scale: number): Plume
 	local root = Instance.new("Attachment")
-	root.Position = Vector3.new(0, 0, 0.5 * scale)
+	root.Position = part.PivotOffset.Position + Vector3.new(0, 0, 0.5 * scale)
 	root.Parent = part
 	local tip = Instance.new("Attachment")
 	tip.Parent = part
@@ -290,7 +278,6 @@ local function missilePlume(
 	smoke.LockedToPart = false
 	smoke.Parent = root
 	return {
-		band = band,
 		smoke = smoke,
 		flame = flame,
 		tip = tip,
@@ -306,7 +293,8 @@ local function animatePlume(plume: Plume, age: number, speed: number)
 		- 0.22
 		+ 0.11 * (math.sin(age * 47 + phase) + math.sin(age * 29 + phase * 1.7))
 	local pulse = 1 + 0.1 * math.cos(age * 29 + phase)
-	plume.tip.Position = Vector3.new(0, 0, (0.5 + 1.05 * flicker) * plume.scale)
+	plume.tip.Position = plume.flame.Attachment0.Position
+		+ Vector3.new(0, 0, 1.05 * flicker * plume.scale)
 	plume.flame.Width0 = 0.42 * plume.scale * pulse
 	plume.smoke.Rate = speed / plume.spacing
 end
@@ -316,33 +304,33 @@ local function flightPart(
 	team: number,
 	id: number
 ): (BasePart, Attachment?, number, Plume?)
-	local tow = weapon == "Tow"
-	local scale = if tow then 0.74 * M elseif weapon == "Rocket" then 0.65 * M else nil
-	local length = if scale then (if tow then 1.17 else 1.37) * scale else 0.55 * M
-	local width = if scale then (if tow then 0.28 else 0.4) * scale else 0.18 * M
-	local part = effectPart({
-		Size = Vector3.new(width, width, length),
-		Color = if tow then Color3.fromHex("56645d") else SHELL_STEEL,
-		Material = Enum.Material.Metal,
-	})
-	if scale then
-		return part, nil, 0, missilePlume(part, weapon, team, id, scale)
-	end
+	local templates = ReplicatedStorage:FindFirstChild("Projectiles")
+	local template = templates and templates:FindFirstChild(`{weapon}{team}`)
 	local tracer = TRACERS[weapon]
+	local scale = Config.Weapons[weapon].modelScale * M
+	local part: BasePart
+	if template and template:IsA("MeshPart") then
+		part = template:Clone()
+		part.Parent = folder
+	else
+		-- A local place without mesh bytes still needs visible shots.
+		part = effectPart({
+			Size = if tracer then tracer.body * M else Vector3.new(0.4, 0.4, 1.37) * scale,
+			Color = Config.Teams[team].color,
+			Material = Enum.Material.SmoothPlastic,
+		})
+		local body = Instance.new("SpecialMesh")
+		body.MeshType = Enum.MeshType.Sphere
+		body.Parent = part
+	end
 	if not tracer then
-		return part, nil, 0, nil
+		return part, nil, 0, missilePlume(part, weapon, id, scale)
 	end
 	local color = tracerColor(team)
-	part.Size = tracer.body * M
-	part.Color = Config.Teams[team].color
-	part.Material = Enum.Material.SmoothPlastic
-	local body = Instance.new("SpecialMesh")
-	body.MeshType = Enum.MeshType.Sphere
-	body.Parent = part
 	-- The streak: a beam from the head back along the flight, fading to its tail and
 	-- tapering, at the munition's width (tracers.rs `tracer_streak`).
 	local head = Instance.new("Attachment")
-	head.Position = Vector3.zero
+	head.Position = part.PivotOffset.Position
 	head.Parent = part
 	local tail = Instance.new("Attachment")
 	tail.Position = head.Position
@@ -350,15 +338,16 @@ local function flightPart(
 	local streak = Instance.new("Beam")
 	streak.Attachment0 = head
 	streak.Attachment1 = tail
-	streak.Color = ColorSequence.new(color)
+	streak.Color = ColorSequence.new(color:Lerp(Color3.new(1, 1, 1), 0.5), color)
 	streak.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 1 - TRACER_OPACITY),
 		NumberSequenceKeypoint.new(0.4, 1 - TRACER_OPACITY * math.exp(-0.4 * 3.2)),
 		NumberSequenceKeypoint.new(1, 1),
 	})
 	streak.Width0 = (tracer.width * M + Config.Weapons[weapon].speed * WIDTH_PER_SPEED) * BEAM_CORE
-	streak.Width1 = streak.Width0 * 0.4
-	streak.LightEmission = 1
+	streak.Width1 = streak.Width0 * 0.55
+	streak.LightEmission = BEAM_EMISSION
+	streak.Brightness = BEAM_BRIGHTNESS
 	streak.LightInfluence = 0
 	streak.FaceCamera = true
 	streak.Segments = 5
@@ -370,27 +359,16 @@ local function flightPart(
 	glow.LockedToPart = true
 	glow.Speed = NumberRange.new(0)
 	glow.Lifetime = NumberRange.new(Config.Combat.projectileLifetime + 1)
-	glow.LightEmission = 1
+	glow.LightEmission = HALO_EMISSION
 	glow.LightInfluence = 0
+	-- Against sunlit earth the stock additive sprite washes out to white.
+	-- Keep the team's hue in the halo and let the painted nose show through.
 	glow.Color = ColorSequence.new(color)
+	glow.Brightness = TRACER_GAIN
 	glow.Transparency = NumberSequence.new(1 - HALO_OPACITY)
-	glow.Size = NumberSequence.new(tracer.head * M * 2)
+	glow.Size = NumberSequence.new(tracer.head * M * HALO_SIZE)
 	glow.Parent = head
 	glow:Emit(1)
-	local core = effectPart({
-		Shape = Enum.PartType.Ball,
-		Size = Vector3.one * tracer.head * HEAD_CORE * M,
-		Color = color:Lerp(Color3.fromRGB(255, 247, 223), 0.72),
-		Transparency = 0.05,
-	})
-	core.Anchored = false
-	core.Massless = true
-	core.CFrame = part.CFrame * CFrame.new(0, 0, -part.Size.Z * 0.38)
-	core.Parent = part
-	local weld = Instance.new("WeldConstraint")
-	weld.Part0 = part
-	weld.Part1 = core
-	weld.Parent = core
 	return part, tail, tracer.tail * M, nil
 end
 
@@ -405,7 +383,11 @@ local function place(flight: Flight)
 		shown += Vector3.new(0, flight.visualRise, 0)
 		animatePlume(flight.plume, flight.age, flight.velocity.Magnitude)
 	end
-	flight.part.CFrame = CFrame.lookAt(shown, shown + direction)
+	local pose = CFrame.lookAt(shown, shown + direction)
+	if flight.spin then
+		pose *= CFrame.Angles(0, flight.spin + flight.age * RICOCHET_SPIN, 0)
+	end
+	flight.part:PivotTo(pose)
 	-- The tracer grows out of the muzzle rather than reaching back into the tank that
 	-- fired it, and after a bounce out of the bounce point.
 	local tail = flight.tail
@@ -414,8 +396,8 @@ local function place(flight: Flight)
 		-- the entire beam with the head would drag the muzzle end sideways.
 		local length = math.min(travelled, flight.tailLength)
 		local past = ShotMotion.offset(flight.correction, travelled - length, flight.blend)
-		tail.Position = Vector3.new(0, 0, length)
-			+ flight.part.CFrame:VectorToObjectSpace(past - offset)
+		-- A spinning disc turns under its streak. Anchor the tail in world space.
+		tail.WorldPosition = flight.position - direction * length + past
 	end
 end
 
@@ -1098,6 +1080,7 @@ function Effects.init()
 		local flight: Flight = {
 			plume = plume,
 			visualRise = visualRise,
+			spin = if shot.weapon == "Ricochet" then shot.id else nil,
 			part = part,
 			position = shot.position,
 			velocity = shot.velocity,
@@ -1151,7 +1134,6 @@ function Effects.init()
 				flight.plume.smoke.Enabled = false
 				flight.plume.flame.Enabled = false
 				flight.part.Transparency = 1
-				flight.plume.band:Destroy()
 				Debris:AddItem(flight.part, SMOKE_LIFE.Max)
 			else
 				flight.part:Destroy()

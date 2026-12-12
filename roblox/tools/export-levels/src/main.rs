@@ -226,6 +226,7 @@ fn main() {
             bytes: std::path::PathBuf::from(&args[at + 2]),
         };
         meshes::tanks(&output);
+        meshes::projectiles(&output);
         meshes::covers(&output);
         meshes::scenery(&output);
         meshes::pickups(&output);

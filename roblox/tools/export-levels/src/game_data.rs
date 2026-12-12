@@ -202,6 +202,10 @@ fn weapons(root: &mut Table) {
         entry.number("interval", stats.interval);
         entry.number("damage", stats.damage);
         entry.number("speed", stats.speed);
+        entry.number(
+            "modelScale",
+            sloppy_render::effects::projectiles::model_scale(kind),
+        );
         entry.number("bounces", stats.bounces as f64);
         entry.color("color", stats.color);
         entry.number("perCrate", stats.per_crate);
