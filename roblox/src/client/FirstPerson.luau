@@ -1,7 +1,7 @@
 -- The player's view from inside the turret, ported from
 -- crates/render/src/presentation/first_person.rs (`FirstPersonLook`) and the seat state of
 -- camera_rig.rs (`CameraRig`). It is presentation state: each frame it becomes the same
--- aim and drive the overhead pointer produces, so the server never knows which view is in
+-- aim and drive the overhead pointer produces, with the server-selected view in
 -- use. Camera.luau flies the camera into the seat and fills in the seat's fields; the
 -- client's main loop, controls and HUD read them.
 
@@ -15,7 +15,7 @@ local settings = Config.FirstPerson
 
 local FirstPerson = {}
 
--- The chosen view (V or the toolbar's eye), kept through deaths, menus and rounds.
+-- The server picks one view for the entire round, including late arrivals.
 FirstPerson.enabled = false
 -- View and turret heading in the aim convention: facing (sin, cos) on X/Z.
 FirstPerson.yaw = 0
@@ -34,14 +34,6 @@ FirstPerson.reticle = nil :: { position: Vector2, unit: number }?
 
 local function wrap(angle: number): number
 	return Driving.angleDelta(0, angle)
-end
-
--- Entering starts from the turret's current aim so the view never snaps.
-function FirstPerson.toggle(aim: number)
-	FirstPerson.enabled = not FirstPerson.enabled
-	if FirstPerson.enabled then
-		FirstPerson.yaw = wrap(aim)
-	end
 end
 
 -- Positive mouse pixels or stick X turn to the right, which lowers yaw.

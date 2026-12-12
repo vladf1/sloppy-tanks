@@ -159,6 +159,7 @@ Input.OnServerEvent:Connect(
 		local tank = Tanks.ofPlayer(player)
 		if
 			Match.paused()
+			or Match.phase() ~= "playing"
 			or not tank
 			or not tank.alive
 			or not finite(sequence)
@@ -197,24 +198,15 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	elseif kind == "pauseSolo" or kind == "endSolo" then
 		Match.controlSolo(player, kind, command.paused)
 		return
-	elseif Match.paused() then
+	elseif kind == "vote" then
+		Match.vote(player, command)
+		return
+	elseif Match.paused() or Match.phase() ~= "playing" then
 		return
 	elseif kind == "vehicle" then
 		local vehicle = command.vehicle
 		if type(vehicle) == "string" and Config.Vehicles[vehicle] then
 			Match.chooseVehicle(player, vehicle)
-		end
-		return
-	elseif kind == "map" then
-		-- Battle Setup's MAP and DIFFICULTY: only the room's host steers them, and Match
-		-- checks that along with the choice.
-		if type(command.id) == "string" then
-			Match.pickMap(player, command.id)
-		end
-		return
-	elseif kind == "difficulty" then
-		if type(command.value) == "string" then
-			Match.setDifficulty(player, command.value)
 		end
 		return
 	end
@@ -241,7 +233,7 @@ RunService.PreSimulation:Connect(function()
 	end
 end)
 RunService.Heartbeat:Connect(function(dt: number)
-	if Match.awaitingDeployment() or Match.paused() then
+	if Match.paused() then
 		return
 	end
 	local stepStarted = os.clock()

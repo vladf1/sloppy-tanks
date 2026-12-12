@@ -81,7 +81,8 @@ local function deploy(player: Player, plan: Plan.Plan)
 			if Config.SoloActive then
 				Match.restoreTeam()
 			end
-			Match.chooseVehicle(player, plan.vehicle)
+			Match.join(player)
+			plan.vehicle = "Balanced"
 		end
 		status:FireClient(player, "started", plan)
 	end
@@ -102,32 +103,28 @@ function Deployment.request(player: Player, command: any)
 		return
 	elseif command.kind == "readySolo" then
 		return
-	elseif command.kind == "setup" then
-		if localFile and Config.SoloActive and Match.phase() == "over" then
-			Match.restoreTeam()
-		end
-		return
 	end
 	if command.kind == "arrival" then
 		if arrived[player] or Tanks.ofPlayer(player) then
 			return
 		end
 		arrived[player] = true
-		if localFile then
-			return
-		end
-		local join = player:GetJoinData()
-		local data = join.TeleportData
-		if join.SourcePlaceId == game.PlaceId and type(data) == "table" then
-			local plan = Plan.read(data.sloppyTanks)
-			if plan and plan.solo == reserved then
+		if reserved then
+			local join = player:GetJoinData()
+			local data = join.TeleportData
+			local plan = if join.SourcePlaceId == game.PlaceId and type(data) == "table"
+				then Plan.read(data.sloppyTanks)
+				else nil
+			if plan and plan.solo then
 				deploy(player, plan)
+				return
 			end
 		end
+		deploy(player, { solo = false, vehicle = "Balanced" })
 		return
 	end
 	local plan = Plan.read(command)
-	if not plan or (Tanks.ofPlayer(player) and not Config.SoloActive) then
+	if not plan or not arrived[player] or (not plan.solo and not Config.SoloActive) then
 		fail(player, FAILED)
 		return
 	end

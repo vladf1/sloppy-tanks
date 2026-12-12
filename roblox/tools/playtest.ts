@@ -3,7 +3,7 @@
 //   bun roblox/tools/playtest.ts <MapId> [--no-sync]
 //
 // Stops any play test, sends the scripts (`studio.ts sync --full`), starts playing, waits
-// for the client's world, picks the map through the `Command` remote Battle Setup's map
+// for the client's world, picks the map through the `Command` remote the vote's map
 // cards send (so it works with the display asleep or Studio behind other windows, where
 // clicks on GUI coordinates miss), and waits for "<MapId> ready". It fails fast, with
 // exit code 1, on a script error, on "Place is not open", when Studio stops answering or
@@ -72,12 +72,28 @@ await client.call("start_stop_play", { is_start: false });
 await client.call("start_stop_play", { is_start: true });
 await waitFor("world showed", WORLD_SECONDS);
 const pick = `
-local Net = require(game:GetService("ReplicatedStorage").Shared.Net)
-Net.remote("Command"):FireServer({ kind = "map", id = ${JSON.stringify(mapId)} })
-return "picked"
+local storage = game:GetService("ReplicatedStorage")
+local Net = require(storage.Shared.Net)
+local match = storage.Match
+local deadline = os.clock() + 15
+repeat
+  local raw = match:GetAttribute("Ballot")
+  if raw then
+    local ballot = game:GetService("HttpService"):JSONDecode(raw)
+    if #ballot.voters == 1 then
+      local map = ${JSON.stringify(mapId)}
+      if not table.find(ballot.maps, map) then return "not offered" end
+      Net.remote("Command"):FireServer({ kind = "vote", id = ballot.id, map = map, view = "Classic", ready = true })
+      return "picked"
+    end
+  end
+  task.wait(0.1)
+until os.clock() >= deadline
+return "no opening ballot"
 `;
 const picked = await client.call("execute_luau", { code: pick, datamodel_type: "Client" });
-if (picked?.isError) await fail(`could not pick ${mapId}: ${textOf(picked)}`);
+if (picked?.isError || !textOf(picked).includes("picked"))
+  await fail(`could not pick ${mapId}: ${textOf(picked)}`);
 await waitFor(`${mapId} ready`, MAP_SECONDS);
 console.log(`${mapId} is playing`);
 client.close();

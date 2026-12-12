@@ -41,7 +41,6 @@ local create = HudKit.create
 local player = Players.LocalPlayer
 local Hud = {}
 local command = Net.remote("Command")
-Hud.onToggleView = nil :: (() -> ())?
 
 -- The screen edge the HUD keeps clear, the gap where the toolbar stacks under the
 -- score bar, and the feed's place under the toolbar (hud.rs).
@@ -66,7 +65,6 @@ local DEATH_LINE_SECONDS = 1
 -- First person's kill feed keeps this many lines (hud.rs `kill_feed`), and the toolbar's
 -- first button is its eye.
 local COCKPIT_FEED_LINES = 2
-local EYE_TOOL = 1
 -- The touch zoom keys' radius and the gap between them (touch.rs `ZOOM_RADIUS`,
 -- `ZOOM_GAP`).
 local ZOOM_RADIUS = 26
@@ -84,7 +82,6 @@ local scoreScale: UIScale
 local updateScore: (HudScore.ScoreState) -> ()
 local toolbar: Frame
 local toolbarSize: Vector2
-local setToolLit: (number, boolean) -> ()
 local feed: HudFeed.Feed
 local toast: HudFeed.Toast
 local panel: HudPanel.Panel
@@ -104,7 +101,6 @@ local phone = false
 local phoneScore: Frame
 local updatePhoneScore: (HudScore.ScoreState) -> ()
 local phoneTools: Frame
-local setPhoneLit: (number, boolean) -> ()
 local zoomFaces = {}
 local zoomPair: Frame
 local lastScreen = Vector2.new(-1, -1)
@@ -545,18 +541,7 @@ function Hud.init()
 	scoreBar, updateScore = HudScore.build(layer)
 	scoreScale = scaleOf(scoreBar)
 	buildZoomPair()
-	-- The corner toolbar (hud.rs `toolbar`): first person, pause and Settings. The
-	-- original's fullscreen button is Roblox's own, in its menu.
 	local tools = {
-		{
-			icon = "eye",
-			tip = "First-person view (V)",
-			action = function()
-				if Hud.onToggleView then
-					Hud.onToggleView()
-				end
-			end,
-		},
 		{
 			icon = "pause",
 			tip = "Battle sheet (P)",
@@ -566,9 +551,9 @@ function Hud.init()
 		},
 		{ icon = "gear", tip = "Settings", action = openSettings },
 	}
-	toolbar, toolbarSize, setToolLit = HudScore.toolbar(layer, tools)
+	toolbar, toolbarSize = HudScore.toolbar(layer, tools)
 	local _phoneSize
-	phoneTools, _phoneSize, setPhoneLit = HudScore.toolbar(layer, { tools[1], tools[2] })
+	phoneTools, _phoneSize = HudScore.toolbar(layer, { tools[1], tools[2] })
 	scaleOf(phoneTools).Scale = 44 / 38
 	phoneScore, updatePhoneScore = HudScore.phone(layer)
 	feed = HudFeed.build(layer)
@@ -803,8 +788,6 @@ function Hud.update(own: Model?, dt: number)
 	-- First person's cockpit shows from the start of the flight into the turret; its
 	-- vignette is the HUD's too.
 	local cockpit = playing and FirstPerson.seatWanted
-	setToolLit(EYE_TOOL, cockpit)
-	setPhoneLit(EYE_TOOL, cockpit)
 	HudCockpit.update(cockpit and hudShown, dt)
 
 	if hudShown then

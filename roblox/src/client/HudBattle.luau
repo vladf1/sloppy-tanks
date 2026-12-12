@@ -79,7 +79,7 @@ local CONTROL_LINES = {
 	{ "Drop mine", { "Right click", "F" }, "" },
 	{ "Ammo", { "Q", "E", "1–5" }, "" },
 	{ "Zoom", { "Shift", "Wheel" }, "" },
-	{ "First person", { "V" }, "turret follows mouse" },
+	{ "Fire", { "Space" }, "hold" },
 	{ "Battle sheet", { "P" }, "" },
 }
 local TOUCH_LINES = {
@@ -88,7 +88,7 @@ local TOUCH_LINES = {
 	{ "Drop mine", { "Mine button" }, "" },
 	{ "Ammo", { "Tap a round" }, "" },
 	{ "Zoom", { "−", "+" }, "" },
-	{ "First person", { "Eye button" }, "stick sideways turns" },
+	{ "Cockpit", { "Left stick" }, "sideways turns" },
 }
 local TIP = "Crates refill special ammo. Standard shells never run out."
 

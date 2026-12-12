@@ -167,7 +167,7 @@ local function holdMouse(wanted: boolean)
 	mouseLocked = wanted
 end
 
--- A new round: no shake left over, and the seat snaps into the chosen view (`settle`,
+-- Reset before the new model can arrive and adopt its starting aim (`settle`,
 -- `begin_build`).
 local function newRound()
 	trauma = 0
@@ -232,7 +232,8 @@ local function update(camera: Camera, dt: number)
 	camera.CameraType = Enum.CameraType.Scriptable
 	local match = ReplicatedStorage:FindFirstChild("Match")
 	local phase = if match then match:GetAttribute("Phase") else "playing"
-	if phase == "playing" and lastPhase ~= nil and lastPhase ~= "playing" then
+	FirstPerson.enabled = match ~= nil and match:GetAttribute("Camera") == "Cockpit"
+	if phase ~= "playing" and lastPhase == "playing" then
 		newRound()
 	end
 	lastPhase = phase

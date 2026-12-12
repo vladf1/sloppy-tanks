@@ -6,8 +6,8 @@
 --
 -- Keyboard and mouse: WASD / arrows steer, the mouse aims, hold Space or left click to fire, right
 -- click or F drops a mine, 1-5 pick ammunition, Q / E / the wheel cycle it, Shift + wheel
--- zooms, V toggles first person. Gamepad: left stick drives, right stick aims, R2 fires,
--- L2 mines, L1 / R1 cycle, Y toggles first person. Touch (unless Settings turns it off):
+-- zooms. Gamepad: left stick drives, right stick aims, R2 fires,
+-- L2 mines, L1 / R1 cycle. Touch (unless Settings turns it off):
 -- the corner sticks drive and aim. A finger on the field aims and fires directly.
 --
 -- In first person (FirstPerson.luau) the drive turns with the view, the locked mouse's
@@ -32,7 +32,6 @@ local FirstPerson = require(script.Parent.FirstPerson)
 local Controls = {}
 Controls.onCommand = nil :: ((any) -> ())?
 Controls.onZoom = nil :: ((number) -> ())?
-Controls.onToggleView = nil :: (() -> ())?
 -- Unshaken overhead pose, even during a flight to or from the turret.
 Controls.overheadView = nil :: CFrame?
 Controls.drive = nil :: TouchInput.Finger?
@@ -226,10 +225,6 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			command({ kind = "mine" })
 		elseif input.KeyCode == Enum.KeyCode.ButtonR2 then
 			PlayerInput.fire(buttons, "gamepad", true)
-		elseif input.KeyCode == Enum.KeyCode.V or input.KeyCode == Enum.KeyCode.ButtonY then
-			if Controls.onToggleView then
-				Controls.onToggleView()
-			end
 		end
 	end
 end)
