@@ -7,6 +7,32 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local motion = shared("TimberMotion")
 	local splinters = shared("TimberChips")
 	local dt = 1 / 60
+	test("every Village corner holds exactly two perpendicular open beam ends", function()
+		local layout = shared("Layout")
+		local covers = layout.maps.Village.cover
+		local count = 0
+		for _, post in covers do
+			if not post.join or not post.join.post then
+				continue
+			end
+			count += 1
+			local x, z = 0, 0
+			for _, wall in covers do
+				if layout.cornerSupports(post, wall) then
+					if wall.w > wall.d then
+						x += 1
+					else
+						z += 1
+					end
+					local closed = table.clone(wall)
+					closed.join = { openMin = false, openMax = false, post = false }
+					assert(not layout.cornerSupports(post, closed))
+				end
+			end
+			assert(x == 1 and z == 1)
+		end
+		assert(count == 8)
+	end)
 
 	test(
 		"timber landing ignores free fall, damps slide and starts fresh after another throw",

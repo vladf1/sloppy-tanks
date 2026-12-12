@@ -1333,6 +1333,7 @@ end
 local function timberContext(cause: any): TimberWall.Context
 	local theme = Arena.themes[Arena.map.id]
 	return {
+		covers = Arena.covers,
 		debris = Arena.debrisFolder :: Instance,
 		retire = theme and theme.retireDebris,
 		budget = Arena.map.rules.debrisBudget,
