@@ -12,7 +12,7 @@ the rules are ported by hand, each module naming its source.
 ## What it plays
 
 Team Battle: six a side, players first and bots filling the seats, first to 100 kills or the
-higher score after five minutes, next-kill overtime on a timed tie. The maps rotate each round:
+higher score after five minutes, next-kill overtime on a timed tie. The four maps are
 Pine Village (destructible trees, fences, cottages and the watchtower), Harbor Havoc (container
 rows with breakable cargo plugs), Dusty Dig (rock islands, dragon's teeth, hedgehogs and
 crate-plugged cuts) and the Neighborhood (suburban streets, houses and yard walls), each with
@@ -35,13 +35,26 @@ In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.
 Pick a standard map and difficulty and survive ten minutes on one life against
 six bots. Reinforcements reuse defeated enemies' seats. The solo menu pauses
-the round and lets you end the run, replay or return to Battle Setup.
+the round and lets you end the run, replay or return to Team Battle.
 
-A fresh room waits for the first GO before starting the clock and bots. Joining a battle
-in progress leaves it running. The first player hosts and can choose the map and bot
-difficulty. Phones support portrait and landscape, including rotation in Battle Setup.
-On the field, a hit indicator points toward the source of incoming damage. The battle
-report shows highlights and compares personal bests within this session.
+### Team Battle rounds
+
+The first player picks a map and a camera and presses **Let’s Go!**. The clock and
+bots wait. A second player starts a shared 12-second vote. Tap any card to change
+your vote. Each player gets one vote for the map and another for the camera.
+Bots do not vote. Tied leaders get a random tiebreak. An empty vote uses the next
+map in rotation and Classic.
+
+Everyone plays the same view until the round ends. **Classic** looks down on
+the field. **Cockpit** puts the camera in the turret and turns movement with
+your view. Join a running game and you take a bot's seat in a Bruiser. Pick a
+different tank on the respawn card, with T or through **Next Tank** in the battle
+menu. A change while alive applies to the next life.
+
+Hits show floating damage numbers and rapid knockouts get a callout. After the
+battle, the podium shows the top three, your stats and up to two side awards for
+human players. Six seconds later, vote on three other maps and both cameras.
+A lone player can start early. Phones support portrait and landscape.
 
 | Control              | Action                                    |
 | -------------------- | ----------------------------------------- |
@@ -51,7 +64,7 @@ report shows highlights and compares personal bests within this session.
 | Right click / F      | Drop a mine                               |
 | 1–5, Q / E, wheel    | Select or cycle ammunition                |
 | Shift + wheel        | Zoom                                      |
-| V / P                | Toggle first person / open the battle menu |
+| P                    | Open the battle menu |
 | T                    | Pick another tank (applies next life)     |
 | Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo |
 | Touch                | Drive with the left stick. Tap the right stick to fire or drag to aim. Touch the field to aim and fire directly. |
@@ -192,8 +205,8 @@ last good place.
 
 ## Differences from the web game
 
-A live Solo Assault run uses a reserved Roblox server. Returning to Team Battle
-joins a public room where the host controls the map and difficulty. A local Studio
+A live Solo Assault run uses Classic in a reserved Roblox server. Returning to Team Battle
+joins a public room with the shared map and camera vote. A local Studio
 file with one tester switches modes in place so both paths work without publishing.
 Roblox simulates the motion of drums, dragon's teeth and steel hedgehogs with its own
 physics solver, so their final positions can differ. Personal bests reset when you leave

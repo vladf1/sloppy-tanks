@@ -5,7 +5,8 @@ the mechanics of driving Studio.
 
 ## The original is the specification
 
-The port should look and play nearly the same as the web game. Take its numbers, meshes,
+Roblox has its own team round flow, voting, results and hit feedback.
+Keep the arena and simulation faithful to the web game. Take its numbers, meshes,
 colours, lighting and rules from the Rust source (`crates/core`, `crates/render`), not
 from screenshots alone:
 

@@ -33,7 +33,10 @@ const textOf = (result: any): string =>
 
 if (!flags.includes("--no-sync")) {
   const studio = join(import.meta.dir, "studio.ts");
-  spawnSync("bun", [studio, "call", "start_stop_play", '{"is_start":false}'], { stdio: "ignore" });
+  spawnSync("bun", [studio, "call", "start_stop_play", '{"is_start":false}'], {
+    stdio: "ignore",
+    timeout: 25000,
+  });
   const sync = spawnSync("bun", [studio, "sync", "--full"], { encoding: "utf8", timeout: 300_000 });
   if (sync.status !== 0) {
     console.error("sync failed:", sync.stderr || sync.stdout);

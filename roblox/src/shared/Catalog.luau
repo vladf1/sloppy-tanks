@@ -3,7 +3,7 @@
 -- battle formats and the difficulties (crates/web/src/catalog.rs `MAP_CARDS`,
 -- `BATTLE_FORMATS`, `DIFFICULTY_OPTIONS`). Map names and rosters stay in Layout, the
 -- difficulty's numbers in Config; this adds only the words and colours around them.
--- The server validates the host's picks against these tables too.
+-- The server validates Solo difficulty against the same options.
 
 local Catalog = {}
 

@@ -1,6 +1,6 @@
 -- The kill feed and the toast (crates/desktop/src/ui/hud.rs `kill_feed`, `toast`; rows
--- from crates/web/src/feedback.rs `feed_row`). The feed is the kill confirmation: no
--- banners or hit markers over the field. Each row is a steel plate: killer, the weapon's
+-- from crates/web/src/feedback.rs `feed_row`). HudImpact shows the player's own
+-- knockouts over the field. Each row is a steel plate: killer, the weapon's
 -- icon, victim, each side's team as a bright edge at its end, newest on top; the
 -- viewer's own kills and death are framed. The toast is a notice under the score on a
 -- band that fades out at both ends.

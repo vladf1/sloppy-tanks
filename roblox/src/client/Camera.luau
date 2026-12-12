@@ -288,8 +288,7 @@ local function update(camera: Camera, dt: number)
 	stepShake(dt)
 	local shakeRotation, shakeOffset = sampleShake(lerp(1, seat.shake, FirstPerson.seatBlend))
 
-	-- Destroyed while seated, the player keeps the seat's view; one who switches to
-	-- first person while destroyed waits for the respawn.
+	-- In Cockpit a wreck keeps the seat's view until respawn.
 	local seatedWhileDestroyed = not alive and heldEye ~= nil
 	local seatWanted = FirstPerson.enabled and not overview and (alive or seatedWhileDestroyed)
 	FirstPerson.seatWanted = seatWanted

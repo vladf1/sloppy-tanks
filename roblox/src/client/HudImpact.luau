@@ -15,8 +15,14 @@ local COMBINE_SECONDS = 0.1
 local STREAK_MIN = 3
 local RISE = 44
 
-type Hit =
-	{ label: TextLabel, scale: UIScale, point: Vector3, born: number, target: number?, amount: number }
+type Hit = {
+	label: TextLabel,
+	scale: UIScale,
+	point: Vector3,
+	born: number,
+	target: number?,
+	amount: number,
+}
 local hits: { Hit } = {}
 local nextHit = 1
 local caption: Frame
@@ -32,16 +38,13 @@ function Impact.init(layer: Frame)
 		label.AnchorPoint = Vector2.new(0.5, 0.5)
 		label.Visible = false
 		K.create("UIStroke", { Color = K.INK_1, Thickness = 2, Parent = label })
-		table.insert(
-			hits,
-			{
-				label = label,
-				scale = K.create("UIScale", { Parent = label }),
-				point = Vector3.zero,
-				born = -math.huge,
-				amount = 0,
-			}
-		)
+		table.insert(hits, {
+			label = label,
+			scale = K.create("UIScale", { Parent = label }),
+			point = Vector3.zero,
+			born = -math.huge,
+			amount = 0,
+		})
 	end
 	caption = K.create("Frame", {
 		Name = "Callout",

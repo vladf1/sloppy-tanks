@@ -18,7 +18,7 @@ shell can use it; the same server can also be added to an agent as an MCP server
 | `bun roblox/tools/studio.ts luau <file\|-> [Edit\|Server\|Client]` | Runs Luau in the edit place, or in a play test's server or client |
 | `bun roblox/tools/studio.ts sync [--full]` | Pushes the scripts and changed mesh bytes into the open place |
 | `bun roblox/tools/studio.ts shot <out.png>` | Captures the viewport (no Studio chrome, no dialogs) |
-| `bun roblox/tools/playtest.ts <MapId>` | Syncs, (re)starts a play test and brings up a map, bounded |
+| `bun roblox/tools/playtest.ts <MapId> [--cockpit]` | Syncs, (re)starts a play test and brings up a map, bounded |
 
 Studio's own tools worth knowing: `start_stop_play` (`{"is_start":true}`; it rejects a
 call without `is_start`), `get_console_output` (the output of the edit place and the play
@@ -50,10 +50,15 @@ Rules that cost hours to learn:
   `workspace.Arena.Cover` carry `CoverId` and `Kind` attributes).
 - **Prefer remotes to clicks.** `user_mouse_input` at GUI coordinates misses whenever
   Studio is not drawing (display asleep, window hidden) and when the layout moved: a map
-  card click picked Harbor three times running. Fire the remote the button would
-  (`Net.remote("Command"):FireServer({ kind = "map", id = "Village" })` is Battle Setup's
-  map card) from a `Client` probe. If you must click, read the button's centre first from
-  the client (`AbsolutePosition + AbsoluteSize / 2`).
+  card click picked Harbor three times running. Use `playtest.ts` to cast the opening
+  vote and verify a live seat on the selected map and camera. For a manual Client
+  probe, decode `ReplicatedStorage.Match:GetAttribute("Ballot")` with HttpService.
+  After your seat appears in `voters`, send the matching `id` with the choice
+  on `Net.remote("Command")`, e.g. `{ kind = "vote", id = ballot.id, map = "Village", view = "Classic", ready = true }`.
+  For button tests pass the button's `instance_path` to `user_mouse_input`.
+  To check results without playing a full match, invoke
+  `game.ServerStorage.SloppyDebug:Invoke("finish")` on the server during Team Battle.
+  It credits a knockout if possible, then advances to the time limit. A tie still goes to overtime.
 - **Bots play on.** In a play test the bots shell everything, houses included: a cottage
   you mean to test may be rubble by the time you strike it. Check what `strike` returns
   (`House`, not `Tree`), restart the play test for a fresh map, and test the first
@@ -75,9 +80,14 @@ Rules that cost hours to learn:
   or covered. Set `settings().Rendering.QualityLevel = Enum.QualityLevel.Level21` from a
   `Client` probe before capturing. A Studio behind other windows runs its play test at
   15 fps; captures still work.
-- **Screen GUIs draw into every capture.** Battle Setup stays open until a vehicle is
-  picked and covers the field; disable the `PlayerGui`'s `LayerCollector`s from a
-  `Client` probe (and any added later) before capturing the world.
+- **Screen GUIs draw into every capture.** The opening vote covers the field.
+  Disable the `PlayerGui`'s `LayerCollector`s from a Client probe (and any added
+  later) before capturing the world. To refresh the voting photos, save clean
+  16×9 captures named `Village.png`, `Harbor.png`, `Quarry.png`, `Neighborhood.png`,
+  `Classic.png` and `Cockpit.png` in one folder. Run
+  `bun roblox/tools/pack-vote-shots.ts <folder>` and commit the six modules in
+  `src/client/VoteShots/`. One module per photo keeps each under Studio's script
+  size limit. The images ship with the place.
 - **`screen_capture` gives about 1.5 frames a second** however it is called (requests in
   parallel do not help). That is enough for a pose and useless for motion: see
   [practices](practices.md#judge-motion-from-video).

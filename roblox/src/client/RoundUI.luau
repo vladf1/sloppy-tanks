@@ -146,6 +146,30 @@ local function decode(shot: { width: number, height: number, pixels: string })
 	return { width = shot.width, height = shot.height, pixels = pixels }
 end
 
+-- A device with no EditableImage budget still gets a recognizable view.
+local function illustration(image: ImageLabel, id: string, w: number, h: number)
+	if MapArt.has(id) then
+		MapArt.draw(image, id, math.max(h, w / MapArt.VIEW.X * MapArt.VIEW.Y))
+	elseif id == "Classic" then
+		image.BackgroundColor3 = hex(0x477c4c)
+		K.rect(image, w / 2 - 58, 0, 116, h, hex(0x956c49))
+		for _, side in { -1, 1 } do
+			K.rect(image, w / 2 + side * 27 - 8, 35, 16, 70, K.INK_1, 1, 4)
+		end
+		K.rect(image, w / 2 - 23, 36, 46, 65, hex(0x2978b8), 1, 6)
+		K.rect(image, w / 2 - 5, 11, 10, 50, K.TEXT_LABEL, 1, 3)
+		K.rect(image, w / 2 - 17, 46, 34, 34, K.TEXT_LABEL, 1, 17)
+	elseif id == "Cockpit" then
+		MapArt.draw(image, "Harbor", math.max(h, w / MapArt.VIEW.X * MapArt.VIEW.Y))
+		K.rect(image, w / 2 - 8, h - 41, 16, 41, K.INK_1, 1, 4)
+		local sight = K.rect(image, w / 2 - 15, h / 2 - 15, 30, 30, K.INK_1, 0.3, 15)
+		K.stroke(K.WHITE, 2).Parent = sight
+		K.rect(sight, 12, 12, 6, 6, K.GOLD, 1, 3)
+	else
+		UI.text(image, "TEST MAP", 0, 0, w, h, 18, K.TEXT_LABEL, true, true)
+	end
+end
+
 function UI.photo(parent: Instance, id: string, w: number, h: number)
 	local image = make("ImageLabel", {
 		Name = id .. "Preview",
@@ -156,8 +180,8 @@ function UI.photo(parent: Instance, id: string, w: number, h: number)
 		Parent = parent,
 	}, { K.corner(10) })
 	local function fallback()
-		if image.Parent and MapArt.has(id) then
-			MapArt.draw(image, id, math.max(h, w / MapArt.VIEW.X * MapArt.VIEW.Y))
+		if image.Parent then
+			illustration(image, id, w, h)
 		end
 	end
 	local source = shots:FindFirstChild(id)
