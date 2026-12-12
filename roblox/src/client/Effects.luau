@@ -601,6 +601,19 @@ end
 
 function handlers.tankDeath(event)
 	Blasts.tankDeath(event)
+	if event.creditedTo == Players.LocalPlayer.UserId then
+		Camera.knockout()
+		burst(event.position + Vector3.yAxis * M, {
+			color = ColorSequence.new(Color3.fromRGB(255, 246, 146), Color3.fromRGB(255, 134, 29)),
+			count = 18,
+			size = NumberSequence.new(0.22 * M, 0),
+			speed = NumberRange.new(4 * M, 9 * M),
+			lifetime = NumberRange.new(0.28, 0.57),
+			acceleration = Vector3.new(0, -14 * M, 0),
+			spread = 72,
+			light = 1,
+		})
+	end
 	WreckFires.start(event)
 	Sounds.play("explosion", event.position)
 end

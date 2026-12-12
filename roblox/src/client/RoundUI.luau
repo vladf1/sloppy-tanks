@@ -36,6 +36,36 @@ function UI.text(
 	})
 end
 
+-- Short rays on either side of a headline. Replay the same set on rapid KOs.
+function UI.rays(parent: Frame, offset: number): (Color3) -> ()
+	local rays = {}
+	for _, side in { -1, 1 } do
+		for i = -2, 2 do
+			local ray = K.rect(parent, 0, 0, if i == 0 then 44 else 28, 5, K.GOLD, 0, 2)
+			ray.AnchorPoint = Vector2.new(0.5, 0.5)
+			ray.Rotation = side * i * 15
+			local start = UDim2.new(0.5, side * offset, 0.5, i * 8)
+			local finish = start + UDim2.fromOffset(side * (if i == 0 then 72 else 52), i * 20)
+			local tween = TweenService:Create(ray, TweenInfo.new(0.52, Enum.EasingStyle.Quad), {
+				Position = finish,
+				BackgroundTransparency = 1,
+				Size = UDim2.fromOffset(7, 2),
+			})
+			table.insert(rays, { ray = ray, start = start, size = ray.Size, tween = tween })
+		end
+	end
+	return function(color)
+		for _, r in rays do
+			r.tween:Cancel()
+			r.ray.Position = r.start
+			r.ray.Size = r.size
+			r.ray.BackgroundColor3 = color
+			r.ray.BackgroundTransparency = 0
+			r.tween:Play()
+		end
+	end
+end
+
 function UI.pop(frame: GuiObject)
 	local scale = make("UIScale", { Scale = 0.84, Parent = frame })
 	TweenService:Create(

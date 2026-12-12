@@ -51,7 +51,13 @@ your view. Join a running game and you take a bot's seat in a Bruiser. Pick a
 different tank on the respawn card, with T or through **Next Tank** in the battle
 menu. A change while alive applies to the next life.
 
-Hits show floating damage numbers and rapid knockouts get a callout. After the
+In your first Team Battle, follow the prompts to drive, fire and get your first
+knockout. Drive or fire and finish the battle to unlock Solar Flare, even if
+you get no knockouts. The streak counter resets when you respawn.
+
+Hits show floating damage numbers. Knockouts call out revenge, ricochets and
+shots from 40 metres away or more. Rapid knockouts build a multikill. Reach
+three knockouts in one life for Dominating and five for Unstoppable. After the
 battle, the podium shows the top three, your stats and up to two side awards for
 human players. Six seconds later, vote on three other maps and both cameras.
 A lone player can start early. Phones support portrait and landscape.
@@ -68,7 +74,7 @@ the ballot or in the tank picker. Solar Flare unlocks at 25 points, Mint Rush at
 100, Supernova at 250 and Prism at 500. Pick **Stock** to remove the effect.
 The paired trails and matching accents leave team paint and handling unchanged.
 
-Published servers save points and the selected finish per account in
+Published servers save points, the first knockout and the selected finish per account in
 `SloppyTanksCareer_v1`. The server validates unlocks and merges each visit's
 earnings with `UpdateAsync`. Recent visit IDs prevent duplicate credits on a
 retry during a transfer. Studio uses temporary profiles even with API access

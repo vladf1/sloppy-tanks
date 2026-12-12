@@ -2,6 +2,7 @@
 -- Solo Assault uses the original pause and replay flow.
 local HttpService = game:GetService("HttpService")
 local UI = require(script.Parent.RoundUI)
+local Coach = require(script.Parent.HudCoach)
 local Impact = require(script.Parent.HudImpact)
 local HudPodium = require(script.Parent.HudPodium)
 local HudVote = require(script.Parent.HudVote)
@@ -90,6 +91,7 @@ local panelScale: UIScale
 local garage
 local settings
 local rounds: Frame
+local introPending = true
 local lastPhase: string?
 local lastVote: string?
 local lastResults: string?
@@ -303,7 +305,7 @@ local function onFeed(line)
 	local ownDeath = line.victimId == player.UserId
 	local ownKill = line.killerId == player.UserId and line.multi > 0
 	if ownKill then
-		Impact.elimination(line.multi, line.streak, victim)
+		Impact.elimination(line)
 	end
 	local killer = if line.killer == nil then HudFeed.YARD_NAME else line.killer
 	if not phone or ownKill then
@@ -383,15 +385,6 @@ local function updateRounds(match: Instance)
 				settings.close()
 				battle.close()
 				garage.close()
-				if phase == "playing" then
-					Impact.announce(
-						string.upper(match:GetAttribute("MapName")),
-						if match:GetAttribute("Camera") == "Cockpit"
-							then "COCKPIT   /   FIRST-PERSON"
-							else "CLASSIC   /   TOP-DOWN",
-						HudKit.GOLD
-					)
-				end
 			end
 			diedAt, death, hitAt = nil, nil, nil
 			lastOwnLine, lastRankIndex = nil, nil
@@ -638,6 +631,7 @@ function Hud.init()
 	feed = HudFeed.build(layer)
 	toast = HudFeed.toast(layer)
 	Impact.init(layer)
+	Coach.init(layer)
 	desktopPanel = HudPanel.build(layer)
 	panel = desktopPanel
 	panelScale = scaleOf(panel.frame)
@@ -713,6 +707,7 @@ end
 -- screen's width; where the toolbar would cover it, the toolbar and the feed move
 -- under it.
 local function layout(width: number, height: number)
+	Coach.layout(Vector2.new(width, height), phone)
 	local fit = math.min(1, (width - 2 * EDGE) / HudScore.SIZE.X)
 	scoreScale.Scale = fit
 	local scoreRight = width / 2 + HudScore.SIZE.X * fit / 2
@@ -752,7 +747,7 @@ local function layout(width: number, height: number)
 			zoomPair.Position = UDim2.fromOffset(bar.zoomRight, bar.top + 47)
 			zoomPair.Size = UDim2.fromOffset(88, 44)
 			feedWidth = math.min(300, width - 16)
-			feed.frame.Position = UDim2.new(1, -8, 0, bar.top + 58)
+			feed.frame.Position = UDim2.new(1, -8, 0, bar.top + (if width < 525 then 116 else 58))
 		else
 			zoomPair.Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 4 * ZOOM_RADIUS + ZOOM_GAP)
 			zoomPair.Position =
@@ -795,7 +790,7 @@ end
 
 -- Each frame ----------------------------------------------------------------------------
 
-function Hud.update(own: Model?, dt: number)
+function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	local clock = now()
 	local screen = gui.AbsoluteSize
 	local byTouch = Controls.touchEnabled()
@@ -841,6 +836,32 @@ function Hud.update(own: Model?, dt: number)
 		lastPhase = nil
 	end
 	local hudShown = playing and chosen and not Hud.menuOpen()
+	local active = hudShown and alive and not GuiService.MenuIsOpen
+	local teamBattle = match and not solo and not match:GetAttribute("Solo")
+	if not playing then
+		introPending = true
+	elseif active and teamBattle and introPending then
+		introPending = false
+		local view = if match:GetAttribute("Camera") == "Cockpit"
+			then "FIRST-PERSON"
+			else "TOP-DOWN"
+		Impact.announce(
+			"ROLL OUT!",
+			string.upper(match:GetAttribute("MapName") or "") .. "   /   " .. view,
+			HudKit.GOLD
+		)
+	end
+	if active and controls then
+		Coach.input(controls.move.Magnitude > 0, controls.manualFire)
+	end
+	Coach.update(
+		clock,
+		if active then own else nil,
+		teamBattle == true,
+		phone,
+		byTouch,
+		FirstPerson.seatWanted
+	)
 	Impact.update(clock, hudShown, phone)
 	topShade.Visible = hudShown
 	feed.frame.Visible = hudShown
@@ -965,7 +986,7 @@ function Hud.update(own: Model?, dt: number)
 	local showTouch = hudShown and byTouch and not GuiService.MenuIsOpen
 	zoomPair.Visible = showTouch and not cockpit
 	if touch then
-		touch.update(if showTouch and chosen then state else nil, dt)
+		touch.update(if showTouch and chosen then state else nil)
 	end
 end
 

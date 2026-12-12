@@ -1,0 +1,135 @@
+--!strict
+-- One compact space for first-match objectives and the current life's streak.
+local player = game:GetService("Players").LocalPlayer
+local input = game:GetService("UserInputService")
+local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local Arcade = require(Shared.Arcade)
+local Career = require(Shared.Career)
+local TouchInput = require(Shared.TouchInput)
+local K = require(script.Parent.HudKit)
+local UI = require(script.Parent.RoundUI)
+local Coach = {}
+local COLORS = { K.GOLD, K.hex(0xffac4e), K.hex(0xff7959) }
+local FINISH_SECONDS = 4
+local card: Frame
+local stripe: Frame
+local heading: TextLabel
+local instruction: TextLabel
+local scale: UIScale
+local pips: { Frame } = {}
+local drove, fired = false, false
+local lastStep: string? = nil
+local lastStreak = 0
+local changed = 0
+local displayed: string?
+local displayedStreak = 0
+local lastTouch, lastPad, lastCockpit = false, false, false
+
+function Coach.init(layer: Frame)
+	card = K.rect(layer, 12, 96, 238, 64, K.INK_1, 0.89, 9)
+	card.Name = "Mission"
+	card.Visible = false
+	scale = K.create("UIScale", { Parent = card })
+	stripe = K.rect(card, 0, 8, 4, 48, K.GOLD, 1, 2)
+	heading = UI.text(card, "", 14, 4, 210, 27, 18, K.GOLD, true)
+	instruction = UI.text(card, "", 14, 32, 218, 24, 14, K.WHITE)
+	for i = 1, 5 do
+		local pip = K.rect(card, 151 + i * 13, 14, 8, 12, K.GOLD, 1, 2)
+		pip.Rotation = 15
+		pips[i] = pip
+	end
+end
+
+function Coach.layout(screen: Vector2, phone: boolean)
+	local top = if phone then TouchInput.phoneBar(screen).top + 55 else 98
+	card.Position = UDim2.fromOffset(12, top)
+end
+
+function Coach.input(moving: boolean, manualFire: boolean)
+	drove = drove or moving
+	fired = fired or manualFire
+end
+
+function Coach.update(
+	now: number,
+	tank: Model?,
+	teamBattle: boolean,
+	phone: boolean,
+	touch: boolean,
+	cockpit: boolean
+)
+	if not tank then
+		card.Visible = false
+		return
+	end
+	local streak = tank:GetAttribute("Streak") or 0
+	local status = player:GetAttribute("CareerStatus")
+	local ready = teamBattle and status ~= nil and status ~= "Loading"
+	local starter = ready and (player:GetAttribute("CareerPoints") or 0) < Career.finishes[2].cost
+	local step = Arcade.lesson(drove, fired, ready and not player:GetAttribute("FirstKO"), starter)
+	if step ~= lastStep or streak ~= lastStreak then
+		changed = now
+		lastStep, lastStreak = step, streak
+	end
+	local age = now - changed
+	if step == "Finish" and (age >= FINISH_SECONDS or streak >= 2) then
+		step = nil
+	end
+	card.Visible = step ~= nil or streak > 0
+	if not card.Visible then
+		return
+	end
+	local gamepad = input.PreferredInput == Enum.PreferredInput.Gamepad
+	scale.Scale = (if phone then 0.78 else 1)
+		* (1 + 0.09 * math.sin(math.pi * math.min(1, age / 0.3)))
+	if
+		displayed == step
+		and displayedStreak == streak
+		and touch == lastTouch
+		and gamepad == lastPad
+		and cockpit == lastCockpit
+	then
+		return
+	end
+	displayed, displayedStreak = step, streak
+	lastTouch, lastPad, lastCockpit = touch, gamepad, cockpit
+	local color = COLORS[Arcade.tier(streak)]
+	local progress = 0
+	if step == "Drive" then
+		heading.Text = "GET MOVING"
+		instruction.Text = if touch
+			then "Drag the left stick"
+			elseif gamepad then "Push the left stick"
+			else "Use WASD to drive"
+	elseif step == "Fire" then
+		progress = 1
+		heading.Text = "TAKE AIM"
+		instruction.Text = if touch
+			then (if cockpit then "Swipe to aim · Tap fire" else "Tap fire or drag to aim")
+			elseif gamepad then "Right stick · R2 to fire"
+			else "Aim with mouse · Click"
+	elseif step == "Knockout" then
+		progress = 2
+		heading.Text = "FIRST KO"
+		instruction.Text = "Knock out an enemy tank"
+	elseif step == "Finish" then
+		progress = 3
+		heading.Text = "SOLAR FLARE"
+		instruction.Text = "Finish to unlock your trail"
+	else
+		progress = streak
+		heading.Text = streak .. " KO STREAK"
+		instruction.Text = if streak < 3
+			then "3 in one life · Dominating"
+			elseif streak < 5 then "5 in one life · Unstoppable"
+			else "Unstoppable!"
+	end
+	heading.TextColor3 = color
+	stripe.BackgroundColor3 = color
+	for i, pip in pips do
+		pip.Visible = not step or i <= 3
+		pip.BackgroundColor3 = color
+		pip.BackgroundTransparency = if i <= progress then 0 else 0.75
+	end
+end
+return Coach

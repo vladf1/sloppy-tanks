@@ -74,10 +74,14 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 		Size = UDim2.fromOffset(w, 104),
 		Parent = root,
 	})
+	if animate and won then
+		local shine = UI.rays(banner, 183)
+		shine(K.GOLD)
+	end
 	UI.text(banner, title, 0, 0, w, 104, 80, accent, true, true)
 	UI.pop(banner)
 	if animate then
-		Sounds.play(if won then "promotion" else "impact")
+		Sounds.play(if won then "promotion" else "impact", nil, nil, if won then 1.15 else 1)
 	end
 	UI.text(
 		root,
@@ -123,6 +127,22 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 			1,
 			12
 		)
+		if animate then
+			local resting = tile.Position
+			tile.Position += UDim2.fromOffset(0, 26)
+			TweenService:Create(
+				tile,
+				TweenInfo.new(
+					0.33,
+					Enum.EasingStyle.Back,
+					Enum.EasingDirection.Out,
+					0,
+					false,
+					(3 - place) * 0.09
+				),
+				{ Position = resting }
+			):Play()
+		end
 		K.stroke(medal, if place == 1 then 3 else 1.5).Parent = tile
 		UI.text(tile, "#" .. place, 10, 9, 55, 35, 24, medal, true)
 		UI.portrait(tile, row.userId, width / 2 - 29, 12, 58, medal)

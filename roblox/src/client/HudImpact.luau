@@ -2,7 +2,7 @@
 -- One punchy caption and a small ring of hit numbers. No per-hit GUI creation,
 -- connections or delayed tasks that could follow a player into the next round.
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
-local Awards = require(Shared.RoundAwards)
+local Arcade = require(Shared.Arcade)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
 local Sounds = require(script.Parent.Sounds)
@@ -12,8 +12,8 @@ local NUMBERS = 8
 local FLOAT_SECONDS = 0.78
 local CAPTION_SECONDS = 1.55
 local COMBINE_SECONDS = 0.1
-local STREAK_MIN = 3
-local RISE = 44
+local HEAVY_HIT = 35
+local RISE = 56
 
 type Hit = {
 	label: TextLabel,
@@ -29,6 +29,8 @@ local caption: Frame
 local captionScale: UIScale
 local title: TextLabel
 local detail: TextLabel
+local shine: (Color3) -> ()
+local rim: Frame
 local started = -math.huge
 
 function Impact.init(layer: Frame)
@@ -50,14 +52,18 @@ function Impact.init(layer: Frame)
 		Name = "Callout",
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.69),
-		Size = UDim2.fromOffset(330, 78),
+		Size = UDim2.fromOffset(412, 84),
 		Visible = false,
 		BackgroundColor3 = K.WHITE,
 		Parent = layer,
-	}, { K.hgradient({ { 0, K.INK_0 } }, { { 0, 0 }, { 0.22, 0.88 }, { 0.78, 0.88 }, { 1, 0 } }) })
+	}, { K.hgradient({ { 0, K.INK_0 } }, { { 0, 0 }, { 0.18, 0.91 }, { 0.82, 0.91 }, { 1, 0 } }) })
 	captionScale = K.create("UIScale", { Parent = caption })
-	title = UI.text(caption, "", 0, 0, 330, 48, 34, K.GOLD, true, true)
-	detail = UI.text(caption, "", 0, 47, 330, 24, 16, K.WHITE, false, true)
+	shine = UI.rays(caption, 148)
+	rim = K.rect(caption, 76, 81, 260, 3, K.GOLD)
+	K.hgradient({ { 0, K.WHITE } }, { { 0, 0 }, { 0.3, 1 }, { 0.7, 1 }, { 1, 0 } }).Parent = rim
+	title = UI.text(caption, "", 0, -3, 412, 57, 41, K.GOLD, true, true)
+	K.create("UIStroke", { Color = K.INK_1, Thickness = 2.5, Parent = title })
+	detail = UI.text(caption, "", 12, 51, 388, 24, 15, K.WHITE, false, true)
 end
 
 function Impact.announce(text: string, subtext: string, color: Color3)
@@ -65,14 +71,33 @@ function Impact.announce(text: string, subtext: string, color: Color3)
 	title.Text = text
 	title.TextColor3 = color
 	detail.Text = subtext
+	rim.BackgroundColor3 = color
+	shine(color)
 end
 
-function Impact.elimination(multi: number, streak: number, victim: string)
-	local text = if streak >= STREAK_MIN
-		then string.format("%d ON A ROLL   /   %s", streak, victim)
-		else victim
-	Impact.announce(Awards.callout(multi), text, if multi >= 2 then K.GOLD else K.TEXT_LABEL)
-	Sounds.play(if multi >= 2 then "promotion" else "pickup")
+function Impact.elimination(line: any)
+	local tier = Arcade.tier(line.streak)
+	local special = line.firstKO or line.multi >= 2 or tier > 1
+	local color = if tier == 3 then K.hex(0xff8758) elseif special then K.GOLD else K.TEXT_LABEL
+	local feats = line.feats or ""
+	Impact.announce(
+		Arcade.headline(line.multi, line.streak, line.firstKO == true),
+		if feats ~= "" then feats else line.victim or "",
+		color
+	)
+	Sounds.play(
+		if special then "promotion" else "pickup",
+		nil,
+		nil,
+		1 + 0.07 * math.min(4, line.multi - 1) + 0.06 * (tier - 1)
+	)
+end
+
+local function showAmount(hit: Hit)
+	local heavy = hit.amount >= HEAVY_HIT
+	hit.label.Text = "−" .. math.ceil(hit.amount)
+	hit.label.TextColor3 = if heavy then K.hex(0xff9658) else K.GOLD_HOT
+	K.setTextSize(hit.label, if heavy then 32 else 25)
 end
 
 function Impact.damage(target: number, point: Vector3?, amount: number)
@@ -83,14 +108,14 @@ function Impact.damage(target: number, point: Vector3?, amount: number)
 	for _, hit in hits do
 		if hit.target == target and now - hit.born < COMBINE_SECONDS then
 			hit.amount += amount
-			hit.label.Text = "−" .. math.ceil(hit.amount)
+			showAmount(hit)
 			return
 		end
 	end
 	local hit = hits[nextHit]
 	nextHit = nextHit % NUMBERS + 1
 	hit.born, hit.point, hit.target, hit.amount = now, point, target, amount
-	hit.label.Text = "−" .. math.ceil(amount)
+	showAmount(hit)
 end
 
 function Impact.update(now: number, shown: boolean, phone: boolean)
@@ -99,7 +124,8 @@ function Impact.update(now: number, shown: boolean, phone: boolean)
 	if caption.Visible then
 		local t = math.min(1, age / 0.24)
 		local settle = 0.64 + 0.36 * t + 0.36 * math.sin(math.pi * t)
-		captionScale.Scale = (if phone then 0.7 else 1)
+		caption.Rotation = -5 * (1 - t)
+		captionScale.Scale = (if phone then 0.64 else 1)
 			* settle
 			* math.min(1, (CAPTION_SECONDS - age) / 0.15)
 	end

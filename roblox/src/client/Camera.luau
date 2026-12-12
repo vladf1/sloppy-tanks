@@ -5,7 +5,7 @@
 -- Overhead, the eye sits at a fixed offset of zoom × (0, 0.93, 0.72) metres from a point
 -- 0.7 m over the player's tank (+Z is toward the viewer, so north is up) and looks
 -- straight at it through a 43-degree vertical field of view. No lean toward the pointer,
--- no lagging springs and no automatic zoom. It shakes only when the viewer is hit or
+-- no lagging springs and no automatic zoom. A KO gives a smaller kick than taking a hit or being
 -- destroyed. While destroyed it holds over where the tank died.
 --
 -- First person (FirstPerson.luau) seats it in the turret, 58 degrees wide: switching
@@ -195,6 +195,11 @@ function Camera.follow(model: Model)
 		end
 		FirstPerson.yaw = Driving.angleDelta(0, aim)
 	end
+end
+
+-- A rapid run of knockouts should never build into a death shake.
+function Camera.knockout()
+	trauma = math.max(trauma, 0.24)
 end
 
 -- Add trauma (0..1); the shake grows with its square.

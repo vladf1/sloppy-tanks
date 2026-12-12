@@ -118,7 +118,7 @@ local function listenerRight(): Vector3
 	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
 end
 
-function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?)
+function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?, pitch: number?)
 	local camera = workspace.CurrentCamera
 	-- Until the first deployment there is no tank to hear the room's battle.
 	if not name or not camera or not player.Team then
@@ -139,6 +139,7 @@ function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?)
 	end
 	chosen.emitter.Position = Vector3.new(pan, 0, -math.sqrt(1 - pan * pan)) * PAN_RADIUS
 	chosen.sound.Volume = gain * VOLUME_SCALE
+	chosen.sound.PlaybackSpeed = pitch or 1
 	chosen.sound:Play()
 end
 

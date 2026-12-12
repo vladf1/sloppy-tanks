@@ -37,7 +37,6 @@ Controls.overheadView = nil :: CFrame?
 Controls.drive = nil :: TouchInput.Finger?
 Controls.fire = nil :: TouchInput.Finger?
 Controls.path = nil :: TouchAim.Path?
-Controls.learned = false
 local layout: TouchInput.Layout? = nil
 local shot: TouchInput.Shot? = nil
 local fireTouch: InputObject? = nil
@@ -192,12 +191,10 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			if not fireTouch then
 				fireTouch = input
 				Controls.fire = TouchInput.begin(area.fire, position, os.clock())
-				Controls.learned = true
 			end
 		elseif not aimTouch then
 			aimTouch = input
 			aimTouchX = input.Position.X
-			Controls.learned = true
 		end
 		return
 	end
@@ -297,7 +294,7 @@ local function groundPoint(camera: Camera, screen: Vector2): Vector3?
 	return PlayerInput.ground(Controls.overheadView or camera.CFrame, camera.ViewportSize, screen)
 end
 
-export type Reading = { move: Vector2, aim: number?, firing: boolean }
+export type Reading = { move: Vector2, aim: number?, firing: boolean, manualFire: boolean }
 
 function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local stick = gamepadMove
@@ -309,6 +306,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local aim: number? = nil
 	local hull = tank and tank.PrimaryPart
 	local trigger, knob = TouchInput.fire(Controls.fire, shot, os.clock(), FirstPerson.enabled)
+	local manualFire = PlayerInput.takeFire(buttons) or aimTouch ~= nil or trigger
 	local touchAims = layout and not mouseLast and not gamepadAim and not FirstPerson.enabled
 	if tank and hull and touchAims then
 		local pointer: number? = nil
@@ -354,7 +352,8 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	return {
 		move = move,
 		aim = aim,
-		firing = PlayerInput.takeFire(buttons) or aimTouch ~= nil or trigger,
+		firing = manualFire or trigger,
+		manualFire = manualFire,
 	}
 end
 

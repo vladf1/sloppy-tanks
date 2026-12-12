@@ -143,8 +143,11 @@ function HudCareer.collection(root: Frame, y: number, w: number)
 		local points = player:GetAttribute("CareerPoints") or 0
 		local nextItem = Career.nextFinish(points)
 		title.Text = "TRAILS    /    " .. points .. " PTS"
-		goal.Text = if nextItem
-			then (nextItem.cost - points) .. " TO " .. string.upper(nextItem.name)
+		goal.Text = if points == 0
+			then "1 BATTLE  /  SOLAR FLARE"
+			elseif nextItem then (nextItem.cost - points) .. " TO " .. string.upper(
+				nextItem.name
+			)
 			else "COLLECTION COMPLETE"
 		goal.Text = saveState() or goal.Text
 		fill.Size = UDim2.fromScale(if nextItem then points / nextItem.cost else 1, 1)
@@ -154,7 +157,7 @@ function HudCareer.collection(root: Frame, y: number, w: number)
 	end)
 end
 
-HudCareer.RESULT_HEIGHT = 114
+HudCareer.RESULT_HEIGHT = 143
 function HudCareer.result(
 	root: Frame,
 	x: number,
@@ -231,6 +234,8 @@ function HudCareer.result(
 	local caption = button:FindFirstChildWhichIsA("TextLabel") :: TextLabel
 	caption.TextSize = if phone then 14 elseif small then 20 else 25
 	local preview = K.rect(panel, w - actionWidth - 14, 14, actionWidth, 72, K.INK_1, 0.4, 9)
+	local nextTrail =
+		UI.text(panel, "", 0, 104, w, 27, if phone then 14 else 17, K.WHITE, true, true)
 	local previous = -1
 	watch(root, function()
 		local points = player:GetAttribute("CareerPoints") or 0
@@ -249,6 +254,16 @@ function HudCareer.result(
 			elseif target then label .. "   /   " .. points .. " OF " .. item.cost
 			else "ALL TRAILS UNLOCKED"
 		smallPrint.Text = saveState() or reason or ""
+		local nextItem = Career.nextFinish(points)
+		nextTrail.Visible = unlocked == true and nextItem ~= nil
+		if nextTrail.Visible and nextItem then
+			nextTrail.TextColor3 = hex(nextItem.from)
+			nextTrail.Text = string.format(
+				"NEXT   /   %s   ·   %d PTS TO GO",
+				string.upper(nextItem.name),
+				nextItem.cost - points
+			)
+		end
 		if points == previous then
 			return
 		end

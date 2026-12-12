@@ -163,7 +163,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 			sendInput(firing, drive)
 		end
 	end
-	Hud.update(own, dt)
+	Hud.update(own, dt, if live then controls else nil)
 	HudNerds.recordUpdate(os.clock() - updateStarted)
 end)
 
