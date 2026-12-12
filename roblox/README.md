@@ -24,9 +24,12 @@ level, for testing it. Skipper, Bruiser and Big Rig; Standard,
 Spread, Rocket, Ricochet and Piercing rounds; mines; rapid fire, speed, shield and repair
 crates, and the rare laser defense at the centre; Veteran, Elite and Heroic ranks.
 
-Bots follow the same four-neighbor grid routes and steer around traffic as in
-the Rust game. The server checks the arena's colliders as cells are visited,
-then discards affected cells as cover falls or returns.
+The opening formation matches the Rust game. Respawns favor lanes out of enemy
+sight. Bots follow four-neighbor grid routes, steer around traffic and check
+sight each step. With no opponent in view, tracked bots can spend a shot and
+its normal reload clearing a weak barrier on their route. The server checks
+the arena's colliders as cells are visited, then discards affected cells as
+cover falls or returns.
 
 In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.

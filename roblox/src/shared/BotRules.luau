@@ -67,6 +67,17 @@ BotRules.ESCORT_OFFSET = 4 -- metres behind the escorted ally
 BotRules.PATROL_ARRIVED = 2 -- metres
 BotRules.FLANK_REACHED = 4 -- metres
 
+-- ai.rs breach_target. Both the obstacle and its nearest standing part
+-- must be on the intended route. A corner outside that arc is a detour.
+BotRules.BREACH_FIRE_ANGLE = 0.15
+local BREACH_RANGE = 14 * M
+local BREACH_COSINE = math.cos(0.5)
+function BotRules.onRoute(direction: Vector3, offset: Vector3, checkRange: boolean): boolean
+	local distance = offset.Magnitude
+	return (not checkRange or distance < BREACH_RANGE)
+		and offset:Dot(direction) > distance * BREACH_COSINE
+end
+
 local function roster(team: number): { string }
 	-- Matching frontline roles on each team, sniper and artillery alternating across
 	-- the two backline slots. Team 1 is Blue.

@@ -67,12 +67,7 @@ type Brain = {
 	stuckClock: number,
 	recovery: number,
 	recoveryMove: Vector2,
-	sightClock: number,
-	sightTarget: Tanks.Tank?,
-	targetVisible: boolean,
 }
-
-local SIGHT_REFRESH_SECONDS = 0.1
 
 local function newBrain(seat: Seat): Brain
 	return {
@@ -105,9 +100,6 @@ local function newBrain(seat: Seat): Brain
 		stuckClock = 0,
 		recovery = 0,
 		recoveryMove = Vector2.zero,
-		sightClock = 0,
-		sightTarget = nil,
-		targetVisible = false,
 	}
 end
 
@@ -139,9 +131,6 @@ local function resetLife(tank: Tanks.Tank, brain: Brain, position: Vector3)
 	brain.lastPosition = nil
 	brain.stuckClock = 0
 	brain.recovery = 0
-	brain.sightClock = 0
-	brain.sightTarget = nil
-	brain.targetVisible = false
 end
 
 local function flat(v: Vector3): Vector3
@@ -190,9 +179,77 @@ Arena.onFootprintChanged = function(cover)
 		grid.invalidate(cover.position, (cover.def.w + cover.def.d) * M / 2 + CLEARANCE)
 	end
 end
+-- simulation.rs refresh_breachable_covers: keep map order, including
+-- destroyed entries so a rebuild can put them back in play.
+local breachable: { Arena.CoverState } = {}
+local members: { [Model]: { BasePart } } = setmetatable({}, { __mode = "k" }) :: any
+
+-- structure_physics.rs breach_point: the nearest standing timber member
+-- or tower leg at shell height. A fallen member leaves the cover model.
+local function breachPoint(cover: Arena.CoverState, position: Vector3): Vector3?
+	if cover.def.kind == "Concrete" then
+		return flat(cover.position)
+	end
+	local model = cover.model
+	local parts = members[model]
+	if not parts then
+		parts = {}
+		for _, part in model:GetChildren() do
+			if
+				part:IsA("BasePart")
+				and part.CanQuery
+				and (part.Name == "Member" or part.Name == "Leg" or part.Name == "Hit")
+				and math.abs(part.Position.Y - M) <= part.Size.Y / 2
+			then
+				table.insert(parts, part)
+			end
+		end
+		members[model] = parts
+	end
+	local nearest, distance = nil, math.huge
+	for _, part in parts do
+		if part.Parent == model then
+			local at = flat(part.Position)
+			local d = (at - position).Magnitude
+			if d < distance then
+				nearest, distance = at, d
+			end
+		end
+	end
+	return nearest
+end
+
+local function breachTarget(position: Vector3, goal: Vector3): Vector3?
+	local route = flat(goal - position)
+	if route.Magnitude < GOAL_RADIUS then
+		return nil
+	end
+	local direction = route.Unit
+	for _, cover in breachable do
+		if cover.alive and BotRules.onRoute(direction, flat(cover.position) - position, true) then
+			local point = breachPoint(cover, position)
+			if point and BotRules.onRoute(direction, point - position, false) then
+				return point
+			end
+		end
+	end
+	return nil
+end
+
 local function prepareNavigation()
 	if navFolder ~= Arena.folder then
 		navFolder = Arena.folder
+		table.clear(breachable)
+		table.clear(members)
+		for _, cover in Arena.covers do
+			local kind = cover.def.kind
+			if
+				Arena.isDestructible(cover)
+				and (kind == "Timber" or kind == "Tower" or kind == "Concrete")
+			then
+				table.insert(breachable, cover)
+			end
+		end
 		-- A fallen member may roll or disappear. Only steering sees debris.
 		navOverlap.FilterDescendantsInstances = { Arena.coverFolder, Arena.stumpFolder }
 		navOverlap.CollisionGroup = "Tanks"
@@ -716,27 +773,17 @@ local function step(tank: Tanks.Tank, dt: number)
 	local fire = false
 	local firingRange = 0
 	local hunterLane = false
+	local targetInSight = false
 	tank.selected = "Standard"
 	local target = brain.target
 	local hullAt = if target and listed(target) then Tanks.position(target) else nil
 	if target and hullAt and brain.memory > 0 then
 		local actual = flat(hullAt)
-		brain.sightClock -= dt
-		local seen: boolean
-		if sighted == target then
-			seen = true
-			brain.sightTarget = target
-			brain.targetVisible = true
-			brain.sightClock = SIGHT_REFRESH_SECONDS
-		elseif hunter or brain.sightTarget ~= target or brain.sightClock <= 0 then
-			seen = visible(position, actual)
-			brain.sightTarget = target
-			brain.targetVisible = seen
-			brain.sightClock = SIGHT_REFRESH_SECONDS
-		else
-			seen = brain.targetVisible
-		end
+		-- Reuse a decision's ray only on the tick it was cast (ai.rs).
+		-- A tank that just slipped behind cover must stop supplying live aim.
+		local seen = sighted == target or visible(position, actual)
 		if seen then
+			targetInSight = true
 			tank.selected = preferred
 		end
 		if seen or aggressive then
@@ -785,6 +832,19 @@ local function step(tank: Tanks.Tank, dt: number)
 		end
 	elseif move.Magnitude > 0 then
 		tank.aim = turn(math.atan2(move.X, move.Y))
+	end
+
+	-- ai.rs: a visible opponent owns the turret even during reaction time.
+	-- Otherwise a route-clearing shot spends the same reload as a combat shot.
+	if not hunter and not targetInSight and brain.goal then
+		local point = breachTarget(position, brain.goal)
+		if point then
+			local offset = point - position
+			local desired = math.atan2(offset.X, offset.Z)
+			tank.aim = turn(desired)
+			firingRange = offset.Magnitude
+			fire = math.abs(Driving.angleDelta(tank.aim, desired)) < BotRules.BREACH_FIRE_ANGLE
+		end
 	end
 
 	-- The lanes only need checking for a shot that can leave now.
@@ -837,7 +897,9 @@ local function step(tank: Tanks.Tank, dt: number)
 	local length = math.max(1, move.Magnitude)
 	move = move / length * BotRules.movementScale(profile, aggressive, solo)
 	local stats = Config.Vehicles[tank.vehicle]
-	local result = Driving.step(tank.heading, move, stats.speed, tank.speed > 0, true, dt)
+	-- tank_driving.rs: a hunter turns around to retreat, except when stuck.
+	local reverse = not hunter or brain.recovery > 0
+	local result = Driving.step(tank.heading, move, stats.speed, tank.speed > 0, reverse, dt)
 	tank.heading = result.heading
 	Driving.apply(model, result)
 	Tanks.publishAim(tank)

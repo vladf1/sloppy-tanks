@@ -13,6 +13,7 @@ local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
 local Solo = require(Shared.Solo)
+local Spawn = require(Shared.Spawn)
 local TankVisuals = require(Shared.TankVisuals)
 local TankModel = require(Shared.TankModel)
 local WreckFire = require(Shared.WreckFire)
@@ -59,6 +60,7 @@ export type Tank = {
 	heading: number,
 	protection: number,
 	respawnAt: number?,
+	openingSlot: number?,
 	kills: number,
 	deaths: number,
 	damageDealt: number,
@@ -293,8 +295,8 @@ spawnQuery.FilterType = Enum.RaycastFilterType.Include
 
 -- Whether a hull of `size` placed at `cframe` (its footprint centre on the ground) would
 -- overlap another tank or wreck, or solid cover, or poke past the arena's edge.
-local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
-	local reach = math.max(size.X, size.Z) / 2 + SPAWN_GAP
+local function spawnBlocked(cframe: CFrame, size: Vector3, gap: number): boolean
+	local reach = math.max(size.X, size.Z) / 2 + gap
 	local half = Arena.half()
 	if math.abs(cframe.X) + reach > half or math.abs(cframe.Z) + reach > half then
 		return true
@@ -315,8 +317,8 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 				+ math.abs(y.Z) * otherHalf.Y
 				+ math.abs(z.Z) * otherHalf.Z
 			if
-				math.abs(relative.X) < size.X / 2 + extentX + SPAWN_GAP
-				and math.abs(relative.Z) < size.Z / 2 + extentZ + SPAWN_GAP
+				math.abs(relative.X) < size.X / 2 + extentX + gap
+				and math.abs(relative.Z) < size.Z / 2 + extentZ + gap
 			then
 				return true
 			end
@@ -332,7 +334,7 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 		spawnQuery.FilterDescendantsInstances = { Arena.folder }
 	end
 	local box = cframe * CFrame.new(0, 0.5 + size.Y / 2, 0)
-	local padded = size + Vector3.new(SPAWN_GAP, 0, SPAWN_GAP)
+	local padded = size + Vector3.new(gap, 0, gap)
 	for _, part in workspace:GetPartBoundsInBox(box, padded, spawnQuery) do
 		if part.CanCollide and not LOOSE_GROUPS[part.CollisionGroup] then
 			return true
@@ -341,39 +343,52 @@ local function spawnBlocked(cframe: CFrame, size: Vector3): boolean
 	return false
 end
 
--- Spawn at the lane farthest from the nearest tank, facing the arena's middle, in the
--- first of its slots no other hull or cover occupies.
+-- Keep the authored opening whenever the hull fits. Respawns rank the
+-- lanes like the web game, then find room for the hull beside any wrecks.
 local function chooseSpawn(tank: Tank, heading: number): Vector3
 	if Config.SoloActive then
 		return Solo.spawn(tank.soloSlot, Arena.map.scale)
 	end
-	local lanes = Layout.spawns(tank.team, Arena.map.scale)
-	local scored = {}
-	for _, lane in lanes do
-		local at = Vector3.new(lane.X * M, 0, lane.Y * M)
-		local nearest = math.huge
-		for _, other in Tanks.list do
-			local position = other.alive and Tanks.position(other)
-			if position then
-				nearest = math.min(nearest, ((position - at) * Vector3.new(1, 0, 1)).Magnitude)
-			end
-		end
-		table.insert(scored, { at = at, score = nearest + math.random() * 4 * M })
-	end
-	table.sort(scored, function(a, b)
-		return a.score > b.score
-	end)
 	local stats = Config.Vehicles[tank.vehicle]
 	local size = Vector3.new(stats.width, stats.height, stats.length)
 	local orientation = Driving.orientation(heading)
-	local forward = Driving.forward(heading)
+	if tank.openingSlot ~= nil then
+		local at = Spawn.opening(tank.team, tank.openingSlot, Arena.map.scale)
+		-- The second row can have slightly less than a metre of clearance.
+		if not spawnBlocked(CFrame.new(at) * orientation, size, 0) then
+			return at
+		end
+	end
+	local lanes = Layout.spawns(tank.team, Arena.map.scale)
+	local enemies, allies = {}, {}
+	for _, other in Tanks.list do
+		local position = other.alive and Tanks.position(other)
+		if position then
+			table.insert(if other.team == tank.team then allies else enemies, position)
+		end
+	end
+	local scored = {}
+	for index, lane in lanes do
+		local at = Vector3.new(lane.X * M, 0, lane.Y * M)
+		table.insert(
+			scored,
+			{ at = at, score = Spawn.score(at, enemies, allies, Tanks.visible), index = index }
+		)
+	end
+	table.sort(scored, function(a, b)
+		if a.score == b.score then
+			return a.index < b.index
+		end
+		return a.score > b.score
+	end)
+	local forward = Vector3.new(if tank.team == 1 then 1 else -1, 0, 0)
 	local sideways = Vector3.new(forward.Z, 0, -forward.X)
 	for _, lane in scored do
 		for _, slot in SPAWN_SLOTS do
 			local at = lane.at
 				+ forward * slot.X * (stats.length + SPAWN_GAP)
 				+ sideways * slot.Y * (stats.width + SPAWN_GAP)
-			if not spawnBlocked(CFrame.new(at) * orientation, size) then
+			if not spawnBlocked(CFrame.new(at) * orientation, size, SPAWN_GAP) then
 				return at
 			end
 		end
@@ -426,12 +441,12 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 		tank.vehicle = tank.wantsVehicle
 		tank.wantsVehicle = nil
 	end
-	local heading = if tank.team == 1 then math.pi / 2 else -math.pi / 2
-	-- Reinforcements keep their hull and turret headings (tank_lifecycle.rs respawn).
-	if reinforcement then
-		heading = tank.heading
-	end
+	-- add_tank faces only the turret downfield. Starting the hull there too
+	-- bypasses the opening turn and sends both flanks forward at full speed.
+	local aim = if tank.team == 1 then math.pi / 2 else -math.pi / 2
+	local heading = if reinforcement then tank.heading elseif tank.openingSlot ~= nil then 0 else aim
 	local at = reinforcement or chooseSpawn(tank, heading)
+	tank.openingSlot = nil
 	local model = TankModel.build(tank.vehicle, tank.team, at, heading)
 	model:SetAttribute("TankId", tank.id)
 	model:SetAttribute("DisplayName", tank.name)
@@ -456,7 +471,7 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	tank.cooldown = if Config.SoloActive then 0 else 0.5
 	tank.mineCooldown = 0
 	if not reinforcement then
-		tank.aim = heading
+		tank.aim = aim
 	end
 	tank.heading = heading
 	tank.firing = false

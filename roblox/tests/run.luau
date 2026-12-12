@@ -69,6 +69,7 @@ local function near(actual: number, expected: number, tolerance: number, message
 	end
 end
 
+local Vector3 = roblox.Vector3
 local Config = shared("Config")
 local Driving = shared("Driving")
 local Layout = shared("Layout")
@@ -226,6 +227,39 @@ local function eachMap(run: (map: any) -> ())
 		end
 	end
 end
+
+test("opening slots keep both teams in the web formation, including the second row", function()
+	local Spawn = shared("Spawn")
+	local m = Config.M
+	for i, z in { -46, -23, 0, 23, 46 } do
+		local blue = Vector3.new(-53, 0, z) * m
+		check(Spawn.opening(1, i - 1, 1) == blue, "Blue lane")
+		check(Spawn.opening(2, i - 1, 1) == -blue, "Red lane")
+		check(
+			Spawn.opening(1, i + 4, 0.5) == blue * 0.5 + Vector3.new(3 * m, 0, 0),
+			"unscaled row offset"
+		)
+	end
+end)
+
+test("respawn scoring considers sight to every enemy and nearby allies", function()
+	local Spawn = shared("Spawn")
+	local function at(x)
+		return Vector3.new(x * Config.M, 10, 0)
+	end
+	local enemies = { at(25), at(32) }
+	local function exposed(_, enemy)
+		return enemy == enemies[2]
+	end
+	near(
+		Spawn.score(Vector3.zero, enemies, {}, exposed),
+		20,
+		1e-6,
+		"farther enemy has a clear shot"
+	)
+	near(Spawn.score(Vector3.zero, enemies, { at(4) }, exposed), 12, 1e-6, "crowded lane")
+	near(Spawn.score(Vector3.zero, { at(80) }, {}, exposed), 50, 1e-6, "maximum distance")
+end)
 
 test("every spawn lane clears cover by a hull's reach", function()
 	eachMap(function(map)
@@ -1748,6 +1782,19 @@ test("bots space their shots by role and difficulty, never faster than their gun
 			check(seconds >= stats.interval * 1.15 * 0.85 - 1e-12, `{weapon} floor on Hard`)
 		end
 	end
+end)
+
+test("breaching needs nearby cover and a standing part in the same route arc", function()
+	local rules = shared("BotRules")
+	local fwd = Vector3.new(0, 0, -1)
+	local function offset(x, z)
+		return Vector3.new(x, 0, z) * Config.M
+	end
+	check(rules.onRoute(fwd, offset(4, -10), true), "wall on the route")
+	check(not rules.onRoute(fwd, offset(6, -10), false), "nearest post outside the route")
+	check(not rules.onRoute(fwd, offset(0, 1), true), "behind")
+	check(not rules.onRoute(fwd, offset(0, -14), true), "range excludes the boundary")
+	check(rules.onRoute(fwd, offset(0, -14), false), "range applies to centre only")
 end)
 
 test("bots load their favourite ammunition, then the first special they carry", function()

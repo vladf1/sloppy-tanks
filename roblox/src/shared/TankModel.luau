@@ -67,6 +67,9 @@ local function part(name: string, size: Vector3, color: Color3, material: Enum.M
 	p.TopSurface = Enum.SurfaceType.Smooth
 	p.BottomSurface = Enum.SurfaceType.Smooth
 	p.CanCollide = false
+	-- hitboxes.rs tests the hull footprint alone. Hidden stand-ins (in
+	-- particular the barrel) must never extend a hit or block a firing lane.
+	p.CanQuery = false
 	p.CanTouch = false
 	p.Massless = true
 	p.CastShadow = true
@@ -170,6 +173,7 @@ function TankModel.build(
 
 	local hull = part("Hull", Vector3.new(w, h, l), body)
 	hull.Transparency = 1
+	hull.CanQuery = true
 	hull.CanCollide = true
 	hull.Massless = false
 	-- Frictionless: the tracks' mover alone drives and brakes the hull.

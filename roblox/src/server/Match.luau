@@ -105,8 +105,23 @@ function Match.paused(): boolean
 	return paused
 end
 
+-- Only the opening roster has fixed lanes. Late joiners and subsequent
+-- lives still need to avoid players and wrecks already on the field.
+local function planOpening()
+	local nextHuman = { 0, 0 }
+	for _, tank in Tanks.list do
+		if tank.isBot then
+			tank.openingSlot = tank.brain.slot
+		else
+			tank.openingSlot = nextHuman[tank.team]
+			nextHuman[tank.team] += 1
+		end
+	end
+end
+
 function Match.deploy()
 	if not roundStartedAt then
+		planOpening()
 		roundStartedAt = os.clock()
 	end
 end
@@ -496,6 +511,9 @@ local function startRound(mapId: string)
 	if state and not Config.SoloActive then
 		balanceHumans()
 		balanceBots(true)
+		if roundStartedAt then
+			planOpening()
+		end
 	end
 	syncLeaderstats()
 	publish()
