@@ -602,7 +602,6 @@ end
 function handlers.tankDeath(event)
 	Blasts.tankDeath(event)
 	if event.creditedTo == Players.LocalPlayer.UserId then
-		Camera.knockout()
 		burst(event.position + Vector3.yAxis * M, {
 			color = ColorSequence.new(Color3.fromRGB(255, 246, 146), Color3.fromRGB(255, 134, 29)),
 			count = 18,
