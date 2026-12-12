@@ -15,10 +15,20 @@ function Ramming.meets(
 	radius: number,
 	forward: Vector3,
 	velocity: Vector3,
-	stats: Config.VehicleStats
+	stats: Config.VehicleStats,
+	drive: number?
 ): Vector3?
 	local speed = velocity.Magnitude
-	if speed < MIN_SPEED or to:Dot(velocity) <= 0 then
+	local blocked = speed < MIN_SPEED
+	if blocked then
+		-- The solver may already have stopped the hull against the post.
+		-- A command can only break touching cover, never extend the sweep.
+		if not drive or math.abs(drive) < MIN_SPEED then
+			return nil
+		end
+		velocity = forward * drive
+	end
+	if to:Dot(velocity) <= 0 then
 		return nil
 	end
 	local right = Vector3.new(forward.Z, 0, -forward.X)
@@ -27,6 +37,9 @@ function Ramming.meets(
 	local width = stats.width / 2 + radius + MARGIN
 	local length = stats.length / 2 + radius + MARGIN
 	if math.abs(side) > width or math.abs(front) > length then
+		if blocked then
+			return nil
+		end
 		local ahead = velocity * LOOKAHEAD
 		if
 			math.abs(side - ahead:Dot(right)) > width

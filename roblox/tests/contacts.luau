@@ -140,6 +140,30 @@ return function(test, shared, root)
 		end
 		return weapons, shot, tank, mine, server, events
 	end
+	test("a bot checks the nearest live hull along the same lane as its shot", function()
+		local w, _, tank = field()
+		local shooter = tank(1, 0, 0)
+		local edge = (Config.Vehicles.Balanced.width + Config.Combat.shellHitRadius) / (2 * M)
+		local ally = tank(1, edge, 10)
+		local enemy = tank(2, 0, 5)
+		local function first(distance)
+			local _, hit = w.firstHull(shooter, V.zero, v(0, 0, 1), distance * M)
+			return hit
+		end
+		assert(first(15) == enemy, "a nearer enemy stops the shot")
+		enemy.alive = false
+		assert(first(15) == ally, "a grazing hit on the ally blocks the lane")
+		assert(first(5) == nil, "allies beyond the target do not block")
+	end)
+	test("a new shot cannot hit a tank that crossed its lane before launch", function()
+		local w, shot, tank = field()
+		local target = tank(2, 0, 2.5)
+		target.previousPosition = at(0, 2.2)
+		local round = shot(1, -1, 50)
+		round.fresh = true
+		w.step(0.05, true)
+		assert(target.hp == 100 and not round.fresh)
+	end)
 	test("opposing shots cross between frames, allies and shots separated by cover pass", function()
 		for _, blocked in { false, true } do
 			local w, shot, _, _, server = field()
@@ -266,6 +290,9 @@ return function(test, shared, root)
 			assert(not ram.meets(at(0, 2.5), 0.2 * M, fwd, at(0, -5), stats))
 			assert(not ram.meets(at(0, 2.2), 0.2 * M, fwd, V.zero, stats))
 			assert(not ram.meets(at(2, 2.2), 0.2 * M, fwd, at(0, 5), stats))
+			assert(ram.meets(at(0, 2.2), 0.2 * M, fwd, V.zero, stats, 5 * M))
+			assert(not ram.meets(at(0, 2.2), 0.2 * M, fwd, V.zero, stats, -5 * M))
+			assert(not ram.meets(at(0, 2.5), 0.2 * M, fwd, V.zero, stats, 5 * M))
 			near(ram.kept(1, 2), 0.64)
 			near(ram.kept(2.5, 1), 0.92)
 			local maps = shared("Layout").maps

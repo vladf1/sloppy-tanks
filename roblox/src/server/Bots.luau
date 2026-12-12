@@ -284,10 +284,6 @@ local function steer(brain: Brain, model: Model, hull: BasePart, move: Vector2, 
 	)
 end
 
-local laneParams = RaycastParams.new()
-laneParams.FilterType = Enum.RaycastFilterType.Include
-local laneFolder: Instance? = nil
-
 -- Whether the first tank along a firing lane within `range` studs is an ally (ai.rs
 -- `friendly_blocks_shot`): each pellet's lane for Spread.
 local function allyBlocks(
@@ -297,37 +293,14 @@ local function allyBlocks(
 	weapon: string,
 	range: number
 )
-	local folder = Tanks.folder
-	if not folder then
-		return false
-	end
-	if laneFolder ~= folder then
-		laneFolder = folder
-		laneParams.FilterDescendantsInstances = { folder }
-	end
 	local offsets = if weapon == "Spread"
 		then { -Config.Combat.spreadAngle, 0, Config.Combat.spreadAngle }
 		else { 0 }
 	for _, offset in offsets do
 		local direction = Vector3.new(math.sin(aim + offset), 0, math.cos(aim + offset))
-		local origin = Vector3.new(from.X, Config.Combat.shellHeight, from.Z)
-		local left = range
-		while left > 0 do
-			local result = workspace:Raycast(origin, direction * left, laneParams)
-			if not result then
-				break
-			end
-			local hit = Tanks.ofPart(result.Instance)
-			if hit and hit ~= tank and hit.alive then
-				if hit.team == tank.team then
-					return true
-				end
-				break
-			end
-			-- Our own hull or a wreck: look past it.
-			local travelled = (result.Position - origin).Magnitude + 0.05 * M
-			origin += direction * travelled
-			left -= travelled
+		local _, first = Weapons.firstHull(tank, from, direction, range)
+		if first and first.team == tank.team then
+			return true
 		end
 	end
 	return false
@@ -735,9 +708,12 @@ local function step(tank: Tanks.Tank, dt: number)
 	local aggressive = brain.ultra
 	local tuning = BotRules.tuning(Config.BotDifficulty)
 	local turnSpeed = BotRules.turretTurnSpeed(profile, aggressive, solo)
+	-- ai.rs evaluates competing commands from the same starting angle.
+	-- A barrier can override the route or last sighting, never turn twice.
+	local initialAim = tank.aim
 	local function turn(desired: number): number
 		local limit = turnSpeed * dt
-		return tank.aim + math.clamp(Driving.angleDelta(tank.aim, desired), -limit, limit)
+		return initialAim + math.clamp(Driving.angleDelta(initialAim, desired), -limit, limit)
 	end
 	local hunter = brain.hunter
 	if hunter then
@@ -816,7 +792,7 @@ local function step(tank: Tanks.Tank, dt: number)
 		then
 			Weapons.placeMine(tank)
 		end
-	elseif move.Magnitude > 0 then
+	else
 		tank.aim = turn(math.atan2(move.X, move.Y))
 	end
 

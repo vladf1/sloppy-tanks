@@ -120,31 +120,40 @@ Players.PlayerRemoving:Connect(function(player: Player)
 	buckets[player] = nil
 end)
 
-Input.OnServerEvent:Connect(function(player: Player, aim: any, firing: any, sequence: any)
-	if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
-		return
+Input.OnServerEvent:Connect(
+	function(player: Player, aim: any, firing: any, sequence: any, drive: any)
+		if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
+			return
+		end
+		local tank = Tanks.ofPlayer(player)
+		if
+			Match.paused()
+			or not tank
+			or not tank.alive
+			or not finite(sequence)
+			or sequence <= tank.inputSequence
+		then
+			return
+		end
+		-- A late unreliable packet must not press fire again after a release.
+		tank.inputSequence = sequence
+		tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
+		tank.aim = Driving.angleDelta(0, aim)
+		tank.drive = if finite(drive)
+			then math.clamp(
+				drive,
+				-Config.Vehicles[tank.vehicle].speed,
+				Config.Vehicles[tank.vehicle].speed
+			)
+			else 0
+		-- Preserve a press and release delivered in the same server step.
+		if firing and not tank.firing and Match.phase() == "playing" then
+			tank.firePressed = true
+		end
+		tank.firing = firing and Match.phase() == "playing"
+		Tanks.publishAim(tank)
 	end
-	local tank = Tanks.ofPlayer(player)
-	if
-		Match.paused()
-		or not tank
-		or not tank.alive
-		or not finite(sequence)
-		or sequence <= tank.inputSequence
-	then
-		return
-	end
-	-- A late unreliable packet must not press fire again after a release.
-	tank.inputSequence = sequence
-	tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
-	tank.aim = Driving.angleDelta(0, aim)
-	-- Preserve a press and release delivered in the same server step.
-	if firing and not tank.firing and Match.phase() == "playing" then
-		tank.firePressed = true
-	end
-	tank.firing = firing and Match.phase() == "playing"
-	Tanks.publishAim(tank)
-end)
+)
 
 Command.OnServerEvent:Connect(function(player: Player, command: any)
 	if not allow(player, "command") or type(command) ~= "table" then

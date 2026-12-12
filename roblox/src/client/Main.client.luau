@@ -42,9 +42,9 @@ local wasCovered = false
 local focused = true
 local inputSequence = 0
 
-local function sendInput(firing: boolean)
+local function sendInput(firing: boolean, drive: number?)
 	inputSequence += 1
-	Input:FireServer(lastAim, firing, inputSequence)
+	Input:FireServer(lastAim, firing, inputSequence, drive or 0)
 end
 
 local function findOwnTank(): Model?
@@ -154,9 +154,11 @@ RunService.Heartbeat:Connect(function(dt: number)
 		local boosted = (model:GetAttribute("Boost") or 0) > 0
 		-- First person drives relative to the view and aims where it looks.
 		local move = if live then FirstPerson.steer(controls.move) else Vector2.zero
+		local drive = 0
 		if stats then
 			local result = Driving.step(heading, move, stats.speed, boosted, true, dt)
 			heading = result.heading
+			drive = result.velocity:Dot(Vector2.new(math.sin(heading), math.cos(heading)))
 			Driving.apply(model, result)
 		end
 		if FirstPerson.enabled then
@@ -170,7 +172,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 		if inputClock >= INPUT_INTERVAL or firing ~= lastFiring then
 			inputClock = 0
 			lastFiring = firing
-			sendInput(firing)
+			sendInput(firing, drive)
 		end
 	end
 	Hud.update(own, dt)

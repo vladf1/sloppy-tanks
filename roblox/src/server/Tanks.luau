@@ -61,6 +61,7 @@ export type Tank = {
 	previousPosition: Vector3?,
 	inputSequence: number,
 	inputExpires: number,
+	drive: number,
 	heading: number,
 	protection: number,
 	respawnAt: number?,
@@ -151,6 +152,7 @@ function Tanks.create(options: {
 		firePressed = false,
 		inputSequence = 0,
 		inputExpires = 0,
+		drive = 0,
 		heading = 0,
 		protection = 0,
 		respawnAt = now(),
@@ -478,6 +480,7 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	tank.cooldown = 0
 	tank.lastCombat = tank.lifeStartedAt
 	tank.previousPosition = nil
+	tank.drive = 0
 	tank.mineCooldown = 0
 	if not returning then
 		tank.aim = if tank.team == 1 then math.pi / 2 else -math.pi / 2
@@ -1268,6 +1271,15 @@ function Tanks.runDown()
 		local velocity = hull.AssemblyLinearVelocity * Vector3.new(1, 0, 1)
 		local forward = (hull.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
 		local stats = Config.Vehicles[tank.vehicle]
+		-- PlaneVelocity is set locally on player-owned tanks. Use only
+		-- a leased forward/reverse command against the server's hull.
+		local drive = if now() < tank.inputExpires then tank.drive else 0
+		if tank.isBot then
+			local mover = hull:FindFirstChild("Drive") :: LinearVelocity?
+			if mover then
+				drive = mover.PlaneVelocity:Dot(Vector2.new(forward.X, forward.Z))
+			end
+		end
 		local struck = 0
 		for _, cover in Arena.thin do
 			local direction = Ramming.meets(
@@ -1275,7 +1287,8 @@ function Tanks.runDown()
 				(cover.def.ramRadius :: number) * M,
 				forward,
 				velocity,
-				stats
+				stats,
+				drive
 			)
 			if direction and Arena.runDown(cover, direction, tank) then
 				struck += 1

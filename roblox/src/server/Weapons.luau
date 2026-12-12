@@ -44,6 +44,7 @@ type Shot = {
 	bounces: number,
 	pierce: number,
 	age: number,
+	fresh: boolean,
 	ignoreOwner: boolean,
 	piercedShot: number?,
 	laserChecked: { [number]: boolean }, -- tank ids whose laser already took its chance
@@ -189,6 +190,38 @@ local function fireInterval(tank: Tanks.Tank, weapon: string): number
 	return interval / rate
 end
 
+-- ai.rs friendly_blocks_shot and weapons.rs probe the same current hulls.
+-- Return the unobstructed distance and the tank that ends the lane, if any.
+function Weapons.firstHull(
+	tank: Tanks.Tank,
+	origin: Vector3,
+	direction: Vector3,
+	distance: number
+): (number, Tanks.Tank?)
+	local first: Tanks.Tank? = nil
+	for _, candidate in Tanks.list do
+		local body = candidate ~= tank
+			and candidate.alive
+			and candidate.model
+			and candidate.model.PrimaryPart
+		if body then
+			local forward = (body.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
+			local hit = Contacts.hull(
+				origin - body.Position,
+				direction,
+				forward,
+				Config.Vehicles[candidate.vehicle],
+				distance
+			)
+			if hit then
+				distance = hit
+				first = candidate
+			end
+		end
+	end
+	return distance, first
+end
+
 function Weapons.fire(tank: Tanks.Tank): boolean
 	local model = tank.model
 	if not tank.alive or not model or tank.cooldown > 0 then
@@ -223,25 +256,7 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 	local reach = vehicle.muzzleReach
 	local blocked = workspace:Raycast(origin, direction * reach, coverOnlyParams)
 	local spawnDistance = if blocked then blocked.Distance else reach
-	for _, candidate in Tanks.list do
-		local body = candidate ~= tank
-			and candidate.alive
-			and candidate.model
-			and candidate.model.PrimaryPart
-		if body then
-			local forward = (body.CFrame.LookVector * Vector3.new(1, 0, 1)).Unit
-			local hit = Contacts.hull(
-				origin - body.Position,
-				direction,
-				forward,
-				Config.Vehicles[candidate.vehicle],
-				spawnDistance
-			)
-			if hit then
-				spawnDistance = hit
-			end
-		end
-	end
+	spawnDistance = Weapons.firstHull(tank, origin, direction, spawnDistance)
 	if spawnDistance < reach then
 		spawnDistance = math.max(0, spawnDistance - Combat.muzzleClearance)
 	end
@@ -271,6 +286,7 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 			bounces = stats.bounces,
 			pierce = if weapon == "Piercing" then 1 else 0,
 			age = 0,
+			fresh = true,
 			ignoreOwner = true,
 			piercedShot = nil,
 			laserChecked = {},
@@ -602,8 +618,11 @@ local function nextContact(remaining: number, clock: number)
 			if not tank.alive or (s.ignoreOwner and tank == s.owner) then
 				continue
 			end
-			local at = h.at - h.velocity * remaining
-			local offset, relative = p - at, v - h.velocity
+			-- A new shot starts at the post-physics muzzle. Movement before
+			-- its launch cannot intercept it, even after a bounce this step.
+			local motion = if s.fresh then Vector3.zero else h.velocity
+			local at = h.at - motion * remaining
+			local offset, relative = p - at, v - motion
 			local contactTime =
 				Contacts.hull(offset, relative, h.forward, Config.Vehicles[tank.vehicle], time)
 			if contactTime and (contactTime < time or index == 0) then
@@ -611,11 +630,7 @@ local function nextContact(remaining: number, clock: number)
 			end
 			if tank.laser > 0 and tank.team ~= s.team and not s.laserChecked[tank.id] then
 				local t = Contacts.laser(offset, relative, tank.laserReady - clock, time)
-				if
-					t
-					and (t < time or index == 0)
-					and Tanks.visible(at + h.velocity * t, p + v * t)
-				then
+				if t and (t < time or index == 0) and Tanks.visible(at + motion * t, p + v * t) then
 					index, kind, other, time = i, "laser", j, t
 				end
 			end
@@ -801,6 +816,9 @@ local function stepShots(dt: number)
 		end
 		resolve(i, kind, other, result, start + (dt - remaining))
 		budget -= 1
+	end
+	for _, shot in shots do
+		shot.fresh = false
 	end
 end
 
