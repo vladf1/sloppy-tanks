@@ -95,6 +95,7 @@ require("./cover_navigation")(test, shared, ROOT)
 require("./house_fall")(test, shared, ROOT)
 require("./fallen_pause")(test, shared, ROOT)
 require("./deployment")(test, shared)
+require("./career")(test, shared)
 require("./teleport")(test, shared, ROOT)
 require("./round_flow")(test, shared, ROOT)
 
