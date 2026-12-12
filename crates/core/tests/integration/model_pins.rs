@@ -78,9 +78,9 @@ fn quarry_scenery_is_pinned() {
         "quarry scenery",
         scenery_pin(MapTheme::Quarry),
         platform_pin(&[
-            (MAC_DEBUG, 0x6f4e_b490_6e1a_2a5c),
-            (MAC_RELEASE, 0xd801_da82_bd8f_1a73),
-            (LINUX_DEBUG, 0xc802_df47_24a5_af6b),
+            (MAC_DEBUG, 0xcc6c_1d8d_04a5_ee8a),
+            (MAC_RELEASE, 0x2928_7362_8093_8cc1),
+            (LINUX_DEBUG, 0x3397_6e3d_5921_fcc1),
         ]),
     );
 }
