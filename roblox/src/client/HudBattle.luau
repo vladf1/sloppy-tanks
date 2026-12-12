@@ -79,7 +79,7 @@ local CONTROL_LINES = {
 	{ "Drop mine", { "Right click", "F" }, "" },
 	{ "Ammo", { "Q", "E", "1–5" }, "" },
 	{ "Zoom", { "Shift", "Wheel" }, "" },
-	{ "Change tank", { "T" }, "on next life" },
+	{ "Change tank", { "T" }, "team only" },
 	{ "Battle sheet", { "P" }, "" },
 }
 local TOUCH_LINES = {

@@ -166,7 +166,7 @@ for _, id in GameData.mapOrder do
 	Layout.maps[id] = level(id)
 end
 
--- The standard rotation, one map a round, in Battle Setup's order. Extra levels join it
+-- The standard rotation, one map a round, in ballot order. Extra levels join it
 -- when the server's `ExtraLevels` attribute is set (see Match), as the original offers
 -- them with ?debug.
 Layout.order = {}

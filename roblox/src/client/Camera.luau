@@ -36,7 +36,7 @@ local Controls = require(script.Parent.Controls)
 local FirstPerson = require(script.Parent.FirstPerson)
 
 local Camera = {}
--- Whether a menu (Battle Setup) covers the battle: the mouse is freed for it.
+-- Whether a menu covers the battle: the mouse is freed for it.
 Camera.menuOpen = nil :: (() -> boolean)?
 
 local M = Config.M

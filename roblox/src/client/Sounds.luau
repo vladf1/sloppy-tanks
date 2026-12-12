@@ -66,7 +66,7 @@ local function voice(name: string, id: string): Voice
 	return { emitter = emitter, sound = sound }
 end
 
--- Prime one voice per sample while Battle Setup is open. Never queue stale
+-- Prime one voice per sample during loading. Never queue stale
 -- sounds during the download. Local place copies may lack access to private
 -- audio, so keep the built-in blast as a fallback there.
 local samples: { [string]: Voice } = {}

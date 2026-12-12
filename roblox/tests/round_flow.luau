@@ -1,0 +1,192 @@
+--!nocheck
+-- Run the server match against an in-memory clock and seats. Only the engine
+-- objects and physical arena are stand-ins. Votes, teams and deadlines are real.
+local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local serde = require("@lune/serde")
+
+return function(test, shared, root)
+	test("team rounds survive concurrent arrivals, late joins and an empty room", function()
+		local now, built = 0, 0
+		local function noop() end
+		local attributes = {}
+		local world = {
+			GetServerTimeNow = function()
+				return now
+			end,
+			GetAttribute = noop,
+		}
+		local state = {
+			GetAttribute = function(_, key)
+				return attributes[key]
+			end,
+			SetAttribute = function(_, key, value)
+				attributes[key] = value
+			end,
+		}
+		local leave
+		local players = {
+			PlayerAdded = { Connect = noop },
+			PlayerRemoving = {
+				Connect = function(_, f)
+					leave = f
+				end,
+			},
+			GetPlayers = function()
+				return {}
+			end,
+		}
+		local modules = { Net = { remote = noop } }
+		for _, name in { "BattleReport", "BotRules", "RoundVote", "Config", "Layout" } do
+			modules[name] = shared(name)
+		end
+		local services = {
+			Players = players,
+			Teams = {
+				FindFirstChild = function(_, name)
+					return name
+				end,
+			},
+			ReplicatedStorage = {
+				WaitForChild = function()
+					return modules
+				end,
+			},
+			HttpService = {
+				JSONEncode = function(_, value)
+					return serde.encode("json", value)
+				end,
+			},
+		}
+		local tanks = { list = {}, resetAll = noop }
+		local serial = 0
+		function tanks.create(tank)
+			serial += 1
+			tank.id = serial
+			tank.kills, tank.deaths, tank.damageDealt, tank.longestLife = 0, 0, 0, 0
+			tank.record = shared("CombatRecord").new()
+			table.insert(tanks.list, tank)
+			return tank
+		end
+		function tanks.ofPlayer(player)
+			for _, tank in tanks.list do
+				if tank.player == player then
+					return tank
+				end
+			end
+		end
+		function tanks.remove(tank)
+			table.remove(tanks.list, table.find(tanks.list, tank))
+		end
+		local dressed = false
+		local server = {
+			Tanks = tanks,
+			Levels = {
+				GetChildren = function()
+					return {}
+				end,
+			},
+			Bots = {
+				seat = function(team, bots, humans)
+					return modules.BotRules.teamSeat(team, humans[team] + #bots, humans)
+				end,
+				attach = function(tank, seat)
+					tank.brain = seat
+				end,
+			},
+			Arena = {
+				build = function()
+					built += 1
+				end,
+				step = noop,
+				folder = {
+					GetAttribute = function()
+						return dressed
+					end,
+				},
+			},
+			Weapons = { clear = noop, forget = noop },
+			MovableCover = { setPaused = noop },
+			FallenPieces = { reset = noop },
+			Pickups = { build = noop },
+		}
+		local match = luau.load(fs.readFile(root .. "/src/server/Match.luau"), {
+			environment = {
+				game = {
+					GetService = function(_, name)
+						return services[name]
+					end,
+				},
+				workspace = world,
+				Instance = {
+					new = function()
+						return state
+					end,
+				},
+				require = function(module)
+					return module
+				end,
+				script = { Parent = server },
+			},
+		})()
+		local function player(id)
+			return { UserId = id, DisplayName = "Tester", FindFirstChild = noop }
+		end
+		local function ballot()
+			return serde.decode("json", attributes.Ballot)
+		end
+		local a, b, c = player(10), player(20), player(30)
+		match.init()
+		match.join(a)
+		match.join(a)
+		now = 60
+		match.step(1)
+		assert(not ballot().deadline and #ballot().voters == 1)
+		match.join(b)
+		assert(a.Team ~= b.Team and #tanks.list == 12)
+		local start = { id = ballot().id, map = "Harbor", view = "Cockpit", ready = true }
+		match.vote(a, start)
+		match.vote(b, start)
+		assert(match.phase() == "voting" and built == 1)
+		now = ballot().deadline
+		match.step(0)
+		assert(match.phase() == "loading" and built == 2)
+		match.step(0)
+		assert(match.awaitingDeployment())
+		dressed = true
+		match.step(0)
+		match.step(8)
+		assert(match.phase() == "playing" and attributes.MapId == "Harbor")
+		local left = attributes.TimeLeft
+		match.join(c)
+		match.vote(c, { id = start.id, map = "Village", view = "Classic", ready = true })
+		assert(#tanks.list == 12 and tanks.ofPlayer(c).vehicle == "Balanced")
+		assert(attributes.Camera == "Cockpit" and attributes.TimeLeft == left and built == 2)
+		leave(c)
+		assert(#tanks.list == 12 and not tanks.ofPlayer(c))
+		tanks.onKill(tanks.ofPlayer(b), tanks.ofPlayer(a))
+		match.step(left)
+		assert(match.phase() == "over" and serde.decode("json", attributes.Results).winner == 1)
+		now += modules.RoundVote.RESULT_SECONDS
+		match.step(0)
+		assert(
+			not attributes.Results
+				and #ballot().maps == 3
+				and not table.find(ballot().maps, "Harbor")
+		)
+		now = ballot().deadline
+		match.step(0)
+		match.step(0)
+		assert(
+			match.phase() == "playing"
+				and attributes.MapId == "Quarry"
+				and attributes.Camera == "Classic"
+		)
+		leave(a)
+		leave(b)
+		assert(ballot().opening and not ballot().deadline and #ballot().voters == 0)
+		match.join(c)
+		match.vote(c, { id = ballot().id, map = "Quarry", view = "Cockpit", ready = true })
+		assert(match.phase() == "playing" and attributes.Camera == "Cockpit")
+	end)
+end

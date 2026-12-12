@@ -7,7 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local RELIABLE = {
-	"Deployment", -- server → player: transfer progress, arrival or setup error
+	"Deployment", -- server → player: transfer progress, arrival or transfer error
 	"Command", -- client → server: { kind = "ammo" | "mine" | "vehicle" | "cycle" | "vote" | "arrival" | "deploy" | "readySolo" | "pauseSolo" | "endSolo", ... }
 	"Shot", -- server → all: a round left a muzzle
 	"ShotUpdate", -- server → all: a round bounced or pierced and flies on
@@ -17,7 +17,7 @@ local RELIABLE = {
 	"Notice", -- server → one player: short toasts (pickups, empty ammo)
 	"Hurt", -- server → one player: their tank took damage or died (camera shake)
 	"Knockback", -- server → one player: a blast's push (velocity change) on the hull they own
-	"RoundOver", -- server → all: the round's results
+	"RoundOver", -- server → private player: Solo results
 }
 
 local UNRELIABLE = {

@@ -71,12 +71,8 @@ local EFFECT_ART = {
 	repair = { "repair", hex(0x8ff0b0) },
 }
 HudPanel.EFFECT_ORDER = { "spawn", "shield", "rapid", "boost", "laser", "repair" }
--- First person's hull compass (hud.rs `COMPASS_WIDTH`, `compass_dial`): the segment's
--- width, the dial's middle under the panel's top (a touch screen centres it, having no
--- key), and the key back to the overhead view at its foot.
+-- Width of the centered hull compass in a Cockpit match.
 HudPanel.COMPASS_WIDTH = 68
-local DIAL_TOP = 8 + 20
-local COMPASS_KEY = Vector2.new(26, 18)
 
 local RACK_WIDTH = SELECTED_SLOT_WIDTH + (#Config.AmmoOrder - 1) * (SLOT_WIDTH + SLOT_GAP)
 local INNER = Vector2.new(STATUS_WIDTH + 20 + RACK_WIDTH + 20 + MINE_WIDTH, CONTENT_HEIGHT)
@@ -138,14 +134,12 @@ local function selectAmmo(weapon: string)
 	Controls.command({ kind = "ammo", weapon = weapon })
 end
 
--- The cockpit's hull compass in its segment `height` tall: a top-down hull turned against
--- the turret's straight up, with the key back to the overhead view at its foot. Returns
--- a function that turns the hull to an angle and places the dial for the input in use.
+-- The hull turns against the fixed turret direction.
 function HudPanel.compassDial(parent: Instance, height: number): (number) -> ()
 	-- The dial's pieces sit about its middle, a point that moves with `place`.
 	local dial = create("Frame", {
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(HudPanel.COMPASS_WIDTH / 2 - 2, DIAL_TOP),
+		Position = UDim2.fromOffset(HudPanel.COMPASS_WIDTH / 2 - 2, height / 2),
 		Size = UDim2.fromOffset(0, 0),
 		Parent = parent,
 	})
@@ -194,26 +188,8 @@ function HudPanel.compassDial(parent: Instance, height: number): (number) -> ()
 	}, { HudKit.corner(1) })
 	disc(7.5, hex(0x0b1a33))
 	disc(5.5, HudKit.GOLD)
-	local key = create("Frame", {
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		Parent = parent,
-	})
-	HudKit.keyCap(
-		key,
-		Vector2.new(HudPanel.COMPASS_WIDTH / 2 - 2, height - COMPASS_KEY.Y / 2),
-		"V",
-		12,
-		COMPASS_KEY.X,
-		COMPASS_KEY.Y
-	)
 	local shownAngle: number? = nil
 	return function(angle: number)
-		-- A touch screen has the eye button instead of the key, and centres the dial.
-		local touch = Controls.touchEnabled()
-		key.Visible = not touch
-		dial.Position =
-			UDim2.fromOffset(HudPanel.COMPASS_WIDTH / 2 - 2, if touch then height / 2 else DIAL_TOP)
 		if shownAngle == angle then
 			return
 		end

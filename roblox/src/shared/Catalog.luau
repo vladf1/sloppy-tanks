@@ -1,5 +1,5 @@
 --!strict
--- What Battle Setup offers, as display data keyed by the Roblox ids: the map cards, the
+-- The map and Solo options, as display data keyed by the Roblox ids: the map cards, the
 -- battle formats and the difficulties (crates/web/src/catalog.rs `MAP_CARDS`,
 -- `BATTLE_FORMATS`, `DIFFICULTY_OPTIONS`). Map names and rosters stay in Layout, the
 -- difficulty's numbers in Config; this adds only the words and colours around them.

@@ -95,6 +95,7 @@ require("./cover_navigation")(test, shared, ROOT)
 require("./house_fall")(test, shared, ROOT)
 require("./fallen_pause")(test, shared, ROOT)
 require("./deployment")(test, shared)
+require("./round_flow")(test, shared, ROOT)
 
 test("first player starts immediately until a second player arrives", function()
 	local Vote = shared("RoundVote")

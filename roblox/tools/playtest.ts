@@ -1,11 +1,11 @@
 // Restarts a Studio play test on a chosen map with no clicks, every wait bounded:
 //
-//   bun roblox/tools/playtest.ts <MapId> [--no-sync]
+//   bun roblox/tools/playtest.ts <MapId> [--cockpit] [--no-sync]
 //
 // Stops any play test, sends the scripts (`studio.ts sync --full`), starts playing, waits
 // for the client's world, picks the map through the `Command` remote the vote's map
 // cards send (so it works with the display asleep or Studio behind other windows, where
-// clicks on GUI coordinates miss), and waits for "<MapId> ready". It fails fast, with
+// clicks on GUI coordinates miss), and checks the live camera and player seat. It fails fast, with
 // exit code 1, on a script error, on "Place is not open", when Studio stops answering or
 // when a deadline passes. Map ids: Layout.order and Layout.extraOrder (Village, Harbor,
 // Quarry, Neighborhood, StressTest, Superstress). STUDIO_SLOT and the other studio.ts
@@ -22,8 +22,9 @@ const SCRIPT_ERROR =
   /experienced an error|is not a valid member|Script '.*', Line|attempt to (index|call|perform)/;
 
 const [mapId, ...flags] = process.argv.slice(2);
+const view = flags.includes("--cockpit") ? "Cockpit" : "Classic";
 if (!mapId) {
-  console.error("usage: playtest.ts <MapId> [--no-sync]");
+  console.error("usage: playtest.ts <MapId> [--cockpit] [--no-sync]");
   process.exit(2);
 }
 
@@ -50,7 +51,7 @@ async function fail(message: string): Promise<never> {
 }
 
 // Polls the console until `pattern` shows, failing on errors and at the deadline.
-async function waitFor(pattern: string, seconds: number) {
+async function waitFor(pattern: string, seconds: number, probe?: string) {
   const end = Date.now() + seconds * 1000;
   while (Date.now() < end) {
     let out: string;
@@ -62,7 +63,11 @@ async function waitFor(pattern: string, seconds: number) {
     if (out.includes("Place is not open")) return fail("no place open in Studio");
     const error = out.split("\n").find((line) => SCRIPT_ERROR.test(line));
     if (error) return fail(`script error: ${error}`);
-    if (out.includes(pattern)) return;
+    if (probe) {
+      const result = await client.call("execute_luau", { code: probe, datamodel_type: "Client" });
+      if (result?.isError) return fail(textOf(result));
+      if (textOf(result).includes(pattern)) return;
+    } else if (out.includes(pattern)) return;
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
   return fail(`no "${pattern}" after ${seconds} s`);
@@ -83,7 +88,7 @@ repeat
     if #ballot.voters == 1 then
       local map = ${JSON.stringify(mapId)}
       if not table.find(ballot.maps, map) then return "not offered" end
-      Net.remote("Command"):FireServer({ kind = "vote", id = ballot.id, map = map, view = "Classic", ready = true })
+      Net.remote("Command"):FireServer({ kind = "vote", id = ballot.id, map = map, view = ${JSON.stringify(view)}, ready = true })
       return "picked"
     end
   end
@@ -94,7 +99,22 @@ return "no opening ballot"
 const picked = await client.call("execute_luau", { code: pick, datamodel_type: "Client" });
 if (picked?.isError || !textOf(picked).includes("picked"))
   await fail(`could not pick ${mapId}: ${textOf(picked)}`);
-await waitFor(`${mapId} ready`, MAP_SECONDS);
-console.log(`${mapId} is playing`);
+await waitFor(
+  "seated",
+  MAP_SECONDS,
+  `
+local match = game.ReplicatedStorage.Match
+if match:GetAttribute("Phase") == "playing"
+    and match:GetAttribute("MapId") == ${JSON.stringify(mapId)}
+    and match:GetAttribute("Camera") == ${JSON.stringify(view)} then
+  for _, tank in workspace.Tanks:GetChildren() do
+    if tank:GetAttribute("OwnerUserId") == game.Players.LocalPlayer.UserId
+        and tank.PrimaryPart and not tank:GetAttribute("Wreck") then return "seated" end
+  end
+end
+return "waiting"
+`,
+);
+console.log(`${mapId} is playing in ${view}`);
 client.close();
 process.exit(0);

@@ -381,7 +381,7 @@ function Controls.touchEnabled(): boolean
 		return false
 	end
 	-- A phone can have a hardware keyboard (including the Studio emulator).
-	-- Show its setup before the first tap so the tapped card cannot move.
+	-- Use the touch layout before the first tap so the tapped card cannot move.
 	local camera = workspace.CurrentCamera
 	return usingTouch
 		or (

@@ -10,7 +10,7 @@ export type Plan = { vehicle: string, solo: boolean, mapId: string?, difficulty:
 
 -- preferences.rs difficulty_on: a phone starts Solo on Easy, larger
 -- devices on Normal. Only a previous Solo choice can override the default.
--- Public room settings remain the host's, even if the room is on Hard.
+-- Solo settings never change the public team's bot difficulty.
 function DeploymentPlan.soloDraft(
 	mapId: string,
 	phone: boolean,
