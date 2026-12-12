@@ -91,6 +91,7 @@ function TankVisuals.dress(model: Model): boolean
 	local teamIndex = model:GetAttribute("Team") or 1
 	local liveryName = livery(model)
 	local hull = model.PrimaryPart
+	local gun = model:FindFirstChild("Barrel") :: BasePart?
 	local turret = model:FindFirstChild("Turret") :: BasePart?
 	local joint = hull and hull:FindFirstChild("TurretJoint") :: Motor6D?
 	local meshes = TankModel.meshes(vehicleId)
@@ -120,7 +121,8 @@ function TankVisuals.dress(model: Model): boolean
 			continue
 		end
 		local onTurret = underTurret(meshModel, index)
-		local anchor = if onTurret then turret else hull
+		local onGun = piece.name == "barrel" or piece.name == "muzzle"
+		local anchor = if onGun and gun then gun elseif onTurret then turret else hull
 		for _, chunk in piece.chunks do
 			local part, center = MeshData.part(meshes, chunk)
 			if not part then

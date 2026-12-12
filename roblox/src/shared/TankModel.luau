@@ -238,7 +238,17 @@ function TankModel.build(
 	local offset = if hunter
 		then CFrame.new(0, 0.25 * unit, -0.5 * unit)
 		else CFrame.new(0, 0.02 * M, -turretSize.Z / 2 - barrelLength / 2 + 0.1 * M)
-	weld(turret, barrel, offset)
+	-- Only clients animate this massless child. The server retains the
+	-- neutral muzzle and the hull alone owns driving and collision.
+	barrel.CFrame = turret.CFrame * offset
+	barrel.Parent = model
+	local gun = Instance.new("Motor6D")
+	gun.Name = "GunJoint"
+	gun.Part0 = turret
+	gun.Part1 = barrel
+	gun.C1 = CFrame.new(0, 0, barrelLength / 2)
+	gun.C0 = offset * gun.C1
+	gun.Parent = barrel
 	local muzzle = Instance.new("Attachment")
 	muzzle.Name = "Muzzle"
 	muzzle.Position = Vector3.new(0, 0, -barrelLength / 2)

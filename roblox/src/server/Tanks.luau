@@ -736,25 +736,15 @@ local function loosen(part: BasePart)
 	part.CollisionGroup = "Debris"
 end
 
--- Split the gun off `turret`: its stand-in and the original's barrel pieces welded to
--- the turret are welded to the gun instead. Returns the gun, or nil.
-local function detachGun(model: Model, turret: BasePart): BasePart?
+-- The dressed barrel and muzzle already travel with the gun.
+local function detachGun(model: Model): BasePart?
 	local gun = model:FindFirstChild("Barrel") :: BasePart?
 	if not gun then
 		return nil
 	end
-	for _, child in gun:GetChildren() do
-		if child:IsA("WeldConstraint") then
-			child:Destroy()
-		end
-	end
-	for _, part in model:GetChildren() do
-		if part:IsA("BasePart") and (part.Name == "barrel" or part.Name == "muzzle") then
-			local weld = part:FindFirstChildOfClass("WeldConstraint")
-			if weld and weld.Part0 == turret then
-				weld.Part0 = gun
-			end
-		end
+	local joint = gun:FindFirstChild("GunJoint")
+	if joint then
+		joint:Destroy()
 	end
 	loosen(gun)
 	return gun
@@ -819,9 +809,7 @@ local function wreck(model: Model, burnout: boolean, tank: Tank)
 		else
 			joint:Destroy()
 			loosen(turret)
-			local gun = if throwRandom:NextNumber() < DETACHED_GUN
-				then detachGun(model, turret)
-				else nil
+			local gun = if throwRandom:NextNumber() < DETACHED_GUN then detachGun(model) else nil
 			local separation = between(WRECK_SEPARATION)
 			local angle = throwRandom:NextNumber(-THROW_ANGLE, THROW_ANGLE)
 			local high = throwRandom:NextNumber() < COOK_OFF_CHANCE

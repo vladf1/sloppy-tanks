@@ -39,7 +39,8 @@ use sloppy_render::presentation::input::{
     STICK_ANCHOR_SHIFT, STICK_DEAD_ZONE, STICK_RADIUS, ZOOM_STEP,
 };
 use sloppy_render::presentation::view_settings::{
-    AIM_PLANE_HEIGHT, CAMERA, CAMERA_FEEL, FIRST_PERSON, RETICLE_HEIGHT, first_person_eye,
+    AIM_PLANE_HEIGHT, CAMERA, CAMERA_FEEL, FIRST_PERSON, RETICLE_HEIGHT, TANK_FEEL,
+    first_person_eye,
 };
 
 use sloppy_web::feedback::{DAMAGE_RING_SECONDS, HIT_FLASH_SECONDS};
@@ -452,6 +453,15 @@ fn feedback(root: &mut Table) {
 }
 
 fn cameras(root: &mut Table) {
+    {
+        let mut table = root.table("recoil");
+        table.number("travel", TANK_FEEL.recoil_travel);
+        table.number("climb", TANK_FEEL.recoil_climb);
+        table.number("slam", TANK_FEEL.recoil_slam);
+        table.number("hold", TANK_FEEL.recoil_hold);
+        table.number("returnTime", TANK_FEEL.recoil_return);
+        table.number("recovery", SIMULATION_RULES.recoil_recovery_per_second);
+    }
     {
         let mut table = root.table("stick");
         table.number("radius", f64::from(STICK_RADIUS));

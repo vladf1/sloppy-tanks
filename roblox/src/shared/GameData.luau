@@ -455,6 +455,14 @@ return {
 		damageRingSeconds = 1.2,
 		hitFlashSeconds = 0.6,
 	},
+	recoil = {
+		travel = 0.5,
+		climb = 0.09,
+		slam = 0.035,
+		hold = 0.06,
+		returnTime = 0.42,
+		recovery = 6,
+	},
 	stick = {
 		radius = 58,
 		anchorShift = 22,

@@ -15,6 +15,7 @@ local Contacts = require(Shared.Contacts)
 local ImageAssets = require(Shared.ImageAssets)
 local Net = require(Shared.Net)
 local PerfTier = require(Shared.PerfTier)
+local ShotMotion = require(Shared.ShotMotion)
 local SoundPlanner = require(Shared.SoundPlanner)
 
 local Blasts = require(script.Parent.Blasts)
@@ -51,18 +52,11 @@ type Flight = {
 	-- The tracer's tail end, and how long the tail grows to (studs); nil for missiles.
 	tail: Attachment?,
 	tailLength: number,
-	-- From the server's round to the drawn one at launch (studs), eased out over
-	-- MUZZLE_SETTLE of flight.
 	correction: Vector3,
+	blend: number,
 }
 
--- A round leaves the barrel's tip as this client draws it, which is not where the server
--- had it: the player's own hull runs ahead of what the server knows of it by the round
--- trip (its client drives it), others' trail behind. Leaving the drawn tip, the round
--- eases onto the server's path over this much flight, curving least where it starts.
-local MUZZLE_SETTLE = 6 * M
--- A drawn tip further than this from the server's belongs to a model the server has
--- moved on from (a respawn): the round is drawn where the server has it.
+-- Ignore a stale barrel from another life.
 local MAX_MUZZLE_CORRECTION = 6 * M
 
 local flights: { [number]: Flight } = {}
@@ -84,11 +78,18 @@ local BURST_ROT_SPEED = NumberRange.new(-60, 60)
 local BURST_ROTATION = NumberRange.new(0, 360)
 
 -- Reusable muzzle flash pool, also gated by `freeAt` so active tweens finish cleanly.
-local MAX_FLASH_POOL = 24
-type FlashEntry = { part: Part, freeAt: number }
+local MAX_FLASH_POOL = 32
+type FlashEntry = {
+	part: Part,
+	smoke: ParticleEmitter,
+	flare: ParticleEmitter,
+	sparks: ParticleEmitter,
+	light: PointLight,
+	freeAt: number,
+}
 local flashPool: { FlashEntry } = {}
 local FLASH_COLOR = Color3.fromRGB(255, 220, 140)
-local FLASH_DURATION = 0.08
+local FLASH_DURATION = 0.07
 local FLASH_TWEEN = TweenInfo.new(FLASH_DURATION)
 
 local DUST_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
@@ -198,23 +199,26 @@ end
 -- read from the overhead camera as bright lines across the arena. Per munition: tail
 -- length, streak width and head glow diameter (m), `tracer`; missiles carry their own
 -- flame and smoke instead.
-local TRACERS: { [string]: { tail: number, width: number, head: number } } = {
-	Standard = { tail = 5.5, width = 0.2, head = 1.1 },
-	Spread = { tail = 2.4, width = 0.13, head = 0.65 },
-	Piercing = { tail = 7.0, width = 0.14, head = 0.9 },
-	Ricochet = { tail = 3.0, width = 0.18, head = 1.0 },
-}
+-- Body bounds from projectiles.rs authored and model_scale.
+local TRACERS = {
+	Standard = { tail = 5.5, width = 0.2, head = 1.1, body = Vector3.new(0.30, 0.30, 0.70) },
+	Spread = { tail = 2.4, width = 0.13, head = 0.65, body = Vector3.one * (0.36 * 0.9) },
+	Piercing = { tail = 7.0, width = 0.14, head = 0.9, body = Vector3.new(0.19, 0.19, 1.2) * 0.8 },
+	Ricochet = { tail = 3.0, width = 0.18, head = 1.0, body = Vector3.new(0.62, 0.24, 0.62) * 0.65 },
+} :: { [string]: { tail: number, width: number, head: number, body: Vector3 } }
 -- The tracer burns hot over its team's colour (TRACER_GAIN 3.6 with TRACER_WHITE 0.7
 -- added, on an additive streak): in Roblox's display range that reads as the team
 -- colour pushed this far toward white, at full light emission.
 local TRACER_WHITE = 0.35
 local TRACER_OPACITY = 0.9
--- The head's halo (HALO_OPACITY) and its white-hot point (HEAD_WHITE), drawn as a
--- glowing ball of this share of the head's diameter: Roblox has no soft sprite.
 local HALO_OPACITY = 0.55
-local HEAD_CORE = 0.3
--- The shell's own body is small dark steel (projectiles.rs `authored`: a steel tube
--- and point), its colour from the team stripe, not the munition's HUD colour.
+local HEAD_CORE = 0.21
+local WIDTH_PER_SPEED = 0.0035
+-- streak.wgsl softens the sides of the line twice. A solid beam needs
+-- only the bright centre of that envelope.
+local BEAM_CORE = 0.43
+local GLOW_TEXTURE = "rbxasset://textures/particles/explosion01_implosion_main.dds"
+-- Steel on the rocket body. Smaller rounds show the team stripe.
 local SHELL_STEEL = Color3.fromRGB(58, 61, 66)
 
 local function tracerColor(team: number?): Color3
@@ -329,10 +333,16 @@ local function flightPart(
 		return part, nil, 0, nil
 	end
 	local color = tracerColor(team)
+	part.Size = tracer.body * M
+	part.Color = Config.Teams[team].color
+	part.Material = Enum.Material.SmoothPlastic
+	local body = Instance.new("SpecialMesh")
+	body.MeshType = Enum.MeshType.Sphere
+	body.Parent = part
 	-- The streak: a beam from the head back along the flight, fading to its tail and
 	-- tapering, at the munition's width (tracers.rs `tracer_streak`).
 	local head = Instance.new("Attachment")
-	head.Position = Vector3.new(0, 0, -length / 2)
+	head.Position = Vector3.zero
 	head.Parent = part
 	local tail = Instance.new("Attachment")
 	tail.Position = head.Position
@@ -343,30 +353,44 @@ local function flightPart(
 	streak.Color = ColorSequence.new(color)
 	streak.Transparency = NumberSequence.new({
 		NumberSequenceKeypoint.new(0, 1 - TRACER_OPACITY),
+		NumberSequenceKeypoint.new(0.4, 1 - TRACER_OPACITY * math.exp(-0.4 * 3.2)),
 		NumberSequenceKeypoint.new(1, 1),
 	})
-	streak.Width0 = tracer.width * M
-	streak.Width1 = tracer.width * M * 0.4
+	streak.Width0 = (tracer.width * M + Config.Weapons[weapon].speed * WIDTH_PER_SPEED) * BEAM_CORE
+	streak.Width1 = streak.Width0 * 0.4
 	streak.LightEmission = 1
 	streak.LightInfluence = 0
 	streak.FaceCamera = true
-	streak.Segments = 1
+	streak.Segments = 5
 	streak.Parent = part
-	-- The head: a halo in the tracer's colour around a white-hot point.
-	local halo = effectPart({
+	-- One soft sprite fixed to the shell, not a trail of lingering particles.
+	local glow = Instance.new("ParticleEmitter")
+	glow.Enabled = false
+	glow.Texture = GLOW_TEXTURE
+	glow.LockedToPart = true
+	glow.Speed = NumberRange.new(0)
+	glow.Lifetime = NumberRange.new(Config.Combat.projectileLifetime + 1)
+	glow.LightEmission = 1
+	glow.LightInfluence = 0
+	glow.Color = ColorSequence.new(color)
+	glow.Transparency = NumberSequence.new(1 - HALO_OPACITY)
+	glow.Size = NumberSequence.new(tracer.head * M * 2)
+	glow.Parent = head
+	glow:Emit(1)
+	local core = effectPart({
 		Shape = Enum.PartType.Ball,
 		Size = Vector3.one * tracer.head * HEAD_CORE * M,
-		Color = color,
-		Transparency = 1 - HALO_OPACITY,
+		Color = color:Lerp(Color3.fromRGB(255, 247, 223), 0.72),
+		Transparency = 0.05,
 	})
-	halo.Anchored = false
-	halo.Massless = true
-	halo.CFrame = part.CFrame * CFrame.new(head.Position)
-	halo.Parent = part
+	core.Anchored = false
+	core.Massless = true
+	core.CFrame = part.CFrame * CFrame.new(0, 0, -part.Size.Z * 0.38)
+	core.Parent = part
 	local weld = Instance.new("WeldConstraint")
 	weld.Part0 = part
-	weld.Part1 = halo
-	weld.Parent = halo
+	weld.Part1 = core
+	weld.Parent = core
 	return part, tail, tracer.tail * M, nil
 end
 
@@ -375,8 +399,8 @@ local function place(flight: Flight)
 		then flight.velocity.Unit
 		else Vector3.new(0, 0, 1)
 	local travelled = (flight.position - flight.origin).Magnitude
-	local settled = math.min(1, travelled / MUZZLE_SETTLE)
-	local shown = flight.position + flight.correction * (1 - settled * settled * (3 - 2 * settled))
+	local offset = ShotMotion.offset(flight.correction, travelled, flight.blend)
+	local shown = flight.position + offset
 	if flight.plume then
 		shown += Vector3.new(0, flight.visualRise, 0)
 		animatePlume(flight.plume, flight.age, flight.velocity.Magnitude)
@@ -386,8 +410,12 @@ local function place(flight: Flight)
 	-- fired it, and after a bounce out of the bounce point.
 	local tail = flight.tail
 	if tail then
-		local head = tail.Parent and (tail.Parent :: BasePart).Size.Z / 2 or 0
-		tail.Position = Vector3.new(0, 0, -head + math.min(travelled, flight.tailLength))
+		-- Reconstruct where the head was at the tail's distance. Sliding
+		-- the entire beam with the head would drag the muzzle end sideways.
+		local length = math.min(travelled, flight.tailLength)
+		local past = ShotMotion.offset(flight.correction, travelled - length, flight.blend)
+		tail.Position = Vector3.new(0, 0, length)
+			+ flight.part.CFrame:VectorToObjectSpace(past - offset)
 	end
 end
 
@@ -439,52 +467,104 @@ local function launchCorrection(shot): Vector3
 	return if gap.Magnitude <= MAX_MUZZLE_CORRECTION then gap else Vector3.zero
 end
 
-local function muzzleFlash(position: Vector3, weapon: string)
+local recoils: { [Motor6D]: { age: number, scale: number, model: Model } } = {}
+local function recoil(shooter: number)
+	local model = tanksById[shooter]
+	local barrel = model and model:FindFirstChild("Barrel")
+	local joint = barrel and barrel:FindFirstChild("GunJoint")
+	if model and joint and joint:IsA("Motor6D") then
+		recoils[joint] = {
+			age = 0,
+			scale = Config.VehicleScale[model:GetAttribute("Vehicle")] or 1,
+			model = model,
+		}
+		joint.Transform = ShotMotion.kick(0, recoils[joint].scale)
+	end
+end
+
+-- muzzle.rs: keep the flash and the puffs at the world position where
+-- the barrel was fired. Reusing the anchor never drags old smoke with it.
+local function makeFlash(): FlashEntry
+	local part = effectPart({ Name = "MuzzleFlash", Size = Vector3.one * 0.1, Transparency = 1 })
+	local tip = Instance.new("Attachment")
+	tip.Position = Vector3.new(0, 0, -0.3 * M)
+	tip.Parent = part
+
+	local smoke = Instance.new("ParticleEmitter")
+	smoke.Enabled = false
+	smoke.Texture = DUST_TEXTURE
+	smoke.Color = ColorSequence.new(Color3.fromHex("c8c4bc"))
+	smoke.Size = NumberSequence.new(0.45 * M, 2 * M)
+	smoke.Transparency = NumberSequence.new(0.31, 1)
+	smoke.Lifetime = NumberRange.new(0.6, 1.2)
+	smoke.Speed = NumberRange.new(1.5 * M, 4 * M)
+	smoke.EmissionDirection = Enum.NormalId.Front
+	smoke.SpreadAngle = Vector2.new(24, 24)
+	smoke.Drag = 2
+	smoke.Parent = part
+
+	local flare = Instance.new("ParticleEmitter")
+	flare.Enabled = false
+	flare.Texture = GLOW_TEXTURE
+	flare.Color = ColorSequence.new(FLASH_COLOR, Color3.fromRGB(255, 120, 42))
+	flare.LightEmission = 1
+	flare.LightInfluence = 0
+	flare.Speed = NumberRange.new(0)
+	flare.Transparency = NumberSequence.new(0, 1)
+	flare.Lifetime = NumberRange.new(FLASH_DURATION)
+	flare.Parent = tip
+
+	local sparks = flare:Clone()
+	sparks.EmissionDirection = Enum.NormalId.Front
+	sparks.Orientation = Enum.ParticleOrientation.VelocityParallel
+	sparks.Squash = NumberSequence.new(0.8)
+	sparks.Speed = NumberRange.new(8 * M, 18 * M)
+	sparks.Size = NumberSequence.new(0.34 * M, 0.1 * M)
+	sparks.SpreadAngle = Vector2.new(70, 70)
+	sparks.Lifetime = NumberRange.new(FLASH_DURATION, 0.15)
+	sparks.Drag = 4
+	sparks.Parent = part
+
+	local light = Instance.new("PointLight")
+	light.Color = FLASH_COLOR
+	light.Range = 10 * M
+	light.Brightness = 0
+	light.Parent = tip
+	return { part = part, smoke = smoke, flare = flare, sparks = sparks, light = light, freeAt = 0 }
+end
+
+local function takeFlash(now: number): FlashEntry
+	for i, entry in flashPool do
+		if entry.part.Parent ~= folder then
+			local new = makeFlash()
+			flashPool[i] = new
+			return new
+		elseif now >= entry.freeAt then
+			return entry
+		end
+	end
+	local entry = makeFlash()
+	if #flashPool < MAX_FLASH_POOL then
+		table.insert(flashPool, entry)
+	else
+		Debris:AddItem(entry.part, entry.smoke.Lifetime.Max + FLASH_DURATION)
+	end
+	return entry
+end
+
+local function muzzleFlash(position: Vector3, weapon: string, direction: Vector3)
 	local size = if weapon == "Rocket" then 1.2 * M else 0.8 * M
 	local now = os.clock()
-	local flash: Part? = nil
-	for i = 1, #flashPool do
-		local candidate = flashPool[i]
-		if candidate.part.Parent ~= folder then
-			candidate.part = effectPart({
-				Name = "MuzzleFlash",
-				Shape = Enum.PartType.Ball,
-				Color = FLASH_COLOR,
-				Transparency = 1,
-			})
-			candidate.freeAt = now + FLASH_DURATION + 0.02
-			flash = candidate.part
-			break
-		elseif now >= candidate.freeAt then
-			candidate.freeAt = now + FLASH_DURATION + 0.02
-			flash = candidate.part
-			break
-		end
-	end
-	local temporary = false
-	if not flash then
-		local made = effectPart({
-			Name = "MuzzleFlash",
-			Shape = Enum.PartType.Ball,
-			Color = FLASH_COLOR,
-			Transparency = 1,
-		})
-		if #flashPool < MAX_FLASH_POOL then
-			table.insert(flashPool, { part = made, freeAt = now + FLASH_DURATION + 0.02 })
-		else
-			temporary = true
-		end
-		flash = made
-	end
-	local part = flash :: Part
-	part.Size = Vector3.one * size
-	part.CFrame = CFrame.new(position)
-	part.Transparency = 0.1
-	TweenService:Create(part, FLASH_TWEEN, { Transparency = 1, Size = Vector3.one * size * 1.5 })
-		:Play()
-	if temporary then
-		Debris:AddItem(part, FLASH_DURATION + 0.05)
-	end
+	local flash = takeFlash(now)
+	flash.freeAt = now + FLASH_DURATION + 0.02
+	flash.part.CFrame = CFrame.lookAt(position, position + direction)
+	local quality = PerfTier.current().particles
+	flash.smoke:Emit(math.max(1, math.round(6 * quality)))
+	flash.flare.Size = NumberSequence.new(3 * size, 4.2 * size)
+	flash.flare:Emit(2)
+	flash.sparks:Emit(math.max(1, math.round(10 * quality)))
+	flash.light.Brightness = 2
+	TweenService:Create(flash.light, FLASH_TWEEN, { Brightness = 0 }):Play()
 end
 
 local function impact(position: Vector3, weapon: string)
@@ -1027,14 +1107,15 @@ function Effects.init()
 			tail = tail,
 			tailLength = tailLength,
 			correction = correction,
+			blend = ShotMotion.blendDistance(correction),
 		}
 		place(flight)
 		flights[shot.id] = flight
 		-- The original emits Shot once per volley, even with three flights.
 		if not shot.sidePellet then
 			local own = shot.shooter == Players.LocalPlayer:GetAttribute("TankId")
-			local origin = if shot.weapon == "Tow" then shot.muzzle else shot.position
-			muzzleFlash(origin + correction, shot.weapon)
+			muzzleFlash(shot.muzzle + correction, shot.weapon, shot.velocity.Unit)
+			recoil(shot.shooter)
 			Sounds.play(SoundPlanner.shot(shot.weapon), shot.muzzle + correction, own)
 		end
 	end)
@@ -1110,6 +1191,19 @@ function Effects.init()
 		end
 		if paused then
 			return
+		end
+		for joint, kick in recoils do
+			kick.age += dt
+			if
+				not joint.Parent
+				or kick.model:GetAttribute("Wreck")
+				or kick.age >= ShotMotion.duration
+			then
+				joint.Transform = CFrame.identity
+				recoils[joint] = nil
+			else
+				joint.Transform = ShotMotion.kick(kick.age, kick.scale)
+			end
 		end
 		for id, flight in flights do
 			flight.age += dt
