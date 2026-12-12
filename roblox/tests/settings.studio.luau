@@ -32,6 +32,7 @@ local ok, problem = pcall(function()
 					label = node
 				end
 				assert(node.Text ~= "Sound" and node.Text ~= "Mute" and node.Text ~= "Loud")
+				assert(node.Text ~= "Privacy & support", "redundant About row")
 			end
 		end
 		assert(label, "missing Effects Quality label")

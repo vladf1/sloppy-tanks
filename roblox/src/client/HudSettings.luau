@@ -351,10 +351,6 @@ function HudSettings.build(parent: Instance): Settings
 		showGraphics(value)
 	end)
 	y = row(content, side, width, y, "Effects Quality", "Auto adjusts effects for smoother play")
-	-- The original's privacy and support pages are the site's; a Roblox experience links
-	-- nowhere off Roblox, whose own are in its menu.
-	y = group(content, side, width, y + GROUP_GAP, "ABOUT")
-	y = row(content, side, width, y, "Privacy & support", "Roblox's own, in the Roblox menu")
 	local actionsTop = y + ACTIONS_GAP
 	local height = actionsTop + ACTIONS_HEIGHT + bottom
 	frame.Size = UDim2.fromOffset(WIDTH, height)
