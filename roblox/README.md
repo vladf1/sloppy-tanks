@@ -39,8 +39,9 @@ the round and lets you end the run, replay or return to Team Battle.
 
 ### Team Battle rounds
 
-The first player can press **Play** to start Team Battle immediately on the
-arena already loaded, in Classic (top-down) view. **Map & Camera** opens the
+The first player can browse the menu while the server prepares the arena.
+**Play** starts Team Battle in Classic (top-down) view as soon as the arena is
+ready. An early tap is remembered, so you only need to press it once. **Map & Camera** opens the
 full setup with all maps and both views. Pick them and press **Let’s Go!**.
 Solo Assault, Garage and Leaderboards are also on the opening screen.
 
@@ -279,6 +280,7 @@ last good place.
 ## Differences from the web game
 
 Solo Assault locks your chosen Classic or Cockpit view for each private run.
+A reserved server prepares your selected map on entry and resets it for replays.
 Each new visit gets a fresh `ReservedServerId`. Replays reuse that instance.
 Returning to Team Battle uses normal matchmaking. A local Studio
 file with one tester switches modes in place so both paths work without publishing.

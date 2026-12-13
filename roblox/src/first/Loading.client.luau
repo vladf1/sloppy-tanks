@@ -1,6 +1,7 @@
 --!strict
 -- The menu needs a server seat, not an empty global content queue. The HUD
--- requests arrival once its handlers are connected and the world is ready.
+-- requests arrival once the server accepts seats. Keep the watchdog active
+-- behind the menu until startup finishes, even if Play has not been pressed.
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local storage = game:GetService("ReplicatedStorage")
 local started = os.clock()
@@ -20,15 +21,17 @@ while true do
 			loaded = true
 			print(string.format("Loading: game replicated in %.2f s", os.clock() - started))
 		end
+		if LoadingView.arrival == "error" then
+			view.fail("Couldn’t join the match. Please rejoin.")
+			break
+		end
+		view.showMenu(LoadingView.menuReady and not LoadingView.launching)
 		if storage:GetAttribute("WorldReady") then
 			if not ready then
 				ready = true
 				print(string.format("Loading: world ready in %.2f s", os.clock() - started))
 			end
-			if LoadingView.arrival == "error" then
-				view.fail("Couldn’t join the match. Please rejoin.")
-				break
-			elseif LoadingView.arrival then
+			if LoadingView.arrival then
 				view.close()
 				print(string.format("Loading: joined in %.2f s", os.clock() - started))
 				break

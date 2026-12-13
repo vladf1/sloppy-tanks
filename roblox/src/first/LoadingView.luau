@@ -34,7 +34,7 @@ local function create(
 end
 
 local LoadingClock = require(script.Parent:WaitForChild("LoadingClock"))
-local LoadingView = { arrival = nil :: string? }
+local LoadingView = { arrival = nil :: string?, menuReady = false, launching = false }
 
 function LoadingView.show(name: string)
 	local player = Players.LocalPlayer
@@ -205,6 +205,7 @@ function LoadingView.show(name: string)
 			return
 		end
 		failed = true
+		gui.Enabled = true
 		track.Visible = false
 		percent.Visible = false
 		retry.Visible = true
@@ -290,6 +291,11 @@ function LoadingView.show(name: string)
 	end)
 	return {
 		say = say,
+		showMenu = function(visible: boolean)
+			if not failed and gui.Enabled == visible then
+				gui.Enabled = not visible
+			end
+		end,
 		advance = advance,
 		fail = fail,
 		close = function()

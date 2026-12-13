@@ -59,6 +59,7 @@ end
 local function prepareGarage()
 	local folder = Instance.new("Folder")
 	folder.Name = "GarageTanks"
+	folder.Parent = ReplicatedStorage
 	for _, id in Config.VehicleOrder do
 		for team = 1, 2 do
 			local model = TankModel.build(id, team, Vector3.zero, 0)
@@ -80,9 +81,9 @@ local function prepareGarage()
 			model.Name = id .. team
 			model:SetAttribute("PreviewDescendants", #model:GetDescendants())
 			model.Parent = folder
+			task.wait()
 		end
 	end
-	folder.Parent = ReplicatedStorage
 end
 
 Players.CharacterAutoLoads = false
@@ -91,7 +92,7 @@ Players.CharacterAutoLoads = false
 local BUILD_PROGRESS_SECONDS = 0.1
 ReplicatedStorage:SetAttribute("WorldReady", false)
 ReplicatedStorage:SetAttribute("BuildFailed", nil)
-ReplicatedStorage:SetAttribute("BuildMap", require(Shared.Layout).maps[Match.mapId()].name)
+ReplicatedStorage:SetAttribute("MenuReady", false)
 local function attempt(stage: string, work: () -> ())
 	local ok, reason = xpcall(work, debug.traceback)
 	if not ok then
@@ -108,64 +109,13 @@ CareerStore.init(function(player)
 		TankFinish.apply(tank.model, player:GetAttribute("CareerFinish"))
 	end
 end)
-DebugHook.init()
-do
-	local jobs = {
-		{ "effects", prepareProjectiles },
-		{
-			"tanks",
-			function()
-				TankVisuals.prepare(Tanks.folder)
-				prepareGarage()
-			end,
-		},
-		{ "supplies", Pickups.prepare },
-		{
-			"scenery",
-			function()
-				Arena.prepare(Match.mapId())
-			end,
-		},
-	}
-	local finished = 0
-	local pending = {}
-	for _, job in jobs do
-		pending[job[1]] = true
-	end
-	ReplicatedStorage:SetAttribute("BuildTotal", #jobs)
-	ReplicatedStorage:SetAttribute("BuildProgress", 0)
-	for _, job in jobs do
-		task.spawn(function()
-			if attempt(job[1], job[2]) then
-				finished += 1
-				pending[job[1]] = nil
-				if finished == #jobs - 1 then
-					ReplicatedStorage:SetAttribute("BuildLast", (next(pending)))
-				end
-				ReplicatedStorage:SetAttribute("BuildFinished", finished)
-			end
-		end)
-	end
-	local lastReport = -math.huge
-	while finished < #jobs do
-		if ReplicatedStorage:GetAttribute("BuildFailed") then
-			return
-		end
-		if os.clock() - lastReport >= BUILD_PROGRESS_SECONDS then
-			lastReport = os.clock()
-			local done, queued = MeshData.buildProgress()
-			if queued > 0 then
-				ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
-			end
-		end
-		task.wait()
-	end
-	ReplicatedStorage:SetAttribute("BuildProgress", 1)
-end
-if not attempt("arena setup", Match.init) then
+local soloMap = Deployment.openingMap()
+if not attempt("match setup", function()
+	Match.init(soloMap)
+end) then
 	return
 end
-ServerStats.start()
+ReplicatedStorage:SetAttribute("BuildMap", require(Shared.Layout).maps[Match.mapId()].name)
 
 local Input = Net.remote("Input")
 local Command = Net.remote("Command")
@@ -250,7 +200,11 @@ Input.OnServerEvent:Connect(
 )
 
 Command.OnServerEvent:Connect(function(player: Player, command: any)
-	if not allow(player, "command") or type(command) ~= "table" then
+	if
+		not ReplicatedStorage:GetAttribute("MenuReady")
+		or not allow(player, "command")
+		or type(command) ~= "table"
+	then
 		return
 	end
 	local kind = command.kind
@@ -294,7 +248,89 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	end
 end)
 
+-- Transferred Solo players start directly in their reserved room. Keep
+-- their arrival gated until that map is ready.
+if not soloMap then
+	ReplicatedStorage:SetAttribute("MenuReady", true)
+end
+do
+	local jobs = {
+		{ "effects", prepareProjectiles },
+		{
+			"tanks",
+			function()
+				TankVisuals.prepare("Balanced")
+				-- GarageStage retries incomplete previews. Neither a late preview
+				-- nor a cosmetic error should delay the first round.
+				task.defer(prepareGarage)
+			end,
+		},
+		{
+			"hunters",
+			function()
+				TankVisuals.prepare("Humvee")
+			end,
+		},
+		{ "supplies", Pickups.prepare },
+		{
+			"scenery",
+			function()
+				Arena.prepare(Match.mapId())
+			end,
+		},
+	}
+	local finished = 0
+	local pending = {}
+	for _, job in jobs do
+		pending[job[1]] = true
+	end
+	ReplicatedStorage:SetAttribute("BuildTotal", #jobs)
+	ReplicatedStorage:SetAttribute("BuildProgress", 0)
+	for _, job in jobs do
+		task.spawn(function()
+			if attempt(job[1], job[2]) then
+				finished += 1
+				pending[job[1]] = nil
+				if finished == #jobs - 1 then
+					ReplicatedStorage:SetAttribute("BuildLast", (next(pending)))
+				end
+				ReplicatedStorage:SetAttribute("BuildFinished", finished)
+			end
+		end)
+	end
+	local function waitForAssets(): boolean
+		local lastReport = -math.huge
+		while finished < #jobs do
+			if ReplicatedStorage:GetAttribute("BuildFailed") then
+				return false
+			end
+			if os.clock() - lastReport >= BUILD_PROGRESS_SECONDS then
+				lastReport = os.clock()
+				local done, queued = MeshData.buildProgress()
+				if queued > 0 then
+					ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
+				end
+			end
+			task.wait()
+		end
+		ReplicatedStorage:SetAttribute("BuildProgress", 1)
+		return true
+	end
+	if
+		not attempt("arena setup", function()
+			Arena.build(Match.mapId(), waitForAssets)
+			if not ReplicatedStorage:GetAttribute("BuildFailed") then
+				Match.finishOpening()
+			end
+		end) or ReplicatedStorage:GetAttribute("BuildFailed")
+	then
+		return
+	end
+end
+DebugHook.init()
+ServerStats.start()
 ReplicatedStorage:SetAttribute("WorldReady", true)
+ReplicatedStorage:SetAttribute("MenuReady", true)
 RunService.PreSimulation:Connect(function()
 	if not Match.awaitingDeployment() and not Match.paused() and Match.phase() == "playing" then
 		Tanks.runDown()

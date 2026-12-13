@@ -19,7 +19,7 @@ const WORLD_SECONDS = 90;
 const MAP_SECONDS = 90;
 const POLL_MS = 2500;
 const SCRIPT_ERROR =
-  /experienced an error|is not a valid member|Script '.*', Line|attempt to (index|call|perform)/;
+  /Startup failed during|experienced an error|is not a valid member|Script '.*', Line|attempt to (index|call|perform)/;
 
 const [mapId, ...flags] = process.argv.slice(2);
 const view = flags.includes("--cockpit") ? "Cockpit" : "Classic";
@@ -78,7 +78,7 @@ async function waitFor(pattern: string, seconds: number, probe?: string) {
 
 await client.call("start_stop_play", { is_start: false });
 await client.call("start_stop_play", { is_start: true });
-await waitFor("world showed", WORLD_SECONDS);
+await waitFor("Loading: joined in", WORLD_SECONDS);
 const pick = `
 local storage = game:GetService("ReplicatedStorage")
 local Net = require(storage.Shared.Net)

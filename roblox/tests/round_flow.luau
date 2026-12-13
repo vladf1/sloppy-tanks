@@ -99,6 +99,9 @@ return function(test, shared, root)
 				end,
 			},
 			Bots = {
+				soloSeat = function(slot)
+					return { vehicle = "Balanced", slot = slot }
+				end,
 				seat = function(team, bots, humans)
 					return modules.BotRules.teamSeat(team, humans[team] + #bots, humans)
 				end,
@@ -112,6 +115,7 @@ return function(test, shared, root)
 				end,
 				step = noop,
 				folder = {
+					SetAttribute = noop,
 					GetAttribute = function()
 						return dressed
 					end,
@@ -122,7 +126,7 @@ return function(test, shared, root)
 			FallenPieces = { reset = noop },
 			Pickups = { build = noop },
 		}
-		local match = luau.load(fs.readFile(root .. "/src/server/Match.luau"), {
+		local makeMatch = luau.load(fs.readFile(root .. "/src/server/Match.luau"), {
 			environment = {
 				game = {
 					GetService = function(_, name)
@@ -140,7 +144,8 @@ return function(test, shared, root)
 				end,
 				script = { Parent = server },
 			},
-		})()
+		})
+		local match = makeMatch()
 		local function player(id)
 			return { UserId = id, DisplayName = "Tester", FindFirstChild = noop }
 		end
@@ -154,7 +159,12 @@ return function(test, shared, root)
 		now = 60
 		match.step(1)
 		assert(not ballot().deadline and #ballot().voters == 1)
+		match.vote(a, { id = ballot().id, map = "Village", view = "Classic", ready = true })
+		assert(match.phase() == "voting" and match.awaitingDeployment() and built == 0)
 		match.join(b)
+		server.Arena.build(match.mapId())
+		match.finishOpening()
+		assert(match.phase() == "voting" and ballot().deadline, "early Play skipped a second voter")
 		assert(a.Team ~= b.Team and #tanks.list == 12)
 		local start = { id = ballot().id, map = "Harbor", view = "Cockpit", ready = true }
 		match.vote(a, start)
@@ -245,5 +255,48 @@ return function(test, shared, root)
 			end
 		end
 		assert(blue == 6 and #tanks.list == 12, "reassign bot seats after moving a player")
+
+		-- A sole player can press Play exactly once before the first build,
+		-- but an abandoned request must never deploy the next occupant.
+		tanks.list = {}
+		match = makeMatch()
+		match.init()
+		match.join(a)
+		match.vote(a, { id = ballot().id, map = "Village", view = "Classic", ready = true })
+		leave(a)
+		match.join(c)
+		match.finishOpening()
+		assert(match.phase() == "voting", "stale early launch survived a departure")
+		tanks.list = {}
+		match = makeMatch()
+		match.init()
+		match.join(c)
+		match.vote(c, { id = ballot().id, map = "Village", view = "Cockpit", ready = true })
+		before = built
+		match.deploy()
+		match.step(10)
+		assert(match.awaitingDeployment() and match.phase() == "voting")
+		server.Arena.build(match.mapId())
+		match.finishOpening()
+		assert(
+			match.phase() == "playing" and attributes.Camera == "Cockpit" and built == before + 1
+		)
+		assert(attributes.TimeLeft == modules.Config.Match.roundTime, "preparation used match time")
+
+		tanks.list = {}
+		match = makeMatch()
+		match.init("Harbor")
+		assert(match.mapId() == "Harbor")
+		before = built
+		server.Arena.build(match.mapId())
+		match.finishOpening()
+		match.startSolo(a, "Balanced", "Harbor", "Normal", "Cockpit")
+		assert(
+			built == before + 1 and attributes.Camera == "Cockpit",
+			"Solo rebuilt the fresh arena"
+		)
+		match.startSolo(a, "Balanced", "Harbor", "Normal", "Classic")
+		assert(built == before + 2, "Solo replay must reset the map")
+		modules.Config.SoloActive = false
 	end)
 end

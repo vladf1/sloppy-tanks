@@ -1,6 +1,7 @@
 --!strict
 -- Only the first seated player in an untimed room sees this screen.
-local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local Storage = game:GetService("ReplicatedStorage")
+local Shared = Storage:WaitForChild("Shared")
 local Layout = require(Shared.Layout)
 local Art = require(script.Parent.HudArt)
 local Parts = require(script.Parent.HudSetupParts)
@@ -74,7 +75,26 @@ function HudStart.build(
 	local label = start:FindFirstChildOfClass("TextLabel") :: TextLabel
 	label.Size = UDim2.fromOffset(buttonWidth, 71)
 	K.setTextSize(label, 48)
-	UI.text(start, "TEAM BATTLE", 0, 60, buttonWidth, 26, 16, K.INK_2, false, true)
+	local subtitle = UI.text(start, "TEAM BATTLE", 0, 60, buttonWidth, 26, 16, K.INK_2, false, true)
+	if not Storage:GetAttribute("WorldReady") then
+		local function progress()
+			local total = Storage:GetAttribute("BuildTotal")
+			local finished = Storage:GetAttribute("BuildFinished") or 0
+			subtitle.Text = if Storage:GetAttribute("WorldReady")
+				then "TEAM BATTLE"
+				elseif
+					total and finished < total
+				then `TEAM BATTLE    /    PREPARING {finished} OF {total}`
+				else "TEAM BATTLE    /    SETTING UP ARENA"
+		end
+		for _, field in { "WorldReady", "BuildFinished", "BuildTotal" } do
+			local changed = Storage:GetAttributeChangedSignal(field):Connect(progress)
+			root.Destroying:Once(function()
+				changed:Disconnect()
+			end)
+		end
+		progress()
+	end
 
 	local change = UI.action(root, "MAP & CAMERA", left, row, buttonWidth, rowHeight, false, setup)
 	local title = change:FindFirstChildOfClass("TextLabel") :: TextLabel

@@ -5,7 +5,8 @@ local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TeleportService = game:GetService("TeleportService")
-local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Plan = require(Shared.DeploymentPlan)
 local Net = require(Shared.Net)
@@ -66,6 +67,12 @@ Players.PlayerRemoving:Connect(function(player)
 end)
 
 local function deploy(player: Player, plan: Plan.Plan)
+	-- A local Studio file plays Solo in this very server. Never swap its
+	-- roster or arena out from under the unfinished opening build.
+	if localFile and plan.solo and not ReplicatedStorage:GetAttribute("WorldReady") then
+		fail(player, "The arena is still loading. Try again shortly.")
+		return
+	end
 	local route = Plan.route(plan.solo, reserved, localFile, #Players:GetPlayers())
 	if route == "busy" or (Config.SoloActive and Match.phase() == "playing") then
 		fail(player, "Solo needs a private room.")
@@ -94,6 +101,26 @@ local function deploy(player: Player, plan: Plan.Plan)
 	end
 end
 
+local function soloPlan(player: Player): Plan.Plan?
+	local join = player:GetJoinData()
+	local data = join.TeleportData
+	local plan = if join.SourcePlaceId == game.PlaceId and type(data) == "table"
+		then Plan.read(data.sloppyTanks)
+		else nil
+	return if plan and plan.solo then plan else nil
+end
+
+-- A reserved room has exactly one intended arrival. Only use the map hint
+-- here. Deployment still validates the arriving player's plan independently.
+function Deployment.openingMap(): string?
+	if not reserved then
+		return nil
+	end
+	local player = Players:GetPlayers()[1] or Players.PlayerAdded:Wait()
+	local plan = soloPlan(player)
+	return if plan then plan.mapId else nil
+end
+
 function Deployment.request(player: Player, command: any)
 	if transferring[player] then
 		return
@@ -116,12 +143,8 @@ function Deployment.request(player: Player, command: any)
 		end
 		arrived[player] = true
 		if reserved then
-			local join = player:GetJoinData()
-			local data = join.TeleportData
-			local plan = if join.SourcePlaceId == game.PlaceId and type(data) == "table"
-				then Plan.read(data.sloppyTanks)
-				else nil
-			if plan and plan.solo then
+			local plan = soloPlan(player)
+			if plan then
 				deploy(player, plan)
 				return
 			end

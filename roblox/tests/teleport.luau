@@ -97,6 +97,7 @@ return function(test, shared, root)
 				})()
 			end
 			local team = room("")
+			assert(team.openingMap() == nil)
 			local plan = {
 				kind = "deploy",
 				solo = true,
@@ -122,6 +123,16 @@ return function(test, shared, root)
 			player.GetJoinData = function()
 				return { SourcePlaceId = 42, TeleportData = first.options.data }
 			end
+			users.GetPlayers = function()
+				return { player }
+			end
+			assert(solo.openingMap() == "Harbor")
+			local incoming = player.GetJoinData
+			player.GetJoinData = function()
+				return { SourcePlaceId = 99, TeleportData = first.options.data }
+			end
+			assert(solo.openingMap() == nil, "accepted another place's hint")
+			player.GetJoinData = incoming
 			solo.request(player, { kind = "arrival" })
 			solo.request(player, { kind = "readySolo", round = 1 })
 			solo.request(player, plan)

@@ -892,7 +892,10 @@ local function buildCover(id: number, def: Layout.Cover, parent: Instance): Cove
 	}
 end
 
-function Arena.build(mapId: string)
+-- The opening arena can build its physical layout while assets arrive.
+-- Keep it detached until the visuals are ready so clients never receive
+-- the temporary scenery. Later rounds keep their normal streaming path.
+function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
 	local map = Layout.maps[mapId] or Layout.maps.Village
 	Arena.map = map
 	setupCollisionGroups()
@@ -920,7 +923,9 @@ function Arena.build(mapId: string)
 	local debrisFolder = Instance.new("Folder")
 	debrisFolder.Name = "Debris"
 	debrisFolder.Parent = folder
-	buildGround(folder, map)
+	if not waitForAssets then
+		buildGround(folder, map)
+	end
 	Arena.covers = {}
 	table.clear(Arena.thin)
 	for id, def in map.cover do
@@ -928,6 +933,18 @@ function Arena.build(mapId: string)
 		Arena.covers[id] = cover
 		if def.ramRadius then
 			table.insert(Arena.thin, cover)
+		end
+	end
+	if waitForAssets then
+		if not waitForAssets() then
+			folder:Destroy()
+			return
+		end
+		buildGround(folder, map)
+		for _, cover in Arena.covers do
+			if not cover.model:GetAttribute("Dressed") then
+				MapVisuals.dressCover(map.id, cover.id, cover.model, throwsStandIns(cover.def))
+			end
 		end
 	end
 	folder.Parent = workspace

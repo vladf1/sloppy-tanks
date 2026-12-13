@@ -4,6 +4,14 @@ local storage = game:GetService("ReplicatedStorage")
 local player = game.Players.LocalPlayer
 local gui = player.PlayerGui
 assert(storage:GetAttribute("WorldReady") and not gui:FindFirstChild("Loading"))
+local view = require(game.ReplicatedFirst.SloppyTanks.LoadingView).show("BackgroundCheck")
+local overlay = gui.BackgroundCheck
+view.showMenu(true)
+assert(not overlay.Enabled, "loading view blocked early menu")
+view.fail("The server couldn’t finish arena setup.")
+view.showMenu(true)
+assert(overlay.Enabled and overlay:FindFirstChild("Rejoin", true).Visible, "menu hid recovery")
+view.close()
 local boot = game.ReplicatedFirst.SloppyTanks:Clone()
 local previous = storage:GetAttribute("BuildFailed")
 local ok, reason = pcall(function()

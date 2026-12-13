@@ -50,7 +50,6 @@ end
 
 local function checkOpening(size)
 	local ballot = Vote.new(1, Layout.order, nil, 0, "Neighborhood")
-	Vote.join(ballot, player.UserId, 0)
 	local screen = HudVote.build(
 		viewport,
 		ballot,
@@ -62,6 +61,9 @@ local function checkOpening(size)
 	)
 	task.wait()
 	local start = viewport.QuickPlay
+	Vote.join(ballot, player.UserId, 0)
+	screen.update(ballot)
+	assert(start.Parent == viewport, "seat confirmation replaced early Play")
 	local top = start.AbsolutePosition - viewport.AbsolutePosition
 	assert(top.Y >= inset and top.Y + start.AbsoluteSize.Y <= size.Y, "Play outside safe area")
 	assert(top.X >= 0 and top.X + start.AbsoluteSize.X <= size.X, "Play too wide")

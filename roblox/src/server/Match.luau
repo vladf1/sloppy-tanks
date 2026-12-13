@@ -96,6 +96,10 @@ local loadingUntil = 0
 local LOAD_LIMIT = 45
 local teamDifficulty = Config.BotDifficulty
 local deployed = false
+-- An opening vote can collect choices while the first arena is assembling.
+-- Only the live ballot can authorize an early Play request.
+local openingReady = false
+local startRequested = false
 local paused = false
 local soloPlayer: Player? = nil
 local soloRound = 0
@@ -189,6 +193,7 @@ local function publish()
 end
 
 local function beginVote(opening: boolean)
+	startRequested = false
 	local now = workspace:GetServerTimeNow()
 	local forced = forcedLevel()
 	ballotId += 1
@@ -214,7 +219,7 @@ end
 -- Solo waits for its client to see the new arena. Studio probes can also
 -- start the opening field without a player. Live team rounds deploy after voting.
 function Match.deploy()
-	if not deployed then
+	if openingReady and not deployed then
 		ballot = nil
 		publishBallot()
 		planOpening()
@@ -387,7 +392,7 @@ local function syncLeaderstats()
 	end
 end
 
--- Arrival follows the loading screen. A late join takes a bot's place without
+-- A player can vote before startup finishes. A late join takes a bot's place without
 -- changing the camera, clock or level; during voting the same seat gets one vote.
 function Match.join(player: Player)
 	if Config.SoloActive or Tanks.ofPlayer(player) then
@@ -406,6 +411,9 @@ function Match.join(player: Player)
 	syncLeaderstats()
 	if ballot then
 		Vote.join(ballot, player.UserId, workspace:GetServerTimeNow())
+		if ballot.deadline then
+			startRequested = false
+		end
 		publishBallot()
 	end
 end
@@ -535,7 +543,7 @@ local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 	publish()
 end
 
-local function buildRound(mapId: string)
+local function buildRound(mapId: string, reuseOpening: boolean?)
 	currentId = mapId
 	deployed = false
 	ballot = nil
@@ -549,8 +557,10 @@ local function buildRound(mapId: string)
 	Weapons.clear()
 	MovableCover.setPaused(false)
 	FallenPieces.reset()
-	Arena.build(currentMap().id)
-	Pickups.build()
+	if not reuseOpening then
+		Arena.build(currentMap().id)
+		Pickups.build()
+	end
 	Tanks.resetAll()
 	Tanks.acceptingRespawns = true
 	-- Levels differ in team size: seat or dismiss bots for this one.
@@ -582,9 +592,12 @@ function Match.vote(player: Player, command: any)
 		return
 	end
 	local changed, ready = Vote.cast(active, player.UserId, command, workspace:GetServerTimeNow())
-	if ready then
+	if ready and not openingReady then
+		startRequested = true
+	elseif ready then
 		resolveVote(active)
 	elseif changed then
+		startRequested = false
 		publishBallot()
 	end
 end
@@ -628,7 +641,10 @@ function Match.startSolo(
 		Bots.attach(bot, seat)
 	end
 	camera = view
-	buildRound(mapId)
+	-- The reserved server staged this map from the validated transfer.
+	-- A replay must rebuild because the previous run changed the arena.
+	local untouched = ballot ~= nil and ballot.opening and currentId == mapId
+	buildRound(mapId, untouched)
 	soloRound += 1
 	local arena = assert(Arena.folder, "Solo requires a built arena")
 	arena:SetAttribute("SoloRound", soloRound)
@@ -688,12 +704,12 @@ Tanks.onKill = function(victim, killer, weapon)
 	end
 end
 
-function Match.init()
+function Match.init(bootstrapMap: string?)
 	state = Instance.new("Folder")
 	state.Name = "Match"
 	state.Parent = ReplicatedStorage
 	setupTeams()
-	buildRound(forcedLevel() or currentId)
+	currentId = forcedLevel() or bootstrapMap or currentId
 	beginVote(true)
 	Players.PlayerAdded:Connect(function(player)
 		leaderstats(player)
@@ -742,8 +758,25 @@ function Match.init()
 	publish()
 end
 
+-- Unlike buildRound, keep the seats, ballot and deadline published at startup.
+function Match.finishOpening()
+	Pickups.build()
+	Tanks.resetAll()
+	Tanks.acceptingRespawns = true
+	balanceBots(true)
+	syncLeaderstats()
+	openingReady = true
+	if startRequested and ballot and not ballot.deadline then
+		startRequested = false
+		resolveVote(ballot)
+	end
+end
+
 local publishClock = 0
 function Match.step(dt: number)
+	if not openingReady then
+		return
+	end
 	if phase ~= "playing" then
 		if Config.SoloActive then
 			return

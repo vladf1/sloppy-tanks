@@ -10,6 +10,7 @@ local HudStart = require(script.Parent.HudStart)
 local HudCareer = require(script.Parent.HudCareer)
 local Sounds = require(script.Parent.Sounds)
 local make, hex = K.create, K.hex
+local LoadingView = require(game:GetService("ReplicatedFirst").SloppyTanks.LoadingView)
 local HudVote = {}
 local me = Players.LocalPlayer.UserId
 local GAP = 18
@@ -121,6 +122,10 @@ local function card(
 end
 
 local function send(ballot: Vote.Ballot, map: string?, view: string?, ready: boolean?)
+	-- Acknowledge an early click locally even before the server round trip.
+	if ready and ballot.opening and not game.ReplicatedStorage:GetAttribute("WorldReady") then
+		LoadingView.launching = true
+	end
 	Net.remote("Command")
 		:FireServer({ kind = "vote", id = ballot.id, map = map, view = view, ready = ready })
 	Sounds.play("pickup")
@@ -225,6 +230,9 @@ local function buildBallot(
 		true
 	)
 	local function update(state: Vote.Ballot)
+		if state.deadline then
+			LoadingView.launching = false
+		end
 		deadline = state.deadline
 		local alone = #state.voters == 1
 		local myMap, myView = nil, nil
@@ -277,7 +285,10 @@ function HudVote.build(
 	team: number,
 	expanded: boolean
 )
-	if expanded or not Vote.canQuickPlay(ballot, me) then
+	-- While our seat is in transit an empty opening ballot has the same
+	-- choices. Only the server may launch, and a second seat forces voting.
+	local empty = ballot.opening and not ballot.deadline and #ballot.voters == 0
+	if expanded or (not empty and not Vote.canQuickPlay(ballot, me)) then
 		return buildBallot(parent, ballot, tall, openSolo, vehicle, team)
 	end
 

@@ -123,6 +123,7 @@ local cachedFeedWidth = HudFeed.WIDTH
 local chosen = false
 local solo: HudMenus.SoloOptions? = nil
 local waiting = nil
+local previewOpening = false
 local settingsOpen = false
 local wanted: string? = nil
 local diedAt: number? = nil
@@ -193,6 +194,11 @@ local function deploy(id: string, options: HudMenus.SoloOptions?)
 	end
 	waiting = LoadingView.show("BattleLoading")
 	waiting.say(if options then "Starting Solo Assault…" else "Joining battle…")
+	if game.PlaceId == 0 and options then
+		while not ReplicatedStorage:GetAttribute("WorldReady") do
+			ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
+		end
+	end
 	command:FireServer({
 		kind = "deploy",
 		vehicle = id,
@@ -207,7 +213,16 @@ end
 local function deployment(status, result)
 	-- Release the initial screen on the server's reply, including the hand-off
 	-- to a private Solo server's own preparation screen.
-	LoadingView.arrival = status
+	if not LoadingView.arrival then
+		LoadingView.arrival = status
+		if status == "started" and not result.solo then
+			-- A player may already be browsing Solo options when the seat
+			-- acknowledgement arrives. Keep the active selection intact.
+			chosen = true
+			wanted = result.vehicle
+			return
+		end
+	end
 	if status == "preparing" then
 		waiting = waiting or LoadingView.show("BattleLoading")
 		local view = waiting
@@ -462,7 +477,7 @@ local function updateRounds(match: Instance)
 			local ballot = HttpService:JSONDecode(raw)
 			if vote then
 				vote.update(ballot)
-			elseif #ballot.voters > 0 then
+			elseif #ballot.voters > 0 or ballot.opening then
 				vote = HudVote.build(
 					rounds,
 					ballot,
@@ -482,6 +497,7 @@ local function updateRounds(match: Instance)
 		end
 		if vote then
 			vote.tick(workspace:GetServerTimeNow())
+			LoadingView.menuReady = true
 		end
 	elseif phase == "over" then
 		local raw = match:GetAttribute("Results")
@@ -737,10 +753,13 @@ function Hud.init()
 	Net.remote("Deployment").OnClientEvent:Connect(deployment)
 	-- Request a seat as soon as the server and our event handlers are ready.
 	task.spawn(function()
-		while not ReplicatedStorage:GetAttribute("WorldReady") do
-			ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
+		while not ReplicatedStorage:GetAttribute("MenuReady") do
+			ReplicatedStorage:GetAttributeChangedSignal("MenuReady"):Wait()
 		end
 		command:FireServer({ kind = "arrival" })
+		-- Play and votes use the same ordered Command remote. The seat
+		-- request precedes any selection even on a slow round trip.
+		previewOpening = not ReplicatedStorage:GetAttribute("WorldReady")
 	end)
 end
 
@@ -872,9 +891,16 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	local playing = match ~= nil and match:GetAttribute("Phase") == "playing"
 	local alive = own ~= nil and own.Parent ~= nil and not own:GetAttribute("Wreck")
 	local team = ownTeam(if alive then own else nil)
-	if match and chosen and not solo and not match:GetAttribute("Solo") then
+	local preview = previewOpening and not LoadingView.arrival
+	if
+		match
+		and (chosen or (preview and match:GetAttribute("Phase") == "voting"))
+		and not solo
+		and not match:GetAttribute("Solo")
+	then
 		updateRounds(match)
 	else
+		LoadingView.menuReady = false
 		rounds.Visible = false
 		lastPhase = nil
 	end
