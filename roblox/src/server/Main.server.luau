@@ -22,6 +22,7 @@ local Deployment = require(script.Parent.Deployment)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
 local ServerStats = require(script.Parent.ServerStats)
+local StartupFailure = require(script.Parent.StartupFailure)
 local Tanks = require(script.Parent.Tanks)
 local TankVisuals = require(Shared.TankVisuals)
 local TankModel = require(Shared.TankModel)
@@ -97,7 +98,7 @@ local function attempt(stage: string, work: () -> ())
 	local ok, reason = xpcall(work, debug.traceback)
 	if not ok then
 		warn(`Startup failed during {stage}: {reason}`)
-		ReplicatedStorage:SetAttribute("BuildFailed", stage)
+		StartupFailure.report(stage)
 	end
 	return ok
 end
