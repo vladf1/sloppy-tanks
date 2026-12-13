@@ -16,12 +16,11 @@ local Layout = require(game.ReplicatedStorage.Shared.Layout)
 local inset = game.GuiService:GetGuiInset().Y
 local function check(canvas, button, size)
 	local top = canvas.AbsolutePosition - viewport.AbsolutePosition
-	local garage, first = canvas.GARAGE, canvas.Stock
+	local garage, daily = canvas.GARAGE, canvas["DAILY GOALS"]
 	local scale = canvas.UIScale.Scale
 	local board = canvas.LEADERBOARDS
 	assert(
-		board.AbsolutePosition.X - garage.AbsolutePosition.X - garage.AbsoluteSize.X
-			>= 11 * scale - 1,
+		board.AbsolutePosition.X - daily.AbsolutePosition.X - daily.AbsoluteSize.X >= 11 * scale - 1,
 		"leaderboard spacing"
 	)
 	assert(board:FindFirstChildOfClass("TextLabel").TextFits, "leaderboards clipped")
@@ -30,20 +29,15 @@ local function check(canvas, button, size)
 		return b.AbsolutePosition.Y - a.AbsolutePosition.Y - a.AbsoluteSize.Y
 	end
 	assert(gap(button, garage) >= 20 * scale - 1, `crowded launch row at {size}`)
-	assert(gap(garage, first) >= 20 * scale - 1, `crowded garage row at {size}`)
-	local previous = first
-	for _, id in { "Solar", "Mint", "Nova", "Prism" } do
-		local tile = canvas[id]
-		local space = tile.AbsolutePosition.X
-			- previous.AbsolutePosition.X
-			- previous.AbsoluteSize.X
-		assert(
-			space >= (if canvas.Size.X.Offset < 640 then 10 else 17) * scale - 1,
-			`crowded trails at {size}`
-		)
-		previous = tile
-	end
-	local bottom = first.AbsolutePosition.Y - viewport.AbsolutePosition.Y + first.AbsoluteSize.Y
+	assert(
+		daily.AbsolutePosition.X - garage.AbsolutePosition.X - garage.AbsoluteSize.X
+			>= 11 * scale - 1,
+		"daily spacing"
+	)
+	assert(not canvas:FindFirstChild("Stock"), "trail picker belongs in Garage")
+	local goal = canvas.NextReward
+	assert(gap(garage, goal) >= 10 * scale - 1 and goal.TextFits, "crowded career progress")
+	local bottom = goal.AbsolutePosition.Y - viewport.AbsolutePosition.Y + goal.AbsoluteSize.Y
 	assert(size.Y - bottom >= 12 + 12 * scale - 1, `crowded bottom edge at {size}`)
 	assert(top.Y >= inset and bottom <= size.Y, `vertical clipping at {size}`)
 	assert(top.X >= 0 and top.X + canvas.AbsoluteSize.X <= size.X, `horizontal clipping at {size}`)
@@ -98,6 +92,7 @@ local function checkOpening(size, solo)
 			"TEAM BATTLE",
 			"SOLO ASSAULT",
 			"GARAGE",
+			"DAILY GOALS",
 			"LEADERBOARDS",
 			"SETTINGS",
 			"NextTank",

@@ -53,7 +53,7 @@ Drag to rotate the 3D tank and use the arrows to select your first vehicle.
 **Solo Assault** has its own tank, map and camera choices. Its difficulty
 selector replaces the team rules above the launch button. Tap **Start Solo** to begin.
 Switching modes or rotating the device keeps both sets of choices. Garage,
-Leaderboards and Settings are available directly from the hangar.
+Daily Goals, Leaderboards and Settings are available directly from the hangar.
 
 The clock and bots wait until you start or another player arrives. A second
 player opens a shared 12-second vote. Tap any card to change your vote. Each player
@@ -86,6 +86,12 @@ A win adds 15 and each side award adds 5. After one active minute, Solo pays
 Surviving the full ten minutes adds 15. Ending
 a run early earns nothing. Points are permanent and separate from per-life ranks.
 
+**Daily Goals** adds up to 15 points per UTC day. Finish a qualifying round for
+5 points. Two rotating challenges pay another 5 each. Each goal uses your best
+single round on a regular map, in either mode. A round counts on the day it
+ends. Bonuses arrive automatically with the result. Open the star in the hangar
+or **Daily** on the ballot to see progress and time to reset.
+
 Open **Garage** from the hangar, the ballot or the tank picker. Drag to rotate the tank
 beside your avatar. The arrows preview other tanks without changing your next
 spawn. Tap any cosmetic to try it, including locked ones. Equip paint, a trail
@@ -116,7 +122,7 @@ The leaderboard screen also shows your best solo KO count and survival time
 across all runs. Existing points count when you next join. Match records start
 with your first eligible round after the update.
 
-Published servers save points, personal bests, first knockout and equipped cosmetics per account in
+Published servers save points, daily goals, personal bests, first knockout and equipped cosmetics per account in
 `SloppyTanksCareer_v1`. The server validates unlocks and merges each visit's
 earnings with `UpdateAsync`. Recent visit IDs prevent duplicate credits on a
 retry during a transfer. Confirmed totals feed the ordered stores

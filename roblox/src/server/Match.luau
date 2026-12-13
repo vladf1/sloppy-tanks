@@ -470,7 +470,7 @@ local function awardCareer(rows, winner, endedEarly)
 			local previous, bonus = CareerStore.award(tank.player, earned, mode, stats, day)
 			if bonus > 0 then
 				row.earned += bonus
-				row.reason = bonus .. " DAILY   +   " .. reason
+				row.daily = bonus
 			end
 			if solo then
 				row.previous = previous

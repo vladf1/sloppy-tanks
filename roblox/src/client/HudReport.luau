@@ -993,7 +993,8 @@ function HudReport.build(parent: Instance): Report
 				bannerBottom + 12,
 				PHONE_WIDTH - 2 * PHONE_SIDE,
 				if viewer then viewer.earned or 0 else 0,
-				if viewer then viewer.reason else nil
+				if viewer then viewer.reason else nil,
+				if viewer then viewer.daily else nil
 			)
 			present(
 				PHONE_WIDTH,
@@ -1175,7 +1176,15 @@ function HudReport.build(parent: Instance): Report
 		-- PLAY AGAIN and MAIN MENU.
 		local y = bodyTop + body + (if compact then 14 else 22)
 		if solo and viewer then
-			HudCareer.result(holder, SIDE, y, width, viewer.earned or 0, viewer.reason)
+			HudCareer.result(
+				holder,
+				SIDE,
+				y,
+				width,
+				viewer.earned or 0,
+				viewer.reason,
+				viewer.daily
+			)
 			y += HudCareer.RESULT_HEIGHT
 		end
 		present(WIDTH, actions(holder, y, false, again, setup) + (if compact then 18 else 24))

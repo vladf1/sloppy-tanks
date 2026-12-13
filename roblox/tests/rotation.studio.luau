@@ -5,6 +5,7 @@ local gui = player.PlayerGui.SloppyTanksHud
 local rounds = gui:FindFirstChild("SoloHangar") or gui.Intermission
 local garage = require(player.PlayerScripts.SloppyTanks.HudGarage)
 local leaders = require(player.PlayerScripts.SloppyTanks.HudLeaders)
+local daily = require(player.PlayerScripts.SloppyTanks.HudDaily)
 local size = rounds.Size
 local function resize(width, height)
 	rounds.Size = UDim2.fromOffset(width, height)
@@ -29,7 +30,13 @@ local ok, reason = pcall(function()
 	resize(844, 390)
 	assert(rounds.Leaderboards ~= original and rounds.Leaderboards:GetAttribute("Tab") == 3)
 	close("Leaderboards")
+	daily.open(rounds.QuickPlay)
+	local goals = rounds.DailyGoals
+	resize(390, 844)
+	assert(rounds.DailyGoals ~= goals and not rounds.QuickPlay.Visible)
+	assert(rounds.DailyGoals.Board.Goal3 and rounds.DailyGoals.Board.Size.X.Offset == 480)
+	close("DailyGoals")
 end)
 rounds.Size = size
 assert(ok, tostring(reason))
-return "Garage preview and selected leaderboard survived rotation"
+return "Garage preview, selected leaderboard and daily goals survived rotation"

@@ -12,6 +12,7 @@ local UI = require(script.Parent.RoundUI)
 local player = Players.LocalPlayer
 local Garage = require(script.Parent.HudGarage)
 local Leaders = require(script.Parent.HudLeaders)
+local Goals = require(script.Parent.HudDaily)
 local HudCareer = {}
 local hex = K.hex
 local function watch(root: Frame, update: () -> ())
@@ -64,13 +65,10 @@ local function saveState(): string?
 	return nil
 end
 
--- A compact garage remains available between rounds, even if the player
--- missed an unlock on the six-second result screen.
+-- Keep the ballot focused on votes. The Garage owns all cosmetic choices.
 local ROW_GAP = 22
-local ENTRY_HEIGHT = 44
-local TILE_HEIGHT = 86
-local BOTTOM_PAD = 14
-HudCareer.HEIGHT = ROW_GAP + ENTRY_HEIGHT + ROW_GAP + TILE_HEIGHT + BOTTOM_PAD
+local ENTRY_HEIGHT = 58
+HudCareer.HEIGHT = ROW_GAP + ENTRY_HEIGHT + 58
 function HudCareer.collection(
 	root: Frame,
 	actionsBottom: number,
@@ -80,21 +78,20 @@ function HudCareer.collection(
 )
 	local compact = w < 640
 	local y = actionsBottom + ROW_GAP
-	local tileY = y + ENTRY_HEIGHT + ROW_GAP
-	local entryWidth = if compact then 185 else 240
-	local entry = UI.action(root, "GARAGE", 0, y, entryWidth, ENTRY_HEIGHT, true, function()
+	local gap = if compact then 12 else 18
+	local width = (w - 2 * gap) / 3
+	local entry = UI.action(root, "GARAGE", 0, y, width, ENTRY_HEIGHT, false, function()
 		Garage.open(root, vehicle(), team)
 	end)
 	local title = entry:FindFirstChildOfClass("TextLabel") :: TextLabel
-	K.setTextSize(title, if compact then 16 else 18)
-	local gap = if compact then 12 else 18
-	local boardWidth = if compact then 132 else 176
+	K.setTextSize(title, if compact then 17 else 21)
+	Goals.button(root, width + gap, y, width, ENTRY_HEIGHT)
 	local leaders = UI.action(
 		root,
 		"LEADERBOARDS",
-		entryWidth + gap,
+		2 * (width + gap),
 		y,
-		boardWidth,
+		width,
 		ENTRY_HEIGHT,
 		false,
 		function()
@@ -103,83 +100,26 @@ function HudCareer.collection(
 	)
 	K.setTextSize(
 		leaders:FindFirstChildOfClass("TextLabel") :: TextLabel,
-		if compact then 15 else 18
+		if compact then 17 else 21
 	)
-	local left = entryWidth + boardWidth + 2 * gap
+	local line = y + ENTRY_HEIGHT + 12
+	local amount = UI.text(root, "", 0, line, 102, 30, 18, K.GOLD, true)
 	local goal =
-		UI.text(root, "", left, y - 2, w - left, 29, if compact then 14 else 18, K.TEXT_LABEL, true)
+		UI.text(root, "", w - 214, line, 214, 30, if compact then 16 else 18, K.TEXT_LABEL, true)
+	goal.Name = "NextReward"
 	goal.TextXAlignment = Enum.TextXAlignment.Right
-	local fill = progress(root, left, y + ENTRY_HEIGHT - 10, w - left)
-	local width = (w - gap * (#Career.finishes - 1)) / #Career.finishes
-	local refresh = {}
-	for i, item in Career.finishes do
-		local rim = K.stroke(K.PLATE_EDGE, 1, 0.6)
-		local tile = K.create("TextButton", {
-			Name = item.id,
-			Text = "",
-			Parent = root,
-			AutoButtonColor = true,
-			BackgroundColor3 = K.WHITE,
-			Position = UDim2.fromOffset((i - 1) * (width + gap), tileY),
-			Size = UDim2.fromOffset(width, TILE_HEIGHT),
-		}, {
-			K.corner(10),
-			rim,
-			K.vgradient({ { 0, hex(item.to):Lerp(hex(0x0c1830), 0.64) }, { 1, hex(0x102139) } }),
-		})
-		swatch(tile, width * 0.1, 10, width * 0.8, item)
-		UI.text(
-			tile,
-			string.upper(item.name),
-			0,
-			29,
-			width,
-			26,
-			if compact then 15 else 19,
-			K.WHITE,
-			true,
-			true
-		)
-		local status =
-			UI.text(tile, "", 0, 55, width, 24, if compact then 13 else 15, K.TEXT_DIM, true, true)
-		tile.Activated:Connect(function()
-			if (player:GetAttribute("CareerPoints") or 0) >= item.cost then
-				equip(item)
-			end
-		end)
-		table.insert(refresh, function(points: number, selected: string)
-			local owned = points >= item.cost
-			local active = selected == item.id
-			rim.Color = if active then K.GOLD else hex(item.from)
-			rim.Thickness = if active then 3 else 1
-			rim.Transparency = if active then 0 elseif owned then 0.2 else 0.75
-			status.Text = if active
-				then "EQUIPPED"
-				elseif owned then "EQUIP"
-				else item.cost .. " PTS"
-			status.TextColor3 = if active
-				then K.GOLD
-				elseif owned then hex(item.from)
-				else K.TEXT_DIM
-			tile.Selectable = owned
-			tile.AutoButtonColor = owned
-		end)
-	end
+	local fill = progress(root, 108, line + 10, w - 335)
 	watch(root, function()
 		local points = player:GetAttribute("CareerPoints") or 0
 		local _, nextItem = Career.nextUnlock(points)
-		title.Text = "GARAGE    /    " .. points .. " PTS"
-		goal.Text = if points == 0
-			then "1 BATTLE  /  SOLAR FLARE"
-			elseif nextItem then (nextItem.cost - points) .. " TO " .. string.upper(
-				nextItem.name
+		amount.Text = points .. " PTS"
+		goal.Text = saveState()
+			or (
+				if nextItem
+					then (nextItem.cost - points) .. " TO " .. string.upper(nextItem.name)
+					else "COLLECTION COMPLETE"
 			)
-			else "COLLECTION COMPLETE"
-		goal.Text = saveState() or goal.Text
 		fill.Size = UDim2.fromScale(if nextItem then points / nextItem.cost else 1, 1)
-		for _, paint in refresh do
-			paint(points, player:GetAttribute("CareerFinish") or "Stock")
-		end
 	end)
 end
 
@@ -190,7 +130,8 @@ function HudCareer.result(
 	y: number,
 	w: number,
 	earned: number,
-	reason: string?
+	reason: string?,
+	daily: number?
 )
 	local small = w < 660
 	local phone = w < 450
@@ -240,6 +181,13 @@ function HudCareer.result(
 	)
 	local smallPrint =
 		UI.text(panel, "", amountWidth, 63, width, 26, if phone then 12 else 16, K.TEXT_DIM, true)
+	if daily and daily > 0 then
+		reason = if small
+			then `{daily} DAILY + {earned - daily} BATTLE`
+			else `{daily} DAILY   +   {reason or ""}`
+		smallPrint.TextColor3 = K.GOLD_HOT
+	end
+	smallPrint.Name = "Breakdown"
 	local fill = progress(panel, amountWidth, 49, width)
 	local button = UI.action(
 		panel,

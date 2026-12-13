@@ -15,6 +15,7 @@ local Parts = require(script.Parent.HudSetupParts)
 local Garage = require(script.Parent.HudGarage)
 local Stage = require(script.Parent.GarageStage)
 local Leaders = require(script.Parent.HudLeaders)
+local Goals = require(script.Parent.HudDaily)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
 local HudMenus = require(script.Parent.HudMenus)
@@ -48,25 +49,29 @@ function HudStart.draft(map: string, vehicle: string, phone: boolean): Draft
 end
 
 local function navigation(root: Frame, tall: boolean, open: () -> (), settings: () -> ())
-	local x, y = if tall then 174 else 630, 0
+	local x, y = if tall then 226 else 630, 0
 	local g, w, h, gap =
-		if tall then 96 else 190,
+		if tall then 50 else 190,
 		if tall then 50 else 160,
 		if tall then 50 else 84,
-		if tall then 15 else 18
+		if tall then 12 else 18
+	Goals.button(root, if tall then 164 else 374, y, if tall then 50 else 234, h)
 	local garage = Hangar.button(root, "GARAGE", x, y, g, h, open)
 	garage.BackgroundColor3 = hex(0x423172)
 	local mid = h / 2
+	local icon = K.rect(garage, if tall then 6 else 0, 0, 38, h, K.BLACK, 0)
 	local color = hex(0xdcb6ff)
-	K.line(garage, V(9, mid - 4), V(19, mid - 11), color, 1, 2)
-	K.line(garage, V(19, mid - 11), V(29, mid - 4), color, 1, 2)
+	K.line(icon, V(9, mid - 4), V(19, mid - 11), color, 1, 2)
+	K.line(icon, V(19, mid - 11), V(29, mid - 4), color, 1, 2)
 	for _, side in { 9, 29 } do
-		K.rect(garage, side - 1, mid - 4, 2, 13, color)
+		K.rect(icon, side - 1, mid - 4, 2, 13, color)
 	end
 	for i = 0, 2 do
-		K.rect(garage, 13, mid - 3 + i * 4, 12, 2, color)
+		K.rect(icon, 13, mid - 3 + i * 4, 12, 2, color)
 	end
-	UI.text(garage, "GARAGE", 34, 0, g - 36, h, if tall then 14 else 19, K.WHITE, true)
+	if not tall then
+		UI.text(garage, "GARAGE", 34, 0, g - 36, h, 19, K.WHITE, true)
+	end
 	local points = UI.text(garage, "", 110, 0, 76, h, 14, K.GOLD_HOT, false, true)
 	points.Visible = not tall
 	if not tall then

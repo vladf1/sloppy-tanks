@@ -6,6 +6,7 @@ local Coach = require(script.Parent.HudCoach)
 local HudPodium = require(script.Parent.HudPodium)
 local HudGarage = require(script.Parent.HudGarage)
 local HudLeaders = require(script.Parent.HudLeaders)
+local HudDaily = require(script.Parent.HudDaily)
 local HudVote = require(script.Parent.HudVote)
 local HudTransfer = require(script.Parent.HudTransfer)
 local HudStart = require(script.Parent.HudStart)
@@ -264,6 +265,7 @@ local function openSolo(map: string)
 		tall = portrait
 		local showroom = host:FindFirstChild("CustomGarage")
 		local preview = showroom and showroom:GetAttributes()
+		local goals = host:FindFirstChild("DailyGoals")
 		local rankings = host:FindFirstChild("Leaderboards")
 		local tab = rankings and rankings:GetAttribute("Tab")
 		host:ClearAllChildren()
@@ -282,6 +284,8 @@ local function openSolo(map: string)
 			HudGarage.open(owner, preview.Vehicle, 1, preview)
 		elseif tab then
 			HudLeaders.open(owner, tab)
+		elseif goals then
+			HudDaily.open(owner)
 		end
 	end
 	host:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutMenu)
@@ -499,7 +503,7 @@ end
 local function updateRounds(match: Instance)
 	local phase = match:GetAttribute("Phase")
 	local tall = rounds.AbsoluteSize.Y > rounds.AbsoluteSize.X
-	local restoreOwner, preview, board
+	local restoreOwner, preview, board, goals
 	if phase ~= lastPhase or lastTall ~= tall then
 		if phase ~= lastPhase then
 			celebrated = false
@@ -519,6 +523,7 @@ local function updateRounds(match: Instance)
 		if phase == "voting" and phase == lastPhase then
 			restoreOwner = if expandedVote then "RoundVote" else "QuickPlay"
 			local showroom = rounds:FindFirstChild("CustomGarage")
+			goals = rounds:FindFirstChild("DailyGoals")
 			local rankings = rounds:FindFirstChild("Leaderboards")
 			preview = showroom and showroom:GetAttributes()
 			board = rankings and rankings:GetAttribute("Tab")
@@ -589,6 +594,8 @@ local function updateRounds(match: Instance)
 					HudGarage.open(owner, preview.Vehicle, ownTeam(nil) or 1, preview)
 				elseif owner and board then
 					HudLeaders.open(owner, board)
+				elseif owner and goals then
+					HudDaily.open(owner)
 				end
 			end
 		end

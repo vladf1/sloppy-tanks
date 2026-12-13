@@ -215,7 +215,7 @@ return function(test, shared, root)
 		for _, row in serde.decode("json", attributes.Results).rows do
 			if row.userId == a.UserId then
 				assert(row.records.damage and not row.records.kills)
-				assert(row.earned == 45 and string.find(row.reason, "5 DAILY"))
+				assert(row.earned == 45 and row.daily == 5 and string.find(row.reason, "25 PLAY"))
 			else
 				assert(not row.records)
 			end
