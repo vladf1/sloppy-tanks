@@ -1,6 +1,7 @@
 --!strict
 -- Server-owned ballot. Only players who have finished loading have a seat.
 -- The client reads a snapshot, so a late join sees the same choices and deadline.
+local Config = require(script.Parent.Config)
 local RoundVote = {}
 
 RoundVote.RESULT_SECONDS = 6
@@ -98,10 +99,10 @@ function RoundVote.cast(
 	userId: number,
 	command: any,
 	now: number
-): (boolean, boolean)
+): (boolean, boolean, string?)
 	local voter = find(ballot, userId)
 	if not voter or command.id ~= ballot.id or RoundVote.expired(ballot, now) then
-		return false, false
+		return false, false, nil
 	end
 	local map, view = command.map, command.view
 	if
@@ -109,11 +110,20 @@ function RoundVote.cast(
 		or (map ~= nil and (type(map) ~= "string" or not table.find(ballot.maps, map)))
 		or (view ~= nil and (type(view) ~= "string" or not table.find(RoundVote.VIEWS, view)))
 	then
-		return false, false
+		return false, false, nil
 	end
 	voter.map = map or voter.map
 	voter.view = view or voter.view
-	return true, command.ready == true and #ballot.voters == 1 and map ~= nil and view ~= nil
+	-- Only an accepted opening vote may choose a first spawn. A stale packet
+	-- must never change a tank after the countdown ends.
+	local vehicle = if ballot.opening
+			and type(command.vehicle) == "string"
+			and table.find(Config.VehicleOrder, command.vehicle)
+		then command.vehicle
+		else nil
+	return true,
+		command.ready == true and #ballot.voters == 1 and map ~= nil and view ~= nil,
+		vehicle
 end
 
 local function winner(

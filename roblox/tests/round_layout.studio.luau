@@ -10,6 +10,7 @@ local viewport = Instance.new("Frame")
 viewport.Parent = gui
 local scripts = player.PlayerScripts.SloppyTanks
 local HudVote = require(scripts.HudVote)
+local HudStart = require(scripts.HudStart)
 local Vote = require(game.ReplicatedStorage.Shared.RoundVote)
 local Layout = require(game.ReplicatedStorage.Shared.Layout)
 local inset = game.GuiService:GetGuiInset().Y
@@ -48,8 +49,12 @@ local function check(canvas, button, size)
 	assert(top.X >= 0 and top.X + canvas.AbsoluteSize.X <= size.X, `horizontal clipping at {size}`)
 end
 
-local function checkOpening(size)
+local function checkOpening(size, solo)
 	local ballot = Vote.new(1, Layout.order, nil, 0, "Neighborhood")
+	local draft = HudStart.draft(ballot.suggested, "Balanced", false)
+	draft.solo = solo
+	draft.soloTank = "Scout"
+	draft.options.camera = "Cockpit"
 	local screen = HudVote.build(
 		viewport,
 		ballot,
@@ -57,7 +62,9 @@ local function checkOpening(size)
 		function() end,
 		"Balanced",
 		1,
-		false
+		false,
+		draft,
+		{ deploy = function() end, settings = function() end, onTeam = function() end }
 	)
 	task.wait()
 	local start = viewport.QuickPlay
@@ -68,20 +75,46 @@ local function checkOpening(size)
 	assert(top.Y >= inset and top.Y + start.AbsoluteSize.Y <= size.Y, "Play outside safe area")
 	assert(top.X >= 0 and top.X + start.AbsoluteSize.X <= size.X, "Play too wide")
 	assert(not viewport:FindFirstChild("RoundVote"), "full vote built before setup")
+	local model = start.Display.Turntable.WorldModel:FindFirstChildOfClass("Model")
+	assert(model and model.Name == (if solo then "Scout1" else "Balanced1"), "missing 3D tank")
+	assert(start.Difficulty.Visible == solo, "wrong difficulty visibility")
+	assert(
+		start.CAMERA:FindFirstChild(if solo then "CockpitPreview" else "ClassicPreview", true),
+		"wrong camera"
+	)
 	local buttons = {}
-	for _, name in { "PLAY", "MAP & CAMERA", "SOLO ASSAULT", "GARAGE", "LEADERBOARDS" } do
+	for _, name in
+		{
+			"PLAY",
+			"MAP",
+			"CAMERA",
+			"TEAM BATTLE",
+			"SOLO ASSAULT",
+			"GARAGE",
+			"LEADERBOARDS",
+			"SETTINGS",
+			"NextTank",
+			"PreviousTank",
+		}
+	do
 		local button = start[name]
 		local pos, extent = button.AbsolutePosition, button.AbsoluteSize
-		assert(extent.Y >= 43.5, `small {name} at {size} ({extent.Y})`)
+		local minHeight = if solo and (name == "TEAM BATTLE" or name == "SOLO ASSAULT")
+			then 39
+			else 43.5
+		assert(extent.Y >= minHeight, `small {name} at {size} ({extent.Y})`)
 		for _, other in buttons do
 			local delta = pos - other.AbsolutePosition
 			assert(
-				delta.Y >= other.AbsoluteSize.Y + 8 or delta.X >= other.AbsoluteSize.X + 8,
+				delta.Y >= other.AbsoluteSize.Y + 6
+					or delta.X >= other.AbsoluteSize.X + 6
+					or -delta.Y >= extent.Y + 6
+					or -delta.X >= extent.X + 6,
 				`crowded {name} at {size}`
 			)
 		end
 		for _, label in button:GetChildren() do
-			if label:IsA("TextLabel") then
+			if label:IsA("TextLabel") and label.Visible then
 				assert(label.TextFits, `clipped {label.Text} at {size}`)
 			end
 		end
@@ -116,7 +149,8 @@ local ok, problem = pcall(function()
 		viewport.Size = UDim2.fromOffset(size.X, size.Y)
 		picker.open("Scout", 1, nil)
 		task.wait()
-		checkOpening(size)
+		checkOpening(size, false)
+		checkOpening(size, true)
 		check(viewport.Garage.PickTank, viewport.Garage.PickTank["SELECT TANK"], size)
 		picker.open("Scout", 1, { mapId = "Village", difficulty = "Normal", camera = "Cockpit" })
 		task.wait()

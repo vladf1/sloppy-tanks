@@ -159,7 +159,11 @@ return function(test, shared, root)
 		now = 60
 		match.step(1)
 		assert(not ballot().deadline and #ballot().voters == 1)
-		match.vote(a, { id = ballot().id, map = "Village", view = "Classic", ready = true })
+		match.vote(
+			a,
+			{ id = ballot().id, map = "Village", view = "Classic", vehicle = "Heavy", ready = true }
+		)
+		assert(tanks.ofPlayer(a).vehicle == "Heavy")
 		assert(match.phase() == "voting" and match.awaitingDeployment() and built == 0)
 		match.join(b)
 		server.Arena.build(match.mapId())
@@ -168,7 +172,9 @@ return function(test, shared, root)
 		assert(a.Team ~= b.Team and #tanks.list == 12)
 		local start = { id = ballot().id, map = "Harbor", view = "Cockpit", ready = true }
 		match.vote(a, start)
-		match.vote(b, start)
+		match.vote(b, { id = start.id, map = start.map, view = start.view, vehicle = "Humvee" })
+		match.vote(a, { id = start.id - 1, map = start.map, vehicle = "Scout" })
+		assert(tanks.ofPlayer(b).vehicle == "Balanced", "bot-only vehicle accepted")
 		assert(match.phase() == "voting" and built == 1)
 		now = ballot().deadline
 		match.step(0)
@@ -179,6 +185,10 @@ return function(test, shared, root)
 		match.step(0)
 		match.step(8)
 		assert(match.phase() == "playing" and attributes.MapId == "Harbor")
+		assert(
+			tanks.ofPlayer(a).vehicle == "Heavy",
+			"opening tank lost when voting or rebuilding the arena"
+		)
 		local left = attributes.TimeLeft
 		match.join(c)
 		match.vote(c, { id = start.id, map = "Village", view = "Classic", ready = true })
@@ -271,7 +281,10 @@ return function(test, shared, root)
 		match = makeMatch()
 		match.init()
 		match.join(c)
-		match.vote(c, { id = ballot().id, map = "Village", view = "Cockpit", ready = true })
+		match.vote(
+			c,
+			{ id = ballot().id, map = "Village", view = "Cockpit", vehicle = "Scout", ready = true }
+		)
 		before = built
 		match.deploy()
 		match.step(10)
@@ -279,7 +292,10 @@ return function(test, shared, root)
 		server.Arena.build(match.mapId())
 		match.finishOpening()
 		assert(
-			match.phase() == "playing" and attributes.Camera == "Cockpit" and built == before + 1
+			match.phase() == "playing"
+				and attributes.Camera == "Cockpit"
+				and built == before + 1
+				and tanks.ofPlayer(c).vehicle == "Scout"
 		)
 		assert(attributes.TimeLeft == modules.Config.Match.roundTime, "preparation used match time")
 

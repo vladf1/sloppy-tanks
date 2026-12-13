@@ -9,6 +9,7 @@ local Career = require(ReplicatedStorage.Shared.Career)
 local TankFinish = require(ReplicatedStorage.Shared.TankFinish)
 local K = require(script.Parent.HudKit)
 local Style = require(script.Parent.TankStyle)
+local Parts = require(script.Parent.HudSetupParts)
 local Stage = {}
 local make, hex = K.create, K.hex
 local SPIN = math.rad(13)
@@ -200,20 +201,30 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 	end
 	local inset = if hangar then 0 else 49
 	local center = if hangar then Vector3.zero else CENTER
+	-- Viewports do not cast shadows. Layer three overlapping soft spots
+	-- along the track footprint and project them through the preview camera.
+	local spots: { Frame } = {}
+	if hangar then
+		for _ = 1, 3 do
+			local spot = Parts.radial(parent, Vector2.zero, Vector2.new(1, 1), hex(0x020c21), 0.94)
+			spot.Visible = false
+			table.insert(spots, spot)
+		end
+	end
 	local view = make("ViewportFrame", {
 		Name = "Turntable",
 		Size = UDim2.new(1, 0, 1, -inset),
 		Position = UDim2.fromOffset(0, inset),
 		BackgroundTransparency = 1,
-		Ambient = hex(0x9eb4ce),
-		LightColor = hex(0xffefcf),
+		Ambient = hex(if hangar then 0xc3daff else 0x9eb4ce),
+		LightColor = hex(if hangar then 0xfff7ef else 0xffefcf),
 		LightDirection = Vector3.new(0.45, -1, -0.6),
 		Active = true,
 		Parent = parent,
 	})
 	local world = make("WorldModel", { Parent = view })
 	local camera = make("Camera", {
-		FieldOfView = if hangar then 28 else 26,
+		FieldOfView = 26,
 		CFrame = if hangar
 			then CFrame.lookAt(Vector3.new(0, 15, 31), Vector3.new(0, 2, 0))
 			else CFrame.lookAt(Vector3.new(0, 17, 29), Vector3.new(0, 1.25, 0)),
@@ -245,12 +256,26 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 	local held: InputObject? = nil
 	local last = 0
 	local pause = REST
+	local focal = 0
 	local function pose()
 		if tank and tank.PrimaryPart then
 			tank:PivotTo(
 				CFrame.new(center + Vector3.yAxis * (tank.PrimaryPart.Size.Y / 2 + 0.1))
 					* CFrame.Angles(0, yaw, 0)
 			)
+			local hull = tank.PrimaryPart
+			for i, spot in spots do
+				local ground = hull.CFrame:PointToWorldSpace(
+					Vector3.new(0, -hull.Size.Y / 2, (i - 2) * hull.Size.Z * 0.3)
+				)
+				local point = camera.CFrame:PointToObjectSpace(ground)
+				local scale = focal / -point.Z
+				spot.Position = UDim2.new(0.5, point.X * scale, 0.5, -point.Y * scale)
+				spot.Visible = true
+				local radius = hull.Size.X * scale
+				local image = spot:FindFirstChildOfClass("ImageLabel") :: ImageLabel
+				image.Size = UDim2.fromOffset(radius * 1.85, radius * 0.76)
+			end
 		end
 	end
 	view.InputBegan:Connect(function(event: InputObject)
@@ -305,6 +330,10 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		if not tank or id ~= lastVehicle then
 			if hangar then
 				yaw, pause = CAM_YAW, REST
+				-- Big Rig sweeps a wider circle as it turns. Allow room
+				-- for its full silhouette even when passing broadside.
+				camera.FieldOfView = if id == "Heavy" then 31 else 26
+				focal = parent.Size.Y.Offset / (2 * math.tan(math.rad(camera.FieldOfView / 2)))
 			end
 			local templates = ReplicatedStorage:FindFirstChild("GarageTanks")
 			local source = templates and templates:FindFirstChild(id .. team)
@@ -320,18 +349,23 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 					tank:Destroy()
 					tank = nil
 					lastVehicle = nil
+					for _, spot in spots do
+						spot.Visible = false
+					end
 				end
 				return false
 			end
 			local copy = source:Clone()
 			local hull = copy.PrimaryPart :: BasePart
-			local shadow = solid(
-				copy,
-				Vector3.new(hull.Size.X * 0.99, 0.035, hull.Size.Z * 0.88),
-				hull.CFrame * CFrame.new(0, -hull.Size.Y / 2 - 0.04, 0),
-				hex(0x061020)
-			)
-			shadow.Transparency = 0.42
+			if not hangar then
+				local shadow = solid(
+					copy,
+					Vector3.new(hull.Size.X * 0.99, 0.035, hull.Size.Z * 0.88),
+					hull.CFrame * CFrame.new(0, -hull.Size.Y / 2 - 0.04, 0),
+					hex(0x061020)
+				)
+				shadow.Transparency = 0.42
+			end
 			if tank then
 				tank:Destroy()
 			end

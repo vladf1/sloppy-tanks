@@ -121,13 +121,25 @@ local function card(
 	end
 end
 
-local function send(ballot: Vote.Ballot, map: string?, view: string?, ready: boolean?)
+local function send(
+	ballot: Vote.Ballot,
+	map: string?,
+	view: string?,
+	ready: boolean?,
+	vehicle: string?
+)
 	-- Acknowledge an early click locally even before the server round trip.
 	if ready and ballot.opening and not game.ReplicatedStorage:GetAttribute("WorldReady") then
 		LoadingView.launching = true
 	end
-	Net.remote("Command")
-		:FireServer({ kind = "vote", id = ballot.id, map = map, view = view, ready = ready })
+	Net.remote("Command"):FireServer({
+		kind = "vote",
+		id = ballot.id,
+		map = map,
+		view = view,
+		ready = ready,
+		vehicle = vehicle,
+	})
 	Sounds.play("pickup")
 end
 
@@ -274,8 +286,8 @@ local function buildBallot(
 	}
 end
 
--- Defer the photo cards and career controls until someone asks for setup
--- or the server opens voting. Never hide a running countdown behind Play.
+-- Only untimed opening rooms get the hangar. Hand off to the live ballot
+-- immediately if another player joins, including while browsing the garage.
 function HudVote.build(
 	parent: Frame,
 	ballot: Vote.Ballot,
@@ -283,36 +295,39 @@ function HudVote.build(
 	openSolo: (string) -> (),
 	vehicle: string,
 	team: number,
-	expanded: boolean
+	expanded: boolean,
+	draft: HudStart.Draft,
+	actions: HudStart.Actions
 )
-	-- While our seat is in transit an empty opening ballot has the same
-	-- choices. Only the server may launch, and a second seat forces voting.
 	local empty = ballot.opening and not ballot.deadline and #ballot.voters == 0
 	if expanded or (not empty and not Vote.canQuickPlay(ballot, me)) then
 		return buildBallot(parent, ballot, tall, openSolo, vehicle, team)
 	end
-
-	local root: Frame
 	local details
-	local function expand(state: Vote.Ballot)
-		if not details and root.Parent then
-			root:Destroy()
-			details = buildBallot(parent, state, tall, openSolo, vehicle, team)
-		end
+	local function submit(ready: boolean)
+		actions.onTeam(draft.teamTank)
+		send(ballot, draft.map, draft.camera, ready, draft.teamTank)
 	end
-	root = HudStart.build(parent, tall, ballot.suggested, vehicle, team, function()
-		send(ballot, ballot.suggested, "Classic", true)
-	end, function()
-		expand(ballot)
-	end, function()
-		openSolo(ballot.suggested)
+	local root = HudStart.build(parent, tall, ballot.maps, draft, team, actions, function()
+		submit(true)
 	end)
 	return {
 		update = function(state: Vote.Ballot)
 			if details then
 				details.update(state)
-			elseif not Vote.canQuickPlay(state, me) then
-				expand(state)
+			elseif not Vote.canQuickPlay(state, me) and root.Parent then
+				if
+					state.deadline
+					and (
+						draft.teamTank ~= vehicle
+						or draft.map ~= ballot.suggested
+						or draft.camera ~= "Classic"
+					)
+				then
+					submit(false)
+				end
+				root:Destroy()
+				details = buildBallot(parent, state, tall, openSolo, draft.teamTank, team)
 			end
 		end,
 		tick = function(now: number)
@@ -322,5 +337,4 @@ function HudVote.build(
 		end,
 	}
 end
-
 return HudVote

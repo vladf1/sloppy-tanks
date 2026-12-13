@@ -1,140 +1,366 @@
 --!strict
--- Only the first seated player in an untimed room sees this screen.
+-- The first player can set up either mode while the arena builds. Keep
+-- drafts local until deployment so Solo choices never cast public votes.
 local Storage = game:GetService("ReplicatedStorage")
+local player = game:GetService("Players").LocalPlayer
 local Shared = Storage:WaitForChild("Shared")
 local Layout = require(Shared.Layout)
+local Catalog = require(Shared.Catalog)
+local Config = require(Shared.Config)
+local Plan = require(Shared.DeploymentPlan)
+local Vote = require(Shared.RoundVote)
 local Art = require(script.Parent.HudArt)
+local Hangar = require(script.Parent.HangarArt)
 local Parts = require(script.Parent.HudSetupParts)
 local Garage = require(script.Parent.HudGarage)
+local Stage = require(script.Parent.GarageStage)
 local Leaders = require(script.Parent.HudLeaders)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
+local HudMenus = require(script.Parent.HudMenus)
 local HudStart = {}
+local hex, V = K.hex, Vector2.new
 
-local function poster(root: Frame, w: number, tall: boolean)
-	local middle = w / 2
-	local width = if tall then 216 else 284
-	local y = if tall then 137 else 6
-	for team, side in { -1, 1 } do
-		local x = middle + side * (if tall then 113 else 280)
-		Parts.radial(
-			root,
-			Vector2.new(x, y + 74),
-			Vector2.new(width, 184),
-			K.teamColor(team),
-			0.55,
-			nil,
-			1
-		)
-		local box = Parts.tankPicture(root, x - width / 2, y, width, width * 300 / 560)
-		-- The preview atlas loads independently. Play never waits for the art.
-		task.defer(function()
-			if box.Parent and not Parts.fillPreview(box, "Balanced", team, side == -1, 1.12) then
-				task.wait()
-				if box.Parent then
-					Parts.fillPreview(box, "Balanced", team, side == -1, 1.12)
-				end
-			end
-		end)
+export type Options = { mapId: string, camera: string, difficulty: string }
+export type Draft = {
+	solo: boolean,
+	teamTank: string,
+	soloTank: string,
+	map: string,
+	camera: string,
+	options: Options,
+}
+export type Actions = {
+	deploy: (string, Options) -> (),
+	settings: () -> (),
+	onTeam: (string) -> (),
+}
+
+function HudStart.draft(map: string, vehicle: string, phone: boolean): Draft
+	return {
+		solo = false,
+		teamTank = vehicle,
+		soloTank = vehicle,
+		map = map,
+		camera = "Classic",
+		options = Plan.soloDraft(map, phone, nil),
+	}
+end
+
+local function navigation(root: Frame, tall: boolean, open: () -> (), settings: () -> ())
+	local x, y = if tall then 174 else 630, 0
+	local g, w, h, gap =
+		if tall then 96 else 190,
+		if tall then 50 else 160,
+		if tall then 50 else 84,
+		if tall then 15 else 18
+	local garage = Hangar.button(root, "GARAGE", x, y, g, h, open)
+	garage.BackgroundColor3 = hex(0x423172)
+	local mid = h / 2
+	local color = hex(0xdcb6ff)
+	K.line(garage, V(9, mid - 4), V(19, mid - 11), color, 1, 2)
+	K.line(garage, V(19, mid - 11), V(29, mid - 4), color, 1, 2)
+	for _, side in { 9, 29 } do
+		K.rect(garage, side - 1, mid - 4, 2, 13, color)
 	end
-	local fallback =
-		UI.text(root, "SLOPPY TANKS", middle - 148, 40, 296, 72, 39, K.WHITE, true, true)
-	local scale = if tall then 2.3 else 2.42
-	local logo = K.rect(root, middle - 52 * scale, 10, 0, 0, K.BLACK, 0)
-	K.create("UIScale", { Scale = scale, Parent = logo })
-	Art.logo(logo, Vector2.zero, function(ok)
-		if ok and fallback.Parent then
-			fallback.Visible = false
-		end
+	for i = 0, 2 do
+		K.rect(garage, 13, mid - 3 + i * 4, 12, 2, color)
+	end
+	UI.text(garage, "GARAGE", 34, 0, g - 36, h, if tall then 14 else 19, K.WHITE, true)
+	local points = UI.text(garage, "", 110, 0, 76, h, 14, K.GOLD_HOT, false, true)
+	points.Visible = not tall
+	if not tall then
+		K.rect(garage, 105, mid - 12, 1, 24, hex(0xa897df), 0.7)
+	end
+	local board = Hangar.button(root, "LEADERBOARDS", x + g + gap, y, w, h, function()
+		Leaders.open(root)
 	end)
+	Art.icon(board, "cup", V(if tall then w / 2 else 19, mid), 28, K.GOLD)
+	if not tall then
+		UI.text(board, "LEADERBOARDS", 35, 0, w - 39, h, 16, K.WHITE, true)
+	end
+	local prefs = Hangar.button(root, "SETTINGS", x + g + w + gap * 2, y, h, h, settings)
+	Art.icon(prefs, "sliders", V(h / 2, mid), if tall then 30 else 36, K.TEXT_LABEL)
+	return points
 end
 
 function HudStart.build(
 	parent: Frame,
 	tall: boolean,
-	map: string,
-	vehicle: string,
+	maps: { string },
+	draft: Draft,
 	team: number,
-	play: () -> (),
-	setup: () -> (),
-	solo: () -> ()
+	actions: Actions,
+	play: () -> ()
 )
-	local w = if tall then 456 else 880
-	local buttonWidth = if tall then w else 654
-	local left = (w - buttonWidth) / 2
-	local y = if tall then 280 else 178
-	local gap = 18
-	local playHeight, rowHeight = 98, 68
-	local row = y + playHeight + gap
-	local bottom = row + rowHeight + gap
-	local navY = if tall then bottom + rowHeight + gap else bottom
-	local root = UI.canvas(parent, "QuickPlay", w, navY + rowHeight + 2)
-	poster(root, w, tall)
-
-	local start = UI.action(root, "PLAY", left, y, buttonWidth, playHeight, true, play)
-	local label = start:FindFirstChildOfClass("TextLabel") :: TextLabel
-	label.Size = UDim2.fromOffset(buttonWidth, 71)
-	K.setTextSize(label, 48)
-	local subtitle = UI.text(start, "TEAM BATTLE", 0, 60, buttonWidth, 26, 16, K.INK_2, false, true)
-	if not Storage:GetAttribute("WorldReady") then
-		local function progress()
-			local total = Storage:GetAttribute("BuildTotal")
-			local finished = Storage:GetAttribute("BuildFinished") or 0
-			subtitle.Text = if Storage:GetAttribute("WorldReady")
-				then "TEAM BATTLE"
-				elseif
-					total and finished < total
-				then `TEAM BATTLE    /    PREPARING {finished} OF {total}`
-				else "TEAM BATTLE    /    SETTING UP ARENA"
-		end
-		for _, field in { "WorldReady", "BuildFinished", "BuildTotal" } do
-			local changed = Storage:GetAttributeChangedSignal(field):Connect(progress)
-			root.Destroying:Once(function()
-				changed:Disconnect()
-			end)
-		end
-		progress()
+	local w, h = if tall then 400 else 1100, if tall then 762 else 560
+	local root = UI.canvas(parent, "QuickPlay", w, h)
+	local backdrop = K.rect(root, -2 * w, -2 * h, 5 * w, 5 * h, hex(0x071832))
+	backdrop.Name = "Backdrop"
+	Hangar.backdrop(root, tall)
+	local function vehicle()
+		return if draft.solo then draft.soloTank else draft.teamTank
 	end
-
-	local change = UI.action(root, "MAP & CAMERA", left, row, buttonWidth, rowHeight, false, setup)
-	local title = change:FindFirstChildOfClass("TextLabel") :: TextLabel
-	title.Size = UDim2.fromOffset(buttonWidth - 18, rowHeight)
-	title.TextXAlignment = Enum.TextXAlignment.Right
-	title.TextColor3 = K.TEXT_LABEL
-	K.setTextSize(title, if tall then 18 else 20)
-	Art.icon(change, "sliders", Vector2.new(32, 34), 28, K.TEXT_LABEL)
-	local name = string.upper(Layout.maps[map].name)
-	UI.text(
-		change,
-		name .. "   /   TOP-DOWN",
-		58,
+	local points = navigation(root, tall, function()
+		Garage.open(root, vehicle(), team)
+	end, actions.settings)
+	local display = K.rect(
+		root,
 		0,
-		buttonWidth - 210,
-		rowHeight,
-		if tall then 18 else 21,
+		if tall then 61 else 72,
+		if tall then 400 else 608,
+		if tall then 239 else 422,
+		K.BLACK,
+		0
+	)
+	display.Name = "Display"
+	local show = Stage.build(display, team, true)
+	local viewport = display:FindFirstChild("Turntable") :: ViewportFrame
+	local world = viewport:FindFirstChildOfClass("WorldModel") :: WorldModel
+	local fallback = Parts.tankPicture(display, 0, 0, display.Size.X.Offset, display.Size.Y.Offset)
+	local function ready()
+		if not fallback.Parent then
+			return
+		end
+		fallback.Visible = not world:FindFirstChildOfClass("Model")
+		if fallback.Visible then
+			Parts.fillPreview(fallback, vehicle(), team)
+		end
+	end
+	world.ChildAdded:Connect(ready)
+	world.ChildRemoved:Connect(ready)
+	local center, row, span, side =
+		if tall then 200 else 304,
+		if tall then 285 else 476,
+		if tall then 294 else 432,
+		if tall then 54 else 84
+	local name = UI.text(
+		root,
+		"",
+		center - 112,
+		row,
+		224,
+		side * 0.63,
+		if tall then 26 else 37,
 		K.WHITE,
+		true,
 		true
 	)
-
-	local span = if tall then (buttonWidth - gap) / 2 else (buttonWidth - 2 * gap) / 3
-	UI.action(
+	local class = UI.text(
 		root,
-		"SOLO ASSAULT",
-		left,
-		bottom,
-		if tall then buttonWidth else span,
-		rowHeight,
+		"",
+		center - 112,
+		row + side * 0.63,
+		224,
+		side * 0.37,
+		if tall then 13 else 17,
+		K.TEXT_LABEL,
 		false,
-		solo
+		true
 	)
-	local navX = if tall then left else left + span + gap
-	UI.action(root, "GARAGE", navX, navY, span, rowHeight, false, function()
-		Garage.open(root, vehicle, team)
+	local function style()
+		if not root.Parent then
+			return
+		end
+		local id = vehicle()
+		name.Text = Config.Vehicles[id].name
+		class.Text = string.upper(HudMenus.TANK_CARDS[id].class)
+		points.Text = if player:GetAttribute("CareerStatus") == "Loading"
+			then "…"
+			else (player:GetAttribute("CareerPoints") or 0) .. " PTS"
+		show(
+			id,
+			player:GetAttribute("CareerPaint") or "Stock",
+			player:GetAttribute("CareerFlag") or "Stock",
+			player:GetAttribute("CareerFinish") or "Stock",
+			false
+		)
+		ready()
+	end
+	for _, dir in { -1, 1 } do
+		local arrow = Hangar.button(
+			root,
+			if dir < 0 then "PreviousTank" else "NextTank",
+			center + dir * (span - side) / 2 - side / 2,
+			row,
+			side,
+			side,
+			function()
+				local order = Config.VehicleOrder
+				local index = table.find(order, vehicle()) or 2
+				local id = order[(index - 1 + dir) % #order + 1]
+				if draft.solo then
+					draft.soloTank = id
+				else
+					draft.teamTank = id
+				end
+				style()
+			end
+		)
+		Hangar.arrow(arrow, side / 2, side / 2, dir, if tall then 13 else 17)
+	end
+	for _, field in { "CareerPaint", "CareerFlag", "CareerFinish", "CareerPoints", "CareerStatus" } do
+		local changed = player:GetAttributeChangedSignal(field):Connect(style)
+		root.Destroying:Once(function()
+			changed:Disconnect()
+		end)
+	end
+	root:GetPropertyChangedSignal("Visible"):Connect(function()
+		display.Visible = root.Visible
 	end)
-	UI.action(root, "LEADERBOARDS", navX + span + gap, navY, span, rowHeight, false, function()
-		Leaders.open(root)
+	task.defer(function()
+		if fallback.Parent and fallback.Visible then
+			ready()
+		end
 	end)
+
+	local x, y, width, gap =
+		if tall then 0 else 630,
+		if tall then 357 else 102,
+		if tall then 400 else 470,
+		if tall then 16 else 18
+	local launchH = if tall then 70 else 84
+	local choiceH = if tall then 72 else 84
+	local difficultyH = if tall then 50 else 80
+	local refresh: () -> ()
+	local teamCard = Hangar.mode(root, false, x, width, tall, function()
+		draft.solo = false
+		refresh()
+	end)
+	local soloCard = Hangar.mode(root, true, x, width, tall, function()
+		draft.solo = true
+		refresh()
+	end)
+	local half = (width - gap) / 2
+	local mapChoice = Hangar.choice(root, "MAP", x, 0, half, choiceH, function()
+		Hangar.picker(
+			root,
+			"MAP",
+			if draft.solo then Layout.order else maps,
+			if draft.solo then draft.options.mapId else draft.map,
+			tall,
+			function(id)
+				if draft.solo then
+					draft.options.mapId = id
+				else
+					draft.map = id
+				end
+				refresh()
+			end
+		)
+	end)
+	local viewChoice = Hangar.choice(root, "CAMERA", x + half + gap, 0, half, choiceH, function()
+		Hangar.picker(
+			root,
+			"CAMERA",
+			Vote.VIEWS,
+			if draft.solo then draft.options.camera else draft.camera,
+			tall,
+			function(id)
+				if draft.solo then
+					draft.options.camera = id
+				else
+					draft.camera = id
+				end
+				refresh()
+			end
+		)
+	end)
+	local difficulty =
+		K.rect(root, x, h - launchH - gap - difficultyH, width, difficultyH, K.BLACK, 0)
+	difficulty.Name = "Difficulty"
+	UI.text(difficulty, "DIFFICULTY", 0, 0, 96, difficultyH, if tall then 13 else 15, K.TEXT_LABEL)
+	local optionWidth = (width - 100 - 2 * gap) / 3
+	local options = {}
+	for i, option in Catalog.DIFFICULTY_OPTIONS do
+		local button = Hangar.button(
+			difficulty,
+			option.id,
+			100 + (optionWidth + gap) * (i - 1),
+			0,
+			optionWidth,
+			difficultyH,
+			function()
+				draft.options.difficulty = option.id
+				refresh()
+			end
+		)
+		UI.text(
+			button,
+			string.upper(option.name),
+			0,
+			0,
+			optionWidth,
+			difficultyH,
+			if tall then 16 else 19,
+			K.WHITE,
+			true,
+			true
+		)
+		options[option.id] = button
+	end
+	local launch = UI.action(root, "PLAY", x, h - launchH, width, launchH, true, function()
+		if draft.solo then
+			actions.deploy(draft.soloTank, table.clone(draft.options))
+		else
+			play()
+		end
+	end)
+	local label = launch:FindFirstChildOfClass("TextLabel") :: TextLabel
+	K.setTextSize(label, if tall then 30 else 36)
+	label.Position = UDim2.fromOffset(14, 0)
+	Art.icon(launch, "resume", V(width * 0.29, launchH / 2), 36, K.INK_1)
+	for _, edge in { 0, width - 50 } do
+		for i = 0, 2 do
+			K.line(
+				launch,
+				V(edge + 4 + i * 12, launchH - 9),
+				V(edge + 21 + i * 12, 9),
+				hex(0xb36105),
+				0.18,
+				7
+			)
+		end
+	end
+	local status = UI.text(launch, "", 0, launchH - 27, width, 22, 14, K.INK_1, false, true)
+	local function updateStatus()
+		local building = not Storage:GetAttribute("WorldReady") and not draft.solo
+		label.Text = if draft.solo then "START SOLO" else "TO BATTLE!"
+		label.Size = UDim2.fromOffset(width, if building then launchH - 20 else launchH)
+		local total = Storage:GetAttribute("BuildTotal")
+		local finished = Storage:GetAttribute("BuildFinished") or 0
+		status.Text = if Storage:GetAttribute("WorldReady") or draft.solo
+			then ""
+			elseif total and finished < total then `Preparing arena · {finished} of {total}`
+			else "Preparing arena…"
+	end
+	for _, field in { "WorldReady", "BuildFinished", "BuildTotal" } do
+		local changed = Storage:GetAttributeChangedSignal(field):Connect(updateStatus)
+		root.Destroying:Once(function()
+			changed:Disconnect()
+		end)
+	end
+	refresh = function()
+		local isSolo = draft.solo
+		local spacing = if isSolo and not tall then 13 else gap
+		local choiceY = h - launchH - gap - choiceH - (if isSolo then difficultyH + spacing else 0)
+		local cardH = (choiceY - y - 2 * spacing) / 2
+		teamCard(isSolo, draft.map, y, cardH)
+		soloCard(isSolo, draft.map, y + cardH + spacing, cardH)
+		root.MAP.Position = UDim2.fromOffset(x, choiceY)
+		root.CAMERA.Position = UDim2.fromOffset(x + half + gap, choiceY)
+		mapChoice(if isSolo then draft.options.mapId else draft.map)
+		viewChoice(if isSolo then draft.options.camera else draft.camera)
+		difficulty.Visible = isSolo
+		for id, button in options do
+			local selected = id == draft.options.difficulty
+			button.BackgroundColor3 = hex(if selected then 0x245583 else 0x142e52)
+			button.UIStroke.Color = if selected then K.GOLD else K.PLATE_EDGE
+		end
+		updateStatus()
+		style()
+	end
+	refresh()
 	return root
 end
-
 return HudStart

@@ -53,6 +53,9 @@ local function mark(path: string): VectorArt.Source
 	}
 end
 local MARKS: { [string]: VectorArt.Source } = {
+	cup = mark(
+		"M6 3h12v2h4v3c0 4-2 6-6 6l-3 2v3h4v2H7v-2h4v-3l-3-2c-4 0-6-2-6-6V5h4zm0 4H4v1c0 2 1 3 3 4zm12 0-1 5c2-1 3-2 3-4V7z"
+	),
 	resume = mark("M7 4.5v15l12.5-7.5z"),
 	sliders = mark(
 		"M4 6.5h9.2a2.8 2.8 0 0 1 5.6 0H20v2h-1.2a2.8 2.8 0 0 1-5.6 0H4zm0 9h1.2a2.8 2.8 0 0 1 5.6 0H20v2h-9.2a2.8 2.8 0 0 1-5.6 0H4z"

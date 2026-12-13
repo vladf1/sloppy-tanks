@@ -19,7 +19,7 @@ local hex = HudKit.hex
 
 local HudMenus = {}
 -- The tank cards' classes (crates/web/src/catalog.rs `TANK_CARDS`).
-local TANK_CARDS = {
+HudMenus.TANK_CARDS = {
 	Scout = { class = "Light scout", color = hex(0x5fd8ff) },
 	Balanced = { class = "Balanced tank", color = hex(0xffcf38) },
 	Heavy = { class = "Heavy tank", color = hex(0xff8a4c) },
@@ -66,7 +66,7 @@ local function vehicleCard(
 ): Card
 	local w, h = size.X, size.Y
 	local stats = Config.Vehicles[id]
-	local card = TANK_CARDS[id]
+	local card = HudMenus.TANK_CARDS[id]
 	local frame = create("Frame", {
 		Name = id,
 		BackgroundTransparency = 1,

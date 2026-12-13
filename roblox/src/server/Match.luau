@@ -591,7 +591,14 @@ function Match.vote(player: Player, command: any)
 	if not active then
 		return
 	end
-	local changed, ready = Vote.cast(active, player.UserId, command, workspace:GetServerTimeNow())
+	local changed, ready, vehicle =
+		Vote.cast(active, player.UserId, command, workspace:GetServerTimeNow())
+	if vehicle then
+		local seat = Tanks.ofPlayer(player)
+		if seat then
+			seat.vehicle = vehicle
+		end
+	end
 	if ready and not openingReady then
 		startRequested = true
 	elseif ready then

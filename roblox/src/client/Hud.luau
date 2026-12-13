@@ -7,6 +7,7 @@ local HudPodium = require(script.Parent.HudPodium)
 local HudGarage = require(script.Parent.HudGarage)
 local HudLeaders = require(script.Parent.HudLeaders)
 local HudVote = require(script.Parent.HudVote)
+local HudStart = require(script.Parent.HudStart)
 local HudSettings = require(script.Parent.HudSettings)
 local HudReport = require(script.Parent.HudReport)
 local LoadingView = require(
@@ -100,6 +101,7 @@ local celebrated = false
 local lastTall: boolean?
 local vote
 local expandedVote = false
+local draft: HudStart.Draft? = nil
 local battle: HudBattle.Battle
 local respawn: HudMenus.Respawn
 local report: HudReport.Report
@@ -219,7 +221,7 @@ local function deployment(status, result)
 			-- A player may already be browsing Solo options when the seat
 			-- acknowledgement arrives. Keep the active selection intact.
 			chosen = true
-			wanted = result.vehicle
+			wanted = wanted or result.vehicle
 			return
 		end
 	end
@@ -253,11 +255,39 @@ local function deployment(status, result)
 		if not garage.isOpen() and solo then
 			garage.open(wanted, 1, table.clone(solo), true)
 		end
-		garage.showError(result)
+		if not garage.isOpen() and rounds.Visible then
+			local owner = rounds:FindFirstChild("QuickPlay") or rounds:FindFirstChild("RoundVote")
+			if owner then
+				local previous = owner:FindFirstChild("LaunchError")
+				if previous then
+					previous:Destroy()
+				end
+				local message = UI.action(
+					owner,
+					tostring(result) .. "    ×",
+					0,
+					0,
+					owner.Size.X.Offset,
+					72,
+					false,
+					function()
+						local alert = owner:FindFirstChild("LaunchError")
+						if alert then
+							alert:Destroy()
+						end
+					end
+				)
+				message.Name = "LaunchError"
+				game:GetService("Debris"):AddItem(message, 6)
+			end
+		else
+			garage.showError(result)
+		end
 		return
 	end
 	garage.close()
 	rounds.Visible = false
+	rounds:ClearAllChildren()
 	report.hide()
 	chosen = true
 	wanted = result.vehicle
@@ -315,11 +345,14 @@ local function openSettings()
 		return
 	end
 	settingsOpen = true
+	local previousLayer = layer.ZIndex
+	layer.ZIndex = rounds.ZIndex + 1
 	if solo then
 		command:FireServer({ kind = "pauseSolo", paused = true })
 	end
 	settings.open(function()
 		settingsOpen = false
+		layer.ZIndex = previousLayer
 		if solo then
 			command:FireServer({ kind = "pauseSolo", paused = false })
 		end
@@ -420,6 +453,7 @@ local function updateRounds(match: Instance)
 	if phase ~= lastPhase or lastTall ~= tall then
 		if phase ~= lastPhase then
 			celebrated = false
+			draft = nil
 			if lastPhase ~= nil then
 				settings.close()
 				battle.close()
@@ -475,9 +509,13 @@ local function updateRounds(match: Instance)
 		if raw and raw ~= lastVote then
 			lastVote = raw
 			local ballot = HttpService:JSONDecode(raw)
+			if ballot.deadline and rounds:FindFirstChild("QuickPlay") then
+				settings.close()
+			end
 			if vote then
 				vote.update(ballot)
 			elseif #ballot.voters > 0 or ballot.opening then
+				draft = draft or HudStart.draft(ballot.suggested, wanted or "Balanced", phone)
 				vote = HudVote.build(
 					rounds,
 					ballot,
@@ -485,7 +523,15 @@ local function updateRounds(match: Instance)
 					openSolo,
 					wanted or "Balanced",
 					ownTeam(nil) or 1,
-					expandedVote
+					expandedVote,
+					draft,
+					{
+						deploy = deploy,
+						settings = openSettings,
+						onTeam = function(id)
+							wanted = id
+						end,
+					}
 				)
 				local owner = restoreOwner and rounds:FindFirstChild(restoreOwner)
 				if owner and preview then
