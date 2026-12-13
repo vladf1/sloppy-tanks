@@ -132,13 +132,13 @@ The published place is 138977177082568 in experience 10782200379.
 Two routes, both described in the README's Publishing section:
 
 - `bun roblox/tools/publish-place.ts` builds with Rojo and publishes through Open Cloud. It
-  needs a key with `universe-places:write` in `~/roblox-sloppy-tanks-place-api-key.txt`,
+  needs a key with Assets read and write access for the experience in `~/roblox-sloppy-tanks-place-api-key.txt`,
   which only the owner can create. Works with the screen locked.
 - Studio's File → Publish to Roblox, driven through the desktop's accessibility tools
   (computer use, `app_menu` path `["File", "Publish to Roblox"]`). Needs the user to grant
   access to Studio and the Mac unlocked: a locked Mac blocks Studio's menus.
 
-Sync first in either case, so the place holds the checkout's scripts. Keep the experience
+Sync first when publishing from Studio. The API builds directly from the checkout. Keep the experience
 private and the place's `HttpService.HttpEnabled` off; Studio's MCP HTTP allowlist holds
 `127.0.0.1` alone (for `sync`'s file server). Never print, copy or commit an API key:
 tools read them from files in the home directory.
