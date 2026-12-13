@@ -18,7 +18,7 @@ function Arcade.feats(revenge: boolean, bounced: boolean, metres: number?): stri
 	if metres and metres >= LONG_SHOT_METRES then
 		table.insert(tags, "LONG SHOT " .. math.round(metres) .. "m")
 	end
-	return table.concat(tags, "  +  ")
+	return table.concat(tags, " + ")
 end
 
 function Arcade.tier(streak: number): number
@@ -36,6 +36,16 @@ function Arcade.headline(multi: number, streak: number, first: boolean): string
 		return "MULTIKILL  ×" .. multi
 	end
 	return Awards.callout(multi)
+end
+
+-- The names and icon already confirm an ordinary knockout.
+function Arcade.feedNote(multi: number, streak: number, first: boolean, feats: string?): string?
+	local milestone = first or multi >= 2 or streak == DOMINATING or streak == UNSTOPPABLE
+	if not milestone then
+		return if feats and feats ~= "" then feats else nil
+	end
+	local title = Arcade.headline(multi, streak, first)
+	return if feats and feats ~= "" then title .. " · " .. feats else title
 end
 
 -- A first-time driver may shoot before moving. Never ask them to repeat it.

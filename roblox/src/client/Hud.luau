@@ -17,6 +17,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Arcade = require(Shared.Arcade)
 local Config = require(Shared.Config)
 local DeploymentPlan = require(Shared.DeploymentPlan)
 local Driving = require(Shared.Driving)
@@ -305,8 +306,17 @@ local function onFeed(line)
 	local victim = line.victim or ""
 	local ownDeath = line.victimId == player.UserId
 	local ownKill = line.killerId == player.UserId and line.multi > 0
+	local note
 	if ownKill then
-		Impact.elimination(line)
+		note = Arcade.feedNote(line.multi, line.streak, line.firstKO == true, line.feats)
+		local tier = Arcade.tier(line.streak)
+		local special = line.firstKO or line.multi >= 2 or tier > 1
+		Sounds.play(
+			if special then "promotion" else "pickup",
+			nil,
+			nil,
+			1 + 0.07 * math.min(4, line.multi - 1) + 0.06 * (tier - 1)
+		)
 	end
 	local killer = if line.killer == nil then HudFeed.YARD_NAME else line.killer
 	if not phone or ownKill then
@@ -319,6 +329,7 @@ local function onFeed(line)
 			victimBot = line.victimBot == true,
 			weapon = line.weapon,
 			ownKill = ownKill,
+			note = note,
 			ownDeath = ownDeath,
 			born = now(),
 		})

@@ -1,11 +1,8 @@
 --!strict
 -- One punchy caption and a small ring of hit numbers. No per-hit GUI creation,
 -- connections or delayed tasks that could follow a player into the next round.
-local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
-local Arcade = require(Shared.Arcade)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
-local Sounds = require(script.Parent.Sounds)
 
 local Impact = {}
 local NUMBERS = 8
@@ -73,24 +70,6 @@ function Impact.announce(text: string, subtext: string, color: Color3)
 	detail.Text = subtext
 	rim.BackgroundColor3 = color
 	shine(color)
-end
-
-function Impact.elimination(line: any)
-	local tier = Arcade.tier(line.streak)
-	local special = line.firstKO or line.multi >= 2 or tier > 1
-	local color = if tier == 3 then K.hex(0xff8758) elseif special then K.GOLD else K.TEXT_LABEL
-	local feats = line.feats or ""
-	Impact.announce(
-		Arcade.headline(line.multi, line.streak, line.firstKO == true),
-		if feats ~= "" then feats else line.victim or "",
-		color
-	)
-	Sounds.play(
-		if special then "promotion" else "pickup",
-		nil,
-		nil,
-		1 + 0.07 * math.min(4, line.multi - 1) + 0.06 * (tier - 1)
-	)
 end
 
 local function showAmount(hit: Hit)

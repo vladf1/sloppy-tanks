@@ -11,11 +11,23 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(Arcade.headline(5, 5, false) == "UNSTOPPABLE!")
 		assert(Arcade.tier(2) == 1 and Arcade.tier(3) == 2 and Arcade.tier(9) == 3)
 	end)
+	test("only feats and milestones add a note to the knockout feed", function()
+		assert(Arcade.feedNote(1, 1, false, "") == nil, "ordinary knockout")
+		assert(Arcade.feedNote(1, 6, false, nil) == nil, "do not repeat a streak milestone")
+		assert(Arcade.feedNote(1, 1, true, "") == "FIRST KO!", "first knockout")
+		assert(Arcade.feedNote(1, 2, false, "REVENGE") == "REVENGE", "solo feat")
+		assert(Arcade.feedNote(1, 3, false, nil) == "DOMINATING!", "streak milestone")
+		assert(
+			Arcade.feedNote(2, 5, false, "RICOCHET") == "UNSTOPPABLE! · RICOCHET",
+			"stacked feats"
+		)
+		assert(Arcade.feedNote(2, 2, false, nil) == "DOUBLE KILL!", "multi")
+	end)
 	test("only actual bounces and long hits qualify and revenge stacks", function()
 		assert(Arcade.feats(false, false, 39.99) == "")
 		assert(Arcade.feats(true, false, nil) == "REVENGE")
 		assert(Arcade.feats(false, true, nil) == "RICOCHET")
-		assert(Arcade.feats(true, true, 40) == "REVENGE  +  RICOCHET  +  LONG SHOT 40m")
+		assert(Arcade.feats(true, true, 40) == "REVENGE + RICOCHET + LONG SHOT 40m")
 	end)
 	test(
 		"starter guidance skips actions already demonstrated and ends after the first match",
