@@ -260,6 +260,12 @@ DRAW.gear = function(b)
 	ring(b, 12, 12, 3.2, 1.8)
 end
 
+DRAW.menu = function(b)
+	for _, y in { 4, 10.5, 17 } do
+		box(b, 3, y, 18, 3)
+	end
+end
+
 DRAW.pause = function(b)
 	box(b, 6.5, 4, 4, 16)
 	box(b, 13.5, 4, 4, 16)

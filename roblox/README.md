@@ -67,7 +67,9 @@ Everyone plays the same view until the round ends. **Classic** looks down on
 the field. **Cockpit** puts the camera in the turret and turns movement with
 your view. Join a running game and you take a bot's seat in a Bruiser. Pick a
 different tank on the respawn card, with T or through **Next Tank** in the battle
-menu. A change while alive applies to the next life.
+menu. Tap a tank, then **Queue** to use it on your next life. The live clock
+keeps ticking through these menus. Choose **Back to Battle** to return to the
+field. Only Solo Assault has a pause button and **Resume**.
 
 In your first Team Battle, follow the prompts to drive, fire and get your first
 knockout. Drive or fire and finish the battle to unlock Solar Flare, even if

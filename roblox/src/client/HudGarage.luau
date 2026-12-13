@@ -128,7 +128,10 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	local function countdown()
 		local clock = owner:GetAttribute("Countdown")
 		local timed = clock and clock ~= ""
-		prompt.Text = if timed then "VOTE ENDS  " .. clock else "DRAG TO ROTATE"
+		prompt.Text = if not timed
+			then "DRAG TO ROTATE"
+			elseif owner.Name == "PickTank" then "LIVE   " .. clock
+			else "VOTE ENDS  " .. clock
 		prompt.TextColor3 = if timed then K.GOLD else K.TEXT_LABEL
 	end
 	table.insert(connections, owner:GetAttributeChangedSignal("Countdown"):Connect(countdown))

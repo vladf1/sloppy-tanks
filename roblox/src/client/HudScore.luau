@@ -334,6 +334,25 @@ function HudScore.toolbar(parent: Instance, tools: { Tool }): (Frame, Vector2)
 			hovered = false
 			paint()
 		end)
+		if tool.icon == "menu" then
+			local menu = icon
+			local pause = HudIcons.make(
+				holder,
+				"pause",
+				Vector2.new(x + BUTTON / 2, 3 + BUTTON / 2),
+				20,
+				ICON_INK
+			)
+			pause.Visible = false
+			holder:GetAttributeChangedSignal("Solo"):Connect(function()
+				local solo = holder:GetAttribute("Solo") == true
+				menu.Visible = not solo
+				pause.Visible = solo
+				icon = if solo then pause else menu
+				button.Name = if solo then "Pause (P)" else tool.tip
+				paint()
+			end)
+		end
 		button.Activated:Connect(tool.action)
 	end
 	return holder, size

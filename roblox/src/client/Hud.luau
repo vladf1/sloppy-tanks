@@ -4,9 +4,7 @@ local HttpService = game:GetService("HttpService")
 local UI = require(script.Parent.RoundUI)
 local Coach = require(script.Parent.HudCoach)
 local HudPodium = require(script.Parent.HudPodium)
-local HudGarage = require(script.Parent.HudGarage)
-local HudLeaders = require(script.Parent.HudLeaders)
-local HudDaily = require(script.Parent.HudDaily)
+local HudCareer = require(script.Parent.HudCareer)
 local HudVote = require(script.Parent.HudVote)
 local HudTransfer = require(script.Parent.HudTransfer)
 local HudStart = require(script.Parent.HudStart)
@@ -263,11 +261,7 @@ local function openSolo(map: string)
 			return
 		end
 		tall = portrait
-		local showroom = host:FindFirstChild("CustomGarage")
-		local preview = showroom and showroom:GetAttributes()
-		local goals = host:FindFirstChild("DailyGoals")
-		local rankings = host:FindFirstChild("Leaderboards")
-		local tab = rankings and rankings:GetAttribute("Tab")
+		local restore = HudCareer.restorePanel(host)
 		host:ClearAllChildren()
 		local owner = HudStart.build(host, portrait, Layout.order, draftSolo, 1, {
 			settings = openSettings,
@@ -280,12 +274,8 @@ local function openSolo(map: string)
 				closeSoloMenu()
 			end
 		end)
-		if preview then
-			HudGarage.open(owner, preview.Vehicle, 1, preview)
-		elseif tab then
-			HudLeaders.open(owner, tab)
-		elseif goals then
-			HudDaily.open(owner)
+		if restore then
+			restore(owner, 1)
 		end
 	end
 	host:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutMenu)
@@ -503,7 +493,7 @@ end
 local function updateRounds(match: Instance)
 	local phase = match:GetAttribute("Phase")
 	local tall = rounds.AbsoluteSize.Y > rounds.AbsoluteSize.X
-	local restoreOwner, preview, board, goals
+	local restoreOwner, restore
 	if phase ~= lastPhase or lastTall ~= tall then
 		if phase ~= lastPhase then
 			celebrated = false
@@ -522,11 +512,7 @@ local function updateRounds(match: Instance)
 		expandedVote = phase == lastPhase and rounds:FindFirstChild("RoundVote") ~= nil
 		if phase == "voting" and phase == lastPhase then
 			restoreOwner = if expandedVote then "RoundVote" else "QuickPlay"
-			local showroom = rounds:FindFirstChild("CustomGarage")
-			goals = rounds:FindFirstChild("DailyGoals")
-			local rankings = rounds:FindFirstChild("Leaderboards")
-			preview = showroom and showroom:GetAttributes()
-			board = rankings and rankings:GetAttribute("Tab")
+			restore = HudCareer.restorePanel(rounds)
 		end
 		lastPhase, lastTall = phase, tall
 		lastVote, lastResults, vote = nil, nil, nil
@@ -590,12 +576,8 @@ local function updateRounds(match: Instance)
 					}
 				)
 				local owner = restoreOwner and rounds:FindFirstChild(restoreOwner)
-				if owner and preview then
-					HudGarage.open(owner, preview.Vehicle, ownTeam(nil) or 1, preview)
-				elseif owner and board then
-					HudLeaders.open(owner, board)
-				elseif owner and goals then
-					HudDaily.open(owner)
+				if owner and restore then
+					restore(owner, ownTeam(nil) or 1)
 				end
 			end
 		end
@@ -783,8 +765,8 @@ function Hud.init()
 	buildZoomPair()
 	local tools = {
 		{
-			icon = "pause",
-			tip = "Battle sheet (P)",
+			icon = "menu",
+			tip = "Battle menu (P)",
 			action = function()
 				toggleBattle()
 			end,
@@ -1032,8 +1014,13 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	if hudShown and match then
 		local overtime = match:GetAttribute("Overtime") == true
 		local score = if phone then updatePhoneScore else updateScore
+		local private = match:GetAttribute("Solo") == true
+		if toolbar:GetAttribute("Solo") ~= private then
+			toolbar:SetAttribute("Solo", private)
+			phoneTools:SetAttribute("Solo", private)
+		end
 		score({
-			solo = match:GetAttribute("Solo") == true,
+			solo = private,
 			kills = match:GetAttribute("Kills"),
 			enemies = match:GetAttribute("Enemies"),
 			scores = { match:GetAttribute("Score1") or 0, match:GetAttribute("Score2") or 0 },

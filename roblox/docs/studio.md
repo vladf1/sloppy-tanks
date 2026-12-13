@@ -65,7 +65,13 @@ Rules that cost hours to learn:
   on desktop and phones. Run `bun tools/studio.ts luau tests/hangar.studio.luau Client`
   to check all three previews through a full rotation. Run
   `bun tools/studio.ts luau tests/transfer.studio.luau Client` to check both
-  match transfer screens, progress and recovery without teleporting. For a career check,
+  match transfer screens, progress and recovery without teleporting.
+- **Check career and battle menus** on that same opening screen. Use
+  `bun tools/studio.ts luau tests/battle_menu.studio.luau Client` to check the
+  Team menu, Next Tank and their phone layouts. Run `daily_goals.studio.luau`,
+  `solo_bests.studio.luau` and `rotation.studio.luau` the same way for daily
+  rewards, per-map records and keeping the current panel through rotation.
+  For a career check,
   start a team game, drive, then use `finish`. A first active match unlocks
   Solar Flare. Equip it, start another round, and drive to see both trails.
   A fresh Studio session resets the profile. The headless tests exercise saves

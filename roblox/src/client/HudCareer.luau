@@ -65,9 +65,31 @@ local function saveState(): string?
 	return nil
 end
 
+-- Save only the open panel's presentation when its owner is rebuilt on rotation.
+function HudCareer.restorePanel(parent: Instance): ((Frame, number) -> ())?
+	local showroom = parent:FindFirstChild("CustomGarage")
+	local rankings = parent:FindFirstChild("Leaderboards")
+	if showroom then
+		local preview = showroom:GetAttributes()
+		return function(owner, team)
+			Garage.open(owner, preview.Vehicle, team, preview)
+		end
+	elseif rankings then
+		local tab = rankings:GetAttribute("Tab")
+		return function(owner)
+			Leaders.open(owner, tab)
+		end
+	elseif parent:FindFirstChild("DailyGoals") then
+		return function(owner)
+			Goals.open(owner)
+		end
+	end
+	return nil
+end
+
 -- Keep the ballot focused on votes. The Garage owns all cosmetic choices.
 local ROW_GAP = 22
-local ENTRY_HEIGHT = 58
+local ENTRY_HEIGHT = 82
 HudCareer.HEIGHT = ROW_GAP + ENTRY_HEIGHT + 58
 function HudCareer.collection(
 	root: Frame,

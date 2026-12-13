@@ -1,0 +1,125 @@
+-- Run on a public hangar in Studio. Exercise the same picker and battle
+-- sheet on local frames without changing the player's queued tank.
+local p = game.Players.LocalPlayer
+local scripts = p.PlayerScripts.SloppyTanks
+local ui = p.PlayerGui.SloppyTanksHud
+local menus = require(scripts.HudMenus)
+local battle = require(scripts.HudBattle)
+local goals = require(scripts.HudDaily)
+local score = require(scripts.HudScore)
+local match = game.ReplicatedStorage.Match
+assert(not match:GetAttribute("Solo"), "start on the Team hangar")
+local view = Instance.new("Frame")
+view.Size = UDim2.fromOffset(1440, 900)
+view.Parent = ui
+local chosen, paused = nil, false
+local picker = menus.garage(view, function(id)
+	chosen = id
+end)
+local sheet = battle.build(view, {
+	endBattle = function() end,
+	settings = function() end,
+	pause = function(value)
+		paused = value
+	end,
+})
+local function resize(size)
+	view.Size = UDim2.fromOffset(size.X, size.Y)
+	task.wait(0.12)
+end
+local function inBounds(frame, size)
+	local pos = frame.AbsolutePosition - view.AbsolutePosition
+	local finish = pos + frame.AbsoluteSize
+	assert(
+		pos.X >= -1 and pos.Y >= -1 and finish.X <= size.X + 1 and finish.Y <= size.Y + 1,
+		"out of bounds " .. frame.Name .. " at " .. tostring(size)
+	)
+end
+local sizes = {
+	Vector2.new(390, 844),
+	Vector2.new(844, 390),
+	Vector2.new(320, 568),
+	Vector2.new(667, 375),
+	Vector2.new(1440, 900),
+}
+local ok, reason = pcall(function()
+	local bar =
+		score.toolbar(view, { { icon = "menu", tip = "Battle menu (P)", action = function() end } })
+	for _, solo in { false, true, false } do
+		bar:SetAttribute("Solo", solo)
+		task.wait()
+		for _, icon in bar:GetChildren() do
+			if icon:GetAttribute("Glyph") then
+				assert(
+					icon.Visible
+						== (icon:GetAttribute("Glyph") == (if solo then "pause" else "menu"))
+				)
+			end
+		end
+		assert(bar:FindFirstChild(if solo then "Pause (P)" else "Battle menu (P)"))
+	end
+	bar:Destroy()
+	picker.open("Heavy", 2)
+	for _, size in sizes do
+		resize(size)
+		local root = view.Garage.PickTank
+		local live = root:FindFirstChild("LiveClock", true)
+		assert(live.TextFits and root:GetAttribute("Countdown"))
+		assert(
+			root["SELECT TANK"]:FindFirstChildOfClass("TextLabel").Text == "QUEUE BIG RIG",
+			"lost selection"
+		)
+		local tall = size.Y > size.X
+		assert(
+			(root.Scout.AbsolutePosition.Y < root.Heavy.AbsolutePosition.Y) == tall,
+			"wrong card layout"
+		)
+		inBounds(root, size)
+		for _, node in root:GetDescendants() do
+			if node:IsA("TextButton") then
+				assert(
+					node.AbsoluteSize.Y >= 43.5,
+					node.Name .. " too small at " .. tostring(size) .. " " .. node.AbsoluteSize.Y
+				)
+				inBounds(node, size)
+			elseif node:IsA("TextLabel") and node.Visible then
+				assert(node.TextFits, "clipped picker " .. node.Text .. " at " .. tostring(size))
+			end
+		end
+	end
+	goals.open(view.Garage.PickTank)
+	resize(sizes[1])
+	assert(
+		view.Garage.DailyGoals.Board.Countdown.Text
+			== view.Garage.PickTank:GetAttribute("Countdown")
+	)
+	assert(not view.Garage.PickTank.Visible)
+	picker.close()
+	task.wait()
+	assert(not chosen and not view.Garage:FindFirstChild("DailyGoals"))
+	sheet.open()
+	for _, size in sizes do
+		resize(size)
+		local root = sheet.frame
+		inBounds(root, size)
+		assert(
+			not paused
+				and root:FindFirstChild("BackToBattle", true)
+				and root:FindFirstChild("NextTank", true)
+		)
+		assert((root.Size.X.Offset == 420) == (size.Y > size.X), "battle menu did not rotate")
+		for _, node in root:GetDescendants() do
+			if node:IsA("TextButton") then
+				inBounds(node, size)
+			end
+			if node:IsA("TextLabel") and node.Text == "BATTLE LIVE" then
+				assert(node.TextFits, "battle heading clipped")
+			end
+		end
+	end
+end)
+sheet.close()
+picker.close()
+view:Destroy()
+assert(ok, tostring(reason))
+return "Live Team menu, mode icons, queue targets, orientation changes and panel cleanup passed"

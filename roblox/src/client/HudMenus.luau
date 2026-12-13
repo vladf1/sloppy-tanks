@@ -24,7 +24,8 @@ HudMenus.TANK_CARDS = {
 local KM_PER_HOUR = 3.6
 
 -- What wrecked a tank, as the respawn card names it (feedback.rs `damage_label`).
-local DAMAGE_LABELS = require(Shared:WaitForChild("BattleReport")).DAMAGE_LABELS
+local BattleReport = require(Shared:WaitForChild("BattleReport"))
+local DAMAGE_LABELS = BattleReport.DAMAGE_LABELS
 
 local function hitPoints(id: string): number
 	return Config.Vehicles[id].health
@@ -59,7 +60,8 @@ local function vehicleCard(
 	position: Vector2,
 	size: Vector2,
 	id: string,
-	compact: boolean
+	compact: boolean,
+	wide: boolean?
 ): Card
 	local w, h = size.X, size.Y
 	local stats = Config.Vehicles[id]
@@ -87,7 +89,7 @@ local function vehicleCard(
 		HudKit.WHITE,
 		0
 	)
-	local tall = not compact and h >= 185
+	local tall = not compact and (h >= 185 or wide == true)
 	local padding = if compact then 10 else 14
 	HudKit.shadowed({
 		Position = UDim2.fromOffset(padding, 10),
@@ -146,8 +148,9 @@ local function vehicleCard(
 	end
 	do
 		-- The stage the tank stands on, under the name line.
-		local stage = if compact
-			then { x = 6, y = 31, w = w - 12, h = h - 31 - 40 }
+		local stage = if wide
+			then { x = w * 0.46, y = 0, w = w * 0.52, h = h - 38 }
+			elseif compact then { x = 6, y = 31, w = w - 12, h = h - 31 - 40 }
 			else { x = w * 0.075, y = if tall then 58 else 25, w = w * 0.85, h = 96 }
 		-- The tank's soft ground shadow, as wide as the tank the card shows.
 		local scale = Parts.cardTankScale(id, compact) / 1.05
@@ -180,7 +183,7 @@ local function vehicleCard(
 			HudKit.label({
 				Position = UDim2.fromOffset(x, specTop + 4),
 				Size = UDim2.fromOffset(half, 16),
-				TextSize = 11,
+				TextSize = if wide then 14 else 11,
 				TextColor3 = hex(0xdbe9f6),
 				TextXAlignment = if right
 					then Enum.TextXAlignment.Right
@@ -293,6 +296,7 @@ function HudMenus.garage(parent: ScreenGui, choose: (string) -> ())
 		Parent = parent,
 	})
 	local page: Frame? = nil
+	local selected, team, portrait = "Balanced", 1, false
 	local function close()
 		shade.Visible = false
 		if page then
@@ -300,36 +304,99 @@ function HudMenus.garage(parent: ScreenGui, choose: (string) -> ())
 			page = nil
 		end
 	end
-	local function open(current: string?, team: number)
-		close()
-		shade.Visible = true
-		local selected = current or "Balanced"
-		local bottom = 310
-		local actionsBottom = bottom + 57
-		local root = UI.canvas(shade, "PickTank", 772, actionsBottom + HudCareer.HEIGHT)
-		HudCareer.collection(root, actionsBottom, 772, function()
+	local function layout()
+		local tall = shade.AbsoluteSize.Y > shade.AbsoluteSize.X
+		if not shade.Visible or (page and portrait == tall) then
+			return
+		end
+		portrait = tall
+		local restore = HudCareer.restorePanel(shade)
+		shade:ClearAllChildren()
+		local width = if tall then 450 else 772
+		local bottom = if tall then 554 else 291
+		local actionHeight = 82
+		local actionsBottom = bottom + actionHeight
+		local root = UI.canvas(shade, "PickTank", width, actionsBottom + HudCareer.HEIGHT)
+		HudCareer.collection(root, actionsBottom, width, function()
 			return selected
 		end, team)
 		page = root
-		UI.text(root, "NEXT TANK", 0, 0, 770, 54, 40, HudKit.WHITE, true)
-		UI.text(root, "Your choice takes effect on respawn", 0, 56, 760, 29, 19, HudKit.TEXT_LABEL)
+		UI.text(root, "NEXT TANK", 0, 0, width - 160, 46, 36, HudKit.WHITE, true)
+		UI.text(
+			root,
+			"Your choice takes effect on respawn",
+			0,
+			47,
+			width,
+			27,
+			18,
+			HudKit.TEXT_LABEL
+		)
+		local live = HudKit.rect(root, width - 144, 4, 144, 38, hex(0x47243c), 1, 10)
+		HudKit.rect(live, 12, 14, 10, 10, hex(0xff7b77), 1, 5)
+		local timer = UI.text(live, "LIVE", 25, 0, 112, 38, 19, HudKit.WHITE, true, true)
+		timer.Name = "LiveClock"
+		local match = ReplicatedStorage:FindFirstChild("Match")
+		if match then
+			local function update()
+				local overtime = match:GetAttribute("Overtime")
+				local text = if overtime
+					then "OVERTIME"
+					else BattleReport.duration(match:GetAttribute("TimeLeft") or 0)
+				timer.Text = if overtime then text else "LIVE    " .. text
+				root:SetAttribute("Countdown", text)
+			end
+			for _, field in { "TimeLeft", "Overtime" } do
+				local changed = match:GetAttributeChangedSignal(field):Connect(update)
+				root.Destroying:Once(function()
+					changed:Disconnect()
+				end)
+			end
+			update()
+		end
+		local split = if tall then 135 else 242
+		UI.action(root, "CANCEL", 0, bottom, split, actionHeight, false, close)
+		local confirm = UI.action(
+			root,
+			"SELECT TANK",
+			split + 18,
+			bottom,
+			width - split - 18,
+			actionHeight,
+			true,
+			function()
+				choose(selected)
+				close()
+			end
+		)
+		local label = confirm:FindFirstChildOfClass("TextLabel") :: TextLabel
 		local cards: { [string]: Card } = {}
+		local function preview(id)
+			selected = id
+			label.Text = "QUEUE " .. Config.Vehicles[id].name
+			for key, item in cards do
+				item.setSelected(key == id)
+			end
+		end
 		for index, id in Config.VehicleOrder do
 			local card = vehicleCard(
 				root,
-				Vector2.new((index - 1) * 262, 103),
-				Vector2.new(248, 188),
+				if tall
+					then Vector2.new(0, 93 + (index - 1) * 154)
+					else Vector2.new((index - 1) * 262, 85),
+				if tall then Vector2.new(width, 134) else Vector2.new(248, 188),
 				id,
-				false
+				false,
+				tall
 			)
 			cards[id] = card
-			card.setSelected(selected == id)
 			card.button.Activated:Connect(function()
-				selected = id
-				for key, item in cards do
-					item.setSelected(key == id)
-				end
+				preview(id)
 			end)
+		end
+		preview(selected)
+		if restore then
+			restore(root, team)
 		end
 		task.spawn(function()
 			for _ = 1, PREVIEW_TRIES do
@@ -346,11 +413,13 @@ function HudMenus.garage(parent: ScreenGui, choose: (string) -> ())
 				task.wait(PREVIEW_RETRY_SECONDS)
 			end
 		end)
-		UI.action(root, "BACK", 0, bottom, 242, 57, false, close)
-		UI.action(root, "SELECT TANK", 260, bottom, 512, 57, true, function()
-			choose(selected)
-			close()
-		end)
+	end
+	shade:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+	local function open(current: string?, color: number)
+		close()
+		selected, team = current or "Balanced", color
+		shade.Visible = true
+		layout()
 	end
 	return {
 		open = open,
