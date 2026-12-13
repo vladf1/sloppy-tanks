@@ -32,5 +32,9 @@ The short version:
 - Judge anything that moves from full-frame-rate video beside the web game, not stills.
 - Lint with `selene src` and `stylua --check src tests`, test with `lune run tests/run.luau`
   (from `roblox/`).
+- After testing significant Roblox game changes, publish them to the Sloppy Tanks
+  **dev** place (138977177082568) with `bun roblox/tools/publish-place.ts` from
+  the repository root. Verify the returned revision and report it to the user.
+  This standing request covers only the dev place. Skip documentation-only changes.
 - Never print, copy or commit an API key; tools read them from files in the home
   directory.
