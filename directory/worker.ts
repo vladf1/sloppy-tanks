@@ -150,12 +150,12 @@ export default {
       return deployment(request, url, context);
     }
     const environment = parseEnvironment(url.searchParams.get("environment"));
-    if (!environment) {
-      return text("environment must be one of " + ENVIRONMENTS.join(", "), 400);
-    }
     const path = announcementPath(url.pathname, environment);
     if (path === undefined || (path !== "" && request.method !== "PUT")) {
       return text("Not found", 404);
+    }
+    if (!environment) {
+      return text("environment must be one of " + ENVIRONMENTS.join(", "), 400);
     }
     const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(environment));
     if (request.method === "GET") {

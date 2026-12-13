@@ -108,10 +108,13 @@ export const MAX_ENTRIES_PER_MACHINE = 10;
 export const MAX_UNFILTERED_SERVERS = 16;
 
 /** Only a server in the selected environment may advertise its named path. */
-export function announcementPath(pathname: string, environment: Environment): string | undefined {
+export function announcementPath(
+  pathname: string,
+  environment: Environment | undefined,
+): string | undefined {
   if (pathname === "/servers") return "";
   const match = VERSION_ANNOUNCEMENT.exec(pathname);
-  if (!match || (match[1] && match[1] !== environment)) return undefined;
+  if (!match || (environment && match[1] && match[1] !== environment)) return undefined;
   return pathname.slice(0, -"/servers".length);
 }
 

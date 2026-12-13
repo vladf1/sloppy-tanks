@@ -34,16 +34,33 @@ const local = {
   contentVersion: await contentVersion(),
   serverBuild: await serverBuild(),
 };
+const describe = (side) =>
+  (side.version ? `v${side.version}, ` : "") +
+  `protocol ${side.protocol}, content ${side.contentVersion}, server build ${side.serverBuild}` +
+  (side.commit ? `, commit ${side.commit}${side.dirty ? " (local changes)" : ""}` : "") +
+  (side.builtAt ? `, built ${side.builtAt}` : "");
+console.log(`checkout ${describe(local)}`);
 let live;
 let endpoint = process.env.SLOPPY_SERVER_URL;
 try {
   if (!endpoint) {
-    const servers = await listedServers(role, local.contentVersion);
-    if (!servers.length) {
-      console.log(`Redeploy needed: no ${role} server lists content ${local.contentVersion}.`);
-      process.exit(1);
+    const [match] = await listedServers(role, local.contentVersion);
+    endpoint = match?.url;
+    if (!endpoint) {
+      // A server may have announced between reads. Use it if it just arrived.
+      const servers = await listedServers(role);
+      if (!servers.length) {
+        console.error(`The directory lists no running ${role} servers. Check host availability.`);
+        process.exit(2);
+      }
+      endpoint = servers.find((server) => server.contentVersion === local.contentVersion)?.url;
+      if (!endpoint) {
+        const versions = new Set(servers.map((server) => server.contentVersion));
+        console.log(`live     ${role} content versions: ${[...versions].join(", ")}`);
+        console.log(`Redeploy needed: no ${role} server lists content ${local.contentVersion}.`);
+        process.exit(1);
+      }
     }
-    endpoint = servers[0].url;
     machineAddress(endpoint, role);
   }
   live = await readHealth(healthUrl(endpoint));
@@ -51,12 +68,6 @@ try {
   console.error(`Could not check ${endpoint ?? role}: ${error.message}`);
   process.exit(2);
 }
-const describe = (side) =>
-  (side.version ? `v${side.version}, ` : "") +
-  `protocol ${side.protocol}, content ${side.contentVersion}, server build ${side.serverBuild}` +
-  (side.commit ? `, commit ${side.commit}${side.dirty ? " (local changes)" : ""}` : "") +
-  (side.builtAt ? `, built ${side.builtAt}` : "");
-console.log(`checkout ${describe(local)}`);
 console.log(`live     ${describe(live)}`);
 if (pageUrl) {
   const pageHealth = new URL("health/", pageUrl);

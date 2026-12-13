@@ -18,8 +18,7 @@ Environment=HOST=127.0.0.1 PORT=@PORT@
 # Each server announces to the directory under the same path Caddy serves.
 EnvironmentFile=@SETTINGS@
 # A read-only root without Podman's extra tmpfs mounts, no capabilities, and a memory cap
-# without swap. Each environment keeps five versions (an idle server holds 5-20 MB, a busy
-# one tens), so each is capped well under the machine's 1 GB.
+# without swap. This cap is per container. All environments share the host's memory.
 ReadOnly=true
 ReadOnlyTmpfs=false
 DropCapability=ALL

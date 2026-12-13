@@ -259,8 +259,18 @@ for (server of servers) {
       await deploy(updater);
       break;
     case "rollback":
-      if (legacy) throw new Error("This host needs the version-aware updater before rolling back");
-      ssh(`${updater} rollback ${rollbackContent}`);
+      if (legacy) {
+        // The old rollback command selects the root when it acquires its lock.
+        // Pass the requested version's pinned image instead so a concurrent
+        // promotion cannot make us roll back a different version.
+        ssh(
+          `test "$(cat /var/lib/sloppy-tanks/root)" = ${rollbackContent} || { echo 'Legacy rollback requires the current root version' >&2; exit 1; }; ` +
+            `previous=$(cat /var/lib/sloppy-tanks/versions/${rollbackContent}/previous) && ` +
+            'sloppy-tanks-update local "$previous"',
+        );
+      } else {
+        ssh(`${updater} rollback ${rollbackContent}`);
+      }
       break;
     case "auto-update":
       if (argument === "on") ssh(`systemctl enable --now ${timerUnit}.timer`);

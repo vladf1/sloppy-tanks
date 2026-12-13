@@ -130,16 +130,28 @@ test("a shared host scopes SSH operations to the selected environment", () => {
       join(folder, "ssh"),
       `#!/bin/bash
 case \${@: -1} in
-  grep*) echo scoped ;;
+  grep*) echo "$HOST_MODE" ;;
+  test*)
+    # Exercise the legacy guard with local state and a recording updater.
+    cat() {
+      case "$1" in
+        /var/lib/sloppy-tanks/root) echo abcdef12 ;;
+        /var/lib/sloppy-tanks/versions/abcdef12/previous) echo sha256:previous ;;
+        *) return 1 ;;
+      esac
+    }
+    sloppy-tanks-update() { echo "updater $*"; }
+    eval "\${@: -1}" ;;
   *) echo "\${@: -1}" ;;
 esac
 `,
       { mode: 0o755 },
     );
+    let mode = "scoped";
     const cli = (...args: string[]) =>
       spawnSync(process.execPath, ["scripts/server.mjs", ...args, "--ip", "192.0.2.1"], {
         encoding: "utf8",
-        env: { ...process.env, PATH: `${folder}:${process.env.PATH}` },
+        env: { ...process.env, HOST_MODE: mode, PATH: `${folder}:${process.env.PATH}` },
       });
     const timer = cli("auto-update", "off", "--dev");
     assert.equal(timer.status, 0, timer.stderr);
@@ -152,7 +164,48 @@ esac
     );
     assert.equal(cli("update", "--app-store").stdout.trim(), "sloppy-tanks-update app-store pull");
     assert.equal(cli("stats").stdout.trim(), "sloppy-tanks-update production stats");
+    mode = "legacy";
+    const wrong = cli("rollback", "--content", "deadbeef");
+    assert.equal(wrong.status, 1);
+    assert.match(wrong.stderr, /current root version/);
+    assert.equal(wrong.stdout, "");
+    const rollback = cli("rollback", "--content", "abcdef12");
+    assert.equal(rollback.status, 0, rollback.stderr);
+    assert.equal(rollback.stdout.trim(), "updater local sha256:previous");
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test("redeploy check distinguishes unavailable hosts from a content mismatch", () => {
+  // Keep the CLI's process.exit, mock build stamps and directory requests in a child.
+  const check = (versions: string[]) =>
+    spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `
+    import { mock } from "bun:test";
+    mock.module("./scripts/content-version.mjs", () => ({
+      protocolVersion: () => 10, contentVersion: () => "aaaaaaaa", serverBuild: () => "bbbbbbbb",
+    }));
+    globalThis.fetch = async (url) => {
+      const query = new URL(url).searchParams;
+      const versions = query.get("all") === "1" ? ${JSON.stringify(versions)} : [];
+      return Response.json({servers:versions.map(contentVersion => ({contentVersion}))});
+    };
+    await import("./scripts/check-server-redeployment.mjs");
+  `,
+      ],
+      { encoding: "utf8", env: { ...process.env, SLOPPY_SERVER_URL: "" } },
+    );
+  const absent = check([]);
+  assert.equal(absent.status, 2, absent.stderr);
+  assert.match(absent.stderr, /no running production servers/);
+  assert.doesNotMatch(absent.stdout, /Redeploy needed/);
+  const mismatch = check(["cccccccc", "dddddddd", "cccccccc"]);
+  assert.equal(mismatch.status, 1, mismatch.stderr);
+  assert.match(mismatch.stdout, /checkout .*content aaaaaaaa/);
+  assert.match(mismatch.stdout, /live .*cccccccc, dddddddd\n/);
+  assert.match(mismatch.stdout, /Redeploy needed/);
 });

@@ -159,6 +159,15 @@ Production, the App Store apps and dev can run on separate Ubuntu x64 Vultr VPSe
 or share a machine. Each environment keeps its own five versions, containers, rooms,
 deployment file, update timer, holds and rollbacks. All share the host's CPU, memory,
 Caddy and Podman image store. A host outage affects every environment on it.
+The updater serializes changes to Caddy and the image store with one host-wide
+lock. A slow dev image pull can delay a production update indefinitely. A failed
+health check can also hold the lock for 60 seconds per version, plus another
+60 seconds if the updater has to verify a restored image. Running rooms continue
+while the next update waits.
+
+The 300 MB cap applies to each container. There is no combined memory cap or
+CPU reservation for an environment. Ten listed servers plus retiring versions
+can exhaust a 1 GB host or delay production ticks under load.
 
 A machine runs the server as a container under Podman, behind Caddy in a
 container of its own, both supervised by systemd through Quadlet units. CI builds
@@ -359,8 +368,11 @@ For migration, deploy the directory Worker with `bun run directory:deploy` first
 It also accepts earlier machines' `/v/<content version>` announcements. Once the
 new provisioning files are on main, create the shared instance alongside the old ones.
 Verify both listings, versioned health checks and room connections before retiring
-the old machines when empty. The CLI supports the older machines during migration
-except for targeted rollback, which requires the updated host.
+the old machines when empty. Measure available memory and production tick times
+with simultaneous rooms before running dev load tests on the shared host.
+During migration, rollback on an older machine requires `--content` to match
+its current root version. Updated machines can roll back any running version
+with a previous image.
 
 Machines are never set up again in place: a changed `deploy/server/` file reaches a
 machine once it is on `main` and the machine is created again, by destroying it and
@@ -403,8 +415,9 @@ bun run server:status  # systemctl status for the game server and Caddy, and its
 bun run server:check-if-redeployment-required
 ```
 
-The redeploy check asks the directory for this checkout's content version. An empty
-list means a redeploy is needed. Otherwise it checks the first match through Caddy,
+The redeploy check asks the directory for this checkout's content version. If only
+other versions are available, it prints them and exits 1. If the environment has
+no servers or cannot be reached, it exits 2. It checks the first match through Caddy,
 including the environment and version in the path. `SLOPPY_SERVER_URL` overrides
 discovery with an exact server base URL, including any path. Use
 `https://<machine>/<environment>/v/<content version>/health` to inspect a retained version. A warning about the live page compares it with the checked endpoint only.
