@@ -2,8 +2,8 @@
 # A game server machine's whole setup, run as root by cloud-init at its first boot from the
 # provider's user data (deploy/server/cloud-init/), so a machine needs no SSH from a
 # developer's Mac: a change here reaches a machine when it is created again. The user data
-# writes /etc/sloppy-tanks/server.env first (SERVER_ENVIRONMENT, production, dev or
-# app-store, and DIRECTORY_URL), which the servers' units and the updater read. This fetches the other
+# writes /etc/sloppy-tanks/server.env first (one SERVER_ENVIRONMENT per environment
+# and a shared DIRECTORY_URL), which the servers' units and the updater read. This fetches the other
 # files in deploy/server/ from the repository at SLOPPY_REF (main), installs Podman, the
 # server's unit template, Caddy's Quadlet unit and the image updater, allows key-only SSH
 # and only SSH, 80 and 443 through ufw, serves the nip.io name of the machine's IPv4
@@ -46,14 +46,15 @@ install -d -m 700 /var/lib/caddy/data /var/lib/caddy/config
 # around it, with a route for each version it runs.
 echo "${ip//./-}.nip.io" >/etc/sloppy-tanks/site
 install -m 755 "$work/sloppy-tanks-update" /usr/local/bin/sloppy-tanks-update
-install -m 644 "$work/sloppy-tanks-update.service" "$work/sloppy-tanks-update.timer" \
-  /etc/systemd/system/
+for extension in service timer; do
+  install -m 644 "$work/sloppy-tanks-update.$extension" "/etc/systemd/system/sloppy-tanks-update@.$extension"
+done
 # The server's unit is a template the updater fills in for each version.
 install -m 644 "$work/sloppy-tanks.container" /etc/sloppy-tanks/
 install -m 644 "$work/caddy.container" /etc/containers/systemd/
-sloppy-tanks-update caddyfile
+mapfile -t environments < <(sed -n 's/^SERVER_ENVIRONMENT=//p' /etc/sloppy-tanks/server.env)
+sloppy-tanks-update "${environments[0]}" caddyfile
 systemctl daemon-reload
-systemctl enable --now sloppy-tanks-update.timer
 # Caddy's unit pulls its pinned image at this first start; later starts find it here.
 systemctl start caddy
 
@@ -68,6 +69,9 @@ ufw --force enable
 # created before anything was published to its tag starts production's image, which
 # auto-update replaces at the first publish. Should the registry not answer now, the rest
 # of the setup stands and auto-update starts the servers once it can read the file.
-[[ -f /var/lib/sloppy-tanks/wanted ]] || sloppy-tanks-update pull ||
-  echo "Could not pull a server image; auto-update starts one once it can read its tag" >&2
+for environment in "${environments[@]}"; do
+  systemctl enable --now "sloppy-tanks-update@$environment.timer"
+  sloppy-tanks-update "$environment" pull ||
+    echo "Could not pull $environment images; auto-update will retry" >&2
+done
 rm -rf "$work"

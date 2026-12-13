@@ -43,7 +43,7 @@ function deploymentCard(deployment, servers) {
       : "",
   });
   card.querySelector("tbody").replaceChildren(
-    ...deployment.versions.map((version, index) => {
+    ...deployment.versions.map((version) => {
       const announcing = servers.filter(
         (server) =>
           server.contentVersion === version.contentVersion &&
@@ -51,7 +51,7 @@ function deploymentCard(deployment, servers) {
       ).length;
       return fromTemplate("deployed-version", {
         release: version.release ? `v${version.release}` : "",
-        content: `${version.contentVersion.slice(0, 8)}${index === 0 ? " (root)" : ""}`,
+        content: version.contentVersion.slice(0, 8),
         build: version.serverBuild?.slice(0, 8) ?? "",
         image: version.digest.slice(0, 19),
         servers: count(announcing, "server"),

@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
-# Runs the machine's game servers: one container per content version its environment keeps,
-# each on its own loopback port behind Caddy's /v/<content version>/, and keeps their
-# pinned-image state. bootstrap.sh installs it as /usr/local/bin/sloppy-tanks-update; the
-# server:* scripts call it over SSH and sloppy-tanks-update.timer runs `auto`.
+# One server per environment and content version, reached only through
+# /<environment>/v/<content version>/. Each environment has its own auto-update
+# timer, deployment file, pins and holds. Caddy and the Podman store are shared.
 #
-#   sloppy-tanks-update pull [REF]    with no REF, follow the deployment file now: start, switch and stop
-#                                     versions without waiting for players; with REF, run
-#                                     that image as its content version's server and hold
-#   sloppy-tanks-update local IMAGE   the same for an image already loaded here (SSH deploy)
-#   sloppy-tanks-update rollback      switch the root version back to its previous image
-#   sloppy-tanks-update resume        let auto-update follow the deployment file again
-#   sloppy-tanks-update auto          the timer's check (see auto below)
-#   sloppy-tanks-update caddyfile     write Caddy's config for the versions running now
-#   sloppy-tanks-update status | stats
+# sloppy-tanks-update ENVIRONMENT COMMAND
+#   pull [REF]       apply the deployment now, or run another image and hold
+#   local IMAGE      run a local image (SSH deploy) and hold
+#   rollback CONTENT restore this version's previous image and hold
+#   resume           let auto-update follow the deployment file again
+#   auto             the timer's check
+#   caddyfile        write Caddy's config for all environments
+#   status | stats
 #
-# The machine follows its environment's deployment file (production, dev or app-store,
-# from server.env), the tag deployment-<environment> beside the server images, which
-# scripts/promote-server.mjs writes (scripts/deployment.mjs): the newest content versions
-# published to the environment, newest first, each with the digest of its server image.
+# Each environment follows deployment-<environment> (scripts/promote-server.mjs).
 # Every version listed runs: a player's app or page joins only a server of its own content
 # version, so an App Store version keeps its server after newer ones reach TestFlight, and
 # a deploy no longer restarts the rooms of the version before it.
@@ -25,8 +20,7 @@
 # A version leaves the list once newer ones push it out; its server stops once its rooms
 # are empty, or after a room's lifetime. A new image of a listed version (a server-only
 # change) replaces its server the same way. Dev switches and stops at once, without
-# looking at who plays. The root of the site serves the newest version (the scripts check
-# /health there). Anything but following the file leaves a hold that auto-update respects
+# looking at who plays. Anything but following the file leaves a hold that auto-update respects
 # until `resume` or a `pull` of the file, and on dev until the next publish.
 set -euo pipefail
 
@@ -37,17 +31,14 @@ REGISTRY=ghcr.io/vladf1/sloppy-tanks-server
 MAX_VERSIONS=5
 # Each version's server listens on a loopback port from BASE_PORT, which Caddy forwards to.
 # Servers of versions on their way out keep theirs until they stop, hence the spare ports.
-BASE_PORT=8787
+FIRST_PORT=8787
 PORTS=$((2 * MAX_VERSIONS))
-STATE=$ROOT/var/lib/sloppy-tanks
+MACHINE=$ROOT/var/lib/sloppy-tanks
 CONFIG=$ROOT/etc/sloppy-tanks
 QUADLET=$ROOT/etc/containers/systemd
 # The server's unit, with @CONTENT@, @PORT@ and @IMAGE@ for each version.
 TEMPLATE=$CONFIG/sloppy-tanks.container
 CADDYFILE=$CONFIG/caddy/Caddyfile
-# Local tags that keep the images the servers run, could roll back to or will start from
-# being pruned.
-PINNED=sloppy-tanks-pinned
 LABELS=me.fridman.sloppy-tanks
 HEALTH_TIMEOUT_SECONDS=${SLOPPY_TANKS_HEALTH_TIMEOUT:-60}
 # A server waits for its rooms to empty before it is replaced or stopped, but not forever:
@@ -57,14 +48,29 @@ MAX_WAIT_SECONDS=14400
 MANIFEST_TYPE=application/vnd.oci.image.manifest.v1+json
 
 usage() {
-  echo "usage: sloppy-tanks-update pull [REF]|local IMAGE|rollback|resume|auto|caddyfile|status|stats" >&2
+  echo "usage: sloppy-tanks-update ENVIRONMENT pull [REF]|local IMAGE|rollback CONTENT|resume|auto|caddyfile|status|stats" >&2
   exit 2
 }
+# Separate port ranges keep a stale route from reaching another environment even
+# if a Caddy reload fails. Only operate on environments this machine was given.
+environment=${1:-}
+case $environment in
+  production) BASE_PORT=$FIRST_PORT ;;
+  dev) BASE_PORT=$((FIRST_PORT + PORTS)) ;;
+  app-store) BASE_PORT=$((FIRST_PORT + 2 * PORTS)) ;;
+  *) usage ;;
+esac
+grep -qxF "SERVER_ENVIRONMENT=$environment" "$CONFIG/server.env" || {
+  echo "This machine does not serve $environment" >&2
+  exit 1
+}
+shift
 command=${1:-}
+STATE=$MACHINE/$environment
+PINNED=sloppy-tanks-pinned-$environment
+follow=$REGISTRY:deployment-$environment
 # The versions the deployment file lists: `<content> <image ID>` lines, newest first.
 wanted_file=$STATE/wanted
-# The version the site's root serves.
-root_file=$STATE/root
 hold_file=$STATE/hold
 # The deployment file's manifest digest at its latest read.
 followed_file=$STATE/followed
@@ -72,19 +78,11 @@ followed_file=$STATE/followed
 failing_file=$STATE/check-failing
 mkdir -p "$STATE/versions"
 
-# The machine's environment (server.env, which the provider's user data writes)
-# names the deployment file auto-update follows.
-environment=$(sed -n 's/^SERVER_ENVIRONMENT=//p' "$CONFIG/server.env" 2>/dev/null || true)
-follow=$REGISTRY:deployment-${environment:-production}
-
-# One change at a time. The timer skips a check while another runs.
+# Serialize changes to shared state. Timers may fire together, so skipping a
+# busy lock could starve one of them. systemd won't overlap a timer with itself.
 mkdir -p "$ROOT/run/lock"
 exec 9>"$ROOT/run/lock/sloppy-tanks-update.lock"
-if [[ $command == auto ]]; then
-  flock --nonblock 9 || exit 0
-else
-  flock 9
-fi
+flock 9
 
 # Each version's state lives in versions/<content>/: image and previous (pinned image IDs),
 # port, pending (`<image> <since>`), failed and retiring (`<since>`).
@@ -100,7 +98,7 @@ image_id() {
 describe() {
   echo "${1:0:19} (v$(label "$1" $LABELS.release), server build $(label "$1" $LABELS.server-build), content $(label "$1" $LABELS.content-version), commit $(label "$1" org.opencontainers.image.revision))"
 }
-unit() { echo "sloppy-tanks-$1"; }
+unit() { echo "sloppy-tanks-$environment-$1"; }
 port_of() { read_file "$(version_dir "$1")/port"; }
 # The versions with a server here, from their state directories.
 running() {
@@ -136,7 +134,7 @@ free_port() {
 }
 
 # Writes the version's Quadlet unit for IMAGE from the template, and its settings: the
-# machine's server.env, with the directory's /v/<content version>/servers as where it
+# machine's server.env, with just this environment and the path under which it
 # announces, so the directory lists it at that path on this machine. Server builds from
 # before machines ran several versions know nothing of paths, but take their
 # DIRECTORY_URL as given. systemd sees the unit only after regenerating its units.
@@ -146,10 +144,12 @@ write_unit() {
   settings=$(version_dir "$content")/server.env
   directory=$(sed -n 's/^DIRECTORY_URL=//p' "$CONFIG/server.env" 2>/dev/null || true)
   {
-    grep -v '^DIRECTORY_URL=' "$CONFIG/server.env" 2>/dev/null || true
-    if [[ -n $directory ]]; then echo "DIRECTORY_URL=${directory%/}/v/$content"; fi
+    echo "SERVER_ENVIRONMENT=$environment"
+    grep -Ev '^(SERVER_ENVIRONMENT|DIRECTORY_URL)=' "$CONFIG/server.env" 2>/dev/null || true
+    if [[ -n $directory ]]; then echo "DIRECTORY_URL=${directory%/}/$environment/v/$content"; fi
   } >"$settings"
-  sed -e "s/@CONTENT@/$content/g" -e "s/@PORT@/$port/g" -e "s/@IMAGE@/$image/g" \
+  sed -e "s/@ENVIRONMENT@/$environment/g" -e "s/@CONTENT@/$content/g" \
+    -e "s/@PORT@/$port/g" -e "s/@IMAGE@/$image/g" \
     -e "s|@SETTINGS@|$settings|g" "$TEMPLATE" >"$QUADLET/$(unit "$content").container.new"
   mv -f "$QUADLET/$(unit "$content").container.new" "$QUADLET/$(unit "$content").container"
   systemctl daemon-reload
@@ -246,7 +246,7 @@ switch_version() {
 }
 
 # Runs IMAGE as its content version's server now (an SSH deploy or a pulled tag),
-# switching the one running or starting one, and serves it at the root. A version started
+# switching the one running or starting one. A version started
 # this way that the tag does not list is an override: the next override replaces it, so
 # repeated deploys of unlisted versions do not pile up.
 run_now() {
@@ -259,7 +259,6 @@ run_now() {
     start_version "$content" "$image"
     touch "$(version_dir "$content")/override"
   fi
-  write_file "$root_file" "$content"
   for other in $(running); do
     if [[ $other != "$content" && -f $(version_dir "$other")/override ]] && ! is_wanted "$other"; then
       stop_version "$other"
@@ -278,23 +277,11 @@ stop_version() {
   rm -rf "$(version_dir "$content")"
 }
 
-# Caddy's config: each running version under /v/<content version>/ (with the prefix
-# stripped, so its server sees the paths it serves at a root), and the root version at
-# the root. The nip.io name of the machine's address is in site (bootstrap.sh). Caddy
-# reloads only when the config changed.
+# Use the full running set, including held and retiring versions in other
+# environments. Unknown paths must never fall through to a game server.
 write_caddyfile() {
-  local site root content new
+  local site dir new role content
   site=$(cat "$CONFIG/site")
-  root=$(read_file "$root_file")
-  if [[ -z $root || ! -f $(version_dir "$root")/image ]]; then
-    root=""
-    for content in $(wanted) $(running); do
-      if [[ -f $(version_dir "$content")/image ]]; then
-        root=$content
-        break
-      fi
-    done
-  fi
   # X-Client-Port (with X-Forwarded-For) names the player's end of Caddy's socket to the
   # server, which reads its TCP round trip and retransmissions from it. A reload unloads the
   # old config, whose WebSockets Caddy would close at once: the delay keeps every match
@@ -305,18 +292,16 @@ write_caddyfile() {
   new=$(
     echo "# Written by sloppy-tanks-update for the servers running now."
     echo "$site {"
-    for content in $(running | sort); do
-      printf '\thandle_path /v/%s* {\n' "$content"
-      proxy "$(port_of "$content")"
+    for dir in "$MACHINE"/*/versions/*; do
+      [[ -f $dir/image ]] || continue
+      role=${dir#"$MACHINE"/}
+      role=${role%%/*}
+      content=${dir##*/}
+      printf '\thandle_path /%s/v/%s/* {\n' "$role" "$content"
+      proxy "$(read_file "$dir/port")"
       printf '\t}\n'
     done
-    printf '\thandle {\n'
-    if [[ -n $root ]]; then
-      proxy "$(port_of "$root")"
-    else
-      printf '\t\trespond "No game server runs here yet" 503\n'
-    fi
-    printf '\t}\n}\n'
+    printf '\thandle {\n\t\trespond 404\n\t}\n}\n'
   )
   if [[ $new == "$(read_file "$CADDYFILE")" ]]; then return 0; fi
   mkdir -p "$(dirname "$CADDYFILE")"
@@ -330,20 +315,20 @@ write_caddyfile() {
     echo "Caddy did not reload its config; trying again at the next check" >&2
     return 1
   fi
-  echo "Caddy routes /v/ to $(running | wc -l | tr -d ' ') versions, the root to ${root:-none}"
+  echo "Caddy routes updated"
 }
 
 # Untags the server images no version runs, could roll back to or is listed to start,
 # then prunes what is left untagged (Caddy's image stays tagged). Podman lists every name
 # of a matching image, so only the registry's tags are considered.
 remove_old_images() {
-  local keep ref id content
+  local keep ref id file
   keep=$(
-    for content in $(running); do
-      read_file "$(version_dir "$content")/image"
-      read_file "$(version_dir "$content")/previous"
+    for file in "$MACHINE"/*/versions/*/{image,previous} "$MACHINE"/*/wanted; do
+      [[ -f $file ]] || continue
+      # wanted has content and image ID, the other files only the image ID.
+      awk '{print $NF}' "$file"
     done
-    [[ -f $wanted_file ]] && cut -d' ' -f2 "$wanted_file"
   )
   podman image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' "$REGISTRY" |
     while read -r ref id; do
@@ -492,8 +477,6 @@ reconcile() {
       changed=1
     fi
   done
-  content=$(wanted | head -n 1)
-  if [[ -n $content && -f $(version_dir "$content")/image ]]; then write_file "$root_file" "$content"; fi
   write_caddyfile || failed=1
   if ((changed)); then remove_old_images; fi
   return "$failed"
@@ -531,11 +514,10 @@ auto() {
 }
 
 status() {
-  local content dir root
-  root=$(read_file "$root_file")
+  local content dir
   for content in $(running); do
     dir=$(version_dir "$content")
-    echo "version:  $content on port $(port_of "$content")$([[ $content == "$root" ]] && echo ", at the root")$(is_wanted "$content" || echo ", no longer listed")"
+    echo "version:  $content on port $(port_of "$content")$(is_wanted "$content" || echo ", no longer listed")"
     echo "  service:  $(unit "$content") ($(systemctl is-active "$(unit "$content")" || true))"
     echo "  running:  $(describe "$(read_file "$dir/image")")"
     if [[ -f $dir/previous ]]; then echo "  previous: $(describe "$(read_file "$dir/previous")")"; fi
@@ -553,7 +535,7 @@ status() {
     fi
   done
   if [[ -f $hold_file ]]; then echo "hold:     $(cat "$hold_file")"; fi
-  echo "auto:     $(systemctl is-enabled sloppy-tanks-update.timer 2>/dev/null || true), following $follow"
+  echo "auto:     $(systemctl is-enabled "sloppy-tanks-update@$environment.timer" 2>/dev/null || true), following $follow"
   if [[ -f $failing_file ]]; then
     echo "registry: no answer for $follow since $(date -u -r "$failing_file" +%FT%TZ)"
   fi
@@ -600,10 +582,11 @@ case $command in
     hold "SSH deploy" "$new"
     ;;
   rollback)
-    content=$(read_file "$root_file")
-    previous=$(read_file "$(version_dir "${content:-none}")/previous")
+    content=${2:-}
+    check_content "$content"
+    previous=$(read_file "$(version_dir "$content")/previous")
     [[ -n $previous ]] || {
-      echo "No previous image for the root version" >&2
+      echo "No previous image for $environment/$content" >&2
       exit 1
     }
     switch_version "$content" "$previous"

@@ -1,11 +1,15 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { deploymentTag } from "../scripts/deployment.mjs";
 import {
   addVersion,
   DIRECTORY_URL,
   KEPT_VERSIONS,
+  healthUrl,
   machineAddress,
   option,
   SERVER_IMAGE,
@@ -17,8 +21,12 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf
 test("a machine is reached over SSH at its address and checked through its nip.io name", () => {
   const server = serverMachine("dev", "45.63.56.58");
   assert.equal(server.site, "45-63-56-58.nip.io");
-  assert.equal(server.url, "wss://45-63-56-58.nip.io");
-  assert.equal(server.checkUrl, "https://45-63-56-58.nip.io");
+  const version = server.versionUrl("abcdef12");
+  assert.equal(version, "wss://45-63-56-58.nip.io/dev/v/abcdef12");
+  assert.equal(healthUrl(version).href, "https://45-63-56-58.nip.io/dev/v/abcdef12/health");
+  assert.equal(healthUrl("ws://127.0.0.1:8787/").href, "http://127.0.0.1:8787/health");
+  const old = serverMachine("dev", server.ip, true);
+  assert.equal(old.versionUrl("abcdef12"), "wss://45-63-56-58.nip.io/v/abcdef12");
   assert.equal(server.ssh, "root@45.63.56.58");
   assert.throws(() => serverMachine("dev", "45-63-56-58.nip.io"), /Not an IPv4 address/);
 });
@@ -47,7 +55,7 @@ test("the production build, the traffic bots, the pilots and the startup scripts
     read("../crates/pilot/src/command_line.rs").match(/DEFAULT_DIRECTORY: &str = "([^"]+)"/)?.[1],
     DIRECTORY_URL,
   );
-  for (const name of ["production", "dev", "app-store"]) {
+  for (const name of ["production", "dev", "app-store", "shared"]) {
     assert.equal(
       read(`../deploy/server/cloud-init/${name}.yaml`).match(/DIRECTORY_URL=(\S+)/)?.[1],
       DIRECTORY_URL,
@@ -70,7 +78,7 @@ test("the machines run the versions the promote script lists, as many as it keep
   const updater = read("../deploy/server/sloppy-tanks-update");
   assert.equal(Number(updater.match(/^MAX_VERSIONS=(\d+)$/m)?.[1]), KEPT_VERSIONS);
   // Every environment follows its deployment file, which only the promote script writes.
-  assert.match(updater, /^follow=\$REGISTRY:deployment-\$\{environment:-production\}$/m);
+  assert.ok(updater.includes("follow=$REGISTRY:deployment-$environment"));
   assert.equal(deploymentTag("production"), "deployment-production");
   assert.ok(read("../.github/workflows/deploy.yml").includes("promote-server.mjs production "));
   assert.ok(read("../.github/workflows/desktop.yml").includes("promote-server.mjs app-store "));
@@ -94,16 +102,57 @@ test("a promotion puts the new version first, replaces an older image of it and 
 });
 
 test("a machine is listed once whatever versions it runs", () => {
-  assert.equal(machineAddress("wss://45-63-56-58.nip.io"), "45.63.56.58");
+  assert.equal(machineAddress("wss://45-63-56-58.nip.io", "production"), "45.63.56.58");
   assert.equal(
-    machineAddress("wss://45-63-56-58.nip.io/v/2d68366184e7ee8bd34ef6d9"),
+    machineAddress("wss://45-63-56-58.nip.io/v/2d68366184e7ee8bd34ef6d9", "production"),
     "45.63.56.58",
   );
+  for (const role of ["production", "dev", "app-store"]) {
+    const url = serverMachine(role, "45.63.56.58").versionUrl("abcdef12");
+    assert.equal(machineAddress(url, role), "45.63.56.58");
+    assert.throws(() => machineAddress(url, role === "dev" ? "production" : "dev"));
+  }
   for (const url of [
+    "wss://45-63-56-58.nip.io/dev",
+    "wss://45-63-56-58.nip.io/dev/v/abcdef12/health",
     "ws://45-63-56-58.nip.io",
     "wss://example.com",
     "wss://45-63-56-58.nip.io/x",
   ]) {
-    assert.throws(() => machineAddress(url), /Not a game server address/, url);
+    assert.throws(() => machineAddress(url, "dev"), /Not a game server address/, url);
+  }
+});
+
+test("a shared host scopes SSH operations to the selected environment", () => {
+  const folder = mkdtempSync(join(tmpdir(), "sloppy-ssh-"));
+  try {
+    writeFileSync(
+      join(folder, "ssh"),
+      `#!/bin/bash
+case \${@: -1} in
+  grep*) echo scoped ;;
+  *) echo "\${@: -1}" ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    const cli = (...args: string[]) =>
+      spawnSync(process.execPath, ["scripts/server.mjs", ...args, "--ip", "192.0.2.1"], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${folder}:${process.env.PATH}` },
+      });
+    const timer = cli("auto-update", "off", "--dev");
+    assert.equal(timer.status, 0, timer.stderr);
+    assert.match(timer.stdout, /disable --now sloppy-tanks-update@dev\.timer/);
+    assert.match(timer.stdout, /sloppy-tanks-update dev status/);
+    assert.equal(cli("rollback", "--dev").status, 1);
+    assert.equal(
+      cli("rollback", "--dev", "--content", "abcdef12").stdout.trim(),
+      "sloppy-tanks-update dev rollback abcdef12",
+    );
+    assert.equal(cli("update", "--app-store").stdout.trim(), "sloppy-tanks-update app-store pull");
+    assert.equal(cli("stats").stdout.trim(), "sloppy-tanks-update production stats");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });

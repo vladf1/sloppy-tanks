@@ -1,9 +1,9 @@
 [Unit]
-Description=Follow the environment's server image tag (auto-update)
+Description=Follow %i's server image tag (auto-update)
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/sloppy-tanks-update auto
+ExecStart=/usr/local/bin/sloppy-tanks-update %i auto
 # Everything the updater prints is logged at notice, and nothing below it, which drops
 # systemd's own start and finish lines for every check (one every 10 seconds), so
 # `server:status` shows the checks that said something.

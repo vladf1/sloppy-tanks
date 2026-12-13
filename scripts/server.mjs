@@ -1,20 +1,28 @@
 import { spawn, spawnSync } from "node:child_process";
 import { contentVersion, serverBuild } from "./content-version.mjs";
-import { environment, gameServers, option, SERVER_IMAGE, SSH_OPTIONS } from "./servers.mjs";
+import {
+  environment,
+  gameServers,
+  healthUrl,
+  option,
+  SERVER_IMAGE,
+  serverMachine,
+  SSH_OPTIONS,
+} from "./servers.mjs";
 
 /** Operate the game server machines, one after another and over SSH except for
  * `publish`: the ones the server directory lists for production, or with `--dev` for the
  * dev site, with `--app-store` for the App Store apps', or with `--ip ADDRESS` that
  * machine, listed or not. See crates/server/README.md.
  *
- *   publish --dev            build the image here and add it to :dev, whose versions the dev
+ *   publish --dev            build the image here and add it to deployment-dev, whose versions the dev
  *                            machines run; wait until each serves it
  *   update [--image TAG]     follow the deployment file now (start, switch and stop versions
  *                            without waiting for players), or run another image CI published
  *                            and hold
  *   deploy [--force]         build the image here, copy it over SSH and run it (the SSH
  *                            fallback; for production only from a clean origin/main)
- *   rollback                 switch the newest version back to its previous image
+ *   rollback --content HEX   switch this version back to its previous image
  *   auto-update on|off|resume
  *   status | logs | stats
  *
@@ -33,6 +41,10 @@ const USAGE =
  * stops the command rather than widening it to every machine. */
 const ip = commandOption("--ip");
 const imageArgument = commandOption("--image");
+const rollbackContent = commandOption("--content");
+if (command === "rollback" && !/^[0-9a-f]{8,64}$/.test(rollbackContent ?? "")) {
+  throw new Error("rollback needs --content <content version> (see server:status)");
+}
 /** What a publish pushed, for every machine to serve. It pushes before looking for
  * machines: one still booting is not listed yet, and starts it by itself. */
 const published = command === "publish" ? await publish() : undefined;
@@ -64,10 +76,12 @@ function commandOption(name) {
 /** The server's /health through Caddy, by the name that always reaches this machine.
  * Always an object: a restarting machine can answer `null`, which the waits treat as
  * not ready yet. */
-let health;
-const readHealth = () =>
+const readHealth = (health) =>
   fetch(health, { cache: "no-store", signal: AbortSignal.timeout(10_000) })
-    .then((response) => response.json())
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    })
     .then((body) =>
       body !== null && typeof body === "object"
         ? body
@@ -75,15 +89,23 @@ const readHealth = () =>
     )
     .catch((error) => ({ error: error.cause?.message ?? error.message }));
 
-/** Waits until /health passes `expected`, through Caddy as players reach it. A new
+/** Waits for the expected version and build, through Caddy as players reach it. A new
  * machine's certificate arrives within a minute of Caddy's first start. */
-async function waitForHealth(expected, describe, timeout = HEALTH_TIMEOUT_MS) {
+async function waitForHealth(version, build, timeout = HEALTH_TIMEOUT_MS) {
+  const url = server.versionUrl(version);
+  const health = healthUrl(url);
+  console.log(`Waiting for ${health}`);
   const deadline = Date.now() + timeout;
   for (;;) {
-    const status = await readHealth();
-    if (expected(status)) return status;
+    const status = await readHealth(health);
+    if (status.contentVersion === version && status.serverBuild === build) {
+      console.log(`The ${role} server is live at ${url}`);
+      return;
+    }
     if (Date.now() > deadline)
-      throw new Error(`${health} reports ${JSON.stringify(status)}; expected ${describe}`);
+      throw new Error(
+        `${health} reports ${JSON.stringify(status)}; expected content ${version}, build ${build}`,
+      );
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
 }
@@ -108,7 +130,7 @@ function loadImageOnServer(image) {
 }
 
 /** Builds the server image from this checkout and switches the machine to it. */
-async function deploy() {
+async function deploy(updater) {
   // App Store machines run the versions the Apps workflow uploaded to TestFlight, which a
   // checkout's build would replace with another.
   if (role === "app-store" && !process.argv.includes("--force")) {
@@ -142,22 +164,16 @@ async function deploy() {
   await loadImageOnServer(image);
   // Restarts that version's server, ending its live rooms (clients get room-reset from the
   // graceful shutdown), or starts one, and rolls back if the new image does not report
-  // healthy. The site's root then serves it.
-  ssh(`sloppy-tanks-update local ${image}`);
-  // The build, not only the content version, so a server-only change cannot pass against
-  // the previous process.
-  await waitForHealth(
-    (status) => status.contentVersion === version && status.serverBuild === build,
-    `content ${version}, build ${build}`,
-  );
-  console.log(`The ${server.role} server is live at ${server.url}`);
+  // healthy.
+  ssh(`${updater} local ${image}`);
+  await waitForHealth(version, build);
 }
 
 /** Builds the server image from this checkout and pushes it as dev-<server build> (unless
  * the registry already holds an image of that server build), then adds it to the versions
- * :dev lists (scripts/promote-server.mjs). The dev machines check :dev every 10 seconds and
+ * deployment-dev lists (scripts/promote-server.mjs). The dev machines check deployment-dev every 10 seconds and
  * start it by themselves, so publishing needs registry access but no SSH. Returns what
- * their /health reports once they serve it at their root. */
+ * their /health reports at its versioned path. */
 async function publish() {
   if (!dev) {
     console.error("publish is for the dev servers (--dev); production runs CI's images.");
@@ -165,7 +181,7 @@ async function publish() {
   }
   const version = await contentVersion();
   const build = await serverBuild();
-  console.log(`Publishing the dev server (content ${version}, build ${build}) to :dev`);
+  console.log(`Publishing the dev server (content ${version}, build ${build}) to deployment-dev`);
   const result = spawnSync(
     process.execPath,
     ["scripts/build-server-image.mjs", "--registry", SERVER_IMAGE, "--push", "--dev"],
@@ -214,55 +230,52 @@ function imageOption() {
     : `${SERVER_IMAGE}:${imageArgument}`;
 }
 
-async function printHealth() {
-  console.log(`${health}: ${JSON.stringify(await readHealth())}`);
-}
-
+// Existing single-environment hosts keep their installed updater until replaced.
+// Check the actual configuration even for --ip before loading or changing anything.
 for (server of servers) {
-  health = new URL("/health", server.checkUrl);
-  await runCommand();
-}
+  if (command === "publish") {
+    await waitForHealth(published.version, published.build);
+    continue;
+  }
+  const mode = ssh(
+    `grep -qxF 'SERVER_ENVIRONMENT=${role}' /etc/sloppy-tanks/server.env || { echo 'This machine does not serve ${role}' >&2; exit 1; }; ` +
+      "if test -f /etc/systemd/system/sloppy-tanks-update@.timer; then echo scoped; else echo legacy; fi",
+    { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" },
+  ).stdout.trim();
+  const legacy = mode === "legacy";
+  if (!legacy && mode !== "scoped") throw new Error("Unknown server configuration");
+  server = serverMachine(role, server.ip, legacy);
+  const updater = legacy ? "sloppy-tanks-update" : `sloppy-tanks-update ${role}`;
+  const timerUnit = legacy ? "sloppy-tanks-update" : `sloppy-tanks-update@${role}`;
+  const logUnits = legacy
+    ? "'sloppy-tanks-*'"
+    : `'sloppy-tanks-${role}-*.service' -u ${timerUnit}.service`;
 
-async function runCommand() {
   switch (command) {
-    case "publish": {
-      const { version, build } = published;
-      console.log(`Waiting for ${health.origin}, which checks :dev every 10 seconds`);
-      // The newest version listed is the one the site's root serves.
-      await waitForHealth(
-        (status) => status.contentVersion === version && status.serverBuild === build,
-        `content ${version}, build ${build} (bun run server:status --dev shows why not)`,
-      );
-      console.log(`The dev server is live at ${server.url}`);
-      break;
-    }
     case "update":
-      ssh(`sloppy-tanks-update pull ${imageOption()}`);
-      await printHealth();
+      ssh(`${updater} pull ${imageOption()}`);
       break;
     case "deploy":
-      await deploy();
+      await deploy(updater);
       break;
     case "rollback":
-      ssh("sloppy-tanks-update rollback");
-      await printHealth();
+      if (legacy) throw new Error("This host needs the version-aware updater before rolling back");
+      ssh(`${updater} rollback ${rollbackContent}`);
       break;
     case "auto-update":
-      // A machine created again starts with auto-update on (bootstrap.sh).
-      if (argument === "on") ssh("systemctl enable --now sloppy-tanks-update.timer");
-      else if (argument === "off") ssh("systemctl disable --now sloppy-tanks-update.timer");
-      else if (argument === "resume") ssh("sloppy-tanks-update resume");
+      if (argument === "on") ssh(`systemctl enable --now ${timerUnit}.timer`);
+      else if (argument === "off") ssh(`systemctl disable --now ${timerUnit}.timer`);
+      else if (argument === "resume") ssh(`${updater} resume`);
       else {
         console.error("Usage: bun run server:auto-update on|off|resume [--dev|--app-store]");
         process.exit(1);
       }
-      ssh("sloppy-tanks-update status");
+      ssh(`${updater} status`);
       break;
     case "status":
-      // Each version's server and image state, and auto-update's latest checks.
       ssh(
-        "systemctl status caddy --no-pager; sloppy-tanks-update status && " +
-          "journalctl -u sloppy-tanks-update -n 5 --no-pager --output cat",
+        `systemctl status caddy --no-pager; ${updater} status && ` +
+          `journalctl -u ${timerUnit}.service -n 5 --no-pager --output cat`,
       );
       break;
     case "logs":
@@ -270,13 +283,11 @@ async function runCommand() {
         ...SSH_OPTIONS,
         "-t",
         server.ssh,
-        // Every version's server, and the updater starting and stopping them.
-        "journalctl -u 'sloppy-tanks-*' -f -n 50 --output cat",
+        `journalctl -u ${logUnits} -f -n 50 --output cat`,
       ]);
       break;
     case "stats":
-      // Each version's /stats on its loopback port.
-      ssh("sloppy-tanks-update stats");
+      ssh(`${updater} stats`);
       break;
     default:
       console.error(USAGE);

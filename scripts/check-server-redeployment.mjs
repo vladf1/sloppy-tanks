@@ -1,5 +1,5 @@
 import { contentVersion, protocolVersion, serverBuild } from "./content-version.mjs";
-import { gameServers } from "./servers.mjs";
+import { healthUrl, listedServers, machineAddress } from "./servers.mjs";
 
 /** Does this checkout need a server redeploy? Compares what its builds would stamp
  * with what the live server reports: the protocol and content version decide whether
@@ -8,16 +8,14 @@ import { gameServers } from "./servers.mjs";
  * Exit 0: nothing to deploy; 1: redeploy needed; 2: the server did not answer.
  * It also reports whether the live page that uses this server can join it; a page that
  * cannot is a warning, since the page deploy may simply not have caught up yet.
- * It checks the first server the directory lists for production, or with `--dev` for the
+ * It checks the first server listed for this content in production, or with `--dev` for the
  * dev site; SLOPPY_SERVER_URL checks another server,
  * such as a local one, and SLOPPY_PAGE_URL the page beside it. */
 const HEALTH_TIMEOUT_MS = 10_000;
 const PRODUCTION_PAGE_URL = "https://sloppytanks.com/";
 const DEV_PAGE_URL = "https://dev.sloppytanks.com/";
 const dev = process.argv.includes("--dev");
-// The address players use, as they reach it.
-const endpoint =
-  process.env.SLOPPY_SERVER_URL ?? (await gameServers(dev ? "dev" : "production"))[0].url;
+const role = dev ? "dev" : "production";
 const pageUrl =
   process.env.SLOPPY_PAGE_URL ??
   (process.env.SLOPPY_SERVER_URL ? undefined : dev ? DEV_PAGE_URL : PRODUCTION_PAGE_URL);
@@ -31,17 +29,26 @@ async function readHealth(url) {
   return response.json();
 }
 
-const health = new URL("/health", endpoint.replace(/^ws/, "http"));
 const local = {
   protocol: await protocolVersion(),
   contentVersion: await contentVersion(),
   serverBuild: await serverBuild(),
 };
 let live;
+let endpoint = process.env.SLOPPY_SERVER_URL;
 try {
-  live = await readHealth(health);
+  if (!endpoint) {
+    const servers = await listedServers(role, local.contentVersion);
+    if (!servers.length) {
+      console.log(`Redeploy needed: no ${role} server lists content ${local.contentVersion}.`);
+      process.exit(1);
+    }
+    endpoint = servers[0].url;
+    machineAddress(endpoint, role);
+  }
+  live = await readHealth(healthUrl(endpoint));
 } catch (error) {
-  console.error(`Could not read ${health}: ${error.message}`);
+  console.error(`Could not check ${endpoint ?? role}: ${error.message}`);
   process.exit(2);
 }
 const describe = (side) =>

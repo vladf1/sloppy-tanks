@@ -79,47 +79,62 @@ export function option(args, name) {
   return value;
 }
 
-/** The machines the directory lists for `role`, an environment, each once however many
- * versions it runs; with `ip`, that one machine, listed or not (one whose server is down,
- * or still booting). Listing none is an error unless `noneListed` allows it. */
-export async function gameServers(role, ip, noneListed = false) {
-  if (ip) return [serverMachine(role, ip)];
-  const list = `${DIRECTORY_URL}/servers?environment=${role}`;
+/** Ask for all versions when finding machines (the unfiltered client list is
+ * capped), or just the ones the checkout could join when checking a build. */
+export async function listedServers(role, contentVersion) {
+  const list = new URL("/servers", DIRECTORY_URL);
+  list.searchParams.set("environment", role);
+  if (contentVersion) list.searchParams.set("contentVersion", contentVersion);
+  else list.searchParams.set("all", "1");
   const response = await fetch(list, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`${list} answered ${response.status}`);
   const { servers } = await response.json();
-  if (!servers.length && !noneListed) {
-    throw new Error(`${list} lists no running server; name a machine with --ip`);
+  return servers;
+}
+
+/** One SSH destination per machine even when it runs several versions.
+ * --ip can still reach a machine that has not announced yet. */
+export async function gameServers(role, ip, publishing = false) {
+  // Publishing uses no SSH. Learn the route from the listing even for --ip,
+  // since older dev hosts still serve /v/<version> until they are replaced.
+  if (ip && !publishing) return [serverMachine(role, ip)];
+  const machines = new Map();
+  for (const { url } of await listedServers(role)) {
+    const address = machineAddress(url, role);
+    machines.set(address, serverMachine(role, address, !url.includes(`/${role}/v/`)));
   }
-  return [...new Set(servers.map(({ url }) => machineAddress(url)))].map((address) =>
-    serverMachine(role, address),
+  if (ip) return [machines.get(ip) ?? serverMachine(role, ip)];
+  if (!machines.size && !publishing) {
+    throw new Error(`The directory lists no running ${role} server; name a machine with --ip`);
+  }
+  return [...machines.values()];
+}
+
+/** Accept the older single-environment machines during rollout too. */
+export function machineAddress(url, role) {
+  const match = url.match(
+    /^wss:\/\/(\d+-\d+-\d+-\d+)\.nip\.io(?:(?:\/(production|dev|app-store))?\/v\/[0-9a-f]{8,64})?$/,
   );
+  if (!match || (match[2] && match[2] !== role))
+    throw new Error(`Not a game server address: ${url}`);
+  const ip = match[1].replaceAll("-", ".");
+  if (isIP(ip) !== 4) throw new Error(`Not an IPv4 address: ${ip}`);
+  return ip;
 }
 
-/** The IPv4 address of the machine a listed server runs on: one entry per content version
- * it runs (`wss://1-2-3-4.nip.io/v/<content version>`), or one at its root. */
-export function machineAddress(url) {
-  const match = url.match(/^wss:\/\/(\d+-\d+-\d+-\d+)\.nip\.io(?:\/v\/[0-9a-f]+)?$/);
-  if (!match) throw new Error(`Not a game server address: ${url}`);
-  return match[1].replaceAll("-", ".");
+/** Preserve the whole path, including any environment and version. */
+export function healthUrl(url) {
+  return new URL(`${url.replace(/^ws/, "http").replace(/\/$/, "")}/health`);
 }
 
-/** How the scripts reach the machine at `ip` and what it serves. */
-export function serverMachine(role, ip) {
+export function serverMachine(role, ip, legacy = false) {
   if (isIP(ip) !== 4) throw new Error(`Not an IPv4 address: ${ip}`);
   const site = `${ip.replaceAll(".", "-")}.nip.io`;
   return {
     role,
-    /** The machine's public IPv4 address. */
     ip,
-    /** SSH destination. */
-    ssh: `root@${ip}`,
-    /** The name Caddy serves and obtains a certificate for. */
     site,
-    /** The machine's root, where Caddy serves its newest version (players reach each
-     * version under `/v/<content version>`). */
-    url: `wss://${site}`,
-    /** Where the scripts check the newest version through Caddy. */
-    checkUrl: `https://${site}`,
+    ssh: `root@${ip}`,
+    versionUrl: (content) => `wss://${site}${legacy ? "" : "/" + role}/v/${content}`,
   };
 }

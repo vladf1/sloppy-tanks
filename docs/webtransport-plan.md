@@ -73,11 +73,11 @@ browser ──QUIC, UDP 443──> wt-bridge ──loopback WebSocket──> slo
 browser ──TLS, TCP 443───> Caddy ─────loopback WebSocket──> sloppy-server (fallback, bots)
 ```
 
-The game server keeps listening only on loopback. Machines now run several content versions, each on its own port. The bridge must resolve the same `/v/<content version>/` routes as Caddy, strip that prefix on the upstream request and refresh its port map as versions start or stop. The unversioned route selects the newest version.
+The game server keeps listening only on loopback. Machines now run several content versions, each on its own port. The bridge must resolve the same `/<environment>/v/<content version>/` routes as Caddy, strip that prefix on the upstream request and refresh its port map as versions start or stop. Unversioned paths have no upstream.
 
 ### The bridge
 
-- Accepts sessions at `https://<nip.io name>/v/<content version>/room/CODE` on UDP 443. For each, it opens `ws://127.0.0.1:<port>/room/CODE` with the subprotocol `sloppy-bridge.1` and the player's address and port in `X-Forwarded-For` and `X-Client-Port`, as Caddy does, so the server's per-IP limits apply unchanged.
+- Accepts sessions at `https://<nip.io name>/<environment>/v/<content version>/room/CODE` on UDP 443. For each, it opens `ws://127.0.0.1:<port>/room/CODE` with the subprotocol `sloppy-bridge.1` and the player's address and port in `X-Forwarded-For` and `X-Client-Port`, as Caddy does, so the server's per-IP limits apply unchanged.
 - Sets `TCP_NODELAY` on its loopback socket (the server already sets it on the sockets it accepts), so small datagram messages never wait on Nagle's algorithm and delayed acknowledgements.
 - Reads the loopback socket without pausing: datagrams go out at once, and reliable messages wait in a bounded queue per session, so a slow client's stream never holds up its datagrams. The server's 2 MB slow-reader limit cannot trip through the bridge, which drains loopback quickly, so the bridge enforces it and closes with 4002.
 - Drops a datagram that is larger than the session's `maxDatagramSize` or that QUIC cannot send now; it never queues stale datagrams. quinn's datagram send buffer stays small.
