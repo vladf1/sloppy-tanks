@@ -77,12 +77,19 @@ local function checkOpening(size, solo)
 	assert(not viewport:FindFirstChild("RoundVote"), "full vote built before setup")
 	local model = start.Display.Turntable.WorldModel:FindFirstChildOfClass("Model")
 	assert(model and model.Name == (if solo then "Scout1" else "Balanced1"), "missing 3D tank")
-	assert(start.Difficulty.Visible == solo, "wrong difficulty visibility")
+	assert(start.Difficulty.Visible == solo and start.TeamRules.Visible ~= solo, "wrong mode row")
+	local row = if solo then start.Difficulty else start.TeamRules
+	for _, label in row:GetDescendants() do
+		if label:IsA("TextLabel") then
+			assert(label.TextFits, `clipped {label.Text} at {size}`)
+		end
+	end
 	assert(
 		start.CAMERA:FindFirstChild(if solo then "CockpitPreview" else "ClassicPreview", true),
 		"wrong camera"
 	)
-	local buttons = {}
+	local buttons, bounds =
+		{}, { ModeRow = Rect.new(row.AbsolutePosition, row.AbsolutePosition + row.AbsoluteSize) }
 	for _, name in
 		{
 			"PLAY",
@@ -99,9 +106,8 @@ local function checkOpening(size, solo)
 	do
 		local button = start[name]
 		local pos, extent = button.AbsolutePosition, button.AbsoluteSize
-		local minHeight = if solo and (name == "TEAM BATTLE" or name == "SOLO ASSAULT")
-			then 39
-			else 43.5
+		bounds[name] = Rect.new(pos, pos + extent)
+		local minHeight = 43.5
 		assert(extent.Y >= minHeight, `small {name} at {size} ({extent.Y})`)
 		for _, other in buttons do
 			local delta = pos - other.AbsolutePosition
@@ -129,6 +135,7 @@ local function checkOpening(size, solo)
 	assert(full:GetAttribute("Countdown") == "0:11", "shared timer missing")
 	check(full, full["LET’S GO!"], size)
 	full:Destroy()
+	return bounds
 end
 
 -- Use a separate picker so the player's active selection stays untouched.
@@ -149,8 +156,11 @@ local ok, problem = pcall(function()
 		viewport.Size = UDim2.fromOffset(size.X, size.Y)
 		picker.open("Scout", 1, nil)
 		task.wait()
-		checkOpening(size, false)
-		checkOpening(size, true)
+		local teamBounds = checkOpening(size, false)
+		local soloBounds = checkOpening(size, true)
+		for name, rect in teamBounds do
+			assert(soloBounds[name] == rect, `{name} moves or resizes between modes at {size}`)
+		end
 		check(viewport.Garage.PickTank, viewport.Garage.PickTank["SELECT TANK"], size)
 		picker.open("Scout", 1, { mapId = "Village", difficulty = "Normal", camera = "Cockpit" })
 		task.wait()
@@ -166,4 +176,4 @@ end)
 picker.close()
 viewport:Destroy()
 assert(ok, problem)
-return "Play, shared ballot, Next Tank and Solo camera options fit all six viewports"
+return "Stable hangar controls in both modes, shared ballot, Next Tank and Solo setup fit all six viewports"

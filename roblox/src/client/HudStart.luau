@@ -216,23 +216,28 @@ function HudStart.build(
 
 	local x, y, width, gap =
 		if tall then 0 else 630,
-		if tall then 357 else 102,
+		if tall then 357 else 97,
 		if tall then 400 else 470,
-		if tall then 16 else 18
+		if tall then 16 else 13
 	local launchH = if tall then 70 else 84
 	local choiceH = if tall then 72 else 84
-	local difficultyH = if tall then 50 else 80
+	-- The mode-specific row always occupies the same space. Lay out
+	-- every shared control once so a second tap hits the same target.
+	local difficultyH = if tall then 50 else 74
+	local rulesY = h - launchH - gap - difficultyH
+	local choiceY = rulesY - gap - choiceH
+	local cardH = (choiceY - y - 2 * gap) / 2
 	local refresh: () -> ()
-	local teamCard = Hangar.mode(root, false, x, width, tall, function()
+	local teamCard = Hangar.mode(root, false, x, y, width, cardH, tall, function()
 		draft.solo = false
 		refresh()
 	end)
-	local soloCard = Hangar.mode(root, true, x, width, tall, function()
+	local soloCard = Hangar.mode(root, true, x, y + cardH + gap, width, cardH, tall, function()
 		draft.solo = true
 		refresh()
 	end)
 	local half = (width - gap) / 2
-	local mapChoice = Hangar.choice(root, "MAP", x, 0, half, choiceH, function()
+	local mapChoice = Hangar.choice(root, "MAP", x, choiceY, half, choiceH, function()
 		Hangar.picker(
 			root,
 			"MAP",
@@ -249,25 +254,33 @@ function HudStart.build(
 			end
 		)
 	end)
-	local viewChoice = Hangar.choice(root, "CAMERA", x + half + gap, 0, half, choiceH, function()
-		Hangar.picker(
-			root,
-			"CAMERA",
-			Vote.VIEWS,
-			if draft.solo then draft.options.camera else draft.camera,
-			tall,
-			function(id)
-				if draft.solo then
-					draft.options.camera = id
-				else
-					draft.camera = id
+	local viewChoice = Hangar.choice(
+		root,
+		"CAMERA",
+		x + half + gap,
+		choiceY,
+		half,
+		choiceH,
+		function()
+			Hangar.picker(
+				root,
+				"CAMERA",
+				Vote.VIEWS,
+				if draft.solo then draft.options.camera else draft.camera,
+				tall,
+				function(id)
+					if draft.solo then
+						draft.options.camera = id
+					else
+						draft.camera = id
+					end
+					refresh()
 				end
-				refresh()
-			end
-		)
-	end)
-	local difficulty =
-		K.rect(root, x, h - launchH - gap - difficultyH, width, difficultyH, K.BLACK, 0)
+			)
+		end
+	)
+	local rules = Hangar.rules(root, x, rulesY, width, difficultyH, tall)
+	local difficulty = K.rect(root, x, rulesY, width, difficultyH, K.BLACK, 0)
 	difficulty.Name = "Difficulty"
 	UI.text(difficulty, "DIFFICULTY", 0, 0, 96, difficultyH, if tall then 13 else 15, K.TEXT_LABEL)
 	local optionWidth = (width - 100 - 2 * gap) / 3
@@ -342,13 +355,9 @@ function HudStart.build(
 	end
 	refresh = function()
 		local isSolo = draft.solo
-		local spacing = if isSolo and not tall then 13 else gap
-		local choiceY = h - launchH - gap - choiceH - (if isSolo then difficultyH + spacing else 0)
-		local cardH = (choiceY - y - 2 * spacing) / 2
-		teamCard(isSolo, draft.map, y, cardH)
-		soloCard(isSolo, draft.map, y + cardH + spacing, cardH)
-		root.MAP.Position = UDim2.fromOffset(x, choiceY)
-		root.CAMERA.Position = UDim2.fromOffset(x + half + gap, choiceY)
+		teamCard(isSolo, draft.map)
+		soloCard(isSolo, draft.map)
+		rules.Visible = not isSolo
 		mapChoice(if isSolo then draft.options.mapId else draft.map)
 		viewChoice(if isSolo then draft.options.camera else draft.camera)
 		difficulty.Visible = isSolo

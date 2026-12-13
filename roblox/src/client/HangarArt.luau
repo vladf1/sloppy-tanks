@@ -99,17 +99,20 @@ function Hangar.mode(
 	root: Frame,
 	solo: boolean,
 	x: number,
+	y: number,
 	w: number,
+	h: number,
 	tall: boolean,
 	clicked: () -> ()
 )
 	local name = if solo then "SOLO ASSAULT" else "TEAM BATTLE"
-	local button = Hangar.button(root, name, x, 0, w, 100, clicked)
+	local button = Hangar.button(root, name, x, y, w, h, clicked)
 	button.BackgroundColor3 = hex(if solo then 0x952e09 else 0x0b397e)
 	local edge = button:FindFirstChildOfClass("UIStroke") :: UIStroke
 	art(button, if solo then "Solo" else "Team")
 	local check = tick(button, w - 38)
-	local title = K.shadowed({
+	K.shadowed({
+		Position = UDim2.fromOffset(18, h / 2 - 30),
 		Text = name,
 		FontFace = K.DISPLAY,
 		TextSize = if tall then 26 else 31,
@@ -118,22 +121,56 @@ function Hangar.mode(
 		Size = UDim2.fromOffset(w - 32, 42),
 		Parent = button,
 	}, 3, 0.72)
-	local detail = UI.text(button, "", 18, 0, w - 28, 24, if tall then 14 else 16, K.WHITE)
-	return function(isSolo: boolean, map: string, y: number, h: number)
+	local detail = UI.text(button, "", 18, h / 2 + 6, w - 28, 24, if tall then 14 else 16, K.WHITE)
+	return function(isSolo: boolean, map: string)
 		local selected = isSolo == solo
-		button.Position = UDim2.fromOffset(x, y)
-		button.Size = UDim2.fromOffset(w, h)
 		check.Visible = selected
 		edge.Color = if selected then K.GOLD elseif solo then hex(0xc0683d) else hex(0x4684d4)
 		edge.Thickness = if selected then 4 else 2
-		local shadow = title.Parent :: TextLabel
-		shadow.Position = UDim2.fromOffset(18, h / 2 - 27)
-		detail.Position = UDim2.fromOffset(18, h / 2 + 6)
 		local n = Layout.maps[map].rules.teamSize
 		detail.Text = if solo
 			then `One life · Survive {Config.Solo.time / 60} min`
 			else `{n} vs {n} · First to {Config.Match.scoreLimit}`
 	end
+end
+
+function Hangar.rules(root: Frame, x: number, y: number, w: number, h: number, tall: boolean)
+	local row = K.rect(root, x, y, w, h, K.BLACK, 0)
+	row.Name = "TeamRules"
+	local half = w / 2
+	local mid = h / 2
+	local size = if tall then 17 else 20
+	K.rect(row, half, mid - 13, 1, 26, K.PLATE_EDGE, 0.4)
+	local clock = K.rect(row, half * 0.17 - 10, mid - 10, 20, 20, K.BLACK, 0, 10)
+	K.stroke(K.TEXT_LABEL, 2).Parent = clock
+	K.line(clock, V(10, 4), V(10, 10), K.TEXT_LABEL, 1, 2)
+	K.line(clock, V(10, 10), V(15, 13), K.TEXT_LABEL, 1, 2)
+	UI.text(
+		row,
+		`{Config.Match.roundTime / 60} MIN ROUND`,
+		half * 0.17 + 23,
+		0,
+		half * 0.83 - 23,
+		h,
+		size,
+		K.TEXT,
+		true
+	)
+	local mark = K.rect(row, half + half * 0.12 - 10, mid - 10, 20, 20, K.BLACK, 0)
+	K.rect(mark, 7, 0, 6, 20, K.TEXT_LABEL, 1, 1)
+	K.rect(mark, 0, 7, 20, 6, K.TEXT_LABEL, 1, 1)
+	UI.text(
+		row,
+		`{Config.Match.respawnSeconds} SEC RESPAWN`,
+		half + half * 0.12 + 23,
+		0,
+		half * 0.88 - 23,
+		h,
+		size,
+		K.TEXT,
+		true
+	)
+	return row
 end
 
 local function caption(id: string)
