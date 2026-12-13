@@ -68,7 +68,7 @@ local function check(solo: boolean)
 		view.fail("Loading took too long.\nRejoin to try again.")
 		task.wait()
 		assert(
-			card.Rejoin.Visible and card.Status.TextFits and not track.Visible,
+			card.Rejoin.Visible and card.Reason.TextFits and not track.Visible,
 			"missing recovery"
 		)
 	end)

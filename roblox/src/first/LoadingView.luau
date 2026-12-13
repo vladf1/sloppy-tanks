@@ -179,6 +179,16 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	})
 	create("UICorner", { CornerRadius = UDim.new(0, 13), Parent = retry })
 
+	-- Keep the live stage behind recovery so a late reply can restore it
+	-- without counting the error message itself as a change of stage.
+	local errorTitle = label(card, "LOADING ERROR", 24, 20, 350, 25, 23, hex(0xff9875))
+	local reason = label(card, "", 24, 49, 375, 60, 20, white)
+	reason.Name = "Reason"
+	reason.FontFace = BOLD
+	reason.TextWrapped = true
+	reason.Visible = false
+	errorTitle.Visible = false
+
 	local function fit()
 		local size = sky.AbsoluteSize
 		local tall = size.Y > size.X
@@ -198,12 +208,9 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 			percent.Position = UDim2.new(1, -138, 0, 25)
 			retry.Position = UDim2.new(1, -179, 0, 31)
 			detail.Size = UDim2.new(1, -48, 0, 25)
-			if not retry.Visible then
-				status.TextSize = if tall then 30 else 34
-			end
-			status.Size = if retry.Visible
-				then UDim2.new(1, -218, 0, 70)
-				else UDim2.new(1, -160, 0, 48)
+			status.TextSize = if tall then 30 else 34
+			status.Size = UDim2.new(1, -160, 0, 48)
+			reason.Size = UDim2.new(1, if retry.Visible then -218 else -48, 0, 70)
 			return
 		end
 		center.Size = UDim2.fromOffset(600, if tall then 510 else 350)
@@ -259,26 +266,29 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 
 	local clock = LoadingClock.new(os.clock())
 	local failed = false
-	local function fail(reason: string)
-		if failed then
-			return
+	local function recovery(message: string?, allowRetry: boolean)
+		local active = message ~= nil
+		if active then
+			gui.Enabled = true
+			reason.Text = message
 		end
-		failed = true
-		gui.Enabled = true
-		track.Visible = false
-		percent.Visible = false
-		retry.Visible = true
-		detail.Text = "LOADING ERROR"
-		detail.TextColor3 = hex(0xff9875)
-		detail.TextSize = 23
-		detail.Position = UDim2.fromOffset(24, 20)
-		status.FontFace = BOLD
-		status.TextSize = 20
-		status.TextWrapped = true
-		status.Size = UDim2.fromOffset(375, 60)
-		status.Position = UDim2.fromOffset(24, 49)
-		status.Text = reason
+		reason.Visible = active
+		errorTitle.Visible = active
+		retry.Visible = active and allowRetry
+		detail.Visible = not active
+		status.Visible = not active
+		track.Visible = not active
+		percent.Visible = not active
 		fit()
+	end
+	local function fail(message: string)
+		failed = true
+		recovery(message, true)
+	end
+	local function resume()
+		if reason.Visible then
+			recovery(nil, false)
+		end
 	end
 
 	local retrying = false
@@ -287,7 +297,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		if retrying and gui.Parent then
 			retrying = false
 			retry.Text = "REJOIN"
-			status.Text = "Couldn’t reconnect. Leave and reopen the game in Roblox."
+			reason.Text = "Couldn’t reconnect. Leave and reopen the game in Roblox."
 		end
 	end
 	local connection = TeleportService.TeleportInitFailed:Connect(function(who)
@@ -296,7 +306,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		end
 	end)
 	retry.Activated:Connect(function()
-		if retrying then
+		if retrying or not retry.Visible then
 			return
 		end
 		retrying = true
@@ -319,6 +329,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 			return
 		end
 		if text ~= status.Text or (info and info ~= detail.Text) then
+			resume()
 			clock.changed = os.clock()
 			status.Text = text
 			detail.Text = info or "MATCH TRANSFER"
@@ -328,6 +339,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		if failed or not clock.advance(share, os.clock()) then
 			return
 		end
+		resume()
 		sweep.Visible = false
 		local progress = clock.progress
 		bar.Size = UDim2.fromScale(progress, 1)
@@ -336,7 +348,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	local previous = -1
 	local started = os.clock()
 	local watchdog = RunService.Heartbeat:Connect(function()
-		if failed then
+		if failed or reason.Visible then
 			return
 		end
 		local now = os.clock()
@@ -345,7 +357,13 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 			glow.Offset = Vector2.new(0.55 * math.sin(4 * (now - started)), 0)
 		end
 		if clock.stalled(now) then
-			fail("Loading took too long.\nRejoin to try again.")
+			-- A second teleport could race a pending transfer. Its own
+			-- rejection goes back to the hangar through Deployment.
+			if illustrate and clock.progress == 0 then
+				recovery("Transfer delayed. Wait or leave and reopen the game.", false)
+			else
+				recovery("Loading took too long.\nRejoin to try again.", true)
+			end
 		elseif clock.progress == 0 and elapsed ~= previous then
 			percent.Text = if elapsed == 0 then "" else `{elapsed}s`
 			previous = elapsed
@@ -358,7 +376,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	return {
 		say = say,
 		showMenu = function(visible: boolean)
-			if not failed and gui.Enabled == visible then
+			if not reason.Visible and gui.Enabled == visible then
 				gui.Enabled = not visible
 			end
 		end,

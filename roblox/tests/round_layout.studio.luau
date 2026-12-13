@@ -134,6 +134,21 @@ local function checkOpening(size, solo)
 	assert(not start.Parent and not full["LET’S GO!"].Visible, "still offering solo start")
 	assert(full:GetAttribute("Countdown") == "0:11", "shared timer missing")
 	check(full, full["LET’S GO!"], size)
+	local storage = game.ReplicatedStorage
+	local ready = storage:GetAttribute("WorldReady")
+	storage:SetAttribute("WorldReady", false)
+	screen.tick(ballot.deadline)
+	local waiting = full.BallotHeading.Text
+	storage:SetAttribute("WorldReady", ready)
+	assert(
+		waiting == "PREPARING ARENA" and full:GetAttribute("Countdown") == "",
+		"expired vote looks stuck"
+	)
+	screen.tick(ballot.deadline + 1)
+	assert(
+		full.BallotHeading.Text == "STARTING BATTLE" and full.BallotHeading.TextFits,
+		"missing launch status"
+	)
 	full:Destroy()
 	return bounds
 end

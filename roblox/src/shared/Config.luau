@@ -29,8 +29,6 @@ Config.Match = {
 	teamSize = GameData.maps.Village.teamSize,
 	respawnSeconds = GameData.match.respawnSeconds,
 	spawnProtection = GameData.match.spawnProtection,
-	-- The port's own: the scoreboard's pause between rounds on a live server.
-	intermissionSeconds = 12,
 }
 
 Config.Arena = {

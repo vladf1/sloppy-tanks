@@ -168,6 +168,7 @@ local function buildBallot(
 	end, team)
 	local heading = UI.text(root, "", 0, 0, w - 120, 65, if tall then 35 else 48, K.WHITE, true)
 	local timer = UI.text(root, "", w - 114, 0, 114, 65, 37, K.GOLD, true, true)
+	heading.Name = "BallotHeading"
 	local track = K.rect(root, 0, 69, w, 5, K.PLATE_EDGE, 0.2, 3)
 	local bar = K.rect(track, 0, 0, w, 5, K.GOLD, 1, 3)
 	section(root, 83, w, "01    MAP")
@@ -276,7 +277,18 @@ local function buildBallot(
 		update = update,
 		tick = function(now: number)
 			local left = if deadline then math.max(0, deadline - now) else nil
-			timer.Text = if left then string.format("0:%02d", math.ceil(left)) else ""
+			-- The vote closes at its deadline even if the opening arena
+			-- still needs time to build. Don't invite votes the server rejects.
+			if left == 0 then
+				heading.Text = if ballot.opening
+						and not game.ReplicatedStorage:GetAttribute("WorldReady")
+					then "PREPARING ARENA"
+					else "STARTING BATTLE"
+				hint.Text = "Voting closed"
+				hint.Visible = true
+				start.Visible = false
+			end
+			timer.Text = if left and left > 0 then string.format("0:%02d", math.ceil(left)) else ""
 			if root:GetAttribute("Countdown") ~= timer.Text then
 				root:SetAttribute("Countdown", timer.Text)
 			end
