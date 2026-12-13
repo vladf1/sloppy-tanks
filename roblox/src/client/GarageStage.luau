@@ -136,7 +136,7 @@ end
 -- Trails need movement to emit in a battle. Show their colours on the static
 -- preview as two tapered streaks behind the tracks.
 local function paintTrail(model: Model, id: string)
-	TankFinish.apply(model, id)
+	TankFinish.apply(model, id, true)
 	local previous = model:FindFirstChild("TrailPreview")
 	if previous then
 		previous:Destroy()

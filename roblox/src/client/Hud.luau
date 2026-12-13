@@ -3,7 +3,6 @@
 local HttpService = game:GetService("HttpService")
 local UI = require(script.Parent.RoundUI)
 local Coach = require(script.Parent.HudCoach)
-local Impact = require(script.Parent.HudImpact)
 local HudPodium = require(script.Parent.HudPodium)
 local HudVote = require(script.Parent.HudVote)
 local HudSettings = require(script.Parent.HudSettings)
@@ -92,7 +91,6 @@ local panelScale: UIScale
 local garage
 local settings
 local rounds: Frame
-local introPending = true
 local lastPhase: string?
 local lastVote: string?
 local lastResults: string?
@@ -656,7 +654,6 @@ function Hud.init()
 	phoneScore, updatePhoneScore = HudScore.phone(layer)
 	feed = HudFeed.build(layer)
 	toast = HudFeed.toast(layer)
-	Impact.init(layer)
 	Coach.init(layer)
 	desktopPanel = HudPanel.build(layer)
 	panel = desktopPanel
@@ -860,19 +857,6 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	local hudShown = playing and chosen and not Hud.menuOpen()
 	local active = hudShown and alive and not GuiService.MenuIsOpen
 	local teamBattle = match and not solo and not match:GetAttribute("Solo")
-	if not playing then
-		introPending = true
-	elseif active and teamBattle and introPending then
-		introPending = false
-		local view = if match:GetAttribute("Camera") == "Cockpit"
-			then "FIRST-PERSON"
-			else "TOP-DOWN"
-		Impact.announce(
-			"ROLL OUT!",
-			string.upper(match:GetAttribute("MapName") or "") .. "   /   " .. view,
-			HudKit.GOLD
-		)
-	end
 	if active and controls then
 		Coach.input(controls.move.Magnitude > 0, controls.manualFire)
 	end
@@ -884,7 +868,6 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 		byTouch,
 		FirstPerson.seatWanted
 	)
-	Impact.update(clock, hudShown, phone)
 	topShade.Visible = hudShown
 	feed.frame.Visible = hudShown
 	scoreBar.Visible = hudShown and not phone

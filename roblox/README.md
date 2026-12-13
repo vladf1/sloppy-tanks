@@ -60,7 +60,7 @@ In your first Team Battle, follow the prompts to drive, fire and get your first
 knockout. Drive or fire and finish the battle to unlock Solar Flare, even if
 you get no knockouts. The streak counter resets when you respawn.
 
-Hits show floating damage numbers. Your kill feed highlights revenge, ricochets,
+A quiet tick confirms a hit. Your kill feed highlights revenge, ricochets,
 shots from 40 metres or more, and rapid knockouts. Reach
 three knockouts in one life for Dominating and five for Unstoppable. After the
 battle, the podium shows the top three, your stats and up to two side awards for

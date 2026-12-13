@@ -978,7 +978,6 @@ function Tanks.kill(
 	local model = victim.model
 	Effect:FireAllClients({
 		kind = "tankDeath",
-		creditedTo = if multi > 0 and killer and killer.player then killer.player.UserId else nil,
 		position = position,
 		team = victim.team,
 		model = model,
@@ -1056,12 +1055,7 @@ function Tanks.damage(
 	if attacker and attacker ~= target then
 		attacker.damageDealt += hullDamage
 		if attacker.player and hullDamage > 0 then
-			Effect:FireClient(attacker.player, {
-				kind = "playerHit",
-				target = target.id,
-				amount = hullDamage,
-				position = Tanks.position(target),
-			})
+			Effect:FireClient(attacker.player, { kind = "playerHit" })
 		end
 		if
 			hullDamage > 0 and CombatRecord.currentLife(attacker.alive, attacker.life, ownerLife)

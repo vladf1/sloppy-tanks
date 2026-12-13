@@ -5,7 +5,7 @@ local Career = require(game:GetService("ReplicatedStorage").Shared.Career)
 local TankFinish = {}
 local LIFETIME = 0.48
 
-function TankFinish.apply(model: Model, id: string?)
+function TankFinish.apply(model: Model, id: string?, preview: boolean?)
 	local hull = model.PrimaryPart
 	if not hull or model:GetAttribute("Wreck") then
 		return
@@ -33,7 +33,7 @@ function TankFinish.apply(model: Model, id: string?)
 				part.Color = Color3.fromHex(
 					string.format("%06x", if part.Name == "barrel" then accent else item.to)
 				)
-				part.Material = Enum.Material.Neon
+				part.Material = if preview then Enum.Material.Neon else Enum.Material.SmoothPlastic
 			elseif part:GetAttribute("OriginalColor") then
 				part.Color = part:GetAttribute("OriginalColor")
 				part.Material = Enum.Material[part:GetAttribute("OriginalMaterial")]
@@ -67,7 +67,7 @@ function TankFinish.apply(model: Model, id: string?)
 			ColorSequenceKeypoint.new(1, stop),
 		})
 		ribbon.Lifetime = LIFETIME
-		ribbon.LightEmission = 0.65
+		ribbon.LightEmission = if preview then 0.65 else 0
 		ribbon.LightInfluence = 0
 		ribbon.WidthScale = NumberSequence.new(1, 0.12)
 		ribbon.Transparency = NumberSequence.new(0.08, 1)

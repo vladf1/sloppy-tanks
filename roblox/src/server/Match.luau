@@ -211,7 +211,7 @@ local function beginVote(opening: boolean)
 	publish()
 end
 
--- Solo waits for its client's download acknowledgement. Studio probes can also
+-- Solo waits for its client to see the new arena. Studio probes can also
 -- start the opening field without a player. Live team rounds deploy after voting.
 function Match.deploy()
 	if not deployed then
@@ -566,7 +566,10 @@ local function resolveVote(active: Vote.Ballot)
 	local map, view = Vote.resolve(active)
 	camera = view
 	if active.opening and map == currentId then
-		-- The first arena is already built and untouched behind the ballot.
+		-- The arena is ready, but departures during the countdown can leave
+		-- all humans on one team. Set the roster before assigning spawn lanes.
+		balanceHumans()
+		balanceBots(true)
 		Match.deploy()
 	else
 		buildRound(map)

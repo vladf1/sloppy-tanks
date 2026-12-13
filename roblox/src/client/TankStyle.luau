@@ -36,7 +36,7 @@ function Style.apply(model: Model, paintId: string, flagId: string, preview: boo
 		p.Name = name
 		p.Size = size
 		p.Color = hex(color)
-		p.Material = if glow then Enum.Material.Neon else Enum.Material.SmoothPlastic
+		p.Material = if preview and glow then Enum.Material.Neon else Enum.Material.SmoothPlastic
 		p.CastShadow = false
 		p.CanCollide = false
 		p.CanQuery = false
@@ -96,11 +96,13 @@ function Style.apply(model: Model, paintId: string, flagId: string, preview: boo
 					if i % 2 == 0 then
 						mark.Color = hex(paint.to)
 					end
-					TweenService:Create(
-						mark,
-						PULSE,
-						{ Color = hex(if i % 2 == 0 then paint.from else paint.to) }
-					):Play()
+					if preview then
+						TweenService:Create(
+							mark,
+							PULSE,
+							{ Color = hex(if i % 2 == 0 then paint.from else paint.to) }
+						):Play()
+					end
 				elseif arctic then
 					panel(
 						"Camo",

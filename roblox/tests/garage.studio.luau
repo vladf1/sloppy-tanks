@@ -85,6 +85,12 @@ local ok, problem = pcall(function()
 				not part.CanCollide and not part.CanQuery and not part.CanTouch and part.Massless
 			)
 		end
+		for _, paint in { "Orchid", "Lava" } do
+			style.apply(tank, paint, "Royal", false)
+			for _, part in tank.Customs:GetChildren() do
+				assert(part.Material ~= Enum.Material.Neon, "glow outside the garage")
+			end
+		end
 		style.apply(tank, "Stock", "Stock", true)
 		assert(not tank:FindFirstChild("Customs"))
 		tank:Destroy()

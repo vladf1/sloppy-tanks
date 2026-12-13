@@ -221,5 +221,29 @@ return function(test, shared, root)
 		match.join(c)
 		match.vote(c, { id = ballot().id, map = "Quarry", view = "Cockpit", ready = true })
 		assert(match.phase() == "playing" and attributes.Camera == "Cockpit")
+		-- Four seats alternate blue/red. Both red players leave before
+		-- the opening deadline, with the current arena already built.
+		leave(c)
+		local d = player(40)
+		for _, user in { a, b, c, d } do
+			match.join(user)
+		end
+		leave(b)
+		leave(d)
+		assert(a.Team == c.Team)
+		local opening = ballot()
+		match.vote(a, { id = opening.id, map = opening.suggested })
+		before = built
+		now = opening.deadline
+		match.step(0)
+		assert(built == before and match.phase() == "playing")
+		assert(a.Team ~= c.Team, "opening countdown left both humans on one team")
+		local blue = 0
+		for _, tank in tanks.list do
+			if tank.team == 1 then
+				blue += 1
+			end
+		end
+		assert(blue == 6 and #tanks.list == 12, "reassign bot seats after moving a player")
 	end)
 end

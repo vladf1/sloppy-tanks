@@ -25,8 +25,7 @@ function RoundVote.new(
 	now: number,
 	builtMap: string?
 ): Ballot
-	-- Rotation order gives us a deterministic fallback if nobody votes, including
-	-- when the optional stress maps are enabled. A pinned test map always wins.
+	-- With no votes, keep the opening arena or advance the rotation between rounds.
 	local last = table.find(rotation, previous or "") or 0
 	local count = if previous
 		then math.min(MAP_COUNT, math.max(1, #rotation - (if last > 0 then 1 else 0)))
@@ -144,7 +143,7 @@ local function winner(
 end
 
 function RoundVote.resolve(ballot: Ballot): (string, string)
-	return winner(ballot, "map", ballot.maps, ballot.maps[1]),
+	return winner(ballot, "map", ballot.maps, ballot.suggested),
 		winner(ballot, "view", RoundVote.VIEWS, "Classic")
 end
 

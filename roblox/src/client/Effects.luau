@@ -21,7 +21,6 @@ local SoundPlanner = require(Shared.SoundPlanner)
 local Blasts = require(script.Parent.Blasts)
 local Camera = require(script.Parent.Camera)
 local Chips = require(script.Parent.Chips)
-local Impact = require(script.Parent.HudImpact)
 local Sounds = require(script.Parent.Sounds)
 local Tracks = require(script.Parent.Tracks)
 local Trees = require(script.Parent.Trees)
@@ -584,8 +583,7 @@ end
 local handlers = {}
 
 -- game.rs player_hit: a quiet tick for enemy hull damage credited to us.
-function handlers.playerHit(event)
-	Impact.damage(event.target, event.position, event.amount)
+function handlers.playerHit()
 	Sounds.play("hit")
 end
 
@@ -601,18 +599,6 @@ end
 
 function handlers.tankDeath(event)
 	Blasts.tankDeath(event)
-	if event.creditedTo == Players.LocalPlayer.UserId then
-		burst(event.position + Vector3.yAxis * M, {
-			color = ColorSequence.new(Color3.fromRGB(255, 246, 146), Color3.fromRGB(255, 134, 29)),
-			count = 18,
-			size = NumberSequence.new(0.22 * M, 0),
-			speed = NumberRange.new(4 * M, 9 * M),
-			lifetime = NumberRange.new(0.28, 0.57),
-			acceleration = Vector3.new(0, -14 * M, 0),
-			spread = 72,
-			light = 1,
-		})
-	end
 	WreckFires.start(event)
 	Sounds.play("explosion", event.position)
 end

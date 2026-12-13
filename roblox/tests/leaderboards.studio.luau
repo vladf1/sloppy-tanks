@@ -72,8 +72,8 @@ local ok, problem = pcall(function()
 		assert(not view:FindFirstChild("Leaderboards"), "overlay outlived its owner")
 		storage:SetAttribute("TopPoints", original)
 		podium.show(view, {
-			winner = 2,
-			scores = { 42, 60 },
+			winner = 1,
+			scores = { 60, 42 },
 			rows = {
 				{
 					userId = player.UserId,
@@ -91,6 +91,7 @@ local ok, problem = pcall(function()
 			},
 		}, size.Y > size.X, false)
 		task.wait(0.1)
+		assert(#view:GetChildren() == 1, "confetti replayed on layout change")
 		local ribbon = view.Results.PersonalBest
 		assert(ribbon:FindFirstChildOfClass("TextLabel").TextFits, "personal bests truncated")
 		assert(

@@ -110,6 +110,7 @@ test("quick play needs an untouched opening seat and uses the built arena", func
 	Vote.join(ballot, 1, 1)
 	check(Vote.canQuickPlay(ballot, 1) and not Vote.canQuickPlay(ballot, 2), "own seat only")
 	Vote.join(ballot, 2, 2)
+	check(Vote.resolve(ballot) == "Harbor", "empty ballot must keep the ready arena")
 	Vote.leave(ballot, 2)
 	check(not Vote.canQuickPlay(ballot, 1), "keep timed vote visible")
 	local pinned = Vote.new(2, { "Village" }, nil, 0, "Harbor")

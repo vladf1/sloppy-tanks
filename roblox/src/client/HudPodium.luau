@@ -77,7 +77,7 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 	local recordHeight = if #records > 0 then 54 else 0
 	careerY += recordHeight
 	local h = careerY + (if mine then HudCareer.RESULT_HEIGHT else 0) + 36
-	if won then
+	if animate and won then
 		confetti(parent)
 	end
 	local root = UI.canvas(parent, "Results", w, h)
@@ -93,8 +93,8 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 		shine(K.GOLD)
 	end
 	UI.text(banner, title, 0, 0, w, 104, 80, accent, true, true)
-	UI.pop(banner)
 	if animate then
+		UI.pop(banner)
 		Sounds.play(if won then "promotion" else "impact", nil, nil, if won then 1.15 else 1)
 	end
 	UI.text(
