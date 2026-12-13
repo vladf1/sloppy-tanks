@@ -158,6 +158,10 @@ local function decode(shot: { width: number, height: number, pixels: string })
 	)
 	local pixels = buffer.create(shot.width * shot.height * 4)
 	for i = 0, shot.width * shot.height - 1 do
+		-- Yield on the large hangar image so controls work during decoding.
+		if i > 0 and i % 65536 == 0 then
+			task.wait()
+		end
 		local value = buffer.readu16(packed, i * 2)
 		local red = bit32.rshift(value, 11)
 		local green = bit32.extract(value, 5, 6)
@@ -180,6 +184,8 @@ end
 local function illustration(image: ImageLabel, id: string, w: number, h: number)
 	if MapArt.has(id) then
 		MapArt.draw(image, id, math.max(h, w / MapArt.VIEW.X * MapArt.VIEW.Y))
+	elseif id == "Hangar" or id == "Team" or id == "Solo" then
+		image.BackgroundTransparency = 1
 	elseif id == "Classic" then
 		image.BackgroundColor3 = hex(0x477c4c)
 		K.rect(image, w / 2 - 58, 0, 116, h, hex(0x956c49))
@@ -226,6 +232,7 @@ function UI.photo(parent: Instance, id: string, w: number, h: number)
 	else
 		fallback()
 	end
+	return image
 end
 
 -- Virtual canvases keep touch targets large in both phone orientations.

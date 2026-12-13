@@ -194,12 +194,16 @@ local function preload(team: number)
 	end)
 end
 
-function Stage.build(parent: Frame, team: number)
-	preload(team)
+function Stage.build(parent: Frame, team: number, hangar: boolean?)
+	if not hangar then
+		preload(team)
+	end
+	local inset = if hangar then 0 else 49
+	local center = if hangar then Vector3.zero else CENTER
 	local view = make("ViewportFrame", {
 		Name = "Turntable",
-		Size = UDim2.new(1, 0, 1, -49),
-		Position = UDim2.fromOffset(0, 49),
+		Size = UDim2.new(1, 0, 1, -inset),
+		Position = UDim2.fromOffset(0, inset),
 		BackgroundTransparency = 1,
 		Ambient = hex(0x9eb4ce),
 		LightColor = hex(0xffefcf),
@@ -209,29 +213,33 @@ function Stage.build(parent: Frame, team: number)
 	})
 	local world = make("WorldModel", { Parent = view })
 	local camera = make("Camera", {
-		FieldOfView = 26,
-		CFrame = CFrame.lookAt(Vector3.new(0, 17, 29), Vector3.new(0, 1.25, 0)),
+		FieldOfView = if hangar then 28 else 26,
+		CFrame = if hangar
+			then CFrame.lookAt(Vector3.new(0, 15, 31), Vector3.new(0, 2, 0))
+			else CFrame.lookAt(Vector3.new(0, 17, 29), Vector3.new(0, 1.25, 0)),
 		Parent = view,
 	})
 	view.CurrentCamera = camera
-	stand(world)
-	local pad = solid(
-		world,
-		Vector3.new(0.22, 3.7, 3.7),
-		CFrame.new(-7.25, -0.08, 3.3) * CFrame.Angles(0, 0, math.pi / 2),
-		hex(0x0a1626)
-	)
-	pad.Shape = Enum.PartType.Cylinder
-	local fallback = make("ImageLabel", {
-		Name = "Portrait",
-		Size = UDim2.fromScale(0.19, 0.38),
-		Position = UDim2.fromScale(0.07, 0.32),
-		ScaleType = Enum.ScaleType.Fit,
-		BackgroundTransparency = 1,
-		Image = "rbxthumb://type=Avatar&id=" .. Players.LocalPlayer.UserId .. "&w=420&h=420",
-		Parent = parent,
-	})
-	task.spawn(loadDriver, world, fallback)
+	if not hangar then
+		stand(world)
+		local pad = solid(
+			world,
+			Vector3.new(0.22, 3.7, 3.7),
+			CFrame.new(-7.25, -0.08, 3.3) * CFrame.Angles(0, 0, math.pi / 2),
+			hex(0x0a1626)
+		)
+		pad.Shape = Enum.PartType.Cylinder
+		local fallback = make("ImageLabel", {
+			Name = "Portrait",
+			Size = UDim2.fromScale(0.19, 0.38),
+			Position = UDim2.fromScale(0.07, 0.32),
+			ScaleType = Enum.ScaleType.Fit,
+			BackgroundTransparency = 1,
+			Image = "rbxthumb://type=Avatar&id=" .. Players.LocalPlayer.UserId .. "&w=420&h=420",
+			Parent = parent,
+		})
+		task.spawn(loadDriver, world, fallback)
+	end
 	local tank: Model? = nil
 	local yaw = CAM_YAW
 	local held: InputObject? = nil
@@ -240,7 +248,7 @@ function Stage.build(parent: Frame, team: number)
 	local function pose()
 		if tank and tank.PrimaryPart then
 			tank:PivotTo(
-				CFrame.new(CENTER + Vector3.yAxis * (tank.PrimaryPart.Size.Y / 2 + 0.1))
+				CFrame.new(center + Vector3.yAxis * (tank.PrimaryPart.Size.Y / 2 + 0.1))
 					* CFrame.Angles(0, yaw, 0)
 			)
 		end
@@ -277,7 +285,7 @@ function Stage.build(parent: Frame, team: number)
 		end
 	end)
 	local spin = RunService.RenderStepped:Connect(function(dt)
-		if held then
+		if held or not parent.Visible then
 			return
 		end
 		if pause > 0 then
@@ -295,6 +303,9 @@ function Stage.build(parent: Frame, team: number)
 	local lastVehicle, lastPaint, lastFlag, lastTrail
 	local function draw(id: string, paint: string, flag: string, trail: string): boolean
 		if not tank or id ~= lastVehicle then
+			if hangar then
+				yaw, pause = CAM_YAW, REST
+			end
 			local templates = ReplicatedStorage:FindFirstChild("GarageTanks")
 			local source = templates and templates:FindFirstChild(id .. team)
 			-- The invisible hull can arrive first. A clone never receives the
