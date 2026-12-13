@@ -209,6 +209,16 @@ return function(test, shared, root)
 		leave(b)
 		assert(ballot().opening and not ballot().deadline and #ballot().voters == 0)
 		match.join(c)
+		local ready = ballot()
+		local before = built
+		assert(ready.suggested == "Quarry", "use the room’s current arena")
+		match.vote(c, { id = ready.id, map = ready.suggested, view = "Classic", ready = true })
+		assert(
+			match.phase() == "playing" and attributes.Camera == "Classic" and built == before,
+			"Play rebuilt the arena"
+		)
+		leave(c)
+		match.join(c)
 		match.vote(c, { id = ballot().id, map = "Quarry", view = "Cockpit", ready = true })
 		assert(match.phase() == "playing" and attributes.Camera == "Cockpit")
 	end)

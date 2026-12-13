@@ -18,7 +18,13 @@ export type Ballot = {
 	deadline: number?,
 }
 
-function RoundVote.new(id: number, rotation: { string }, previous: string?, now: number): Ballot
+function RoundVote.new(
+	id: number,
+	rotation: { string },
+	previous: string?,
+	now: number,
+	builtMap: string?
+): Ballot
 	-- Rotation order gives us a deterministic fallback if nobody votes, including
 	-- when the optional stress maps are enabled. A pinned test map always wins.
 	local last = table.find(rotation, previous or "") or 0
@@ -33,10 +39,26 @@ function RoundVote.new(id: number, rotation: { string }, previous: string?, now:
 		id = id,
 		opening = previous == nil,
 		maps = maps,
-		suggested = maps[if previous then 1 else math.random(#maps)],
+		-- Play can deploy immediately on the arena waiting behind the opening menu.
+		suggested = if not previous
+				and builtMap
+				and table.find(maps, builtMap)
+			then builtMap
+			else maps[1],
 		voters = {},
 		deadline = if previous then now + RoundVote.VOTE_SECONDS else nil,
 	}
+end
+
+-- A second arrival makes the ballot timed, even if they immediately leave.
+function RoundVote.canQuickPlay(ballot: Ballot, userId: number): boolean
+	local seat = ballot.voters[1]
+	return ballot.opening
+		and not ballot.deadline
+		and #ballot.voters == 1
+		and seat.userId == userId
+		and not seat.map
+		and not seat.view
 end
 
 local function find(ballot: Ballot, userId: number): (Choice?, number?)

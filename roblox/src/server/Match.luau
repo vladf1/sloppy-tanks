@@ -196,7 +196,8 @@ local function beginVote(opening: boolean)
 		ballotId,
 		if forced then { forced } else rotation(),
 		if opening then nil else currentId,
-		now
+		now,
+		currentId
 	)
 	for _, tank in Tanks.list do
 		if tank.player then
