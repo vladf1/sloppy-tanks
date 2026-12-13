@@ -6,7 +6,9 @@ const published = { path: target, isPublished: true, revisionId: "42" };
 const file = new Blob(["place"]);
 test("publish uploads once and verifies the operation for this place", async () => {
   const calls: string[] = [];
+  const deadlines: AbortSignal[] = [];
   const send = async (url: string, init: RequestInit) => {
+    if (init.signal) deadlines.push(init.signal);
     calls.push(init.method + " " + url);
     if (calls.length === 1) {
       const body = init.body as FormData;
@@ -21,6 +23,8 @@ test("publish uploads once and verifies the operation for this place", async () 
     return Response.json({ done: true, response: published });
   };
   expect(await publish(file, "test", send)).toBe("42");
+  expect(deadlines).toHaveLength(2);
+  expect(deadlines[1]).not.toBe(deadlines[0]);
   expect(calls).toEqual([
     "PATCH https://apis.roblox.com/assets/v1/" + target,
     "GET https://apis.roblox.com/assets/v1/operations/123",

@@ -14,6 +14,8 @@ const KEY_FILE =
 const PLACE_ID = "138977177082568";
 const ASSET = "assets/" + PLACE_ID;
 const MOST_BYTES = 100 * 1024 * 1024;
+const UPLOAD_TIMEOUT_MS = 180_000;
+const PROCESSING_TIMEOUT_MS = 180_000;
 
 function run(cmd: string[]) {
   const result = Bun.spawnSync(cmd, {
@@ -50,8 +52,7 @@ export async function publish(
   request: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ) {
   if (!key) throw new Error("Missing Roblox API key");
-  const signal = AbortSignal.timeout(180_000);
-  async function call(path: string, body?: FormData) {
+  async function call(path: string, signal: AbortSignal, body?: FormData) {
     const response = await request("https://apis.roblox.com/assets/v1/" + path, {
       method: body ? "PATCH" : "GET",
       headers: { "x-api-key": key },
@@ -72,11 +73,14 @@ export async function publish(
     new Blob([file], { type: "application/octet-stream" }),
     "SloppyTanks.rbxl",
   );
-  const job = await call(ASSET, body);
+  const job = await call(ASSET, AbortSignal.timeout(UPLOAD_TIMEOUT_MS), body);
   if (typeof job.path !== "string" || !/^operations\/[A-Za-z0-9._-]+$/.test(job.path))
     throw new Error("Missing operation");
+  // A slow upload must leave a full window for Roblox to process it.
+  // Share this deadline across polls so a pending operation stays bounded.
+  const processing = AbortSignal.timeout(PROCESSING_TIMEOUT_MS);
   for (;;) {
-    const status = await call(job.path);
+    const status = await call(job.path, processing);
     if (status.error) throw new Error("Publish failed for " + job.path);
     if (status.done) {
       const result = status.response;
