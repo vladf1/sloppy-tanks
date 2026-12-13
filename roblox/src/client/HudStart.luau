@@ -33,7 +33,7 @@ export type Draft = {
 export type Actions = {
 	deploy: (string, Options) -> (),
 	settings: () -> (),
-	onTeam: (string) -> (),
+	teamLink: string?,
 }
 
 function HudStart.draft(map: string, vehicle: string, phone: boolean): Draft
@@ -229,8 +229,12 @@ function HudStart.build(
 	local cardH = (choiceY - y - 2 * gap) / 2
 	local refresh: () -> ()
 	local teamCard = Hangar.mode(root, false, x, y, width, cardH, tall, function()
-		draft.solo = false
-		refresh()
+		if actions.teamLink then
+			play()
+		else
+			draft.solo = false
+			refresh()
+		end
 	end)
 	local soloCard = Hangar.mode(root, true, x, y + cardH + gap, width, cardH, tall, function()
 		draft.solo = true
@@ -355,8 +359,8 @@ function HudStart.build(
 	end
 	refresh = function()
 		local isSolo = draft.solo
-		teamCard(isSolo, draft.map)
-		soloCard(isSolo, draft.map)
+		teamCard(isSolo, draft.map, actions.teamLink)
+		soloCard(isSolo, draft.map, nil)
 		rules.Visible = not isSolo
 		mapChoice(if isSolo then draft.options.mapId else draft.map)
 		viewChoice(if isSolo then draft.options.camera else draft.camera)

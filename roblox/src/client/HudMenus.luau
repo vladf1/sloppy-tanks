@@ -4,10 +4,7 @@ local HudCareer = require(script.Parent.HudCareer)
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
-local Vote = require(Shared:WaitForChild("RoundVote"))
-local Catalog = require(Shared:WaitForChild("Catalog"))
 local Config = require(Shared:WaitForChild("Config"))
-local Layout = require(Shared:WaitForChild("Layout"))
 
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudIcons = require(script.Parent.HudIcons)
@@ -280,13 +277,12 @@ local function vehicleCard(
 	}
 end
 
-export type SoloOptions = { mapId: string, difficulty: string, camera: string }
 local PREVIEW_RETRY_SECONDS = 0.5
 local PREVIEW_TRIES = 120
 
--- An optional tank picker during play. Private Solo choices stay here, entirely
--- outside the public map vote. Sharing cards keeps the respawn art consistent.
-function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ())
+-- Mid-battle changes take effect on the next life. Both game modes
+-- choose their starting tank in the hangar.
+function HudMenus.garage(parent: ScreenGui, choose: (string) -> ())
 	local shade = create("Frame", {
 		Name = "Garage",
 		Size = UDim2.fromScale(1, 1),
@@ -297,49 +293,26 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 		Parent = parent,
 	})
 	local page: Frame? = nil
-	local errorText: TextLabel? = nil
 	local function close()
 		shade.Visible = false
 		if page then
 			page:Destroy()
 			page = nil
 		end
-		errorText = nil
 	end
-	local function open(current: string?, team: number, options: SoloOptions?, returning: boolean?)
+	local function open(current: string?, team: number)
 		close()
 		shade.Visible = true
 		local selected = current or "Balanced"
-		local bottom = if options then 569 else 310
+		local bottom = 310
 		local actionsBottom = bottom + 57
 		local root = UI.canvas(shade, "PickTank", 772, actionsBottom + HudCareer.HEIGHT)
 		HudCareer.collection(root, actionsBottom, 772, function()
 			return selected
 		end, team)
 		page = root
-		UI.text(
-			root,
-			if options then "SOLO ASSAULT" else "NEXT TANK",
-			0,
-			0,
-			770,
-			54,
-			40,
-			HudKit.WHITE,
-			true
-		)
-		errorText = UI.text(
-			root,
-			if options
-				then "One life  /  Survive ten minutes"
-				else "Your choice takes effect on respawn",
-			0,
-			56,
-			760,
-			29,
-			19,
-			HudKit.TEXT_LABEL
-		)
+		UI.text(root, "NEXT TANK", 0, 0, 770, 54, 40, HudKit.WHITE, true)
+		UI.text(root, "Your choice takes effect on respawn", 0, 56, 760, 29, 19, HudKit.TEXT_LABEL)
 		local cards: { [string]: Card } = {}
 		for index, id in Config.VehicleOrder do
 			local card = vehicleCard(
@@ -373,101 +346,17 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 				task.wait(PREVIEW_RETRY_SECONDS)
 			end
 		end)
-		local function optionsRow(
-			ids: { string },
-			y: number,
-			active: string,
-			onSelect: (string) -> ()
-		)
-			local keys = {}
-			local width = (772 - 12 * (#ids - 1)) / #ids
-			local function paint()
-				for id, key in keys do
-					key.BackgroundColor3 = if id == active then HudKit.GOLD else hex(0x1a3858)
-					key.TextColor3 = if id == active then HudKit.INK_0 else HudKit.WHITE
-				end
-			end
-			for i, id in ids do
-				local key = create("TextButton", {
-					Name = id,
-					Text = if Layout.maps[id]
-						then Layout.maps[id].name
-						elseif id == "Classic" then "Classic  /  Top-down"
-						elseif id == "Cockpit" then "Cockpit  /  First-person"
-						else id,
-					FontFace = HudKit.BOLD,
-					TextSize = 21,
-					Size = UDim2.fromOffset(width, 60),
-					Position = UDim2.fromOffset((width + 12) * (i - 1), y),
-					Parent = root,
-				}, { HudKit.corner(9) })
-				keys[id] = key
-				key.Activated:Connect(function()
-					active = id
-					onSelect(id)
-					paint()
-				end)
-			end
-			paint()
-		end
-		if options then
-			optionsRow(Layout.order, 316, options.mapId, function(id)
-				options.mapId = id
-			end)
-			local levels = {}
-			for _, option in Catalog.DIFFICULTY_OPTIONS do
-				table.insert(levels, option.id)
-			end
-			optionsRow(levels, 395, options.difficulty, function(id)
-				options.difficulty = id
-			end)
-			optionsRow(Vote.VIEWS, 474, options.camera, function(id)
-				options.camera = id
-			end)
-		end
-		UI.action(
-			root,
-			if returning then "TEAM BATTLE" else "BACK",
-			0,
-			bottom,
-			242,
-			57,
-			false,
-			function()
-				if returning then
-					deploy("Balanced", nil)
-				else
-					close()
-				end
-			end
-		)
-		UI.action(
-			root,
-			if options then "START SOLO" else "SELECT TANK",
-			260,
-			bottom,
-			512,
-			57,
-			true,
-			function()
-				deploy(selected, options)
-				if not options then
-					close()
-				end
-			end
-		)
+		UI.action(root, "BACK", 0, bottom, 242, 57, false, close)
+		UI.action(root, "SELECT TANK", 260, bottom, 512, 57, true, function()
+			choose(selected)
+			close()
+		end)
 	end
 	return {
 		open = open,
 		close = close,
 		isOpen = function()
 			return shade.Visible
-		end,
-		showError = function(message: string)
-			if errorText then
-				errorText.Text = message
-				errorText.TextColor3 = HudKit.GOLD
-			end
 		end,
 	}
 end

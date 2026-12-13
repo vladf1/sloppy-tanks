@@ -39,7 +39,10 @@ In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.
 Pick a standard map, difficulty and camera and survive ten minutes on one life against
 six bots. Reinforcements reuse defeated enemies' seats. The solo menu pauses
-the round and lets you end the run, replay or return to Team Battle.
+the round and lets you end the run. On the results screen, **Play Again**
+restarts with the same choices. **Main Menu** returns to the 3D hangar with
+your tank, map, camera and difficulty selected. From there, **Team Battle**
+takes you back to public matchmaking.
 
 ### Team Battle rounds
 
@@ -47,10 +50,10 @@ The first player enters the hangar while the server prepares the arena.
 Drag to rotate the 3D tank and use the arrows to select your first vehicle.
 **Team Battle** starts with the ready map and top-down view. Tap **Map** or
 **Camera** to change either, then **To Battle!**. An early tap is remembered.
-**Solo Assault** has its own tank, map and camera choices and adds a difficulty
-selector. Tap **Start Solo** to begin. Switching modes or rotating the device
-keeps both sets of choices. Garage, Leaderboards and Settings are available
-directly from the hangar.
+**Solo Assault** has its own tank, map and camera choices. Its difficulty
+selector replaces the team rules above the launch button. Tap **Start Solo** to begin.
+Switching modes or rotating the device keeps both sets of choices. Garage,
+Leaderboards and Settings are available directly from the hangar.
 
 The clock and bots wait until you start or another player arrives. A second
 player opens a shared 12-second vote. Tap any card to change your vote. Each player

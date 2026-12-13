@@ -138,11 +138,40 @@ local function checkOpening(size, solo)
 	return bounds
 end
 
+local function checkSoloReturn(size)
+	local draft = HudStart.draft("Harbor", "Heavy", false)
+	draft.solo = true
+	draft.options.camera = "Cockpit"
+	draft.options.difficulty = "Hard"
+	local link = "Join public server  ›"
+	local start = HudStart.build(viewport, size.Y > size.X, Layout.order, draft, 1, {
+		deploy = function() end,
+		settings = function() end,
+		teamLink = link,
+	}, function() end)
+	task.wait()
+	assert(start.Display.Turntable.WorldModel:FindFirstChild("Heavy1"), "lost Solo tank")
+	assert(start.MAP:FindFirstChild("HarborPreview", true), "lost Solo map")
+	assert(start.CAMERA:FindFirstChild("CockpitPreview", true), "lost Solo camera")
+	assert(
+		start.Difficulty.Visible
+			and start.Difficulty.Hard.UIStroke.Color == require(scripts.HudKit).GOLD,
+		"lost Solo difficulty"
+	)
+	local found = false
+	for _, label in start["TEAM BATTLE"]:GetDescendants() do
+		if label:IsA("TextLabel") and label.Text == link then
+			found = label.Visible and label.TextFits
+		end
+	end
+	assert(found, `missing return to public server at {size}`)
+	start:Destroy()
+end
+
 -- Use a separate picker so the player's active selection stays untouched.
 local menus = require(scripts.HudMenus)
 local picker = menus.garage(viewport, function() end)
 local ok, problem = pcall(function()
-	local kit = require(scripts.HudKit)
 	for _, size in
 		{
 			Vector2.new(1800, 1000),
@@ -154,26 +183,18 @@ local ok, problem = pcall(function()
 		}
 	do
 		viewport.Size = UDim2.fromOffset(size.X, size.Y)
-		picker.open("Scout", 1, nil)
+		picker.open("Scout", 1)
 		task.wait()
 		local teamBounds = checkOpening(size, false)
 		local soloBounds = checkOpening(size, true)
 		for name, rect in teamBounds do
 			assert(soloBounds[name] == rect, `{name} moves or resizes between modes at {size}`)
 		end
+		checkSoloReturn(size)
 		check(viewport.Garage.PickTank, viewport.Garage.PickTank["SELECT TANK"], size)
-		picker.open("Scout", 1, { mapId = "Village", difficulty = "Normal", camera = "Cockpit" })
-		task.wait()
-		local solo = viewport.Garage.PickTank
-		check(solo, solo["START SOLO"], size)
-		assert(solo.Cockpit.TextFits and solo.Classic.TextFits, "Solo camera text clipped")
-		assert(
-			solo.Cockpit.BackgroundColor3 == kit.GOLD and solo.Classic.BackgroundColor3 ~= kit.GOLD,
-			"Solo camera selection lost"
-		)
 	end
 end)
 picker.close()
 viewport:Destroy()
 assert(ok, problem)
-return "Stable hangar controls in both modes, shared ballot, Next Tank and Solo setup fit all six viewports"
+return "Stable hangar controls in both modes, Solo return, shared ballot and Next Tank fit all six viewports"

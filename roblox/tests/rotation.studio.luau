@@ -1,7 +1,8 @@
--- Studio client on the opening screen. Rebuild the real intermission in
+-- Studio client on the opening screen or after Solo results. Rebuild the hangar in
 -- both orientations without changing any saved selection.
 local player = game.Players.LocalPlayer
-local rounds = player.PlayerGui.SloppyTanksHud.Intermission
+local gui = player.PlayerGui.SloppyTanksHud
+local rounds = gui:FindFirstChild("SoloHangar") or gui.Intermission
 local garage = require(player.PlayerScripts.SloppyTanks.HudGarage)
 local leaders = require(player.PlayerScripts.SloppyTanks.HudLeaders)
 local size = rounds.Size

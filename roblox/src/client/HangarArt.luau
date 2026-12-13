@@ -122,14 +122,15 @@ function Hangar.mode(
 		Parent = button,
 	}, 3, 0.72)
 	local detail = UI.text(button, "", 18, h / 2 + 6, w - 28, 24, if tall then 14 else 16, K.WHITE)
-	return function(isSolo: boolean, map: string)
+	return function(isSolo: boolean, map: string, link: string?)
 		local selected = isSolo == solo
 		check.Visible = selected
 		edge.Color = if selected then K.GOLD elseif solo then hex(0xc0683d) else hex(0x4684d4)
 		edge.Thickness = if selected then 4 else 2
 		local n = Layout.maps[map].rules.teamSize
-		detail.Text = if solo
-			then `One life · Survive {Config.Solo.time / 60} min`
+		detail.Text = if link
+			then link
+			elseif solo then `One life · Survive {Config.Solo.time / 60} min`
 			else `{n} vs {n} · First to {Config.Match.scoreLimit}`
 	end
 end

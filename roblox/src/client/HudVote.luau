@@ -297,7 +297,7 @@ function HudVote.build(
 	team: number,
 	expanded: boolean,
 	draft: HudStart.Draft,
-	actions: HudStart.Actions
+	actions: HudStart.Actions & { onTeam: (string) -> () }
 )
 	local empty = ballot.opening and not ballot.deadline and #ballot.voters == 0
 	if expanded or (not empty and not Vote.canQuickPlay(ballot, me)) then

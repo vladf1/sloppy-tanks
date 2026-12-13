@@ -21,7 +21,7 @@ local UserInputService = game:GetService("UserInputService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Arcade = require(Shared.Arcade)
 local Config = require(Shared.Config)
-local DeploymentPlan = require(Shared.DeploymentPlan)
+local Layout = require(Shared.Layout)
 local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
 local TouchInput = require(Shared.TouchInput)
@@ -94,6 +94,7 @@ local panelScale: UIScale
 local garage
 local settings
 local rounds: Frame
+local soloMenu: Frame? = nil
 local lastPhase: string?
 local lastVote: string?
 local lastResults: string?
@@ -123,7 +124,7 @@ local lastReportHeight = -1
 local cachedFeedWidth = HudFeed.WIDTH
 
 local chosen = false
-local solo: HudMenus.SoloOptions? = nil
+local solo: HudStart.Options? = nil
 local waiting = nil
 local previewOpening = false
 local settingsOpen = false
@@ -186,12 +187,8 @@ local function choose(id: string)
 	command:FireServer({ kind = "vehicle", vehicle = id })
 end
 
-local function deploy(id: string, options: HudMenus.SoloOptions?)
+local function deploy(id: string, options: HudStart.Options?)
 	if waiting then
-		return
-	end
-	if chosen and not options then
-		choose(id)
 		return
 	end
 	waiting = LoadingView.show("BattleLoading")
@@ -209,6 +206,86 @@ local function deploy(id: string, options: HudMenus.SoloOptions?)
 		difficulty = options and options.difficulty,
 		camera = options and options.camera,
 	})
+end
+
+-- Settings opened directly from the toolbar pause a Solo run too.
+local function openSettings()
+	if settingsOpen then
+		return
+	end
+	settingsOpen = true
+	local previousLayer = layer.ZIndex
+	layer.ZIndex = (soloMenu or rounds).ZIndex + 1
+	if solo and chosen then
+		command:FireServer({ kind = "pauseSolo", paused = true })
+	end
+	settings.open(function()
+		settingsOpen = false
+		layer.ZIndex = previousLayer
+		if solo and chosen then
+			command:FireServer({ kind = "pauseSolo", paused = false })
+		end
+	end)
+end
+
+local function closeSoloMenu()
+	if soloMenu then
+		soloMenu:Destroy()
+		soloMenu = nil
+	end
+end
+
+-- A finished Solo run stays in its private server. Replays can start
+-- here immediately. Only Team Battle needs to return to matchmaking.
+local function openSolo(map: string)
+	if soloMenu then
+		return
+	end
+	local draftSolo = HudStart.draft(map, wanted or "Balanced", phone)
+	draftSolo.solo = true
+	local returning = solo ~= nil
+	if solo then
+		draftSolo.options = table.clone(solo)
+	end
+	local host = create("Frame", {
+		Name = "SoloHangar",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = HudKit.INK_1,
+		Active = true,
+		Parent = gui,
+	})
+	soloMenu = host
+	local tall
+	local function layoutMenu()
+		local portrait = host.AbsoluteSize.Y > host.AbsoluteSize.X
+		if tall == portrait or not host.Parent then
+			return
+		end
+		tall = portrait
+		local showroom = host:FindFirstChild("CustomGarage")
+		local preview = showroom and showroom:GetAttributes()
+		local rankings = host:FindFirstChild("Leaderboards")
+		local tab = rankings and rankings:GetAttribute("Tab")
+		host:ClearAllChildren()
+		local owner = HudStart.build(host, portrait, Layout.order, draftSolo, 1, {
+			settings = openSettings,
+			deploy = deploy,
+			teamLink = if returning then "Join public server  ›" else "Back to vote  ›",
+		}, function()
+			if returning then
+				deploy("Balanced", nil)
+			else
+				closeSoloMenu()
+			end
+		end)
+		if preview then
+			HudGarage.open(owner, preview.Vehicle, 1, preview)
+		elseif tab then
+			HudLeaders.open(owner, tab)
+		end
+	end
+	host:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutMenu)
+	layoutMenu()
 end
 
 -- A round number keeps the previous arena from satisfying a replay's wait.
@@ -252,39 +329,35 @@ local function deployment(status, result)
 		task.spawn(view.close)
 	end
 	if status == "error" then
-		if not garage.isOpen() and solo then
-			garage.open(wanted, 1, table.clone(solo), true)
+		if solo and not soloMenu then
+			openSolo(solo.mapId)
 		end
-		if not garage.isOpen() and rounds.Visible then
-			local owner = rounds:FindFirstChild("QuickPlay") or rounds:FindFirstChild("RoundVote")
-			if owner then
-				local previous = owner:FindFirstChild("LaunchError")
-				if previous then
-					previous:Destroy()
-				end
-				local message = UI.action(
-					owner,
-					tostring(result) .. "    ×",
-					0,
-					0,
-					owner.Size.X.Offset,
-					72,
-					false,
-					function()
-						local alert = owner:FindFirstChild("LaunchError")
-						if alert then
-							alert:Destroy()
-						end
-					end
-				)
-				message.Name = "LaunchError"
-				game:GetService("Debris"):AddItem(message, 6)
+		local host = soloMenu or rounds
+		local owner = host:FindFirstChild("QuickPlay") or host:FindFirstChild("RoundVote")
+		if owner then
+			local previous = owner:FindFirstChild("LaunchError")
+			if previous then
+				previous:Destroy()
 			end
-		else
-			garage.showError(result)
+			local message
+			message = UI.action(
+				owner,
+				tostring(result) .. "    ×",
+				0,
+				0,
+				owner.Size.X.Offset,
+				72,
+				false,
+				function()
+					message:Destroy()
+				end
+			)
+			message.Name = "LaunchError"
+			game:GetService("Debris"):AddItem(message, 6)
 		end
 		return
 	end
+	closeSoloMenu()
 	garage.close()
 	rounds.Visible = false
 	rounds:ClearAllChildren()
@@ -305,6 +378,7 @@ end
 -- replicated match phase changes. Nothing held should carry into the next round.
 function Hud.menuOpen(): boolean
 	return waiting ~= nil
+		or soloMenu ~= nil
 		or (rounds ~= nil and rounds.Visible)
 		or (garage ~= nil and garage.isOpen())
 		or (battle ~= nil and battle.isOpen())
@@ -313,20 +387,20 @@ function Hud.menuOpen(): boolean
 end
 
 local function toggleGarage()
-	if not chosen or solo or report.frame.Visible or rounds.Visible or settingsOpen then
+	if not chosen or soloMenu or solo or report.frame.Visible or rounds.Visible or settingsOpen then
 		return
 	end
 	if garage.isOpen() then
 		garage.close()
 	else
 		battle.close()
-		garage.open(wanted, ownTeam(nil) or 1, nil)
+		garage.open(wanted, ownTeam(nil) or 1)
 	end
 end
 
 -- Only a private Solo run can pause under the battle sheet.
 local function toggleBattle()
-	if not chosen or report.frame.Visible or settingsOpen or rounds.Visible then
+	if not chosen or soloMenu or report.frame.Visible or settingsOpen or rounds.Visible then
 		return
 	end
 	if battle.isOpen() then
@@ -337,26 +411,6 @@ local function toggleBattle()
 		end
 		battle.open()
 	end
-end
-
--- Settings opened directly from the toolbar pause a Solo run too.
-local function openSettings()
-	if settingsOpen then
-		return
-	end
-	settingsOpen = true
-	local previousLayer = layer.ZIndex
-	layer.ZIndex = rounds.ZIndex + 1
-	if solo then
-		command:FireServer({ kind = "pauseSolo", paused = true })
-	end
-	settings.open(function()
-		settingsOpen = false
-		layer.ZIndex = previousLayer
-		if solo then
-			command:FireServer({ kind = "pauseSolo", paused = false })
-		end
-	end)
 end
 
 -- The kill feed --------------------------------------------------------------------
@@ -438,12 +492,8 @@ local function onRoundOver(result)
 	report.show(result, function()
 		deploy(wanted or "Balanced", solo)
 	end, function()
-		garage.open(wanted, 1, if solo then table.clone(solo) else nil, true)
+		openSolo(result.mapId)
 	end)
-end
-
-local function openSolo(map: string)
-	garage.open(wanted, 1, DeploymentPlan.soloDraft(map, phone, nil))
 end
 
 local function updateRounds(match: Instance)
@@ -455,6 +505,7 @@ local function updateRounds(match: Instance)
 			celebrated = false
 			draft = nil
 			if lastPhase ~= nil then
+				closeSoloMenu()
 				settings.close()
 				battle.close()
 				garage.close()
@@ -759,7 +810,7 @@ function Hud.init()
 		Active = true,
 		Parent = gui,
 	})
-	garage = HudMenus.garage(gui, deploy)
+	garage = HudMenus.garage(gui, choose)
 	settings = HudSettings.build(layer)
 	respawnScale = scaleOf(respawn.frame)
 	reportScale = scaleOf(report.frame)
@@ -772,7 +823,7 @@ function Hud.init()
 				command:FireServer({ kind = "endSolo" })
 				return
 			end
-			garage.open(wanted, ownTeam(nil) or 1, nil)
+			garage.open(wanted, ownTeam(nil) or 1)
 		end,
 		-- The sheet steps aside for Settings, which still cover the battle.
 		settings = function(onClosed)

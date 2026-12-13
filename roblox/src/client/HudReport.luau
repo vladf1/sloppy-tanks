@@ -3,7 +3,7 @@
 -- BattleReport chooses (crates/web/src/battle_report.rs): the angled banner with the mode
 -- and map, the outcome and its sentence and the score plates; the viewer's round, the
 -- feats, kills beside their tank, stat tiles with the standout lit and highlights; the boards
--- with the MVP and the viewer's row; PLAY AGAIN and SOLO OPTIONS.
+-- with the MVP and the viewer's row; PLAY AGAIN and MAIN MENU.
 --
 -- The desktop layout at 1080 points (`RESULTS_WIDTH`), tighter on a short screen like
 -- the original's; Hud scales it to the screen rather than restacking it. Personal bests
@@ -838,7 +838,7 @@ local function actions(
 	y: number,
 	phone: boolean,
 	onAgain: Action,
-	onSetup: Action
+	onMenu: Action
 ): number
 	local side = if phone then PHONE_SIDE else SIDE
 	local height = if phone then PHONE_BUTTON_HEIGHT else BUTTON_HEIGHT
@@ -860,12 +860,12 @@ local function actions(
 		parent,
 		Vector2.new(setupLeft, setupTop),
 		Vector2.new(setupWidth, height),
-		"SOLO OPTIONS",
+		"MAIN MENU",
 		false,
 		"setup"
 	)
 	again.Activated:Connect(onAgain)
-	setup.Activated:Connect(onSetup)
+	setup.Activated:Connect(onMenu)
 	return setupTop + height
 end
 
@@ -901,7 +901,7 @@ function HudReport.build(parent: Instance): Report
 		backdrop.Visible = false
 	end
 
-	local function show(result: Result, onSoloAgain: Action?, onSoloSetup: Action?)
+	local function show(result: Result, onSoloAgain: Action?, onSoloMenu: Action?)
 		if content then
 			content:Destroy()
 		end
@@ -949,8 +949,8 @@ function HudReport.build(parent: Instance): Report
 		end
 		local function setup()
 			hide()
-			if solo and onSoloSetup then
-				onSoloSetup()
+			if solo and onSoloMenu then
+				onSoloMenu()
 			end
 		end
 		local function present(width: number, height: number)
@@ -1172,7 +1172,7 @@ function HudReport.build(parent: Instance): Report
 				)
 			)
 
-		-- PLAY AGAIN and SOLO OPTIONS.
+		-- PLAY AGAIN and MAIN MENU.
 		local y = bodyTop + body + (if compact then 14 else 22)
 		if solo and viewer then
 			HudCareer.result(holder, SIDE, y, width, viewer.earned or 0, viewer.reason)
