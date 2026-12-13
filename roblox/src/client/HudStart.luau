@@ -7,6 +7,8 @@ local Shared = Storage:WaitForChild("Shared")
 local Layout = require(Shared.Layout)
 local Catalog = require(Shared.Catalog)
 local Config = require(Shared.Config)
+local Career = require(Shared.Career)
+local Report = require(Shared.BattleReport)
 local Plan = require(Shared.DeploymentPlan)
 local Vote = require(Shared.RoundVote)
 local Art = require(script.Parent.HudArt)
@@ -260,7 +262,8 @@ function HudStart.build(
 					draft.map = id
 				end
 				refresh()
-			end
+			end,
+			if draft.solo then draft.options.difficulty else nil
 		)
 	end)
 	local viewChoice = Hangar.choice(
@@ -307,7 +310,7 @@ function HudStart.build(
 				refresh()
 			end
 		)
-		UI.text(
+		local title = UI.text(
 			button,
 			string.upper(option.name),
 			0,
@@ -319,8 +322,47 @@ function HudStart.build(
 			true,
 			true
 		)
+		title.Name = "Title"
+		local best = UI.text(
+			button,
+			"",
+			0,
+			difficultyH / 2 - 1,
+			optionWidth,
+			difficultyH / 2,
+			if tall then 13 else 15,
+			K.GOLD_HOT,
+			true,
+			true
+		)
+		best.Name = "BestTime"
 		options[option.id] = button
 	end
+	local function updateBests()
+		local hasRecord = false
+		for id, button in options do
+			local field = Career.soloFields(draft.options.mapId, id)
+			local seconds = player:GetAttribute(field)
+			hasRecord = hasRecord or seconds ~= nil
+			button.BestTime.Text = if seconds then "BEST  " .. Report.duration(seconds) else "—"
+			button.BestTime.TextColor3 = if seconds then K.GOLD_HOT else K.TEXT_DIM
+		end
+		for _, button in options do
+			button.BestTime.Visible = hasRecord
+			button.Title.Size = UDim2.fromOffset(
+				optionWidth,
+				if hasRecord then difficultyH / 2 + 4 else difficultyH
+			)
+		end
+	end
+	local records = player.AttributeChanged:Connect(function(field)
+		if string.sub(field, 1, 9) == "SoloTime_" then
+			updateBests()
+		end
+	end)
+	root.Destroying:Once(function()
+		records:Disconnect()
+	end)
 	local launch = UI.action(root, "PLAY", x, h - launchH, width, launchH, true, function()
 		if draft.solo then
 			actions.deploy(draft.soloTank, table.clone(draft.options))
@@ -370,6 +412,7 @@ function HudStart.build(
 		mapChoice(if isSolo then draft.options.mapId else draft.map)
 		viewChoice(if isSolo then draft.options.camera else draft.camera)
 		difficulty.Visible = isSolo
+		updateBests()
 		for id, button in options do
 			local selected = id == draft.options.difficulty
 			button.BackgroundColor3 = hex(if selected then 0x245583 else 0x142e52)

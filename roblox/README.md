@@ -51,7 +51,9 @@ Drag to rotate the 3D tank and use the arrows to select your first vehicle.
 **Team Battle** starts with the ready map and top-down view. Tap **Map** or
 **Camera** to change either, then **To Battle!**. An early tap is remembered.
 **Solo Assault** has its own tank, map and camera choices. Its difficulty
-selector replaces the team rules above the launch button. Tap **Start Solo** to begin.
+selector replaces the team rules above the launch button. Each difficulty shows
+your best survival time on that map. Open **Map** to compare times and KO records
+at the selected difficulty. These are independent bests. Tap **Start Solo** to begin.
 Switching modes or rotating the device keeps both sets of choices. Garage,
 Daily Goals, Leaderboards and Settings are available directly from the hangar.
 

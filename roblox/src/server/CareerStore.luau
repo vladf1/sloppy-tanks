@@ -6,6 +6,8 @@ local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Career = require(Shared.Career)
+local Catalog = require(Shared.Catalog)
+local Layout = require(Shared.Layout)
 local Daily = require(Shared.DailyGoals)
 local Leaderboards = require(script.Parent.Leaderboards)
 local CareerStore = {}
@@ -57,6 +59,17 @@ local function publish(player: Player, s: Session, status: string)
 		if mode ~= "Team" then
 			kills = math.max(kills, stats.kills or 0)
 			seconds = math.max(seconds, stats.longestLife or 0)
+		end
+	end
+	-- Only expose the two figures the hangar shows, for playable maps.
+	for _, map in Layout.order do
+		for _, difficulty in Catalog.DIFFICULTY_OPTIONS do
+			local best = s.bests[Career.soloMode(map, difficulty.id)]
+			if best then
+				local timeField, koField = Career.soloFields(map, difficulty.id)
+				player:SetAttribute(timeField, best.longestLife)
+				player:SetAttribute(koField, best.kills)
+			end
 		end
 	end
 	player:SetAttribute("SoloKOs", kills)

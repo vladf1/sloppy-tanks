@@ -3,6 +3,9 @@
 -- remain usable if the device has no EditableImage budget.
 local Shared = game:GetService("ReplicatedStorage").Shared
 local Config = require(Shared.Config)
+local Career = require(Shared.Career)
+local Report = require(Shared.BattleReport)
+local player = game:GetService("Players").LocalPlayer
 local Layout = require(Shared.Layout)
 local Art = require(script.Parent.HudArt)
 local K = require(script.Parent.HudKit)
@@ -211,13 +214,42 @@ function Hangar.choice(
 	end
 end
 
+-- A new profile may finish loading while the picker is already open.
+local function personalBest(button: TextButton, map: string, difficulty: string)
+	local timeField, koField = Career.soloFields(map, difficulty)
+	local chip = K.rect(button, 10, 10, 207, 34, hex(0x061631), 0.92, 10)
+	chip.Name = "PersonalBest"
+	Art.icon(chip, "star", V(17, 17), 20, K.GOLD)
+	local label = UI.text(chip, "", 33, 0, 170, 34, 17, K.GOLD_HOT, true)
+	local function update()
+		local time = player:GetAttribute(timeField)
+		local kills = player:GetAttribute(koField) or 0
+		chip.Visible = time ~= nil
+		if time then
+			label.Text = "BEST  "
+				.. Report.duration(time)
+				.. "   ·   "
+				.. kills
+				.. (if kills == 1 then " KO" else " KOs")
+		end
+	end
+	for _, field in { timeField, koField } do
+		local changed = player:GetAttributeChangedSignal(field):Connect(update)
+		chip.Destroying:Once(function()
+			changed:Disconnect()
+		end)
+	end
+	update()
+end
+
 function Hangar.picker(
 	root: Frame,
 	title: string,
 	ids: { string },
 	selected: string,
 	tall: boolean,
-	pick: (string) -> ()
+	pick: (string) -> (),
+	difficulty: string?
 )
 	local gui = game:GetService("GuiService")
 	local previous = gui.SelectedObject
@@ -246,7 +278,7 @@ function Hangar.picker(
 	K.stroke(K.PLATE_EDGE, 2, 0.45).Parent = panel
 	UI.text(
 		panel,
-		"CHOOSE " .. title,
+		if difficulty then "MAP   /   " .. string.upper(difficulty) else "CHOOSE " .. title,
 		22,
 		9,
 		width - 98,
@@ -280,6 +312,9 @@ function Hangar.picker(
 		local wash = K.rect(button, 0, 0, w, h, K.WHITE, 1, 11)
 		K.vgradient({ { 0, K.INK_0 } }, { { 0, 0 }, { 0.44, 0 }, { 1, 0.97 } }).Parent = wash
 		UI.text(button, caption(id), 14, h - 46, w - 20, 40, 22, K.WHITE, true)
+		if difficulty then
+			personalBest(button, id, difficulty)
+		end
 		if selected == id then
 			tick(button, w - 38)
 			local rim = button:FindFirstChildOfClass("UIStroke") :: UIStroke

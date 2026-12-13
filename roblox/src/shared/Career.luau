@@ -9,6 +9,16 @@ local Career = {}
 -- Team records span all regular arenas. Solo comparisons belong to a map and difficulty.
 export type Bests = { [string]: BattleReport.Stats }
 
+function Career.soloMode(map: string, difficulty: string): string
+	return "Solo|" .. map .. "|" .. difficulty
+end
+
+-- Player attributes cannot contain the profile key's vertical bars.
+function Career.soloFields(map: string, difficulty: string): (string, string)
+	local suffix = "_" .. map .. "_" .. difficulty
+	return "SoloTime" .. suffix, "SoloKOs" .. suffix
+end
+
 function Career.mergeBests(saved: Bests, incoming: Bests?): Bests
 	local merged = table.clone(saved)
 	if type(incoming) == "table" then

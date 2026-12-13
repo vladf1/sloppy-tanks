@@ -83,6 +83,7 @@ export type ResultRow = {
 	highlights: BattleReport.Stats?,
 	previous: BattleReport.Stats?,
 	earned: number?,
+	daily: number?,
 	reason: string?,
 }
 

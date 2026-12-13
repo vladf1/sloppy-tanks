@@ -461,9 +461,7 @@ local function awardCareer(rows, winner, endedEarly)
 			row.earned = earned
 			row.reason = reason
 			local solo = Config.SoloActive
-			local mode = if solo
-				then "Solo|" .. currentId .. "|" .. Config.BotDifficulty
-				else "Team"
+			local mode = if solo then Career.soloMode(currentId, Config.BotDifficulty) else "Team"
 			local stats = if table.find(Layout.order, currentId)
 				then BattleReport.statsOf(row, if solo then Config.Solo.time - timeLeft else nil)
 				else nil

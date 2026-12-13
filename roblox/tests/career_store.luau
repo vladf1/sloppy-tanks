@@ -75,7 +75,12 @@ return function(test, shared, root)
 				},
 				ReplicatedStorage = {
 					WaitForChild = function()
-						return { Career = shared("Career"), DailyGoals = shared("DailyGoals") }
+						return {
+							Career = shared("Career"),
+							DailyGoals = shared("DailyGoals"),
+							Catalog = shared("Catalog"),
+							Layout = shared("Layout"),
+						}
 					end,
 				},
 			}
@@ -208,6 +213,28 @@ return function(test, shared, root)
 			removing(gone)
 			runDelayed()
 			assert(attempts == 4, "refresh after leaving")
+
+			data = {
+				points = 25,
+				bests = {
+					["Solo|Harbor|Hard"] = { kills = 12, longestLife = 185 },
+					["Solo|Village|Easy"] = { kills = 18, longestLife = 117 },
+				},
+			}
+			local solo = player()
+			added(solo)
+			assert(solo.SoloKOs == 18 and solo.SoloTime == 185)
+			assert(solo.SoloTime_Harbor_Hard == 185 and solo.SoloKOs_Harbor_Hard == 12)
+			assert(not solo.SoloTime_Harbor_Easy and not solo.SoloKOs_Harbor_Easy)
+			local priorSolo, daily =
+				career.award(solo, 10, "Solo|Harbor|Hard", { longestLife = 130, kills = 14 }, 3)
+			assert(priorSolo.longestLife == 185 and daily == 10)
+			assert(solo.SoloTime_Harbor_Hard == 185 and solo.SoloKOs_Harbor_Hard == 14)
+			assert(solo.SoloTime_Village_Easy == 117 and solo.SoloKOs_Village_Easy == 18)
+			assert(solo.CareerPoints == 45)
+			removing(solo)
+			runDelayed()
+			assert(data.points == 45 and data.bests["Solo|Harbor|Hard"].kills == 14)
 		end
 	)
 end
