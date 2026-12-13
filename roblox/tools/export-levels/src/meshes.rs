@@ -400,7 +400,13 @@ pub fn covers(output: &encode::Output) {
                 ));
             }
             out.push_str("\t\t");
-            encode::model(&mut group, &mut out, &pieces, "\t\t");
+            encode::model_with(
+                &mut group,
+                &mut out,
+                &pieces,
+                "\t\t",
+                crate::simplify::visual,
+            );
             out.push_str(",\n");
         }
         out.push_str("\t}");
@@ -524,7 +530,13 @@ pub fn scenery(output: &encode::Output) {
                 stretch: DVec3::ONE,
             });
         }
-        encode::model(&mut group, &mut out, &pieces, "\t\t");
+        encode::model_with(
+            &mut group,
+            &mut out,
+            &pieces,
+            "\t\t",
+            crate::simplify::visual,
+        );
         out.push_str(",\n\t}");
         group.models = out;
         group.instances = Some(crate::instancing::write(
@@ -591,8 +603,7 @@ pub fn projectiles(output: &encode::Output) {
     group.write(output, "Projectiles");
 }
 
-/// The uploaded tanks retain their chunk ids and hash. The Hunter uses a separate
-/// group so its two team paints can ship from the place's own mesh bytes.
+/// The Hunter ships in its own group so the server can build it from the place's mesh bytes.
 pub fn tanks(output: &encode::Output) {
     vehicles(
         output,
@@ -629,11 +640,12 @@ fn vehicles(output: &encode::Output, name: &str, description: &str, kinds: &[Veh
         for team in [Team::Blue, Team::Red] {
             let model = tank_model(kind, team);
             out.push_str("\t\t\t");
-            encode::model(
+            encode::model_with(
                 &mut group,
                 &mut out,
                 &pieces(&mut baker, &model, &vehicle_joint),
                 "\t\t\t",
+                crate::simplify::visual,
             );
             out.push_str(",\n");
         }
@@ -878,6 +890,53 @@ mod tests {
             lane.iter().all(|(_, c)| c.min_element() > 0.03),
             "no dark paint on the lane: {lane:?}"
         );
+    }
+
+    #[test]
+    fn simplified_vehicles_keep_chunk_bounds_and_corner_attributes() {
+        use std::collections::HashSet;
+
+        let bounds = |chunk: &crate::gltf::Chunk<'_>| {
+            [0, 1, 2].map(|axis| {
+                chunk
+                    .positions
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                        (lo.min(p[axis]), hi.max(p[axis]))
+                    })
+            })
+        };
+        let corners = |chunk: &crate::gltf::Chunk<'_>| {
+            (0..chunk.positions.len())
+                .map(|i| {
+                    (
+                        chunk.positions[i].map(f32::to_bits),
+                        chunk.normals[i].map(f32::to_bits),
+                        chunk.colors[i].map(f32::to_bits),
+                        chunk.uvs.as_ref().map(|uv| uv[i].map(f32::to_bits)),
+                    )
+                })
+                .collect::<HashSet<_>>()
+        };
+        let mut baker = baker();
+        for kind in VehicleKind::ALL {
+            for team in [Team::Blue, Team::Red] {
+                let model = tank_model(kind, team);
+                let mut saved = 0;
+                for piece in pieces(&mut baker, &model, &vehicle_joint) {
+                    for mesh in piece.mesh.chunks(encode::MAX_TRIANGLES) {
+                        let before = encode::decode(&encode::encode(&mesh), 0);
+                        let after = encode::decode(&crate::simplify::visual(&mesh), 0);
+                        assert_eq!(bounds(&before), bounds(&after));
+                        assert!(corners(&after).is_subset(&corners(&before)));
+                        assert!(!after.indices.is_empty());
+                        assert!(after.indices.len() <= before.indices.len());
+                        saved += before.indices.len() - after.indices.len();
+                    }
+                }
+                assert!(saved > 0, "{kind:?} {team:?} did not simplify");
+            }
+        }
     }
 
     /// The tank pieces come out at the vehicle's size: the hull as wide as the

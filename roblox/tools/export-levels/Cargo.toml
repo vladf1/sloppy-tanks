@@ -20,3 +20,5 @@ image = { version = "0.25", default-features = false, features = ["webp", "png"]
 rbx_binary = "3.0"
 rbx_dom_weak = "4.2"
 serde_json = "1"
+meshopt = "=0.6.2" # meshoptimizer 0.25
+parry3d = { version = "0.31.1", default-features = false, features = ["required-features", "std"] }

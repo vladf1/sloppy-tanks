@@ -63,6 +63,11 @@ fn push_index(out: &mut Vec<u8>, index: u32, wide: bool) {
 }
 
 pub fn encode(mesh: &Baked) -> Vec<u8> {
+    encode_indices(mesh, &mesh.indices)
+}
+
+// Keep the original position and UV quantization grids when compacting a mesh.
+pub fn encode_indices(mesh: &Baked, indices: &[u32]) -> Vec<u8> {
     let mut min = DVec3::splat(f64::INFINITY);
     let mut max = DVec3::splat(f64::NEG_INFINITY);
     for p in &mesh.positions {
@@ -89,8 +94,8 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
     let mut positions = Table::new();
     let mut normals = Table::new();
     let mut colors = Table::new();
-    let mut corners = Vec::with_capacity(mesh.indices.len());
-    for &i in &mesh.indices {
+    let mut corners = Vec::with_capacity(indices.len());
+    for &i in indices {
         let i = i as usize;
         let q = ((mesh.positions[i] - min) / step)
             .round()
@@ -136,7 +141,7 @@ pub fn encode(mesh: &Baked) -> Vec<u8> {
         normals.values.len(),
         colors.values.len() | if see_through { 1 << 31 } else { 0 },
         uvs.values.len(),
-        mesh.triangle_count(),
+        indices.len() / 3,
     ] {
         out.extend((count as u32).to_le_bytes());
     }
@@ -407,8 +412,8 @@ impl Group {
     }
 
     /// Stores one chunk's mesh and returns its 1-based id.
-    pub fn chunk(&mut self, mesh: &Baked) -> usize {
-        self.store(encode(mesh), mesh.textures.first().copied().unwrap_or(0))
+    pub fn chunk(&mut self, mesh: &Baked, pack: fn(&Baked) -> Vec<u8>) -> usize {
+        self.store(pack(mesh), mesh.textures.first().copied().unwrap_or(0))
     }
 
     /// Stores bytes as a chunk sampling `image` and returns its 1-based id.
@@ -587,6 +592,16 @@ fn write_pages(path: &Path, name: &str, hash: &str, bytes: &[u8]) {
 /// Writes one model's pieces as a Luau table literal at `indent`, storing their
 /// meshes in `group`.
 pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str) {
+    model_with(group, out, pieces, indent, encode);
+}
+
+pub fn model_with(
+    group: &mut Group,
+    out: &mut String,
+    pieces: &[Piece],
+    indent: &str,
+    pack: fn(&Baked) -> Vec<u8>,
+) {
     out.push_str("{\n");
     for piece in pieces {
         write!(
@@ -600,7 +615,7 @@ pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str
         )
         .unwrap();
         for chunk in piece.mesh.chunks(MAX_TRIANGLES) {
-            let id = group.chunk(&chunk);
+            let id = group.chunk(&chunk, pack);
             write!(out, " {id},").unwrap();
         }
         out.push_str(" }");

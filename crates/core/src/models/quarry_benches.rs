@@ -267,6 +267,8 @@ pub fn quarry_bench(length: f64, height: f64, depth: f64, seed: f64) -> Node {
     let mut positions = Vec::new();
     let mut uvs = Vec::new();
     let mut colors = Vec::new();
+    let mut offsets = Vec::with_capacity(segments + 1);
+    offsets.push(0);
     for i in 0..segments {
         for r in 0..row_count - 1 {
             // A ledge belongs to the bed it tops; beds own their own faces.
@@ -278,25 +280,32 @@ pub fn quarry_bench(length: f64, height: f64, depth: f64, seed: f64) -> Node {
             let layer = -(layer_base + bed as f64);
             let a = i * row_count + r;
             let b = a + row_count;
-            for v in [a, a + 1, b, b, a + 1, b + 1] {
-                let p = points[v];
-                positions.extend([p.x, p.y, p.z]);
-                uvs.extend([layer, wears[v]]);
-                let band = 1.0 + 0.04 * (p.y * 1.15 + seed * 2.0).sin();
-                let shade = shades[bed.min(shades.len() - 1)] * band;
-                colors.push([(shade * 1.01) as f32, shade as f32, (shade * 0.99) as f32]);
+            // Rows clamped to the crest can land on the same point.
+            // A collapsed vertical edge leaves one empty triangle.
+            for (order, edge) in [([a, a + 1, b], a), ([b, a + 1, b + 1], b)] {
+                if points[edge] == points[edge + 1] {
+                    continue;
+                }
+                for v in order {
+                    let p = points[v];
+                    positions.extend([p.x, p.y, p.z]);
+                    uvs.extend([layer, wears[v]]);
+                    let band = 1.0 + 0.04 * (p.y * 1.15 + seed * 2.0).sin();
+                    let shade = shades[bed.min(shades.len() - 1)] * band;
+                    colors.push([(shade * 1.01) as f32, shade as f32, (shade * 0.99) as f32]);
+                }
             }
         }
+        offsets.push(colors.len());
     }
     let mut geometry = Mesh::from_f64(&positions, &[], &uvs, None);
     geometry.colors = colors;
     let geometry = geometry.to_creased_normals(BENCH_CREASE);
     // Split into chunks of whole columns so the renderer culls them per cell.
-    let per_column = (row_count - 1) * 6;
     let mut group = Node::group("");
     for chunk in (0..segments).step_by(BENCH_CHUNK) {
-        let from = chunk * per_column;
-        let to = (chunk + BENCH_CHUNK).min(segments) * per_column;
+        let from = offsets[chunk];
+        let to = offsets[(chunk + BENCH_CHUNK).min(segments)];
         let part = Mesh {
             positions: geometry.positions[from..to].to_vec(),
             normals: geometry.normals[from..to].to_vec(),
