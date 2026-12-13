@@ -36,7 +36,9 @@ end
 local LoadingClock = require(script.Parent:WaitForChild("LoadingClock"))
 local LoadingView = { arrival = nil :: string?, menuReady = false, launching = false }
 
-function LoadingView.show(name: string)
+-- The first join is self-contained. Once the HUD is available it can supply
+-- the match artwork without making startup or recovery depend on HUD assets.
+function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	local player = Players.LocalPlayer
 	local gui = create("ScreenGui", {
 		Name = name,
@@ -72,6 +74,7 @@ function LoadingView.show(name: string)
 	local sky = panel(gui, 0, 0, 0, 0, white)
 	sky.Size = UDim2.fromScale(1, 1)
 	sky.Active = true
+	sky.Name = "Backdrop"
 	create("UIGradient", {
 		Rotation = 16,
 		Color = ColorSequence.new({
@@ -101,38 +104,64 @@ function LoadingView.show(name: string)
 	center.Position = UDim2.fromScale(0.5, 0.5)
 	local scale = create("UIScale", { Parent = center })
 	local art = panel(center, 0, 0, 600, 190)
-	local brand = panel(center, 180, 6, 240, 165)
-	brand.Rotation = -5
-	for _, word in
-		{
-			{ "SLOPPY", 75, 0, white, hex(0x060f20) },
-			{ "TANKS", 110, 58, GOLD, hex(0xa0550d) },
-		}
-	do
-		for _, drop in { 6, 0 } do
-			label(
-				brand,
-				word[1],
-				0,
-				word[3] + drop,
-				240,
-				word[2],
-				word[2],
-				if drop > 0 then word[5] else word[4],
-				Enum.TextXAlignment.Center
-			)
+	art.Name = "Scene"
+	if not illustrate then
+		local brand = panel(center, 180, 6, 240, 165)
+		brand.Rotation = -5
+		for _, word in
+			{
+				{ "SLOPPY", 75, 0, white, hex(0x060f20) },
+				{ "TANKS", 110, 58, GOLD, hex(0xa0550d) },
+			}
+		do
+			for _, drop in { 6, 0 } do
+				label(
+					brand,
+					word[1],
+					0,
+					word[3] + drop,
+					240,
+					word[2],
+					word[2],
+					if drop > 0 then word[5] else word[4],
+					Enum.TextXAlignment.Center
+				)
+			end
 		end
 	end
 	local card = panel(center, 0, 218, 600, 132, hex(0x0c1d35))
 	create("UICorner", { CornerRadius = UDim.new(0, 18), Parent = card })
 	create("UIStroke", { Color = hex(0x355375), Thickness = 2, Parent = card })
+	if illustrate then
+		card.BackgroundTransparency = 1
+		card.UIStroke.Enabled = false
+	end
 	local detail = label(card, "CONNECTING", 24, 14, 448, 25, 19, hex(0x84d9ff))
 	local status = label(card, "Joining server", 24, 39, 430, 48, 34, white)
 	status.Name = "Status"
 	local percent = label(card, "", 462, 25, 114, 62, 50, GOLD, Enum.TextXAlignment.Right)
+	percent.Name = "Readout"
 	local track = panel(card, 24, 98, 552, 12, hex(0x263f5a))
 	create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = track })
+	track.Name = "Track"
+	-- There is no percent while Roblox is finding a server. Sweep a light
+	-- across the track without advancing the clock or delaying recovery.
+	local sweep = panel(track, 0, 0, 0, 0, GOLD)
+	sweep.Name = "Searching"
+	sweep.Size = UDim2.fromScale(1, 1)
+	create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = sweep })
+	local glow = create("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.3, 1),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(0.7, 1),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+		Parent = sweep,
+	})
 	local bar = panel(track, 0, 0, 0, 12, white)
+	bar.Name = "Fill"
 	create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = bar })
 	create("UIGradient", { Color = ColorSequence.new(hex(0xff862c), hex(0xffea6b)), Parent = bar })
 	card.Name = "Progress"
@@ -151,8 +180,32 @@ function LoadingView.show(name: string)
 	create("UICorner", { CornerRadius = UDim.new(0, 13), Parent = retry })
 
 	local function fit()
-		local size = gui.AbsoluteSize
+		local size = sky.AbsoluteSize
 		local tall = size.Y > size.X
+		if illustrate then
+			local zoom = math.max(
+				0.1,
+				math.min(size.X / (if tall then 500 else 960), size.Y / (if tall then 790 else 520))
+			)
+			local w, h = size.X / zoom, size.Y / zoom
+			local margin = if tall then 32 else math.max(60, (w - 1200) / 2)
+			scale.Scale = zoom
+			center.Size = UDim2.fromOffset(w, h)
+			art.Size = center.Size
+			card.Position = UDim2.fromOffset(margin - 24, h - 148)
+			card.Size = UDim2.fromOffset(w - 2 * margin + 48, 132)
+			track.Size = UDim2.new(1, -48, 0, 12)
+			percent.Position = UDim2.new(1, -138, 0, 25)
+			retry.Position = UDim2.new(1, -179, 0, 31)
+			detail.Size = UDim2.new(1, -48, 0, 25)
+			if not retry.Visible then
+				status.TextSize = if tall then 30 else 34
+			end
+			status.Size = if retry.Visible
+				then UDim2.new(1, -218, 0, 70)
+				else UDim2.new(1, -160, 0, 48)
+			return
+		end
 		center.Size = UDim2.fromOffset(600, if tall then 510 else 350)
 		card.Position = UDim2.fromOffset(0, center.Size.Y.Offset - 132)
 		art.Position = UDim2.fromOffset(0, if tall then 181 else 0)
@@ -171,10 +224,16 @@ function LoadingView.show(name: string)
 			)
 		end
 	end
-	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+	sky:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
 	gui.Parent = player:WaitForChild("PlayerGui")
 	fit()
 	task.defer(function()
+		if illustrate then
+			if gui.Parent then
+				illustrate(art)
+			end
+			return
+		end
 		local shared = storage:WaitForChild("Shared", 8)
 		local assets = shared and shared:WaitForChild("ImageAssets", 4)
 		if not assets or not gui.Parent then
@@ -219,6 +278,7 @@ function LoadingView.show(name: string)
 		status.Size = UDim2.fromOffset(375, 60)
 		status.Position = UDim2.fromOffset(24, 49)
 		status.Text = reason
+		fit()
 	end
 
 	local retrying = false
@@ -268,20 +328,26 @@ function LoadingView.show(name: string)
 		if failed or not clock.advance(share, os.clock()) then
 			return
 		end
+		sweep.Visible = false
 		local progress = clock.progress
 		bar.Size = UDim2.fromScale(progress, 1)
 		percent.Text = `{math.floor(progress * 100 + 0.5)}%`
 	end
 	local previous = -1
+	local started = os.clock()
 	local watchdog = RunService.Heartbeat:Connect(function()
 		if failed then
 			return
 		end
-		local elapsed = math.floor(os.clock() - clock.changed)
-		if clock.stalled(os.clock()) then
+		local now = os.clock()
+		local elapsed = math.floor(now - started)
+		if gui.Enabled and sweep.Visible then
+			glow.Offset = Vector2.new(0.55 * math.sin(4 * (now - started)), 0)
+		end
+		if clock.stalled(now) then
 			fail("Loading took too long.\nRejoin to try again.")
 		elseif clock.progress == 0 and elapsed ~= previous then
-			percent.Text = `{elapsed}s`
+			percent.Text = if elapsed == 0 then "" else `{elapsed}s`
 			previous = elapsed
 		end
 	end)

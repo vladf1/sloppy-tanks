@@ -14,7 +14,7 @@ for (const id of only.length ? only : maps) {
     id === "Hangar"
       ? [896, 504, 3]
       : id === "Team" || id === "Solo"
-        ? [400, 180, 1]
+        ? [720, 360, 3]
         : [320, 180, 1];
   const context = createCanvas(width, height).getContext("2d");
   context.imageSmoothingQuality = "high";
@@ -44,7 +44,7 @@ for (const id of only.length ? only : maps) {
         header + 'return "' + encoded.slice(i * length, (i + 1) * length) + '"\n',
       );
     }
-    source = "table.concat({ " + names.join(", ") + " })";
+    source = "table.concat({\n\t\t" + names.join(",\n\t\t") + ",\n\t})";
   }
   await Bun.write(
     join(output, id + ".luau"),

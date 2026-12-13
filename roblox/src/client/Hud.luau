@@ -7,6 +7,7 @@ local HudPodium = require(script.Parent.HudPodium)
 local HudGarage = require(script.Parent.HudGarage)
 local HudLeaders = require(script.Parent.HudLeaders)
 local HudVote = require(script.Parent.HudVote)
+local HudTransfer = require(script.Parent.HudTransfer)
 local HudStart = require(script.Parent.HudStart)
 local HudSettings = require(script.Parent.HudSettings)
 local HudReport = require(script.Parent.HudReport)
@@ -191,8 +192,7 @@ local function deploy(id: string, options: HudStart.Options?)
 	if waiting then
 		return
 	end
-	waiting = LoadingView.show("BattleLoading")
-	waiting.say(if options then "Starting Solo Assault…" else "Joining battle…")
+	waiting = HudTransfer.show(id, options, solo ~= nil)
 	if game.PlaceId == 0 and options then
 		while not ReplicatedStorage:GetAttribute("WorldReady") do
 			ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
@@ -289,7 +289,7 @@ local function openSolo(map: string)
 end
 
 -- A round number keeps the previous arena from satisfying a replay's wait.
-local function deployment(status, result)
+local function deployment(status, result, plan)
 	-- Release the initial screen on the server's reply, including the hand-off
 	-- to a private Solo server's own preparation screen.
 	if not LoadingView.arrival then
@@ -303,7 +303,7 @@ local function deployment(status, result)
 		end
 	end
 	if status == "preparing" then
-		waiting = waiting or LoadingView.show("BattleLoading")
+		waiting = waiting or HudTransfer.show(plan.vehicle, plan)
 		local view = waiting
 		view.say("Building the battlefield", "SOLO ASSAULT")
 		view.advance(0.5)

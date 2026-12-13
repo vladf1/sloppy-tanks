@@ -88,7 +88,7 @@ local function deploy(player: Player, plan: Plan.Plan)
 				plan.camera :: string
 			)
 			preparing[player] = { plan = plan, round = round }
-			status:FireClient(player, "preparing", round)
+			status:FireClient(player, "preparing", round, plan)
 			return
 		else
 			if Config.SoloActive then
