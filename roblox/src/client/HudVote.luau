@@ -6,6 +6,7 @@ local Net = require(Shared.Net)
 local Vote = require(Shared.RoundVote)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
+local HudStart = require(script.Parent.HudStart)
 local HudCareer = require(script.Parent.HudCareer)
 local Sounds = require(script.Parent.Sounds)
 local make, hex = K.create, K.hex
@@ -119,7 +120,13 @@ local function card(
 	end
 end
 
-function HudVote.build(
+local function send(ballot: Vote.Ballot, map: string?, view: string?, ready: boolean?)
+	Net.remote("Command")
+		:FireServer({ kind = "vote", id = ballot.id, map = map, view = view, ready = ready })
+	Sounds.play("pickup")
+end
+
+local function buildBallot(
 	parent: Frame,
 	ballot: Vote.Ballot,
 	tall: boolean,
@@ -157,11 +164,6 @@ function HudVote.build(
 	end
 	local deadline: number? = nil
 	local mapCards, viewCards = {}, {}
-	local function send(map: string?, view: string?, ready: boolean?)
-		Net.remote("Command")
-			:FireServer({ kind = "vote", id = ballot.id, map = map, view = view, ready = ready })
-		Sounds.play("pickup")
-	end
 	for i, id in ballot.maps do
 		local row = math.floor((i - 1) / cols)
 		local offset = if row == rows - 1 and n % cols == 1 then (cardWidth + GAP) / 2 else 0
@@ -175,7 +177,7 @@ function HudVote.build(
 			false,
 			function()
 				mineMap = id
-				send(id, nil)
+				send(ballot, id, nil)
 			end
 		)
 	end
@@ -190,7 +192,7 @@ function HudVote.build(
 			true,
 			function()
 				mineView = id
-				send(nil, id)
+				send(ballot, nil, id)
 			end
 		)
 	end
@@ -207,7 +209,7 @@ function HudVote.build(
 		64,
 		true,
 		function()
-			send(mineMap, mineView, true)
+			send(ballot, mineMap, mineView, true)
 		end
 	)
 	local hint = UI.text(
@@ -260,6 +262,52 @@ function HudVote.build(
 			end
 			bar.Size =
 				UDim2.fromScale(if left then math.clamp(left / Vote.VOTE_SECONDS, 0, 1) else 1, 1)
+		end,
+	}
+end
+
+-- Defer the photo cards and career controls until someone asks for setup
+-- or the server opens voting. Never hide a running countdown behind Play.
+function HudVote.build(
+	parent: Frame,
+	ballot: Vote.Ballot,
+	tall: boolean,
+	openSolo: (string) -> (),
+	vehicle: string,
+	team: number,
+	expanded: boolean
+)
+	if expanded or not Vote.canQuickPlay(ballot, me) then
+		return buildBallot(parent, ballot, tall, openSolo, vehicle, team)
+	end
+
+	local root: Frame
+	local details
+	local function expand(state: Vote.Ballot)
+		if not details and root.Parent then
+			root:Destroy()
+			details = buildBallot(parent, state, tall, openSolo, vehicle, team)
+		end
+	end
+	root = HudStart.build(parent, tall, ballot.suggested, vehicle, team, function()
+		send(ballot, ballot.suggested, "Classic", true)
+	end, function()
+		expand(ballot)
+	end, function()
+		openSolo(ballot.suggested)
+	end)
+	return {
+		update = function(state: Vote.Ballot)
+			if details then
+				details.update(state)
+			elseif not Vote.canQuickPlay(state, me) then
+				expand(state)
+			end
+		end,
+		tick = function(now: number)
+			if details then
+				details.tick(now)
+			end
 		end,
 	}
 end

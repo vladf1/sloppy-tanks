@@ -39,9 +39,14 @@ the round and lets you end the run, replay or return to Team Battle.
 
 ### Team Battle rounds
 
-The first player picks a map and a camera and presses **Let’s Go!**. The clock and
-bots wait. A second player starts a shared 12-second vote. Tap any card to change
-your vote. Each player gets one vote for the map and another for the camera.
+The first player can press **Play** to start Team Battle immediately on the
+arena already loaded, in Classic (top-down) view. **Map & Camera** opens the
+full setup with all maps and both views. Pick them and press **Let’s Go!**.
+Solo Assault, Garage and Leaderboards are also on the opening screen.
+
+The clock and bots wait until you start or another player arrives. A second
+player opens a shared 12-second vote. Tap any card to change your vote. Each player
+gets one vote for the map and another for the camera.
 Bots do not vote. Tied leaders get a random tiebreak. An empty vote uses the next
 map in rotation and Classic.
 
@@ -69,7 +74,7 @@ A win adds 15 and each side award adds 5. Solo pays the same participation and
 win bonuses on completed runs lasting at least one minute with player input. Ending
 a run early earns nothing. Points are permanent and separate from per-life ranks.
 
-Open **Garage** on the ballot or in the tank picker. Drag to rotate the tank
+Open **Garage** from Play, the ballot or the tank picker. Drag to rotate the tank
 beside your avatar. The arrows preview other tanks without changing your next
 spawn. Tap any cosmetic to try it, including locked ones. Equip paint, a trail
 and a flag independently. Points are never spent. Voting continues while you
@@ -87,7 +92,7 @@ your flag stays out of your sightline while other players can still see it.
 
 ### Leaderboards and personal bests
 
-Open **Leaderboards** beside **Garage** on the ballot or in **Next Tank**.
+Open **Leaderboards** beside **Garage** on Play, the ballot or in **Next Tank**.
 The global top ten ranks players by lifetime points, most KOs in one Team Battle,
 or longest KO streak in one Team Battle life. Your own scores stay visible
 outside the top ten. The first eligible result sets your baseline. Beat it and

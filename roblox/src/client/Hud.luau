@@ -98,6 +98,7 @@ local lastResults: string?
 local celebrated = false
 local lastTall: boolean?
 local vote
+local expandedVote = false
 local battle: HudBattle.Battle
 local respawn: HudMenus.Respawn
 local report: HudReport.Report
@@ -389,6 +390,8 @@ local function updateRounds(match: Instance)
 			diedAt, death, hitAt = nil, nil, nil
 			lastOwnLine, lastRankIndex = nil, nil
 		end
+		-- Keep manual setup open across phone rotations.
+		expandedVote = phase == lastPhase and rounds:FindFirstChild("RoundVote") ~= nil
 		lastPhase, lastTall = phase, tall
 		lastVote, lastResults, vote = nil, nil, nil
 		rounds:ClearAllChildren()
@@ -428,14 +431,15 @@ local function updateRounds(match: Instance)
 			local ballot = HttpService:JSONDecode(raw)
 			if vote then
 				vote.update(ballot)
-			else
+			elseif #ballot.voters > 0 then
 				vote = HudVote.build(
 					rounds,
 					ballot,
 					tall,
 					openSolo,
 					wanted or "Balanced",
-					ownTeam(nil) or 1
+					ownTeam(nil) or 1,
+					expandedVote
 				)
 			end
 		end

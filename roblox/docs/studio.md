@@ -61,7 +61,7 @@ Rules that cost hours to learn:
   It credits a knockout if possible, then advances to the time limit. A tie still goes to overtime.
 - **Check the ballot** on a fresh single-client Studio run before voting. From
   `roblox/`, run `bun tools/studio.ts luau tests/round_layout.studio.luau Client`.
-  It checks both desktop zoom thresholds and phone layouts. For a career check,
+  It checks Play, the transition to a shared vote, and Next Tank on desktop and phones. For a career check,
   start a team game, drive, then use `finish`. A first active match unlocks
   Solar Flare. Equip it, start another round, and drive to see both trails.
   A fresh Studio session resets the profile. The headless tests exercise saves
