@@ -66,7 +66,7 @@ local function equipped(slot: string): string
 	return player:GetAttribute(Career.fields[slot]) or "Stock"
 end
 
-function Garage.open(owner: Frame, vehicle: string, team: number)
+function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [string]: any }?)
 	local parent = owner.Parent :: Frame
 	if not owner.Visible or not parent or parent:FindFirstChild("CustomGarage") then
 		return
@@ -83,8 +83,8 @@ function Garage.open(owner: Frame, vehicle: string, team: number)
 	local tall = parent.AbsoluteSize.Y > parent.AbsoluteSize.X
 	local w, h = if tall then 550 else 1050, if tall then 967 else 620
 	local root = UI.canvas(shade, "Showroom", w, h)
-	local slot = "Paint"
-	local selected = equipped(slot)
+	local slot = if saved then saved.Slot else "Paint"
+	local selected = if saved then saved.Item else equipped(slot)
 	local index = table.find(Config.VehicleOrder, vehicle) or 2
 	local connections = {}
 	local function close()
@@ -138,6 +138,9 @@ function Garage.open(owner: Frame, vehicle: string, team: number)
 			return if category == slot then selected else equipped(category)
 		end
 		local id = Config.VehicleOrder[index]
+		shade:SetAttribute("Vehicle", id)
+		shade:SetAttribute("Slot", slot)
+		shade:SetAttribute("Item", selected)
 		name.Text = Config.Vehicles[id].name
 		show(id, pick("Paint"), pick("Flag"), pick("Trail"), slot == "Trail")
 	end

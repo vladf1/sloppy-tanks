@@ -4,6 +4,7 @@ local HudCareer = require(script.Parent.HudCareer)
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Vote = require(Shared:WaitForChild("RoundVote"))
 local Catalog = require(Shared:WaitForChild("Catalog"))
 local Config = require(Shared:WaitForChild("Config"))
 local Layout = require(Shared:WaitForChild("Layout"))
@@ -279,7 +280,7 @@ local function vehicleCard(
 	}
 end
 
-export type SoloOptions = { mapId: string, difficulty: string }
+export type SoloOptions = { mapId: string, difficulty: string, camera: string }
 local PREVIEW_RETRY_SECONDS = 0.5
 local PREVIEW_TRIES = 120
 
@@ -309,7 +310,7 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 		close()
 		shade.Visible = true
 		local selected = current or "Balanced"
-		local bottom = if options then 490 else 310
+		local bottom = if options then 569 else 310
 		local actionsBottom = bottom + 57
 		local root = UI.canvas(shade, "PickTank", 772, actionsBottom + HudCareer.HEIGHT)
 		HudCareer.collection(root, actionsBottom, 772, function()
@@ -389,7 +390,11 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 			for i, id in ids do
 				local key = create("TextButton", {
 					Name = id,
-					Text = if Layout.maps[id] then Layout.maps[id].name else id,
+					Text = if Layout.maps[id]
+						then Layout.maps[id].name
+						elseif id == "Classic" then "Classic  /  Top-down"
+						elseif id == "Cockpit" then "Cockpit  /  First-person"
+						else id,
 					FontFace = HudKit.BOLD,
 					TextSize = 21,
 					Size = UDim2.fromOffset(width, 60),
@@ -415,6 +420,9 @@ function HudMenus.garage(parent: ScreenGui, deploy: (string, SoloOptions?) -> ()
 			end
 			optionsRow(levels, 395, options.difficulty, function(id)
 				options.difficulty = id
+			end)
+			optionsRow(Vote.VIEWS, 474, options.camera, function(id)
+				options.camera = id
 			end)
 		end
 		UI.action(

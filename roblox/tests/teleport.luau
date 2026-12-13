@@ -61,7 +61,8 @@ return function(test, shared, root)
 				phase = function()
 					return "over"
 				end,
-				startSolo = function()
+				startSolo = function(_, _, _, _, camera)
+					assert(camera == "Cockpit", "lost Solo camera during transfer or replay")
 					settings.SoloActive = true
 					round += 1
 					return round
@@ -101,6 +102,7 @@ return function(test, shared, root)
 				solo = true,
 				mapId = "Harbor",
 				difficulty = "Normal",
+				camera = "Cockpit",
 				vehicle = "Balanced",
 			}
 			for i = 1, 2 do

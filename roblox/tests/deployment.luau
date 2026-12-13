@@ -3,7 +3,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local plan = shared("DeploymentPlan")
 	test("Solo defaults ignore the public room and respect replay choices", function()
 		local phone = plan.soloDraft("Village", true)
-		assert(phone.difficulty == "Easy")
+		assert(phone.difficulty == "Easy" and phone.camera == "Classic")
 		assert(plan.soloDraft("Harbor", false).difficulty == "Normal")
 		assert(plan.soloDraft("Village", true, "Unknown").difficulty == "Easy")
 		assert(plan.soloDraft("Village", true, "Hard").difficulty == "Hard")
@@ -31,13 +31,18 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		}
 		local accepted = plan.read(input)
 		assert(accepted.vehicle == "Balanced" and accepted.solo and accepted.kills == nil)
+		assert(accepted.camera == "Classic", "legacy plan")
+		input.camera = "Unknown"
+		assert(not plan.read(input))
+		input.camera = "Cockpit"
+		assert(plan.read(input).camera == "Cockpit")
 		input.mapId = "StressTest"
 		assert(not plan.read(input))
 		input.mapId = "Harbor"
 		input.difficulty = "Unknown"
 		assert(not plan.read(input))
 		input.solo = false
-		assert(plan.read(input).difficulty == nil)
+		assert(plan.read(input).difficulty == nil and plan.read(input).camera == nil)
 		input.vehicle = "Humvee"
 		assert(not plan.read(input), "hunter is a bot-only seat")
 		input.vehicle = "Unknown"

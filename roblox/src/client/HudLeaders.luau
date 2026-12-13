@@ -68,7 +68,7 @@ local function spotlight(list: Frame, row: any, x: number, y: number, width: num
 	)
 end
 
-function HudLeaders.open(owner: Frame)
+function HudLeaders.open(owner: Frame, initialTab: number?)
 	local parent = owner.Parent :: Frame
 	if not owner.Visible or not parent or parent:FindFirstChild("Leaderboards") then
 		return
@@ -256,6 +256,7 @@ function HudLeaders.open(owner: Frame)
 	end
 	local function selectTab(index: number)
 		selected = index
+		shade:SetAttribute("Tab", index)
 		for i, button in buttons do
 			local active = i == index
 			button.BackgroundColor3 = if active then K.GOLD else K.hex(0x254970)
@@ -298,7 +299,7 @@ function HudLeaders.open(owner: Frame)
 	do
 		connect(player:GetAttributeChangedSignal(field), render)
 	end
-	selectTab(1)
+	selectTab(initialTab or 1)
 	-- Recover from an unavailable page without requiring another tap.
 	local pending: thread
 	local function refresh()

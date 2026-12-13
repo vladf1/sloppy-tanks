@@ -33,7 +33,7 @@ cover falls or returns.
 
 In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.
-Pick a standard map and difficulty and survive ten minutes on one life against
+Pick a standard map, difficulty and camera and survive ten minutes on one life against
 six bots. Reinforcements reuse defeated enemies' seats. The solo menu pauses
 the round and lets you end the run, replay or return to Team Battle.
 
@@ -47,8 +47,8 @@ Solo Assault, Garage and Leaderboards are also on the opening screen.
 The clock and bots wait until you start or another player arrives. A second
 player opens a shared 12-second vote. Tap any card to change your vote. Each player
 gets one vote for the map and another for the camera.
-Bots do not vote. Tied leaders get a random tiebreak. An empty vote uses the next
-map in rotation and Classic.
+Bots do not vote. Tied leaders get a random tiebreak. An empty vote keeps the ready arena on entry and advances the
+rotation between rounds. The default camera is Classic.
 
 Everyone plays the same view until the round ends. **Classic** looks down on
 the field. **Cockpit** puts the camera in the turret and turns movement with
@@ -70,8 +70,9 @@ A lone player can start early. Phones support portrait and landscape.
 ### Career points and the garage
 
 Drive or fire and stay through the end of a Team Battle to earn 25 points.
-A win adds 15 and each side award adds 5. Solo pays the same participation and
-win bonuses on completed runs lasting at least one minute with player input. Ending
+A win adds 15 and each side award adds 5. After one active minute, Solo pays
+5 points per minute survived, rounded down to whole points and capped at 25.
+Surviving the full ten minutes adds 15. Ending
 a run early earns nothing. Points are permanent and separate from per-life ranks.
 
 Open **Garage** from Play, the ballot or the tank picker. Drag to rotate the tank
@@ -277,7 +278,7 @@ last good place.
 
 ## Differences from the web game
 
-A live Solo Assault run uses Classic in a reserved server of this same place.
+Solo Assault locks your chosen Classic or Cockpit view for each private run.
 Each new visit gets a fresh `ReservedServerId`. Replays reuse that instance.
 Returning to Team Battle uses normal matchmaking. A local Studio
 file with one tester switches modes in place so both paths work without publishing.

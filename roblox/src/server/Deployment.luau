@@ -77,7 +77,8 @@ local function deploy(player: Player, plan: Plan.Plan)
 				player,
 				plan.vehicle,
 				plan.mapId :: string,
-				plan.difficulty :: string
+				plan.difficulty :: string,
+				plan.camera :: string
 			)
 			preparing[player] = { plan = plan, round = round }
 			status:FireClient(player, "preparing", round)

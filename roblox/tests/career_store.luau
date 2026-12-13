@@ -26,6 +26,9 @@ return function(test, shared, root)
 			local function player()
 				return {
 					UserId = 77,
+					GetJoinData = function()
+						return {}
+					end,
 					SetAttribute = function(self, key, value)
 						self[key] = value
 					end,
@@ -100,6 +103,7 @@ return function(test, shared, root)
 						},
 					},
 					game = {
+						PlaceId = 42,
 						GetService = function(_, name)
 							return services[name]
 						end,
@@ -172,6 +176,29 @@ return function(test, shared, root)
 			assert(data.bests.Team.kills == 7 and data.bests.Team.damage == 950)
 			assert(table.concat(indexed, ",") == "75,100,100,140")
 			assert(data.points == 140 and data.finish == "Stock" and attempts == 3)
+
+			local transfer = player()
+			transfer.GetJoinData = function()
+				return { SourcePlaceId = 42 }
+			end
+			data = { points = 75 }
+			added(transfer)
+			assert(transfer.CareerPoints == 75 and #pending == 1)
+			-- The prior server finishes saving after the initial load.
+			data = { points = 100, finish = "Mint", changed = 8, firstKO = true }
+			career.equip(transfer, "Arctic", "Paint")
+			career.award(transfer, 5, "Team", { kills = 2 })
+			runDelayed()
+			assert(transfer.CareerPoints == 105 and transfer.FirstKO)
+			assert(transfer.CareerFinish == "Mint" and transfer.CareerPaint == "Arctic")
+			assert(data.points == 105 and attempts == 4)
+			removing(transfer)
+			local gone = player()
+			gone.GetJoinData = transfer.GetJoinData
+			added(gone)
+			removing(gone)
+			runDelayed()
+			assert(attempts == 4, "refresh after leaving")
 		end
 	)
 end

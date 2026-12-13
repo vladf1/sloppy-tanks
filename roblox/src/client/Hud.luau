@@ -4,6 +4,8 @@ local HttpService = game:GetService("HttpService")
 local UI = require(script.Parent.RoundUI)
 local Coach = require(script.Parent.HudCoach)
 local HudPodium = require(script.Parent.HudPodium)
+local HudGarage = require(script.Parent.HudGarage)
+local HudLeaders = require(script.Parent.HudLeaders)
 local HudVote = require(script.Parent.HudVote)
 local HudSettings = require(script.Parent.HudSettings)
 local HudReport = require(script.Parent.HudReport)
@@ -197,6 +199,7 @@ local function deploy(id: string, options: HudMenus.SoloOptions?)
 		solo = options ~= nil,
 		mapId = options and options.mapId,
 		difficulty = options and options.difficulty,
+		camera = options and options.camera,
 	})
 end
 
@@ -243,7 +246,13 @@ local function deployment(status, result)
 	report.hide()
 	chosen = true
 	wanted = result.vehicle
-	solo = if result.solo then { mapId = result.mapId, difficulty = result.difficulty } else nil
+	solo = if result.solo
+		then {
+			mapId = result.mapId,
+			difficulty = result.difficulty,
+			camera = result.camera or "Classic",
+		}
+		else nil
 	diedAt, death, hitAt = nil, nil, nil
 end
 
@@ -392,6 +401,7 @@ end
 local function updateRounds(match: Instance)
 	local phase = match:GetAttribute("Phase")
 	local tall = rounds.AbsoluteSize.Y > rounds.AbsoluteSize.X
+	local restoreOwner, preview, board
 	if phase ~= lastPhase or lastTall ~= tall then
 		if phase ~= lastPhase then
 			celebrated = false
@@ -403,8 +413,16 @@ local function updateRounds(match: Instance)
 			diedAt, death, hitAt = nil, nil, nil
 			lastOwnLine, lastRankIndex = nil, nil
 		end
-		-- Keep manual setup open across phone rotations.
+		-- Keep browsing on rotation, but never cover a new timed ballot
+		-- with a preview from the previous untimed Play screen.
 		expandedVote = phase == lastPhase and rounds:FindFirstChild("RoundVote") ~= nil
+		if phase == "voting" and phase == lastPhase then
+			restoreOwner = if expandedVote then "RoundVote" else "QuickPlay"
+			local showroom = rounds:FindFirstChild("CustomGarage")
+			local rankings = rounds:FindFirstChild("Leaderboards")
+			preview = showroom and showroom:GetAttributes()
+			board = rankings and rankings:GetAttribute("Tab")
+		end
 		lastPhase, lastTall = phase, tall
 		lastVote, lastResults, vote = nil, nil, nil
 		rounds:ClearAllChildren()
@@ -454,6 +472,12 @@ local function updateRounds(match: Instance)
 					ownTeam(nil) or 1,
 					expandedVote
 				)
+				local owner = restoreOwner and rounds:FindFirstChild(restoreOwner)
+				if owner and preview then
+					HudGarage.open(owner, preview.Vehicle, ownTeam(nil) or 1, preview)
+				elseif owner and board then
+					HudLeaders.open(owner, board)
+				end
 			end
 		end
 		if vote then

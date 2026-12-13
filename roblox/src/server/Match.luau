@@ -597,7 +597,13 @@ local function resetRoster()
 	end
 end
 
-function Match.startSolo(player: Player, vehicle: string, mapId: string, difficulty: string)
+function Match.startSolo(
+	player: Player,
+	vehicle: string,
+	mapId: string,
+	difficulty: string,
+	view: string
+)
 	resetRoster()
 	Config.SoloActive = true
 	Config.BotDifficulty = difficulty
@@ -621,7 +627,7 @@ function Match.startSolo(player: Player, vehicle: string, mapId: string, difficu
 		})
 		Bots.attach(bot, seat)
 	end
-	camera = "Classic"
+	camera = view
 	buildRound(mapId)
 	soloRound += 1
 	local arena = assert(Arena.folder, "Solo requires a built arena")

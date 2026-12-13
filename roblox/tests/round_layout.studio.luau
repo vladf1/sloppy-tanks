@@ -100,7 +100,7 @@ end
 local menus = require(scripts.HudMenus)
 local picker = menus.garage(viewport, function() end)
 local ok, problem = pcall(function()
-	picker.open("Scout", 1, nil)
+	local kit = require(scripts.HudKit)
 	for _, size in
 		{
 			Vector2.new(1800, 1000),
@@ -112,12 +112,22 @@ local ok, problem = pcall(function()
 		}
 	do
 		viewport.Size = UDim2.fromOffset(size.X, size.Y)
+		picker.open("Scout", 1, nil)
 		task.wait()
 		checkOpening(size)
 		check(viewport.Garage.PickTank, viewport.Garage.PickTank["SELECT TANK"], size)
+		picker.open("Scout", 1, { mapId = "Village", difficulty = "Normal", camera = "Cockpit" })
+		task.wait()
+		local solo = viewport.Garage.PickTank
+		check(solo, solo["START SOLO"], size)
+		assert(solo.Cockpit.TextFits and solo.Classic.TextFits, "Solo camera text clipped")
+		assert(
+			solo.Cockpit.BackgroundColor3 == kit.GOLD and solo.Classic.BackgroundColor3 ~= kit.GOLD,
+			"Solo camera selection lost"
+		)
 	end
 end)
 picker.close()
 viewport:Destroy()
 assert(ok, problem)
-return "Play, shared ballot and Next Tank fit all six viewports"
+return "Play, shared ballot, Next Tank and Solo camera options fit all six viewports"

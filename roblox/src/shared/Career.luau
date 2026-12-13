@@ -1,6 +1,7 @@
 --!strict
 -- Roblox career points are cumulative. Equipping a finish never spends points
 -- or affects the vehicle's stats, team paint or per-life veterancy.
+local Config = require(script.Parent.Config)
 local BattleReport = require(script.Parent.BattleReport)
 local Career = {}
 
@@ -220,14 +221,18 @@ function Career.reward(
 	if soloSeconds ~= nil and soloSeconds < SOLO_MIN_SECONDS then
 		return 0, "SURVIVE " .. SOLO_MIN_SECONDS .. "s TO EARN"
 	end
-	local parts = { PLAY .. " PLAY" }
+	-- Pay Solo participation at the team round rate, up to one full round.
+	local play = if soloSeconds
+		then math.floor(PLAY * math.min(1, soloSeconds / Config.Match.roundTime))
+		else PLAY
+	local parts = { play .. " PLAY" }
 	if won then
 		table.insert(parts, VICTORY .. " WIN")
 	end
 	if medals > 0 then
 		table.insert(parts, medals * MEDAL .. (if medals == 1 then " AWARD" else " AWARDS"))
 	end
-	return PLAY + (if won then VICTORY else 0) + medals * MEDAL, table.concat(parts, "   +   ")
+	return play + (if won then VICTORY else 0) + medals * MEDAL, table.concat(parts, "   +   ")
 end
 
 -- A server sends its cumulative earnings on every save. Remember the most

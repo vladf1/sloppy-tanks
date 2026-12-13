@@ -14,6 +14,8 @@ local store = if RunService:IsStudio()
 	else game:GetService("DataStoreService"):GetDataStore("SloppyTanksCareer_v1")
 local SAVE_DELAY = 3
 local RETRY_SECONDS = 5
+-- Give the previous server time for its delayed save and a retry.
+local TRANSFER_REFRESH_SECONDS = SAVE_DELAY + RETRY_SECONDS + 1
 local MAX_CLOSE_ATTEMPTS = 3
 type Session = {
 	bests: Career.Bests,
@@ -26,6 +28,7 @@ type Session = {
 	finish: string,
 	points: number,
 	firstKO: boolean,
+	transferred: boolean,
 	ready: boolean,
 	dirty: boolean,
 	saving: boolean,
@@ -133,6 +136,7 @@ local function join(player: Player)
 		points = 0,
 		finish = "Stock",
 		firstKO = false,
+		transferred = store ~= nil and player:GetJoinData().SourcePlaceId == game.PlaceId,
 		ready = false,
 		dirty = false,
 		saving = false,
@@ -162,6 +166,18 @@ local function join(player: Player)
 				s.points, s.finish, s.changed = data.points + s.earned, data.finish, data.changed
 				s.ready = true
 				publish(player, s, if s.dirty then "Saving" else "Saved")
+				if s.transferred then
+					-- Reconcile through the existing single writer. A second raw read
+					-- could erase a local equip or count this visit's awards twice.
+					task.delay(TRANSFER_REFRESH_SECONDS, function()
+						if sessions[player] ~= s or s.leaving then
+							return
+						end
+						s.dirty = true
+						flush(player, s)
+						s.transferred = false
+					end)
+				end
 				if s.dirty then
 					flush(player, s)
 				end
@@ -241,7 +257,7 @@ function CareerStore.knockout(player: Player): boolean
 	end
 	s.firstKO = true
 	queue(player, s)
-	return s.ready
+	return s.ready and not s.transferred
 end
 
 function CareerStore.equip(player: Player, id: any, category: any?)
