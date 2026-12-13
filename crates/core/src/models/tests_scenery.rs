@@ -17,6 +17,30 @@ use crate::scene::{Node, TextureSource};
 static HARBOR: LazyLock<HarborScenery> = LazyLock::new(HarborScenery::new);
 
 #[test]
+fn a_quarry_cliff_keeps_its_chunks_without_collapsed_crest_triangles() {
+    // The first west face has both a partially and a fully clipped bed.
+    let face = super::quarry_benches::quarry_bench(280.0, 7.5, 22.0, 60.0);
+    let mut previous_end = None;
+    for chunk in &face.children {
+        let mesh = &chunk.drawable.as_ref().unwrap().mesh;
+        assert_eq!(mesh.positions.len(), mesh.normals.len());
+        assert_eq!(mesh.positions.len(), mesh.uvs.len());
+        assert_eq!(mesh.positions.len(), mesh.colors.len());
+        let (triangles, tail) = mesh.positions.as_chunks::<3>();
+        assert!(tail.is_empty());
+        for [a, b, c] in triangles {
+            assert!(a != b && a != c && b != c);
+        }
+        let start = mesh.positions.first().unwrap()[0];
+        if let Some(end) = previous_end {
+            assert_eq!(start, end);
+        }
+        previous_end = Some(mesh.positions.last().unwrap()[0]);
+    }
+    assert_eq!(previous_end, Some(140.0));
+}
+
+#[test]
 fn painting_reuses_an_owned_mesh_and_preserves_a_shared_source() {
     let mesh = Arc::new(crate::geometry::box_geometry(1.0, 1.0, 1.0));
     let original = Arc::as_ptr(&mesh);
