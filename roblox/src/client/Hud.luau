@@ -203,25 +203,29 @@ local function deploy(id: string, options: HudMenus.SoloOptions?)
 end
 
 -- A round number keeps the previous arena from satisfying a replay's wait.
-local ARENA_LIMIT = 45
 local function deployment(status, result)
+	-- Release the initial screen on the server's reply, including the hand-off
+	-- to a private Solo server's own preparation screen.
+	LoadingView.arrival = status
 	if status == "preparing" then
 		waiting = waiting or LoadingView.show("BattleLoading")
-		waiting.say("Building the battlefield…")
-		local deadline = os.clock() + ARENA_LIMIT
-		repeat
-			task.wait(0.05)
+		local view = waiting
+		view.say("Building the battlefield", "SOLO ASSAULT")
+		view.advance(0.5)
+		while waiting == view do
 			local arena = workspace:FindFirstChild("Arena")
 			if
 				arena
 				and arena:GetAttribute("SoloRound") == result
 				and arena:GetAttribute("Dressed")
 			then
+				view.say("Joining battle", "ARENA READY")
+				view.advance(0.9)
+				command:FireServer({ kind = "readySolo", round = result })
 				break
 			end
-		until os.clock() >= deadline
-		waiting.downloads(0)
-		command:FireServer({ kind = "readySolo", round = result })
+			task.wait(0.05)
+		end
 		return
 	end
 	if waiting then
@@ -710,14 +714,10 @@ function Hud.init()
 	Net.remote("Hurt").OnClientEvent:Connect(onHurt)
 	Net.remote("RoundOver").OnClientEvent:Connect(onRoundOver)
 	Net.remote("Deployment").OnClientEvent:Connect(deployment)
-	-- Start a transferred run only once the loading view has released input.
+	-- Request a seat as soon as the server and our event handlers are ready.
 	task.spawn(function()
 		while not ReplicatedStorage:GetAttribute("WorldReady") do
 			ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
-		end
-		local loading = player.PlayerGui:FindFirstChild("Loading")
-		if loading then
-			loading.Destroying:Wait()
 		end
 		command:FireServer({ kind = "arrival" })
 	end)

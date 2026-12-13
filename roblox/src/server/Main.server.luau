@@ -86,13 +86,21 @@ local function prepareGarage()
 end
 
 Players.CharacterAutoLoads = false
--- Clients keep their loading view (ReplicatedFirst Loading) up until this turns true:
--- the first round's map, the tanks and the supply drops are built from the original's
--- meshes first, together, so no one sees the stand-in parts they replace.
--- How often the build reports its progress to the loading views.
+-- A failed build must release the client into an error state. Keep the
+-- traceback in server logs and replicate only the stage that failed.
 local BUILD_PROGRESS_SECONDS = 0.1
-
 ReplicatedStorage:SetAttribute("WorldReady", false)
+ReplicatedStorage:SetAttribute("BuildFailed", nil)
+ReplicatedStorage:SetAttribute("BuildMap", require(Shared.Layout).maps[Match.mapId()].name)
+local function attempt(stage: string, work: () -> ())
+	local ok, reason = xpcall(work, debug.traceback)
+	if not ok then
+		warn(`Startup failed during {stage}: {reason}`)
+		ReplicatedStorage:SetAttribute("BuildFailed", stage)
+	end
+	return ok
+end
+
 Tanks.init()
 CareerStore.init(function(player)
 	local tank = Tanks.ofPlayer(player)
@@ -102,52 +110,61 @@ CareerStore.init(function(player)
 end)
 DebugHook.init()
 do
-	local building = 4
-	local waiter = coroutine.running()
-	local waiting = false
-	local function built()
-		building -= 1
-		if building == 0 and waiting then
-			waiting = false
-			task.defer(waiter)
-		end
+	local jobs = {
+		{ "effects", prepareProjectiles },
+		{
+			"tanks",
+			function()
+				TankVisuals.prepare(Tanks.folder)
+				prepareGarage()
+			end,
+		},
+		{ "supplies", Pickups.prepare },
+		{
+			"scenery",
+			function()
+				Arena.prepare(Match.mapId())
+			end,
+		},
+	}
+	local finished = 0
+	local pending = {}
+	for _, job in jobs do
+		pending[job[1]] = true
 	end
-	task.spawn(function()
-		prepareProjectiles()
-		built()
-	end)
-	task.spawn(function()
-		TankVisuals.prepare(Tanks.folder)
-		prepareGarage()
-		built()
-	end)
-	task.spawn(function()
-		Pickups.prepare()
-		built()
-	end)
-	task.spawn(function()
-		Arena.prepare(Match.mapId())
-		built()
-	end)
-	-- The loading view fills its bar with this share of the meshes built so far.
+	ReplicatedStorage:SetAttribute("BuildTotal", #jobs)
 	ReplicatedStorage:SetAttribute("BuildProgress", 0)
-	local updater = task.spawn(function()
-		while building > 0 do
-			task.wait(BUILD_PROGRESS_SECONDS)
+	for _, job in jobs do
+		task.spawn(function()
+			if attempt(job[1], job[2]) then
+				finished += 1
+				pending[job[1]] = nil
+				if finished == #jobs - 1 then
+					ReplicatedStorage:SetAttribute("BuildLast", (next(pending)))
+				end
+				ReplicatedStorage:SetAttribute("BuildFinished", finished)
+			end
+		end)
+	end
+	local lastReport = -math.huge
+	while finished < #jobs do
+		if ReplicatedStorage:GetAttribute("BuildFailed") then
+			return
+		end
+		if os.clock() - lastReport >= BUILD_PROGRESS_SECONDS then
+			lastReport = os.clock()
 			local done, queued = MeshData.buildProgress()
 			if queued > 0 then
 				ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
 			end
 		end
-	end)
-	if building > 0 then
-		waiting = true
-		coroutine.yield()
+		task.wait()
 	end
-	task.cancel(updater)
 	ReplicatedStorage:SetAttribute("BuildProgress", 1)
 end
-Match.init()
+if not attempt("arena setup", Match.init) then
+	return
+end
 ServerStats.start()
 
 local Input = Net.remote("Input")

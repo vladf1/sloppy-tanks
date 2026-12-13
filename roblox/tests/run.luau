@@ -76,6 +76,7 @@ local Layout = shared("Layout")
 
 local STEP = 1 / 60
 
+require("./loading")(test)
 require("./sounds")(test, shared)
 require("./touch")(test, shared)
 require("./solo")(test, shared)

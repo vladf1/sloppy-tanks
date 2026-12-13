@@ -1,24 +1,11 @@
 --!strict
--- Share the page's boot art, download progress and fade between first join
--- and subsequent map changes. Nothing here may depend on ReplicatedStorage.
+-- ReplicatedFirst must show progress and recovery controls even when the
+-- rest of the game never replicates. The two menu illustrations are optional.
 local Players = game:GetService("Players")
-local ContentProvider = game:GetService("ContentProvider")
 local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-
--- The sweep's period and the share of the track the sweeping bar spans (`boot-sweep`).
-local SWEEP_SECONDS = 1.4
-local SWEEP_WIDTH = 0.38
--- The sky's fade (`transition: opacity 0.25s`, snappier so the player enters promptly).
-local FADE_SECONDS = 0.18
--- The longest the view waits on the client's downloads once the world is ready: past
--- it the game shows anyway, so a slow asset never locks a player out.
-local PRELOAD_LIMIT = 45
--- Once WorldReady and Arena.Scenery have replicated, queued asset downloads join
--- ContentProvider's queue within the grace; once drained (or already cached on warm
--- visits), settle briefly and enter.
-local SETTLED_SECONDS = 0.25
-local QUEUE_GRACE_SECONDS = 0.75
+local TeleportService = game:GetService("TeleportService")
+local storage = game:GetService("ReplicatedStorage")
+local RETRY_SECONDS = 10
 local DISPLAY = Font.new(Font.fromEnum(Enum.Font.Oswald).Family, Enum.FontWeight.Bold)
 local BOLD = Font.new(Font.fromEnum(Enum.Font.Roboto).Family, Enum.FontWeight.Heavy)
 local GOLD = Color3.fromRGB(0xff, 0xcf, 0x38)
@@ -46,8 +33,11 @@ local function create(
 	return instance
 end
 
-local LoadingView = {}
+local LoadingClock = require(script.Parent:WaitForChild("LoadingClock"))
+local LoadingView = { arrival = nil :: string? }
+
 function LoadingView.show(name: string)
+	local player = Players.LocalPlayer
 	local gui = create("ScreenGui", {
 		Name = name,
 		ScreenInsets = Enum.ScreenInsets.None,
@@ -55,228 +45,256 @@ function LoadingView.show(name: string)
 		ResetOnSpawn = false,
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	})
-
-	-- The sky: the page's vertical gradient (#060c1a, #0f2347 42%, #2a3d6b 60%, #5a4a6a
-	-- 70%, #1a2338 78%, #070f1d) with the sunset's warm glow low in the middle and the
-	-- dark vignette.
-	local sky = create("Frame", {
-		Active = true,
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BorderSizePixel = 0,
-		Size = UDim2.fromScale(1, 1),
-		Parent = gui,
-	}, {
-		create("UIGradient", {
-			Rotation = 90,
-			Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, hex(0x060c1a)),
-				ColorSequenceKeypoint.new(0.42, hex(0x0f2347)),
-				ColorSequenceKeypoint.new(0.6, hex(0x2a3d6b)),
-				ColorSequenceKeypoint.new(0.7, hex(0x5a4a6a)),
-				ColorSequenceKeypoint.new(0.78, hex(0x1a2338)),
-				ColorSequenceKeypoint.new(1, hex(0x070f1d)),
-			}),
-		}),
-	})
-	-- The sunset's glow (`radial-gradient(ellipse 55% 30% at 50% 66%, #ffb35c55, ...)`):
-	-- faded across by the group and down by the band inside it, so it has no edge.
-	local FADE_OUT = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 1),
-		NumberSequenceKeypoint.new(0.5, 0),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	local glow = create("CanvasGroup", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundTransparency = 1,
-		GroupTransparency = 0.67,
-		Position = UDim2.fromScale(0.5, 0.66),
-		Size = UDim2.fromScale(1.1, 0.6),
-		Parent = sky,
-	}, {
-		create("UIGradient", { Transparency = FADE_OUT }),
-	})
-	create("Frame", {
-		BackgroundColor3 = hex(0xffb35c),
-		BorderSizePixel = 0,
-		Size = UDim2.fromScale(1, 1),
-		Parent = glow,
-	}, {
-		create("UIGradient", { Rotation = 90, Transparency = FADE_OUT }),
-	})
-
-	-- The logo (`.boot-brand`): SLOPPY over a gold TANKS, tilted, each word on its drop.
-	local center = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundTransparency = 1,
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(380, 230),
-		ZIndex = 2,
-		Parent = gui,
-	})
-	local scale = create("UIScale", { Parent = center })
-	local function fit()
-		local size = gui.AbsoluteSize
-		scale.Scale = math.clamp(math.min((size.X - 32) / 380, (size.Y - 24) / 230), 0.1, 1)
+	local function panel(parent, x, y, w, h, color)
+		return create("Frame", {
+			BackgroundColor3 = color or Color3.new(1, 1, 1),
+			BackgroundTransparency = if color then 0 else 1,
+			BorderSizePixel = 0,
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(w, h),
+			Parent = parent,
+		})
 	end
-	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-	local brand = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0),
-		BackgroundTransparency = 1,
-		Position = UDim2.fromScale(0.5, 0),
-		Rotation = -4,
-		Size = UDim2.fromOffset(200, 110),
-		Parent = center,
+	local function label(parent, value, x, y, w, h, size, color, align)
+		return create("TextLabel", {
+			BackgroundTransparency = 1,
+			FontFace = DISPLAY,
+			Text = value,
+			TextColor3 = color,
+			TextSize = size,
+			TextXAlignment = align or Enum.TextXAlignment.Left,
+			Position = UDim2.fromOffset(x, y),
+			Size = UDim2.fromOffset(w, h),
+			Parent = parent,
+		})
+	end
+	local white = Color3.new(1, 1, 1)
+	local sky = panel(gui, 0, 0, 0, 0, white)
+	sky.Size = UDim2.fromScale(1, 1)
+	sky.Active = true
+	create("UIGradient", {
+		Rotation = 16,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, hex(0x103569)),
+			ColorSequenceKeypoint.new(0.47, hex(0x0d203c)),
+			ColorSequenceKeypoint.new(0.53, hex(0x111e36)),
+			ColorSequenceKeypoint.new(1, hex(0x462136)),
+		}),
+		Parent = sky,
 	})
+	-- Light the two teams from opposite edges, fading into the navy below.
+	local shade = panel(sky, 0, 0, 0, 0, hex(0x041021))
+	shade.Size = UDim2.fromScale(1, 1)
+	create("UIGradient", {
+		Rotation = 90,
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.25),
+			NumberSequenceKeypoint.new(0.38, 1),
+			NumberSequenceKeypoint.new(0.84, 0.1),
+			NumberSequenceKeypoint.new(1, 0),
+		}),
+		Parent = shade,
+	})
+	local center = panel(sky, 0, 0, 600, 350)
+	center.Name = "Content"
+	center.AnchorPoint = Vector2.new(0.5, 0.5)
+	center.Position = UDim2.fromScale(0.5, 0.5)
+	local scale = create("UIScale", { Parent = center })
+	local art = panel(center, 0, 0, 600, 190)
+	local brand = panel(center, 180, 6, 240, 165)
+	brand.Rotation = -5
 	for _, word in
 		{
-			{ "SLOPPY", 44, 0, Color3.new(1, 1, 1), hex(0x0b1a30) },
-			{ "TANKS", 67, 34, GOLD, hex(0x7a4a0a) },
+			{ "SLOPPY", 75, 0, white, hex(0x060f20) },
+			{ "TANKS", 110, 58, GOLD, hex(0xa0550d) },
 		}
 	do
-		for _, drop in { 3, 0 } do
-			create("TextLabel", {
-				AnchorPoint = Vector2.new(0.5, 0),
-				BackgroundTransparency = 1,
-				FontFace = DISPLAY,
-				Position = UDim2.new(0.5, 0, 0, word[3] + drop),
-				Size = UDim2.fromOffset(240, word[2]),
-				Text = word[1],
-				TextColor3 = if drop > 0 then word[5] else word[4],
-				TextSize = word[2],
-				Parent = brand,
-			})
+		for _, drop in { 6, 0 } do
+			label(
+				brand,
+				word[1],
+				0,
+				word[3] + drop,
+				240,
+				word[2],
+				word[2],
+				if drop > 0 then word[5] else word[4],
+				Enum.TextXAlignment.Center
+			)
 		end
 	end
-
-	-- The card (`.boot-card`): a status line with its dot and the sweeping bar.
-	local card = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 1),
-		BackgroundColor3 = hex(0x0b1d36),
-		BackgroundTransparency = 0.1,
-		Position = UDim2.fromScale(0.5, 1),
-		Size = UDim2.fromOffset(380, 58),
-		Parent = center,
-	}, {
-		create("UICorner", { CornerRadius = UDim.new(0, 10) }),
-		create("UIStroke", { Color = hex(0x8bb9dc), Transparency = 0.84, Thickness = 1 }),
-	})
-	create("Frame", {
+	local card = panel(center, 0, 218, 600, 132, hex(0x0c1d35))
+	create("UICorner", { CornerRadius = UDim.new(0, 18), Parent = card })
+	create("UIStroke", { Color = hex(0x355375), Thickness = 2, Parent = card })
+	local detail = label(card, "CONNECTING", 24, 14, 448, 25, 19, hex(0x84d9ff))
+	local status = label(card, "Joining server", 24, 39, 430, 48, 34, white)
+	status.Name = "Status"
+	local percent = label(card, "", 462, 25, 114, 62, 50, GOLD, Enum.TextXAlignment.Right)
+	local track = panel(card, 24, 98, 552, 12, hex(0x263f5a))
+	create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = track })
+	local bar = panel(track, 0, 0, 0, 12, white)
+	create("UICorner", { CornerRadius = UDim.new(1, 0), Parent = bar })
+	create("UIGradient", { Color = ColorSequence.new(hex(0xff862c), hex(0xffea6b)), Parent = bar })
+	card.Name = "Progress"
+	local retry = create("TextButton", {
+		Name = "Rejoin",
+		Text = "REJOIN",
+		TextSize = 29,
+		FontFace = DISPLAY,
 		BackgroundColor3 = GOLD,
-		Position = UDim2.fromOffset(16, 19),
-		Size = UDim2.fromOffset(8, 8),
-		Parent = card,
-	}, {
-		create("UICorner", { CornerRadius = UDim.new(0.5, 0) }),
-		create("UIStroke", { Color = GOLD, Transparency = 0.85, Thickness = 3 }),
-	})
-	local status = create("TextLabel", {
-		BackgroundTransparency = 1,
-		FontFace = BOLD,
-		Position = UDim2.fromOffset(32, 13),
-		Size = UDim2.new(1, -48, 0, 20),
-		Text = "Loading game…",
-		TextColor3 = GOLD,
-		TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = hex(0x081a30),
+		Size = UDim2.fromOffset(155, 70),
+		Position = UDim2.fromOffset(422, 31),
+		Visible = false,
 		Parent = card,
 	})
-	local track = create("Frame", {
-		BackgroundColor3 = hex(0x88b9dc),
-		BackgroundTransparency = 0.9,
-		ClipsDescendants = true,
-		Position = UDim2.fromOffset(16, 40),
-		Size = UDim2.new(1, -32, 0, 4),
-		Parent = card,
-	}, {
-		create("UICorner", { CornerRadius = UDim.new(0, 4) }),
-	})
-	local bar = create("Frame", {
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BorderSizePixel = 0,
-		Size = UDim2.fromScale(SWEEP_WIDTH, 1),
-		Parent = track,
-	}, {
-		create("UICorner", { CornerRadius = UDim.new(0, 4) }),
-		create("UIGradient", {
-			Color = ColorSequence.new(GOLD, hex(0xffe58a)),
-			Transparency = NumberSequence.new({
-				NumberSequenceKeypoint.new(0, 1),
-				NumberSequenceKeypoint.new(0.5, 0),
-				NumberSequenceKeypoint.new(1, 0),
-			}),
-		}),
-	})
+	create("UICorner", { CornerRadius = UDim.new(0, 13), Parent = retry })
 
-	local player = Players.LocalPlayer
+	local function fit()
+		local size = gui.AbsoluteSize
+		local tall = size.Y > size.X
+		center.Size = UDim2.fromOffset(600, if tall then 510 else 350)
+		card.Position = UDim2.fromOffset(0, center.Size.Y.Offset - 132)
+		art.Position = UDim2.fromOffset(0, if tall then 181 else 0)
+		scale.Scale = math.clamp(
+			math.min(
+				(size.X - 32) / (if tall then 600 else 842),
+				(size.Y - 28) / center.Size.Y.Offset
+			),
+			0.1,
+			1.5
+		)
+		for side, box in art:GetChildren() do
+			box.Position = UDim2.fromOffset(
+				300 + (if side == 1 then -1 else 1) * (if tall then 157 else 281),
+				98
+			)
+		end
+	end
+	gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
 	gui.Parent = player:WaitForChild("PlayerGui")
 	fit()
-
-	-- The bar sweeps until there is progress to show (`boot-sweep`, ease-in-out), then
-	-- fills with it.
-	local progress: number? = nil
-	local started = os.clock()
-	local sweep = RunService.RenderStepped:Connect(function()
-		if progress then
-			bar.Position = UDim2.fromScale(0, 0)
-			bar.Size = UDim2.fromScale(progress, 1)
+	task.defer(function()
+		local shared = storage:WaitForChild("Shared", 8)
+		local assets = shared and shared:WaitForChild("ImageAssets", 4)
+		if not assets or not gui.Parent then
 			return
 		end
-		local t = ((os.clock() - started) / SWEEP_SECONDS) % 1
-		local eased = t * t * (3 - 2 * t)
-		bar.Size = UDim2.fromScale(SWEEP_WIDTH, 1)
-		bar.Position = UDim2.fromScale(-SWEEP_WIDTH + eased * (1 + SWEEP_WIDTH), 0)
+		local images = require(assets :: ModuleScript)
+		if not gui.Parent then
+			return
+		end
+		for _, image in { images.previews_tanks_blue_mirrored, images.previews_tanks_red } do
+			create("ImageLabel", {
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BackgroundTransparency = 1,
+				Size = UDim2.fromOffset(320, 171),
+				Image = "rbxassetid://" .. image.id,
+				ImageRectOffset = Vector2.new(0, 300),
+				ImageRectSize = Vector2.new(560, 300),
+				Parent = art,
+			})
+		end
+		fit()
 	end)
 
-	local function say(text: string)
-		status.Text = text
-	end
-
-	local function advance(share: number)
-		progress = math.max(progress or 0, math.clamp(share, 0, 1))
-	end
-
-	local function downloads(share: number)
-		say("Loading the battlefield…")
-		local waitStarted = os.clock()
-		local served = 0
-		local lastQueued = 0
-		local emptySince: number? = nil
-		while os.clock() - waitStarted < PRELOAD_LIMIT do
-			task.wait()
-			local queued = ContentProvider.RequestQueueSize
-			served += math.max(lastQueued - queued, 0)
-			lastQueued = queued
-			if served + queued > 0 then
-				advance(share + (1 - share) * served / (served + queued))
-			end
-			if queued > 0 then
-				emptySince = nil
-			elseif served > 0 or os.clock() - waitStarted >= QUEUE_GRACE_SECONDS then
-				emptySince = emptySince or os.clock()
-				if os.clock() - (emptySince :: number) >= SETTLED_SECONDS then
-					break
-				end
-			end
+	local clock = LoadingClock.new(os.clock())
+	local failed = false
+	local function fail(reason: string)
+		if failed then
+			return
 		end
-		progress = 1
-		print(
-			string.format(
-				"Loading: the world showed after %.1f s of downloads",
-				os.clock() - waitStarted
-			)
-		)
+		failed = true
+		track.Visible = false
+		percent.Visible = false
+		retry.Visible = true
+		detail.Text = "LOADING ERROR"
+		detail.TextColor3 = hex(0xff9875)
+		detail.TextSize = 23
+		detail.Position = UDim2.fromOffset(24, 20)
+		status.FontFace = BOLD
+		status.TextSize = 20
+		status.TextWrapped = true
+		status.Size = UDim2.fromOffset(375, 60)
+		status.Position = UDim2.fromOffset(24, 49)
+		status.Text = reason
 	end
-	local function close()
-		-- The sky fades over the game; the logo and the card go at once.
-		center.Visible = false
-		local fade =
-			TweenService:Create(sky, TweenInfo.new(FADE_SECONDS), { BackgroundTransparency = 1 })
-		TweenService:Create(glow, TweenInfo.new(FADE_SECONDS), { GroupTransparency = 1 }):Play()
-		fade:Play()
-		fade.Completed:Wait()
-		sweep:Disconnect()
-		gui:Destroy()
+
+	local retrying = false
+	local attempt = 0
+	local function retryFailed()
+		if retrying and gui.Parent then
+			retrying = false
+			retry.Text = "REJOIN"
+			status.Text = "Couldn’t reconnect. Leave and reopen the game in Roblox."
+		end
 	end
-	return { say = say, advance = advance, downloads = downloads, close = close }
+	local connection = TeleportService.TeleportInitFailed:Connect(function(who)
+		if who == player then
+			retryFailed()
+		end
+	end)
+	retry.Activated:Connect(function()
+		if retrying then
+			return
+		end
+		retrying = true
+		retry.Text = "JOINING…"
+		attempt += 1
+		local current = attempt
+		task.delay(RETRY_SECONDS, function()
+			if current == attempt then
+				retryFailed()
+			end
+		end)
+		if not pcall(function()
+			TeleportService:Teleport(game.PlaceId, player)
+		end) then
+			retryFailed()
+		end
+	end)
+	local function say(text: string, info: string?)
+		if failed then
+			return
+		end
+		if text ~= status.Text or (info and info ~= detail.Text) then
+			clock.changed = os.clock()
+			status.Text = text
+			detail.Text = info or "MATCH TRANSFER"
+		end
+	end
+	local function advance(share: number)
+		if failed or not clock.advance(share, os.clock()) then
+			return
+		end
+		local progress = clock.progress
+		bar.Size = UDim2.fromScale(progress, 1)
+		percent.Text = `{math.floor(progress * 100 + 0.5)}%`
+	end
+	local previous = -1
+	local watchdog = RunService.Heartbeat:Connect(function()
+		if failed then
+			return
+		end
+		local elapsed = math.floor(os.clock() - clock.changed)
+		if clock.stalled(os.clock()) then
+			fail("Loading took too long.\nRejoin to try again.")
+		elseif clock.progress == 0 and elapsed ~= previous then
+			percent.Text = `{elapsed}s`
+			previous = elapsed
+		end
+	end)
+	gui.Destroying:Connect(function()
+		watchdog:Disconnect()
+		connection:Disconnect()
+	end)
+	return {
+		say = say,
+		advance = advance,
+		fail = fail,
+		close = function()
+			gui:Destroy()
+		end,
+	}
 end
 return LoadingView
