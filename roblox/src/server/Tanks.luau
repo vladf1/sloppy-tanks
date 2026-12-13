@@ -552,17 +552,14 @@ local GUN_DROP = 2.0
 local THROW_ANGLE = 0.45
 local DETACHED_GUN = 0.4
 local COOK_OFF_CHANCE = 0.25
--- Peak heights a breakup lifts the hull, the turret and a cooked-off turret: tens of
--- tonnes jump, they do not fly; a burnout's hop.
+-- Roblox gives the turret a higher arc and faster tumble. The landing
+-- target stays the same, and the flight time still drives cleanup.
 local HULL_PEAK = { 0.5, 1.2 }
-local TURRET_PEAK = { 1.5, 3.0 }
-local COOK_OFF_PEAK = { 3.4, 5.0 }
+local TURRET_PEAK = { 3.2, 5.2 }
+local COOK_OFF_PEAK = { 6.0, 8.0 }
 local BURNOUT_HOP = 0.35
--- Spin of a thrown turret or gun (rad/s) about a random axis; the hull turns at
--- HULL_SPIN of it and tips at HULL_TIP of that, landing on its tracks a little askew. A
--- burnout's hull rocks forward or back at BURNOUT_PITCH.
-local PIECE_SPIN = { 4.0, 8.0 }
-local HULL_SPIN = 0.2
+local PIECE_SPIN = { 9.0, 14.0 }
+local HULL_SPIN = { 0.8, 1.6 }
 local HULL_TIP = 0.35
 local BURNOUT_PITCH = 0.85
 -- Where a landing blocked by cover looks next (m), in turn.
@@ -843,12 +840,15 @@ local function wreck(model: Model, burnout: boolean, tank: Tank)
 				longest = math.max(longest, flight)
 			end
 			local turretPeak = if high then COOK_OFF_PEAK else TURRET_PEAK
+			local hop, turn = WreckFire.hullTumble(DESTRUCTION_SEED, tank.id, tank.deaths)
 			send(
 				hull,
 				-HULL_SHOVE,
 				0,
-				between(HULL_PEAK),
-				tumble(between(PIECE_SPIN) * HULL_SPIN, HULL_TIP)
+				hop or between(HULL_PEAK),
+				if turn
+					then hull.CFrame:VectorToWorldSpace(turn)
+					else tumble(between(HULL_SPIN), HULL_TIP)
 			)
 			send(turret, 1, 0, between(turretPeak), tumble(between(PIECE_SPIN), 1))
 			if gun then

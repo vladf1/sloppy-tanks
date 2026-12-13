@@ -1282,6 +1282,33 @@ end)
 
 -- Burning wrecks -------------------------------------------------------------------
 
+test("wreck hulls mix ordinary hops, twisting jumps and rolls on either side", function()
+	local fire = shared("WreckFire")
+	local rolls, twists, ordinary = 0, 0, 0
+	local left, right = false, false
+	for id = 1, 600 do
+		if fire.burnout(7, id, 1) then
+			continue
+		end
+		local height, spin = fire.hullTumble(7, id, 1)
+		if not height then
+			ordinary += 1
+		elseif math.abs(spin.Z) > 5 then
+			rolls += 1
+			left = left or spin.Z < 0
+			right = right or spin.Z > 0
+			check(height >= 2 and height <= 3, "a roll should clear the ground")
+		else
+			check(math.abs(spin.Y) > 4 and height > 1.2, "a twist should jump and yaw")
+			twists += 1
+		end
+	end
+	check(
+		left and right and rolls > 30 and twists > 30 and ordinary > rolls + twists,
+		"occasional stunts in both directions"
+	)
+end)
+
 local function burnFor(WreckFire, burn, seconds: number, velocity, standing: boolean, left)
 	local alive = true
 	for _ = 1, math.floor(seconds / STEP + 0.5) do
