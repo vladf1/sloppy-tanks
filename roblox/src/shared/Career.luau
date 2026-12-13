@@ -3,6 +3,7 @@
 -- or affects the vehicle's stats, team paint or per-life veterancy.
 local Config = require(script.Parent.Config)
 local BattleReport = require(script.Parent.BattleReport)
+local Daily = require(script.Parent.DailyGoals)
 local Career = {}
 
 -- Team records span all regular arenas. Solo comparisons belong to a map and difficulty.
@@ -256,6 +257,7 @@ local function readGear(raw: any, points: number): Gear
 end
 
 export type Profile = {
+	daily: Daily.History,
 	bests: Bests,
 	gear: Gear,
 	firstKO: boolean,
@@ -269,6 +271,7 @@ function Career.read(raw: any): Profile
 	local data = if type(raw) == "table" then raw else {}
 	local points = math.max(0, math.floor(tonumber(data.points) or 0))
 	return {
+		daily = Daily.merge(data.daily, {}),
 		bests = Career.mergeBests({}, data.bests),
 		gear = readGear(data.gear, points),
 		firstKO = data.firstKO == true,
@@ -287,7 +290,8 @@ function Career.merge(
 	changed: number,
 	firstKO: boolean?,
 	gear: Gear?,
-	bests: Bests?
+	bests: Bests?,
+	daily: Daily.History?
 ): Profile
 	local data = Career.read(raw)
 	data.bests = Career.mergeBests(data.bests, bests)
@@ -301,7 +305,10 @@ function Career.merge(
 			table.insert(recent, receipt)
 		end
 	end
-	data.points += math.max(0, earned - credited)
+	-- Daily bonuses belong to the account, never to a visit's receipt.
+	local history, bonus = Daily.merge(data.daily, daily or {})
+	data.daily = history
+	data.points += math.max(0, earned - credited) + bonus
 	table.insert(recent, 1, { id = session, earned = math.max(earned, credited) })
 	data.receipts = recent
 	if changed > data.changed and Career.find(finish, data.points) then

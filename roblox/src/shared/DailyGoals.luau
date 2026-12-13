@@ -1,0 +1,116 @@
+--!strict
+-- Both modes contribute to the same UTC day, determined at round end.
+-- Store each goal's best single round so overlapping servers can merge by max.
+local Daily = {}
+Daily.SECONDS = 86400
+Daily.BONUS = 5
+
+export type Goal = { metric: string, target: number, title: string, objective: string }
+export type Scores = { [string]: number }
+export type History = { [string]: Scores }
+
+local finish = {
+	metric = "played",
+	target = 1,
+	title = "ROLL OUT",
+	objective = "Finish a round and earn points",
+}
+local field = {
+	{ metric = "pickups", target = 2, title = "SUPPLY RUN", objective = "Collect 2 pickups" },
+	{
+		metric = "coverDestroyed",
+		target = 4,
+		title = "WRECKING CREW",
+		objective = "Destroy 4 pieces of cover",
+	},
+	{ metric = "damage", target = 150, title = "HEAVY HITTER", objective = "Deal 150 damage" },
+}
+local skill = {
+	{ metric = "kills", target = 3, title = "HAT TRICK", objective = "Score 3 KOs" },
+	{
+		metric = "longestLife",
+		target = 90,
+		title = "STAYING POWER",
+		objective = "Survive 90 seconds in one life",
+	},
+	{
+		metric = "bestLife",
+		target = 2,
+		title = "DOUBLE TROUBLE",
+		objective = "Score 2 KOs in one life",
+	},
+}
+
+function Daily.day(seconds: number): number
+	return math.floor(seconds / Daily.SECONDS)
+end
+
+function Daily.goals(day: number): { Goal }
+	return { finish, field[day % #field + 1], skill[(day + math.floor(day / #field)) % #skill + 1] }
+end
+
+function Daily.round(day: number, stats: Scores): History
+	local scores = table.clone(stats)
+	scores.played = 1
+	return { [tostring(day)] = scores }
+end
+
+function Daily.latest(history: History): number?
+	-- Ignore noncanonical keys and dates beyond the supported calendar.
+	local latest: number? = nil
+	if type(history) == "table" then
+		for key, scores in history do
+			local day = if type(key) == "string" then tonumber(key) else nil
+			if
+				day
+				and day >= 0
+				and day <= 3000000
+				and tostring(day) == key
+				and day % 1 == 0
+				and type(scores) == "table"
+				and (not latest or day > latest)
+			then
+				latest = day
+			end
+		end
+	end
+	return latest
+end
+
+local function score(history: History, key: string, goal: Goal): number
+	local scores = if type(history) == "table" then history[key] else nil
+	local n = if type(scores) == "table" then scores[goal.metric] else nil
+	return if type(n) == "number"
+			and n > 0
+			and n < math.huge
+		then math.min(math.floor(n), goal.target)
+		else 0
+end
+
+-- The second day lets a delayed save land on either side of midnight. Never
+-- resurrect older entries or repay a completed goal on an UpdateAsync retry.
+function Daily.merge(saved: History, incoming: History): (History, number)
+	local latest = math.max(Daily.latest(saved) or -1, Daily.latest(incoming) or -1)
+	local merged: History = {}
+	local bonus = 0
+	for day = latest, math.max(0, latest - 1), -1 do
+		local key = tostring(day)
+		local scores: Scores = {}
+		for _, goal in Daily.goals(day) do
+			local before = score(saved, key, goal)
+			local best = math.max(before, score(incoming, key, goal))
+			if best > 0 then
+				scores[goal.metric] = best
+			end
+			if before < goal.target and best == goal.target then
+				bonus += Daily.BONUS
+			end
+		end
+		if next(scores) then
+			merged[key] = scores
+		end
+	end
+	return merged, bonus
+end
+
+return Daily

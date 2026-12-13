@@ -10,6 +10,7 @@ local Teams = game:GetService("Teams")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Career = require(Shared.Career)
+local Daily = require(Shared.DailyGoals)
 local Awards = require(Shared.RoundAwards)
 local CareerStore = require(script.Parent.CareerStore)
 local BattleReport = require(Shared.BattleReport)
@@ -439,6 +440,7 @@ end
 -- Use the same medal winners the podium shows. Only seated humans who
 -- actually played can earn points. Never trust client-submitted totals.
 local function awardCareer(rows, winner, endedEarly)
+	local day = Daily.day(workspace:GetServerTimeNow())
 	local medalCounts = {}
 	if not Config.SoloActive then
 		local _, medals = Awards.results(rows)
@@ -465,7 +467,11 @@ local function awardCareer(rows, winner, endedEarly)
 			local stats = if table.find(Layout.order, currentId)
 				then BattleReport.statsOf(row, if solo then Config.Solo.time - timeLeft else nil)
 				else nil
-			local previous = CareerStore.award(tank.player, earned, mode, stats)
+			local previous, bonus = CareerStore.award(tank.player, earned, mode, stats, day)
+			if bonus > 0 then
+				row.earned += bonus
+				row.reason = bonus .. " DAILY   +   " .. reason
+			end
 			if solo then
 				row.previous = previous
 			elseif previous and stats then

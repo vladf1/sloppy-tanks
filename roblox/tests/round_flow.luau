@@ -38,7 +38,16 @@ return function(test, shared, root)
 		}
 		local modules = { Net = { remote = noop } }
 		for _, name in
-			{ "RoundAwards", "Career", "BattleReport", "BotRules", "RoundVote", "Config", "Layout" }
+			{
+				"RoundAwards",
+				"Career",
+				"DailyGoals",
+				"BattleReport",
+				"BotRules",
+				"RoundVote",
+				"Config",
+				"Layout",
+			}
 		do
 			modules[name] = shared(name)
 		end
@@ -83,13 +92,14 @@ return function(test, shared, root)
 		local dressed = false
 		local server = {
 			CareerStore = {
-				award = function(player, amount, mode, stats)
+				award = function(player, amount, mode, stats, day)
+					assert(day == modules.DailyGoals.day(now))
 					player.mode, player.stats = mode, stats
 					if amount > 0 then
 						player.previous = { kills = 1, damage = 25 }
 					end
 					player.earned = (player.earned or 0) + amount
-					return player.previous
+					return player.previous, if amount > 0 then 5 else 0
 				end,
 			},
 			Tanks = tanks,
@@ -205,6 +215,7 @@ return function(test, shared, root)
 		for _, row in serde.decode("json", attributes.Results).rows do
 			if row.userId == a.UserId then
 				assert(row.records.damage and not row.records.kills)
+				assert(row.earned == 45 and string.find(row.reason, "5 DAILY"))
 			else
 				assert(not row.records)
 			end

@@ -75,7 +75,7 @@ return function(test, shared, root)
 				},
 				ReplicatedStorage = {
 					WaitForChild = function()
-						return { Career = shared("Career") }
+						return { Career = shared("Career"), DailyGoals = shared("DailyGoals") }
 					end,
 				},
 			}
@@ -149,33 +149,36 @@ return function(test, shared, root)
 			assert(first.FirstKO and not career.knockout(first))
 			career.equip(first, "Arctic", "Paint")
 			career.equip(first, "Wave", "Flag")
-			assert(not career.award(first, 25, "Team", { kills = 7, damage = 900, bestLife = 3 }))
+			assert(
+				not career.award(first, 25, "Team", { kills = 7, damage = 900, bestLife = 3 }, 3)
+			)
 			assert(first.BestKOs == 7 and first.BestStreak == 3 and #indexed == 1)
 			career.equip(first, "Mint")
-			assert(first.CareerPoints == 100 and #pending == 1)
+			assert(first.CareerPoints == 105 and #pending == 1)
 			removing(first)
 			runDelayed()
-			assert(attempts == 2 and data.points == 100 and data.finish == "Mint")
+			assert(attempts == 2 and data.points == 105 and data.finish == "Mint")
 			local second = player()
 			added(second)
 			assert(second.FirstKO and not career.knockout(second))
-			assert(second.CareerPoints == 100 and second.CareerFinish == "Mint")
+			assert(second.CareerPoints == 105 and second.CareerFinish == "Mint")
 			assert(second.CareerPaint == "Arctic" and second.CareerFlag == "Wave")
 			career.equip(second, "Stock", "Paint")
 			assert(second.BestKOs == 7 and second.BestDamage == 900)
 			local prior =
-				career.award(second, 40, "Team", { kills = 5, damage = 950, bestLife = 4 })
+				career.award(second, 40, "Team", { kills = 5, damage = 950, bestLife = 4 }, 3)
 			assert(prior.kills == 7 and prior.bestLife == 3)
 			assert(second.BestKOs == 7 and second.BestStreak == 4)
-			assert(not career.award(second, 0, "Team", { kills = 100 }))
+			assert(not career.award(second, 0, "Team", { kills = 100 }, 4))
+			assert(second.DailyDay == 3 and second.Daily1 == 1 and second.Daily2 == 0)
 			assert(second.BestKOs == 7)
 			career.equip(second, "Stock")
 			shutdown()
 			runDelayed()
 			assert(data.gear.Paint.id == "Stock" and data.gear.Flag.id == "Wave")
 			assert(data.bests.Team.kills == 7 and data.bests.Team.damage == 950)
-			assert(table.concat(indexed, ",") == "75,100,100,140")
-			assert(data.points == 140 and data.finish == "Stock" and attempts == 3)
+			assert(table.concat(indexed, ",") == "75,105,105,145")
+			assert(data.points == 145 and data.finish == "Stock" and attempts == 3)
 
 			local transfer = player()
 			transfer.GetJoinData = function()
@@ -185,9 +188,15 @@ return function(test, shared, root)
 			added(transfer)
 			assert(transfer.CareerPoints == 75 and #pending == 1)
 			-- The prior server finishes saving after the initial load.
-			data = { points = 100, finish = "Mint", changed = 8, firstKO = true }
+			data = {
+				points = 100,
+				finish = "Mint",
+				changed = 8,
+				firstKO = true,
+				daily = { ["3"] = { played = 1 } },
+			}
 			career.equip(transfer, "Arctic", "Paint")
-			career.award(transfer, 5, "Team", { kills = 2 })
+			career.award(transfer, 5, "Team", { kills = 2 }, 3)
 			runDelayed()
 			assert(transfer.CareerPoints == 105 and transfer.FirstKO)
 			assert(transfer.CareerFinish == "Mint" and transfer.CareerPaint == "Arctic")

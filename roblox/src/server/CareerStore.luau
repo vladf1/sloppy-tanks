@@ -6,6 +6,7 @@ local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Career = require(Shared.Career)
+local Daily = require(Shared.DailyGoals)
 local Leaderboards = require(script.Parent.Leaderboards)
 local CareerStore = {}
 
@@ -18,6 +19,7 @@ local RETRY_SECONDS = 5
 local TRANSFER_REFRESH_SECONDS = SAVE_DELAY + RETRY_SECONDS + 1
 local MAX_CLOSE_ATTEMPTS = 3
 type Session = {
+	daily: Daily.History,
 	bests: Career.Bests,
 	indexed: { [string]: number },
 	gear: Career.Gear,
@@ -38,6 +40,14 @@ local sessions: { [Player]: Session } = {}
 
 local function publish(player: Player, s: Session, status: string)
 	player:SetAttribute("CareerPoints", s.points)
+	local day = Daily.latest(s.daily)
+	if day then
+		local scores = s.daily[tostring(day)]
+		for index, goal in Daily.goals(day) do
+			player:SetAttribute("Daily" .. index, scores[goal.metric] or 0)
+		end
+	end
+	player:SetAttribute("DailyDay", day)
 	local team = s.bests.Team or {}
 	player:SetAttribute("BestKOs", team.kills)
 	player:SetAttribute("BestStreak", team.bestLife)
@@ -72,16 +82,19 @@ local function flush(player: Player, s: Session)
 		local earned, finish, changed, firstKO = s.earned, s.finish, s.changed, s.firstKO
 		local gear = table.clone(s.gear)
 		local bests = table.clone(s.bests)
+		local daily = s.daily
 		local ok, data = pcall(function()
 			return store:UpdateAsync(s.key, function(old)
-				return Career.merge(old, s.id, earned, finish, changed, firstKO, gear, bests)
+				return Career.merge(old, s.id, earned, finish, changed, firstKO, gear, bests, daily)
 			end)
 		end)
 		if ok then
 			s.bests = Career.mergeBests(s.bests, data.bests)
 			Leaderboards.index(player.UserId, data, s.indexed)
 			s.firstKO = s.firstKO or data.firstKO
-			s.points = data.points + (s.earned - earned)
+			local history, pending = Daily.merge(data.daily, s.daily)
+			s.daily = history
+			s.points = data.points + (s.earned - earned) + pending
 			for slot, choice in data.gear do
 				if s.gear[slot] == gear[slot] then
 					s.gear[slot] = choice
@@ -126,6 +139,7 @@ local function join(player: Player)
 		return
 	end
 	local s: Session = {
+		daily = {},
 		bests = {},
 		indexed = {},
 		gear = Career.read(nil).gear,
@@ -163,7 +177,10 @@ local function join(player: Player)
 				-- Backfill existing accounts and repair any missed secondary writes.
 				Leaderboards.index(player.UserId, data, s.indexed)
 				s.firstKO = s.firstKO or data.firstKO
-				s.points, s.finish, s.changed = data.points + s.earned, data.finish, data.changed
+				local history, pending = Daily.merge(data.daily, s.daily)
+				s.daily = history
+				s.points = data.points + s.earned + pending
+				s.finish, s.changed = data.finish, data.changed
 				s.ready = true
 				publish(player, s, if s.dirty then "Saving" else "Saved")
 				if s.transferred then
@@ -232,20 +249,25 @@ function CareerStore.award(
 	player: Player,
 	amount: number,
 	mode: string,
-	stats: { [string]: number }?
-): { [string]: number }?
+	stats: { [string]: number }?,
+	day: number
+): ({ [string]: number }?, number)
 	local s = sessions[player]
 	if not s or s.leaving or amount <= 0 then
-		return nil
+		return nil, 0
 	end
+	local bonus = 0
 	local previous = if s.ready then s.bests[mode] else nil
 	if stats then
 		s.bests = Career.mergeBests(s.bests, { [mode] = stats })
+		s.daily, bonus = Daily.merge(s.daily, Daily.round(day, stats))
 	end
 	s.earned += amount
-	s.points += amount
+	-- Until the profile arrives we don't know which bonuses were already paid.
+	local confirmed = if s.ready and not s.transferred then bonus else 0
+	s.points += amount + confirmed
 	queue(player, s)
-	return previous
+	return previous, confirmed
 end
 
 -- A knockout can precede the initial read. Preserve it during the merge,
