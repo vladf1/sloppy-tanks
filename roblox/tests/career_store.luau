@@ -39,7 +39,7 @@ return function(test, shared, root)
 			end
 			local data = { points = 75, finish = "Solar", changed = 1 }
 			local indexed = {}
-			local attempts, ids = 0, 0
+			local attempts, ids, waits = 0, 0, 0
 			local store = {
 				GetAsync = function(_, key)
 					assert(key == "player-77")
@@ -135,7 +135,8 @@ return function(test, shared, root)
 							end)
 						end,
 						wait = function()
-							assert(attempts < 5, "unbounded retry")
+							waits += 1
+							assert(waits <= 2, "unbounded retry")
 						end,
 					},
 				},
@@ -235,6 +236,39 @@ return function(test, shared, root)
 			removing(solo)
 			runDelayed()
 			assert(data.points == 45 and data.bests["Solo|Harbor|Hard"].kills == 14)
+
+			-- Delay both responses. A round can end while a profile loads, then
+			-- another award can arrive before that round's write returns.
+			local slow = player()
+			data = { points = 100, daily = { ["3"] = { played = 1 } } }
+			local read, write = store.GetAsync, store.UpdateAsync
+			store.GetAsync = function(...)
+				local result = read(...)
+				coroutine.yield("reading")
+				return result
+			end
+			store.UpdateAsync = function(...)
+				local result = write(...)
+				coroutine.yield("writing")
+				return result
+			end
+			local loadProfile = coroutine.wrap(added)
+			assert(loadProfile(slow) == "reading")
+			local _, unconfirmed = career.award(slow, 10, "Team", { longestLife = 95 }, 3)
+			assert(unconfirmed == 0 and slow.CareerPoints == 10)
+			runDelayed()
+			assert(data.points == 100, "premature write before load")
+			assert(loadProfile() == "writing")
+			assert(slow.CareerPoints == 115 and data.points == 115, "repaid the saved goal")
+			local _, bonus = career.award(slow, 20, "Team", { pickups = 2 }, 3)
+			assert(bonus == 5 and slow.CareerPoints == 140 and #pending == 0)
+			assert(loadProfile() == "writing")
+			assert(slow.CareerPoints == 140, "first response erased a pending bonus")
+			assert(data.points == 140 and data.daily["3"].pickups == 2)
+			loadProfile()
+			assert(slow.CareerStatus == "Saved" and slow.CareerPoints == 140)
+			assert(slow.Daily1 == 1 and slow.Daily2 == 2 and slow.Daily3 == 90)
+			removing(slow)
 		end
 	)
 end
