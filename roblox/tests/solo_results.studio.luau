@@ -1,0 +1,130 @@
+-- Run locally on the hangar. Force the phone branch for the fixture only.
+local player = game.Players.LocalPlayer
+local scripts = player.PlayerScripts.SloppyTanks
+local controls = require(scripts.Controls)
+local reports = require(scripts.HudReport)
+local host = Instance.new("Frame")
+host.Parent = player.PlayerGui.SloppyTanksHud
+local report = reports.build(host)
+local original = controls.phone
+local originalPoints = player:GetAttribute("CareerPoints")
+local ok, reason = pcall(function()
+	controls.phone = function()
+		return true
+	end
+	for _, scenario in
+		{
+			{
+				outcome = "TANK DESTROYED",
+				elapsed = 138.4,
+				time = "2:18",
+				earned = 16,
+				points = 40,
+				daily = 5,
+				previous = { kills = 2, longestLife = 115, damage = 900 },
+			},
+			{
+				outcome = "SURVIVED",
+				elapsed = 600,
+				time = "10:00",
+				earned = 50,
+				points = 50,
+				daily = 10,
+			},
+			{
+				outcome = "BATTLE ENDED",
+				elapsed = 37.3,
+				time = "0:37",
+				earned = 0,
+				points = 0,
+				early = true,
+			},
+			{ outcome = "TANK DESTROYED", elapsed = 18.3, time = "0:18", earned = 0, points = 405 },
+		}
+	do
+		player:SetAttribute("CareerPoints", scenario.points)
+		host.Size = UDim2.fromOffset(390, 844)
+		report.show({
+			solo = true,
+			mapName = "Neighborhood",
+			mapId = "Neighborhood",
+			difficulty = "Normal",
+			winner = if scenario.elapsed == 600 then 1 else 2,
+			elapsed = scenario.elapsed,
+			endedEarly = scenario.early,
+			scores = { 0, 0 },
+			rows = {
+				{
+					id = 1,
+					userId = player.UserId,
+					team = 1,
+					kills = 6,
+					deaths = 1,
+					damage = 859,
+					previous = scenario.previous,
+					earned = scenario.earned,
+					daily = scenario.daily,
+					reason = if scenario.early
+						then "RUN ENDED EARLY"
+						elseif scenario.earned == 0 then "SURVIVE 60s TO EARN"
+						else "25 PLAY",
+				},
+			},
+		})
+		local frame = report.frame
+		local holder = frame:FindFirstChild("Outcome", true).Parent
+		assert(holder.Outcome.Text == scenario.outcome)
+		assert(
+			holder.longestLife.Value.Text == scenario.time
+				and holder.kills.Value.Text == "6"
+				and holder.damage.Value.Text == "859"
+		)
+		if scenario.previous then
+			assert(
+				holder.Records.Text == "2 NEW PERSONAL BESTS"
+					and holder.longestLife:FindFirstChildOfClass("ImageLabel")
+					and not holder.damage:FindFirstChildOfClass("ImageLabel")
+			)
+		else
+			assert(not holder:FindFirstChild("Records"))
+		end
+		for _, size in
+			{
+				Vector2.new(320, 568),
+				Vector2.new(568, 320),
+				Vector2.new(390, 844),
+				Vector2.new(844, 390),
+			}
+		do
+			host.Size = UDim2.fromOffset(size.X, size.Y)
+			frame.UIScale.Scale = math.min(
+				1,
+				(size.X - 32) / frame.Size.X.Offset,
+				(size.Y - 32) / frame.Size.Y.Offset
+			)
+			task.wait()
+			local again, menu =
+				frame:FindFirstChild("PlayAgain", true), frame:FindFirstChild("MainMenu", true)
+			assert(
+				again.AbsolutePosition.X + again.AbsoluteSize.X < menu.AbsolutePosition.X
+					and again.AbsolutePosition.Y == menu.AbsolutePosition.Y
+			)
+			for _, node in frame:GetDescendants() do
+				if node:IsA("TextButton") and node.Visible then
+					assert(
+						node.AbsoluteSize.Y >= 43.5,
+						"small action " .. node.Name .. " at " .. tostring(size)
+					)
+				elseif node:IsA("TextLabel") and node.Visible and #node.Text > 1 then
+					assert(node.TextFits, "clipped " .. node.Text .. " at " .. tostring(size))
+				end
+			end
+		end
+		report.hide()
+	end
+end)
+controls.phone = original
+player:SetAttribute("CareerPoints", originalPoints)
+host:Destroy()
+assert(ok, tostring(reason))
+return "Solo results fit four phone sizes for losses, wins, early ends and personal bests"

@@ -215,9 +215,9 @@ function HudCareer.result(
 		panel,
 		"EQUIP",
 		w - actionWidth - 14,
-		19,
+		if phone then 16 else 19,
 		actionWidth,
-		62,
+		if phone then 68 else 62,
 		true,
 		function()
 			local total = player:GetAttribute("CareerPoints") or 0

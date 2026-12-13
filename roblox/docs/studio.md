@@ -69,8 +69,9 @@ Rules that cost hours to learn:
 - **Check career and battle menus** on that same opening screen. Use
   `bun tools/studio.ts luau tests/battle_menu.studio.luau Client` to check the
   Team menu, Next Tank and their phone layouts. Run `daily_goals.studio.luau`,
-  `solo_bests.studio.luau` and `rotation.studio.luau` the same way for daily
-  rewards, per-map records and keeping the current panel through rotation.
+  `solo_bests.studio.luau`, `solo_results.studio.luau` and `rotation.studio.luau`
+  the same way for daily rewards, per-map records, phone results and keeping
+  the current panel through rotation.
   For a career check,
   start a team game, drive, then use `finish`. A first active match unlocks
   Solar Flare. Equip it, start another round, and drive to see both trails.

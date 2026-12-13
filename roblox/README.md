@@ -54,6 +54,8 @@ Drag to rotate the 3D tank and use the arrows to select your first vehicle.
 selector replaces the team rules above the launch button. Each difficulty shows
 your best survival time on that map. Open **Map** to compare times and KO records
 at the selected difficulty. These are independent bests. Tap **Start Solo** to begin.
+The phone report shows time survived, KOs and damage. A star marks each new best
+among these three stats.
 Switching modes or rotating the device keeps both sets of choices. Garage,
 Daily Goals, Leaderboards and Settings are available directly from the hangar.
 
