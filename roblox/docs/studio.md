@@ -61,7 +61,9 @@ Rules that cost hours to learn:
   It credits a knockout if possible, then advances to the time limit. A tie still goes to overtime.
 - **Check the ballot** on a fresh single-client Studio run before voting. From
   `roblox/`, run `bun tools/studio.ts luau tests/round_layout.studio.luau Client`.
-  It checks Play, the transition to a shared vote, and Next Tank on desktop and phones. For a career check,
+  It checks both hangar modes, the transition to a shared vote and Next Tank
+  on desktop and phones. Run `bun tools/studio.ts luau tests/hangar.studio.luau Client`
+  to check all three previews through a full rotation. For a career check,
   start a team game, drive, then use `finish`. A first active match unlocks
   Solar Flare. Equip it, start another round, and drive to see both trails.
   A fresh Studio session resets the profile. The headless tests exercise saves
@@ -94,7 +96,9 @@ Rules that cost hours to learn:
   `Classic.png` and `Cockpit.png` in one folder. Run
   `bun roblox/tools/pack-vote-shots.ts <folder>` and commit the six modules in
   `src/client/VoteShots/`. One module per photo keeps each under Studio's script
-  size limit. The images ship with the place.
+  size limit. The images ship with the place. To refresh
+  the hangar separately, use `bun roblox/tools/pack-vote-shots.ts <folder> Hangar Team Solo`
+  with the backdrop and two mode illustrations as PNGs of those names.
 - **`screen_capture` gives about 1.5 frames a second** however it is called (requests in
   parallel do not help). That is enough for a pose and useless for motion: see
   [practices](practices.md#judge-motion-from-video).
