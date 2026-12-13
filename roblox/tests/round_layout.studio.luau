@@ -134,6 +134,11 @@ local function checkOpening(size, solo)
 	assert(not start.Parent and not full["LET’S GO!"].Visible, "still offering solo start")
 	assert(full:GetAttribute("Countdown") == "0:11", "shared timer missing")
 	check(full, full["LET’S GO!"], size)
+	for _, group in { ballot.maps, Vote.VIEWS } do
+		for _, id in group do
+			assert(full[id].Interactable and full[id].Selectable, "open vote disabled " .. id)
+		end
+	end
 	local storage = game.ReplicatedStorage
 	local ready = storage:GetAttribute("WorldReady")
 	storage:SetAttribute("WorldReady", false)
@@ -144,6 +149,14 @@ local function checkOpening(size, solo)
 		waiting == "PREPARING ARENA" and full:GetAttribute("Countdown") == "",
 		"expired vote looks stuck"
 	)
+	for _, group in { ballot.maps, Vote.VIEWS } do
+		for _, id in group do
+			assert(
+				not full[id].Interactable and not full[id].Selectable,
+				"closed vote still accepting " .. id
+			)
+		end
+	end
 	screen.tick(ballot.deadline + 1)
 	assert(
 		full.BallotHeading.Text == "STARTING BATTLE" and full.BallotHeading.TextFits,

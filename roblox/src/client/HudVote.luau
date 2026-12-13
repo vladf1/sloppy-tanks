@@ -86,7 +86,7 @@ local function card(
 		button.BackgroundColor3 = if hovered or selected then hex(0x21456a) else hex(0x122b49)
 	end
 	button.MouseEnter:Connect(function()
-		hovered = true
+		hovered = button.Interactable
 		paint()
 	end)
 	button.MouseLeave:Connect(function()
@@ -128,6 +128,10 @@ local function send(
 	ready: boolean?,
 	vehicle: string?
 )
+	-- A pointer can be released after the deadline but before the next HUD tick.
+	if Vote.expired(ballot, workspace:GetServerTimeNow()) then
+		return
+	end
 	-- Acknowledge an early click locally even before the server round trip.
 	if ready and ballot.opening and not game.ReplicatedStorage:GetAttribute("WorldReady") then
 		LoadingView.launching = true
@@ -180,7 +184,7 @@ local function buildBallot(
 			mineMap, mineView = voter.map or mineMap, voter.view or mineView
 		end
 	end
-	local deadline: number? = nil
+	local closed = false
 	local mapCards, viewCards = {}, {}
 	for i, id in ballot.maps do
 		local row = math.floor((i - 1) / cols)
@@ -246,7 +250,7 @@ local function buildBallot(
 		if state.deadline then
 			LoadingView.launching = false
 		end
-		deadline = state.deadline
+		ballot = state
 		local alone = #state.voters == 1
 		local myMap, myView = nil, nil
 		for _, voter in state.voters do
@@ -276,10 +280,21 @@ local function buildBallot(
 	return {
 		update = update,
 		tick = function(now: number)
+			local deadline = ballot.deadline
 			local left = if deadline then math.max(0, deadline - now) else nil
 			-- The vote closes at its deadline even if the opening arena
 			-- still needs time to build. Don't invite votes the server rejects.
 			if left == 0 then
+				if not closed then
+					closed = true
+					for _, group in { ballot.maps, Vote.VIEWS } do
+						for _, id in group do
+							local button = root[id] :: TextButton
+							button.Interactable = false
+							button.Selectable = false
+						end
+					end
+				end
 				heading.Text = if ballot.opening
 						and not game.ReplicatedStorage:GetAttribute("WorldReady")
 					then "PREPARING ARENA"

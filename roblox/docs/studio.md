@@ -83,28 +83,11 @@ to `ServerStorage` for the comparison runs. Leave the six ballot photos
 alone. Restore all twelve modules for the normal runs. Record both
 `Loading: game replicated` and `Loading: joined` in the client console.
 
-On 2026-12-12, eight local Pine Village starts used the order shown below.
-Each pair gives seconds to replication and to joining from the start of
-the loading script.
-
-| Run | Illustrations | Replicated (s) | Joined (s) |
-| --- | ------------- | -------------- | ---------- |
-| 1   | On            | 0.12           | 1.03       |
-| 2   | Off           | 0.09           | 0.97       |
-| 3   | Off           | 0.12           | 1.07       |
-| 4   | On            | 0.12           | 1.03       |
-| 5   | Off           | 0.09           | 1.00       |
-| 6   | On            | 0.12           | 1.03       |
-| 7   | On            | 0.12           | 1.02       |
-| 8   | Off           | 0.09           | 1.00       |
-
-Keep the packed illustrations for now. Mean local join time changed by
-about 18 ms. Studio's join size breakdown in one separate pair reported
-53,006 bytes with art and 52,051 without. The twelve source files total
-1,312,678 bytes, so that local counter cannot establish the download
-cost on a phone. Before moving art to uploaded assets, repeat the comparison
-on a limited connection in a published test place. Separate cold and cached
-joins and check how long the hangar takes to show the pictures too.
+Keep raw samples in local artifacts or a commit description. Before moving
+art to uploaded assets, repeat the comparison on a limited connection in a
+published test place. Separate cold and cached joins. Check when the hangar
+pictures appear as well as when its controls work. Local Studio timings
+and its join size breakdown cannot establish the download cost on a phone.
 
 ## Seeing the game
 
