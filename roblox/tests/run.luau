@@ -1858,7 +1858,7 @@ end)
 local Vector2 = GLOBALS.Vector2
 
 -- difficulty.rs `EASY`, `NORMAL`, `HARD`.
-test("each difficulty tunes the bots as the original's does", function()
+test("Roblox eases reaction and aim across all three original difficulties", function()
 	local expected = {
 		Easy = { reaction = 1.2, aimError = 1.2, reload = 1.1, damage = 0.9 },
 		Normal = { reaction = 1.0, aimError = 1.0, reload = 1.0, damage = 1.0 },
@@ -1869,10 +1869,13 @@ test("each difficulty tunes the bots as the original's does", function()
 		for key, value in values do
 			near(Config.Difficulty[id][key], value, 1e-12, `{id}.{key}`)
 		end
-		check(BotRules.tuning(id) == Config.Difficulty[id], `{id} looks itself up`)
+		local tuning = BotRules.tuning(id)
+		near(tuning.aimError, values.aimError * 1.15, 1e-12, id .. " aim spread")
+		near(tuning.reaction, values.reaction * 1.15, 1e-12, id .. " reaction")
+		check(tuning.reload == values.reload and tuning.damage == values.damage)
 	end
 	check(Config.BotDifficulty == "Normal", "a room starts on Normal, the original's default")
-	check(BotRules.tuning("nonsense") == Config.Difficulty.Normal, "an unknown level plays Normal")
+	check(BotRules.tuning("nonsense") == BotRules.tuning("Normal"), "an unknown level plays Normal")
 end)
 
 -- bot_personalities.rs `bot_profile_for` and `bot_ammo`.

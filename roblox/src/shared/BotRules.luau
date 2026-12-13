@@ -152,9 +152,19 @@ function BotRules.ordinal(team: number, slot: number, humans: { number }): numbe
 	return count
 end
 
--- The difficulty's tuning: Battle Setup's choice, Normal for an unknown one.
+-- Roblox gives players more time to react and a wider margin to dodge.
+-- Keep the exported profiles, mobility, damage and reload cadence intact.
+local EASING = 1.15
+local difficulties = {}
+for id, base in Config.Difficulty do
+	local tuning = table.clone(base)
+	tuning.reaction *= EASING
+	tuning.aimError *= EASING
+	difficulties[id] = tuning
+end
+
 function BotRules.tuning(difficulty: string): { [string]: number }
-	return Config.Difficulty[difficulty] or Config.Difficulty.Normal
+	return difficulties[difficulty] or difficulties.Normal
 end
 
 -- The ammunition a bot loads when it sees its target (`preferred_ammo`): its favourite
