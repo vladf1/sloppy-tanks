@@ -151,11 +151,12 @@ function Weapons.blast(
 			and Arena.isDestructible(cover)
 			and not Buildings.levelling(cover.def)
 			and cover.def.kind ~= "Timber"
+			and cover.def.kind ~= "Cargo"
 		then
 			local footprint = math.max(cover.def.w, cover.def.d) * M * Combat.coverBlastAllowance
 			local distance = ((cover.position - position) * Vector3.new(1, 0, 1)).Magnitude
 			if distance < radius + footprint then
-				-- Trees and cargo still approximate the structure wave with falloff.
+				-- Trees still approximate the structure wave with falloff.
 				local factor = if Buildings.isStructure(cover.def.kind)
 					then math.max(
 						Combat.minimumBlastDamageFraction,
@@ -406,31 +407,35 @@ local function reflect(velocity: Vector3, normal: Vector3): Vector3
 	return velocity - 2 * velocity:Dot(flat) * flat
 end
 
--- A round meeting a timber wall's standing member (projectiles.rs
--- `strike_structure_part`): a rocket breaks it and bursts (its blast at the shot's end);
--- an armour-piercing round breaks it and flies on; any other breaks it if it can and,
--- fused, flies on FUSE_DISTANCE through the gap to burst there (at once, as the port
--- sweeps it), or bursts where it struck. Returns the outcome and where the round ended.
-local function strikeTimber(
+-- projectiles.rs strike_structure_part: a fused round bursts inside a
+-- breached face. The next ray can cross the opening left in the frame.
+local function strikeStructure(
 	shot: Shot,
 	result: RaycastResult,
+	cover: Arena.CoverState,
 	wall: any,
-	index: number
+	member: number?
 ): (string, Vector3?)
 	local along = Vector3.new(shot.velocity.X, 0, shot.velocity.Z)
 	along = if along.Magnitude > 1e-6 then along.Unit else Vector3.new(0, 0, -1)
-	if shot.weapon == "Rocket" then
-		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along, shot)
-		return "stop", nil
-	elseif shot.weapon == "Piercing" then
-		Arena.strikeTimber(wall, index, shot.damage, true, result.Position, along, shot)
-		return "pass", nil
+	local force = shot.weapon == "Rocket" or shot.weapon == "Piercing"
+	local broke = if wall and member
+		then Arena.strikeTimber(wall, member, shot.damage, force, result.Position, along, shot)
+		else Arena.strikeCargo(
+			cover,
+			result.Position,
+			shot.damage,
+			force,
+			shot,
+			result.Instance
+		)
+	if force then
+		return if shot.weapon == "Piercing" then "pass" else "stop", nil
 	end
-	local broke = Arena.strikeTimber(wall, index, shot.damage, false, result.Position, along, shot)
 	local burst = if broke
 		then result.Position + along * Config.Structure.fuseDistance * M
 		else result.Position
-	Arena.timberBurst(burst, shot.damage, shot)
+	Arena.structureBurst(burst, shot.damage, shot)
 	return "stop", burst
 end
 
@@ -441,7 +446,7 @@ local function strikeLying(shot: Shot, lying: RaycastResult): boolean
 	if shot.weapon == "Piercing" then
 		return TimberWall.pierceLying(lying.Instance, shot.damage, point)
 	elseif shot.weapon ~= "Rocket" then
-		Arena.timberBurst(point, shot.damage, shot)
+		Arena.structureBurst(point, shot.damage, shot)
 	end
 	return false
 end
@@ -481,12 +486,15 @@ local function hitHull(shot: Shot, hitTank: Tanks.Tank)
 end
 
 local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
-	local _, wall, member = Arena.timberMember(result.Instance)
-	if wall and member then
-		return strikeTimber(shot, result, wall, member)
+	local timber, wall, member = Arena.timberMember(result.Instance)
+	if timber and wall and member then
+		return strikeStructure(shot, result, timber, wall, member)
 	end
 	local cover = Arena.coverOf(result.Instance)
 	if cover then
+		if cover.def.kind == "Cargo" then
+			return strikeStructure(shot, result, cover, nil, nil)
+		end
 		-- Dragon's teeth take the shove whatever the round does next.
 		MovableCover.hit(cover, shot.weapon, shot.velocity, result.Position)
 		local destructible = Arena.isDestructible(cover)

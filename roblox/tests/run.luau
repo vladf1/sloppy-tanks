@@ -1282,6 +1282,51 @@ end)
 
 -- Burning wrecks -------------------------------------------------------------------
 
+-- crates/core/tests/integration/cargo_crates.rs, with the same 3 m crate
+-- and hits both at mid-panel and up against a batten.
+test("cargo opens face by face while the lid and corner battens stand", function()
+	local Cargo = shared("CargoRules")
+	local size = { w = 3, d = 3, h = 2.6 }
+	for _, y in { 0.96, 1.09, 1.4 } do
+		for _, x in { -1.1, 0.4, 1.1 } do
+			local crate = Cargo.new()
+			check(Cargo.strike(crate, size, Vector3.new(x, y, -1.5), 40, false), "near wall opened")
+			Cargo.blast(crate, size, Vector3.new(x, y, -0.5), { pressure = 40, reach = 1.4 })
+			check(crate.boards[2] <= 0 and crate.frames[2] > 0, "empty frame must remain")
+			check(
+				crate.lid > 0 and crate.base > 0 and crate.boards[1] > 0,
+				"far wall and lid must remain"
+			)
+		end
+	end
+	local crate = Cargo.new()
+	Cargo.strike(crate, size, Vector3.new(0, 1.05, -1.5), 40, false)
+	Cargo.strike(crate, size, Vector3.new(0, 1.05, 1.5), 40, false)
+	check(crate.boards[1] <= 0 and crate.boards[2] <= 0 and crate.lid > 0, "opposite openings")
+	local edge = Vector3.new(-1.42, 1, -1.5)
+	check(not Cargo.strike(crate, size, edge, 40, false), "frame takes the first hit")
+	Cargo.blast(crate, size, edge, { pressure = 40, reach = 1.4 })
+	check(crate.frames[2] <= 0 and crate.frames[1] > 0, "burst breaks the struck batten")
+end)
+
+test("unsupported cargo falls, a fresh crate keeps all faces and a distant blast misses", function()
+	local Cargo = shared("CargoRules")
+	local size = { w = 3.1, d = 3, h = 2.6 }
+	local crate = Cargo.new()
+	for side = 1, 3 do
+		Cargo.strike(crate, size, Vector3.zero, 40, true, side, true)
+		if side < 3 then
+			check(crate.lid > 0, "two frames still support the lid")
+		end
+	end
+	check(crate.base <= 0 and crate.frames[4] <= 0 and crate.lid <= 0, "last wall and lid fall")
+	local restored = Cargo.new()
+	Cargo.blast(restored, size, Vector3.new(10, 1, 0), { pressure = 160, reach = 6, core = 1 })
+	check(restored.frames[4] == 80 and restored.boards[4] == 30, "an intact rebuild")
+	Cargo.blast(restored, size, Vector3.new(0, 1, 0), { pressure = 160, reach = 6, core = 1 })
+	check(restored.base <= 0 and restored.lid <= 0, "a blast inside the hold breaks the skids")
+end)
+
 test("wreck hulls mix ordinary hops, twisting jumps and rolls on either side", function()
 	local fire = shared("WreckFire")
 	local rolls, twists, ordinary = 0, 0, 0

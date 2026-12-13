@@ -31,6 +31,10 @@ its normal reload clearing a weak barrier on their route. The server checks
 the arena's colliders as cells are visited, then discards affected cells as
 cover falls or returns.
 
+A hit can strip the boards off one side of a wooden cargo crate. Shoot
+through the opening to break the opposite side, or knock out the frame
+to bring down the lid. Walls and lids can split when they land.
+
 In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.
 Pick a standard map, difficulty and camera and survive ten minutes on one life against
@@ -278,6 +282,10 @@ that moves faster than its tracks and a blast allow, or leaves the arena, back t
 last good place.
 
 ## Differences from the web game
+
+Across all three difficulties, Roblox gives bots 15% longer reaction delays
+and 15% wider aim error. Turrets fly higher and spin faster on destruction.
+Some hulls jump and twist or roll before they settle.
 
 Solo Assault locks your chosen Classic or Cockpit view for each private run.
 A reserved server prepares your selected map on entry and resets it for replays.
