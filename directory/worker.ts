@@ -5,8 +5,8 @@
  * - `PUT /servers?environment=production|dev` from a game server: its `/health` fields, start
  *   time, join count and load plus a `rooms` array, as one JSON object of at most MAX_BODY_BYTES. The caller's IPv4 address names
  *   the entry, `wss://a-b-c-d.nip.io`, so a server can announce only itself. A machine that
- *   runs several content versions announces each to `/v/<contentVersion>/servers`, listed
- *   at `wss://a-b-c-d.nip.io/v/<contentVersion>`, at most MAX_ENTRIES_PER_MACHINE of them.
+ *   runs several content versions announces each to `/<environment>/v/<contentVersion>/servers`, listed
+ *   at `wss://a-b-c-d.nip.io/<environment>/v/<contentVersion>`, at most MAX_ENTRIES_PER_MACHINE of them.
  *   Replies 204.
  * - `GET /servers?environment=production|dev[&contentVersion=<hex>|&all=1]` from the page (or
  *   anyone): `{ "servers": [{ "url", ...announced fields, "seen" }] }`, fewest rooms first,
@@ -34,7 +34,7 @@ import {
   ENVIRONMENTS,
   MAX_BODY_BYTES,
   MAX_ENTRIES_PER_MACHINE,
-  announcedVersion,
+  announcementPath,
   listServers,
   machineOf,
   nipUrl,
@@ -65,7 +65,7 @@ function text(message: string, status: number): Response {
 
 async function announce(
   request: Request,
-  version: string,
+  path: string,
   directory: DurableObjectStub<Directory>,
 ): Promise<Response> {
   const base = nipUrl(request.headers.get("CF-Connecting-IP"));
@@ -80,7 +80,7 @@ async function announce(
   if (!announcement) {
     return text("the body must be a JSON object with a rooms array", 400);
   }
-  const url = serverUrl(base, version, announcement);
+  const url = serverUrl(base, path, announcement);
   if (!url) {
     return text("a server announces under its own content version", 400);
   }
@@ -149,11 +149,11 @@ export default {
     if (url.pathname === "/deployment") {
       return deployment(request, url, context);
     }
-    const version = announcedVersion(url.pathname);
-    if (version === undefined || (version !== "" && request.method !== "PUT")) {
+    const environment = parseEnvironment(url.searchParams.get("environment"));
+    const path = announcementPath(url.pathname, environment);
+    if (path === undefined || (path !== "" && request.method !== "PUT")) {
       return text("Not found", 404);
     }
-    const environment = parseEnvironment(url.searchParams.get("environment"));
     if (!environment) {
       return text("environment must be one of " + ENVIRONMENTS.join(", "), 400);
     }
@@ -167,7 +167,7 @@ export default {
       );
     }
     if (request.method === "PUT") {
-      return announce(request, version, directory);
+      return announce(request, path, directory);
     }
     if (request.method === "OPTIONS") {
       return new Response(null, {

@@ -603,14 +603,14 @@ offline.
   and adds it to `deployment-dev`, which the dev machines check every 10 seconds. The
   SSH commands act on each machine the directory lists for the selected environment, or
   the one named with `--ip`. A dev publish can end dev rooms on versions it replaces or
-  removes, and never touches production's servers.
+  removes, and never updates production containers.
   Client and server must agree on a content hash of the `crates/core` sources, the crates they
   resolve to and `rust-toolchain.toml` (list them with
   `bun scripts/content-version.mjs`); `crates/render`, `crates/web` and the page
-  shell are outside it. Each machine runs a server container per content version its
-  environment's deployment file lists (`deployment-<environment>` in the server image's
+  shell are outside it. A machine runs a separate container for each environment and content version
+  its deployment files list (`deployment-<environment>` in the server image's
   registry, the last five, `scripts/promote-server.mjs`), each under
-  `/v/<content version>` behind Caddy's own container: CI pushes one image per server
+  `/<environment>/v/<content version>` behind Caddy's own container: CI pushes one image per server
   build and, after the site deploy, adds main's to production's file, and the Apps
   workflow adds each TestFlight build's to app-store's. Production then needs
   `bun run server:update` only where auto-update is off (it is on by default;
@@ -623,10 +623,10 @@ offline.
   `directory/` (`bun run directory:deploy`) that every server pushes its rooms to.
   Clients request their build's environment and content version. A machine's startup
   script (`deploy/server/cloud-init/`) writes `DIRECTORY_URL` and
-  `SERVER_ENVIRONMENT` (production, dev or app-store).
+  one `SERVER_ENVIRONMENT` line per environment (production, dev or app-store).
   `bun run server:check-if-redeployment-required` (add `--dev` for
-  dev) compares this checkout with the newest version on the first listed machine,
-  or the root of a server named by `SLOPPY_SERVER_URL`. Exit 1 means that endpoint
+  dev) compares this checkout with the first server listed for its content version,
+  or the full server URL named by `SLOPPY_SERVER_URL`. Exit 1 means that endpoint
   needs a redeploy. The output distinguishes a protocol or content version mismatch
   from server-only changes (`serverBuild`). Check a specific retained version through its versioned
   `/health` or the directory, since an older build can still have its own server.

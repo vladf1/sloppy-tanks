@@ -94,13 +94,12 @@ export async function readBody(
   return body;
 }
 
-/** Servers announce to `/servers`, or from a machine that runs several content versions
- * (deploy/server/sloppy-tanks-update) to `/v/<content version>/servers`, the path Caddy
- * serves that version's server under: its DIRECTORY_URL names it, so server builds from
- * before machines ran several versions announce there too. */
-const VERSION_ANNOUNCEMENT = /^\/v\/([0-9a-f]{8,64})\/servers$/;
+/** Older machines still announce at /v/<version>/servers or /servers. A shared
+ * machine names its environment in the path too, so two servers on one address
+ * can run the same content version without sharing rooms. */
+const VERSION_ANNOUNCEMENT = /^\/(?:(production|dev|app-store)\/)?v\/([0-9a-f]{8,64})\/servers$/;
 
-/** A machine runs at most five versions, each kept until its rooms empty after newer ones
+/** Each environment runs at most five listed versions, each kept until its rooms empty after newer ones
  * replace it (scripts/servers.mjs KEPT_VERSIONS); this bounds what one caller can store. */
 export const MAX_ENTRIES_PER_MACHINE = 10;
 /** The most servers a game client built before the directory filtered by content version
@@ -108,32 +107,33 @@ export const MAX_ENTRIES_PER_MACHINE = 10;
  * the whole list. */
 export const MAX_UNFILTERED_SERVERS = 16;
 
-/**
- * The content version an announcement's path names: `""` for `/servers`, the version for
- * `/v/<content version>/servers`, or undefined for any other path.
- */
-export function announcedVersion(pathname: string): string | undefined {
+/** Only a server in the selected environment may advertise its named path. */
+export function announcementPath(
+  pathname: string,
+  environment: Environment | undefined,
+): string | undefined {
   if (pathname === "/servers") return "";
-  return VERSION_ANNOUNCEMENT.exec(pathname)?.[1];
+  const match = VERSION_ANNOUNCEMENT.exec(pathname);
+  if (!match || (environment && match[1] && match[1] !== environment)) return undefined;
+  return pathname.slice(0, -"/servers".length);
 }
 
-/**
- * Where players reach a server: the nip.io name of the address it announced from, under
- * `/v/<content version>` when it announced there. A server may name only its own content
- * version, so an entry reaches nothing but that machine's server of that version.
- */
+/** The address comes from the caller's IP. The validated path must name the
+ * content version in the announcement. */
 export function serverUrl(
   base: string,
-  version: string,
+  path: string,
   announcement: Announcement,
 ): string | undefined {
-  if (version === "") return base;
-  return version === announcement.contentVersion ? `${base}/v/${version}` : undefined;
+  if (path === "") return base;
+  return path.slice(path.lastIndexOf("/") + 1) === announcement.contentVersion
+    ? base + path
+    : undefined;
 }
 
-/** The machine part of a server's url: what MAX_ENTRIES_PER_MACHINE counts by. */
+/** Count old and new routes on the same host towards the same per-environment limit. */
 export function machineOf(url: string): string {
-  return url.replace(/\/v\/[0-9a-f]+$/, "");
+  return new URL(url).origin;
 }
 
 /** A short text field, or undefined when `value` is not one. */

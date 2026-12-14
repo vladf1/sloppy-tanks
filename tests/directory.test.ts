@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { mock, test } from "bun:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
@@ -9,7 +9,7 @@ import {
   parseEnvironment,
   readBody,
   serverUrl,
-  announcedVersion,
+  announcementPath,
   machineOf,
   MAX_UNFILTERED_SERVERS,
   type ListedServer,
@@ -134,24 +134,42 @@ test("an announcement keeps its declared /health fields and rooms checked as the
   }
 });
 
+test("unknown paths return 404 before the directory requires an environment", async () => {
+  mock.module("cloudflare:workers", () => ({ DurableObject: class {} }));
+  const { default: worker } = await import(new URL("../directory/worker.ts", import.meta.url).href);
+  const status = async (path: string, method = "GET") =>
+    (await worker.fetch(new Request("https://example.org" + path, { method }), {}, {})).status;
+  assert.equal(await status("/favicon.ico"), 404);
+  assert.equal(await status("/servers"), 400);
+  assert.equal(await status("/dev/v/abcdef12/servers", "PUT"), 400);
+  assert.equal(await status("/dev/v/abcdef12/servers?environment=production", "PUT"), 404);
+});
+
 test("a machine announces each version it runs under that version's path, and no other", () => {
   const announced = parseAnnouncement(JSON.stringify({ ...health, rooms: [] }));
   assert.ok(announced);
   const base = "wss://45-63-62-42.nip.io";
-  assert.equal(announcedVersion("/servers"), "");
+  assert.equal(announcementPath("/servers", "dev"), "");
   assert.equal(serverUrl(base, "", announced), base);
-  const version = announcedVersion(`/v/${health.contentVersion}/servers`);
-  assert.equal(version, health.contentVersion);
-  assert.equal(serverUrl(base, version!, announced), `${base}/v/${health.contentVersion}`);
-  assert.equal(serverUrl(base, "0000000000000000000000ff", announced), undefined);
+  const version = health.contentVersion;
+  for (const prefix of ["", "/dev"]) {
+    const path = `${prefix}/v/${version}`;
+    assert.equal(announcementPath(`${path}/servers`, "dev"), path);
+    assert.equal(serverUrl(base, path, announced), base + path);
+    assert.equal(machineOf(base + path), base);
+  }
+  assert.equal(serverUrl(base, "/dev/v/0000000000000000000000ff", announced), undefined);
   for (const path of [
+    `/production/v/${version}/servers`,
+    `/app-store/v/${version}/servers`,
+    `/unknown/v/${version}/servers`,
     "/v/ABCDEF12/servers",
     "/v/../servers",
     "/v/12/servers",
     "/v/abcdef12",
     "/x",
   ]) {
-    assert.equal(announcedVersion(path), undefined, path);
+    assert.equal(announcementPath(path, "dev"), undefined, path);
   }
   assert.equal(machineOf(`${base}/v/${health.contentVersion}`), base);
   assert.equal(machineOf(base), base);

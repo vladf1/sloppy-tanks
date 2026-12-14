@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
  *                    "release": "1.6.0.353", "serverBuild": "e459…" }, …] }
  *
  * Newest first; each machine runs a server for every version listed, from the image of
- * that digest, and serves the first at its root (deploy/server/sloppy-tanks-update reads
+ * that digest (deploy/server/sloppy-tanks-update reads
  * it). scripts/promote-server.mjs writes it. Like an image, each file pushed is fixed;
  * the tag moves to the newest, and the registry keeps the ones before as untagged versions.
  * Reading needs no credentials; writing needs a token that can write packages

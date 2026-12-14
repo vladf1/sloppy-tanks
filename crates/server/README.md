@@ -155,8 +155,21 @@ minute. A socket whose unsent output passes about 2 MB is closed with 4002.
 
 ## Deployment
 
-Production, the App Store apps and the dev site each have their own Ubuntu x64 VPSes at
-Vultr, set up by the same provisioning scripts. A machine runs the server as a container under Podman, behind Caddy in a
+Production, the App Store apps and dev can run on separate Ubuntu x64 Vultr VPSes
+or share a machine. Each environment keeps its own five versions, containers, rooms,
+deployment file, update timer, holds and rollbacks. All share the host's CPU, memory,
+Caddy and Podman image store. A host outage affects every environment on it.
+The updater serializes changes to Caddy and the image store with one host-wide
+lock. A slow dev image pull can delay a production update indefinitely. A failed
+health check can also hold the lock for 60 seconds per version, plus another
+60 seconds if the updater has to verify a restored image. Running rooms continue
+while the next update waits.
+
+The 300 MB cap applies to each container. There is no combined memory cap or
+CPU reservation for an environment. Ten listed servers plus retiring versions
+can exhaust a 1 GB host or delay production ticks under load.
+
+A machine runs the server as a container under Podman, behind Caddy in a
 container of its own, both supervised by systemd through Quadlet units. CI builds
 production's server images, which production pulls by hand or automatically; a developer
 publishes the dev servers' images from a checkout, which the dev servers pull by
@@ -192,7 +205,7 @@ with the digest of its server image, its release and its server build.
 first, in place of an older image of the same content version (a server-only change), and
 drops the oldest beyond five. Like an image, each file pushed is fixed and the tag moves to
 the newest, so the package's untagged versions are the deployments before. Every machine
-of the environment runs a server for each version listed, so a page or app keeps a server
+serving the environment runs a server for each version listed, so a page or app keeps a server
 of its own content version while newer ones are deployed. Read the production file with
 `bun -e 'import {registry} from "./scripts/deployment.mjs"; console.log(await registry("ghcr.io/vladf1/sloppy-tanks-server").read("deployment-production"))'`.
 
@@ -224,26 +237,28 @@ created ([Machines](#machines)):
   fetches the other files below from the repository's `main`, writes the machine's
   nip.io name into the Caddyfile, installs Podman from Ubuntu's archive, the units and
   the updater, turns off SSH password login, allows only SSH, 80 and 443 through `ufw`
-  and starts the image the machine follows.
+  and starts the versions each environment follows.
 - `sloppy-tanks.container` is the template of a version's server unit, installed in
-  `/etc/sloppy-tanks/`. The updater writes one Quadlet unit from it per content version
-  the machine runs, `/etc/containers/systemd/sloppy-tanks-<content version>.container`,
-  from which systemd generates `sloppy-tanks-<content version>.service`. Each runs its
+  `/etc/sloppy-tanks/`. The updater writes one Quadlet unit from it per environment and
+  content version, `/etc/containers/systemd/sloppy-tanks-<environment>-<content version>.container`,
+  from which systemd generates the corresponding service. Each runs its
   pinned image ID, so a crash or reboot restarts exactly what was running and never
-  needs the registry, on its own loopback port from 8787, with a read-only root, no
-  capabilities, no new privileges and a 300 MB memory cap without swap (an idle server
-  holds 5-20 MB; a machine runs up to five). Its settings are the machine's `server.env`
-  with `DIRECTORY_URL` extended by `/v/<content version>`, which the directory lists it
-  under: server builds from before machines ran several versions announce there too. Its
-  output goes to the unit's journal. Podman has no daemon: besides the containers, only a
+  needs the registry. Loopback ports start at 8787 for production, 8797 for dev
+  and 8807 for app-store. Each container has a read-only root, no capabilities,
+  no new privileges and a 300 MB memory cap without swap. An idle server holds
+  5-20 MB. Each environment keeps five versions plus any retiring ones.
+  The updater copies the machine's `server.env` with one `SERVER_ENVIRONMENT`
+  and extends `DIRECTORY_URL` by `/<environment>/v/<content version>` so the
+  directory lists the matching route. Output goes to the unit's journal. Podman has no daemon: besides the containers, only a
   small `conmon` process per container stays running.
 - `caddy.container` runs Caddy's official image, pinned by version and digest. Both
   kinds of container use host networking, so the servers keep their loopback listeners
   behind Caddy, Caddy sees players' real addresses, and Podman publishes no ports around
   `ufw`. Caddy's config, `/etc/sloppy-tanks/caddy/Caddyfile`, is written by the updater
   around the machine's nip.io name (`/etc/sloppy-tanks/site`): each running version
-  under `/v/<content version>/`, with the prefix stripped, and the newest at the root,
-  where the scripts check `/health`. Caddy reloads it when a version starts or stops, and
+  under `/<environment>/v/<content version>/` with the prefix stripped. All other paths
+  return 404. The machine has no default version or root health endpoint.
+  Caddy reloads the config when a version starts or stops and
   keeps the WebSockets of the old config open for up to four hours (`stream_close_delay`),
   so the reload ends no match. Its certificates stay in `/var/lib/caddy/` across
   restarts. To upgrade Caddy, change the image in `caddy.container` and create the
@@ -253,9 +268,9 @@ created ([Machines](#machines)):
   waits up to 60 seconds for `/health` on its port to report the image's content version
   and server build (its labels); otherwise it restores the previous image, or removes a
   new version's unit. It keeps each version's current, previous and listed images
-  (tagged `sloppy-tanks-pinned:<content version>…`) and prunes the rest.
-- `sloppy-tanks-update.timer` is auto-update. It follows the deployment file of the
-  machine's environment (`SERVER_ENVIRONMENT`: production, dev or app-store) every 10
+  (tagged `sloppy-tanks-pinned-<environment>:<content version>…`) and prunes the rest.
+- `sloppy-tanks-update@<environment>.timer` is auto-update. Each timer follows its
+  environment's deployment file every 10
   seconds. A check reads the file's digest with two small requests (an anonymous token and
   the manifest's headers) and reads the file and pulls the versions it lists only when it
   has moved; one that cannot reach the registry changes nothing, and the
@@ -269,7 +284,7 @@ bun run server:update                # follow production's deployment file now, 
 bun run server:update --image pr-12  # run another tag (or full image name) as its version, and hold
 bun run server:update --dev --image pr-12   # try a pull request's server on the dev server
 bun run server:publish --dev         # build here, add it to dev's deployment file, wait for the dev servers
-bun run server:rollback              # switch the newest version back to its previous image
+bun run server:rollback --content HEX # restore this content version's previous image
 bun run server:auto-update on|off    # follow the environment's deployment file by itself (default), or not
 bun run server:auto-update resume    # lift a hold (below) so auto-update follows again
 bun run server:deploy                # SSH fallback: build here, copy the image, switch
@@ -277,7 +292,9 @@ bun run server:deploy                # SSH fallback: build here, copy the image,
 
 Remote commands act on the listed machines in production by default. Use `--dev`
 or `--app-store` to select another environment, and `--ip ADDRESS` to target a
-single machine. Registry publishing is available through `server:publish --dev`.
+single machine. Use the full content hash from `server:status` for rollback. All operations,
+including disabling a timer, apply only to the selected environment. Registry publishing
+is available through `server:publish --dev`.
 
 With auto-update on, as every machine is by default, production's timer checks
 `deployment-production` every 10 seconds. A newly listed version starts at once beside the others
@@ -291,13 +308,13 @@ its health check is not tried again until the file lists another image of its ve
 update, stop or failed image, the hold, and auto-update's latest checks.
 
 Dev's machines check `deployment-dev` every 10 seconds and start, switch and stop versions as soon
-as it moves, without looking at who is playing. A hold on dev (`server:deploy --dev`, `server:rollback --dev`
+as it moves, without looking at who is playing. A hold on dev (`server:deploy --dev`, `server:rollback --dev --content HEX`
 or `server:update --dev --image`) lasts until the next publish changes that file.
 
 `server:publish --dev` runs `server:deploy-check`, adds to `deployment-dev` the package's image of
 the checkout's server build if it has one, or else builds the image here with Docker,
 pushes it as `dev-<serverBuild>` and adds that, then waits until every dev server the
-directory lists reports the checkout's build at its root through Caddy: the next check,
+directory lists reports the checkout's build through Caddy at its versioned path: the next check,
 then the start. It pushes before it looks: with no dev server listed (none exists, or one is
 still booting) it has nothing to wait for, and a booting machine starts the build by
 itself. It needs no SSH, but Docker logged in to ghcr.io with a token that can
@@ -313,7 +330,7 @@ GHCR takes only classic tokens, which `gh`'s is; a classic personal access token
 
 `server:deploy` builds the image here with Docker (`server:build-docker-image`),
 streams it to the machine with `docker save | ssh podman load` and runs it as its content
-version's server, which the root then serves,
+version's server,
 so it needs neither GitHub nor the registry. It first runs `server:deploy-check`
 (rustfmt, clippy and tests for only `sloppy-core` and `sloppy-server`), and for
 production it refuses a checkout that is not a clean `origin/main`; `--force`
@@ -322,7 +339,7 @@ Caddy.
 
 `bun run deploy:dev` publishes the dev server first (`scripts/server.mjs publish
 --dev`), which waits until the dev servers' `/health` reports the checkout's build, then
-uploads the dev site; it never touches production's machine. It refuses to upload a
+uploads the dev site; it leaves production containers alone. It refuses to upload a
 build without the multiplayer entry.
 
 A restart or deploy ends the live rooms of the version it replaces. Stopping a container sends `SIGTERM`
@@ -333,17 +350,29 @@ lobby. Stop load tests before deploying.
 ### Machines
 
 To add a machine, deploy an Ubuntu x64 instance in Vultr with your SSH key and, as its
-startup script (cloud-init user data), `deploy/server/cloud-init/production.yaml` or
-`dev.yaml`, saved once in Vultr's Startup Scripts. At first boot the user data writes
+startup script (cloud-init user data), save a file from `deploy/server/cloud-init/`
+in Vultr's Startup Scripts. Use `shared.yaml` for production and dev together, or
+`production.yaml`, `dev.yaml` or `app-store.yaml` for a dedicated host. Each
+`SERVER_ENVIRONMENT` line selects one environment. At first boot the user data writes
 `/etc/sloppy-tanks/server.env` (`SERVER_ENVIRONMENT`, `DIRECTORY_URL`) and runs
 `deploy/server/bootstrap.sh` from the repository's `main`, which sets the machine up and
-starts a server for each version its environment's deployment file lists. The servers appear in the
+starts every version listed by the selected deployment files. The servers appear in the
 directory under their environment within a few minutes, once Caddy has its certificate,
-each at `wss://<address>.nip.io/v/<content version>`, with no SSH from here; from then on
+each at `wss://<address>.nip.io/<environment>/v/<content version>`, with no SSH from here; from then on
 `deploy:dev` and the other `server:*` commands reach the machine, once however many
 versions it runs. On first boot, a dev or App Store machine whose environment has
 no deployment file starts the newest version in `deployment-production`. Its
 updater applies its own environment's file once it becomes available.
+
+For migration, deploy the directory Worker with `bun run directory:deploy` first.
+It also accepts earlier machines' `/v/<content version>` announcements. Once the
+new provisioning files are on main, create the shared instance alongside the old ones.
+Verify both listings, versioned health checks and room connections before retiring
+the old machines when empty. Measure available memory and production tick times
+with simultaneous rooms before running dev load tests on the shared host.
+During migration, rollback on an older machine requires `--content` to match
+its current root version. Updated machines can roll back any running version
+with a previous image.
 
 Machines are never set up again in place: a changed `deploy/server/` file reaches a
 machine once it is on `main` and the machine is created again, by destroying it and
@@ -386,10 +415,12 @@ bun run server:status  # systemctl status for the game server and Caddy, and its
 bun run server:check-if-redeployment-required
 ```
 
-The redeploy check compares this checkout with the newest version at the root of the
-first listed machine, or the origin selected by `SLOPPY_SERVER_URL`. Use
-`https://<machine>/v/<content version>/health` to inspect a specific retained
-version. A warning about the live page compares it with the checked endpoint only.
+The redeploy check asks the directory for this checkout's content version. If only
+other versions are available, it prints them and exits 1. If the environment has
+no servers or cannot be reached, it exits 2. It checks the first match through Caddy,
+including the environment and version in the path. `SLOPPY_SERVER_URL` overrides
+discovery with an exact server base URL, including any path. Use
+`https://<machine>/<environment>/v/<content version>/health` to inspect a retained version. A warning about the live page compares it with the checked endpoint only.
 
 The log has one line per event: a room is created, a player joins, disconnects
 or leaves, the server closes a socket (with its close code and reason), or a

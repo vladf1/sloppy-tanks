@@ -4,7 +4,7 @@
 # site deploys, and the new page cannot join the old server until the machine switches.
 # AccuracySec lets it fire on time rather than anywhere within systemd's default minute.
 [Unit]
-Description=Check for a new server image every 10 seconds
+Description=Check for new %i server images every 10 seconds
 
 [Timer]
 OnBootSec=10s

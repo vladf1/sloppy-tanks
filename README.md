@@ -442,8 +442,8 @@ in `deployment-production` in the container registry. The machines' auto-update 
 apply that file, serving its five most recently promoted distinct content versions side
 by side. Clients and servers must agree on the protocol and the content version, which
 hashes `crates/core` sources, their resolved dependencies and the pinned Rust toolchain.
-`bun run server:check-if-redeployment-required` compares this checkout with the newest
-version at the root of the first listed machine, or the server origin named by
+`bun run server:check-if-redeployment-required` compares this checkout with the first
+server listed for its content version, or the full server URL named by
 `SLOPPY_SERVER_URL`. Both builds report their
 build at `/health`: release version (`version`), protocol, content version, commit,
 local-change state and build time, and the server also its server build. The release
@@ -483,12 +483,11 @@ Worker's account, name and domain come from `deploy/site/dev.wrangler.jsonc`,
 independent of the local Git branch. No Git commit or push is required.
 `bun run build:dev` builds without publishing.
 The dev build connects the **Multiplayer** tab to the dev servers, which list themselves in
-the directory under the dev environment. They run on their own machines, each at its nip.io
-name (`wss://1-2-3-4.nip.io`, each content version under `/v/<content version>`, the
-newest's dashboard at `/dashboard`). `deploy:dev` first adds the same checkout's server
+the directory under the dev environment. They can share a machine with production. Each dev server has
+its own address (`wss://1-2-3-4.nip.io/dev/v/<content version>`) and dashboard
+(linked from the directory). `deploy:dev` first adds the same checkout's server
 image to the versions dev's deployment file lists, which those servers check every 10 seconds
-and start by themselves, and waits for them, so client and server versions match;
-production multiplayer is never affected.
+and start by themselves. It waits for the matching dev servers without updating production.
 
 The dev game is at <https://dev.sloppytanks.com/> and the directory of
 browser test pages is at <https://dev.sloppytanks.com/test-pages.html>.
