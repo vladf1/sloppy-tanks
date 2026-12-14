@@ -12,6 +12,7 @@ local TextService = game:GetService("TextService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local MeshData = require(Shared.MeshData)
+local ImageAssets = require(Shared.ImageAssets) :: { [string]: { id: number } }
 
 local M = Config.M
 
@@ -270,6 +271,34 @@ local function paintLabels(labels: { MeshData.Label }, parent: Instance)
 	end
 end
 
+-- The web ground shader mirrors its packed dirt every 3.3 metres. One shared
+-- detail tile restores that scale on the soil alone. Align the top projections
+-- in world space since each terrain cell has a different bounding box.
+local function quarryGrit(folder: Folder)
+	local soil = {}
+	for name, image in ImageAssets do
+		if string.match(name, "^ground_Quarry_%d+$") then
+			soil[`rbxassetid://{image.id}`] = true
+		end
+	end
+	local period = 6.6 * M
+	for _, part in folder:GetChildren() do
+		if part:IsA("MeshPart") and soil[part.TextureID] then
+			local corner = part.Position - part.Size / 2
+			local grit = Instance.new("Texture")
+			grit.Name = "QuarryGrit"
+			grit.Face = Enum.NormalId.Top
+			grit.Texture = `rbxassetid://{ImageAssets.quarry_grit.id}`
+			grit.StudsPerTileU = period
+			grit.StudsPerTileV = period
+			grit.OffsetStudsU = corner.X % period
+			grit.OffsetStudsV = corner.Z % period
+			grit.Transparency = 0.63
+			grit.Parent = part
+		end
+	end
+end
+
 -- Puts the map's scenery into `parent` and hides the port's own ground drawing in
 -- `ground`. Returns false, changing nothing, until the meshes are ready.
 function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instance): boolean
@@ -283,6 +312,9 @@ function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instan
 		clone(meshes, model, CFrame.identity, folder, true)
 	end
 	publishClones(mapId, meshes)
+	if mapId == "Quarry" then
+		quarryGrit(folder)
+	end
 	paintLabels(meshes.labels or {}, folder)
 	folder.Parent = parent
 	hide(ground)
