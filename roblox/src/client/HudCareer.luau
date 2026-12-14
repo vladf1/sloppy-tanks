@@ -233,6 +233,11 @@ function HudCareer.result(
 	local nextReward =
 		UI.text(panel, "", 0, 104, w, 27, if phone then 14 else 17, K.WHITE, true, true)
 	local previous = -1
+	local reveal = K.rect(panel, amountWidth, 46, width, 16, K.WHITE, 0, 0)
+	reveal.Name = "TrailReveal"
+	reveal.ClipsDescendants = true
+	reveal.Visible = false
+	local track = fill.Parent :: Frame
 	watch(root, function()
 		local points = player:GetAttribute("CareerPoints") or 0
 		local before = math.max(0, points - earned)
@@ -300,6 +305,24 @@ function HudCareer.result(
 			true,
 			true
 		)
+		-- Show the newly earned trail in the progress slot while Equip is available.
+		reveal.Visible = unlocked == true and slot == "Trail"
+		track.Visible = not reveal.Visible
+		if reveal.Visible then
+			reveal:ClearAllChildren()
+			swatch(reveal, 0, 0, width, item)
+			reveal.Size = UDim2.fromOffset(0, 16)
+			TweenService
+				:Create(
+					reveal,
+					TweenInfo.new(0.65, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+					{
+						Size = UDim2.fromOffset(width, 16),
+					}
+				)
+				:Play()
+			UI.rays(panel, w / 2 - 28)(hex(item.from))
+		end
 		fill.Size = UDim2.fromScale(math.min(1, before / item.cost), 1)
 		TweenService:Create(
 			fill,

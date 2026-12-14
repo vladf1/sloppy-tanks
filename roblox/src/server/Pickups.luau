@@ -228,7 +228,7 @@ local function collect(tank: Tanks.Tank, supply: Supply)
 		if kind == "Laser" then Config.LaserDefense.respawn else Config.PickupRespawnSeconds
 	)
 	Tanks.publish(tank)
-	Tanks.notice(tank, label, stats.color)
+	Tanks.notice(tank, label, stats.color, kind)
 	Effect:FireAllClients({
 		kind = "pickup",
 		position = supply.position,

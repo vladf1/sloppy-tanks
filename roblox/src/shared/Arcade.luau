@@ -48,6 +48,18 @@ function Arcade.feedNote(multi: number, streak: number, first: boolean, feats: s
 	return if feats and feats ~= "" then title .. " · " .. feats else title
 end
 
+Arcade.pickupHints = {
+	Rapid = "Hold fire for faster shots",
+	Speed = "Use your speed to dodge",
+	Shield = "Absorbs incoming hits",
+	Repair = "Back to full health",
+	Laser = "Can zap incoming shots",
+	Ricochet = "Shots bounce off walls",
+	Spread = "Fires a fan of shots",
+	Piercing = "Shots pierce buildings",
+	Rocket = "Blasts a whole area",
+} :: { [string]: string }
+
 -- A first-time driver may shoot before moving. Never ask them to repeat it.
 function Arcade.lesson(drove: boolean, fired: boolean, needsKO: boolean, starter: boolean): string?
 	if starter and not drove then

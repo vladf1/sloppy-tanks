@@ -82,6 +82,11 @@ local function publish(player: Player, s: Session, status: string)
 	player:SetAttribute("CareerStatus", if store then status else "Studio")
 end
 
+-- A knockout can arrive while a read or an earlier save is in flight.
+local function pendingKO(s: Session, data: Career.Profile): number
+	return if s.firstKO and not data.firstKO then Career.FIRST_KO_BONUS else 0
+end
+
 -- At most one writer per visit. A change during UpdateAsync stays dirty until
 -- its own save, even if it happens during a teleport or a server shutdown.
 local function flush(player: Player, s: Session)
@@ -107,7 +112,7 @@ local function flush(player: Player, s: Session)
 			s.firstKO = s.firstKO or data.firstKO
 			local history, pending = Daily.merge(data.daily, s.daily)
 			s.daily = history
-			s.points = data.points + (s.earned - earned) + pending
+			s.points = data.points + (s.earned - earned) + pending + pendingKO(s, data)
 			for slot, choice in data.gear do
 				if s.gear[slot] == gear[slot] then
 					s.gear[slot] = choice
@@ -192,7 +197,7 @@ local function join(player: Player)
 				s.firstKO = s.firstKO or data.firstKO
 				local history, pending = Daily.merge(data.daily, s.daily)
 				s.daily = history
-				s.points = data.points + s.earned + pending
+				s.points = data.points + s.earned + pending + pendingKO(s, data)
 				s.finish, s.changed = data.finish, data.changed
 				s.ready = true
 				publish(player, s, if s.dirty then "Saving" else "Saved")
@@ -291,8 +296,12 @@ function CareerStore.knockout(player: Player): boolean
 		return false
 	end
 	s.firstKO = true
+	local confirmed = s.ready and not s.transferred
+	if confirmed then
+		s.points += Career.FIRST_KO_BONUS
+	end
 	queue(player, s)
-	return s.ready and not s.transferred
+	return confirmed
 end
 
 function CareerStore.equip(player: Player, id: any, category: any?)

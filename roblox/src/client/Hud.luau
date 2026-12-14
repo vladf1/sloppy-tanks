@@ -415,6 +415,9 @@ local function onFeed(line)
 	local ownKill = line.killerId == player.UserId and line.multi > 0
 	local note
 	if ownKill then
+		if line.firstKO then
+			Coach.firstKO(now())
+		end
 		note = Arcade.feedNote(line.multi, line.streak, line.firstKO == true, line.feats)
 		local tier = Arcade.tier(line.streak)
 		local special = line.firstKO or line.multi >= 2 or tier > 1
@@ -473,6 +476,9 @@ end
 -- A pickup's notice comes with its colour and shows as a toast; one without (a round
 -- type run dry) is the ammo notice over the tank panel.
 local function onNotice(notice)
+	if notice.pickup then
+		Coach.pickup(notice.pickup, now())
+	end
 	if notice.color or phone then
 		HudFeed.show(toast, string.upper(notice.text), "pickup", now())
 	else

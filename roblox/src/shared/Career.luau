@@ -5,6 +5,7 @@ local Config = require(script.Parent.Config)
 local BattleReport = require(script.Parent.BattleReport)
 local Daily = require(script.Parent.DailyGoals)
 local Career = {}
+Career.FIRST_KO_BONUS = 5
 
 -- Team records span all regular arenas. Solo comparisons belong to a map and difficulty.
 export type Bests = { [string]: BattleReport.Stats }
@@ -305,7 +306,11 @@ function Career.merge(
 ): Profile
 	local data = Career.read(raw)
 	data.bests = Career.mergeBests(data.bests, bests)
-	data.firstKO = data.firstKO or firstKO == true
+	-- The account flag is also the receipt across retries and server transfers.
+	if firstKO and not data.firstKO then
+		data.firstKO = true
+		data.points += Career.FIRST_KO_BONUS
+	end
 	local recent: { Receipt } = {}
 	local credited = 0
 	for _, receipt in data.receipts do

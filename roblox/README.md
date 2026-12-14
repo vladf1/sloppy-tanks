@@ -74,8 +74,15 @@ keeps ticking through these menus. Choose **Back to Battle** to return to the
 field. Only Solo Assault has a pause button and **Resume**.
 
 In your first Team Battle, follow the prompts to drive, fire and get your first
-knockout. Drive or fire and finish the battle to unlock Solar Flare, even if
-you get no knockouts. The streak counter resets when you respawn.
+knockout. If you get stuck, the prompt changes to a more specific tip. Until
+you reach 100 career points, the first crate of each kind per visit explains
+its effect. Team Battle bots give new drivers extra time to react. This help
+fades as you approach 100 points and never changes Solo Assault difficulty.
+
+Your first knockout earns 5 career points once per account. Drive or fire and
+finish a Team Battle to unlock Solar Flare, even if you get no knockouts.
+Choose **Equip** on the podium to try your new trail. The streak counter
+resets when you respawn.
 
 A quiet tick confirms a hit. Your kill feed highlights revenge, ricochets,
 shots from 40 metres or more, and rapid knockouts. Reach
@@ -90,7 +97,7 @@ Drive or fire and stay through the end of a Team Battle to earn 25 points.
 A win adds 15 and each side award adds 5. After one active minute, Solo pays
 5 points per minute survived, rounded down to whole points and capped at 25.
 Surviving the full ten minutes adds 15. Ending
-a run early earns nothing. Points are permanent and separate from per-life ranks.
+a run early earns no round reward. Points are permanent and separate from per-life ranks.
 
 **Daily Goals** adds up to 15 points per UTC day. Finish a qualifying round for
 5 points. Two rotating challenges pay another 5 each. Each goal uses your best

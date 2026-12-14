@@ -13,6 +13,16 @@ local M = Config.M
 
 local BotRules = {}
 
+-- Extra reaction time and aim spread only against new Team Battle drivers.
+-- Career points advance with participation, even on a loss.
+local STARTER_MARGIN = 0.25
+function BotRules.starterScale(solo: boolean, points: number?): number
+	if solo or points == nil then
+		return 1
+	end
+	return 1 + STARTER_MARGIN * math.clamp(1 - points / Config.StarterPoints, 0, 1)
+end
+
 export type Profile = {
 	chassis: string, -- the vehicle the role drives
 	range: number, -- metres it keeps from its target while fighting

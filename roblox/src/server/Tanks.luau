@@ -1079,9 +1079,9 @@ function Tanks.damage(
 	return dealt
 end
 
-function Tanks.notice(tank: Tank, text: string, color: Color3?)
+function Tanks.notice(tank: Tank, text: string, color: Color3?, pickup: string?)
 	if tank.player then
-		Notice:FireClient(tank.player, { text = text, color = color })
+		Notice:FireClient(tank.player, { text = text, color = color, pickup = pickup })
 	end
 end
 

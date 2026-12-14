@@ -1,6 +1,12 @@
 --!strict
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local Arcade = shared("Arcade")
+	test("every supply has a short first encounter hint", function()
+		for kind in shared("Config").Pickups do
+			local hint = Arcade.pickupHints[kind]
+			assert(hint and #hint <= 28, kind)
+		end
+	end)
 	test("first knockout, rapid kills and life streaks have distinct moments", function()
 		assert(Arcade.headline(1, 1, true) == "FIRST KO!")
 		assert(Arcade.headline(1, 0, false) == "KNOCKOUT!")
@@ -46,7 +52,15 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		local a = career.merge(nil, "one", 0, "Stock", 0, true)
 		local b = career.merge(a, "two", 25, "Solar", 33, false)
 		local retry = career.merge(b, "one", 0, "Stock", 0, true)
-		assert(retry.firstKO and retry.points == 25 and retry.finish == "Solar")
+		assert(a.points == 5 and b.points == 30)
+		assert(retry.firstKO and retry.points == 30 and retry.finish == "Solar")
 		assert(not career.read({ points = 0 }).firstKO)
+		local overlap = career.merge(retry, "three", 0, "Stock", 0, true)
+		assert(overlap.points == 30)
+		local earned = career.reward(true, false, 0, nil, false)
+		for _, prior in { 0, career.FIRST_KO_BONUS } do
+			local slot, trail = career.rewardPreview(prior + earned, earned)
+			assert(slot == "Trail" and trail.id == "Solar" and trail.cost <= earned)
+		end
 	end)
 end

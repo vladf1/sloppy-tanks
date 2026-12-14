@@ -177,9 +177,8 @@ function commands.hunters()
 	return rows
 end
 
--- End a Studio round through the real score and clock paths. A paused bot
--- field can exercise the entire recap and vote without a five minute wait.
-function commands.finish()
+-- Exercise the real first-knockout feed before advancing to the recap.
+function commands.knockout()
 	if Match.phase() ~= "playing" or Config.SoloActive then
 		return false
 	end
@@ -188,12 +187,21 @@ function commands.finish()
 			for _, other in Tanks.list do
 				if other.team ~= tank.team and other.alive then
 					Tanks.kill(other, tank, "Standard")
-					break
+					return true
 				end
 			end
 			break
 		end
 	end
+	return false
+end
+
+-- End a Studio round through the real score and clock paths.
+function commands.finish()
+	if Match.phase() ~= "playing" or Config.SoloActive then
+		return false
+	end
+	commands.knockout()
 	Match.step(Config.Match.roundTime)
 	return Match.phase() == "over"
 end

@@ -463,9 +463,17 @@ local function decide(
 		end
 	end
 
+	local function starterScale(chosen: Tanks.Tank?): number
+		local driver = chosen and chosen.player
+		return BotRules.starterScale(
+			solo,
+			if driver then driver:GetAttribute("CareerPoints") else nil
+		)
+	end
 	local function reactTo(chosen: Tanks.Tank)
 		if chosen ~= previousTarget then
 			brain.reaction = BotRules.reaction(aggressive, tuning, math.random(), solo)
+				* starterScale(chosen)
 		end
 	end
 	if target then
@@ -493,8 +501,12 @@ local function decide(
 		brain.target = nil
 		brain.mode = "Advance"
 	end
-	brain.aimError =
-		BotRules.aimError(profile, tuning, math.random(), if solo then math.random() else nil)
+	brain.aimError = BotRules.aimError(
+		profile,
+		tuning,
+		math.random(),
+		if solo then math.random() else nil
+	) * starterScale(brain.target)
 
 	if hunter then
 		local goal = Hunter.goal(

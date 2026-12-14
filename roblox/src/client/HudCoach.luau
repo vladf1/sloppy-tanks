@@ -6,11 +6,22 @@ local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Arcade = require(Shared.Arcade)
 local Career = require(Shared.Career)
 local TouchInput = require(Shared.TouchInput)
+local Config = require(Shared.Config)
+local Art = require(script.Parent.HudArt)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
 local Coach = {}
 local COLORS = { K.GOLD, K.hex(0xffac4e), K.hex(0xff7959) }
 local FINISH_SECONDS = 4
+local HINT_DELAY = 7
+local BONUS_SECONDS = 3.5
+local seen: { [string]: boolean } = {}
+local pickup: string? = nil
+local pickupUntil, bonusUntil = 0, 0
+local bonus: Frame
+local bonusScale: UIScale
+local burst: (Color3) -> ()
+local guided = false
 local card: Frame
 local stripe: Frame
 local heading: TextLabel
@@ -28,6 +39,17 @@ local lastTouch, lastPad, lastCockpit = false, false, false
 function Coach.init(layer: Frame)
 	card = K.rect(layer, 12, 96, 238, 64, K.INK_1, 0.89, 9)
 	card.Name = "Mission"
+	bonus = K.rect(layer, 12, 96, 238, 64, K.WHITE, 1, 10)
+	bonus.Name = "FirstKO"
+	bonus.Visible = false
+	K.hgradient({ { 0, K.hex(0xff9c26) }, { 1, K.hex(0xffe769) } }).Parent = bonus
+	K.stroke(K.GOLD_HOT, 2).Parent = bonus
+	local medal = K.rect(bonus, 8, 8, 48, 48, K.INK_1, 1, 24)
+	Art.icon(medal, "star", Vector2.new(24, 24), 32, K.GOLD)
+	UI.text(bonus, "FIRST KO!", 68, 2, 163, 35, 26, K.INK_1, true)
+	UI.text(bonus, `+{Career.FIRST_KO_BONUS} CAREER POINTS`, 69, 33, 165, 25, 15, K.INK_1)
+	bonusScale = K.create("UIScale", { Parent = bonus })
+	burst = UI.rays(bonus, 112)
 	card.Visible = false
 	scale = K.create("UIScale", { Parent = card })
 	stripe = K.rect(card, 0, 8, 4, 48, K.GOLD, 1, 2)
@@ -43,6 +65,23 @@ end
 function Coach.layout(screen: Vector2, phone: boolean)
 	local top = if phone then TouchInput.phoneBar(screen).top + 55 else 98
 	card.Position = UDim2.fromOffset(12, top)
+	bonus.Position = card.Position
+end
+
+function Coach.firstKO(now: number)
+	bonusUntil = now + BONUS_SECONDS
+end
+
+function Coach.pickup(kind: string, now: number)
+	if
+		not seen[kind]
+		and Arcade.pickupHints[kind]
+		and (player:GetAttribute("CareerPoints") or 0) < Config.StarterPoints
+	then
+		seen[kind] = true
+		pickup = kind
+		pickupUntil = math.max(now, bonusUntil) + FINISH_SECONDS
+	end
 end
 
 function Coach.input(moving: boolean, manualFire: boolean)
@@ -58,7 +97,18 @@ function Coach.update(
 	touch: boolean,
 	cockpit: boolean
 )
-	if not tank then
+	local celebrate = tank ~= nil and now < bonusUntil
+	if celebrate and not bonus.Visible then
+		burst(K.GOLD)
+	end
+	if celebrate then
+		local age = BONUS_SECONDS - (bonusUntil - now)
+		bonusScale.Scale = (if phone then 0.78 else 1)
+			* (1 + 0.14 * math.sin(math.pi * math.min(1, age / 0.32)))
+		changed = now
+	end
+	bonus.Visible = celebrate
+	if not tank or celebrate then
 		card.Visible = false
 		return
 	end
@@ -72,6 +122,10 @@ function Coach.update(
 		lastStep, lastStreak = step, streak
 	end
 	local age = now - changed
+	if pickup and now < pickupUntil then
+		step = pickup
+	end
+	local hint = age >= HINT_DELAY
 	if step == "Finish" and (age >= FINISH_SECONDS or streak >= 2) then
 		step = nil
 	end
@@ -84,6 +138,7 @@ function Coach.update(
 		* (1 + 0.09 * math.sin(math.pi * math.min(1, age / 0.3)))
 	if
 		displayed == step
+		and guided == hint
 		and displayedStreak == streak
 		and touch == lastTouch
 		and gamepad == lastPad
@@ -91,27 +146,43 @@ function Coach.update(
 	then
 		return
 	end
+	guided = hint
 	displayed, displayedStreak = step, streak
 	lastTouch, lastPad, lastCockpit = touch, gamepad, cockpit
 	local color = COLORS[Arcade.tier(streak)]
 	local progress = 0
-	if step == "Drive" then
+	local supply = step and Config.Pickups[step]
+	if step and supply then
+		color = supply.color
+		heading.Text = supply.name
+		instruction.Text = Arcade.pickupHints[step]
+	elseif step == "Drive" then
 		heading.Text = "GET MOVING"
-		instruction.Text = if touch
-			then "Drag the left stick"
+		instruction.Text = if hint
+				and not touch
+				and not gamepad
+			then "Hold W to move forward"
+			elseif hint then "Push the left stick up"
+			elseif touch then "Drag the left stick"
 			elseif gamepad then "Push the left stick"
 			else "Use WASD to drive"
 	elseif step == "Fire" then
 		progress = 1
 		heading.Text = "TAKE AIM"
-		instruction.Text = if touch
-			then (if cockpit then "Swipe to aim · Tap fire" else "Tap fire or drag to aim")
+		instruction.Text = if hint
+			then (if touch
+				then "Hold fire to keep firing"
+				elseif gamepad then "Hold R2 to keep firing"
+				else "Hold left click to fire")
+			elseif touch then (if cockpit
+				then "Swipe to aim · Tap fire"
+				else "Tap fire or drag to aim")
 			elseif gamepad then "Right stick · R2 to fire"
 			else "Aim with mouse · Click"
 	elseif step == "Knockout" then
 		progress = 2
 		heading.Text = "FIRST KO"
-		instruction.Text = "Knock out an enemy tank"
+		instruction.Text = if hint then "Grab crates for power-ups" else "Knock out an enemy tank"
 	elseif step == "Finish" then
 		progress = 3
 		heading.Text = "SOLAR FLARE"
@@ -127,7 +198,7 @@ function Coach.update(
 	heading.TextColor3 = color
 	stripe.BackgroundColor3 = color
 	for i, pip in pips do
-		pip.Visible = not step or i <= 3
+		pip.Visible = not supply and (not step or i <= 3)
 		pip.BackgroundColor3 = color
 		pip.BackgroundTransparency = if i <= progress then 0 else 0.75
 	end

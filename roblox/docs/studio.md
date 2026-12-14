@@ -59,6 +59,17 @@ Rules that cost hours to learn:
   To check results without playing a full match, invoke
   `game.ServerStorage.SloppyDebug:Invoke("finish")` on the server during Team Battle.
   It credits a knockout if possible, then advances to the time limit. A tie still goes to overtime.
+- **Check first battle prompts** during a fresh Team Battle. Run
+  `bun tools/studio.ts luau tests/first_battle.studio.luau Client` before scoring.
+  Drive through a supply crate, then try `game.ServerStorage.SloppyDebug:Invoke("knockout")`
+  twice on the server. The first knockout adds five career points. The second
+  advances the streak without paying that bonus again. Use `finish` to see the trail reveal.
+  Compare the [pickup](screenshots/first-pickup.jpg), [first knockout](screenshots/first-knockout.jpg)
+  and [podium](screenshots/first-trail.jpg) to the Studio captures.
+- **Check Dusty Dig** once scenery loads. Run
+  `bun tools/studio.ts luau tests/quarry_ground.studio.luau Server` on each arena.
+  Only Quarry soil should have detail tiles. In the [matched comparison](screenshots/dusty-dig.jpg),
+  the upper view has detail disabled and the lower one has it enabled.
 - **Check the ballot** on a fresh single-client Studio run before voting. From
   `roblox/`, run `bun tools/studio.ts luau tests/round_layout.studio.luau Client`.
   It checks both hangar modes, the transition to a shared vote and Next Tank

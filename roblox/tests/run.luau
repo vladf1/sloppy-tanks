@@ -1979,6 +1979,16 @@ test("every bot role keeps the original's profile, chassis and ammunition", func
 	end
 end)
 
+test("new driver assistance tapers off and never changes Solo or bots fighting bots", function()
+	local BotRules = shared("BotRules")
+	assert(BotRules.starterScale(false, 0) == 1.25)
+	assert(BotRules.starterScale(false, 50) == 1.125)
+	assert(BotRules.starterScale(false, 100) == 1)
+	assert(BotRules.starterScale(false, 500) == 1)
+	assert(BotRules.starterScale(false, nil) == 1)
+	assert(BotRules.starterScale(true, 0) == 1)
+end)
+
 test("bots aim wider and react slower on Easy than on Hard", function()
 	local BotRules = shared("BotRules")
 	local scout = BotRules.profiles.Scout
