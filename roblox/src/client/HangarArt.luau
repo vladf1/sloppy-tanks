@@ -14,9 +14,12 @@ local Parts = require(script.Parent.HudSetupParts)
 local V, hex = Vector2.new, K.hex
 local Hangar = {}
 
-function Hangar.backdrop(root: Frame, tall: boolean)
-	local w, h = if tall then 736 else 1280, if tall then 414 else 720
-	local x, y = if tall then -86 else -180, if tall then -64 else -146
+function Hangar.backdrop(root: Frame, tall: boolean, short: boolean)
+	local w = if tall then 736 elseif short then 1120 else 1280
+	local h = w * 9 / 16
+	local x = if tall then -70 elseif short then -155 else -180
+	local y = if tall then -64 elseif short then -130 else -146
+	local compact = tall or short
 	local image = UI.photo(root, "Hangar", w, h)
 	image.Position = UDim2.fromOffset(x, y)
 	image.BackgroundTransparency = 1
@@ -32,15 +35,15 @@ function Hangar.backdrop(root: Frame, tall: boolean)
 		"SLOPPY TANKS",
 		0,
 		0,
-		if tall then 150 else 242,
+		if compact then 120 else 242,
 		65,
-		if tall then 19 else 30,
+		if compact then 16 else 30,
 		K.WHITE,
 		true,
 		true
 	)
 	local box = K.rect(root, 6, 3, 0, 0, K.BLACK, 0)
-	K.create("UIScale", { Scale = if tall then 1.24 else 1.94, Parent = box })
+	K.create("UIScale", { Scale = if compact then 1.08 else 1.94, Parent = box })
 	Art.logo(box, Vector2.zero, function(ok)
 		if fallback.Parent then
 			fallback.Visible = not ok
@@ -266,11 +269,15 @@ function Hangar.picker(
 	})
 	local cols = if tall or #ids == 1 then 1 else 2
 	local w = if tall then 322 else 368
-	local h = if tall
-		then math.min(162, math.floor(568 / #ids) - 16)
-		else if #ids > 4 then 121 else 173
+	local rows = math.ceil(#ids / cols)
+	-- Reserve a full touch target above the photos, including on the short
+	-- landscape canvas. Keep the close mark at the same visual size.
+	local target = if tall then 68 else 84
+	local header = target + 20
+	local available = root.Size.Y.Offset - header - 10
+	local h = math.min(if tall then 162 else 173, math.floor(available / rows) - 16)
 	local width = cols * (w + 18) + 26
-	local height = 92 + math.ceil(#ids / cols) * (h + 16)
+	local height = header + rows * (h + 16) + 10
 	local panel = K.rect(shade, 0, 0, width, height, K.INK_2, 1, 20)
 	panel.Active = true
 	panel.AnchorPoint = V(0.5, 0.5)
@@ -280,9 +287,9 @@ function Hangar.picker(
 		panel,
 		if difficulty then "MAP   /   " .. string.upper(difficulty) else "CHOOSE " .. title,
 		22,
-		9,
-		width - 98,
-		62,
+		0,
+		width - target - 50,
+		header,
 		if tall then 26 else 34,
 		K.WHITE,
 		true
@@ -294,13 +301,17 @@ function Hangar.picker(
 		end
 	end
 	shade.Activated:Connect(close)
-	Parts.closeButton(panel, V(width - 67, 12), 50).Activated:Connect(close)
+	local closeButton = Parts.closeButton(panel, V(width - header / 2 - 25, header / 2 - 25), 50)
+	closeButton.AnchorPoint = V(0.5, 0.5)
+	closeButton.Position = UDim2.fromScale(0.5, 0.5)
+	closeButton.Size = UDim2.fromOffset(target, target)
+	closeButton.Activated:Connect(close)
 	for i, id in ids do
 		local button = Hangar.button(
 			panel,
 			id,
 			22 + (i - 1) % cols * (w + 18),
-			82 + math.floor((i - 1) / cols) * (h + 16),
+			header + math.floor((i - 1) / cols) * (h + 16),
 			w,
 			h,
 			function()

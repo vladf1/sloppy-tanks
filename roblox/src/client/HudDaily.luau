@@ -129,7 +129,8 @@ function HudDaily.open(owner: Frame)
 	local tall = parent.AbsoluteSize.Y > parent.AbsoluteSize.X
 	local w, h = if tall then 480 else 960, if tall then 800 else 580
 	local root = UI.canvas(shade, "Board", w, h)
-	local back = UI.action(root, "BACK", 0, 0, 106, 64, false, function()
+	-- In a short landscape viewport the back button spans both header rows.
+	local back = UI.action(root, "BACK", 0, 0, 110, if tall then 74 else 120, false, function()
 		shade:Destroy()
 		owner.Visible = true
 		if previous and previous.Parent then
@@ -154,11 +155,22 @@ function HudDaily.open(owner: Frame)
 		changed:Disconnect()
 		closed:Disconnect()
 	end)
-	local strip = K.rect(root, 0, 84, w, if tall then 70 else 52, hex(0x071a31), 0.78, 12)
+	local offset = if tall then 0 else 124
+	local span = w - offset
+	local strip = K.rect(
+		root,
+		offset,
+		if tall then 88 else 68,
+		span,
+		if tall then 70 else 52,
+		hex(0x071a31),
+		0.78,
+		12
+	)
 	local mid = strip.Size.Y.Offset / 2
 	Art.icon(strip, "star", V(27, mid), 26, K.GOLD)
-	local summary = UI.text(strip, "", 49, 0, w - 252, mid * 2, 21, K.GOLD, true)
-	local reset = UI.text(strip, "", w - 206, 0, 188, mid * 2, 19, K.TEXT_LABEL, true)
+	local summary = UI.text(strip, "", 49, 0, span - 252, mid * 2, 21, K.GOLD, true)
+	local reset = UI.text(strip, "", span - 206, 0, 188, mid * 2, 19, K.TEXT_LABEL, true)
 	reset.TextXAlignment = Enum.TextXAlignment.Right
 	local cards = {
 		card(root, tall, 1, "Team", K.TEXT_LABEL),
@@ -213,12 +225,12 @@ function HudDaily.button(root: Frame, x: number, y: number, w: number, h: number
 	end
 	UI.text(
 		button,
-		if compact then "DAILY" else "DAILY GOALS",
+		if tiny then "GOALS" elseif compact then "DAILY" else "DAILY GOALS",
 		left,
 		0,
 		if tiny then w - 16 else w - left - 52,
 		h - 9,
-		if tiny then 15 else 19,
+		if tiny then 17 else 19,
 		K.WHITE,
 		true,
 		tiny

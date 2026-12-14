@@ -95,8 +95,9 @@ a run early earns nothing. Points are permanent and separate from per-life ranks
 **Daily Goals** adds up to 15 points per UTC day. Finish a qualifying round for
 5 points. Two rotating challenges pay another 5 each. Each goal uses your best
 single round on a regular map, in either mode. A round counts on the day it
-ends. Bonuses arrive automatically with the result. Open the star in the hangar
-or **Daily** on the ballot to see progress and time to reset.
+ends. Bonuses arrive automatically with the result. Open **Daily Goals**
+(**Goals** on smaller screens) in the hangar or **Daily** on the ballot
+to see progress and time to reset.
 
 Open **Garage** from the hangar, the ballot or the tank picker. Drag to rotate the tank
 beside your avatar. The arrows preview other tanks without changing your next

@@ -30,6 +30,15 @@ local ok, reason = pcall(function()
 	resize(844, 390)
 	assert(rounds.Leaderboards ~= original and rounds.Leaderboards:GetAttribute("Tab") == 3)
 	close("Leaderboards")
+	resize(568, 320)
+	local short = rounds.QuickPlay
+	assert(short.PLAY.AbsoluteSize.Y >= 43.5, "short landscape did not reflow")
+	resize(844, 390)
+	assert(
+		rounds.QuickPlay ~= short
+			and rounds.QuickPlay.GARAGE.AbsoluteSize.X > rounds.QuickPlay.GARAGE.AbsoluteSize.Y,
+		"lost full navigation"
+	)
 	daily.open(rounds.QuickPlay)
 	local goals = rounds.DailyGoals
 	resize(390, 844)

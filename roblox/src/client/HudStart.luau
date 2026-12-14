@@ -50,18 +50,34 @@ function HudStart.draft(map: string, vehicle: string, phone: boolean): Draft
 	}
 end
 
-local function navigation(root: Frame, tall: boolean, open: () -> (), settings: () -> ())
-	local x, y = if tall then 226 else 630, 0
-	local g, w, h, gap =
-		if tall then 50 else 190,
-		if tall then 50 else 160,
-		if tall then 50 else 84,
-		if tall then 12 else 18
-	Goals.button(root, if tall then 164 else 374, y, if tall then 50 else 234, h)
+-- A 320 x 568 portrait leaves 486 points below the top bar and margins.
+-- Keep every row at least 44 points high even at that scale.
+local PORTRAIT_BUTTON = 68
+function HudStart.layout(size: Vector2): string
+	if size.Y > size.X then
+		return "portrait"
+	end
+	-- A sixth row no longer fits on short phones. Move the navigation
+	-- beside the logo, leaving five full-height rows for match setup.
+	return if size.Y < 375 or size.X < 600 then "short" else "wide"
+end
+
+local function navigation(
+	root: Frame,
+	h: number,
+	compact: boolean,
+	right: number,
+	open: () -> (),
+	settings: () -> ()
+)
+	local gap = if compact then (if h == PORTRAIT_BUTTON then 10 else 12) else 18
+	local g, w = if compact then h else 190, if compact then h else 160
+	local x, y = right - h - g - w - 2 * gap, 0
+	Goals.button(root, if compact then x - gap - h else 374, y, if compact then h else 234, h)
 	local garage = Hangar.button(root, "GARAGE", x, y, g, h, open)
 	garage.BackgroundColor3 = hex(0x423172)
 	local mid = h / 2
-	local icon = K.rect(garage, if tall then 6 else 0, 0, 38, h, K.BLACK, 0)
+	local icon = K.rect(garage, if compact then mid - 19 else 0, 0, 38, h, K.BLACK, 0)
 	local color = hex(0xdcb6ff)
 	K.line(icon, V(9, mid - 4), V(19, mid - 11), color, 1, 2)
 	K.line(icon, V(19, mid - 11), V(29, mid - 4), color, 1, 2)
@@ -71,23 +87,23 @@ local function navigation(root: Frame, tall: boolean, open: () -> (), settings: 
 	for i = 0, 2 do
 		K.rect(icon, 13, mid - 3 + i * 4, 12, 2, color)
 	end
-	if not tall then
+	if not compact then
 		UI.text(garage, "GARAGE", 34, 0, g - 36, h, 19, K.WHITE, true)
 	end
 	local points = UI.text(garage, "", 110, 0, 76, h, 14, K.GOLD_HOT, false, true)
-	points.Visible = not tall
-	if not tall then
+	points.Visible = not compact
+	if not compact then
 		K.rect(garage, 105, mid - 12, 1, 24, hex(0xa897df), 0.7)
 	end
 	local board = Hangar.button(root, "LEADERBOARDS", x + g + gap, y, w, h, function()
 		Leaders.open(root)
 	end)
-	Art.icon(board, "cup", V(if tall then w / 2 else 19, mid), 28, K.GOLD)
-	if not tall then
+	Art.icon(board, "cup", V(if compact then w / 2 else 19, mid), 28, K.GOLD)
+	if not compact then
 		UI.text(board, "LEADERBOARDS", 35, 0, w - 39, h, 16, K.WHITE, true)
 	end
 	local prefs = Hangar.button(root, "SETTINGS", x + g + w + gap * 2, y, h, h, settings)
-	Art.icon(prefs, "sliders", V(h / 2, mid), if tall then 30 else 36, K.TEXT_LABEL)
+	Art.icon(prefs, "sliders", V(h / 2, mid), if compact then 30 else 36, K.TEXT_LABEL)
 	return points
 end
 
@@ -100,23 +116,27 @@ function HudStart.build(
 	actions: Actions,
 	play: () -> ()
 )
-	local w, h = if tall then 400 else 1100, if tall then 762 else 560
-	local root = UI.canvas(parent, "QuickPlay", w, h)
+	local short = HudStart.layout(parent.AbsoluteSize) == "short"
+	local w = if tall then 432 elseif short then 1020 else 1100
+	local h = if tall then 746 elseif short then 468 else 564
+	local side = if tall then PORTRAIT_BUTTON else 84
+	local stageWidth = if tall then w else w - 492
+	local root = UI.canvas(parent, "QuickPlay", w, h, if short then 8 else nil)
 	local backdrop = K.rect(root, -2 * w, -2 * h, 5 * w, 5 * h, hex(0x071832))
 	backdrop.Name = "Backdrop"
-	Hangar.backdrop(root, tall)
+	Hangar.backdrop(root, tall, short)
 	local function vehicle()
 		return if draft.solo then draft.soloTank else draft.teamTank
 	end
-	local points = navigation(root, tall, function()
+	local points = navigation(root, side, tall or short, if short then stageWidth else w, function()
 		Garage.open(root, vehicle(), team)
 	end, actions.settings)
 	local display = K.rect(
 		root,
 		0,
-		if tall then 61 else 72,
-		if tall then 400 else 608,
-		if tall then 239 else 422,
+		if tall then 74 elseif short then 90 else 72,
+		stageWidth,
+		if tall then 226 elseif short then 304 else 422,
 		K.BLACK,
 		0
 	)
@@ -136,11 +156,8 @@ function HudStart.build(
 	end
 	world.ChildAdded:Connect(ready)
 	world.ChildRemoved:Connect(ready)
-	local center, row, span, side =
-		if tall then 200 else 304,
-		if tall then 285 else 476,
-		if tall then 294 else 432,
-		if tall then 54 else 84
+	local center, row, span =
+		stageWidth / 2, if tall then 274 else h - side, if tall then 340 else 432
 	local name = UI.text(
 		root,
 		"",
@@ -221,16 +238,14 @@ function HudStart.build(
 		end
 	end)
 
-	local x, y, width, gap =
-		if tall then 0 else 630,
-		if tall then 357 else 97,
-		if tall then 400 else 470,
-		if tall then 16 else 13
+	local gap = 12
+	local x, width = if tall then 0 else w - 470, if tall then w else 470
+	local y = if short then 0 else (if tall then row else 0) + side + gap
 	local launchH = if tall then 70 else 84
-	local choiceH = if tall then 72 else 84
+	local choiceH = launchH
 	-- The mode-specific row always occupies the same space. Lay out
 	-- every shared control once so a second tap hits the same target.
-	local difficultyH = if tall then 50 else 74
+	local difficultyH = side
 	local rulesY = h - launchH - gap - difficultyH
 	local choiceY = rulesY - gap - choiceH
 	local cardH = (choiceY - y - 2 * gap) / 2

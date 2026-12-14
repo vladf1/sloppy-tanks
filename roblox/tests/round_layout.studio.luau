@@ -76,6 +76,11 @@ local function checkOpening(size, solo)
 	for _, label in row:GetDescendants() do
 		if label:IsA("TextLabel") then
 			assert(label.TextFits, `clipped {label.Text} at {size}`)
+		elseif label:IsA("TextButton") then
+			assert(
+				label.AbsoluteSize.Y >= 43.5,
+				`small difficulty at {size} ({label.AbsoluteSize.Y})`
+			)
 		end
 	end
 	assert(
@@ -114,7 +119,7 @@ local function checkOpening(size, solo)
 				`crowded {name} at {size}`
 			)
 		end
-		for _, label in button:GetChildren() do
+		for _, label in button:GetDescendants() do
 			if label:IsA("TextLabel") and label.Visible then
 				assert(label.TextFits, `clipped {label.Text} at {size}`)
 			end
@@ -201,8 +206,11 @@ local ok, problem = pcall(function()
 			Vector2.new(2400, 1300),
 			Vector2.new(1440, 900),
 			Vector2.new(390, 844),
+			Vector2.new(320, 568),
+			Vector2.new(375, 667),
 			Vector2.new(844, 390),
 			Vector2.new(667, 375),
+			Vector2.new(568, 320),
 		}
 	do
 		viewport.Size = UDim2.fromOffset(size.X, size.Y)
@@ -220,4 +228,4 @@ end)
 picker.close()
 viewport:Destroy()
 assert(ok, problem)
-return "Stable hangar controls in both modes, Solo return, shared ballot and Next Tank fit all six viewports"
+return "Stable hangar controls in both modes, Solo return, shared ballot and Next Tank fit all nine viewports"

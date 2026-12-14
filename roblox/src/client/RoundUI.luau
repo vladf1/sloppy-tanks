@@ -236,7 +236,7 @@ function UI.photo(parent: Instance, id: string, w: number, h: number)
 end
 
 -- Virtual canvases keep touch targets large in both phone orientations.
-function UI.canvas(parent: GuiObject, name: string, w: number, h: number): Frame
+function UI.canvas(parent: GuiObject, name: string, w: number, h: number, marginY: number?): Frame
 	local root = make("Frame", {
 		Name = name,
 		Size = UDim2.fromOffset(w, h),
@@ -250,7 +250,8 @@ function UI.canvas(parent: GuiObject, name: string, w: number, h: number): Frame
 		local size = parent.AbsoluteSize
 		local top = GuiService:GetGuiInset().Y
 		root.Position = UDim2.new(0.5, 0, 0.5, top / 2)
-		scale.Scale = math.clamp(math.min((size.X - 30) / w, (size.Y - top - 24) / h), 0.01, 1.35)
+		local height = size.Y - top - 2 * (marginY or 12)
+		scale.Scale = math.clamp(math.min((size.X - 30) / w, height / h), 0.01, 1.35)
 	end
 	local resized = parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
 	root.Destroying:Once(function()

@@ -45,6 +45,8 @@ local ok, reason = pcall(function()
 	end
 	for _, size in
 		{
+			Vector2.new(320, 568),
+			Vector2.new(568, 320),
 			Vector2.new(390, 844),
 			Vector2.new(844, 390),
 			Vector2.new(667, 375),
@@ -63,6 +65,7 @@ local ok, reason = pcall(function()
 		board.open(owner)
 		task.wait()
 		local root = view.DailyGoals.Board
+		assert(root.BACK.AbsoluteSize.Y >= 43.5, "small back button at " .. tostring(size))
 		assert(not owner.Visible and root.Countdown.Text == "0:09")
 		assert(
 			hasText(button, "0/3") and hasText(root, "0 / 15 PTS EARNED"),
@@ -90,4 +93,4 @@ for _, field in { "DailyDay", "Daily1", "Daily2", "Daily3" } do
 	player:SetAttribute(field, original[field])
 end
 assert(ok, tostring(reason))
-return "Daily progress, completed bonuses, date reset, countdown and teardown fit four viewports"
+return "Daily progress, completed bonuses, date reset, countdown and teardown fit six viewports"

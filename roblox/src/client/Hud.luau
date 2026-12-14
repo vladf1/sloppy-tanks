@@ -99,7 +99,7 @@ local lastPhase: string?
 local lastVote: string?
 local lastResults: string?
 local celebrated = false
-local lastTall: boolean?
+local lastLayout: string?
 local vote
 local expandedVote = false
 local draft: HudStart.Draft? = nil
@@ -254,16 +254,16 @@ local function openSolo(map: string)
 		Parent = gui,
 	})
 	soloMenu = host
-	local tall
+	local lastMenuLayout
 	local function layoutMenu()
-		local portrait = host.AbsoluteSize.Y > host.AbsoluteSize.X
-		if tall == portrait or not host.Parent then
+		local layout = HudStart.layout(host.AbsoluteSize)
+		if lastMenuLayout == layout or not host.Parent then
 			return
 		end
-		tall = portrait
+		lastMenuLayout = layout
 		local restore = HudCareer.restorePanel(host)
 		host:ClearAllChildren()
-		local owner = HudStart.build(host, portrait, Layout.order, draftSolo, 1, {
+		local owner = HudStart.build(host, layout == "portrait", Layout.order, draftSolo, 1, {
 			settings = openSettings,
 			deploy = deploy,
 			teamLink = if returning then "Join public server  ›" else "Back to vote  ›",
@@ -492,9 +492,10 @@ end
 
 local function updateRounds(match: Instance)
 	local phase = match:GetAttribute("Phase")
-	local tall = rounds.AbsoluteSize.Y > rounds.AbsoluteSize.X
+	local layout = HudStart.layout(rounds.AbsoluteSize)
+	local tall = layout == "portrait"
 	local restoreOwner, restore
-	if phase ~= lastPhase or lastTall ~= tall then
+	if phase ~= lastPhase or lastLayout ~= layout then
 		if phase ~= lastPhase then
 			celebrated = false
 			draft = nil
@@ -514,7 +515,7 @@ local function updateRounds(match: Instance)
 			restoreOwner = if expandedVote then "RoundVote" else "QuickPlay"
 			restore = HudCareer.restorePanel(rounds)
 		end
-		lastPhase, lastTall = phase, tall
+		lastPhase, lastLayout = phase, layout
 		lastVote, lastResults, vote = nil, nil, nil
 		rounds:ClearAllChildren()
 		rounds.Visible = phase ~= "playing"

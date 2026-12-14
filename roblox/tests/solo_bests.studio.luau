@@ -8,7 +8,15 @@ local original = player:GetAttributes()
 local host = Instance.new("Frame")
 host.Parent = player.PlayerGui.SloppyTanksHud
 local ok, reason = pcall(function()
-	for _, size in { Vector2.new(390, 844), Vector2.new(844, 390), Vector2.new(1440, 900) } do
+	for _, size in
+		{
+			Vector2.new(320, 568),
+			Vector2.new(568, 320),
+			Vector2.new(390, 844),
+			Vector2.new(844, 390),
+			Vector2.new(1440, 900),
+		}
+	do
 		local tall = size.Y > size.X
 		host.Size = UDim2.fromOffset(size.X, size.Y)
 		player:SetAttribute("SoloTime_Harbor_Easy", 600)
@@ -35,6 +43,16 @@ local ok, reason = pcall(function()
 		)
 		hangar.picker(root, "MAP", layout.order, "Harbor", tall, function() end, "Hard")
 		local panel = root.Picker.Frame
+		task.wait()
+		assert(panel.AbsoluteSize.Y <= root.AbsoluteSize.Y + 1, "map picker exceeds safe area")
+		for _, button in panel:GetDescendants() do
+			if button:IsA("TextButton") then
+				assert(
+					button.AbsoluteSize.Y >= 43.5,
+					`small {button.Name} in picker at {size} ({button.AbsoluteSize.Y})`
+				)
+			end
+		end
 		assert(not panel.Harbor.PersonalBest.Visible and panel.Village.PersonalBest.Visible)
 		player:SetAttribute("SoloTime_Harbor_Hard", 185)
 		player:SetAttribute("SoloKOs_Harbor_Hard", 1)
@@ -71,4 +89,4 @@ do
 	player:SetAttribute(key, original[key])
 end
 assert(ok, tostring(reason))
-return "Solo times, KO records, late load and Team isolation passed at three sizes"
+return "Solo times, KO records, late load, picker targets and Team isolation passed at five sizes"
