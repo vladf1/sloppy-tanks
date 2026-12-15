@@ -16,6 +16,8 @@
  *   "writtenAt" } }`, the server versions the environment's machines run, from its deployment
  *   file in the server images' registry (`deployment.ts`), or `null` when it has none. Kept in
  *   the edge cache for DEPLOYMENT_CACHE_SECONDS; 502 when the registry fails.
+ * - `GET /deployment` or `GET /deployment?environment=all`: the same files under
+ *   `deployments`, keyed by environment.
  * - `GET /`: the overview page, static files in public/ that read these lists.
  * - `POST /traces?id=<id>` from a page opened with `?trace`: its trace as text, at most
  *   MAX_TRACE_BYTES, replacing that id's earlier upload; `GET /traces` lists the latest
@@ -43,9 +45,10 @@ import {
   readBody,
   serverUrl,
   type Announcement,
+  type Environment,
   type ListedServer,
 } from "./listing";
-import { DEPLOYMENT_CACHE_SECONDS, readDeployment } from "./deployment";
+import { DEPLOYMENT_CACHE_SECONDS, readDeployment, type Deployment } from "./deployment";
 
 interface Env {
   DIRECTORY: DurableObjectNamespace<Directory>;
@@ -108,36 +111,53 @@ async function traces(request: Request, url: URL, env: Env): Promise<Response> {
   return new Response(null, { status: 204, headers: HEADERS });
 }
 
-/** The environment's deployment file, from the edge cache when a recent read is there. */
+function deploymentJson(value: unknown, cacheControl = "no-store"): Response {
+  return new Response(JSON.stringify(value, null, 2) + "\n", {
+    headers: { ...HEADERS, "Content-Type": "application/json", "Cache-Control": cacheControl },
+  });
+}
+
+/** Share one cache entry per environment between the overview and the combined view. */
+async function deploymentFor(
+  origin: string,
+  environment: Environment,
+  context: ExecutionContext,
+): Promise<Response> {
+  const key = new Request(`${origin}/deployment?environment=${environment}`);
+  const cached = await caches.default.match(key);
+  if (cached) return cached;
+  const file = await readDeployment(environment);
+  const response = deploymentJson(
+    { deployment: file ?? null },
+    `public, max-age=${DEPLOYMENT_CACHE_SECONDS}`,
+  );
+  context.waitUntil(caches.default.put(key, response.clone()));
+  return response;
+}
+
 async function deployment(
   request: Request,
   url: URL,
   context: ExecutionContext,
 ): Promise<Response> {
-  const environment = parseEnvironment(url.searchParams.get("environment"));
-  if (request.method !== "GET" || !environment) {
-    return text("GET a deployment with environment=" + ENVIRONMENTS.join("|"), 400);
+  const selected = url.searchParams.get("environment") ?? "all";
+  const environment = parseEnvironment(selected);
+  if (request.method !== "GET" || (!environment && selected !== "all")) {
+    return text("GET a deployment with environment=all|" + ENVIRONMENTS.join("|"), 400);
   }
-  const key = new Request(`${url.origin}/deployment?environment=${environment}`);
-  const cached = await caches.default.match(key);
-  if (cached) return cached;
-  let file;
   try {
-    file = await readDeployment(environment);
+    if (environment) return await deploymentFor(url.origin, environment, context);
+    const entries = await Promise.all(
+      ENVIRONMENTS.map(async (name) => {
+        const response = await deploymentFor(url.origin, name, context);
+        const { deployment } = await response.json<{ deployment: Deployment | null }>();
+        return [name, deployment] as const;
+      }),
+    );
+    return deploymentJson({ deployments: Object.fromEntries(entries) });
   } catch (error) {
     return text(`the registry: ${(error as Error).message}`, 502);
   }
-  const response = Response.json(
-    { deployment: file ?? null },
-    {
-      headers: {
-        ...HEADERS,
-        "Cache-Control": `public, max-age=${DEPLOYMENT_CACHE_SECONDS}`,
-      },
-    },
-  );
-  context.waitUntil(caches.default.put(key, response.clone()));
-  return response;
 }
 
 export default {

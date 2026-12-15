@@ -134,13 +134,21 @@ test("an announcement keeps its declared /health fields and rooms checked as the
   }
 });
 
-test("unknown paths return 404 before the directory requires an environment", async () => {
+async function directoryWorker() {
   mock.module("cloudflare:workers", () => ({ DurableObject: class {} }));
   const { default: worker } = await import(new URL("../directory/worker.ts", import.meta.url).href);
+  return worker;
+}
+
+test("unknown paths return 404 before the directory requires an environment", async () => {
+  const worker = await directoryWorker();
   const status = async (path: string, method = "GET") =>
     (await worker.fetch(new Request("https://example.org" + path, { method }), {}, {})).status;
   assert.equal(await status("/favicon.ico"), 404);
   assert.equal(await status("/servers"), 400);
+  assert.equal(await status("/deployment?environment=unknown"), 400);
+  assert.equal(await status("/deployment?environment="), 400);
+  assert.equal(await status("/deployment", "POST"), 400);
   assert.equal(await status("/dev/v/abcdef12/servers", "PUT"), 400);
   assert.equal(await status("/dev/v/abcdef12/servers?environment=production", "PUT"), 404);
 });
@@ -256,6 +264,7 @@ test("servers are listed fewest rooms first, ties by url", () => {
 
 test("the overview page has a section for every environment", () => {
   const page = read("../directory/public/index.html");
+  assert.ok(page.includes('href="/deployment"'));
   const sections = [...page.matchAll(/data-environment="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(sections.sort(), [...ENVIRONMENTS].sort());
 });
@@ -299,6 +308,66 @@ function fakeRegistry(files: Record<string, string>, tamper = false) {
   };
   return { fetcher: fetcher as typeof fetch, requests };
 }
+
+test("deployment JSON is indented and the combined view shares each environment's cache", async () => {
+  const worker = await directoryWorker();
+  const version = { contentVersion: "1234abcd", digest: `sha256:${"a".repeat(64)}` };
+  const writtenAt = "2026-11-20T05:16:55.351Z";
+  const { fetcher, requests } = fakeRegistry({
+    production: JSON.stringify({ versions: [version] }),
+    "app-store": JSON.stringify({ versions: [] }),
+  });
+  const cache = new Map<string, Response>();
+  const originalFetch = globalThis.fetch;
+  const originalCaches = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  const get = async (query = "") => {
+    const request = new Request("https://example.org/deployment" + query);
+    const pending: Promise<unknown>[] = [];
+    const response: Response = await worker.fetch(
+      request,
+      {},
+      {
+        waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+      },
+    );
+    await Promise.all(pending);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*");
+    assert.match(response.headers.get("Content-Type") ?? "", /^application\/json/);
+    const body = await response.text();
+    assert.equal(body.trimEnd(), JSON.stringify(JSON.parse(body), null, 2));
+    return JSON.parse(body);
+  };
+  try {
+    globalThis.fetch = fetcher;
+    Object.defineProperty(globalThis, "caches", {
+      configurable: true,
+      value: {
+        default: {
+          match: (key: Request) => cache.get(key.url)?.clone(),
+          put: async (key: Request, response: Response) => {
+            cache.set(key.url, response);
+          },
+        },
+      },
+    });
+    const production = { versions: [version], writtenAt };
+    assert.deepEqual(await get("?environment=production"), { deployment: production });
+    const all = await get();
+    assert.deepEqual(all.deployments, {
+      production,
+      dev: null,
+      "app-store": { versions: [], writtenAt },
+    });
+    assert.deepEqual(await get("?environment=all"), all);
+    assert.deepEqual(await get("?environment=dev"), { deployment: null });
+    assert.equal(requests.filter(({ url }) => url.includes("/manifests/")).length, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalCaches) Object.defineProperty(globalThis, "caches", originalCaches);
+    else Reflect.deleteProperty(globalThis, "caches");
+  }
+});
 
 test("the overview reads an environment's deployment file from the registry", async () => {
   const version = {

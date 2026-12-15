@@ -27,7 +27,7 @@ export interface DeployedVersion {
 }
 
 export interface Deployment {
-  /** Newest first: the machines serve the first at their root. */
+  /** Most recently promoted first. */
   versions: DeployedVersion[];
   /** When the file was written, ISO 8601, from its manifest. */
   writtenAt?: string;
