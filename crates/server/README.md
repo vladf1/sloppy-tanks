@@ -188,14 +188,14 @@ The `server` job in `.github/workflows/check.yml` builds the binary once, runs t
 page-shell tests against it, then builds the image and pushes it to
 `ghcr.io/vladf1/sloppy-tanks-server` (a public package) as:
 
-| Tag                     | Moved by                                         | Meaning                                       |
-| ----------------------- | ------------------------------------------------ | --------------------------------------------- |
-| `<serverBuild>`         | main's first build of it                         | One image per server build (`/health`'s hash) |
-| `pr-<number>`           | each pull request push                           | That pull request's latest server             |
-| `main`, `sha-…`         | each push to `main`                              | Main's latest server, and per commit          |
-| `deployment-production` | the deploy workflow, after the site deploys      | The versions production runs                  |
-| `deployment-app-store`  | the Apps workflow, after both TestFlight uploads | The versions the App Store machines run       |
-| `deployment-dev`        | `server:publish --dev` (`deploy:dev`)            | The versions the dev machines run             |
+| Tag                     | Moved by                                         | Meaning                                 |
+| ----------------------- | ------------------------------------------------ | --------------------------------------- |
+| `<serverBuild>`         | CI on first build, then main on release changes  | Current release of this server build    |
+| `pr-<number>`           | each pull request push                           | That pull request's latest server       |
+| `main`, `sha-…`         | each push to `main`                              | Main's latest server, and per commit    |
+| `deployment-production` | the deploy workflow, after the site deploys      | The versions production runs            |
+| `deployment-app-store`  | the Apps workflow, after both TestFlight uploads | The versions the App Store machines run |
+| `deployment-dev`        | `server:publish --dev` (`deploy:dev`)            | The versions the dev machines run       |
 
 The `deployment-<environment>` tags name no image but a deployment file
 (`scripts/deployment.mjs`), a small JSON document stored in the registry as an OCI
@@ -212,20 +212,21 @@ of its own content version while newer ones are deployed. Read the production fi
 The old image tags `production`, `app-store` and `dev` are frozen. Use the
 `deployment-<environment>` artifacts to see what an environment runs.
 
-A commit that leaves the server build alone (page, renderer or docs changes) only
-retags the existing image. Main's builds pass the deploy workflow's run number, which
+Main's builds pass the deploy workflow's run number, which
 completes the release version (`1.1.0.628`, `scripts/release-version.mjs`) the image
 records as a label and as `SLOPPY_RELEASE` for `/health` and the dashboard. When main
 first ships a server build a pull request already built, it restamps that image's
-release, commit and time over the same binary layer. Later builds keep that metadata.
+release, commit and time over the same binary layer. A change to the three-part
+version in `package.json` does the same. This replaces the image in the same content
+slot. Later runs with the same server build and package version only retag it.
 Pull requests leave the deployment files alone. The machines fetch deployments
 from the registry. Fork pull requests build the image without pushing.
 
 `server:publish --dev`, which `deploy:dev` runs, adds to `deployment-dev` the package's image of the
-checkout's server build when there is one (CI's `<serverBuild>`, or an earlier
-publish's), and otherwise pushes the checkout's build as `dev-<serverBuild>` and adds
-that. A dev build never takes the bare
-`<serverBuild>` tag: CI only retags an image it finds there, so a developer's build,
+checkout's server build and package version when there is one (CI's `<serverBuild>`,
+or an earlier dev publish). Otherwise it publishes `dev-<serverBuild>`, reusing
+the binary layer when only the release changed. A dev build never takes the bare
+`<serverBuild>` tag because CI reuses its binary. Otherwise a developer's build,
 possibly from uncommitted files and their own toolchain, could reach `production`.
 
 ### On a machine
@@ -410,8 +411,8 @@ bun run server:logs    # follow the journal: room lifecycle lines and minute sum
 bun run server:stats   # /stats JSON over SSH
 bun run server:status  # systemctl status for the game server and Caddy, and its image state
 # add --dev for the dev server
-# exit 1 when the live server needs a redeploy: clients are refused, or only
-# server code changed; --dev selects dev, SLOPPY_SERVER_URL=ws://127.0.0.1:8787 checks a local one
+# exit 1 for a content, protocol, server build or package release mismatch
+# --dev selects dev, SLOPPY_SERVER_URL=ws://127.0.0.1:8787 checks a local one
 bun run server:check-if-redeployment-required
 ```
 

@@ -455,8 +455,10 @@ deploy from main (local and pull request builds have only the first three parts)
 Battle Setup and Settings show it with the commit. The page's `/health` is a static
 `health/index.html` that the Worker serves after a redirect to `/health/`
 (<https://sloppytanks.com/health>). The server's release, commit and time are
-those of the first main build that shipped that server build, so they can be older
-than the page's. When a page needs a new content version, it can join once a matching
+those of the first main build for that server build and package version. A version
+bump refreshes the image metadata even when the binary is unchanged. Later CI runs
+can give the page a newer fourth component without restarting the server.
+When a page needs a new content version, it can join once a matching
 server starts and announces itself. Server-only changes replace the image for the
 existing content version, so clients stay compatible. See the
 [server guide](crates/server/README.md#deploying) for automatic updates, manual updates

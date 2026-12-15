@@ -14,8 +14,8 @@ const SHORT_COMMIT_LENGTH: usize = 7;
 /// that leaves the server unchanged does not recompile it. A local run has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BuildInfo {
-    /// The release version (`SLOPPY_RELEASE`, such as `1.1.0.628`) of the first main build
-    /// that shipped this server; later builds that leave the server unchanged keep it.
+    /// The image release (`SLOPPY_RELEASE`, such as `1.1.0.628`). Main stamps the first
+    /// CI run for each combination of server build and package version.
     pub release: Option<String>,
     pub commit: Option<String>,
     /// The tree had uncommitted changes (`SLOPPY_COMMIT` ends in `-dirty`).

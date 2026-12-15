@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { isIP } from "node:net";
+import { sameRelease } from "./release-version.mjs";
 
 /**
  * The multiplayer game servers: the machines of production and of the dev site, set up by
@@ -13,6 +15,31 @@ import { isIP } from "node:net";
  * checkout's build and adds it to dev's (scripts/promote-server.mjs, scripts/deployment.mjs),
  * and the machines pull it (deploy/server/sloppy-tanks-update names it too). */
 export const SERVER_IMAGE = "ghcr.io/vladf1/sloppy-tanks-server";
+
+export const RELEASE_LABEL = "me.fridman.sloppy-tanks.release";
+
+/** Prefer a matching CI image, then a matching dev image on dev. An older release of
+ * the same server build can still supply the binary layer for a new release. */
+export function publishedServerImage(name, build, release, dev) {
+  const refs = [`${name}:${build}`];
+  if (dev) refs.push(`${name}:dev-${build}`);
+  let fallback;
+  for (const ref of refs) {
+    const result = spawnSync(
+      "docker",
+      ["buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"],
+      { encoding: "utf8" },
+    );
+    if (result.status !== 0) continue;
+    const config = JSON.parse(result.stdout);
+    // A manifest list maps each platform to its config; the image has only linux/amd64.
+    const labels = (config.config ?? config["linux/amd64"]?.config)?.Labels;
+    const image = { ref, release: labels?.[RELEASE_LABEL] };
+    if (sameRelease(image.release, release)) return image;
+    fallback ??= image;
+  }
+  return fallback;
+}
 
 /** How many content versions an environment keeps running: an App Store version keeps its
  * server while newer ones reach TestFlight and App Review, and the iOS and Mac apps may be

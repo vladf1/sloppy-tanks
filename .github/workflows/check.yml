@@ -88,8 +88,8 @@ jobs:
   # Builds the static musl server binary once: the page-shell tests drive it, and the
   # server image (Dockerfile) copies it in. The image is pushed as <server build>, plus
   # pr-<number> for a pull request, or main and sha-<commit> for main. A server build the
-  # registry already holds is only retagged, after main's first build of it stamps its
-  # build number (scripts/build-server-image.mjs). Nothing here writes a deployment file or
+  # registry already holds is only retagged after main stamps the first build for each
+  # package version (scripts/build-server-image.mjs). Nothing here writes a deployment file or
   # touches a server; fork pull requests, which cannot push, only build.
   server:
     name: Server build, page-shell tests and image

@@ -1,4 +1,5 @@
 import { contentVersion, protocolVersion, serverBuild } from "./content-version.mjs";
+import { releaseVersion, sameRelease } from "./release-version.mjs";
 import { healthUrl, listedServers, machineAddress } from "./servers.mjs";
 
 /** Does this checkout need a server redeploy? Compares what its builds would stamp
@@ -30,6 +31,7 @@ async function readHealth(url) {
 }
 
 const local = {
+  version: releaseVersion(),
   protocol: await protocolVersion(),
   contentVersion: await contentVersion(),
   serverBuild: await serverBuild(),
@@ -96,6 +98,12 @@ if (!compatible) {
     "Redeploy needed for server-only changes: once this is on main and CI has promoted\n" +
       "its image, run `bun run server:update` (or let auto-update). Clients built from\n" +
       "here can already join.",
+  );
+  process.exitCode = 1;
+} else if (live.version && !sameRelease(local.version, live.version)) {
+  console.log(
+    `Release update needed: the server reports ${live.version}, this checkout is ${local.version}. ` +
+      "The binary is compatible. The next publish refreshes the image metadata.",
   );
   process.exitCode = 1;
 } else {

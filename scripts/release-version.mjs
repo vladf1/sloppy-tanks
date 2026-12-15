@@ -22,3 +22,10 @@ export function releaseVersion(buildNumber = "") {
 export function isNumberedRelease(release = "") {
   return /^\d+\.\d+\.\d+\.\d+$/.test(release);
 }
+
+/** Compare the three parts set in package.json, ignoring the optional CI run number. */
+export function sameRelease(a, b) {
+  const base = (value) =>
+    isNumberedRelease(value) ? value.slice(0, value.lastIndexOf(".")) : value;
+  return base(a) === base(b);
+}

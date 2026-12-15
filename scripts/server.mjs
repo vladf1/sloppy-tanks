@@ -1,10 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { contentVersion, serverBuild } from "./content-version.mjs";
+import { releaseVersion, sameRelease } from "./release-version.mjs";
 import {
   environment,
   gameServers,
   healthUrl,
   option,
+  publishedServerImage,
   SERVER_IMAGE,
   serverMachine,
   SSH_OPTIONS,
@@ -91,20 +93,25 @@ const readHealth = (health) =>
 
 /** Waits for the expected version and build, through Caddy as players reach it. A new
  * machine's certificate arrives within a minute of Caddy's first start. */
-async function waitForHealth(version, build, timeout = HEALTH_TIMEOUT_MS) {
+async function waitForHealth(version, build) {
   const url = server.versionUrl(version);
   const health = healthUrl(url);
-  console.log(`Waiting for ${health}`);
-  const deadline = Date.now() + timeout;
+  const release = releaseVersion();
+  console.log(`Waiting for release ${release} at ${health}`);
+  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
   for (;;) {
     const status = await readHealth(health);
-    if (status.contentVersion === version && status.serverBuild === build) {
+    if (
+      status.contentVersion === version &&
+      status.serverBuild === build &&
+      sameRelease(status.version, release)
+    ) {
       console.log(`The ${role} server is live at ${url}`);
       return;
     }
     if (Date.now() > deadline)
       throw new Error(
-        `${health} reports ${JSON.stringify(status)}; expected content ${version}, build ${build}`,
+        `${health} reports ${JSON.stringify(status)}; expected release ${release}, content ${version}, build ${build}`,
       );
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
@@ -169,8 +176,8 @@ async function deploy(updater) {
   await waitForHealth(version, build);
 }
 
-/** Builds the server image from this checkout and pushes it as dev-<server build> (unless
- * the registry already holds an image of that server build), then adds it to the versions
+/** Publishes dev-<server build> unless the registry already has the matching build
+ * and release, then adds the selected image to the versions
  * deployment-dev lists (scripts/promote-server.mjs). The dev machines check deployment-dev every 10 seconds and
  * start it by themselves, so publishing needs registry access but no SSH. Returns what
  * their /health reports at its versioned path. */
@@ -187,18 +194,18 @@ async function publish() {
     ["scripts/build-server-image.mjs", "--registry", SERVER_IMAGE, "--push", "--dev"],
     { cwd: repo, stdio: "inherit" },
   );
-  // CI's image of the same server build when there is one (build-server-image.mjs then
-  // pushes nothing), else the one just pushed.
+  // The bare CI tag may still name the previous release when dev publishes first.
+  const release = releaseVersion();
   const source =
-    result.status === 0
-      ? [`${SERVER_IMAGE}:${build}`, `${SERVER_IMAGE}:dev-${build}`].find(inRegistry)
-      : undefined;
-  if (result.status === 0 && !source) {
-    console.error(`The registry holds no image of server build ${build} after the push.`);
+    result.status === 0 ? publishedServerImage(SERVER_IMAGE, build, release, true) : undefined;
+  if (result.status === 0 && !sameRelease(source?.release, release)) {
+    console.error(
+      `The registry holds no image of server build ${build} for release ${release} after the push.`,
+    );
     process.exit(1);
   }
   const promoted = source
-    ? spawnSync(process.execPath, ["scripts/promote-server.mjs", "dev", source], {
+    ? spawnSync(process.execPath, ["scripts/promote-server.mjs", "dev", source.ref], {
         cwd: repo,
         stdio: "inherit",
       })
@@ -212,13 +219,6 @@ async function publish() {
     process.exit(promoted.status ?? 1);
   }
   return { version, build };
-}
-
-/** Whether the registry holds `image`. */
-function inRegistry(image) {
-  return (
-    spawnSync("docker", ["buildx", "imagetools", "inspect", image], { cwd: repo }).status === 0
-  );
 }
 
 /** A registry tag such as `pr-12`, or a full image name. */

@@ -2,18 +2,19 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { contentVersion, serverBuild } from "./content-version.mjs";
-import { isNumberedRelease, releaseVersion } from "./release-version.mjs";
+import { isNumberedRelease, releaseVersion, sameRelease } from "./release-version.mjs";
+import { publishedServerImage, RELEASE_LABEL } from "./servers.mjs";
 
 /** Build the multiplayer server's linux/amd64 Docker image from `Dockerfile`. The binary
  * comes from `scripts/build-server.mjs --vps`, built in the normal Cargo target directory
  * so its compiled dependencies are reused, and the image only copies it in. The image
  * labels carry the same content version and server build the binary stamps.
  *
- * Every image is tagged with its server build, so one build has one image wherever it
- * came from. Locally it is `sloppy-tanks-server:<build>` and `:latest`. CI passes
+ * Every image is tagged with its server build. Locally it is
+ * `sloppy-tanks-server:<build>` and `:latest`. CI passes
  * `--registry ghcr.io/vladf1/sloppy-tanks-server --push` and moving tags such as
  * `--tag pr-12`; when the registry already holds that build (a change outside the
- * server), it only adds the tags instead of rebuilding.
+ * server), it can reuse the binary.
  *
  * `bun scripts/server.mjs publish --dev` passes `--dev` for the dev servers: a
  * developer's build is tagged `dev-<build>` instead, since CI would take an image tagged
@@ -23,12 +24,9 @@ import { isNumberedRelease, releaseVersion } from "./release-version.mjs";
  *
  * Main's builds also pass `--build-number`, the deploy workflow's run number, which
  * completes the release version (`1.1.0.628`, scripts/release-version.mjs) the image
- * records as a label and as `SLOPPY_RELEASE` for `/health`. A server build keeps the
- * release of the first main build that shipped it: a pull request usually built the
- * image first, without a number, so that main build restamps the image's metadata
- * (release, commit and time) over the same binary layer, and later builds only retag it.
- * A machine restarts a version's server only when that version's image changes, which
- * then happens once per server build. */
+ * records as a label and as `SLOPPY_RELEASE` for `/health`. Main stamps the first
+ * numbered image for each server build and package release. Later builds in the
+ * same release only retag it so a new CI run alone never restarts a server. */
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const LOCAL_IMAGE = "sloppy-tanks-server";
 
@@ -50,7 +48,6 @@ function git(...args) {
   return spawnSync("git", args, { cwd: repo, encoding: "utf8" }).stdout.trim();
 }
 
-const RELEASE_LABEL = "me.fridman.sloppy-tanks.release";
 const name = option("--registry")[0] ?? LOCAL_IMAGE;
 const release = releaseVersion(option("--build-number")[0]);
 const push = process.argv.includes("--push");
@@ -63,35 +60,18 @@ const extraTags = [...option("--tag"), ...(push ? [] : ["latest"])].map((tag) =>
 
 const builtAt = new Date().toISOString();
 
-/** A published image's labels, or `undefined` when the registry does not hold it. */
-function publishedLabels(ref) {
-  const result = spawnSync(
-    "docker",
-    ["buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"],
-    { cwd: repo, encoding: "utf8" },
-  );
-  if (result.status !== 0) return undefined;
-  const config = JSON.parse(result.stdout);
-  // A manifest list maps each platform to its config; the image has only linux/amd64.
-  return (config.config ?? config["linux/amd64"]?.config)?.Labels ?? {};
-}
-
-/** The published image to add the tags to, the first one the registry holds. */
-let source;
-let labels;
-for (const ref of push ? (dev ? [`${name}:${build}`, image] : [image]) : []) {
-  labels = publishedLabels(ref);
-  if (labels !== undefined) {
-    source = ref;
-    break;
-  }
-}
-const published = source !== undefined;
-if (published && isNumberedRelease(release) && !isNumberedRelease(labels[RELEASE_LABEL])) {
-  console.log(`${image} has no build number yet; stamping release ${release}`);
+const published = push ? publishedServerImage(name, build, release, dev) : undefined;
+// Pull requests can add a PR tag but must leave an existing CI release alone.
+const numbered = isNumberedRelease(release);
+const stamp =
+  published &&
+  (numbered || dev) &&
+  (!sameRelease(published.release, release) || (numbered && !isNumberedRelease(published.release)));
+if (stamp) {
+  console.log(`Stamping ${image} with release ${release}`);
   // Only metadata changes: the new image shares the published binary layer.
   const dockerfile = [
-    `FROM ${image}`,
+    `FROM ${published.ref}`,
     `LABEL org.opencontainers.image.revision=${commit} ${RELEASE_LABEL}=${release}`,
     `ENV SLOPPY_COMMIT=${commit} SLOPPY_BUILT_AT=${builtAt} SLOPPY_RELEASE=${release}`,
   ].join("\n");
@@ -110,10 +90,10 @@ if (published && isNumberedRelease(release) && !isNumberedRelease(labels[RELEASE
   );
   if (result.status !== 0) process.exit(result.status ?? 1);
 } else if (published) {
-  console.log(`${source} is already published; adding tags only`);
+  console.log(`${published.ref} is already published; adding tags only`);
   if (extraTags.length > 0) {
     const tagArgs = extraTags.flatMap((tag) => ["--tag", tag]);
-    const result = run("docker", ["buildx", "imagetools", "create", ...tagArgs, source]);
+    const result = run("docker", ["buildx", "imagetools", "create", ...tagArgs, published.ref]);
     if (result.status !== 0) process.exit(result.status ?? 1);
   }
 } else {
@@ -141,4 +121,6 @@ if (published && isNumberedRelease(release) && !isNumberedRelease(labels[RELEASE
 }
 // CI reads the image name to promote it after the deploy gate.
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `image=${image}\n`);
-console.log(`Built ${image} (release ${release}, content ${version}, commit ${commit})`);
+if (!published || stamp) {
+  console.log(`Built ${image} (release ${release}, content ${version}, commit ${commit})`);
+}

@@ -647,9 +647,10 @@ offline.
 - The release version is `MAJOR.MINOR.PATCH.BUILD` (`scripts/release-version.mjs`):
   `version` in package.json, bumped by hand, plus the deploy workflow's
   `github.run_number`, so only main's deploys have the fourth part. `/health` reports
-  it as `version`, beside `protocol`, the number clients and the traffic bots read. The server image carries the release of the first main build that
-  shipped its server build; later builds only retag it, so the VPS does not restart
-  for commits that leave the server unchanged.
+  it as `version`, beside `protocol`, the number clients and the traffic bots read.
+  Main stamps the first server image for each server build and package version.
+  A package version bump reuses the binary layer and updates the image metadata.
+  A CI run number change alone only retags the image.
 - After publishing, check the game, test directory, representative fixtures,
   and build metadata through the public URL. A successful upload is not a
   browser check. Dev responses request `noindex`; this is a public site, not

@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deploymentTag } from "../scripts/deployment.mjs";
+import { releaseVersion } from "../scripts/release-version.mjs";
 import {
   addVersion,
   DIRECTORY_URL,
@@ -217,4 +218,31 @@ test("redeploy check distinguishes unavailable hosts from a content mismatch", (
   assert.match(mismatch.stdout, /checkout .*content aaaaaaaa/);
   assert.match(mismatch.stdout, /live .*cccccccc, dddddddd\n/);
   assert.match(mismatch.stdout, /Redeploy needed/);
+});
+
+test("redeploy check flags a stale release but ignores CI build numbers", () => {
+  const check = (version: string) =>
+    spawnSync(
+      process.execPath,
+      [
+        "-e",
+        `
+          import { mock } from "bun:test";
+          const server = {protocol: 10, contentVersion: "aaaaaaaa", serverBuild: "bbbbbbbb"};
+          mock.module("./scripts/content-version.mjs", () => ({
+            protocolVersion: () => server.protocol, contentVersion: () => server.contentVersion,
+            serverBuild: () => server.serverBuild,
+          }));
+          globalThis.fetch = async () => Response.json({...server, version: ${JSON.stringify(version)}});
+          await import("./scripts/check-server-redeployment.mjs");
+        `,
+      ],
+      { encoding: "utf8", env: { ...process.env, SLOPPY_SERVER_URL: "ws://127.0.0.1:8787" } },
+    );
+  const old = check("1.9.0.380");
+  assert.equal(old.status, 1, old.stderr);
+  assert.match(old.stdout, /Release update needed/);
+  const current = check(releaseVersion("381"));
+  assert.equal(current.status, 0, current.stderr);
+  assert.match(current.stdout, /Up to date/);
 });

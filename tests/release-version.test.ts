@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { isNumberedRelease, releaseVersion } from "../scripts/release-version.mjs";
+import { isNumberedRelease, releaseVersion, sameRelease } from "../scripts/release-version.mjs";
 
 const base = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
   .version as string;
@@ -22,4 +22,12 @@ test("builds without a number report the hand-bumped version alone", () => {
 test("a malformed build number stops the build", () => {
   assert.throws(() => releaseVersion("pr-12"), /positive integer/);
   assert.throws(() => releaseVersion("0"), /positive integer/);
+});
+
+test("only the fourth part can change without a new server release", () => {
+  assert.ok(sameRelease("1.10.0", "1.10.0.382"));
+  assert.ok(sameRelease("1.10.0.382", "1.10.0.383"));
+  for (const old of [undefined, "1.9.0.380", "1.10.1", "2.10.0", "1.10.0.3.4"]) {
+    assert.ok(!sameRelease(old, "1.10.0"));
+  }
 });
