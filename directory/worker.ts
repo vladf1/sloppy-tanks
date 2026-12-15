@@ -111,28 +111,31 @@ async function traces(request: Request, url: URL, env: Env): Promise<Response> {
   return new Response(null, { status: 204, headers: HEADERS });
 }
 
-function deploymentJson(value: unknown, cacheControl = "no-store"): Response {
+function deploymentJson(value: unknown): Response {
   return new Response(JSON.stringify(value, null, 2) + "\n", {
-    headers: { ...HEADERS, "Content-Type": "application/json", "Cache-Control": cacheControl },
+    headers: { ...HEADERS, "Content-Type": "application/json" },
   });
 }
 
-/** Share one cache entry per environment between the overview and the combined view. */
+/** Both views share the edge cache. Keep its headers private to the Worker because a
+ * cache hit can carry a browser TTL of several hours, outliving the deployment. */
 async function deploymentFor(
   origin: string,
   environment: Environment,
   context: ExecutionContext,
-): Promise<Response> {
+): Promise<Deployment | null> {
   const key = new Request(`${origin}/deployment?environment=${environment}`);
   const cached = await caches.default.match(key);
-  if (cached) return cached;
-  const file = await readDeployment(environment);
-  const response = deploymentJson(
-    { deployment: file ?? null },
-    `public, max-age=${DEPLOYMENT_CACHE_SECONDS}`,
+  if (cached) return (await cached.json<{ deployment: Deployment | null }>()).deployment;
+  const file = (await readDeployment(environment)) ?? null;
+  const entry = Response.json(
+    { deployment: file },
+    {
+      headers: { "Cache-Control": `public, max-age=${DEPLOYMENT_CACHE_SECONDS}` },
+    },
   );
-  context.waitUntil(caches.default.put(key, response.clone()));
-  return response;
+  context.waitUntil(caches.default.put(key, entry));
+  return file;
 }
 
 async function deployment(
@@ -146,13 +149,13 @@ async function deployment(
     return text("GET a deployment with environment=all|" + ENVIRONMENTS.join("|"), 400);
   }
   try {
-    if (environment) return await deploymentFor(url.origin, environment, context);
+    if (environment) {
+      return deploymentJson({ deployment: await deploymentFor(url.origin, environment, context) });
+    }
     const entries = await Promise.all(
-      ENVIRONMENTS.map(async (name) => {
-        const response = await deploymentFor(url.origin, name, context);
-        const { deployment } = await response.json<{ deployment: Deployment | null }>();
-        return [name, deployment] as const;
-      }),
+      ENVIRONMENTS.map(
+        async (name) => [name, await deploymentFor(url.origin, name, context)] as const,
+      ),
     );
     return deploymentJson({ deployments: Object.fromEntries(entries) });
   } catch (error) {

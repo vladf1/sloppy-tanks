@@ -73,7 +73,8 @@ async function showDeployment(section, servers) {
   if (readingDeployments.has(environment)) return;
   readingDeployments.add(environment);
   try {
-    const response = await fetch(`deployment?environment=${environment}`);
+    // Bypass older manifests already cached by the browser. The Worker caches registry reads.
+    const response = await fetch(`deployment?environment=${environment}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const { deployment } = await response.json();
     if (deployment) {

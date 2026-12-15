@@ -14,7 +14,7 @@ import {
   MAX_UNFILTERED_SERVERS,
   type ListedServer,
 } from "../directory/listing";
-import { parseDeployment, readDeployment } from "../directory/deployment";
+import { DEPLOYMENT_CACHE_SECONDS, parseDeployment, readDeployment } from "../directory/deployment";
 import type { RoomListing } from "../directory/room-listing";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -333,6 +333,7 @@ test("deployment JSON is indented and the combined view shares each environment'
     await Promise.all(pending);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("Access-Control-Allow-Origin"), "*");
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
     assert.match(response.headers.get("Content-Type") ?? "", /^application\/json/);
     const body = await response.text();
     assert.equal(body.trimEnd(), JSON.stringify(JSON.parse(body), null, 2));
@@ -352,6 +353,14 @@ test("deployment JSON is indented and the combined view shares each environment'
       },
     });
     const production = { versions: [version], writtenAt };
+    assert.deepEqual(await get("?environment=production"), { deployment: production });
+    const cached = cache.get("https://example.org/deployment?environment=production")!;
+    assert.equal(
+      cached.headers.get("Cache-Control"),
+      `public, max-age=${DEPLOYMENT_CACHE_SECONDS}`,
+    );
+    // Cloudflare can rewrite the browser TTL on a cache hit.
+    cached.headers.set("Cache-Control", "public, max-age=14400");
     assert.deepEqual(await get("?environment=production"), { deployment: production });
     const all = await get();
     assert.deepEqual(all.deployments, {
