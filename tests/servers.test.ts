@@ -63,6 +63,15 @@ test("the production build, the traffic bots, the pilots and the startup scripts
   }
 });
 
+test("the shared startup script enables production, dev and App Store together", () => {
+  const script = read("../deploy/server/cloud-init/shared.yaml");
+  const environments = [...script.matchAll(/^ +SERVER_ENVIRONMENT=(\S+)$/gm)];
+  assert.deepEqual(
+    environments.map((match) => match[1]),
+    ["production", "dev", "app-store"],
+  );
+});
+
 test("the machines pull the image CI and the dev publish push", () => {
   assert.equal(
     read("../deploy/server/sloppy-tanks-update").match(/^REGISTRY=(\S+)$/m)?.[1],

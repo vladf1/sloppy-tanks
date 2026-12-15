@@ -166,7 +166,7 @@ health check can also hold the lock for 60 seconds per version, plus another
 while the next update waits.
 
 The 300 MB cap applies to each container. There is no combined memory cap or
-CPU reservation for an environment. Ten listed servers plus retiring versions
+CPU reservation for an environment. Fifteen listed servers plus retiring versions
 can exhaust a 1 GB host or delay production ticks under load.
 
 A machine runs the server as a container under Podman, behind Caddy in a
@@ -351,7 +351,7 @@ lobby. Stop load tests before deploying.
 
 To add a machine, deploy an Ubuntu x64 instance in Vultr with your SSH key and, as its
 startup script (cloud-init user data), save a file from `deploy/server/cloud-init/`
-in Vultr's Startup Scripts. Use `shared.yaml` for production and dev together, or
+in Vultr's Startup Scripts. Use `shared.yaml` for production, dev and the App Store together, or
 `production.yaml`, `dev.yaml` or `app-store.yaml` for a dedicated host. Each
 `SERVER_ENVIRONMENT` line selects one environment. At first boot the user data writes
 `/etc/sloppy-tanks/server.env` (`SERVER_ENVIRONMENT`, `DIRECTORY_URL`) and runs
@@ -367,7 +367,7 @@ updater applies its own environment's file once it becomes available.
 For migration, deploy the directory Worker with `bun run directory:deploy` first.
 It also accepts earlier machines' `/v/<content version>` announcements. Once the
 new provisioning files are on main, create the shared instance alongside the old ones.
-Verify both listings, versioned health checks and room connections before retiring
+Verify each environment's listings, versioned health checks and room connections before retiring
 the old machines when empty. Measure available memory and production tick times
 with simultaneous rooms before running dev load tests on the shared host.
 During migration, rollback on an older machine requires `--content` to match

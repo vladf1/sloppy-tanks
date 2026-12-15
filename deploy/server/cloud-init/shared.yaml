@@ -1,11 +1,12 @@
 #cloud-config
-# One Ubuntu machine for production and dev. Include one SERVER_ENVIRONMENT line
-# per environment. Each follows its own deployment and has its own update timer.
+# One Ubuntu machine for production, dev and the App Store. Each environment
+# follows its own deployment and has its own update timer.
 write_files:
   - path: /etc/sloppy-tanks/server.env
     content: |
       SERVER_ENVIRONMENT=production
       SERVER_ENVIRONMENT=dev
+      SERVER_ENVIRONMENT=app-store
       DIRECTORY_URL=https://directory.sloppytanks.com
 runcmd:
   - curl -fsSL --retry 5 https://raw.githubusercontent.com/vladf1/sloppy-tanks/main/deploy/server/bootstrap.sh | bash
