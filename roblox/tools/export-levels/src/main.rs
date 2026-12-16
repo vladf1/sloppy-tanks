@@ -237,6 +237,7 @@ fn main() {
         images.push(prints::track_print());
         images.push(puffs::puff());
         images.extend(previews::tank_previews());
+        images.push(ground::quarry_grit());
         encode::images(&output, &images, uploads);
         return;
     }

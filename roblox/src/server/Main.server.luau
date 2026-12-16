@@ -14,13 +14,18 @@ local Net = require(Shared.Net)
 
 local Arena = require(script.Parent.Arena)
 local Bots = require(script.Parent.Bots)
+local CareerStore = require(script.Parent.CareerStore)
+local Leaderboards = require(script.Parent.Leaderboards)
+local TankFinish = require(Shared.TankFinish)
 local DebugHook = require(script.Parent.DebugHook)
 local Deployment = require(script.Parent.Deployment)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
 local ServerStats = require(script.Parent.ServerStats)
+local StartupFailure = require(script.Parent.StartupFailure)
 local Tanks = require(script.Parent.Tanks)
 local TankVisuals = require(Shared.TankVisuals)
+local TankModel = require(Shared.TankModel)
 local Weapons = require(script.Parent.Weapons)
 
 -- Replicate one template per paint before play. A shot never waits for a mesh
@@ -50,63 +55,68 @@ local function prepareProjectiles()
 	folder.Parent = ReplicatedStorage
 end
 
-Players.CharacterAutoLoads = false
--- Clients keep their loading view (ReplicatedFirst Loading) up until this turns true:
--- the first round's map, the tanks and the supply drops are built from the original's
--- meshes first, together, so no one sees the stand-in parts they replace.
--- How often the build reports its progress to the loading views.
-local BUILD_PROGRESS_SECONDS = 0.1
-
-ReplicatedStorage:SetAttribute("WorldReady", false)
-Tanks.init()
-DebugHook.init()
-do
-	local building = 4
-	local waiter = coroutine.running()
-	local waiting = false
-	local function built()
-		building -= 1
-		if building == 0 and waiting then
-			waiting = false
-			task.defer(waiter)
-		end
-	end
-	task.spawn(function()
-		prepareProjectiles()
-		built()
-	end)
-	task.spawn(function()
-		TankVisuals.prepare(Tanks.folder)
-		built()
-	end)
-	task.spawn(function()
-		Pickups.prepare()
-		built()
-	end)
-	task.spawn(function()
-		Arena.prepare(Match.mapId())
-		built()
-	end)
-	-- The loading view fills its bar with this share of the meshes built so far.
-	ReplicatedStorage:SetAttribute("BuildProgress", 0)
-	local updater = task.spawn(function()
-		while building > 0 do
-			task.wait(BUILD_PROGRESS_SECONDS)
-			local done, queued = MeshData.buildProgress()
-			if queued > 0 then
-				ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
+-- The opening vote has no live tanks to clone. Share static display copies of
+-- the three player vehicles, using the same prepared assets as their first spawn.
+local function prepareGarage()
+	local folder = Instance.new("Folder")
+	folder.Name = "GarageTanks"
+	folder.Parent = ReplicatedStorage
+	for _, id in Config.VehicleOrder do
+		for team = 1, 2 do
+			local model = TankModel.build(id, team, Vector3.zero, 0)
+			model:SetAttribute("OwnerUserId", -1)
+			TankVisuals.dress(model)
+			for _, part in model:GetChildren() do
+				if part:IsA("BasePart") then
+					if part.Transparency == 1 and part ~= model.PrimaryPart then
+						part:Destroy()
+					else
+						part:ClearAllChildren()
+						part.Anchored = true
+						part.CanCollide = false
+						part.CanQuery = false
+						part.CanTouch = false
+					end
+				end
 			end
+			model.Name = id .. team
+			model:SetAttribute("PreviewDescendants", #model:GetDescendants())
+			model.Parent = folder
+			task.wait()
 		end
-	end)
-	if building > 0 then
-		waiting = true
-		coroutine.yield()
 	end
-	task.cancel(updater)
-	ReplicatedStorage:SetAttribute("BuildProgress", 1)
 end
-Match.init()
-ServerStats.start()
+
+Players.CharacterAutoLoads = false
+-- A failed build must release the client into an error state. Keep the
+-- traceback in server logs and replicate only the stage that failed.
+local BUILD_PROGRESS_SECONDS = 0.1
+ReplicatedStorage:SetAttribute("WorldReady", false)
+ReplicatedStorage:SetAttribute("BuildFailed", nil)
+ReplicatedStorage:SetAttribute("MenuReady", false)
+local function attempt(stage: string, work: () -> ())
+	local ok, reason = xpcall(work, debug.traceback)
+	if not ok then
+		warn(`Startup failed during {stage}: {reason}`)
+		StartupFailure.report(stage)
+	end
+	return ok
+end
+
+Tanks.init()
+CareerStore.init(function(player)
+	local tank = Tanks.ofPlayer(player)
+	if tank and tank.alive and tank.model then
+		TankFinish.apply(tank.model, player:GetAttribute("CareerFinish"))
+	end
+end)
+local soloMap = Deployment.openingMap()
+if not attempt("match setup", function()
+	Match.init(soloMap)
+end) then
+	return
+end
+ReplicatedStorage:SetAttribute("BuildMap", require(Shared.Layout).maps[Match.mapId()].name)
 
 local Input = Net.remote("Input")
 local Command = Net.remote("Command")
@@ -159,6 +169,7 @@ Input.OnServerEvent:Connect(
 		local tank = Tanks.ofPlayer(player)
 		if
 			Match.paused()
+			or Match.phase() ~= "playing"
 			or not tank
 			or not tank.alive
 			or not finite(sequence)
@@ -182,39 +193,43 @@ Input.OnServerEvent:Connect(
 			tank.firePressed = true
 		end
 		tank.firing = firing and Match.phase() == "playing"
+		if Match.phase() == "playing" and (firing or tank.drive ~= 0) then
+			tank.participated = true
+		end
 		Tanks.publishAim(tank)
 	end
 )
 
 Command.OnServerEvent:Connect(function(player: Player, command: any)
-	if not allow(player, "command") or type(command) ~= "table" then
+	if
+		not ReplicatedStorage:GetAttribute("MenuReady")
+		or not allow(player, "command")
+		or type(command) ~= "table"
+	then
 		return
 	end
 	local kind = command.kind
-	if kind == "arrival" or kind == "deploy" or kind == "readySolo" or kind == "setup" then
+	if kind == "leaders" then
+		Leaderboards.request(command.board)
+		return
+	elseif kind == "finish" then
+		CareerStore.equip(player, command.finish, command.slot)
+		return
+	elseif kind == "arrival" or kind == "deploy" or kind == "readySolo" then
 		Deployment.request(player, command)
 		return
 	elseif kind == "pauseSolo" or kind == "endSolo" then
 		Match.controlSolo(player, kind, command.paused)
 		return
-	elseif Match.paused() then
+	elseif kind == "vote" then
+		Match.vote(player, command)
+		return
+	elseif Match.paused() or Match.phase() ~= "playing" then
 		return
 	elseif kind == "vehicle" then
 		local vehicle = command.vehicle
 		if type(vehicle) == "string" and Config.Vehicles[vehicle] then
 			Match.chooseVehicle(player, vehicle)
-		end
-		return
-	elseif kind == "map" then
-		-- Battle Setup's MAP and DIFFICULTY: only the room's host steers them, and Match
-		-- checks that along with the choice.
-		if type(command.id) == "string" then
-			Match.pickMap(player, command.id)
-		end
-		return
-	elseif kind == "difficulty" then
-		if type(command.value) == "string" then
-			Match.setDifficulty(player, command.value)
 		end
 		return
 	end
@@ -234,14 +249,96 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	end
 end)
 
+-- Transferred Solo players start directly in their reserved room. Keep
+-- their arrival gated until that map is ready.
+if not soloMap then
+	ReplicatedStorage:SetAttribute("MenuReady", true)
+end
+do
+	local jobs = {
+		{ "effects", prepareProjectiles },
+		{
+			"tanks",
+			function()
+				TankVisuals.prepare("Balanced")
+				-- GarageStage retries incomplete previews. Neither a late preview
+				-- nor a cosmetic error should delay the first round.
+				task.defer(prepareGarage)
+			end,
+		},
+		{
+			"hunters",
+			function()
+				TankVisuals.prepare("Humvee")
+			end,
+		},
+		{ "supplies", Pickups.prepare },
+		{
+			"scenery",
+			function()
+				Arena.prepare(Match.mapId())
+			end,
+		},
+	}
+	local finished = 0
+	local pending = {}
+	for _, job in jobs do
+		pending[job[1]] = true
+	end
+	ReplicatedStorage:SetAttribute("BuildTotal", #jobs)
+	ReplicatedStorage:SetAttribute("BuildProgress", 0)
+	for _, job in jobs do
+		task.spawn(function()
+			if attempt(job[1], job[2]) then
+				finished += 1
+				pending[job[1]] = nil
+				if finished == #jobs - 1 then
+					ReplicatedStorage:SetAttribute("BuildLast", (next(pending)))
+				end
+				ReplicatedStorage:SetAttribute("BuildFinished", finished)
+			end
+		end)
+	end
+	local function waitForAssets(): boolean
+		local lastReport = -math.huge
+		while finished < #jobs do
+			if ReplicatedStorage:GetAttribute("BuildFailed") then
+				return false
+			end
+			if os.clock() - lastReport >= BUILD_PROGRESS_SECONDS then
+				lastReport = os.clock()
+				local done, queued = MeshData.buildProgress()
+				if queued > 0 then
+					ReplicatedStorage:SetAttribute("BuildProgress", done / queued)
+				end
+			end
+			task.wait()
+		end
+		ReplicatedStorage:SetAttribute("BuildProgress", 1)
+		return true
+	end
+	if
+		not attempt("arena setup", function()
+			Arena.build(Match.mapId(), waitForAssets)
+			if not ReplicatedStorage:GetAttribute("BuildFailed") then
+				Match.finishOpening()
+			end
+		end) or ReplicatedStorage:GetAttribute("BuildFailed")
+	then
+		return
+	end
+end
+DebugHook.init()
+ServerStats.start()
 ReplicatedStorage:SetAttribute("WorldReady", true)
+ReplicatedStorage:SetAttribute("MenuReady", true)
 RunService.PreSimulation:Connect(function()
 	if not Match.awaitingDeployment() and not Match.paused() and Match.phase() == "playing" then
 		Tanks.runDown()
 	end
 end)
 RunService.Heartbeat:Connect(function(dt: number)
-	if Match.awaitingDeployment() or Match.paused() then
+	if Match.paused() then
 		return
 	end
 	local stepStarted = os.clock()

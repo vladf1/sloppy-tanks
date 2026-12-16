@@ -243,6 +243,18 @@ end
 
 -- Personal bests -----------------------------------------------------------------------
 
+function BattleReport.statsOf(row: any, soloSeconds: number?): Stats
+	local stats: Stats = if row and row.highlights then table.clone(row.highlights) else {}
+	stats.kills = if row then row.kills else 0
+	stats.damage = if row then BattleReport.jsRound(row.damage) else 0
+	stats.bestLife = if row then row.bestSpree or 0 else 0
+	stats.longestLife = if soloSeconds
+		then math.floor(soloSeconds)
+		elseif row then row.longestLife or 0
+		else 0
+	return stats
+end
+
 -- The round's `stats` against the bests saved before it (`save_personal_bests`): the
 -- bests after the round and the metrics it improved. With nothing saved yet the round
 -- sets the bests without improving any.

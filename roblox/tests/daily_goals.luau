@@ -1,0 +1,64 @@
+--!nocheck
+return function(test, shared)
+	local Daily = shared("DailyGoals")
+	local Career = shared("Career")
+	test("daily rotation uses midnight UTC and includes nine distinct pairs", function()
+		assert(Daily.day(86400 - 0.01) == 0 and Daily.day(86400) == 1)
+		local seen = {}
+		for day = 0, 8 do
+			local goals = Daily.goals(day)
+			assert(#goals == 3 and goals[1].metric == "played")
+			local pair = goals[2].metric .. "/" .. goals[3].metric
+			assert(not seen[pair])
+			seen[pair] = true
+		end
+	end)
+	test("daily progress keeps the best eligible round across both modes", function()
+		local team = Daily.round(0, { kills = 1, pickups = 1 })
+		local solo = Daily.round(0, { kills = 2, pickups = 1 })
+		local saved, first = Daily.merge({}, team)
+		local merged, second = Daily.merge(saved, solo)
+		assert(first == 5 and second == 0)
+		assert(merged["0"].kills == 2 and merged["0"].pickups == 1)
+		assert(saved["0"].kills == 1)
+		local done, last = Daily.merge(merged, Daily.round(0, { kills = 14, pickups = 2 }))
+		assert(last == 10 and done["0"].kills == 3)
+		local _, retry = Daily.merge(done, done)
+		assert(retry == 0)
+	end)
+	test("daily credits survive cross-server retries and out-of-order midnight saves", function()
+		local function save(profile, id, day)
+			return Career.merge(profile, id, 25, "Stock", 0, nil, nil, nil, Daily.round(day, {}))
+		end
+		local data = save(nil, "B", 101)
+		data = save(data, "A", 100)
+		data = save(data, "B", 101)
+		assert(data.points == 60 and data.daily["100"] and data.daily["101"])
+		data = save(data, "C", 101)
+		assert(data.points == 85)
+		data = save(data, "D", 102)
+		assert(data.points == 115 and not data.daily["100"])
+		data = save(data, "A", 100)
+		assert(data.points == 115 and Daily.latest(data.daily) == 102)
+	end)
+	test(
+		"daily profiles tolerate legacy and malformed progress without awarding points on read",
+		function()
+			assert(not next(Career.read({ daily = "legacy" }).daily))
+			local data = Career.read({
+				points = 25,
+				daily = {
+					bad = 5,
+					["0"] = { played = true, pickups = -5 },
+					["1"] = { coverDestroyed = 3.8, bestLife = math.huge, kills = 2 },
+				},
+			})
+			assert(data.points == 25 and not data.daily["0"])
+			assert(
+				data.daily["1"].coverDestroyed == 3
+					and not data.daily["1"].bestLife
+					and not data.daily["1"].kills
+			)
+		end
+	)
+end

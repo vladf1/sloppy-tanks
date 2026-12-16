@@ -166,13 +166,30 @@ for _, id in GameData.mapOrder do
 	Layout.maps[id] = level(id)
 end
 
--- The standard rotation, one map a round, in Battle Setup's order. Extra levels join it
+-- The standard rotation, one map a round, in ballot order. Extra levels join it
 -- when the server's `ExtraLevels` attribute is set (see Match), as the original offers
 -- them with ?debug.
 Layout.order = {}
 Layout.extraOrder = {}
 for _, id in GameData.mapOrder do
 	table.insert(if GameData.maps[id].extra then Layout.extraOrder else Layout.order, id)
+end
+
+-- A corner is a separate cover supporting the open ends of two perpendicular
+-- walls. Match their authored faces, allowing the 4 cm joint clearance and
+-- rounding in LevelData (timber_layout.rs).
+local JOINT_GAP = 0.05
+function Layout.cornerSupports(post: Cover, wall: Cover): boolean
+	local join = wall.join
+	if not post.join or not post.join.post or not join or join.post then
+		return false
+	end
+	local alongX = wall.w > wall.d
+	local dx, dz = post.x - wall.x, post.z - wall.z
+	local along, across = if alongX then dx else dz, if alongX then dz else dx
+	local reach = if alongX then (wall.w + post.w) / 2 else (wall.d + post.d) / 2
+	local open = if along < 0 then join.openMin else join.openMax
+	return open and math.abs(across) < JOINT_GAP and math.abs(math.abs(along) - reach) <= JOINT_GAP
 end
 
 -- The five team spawn lanes (arena.rs `spawn_positions`), Blue on the west and Red on

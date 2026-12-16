@@ -13,6 +13,8 @@ local M = 3 -- studs per metre
 local Config = {}
 
 Config.M = M
+-- Roblox career points for introductory pickup hints and Team Battle bot help.
+Config.StarterPoints = 100
 
 local function hex(value: number): Color3
 	return Color3.fromHex(string.format("%06x", value))
@@ -29,8 +31,6 @@ Config.Match = {
 	teamSize = GameData.maps.Village.teamSize,
 	respawnSeconds = GameData.match.respawnSeconds,
 	spawnProtection = GameData.match.spawnProtection,
-	-- The port's own: the scoreboard's pause between rounds on a live server.
-	intermissionSeconds = 12,
 }
 
 Config.Arena = {

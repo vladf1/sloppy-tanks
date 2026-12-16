@@ -40,11 +40,12 @@ return function(test, shared, root)
 				position = function(t)
 					return t.model.PrimaryPart.Position
 				end,
-				damage = function(t, d, owner, kind, _, life)
+				damage = function(t, d, owner, kind, _, life, launch, bounced)
 					t.hp -= d
 					t.credit = owner
 					t.life = life
 					t.cause = kind
+					t.launch, t.bounced = launch, bounced
 				end,
 				push = function() end,
 			},
@@ -105,6 +106,8 @@ return function(test, shared, root)
 				velocity = at(speed, 0),
 				age = 0,
 				weapon = weapon or "Standard",
+				launch = at(x, 0),
+				bounces = Config.Weapons[weapon or "Standard"].bounces,
 				pierce = if weapon == "Piercing" then 1 else 0,
 				damage = 40,
 				ignoreOwner = true,
@@ -154,6 +157,18 @@ return function(test, shared, root)
 		enemy.alive = false
 		assert(first(15) == ally, "a grazing hit on the ally blocks the lane")
 		assert(first(5) == nil, "allies beyond the target do not block")
+	end)
+	test("only a spent bounce marks a ricochet hit and the launch stays fixed", function()
+		for _, bounced in { false, true } do
+			local w, shot, tank = field()
+			local target = tank(2, 0, 0)
+			local round = shot(1, -3, 50, "Ricochet")
+			if bounced then
+				round.bounces -= 1
+			end
+			w.step(0.075, true)
+			assert(target.bounced == bounced and target.launch == at(-3, 0))
+		end
 	end)
 	test("a new shot cannot hit a tank that crossed its lane before launch", function()
 		local w, shot, tank = field()

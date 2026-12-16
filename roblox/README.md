@@ -12,7 +12,7 @@ the rules are ported by hand, each module naming its source.
 ## What it plays
 
 Team Battle: six a side, players first and bots filling the seats, first to 100 kills or the
-higher score after five minutes, next-kill overtime on a timed tie. The maps rotate each round:
+higher score after five minutes, next-kill overtime on a timed tie. The four maps are
 Pine Village (destructible trees, fences, cottages and the watchtower), Harbor Havoc (container
 rows with breakable cargo plugs), Dusty Dig (rock islands, dragon's teeth, hedgehogs and
 crate-plugged cuts) and the Neighborhood (suburban streets, houses and yard walls), each with
@@ -31,17 +31,121 @@ its normal reload clearing a weak barrier on their route. The server checks
 the arena's colliders as cells are visited, then discards affected cells as
 cover falls or returns.
 
+A hit can strip the boards off one side of a wooden cargo crate. Shoot
+through the opening to break the opposite side, or knock out the frame
+to bring down the lid. Walls and lids can split when they land.
+
 In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.
-Pick a standard map and difficulty and survive ten minutes on one life against
+Pick a standard map, difficulty and camera and survive ten minutes on one life against
 six bots. Reinforcements reuse defeated enemies' seats. The solo menu pauses
-the round and lets you end the run, replay or return to Battle Setup.
+the round and lets you end the run. On the results screen, **Play Again**
+restarts with the same choices. **Main Menu** returns to the 3D hangar with
+your tank, map, camera and difficulty selected. From there, **Team Battle**
+takes you back to public matchmaking.
 
-A fresh room waits for the first GO before starting the clock and bots. Joining a battle
-in progress leaves it running. The first player hosts and can choose the map and bot
-difficulty. Phones support portrait and landscape, including rotation in Battle Setup.
-On the field, a hit indicator points toward the source of incoming damage. The battle
-report shows highlights and compares personal bests within this session.
+### Team Battle rounds
+
+The first player enters the hangar while the server prepares the arena.
+Drag to rotate the 3D tank and use the arrows to select your first vehicle.
+**Team Battle** starts with the ready map and top-down view. Tap **Map** or
+**Camera** to change either, then **To Battle!**. An early tap is remembered.
+**Solo Assault** has its own tank, map and camera choices. Its difficulty
+selector replaces the team rules above the launch button. Each difficulty shows
+your best survival time on that map. Open **Map** to compare times and KO records
+at the selected difficulty. These are independent bests. Tap **Start Solo** to begin.
+The phone report shows time survived, KOs and damage. A star marks each new best
+among these three stats.
+Switching modes or rotating the device keeps both sets of choices. Garage,
+Daily Goals, Leaderboards and Settings are available directly from the hangar.
+
+The clock and bots wait until you start or another player arrives. A second
+player opens a shared 12-second vote. Tap any card to change your vote. Each player
+gets one vote for the map and another for the camera.
+Bots do not vote. Tied leaders get a random tiebreak. An empty vote keeps the ready arena on entry and advances the
+rotation between rounds. The default camera is Classic.
+
+Everyone plays the same view until the round ends. **Classic** looks down on
+the field. **Cockpit** puts the camera in the turret and turns movement with
+your view. Join a running game and you take a bot's seat in a Bruiser. Pick a
+different tank on the respawn card, with T or through **Next Tank** in the battle
+menu. Tap a tank, then **Queue** to use it on your next life. The live clock
+keeps ticking through these menus. Choose **Back to Battle** to return to the
+field. Only Solo Assault has a pause button and **Resume**.
+
+In your first Team Battle, follow the prompts to drive, fire and get your first
+knockout. If you get stuck, the prompt changes to a more specific tip. Until
+you reach 100 career points, the first crate of each kind per visit explains
+its effect. Team Battle bots give new drivers extra time to react. This help
+fades as you approach 100 points and never changes Solo Assault difficulty.
+
+Your first knockout earns 5 career points once per account. Drive or fire and
+finish a Team Battle to unlock Solar Flare, even if you get no knockouts.
+Choose **Equip** on the podium to try your new trail. The streak counter
+resets when you respawn.
+
+A quiet tick confirms a hit. Your kill feed highlights revenge, ricochets,
+shots from 40 metres or more, and rapid knockouts. Reach
+three knockouts in one life for Dominating and five for Unstoppable. After the
+battle, the podium shows the top three, your stats and up to two side awards for
+human players. Six seconds later, vote on three other maps and both cameras.
+A lone player can start early. Phones support portrait and landscape.
+
+### Career points and the garage
+
+Drive or fire and stay through the end of a Team Battle to earn 25 points.
+A win adds 15 and each side award adds 5. After one active minute, Solo pays
+5 points per minute survived, rounded down to whole points and capped at 25.
+Surviving the full ten minutes adds 15. Ending
+a run early earns no round reward. Points are permanent and separate from per-life ranks.
+
+**Daily Goals** adds up to 15 points per UTC day. Finish a qualifying round for
+5 points. Two rotating challenges pay another 5 each. Each goal uses your best
+single round on a regular map, in either mode. A round counts on the day it
+ends. Bonuses arrive automatically with the result. Open **Daily Goals**
+(**Goals** on smaller screens) in the hangar or **Daily** on the ballot
+to see progress and time to reset.
+
+Open **Garage** from the hangar, the ballot or the tank picker. Drag to rotate the tank
+beside your avatar. The arrows preview other tanks without changing your next
+spawn. Tap any cosmetic to try it, including locked ones. Equip paint, a trail
+and a flag independently. Points are never spent. Voting continues while you
+browse. Select **Next** to try the next unlock, or equip a new reward directly
+on the results screen.
+
+| Slot  | Free                 | Unlocks at career points                                           |
+| ----- | -------------------- | ------------------------------------------------------------------ |
+| Paint | Team Issue, Pit Crew | Arctic Camo 50, Neon Tiger 175, Molten Core 400                     |
+| Trail | Stock                | Solar Flare 25, Mint Rush 100, Supernova 250, Prism 500              |
+| Flag  | No Flag, Checkered   | High Tide 75, Nightfall 200, Gold Rush 350                          |
+
+Paint covers the track guards so the team turret stays recognizable. In Cockpit,
+your flag stays out of your sightline while other players can still see it.
+
+### Leaderboards and personal bests
+
+Open **Leaderboards** beside **Garage** in the hangar, on the ballot or in **Next Tank**.
+The global top ten ranks players by lifetime points, most KOs in one Team Battle,
+or longest KO streak in one Team Battle life. Your own scores stay visible
+outside the top ten. The first eligible result sets your baseline. Beat it and
+the podium calls out your new KO, streak or damage record in gold.
+
+Personal bests use the same participation rules as career points on standard
+maps. Solo Assault compares completed runs on the same map and difficulty.
+The leaderboard screen also shows your best solo KO count and survival time
+across all runs. Existing points count when you next join. Match records start
+with your first eligible round after the update.
+
+Published servers save points, daily goals, personal bests, first knockout and equipped cosmetics per account in
+`SloppyTanksCareer_v1`. The server validates unlocks and merges each visit's
+earnings with `UpdateAsync`. Recent visit IDs prevent duplicate credits on a
+retry during a transfer. Confirmed totals feed the ordered stores
+`SloppyTanksPoints_v1`, `SloppyTanksKOs_v1` and `SloppyTanksStreak_v1`. Each
+server caches requested boards for a minute and retries missed writes on the
+next visit. Studio shows local players and uses temporary profiles even with API access
+enabled. A separate production experience will have its own data store.
+
+### Controls
 
 | Control              | Action                                    |
 | -------------------- | ----------------------------------------- |
@@ -51,10 +155,13 @@ report shows highlights and compares personal bests within this session.
 | Right click / F      | Drop a mine                               |
 | 1–5, Q / E, wheel    | Select or cycle ammunition                |
 | Shift + wheel        | Zoom                                      |
-| V / P                | Toggle first person / open the battle menu |
+| P                    | Open the battle menu |
 | T                    | Pick another tank (applies next life)     |
 | Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo |
 | Touch                | Drive with the left stick. Tap the right stick to fire or drag to aim. Touch the field to aim and fire directly. |
+
+Adjust volume in the Roblox menu. In the game settings, leave **Effects Quality** on
+**Auto** to adapt effects like smoke, debris and shadows to your frame rate.
 
 ## Layout
 
@@ -181,13 +288,15 @@ server). Claude Code reaches it through the user-scope `Roblox_Studio` server
 
 ## Publishing
 
-Open the built place in Studio and publish it (File → Publish to Roblox), or publish it
+Publish the synced place in Studio (File → Publish to Roblox), or publish it
 with no Studio and no screen (a locked Mac blocks Studio's menus):
 `bun roblox/tools/publish-place.ts` builds the place with Rojo and sends it through Open
-Cloud, with a key in `~/roblox-sloppy-tanks-place-api-key.txt` that has
-`universe-places:write` for this experience. The scripts run as they are on live
+Cloud, with a key in `~/roblox-sloppy-tanks-place-api-key.txt` that has Assets read and
+write access to this experience. Use `--dry-run` to validate the actual place file
+without uploading. The command uses Studio sync's group names, checks the packaged
+data pages with Lune and verifies the published revision through Roblox's Assets API. The scripts run as they are on live
 servers, with no plugin. The place carries the mesh bytes in
-`ServerStorage.MeshBytes` (about 71 MB), which stays on the server: a group whose bytes
+`ServerStorage.MeshBytes`, which stays on the server: a group whose bytes
 are missing or from another export (its `Hash` attribute) keeps its plain stand-in parts
 and warns once. The project turns off streaming (the arena
 is small and built at runtime, and every client draws every tank) and character loading
@@ -200,10 +309,15 @@ last good place.
 
 ## Differences from the web game
 
-A live Solo Assault run uses a reserved Roblox server. Returning to Team Battle
-joins a public room where the host controls the map and difficulty. A local Studio
+Across all three difficulties, Roblox gives bots 15% longer reaction delays
+and 15% wider aim error. Turrets fly higher and spin faster on destruction.
+Some hulls jump and twist or roll before they settle.
+
+Solo Assault locks your chosen Classic or Cockpit view for each private run.
+A reserved server prepares your selected map on entry and resets it for replays.
+Each new visit gets a fresh `ReservedServerId`. Replays reuse that instance.
+Returning to Team Battle uses normal matchmaking. A local Studio
 file with one tester switches modes in place so both paths work without publishing.
 Roblox simulates the motion of drums, dragon's teeth and steel hedgehogs with its own
-physics solver, so their final positions can differ. Personal bests reset when you leave
-the server. On devices that cannot allocate an editable image, a dot shows the
+physics solver, so their final positions can differ. On devices that cannot allocate an editable image, a dot shows the
 incoming damage direction.

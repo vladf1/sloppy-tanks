@@ -24,27 +24,14 @@ local KEEP_STANDINS: { [string]: boolean } = {
 local BOT_LIVERIES = { "livery-0", "livery-1", "livery-2" }
 local CREW_LIVERY = "livery-crew"
 
--- Builds every tank chunk, then dresses the tanks in `folder` that spawned meanwhile;
--- yields. Until it finishes tanks keep their stand-in parts.
-function TankVisuals.prepare(folder: Instance?)
-	local started = os.clock()
-	-- Each export builds once. A place missing either group keeps those vehicles'
-	-- stand-ins and still loads the others.
-	for _, vehicle in { "Balanced", "Humvee" } do
-		local group = TankModel.meshes(vehicle)
-		if group then
-			MeshData.prepare(group)
-		else
-			warn(`TankVisuals: missing mesh index for {vehicle}`)
-		end
-	end
-	print(string.format("TankVisuals: tank meshes ready in %.1f s", os.clock() - started))
-	if folder then
-		for _, model in folder:GetChildren() do
-			if model:IsA("Model") and not model:GetAttribute("Wreck") then
-				TankVisuals.dress(model)
-			end
-		end
+-- Startup schedules the player and bot groups independently. No vehicle
+-- spawns until both preparations complete.
+function TankVisuals.prepare(vehicle: string)
+	local group = TankModel.meshes(vehicle)
+	if group then
+		MeshData.prepare(group)
+	else
+		warn(`TankVisuals: missing mesh index for {vehicle}`)
 	end
 end
 

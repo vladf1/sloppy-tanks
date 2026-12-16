@@ -13,6 +13,7 @@ local GameData = require(Shared.GameData)
 local Layout = require(Shared.Layout)
 local Look = require(Shared.Look)
 local MeshData = require(Shared.MeshData)
+local CargoCrate = require(script.Parent.CargoCrate)
 local HouseCollapse = require(script.Parent.HouseCollapse)
 local MapVisuals = require(script.Parent.MapVisuals)
 local TerrainWater = require(script.Parent.TerrainWater)
@@ -30,6 +31,7 @@ export type CoverState = {
 	id: number,
 	def: Layout.Cover,
 	model: Model,
+	cargo: CargoCrate.Crate?,
 	hp: number,
 	alive: boolean,
 	position: Vector3,
@@ -37,6 +39,7 @@ export type CoverState = {
 
 Arena.covers = {} :: { [number]: CoverState }
 Arena.thin = {} :: { CoverState }
+local cargoCovers = {} :: { CoverState }
 Arena.map = Layout.maps.Village
 
 -- A builder draws one cover into its model, its box centred on `at` and square to the
@@ -821,6 +824,7 @@ local function throwsStandIns(def: Layout.Cover): boolean
 	return def.hp ~= math.huge
 		and def.kind ~= "House"
 		and def.kind ~= "Tower"
+		and def.kind ~= "Cargo"
 		and def.kind ~= "Tree"
 end
 
@@ -892,7 +896,10 @@ local function buildCover(id: number, def: Layout.Cover, parent: Instance): Cove
 	}
 end
 
-function Arena.build(mapId: string)
+-- The opening arena can build its physical layout while assets arrive.
+-- Keep it detached until the visuals are ready so clients never receive
+-- the temporary scenery. Later rounds keep their normal streaming path.
+function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
 	local map = Layout.maps[mapId] or Layout.maps.Village
 	Arena.map = map
 	setupCollisionGroups()
@@ -920,14 +927,32 @@ function Arena.build(mapId: string)
 	local debrisFolder = Instance.new("Folder")
 	debrisFolder.Name = "Debris"
 	debrisFolder.Parent = folder
-	buildGround(folder, map)
+	if not waitForAssets then
+		buildGround(folder, map)
+	end
 	Arena.covers = {}
 	table.clear(Arena.thin)
+	table.clear(cargoCovers)
 	for id, def in map.cover do
 		local cover = buildCover(id, def, coverFolder)
 		Arena.covers[id] = cover
+		if def.kind == "Cargo" then
+			table.insert(cargoCovers, cover)
+		end
 		if def.ramRadius then
 			table.insert(Arena.thin, cover)
+		end
+	end
+	if waitForAssets then
+		if not waitForAssets() then
+			folder:Destroy()
+			return
+		end
+		buildGround(folder, map)
+		for _, cover in Arena.covers do
+			if not cover.model:GetAttribute("Dressed") then
+				MapVisuals.dressCover(map.id, cover.id, cover.model, throwsStandIns(cover.def))
+			end
 		end
 	end
 	folder.Parent = workspace
@@ -988,6 +1013,7 @@ function Arena.restore(cover: CoverState)
 	if Arena.onRestore then
 		Arena.onRestore(cover)
 	end
+	cover.cargo = nil
 	cover.hp = cover.def.hp
 	cover.alive = true
 	if Arena.onFootprintChanged and cover.def.kind == "Drum" then
@@ -1088,6 +1114,9 @@ local function destroyed(cover: CoverState, cause: any)
 	end
 	if cause and cause.owner then
 		cause.owner.record.stats.coverDestroyed += 1
+		if cover.def.kind == "Tree" then
+			cause.owner.record.stats.trees += 1
+		end
 	end
 	local theme = Arena.themes[Arena.map.id]
 	if theme and theme.onDestroyed then
@@ -1240,7 +1269,20 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		position = center,
 		cover = kind,
 		color = cover.def.color,
+		size = if kind == "Cargo" then math.max(cover.def.w, cover.def.d) else nil,
 	})
+
+	if kind == "Cargo" or kind == "Drum" then
+		-- CargoCrate already released the remaining sections. Neither a
+		-- solid floor slab nor the drum's cylinder should become a fragment.
+		cover.cargo = nil
+		cover.model:Destroy()
+		destroyed(cover, cause)
+		if kind == "Drum" and Arena.onDrumExploded then
+			Arena.onDrumExploded(cover, center, cause)
+		end
+		return
+	end
 
 	if kind == "Tree" then
 		-- A stump remains for tanks to steer round; the rest falls away from the hit.
@@ -1319,10 +1361,6 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 	retireDebris(pieces)
 	cover.model:Destroy()
 	destroyed(cover, cause)
-
-	if kind == "Drum" and Arena.onDrumExploded then
-		Arena.onDrumExploded(cover, center, cause)
-	end
 end
 
 -- How a timber wall's break reaches the arena: its fallen members lie with the other
@@ -1330,6 +1368,7 @@ end
 local function timberContext(cause: any): TimberWall.Context
 	local theme = Arena.themes[Arena.map.id]
 	return {
+		covers = Arena.covers,
 		debris = Arena.debrisFolder :: Instance,
 		retire = theme and theme.retireDebris,
 		budget = Arena.map.rules.debrisBudget,
@@ -1371,12 +1410,62 @@ function Arena.strikeTimber(
 	return TimberWall.strike(wall, index, amount, force, point, along, timberContext(cause))
 end
 
--- A shell of `damage` bursting at `point` among the timber walls (HE_BLAST_RADIUS).
-function Arena.timberBurst(point: Vector3, damage: number, cause: any)
+local function cargoContext(): CargoCrate.Context
+	local theme = Arena.themes[Arena.map.id]
+	return {
+		folder = Arena.debrisFolder :: Instance,
+		budget = Arena.map.rules.debrisBudget,
+		retire = theme and theme.retireDebris,
+	}
+end
+
+local function cargoChanged(cover: CoverState, at: Vector3, cause: any)
+	if cover.cargo and cover.cargo.state.base <= 0 then
+		cover.hp = 0
+		destroy(cover, at, cause)
+	elseif Arena.onFootprintChanged then
+		Arena.onFootprintChanged(cover)
+	end
+end
+
+function Arena.strikeCargo(
+	cover: CoverState,
+	at: Vector3,
+	damage: number,
+	force: boolean,
+	cause: any,
+	contact: Instance?
+): boolean
+	local broke, changed = CargoCrate.hit(cover, at, damage, force, contact, cargoContext())
+	if changed then
+		cargoChanged(cover, at, cause)
+	end
+	return broke
+end
+
+local function blastCargo(at: Vector3, blast: TimberWall.Blast, cause: any)
+	for _, cover in cargoCovers do
+		if not cover.alive or Buildings.gap(cover.def, at.X / M, at.Z / M) >= blast.reach then
+			continue
+		end
+		-- A Scrap Yard rebuild stays intangible until the footprint is clear.
+		local box = cover.model:FindFirstChild("Crate")
+		if box and box:IsA("BasePart") and not box.CanCollide then
+			continue
+		end
+		if CargoCrate.blast(cover, at, blast, cargoContext()) then
+			cargoChanged(cover, at, cause)
+		end
+	end
+end
+
+-- A shell of `damage` bursting at `point` among the structures (HE_BLAST_RADIUS).
+function Arena.structureBurst(point: Vector3, damage: number, cause: any)
 	if Arena.debrisFolder then
 		local blast = TimberWall.shellBurst(damage)
 		HouseCollapse.blast(point, blast.reach, blast.throw)
 		TimberWall.blast(Arena.covers, point, blast, timberContext(cause))
+		blastCargo(point, blast, cause)
 	end
 end
 
@@ -1384,6 +1473,10 @@ end
 function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: any): boolean
 	if not cover.alive or cover.hp == math.huge then
 		return false
+	end
+	if cover.def.kind == "Cargo" and Arena.debrisFolder then
+		Arena.strikeCargo(cover, from, amount, false, cause, nil)
+		return not cover.alive
 	end
 	if cover.def.kind == "Timber" and cover.def.members and Arena.debrisFolder then
 		-- A blow that names no member strikes the one nearest it.
@@ -1504,6 +1597,7 @@ function Arena.blastBuildings(position: Vector3, weapon: string, amount: number,
 		local at = Vector3.new(position.X, structure.blastHeight * M, position.Z)
 		HouseCollapse.blast(at, blast.reach, blast.throw)
 		TimberWall.blast(Arena.covers, at, blast, timberContext(cause))
+		blastCargo(at, blast, cause)
 	end
 	for _, cover in Arena.covers do
 		if cover.alive and Arena.isDestructible(cover) then

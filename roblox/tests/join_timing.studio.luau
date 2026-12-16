@@ -1,0 +1,76 @@
+-- Studio only. Run as a temporary LocalScript directly in ReplicatedFirst
+-- before starting a single-player Pine Village test. Never include in a place upload.
+-- Send the same ready vote as Play as soon as its button is interactive.
+-- Count a spawn when both a replicated hull and the dressed arena exist.
+
+if not game:GetService("RunService"):IsStudio() then
+	return
+end
+local start = os.clock()
+local player = game.Players.LocalPlayer
+local storage = game.ReplicatedStorage
+local gui = player:WaitForChild("PlayerGui", 5)
+local world, menu, playing, garageFolder
+local function elapsedMs()
+	return math.round((os.clock() - start) * 1000)
+end
+repeat
+	local match = storage:FindFirstChild("Match")
+	local intermission = gui:FindFirstChild("Intermission", true)
+	local play = intermission and intermission:FindFirstChild("QuickPlay")
+	local loading = gui:FindFirstChild("Loading")
+	local button = play and play:FindFirstChild("PLAY")
+	if not world and storage:GetAttribute("WorldReady") then
+		world = elapsedMs()
+	end
+	if not garageFolder and storage:FindFirstChild("GarageTanks") then
+		garageFolder = elapsedMs()
+	end
+	if
+		not menu
+		and button
+		and button.Active
+		and button.Visible
+		and play.Visible
+		and intermission.Visible
+		and (not loading or not loading.Enabled)
+	then
+		menu = elapsedMs()
+		local ballot = game.HttpService:JSONDecode(match:GetAttribute("Ballot"))
+		assert(ballot.suggested == "Village")
+		storage.Remotes.Command:FireServer({
+			kind = "vote",
+			id = ballot.id,
+			map = ballot.suggested,
+			view = "Classic",
+			ready = true,
+		})
+	end
+	if match and match:GetAttribute("Phase") == "playing" and menu then
+		playing = playing or elapsedMs()
+		for _, tank in workspace.Tanks:GetChildren() do
+			if
+				tank:GetAttribute("OwnerUserId") == player.UserId
+				and tank.PrimaryPart
+				and not tank:GetAttribute("Wreck")
+				and not intermission.Visible
+				and (not loading or not loading.Enabled)
+			then
+				assert(workspace.Arena:GetAttribute("Dressed") and world, "premature spawn")
+				print(
+					string.format(
+						"JoinTiming menu=%d ready=%d playing=%d hull=%d garage=%d",
+						menu,
+						world,
+						playing,
+						elapsedMs(),
+						garageFolder or -1
+					)
+				)
+				return
+			end
+		end
+	end
+	task.wait()
+until elapsedMs() > 10000
+warn("JoinTiming TIMEOUT " .. tostring(menu) .. " " .. tostring(world) .. " " .. tostring(playing))

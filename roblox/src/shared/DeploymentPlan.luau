@@ -5,18 +5,27 @@ local Config = require(script.Parent.Config)
 local Catalog = require(script.Parent.Catalog)
 local Layout = require(script.Parent.Layout)
 
+local Vote = require(script.Parent.RoundVote)
+
 local DeploymentPlan = {}
-export type Plan = { vehicle: string, solo: boolean, mapId: string?, difficulty: string? }
+export type Plan = {
+	vehicle: string,
+	solo: boolean,
+	mapId: string?,
+	difficulty: string?,
+	camera: string?,
+}
 
 -- preferences.rs difficulty_on: a phone starts Solo on Easy, larger
 -- devices on Normal. Only a previous Solo choice can override the default.
--- Public room settings remain the host's, even if the room is on Hard.
+-- Solo settings never change the public team's bot difficulty.
 function DeploymentPlan.soloDraft(
 	mapId: string,
 	phone: boolean,
 	previous: string?
-): { mapId: string, difficulty: string }
+): { mapId: string, difficulty: string, camera: string }
 	return {
+		camera = "Classic",
 		mapId = if table.find(Layout.order, mapId) then mapId else Layout.order[1],
 		difficulty = if previous and Catalog.difficulty(previous)
 			then previous
@@ -42,6 +51,7 @@ function DeploymentPlan.read(value: any): Plan?
 		or not table.find(Layout.order, value.mapId)
 		or type(value.difficulty) ~= "string"
 		or not Catalog.difficulty(value.difficulty)
+		or (value.camera ~= nil and not table.find(Vote.VIEWS, value.camera))
 	then
 		return nil
 	end
@@ -50,6 +60,8 @@ function DeploymentPlan.read(value: any): Plan?
 		solo = true,
 		mapId = value.mapId,
 		difficulty = value.difficulty,
+		-- A transfer from a server running the previous version omits the camera.
+		camera = value.camera or "Classic",
 	}
 end
 

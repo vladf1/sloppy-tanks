@@ -36,7 +36,7 @@ local Controls = require(script.Parent.Controls)
 local FirstPerson = require(script.Parent.FirstPerson)
 
 local Camera = {}
--- Whether a menu (Battle Setup) covers the battle: the mouse is freed for it.
+-- Whether a menu covers the battle: the mouse is freed for it.
 Camera.menuOpen = nil :: (() -> boolean)?
 
 local M = Config.M
@@ -167,7 +167,7 @@ local function holdMouse(wanted: boolean)
 	mouseLocked = wanted
 end
 
--- A new round: no shake left over, and the seat snaps into the chosen view (`settle`,
+-- Reset before the new model can arrive and adopt its starting aim (`settle`,
 -- `begin_build`).
 local function newRound()
 	trauma = 0
@@ -232,7 +232,8 @@ local function update(camera: Camera, dt: number)
 	camera.CameraType = Enum.CameraType.Scriptable
 	local match = ReplicatedStorage:FindFirstChild("Match")
 	local phase = if match then match:GetAttribute("Phase") else "playing"
-	if phase == "playing" and lastPhase ~= nil and lastPhase ~= "playing" then
+	FirstPerson.enabled = match ~= nil and match:GetAttribute("Camera") == "Cockpit"
+	if phase ~= "playing" and lastPhase == "playing" then
 		newRound()
 	end
 	lastPhase = phase
@@ -287,8 +288,7 @@ local function update(camera: Camera, dt: number)
 	stepShake(dt)
 	local shakeRotation, shakeOffset = sampleShake(lerp(1, seat.shake, FirstPerson.seatBlend))
 
-	-- Destroyed while seated, the player keeps the seat's view; one who switches to
-	-- first person while destroyed waits for the respawn.
+	-- In Cockpit a wreck keeps the seat's view until respawn.
 	local seatedWhileDestroyed = not alive and heldEye ~= nil
 	local seatWanted = FirstPerson.enabled and not overview and (alive or seatedWhileDestroyed)
 	FirstPerson.seatWanted = seatWanted

@@ -1,5 +1,5 @@
 --!strict
--- The two corner sticks, right-thumb keys and first-use hint from ui/touch.rs.
+-- The two corner sticks and right-thumb keys from ui/touch.rs.
 -- Everything is built once. Only the keys are GuiButtons: Controls routes the
 -- sticks by where a finger first lands, retaining each touch as it drags off.
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
@@ -14,8 +14,6 @@ local HudPanel = require(script.Parent.HudPanel)
 local create = HudKit.create
 local hex = HudKit.hex
 local middle = Vector2.new(0.5, 0.5)
-local HINT_SECONDS = 9
-local HINT_FADE = 0.5
 
 local HudTouch = {}
 
@@ -268,37 +266,10 @@ function HudTouch.build(parent: Instance, layout: TouchInput.Layout)
 	local mine = mineKey(root, layout)
 	local ammo = if layout.phone then ammoKey(root, layout.ammo) else nil
 	local cockpit = if layout.phone then cockpitPlate(root, layout) else nil
-	local hint = create("CanvasGroup", {
-		Name = "FireHint",
-		BackgroundColor3 = hex(0x06102a),
-		BackgroundTransparency = 0.28,
-		Size = UDim2.fromOffset(184, 38),
-		Position = UDim2.fromOffset(
-			12,
-			if layout.phone then TouchInput.phoneBar(layout.size).top + 54 else 106
-		),
-		Parent = root,
-	}, { HudKit.corner(19) })
-	local sight = disc(hint, 23, HudKit.WHITE, 0, HudKit.stroke(HudKit.WHITE, 2.5))
-	sight.Position = UDim2.fromOffset(20, 19)
-	disc(sight, 8, HudKit.GOLD, 1, nil)
-	for i, text in { "FIRE STICK", "tap to fire, drag to aim" } do
-		HudKit.label({
-			Position = UDim2.fromOffset(42, 3 + (i - 1) * 15),
-			Size = UDim2.fromOffset(140, 16),
-			Text = text,
-			TextSize = 12,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			FontFace = if i == 1 then HudKit.BOLD else HudKit.REGULAR,
-			Parent = hint,
-		})
-	end
-	local elapsed = 0
-	local function update(state: HudPanel.PanelState?, dt: number)
+	local function update(state: HudPanel.PanelState?)
 		root.Visible = state ~= nil
 		Controls.setLayout(if state then layout else nil)
 		if not state then
-			elapsed = 0
 			return
 		end
 		drive(layout.drive, Controls.drive)
@@ -308,16 +279,9 @@ function HudTouch.build(parent: Instance, layout: TouchInput.Layout)
 			ammo(state)
 			cockpit(state)
 		end
-		elapsed += dt
-		hint.Visible = not Controls.learned
-			and not state.compass
-			and elapsed < HINT_SECONDS + HINT_FADE
-		if hint.Visible then
-			hint.GroupTransparency = math.clamp((elapsed - HINT_SECONDS) / HINT_FADE, 0, 1)
-		end
 	end
 	return { frame = root, update = update, size = layout.size }
 end
 
-export type View = { frame: Frame, update: (HudPanel.PanelState?, number) -> (), size: Vector2 }
+export type View = { frame: Frame, update: (HudPanel.PanelState?) -> (), size: Vector2 }
 return HudTouch

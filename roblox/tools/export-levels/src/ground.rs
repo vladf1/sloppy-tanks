@@ -2003,6 +2003,51 @@ mod village {
 
 // ------------------------------------------------------------------ Dusty Dig
 
+/// Restore the fine part of the web shader's 3.3 m dirt sample without enlarging
+/// the four terrain images. A mirrored pair repeats every 6.6 m in each axis.
+/// Subtract the frequencies already present at the shipped 105 m / 512 texel size.
+pub fn quarry_grit() -> (String, crate::bake::Image) {
+    const SIDE: usize = 256;
+    const STEP: f64 = 2.0 / SIDE as f64;
+    let dirt = Texture::file("textures/ground/packed-dirt.webp", true, true);
+    let mut pixels = Vec::with_capacity(SIDE * SIDE * 3);
+    for row in 0..SIDE {
+        for col in 0..SIDE {
+            let uv = (DVec2::new(col as f64, row as f64) + 0.5) * STEP;
+            let grain = |size, bias| luma(dirt.sample(uv, size, bias, Wrap::Mirror).truncate());
+            let detail = grain(STEP, GRAIN_BIAS) - grain(105.0 / 512.0 / 3.3, 0.0);
+            // Warm soil midtone and contrast for a translucent top-face Texture.
+            for (base, contrast) in [(204.0, 620.0), (145.0, 530.0), (99.0, 420.0)] {
+                pixels.push((base + detail * contrast).round() as u8);
+            }
+        }
+    }
+    (
+        "quarry_grit".into(),
+        crate::bake::Image {
+            width: SIDE,
+            height: SIDE,
+            channels: 3,
+            pixels,
+        },
+    )
+}
+
+#[test]
+fn quarry_grit_tiles_at_both_edges() {
+    let (_, image) = quarry_grit();
+    let stride = image.width * image.channels;
+    assert_eq!(image.pixels.len(), 256 * 256 * 3);
+    assert_eq!(
+        &image.pixels[..stride],
+        &image.pixels[image.pixels.len() - stride..]
+    );
+    for row in image.pixels.chunks_exact(stride) {
+        assert_eq!(&row[..3], &row[stride - 3..]);
+    }
+    assert!(image.pixels.iter().step_by(3).any(|&r| r < 160));
+}
+
 /// Dusty Dig: the core's soil bake with its floor relief (`quarry_relief::
 /// bake_quarry_ground`, 2048² over the 210 m terrain) under `quarry_soil.wgsl`'s
 /// world-space grit and dried-mud cracks. Four images of 105 m tile the whole terrain,

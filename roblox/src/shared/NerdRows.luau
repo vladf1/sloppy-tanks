@@ -313,9 +313,9 @@ local function renderRows(readings: Readings): { Row }
 			"Roblox's graphics quality (Escape → Settings): Automatic, or the level chosen. It decides draw distance, shadows and effects."
 		),
 		row(
-			"Graphics setting",
+			"Effects Quality",
 			text(readings.graphicsSetting),
-			"The Settings dialog's Graphics choice: the particles, bloom and scenery shadows this client drops."
+			"The in-game setting for particles, bloom and scenery shadows. Auto adapts to frame rate."
 		),
 		row(
 			"GPU frame time",

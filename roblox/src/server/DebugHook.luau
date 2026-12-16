@@ -177,6 +177,35 @@ function commands.hunters()
 	return rows
 end
 
+-- Exercise the real first-knockout feed before advancing to the recap.
+function commands.knockout()
+	if Match.phase() ~= "playing" or Config.SoloActive then
+		return false
+	end
+	for _, tank in Tanks.list do
+		if tank.player and tank.alive then
+			for _, other in Tanks.list do
+				if other.team ~= tank.team and other.alive then
+					Tanks.kill(other, tank, "Standard")
+					return true
+				end
+			end
+			break
+		end
+	end
+	return false
+end
+
+-- End a Studio round through the real score and clock paths.
+function commands.finish()
+	if Match.phase() ~= "playing" or Config.SoloActive then
+		return false
+	end
+	commands.knockout()
+	Match.step(Config.Match.roundTime)
+	return Match.phase() == "over"
+end
+
 function commands.calm(on: boolean?)
 	Bots.calm = on ~= false
 	return Bots.calm
@@ -194,7 +223,9 @@ function DebugHook.init()
 			error("no debug command " .. tostring(name))
 		end
 		-- Capture tools drive the field without opening a player seat.
-		Match.deploy()
+		if Match.awaitingDeployment() and name ~= "finish" and name ~= "calm" then
+			Match.deploy()
+		end
 		return command(...)
 	end
 	hook.Parent = ServerStorage

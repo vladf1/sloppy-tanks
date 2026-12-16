@@ -1,6 +1,6 @@
 -- The kill feed and the toast (crates/desktop/src/ui/hud.rs `kill_feed`, `toast`; rows
--- from crates/web/src/feedback.rs `feed_row`). The feed is the kill confirmation: no
--- banners or hit markers over the field. Each row is a steel plate: killer, the weapon's
+-- from crates/web/src/feedback.rs `feed_row`). Milestones and feats stay in
+-- the player’s own row. Each row is a steel plate: killer, the weapon's
 -- icon, victim, each side's team as a bright edge at its end, newest on top; the
 -- viewer's own kills and death are framed. The toast is a notice under the score on a
 -- band that fades out at both ends.
@@ -23,6 +23,7 @@ HudFeed.TOP = 74
 HudFeed.WIDTH = 336
 HudFeed.WIDTH_SHARE = 0.42
 local ROW_HEIGHT = 30
+local NOTE_HEIGHT = 18
 local ROW_GAP = 4
 local NAME_FONT_SIZE = 13.5
 local TAG_SIZE = 9.5
@@ -81,6 +82,7 @@ export type Entry = {
 	victimBot: boolean,
 	weapon: string?,
 	ownKill: boolean,
+	note: string?,
 	ownDeath: boolean,
 	born: number,
 }
@@ -174,15 +176,16 @@ local function buildRow(
 	parent: Instance,
 	entry: Entry,
 	index: number,
+	top: number,
 	width: number
 ): (Frame, (number) -> ())
-	local top = (index - 1) * (ROW_HEIGHT + ROW_GAP)
+	local height = ROW_HEIGHT + (if entry.note then NOTE_HEIGHT else 0)
 	local holder = create("Frame", {
 		Name = "Row" .. index,
 		AnchorPoint = Vector2.new(1, 0.5),
 		BackgroundTransparency = 1,
-		Position = UDim2.new(1, 0, 0, top + ROW_HEIGHT / 2),
-		Size = UDim2.fromOffset(width, ROW_HEIGHT),
+		Position = UDim2.new(1, 0, 0, top + height / 2),
+		Size = UDim2.fromOffset(width, height),
 		Parent = parent,
 	})
 	create("UIScale", { Name = "Entrance", Parent = holder })
@@ -194,7 +197,7 @@ local function buildRow(
 	-- colour under a gradient of alphas alone, and the plate a white frame under the
 	-- plate's colours.
 	local glow = if own
-		then HudKit.rect(holder, -3, -3, width + 6, ROW_HEIGHT + 6, frame, 0.18, 5)
+		then HudKit.rect(holder, -3, -3, width + 6, height + 6, frame, 0.18, 5)
 		else nil
 	local plateGradient = HudKit.vgradient({ { 0, ROW_TOP } })
 	create("Frame", {
@@ -221,8 +224,8 @@ local function buildRow(
 		}),
 	})
 	local edge = if own then 7 else 5
-	local fromEdge = HudKit.rect(holder, 0, 0, edge, ROW_HEIGHT, from)
-	local toEdge = HudKit.rect(holder, width - edge, 0, edge, ROW_HEIGHT, to)
+	local fromEdge = HudKit.rect(holder, 0, 0, edge, height, from)
+	local toEdge = HudKit.rect(holder, width - edge, 0, edge, height, to)
 	HudKit.rect(holder, edge, 0, width - 2 * edge, 1, HudKit.WHITE, 0.15)
 	local frameStroke = if own then HudKit.stroke(frame, 2) else nil
 	if frameStroke then
@@ -233,6 +236,19 @@ local function buildRow(
 			Size = UDim2.new(1, -4, 1, -4),
 			Parent = holder,
 		}, { HudKit.corner(1), frameStroke })
+	end
+	if entry.note then
+		HudKit.label({
+			Name = "KnockoutNote",
+			Position = UDim2.fromOffset(12, ROW_HEIGHT - 3),
+			Size = UDim2.fromOffset(width - 24, NOTE_HEIGHT),
+			Text = entry.note,
+			TextColor3 = HudKit.GOLD_HOT,
+			TextSize = if width < HudFeed.WIDTH then 11 else 12,
+			FontFace = HudKit.DISPLAY,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Parent = holder,
+		})
 	end
 	local opacity = if own then 1 else ROW_OPACITY[math.min(index, #ROW_OPACITY)]
 	local room = (width - 32 - 26 - 16) / 2
@@ -349,13 +365,16 @@ local function rebuild(feed: Feed)
 	table.clear(feed.rows)
 	feed.lightNewest = nil
 	feed.newestBrightness = 1
+	local top = 0
 	for index, entry in feed.entries do
-		local row, light = buildRow(feed.frame, entry, index, feed.width)
+		local row, light = buildRow(feed.frame, entry, index, top, feed.width)
+		top += row.Size.Y.Offset + ROW_GAP
 		feed.rows[index] = row
 		if index == 1 then
 			feed.lightNewest = light
 		end
 	end
+	feed.frame.Size = UDim2.fromOffset(feed.width, top)
 end
 
 function HudFeed.add(feed: Feed, entry: Entry)
@@ -371,7 +390,6 @@ end
 function HudFeed.update(feed: Feed, now: number, width: number, lines: number?)
 	local changed = math.abs(width - feed.width) > 0.5
 	feed.width = width
-	feed.frame.Size = UDim2.fromOffset(width, HudFeed.LINES * (ROW_HEIGHT + ROW_GAP))
 	for index = #feed.entries, 1, -1 do
 		if now - feed.entries[index].born > HudFeed.SECONDS then
 			table.remove(feed.entries, index)

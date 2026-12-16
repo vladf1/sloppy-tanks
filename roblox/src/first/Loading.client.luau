@@ -1,54 +1,61 @@
 --!strict
--- The loading view (index.html `#boot`): Battle Setup's dusk sky, the logo and a
--- status card, shown from the first frame and kept over the game until everything the
--- first round shows is in place, so no one sees the port's grey stand-ins while the
--- server builds the original's meshes. The server marks ReplicatedStorage's
--- `WorldReady` once the map, tank and pickup meshes are built and the round is set up
--- (Main.server.luau); the client then fetches every mesh and texture the arena and
--- the tanks use before the view fades.
-
+-- The menu needs a server seat, not an empty global content queue. The HUD
+-- requests arrival once the server accepts seats. Keep the watchdog active
+-- behind the menu until startup finishes, even if Play has not been pressed.
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-ReplicatedFirst:RemoveDefaultLoadingScreen()
+local storage = game:GetService("ReplicatedStorage")
 local started = os.clock()
-local view = require(script.Parent:WaitForChild("LoadingView")).show("Loading")
+local LoadingView = require(script.Parent:WaitForChild("LoadingView"))
+local view = LoadingView.show("Loading")
+ReplicatedFirst:RemoveDefaultLoadingScreen()
 
-local SCENERY_WAIT_SECONDS = 3
--- The share of the bar the server's build fills; the downloads fill the rest.
-local BUILD_SHARE = 0.6
-
-if not game:IsLoaded() then
-	game.Loaded:Wait()
-end
--- Join time is the initial replication of everything that replicates: keep it small.
-print(string.format("Loading: the game loaded after %.1f s", os.clock() - started))
-
-view.say("Building the battlefield…")
-local function showBuild()
-	local built = ReplicatedStorage:GetAttribute("BuildProgress")
-	if type(built) == "number" then
-		view.advance(built * BUILD_SHARE)
-	end
-end
-showBuild()
-local buildChanged = ReplicatedStorage:GetAttributeChangedSignal("BuildProgress"):Connect(showBuild)
-while ReplicatedStorage:GetAttribute("WorldReady") ~= true do
-	ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
-end
-buildChanged:Disconnect()
-view.advance(BUILD_SHARE)
-print(string.format("Loading: the server's world was ready after %.1f s", os.clock() - started))
-
--- Wait for the arena's scenery container to replicate before starting the download
--- grace so cold joins on slow links never fade in before mesh requests join the queue.
-view.say("Loading the battlefield…")
-local sceneryDeadline = os.clock() + SCENERY_WAIT_SECONDS
-while os.clock() < sceneryDeadline do
-	local arena = workspace:FindFirstChild("Arena")
-	if arena and arena:FindFirstChild("Scenery") then
+local loaded, ready = false, false
+while true do
+	local failure = storage:GetAttribute("BuildFailed")
+	if failure then
+		view.fail(`The server couldn’t finish {failure}.`)
 		break
 	end
-	task.wait(0.05)
+	if game:IsLoaded() then
+		if not loaded then
+			loaded = true
+			print(string.format("Loading: game replicated in %.2f s", os.clock() - started))
+		end
+		if LoadingView.arrival == "error" then
+			view.fail("Couldn’t join the match. Please rejoin.")
+			break
+		end
+		view.showMenu(LoadingView.menuReady and not LoadingView.launching)
+		if storage:GetAttribute("WorldReady") then
+			if not ready then
+				ready = true
+				print(string.format("Loading: world ready in %.2f s", os.clock() - started))
+			end
+			if LoadingView.arrival then
+				view.close()
+				print(string.format("Loading: joined in %.2f s", os.clock() - started))
+				break
+			end
+			view.say("Joining match", "FINDING YOUR SEAT")
+			view.advance(0.95)
+		else
+			local map = storage:GetAttribute("BuildMap") or "the battlefield"
+			local finished = storage:GetAttribute("BuildFinished") or 0
+			local total = storage:GetAttribute("BuildTotal")
+			local fraction = storage:GetAttribute("BuildProgress") or 0
+			if total and finished == total then
+				view.say(`Setting up {map}`, "PLACING SCENERY")
+				view.advance(0.85)
+			elseif total then
+				local last = storage:GetAttribute("BuildLast")
+				local stage = if last then "PREPARING " .. string.upper(last) else "PREPARING ARENA"
+				view.say(`Building {map}`, `{stage}    /    {finished} OF {total} READY`)
+				view.advance(0.15 + 0.45 * fraction + 0.2 * finished / total)
+			else
+				view.say("Starting server", "CONNECTING")
+				view.advance(0.1)
+			end
+		end
+	end
+	task.wait()
 end
-view.downloads(BUILD_SHARE)
-view.close()

@@ -76,6 +76,8 @@ local Layout = shared("Layout")
 
 local STEP = 1 / 60
 
+require("./loading")(test)
+require("./startup_failure")(test, ROOT)
 require("./sounds")(test, shared)
 require("./touch")(test, shared)
 require("./solo")(test, shared)
@@ -95,6 +97,135 @@ require("./cover_navigation")(test, shared, ROOT)
 require("./house_fall")(test, shared, ROOT)
 require("./fallen_pause")(test, shared, ROOT)
 require("./deployment")(test, shared)
+require("./career")(test, shared)
+require("./daily_goals")(test, shared)
+require("./arcade")(test, shared)
+require("./career_store")(test, shared, ROOT)
+require("./leaderboards")(test, shared, ROOT)
+require("./teleport")(test, shared, ROOT)
+require("./round_flow")(test, shared, ROOT)
+
+test("quick play needs an untouched opening seat and uses the built arena", function()
+	local Vote = shared("RoundVote")
+	local ballot = Vote.new(1, Layout.order, nil, 0, "Harbor")
+	check(ballot.suggested == "Harbor" and not Vote.canQuickPlay(ballot, 1), "wait for a seat")
+	Vote.join(ballot, 1, 1)
+	check(Vote.canQuickPlay(ballot, 1) and not Vote.canQuickPlay(ballot, 2), "own seat only")
+	Vote.join(ballot, 2, 2)
+	check(Vote.resolve(ballot) == "Harbor", "empty ballot must keep the ready arena")
+	Vote.leave(ballot, 2)
+	check(not Vote.canQuickPlay(ballot, 1), "keep timed vote visible")
+	local pinned = Vote.new(2, { "Village" }, nil, 0, "Harbor")
+	Vote.join(pinned, 1, 1)
+	check(pinned.suggested == "Village", "pinned arena wins")
+	Vote.cast(pinned, 1, { id = 2, view = "Cockpit" }, 2)
+	check(not Vote.canQuickPlay(pinned, 1), "keep custom choice on rotation")
+	local nextVote = Vote.new(3, Layout.order, "Village", 10, "Village")
+	Vote.join(nextVote, 1, 10)
+	check(not Vote.canQuickPlay(nextVote, 1), "keep the next round vote")
+end)
+
+test("first player starts immediately until a second player arrives", function()
+	local Vote = shared("RoundVote")
+	local ballot = Vote.new(1, Layout.order, nil, 10)
+	check(#ballot.maps == 4 and table.find(ballot.maps, ballot.suggested), "all opening maps")
+	Vote.join(ballot, 7, 12)
+	Vote.join(ballot, 7, 13)
+	local start = { id = 1, map = "Harbor", view = "Cockpit", ready = true }
+	local accepted, skip = Vote.cast(ballot, 7, start, 60)
+	check(accepted and skip and not ballot.deadline, "no solo countdown")
+	Vote.join(ballot, 8, 61)
+	Vote.join(ballot, 9, 62)
+	accepted, skip = Vote.cast(ballot, 7, start, 62)
+	check(accepted and not skip and ballot.deadline == 73, "cannot start over others")
+	Vote.leave(ballot, 7)
+	local map, view = Vote.resolve(ballot)
+	check(map == Layout.order[1] and view == "Classic", "leaving withdraws both votes")
+end)
+
+test("map and perspective votes are independent, replaceable and scoped to one round", function()
+	local Vote = shared("RoundVote")
+	local ballot = Vote.new(4, Layout.order, Layout.order[4], 30)
+	check(#ballot.maps == 3 and not table.find(ballot.maps, Layout.order[4]), "exclude last map")
+	local a, b = ballot.maps[1], ballot.maps[2]
+	for id = 1, 3 do
+		Vote.join(ballot, id, 31)
+	end
+	for _, bad in
+		{
+			{ id = 3, map = b },
+			{ id = 4, view = "Other" },
+			{ id = 4, map = {} },
+			{ id = 4, map = Layout.order[4] },
+			{ id = 4 },
+		}
+	do
+		check(not Vote.cast(ballot, 1, bad, 31), "reject stale or malformed vote")
+	end
+	local both = { id = 4, map = b, view = "Cockpit" }
+	check(not Vote.cast(ballot, 10, both, 31), "no unseated votes")
+	check(Vote.cast(ballot, 1, both, 31), "both")
+	Vote.cast(ballot, 2, both, 31)
+	Vote.cast(ballot, 2, { id = 4, map = a }, 33)
+	Vote.cast(ballot, 3, { id = 4, map = a, view = "Classic" }, 34)
+	check(not Vote.cast(ballot, 2, both, 42), "deadline enforced")
+	local map, view = Vote.resolve(ballot)
+	check(map == a and view == "Cockpit", "independent majorities")
+	Vote.leave(ballot, 2)
+	map, view = Vote.resolve(ballot)
+	check((map == a or map == b) and table.find(Vote.VIEWS, view), "ties only among leaders")
+	local pinned = Vote.new(5, { a }, a, 45)
+	check(#pinned.maps == 1 and Vote.resolve(pinned) == a, "pinned map")
+end)
+
+test(
+	"side awards credit human achievements even without kills and disappear on quiet rounds",
+	function()
+		local Awards = shared("RoundAwards")
+		local function row(id, kills, bot, stats)
+			return {
+				id = id,
+				name = "Player" .. id,
+				team = 1,
+				kills = kills,
+				deaths = 0,
+				bot = bot,
+				highlights = stats,
+			}
+		end
+		local rows = {
+			row(1, 0, false, { pickups = 6, trees = 2 }),
+			row(2, 3, false, { coverDestroyed = 7 }),
+			row(3, 8, true, { trees = 12 }),
+		}
+		local ranked, medals = Awards.results(rows)
+		check(
+			ranked[1].id == 3 and rows[1].id == 1,
+			"podium keeps original scores and order intact"
+		)
+		check(
+			#medals == 2 and medals[1].row.id == 1 and medals[2].row.id == 2,
+			"spread awards over players"
+		)
+		check(
+			medals[1].title == "LUMBERJACK" and medals[2].title == "WRECKING CREW",
+			"real category winners"
+		)
+		local _, quiet = Awards.results({ row(4, 0, false, {}) })
+		check(#quiet == 0, "no invented achievements")
+	end
+)
+
+test("combat callouts follow the current combo instead of the round high", function()
+	local Awards = shared("RoundAwards")
+	local Record = shared("CombatRecord")
+	local record = Record.new()
+	for i, expected in { "KNOCKOUT!", "DOUBLE KILL!", "TRIPLE KILL!", "RAMPAGE!", "KNOCKOUT!" } do
+		local count = Record.kill(record, if i == 5 then 10 else i, i, true, 100, 100, "Standard")
+		check(Awards.callout(count) == expected, "combo " .. i)
+	end
+	check(record.stats.multikill == 4, "best survives a gap")
+end)
 
 -- Config ---------------------------------------------------------------------------
 
@@ -1153,6 +1284,78 @@ end)
 
 -- Burning wrecks -------------------------------------------------------------------
 
+-- crates/core/tests/integration/cargo_crates.rs, with the same 3 m crate
+-- and hits both at mid-panel and up against a batten.
+test("cargo opens face by face while the lid and corner battens stand", function()
+	local Cargo = shared("CargoRules")
+	local size = { w = 3, d = 3, h = 2.6 }
+	for _, y in { 0.96, 1.09, 1.4 } do
+		for _, x in { -1.1, 0.4, 1.1 } do
+			local crate = Cargo.new()
+			check(Cargo.strike(crate, size, Vector3.new(x, y, -1.5), 40, false), "near wall opened")
+			Cargo.blast(crate, size, Vector3.new(x, y, -0.5), { pressure = 40, reach = 1.4 })
+			check(crate.boards[2] <= 0 and crate.frames[2] > 0, "empty frame must remain")
+			check(
+				crate.lid > 0 and crate.base > 0 and crate.boards[1] > 0,
+				"far wall and lid must remain"
+			)
+		end
+	end
+	local crate = Cargo.new()
+	Cargo.strike(crate, size, Vector3.new(0, 1.05, -1.5), 40, false)
+	Cargo.strike(crate, size, Vector3.new(0, 1.05, 1.5), 40, false)
+	check(crate.boards[1] <= 0 and crate.boards[2] <= 0 and crate.lid > 0, "opposite openings")
+	local edge = Vector3.new(-1.42, 1, -1.5)
+	check(not Cargo.strike(crate, size, edge, 40, false), "frame takes the first hit")
+	Cargo.blast(crate, size, edge, { pressure = 40, reach = 1.4 })
+	check(crate.frames[2] <= 0 and crate.frames[1] > 0, "burst breaks the struck batten")
+end)
+
+test("unsupported cargo falls, a fresh crate keeps all faces and a distant blast misses", function()
+	local Cargo = shared("CargoRules")
+	local size = { w = 3.1, d = 3, h = 2.6 }
+	local crate = Cargo.new()
+	for side = 1, 3 do
+		Cargo.strike(crate, size, Vector3.zero, 40, true, side, true)
+		if side < 3 then
+			check(crate.lid > 0, "two frames still support the lid")
+		end
+	end
+	check(crate.base <= 0 and crate.frames[4] <= 0 and crate.lid <= 0, "last wall and lid fall")
+	local restored = Cargo.new()
+	Cargo.blast(restored, size, Vector3.new(10, 1, 0), { pressure = 160, reach = 6, core = 1 })
+	check(restored.frames[4] == 80 and restored.boards[4] == 30, "an intact rebuild")
+	Cargo.blast(restored, size, Vector3.new(0, 1, 0), { pressure = 160, reach = 6, core = 1 })
+	check(restored.base <= 0 and restored.lid <= 0, "a blast inside the hold breaks the skids")
+end)
+
+test("wreck hulls mix ordinary hops, twisting jumps and rolls on either side", function()
+	local fire = shared("WreckFire")
+	local rolls, twists, ordinary = 0, 0, 0
+	local left, right = false, false
+	for id = 1, 600 do
+		if fire.burnout(7, id, 1) then
+			continue
+		end
+		local height, spin = fire.hullTumble(7, id, 1)
+		if not height then
+			ordinary += 1
+		elseif math.abs(spin.Z) > 5 then
+			rolls += 1
+			left = left or spin.Z < 0
+			right = right or spin.Z > 0
+			check(height >= 2 and height <= 3, "a roll should clear the ground")
+		else
+			check(math.abs(spin.Y) > 4 and height > 1.2, "a twist should jump and yaw")
+			twists += 1
+		end
+	end
+	check(
+		left and right and rolls > 30 and twists > 30 and ordinary > rolls + twists,
+		"occasional stunts in both directions"
+	)
+end)
+
 local function burnFor(WreckFire, burn, seconds: number, velocity, standing: boolean, left)
 	local alive = true
 	for _ = 1, math.floor(seconds / STEP + 0.5) do
@@ -1729,7 +1932,7 @@ end)
 local Vector2 = GLOBALS.Vector2
 
 -- difficulty.rs `EASY`, `NORMAL`, `HARD`.
-test("each difficulty tunes the bots as the original's does", function()
+test("Roblox eases reaction and aim across all three original difficulties", function()
 	local expected = {
 		Easy = { reaction = 1.2, aimError = 1.2, reload = 1.1, damage = 0.9 },
 		Normal = { reaction = 1.0, aimError = 1.0, reload = 1.0, damage = 1.0 },
@@ -1740,10 +1943,13 @@ test("each difficulty tunes the bots as the original's does", function()
 		for key, value in values do
 			near(Config.Difficulty[id][key], value, 1e-12, `{id}.{key}`)
 		end
-		check(BotRules.tuning(id) == Config.Difficulty[id], `{id} looks itself up`)
+		local tuning = BotRules.tuning(id)
+		near(tuning.aimError, values.aimError * 1.15, 1e-12, id .. " aim spread")
+		near(tuning.reaction, values.reaction * 1.15, 1e-12, id .. " reaction")
+		check(tuning.reload == values.reload and tuning.damage == values.damage)
 	end
 	check(Config.BotDifficulty == "Normal", "a room starts on Normal, the original's default")
-	check(BotRules.tuning("nonsense") == Config.Difficulty.Normal, "an unknown level plays Normal")
+	check(BotRules.tuning("nonsense") == BotRules.tuning("Normal"), "an unknown level plays Normal")
 end)
 
 -- bot_personalities.rs `bot_profile_for` and `bot_ammo`.
@@ -1771,6 +1977,16 @@ test("every bot role keeps the original's profile, chassis and ammunition", func
 		check(profile.stationary == row[8], `{name} stationary`)
 		check(BotRules.favouriteAmmo[name] == row[9], `{name} favourite ammunition`)
 	end
+end)
+
+test("new driver assistance tapers off and never changes Solo or bots fighting bots", function()
+	local BotRules = shared("BotRules")
+	assert(BotRules.starterScale(false, 0) == 1.25)
+	assert(BotRules.starterScale(false, 50) == 1.125)
+	assert(BotRules.starterScale(false, 100) == 1)
+	assert(BotRules.starterScale(false, 500) == 1)
+	assert(BotRules.starterScale(false, nil) == 1)
+	assert(BotRules.starterScale(true, 0) == 1)
 end)
 
 test("bots aim wider and react slower on Easy than on Hard", function()

@@ -71,6 +71,7 @@ local DISLODGE_CLEAR = 0.3
 -- throws what it tears loose away from it (m/s).
 local SLUMP_SPEED = 0.6
 local SLUMP_TIP = 0.6
+local SLIP_PER_COURSE = 1.7 -- m/s, transverse to the wall
 local BLAST_THROW = 2.5
 -- structure_physics.rs: how much further a blast reaches on fallen
 -- members, the core where it breaks them, and the damage that throws
@@ -120,6 +121,7 @@ export type Wall = {
 -- What the arena hands a break: where fallen members go and how the level keeps them,
 -- and what to do once the wall is levelled.
 export type Context = {
+	covers: { [number]: any },
 	debris: Instance,
 	retire: any,
 	budget: number?,
@@ -483,6 +485,13 @@ local function fall(wall: Wall, index: number, from: Vector3?, loose: boolean, c
 		local away = flat(center - (from :: Vector3))
 		velocity = away * DISLODGE_THROW + Vector3.new(0, DISLODGE_LIFT, 0)
 		spin = UP:Cross(away) * DISLODGE_SPIN
+	elseif member.kind == "Beam" then
+		-- With perfectly flat faces, a released stack just settles back in its
+		-- slots. Tip it sideways, the higher courses moving further out.
+		local normal = box.CFrame.LookVector
+		local course = table.find(wall.beams, index) :: number
+		velocity = normal * (course - 1) * SLIP_PER_COURSE
+		spin = UP:Cross(normal) * SLUMP_TIP
 	else
 		local out = flat(center - middle)
 		velocity = out * SLUMP_SPEED - Vector3.new(0, SLUMP_SPEED, 0)
@@ -631,6 +640,22 @@ local function breakMembers(
 	elseif context.changed then
 		-- A gap may open before the wall falls, or a last post may go later.
 		context.changed(cover)
+	end
+	-- The shared corner owns the post, but the two wall models own its beams.
+	-- Only propagate the transition once, including when the stump gave way.
+	local join = cover.def.join
+	local post = wall.posts[1]
+	if join and join.post and post and (falling[post] or freed[post] or splintered[post]) then
+		for _, neighbor in context.covers do
+			if Layout.cornerSupports(cover.def, neighbor.def) then
+				local attached = wallOf(neighbor)
+				if attached then
+					-- Leave the ground course in place. A nil origin lets gravity
+					-- release the rest without a second impact or damage credit.
+					breakMembers(attached, {}, { table.unpack(attached.beams, 2) }, nil, context)
+				end
+			end
+		end
 	end
 end
 

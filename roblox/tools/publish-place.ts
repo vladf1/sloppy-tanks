@@ -1,69 +1,102 @@
-// Builds the place from this checkout with Rojo and publishes it to the live experience
-// through Open Cloud, with no Studio and no screen: the Rojo build is the whole place
-// (scripts, meshes and ServerStorage.MeshBytes), as File → Publish sends it.
-//
-//   bun roblox/tools/publish-place.ts [--dry-run]
-//
-// The key is read from ROBLOX_PLACE_API_KEY_FILE or
-// ~/roblox-sloppy-tanks-place-api-key.txt (an Open Cloud key with universe-places:write
-// for this experience); it is never printed. --dry-run builds and checks the file
-// without publishing.
-import { existsSync, readFileSync, statSync } from "node:fs";
+// bun roblox/tools/publish-place.ts [--dry-run]
+// Build and validate the actual upload even on a dry run. Only the live run
+// reads the experience's Assets read/write key.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { collectMeshFiles } from "./studio.ts";
 
 const ROOT = join(import.meta.dir, "..");
+const PROJECT = join(ROOT, "build", "publish.project.json");
 const PLACE_FILE = join(ROOT, "build", "SloppyTanks.rbxl");
 const KEY_FILE =
-  process.env.ROBLOX_PLACE_API_KEY_FILE ??
-  join(homedir(), "roblox-sloppy-tanks-place-api-key.txt");
-// The experience (universe) and its one place that File → Publish has published to.
-const UNIVERSE_ID = "10782200379";
+  process.env.ROBLOX_PLACE_API_KEY_FILE ?? join(homedir(), "roblox-sloppy-tanks-place-api-key.txt");
 const PLACE_ID = "138977177082568";
-// Open Cloud refuses place files over 100 MB.
+const ASSET = "assets/" + PLACE_ID;
 const MOST_BYTES = 100 * 1024 * 1024;
-const BUILD_LIMIT_MS = 300_000;
-const UPLOAD_LIMIT_MS = 600_000;
+const UPLOAD_TIMEOUT_MS = 180_000;
+const PROCESSING_TIMEOUT_MS = 180_000;
 
-async function build() {
-  const rojo = Bun.spawn(["rojo", "build", "-o", PLACE_FILE], {
+function run(cmd: string[]) {
+  const result = Bun.spawnSync(cmd, {
     cwd: ROOT,
     stdout: "inherit",
     stderr: "inherit",
+    timeout: 300_000,
   });
-  const timer = setTimeout(() => rojo.kill(), BUILD_LIMIT_MS);
-  const code = await rojo.exited;
-  clearTimeout(timer);
-  if (code !== 0) throw new Error(`rojo build exited with ${code}`);
+  if (!result.success) throw new Error(cmd[0] + " failed");
 }
 
-async function publish(key: string): Promise<number> {
-  const url =
-    `https://apis.roblox.com/universes/v1/${UNIVERSE_ID}/places/${PLACE_ID}/versions` +
-    "?versionType=Published";
-  const response = await fetch(url, {
-    method: "POST",
-    headers: { "x-api-key": key, "Content-Type": "application/octet-stream" },
-    body: Bun.file(PLACE_FILE),
-    signal: AbortSignal.timeout(UPLOAD_LIMIT_MS),
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`publish: ${response.status} ${text}`);
-  return JSON.parse(text).versionNumber;
+function build() {
+  mkdirSync(join(ROOT, "build"), { recursive: true });
+  const project = JSON.parse(
+    readFileSync(join(ROOT, "default.project.json"), "utf8"),
+    (key, value) => (key === "$path" ? resolve(ROOT, value) : value),
+  );
+  // Match Studio's group selection and runtime names, including *.data.rbxm.
+  project.tree.ServerStorage.MeshBytes = {
+    $className: "Folder",
+    ...Object.fromEntries(collectMeshFiles().map(({ name, path }) => [name, { $path: path }])),
+  };
+  writeFileSync(PROJECT, JSON.stringify(project));
+  run(["rojo", "build", PROJECT, "-o", PLACE_FILE]);
+  const file = Bun.file(PLACE_FILE);
+  if (!file.size || file.size > MOST_BYTES) throw new Error("Invalid place size " + file.size);
+  run(["lune", "run", "tools/check-place.luau", PLACE_FILE]);
+  return file;
 }
 
-const dryRun = process.argv.includes("--dry-run");
-if (!dryRun && !existsSync(KEY_FILE)) {
-  throw new Error(`no API key at ${KEY_FILE} (set ROBLOX_PLACE_API_KEY_FILE)`);
+export async function publish(
+  file: Blob,
+  key: string,
+  request: (url: string, init: RequestInit) => Promise<Response> = fetch,
+) {
+  if (!key) throw new Error("Missing Roblox API key");
+  async function call(path: string, signal: AbortSignal, body?: FormData) {
+    const response = await request("https://apis.roblox.com/assets/v1/" + path, {
+      method: body ? "PATCH" : "GET",
+      headers: { "x-api-key": key },
+      body,
+      signal,
+      redirect: "error",
+    });
+    if (!response.ok) throw new Error("Roblox " + path + " returned HTTP " + response.status);
+    return await response.json();
+  }
+  const body = new FormData();
+  body.set(
+    "request",
+    JSON.stringify({ assetId: Number(PLACE_ID), assetType: "Place", published: true }),
+  );
+  body.set(
+    "fileContent",
+    new Blob([file], { type: "application/octet-stream" }),
+    "SloppyTanks.rbxl",
+  );
+  const job = await call(ASSET, AbortSignal.timeout(UPLOAD_TIMEOUT_MS), body);
+  if (typeof job.path !== "string" || !/^operations\/[A-Za-z0-9._-]+$/.test(job.path))
+    throw new Error("Missing operation");
+  // A slow upload must leave a full window for Roblox to process it.
+  // Share this deadline across polls so a pending operation stays bounded.
+  const processing = AbortSignal.timeout(PROCESSING_TIMEOUT_MS);
+  for (;;) {
+    const status = await call(job.path, processing);
+    if (status.error) throw new Error("Publish failed for " + job.path);
+    if (status.done) {
+      const result = status.response;
+      if (result?.path !== ASSET || result.isPublished !== true || !result.revisionId)
+        throw new Error("Roblox did not confirm publication of " + ASSET);
+      return result.revisionId;
+    }
+    await Bun.sleep(500);
+  }
 }
-await build();
-const bytes = statSync(PLACE_FILE).size;
-if (bytes > MOST_BYTES) {
-  throw new Error(`${PLACE_FILE} is ${bytes} bytes, over Open Cloud's ${MOST_BYTES}`);
-}
-if (dryRun) {
-  console.log(`built ${PLACE_FILE} (${(bytes / 1e6).toFixed(1)} MB); not published`);
-} else {
-  const version = await publish(readFileSync(KEY_FILE, "utf8").trim());
-  console.log(`published version ${version} (${(bytes / 1e6).toFixed(1)} MB)`);
+
+if (import.meta.main) {
+  const file = build();
+  console.log("Built and validated " + file.size + " bytes");
+  if (!process.argv.includes("--dry-run")) {
+    const revision = await publish(file, readFileSync(KEY_FILE, "utf8").trim());
+    console.log("Published place " + PLACE_ID + " revision " + revision);
+  }
 }

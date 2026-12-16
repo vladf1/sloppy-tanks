@@ -15,6 +15,13 @@ use sloppy_core::sim::ammunition::{AMMO_RESPAWN_SECONDS, AMMO_SCROLL_INTERVAL_MS
 use sloppy_core::sim::arena::spawn_positions;
 use sloppy_core::sim::bot_personalities::{BotPersonality, bot_ammo, bot_profile_for};
 use sloppy_core::sim::combat_rules::{BlastFalloff, COMBAT, MINE, StructureBlast};
+use sloppy_core::sim::crate_layout::{
+    CRATE_BASE, CRATE_BATTEN, CRATE_BATTEN_WIDTH, CRATE_BOARD_PITCH, CRATE_LID, CRATE_PLANK,
+    CRATE_SKID_WIDTH,
+};
+use sloppy_core::sim::crate_structure::{
+    CRATE_BASE_PART, CRATE_LID_PART, CRATE_WALLS, WIDE_CRATE, crate_structure,
+};
 use sloppy_core::sim::data::{
     ARENA, HULL_TURN_SPEED, INTERCEPTION_BLAST_RADIUS, INTERCEPTION_RADIUS, LASER_DEFENSE,
     MINE_RADIUS, MOVE_ACCELERATION, PLAYER_FIRE_RATE_MULTIPLIER, REVERSE_SPEED, ROUND_TIME,
@@ -252,7 +259,7 @@ fn combat(root: &mut Table) {
 }
 
 /// How shells and blasts meet the structures built of parts (structure_physics.rs): the
-/// timber walls the port breaks member by member.
+/// timber walls and cargo crates the port breaks member by member.
 fn structure(root: &mut Table) {
     let mut table = root.table("structure");
     table.number("fuseDistance", FUSE_DISTANCE);
@@ -261,6 +268,26 @@ fn structure(root: &mut Table) {
     table.number("blastHeight", BLAST_HEIGHT);
     table.number("blastCore", BLAST_CORE);
     table.number("timberBeams", BEAM_COUNT as f64);
+    {
+        // Material strengths and debris rules are common to all crate sizes.
+        let layout = crate_structure(3.0, 3.0, 2.6);
+        let mut cargo = table.table("cargo");
+        cargo.number("base", CRATE_BASE);
+        cargo.number("plank", CRATE_PLANK);
+        cargo.number("lid", CRATE_LID);
+        cargo.number("batten", CRATE_BATTEN);
+        cargo.number("edge", CRATE_BATTEN_WIDTH);
+        cargo.number("pitch", CRATE_BOARD_PITCH);
+        cargo.number("skid", CRATE_SKID_WIDTH);
+        cargo.number("wide", WIDE_CRATE);
+        cargo.number("baseStrength", layout.parts[CRATE_BASE_PART].strength);
+        cargo.number("frameStrength", layout.parts[CRATE_WALLS[0]].strength);
+        cargo.number("boardStrength", layout.parts[CRATE_LID_PART].strength);
+        cargo.number("landingSpeed", layout.debris.landing_speed);
+        cargo.number("life", layout.debris.life);
+        cargo.number("spread", layout.debris.life_spread);
+        cargo.number("deadline", layout.debris.deadline);
+    }
     // The ball a shell sweeps, whose low reach meets the parts lying under its path.
     table.number("shellHitRadius", SHELL_HIT_RADIUS);
     for (key, blast) in [

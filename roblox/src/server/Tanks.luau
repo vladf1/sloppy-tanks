@@ -8,6 +8,8 @@ local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local CombatRecord = require(Shared.CombatRecord)
+local Arcade = require(Shared.Arcade)
+local CareerStore = require(script.Parent.CareerStore)
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
@@ -19,6 +21,7 @@ local TankVisuals = require(Shared.TankVisuals)
 local TankModel = require(Shared.TankModel)
 local WreckFire = require(Shared.WreckFire)
 
+local TankFinish = require(Shared.TankFinish)
 local Arena = require(script.Parent.Arena)
 
 local M = Config.M
@@ -79,6 +82,7 @@ export type Tank = {
 	shots: number,
 	directHits: number,
 	record: CombatRecord.Record,
+	participated: boolean,
 	wantsVehicle: string?,
 }
 
@@ -166,6 +170,7 @@ function Tanks.create(options: {
 		shots = 0,
 		directHits = 0,
 		record = CombatRecord.new(),
+		participated = false,
 		wantsVehicle = nil,
 	}
 	table.insert(Tanks.list, tank)
@@ -461,6 +466,9 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	model:SetAttribute("DisplayName", tank.name)
 	model:SetAttribute("OwnerUserId", if tank.player then tank.player.UserId else 0)
 	TankVisuals.dress(model)
+	if tank.player then
+		TankFinish.apply(model, tank.player:GetAttribute("CareerFinish"))
+	end
 	model:SetAttribute("IsBot", tank.isBot)
 	if tank.model then
 		byModelMap[tank.model] = nil
@@ -544,17 +552,14 @@ local GUN_DROP = 2.0
 local THROW_ANGLE = 0.45
 local DETACHED_GUN = 0.4
 local COOK_OFF_CHANCE = 0.25
--- Peak heights a breakup lifts the hull, the turret and a cooked-off turret: tens of
--- tonnes jump, they do not fly; a burnout's hop.
+-- Roblox gives the turret a higher arc and faster tumble. The landing
+-- target stays the same, and the flight time still drives cleanup.
 local HULL_PEAK = { 0.5, 1.2 }
-local TURRET_PEAK = { 1.5, 3.0 }
-local COOK_OFF_PEAK = { 3.4, 5.0 }
+local TURRET_PEAK = { 3.2, 5.2 }
+local COOK_OFF_PEAK = { 6.0, 8.0 }
 local BURNOUT_HOP = 0.35
--- Spin of a thrown turret or gun (rad/s) about a random axis; the hull turns at
--- HULL_SPIN of it and tips at HULL_TIP of that, landing on its tracks a little askew. A
--- burnout's hull rocks forward or back at BURNOUT_PITCH.
-local PIECE_SPIN = { 4.0, 8.0 }
-local HULL_SPIN = 0.2
+local PIECE_SPIN = { 9.0, 14.0 }
+local HULL_SPIN = { 0.8, 1.6 }
 local HULL_TIP = 0.35
 local BURNOUT_PITCH = 0.85
 -- Where a landing blocked by cover looks next (m), in turn.
@@ -756,6 +761,9 @@ end
 -- `WreckEnds` (server time).
 local HUNTER_THROW = 0.25 -- sim/wrecks.rs HUMVEE_THROW
 local function wreck(model: Model, burnout: boolean, tank: Tank)
+	if tank.player then
+		TankFinish.apply(model, nil)
+	end
 	local hull = model.PrimaryPart
 	for _, child in model:GetDescendants() do
 		if child:IsA("BasePart") then
@@ -832,12 +840,15 @@ local function wreck(model: Model, burnout: boolean, tank: Tank)
 				longest = math.max(longest, flight)
 			end
 			local turretPeak = if high then COOK_OFF_PEAK else TURRET_PEAK
+			local hop, turn = WreckFire.hullTumble(DESTRUCTION_SEED, tank.id, tank.deaths)
 			send(
 				hull,
 				-HULL_SHOVE,
 				0,
-				between(HULL_PEAK),
-				tumble(between(PIECE_SPIN) * HULL_SPIN, HULL_TIP)
+				hop or between(HULL_PEAK),
+				if turn
+					then hull.CFrame:VectorToWorldSpace(turn)
+					else tumble(between(HULL_SPIN), HULL_TIP)
 			)
 			send(turret, 1, 0, between(turretPeak), tumble(between(PIECE_SPIN), 1))
 			if gun then
@@ -879,7 +890,14 @@ local function earnExperience(tank: Tank, amount: number)
 	end
 end
 
-function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: number?)
+function Tanks.kill(
+	victim: Tank,
+	killer: Tank?,
+	weapon: string?,
+	ownerLife: number?,
+	launch: Vector3?,
+	bounced: boolean?
+)
 	if not victim.alive then
 		return
 	end
@@ -896,10 +914,19 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 	-- Solo ends with the player's first death. Bot replacements share one clock.
 	victim.respawnAt = if Config.SoloActive then nil else now() + Config.Match.respawnSeconds
 	local position = Tanks.position(victim) or Vector3.zero
+	local multi, streak = 0, 0
+	local feats, firstKO = nil, false
 	if killer and killer ~= victim and killer.team ~= victim.team then
 		killer.kills += 1
+		if killer.player then
+			local metres = if launch
+				then ((position - launch) * Vector3.new(1, 0, 1)).Magnitude / M
+				else nil
+			feats = Arcade.feats(killer.record.revengeTarget == victim.id, bounced == true, metres)
+			firstKO = CareerStore.knockout(killer.player)
+		end
 		local current = CombatRecord.currentLife(killer.alive, killer.life, ownerLife)
-		CombatRecord.kill(
+		multi = CombatRecord.kill(
 			killer.record,
 			now(),
 			victim.id,
@@ -910,10 +937,20 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 		)
 		if current then
 			killer.lifeKills += 1
+			streak = killer.lifeKills
+			if killer.player and killer.model then
+				killer.model:SetAttribute("Streak", streak)
+			end
 			killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
 		end
 	end
 	Feed:FireAllClients({
+		killerId = killer and killer.player and killer.player.UserId,
+		victimId = victim.player and victim.player.UserId,
+		feats = feats,
+		firstKO = firstKO or nil,
+		multi = multi,
+		streak = streak,
 		killer = killer and killer.name,
 		killerTeam = killer and killer.team,
 		victim = victim.name,
@@ -947,7 +984,10 @@ function Tanks.kill(victim: Tank, killer: Tank?, weapon: string?, ownerLife: num
 		burnout = burnout,
 	})
 	if victim.player then
-		Hurt:FireClient(victim.player, { died = true, killer = killer and killer.name })
+		Hurt:FireClient(
+			victim.player,
+			{ died = true, killer = killer and killer.name, ownGoal = victim == killer }
+		)
 	end
 	-- Humans drive on the owning client. Capture the replicated pose before
 	-- the wreck can tumble. Bots already store the driver's heading.
@@ -972,7 +1012,9 @@ function Tanks.damage(
 	attacker: Tank?,
 	weapon: string?,
 	toSource: Vector3?,
-	ownerLife: number?
+	ownerLife: number?,
+	launch: Vector3?,
+	bounced: boolean?
 ): number
 	if not target.alive or amount <= 0 then
 		return 0
@@ -1022,7 +1064,7 @@ function Tanks.damage(
 		end
 	end
 	if target.hp <= 0 then
-		Tanks.kill(target, attacker, weapon, ownerLife)
+		Tanks.kill(target, attacker, weapon, ownerLife, launch, bounced)
 	else
 		-- damage.rs: a surviving hull hit emits Hurt. Send its X/Z displacement
 		-- to the source at contact, before the client's own tank moves on.
@@ -1037,9 +1079,9 @@ function Tanks.damage(
 	return dealt
 end
 
-function Tanks.notice(tank: Tank, text: string, color: Color3?)
+function Tanks.notice(tank: Tank, text: string, color: Color3?, pickup: string?)
 	if tank.player then
-		Notice:FireClient(tank.player, { text = text, color = color })
+		Notice:FireClient(tank.player, { text = text, color = color, pickup = pickup })
 	end
 end
 
@@ -1372,6 +1414,7 @@ function Tanks.resetAll()
 		tank.kills, tank.deaths, tank.damageDealt = 0, 0, 0
 		tank.lifeKills, tank.bestLifeKills, tank.longestLife = 0, 0, 0
 		tank.shots, tank.directHits = 0, 0
+		tank.participated = false
 		tank.record = CombatRecord.new()
 		tank.respawnAt = now()
 	end

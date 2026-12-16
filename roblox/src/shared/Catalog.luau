@@ -1,9 +1,9 @@
 --!strict
--- What Battle Setup offers, as display data keyed by the Roblox ids: the map cards, the
+-- The map and Solo options, as display data keyed by the Roblox ids: the map cards, the
 -- battle formats and the difficulties (crates/web/src/catalog.rs `MAP_CARDS`,
 -- `BATTLE_FORMATS`, `DIFFICULTY_OPTIONS`). Map names and rosters stay in Layout, the
 -- difficulty's numbers in Config; this adds only the words and colours around them.
--- The server validates the host's picks against these tables too.
+-- The server validates Solo difficulty against the same options.
 
 local Catalog = {}
 
@@ -70,10 +70,5 @@ function Catalog.difficulty(id: string): DifficultyOption?
 	end
 	return nil
 end
-
--- The sound volume Settings starts at and marks on its slider, and the step the slider
--- moves in (catalog.rs `DEFAULT_VOLUME`, `SLIDER_STEP`).
-Catalog.DEFAULT_VOLUME = 0.6
-Catalog.SLIDER_STEP = 0.05
 
 return Catalog

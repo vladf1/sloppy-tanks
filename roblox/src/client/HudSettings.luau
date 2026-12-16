@@ -4,43 +4,30 @@
 -- control, and SAVE and CANCEL under them. Nothing changes until SAVE; CANCEL or the X
 -- leave every setting as it was.
 --
--- The original's groups: SOUND & INPUT (Sound, and Touch controls where a keyboard plays
--- too), DISPLAY (Graphics) and ABOUT. Fullscreen and the window are Roblox's, and so is
--- DEVELOPER's only switch here (extra levels are the server's `ExtraLevels`), so neither
--- has a row. Everything lasts the session: the volume as the player's `SoundVolume`
--- attribute through the `Effects` sound group, touch controls in Controls, and graphics
--- as the work this client drops (`GRAPHICS_TIERS`).
+-- Roblox handles master volume. The game keeps its own touch controls and
+-- graphics budget for this session.
 
 local Lighting = game:GetService("Lighting")
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
-local Catalog = require(Shared:WaitForChild("Catalog"))
 local PerfTier = require(Shared:WaitForChild("PerfTier"))
 
 local Controls = require(script.Parent.Controls)
-local Sounds = require(script.Parent.Sounds)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudKit = require(script.Parent.HudKit)
 local Parts = require(script.Parent.HudSetupParts)
 
 local create = HudKit.create
 local hex = HudKit.hex
-local player = Players.LocalPlayer
 
 local HudSettings = {}
 
--- The dialog beside its rows (`SETTINGS_WIDTH`, `SETTINGS_PADDING`: sides, top, bottom),
--- a row with its hairline (`SETTING_ROW`), where a slider stands in its row
--- (`SLIDER_OFFSET`), and the gaps over the first group, each later group and the
--- buttons. The corner X's side and inset, and the build line's gap before it.
+-- Dialog dimensions follow the desktop settings plate and its row spacing.
 local WIDTH = 700
 local PADDING = { 38, 30, 32 }
 local TITLE_LINE = 58
 local SETTING_ROW = 58
-local SLIDER_OFFSET = 6
 local FIRST_GROUP_GAP = 5.5
 local GROUP_GAP = 12
 local ACTIONS_GAP = 22
@@ -67,7 +54,7 @@ local GRAPHICS_CHOICES = {
 	{ "low", "Low" },
 }
 
--- Graphics --------------------------------------------------------------------------
+-- Effects Quality --------------------------------------------------------------------------
 
 -- Driven by PerfTier: manual choices (`high`, `medium`, `low`) lock the budget directly,
 -- while `auto` starts from device cues and adapts smoothly on slower hardware.
@@ -163,7 +150,7 @@ local function applyBudget(nextTier: PerfTier.Budget)
 	applyBloom()
 end
 
--- Applies the Graphics setting `name` (`auto`, `high`, `medium`, `low`).
+-- Applies the Effects Quality setting `name` (`auto`, `high`, `medium`, `low`).
 local function applyGraphics(name: string)
 	graphics = name
 	PerfTier.setSetting(name :: PerfTier.Setting)
@@ -172,18 +159,6 @@ end
 
 PerfTier.onChange(applyBudget)
 applyBudget(PerfTier.current())
-
-local function volume(): number
-	local saved = player:GetAttribute("SoundVolume")
-	return if type(saved) == "number" then saved else Catalog.DEFAULT_VOLUME
-end
-
--- The default volume plays the samples as tuned; the slider scales from there.
-local function applyVolume(value: number)
-	player:SetAttribute("SoundVolume", value)
-	Sounds.setVolume(value / Catalog.DEFAULT_VOLUME)
-end
-applyVolume(volume())
 
 export type Settings = {
 	open: (onClosed: (() -> ())?) -> (),
@@ -242,137 +217,6 @@ local function row(
 	local bottom = top + SETTING_ROW
 	HudKit.rect(plate, left, bottom - 1, width, 1, hex(0x9fd0ff), 0.08)
 	return bottom
-end
-
--- The volume slider (menus.rs `slider`): a track with a gold fill to the thumb, a notch
--- at the default under it, the value as a percentage beside it and its ends named under
--- it. Returns a function that shows a value and one the drag reports to.
-local function slider(
-	plate: Instance,
-	rect: Rect,
-	default: number,
-	onChange: (number) -> ()
-): (number) -> ()
-	local outputLeft = rect.Max.X - 58
-	local track = Rect.new(rect.Min.X, rect.Min.Y + 10, outputLeft - 18, rect.Min.Y + 16)
-	local trackFrame =
-		HudKit.rect(plate, track.Min.X, track.Min.Y, track.Width, track.Height, hex(0x5d7898), 1, 3)
-	local fill = create("Frame", {
-		BackgroundColor3 = HudKit.WHITE,
-		Size = UDim2.fromScale(0, 1),
-		Parent = trackFrame,
-	}, { HudKit.corner(3), HudKit.hgradient({ { 0, hex(0xff9d1c) }, { 1, HudKit.GOLD } }) })
-	-- The default's notch stands under the track, where the thumb never covers it.
-	local notchX = track.Min.X + track.Width * default
-	HudKit.rect(plate, notchX - 1, track.Max.Y + 7, 2, 7, HudKit.WHITE, 0.75)
-	local thumb = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(28, 28),
-		Parent = plate,
-	})
-	local halo = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = HudKit.GOLD,
-		BackgroundTransparency = 0.85,
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(26, 26),
-		Parent = thumb,
-	}, { HudKit.round() })
-	local knob = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		BackgroundColor3 = HudKit.GOLD,
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(18, 18),
-		Parent = thumb,
-	}, { HudKit.round() })
-	Parts.ring(thumb, Vector2.new(14, 14), 7.5, 3, hex(0xfff7d6))
-	local output = HudKit.label({
-		Position = UDim2.fromOffset(outputLeft, rect.Min.Y),
-		Size = UDim2.fromOffset(58, 26),
-		TextSize = 16,
-		TextColor3 = HudKit.WHITE,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		Parent = plate,
-	})
-	for index, ends in
-		{ { "Mute", Enum.TextXAlignment.Left }, { "Loud", Enum.TextXAlignment.Right } }
-	do
-		HudKit.label({
-			AnchorPoint = Vector2.new(if index == 1 then 0 else 1, 0.5),
-			Position = UDim2.fromOffset(
-				if index == 1 then track.Min.X else track.Max.X,
-				track.Min.Y + 3 + 22
-			),
-			Size = UDim2.fromOffset(80, 16),
-			TextSize = 13,
-			TextColor3 = hex(0xb7cde1),
-			TextXAlignment = ends[2],
-			Text = ends[1],
-			Parent = plate,
-		})
-	end
-	local function show(value: number)
-		fill.Size = UDim2.fromScale(value, 1)
-		thumb.Position = UDim2.fromOffset(track.Min.X + track.Width * value, track.Min.Y + 3)
-		output.Text = string.format("%d%%", math.floor(value * 100 + 0.5))
-	end
-	local hit = create("TextButton", {
-		AutoButtonColor = false,
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(track.Min.X - 8, rect.Min.Y),
-		Size = UDim2.fromOffset(track.Width + 16, 26),
-		Text = "",
-		Parent = plate,
-	})
-	local function hot(on: boolean)
-		halo.Size = UDim2.fromOffset(if on then 28 else 26, if on then 28 else 26)
-		knob.Size = UDim2.fromOffset(if on then 20 else 18, if on then 20 else 18)
-	end
-	-- The drag reads the pointer against the track as drawn, whatever the dialog's scale.
-	local dragging: InputObject? = nil
-	local function follow(x: number)
-		local left = trackFrame.AbsolutePosition.X
-		local width = math.max(1, trackFrame.AbsoluteSize.X)
-		local share = math.clamp((x - left) / width, 0, 1)
-		onChange(math.floor(share / Catalog.SLIDER_STEP + 0.5) * Catalog.SLIDER_STEP)
-	end
-	hit.InputBegan:Connect(function(input: InputObject)
-		if
-			input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch
-		then
-			dragging = input
-			hot(true)
-			follow(input.Position.X)
-		end
-	end)
-	hit.MouseEnter:Connect(function()
-		hot(true)
-	end)
-	hit.MouseLeave:Connect(function()
-		if not dragging then
-			hot(false)
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(input: InputObject)
-		if
-			dragging
-			and (input == dragging or input.UserInputType == Enum.UserInputType.MouseMovement)
-		then
-			follow(input.Position.X)
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(input: InputObject)
-		if
-			dragging
-			and (input == dragging or input.UserInputType == Enum.UserInputType.MouseButton1)
-		then
-			dragging = nil
-			hot(false)
-		end
-	end)
-	return show
 end
 
 -- A named choice that lifts out of its dark well in gold (menus.rs `setting_choice`):
@@ -484,67 +328,29 @@ function HudSettings.build(parent: Instance): Settings
 		Text = "SETTINGS",
 		Parent = content,
 	})
-	local function control(rowTop: number, offset: number, controlHeight: number): Rect
-		return Rect.new(
-			controlLeft,
-			rowTop + offset,
-			controlLeft + controlWidth,
-			rowTop + offset + controlHeight
-		)
+	local function control(rowTop: number): Rect
+		local y = rowTop + CHOICE_OFFSET
+		return Rect.new(controlLeft, y, controlLeft + controlWidth, y + CHOICE_HEIGHT)
 	end
-	-- Sound, and touch controls where a keyboard plays too: a touch-only device has no
-	-- other controls, so it keeps no choice of them (touch.rs `offers_setting`).
-	local touchSetting = Controls.offersTouchSetting()
-	local y = group(
-		content,
-		side,
-		width,
-		top + TITLE_LINE + FIRST_GROUP_GAP,
-		if touchSetting then "SOUND & INPUT" else "SOUND"
-	)
-	local draft = { volume = volume(), touch = Controls.touchMode, graphics = graphics }
-	local showVolume: (number) -> () = function(_value: number) end
-	showVolume = slider(
-		content,
-		control(y, SLIDER_OFFSET, 26),
-		Catalog.DEFAULT_VOLUME,
-		function(value)
-			draft.volume = value
-			showVolume(value)
-		end
-	)
-	y = row(content, side, width, y, "Sound", "Effects and engine noise")
+	local y = top + TITLE_LINE + FIRST_GROUP_GAP
+	local draft = { touch = Controls.touchMode, graphics = graphics }
 	local showTouch: (string) -> () = function(_value: string) end
-	if touchSetting then
-		showTouch = choice(
-			content,
-			control(y, CHOICE_OFFSET, CHOICE_HEIGHT),
-			"touch controls",
-			TOUCH_CHOICES,
-			function(value)
-				draft.touch = value
-				showTouch(value)
-			end
-		)
+	if Controls.offersTouchSetting() then
+		y = group(content, side, width, y, "INPUT")
+		showTouch = choice(content, control(y), "touch controls", TOUCH_CHOICES, function(value)
+			draft.touch = value
+			showTouch(value)
+		end)
 		y = row(content, side, width, y, "Touch controls", "Auto shows them on touchscreens")
+		y += GROUP_GAP
 	end
-	y = group(content, side, width, y + GROUP_GAP, "DISPLAY")
+	y = group(content, side, width, y, "DISPLAY")
 	local showGraphics: (string) -> () = function(_value: string) end
-	showGraphics = choice(
-		content,
-		control(y, CHOICE_OFFSET, CHOICE_HEIGHT),
-		"graphics",
-		GRAPHICS_CHOICES,
-		function(value)
-			draft.graphics = value
-			showGraphics(value)
-		end
-	)
-	y = row(content, side, width, y, "Graphics", "Auto keeps the frame rate smooth")
-	-- The original's privacy and support pages are the site's; a Roblox experience links
-	-- nowhere off Roblox, whose own are in its menu.
-	y = group(content, side, width, y + GROUP_GAP, "ABOUT")
-	y = row(content, side, width, y, "Privacy & support", "Roblox's own, in the Roblox menu")
+	showGraphics = choice(content, control(y), "effects quality", GRAPHICS_CHOICES, function(value)
+		draft.graphics = value
+		showGraphics(value)
+	end)
+	y = row(content, side, width, y, "Effects Quality", "Auto adjusts effects for smoother play")
 	local actionsTop = y + ACTIONS_GAP
 	local height = actionsTop + ACTIONS_HEIGHT + bottom
 	frame.Size = UDim2.fromOffset(WIDTH, height)
@@ -563,7 +369,7 @@ function HudSettings.build(parent: Instance): Settings
 		TextColor3 = HudKit.TEXT_DIM,
 		TextTransparency = 0.3,
 		TextXAlignment = Enum.TextXAlignment.Right,
-		Text = string.format("Roblox · place v%d", game.PlaceVersion),
+		Text = string.format("place v%d", game.PlaceVersion),
 		Parent = content,
 	})
 
@@ -606,7 +412,6 @@ function HudSettings.build(parent: Instance): Settings
 	closeButton.Activated:Connect(close)
 	cancel.Activated:Connect(close)
 	save.Activated:Connect(function()
-		applyVolume(draft.volume)
 		Controls.setTouchMode(draft.touch)
 		applyGraphics(draft.graphics)
 		close()
@@ -614,8 +419,7 @@ function HudSettings.build(parent: Instance): Settings
 	return {
 		open = function(onClosed: (() -> ())?)
 			closedCallback = onClosed
-			draft = { volume = volume(), touch = Controls.touchMode, graphics = graphics }
-			showVolume(draft.volume)
+			draft = { touch = Controls.touchMode, graphics = graphics }
 			showTouch(draft.touch)
 			showGraphics(draft.graphics)
 			fit()

@@ -26,6 +26,7 @@ function CombatRecord.new(): Record
 			posthumousKills = 0,
 			mineKills = 0,
 			coverDestroyed = 0,
+			trees = 0,
 			pickups = 0,
 		},
 		recentKills = {},
@@ -49,7 +50,7 @@ function CombatRecord.kill(
 	hp: number,
 	maxHealth: number,
 	weapon: string?
-)
+): number
 	local stats = record.stats
 	local recent = record.recentKills
 	while #recent >= MAX_RECENT_KILLS or (recent[1] and now - recent[1] >= MINUTE) do
@@ -77,6 +78,7 @@ function CombatRecord.kill(
 	if weapon == "Mine" then
 		stats.mineKills += 1
 	end
+	return multi
 end
 
 return CombatRecord

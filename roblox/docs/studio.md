@@ -18,7 +18,7 @@ shell can use it; the same server can also be added to an agent as an MCP server
 | `bun roblox/tools/studio.ts luau <file\|-> [Edit\|Server\|Client]` | Runs Luau in the edit place, or in a play test's server or client |
 | `bun roblox/tools/studio.ts sync [--full]` | Pushes the scripts and changed mesh bytes into the open place |
 | `bun roblox/tools/studio.ts shot <out.png>` | Captures the viewport (no Studio chrome, no dialogs) |
-| `bun roblox/tools/playtest.ts <MapId>` | Syncs, (re)starts a play test and brings up a map, bounded |
+| `bun roblox/tools/playtest.ts <MapId> [--cockpit]` | Syncs, (re)starts a play test and brings up a map, bounded |
 
 Studio's own tools worth knowing: `start_stop_play` (`{"is_start":true}`; it rejects a
 call without `is_start`), `get_console_output` (the output of the edit place and the play
@@ -50,14 +50,62 @@ Rules that cost hours to learn:
   `workspace.Arena.Cover` carry `CoverId` and `Kind` attributes).
 - **Prefer remotes to clicks.** `user_mouse_input` at GUI coordinates misses whenever
   Studio is not drawing (display asleep, window hidden) and when the layout moved: a map
-  card click picked Harbor three times running. Fire the remote the button would
-  (`Net.remote("Command"):FireServer({ kind = "map", id = "Village" })` is Battle Setup's
-  map card) from a `Client` probe. If you must click, read the button's centre first from
-  the client (`AbsolutePosition + AbsoluteSize / 2`).
+  card click picked Harbor three times running. Use `playtest.ts` to cast the opening
+  vote and verify a live seat on the selected map and camera. For a manual Client
+  probe, decode `ReplicatedStorage.Match:GetAttribute("Ballot")` with HttpService.
+  After your seat appears in `voters`, send the matching `id` with the choice
+  on `Net.remote("Command")`, e.g. `{ kind = "vote", id = ballot.id, map = "Village", view = "Classic", ready = true }`.
+  For button tests pass the button's `instance_path` to `user_mouse_input`.
+  To check results without playing a full match, invoke
+  `game.ServerStorage.SloppyDebug:Invoke("finish")` on the server during Team Battle.
+  It credits a knockout if possible, then advances to the time limit. A tie still goes to overtime.
+- **Check first battle prompts** during a fresh Team Battle. Run
+  `bun tools/studio.ts luau tests/first_battle.studio.luau Client` before scoring.
+  Drive through a supply crate, then try `game.ServerStorage.SloppyDebug:Invoke("knockout")`
+  twice on the server. The first knockout adds five career points. The second
+  advances the streak without paying that bonus again. Use `finish` to see the trail reveal.
+  Compare the [pickup](screenshots/first-pickup.jpg), [first knockout](screenshots/first-knockout.jpg)
+  and [podium](screenshots/first-trail.jpg) to the Studio captures.
+- **Check Dusty Dig** once scenery loads. Run
+  `bun tools/studio.ts luau tests/quarry_ground.studio.luau Server` on each arena.
+  Only Quarry soil should have detail tiles. In the [matched comparison](screenshots/dusty-dig.jpg),
+  the upper view has detail disabled and the lower one has it enabled.
+- **Check the ballot** on a fresh single-client Studio run before voting. From
+  `roblox/`, run `bun tools/studio.ts luau tests/round_layout.studio.luau Client`.
+  It checks both hangar modes, the transition to a shared vote and Next Tank
+  on desktop and phones. Run `bun tools/studio.ts luau tests/hangar.studio.luau Client`
+  to check all three previews through a full rotation. Run
+  `bun tools/studio.ts luau tests/transfer.studio.luau Client` to check both
+  match transfer screens, progress and recovery without teleporting.
+- **Check career and battle menus** on that same opening screen. Use
+  `bun tools/studio.ts luau tests/battle_menu.studio.luau Client` to check the
+  Team menu, Next Tank and their phone layouts. Run `daily_goals.studio.luau`,
+  `solo_bests.studio.luau`, `solo_results.studio.luau` and `rotation.studio.luau`
+  the same way for daily rewards, per-map records, phone results and keeping
+  the current panel through rotation.
+  For a career check,
+  start a team game, drive, then use `finish`. A first active match unlocks
+  Solar Flare. Equip it, start another round, and drive to see both trails.
+  A fresh Studio session resets the profile. The headless tests exercise saves
+  and reconnects against a simulated store.
 - **Bots play on.** In a play test the bots shell everything, houses included: a cottage
   you mean to test may be rubble by the time you strike it. Check what `strike` returns
   (`House`, not `Tree`), restart the play test for a fresh map, and test the first
   houses soon after it starts.
+
+## Measuring the cost of lobby art
+
+Use an isolated Studio file. In Edit mode move the Hangar, Solo and Team
+modules and their numbered pages from `StarterPlayerScripts.SloppyTanks.VoteShots`
+to `ServerStorage` for the comparison runs. Leave the six ballot photos
+alone. Restore all twelve modules for the normal runs. Record both
+`Loading: game replicated` and `Loading: joined` in the client console.
+
+Keep raw samples in local artifacts or a commit description. Before moving
+art to uploaded assets, repeat the comparison on a limited connection in a
+published test place. Separate cold and cached joins. Check when the hangar
+pictures appear as well as when its controls work. Local Studio timings
+and its join size breakdown cannot establish the download cost on a phone.
 
 ## Seeing the game
 
@@ -75,9 +123,17 @@ Rules that cost hours to learn:
   or covered. Set `settings().Rendering.QualityLevel = Enum.QualityLevel.Level21` from a
   `Client` probe before capturing. A Studio behind other windows runs its play test at
   15 fps; captures still work.
-- **Screen GUIs draw into every capture.** Battle Setup stays open until a vehicle is
-  picked and covers the field; disable the `PlayerGui`'s `LayerCollector`s from a
-  `Client` probe (and any added later) before capturing the world.
+- **Screen GUIs draw into every capture.** The opening vote covers the field.
+  Disable the `PlayerGui`'s `LayerCollector`s from a Client probe (and any added
+  later) before capturing the world. To refresh the voting photos, save clean
+  16×9 captures named `Village.png`, `Harbor.png`, `Quarry.png`, `Neighborhood.png`,
+  `Classic.png` and `Cockpit.png` in one folder. Run
+  `bun roblox/tools/pack-vote-shots.ts <folder>` and commit the six modules in
+  `src/client/VoteShots/`. The images ship with the place. Larger
+  illustrations span multiple modules to fit Studio's script size limit. To refresh
+  the hangar separately, use `bun roblox/tools/pack-vote-shots.ts <folder> Hangar Team Solo`
+  with the backdrop and two mode illustrations as PNGs of those names. The
+  mode cards and full-screen transfer views share the same two cached images.
 - **`screen_capture` gives about 1.5 frames a second** however it is called (requests in
   parallel do not help). That is enough for a pose and useless for motion: see
   [practices](practices.md#judge-motion-from-video).
@@ -115,13 +171,13 @@ The published place is 138977177082568 in experience 10782200379.
 Two routes, both described in the README's Publishing section:
 
 - `bun roblox/tools/publish-place.ts` builds with Rojo and publishes through Open Cloud. It
-  needs a key with `universe-places:write` in `~/roblox-sloppy-tanks-place-api-key.txt`,
+  needs a key with Assets read and write access for the experience in `~/roblox-sloppy-tanks-place-api-key.txt`,
   which only the owner can create. Works with the screen locked.
 - Studio's File → Publish to Roblox, driven through the desktop's accessibility tools
   (computer use, `app_menu` path `["File", "Publish to Roblox"]`). Needs the user to grant
   access to Studio and the Mac unlocked: a locked Mac blocks Studio's menus.
 
-Sync first in either case, so the place holds the checkout's scripts. Keep the experience
+Sync first when publishing from Studio. The API builds directly from the checkout. Keep the experience
 private and the place's `HttpService.HttpEnabled` off; Studio's MCP HTTP allowlist holds
 `127.0.0.1` alone (for `sync`'s file server). Never print, copy or commit an API key:
 tools read them from files in the home directory.

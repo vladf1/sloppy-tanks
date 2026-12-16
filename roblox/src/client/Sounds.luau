@@ -6,7 +6,6 @@ local ContentProvider = game:GetService("ContentProvider")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local SoundService = game:GetService("SoundService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local AudioAssets = require(Shared:WaitForChild("AudioAssets"))
@@ -21,14 +20,6 @@ local last: { [string]: number } = {}
 local VOLUME_SCALE = 2
 local MAX_PLAYING = 24
 local BUILT_IN_EXPLOSION = "rbxasset://sounds/impact_explosion_03.mp3"
-
-local effects = Instance.new("SoundGroup")
-effects.Name = "Effects"
-effects.Parent = SoundService
-
-function Sounds.setVolume(multiplier: number)
-	effects.Volume = multiplier
-end
 
 -- A Sound has no pan control. Place its point source on a semicircle in the
 -- listener's frame, inside the full-volume radius. This holds the planned pan
@@ -58,7 +49,6 @@ local function voice(name: string, id: string): Voice
 	local emitter = Instance.new("Attachment")
 	emitter.Parent = holder
 	local sound = Instance.new("Sound")
-	sound.SoundGroup = effects
 	sound.RollOffMinDistance = PAN_RADIUS * 2
 	sound.Name = name
 	sound.SoundId = id
@@ -66,7 +56,7 @@ local function voice(name: string, id: string): Voice
 	return { emitter = emitter, sound = sound }
 end
 
--- Prime one voice per sample while Battle Setup is open. Never queue stale
+-- Prime one voice per sample during loading. Never queue stale
 -- sounds during the download. Local place copies may lack access to private
 -- audio, so keep the built-in blast as a fallback there.
 local samples: { [string]: Voice } = {}
@@ -118,7 +108,7 @@ local function listenerRight(): Vector3
 	return Vector3.new(-math.cos(yaw), 0, math.sin(yaw))
 end
 
-function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?)
+function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?, pitch: number?)
 	local camera = workspace.CurrentCamera
 	-- Until the first deployment there is no tank to hear the room's battle.
 	if not name or not camera or not player.Team then
@@ -139,6 +129,7 @@ function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?)
 	end
 	chosen.emitter.Position = Vector3.new(pan, 0, -math.sqrt(1 - pan * pan)) * PAN_RADIUS
 	chosen.sound.Volume = gain * VOLUME_SCALE
+	chosen.sound.PlaybackSpeed = pitch or 1
 	chosen.sound:Play()
 end
 

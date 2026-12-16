@@ -355,7 +355,7 @@ function moduleHash(name: string): string | undefined {
   }
 }
 
-function collectMeshFiles(): MeshFile[] {
+export function collectMeshFiles(): MeshFile[] {
   let entries: string[] = [];
   try {
     entries = readdirSync(MESH_BYTES);

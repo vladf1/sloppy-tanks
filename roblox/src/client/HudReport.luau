@@ -3,11 +3,11 @@
 -- BattleReport chooses (crates/web/src/battle_report.rs): the angled banner with the mode
 -- and map, the outcome and its sentence and the score plates; the viewer's round, the
 -- feats, kills beside their tank, stat tiles with the standout lit and highlights; the boards
--- with the MVP and the viewer's row; PLAY AGAIN and BATTLE SETUP.
+-- with the MVP and the viewer's row; PLAY AGAIN and MAIN MENU.
 --
 -- The desktop layout at 1080 points (`RESULTS_WIDTH`), tighter on a short screen like
 -- the original's; Hud scales it to the screen rather than restacking it. Personal bests
--- live for the session, per mode, map and difficulty, as the original keeps them per browser.
+-- come from the server for this map and difficulty.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -22,6 +22,8 @@ local HudArt = require(script.Parent.HudArt)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudBattle = require(script.Parent.HudBattle)
 local HudKit = require(script.Parent.HudKit)
+local HudCareer = require(script.Parent.HudCareer)
+local UI = require(script.Parent.RoundUI)
 local Parts = require(script.Parent.HudSetupParts)
 
 local create = HudKit.create
@@ -58,7 +60,7 @@ local BOARD_GAP = 8
 local BUTTON_HEIGHT = 48
 local PHONE_WIDTH = 400
 local PHONE_SIDE = 20
-local PHONE_BUTTON_HEIGHT = 52
+local PHONE_BUTTON_HEIGHT = 66
 -- How often and how long the hero tile looks for a tank of the viewer's kind to show.
 local TANK_RETRY_SECONDS = 0.5
 local TANK_TRIES = 20
@@ -80,6 +82,10 @@ export type ResultRow = {
 	shots: number?,
 	hits: number?,
 	highlights: BattleReport.Stats?,
+	previous: BattleReport.Stats?,
+	earned: number?,
+	daily: number?,
+	reason: string?,
 }
 
 -- Match.luau `finish`'s RoundOver payload.
@@ -95,9 +101,6 @@ export type Result = BattleReport.MatchResult & {
 
 type Action = () -> ()
 export type Report = { frame: Frame, show: (Result, Action?, Action?) -> (), hide: () -> () }
-
--- The bests so far this session, per mode, map and difficulty.
-local bests: { [string]: BattleReport.Stats } = {}
 
 -- Pieces -------------------------------------------------------------------------------
 
@@ -831,36 +834,79 @@ end
 
 -- The report ------------------------------------------------------------------------------
 
--- The viewer's round in the report's numbers (round_recap.rs `recap_stats`).
-local function statsOf(row: ResultRow?): BattleReport.Stats
-	local stats: BattleReport.Stats = if row and row.highlights
-		then table.clone(row.highlights)
-		else {}
-	stats.kills = if row then row.kills else 0
-	stats.damage = if row then BattleReport.jsRound(row.damage) else 0
-	stats.bestLife = if row then row.bestSpree or 0 else 0
-	stats.longestLife = if row then row.longestLife or 0 else 0
-	return stats
+-- Keep the result and the next run together without scrolling on a short phone.
+local function phoneStats(
+	holder: Frame,
+	top: number,
+	stats: BattleReport.Stats,
+	improved: { [string]: boolean }
+)
+	local gap = 8
+	local width = (PHONE_WIDTH - PHONE_SIDE * 2 - 2 * gap) / 3
+	local labels = { "SURVIVED", "KOs", "DAMAGE" }
+	for i, key in { "longestLife", "kills", "damage" } do
+		local record = improved[key]
+		local x = PHONE_SIDE + (i - 1) * (width + gap)
+		local box = HudKit.rect(
+			holder,
+			x,
+			top,
+			width,
+			74,
+			if record then hex(0x263855) else hex(0x0c203d),
+			1,
+			11
+		)
+		box.Name = key
+		HudKit.stroke(
+			if record then HudKit.GOLD else HudKit.PLATE_EDGE,
+			1,
+			if record then 0.15 else 0.6
+		).Parent =
+			box
+		local color = if record then HudKit.GOLD else HudKit.TEXT_LABEL
+		local indent = if record then 16 else 0
+		if record then
+			HudArt.icon(box, "star", Vector2.new(17, 19), 15, HudKit.GOLD)
+		end
+		UI.text(box, labels[i], indent, 7, width - indent, 24, 14, color, true, true)
+		local value = stats[key] or 0
+		local words = if key == "longestLife"
+			then BattleReport.duration(value)
+			else BattleReport.thousands(value)
+		UI.text(
+			box,
+			words,
+			2,
+			29,
+			width - 4,
+			40,
+			if #words > 5 then 24 else 29,
+			HudKit.WHITE,
+			true,
+			true
+		).Name =
+			"Value"
+	end
 end
 
--- The same two actions go below both reports. On a phone each gets a full row.
+-- Side by side so the actions stay within thumb reach in either orientation.
 local function actions(
 	parent: Frame,
 	y: number,
 	phone: boolean,
 	onAgain: Action,
-	onSetup: Action
+	onMenu: Action
 ): number
 	local side = if phone then PHONE_SIDE else SIDE
 	local height = if phone then PHONE_BUTTON_HEIGHT else BUTTON_HEIGHT
 	local width = (if phone then PHONE_WIDTH else WIDTH) - side * 2
-	local setupWidth = if phone then width else (width - 10) / 3
+	local setupWidth = (width - 10) / (if phone then 2 else 3)
 	local setupLeft = side + width - setupWidth
-	local setupTop = if phone then y + height + 10 else y
 	local again = Parts.primaryButton(
 		parent,
 		Vector2.new(side, y),
-		Vector2.new(if phone then width else setupLeft - side - 10, height),
+		Vector2.new(setupLeft - side - 10, height),
 		"PLAY AGAIN",
 		nil,
 		nil,
@@ -869,18 +915,20 @@ local function actions(
 	)
 	local setup = Parts.secondaryButton(
 		parent,
-		Vector2.new(setupLeft, setupTop),
+		Vector2.new(setupLeft, y),
 		Vector2.new(setupWidth, height),
-		"BATTLE SETUP",
+		"MAIN MENU",
 		false,
 		"setup"
 	)
+	again.Name = "PlayAgain"
+	setup.Name = "MainMenu"
 	again.Activated:Connect(onAgain)
-	setup.Activated:Connect(onSetup)
-	return setupTop + height
+	setup.Activated:Connect(onMenu)
+	return y + height
 end
 
-function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Report
+function HudReport.build(parent: Instance): Report
 	-- The battle shows through, blurred and darkest at the edges (`dim_backdrop`).
 	local backdrop = create("Frame", {
 		Name = "ReportBackdrop",
@@ -912,7 +960,7 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 		backdrop.Visible = false
 	end
 
-	local function show(result: Result, onSoloAgain: Action?, onSoloSetup: Action?)
+	local function show(result: Result, onSoloAgain: Action?, onSoloMenu: Action?)
 		if content then
 			content:Destroy()
 		end
@@ -948,15 +996,9 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 
 		-- One life lasts exactly as long as the solo run. Use its simulation clock
 		-- so the pause tally, the final time and the longest-life record agree.
-		local stats = statsOf(viewer)
-		if solo and result.elapsed then
-			stats.longestLife = math.floor(result.elapsed)
-		end
-		local key = string.format("%s|%s|%s", mode, result.mapId or "", result.difficulty or "")
-		local best, improved, improvedCount = BattleReport.compareBests(bests[key], stats)
-		if viewer then
-			bests[key] = best
-		end
+		local stats = BattleReport.statsOf(viewer, if solo then result.elapsed else nil)
+		local previous = if viewer then viewer.previous else nil
+		local best, improved, improvedCount = BattleReport.compareBests(previous, stats)
 		local function again()
 			-- Only a solo run restarts here. Shared rounds start on the room clock.
 			hide()
@@ -966,10 +1008,8 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 		end
 		local function setup()
 			hide()
-			if solo and onSoloSetup then
-				onSoloSetup()
-			else
-				onSetup(team)
+			if solo and onSoloMenu then
+				onSoloMenu()
 			end
 		end
 		local function present(width: number, height: number)
@@ -979,19 +1019,60 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 			frame.Visible = true
 		end
 		if solo and Controls.phone(screen) then
-			-- phone_results shows the outcome and the two actions alone.
-			local bannerBottom = 72
+			local width = PHONE_WIDTH - 2 * PHONE_SIDE
+			local bannerBottom = 82
 			banner(holder, PHONE_WIDTH, bannerBottom, outcome, light, early)
-			HudKit.label({
-				Position = UDim2.fromOffset(PHONE_SIDE, 18),
-				Size = UDim2.fromOffset(PHONE_WIDTH - 2 * PHONE_SIDE, 38),
-				FontFace = HudKit.DISPLAY,
-				TextSize = 40,
-				TextColor3 = titleColor(outcome, team),
-				Text = title,
-				Parent = holder,
-			})
-			present(PHONE_WIDTH, actions(holder, bannerBottom + 16, true, again, setup) + 18)
+			local location = string.upper(result.mapName or "Solo Assault")
+			if result.difficulty then
+				location ..= "   ·   " .. string.upper(result.difficulty)
+			end
+			UI.text(holder, location, PHONE_SIDE, 8, width, 22, 14, HudKit.WHITE, true, true).Name =
+				"Arena"
+			UI.text(
+				holder,
+				title,
+				PHONE_SIDE,
+				28,
+				width,
+				46,
+				35,
+				titleColor(outcome, team),
+				true,
+				true
+			).Name =
+				"Outcome"
+			phoneStats(holder, bannerBottom + 12, stats, improved)
+			local careerTop = bannerBottom + 98
+			if improvedCount > 0 then
+				local record = BattleReport.note(improvedCount, "", "")
+				UI.text(
+					holder,
+					record or "",
+					PHONE_SIDE,
+					careerTop - 6,
+					width,
+					26,
+					16,
+					HudKit.GOLD,
+					true,
+					true
+				).Name =
+					"Records"
+				careerTop += 26
+			end
+			HudCareer.result(
+				holder,
+				PHONE_SIDE,
+				careerTop,
+				width,
+				if viewer then viewer.earned or 0 else 0,
+				if viewer then viewer.reason else nil,
+				if viewer then viewer.daily else nil
+			)
+			present(
+				PHONE_WIDTH,
+				actions(holder, careerTop + HudCareer.RESULT_HEIGHT, true, again, setup) + 16
+			)
 			return
 		end
 		local shots = if viewer then viewer.shots or 0 else 0
@@ -1136,7 +1217,15 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 			tiles = BattleReport.tiles(stats, best, improved, shots, hits),
 			feats = BattleReport.feats(stats, shots, hits),
 			details = BattleReport.details(stats, improved),
-			progress = BattleReport.progress(stats.kills, best.kills, improved.kills == true),
+			progress = if previous
+				then BattleReport.progress(stats.kills, best.kills, improved.kills == true)
+				else {
+					text = if not viewer or (viewer.earned or 0) == 0
+						then "UNRANKED RUN"
+						else "ROUND KOs",
+					record = false,
+					meter = nil,
+				},
 			noteRecord = noteRecord,
 			noteText = noteText,
 			compact = compact,
@@ -1156,8 +1245,20 @@ function HudReport.build(parent: Instance, onSetup: (team: number) -> ()): Repor
 				)
 			)
 
-		-- PLAY AGAIN and BATTLE SETUP.
+		-- PLAY AGAIN and MAIN MENU.
 		local y = bodyTop + body + (if compact then 14 else 22)
+		if solo and viewer then
+			HudCareer.result(
+				holder,
+				SIDE,
+				y,
+				width,
+				viewer.earned or 0,
+				viewer.reason,
+				viewer.daily
+			)
+			y += HudCareer.RESULT_HEIGHT
+		end
 		present(WIDTH, actions(holder, y, false, again, setup) + (if compact then 18 else 24))
 	end
 

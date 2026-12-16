@@ -13,6 +13,16 @@ local M = Config.M
 
 local BotRules = {}
 
+-- Extra reaction time and aim spread only against new Team Battle drivers.
+-- Career points advance with participation, even on a loss.
+local STARTER_MARGIN = 0.25
+function BotRules.starterScale(solo: boolean, points: number?): number
+	if solo or points == nil then
+		return 1
+	end
+	return 1 + STARTER_MARGIN * math.clamp(1 - points / Config.StarterPoints, 0, 1)
+end
+
 export type Profile = {
 	chassis: string, -- the vehicle the role drives
 	range: number, -- metres it keeps from its target while fighting
@@ -152,9 +162,19 @@ function BotRules.ordinal(team: number, slot: number, humans: { number }): numbe
 	return count
 end
 
--- The difficulty's tuning: Battle Setup's choice, Normal for an unknown one.
+-- Roblox gives players more time to react and a wider margin to dodge.
+-- Keep the exported profiles, mobility, damage and reload cadence intact.
+local EASING = 1.15
+local difficulties = {}
+for id, base in Config.Difficulty do
+	local tuning = table.clone(base)
+	tuning.reaction *= EASING
+	tuning.aimError *= EASING
+	difficulties[id] = tuning
+end
+
 function BotRules.tuning(difficulty: string): { [string]: number }
-	return Config.Difficulty[difficulty] or Config.Difficulty.Normal
+	return difficulties[difficulty] or difficulties.Normal
 end
 
 -- The ammunition a bot loads when it sees its target (`preferred_ammo`): its favourite

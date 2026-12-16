@@ -103,6 +103,21 @@ function WreckFire.hunterTumble(seed: number, id: number, deaths: number)
 	return motion.height, motion.pitch * direction, motion.roll * direction, motion.yaw * direction
 end
 
+-- Roblox breakups: most hulls still land on their tracks. One in six
+-- jumps and twists, one in six rolls around its own long axis. Choose
+-- separately from burnout and from the bot decision stream.
+function WreckFire.hullTumble(seed: number, id: number, deaths: number): (number?, Vector3?)
+	local hash = WreckFire.destructionHash(bit32.bxor(seed, 0xa3847651), id, deaths)
+	local style = hash % 6
+	local direction = if bit32.band(hash, 8) == 0 then 1 else -1
+	if style == 0 then
+		return 2.25, Vector3.new(0.9, 4.8, 0.65) * direction
+	elseif style == 1 then
+		return 3.0, Vector3.new(0.45, 1.1, 6.4) * direction
+	end
+	return nil, nil
+end
+
 -- Whether this death is a quiet burnout rather than a violent breakup (`tank_burnout`):
 -- one in five.
 function WreckFire.burnout(seed: number, id: number, deaths: number): boolean

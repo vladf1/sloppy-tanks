@@ -1,10 +1,12 @@
 --!strict
 -- Solo Assault has one life, private map choices and a real pause. One fresh
 -- reserved server per player keeps all of that out of live team matches.
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TeleportService = game:GetService("TeleportService")
-local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Plan = require(Shared.DeploymentPlan)
 local Net = require(Shared.Net)
@@ -36,10 +38,14 @@ local function transfer(player: Player, plan: Plan.Plan, reserve: boolean)
 	end
 	lastRequest[player] = now
 	local options = Instance.new("TeleportOptions")
-	options.ShouldReserveServer = reserve
 	options:SetTeleportData({ sloppyTanks = plan })
 	transferring[player] = options
 	local ok = pcall(function()
+		-- A new ID starts a private run. Replays stay in that instance and
+		-- returning to Team Battle uses normal matchmaking with no ID set.
+		if reserve then
+			options.ReservedServerId = HttpService:GenerateGUID(false)
+		end
 		TeleportService:TeleportAsync(game.PlaceId, { player }, options)
 	end)
 	if not ok and transferring[player] == options then
@@ -61,6 +67,12 @@ Players.PlayerRemoving:Connect(function(player)
 end)
 
 local function deploy(player: Player, plan: Plan.Plan)
+	-- A local Studio file plays Solo in this very server. Never swap its
+	-- roster or arena out from under the unfinished opening build.
+	if localFile and plan.solo and not ReplicatedStorage:GetAttribute("WorldReady") then
+		fail(player, "The arena is still loading. Try again shortly.")
+		return
+	end
 	local route = Plan.route(plan.solo, reserved, localFile, #Players:GetPlayers())
 	if route == "busy" or (Config.SoloActive and Match.phase() == "playing") then
 		fail(player, "Solo needs a private room.")
@@ -72,19 +84,41 @@ local function deploy(player: Player, plan: Plan.Plan)
 				player,
 				plan.vehicle,
 				plan.mapId :: string,
-				plan.difficulty :: string
+				plan.difficulty :: string,
+				plan.camera :: string
 			)
 			preparing[player] = { plan = plan, round = round }
-			status:FireClient(player, "preparing", round)
+			status:FireClient(player, "preparing", round, plan)
 			return
 		else
 			if Config.SoloActive then
 				Match.restoreTeam()
 			end
-			Match.chooseVehicle(player, plan.vehicle)
+			Match.join(player)
+			plan.vehicle = "Balanced"
 		end
 		status:FireClient(player, "started", plan)
 	end
+end
+
+local function soloPlan(player: Player): Plan.Plan?
+	local join = player:GetJoinData()
+	local data = join.TeleportData
+	local plan = if join.SourcePlaceId == game.PlaceId and type(data) == "table"
+		then Plan.read(data.sloppyTanks)
+		else nil
+	return if plan and plan.solo then plan else nil
+end
+
+-- A reserved room has exactly one intended arrival. Only use the map hint
+-- here. Deployment still validates the arriving player's plan independently.
+function Deployment.openingMap(): string?
+	if not reserved then
+		return nil
+	end
+	local player = Players:GetPlayers()[1] or Players.PlayerAdded:Wait()
+	local plan = soloPlan(player)
+	return if plan then plan.mapId else nil
 end
 
 function Deployment.request(player: Player, command: any)
@@ -102,32 +136,24 @@ function Deployment.request(player: Player, command: any)
 		return
 	elseif command.kind == "readySolo" then
 		return
-	elseif command.kind == "setup" then
-		if localFile and Config.SoloActive and Match.phase() == "over" then
-			Match.restoreTeam()
-		end
-		return
 	end
 	if command.kind == "arrival" then
 		if arrived[player] or Tanks.ofPlayer(player) then
 			return
 		end
 		arrived[player] = true
-		if localFile then
-			return
-		end
-		local join = player:GetJoinData()
-		local data = join.TeleportData
-		if join.SourcePlaceId == game.PlaceId and type(data) == "table" then
-			local plan = Plan.read(data.sloppyTanks)
-			if plan and plan.solo == reserved then
+		if reserved then
+			local plan = soloPlan(player)
+			if plan then
 				deploy(player, plan)
+				return
 			end
 		end
+		deploy(player, { solo = false, vehicle = "Balanced" })
 		return
 	end
 	local plan = Plan.read(command)
-	if not plan or (Tanks.ofPlayer(player) and not Config.SoloActive) then
+	if not plan or not arrived[player] or (not plan.solo and not Config.SoloActive) then
 		fail(player, FAILED)
 		return
 	end

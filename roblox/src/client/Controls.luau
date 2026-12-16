@@ -6,8 +6,8 @@
 --
 -- Keyboard and mouse: WASD / arrows steer, the mouse aims, hold Space or left click to fire, right
 -- click or F drops a mine, 1-5 pick ammunition, Q / E / the wheel cycle it, Shift + wheel
--- zooms, V toggles first person. Gamepad: left stick drives, right stick aims, R2 fires,
--- L2 mines, L1 / R1 cycle, Y toggles first person. Touch (unless Settings turns it off):
+-- zooms. Gamepad: left stick drives, right stick aims, R2 fires,
+-- L2 mines, L1 / R1 cycle. Touch (unless Settings turns it off):
 -- the corner sticks drive and aim. A finger on the field aims and fires directly.
 --
 -- In first person (FirstPerson.luau) the drive turns with the view, the locked mouse's
@@ -32,13 +32,11 @@ local FirstPerson = require(script.Parent.FirstPerson)
 local Controls = {}
 Controls.onCommand = nil :: ((any) -> ())?
 Controls.onZoom = nil :: ((number) -> ())?
-Controls.onToggleView = nil :: (() -> ())?
 -- Unshaken overhead pose, even during a flight to or from the turret.
 Controls.overheadView = nil :: CFrame?
 Controls.drive = nil :: TouchInput.Finger?
 Controls.fire = nil :: TouchInput.Finger?
 Controls.path = nil :: TouchAim.Path?
-Controls.learned = false
 local layout: TouchInput.Layout? = nil
 local shot: TouchInput.Shot? = nil
 local fireTouch: InputObject? = nil
@@ -193,12 +191,10 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			if not fireTouch then
 				fireTouch = input
 				Controls.fire = TouchInput.begin(area.fire, position, os.clock())
-				Controls.learned = true
 			end
 		elseif not aimTouch then
 			aimTouch = input
 			aimTouchX = input.Position.X
-			Controls.learned = true
 		end
 		return
 	end
@@ -226,10 +222,6 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			command({ kind = "mine" })
 		elseif input.KeyCode == Enum.KeyCode.ButtonR2 then
 			PlayerInput.fire(buttons, "gamepad", true)
-		elseif input.KeyCode == Enum.KeyCode.V or input.KeyCode == Enum.KeyCode.ButtonY then
-			if Controls.onToggleView then
-				Controls.onToggleView()
-			end
 		end
 	end
 end)
@@ -302,7 +294,7 @@ local function groundPoint(camera: Camera, screen: Vector2): Vector3?
 	return PlayerInput.ground(Controls.overheadView or camera.CFrame, camera.ViewportSize, screen)
 end
 
-export type Reading = { move: Vector2, aim: number?, firing: boolean }
+export type Reading = { move: Vector2, aim: number?, firing: boolean, manualFire: boolean }
 
 function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local stick = gamepadMove
@@ -314,6 +306,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local aim: number? = nil
 	local hull = tank and tank.PrimaryPart
 	local trigger, knob = TouchInput.fire(Controls.fire, shot, os.clock(), FirstPerson.enabled)
+	local manualFire = PlayerInput.takeFire(buttons) or aimTouch ~= nil or trigger
 	local touchAims = layout and not mouseLast and not gamepadAim and not FirstPerson.enabled
 	if tank and hull and touchAims then
 		local pointer: number? = nil
@@ -359,7 +352,8 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	return {
 		move = move,
 		aim = aim,
-		firing = PlayerInput.takeFire(buttons) or aimTouch ~= nil or trigger,
+		firing = manualFire or trigger,
+		manualFire = manualFire,
 	}
 end
 
@@ -386,7 +380,7 @@ function Controls.touchEnabled(): boolean
 		return false
 	end
 	-- A phone can have a hardware keyboard (including the Studio emulator).
-	-- Show its setup before the first tap so the tapped card cannot move.
+	-- Use the touch layout before the first tap so the tapped card cannot move.
 	local camera = workspace.CurrentCamera
 	return usingTouch
 		or (

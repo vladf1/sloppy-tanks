@@ -14,6 +14,7 @@ local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
 local PerfTier = require(Shared.PerfTier)
 local TankModel = require(Shared.TankModel)
+local TankStyle = require(script.Parent.TankStyle)
 
 local Camera = require(script.Parent.Camera)
 local Controls = require(script.Parent.Controls)
@@ -77,18 +78,6 @@ Controls.onCommand = function(command)
 	end
 end
 
--- V, the gamepad's Y or the toolbar's eye: enter or leave first person, only during a
--- battle with no menu over it (game.rs and net_game.rs `toggle_first_person`). Entering
--- looks where the turret aims.
-local function toggleView()
-	local match = ReplicatedStorage:FindFirstChild("Match")
-	local playing = match == nil or match:GetAttribute("Phase") == "playing"
-	if playing and not Hud.menuOpen() then
-		FirstPerson.toggle(lastAim)
-	end
-end
-Controls.onToggleView = toggleView
-Hud.onToggleView = toggleView
 Camera.menuOpen = Hud.menuOpen
 
 -- No character, so none of the character's default UI either. The player list would
@@ -113,6 +102,7 @@ HudNerds.init()
 Effects.init()
 Camera.init()
 WorldHud.init()
+TankStyle.init()
 
 RunService.Heartbeat:Connect(function(dt: number)
 	local updateStarted = os.clock()
@@ -133,7 +123,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 	local model = own
 	local hull = model and model.PrimaryPart
 	local playing = ReplicatedStorage:FindFirstChild("Match") :: any
-	-- Behind a menu (Battle Setup, the battle sheet, Settings, Roblox's own) the tank
+	-- Behind a menu (the vote, the battle sheet, Settings, Roblox's own) the tank
 	-- neither drives, fires nor turns its turret, and input held as the menu opened is
 	-- dropped: its key-up may go to the menu, which would leave it held for good.
 	-- Clear again on respawn so a button pressed during the wait
@@ -175,7 +165,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 			sendInput(firing, drive)
 		end
 	end
-	Hud.update(own, dt)
+	Hud.update(own, dt, if live then controls else nil)
 	HudNerds.recordUpdate(os.clock() - updateStarted)
 end)
 

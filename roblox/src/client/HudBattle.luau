@@ -5,7 +5,7 @@
 -- stands, BATTLE and CONTROLS tabs over a 3 × 2 grid of facts or the controls card, and
 -- END BATTLE, RESUME and SETTINGS.
 --
--- Shared battles keep running under IN BATTLE. A private Solo Assault waits while
+-- Shared battles keep running under BATTLE LIVE. A private Solo Assault waits while
 -- PAUSED, including visits to Settings, and END BATTLE takes it to the report.
 
 local Players = game:GetService("Players")
@@ -75,12 +75,12 @@ local REFRESH_SECONDS = 0.25
 local CONTROL_LINES = {
 	{ "Drive", { "W", "A", "S", "D" }, "" },
 	{ "Aim", { "Mouse" }, "" },
-	{ "Fire", { "Left click" }, "hold" },
+	{ "Fire", { "Left click", "Space" }, "hold" },
 	{ "Drop mine", { "Right click", "F" }, "" },
 	{ "Ammo", { "Q", "E", "1–5" }, "" },
 	{ "Zoom", { "Shift", "Wheel" }, "" },
-	{ "First person", { "V" }, "turret follows mouse" },
-	{ "Battle sheet", { "P" }, "" },
+	{ "Change tank", { "T" }, "team only" },
+	{ "Battle menu", { "P" }, "" },
 }
 local TOUCH_LINES = {
 	{ "Drive", { "Left stick" }, "" },
@@ -88,13 +88,13 @@ local TOUCH_LINES = {
 	{ "Drop mine", { "Mine button" }, "" },
 	{ "Ammo", { "Tap a round" }, "" },
 	{ "Zoom", { "−", "+" }, "" },
-	{ "First person", { "Eye button" }, "stick sideways turns" },
+	{ "Cockpit", { "Left stick" }, "sideways turns" },
 }
 local TIP = "Crates refill special ammo. Standard shells never run out."
 
 export type Actions = {
 	pause: ((boolean) -> ())?,
-	-- END BATTLE: the solo report or a shared battle's setup.
+	-- END BATTLE: the solo report or the shared battle’s tank picker.
 	endBattle: () -> (),
 	-- SETTINGS: opens Settings and calls `onClosed` when it closes.
 	settings: (onClosed: () -> ()) -> (),
@@ -236,7 +236,7 @@ type Report = {
 }
 
 -- The sheet's words for the round now (`pause_report`).
-local function report(match: Instance): Report
+local function report(match: Instance, compact: boolean): Report
 	local solo = match:GetAttribute("Solo") == true
 	local own = ownTank()
 	local list = tallies(match)
@@ -254,7 +254,7 @@ local function report(match: Instance): Report
 	local timeLeft = match:GetAttribute("TimeLeft") or 0
 	local clock = if phase ~= "playing"
 		then "Round over"
-		elseif overtime then "Overtime · next kill wins"
+		elseif overtime then if compact then "Overtime" else "Overtime · next kill wins"
 		else duration(timeLeft) .. " left"
 	local difficulty = Catalog.difficulty(match:GetAttribute("Difficulty") or "")
 	local vehicleId = own and own:GetAttribute("Vehicle")
@@ -508,7 +508,7 @@ local function factGrid(
 		local value = HudKit.label({
 			AnchorPoint = Vector2.new(0.5, 0),
 			Position = UDim2.fromOffset(cellWidth / 2, top + 14.4 + 7),
-			Size = UDim2.fromOffset(cellWidth - 2 * side, 28),
+			Size = UDim2.fromOffset(cellWidth - 2 * side, 40),
 			FontFace = HudKit.DISPLAY,
 			TextSize = 28,
 			TextColor3 = HudKit.WHITE,
@@ -517,7 +517,7 @@ local function factGrid(
 		})
 		local note, setNote = Parts.letters(cell, HudKit.BOLD, 12, hex(0xa9c6dc), 1, 14.4)
 		note.AnchorPoint = Vector2.new(0.5, 0)
-		note.Position = UDim2.fromOffset(cellWidth / 2, top + 14.4 + 7 + 28 + 4)
+		note.Position = UDim2.fromOffset(cellWidth / 2, top + 14.4 + 7 + 40 + 3)
 		cells[index] = { caption = changes(setCaption), value = value, note = changes(setNote) }
 	end
 	return cells
@@ -526,8 +526,9 @@ end
 -- The controls card (`controls_card`, two columns): each action, its keys and a note
 -- over a faint hairline, then the TIP chip and its line. Measures the keys, so it yields.
 local function controlsCard(parent: Instance, origin: Vector2, width: number, touch: boolean)
-	local columns = 2
-	local line = 40
+	local narrow = width < PHONE_WIDTH
+	local columns = if narrow then 1 else 2
+	local line = if narrow then (if touch then 26 else 20) else 40
 	local padX, padY = 18, 10
 	local gap = 26
 	local columnWidth = (width - 2 * padX - gap * (columns - 1)) / columns
@@ -552,7 +553,14 @@ local function controlsCard(parent: Instance, origin: Vector2, width: number, to
 		local x = left + 106
 		for _, key in entry[2] do
 			local keyWidth = math.max(24, Parts.textWidth(key, HudKit.BOLD, 12) + 16)
-			HudKit.keyCap(well, Vector2.new(x + keyWidth / 2, y), key, 12, keyWidth)
+			HudKit.keyCap(
+				well,
+				Vector2.new(x + keyWidth / 2, y),
+				key,
+				12,
+				keyWidth,
+				if narrow then line - 4 else nil
+			)
 			x += keyWidth + 4
 		end
 		if entry[3] ~= "" then
@@ -593,7 +601,7 @@ local function controlsCard(parent: Instance, origin: Vector2, width: number, to
 		TextSize = 12.5,
 		TextColor3 = hex(0xc4dbee),
 		TextXAlignment = Enum.TextXAlignment.Left,
-		Text = TIP,
+		Text = if narrow then "Crates refill ammo. Standard is unlimited." else TIP,
 		Parent = well,
 	})
 	return well
@@ -752,6 +760,8 @@ local function buildSheet(
 	local side = if phone then PHONE_PADDING else PADDING[1]
 	local top = if phone then PHONE_PADDING else PADDING[2]
 	local bottom = if phone then PHONE_PADDING else PADDING[3]
+	local teamPhone = phone and not solo
+	local hasTabs = not phone or teamPhone
 	local outerWidth = if phone then PHONE_WIDTH else WIDTH
 	local width = outerWidth - 2 * side
 	local holder = create(
@@ -777,13 +787,14 @@ local function buildSheet(
 		TextColor3 = HudKit.WHITE,
 		TextXAlignment = if phone then Enum.TextXAlignment.Center else Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,
-		Text = if solo then "PAUSED" else "IN BATTLE",
+		Text = if solo then "PAUSED" else "BATTLE LIVE",
 		Parent = content,
 	})
-	local platesAt = Vector2.new(side + width, titleTop + 26)
+	local platesAt =
+		Vector2.new(side + width, titleTop + (if teamPhone then TITLE_LINE + 36 else 26))
 	local plates: Frame? = nil
 	local platesKey = ""
-	y = titleTop + TITLE_LINE
+	y = titleTop + TITLE_LINE + (if teamPhone then PLATE_HEIGHT + 6 else 0)
 
 	-- The standing (`.dialog-standing`): an 8 point dot, glowing ahead or behind, and the
 	-- line beside it.
@@ -803,7 +814,10 @@ local function buildSheet(
 	local standingLine = HudKit.label({
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.fromOffset(if solo then side else side + 17, lineY),
-		Size = UDim2.fromOffset(if solo then width else width - 17 - 300, 20),
+		Size = UDim2.fromOffset(
+			if solo then width elseif phone then width - 17 else width - 17 - 300,
+			20
+		),
 		FontFace = HudKit.REGULAR,
 		TextSize = if solo then 14 else 15,
 		TextColor3 = if solo then hex(0xc4dbee) else hex(0xd5e3f0),
@@ -811,10 +825,10 @@ local function buildSheet(
 		Parent = content,
 	})
 	local shownTone = ""
-	y += if phone then 30 else 30 + 18
+	y += if phone and solo then 30 else 30 + 18
 
 	-- BATTLE and CONTROLS over panes of one height, so switching never moves the buttons.
-	local paneTop = if phone then y else y + TAB_HEIGHT + 14
+	local paneTop = if hasTabs then y + TAB_HEIGHT + 14 else y
 	local battlePane = create(
 		"Frame",
 		{ BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = content }
@@ -839,14 +853,14 @@ local function buildSheet(
 	local touchCard: boolean? = nil
 	local function showControls()
 		local touch = Controls.touchEnabled()
-		if phone or touch == touchCard then
+		if not hasTabs or touch == touchCard then
 			return
 		end
 		touchCard = touch
 		controlsPane:ClearAllChildren()
 		task.spawn(controlsCard, controlsPane, Vector2.new(side, paneTop), width, touch)
 	end
-	if not phone then
+	if hasTabs then
 		local chooseTab: (number) -> () = function(_index: number) end
 		chooseTab = tabs(
 			content,
@@ -872,9 +886,9 @@ local function buildSheet(
 		content,
 		Vector2.new(side, y),
 		Vector2.new(END_WIDTH, buttonHeight),
-		"END BATTLE",
-		true,
-		"end"
+		if solo then "END BATTLE" else "NEXT TANK",
+		solo,
+		if solo then "end" else "setup"
 	)
 	HudKit.rect(
 		content,
@@ -900,10 +914,10 @@ local function buildSheet(
 		content,
 		Vector2.new(resumeLeft, y),
 		Vector2.new(resumeWidth, buttonHeight),
-		"RESUME",
+		if solo then "RESUME" else "BACK TO BATTLE",
 		nil,
-		nil,
-		nil,
+		if teamPhone then 13 else nil,
+		if teamPhone then 0.5 else nil,
 		"resume"
 	)
 	local height = y + buttonHeight + bottom + (if phone then buttonHeight + ACTION_GAP else 0)
@@ -916,13 +930,15 @@ local function buildSheet(
 		CLOSE_SIZE
 	)
 
+	resume.Name = if solo then "Resume" else "BackToBattle"
+	endButton.Name = if solo then "EndBattle" else "NextTank"
 	close.Activated:Connect(resumeBattle)
 	resume.Activated:Connect(resumeBattle)
 	endButton.Activated:Connect(endBattle)
 	settingsButton.Activated:Connect(settings)
 
 	local function refresh(match: Instance)
-		local now = report(match)
+		local now = report(match, teamPhone)
 		setEyebrow(now.eyebrow)
 		local key = string.format("%d:%d:%d", now.scores[1], now.scores[2], now.team)
 		if kills and survived then
@@ -931,6 +947,12 @@ local function buildSheet(
 		elseif key ~= platesKey then
 			platesKey = key
 			local fresh = scorePlates(content, platesAt, now.scores, now.team)
+			if teamPhone then
+				fresh.Position = UDim2.fromOffset(
+					(outerWidth - fresh.Size.X.Offset) / 2,
+					fresh.Position.Y.Offset
+				)
+			end
 			if plates then
 				plates:Destroy()
 			end
@@ -949,8 +971,16 @@ local function buildSheet(
 		for index, fact in now.facts do
 			local cell = cells[index]
 			cell.caption(string.upper(fact.label))
-			HudKit.setTextSize(cell.value, if phone then 26 elseif #fact.value > 14 then 20 else 28)
-			cell.value.Text = fact.value
+			local text = fact.value
+			HudKit.setTextSize(
+				cell.value,
+				if teamPhone
+					then (if #text > 9 then 18 else 22)
+					elseif phone then 26
+					elseif #text > 14 then 20
+					else 28
+			)
+			cell.value.Text = text
 			cell.note(string.upper(fact.note))
 		end
 	end
@@ -999,7 +1029,10 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 			(room.Y - 2 * margin) / size.Y.Offset
 		)
 	end
-	(parent :: GuiObject):GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+	local function phoneLayout(solo: boolean): boolean
+		local room = (parent :: GuiObject).AbsoluteSize
+		return if solo then Controls.phone(room) else room.X < room.Y and room.X < WIDTH
+	end
 
 	local opened = 0
 	local paused = false
@@ -1026,7 +1059,7 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 	local function open()
 		local match = ReplicatedStorage:WaitForChild("Match", math.huge)
 		local solo = match:GetAttribute("Solo") == true
-		local phone = solo and Controls.phone((parent :: GuiObject).AbsoluteSize)
+		local phone = phoneLayout(solo)
 		if solo and not paused and actions.pause then
 			paused = true
 			actions.pause(true)
@@ -1057,6 +1090,14 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 			end
 		end)
 	end
+	(parent :: GuiObject):GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		local current = sheet
+		if frame.Visible and current and phoneLayout(current.solo) ~= current.phone then
+			open()
+		else
+			fit()
+		end
+	end)
 	return {
 		frame = frame,
 		open = open,
