@@ -161,9 +161,7 @@ Pick the build for what you are checking. While iterating on how something looks
 behaves (layout, text, a menu, a shader's colours), build only what you will open, as
 fast as it builds: `bun run wasm:fast` (`--fast` works with every `build-wasm.mjs`
 mode), then `DEPLOY_BASE=/ bun x vite build --outDir <dir>` with the default config,
-and lint the other graphics backend with clippy rather than building it. After a shell
-edit that took about 4 s against 52 for release, for a binary 70% larger that renders a
-little slower. Timing, frame rates, Wasm size and anything published use the optimized
+and lint the other graphics backend with clippy rather than building it. Timing, frame rates, Wasm size and anything published use the optimized
 release build (`bun run wasm`, `wasm:all`, `build:dev`), which every deploy and CI
 build already is. Keep
 `--workspace --exclude sloppy-desktop` on focused cargo commands, as `test:rust` and `rust:clippy` have it: `-p sloppy-core` alone, or the
@@ -614,7 +612,7 @@ offline.
   build and, after the site deploy, adds main's to production's file, and the Apps
   workflow adds each TestFlight build's to app-store's. Production then needs
   `bun run server:update` only where auto-update is off (it is on by default;
-  `server:status` shows it); ask before running it.
+  `server:status` shows it).
   `bun run server:deploy` from `main` is the SSH fallback when CI or the
   registry cannot serve. Never run `server:auto-update`, `server:rollback` or
   `server:update` for production without being asked. The dev server only changes

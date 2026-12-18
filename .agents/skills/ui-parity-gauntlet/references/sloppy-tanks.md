@@ -73,10 +73,7 @@ critic's result separately as `verdict.json` or `review.md` with the source hash
 specific accepted differences. Never edit a fingerprint to bypass a mismatch.
 
 The harness needs Metal GPU access and installed Chrome; Chrome stays headless.
-If the sandbox denies GPU/browser startup, request the appropriate execution
-permission. If a managed worktree is outside the writable roots, use its returned
-absolute path and normal approved file operations; do not edit the primary checkout
-as a fallback. A task-specific `CARGO_TARGET_DIR` can reuse an existing build cache
+A task-specific `CARGO_TARGET_DIR` can reuse an existing build cache
 when appropriate, without changing repository Cargo config.
 
 Use CI’s default profiles for final checks so egui’s debug assertions run; the
