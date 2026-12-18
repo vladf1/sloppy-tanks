@@ -16,8 +16,8 @@ git worktree add --detach artifacts/performance/web-shell/baseline-main 90423be0
 
 `--reference-dist <dist>` selects another copy of that build and `--reference <url>`
 another served page, when the user selects one. Production
-(`https://sloppytanks.com/`) serves the egui shell since PR 125 and is no
-reference: the capture instruments DOM UI classes that page no longer has.
+(`https://sloppytanks.com/`) serves the egui shell and is not a reference: the
+capture instruments DOM UI classes that page does not have.
 
 ## Find the existing harness
 
