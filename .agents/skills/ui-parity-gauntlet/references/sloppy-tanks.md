@@ -16,8 +16,8 @@ git worktree add --detach artifacts/performance/web-shell/baseline-main 90423be0
 
 `--reference-dist <dist>` selects another copy of that build and `--reference <url>`
 another served page, when the user selects one. Production
-(`https://sloppytanks.com/`) serves the egui shell since PR 125 and is no
-reference: the capture instruments DOM UI classes that page no longer has.
+(`https://sloppytanks.com/`) serves the egui shell and is not a reference: the
+capture instruments DOM UI classes that page does not have.
 
 ## Find the existing harness
 
@@ -73,10 +73,7 @@ critic's result separately as `verdict.json` or `review.md` with the source hash
 specific accepted differences. Never edit a fingerprint to bypass a mismatch.
 
 The harness needs Metal GPU access and installed Chrome; Chrome stays headless.
-If the sandbox denies GPU/browser startup, request the appropriate execution
-permission. If a managed worktree is outside the writable roots, use its returned
-absolute path and normal approved file operations; do not edit the primary checkout
-as a fallback. A task-specific `CARGO_TARGET_DIR` can reuse an existing build cache
+A task-specific `CARGO_TARGET_DIR` can reuse an existing build cache
 when appropriate, without changing repository Cargo config.
 
 Use CI’s default profiles for final checks so egui’s debug assertions run; the
