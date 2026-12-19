@@ -22,6 +22,29 @@ const LEAD_SLACK: f64 = 3.0;
 /// The most legs a path draws: ricochet shells bounce three times.
 pub const MAX_LEGS: usize = 4;
 
+/// What touch aims this frame: the turret's angle and the enemy the fire stick tracks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchAim {
+    pub angle: f64,
+    pub target: Option<u32>,
+}
+
+impl TouchAim {
+    /// Trace from this pass's hull position and return the enemy on the line.
+    /// Input and drawing reuse the same storage, but the drawn hull is interpolated
+    /// and the scene can change between the two traces.
+    pub fn trace<'a>(
+        self,
+        state: &'a RenderState,
+        viewer: &RenderTank,
+        from: (f64, f64),
+        legs: &mut Vec<Leg>,
+    ) -> Option<&'a RenderTank> {
+        trace(state, viewer, from, self.angle, legs);
+        on_target(state, viewer, legs, self.target)
+    }
+}
+
 /// What ends a leg of the path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -358,6 +381,36 @@ mod tests {
             &mut legs,
         );
         legs
+    }
+
+    #[test]
+    fn touch_retraces_the_drawn_hull_and_the_next_shot_in_the_same_buffer() {
+        let mut state = scene(
+            vec![tank(1, Team::Blue, 0.0, 0.0), tank(2, Team::Red, 0.0, 12.0)],
+            vec![],
+        );
+        let aim = TouchAim {
+            angle: 0.0,
+            target: None,
+        };
+        let mut legs = Vec::with_capacity(MAX_LEGS);
+        let buffer = legs.as_ptr();
+        let viewer = state.viewer().unwrap();
+        let hit = aim.trace(&state, viewer, (0.0, 0.0), &mut legs);
+        assert_eq!(hit.map(|tank| tank.id), Some(2));
+        // The drawn hull is off the firing lane. Its marks must start there.
+        assert!(aim.trace(&state, viewer, (5.0, 0.0), &mut legs).is_none());
+        assert_eq!(legs.len(), 1);
+        assert_eq!(legs[0].start.0, 5.0);
+        assert_eq!(legs[0].stop, Stop::Range);
+        state.covers.push(wall(0.0, 6.0, 6.0, 1.0));
+        assert!(
+            aim.trace(&state, state.viewer().unwrap(), (0.0, 0.0), &mut legs)
+                .is_none()
+        );
+        assert_eq!(legs.len(), 1);
+        assert_eq!(legs[0].stop, Stop::Cover);
+        assert_eq!(legs.as_ptr(), buffer);
     }
 
     #[test]

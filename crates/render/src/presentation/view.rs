@@ -2471,6 +2471,16 @@ impl Presentation {
 
     // -------------------------------------------------------------- frame
 
+    /// Whether a shell along the touch aim line from the current hull would
+    /// hit or lead an enemy, so the gun can fire as it reloads.
+    pub fn touch_fires(&mut self, state: &RenderState, from: (f64, f64)) -> bool {
+        let (Some(aim), Some(viewer)) = (self.touch_aim, state.viewer()) else {
+            return false;
+        };
+        aim.trace(state, viewer, from, &mut self.aim_line.path)
+            .is_some()
+    }
+
     /// Synchronize entity visuals, then draw. `alpha` blends the previous and
     /// current physics poses; `dt` is the frame time.
     pub fn render(

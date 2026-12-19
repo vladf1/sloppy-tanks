@@ -105,6 +105,12 @@ fn sign(value: f32) -> i8 {
 }
 
 impl InputFrame {
+    /// CANCEL holds back a shot from the hot aim line. An explicit trigger
+    /// still fires, and neither case needs another trace of the shell path.
+    pub fn fire_with_assist(&self, on_target: impl FnOnce() -> bool) -> bool {
+        self.fire || (!self.aim_mode.cancelled() && on_target())
+    }
+
     /// Read a packed frame; missing slots read as 0 and non-finite values as 0.
     pub fn from_slice(data: &[f32]) -> Self {
         let get = |index: usize| {
@@ -193,7 +199,7 @@ impl CommandBuilder {
         }
         if input.fire {
             self.fire = true;
-            self.fire_pointer = (input.aim_mode == AimMode::Pointer).then_some(input.pointer);
+            self.fire_pointer = input.aim_mode.uses_pointer().then_some(input.pointer);
         }
         if input.mine {
             self.mine = true;
@@ -214,11 +220,15 @@ impl CommandBuilder {
         }
         // A live mouse or manual drag still steers. Only idle tracking would
         // redirect the queued shot. The trigger itself stays a one-shot.
-        if input.aim_mode == AimMode::Track
+        if matches!(input.aim_mode, AimMode::Track | AimMode::Cancelled)
             && let Some(pointer) = self.fire_pointer
         {
             return InputFrame {
-                aim_mode: AimMode::Pointer,
+                aim_mode: if input.aim_mode == AimMode::Cancelled {
+                    AimMode::CancelledPointer
+                } else {
+                    AimMode::Pointer
+                },
                 pointer,
                 ..*input
             };
@@ -371,6 +381,27 @@ mod tests {
         builder.clear();
         assert_eq!(builder.queue(&released, true, 48.0), released);
         assert!(!builder.command(&released, 0.0, true).fire);
+    }
+
+    #[test]
+    fn a_queued_field_tap_fires_once_while_cancel_is_held() {
+        let mut builder = CommandBuilder::default();
+        let tap = InputFrame {
+            fire: true,
+            pointer: (0.5, -0.75),
+            ..InputFrame::default()
+        };
+        builder.queue(&tap, true, 0.0);
+        let cancelled = InputFrame {
+            aim_mode: AimMode::Cancelled,
+            ..InputFrame::default()
+        };
+        let mut frame = builder.queue(&cancelled, true, 16.0);
+        assert!(frame.aim_mode.uses_pointer());
+        assert_eq!(frame.pointer, tap.pointer);
+        frame.fire = frame.fire_with_assist(|| true);
+        assert!(builder.command(&frame, 1.5, true).fire);
+        assert!(!builder.command(&frame, 1.5, true).fire);
     }
 
     #[test]

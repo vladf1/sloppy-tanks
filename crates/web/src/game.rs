@@ -102,7 +102,7 @@ use crate::nerd_rows::{GameStats, SceneStats, StatsSection, game_sections};
 use crate::page::{
     BakedPixels, CameraPreferences, CanvasSize, Graphics, HUD_UPDATE_EVERY_FRAMES, PREPARED,
     PageError, PageView, ViewConfig, aim, create_view, js_error, now_ms, parse, prepare_result,
-    queue_event, touch_fires,
+    queue_event,
 };
 use crate::recap::{RoundRecap, SoloTarget, round_recap};
 use crate::sounds::SoundPlanner;
@@ -525,7 +525,7 @@ impl Game {
             } else {
                 angle
             };
-            input.fire |= touch_fires(&self.view, &self.state, position);
+            input.fire = input.fire_with_assist(|| self.view.touch_fires(&self.state, position));
             for _ in 0..steps {
                 let active = self.sim.match_state.phase == MatchPhase::Playing
                     && self.sim.tanks[human].alive;

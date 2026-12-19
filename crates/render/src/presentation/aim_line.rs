@@ -20,7 +20,8 @@ use sloppy_core::sim::weapons::fire_interval;
 
 use super::models as own;
 use super::posing::lerp;
-use super::shell_path::{self, Leg, MAX_LEGS, Stop};
+pub use super::shell_path::TouchAim;
+use super::shell_path::{Leg, MAX_LEGS, Stop};
 use super::view_settings::RETICLE_HEIGHT;
 use crate::color::hex_to_linear;
 use crate::gpu::{InstanceId, Lifetime, Renderer};
@@ -55,19 +56,12 @@ const BRACKET_CLOSE_SECONDS: f64 = 0.18;
 /// The brackets' opacity round a tracked tank the shell cannot reach.
 const BLOCKED_OPACITY: f32 = 0.65;
 
-/// What touch aims this frame: the turret's angle and the enemy the fire stick tracks.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TouchAim {
-    pub angle: f64,
-    pub target: Option<u32>,
-}
-
 pub struct AimLine {
     marks: [InstanceId; MAX_MARKS],
     bounces: [InstanceId; MAX_LEGS - 1],
     stop: InstanceId,
     brackets: [InstanceId; 4],
-    path: Vec<Leg>,
+    pub(super) path: Vec<Leg>,
     /// Where the chevrons stand, as a share of the spacing past the muzzle.
     march: f64,
     /// The bracketed tank, and how far its brackets have closed in (0 to 1).
@@ -139,17 +133,16 @@ impl AimLine {
         alpha: f64,
         dt: f64,
     ) {
-        self.path.clear();
         let viewer = state.viewer();
-        if let (Some(aim), Some(viewer)) = (aim, viewer) {
-            shell_path::trace(state, viewer, from, aim.angle, &mut self.path);
-        }
+        let on = if let (Some(aim), Some(viewer)) = (aim, viewer) {
+            aim.trace(state, viewer, from, &mut self.path)
+        } else {
+            self.path.clear();
+            None
+        };
         let tracked = aim
             .and_then(|aim| aim.target)
             .and_then(|id| state.tanks.iter().find(|tank| tank.id == id && tank.alive));
-        let on = viewer.and_then(|viewer| {
-            shell_path::on_target(state, viewer, &self.path, aim.and_then(|aim| aim.target))
-        });
         let target = on.or(tracked);
         let on_target = on.is_some();
         let charge = viewer.map_or(1.0, reload_charge);

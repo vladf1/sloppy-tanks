@@ -387,6 +387,16 @@ impl Controls {
             return (true, AimMode::Pointer, (0.0, 0.0));
         }
         if !self.touch_aims {
+            // On a hybrid screen moving the mouse hands it the aim, but
+            // must not turn the cancelled finger into a held trigger.
+            if !self.stick_turns
+                && self
+                    .touch
+                    .fire
+                    .is_some_and(|fire| fire.stage == FireStage::Cancelled)
+            {
+                return (false, AimMode::CancelledPointer, (0.0, 0.0));
+            }
             return (
                 self.touch.fire.is_some() || self.touch.shot.is_some(),
                 AimMode::Pointer,
@@ -399,7 +409,7 @@ impl Controls {
                     (fire.stage == FireStage::Holding, AimMode::Track, (0.0, 0.0))
                 }
                 FireStage::Aiming => (false, AimMode::Manual, fire.knob),
-                FireStage::Cancelled => (false, AimMode::Track, (0.0, 0.0)),
+                FireStage::Cancelled => (false, AimMode::Cancelled, (0.0, 0.0)),
             };
         }
         match self.touch.shot {
@@ -685,9 +695,50 @@ mod tests {
         controls.begin_fire(5, (0.0, 0.0), later);
         controls.move_fire(5, (0.0, STICK_RADIUS));
         controls.move_fire(5, (0.0, STICK_RADIUS * 0.1));
-        assert_eq!(controls.take_input_at(later).aim_mode, AimMode::Track);
+        assert_eq!(controls.take_input_at(later).aim_mode, AimMode::Cancelled);
         controls.end_touch(5, later);
         assert!(!controls.take_input_at(later).fire);
+    }
+
+    #[test]
+    fn cancel_suppresses_only_assisted_fire_until_the_thumb_moves_out_or_lifts() {
+        let (mut controls, start) = fire_stick();
+        let hot = |controls: &mut Controls| {
+            let frame = InputFrame::from_slice(&controls.take_input_at(start).pack());
+            frame.fire_with_assist(|| true)
+        };
+        assert!(hot(&mut controls));
+        controls.begin_fire(1, (0.0, 0.0), start);
+        controls.move_fire(1, (STICK_RADIUS, 0.0));
+        assert!(hot(&mut controls));
+        controls.move_fire(1, (0.0, 0.0));
+        assert!(!hot(&mut controls), "CANCEL fired at a tracked enemy");
+        controls.key(KeyCode::Space, ElementState::Pressed, false, true);
+        assert!(hot(&mut controls), "CANCEL blocked an explicit shot");
+        controls.key(KeyCode::Space, ElementState::Released, false, true);
+        assert!(!hot(&mut controls));
+        controls.move_fire(1, (0.0, STICK_RADIUS));
+        assert!(hot(&mut controls));
+        controls.move_fire(1, (0.0, 0.0));
+        controls.end_touch(1, start);
+        assert!(!controls.take_input_at(start).fire);
+        assert!(hot(&mut controls), "assist stayed off after release");
+    }
+
+    #[test]
+    fn switching_to_a_mouse_during_cancel_still_needs_a_click() {
+        let (mut controls, start) = fire_stick();
+        controls.begin_fire(1, (0.0, 0.0), start);
+        controls.move_fire(1, (STICK_RADIUS, 0.0));
+        controls.move_fire(1, (0.0, 0.0));
+        controls.touch_aims = false;
+        let read =
+            |controls: &mut Controls| InputFrame::from_slice(&controls.take_input_at(start).pack());
+        assert!(!read(&mut controls).fire_with_assist(|| true));
+        controls.button(MouseButton::Left, ElementState::Pressed);
+        assert!(read(&mut controls).fire);
+        controls.button(MouseButton::Left, ElementState::Released);
+        assert!(!read(&mut controls).fire_with_assist(|| true));
     }
 
     #[test]
