@@ -194,7 +194,9 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		-- shaded track guards from the sunlit turret and deck.
 		Ambient = hex(if hangar then 0x98bcf0 else 0x88abda),
 		LightColor = hex(0xfff2dc),
-		LightDirection = Vector3.new(0.85, -1, -0.48),
+		LightDirection = if hangar
+			then Vector3.new(0.22, -1, -1.04)
+			else Vector3.new(0.85, -1, -0.48),
 		Active = true,
 		Parent = parent,
 	})

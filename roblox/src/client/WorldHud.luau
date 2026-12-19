@@ -153,6 +153,7 @@ local TRAIL_DRAIN_PER_SECOND = 2.2
 -- footprints get for meshes bulging past them (`BAR_FADE_RATE`, `SIGHT_MARGIN`).
 local BAR_FADE_RATE = 14
 local SIGHT_MARGIN = 0.3
+local SIGHT_EPSILON = 1e-9
 local SOLID_COVER = {
 	Rock = true,
 	Container = true,
@@ -700,9 +701,9 @@ local function buildBar(model: Model): Bar
 end
 
 -- `bar_scale`: the world scale of a bar `distance` metres from a lens with a vertical
--- field of view of `fovY` radians, on a view `viewHeight` pixels tall.
-local function barScale(distance: number, fovY: number, viewHeight: number): number
-	local view = 2 * distance * math.tan(fovY / 2)
+-- span of `span` at unit depth, on a view `viewHeight` pixels tall.
+local function barScale(distance: number, span: number, viewHeight: number): number
+	local view = distance * span
 	local far =
 		math.clamp((distance - BAR_NEAR_DISTANCE) / (BAR_FAR_DISTANCE - BAR_NEAR_DISTANCE), 0, 1)
 	far = far * far * (3 - 2 * far)
@@ -801,8 +802,21 @@ end
 local function sightBlocked(eye: Vector3, target: Vector3): boolean
 	local ex: number, ey: number, ez: number = eye.X, eye.Y, eye.Z
 	local dx: number, dy: number, dz: number = target.X - ex, target.Y - ey, target.Z - ez
+	-- Expand the segment's bounds slightly so rounding at grazing edges
+	-- leaves the decision to the exact intersection below.
+	local minY = math.min(ey, target.Y) - SIGHT_EPSILON
+	local minX, maxX =
+		math.min(ex, target.X) - SIGHT_EPSILON, math.max(ex, target.X) + SIGHT_EPSILON
+	local minZ, maxZ =
+		math.min(ez, target.Z) - SIGHT_EPSILON, math.max(ez, target.Z) + SIGHT_EPSILON
 	for _, cover in footprints do
-		if cover.model.Parent == nil then
+		if
+			cover.h <= minY
+			or cover.x + cover.hw < minX
+			or cover.x - cover.hw > maxX
+			or cover.z + cover.hd < minZ
+			or cover.z - cover.hd > maxZ
+		then
 			continue
 		end
 		local enter, leave = 0, 1
@@ -814,7 +828,7 @@ local function sightBlocked(eye: Vector3, target: Vector3): boolean
 			else
 				origin, delta, centre, half = ez, dz, cover.z, cover.hd
 			end
-			if math.abs(delta) < 1e-9 then
+			if math.abs(delta) < SIGHT_EPSILON then
 				if math.abs(origin - centre) > half then
 					missed = true
 					break
@@ -832,7 +846,7 @@ local function sightBlocked(eye: Vector3, target: Vector3): boolean
 		if not missed then
 			-- The sight line's lowest point over the footprint.
 			local lowest = ey + dy * (if dy < 0 then leave else enter)
-			if lowest < cover.h then
+			if lowest < cover.h and cover.model.Parent ~= nil then
 				return true
 			end
 		end
@@ -891,7 +905,7 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 	frameNumber += 1
 	local tanks = workspace:FindFirstChild("Tanks")
 	local eye = camera.CFrame.Position
-	local fovY = math.rad(camera.FieldOfView)
+	local span = 2 * math.tan(math.rad(camera.FieldOfView) / 2)
 	local viewHeight = camera.ViewportSize.Y
 	local blend = FirstPerson.seatBlend
 	if tanks then
@@ -1028,10 +1042,10 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 				continue
 			end
 			applyFade(bar, fade)
-			local size = barScale((anchor - eye).Magnitude / M, fovY, viewHeight)
+			local size = barScale((anchor - eye).Magnitude / M, span, viewHeight)
 			local pixels = math.max(
 				BAR_MIN_WIDTH_PIXELS / BAR_RIM_WIDTH,
-				size * M * viewHeight / (2 * point.Z * math.tan(fovY / 2))
+				size * M * viewHeight / (point.Z * span)
 			)
 			board.Size = UDim2.fromOffset(BOARD.width * pixels, BOARD.height * pixels)
 			board.Position = UDim2.fromOffset(point.X, point.Y)

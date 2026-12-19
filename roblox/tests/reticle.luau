@@ -13,6 +13,7 @@ return function(test, shared, root)
 		local match = { Phase = "playing", GetAttribute = rawget }
 		local modules = {
 			Config = shared("Config"),
+			Layout = shared("Layout"),
 			WaitForChild = rawget,
 			Net = {
 				remote = function(name)
@@ -163,14 +164,7 @@ return function(test, shared, root)
 		}
 	end
 
-	test("distant bars mark opponents when joining either team", function()
-		local hud = setup()
-		local camera = hud.env.workspace.CurrentCamera
-		camera.FieldOfView = 58
-		local depth = 80 * shared("Config").M
-		camera.WorldToViewportPoint = function(_, anchor)
-			return r.Vector3.new(100 + anchor.X, 100, depth), true
-		end
+	local function captureBars(hud)
 		local frames, edges = {}, {}
 		local new = hud.env.Instance.new
 		hud.env.Instance.new = function(kind)
@@ -182,6 +176,18 @@ return function(test, shared, root)
 			end
 			return instance
 		end
+		return frames, edges
+	end
+
+	test("distant bars mark opponents when joining either team", function()
+		local hud = setup()
+		local camera = hud.env.workspace.CurrentCamera
+		camera.FieldOfView = shared("Config").FirstPerson.fieldOfView
+		local depth = 80 * shared("Config").M
+		camera.WorldToViewportPoint = function(_, anchor)
+			return r.Vector3.new(100 + anchor.X, 100, depth), true
+		end
+		local frames, edges = captureBars(hud)
 		-- Other models can replicate before our own, and survive our respawn.
 		local viewer = table.remove(hud.tanks)
 		for team = 1, 2 do
@@ -191,13 +197,17 @@ return function(test, shared, root)
 			table.insert(hud.tanks, bot)
 		end
 		hud.frame(0)
-		table.insert(hud.tanks, viewer)
 		for team = 1, 2 do
+			local nextViewer = table.clone(viewer)
+			viewer.Parent = nil
+			viewer = nextViewer
 			viewer.Team = team
+			hud.tanks[3] = viewer
 			hud.frame(team)
 			local seen = 0
 			for _, frame in frames do
 				if frame.Name == "EnemyPointer" and frame.Parent.Visible then
+					assert(frame.Parent.Size.Y.Offset >= 16, "distant notch should remain legible")
 					local other = frame.Parent.Position.X.Offset - 100
 					assert(frame.Visible == (team ~= other), "only an enemy should have a pointer")
 					seen += 1
@@ -210,6 +220,65 @@ return function(test, shared, root)
 				end
 			end
 		end
+	end)
+
+	test("tank bars respect cover edges, camera height and destroyed cover", function()
+		local hud = setup()
+		local world = hud.env.workspace
+		local camera = world.CurrentCamera
+		local metres = shared("Config").M
+		camera.WorldToViewportPoint = function()
+			return r.Vector3.new(100, 100, 20 * metres), true
+		end
+		local bot = table.clone(hud.tanks[1])
+		bot.OwnerUserId, bot.IsBot, bot.Team = nil, true, 2
+		bot.PrimaryPart = {}
+		hud.tanks[2] = bot
+		local frames = captureBars(hud)
+		local cover = { GetAttribute = rawget, Parent = true }
+		local signal = {
+			Connect = function()
+				return { Disconnect = function() end }
+			end,
+		}
+		world.Arena = {
+			FindFirstChild = rawget,
+			Cover = {
+				ChildAdded = signal,
+				ChildRemoved = signal,
+				GetChildren = function()
+					return { cover }
+				end,
+			},
+		}
+		local function visible(x, y, z, tx, tz)
+			camera.CFrame = r.CFrame.new(x * metres, y * metres, z * metres)
+			bot.PrimaryPart.Position = r.Vector3.new(tx * metres, 0, tz * metres)
+			hud.events.frame(1) -- Let the fade settle.
+			for _, frame in frames do
+				if frame.Name == "EnemyPointer" and frame.Visible then
+					return frame.Parent.Visible
+				end
+			end
+			error("enemy bar missing")
+		end
+
+		-- Preserve the original parallel-ray test on this post. Subtracting
+		-- the padded half-width from the centre first rounds this near miss to a hit.
+		hud.match.MapId, cover.CoverId = "Neighborhood", 499
+		assert(visible(-28.8125, 1.6, -59, -28.8125, -50), "grazing a post")
+		assert(not visible(-28.81, 1.6, -59, -28.81, -50), "inside the post")
+		-- Village's timber at z = -33 has a 0.75 m half-depth including the margin.
+		hud.match.MapId, cover.CoverId = "Village", 14
+		assert(not visible(-40, 1.5, -32.25, -23, -32.25), "parallel on the edge")
+		assert(visible(-40, 1.5, -32.24, -23, -32.24), "just clear of the edge")
+		assert(not visible(-23, 1.5, -33, -40, -33), "crossing in reverse")
+		assert(visible(-23, 32, -33, -40, -33), "high enough to see over the wall")
+		-- The turned house's projected extent reaches farther than its unturned sides.
+		hud.match.MapId, cover.CoverId = "Neighborhood", 63
+		assert(not visible(-22.5, 1.5, -48, -22.5, -24), "turned house")
+		cover.Parent = nil
+		assert(visible(-22.5, 1.5, -48, -22.5, -24), "removed before ChildRemoved runs")
 	end)
 
 	test("cockpit and overhead share the player's reload and confirmed hull hits", function()

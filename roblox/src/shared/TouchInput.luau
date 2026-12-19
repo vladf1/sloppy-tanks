@@ -4,6 +4,7 @@
 local stick = require(script.Parent.GameData).stick
 
 local TouchInput = {}
+TouchInput.labelSize = Vector2.new(76, 20)
 
 local PHONE_SCREEN_SIDE = 600
 local FIRE_AIM = 0.35
@@ -66,6 +67,7 @@ function TouchInput.layout(size: Vector2)
 	local side = if phone then 12 else 24
 	local bottom = if phone then 12 else 28
 	local radius = if phone then 75 else 88
+	local ring = radius - (if phone then 14 else 18)
 	local drive = Vector2.new(side + radius, size.Y - bottom - radius)
 	local fire = Vector2.new(size.X - drive.X, drive.Y)
 	local mine = if phone then thumbKey(fire, 110, 117) else fire - Vector2.new(92, 92)
@@ -88,25 +90,35 @@ function TouchInput.layout(size: Vector2)
 		mine = mine,
 		ammo = ammo,
 		radius = radius,
-		ring = radius - (if phone then 14 else 18),
+		ring = ring,
+		labelOffset = Vector2.new(0, if phone then ring else 84),
 	}
 end
 
 export type Layout = typeof(TouchInput.layout(Vector2.zero))
 
-function TouchInput.hit(layout: Layout, point: Vector2): string
+-- The FIRE label sits at the rim. Measure a drag from the landing point
+-- there, or pressing the word itself aims straight down before the thumb moves.
+function TouchInput.hit(layout: Layout, point: Vector2): (string, Vector2?)
 	local offset = point - layout.drive
 	if math.max(math.abs(offset.X), math.abs(offset.Y)) <= layout.radius then
-		return "drive"
-	elseif (point - layout.fire).Magnitude <= layout.radius then
-		return "fire"
+		return "drive", nil
+	end
+	local fire = point - layout.fire
+	local label = fire - layout.labelOffset
+	local half = TouchInput.labelSize / 2
+	if math.abs(label.X) <= half.X and math.abs(label.Y) <= half.Y then
+		return "fire", point
+	elseif fire.Magnitude <= layout.radius then
+		return "fire", nil
 	else
-		return "arena"
+		return "arena", nil
 	end
 end
 
 export type Finger = {
 	origin: Vector2,
+	dragOrigin: Vector2?,
 	offset: Vector2,
 	cockpitX: number?,
 	stage: "pressed" | "holding" | "aiming" | "cancelled",
@@ -122,7 +134,7 @@ function TouchInput.move(finger: Finger, at: Vector2)
 		finger.offset = Vector2.new(at.X - finger.cockpitX, 0)
 		return
 	end
-	finger.offset = at - finger.origin
+	finger.offset = at - (finger.dragOrigin or finger.origin)
 	local push = finger.offset.Magnitude / stick.radius
 	if push >= FIRE_AIM then
 		finger.stage = "aiming"
@@ -131,12 +143,19 @@ function TouchInput.move(finger: Finger, at: Vector2)
 	end
 end
 
-function TouchInput.begin(center: Vector2, at: Vector2, now: number, cockpitFire: boolean?): Finger
+function TouchInput.begin(
+	center: Vector2,
+	at: Vector2,
+	now: number,
+	cockpitFire: boolean?,
+	dragOrigin: Vector2?
+): Finger
 	local delta = at - center
 	local shift = stick.anchorShift
 	local finger: Finger = {
 		origin = center
 			+ Vector2.new(math.clamp(delta.X, -shift, shift), math.clamp(delta.Y, -shift, shift)),
+		dragOrigin = dragOrigin,
 		offset = Vector2.zero,
 		cockpitX = if cockpitFire then at.X else nil,
 		stage = "pressed",

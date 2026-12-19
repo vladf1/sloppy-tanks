@@ -51,6 +51,8 @@ The first player enters the hangar while the server prepares the arena.
 Drag to rotate the 3D tank and use the arrows to select your first vehicle.
 **Team Battle** starts with the ready map and top-down view. Tap **Map** or
 **Camera** to change either, then **To Battle!**. An early tap is remembered.
+When you open a different map alone, launch waits for its meshes, textures and
+scenery. A second player can still join without waiting on your connection.
 **Solo Assault** has its own tank, map and camera choices. Its difficulty
 selector replaces the team rules above the launch button. Each difficulty shows
 your best survival time on that map. Open **Map** to compare times and KO records
@@ -63,13 +65,17 @@ Daily Goals, Leaderboards and Settings are available directly from the hangar.
 
 The clock and bots wait until you start or another player arrives. A second
 player opens a shared 12-second vote. Tap any card to change your vote. Each player
-gets one vote for the map and another for the camera.
+gets one vote for the map and another for the camera. Pick **Your Tank** here
+or between rounds to choose your next vehicle independently of those votes.
+Your choice replaces a vehicle queued during the last round.
 Bots do not vote. Tied leaders get a random tiebreak. An empty vote keeps the ready arena on entry and advances the
 rotation between rounds. The default camera is Classic.
 
 Everyone plays the same view until the round ends. **Classic** looks down on
 the field. **Cockpit** puts the camera in the turret and turns movement with
-your view. Join a running game and you take a bot's seat in a Bruiser. Pick a
+your view. Roblox’s **Reduce Motion** setting suppresses impact shake, tread bob
+and speed zoom. An enemy health bar has a downward pointer, an ally’s bar a flat edge.
+Join a running game and you take a bot's seat in a Bruiser. Pick a
 different tank on the respawn card, with T or through **Next Tank** in the battle
 menu. Tap a tank, then **Queue** to use it on your next life. The live clock
 keeps ticking through these menus. Choose **Back to Battle** to return to the
@@ -130,7 +136,8 @@ to show your stars beside your portrait. Existing points count too.
 Each tab has a **Mastery** card beside the next points reward. Tap it to
 preview the item or check your best. Finish a qualifying round on a regular
 map to set a record. Existing records count, and a new mastery can be equipped
-from the results when there is no point unlock that round.
+from the results when there is no point unlock that round. Look for **NEW** in
+the Garage for other items earned this session. Preview or equip one to clear its mark.
 
 | Mastery reward | Personal best required |
 | --- | --- |

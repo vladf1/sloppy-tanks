@@ -38,7 +38,7 @@ type SmallRecord = {
 local container: Folder? = nil
 local treesFolder: Folder? = nil
 local tuftsFolder: Folder? = nil
-local currentVersion = -1
+local currentSource: Instance? = nil
 local received, completed = 0, 0
 local buildToken = 0
 local densityToken = 0
@@ -78,7 +78,8 @@ local function tryReadVariant(holder: Instance): (boolean, { Template }?, buffer
 	local chunkCount = holder:GetAttribute("ChunkCount") :: number? or 0
 	local pageCount = holder:GetAttribute("PageCount") :: number? or 0
 	local byteLength = holder:GetAttribute("ByteLength") :: number? or 0
-	if chunkCount <= 0 or pageCount <= 0 or byteLength < 8 then
+	local small = holder:GetAttribute("Small")
+	if chunkCount <= 0 or pageCount <= 0 or byteLength < 8 or type(small) ~= "boolean" then
 		return false, nil, nil
 	end
 	local templates: { Template } = {}
@@ -88,9 +89,12 @@ local function tryReadVariant(holder: Instance): (boolean, { Template }?, buffer
 			return false, nil, nil
 		end
 		local center = template:GetAttribute("Center")
+		if typeof(center) ~= "Vector3" then
+			return false, nil, nil
+		end
 		table.insert(templates, {
 			part = template,
-			center = if typeof(center) == "Vector3" then center else Vector3.zero,
+			center = center,
 			castsShadow = template.CastShadow,
 		})
 	end
@@ -104,7 +108,7 @@ local function tryReadVariant(holder: Instance): (boolean, { Template }?, buffer
 		buffer.writestring(raw, offset, slice)
 		offset += #slice
 	end
-	return holder:GetAttribute("Small") == true, templates, raw
+	return small, templates, raw
 end
 
 local function clonePlacement(
@@ -255,7 +259,6 @@ end
 local function rebuild(source: Instance?)
 	clear()
 	if not source then
-		currentVersion = -1
 		return
 	end
 	local budget = PerfTier.current()
@@ -333,12 +336,24 @@ local function rebuild(source: Instance?)
 		if not handled[holder] and token == buildToken then
 			-- Slow join: retry automatically whenever a template MeshPart or page attribute
 			-- finishes replicating, with no hard timeout that permanently drops scenery.
-			local c1 = holder.ChildAdded:Connect(attempt)
-			local c2 = holder.AttributeChanged:Connect(attempt)
-			table.insert(conns, c1)
-			table.insert(conns, c2)
-			table.insert(sourceConnections, c1)
-			table.insert(sourceConnections, c2)
+			local function track(connection: RBXScriptConnection)
+				table.insert(conns, connection)
+				table.insert(sourceConnections, connection)
+			end
+			-- Center belongs to the MeshPart, so a late value won't notify the holder.
+			local function watchCenter(child: Instance)
+				if child:IsA("MeshPart") and child:GetAttribute("Center") == nil then
+					track(child:GetAttributeChangedSignal("Center"):Connect(attempt))
+				end
+			end
+			for _, child in holder:GetChildren() do
+				watchCenter(child)
+			end
+			track(holder.ChildAdded:Connect(function(child)
+				watchCenter(child)
+				attempt()
+			end))
+			track(holder.AttributeChanged:Connect(attempt))
 		end
 	end
 
@@ -350,31 +365,28 @@ end
 
 local function syncSource()
 	local source = ReplicatedStorage:FindFirstChild("SceneryClones")
-	if not source then
-		if currentVersion ~= -1 then
-			rebuild(nil)
-		end
-		return
-	end
-	local version = source:GetAttribute("Version") :: number? or 0
-	if version ~= currentVersion then
-		currentVersion = version
+	-- Each new set of templates gets a new folder. Version may arrive after
+	-- ChildAdded, so read it at the readiness check without rebuilding trees.
+	if source ~= currentSource then
+		currentSource = source
 		rebuild(source)
 	end
 end
 
 function SceneryClones.templatesReady(version: number?): boolean
-	if version == 0 then
-		return true
-	end
 	local source = ReplicatedStorage:FindFirstChild("SceneryClones")
+	if version == 0 then
+		return not source and not currentSource
+	end
 	return source ~= nil
-		and version == currentVersion
+		and source == currentSource
+		and version ~= nil
+		and version == source:GetAttribute("Version")
 		and received == source:GetAttribute("VariantCount")
 end
 
 function SceneryClones.ready(version: number?): boolean
-	return version == 0 or (received == completed and SceneryClones.templatesReady(version))
+	return received == completed and SceneryClones.templatesReady(version)
 end
 
 function SceneryClones.init()

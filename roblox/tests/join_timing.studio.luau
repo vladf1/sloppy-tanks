@@ -11,6 +11,33 @@ local player = game.Players.LocalPlayer
 local storage = game.ReplicatedStorage
 local gui = player:WaitForChild("PlayerGui", 5)
 local world, menu, playing, garageFolder
+local provider = game:GetService("ContentProvider")
+-- A replicated hull can still be invisible. Sample the initial render frames
+-- separately from the time to spawn, including the tank atlas.
+local function firstDraw(tank)
+	local peak, fewest = 0, math.huge
+	for _ = 1, 20 do
+		local visible, pending = 0, 0
+		for _, part in tank:GetChildren() do
+			if part:IsA("MeshPart") and part.Transparency < 1 then
+				visible += 1
+				for _, uri in { part.MeshContent.Uri, part.TextureContent.Uri } do
+					if
+						uri
+						and provider:GetAssetFetchStatus(uri) == Enum.AssetFetchStatus.Loading
+					then
+						pending += 1
+						break
+					end
+				end
+			end
+		end
+		fewest = math.min(fewest, visible)
+		peak = math.max(peak, pending)
+		game:GetService("RunService").RenderStepped:Wait()
+	end
+	print(string.format("FirstDraw fewest=%d peakLoading=%d", fewest, peak))
+end
 local function elapsedMs()
 	return math.round((os.clock() - start) * 1000)
 end
@@ -66,6 +93,7 @@ repeat
 						garageFolder or -1
 					)
 				)
+				firstDraw(tank)
 				return
 			end
 		end

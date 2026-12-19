@@ -49,6 +49,31 @@ function Daily.goals(day: number): { Goal }
 	return { finish, field[day % #field + 1], skill[(day + math.floor(day / #field)) % #skill + 1] }
 end
 
+-- A qualifying round always finishes Roll Out. Until it arrives, the other
+-- values could still belong to yesterday. Keep board order on a tie.
+function Daily.hint(goals: { Goal }, values: { number }): string?
+	if values[1] < finish.target then
+		return nil
+	end
+	local closest: Goal? = nil
+	local best = 0
+	for i, goal in goals do
+		local value = values[i]
+		if value < goal.target and (not closest or value / goal.target > best / closest.target) then
+			closest, best = goal, value
+		end
+	end
+	if not closest then
+		return nil
+	end
+	-- Each try starts at zero, so a remaining count would promise cumulative progress.
+	local record = if closest.metric == "longestLife"
+		then `Best {best}s`
+		elseif closest.metric == "bestLife" then `Best {best}`
+		else `Round best {best}`
+	return `DAILY +{Daily.BONUS} · {closest.objective} · {record}`
+end
+
 function Daily.round(day: number, stats: Scores): History
 	local scores = table.clone(stats)
 	scores.played = 1

@@ -521,6 +521,28 @@ local function onRoundOver(result)
 	end)
 end
 
+-- A lone Team player chose a different map. Its assets can start loading
+-- during replication. A timed vote or a second driver never waits on this.
+local lastTeamLaunch: number? = nil
+local function prepareTeam(match: Instance)
+	local arena = workspace:FindFirstChild("Arena")
+	local id = arena and arena:GetAttribute("TeamLaunch")
+	if not arena or not id or id == lastTeamLaunch then
+		return
+	end
+	lastTeamLaunch = id
+	task.spawn(function()
+		local screen = LoadingView.show("PreparingField")
+		local proceed = OpeningAssets.waitForField(screen, function()
+			return not arena.Parent or match:GetAttribute("Phase") ~= "loading"
+		end, arena)
+		if proceed then
+			command:FireServer({ kind = "readyTeam", id = id })
+		end
+		screen.close()
+	end)
+end
+
 local function updateRounds(match: Instance)
 	local phase = match:GetAttribute("Phase")
 	local layout = HudStart.layout(rounds.AbsoluteSize)
@@ -577,6 +599,9 @@ local function updateRounds(match: Instance)
 				true
 			)
 		end
+	end
+	if phase == "loading" and not match:GetAttribute("Solo") then
+		prepareTeam(match)
 	end
 	if phase == "voting" then
 		local raw = match:GetAttribute("Ballot")

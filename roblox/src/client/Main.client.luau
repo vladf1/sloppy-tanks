@@ -21,6 +21,7 @@ local Controls = require(script.Parent.Controls)
 local Effects = require(script.Parent.Effects)
 local FirstPerson = require(script.Parent.FirstPerson)
 local Hud = require(script.Parent.Hud)
+local OpeningAssets = require(script.Parent.OpeningAssets)
 local HudNerds = require(script.Parent.HudNerds)
 local SceneryClones = require(script.Parent.SceneryClones)
 local WorldHud = require(script.Parent.WorldHud)
@@ -113,7 +114,7 @@ do
 end
 
 SceneryClones.init()
-require(script.Parent.OpeningAssets).init()
+OpeningAssets.init()
 Hud.init()
 HudNerds.init()
 Effects.init()
@@ -133,6 +134,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 			heading = Driving.headingOf(found.PrimaryPart.CFrame)
 			lastAim = found:GetAttribute("Aim") or heading
 			Camera.follow(found)
+			OpeningAssets.spawned()
 		else
 			own = nil
 		end
@@ -176,7 +178,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 		FirstPerson.aim = lastAim
 		inputClock += dt
 		local firing = controls.firing and live
-		local tapped = live and controls.arenaPressed
+		local tapped = live and controls.aimPressed
 		if inputClock >= INPUT_INTERVAL or firing ~= lastFiring or tapped then
 			inputClock = 0
 			sendInput(firing, drive, tapped)

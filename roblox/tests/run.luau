@@ -78,6 +78,8 @@ local STEP = 1 / 60
 
 require("./loading")(test)
 require("./opening_assets")(test, ROOT)
+require("./camera_motion")(test, shared, ROOT)
+require("./scenery_clones")(test, ROOT)
 require("./scenery_replay")(test, ROOT)
 require("./startup_failure")(test, ROOT)
 require("./server_startup")(test, shared, ROOT)
@@ -150,6 +152,30 @@ test("first player starts immediately until a second player arrives", function()
 	Vote.leave(ballot, 7)
 	local map, view = Vote.resolve(ballot)
 	check(map == Layout.order[1] and view == "Classic", "leaving withdraws both votes")
+end)
+
+test("a personal tank choice casts no votes and respects the ballot deadline", function()
+	local Vote = shared("RoundVote")
+	for _, opening in { true, false } do
+		local ballot = Vote.new(4, Layout.order, if opening then nil else "Village", 30)
+		Vote.join(ballot, 1, 30)
+		local pick = { id = 4, vehicle = "Heavy", ready = true }
+		local accepted, skip, vehicle = Vote.cast(ballot, 1, pick, 31)
+		check(accepted and not skip and vehicle == "Heavy", "tank alone cannot launch")
+		Vote.join(ballot, 2, 31)
+		local first = ballot.voters[1]
+		check(not first.map and not first.view, "tank cast a default vote")
+		Vote.cast(ballot, 2, { id = 4, view = "Cockpit" }, 32)
+		local _, _, changed = Vote.cast(ballot, 2, { id = 4, vehicle = "Scout" }, 33)
+		check(changed == "Scout" and ballot.voters[2].view == "Cockpit", "vote overwritten")
+		local map, view = Vote.resolve(ballot)
+		check(map == ballot.suggested and view == "Cockpit", "tank affected the result")
+		for _, invalid in { "Humvee", "unknown", {} } do
+			check(not Vote.cast(ballot, 2, { id = 4, vehicle = invalid }, 33), "invalid tank")
+		end
+		check(not Vote.cast(ballot, 3, pick, 33), "unseated player")
+		check(not Vote.cast(ballot, 1, pick, ballot.deadline), "late tank")
+	end
 end)
 
 test("map and perspective votes are independent, replaceable and scoped to one round", function()

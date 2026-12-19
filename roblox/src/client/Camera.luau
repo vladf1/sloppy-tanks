@@ -50,6 +50,7 @@ local target: Model? = nil
 local follow = Vector3.zero -- the looked-at point, studs
 local zoom: number? = nil -- the player's choice, kept across rotation and respawn
 local overview = true
+local reducedMotion = GuiService.ReducedMotionEnabled
 local trauma = 0
 local shakeClock = 0
 local kickOffset = Vector3.zero -- metres, world
@@ -167,13 +168,24 @@ local function holdMouse(wanted: boolean)
 	mouseLocked = wanted
 end
 
--- Reset before the new model can arrive and adopt its starting aim (`settle`,
--- `begin_build`).
-local function newRound()
+local function clearMotion()
 	trauma = 0
 	kickOffset = Vector3.zero
 	kickVelocity = Vector3.zero
 	swaySpeed = 0
+end
+
+-- Clear both on entry and on exit so a hit during reduced motion can't kick
+-- the camera when the player switches back.
+GuiService:GetPropertyChangedSignal("ReducedMotionEnabled"):Connect(function()
+	reducedMotion = GuiService.ReducedMotionEnabled
+	clearMotion()
+end)
+
+-- Reset before the new model can arrive and adopt its starting aim (`settle`,
+-- `begin_build`).
+local function newRound()
+	clearMotion()
 	snapSeat = true
 	heldEye = nil
 	adoptAim = true
@@ -275,18 +287,21 @@ local function update(camera: Camera, dt: number)
 		+ Vector3.new(0, drawnZoom * settings.height, drawnZoom * settings.back) * M
 	local overhead = CFrame.lookAt(overheadEye, follow)
 
-	-- The seat's sway eases toward the tank's speed.
-	local speed = 0
-	if alive and hull then
-		local velocity = hull.AssemblyLinearVelocity
-		speed = Vector2.new(velocity.X, velocity.Z).Magnitude / M
-		swayTravel += speed * dt
-	end
-	local swayTarget = if alive then math.min(speed / seat.fullSpeed, 1) else 0
-	swaySpeed += (swayTarget - swaySpeed) * (1 - math.exp(-seat.swayRate * dt))
+	local shakeRotation, shakeOffset = CFrame.identity, Vector3.zero
+	if not reducedMotion then
+		-- The seat's sway eases toward the tank's speed.
+		local speed = 0
+		if alive and hull then
+			local velocity = hull.AssemblyLinearVelocity
+			speed = Vector2.new(velocity.X, velocity.Z).Magnitude / M
+			swayTravel += speed * dt
+		end
+		local swayTarget = if alive then math.min(speed / seat.fullSpeed, 1) else 0
+		swaySpeed += (swayTarget - swaySpeed) * (1 - math.exp(-seat.swayRate * dt))
 
-	stepShake(dt)
-	local shakeRotation, shakeOffset = sampleShake(lerp(1, seat.shake, FirstPerson.seatBlend))
+		stepShake(dt)
+		shakeRotation, shakeOffset = sampleShake(lerp(1, seat.shake, FirstPerson.seatBlend))
+	end
 
 	-- In Cockpit a wreck keeps the seat's view until respawn.
 	local seatedWhileDestroyed = not alive and heldEye ~= nil
@@ -342,10 +357,13 @@ local function update(camera: Camera, dt: number)
 			-- the seat side to side with the treads and bobs it twice a cycle, both
 			-- growing with speed; standing still, it holds still.
 			local turret, eye = turretEye(hull, model:GetAttribute("Vehicle") or "", yaw)
-			local phaseAngle = swayTravel / seat.bobMetres * 2 * math.pi
-			local sway = swaySpeed * flight
-			local roll = seat.swayRoll * sway * math.sin(phaseAngle)
-			local bob = seat.bob * sway * math.abs(math.cos(phaseAngle * 2))
+			local roll, bob = 0, 0
+			if not reducedMotion then
+				local phaseAngle = swayTravel / seat.bobMetres * 2 * math.pi
+				local sway = swaySpeed * flight
+				roll = seat.swayRoll * sway * math.sin(phaseAngle)
+				bob = seat.bob * sway * math.abs(math.cos(phaseAngle * 2))
+			end
 			tilt = seatTilt(turret, flight, roll)
 			position = overheadEye:Lerp(eye + turret.UpVector * bob * M, flight)
 			heldEye = eye

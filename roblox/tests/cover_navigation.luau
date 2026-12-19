@@ -113,6 +113,40 @@ return function(test, shared, root)
 		yard.onDestroyed(cover)
 		assert(grid.blocked(origin), "the remaining members regained collision")
 	end)
+	test("levelling timber clears the HUD footprint but leaves posts in cover queries", function()
+		local arena = server("Arena", {
+			TimberWall = {
+				strike = function(wall, _, _, _, _, _, context)
+					context.levelled(wall.cover)
+					return true
+				end,
+				build = function() end,
+			},
+			HouseCollapse = { clear = function() end },
+			MapVisuals = { dressCover = function() end },
+		})
+		local folder = roblox.Instance.new("Folder")
+		arena.coverFolder = folder
+		local model = roblox.Instance.new("Model")
+		model:SetAttribute("CoverId", 1)
+		model.Parent = folder
+		local post = roblox.Instance.new("Part")
+		post.Parent = model
+		local cover = {
+			id = 1,
+			def = { kind = "Timber", members = {}, x = 0, z = 0, turn = 0, hp = 80 },
+			model = model,
+			alive = true,
+		}
+		arena.covers[1] = cover
+		arena.strikeTimber({ cover = cover }, 1, 80, true, origin, origin, nil)
+		assert(not cover.alive and model.Parent ~= folder, "a levelled wall still hides tank bars")
+		assert(post.Parent == model and post:IsDescendantOf(folder), "post left the raycast filter")
+		arena.restore(cover)
+		assert(cover.alive and cover.model.Parent == folder, "rebuilt wall should hide bars again")
+		assert(cover.model:GetAttribute("CoverId") == 1)
+		assert(#folder.Ruins:GetChildren() == 0, "old posts should leave when the wall returns")
+	end)
 	local function collapse()
 		local finish
 		local standing = false

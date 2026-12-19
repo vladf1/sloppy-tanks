@@ -1124,6 +1124,18 @@ local function destroyed(cover: CoverState, cause: any)
 	end
 end
 
+-- Intact cover models are direct children. Ruins still take part in shell
+-- and navigation queries, but no longer hide bars over an entire footprint.
+local function ruinsFolder(coverFolder: Instance): Instance
+	local ruins = coverFolder:FindFirstChild("Ruins")
+	if not ruins then
+		ruins = Instance.new("Folder")
+		ruins.Name = "Ruins"
+		ruins.Parent = coverFolder
+	end
+	return ruins
+end
+
 -- A dressed house comes apart as the original's cottages do (HouseCollapse). Its
 -- stand-ins and hitbox go at once, so tanks, shells and paths pass where it stood the
 -- moment it breaks; its drawn model stays until its pieces take its place.
@@ -1147,12 +1159,7 @@ local function fallHouse(cover: CoverState, from: Vector3)
 	})
 	-- The ruin lies among the cover, where shells meet its stubs of wall.
 	local arena = Arena.coverFolder
-	local ruins = arena and arena:FindFirstChild("Ruins")
-	if arena and not ruins then
-		ruins = Instance.new("Folder")
-		ruins.Name = "Ruins"
-		ruins.Parent = arena
-	end
+	local ruins = arena and ruinsFolder(arena)
 	local debris = Arena.debrisFolder
 	local theme = Arena.themes[Arena.map.id]
 	local mapId = Arena.map.id
@@ -1166,7 +1173,7 @@ local function fallHouse(cover: CoverState, from: Vector3)
 				from = from,
 				model = model,
 				debris = debris :: Instance,
-				ruins = ruins :: Instance,
+				ruins = ruins,
 				retire = theme and theme.retireDebris,
 				budget = Arena.map.rules.debrisBudget,
 			})
@@ -1217,13 +1224,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		and TowerFall.has(Arena.map.id, cover)
 	then
 		local theme = Arena.themes[Arena.map.id]
-		local arena = Arena.coverFolder :: Instance
-		local ruins = arena:FindFirstChild("Ruins")
-		if not ruins then
-			ruins = Instance.new("Folder")
-			ruins.Name = "Ruins"
-			ruins.Parent = arena
-		end
+		local ruins = ruinsFolder(Arena.coverFolder)
 		local mapId = Arena.map.id
 		local debris = Arena.debrisFolder :: Instance
 		task.spawn(TowerFall.fall, {
@@ -1231,7 +1232,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			cover = cover,
 			from = from,
 			debris = debris,
-			ruins = ruins :: Instance,
+			ruins = ruins,
 			retire = theme and theme.retireDebris,
 			budget = Arena.map.rules.debrisBudget,
 		})
@@ -1375,6 +1376,9 @@ local function timberContext(cause: any): TimberWall.Context
 		changed = Arena.onFootprintChanged,
 		levelled = function(cover: CoverState)
 			cover.alive = false
+			-- Moving the model keeps its standing posts hittable and signals
+			-- Cover.ChildRemoved to WorldHud.
+			cover.model.Parent = ruinsFolder(Arena.coverFolder :: Instance)
 			destroyed(cover, cause)
 		end,
 	}

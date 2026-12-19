@@ -73,6 +73,12 @@ local function watch(
 	tickClock()
 end
 
+function HudDaily.watchHint(root: Frame, draw: (string?) -> ())
+	watch(root, function(_, goals, values, loading)
+		draw(if loading then nil else Daily.hint(goals, values))
+	end, nil)
+end
+
 local function card(root: Frame, tall: boolean, index: number, image: string, accent: Color3)
 	local w, h = if tall then 480 else 306, if tall then 158 else 340
 	local x, y =

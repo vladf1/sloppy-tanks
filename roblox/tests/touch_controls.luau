@@ -55,18 +55,27 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		end,
 	}
 	local assisted = false
+	local now = 0
 	local guide = {
 		clear = noop,
-		update = function(_, _, _, _, pointer)
+		project = function(camera, _, at)
+			return modules.TouchAim.project(camera.CFrame, camera.ViewportSize, at)
+		end,
+		update = function(_, _, _, _, pointer, manual)
 			if assisted then
-				return pointer or 0, { hot = true }
+				return pointer or manual or 0, { hot = true }
 			end
-			return pointer, nil
+			return pointer or manual, nil
 		end,
 	}
 	local function loadClient(name: string, parent: any, world: any?): any
 		return luau.load(fs.readFile(root .. "/src/client/" .. name .. ".luau"), {
 			environment = {
+				os = {
+					clock = function()
+						return now
+					end,
+				},
 				Vector2 = r.Vector2,
 				Vector3 = r.Vector3,
 				Enum = enum,
@@ -111,19 +120,19 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		local target = layout.size / 2 + v(90, 0)
 		finish(begin(target))
 		local tap = read()
-		assert(tap.arenaPressed and tap.manualFire and math.abs(tap.aim - math.pi / 2) < 0.001)
+		assert(tap.aimPressed and tap.manualFire and math.abs(tap.aim - math.pi / 2) < 0.001)
 		assert(not read().firing)
 		finish(begin(target, true))
 		assert(not read().firing)
 		finish(begin(target), true)
 		local cancelled = read()
-		assert(not cancelled.firing and not cancelled.arenaPressed)
+		assert(not cancelled.firing and not cancelled.aimPressed)
 		finish(begin(target))
 		controls.release()
 		assert(not read().firing)
 		local hold = begin(target)
 		local first, second = read(), read()
-		assert(first.firing and first.arenaPressed and second.firing and not second.arenaPressed)
+		assert(first.firing and first.aimPressed and second.firing and not second.aimPressed)
 		finish(hold)
 		assert(not read().firing)
 		-- On hybrid devices, stick movement after a tap can arrive before that same sample.
@@ -132,6 +141,59 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		assert(math.abs(read().aim - math.pi / 2) < 0.001)
 		assert(math.abs(read().aim + math.pi / 2) < 0.001, "did not return aim to gamepad")
 		controls.release()
+	end)
+	test("the FIRE label taps and holds without aiming down, then drags from the thumb", function()
+		seat.enabled = false
+		local touch = shared("TouchInput")
+		for _, screen in { layout.size, v(390, 844), v(1180, 820) } do
+			local area = touch.layout(screen)
+			controls.setLayout(area)
+			local label = area.fire + area.labelOffset
+			finish(begin(label))
+			local tap = read()
+			assert(tap.manualFire and tap.aim == nil and not tap.aimPressed)
+			controls.release()
+			local fire = begin(label + v(30, 8))
+			assert(not read().manualFire)
+			now += 0.25
+			local hold = read()
+			assert(hold.manualFire and hold.aim == nil)
+			finish(fire)
+			assert(not read().manualFire)
+
+			fire = begin(label)
+			fire.Position += v(50, 0)
+			input.InputChanged.fire(fire)
+			local drag = read()
+			assert(not drag.manualFire and math.abs(drag.aim - math.pi / 2) < 0.001)
+			fire.Position -= v(50, 0)
+			input.InputChanged.fire(fire)
+			finish(fire)
+			assert(not read().manualFire, "returning to the label cancels the drag")
+		end
+		controls.release()
+	end)
+	test("a FIRE release survives another press between heartbeats while driving", function()
+		seat.enabled = false
+		controls.setLayout(layout)
+		local drive = begin(layout.drive + v(0, -70))
+		local fire = begin(layout.fire)
+		fire.Position += v(70, 0)
+		input.InputChanged.fire(fire)
+		finish(fire)
+		local nextFire = begin(layout.fire)
+		local shot = read()
+		assert(shot.move.Y < 0 and shot.aimPressed and shot.manualFire)
+		assert(math.abs(shot.aim - math.pi / 2) < 0.001)
+		assert(not read().firing, "the next press must take over")
+		finish(nextFire)
+		finish(begin(layout.fire), true)
+		assert(read().manualFire, "cancelling another finger erased a tap")
+		finish(drive)
+		controls.release()
+		finish(begin(layout.fire))
+		controls.setLayout(modules.TouchInput.layout(v(390, 844)))
+		assert(not read().firing, "a release survived rotation")
 	end)
 	test("a Cockpit fire drag turns while driving and stops shooting on release", function()
 		seat.enabled = true
@@ -149,6 +211,11 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		finish(drive)
 		finish(begin(layout.fire))
 		assert(read().manualFire, "missed a tap between heartbeats")
+		finish(begin(layout.fire))
+		local nextFire = begin(layout.fire)
+		assert(read().manualFire)
+		finish(nextFire)
+		assert(not read().manualFire, "lifting a sampled Cockpit press must stop firing")
 		controls.release()
 	end)
 	test("a Cockpit field swipe turns and fires until lifted", function()
@@ -158,7 +225,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		finger.Position += v(45, -10)
 		input.InputChanged.fire(finger)
 		local swipe = read()
-		assert(swipe.manualFire and not swipe.arenaPressed)
+		assert(swipe.manualFire and not swipe.aimPressed)
 		assert(swipe.aim == nil and controls.takeLook() == 45)
 		assert(controls.takeLook() == 0 and read().firing)
 		finish(finger)
@@ -219,7 +286,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 			Effects = stub,
 			SceneryClones = stub,
 			WorldHud = stub,
-			OpeningAssets = stub,
+			OpeningAssets = { init = noop, spawned = noop },
 		}, {
 			FindFirstChild = function()
 				return folder
@@ -238,9 +305,26 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		assert(sent[3].afterTrigger == sent[2].sequence)
 		assert(#sent == 3 and sent[3].aim == 0, "assist did not resume")
 		assert(sent[3].remote == "Input" and sent[3].sequence > sent[2].sequence)
-		assisted = false
+		local fire = begin(layout.fire)
+		fire.Position += v(-60, 0)
+		input.InputChanged.fire(fire)
+		finish(fire)
 		heartbeat.fire(1 / 60)
-		assert(#sent == 4 and sent[4].remote == "Trigger" and not sent[4].firing)
+		assert(#sent == 4 and sent[4].remote == "Trigger" and sent[4].firing)
+		assert(math.abs(sent[4].aim + math.pi / 2) < 0.001, "FIRE release lost to assist")
+		heartbeat.fire(1 / 60)
+		assert(#sent == 4, "repeated the release")
+		assisted = false
+		now += 0.1
+		local buffered = read()
+		assert(
+			buffered.firing
+				and not buffered.aimPressed
+				and math.abs(buffered.aim + math.pi / 2) < 0.001
+		)
+		now += 0.11
+		heartbeat.fire(1 / 60)
+		assert(#sent == 5 and sent[5].remote == "Trigger" and not sent[5].firing)
 		controls.release()
 	end)
 end

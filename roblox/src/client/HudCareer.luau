@@ -255,7 +255,8 @@ function HudCareer.result(
 	reveal.ClipsDescendants = true
 	reveal.Visible = false
 	local track = fill.Parent :: Frame
-	watch(root, function()
+	local dailyHint: string? = nil
+	local function update()
 		local points = postPoints or player:GetAttribute("CareerPoints") or 0
 		local before = math.max(0, points - earned)
 		-- Player attributes and results can arrive in either order. Only the
@@ -307,7 +308,7 @@ function HudCareer.result(
 			local seconds = player:GetAttribute("SoloTime") or 0
 			local hint, prize = Career.masteryHint(solo == true, streak, kills, seconds)
 			local prefix = ""
-			if not prize then
+			if not prize and not dailyHint then
 				hint, prize = Career.masteryHint(not solo, streak, kills, seconds)
 				prefix = if solo then "TEAM   /   " else "SOLO   /   "
 			end
@@ -315,6 +316,10 @@ function HudCareer.result(
 				nextReward.Visible = true
 				nextReward.TextColor3 = hex(prize.from)
 				nextReward.Text = prefix .. string.upper(prize.name) .. "   ·   BEST " .. hint
+			elseif dailyHint then
+				nextReward.Visible = true
+				nextReward.TextColor3 = K.GOLD_HOT
+				nextReward.Text = dailyHint
 			end
 		end
 		if points == previous then
@@ -388,6 +393,15 @@ function HudCareer.result(
 		if first and earned > 0 then
 			UI.pop(amount)
 		end
-	end)
+	end
+	watch(root, update)
+	if earned > 0 and postPoints then
+		Goals.watchHint(panel, function(hint)
+			if dailyHint ~= hint then
+				dailyHint = hint
+				update()
+			end
+		end)
+	end
 end
 return HudCareer

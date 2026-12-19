@@ -91,12 +91,13 @@ local function stick(parent: Instance, fire: boolean, layout: TouchInput.Layout)
 	else
 		disc(face, 34, HudKit.WHITE, 0, HudKit.stroke(HudKit.WHITE, 1.2, 0.8))
 	end
-	local tag = HudKit.rect(parent, 0, 0, 76, 20, hex(0x06102a), 0.77, 10)
+	local size = TouchInput.labelSize
+	local tag = HudKit.rect(parent, 0, 0, size.X, size.Y, hex(0x06102a), 0.77, 10)
 	tag.AnchorPoint = middle
 	tag.Name = base.Name .. "Label"
 	-- On a phone there is no room below the ring. Use its lower edge
 	-- until the thumb lands, then get out of the moving knob's way.
-	tag.Position = place(center + Vector2.new(0, if phone then radius else 84))
+	tag.Position = place(center + layout.labelOffset)
 	local name = HudKit.label({
 		Size = UDim2.fromScale(1, 1),
 		TextSize = 12,

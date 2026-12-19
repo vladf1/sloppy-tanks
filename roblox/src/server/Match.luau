@@ -95,12 +95,18 @@ local ballotId = 0
 local resultsUntil = 0
 local loadingUntil = 0
 local LOAD_LIMIT = 45
+-- Allow the launcher's 60-second client load limit and a round trip.
+local TEAM_LAUNCH_LIMIT = 65
+local teamLaunchUntil = 0
 local teamDifficulty = Config.BotDifficulty
 local deployed = false
 -- An opening vote can collect choices while the first arena is assembling.
 -- Only the live ballot can authorize an early Play request.
 local openingReady = false
 local startRequested = false
+-- Only an untimed Play that replaced the hangar's map needs a second
+-- acknowledgement. Any other arrival releases this wait immediately.
+local pendingTeamUser: number? = nil
 local paused = false
 local soloPlayer: Player? = nil
 local soloRound = 0
@@ -251,6 +257,7 @@ function Match.deploy()
 		ballot = nil
 		publishBallot()
 		planOpening()
+		pendingTeamUser = nil
 		deployed = true
 		phase = "playing"
 		publish()
@@ -426,6 +433,7 @@ function Match.join(player: Player)
 	if Config.SoloActive or Tanks.ofPlayer(player) then
 		return
 	end
+	pendingTeamUser = nil
 	local team = smallerTeam()
 	Tanks.create({
 		name = player.DisplayName,
@@ -582,6 +590,7 @@ local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 end
 
 local function buildRound(mapId: string, reuseOpening: boolean?)
+	pendingTeamUser = nil
 	currentId = mapId
 	deployed = false
 	ballot = nil
@@ -621,6 +630,19 @@ local function resolveVote(active: Vote.Ballot)
 		Match.deploy()
 	else
 		buildRound(map)
+		if active.opening and not active.deadline and #active.voters == 1 then
+			pendingTeamUser = active.voters[1].userId
+			teamLaunchUntil = workspace:GetServerTimeNow() + TEAM_LAUNCH_LIMIT
+			prepareLaunch()
+			local arena = assert(Arena.folder, "Team launch requires a built arena")
+			arena:SetAttribute("TeamLaunch", active.id)
+		end
+	end
+end
+
+function Match.readyTeam(player: Player, id: number)
+	if pendingTeamUser == player.UserId and id == ballotId then
+		pendingTeamUser = nil
 	end
 end
 
@@ -634,7 +656,12 @@ function Match.vote(player: Player, command: any)
 	if vehicle then
 		local seat = Tanks.ofPlayer(player)
 		if seat then
+			-- A tank queued during the last life would otherwise win at spawn.
 			seat.vehicle = vehicle
+			seat.wantsVehicle = nil
+		end
+		if not command.map and not command.view then
+			return
 		end
 	end
 	if ready and not openingReady then
@@ -835,7 +862,10 @@ function Match.step(dt: number)
 			resolveVote(ballot)
 		elseif
 			phase == "loading"
-			and ((Arena.folder and Arena.folder:GetAttribute("Dressed")) or now >= loadingUntil)
+			and (
+				(not pendingTeamUser and Arena.folder and Arena.folder:GetAttribute("Dressed"))
+				or now >= (if pendingTeamUser then teamLaunchUntil else loadingUntil)
+			)
 		then
 			Match.deploy()
 		end

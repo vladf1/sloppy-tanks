@@ -43,6 +43,39 @@ local ok, reason = pcall(function()
 		)
 		root:Destroy()
 	end
+	-- Result can arrive first, and the day can change while a Solo report is open.
+	local goals = daily.goals(day)
+	player:SetAttribute("BestStreak", 5)
+	player:SetAttribute("BestKOs", 12)
+	player:SetAttribute("SoloTime", 180)
+	player:SetAttribute("DailyDay", day - 1)
+	player:SetAttribute("Daily1", 1)
+	player:SetAttribute("Daily2", goals[2].target)
+	player:SetAttribute("Daily3", goals[3].target - 1)
+	local report = Instance.new("Frame")
+	report.Parent = view
+	career.result(report, 0, 0, 360, 25, "BATTLE", nil, nil, false, 625)
+	local hint = report.Career.RewardHint
+	task.wait()
+	assert(not hint.Visible)
+	player:SetAttribute("DailyDay", day)
+	task.wait()
+	assert(
+		hint.Visible and hint.TextFits and string.find(hint.Text, goals[3].objective, 1, true),
+		hint.Text
+	)
+	player:SetAttribute("BestStreak", 4)
+	task.wait()
+	assert(hint.Visible and string.find(hint.Text, "SKY ACE"), hint.Text)
+	player:SetAttribute("BestStreak", 5)
+	player:SetAttribute("SoloTime", 120)
+	task.wait()
+	assert(hint.Visible and string.find(hint.Text, "DAILY"), hint.Text)
+	player:SetAttribute("Daily3", goals[3].target)
+	task.wait()
+	assert(hint.Visible and string.find(hint.Text, "AURORA"), hint.Text)
+	report:Destroy()
+
 	for _, size in
 		{
 			Vector2.new(320, 568),
@@ -89,7 +122,7 @@ local ok, reason = pcall(function()
 	end
 end)
 view:Destroy()
-for _, field in { "DailyDay", "Daily1", "Daily2", "Daily3" } do
+for _, field in { "DailyDay", "Daily1", "Daily2", "Daily3", "BestStreak", "BestKOs", "SoloTime" } do
 	player:SetAttribute(field, original[field])
 end
 assert(ok, tostring(reason))

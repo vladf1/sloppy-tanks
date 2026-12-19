@@ -12,7 +12,9 @@ local scripts = player.PlayerScripts.SloppyTanks
 local HudVote = require(scripts.HudVote)
 local HudStart = require(scripts.HudStart)
 local Vote = require(game.ReplicatedStorage.Shared.RoundVote)
+local Config = require(game.ReplicatedStorage.Shared.Config)
 local Layout = require(game.ReplicatedStorage.Shared.Layout)
+local gold = require(scripts.HudKit).GOLD
 local inset = game.GuiService:GetGuiInset().Y
 local function check(canvas, button, size)
 	local top = canvas.AbsolutePosition - viewport.AbsolutePosition
@@ -41,6 +43,32 @@ local function check(canvas, button, size)
 	assert(size.Y - bottom >= 12 + 12 * scale - 1, `crowded bottom edge at {size}`)
 	assert(top.Y >= inset and bottom <= size.Y, `vertical clipping at {size}`)
 	assert(top.X >= 0 and top.X + canvas.AbsoluteSize.X <= size.X, `horizontal clipping at {size}`)
+end
+
+local function checkTanks(full, selected)
+	local prior
+	for _, id in Config.VehicleOrder do
+		local button = full[id]
+		assert(button.Title.Text == Config.Vehicles[id].name, "wrong tank name")
+		assert((button.UIStroke.Color == gold) == (id == selected), "wrong tank highlighted")
+		for _, label in button:GetChildren() do
+			if label:IsA("TextLabel") then
+				assert(label.TextFits, "tank text clipped " .. label.Text)
+			end
+		end
+		assert(
+			button.AbsolutePosition.Y
+				> full.Cockpit.AbsolutePosition.Y + full.Cockpit.AbsoluteSize.Y
+		)
+		assert(
+			button.AbsolutePosition.Y + button.AbsoluteSize.Y
+				< full["SOLO ASSAULT"].AbsolutePosition.Y
+		)
+		if prior then
+			assert(prior.AbsolutePosition.X + prior.AbsoluteSize.X < button.AbsolutePosition.X)
+		end
+		prior = button
+	end
 end
 
 local function checkOpening(size, solo)
@@ -133,8 +161,9 @@ local function checkOpening(size, solo)
 	local full = viewport.RoundVote
 	assert(not start.Parent and not full["LET’S GO!"].Visible, "still offering solo start")
 	assert(full:GetAttribute("Countdown") == "0:11", "shared timer missing")
+	checkTanks(full, "Balanced")
 	check(full, full["LET’S GO!"], size)
-	for _, group in { ballot.maps, Vote.VIEWS } do
+	for _, group in { ballot.maps, Vote.VIEWS, Config.VehicleOrder } do
 		for _, id in group do
 			assert(full[id].Interactable and full[id].Selectable, "open vote disabled " .. id)
 		end
@@ -149,7 +178,7 @@ local function checkOpening(size, solo)
 		waiting == "PREPARING ARENA" and full:GetAttribute("Countdown") == "",
 		"expired vote looks stuck"
 	)
-	for _, group in { ballot.maps, Vote.VIEWS } do
+	for _, group in { ballot.maps, Vote.VIEWS, Config.VehicleOrder } do
 		for _, id in group do
 			assert(
 				not full[id].Interactable and not full[id].Selectable,
@@ -163,6 +192,26 @@ local function checkOpening(size, solo)
 		"missing launch status"
 	)
 	full:Destroy()
+	-- A rematch rebuild (including after rotation) starts with the player's
+	-- queued tank even if they have not voted for either shared choice.
+	if not solo then
+		local nextVote = Vote.new(2, Layout.order, "Village", 30)
+		Vote.join(nextVote, player.UserId, 30)
+		HudVote.build(
+			viewport,
+			nextVote,
+			size.Y > size.X,
+			function() end,
+			"Heavy",
+			1,
+			true,
+			draft,
+			{ deploy = function() end, settings = function() end, onTeam = function() end }
+		)
+		task.wait()
+		checkTanks(viewport.RoundVote, "Heavy")
+		viewport.RoundVote:Destroy()
+	end
 	return bounds
 end
 

@@ -206,7 +206,7 @@ function Coach.update(
 				elseif gamepad then "Hold R2 to keep firing"
 				else "Hold left click to fire")
 			elseif touch then (if cockpit
-				then "Swipe to aim and fire"
+				then "Drag FIRE to turn and shoot"
 				else "Tap fire or tap an enemy")
 			elseif gamepad then "Right stick · R2 to fire"
 			else "Aim with mouse · Click"

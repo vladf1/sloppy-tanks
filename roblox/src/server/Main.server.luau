@@ -245,6 +245,9 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	elseif kind == "pauseSolo" or kind == "endSolo" then
 		Match.controlSolo(player, kind, command.paused)
 		return
+	elseif kind == "readyTeam" then
+		Match.readyTeam(player, command.id)
+		return
 	elseif kind == "vote" then
 		Match.vote(player, command)
 		return

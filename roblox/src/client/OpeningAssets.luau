@@ -15,6 +15,16 @@ local PRELOAD_ATTEMPTS = 2
 local previews: { [Instance]: boolean } = {}
 local missingPreviews = #Config.VehicleOrder * #Config.Teams
 
+-- PreloadAsync and the Garage viewport both report success before the world
+-- renderer fetches these meshes. Keep one local copy per distinct draw asset
+-- below the field until the first live tank takes over. No joints or queries.
+local WARMUP_DEPTH = 60
+local SPAWN_HANDOFF_SECONDS = 1
+local staged: Folder? = nil
+local stagedPairs: { [string]: boolean } = {}
+local stagedAssets: { [string]: boolean } = {}
+local spawned = false
+
 -- A replay can start while a timed-out preload is still returning.
 -- Its callbacks must only affect the arena that requested it.
 local function newLaunch(arena: Instance?)
@@ -23,6 +33,7 @@ local function newLaunch(arena: Instance?)
 		active = false,
 		complete = false,
 		loaded = 0,
+		justStaged = false,
 		queued = 0,
 		pending = 0,
 		requested = {} :: { [string]: boolean },
@@ -114,6 +125,62 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 	end)
 end
 
+local function preloadVehicle(run: Launch, source: Instance)
+	-- Preview readiness is per model. Each team's copy must wait for shared
+	-- tracks and turret pieces even if another preview requested them first.
+	local parts = visibleParts(source)
+	if not spawned and #parts > 0 then
+		local folder = staged or Instance.new("Folder")
+		if not staged then
+			folder.Name = "VehicleWarmup"
+			folder.Parent = workspace
+			staged = folder
+		end
+		for _, part in parts do
+			local mesh, texture = part.MeshContent.Uri, part.TextureContent.Uri
+			local key = (mesh or "") .. "|" .. (texture or "")
+			if stagedPairs[key] then
+				continue
+			end
+			stagedPairs[key] = true
+			run.justStaged = true
+			for _, uri in { mesh, texture } do
+				if uri then
+					stagedAssets[uri] = true
+					run.requested[uri] = true
+				end
+			end
+			local copy = part:Clone()
+			copy:ClearAllChildren()
+			copy.Anchored = true
+			copy.CanCollide = false
+			copy.CanTouch = false
+			copy.CanQuery = false
+			copy.CastShadow = false
+			copy.CFrame = CFrame.new(0, -WARMUP_DEPTH, 0)
+			copy.Parent = folder
+		end
+	end
+	preload(run, source, parts)
+end
+
+function OpeningAssets.spawned()
+	if spawned then
+		return
+	end
+	spawned = true
+	local folder = staged
+	staged = nil
+	table.clear(stagedPairs)
+	table.clear(stagedAssets)
+	if folder then
+		-- PrimaryPart can beat its last welded pieces over replication.
+		task.delay(SPAWN_HANDOFF_SECONDS, function()
+			folder:Destroy()
+		end)
+	end
+end
+
 -- A preview can finish replicating after the field. Include late arrivals
 -- while waiting for downloads, but never hold Play for an absent template.
 local function preloadGarage(run: Launch)
@@ -129,7 +196,7 @@ local function preloadGarage(run: Launch)
 			then
 				previews[model] = false
 				missingPreviews -= 1
-				preload(run, model, visibleParts(model))
+				preloadVehicle(run, model)
 			end
 		end
 	end
@@ -143,8 +210,8 @@ function OpeningAssets.ready(): boolean
 	return not launch.active
 end
 
--- Warm the opening arena while the player browses. Only a private Solo
--- deployment can request a new wait after this first arena goes away.
+-- Warm the arena while the player browses. Solo and untimed Team
+-- selections can request a fresh wait when the arena changes.
 local function prepare(run: Launch)
 	run.active = true
 	local began = os.clock()
@@ -154,6 +221,7 @@ local function prepare(run: Launch)
 		local arenaParts = {}
 		local field, trees = false, false
 		while run.active and not run.complete do
+			run.justStaged = false
 			local match = storage:FindFirstChild("Match")
 			if
 				(match and match:GetAttribute("Phase") == "playing")
@@ -166,7 +234,7 @@ local function prepare(run: Launch)
 			local bots = storage:FindFirstChild("BotLiveries")
 			if not liveries and bots and #bots:GetChildren() == bots:GetAttribute("Pieces") then
 				liveries = true
-				preload(run, bots, visibleParts(bots))
+				preloadVehicle(run, bots)
 			end
 			local current = workspace:FindFirstChild("Arena")
 			if current then
@@ -214,8 +282,18 @@ local function prepare(run: Launch)
 		-- fetching a mesh for its first draw. Only follow in-flight work.
 		local drawDeadline: number? = nil
 		while run.active and os.clock() - began < OPENING_LIMIT do
-			if run.pending == 0 then
-				drawDeadline = drawDeadline or os.clock() + DRAW_FETCH_LIMIT
+			if run.justStaged then
+				-- Even a cached preview needs a render opportunity after parenting.
+				run.justStaged = false
+			elseif run.pending == 0 then
+				if not drawDeadline then
+					drawDeadline = os.clock() + DRAW_FETCH_LIMIT
+					-- A renderer request can start after the content callback, or
+					-- during an earlier launch that this map selection replaced.
+					for uri in stagedAssets do
+						run.requested[uri] = true
+					end
+				end
 				if os.clock() >= drawDeadline then
 					break
 				end
@@ -229,7 +307,9 @@ local function prepare(run: Launch)
 				end
 			end
 			task.wait()
-			preloadGarage(run)
+			if run.active then
+				preloadGarage(run)
+			end
 		end
 		if not run.active then
 			return

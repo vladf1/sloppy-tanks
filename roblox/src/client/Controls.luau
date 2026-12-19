@@ -39,6 +39,7 @@ Controls.fire = nil :: TouchInput.Finger?
 Controls.path = nil :: TouchAim.Path?
 local layout: TouchInput.Layout? = nil
 local shot: TouchInput.Shot? = nil
+local pendingShot: TouchInput.Shot? = nil
 local fireTouch: InputObject? = nil
 local mouseLast = false
 
@@ -94,6 +95,7 @@ local function clearTouch()
 	aimTouch = nil
 	pendingTap = nil
 	shot = nil
+	pendingShot = nil
 	lookPixels = 0
 	AimGuide.clear()
 end
@@ -182,7 +184,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			return
 		end
 		local position = touchPoint(input)
-		local control = TouchInput.hit(area, position)
+		local control, dragOrigin = TouchInput.hit(area, position)
 		if control == "drive" then
 			if not stickTouch then
 				stickTouch = input
@@ -192,8 +194,13 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		elseif control == "fire" then
 			if not fireTouch then
 				fireTouch = input
-				Controls.fire =
-					TouchInput.begin(area.fire, position, os.clock(), FirstPerson.enabled)
+				Controls.fire = TouchInput.begin(
+					area.fire,
+					position,
+					os.clock(),
+					FirstPerson.enabled,
+					dragOrigin
+				)
 			end
 		elseif not aimTouch then
 			aimTouch = input
@@ -242,6 +249,7 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 		shot = if fire and input.UserInputState == Enum.UserInputState.End
 			then TouchInput.lift(fire, os.clock())
 			else nil
+		pendingShot = shot or pendingShot
 		Controls.fire = nil
 		fireTouch = nil
 	elseif input == aimTouch then
@@ -306,7 +314,7 @@ export type Reading = {
 	aim: number?,
 	firing: boolean,
 	manualFire: boolean,
-	arenaPressed: boolean,
+	aimPressed: boolean,
 }
 
 function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
@@ -318,16 +326,27 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local move = PlayerInput.move(buttons, stick)
 	local aim: number? = nil
 	local hull = tank and tank.PrimaryPart
-	local trigger, knob = TouchInput.fire(Controls.fire, shot, os.clock(), FirstPerson.enabled)
-	-- A Classic tap needs an immediate aim update even when assist is already
-	-- firing. Only its first sample bypasses the normal send interval.
-	local arenaPressed = pendingTap ~= nil and not FirstPerson.enabled
+	-- A second press can arrive before the previous lift is sampled. In
+	-- Classic give the release one reading before resuming the stick. Cockpit
+	-- always fires on press, so keep sampling the live finger there.
+	local now = os.clock()
+	local released = not FirstPerson.enabled and pendingShot ~= nil and now < pendingShot.expires
+	local trigger, knob = TouchInput.fire(
+		if released then nil else Controls.fire,
+		pendingShot or shot,
+		now,
+		FirstPerson.enabled
+	)
+	pendingShot = nil
+	-- Send a Classic tap or aimed release immediately even if assist was
+	-- already firing. Only the first sample needs the reliable trigger.
+	local aimPressed = not FirstPerson.enabled and (pendingTap ~= nil or (released and knob ~= nil))
 	local point = if aimTouch then touchPoint(aimTouch) else pendingTap
 	pendingTap = nil
 	local manualFire = PlayerInput.takeFire(buttons) or point ~= nil or trigger
 	local touchAims = layout
 		and not FirstPerson.enabled
-		and (point ~= nil or (not mouseLast and not gamepadAim))
+		and (point ~= nil or aimPressed or (not mouseLast and not gamepadAim))
 	if tank and hull and touchAims then
 		local pointer: number? = nil
 		local manual: number? = nil
@@ -374,7 +393,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		aim = aim,
 		firing = manualFire or trigger,
 		manualFire = manualFire,
-		arenaPressed = arenaPressed,
+		aimPressed = aimPressed,
 	}
 end
 

@@ -8,10 +8,17 @@ local Clock = require("../src/first/LoadingClock")
 return function(test, root)
 	local function launch(network, replay)
 		local frame, fetches, retries = 0, {}, 0
+		local staged, folder, cleanup = {}, nil, nil
 		local function part(mesh, texture, hidden)
 			return {
 				IsA = function(_, name)
 					return name == "MeshPart"
+				end,
+				Clone = function()
+					local copy = { ClearAllChildren = function() end }
+					assert(not staged[mesh], "staged a mesh twice")
+					staged[mesh] = copy
+					return copy
 				end,
 				MeshContent = { Uri = mesh },
 				TextureContent = { Uri = texture },
@@ -73,6 +80,12 @@ return function(test, root)
 				end
 			end,
 			GetAssetFetchStatus = function(_, id)
+				if id == "turret" and frame >= 7 and frame < 10 then
+					return "loading"
+				end
+				if id == "flag" and frame >= 3 and frame < 8 then
+					return "loading"
+				end
 				if (id == "leaves" and frame < 7) or (id == "soil2" and frame < 11) then
 					return "loading"
 				end
@@ -93,6 +106,22 @@ return function(test, root)
 		end
 		local assets = luau.load(fs.readFile(root .. "/src/client/OpeningAssets.luau"), {
 			environment = {
+				Instance = {
+					new = function(class)
+						assert(class == "Folder" and not folder)
+						folder = {
+							Destroy = function(self)
+								self.destroyed = true
+							end,
+						}
+						return folder
+					end,
+				},
+				CFrame = {
+					new = function(_, y)
+						return { Y = y }
+					end,
+				},
 				game = {
 					GetService = function(_, name)
 						return if name == "ContentProvider" then provider else store
@@ -122,6 +151,10 @@ return function(test, root)
 						end
 					end,
 					wait = coroutine.yield,
+					delay = function(_, callback)
+						assert(not cleanup)
+						cleanup = callback
+					end,
 				},
 			},
 		})()
@@ -210,11 +243,21 @@ return function(test, root)
 			end
 			assert(fetches.tree == 2 and fetches.wall == 2 and fetches.quarry == 1)
 		end
+		assert(staged.hull and staged.turret and staged.flag and not staged.tree)
+		for _, copy in staged do
+			assert(copy.Parent == folder and copy.CFrame.Y < 0 and copy.Anchored)
+			assert(not (copy.CanTouch or copy.CanCollide or copy.CanQuery or copy.CastShadow))
+		end
+		assets.spawned()
+		assets.spawned()
+		assert(not folder.destroyed)
+		cleanup()
+		assert(folder.destroyed)
 		return frame, stalled
 	end
 
 	test("Play warms the field and a late tank without waiting for absent previews", function()
-		assert(launch() == 7)
+		assert(launch() == 10, "wait for a late renderer request after preload")
 	end)
 	test("Solo waits for the rebuilt field even after a previous download timed out", function()
 		launch(nil, true)

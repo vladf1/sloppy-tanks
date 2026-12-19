@@ -2,11 +2,14 @@
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
 local Vote = require(Shared.RoundVote)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
+local Hangar = require(script.Parent.HangarArt)
+local HudMenus = require(script.Parent.HudMenus)
 local HudStart = require(script.Parent.HudStart)
 local HudCareer = require(script.Parent.HudCareer)
 local Sounds = require(script.Parent.Sounds)
@@ -130,10 +133,10 @@ function HudVote.send(
 	view: string?,
 	ready: boolean?,
 	vehicle: string?
-)
+): boolean
 	-- A pointer can be released after the deadline but before the next HUD tick.
 	if Vote.expired(ballot, workspace:GetServerTimeNow()) then
-		return
+		return false
 	end
 	if
 		ready
@@ -143,7 +146,7 @@ function HudVote.send(
 		and not OpeningAssets.ready()
 	then
 		if preparing then
-			return
+			return false
 		end
 		preparing = true
 		local match = game.ReplicatedStorage:FindFirstChild("Match")
@@ -173,7 +176,7 @@ function HudVote.send(
 				or not latest.deadline
 				or Vote.expired(latest, workspace:GetServerTimeNow())
 			then
-				return
+				return false
 			end
 			ready = false
 		end
@@ -196,6 +199,56 @@ function HudVote.send(
 		-- A draft submitted automatically when another player joins is silent.
 		Sounds.play("vote")
 	end
+	return true
+end
+
+local function tankRow(
+	root: Frame,
+	y: number,
+	w: number,
+	h: number,
+	selected: string,
+	choose: (string) -> boolean
+)
+	local gap = 12
+	local inset = if w < 600 then 108 else 166
+	local width = (w - inset - gap * (#Config.VehicleOrder - 1)) / #Config.VehicleOrder
+	UI.text(root, "YOUR TANK", 0, y, inset, h, 18, K.TEXT_LABEL, true)
+	local buttons = {}
+	local function paint()
+		for id, button in buttons do
+			local active = id == selected
+			button.BackgroundColor3 = hex(if active then 0x245583 else 0x142e52)
+			button.UIStroke.Color = if active then K.GOLD else K.PLATE_EDGE
+			button.UIStroke.Thickness = if active then 4 else 2
+			button.Title.TextColor3 = if active then K.GOLD else K.WHITE
+		end
+	end
+	for i, id in Config.VehicleOrder do
+		local x = inset + (width + gap) * (i - 1)
+		local button = Hangar.button(root, id, x, y, width, h, function()
+			if id ~= selected and choose(id) then
+				selected = id
+				paint()
+			end
+		end)
+		buttons[id] = button
+		UI.text(button, Config.Vehicles[id].name, 0, 7, width, 36, 22, K.WHITE, true, true).Name =
+			"Title"
+		UI.text(
+			button,
+			HudMenus.TANK_CARDS[id].class,
+			0,
+			42,
+			width,
+			24,
+			15,
+			K.TEXT_DIM,
+			false,
+			true
+		)
+	end
+	paint()
 end
 
 local function buildBallot(
@@ -204,18 +257,21 @@ local function buildBallot(
 	tall: boolean,
 	openSolo: (string) -> (),
 	vehicle: string,
-	team: number
+	team: number,
+	onTeam: (string) -> ()
 )
 	local n = #ballot.maps
 	local w = if tall then 522 else 1010
 	local cols = if tall then math.min(2, n) else n
 	local rows = math.ceil(n / cols)
-	local h = if rows == 3 then 145 elseif tall then 178 else 216
+	local h = if rows == 3 then 145 elseif tall then 154 else 196
 	local cardWidth = (w - GAP * (cols - 1)) / cols
 	local viewY = 120 + rows * (h + GAP)
 	local viewWidth = if tall then w else (w - GAP) / 2
 	local viewHeight = 124
-	local footer = viewY + 42 + viewHeight + (if tall then viewHeight + GAP else 0) + 28
+	local tankY = viewY + 42 + viewHeight + (if tall then viewHeight + GAP else 0) + GAP
+	local tankHeight = 76
+	local footer = tankY + tankHeight + GAP
 	local actionsBottom = footer + 64
 	local root = UI.canvas(parent, "RoundVote", w, actionsBottom + HudCareer.HEIGHT)
 	HudCareer.collection(root, actionsBottom, w, function()
@@ -236,6 +292,15 @@ local function buildBallot(
 		end
 	end
 	local closed = false
+	tankRow(root, tankY, w, tankHeight, vehicle, function(id)
+		if closed or not HudVote.send(ballot, nil, nil, false, id) then
+			return false
+		end
+		vehicle = id
+		onTeam(id)
+		Sounds.play("tankSelect")
+		return true
+	end)
 	local mapCards, viewCards = {}, {}
 	for i, id in ballot.maps do
 		local row = math.floor((i - 1) / cols)
@@ -338,7 +403,7 @@ local function buildBallot(
 			if left == 0 then
 				if not closed then
 					closed = true
-					for _, group in { ballot.maps, Vote.VIEWS } do
+					for _, group in { ballot.maps, Vote.VIEWS, Config.VehicleOrder } do
 						for _, id in group do
 							local button = root[id] :: TextButton
 							button.Interactable = false
@@ -379,12 +444,16 @@ function HudVote.build(
 )
 	local empty = ballot.opening and not ballot.deadline and #ballot.voters == 0
 	if expanded or (not empty and not Vote.canQuickPlay(ballot, me)) then
-		return buildBallot(parent, ballot, tall, openSolo, vehicle, team)
+		return buildBallot(parent, ballot, tall, openSolo, vehicle, team, actions.onTeam)
 	end
 	local details
 	local function submit(ready: boolean)
 		actions.onTeam(draft.teamTank)
-		HudVote.send(ballot, draft.map, draft.camera, ready, draft.teamTank)
+		-- Hand off only edited fields when a second player opens the vote.
+		-- Choosing a tank alone must not vote for Classic or the suggested map.
+		local map = if ready or draft.map ~= ballot.suggested then draft.map else nil
+		local view = if ready or draft.camera ~= "Classic" then draft.camera else nil
+		HudVote.send(ballot, map, view, ready, draft.teamTank)
 	end
 	local root = HudStart.build(parent, tall, ballot.maps, draft, team, actions, function()
 		submit(true)
@@ -406,7 +475,8 @@ function HudVote.build(
 					submit(false)
 				end
 				root:Destroy()
-				details = buildBallot(parent, state, tall, openSolo, draft.teamTank, team)
+				details =
+					buildBallot(parent, state, tall, openSolo, draft.teamTank, team, actions.onTeam)
 			end
 		end,
 		tick = function(now: number)

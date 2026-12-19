@@ -90,7 +90,7 @@ return function(test, shared, root)
 			table.remove(tanks.list, table.find(tanks.list, tank))
 		end
 		local dressed = false
-		local openingMeshes, onDressed
+		local openingMeshes, onDressed, teamLaunch
 		local function mesh(transparency)
 			return {
 				Transparency = transparency,
@@ -131,13 +131,15 @@ return function(test, shared, root)
 			Arena = {
 				build = function()
 					built += 1
-					openingMeshes, onDressed = nil, nil
+					openingMeshes, onDressed, teamLaunch = nil, nil, nil
 				end,
 				step = noop,
 				folder = {
 					SetAttribute = function(_, key, value)
 						if key == "OpeningMeshes" then
 							openingMeshes = value
+						elseif key == "TeamLaunch" then
+							teamLaunch = value
 						end
 					end,
 					GetAttribute = function(_, key)
@@ -214,8 +216,12 @@ return function(test, shared, root)
 		match.vote(b, { id = start.id, map = start.map, view = start.view, vehicle = "Humvee" })
 		match.vote(a, { id = start.id - 1, map = start.map, vehicle = "Scout" })
 		assert(tanks.ofPlayer(b).vehicle == "Balanced", "bot-only vehicle accepted")
+		match.vote(b, { id = start.id, vehicle = "Scout" })
+		assert(tanks.ofPlayer(b).vehicle == "Scout" and tanks.ofPlayer(a).vehicle == "Heavy")
 		assert(match.phase() == "voting" and built == 1)
 		now = ballot().deadline
+		match.vote(b, { id = start.id, vehicle = "Heavy" })
+		assert(tanks.ofPlayer(b).vehicle == "Scout", "accepted a late tank")
 		match.step(0)
 		assert(match.phase() == "loading" and built == 2)
 		assert(not onDressed and not openingMeshes, "timed rounds need no client wait")
@@ -236,6 +242,10 @@ return function(test, shared, root)
 		assert(attributes.Camera == "Cockpit" and attributes.TimeLeft == left and built == 2)
 		leave(c)
 		assert(#tanks.list == 12 and not tanks.ofPlayer(c))
+		tanks.ofPlayer(a).alive = true
+		tanks.ofPlayer(a).lifeStartedAt = os.clock()
+		match.chooseVehicle(a, "Scout")
+		assert(tanks.ofPlayer(a).wantsVehicle == "Scout")
 		tanks.ofPlayer(a).participated = true
 		tanks.ofPlayer(a).damageDealt = 35.6
 		tanks.onKill(tanks.ofPlayer(b), tanks.ofPlayer(a))
@@ -258,9 +268,15 @@ return function(test, shared, root)
 				and #ballot().maps == 3
 				and not table.find(ballot().maps, "Harbor")
 		)
+		local beforeTankChoice = attributes.Ballot
+		match.vote(a, { id = ballot().id, vehicle = "Balanced" })
+		match.vote(a, { id = start.id, vehicle = "Heavy" })
+		assert(attributes.Ballot == beforeTankChoice, "tank changed the public vote")
+		assert(not tanks.ofPlayer(a).wantsVehicle, "old respawn choice would override the ballot")
 		now = ballot().deadline
 		match.step(0)
 		match.step(0)
+		assert(tanks.ofPlayer(a).vehicle == "Balanced" and tanks.ofPlayer(b).vehicle == "Scout")
 		assert(
 			match.phase() == "playing"
 				and attributes.MapId == "Quarry"
@@ -282,6 +298,36 @@ return function(test, shared, root)
 		match.join(c)
 		match.vote(c, { id = ballot().id, map = "Quarry", view = "Cockpit", ready = true })
 		assert(match.phase() == "playing" and attributes.Camera == "Cockpit")
+		-- A one-player alternate map must still be complete on the client.
+		local function switchMap(map)
+			leave(c)
+			match.join(c)
+			local id = ballot().id
+			match.vote(c, { id = id, map = map, view = "Classic", ready = true })
+			match.step(0)
+			assert(match.phase() == "loading" and openingMeshes == 2 and teamLaunch == id)
+			return id
+		end
+		local id = switchMap("Village")
+		match.readyTeam(c, id - 1)
+		match.readyTeam(a, id)
+		match.step(0)
+		assert(match.phase() == "loading", "accepted stale or other player's launch")
+		match.readyTeam(c, id)
+		match.step(0)
+		assert(match.phase() == "playing")
+		switchMap("Quarry")
+		match.join(b)
+		match.step(0)
+		assert(match.phase() == "playing", "another driver waited on the first client")
+		leave(b)
+		switchMap("Village")
+		now += 46
+		match.step(0)
+		assert(match.phase() == "loading", "client still fetching within its launch deadline")
+		now += 20
+		match.step(0)
+		assert(match.phase() == "playing", "lost acknowledgement stalled the server")
 		-- Four seats alternate blue/red. Both red players leave before
 		-- the opening deadline, with the current arena already built.
 		leave(c)

@@ -13,6 +13,25 @@ return function(test, shared)
 			seen[pair] = true
 		end
 	end)
+	test("daily result hints use the closest unfinished single-round goal", function()
+		local goals = Daily.goals(0)
+		assert(Daily.hint(goals, { 1, 1, 2 }) == "DAILY +5 · Score 3 KOs · Round best 2")
+		assert(Daily.hint(goals, { 1, 1, 1 }) == "DAILY +5 · Collect 2 pickups · Round best 1")
+		assert(Daily.hint(goals, { 1, 1, 3 }) == Daily.hint(goals, { 1, 1, 1 }))
+		assert(not Daily.hint(goals, { 1, 2, 3 }))
+		assert(not Daily.hint(goals, { 0, 0, 0 }))
+		assert(
+			Daily.hint(Daily.goals(1), { 1, 3, 89 })
+				== "DAILY +5 · Survive 90 seconds in one life · Best 89s"
+		)
+		for day = 0, 8 do
+			local pair = Daily.goals(day)
+			local first = Daily.hint(pair, { 1, 0, 0 })
+			assert(string.find(first, pair[2].objective, 1, true))
+			local second = Daily.hint(pair, { 1, pair[2].target, 0 })
+			assert(string.find(second, pair[3].objective, 1, true))
+		end
+	end)
 	test("daily progress keeps the best eligible round across both modes", function()
 		local team = Daily.round(0, { kills = 1, pickups = 1 })
 		local solo = Daily.round(0, { kills = 2, pickups = 1 })
