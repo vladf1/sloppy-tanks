@@ -1048,6 +1048,16 @@ impl NetworkClient {
                     // hidden or the first baseline's arena is still compiling.
                     self.send("suspend", now_ms, |_| {});
                 } else if self.has_arena && self.display.is_some() {
+                    // Reconnecting gives the player control even behind an open
+                    // menu. Keep the stream live but let the stand-in drive.
+                    if self.menu
+                        && self
+                            .control
+                            .as_ref()
+                            .is_some_and(|control| control.driver == Driver::Human)
+                    {
+                        self.watch(now_ms);
+                    }
                     self.show_baseline();
                 }
             }
@@ -1428,9 +1438,7 @@ impl NetworkClient {
                 return;
             }
             self.status("Connected", true);
-            self.last_resume_ms = now_ms;
-            // Resuming sends a fresh full state; its baseline starts the arena.
-            self.send("resume", now_ms, |_| {});
+            self.restart_stream(now_ms);
         }
         // The host may start a new round while GPU compilation for the old one is pending.
         if !current && self.connected {
@@ -1522,6 +1530,18 @@ impl NetworkClient {
         });
     }
 
+    /// The arena is visible again. Both modes need a fresh baseline, but
+    /// taking control behind the menu would interrupt the stand-in's life.
+    fn restart_stream(&mut self, now_ms: f64) {
+        if self.menu {
+            self.watch(now_ms);
+            self.request_full(now_ms);
+        } else {
+            self.last_resume_ms = now_ms;
+            self.send("resume", now_ms, |_| {});
+        }
+    }
+
     /// Closes the menu and asks for the tank back with a fresh baseline.
     pub fn resume(&mut self, now_ms: f64) {
         if !self.connected {
@@ -1530,8 +1550,7 @@ impl NetworkClient {
         self.clear_input();
         self.menu = false;
         self.active = false;
-        self.last_resume_ms = now_ms;
-        self.send("resume", now_ms, |_| {});
+        self.restart_stream(now_ms);
     }
 
     pub fn end(&mut self, now_ms: f64) {
@@ -1577,15 +1596,12 @@ impl NetworkClient {
             self.send("suspend", now_ms, |_| {});
             self.active = false;
             self.last_batch_ms = None;
-        } else if self.phase == RoomPhase::Playing && self.ready_round == self.round_id {
-            if self.menu {
-                // Back behind an open menu: watch again from a fresh baseline, which also
-                // reactivates the display when no snapshot went missing meanwhile.
-                self.watch(now_ms);
-                self.request_full(now_ms);
-            } else {
-                self.resume(now_ms);
-            }
+        } else if self.connected
+            && self.phase == RoomPhase::Playing
+            && self.ready_round == self.round_id
+        {
+            self.active = false;
+            self.restart_stream(now_ms);
         }
     }
 

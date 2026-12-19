@@ -334,6 +334,16 @@ impl Network {
         self.settle();
     }
 
+    /// The network drops the socket without a close handshake.
+    fn drop_socket(&mut self, index: usize) {
+        let (socket, connection) = self.peers[index].socket.take().unwrap();
+        self.routes.remove(&connection);
+        self.host.disconnect(connection, self.now as u64);
+        self.peers[index]
+            .client
+            .socket_closed(socket, 1006, self.now);
+    }
+
     fn ended(&self, index: usize) -> Option<(EndCause, String)> {
         self.peers[index]
             .notices
@@ -1094,7 +1104,7 @@ fn joining_during_battle() -> (Network, usize, ClientNotice) {
     (net, bob, prepare)
 }
 
-fn assert_still_loading(net: &mut Network, bob: usize) {
+fn assert_stream_suspended(net: &mut Network, bob: usize) {
     net.settle();
     let updates = net.peers[bob].client.stats(net.now).received_updates;
     net.run(100.0);
@@ -1123,7 +1133,7 @@ fn joining_waits_for_the_arena_when_the_window_returns_first() {
     let (mut net, bob, prepare) = joining_during_battle();
     net.peers[bob].client.set_hidden(true, net.now);
     net.peers[bob].client.set_hidden(false, net.now);
-    assert_still_loading(&mut net, bob);
+    assert_stream_suspended(&mut net, bob);
     net.respond(bob, &[prepare]);
     assert_joined(&mut net, bob);
 }
@@ -1133,7 +1143,7 @@ fn joining_waits_for_the_window_when_the_arena_finishes_hidden() {
     let (mut net, bob, prepare) = joining_during_battle();
     net.peers[bob].client.set_hidden(true, net.now);
     net.respond(bob, &[prepare]);
-    assert_still_loading(&mut net, bob);
+    assert_stream_suspended(&mut net, bob);
     net.peers[bob].client.set_hidden(false, net.now);
     assert_joined(&mut net, bob);
 }
@@ -1141,15 +1151,77 @@ fn joining_waits_for_the_window_when_the_arena_finishes_hidden() {
 #[test]
 fn joining_keeps_the_stand_in_across_a_reconnect_while_preparing() {
     let (mut net, bob, prepare) = joining_during_battle();
-    let (socket, connection) = net.peers[bob].socket.take().unwrap();
-    net.routes.remove(&connection);
-    net.host.disconnect(connection, net.now as u64);
-    net.peers[bob].client.socket_closed(socket, 1006, net.now);
+    net.drop_socket(bob);
     net.run(800.0);
     assert!(net.peers[bob].client.connected);
-    assert_still_loading(&mut net, bob);
+    assert_stream_suspended(&mut net, bob);
     net.respond(bob, &[prepare]);
     assert_joined(&mut net, bob);
+}
+
+#[test]
+fn reconnecting_behind_the_menu_keeps_the_stand_in_until_resume() {
+    for (hidden, next_round) in [(false, false), (true, false), (false, true)] {
+        let mut net = Network::new();
+        let alice = net.add(None, None);
+        let bob = net.add(None, None);
+        net.connect(alice, choice("alice", Some(settings(MapId::Harbor))));
+        net.connect(bob, choice("bob", None));
+        net.run(300.0);
+        net.peers[bob].client.pause(net.now);
+        if hidden {
+            net.peers[bob].client.set_hidden(true, net.now);
+        }
+        net.settle();
+        assert_eq!(net.tank(bob).driver, Driver::Bot);
+        net.drop_socket(bob);
+        if next_round {
+            net.peers[bob].defer_prepare = true;
+            net.peers[alice].client.end(net.now);
+            net.settle();
+            net.peers[alice].client.start(net.now);
+            net.settle();
+        }
+        net.run(800.0);
+        assert!(net.peers[bob].client.connected);
+        assert_eq!(
+            net.tank(bob).driver,
+            Driver::Bot,
+            "hidden={hidden} next_round={next_round}"
+        );
+        let life = net.tank(bob).life;
+        if hidden || next_round {
+            assert_stream_suspended(&mut net, bob);
+        }
+        if hidden {
+            net.peers[bob].client.set_hidden(false, net.now);
+        }
+        if next_round {
+            let prepare = net.peers[bob]
+                .notices
+                .iter()
+                .rev()
+                .find(|notice| matches!(notice, ClientNotice::PrepareArena { .. }))
+                .unwrap()
+                .clone();
+            net.peers[bob].defer_prepare = false;
+            net.respond(bob, &[prepare]);
+        }
+        net.run(100.0);
+        let updates = net.peers[bob].client.stats(net.now).received_updates;
+        let frames = net.peers[bob].frames;
+        net.run(200.0);
+        let client = &net.peers[bob].client;
+        assert!(client.menu_open() && !client.active_input());
+        assert!(client.stats(net.now).received_updates > updates);
+        assert!(net.peers[bob].frames > frames);
+        assert_eq!(net.tank(bob).driver, Driver::Bot);
+        assert_eq!(net.tank(bob).life, life, "watching must not swap drivers");
+        net.peers[bob].client.resume(net.now);
+        net.run(100.0);
+        assert_eq!(net.tank(bob).driver, Driver::Human);
+        assert!(net.peers[bob].client.active_input());
+    }
 }
 
 #[test]
@@ -1162,11 +1234,7 @@ fn a_dropped_socket_reconnects_within_the_grace_and_keeps_its_seat() {
     net.run(300.0);
     let player = net.peers[bob].client.player_id.clone();
     let tank = net.peers[bob].client.control().unwrap().tank_id;
-    // The network drops bob's socket without a close handshake.
-    let (socket, connection) = net.peers[bob].socket.take().unwrap();
-    net.routes.remove(&connection);
-    net.host.disconnect(connection, net.now as u64);
-    net.peers[bob].client.socket_closed(socket, 1006, net.now);
+    net.drop_socket(bob);
     net.settle();
     assert!(!net.peers[bob].client.connected);
     assert!(net.peers[bob].notices.iter().any(|notice| matches!(
