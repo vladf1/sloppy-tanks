@@ -27,8 +27,27 @@ local WreckChar = {}
 local STEPS = { 0, 1.2, WreckPaint.AGING_SECONDS }
 -- Charred meshes kept while no wreck wears them, the least recently worn going first.
 local MAX_IDLE = 80
--- Colours charred between yields, so a mesh's char spreads over frames.
-local COLORS_PER_FRAME = 2500
+-- The uploaded tank meshes have many faces sharing a colour. Counting only
+-- new colours let an entire hull run in a frame. Share one CPU allowance
+-- across background preparation and every simultaneous wreck.
+local FRAME_SECONDS = 0.0006
+local FACE_BATCH = 32
+local COLOR_BATCH = 128
+local frame = -1
+local spent = 0
+
+local function checkpoint(started: number): number
+	local now = os.clock()
+	if frame ~= time() then
+		frame = time()
+		spent = 0
+	end
+	spent += now - started
+	while spent >= FRAME_SECONDS and frame == time() do
+		task.wait()
+	end
+	return os.clock()
+end
 -- How long a wreck waits (s) for a mesh another wreck or the warm-up is charring.
 local SHARED_WAIT = 10
 -- A tank is charred ahead this long (s) after it appears, once the round has settled.
@@ -65,31 +84,31 @@ end
 local function build(piece: Piece): { MeshPart }?
 	local opened, editable =
 		pcall(AssetService.CreateEditableMeshAsync, AssetService, Content.fromUri(piece.mesh))
-	if not opened then
+	if not opened or not editable then
 		warnOnce(tostring(editable))
 		return nil
 	end
 	local mesh = editable :: EditableMesh
 	-- An uploaded mesh is stored at its own scale; the part stretches its bounds to
 	-- its size.
-	local low = Vector3.one * math.huge
-	local high = -low
-	for _, vertex in mesh:GetVertices() do
-		local position = mesh:GetPosition(vertex)
-		low = low:Min(position)
-		high = high:Max(position)
-	end
-	local center = (low + high) / 2
-	local extent = (high - low):Max(Vector3.one * 1e-6)
+	local center = mesh:GetCenter()
+	local extent = mesh:GetSize():Max(Vector3.one * 1e-6)
+	local started = os.clock()
 	local scale = piece.size / extent
 	-- Every colour's scorched paint and the char it ages toward, once.
 	local ids: { number } = {}
 	local starts: { Vector3 } = {}
 	local chars: { Vector3 } = {}
 	local done: { [number]: boolean } = {}
-	for _, face in mesh:GetFaces() do
-		local vertices = mesh:GetFaceVertices(face)
+	for index, face in mesh:GetFaces() do
+		if index % FACE_BATCH == 0 then
+			started = checkpoint(started)
+		end
 		local colors = mesh:GetFaceColors(face)
+		if done[colors[1]] and done[colors[2]] and done[colors[3]] then
+			continue
+		end
+		local vertices = mesh:GetFaceVertices(face)
 		local normals = mesh:GetFaceNormals(face)
 		for i = 1, 3 do
 			local color = colors[i]
@@ -110,9 +129,6 @@ local function build(piece: Piece): { MeshPart }?
 				table.insert(ids, color)
 				table.insert(starts, start)
 				table.insert(chars, char)
-				if #ids % COLORS_PER_FRAME == 0 then
-					task.wait()
-				end
 			end
 		end
 	end
@@ -125,10 +141,11 @@ local function build(piece: Piece): { MeshPart }?
 					color,
 					WreckPaint.toColor3(WreckPaint.aged(starts[i], chars[i], brightness))
 				)
-				if i % COLORS_PER_FRAME == 0 then
-					task.wait()
+				if i % COLOR_BATCH == 0 then
+					started = checkpoint(started)
 				end
 			end
+			checkpoint(started)
 			local outcome, content =
 				AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
 			if outcome ~= Enum.CreateContentResult.Success then
@@ -141,6 +158,7 @@ local function build(piece: Piece): { MeshPart }?
 					{ CollisionFidelity = Enum.CollisionFidelity.Box }
 				)
 			)
+			started = os.clock()
 		end
 		return result
 	end)

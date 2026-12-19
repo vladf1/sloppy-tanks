@@ -5,17 +5,17 @@
 -- current hash loads from Roblox instead of being built from MeshBytes.
 
 return {
-	Bodies_Neighborhood = { id = 127226560402974, hash = "70511070c4b80d69" },
-	Bodies_Village = { id = 139677055449968, hash = "3cdbdf46c8e7c53f" },
-	Cover_Harbor = { id = 124593156215386, hash = "8ac0919624de7b8b" },
-	Cover_Neighborhood = { id = 89618513693704, hash = "40078e2a2daed0ff" },
-	Cover_Quarry = { id = 107017263115800, hash = "022732b6dee335e1" },
-	Cover_Village = { id = 105194912490334, hash = "64a864d521597681" },
+	Bodies_Neighborhood = { id = 127226560402974, hash = "ec1d48784f5fdbc3" },
+	Bodies_Village = { id = 139677055449968, hash = "88a85c1e630f77d4" },
+	Cover_Harbor = { id = 124593156215386, hash = "b6739b7b63545ad7" },
+	Cover_Neighborhood = { id = 89618513693704, hash = "724b8f580074de7e" },
+	Cover_Quarry = { id = 107017263115800, hash = "8559a295f1e0d151" },
+	Cover_Village = { id = 105194912490334, hash = "2ec60958a931ecce" },
 	Pickups = { id = 82871828743258, hash = "9abce32a4397d8ef" },
-	Scenery_Harbor = { id = 82575652248154, hash = "3e8f8f7bc798acdf" },
-	Scenery_Neighborhood = { id = 99846627303934, hash = "2c3742b8fed503dc" },
-	Scenery_Quarry = { id = 89495987233310, hash = "3829512a80c1af06" },
-	Scenery_Village = { id = 109829232727146, hash = "329222160fa0c872" },
-	Tanks = { id = 87890075714053, hash = "5040a8848df3e1c4" },
+	Scenery_Harbor = { id = 82575652248154, hash = "d54a24cefea41b4e" },
+	Scenery_Neighborhood = { id = 99846627303934, hash = "ba436d01ca7f8114" },
+	Scenery_Quarry = { id = 89495987233310, hash = "dbff440af66c5ccd" },
+	Scenery_Village = { id = 109829232727146, hash = "4138dc4ceaae1493" },
+	Tanks = { id = 87890075714053, hash = "84c41f3ee9cf165c" },
 	Timber = { id = 88243417864036, hash = "6f1a1239fd41558a" },
 }
