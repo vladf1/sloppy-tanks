@@ -20,6 +20,9 @@ const DESTRUCTION_INTERVAL_MS: f64 = 80.0;
 const LASER_INTERVAL_MS: f64 = 50.0;
 /// Events farther than this from the listener stay silent.
 const AUDIBLE_DISTANCE: f64 = 38.0;
+/// Like Roblox's SoundPlanner, let a nearby effect follow a distant one even
+/// if it arrives in the next frame, before the interval expires.
+const CLOSE_DISTANCE: f64 = 12.0;
 /// The distance at which the fade would reach zero; `MIN_DISTANCE_GAIN` holds it above.
 const FADE_DISTANCE: f64 = 40.0;
 const MIN_DISTANCE_GAIN: f64 = 0.05;
@@ -104,16 +107,25 @@ pub struct PlannedSound {
     pub pan: f64,
 }
 
-/// The frame clock and when each throttled kind last played, in milliseconds (`None`
-/// before it first plays).
+/// One rate-limited family of field sounds. A close sound restarts the wait
+/// for both ranges. A distant one only starts a wait for other distant sounds.
+#[derive(Clone, Debug, Default)]
+struct SoundLimit {
+    last: Option<f64>,
+    close: bool,
+    /// Slot in this batch where a louder event can replace an earlier one.
+    replaceable: Option<usize>,
+}
+
+/// The frame clock and when each throttled kind last played, in milliseconds.
 #[derive(Clone, Debug, Default)]
 pub struct SoundPlanner {
     now: f64,
     hit: Option<f64>,
-    shot: Option<f64>,
-    explosion: Option<f64>,
-    destruction: Option<f64>,
-    laser: Option<f64>,
+    shot: SoundLimit,
+    explosion: SoundLimit,
+    destruction: SoundLimit,
+    laser: SoundLimit,
 }
 
 impl SoundPlanner {
@@ -143,6 +155,12 @@ impl SoundPlanner {
         right: Vec2,
         sounds: &mut Vec<PlannedSound>,
     ) {
+        // Earlier batches have already started playing. Only this drain's
+        // voices can be replaced, even when two drains share a timestamp.
+        self.shot.replaceable = None;
+        self.explosion.replaceable = None;
+        self.destruction.replaceable = None;
+        self.laser.replaceable = None;
         for event in events {
             self.event(event, listener, right, sounds);
         }
@@ -205,19 +223,32 @@ impl SoundPlanner {
             SimEventType::Impact | SimEventType::Ricochet => (Sound::Impact, OTHER_GAIN, None),
             _ => return,
         };
-        if let Some((last, interval)) = throttle {
-            // The player's own shots always play, and restart the bots' interval.
-            let own_shot = pending.own && event.kind == SimEventType::Shot;
-            if !own_shot && !ready(*last, now, interval) {
-                return;
-            }
-            *last = Some(now);
-        }
-        sounds.push(PlannedSound {
+        let planned = PlannedSound {
             sound,
             gain: kind_gain * distance_gain(distance),
             pan: stereo_pan(Vec2::new(event.x, event.z), listener, right),
-        });
+        };
+        if let Some((limit, interval)) = throttle {
+            // The player's own shots always play, and restart the bots' interval.
+            let own_shot = pending.own && event.kind == SimEventType::Shot;
+            let close = distance <= CLOSE_DISTANCE;
+            if !own_shot {
+                if let Some(slot) = limit.replaceable {
+                    if planned.gain > sounds[slot].gain {
+                        sounds[slot] = planned;
+                        limit.close = close;
+                    }
+                    return;
+                }
+                if (limit.close || !close) && !ready(limit.last, now, interval) {
+                    return;
+                }
+            }
+            limit.last = Some(now);
+            limit.close = close || own_shot;
+            limit.replaceable = (!own_shot).then_some(sounds.len());
+        }
+        sounds.push(planned);
     }
 }
 
@@ -477,6 +508,67 @@ mod tests {
         let mut planner = SoundPlanner::default();
         let ticks = [0.0, 40.0, 80.0, 100.0].map(|now| plan_at(&mut planner, now, &pellets));
         assert_eq!(ticks, [vec![Sound::Hit], vec![], vec![Sound::Hit], vec![]]);
+    }
+
+    #[test]
+    fn nearby_sounds_win_a_batch_and_can_follow_a_faint_sound_next_frame() {
+        use SimEventType::*;
+        for (mut far, mut near, interval) in [
+            (
+                event(Shot, 0.0, 0.0),
+                event(Shot, 0.0, 0.0),
+                BOT_SHOT_INTERVAL_MS,
+            ),
+            (
+                event(Explosion, 0.0, 0.0),
+                event(Death, 0.0, 0.0),
+                EXPLOSION_INTERVAL_MS,
+            ),
+            (
+                destroy(CoverKind::House),
+                destroy(CoverKind::Tree),
+                DESTRUCTION_INTERVAL_MS,
+            ),
+            (
+                event(Laser, 0.0, 0.0),
+                event(Laser, 0.0, 0.0),
+                LASER_INTERVAL_MS,
+            ),
+        ] {
+            far.event.x = -38.0;
+            near.event.x = 2.0;
+            let expected = only(&near).unwrap();
+            for batch in [[far.clone(), near.clone()], [near.clone(), far.clone()]] {
+                let mut planner = SoundPlanner::default();
+                assert_eq!(planner.plan(&batch, ORIGIN, RIGHT), [expected]);
+            }
+            let mut planner = SoundPlanner::default();
+            assert_eq!(
+                plan_at(&mut planner, 0.0, std::slice::from_ref(&far)).len(),
+                1
+            );
+            assert_eq!(
+                plan_at(&mut planner, 1.0, std::slice::from_ref(&near)),
+                [expected.sound]
+            );
+            assert_eq!(
+                plan_at(&mut planner, interval, &[near, far.clone()]),
+                SILENT
+            );
+            assert_eq!(plan_at(&mut planner, interval + 1.0, &[far]).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_nearby_bot_cannot_replace_the_players_own_shot() {
+        let mut own = event(SimEventType::Shot, 2.0, 0.0);
+        own.own = true;
+        own.event.weapon = Some(Weapon::Rocket);
+        let bot = event(SimEventType::Shot, 0.0, 0.0);
+        assert_eq!(
+            plan_at(&mut SoundPlanner::default(), 1.0, &[own, bot]),
+            [Sound::ShotRocket]
+        );
     }
 
     #[test]
