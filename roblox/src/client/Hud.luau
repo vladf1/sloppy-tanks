@@ -25,6 +25,7 @@ local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
+local SoundPlanner = require(Shared.SoundPlanner)
 local TouchInput = require(Shared.TouchInput)
 
 local Controls = require(script.Parent.Controls)
@@ -440,14 +441,8 @@ local function onFeed(line)
 			Coach.firstKO(now())
 		end
 		note = Arcade.feedNote(line.multi, line.streak, line.firstKO == true, line.feats)
-		local tier = Arcade.tier(line.streak)
-		local special = line.firstKO or line.multi >= 2 or tier > 1
-		Sounds.play(
-			if special then "promotion" else "pickup",
-			nil,
-			nil,
-			1 + 0.07 * math.min(4, line.multi - 1) + 0.06 * (tier - 1)
-		)
+		local cue, pitch = SoundPlanner.knockout(line.multi, line.streak, line.firstKO == true)
+		Sounds.play(cue, nil, nil, pitch)
 	end
 	local killer = if line.killer == nil then HudFeed.YARD_NAME else line.killer
 	if not phone or ownKill then
@@ -501,6 +496,8 @@ end
 local function onNotice(notice)
 	if notice.pickup then
 		Coach.pickup(notice.pickup, now())
+	elseif not notice.color then
+		Sounds.play("ammoEmpty")
 	end
 	if notice.color or phone then
 		HudFeed.show(toast, string.upper(notice.text), "pickup", now())
@@ -512,6 +509,11 @@ end
 local function onRoundOver(result)
 	battle.close()
 	chosen = false
+	-- Solo seats the driver on team 1. Play on receipt so rotating the phone never repeats it.
+	if result.solo and not result.endedEarly and result.winner == 1 then
+		Sounds.play("victoryBass")
+		Sounds.play("victory")
+	end
 	report.show(result, function()
 		deploy(wanted or "Balanced", solo)
 	end, function()

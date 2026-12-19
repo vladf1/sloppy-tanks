@@ -168,7 +168,8 @@ function HudCareer.result(
 	reason: string?,
 	daily: number?,
 	mastery: { string }?,
-	solo: boolean?
+	solo: boolean?,
+	postPoints: number?
 )
 	local small = w < 660
 	local phone = w < 450
@@ -235,7 +236,7 @@ function HudCareer.result(
 		if phone then 68 else 62,
 		true,
 		function()
-			local total = player:GetAttribute("CareerPoints") or 0
+			local total = postPoints or player:GetAttribute("CareerPoints") or 0
 			local slot, unlocked = Career.resultRewards(total, earned, mastery)
 			if unlocked and total >= unlocked.cost then
 				equip(unlocked, slot)
@@ -255,8 +256,13 @@ function HudCareer.result(
 	reveal.Visible = false
 	local track = fill.Parent :: Frame
 	watch(root, function()
-		local points = player:GetAttribute("CareerPoints") or 0
+		local points = postPoints or player:GetAttribute("CareerPoints") or 0
 		local before = math.max(0, points - earned)
+		-- Player attributes and results can arrive in either order. Only the
+		-- snapshot from a loaded profile identifies this round's new rewards.
+		if postPoints and earned > 0 then
+			Garage.noteRewards(before, points, mastery)
+		end
 		local slot, target, bonus = Career.resultRewards(points, earned, mastery)
 		local unlocked = target and points >= target.cost
 		local selected = slot and target and player:GetAttribute(Career.fields[slot]) == target.id
@@ -282,7 +288,8 @@ function HudCareer.result(
 		nextReward.Visible = bonus ~= nil or (unlocked == true and nextItem ~= nil)
 		if bonus then
 			nextReward.TextColor3 = K.GOLD_HOT
-			nextReward.Text = "ALSO   /   " .. string.upper(bonus)
+			nextReward.Text = (if phone then "GARAGE / " else "ALSO IN GARAGE   /   ")
+				.. string.upper(bonus)
 		elseif newStar and unlocked then
 			nextReward.Visible = true
 			nextReward.TextColor3 = K.GOLD_HOT

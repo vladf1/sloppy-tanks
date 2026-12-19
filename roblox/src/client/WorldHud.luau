@@ -13,8 +13,8 @@
 --   reloads, white and a fifth larger for 0.16 s after the player damages an
 --   enemy hull. First person draws its own reticle (FirstPerson.reticle).
 -- * The tank bars over every tank: the hull fill (green, orange or red by its share,
---   never the team's colour) on a navy track in a dark rim, with a team-coloured edge
---   and pointer, the dark ember trail of the last hit, rank chevrons, and the shield and
+--   never the team's colour) on a navy track in a dark rim, with a team-coloured edge,
+--   a pointer for opponents, the last hit's trail, rank chevrons, and the shield and
 --   spawn-protection meters over it. World-sized, but held under a share of the view
 --   and turned to face it; faded out behind solid cover.
 --
@@ -122,6 +122,10 @@ local BAR_TRAIL = hex(0xa8432a)
 local BAR_EDGE_COLORS = { hex(0x2a78d0), hex(0xc22c3c) }
 -- The edge's band round the rim: 1.95 × 0.43 outside, 1.82 × 0.30 inside.
 local BAR_EDGE_BAND = 0.065
+-- Roblox draws the bar as UI. At long range on a phone, keep enough pixels
+-- for the enemy notch and a full pixel of team colour around the health fill.
+local BAR_MIN_WIDTH_PIXELS = 22
+local BAR_MIN_EDGE_PIXELS = 1
 local HEALTHY_COLOR = hex(0x5fe39a)
 local WARNING_COLOR = hex(0xff9a3c)
 local CRITICAL_COLOR = hex(0xff4d5e)
@@ -213,7 +217,8 @@ local pausedSeconds = 0
 type Trail = { ratio: number, last: number, hold: number, time: number }
 type Paint = { object: Instance, property: string, opacity: number }
 type Bar = {
-	model: Model,
+	team: number,
+	pointer: Frame,
 	board: Frame,
 	paints: { Paint },
 	edge: UIStroke,
@@ -545,7 +550,7 @@ local function buildBar(model: Model): Bar
 	board.AnchorPoint = Vector2.new(0.5, BOARD.top / BOARD.height)
 	board.Visible = false
 	local bar = {
-		model = model,
+		team = team,
 		board = board,
 		paints = {},
 		chevrons = {},
@@ -565,9 +570,13 @@ local function buildBar(model: Model): Bar
 		seen = frameNumber,
 	} :: any
 
-	-- The rim, and under it the notch with the team's pointer in it.
+	-- Only enemies get the downward point, so shape still distinguishes the
+	-- two sides when team colours are hard to tell apart.
 	rect(bar, board, BOARD, 0, 0, BAR_RIM_WIDTH, BAR_RIM_HEIGHT, BAR_DARK, 0.9, 10, 0.08)
 	local under = Instance.new("Frame")
+	bar.pointer = under
+	under.Name = "EnemyPointer"
+	under.Visible = ownTeam ~= nil and team ~= ownTeam
 	under.BackgroundTransparency = 1
 	under.BorderSizePixel = 0
 	under.ClipsDescendants = true
@@ -575,8 +584,8 @@ local function buildBar(model: Model): Bar
 	under.ZIndex = 11
 	place(under, BOARD, 0, UNDER_RIM.top - UNDER_RIM.height / 2, UNDER_RIM.width, UNDER_RIM.height)
 	under.Parent = board
-	diamond(bar, under, UNDER_RIM, 0, RIM_BOTTOM + 0.01, 0.155, BAR_DARK, 0.9, 1)
-	diamond(bar, under, UNDER_RIM, 0, RIM_BOTTOM - 0.005, 0.0975, edgeColor, 1, 2)
+	diamond(bar, under, UNDER_RIM, 0, RIM_BOTTOM + 0.01, 0.24, BAR_DARK, 0.9, 1)
+	diamond(bar, under, UNDER_RIM, 0, RIM_BOTTOM - 0.005, 0.165, edgeColor, 1, 2)
 	-- The empty track, then the team's edge round the rim.
 	rect(
 		bar,
@@ -1020,10 +1029,13 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 			end
 			applyFade(bar, fade)
 			local size = barScale((anchor - eye).Magnitude / M, fovY, viewHeight)
-			local pixels = size * M * viewHeight / (2 * point.Z * math.tan(fovY / 2))
+			local pixels = math.max(
+				BAR_MIN_WIDTH_PIXELS / BAR_RIM_WIDTH,
+				size * M * viewHeight / (2 * point.Z * math.tan(fovY / 2))
+			)
 			board.Size = UDim2.fromOffset(BOARD.width * pixels, BOARD.height * pixels)
 			board.Position = UDim2.fromOffset(point.X, point.Y)
-			local edgeThickness = BAR_EDGE_BAND * pixels
+			local edgeThickness = math.max(BAR_MIN_EDGE_PIXELS, BAR_EDGE_BAND * pixels)
 			if math.abs(edgeThickness - (bar.shownEdge or -1)) > 0.2 then
 				bar.shownEdge = edgeThickness
 				bar.edge.Thickness = edgeThickness
@@ -1189,7 +1201,15 @@ local function update(dt: number)
 		reloadUntil, confirmUntil = 0, 0
 	end
 	if own then
-		ownTeam = own:GetAttribute("Team") or ownTeam
+		-- Other bars can arrive before our tank. A new round can also
+		-- move us to the opposite team, but a model keeps its side for life.
+		local team = own:GetAttribute("Team")
+		if team and team ~= ownTeam then
+			ownTeam = team
+			for _, bar in bars do
+				bar.pointer.Visible = bar.team ~= team
+			end
+		end
 	end
 	updateBars(camera, playing and ownTeam ~= nil, dt, t)
 	updateRing(dt)

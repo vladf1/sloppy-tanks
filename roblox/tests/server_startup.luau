@@ -17,6 +17,7 @@ return function(test, shared, root)
 		local prepared, previews, attributes = {}, {}, {}
 		local frame = 0
 		local callbacks = {}
+		local effects = {}
 		local tank = { alive = true, vehicle = "Balanced", inputSequence = 0 }
 		local modules = {
 			Driving = shared("Driving"),
@@ -25,6 +26,10 @@ return function(test, shared, root)
 			Net = {
 				remote = function(name)
 					return {
+						FireClient = function(_, player, payload)
+							assert(name == "Effect")
+							table.insert(effects, { player = player, kind = payload.kind })
+						end,
 						OnServerEvent = {
 							Connect = function(_, fn)
 								callbacks[name] = fn
@@ -77,6 +82,16 @@ return function(test, shared, root)
 				end,
 			},
 			CareerStore = { init = noop },
+			Weapons = {
+				placeMine = function(owner)
+					assert(owner == tank)
+					if owner.mineCooldown then
+						return false
+					end
+					owner.mineCooldown = true
+					return true
+				end,
+			},
 			Match = {
 				init = noop,
 				finishOpening = noop,
@@ -127,8 +142,21 @@ return function(test, shared, root)
 		})()
 		assert(attributes.WorldReady and attributes.MenuReady and prepared.Balanced)
 		assert(attributes.BuildTotal == attributes.BuildFinished)
-		return prepared, previews, callbacks, tank, { Parent = services.Players }
+		return prepared, previews, callbacks, tank, { Parent = services.Players }, effects
 	end
+
+	test("only a successful mine drop confirms placement to its driver", function()
+		local _, _, net, tank, player, effects = boot(nil)
+		local mine = { kind = "mine" }
+		net.Command(player, mine)
+		assert(#effects == 1 and effects[1].player == player and effects[1].kind == "minePlaced")
+		net.Command(player, mine)
+		assert(#effects == 1, "cooldown")
+		tank.mineCooldown = false
+		tank.alive = false
+		net.Command(player, mine)
+		assert(#effects == 1 and not tank.mineCooldown, "wreck")
+	end)
 
 	test("a field tap keeps its bearing through release and reordered aim updates", function()
 		local _, _, net, tank, player = boot(nil)

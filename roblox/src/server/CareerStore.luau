@@ -298,12 +298,11 @@ function CareerStore.award(
 			end
 		end
 	end
-	-- Take the podium snapshot after this round's confirmed bonuses.
-	local stars = Career.serviceProgress(s.points)
+	-- Results can arrive before the corresponding player attributes replicate.
 	return previous,
 		confirmed,
 		if #rewards > 0 then rewards else nil,
-		if stars > 0 then stars else nil
+		if s.ready and not s.transferred then s.points else nil
 end
 
 -- A knockout can precede the initial read. Preserve it during the merge,

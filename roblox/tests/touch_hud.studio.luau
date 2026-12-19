@@ -25,9 +25,23 @@ local function check(size)
 		bounds(tag)
 		assert(tag.Visible and tag:FindFirstChildOfClass("TextLabel").TextFits)
 	end
+	local bar = input.phoneBar(size)
 	for _, node in { root.Hull, root.Hull.Compass } do
 		local box = bounds(node)
-		assert(box.Min.Y > size.Y / 2, "Cockpit sight obstructed at " .. tostring(size))
+		if bar.compact then
+			assert(
+				box.Min.X >= bar.zoomRight - 88 and box.Max.X <= bar.zoomRight,
+				`zoom slot at {size}`
+			)
+			assert(box.Min.Y >= bar.top and box.Max.Y <= bar.top + 47, `toolbar at {size}`)
+			assert(
+				box.Max.X < bar.score - bar.scoreWidth / 2 and box.Max.X < bar.toolRight - 95,
+				`score at {size}`
+			)
+			assert(box.Max.Y < size.Y * 0.415, `Cockpit sight at {size}`)
+		else
+			assert(box.Min.Y > size.Y / 2, "Cockpit sight obstructed at " .. tostring(size))
+		end
 		for _, control in { root.Mine, root["Next ammo"], root.Fire, root.Drive } do
 			local other = bounds(control)
 			assert(
@@ -60,6 +74,14 @@ end
 local ok, reason = pcall(function()
 	for _, size in
 		{
+			Vector2.new(320, 320),
+			Vector2.new(360, 320),
+			Vector2.new(390, 320),
+			Vector2.new(409, 320),
+			Vector2.new(410, 320),
+			Vector2.new(320, 410),
+			Vector2.new(320, 420),
+			Vector2.new(320, 480),
 			Vector2.new(320, 568),
 			Vector2.new(390, 844),
 			Vector2.new(416, 320),

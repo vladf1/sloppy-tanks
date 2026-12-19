@@ -248,9 +248,13 @@ return function(test, shared, root)
 					and expert.CareerFlag == "Stock"
 					and expert.CareerFinish == "Stock"
 			)
-			local _, _, rewards, stars =
+			local _, _, rewards, postPoints =
 				career.award(expert, 25, "Team", { bestLife = 5, kills = 12 }, 3)
-			assert(stars == 2 and table.concat(rewards, ",") == "Paint,Flag")
+			assert(
+				postPoints == expert.CareerPoints
+					and shared("Career").serviceProgress(postPoints) == 2
+			)
+			assert(table.concat(rewards, ",") == "Paint,Flag")
 			local _, _, twice = career.award(expert, 25, "Team", { bestLife = 6, kills = 14 }, 3)
 			assert(not twice)
 			local _, _, early =
@@ -291,8 +295,9 @@ return function(test, shared, root)
 			end
 			local loadProfile = coroutine.wrap(added)
 			assert(loadProfile(slow) == "reading")
-			local _, unconfirmed = career.award(slow, 10, "Team", { longestLife = 95 }, 3)
-			assert(unconfirmed == 0 and slow.CareerPoints == 10)
+			local _, unconfirmed, _, pendingTotal =
+				career.award(slow, 10, "Team", { longestLife = 95 }, 3)
+			assert(unconfirmed == 0 and slow.CareerPoints == 10 and pendingTotal == nil)
 			runDelayed()
 			assert(data.points == 100, "premature write before load")
 			assert(loadProfile() == "writing")

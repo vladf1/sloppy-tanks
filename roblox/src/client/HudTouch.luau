@@ -233,18 +233,27 @@ local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
 	-- On narrow phones the old stacked dial reached the reticle. Place it
 	-- beside the health bar, between the sticks or the two raised keys.
 	local compact = layout.size.X < 580
-	local width = 148
+	local toolbar = TouchInput.phoneBar(layout.size)
+	local width = if toolbar.compact then 128 else 148
 	local between = layout.size.X - 2 * (layout.drive.X + layout.ring)
 	local landscape = layout.size.X > layout.size.Y
 	local bottom = if not compact then 10 elseif between >= width or landscape then 78 else 158
 	local plate =
 		HudKit.rect(parent, 0, 0, width, if compact then 46 else 31, hex(0x06102a), 0.84, 6)
 	plate.Name = "Hull"
-	if landscape and between < width then
-		create("UIScale", { Scale = math.clamp(between / width, 0.6, 1), Parent = plate })
+	if toolbar.compact then
+		-- The sticks leave as little as 24px between them. Cockpit hides
+		-- Classic's zoom keys, freeing their 88px slot beside the score.
+		create("UIScale", { Scale = 88 / width, Parent = plate })
+		plate.AnchorPoint = middle
+		plate.Position = UDim2.fromOffset(toolbar.zoomRight - 44, toolbar.top + 25)
+	else
+		if landscape and between < width then
+			create("UIScale", { Scale = between / width, Parent = plate })
+		end
+		plate.AnchorPoint = Vector2.new(0.5, 1)
+		plate.Position = UDim2.new(0.5, 0, 1, -bottom)
 	end
-	plate.AnchorPoint = Vector2.new(0.5, 1)
-	plate.Position = UDim2.new(0.5, 0, 1, -bottom)
 	local icon = HudIcons.make(plate, "hull", Vector2.new(20, 15.5), 16, HudKit.WHITE)
 	local hp = HudKit.label({
 		Position = UDim2.fromOffset(32, 0),
@@ -270,7 +279,7 @@ local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
 	end
 	local dial = HudKit.rect(
 		plate,
-		if compact then 80 else 42,
+		if toolbar.compact then 64 elseif compact then 80 else 42,
 		if compact then 0 else -59,
 		64,
 		46,

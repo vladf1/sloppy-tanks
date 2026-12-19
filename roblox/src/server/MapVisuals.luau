@@ -161,6 +161,14 @@ local cloneVersion = 0
 local function publishClones(mapId: string, meshes: MeshData.Group)
 	local existing = ReplicatedStorage:FindFirstChild("SceneryClones")
 	if existing then
+		-- ClientScenery lives beside Arena. Its trees and tufts depend only on
+		-- the map and the client's quality tier, which it tracks across rounds.
+		if
+			existing:GetAttribute("MapId") == mapId
+			and existing:GetAttribute("Version") == cloneVersion
+		then
+			return
+		end
 		existing:Destroy()
 	end
 	local instances = meshes.instances

@@ -595,6 +595,10 @@ function handlers.playerHit()
 	Sounds.play("hit")
 end
 
+function handlers.minePlaced()
+	Sounds.play("minePlaced")
+end
+
 function handlers.pierce(event)
 	impact(event.position, "Piercing")
 	Sounds.play("pierce", event.position)

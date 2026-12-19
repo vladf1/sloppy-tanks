@@ -127,6 +127,7 @@ ReplicatedStorage:SetAttribute("BuildMap", require(Shared.Layout).maps[Match.map
 
 local Input = Net.remote("Input")
 local Command = Net.remote("Command")
+local Effect = Net.remote("Effect")
 
 local function finite(value: any): boolean
 	return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
@@ -267,8 +268,8 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	elseif kind == "cycle" and (command.direction == 1 or command.direction == -1) then
 		Tanks.cycle(tank, command.direction)
 		Tanks.publish(tank)
-	elseif kind == "mine" and Match.phase() == "playing" then
-		Weapons.placeMine(tank)
+	elseif kind == "mine" and Weapons.placeMine(tank) then
+		Effect:FireClient(player, { kind = "minePlaced" })
 	end
 end)
 

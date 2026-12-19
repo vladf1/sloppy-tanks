@@ -67,6 +67,30 @@ local function equipped(slot: string): string
 	return player:GetAttribute(Career.fields[slot]) or "Stock"
 end
 
+-- Only results introduce rewards. Keep false after viewing one so rebuilding
+-- the same result on rotation cannot mark it new again.
+local unseen: { [string]: { [string]: boolean } } = {}
+for _, slot in Career.slots do
+	unseen[slot] = {}
+end
+
+function Garage.noteRewards(before: number, points: number, mastery: { string }?)
+	for _, slot in Career.slots do
+		local rewards = unseen[slot]
+		for _, item in Career.catalog[slot] do
+			if before < item.cost and item.cost <= points and rewards[item.id] == nil then
+				rewards[item.id] = true
+			end
+		end
+		local id = Career.mastery[slot].item.id
+		if mastery and table.find(mastery, slot) and rewards[id] == nil then
+			rewards[id] = true
+		end
+		-- The podium can equip the featured reward before the Garage opens.
+		rewards[equipped(slot)] = false
+	end
+end
+
 function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [string]: any }?)
 	local parent = owner.Parent :: Frame
 	if not owner.Visible or not parent or parent:FindFirstChild("CustomGarage") then
@@ -246,7 +270,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	for i, category in Career.slots do
 		local tab = K.create("TextButton", {
 			Name = category,
-			Text = headings[category],
+			Text = "",
 			FontFace = K.DISPLAY,
 			TextSize = K.textSize(K.DISPLAY, 20),
 			Position = UDim2.fromOffset(left + (i - 1) * (tabW + 10), top),
@@ -290,11 +314,13 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 			label.Text = string.upper(item.name)
 			grade.Text = string.upper(item.rarity)
 			grade.TextColor3 = color
+			local fresh = owned and unseen[slot][item.id]
 			status.Text = if equipped(slot) == item.id
 				then "EQUIPPED"
+				elseif fresh then "NEW"
 				elseif owned then "OWNED"
 				else item.cost .. " PTS"
-			status.TextColor3 = if equipped(slot) == item.id
+			status.TextColor3 = if equipped(slot) == item.id or fresh
 				then K.GOLD
 				elseif owned then K.TEXT_LABEL
 				else K.TEXT_DIM
@@ -330,9 +356,26 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 			then "LOADING…"
 			elseif state == "Retrying" then "SAVE PENDING"
 			else points .. " PTS"
+		-- Locked previews must not dismiss a reward the player has yet to earn.
+		if unseen[slot][selected] then
+			unseen[slot][selected] = false
+		end
 		for category, button in tabs do
+			local rewards = unseen[category]
+			rewards[equipped(category)] = false
+			local fresh = false
+			for _, pending in rewards do
+				if pending then
+					fresh = true
+					break
+				end
+			end
+			button.Text = headings[category] .. (if fresh then "  ·  NEW" else "")
 			button.BackgroundColor3 = if category == slot then K.GOLD else hex(0x203c5e)
-			button.TextColor3 = if category == slot then K.INK_1 else K.WHITE
+			button.TextColor3 = if category == slot
+				then K.INK_1
+				elseif fresh then K.GOLD
+				else K.WHITE
 		end
 		for i, paint in rows do
 			paint(Career.catalog[slot][i], points)
@@ -362,8 +405,11 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		masteryEdge.Enabled = viewing
 		masteryTitle.TextColor3 = color
 		masteryTitle.Text = "MASTERY   /   " .. string.upper(goal.item.name)
+		local fresh = mastered and unseen[slot][goal.item.id]
+		objective.TextColor3 = if fresh then K.GOLD else K.TEXT_LABEL
 		objective.Text = if equipped(slot) == goal.item.id
 			then "Equipped"
+			elseif fresh then "NEW · Tap to preview"
 			elseif mastered then (if viewing then "Unlocked" else "Unlocked · Tap to preview")
 			else goal.objective
 		record.BackgroundColor3 = color

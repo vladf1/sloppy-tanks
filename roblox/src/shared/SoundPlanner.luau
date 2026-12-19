@@ -2,6 +2,7 @@
 -- crates/web/src/sounds.rs: the event mix, before the shell's volume control.
 -- The listener rides the tank, so a zoom or a flight into the seat changes no gain.
 
+local Arcade = require(script.Parent.Arcade)
 local M = require(script.Parent.Config).M
 
 local SoundPlanner = {}
@@ -49,6 +50,9 @@ local cues: { [string]: Cue } = {
 	},
 	pierce = { sample = "impact", pitch = 1.45, gain = 0.18 },
 	spreadHit = { sample = "impact", pitch = 0.77, gain = 0.21, intervalMs = 30 },
+	minePlaced = { sample = "impact", pitch = 0.45, gain = 0.15 },
+	ammoEmpty = { sample = "impact", pitch = 1.8, gain = 0.1, intervalMs = 350 },
+	knockout = { sample = "pickup", pitch = 1.45, gain = 0.14 },
 	tankSelect = { sample = "impact", pitch = 0.52, gain = 0.14, intervalMs = 75 },
 	vote = { sample = "impact", pitch = 1.25, gain = 0.1, intervalMs = 75 },
 	equip = { sample = "pickup", pitch = 1.25, gain = 0.14, intervalMs = 100 },
@@ -59,6 +63,15 @@ local cues: { [string]: Cue } = {
 	defeat = { sample = "impact", pitch = 0.38, gain = 0.15 },
 }
 SoundPlanner.cues = cues
+
+-- Match the feed's milestones. Holding a streak is quieter than reaching a new tier.
+function SoundPlanner.knockout(multi: number, streak: number, first: boolean): (string, number?)
+	local tier = Arcade.tier(streak)
+	if first or multi >= 2 or tier > Arcade.tier(streak - 1) then
+		return "promotion", 1 + 0.07 * math.min(4, multi - 1) + 0.06 * (tier - 1)
+	end
+	return "knockout", nil
+end
 
 local SHOT_BY_WEAPON: { [string]: string } = {
 	Standard = "shot",

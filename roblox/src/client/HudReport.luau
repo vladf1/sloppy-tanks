@@ -86,6 +86,7 @@ export type ResultRow = {
 	earned: number?,
 	daily: number?,
 	mastery: { string }?,
+	postPoints: number?,
 	reason: string?,
 }
 
@@ -1070,7 +1071,8 @@ function HudReport.build(parent: Instance): Report
 				if viewer then viewer.reason else nil,
 				if viewer then viewer.daily else nil,
 				if viewer then viewer.mastery else nil,
-				true
+				true,
+				if viewer then viewer.postPoints else nil
 			)
 			present(
 				PHONE_WIDTH,
@@ -1260,7 +1262,8 @@ function HudReport.build(parent: Instance): Report
 				viewer.reason,
 				viewer.daily,
 				viewer.mastery,
-				true
+				true,
+				viewer.postPoints
 			)
 			y += HudCareer.RESULT_HEIGHT
 		end

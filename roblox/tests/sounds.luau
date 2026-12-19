@@ -98,10 +98,41 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		end
 	)
 
+	test("mine confirmation and empty ammo clicks leave impacts and hit ticks alone", function()
+		local last = {}
+		local function play(ms: number, name: string)
+			return planner.plan(last, ms, name, origin, right)
+		end
+		assert(planner.cues.ammoEmpty.pitch > 1 and planner.cues.minePlaced.pitch < 1)
+		assert(play(0, "ammoEmpty") < planner.cues.minePlaced.gain)
+		assert(play(0, "minePlaced"))
+		assert(play(0, "impact") and play(0, "impact") and play(0, "hit"))
+		assert(play(0, "ammoEmpty") == nil and play(349, "ammoEmpty") == nil)
+		assert(play(350, "ammoEmpty"))
+	end)
+
+	test("ordinary KOs sound different from crates, even between streak milestones", function()
+		local last = {}
+		local cue = planner.knockout(1, 1, false)
+		assert(cue == "knockout" and planner.cues[cue].pitch > 1)
+		assert(planner.plan(last, 0, "pickup", origin, right))
+		assert(planner.plan(last, 0, cue, origin, right))
+		assert(planner.plan(last, 0, "hit", origin, right))
+		for _, streak in { 0, 2, 4, 6 } do
+			assert(planner.knockout(1, streak, false) == cue)
+		end
+		assert(planner.knockout(1, 1, true) == "promotion")
+		assert(planner.knockout(2, 2, false) == "promotion")
+		assert(planner.knockout(1, 5, false) == "promotion")
+	end)
+
 	test("a special knockout and the rank it earns share one chime", function()
 		local last = {}
-		assert(planner.plan(last, 0, "promotion", origin, right))
+		local cue, pitch = planner.knockout(1, 3, false)
+		assert(cue == "promotion" and pitch > 1)
+		assert(planner.plan(last, 0, cue, origin, right))
 		assert(planner.plan(last, 16, "promotion", origin, right) == nil)
+		assert(planner.plan(last, 16, "victoryBass", origin, right))
 		assert(planner.plan(last, 16, "victory", origin, right), "round win still plays")
 		assert(planner.plan(last, 100, "promotion", origin, right))
 	end)

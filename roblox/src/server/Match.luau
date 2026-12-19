@@ -492,10 +492,14 @@ local function awardCareer(rows, winner, endedEarly)
 			local stats = if table.find(Layout.order, currentId)
 				then BattleReport.statsOf(row, if solo then Config.Solo.time - timeLeft else nil)
 				else nil
-			local previous, bonus, mastery, stars =
+			local previous, bonus, mastery, postPoints =
 				CareerStore.award(tank.player, earned, mode, stats, day)
 			row.mastery = mastery
-			row.stars = stars
+			if postPoints then
+				row.postPoints = postPoints
+				local stars = Career.serviceProgress(postPoints)
+				row.stars = if stars > 0 then stars else nil
+			end
 			if bonus > 0 then
 				row.earned += bonus
 				row.daily = bonus

@@ -252,7 +252,9 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 			mine.earned or 0,
 			mine.reason,
 			mine.daily,
-			mine.mastery
+			mine.mastery,
+			false,
+			mine.postPoints
 		)
 	end
 	UI.text(

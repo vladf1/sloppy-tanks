@@ -6,7 +6,7 @@ local luau = require("@lune/luau")
 local r = require("@lune/roblox")
 
 return function(test, shared, root)
-	test("cockpit and overhead share the player's reload and confirmed hull hits", function()
+	local function setup()
 		local function noop() end
 		local time = 0
 		local events = {}
@@ -52,7 +52,8 @@ return function(test, shared, root)
 				return kind == "Model"
 			end,
 		}
-		local charge, reticle, scale, stroke, dot
+		local tanks = { model }
+		local reticle, scale, stroke, dot
 		local seat = {
 			enabled = true,
 			inFirstPerson = true,
@@ -64,7 +65,7 @@ return function(test, shared, root)
 			Camera = {},
 			AimLine = {
 				update = function(_, _, _, value)
-					charge = value
+					events.charge = value
 				end,
 			},
 			HudArt = { paint = noop },
@@ -114,7 +115,7 @@ return function(test, shared, root)
 			},
 			Tanks = {
 				GetChildren = function()
-					return { model }
+					return tanks
 				end,
 			},
 			FindFirstChild = rawget,
@@ -150,9 +151,74 @@ return function(test, shared, root)
 			return look
 		end
 
+		return {
+			frame = frame,
+			events = events,
+			match = match,
+			tanks = tanks,
+			env = env,
+			scale = scale,
+			cockpit = cockpit,
+			reticle = reticle,
+		}
+	end
+
+	test("distant bars mark opponents when joining either team", function()
+		local hud = setup()
+		local camera = hud.env.workspace.CurrentCamera
+		camera.FieldOfView = 58
+		local depth = 80 * shared("Config").M
+		camera.WorldToViewportPoint = function(_, anchor)
+			return r.Vector3.new(100 + anchor.X, 100, depth), true
+		end
+		local frames, edges = {}, {}
+		local new = hud.env.Instance.new
+		hud.env.Instance.new = function(kind)
+			local instance = new()
+			if kind == "Frame" then
+				table.insert(frames, instance)
+			elseif kind == "UIStroke" then
+				table.insert(edges, instance)
+			end
+			return instance
+		end
+		-- Other models can replicate before our own, and survive our respawn.
+		local viewer = table.remove(hud.tanks)
+		for team = 1, 2 do
+			local bot = table.clone(viewer)
+			bot.OwnerUserId, bot.IsBot, bot.Team = nil, true, team
+			bot.PrimaryPart = { Position = r.Vector3.new(team, 0, -depth) }
+			table.insert(hud.tanks, bot)
+		end
+		hud.frame(0)
+		table.insert(hud.tanks, viewer)
+		for team = 1, 2 do
+			viewer.Team = team
+			hud.frame(team)
+			local seen = 0
+			for _, frame in frames do
+				if frame.Name == "EnemyPointer" and frame.Parent.Visible then
+					local other = frame.Parent.Position.X.Offset - 100
+					assert(frame.Visible == (team ~= other), "only an enemy should have a pointer")
+					seen += 1
+				end
+			end
+			assert(seen == 2, "both distant tanks should be visible")
+			for _, edge in edges do
+				if edge.Parent.Parent.Visible then
+					assert(edge.Thickness >= 1, "distant team colour needs a full pixel")
+				end
+			end
+		end
+	end)
+
+	test("cockpit and overhead share the player's reload and confirmed hull hits", function()
+		local hud = setup()
+		local frame, events, match = hud.frame, hud.events, hud.match
+		local model = hud.tanks[1]
 		local ready = frame(0)
 		assert(
-			ready.opacity == 1 and scale.Scale == 0.1 and charge == 1,
+			ready.opacity == 1 and hud.scale.Scale == 0.1 and events.charge == 1,
 			"fresh tank should be ready"
 		)
 		events.Shot({ shooter = 4, weapon = "Rocket" })
@@ -161,41 +227,42 @@ return function(test, shared, root)
 		model.Rapid = 0.1
 		events.Shot({ shooter = 3, weapon = "Standard" })
 		local reloading = frame(0)
-		assert(reloading.opacity == 0.3 and charge == 0, "own shot should dim the sight")
+		assert(reloading.opacity == 0.3 and events.charge == 0, "own shot should dim the sight")
 		events.Effect({ kind = "playerHit" })
 		assert(
-			frame(0.15).center == r.Color3.new(1, 1, 1) and scale.Scale == 0.12,
+			frame(0.15).center == r.Color3.new(1, 1, 1) and hud.scale.Scale == 0.12,
 			"confirmed hits should briefly enlarge and whiten the sight"
 		)
-		assert(frame(0.17) == reloading and scale.Scale == 0.1, "hit should return to reload")
+		assert(frame(0.17) == reloading and hud.scale.Scale == 0.1, "hit should return to reload")
 		match.Paused = true
 		frame(0.2)
-		local beforePause = charge
+		local beforePause = events.charge
 		assert(
-			frame(10) == reloading and charge == beforePause,
+			frame(10) == reloading and events.charge == beforePause,
 			"reload should freeze during pause"
 		)
 		match.Paused = false
 		assert(frame(10) == reloading, "resume should preserve the remaining reload")
 		assert(frame(10.25) == reloading, "stale Rapid must not shorten this shot")
 		model.Rapid = 0
-		assert(frame(11) == ready and charge == 1, "gun should finish loading after resume")
+		assert(frame(11) == ready and events.charge == 1, "gun should finish loading after resume")
 		events.Effect({ kind = "playerHit" })
 		assert(frame(11).scale == 1.2, "mine damage needs no shell contact")
 		model.Parent = nil
 		model = table.clone(model)
 		model.Parent = true
+		hud.tanks[1] = model
 		assert(frame(11.01) == ready, "a new life starts loaded and clear")
 		events.Shot({ shooter = 3, weapon = "Standard" })
 		frame(11.11)
-		local atPromotion = charge
+		local atPromotion = events.charge
 		model.RankIndex = 2
 		frame(11.11)
-		assert(math.abs(charge - atPromotion) < 1e-6, "promotion should preserve progress")
+		assert(math.abs(events.charge - atPromotion) < 1e-6, "promotion should preserve progress")
 		assert(frame(11.68) == ready, "promotion should shorten the rest of the reload")
 		events.Shot({ shooter = 3, weapon = "Standard", rapid = true })
 		assert(frame(11.7) == reloading and frame(12.08) == ready, "Rapid must apply immediately")
-		cockpit.update(false, 1 / 60)
-		assert(not reticle.Visible, "sight should hide under the menu")
+		hud.cockpit.update(false, 1 / 60)
+		assert(not hud.reticle.Visible, "sight should hide under the menu")
 	end)
 end
