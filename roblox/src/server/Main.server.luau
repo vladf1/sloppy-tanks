@@ -261,7 +261,7 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 		return
 	end
 	local tank = Tanks.ofPlayer(player)
-	if not tank or not tank.alive then
+	if not tank or not tank.alive or not tank.model or command.model ~= tank.model then
 		return
 	end
 	local weapon = command.weapon

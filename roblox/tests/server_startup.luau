@@ -18,7 +18,7 @@ return function(test, shared, root)
 		local frame = 0
 		local callbacks = {}
 		local effects = {}
-		local tank = { alive = true, vehicle = "Balanced", inputSequence = 0 }
+		local tank = { alive = true, vehicle = "Balanced", inputSequence = 0, model = {} }
 		local modules = {
 			Driving = shared("Driving"),
 			Config = shared("Config"),
@@ -147,7 +147,7 @@ return function(test, shared, root)
 
 	test("only a successful mine drop confirms placement to its driver", function()
 		local _, _, net, tank, player, effects = boot(nil)
-		local mine = { kind = "mine" }
+		local mine = { kind = "mine", model = tank.model }
 		net.Command(player, mine)
 		assert(#effects == 1 and effects[1].player == player and effects[1].kind == "minePlaced")
 		net.Command(player, mine)
@@ -156,6 +156,23 @@ return function(test, shared, root)
 		tank.alive = false
 		net.Command(player, mine)
 		assert(#effects == 1 and not tank.mineCooldown, "wreck")
+	end)
+
+	test("late controls from a wreck cannot spend the new life’s protection or mine", function()
+		local _, _, net, tank, player, effects = boot(nil)
+		local wreck = tank.model
+		tank.model = {}
+		tank.inputSequence = 1000
+		net.Trigger(player, 0, true, 10, 0)
+		net.Trigger(player, 0, false, 11, 0)
+		net.Input(player, 1, true, 12, 5)
+		net.Command(player, { kind = "mine", model = wreck })
+		net.Command(player, { kind = "mine" })
+		assert(not tank.pressedAim and not tank.firing and not tank.drive)
+		assert(not tank.mineCooldown and #effects == 0)
+		net.Trigger(player, 0, true, 1001, 0)
+		net.Command(player, { kind = "mine", model = tank.model })
+		assert(tank.pressedAim == 0 and tank.firing and #effects == 1)
 	end)
 
 	test("a field tap keeps its bearing through release and reordered aim updates", function()

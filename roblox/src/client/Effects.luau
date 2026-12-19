@@ -612,7 +612,10 @@ end
 function handlers.tankDeath(event)
 	Blasts.tankDeath(event)
 	WreckFires.start(event)
-	Sounds.play("explosion", event.position)
+	-- sounds.rs: a burnout stays inside the hull. A mine or rocket plays its own blast.
+	if not event.burnout then
+		Sounds.play("explosion", event.position)
+	end
 end
 
 handlers["break"] = function(event)

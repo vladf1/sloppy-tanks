@@ -68,7 +68,7 @@ return function(test, shared, root)
 				end,
 			})
 		end
-		local unused = { init = noop }
+		local unused = { init = noop, start = noop, tankDeath = noop, explosion = noop }
 		local env = table.clone(r)
 		env.script = { Parent = { WreckFires = unused, Blasts = unused, Tracks = unused } }
 		env.script.Parent.Sounds = {
@@ -108,6 +108,16 @@ return function(test, shared, root)
 			assert(emitter.emitted == 10)
 		end
 		assert(#sounds == 0, `pickup broadcasts played {#sounds} sounds`)
+	end)
+
+	test("a burnout leaves the hit tick and the explosive's own blast intact", function()
+		local events, _, sounds = loadClient()
+		events.Effect({ kind = "explosion", position = r.Vector3.xAxis })
+		events.Effect({ kind = "playerHit" })
+		events.Effect({ kind = "tankDeath", position = r.Vector3.zero, burnout = true })
+		assert(table.concat(sounds, ",") == "explosion,hit", "burnout added a second blast")
+		events.Effect({ kind = "tankDeath", position = r.Vector3.zero, burnout = false })
+		assert(sounds[3] == "explosion", "a normal breakup still explodes")
 	end)
 
 	test("live missile smoke adapts by tier and stops rewriting at cruise", function()

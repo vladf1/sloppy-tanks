@@ -96,6 +96,11 @@ Tanks.acceptingRespawns = true
 Tanks.onHit = nil :: ((Tank, Tank?, string?) -> ())?
 
 local nextId = 0
+-- Give each human spawn a fresh sequence range, including across rounds.
+-- One attribute per spawn keeps a model reference off every 20 Hz input.
+-- At 20 Hz this leaves over nine days of continuous input in a single life.
+local INPUT_RANGE = 2 ^ 24
+local nextInputBase = 0
 local reinforcementDelay = 0
 local byModelMap: { [Instance]: Tank } = {}
 local spawnQueryFolder: Instance? = nil
@@ -474,6 +479,10 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	model:SetAttribute("OwnerUserId", if tank.player then tank.player.UserId else 0)
 	TankVisuals.dress(model)
 	if tank.player then
+		nextInputBase += INPUT_RANGE
+		tank.inputSequence = nextInputBase
+		tank.inputExpires = 0
+		model:SetAttribute("InputBase", nextInputBase)
 		TankFinish.apply(model, tank.player:GetAttribute("CareerFinish"))
 	end
 	model:SetAttribute("IsBot", tank.isBot)

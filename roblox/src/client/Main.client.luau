@@ -91,6 +91,7 @@ Controls.onCommand = function(command)
 	-- One-shot inputs bypass the heartbeat. They must respect the same menu
 	-- boundary, including keys pressed while the player is choosing a tank.
 	if focused and not Hud.menuOpen() and not GuiService.MenuIsOpen and ownAlive() then
+		command.model = own
 		Command:FireServer(command)
 	end
 end
@@ -129,8 +130,15 @@ RunService.Heartbeat:Connect(function(dt: number)
 			lastFiring = false
 		end
 		local found = findOwnTank()
-		if found and found.PrimaryPart then
+		local base = found and found:GetAttribute("InputBase")
+		if found and found.PrimaryPart and base then
+			-- A network stall can skip the wreck frame entirely.
+			if own and own ~= found then
+				Controls.release()
+			end
+			inputSequence = math.max(inputSequence, base)
 			own = found
+			triggerDeadline = 0
 			heading = Driving.headingOf(found.PrimaryPart.CFrame)
 			lastAim = found:GetAttribute("Aim") or heading
 			Camera.follow(found)

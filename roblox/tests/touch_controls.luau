@@ -428,7 +428,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 			Parent = {},
 			PrimaryPart = { Position = v3(0, 0, 0), CFrame = r.CFrame.identity },
 			GetAttribute = function(_, name)
-				return if name == "OwnerUserId" then 1 else nil
+				return if name == "OwnerUserId" then 1 elseif name == "InputBase" then 1000 else nil
 			end,
 		}
 		local folder = {
@@ -464,6 +464,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		})
 		heartbeat.fire(1 / 60)
 		assert(#sent == 1 and sent[1].firing and sent[1].aim == 0)
+		assert(sent[1].sequence == 1001, "first control must start in this life")
 		finish(begin(layout.size / 2 + v(90, 0)))
 		heartbeat.fire(1 / 60)
 		assert(#sent == 2 and sent[2].firing, "tap lost while assist held the trigger")
@@ -495,6 +496,22 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		now += 0.11
 		heartbeat.fire(1 / 60)
 		assert(#sent == 5 and sent[5].remote == "Trigger" and not sent[5].firing)
+		controls.command({ kind = "mine" })
+		assert(sent[6].remote == "Command" and sent[6].aim.model == tank)
+		local previous = tank
+		previous.Parent = nil
+		tank = {
+			Parent = {},
+			PrimaryPart = previous.PrimaryPart,
+			GetAttribute = function(_, name)
+				return if name == "OwnerUserId" then 1 elseif name == "InputBase" then 2000 else nil
+			end,
+		}
+		finish(begin(layout.fire))
+		heartbeat.fire(1 / 20)
+		assert(sent[7].sequence == 2001 and not sent[7].firing and not sent[7].afterTrigger)
+		controls.command({ kind = "cycle", direction = 1 })
+		assert(sent[8].remote == "Command" and sent[8].aim.model == tank)
 		controls.release()
 	end)
 end

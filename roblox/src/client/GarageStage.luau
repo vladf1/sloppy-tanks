@@ -20,6 +20,8 @@ local CENTER = Vector3.new(1.05, 0, 0)
 local CAM_YAW = math.rad(121)
 -- Aim past the avatar on the left when previewing the track guards.
 local PAINT_YAW = math.rad(146)
+-- Big Rig's longer muzzle meets the avatar's boots at the usual angle.
+local HEAVY_PAINT_YAW = math.rad(155)
 
 local function solid(parent: Instance, size: Vector3, at: CFrame, color: Color3): Part
 	local p = Instance.new("Part")
@@ -375,8 +377,8 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		-- almost edge-on. Face a new selection toward the viewer, but preserve
 		-- a manual rotation across status updates and vehicle changes.
 		local angle
-		if slot == "Paint" and slot ~= lastSlot then
-			angle = PAINT_YAW
+		if slot == "Paint" and (slot ~= lastSlot or (id == "Heavy" and yaw == PAINT_YAW)) then
+			angle = if id == "Heavy" then HEAVY_PAINT_YAW else PAINT_YAW
 		elseif slot == "Paint" and paint ~= lastPaint then
 			-- Give each swatch the same viewing time at the driver's chosen angle.
 			pause = REST
