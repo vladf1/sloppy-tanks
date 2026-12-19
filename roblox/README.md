@@ -163,8 +163,9 @@ to show your stars beside your portrait. Existing points count too.
 Each tab has a **Mastery** card beside the next points reward. Tap it to
 preview the item or check your best. Finish a qualifying round on a regular
 map to set a record. Existing records count, and a new mastery can be equipped
-from the results when there is no point unlock that round. Look for **NEW** in
-the Garage for other items earned this session. Preview or equip one to clear its mark.
+from the results when there is no point unlock that round. If you miss the results, look for **NEW** on
+the Garage button. Opening it previews your first unseen reward from this session.
+Previewing clears that item’s mark. Choose **Equip** to put it on your tank.
 
 | Mastery reward | Personal best required |
 | --- | --- |
@@ -211,7 +212,7 @@ enabled. A separate production experience will have its own data store.
 | P                    | Open the battle menu |
 | T                    | Pick another tank (applies next life)     |
 | Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo, Y battle menu |
-| Touch                | Push DRIVE to move. Tap FIRE to shoot or hold to keep firing. In Classic, drag FIRE to aim and release to shoot, or tap the field to aim and fire directly. In Cockpit, push either stick sideways to turn. Drag FIRE to turn while shooting. |
+| Touch                | Push DRIVE to move. Tap FIRE to shoot or hold to keep firing. In Classic, drag FIRE to aim and release to shoot. Slide back to your starting point to cancel. Tap the field to aim and fire directly. In Cockpit, push either stick sideways to turn. Drag FIRE to turn while shooting. |
 
 Adjust volume in the Roblox menu. In the game settings, leave **Effects Quality** on
 **Auto** to adapt effects like smoke, debris and shadows to your frame rate.

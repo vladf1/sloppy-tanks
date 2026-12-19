@@ -109,6 +109,58 @@ function Garage.noteRewards(before: number, points: number, mastery: { string }?
 	end
 end
 
+function Garage.ready(): boolean
+	local state = player:GetAttribute("CareerStatus")
+	return state ~= nil and state ~= "Loading"
+end
+
+local function ownedItem(slot: string, id: string, points: number): Career.Finish?
+	local goal = Career.mastery[slot]
+	if id == goal.item.id then
+		return if (player:GetAttribute(goal.field) or 0) >= goal.target then goal.item else nil
+	end
+	return Career.item(slot, id, points)
+end
+
+-- Use the podium's order: the first points unlock (including Solar Flare)
+-- before mastery. Results can arrive before the profile attributes.
+local function newReward(): (string?, string?)
+	if not Garage.ready() then
+		return nil, nil
+	end
+	local points = player:GetAttribute("CareerPoints") or 0
+	local category: string? = nil
+	local best: Career.Finish? = nil
+	for _, slot in Career.slots do
+		local rewards = unseen[slot]
+		rewards[equipped(slot)] = false
+		for id, fresh in rewards do
+			local item = if fresh then ownedItem(slot, id, points) else nil
+			if
+				item and (not best or (item.cost > 0 and (best.cost == 0 or item.cost < best.cost)))
+			then
+				category, best = slot, item
+			end
+		end
+	end
+	return category, if best then best.id else nil
+end
+
+-- Refresh with the entry's profile updates and when returning from a preview.
+function Garage.markEntry(owner: Frame, button: TextButton): () -> ()
+	local badge =
+		UI.text(button, "NEW", button.Size.X.Offset - 51, 2, 46, 20, 13, K.INK_1, true, true)
+	badge.Name = "NewReward"
+	badge.BackgroundColor3 = K.GOLD
+	badge.BackgroundTransparency = 0
+	K.corner(6).Parent = badge
+	local function update()
+		badge.Visible = newReward() ~= nil
+	end
+	owner:GetPropertyChangedSignal("Visible"):Connect(update)
+	return update
+end
+
 function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [string]: any }?)
 	local parent = owner.Parent :: Frame
 	if not owner.Visible or not parent or parent:FindFirstChild("CustomGarage") then
@@ -131,6 +183,12 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	-- A profile may arrive after opening the showroom. Only replace the
 	-- default preview, never a choice the driver made while waiting.
 	local following = if saved then saved.Following == true else true
+	if not saved then
+		local category, reward = newReward()
+		if category and reward then
+			slot, selected, following = category, reward, false
+		end
+	end
 	local index = table.find(Config.VehicleOrder, vehicle) or 2
 	local connections = {}
 	local function close()
@@ -358,14 +416,9 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	end
 	local action = UI.action(root, "EQUIP", left, h - 73, width, 66, true, function()
 		if
-			selected ~= equipped(slot)
-			and (
-				Career.item(slot, selected, player:GetAttribute("CareerPoints") or 0)
-				or (
-					selected == Career.mastery[slot].item.id
-					and masteryBest() >= Career.mastery[slot].target
-				)
-			)
+			Garage.ready()
+			and selected ~= equipped(slot)
+			and ownedItem(slot, selected, player:GetAttribute("CareerPoints") or 0)
 		then
 			Net.remote("Command"):FireServer({ kind = "finish", slot = slot, finish = selected })
 			Sounds.play("equip")
@@ -379,20 +432,21 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		end
 		local points = player:GetAttribute("CareerPoints") or 0
 		local state = player:GetAttribute("CareerStatus")
-		pointsLabel.Text = if state == "Loading"
+		local ready = Garage.ready()
+		pointsLabel.Text = if not ready
 			then "LOADING…"
 			elseif state == "Retrying" then "SAVE PENDING"
 			else points .. " PTS"
 		-- Locked previews must not dismiss a reward the player has yet to earn.
-		if unseen[slot][selected] then
+		if unseen[slot][selected] and ready and ownedItem(slot, selected, points) then
 			unseen[slot][selected] = false
 		end
 		for category, button in tabs do
 			local rewards = unseen[category]
 			rewards[equipped(category)] = false
 			local fresh = false
-			for _, pending in rewards do
-				if pending then
+			for id, pending in rewards do
+				if pending and ready and ownedItem(category, id, points) then
 					fresh = true
 					break
 				end
@@ -452,10 +506,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		local item = Career.item(slot, selected, math.huge)
 		local using = selected == equipped(slot)
 		local missing = if item then item.cost - points else 0
-		action.Interactable = not using
-			and missing <= 0
-			and (not viewing or mastered)
-			and state ~= "Loading"
+		action.Interactable = not using and missing <= 0 and (not viewing or mastered) and ready
 		action.BackgroundColor3 = if action.Interactable then K.WHITE else hex(0x203e62)
 		local gradient = action:FindFirstChildOfClass("UIGradient")
 		if gradient then
@@ -466,7 +517,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 			edge.Color = if action.Interactable then K.GOLD_HOT else hex(0x36597d)
 		end
 		caption.TextColor3 = if action.Interactable then K.INK_1 else K.TEXT_LABEL
-		caption.Text = if state == "Loading"
+		caption.Text = if not ready
 			then "LOADING…"
 			elseif using then "EQUIPPED"
 			elseif viewing and not mastered then "BEST   /   " .. (if slot == "Trail"

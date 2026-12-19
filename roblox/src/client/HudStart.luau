@@ -125,7 +125,7 @@ local function navigation(
 	end
 	local prefs = Hangar.button(root, "SETTINGS", x + g + w + gap * 2, y, h, h, settings)
 	Art.icon(prefs, "sliders", V(h / 2, mid), if compact then 30 else 36, K.TEXT_LABEL)
-	return points
+	return points, Garage.markEntry(root, garage)
 end
 
 function HudStart.build(
@@ -149,9 +149,16 @@ function HudStart.build(
 	local function vehicle()
 		return if draft.solo then draft.soloTank else draft.teamTank
 	end
-	local points = navigation(root, side, tall or short, if short then stageWidth else w, function()
-		Garage.open(root, vehicle(), team)
-	end, actions.settings)
+	local points, updateBadge = navigation(
+		root,
+		side,
+		tall or short,
+		if short then stageWidth else w,
+		function()
+			Garage.open(root, vehicle(), team)
+		end,
+		actions.settings
+	)
 	local display = K.rect(
 		root,
 		0,
@@ -232,6 +239,7 @@ function HudStart.build(
 		if not root.Parent then
 			return
 		end
+		updateBadge()
 		local id = vehicle()
 		name.Text = Config.Vehicles[id].name
 		class.Text = string.upper(HudMenus.TANK_CARDS[id].class)
@@ -271,6 +279,12 @@ function HudStart.build(
 	end
 	for _, field in { "CareerPaint", "CareerFlag", "CareerFinish", "CareerPoints", "CareerStatus" } do
 		local changed = player:GetAttributeChangedSignal(field):Connect(style)
+		root.Destroying:Once(function()
+			changed:Disconnect()
+		end)
+	end
+	for _, goal in Career.mastery do
+		local changed = player:GetAttributeChangedSignal(goal.field):Connect(updateBadge)
 		root.Destroying:Once(function()
 			changed:Disconnect()
 		end)

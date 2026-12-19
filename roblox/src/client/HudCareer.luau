@@ -125,6 +125,7 @@ function HudCareer.collection(
 		Garage.open(root, vehicle(), team)
 	end)
 	local title = entry:FindFirstChildOfClass("TextLabel") :: TextLabel
+	local updateBadge = Garage.markEntry(root, entry)
 	K.setTextSize(title, if compact then 17 else 21)
 	Goals.button(root, x + width + gap, y, width, ENTRY_HEIGHT)
 	local leaders = UI.action(
@@ -160,6 +161,7 @@ function HudCareer.collection(
 	goal.TextXAlignment = Enum.TextXAlignment.Right
 	local fill = progress(root, x + 108, line + 10, w - 335)
 	watch(root, function()
+		updateBadge()
 		local points = player:GetAttribute("CareerPoints") or 0
 		local _, nextItem = Career.nextUnlock(points)
 		amount.Text = points .. " PTS"
@@ -264,7 +266,7 @@ function HudCareer.result(
 		function()
 			local total = postPoints or player:GetAttribute("CareerPoints") or 0
 			local slot, unlocked = Career.resultRewards(total, earned, mastery)
-			if unlocked and total >= unlocked.cost then
+			if Garage.ready() and unlocked and total >= unlocked.cost then
 				equip(unlocked, slot)
 			end
 		end
@@ -299,11 +301,13 @@ function HudCareer.result(
 		local selected = slot and target and player:GetAttribute(Career.fields[slot]) == target.id
 		button.Visible = unlocked == true
 		preview.Visible = not button.Visible
-		caption.Text = if selected
-			then "EQUIPPED"
+		local ready = Garage.ready()
+		caption.Text = if not ready
+			then "LOADING…"
+			elseif selected then "EQUIPPED"
 			elseif slot then "EQUIP" .. (if small then "\n" else " ") .. string.upper(slot)
 			else "EQUIP"
-		button.Interactable = not selected
+		button.Interactable = ready and not selected
 		local item = target or Career.finishes[#Career.finishes]
 		local label = string.upper(item.name)
 		local stars, needed, fraction = Career.serviceProgress(points)
