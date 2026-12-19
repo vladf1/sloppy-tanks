@@ -595,9 +595,13 @@ fn write_tank(record: &mut WireRecord, simulation: &Simulation, tank: &Tank) {
     };
     record.set_fixed(DRIVE_X, move_x, TANK_DRIVE_SCALE);
     record.set_fixed(DRIVE_Z, move_z, TANK_DRIVE_SCALE);
+    // This scene is shared by every seat. Only fill bots have no driver to
+    // display a HUD for. Pilots and players with a stand-in keep a human seat.
+    // Stable defaults avoid sending deltas while keeping the same wire schema.
+    let driver_only = |value| if tank.human { value } else { 0.0 };
     for (field, value) in [
         (RECOIL, tank.recoil),
-        (LAST_COMBAT, tank.last_combat),
+        (LAST_COMBAT, driver_only(tank.last_combat)),
         (HP, tank.hp),
         (SHIELD_POINTS, tank.shield_points),
         (XP, tank.xp),
@@ -606,14 +610,14 @@ fn write_tank(record: &mut WireRecord, simulation: &Simulation, tank: &Tank) {
         record.set_fixed(field, value, VALUE_SCALE);
     }
     for (field, value) in [
-        (COOLDOWN, tank.cooldown),
+        (COOLDOWN, driver_only(tank.cooldown)),
         (SPEED, tank.speed),
-        (MINE_COOLDOWN, tank.mine_cooldown),
+        (MINE_COOLDOWN, driver_only(tank.mine_cooldown)),
         (SHIELD, tank.shield),
         (PROTECTION, tank.protection),
         (LASER, tank.laser),
-        (RESPAWN, tank.respawn),
-        (RAPID, tank.rapid),
+        (RESPAWN, driver_only(tank.respawn)),
+        (RAPID, driver_only(tank.rapid)),
     ] {
         record.set_fixed(field, value, TIMER_SCALE);
     }
@@ -621,12 +625,23 @@ fn write_tank(record: &mut WireRecord, simulation: &Simulation, tank: &Tank) {
     record.set_count(LIFE, u64::from(tank.life));
     record.set_count(KILLS, u64::from(tank.kills));
     record.set_count(DEATHS, u64::from(tank.deaths));
-    set_choice(record, SELECTED_AMMO, &WEAPONS, Some(tank.selected_ammo));
+    // The Humvee's fixed TOW launcher remains part of its public loadout.
+    let selected = if tank.human || tank.selected_ammo == Weapon::Tow {
+        tank.selected_ammo
+    } else {
+        Weapon::Standard
+    };
+    let ammo = if tank.human {
+        tank.ammo
+    } else {
+        AmmoInventory::default()
+    };
+    set_choice(record, SELECTED_AMMO, &WEAPONS, Some(selected));
     // Ammunition counts are whole rounds.
-    record.set_count(AMMO_SPREAD, tank.ammo.spread as u64);
-    record.set_count(AMMO_ROCKET, tank.ammo.rocket as u64);
-    record.set_count(AMMO_RICOCHET, tank.ammo.ricochet as u64);
-    record.set_count(AMMO_PIERCING, tank.ammo.piercing as u64);
+    record.set_count(AMMO_SPREAD, ammo.spread as u64);
+    record.set_count(AMMO_ROCKET, ammo.rocket as u64);
+    record.set_count(AMMO_RICOCHET, ammo.ricochet as u64);
+    record.set_count(AMMO_PIERCING, ammo.piercing as u64);
     record.set_flag(HUMAN, tank.human);
     record.set_text(NAME, &tank.name);
     set_choice(record, KIND, &VEHICLE_KINDS, Some(tank.kind));
