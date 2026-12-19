@@ -1062,7 +1062,6 @@ function handlers.pickup(event)
 		}),
 		acceleration = Vector3.new(0, 1.5 * M, 0),
 	})
-	Sounds.play("pickup", event.position)
 end
 
 function Effects.init()

@@ -459,7 +459,115 @@ HudMenus.RESPAWN_HEIGHT = 14 + HEAD_HEIGHT + 12 + CHOICE_HEAD + CARDS_HEIGHT + 1
 local RING = 80
 local RING_BAND = 5
 
-function HudMenus.respawn(parent: Instance, onPick: (string) -> ()): Respawn
+local function describeDeath(death: Death, eyebrow: TextLabel, name: TextLabel): string?
+	if death.ownGoal then
+		eyebrow.Text = "WELL, THAT BACKFIRED"
+		name.Text = "YOU"
+	elseif death.killer then
+		eyebrow.Text = "DESTROYED BY"
+		name.Text = string.upper(death.killer)
+	else
+		eyebrow.Text = "THE MAP FOUGHT BACK"
+		name.Text = "THE YARD"
+	end
+	name.TextColor3 = if death.killerTeam == 1
+		then hex(0x9ad6ff)
+		elseif death.killerTeam == 2 then hex(0xffa0a9)
+		else HudKit.WHITE
+	return death.weapon and DAMAGE_LABELS[death.weapon]
+end
+
+-- The desktop sheet shrinks to 40% in portrait. Keep the phone controls at
+-- native size and let the three cards share the device-safe width on rotation.
+local function phoneRespawn(frame: Frame, onPick: (string) -> ()): Respawn
+	frame.Position = UDim2.new(0.5, 0, 1, -10)
+	frame.Size = UDim2.new(1, -16, 0, 142)
+	frame.BackgroundTransparency = 0
+	frame.BackgroundColor3 = HudKit.WHITE
+	create("UISizeConstraint", { MaxSize = Vector2.new(560, 142), Parent = frame })
+	HudKit.corner(12).Parent = frame
+	HudKit.stroke(HudKit.PLATE_EDGE, 1, 0.55).Parent = frame
+	HudKit.vgradient({ { 0, hex(0x382039) }, { 0.48, hex(0x101e37) }, { 1, hex(0x07142b) } }).Parent =
+		frame
+
+	local function line(id, y, h, size, color, display)
+		local text = UI.text(frame, "", 12, y, 0, h, size, color, display)
+		text.Name = id
+		text.Size = UDim2.new(1, -124, 0, h)
+		return text
+	end
+	local eyebrow = line("Cause", 3, 17, 12, hex(0xff8592))
+	local name = line("Killer", 19, 25, 19, HudKit.WHITE, true)
+	local weapon = line("Weapon", 44, 17, 13, HudKit.TEXT_LABEL)
+	local caption = UI.text(frame, "RESPAWN IN", 0, 5, 94, 17, 12, HudKit.TEXT_LABEL, false, true)
+	caption.Position = UDim2.new(1, -104, 0, 5)
+	local digits = UI.text(frame, "", 0, 22, 94, 33, 27, HudKit.GOLD_HOT, true, true)
+	digits.Name = "Seconds"
+	digits.Position = UDim2.new(1, -104, 0, 22)
+	local track = HudKit.rect(frame, 0, 0, 88, 3, HudKit.WHITE, 0.15, 2)
+	track.Position = UDim2.new(1, -101, 0, 57)
+	local fill = HudKit.rect(track, 0, 0, 88, 3, HudKit.GOLD, 1, 2)
+	UI.text(frame, "CHOOSE NEXT TANK", 12, 62, 184, 19, 12, HudKit.WHITE)
+
+	local buttons = {}
+	for index, id in Config.VehicleOrder do
+		local stats = Config.Vehicles[id]
+		-- Keep the same direct card/button hierarchy for controller focus.
+		local card = create("Frame", {
+			Name = id,
+			Position = UDim2.new((index - 1) / 3, 8 - (index - 1) * 2, 0, 84),
+			Size = UDim2.new(1 / 3, -12, 0, 50),
+			BackgroundTransparency = 1,
+			Parent = frame,
+		})
+		local button = create("TextButton", {
+			Text = "",
+			Size = UDim2.fromScale(1, 1),
+			Parent = card,
+		}, { HudKit.corner(8) })
+		local title = UI.text(button, stats.name, 0, 1, 0, 26, 16, HudKit.WHITE, true, true)
+		title.Size = UDim2.new(1, 0, 0, 26)
+		local detail = UI.text(button, "", 0, 26, 0, 20, 12, HudKit.TEXT_LABEL, false, true)
+		detail.Name = "Role"
+		detail.Size = UDim2.new(1, 0, 0, 20)
+		button.Activated:Connect(function()
+			onPick(id)
+		end)
+		buttons[id] = { button = button, title = title, detail = detail }
+	end
+	local selected
+	local function selectTank(wanted: string)
+		if selected == wanted then
+			return
+		end
+		selected = wanted
+		for id, card in buttons do
+			local nextTank = id == wanted
+			card.button.BackgroundColor3 = if nextTank then HudKit.GOLD else hex(0x22466c)
+			card.title.TextColor3 = if nextTank then HudKit.INK_1 else HudKit.WHITE
+			card.detail.TextColor3 = if nextTank then HudKit.INK_1 else HudKit.TEXT_LABEL
+			card.detail.Text = if nextTank then "NEXT" else Config.Vehicles[id].blurb
+		end
+	end
+	return {
+		frame = frame,
+		show = function(death: Death, wanted: string, _team: number)
+			weapon.Text = describeDeath(death, eyebrow, name) or ""
+			selectTank(wanted)
+			frame.Visible = true
+		end,
+		hide = function()
+			frame.Visible = false
+		end,
+		update = function(_now: number, left: number, wanted: string)
+			digits.Text = tostring(math.max(0, math.ceil(left)))
+			fill.Size = UDim2.fromScale(math.clamp(left / Config.Match.respawnSeconds, 0, 1), 1)
+			selectTank(wanted)
+		end,
+	}
+end
+
+function HudMenus.respawn(parent: Instance, onPick: (string) -> (), phone: boolean?): Respawn
 	local w, h = HudMenus.RESPAWN_WIDTH, HudMenus.RESPAWN_HEIGHT
 	local frame = create("Frame", {
 		Name = "Respawn",
@@ -470,9 +578,15 @@ function HudMenus.respawn(parent: Instance, onPick: (string) -> ()): Respawn
 		Visible = false,
 		Parent = parent,
 	})
+	-- The glow is a sibling so it can sit behind the whole HUD.
+	local glow = HudBackdrop.respawnGlow(parent, frame)
+	frame.Destroying:Once(function()
+		glow:Destroy()
+	end)
+	if phone then
+		return phoneRespawn(frame, onPick)
+	end
 	create("UIScale", { Parent = frame })
-	-- A dark red glow rises from the screen's bottom edge behind the card.
-	HudBackdrop.respawnGlow(parent, frame)
 	HudKit.plate(frame, UDim2.new(), Vector2.new(w, h), RESPAWN_CUT, nil)
 	-- The head's red treatment: a wash from the left, a bar down the left edge under the
 	-- cut corner, and a rule under it all.
@@ -694,21 +808,7 @@ function HudMenus.respawn(parent: Instance, onPick: (string) -> ()): Respawn
 					child:Destroy()
 				end
 			end
-			if death.ownGoal then
-				eyebrow.Text = "WELL, THAT BACKFIRED"
-				name.Text = "YOU"
-			elseif death.killer then
-				eyebrow.Text = "DESTROYED BY"
-				name.Text = string.upper(death.killer)
-			else
-				eyebrow.Text = "THE MAP FOUGHT BACK"
-				name.Text = "THE YARD"
-			end
-			name.TextColor3 = if death.killerTeam == 1
-				then hex(0x9ad6ff)
-				elseif death.killerTeam == 2 then hex(0xffa0a9)
-				else HudKit.WHITE
-			local label = death.weapon and DAMAGE_LABELS[death.weapon]
+			local label = describeDeath(death, eyebrow, name)
 			if label then
 				tag(1, string.upper(label), HudIcons.cause(death.weapon))
 			end
@@ -736,11 +836,14 @@ function HudMenus.respawn(parent: Instance, onPick: (string) -> ()): Respawn
 			local this = showings
 			task.spawn(function()
 				for _ = 1, PREVIEW_TRIES do
+					if showings ~= this or not frame.Visible then
+						return
+					end
 					local complete = true
 					for _, card in cards do
 						complete = card.refresh(team) and complete
 					end
-					if complete or showings ~= this or not frame.Visible then
+					if complete then
 						return
 					end
 					task.wait(PREVIEW_RETRY_SECONDS)

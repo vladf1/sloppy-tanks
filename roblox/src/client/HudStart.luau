@@ -299,12 +299,17 @@ function HudStart.build(
 	local teamCard = Hangar.mode(root, false, x, y, width, cardH, tall, function()
 		if actions.teamLink then
 			play()
-		else
+		elseif draft.solo then
+			Sounds.play("vote")
 			draft.solo = false
 			refresh()
 		end
 	end)
 	local soloCard = Hangar.mode(root, true, x, y + cardH + gap, width, cardH, tall, function()
+		if draft.solo then
+			return
+		end
+		Sounds.play("vote")
 		draft.solo = true
 		if actions.onSolo then
 			actions.onSolo(draft)
@@ -313,13 +318,18 @@ function HudStart.build(
 	end)
 	local half = (width - gap) / 2
 	local mapChoice = Hangar.choice(root, "MAP", x, choiceY, half, choiceH, function()
+		local selected = if draft.solo then draft.options.mapId else draft.map
 		Hangar.picker(
 			root,
 			"MAP",
 			if draft.solo then Layout.order else maps,
-			if draft.solo then draft.options.mapId else draft.map,
+			selected,
 			tall,
 			function(id)
+				if id == selected then
+					return
+				end
+				Sounds.play("vote")
 				if draft.solo then
 					draft.options.mapId = id
 				else
@@ -338,21 +348,19 @@ function HudStart.build(
 		half,
 		choiceH,
 		function()
-			Hangar.picker(
-				root,
-				"CAMERA",
-				Vote.VIEWS,
-				if draft.solo then draft.options.camera else draft.camera,
-				tall,
-				function(id)
-					if draft.solo then
-						draft.options.camera = id
-					else
-						draft.camera = id
-					end
-					refresh()
+			local selected = if draft.solo then draft.options.camera else draft.camera
+			Hangar.picker(root, "CAMERA", Vote.VIEWS, selected, tall, function(id)
+				if id == selected then
+					return
 				end
-			)
+				Sounds.play("vote")
+				if draft.solo then
+					draft.options.camera = id
+				else
+					draft.camera = id
+				end
+				refresh()
+			end)
 		end
 	)
 	local rules = Hangar.rules(root, x, rulesY, width, difficultyH, tall)
@@ -370,6 +378,10 @@ function HudStart.build(
 			optionWidth,
 			difficultyH,
 			function()
+				if draft.options.difficulty == option.id then
+					return
+				end
+				Sounds.play("vote")
 				draft.options.difficulty = option.id
 				refresh()
 			end

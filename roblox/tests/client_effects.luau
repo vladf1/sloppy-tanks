@@ -1,12 +1,14 @@
 --!nocheck
--- Follow both real client flights. The engine services and the emitter's
--- Rate property are stand-ins so the test can also count redundant writes.
+-- Drive the client's real effect handlers. Stand-in emitters count bursts
+-- and redundant Rate writes without running a render loop.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local r = require("@lune/roblox")
 
 return function(test, shared, root)
-	test("live missile smoke adapts by tier and stops rewriting at cruise", function()
+	local config = shared("Config")
+	local tier = shared("PerfTier")
+	local function loadClient()
 		local function noop() end
 		local events = {}
 		local function signal(name)
@@ -16,8 +18,6 @@ return function(test, shared, root)
 				end,
 			}
 		end
-		local config = shared("Config")
-		local tier = shared("PerfTier")
 		local modules = {
 			Config = config,
 			ShotMotion = shared("ShotMotion"),
@@ -47,12 +47,15 @@ return function(test, shared, root)
 			RunService = { RenderStepped = signal("frame") },
 			Debris = { AddItem = noop },
 		}
-		local emitters = {}
+		local emitters, sounds = {}, {}
 		local function instance(class)
 			if class ~= "ParticleEmitter" then
 				return { PivotOffset = r.CFrame.identity, PivotTo = noop }
 			end
-			local emitter = { writes = 0 }
+			local emitter = { writes = 0, emitted = 0 }
+			function emitter:Emit(count)
+				self.emitted += count
+			end
 			table.insert(emitters, emitter)
 			return setmetatable(emitter, {
 				__newindex = function(self, key, value)
@@ -68,6 +71,11 @@ return function(test, shared, root)
 		local unused = { init = noop }
 		local env = table.clone(r)
 		env.script = { Parent = { WreckFires = unused, Blasts = unused, Tracks = unused } }
+		env.script.Parent.Sounds = {
+			play = function(name)
+				table.insert(sounds, name)
+			end,
+		}
 		env.game = {
 			GetService = function(_, name)
 				return services[name]
@@ -82,6 +90,28 @@ return function(test, shared, root)
 		local client =
 			luau.load(fs.readFile(root .. "/src/client/Effects.luau"), { environment = env })()
 		client.init()
+		return events, emitters, sounds
+	end
+
+	test("pickup broadcasts show every burst and leave the chime to the private notice", function()
+		local events, emitters, sounds = loadClient()
+		for id = 1, 12 do
+			events.Effect({
+				kind = "pickup",
+				tankId = id,
+				position = r.Vector3.zero,
+				color = r.Color3.fromRGB(240, 200, 10),
+			})
+		end
+		assert(#emitters == 12)
+		for _, emitter in emitters do
+			assert(emitter.emitted == 10)
+		end
+		assert(#sounds == 0, `pickup broadcasts played {#sounds} sounds`)
+	end)
+
+	test("live missile smoke adapts by tier and stops rewriting at cruise", function()
+		local events, emitters = loadClient()
 		for id, weapon in { "Rocket", "Tow" } do
 			events.Shot({
 				id = id,

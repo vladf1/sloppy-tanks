@@ -139,7 +139,7 @@ function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?, pitch
 	chosen.sound.Volume = gain * VOLUME_SCALE
 	if cue then
 		pitch = cue.pitch
-	elseif not pitch and position and name ~= "pickup" and name ~= "laser" then
+	elseif not pitch and position and name ~= "laser" then
 		pitch = random:NextNumber(1 - PITCH_VARIATION, 1 + PITCH_VARIATION)
 	end
 	chosen.sound.PlaybackSpeed = pitch or 1

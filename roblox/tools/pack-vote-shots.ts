@@ -31,7 +31,10 @@ for (const id of only.length ? only : maps) {
       i / 2,
     );
   }
-  const encoded = Buffer.from(Bun.zstdCompressSync(pixels)).toString("base64");
+  // Stronger compression shrinks the downloads but makes Studio slower
+  // to unpack the detailed Team card. Keep its original compression.
+  const compressed = id === "Team" ? Bun.zstdCompressSync(pixels) : Bun.zstdCompressSync(pixels, { level: 10 });
+  const encoded = Buffer.from(compressed).toString("base64");
   let source = JSON.stringify(encoded);
   if (pages > 1) {
     const names = [];

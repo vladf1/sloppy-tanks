@@ -112,7 +112,6 @@ local publicSoloDraft: HudStart.Draft? = nil
 local battle: HudBattle.Battle
 local respawn: HudMenus.Respawn
 local report: HudReport.Report
-local respawnScale: UIScale
 local reportScale: UIScale
 local touch: HudTouch.View?
 local lastTouch = false
@@ -526,6 +525,8 @@ end
 -- type run dry) is the ammo notice over the tank panel.
 local function onNotice(notice)
 	if notice.pickup then
+		-- The burst is public, but only the collecting driver gets this notice.
+		Sounds.play("pickup")
 		Coach.pickup(notice.pickup, now())
 	elseif not notice.color then
 		Sounds.play("ammoEmpty")
@@ -824,6 +825,16 @@ local function buildZoomPair()
 	end
 end
 
+local function buildRespawn()
+	if respawn then
+		respawn.hide()
+		respawn.frame:Destroy()
+		respawnShown = false
+	end
+	respawn = HudMenus.respawn(layer, choose, phone)
+	respawn.frame:GetPropertyChangedSignal("Visible"):Connect(focusMenu)
+end
+
 function Hud.init()
 	gui = create("ScreenGui", {
 		Name = "SloppyTanksHud",
@@ -882,9 +893,8 @@ function Hud.init()
 	desktopPanel = HudPanel.build(layer)
 	panel = desktopPanel
 	panelScale = scaleOf(panel.frame)
-	respawn = HudMenus.respawn(layer, function(id: string)
-		choose(id)
-	end)
+	phone = Controls.phone(gui.AbsoluteSize)
+	buildRespawn()
 	report = HudReport.build(layer)
 	-- RoundUI fits these screens to the physical viewport. Keep them outside
 	-- the HUD's big-screen zoom so the available space is scaled only once.
@@ -899,7 +909,6 @@ function Hud.init()
 	})
 	garage = HudMenus.garage(gui, choose)
 	settings = HudSettings.build(layer)
-	respawnScale = scaleOf(respawn.frame)
 	reportScale = scaleOf(report.frame)
 	battle = HudBattle.build(layer, {
 		pause = function(value)
@@ -926,9 +935,7 @@ function Hud.init()
 		end,
 	})
 
-	for _, screen in
-		{ layer.Settings, report.frame, battle.frame, gui.Garage, rounds, respawn.frame }
-	do
+	for _, screen in { layer.Settings, report.frame, battle.frame, gui.Garage, rounds } do
 		screen:GetPropertyChangedSignal("Visible"):Connect(focusMenu)
 	end
 	-- The first and second player share a phase, but the hangar becomes a ballot.
@@ -1042,11 +1049,13 @@ local function layout(width: number, height: number)
 		end
 	end
 
-	respawnScale.Scale = math.min(
-		1,
-		(width - 2 * EDGE) / HudMenus.RESPAWN_WIDTH,
-		(height - HudMenus.RESPAWN_BOTTOM - HudMenus.RESPAWN_TOP_ROOM) / HudMenus.RESPAWN_HEIGHT
-	)
+	if not phone then
+		scaleOf(respawn.frame).Scale = math.min(
+			1,
+			(width - 2 * EDGE) / HudMenus.RESPAWN_WIDTH,
+			(height - HudMenus.RESPAWN_BOTTOM - HudMenus.RESPAWN_TOP_ROOM) / HudMenus.RESPAWN_HEIGHT
+		)
+	end
 	reportScale.Scale = math.min(
 		1,
 		(width - 2 * EDGE) / report.frame.Size.X.Offset,
@@ -1073,7 +1082,11 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	then
 		lastScreen = screen
 		lastTouch = byTouch
-		phone = Controls.phone(screen)
+		local usePhone = Controls.phone(screen)
+		if phone ~= usePhone then
+			phone = usePhone
+			buildRespawn()
+		end
 		panel.frame.Visible = false
 		if byTouch and not phone then
 			tabletPanel = tabletPanel or HudPanel.build(layer, true)

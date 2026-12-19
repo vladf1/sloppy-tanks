@@ -207,6 +207,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 			false,
 			function()
 				index = (index - 1 + side) % #Config.VehicleOrder + 1
+				Sounds.play("tankSelect")
 				preview()
 			end
 		)
@@ -274,6 +275,9 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	local rows, tabs = {}, {}
 	local refresh: () -> ()
 	local function selectItem(category: string, id: string, follow: boolean?)
+		if slot ~= category or selected ~= id then
+			Sounds.play("vote")
+		end
 		following = follow == true
 		slot, selected = category, id
 		refresh()
