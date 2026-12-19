@@ -119,6 +119,23 @@ pub struct BattleReport {
     pub board: ReportBoard,
 }
 
+impl BattleReport {
+    /// The two numbers that fit above a phone's replay buttons. Solo has one
+    /// life, so its longest life is exactly the survival time.
+    pub fn phone_tiles(&self, mode: GameMode) -> Option<[&ReportTile; 2]> {
+        let tile = |metric| {
+            self.tiles
+                .get(FEATURED.iter().position(|&key| key == metric)?)
+        };
+        let kills = tile(Metric::Kills)?;
+        Some(if mode == GameMode::Solo {
+            [tile(Metric::LongestLife)?, kills]
+        } else {
+            [kills, tile(Metric::Damage)?]
+        })
+    }
+}
+
 /// A stat tile.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ReportTile {
@@ -232,11 +249,7 @@ pub fn battle_report(hud: &Hud, recap: &RoundRecap, shell: Shell) -> BattleRepor
         title,
         lede,
         tiles: tiles(recap),
-        progress: best_progress(
-            recap.stats.get(Metric::Kills),
-            recap.best.get(Metric::Kills),
-            recap.improved.contains(&Metric::Kills),
-        ),
+        progress: best_progress(hud, recap),
         details: details(recap),
         note: note(hud, recap, shell),
         board: ReportBoard {
@@ -390,20 +403,32 @@ fn standout(recap: &RoundRecap) -> Option<Lit> {
 }
 
 /// The hero tile's measure of the round's kills against the personal best.
-fn best_progress(kills: f64, best: f64, improved: bool) -> BestProgress {
+fn best_progress(hud: &Hud, recap: &RoundRecap) -> BestProgress {
+    let kills = recap.stats.get(Metric::Kills);
+    let best = recap.best.get(Metric::Kills);
     // A meter only measures a gap: a record or a tie is named in gold, with no bar that
     // fills toward nothing.
-    let (text, record, meter) = if improved {
+    let (text, record, meter) = if recap.improved.contains(&Metric::Kills) {
         ("NEW PERSONAL BEST".to_owned(), true, None)
     } else if best > kills {
         let short = thousands(best - kills);
         let text = format!("{short} short of your best · {}", thousands(best));
         (text, false, Some((kills / best).clamp(0.0, 1.0)))
-    } else if kills > 0.0 {
+    } else if kills == 0.0 {
+        ("No kills this round".to_owned(), false, Some(0.0))
+    } else if recap.had_kill_record {
         // The kills beside it already say the number: the line only names the record.
         ("Ties your personal best".to_owned(), true, None)
+    } else if recap.persisted
+        && (hud.game_mode == GameMode::Solo || kills < f64::from(hud.score_limit))
+    {
+        (
+            format!("Next goal · {} kills", thousands(kills + 1.0)),
+            false,
+            None,
+        )
     } else {
-        ("No kills this round".to_owned(), false, Some(0.0))
+        ("Round total".to_owned(), false, None)
     };
     BestProgress {
         text,
@@ -774,8 +799,8 @@ mod tests {
         assert_eq!(
             report.progress,
             BestProgress {
-                text: "Ties your personal best".into(),
-                record: true,
+                text: "Next goal · 4 kills".into(),
+                record: false,
                 meter: None,
             }
         );
@@ -787,6 +812,19 @@ mod tests {
         assert!(report.tiles.iter().all(|tile| !tile.record));
         assert!(report.tiles[1..4].iter().all(|tile| tile.footer.is_empty()));
         assert_eq!(report.note, None);
+    }
+
+    #[test]
+    fn the_next_kill_goal_respects_the_team_score_limit() {
+        let mut hud = team_battle(MatchPhase::Results);
+        let stats = [(Metric::Kills, f64::from(hud.score_limit))];
+        let round = recap(&stats, &stats);
+        assert_eq!(best_progress(&hud, &round).text, "Round total");
+        hud.game_mode = GameMode::Solo;
+        assert_eq!(
+            best_progress(&hud, &round).text,
+            format!("Next goal · {} kills", hud.score_limit + 1)
+        );
     }
 
     #[test]
@@ -854,8 +892,13 @@ mod tests {
 
     #[test]
     fn the_kills_meter_measures_the_gap_to_the_best() {
+        let hud = team_battle(MatchPhase::Results);
+        let progress = |kills, best| {
+            let round = recap(&[(Metric::Kills, kills)], &[(Metric::Kills, best)]);
+            best_progress(&hud, &round)
+        };
         assert_eq!(
-            best_progress(7.0, 11.0, false),
+            progress(7.0, 11.0),
             BestProgress {
                 text: "4 short of your best · 11".into(),
                 record: false,
@@ -863,7 +906,7 @@ mod tests {
             }
         );
         assert_eq!(
-            best_progress(0.0, 0.0, false),
+            progress(0.0, 0.0),
             BestProgress {
                 text: "No kills this round".into(),
                 record: false,
@@ -871,7 +914,7 @@ mod tests {
             }
         );
         assert_eq!(
-            best_progress(1234.0, 2000.0, false).text,
+            progress(1234.0, 2000.0).text,
             "766 short of your best · 2,000"
         );
     }
@@ -1007,6 +1050,34 @@ mod tests {
         );
         assert!(Outcome::EndedAhead.won() && Outcome::EndedBehind.lost());
         assert!(!Outcome::EndedEven.won() && !Outcome::EndedEven.lost());
+    }
+
+    #[test]
+    fn the_phone_shows_survival_or_damage_with_kills_and_personal_bests() {
+        let hud = team_battle(MatchPhase::Results);
+        let mut round = recap(
+            &[
+                (Metric::Kills, 7.0),
+                (Metric::Damage, 420.0),
+                (Metric::LongestLife, 94.0),
+            ],
+            &[(Metric::Kills, 7.0), (Metric::LongestLife, 120.0)],
+        );
+        round.improved.push(Metric::Kills);
+        let report = report(&hud, &round);
+        let [survival, kills] = report.phone_tiles(GameMode::Solo).unwrap();
+        assert_eq!(survival.value, "1:34");
+        assert_eq!(survival.footer, "BEST 2:00");
+        assert!(kills.record);
+        assert_eq!(kills.value, "7");
+        let [score, damage] = report.phone_tiles(hud.game_mode).unwrap();
+        assert_eq!(score, kills);
+        assert_eq!(damage.value, "420");
+        assert!(
+            BattleReport::default()
+                .phone_tiles(GameMode::Solo)
+                .is_none()
+        );
     }
 
     #[test]

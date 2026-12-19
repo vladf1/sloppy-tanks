@@ -333,7 +333,7 @@ fn phone_hud(
     let keys = crate::touch::PhoneBar::of(context);
     let score_painter =
         context.layer_painter(LayerId::new(Order::Middle, Id::unique("phone score")));
-    phone_score(&score_painter, screen, keys.view.top(), hud, view.room);
+    phone_score(&score_painter, screen, keys, hud, view.room);
     kill_feed(&painter, art, screen, keys.view.bottom() + 10.0, state);
     let human = &hud.human;
     if playing {
@@ -352,7 +352,7 @@ fn phone_hud(
     let rise = context.animate_bool_with_time(Id::unique("respawn rise"), !human.alive, 0.32);
     if human.alive {
         if state.cockpit {
-            phone_cockpit(&painter, art, screen, state, human);
+            phone_cockpit(&painter, art, keys, state, human);
         }
     } else if playing && !view.room {
         super::respawn::strip(context, art, screen, state, hud, view, rise, actions);
@@ -381,15 +381,34 @@ fn corner_radius([nw, ne, sw, se]: [f32; 4]) -> CornerRadius {
 /// middle: blue score, the clock with the goal under it, red score. The team colours
 /// stand in for the names; your side's plate wears a gold rim and a YOU tag. A solo
 /// run's pill is its kills and the clock.
-fn phone_score(painter: &Painter, screen: Rect, top: f32, hud: &Hud, room: bool) {
+fn phone_score(
+    painter: &Painter,
+    screen: Rect,
+    keys: crate::touch::PhoneBar,
+    hud: &Hud,
+    room: bool,
+) {
+    let top = keys.view.top();
+    let (left, right) = if keys.upright {
+        (keys.zoom_in.right() + 4.0, keys.view.left() - 4.0)
+    } else {
+        (screen.left() + 6.0, keys.zoom_out.left() - 6.0)
+    };
+    let available = (right - left).max(1.0);
+    let compact = available < 180.0;
     let solo = hud.game_mode == GameMode::Solo;
     let height = crate::touch::PHONE_KEY;
-    let score_font = display_font(19.0);
-    let tag_font = bold_font(11.0);
+    let score_font = display_font(if compact { 16.0 } else { 19.0 });
+    let tag_font = bold_font(if compact { 10.0 } else { 11.0 });
+    let tracking = if compact { 0.0 } else { 1.2 };
+    let badge_pad = if compact { 6.0 } else { 10.0 };
+    let goal_tracking = if compact { 0.0 } else { 0.9 };
     let small_font = bold_font(10.0);
     let pill = &hud.score_pill;
     // A phone's pill has room for the goal alone; its pause menu adds the rule.
     let objective = pill.objective.map(|objective| match objective {
+        Objective::FirstTo(limit) if compact => paint::short(format_args!("TO {limit}")),
+        Objective::EndlessStress if compact => paint::short(format_args!("ENDLESS")),
         Objective::Survive => paint::short(format_args!("SURVIVE")),
         objective => paint::short(format_args!("{objective}")),
     });
@@ -404,7 +423,7 @@ fn phone_score(painter: &Painter, screen: Rect, top: f32, hud: &Hud, room: bool)
         [
             (
                 paint::short(format_args!("{}", hud.human.kills)),
-                Some("KILLS"),
+                Some(if compact { "KOs" } else { "KILLS" }),
                 false,
             ),
             Default::default(),
@@ -419,22 +438,37 @@ fn phone_score(painter: &Painter, screen: Rect, top: f32, hud: &Hud, room: bool)
     let plates = &plates[..if solo { 1 } else { 2 }];
     let plate_width = |(score, tag, _): &(ShortText, Option<&str>, bool)| {
         let tag = tag.map_or(0.0, |tag| {
-            paint::text_width(painter, tag, tag_font.clone(), 1.2) + 10.0
+            paint::text_width(painter, tag, tag_font.clone(), tracking) + badge_pad
         });
-        (paint::text_width(painter, score, score_font.clone(), 0.0).max(tag) + 20.0).max(40.0)
+        let content = paint::text_width(painter, score, score_font.clone(), 0.0).max(tag);
+        if compact {
+            (content + 4.0).max(31.0)
+        } else {
+            (content + 20.0).max(40.0)
+        }
     };
     let objective_width = objective.as_deref().map_or(0.0, |objective| {
-        paint::text_width(painter, objective, small_font.clone(), 0.9)
+        paint::text_width(painter, objective, small_font.clone(), goal_tracking)
     });
-    let clock_width =
-        (paint::text_width(painter, &time, time_font.clone(), 0.0).max(objective_width) + 12.0)
-            .max(48.0);
+    let clock_width = (paint::text_width(painter, &time, time_font.clone(), 0.0)
+        .max(objective_width)
+        + if compact { 6.0 } else { 12.0 })
+    .max(48.0);
     let mut widths = [0.0; 2];
     for (width, plate) in widths.iter_mut().zip(plates) {
         *width = plate_width(plate);
     }
     let total = widths.iter().sum::<f32>() + clock_width;
-    let mut x = screen.center().x - total / 2.0;
+    // Allow for overtime and unusually long scores without shrinking the keys.
+    let scale = (available / total).min(1.0);
+    let mut x = (screen.center().x - total * 0.5)
+        .max(left)
+        .min((right - total).max(left));
+    let anchor = vec2(x, top + height * 0.5);
+    painter.ctx().set_transform_layer(
+        painter.layer_id(),
+        TSTransform::new(anchor * (1.0 - scale), scale),
+    );
     let upper = top + 16.0;
     let lower = top + 33.0;
     for (index, (score, tag, yours)) in plates.iter().enumerate() {
@@ -470,7 +504,7 @@ fn phone_score(painter: &Painter, screen: Rect, top: f32, hud: &Hud, room: bool)
             0.0,
         );
         if let Some(tag) = tag {
-            let width = paint::text_width(painter, tag, tag_font.clone(), 1.2) + 10.0;
+            let width = paint::text_width(painter, tag, tag_font.clone(), tracking) + badge_pad;
             let badge = Rect::from_center_size(pos2(rect.center().x, lower), vec2(width, 15.0));
             let ink = if *yours {
                 paint::rounded_vgradient(painter, badge, [3.0; 4], &[(0.0, GOLD_HOT), (1.0, GOLD)]);
@@ -486,7 +520,7 @@ fn phone_score(painter: &Painter, screen: Rect, top: f32, hud: &Hud, room: bool)
                 tag,
                 tag_font.clone(),
                 ink,
-                1.2,
+                tracking,
             );
         }
         x = rect.right();
@@ -521,7 +555,7 @@ fn phone_score(painter: &Painter, screen: Rect, top: f32, hud: &Hud, room: bool)
                     objective,
                     small_font.clone(),
                     GOLD_HOT,
-                    0.9,
+                    goal_tracking,
                 );
             }
             x = clock.right();
@@ -687,41 +721,89 @@ fn phone_ammo_key(context: &egui::Context, art: &Art, human: &HudHuman, actions:
         });
 }
 
-/// First person on a phone (`.phone #hud.first-person .bottom`): the hull compass low in
-/// the middle, between the drive stick and the thumb that turns the view, over a small
-/// hull plate, since from inside the turret the bar over the tank is out of sight.
-fn phone_cockpit(painter: &Painter, art: &Art, screen: Rect, state: &UiState, human: &HudHuman) {
+/// Use the empty zoom slot when the two thumbs and mine key leave too little
+/// room for a hull readout. The compass stays with the readout in either layout.
+fn phone_cockpit(
+    painter: &Painter,
+    art: &Art,
+    keys: crate::touch::PhoneBar,
+    state: &UiState,
+    human: &HudHuman,
+) {
+    let screen = painter.ctx().content_rect();
+    let (left, right) = crate::touch::TouchLayout::of(painter.ctx()).panel_span(screen.right());
+    let wide_width = 144.0;
+    let compact = right - left < wide_width;
+    let plate = if compact {
+        keys.zoom_out.union(keys.zoom_in)
+    } else {
+        let x = (screen.center().x - wide_width * 0.5)
+            .max(left)
+            .min(right - wide_width);
+        Rect::from_min_size(pos2(x, screen.bottom() - 41.0), vec2(wide_width, 31.0))
+    };
+    paint::plate(painter, plate, 6.0, None);
+    let protection = sloppy_render::presentation::hud::protection_meters(
+        true,
+        human.shield,
+        human.shield_points,
+        human.protection,
+    );
+    let protected = protection.shield_visible || protection.spawn_visible;
+    let cyan = hex(0x6fe6ff);
     let ramp = hex(human.hull_ramp);
     let hp = paint::short(format_args!("{}", human.hp.max(0.0).ceil()));
-    let number_font = display_font(20.0);
-    let number_width = paint::text_width(painter, &hp, number_font.clone(), 0.0);
-    let bar_width = 60.0;
-    let width = 12.0 + 16.0 + 4.0 + number_width + 8.0 + bar_width + 12.0;
-    let plate = Rect::from_center_size(
-        pos2(screen.center().x, screen.bottom() - 10.0 - 15.5),
-        vec2(width, 31.0),
-    );
-    paint::plate(painter, plate, 6.0, None);
-    let middle = plate.center().y;
+    let (icon, number, bar, dial) = if compact {
+        (
+            pos2(plate.left() + 10.0, plate.top() + 14.0),
+            pos2(plate.left() + 18.0, plate.top() + 14.0),
+            Rect::from_min_size(plate.min + vec2(5.0, 31.0), vec2(38.0, 6.0)),
+            pos2(plate.right() - 22.0, plate.center().y),
+        )
+    } else {
+        let middle = plate.center().y;
+        (
+            pos2(plate.left() + 20.0, middle),
+            pos2(plate.left() + 32.0, middle),
+            Rect::from_min_size(
+                pos2(
+                    plate.right() - 72.0,
+                    middle - 3.5 + if protected { 3.0 } else { 0.0 },
+                ),
+                vec2(60.0, 7.0),
+            ),
+            pos2(plate.center().x, plate.top() - 30.0),
+        )
+    };
     art.icon(
         painter,
-        "hull",
-        Rect::from_center_size(pos2(plate.left() + 20.0, middle), Vec2::splat(16.0)),
-        ramp,
+        if protected { "shield" } else { "hull" },
+        Rect::from_center_size(icon, Vec2::splat(if compact { 13.0 } else { 16.0 })),
+        if protected { cyan } else { ramp },
     );
     paint::shadowed(
         painter,
-        pos2(plate.left() + 32.0, middle),
+        number,
         Align2::LEFT_CENTER,
         &hp,
-        number_font,
+        display_font(if compact { 15.0 } else { 20.0 }),
         Color32::WHITE,
         0.0,
     );
-    let bar = Rect::from_min_size(
-        pos2(plate.right() - 12.0 - bar_width, middle - 3.5),
-        vec2(bar_width, 7.0),
-    );
+    if protected {
+        let fill = if protection.shield_visible {
+            protection.shield_fill as f32
+        } else {
+            1.0
+        };
+        let shield = Rect::from_min_size(bar.min - vec2(0.0, 6.0), vec2(bar.width(), 4.0));
+        painter.rect_filled(shield, 2, hex(0x030913));
+        painter.rect_filled(
+            Rect::from_min_size(shield.min, vec2(shield.width() * fill, shield.height())),
+            2,
+            cyan,
+        );
+    }
     painter.rect_filled(bar, 3, hex(0x030913));
     let share = human.health_ratio.clamp(0.0, 1.0) as f32;
     painter.rect_filled(
@@ -737,13 +819,13 @@ fn phone_cockpit(painter: &Painter, art: &Art, screen: Rect, state: &UiState, hu
             hex(0x030913),
         );
     }
-    // The compass in its ring over the plate.
-    let center = pos2(plate.center().x, plate.top() - 6.0 - 24.0);
-    painter.circle_filled(center, 24.0, hexa(0x050d1c, 0.85));
-    painter.circle_stroke(center, 24.0, Stroke::new(1.0, theme::PLATE_EDGE));
+    if !compact {
+        painter.circle_filled(dial, 24.0, hexa(0x050d1c, 0.85));
+        painter.circle_stroke(dial, 24.0, Stroke::new(1.0, theme::PLATE_EDGE));
+    }
     compass_dial(
         painter,
-        Rect::from_min_size(pos2(center.x - 32.0, center.y - 28.0), vec2(68.0, 56.0)),
+        Rect::from_center_size(dial + vec2(2.0, 0.0), vec2(44.0, 44.0)),
         state.hull_angle,
     );
 }
@@ -3130,6 +3212,60 @@ mod tests {
             Shape::Text(shape) => text.push(shape.galley.job.text.clone()),
             Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_text(shape, text)),
             _ => {}
+        }
+    }
+
+    #[test]
+    fn phone_score_clears_keys_in_both_orientations_even_in_overtime() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let mut hud = Hud::default();
+        hud.match_state.scores = [100, 100];
+        hud.match_state.time = 188.0;
+        for size in [
+            vec2(320.0, 568.0),
+            vec2(393.0, 852.0),
+            vec2(568.0, 320.0),
+            vec2(852.0, 393.0),
+        ] {
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let safe = if size.x > size.y {
+                screen.shrink2(vec2(44.0, 0.0))
+            } else {
+                screen
+            };
+            let keys = crate::touch::PhoneBar::new(screen, safe);
+            for overtime in [true, false] {
+                hud.match_state.overtime = overtime;
+                hud.score_pill =
+                    ScorePill::local(&hud.match_state, GameMode::Team, false, 0.0, 100);
+                let mut output = context.run_pass(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |context| {
+                        let painter = context
+                            .layer_painter(LayerId::new(Order::Middle, Id::unique("phone score")));
+                        phone_score(&painter, safe, keys, &hud, false);
+                    },
+                );
+                output.textures_delta.clear();
+                let mut labels = Vec::new();
+                for shape in output.shapes {
+                    let bounds = shape.shape.visual_bounding_rect();
+                    for key in [keys.zoom_in, keys.zoom_out, keys.pause, keys.view] {
+                        assert!(
+                            !bounds.intersects(key),
+                            "{size:?}: {bounds:?} intersects {key:?}"
+                        );
+                    }
+                    collect_text(&shape.shape, &mut labels);
+                }
+                let clock = if overtime { "NEXT KILL" } else { "3:08" };
+                assert!(labels.iter().any(|text| text == clock));
+                assert!(labels.iter().any(|text| text == "YOU"));
+            }
         }
     }
 

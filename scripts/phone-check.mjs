@@ -56,7 +56,7 @@ const settled = async (page, ms) => {
 };
 const widgets = (page) => page.evaluate(() => window.sloppyShell.widgets());
 
-async function checkPauseButtons(page, viewport, labels) {
+async function checkPhoneButtons(page, viewport, labels) {
   for (const label of labels) {
     const button = await untilWidget(page, label);
     assert.ok(Math.min(button.width, button.height) >= 44, `${label} has a thumb-sized target`);
@@ -225,11 +225,12 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   await tapWidget(page, touch, "Pause");
   await untilState(page, (state) => state.phase === "paused", { what: `${name}: the pause` });
   const actions = ["Close", "END BATTLE", "RESUME", "SETTINGS"];
-  await checkPauseButtons(page, viewport, actions);
+  await checkPhoneButtons(page, viewport, actions);
   await shot("pause");
   await tapWidget(page, touch, "END BATTLE");
   await untilState(page, (state) => state.phase === "results", { what: `${name}: the report` });
   await page.waitForTimeout(800);
+  await checkPhoneButtons(page, viewport, ["PLAY AGAIN", "BATTLE SETUP"]);
   await shot("report");
   await tapWidget(page, touch, "BATTLE SETUP");
   await untilState(page, (state) => !state.inRound, { what: `${name}: Battle Setup again` });
@@ -238,6 +239,12 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   // a separate tap away from END BATTLE, and Resume preserves the run.
   await tapWidget(page, touch, "Solo Assault");
   await untilState(page, (s) => s.prefs.gameMode === "solo" && s.ready, { what: "Solo ready" });
+  await page.evaluate((mapName) => {
+    localStorage.setItem(
+      `sloppy-records-v1:solo:${mapName.toUpperCase()}:normal`,
+      JSON.stringify({ longestLife: 94, kills: 8 }),
+    );
+  }, map);
   await tapWidget(page, touch, "GO!");
   await untilState(page, (s) => s.inRound && s.touchControls, { what: "Solo controls" });
   await tapWidget(page, touch, "Pause");
@@ -255,11 +262,11 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
     { what: "paused after resize" },
   );
   await nextFrame(page);
-  await checkPauseButtons(page, small, actions);
+  await checkPhoneButtons(page, small, actions);
   await shot("solo-pause");
   const end = await untilWidget(page, "END BATTLE");
   await tapWidget(page, touch, "END BATTLE");
-  await checkPauseButtons(page, small, ["RESUME", "END RUN"]);
+  await checkPhoneButtons(page, small, ["RESUME", "END RUN"]);
   const confirm = await untilWidget(page, "END RUN");
   assert.ok(end.x + end.width / 2 < confirm.x, "a repeat tap cannot end the run");
   await shot("confirm");
@@ -269,6 +276,20 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   await tapWidget(page, touch, "END BATTLE");
   await tapWidget(page, touch, "END RUN");
   await untilState(page, (s) => s.phase === "results", { what: "Solo ended with confirmation" });
+  await page.waitForTimeout(800);
+  await checkPhoneButtons(page, small, ["PLAY AGAIN", "BATTLE SETUP"]);
+  const tiles = (await nextFrame(page, ["hud"])).extras.hud.recap.report.tiles;
+  assert.equal(tiles.find((t) => t.label === "Longest life").footer, "BEST 1:34");
+  await shot("solo-report");
+  await tapWidget(page, touch, "PLAY AGAIN");
+  await untilState(page, (s) => s.phase === "playing" && s.touchControls, { what: "Solo replay" });
+  await untilWidget(page, "Switch view");
+  await tapWidget(page, touch, "Switch view");
+  await untilState(page, (s) => s.firstPerson && s.extras.debug.view.inFirstPerson, {
+    extras: ["debug"],
+    what: `${name}: Cockpit on replay`,
+  });
+  await shot("cockpit");
   assert.equal((await nextFrame(page)).error, null, `${name}: renderer errors`);
   await context.close();
 }

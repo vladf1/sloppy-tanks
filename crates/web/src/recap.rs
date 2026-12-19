@@ -28,6 +28,9 @@ pub struct RoundRecap {
     pub direct_hits: u32,
     #[serde(serialize_with = "feats")]
     pub feats: Vec<Feat>,
+    /// Whether the player had a kill count to compare before this round.
+    #[serde(skip)]
+    pub had_kill_record: bool,
     /// The metrics this round improved, in `Metric::ALL` order.
     #[serde(skip)]
     pub improved: Vec<Metric>,
@@ -95,6 +98,7 @@ pub fn round_recap(sim: &Simulation, storage: &mut impl RecordStorage, shell: Sh
         best: records.best,
         direct_hits: combat.direct_hits,
         feats: combat_feats(&stats, combat.shots, combat.direct_hits),
+        had_kill_record: records.had_kill_record,
         improved: records.improved,
         persisted: records.persisted,
         rank_names: RANKS.iter().map(|rank| rank.name).collect(),
@@ -130,6 +134,46 @@ fn feats<S: Serializer>(feats: &[Feat], serializer: S) -> Result<S::Ok, S::Error
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sloppy_core::sim::round_recap::StorageUnavailable;
+
+    #[test]
+    fn only_a_saved_kill_count_can_be_tied() {
+        struct Records(Option<String>, bool);
+        impl RecordStorage for Records {
+            fn get_item(&self, _: &str) -> Result<Option<String>, StorageUnavailable> {
+                Ok(self.0.clone())
+            }
+            fn set_item(&mut self, _: &str, value: &str) -> Result<(), StorageUnavailable> {
+                if !self.1 {
+                    return Err(StorageUnavailable);
+                }
+                self.0 = Some(value.into());
+                Ok(())
+            }
+        }
+
+        let mut sim = Simulation::with_seed(123.0);
+        let player = sim.human_index().unwrap();
+        sim.tanks[player].kills = 3;
+        let report = |store: &mut Records| round_recap(&sim, store, Shell::Page).report;
+        for old in [
+            None,
+            Some(r#"{"damage":600}"#),
+            Some(r#"{"kills":"bad","rank":2}"#),
+        ] {
+            let mut store = Records(old.map(String::from), true);
+            let first = report(&mut store).progress;
+            assert_eq!(first.text, "Next goal · 4 kills");
+            assert!(!first.record);
+            let tie = report(&mut store).progress;
+            assert_eq!(tie.text, "Ties your personal best");
+            assert!(tie.record);
+        }
+        let unsaved = report(&mut Records(None, false));
+        assert_eq!(unsaved.progress.text, "Round total");
+        assert!(!unsaved.progress.record);
+        assert!(unsaved.note.unwrap().text.contains("couldn't be saved"));
+    }
 
     #[test]
     fn solo_targets_take_the_next_whole_second_or_kill_from_an_existing_record() {

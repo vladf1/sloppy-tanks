@@ -3347,9 +3347,8 @@ const PHONE_CARD_PADDING: [f32; 2] = [10.0, 12.0];
 const PHONE_NAME_LINE: f32 = 20.4;
 /// A short (sideways) card's padding (above and below, at the sides).
 const PHONE_SHORT_CARD_PADDING: [f32; 2] = [7.0, 12.0];
-/// A tall card's weight line at its foot, each of its three steps (narrowed to the least
-/// where the word leaves little room), the gap between them and before them; how far the tank's box reaches into the name's and the weight's lines, and how
-/// much larger than their class's scale the tanks fill it.
+/// A card's weight line, each of its three steps (narrowed where the word
+/// leaves little room), the gap between them and before them.
 const PHONE_WEIGHT_LINE: f32 = 14.0;
 const PHONE_WEIGHT_STEP: Vec2 = vec2(9.0, 4.0);
 const PHONE_WEIGHT_STEP_GAP: f32 = 3.0;
@@ -3357,8 +3356,8 @@ const PHONE_WEIGHT_STEP_LEAST: f32 = 5.0;
 const PHONE_WEIGHT_WORD_GAP: f32 = 6.0;
 /// The weight word's letter spacing.
 const PHONE_WEIGHT_SPACING: f32 = 0.5;
-const PHONE_STAGE_TUCK: f32 = 6.0;
-const PHONE_TANK_GROWTH: f32 = 1.1;
+/// Leave a pixel between the tank and the selected card's two-pixel ring.
+const PHONE_PREVIEW_INSET: f32 = 3.0;
 
 /// Upright, beside the logo: Safari's Share mark in a tile, then "Play full screen" over
 /// "Add to Home Screen", the longer line ending at `right_middle`, level with its middle.
@@ -3889,6 +3888,23 @@ fn phone_difficulty_key(ui: &mut egui::Ui, painter: &Painter, rect: Rect, prefs:
 /// The difficulty key's strength bars.
 const PHONE_DIFFICULTY_BARS: Vec2 = vec2(22.0, 20.0);
 
+/// Fit the whole sprite inside the ring. Big Rig fills the space, while
+/// the smaller classes keep their catalog scales.
+fn phone_tank_preview(rect: Rect, weight_right: f32, tank: &TankCard) -> Rect {
+    let mut stage = rect.shrink(PHONE_PREVIEW_INSET);
+    if rect.height() >= PHONE_TALL_CARD {
+        stage.min.y = rect.top() + PHONE_CARD_PADDING[0] + PHONE_NAME_LINE;
+        stage.max.y = rect.bottom() - PHONE_CARD_PADDING[0] - PHONE_WEIGHT_LINE;
+    } else {
+        stage.min.x = rect
+            .center()
+            .x
+            .max(weight_right + PHONE_WEIGHT_WORD_GAP)
+            .min(stage.right());
+    }
+    stage.shrink2(stage.size() * ((1.0 - tank.scale).max(0.0) * 0.5))
+}
+
 /// A phone's tank card, which tells the tanks apart at a glance: the name, the tank large,
 /// the heavier ones larger, and its weight, a word and up to three steps in its class's
 /// colour. Upright a narrow card, the tank between the name and the weight at the foot;
@@ -3910,31 +3926,6 @@ fn phone_tank_card(
         PHONE_SHORT_CARD_PADDING
     };
     let foot = rect.bottom() - pad_y - PHONE_WEIGHT_LINE;
-    // The tank reaches a little into the name's and the weight's lines, at its class's
-    // scale: a heavy one runs off the card's sides, which cut it off. Sideways it has the
-    // card's right half and its full height.
-    let stage = if tall {
-        Rect::from_min_max(
-            pos2(
-                rect.left(),
-                rect.top() + pad_y + PHONE_NAME_LINE - PHONE_STAGE_TUCK,
-            ),
-            pos2(rect.right(), foot + PHONE_STAGE_TUCK),
-        )
-    } else {
-        Rect::from_min_max(
-            pos2(rect.center().x, rect.top()),
-            pos2(rect.right() - pad_x, rect.bottom() + PHONE_STAGE_TUCK),
-        )
-    };
-    art.tank(
-        &painter.with_clip_rect(rect.shrink(1.0)),
-        tank.kind,
-        team,
-        stage,
-        tank.scale * PHONE_TANK_GROWTH,
-        false,
-    );
     paint::shadowed(
         painter,
         pos2(
@@ -3948,20 +3939,11 @@ fn phone_tank_card(
         0.5,
     );
     // The weight: its word, and its steps at the card's right upright or after the
-    // longest word sideways. Upright they narrow where a small phone leaves the longest
-    // word little room, alike on every card.
+    // longest word sideways. Narrow them alike on every card to leave room
+    // for the tank on a short screen.
     let middle = foot + PHONE_WEIGHT_LINE / 2.0;
     let color = hex(tank.color);
     let font = bold_font(11.0);
-    paint::shadowed(
-        painter,
-        pos2(rect.left() + pad_x, middle),
-        Align2::LEFT_CENTER,
-        &paint::upper(tank.weight),
-        font.clone(),
-        color,
-        PHONE_WEIGHT_SPACING,
-    );
     let longest = TANK_CARDS
         .iter()
         .map(|card| {
@@ -3976,18 +3958,46 @@ fn phone_tank_card(
     let steps = TANK_CARDS.len();
     let gaps = (steps - 1) as f32 * PHONE_WEIGHT_STEP_GAP;
     let words_end = rect.left() + pad_x + longest + PHONE_WEIGHT_WORD_GAP;
-    let (step_width, step_left) = if tall {
-        let room = rect.right() - pad_x - words_end - gaps;
-        let width = (room / steps as f32).clamp(PHONE_WEIGHT_STEP_LEAST, PHONE_WEIGHT_STEP.x);
-        (width, rect.right() - pad_x - steps as f32 * width - gaps)
+    let limit = if tall {
+        rect.right() - pad_x
     } else {
-        (PHONE_WEIGHT_STEP.x, words_end)
+        rect.center().x - PHONE_WEIGHT_WORD_GAP
     };
+    let step_width = ((limit - words_end - gaps) / steps as f32)
+        .clamp(PHONE_WEIGHT_STEP_LEAST, PHONE_WEIGHT_STEP.x);
+    let strip_width = steps as f32 * step_width + gaps;
+    // On narrow portrait cards keep all three weight marks, centred under
+    // the label in the bottom padding instead of colliding with MEDIUM.
+    let stacked = tall && limit - strip_width < words_end;
+    let (label, align, step_left, step_y) = if stacked {
+        (
+            pos2(rect.center().x, middle - 2.0),
+            Align2::CENTER_CENTER,
+            rect.center().x - strip_width * 0.5,
+            rect.bottom() - 7.0,
+        )
+    } else {
+        (
+            pos2(rect.left() + pad_x, middle),
+            Align2::LEFT_CENTER,
+            if tall { limit - strip_width } else { words_end },
+            middle,
+        )
+    };
+    paint::shadowed(
+        painter,
+        label,
+        align,
+        &paint::upper(tank.weight),
+        font,
+        color,
+        PHONE_WEIGHT_SPACING,
+    );
     let step_size = vec2(step_width, PHONE_WEIGHT_STEP.y);
     for step in 0..steps {
         let at = pos2(
             step_left + step as f32 * (step_size.x + PHONE_WEIGHT_STEP_GAP),
-            middle - step_size.y / 2.0,
+            step_y - step_size.y / 2.0,
         );
         let fill = if step < tank.weight_level {
             color
@@ -3996,6 +4006,8 @@ fn phone_tank_card(
         };
         painter.rect_filled(Rect::from_min_size(at, step_size), 2, fill);
     }
+    let preview = phone_tank_preview(rect, step_left + strip_width, tank);
+    art.tank(painter, tank.kind, team, preview, 1.0, false);
     showroom_ring(painter, rect, selected);
 }
 
@@ -4244,4 +4256,33 @@ fn corner_buttons(ui: &mut egui::Ui, art: &Art, rect: Rect, actions: &mut Vec<Ac
 /// by two, so none stands alone on a row of its own.
 fn map_row_length(maps: usize) -> usize {
     if maps == 4 { 2 } else { 3 }
+}
+
+#[test]
+fn phone_tanks_fit_inside_the_ring_in_weight_order() {
+    for size in [
+        vec2(82.0, 110.0),
+        vec2(107.0, 150.0),
+        vec2(155.0, 56.0),
+        vec2(256.0, 72.0),
+    ] {
+        let card = Rect::from_min_size(pos2(40.0, 90.0), size);
+        let weight_right = card.left() + 96.0;
+        let mut previous_width = 0.0;
+        for tank in &TANK_CARDS {
+            let preview = phone_tank_preview(card, weight_right, tank);
+            assert!(card.shrink(2.0).contains_rect(preview));
+            assert!(preview.width() > previous_width);
+            if size.y >= PHONE_TALL_CARD {
+                assert!(preview.top() >= card.top() + PHONE_CARD_PADDING[0] + PHONE_NAME_LINE);
+                assert!(
+                    preview.bottom() <= card.bottom() - PHONE_CARD_PADDING[0] - PHONE_WEIGHT_LINE
+                );
+            } else {
+                assert!(preview.left() > weight_right);
+                assert_eq!(preview.center().y, card.center().y);
+            }
+            previous_width = preview.width();
+        }
+    }
 }

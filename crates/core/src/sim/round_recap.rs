@@ -91,6 +91,8 @@ pub struct PersonalBests {
     pub improved: Vec<Metric>,
     /// Whether an earlier record existed.
     pub established: bool,
+    /// A partial record can hold other metrics without a kill count to tie.
+    pub had_kill_record: bool,
     /// Whether the new bests were saved.
     pub persisted: bool,
 }
@@ -103,6 +105,7 @@ pub fn save_personal_bests(
     let mut best = *stats;
     let mut improved = Vec::new();
     let mut established = false;
+    let mut had_kill_record = false;
     // Malformed or unavailable storage must not prevent the results screen.
     let saved = storage
         .get_item(key)
@@ -116,6 +119,7 @@ pub fn save_personal_bests(
             };
             if previous.is_finite() && previous >= 0.0 {
                 established = true;
+                had_kill_record |= metric == Metric::Kills;
                 best.set(metric, previous.max(stats.get(metric)));
                 if stats.get(metric) > previous {
                     improved.push(metric);
@@ -135,6 +139,7 @@ pub fn save_personal_bests(
         best,
         improved,
         established,
+        had_kill_record,
         persisted,
     }
 }
