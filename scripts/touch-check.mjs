@@ -86,6 +86,23 @@ try {
     const stick = middle(layout.stick);
     await page.waitForTimeout(500);
 
+    // Touch down and up during frames that run no physics. The next tick
+    // must take the tap's bearing before automatic tracking resumes.
+    const heldAt = (await nextFrame(page)).now;
+    await page.evaluate((ms) => window.sloppyShell.hold(ms), heldAt);
+    await nextFrame(page);
+    const held = await debug(page);
+    await touch.tap(8, 180, 340);
+    assert.equal(shots(await debug(page)), shots(held), "no tick while the finger was down");
+    await page.evaluate((ms) => window.sloppyShell.hold(ms + 34), heldAt);
+    const tap = await untilState(page, (s) => shots(s.extras.debug) > shots(held), {
+      extras: ["debug"],
+      what: "a released arena tap reaches the next tick",
+    });
+    assert.equal(shots(tap.extras.debug), shots(held) + 1);
+    assert.ok(Math.sin(tap.extras.debug.human.aim) < -0.5, "the tap still aims left");
+    await page.evaluate(() => window.sloppyShell.hold(null));
+
     // The stick drives.
     let before = await debug(page);
     await touch.start(1, ...stick);

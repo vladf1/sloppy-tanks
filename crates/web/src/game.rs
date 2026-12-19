@@ -495,7 +495,7 @@ impl Game {
         let human = self.human_index();
         let playing = self.sim.match_state.phase == MatchPhase::Playing;
         let alive = self.sim.tanks[human].alive;
-        self.commands.queue(&input, playing && alive, now);
+        input = self.commands.queue(&input, playing && alive, now);
         if playing {
             let steps = self.steps.advance(dt);
             let position = self.human_position();

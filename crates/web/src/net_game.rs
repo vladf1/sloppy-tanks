@@ -493,7 +493,7 @@ impl NetGame {
         }
         let update_start = now_ms();
         let active = self.client.active_input();
-        self.commands.queue(&input, active, now);
+        let input = self.commands.queue(&input, active, now);
         let local = if active {
             self.local_input(&input, dt)
         } else {
