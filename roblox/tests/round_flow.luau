@@ -36,7 +36,26 @@ return function(test, shared, root)
 				return {}
 			end,
 		}
-		local modules = { Net = { remote = noop } }
+		local notices = {}
+		local notice = {}
+		function notice:FireClient(recipient, message)
+			assert(recipient and message.daily and message.day and message.value)
+			table.insert(notices, { recipient, message.day, message.daily, message.value })
+		end
+		local function expectNotice(recipient, day, goal, value)
+			local event =
+				assert(table.remove(notices, 1), `missing daily notice {goal} on day {day}`)
+			assert(
+				event[1] == recipient and event[2] == day and event[3] == goal and event[4] == value
+			)
+		end
+		local modules = {
+			Net = {
+				remote = function(name)
+					return if name == "Notice" then notice else nil
+				end,
+			},
+		}
 		for _, name in
 			{
 				"RoundAwards",
@@ -75,6 +94,7 @@ return function(test, shared, root)
 			serial += 1
 			tank.id = serial
 			tank.kills, tank.deaths, tank.damageDealt, tank.longestLife = 0, 0, 0, 0
+			tank.bestLifeKills, tank.lifeStartedAt = 0, now
 			tank.record = shared("CombatRecord").new()
 			table.insert(tanks.list, tank)
 			return tank
@@ -175,6 +195,7 @@ return function(test, shared, root)
 					end,
 				},
 				workspace = world,
+				os = { clock = world.GetServerTimeNow },
 				Instance = {
 					new = function()
 						return state
@@ -188,7 +209,14 @@ return function(test, shared, root)
 		})
 		local match = makeMatch()
 		local function player(id)
-			return { UserId = id, DisplayName = "Tester", FindFirstChild = noop }
+			return {
+				UserId = id,
+				DisplayName = "Tester",
+				FindFirstChild = noop,
+				GetAttribute = function(self, key)
+					return self[key]
+				end,
+			}
 		end
 		local function ballot()
 			return serde.decode("json", attributes.Ballot)
@@ -243,7 +271,7 @@ return function(test, shared, root)
 		leave(c)
 		assert(#tanks.list == 12 and not tanks.ofPlayer(c))
 		tanks.ofPlayer(a).alive = true
-		tanks.ofPlayer(a).lifeStartedAt = os.clock()
+		tanks.ofPlayer(a).lifeStartedAt = now
 		match.chooseVehicle(a, "Scout")
 		assert(tanks.ofPlayer(a).wantsVehicle == "Scout")
 		tanks.ofPlayer(a).participated = true
@@ -353,6 +381,85 @@ return function(test, shared, root)
 		end
 		assert(blue == 6 and #tanks.list == 12, "reassign bot seats after moving a player")
 
+		-- Progress is private and sampled on the clock, never on every kill.
+		local driver, other = tanks.ofPlayer(a), tanks.ofPlayer(c)
+		driver.participated = true
+		driver.record.stats.pickups = 1
+		other.record.stats.pickups = 2
+		c.CareerStatus = "Saved"
+		tanks.list[#tanks.list].kills = 5
+		match.step(0.5)
+		a.CareerStatus = "Loading"
+		match.step(0.5)
+		assert(#notices == 0, "unloaded, idle and bot seats must stay quiet")
+		a.CareerStatus = "Saved"
+		driver.kills = 1
+		match.step(0.25)
+		assert(#notices == 0)
+		match.step(0.25)
+		expectNotice(a, 0, 2, 1)
+		driver.kills = 2
+		match.step(0.5)
+		expectNotice(a, 0, 3, 2)
+		driver.record.stats.pickups, driver.kills = 4, 5
+		match.step(0.5)
+		expectNotice(a, 0, 2, 2)
+		expectNotice(a, 0, 3, 3)
+		c.DailyDay, c.Daily2, c.Daily3 = 0, 2, 2
+		other.kills = 3
+		match.step(0.5)
+		expectNotice(c, 0, 3, 3)
+		assert(#notices == 0, "already paid pickup goal or repeated progress")
+		leave(a)
+		a = player(10)
+		a.CareerStatus = "Saved"
+		match.join(a)
+		driver = tanks.ofPlayer(a)
+		driver.record.stats.pickups, driver.kills = 2, 3
+		for _ = 1, 12 do
+			match.step(0.5)
+		end
+		assert(#notices == 0, "reconnect repeated a notice in the same round")
+
+		-- After midnight use the whole round against the new pair, including
+		-- the current life and an earlier one that ended before sampling.
+		local secondsPerDay = modules.DailyGoals.SECONDS
+		now = secondsPerDay
+		a.DailyDay, a.Daily2, a.Daily3 = 0, 5, 100
+		driver.record.stats.coverDestroyed = 3
+		driver.alive, driver.lifeStartedAt = true, now - 45.8
+		match.step(0.5)
+		expectNotice(a, 1, 2, 3)
+		expectNotice(a, 1, 3, 45)
+		driver.alive, driver.longestLife = false, 95
+		driver.record.stats.coverDestroyed = 4
+		match.step(0.5)
+		expectNotice(a, 1, 2, 4)
+		expectNotice(a, 1, 3, 90)
+		now = 2 * secondsPerDay
+		driver.damageDealt, driver.bestLifeKills = 74.49, 1
+		match.step(0.5)
+		expectNotice(a, 2, 3, 1)
+		driver.damageDealt = 74.5
+		match.step(0.5)
+		expectNotice(a, 2, 2, 75)
+		driver.damageDealt, driver.bestLifeKills = 149.5, 2
+		match.step(0.5)
+		expectNotice(a, 2, 2, 150)
+		expectNotice(a, 2, 3, 2)
+		assert(a.DailyDay == 0 and not a.earned, "notices must not award progress")
+
+		tanks.list = {}
+		match = makeMatch()
+		match.init(modules.Layout.extraOrder[1])
+		match.join(a)
+		match.finishOpening()
+		match.deploy()
+		driver = tanks.ofPlayer(a)
+		driver.damageDealt, driver.bestLifeKills = 200, 3
+		match.step(0.5)
+		assert(#notices == 0, "extra level should have no daily goals")
+
 		-- A sole player can press Play exactly once before the first build,
 		-- but an abandoned request must never deploy the next occupant.
 		tanks.list = {}
@@ -385,6 +492,16 @@ return function(test, shared, root)
 				and tanks.ofPlayer(c).vehicle == "Scout"
 		)
 		assert(attributes.TimeLeft == modules.Config.Match.roundTime, "preparation used match time")
+		local hunter = tanks.ofPlayer(c)
+		hunter.record.ace = "Hunt"
+		hunter.participated = true
+		tanks.onKill(tanks.list[#tanks.list], hunter)
+		match.step(modules.Config.Match.roundTime)
+		local result = serde.decode("json", attributes.Results)
+		assert(result.scores[1] == 1, "the hunt adds no team score")
+		local row = result.rows[1]
+		assert(row.userId == c.UserId and row.ace == "Hunt")
+		assert(row.earned == 50 and row.daily == 5 and c.earned == 45, "ace and daily stack once")
 
 		tanks.list = {}
 		match = makeMatch()
@@ -408,6 +525,22 @@ return function(test, shared, root)
 		dressed = true
 		onDressed()
 		assert(openingMeshes == 2, "count visible meshes after dressing a new Solo map")
+		now = 3 * secondsPerDay
+		match.deploy()
+		driver = tanks.ofPlayer(a)
+		driver.participated, driver.longestLife = true, 500
+		match.step(44.5)
+		assert(#notices == 0, "Solo must use elapsed simulation time")
+		match.step(0.5)
+		expectNotice(a, 3, 3, 45)
+		match.step(45)
+		expectNotice(a, 3, 3, 90)
+		match.startSolo(a, "Balanced", "Quarry", "Normal", "Classic")
+		match.deploy()
+		tanks.ofPlayer(a).participated = true
+		match.step(45)
+		expectNotice(a, 3, 3, 45)
+		assert(#notices == 0, "unexpected notice after replay")
 		modules.Config.SoloActive = false
 	end)
 end

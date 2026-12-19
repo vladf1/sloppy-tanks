@@ -220,6 +220,7 @@ type Paint = { object: Instance, property: string, opacity: number }
 type Bar = {
 	team: number,
 	pointer: Frame,
+	huntChanged: RBXScriptConnection,
 	board: Frame,
 	paints: { Paint },
 	edge: UIStroke,
@@ -403,7 +404,8 @@ end
 
 local function tint(bar: Bar, object: Instance, property: string, opacity: number)
 	table.insert(bar.paints, { object = object, property = property, opacity = opacity });
-	(object :: any)[property] = 1 - opacity
+	-- A hunt can start mid-fade. Match what was last drawn, even when hidden.
+	(object :: any)[property] = 1 - opacity * (if bar.appliedFade < 0 then 1 else bar.appliedFade)
 end
 
 -- A rectangle of the bar centred on (x, y) in `canvas` units; `radius` rounds it, and a
@@ -538,6 +540,41 @@ local function chevron(bar: Bar, parent: Instance, x: number, y: number): Frame
 		arm.Rotation = side * CHEVRON_ARM_ANGLE
 	end
 	return group
+end
+
+-- The bar already handles cover, distance and the flight into the cockpit.
+-- Keep the same gold tab for either side, opposite the rank chevrons and
+-- outside the team rim. At minimum bar size a name can sit just 3 px above it.
+local function watchHunt(model: Model, bar: Bar): RBXScriptConnection
+	local mark: TextLabel? = nil
+	local function update()
+		local hunted = model:GetAttribute("Hunted") == true
+		if mark then
+			mark.Visible = hunted
+		elseif hunted then
+			local tab = Instance.new("TextLabel")
+			tab.Name = "AceHunt"
+			tab.Text = "ACE"
+			tab.FontFace = HudKit.BOLD
+			tab.TextSize = 14
+			tab.TextColor3 = BAR_DARK
+			tab.BackgroundColor3 = HudKit.GOLD
+			tab.BorderSizePixel = 0
+			tab.AnchorPoint = Vector2.new(0, 0.5)
+			local right = (BAR_RIM_WIDTH / 2 + BAR_EDGE_BAND - BOARD.left) / BOARD.width
+			tab.Position = UDim2.new(right, 2, BOARD.top / BOARD.height, if bar.tag then 5 else 0)
+			tab.Size = UDim2.fromOffset(30, 15)
+			local corner = Instance.new("UICorner")
+			corner.CornerRadius = UDim.new(0, 3)
+			corner.Parent = tab
+			tint(bar, tab, "BackgroundTransparency", 1)
+			tint(bar, tab, "TextTransparency", 1)
+			tab.Parent = bar.board
+			mark = tab
+		end
+	end
+	update()
+	return model:GetAttributeChangedSignal("Hunted"):Connect(update)
 end
 
 local function buildBar(model: Model): Bar
@@ -696,6 +733,7 @@ local function buildBar(model: Model): Bar
 		tint(bar, label.Parent :: Instance, "TextTransparency", 0.6)
 		bar.tag = tag
 	end
+	bar.huntChanged = watchHunt(model, bar)
 	board.Parent = barLayer
 	return bar
 end
@@ -1061,6 +1099,7 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 	end
 	for model, bar in bars do
 		if bar.seen ~= frameNumber then
+			bar.huntChanged:Disconnect()
 			bar.board:Destroy()
 			bars[model] = nil
 		end
@@ -1151,9 +1190,11 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 		else 1
 	AimLine.update(lineAnchor, if aiming then Controls.path else nil, scale, charge, dt)
 	local visible = aiming and pointerAims()
-	showSight(outline, visible)
-	showSight(ink, visible)
-	center.Visible = visible
+	if center.Visible ~= visible then
+		showSight(outline, visible)
+		showSight(ink, visible)
+		center.Visible = visible
+	end
 	if not visible then
 		setCursorHidden(false)
 		return

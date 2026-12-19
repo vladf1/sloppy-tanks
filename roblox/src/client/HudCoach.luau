@@ -3,6 +3,8 @@
 local player = game:GetService("Players").LocalPlayer
 local input = game:GetService("UserInputService")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local AceHunt = require(Shared.AceHunt)
+local Daily = require(Shared.DailyGoals)
 local Arcade = require(Shared.Arcade)
 local Career = require(Shared.Career)
 local TouchInput = require(Shared.TouchInput)
@@ -18,6 +20,23 @@ local BONUS_SECONDS = 3.5
 local seen: { [string]: boolean } = {}
 local pickup: string? = nil
 local pickupUntil, bonusUntil = 0, 0
+local hiddenAt: number?
+local earnedAce = false
+local huntHintUntil = 0
+local hintShown = false
+local GOAL_SECONDS = 3
+-- Only two daily objectives have mid-round targets. Coalesce progress while
+-- the player is respawning, learning a pickup, or completing a hunt.
+type GoalCard = {
+	id: number,
+	title: string,
+	detail: string,
+	compact: string,
+	color: Color3,
+	untilTime: number?,
+	resetAt: number?,
+}
+local goals: { GoalCard } = {}
 local bonus: Frame
 local bonusScale: UIScale
 local burst: (Color3) -> ()
@@ -87,7 +106,63 @@ function Coach.layout(screen: Vector2, phone: boolean)
 	bonus.Position = card.Position
 end
 
+function Coach.roundOver()
+	table.clear(goals)
+	earnedAce, hintShown = false, false
+	hiddenAt = nil
+	huntHintUntil, bonusUntil, pickupUntil = 0, 0, 0
+	pickup = nil
+end
+
+function Coach.ace(role: AceHunt.Role)
+	if earnedAce then
+		return
+	end
+	earnedAce = true
+	local title = if role == "Hunt" then "ACE DOWN!" else "ESCAPED!"
+	table.insert(goals, 1, {
+		id = 0,
+		title = title,
+		detail = `+{AceHunt.BONUS} points at round end`,
+		compact = `{title} +{AceHunt.BONUS} at finish`,
+		color = K.GOLD_HOT,
+	})
+end
+
+function Coach.enemyMarked()
+	if not hintShown and not earnedAce then
+		-- Start the tip when it can be seen, including after a respawn.
+		huntHintUntil = math.huge
+		hintShown = true
+	end
+end
+
+function Coach.daily(day: number, index: number, value: number)
+	local serverTime = workspace:GetServerTimeNow()
+	if day ~= Daily.day(serverTime) then
+		return
+	end
+	local goal = Daily.goals(day)[index]
+	local progress = `{value}/{goal.target}`
+	local notice: GoalCard = {
+		id = index,
+		resetAt = os.clock() + ((day + 1) * Daily.SECONDS - serverTime),
+		title = `DAILY   {progress}`,
+		detail = goal.objective,
+		compact = `{goal.title}  {progress}`,
+		color = if value >= goal.target then K.hex(0x6ff5ba) else K.GOLD,
+	}
+	for i, queued in goals do
+		if queued.id == index then
+			goals[i] = notice
+			return
+		end
+	end
+	table.insert(goals, notice)
+end
+
 function Coach.firstKO(now: number)
+	hiddenAt = nil
 	bonusUntil = now + BONUS_SECONDS
 end
 
@@ -116,6 +191,18 @@ function Coach.update(
 	touch: boolean,
 	cockpit: boolean
 )
+	-- A simultaneous KO can put the entire award behind the respawn screen.
+	if hiddenAt then
+		if tank then
+			bonusUntil += now - hiddenAt
+			if pickup and pickupUntil > hiddenAt then
+				pickupUntil += now - hiddenAt
+			end
+			hiddenAt = nil
+		end
+	elseif not tank and now < bonusUntil then
+		hiddenAt = now
+	end
 	local celebrate = tank ~= nil and now < bonusUntil
 	if celebrate and not compact and not bonus.Visible then
 		burst(K.GOLD)
@@ -158,6 +245,30 @@ function Coach.update(
 	if step == "Finish" and (age >= FINISH_SECONDS or streak >= 2) then
 		step = nil
 	end
+	local goal = goals[1]
+	while
+		goal
+		and ((goal.untilTime and now >= goal.untilTime) or (goal.resetAt and now >= goal.resetAt))
+	do
+		table.remove(goals, 1)
+		goal = goals[1]
+	end
+	-- A third KO can both win a hunt and mark the hunter. Let the
+	-- bonus announce itself first, independent of replication order.
+	if goal and goal.id == 0 then
+		step = "Goal"
+	elseif teamBattle and AceHunt.marked(streak) and tank:GetAttribute("Hunted") then
+		step = "Marked"
+	elseif step ~= "Drive" and step ~= "Fire" and not (pickup and step == pickup) then
+		if goal then
+			step = "Goal"
+		elseif now < huntHintUntil and not earnedAce and teamBattle then
+			step = "Hunt"
+			if huntHintUntil == math.huge then
+				huntHintUntil = now + FINISH_SECONDS
+			end
+		end
+	end
 	local visible = step ~= nil or streak > 0
 	card.Visible = not compact and visible
 	prompt.Visible = compact and visible
@@ -168,6 +279,10 @@ function Coach.update(
 	local gamepad = input.PreferredInput == Enum.PreferredInput.Gamepad
 	scale.Scale = (if phone then 0.78 else 1)
 		* (1 + 0.09 * math.sin(math.pi * math.min(1, age / 0.3)))
+	if goal and step == "Goal" and not goal.untilTime then
+		goal.untilTime = now + GOAL_SECONDS
+		displayed = nil
+	end
 	if
 		displayed == step
 		and guided == hint
@@ -186,7 +301,19 @@ function Coach.update(
 	local color = COLORS[Arcade.tier(streak)]
 	local progress = 0
 	local supply = step and Config.Pickups[step]
-	if step and supply then
+	if step == "Goal" and goal then
+		color = goal.color
+		heading.Text = goal.title
+		instruction.Text = goal.detail
+	elseif step == "Marked" then
+		progress = streak
+		heading.Text = `MARKED   {streak}/{AceHunt.ESCAPE}`
+		local need = AceHunt.ESCAPE - streak
+		instruction.Text = if need == 1 then "1 KO to escape" else `{need} KOs to escape`
+	elseif step == "Hunt" then
+		heading.Text = "ACE HUNT"
+		instruction.Text = `KO a marked enemy for +{AceHunt.BONUS}`
+	elseif step and supply then
 		color = supply.color
 		heading.Text = supply.name
 		instruction.Text = Arcade.pickupHints[step]
@@ -227,17 +354,25 @@ function Coach.update(
 	else
 		progress = streak
 		heading.Text = streak .. " KO STREAK"
-		instruction.Text = if streak < 3
-			then "3 in one life · Dominating"
-			elseif streak < 5 then "5 in one life · Unstoppable"
+		instruction.Text = if streak < AceHunt.MARKED
+			then `{AceHunt.MARKED} in one life · Dominating`
+			elseif streak < AceHunt.ESCAPE then `{AceHunt.ESCAPE} in one life · Unstoppable`
 			else "Unstoppable!"
 	end
-	prompt.Text = if step then instruction.Text else heading.Text
-	prompt.TextColor3 = if step then K.WHITE else color
+	prompt.Text = if step == "Goal" and goal
+		then goal.compact
+		elseif step == "Marked" then `MARKED · {streak}/{AceHunt.ESCAPE} KOs`
+		elseif step == "Hunt" then `Hunt an ACE · +{AceHunt.BONUS}`
+		elseif step then instruction.Text
+		else heading.Text
+	prompt.TextColor3 = if step == "Goal" or step == "Marked" or not step then color else K.WHITE
 	heading.TextColor3 = color
 	stripe.BackgroundColor3 = color
 	for i, pip in pips do
-		pip.Visible = not supply and (not step or i <= 3)
+		pip.Visible = not supply
+			and step ~= "Goal"
+			and step ~= "Hunt"
+			and (not step or step == "Marked" or i <= 3)
 		pip.BackgroundColor3 = color
 		pip.BackgroundTransparency = if i <= progress then 0 else 0.75
 	end

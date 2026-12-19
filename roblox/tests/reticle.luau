@@ -6,7 +6,7 @@ local luau = require("@lune/luau")
 local r = require("@lune/roblox")
 
 return function(test, shared, root)
-	local function setup()
+	local function setup(configure)
 		local function noop() end
 		local time = 0
 		local events = {}
@@ -49,6 +49,19 @@ return function(test, shared, root)
 			Parent = true,
 			PrimaryPart = { Position = r.Vector3.zero },
 			GetAttribute = rawget,
+			GetAttributeChangedSignal = function(self, name)
+				assert(name == "Hunted", name)
+				return {
+					Connect = function(_, callback)
+						self.huntChanged = callback
+						return {
+							Disconnect = function()
+								self.huntChanged = nil
+							end,
+						}
+					end,
+				}
+			end,
 			IsA = function(_, kind)
 				return kind == "Model"
 			end,
@@ -131,6 +144,9 @@ return function(test, shared, root)
 				{ environment = env }
 			)()
 		end
+		if configure then
+			configure(env, services)
+		end
 		client.WorldHud = load("WorldHud")
 		local cockpit = load("HudCockpit")
 		cockpit.init({}, {})
@@ -163,6 +179,162 @@ return function(test, shared, root)
 			reticle = reticle,
 		}
 	end
+
+	test(
+		"the overhead sight switches with input without repainting visibility each frame",
+		function()
+			local parts, writes = {}, 0
+			local hud = setup(function(env, services)
+				env.script.Parent.Controls = {
+					phone = function()
+						return false
+					end,
+				}
+				env.script.Parent.AimLine.DEPTH = 0.25
+				services.GuiService.GetGuiInset = function()
+					return r.Vector2.zero
+				end
+				services.Players.LocalPlayer.WaitForChild = function()
+					return {
+						GetGuiObjectsAtPosition = function()
+							return {}
+						end,
+					}
+				end
+				services.UserInputService = {
+					GetLastInputType = function()
+						return r.Enum.UserInputType.MouseMovement
+					end,
+					GetMouseLocation = function()
+						return r.Vector2.zero
+					end,
+				}
+				env.workspace.CurrentCamera.ViewportPointToRay = function()
+					return { Origin = r.Vector3.zero, Direction = r.Vector3.xAxis }
+				end
+				local new = env.Instance.new
+				env.Instance.new = function(kind)
+					if kind ~= "BoxHandleAdornment" and kind ~= "CylinderHandleAdornment" then
+						return new(kind)
+					end
+					local part = {}
+					table.insert(parts, part)
+					return setmetatable({}, {
+						__index = part,
+						__newindex = function(_, key, value)
+							if key == "Visible" and part.Parent.Name == "Reticle" then
+								writes += 1
+							end
+							part[key] = value
+						end,
+					})
+				end
+			end)
+			local client = hud.env.script.Parent
+			local function check(visible)
+				hud.events.frame(1 / 60)
+				for _, part in parts do
+					if part.Parent.Name == "Reticle" then
+						assert(part.Visible == visible)
+					end
+				end
+				assert(writes > 0, "missing a sight transition")
+				writes = 0
+				hud.events.frame(1 / 60)
+				assert(writes == 0, "steady sight rewrote visibility")
+			end
+			check(false)
+			client.FirstPerson.enabled, client.FirstPerson.seatBlend = false, 0
+			check(true)
+			client.Controls.path = {}
+			check(false)
+			client.Controls.path = nil
+			check(true)
+		end
+	)
+
+	test("touch targeting builds one current sight filter only when a target needs it", function()
+		local hud = setup()
+		local env = hud.env
+		local world = env.workspace
+		local modules = env.game:GetService("ReplicatedStorage").Shared
+		for _, name in { "Driving", "TouchAim", "Contacts" } do
+			modules[name] = shared(name)
+		end
+		local viewer = hud.tanks[1]
+		viewer.Vehicle = "Balanced"
+		local target = table.clone(viewer)
+		target.Team = 2
+		target.PrimaryPart = {
+			Position = r.Vector3.zAxis * 40,
+			CFrame = r.CFrame.identity,
+			AssemblyLinearVelocity = r.Vector3.zero,
+		}
+		local ally = table.clone(viewer)
+		ally.PrimaryPart = { Position = r.Vector3.zAxis * 20, CFrame = r.CFrame.identity }
+		hud.tanks[2], hud.tanks[3] = target, ally
+		local cover = {
+			IsA = function()
+				return false
+			end,
+		}
+		cover.IsDescendantOf = cover.IsA
+		world.Arena = { Cover = cover, FindFirstChild = rawget }
+		local writes = 0
+		env.RaycastParams = {
+			new = function()
+				return setmetatable({}, {
+					__newindex = function(self, key, value)
+						if key == "FilterDescendantsInstances" then
+							self.list = table.clone(value)
+							writes += 1
+						else
+							rawset(self, key, value)
+						end
+					end,
+				})
+			end,
+		}
+		local seen
+		world.Raycast = function(_, _, delta, params)
+			if #params.list > 1 then
+				seen = params.list
+				if delta.X > 0 then
+					return { Instance = cover }
+				end
+			else
+				assert(params.list[1] == cover, "trace lost the cover folder")
+			end
+		end
+		local guide =
+			luau.load(fs.readFile(root .. "/src/client/AimGuide.luau"), { environment = env })()
+		local camera = world.CurrentCamera
+		camera.WorldToViewportPoint = function()
+			return r.Vector3.zero
+		end
+		local _, path = guide.update(viewer, camera, nil, 0, 0)
+		assert(path.hitTank and not path.hot, "a direct tap must still hit the ally")
+		guide.update(viewer, camera, nil, 0)
+		assert(writes == 1 and not seen, "only the cover filter is needed with no candidate rays")
+		-- The first enemy is closer but behind cover. Its blocked ray and
+		-- the next enemy's clear ray should use the same fresh filter.
+		ally.Wreck = true
+		local blocked = table.clone(target)
+		blocked.PrimaryPart = { Position = r.Vector3.xAxis * 20, CFrame = r.CFrame.identity }
+		table.insert(hud.tanks, 2, blocked)
+		camera.WorldToViewportPoint = function()
+			return r.Vector3.new(100, 100, 1)
+		end
+		_, path = guide.update(viewer, camera, nil, 0)
+		assert(
+			writes == 2
+				and #seen == 3
+				and seen[1] == cover
+				and seen[2] == blocked
+				and seen[3] == target
+		)
+		assert(path.hot and path.target == target, "a new sight line should ignore the wreck")
+	end)
 
 	test("touch aim reuses marching chevrons across stops, zoom and target changes", function()
 		local env = setup().env
@@ -216,7 +388,7 @@ return function(test, shared, root)
 	end)
 
 	local function captureBars(hud)
-		local frames, edges = {}, {}
+		local frames, edges, labels = {}, {}, {}
 		local new = hud.env.Instance.new
 		hud.env.Instance.new = function(kind)
 			local instance = new()
@@ -224,11 +396,76 @@ return function(test, shared, root)
 				table.insert(frames, instance)
 			elseif kind == "UIStroke" then
 				table.insert(edges, instance)
+			elseif kind == "TextLabel" then
+				instance.Visible = true
+				table.insert(labels, instance)
 			end
 			return instance
 		end
-		return frames, edges
+		return frames, edges, labels
 	end
+
+	test("Ace Hunt follows each live bar without polling or rebuilding a steady marker", function()
+		local hud = setup()
+		local camera = hud.env.workspace.CurrentCamera
+		local depth = 80 * shared("Config").M
+		camera.WorldToViewportPoint = function(_, anchor)
+			return r.Vector3.new(100 + anchor.X, 100, depth), true
+		end
+		local _, _, labels = captureBars(hud)
+		local viewer = hud.tanks[1]
+		local reads = 0
+		viewer.GetAttribute = function(self, name)
+			if name == "Hunted" then
+				reads += 1
+			end
+			return self[name]
+		end
+		for team = 1, 2 do
+			local bot = table.clone(viewer)
+			bot.OwnerUserId, bot.IsBot, bot.Team = nil, true, team
+			bot.PrimaryPart = { Position = r.Vector3.new(team, 0, -depth) }
+			bot.Hunted = team == 1
+			table.insert(hud.tanks, bot)
+		end
+		hud.events.frame(1 / 60)
+		assert(#labels == 1, "late join should mark only the hunted bot")
+		local enemy = hud.tanks[3]
+		for _, tank in { enemy, viewer } do
+			tank.Hunted = true
+			tank.huntChanged()
+		end
+		assert(#labels == 3 and not labels[3].Parent.Visible, "cockpit should hide our own bar")
+		local fade = labels[1].TextTransparency
+		assert(fade > 0 and fade < 1, "the bar should still be fading in")
+		for i = 1, 2 do
+			local ace = labels[i]
+			assert(ace.Text == "ACE" and ace.Visible and ace.Parent.Visible, "missing ace tab")
+			assert(
+				ace.Parent.Name == "TankBar" and ace.Parent.Position.X.Offset == 100 + i,
+				"wrong bar"
+			)
+			assert(
+				ace.TextTransparency == fade and ace.BackgroundTransparency == fade,
+				"hunt started mid-fade"
+			)
+		end
+		local before = reads
+		hud.env.Instance.new = function(kind)
+			error("steady frame created " .. kind)
+		end
+		for _ = 1, 120 do
+			hud.events.frame(1 / 60)
+		end
+		assert(reads == before and #labels == 3, "steady frames must not poll or rebuild")
+		assert(labels[2].TextTransparency == 0, "new badge must finish fading in with the bar")
+		enemy.Hunted = false
+		enemy.huntChanged()
+		assert(not labels[2].Visible and labels[1].Visible, "only the ended hunt should clear")
+		enemy.Wreck = true
+		hud.events.frame(1 / 60)
+		assert(not enemy.huntChanged, "a wreck must not retain the bar's listener")
+	end)
 
 	test("distant bars mark opponents when joining either team", function()
 		local hud = setup()
@@ -283,9 +520,10 @@ return function(test, shared, root)
 		end
 		local bot = table.clone(hud.tanks[1])
 		bot.OwnerUserId, bot.IsBot, bot.Team = nil, true, 2
+		bot.Hunted = true
 		bot.PrimaryPart = {}
 		hud.tanks[2] = bot
-		local frames = captureBars(hud)
+		local frames, _, labels = captureBars(hud)
 		local cover = { GetAttribute = rawget, Parent = true }
 		local signal = {
 			Connect = function()
@@ -308,6 +546,7 @@ return function(test, shared, root)
 			hud.events.frame(1) -- Let the fade settle.
 			for _, frame in frames do
 				if frame.Name == "EnemyPointer" and frame.Visible then
+					assert(labels[1].Parent == frame.Parent, "the ace must share cover occlusion")
 					return frame.Parent.Visible
 				end
 			end

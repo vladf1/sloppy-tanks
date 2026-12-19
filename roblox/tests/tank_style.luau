@@ -94,6 +94,94 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 			tank:Destroy()
 		end
 	end)
+	test("switching paints holds the dragged garage angle for another comparison", function()
+		local events = {}
+		local function signal(name: string)
+			return {
+				Connect = function(_, callback)
+					events[name] = callback
+				end,
+			}
+		end
+		-- Use real display copies with only the hull's pivot tracked by Lune.
+		r.implementMethod("Model", "PivotTo", function(self, frame)
+			self.PrimaryPart.CFrame = frame
+		end)
+		local templates = r.Instance.new("Folder")
+		local source = model("Balanced")
+		source.Name = "Balanced1"
+		source.Parent = templates
+		source:SetAttribute("PreviewDescendants", #source:GetDescendants())
+		local world = r.Instance.new("WorldModel")
+		local services = {
+			Players = { LocalPlayer = { UserId = 0 } },
+			ReplicatedStorage = {
+				Shared = { Career = career, TankFinish = finish },
+				FindFirstChild = function()
+					return templates
+				end,
+			},
+			RunService = { RenderStepped = signal("frame") },
+			UserInputService = { InputChanged = signal("drag"), InputEnded = signal("release") },
+		}
+		local kit = {
+			hex = function(color)
+				return r.Color3.fromHex(string.format("%06x", color))
+			end,
+			create = function(class, props)
+				if class == "WorldModel" then
+					return world
+				elseif class == "ViewportFrame" then
+					props.AbsoluteSize = r.Vector2.new(400, 300)
+					props.InputBegan = signal("press")
+					props.Destroying = { Once = function() end }
+				end
+				return props
+			end,
+		}
+		local env = table.clone(r)
+		env.require = environment.require
+		env.task = { spawn = function() end }
+		env.game = {
+			GetService = function(_, name)
+				return services[name]
+			end,
+		}
+		env.script = {
+			Parent = {
+				HudKit = kit,
+				TankStyle = style,
+				OpeningAssets = {
+					previewReady = function()
+						return true
+					end,
+				},
+			},
+		}
+		local stage =
+			luau.load(fs.readFile(root .. "/src/client/GarageStage.luau"), { environment = env })()
+		local show = stage.build({ Visible = true }, 1)
+		show("Balanced", "Stock", "Stock", "Stock", "Paint")
+		local hull = world.Balanced1.PrimaryPart
+		local start = hull.CFrame
+		local finger = { UserInputType = r.Enum.UserInputType.Touch, Position = r.Vector2.zero }
+		events.press(finger)
+		finger.Position = r.Vector2.new(100, 0)
+		events.drag(finger)
+		events.release(finger)
+		local dragged = hull.CFrame
+		assert(math.abs(dragged.LookVector:Dot(start.LookVector)) < 1e-5, "expected quarter turn")
+		events.frame(1.75)
+		show("Balanced", "Honor", "Stock", "Stock", "Paint")
+		events.frame(0.5)
+		events.frame(0.5)
+		assert(hull.CFrame == dragged, "paint reset the angle or let the turntable spin too soon")
+		events.frame(1)
+		events.frame(0.1)
+		assert(hull.CFrame ~= dragged, "turntable never resumed")
+		world:Destroy()
+		templates:Destroy()
+	end)
 	test(
 		"trails accent the barrel and preserve the crew markings in the garage and battle",
 		function()

@@ -1,6 +1,7 @@
 --!strict
 -- Roblox career points are cumulative. Equipping a finish never spends points
 -- or affects the vehicle's stats, team paint or per-life veterancy.
+local AceHunt = require(script.Parent.AceHunt)
 local Config = require(script.Parent.Config)
 local BattleReport = require(script.Parent.BattleReport)
 local Daily = require(script.Parent.DailyGoals)
@@ -413,16 +414,17 @@ function Career.reward(
 	won: boolean,
 	medals: number,
 	soloSeconds: number?,
-	endedEarly: boolean
-)
+	endedEarly: boolean,
+	ace: AceHunt.Role?
+): (number, string, AceHunt.Role?)
 	if endedEarly then
-		return 0, "RUN ENDED EARLY"
+		return 0, "RUN ENDED EARLY", nil
 	end
 	if not active then
-		return 0, "DRIVE OR FIRE TO EARN"
+		return 0, "DRIVE OR FIRE TO EARN", nil
 	end
 	if soloSeconds ~= nil and soloSeconds < SOLO_MIN_SECONDS then
-		return 0, "SURVIVE " .. SOLO_MIN_SECONDS .. "s TO EARN"
+		return 0, "SURVIVE " .. SOLO_MIN_SECONDS .. "s TO EARN", nil
 	end
 	-- Pay Solo participation at the team round rate, up to one full round.
 	local play = if soloSeconds
@@ -435,7 +437,10 @@ function Career.reward(
 	if medals > 0 then
 		table.insert(parts, medals * MEDAL .. (if medals == 1 then " AWARD" else " AWARDS"))
 	end
-	return play + (if won then VICTORY else 0) + medals * MEDAL, table.concat(parts, "   +   ")
+	local earned = play + (if won then VICTORY else 0) + medals * MEDAL
+	-- The result names this bonus separately from participation, wins and awards.
+	local role = if soloSeconds == nil then ace else nil
+	return earned + (if role then AceHunt.BONUS else 0), table.concat(parts, "   +   "), role
 end
 
 -- A server sends its cumulative earnings on every save. Remember the most

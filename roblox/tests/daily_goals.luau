@@ -13,6 +13,44 @@ return function(test, shared)
 			seen[pair] = true
 		end
 	end)
+	test("daily notices cross each rounded-up midpoint and target at most once", function()
+		for day = 0, 8 do
+			local goals = Daily.goals(day)
+			for i = 2, 3 do
+				local goal = goals[i]
+				local target = goal.target
+				local half = math.ceil(target / 2)
+				local sent = 0
+				for value = 0, target + 1 do
+					local mark = Daily.milestone(goal, value, sent)
+					if value == half or value == target then
+						assert(mark == value)
+						sent = mark
+					else
+						assert(not mark)
+					end
+					assert(not Daily.milestone(goal, value, sent))
+				end
+				assert(Daily.milestone(goal, target + 5, 0) == target)
+				assert(not Daily.milestone(goal, half, target))
+			end
+		end
+	end)
+	test(
+		"a completed board previews the next two challenges through the rotation boundary",
+		function()
+			for day = 0, 8 do
+				local tomorrow = Daily.goals(day + 1)
+				local heading, field, skill = Daily.boardText(day, true)
+				assert(heading == "TOMORROW")
+				assert(field == tomorrow[2].objective and skill == tomorrow[3].objective)
+				local rules, _, solo = Daily.boardText(day, false)
+				assert(rules:find("ends today") and solo:find("Ending early"))
+			end
+			local _, damage = Daily.boardText(1, true)
+			assert(damage == "Deal 150 hull damage")
+		end
+	)
 	test("daily result hints use the closest unfinished single-round goal", function()
 		local goals = Daily.goals(0)
 		assert(Daily.hint(goals, { 1, 1, 2 }) == "DAILY +5 · Score 3 KOs · Round best 2")

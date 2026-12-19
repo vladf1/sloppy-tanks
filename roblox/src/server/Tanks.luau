@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local AceHunt = require(Shared.AceHunt)
 local CombatRecord = require(Shared.CombatRecord)
 local Arcade = require(Shared.Arcade)
 local CareerStore = require(script.Parent.CareerStore)
@@ -916,6 +917,8 @@ function Tanks.kill(
 	local position = Tanks.position(victim) or Vector3.zero
 	local multi, streak = 0, 0
 	local feats, firstKO = nil, false
+	local ace: AceHunt.Role? = nil
+	local marked = false
 	if killer and killer ~= victim and killer.team ~= victim.team then
 		killer.kills += 1
 		if killer.player then
@@ -941,6 +944,15 @@ function Tanks.kill(
 			if killer.player and killer.model then
 				killer.model:SetAttribute("Streak", streak)
 			end
+			if Tanks.acceptingRespawns and not Config.SoloActive and not Arena.map.extra then
+				marked = streak == AceHunt.MARKED
+				if killer.model then
+					setAttr(killer.model, "Hunted", AceHunt.marked(streak) or nil)
+				end
+				ace = AceHunt.role(streak, victim.lifeKills)
+				-- Every feat reaches the feed. Only the first pays at round end.
+				killer.record.ace = killer.record.ace or ace
+			end
 			killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
 		end
 	end
@@ -949,6 +961,8 @@ function Tanks.kill(
 		victimId = victim.player and victim.player.UserId,
 		feats = feats,
 		firstKO = firstKO or nil,
+		ace = ace,
+		marked = marked or nil,
 		multi = multi,
 		streak = streak,
 		killer = killer and killer.name,
@@ -998,6 +1012,7 @@ function Tanks.kill(
 	end
 	victim.model = nil
 	if model then
+		setAttr(model, "Hunted", nil)
 		model:SetAttribute("Health", 0)
 		wreck(model, burnout, victim)
 	end

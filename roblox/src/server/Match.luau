@@ -36,6 +36,7 @@ for _, level in script.Parent.Levels:GetChildren() do
 end
 
 local RoundOver = Net.remote("RoundOver")
+local Notice = Net.remote("Notice")
 
 local Match = {}
 
@@ -110,6 +111,17 @@ local pendingTeamUser: number? = nil
 local paused = false
 local soloPlayer: Player? = nil
 local soloRound = 0
+
+-- Key by account so a respawn or a reconnect to this round never repeats
+-- a milestone. Hold no player instances or references to finished rounds.
+local noticeDay = -1
+local noticeGoals: { Daily.Goal }
+local notified: { [number]: { [number]: number } } = { [2] = {}, [3] = {} }
+
+local function clearNotices()
+	table.clear(notified[2])
+	table.clear(notified[3])
+end
 
 function Match.paused(): boolean
 	return paused
@@ -257,6 +269,7 @@ function Match.deploy()
 		ballot = nil
 		publishBallot()
 		planOpening()
+		clearNotices()
 		pendingTeamUser = nil
 		deployed = true
 		phase = "playing"
@@ -472,6 +485,80 @@ function Match.chooseVehicle(player: Player, vehicle: string)
 	end
 end
 
+local function participated(tank: Tanks.Tank): boolean
+	return tank.participated or tank.kills > 0 or tank.damageDealt > 0
+end
+
+-- Match the report's units without building a result row or cloning its
+-- highlights. Solo survival uses the simulation clock, which stops on pause.
+local function goalValue(tank: Tanks.Tank, metric: string, clock: number): number
+	if metric == "kills" then
+		return tank.kills
+	elseif metric == "bestLife" then
+		return tank.bestLifeKills
+	elseif metric == "damage" then
+		return BattleReport.jsRound(tank.damageDealt)
+	elseif metric == "longestLife" then
+		return if Config.SoloActive
+			then math.floor(Config.Solo.time - timeLeft)
+			else BattleReport.longestLife(
+				tank.longestLife,
+				tank.lifeStartedAt,
+				clock,
+				tank.alive
+			)
+	end
+	return tank.record.stats[metric] or 0
+end
+
+local function dailyProgress()
+	if phase ~= "playing" or not table.find(Layout.order, currentId) then
+		return
+	end
+	local day = Daily.day(workspace:GetServerTimeNow())
+	if day ~= noticeDay then
+		-- The day a round ends owns the entire round, even across midnight.
+		noticeDay = day
+		noticeGoals = Daily.goals(day)
+		clearNotices()
+	end
+	local clock = os.clock()
+	for _, tank in Tanks.list do
+		local player = tank.player
+		if not player or tank.isBot or not participated(tank) then
+			continue
+		end
+		local id = player.UserId
+		for index = 2, 3 do
+			local goal = noticeGoals[index]
+			local sent = notified[index]
+			local previous = sent[id] or 0
+			if previous >= goal.target then
+				continue
+			end
+			local value = Daily.milestone(goal, goalValue(tank, goal.metric, clock), previous)
+			if not value then
+				continue
+			end
+			-- Only consult the profile when there is something to announce.
+			local status = player:GetAttribute("CareerStatus")
+			if not status or status == "Loading" then
+				break
+			end
+			local field = if index == 2 then "Daily2" else "Daily3"
+			if
+				player:GetAttribute("DailyDay") == day
+				and (player:GetAttribute(field) or 0) >= goal.target
+			then
+				sent[id] = goal.target
+			else
+				sent[id] = value
+				Notice:FireClient(player, { daily = index, day = day, value = value })
+			end
+		end
+	end
+end
+
 -- Use the same medal winners the podium shows. Only seated humans who
 -- actually played can earn points. Never trust client-submitted totals.
 local function awardCareer(rows, winner, endedEarly)
@@ -485,16 +572,18 @@ local function awardCareer(rows, winner, endedEarly)
 	end
 	for index, tank in Tanks.list do
 		if tank.player then
-			local earned, reason = Career.reward(
-				tank.participated or tank.kills > 0 or tank.damageDealt > 0,
+			local earned, reason, ace = Career.reward(
+				participated(tank),
 				tank.team == winner,
 				medalCounts[tank.id] or 0,
 				if Config.SoloActive then Config.Solo.time - timeLeft else nil,
-				endedEarly == true
+				endedEarly == true,
+				if currentMap().extra then nil else tank.record.ace
 			)
 			local row = rows[index]
 			row.earned = earned
 			row.reason = reason
+			row.ace = ace
 			local solo = Config.SoloActive
 			local mode = if solo then Career.soloMode(currentId, Config.BotDifficulty) else "Team"
 			local stats = if table.find(Layout.order, currentId)
@@ -889,6 +978,7 @@ function Match.step(dt: number)
 	if publishClock >= 0.5 then
 		publishClock = 0
 		publish()
+		dailyProgress()
 	end
 end
 

@@ -79,6 +79,8 @@ local ok, reason = pcall(function()
 	assert(hint.Visible and hint.TextFits and string.find(hint.Text, "HONOR GUARD"), hint.Text)
 	report:Destroy()
 
+	local rule, modes, solo = daily.boardText(day, false)
+	local tomorrow = daily.goals(day + 1)
 	for _, size in
 		{
 			Vector2.new(320, 568),
@@ -107,6 +109,10 @@ local ok, reason = pcall(function()
 			hasText(button, "0/3") and hasText(root, "0 / 15 PTS EARNED"),
 			"carried over an old day"
 		)
+		assert(
+			hasText(root, rule) and hasText(root, modes) and hasText(root, solo),
+			"missing rules"
+		)
 		check(root, size)
 		owner:SetAttribute("Countdown", "0:08")
 		player:SetAttribute("Daily2", 1)
@@ -114,19 +120,48 @@ local ok, reason = pcall(function()
 		task.wait()
 		assert(root.Countdown.Text == "0:08" and hasText(button, "2/3"))
 		assert(hasText(root.Goal2, "1 / " .. daily.goals(day)[2].target))
+		assert(hasText(root, rule) and not hasText(root, "TOMORROW"), "premature preview")
 		check(root, size)
 		player:SetAttribute("Daily2", daily.goals(day)[2].target)
+		player:SetAttribute("CareerStatus", "Loading")
+		task.wait()
+		assert(hasText(root, "LOADING…") and not hasText(root, "TOMORROW"), "loading preview")
+		player:SetAttribute("CareerStatus", original.CareerStatus)
 		task.wait()
 		assert(hasText(button, "3/3") and hasText(root, "COMPLETE   +15 PTS"))
+		assert(
+			hasText(root, "TOMORROW")
+				and hasText(root, tomorrow[2].objective)
+				and hasText(root, tomorrow[3].objective),
+			"missing tomorrow’s challenges"
+		)
+		assert(
+			hasText(root.Goal2, goals[2].objective) and hasText(root.Goal3, goals[3].objective),
+			"changed today’s cards"
+		)
 		check(root, size)
+		player:SetAttribute("DailyDay", day - 1)
+		task.wait()
+		assert(hasText(root, rule) and not hasText(root, "TOMORROW"), "stale preview")
 		owner:Destroy()
 		task.wait()
 		assert(not view:FindFirstChild("DailyGoals"), "board outlived vote")
 	end
 end)
 view:Destroy()
-for _, field in { "DailyDay", "Daily1", "Daily2", "Daily3", "BestStreak", "BestKOs", "SoloTime" } do
+for _, field in
+	{
+		"DailyDay",
+		"Daily1",
+		"Daily2",
+		"Daily3",
+		"CareerStatus",
+		"BestStreak",
+		"BestKOs",
+		"SoloTime",
+	}
+do
 	player:SetAttribute(field, original[field])
 end
 assert(ok, tostring(reason))
-return "Daily progress, completed bonuses, date reset, countdown and teardown fit six viewports"
+return "Daily progress, next challenges, date reset, countdown and teardown fit six viewports"

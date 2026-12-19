@@ -1,11 +1,12 @@
 --!strict
 -- Presentation only. Knockouts, multikill windows and per-life stats belong to
 -- the server's existing combat record.
+local AceHunt = require(script.Parent.AceHunt)
 local Awards = require(script.Parent.RoundAwards)
 local Arcade = {}
 local LONG_SHOT_METRES = 40
-local DOMINATING = 3
-local UNSTOPPABLE = 5
+local DOMINATING = AceHunt.MARKED
+local UNSTOPPABLE = AceHunt.ESCAPE
 
 function Arcade.feats(revenge: boolean, bounced: boolean, metres: number?): string
 	local tags = {}

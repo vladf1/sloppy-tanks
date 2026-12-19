@@ -57,7 +57,7 @@ local function stand(world: WorldModel)
 			world,
 			Vector3.new(if i % 5 == 0 then 0.69 else 0.2, 0.06, 0.36),
 			cf * CFrame.new(0, 0, 8.78),
-			if i % 5 == 0 then K.GOLD else K.TEXT_LABEL
+			hex(if i % 5 == 0 then 0xb68a47 else 0x63809c)
 		)
 	end
 end
@@ -190,13 +190,14 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		Size = UDim2.new(1, 0, 1, -inset),
 		Position = UDim2.fromOffset(0, inset),
 		BackgroundTransparency = 1,
-		-- Light the nose from the hangar door. Cooler fill separates the
-		-- shaded track guards from the sunlit turret and deck.
-		Ambient = hex(if hangar then 0x98bcf0 else 0x88abda),
-		LightColor = hex(0xfff2dc),
-		LightDirection = if hangar
-			then Vector3.new(0.22, -1, -1.04)
-			else Vector3.new(0.85, -1, -0.48),
+		-- The warm doorway washes the blue armour towards grey. Keep its
+		-- shadows cooler without tinting the red team or its white insignia.
+		Ambient = hex(if team == 1 then 0x7098e2 elseif hangar then 0x98bcf0 else 0x88abda),
+		LightColor = hex(if team == 1 then 0xfff8ee else 0xfff2dc),
+		LightDirection = if not hangar
+			then Vector3.new(0.85, -1, -0.48)
+			elseif team == 1 then Vector3.new(0.7, -1, -0.65)
+			else Vector3.new(0.22, -1, -1.04),
 		Active = true,
 		Parent = parent,
 	})
@@ -344,7 +345,7 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 			if not hangar then
 				local shadow = solid(
 					copy,
-					Vector3.new(hull.Size.X * 0.99, 0.035, hull.Size.Z * 0.88),
+					Vector3.new(hull.Size.X * 0.91, 0.035, hull.Size.Z * 0.74),
 					hull.CFrame * CFrame.new(0, -hull.Size.Y / 2 - 0.04, 0),
 					hex(0x061020)
 				)
@@ -376,6 +377,9 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		local angle
 		if slot == "Paint" and slot ~= lastSlot then
 			angle = PAINT_YAW
+		elseif slot == "Paint" and paint ~= lastPaint then
+			-- Give each swatch the same viewing time at the driver's chosen angle.
+			pause = REST
 		elseif
 			slot == "Trail"
 			and trail ~= "Stock"

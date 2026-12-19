@@ -70,7 +70,7 @@ function Style.apply(model: Model, paintId: string, flagId: string, preview: boo
 			panel("Guard", Vector3.new(width, 0.10, d * 0.84), CFrame.new(x, y + 0.02, 0), base)
 			panel(
 				"Piping",
-				Vector3.new(lip, 0.16, d * 0.76),
+				Vector3.new(lip, if paint.id == "Honor" then 0.18 else 0.16, d * 0.76),
 				CFrame.new(side * (w / 2 + lip / 3), y - 0.025, 0),
 				paint.from,
 				lava
@@ -81,9 +81,9 @@ function Style.apply(model: Model, paintId: string, flagId: string, preview: boo
 					for _, arm in { -1, 1 } do
 						panel(
 							"Chevron",
-							Vector3.new(width * 0.47, 0.06, width * 0.20),
-							CFrame.new(x + arm * width * 0.19, y + 0.09, d * z)
-								* CFrame.Angles(0, -arm * 0.55, 0),
+							Vector3.new(width * 0.50, 0.06, width * 0.30),
+							CFrame.new(x + arm * width * 0.18, y + 0.09, d * z)
+								* CFrame.Angles(0, -arm * 0.65, 0),
 							paint.from
 						)
 					end

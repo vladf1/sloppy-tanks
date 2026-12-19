@@ -49,10 +49,11 @@ local ok, problem = pcall(function()
 		damage = 2250,
 		records = { kills = true, bestLife = true, damage = true },
 		highlights = { trees = 3 },
-		earned = 55,
+		earned = 60,
+		ace = "Escape",
 		daily = 10,
 		reason = "25 PLAY   +   15 WIN   +   5 AWARD",
-		postPoints = 60,
+		postPoints = 65,
 		mastery = { "Paint", "Flag" },
 	}
 	local result = {
@@ -85,6 +86,7 @@ local ok, problem = pcall(function()
 		label(root, "YOU  19 KOs  /  2 WRECKS  /  2250 DAMAGE")
 		label(root.PersonalBest, "NEW BEST  /  19 KOs  +  12 STREAK  +  2250 DAMAGE")
 		local panel = root.Career
+		label(panel, "5 ACE ESCAPE + 45 BATTLE + 10 DAILY")
 		for _, award in { "LUMBERJACK", "CRATE GOBLIN" } do
 			local tile = label(root, award).Parent
 			assert(

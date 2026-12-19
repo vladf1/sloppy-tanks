@@ -23,7 +23,7 @@ local field = {
 		title = "WRECKING CREW",
 		objective = "Destroy 4 pieces of cover",
 	},
-	{ metric = "damage", target = 150, title = "HEAVY HITTER", objective = "Deal 150 damage" },
+	{ metric = "damage", target = 150, title = "HEAVY HITTER", objective = "Deal 150 hull damage" },
 }
 local skill = {
 	{ metric = "kills", target = 3, title = "HAT TRICK", objective = "Score 3 KOs" },
@@ -47,6 +47,26 @@ end
 
 function Daily.goals(day: number): { Goal }
 	return { finish, field[day % #field + 1], skill[(day + math.floor(day / #field)) % #skill + 1] }
+end
+
+-- One shot can cross both marks between samples. Only announce the higher
+-- one, with the same capped count the board will show if the round qualifies.
+function Daily.milestone(goal: Goal, value: number, previous: number): number?
+	if value >= goal.target then
+		return if previous < goal.target then goal.target else nil
+	end
+	local half = math.ceil(goal.target / 2)
+	return if previous < half and value >= half then value else nil
+end
+
+function Daily.boardText(day: number, complete: boolean): (string, string, string)
+	if complete then
+		local tomorrow = Daily.goals(day + 1)
+		return "TOMORROW", tomorrow[2].objective, tomorrow[3].objective
+	end
+	return "Each goal uses your best round that ends today.",
+		"Drive or fire on a regular map in Team Battle or Solo.",
+		"Survive at least 1 min in Solo. Ending early won’t count."
 end
 
 -- A qualifying round always finishes Roll Out. Until it arrives, the other

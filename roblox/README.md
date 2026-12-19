@@ -103,20 +103,32 @@ battle, the podium shows the top three, your stats and up to two side awards for
 human players. Six seconds later, vote on three other maps and both cameras.
 A lone player can start early. Phones support portrait and landscape.
 
+### Ace Hunt
+
+In a regular Team Battle, a tank with three KOs in one life gets a gold
+**ACE** tag beside its health bar. Both teams can see it when the bar is
+visible. Knock out an enemy Ace before they get five KOs, or make it to
+five yourself and lose the mark. Finish the round to collect **5 extra
+career points** for your first successful hunt or escape. Bots can become
+Aces too. The bonus never changes team scores or tank stats.
+
 ### Career points and the garage
 
 Drive or fire and stay through the end of a Team Battle to earn 25 points.
 A win adds 15 and each side award adds 5. After one active minute, Solo pays
 5 points per minute survived, rounded down to whole points and capped at 25.
-Surviving the full ten minutes adds 15. Ending
-a run early earns no round reward. Points are permanent and separate from per-life ranks.
+Surviving the full ten minutes adds 15. Choosing **End Battle** pauses the
+run and asks you to confirm. Ending early forfeits round points, daily progress
+and personal bests. Points are permanent and separate from per-life ranks.
 
 **Daily Goals** adds up to 15 points per UTC day. Finish a qualifying round for
 5 points. Two rotating challenges pay another 5 each. Each goal uses your best
 single round on a regular map, in either mode. A round counts on the day it
 ends. Bonuses arrive automatically with the result. Open **Daily Goals**
 (**Goals** on smaller screens) in the hangar or **Daily** on the ballot
-to see progress and time to reset.
+to see progress and time to reset. During battle, watch for a short update
+halfway to a challenge and again when you reach the target. Complete all
+three goals to preview tomorrow’s challenges.
 
 Open **Garage** from the hangar, the ballot or the tank picker. Drag to rotate the tank
 beside your avatar. The arrows preview other tanks without changing your next

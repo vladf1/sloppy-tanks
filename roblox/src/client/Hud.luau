@@ -99,6 +99,7 @@ local settings
 local rounds: Frame
 local soloMenu: Frame? = nil
 local lastPhase: string?
+local coaching = false
 local lastVote: string?
 local lastResults: string?
 local celebrated = false
@@ -467,12 +468,17 @@ local function onFeed(line)
 	local ownKill = line.killerId == player.UserId and line.multi > 0
 	local note
 	if ownKill then
-		if line.firstKO then
+		if coaching and line.firstKO then
 			Coach.firstKO(now())
+		end
+		if coaching and line.ace then
+			Coach.ace(line.ace)
 		end
 		note = Arcade.feedNote(line.multi, line.streak, line.firstKO == true, line.feats)
 		local cue, pitch = SoundPlanner.knockout(line.multi, line.streak, line.firstKO == true)
 		Sounds.play(cue, nil, nil, pitch)
+	elseif coaching and line.marked and line.killerTeam ~= ownTeam(nil) then
+		Coach.enemyMarked()
 	end
 	local killer = if line.killer == nil then HudFeed.YARD_NAME else line.killer
 	if not phone or ownKill then
@@ -524,6 +530,12 @@ end
 -- A pickup's notice comes with its colour and shows as a toast; one without (a round
 -- type run dry) is the ammo notice over the tank panel.
 local function onNotice(notice)
+	if notice.daily then
+		if coaching then
+			Coach.daily(notice.day, notice.daily, notice.value)
+		end
+		return
+	end
 	if notice.pickup then
 		-- The burst is public, but only the collecting driver gets this notice.
 		Sounds.play("pickup")
@@ -1125,6 +1137,10 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 		rounds.Visible = false
 		lastPhase = nil
 	end
+	if coaching and not playing then
+		Coach.roundOver()
+	end
+	coaching = playing
 	local hudShown = playing and chosen and not Hud.menuOpen()
 	local active = hudShown and alive and not GuiService.MenuIsOpen
 	local teamBattle = match and not solo and not match:GetAttribute("Solo")

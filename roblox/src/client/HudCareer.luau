@@ -3,6 +3,7 @@
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
+local AceHunt = require(Shared.AceHunt)
 local Career = require(Shared.Career)
 local TankFinish = require(Shared.TankFinish)
 local Net = require(Shared.Net)
@@ -186,7 +187,8 @@ function HudCareer.result(
 	mastery: { string }?,
 	solo: boolean?,
 	postPoints: number?,
-	largeEquip: boolean?
+	largeEquip: boolean?,
+	ace: AceHunt.Role?
 )
 	local small = w < 660
 	local phone = w < 450
@@ -236,7 +238,13 @@ function HudCareer.result(
 	)
 	local smallPrint =
 		UI.text(panel, "", amountWidth, 63, width, 26, if phone then 12 else 16, K.TEXT_DIM, true)
-	if daily and daily > 0 then
+	if ace then
+		local points = earned - AceHunt.BONUS - (daily or 0)
+		local dailyLine = if daily and daily > 0 then ` + {daily} DAILY` else ""
+		local title = if ace == "Escape" then "ESCAPE" else "HUNT"
+		reason = `{AceHunt.BONUS} ACE {title} + {points} BATTLE{dailyLine}`
+		smallPrint.TextColor3 = K.GOLD_HOT
+	elseif daily and daily > 0 then
 		reason = if small
 			then `{daily} DAILY + {earned - daily} BATTLE`
 			else `{daily} DAILY   +   {reason or ""}`

@@ -169,16 +169,22 @@ function AimGuide.update(
 			table.insert(include, tank)
 		end
 	end
-	params.FilterDescendantsInstances = include
 	local angle, target = pointer, nil
 	if not pointer then
 		table.clear(candidates)
+		local filterReady = false
 		for _, tank in include do
 			if tank == cover or not tank:IsA("Model") or not enemy(tank, team) then
 				continue
 			end
 			local other = tank.PrimaryPart
 			if other and visible(camera, overhead, other.Position) then
+				-- Roblox copies the list. Only a candidate's sight ray needs
+				-- that copy, even when the first one is blocked.
+				if not filterReady then
+					params.FilterDescendantsInstances = include
+					filterReady = true
+				end
 				local delta = (other.Position - from) * flat
 				local hit = workspace:Raycast(from, delta, params)
 				if not hit or hit.Instance:IsDescendantOf(tank) then
