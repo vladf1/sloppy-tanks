@@ -137,7 +137,7 @@ function Hangar.mode(
 		detail.Text = if link
 			then link
 			elseif solo then `One life · Survive {Config.Solo.time / 60} min`
-			else `{n} vs {n} · First to {Config.Match.scoreLimit}`
+			else `{n} vs {n} · First to {Config.Match.scoreLimit} KOs`
 	end
 end
 

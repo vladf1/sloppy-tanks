@@ -250,14 +250,16 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		if not gui.Parent then
 			return
 		end
-		for _, image in { images.previews_tanks_blue_mirrored, images.previews_tanks_red } do
+		-- Reuse the hangar atlas. Reverse the blue crop to face the
+		-- opponent without downloading a second copy of all three tanks.
+		for side, image in { images.previews_tanks_blue, images.previews_tanks_red } do
 			create("ImageLabel", {
 				AnchorPoint = Vector2.new(0.5, 0.5),
 				BackgroundTransparency = 1,
 				Size = UDim2.fromOffset(320, 171),
 				Image = "rbxassetid://" .. image.id,
-				ImageRectOffset = Vector2.new(0, 300),
-				ImageRectSize = Vector2.new(560, 300),
+				ImageRectOffset = Vector2.new(if side == 1 then 560 else 0, 300),
+				ImageRectSize = Vector2.new(if side == 1 then -560 else 560, 300),
 				Parent = art,
 			})
 		end

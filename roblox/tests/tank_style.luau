@@ -38,6 +38,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 	local function items(slot: string)
 		local list = table.clone(career.catalog[slot])
 		table.insert(list, career.mastery[slot].item)
+		table.insert(list, career.service[slot])
 		return list
 	end
 	local function model(id: string)
@@ -63,6 +64,9 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 				end
 				local parts = tank.Customs:GetChildren()
 				assert(#parts <= (if paint.id == "Arctic" then 24 else 14))
+				if paint.id == "Honor" then
+					assert(#parts == 12 and tank.Customs:FindFirstChild("Chevron"))
+				end
 				for _, part in parts do
 					local pose, size = part.CFrame, part.Size
 					local half = (
@@ -82,11 +86,49 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 					assert(
 						tank.Customs:FindFirstChild("Flag") and #tank.Customs:GetChildren() <= 10
 					)
+					if flag.id == "Stars" then
+						assert(#tank.Customs:GetChildren() == 7)
+					end
 				end
 			end
 			tank:Destroy()
 		end
 	end)
+	test(
+		"trails accent the barrel and preserve the crew markings in the garage and battle",
+		function()
+			local white = r.Color3.new(1, 1, 1)
+			for _, preview in { true, false } do
+				local tank = model("Balanced")
+				local function mesh(name: string)
+					local part = r.Instance.new("MeshPart")
+					part.Name = name
+					part.Color = white
+					part.Material = r.Enum.Material.Metal
+					part.Parent = tank
+					return part
+				end
+				local crew = mesh("livery-crew")
+				local barrel = mesh("barrel")
+				for _, item in items("Trail") do
+					if item.id ~= "Stock" then
+						finish.apply(tank, item.id, preview)
+						assert(
+							crew.Color == white and crew.Material == r.Enum.Material.Metal,
+							item.id .. " changed crew markings"
+						)
+						assert(barrel.Color ~= white, item.id .. " missing barrel accent")
+					end
+				end
+				finish.apply(tank, "Stock", preview)
+				assert(
+					barrel.Color == white and barrel.Material == r.Enum.Material.Metal,
+					"stock must restore the barrel"
+				)
+				tank:Destroy()
+			end
+		end
+	)
 	test(
 		"only live tanks emit ribbons and returning to stock releases both pairs of anchors",
 		function()

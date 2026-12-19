@@ -132,7 +132,9 @@ on the results screen.
 | Flag  | No Flag, Checkered   | High Tide 75, Nightfall 200, Gold Rush 350                          |
 
 Earn your first **Service Star** with Prism at 500 lifetime points, then one
-more every 250 points. The Garage shows the distance to your next star and
+more every 250 points. Unlock **Honor Guard** paint at 750 points, the
+**Gold Dust** trail at 1,000 and the **Four Stars** flag at 1,250.
+The Garage shows the distance to your next star and
 the Points leaderboard displays your star count. Reach the round podium
 to show your stars beside your portrait. Existing points count too.
 
@@ -186,7 +188,7 @@ enabled. A separate production experience will have its own data store.
 | Shift + wheel        | Zoom                                      |
 | P                    | Open the battle menu |
 | T                    | Pick another tank (applies next life)     |
-| Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo |
+| Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo, Y battle menu |
 | Touch                | Push DRIVE to move. Tap FIRE to shoot or hold to keep firing. In Classic, drag FIRE to aim and release to shoot, or tap the field to aim and fire directly. In Cockpit, push either stick sideways to turn. Drag FIRE to turn while shooting. |
 
 Adjust volume in the Roblox menu. In the game settings, leave **Effects Quality** on

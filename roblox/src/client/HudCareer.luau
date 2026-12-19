@@ -4,6 +4,7 @@ local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Career = require(Shared.Career)
+local TankFinish = require(Shared.TankFinish)
 local Net = require(Shared.Net)
 local Sounds = require(script.Parent.Sounds)
 local K = require(script.Parent.HudKit)
@@ -47,8 +48,12 @@ end
 -- Twin speed streaks echo the trail a player sees behind the tracks.
 local function swatch(parent: Instance, x: number, y: number, width: number, item: Career.Finish)
 	local colors = { { 0, hex(item.to) }, { 1, hex(item.from) } }
-	if item.id == "Prism" then
-		table.insert(colors, 2, { 0.5, K.GOLD })
+	if item.id == "Prism" or item.id == "Aurora" or item.id == "Dust" then
+		table.insert(
+			colors,
+			2,
+			{ 0.55, TankFinish.midpoint(item.id, hex(item.from), hex(item.to)) }
+		)
 	end
 	for i = 0, 1 do
 		local offset = i * width * 0.13
@@ -107,22 +112,24 @@ function HudCareer.collection(
 	actionsBottom: number,
 	w: number,
 	vehicle: () -> string,
-	team: number
+	team: number,
+	left: number?
 )
+	local x = left or 0
 	local compact = w < 640
 	local y = actionsBottom + ROW_GAP
 	local gap = if compact then 12 else 18
 	local width = (w - 2 * gap) / 3
-	local entry = UI.action(root, "GARAGE", 0, y, width, ENTRY_HEIGHT, false, function()
+	local entry = UI.action(root, "GARAGE", x, y, width, ENTRY_HEIGHT, false, function()
 		Garage.open(root, vehicle(), team)
 	end)
 	local title = entry:FindFirstChildOfClass("TextLabel") :: TextLabel
 	K.setTextSize(title, if compact then 17 else 21)
-	Goals.button(root, width + gap, y, width, ENTRY_HEIGHT)
+	Goals.button(root, x + width + gap, y, width, ENTRY_HEIGHT)
 	local leaders = UI.action(
 		root,
 		"LEADERBOARDS",
-		2 * (width + gap),
+		x + 2 * (width + gap),
 		y,
 		width,
 		ENTRY_HEIGHT,
@@ -136,12 +143,21 @@ function HudCareer.collection(
 		if compact then 17 else 21
 	)
 	local line = y + ENTRY_HEIGHT + 12
-	local amount = UI.text(root, "", 0, line, 102, 30, 18, K.GOLD, true)
-	local goal =
-		UI.text(root, "", w - 214, line, 214, 30, if compact then 16 else 18, K.TEXT_LABEL, true)
+	local amount = UI.text(root, "", x, line, 102, 30, 18, K.GOLD, true)
+	local goal = UI.text(
+		root,
+		"",
+		x + w - 214,
+		line,
+		214,
+		30,
+		if compact then 16 else 18,
+		K.TEXT_LABEL,
+		true
+	)
 	goal.Name = "NextReward"
 	goal.TextXAlignment = Enum.TextXAlignment.Right
-	local fill = progress(root, 108, line + 10, w - 335)
+	local fill = progress(root, x + 108, line + 10, w - 335)
 	watch(root, function()
 		local points = player:GetAttribute("CareerPoints") or 0
 		local _, nextItem = Career.nextUnlock(points)
@@ -280,7 +296,10 @@ function HudCareer.result(
 		local oldStars, _, oldFraction = Career.serviceProgress(before)
 		local newStar = stars > oldStars
 		headline.Text = if unlocked
-			then label .. " UNLOCKED!"
+				and phone
+				and item.rarity == "Service"
+			then label .. "!"
+			elseif unlocked then label .. " UNLOCKED!"
 			elseif target then label .. "   /   " .. points .. " OF " .. item.cost
 			elseif newStar then `SERVICE STAR {stars}!`
 			else Career.serviceLabel(stars)
@@ -320,6 +339,14 @@ function HudCareer.result(
 				nextReward.Visible = true
 				nextReward.TextColor3 = K.GOLD_HOT
 				nextReward.Text = dailyHint
+			else
+				local category, service = Career.nextService(points)
+				if category and service then
+					nextReward.Visible = true
+					nextReward.TextColor3 = K.GOLD_HOT
+					nextReward.Text =
+						`STAR {stars + 1}   /   {string.upper(service.name)} {string.upper(category)}`
+				end
 			end
 		end
 		if points == previous then

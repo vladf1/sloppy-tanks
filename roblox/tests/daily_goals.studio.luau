@@ -57,7 +57,7 @@ local ok, reason = pcall(function()
 	career.result(report, 0, 0, 360, 25, "BATTLE", nil, nil, false, 625)
 	local hint = report.Career.RewardHint
 	task.wait()
-	assert(not hint.Visible)
+	assert(hint.Visible and hint.TextFits and string.find(hint.Text, "HONOR GUARD"), hint.Text)
 	player:SetAttribute("DailyDay", day)
 	task.wait()
 	assert(
@@ -74,6 +74,9 @@ local ok, reason = pcall(function()
 	player:SetAttribute("Daily3", goals[3].target)
 	task.wait()
 	assert(hint.Visible and string.find(hint.Text, "AURORA"), hint.Text)
+	player:SetAttribute("SoloTime", 180)
+	task.wait()
+	assert(hint.Visible and hint.TextFits and string.find(hint.Text, "HONOR GUARD"), hint.Text)
 	report:Destroy()
 
 	for _, size in

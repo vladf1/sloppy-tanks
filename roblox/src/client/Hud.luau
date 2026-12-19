@@ -33,6 +33,7 @@ local FirstPerson = require(script.Parent.FirstPerson)
 local HudCockpit = require(script.Parent.HudCockpit)
 local HudDamage = require(script.Parent.HudDamage)
 local HudFeed = require(script.Parent.HudFeed)
+local HudGamepad = require(script.Parent.HudGamepad)
 local HudKit = require(script.Parent.HudKit)
 local HudBattle = require(script.Parent.HudBattle)
 local HudMenus = require(script.Parent.HudMenus)
@@ -134,6 +135,7 @@ local waiting = nil
 local previewOpening = false
 local settingsOpen = false
 local wanted: string? = nil
+local suggestedMap = ""
 local diedAt: number? = nil
 local destroyedHull: Model? = nil
 local death: HudMenus.Death? = nil
@@ -188,6 +190,23 @@ local function ownTeam(own: Model?): number?
 	return nil
 end
 
+-- Several panels can change together. Select once, after the new buttons
+-- have been parented and any career panel has restored its own selection.
+local focusPending = false
+local usingPad = false
+local function focusMenu()
+	local active = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
+	if focusPending or not (usingPad or active) then
+		return
+	end
+	focusPending = true
+	task.defer(function()
+		focusPending = false
+		usingPad = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
+		HudGamepad.focus(gui, wanted or Config.VehicleOrder[1], suggestedMap, waiting ~= nil)
+	end)
+end
+
 local function choose(id: string)
 	wanted = id
 	command:FireServer({ kind = "vehicle", vehicle = id })
@@ -198,6 +217,7 @@ local function deploy(id: string, options: HudStart.Options?)
 		return
 	end
 	waiting = HudTransfer.show(id, options, solo ~= nil)
+	focusMenu()
 	if game.PlaceId == 0 and options then
 		while not ReplicatedStorage:GetAttribute("WorldReady") do
 			ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
@@ -237,6 +257,7 @@ local function closeSoloMenu()
 	if soloMenu then
 		soloMenu:Destroy()
 		soloMenu = nil
+		focusMenu()
 	end
 end
 
@@ -288,6 +309,7 @@ local function openSolo(map: string)
 		if restore then
 			restore(owner, 1)
 		end
+		focusMenu()
 	end
 	host:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutMenu)
 	layoutMenu()
@@ -338,6 +360,7 @@ local function deployment(status, result, plan)
 	if waiting then
 		local view = waiting
 		waiting = nil
+		focusMenu()
 		task.spawn(view.close)
 	end
 	if status == "error" then
@@ -622,6 +645,7 @@ local function updateRounds(match: Instance)
 		if raw and raw ~= lastVote then
 			lastVote = raw
 			local ballot = HttpService:JSONDecode(raw)
+			suggestedMap = ballot.suggested
 			if ballot.deadline and rounds:FindFirstChild("QuickPlay") then
 				settings.close()
 			end
@@ -902,12 +926,28 @@ function Hud.init()
 		end,
 	})
 
+	for _, screen in
+		{ layer.Settings, report.frame, battle.frame, gui.Garage, rounds, respawn.frame }
+	do
+		screen:GetPropertyChangedSignal("Visible"):Connect(focusMenu)
+	end
+	-- The first and second player share a phase, but the hangar becomes a ballot.
+	rounds.ChildAdded:Connect(focusMenu)
+	GuiService.MenuClosed:Connect(focusMenu)
+	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(focusMenu)
 	GuiService.MenuOpened:Connect(Hud.interrupt)
 	UserInputService.WindowFocusReleased:Connect(Hud.interrupt)
 	UserInputService.InputBegan:Connect(function(input, processed)
-		if not processed and input.KeyCode == Enum.KeyCode.T then
+		if processed then
+			return
+		end
+		local key = input.KeyCode
+		if key == Enum.KeyCode.T then
 			toggleGarage()
-		elseif not processed and input.KeyCode == Enum.KeyCode.P then
+		elseif
+			key == Enum.KeyCode.P
+			or (key == Enum.KeyCode.ButtonY and not GuiService.MenuIsOpen and not waiting)
+		then
 			toggleBattle()
 		end
 	end)

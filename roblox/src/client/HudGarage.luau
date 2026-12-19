@@ -6,6 +6,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local GuiService = game:GetService("GuiService")
 local Shared = ReplicatedStorage.Shared
 local Career = require(Shared.Career)
+local TankFinish = require(Shared.TankFinish)
 local Report = require(Shared.BattleReport)
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
@@ -33,20 +34,33 @@ local function swatch(box: Frame, slot: string, item: Career.Finish)
 		K.hgradient({ { 0, a }, { 1, b } }).Parent = box
 		K.rect(box, 18, 21, 28, 4, K.WHITE, 0.9, 2)
 	elseif slot == "Flag" then
+		box.BackgroundColor3 = K.INK_1
 		K.rect(box, 13, 7, 3, 32, K.WHITE)
-		K.rect(box, 16, 8, 34, 20, a)
-		if item.id == "Checkers" then
+		K.rect(box, 16, 8, 34, 20, b)
+		if item.id == "Royal" then
+			K.rect(box, 23, 18, 20, 6, a)
+			for i = 0, 2 do
+				local height = if i == 1 then 8 else 5
+				K.rect(box, 23 + i * 8, 18 - height, 4, height, a)
+			end
+		elseif item.id == "Comet" then
+			K.rect(box, 16, 16, 21, 3, a)
+			K.rect(box, 32, 13, 10, 10, a).Rotation = 45
+		elseif item.id == "Checkers" then
+			K.rect(box, 16, 8, 34, 20, a)
 			for i = 0, 2 do
 				K.rect(box, 16 + i * 11, 8 + i % 2 * 10, 11, 10, b)
 			end
 		else
-			K.rect(box, 16, 16, 34, 4, b)
+			K.rect(box, 31, 8, 4, 20, K.WHITE)
+			K.rect(box, 35, 8, 15, 20, a)
 		end
 	elseif slot == "Trail" then
 		box.BackgroundColor3 = K.INK_1
 		for i = 0, 1 do
 			local stripe = K.rect(box, 7 + 7 * i, 13 + 11 * i, 42, 6, K.WHITE, 1, 3)
-			K.hgradient({ { 0, b }, { 1, a } }).Parent = stripe
+			K.hgradient({ { 0, b }, { 0.55, TankFinish.midpoint(item.id, a, b) }, { 1, a } }).Parent =
+				stripe
 		end
 	elseif item.id == "Arctic" then
 		for i = 0, 2 do
@@ -81,6 +95,10 @@ function Garage.noteRewards(before: number, points: number, mastery: { string }?
 			if before < item.cost and item.cost <= points and rewards[item.id] == nil then
 				rewards[item.id] = true
 			end
+		end
+		local service = Career.service[slot]
+		if before < service.cost and service.cost <= points and rewards[service.id] == nil then
+			rewards[service.id] = true
 		end
 		local id = Career.mastery[slot].item.id
 		if mastery and table.find(mastery, slot) and rewards[id] == nil then
@@ -143,6 +161,8 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	UI.text(root, "GARAGE", 137, -3, w - 314, 65, if tall then 36 else 46, K.WHITE, true)
 	local pointsLabel = UI.text(root, "", w - 175, 5, 175, 48, 26, K.GOLD, true)
 	pointsLabel.TextXAlignment = Enum.TextXAlignment.Right
+	local starLabel = UI.text(root, "", w - 175, 43, 175, 22, 15, K.GOLD_HOT, true)
+	starLabel.TextXAlignment = Enum.TextXAlignment.Right
 	local stageW, stageH = if tall then w else 579, if tall then 310 else 408
 	local stage = K.rect(root, 0, 76, stageW, stageH, K.WHITE, 1, 17)
 	stage.Name = "Display"
@@ -244,10 +264,11 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		local fill = K.rect(track, 0, 0, 0, 8, K.GOLD, 1, 4)
 		return button, title, detail, fill, arrow
 	end
-	local nextButton, nextText, remaining, progress, nextArrow =
-		rewardCard("NextUnlock", 0, 0x142d4c)
+	local nextButton, nextText, remaining, progress = rewardCard("NextUnlock", 0, 0x142d4c)
 	local masteryButton, masteryTitle, objective, record =
 		rewardCard("Mastery", cardW + 12, 0x322451)
+	local serviceEdge = K.stroke(K.GOLD, 2)
+	serviceEdge.Parent = nextButton
 	local masteryEdge = K.stroke(K.GOLD, 2)
 	masteryEdge.Parent = masteryButton
 	local rows, tabs = {}, {}
@@ -261,6 +282,8 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		local category, target = Career.nextUnlock(player:GetAttribute("CareerPoints") or 0)
 		if category and target then
 			selectItem(category, target.id)
+		else
+			selectItem(slot, Career.service[slot].id)
 		end
 	end)
 	masteryButton.Activated:Connect(function()
@@ -381,17 +404,25 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 			paint(Career.catalog[slot][i], points)
 		end
 		local _, target = Career.nextUnlock(points)
-		nextArrow.Visible = target ~= nil
-		nextButton.Interactable = target ~= nil
-		nextButton.Selectable = target ~= nil
+		serviceEdge.Enabled = not target and selected == Career.service[slot].id
 		nextText.TextColor3 = if target then K.WHITE else K.GOLD
 		if target then
+			starLabel.Text = ""
 			nextText.Text = "NEXT   /   " .. string.upper(target.name)
-			remaining.Text = (target.cost - points) .. " points to go"
+			local needed = target.cost - points
+			remaining.Text = if needed == 1 then "1 point to go" else needed .. " points to go"
 			progress.Size = UDim2.fromScale(points / target.cost, 1)
 		else
 			local stars, needed, fraction = Career.serviceProgress(points)
-			nextText.Text = Career.serviceLabel(stars)
+			starLabel.Text = Career.serviceLabel(stars)
+			local service = Career.service[slot]
+			local required = Career.serviceProgress(service.cost)
+			local status = if equipped(slot) == service.id
+				then "EQUIPPED"
+				elseif unseen[slot][service.id] then "NEW"
+				elseif points >= service.cost then "OWNED"
+				else `STAR {required}`
+			nextText.Text = string.upper(service.name) .. " / " .. status
 			remaining.Text = if needed == 1
 				then "1 pt to next star"
 				else needed .. " pts to next star"
@@ -437,6 +468,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 			elseif viewing and not mastered then "BEST   /   " .. (if slot == "Trail"
 				then Report.duration(best) .. " OF " .. Report.duration(goal.target)
 				else best .. " OF " .. goal.target .. " KOs")
+			elseif missing == 1 then "LOCKED   /   1 MORE PT"
 			elseif missing > 0 then "LOCKED   /   " .. missing .. " MORE PTS"
 			else "EQUIP " .. string.upper(slot)
 		preview()

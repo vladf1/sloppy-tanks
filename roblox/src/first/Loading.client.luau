@@ -9,6 +9,24 @@ local LoadingView = require(script.Parent:WaitForChild("LoadingView"))
 local view = LoadingView.show("Loading")
 ReplicatedFirst:RemoveDefaultLoadingScreen()
 
+-- In legacy places the chat window can initialize after the game hides
+-- CoreGui and cover the hangar. Close it once when its client registers.
+if game:GetService("TextChatService").ChatVersion == Enum.ChatVersion.LegacyChatService then
+	task.spawn(function()
+		local gui = game:GetService("StarterGui")
+		local playerGui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui", 5)
+		if not playerGui or not playerGui:WaitForChild("Chat", 5) then
+			return
+		end
+		for _ = 1, 10 do
+			if pcall(gui.SetCore, gui, "ChatActive", false) then
+				return
+			end
+			task.wait(0.1)
+		end
+	end)
+end
+
 local loaded, ready = false, false
 while true do
 	local failure = storage:GetAttribute("BuildFailed")

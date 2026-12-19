@@ -221,7 +221,7 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 		Size = UDim2.new(1, 0, 0, 16),
 		TextSize = 13,
 		TextColor3 = HudKit.GOLD_HOT,
-		Text = "FIRST TO 100",
+		Text = "",
 		Parent = clock,
 	})
 
@@ -229,7 +229,8 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 	local function update(state: ScoreState)
 		local limit = math.max(1, state.limit)
 		local solo = state.solo == true
-		if shown.solo ~= solo or shown.limit ~= limit then
+		local newMode = shown.solo ~= solo or shown.limit ~= limit
+		if newMode then
 			shown.solo = solo
 			local width = if solo then SOLO_CLOCK_WIDTH else CLOCK_WIDTH
 			bar.Size = if solo
@@ -241,7 +242,12 @@ function HudScore.build(parent: Instance): (Frame, (ScoreState) -> ())
 			plates[1].name.Text = if solo then "KILLS" else "BLUE"
 			plates[1].track.Visible = not solo
 			plates[2].holder.Visible = not solo
-			objective.Text = if solo then "SURVIVE · ONE LIFE" else "FIRST TO " .. state.limit
+		end
+		if newMode or shown.overtime ~= state.overtime then
+			objective.Text = if solo
+				then "SURVIVE · ONE LIFE"
+				elseif state.overtime then "OVERTIME"
+				else `FIRST TO {limit} KOs`
 		end
 		for team, plate in plates do
 			local score = if solo then state.kills or 0 else state.scores[team] or 0
@@ -394,9 +400,29 @@ function HudScore.phone(parent: Instance): (Frame, (ScoreState) -> ())
 	end
 	local time = text(bar, 2, 22, 16, HudKit.WHITE)
 	local goal = text(bar, 24, 16, 10, HudKit.GOLD_HOT)
+	-- The phone HUD samples every frame, but the displayed clock and
+	-- scores usually stay unchanged for a second. Compare values, not tables.
+	local shownSolo, shownTeam, shownClock, shownOvertime, shownLimit
+	local shownBlue, shownRed
 	return bar,
 		function(state: ScoreState)
 			local solo = state.solo == true
+			local blue = if solo then state.kills or 0 else state.scores[1]
+			local red = if solo then 0 else state.scores[2]
+			if
+				shownSolo == solo
+				and shownTeam == state.yourTeam
+				and shownClock == state.clock
+				and shownOvertime == state.overtime
+				and shownLimit == state.limit
+				and shownBlue == blue
+				and shownRed == red
+			then
+				return
+			end
+			shownSolo, shownTeam, shownClock = solo, state.yourTeam, state.clock
+			shownOvertime, shownLimit = state.overtime, state.limit
+			shownBlue, shownRed = blue, red
 			bar.Size = UDim2.fromOffset(if solo then 120 else 168, 44)
 			plates[2].Visible = not solo
 			time.Position = UDim2.fromOffset(if solo then 24 else 0, 2)
@@ -407,13 +433,13 @@ function HudScore.phone(parent: Instance): (Frame, (ScoreState) -> ())
 				tags[side].Text = if solo then "KILLS" else "YOU"
 				tags[side].Visible = solo or yours
 				scores[side].Position = UDim2.fromOffset(0, if solo or yours then 0 else 8)
-				scores[side].Text = tostring(if solo then state.kills or 0 else state.scores[side])
+				scores[side].Text = tostring(if side == 1 then blue else red)
 			end
 			time.Text = if state.overtime then "OT" else state.clock
 			goal.Text = if solo
 				then "SURVIVE"
-				elseif state.overtime then "NEXT KILL"
-				else "TO " .. tostring(state.limit)
+				elseif state.overtime then "NEXT KO"
+				else tostring(state.limit) .. " KOs"
 		end
 end
 

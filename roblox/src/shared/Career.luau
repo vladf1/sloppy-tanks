@@ -176,6 +176,49 @@ Career.slots = { "Paint", "Trail", "Flag" }
 Career.fields =
 	{ Paint = "CareerPaint", Trail = "CareerFinish", Flag = "CareerFlag" } :: { [string]: string }
 
+-- After Prism, the Garage's Next card offers one Service Star reward per
+-- slot. Like the stars themselves, ownership follows lifetime points.
+local FIRST_STAR = Career.finishes[#Career.finishes].cost
+local STAR_STEP = 250
+Career.service = {
+	Paint = {
+		id = "Honor",
+		name = "Honor Guard",
+		rarity = "Service",
+		cost = FIRST_STAR + STAR_STEP,
+		from = 0xffcf54,
+		to = 0x10203b,
+	},
+	Trail = {
+		id = "Dust",
+		name = "Gold Dust",
+		rarity = "Service",
+		cost = FIRST_STAR + 2 * STAR_STEP,
+		from = 0xfff9dd,
+		to = 0xc48023,
+	},
+	Flag = {
+		id = "Stars",
+		name = "Four Stars",
+		rarity = "Service",
+		cost = FIRST_STAR + 3 * STAR_STEP,
+		from = 0xffcf54,
+		to = 0x10203b,
+	},
+} :: { [string]: Finish }
+
+function Career.nextService(points: number): (string?, Finish?)
+	if points >= FIRST_STAR then
+		for _, slot in Career.slots do
+			local item = Career.service[slot]
+			if points < item.cost then
+				return slot, item
+			end
+		end
+	end
+	return nil, nil
+end
+
 -- Mastery uses the same personal records the leaderboards display. A player
 -- who already reached a target owns the reward without a migration or claim.
 export type Challenge = {
@@ -278,6 +321,10 @@ function Career.item(slot: string, id: any, points: number, bests: Bests?): Fini
 				return item
 			end
 		end
+		local service = Career.service[slot]
+		if id == service.id and points >= service.cost then
+			return service
+		end
 		local challenge = Career.mastery[slot]
 		if
 			id == challenge.item.id
@@ -310,8 +357,6 @@ end
 
 -- Lifetime service is a display of existing points. Returning players already
 -- qualify, including on cached leaderboard rows, with no separate save or claim.
-local FIRST_STAR = Career.finishes[#Career.finishes].cost
-local STAR_STEP = 250
 function Career.serviceProgress(points: number): (number, number, number)
 	if points < FIRST_STAR then
 		return 0, FIRST_STAR - points, points / FIRST_STAR
@@ -332,7 +377,15 @@ function Career.resultRewards(
 	earned: number,
 	mastery: { string }?
 ): (string?, Finish?, string?)
-	local slot, target = Career.nextUnlock(math.max(0, points - earned))
+	local before = math.max(0, points - earned)
+	local slot, target = Career.nextUnlock(before)
+	-- Quiet veteran rounds still show the star count and its progress.
+	if not target then
+		local category, service = Career.nextService(before)
+		if service and points >= service.cost then
+			slot, target = category, service
+		end
+	end
 	local extras = {}
 	local current = target
 	while current and current.cost <= points do

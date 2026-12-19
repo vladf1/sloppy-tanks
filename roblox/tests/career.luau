@@ -18,6 +18,37 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(career.serviceLabel(1) == "1 SERVICE STAR")
 		assert(career.serviceLabel(2) == "2 SERVICE STARS")
 	end)
+	test("service gear follows existing star thresholds and unlocks just once", function()
+		assert(not career.nextService(499))
+		for index, slot in career.slots do
+			local points = 500 + 250 * index
+			local category, service = career.nextService(points - 1)
+			assert(category == slot and service == career.service[slot])
+			assert(not career.item(slot, service.id, points - 1))
+			assert(career.item(slot, service.id, points) == service)
+			assert(career.serviceProgress(service.cost) == index + 1)
+			local reward, item, extra = career.resultRewards(points + 5, 25, { "Flag" })
+			assert(reward == slot and item == service and extra == "Ember")
+			assert(not career.resultRewards(points - 1, 25))
+			assert(not career.resultRewards(points + 25, 25))
+		end
+		assert(not career.nextService(1250))
+		local gear = { Paint = { id = "Honor", changed = 1 }, Flag = { id = "Stars", changed = 1 } }
+		local locked = career.read({ points = 749, gear = gear, finish = "Dust" })
+		assert(
+			locked.finish == "Stock"
+				and locked.gear.Paint.id == "Stock"
+				and locked.gear.Flag.id == "Stock"
+		)
+		local profile =
+			career.read(career.merge({ points = 1250 }, "veteran", 0, "Dust", 1, false, gear))
+		assert(
+			profile.finish == "Dust"
+				and profile.gear.Paint.id == "Honor"
+				and profile.gear.Flag.id == "Stars"
+		)
+		assert(profile.points == 1250)
+	end)
 	test("one-tap rewards give priority to points and list all the new mastery items", function()
 		local slot, item, extra = career.resultRewards(55, 50, { "Paint", "Flag" })
 		assert(slot == "Trail" and item.id == "Solar" and extra == "Arctic Camo + Sky Ace + Ember")

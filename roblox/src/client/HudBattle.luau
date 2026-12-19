@@ -10,6 +10,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Catalog = require(Shared:WaitForChild("Catalog"))
@@ -81,6 +82,14 @@ local CONTROL_LINES = {
 	{ "Zoom", { "Shift", "Wheel" }, "" },
 	{ "Change tank", { "T" }, "team only" },
 	{ "Battle menu", { "P" }, "" },
+}
+local GAMEPAD_LINES = {
+	{ "Drive", { "Left stick" }, "" },
+	{ "Aim / turn", { "Right stick" }, "" },
+	{ "Fire", { "R2" }, "hold" },
+	{ "Drop mine", { "L2" }, "" },
+	{ "Ammo", { "L1", "R1" }, "" },
+	{ "Battle menu", { "Y" }, "" },
 }
 local TOUCH_LINES = {
 	{ "Drive", { "Left stick" }, "" },
@@ -526,14 +535,18 @@ end
 
 -- The controls card (`controls_card`, two columns): each action, its keys and a note
 -- over a faint hairline, then the TIP chip and its line. Measures the keys, so it yields.
-local function controlsCard(parent: Instance, origin: Vector2, width: number, touch: boolean)
+local function controlsCard(
+	parent: Instance,
+	origin: Vector2,
+	width: number,
+	lines: typeof(CONTROL_LINES)
+)
 	local narrow = width < PHONE_WIDTH
 	local columns = if narrow then 1 else 2
-	local line = if narrow then (if touch then 26 else 20) else 40
+	local line = if narrow then (if #lines <= 6 then 26 else 20) else 40
 	local padX, padY = 18, 10
 	local gap = 26
 	local columnWidth = (width - 2 * padX - gap * (columns - 1)) / columns
-	local lines = if touch then TOUCH_LINES else CONTROL_LINES
 	local rows = math.ceil(#lines / columns)
 	local height = padY + rows * line + 12 + 23 + 12
 	local well = HudKit.rect(parent, origin.X, origin.Y, width, height, hex(0x050d1c), 0.8, 12)
@@ -852,15 +865,18 @@ local function buildSheet(
 	local cells = factGrid(battlePane, Vector2.new(side, factsTop), width, 6)
 	-- Settings can switch the controls on a hybrid device after the sheet
 	-- was built, so choose its card each time the sheet opens.
-	local touchCard: boolean? = nil
+	local shownControls: typeof(CONTROL_LINES)? = nil
 	local function showControls()
-		local touch = Controls.touchEnabled()
-		if not hasTabs or touch == touchCard then
+		local lines = if UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
+			then GAMEPAD_LINES
+			elseif Controls.touchEnabled() then TOUCH_LINES
+			else CONTROL_LINES
+		if not hasTabs or lines == shownControls then
 			return
 		end
-		touchCard = touch
+		shownControls = lines
 		controlsPane:ClearAllChildren()
-		task.spawn(controlsCard, controlsPane, Vector2.new(side, paneTop), width, touch)
+		task.spawn(controlsCard, controlsPane, Vector2.new(side, paneTop), width, lines)
 	end
 	if hasTabs then
 		local chooseTab: (number) -> () = function(_index: number) end

@@ -45,29 +45,52 @@ local function check(canvas, button, size)
 	assert(top.X >= 0 and top.X + canvas.AbsoluteSize.X <= size.X, `horizontal clipping at {size}`)
 end
 
-local function checkTanks(full, selected)
-	local prior
+local function checkBallot(full, selected, size)
+	check(full, full["LET’S GO!"], size)
+	local buttons = {}
+	for _, button in full:GetChildren() do
+		if button:IsA("TextLabel") and button.Visible then
+			assert(button.TextFits, `clipped ballot label {button.Text} at {size}`)
+		elseif button:IsA("TextButton") and button.Visible then
+			local pos, extent = button.AbsolutePosition, button.AbsoluteSize
+			assert(
+				extent.Y >= 43.5 and extent.X >= 43.5,
+				`small {button.Name} at {size} ({extent})`
+			)
+			local offset = pos - full.AbsolutePosition
+			assert(
+				offset.X >= -1
+					and offset.Y >= -1
+					and offset.X + extent.X <= full.AbsoluteSize.X + 1
+					and offset.Y + extent.Y <= full.AbsoluteSize.Y + 1,
+				`ballot {button.Name} outside canvas at {size}`
+			)
+			for _, other in buttons do
+				local delta = pos - other.AbsolutePosition
+				assert(
+					delta.Y >= other.AbsoluteSize.Y + 6
+						or delta.X >= other.AbsoluteSize.X + 6
+						or -delta.Y >= extent.Y + 6
+						or -delta.X >= extent.X + 6,
+					`ballot {button.Name} crowded by {other.Name} at {size}`
+				)
+			end
+			for _, label in button:GetChildren() do
+				if label:IsA("TextLabel") and label.Visible then
+					assert(label.TextFits, `clipped ballot button {label.Text} at {size}`)
+				end
+			end
+			table.insert(buttons, button)
+		end
+	end
 	for _, id in Config.VehicleOrder do
 		local button = full[id]
 		assert(button.Title.Text == Config.Vehicles[id].name, "wrong tank name")
 		assert((button.UIStroke.Color == gold) == (id == selected), "wrong tank highlighted")
-		for _, label in button:GetChildren() do
-			if label:IsA("TextLabel") then
-				assert(label.TextFits, "tank text clipped " .. label.Text)
-			end
-		end
-		assert(
-			button.AbsolutePosition.Y
-				> full.Cockpit.AbsolutePosition.Y + full.Cockpit.AbsoluteSize.Y
-		)
 		assert(
 			button.AbsolutePosition.Y + button.AbsoluteSize.Y
 				< full["SOLO ASSAULT"].AbsolutePosition.Y
 		)
-		if prior then
-			assert(prior.AbsolutePosition.X + prior.AbsoluteSize.X < button.AbsolutePosition.X)
-		end
-		prior = button
 	end
 end
 
@@ -172,13 +195,21 @@ local function checkOpening(size, solo)
 	local full = viewport.RoundVote
 	assert(not start.Parent and not full["LET’S GO!"].Visible, "still offering solo start")
 	assert(full:GetAttribute("Countdown") == "0:11", "shared timer missing")
-	checkTanks(full, "Balanced")
-	check(full, full["LET’S GO!"], size)
+	checkBallot(full, "Balanced", size)
 	for _, group in { ballot.maps, Vote.VIEWS, Config.VehicleOrder } do
 		for _, id in group do
 			assert(full[id].Interactable and full[id].Selectable, "open vote disabled " .. id)
 		end
 	end
+	-- A public vote selects only the option the player picked.
+	Vote.cast(ballot, player.UserId, { id = ballot.id, map = "Harbor" }, 5)
+	screen.update(ballot)
+	assert(full.Harbor.UIStroke.Color == gold and full.Classic.UIStroke.Color ~= gold)
+	Vote.cast(ballot, player.UserId, { id = ballot.id, view = "Cockpit" }, 6)
+	screen.update(ballot)
+	task.wait()
+	assert(full.Harbor.UIStroke.Color == gold and full.Cockpit.UIStroke.Color == gold)
+	checkBallot(full, "Balanced", size)
 	local storage = game.ReplicatedStorage
 	local ready = storage:GetAttribute("WorldReady")
 	storage:SetAttribute("WorldReady", false)
@@ -235,7 +266,8 @@ local function checkOpening(size, solo)
 			{ deploy = function() end, settings = function() end, onTeam = function() end }
 		)
 		task.wait()
-		checkTanks(viewport.RoundVote, "Heavy")
+		assert(viewport.RoundVote["LET’S GO!"].Visible, "missing lone rematch start")
+		checkBallot(viewport.RoundVote, "Heavy", size)
 		viewport.RoundVote:Destroy()
 	end
 	return bounds

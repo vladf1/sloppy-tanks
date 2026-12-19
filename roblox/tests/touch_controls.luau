@@ -103,6 +103,63 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		})()
 	end
 	local controls = loadClient("Controls", { FirstPerson = seat, AimGuide = guide })
+	test("gamepad focus follows visible menus and releases the stick to the tank", function()
+		local pad = loadClient("HudGamepad", {})
+		local gui = r.Instance.new("ScreenGui")
+		local function make(parent, name, class)
+			local item = r.Instance.new(class or "Frame")
+			item.Name = name
+			item.Parent = parent
+			return item
+		end
+		local layer = make(gui, "Layer")
+		local garage = make(gui, "Garage")
+		local rounds = make(gui, "Intermission")
+		local settings = make(layer, "Settings")
+		local sheet = make(layer, "BattleSheet")
+		local report = make(layer, "Report")
+		local respawn = make(layer, "Respawn")
+		for _, frame in { garage, settings, report, sheet, respawn } do
+			frame.Visible = false
+		end
+		local service = services.GuiService
+		local function focus()
+			pad.focus(gui, "Heavy", "Village", false)
+			return service.SelectedObject
+		end
+		local page = make(rounds, "QuickPlay")
+		local play = make(page, "PLAY", "TextButton")
+		for _, device in { enum.PreferredInput.KeyboardAndMouse, enum.PreferredInput.Touch } do
+			input.PreferredInput = device
+			assert(focus() == nil, "auto-selected without a controller")
+		end
+		input.PreferredInput = enum.PreferredInput.Gamepad
+		assert(focus() == play, "opening controller selection")
+		service.SelectedObject = nil
+		page:Destroy()
+		local ballot = make(rounds, "RoundVote")
+		local map = make(ballot, "Village", "TextButton")
+		assert(focus() == map, "second player opened the ballot")
+		local view = make(ballot, "Classic", "TextButton")
+		service.SelectedObject = view
+		assert(focus() == view, "vote update moved the selection")
+		rounds.Visible = false
+		assert(focus() == nil, "left the HUD selected in battle")
+		local resume = make(sheet, "BackToBattle", "TextButton")
+		sheet.Visible = true
+		assert(focus() == resume and sheet.SelectionGroup, "battle menu")
+		sheet.Visible = false
+		local choice = make(make(respawn, "Heavy"), "TextButton", "TextButton")
+		respawn.Visible = true
+		assert(focus() == choice, "respawn missed the queued tank")
+		input.PreferredInput = enum.PreferredInput.KeyboardAndMouse
+		assert(focus() == nil, "selection survived switching to mouse")
+		service.SelectedObject = r.Instance.new("TextButton")
+		assert(focus() ~= nil, "cleared another GUI's focus")
+		service.SelectedObject = nil
+		input.PreferredInput = enum.PreferredInput.Gamepad
+		gui:Destroy()
+	end)
 	local camera = {
 		ViewportSize = layout.size,
 		CFrame = r.CFrame.lookAt(v3(0, 100, 75), v3(0, shared("Config").Camera.aimPlaneHeight, 0)),

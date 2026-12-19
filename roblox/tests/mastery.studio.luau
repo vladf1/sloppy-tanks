@@ -24,7 +24,7 @@ local ok, problem = pcall(function()
 			garage.open(owner, "Balanced", 1, { Slot = slot, Item = goal.item.id })
 			task.wait()
 			local root = holder.CustomGarage.Showroom
-			assert(not root.NextUnlock.Interactable and not root.NextUnlock.Preview.Visible)
+			assert(root.NextUnlock.Interactable and root.NextUnlock.Preview.Visible)
 			assert(not root.EQUIP.Interactable and root.Mastery.UIStroke.Enabled)
 			for _, label in root:GetDescendants() do
 				if label:IsA("TextLabel") and label.Visible then
@@ -45,4 +45,4 @@ for _, goal in career.mastery do
 	player:SetAttribute(goal.field, attributes[goal.field])
 end
 assert(ok, tostring(problem))
-return "All mastery cards fit, unlock on record updates and retire the completed points button"
+return "All mastery cards fit and unlock on record updates beside Service Star previews"

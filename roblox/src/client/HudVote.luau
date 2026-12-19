@@ -22,9 +22,9 @@ local me = Players.LocalPlayer.UserId
 local GAP = 18
 local FACE = 28
 
-local function section(root: Frame, y: number, width: number, label: string)
-	UI.text(root, label, 0, y, 180, 28, 18, K.TEXT_LABEL, true)
-	K.rect(root, 166, y + 14, width - 166, 2, K.PLATE_EDGE, 0.24)
+local function section(root: Frame, x: number, y: number, width: number, label: string)
+	UI.text(root, label, x, y, 180, 28, 18, K.TEXT_LABEL, true)
+	K.rect(root, x + 166, y + 14, width - 166, 2, K.PLATE_EDGE, 0.24)
 end
 
 -- Keep each button alive as votes move, including a gamepad's selection.
@@ -36,6 +36,7 @@ local function card(
 	w: number,
 	h: number,
 	view: boolean,
+	compact: boolean,
 	vote: () -> ()
 )
 	local rim = K.stroke(K.PLATE_EDGE, 2, 0.68)
@@ -48,18 +49,24 @@ local function card(
 		AutoButtonColor = false,
 		Parent = root,
 	}, { K.corner(12), rim })
-	local inset = if view then math.floor(w * 0.46) else 0
+	-- Keep the camera photos beside their names and the map photos above.
+	-- Reserve the bottom of each card for the voters and count.
+	local inset = if view then math.floor(w * (if compact then 0.4 else 0.46)) else 0
 	local labelX = inset + 14
-	local labelY = if view then 13 else h - 76
-	UI.photo(button, id, if view then inset else w, if view then h else labelY - 6)
+	local labelY = if view then (if compact then 2 else 13) elseif compact then h - 64 else h - 76
+	if view then
+		UI.photo(button, id, inset, h)
+	else
+		UI.photo(button, id, w, if compact then labelY + 4 else labelY - 6)
+	end
 	local title = UI.text(
 		button,
 		if view then string.upper(id) else string.upper(Layout.maps[id].name),
 		labelX,
 		labelY,
 		w - labelX - 6,
-		36,
-		if w < 190 then 18 else 24,
+		if compact then 32 else 36,
+		if w < 190 then (if compact then 15 else 18) elseif compact then 21 else 24,
 		K.WHITE,
 		true
 	)
@@ -68,19 +75,20 @@ local function card(
 			button,
 			if id == "Classic" then "Top-down" else "First-person",
 			labelX,
-			labelY + 36,
+			labelY + (if compact then 30 else 36),
 			w - labelX - 8,
 			22,
 			17,
 			K.TEXT_DIM
 		)
 	end
-	local check = K.rect(button, 9, 9, 32, 32, K.GOLD, 1, 16)
+	local check = K.rect(button, 9, if compact and not view then 2 else 9, 32, 32, K.GOLD, 1, 16)
 	K.stroke(K.INK_1, 2, 0.35).Parent = check
 	K.line(check, Vector2.new(8, 16), Vector2.new(14, 22), K.INK_1, 1, 4)
 	K.line(check, Vector2.new(14, 22), Vector2.new(24, 10), K.INK_1, 1, 4)
-	local faces = K.rect(button, labelX, h - 38, w - labelX - 6, FACE, K.BLACK, 0)
-	local count = UI.text(button, "", w - 52, h - 39, 48, 30, 19, K.TEXT_DIM, true, true)
+	local faceY = h - (if compact then 33 else 38)
+	local faces = K.rect(button, labelX, faceY, w - labelX - 6, FACE, K.BLACK, 0)
+	local count = UI.text(button, "", w - 52, faceY - 1, 48, 30, 19, K.TEXT_DIM, true, true)
 	local selected = false
 	local hovered = false
 	local function paint()
@@ -204,6 +212,7 @@ end
 
 local function tankRow(
 	root: Frame,
+	left: number,
 	y: number,
 	w: number,
 	h: number,
@@ -211,9 +220,13 @@ local function tankRow(
 	choose: (string) -> boolean
 )
 	local gap = 12
-	local inset = if w < 600 then 108 else 166
+	local inset = if left > 0 then 0 elseif w < 600 then 108 else 166
 	local width = (w - inset - gap * (#Config.VehicleOrder - 1)) / #Config.VehicleOrder
-	UI.text(root, "YOUR TANK", 0, y, inset, h, 18, K.TEXT_LABEL, true)
+	if left > 0 then
+		section(root, left, 78, w, "YOUR TANK")
+	else
+		UI.text(root, "YOUR TANK", 0, y, inset, h, 18, K.TEXT_LABEL, true)
+	end
 	local buttons = {}
 	local function paint()
 		for id, button in buttons do
@@ -225,7 +238,7 @@ local function tankRow(
 		end
 	end
 	for i, id in Config.VehicleOrder do
-		local x = inset + (width + gap) * (i - 1)
+		local x = left + inset + (width + gap) * (i - 1)
 		local button = Hangar.button(root, id, x, y, width, h, function()
 			if id ~= selected and choose(id) then
 				selected = id
@@ -261,29 +274,45 @@ local function buildBallot(
 	onTeam: (string) -> ()
 )
 	local n = #ballot.maps
-	local w = if tall then 522 else 1010
-	local cols = if tall then math.min(2, n) else n
+	-- At 568×320 the desktop stack leaves only 18 points for Launch.
+	-- Put the personal choices beside the shared vote in short landscapes.
+	-- Both phone canvases fit two rows of maps, even with extra levels.
+	local split = not tall and (parent.AbsoluteSize.Y < 660 or parent.AbsoluteSize.X < 730)
+	local compact = tall or split
+	local w = if tall then 522 elseif split then 998 else 1010
+	local column = if split then (w - GAP) / 2 else w
+	local actionX = w - column
+	local cols = if compact then math.min(n, math.max(2, math.ceil(n / 2))) else n
 	local rows = math.ceil(n / cols)
-	local h = if rows == 3 then 145 elseif tall then 154 else 196
-	local cardWidth = (w - GAP * (cols - 1)) / cols
-	local viewY = 120 + rows * (h + GAP)
-	local viewWidth = if tall then w else (w - GAP) / 2
-	local viewHeight = 124
-	local tankY = viewY + 42 + viewHeight + (if tall then viewHeight + GAP else 0) + GAP
-	local tankHeight = 76
-	local footer = tankY + tankHeight + GAP
-	local actionsBottom = footer + 64
-	local root = UI.canvas(parent, "RoundVote", w, actionsBottom + HudCareer.HEIGHT)
-	HudCareer.collection(root, actionsBottom, w, function()
+	local mapY = if split then 110 else 120
+	local h = if split then 92 elseif tall then 120 else 196
+	local cardWidth = (column - GAP * (cols - 1)) / cols
+	local viewY = mapY + rows * (h + GAP) - (if split then 8 else 0)
+	local viewTop = viewY + (if split then 36 else 42)
+	local viewWidth = (column - GAP) / 2
+	local viewHeight = if split then 90 elseif tall then 94 else 124
+	local tankY = if split then mapY else viewTop + viewHeight + GAP
+	local tankHeight = if compact then 82 else 76
+	local footer = tankY + tankHeight + (if split then 12 else GAP)
+	local actionHeight = if compact then 82 else 64
+	local actionsBottom = footer + actionHeight
+	local root = UI.canvas(
+		parent,
+		"RoundVote",
+		w,
+		actionsBottom + HudCareer.HEIGHT,
+		if split then 10 else nil
+	)
+	HudCareer.collection(root, actionsBottom, column, function()
 		return vehicle
-	end, team)
-	local heading = UI.text(root, "", 0, 0, w - 120, 65, if tall then 35 else 48, K.WHITE, true)
+	end, team, actionX)
+	local heading = UI.text(root, "", 0, 0, w - 120, 65, if tall then 28 else 48, K.WHITE, true)
 	local timer = UI.text(root, "", w - 114, 0, 114, 65, 37, K.GOLD, true, true)
 	heading.Name = "BallotHeading"
 	local track = K.rect(root, 0, 69, w, 5, K.PLATE_EDGE, 0.2, 3)
 	local bar = K.rect(track, 0, 0, w, 5, K.GOLD, 1, 3)
-	section(root, 83, w, "01    MAP")
-	section(root, viewY, w, "02    CAMERA")
+	section(root, 0, if split then 78 else 83, column, "01    MAP")
+	section(root, 0, viewY, column, "02    CAMERA")
 	local mineMap, mineView = ballot.suggested, "Classic"
 	-- Rebuilding after a device rotation must preserve the choices sent by Ready.
 	for _, voter in ballot.voters do
@@ -292,7 +321,7 @@ local function buildBallot(
 		end
 	end
 	local closed = false
-	tankRow(root, tankY, w, tankHeight, vehicle, function(id)
+	tankRow(root, actionX, tankY, column, tankHeight, vehicle, function(id)
 		if closed or not HudVote.send(ballot, nil, nil, false, id) then
 			return false
 		end
@@ -304,15 +333,17 @@ local function buildBallot(
 	local mapCards, viewCards = {}, {}
 	for i, id in ballot.maps do
 		local row = math.floor((i - 1) / cols)
-		local offset = if row == rows - 1 and n % cols == 1 then (cardWidth + GAP) / 2 else 0
+		local remaining = math.min(cols, n - row * cols)
+		local offset = (cols - remaining) * (cardWidth + GAP) / 2
 		mapCards[id] = card(
 			root,
 			id,
 			offset + ((i - 1) % cols) * (cardWidth + GAP),
-			120 + row * (h + GAP),
+			mapY + row * (h + GAP),
 			cardWidth,
 			h,
 			false,
+			compact,
 			function()
 				mineMap = id
 				HudVote.send(ballot, id, nil)
@@ -323,28 +354,29 @@ local function buildBallot(
 		viewCards[id] = card(
 			root,
 			id,
-			if tall then 0 else (i - 1) * (viewWidth + GAP),
-			viewY + 42 + (if tall then (i - 1) * (viewHeight + GAP) else 0),
+			(i - 1) * (viewWidth + GAP),
+			viewTop,
 			viewWidth,
 			viewHeight,
 			true,
+			compact,
 			function()
 				mineView = id
 				HudVote.send(ballot, nil, id)
 			end
 		)
 	end
-	local secondary = if tall then 185 else 240
-	UI.action(root, "SOLO ASSAULT", 0, footer, secondary, 64, false, function()
+	local secondary = if compact then 185 else 240
+	UI.action(root, "SOLO ASSAULT", actionX, footer, secondary, actionHeight, false, function()
 		openSolo(mineMap)
 	end)
 	local start = UI.action(
 		root,
 		"LET’S GO!",
-		secondary + GAP,
+		actionX + secondary + GAP,
 		footer,
-		w - secondary - GAP,
-		64,
+		column - secondary - GAP,
+		actionHeight,
 		true,
 		function()
 			HudVote.send(ballot, mineMap, mineView, true)
@@ -353,11 +385,11 @@ local function buildBallot(
 	local hint = UI.text(
 		root,
 		"Votes are live",
-		secondary + GAP,
+		actionX + secondary + GAP,
 		footer,
-		w - secondary - GAP,
-		64,
-		if tall then 17 else 21,
+		column - secondary - GAP,
+		actionHeight,
+		if compact then 17 else 21,
 		K.TEXT_DIM,
 		false,
 		true

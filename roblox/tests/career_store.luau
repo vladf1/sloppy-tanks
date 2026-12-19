@@ -239,7 +239,11 @@ return function(test, shared, root)
 
 			data = { points = 730 }
 			local expert = player()
+			local priorWrites = attempts
 			added(expert)
+			career.equip(expert, "Honor", "Paint")
+			career.equip(expert, "Dust", "Trail")
+			career.equip(expert, "Stars", "Flag")
 			career.equip(expert, "Ace", "Paint")
 			career.equip(expert, "Ember", "Flag")
 			career.equip(expert, "Aurora", "Trail")
@@ -247,6 +251,7 @@ return function(test, shared, root)
 				expert.CareerPaint == "Stock"
 					and expert.CareerFlag == "Stock"
 					and expert.CareerFinish == "Stock"
+					and #pending == 0
 			)
 			local _, _, rewards, postPoints =
 				career.award(expert, 25, "Team", { bestLife = 5, kills = 12 }, 3)
@@ -255,6 +260,12 @@ return function(test, shared, root)
 					and shared("Career").serviceProgress(postPoints) == 2
 			)
 			assert(table.concat(rewards, ",") == "Paint,Flag")
+			-- The round and one-tap equip share the ordinary save. The star
+			-- doesn't need a separate write or automatically change the paint.
+			assert(expert.CareerPaint == "Stock")
+			career.equip(expert, "Honor", "Paint")
+			runDelayed()
+			assert(attempts == priorWrites + 1 and data.gear.Paint.id == "Honor")
 			local _, _, twice = career.award(expert, 25, "Team", { bestLife = 6, kills = 14 }, 3)
 			assert(not twice)
 			local _, _, early =

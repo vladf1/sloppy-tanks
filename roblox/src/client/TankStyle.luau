@@ -75,7 +75,21 @@ function Style.apply(model: Model, paintId: string, flagId: string, preview: boo
 				paint.from,
 				lava
 			)
-			if paint.id == "Ace" then
+			if paint.id == "Honor" then
+				-- Two forward-facing chevrons on each guard, clear of the turret.
+				for _, z in { -0.26, 0.26 } do
+					for _, arm in { -1, 1 } do
+						panel(
+							"Chevron",
+							Vector3.new(width * 0.47, 0.06, width * 0.20),
+							CFrame.new(x + arm * width * 0.19, y + 0.09, d * z)
+								* CFrame.Angles(0, -arm * 0.55, 0),
+							paint.from
+						)
+					end
+				end
+				continue
+			elseif paint.id == "Ace" then
 				-- Mirror the gold service diamond between two pairs of swept
 				-- turquoise flashes. The turret remains entirely team-painted.
 				local edge = width * 0.60
@@ -171,6 +185,19 @@ function Style.apply(model: Model, paintId: string, flagId: string, preview: boo
 					cloth(at(row % 2 + 0.5, row + 0.5), 1, 1, flag.from, true)
 				end
 				root = at(2, 0) * CFrame.Angles(0, math.rad(30), 0)
+			end
+		elseif flag.id == "Stars" then
+			cloth(at(2.5, 1.5), 5, 3, flag.to)
+			for _, col in { 1.65, 3.35 } do
+				for _, row in { 0.85, 2.15 } do
+					cloth(
+						at(col, row) * CFrame.Angles(0, 0, math.pi / 4),
+						0.76,
+						0.76,
+						flag.from,
+						true
+					)
+				end
 			end
 		elseif flag.id == "Royal" then
 			cloth(at(2.5, 1.5), 5, 3, flag.to)
