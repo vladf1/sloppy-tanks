@@ -12,6 +12,7 @@ local Report = require(Shared.BattleReport)
 local Plan = require(Shared.DeploymentPlan)
 local Vote = require(Shared.RoundVote)
 local Art = require(script.Parent.HudArt)
+local Sounds = require(script.Parent.Sounds)
 local Hangar = require(script.Parent.HangarArt)
 local Parts = require(script.Parent.HudSetupParts)
 local Garage = require(script.Parent.HudGarage)
@@ -196,8 +197,7 @@ function HudStart.build(
 			id,
 			player:GetAttribute("CareerPaint") or "Stock",
 			player:GetAttribute("CareerFlag") or "Stock",
-			player:GetAttribute("CareerFinish") or "Stock",
-			false
+			player:GetAttribute("CareerFinish") or "Stock"
 		)
 		ready()
 	end
@@ -213,6 +213,7 @@ function HudStart.build(
 				local order = Config.VehicleOrder
 				local index = table.find(order, vehicle()) or 2
 				local id = order[(index - 1 + dir) % #order + 1]
+				Sounds.play("tankSelect")
 				if draft.solo then
 					draft.soloTank = id
 				else
@@ -380,6 +381,7 @@ function HudStart.build(
 	end)
 	local launch = UI.action(root, "PLAY", x, h - launchH, width, launchH, true, function()
 		if draft.solo then
+			Sounds.play("deploy")
 			actions.deploy(draft.soloTank, table.clone(draft.options))
 		else
 			play()

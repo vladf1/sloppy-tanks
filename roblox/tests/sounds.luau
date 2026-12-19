@@ -37,6 +37,44 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		end
 	end)
 
+	test("ricochets ring independently of the launch, hit tick and shell stop", function()
+		local last = {}
+		local muzzle = planner.shot("Ricochet")
+		assert(planner.plan(last, 0, muzzle, origin, right))
+		local gain, pan = planner.plan(last, 10, "bounce", right * 20 * M, right)
+		assert(planner.cues.bounce.sample == muzzle and planner.cues.bounce.pitch > 1)
+		assert(gain == 0.07 and pan == 0.8)
+		assert(planner.plan(last, 10, muzzle, origin, right) == nil)
+		assert(planner.plan(last, 10, "hit", origin, right))
+		assert(planner.plan(last, 10, "impact", origin, right))
+		assert(planner.plan(last, 35, muzzle, origin, right), "bounce delayed the next shot")
+	end)
+
+	test("Spread impacts share one thump without suppressing other weapons", function()
+		local last = {}
+		local function pellet(ms: number)
+			return planner.plan(last, ms, "spreadHit", origin, right)
+		end
+		assert(planner.plan(last, 0, "spreadHit", right * 39 * M, right) == nil)
+		assert(pellet(0) == 0.21)
+		assert(pellet(0) == nil and pellet(17) == nil)
+		assert(planner.plan(last, 17, "pierce", origin, right))
+		assert(planner.plan(last, 17, "impact", origin, right))
+		assert(pellet(30), "a later impact still plays")
+	end)
+
+	test("menu and result cues share uploaded clips without stealing battle timers", function()
+		local samples = shared("AudioAssets")
+		for name, cue in planner.cues do
+			assert(samples[cue.sample] and cue.pitch > 0 and cue.gain > 0, name)
+		end
+		local last = {}
+		assert(planner.plan(last, 0, "deploy", origin, right))
+		assert(planner.plan(last, 100, "deploy", origin, right) == nil, "double tap")
+		assert(planner.plan(last, 100, "promotion", origin, right))
+		assert(planner.cues.victory.pitch == 2 * planner.cues.victoryBass.pitch)
+	end)
+
 	test("hit, laser, blast and cover have independent limits while impacts stack", function()
 		local last = {}
 		local function play(ms: number, name: string)

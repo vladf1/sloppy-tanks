@@ -1,6 +1,64 @@
 --!strict
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local career = shared("Career")
+	test("one-tap rewards give priority to points and list all the new mastery items", function()
+		local slot, item, extra = career.resultRewards(55, 50, { "Paint", "Flag" })
+		assert(slot == "Trail" and item.id == "Solar" and extra == "Arctic Camo + Sky Ace + Ember")
+		slot, item, extra = career.resultRewards(75, 55, { "Paint", "Flag" })
+		assert(
+			slot == "Trail"
+				and item.id == "Solar"
+				and extra == "Arctic Camo + High Tide + Sky Ace + Ember"
+		)
+		slot, item, extra = career.resultRewards(560, 40, { "Paint", "Flag" })
+		assert(slot == "Paint" and item.id == "Ace" and extra == "Ember")
+		slot, item, extra = career.resultRewards(140, 15, { "Trail" })
+		assert(slot == "Trail" and item.id == "Aurora" and extra == nil)
+	end)
+	test("results hint the closest unfinished mastery in the current mode", function()
+		local streak, paint = career.masteryHint(false, 4, 9, 185)
+		assert(paint.id == "Ace" and streak == "4 / 5 KOs IN ONE LIFE")
+		local round, flag = career.masteryHint(false, 3, 10, 185)
+		assert(flag.id == "Ember" and round == "10 / 12 KOs IN ONE ROUND")
+		local solo, trail = career.masteryHint(true, 4, 11, 125)
+		assert(trail.id == "Aurora" and solo == "2:05 / 3:00 SURVIVED")
+		assert(not career.masteryHint(true, 0, 0, 180))
+		assert(not career.masteryHint(false, 5, 12, 0))
+	end)
+	test(
+		"mastery checks records rather than point totals and survives overlapping saves",
+		function()
+			local near = {
+				Team = { kills = 11, bestLife = 4, longestLife = 400 },
+				["Solo|Village|Easy"] = { kills = 25, bestLife = 25, longestLife = 179 },
+			}
+			local gear =
+				{ Paint = { id = "Ace", changed = 1 }, Flag = { id = "Ember", changed = 1 } }
+			local forged =
+				career.read({ points = 100000, finish = "Aurora", gear = gear, bests = near })
+			assert(
+				forged.finish == "Stock"
+					and forged.gear.Paint.id == "Stock"
+					and forged.gear.Flag.id == "Stock"
+			)
+			for slot, goal in career.mastery do
+				assert(career.item(slot, goal.item.id, math.huge) == goal.item)
+				assert(not career.item(slot, goal.item.id, 100000, near))
+			end
+			local earned = career.merge(nil, "new", 25, "Aurora", 1, false, gear, {
+				Team = { kills = 12, bestLife = 5 },
+				["Solo|Quarry|Hard"] = { longestLife = 180 },
+			})
+			local loaded =
+				career.read(career.merge(earned, "old", 10, "Stock", 0, false, nil, near))
+			assert(
+				loaded.finish == "Aurora"
+					and loaded.gear.Paint.id == "Ace"
+					and loaded.gear.Flag.id == "Ember"
+			)
+			assert(loaded.points == 35 and not career.item("Flag", "Ace", 35, loaded.bests))
+		end
+	)
 	test("records merge per metric across visits without mixing team and solo", function()
 		local first = career.merge({ points = 100 }, "a", 25, "Stock", 0, nil, nil, {
 			Team = { kills = 8, bestLife = 3, damage = 480 },
@@ -44,11 +102,11 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(not career.nextUnlock(500))
 		assert(not career.item("Paint", "Solar", 500))
 		assert(not career.item("bad", "Stock", 500))
-		local slot, first, second = career.rewardPreview(50, 50)
-		assert(slot == "Trail" and first.id == "Solar" and second.id == "Arctic")
-		local category, item, extra = career.rewardPreview(90, 45)
-		assert(category == "Paint" and item.id == "Arctic" and extra.id == "Wave")
-		local final, goal, other = career.rewardPreview(110, 25)
+		local slot, first, second = career.resultRewards(50, 50)
+		assert(slot == "Trail" and first.id == "Solar" and second == "Arctic Camo")
+		local category, item, extra = career.resultRewards(90, 45)
+		assert(category == "Paint" and item.id == "Arctic" and extra == "High Tide")
+		local final, goal, other = career.resultRewards(110, 25)
 		assert(final == "Trail" and goal.id == "Mint" and other == nil)
 	end)
 	test("concurrent visits merge each cosmetic independently and validate old saves", function()

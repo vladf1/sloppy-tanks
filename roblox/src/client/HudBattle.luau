@@ -84,11 +84,11 @@ local CONTROL_LINES = {
 }
 local TOUCH_LINES = {
 	{ "Drive", { "Left stick" }, "" },
-	{ "Aim and fire", { "Touch the arena" }, "" },
+	{ "Aim and fire", { "Tap field or drag FIRE" }, "" },
 	{ "Drop mine", { "Mine button" }, "" },
-	{ "Ammo", { "Tap a round" }, "" },
+	{ "Ammo", { "Tap ammo icon" }, "" },
 	{ "Zoom", { "−", "+" }, "" },
-	{ "Cockpit", { "Left stick" }, "sideways turns" },
+	{ "Cockpit", { "Either stick" }, "sideways turns" },
 }
 local TIP = "Crates refill special ammo. Standard shells never run out."
 

@@ -28,8 +28,17 @@ local ok, reason = pcall(function()
 				elapsed = 600,
 				time = "10:00",
 				earned = 50,
+				mastery = { "Trail" },
 				points = 50,
 				daily = 10,
+			},
+			{
+				outcome = "TANK DESTROYED",
+				elapsed = 187.5,
+				time = "3:07",
+				earned = 15,
+				mastery = { "Trail" },
+				points = 140,
 			},
 			{
 				outcome = "BATTLE ENDED",
@@ -64,6 +73,7 @@ local ok, reason = pcall(function()
 					previous = scenario.previous,
 					earned = scenario.earned,
 					daily = scenario.daily,
+					mastery = scenario.mastery,
 					reason = if scenario.early
 						then "RUN ENDED EARLY"
 						elseif scenario.earned == 0 then "SURVIVE 60s TO EARN"
@@ -73,6 +83,21 @@ local ok, reason = pcall(function()
 		})
 		local frame = report.frame
 		local holder = frame:FindFirstChild("Outcome", true).Parent
+		if scenario.mastery then
+			local result = frame:FindFirstChild("Career", true)
+			assert(result.EQUIP.Visible and result.TrailReveal.Visible)
+			if scenario.points == 50 then
+				assert(string.find(result.RewardHint.Text, "AURORA"))
+			else
+				local found = false
+				for _, node in result:GetChildren() do
+					if node:IsA("TextLabel") and node.Text == "AURORA UNLOCKED!" then
+						found = true
+					end
+				end
+				assert(found)
+			end
+		end
 		assert(holder.Outcome.Text == scenario.outcome)
 		assert(
 			holder.longestLife.Value.Text == scenario.time

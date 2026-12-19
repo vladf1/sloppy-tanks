@@ -465,7 +465,9 @@ local function awardCareer(rows, winner, endedEarly)
 			local stats = if table.find(Layout.order, currentId)
 				then BattleReport.statsOf(row, if solo then Config.Solo.time - timeLeft else nil)
 				else nil
-			local previous, bonus = CareerStore.award(tank.player, earned, mode, stats, day)
+			local previous, bonus, mastery =
+				CareerStore.award(tank.player, earned, mode, stats, day)
+			row.mastery = mastery
 			if bonus > 0 then
 				row.earned += bonus
 				row.daily = bonus

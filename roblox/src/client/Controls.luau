@@ -12,7 +12,7 @@
 --
 -- In first person (FirstPerson.luau) the drive turns with the view, the locked mouse's
 -- travel turns it (Camera.luau reads that), and so do a finger dragged across the field,
--- the touch stick's sideways push (which then no longer strafes) and the right stick
+-- a sideways push on either touch stick, and the gamepad right stick
 -- (crates/desktop/src/input.rs `stick_turns`, `look`).
 
 local ContextActionService = game:GetService("ContextActionService")
@@ -55,6 +55,7 @@ local gamepadMove = Vector2.zero
 local stickTouch: InputObject? = nil
 local stickVector = Vector2.zero
 local aimTouch: InputObject? = nil
+local pendingTap: Vector2? = nil
 local usingTouch = false
 -- First person's look: horizontal pixels a field finger dragged since the last frame,
 -- that finger's last X, and the right stick's sideways push.
@@ -91,6 +92,7 @@ local function clearTouch()
 	Controls.path = nil
 	fireTouch = nil
 	aimTouch = nil
+	pendingTap = nil
 	shot = nil
 	lookPixels = 0
 	AimGuide.clear()
@@ -190,10 +192,12 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		elseif control == "fire" then
 			if not fireTouch then
 				fireTouch = input
-				Controls.fire = TouchInput.begin(area.fire, position, os.clock())
+				Controls.fire =
+					TouchInput.begin(area.fire, position, os.clock(), FirstPerson.enabled)
 			end
 		elseif not aimTouch then
 			aimTouch = input
+			pendingTap = position
 			aimTouchX = input.Position.X
 		end
 		return
@@ -241,8 +245,11 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 		Controls.fire = nil
 		fireTouch = nil
 	elseif input == aimTouch then
+		if input.UserInputState ~= Enum.UserInputState.End then
+			pendingTap = nil
+		end
 		aimTouch = nil
-	else
+	elseif input.UserInputType ~= Enum.UserInputType.Touch then
 		buttons.keys[input.KeyCode] = nil
 		if input.KeyCode == Enum.KeyCode.ButtonR2 then
 			PlayerInput.fire(buttons, "gamepad", false)
@@ -306,14 +313,18 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local aim: number? = nil
 	local hull = tank and tank.PrimaryPart
 	local trigger, knob = TouchInput.fire(Controls.fire, shot, os.clock(), FirstPerson.enabled)
-	local manualFire = PlayerInput.takeFire(buttons) or aimTouch ~= nil or trigger
+	-- A quick arena tap may start and finish between heartbeats. Keep its bearing
+	-- with the press, so assist cannot aim that shot at a different target.
+	local point = if aimTouch then touchPoint(aimTouch) else pendingTap
+	pendingTap = nil
+	local manualFire = PlayerInput.takeFire(buttons) or point ~= nil or trigger
 	local touchAims = layout and not mouseLast and not gamepadAim and not FirstPerson.enabled
 	if tank and hull and touchAims then
 		local pointer: number? = nil
 		local manual: number? = nil
 		local pos = hull.Position
-		if aimTouch then
-			local ground = groundPoint(camera, touchPoint(aimTouch))
+		if point then
+			local ground = groundPoint(camera, point)
 			if ground then
 				pointer = math.atan2(ground.X - pos.X, ground.Z - pos.Z)
 			end
@@ -366,6 +377,15 @@ function Controls.takeLook(): (number, number)
 	local stick = 0
 	if FirstPerson.enabled then
 		stick = if stickTouch then stickVector.X else gamepadTurn
+		-- Let a deliberate right-thumb drag steer independently of throttle.
+		-- Resting on FIRE keeps the usual one-thumb turn on DRIVE.
+		local fire = Controls.fire
+		if fire and fire.cockpitX then
+			local turn = TouchInput.drive(fire).X
+			if turn ~= 0 then
+				stick = turn
+			end
+		end
 	end
 	return pixels, stick
 end

@@ -28,6 +28,25 @@ local GAIN: { [string]: number } = {
 }
 local OTHER_GAIN = 0.18
 
+-- Roblox cues reuse the uploaded clips. A bounce rings higher than the muzzle,
+-- and the three Spread pellets landing together make one heavier impact. Keep
+-- their clocks separate from the muzzle, a final stop, and the player's hit tick.
+type Cue = { sample: string, pitch: number, gain: number, intervalMs: number? }
+local cues: { [string]: Cue } = {
+	bounce = { sample = "shot-ricochet", pitch = 1.43, gain = 0.14 },
+	pierce = { sample = "impact", pitch = 1.45, gain = 0.18 },
+	spreadHit = { sample = "impact", pitch = 0.77, gain = 0.21, intervalMs = 30 },
+	tankSelect = { sample = "impact", pitch = 0.52, gain = 0.14, intervalMs = 75 },
+	vote = { sample = "impact", pitch = 1.25, gain = 0.1, intervalMs = 75 },
+	equip = { sample = "pickup", pitch = 1.25, gain = 0.14, intervalMs = 100 },
+	deploy = { sample = "promotion", pitch = 1.25, gain = 0.13, intervalMs = 400 },
+	-- Playing the same triad an octave down gives it a slower answering line.
+	victoryBass = { sample = "promotion", pitch = 0.575, gain = 0.1 },
+	victory = { sample = "promotion", pitch = 1.15, gain = 0.135 },
+	defeat = { sample = "impact", pitch = 0.38, gain = 0.15 },
+}
+SoundPlanner.cues = cues
+
 local SHOT_BY_WEAPON: { [string]: string } = {
 	Standard = "shot",
 	Spread = "shot-spread",
@@ -71,7 +90,8 @@ function SoundPlanner.plan(
 		return nil, 0
 	end
 	local kind = FAMILY[name] or name
-	local interval = INTERVAL_MS[kind]
+	local cue = cues[name]
+	local interval = if cue then cue.intervalMs else INTERVAL_MS[kind]
 	if interval then
 		if not ownShot and last[kind] and nowMs - last[kind] < interval then
 			return nil, 0
@@ -80,7 +100,8 @@ function SoundPlanner.plan(
 	end
 	local fade = math.max(MIN_DISTANCE_GAIN, 1 - distance / FADE_DISTANCE)
 	local across = offset.X * right.X + offset.Z * right.Z
-	return (GAIN[kind] or OTHER_GAIN) * fade, math.clamp(across / STEREO_DISTANCE, -1, 1)
+	local gain = if cue then cue.gain else GAIN[kind] or OTHER_GAIN
+	return gain * fade, math.clamp(across / STEREO_DISTANCE, -1, 1)
 end
 
 return SoundPlanner

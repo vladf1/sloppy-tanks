@@ -269,13 +269,14 @@ function CareerStore.award(
 	mode: string,
 	stats: { [string]: number }?,
 	day: number
-): ({ [string]: number }?, number)
+): ({ [string]: number }?, number, { string }?)
 	local s = sessions[player]
 	if not s or s.leaving or amount <= 0 then
-		return nil, 0
+		return nil, 0, nil
 	end
 	local bonus = 0
-	local previous = if s.ready then s.bests[mode] else nil
+	local before = s.bests
+	local previous = if s.ready then before[mode] else nil
 	if stats then
 		s.bests = Career.mergeBests(s.bests, { [mode] = stats })
 		s.daily, bonus = Daily.merge(s.daily, Daily.round(day, stats))
@@ -285,7 +286,19 @@ function CareerStore.award(
 	local confirmed = if s.ready and not s.transferred then bonus else 0
 	s.points += amount + confirmed
 	queue(player, s)
-	return previous, confirmed
+	local rewards = {}
+	if stats and s.ready and not s.transferred then
+		for _, slot in Career.slots do
+			local goal = Career.mastery[slot]
+			if
+				Career.masteryScore(slot, before) < goal.target
+				and Career.masteryScore(slot, s.bests) >= goal.target
+			then
+				table.insert(rewards, slot)
+			end
+		end
+	end
+	return previous, confirmed, if #rewards > 0 then rewards else nil
 end
 
 -- A knockout can precede the initial read. Preserve it during the merge,
@@ -312,7 +325,7 @@ function CareerStore.equip(player: Player, id: any, category: any?)
 		or not s.ready
 		or s.leaving
 		or type(slot) ~= "string"
-		or not Career.item(slot, id, s.points)
+		or not Career.item(slot, id, s.points, s.bests)
 	then
 		return
 	end

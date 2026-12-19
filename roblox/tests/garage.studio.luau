@@ -41,11 +41,20 @@ local ok, problem = pcall(function()
 	end
 	local show = stage.build(viewport, 1)
 	for _, vehicle in { "Scout", "Balanced", "Heavy" } do
-		show(vehicle, "Lava", "Royal", "Prism", true)
+		show(vehicle, "Lava", "Royal", "Prism", "Trail")
 		local copy = viewport.Turntable.WorldModel[vehicle .. "1"]
 		assert(copy.TrailPreview and copy.Customs and copy:GetAttribute("Finish") == "Prism")
-		assert(copy.PrimaryPart:FindFirstChildOfClass("Trail"))
-		show(vehicle, "Stock", "Stock", "Stock", false)
+		assert(not copy.PrimaryPart:FindFirstChild("FinishTrail"), "viewport kept live trail parts")
+		assert(#copy.TrailPreview:GetChildren() == 12)
+		show(vehicle, "Ace", "Ember", "Aurora", "Flag")
+		assert(copy.Customs:FindFirstChild("Diamond") and copy.Customs:FindFirstChild("Coal"))
+		local coal = copy.Customs.Coal
+		local camera = viewport.Turntable.CurrentCamera
+		local towardsViewer = (camera.CFrame.Position - coal.Position).Unit
+		assert(math.abs(towardsViewer:Dot(coal.CFrame.LookVector)) > 0.7, "edge-on flag preview")
+		assert(copy:GetAttribute("Finish") == "Aurora")
+		assert(#copy.TrailPreview:GetChildren() == 12)
+		show(vehicle, "Stock", "Stock", "Stock")
 		assert(not copy:FindFirstChild("TrailPreview") and not copy:FindFirstChild("Customs"))
 		assert(not copy.PrimaryPart:FindFirstChildOfClass("Trail"))
 		assert(
@@ -68,7 +77,7 @@ local ok, problem = pcall(function()
 	missing.Parent = nil
 	delayed.Parent = models
 	local world = viewport.Turntable.WorldModel
-	show("Delayed", "Stock", "Stock", "Stock", false)
+	show("Delayed", "Stock", "Stock", "Stock")
 	local early = world:FindFirstChild("Delayed1")
 	missing.Parent = delayed
 	local finished = world:WaitForChild("Delayed1", 2)

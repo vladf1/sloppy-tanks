@@ -95,7 +95,12 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 	UI.text(banner, title, 0, 0, w, 104, 80, accent, true, true)
 	if animate then
 		UI.pop(banner)
-		Sounds.play(if won then "promotion" else "impact", nil, nil, if won then 1.15 else 1)
+		if won then
+			Sounds.play("victoryBass")
+			Sounds.play("victory")
+		elseif mine then
+			Sounds.play("defeat")
+		end
 	end
 	UI.text(
 		root,
@@ -224,7 +229,16 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 		)
 	end
 	if mine then
-		HudCareer.result(root, 0, careerY, w, mine.earned or 0, mine.reason, mine.daily)
+		HudCareer.result(
+			root,
+			0,
+			careerY,
+			w,
+			mine.earned or 0,
+			mine.reason,
+			mine.daily,
+			mine.mastery
+		)
 	end
 	UI.text(
 		root,

@@ -17,6 +17,8 @@ local REST = 2
 local RETRY_SECONDS = 0.2
 local CENTER = Vector3.new(1.05, 0, 0)
 local CAM_YAW = math.rad(121)
+-- Aim past the avatar on the left when previewing the track guards.
+local PAINT_YAW = math.rad(146)
 
 local function solid(parent: Instance, size: Vector3, at: CFrame, color: Color3): Part
 	local p = Instance.new("Part")
@@ -149,6 +151,7 @@ local function paintTrail(model: Model, id: string)
 	end
 	local folder = make("Folder", { Name = "TrailPreview", Parent = model })
 	local start, finish = hex(item.from), hex(item.to)
+	local middle = TankFinish.midpoint(item.id, start, finish)
 	for _, side in { -1, 1 } do
 		for i = 0, 5 do
 			local p = solid(
@@ -160,7 +163,7 @@ local function paintTrail(model: Model, id: string)
 						-hull.Size.Y * 0.48,
 						hull.Size.Z * 0.48 + i * 0.63
 					),
-				if id == "Prism" and (i == 2 or i == 3) then K.GOLD else start:Lerp(finish, i / 5)
+				if i < 3 then start:Lerp(middle, i / 2) else middle:Lerp(finish, (i - 3) / 2)
 			)
 			p.Material = Enum.Material.Neon
 			p.Transparency = i / 8
@@ -252,7 +255,7 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		task.spawn(loadDriver, world, fallback)
 	end
 	local tank: Model? = nil
-	local yaw = CAM_YAW
+	local yaw = if hangar then CAM_YAW else PAINT_YAW
 	local held: InputObject? = nil
 	local last = 0
 	local pause = REST
@@ -384,12 +387,26 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		return true
 	end
 	local generation = 0
-	return function(id: string, paint: string, flag: string, trail: string, focusTrail: boolean)
-		-- Face the tracks toward the viewer when trying a trail. The normal
-		-- front three-quarter view hides them behind the tank.
-		if focusTrail and trail ~= "Stock" and trail ~= lastTrail then
-			yaw = math.rad(56)
-			pause = REST
+	local lastSlot: string? = nil
+	return function(id: string, paint: string, flag: string, trail: string, slot: string?)
+		-- The front three-quarter view hides the trails and puts the pennant
+		-- almost edge-on. Face a new selection toward the viewer, but preserve
+		-- a manual rotation across status updates and vehicle changes.
+		local angle
+		if slot == "Paint" and slot ~= lastSlot then
+			angle = PAINT_YAW
+		elseif
+			slot == "Trail"
+			and trail ~= "Stock"
+			and (slot ~= lastSlot or trail ~= lastTrail)
+		then
+			angle = math.rad(56)
+		elseif slot == "Flag" and flag ~= "Stock" and (slot ~= lastSlot or flag ~= lastFlag) then
+			angle = math.rad(35)
+		end
+		lastSlot = slot
+		if angle then
+			yaw, pause = angle, REST
 			pose()
 		end
 		generation += 1

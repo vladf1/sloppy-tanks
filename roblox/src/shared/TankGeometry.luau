@@ -35,6 +35,20 @@ function TankGeometry.modelOrigin(hullHeight: number): CFrame
 		* CFrame.Angles(0, math.pi, 0)
 end
 
+-- Top of each track guard, in the hull frame. These are private to chassis
+-- (tank_model.rs) and fender (tank_running_gear.rs). The collision box includes
+-- fittings above this plate, so its top is not the painted surface.
+local DECK = { Scout = 0.58, Balanced = 0.65, Heavy = 0.67 }
+local FENDER_WIDTH = 0.46
+local FENDER_RISE = 0.035
+
+function TankGeometry.fender(vehicleId: string, hullHeight: number): (number, number)
+	local unit = TankGeometry.modelScale(vehicleId) * M
+	local deck = DECK[vehicleId] or DECK.Balanced
+	return TankGeometry.MODEL_RISE - hullHeight / 2 + (deck + FENDER_RISE) * unit,
+		FENDER_WIDTH * unit
+end
+
 -- The open turret ring a hull that lost its turret burns out of (`wreck_vents` for
 -- `WreckPart::Hull`, moved from the hull's centred frame back to the model's): the
 -- middle of its top in model units, its radius and its well's depth (model units).

@@ -59,7 +59,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(overlap.points == 30)
 		local earned = career.reward(true, false, 0, nil, false)
 		for _, prior in { 0, career.FIRST_KO_BONUS } do
-			local slot, trail = career.rewardPreview(prior + earned, earned)
+			local slot, trail = career.resultRewards(prior + earned, earned)
 			assert(slot == "Trail" and trail.id == "Solar" and trail.cost <= earned)
 		end
 	end)

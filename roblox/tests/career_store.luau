@@ -237,6 +237,42 @@ return function(test, shared, root)
 			runDelayed()
 			assert(data.points == 45 and data.bests["Solo|Harbor|Hard"].kills == 14)
 
+			data = { points = 800 }
+			local expert = player()
+			added(expert)
+			career.equip(expert, "Ace", "Paint")
+			career.equip(expert, "Ember", "Flag")
+			career.equip(expert, "Aurora", "Trail")
+			assert(
+				expert.CareerPaint == "Stock"
+					and expert.CareerFlag == "Stock"
+					and expert.CareerFinish == "Stock"
+			)
+			local _, _, rewards = career.award(expert, 25, "Team", { bestLife = 5, kills = 12 }, 3)
+			assert(table.concat(rewards, ",") == "Paint,Flag")
+			local _, _, twice = career.award(expert, 25, "Team", { bestLife = 6, kills = 14 }, 3)
+			assert(not twice)
+			local _, _, early =
+				career.award(expert, 0, "Solo|Village|Easy", { longestLife = 190 }, 3)
+			assert(not early)
+			local _, _, trail =
+				career.award(expert, 15, "Solo|Village|Easy", { longestLife = 180 }, 3)
+			assert(trail[1] == "Trail")
+			local _, _, otherMap =
+				career.award(expert, 15, "Solo|Harbor|Easy", { longestLife = 182 }, 3)
+			assert(not otherMap)
+			local points = expert.CareerPoints
+			career.equip(expert, "Ace", "Paint")
+			career.equip(expert, "Ember", "Flag")
+			career.equip(expert, "Aurora", "Trail")
+			removing(expert)
+			runDelayed()
+			assert(
+				data.finish == "Aurora"
+					and data.gear.Paint.id == "Ace"
+					and data.gear.Flag.id == "Ember"
+			)
+			assert(data.points == points)
 			-- Delay both responses. A round can end while a profile loads, then
 			-- another award can arrive before that round's write returns.
 			local slow = player()

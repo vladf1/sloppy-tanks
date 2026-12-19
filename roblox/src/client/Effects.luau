@@ -589,7 +589,7 @@ end
 
 function handlers.pierce(event)
 	impact(event.position, "Piercing")
-	Sounds.play("impact", event.position)
+	Sounds.play("pierce", event.position)
 end
 
 function handlers.explosion(event)
@@ -1126,7 +1126,7 @@ function Effects.init()
 			flight.correction = Vector3.zero
 			place(flight)
 		end
-		Sounds.play("impact", update.position)
+		Sounds.play("bounce", update.position)
 	end)
 
 	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
@@ -1144,7 +1144,10 @@ function Effects.init()
 		end
 		if ending.how == "hit" and ending.weapon ~= "Rocket" then
 			impact(ending.position, ending.weapon)
-			Sounds.play("impact", ending.position)
+			Sounds.play(
+				if ending.weapon == "Spread" then "spreadHit" else "impact",
+				ending.position
+			)
 		end
 	end)
 

@@ -84,7 +84,8 @@ finish a Team Battle to unlock Solar Flare, even if you get no knockouts.
 Choose **Equip** on the podium to try your new trail. The streak counter
 resets when you respawn.
 
-A quiet tick confirms a hit. Your kill feed highlights revenge, ricochets,
+A quiet tick confirms a hit. Listen for the higher ring of a ricochet,
+the sharp crack of a piercing shot and the low thud of a Spread volley. Your kill feed highlights revenge, ricochets,
 shots from 40 metres or more, and rapid knockouts. Reach
 three knockouts in one life for Dominating and five for Unstoppable. After the
 battle, the podium shows the top three, your stats and up to two side awards for
@@ -118,6 +119,17 @@ on the results screen.
 | Paint | Team Issue, Pit Crew | Arctic Camo 50, Neon Tiger 175, Molten Core 400                     |
 | Trail | Stock                | Solar Flare 25, Mint Rush 100, Supernova 250, Prism 500              |
 | Flag  | No Flag, Checkered   | High Tide 75, Nightfall 200, Gold Rush 350                          |
+
+Each tab has a **Mastery** card beside the next points reward. Tap it to
+preview the item or check your best. Finish a qualifying round on a regular
+map to set a record. Existing records count, and a new mastery can be equipped
+from the results when there is no point unlock that round.
+
+| Mastery reward | Personal best required |
+| --- | --- |
+| Sky Ace paint | 5 KOs in one Team Battle life |
+| Aurora trail | Survive 3 minutes in one Solo Assault run on any difficulty |
+| Ember flag | 12 KOs in one Team Battle round |
 
 Paint covers the track guards so the team turret stays recognizable. In Cockpit,
 your flag stays out of your sightline while other players can still see it.
@@ -158,7 +170,7 @@ enabled. A separate production experience will have its own data store.
 | P                    | Open the battle menu |
 | T                    | Pick another tank (applies next life)     |
 | Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo |
-| Touch                | Drive with the left stick. Tap the right stick to fire or drag to aim. Touch the field to aim and fire directly. |
+| Touch                | Push DRIVE to move. Tap FIRE to shoot or hold to keep firing. In Classic, drag FIRE to aim and release to shoot, or tap the field to aim and fire directly. In Cockpit, push either stick sideways to turn. Drag FIRE to turn while shooting. |
 
 Adjust volume in the Roblox menu. In the game settings, leave **Effects Quality** on
 **Auto** to adapt effects like smoke, debris and shadows to your frame rate.

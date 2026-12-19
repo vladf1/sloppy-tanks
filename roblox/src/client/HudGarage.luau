@@ -6,6 +6,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local GuiService = game:GetService("GuiService")
 local Shared = ReplicatedStorage.Shared
 local Career = require(Shared.Career)
+local Report = require(Shared.BattleReport)
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
 local K = require(script.Parent.HudKit)
@@ -145,7 +146,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		shade:SetAttribute("Slot", slot)
 		shade:SetAttribute("Item", selected)
 		name.Text = Config.Vehicles[id].name
-		show(id, pick("Paint"), pick("Flag"), pick("Trail"), slot == "Trail")
+		show(id, pick("Paint"), pick("Flag"), pick("Trail"), slot)
 	end
 	for _, side in { -1, 1 } do
 		UI.action(
@@ -167,30 +168,60 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	local width = w - left
 	local nextY = if tall then 402 else 506
 	local nextH = if tall then 65 else 105
-	local nextButton = K.create("TextButton", {
-		Name = "NextUnlock",
-		Text = "",
-		BackgroundColor3 = hex(0x142d4c),
-		Position = UDim2.fromOffset(0, nextY),
-		Size = UDim2.fromOffset(stageW, nextH),
-		Parent = root,
-	}, { K.corner(12) })
-	local nextText = UI.text(
-		nextButton,
-		"",
-		17,
-		if tall then 3 else 13,
-		stageW - 160,
-		35,
-		if tall then 17 else 21,
-		K.WHITE,
-		true
-	)
-	local remaining =
-		UI.text(nextButton, "", stageW - 160, if tall then 3 else 13, 142, 35, 18, K.GOLD, true)
-	remaining.TextXAlignment = Enum.TextXAlignment.Right
-	local track = K.rect(nextButton, 17, if tall then 44 else 62, stageW - 34, 11, K.INK_1, 1, 6)
-	local progress = K.rect(track, 0, 0, 0, 11, K.GOLD, 1, 6)
+	local cardW = (stageW - 12) / 2
+	local function rewardCard(id: string, x: number, background: number)
+		local button = K.create("TextButton", {
+			Name = id,
+			Text = "",
+			BackgroundColor3 = hex(background),
+			Position = UDim2.fromOffset(x, nextY),
+			Size = UDim2.fromOffset(cardW, nextH),
+			Parent = root,
+		}, { K.corner(12) })
+		local title = UI.text(
+			button,
+			"",
+			13,
+			if tall then 1 else 8,
+			cardW - 26,
+			if tall then 24 else 32,
+			if tall then 16 else 19,
+			K.WHITE,
+			true
+		)
+		local detail = UI.text(
+			button,
+			"",
+			13,
+			if tall then 24 else 40,
+			cardW - 26,
+			if tall then 22 else 27,
+			if tall then 14 else 16,
+			K.TEXT_LABEL
+		)
+		local arrow = UI.text(
+			button,
+			"›",
+			cardW - 35,
+			if tall then 0 else 6,
+			27,
+			28,
+			24,
+			K.WHITE,
+			true,
+			true
+		)
+		arrow.Name = "Preview"
+		local track = K.rect(button, 13, if tall then 49 else 77, cardW - 26, 8, K.INK_1, 1, 4)
+		local fill = K.rect(track, 0, 0, 0, 8, K.GOLD, 1, 4)
+		return button, title, detail, fill, arrow
+	end
+	local nextButton, nextText, remaining, progress, nextArrow =
+		rewardCard("NextUnlock", 0, 0x142d4c)
+	local masteryButton, masteryTitle, objective, record =
+		rewardCard("Mastery", cardW + 12, 0x322451)
+	local masteryEdge = K.stroke(K.GOLD, 2)
+	masteryEdge.Parent = masteryButton
 	local rows, tabs = {}, {}
 	local refresh: () -> ()
 	local function selectItem(category: string, id: string)
@@ -202,6 +233,9 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		if category and target then
 			selectItem(category, target.id)
 		end
+	end)
+	masteryButton.Activated:Connect(function()
+		selectItem(slot, Career.mastery[slot].item.id)
 	end)
 	local tabW = (width - 20) / 3
 	for i, category in Career.slots do
@@ -261,13 +295,22 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 				else K.TEXT_DIM
 		end
 	end
+	local function masteryBest(): number
+		return player:GetAttribute(Career.mastery[slot].field) or 0
+	end
 	local action = UI.action(root, "EQUIP", left, h - 73, width, 66, true, function()
 		if
 			selected ~= equipped(slot)
-			and Career.item(slot, selected, player:GetAttribute("CareerPoints") or 0)
+			and (
+				Career.item(slot, selected, player:GetAttribute("CareerPoints") or 0)
+				or (
+					selected == Career.mastery[slot].item.id
+					and masteryBest() >= Career.mastery[slot].target
+				)
+			)
 		then
 			Net.remote("Command"):FireServer({ kind = "finish", slot = slot, finish = selected })
-			Sounds.play("pickup")
+			Sounds.play("equip")
 		end
 	end)
 	local caption = action:FindFirstChildOfClass("TextLabel") :: TextLabel
@@ -287,15 +330,35 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 			paint(Career.catalog[slot][i], points)
 		end
 		local _, target = Career.nextUnlock(points)
+		nextArrow.Visible = target ~= nil
+		nextButton.Interactable = target ~= nil
+		nextButton.Selectable = target ~= nil
 		nextText.Text = if target
 			then "NEXT   /   " .. string.upper(target.name)
-			else "COLLECTION COMPLETE"
-		remaining.Text = if target then (target.cost - points) .. " TO GO" else ""
+			else "ALL POINT REWARDS"
+		remaining.Text = if target then (target.cost - points) .. " points to go" else "Complete"
 		progress.Size = UDim2.fromScale(if target then points / target.cost else 1, 1)
+		local goal = Career.mastery[slot]
+		local best = masteryBest()
+		local mastered = best >= goal.target
+		local viewing = selected == goal.item.id
+		local color = hex(goal.item.from)
+		masteryEdge.Enabled = viewing
+		masteryTitle.TextColor3 = color
+		masteryTitle.Text = "MASTERY   /   " .. string.upper(goal.item.name)
+		objective.Text = if equipped(slot) == goal.item.id
+			then "Equipped"
+			elseif mastered then (if viewing then "Unlocked" else "Unlocked · Tap to preview")
+			else goal.objective
+		record.BackgroundColor3 = color
+		record.Size = UDim2.fromScale(math.min(1, best / goal.target), 1)
 		local item = Career.item(slot, selected, math.huge)
 		local using = selected == equipped(slot)
 		local missing = if item then item.cost - points else 0
-		action.Interactable = not using and missing <= 0 and state ~= "Loading"
+		action.Interactable = not using
+			and missing <= 0
+			and (not viewing or mastered)
+			and state ~= "Loading"
 		action.BackgroundColor3 = if action.Interactable then K.WHITE else hex(0x203e62)
 		local gradient = action:FindFirstChildOfClass("UIGradient")
 		if gradient then
@@ -309,11 +372,25 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		caption.Text = if state == "Loading"
 			then "LOADING…"
 			elseif using then "EQUIPPED"
+			elseif viewing and not mastered then "BEST   /   " .. (if slot == "Trail"
+				then Report.duration(best) .. " OF " .. Report.duration(goal.target)
+				else best .. " OF " .. goal.target .. " KOs")
 			elseif missing > 0 then "LOCKED   /   " .. missing .. " MORE PTS"
 			else "EQUIP " .. string.upper(slot)
 		preview()
 	end
-	for _, field in { "CareerPoints", "CareerStatus", "CareerFinish", "CareerFlag", "CareerPaint" } do
+	for _, field in
+		{
+			"CareerPoints",
+			"CareerStatus",
+			"CareerFinish",
+			"CareerFlag",
+			"CareerPaint",
+			"BestStreak",
+			"BestKOs",
+			"SoloTime",
+		}
+	do
 		table.insert(connections, player:GetAttributeChangedSignal(field):Connect(refresh))
 	end
 	refresh()

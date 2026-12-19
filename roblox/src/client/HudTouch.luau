@@ -49,7 +49,9 @@ local function ticks(parent: Frame, radius: number, color: Color3, opacity: numb
 	end
 end
 
-local function stick(parent: Instance, fire: boolean, radius: number, phone: boolean)
+local function stick(parent: Instance, fire: boolean, layout: TouchInput.Layout)
+	local radius, phone = layout.ring, layout.phone
+	local center = if fire then layout.fire else layout.drive
 	local rim = HudKit.stroke(hex(0xdff0ff), 2)
 	local base = disc(parent, 2 * radius, hex(0x0a1730), 0.48, rim)
 	base.Name = if fire then "Fire" else "Drive"
@@ -91,28 +93,43 @@ local function stick(parent: Instance, fire: boolean, radius: number, phone: boo
 	end
 	local tag = HudKit.rect(parent, 0, 0, 76, 20, hex(0x06102a), 0.77, 10)
 	tag.AnchorPoint = middle
-	tag.Visible = not phone
+	tag.Name = base.Name .. "Label"
+	-- On a phone there is no room below the ring. Use its lower edge
+	-- until the thumb lands, then get out of the moving knob's way.
+	tag.Position = place(center + Vector2.new(0, if phone then radius else 84))
 	local name = HudKit.label({
 		Size = UDim2.fromScale(1, 1),
 		TextSize = 12,
-		TextColor3 = hex(0xe6f0fa),
+		TextColor3 = light,
 		Parent = tag,
 	})
-	return function(center: Vector2, finger: TouchInput.Finger?)
-		local offset = if finger then TouchInput.knob(finger, fire) else Vector2.zero
-		base.Position = place(if finger then finger.origin else center)
-		rim.Transparency = if finger then 0.3 elseif phone then 0.45 else 0.6
-		halo.Visible = finger ~= nil
-		knob.Position = UDim2.new(0.5, offset.X, 0.5, offset.Y)
-		edge.Enabled = offset.Magnitude > 0
-		if edge.Enabled then
-			arc.Rotation = math.deg(math.atan2(offset.Y, offset.X))
+	local shownOrigin: Vector2? = nil
+	local shownOffset: Vector2? = nil
+	local shownStage: string? = nil
+	return function(finger: TouchInput.Finger?)
+		local origin = if finger then finger.origin else center
+		if shownOrigin ~= origin then
+			shownOrigin = origin
+			base.Position = place(origin)
 		end
-		tag.Position = place(center + Vector2.new(0, 84))
-		name.Text = if not fire
-			then "DRIVE"
-			elseif finger and finger.stage == "cancelled" then "CANCEL"
-			else "FIRE"
+		local stage = if finger then finger.stage else "idle"
+		if stage ~= shownStage then
+			shownStage = stage
+			rim.Transparency = if finger then 0.3 elseif phone then 0.45 else 0.6
+			halo.Visible = finger ~= nil
+			local cancelled = fire and stage == "cancelled"
+			tag.Visible = not phone or not finger or cancelled
+			name.Text = if not fire then "DRIVE" elseif cancelled then "CANCEL" else "FIRE"
+		end
+		local offset = if finger then TouchInput.knob(finger, fire) else Vector2.zero
+		if offset ~= shownOffset then
+			shownOffset = offset
+			knob.Position = UDim2.new(0.5, offset.X, 0.5, offset.Y)
+			edge.Enabled = offset.Magnitude > 0
+			if edge.Enabled then
+				arc.Rotation = math.deg(math.atan2(offset.Y, offset.X))
+			end
+		end
 	end
 end
 
@@ -213,12 +230,19 @@ end
 -- A phone has no tank panel. Its compass and hull readout are needed only
 -- inside the turret, where the player's own world-space bar is hidden.
 local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
-	-- A narrow phone puts the dial above both thumb keys.
-	local bottom = if layout.size.X >= 565
-		then 10
-		elseif layout.size.X > layout.size.Y then 80
-		else 235
-	local plate = HudKit.rect(parent, 0, 0, 148, 31, hex(0x06102a), 0.84, 6)
+	-- On narrow phones the old stacked dial reached the reticle. Place it
+	-- beside the health bar, between the sticks or above both thumb keys.
+	local compact = layout.size.X < 580
+	local width = 148
+	local between = layout.size.X - 2 * (layout.drive.X + layout.ring)
+	local landscape = layout.size.X > layout.size.Y
+	local bottom = if not compact then 10 elseif between >= width or landscape then 78 else 231
+	local plate =
+		HudKit.rect(parent, 0, 0, width, if compact then 46 else 31, hex(0x06102a), 0.84, 6)
+	plate.Name = "Hull"
+	if landscape and between < width then
+		create("UIScale", { Scale = math.clamp(between / width, 0.6, 1), Parent = plate })
+	end
 	plate.AnchorPoint = Vector2.new(0.5, 1)
 	plate.Position = UDim2.new(0.5, 0, 1, -bottom)
 	local icon = HudIcons.make(plate, "hull", Vector2.new(20, 15.5), 16, HudKit.WHITE)
@@ -230,14 +254,33 @@ local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
 		FontFace = HudKit.DISPLAY,
 		Parent = plate,
 	})
-	local bar = HudKit.rect(plate, 76, 12, 60, 7, hex(0x030913), 1, 3)
+	local bar = HudKit.rect(
+		plate,
+		if compact then 11 else 76,
+		if compact then 31 else 12,
+		60,
+		7,
+		hex(0x030913),
+		1,
+		3
+	)
 	local fill = HudKit.rect(bar, 0, 0, 60, 7, HudKit.WHITE, 1, 3)
 	for i = 1, 9 do
 		HudKit.rect(bar, 6 * i - 1, 0, 1, 7, hex(0x030913))
 	end
-	local dial = HudKit.rect(plate, 42, -64, 64, 56, HudKit.BLACK, 0, 0)
+	local dial = HudKit.rect(
+		plate,
+		if compact then 80 else 42,
+		if compact then 0 else -59,
+		64,
+		46,
+		HudKit.BLACK,
+		0,
+		0
+	)
+	dial.Name = "Compass"
 	local previous = -1
-	local turn = HudPanel.compassDial(dial, 56)
+	local turn = HudPanel.compassDial(dial, 46)
 	return function(state: HudPanel.PanelState)
 		plate.Visible = state.compass ~= nil
 		if state.compass then
@@ -261,8 +304,8 @@ function HudTouch.build(parent: Instance, layout: TouchInput.Layout)
 		Size = UDim2.fromScale(1, 1),
 		Parent = parent,
 	})
-	local drive = stick(root, false, layout.ring, layout.phone)
-	local fire = stick(root, true, layout.ring, layout.phone)
+	local drive = stick(root, false, layout)
+	local fire = stick(root, true, layout)
 	local mine = mineKey(root, layout)
 	local ammo = if layout.phone then ammoKey(root, layout.ammo) else nil
 	local cockpit = if layout.phone then cockpitPlate(root, layout) else nil
@@ -272,8 +315,8 @@ function HudTouch.build(parent: Instance, layout: TouchInput.Layout)
 		if not state then
 			return
 		end
-		drive(layout.drive, Controls.drive)
-		fire(layout.fire, Controls.fire)
+		drive(Controls.drive)
+		fire(Controls.fire)
 		mine(state.mineCooldown)
 		if ammo and cockpit then
 			ammo(state)

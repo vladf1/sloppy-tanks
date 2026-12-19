@@ -176,7 +176,101 @@ Career.slots = { "Paint", "Trail", "Flag" }
 Career.fields =
 	{ Paint = "CareerPaint", Trail = "CareerFinish", Flag = "CareerFlag" } :: { [string]: string }
 
-function Career.item(slot: string, id: any, points: number): Finish?
+-- Mastery uses the same personal records the leaderboards display. A player
+-- who already reached a target owns the reward without a migration or claim.
+export type Challenge = {
+	item: Finish,
+	field: string,
+	target: number,
+	objective: string,
+}
+Career.mastery = {
+	Paint = {
+		item = {
+			id = "Ace",
+			name = "Sky Ace",
+			rarity = "Mastery",
+			cost = 0,
+			from = 0x42ffea,
+			to = 0x49228a,
+		},
+		field = "BestStreak",
+		target = 5,
+		objective = "Team · 5 KOs in one life",
+	},
+	Trail = {
+		item = {
+			id = "Aurora",
+			name = "Aurora",
+			rarity = "Mastery",
+			cost = 0,
+			from = 0x94ffcf,
+			to = 0x493cff,
+		},
+		field = "SoloTime",
+		target = 180,
+		objective = "Solo · Survive 3 min",
+	},
+	Flag = {
+		item = {
+			id = "Ember",
+			name = "Ember",
+			rarity = "Mastery",
+			cost = 0,
+			from = 0xffcf48,
+			to = 0x99182b,
+		},
+		field = "BestKOs",
+		target = 12,
+		objective = "Team · 12 KOs in a round",
+	},
+} :: { [string]: Challenge }
+
+function Career.masteryScore(slot: string, bests: Bests): number
+	local team = bests.Team or {}
+	if slot == "Paint" then
+		return team.bestLife or 0
+	elseif slot == "Flag" then
+		return team.kills or 0
+	end
+	local seconds = 0
+	for mode, stats in bests do
+		if string.sub(mode, 1, 5) == "Solo|" then
+			seconds = math.max(seconds, stats.longestLife or 0)
+		end
+	end
+	return seconds
+end
+
+-- On quiet results, point out the closest goal in the mode just played.
+function Career.masteryHint(
+	solo: boolean,
+	streak: number,
+	kills: number,
+	seconds: number
+): (string?, Finish?)
+	local paint, flag, trail = Career.mastery.Paint, Career.mastery.Flag, Career.mastery.Trail
+	if solo then
+		if seconds < trail.target then
+			return BattleReport.duration(seconds)
+				.. " / "
+				.. BattleReport.duration(trail.target)
+				.. " SURVIVED",
+				trail.item
+		end
+	elseif
+		streak < paint.target
+		and (kills >= flag.target or streak / paint.target >= kills / flag.target)
+	then
+		return `{streak} / {paint.target} KOs IN ONE LIFE`, paint.item
+	elseif kills < flag.target then
+		return `{kills} / {flag.target} KOs IN ONE ROUND`, flag.item
+	end
+	return nil, nil
+end
+
+-- The rendering paths pass math.huge to preview even locked finishes.
+function Career.item(slot: string, id: any, points: number, bests: Bests?): Finish?
 	local items = Career.catalog[slot]
 	if items then
 		for _, item in items do
@@ -184,12 +278,22 @@ function Career.item(slot: string, id: any, points: number): Finish?
 				return item
 			end
 		end
+		local challenge = Career.mastery[slot]
+		if
+			id == challenge.item.id
+			and (
+				points == math.huge
+				or (bests and Career.masteryScore(slot, bests) >= challenge.target)
+			)
+		then
+			return challenge.item
+		end
 	end
 	return nil
 end
 
-function Career.find(id: any, points: number): Finish?
-	return Career.item("Trail", id, points)
+function Career.find(id: any, points: number, bests: Bests?): Finish?
+	return Career.item("Trail", id, points, bests)
 end
 
 function Career.nextUnlock(points: number): (string?, Finish?)
@@ -204,17 +308,34 @@ function Career.nextUnlock(points: number): (string?, Finish?)
 	return slot, target
 end
 
--- A match can cross two milestones. Offer the first for one-tap equip
--- and name the second so the player knows to find it in the garage.
-function Career.rewardPreview(points: number, earned: number): (string?, Finish?, Finish?)
-	local slot, first = Career.nextUnlock(math.max(0, points - earned))
-	if first and points >= first.cost then
-		local _, second = Career.nextUnlock(first.cost)
-		if second and points >= second.cost then
-			return slot, first, second
+-- Guarantee the first trail keeps its one-tap equip. Between point milestones
+-- give the button to a newly earned mastery, including after the final milestone.
+function Career.resultRewards(
+	points: number,
+	earned: number,
+	mastery: { string }?
+): (string?, Finish?, string?)
+	local slot, target = Career.nextUnlock(math.max(0, points - earned))
+	local extras = {}
+	local current = target
+	while current and current.cost <= points do
+		local _, following = Career.nextUnlock(current.cost)
+		if following and following.cost <= points then
+			table.insert(extras, following.name)
+		end
+		current = following
+	end
+	if mastery then
+		for _, category in mastery do
+			local item = Career.mastery[category].item
+			if target and points >= target.cost then
+				table.insert(extras, item.name)
+			else
+				slot, target = category, item
+			end
 		end
 	end
-	return slot, first, nil
+	return slot, target, if #extras > 0 then table.concat(extras, " + ") else nil
 end
 
 function Career.reward(
@@ -254,11 +375,11 @@ export type Receipt = { id: string, earned: number }
 export type Gear = { [string]: { id: string, changed: number } }
 -- The original trail stays in finish/changed for profiles saved before the garage.
 -- Keep separate clocks so equipping paint cannot undo a flag from another visit.
-local function readGear(raw: any, points: number): Gear
+local function readGear(raw: any, points: number, bests: Bests): Gear
 	local selections: Gear = {}
 	for _, slot in { "Paint", "Flag" } do
 		local choice = if type(raw) == "table" then raw[slot] else nil
-		if type(choice) == "table" and Career.item(slot, choice.id, points) then
+		if type(choice) == "table" and Career.item(slot, choice.id, points, bests) then
 			selections[slot] = { id = choice.id, changed = tonumber(choice.changed) or 0 }
 		else
 			selections[slot] = { id = "Stock", changed = 0 }
@@ -281,13 +402,14 @@ export type Profile = {
 function Career.read(raw: any): Profile
 	local data = if type(raw) == "table" then raw else {}
 	local points = math.max(0, math.floor(tonumber(data.points) or 0))
+	local bests = Career.mergeBests({}, data.bests)
 	return {
 		daily = Daily.merge(data.daily, {}),
-		bests = Career.mergeBests({}, data.bests),
-		gear = readGear(data.gear, points),
+		bests = bests,
+		gear = readGear(data.gear, points, bests),
 		firstKO = data.firstKO == true,
 		points = points,
-		finish = if Career.find(data.finish, points) then data.finish else "Stock",
+		finish = if Career.find(data.finish, points, bests) then data.finish else "Stock",
 		changed = tonumber(data.changed) or 0,
 		receipts = if type(data.receipts) == "table" then data.receipts else {},
 	}
@@ -326,11 +448,11 @@ function Career.merge(
 	data.points += math.max(0, earned - credited) + bonus
 	table.insert(recent, 1, { id = session, earned = math.max(earned, credited) })
 	data.receipts = recent
-	if changed > data.changed and Career.find(finish, data.points) then
+	if changed > data.changed and Career.find(finish, data.points, data.bests) then
 		data.finish, data.changed = finish, changed
 	end
 	if gear then
-		for slot, choice in readGear(gear, data.points) do
+		for slot, choice in readGear(gear, data.points, data.bests) do
 			if choice.changed > data.gear[slot].changed then
 				data.gear[slot] = choice
 			end

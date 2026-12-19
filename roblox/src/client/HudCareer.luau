@@ -17,7 +17,18 @@ local HudCareer = {}
 local hex = K.hex
 local function watch(root: Frame, update: () -> ())
 	local connections = {}
-	for _, field in { "CareerPoints", "CareerFinish", "CareerStatus", "CareerPaint", "CareerFlag" } do
+	for _, field in
+		{
+			"CareerPoints",
+			"CareerFinish",
+			"CareerStatus",
+			"CareerPaint",
+			"CareerFlag",
+			"BestStreak",
+			"BestKOs",
+			"SoloTime",
+		}
+	do
 		table.insert(connections, player:GetAttributeChangedSignal(field):Connect(update))
 	end
 	root.Destroying:Once(function()
@@ -30,7 +41,7 @@ end
 
 local function equip(item: Career.Finish, slot: string?)
 	Net.remote("Command"):FireServer({ kind = "finish", finish = item.id, slot = slot })
-	Sounds.play("pickup")
+	Sounds.play("equip")
 end
 
 -- Twin speed streaks echo the trail a player sees behind the tracks.
@@ -139,7 +150,7 @@ function HudCareer.collection(
 			or (
 				if nextItem
 					then (nextItem.cost - points) .. " TO " .. string.upper(nextItem.name)
-					else "COLLECTION COMPLETE"
+					else "ALL POINT REWARDS"
 			)
 		fill.Size = UDim2.fromScale(if nextItem then points / nextItem.cost else 1, 1)
 	end)
@@ -153,7 +164,9 @@ function HudCareer.result(
 	w: number,
 	earned: number,
 	reason: string?,
-	daily: number?
+	daily: number?,
+	mastery: { string }?,
+	solo: boolean?
 )
 	local small = w < 660
 	local phone = w < 450
@@ -221,7 +234,7 @@ function HudCareer.result(
 		true,
 		function()
 			local total = player:GetAttribute("CareerPoints") or 0
-			local slot, unlocked = Career.rewardPreview(total, earned)
+			local slot, unlocked = Career.resultRewards(total, earned, mastery)
 			if unlocked and total >= unlocked.cost then
 				equip(unlocked, slot)
 			end
@@ -232,6 +245,7 @@ function HudCareer.result(
 	local preview = K.rect(panel, w - actionWidth - 14, 14, actionWidth, 72, K.INK_1, 0.4, 9)
 	local nextReward =
 		UI.text(panel, "", 0, 104, w, 27, if phone then 14 else 17, K.WHITE, true, true)
+	nextReward.Name = "RewardHint"
 	local previous = -1
 	local reveal = K.rect(panel, amountWidth, 46, width, 16, K.WHITE, 0, 0)
 	reveal.Name = "TrailReveal"
@@ -241,7 +255,7 @@ function HudCareer.result(
 	watch(root, function()
 		local points = player:GetAttribute("CareerPoints") or 0
 		local before = math.max(0, points - earned)
-		local slot, target, bonus = Career.rewardPreview(points, earned)
+		local slot, target, bonus = Career.resultRewards(points, earned, mastery)
 		local unlocked = target and points >= target.cost
 		local selected = slot and target and player:GetAttribute(Career.fields[slot]) == target.id
 		button.Visible = unlocked == true
@@ -253,20 +267,32 @@ function HudCareer.result(
 		headline.Text = if unlocked
 			then label .. " UNLOCKED!"
 			elseif target then label .. "   /   " .. points .. " OF " .. item.cost
-			else "COLLECTION COMPLETE"
+			else "ALL POINT REWARDS"
 		smallPrint.Text = saveState() or reason or ""
 		local _, nextItem = Career.nextUnlock(points)
 		nextReward.Visible = bonus ~= nil or (unlocked == true and nextItem ~= nil)
 		if bonus then
-			nextReward.TextColor3 = hex(bonus.from)
-			nextReward.Text = "ALSO UNLOCKED   /   " .. string.upper(bonus.name)
-		elseif nextReward.Visible and nextItem then
+			nextReward.TextColor3 = K.GOLD_HOT
+			nextReward.Text = "ALSO   /   " .. string.upper(bonus)
+		elseif unlocked and nextItem then
 			nextReward.TextColor3 = hex(nextItem.from)
 			nextReward.Text = string.format(
 				"NEXT   /   %s   ·   %d PTS TO GO",
 				string.upper(nextItem.name),
 				nextItem.cost - points
 			)
+		elseif earned > 0 then
+			local hint, prize = Career.masteryHint(
+				solo == true,
+				player:GetAttribute("BestStreak") or 0,
+				player:GetAttribute("BestKOs") or 0,
+				player:GetAttribute("SoloTime") or 0
+			)
+			if hint and prize then
+				nextReward.Visible = true
+				nextReward.TextColor3 = hex(prize.from)
+				nextReward.Text = string.upper(prize.name) .. "   ·   BEST " .. hint
+			end
 		end
 		if points == previous then
 			return
@@ -323,12 +349,16 @@ function HudCareer.result(
 				:Play()
 			UI.rays(panel, w / 2 - 28)(hex(item.from))
 		end
-		fill.Size = UDim2.fromScale(math.min(1, before / item.cost), 1)
-		TweenService:Create(
-			fill,
-			TweenInfo.new(0.8, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-			{ Size = UDim2.fromScale(math.min(1, points / item.cost), 1) }
-		):Play()
+		fill.Size =
+			UDim2.fromScale(if item.cost == 0 then 0 else math.min(1, before / item.cost), 1)
+		TweenService
+			:Create(fill, TweenInfo.new(0.8, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+				Size = UDim2.fromScale(
+					if item.cost == 0 then 1 else math.min(1, points / item.cost),
+					1
+				),
+			})
+			:Play()
 		if first and earned > 0 then
 			UI.pop(amount)
 		end

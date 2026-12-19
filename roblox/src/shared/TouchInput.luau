@@ -91,6 +91,7 @@ end
 export type Finger = {
 	origin: Vector2,
 	offset: Vector2,
+	cockpitX: number?,
 	stage: "pressed" | "holding" | "aiming" | "cancelled",
 	since: number,
 }
@@ -98,6 +99,12 @@ export type Finger = {
 export type Shot = { expires: number, knob: Vector2? }
 
 function TouchInput.move(finger: Finger, at: Vector2)
+	-- Roblox Cockpit: use the actual landing point for horizontal travel.
+	-- A thumb near the rim can hold FIRE without turning the camera.
+	if finger.cockpitX then
+		finger.offset = Vector2.new(at.X - finger.cockpitX, 0)
+		return
+	end
 	finger.offset = at - finger.origin
 	local push = finger.offset.Magnitude / stick.radius
 	if push >= FIRE_AIM then
@@ -107,13 +114,14 @@ function TouchInput.move(finger: Finger, at: Vector2)
 	end
 end
 
-function TouchInput.begin(center: Vector2, at: Vector2, now: number): Finger
+function TouchInput.begin(center: Vector2, at: Vector2, now: number, cockpitFire: boolean?): Finger
 	local delta = at - center
 	local shift = stick.anchorShift
 	local finger: Finger = {
 		origin = center
 			+ Vector2.new(math.clamp(delta.X, -shift, shift), math.clamp(delta.Y, -shift, shift)),
 		offset = Vector2.zero,
+		cockpitX = if cockpitFire then at.X else nil,
 		stage = "pressed",
 		since = now,
 	}
@@ -132,7 +140,11 @@ function TouchInput.drive(finger: Finger): Vector2
 end
 
 function TouchInput.knob(finger: Finger, fire: boolean): Vector2
-	if fire and (finger.stage == "pressed" or finger.stage == "holding") then
+	if
+		fire
+		and not finger.cockpitX
+		and (finger.stage == "pressed" or finger.stage == "holding")
+	then
 		return Vector2.zero
 	end
 	local offset = finger.offset
@@ -158,7 +170,7 @@ function TouchInput.fire(
 	firstPerson: boolean
 ): (boolean, Vector2?)
 	if finger then
-		if finger.stage == "pressed" and now - finger.since >= FIRE_HOLD then
+		if finger.stage == "pressed" and (firstPerson or now - finger.since >= FIRE_HOLD) then
 			finger.stage = "holding"
 		end
 		return firstPerson or finger.stage == "holding",

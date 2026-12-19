@@ -144,7 +144,12 @@ local function send(
 		ready = ready,
 		vehicle = vehicle,
 	})
-	Sounds.play("pickup")
+	if ready then
+		Sounds.play("deploy")
+	elseif not vehicle then
+		-- A draft submitted automatically when another player joins is silent.
+		Sounds.play("vote")
+	end
 end
 
 local function buildBallot(
