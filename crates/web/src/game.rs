@@ -104,7 +104,7 @@ use crate::page::{
     PageError, PageView, ViewConfig, aim, create_view, js_error, now_ms, parse, prepare_result,
     queue_event, touch_fires,
 };
-use crate::recap::{RoundRecap, round_recap};
+use crate::recap::{RoundRecap, SoloTarget, round_recap};
 use crate::sounds::SoundPlanner;
 use crate::stats::{frame_readings, presentation_stats, renderer_readings};
 use sloppy_render::gpu::RenderTarget;
@@ -338,6 +338,8 @@ pub struct Game {
     hud_tank: RenderTank,
     /// How long the human's effects have run, which their timer rings drain from.
     effect_timers: EffectTimers,
+    /// Read once at GO, never during play or on resume.
+    solo_target: Option<SoloTarget>,
     /// The finished round's recap; personal bests are saved once per result.
     recap: Option<Arc<RoundRecap>>,
 }
@@ -407,6 +409,9 @@ impl Game {
             self.finish_view();
         }
         self.commands.clear();
+        if self.sim.game_mode == GameMode::Solo {
+            self.solo_target = SoloTarget::load(&self.sim, &BrowserStorage::local());
+        }
         self.sim.start();
         self.active = true;
         self.steps.reset();
@@ -1037,6 +1042,7 @@ impl Game {
             graphics,
             hud_tank: RenderTank::default(),
             effect_timers: EffectTimers::default(),
+            solo_target: None,
             recap: None,
         };
         game.canvas.apply(&mut game.view);
@@ -1122,12 +1128,19 @@ impl Game {
         } else {
             None
         };
-        simulation_hud(
+        let mut hud = simulation_hud(
             &self.sim,
             &mut self.hud_tank,
             recap,
             &mut self.effect_timers,
-        )
+        );
+        if let Some(target) = self.solo_target
+            && hud.match_state.phase == MatchPhase::Playing
+        {
+            hud.score_pill
+                .solo_target(target, hud.elapsed, hud.human.kills);
+        }
+        hud
     }
 
     /// Battle Setup's line for the latest `prepare` step: `None` once the arena is
@@ -1349,6 +1362,7 @@ impl Game {
         self.prepared = false;
         self.prepare_compiled = 0;
         self.loading = None;
+        self.solo_target = None;
         self.recap = None;
         self.events.clear();
         self.steps.reset();

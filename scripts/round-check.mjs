@@ -194,8 +194,16 @@ try {
   await untilState(page, (state) => state.prefs.gameMode === "solo" && state.ready, {
     what: "Solo Assault's arena",
   });
+  // Only a record for this map and difficulty should appear under the clock.
+  const bestKey = `sloppy-records-v1:solo:PINE VILLAGE:${(await nextFrame(page)).prefs.difficulty}`;
+  await page.evaluate((key) => {
+    localStorage.setItem(key, JSON.stringify({ longestLife: 125, kills: 12 }));
+  }, bestKey);
   const solo = await startHeld("Solo Assault");
   assert.equal(solo.gameMode, "solo", "Solo Assault's rules");
+  const target = async () => (await nextFrame(page, ["hud"])).extras.hud.scorePill.objective;
+  assert.match(await target(), /^BEST IN 2:0[56]$/);
+  await shot("solo-record");
   await shellDebug(page, "killHuman");
   const report = await untilState(page, (state) => state.phase === "results", {
     extras: ["debug"],
@@ -209,10 +217,14 @@ try {
   assert.notEqual(report.extras.debug.match.winner, report.extras.debug.humanTeam);
   await page.waitForTimeout(800);
   await shot("solo-report");
+  await page.evaluate((key) => {
+    localStorage.setItem(key, JSON.stringify({ longestLife: 600, kills: 12 }));
+  }, bestKey);
   await clickWidget(page, "PLAY AGAIN");
   await untilState(page, (state) => state.phase === "playing" && state.alive, {
     what: "Solo Assault again",
   });
+  assert.equal(await target(), "GOAL 13 KOs");
   await endBattle("Solo Assault again", true);
   await battleSetup("Solo Assault");
   await clickWidget(page, "Team Battle");

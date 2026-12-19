@@ -97,7 +97,7 @@ the [latest release](https://github.com/vladf1/sloppy-tanks/releases/latest).
 Choose Skipper, Bruiser or Big Rig, then select a map and difficulty:
 
 - **Team Battle:** six versus six, with respawns. First to 100 kills or the highest score after five minutes wins; a timed tie enters next-kill overtime.
-- **Solo Assault:** survive ten minutes on one life against up to six enemies at once, with unlimited replacements.
+- **Solo Assault:** survive ten minutes on one life against up to six enemies at once, with unlimited replacements. The clock shows how long until you beat your previous survival time on this map and difficulty. After a full clear, the target is one more kill than your best.
 - **Maps:** Pine Village, Harbor Havoc, Dusty Dig and the Neighborhood (Senda's stucco
   streets, its houses drawn from Blender models in `assets/blender/`).
 - **Difficulty:** Easy, Normal or Hard; fixed for the round and saved locally.

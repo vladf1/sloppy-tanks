@@ -2,6 +2,7 @@
 
 use serde::{Serialize, Serializer};
 use sloppy_core::sim::Simulation;
+use sloppy_core::sim::data::SOLO_TIME;
 use sloppy_core::sim::render_state::RenderTank;
 use sloppy_core::sim::round_recap::{
     Feat, Metric, RecapStats, RecordStorage, combat_feats, recap_stats, save_personal_bests,
@@ -42,17 +43,53 @@ pub struct RoundRecap {
     pub stats: RecapStats,
 }
 
+fn record_key(sim: &Simulation) -> String {
+    format!(
+        "sloppy-records-v1:{}:{}:{}",
+        sim.game_mode.as_str(),
+        sim.map_name(),
+        sim.difficulty.as_str(),
+    )
+}
+
+/// A Solo run first chases survival time, then kills once the player
+/// has cleared this map at the selected difficulty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoloTarget {
+    Survive(u32),
+    Kills(u32),
+}
+
+impl SoloTarget {
+    pub fn load(sim: &Simulation, storage: &impl RecordStorage) -> Option<Self> {
+        let text = storage.get_item(&record_key(sim)).ok()??;
+        Self::from_record(&text)
+    }
+
+    fn from_record(text: &str) -> Option<Self> {
+        let record: serde_json::Value = serde_json::from_str(text).ok()?;
+        let whole = |metric: Metric| {
+            let value = record.get(metric.key())?.as_f64()?;
+            (value.fract() == 0.0 && (0.0..f64::from(u32::MAX)).contains(&value))
+                .then_some(value as u32)
+        };
+        let best = whole(Metric::LongestLife)?;
+        if best == SOLO_TIME as u32 {
+            Some(Self::Kills(whole(Metric::Kills)? + 1))
+        } else if best > 0 && best < SOLO_TIME as u32 {
+            Some(Self::Survive(best + 1))
+        } else {
+            None
+        }
+    }
+}
+
 /// The finished round's recap, saving personal bests for this mode, map and difficulty
 /// in `storage`, and its report as `shell` words it.
 pub fn round_recap(sim: &Simulation, storage: &mut impl RecordStorage, shell: Shell) -> RoundRecap {
     let stats = recap_stats(sim);
     let combat = &sim.combat_record;
-    let key = format!(
-        "sloppy-records-v1:{}:{}:{}",
-        sim.game_mode.as_str(),
-        sim.map_name(),
-        sim.difficulty.as_str(),
-    );
+    let key = record_key(sim);
     let records = save_personal_bests(storage, &key, &stats);
     let mut recap = RoundRecap {
         best: records.best,
@@ -88,4 +125,32 @@ fn feats<S: Serializer>(feats: &[Feat], serializer: S) -> Result<S::Ok, S::Error
         detail: &feat.detail,
         title: &feat.title,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solo_targets_take_the_next_whole_second_or_kill_from_an_existing_record() {
+        let parse = SoloTarget::from_record;
+        assert_eq!(
+            parse(r#"{"longestLife":84}"#),
+            Some(SoloTarget::Survive(85))
+        );
+        assert_eq!(
+            parse(r#"{"longestLife":600.0,"kills":23}"#),
+            Some(SoloTarget::Kills(24))
+        );
+        for broken in [
+            "",
+            "{}",
+            r#"{"longestLife":-1}"#,
+            r#"{"longestLife":600}"#,
+            r#"{"longestLife":10000}"#,
+            r#"{"longestLife":600,"kills":-1}"#,
+        ] {
+            assert_eq!(parse(broken), None);
+        }
+    }
 }

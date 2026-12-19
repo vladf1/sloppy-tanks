@@ -792,6 +792,9 @@ pub enum Objective {
     /// A solo run: one life against bots that keep coming. A phone's narrow pill says
     /// less (`src/game/ui.ts`).
     Survive,
+    BestIn(u32),
+    KillTarget(u32),
+    NewBest,
     /// An extra level's endless battle.
     EndlessStress,
     /// A race to the score limit.
@@ -802,6 +805,15 @@ impl fmt::Display for Objective {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Objective::Survive => formatter.write_str("SURVIVE · ONE LIFE"),
+            Objective::BestIn(seconds) => {
+                write!(formatter, "BEST IN {}:{:02}", seconds / 60, seconds % 60)
+            }
+            Objective::KillTarget(kills) => write!(
+                formatter,
+                "GOAL {kills} {}",
+                if *kills == 1 { "KO" } else { "KOs" }
+            ),
+            Objective::NewBest => formatter.write_str("NEW BEST!"),
             Objective::EndlessStress => formatter.write_str("ENDLESS STRESS"),
             Objective::FirstTo(limit) => write!(formatter, "FIRST TO {limit}"),
         }
@@ -825,6 +837,20 @@ pub struct ScorePill {
 }
 
 impl ScorePill {
+    /// The countdown stays on screen. Only the line below it changes, and
+    /// the player's best is measured in whole seconds as on the report.
+    pub fn solo_target(&mut self, target: crate::recap::SoloTarget, elapsed: f64, kills: u32) {
+        use crate::recap::SoloTarget;
+        const NOTICE_SECONDS: u32 = 4;
+        let seconds = elapsed.floor() as u32;
+        self.objective = Some(match target {
+            SoloTarget::Survive(goal) if seconds < goal => Objective::BestIn(goal - seconds),
+            SoloTarget::Survive(goal) if seconds - goal >= NOTICE_SECONDS => Objective::Survive,
+            SoloTarget::Kills(goal) if kills < goal => Objective::KillTarget(goal),
+            _ => Objective::NewBest,
+        });
+    }
+
     /// Single player's pill: a solo run's, an endless level's, or a race to `score_limit`.
     pub fn local(
         match_state: &Match,
@@ -952,6 +978,24 @@ mod tests {
     use super::*;
     use serde_json::json;
     use sloppy_core::sim::{RenderState, Simulation, SimulationSetup, Team};
+
+    #[test]
+    fn solo_record_goals_require_beating_the_best_and_leave_the_clock_alone() {
+        use crate::recap::SoloTarget;
+        let mut pill = ScorePill::local(&match_at(540.0, false), GameMode::Solo, false, 60.0, 0);
+        for (target, elapsed, kills, expected) in [
+            (SoloTarget::Survive(121), 60.0, 0, "BEST IN 1:01"),
+            (SoloTarget::Survive(61), 60.9, 2, "BEST IN 0:01"),
+            (SoloTarget::Survive(61), 61.0, 2, "NEW BEST!"),
+            (SoloTarget::Survive(61), 65.0, 3, "SURVIVE · ONE LIFE"),
+            (SoloTarget::Kills(10), 70.0, 9, "GOAL 10 KOs"),
+            (SoloTarget::Kills(10), 70.0, 10, "NEW BEST!"),
+        ] {
+            pill.solo_target(target, elapsed, kills);
+            assert_eq!(pill.objective.unwrap().to_string(), expected);
+            assert_eq!(pill.seconds, 540.0);
+        }
+    }
 
     #[test]
     fn other_players_and_pilots_wear_name_tags_and_their_names_keep_their_buffers() {
