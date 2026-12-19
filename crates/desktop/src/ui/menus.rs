@@ -31,6 +31,9 @@ const DIALOG_MARGIN: f32 = 24.0;
 const PHONE_DIALOG_MARGIN: f32 = 8.0;
 /// A phone's pause dialog: its width and padding, and its buttons' height.
 const PHONE_PAUSE_WIDTH: f32 = 420.0;
+const PHONE_PAUSE_WIDE: f32 = 680.0;
+const PHONE_ACTION_ROW: f32 = 480.0;
+const PHONE_CLOSE_SIZE: f32 = 48.0;
 const PHONE_PAUSE_PADDING: [f32; 3] = [22.0, 22.0, 22.0];
 pub const PHONE_BUTTON_HEIGHT: f32 = 52.0;
 /// Pause's END BATTLE (`.pause-actions #end-battle`): a phone's at its label's width with
@@ -581,11 +584,13 @@ pub(super) fn controls_card(painter: &Painter, origin: Pos2, width: f32, columns
 /// A grid of facts (`.pause-facts`): caption, value and an optional qualifier per cell,
 /// each wrapping to the cell's width where it does not fit. Every row takes the
 /// tallest cell's height.
-fn facts(painter: &Painter, origin: Pos2, width: f32, cells: &[PauseFact]) -> f32 {
+fn facts(painter: &Painter, origin: Pos2, width: f32, cells: &[PauseFact], phone: bool) -> f32 {
     let columns = 3;
     let rows = cells.len().div_ceil(columns);
     let cell_width = (width - (columns - 1) as f32) / columns as f32;
-    let [side, top, bottom] = FACT_PADDING;
+    let [side, top, bottom] = if phone { [5.0, 6.0, 6.0] } else { FACT_PADDING };
+    let gap = if phone { 3.0 } else { 7.0 };
+    let caption_size = if phone { 11.0 } else { 12.0 };
     let text_width = cell_width - 2.0 * side;
     let lines: Vec<_> = cells
         .iter()
@@ -593,13 +598,19 @@ fn facts(painter: &Painter, origin: Pos2, width: f32, cells: &[PauseFact]) -> f3
             let caption = centred_lines(
                 painter,
                 &paint::upper(fact.label),
-                bold_font(12.0),
+                bold_font(caption_size),
                 hex(0xa9c6dc),
-                1.4,
+                if phone { 0.6 } else { 1.4 },
                 text_width,
                 14.4,
             );
-            let size = if fact.value.len() > 14 { 20.0 } else { 28.0 };
+            let size = if fact.value.len() > 14 {
+                20.0
+            } else if phone {
+                if text_width < 100.0 { 18.0 } else { 22.0 }
+            } else {
+                28.0
+            };
             let value = centred_lines(
                 painter,
                 &fact.value,
@@ -613,7 +624,7 @@ fn facts(painter: &Painter, origin: Pos2, width: f32, cells: &[PauseFact]) -> f3
                 centred_lines(
                     painter,
                     &paint::upper(fact.note),
-                    bold_font(12.0),
+                    bold_font(caption_size),
                     hex(0xa9c6dc),
                     1.0,
                     text_width,
@@ -627,12 +638,12 @@ fn facts(painter: &Painter, origin: Pos2, width: f32, cells: &[PauseFact]) -> f3
         .iter()
         .map(|(caption, value, note)| {
             top + caption.size().y
-                + 7.0
+                + gap
                 + value.size().y
                 + note.as_ref().map_or(0.0, |note| 4.0 + note.size().y)
                 + bottom
         })
-        .fold(FACT_ROW, f32::max);
+        .fold(if phone { 68.0 } else { FACT_ROW }, f32::max);
     let total = Rect::from_min_size(origin, vec2(width, rows as f32 * (cell_height + 1.0) - 1.0));
     painter.rect_filled(total, 12, hexa(0x9fd0ff, 0.08));
     for (index, (caption, value, note)) in lines.into_iter().enumerate() {
@@ -664,7 +675,7 @@ fn facts(painter: &Painter, origin: Pos2, width: f32, cells: &[PauseFact]) -> f3
         // Hung from the cell's top, so the values of a row share one line.
         let x = cell.center().x;
         let mut y = cell.top() + top;
-        y += draw_centred(painter, pos2(x, y), caption) + 7.0;
+        y += draw_centred(painter, pos2(x, y), caption) + gap;
         y += draw_centred(painter, pos2(x, y), value) + 4.0;
         if let Some(note) = note {
             draw_centred(painter, pos2(x, y), note);
@@ -718,7 +729,7 @@ fn battle_pane(painter: &Painter, origin: Pos2, width: f32, pause: &PauseReport)
         }
         y += 72.0;
     }
-    y += facts(painter, pos2(origin.x, y), width, &pause.facts);
+    y += facts(painter, pos2(origin.x, y), width, &pause.facts, false);
     y - origin.y
 }
 
@@ -783,6 +794,65 @@ fn tabs<T: Copy + PartialEq>(
     picked
 }
 
+/// Keep the run paused and put the irreversible choice opposite END BATTLE,
+/// so a second tap at the same spot cannot end it.
+fn confirm_solo_end(context: &egui::Context, art: &Art, actions: &mut Vec<Action>) {
+    dialog_with_padding(
+        context,
+        "end solo",
+        phone_width(context, 456.0),
+        PHONE_PAUSE_PADDING,
+        |ui, painter, origin, width| {
+            let center = origin.x + width / 2.0;
+            paint::shadowed(
+                painter,
+                pos2(center, origin.y),
+                Align2::CENTER_TOP,
+                "END THIS RUN?",
+                display_font(34.0),
+                GOLD_HOT,
+                0.6,
+            );
+            let message = centred_lines(
+                painter,
+                "You’ll see your battle report and won’t be able to resume this run.",
+                egui::FontId::proportional(16.0),
+                hex(0xd5e3f0),
+                0.0,
+                width,
+                21.0,
+            );
+            let height = draw_centred(painter, pos2(center, origin.y + 48.0), message);
+            let top = 48.0 + height + 20.0;
+            let gap = 10.0;
+            let w = (width - gap) / 2.0;
+            for (x, label, icon, style, action) in [
+                (
+                    origin.x,
+                    "RESUME",
+                    "resume",
+                    ButtonStyle::Primary,
+                    Action::Resume,
+                ),
+                (
+                    origin.x + w + gap,
+                    "END RUN",
+                    "end",
+                    ButtonStyle::Danger,
+                    Action::EndBattle,
+                ),
+            ] {
+                let rect =
+                    Rect::from_min_size(pos2(x, origin.y + top), vec2(w, PHONE_BUTTON_HEIGHT));
+                if paint::button_at(ui, art, rect, label, Some(icon), style, true).clicked() {
+                    actions.push(action);
+                }
+            }
+            top + PHONE_BUTTON_HEIGHT
+        },
+    );
+}
+
 pub fn pause(
     context: &egui::Context,
     state: &mut UiState,
@@ -800,11 +870,20 @@ pub fn pause(
     if hidden {
         return;
     }
+    if solo && state.confirm_solo_end {
+        confirm_solo_end(context, art, actions);
+        return;
+    }
     // A phone's pause is the title and score, the battle's facts and the actions: no
     // eyebrow and no Controls tab (its only controls are on screen).
     let phone = crate::touch::phone();
     let (dialog_width, padding) = if phone {
-        (phone_width(context, PHONE_PAUSE_WIDTH), PHONE_PAUSE_PADDING)
+        let room = dialog_room(context);
+        if room.x >= PHONE_ACTION_ROW + 32.0 && room.x > room.y {
+            (room.x.min(PHONE_PAUSE_WIDE), [16.0, 10.0, 12.0])
+        } else {
+            (room.x.min(PHONE_PAUSE_WIDTH), [14.0, 18.0, 16.0])
+        }
     } else {
         (780.0, [42.0, 34.0, 36.0])
     };
@@ -814,7 +893,14 @@ pub fn pause(
         dialog_width,
         padding,
         |ui, painter, origin, width| {
-            let close = close_rect(origin, width, padding);
+            let close = if phone {
+                Rect::from_min_size(
+                    origin + vec2(width - PHONE_CLOSE_SIZE, 0.0),
+                    Vec2::splat(PHONE_CLOSE_SIZE),
+                )
+            } else {
+                close_rect(origin, width, padding)
+            };
             let score = (!solo).then_some((&*hud, hud.match_state.scores));
             let mut y = origin.y;
             if phone {
@@ -842,7 +928,24 @@ pub fn pause(
             {
                 actions.push(Action::Resume);
             }
-            if solo {
+            if phone && let Some(tally) = &pause.tally {
+                // Keep the two stats together in the title area. Side-by-side
+                // tiles leave too little space for a full time on narrow phones.
+                let kills = if tally.kills == 1 { "KILL" } else { "KILLS" };
+                let summary = paint::short(format_args!(
+                    "{} {kills}   /   {} SURVIVED",
+                    tally.kills, tally.survived
+                ));
+                paint::text(
+                    painter,
+                    pos2(origin.x + width / 2.0, y + 9.0),
+                    Align2::CENTER_CENTER,
+                    &summary,
+                    bold_font(15.0),
+                    GOLD_HOT,
+                    0.8,
+                );
+            } else if solo {
                 paint::text(
                     painter,
                     pos2(origin.x, y + 10.0),
@@ -887,7 +990,7 @@ pub fn pause(
             }
             y += 30.0;
             if phone {
-                y += battle_pane(painter, pos2(origin.x, y), width, &pause) + 16.0;
+                y += facts(painter, pos2(origin.x, y), width, &pause.facts, true) + 10.0;
                 return y + phone_pause_actions(ui, art, pos2(origin.x, y), width, actions)
                     - origin.y;
             }
@@ -982,9 +1085,8 @@ pub fn pause(
     state.pause_tab = tab;
 }
 
-/// A phone's pause actions at `origin`: END BATTLE at its own width, set apart from RESUME
-/// behind a hairline as on a wider dialog, and SETTINGS under them, each a full thumb's
-/// height. Returns the height used.
+/// Fit all three buttons in one row on a wide phone so the height of
+/// the dialog never squeezes their touch targets in landscape.
 fn phone_pause_actions(
     ui: &mut Ui,
     art: &Art,
@@ -994,48 +1096,49 @@ fn phone_pause_actions(
 ) -> f32 {
     let height = PHONE_BUTTON_HEIGHT;
     let gap = 10.0;
-    let end_width =
-        paint::button_content_width(ui.painter(), "END BATTLE", true) + 2.0 * END_BATTLE_PADDING;
-    let resume_left = origin.x + end_width + END_BATTLE_MARGIN + gap;
-    let hairline = origin.x + end_width + END_BATTLE_HAIRLINE;
-    ui.painter().line_segment(
-        [
-            pos2(hairline, origin.y + 8.0),
-            pos2(hairline, origin.y + height - 8.0),
-        ],
-        Stroke::new(1.0, hexa(0x9fd0ff, 0.18)),
-    );
-    let row =
-        |left: f32, width: f32, top: f32| Rect::from_min_size(pos2(left, top), vec2(width, height));
-    let buttons = [
+    let wide = width >= PHONE_ACTION_ROW;
+    let end_width = (paint::button_content_width(ui.painter(), "END BATTLE", true)
+        + 2.0 * END_BATTLE_PADDING)
+        .min(width * 0.52);
+    let settings_width = if wide { end_width } else { width };
+    let resume_width = width - end_width - gap - if wide { settings_width + gap } else { 0.0 };
+    let settings = if wide {
+        origin + vec2(width - settings_width, 0.0)
+    } else {
+        origin + vec2(0.0, height + gap)
+    };
+    for (at, w, label, icon, style, action) in [
         (
-            row(origin.x, end_width, origin.y),
+            origin,
+            end_width,
             "END BATTLE",
             "end",
             ButtonStyle::Danger,
             Action::EndBattle,
         ),
         (
-            row(resume_left, origin.x + width - resume_left, origin.y),
+            origin + vec2(end_width + gap, 0.0),
+            resume_width,
             "RESUME",
             "resume",
             ButtonStyle::Primary,
             Action::Resume,
         ),
         (
-            row(origin.x, width, origin.y + height + gap),
+            settings,
+            settings_width,
             "SETTINGS",
             "sliders",
             ButtonStyle::Secondary,
             Action::OpenSettings,
         ),
-    ];
-    for (rect, label, icon, style, action) in buttons {
+    ] {
+        let rect = Rect::from_min_size(at, vec2(w, height));
         if paint::button_at(ui, art, rect, label, Some(icon), style, true).clicked() {
             actions.push(action);
         }
     }
-    2.0 * height + gap
+    if wide { height } else { 2.0 * height + gap }
 }
 
 /// Where Settings' rows go: each control beside its name, or under it when the dialog

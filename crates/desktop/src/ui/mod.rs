@@ -189,6 +189,7 @@ pub struct UiState {
     /// The longest mine cooldown seen, so the mine dial fills from empty.
     pub mine_total: f64,
     pub pause_tab: PauseTab,
+    pub confirm_solo_end: bool,
     /// Settings were opened from the battle, which carries on when they close.
     pub resume_after_settings: bool,
     /// The Settings dialog showed last frame.
@@ -423,6 +424,7 @@ impl UiState {
         self.hull_ghost = 1.0;
         self.hull_ghost_wait = 0.0;
         self.pause_tab = PauseTab::Battle;
+        self.confirm_solo_end = false;
     }
 }
 

@@ -18,7 +18,7 @@ use sloppy_core::net::client::POLL_MS;
 use sloppy_core::sim::game_options::GameOptions;
 use sloppy_core::sim::map_options::{MapId, is_extra_level};
 use sloppy_core::sim::maps::MAPS;
-use sloppy_core::sim::{MatchPhase, SimEventType, Team};
+use sloppy_core::sim::{GameMode, MatchPhase, SimEventType, Team};
 use sloppy_render::gpu::RenderTarget;
 use sloppy_render::presentation::PrepareStatus;
 use sloppy_render::presentation::generated::theme_bakes;
@@ -1010,6 +1010,7 @@ impl Session {
                 }
             }
             Action::Resume => {
+                self.ui.confirm_solo_end = false;
                 self.input.controls.clear();
                 self.game.resume();
                 self.refresh_hud();
@@ -1022,6 +1023,17 @@ impl Session {
                 }
             }
             Action::EndBattle => {
+                if !self.ui.confirm_solo_end
+                    && self
+                        .ui
+                        .hud
+                        .as_ref()
+                        .is_some_and(|hud| hud.game_mode == GameMode::Solo)
+                {
+                    self.ui.confirm_solo_end = true;
+                    return;
+                }
+                self.ui.confirm_solo_end = false;
                 self.game.end_battle();
                 self.refresh_hud();
             }

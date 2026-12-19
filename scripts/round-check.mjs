@@ -14,6 +14,7 @@ import {
   openShell,
   shellDebug,
   untilState,
+  untilWidget,
 } from "./browser-helpers.mjs";
 
 const out = "artifacts/performance/round-check";
@@ -86,10 +87,18 @@ async function startHeld(what) {
 }
 
 /** Pause and END BATTLE: the battle report, ended early. */
-async function endBattle(what) {
+async function endBattle(what, solo = false) {
   await page.keyboard.press("Escape");
   await untilState(page, (state) => state.phase === "paused", { what: `${what}: the pause` });
   await clickWidget(page, "END BATTLE");
+  if (solo) {
+    await untilWidget(page, "END RUN");
+    await clickWidget(page, "RESUME");
+    await untilState(page, (state) => state.phase === "playing", { what: "resume this Solo run" });
+    await page.keyboard.press("Escape");
+    await clickWidget(page, "END BATTLE");
+    await clickWidget(page, "END RUN");
+  }
   const state = await untilState(page, (state) => state.phase === "results", {
     extras: ["debug"],
     what: `${what}: the battle report`,
@@ -204,7 +213,7 @@ try {
   await untilState(page, (state) => state.phase === "playing" && state.alive, {
     what: "Solo Assault again",
   });
-  await endBattle("Solo Assault again");
+  await endBattle("Solo Assault again", true);
   await battleSetup("Solo Assault");
   await clickWidget(page, "Team Battle");
 

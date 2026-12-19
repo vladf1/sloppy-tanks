@@ -18,6 +18,7 @@ import {
   openShell,
   tapWidget,
   untilState,
+  untilWidget,
 } from "./browser-helpers.mjs";
 
 const out = "artifacts/performance/phone-check";
@@ -54,6 +55,20 @@ const settled = async (page, ms) => {
   return debug(page);
 };
 const widgets = (page) => page.evaluate(() => window.sloppyShell.widgets());
+
+async function checkPauseButtons(page, viewport, labels) {
+  for (const label of labels) {
+    const button = await untilWidget(page, label);
+    assert.ok(Math.min(button.width, button.height) >= 44, `${label} has a thumb-sized target`);
+    assert.ok(
+      button.x >= 0 &&
+        button.y >= 0 &&
+        button.x + button.width <= viewport.width + 0.5 &&
+        button.y + button.height <= viewport.height + 0.5,
+      `${label} fits the phone`,
+    );
+  }
+}
 
 /** Battle Setup shows exactly the phone's choices, each inside `viewport`. */
 async function phoneSetup(page, viewport, what, difficulty = "Easy") {
@@ -209,6 +224,9 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   // The top row's pause, END BATTLE, the battle report and BATTLE SETUP.
   await tapWidget(page, touch, "Pause");
   await untilState(page, (state) => state.phase === "paused", { what: `${name}: the pause` });
+  const actions = ["Close", "END BATTLE", "RESUME", "SETTINGS"];
+  await checkPauseButtons(page, viewport, actions);
+  await shot("pause");
   await tapWidget(page, touch, "END BATTLE");
   await untilState(page, (state) => state.phase === "results", { what: `${name}: the report` });
   await page.waitForTimeout(800);
@@ -216,6 +234,41 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   await tapWidget(page, touch, "BATTLE SETUP");
   await untilState(page, (state) => !state.inRound, { what: `${name}: Battle Setup again` });
   await phoneSetup(page, viewport, `${name} back from the report`, "Normal");
+  // A short or narrow Solo pause still fits all actions. Ending requires
+  // a separate tap away from END BATTLE, and Resume preserves the run.
+  await tapWidget(page, touch, "Solo Assault");
+  await untilState(page, (s) => s.prefs.gameMode === "solo" && s.ready, { what: "Solo ready" });
+  await tapWidget(page, touch, "GO!");
+  await untilState(page, (s) => s.inRound && s.touchControls, { what: "Solo controls" });
+  await tapWidget(page, touch, "Pause");
+  await untilWidget(page, "END BATTLE");
+  const small =
+    viewport.width < viewport.height ? { width: 320, height: 568 } : { width: 568, height: 320 };
+  await page.setViewportSize(small);
+  await untilState(
+    page,
+    async (s) =>
+      s.phase === "paused" &&
+      (await widgets(page)).some(
+        (w) => w.label === "Close" && w.x + w.width <= small.width && w.y < small.height / 4,
+      ),
+    { what: "paused after resize" },
+  );
+  await nextFrame(page);
+  await checkPauseButtons(page, small, actions);
+  await shot("solo-pause");
+  const end = await untilWidget(page, "END BATTLE");
+  await tapWidget(page, touch, "END BATTLE");
+  await checkPauseButtons(page, small, ["RESUME", "END RUN"]);
+  const confirm = await untilWidget(page, "END RUN");
+  assert.ok(end.x + end.width / 2 < confirm.x, "a repeat tap cannot end the run");
+  await shot("confirm");
+  await tapWidget(page, touch, "RESUME");
+  await untilState(page, (s) => s.phase === "playing", { what: "same run resumed" });
+  await tapWidget(page, touch, "Pause");
+  await tapWidget(page, touch, "END BATTLE");
+  await tapWidget(page, touch, "END RUN");
+  await untilState(page, (s) => s.phase === "results", { what: "Solo ended with confirmation" });
   assert.equal((await nextFrame(page)).error, null, `${name}: renderer errors`);
   await context.close();
 }
