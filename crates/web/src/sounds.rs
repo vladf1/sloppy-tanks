@@ -161,8 +161,23 @@ impl SoundPlanner {
         self.explosion.replaceable = None;
         self.destruction.replaceable = None;
         self.laser.replaceable = None;
-        for event in events {
-            self.event(event, listener, right, sounds);
+        for (index, pending) in events.iter().enumerate() {
+            // A simulated bounce emits Ricochet followed by the contact's
+            // Impact at exactly the same point. Both play the same sample.
+            // Predicted bounces have no projectile ID or paired contact.
+            let bounce = &pending.event;
+            if bounce.kind == SimEventType::Ricochet
+                && bounce.id.is_some()
+                && !pending.player_hit
+                && let Some(next) = events.get(index + 1)
+                && next.event.kind == SimEventType::Impact
+                && next.event.x == bounce.x
+                && next.event.z == bounce.z
+                && next.event.size == bounce.size
+            {
+                continue;
+            }
+            self.event(pending, listener, right, sounds);
         }
     }
 
@@ -333,6 +348,27 @@ mod tests {
         let sounds = SoundPlanner::default().plan(std::slice::from_ref(event), ORIGIN, RIGHT);
         assert!(sounds.len() <= 1, "{sounds:?}");
         sounds.first().copied()
+    }
+
+    #[test]
+    fn a_bounce_and_its_contact_make_one_sound_but_separate_contacts_still_play() {
+        let mut bounce = event(SimEventType::Ricochet, 4.0, 8.0);
+        bounce.event.size = Some(0.6);
+        bounce.event.id = Some(7);
+        let mut contact = event(SimEventType::Impact, 4.0, 8.0);
+        contact.event.size = Some(0.6);
+        let plan = |events: &[PendingEvent]| SoundPlanner::default().plan(events, ORIGIN, RIGHT);
+        let single = plan(std::slice::from_ref(&bounce));
+        assert_eq!(single.len(), 1);
+        assert_eq!(plan(&[bounce.clone(), contact.clone()]), single);
+        assert_eq!(plan(&[contact.clone(), contact.clone()]).len(), 2);
+        let mut other = contact.clone();
+        other.event.x += 0.1;
+        assert_eq!(plan(&[bounce.clone(), other]).len(), 2);
+        // A predicted bounce has no accompanying contact, even if another
+        // shell hits the same location.
+        bounce.event.id = None;
+        assert_eq!(plan(&[bounce, contact]).len(), 2);
     }
 
     #[test]
