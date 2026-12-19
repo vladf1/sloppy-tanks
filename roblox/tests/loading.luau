@@ -6,8 +6,15 @@ return function(test)
 		local shot = { width = 896, height = 504 }
 		local count = shot.width * shot.height
 		local packed = buffer.create(count * 2)
+		-- An odd stride visits every colour, wrapping repeatedly inside a slice.
+		local function value(i)
+			return (i * 13971 + 123) % 65536
+		end
+		local previous = 0
 		for i = 0, count - 1 do
-			buffer.writeu16(packed, i * 2, i % 65536)
+			local pixel = value(i)
+			buffer.writeu16(packed, i * 2, (pixel - previous) % 65536)
+			previous = pixel
 		end
 		local pauses = 0
 		local pixels = PhotoPixels.expand(packed, shot, function()
@@ -15,7 +22,7 @@ return function(test)
 		end)
 		assert(pauses > 0 and pauses < 6)
 		for i = 0, count - 1 do
-			local v = i % 65536
+			local v = value(i)
 			local r = (v // 2048) * 255 // 31
 			local g = (v // 32 % 64) * 255 // 63
 			local b = (v % 32) * 255 // 31
