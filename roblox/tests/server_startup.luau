@@ -16,12 +16,21 @@ return function(test, shared, root)
 		local event = { Connect = noop }
 		local prepared, previews, attributes = {}, {}, {}
 		local frame = 0
+		local callbacks = {}
+		local tank = { alive = true, vehicle = "Balanced", inputSequence = 0 }
 		local modules = {
+			Driving = shared("Driving"),
 			Config = shared("Config"),
 			Layout = shared("Layout"),
 			Net = {
-				remote = function()
-					return { OnServerEvent = event }
+				remote = function(name)
+					return {
+						OnServerEvent = {
+							Connect = function(_, fn)
+								callbacks[name] = fn
+							end,
+						},
+					}
 				end,
 			},
 			MeshData = { meshesFolder = noop },
@@ -60,11 +69,23 @@ return function(test, shared, root)
 					return soloMap
 				end,
 			},
-			Tanks = { init = noop },
+			Tanks = {
+				init = noop,
+				publishAim = noop,
+				ofPlayer = function()
+					return tank
+				end,
+			},
 			CareerStore = { init = noop },
 			Match = {
 				init = noop,
 				finishOpening = noop,
+				phase = function()
+					return "playing"
+				end,
+				paused = function()
+					return false
+				end,
 				mapId = function()
 					return soloMap or "Village"
 				end,
@@ -106,8 +127,28 @@ return function(test, shared, root)
 		})()
 		assert(attributes.WorldReady and attributes.MenuReady and prepared.Balanced)
 		assert(attributes.BuildTotal == attributes.BuildFinished)
-		return prepared, previews
+		return prepared, previews, callbacks, tank, { Parent = services.Players }
 	end
+
+	test("a field tap keeps its bearing through release and reordered aim updates", function()
+		local _, _, net, tank, player = boot(nil)
+		net.Trigger(player, 0, true, 1, 0)
+		assert(tank.firing and tank.pressedAim == 0)
+		tank.pressedAim = nil
+		-- Newer unreliable aim must not invalidate the two reliable edges.
+		net.Input(player, 0, false, 4, 0, 3)
+		assert(tank.inputSequence == 1 and tank.firing)
+		net.Trigger(player, math.pi / 2, true, 2, 0)
+		net.Trigger(player, 0, false, 3, 0)
+		net.Input(player, 0, true, 2, 0)
+		net.Input(player, -1, false, 5, 0, 3)
+		assert(tank.inputSequence == 5 and not tank.firing and math.abs(tank.aim + 1) < 1e-6)
+		assert(math.abs(tank.pressedAim - math.pi / 2) < 1e-6)
+		tank.pressedAim = nil
+		net.Trigger(player, 0, true, 2, 0)
+		net.Trigger(player, 0 / 0, true, 6, 0)
+		assert(not tank.firing and not tank.pressedAim and tank.inputSequence == 5)
+	end)
 
 	test("only a reserved Solo opening skips Hunter preparation", function()
 		local team = boot(nil)

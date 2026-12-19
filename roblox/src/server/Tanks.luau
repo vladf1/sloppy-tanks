@@ -60,7 +60,7 @@ export type Tank = {
 	mineCooldown: number,
 	aim: number,
 	firing: boolean,
-	firePressed: boolean,
+	pressedAim: number?,
 	previousPosition: Vector3?,
 	inputSequence: number,
 	inputExpires: number,
@@ -153,7 +153,7 @@ function Tanks.create(options: {
 		mineCooldown = 0,
 		aim = 0,
 		firing = false,
-		firePressed = false,
+		pressedAim = nil,
 		inputSequence = 0,
 		inputExpires = 0,
 		drive = 0,
@@ -495,7 +495,7 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	end
 	tank.heading = heading
 	tank.firing = false
-	tank.firePressed = false
+	tank.pressedAim = nil
 	tank.protection = Config.Match.spawnProtection
 	tank.respawnAt = nil
 	Tanks.publish(tank)
@@ -906,7 +906,7 @@ function Tanks.kill(
 	victim.record.revengeTarget = if killer and killer ~= victim then killer.id else nil
 	victim.longestLife = math.max(victim.longestLife, now() - victim.lifeStartedAt)
 	victim.hp = 0
-	victim.firePressed = false
+	victim.pressedAim = nil
 	victim.firing = false
 	victim.laser = 0
 	victim.ammo = {}
@@ -986,7 +986,12 @@ function Tanks.kill(
 	if victim.player then
 		Hurt:FireClient(
 			victim.player,
-			{ died = true, killer = killer and killer.name, ownGoal = victim == killer }
+			{
+				died = true,
+				model = model,
+				killer = killer and killer.name,
+				ownGoal = victim == killer,
+			}
 		)
 	end
 	-- Humans drive on the owning client. Capture the replicated pose before
@@ -1213,7 +1218,7 @@ function Tanks.setPaused(paused: boolean)
 			end
 			-- A button released in the menu must not fire on resuming.
 			tank.firing = false
-			tank.firePressed = false
+			tank.pressedAim = nil
 			tank.inputExpires = 0
 		end
 		return
@@ -1367,7 +1372,7 @@ function Tanks.step(dt: number)
 				-- A suspended phone may never deliver its last button-up.
 				if t >= tank.inputExpires then
 					tank.firing = false
-					tank.firePressed = false
+					tank.pressedAim = nil
 				end
 				checkOwnedHull(tank, t)
 			end

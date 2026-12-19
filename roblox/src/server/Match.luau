@@ -492,7 +492,7 @@ local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 	Tanks.acceptingRespawns = false
 	for _, tank in Tanks.list do
 		tank.firing = false
-		tank.firePressed = false
+		tank.pressedAim = nil
 	end
 	-- Every tank's line for the battle report (HudReport.luau): the boards' tallies and
 	-- the round's numbers its owner's report shows (round_recap.rs `recap_stats`).

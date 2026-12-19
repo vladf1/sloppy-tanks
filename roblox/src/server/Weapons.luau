@@ -225,7 +225,7 @@ function Weapons.firstHull(
 	return distance, first
 end
 
-function Weapons.fire(tank: Tanks.Tank): boolean
+function Weapons.fire(tank: Tanks.Tank, pressedAim: number?): boolean
 	local model = tank.model
 	if not tank.alive or not model or tank.cooldown > 0 then
 		return false
@@ -251,8 +251,9 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 	local hull = model.PrimaryPart :: BasePart
 	local vehicle = Config.Vehicles[tank.vehicle]
 	local origin = Vector3.new(hull.Position.X, vehicle.muzzleHeight, hull.Position.Z)
-	local muzzle = TankModel.muzzle(model, tank.aim)
-	local direction = Vector3.new(math.sin(tank.aim), 0, math.cos(tank.aim))
+	local aim = pressedAim or tank.aim
+	local muzzle = TankModel.muzzle(model, aim)
+	local direction = Vector3.new(math.sin(aim), 0, math.cos(aim))
 	-- weapons.rs traces to the combat muzzle. The visible muzzle can be
 	-- farther away, and another tank can be closer than either one.
 	refreshFilter()
@@ -270,7 +271,7 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 		then { -Combat.spreadAngle, 0, Combat.spreadAngle }
 		else { 0 }
 	for _, offset in offsets do
-		local angle = tank.aim + offset
+		local angle = aim + offset
 		local velocity = Vector3.new(math.sin(angle), 0, math.cos(angle)) * stats.speed
 		nextShotId += 1
 		local position = origin + direction * spawnDistance
@@ -884,10 +885,10 @@ function Weapons.step(dt: number, playing: boolean)
 	end
 	refreshFilter()
 	for _, tank in Tanks.list do
-		local fire = tank.firing or tank.firePressed
-		tank.firePressed = false
-		if fire and tank.alive then
-			Weapons.fire(tank)
+		local pressedAim = tank.pressedAim
+		tank.pressedAim = nil
+		if (tank.firing or pressedAim ~= nil) and tank.alive then
+			Weapons.fire(tank, pressedAim)
 		end
 	end
 	stepShots(dt)

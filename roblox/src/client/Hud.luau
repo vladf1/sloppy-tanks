@@ -131,6 +131,7 @@ local previewOpening = false
 local settingsOpen = false
 local wanted: string? = nil
 local diedAt: number? = nil
+local destroyedHull: Model? = nil
 local death: HudMenus.Death? = nil
 local respawnShown = false
 local lastOwnLine: { entry: any, at: number }? = nil
@@ -374,7 +375,7 @@ local function deployment(status, result, plan)
 			camera = result.camera or "Classic",
 		}
 		else nil
-	diedAt, death, hitAt = nil, nil, nil
+	diedAt, death, hitAt, destroyedHull = nil, nil, nil, nil
 end
 
 -- The report also releases held input, even if its remote arrives before the
@@ -412,6 +413,18 @@ local function toggleBattle()
 		if garage.isOpen() then
 			garage.close()
 		end
+		battle.open()
+	end
+end
+
+-- System menus and app switching can both interrupt the same run. Keep
+-- the sheet up until Resume, and never toggle an existing pause off.
+function Hud.interrupt()
+	if not solo or not chosen or Hud.menuOpen() then
+		return
+	end
+	local match = ReplicatedStorage:FindFirstChild("Match")
+	if match and match:GetAttribute("Solo") and match:GetAttribute("Phase") == "playing" then
 		battle.open()
 	end
 end
@@ -462,6 +475,8 @@ end
 -- feed's line for it when that came first.
 local function onHurt(event)
 	if event.died then
+		-- Hurt can beat replication of Wreck. The same hull is never a respawn.
+		destroyedHull = event.model
 		diedAt = now()
 		respawnShown = false
 		local line = lastOwnLine
@@ -520,7 +535,7 @@ local function updateRounds(match: Instance)
 				battle.close()
 				garage.close()
 			end
-			diedAt, death, hitAt = nil, nil, nil
+			diedAt, death, hitAt, destroyedHull = nil, nil, nil, nil
 			lastOwnLine, lastRankIndex = nil, nil
 		end
 		-- Keep browsing on rotation, but never cover a new timed ballot
@@ -840,6 +855,8 @@ function Hud.init()
 		end,
 	})
 
+	GuiService.MenuOpened:Connect(Hud.interrupt)
+	UserInputService.WindowFocusReleased:Connect(Hud.interrupt)
 	UserInputService.InputBegan:Connect(function(input, processed)
 		if not processed and input.KeyCode == Enum.KeyCode.T then
 			toggleGarage()
@@ -893,7 +910,7 @@ local function layout(width: number, height: number)
 	-- Its width grows by the compass in first person.
 	panelScale.Scale = math.min(1, (width - 2 * EDGE) / panel.frame.Size.X.Offset)
 
-	toast.band.Position = UDim2.new(0.5, 0, 0, if phone then height * 0.22 else 150)
+	HudFeed.layoutDesktop(feed, toast)
 	panelSpan = nil
 	if lastTouch then
 		local area = TouchInput.layout(Vector2.new(width, height))
@@ -910,8 +927,7 @@ local function layout(width: number, height: number)
 			scaleOf(phoneScore).Scale = bar.scale
 			zoomPair.Position = UDim2.fromOffset(bar.zoomRight, bar.top + 47)
 			zoomPair.Size = UDim2.fromOffset(88, 44)
-			feedWidth = math.min(300, width - 16)
-			feed.frame.Position = UDim2.new(1, -8, 0, bar.top + (if width < 525 then 116 else 58))
+			feedWidth = HudFeed.layoutPhone(feed, toast, area.size, bar.top, area.ammo.Y)
 		else
 			zoomPair.Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 4 * ZOOM_RADIUS + ZOOM_GAP)
 			zoomPair.Position =
@@ -991,7 +1007,10 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 
 	local match = ReplicatedStorage:FindFirstChild("Match")
 	local playing = match ~= nil and match:GetAttribute("Phase") == "playing"
-	local alive = own ~= nil and own.Parent ~= nil and not own:GetAttribute("Wreck")
+	local alive = own ~= nil
+		and own ~= destroyedHull
+		and own.Parent ~= nil
+		and not own:GetAttribute("Wreck")
 	local team = ownTeam(if alive then own else nil)
 	local preview = previewOpening and not LoadingView.arrival
 	if
@@ -1059,17 +1078,11 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	if not playing then
 		toast.untilTime = 0
 	end
-	HudFeed.updateToast(toast, clock)
-	if not hudShown then
-		toast.band.Visible = false
-	end
-
 	-- The tank panel, while the tank lives.
 	local state: HudPanel.PanelState? = nil
 	panel.frame.Visible = alive and chosen and hudShown and not phone
 	if alive and own then
-		diedAt = nil
-		death = nil
+		diedAt, death, destroyedHull = nil, nil, nil
 		local health = own:GetAttribute("Health") or 0
 		local maxHealth = math.max(1, own:GetAttribute("MaxHealth") or 1)
 		trailGhost(math.clamp(health / maxHealth, 0, 1), dt)
@@ -1116,6 +1129,11 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 		hullGhostWait = 0
 		protectedSince = nil
 		table.clear(longest)
+	end
+
+	HudFeed.updateToast(toast, clock)
+	if not hudShown then
+		toast.band.Visible = false
 	end
 
 	-- The screen's rim: a slow red pulse while the hull is critical, a flash on a hit.

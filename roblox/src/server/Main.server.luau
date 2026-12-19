@@ -168,44 +168,60 @@ Players.PlayerRemoving:Connect(function(player: Player)
 	buckets[player] = nil
 end)
 
-Input.OnServerEvent:Connect(
-	function(player: Player, aim: any, firing: any, sequence: any, drive: any)
-		if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
-			return
-		end
-		local tank = Tanks.ofPlayer(player)
-		if
-			Match.paused()
-			or Match.phase() ~= "playing"
-			or not tank
-			or not tank.alive
-			or not finite(sequence)
-			or sequence <= tank.inputSequence
-		then
-			return
-		end
-		-- A late unreliable packet must not press fire again after a release.
-		tank.inputSequence = sequence
-		tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
-		tank.aim = Driving.angleDelta(0, aim)
-		tank.drive = if finite(drive)
-			then math.clamp(
-				drive,
-				-Config.Vehicles[tank.vehicle].speed,
-				Config.Vehicles[tank.vehicle].speed
-			)
-			else 0
-		-- Preserve a press and release delivered in the same server step.
-		if firing and not tank.firing and Match.phase() == "playing" then
-			tank.firePressed = true
-		end
-		tank.firing = firing and Match.phase() == "playing"
-		if Match.phase() == "playing" and (firing or tank.drive ~= 0) then
-			tank.participated = true
-		end
-		Tanks.publishAim(tank)
-	end
+local function receiveInput(
+	player: Player,
+	aim: any,
+	firing: any,
+	sequence: any,
+	drive: any,
+	edge: boolean,
+	afterTrigger: any?
 )
+	if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
+		return
+	end
+	local tank = Tanks.ofPlayer(player)
+	if
+		Match.paused()
+		or Match.phase() ~= "playing"
+		or not tank
+		or not tank.alive
+		or not finite(sequence)
+		or sequence <= tank.inputSequence
+		or (finite(afterTrigger) and afterTrigger > tank.inputSequence)
+	then
+		return
+	end
+	-- A late unreliable packet must not press fire again after a release.
+	tank.inputSequence = sequence
+	tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
+	tank.aim = Driving.angleDelta(0, aim)
+	tank.drive = if finite(drive)
+		then math.clamp(
+			drive,
+			-Config.Vehicles[tank.vehicle].speed,
+			Config.Vehicles[tank.vehicle].speed
+		)
+		else 0
+	-- A release, or assist resuming on a different target, can arrive
+	-- before the next weapons step. Keep the tapped bearing for one shot.
+	if firing and (edge or not tank.firing) then
+		tank.pressedAim = tank.aim
+	end
+	tank.firing = firing
+	if firing or tank.drive ~= 0 then
+		tank.participated = true
+	end
+	Tanks.publishAim(tank)
+end
+
+Input.OnServerEvent:Connect(function(player, aim, firing, sequence, drive, afterTrigger)
+	receiveInput(player, aim, firing, sequence, drive, false, afterTrigger)
+end)
+
+Net.remote("Trigger").OnServerEvent:Connect(function(player, aim, firing, sequence, drive)
+	receiveInput(player, aim, firing, sequence, drive, true)
+end)
 
 Command.OnServerEvent:Connect(function(player: Player, command: any)
 	if
