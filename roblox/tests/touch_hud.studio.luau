@@ -3,6 +3,8 @@ local player = game.Players.LocalPlayer
 local scripts = player.PlayerScripts.SloppyTanks
 local controls = require(scripts.Controls)
 local input = require(game.ReplicatedStorage.Shared.TouchInput)
+local capacity = require(game.ReplicatedStorage.Shared.Config).Combat.shieldCapacity
+local kit = require(scripts.HudKit)
 local touch = require(scripts.HudTouch)
 local view = Instance.new("Frame")
 view.Parent = player.PlayerGui.SloppyTanksHud
@@ -23,7 +25,7 @@ local function check(size)
 	end
 	for _, tag in { root.DriveLabel, root.FireLabel } do
 		bounds(tag)
-		assert(tag.Visible and tag:FindFirstChildOfClass("TextLabel").TextFits)
+		assert(tag.Visible and tag:FindFirstChildOfClass("TextLabel").TextFits, tag.Name)
 	end
 	local bar = input.phoneBar(size)
 	for _, node in { root.Hull, root.Hull.Compass } do
@@ -53,6 +55,62 @@ local function check(size)
 			)
 		end
 	end
+	local own = Instance.new("Model")
+	local plate = root.Hull
+	local hp = plate:FindFirstChildOfClass("TextLabel")
+	local health, shield = plate.Health, plate.Health.Shield
+	local function checkProtection(share)
+		hud.update(state, own)
+		assert(
+			plate.Icon:GetAttribute("Glyph") == (if share > 0 then "shield" else "hull"),
+			"wrong protection icon"
+		)
+		assert(shield.Visible == (share > 0), "wrong protection visibility")
+		assert(share == 0 or shield.Size.X.Scale == share, "wrong remaining capacity")
+		assert(
+			hp.Text == tostring(state.hp) and health.Fill.Size.X.Scale == state.hp / state.maxHp,
+			"shield replaced HP"
+		)
+		assert(
+			health.Fill.BackgroundColor3 == kit.hullRamp(state.hp / state.maxHp),
+			"shield recolored HP"
+		)
+	end
+	checkProtection(0)
+	own:SetAttribute("Protected", true)
+	checkProtection(1)
+	task.wait()
+	local line = bounds(shield)
+	assert(
+		line.Min.Y >= bounds(plate).Min.Y and line.Max.Y < bounds(health).Min.Y,
+		`shield over health bar at {size}`
+	)
+	assert(
+		bounds(health).Max.Y <= bounds(plate).Max.Y and line.Min.X >= bounds(plate).Min.X,
+		`meters outside plate at {size}`
+	)
+	assert(
+		line.Min.X >= bounds(hp).Max.X or line.Min.Y >= bounds(hp).Max.Y - 1,
+		`shield over HP at {size}`
+	)
+	assert(shield.BackgroundColor3 == kit.hex(0x6fe6ff), "expected cyan shield")
+	local glyph = plate.Icon:GetChildren()[1]
+	own:SetAttribute("ShieldTime", 8)
+	own:SetAttribute("Shield", capacity / 2)
+	checkProtection(1)
+	own:SetAttribute("Protected", false)
+	checkProtection(0.5)
+	own:SetAttribute("Shield", capacity / 4)
+	state.hp = 25
+	checkProtection(0.25)
+	assert(glyph.Parent == plate.Icon, "rebuilt the shield glyph while absorbing damage")
+	own:SetAttribute("Shield", 0)
+	checkProtection(0)
+	own:SetAttribute("Shield", capacity)
+	checkProtection(1)
+	own:SetAttribute("ShieldTime", 0)
+	checkProtection(0)
+	own:Destroy()
 	local fire = input.begin(layout.fire, layout.fire, 0)
 	controls.fire = fire
 	input.move(fire, layout.fire + Vector2.new(52, 0))
@@ -62,13 +120,14 @@ local function check(size)
 	hud.update(state)
 	assert(
 		root.FireLabel.Visible
-			and root.FireLabel:FindFirstChildOfClass("TextLabel").Text == "CANCEL"
+			and root.FireLabel:FindFirstChildOfClass("TextLabel").Text == "CANCEL",
+		"missing cancel hint"
 	)
 	state.compass = nil
 	hud.update(state)
-	assert(not root.Hull.Visible)
+	assert(not root.Hull.Visible, "Cockpit plate in overhead view")
 	hud.update(nil)
-	assert(not root.Visible and not controls.fire)
+	assert(not root.Visible and not controls.fire, "touch state survived close")
 	root:Destroy()
 end
 local ok, reason = pcall(function()
@@ -97,4 +156,4 @@ end)
 controls.setLayout(nil)
 view:Destroy()
 assert(ok, tostring(reason))
-return "Phone stick hints, cancel and Cockpit clearances passed"
+return "Phone stick hints, cancel, Cockpit clearances, spawn and shield meters passed"

@@ -250,6 +250,34 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		assert(math.abs(read().aim + math.pi / 2) < 0.001, "did not return aim to gamepad")
 		controls.release()
 	end)
+	test("CANCEL suppresses only assisted fire until the thumb moves out or lifts", function()
+		seat.enabled = false
+		assisted = true
+		controls.setLayout(layout)
+		local fire = begin(layout.fire)
+		local function move(x: number)
+			fire.Position = layout.fire + v(x, 0) - inset
+			input.InputChanged.fire(fire)
+			return read().firing
+		end
+		local aiming, cancelled = move(50), move(0)
+		now += 1
+		local waiting = read()
+		local field = begin(layout.size / 2)
+		local tapped = read()
+		finish(field)
+		local after = read()
+		local resumed, returned = move(-50), move(0)
+		finish(fire)
+		local released = read()
+		assisted = false
+		controls.release()
+		assert(aiming and resumed, "the hot line should fire while aiming")
+		assert(not cancelled and not returned, "CANCEL fired at a tracked enemy")
+		assert(not waiting.firing, "holding CANCEL fired after reloading")
+		assert(tapped.firing and not after.firing, "CANCEL should allow the field shot alone")
+		assert(released.firing and not released.manualFire, "only assist should resume")
+	end)
 	test("the FIRE rim taps and holds without aiming, then drags from the thumb", function()
 		seat.enabled = false
 		local touch = shared("TouchInput")

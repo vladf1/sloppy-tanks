@@ -228,6 +228,21 @@ local function ammoKey(parent: Instance, position: Vector2)
 	end
 end
 
+-- WorldHud hides the driver's meters inside the turret. Spawn protection
+-- takes priority over any remaining capacity from a shield pickup.
+local function shieldShare(own: Model?): number
+	if not own then
+		return 0
+	end
+	if own:GetAttribute("Protected") then
+		return 1
+	end
+	if (own:GetAttribute("ShieldTime") or 0) <= 0 then
+		return 0
+	end
+	return math.clamp((own:GetAttribute("Shield") or 0) / Config.Combat.shieldCapacity, 0, 1)
+end
+
 -- A phone has no tank panel. Its compass and hull readout are needed only
 -- inside the turret, where the player's own world-space bar is hidden.
 local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
@@ -267,14 +282,19 @@ local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
 	local bar = HudKit.rect(
 		plate,
 		if compact then 11 else 76,
-		if compact then 31 else 12,
+		if compact then 37 else 15,
 		60,
 		7,
 		hex(0x030913),
 		1,
 		3
 	)
+	bar.Name = "Health"
+	local shield = HudKit.rect(bar, 0, -6, 60, 4, hex(0x6fe6ff), 1, 2)
+	shield.Name = "Shield"
+	shield.Visible = false
 	local fill = HudKit.rect(bar, 0, 0, 60, 7, HudKit.WHITE, 1, 3)
+	fill.Name = "Fill"
 	for i = 1, 9 do
 		HudKit.rect(bar, 6 * i - 1, 0, 1, 7, hex(0x030913))
 	end
@@ -289,20 +309,33 @@ local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
 		0
 	)
 	dial.Name = "Compass"
-	local previous = -1
+	local previous, previousShield = -1, 0
 	local turn = HudPanel.compassDial(dial, 46)
-	return function(state: HudPanel.PanelState)
+	return function(state: HudPanel.PanelState, own: Model?)
 		plate.Visible = state.compass ~= nil
 		if state.compass then
 			turn(state.compass)
 			local ratio = math.clamp(state.hp / state.maxHp, 0, 1)
+			local share = shieldShare(own)
 			hp.Text = tostring(math.ceil(state.hp))
 			if previous ~= ratio then
-				previous = ratio
 				fill.Size = UDim2.fromScale(ratio, 1)
 				fill.BackgroundColor3 = HudKit.hullRamp(ratio)
+			end
+			if share ~= previousShield then
+				shield.Visible = share > 0
+				shield.Size = UDim2.new(share, 0, 0, 4)
+			end
+			if (share > 0) ~= (previousShield > 0) then
+				if share > 0 then
+					HudIcons.swap(icon, "shield", shield.BackgroundColor3)
+				else
+					HudIcons.swap(icon, "hull", fill.BackgroundColor3)
+				end
+			elseif share == 0 and previous ~= ratio then
 				HudIcons.tint(icon, fill.BackgroundColor3)
 			end
+			previous, previousShield = ratio, share
 		end
 	end
 end
@@ -319,7 +352,7 @@ function HudTouch.build(parent: Instance, layout: TouchInput.Layout)
 	local mine = mineKey(root, layout)
 	local ammo = if layout.phone then ammoKey(root, layout.ammo) else nil
 	local cockpit = if layout.phone then cockpitPlate(root, layout) else nil
-	local function update(state: HudPanel.PanelState?)
+	local function update(state: HudPanel.PanelState?, own: Model?)
 		root.Visible = state ~= nil
 		Controls.setLayout(if state then layout else nil)
 		if not state then
@@ -330,11 +363,11 @@ function HudTouch.build(parent: Instance, layout: TouchInput.Layout)
 		mine(state.mineCooldown)
 		if ammo and cockpit then
 			ammo(state)
-			cockpit(state)
+			cockpit(state, own)
 		end
 	end
 	return { frame = root, update = update, size = layout.size }
 end
 
-export type View = { frame: Frame, update: (HudPanel.PanelState?) -> (), size: Vector2 }
+export type View = { frame: Frame, update: (HudPanel.PanelState?, Model?) -> (), size: Vector2 }
 return HudTouch

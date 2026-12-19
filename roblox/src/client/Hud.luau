@@ -147,6 +147,7 @@ local hullGhostWait = 0
 local lastRankIndex: number? = nil
 local protectedSince: number? = nil
 local longest: { [string]: number } = {}
+local NO_EFFECTS: { HudPanel.Effect } = {}
 
 local function now(): number
 	return os.clock()
@@ -1106,6 +1107,10 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 		local usePhone = Controls.phone(screen)
 		if phone ~= usePhone then
 			phone = usePhone
+			-- The phone skips the panel's effect timers. Don't reuse an old
+			-- pickup's duration when switching back to a larger layout.
+			protectedSince = nil
+			table.clear(longest)
 			buildRespawn()
 		end
 		panel.frame.Visible = false
@@ -1239,7 +1244,7 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 			ammo = ammo,
 			mineCooldown = own:GetAttribute("MineCooldown") or 0,
 			panelSpan = panelSpan,
-			effects = effectsOf(own, rankIndex, clock),
+			effects = if phone then NO_EFFECTS else effectsOf(own, rankIndex, clock),
 			playing = playing,
 			now = clock,
 			compass = if cockpit and own.PrimaryPart
@@ -1291,7 +1296,7 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	local showTouch = hudShown and byTouch and not GuiService.MenuIsOpen
 	zoomPair.Visible = showTouch and not cockpit
 	if touch then
-		touch.update(if showTouch and chosen then state else nil)
+		touch.update(if showTouch and chosen then state else nil, own)
 	end
 end
 

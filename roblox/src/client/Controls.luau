@@ -386,8 +386,11 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		end
 		aim, Controls.path =
 			AimGuide.update(tank, camera, Controls.overheadView, previous, pointer, manual)
-		-- page.rs touch_fires: while the line is hot, fire as the gun reloads.
-		trigger = trigger or (Controls.path ~= nil and Controls.path.hot)
+		-- CANCEL keeps tracking, but the hot line cannot pull the trigger
+		-- again until the thumb moves out or lifts. Other controls still fire.
+		if not Controls.fire or Controls.fire.stage ~= "cancelled" then
+			trigger = trigger or (Controls.path ~= nil and Controls.path.hot)
+		end
 	else
 		if Controls.path then
 			Controls.path = nil
