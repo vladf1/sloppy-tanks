@@ -158,17 +158,17 @@ impl Controls {
         self.touch.push = stick_push(f64::from(x), f64::from(y));
     }
 
-    /// A finger landed on the fire stick at `at`, its drag measured from `origin`.
-    pub fn begin_fire(&mut self, finger: u64, origin: (f32, f32), at: (f32, f32), now: Instant) {
+    /// Measure FIRE travel from the actual landing point. The painted ring can only
+    /// shift a little, so measuring from its centre turns a rim tap into a drag.
+    pub fn begin_fire(&mut self, finger: u64, at: (f32, f32), now: Instant) {
         if self.touch.fire.is_none() {
             self.touch.fire = Some(FireFinger {
                 id: finger,
-                origin,
+                origin: at,
                 since: now,
                 knob: (0.0, 0.0),
                 stage: FireStage::Pressed,
             });
-            self.move_fire(finger, at);
         }
     }
 
@@ -636,7 +636,7 @@ mod tests {
     fn a_fire_stick_tap_fires_once_at_the_tracked_target() {
         let (mut controls, start) = fire_stick();
         assert_eq!(controls.take_input_at(start).aim_mode, AimMode::Track);
-        controls.begin_fire(4, (0.0, 0.0), (3.0, 2.0), start);
+        controls.begin_fire(4, (3.0, 2.0), start);
         let pressed = controls.take_input_at(start + Duration::from_millis(50));
         assert!(!pressed.fire);
         let lift = start + Duration::from_millis(100);
@@ -651,7 +651,7 @@ mod tests {
     #[test]
     fn a_held_fire_stick_keeps_firing_until_it_lifts() {
         let (mut controls, start) = fire_stick();
-        controls.begin_fire(4, (0.0, 0.0), (0.0, 0.0), start);
+        controls.begin_fire(4, (0.0, 0.0), start);
         let held = start + FIRE_HOLD;
         assert!(controls.take_input_at(held).fire);
         assert!(controls.take_input_at(held + Duration::from_secs(2)).fire);
@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn a_fire_stick_drag_aims_fires_on_release_and_cancels_in_the_middle() {
         let (mut controls, start) = fire_stick();
-        controls.begin_fire(4, (0.0, 0.0), (0.0, 0.0), start);
+        controls.begin_fire(4, (0.0, 0.0), start);
         controls.move_fire(4, (STICK_RADIUS, 0.0));
         // Held long enough to count as a hold, a drag still only aims.
         let input = controls.take_input_at(start + FIRE_HOLD * 2);
@@ -682,7 +682,7 @@ mod tests {
         );
         // Dragged out and back to the middle: nothing fires.
         let later = start + Duration::from_secs(5);
-        controls.begin_fire(5, (0.0, 0.0), (0.0, 0.0), later);
+        controls.begin_fire(5, (0.0, 0.0), later);
         controls.move_fire(5, (0.0, STICK_RADIUS));
         controls.move_fire(5, (0.0, STICK_RADIUS * 0.1));
         assert_eq!(controls.take_input_at(later).aim_mode, AimMode::Track);
@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(controls.take_input_at(start).aim_mode, AimMode::Pointer);
         controls.end_touch(6, start);
         controls.touch_aims = false;
-        controls.begin_fire(4, (0.0, 0.0), (0.0, 0.0), start);
+        controls.begin_fire(4, (0.0, 0.0), start);
         let input = controls.take_input_at(start);
         assert_eq!(input.aim_mode, AimMode::Pointer);
         assert!(input.fire, "first person's fire stick fires at once");

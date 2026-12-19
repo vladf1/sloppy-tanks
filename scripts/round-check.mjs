@@ -65,7 +65,7 @@ async function startHeld(what) {
     what: `${what}: the round`,
   });
   await frames(3);
-  const held = (await nextFrame(page, ["debug"])).extras.debug;
+  const { debug: held, hud } = (await nextFrame(page, ["debug", "hud"])).extras;
   assert.equal(held.elapsed, 0, `${what}: held frames step nothing`);
   const tanks = held.tanks.filter((tank) => tank.alive);
   const human = tanks.find((tank) => tank.human);
@@ -83,7 +83,7 @@ async function startHeld(what) {
     extras: ["debug"],
     what: `${what}: the round playing on`,
   });
-  return { ...state.extras.debug, held };
+  return { ...state.extras.debug, held, hud };
 }
 
 /** Pause and END BATTLE: the battle report, ended early. */
@@ -202,7 +202,7 @@ try {
   const solo = await startHeld("Solo Assault");
   assert.equal(solo.gameMode, "solo", "Solo Assault's rules");
   const target = async () => (await nextFrame(page, ["hud"])).extras.hud.scorePill.objective;
-  assert.match(await target(), /^BEST IN 2:0[56]$/);
+  assert.equal(solo.hud.scorePill.objective, "BEST IN 2:06");
   await shot("solo-record");
   await shellDebug(page, "killHuman");
   const report = await untilState(page, (state) => state.phase === "results", {

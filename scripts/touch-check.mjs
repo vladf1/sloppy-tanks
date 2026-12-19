@@ -176,12 +176,14 @@ try {
     await touch.end(6);
     now = await settled(page, 400);
     assert.equal(shots(now) - shots(before), 1, "the drag fires as it lets go");
-    // Dragged back to the middle, it fires nothing.
+    // A thumb landing off centre can still cancel by returning to where
+    // it touched. The ring cannot follow the full 50-point offset.
     await page.waitForTimeout(600);
     before = await debug(page);
-    await touch.start(7, ...fire);
-    await touch.move(7, fire[0] + 60, fire[1]);
-    await touch.move(7, fire[0] + 3, fire[1]);
+    const leftRim = fire[0] - 50;
+    await touch.start(7, leftRim, fire[1]);
+    await touch.move(7, leftRim + 60, fire[1]);
+    await touch.move(7, leftRim + 3, fire[1]);
     await touch.end(7);
     now = await settled(page, 400);
     assert.equal(shots(now), shots(before), "a cancelled drag fires nothing");
