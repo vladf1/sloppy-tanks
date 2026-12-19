@@ -689,7 +689,10 @@ end
 -- a time left the server idle: Pine Village's 60 first scenery chunks took 2.05 s in
 -- turn and 0.08 s together. The cap bounds the editable meshes alive at once.
 local BUILDS_IN_FLIGHT = 48
-local UPLOAD_DRESS_BATCH = 64
+-- During a cold boot the next server heartbeat can be hundreds of ms
+-- away. Dressing dozens of cached parts often takes less than 0.2 ms.
+local DRESS_CHECK_INTERVAL = 32
+local DRESS_BUDGET_SECONDS = 0.002
 
 -- Chunks queued to build by `prepare` and how many of them are built, over every group,
 -- for the loading view's progress.
@@ -715,11 +718,17 @@ function MeshData.prepare(group: Group)
 	-- Uploaded groups load once from Roblox's CDN and then dress synchronously without
 	-- per-chunk async calls, so avoid spawning 48 contending workers for them.
 	if uploadedParts(group) then
+		local started = os.clock()
 		for index, id in ids do
 			ensureBuilt(group, id)
 			buildCounts.built += 1
-			if index % UPLOAD_DRESS_BATCH == 0 then
+			if
+				index % DRESS_CHECK_INTERVAL == 0
+				and index < #ids
+				and os.clock() - started >= DRESS_BUDGET_SECONDS
+			then
 				task.wait()
+				started = os.clock()
 			end
 		end
 		prepared[group] = true

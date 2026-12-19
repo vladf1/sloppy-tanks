@@ -97,6 +97,7 @@ do
 end
 
 SceneryClones.init()
+require(script.Parent.OpeningAssets).init()
 Hud.init()
 HudNerds.init()
 Effects.init()

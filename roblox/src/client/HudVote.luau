@@ -1,4 +1,5 @@
 --!strict
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Layout = require(Shared.Layout)
@@ -11,7 +12,9 @@ local HudCareer = require(script.Parent.HudCareer)
 local Sounds = require(script.Parent.Sounds)
 local make, hex = K.create, K.hex
 local LoadingView = require(game:GetService("ReplicatedFirst").SloppyTanks.LoadingView)
+local OpeningAssets = require(script.Parent.OpeningAssets)
 local HudVote = {}
+local preparing = false
 local me = Players.LocalPlayer.UserId
 local GAP = 18
 local FACE = 28
@@ -121,7 +124,7 @@ local function card(
 	end
 end
 
-local function send(
+function HudVote.send(
 	ballot: Vote.Ballot,
 	map: string?,
 	view: string?,
@@ -131,6 +134,49 @@ local function send(
 	-- A pointer can be released after the deadline but before the next HUD tick.
 	if Vote.expired(ballot, workspace:GetServerTimeNow()) then
 		return
+	end
+	if
+		ready
+		and ballot.opening
+		and not ballot.deadline
+		and map == ballot.suggested
+		and not OpeningAssets.ready()
+	then
+		if preparing then
+			return
+		end
+		preparing = true
+		local match = game.ReplicatedStorage:FindFirstChild("Match")
+		local lastRaw, latest
+		local function cancelled(): boolean
+			local raw = match and match:GetAttribute("Ballot")
+			if not raw then
+				latest = nil
+				return true
+			end
+			if raw ~= lastRaw then
+				lastRaw = raw
+				latest = HttpService:JSONDecode(raw)
+			end
+			return latest.id ~= ballot.id or latest.deadline ~= nil
+		end
+		local screen = LoadingView.show("PreparingField")
+		local proceed = OpeningAssets.waitForField(screen, cancelled)
+		preparing = false
+		screen.close()
+		if not proceed then
+			-- Another voter joined during launch. Preserve the choice but
+			-- never ask to start the field ahead of the countdown.
+			if
+				not latest
+				or latest.id ~= ballot.id
+				or not latest.deadline
+				or Vote.expired(latest, workspace:GetServerTimeNow())
+			then
+				return
+			end
+			ready = false
+		end
 	end
 	-- Acknowledge an early click locally even before the server round trip.
 	if ready and ballot.opening and not game.ReplicatedStorage:GetAttribute("WorldReady") then
@@ -204,7 +250,7 @@ local function buildBallot(
 			false,
 			function()
 				mineMap = id
-				send(ballot, id, nil)
+				HudVote.send(ballot, id, nil)
 			end
 		)
 	end
@@ -219,7 +265,7 @@ local function buildBallot(
 			true,
 			function()
 				mineView = id
-				send(ballot, nil, id)
+				HudVote.send(ballot, nil, id)
 			end
 		)
 	end
@@ -236,7 +282,7 @@ local function buildBallot(
 		64,
 		true,
 		function()
-			send(ballot, mineMap, mineView, true)
+			HudVote.send(ballot, mineMap, mineView, true)
 		end
 	)
 	local hint = UI.text(
@@ -338,7 +384,7 @@ function HudVote.build(
 	local details
 	local function submit(ready: boolean)
 		actions.onTeam(draft.teamTank)
-		send(ballot, draft.map, draft.camera, ready, draft.teamTank)
+		HudVote.send(ballot, draft.map, draft.camera, ready, draft.teamTank)
 	end
 	local root = HudStart.build(parent, tall, ballot.maps, draft, team, actions, function()
 		submit(true)
@@ -350,6 +396,7 @@ function HudVote.build(
 			elseif not Vote.canQuickPlay(state, me) and root.Parent then
 				if
 					state.deadline
+					and not preparing
 					and (
 						draft.teamTank ~= vehicle
 						or draft.map ~= ballot.suggested

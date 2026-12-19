@@ -10,6 +10,7 @@ local TankFinish = require(ReplicatedStorage.Shared.TankFinish)
 local K = require(script.Parent.HudKit)
 local Style = require(script.Parent.TankStyle)
 local Parts = require(script.Parent.HudSetupParts)
+local OpeningAssets = require(script.Parent.OpeningAssets)
 local Stage = {}
 local make, hex = K.create, K.hex
 local SPIN = math.rad(13)
@@ -171,37 +172,7 @@ local function paintTrail(model: Model, id: string)
 	end
 end
 
--- Warm the three already-replicated display models only on visiting the garage.
-local warmed: { [number]: boolean } = {}
-local function preload(team: number)
-	local folder = ReplicatedStorage:FindFirstChild("GarageTanks")
-	if not folder or warmed[team] then
-		return
-	end
-	local items = {}
-	for _, model in folder:GetChildren() do
-		if model:GetAttribute("Team") == team then
-			table.insert(items, model)
-		end
-	end
-	if #items == 0 then
-		return
-	end
-	warmed[team] = true
-	task.spawn(function()
-		local ok = pcall(function()
-			game:GetService("ContentProvider"):PreloadAsync(items)
-		end)
-		if not ok then
-			warmed[team] = nil
-		end
-	end)
-end
-
 function Stage.build(parent: Frame, team: number, hangar: boolean?)
-	if not hangar then
-		preload(team)
-	end
 	local inset = if hangar then 0 else 49
 	local center = if hangar then Vector3.zero else CENTER
 	-- Viewports do not cast shadows. Layer three overlapping soft spots
@@ -346,6 +317,7 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 				not source
 				or not source:IsA("Model")
 				or not source.PrimaryPart
+				or not OpeningAssets.previewReady(source)
 				or #source:GetDescendants() ~= source:GetAttribute("PreviewDescendants")
 			then
 				if tank then

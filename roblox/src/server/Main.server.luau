@@ -82,7 +82,10 @@ local function prepareGarage()
 			model.Name = id .. team
 			model:SetAttribute("PreviewDescendants", #model:GetDescendants())
 			model.Parent = folder
-			task.wait()
+			-- Give the first pair priority without waiting five extra heartbeats.
+			if team == 2 and id ~= Config.VehicleOrder[#Config.VehicleOrder] then
+				task.wait()
+			end
 		end
 	end
 end
@@ -256,20 +259,15 @@ if not soloMap then
 end
 do
 	local jobs = {
-		{ "effects", prepareProjectiles },
+		-- Start the CDN requests before decoding the local meshes.
 		{
 			"tanks",
 			function()
 				TankVisuals.prepare("Balanced")
+				TankVisuals.botLiveries().Parent = ReplicatedStorage
 				-- GarageStage retries incomplete previews. Neither a late preview
 				-- nor a cosmetic error should delay the first round.
 				task.defer(prepareGarage)
-			end,
-		},
-		{
-			"hunters",
-			function()
-				TankVisuals.prepare("Humvee")
 			end,
 		},
 		{ "supplies", Pickups.prepare },
@@ -277,6 +275,13 @@ do
 			"scenery",
 			function()
 				Arena.prepare(Match.mapId())
+			end,
+		},
+		{ "effects", prepareProjectiles },
+		{
+			"hunters",
+			function()
+				TankVisuals.prepare("Humvee")
 			end,
 		},
 	}
@@ -328,6 +333,16 @@ do
 		return
 	end
 end
+-- Dressed and WorldReady can replicate before the last visible parts.
+-- Ignore the hidden fracture meshes staged for later house destruction.
+local arena = assert(Arena.folder, "Opening arena missing")
+local visible = 0
+for _, child in arena:GetDescendants() do
+	if child:IsA("MeshPart") and child.Transparency < 1 then
+		visible += 1
+	end
+end
+arena:SetAttribute("OpeningMeshes", visible)
 DebugHook.init()
 ServerStats.start()
 ReplicatedStorage:SetAttribute("WorldReady", true)

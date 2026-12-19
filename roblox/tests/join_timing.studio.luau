@@ -1,6 +1,6 @@
 -- Studio only. Run as a temporary LocalScript directly in ReplicatedFirst
 -- before starting a single-player Pine Village test. Never include in a place upload.
--- Send the same ready vote as Play as soon as its button is interactive.
+-- Exercise Play as soon as its button is interactive, including client preloading.
 -- Count a spawn when both a replicated hull and the dressed arena exist.
 
 if not game:GetService("RunService"):IsStudio() then
@@ -38,13 +38,8 @@ repeat
 		menu = elapsedMs()
 		local ballot = game.HttpService:JSONDecode(match:GetAttribute("Ballot"))
 		assert(ballot.suggested == "Village")
-		storage.Remotes.Command:FireServer({
-			kind = "vote",
-			id = ballot.id,
-			map = ballot.suggested,
-			view = "Classic",
-			ready = true,
-		})
+		local scripts = player.PlayerScripts.SloppyTanks
+		task.spawn(require(scripts.HudVote).send, ballot, ballot.suggested, "Classic", true)
 	end
 	if match and match:GetAttribute("Phase") == "playing" and menu then
 		playing = playing or elapsedMs()
@@ -57,6 +52,10 @@ repeat
 				and (not loading or not loading.Enabled)
 			then
 				assert(workspace.Arena:GetAttribute("Dressed") and world, "premature spawn")
+				assert(
+					require(player.PlayerScripts.SloppyTanks.OpeningAssets).ready(),
+					"missing launch assets"
+				)
 				print(
 					string.format(
 						"JoinTiming menu=%d ready=%d playing=%d hull=%d garage=%d",

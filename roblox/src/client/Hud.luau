@@ -6,6 +6,7 @@ local Coach = require(script.Parent.HudCoach)
 local HudPodium = require(script.Parent.HudPodium)
 local HudCareer = require(script.Parent.HudCareer)
 local HudVote = require(script.Parent.HudVote)
+local OpeningAssets = require(script.Parent.OpeningAssets)
 local HudTransfer = require(script.Parent.HudTransfer)
 local HudStart = require(script.Parent.HudStart)
 local HudSettings = require(script.Parent.HudSettings)
@@ -308,6 +309,14 @@ local function deployment(status, result, plan)
 				and arena:GetAttribute("SoloRound") == result
 				and arena:GetAttribute("Dressed")
 			then
+				if
+					arena:GetAttribute("OpeningMeshes")
+					and not OpeningAssets.waitForField(view, function()
+						return waiting ~= view or not arena.Parent
+					end)
+				then
+					return
+				end
 				view.say("Joining battle", "ARENA READY")
 				view.advance(0.9)
 				command:FireServer({ kind = "readySolo", round = result })

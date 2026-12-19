@@ -39,6 +39,7 @@ local container: Folder? = nil
 local treesFolder: Folder? = nil
 local tuftsFolder: Folder? = nil
 local currentVersion = -1
+local received, completed = 0, 0
 local buildToken = 0
 local densityToken = 0
 local lastTuftDensity = -1
@@ -62,6 +63,7 @@ local function clear()
 	table.clear(shadowTrees)
 	table.clear(smallRecords)
 	nextPlacementIndex = 0
+	received, completed = 0, 0
 	if container then
 		container:Destroy()
 		container = nil
@@ -294,6 +296,9 @@ local function rebuild(source: Instance?)
 				end
 				local item = table.remove(queue, pick) :: any
 				spawnVariant(token, item.isSmall, item.templates, item.raw)
+				if token == buildToken then
+					completed += 1
+				end
 			end
 			draining = false
 		end)
@@ -318,6 +323,7 @@ local function rebuild(source: Instance?)
 			local isSmall, templates, raw = tryReadVariant(holder)
 			if templates and raw then
 				handled[holder] = true
+				received += 1
 				cleanupConns()
 				table.insert(queue, { isSmall = isSmall, templates = templates, raw = raw })
 				drain()
@@ -355,6 +361,20 @@ local function syncSource()
 		currentVersion = version
 		rebuild(source)
 	end
+end
+
+function SceneryClones.templatesReady(version: number?): boolean
+	if version == 0 then
+		return true
+	end
+	local source = ReplicatedStorage:FindFirstChild("SceneryClones")
+	return source ~= nil
+		and version == currentVersion
+		and received == source:GetAttribute("VariantCount")
+end
+
+function SceneryClones.ready(version: number?): boolean
+	return version == 0 or (received == completed and SceneryClones.templatesReady(version))
 end
 
 function SceneryClones.init()

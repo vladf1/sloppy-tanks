@@ -103,6 +103,21 @@ Rules that cost hours to learn:
   (`House`, not `Tree`), restart the play test for a fresh map, and test the first
   houses soon after it starts.
 
+## Checking an immediate launch
+
+Use `tests/join_timing.studio.luau` as a temporary LocalScript in
+ReplicatedFirst in an isolated Studio slot. Its Play request goes through
+the hangar's own launch path. Record menu, server readiness and the first
+dressed player hull separately. A direct ready vote through the remote
+bypasses the client wait. Remove the probe before other tests.
+
+`OpeningAssets` warms the visible models, their textures and bot liveries
+while the player browses. The opening map waits for its local trees and
+ground cover as well. A timed ballot takes over from a pending Play
+request. Ongoing multiplayer matches never wait for a joining client.
+Check the console for preload failures and timeouts alongside the timing
+line. A Studio restart still shares the machine's disk cache.
+
 ## Measuring the cost of lobby art
 
 Use an isolated Studio file. In Edit mode move the Hangar, Solo and Team

@@ -312,6 +312,10 @@ function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instan
 		clone(meshes, model, CFrame.identity, folder, true)
 	end
 	publishClones(mapId, meshes)
+	parent:SetAttribute(
+		"SceneryVersion",
+		if meshes.instances and #meshes.instances > 0 then cloneVersion else 0
+	)
 	if mapId == "Quarry" then
 		quarryGrit(folder)
 	end
