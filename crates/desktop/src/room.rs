@@ -417,6 +417,10 @@ impl RoomSession {
                 menu,
                 arrivals,
             } => {
+                // Start the house download alongside the first baseline.
+                if lobby.settings.map_mode == MapId::Neighborhood {
+                    crate::app::install_imported_home();
+                }
                 self.menu
                     .lobby(*lobby, player_id, menu, arrivals, &mut self.ui);
             }
@@ -698,6 +702,18 @@ impl RoomSession {
 
     /// One step of compiling the arena the room asked for, between frames.
     fn prepare(&mut self, now: f64) {
+        // A built arena keeps its chosen house models for the whole round.
+        // Keep pumping the room and showing the loading card until the file
+        // settles, just as Battle Setup does before building this map.
+        if self
+            .menu
+            .lobby
+            .as_ref()
+            .is_some_and(|lobby| lobby.settings.map_mode == MapId::Neighborhood)
+            && !crate::app::install_imported_home()
+        {
+            return;
+        }
         if self.bake.is_none()
             && let Some(key) = self.game.claim_texture_bake()
         {
@@ -739,16 +755,6 @@ impl RoomSession {
 
     /// One engine frame: input in, the drawn scene, its events and HUD out.
     fn frame(&mut self, now: f64) -> Result<(), String> {
-        // A Neighborhood room's arena may build before its house models arrive (its rounds
-        // are not held for them): rounds built after draw them. Other maps never fetch them.
-        if self
-            .menu
-            .lobby
-            .as_ref()
-            .is_some_and(|lobby| lobby.settings.map_mode == MapId::Neighborhood)
-        {
-            crate::app::install_imported_home();
-        }
         let input = self.input.take_input(self.first_person);
         let camera_input = input.zoom != 0.0 || input.toggle_view;
         let result = self

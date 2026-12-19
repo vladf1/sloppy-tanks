@@ -783,6 +783,11 @@ impl Session {
         // The team is the seed's to draw.
         let extra_levels = debug || prefs.debug;
         let options = prefs.game_options(Team::Blue, extra_levels);
+        // Overlap a returning player's house download with renderer startup.
+        #[cfg(target_arch = "wasm32")]
+        if options.map_mode == MapId::Neighborhood {
+            install_imported_home();
+        }
         let config = GameConfig {
             map: Some(options.map_mode),
             difficulty: Some(options.difficulty),

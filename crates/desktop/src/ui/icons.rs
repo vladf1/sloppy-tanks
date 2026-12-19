@@ -610,8 +610,17 @@ const TANK_SHEET_NAME: &str = "tank previews";
 impl Art {
     pub fn new(context: &egui::Context) -> Self {
         Self {
-            icons: RefCell::default(),
             tanks: preview(context, TANK_SHEET, TANK_SHEET_NAME),
+            ..Self::icons_only()
+        }
+    }
+
+    /// A room owns a separate overlay and never draws Setup's tank sheet.
+    /// Avoid decoding and uploading a second copy when the player joins.
+    pub fn icons_only() -> Self {
+        Self {
+            icons: RefCell::default(),
+            tanks: Preview::Missing,
         }
     }
 
