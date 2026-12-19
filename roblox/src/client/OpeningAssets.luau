@@ -4,6 +4,7 @@
 -- A raw mesh URL passed to PreloadAsync is treated as an image by Roblox.
 local ContentProvider = game:GetService("ContentProvider")
 local storage = game:GetService("ReplicatedStorage")
+local Config = require(storage.Shared.Config)
 local SceneryClones = require(script.Parent.SceneryClones)
 
 local OpeningAssets = {}
@@ -18,6 +19,15 @@ local pending = 0
 local requested: { [string]: boolean } = {}
 local failed = 0
 local previews: { [Instance]: boolean } = {}
+local missingPreviews = #Config.VehicleOrder * #Config.Teams
+local downloaded: { [string]: boolean } = {}
+local downloads = 0
+
+local function finish()
+	active = false
+	table.clear(requested)
+	table.clear(downloaded)
+end
 
 -- The same geometry can carry different textures. Deduplicate the pair.
 local function visibleParts(
@@ -51,9 +61,12 @@ local function preload(parent: Instance, parts: { MeshPart })
 		for _ = 1, PRELOAD_ATTEMPTS do
 			local errors = 0
 			local fetched = pcall(function()
-				ContentProvider:PreloadAsync(parts, function(_, status)
+				ContentProvider:PreloadAsync(parts, function(id, status)
 					if status ~= Enum.AssetFetchStatus.Success then
 						errors += 1
+					elseif active and not downloaded[id] then
+						downloaded[id] = true
+						downloads += 1
 					end
 				end)
 			end)
@@ -89,8 +102,29 @@ local function preload(parent: Instance, parts: { MeshPart })
 	end)
 end
 
+-- A preview can finish replicating after the field. Include late arrivals
+-- while waiting for downloads, but never hold Play for an absent template.
+local function preloadGarage()
+	if missingPreviews == 0 then
+		return
+	end
+	local garage = storage:FindFirstChild("GarageTanks")
+	if garage then
+		for _, model in garage:GetChildren() do
+			if
+				previews[model] == nil
+				and #model:GetDescendants() == model:GetAttribute("PreviewDescendants")
+			then
+				previews[model] = false
+				missingPreviews -= 1
+				preload(model, visibleParts(model))
+			end
+		end
+	end
+end
+
 function OpeningAssets.previewReady(model: Model): boolean
-	return not active or previews[model] == true or (complete and previews[model] == nil)
+	return not active or previews[model] == true
 end
 
 function OpeningAssets.ready(): boolean
@@ -99,12 +133,18 @@ end
 
 -- Wait only on a launch whose start is under this client's control.
 function OpeningAssets.waitForField(view, cancelled: () -> boolean): boolean
+	local shown = -1
 	while active do
 		if cancelled() or storage:GetAttribute("BuildFailed") then
 			return false
 		end
 		if storage:GetAttribute("WorldReady") then
-			view.say("Preparing the battlefield", "LOADING MODELS AND TEXTURES")
+			-- A single batch can take longer than the recovery clock. Report
+			-- new successes while it runs, never polling or retries as progress.
+			if shown ~= downloads then
+				shown = downloads
+				view.say("Preparing the battlefield", `MODELS AND TEXTURES    /    {shown} READY`)
+			end
 			view.advance(if complete then 0.65 + 0.3 * loaded / math.max(1, queued) else 0.6)
 		else
 			view.say("Preparing the battlefield", "BUILDING ARENA")
@@ -132,22 +172,10 @@ function OpeningAssets.init()
 				(match and match:GetAttribute("Phase") == "playing")
 				or storage:GetAttribute("BuildFailed")
 			then
-				active = false
-				table.clear(requested)
+				finish()
 				return
 			end
-			local garage = storage:FindFirstChild("GarageTanks")
-			if garage then
-				for _, model in garage:GetChildren() do
-					if
-						previews[model] == nil
-						and #model:GetDescendants() == model:GetAttribute("PreviewDescendants")
-					then
-						previews[model] = false
-						preload(model, visibleParts(model))
-					end
-				end
-			end
+			preloadGarage()
 			local bots = storage:FindFirstChild("BotLiveries")
 			if not liveries and bots and #bots:GetChildren() == bots:GetAttribute("Pieces") then
 				liveries = true
@@ -156,8 +184,7 @@ function OpeningAssets.init()
 			local current = workspace:FindFirstChild("Arena")
 			if current then
 				if arena and arena ~= current then
-					active = false
-					table.clear(requested)
+					finish()
 					return
 				end
 				arena = current
@@ -192,33 +219,36 @@ function OpeningAssets.init()
 				and arena ~= nil
 				and SceneryClones.ready(arena:GetAttribute("SceneryVersion"))
 			if os.clock() - began >= OPENING_LIMIT then
-				active = false
-				table.clear(requested)
+				finish()
 				warn("OpeningAssets: timed out waiting for replicated parts")
 				return
 			end
-			if not complete or pending > 0 then
+			if not complete then
 				task.wait()
 			end
-		end
-		while pending > 0 and os.clock() - began < OPENING_LIMIT do
-			task.wait()
 		end
 		-- A cached request can complete while the renderer is still
 		-- fetching a mesh for its first draw. Only follow in-flight work.
-		local untilTime = math.min(began + OPENING_LIMIT, os.clock() + DRAW_FETCH_LIMIT)
-		while next(requested) and os.clock() < untilTime do
-			for id in requested do
-				if ContentProvider:GetAssetFetchStatus(id) ~= Enum.AssetFetchStatus.Loading then
-					requested[id] = nil
+		local drawDeadline: number? = nil
+		while os.clock() - began < OPENING_LIMIT do
+			if pending == 0 then
+				drawDeadline = drawDeadline or os.clock() + DRAW_FETCH_LIMIT
+				if os.clock() >= drawDeadline then
+					break
+				end
+				for id in requested do
+					if ContentProvider:GetAssetFetchStatus(id) ~= Enum.AssetFetchStatus.Loading then
+						requested[id] = nil
+					end
+				end
+				if not next(requested) then
+					break
 				end
 			end
-			if next(requested) then
-				task.wait()
-			end
+			task.wait()
+			preloadGarage()
 		end
-		table.clear(requested)
-		active = false
+		finish()
 		if pending > 0 then
 			warn("OpeningAssets: timed out waiting for the content provider")
 		end
