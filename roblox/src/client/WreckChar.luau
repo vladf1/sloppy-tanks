@@ -25,8 +25,9 @@ local WreckChar = {}
 -- The ages (s after the death) a wreck's char steps to: at the death, partway and
 -- once the original's aging ends.
 local STEPS = { 0, 1.2, WreckPaint.AGING_SECONDS }
--- Charred meshes kept while no wreck wears them, the least recently worn going first.
-local MAX_IDLE = 80
+-- A wreck needs all stages until it leaves. Keep complete unused sets within the
+-- 80 MeshPart idle budget, oldest release first.
+local MAX_IDLE_SETS = math.floor(80 / #STEPS)
 -- The uploaded tank meshes have many faces sharing a colour. Counting only
 -- new colours let an entire hull run in a frame. Share one CPU allowance
 -- across background preparation and every simultaneous wreck.
@@ -53,7 +54,7 @@ local SHARED_WAIT = 10
 -- A tank is charred ahead this long (s) after it appears, once the round has settled.
 local PREPARE_DELAY = 3
 
-type Charred = { part: MeshPart, users: number, idleSince: number }
+type Charred = { parts: { MeshPart }, users: number }
 type Piece = {
 	part: MeshPart,
 	-- The uploaded mesh it was built with.
@@ -61,10 +62,11 @@ type Piece = {
 	-- The part in the wreck's own frame: on the ground under the hull's centre.
 	frame: CFrame,
 	size: Vector3,
-	worn: string?,
+	worn: number?,
 }
 
 local charred: { [string]: Charred } = {}
+local idle: { string } = {}
 local building: { [string]: boolean } = {}
 local failed: { [string]: boolean } = {}
 local warned = false
@@ -74,10 +76,6 @@ local function warnOnce(message: string)
 		warned = true
 		warn(`WreckChar: {message}`)
 	end
-end
-
-local function keyOf(mesh: string, step: number): string
-	return `{mesh}#{step}`
 end
 
 -- `piece`'s mesh charred at every step, as MeshParts to apply, or nil.
@@ -170,36 +168,28 @@ local function build(piece: Piece): { MeshPart }?
 	return parts
 end
 
--- Free the least recently worn charred meshes past MAX_IDLE.
-local function trim()
-	local idle = {}
-	for key, entry in charred do
-		if entry.users == 0 then
-			table.insert(idle, key)
+local function markIdle(mesh: string)
+	table.insert(idle, mesh)
+	if #idle > MAX_IDLE_SETS then
+		local oldest = table.remove(idle, 1) :: string
+		local entry = charred[oldest]
+		charred[oldest] = nil
+		for _, part in entry.parts do
+			part:Destroy()
 		end
-	end
-	if #idle <= MAX_IDLE then
-		return
-	end
-	table.sort(idle, function(a, b)
-		return charred[a].idleSince < charred[b].idleSince
-	end)
-	for i = 1, #idle - MAX_IDLE do
-		charred[idle[i]].part:Destroy()
-		charred[idle[i]] = nil
 	end
 end
 
 local function takeOff(piece: Piece)
-	local entry = piece.worn and charred[piece.worn]
-	if entry then
-		entry.users -= 1
-		if entry.users == 0 then
-			entry.idleSince = os.clock()
-			trim()
-		end
+	if not piece.worn then
+		return
 	end
 	piece.worn = nil
+	local entry = charred[piece.mesh]
+	entry.users -= 1
+	if entry.users == 0 then
+		markIdle(piece.mesh)
+	end
 end
 
 -- Char `piece`'s mesh at every step unless it is charred, being charred or failed.
@@ -208,7 +198,7 @@ local function charMesh(piece: Piece)
 	while building[piece.mesh] and os.clock() < deadline do
 		task.wait()
 	end
-	if charred[keyOf(piece.mesh, 1)] or failed[piece.mesh] or building[piece.mesh] then
+	if charred[piece.mesh] or failed[piece.mesh] or building[piece.mesh] then
 		return
 	end
 	building[piece.mesh] = true
@@ -218,23 +208,26 @@ local function charMesh(piece: Piece)
 		failed[piece.mesh] = true
 		return
 	end
-	for step, part in parts do
-		charred[keyOf(piece.mesh, step)] = { part = part, users = 0, idleSince = os.clock() }
-	end
-	trim()
+	charred[piece.mesh] = { parts = parts, users = 0 }
+	markIdle(piece.mesh)
 end
 
 local function wear(piece: Piece, step: number)
-	local key = keyOf(piece.mesh, step)
-	local entry = charred[key]
-	if not entry or piece.worn == key then
+	local entry = charred[piece.mesh]
+	if not entry or piece.worn == step then
 		return
 	end
-	takeOff(piece)
-	entry.users += 1
-	piece.worn = key
+	-- Hold one reference across stage changes, including when other wrecks
+	-- are at different stages of the same mesh.
+	if not piece.worn then
+		if entry.users == 0 then
+			table.remove(idle, table.find(idle, piece.mesh) :: number)
+		end
+		entry.users += 1
+	end
+	piece.worn = step
 	local size = piece.part.Size
-	piece.part:ApplyMesh(entry.part)
+	piece.part:ApplyMesh(entry.parts[step])
 	piece.part.Size = size
 	-- The char is in the vertex colours; the server's darkened colour would char twice.
 	piece.part.Color = Color3.new(1, 1, 1)

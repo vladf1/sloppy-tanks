@@ -1,6 +1,23 @@
 --!strict
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local career = shared("Career")
+	test("service stars start with Prism and advance on lifetime points", function()
+		for _, row in
+			{
+				{ 0, 0, 500, 0 },
+				{ 499, 0, 1, 499 / 500 },
+				{ 500, 1, 250, 0 },
+				{ 749, 1, 1, 249 / 250 },
+				{ 750, 2, 250, 0 },
+				{ 1125, 3, 125, 0.5 },
+			}
+		do
+			local stars, needed, fill = career.serviceProgress(row[1])
+			assert(stars == row[2] and needed == row[3] and fill == row[4])
+		end
+		assert(career.serviceLabel(1) == "1 SERVICE STAR")
+		assert(career.serviceLabel(2) == "2 SERVICE STARS")
+	end)
 	test("one-tap rewards give priority to points and list all the new mastery items", function()
 		local slot, item, extra = career.resultRewards(55, 50, { "Paint", "Flag" })
 		assert(slot == "Trail" and item.id == "Solar" and extra == "Arctic Camo + Sky Ace + Ember")

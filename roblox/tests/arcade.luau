@@ -35,6 +35,22 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(Arcade.feats(false, true, nil) == "RICOCHET")
 		assert(Arcade.feats(true, true, 40) == "REVENGE + RICOCHET + LONG SHOT 40m")
 	end)
+	test("stalled drivers steer infield from either side in top-down view", function()
+		local layout, spawn = shared("Layout"), shared("Spawn")
+		for _, map in layout.maps do
+			for team = 1, 2 do
+				for slot = 0, map.rules.teamSize - 1 do
+					local at = spawn.opening(team, slot, map.scale)
+					local key = if at.X < 0 then "D" else "A"
+					local side = if at.X < 0 then "right" else "left"
+					assert(Arcade.driveHint(team, false, false) == `Press {key} to steer {side}`)
+					assert(Arcade.driveHint(team, false, true) == `Push the left stick {side}`)
+				end
+				assert(Arcade.driveHint(team, true, false) == "Hold W to move forward")
+				assert(Arcade.driveHint(team, true, true) == "Push the left stick up")
+			end
+		end
+	end)
 	test(
 		"starter guidance skips actions already demonstrated and ends after the first match",
 		function()
@@ -43,6 +59,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 			assert(Arcade.lesson(true, false, true, true) == "Fire")
 			assert(Arcade.lesson(true, true, true, true) == "Knockout")
 			assert(Arcade.lesson(true, true, false, true) == "Finish")
+			assert(Arcade.lesson(true, false, false, true) == "Finish", "touch auto-fire KO")
 			assert(Arcade.lesson(false, false, true, false) == "Knockout")
 			assert(Arcade.lesson(false, false, false, false) == nil)
 		end

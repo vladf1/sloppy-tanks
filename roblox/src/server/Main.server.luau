@@ -61,7 +61,7 @@ local function prepareGarage()
 	local folder = Instance.new("Folder")
 	folder.Name = "GarageTanks"
 	folder.Parent = ReplicatedStorage
-	for _, id in Config.VehicleOrder do
+	local function preparePair(id: string)
 		for team = 1, 2 do
 			local model = TankModel.build(id, team, Vector3.zero, 0)
 			model:SetAttribute("OwnerUserId", -1)
@@ -82,10 +82,14 @@ local function prepareGarage()
 			model.Name = id .. team
 			model:SetAttribute("PreviewDescendants", #model:GetDescendants())
 			model.Parent = folder
-			-- Give the first pair priority without waiting five extra heartbeats.
-			if team == 2 and id ~= Config.VehicleOrder[#Config.VehicleOrder] then
-				task.wait()
-			end
+		end
+	end
+	-- Show the default hangar choice first without changing the carousel order.
+	preparePair("Balanced")
+	for _, id in Config.VehicleOrder do
+		if id ~= "Balanced" then
+			task.wait()
+			preparePair(id)
 		end
 	end
 end
@@ -278,13 +282,17 @@ do
 			end,
 		},
 		{ "effects", prepareProjectiles },
-		{
+	}
+	-- Reserved Solo rooms return to Team Battle by teleport. Only a room
+	-- that can host a team round needs the Support bots' Hunter meshes.
+	if not soloMap then
+		table.insert(jobs, {
 			"hunters",
 			function()
 				TankVisuals.prepare("Humvee")
 			end,
-		},
-	}
+		})
+	end
 	local finished = 0
 	local pending = {}
 	for _, job in jobs do

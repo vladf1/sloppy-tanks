@@ -86,6 +86,9 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	local root = UI.canvas(shade, "Showroom", w, h)
 	local slot = if saved then saved.Slot else "Paint"
 	local selected = if saved then saved.Item else equipped(slot)
+	-- A profile may arrive after opening the showroom. Only replace the
+	-- default preview, never a choice the driver made while waiting.
+	local following = if saved then saved.Following == true else true
 	local index = table.find(Config.VehicleOrder, vehicle) or 2
 	local connections = {}
 	local function close()
@@ -145,6 +148,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		shade:SetAttribute("Vehicle", id)
 		shade:SetAttribute("Slot", slot)
 		shade:SetAttribute("Item", selected)
+		shade:SetAttribute("Following", following)
 		name.Text = Config.Vehicles[id].name
 		show(id, pick("Paint"), pick("Flag"), pick("Trail"), slot)
 	end
@@ -224,7 +228,8 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	masteryEdge.Parent = masteryButton
 	local rows, tabs = {}, {}
 	local refresh: () -> ()
-	local function selectItem(category: string, id: string)
+	local function selectItem(category: string, id: string, follow: boolean?)
+		following = follow == true
 		slot, selected = category, id
 		refresh()
 	end
@@ -250,7 +255,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		}, { K.corner(10) })
 		tabs[category] = tab
 		tab.Activated:Connect(function()
-			selectItem(category, equipped(category))
+			selectItem(category, equipped(category), true)
 		end)
 	end
 	local rowH = if tall then 59 else 66
@@ -316,6 +321,9 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	local caption = action:FindFirstChildOfClass("TextLabel") :: TextLabel
 	K.setTextSize(caption, 24)
 	refresh = function()
+		if following then
+			selected = equipped(slot)
+		end
 		local points = player:GetAttribute("CareerPoints") or 0
 		local state = player:GetAttribute("CareerStatus")
 		pointsLabel.Text = if state == "Loading"
@@ -333,11 +341,19 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 		nextArrow.Visible = target ~= nil
 		nextButton.Interactable = target ~= nil
 		nextButton.Selectable = target ~= nil
-		nextText.Text = if target
-			then "NEXT   /   " .. string.upper(target.name)
-			else "ALL POINT REWARDS"
-		remaining.Text = if target then (target.cost - points) .. " points to go" else "Complete"
-		progress.Size = UDim2.fromScale(if target then points / target.cost else 1, 1)
+		nextText.TextColor3 = if target then K.WHITE else K.GOLD
+		if target then
+			nextText.Text = "NEXT   /   " .. string.upper(target.name)
+			remaining.Text = (target.cost - points) .. " points to go"
+			progress.Size = UDim2.fromScale(points / target.cost, 1)
+		else
+			local stars, needed, fraction = Career.serviceProgress(points)
+			nextText.Text = Career.serviceLabel(stars)
+			remaining.Text = if needed == 1
+				then "1 pt to next star"
+				else needed .. " pts to next star"
+			progress.Size = UDim2.fromScale(fraction, 1)
+		end
 		local goal = Career.mastery[slot]
 		local best = masteryBest()
 		local mastered = best >= goal.target

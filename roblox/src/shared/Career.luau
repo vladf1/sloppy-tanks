@@ -308,6 +308,23 @@ function Career.nextUnlock(points: number): (string?, Finish?)
 	return slot, target
 end
 
+-- Lifetime service is a display of existing points. Returning players already
+-- qualify, including on cached leaderboard rows, with no separate save or claim.
+local FIRST_STAR = Career.finishes[#Career.finishes].cost
+local STAR_STEP = 250
+function Career.serviceProgress(points: number): (number, number, number)
+	if points < FIRST_STAR then
+		return 0, FIRST_STAR - points, points / FIRST_STAR
+	end
+	local extra = points - FIRST_STAR
+	local progress = extra % STAR_STEP
+	return 1 + math.floor(extra / STAR_STEP), STAR_STEP - progress, progress / STAR_STEP
+end
+
+function Career.serviceLabel(stars: number): string
+	return if stars == 1 then "1 SERVICE STAR" else `{stars} SERVICE STARS`
+end
+
 -- Guarantee the first trail keeps its one-tap equip. Between point milestones
 -- give the button to a newly earned mastery, including after the final milestone.
 function Career.resultRewards(

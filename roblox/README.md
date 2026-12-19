@@ -120,6 +120,10 @@ on the results screen.
 | Trail | Stock                | Solar Flare 25, Mint Rush 100, Supernova 250, Prism 500              |
 | Flag  | No Flag, Checkered   | High Tide 75, Nightfall 200, Gold Rush 350                          |
 
+Earn your first **Service Star** with Prism at 500 lifetime points, then one
+more every 250 points. The Garage shows the distance to your next star and
+the Points leaderboard displays your star count. Existing points count too.
+
 Each tab has a **Mastery** card beside the next points reward. Tap it to
 preview the item or check your best. Finish a qualifying round on a regular
 map to set a record. Existing records count, and a new mastery can be equipped

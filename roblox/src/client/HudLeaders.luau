@@ -8,6 +8,7 @@ local Gui = game:GetService("GuiService")
 local Shared = Storage:WaitForChild("Shared")
 local Report = require(Shared.BattleReport)
 local Net = require(Shared.Net)
+local Career = require(Shared.Career)
 local K = require(script.Parent.HudKit)
 local UI = require(script.Parent.RoundUI)
 
@@ -51,7 +52,9 @@ local function spotlight(list: Frame, row: any, x: number, y: number, width: num
 	K.vgradient({ { 0, K.hex(0x63441e) }, { 0.55, K.hex(0x233e60) }, { 1, K.hex(0x10233e) } }).Parent =
 		card
 	K.stroke(K.GOLD, 2).Parent = card
-	UI.text(card, "#1", 0, 6, width, 46, 35, K.GOLD, true, true)
+	local stars = if title == "POINTS" then Career.serviceProgress(row.score) else 0
+	local rank = if stars > 0 then "#1   ·   " .. Career.serviceLabel(stars) else "#1"
+	UI.text(card, rank, 0, 6, width, 46, if stars > 0 then 24 else 35, K.GOLD, true, true)
 	UI.portrait(card, row.userId, width / 2 - 48, 61, 96, K.GOLD)
 	UI.text(card, displayName(row), 12, 165, width - 24, 48, 27, K.WHITE, false, true)
 	UI.text(
@@ -230,13 +233,27 @@ function HudLeaders.open(owner: Frame, initialTab: number?)
 			end
 			UI.text(tile, "#" .. i, 0, 0, 60, step - 8, 23, accent, true, true)
 			UI.portrait(tile, row.userId, 64, 8, 37, accent)
+			local stars = if tab.key == "Points" then Career.serviceProgress(row.score) else 0
+			if stars > 0 then
+				UI.text(
+					tile,
+					Career.serviceLabel(stars),
+					118,
+					27,
+					width - 255,
+					22,
+					14,
+					K.GOLD,
+					true
+				)
+			end
 			UI.text(
 				tile,
 				displayName(row),
 				118,
 				0,
 				width - 255,
-				step - 8,
+				if stars > 0 then 31 else step - 8,
 				18,
 				if me then mint else K.WHITE
 			)

@@ -31,6 +31,7 @@ local pips: { Frame } = {}
 local drove, fired = false, false
 local lastStep: string? = nil
 local lastStreak = 0
+local lastTeam: number?
 local changed = 0
 local displayed: string?
 local displayedStreak = 0
@@ -126,6 +127,10 @@ function Coach.update(
 		step = pickup
 	end
 	local hint = age >= HINT_DELAY
+	-- Even without a knockout, an active player earns the trail for finishing.
+	if step == "Knockout" and starter and hint and age < HINT_DELAY + FINISH_SECONDS then
+		step = "Trail"
+	end
 	if step == "Finish" and (age >= FINISH_SECONDS or streak >= 2) then
 		step = nil
 	end
@@ -133,6 +138,7 @@ function Coach.update(
 	if not card.Visible then
 		return
 	end
+	local team = tank:GetAttribute("Team")
 	local gamepad = input.PreferredInput == Enum.PreferredInput.Gamepad
 	scale.Scale = (if phone then 0.78 else 1)
 		* (1 + 0.09 * math.sin(math.pi * math.min(1, age / 0.3)))
@@ -140,6 +146,7 @@ function Coach.update(
 		displayed == step
 		and guided == hint
 		and displayedStreak == streak
+		and team == lastTeam
 		and touch == lastTouch
 		and gamepad == lastPad
 		and cockpit == lastCockpit
@@ -147,6 +154,7 @@ function Coach.update(
 		return
 	end
 	guided = hint
+	lastTeam = team
 	displayed, displayedStreak = step, streak
 	lastTouch, lastPad, lastCockpit = touch, gamepad, cockpit
 	local color = COLORS[Arcade.tier(streak)]
@@ -159,10 +167,7 @@ function Coach.update(
 	elseif step == "Drive" then
 		heading.Text = "GET MOVING"
 		instruction.Text = if hint
-				and not touch
-				and not gamepad
-			then "Hold W to move forward"
-			elseif hint then "Push the left stick up"
+			then Arcade.driveHint(team, cockpit, touch or gamepad)
 			elseif touch then "Drag the left stick"
 			elseif gamepad then "Push the left stick"
 			else "Use WASD to drive"
@@ -182,11 +187,17 @@ function Coach.update(
 	elseif step == "Knockout" then
 		progress = 2
 		heading.Text = "FIRST KO"
-		instruction.Text = if hint then "Grab crates for power-ups" else "Knock out an enemy tank"
-	elseif step == "Finish" then
-		progress = 3
+		local enemy = if team == 1 then "a red" elseif team == 2 then "a blue" else "an enemy"
+		instruction.Text = if hint
+			then "Grab crates for power-ups"
+			elseif touch and not cockpit then `Tap {enemy} tank to fire`
+			else `Knock out {enemy} tank`
+	elseif step == "Trail" or step == "Finish" then
+		progress = if step == "Trail" then 2 else 3
 		heading.Text = "SOLAR FLARE"
-		instruction.Text = "Finish to unlock your trail"
+		instruction.Text = if step == "Trail"
+			then "Finish for a trail, even at 0 KOs"
+			else "Finish to unlock your trail"
 	else
 		progress = streak
 		heading.Text = streak .. " KO STREAK"

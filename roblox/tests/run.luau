@@ -79,6 +79,7 @@ local STEP = 1 / 60
 require("./loading")(test)
 require("./opening_assets")(test, ROOT)
 require("./startup_failure")(test, ROOT)
+require("./server_startup")(test, shared, ROOT)
 require("./sounds")(test, shared)
 require("./touch")(test, shared)
 require("./touch_controls")(test, shared, ROOT)
