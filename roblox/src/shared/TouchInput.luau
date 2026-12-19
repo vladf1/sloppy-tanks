@@ -21,22 +21,33 @@ end
 local PHONE_SCORE = 168
 local PHONE_TOOLS = 95
 local PHONE_ZOOM = 88
-local TOOL_GAP = 9
 local MENU_WIDTH = 110
 
+-- With the score below Roblox's menu and the sight close beneath it, one
+-- line between the two raised thumb keys must hold the mission and notice.
+local function compactFeedback(size: Vector2): boolean
+	return size.X < 410 and size.Y < 420
+end
+
 function TouchInput.phoneBar(size: Vector2)
-	local split = size.X < size.Y or size.X < 440
+	-- On a 416 × 320 viewport the lower row would cover the ammo key.
+	-- Tighten the gaps before giving the score less than 100 points.
+	local split = size.X < size.Y or size.X < 410
+	local gap = if not split and size.X < 440 then 5 else 9
 	local top = if split then 56 else 6
 	local toolRight = size.X - 6
-	local zoomRight = if split then 8 + PHONE_ZOOM else toolRight - PHONE_TOOLS - TOOL_GAP
-	local left = if split then zoomRight + TOOL_GAP else MENU_WIDTH
-	local right = if split
-		then toolRight - PHONE_TOOLS - TOOL_GAP
-		else zoomRight - PHONE_ZOOM - TOOL_GAP
+	local zoomRight = if split then 8 + PHONE_ZOOM else toolRight - PHONE_TOOLS - gap
+	local left = if split then zoomRight + gap else MENU_WIDTH
+	local right = if split then toolRight - PHONE_TOOLS - gap else zoomRight - PHONE_ZOOM - gap
 	local half = math.max(0, math.min(PHONE_SCORE, right - left)) / 2
 	local center = math.clamp(size.X / 2, left + half, math.max(left + half, right - half))
+	local compact = compactFeedback(size)
 	return {
 		top = top,
+		compact = compact,
+		coachLeft = if compact then 64 else 12,
+		noticeLeft = if compact then math.min(230, size.X - 140) else 230,
+		noticeRight = size.X - (if compact then 62 else 8),
 		toolRight = toolRight,
 		zoomRight = zoomRight,
 		score = center,
@@ -58,10 +69,16 @@ function TouchInput.layout(size: Vector2)
 	local drive = Vector2.new(side + radius, size.Y - bottom - radius)
 	local fire = Vector2.new(size.X - drive.X, drive.Y)
 	local mine = if phone then thumbKey(fire, 110, 117) else fire - Vector2.new(92, 92)
-	-- In a very narrow upright device-safe area the mine would fall inside the
-	-- drive stick. Mirror the ammo key above the drive stick instead.
+	-- On narrow screens the Cockpit hull readout sits between the thumb
+	-- keys. On short ones swing ammo lower to clear the feed and tools.
+	local short = size.Y <= 350 or compactFeedback(size)
+	local ammo = if short
+		then thumbKey(fire, 108, -31)
+		elseif size.X < 444 then thumbKey(fire, 116, -18)
+		else thumbKey(fire, 116, 15)
+	-- If the mine would fall inside DRIVE, move it above that stick.
 	if phone and mine.X - 26 < drive.X + radius then
-		mine = thumbKey(drive, 116, -15)
+		mine = thumbKey(drive, 116, if short then 28 else 18)
 	end
 	return {
 		size = size,
@@ -69,7 +86,7 @@ function TouchInput.layout(size: Vector2)
 		drive = drive,
 		fire = fire,
 		mine = mine,
-		ammo = thumbKey(fire, 116, 15),
+		ammo = ammo,
 		radius = radius,
 		ring = radius - (if phone then 14 else 18),
 	}

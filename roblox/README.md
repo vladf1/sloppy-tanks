@@ -39,7 +39,8 @@ In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.
 Pick a standard map, difficulty and camera and survive ten minutes on one life against
 six bots. Reinforcements reuse defeated enemies' seats. The solo menu pauses
-the round and lets you end the run. On the results screen, **Play Again**
+the round and lets you end the run. Opening the Roblox menu or switching away
+during live Solo also pauses play. Choose **Resume** to continue. On the results screen, **Play Again**
 restarts with the same choices. **Main Menu** returns to the 3D hangar with
 your tank, map, camera and difficulty selected. From there, **Team Battle**
 takes you back to public matchmaking.
@@ -53,7 +54,8 @@ Drag to rotate the 3D tank and use the arrows to select your first vehicle.
 **Solo Assault** has its own tank, map and camera choices. Its difficulty
 selector replaces the team rules above the launch button. Each difficulty shows
 your best survival time on that map. Open **Map** to compare times and KO records
-at the selected difficulty. These are independent bests. Tap **Start Solo** to begin.
+at the selected difficulty. These are independent bests. Survive the full
+ten minutes to mark a map cleared. Each difficulty tracks its own clear count. Tap **Start Solo** to begin.
 The phone report shows time survived, KOs and damage. A star marks each new best
 among these three stats.
 Switching modes or rotating the device keeps both sets of choices. Garage,
@@ -122,7 +124,8 @@ on the results screen.
 
 Earn your first **Service Star** with Prism at 500 lifetime points, then one
 more every 250 points. The Garage shows the distance to your next star and
-the Points leaderboard displays your star count. Existing points count too.
+the Points leaderboard displays your star count. Reach the round podium
+to show your stars beside your portrait. Existing points count too.
 
 Each tab has a **Mastery** card beside the next points reward. Tap it to
 preview the item or check your best. Finish a qualifying round on a regular

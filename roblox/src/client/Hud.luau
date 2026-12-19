@@ -311,10 +311,9 @@ local function deployment(status, result, plan)
 				and arena:GetAttribute("Dressed")
 			then
 				if
-					arena:GetAttribute("OpeningMeshes")
-					and not OpeningAssets.waitForField(view, function()
+					not OpeningAssets.waitForField(view, function()
 						return waiting ~= view or not arena.Parent
-					end)
+					end, arena)
 				then
 					return
 				end
@@ -927,7 +926,7 @@ local function layout(width: number, height: number)
 			scaleOf(phoneScore).Scale = bar.scale
 			zoomPair.Position = UDim2.fromOffset(bar.zoomRight, bar.top + 47)
 			zoomPair.Size = UDim2.fromOffset(88, 44)
-			feedWidth = HudFeed.layoutPhone(feed, toast, area.size, bar.top, area.ammo.Y)
+			feedWidth = HudFeed.layoutPhone(feed, toast, area.size, bar, area.ammo.Y)
 		else
 			zoomPair.Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 4 * ZOOM_RADIUS + ZOOM_GAP)
 			zoomPair.Position =

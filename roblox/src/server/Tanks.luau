@@ -984,15 +984,12 @@ function Tanks.kill(
 		burnout = burnout,
 	})
 	if victim.player then
-		Hurt:FireClient(
-			victim.player,
-			{
-				died = true,
-				model = model,
-				killer = killer and killer.name,
-				ownGoal = victim == killer,
-			}
-		)
+		Hurt:FireClient(victim.player, {
+			died = true,
+			model = model,
+			killer = killer and killer.name,
+			ownGoal = victim == killer,
+		})
 	end
 	-- Humans drive on the owning client. Capture the replicated pose before
 	-- the wreck can tumble. Bots already store the driver's heading.

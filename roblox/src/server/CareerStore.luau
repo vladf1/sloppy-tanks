@@ -269,10 +269,10 @@ function CareerStore.award(
 	mode: string,
 	stats: { [string]: number }?,
 	day: number
-): ({ [string]: number }?, number, { string }?)
+): ({ [string]: number }?, number, { string }?, number?)
 	local s = sessions[player]
 	if not s or s.leaving or amount <= 0 then
-		return nil, 0, nil
+		return nil, 0, nil, nil
 	end
 	local bonus = 0
 	local before = s.bests
@@ -298,7 +298,12 @@ function CareerStore.award(
 			end
 		end
 	end
-	return previous, confirmed, if #rewards > 0 then rewards else nil
+	-- Take the podium snapshot after this round's confirmed bonuses.
+	local stars = Career.serviceProgress(s.points)
+	return previous,
+		confirmed,
+		if #rewards > 0 then rewards else nil,
+		if stars > 0 then stars else nil
 end
 
 -- A knockout can precede the initial read. Preserve it during the merge,

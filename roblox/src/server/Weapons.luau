@@ -306,6 +306,8 @@ function Weapons.fire(tank: Tanks.Tank, pressedAim: number?): boolean
 			weapon = weapon,
 			team = tank.team,
 			shooter = tank.id,
+			-- The replicated pickup timer can lag the shot by one update.
+			rapid = if tank.player and offset == 0 and tank.rapid > 0 then true else nil,
 			sidePellet = if offset ~= 0 then true else nil,
 			-- Where the server had the barrel's tip: each client measures from it to the
 			-- tip it draws, to launch the round from there.

@@ -357,16 +357,6 @@ do
 		return
 	end
 end
--- Dressed and WorldReady can replicate before the last visible parts.
--- Ignore the hidden fracture meshes staged for later house destruction.
-local arena = assert(Arena.folder, "Opening arena missing")
-local visible = 0
-for _, child in arena:GetDescendants() do
-	if child:IsA("MeshPart") and child.Transparency < 1 then
-		visible += 1
-	end
-end
-arena:SetAttribute("OpeningMeshes", visible)
 DebugHook.init()
 ServerStats.start()
 ReplicatedStorage:SetAttribute("WorldReady", true)

@@ -193,7 +193,34 @@ local function publish()
 	setAttr("MapId", currentId)
 end
 
+-- Dressed can replicate ahead of the visible parts. Count only arenas
+-- waiting on a single player, after pickups and scenery are both placed.
+-- Rebuilding a map for the first time may still be fetching its meshes.
+local function prepareLaunch()
+	local arena = assert(Arena.folder, "Launch requires a built arena")
+	if arena:GetAttribute("OpeningMeshes") ~= nil then
+		return
+	end
+	local function count()
+		local visible = 0
+		for _, child in arena:GetDescendants() do
+			if child:IsA("MeshPart") and child.Transparency < 1 then
+				visible += 1
+			end
+		end
+		arena:SetAttribute("OpeningMeshes", visible)
+	end
+	if arena:GetAttribute("Dressed") then
+		count()
+	else
+		arena:GetAttributeChangedSignal("Dressed"):Once(count)
+	end
+end
+
 local function beginVote(opening: boolean)
+	if opening and openingReady then
+		prepareLaunch()
+	end
 	startRequested = false
 	local now = workspace:GetServerTimeNow()
 	local forced = forcedLevel()
@@ -465,9 +492,10 @@ local function awardCareer(rows, winner, endedEarly)
 			local stats = if table.find(Layout.order, currentId)
 				then BattleReport.statsOf(row, if solo then Config.Solo.time - timeLeft else nil)
 				else nil
-			local previous, bonus, mastery =
+			local previous, bonus, mastery, stars =
 				CareerStore.award(tank.player, earned, mode, stats, day)
 			row.mastery = mastery
+			row.stars = stars
 			if bonus > 0 then
 				row.earned += bonus
 				row.daily = bonus
@@ -658,6 +686,7 @@ function Match.startSolo(
 	-- A replay must rebuild because the previous run changed the arena.
 	local untouched = ballot ~= nil and ballot.opening and currentId == mapId
 	buildRound(mapId, untouched)
+	prepareLaunch()
 	soloRound += 1
 	local arena = assert(Arena.folder, "Solo requires a built arena")
 	arena:SetAttribute("SoloRound", soloRound)
@@ -774,6 +803,7 @@ end
 -- Unlike buildRound, keep the seats, ballot and deadline published at startup.
 function Match.finishOpening()
 	Pickups.build()
+	prepareLaunch()
 	Tanks.resetAll()
 	Tanks.acceptingRespawns = true
 	balanceBots(true)

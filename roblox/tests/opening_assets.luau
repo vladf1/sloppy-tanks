@@ -6,7 +6,7 @@ local luau = require("@lune/luau")
 local Clock = require("../src/first/LoadingClock")
 
 return function(test, root)
-	local function launch(network)
+	local function launch(network, replay)
 		local frame, fetches, retries = 0, {}, 0
 		local function part(mesh, texture, hidden)
 			return {
@@ -32,8 +32,8 @@ return function(test, root)
 			}
 		end
 		local field = { part("wall"), part("wall"), part("debris", nil, true) }
-		local arena =
-			container("Arena", field, { OpeningMeshes = 3, SceneryVersion = 1, Dressed = true })
+		local attributes = { SceneryVersion = 1, Dressed = true }
+		local arena = container("Arena", field, attributes)
 		local pieces = { part("hull") }
 		local heavy = container("Heavy1", pieces, { PreviewDescendants = 2 })
 		local store = {
@@ -73,7 +73,7 @@ return function(test, root)
 				end
 			end,
 			GetAssetFetchStatus = function(_, id)
-				if id == "leaves" and frame < 7 then
+				if (id == "leaves" and frame < 7) or (id == "soil2" and frame < 11) then
 					return "loading"
 				end
 				return "ok"
@@ -83,8 +83,8 @@ return function(test, root)
 			templatesReady = function()
 				return frame >= 2
 			end,
-			ready = function()
-				return frame >= 5
+			ready = function(version)
+				return frame >= (if version == 2 then 9 else 5)
 			end,
 		}
 		local worker
@@ -148,7 +148,10 @@ return function(test, root)
 		end)
 		for i = 1, 61 do
 			frame = i
-			if i == 3 then
+			if i == 2 then
+				-- Dressed and WorldReady arrived before the visible count.
+				attributes.OpeningMeshes = 3
+			elseif i == 3 then
 				table.insert(field, part("ground", "soil"))
 			elseif i == 6 then
 				-- The last preview arrives during the renderer's final fetch.
@@ -171,11 +174,51 @@ return function(test, root)
 		assert(fetches.wall == 1 and fetches.ground == 1 and not fetches.debris)
 		assert(fetches.flag == 2)
 		assert(assets.previewReady(heavy) and fetches.hull == 1 and fetches.turret == 1)
+		if replay then
+			local quiet = { say = function() end, advance = function() end }
+			local function running()
+				return false
+			end
+			assert(assets.waitForField(quiet, running, arena), "a warmed field is reusable")
+			worker = nil
+			frame = 0
+			network = nil
+			field = { part("wall") }
+			attributes = { SceneryVersion = 2, Dressed = true }
+			arena = container("Arena", field, attributes)
+			local ready = false
+			local again = coroutine.create(function()
+				ready = assets.waitForField(quiet, running, arena)
+			end)
+			assert(coroutine.resume(again))
+			assert(not ready, "an old field cannot satisfy a new launch")
+			for i = 1, 11 do
+				frame = i
+				if i == 1 and download then
+					-- Finish a timed-out batch while the replay is loading.
+					for _ = 1, 30 do
+						assert(coroutine.resume(download))
+					end
+				elseif i == 4 then
+					attributes.OpeningMeshes = 2
+				elseif i == 8 then
+					table.insert(field, part("quarry", "soil2"))
+				end
+				assert(coroutine.resume(worker))
+				assert(coroutine.resume(again))
+				assert(ready == (i == 11), "wait for fresh scenery and texture requests")
+			end
+			assert(fetches.tree == 2 and fetches.wall == 2 and fetches.quarry == 1)
+		end
 		return frame, stalled
 	end
 
 	test("Play warms the field and a late tank without waiting for absent previews", function()
 		assert(launch() == 7)
+	end)
+	test("Solo waits for the rebuilt field even after a previous download timed out", function()
+		launch(nil, true)
+		launch("stuck", true)
 	end)
 	test("a slow batch with ongoing downloads keeps the recovery clock alive", function()
 		local frame, stalled = launch("slow")

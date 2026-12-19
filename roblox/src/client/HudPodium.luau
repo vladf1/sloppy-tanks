@@ -48,6 +48,18 @@ local function playerName(row: any): string
 	return if row.userId == me then "YOU" else row.name
 end
 
+-- The narrow portrait layout leaves 56 points between the avatar and card edge.
+-- Keep the unit under the count so it still fits without a separate icon texture.
+local function serviceStars(tile: Frame, width: number, stars: number)
+	local badge = K.rect(tile, width - 49, 12, 42, 51, K.INK_1, 0.72, 8)
+	badge.Name = "ServiceStars"
+	local count = if stars > 999 then "999+" else tostring(stars)
+	local size = if stars > 999 then 16 else 19
+	local unit = if stars == 1 then "STAR" else "STARS"
+	UI.text(badge, count, 0, 0, 42, 32, size, K.GOLD, true, true).Name = "Count"
+	UI.text(badge, unit, 0, 27, 42, 23, 13, K.GOLD_HOT, true, true).Name = "Unit"
+end
+
 function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: boolean)
 	local ranked, medals = Awards.results(result.rows)
 	local mine = nil
@@ -165,6 +177,9 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 		K.stroke(medal, if place == 1 then 3 else 1.5).Parent = tile
 		UI.text(tile, "#" .. place, 10, 9, 55, 35, 24, medal, true)
 		UI.portrait(tile, row.userId, width / 2 - 29, 12, 58, medal)
+		if not row.bot and row.stars and row.stars > 0 then
+			serviceStars(tile, width, row.stars)
+		end
 		UI.text(
 			tile,
 			playerName(row),

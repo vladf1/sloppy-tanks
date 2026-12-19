@@ -24,7 +24,9 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	end)
 
 	test("phone zoom and pause keep 44-point keys clear of the score after rotation", function()
-		for _, size in { v(320, 568), v(390, 844), v(466, 678), v(414, 896) } do
+		for _, size in
+			{ v(320, 410), v(320, 416), v(320, 568), v(390, 844), v(466, 678), v(414, 896) }
+		do
 			for _, screen in { size, v(size.Y, size.X) } do
 				local bar = input.phoneBar(screen)
 				local left = bar.score - bar.scoreWidth / 2
@@ -39,6 +41,34 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 					local layout = input.layout(screen)
 					assert(bar.top + 51 < layout.ammo.Y - 26, "ammo and pause must never overlap")
 				end
+			end
+		end
+	end)
+
+	test("compact phones leave room for the Cockpit hull and the top row of controls", function()
+		for _, screen in
+			{ v(320, 480), v(374, 600), v(390, 844), v(360, 320), v(416, 320), v(568, 320) }
+		do
+			local layout = input.layout(screen)
+			local ammo = layout.ammo
+			local mine = layout.mine
+			assert(ammo.X + 26 <= screen.X and mine.X - 26 >= 0, "thumb key off screen")
+			assert((ammo - layout.fire).Magnitude > layout.radius + 26, "ammo overlaps FIRE")
+			assert(
+				mine.X - 26 > layout.drive.X + layout.radius
+					or mine.Y + 26 < layout.drive.Y - layout.radius,
+				"mine overlaps DRIVE"
+			)
+			if screen.X < screen.Y then
+				local plateRight = screen.X / 2 + 74
+				assert(ammo.X - 26 > plateRight, "ammo covers the hull")
+				assert(
+					mine.X + 26 < screen.X - plateRight or mine.Y - 26 > screen.Y - 158,
+					"mine covers the hull"
+				)
+			else
+				assert(ammo.Y - 26 >= 114, "ammo covers the first feed line")
+				assert(mine.Y - 26 > input.phoneBar(screen).top + 47, "mine overlaps zoom")
 			end
 		end
 	end)

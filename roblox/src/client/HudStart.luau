@@ -8,7 +8,6 @@ local Layout = require(Shared.Layout)
 local Catalog = require(Shared.Catalog)
 local Config = require(Shared.Config)
 local Career = require(Shared.Career)
-local Report = require(Shared.BattleReport)
 local Plan = require(Shared.DeploymentPlan)
 local Vote = require(Shared.RoundVote)
 local Art = require(script.Parent.HudArt)
@@ -355,13 +354,20 @@ function HudStart.build(
 		options[option.id] = button
 	end
 	local function updateBests()
+		mapChoice(
+			if draft.solo then draft.options.mapId else draft.map,
+			if draft.solo then draft.options.difficulty else nil
+		)
 		local hasRecord = false
 		for id, button in options do
 			local field = Career.soloFields(draft.options.mapId, id)
 			local seconds = player:GetAttribute(field)
 			hasRecord = hasRecord or seconds ~= nil
-			button.BestTime.Text = if seconds then "BEST  " .. Report.duration(seconds) else "—"
-			button.BestTime.TextColor3 = if seconds then K.GOLD_HOT else K.TEXT_DIM
+			if seconds then
+				button.BestTime.Text, button.BestTime.TextColor3 = Hangar.soloBest(seconds)
+			else
+				button.BestTime.Text, button.BestTime.TextColor3 = "—", K.TEXT_DIM
+			end
 		end
 		for _, button in options do
 			button.BestTime.Visible = hasRecord
@@ -426,7 +432,6 @@ function HudStart.build(
 		teamCard(isSolo, draft.map, actions.teamLink)
 		soloCard(isSolo, draft.map, nil)
 		rules.Visible = not isSolo
-		mapChoice(if isSolo then draft.options.mapId else draft.map)
 		viewChoice(if isSolo then draft.options.camera else draft.camera)
 		difficulty.Visible = isSolo
 		updateBests()

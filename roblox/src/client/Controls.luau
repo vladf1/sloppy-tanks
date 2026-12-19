@@ -301,7 +301,13 @@ local function groundPoint(camera: Camera, screen: Vector2): Vector3?
 	return PlayerInput.ground(Controls.overheadView or camera.CFrame, camera.ViewportSize, screen)
 end
 
-export type Reading = { move: Vector2, aim: number?, firing: boolean, manualFire: boolean }
+export type Reading = {
+	move: Vector2,
+	aim: number?,
+	firing: boolean,
+	manualFire: boolean,
+	arenaPressed: boolean,
+}
 
 function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local stick = gamepadMove
@@ -313,12 +319,15 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local aim: number? = nil
 	local hull = tank and tank.PrimaryPart
 	local trigger, knob = TouchInput.fire(Controls.fire, shot, os.clock(), FirstPerson.enabled)
-	-- A quick arena tap may start and finish between heartbeats. Keep its bearing
-	-- with the press, so assist cannot aim that shot at a different target.
+	-- A Classic tap needs an immediate aim update even when assist is already
+	-- firing. Only its first sample bypasses the normal send interval.
+	local arenaPressed = pendingTap ~= nil and not FirstPerson.enabled
 	local point = if aimTouch then touchPoint(aimTouch) else pendingTap
 	pendingTap = nil
 	local manualFire = PlayerInput.takeFire(buttons) or point ~= nil or trigger
-	local touchAims = layout and not mouseLast and not gamepadAim and not FirstPerson.enabled
+	local touchAims = layout
+		and not FirstPerson.enabled
+		and (point ~= nil or (not mouseLast and not gamepadAim))
 	if tank and hull and touchAims then
 		local pointer: number? = nil
 		local manual: number? = nil
@@ -365,6 +374,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		aim = aim,
 		firing = manualFire or trigger,
 		manualFire = manualFire,
+		arenaPressed = arenaPressed,
 	}
 end
 

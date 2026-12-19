@@ -177,7 +177,8 @@ local function buildRow(
 	entry: Entry,
 	index: number,
 	top: number,
-	width: number
+	width: number,
+	phone: boolean
 ): (Frame, (number) -> ())
 	local height = ROW_HEIGHT + (if entry.note then NOTE_HEIGHT else 0)
 	local holder = create("Frame", {
@@ -238,13 +239,24 @@ local function buildRow(
 		}, { HudKit.corner(1), frameStroke })
 	end
 	if entry.note then
+		local note = entry.note
+		local noteSize = if width < HudFeed.WIDTH then 11 else 12
+		-- Keep every feat on a narrow phone, even a ricochet revenge
+		-- on a streak milestone. The distance already says how far.
+		if phone and width < 290 and #note > 26 then
+			note = note:gsub("LONG SHOT ", "")
+			if width < 240 then
+				note = note:gsub(" · ", " "):gsub(" %+ ", " ")
+				noteSize = 9.5
+			end
+		end
 		HudKit.label({
 			Name = "KnockoutNote",
 			Position = UDim2.fromOffset(12, ROW_HEIGHT - 3),
 			Size = UDim2.fromOffset(width - 24, NOTE_HEIGHT),
-			Text = entry.note,
+			Text = note,
 			TextColor3 = HudKit.GOLD_HOT,
-			TextSize = if width < HudFeed.WIDTH then 11 else 12,
+			TextSize = noteSize,
 			FontFace = HudKit.DISPLAY,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 			Parent = holder,
@@ -252,7 +264,10 @@ local function buildRow(
 	end
 	local opacity = if own then 1 else ROW_OPACITY[math.min(index, #ROW_OPACITY)]
 	local room = (width - 32 - 26 - 16) / 2
-	local middle = Vector2.new(width / 2, ROW_HEIGHT / 2)
+	-- Only the viewer's kills reach the phone. Give the victim and BOT tag
+	-- the room that YOU does not need on the narrowest plates.
+	local killerRoom = if phone and entry.ownKill and width < 300 then math.min(room, 37) else room
+	local middle = Vector2.new(width / 2 - (room - killerRoom), ROW_HEIGHT / 2)
 	local killerInk = if entry.ownKill then HudKit.GOLD_HOT else HudKit.WHITE
 	local victimInk = if entry.ownDeath then hex(0xff9aa5) else HudKit.WHITE
 	local killerName: TextLabel, victimName: TextLabel
@@ -266,7 +281,7 @@ local function buildRow(
 			entry.killerBot,
 			if shadow then nil else killerInk,
 			opacity,
-			room
+			killerRoom
 		)
 		local victimLabel = nameRow(
 			holder,
@@ -276,7 +291,7 @@ local function buildRow(
 			entry.victimBot,
 			if shadow then nil else victimInk,
 			opacity,
-			room
+			2 * room - killerRoom
 		)
 		if not shadow then
 			killerName, victimName = killerLabel, victimLabel
@@ -330,6 +345,8 @@ end
 
 export type Feed = {
 	frame: Frame,
+	scale: UIScale,
+	maxHeight: number,
 	entries: { Entry },
 	rows: { Frame },
 	-- The newest row's lighting and the brightness it was last lit at.
@@ -349,6 +366,8 @@ function HudFeed.build(parent: Instance): Feed
 	})
 	return {
 		frame = frame,
+		scale = create("UIScale", { Parent = frame }),
+		maxHeight = math.huge,
 		entries = {},
 		rows = {},
 		lightNewest = nil,
@@ -367,7 +386,8 @@ local function rebuild(feed: Feed)
 	feed.newestBrightness = 1
 	local top = 0
 	for index, entry in feed.entries do
-		local row, light = buildRow(feed.frame, entry, index, top, feed.width)
+		local row, light =
+			buildRow(feed.frame, entry, index, top, feed.width, feed.maxHeight < math.huge)
 		top += row.Size.Y.Offset + ROW_GAP
 		feed.rows[index] = row
 		if index == 1 then
@@ -401,7 +421,8 @@ function HudFeed.update(feed: Feed, now: number, width: number, lines: number?)
 	end
 	local shown = lines or HudFeed.LINES
 	for index, row in feed.rows do
-		row.Visible = index <= shown
+		local bottom = row.Position.Y.Offset + row.Size.Y.Offset / 2
+		row.Visible = index <= shown and bottom <= feed.maxHeight
 	end
 	local newest = feed.entries[1]
 	local row = feed.rows[1]
@@ -421,6 +442,7 @@ end
 
 export type Toast = {
 	band: Frame,
+	phone: boolean,
 	text: TextLabel,
 	rules: { Frame },
 	untilTime: number,
@@ -466,7 +488,59 @@ function HudFeed.toast(parent: Instance): Toast
 			),
 		})
 	end
-	return { band = band, text = text, rules = rules, untilTime = 0, born = 0 }
+	return { band = band, phone = false, text = text, rules = rules, untilTime = 0, born = 0 }
+end
+
+local function wrapNotice(toast: Toast, wrapped: boolean)
+	local shadow = toast.text.Parent :: TextLabel
+	shadow.TextWrapped = wrapped
+	toast.text.TextWrapped = wrapped
+end
+
+function HudFeed.layoutDesktop(feed: Feed, toast: Toast)
+	feed.scale.Scale = 1
+	feed.maxHeight = math.huge
+	toast.phone = false
+	wrapNotice(toast, false)
+	toast.band.Position = UDim2.new(0.5, 0, 0, 150)
+end
+
+-- Room for the widest mission card, including the first KO's pulse, and
+-- for the feed's own entrance and glow. Never stack a row over the ammo key.
+local FEED_MARGIN = 8
+local PHONE_TOAST_WIDTH = 204
+function HudFeed.layoutPhone(feed: Feed, toast: Toast, size: Vector2, bar, ammoY: number): number
+	local stacked = size.X < 410
+	local left = if stacked then FEED_MARGIN else bar.noticeLeft
+	local top = bar.top + (if stacked then 120 else 58)
+	-- Camera.luau projects the idle Cockpit sight above the screen centre.
+	local bottom = math.min(size.Y * 0.41 - 4, ammoY - 26 - 6)
+	local rowHeight = ROW_HEIGHT + NOTE_HEIGHT
+	-- In very short portrait views even one row below the coach would
+	-- cover the sight. Use the strip beside Roblox's menu for that row.
+	local besideMenu = stacked and bottom - top < rowHeight
+	if besideMenu then
+		left, top, bottom = 116, 6, bar.top - 6
+	end
+	local span = (size.X - left - FEED_MARGIN - 4) / 1.05
+	local scale = math.clamp(math.min(span / 195, (bottom - top) / rowHeight), 0.8, 1)
+	feed.scale.Scale = scale
+	feed.maxHeight = math.max(rowHeight, (bottom - top) / scale)
+	feed.frame.Position = UDim2.new(1, -FEED_MARGIN, 0, top)
+	-- The split toolbar leaves a free strip beside Roblox's menu. On a
+	-- short landscape screen the notice sits below the mission instead.
+	toast.phone = true
+	wrapNotice(toast, besideMenu)
+	local width = if besideMenu
+		then bar.noticeRight - bar.noticeLeft
+		elseif bar.top >= 56 then PHONE_TOAST_WIDTH
+		else math.min(PHONE_TOAST_WIDTH, size.X / 2 - 22)
+	toast.band.Size = UDim2.fromOffset(width, if besideMenu then 52 else 26)
+	toast.band.Position = if besideMenu
+		then UDim2.fromOffset(bar.noticeLeft + width / 2, bar.top + 58)
+		elseif bar.top >= 56 then UDim2.new(1, -FEED_MARGIN - width / 2, 0, 12)
+		else UDim2.fromOffset(FEED_MARGIN + width / 2, bar.top + 119)
+	return math.min(300, math.floor(span / scale))
 end
 
 -- Shows a notice: a pickup in cyan, a promotion in gold, a step larger.
@@ -474,8 +548,15 @@ function HudFeed.show(toast: Toast, text: string, tone: string, now: number)
 	local promotion = tone == "promotion"
 	local ruleColor = if promotion then HudKit.GOLD else hex(0x6fe6ff)
 	local ruleAlpha = if promotion then 0.4 else 0.47
+	if toast.phone then
+		text = text:gsub(" — SWITCHED TO STANDARD %(UNLIMITED%)", " · STANDARD")
+			:gsub(" — COLLECT AN AMMO CRATE", " · FIND AMMO")
+	end
 	toast.text.Text = text
-	HudKit.setTextSize(toast.text, if promotion then 17 else 14)
+	HudKit.setTextSize(
+		toast.text,
+		if toast.phone then (if promotion then 14 else 12) elseif promotion then 17 else 14
+	)
 	toast.text.TextColor3 = if promotion then HudKit.GOLD_HOT else hex(0xbff6ff)
 	for _, rule in toast.rules do
 		rule.BackgroundColor3 = ruleColor
@@ -500,7 +581,7 @@ local TOAST_PADDING = Vector2.new(88, 16)
 function HudFeed.updateToast(toast: Toast, now: number)
 	local showing = now < toast.untilTime
 	toast.band.Visible = showing
-	if showing then
+	if showing and not toast.phone then
 		local grow = 0.92 + 0.08 * math.min(1, (now - toast.born) / 0.25)
 		local size = toast.text.TextBounds + TOAST_PADDING
 		toast.band.Size = UDim2.fromOffset(size.X * grow, size.Y)

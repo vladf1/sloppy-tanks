@@ -187,6 +187,26 @@ local function caption(id: string)
 		else string.upper(Layout.maps[id].name)
 end
 
+local CLEAR_COLOR = hex(0x6ff5ba)
+
+function Hangar.soloBest(seconds: number): (string, Color3)
+	if seconds >= Config.Solo.time then
+		return "CLEARED  " .. Report.duration(seconds), CLEAR_COLOR
+	end
+	return "BEST  " .. Report.duration(seconds), K.GOLD_HOT
+end
+
+local function clearCount(difficulty: string): string
+	local cleared = 0
+	for _, map in Layout.order do
+		local field = Career.soloFields(map, difficulty)
+		if (player:GetAttribute(field) or 0) >= Config.Solo.time then
+			cleared += 1
+		end
+	end
+	return `{cleared}/{#Layout.order}`
+end
+
 function Hangar.choice(
 	root: Frame,
 	name: string,
@@ -199,11 +219,13 @@ function Hangar.choice(
 	local button = Hangar.button(root, name, x, y, w, h, clicked)
 	local bg = K.rect(button, 0, 0, w, h, K.INK_1, 0)
 	Hangar.arrow(button, w - 16, h / 2, 1, 9)
-	UI.text(button, name, 13, h / 2 - 24, w - 30, 20, 13, K.TEXT_LABEL)
+	local heading = UI.text(button, name, 13, h / 2 - 24, w - 30, 20, 13, K.TEXT_LABEL)
+	heading.Name = "Heading"
 	local label =
 		UI.text(button, "", 13, h / 2 - 4, w - 34, 30, if w < 200 then 17 else 20, K.WHITE, true)
 	local last = ""
-	return function(id: string)
+	return function(id: string, difficulty: string?)
+		heading.Text = if difficulty then `MAP   ·   {clearCount(difficulty)} CLEARED` else name
 		if last == id then
 			return
 		end
@@ -218,22 +240,27 @@ function Hangar.choice(
 end
 
 -- A new profile may finish loading while the picker is already open.
-local function personalBest(button: TextButton, map: string, difficulty: string)
+local function personalBest(
+	button: TextButton,
+	map: string,
+	difficulty: string,
+	progress: TextLabel
+)
 	local timeField, koField = Career.soloFields(map, difficulty)
-	local chip = K.rect(button, 10, 10, 207, 34, hex(0x061631), 0.92, 10)
+	local chip = K.rect(button, 10, 10, 270, 34, hex(0x061631), 0.92, 10)
 	chip.Name = "PersonalBest"
-	Art.icon(chip, "star", V(17, 17), 20, K.GOLD)
-	local label = UI.text(chip, "", 33, 0, 170, 34, 17, K.GOLD_HOT, true)
+	local star = Art.icon(chip, "star", V(17, 17), 20, K.GOLD)
+	local label = UI.text(chip, "", 33, 0, 233, 34, 17, K.GOLD_HOT, true)
 	local function update()
+		progress.Text = clearCount(difficulty) .. " MAPS CLEARED"
 		local time = player:GetAttribute(timeField)
 		local kills = player:GetAttribute(koField) or 0
 		chip.Visible = time ~= nil
 		if time then
-			label.Text = "BEST  "
-				.. Report.duration(time)
-				.. "   ·   "
-				.. kills
-				.. (if kills == 1 then " KO" else " KOs")
+			local best, color = Hangar.soloBest(time)
+			label.Text = best .. "   ·   " .. kills .. (if kills == 1 then " KO" else " KOs")
+			label.TextColor3 = color
+			star.ImageColor3 = color
 		end
 	end
 	for _, field in { timeField, koField } do
@@ -283,13 +310,19 @@ function Hangar.picker(
 	panel.AnchorPoint = V(0.5, 0.5)
 	panel.Position = UDim2.fromScale(0.5, 0.5)
 	K.stroke(K.PLATE_EDGE, 2, 0.45).Parent = panel
+	local progress = nil
+	if difficulty then
+		progress =
+			UI.text(panel, "", 22, header / 2 + 5, width - target - 50, 26, 17, CLEAR_COLOR, true)
+		progress.Name = "ClearedMaps"
+	end
 	UI.text(
 		panel,
 		if difficulty then "MAP   /   " .. string.upper(difficulty) else "CHOOSE " .. title,
 		22,
 		0,
 		width - target - 50,
-		header,
+		if difficulty then header - 26 else header,
 		if tall then 26 else 34,
 		K.WHITE,
 		true
@@ -323,8 +356,8 @@ function Hangar.picker(
 		local wash = K.rect(button, 0, 0, w, h, K.WHITE, 1, 11)
 		K.vgradient({ { 0, K.INK_0 } }, { { 0, 0 }, { 0.44, 0 }, { 1, 0.97 } }).Parent = wash
 		UI.text(button, caption(id), 14, h - 46, w - 20, 40, 22, K.WHITE, true)
-		if difficulty then
-			personalBest(button, id, difficulty)
+		if difficulty and progress then
+			personalBest(button, id, difficulty, progress)
 		end
 		if selected == id then
 			tick(button, w - 38)

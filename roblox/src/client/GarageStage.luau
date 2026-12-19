@@ -190,18 +190,19 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		Size = UDim2.new(1, 0, 1, -inset),
 		Position = UDim2.fromOffset(0, inset),
 		BackgroundTransparency = 1,
-		Ambient = hex(if hangar then 0xc3daff else 0x9eb4ce),
-		LightColor = hex(if hangar then 0xfff7ef else 0xffefcf),
-		LightDirection = Vector3.new(0.45, -1, -0.6),
+		-- Light the nose from the hangar door. Cooler fill separates the
+		-- shaded track guards from the sunlit turret and deck.
+		Ambient = hex(if hangar then 0x98bcf0 else 0x88abda),
+		LightColor = hex(0xfff2dc),
+		LightDirection = Vector3.new(0.85, -1, -0.48),
 		Active = true,
 		Parent = parent,
 	})
 	local world = make("WorldModel", { Parent = view })
+	-- The shallower hangar angle also keeps the garage's flag and trail
+	-- inside the frame as they pass the far and near edges of the stand.
 	local camera = make("Camera", {
-		FieldOfView = 26,
-		CFrame = if hangar
-			then CFrame.lookAt(Vector3.new(0, 15, 31), Vector3.new(0, 2, 0))
-			else CFrame.lookAt(Vector3.new(0, 17, 29), Vector3.new(0, 1.25, 0)),
+		CFrame = CFrame.lookAt(Vector3.new(0, 15, 31), Vector3.new(0, 2, 0)),
 		Parent = view,
 	})
 	view.CurrentCamera = camera
@@ -283,30 +284,36 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 			pause = REST
 		end
 	end)
-	local spin = RunService.RenderStepped:Connect(function(dt)
-		if held or not parent.Visible then
-			return
-		end
-		if pause > 0 then
-			pause -= dt
-			return
-		end
-		yaw = (yaw + dt * SPIN) % (2 * math.pi)
-		pose()
-	end)
+	-- In the hangar, keep the cannon in profile until a drag and let the
+	-- player compare vehicles from the same angle. Only the garage spins.
+	local spin: RBXScriptConnection? = nil
+	if not hangar then
+		spin = RunService.RenderStepped:Connect(function(dt)
+			if held or not parent.Visible then
+				return
+			end
+			if pause > 0 then
+				pause -= dt
+				return
+			end
+			yaw = (yaw + dt * SPIN) % (2 * math.pi)
+			pose()
+		end)
+	end
 	view.Destroying:Once(function()
 		drag:Disconnect()
 		release:Disconnect()
-		spin:Disconnect()
+		if spin then
+			spin:Disconnect()
+		end
 	end)
 	local lastVehicle, lastPaint, lastFlag, lastTrail
 	local function draw(id: string, paint: string, flag: string, trail: string): boolean
 		if not tank or id ~= lastVehicle then
+			-- Big Rig sweeps a wider circle as it turns. Allow room
+			-- for its full silhouette even when passing broadside.
+			camera.FieldOfView = if id == "Heavy" then 31 else 26
 			if hangar then
-				yaw, pause = CAM_YAW, REST
-				-- Big Rig sweeps a wider circle as it turns. Allow room
-				-- for its full silhouette even when passing broadside.
-				camera.FieldOfView = if id == "Heavy" then 31 else 26
 				focal = parent.Size.Y.Offset / (2 * math.tan(math.rad(camera.FieldOfView / 2)))
 			end
 			local templates = ReplicatedStorage:FindFirstChild("GarageTanks")

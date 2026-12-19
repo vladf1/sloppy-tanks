@@ -10,8 +10,8 @@
 -- * The reticle: a dark ring and four ticks under a cream one with a gold centre, lying
 --   flat just over the aiming plane where the pointer meets it, drawn over everything.
 --   It stands in for the mouse cursor in the overhead view: faint while the gun
---   reloads, white and a fifth larger for 0.16 s after the player's round hurts an
---   enemy. First person draws its own reticle (FirstPerson.reticle).
+--   reloads, white and a fifth larger for 0.16 s after the player damages an
+--   enemy hull. First person draws its own reticle (FirstPerson.reticle).
 -- * The tank bars over every tank: the hull fill (green, orange or red by its share,
 --   never the team's colour) on a navy track in a dark rim, with a team-coloured edge
 --   and pointer, the dark ember trail of the last hit, rank chevrons, and the shield and
@@ -65,8 +65,6 @@ local PLAYER_BAR_HEIGHT = 2.85
 local HIT_CONFIRMATION_SECONDS = 0.16
 local SPAWN_CUE_SECONDS = 2.5
 local SPAWN_PULSE_SECONDS = 1.25
--- A new tank's gun is loaded this long after it spawns (Tanks.luau `spawn`).
-local SPAWN_RELOAD_SECONDS = 0.5
 -- The vehicles' model scale (sim/model_data.rs `vehicle_scale`): the ring grows with it.
 local VEHICLE_SCALE = {
 	Scout = (3.59 / 2.3) * (1.95 / 3.66),
@@ -180,13 +178,6 @@ local UNDER_RIM: Canvas = {
 	height = RIM_BOTTOM - (BOARD.top - BOARD.height),
 }
 
--- Hit confirmation: the server tells the shooter nothing, so a hit is the player's own
--- round ending (or a piercing one passing) at an enemy whose hull or shield drops within
--- this window (seconds), however the two arrive. A contact counts out to the hull's
--- half length and this slack (metres).
-local CONFIRM_WINDOW = 0.4
-local CONTACT_SLACK = 1
-
 -- State --------------------------------------------------------------------------------
 
 local folder: Folder
@@ -210,16 +201,14 @@ local wasAlive = false
 local spawnCue = 0
 local aimPoint = Vector3.new(0, AIM_PLANE_HEIGHT, 0)
 local reticleScale = -1
-local reticleLook: string? = nil
+local paintedLook: typeof(RETICLE_LOOKS.ready)? = nil
 local cursorHidden = false
 local reloadUntil = 0
-local reloadDuration = SPAWN_RELOAD_SECONDS
+local reloadDuration = 0
+local reloadRate = 1
 local confirmUntil = 0
-local myShots: { [any]: { weapon: string, at: number } } = {}
-local contacts: { { at: Vector3, reach: number, time: number } } = {}
-local drops: { { model: Model, time: number } } = {}
--- Each tank's last hull and shield, to see them drop.
-local lastArmor: { [Model]: { health: number, shield: number } } = {}
+local pausedAt: number? = nil
+local pausedSeconds = 0
 
 type Trail = { ratio: number, last: number, hold: number, time: number }
 type Paint = { object: Instance, property: string, opacity: number }
@@ -277,7 +266,7 @@ local function approach(current: number, target: number, rate: number, dt: numbe
 end
 
 local function now(): number
-	return os.clock()
+	return (pausedAt or os.clock()) - pausedSeconds
 end
 
 local function ownAlive(): boolean
@@ -844,119 +833,45 @@ end
 
 -- Hits and reloads ----------------------------------------------------------------------
 
-local function nearContact(
-	model: Model,
-	contact: { at: Vector3, reach: number, time: number }
-): boolean
-	local hull = model.PrimaryPart
-	if not hull then
-		return false
-	end
-	local stats = Config.Vehicles[model:GetAttribute("Vehicle") or ""]
-	local body = if stats then math.max(stats.width, stats.length) / 2 else 2 * M
-	local offset = hull.Position - contact.at
-	return Vector2.new(offset.X, offset.Z).Magnitude <= contact.reach + body + CONTACT_SLACK * M
-end
-
-local function confirm()
-	confirmUntil = now() + HIT_CONFIRMATION_SECONDS
-end
-
-local function addContact(at: Vector3, reach: number)
-	local contact = { at = at, reach = reach, time = now() }
-	table.insert(contacts, contact)
-	for _, drop in drops do
-		if contact.time - drop.time <= CONFIRM_WINDOW and nearContact(drop.model, contact) then
-			confirm()
-			return
-		end
-	end
-end
-
--- An enemy's hull or shield went down this frame.
-local function addDrop(model: Model)
-	local drop = { model = model, time = now() }
-	table.insert(drops, drop)
-	for _, contact in contacts do
-		if drop.time - contact.time <= CONFIRM_WINDOW and nearContact(model, contact) then
-			confirm()
-			return
-		end
-	end
-end
-
-local function watchArmor(model: Model)
-	local health = model:GetAttribute("Health") or 0
-	local shield = model:GetAttribute("Shield") or 0
-	local last = lastArmor[model]
-	if not last then
-		lastArmor[model] = { health = health, shield = shield }
-		return
-	end
-	local enemy = ownTeam ~= nil and model:GetAttribute("Team") ~= ownTeam
-	if enemy and (health < last.health or shield < last.shield) then
-		addDrop(model)
-	end
-	last.health, last.shield = health, shield
-end
-
-local function prune(t: number)
-	for i = #contacts, 1, -1 do
-		if t - contacts[i].time > CONFIRM_WINDOW then
-			table.remove(contacts, i)
-		end
-	end
-	for i = #drops, 1, -1 do
-		if t - drops[i].time > CONFIRM_WINDOW then
-			table.remove(drops, i)
-		end
-	end
-	for id, shot in myShots do
-		if t - shot.at > Config.Combat.projectileLifetime + 1 then
-			myShots[id] = nil
-		end
-	end
-	for model in lastArmor do
-		if model.Parent == nil then
-			lastArmor[model] = nil
-		end
-	end
+-- Both sights use the same timer and paint. A hit briefly takes precedence
+-- over the current reload without restarting it (view.rs update_player_indicators).
+function WorldHud.reticleLook(t: number?)
+	local time = t or now()
+	return if confirmUntil > time
+		then RETICLE_LOOKS.confirmed
+		elseif reloadUntil > time then RETICLE_LOOKS.reloading
+		else RETICLE_LOOKS.ready
 end
 
 -- The gun's reload after firing `weapon` (Weapons.luau `fireInterval`, a player's).
-local function fireInterval(model: Model, weapon: string): number
+local function fireInterval(model: Model, weapon: string, rapid: boolean?): (number, number)
 	local stats = Config.Weapons[weapon] or Config.Weapons.Standard
 	local interval = stats.interval
-	if (model:GetAttribute("Rapid") or 0) > 0 then
+	if rapid then
 		interval *= Config.Combat.rapidReloadMultiplier
 	end
 	local rank = Config.rankFor(model:GetAttribute("Xp") or 0)
-	return interval / (rank.fireRate * Config.Combat.playerFireRateMultiplier)
+	return interval / (rank.fireRate * Config.Combat.playerFireRateMultiplier), rank.fireRate
 end
 
 local function listen()
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
 		local model = own
-		if not model or shot.shooter == nil or shot.shooter ~= model:GetAttribute("TankId") then
-			return
+		if
+			model
+			and not shot.sidePellet
+			and shot.shooter ~= nil
+			and shot.shooter == model:GetAttribute("TankId")
+		then
+			reloadDuration, reloadRate = fireInterval(model, shot.weapon, shot.rapid)
+			reloadUntil = now() + reloadDuration
 		end
-		myShots[shot.id] = { weapon = shot.weapon, at = now() }
-		reloadDuration = fireInterval(model, shot.weapon)
-		reloadUntil = now() + reloadDuration
 	end)
-	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
-		local shot = myShots[ending.id]
-		if not shot then
-			return
-		end
-		myShots[ending.id] = nil
-		local rocket = shot.weapon == "Rocket"
-		if ending.how == "intercepted" then
-			addContact(ending.position, ending.radius or Config.Combat.interceptionBlastRadius)
-		elseif ending.how == "mine" then
-			addContact(ending.position, Config.Mine.blastRadius)
-		elseif ending.how == "hit" then
-			addContact(ending.position, if rocket then Config.Combat.rocketBlastRadius else 0)
+	-- Tanks.damage sends this only to the attacker, on enemy hull damage.
+	-- A shield loss or another player's hit nearby must not confirm our shot.
+	Net.remote("Effect").OnClientEvent:Connect(function(event)
+		if event.kind == "playerHit" then
+			confirmUntil = now() + HIT_CONFIRMATION_SECONDS
 		end
 	end)
 end
@@ -975,7 +890,6 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 			if not model:IsA("Model") then
 				continue
 			end
-			watchArmor(model)
 			local hull = model.PrimaryPart
 			if model:GetAttribute("Wreck") or not hull then
 				continue
@@ -1032,6 +946,15 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 			end
 			local rank = math.max(0, (model:GetAttribute("RankIndex") or 1) - 1)
 			if rank ~= bar.rank then
+				-- Tanks.earnExperience preserves the fraction loaded when a
+				-- promotion speeds up the gun, including during the hit flash.
+				if viewer and reloadUntil > t then
+					local rate = Config.Ranks[rank + 1].fireRate
+					local factor = reloadRate / rate
+					reloadUntil = t + (reloadUntil - t) * factor
+					reloadDuration *= factor
+					reloadRate = rate
+				end
 				bar.rank = rank
 				for i, mark in bar.chevrons do
 					mark.Visible = i <= rank
@@ -1197,7 +1120,9 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 	local settings = Config.Camera
 	local zoom = (camera.CFrame.Position.Y / M - settings.followHeight) / settings.height
 	local scale = math.clamp(zoom / settings.zoom, RETICLE_ZOOM_RANGE[1], RETICLE_ZOOM_RANGE[2])
-	local charge = 1 - math.clamp((reloadUntil - t) / reloadDuration, 0, 1)
+	local charge = if reloadUntil > t
+		then 1 - math.min(1, (reloadUntil - t) / reloadDuration)
+		else 1
 	AimLine.update(lineAnchor, if aiming then Controls.path else nil, scale, charge, dt)
 	local visible = aiming and pointerAims()
 	showSight(outline, visible)
@@ -1225,13 +1150,9 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 	local at = Vector3.new(aimPoint.X, RETICLE_HEIGHT, aimPoint.Z)
 	reticleAnchor.CFrame = CFrame.new(camera.CFrame.Position:Lerp(at, AimLine.DEPTH))
 
-	local lookName = if confirmUntil > t
-		then "confirmed"
-		elseif reloadUntil > t then "reloading"
-		else "ready"
-	local look = RETICLE_LOOKS[lookName]
-	if lookName ~= reticleLook then
-		reticleLook = lookName
+	local look = WorldHud.reticleLook(t)
+	if look ~= paintedLook then
+		paintedLook = look
 		paintSight(ink, look.ink, 1 - look.opacity)
 		center.Color3 = look.center
 		center.Transparency = 1 - look.opacity
@@ -1249,22 +1170,27 @@ end
 
 local function update(dt: number)
 	local camera = workspace.CurrentCamera
-	local t = now()
 	local match = ReplicatedStorage:FindFirstChild("Match")
+	-- Only Solo can pause. Freeze the same clock for shots and HUD timers
+	-- so opening the menu cannot finish the gun's reload.
+	if match and match:GetAttribute("Paused") then
+		pausedAt = pausedAt or os.clock()
+	elseif pausedAt then
+		pausedSeconds += os.clock() - pausedAt
+		pausedAt = nil
+	end
+	local t = now()
 	local playing = match == nil or match:GetAttribute("Phase") == "playing"
 	refreshCover(match and match:GetAttribute("MapId"))
 	local found = findOwn()
 	if found ~= own then
 		own = found
-		if found then
-			reloadDuration = SPAWN_RELOAD_SECONDS
-			reloadUntil = t + reloadDuration
-		end
+		-- Tanks.spawn gives every new life a loaded gun.
+		reloadUntil, confirmUntil = 0, 0
 	end
 	if own then
 		ownTeam = own:GetAttribute("Team") or ownTeam
 	end
-	prune(t)
 	updateBars(camera, playing and ownTeam ~= nil, dt, t)
 	updateRing(dt)
 	updateReticle(camera, playing, t, dt)

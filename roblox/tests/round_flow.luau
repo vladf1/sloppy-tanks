@@ -90,6 +90,15 @@ return function(test, shared, root)
 			table.remove(tanks.list, table.find(tanks.list, tank))
 		end
 		local dressed = false
+		local openingMeshes, onDressed
+		local function mesh(transparency)
+			return {
+				Transparency = transparency,
+				IsA = function(_, class)
+					return class == "MeshPart"
+				end,
+			}
+		end
 		local server = {
 			CareerStore = {
 				award = function(player, amount, mode, stats, day)
@@ -122,12 +131,32 @@ return function(test, shared, root)
 			Arena = {
 				build = function()
 					built += 1
+					openingMeshes, onDressed = nil, nil
 				end,
 				step = noop,
 				folder = {
-					SetAttribute = noop,
-					GetAttribute = function()
-						return dressed
+					SetAttribute = function(_, key, value)
+						if key == "OpeningMeshes" then
+							openingMeshes = value
+						end
+					end,
+					GetAttribute = function(_, key)
+						if key == "Dressed" then
+							return dressed
+						end
+						return openingMeshes
+					end,
+					GetAttributeChangedSignal = function(_, key)
+						assert(key == "Dressed")
+						return {
+							Once = function(_, callback)
+								onDressed = callback
+							end,
+						}
+					end,
+					GetDescendants = function()
+						assert(dressed, "counting before the arena is dressed")
+						return { mesh(0), mesh(0.02), mesh(1) }
 					end,
 				},
 			},
@@ -189,6 +218,7 @@ return function(test, shared, root)
 		now = ballot().deadline
 		match.step(0)
 		assert(match.phase() == "loading" and built == 2)
+		assert(not onDressed and not openingMeshes, "timed rounds need no client wait")
 		match.step(0)
 		assert(match.awaitingDeployment())
 		dressed = true
@@ -322,8 +352,16 @@ return function(test, shared, root)
 			built == before + 1 and attributes.Camera == "Cockpit",
 			"Solo rebuilt the fresh arena"
 		)
+		assert(openingMeshes == 2)
 		match.startSolo(a, "Balanced", "Harbor", "Normal", "Classic")
+		assert(openingMeshes == 2, "a warm replay still replicates fresh meshes")
 		assert(built == before + 2, "Solo replay must reset the map")
+		dressed = false
+		match.startSolo(a, "Balanced", "Quarry", "Normal", "Classic")
+		assert(not openingMeshes and onDressed, "a new Solo map waits for scenery")
+		dressed = true
+		onDressed()
+		assert(openingMeshes == 2, "count visible meshes after dressing a new Solo map")
 		modules.Config.SoloActive = false
 	end)
 end

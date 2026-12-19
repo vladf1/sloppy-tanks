@@ -237,7 +237,7 @@ return function(test, shared, root)
 			runDelayed()
 			assert(data.points == 45 and data.bests["Solo|Harbor|Hard"].kills == 14)
 
-			data = { points = 800 }
+			data = { points = 730 }
 			local expert = player()
 			added(expert)
 			career.equip(expert, "Ace", "Paint")
@@ -248,8 +248,9 @@ return function(test, shared, root)
 					and expert.CareerFlag == "Stock"
 					and expert.CareerFinish == "Stock"
 			)
-			local _, _, rewards = career.award(expert, 25, "Team", { bestLife = 5, kills = 12 }, 3)
-			assert(table.concat(rewards, ",") == "Paint,Flag")
+			local _, _, rewards, stars =
+				career.award(expert, 25, "Team", { bestLife = 5, kills = 12 }, 3)
+			assert(stars == 2 and table.concat(rewards, ",") == "Paint,Flag")
 			local _, _, twice = career.award(expert, 25, "Team", { bestLife = 6, kills = 14 }, 3)
 			assert(not twice)
 			local _, _, early =

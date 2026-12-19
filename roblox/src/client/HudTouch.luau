@@ -231,12 +231,12 @@ end
 -- inside the turret, where the player's own world-space bar is hidden.
 local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
 	-- On narrow phones the old stacked dial reached the reticle. Place it
-	-- beside the health bar, between the sticks or above both thumb keys.
+	-- beside the health bar, between the sticks or the two raised keys.
 	local compact = layout.size.X < 580
 	local width = 148
 	local between = layout.size.X - 2 * (layout.drive.X + layout.ring)
 	local landscape = layout.size.X > layout.size.Y
-	local bottom = if not compact then 10 elseif between >= width or landscape then 78 else 231
+	local bottom = if not compact then 10 elseif between >= width or landscape then 78 else 158
 	local plate =
 		HudKit.rect(parent, 0, 0, width, if compact then 46 else 31, hex(0x06102a), 0.84, 6)
 	plate.Name = "Hull"

@@ -22,6 +22,8 @@ local bonus: Frame
 local bonusScale: UIScale
 local burst: (Color3) -> ()
 local guided = false
+local compact = false
+local prompt: TextLabel
 local card: Frame
 local stripe: Frame
 local heading: TextLabel
@@ -38,6 +40,15 @@ local displayedStreak = 0
 local lastTouch, lastPad, lastCockpit = false, false, false
 
 function Coach.init(layer: Frame)
+	prompt = K.label({
+		Name = "CompactMission",
+		FontFace = K.DISPLAY,
+		BackgroundColor3 = K.INK_1,
+		BackgroundTransparency = 0.11,
+		Visible = false,
+		Parent = layer,
+	})
+	K.corner(5).Parent = prompt
 	card = K.rect(layer, 12, 96, 238, 64, K.INK_1, 0.89, 9)
 	card.Name = "Mission"
 	bonus = K.rect(layer, 12, 96, 238, 64, K.WHITE, 1, 10)
@@ -64,8 +75,15 @@ function Coach.init(layer: Frame)
 end
 
 function Coach.layout(screen: Vector2, phone: boolean)
-	local top = if phone then TouchInput.phoneBar(screen).top + 55 else 98
-	card.Position = UDim2.fromOffset(12, top)
+	local bar = TouchInput.phoneBar(screen)
+	compact = phone and bar.compact
+	if compact then
+		local width = bar.noticeLeft - bar.coachLeft - 6
+		prompt.Size = UDim2.fromOffset(width, 20)
+		prompt.Position = UDim2.fromOffset(bar.coachLeft, bar.top + 54)
+		K.setTextSize(prompt, math.min(11, width / 14))
+	end
+	card.Position = UDim2.fromOffset(12, if phone then bar.top + 55 else 98)
 	bonus.Position = card.Position
 end
 
@@ -99,7 +117,7 @@ function Coach.update(
 	cockpit: boolean
 )
 	local celebrate = tank ~= nil and now < bonusUntil
-	if celebrate and not bonus.Visible then
+	if celebrate and not compact and not bonus.Visible then
 		burst(K.GOLD)
 	end
 	if celebrate then
@@ -108,8 +126,14 @@ function Coach.update(
 			* (1 + 0.14 * math.sin(math.pi * math.min(1, age / 0.32)))
 		changed = now
 	end
-	bonus.Visible = celebrate
+	bonus.Visible = celebrate and not compact
 	if not tank or celebrate then
+		prompt.Visible = compact and celebrate
+		if prompt.Visible and displayed ~= "FirstBonus" then
+			displayed = "FirstBonus"
+			prompt.Text = `FIRST KO!  +{Career.FIRST_KO_BONUS} CAREER POINTS`
+			prompt.TextColor3 = K.GOLD_HOT
+		end
 		card.Visible = false
 		return
 	end
@@ -134,8 +158,10 @@ function Coach.update(
 	if step == "Finish" and (age >= FINISH_SECONDS or streak >= 2) then
 		step = nil
 	end
-	card.Visible = step ~= nil or streak > 0
-	if not card.Visible then
+	local visible = step ~= nil or streak > 0
+	card.Visible = not compact and visible
+	prompt.Visible = compact and visible
+	if not visible then
 		return
 	end
 	local team = tank:GetAttribute("Team")
@@ -180,8 +206,8 @@ function Coach.update(
 				elseif gamepad then "Hold R2 to keep firing"
 				else "Hold left click to fire")
 			elseif touch then (if cockpit
-				then "Swipe to aim · Tap fire"
-				else "Tap fire or drag to aim")
+				then "Swipe to aim and fire"
+				else "Tap fire or tap an enemy")
 			elseif gamepad then "Right stick · R2 to fire"
 			else "Aim with mouse · Click"
 	elseif step == "Knockout" then
@@ -206,6 +232,8 @@ function Coach.update(
 			elseif streak < 5 then "5 in one life · Unstoppable"
 			else "Unstoppable!"
 	end
+	prompt.Text = if step then instruction.Text else heading.Text
+	prompt.TextColor3 = if step then K.WHITE else color
 	heading.TextColor3 = color
 	stripe.BackgroundColor3 = color
 	for i, pip in pips do
