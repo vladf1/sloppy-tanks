@@ -433,14 +433,20 @@ function Tanks.publish(tank: Tank)
 	setAttr(model, "Health", math.max(0, math.ceil(tank.hp)))
 	setAttr(model, "MaxHealth", math.ceil(Tanks.maxHealth(tank)))
 	setAttr(model, "Shield", math.ceil(tank.shield))
+	setAttr(model, "Protected", tank.protection > 0)
+	local rank, rankIndex = Config.rankFor(tank.xp)
+	setAttr(model, "RankIndex", rankIndex)
+	-- Other tanks' bars only need to know whether the shield is active.
+	-- Bots never have a driver who needs a countdown or ammunition display.
+	if tank.isBot then
+		setAttr(model, "ShieldTime", if tank.shieldTime > 0 then 1 else 0)
+		return
+	end
 	setAttr(model, "ShieldTime", tenth(tank.shieldTime))
 	setAttr(model, "Rapid", tenth(tank.rapid))
 	setAttr(model, "Laser", tenth(tank.laser))
 	setAttr(model, "Boost", tenth(tank.speed))
-	setAttr(model, "Protected", tank.protection > 0)
-	local rank, rankIndex = Config.rankFor(tank.xp)
 	setAttr(model, "Rank", rank.name)
-	setAttr(model, "RankIndex", rankIndex)
 	setAttr(model, "Xp", tank.xp)
 	setAttr(model, "Selected", Tanks.equipped(tank))
 	setAttr(model, "MineCooldown", tenth(tank.mineCooldown))

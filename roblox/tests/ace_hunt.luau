@@ -1,5 +1,5 @@
 --!strict
--- Exercise the server kill path and its replicated state with empty hulls.
+-- Exercise the server tank and kill paths and its replicated state with empty hulls.
 local r = require("@lune/roblox")
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
@@ -86,6 +86,42 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		tanks.kill(victim, killer, "Mine", ownerLife or killer.life)
 		return feed.ace
 	end
+
+	test("bots publish visible bars without driver inventory or ticking timers", function()
+		local bot, human = seat(1), seat(2, true)
+		for _, tank in { bot, human } do
+			tank.hp, tank.protection, tank.shield, tank.shieldTime = 28.5, 1, 13, 3.41
+			tank.ammo.Rocket = 3
+			tank.selected = "Rocket"
+			tank.speed, tank.laser, tank.rapid, tank.mineCooldown = 2, 4, 6, 8
+			tanks.publish(tank)
+			local fields = tank.model:GetAttributes()
+			assert(fields.Health == 29 and fields.MaxHealth > 0 and fields.Shield == 13)
+			assert(fields.Protected and fields.RankIndex ~= nil)
+			for _, key in
+				{
+					"Rank",
+					"Xp",
+					"Selected",
+					"Ammo_Rocket",
+					"Boost",
+					"Laser",
+					"Rapid",
+					"MineCooldown",
+				}
+			do
+				assert((fields[key] == nil) == tank.isBot, key)
+			end
+			assert(fields.ShieldTime == (if tank.isBot then 1 else 3.5))
+			tank.shieldTime = 0.01
+			tanks.publish(tank)
+			assert(tank.model:GetAttribute("ShieldTime") == (if tank.isBot then 1 else 0.1))
+			tank.shieldTime = 0
+			tanks.publish(tank)
+			assert(tank.model:GetAttribute("ShieldTime") == 0)
+			assert(tanks.equipped(tank) == "Rocket" and tank.ammo.Rocket == 3)
+		end
+	end)
 
 	test("aces escape at five, even when the fifth KO ends another hunt", function()
 		for _, human in { true, false } do

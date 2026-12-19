@@ -78,7 +78,10 @@ and speed zoom. An enemy health bar has a downward pointer, an ally’s bar a fl
 Join a running game and you take a bot's seat in a Bruiser. Pick a
 different tank on the respawn card, with T or through **Next Tank** in the battle
 menu. Tap a tank, then **Queue** to use it on your next life. The live clock
-keeps ticking through these menus. Choose **Back to Battle** to return to the
+keeps ticking through these menus. Open **Players** in the battle menu to
+see who is on each team, their KOs and wrecks, and how many seats bots hold.
+Your row appears in gold. Press Tab to cycle the battle menu tabs.
+Choose **Back to Battle** to return to the
 field. To switch modes mid-round, open **Solo Assault** in the battle menu.
 Your Team Battle continues while you choose a tank and map. **Start Solo**
 leaves that match. The setup stays open if voting ends while you choose.

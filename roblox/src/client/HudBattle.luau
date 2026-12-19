@@ -2,7 +2,7 @@
 -- The battle sheet: the original's pause menu (crates/desktop/src/ui/menus.rs `pause`,
 -- its facts from crates/web/src/battle_report.rs `pause_report`) on its armour plate:
 -- the mode and map over the title, the score on the two team plates, where the battle
--- stands, BATTLE and CONTROLS tabs over a 3 × 2 grid of facts or the controls card, and
+-- stands, tabs for facts, live Team players and controls, and
 -- END BATTLE, RESUME and SETTINGS.
 --
 -- Shared battles keep running under BATTLE LIVE. A private Solo Assault waits while
@@ -20,6 +20,7 @@ local Config = require(Shared:WaitForChild("Config"))
 local Controls = require(script.Parent.Controls)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudKit = require(script.Parent.HudKit)
+local HudRoster = require(script.Parent.HudRoster)
 local Parts = require(script.Parent.HudSetupParts)
 
 local create = HudKit.create
@@ -124,29 +125,7 @@ export type Battle = {
 
 -- What the round says, read from the match state and the viewer's tank ----------------
 
-type Tally = { id: number, team: number, kills: number, deaths: number, userId: number }
-
--- The match's tallies (Match.luau `syncLeaderstats`: "id,team,kills,deaths,userId;…").
-local function tallies(match: Instance): { Tally }
-	local list = {}
-	local text = match:GetAttribute("Standings")
-	if type(text) ~= "string" then
-		return list
-	end
-	for _, entry in string.split(text, ";") do
-		local fields = string.split(entry, ",")
-		if #fields == 5 then
-			table.insert(list, {
-				id = tonumber(fields[1]) or 0,
-				team = tonumber(fields[2]) or 0,
-				kills = tonumber(fields[3]) or 0,
-				deaths = tonumber(fields[4]) or 0,
-				userId = tonumber(fields[5]) or 0,
-			})
-		end
-	end
-	return list
-end
+type Tally = HudRoster.Tally
 
 -- The viewer's tank on the field, if it lives.
 local function ownTank(): Model?
@@ -250,10 +229,9 @@ type Report = {
 }
 
 -- The sheet's words for the round now (`pause_report`).
-local function report(match: Instance, compact: boolean): Report
+local function report(match: Instance, compact: boolean, list: { Tally }): Report
 	local solo = match:GetAttribute("Solo") == true
 	local own = ownTank()
-	local list = tallies(match)
 	local mine: Tally? = nil
 	for _, tally in list do
 		if tally.userId == player.UserId then
@@ -634,7 +612,7 @@ local function tabs(
 	height: number,
 	labels: { string },
 	onPick: (number) -> ()
-): (number) -> ()
+): ((number) -> (), { TextButton })
 	HudKit.rect(parent, origin.X, origin.Y + height, width, 1, hex(0x9fd0ff), 0.14)
 	local row = create("Frame", {
 		BackgroundTransparency = 1,
@@ -650,6 +628,7 @@ local function tabs(
 	})
 	type Tab = { wash: Frame, underline: Frame, hover: Frame, letters: Frame }
 	local views: { Tab } = {}
+	local buttons: { TextButton } = {}
 	local chosen = 1
 	local function paint(index: number, hovered: boolean)
 		local view = views[index]
@@ -666,6 +645,7 @@ local function tabs(
 	for index, text in labels do
 		local spacing = 1.6 * (utf8.len(text) - 1) + 32
 		local tab = create("TextButton", {
+			Name = text,
 			AutoButtonColor = false,
 			BackgroundTransparency = 1,
 			LayoutOrder = index,
@@ -712,16 +692,18 @@ local function tabs(
 		tab.MouseLeave:Connect(function()
 			paint(index, false)
 		end)
+		buttons[index] = tab
 		tab.Activated:Connect(function()
 			onPick(index)
 		end)
 	end
-	return function(index: number)
+	local function mark(index: number)
 		chosen = index
 		for each in views do
 			paint(each, false)
 		end
 	end
+	return mark, buttons
 end
 
 -- The two gold tallies above the facts in a solo pause (menus.rs battle_pane).
@@ -767,6 +749,8 @@ type Sheet = {
 	buttonHeight: number,
 	refresh: (Instance) -> (),
 	showControls: () -> (),
+	currentTab: () -> number,
+	cycleTab: () -> (),
 }
 
 -- Replace the sheet so a second tap in the same spot cannot end the run.
@@ -826,6 +810,7 @@ local function buildSheet(
 	solo: boolean,
 	phone: boolean,
 	buttonHeight: number,
+	initialTab: number,
 	resumeBattle: () -> (),
 	endBattle: () -> (),
 	openSolo: () -> (),
@@ -906,7 +891,7 @@ local function buildSheet(
 	local shownTone = ""
 	y += if phone and solo then 30 else 30 + 18
 
-	-- BATTLE and CONTROLS over panes of one height, so switching never moves the buttons.
+	-- Tabs over panes of one height, so switching never moves the buttons.
 	local paneTop = if hasTabs then y + tabHeight + 14 else y
 	local battlePane = create(
 		"Frame",
@@ -942,21 +927,30 @@ local function buildSheet(
 		controlsPane:ClearAllChildren()
 		task.spawn(controlsCard, controlsPane, Vector2.new(side, paneTop), width, lines)
 	end
+	local roster: HudRoster.Panel? = nil
+	local list: { Tally } = {}
+	local selected = 1
+	local markTab: (number) -> () = function(_index: number) end
+	local buttons: { TextButton } = {}
+	local labels = if solo then { "BATTLE", "CONTROLS" } else { "BATTLE", "PLAYERS", "CONTROLS" }
+	local function pickTab(index: number)
+		selected = index
+		battlePane.Visible = index == 1
+		controlsPane.Visible = index == #labels
+		local players = not solo and index == 2
+		if players then
+			roster = roster
+				or HudRoster.build(content, Vector2.new(side, paneTop), width, PANE_HEIGHT)
+			roster.refresh(list)
+		end
+		if roster then
+			roster.frame.Visible = players
+		end
+		markTab(index)
+	end
 	if hasTabs then
-		local chooseTab: (number) -> () = function(_index: number) end
-		chooseTab = tabs(
-			content,
-			Vector2.new(side, y),
-			width,
-			tabHeight,
-			{ "BATTLE", "CONTROLS" },
-			function(index: number)
-				battlePane.Visible = index == 1
-				controlsPane.Visible = index == 2
-				chooseTab(index)
-			end
-		)
-		chooseTab(1)
+		markTab, buttons = tabs(content, Vector2.new(side, y), width, tabHeight, labels, pickTab)
+		pickTab(initialTab)
 	end
 	y = factsTop + PANE_HEIGHT + (if phone then 16 else 20)
 
@@ -1033,13 +1027,21 @@ local function buildSheet(
 	resume.Name = if solo then "Resume" else "BackToBattle"
 	endButton.Name = if solo then "EndBattle" else "NextTank"
 	settingsButton.Name = "Settings"
+	if not solo then
+		resume.NextSelectionUp = buttons[2]
+		buttons[2].NextSelectionDown = resume
+	end
 	close.Activated:Connect(resumeBattle)
 	resume.Activated:Connect(resumeBattle)
 	endButton.Activated:Connect(endBattle)
 	settingsButton.Activated:Connect(settings)
 
 	local function refresh(match: Instance)
-		local now = report(match, teamPhone)
+		list = HudRoster.tallies(match)
+		if roster and roster.frame.Visible then
+			roster.refresh(list)
+		end
+		local now = report(match, teamPhone, list)
 		setEyebrow(now.eyebrow)
 		local key = string.format("%d:%d:%d", now.scores[1], now.scores[2], now.team)
 		if kills and survived then
@@ -1093,6 +1095,12 @@ local function buildSheet(
 		buttonHeight = buttonHeight,
 		refresh = refresh,
 		showControls = showControls,
+		cycleTab = function()
+			pickTab(selected % #labels + 1)
+		end,
+		currentTab = function()
+			return selected
+		end,
 	}
 end
 
@@ -1119,6 +1127,29 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 	local scale = create("UIScale", { Parent = frame })
 	local sheet: Sheet? = nil
 	local prompt: Frame? = nil
+	-- Controls sinks Tab to hide Roblox's player list. While this sheet
+	-- owns input, use it to move between the three live battle tabs.
+	local keys: RBXScriptConnection? = nil
+	local function cycle(input: InputObject)
+		local current = sheet
+		if
+			frame.Visible
+			and current
+			and not current.solo
+			and input.KeyCode == Enum.KeyCode.Tab
+			and not GuiService.MenuIsOpen
+			and not UserInputService:GetFocusedTextBox()
+		then
+			current.cycleTab()
+		end
+	end
+	local function disconnectKeys()
+		if keys then
+			keys:Disconnect()
+			keys = nil
+		end
+	end
+	frame.Destroying:Once(disconnectKeys)
 	local function fit()
 		if not sheet and not prompt then
 			return
@@ -1151,6 +1182,7 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 	local opened = 0
 	local paused = false
 	local function hide()
+		disconnectKeys()
 		opened += 1
 		frame.Visible = false
 		backdrop.Visible = false
@@ -1207,6 +1239,11 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 			or current.phone ~= phone
 			or current.buttonHeight ~= buttonHeight
 		then
+			local initialTab = if current
+					and not solo
+					and not current.solo
+				then current.currentTab()
+				else 1
 			if current then
 				current.holder:Destroy()
 			end
@@ -1215,6 +1252,7 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 				solo,
 				phone,
 				buttonHeight,
+				initialTab,
 				resume,
 				endBattle,
 				actions.openSolo,
@@ -1233,6 +1271,9 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		fit()
 		backdrop.Visible = true
 		frame.Visible = true
+		if not solo and not keys then
+			keys = UserInputService.InputBegan:Connect(cycle)
+		end
 		task.spawn(function()
 			while opened == this and frame.Visible do
 				refresh(match)
