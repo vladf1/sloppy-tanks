@@ -307,7 +307,8 @@ struct ReticleModel {
 #[derive(Default)]
 struct Library {
     tanks: HashMap<(VehicleKind, Team), TankModel>,
-    bars: HashMap<Team, BarModel>,
+    bars: HashMap<own::BarStyle, BarModel>,
+    viewer_team: Option<Team>,
     wrecks: HashMap<(VehicleKind, Team, WreckPart), BoundedModel>,
     pickups: HashMap<PickupKind, PickupModel>,
     mines: HashMap<Team, MineModel>,
@@ -591,8 +592,9 @@ impl Library {
     }
 
     fn bar(&mut self, renderer: &mut Renderer, team: Team) -> &BarModel {
-        self.bars.entry(team).or_insert_with(|| {
-            let source = own::tank_bar(team);
+        let style = own::BarStyle::new(team, self.viewer_team);
+        self.bars.entry(style).or_insert_with(|| {
+            let source = own::tank_bar(style);
             // Bars fade out behind cover.
             let model = renderer.add_fading_model(&source, Lifetime::Shared);
             BarModel {
@@ -606,6 +608,15 @@ impl Library {
                 spawn_fill: basis(renderer, model, &source, joint::BAR_SPAWN_FILL),
             }
         })
+    }
+
+    fn add_bar(&mut self, renderer: &mut Renderer, team: Team) -> InstanceId {
+        let model = self.bar(renderer, team).model;
+        let bar = renderer
+            .add_instance(model, Mat4::IDENTITY, Lifetime::Round)
+            .expect("bar model");
+        renderer.set_reflected(bar, false);
+        bar
     }
 
     fn wreck(
@@ -1661,6 +1672,7 @@ impl Presentation {
 
     /// Show the theme's scenery (built by now), water and light.
     fn show_theme(&mut self, state: &RenderState) {
+        self.library.viewer_team = state.viewer().map(|viewer| viewer.team);
         let theme = Theme::from_name(&state.map_theme);
         for (&key, view) in &mut self.scenery {
             let shown = key == theme.name();
@@ -1820,7 +1832,6 @@ impl Presentation {
             let tank_model = self.library.tank(&mut self.renderer, tank.kind, tank.team);
             (tank_model.model, tank_model.joints, tank_model.liveries)
         };
-        let bar_model = self.library.bar(&mut self.renderer, tank.team).model;
         let instance = self
             .renderer
             .add_instance(model, Mat4::IDENTITY, Lifetime::Round)
@@ -1838,11 +1849,7 @@ impl Presentation {
                     .set_node_visible(instance, joint, index == worn);
             }
         }
-        let bar = self
-            .renderer
-            .add_instance(bar_model, Mat4::IDENTITY, Lifetime::Round)
-            .expect("bar model");
-        self.renderer.set_reflected(bar, false);
+        let bar = self.library.add_bar(&mut self.renderer, tank.team);
         if let Some(old) = self.tanks.insert(
             tank.id,
             TankView {
@@ -2637,6 +2644,16 @@ impl Presentation {
     }
 
     fn update_tanks(&mut self, state: &RenderState, alpha: f64, dt: f64) {
+        // Following another side mid-round swaps only the bar instances. The
+        // tanks keep their motion and the bars keep their trails and fades.
+        let viewer_team = state.viewer().map(|viewer| viewer.team);
+        if viewer_team != self.library.viewer_team {
+            self.library.viewer_team = viewer_team;
+            for view in self.tanks.values_mut() {
+                self.renderer.remove_instance(view.bar);
+                view.bar = self.library.add_bar(&mut self.renderer, view.team);
+            }
+        }
         let seat_blend = self.rig.seat_blend;
         let seat_wanted = self.rig.seat_wanted;
         let look_yaw = self.rig.first_person.yaw;
@@ -2650,7 +2667,7 @@ impl Presentation {
                 self.add_tank(tank);
             }
             let model = &self.library.tanks[&(tank.kind, tank.team)];
-            let bar = &self.library.bars[&tank.team];
+            let bar = &self.library.bars[&own::BarStyle::new(tank.team, viewer_team)];
             let view = self.tanks.get_mut(&tank.id).expect("tank view");
             let renderer = &mut self.renderer;
             let viewer = tank.id == state.viewer_id;

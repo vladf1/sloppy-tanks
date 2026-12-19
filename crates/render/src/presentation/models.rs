@@ -193,45 +193,59 @@ fn hud_paint(color: u32, opacity: f32) -> Arc<Material> {
     })
 }
 
-/// `createTankBar(team)`: the hull bar with its three health colors, the shield
+/// One shared bar per team and silhouette. Without a followed tank neither
+/// side is an enemy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BarStyle {
+    team: Team,
+    enemy: bool,
+}
+
+impl BarStyle {
+    pub fn new(team: Team, viewer: Option<Team>) -> Self {
+        Self {
+            team,
+            enemy: viewer == Some(team.opponent()),
+        }
+    }
+}
+
+/// The hull bar with its three health colors, the shield
 /// and spawn meters, and one to three rank chevrons. Billboarded by the instance.
 /// The fill is green, amber or red like the page HUD's hull bar, whatever the team: a
-/// team-coloured edge round the rim and a pointer under it name the side and tie the
-/// bar to its tank, one mesh in the team's paint so the side costs no extra draw. A
+/// team-coloured edge names the side. Only enemies have a pointer under the bar,
+/// part of the existing rim and edge meshes so it costs no extra draw. A
 /// dark rounded rim keeps it legible on bright grass and pale concrete; the empty track
 /// stays a visible navy so lost hull reads at a glance, a dark ember trail shows the
 /// chunk the last hit took, and a sheen and segment notches give the fill the page
 /// HUD's look.
-pub fn tank_bar(team: Team) -> Node {
+pub fn tank_bar(style: BarStyle) -> Node {
     let mut bar = Node::group("tank-bar");
-    // The rim and, under it, the pointer's dark notch, in one mesh; the team's colour
-    // fills the notch.
     let below = -BAR_RIM_HEIGHT / 2.0;
-    let notch = [
-        DVec2::new(-0.15, below + 0.01),
-        DVec2::new(0.0, below - 0.15),
-        DVec2::new(0.15, below + 0.01),
-    ];
+    let rim = rounded_rect_shape(BAR_RIM_WIDTH, BAR_RIM_HEIGHT, 0.08);
+    let frame = |shape, half_width: f64, top, depth| {
+        if !style.enemy {
+            return arc(shape_geometry(&[shape]));
+        }
+        let pointer = Shape::from_points(&[
+            DVec2::new(-half_width, below + top),
+            DVec2::new(0.0, below - depth),
+            DVec2::new(half_width, below + top),
+        ]);
+        arc(shape_geometry(&[shape, pointer]))
+    };
     bar.children.push(mesh(
-        arc(shape_geometry(&[
-            rounded_rect_shape(BAR_RIM_WIDTH, BAR_RIM_HEIGHT, 0.08),
-            Shape::from_points(&notch),
-        ])),
+        frame(rim, 0.15, 0.01, 0.15),
         hud_paint(0x050a12, 0.9),
         10,
     ));
     let mut edge = rounded_rect_shape(BAR_RIM_WIDTH + 0.11, BAR_RIM_HEIGHT + 0.11, 0.135);
     edge.holes
         .push(rounded_rect_shape(BAR_RIM_WIDTH - 0.02, BAR_RIM_HEIGHT - 0.02, 0.07).outline);
-    let pointer = Shape::from_points(&[
-        DVec2::new(-0.095, below - 0.005),
-        DVec2::new(0.0, below - 0.105),
-        DVec2::new(0.095, below - 0.005),
-    ]);
     bar.children.push(at(
         mesh(
-            arc(shape_geometry(&[edge, pointer])),
-            hud_material(BAR_EDGE_COLORS[team.index()]),
+            frame(edge, 0.095, -0.005, 0.105),
+            hud_material(BAR_EDGE_COLORS[style.team.index()]),
             12,
         ),
         0.0,
@@ -643,9 +657,41 @@ mod tests {
     }
 
     #[test]
+    fn only_enemy_bars_have_a_pointer_and_it_adds_no_draw_parts() {
+        use crate::material::MaterialInterner;
+        use crate::model::prepare_model;
+        use glam::DMat4;
+        use sloppy_core::geometry::node_bounds;
+
+        for team in [Team::Blue, Team::Red] {
+            let mut interner = MaterialInterner::default();
+            let ally = tank_bar(BarStyle::new(team, Some(team)));
+            assert_eq!(BarStyle::new(team, None), BarStyle::new(team, Some(team)));
+            let flat = prepare_model(&ally, &mut interner);
+            for viewer in [None, Some(team), Some(team.opponent())] {
+                let bar = tank_bar(BarStyle::new(team, viewer));
+                let prepared = prepare_model(&bar, &mut interner);
+                assert_eq!(prepared.nodes, flat.nodes);
+                assert_eq!(prepared.parts.len(), flat.parts.len());
+                // Both the dark notch and the coloured tip extend past the edge.
+                for layer in &bar.children[..2] {
+                    let bottom = node_bounds(layer, DMat4::IDENTITY).min.y;
+                    assert_eq!(
+                        bottom < -BAR_RIM_HEIGHT / 2.0 - 0.08,
+                        viewer == Some(team.opponent())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hud_models_name_their_joints() {
         let mut found = Vec::new();
-        names(&tank_bar(Team::Red), &mut found);
+        names(
+            &tank_bar(BarStyle::new(Team::Red, Some(Team::Blue))),
+            &mut found,
+        );
         for name in joint::BAR_FILLS.iter().chain(&joint::BAR_RANKS).chain(&[
             joint::BAR_TRAIL,
             joint::BAR_SHIELD,

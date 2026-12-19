@@ -27,7 +27,7 @@ pub struct HealthBar {
 /// (`style.css`), so every bar reads one value one way: green, orange, red. The damaged
 /// tone is orange rather than gold, so it never reads as the gold of a selection. A bar never
 /// wears its team's colour, where a full red-team hull would read as critical; the
-/// team shows in the pointer under the bar and in the tank's own paint.
+/// team shows in the rim and the tank's paint. Only enemies have a pointer.
 pub const HEALTHY_COLOR: u32 = 0x5fe39a;
 pub const WARNING_COLOR: u32 = 0xff9a3c;
 pub const CRITICAL_COLOR: u32 = 0xff4d5e;

@@ -4,7 +4,7 @@
 
 use glam::{Mat4, Quat, Vec3};
 
-use super::{FragmentLook, Presentation};
+use super::{FragmentLook, Presentation, own};
 use crate::gpu::InstanceState;
 
 /// The reticle: which of its three rings shows, and its placement.
@@ -124,7 +124,8 @@ impl Presentation {
                 continue;
             };
             let library = &self.library;
-            let chevrons = library.bars.get(&view.team).map_or(0, |bar_model| {
+            let style = own::BarStyle::new(view.team, library.viewer_team);
+            let chevrons = library.bars.get(&style).map_or(0, |bar_model| {
                 bar_model
                     .ranks
                     .iter()
