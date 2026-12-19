@@ -7,6 +7,7 @@ local AceHunt = require(Shared.AceHunt)
 local Daily = require(Shared.DailyGoals)
 local Arcade = require(Shared.Arcade)
 local Career = require(Shared.Career)
+local SoloMilestone = require(Shared.SoloMilestone)
 local TouchInput = require(Shared.TouchInput)
 local Config = require(Shared.Config)
 local Art = require(script.Parent.HudArt)
@@ -37,6 +38,8 @@ type GoalCard = {
 	resetAt: number?,
 }
 local goals: { GoalCard } = {}
+local soloTarget: SoloMilestone.Target?
+local soloConnections: { RBXScriptConnection } = {}
 local bonus: Frame
 local bonusScale: UIScale
 local burst: (Color3) -> ()
@@ -106,7 +109,46 @@ function Coach.layout(screen: Vector2, phone: boolean)
 	bonus.Position = card.Position
 end
 
+local function stopSolo()
+	for _, connection in soloConnections do
+		connection:Disconnect()
+	end
+	table.clear(soloConnections)
+	soloTarget = nil
+end
+
+-- The replicated clock stops on pause. Record attributes may arrive after
+-- deployment, including on replays while the previous result is saving.
+function Coach.startSolo(match: Instance, map: string, difficulty: string)
+	stopSolo()
+	local timeField, koField = Career.soloFields(map, difficulty)
+	local function update()
+		local status = player:GetAttribute("CareerStatus")
+		local ready = status ~= nil and status ~= "Loading"
+		soloTarget = SoloMilestone.next(
+			match:GetAttribute("TimeLeft") or Config.Solo.time,
+			match:GetAttribute("Kills") or 0,
+			if ready then player:GetAttribute(timeField) else nil,
+			if ready then player:GetAttribute(koField) else nil,
+			if ready then player:GetAttribute("SoloTime") else nil
+		)
+		if displayed == "Solo" then
+			displayed = nil
+		end
+	end
+	local function watch(source: Instance, field: string)
+		table.insert(soloConnections, source:GetAttributeChangedSignal(field):Connect(update))
+	end
+	watch(match, "TimeLeft")
+	watch(match, "Kills")
+	for _, field in { "CareerStatus", "SoloTime", timeField, koField } do
+		watch(player, field)
+	end
+	update()
+end
+
 function Coach.roundOver()
+	stopSolo()
 	table.clear(goals)
 	earnedAce, hintShown = false, false
 	hiddenAt = nil
@@ -224,11 +266,14 @@ function Coach.update(
 		card.Visible = false
 		return
 	end
-	local streak = tank:GetAttribute("Streak") or 0
-	local status = player:GetAttribute("CareerStatus")
+	local target = if teamBattle then nil else soloTarget
+	local streak = if target then 0 else tank:GetAttribute("Streak") or 0
+	local status = if target then nil else player:GetAttribute("CareerStatus")
 	local ready = teamBattle and status ~= nil and status ~= "Loading"
 	local starter = ready and (player:GetAttribute("CareerPoints") or 0) < Career.finishes[2].cost
-	local step = Arcade.lesson(drove, fired, ready and not player:GetAttribute("FirstKO"), starter)
+	local step = if target
+		then "Solo"
+		else Arcade.lesson(drove, fired, ready and not player:GetAttribute("FirstKO"), starter)
 	if step ~= lastStep or streak ~= lastStreak then
 		changed = now
 		lastStep, lastStreak = step, streak
@@ -305,6 +350,11 @@ function Coach.update(
 		color = goal.color
 		heading.Text = goal.title
 		instruction.Text = goal.detail
+	elseif step == "Solo" and target then
+		color = if target.fraction == 1 then K.hex(0x6ff5ba) else K.GOLD
+		progress = math.floor(target.fraction * #pips)
+		heading.Text = target.title
+		instruction.Text = target.detail
 	elseif step == "Marked" then
 		progress = streak
 		heading.Text = `MARKED   {streak}/{AceHunt.ESCAPE}`
@@ -361,18 +411,24 @@ function Coach.update(
 	end
 	prompt.Text = if step == "Goal" and goal
 		then goal.compact
+		elseif step == "Solo" and target then target.compact
 		elseif step == "Marked" then `MARKED · {streak}/{AceHunt.ESCAPE} KOs`
 		elseif step == "Hunt" then `Hunt an ACE · +{AceHunt.BONUS}`
 		elseif step then instruction.Text
 		else heading.Text
-	prompt.TextColor3 = if step == "Goal" or step == "Marked" or not step then color else K.WHITE
+	prompt.TextColor3 = if step == "Goal"
+			or step == "Solo"
+			or step == "Marked"
+			or not step
+		then color
+		else K.WHITE
 	heading.TextColor3 = color
 	stripe.BackgroundColor3 = color
 	for i, pip in pips do
 		pip.Visible = not supply
 			and step ~= "Goal"
 			and step ~= "Hunt"
-			and (not step or step == "Marked" or i <= 3)
+			and (not step or step == "Marked" or step == "Solo" or i <= 3)
 		pip.BackgroundColor3 = color
 		pip.BackgroundTransparency = if i <= progress then 0 else 0.75
 	end

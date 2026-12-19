@@ -83,7 +83,7 @@ export type Finish = typeof(Career.finishes[1])
 local PLAY = 25
 local VICTORY = 15
 local MEDAL = 5
-local SOLO_MIN_SECONDS = 60
+Career.SOLO_MIN_SECONDS = 60
 
 -- Each slot is independent. A player can try a new look on the first visit.
 Career.catalog = {
@@ -423,8 +423,8 @@ function Career.reward(
 	if not active then
 		return 0, "DRIVE OR FIRE TO EARN", nil
 	end
-	if soloSeconds ~= nil and soloSeconds < SOLO_MIN_SECONDS then
-		return 0, "SURVIVE " .. SOLO_MIN_SECONDS .. "s TO EARN", nil
+	if soloSeconds ~= nil and soloSeconds < Career.SOLO_MIN_SECONDS then
+		return 0, "SURVIVE " .. Career.SOLO_MIN_SECONDS .. "s TO EARN", nil
 	end
 	-- Pay Solo participation at the team round rate, up to one full round.
 	local play = if soloSeconds

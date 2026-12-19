@@ -406,6 +406,9 @@ local function deployment(status, result, plan)
 			camera = result.camera or "Classic",
 		}
 		else nil
+	if solo then
+		Coach.startSolo(ReplicatedStorage.Match, solo.mapId, solo.difficulty)
+	end
 	diedAt, death, hitAt, destroyedHull = nil, nil, nil, nil
 end
 

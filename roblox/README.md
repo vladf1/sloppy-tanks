@@ -58,6 +58,9 @@ selector replaces the team rules above the launch button. Each difficulty shows
 your best survival time on that map. Open **Map** to compare times and KO records
 at the selected difficulty. These are independent bests. Survive the full
 ten minutes to mark a map cleared. Each difficulty tracks its own clear count. Tap **Start Solo** to begin.
+During a run, watch the goal card for the next milestone, from qualifying
+for points to unlocking the Aurora trail or beating your survival time.
+After a clear, it challenges you to beat your KO record on that map and difficulty.
 The phone report shows time survived, KOs and damage. A star marks each new best
 among these three stats.
 Switching modes or rotating the device keeps both sets of choices. Garage,
