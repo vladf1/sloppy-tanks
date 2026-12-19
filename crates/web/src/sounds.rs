@@ -198,7 +198,9 @@ impl SoundPlanner {
                 let throttle = (&mut self.destruction, DESTRUCTION_INTERVAL_MS);
                 (sound, DESTRUCTION_GAIN, Some(throttle))
             }
-            SimEventType::Pickup => (Sound::Pickup, OTHER_GAIN, None),
+            // Match the pickup toast. A nearby tank collecting a crate should
+            // never sound like the player's own ammunition was refilled.
+            SimEventType::Pickup if pending.own => (Sound::Pickup, OTHER_GAIN, None),
             SimEventType::Promotion if pending.own => (Sound::Promotion, OTHER_GAIN, None),
             SimEventType::Impact | SimEventType::Ricochet => (Sound::Impact, OTHER_GAIN, None),
             _ => return,
@@ -394,7 +396,10 @@ mod tests {
         );
         let voice = only(&event(SimEventType::Ricochet, 0.0, 0.0)).unwrap();
         assert_eq!((voice.sound, voice.gain), (Sound::Impact, OTHER_GAIN));
-        let voice = only(&event(SimEventType::Pickup, 0.0, 0.0)).unwrap();
+        let mut pickup = event(SimEventType::Pickup, 0.0, 0.0);
+        assert_eq!(only(&pickup), None);
+        pickup.own = true;
+        let voice = only(&pickup).unwrap();
         assert_eq!((voice.sound, voice.gain), (Sound::Pickup, OTHER_GAIN));
         let voice = only(&event(SimEventType::Laser, 0.0, 0.0)).unwrap();
         assert_eq!((voice.sound, voice.gain), (Sound::Laser, LASER_GAIN));
