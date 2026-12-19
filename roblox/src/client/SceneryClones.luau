@@ -26,10 +26,10 @@ local TREE_SHADOW_REACH = 95 * M
 -- changes stay responsive even on mobile CPUs.
 local FRAME_BUDGET_SECONDS = 0.0025
 
-type Template = { part: MeshPart, center: Vector3, castsShadow: boolean }
+type Template = { part: MeshPart, center: Vector3, size: Vector3, castsShadow: boolean }
 type SmallRecord = {
 	templates: { Template },
-	placements: { MeshData.Placement },
+	placements: MeshData.Placements,
 	baseIndex: number,
 	-- Sparse array of spawned MeshPart tuples keyed by placement index (nil when thinned).
 	parts: { [number]: { MeshPart } },
@@ -95,6 +95,7 @@ local function tryReadVariant(holder: Instance): (boolean, { Template }?, buffer
 		table.insert(templates, {
 			part = template,
 			center = center,
+			size = template.Size,
 			castsShadow = template.CastShadow,
 		})
 	end
@@ -111,26 +112,54 @@ local function tryReadVariant(holder: Instance): (boolean, { Template }?, buffer
 	return small, templates, raw
 end
 
+-- Only the tufts need a per-placement list for later thinning. Trees
+-- survive every tier change, with just the nearby casters tracked.
 local function clonePlacement(
 	templates: { Template },
-	placement: MeshData.Placement,
+	placements: MeshData.Placements,
+	index: number,
 	parent: Instance,
-	castsShadow: boolean
-): { MeshPart }
-	local made = table.create(#templates)
+	small: boolean
+): { MeshPart }?
+	local frame, scale = MeshData.placementFrame(placements, index)
+	local made = if small then table.create(#templates) else nil
+	local nearArena = not small
+		and math.abs(frame.Position.X) <= TREE_SHADOW_REACH
+		and math.abs(frame.Position.Z) <= TREE_SHADOW_REACH
 	for k, template in templates do
 		local part = template.part:Clone()
-		part.Size *= placement.scale
-		part.CFrame = placement.cframe * CFrame.new(template.center * placement.scale)
-		local color = placement.colors[k]
+		part.Size = template.size * scale
+		part.CFrame = frame * CFrame.new(template.center * scale)
+		local color = MeshData.placementColor(placements, index, k)
 		if color then
 			part.Color = color
 		end
-		part.CastShadow = castsShadow and template.castsShadow
+		if template.castsShadow and not (nearArena and lastShadows) then
+			part.CastShadow = false
+		end
 		part.Parent = parent
-		made[k] = part
+		if made then
+			made[k] = part
+		elseif nearArena and template.castsShadow then
+			table.insert(shadowTrees, part)
+		end
 	end
 	return made
+end
+
+local function refreshTuft(record: SmallRecord, index: number, parent: Instance, density: number)
+	local x, z = MeshData.placementXZ(record.placements, index)
+	local want = PerfTier.shouldKeepScenery(x, z, record.baseIndex + index, true, density)
+	local existing = record.parts[index]
+	if want and not existing then
+		record.parts[index] =
+			clonePlacement(record.templates, record.placements, index, parent, true)
+	elseif not want and existing then
+		for _, part in existing do
+			part:Destroy()
+		end
+		record.parts[index] = nil
+	end
 end
 
 local function spawnVariant(token: number, isSmall: boolean, templates: { Template }, raw: buffer)
@@ -139,71 +168,32 @@ local function spawnVariant(token: number, isSmall: boolean, templates: { Templa
 	end
 	local placements = MeshData.decodePlacements(raw)
 	local baseIndex = nextPlacementIndex
-	nextPlacementIndex += #placements
-
+	nextPlacementIndex += placements.count
+	local record: SmallRecord? = nil
 	if isSmall then
-		local record: SmallRecord = {
+		record = {
 			templates = templates,
 			placements = placements,
 			baseIndex = baseIndex,
 			parts = {},
 		}
 		table.insert(smallRecords, record)
-		local targetParent = tuftsFolder :: Folder
-		local sliceStart = os.clock()
-		for i, placement in placements do
-			if token ~= buildToken then
-				return
-			end
-			local pos = placement.cframe.Position
-			-- A density change made while this record fills walks it too and may already
-			-- have cloned this placement; cloning it again would orphan that copy.
-			if
-				not record.parts[i]
-				and PerfTier.shouldKeepScenery(
-					pos.X / M,
-					pos.Z / M,
-					baseIndex + i,
-					true,
-					lastTuftDensity
-				)
-			then
-				record.parts[i] = clonePlacement(templates, placement, targetParent, false)
-			end
-			if os.clock() - sliceStart >= FRAME_BUDGET_SECONDS then
-				task.wait()
-				if token ~= buildToken then
-					return
-				end
-				sliceStart = os.clock()
-			end
+	end
+	local parent = if isSmall then tuftsFolder else treesFolder
+	local sliceStart = os.clock()
+	for i = 1, placements.count do
+		if record then
+			-- A tier change may have walked this placement while we yielded.
+			refreshTuft(record, i, parent, lastTuftDensity)
+		else
+			clonePlacement(templates, placements, i, parent, false)
 		end
-	else
-		local targetParent = treesFolder :: Folder
-		local sliceStart = os.clock()
-		for _, placement in placements do
+		if os.clock() - sliceStart >= FRAME_BUDGET_SECONDS then
+			task.wait()
 			if token ~= buildToken then
 				return
 			end
-			local pos = placement.cframe.Position
-			local nearArena = math.abs(pos.X) <= TREE_SHADOW_REACH
-				and math.abs(pos.Z) <= TREE_SHADOW_REACH
-			local made =
-				clonePlacement(templates, placement, targetParent, nearArena and lastShadows)
-			if nearArena then
-				for k, part in made do
-					if templates[k].castsShadow then
-						table.insert(shadowTrees, part)
-					end
-				end
-			end
-			if os.clock() - sliceStart >= FRAME_BUDGET_SECONDS then
-				task.wait()
-				if token ~= buildToken then
-					return
-				end
-				sliceStart = os.clock()
-			end
+			sliceStart = os.clock()
 		end
 	end
 end
@@ -222,28 +212,11 @@ local function updateTuftDensity(nextDensity: number)
 	task.spawn(function()
 		local sliceStart = os.clock()
 		for _, record in smallRecords do
-			for i, placement in record.placements do
+			for i = 1, record.placements.count do
 				if myDensityToken ~= densityToken or myBuildToken ~= buildToken then
 					return
 				end
-				local pos = placement.cframe.Position
-				local want = PerfTier.shouldKeepScenery(
-					pos.X / M,
-					pos.Z / M,
-					record.baseIndex + i,
-					true,
-					nextDensity
-				)
-				local existing = record.parts[i]
-				if want and not existing then
-					record.parts[i] =
-						clonePlacement(record.templates, placement, targetParent, false)
-				elseif not want and existing then
-					for _, part in existing do
-						part:Destroy()
-					end
-					record.parts[i] = nil
-				end
+				refreshTuft(record, i, targetParent, nextDensity)
 				if os.clock() - sliceStart >= FRAME_BUDGET_SECONDS then
 					task.wait()
 					if myDensityToken ~= densityToken or myBuildToken ~= buildToken then

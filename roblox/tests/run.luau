@@ -79,7 +79,7 @@ local STEP = 1 / 60
 require("./loading")(test)
 require("./opening_assets")(test, ROOT)
 require("./camera_motion")(test, shared, ROOT)
-require("./scenery_clones")(test, ROOT)
+require("./scenery_clones")(test, ROOT, shared)
 require("./scenery_replay")(test, ROOT)
 require("./startup_failure")(test, ROOT)
 require("./server_startup")(test, shared, ROOT)
@@ -786,27 +786,37 @@ test("every scenery variant's placements decode, one colour per chunk", function
 			end
 			local data = chunkBytes(group, bytes, variant.placements)
 			local placements = MeshData.decodePlacements(data)
-			check(#placements == variant.count, `{name} variant {v}: {#placements} placements`)
+			check(
+				placements.count == variant.count,
+				`{name} variant {v}: {placements.count} placements`
+			)
 			check(
 				buffer.len(data) == 8 + variant.count * (40 + 3 * #variant.chunks),
 				`{name} variant {v}: {buffer.len(data)} bytes of placements`
 			)
-			for _, placement in placements do
-				check(
-					#placement.colors == #variant.chunks,
-					`{name} variant {v}: a colour per chunk`
-				)
-				local scale = placement.scale
+			check(
+				placements.colorCount == #variant.chunks,
+				`{name} variant {v}: a colour per chunk`
+			)
+			for i = 1, placements.count do
+				local frame, scale = MeshData.placementFrame(placements, i)
+				local x, z = MeshData.placementXZ(placements, i)
+				local pos = frame.Position
+				near(x * Config.M, pos.X, 0.0001, "scenery thinning X")
+				near(z * Config.M, pos.Z, 0.0001, "scenery thinning Z")
+				for k = 1, #variant.chunks do
+					check(MeshData.placementColor(placements, i, k), "missing scenery colour")
+				end
 				check(
 					scale.X > 0 and scale.Y > 0 and scale.Z > 0 and scale.Magnitude < 10,
 					`{name} variant {v}: scale {scale}`
 				)
 				check(
-					math.abs(placement.cframe.UpVector.Magnitude - 1) < 1e-4,
+					math.abs(frame.UpVector.Magnitude - 1) < 1e-4,
 					`{name} variant {v}: a turn, not a skew`
 				)
 			end
-			clones += #placements
+			clones += placements.count
 		end
 	end
 	if #meshGroups() > 0 then

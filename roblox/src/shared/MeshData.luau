@@ -84,11 +84,11 @@ export type Label = {
 }
 -- A scenery group's shared variants (`instancing.rs`: the forests' trees, the meadows'
 -- tufts and flowers), each exported once and cloned at every placement: its mesh
--- chunks, the data chunk of its placements (`MeshData.placements`) and their count.
+-- chunks, the data chunk of its placements and their count.
 export type Instances = { chunks: { number }, placements: number, count: number }
--- One clone of a variant: where it stands and how it turns (studs), its scale along its
--- own axes, and the colour each of the variant's chunks takes there, in chunk order.
-export type Placement = { cframe: CFrame, scale: Vector3, colors: { Color3 } }
+-- A single immutable variant, shared by all quality tiers. Only the
+-- placements that pass the density check need a transform or colours.
+export type Placements = { data: buffer, count: number, colorCount: number, stride: number }
 -- Meshes/Images: each image's name, size, channels and the hash of its pixels, and its
 -- bytes (sRGB, rows from the top, RGB or RGBA) as a chunk unless it was uploaded.
 type ImageEntry = {
@@ -765,43 +765,60 @@ end
 -- `placement_bytes`): a count and colours per clone, then per clone its position
 -- (metres), rotation quaternion (x, y, z, w) and scale as f32s and an sRGB byte triple
 -- per colour.
-function MeshData.decodePlacements(data: buffer): { Placement }
-	local count = buffer.readu32(data, 0)
+local PLACEMENT_HEADER = 8
+local PLACEMENT_TRANSFORM = 40
+local COLOR_BYTES = 3
+
+function MeshData.decodePlacements(data: buffer): Placements
 	local colorCount = buffer.readu32(data, 4)
-	local out = table.create(count)
-	local at = 8
-	for i = 1, count do
-		local cframe = CFrame.new(
-			buffer.readf32(data, at) * M,
-			buffer.readf32(data, at + 4) * M,
-			buffer.readf32(data, at + 8) * M,
-			buffer.readf32(data, at + 12),
-			buffer.readf32(data, at + 16),
-			buffer.readf32(data, at + 20),
-			buffer.readf32(data, at + 24)
-		)
-		local scale = Vector3.new(
+	return {
+		data = data,
+		count = buffer.readu32(data, 0),
+		colorCount = colorCount,
+		stride = PLACEMENT_TRANSFORM + COLOR_BYTES * colorCount,
+	}
+end
+
+local function placementOffset(placements: Placements, index: number): number
+	return PLACEMENT_HEADER + (index - 1) * placements.stride
+end
+
+-- Distance thinning uses the exported metres, before conversion to studs.
+function MeshData.placementXZ(placements: Placements, index: number): (number, number)
+	local at = placementOffset(placements, index)
+	return buffer.readf32(placements.data, at), buffer.readf32(placements.data, at + 8)
+end
+
+function MeshData.placementFrame(placements: Placements, index: number): (CFrame, Vector3)
+	local data = placements.data
+	local at = placementOffset(placements, index)
+	return CFrame.new(
+		buffer.readf32(data, at) * M,
+		buffer.readf32(data, at + 4) * M,
+		buffer.readf32(data, at + 8) * M,
+		buffer.readf32(data, at + 12),
+		buffer.readf32(data, at + 16),
+		buffer.readf32(data, at + 20),
+		buffer.readf32(data, at + 24)
+	),
+		Vector3.new(
 			buffer.readf32(data, at + 28),
 			buffer.readf32(data, at + 32),
 			buffer.readf32(data, at + 36)
 		)
-		at += 40
-		local colors = table.create(colorCount)
-		for k = 1, colorCount do
-			colors[k] = Color3.fromRGB(
-				buffer.readu8(data, at),
-				buffer.readu8(data, at + 1),
-				buffer.readu8(data, at + 2)
-			)
-			at += 3
-		end
-		out[i] = { cframe = cframe, scale = scale, colors = colors }
-	end
-	return out
 end
 
-function MeshData.placements(group: Group, id: number): { Placement }
-	return MeshData.decodePlacements(MeshData.chunkBytes(group, id))
+function MeshData.placementColor(placements: Placements, index: number, chunk: number): Color3?
+	if chunk > placements.colorCount then
+		return nil
+	end
+	local at = placementOffset(placements, index) + PLACEMENT_TRANSFORM + (chunk - 1) * COLOR_BYTES
+	local data = placements.data
+	return Color3.fromRGB(
+		buffer.readu8(data, at),
+		buffer.readu8(data, at + 1),
+		buffer.readu8(data, at + 2)
+	)
 end
 
 function MeshData.ready(group: Group): boolean

@@ -34,7 +34,8 @@ local function create(
 end
 
 local LoadingClock = require(script.Parent:WaitForChild("LoadingClock"))
-local LoadingView = { arrival = nil :: string?, menuReady = false, launching = false }
+local LoadingView =
+	{ arrival = nil :: string?, menuReady = false, launching = false, preparing = false }
 
 -- The first join is self-contained. Once the HUD is available it can supply
 -- the match artwork without making startup or recovery depend on HUD assets.

@@ -6,7 +6,7 @@ local luau = require("@lune/luau")
 local Clock = require("../src/first/LoadingClock")
 
 return function(test, root)
-	local function launch(network, replay, treeReady)
+	local function launch(network, replay, treeReady, live)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
 		local staged, folder, cleanup = {}, nil, nil
@@ -58,6 +58,10 @@ return function(test, root)
 				return self[key]
 			end,
 		}
+		local phase = { Phase = "playing" }
+		if live then
+			store.Match = container("Match", {}, phase)
+		end
 		local download
 		local provider = {
 			PreloadAsync = function(_, parts, callback)
@@ -135,6 +139,9 @@ return function(test, root)
 					end,
 				},
 				game = {
+					IsLoaded = function()
+						return frame >= 3
+					end,
 					GetService = function(_, name)
 						return if name == "ContentProvider" then provider else store
 					end,
@@ -171,6 +178,34 @@ return function(test, root)
 			},
 		})()
 		assets.init()
+		if live then
+			local arrival = coroutine.create(function()
+				assets.waitForArrival(store.Match)
+			end)
+			assert(coroutine.resume(arrival))
+			assert(not assets.ready())
+			for i = 1, 15 do
+				frame = i
+				if i == 2 and live ~= "absent" then
+					-- The intact map had more cover than the live one.
+					attributes.OpeningMeshes = 100
+				elseif i == 3 then
+					table.insert(field, part("ground", "soil"))
+				elseif i == 4 and live == "end" then
+					phase.Phase = "over"
+				elseif i == 6 and live == "change" then
+					arena = container("Arena", {}, {})
+				end
+				assert(coroutine.resume(worker))
+				assert(coroutine.resume(arrival))
+				if coroutine.status(arrival) == "dead" then
+					break
+				end
+			end
+			assert(assets.ready() and coroutine.status(arrival) == "dead")
+			assert(fetches.wall == 1 and fetches.ground == 1 and fetches.tree == 1)
+			return frame
+		end
 		assert(not assets.waitForField({}, function()
 			return true
 		end), "timed ballot must interrupt Play")
@@ -271,6 +306,15 @@ return function(test, root)
 		return frame, stalled
 	end
 
+	test("joining a live battle waits for scenery and assets despite destroyed cover", function()
+		assert(launch(nil, false, 11, "stale") == 11)
+		assert(launch(nil, false, 11, "absent") == 11)
+	end)
+	test("a live arrival releases on round end, map change or a stuck download", function()
+		assert(launch(nil, false, 11, "end") == 4)
+		assert(launch(nil, false, 11, "change") == 6)
+		assert(launch("stuck", false, nil, "stale") == 8)
+	end)
 	test("Play warms the field and a late tank without waiting for absent previews", function()
 		assert(launch() == 10, "wait for a late renderer request after preload")
 	end)

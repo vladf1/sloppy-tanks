@@ -97,8 +97,8 @@ end
 
 export type Layout = typeof(TouchInput.layout(Vector2.zero))
 
--- The FIRE label sits at the rim. Measure a drag from the landing point
--- there, or pressing the word itself aims straight down before the thumb moves.
+-- The base only shifts a little under the thumb. Measure FIRE travel from
+-- the actual landing point so a stationary press on the rim or label never aims.
 function TouchInput.hit(layout: Layout, point: Vector2): (string, Vector2?)
 	local offset = point - layout.drive
 	if math.max(math.abs(offset.X), math.abs(offset.Y)) <= layout.radius then
@@ -107,10 +107,11 @@ function TouchInput.hit(layout: Layout, point: Vector2): (string, Vector2?)
 	local fire = point - layout.fire
 	local label = fire - layout.labelOffset
 	local half = TouchInput.labelSize / 2
-	if math.abs(label.X) <= half.X and math.abs(label.Y) <= half.Y then
+	if
+		fire.Magnitude <= layout.radius
+		or (math.abs(label.X) <= half.X and math.abs(label.Y) <= half.Y)
+	then
 		return "fire", point
-	elseif fire.Magnitude <= layout.radius then
-		return "fire", nil
 	else
 		return "arena", nil
 	end

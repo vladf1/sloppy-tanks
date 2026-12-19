@@ -979,10 +979,16 @@ function Hud.init()
 	Net.remote("Hurt").OnClientEvent:Connect(onHurt)
 	Net.remote("RoundOver").OnClientEvent:Connect(onRoundOver)
 	Net.remote("Deployment").OnClientEvent:Connect(deployment)
-	-- Request a seat as soon as the server and our event handlers are ready.
+	-- A live arrival takes over immediately. Warm the field before requesting that seat.
 	task.spawn(function()
 		while not ReplicatedStorage:GetAttribute("MenuReady") do
 			ReplicatedStorage:GetAttributeChangedSignal("MenuReady"):Wait()
+		end
+		local match = ReplicatedStorage:FindFirstChild("Match")
+		if match and match:GetAttribute("Phase") == "playing" then
+			LoadingView.preparing = true
+			OpeningAssets.waitForArrival(match)
+			LoadingView.preparing = false
 		end
 		command:FireServer({ kind = "arrival" })
 		-- Play and votes use the same ordered Command remote. The seat

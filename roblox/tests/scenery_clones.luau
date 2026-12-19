@@ -42,21 +42,54 @@ local function node(name: string, attributes)
 	}
 end
 
-return function(test: (string, () -> ()) -> (), root: string)
+local function placementBytes(count)
+	local bytes = buffer.create(8 + count * 43)
+	buffer.writeu32(bytes, 0, count)
+	buffer.writeu32(bytes, 4, 1)
+	for i = 1, count do
+		local at = 8 + (i - 1) * 43
+		local values = if count == 1
+			then { 0, 0, 0, 0, 0, 0, 1, 2, 2, 2 }
+			else { i, 2, -i, 0, 1, 0, 0, 2, 3, 4 }
+		for j, value in values do
+			buffer.writef32(bytes, at + 4 * (j - 1), value)
+		end
+		buffer.writestring(bytes, at + 40, string.char(i, 51, 204))
+	end
+	return buffer.tostring(bytes)
+end
+
+return function(test: (string, () -> ()) -> (), root: string, shared)
 	test("late scenery metadata positions trees once and releases the right round", function()
 		local store = node("ReplicatedStorage", {})
 		local world = r.Instance.new("Workspace")
+		local densityChanged
+		local mesh = shared("MeshData")
+		local frames = 0
 		local modules = {
 			Config = { M = 3 },
 			PerfTier = {
-				onChange = function() end,
+				onChange = function(callback)
+					densityChanged = callback
+				end,
+				shouldKeepScenery = function(x, z, index, small, density)
+					assert(
+						x == index - 1 and z == -x and small,
+						"lost global placement index or metres"
+					)
+					return x == 1 or density == 1
+				end,
 				current = function()
-					return { sceneryShadows = true, sceneryTuftDensity = 1 }
+					return { sceneryShadows = false, sceneryTuftDensity = 0.15 }
 				end,
 			},
 			MeshData = {
-				decodePlacements = function()
-					return { { colors = {}, cframe = r.CFrame.identity, scale = 2 } }
+				decodePlacements = mesh.decodePlacements,
+				placementXZ = mesh.placementXZ,
+				placementColor = mesh.placementColor,
+				placementFrame = function(block, index)
+					frames += 1
+					return mesh.placementFrame(block, index)
 				end,
 			},
 		}
@@ -93,7 +126,8 @@ return function(test: (string, () -> ()) -> (), root: string)
 		assert(clones.ready(0))
 		local attributes = { VariantCount = 1 }
 		local source = node("SceneryClones", attributes)
-		local pages = { PageCount = 1, ByteLength = 8, ChunkCount = 1, P1 = "12345678" }
+		local treeBytes = placementBytes(1)
+		local pages = { PageCount = 1, ByteLength = #treeBytes, ChunkCount = 1, P1 = treeBytes }
 		local holder = node("V001", pages)
 		holder.Parent = source
 		source.children.V001 = holder
@@ -103,6 +137,7 @@ return function(test: (string, () -> ()) -> (), root: string)
 		local data = {}
 		local template = node("C1", data)
 		template.CastShadow = true
+		template.Size = r.Vector3.new(3, 2, 1)
 		function template:IsA(class)
 			return class == "MeshPart"
 		end
@@ -126,6 +161,41 @@ return function(test: (string, () -> ()) -> (), root: string)
 		attributes.Version = 1
 		assert(clones.ready(1) and not clones.ready(2), "late version did not release the field")
 		assert(trees:GetChildren()[1] == tree and #trees:GetChildren() == 1)
+
+		-- An upgrade must draw only the additional placements, even if the
+		-- initial tier skipped most of a variant. A downgrade keeps the first.
+		local raw = placementBytes(3)
+		local tufts = node(
+			"V002",
+			{ PageCount = 1, ByteLength = #raw, ChunkCount = 1, P1 = raw, Small = true }
+		)
+		tufts.children.C1 = template
+		tufts.Parent = source
+		attributes.VariantCount = 2
+		source.ChildAdded.fire(tufts)
+		local grass = world.ClientScenery.Tufts
+		local first = grass:GetChildren()[1]
+		assert(first and #grass:GetChildren() == 1 and frames == 2, "decoded discarded tufts")
+		assert(not tree.CastShadow and not first.CastShadow, "low shadows")
+		densityChanged({ sceneryShadows = true, sceneryTuftDensity = 1 })
+		assert(#grass:GetChildren() == 3 and frames == 4, "redrew existing tufts")
+		assert(tree.CastShadow and tree.Parent == trees, "tree did not survive upgrade")
+		for _, part in grass:GetChildren() do
+			local index = math.round(part.Color.R * 255)
+			local frame = r.CFrame.new(index * 3, 6, -index * 3, 0, 1, 0, 0)
+			local scale = r.Vector3.new(2, 3, 4)
+			assert(part.CFrame == frame * r.CFrame.new(data.Center * scale), "wrong rotated offset")
+			assert(
+				part.Size == template.Size * scale and not part.CastShadow,
+				"wrong scale or shadow"
+			)
+			assert(part.Color == r.Color3.fromRGB(index, 51, 204), "wrong tuft color")
+		end
+		densityChanged({ sceneryShadows = false, sceneryTuftDensity = 0.15 })
+		assert(
+			#grass:GetChildren() == 1 and first.Parent == grass and frames == 4,
+			"downgrade changed retained tuft"
+		)
 
 		local replacement = node("SceneryClones", { VariantCount = 1, Version = 2 })
 		pages.Small = nil

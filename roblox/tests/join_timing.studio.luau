@@ -1,6 +1,8 @@
 -- Studio only. Run as a temporary LocalScript directly in ReplicatedFirst
 -- before starting a single-player Pine Village test. Never include in a place upload.
 -- Exercise Play as soon as its button is interactive, including client preloading.
+-- For a late join, deploy the server before client initialization. With no
+-- ballot, the probe times joining the live field from the first playing frame.
 -- Count a spawn when both a replicated hull and the dressed arena exist.
 
 if not game:GetService("RunService"):IsStudio() then
@@ -68,7 +70,12 @@ repeat
 		local scripts = player.PlayerScripts.SloppyTanks
 		task.spawn(require(scripts.HudVote).send, ballot, ballot.suggested, "Classic", true)
 	end
-	if match and match:GetAttribute("Phase") == "playing" and menu then
+	if
+		match
+		and match:GetAttribute("Phase") == "playing"
+		and intermission
+		and workspace:FindFirstChild("Tanks")
+	then
 		playing = playing or elapsedMs()
 		for _, tank in workspace.Tanks:GetChildren() do
 			if
@@ -83,10 +90,15 @@ repeat
 					require(player.PlayerScripts.SloppyTanks.OpeningAssets).ready(),
 					"missing launch assets"
 				)
+				local clones = require(player.PlayerScripts.SloppyTanks.SceneryClones)
+				assert(
+					clones.ready(workspace.Arena:GetAttribute("SceneryVersion")),
+					"missing local scenery"
+				)
 				print(
 					string.format(
 						"JoinTiming menu=%d ready=%d playing=%d hull=%d garage=%d",
-						menu,
+						menu or -1,
 						world,
 						playing,
 						elapsedMs(),

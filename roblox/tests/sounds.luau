@@ -55,8 +55,17 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(planner.plan(last, 35, muzzle, origin, right), "bounce delayed the next shot")
 	end)
 
-	test("a distant blast, bounce or Spread volley cannot mute one at the tank", function()
-		for name, interval in { explosion = 70, bounce = 25, spreadHit = 30 } do
+	test("a distant battle sound cannot mute one at the tank", function()
+		for name, interval in
+			{
+				explosion = 70,
+				bounce = 25,
+				spreadHit = 30,
+				shot = 35,
+				["wood-break"] = 80,
+				laser = 50,
+			}
+		do
 			local last = {}
 			local function play(ms: number, metres: number)
 				return planner.plan(last, ms, name, right * metres * M, right)

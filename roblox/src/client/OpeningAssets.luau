@@ -9,6 +9,7 @@ local SceneryClones = require(script.Parent.SceneryClones)
 
 local OpeningAssets = {}
 local OPENING_LIMIT = 60
+local LIVE_JOIN_LIMIT = 8
 local REPLICATION_RETRY = 0.1
 local DRAW_FETCH_LIMIT = 2
 local PRELOAD_ATTEMPTS = 2
@@ -206,7 +207,7 @@ end
 
 -- Warm the arena while the player browses. Solo and untimed Team
 -- selections can request a fresh wait when the arena changes.
-local function prepare(run: Launch)
+local function prepare(run: Launch, live: boolean?)
 	run.active = true
 	local began = os.clock()
 	task.spawn(function()
@@ -218,7 +219,7 @@ local function prepare(run: Launch)
 			run.justStaged = false
 			local match = storage:FindFirstChild("Match")
 			if
-				(match and match:GetAttribute("Phase") == "playing")
+				(not live and match and match:GetAttribute("Phase") == "playing")
 				or storage:GetAttribute("BuildFailed")
 			then
 				finish(run)
@@ -237,19 +238,34 @@ local function prepare(run: Launch)
 					return
 				end
 				run.arena = current
-				local expected = current:GetAttribute("OpeningMeshes")
+				-- A live round may have destroyed half the cover, or never
+				-- published an opening count. Take a final snapshot once the
+				-- client has the replicated world and its local scenery.
+				local version = current:GetAttribute("SceneryVersion")
+				local liveReady = live
+					and game:IsLoaded()
+					and current:GetAttribute("Dressed")
+					and SceneryClones.ready(version)
 				-- Start fetching in parallel with replication, remembering which
 				-- mesh/texture pairs have already been requested. Dressed and
 				-- WorldReady can both arrive before the expected count.
-				if not field and os.clock() >= checkAt then
+				if not field and (liveReady or os.clock() >= checkAt) then
 					checkAt = os.clock() + REPLICATION_RETRY
 					local parts, count = visibleParts(run, current, arenaParts)
 					if #parts > 0 then
 						preload(run, current, parts)
 					end
-					field = expected ~= nil and count >= expected
+					if live then
+						if count > 0 and game:IsLoaded() then
+							-- No full scene walks while the local forest builds.
+							checkAt = math.huge
+							field = liveReady == true
+						end
+					else
+						local expected = current:GetAttribute("OpeningMeshes")
+						field = expected ~= nil and count >= expected
+					end
 				end
-				local version = current:GetAttribute("SceneryVersion")
 				if not trees and SceneryClones.templatesReady(version) then
 					trees = true
 					local source = storage:FindFirstChild("SceneryClones")
@@ -318,6 +334,27 @@ end
 
 function OpeningAssets.init()
 	prepare(launch)
+end
+
+-- Only an initial arrival can defer its seat. The round keeps running
+-- with the bot in place, so the player's spawn protection starts after warmup.
+function OpeningAssets.waitForArrival(match: Instance)
+	finish(launch)
+	local run = newLaunch(workspace:FindFirstChild("Arena"))
+	launch = run
+	local deadline = os.clock() + LIVE_JOIN_LIMIT
+	prepare(run, true)
+	while run.active do
+		if
+			match:GetAttribute("Phase") ~= "playing"
+			or (run.arena and run.arena ~= workspace:FindFirstChild("Arena"))
+			or os.clock() >= deadline
+		then
+			finish(run)
+			break
+		end
+		task.wait()
+	end
 end
 
 -- Wait only on a launch whose start is under this client's control.

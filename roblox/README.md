@@ -24,6 +24,10 @@ level, for testing it. Skipper, Bruiser and Big Rig; Standard,
 Spread, Rocket, Ricochet and Piercing rounds; mines; rapid fire, speed, shield and repair
 crates, and the rare laser defense at the centre; Veteran, Elite and Heroic ranks.
 
+When joining a Team Battle already in play, the bot keeps driving while your
+device prepares the current scenery, tanks and textures. This wait ends after
+eight seconds or when the round changes. Spawn protection starts with your tank.
+
 The opening formation matches the Rust game. Respawns favor lanes out of enemy
 sight. Bots follow four-neighbor grid routes, steer around traffic and check
 sight each step. With no opponent in view, tracked bots can spend a shot and

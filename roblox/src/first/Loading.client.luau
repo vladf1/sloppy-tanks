@@ -54,7 +54,11 @@ while true do
 				print(string.format("Loading: joined in %.2f s", os.clock() - started))
 				break
 			end
-			view.say("Joining match", "FINDING YOUR SEAT")
+			if LoadingView.preparing then
+				view.say("Joining battle", "PREPARING MODELS AND TEXTURES")
+			else
+				view.say("Joining match", "FINDING YOUR SEAT")
+			end
 			view.advance(0.95)
 		else
 			local map = storage:GetAttribute("BuildMap") or "the battlefield"

@@ -250,6 +250,40 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		assert(math.abs(read().aim + math.pi / 2) < 0.001, "did not return aim to gamepad")
 		controls.release()
 	end)
+	test("the FIRE rim taps and holds without aiming, then drags from the thumb", function()
+		seat.enabled = false
+		local touch = shared("TouchInput")
+		for _, screen in { layout.size, v(390, 844), v(1180, 820) } do
+			local area = touch.layout(screen)
+			controls.setLayout(area)
+			local rim = area.fire + v(50, 0)
+			finish(begin(rim))
+			local tap = read()
+			assert(tap.manualFire and tap.aim == nil, "a stationary rim tap aimed sideways")
+			controls.release()
+			local fire = begin(rim)
+			now += 0.25
+			local hold = read()
+			assert(hold.manualFire and hold.aim == nil, "a stationary rim hold must track and fire")
+			finish(fire)
+			assert(not read().manualFire, "releasing a held rim fired again")
+
+			fire = begin(rim)
+			fire.Position -= v(0, 50)
+			input.InputChanged.fire(fire)
+			assert(touch.knob(controls.fire, true) == v(0, -50), "a vertical drag drifted sideways")
+			local drag = read()
+			assert(
+				not drag.manualFire and math.abs(math.abs(drag.aim) - math.pi) < 0.001,
+				"expected aim straight up"
+			)
+			fire.Position += v(0, 50)
+			input.InputChanged.fire(fire)
+			finish(fire)
+			assert(not read().manualFire, "returning to the rim cancels the drag")
+		end
+		controls.release()
+	end)
 	test("the FIRE label taps and holds without aiming down, then drags from the thumb", function()
 		seat.enabled = false
 		local touch = shared("TouchInput")
