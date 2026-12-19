@@ -32,6 +32,10 @@ Rules that cost hours to learn:
   `sync` sends what changed since that Studio's last sync; after Studio restarts or the
   place is reopened, use `sync --full` (a reopened place lacks modules the cache thinks
   it has). `playtest.ts` always syncs fully unless given `--no-sync`.
+- **Local Rojo slots** already contain their build's mesh groups. When Studio
+  rejects loopback HTTP, use `sync --full --scripts-only` on a fresh local
+  build of the same export, then `playtest.ts <MapId> --no-sync`. This leaves
+  mesh bytes alone. Rebuild the slot after another mesh export.
 - **Every wait has a deadline and fails fast.** Poll the console with a limit (about 90 s)
   and stop at once on a script error (`experienced an error`, `is not a valid member`,
   `Script '…', Line`) or `Place is not open`. A play test whose server never got ready
@@ -77,6 +81,12 @@ Rules that cost hours to learn:
   to check all three previews through a full rotation. Run
   `bun tools/studio.ts luau tests/transfer.studio.luau Client` to check both
   match transfer screens, progress and recovery without teleporting.
+- **Check phone controls and mastery** on the opening hangar. Run
+  `bun tools/studio.ts luau tests/touch_hud.studio.luau Client` and
+  `bun tools/studio.ts luau tests/mastery.studio.luau Client` from `roblox/`.
+  To play through a reward in Team Battle, use the server hook to hold the bots
+  with `calm`, invoke `knockout` five times, then `finish`. Check Sky Ace appears
+  in the rewards and can be equipped from the Paint tab in the Garage.
 - **Check career and battle menus** on that same opening screen. Use
   `bun tools/studio.ts luau tests/battle_menu.studio.luau Client` to check the
   Team menu, Next Tank and their phone layouts. Run `daily_goals.studio.luau`,

@@ -6,6 +6,7 @@ local TweenService = game:GetService("TweenService")
 local HudArt = require(script.Parent.HudArt)
 local K = require(script.Parent.HudKit)
 local MapArt = require(script.Parent.HudMapArt)
+local PhotoPixels = require(script.Parent.PhotoPixels)
 local shots = script.Parent:WaitForChild("VoteShots")
 
 local UI = {}
@@ -156,27 +157,7 @@ local function decode(shot: { width: number, height: number, pixels: string })
 		EncodingService:Base64Decode(buffer.fromstring(shot.pixels)),
 		Enum.CompressionAlgorithm.Zstd
 	)
-	local pixels = buffer.create(shot.width * shot.height * 4)
-	for i = 0, shot.width * shot.height - 1 do
-		-- Yield on the large hangar image so controls work during decoding.
-		if i > 0 and i % 65536 == 0 then
-			task.wait()
-		end
-		local value = buffer.readu16(packed, i * 2)
-		local red = bit32.rshift(value, 11)
-		local green = bit32.extract(value, 5, 6)
-		local blue = bit32.band(value, 31)
-		buffer.writeu32(
-			pixels,
-			i * 4,
-			bit32.bor(
-				red * 255 // 31,
-				bit32.lshift(green * 255 // 63, 8),
-				bit32.lshift(blue * 255 // 31, 16),
-				0xff000000
-			)
-		)
-	end
+	local pixels = PhotoPixels.expand(packed, shot, task.wait)
 	return { width = shot.width, height = shot.height, pixels = pixels }
 end
 

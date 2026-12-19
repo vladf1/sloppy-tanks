@@ -1,6 +1,27 @@
 --!strict
 local Clock = require("../src/first/LoadingClock")
+local PhotoPixels = require("../src/client/PhotoPixels")
 return function(test)
+	test("hangar photos preserve all RGB565 colors across decode slices", function()
+		local shot = { width = 896, height = 504 }
+		local count = shot.width * shot.height
+		local packed = buffer.create(count * 2)
+		for i = 0, count - 1 do
+			buffer.writeu16(packed, i * 2, i % 65536)
+		end
+		local pauses = 0
+		local pixels = PhotoPixels.expand(packed, shot, function()
+			pauses += 1
+		end)
+		assert(pauses > 0 and pauses < 6)
+		for i = 0, count - 1 do
+			local v = i % 65536
+			local r = (v // 2048) * 255 // 31
+			local g = (v // 32 % 64) * 255 // 63
+			local b = (v % 32) * 255 // 31
+			assert(buffer.readu32(pixels, i * 4) == 0xff000000 + r + g * 256 + b * 65536)
+		end
+	end)
 	test("a silent server exposes recovery even before initial replication", function()
 		local clock = Clock.new(5)
 		assert(not clock.stalled(30), "a 25-second download should still be connecting")
