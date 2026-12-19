@@ -1120,7 +1120,8 @@ function Effects.init()
 			local own = shot.shooter == Players.LocalPlayer:GetAttribute("TankId")
 			muzzleFlash(shot.muzzle + correction, shot.weapon, shot.velocity.Unit)
 			recoil(shot.shooter)
-			Sounds.play(SoundPlanner.shot(shot.weapon), shot.muzzle + correction, own)
+			local sample, pitch = SoundPlanner.shot(shot.weapon)
+			Sounds.play(sample, shot.muzzle + correction, own, pitch)
 		end
 	end)
 

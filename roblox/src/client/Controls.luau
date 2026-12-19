@@ -59,6 +59,7 @@ local stickTouch: InputObject? = nil
 local stickVector = Vector2.zero
 local aimTouch: InputObject? = nil
 local pendingTap: Vector2? = nil
+local tapStart = Vector3.zero
 local usingTouch = false
 local mouseAfter = 0
 -- First person's look: horizontal pixels a field finger dragged since the last frame,
@@ -241,7 +242,8 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		elseif not aimTouch then
 			aimTouch = input
 			pendingTap = position
-			aimTouchX = input.Position.X
+			tapStart = input.Position
+			aimTouchX = tapStart.X
 		end
 		return
 	end
@@ -293,6 +295,11 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 	elseif input == aimTouch then
 		if input.UserInputState ~= Enum.UserInputState.End then
 			pendingTap = nil
+		elseif pendingTap and input.Position ~= tapStart then
+			-- Like input.rs move_arena, a swipe entirely between samples fires
+			-- where it ended. Keep the inset already applied on landing.
+			local travel = input.Position - tapStart
+			pendingTap += Vector2.new(travel.X, travel.Y)
 		end
 		aimTouch = nil
 	elseif input.UserInputType ~= Enum.UserInputType.Touch then

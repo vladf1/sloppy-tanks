@@ -560,6 +560,26 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		assert(sent[7].sequence == 2001 and not sent[7].firing and not sent[7].afterTrigger)
 		controls.command({ kind = "cycle", direction = 1 })
 		assert(sent[8].remote == "Command" and sent[8].aim.model == tank)
+
+		-- input.rs an_arena_tap_between_frames_fires_once_where_the_finger_aimed.
+		-- Finish a short aim correction between samples, while steering with the other thumb.
+		local drive = begin(layout.drive + v(0, -70))
+		local start = layout.size / 2 + v(90, -16) - inset
+		local swipe =
+			{ UserInputType = enum.UserInputType.Touch, Position = v3(start.X, start.Y, 0) }
+		input.InputBegan.fire(swipe, false)
+		swipe.Position += v3(0, 16, 0)
+		input.InputChanged.fire(swipe)
+		finish(swipe)
+		heartbeat.fire(1 / 60)
+		assert(#sent == 9 and sent[9].remote == "Trigger" and sent[9].firing)
+		assert(
+			math.abs(sent[9].aim - math.pi / 2) < 0.001,
+			`wrong bearing after swipe: {sent[9].aim}`
+		)
+		heartbeat.fire(1 / 60)
+		assert(#sent == 10 and not sent[10].firing, "repeated the field shot")
+		finish(drive)
 		controls.release()
 	end)
 end

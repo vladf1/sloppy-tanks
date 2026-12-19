@@ -9,7 +9,13 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local stats = Config.Weapons.Tow
 
 	test("Hunter shots use the rocket sound but have no player ammo slot", function()
-		assert(SoundPlanner.shot("Tow") == "shot-rocket", "shot sound")
+		local sample, rate = SoundPlanner.shot("Tow")
+		local rocket, pitch = SoundPlanner.shot("Rocket")
+		assert(sample == "shot-rocket" and sample == rocket, "share the rocket sample")
+		assert(
+			rate and rate > 1.2 and pitch == nil,
+			"distinct Hunter launch above normal variation"
+		)
 		assert(
 			not table.find(Config.AmmoOrder, "Tow") and not Config.Pickups.Tow,
 			"hidden from player inventory"

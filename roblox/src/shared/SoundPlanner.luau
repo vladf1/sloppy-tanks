@@ -94,8 +94,10 @@ local SHOT_BY_WEAPON: { [string]: string } = {
 	Piercing = "shot-piercing",
 }
 
-function SoundPlanner.shot(weapon: string?): string
-	return SHOT_BY_WEAPON[weapon or "Standard"] or "shot"
+-- The guided Hunter missile has a higher launch report than an ordinary rocket.
+local TOW_RATE = 1.32
+function SoundPlanner.shot(weapon: string?): (string, number?)
+	return SHOT_BY_WEAPON[weapon or "Standard"] or "shot", if weapon == "Tow" then TOW_RATE else nil
 end
 
 function SoundPlanner.destruction(cover: string?): string?
