@@ -77,11 +77,20 @@ local function checkOpening(size, solo)
 	draft.solo = solo
 	draft.soloTank = "Scout"
 	draft.options.camera = "Cockpit"
+	draft.options.mapId = "Harbor"
+	draft.options.difficulty = "Hard"
+	local handoffs = 0
+	local function openSolo(map)
+		handoffs += 1
+		assert(solo and map == "Harbor", "Team ballot replaced Solo map")
+		assert(draft.soloTank == "Scout" and draft.options.camera == "Cockpit")
+		assert(draft.options.difficulty == "Hard")
+	end
 	local screen = HudVote.build(
 		viewport,
 		ballot,
 		size.Y > size.X,
-		function() end,
+		openSolo,
 		"Balanced",
 		1,
 		false,
@@ -157,6 +166,8 @@ local function checkOpening(size, solo)
 	Vote.join(ballot, -2, 3)
 	screen.update(ballot)
 	screen.tick(4)
+	screen.update(ballot)
+	assert(handoffs == (if solo then 1 else 0), "lost or repeated Solo handoff")
 	task.wait()
 	local full = viewport.RoundVote
 	assert(not start.Parent and not full["LET’S GO!"].Visible, "still offering solo start")
@@ -192,6 +203,21 @@ local function checkOpening(size, solo)
 		"missing launch status"
 	)
 	full:Destroy()
+	if solo then
+		HudVote.build(
+			viewport,
+			ballot,
+			size.Y > size.X,
+			openSolo,
+			"Balanced",
+			1,
+			true,
+			draft,
+			{ deploy = function() end, settings = function() end, onTeam = function() end }
+		)
+		assert(handoffs == 1, "rotation reopened Solo setup after returning to Team")
+		viewport.RoundVote:Destroy()
+	end
 	-- A rematch rebuild (including after rotation) starts with the player's
 	-- queued tank even if they have not voted for either shared choice.
 	if not solo then
@@ -215,16 +241,17 @@ local function checkOpening(size, solo)
 	return bounds
 end
 
-local function checkSoloReturn(size)
+local function checkSoloReturn(size, teamLive)
 	local draft = HudStart.draft("Harbor", "Heavy", false)
 	draft.solo = true
 	draft.options.camera = "Cockpit"
 	draft.options.difficulty = "Hard"
-	local link = "Join public server  ›"
+	local link = if teamLive then "Back to Team  ›" else "Join public server  ›"
 	local start = HudStart.build(viewport, size.Y > size.X, Layout.order, draft, 1, {
 		deploy = function() end,
 		settings = function() end,
 		teamLink = link,
+		teamLive = teamLive,
 	}, function() end)
 	task.wait()
 	assert(start.Display.Turntable.WorldModel:FindFirstChild("Heavy1"), "lost Solo tank")
@@ -241,7 +268,14 @@ local function checkSoloReturn(size)
 			found = label.Visible and label.TextFits
 		end
 	end
-	assert(found, `missing return to public server at {size}`)
+	assert(found, `missing Team link at {size}`)
+	local warning = false
+	for _, label in start.PLAY:GetChildren() do
+		if label:IsA("TextLabel") and string.find(label.Text, "leaves the match") then
+			warning = label.Visible and label.TextFits
+		end
+	end
+	assert(warning == teamLive, `incorrect Solo launch warning at {size}`)
 	start:Destroy()
 end
 
@@ -270,7 +304,8 @@ local ok, problem = pcall(function()
 		for name, rect in teamBounds do
 			assert(soloBounds[name] == rect, `{name} moves or resizes between modes at {size}`)
 		end
-		checkSoloReturn(size)
+		checkSoloReturn(size, false)
+		checkSoloReturn(size, true)
 		check(viewport.Garage.PickTank, viewport.Garage.PickTank["SELECT TANK"], size)
 	end
 end)

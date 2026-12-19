@@ -7,8 +7,10 @@
 -- Roblox handles master volume. The game keeps its own touch controls and
 -- graphics budget for this session.
 
+local GuiService = game:GetService("GuiService")
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local PerfTier = require(Shared:WaitForChild("PerfTier"))
@@ -37,11 +39,15 @@ local CLOSE_INSET = 12
 local BUILD_LINE_GAP = 12
 -- The page's padding round a dialog (`DIALOG_MARGIN`).
 local DIALOG_MARGIN = 24
--- Where a choice's well stands in its row (`CHOICE_OFFSET`), its height and its
--- segments' (`setting_choice`), and a group heading's tracking.
-local CHOICE_OFFSET = 10
+-- The desktop shell stacks controls under their notes on narrow screens. Keep
+-- a few fixed widths as HudArt caches each SAVE button shadow by its size.
+local COMPACT_WIDTHS = { 540, 420, 356, 296 }
+local COMPACT_MARGIN = 8
+local STACKED_WIDTH = 420
+local STACKED_ROW = 108
+local TOUCH_TARGET = 44
+-- A choice's well height (`setting_choice`) and a group heading's tracking.
 local CHOICE_HEIGHT = 38
-local CHOICE_SEGMENT = 32
 local GROUP_TRACKING = 2
 
 -- Settings' choices, each a value and its name (menus.rs `TOUCH_SETTINGS`, catalog.rs
@@ -58,7 +64,6 @@ local GRAPHICS_CHOICES = {
 
 -- Driven by PerfTier: manual choices (`high`, `medium`, `low`) lock the budget directly,
 -- while `auto` starts from device cues and adapts smoothly on slower hardware.
-local graphics = "auto"
 local tier: PerfTier.Budget = PerfTier.current()
 -- The emitters' own rates, the parts whose shadows this client turned off, and the
 -- bloom it turned off, so a richer tier puts them back.
@@ -118,29 +123,30 @@ local function applyBloom()
 end
 
 local function applyBudget(nextTier: PerfTier.Budget)
+	local hadShadows = tier.sceneryShadows
 	tier = nextTier
 	local drops = tier.particles < 1 or not tier.bloom or not tier.sceneryShadows
-	if drops and not watching then
+	local startWatching = drops and not watching
+	if startWatching then
 		watching = true
 		for _, descendant in workspace:GetDescendants() do
-			if descendant:IsA("ParticleEmitter") then
-				trackEmitter(descendant)
-			end
+			watchWorld(descendant)
 		end
 		workspace.DescendantAdded:Connect(watchWorld)
 		Lighting.ChildAdded:Connect(function()
 			applyBloom()
 		end)
-	end
-	for emitter in emitterRates do
-		setRate(emitter)
+	else
+		for emitter in emitterRates do
+			setRate(emitter)
+		end
 	end
 	if tier.sceneryShadows then
 		for part in shadowless do
 			part.CastShadow = true
 		end
 		table.clear(shadowless)
-	elseif watching then
+	elseif hadShadows and not startWatching then
 		for _, descendant in workspace:GetDescendants() do
 			if descendant:IsA("BasePart") then
 				shade(descendant)
@@ -148,13 +154,6 @@ local function applyBudget(nextTier: PerfTier.Budget)
 		end
 	end
 	applyBloom()
-end
-
--- Applies the Effects Quality setting `name` (`auto`, `high`, `medium`, `low`).
-local function applyGraphics(name: string)
-	graphics = name
-	PerfTier.setSetting(name :: PerfTier.Setting)
-	applyBudget(PerfTier.current())
 end
 
 PerfTier.onChange(applyBudget)
@@ -191,12 +190,13 @@ local function row(
 	width: number,
 	top: number,
 	name: string,
-	note: string
+	note: string,
+	stacked: boolean
 ): number
 	HudKit.label({
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.fromOffset(left, top + 19.5),
-		Size = UDim2.fromOffset(width * 0.4, 18),
+		Size = UDim2.fromOffset(if stacked then width else width * 0.4, 18),
 		TextSize = 14,
 		TextColor3 = HudKit.WHITE,
 		TextXAlignment = Enum.TextXAlignment.Left,
@@ -206,7 +206,7 @@ local function row(
 	HudKit.label({
 		AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.fromOffset(left, top + 39),
-		Size = UDim2.fromOffset(width * 0.5, 18),
+		Size = UDim2.fromOffset(if stacked then width else width * 0.5, 18),
 		FontFace = HudKit.REGULAR,
 		TextSize = 13,
 		TextColor3 = hex(0xb7cde1),
@@ -214,7 +214,7 @@ local function row(
 		Text = note,
 		Parent = plate,
 	})
-	local bottom = top + SETTING_ROW
+	local bottom = top + (if stacked then STACKED_ROW else SETTING_ROW)
 	HudKit.rect(plate, left, bottom - 1, width, 1, hex(0x9fd0ff), 0.08)
 	return bottom
 end
@@ -233,6 +233,7 @@ local function choice(
 ): (string) -> ()
 	HudKit.rect(plate, rect.Min.X, rect.Min.Y, rect.Width, rect.Height, hex(0x050d1c), 0.8, 10)
 	local count = #choices
+	local height = rect.Height - 6
 	local segment = (rect.Width - 6 - 3 * (count - 1)) / count
 	local chosen = ""
 	local cells: { ChoiceCell } = {}
@@ -247,13 +248,13 @@ local function choice(
 	for index, option in choices do
 		local x = rect.Min.X + 3 + (index - 1) * (segment + 3)
 		local y = rect.Min.Y + 3
-		local hover = HudKit.rect(plate, x, y, segment, CHOICE_SEGMENT, HudKit.WHITE, 0.07, 7)
-		local lit = HudKit.rect(plate, x, y, segment, CHOICE_SEGMENT, HudKit.WHITE, 1, 7)
+		local hover = HudKit.rect(plate, x, y, segment, height, HudKit.WHITE, 0.07, 7)
+		local lit = HudKit.rect(plate, x, y, segment, height, HudKit.WHITE, 1, 7)
 		HudKit.vgradient({ { 0, HudKit.GOLD_HOT }, { 1, HudKit.GOLD } }).Parent = lit
-		HudKit.rect(lit, 7, CHOICE_SEGMENT - 2, segment - 14, 2, hex(0xc97d0e))
+		HudKit.rect(lit, 7, height - 2, segment - 14, 2, hex(0xc97d0e))
 		local text = HudKit.label({
 			Position = UDim2.fromOffset(x, y),
-			Size = UDim2.fromOffset(segment, CHOICE_SEGMENT),
+			Size = UDim2.fromOffset(segment, height),
 			TextSize = 13,
 			Text = option[2],
 			Parent = plate,
@@ -263,7 +264,7 @@ local function choice(
 			AutoButtonColor = false,
 			BackgroundTransparency = 1,
 			Position = UDim2.fromOffset(x, y),
-			Size = UDim2.fromOffset(segment, CHOICE_SEGMENT),
+			Size = UDim2.fromOffset(segment, height),
 			Text = "",
 			Parent = plate,
 		})
@@ -288,12 +289,166 @@ local function choice(
 	end
 end
 
-function HudSettings.build(parent: Instance): Settings
-	local side, top, bottom = PADDING[1], PADDING[2], PADDING[3]
-	local width = WIDTH - 2 * side
-	local controlWidth = math.min(376, width * 0.61)
-	local controlLeft = side + width - controlWidth
+type Draft = { touch: string, graphics: PerfTier.Setting }
 
+local function buildSheet(
+	frame: Frame,
+	room: Vector2,
+	offerTouch: boolean,
+	draft: Draft,
+	close: () -> ()
+): () -> ()
+	local compact = room.X < WIDTH + 2 * DIALOG_MARGIN or room.Y < 460
+	local sheetWidth = WIDTH
+	if room.X < WIDTH + 2 * COMPACT_MARGIN then
+		for _, width in COMPACT_WIDTHS do
+			sheetWidth = width
+			if width + 2 * COMPACT_MARGIN <= room.X then
+				break
+			end
+		end
+	end
+	local stacked = sheetWidth <= STACKED_WIDTH
+	local side, top, bottom = PADDING[1], PADDING[2], PADDING[3]
+	if compact then
+		side, top, bottom = 16, 12, 12
+	end
+	local width = sheetWidth - 2 * side
+	local controlWidth = if stacked then width else math.min(376, width - 240)
+	local controlLeft = side + width - controlWidth
+	local largeTargets = compact or not offerTouch or UserInputService.TouchEnabled
+	local choiceHeight = if largeTargets then TOUCH_TARGET + 6 else CHOICE_HEIGHT
+	local closeSize = if largeTargets then TOUCH_TARGET else CLOSE_SIZE
+	local corner = Vector2.new(sheetWidth - CLOSE_INSET - closeSize, CLOSE_INSET)
+	local content = create("ScrollingFrame", {
+		Name = "Rows",
+		ClipsDescendants = true,
+		BackgroundTransparency = 1,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = HudKit.TEXT_LABEL,
+	})
+	HudKit.shadowed({
+		Position = UDim2.fromOffset(side, top),
+		Size = UDim2.fromOffset(corner.X - side, TITLE_LINE),
+		FontFace = HudKit.DISPLAY,
+		TextSize = if compact then 32 else 50,
+		TextColor3 = HudKit.WHITE,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Text = "SETTINGS",
+		Parent = content,
+	})
+	local function control(rowTop: number): Rect
+		local y = rowTop + (if stacked then 50 else (SETTING_ROW - choiceHeight) / 2)
+		return Rect.new(controlLeft, y, controlLeft + controlWidth, y + choiceHeight)
+	end
+	local firstGroup = if compact then 58 else top + TITLE_LINE + FIRST_GROUP_GAP
+	local y = firstGroup
+	local showTouch: (string) -> () = function(_value: string) end
+	if offerTouch then
+		y = group(content, side, width, y, "INPUT")
+		showTouch = choice(content, control(y), "touch controls", TOUCH_CHOICES, function(value)
+			draft.touch = value
+			showTouch(value)
+		end)
+		y = row(
+			content,
+			side,
+			width,
+			y,
+			"Touch controls",
+			"Auto shows them on touchscreens",
+			stacked
+		)
+		y += GROUP_GAP
+	end
+	y = group(content, side, width, y, "DISPLAY")
+	local showGraphics: (string) -> () = function(_value: string) end
+	showGraphics = choice(content, control(y), "effects quality", GRAPHICS_CHOICES, function(value)
+		draft.graphics = value :: PerfTier.Setting
+		showGraphics(value)
+	end)
+	y = row(
+		content,
+		side,
+		width,
+		y,
+		"Effects Quality",
+		"Auto adjusts effects for smoother play",
+		stacked
+	)
+	-- Only the rows scroll in short windows. Keep the actions clear of the
+	-- fold and the top of the plate below Roblox's menu buttons.
+	local gap = if compact then 10 else ACTIONS_GAP
+	local inset = GuiService:GetGuiInset().Y
+	local margin = if compact then COMPACT_MARGIN else DIALOG_MARGIN
+	local available = room.Y - inset - margin - gap - ACTIONS_HEIGHT - bottom
+	local visible = math.clamp(available, 1, y)
+	local actionsTop = visible + gap
+	local height = actionsTop + ACTIONS_HEIGHT + bottom
+	frame.Size = UDim2.fromOffset(sheetWidth, height)
+	frame.Position = UDim2.new(0.5, 0, 0.5, math.max(0, inset - (room.Y - height) / 2))
+	HudKit.plate(frame, UDim2.new(), Vector2.new(sheetWidth, height), 14, nil)
+	content.Size = UDim2.fromOffset(sheetWidth, visible)
+	content.CanvasSize = UDim2.fromOffset(0, y)
+	content.ScrollingEnabled = visible < y
+	HudKit.adopt(content, frame)
+
+	-- Move the build line down beside the first group on narrow screens.
+	local closeButton = Parts.closeButton(content, corner, closeSize)
+	HudKit.label({
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = if stacked
+			then UDim2.fromOffset(sheetWidth - side, firstGroup + 14)
+			else UDim2.fromOffset(corner.X - BUILD_LINE_GAP, corner.Y + closeSize / 2),
+		Size = UDim2.fromOffset(120, 14),
+		FontFace = HudKit.REGULAR,
+		TextSize = 11,
+		TextColor3 = HudKit.TEXT_DIM,
+		TextTransparency = 0.3,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Text = string.format("place v%d", game.PlaceVersion),
+		Parent = content,
+	})
+
+	-- SAVE and CANCEL (`settings_actions`).
+	local saveWidth = (width - 10) * 0.645
+	local save = Parts.primaryButton(
+		frame,
+		Vector2.new(side, actionsTop),
+		Vector2.new(saveWidth, ACTIONS_HEIGHT),
+		"SAVE"
+	)
+	local cancel = Parts.secondaryButton(
+		frame,
+		Vector2.new(side + saveWidth + 10, actionsTop),
+		Vector2.new(width - saveWidth - 10, ACTIONS_HEIGHT),
+		"CANCEL"
+	)
+
+	save.Name = "Save"
+	cancel.Name = "Cancel"
+	closeButton.Name = "Close"
+	closeButton.Activated:Connect(close)
+	cancel.Activated:Connect(close)
+	save.Activated:Connect(function()
+		Controls.setTouchMode(draft.touch)
+		-- Setting Auto again would discard its learned tier and timing windows.
+		-- onChange alone applies the budget when the effective tier changes.
+		if draft.graphics ~= PerfTier.setting() then
+			PerfTier.setSetting(draft.graphics)
+		end
+		close()
+	end)
+	return function()
+		content.CanvasPosition = Vector2.zero
+		showTouch(draft.touch)
+		showGraphics(draft.graphics)
+	end
+end
+
+function HudSettings.build(parent: Instance): Settings
 	-- The arena stays readable behind the dialog, blurred and darkest at the edges
 	-- (`dim_backdrop`); it takes the clicks meant for the sheet under it.
 	local backdrop = create("TextButton", {
@@ -313,90 +468,6 @@ function HudSettings.build(parent: Instance): Settings
 		Visible = false,
 		Parent = parent,
 	})
-	local scale = create("UIScale", { Parent = frame })
-
-	-- The rows first, from the top, to learn the plate's height.
-	local content = create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) })
-	HudKit.shadowed({
-		Position = UDim2.fromOffset(side, top),
-		Size = UDim2.fromOffset(400, 58),
-		FontFace = HudKit.DISPLAY,
-		TextSize = 50,
-		TextColor3 = HudKit.WHITE,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextYAlignment = Enum.TextYAlignment.Top,
-		Text = "SETTINGS",
-		Parent = content,
-	})
-	local function control(rowTop: number): Rect
-		local y = rowTop + CHOICE_OFFSET
-		return Rect.new(controlLeft, y, controlLeft + controlWidth, y + CHOICE_HEIGHT)
-	end
-	local y = top + TITLE_LINE + FIRST_GROUP_GAP
-	local draft = { touch = Controls.touchMode, graphics = graphics }
-	local showTouch: (string) -> () = function(_value: string) end
-	if Controls.offersTouchSetting() then
-		y = group(content, side, width, y, "INPUT")
-		showTouch = choice(content, control(y), "touch controls", TOUCH_CHOICES, function(value)
-			draft.touch = value
-			showTouch(value)
-		end)
-		y = row(content, side, width, y, "Touch controls", "Auto shows them on touchscreens")
-		y += GROUP_GAP
-	end
-	y = group(content, side, width, y, "DISPLAY")
-	local showGraphics: (string) -> () = function(_value: string) end
-	showGraphics = choice(content, control(y), "effects quality", GRAPHICS_CHOICES, function(value)
-		draft.graphics = value
-		showGraphics(value)
-	end)
-	y = row(content, side, width, y, "Effects Quality", "Auto adjusts effects for smoother play")
-	local actionsTop = y + ACTIONS_GAP
-	local height = actionsTop + ACTIONS_HEIGHT + bottom
-	frame.Size = UDim2.fromOffset(WIDTH, height)
-	HudKit.plate(frame, UDim2.new(), Vector2.new(WIDTH, height), 14, nil)
-	HudKit.adopt(content, frame)
-
-	-- The corner X, and the build line beside it: the place's version.
-	local corner = Vector2.new(WIDTH - CLOSE_INSET - CLOSE_SIZE, CLOSE_INSET)
-	local closeButton = Parts.closeButton(content, corner, CLOSE_SIZE)
-	HudKit.label({
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.fromOffset(corner.X - BUILD_LINE_GAP, corner.Y + CLOSE_SIZE / 2),
-		Size = UDim2.fromOffset(300, 14),
-		FontFace = HudKit.REGULAR,
-		TextSize = 11,
-		TextColor3 = HudKit.TEXT_DIM,
-		TextTransparency = 0.3,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		Text = string.format("place v%d", game.PlaceVersion),
-		Parent = content,
-	})
-
-	-- SAVE and CANCEL (`settings_actions`).
-	local saveWidth = (width - 10) * 0.645
-	local save = Parts.primaryButton(
-		content,
-		Vector2.new(side, actionsTop),
-		Vector2.new(saveWidth, ACTIONS_HEIGHT),
-		"SAVE"
-	)
-	local cancel = Parts.secondaryButton(
-		content,
-		Vector2.new(side + saveWidth + 10, actionsTop),
-		Vector2.new(width - saveWidth - 10, ACTIONS_HEIGHT),
-		"CANCEL"
-	)
-
-	-- Fit the dialog to the screen inside the page's margin.
-	local function fit()
-		local room = (parent :: GuiObject).AbsoluteSize
-		scale.Scale =
-			math.min(1, (room.X - 2 * DIALOG_MARGIN) / WIDTH, (room.Y - 2 * DIALOG_MARGIN) / height)
-	end
-	(parent :: GuiObject):GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-	fit()
-
 	-- Whoever opened Settings (the battle sheet, the toolbar) learns when it closes.
 	local closedCallback: (() -> ())? = nil
 	local function close()
@@ -409,19 +480,36 @@ function HudSettings.build(parent: Instance): Settings
 			callback()
 		end
 	end
-	closeButton.Activated:Connect(close)
-	cancel.Activated:Connect(close)
-	save.Activated:Connect(function()
-		Controls.setTouchMode(draft.touch)
-		applyGraphics(draft.graphics)
-		close()
+	local offerTouch = Controls.offersTouchSetting()
+	local draft: Draft = { touch = Controls.touchMode, graphics = PerfTier.setting() }
+	local lastRoom: Vector2? = nil
+	local showDraft: (() -> ())? = nil
+	local function fit()
+		local room = (parent :: GuiObject).AbsoluteSize
+		if room ~= lastRoom then
+			lastRoom = room
+			frame:ClearAllChildren()
+			showDraft = buildSheet(frame, room, offerTouch, draft, close)
+		end
+		if showDraft then
+			showDraft()
+		end
+	end
+	local resized = (parent :: GuiObject)
+		:GetPropertyChangedSignal("AbsoluteSize")
+		:Connect(function()
+			if frame.Visible then
+				fit()
+			end
+		end)
+	frame.Destroying:Once(function()
+		resized:Disconnect()
 	end)
 	return {
 		open = function(onClosed: (() -> ())?)
 			closedCallback = onClosed
-			draft = { touch = Controls.touchMode, graphics = graphics }
-			showTouch(draft.touch)
-			showGraphics(draft.graphics)
+			draft.touch = Controls.touchMode
+			draft.graphics = PerfTier.setting()
 			fit()
 			backdrop.Visible = true
 			frame.Visible = true

@@ -442,9 +442,18 @@ function HudVote.build(
 	draft: HudStart.Draft,
 	actions: HudStart.Actions & { onTeam: (string) -> () }
 )
+	-- The Team vote still runs beneath Solo setup. Only hand off the
+	-- opening hangar once, never reopen Solo when a ballot rotates.
+	local function showBallot(state: Vote.Ballot, tank: string)
+		local ballotView = buildBallot(parent, state, tall, openSolo, tank, team, actions.onTeam)
+		if not expanded and state.deadline and draft.solo then
+			openSolo(draft.options.mapId)
+		end
+		return ballotView
+	end
 	local empty = ballot.opening and not ballot.deadline and #ballot.voters == 0
 	if expanded or (not empty and not Vote.canQuickPlay(ballot, me)) then
-		return buildBallot(parent, ballot, tall, openSolo, vehicle, team, actions.onTeam)
+		return showBallot(ballot, vehicle)
 	end
 	local details
 	local function submit(ready: boolean)
@@ -475,8 +484,7 @@ function HudVote.build(
 					submit(false)
 				end
 				root:Destroy()
-				details =
-					buildBallot(parent, state, tall, openSolo, draft.teamTank, team, actions.onTeam)
+				details = showBallot(state, draft.teamTank)
 			end
 		end,
 		tick = function(now: number)

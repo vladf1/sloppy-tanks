@@ -2,6 +2,7 @@
 -- The first player can set up either mode while the arena builds. Keep
 -- drafts local until deployment so Solo choices never cast public votes.
 local Storage = game:GetService("ReplicatedStorage")
+local ContentProvider = game:GetService("ContentProvider")
 local player = game:GetService("Players").LocalPlayer
 local Shared = Storage:WaitForChild("Shared")
 local Layout = require(Shared.Layout)
@@ -37,6 +38,8 @@ export type Actions = {
 	deploy: (string, Options) -> (),
 	settings: () -> (),
 	teamLink: string?,
+	onSolo: ((Draft) -> ())?,
+	teamLive: boolean?,
 }
 
 function HudStart.draft(map: string, vehicle: string, phone: boolean): Draft
@@ -53,6 +56,24 @@ end
 -- A 320 x 568 portrait leaves 486 points below the top bar and margins.
 -- Keep every row at least 44 points high even at that scale.
 local PORTRAIT_BUTTON = 68
+local PREVIEW_DRAW_LIMIT = 2
+
+local function fetching(uri: string?): boolean
+	return uri ~= nil and ContentProvider:GetAssetFetchStatus(uri) == Enum.AssetFetchStatus.Loading
+end
+
+local function previewLoading(parts: { Instance }): boolean
+	for _, part in parts do
+		if
+			part:IsA("MeshPart")
+			and (fetching(part.MeshContent.Uri) or fetching(part.TextureContent.Uri))
+		then
+			return true
+		end
+	end
+	return false
+end
+
 function HudStart.layout(size: Vector2): string
 	if size.Y > size.X then
 		return "portrait"
@@ -145,11 +166,36 @@ function HudStart.build(
 	local viewport = display:FindFirstChild("Turntable") :: ViewportFrame
 	local world = viewport:FindFirstChildOfClass("WorldModel") :: WorldModel
 	local fallback = Parts.tankPicture(display, 0, 0, display.Size.X.Offset, display.Size.Y.Offset)
+	-- A viewport can start its own draw requests after the model is complete.
+	-- Keep the existing roster picture until it can show the whole tank.
+	local pending: Model? = nil
+	local firstDraw = true
 	local function ready()
 		if not fallback.Parent then
 			return
 		end
-		fallback.Visible = not world:FindFirstChildOfClass("Model")
+		local copy = world:FindFirstChildOfClass("Model")
+		if not firstDraw then
+			fallback.Visible = not copy
+		elseif copy and pending ~= copy then
+			pending = copy
+			viewport.ImageTransparency = 1
+			task.spawn(function()
+				local deadline = os.clock() + PREVIEW_DRAW_LIMIT
+				local parts = copy:GetChildren()
+				task.wait()
+				repeat
+					task.wait()
+					if copy.Parent ~= world or not fallback.Parent then
+						return
+					end
+				until not previewLoading(parts) or os.clock() >= deadline
+				firstDraw = false
+				pending = nil
+				viewport.ImageTransparency = 0
+				fallback.Visible = false
+			end)
+		end
 		if fallback.Visible then
 			Parts.fillPreview(fallback, vehicle(), team)
 		end
@@ -260,6 +306,9 @@ function HudStart.build(
 	end)
 	local soloCard = Hangar.mode(root, true, x, y + cardH + gap, width, cardH, tall, function()
 		draft.solo = true
+		if actions.onSolo then
+			actions.onSolo(draft)
+		end
 		refresh()
 	end)
 	local half = (width - gap) / 2
@@ -396,7 +445,13 @@ function HudStart.build(
 	local label = launch:FindFirstChildOfClass("TextLabel") :: TextLabel
 	K.setTextSize(label, if tall then 30 else 36)
 	label.Position = UDim2.fromOffset(14, 0)
-	Art.icon(launch, "resume", V(width * 0.29, launchH / 2), 36, K.INK_1)
+	Art.icon(
+		launch,
+		"resume",
+		V(width * 0.29, launchH / 2 - (if actions.teamLive then 10 else 0)),
+		36,
+		K.INK_1
+	)
 	for _, edge in { 0, width - 50 } do
 		for i = 0, 2 do
 			K.line(
@@ -413,11 +468,13 @@ function HudStart.build(
 	local function updateStatus()
 		local building = not Storage:GetAttribute("WorldReady") and not draft.solo
 		label.Text = if draft.solo then "START SOLO" else "TO BATTLE!"
-		label.Size = UDim2.fromOffset(width, if building then launchH - 20 else launchH)
+		label.Size =
+			UDim2.fromOffset(width, if building or actions.teamLive then launchH - 20 else launchH)
 		local total = Storage:GetAttribute("BuildTotal")
 		local finished = Storage:GetAttribute("BuildFinished") or 0
-		status.Text = if Storage:GetAttribute("WorldReady") or draft.solo
-			then ""
+		status.Text = if actions.teamLive
+			then "Team play continues. Starting Solo leaves the match."
+			elseif Storage:GetAttribute("WorldReady") or draft.solo then ""
 			elseif total and finished < total then `Preparing arena · {finished} of {total}`
 			else "Preparing arena…"
 	end

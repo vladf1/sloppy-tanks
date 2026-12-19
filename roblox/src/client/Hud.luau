@@ -105,6 +105,9 @@ local lastLayout: string?
 local vote
 local expandedVote = false
 local draft: HudStart.Draft? = nil
+-- Team votes expire with their round. The player's private setup outlives
+-- the ballot, even after switching back to Team or a failed transfer.
+local publicSoloDraft: HudStart.Draft? = nil
 local battle: HudBattle.Battle
 local respawn: HudMenus.Respawn
 local report: HudReport.Report
@@ -243,11 +246,15 @@ local function openSolo(map: string)
 	if soloMenu then
 		return
 	end
-	local draftSolo = HudStart.draft(map, wanted or "Balanced", phone)
-	draftSolo.solo = true
 	local returning = solo ~= nil
+	local draftSolo = if not returning and publicSoloDraft
+		then publicSoloDraft
+		else HudStart.draft(map, wanted or "Balanced", phone)
+	draftSolo.solo = true
 	if solo then
 		draftSolo.options = table.clone(solo)
+	else
+		publicSoloDraft = draftSolo
 	end
 	local host = create("Frame", {
 		Name = "SoloHangar",
@@ -269,7 +276,8 @@ local function openSolo(map: string)
 		local owner = HudStart.build(host, layout == "portrait", Layout.order, draftSolo, 1, {
 			settings = openSettings,
 			deploy = deploy,
-			teamLink = if returning then "Join public server  ›" else "Back to vote  ›",
+			teamLink = if returning then "Join public server  ›" else "Back to Team  ›",
+			teamLive = not returning,
 		}, function()
 			if returning then
 				deploy("Balanced", nil)
@@ -551,10 +559,16 @@ local function updateRounds(match: Instance)
 	if phase ~= lastPhase or lastLayout ~= layout then
 		if phase ~= lastPhase then
 			celebrated = false
+			-- A slow client can skip straight from the opening hangar
+			-- to gameplay. Never discard a Solo setup with the Team vote.
+			if draft and draft.solo and rounds:FindFirstChild("QuickPlay") then
+				openSolo(draft.options.mapId)
+			end
 			draft = nil
 			if lastPhase ~= nil then
-				closeSoloMenu()
-				settings.close()
+				if not soloMenu then
+					settings.close()
+				end
 				battle.close()
 				garage.close()
 			end
@@ -627,6 +641,9 @@ local function updateRounds(match: Instance)
 					{
 						deploy = deploy,
 						settings = openSettings,
+						onSolo = function(selection)
+							publicSoloDraft = selection
+						end,
 						onTeam = function(id)
 							wanted = id
 						end,
@@ -863,6 +880,10 @@ function Hud.init()
 	battle = HudBattle.build(layer, {
 		pause = function(value)
 			command:FireServer({ kind = "pauseSolo", paused = value })
+		end,
+		openSolo = function()
+			battle.close()
+			openSolo(ReplicatedStorage.Match:GetAttribute("MapId") or Layout.order[1])
 		end,
 		endBattle = function()
 			if solo then

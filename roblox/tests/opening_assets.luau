@@ -6,8 +6,9 @@ local luau = require("@lune/luau")
 local Clock = require("../src/first/LoadingClock")
 
 return function(test, root)
-	local function launch(network, replay)
+	local function launch(network, replay, treeReady)
 		local frame, fetches, retries = 0, {}, 0
+		local wallChecks = 0
 		local staged, folder, cleanup = {}, nil, nil
 		local function part(mesh, texture, hidden)
 			return {
@@ -80,13 +81,24 @@ return function(test, root)
 				end
 			end,
 			GetAssetFetchStatus = function(_, id)
+				if id == "wall" then
+					wallChecks += 1
+				end
+				-- The cached preload succeeds at frame 2. A first draw can
+				-- request the same tree again after its placement.
+				if id == "tree" and treeReady and frame >= 3 and frame < treeReady then
+					return "loading"
+				end
 				if id == "turret" and frame >= 7 and frame < 10 then
 					return "loading"
 				end
 				if id == "flag" and frame >= 3 and frame < 8 then
 					return "loading"
 				end
-				if (id == "leaves" and frame < 7) or (id == "soil2" and frame < 11) then
+				if
+					(id == "leaves" and frame < 7)
+					or (id == "soil2" and frame >= 9 and frame < 11)
+				then
 					return "loading"
 				end
 				return "ok"
@@ -205,6 +217,9 @@ return function(test, root)
 		end
 		assert(assets.ready() and fetches.tree == 1)
 		assert(fetches.wall == 1 and fetches.ground == 1 and not fetches.debris)
+		if not network then
+			assert(wallChecks == 1, "a finished mesh should never be polled again")
+		end
 		assert(fetches.flag == 2)
 		assert(assets.previewReady(heavy) and fetches.hull == 1 and fetches.turret == 1)
 		if replay then
@@ -258,6 +273,10 @@ return function(test, root)
 
 	test("Play warms the field and a late tank without waiting for absent previews", function()
 		assert(launch() == 10, "wait for a late renderer request after preload")
+	end)
+	test("a late scenery fetch waits for its first draw up to the renderer deadline", function()
+		assert(launch(nil, false, 15) == 15, "a late tree fetch outlasted the tank")
+		assert(launch(nil, false, 50) == 25, "stop two seconds after the field was ready")
 	end)
 	test("Solo waits for the rebuilt field even after a previous download timed out", function()
 		launch(nil, true)

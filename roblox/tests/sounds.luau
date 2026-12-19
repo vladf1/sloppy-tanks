@@ -44,12 +44,39 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		local gain, pan = planner.plan(last, 10, "bounce", right * 20 * M, right)
 		assert(planner.cues.bounce.sample == muzzle and planner.cues.bounce.pitch > 1)
 		assert(gain == 0.07 and pan == 0.8)
-		assert(planner.plan(last, 10, "bounce", origin, right) == nil, "same-frame corner echo")
+		assert(
+			planner.plan(last, 10, "bounce", right * 20 * M, right) == nil,
+			"same-frame corner echo"
+		)
 		assert(planner.plan(last, 10, muzzle, origin, right) == nil)
 		assert(planner.plan(last, 10, "hit", origin, right))
 		assert(planner.plan(last, 10, "impact", origin, right))
 		assert(planner.plan(last, 35, "bounce", origin, right), "later bounce")
 		assert(planner.plan(last, 35, muzzle, origin, right), "bounce delayed the next shot")
+	end)
+
+	test("a distant blast, bounce or Spread volley cannot mute one at the tank", function()
+		for name, interval in { explosion = 70, bounce = 25, spreadHit = 30 } do
+			local last = {}
+			local function play(ms: number, metres: number)
+				return planner.plan(last, ms, name, right * metres * M, right)
+			end
+			local distant = play(0, 38)
+			assert(distant and not play(0, 20), name .. " repeated in the distance")
+			local close = play(0, 0)
+			assert(close and close > distant, name .. " lost to a distant effect")
+			assert(not play(0, 1) and not play(0, 38), name .. " exceeded the batch limit")
+			assert(not play(interval - 1, 0) and play(interval, 0), name .. " close interval")
+			assert(not play(interval, 38), name .. " echoed after a close effect")
+			assert(
+				play(2 * interval, 13) and play(2 * interval + 1, 12),
+				name .. " lost a close effect at the boundary"
+			)
+			assert(
+				not play(3 * interval, 38) and play(3 * interval + 1, 38),
+				name .. " far interval"
+			)
+		end
 	end)
 
 	test("Spread impacts share one thump without suppressing other weapons", function()

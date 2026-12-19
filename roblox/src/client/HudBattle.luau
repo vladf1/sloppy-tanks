@@ -96,6 +96,7 @@ export type Actions = {
 	pause: ((boolean) -> ())?,
 	-- END BATTLE: the solo report or the shared battle’s tank picker.
 	endBattle: () -> (),
+	openSolo: () -> (),
 	-- SETTINGS: opens Settings and calls `onClosed` when it closes.
 	settings: (onClosed: () -> ()) -> (),
 }
@@ -755,6 +756,7 @@ local function buildSheet(
 	phone: boolean,
 	resumeBattle: () -> (),
 	endBattle: () -> (),
+	openSolo: () -> (),
 	settings: () -> ()
 ): Sheet
 	local side = if phone then PHONE_PADDING else PADDING[1]
@@ -877,10 +879,16 @@ local function buildSheet(
 	end
 	y = factsTop + PANE_HEIGHT + (if phone then 16 else 20)
 
-	-- END BATTLE apart behind a hairline, then RESUME and SETTINGS.
+	-- Keep the live sheet's second row on portrait phones, sharing it
+	-- between Solo setup and Settings. The private pause keeps End Battle.
 	local buttonHeight = if phone then PHONE_BUTTON_HEIGHT else BUTTON_HEIGHT
-	local resumeLeft = side + END_WIDTH + END_BATTLE_MARGIN + ACTION_GAP
-	local secondaryWidth = if phone then width else (side + width - resumeLeft - ACTION_GAP) / 2.4
+	local soloWidth = if teamPhone then (width - ACTION_GAP) / 2 else END_WIDTH
+	local leftWidth = if solo or phone then END_WIDTH else END_WIDTH + ACTION_GAP + soloWidth
+	local resumeLeft = side + leftWidth + END_BATTLE_MARGIN + ACTION_GAP
+	local secondaryWidth = if teamPhone
+		then soloWidth
+		elseif phone then width
+		else (side + width - resumeLeft - ACTION_GAP) / 2.4
 	local resumeWidth = if phone then side + width - resumeLeft else secondaryWidth * 1.4
 	local endButton = Parts.secondaryButton(
 		content,
@@ -890,9 +898,21 @@ local function buildSheet(
 		solo,
 		if solo then "end" else "setup"
 	)
+	if not solo then
+		local setup = Parts.secondaryButton(
+			content,
+			if phone
+				then Vector2.new(side, y + buttonHeight + ACTION_GAP)
+				else Vector2.new(side + END_WIDTH + ACTION_GAP, y),
+			Vector2.new(soloWidth, buttonHeight),
+			"SOLO ASSAULT"
+		)
+		setup.Name = "SoloAssault"
+		setup.Activated:Connect(openSolo)
+	end
 	HudKit.rect(
 		content,
-		side + END_WIDTH + END_BATTLE_HAIRLINE,
+		side + leftWidth + END_BATTLE_HAIRLINE,
 		y + 8,
 		1,
 		buttonHeight - 16,
@@ -903,7 +923,7 @@ local function buildSheet(
 	local settingsButton = Parts.secondaryButton(
 		content,
 		if phone
-			then Vector2.new(side, y + buttonHeight + ACTION_GAP)
+			then Vector2.new(side + width - secondaryWidth, y + buttonHeight + ACTION_GAP)
 			else Vector2.new(resumeLeft + resumeWidth + ACTION_GAP, y),
 		Vector2.new(secondaryWidth, buttonHeight),
 		"SETTINGS",
@@ -916,8 +936,8 @@ local function buildSheet(
 		Vector2.new(resumeWidth, buttonHeight),
 		if solo then "RESUME" else "BACK TO BATTLE",
 		nil,
-		if teamPhone then 13 else nil,
-		if teamPhone then 0.5 else nil,
+		if not solo then 13 else nil,
+		if not solo then 0.5 else nil,
 		"resume"
 	)
 	local height = y + buttonHeight + bottom + (if phone then buttonHeight + ACTION_GAP else 0)
@@ -932,6 +952,7 @@ local function buildSheet(
 
 	resume.Name = if solo then "Resume" else "BackToBattle"
 	endButton.Name = if solo then "EndBattle" else "NextTank"
+	settingsButton.Name = "Settings"
 	close.Activated:Connect(resumeBattle)
 	resume.Activated:Connect(resumeBattle)
 	endButton.Activated:Connect(endBattle)
@@ -1069,7 +1090,7 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 			if current then
 				current.holder:Destroy()
 			end
-			current = buildSheet(frame, solo, phone, resume, endBattle, function()
+			current = buildSheet(frame, solo, phone, resume, endBattle, actions.openSolo, function()
 				-- Keep a solo run paused throughout Settings.
 				hide()
 				actions.settings(open)

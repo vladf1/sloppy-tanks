@@ -1,5 +1,5 @@
 --!strict
--- Deliver touch events to the real client between two input samples.
+-- Deliver touch and controller events to the real client between two input samples.
 -- Lune supplies the projection math. A scripted target simulates aim assist.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
@@ -19,7 +19,17 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		}
 	end
 	local function noop() end
+	local preferredChanged = signal()
 	local input = {
+		PreferredInput = enum.PreferredInput.Gamepad,
+		GetPropertyChangedSignal = function(_, name)
+			assert(name == "PreferredInput", "unexpected property subscription")
+			return preferredChanged
+		end,
+		GetMouseLocation = function()
+			return layout.size / 2 + v(110, 0)
+		end,
+		GamepadDisconnected = signal(),
 		InputBegan = signal(),
 		InputChanged = signal(),
 		InputEnded = signal(),
@@ -114,6 +124,47 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 			else enum.UserInputState.End
 		input.InputEnded.fire(finger)
 	end
+	local function pad(key: any, position: any?)
+		return { UserInputType = enum.UserInputType.Gamepad1, KeyCode = key, Position = position }
+	end
+	test("a controller keeps the spawn bearing until aimed, including after a respawn", function()
+		local trigger = pad(enum.KeyCode.ButtonR2)
+		input.InputBegan.fire(trigger, false)
+		local shot = read()
+		assert(shot.firing and shot.aim == nil, "invisible cursor steered the first shot")
+		input.InputChanged.fire(pad(enum.KeyCode.Thumbstick2, v(0, 1)))
+		assert(math.abs(read().aim - math.pi) < 0.001, "stick did not take over aiming")
+		controls.release()
+		local spawn = read()
+		assert(not spawn.firing and spawn.aim == nil, "respawn inherited trigger or aim")
+		input.PreferredInput = enum.PreferredInput.KeyboardAndMouse
+		preferredChanged.fire()
+		assert(math.abs(read().aim - math.pi / 2) < 0.001, "mouse aim did not return")
+		input.PreferredInput = enum.PreferredInput.Gamepad
+		preferredChanged.fire()
+		assert(read().aim == nil, "switching to the pad kept following the mouse")
+	end)
+	test("disconnect releases both sticks and R2 without releasing other controls", function()
+		seat.enabled = true
+		input.InputChanged.fire(pad(enum.KeyCode.Thumbstick1, v(0, 1)))
+		input.InputChanged.fire(pad(enum.KeyCode.Thumbstick2, v(1, 0)))
+		input.InputBegan.fire(pad(enum.KeyCode.ButtonR2), false)
+		local held = read()
+		local _, turn = controls.takeLook()
+		assert(held.move.Y == -1 and turn == 1 and held.firing, "expected drive, turn and fire")
+		local key = { UserInputType = enum.UserInputType.Keyboard, KeyCode = enum.KeyCode.A }
+		input.InputBegan.fire(key, false)
+		input.GamepadDisconnected.fire(enum.UserInputType.Gamepad1)
+		local released = read()
+		local _, still = controls.takeLook()
+		assert(released.move == v(-1, 0), "only the keyboard should keep driving")
+		assert(still == 0 and not released.firing, "kept turning or firing after disconnect")
+		assert(released.aim == nil, "kept aiming after disconnect")
+		controls.release()
+		seat.enabled = false
+		input.PreferredInput = enum.PreferredInput.Touch
+		preferredChanged.fire()
+	end)
 	test("an arena tap between heartbeats keeps its bearing for exactly one reading", function()
 		seat.enabled = false
 		controls.setLayout(layout)

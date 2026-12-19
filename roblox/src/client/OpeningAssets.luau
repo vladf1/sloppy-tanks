@@ -36,7 +36,8 @@ local function newLaunch(arena: Instance?)
 		justStaged = false,
 		queued = 0,
 		pending = 0,
-		requested = {} :: { [string]: boolean },
+		-- A map change can replace a launch while its vehicles are warming.
+		requested = table.clone(stagedAssets),
 		failed = 0,
 		downloaded = {} :: { [string]: boolean },
 		downloads = 0,
@@ -54,6 +55,7 @@ end
 
 -- The same geometry can carry different textures. Deduplicate the pair.
 local function visibleParts(
+	run: Launch,
 	parent: Instance,
 	previous: { [string]: boolean }?
 ): ({ MeshPart }, number)
@@ -68,6 +70,12 @@ local function visibleParts(
 				local key = (mesh or "") .. "|" .. (texture or "")
 				if not seen[key] then
 					seen[key] = true
+					if mesh then
+						run.requested[mesh] = true
+					end
+					if texture then
+						run.requested[texture] = true
+					end
 					table.insert(parts, part)
 				end
 			end
@@ -77,6 +85,9 @@ local function visibleParts(
 end
 
 local function preload(run: Launch, parent: Instance, parts: { MeshPart })
+	if #parts > 0 then
+		run.justStaged = true
+	end
 	run.queued += #parts
 	run.pending += 1
 	task.spawn(function()
@@ -102,21 +113,6 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 			run.failed += 1
 			warn("OpeningAssets: could not preload " .. parent.Name)
 		end
-		-- Check each batch when its preload finishes. The renderer can ask
-		-- again later for an asset already fetched for the first draw.
-		if run.active then
-			for _, part in parts do
-				for _, uri in { part.MeshContent.Uri, part.TextureContent.Uri } do
-					if
-						uri
-						and ContentProvider:GetAssetFetchStatus(uri)
-							== Enum.AssetFetchStatus.Loading
-					then
-						run.requested[uri] = true
-					end
-				end
-			end
-		end
 		if previews[parent] ~= nil then
 			previews[parent] = true
 		end
@@ -128,7 +124,7 @@ end
 local function preloadVehicle(run: Launch, source: Instance)
 	-- Preview readiness is per model. Each team's copy must wait for shared
 	-- tracks and turret pieces even if another preview requested them first.
-	local parts = visibleParts(source)
+	local parts = visibleParts(run, source)
 	if not spawned and #parts > 0 then
 		local folder = staged or Instance.new("Folder")
 		if not staged then
@@ -143,11 +139,9 @@ local function preloadVehicle(run: Launch, source: Instance)
 				continue
 			end
 			stagedPairs[key] = true
-			run.justStaged = true
 			for _, uri in { mesh, texture } do
 				if uri then
 					stagedAssets[uri] = true
-					run.requested[uri] = true
 				end
 			end
 			local copy = part:Clone()
@@ -249,7 +243,7 @@ local function prepare(run: Launch)
 				-- WorldReady can both arrive before the expected count.
 				if not field and os.clock() >= checkAt then
 					checkAt = os.clock() + REPLICATION_RETRY
-					local parts, count = visibleParts(current, arenaParts)
+					local parts, count = visibleParts(run, current, arenaParts)
 					if #parts > 0 then
 						preload(run, current, parts)
 					end
@@ -260,7 +254,7 @@ local function prepare(run: Launch)
 					trees = true
 					local source = storage:FindFirstChild("SceneryClones")
 					if version ~= 0 and source then
-						preload(run, source, visibleParts(source))
+						preload(run, source, visibleParts(run, source))
 					end
 				end
 			end
@@ -278,22 +272,15 @@ local function prepare(run: Launch)
 				task.wait()
 			end
 		end
-		-- A cached request can complete while the renderer is still
-		-- fetching a mesh for its first draw. Only follow in-flight work.
+		-- A renderer fetch can start after a cached preload completes.
+		-- Check each URI when the field is ready, then only poll in-flight work.
 		local drawDeadline: number? = nil
 		while run.active and os.clock() - began < OPENING_LIMIT do
 			if run.justStaged then
-				-- Even a cached preview needs a render opportunity after parenting.
+				-- Give the last replicated parts a chance to draw.
 				run.justStaged = false
 			elseif run.pending == 0 then
-				if not drawDeadline then
-					drawDeadline = os.clock() + DRAW_FETCH_LIMIT
-					-- A renderer request can start after the content callback, or
-					-- during an earlier launch that this map selection replaced.
-					for uri in stagedAssets do
-						run.requested[uri] = true
-					end
-				end
+				drawDeadline = drawDeadline or os.clock() + DRAW_FETCH_LIMIT
 				if os.clock() >= drawDeadline then
 					break
 				end

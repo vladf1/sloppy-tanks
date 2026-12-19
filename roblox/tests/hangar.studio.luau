@@ -62,6 +62,15 @@ local ok, result = pcall(function()
 		show(id, "Ace", "Ember", "Aurora", "Flag")
 		task.wait()
 		local view = root.Display.Turntable
+		local deadline = os.clock() + 3
+		while view.ImageTransparency == 1 and os.clock() < deadline do
+			assert(root.Display.TankPicture.Visible, "empty turntable during first draw")
+			task.wait()
+		end
+		assert(
+			view.ImageTransparency == 0 and not root.Display.TankPicture.Visible,
+			"missing 3D preview"
+		)
 		local forward = view.WorldModel[id .. "1"]:GetPivot().LookVector
 		assert(forward.X < -0.5 and forward.Z > 0.3, "hangar needs a front three-quarter view")
 		local preview = garage.Turntable.WorldModel[id .. "1"]

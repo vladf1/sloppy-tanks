@@ -18,6 +18,7 @@ local picker = menus.garage(view, function(id)
 end)
 local sheet = battle.build(view, {
 	endBattle = function() end,
+	openSolo = function() end,
 	settings = function() end,
 	pause = function(value)
 		paused = value
@@ -102,11 +103,32 @@ local ok, reason = pcall(function()
 		resize(size)
 		local root = sheet.frame
 		inBounds(root, size)
-		assert(
-			not paused
-				and root:FindFirstChild("BackToBattle", true)
-				and root:FindFirstChild("NextTank", true)
-		)
+		local setup = assert(root:FindFirstChild("SoloAssault", true), "no Solo access mid-round")
+		local back = assert(root:FindFirstChild("BackToBattle", true))
+		local tank = assert(root:FindFirstChild("NextTank", true))
+		local settings = assert(root:FindFirstChild("Settings", true))
+		assert(not paused and setup.Visible and setup.Interactable)
+		for _, button in { tank, setup, back, settings } do
+			local left = button.AbsolutePosition.X
+			local right = left + button.AbsoluteSize.X
+			for _, glyph in button.Parent:GetDescendants() do
+				if glyph:IsA("TextLabel") then
+					assert(
+						glyph.AbsolutePosition.X >= left - 1
+							and glyph.AbsolutePosition.X + glyph.AbsoluteSize.X <= right + 1,
+						"clipped " .. button.Name
+					)
+				end
+			end
+		end
+		if size.Y > size.X then
+			assert(setup.AbsolutePosition.Y >= tank.AbsolutePosition.Y + tank.AbsoluteSize.Y)
+			assert(settings.AbsolutePosition.X >= setup.AbsolutePosition.X + setup.AbsoluteSize.X)
+		else
+			assert(setup.AbsolutePosition.X >= tank.AbsolutePosition.X + tank.AbsoluteSize.X)
+			assert(back.AbsolutePosition.X >= setup.AbsolutePosition.X + setup.AbsoluteSize.X)
+			assert(settings.AbsolutePosition.X >= back.AbsolutePosition.X + back.AbsoluteSize.X)
+		end
 		assert((root.Size.X.Offset == 420) == (size.Y > size.X), "battle menu did not rotate")
 		for _, node in root:GetDescendants() do
 			if node:IsA("TextButton") then

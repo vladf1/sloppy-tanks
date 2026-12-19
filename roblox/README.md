@@ -79,7 +79,10 @@ Join a running game and you take a bot's seat in a Bruiser. Pick a
 different tank on the respawn card, with T or through **Next Tank** in the battle
 menu. Tap a tank, then **Queue** to use it on your next life. The live clock
 keeps ticking through these menus. Choose **Back to Battle** to return to the
-field. Only Solo Assault has a pause button and **Resume**.
+field. To switch modes mid-round, open **Solo Assault** in the battle menu.
+Your Team Battle continues while you choose a tank and map. **Start Solo**
+leaves that match. The setup stays open if voting ends while you choose.
+Only Solo Assault has a pause button and **Resume**.
 
 In your first Team Battle, follow the prompts to drive, fire and get your first
 knockout. If you get stuck, the prompt changes to a more specific tip. Until

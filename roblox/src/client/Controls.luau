@@ -51,6 +51,7 @@ Controls.touchMode = "auto"
 local GAMEPAD_DEADZONE = 0.2
 
 local buttons = PlayerInput.new()
+local gamepadPreferred = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
 local gamepadAim: Vector2? = nil
 local gamepadMove = Vector2.zero
 local stickTouch: InputObject? = nil
@@ -109,13 +110,27 @@ function Controls.setLayout(nextLayout: TouchInput.Layout?)
 	end
 end
 
-function Controls.release()
-	buttons = PlayerInput.new()
+local function clearGamepad()
 	gamepadMove = Vector2.zero
 	gamepadAim = nil
-	clearTouch()
 	gamepadTurn = 0
 end
+
+function Controls.release()
+	buttons = PlayerInput.new()
+	clearGamepad()
+	clearTouch()
+end
+
+UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(function()
+	gamepadPreferred = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
+end)
+
+-- A controller can disappear without a final stick or trigger release.
+UserInputService.GamepadDisconnected:Connect(function()
+	clearGamepad()
+	PlayerInput.fire(buttons, "gamepad", false)
+end)
 
 -- Stop the default character controls and camera from claiming these keys.
 local function sink(_action: string, state: Enum.UserInputState, input: InputObject)
@@ -380,7 +395,8 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		end
 		if gamepadAim then
 			aim = math.atan2(gamepadAim.X, gamepadAim.Y)
-		elseif hull and not FirstPerson.enabled then
+		elseif hull and not FirstPerson.enabled and not gamepadPreferred then
+			-- The gamepad has no visible cursor. Keep the spawn bearing until aimed.
 			local ground = groundPoint(camera, UserInputService:GetMouseLocation())
 			if ground then
 				local offset = ground - hull.Position

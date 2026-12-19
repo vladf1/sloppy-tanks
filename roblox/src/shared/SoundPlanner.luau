@@ -18,6 +18,15 @@ local STEREO_DISTANCE = 25 * M
 local CLOSE_IMPACT = 12 * M
 local IMPACT_INTERVAL_MS = 25
 
+-- A faint blast can arrive in the same batch as the listener's own tank death.
+-- A close effect checks its own clock and restarts both, so only a far-then-close
+-- pair can play within one interval.
+local CLOSE_CLOCK: { [string]: string } = {
+	explosion = "closeExplosion",
+	bounce = "closeBounce",
+	spreadHit = "closeSpreadHit",
+}
+
 -- All variants in a family share its interval, in milliseconds on the frame clock.
 local INTERVAL_MS: { [string]: number } = {
 	hit = 80,
@@ -129,8 +138,13 @@ function SoundPlanner.plan(
 		end
 	end
 	if interval then
-		if not ownShot and last[kind] and nowMs - last[kind] < interval then
+		local close = if distance <= CLOSE_IMPACT then CLOSE_CLOCK[kind] else nil
+		local previous = last[close or kind]
+		if not ownShot and previous and nowMs - previous < interval then
 			return nil, 0
+		end
+		if close then
+			last[close] = nowMs
 		end
 		last[kind] = nowMs
 	end
