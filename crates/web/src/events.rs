@@ -188,10 +188,22 @@ mod tests {
             damage_angle: Some(-0.75),
             feedback: EventFeedback::default(),
         }];
+        // A burnout contributes the hit tick alone. The lethal rocket
+        // supplies the spatial explosion at its own point of impact.
+        events.push(PendingEvent {
+            event: SimEvent::at(SimEventType::Explosion, 1.25, -2.5),
+            player_hit: false,
+            own: false,
+            damage_angle: None,
+            feedback: EventFeedback::default(),
+        });
         let capacity = events.capacity();
         let value = drain(&mut events, (0.0, 0.0), (1.0, 0.0));
         // JSON objects are compared by parsed data; their key order is not a page API.
-        assert_eq!(value["events"], json!([expected]));
+        assert_eq!(
+            value["events"],
+            json!([expected, {"type": "explosion", "own": false, "damageAngle": null}])
+        );
         // The viewer's centred hit tick, then the blast 2.8 m away, a little to the right.
         let sounds = value["sounds"].as_array().unwrap();
         assert_eq!(sounds.len(), 2);

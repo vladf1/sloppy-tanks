@@ -8,7 +8,7 @@
 //! shell is playing sound yet.
 
 use serde::{Serialize, Serializer};
-use sloppy_core::sim::{CoverKind, SimEventType, Vec2, Weapon};
+use sloppy_core::sim::{CoverKind, DeathStyle, SimEventType, Vec2, Weapon};
 
 use crate::events::PendingEvent;
 
@@ -214,6 +214,9 @@ impl SoundPlanner {
                 SHOT_GAIN,
                 Some((&mut self.shot, BOT_SHOT_INTERVAL_MS)),
             ),
+            // A burnout stays inside the hull. A mine or rocket that killed
+            // the tank has its own explosion, with its own position.
+            SimEventType::Death if event.death_style == Some(DeathStyle::Burnout) => return,
             SimEventType::Explosion | SimEventType::Death => (
                 Sound::Explosion,
                 EXPLOSION_GAIN,
@@ -605,6 +608,23 @@ mod tests {
             plan_at(&mut SoundPlanner::default(), 1.0, &[own, bot]),
             [Sound::ShotRocket]
         );
+    }
+
+    #[test]
+    fn a_burnout_keeps_the_hit_tick_and_leaves_the_blast_to_the_explosive() {
+        let mut burnout = event(SimEventType::Death, 0.0, 0.0);
+        burnout.event.death_style = Some(DeathStyle::Burnout);
+        assert_eq!(only(&burnout), None);
+        let blast = event(SimEventType::Explosion, 3.0, 0.0);
+        assert_eq!(
+            SoundPlanner::default().plan(&[blast.clone(), burnout.clone()], ORIGIN, RIGHT),
+            [only(&blast).unwrap()]
+        );
+
+        burnout.player_hit = true;
+        let mut planner = SoundPlanner::default();
+        assert_eq!(plan_at(&mut planner, 0.0, &[burnout]), [Sound::Hit]);
+        assert_eq!(plan_at(&mut planner, 1.0, &[blast]), [Sound::Explosion]);
     }
 
     #[test]
