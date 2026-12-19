@@ -88,8 +88,11 @@ local function borrow(sample: Voice, personal: boolean): Voice?
 	end
 	for _, spare in overlaps do
 		if not spare.sound.Playing then
-			spare.sound.Name = sample.sound.Name
-			spare.sound.SoundId = sample.sound.SoundId
+			-- Overlapping bursts often reuse the same clip on the same voice.
+			if spare.sound.SoundId ~= sample.sound.SoundId then
+				spare.sound.Name = sample.sound.Name
+				spare.sound.SoundId = sample.sound.SoundId
+			end
 			return spare
 		end
 	end

@@ -1,5 +1,5 @@
 --!strict
--- Matched to crates/web/src/sounds.rs with the same frame times and distances.
+-- Reference timings from crates/web/src/sounds.rs plus Roblox volley and menu cues.
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local Vector3 = require("@lune/roblox").Vector3
 	local planner = shared("SoundPlanner")
@@ -44,9 +44,11 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		local gain, pan = planner.plan(last, 10, "bounce", right * 20 * M, right)
 		assert(planner.cues.bounce.sample == muzzle and planner.cues.bounce.pitch > 1)
 		assert(gain == 0.07 and pan == 0.8)
+		assert(planner.plan(last, 10, "bounce", origin, right) == nil, "same-frame corner echo")
 		assert(planner.plan(last, 10, muzzle, origin, right) == nil)
 		assert(planner.plan(last, 10, "hit", origin, right))
 		assert(planner.plan(last, 10, "impact", origin, right))
+		assert(planner.plan(last, 35, "bounce", origin, right), "later bounce")
 		assert(planner.plan(last, 35, muzzle, origin, right), "bounce delayed the next shot")
 	end)
 
@@ -73,6 +75,35 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(planner.plan(last, 100, "deploy", origin, right) == nil, "double tap")
 		assert(planner.plan(last, 100, "promotion", origin, right))
 		assert(planner.cues.victory.pitch == 2 * planner.cues.victoryBass.pitch)
+	end)
+
+	test(
+		"a burst on either flank leaves room for both near impacts and personal feedback",
+		function()
+			local last = {}
+			local function impact(ms: number, x: number)
+				return planner.plan(last, ms, "impact", right * x * M, right)
+			end
+			for _, x in { -20, 20 } do
+				local gain, pan = impact(0, x)
+				assert(gain == 0.09 and pan == x / 25)
+				assert(impact(0, x) == nil)
+			end
+			assert(impact(1, 1) and impact(2, 2))
+			assert(impact(25, 3) == nil)
+			assert(planner.plan(last, 25, "hit", origin, right))
+			assert(planner.plan(last, 25, "shot", origin, right, true))
+			assert(impact(25, -20) and impact(25, 20))
+			assert(impact(26, 1) and impact(27, 2), "each lane recovers independently")
+		end
+	)
+
+	test("a special knockout and the rank it earns share one chime", function()
+		local last = {}
+		assert(planner.plan(last, 0, "promotion", origin, right))
+		assert(planner.plan(last, 16, "promotion", origin, right) == nil)
+		assert(planner.plan(last, 16, "victory", origin, right), "round win still plays")
+		assert(planner.plan(last, 100, "promotion", origin, right))
 	end)
 
 	test("hit, laser, blast and cover have independent limits while impacts stack", function()

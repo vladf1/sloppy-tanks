@@ -34,6 +34,7 @@ type Plume = {
 	flame: Beam,
 	tip: Attachment,
 	spacing: number,
+	rate: number?,
 	scale: number,
 	phase: number,
 }
@@ -243,6 +244,7 @@ local FLAME_COLOR = ColorSequence.new({
 	ColorSequenceKeypoint.new(1, Color3.fromHex("c0280a")),
 })
 local SMOKE_LIFE = NumberRange.new(0.8, 1.5)
+local exhaustDensity: number
 
 local function missilePlume(part: BasePart, weapon: string, phase: number, scale: number): Plume
 	local root = Instance.new("Attachment")
@@ -296,7 +298,13 @@ local function animatePlume(plume: Plume, age: number, speed: number)
 	plume.tip.Position = plume.flame.Attachment0.Position
 		+ Vector3.new(0, 0, 1.05 * flicker * plume.scale)
 	plume.flame.Width0 = 0.42 * plume.scale * pulse
-	plume.smoke.Rate = speed / plume.spacing
+	-- Thin only the lingering smoke. The motor stays visible at every tier.
+	-- Once a rocket reaches top speed, avoid rewriting Rate every frame.
+	local rate = speed / plume.spacing * exhaustDensity
+	if rate ~= plume.rate then
+		plume.rate = rate
+		plume.smoke.Rate = rate
+	end
 end
 
 local function flightPart(
@@ -1070,6 +1078,10 @@ function Effects.init()
 	WreckFires.init(folder)
 	Blasts.init(folder)
 	Tracks.init(folder)
+	exhaustDensity = PerfTier.current().particles
+	PerfTier.onChange(function(budget)
+		exhaustDensity = budget.particles
+	end)
 	local paused = false
 
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
