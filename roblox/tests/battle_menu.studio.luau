@@ -36,6 +36,19 @@ local function inBounds(frame, size)
 		"out of bounds " .. frame.Name .. " at " .. tostring(size)
 	)
 end
+local function checkTargets(root, size)
+	for _, node in root:GetDescendants() do
+		if node:IsA("TextButton") then
+			inBounds(node, size)
+			if math.min(size.X, size.Y) < 600 then
+				assert(
+					math.min(node.AbsoluteSize.X, node.AbsoluteSize.Y) >= 43.5,
+					`small {node.Name} at {size} ({node.AbsoluteSize})`
+				)
+			end
+		end
+	end
+end
 local sizes = {
 	Vector2.new(390, 844),
 	Vector2.new(844, 390),
@@ -98,6 +111,7 @@ local ok, reason = pcall(function()
 	picker.close()
 	task.wait()
 	assert(not chosen and not view.Garage:FindFirstChild("DailyGoals"))
+	table.insert(sizes, Vector2.new(568, 320))
 	sheet.open()
 	for _, size in sizes do
 		resize(size)
@@ -130,10 +144,8 @@ local ok, reason = pcall(function()
 			assert(settings.AbsolutePosition.X >= back.AbsolutePosition.X + back.AbsoluteSize.X)
 		end
 		assert((root.Size.X.Offset == 420) == (size.Y > size.X), "battle menu did not rotate")
+		checkTargets(root, size)
 		for _, node in root:GetDescendants() do
-			if node:IsA("TextButton") then
-				inBounds(node, size)
-			end
 			if node:IsA("TextLabel") and node.Text == "BATTLE LIVE" then
 				assert(node.TextFits, "battle heading clipped")
 			end

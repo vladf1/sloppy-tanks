@@ -25,7 +25,20 @@ local AimLine = {}
 -- clear of roofs. Separate ink from outline to avoid coplanar flicker.
 AimLine.DEPTH = 0.25
 local THICKNESS = 0.005
-local pool: { BoxHandleAdornment } = {}
+local INK_LIFT = Vector3.yAxis * (THICKNESS * 1.1)
+local LEFT_TURN = CFrame.Angles(0, 0.56, 0)
+local RIGHT_TURN = CFrame.Angles(0, -0.56, 0)
+
+type Mark = {
+	outline: BoxHandleAdornment,
+	ink: BoxHandleAdornment,
+	width: number,
+	depth: number,
+	unit: number,
+	tint: Color3?,
+	opacity: number,
+}
+local pool: { Mark } = {}
 local used = 0
 local bracketed: Model? = nil
 local closed = 0
@@ -34,29 +47,46 @@ local anchor: BasePart
 local unit = M
 local tint = PALE
 
+local function newBox(): BoxHandleAdornment
+	local box = Instance.new("BoxHandleAdornment")
+	box.Adornee = anchor
+	box.AdornCullingMode = Enum.AdornCullingMode.Never
+	box.Parent = anchor
+	return box
+end
+
 local function mark(pose: CFrame, width: number, depth: number, opacity: number)
-	for layer = 1, 2 do
-		used += 1
-		local box = pool[used]
-		if not box then
-			box = Instance.new("BoxHandleAdornment")
-			box.Adornee = anchor
-			box.AdornCullingMode = Enum.AdornCullingMode.Never
-			box.Parent = anchor
-			pool[used] = box
-		end
-		local edge = if layer == 1 then 2 * AIM_OUTLINE else 0
-		box.Color3 = if layer == 1 then OUTLINE else tint
-		box.CFrame = pose.Rotation
-			+ pose.Position * AimLine.DEPTH
-			+ Vector3.yAxis * ((layer - 1) * THICKNESS * 1.1)
-		box.Size = Vector3.new(
-			(width + edge) * unit * AimLine.DEPTH,
+	used += 1
+	local slot = pool[used]
+	if not slot then
+		slot = { outline = newBox(), ink = newBox(), width = 0, depth = 0, unit = 0, opacity = -1 }
+		slot.outline.Color3 = OUTLINE
+		pool[used] = slot
+	end
+	local outline, ink = slot.outline, slot.ink
+	local at = pose.Rotation + pose.Position * AimLine.DEPTH
+	outline.CFrame = at
+	ink.CFrame = at + INK_LIFT
+	-- A marching chevron usually changes only its pose. A shorter path can
+	-- reuse the same pair for a bounce, a stop or a target corner.
+	if slot.width ~= width or slot.depth ~= depth or slot.unit ~= unit then
+		slot.width, slot.depth, slot.unit = width, depth, unit
+		outline.Size = Vector3.new(
+			(width + 2 * AIM_OUTLINE) * unit * AimLine.DEPTH,
 			THICKNESS,
-			(depth + edge) * unit * AimLine.DEPTH
+			(depth + 2 * AIM_OUTLINE) * unit * AimLine.DEPTH
 		)
-		box.Transparency = 1 - opacity
-		box.Visible = true
+		ink.Size =
+			Vector3.new(width * unit * AimLine.DEPTH, THICKNESS, depth * unit * AimLine.DEPTH)
+	end
+	if slot.tint ~= tint then
+		slot.tint = tint
+		ink.Color3 = tint
+	end
+	if slot.opacity ~= opacity then
+		slot.opacity = opacity
+		outline.Transparency = 1 - opacity
+		ink.Transparency = 1 - opacity
 	end
 end
 
@@ -105,6 +135,8 @@ local function draw(path: TouchAim.Path, charge: number, dt: number)
 		return lit * tail * smooth(at / (MUZZLE_FADE * unit))
 	end
 	march = (march + dt * MARCH_SPEED / SPACING) % 1
+	local left = CFrame.new(-0.18 * unit, 0, 0)
+	local right = CFrame.new(0.18 * unit, 0, 0)
 	local at = march * spacing
 	local start = 0
 	for index, leg in path.legs do
@@ -118,16 +150,8 @@ local function draw(path: TouchAim.Path, charge: number, dt: number)
 			then
 				local center = origin * CFrame.new(0, 0, at - start)
 				local ink = opacity(at)
-				for side = -1, 1, 2 do
-					mark(
-						center
-							* CFrame.new(side * 0.18 * unit, 0, 0)
-							* CFrame.Angles(0, -side * 0.56, 0),
-						0.22,
-						0.69,
-						ink
-					)
-				end
+				mark(center * left * LEFT_TURN, 0.22, 0.69, ink)
+				mark(center * right * RIGHT_TURN, 0.22, 0.69, ink)
 			end
 			at += spacing
 		end
@@ -170,8 +194,13 @@ function AimLine.update(
 	else
 		bracketed = nil
 	end
+	for i = previous + 1, used do
+		pool[i].outline.Visible = true
+		pool[i].ink.Visible = true
+	end
 	for i = used + 1, previous do
-		pool[i].Visible = false
+		pool[i].outline.Visible = false
+		pool[i].ink.Visible = false
 	end
 end
 

@@ -6,8 +6,9 @@
 -- END BATTLE, RESUME and SETTINGS.
 --
 -- Shared battles keep running under BATTLE LIVE. A private Solo Assault waits while
--- PAUSED, including visits to Settings, and END BATTLE takes it to the report.
+-- PAUSED, including visits to Settings and the confirmation before ending early.
 
+local GuiService = game:GetService("GuiService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
@@ -35,7 +36,10 @@ local WIDTH = 780
 local PHONE_WIDTH = 420
 local PHONE_PADDING = 22
 local PHONE_MARGIN = 8
-local PHONE_BUTTON_HEIGHT = 52
+local PHONE_BUTTON_HEIGHT = 64
+local SHORT_BUTTON_HEIGHT = 100
+local SHORT_HEIGHT = 440
+local TALL_HEIGHT = 660
 local TALLY_HEIGHT = 72
 local PADDING = { 42, 34, 36 }
 local EYEBROW_LINE = 22
@@ -627,14 +631,15 @@ local function tabs(
 	parent: Instance,
 	origin: Vector2,
 	width: number,
+	height: number,
 	labels: { string },
 	onPick: (number) -> ()
 ): (number) -> ()
-	HudKit.rect(parent, origin.X, origin.Y + TAB_HEIGHT, width, 1, hex(0x9fd0ff), 0.14)
+	HudKit.rect(parent, origin.X, origin.Y + height, width, 1, hex(0x9fd0ff), 0.14)
 	local row = create("Frame", {
 		BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(origin.X, origin.Y),
-		Size = UDim2.fromOffset(width, TAB_HEIGHT),
+		Size = UDim2.fromOffset(width, height),
 		Parent = parent,
 	}, {
 		create("UIListLayout", {
@@ -665,13 +670,13 @@ local function tabs(
 			BackgroundTransparency = 1,
 			LayoutOrder = index,
 			-- About its width until the measure (which yields) comes back.
-			Size = UDim2.fromOffset(#text * 13.5 * 0.62 + spacing, TAB_HEIGHT),
+			Size = UDim2.fromOffset(#text * 13.5 * 0.62 + spacing, height),
 			Text = "",
 			Parent = row,
 		})
 		task.spawn(function()
 			local measured = Parts.textWidth(text, HudKit.BOLD, 13.5)
-			tab.Size = UDim2.fromOffset(measured + spacing, TAB_HEIGHT)
+			tab.Size = UDim2.fromOffset(math.max(height, measured + spacing), height)
 		end)
 		-- White under the gradient, which carries the colour: a UIGradient multiplies
 		-- the frame's own colour, so gold under gold would draw gold squared.
@@ -759,22 +764,79 @@ type Sheet = {
 	holder: Frame,
 	solo: boolean,
 	phone: boolean,
+	buttonHeight: number,
 	refresh: (Instance) -> (),
 	showControls: () -> (),
 }
+
+-- Replace the sheet so a second tap in the same spot cannot end the run.
+-- Resume stays the default when switching to a controller here, too.
+local function endPrompt(frame: Frame, resume: () -> (), confirm: () -> ()): Frame
+	local size = Vector2.new(PHONE_WIDTH, 224)
+	frame.Size = UDim2.fromOffset(size.X, size.Y)
+	local panel = create("Frame", {
+		Name = "EndPrompt",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		Parent = frame,
+	})
+	HudKit.plate(panel, UDim2.new(), size, 14, nil)
+	local width = size.X - 2 * PHONE_PADDING
+	HudKit.shadowed({
+		Position = UDim2.fromOffset(PHONE_PADDING, 18),
+		Size = UDim2.fromOffset(width, 46),
+		FontFace = HudKit.DISPLAY,
+		TextSize = 34,
+		TextColor3 = HudKit.WHITE,
+		Text = "END SOLO EARLY?",
+		Parent = panel,
+	})
+	HudKit.label({
+		Name = "Forfeit",
+		Position = UDim2.fromOffset(PHONE_PADDING, 66),
+		Size = UDim2.fromOffset(width, 56),
+		TextSize = 17,
+		Text = "This run won’t count toward round points,\ndaily goals or personal bests.",
+		Parent = panel,
+	})
+	local button = Vector2.new((width - ACTION_GAP) / 2, PHONE_BUTTON_HEIGHT)
+	local y = size.Y - PHONE_PADDING - button.Y
+	local keep = Parts.primaryButton(panel, Vector2.new(PHONE_PADDING, y), button, "RESUME")
+	local stop = Parts.secondaryButton(
+		panel,
+		Vector2.new(PHONE_PADDING + button.X + ACTION_GAP, y),
+		button,
+		"END RUN",
+		true
+	)
+	keep.Name = "Resume"
+	stop.Name = "ConfirmEnd"
+	keep.Activated:Connect(resume)
+	stop.Activated:Connect(confirm)
+	if
+		UserInputService.PreferredInput == Enum.PreferredInput.Gamepad and not GuiService.MenuIsOpen
+	then
+		GuiService.SelectedObject = keep
+	end
+	return panel
+end
 
 local function buildSheet(
 	frame: Frame,
 	solo: boolean,
 	phone: boolean,
+	buttonHeight: number,
 	resumeBattle: () -> (),
 	endBattle: () -> (),
 	openSolo: () -> (),
 	settings: () -> ()
 ): Sheet
 	local side = if phone then PHONE_PADDING else PADDING[1]
-	local top = if phone then PHONE_PADDING else PADDING[2]
-	local bottom = if phone then PHONE_PADDING else PADDING[3]
+	local compact = buttonHeight > BUTTON_HEIGHT
+	local top = if phone then PHONE_PADDING elseif compact then 16 else PADDING[2]
+	local bottom = if phone then PHONE_PADDING elseif compact then 16 else PADDING[3]
+	local tabHeight = if compact then buttonHeight else TAB_HEIGHT
+	local closeSize = if compact then buttonHeight else CLOSE_SIZE
 	local teamPhone = phone and not solo
 	local hasTabs = not phone or teamPhone
 	local outerWidth = if phone then PHONE_WIDTH else WIDTH
@@ -805,8 +867,10 @@ local function buildSheet(
 		Text = if solo then "PAUSED" else "BATTLE LIVE",
 		Parent = content,
 	})
-	local platesAt =
-		Vector2.new(side + width, titleTop + (if teamPhone then TITLE_LINE + 36 else 26))
+	local platesAt = Vector2.new(
+		side + width - (if compact and not phone then closeSize else 0),
+		titleTop + (if teamPhone then TITLE_LINE + 36 else 26)
+	)
 	local plates: Frame? = nil
 	local platesKey = ""
 	y = titleTop + TITLE_LINE + (if teamPhone then PLATE_HEIGHT + 6 else 0)
@@ -843,7 +907,7 @@ local function buildSheet(
 	y += if phone and solo then 30 else 30 + 18
 
 	-- BATTLE and CONTROLS over panes of one height, so switching never moves the buttons.
-	local paneTop = if hasTabs then y + TAB_HEIGHT + 14 else y
+	local paneTop = if hasTabs then y + tabHeight + 14 else y
 	local battlePane = create(
 		"Frame",
 		{ BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = content }
@@ -884,6 +948,7 @@ local function buildSheet(
 			content,
 			Vector2.new(side, y),
 			width,
+			tabHeight,
 			{ "BATTLE", "CONTROLS" },
 			function(index: number)
 				battlePane.Visible = index == 1
@@ -897,7 +962,6 @@ local function buildSheet(
 
 	-- Keep the live sheet's second row on portrait phones, sharing it
 	-- between Solo setup and Settings. The private pause keeps End Battle.
-	local buttonHeight = if phone then PHONE_BUTTON_HEIGHT else BUTTON_HEIGHT
 	local soloWidth = if teamPhone then (width - ACTION_GAP) / 2 else END_WIDTH
 	local leftWidth = if solo or phone then END_WIDTH else END_WIDTH + ACTION_GAP + soloWidth
 	local resumeLeft = side + leftWidth + END_BATTLE_MARGIN + ACTION_GAP
@@ -962,8 +1026,8 @@ local function buildSheet(
 	HudKit.adopt(content, holder)
 	local close = Parts.closeButton(
 		content,
-		Vector2.new(outerWidth - CLOSE_INSET - CLOSE_SIZE, CLOSE_INSET),
-		CLOSE_SIZE
+		Vector2.new(outerWidth - CLOSE_INSET - closeSize, CLOSE_INSET),
+		closeSize
 	)
 
 	resume.Name = if solo then "Resume" else "BackToBattle"
@@ -1026,6 +1090,7 @@ local function buildSheet(
 		holder = holder,
 		solo = solo,
 		phone = phone,
+		buttonHeight = buttonHeight,
 		refresh = refresh,
 		showControls = showControls,
 	}
@@ -1053,12 +1118,15 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 	})
 	local scale = create("UIScale", { Parent = frame })
 	local sheet: Sheet? = nil
+	local prompt: Frame? = nil
 	local function fit()
-		if not sheet then
+		if not sheet and not prompt then
 			return
 		end
 		local room = (parent :: GuiObject).AbsoluteSize
-		local margin = if sheet.phone then PHONE_MARGIN else DIALOG_MARGIN
+		local margin = if sheet and sheet.buttonHeight == BUTTON_HEIGHT
+			then DIALOG_MARGIN
+			else PHONE_MARGIN
 		local size = frame.Size
 		scale.Scale = math.min(
 			1,
@@ -1066,9 +1134,18 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 			(room.Y - 2 * margin) / size.Y.Offset
 		)
 	end
-	local function phoneLayout(solo: boolean): boolean
+	local function layout(): (boolean, number)
 		local room = (parent :: GuiObject).AbsoluteSize
-		return if solo then Controls.phone(room) else room.X < room.Y and room.X < WIDTH
+		-- In landscape the wide plate leaves enough room for a single action
+		-- row. Size its buttons before scaling so even 568 × 320 keeps 44 px.
+		if room.X < room.Y and room.X < WIDTH then
+			return true, PHONE_BUTTON_HEIGHT
+		elseif room.Y < SHORT_HEIGHT then
+			return false, SHORT_BUTTON_HEIGHT
+		elseif room.Y < TALL_HEIGHT then
+			return false, PHONE_BUTTON_HEIGHT
+		end
+		return false, BUTTON_HEIGHT
 	end
 
 	local opened = 0
@@ -1077,6 +1154,10 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		opened += 1
 		frame.Visible = false
 		backdrop.Visible = false
+		if prompt then
+			prompt:Destroy()
+			prompt = nil
+		end
 	end
 	local function resume()
 		hide()
@@ -1086,31 +1167,63 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 		paused = false
 	end
 	local function endBattle()
-		-- Ending while paused must not advance another simulation tick.
-		hide()
-		paused = false
-		actions.endBattle()
+		local current = sheet
+		if not current or not frame.Visible then
+			return
+		end
+		if not current.solo then
+			hide()
+			actions.endBattle()
+			return
+		end
+		opened += 1
+		current.holder:Destroy()
+		sheet = nil
+		prompt = endPrompt(frame, resume, function()
+			-- Ending while paused must not advance another simulation tick.
+			hide()
+			paused = false
+			actions.endBattle()
+		end)
+		fit()
 	end
 
 	-- Keep one sheet and rebuild only when changing mode or phone layout.
 	local function open()
+		if prompt then
+			return
+		end
 		local match = ReplicatedStorage:WaitForChild("Match", math.huge)
 		local solo = match:GetAttribute("Solo") == true
-		local phone = phoneLayout(solo)
+		local phone, buttonHeight = layout()
 		if solo and not paused and actions.pause then
 			paused = true
 			actions.pause(true)
 		end
 		local current = sheet
-		if not current or current.solo ~= solo or current.phone ~= phone then
+		if
+			not current
+			or current.solo ~= solo
+			or current.phone ~= phone
+			or current.buttonHeight ~= buttonHeight
+		then
 			if current then
 				current.holder:Destroy()
 			end
-			current = buildSheet(frame, solo, phone, resume, endBattle, actions.openSolo, function()
-				-- Keep a solo run paused throughout Settings.
-				hide()
-				actions.settings(open)
-			end)
+			current = buildSheet(
+				frame,
+				solo,
+				phone,
+				buttonHeight,
+				resume,
+				endBattle,
+				actions.openSolo,
+				function()
+					-- Keep a solo run paused throughout Settings.
+					hide()
+					actions.settings(open)
+				end
+			)
 			sheet = current
 		end
 		opened += 1
@@ -1129,7 +1242,12 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 	end
 	(parent :: GuiObject):GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 		local current = sheet
-		if frame.Visible and current and phoneLayout(current.solo) ~= current.phone then
+		local phone, buttonHeight = layout()
+		if
+			frame.Visible
+			and current
+			and (current.phone ~= phone or current.buttonHeight ~= buttonHeight)
+		then
 			open()
 		else
 			fit()

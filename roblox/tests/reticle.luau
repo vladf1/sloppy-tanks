@@ -164,6 +164,57 @@ return function(test, shared, root)
 		}
 	end
 
+	test("touch aim reuses marching chevrons across stops, zoom and target changes", function()
+		local env = setup().env
+		local modules = env.game:GetService("ReplicatedStorage").Shared
+		modules.Driving = shared("Driving")
+		modules.TouchAim = shared("TouchAim")
+		local boxes, writes = {}, 0
+		env.Instance.new = function(kind)
+			assert(kind == "BoxHandleAdornment")
+			local box = {}
+			table.insert(boxes, box)
+			return setmetatable({}, {
+				__newindex = function(_, key, value)
+					if key ~= "CFrame" and key ~= "Transparency" then
+						writes += 1
+					end
+					box[key] = value
+				end,
+			})
+		end
+		local line =
+			luau.load(fs.readFile(root .. "/src/client/AimLine.luau"), { environment = env })()
+		local anchor = {}
+		local leg =
+			{ start = r.Vector3.zero, direction = r.Vector3.zAxis, length = 12 * modules.Config.M }
+		local path = { legs = { leg }, stopped = true, hot = false }
+		local dt = 1 / 60
+		line.update(anchor, path, 1, 1, dt)
+		local pose, color, size = boxes[2].CFrame, boxes[2].Color3, boxes[2].Size
+		writes = 0
+		line.update(anchor, path, 1, 1, dt)
+		assert(boxes[2].CFrame ~= pose, "chevrons stopped marching")
+		assert(writes == 0, "rewrote the same sizes, colours or visibility")
+
+		-- A stop inside the muzzle gap borrows the first pair for the end cap.
+		leg.length = 0.4 * modules.Config.M
+		line.update(anchor, path, 1, 1, dt)
+		assert(boxes[2].Size.X > size.X and boxes[2].Visible)
+		for i = 3, #boxes do
+			assert(not boxes[i].Visible, "left a chevron beyond the stop")
+		end
+		line.update(anchor, nil, 1, 1, dt)
+		assert(not boxes[1].Visible and not boxes[2].Visible)
+		path.hot = true
+		leg.length = 12 * modules.Config.M
+		line.update(anchor, path, 1, 0, dt)
+		assert(boxes[2].Size == size and boxes[2].Color3 ~= color and boxes[6].Visible)
+		local dimmed = boxes[6].Transparency
+		line.update(anchor, path, 0.5, 1, dt)
+		assert(boxes[2].Size.X == size.X / 2 and boxes[6].Transparency < dimmed)
+	end)
+
 	local function captureBars(hud)
 		local frames, edges = {}, {}
 		local new = hud.env.Instance.new

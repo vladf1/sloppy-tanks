@@ -185,7 +185,8 @@ function HudCareer.result(
 	daily: number?,
 	mastery: { string }?,
 	solo: boolean?,
-	postPoints: number?
+	postPoints: number?,
+	largeEquip: boolean?
 )
 	local small = w < 660
 	local phone = w < 450
@@ -243,13 +244,14 @@ function HudCareer.result(
 	end
 	smallPrint.Name = "Breakdown"
 	local fill = progress(panel, amountWidth, 49, width)
+	local actionHeight = if largeEquip then 90 elseif phone then 68 else 62
 	local button = UI.action(
 		panel,
 		"EQUIP",
 		w - actionWidth - 14,
-		if phone then 16 else 19,
+		(100 - actionHeight) / 2,
 		actionWidth,
-		if phone then 68 else 62,
+		actionHeight,
 		true,
 		function()
 			local total = postPoints or player:GetAttribute("CareerPoints") or 0
@@ -260,7 +262,11 @@ function HudCareer.result(
 		end
 	)
 	local caption = button:FindFirstChildWhichIsA("TextLabel") :: TextLabel
-	caption.TextSize = if phone then 14 elseif small then 20 else 25
+	if largeEquip then
+		K.setTextSize(caption, if small then 21 else 26)
+	else
+		caption.TextSize = if phone then 14 elseif small then 20 else 25
+	end
 	local preview = K.rect(panel, w - actionWidth - 14, 14, actionWidth, 72, K.INK_1, 0.4, 9)
 	local nextReward =
 		UI.text(panel, "", 0, 104, w, 27, if phone then 14 else 17, K.WHITE, true, true)
