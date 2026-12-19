@@ -800,11 +800,22 @@ impl NetGame {
         std::mem::swap(&mut self.notices, out);
     }
 
-    /// Create up to `budget` background-compiled pipelines for the arena `Prepare` asked
-    /// for (see `prepare_step`).
+    /// Build the arena in short slices before compiling up to `budget` pipelines.
+    /// The server keeps driving the seat until all assets and pipelines are ready.
     pub fn prepare(&mut self, budget: u32, now: f64) -> PrepareStatus {
-        if self.arena.is_none() {
+        let Some(arena) = &self.arena else {
             return PREPARED;
+        };
+        if self.view.building() {
+            const BUILD_SLICE_MS: f64 = 8.0;
+            let until = now_ms() + BUILD_SLICE_MS;
+            if !self.view.build_slice(&arena.state, || now_ms() >= until) {
+                return PrepareStatus {
+                    remaining: 1,
+                    ready: false,
+                    ..PREPARED
+                };
+            }
         }
         let status = match self.view.prepare_step(budget.max(1)) {
             Ok(status) => status,
@@ -987,9 +998,7 @@ impl NetGame {
         };
         self.prepared = false;
         self.baseline = None;
-        self.view.build_scenery(&state.map_theme);
-        self.view.reset(&state);
-        self.view.begin_prepare(&state);
+        self.view.begin_build(&state);
         self.arena = Some(PendingArena {
             round_id,
             room_epoch,
@@ -1017,6 +1026,9 @@ impl NetGame {
             view.render(display, 1.0, 0.0, false).map_err(js_error)?;
         }
         self.graphics.round_started();
+        // Controls and score belong on the first playable frame, regardless
+        // of how many redraws the join overlay needed.
+        self.frame_index = 0;
         self.events.clear();
         self.client.baseline_shown(baseline, now);
         self.drain_client_notices();

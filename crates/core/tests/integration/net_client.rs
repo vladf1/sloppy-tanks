@@ -41,6 +41,8 @@ struct Peer {
     opening: Vec<(u32, u64)>,
     input: LocalInput,
     frames: usize,
+    /// Hold the renderer's reply to PrepareArena while the room keeps running.
+    defer_prepare: bool,
     /// The page draws no frames until then, like a tab stalled by garbage collection.
     stalled_until: f64,
     /// Every drawn frame's time, shells and events, while recording.
@@ -144,6 +146,7 @@ impl Network {
             opening: Vec::new(),
             input: LocalInput::default(),
             frames: 0,
+            defer_prepare: false,
             stalled_until: 0.0,
             recording: false,
             drawn: Vec::new(),
@@ -217,7 +220,7 @@ impl Network {
         }
     }
 
-    /// The page's renderer: prepares arenas and draws baselines at once.
+    /// The page's renderer: normally prepares arenas and draws baselines at once.
     fn respond(&mut self, index: usize, notices: &[ClientNotice]) {
         let now = self.now;
         for notice in notices {
@@ -225,7 +228,7 @@ impl Network {
                 ClientNotice::PrepareArena {
                     round_id,
                     room_epoch,
-                } => {
+                } if !self.peers[index].defer_prepare => {
                     assert!(self.peers[index].client.arena_state().is_some());
                     self.peers[index]
                         .client
@@ -1068,6 +1071,85 @@ fn the_battle_keeps_playing_behind_the_menu_and_a_hidden_page_stops_the_stream()
         time - shown_time(&net) > 0.5,
         "a quick hide and show still plays behind the menu"
     );
+}
+
+/// Bob joins Alice mid-round and has not finished loading the arena yet.
+fn joining_during_battle() -> (Network, usize, ClientNotice) {
+    let mut net = Network::new();
+    let alice = net.add(None, None);
+    let bob = net.add(None, None);
+    net.connect(alice, choice("alice", Some(settings(MapId::Village))));
+    net.run(100.0);
+    net.peers[bob].defer_prepare = true;
+    net.connect(bob, choice("bob", None));
+    net.run(100.0);
+    let prepare = net.peers[bob]
+        .notices
+        .iter()
+        .find(|notice| matches!(notice, ClientNotice::PrepareArena { .. }))
+        .unwrap()
+        .clone();
+    assert_eq!(net.tank(bob).driver, Driver::Bot);
+    net.peers[bob].defer_prepare = false;
+    (net, bob, prepare)
+}
+
+fn assert_still_loading(net: &mut Network, bob: usize) {
+    net.settle();
+    let updates = net.peers[bob].client.stats(net.now).received_updates;
+    net.run(100.0);
+    assert_eq!(net.tank(bob).driver, Driver::Bot);
+    assert_eq!(
+        net.peers[bob].client.stats(net.now).received_updates,
+        updates
+    );
+    assert!(!net.peers[bob].client.active_input());
+}
+
+fn assert_joined(net: &mut Network, bob: usize) {
+    net.run(100.0);
+    assert_eq!(net.tank(bob).driver, Driver::Human);
+    assert!(net.peers[bob].client.active_input());
+    let baselines = net.peers[bob]
+        .notices
+        .iter()
+        .filter(|notice| matches!(notice, ClientNotice::ShowBaseline { .. }))
+        .count();
+    assert_eq!(baselines, 1);
+}
+
+#[test]
+fn joining_waits_for_the_arena_when_the_window_returns_first() {
+    let (mut net, bob, prepare) = joining_during_battle();
+    net.peers[bob].client.set_hidden(true, net.now);
+    net.peers[bob].client.set_hidden(false, net.now);
+    assert_still_loading(&mut net, bob);
+    net.respond(bob, &[prepare]);
+    assert_joined(&mut net, bob);
+}
+
+#[test]
+fn joining_waits_for_the_window_when_the_arena_finishes_hidden() {
+    let (mut net, bob, prepare) = joining_during_battle();
+    net.peers[bob].client.set_hidden(true, net.now);
+    net.respond(bob, &[prepare]);
+    assert_still_loading(&mut net, bob);
+    net.peers[bob].client.set_hidden(false, net.now);
+    assert_joined(&mut net, bob);
+}
+
+#[test]
+fn joining_keeps_the_stand_in_across_a_reconnect_while_preparing() {
+    let (mut net, bob, prepare) = joining_during_battle();
+    let (socket, connection) = net.peers[bob].socket.take().unwrap();
+    net.routes.remove(&connection);
+    net.host.disconnect(connection, net.now as u64);
+    net.peers[bob].client.socket_closed(socket, 1006, net.now);
+    net.run(800.0);
+    assert!(net.peers[bob].client.connected);
+    assert_still_loading(&mut net, bob);
+    net.respond(bob, &[prepare]);
+    assert_joined(&mut net, bob);
 }
 
 #[test]

@@ -53,7 +53,7 @@ use crate::window_input::{Battle, Request, WindowInput};
 const PREPARE_BUDGET: u32 = 4;
 /// Milliseconds of a redraw that preparation steps may take before the menu paints;
 /// a step that is the arena's scenery or a native pipeline compile can overrun it.
-const PREPARE_SLICE_MS: f64 = 8.0;
+pub(crate) const PREPARE_SLICE_MS: f64 = 8.0;
 /// The window's first size, in points.
 #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 const WINDOW_SIZE: winit::dpi::LogicalSize<f64> = winit::dpi::LogicalSize::new(1280.0, 800.0);

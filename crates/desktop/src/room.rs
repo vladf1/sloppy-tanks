@@ -720,10 +720,19 @@ impl RoomSession {
                 Err(_) => self.game.release_texture_bake(&key),
             }
         }
-        let status = self.game.prepare(PREPARE_BUDGET, now);
-        if status.ready {
-            self.preparing = false;
-            self.prebuilding = true;
+        let until = now_ms() + crate::app::PREPARE_SLICE_MS;
+        loop {
+            let status = self.game.prepare(PREPARE_BUDGET, now);
+            if status.ready {
+                self.preparing = false;
+                self.prebuilding = true;
+                break;
+            }
+            // Use any remaining time for another batch of pipelines. A cache
+            // read, background bake or pending GPU operation needs a redraw.
+            if status.compiled == 0 || status.gpu_pending || now_ms() >= until {
+                break;
+            }
         }
         self.pump();
     }

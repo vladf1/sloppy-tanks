@@ -1041,8 +1041,12 @@ impl NetworkClient {
                 self.own_shots.reset();
                 self.feel.restart();
                 self.reset_display(now_ms)?;
-                if self.ready_round != self.round_id {
+                if self.ready_round != self.round_id && !self.preparing {
                     self.prepare(now_ms);
+                } else if self.hidden || self.preparing {
+                    // A reconnect gives the seat back even if the window is still
+                    // hidden or the first baseline's arena is still compiling.
+                    self.send("suspend", now_ms, |_| {});
                 } else if self.has_arena && self.display.is_some() {
                     self.show_baseline();
                 }
@@ -1418,6 +1422,11 @@ impl NetworkClient {
                 self.receive_failure();
                 return;
             }
+            // A hidden window takes the seat back when shown. A disconnected
+            // one gets its fresh baseline when it rejoins.
+            if self.hidden || !self.connected {
+                return;
+            }
             self.status("Connected", true);
             self.last_resume_ms = now_ms;
             // Resuming sends a fresh full state; its baseline starts the arena.
@@ -1568,13 +1577,15 @@ impl NetworkClient {
             self.send("suspend", now_ms, |_| {});
             self.active = false;
             self.last_batch_ms = None;
-        } else if self.phase == RoomPhase::Playing && !self.menu {
-            self.resume(now_ms);
-        } else if self.phase == RoomPhase::Playing {
-            // Back behind an open menu: watch again from a fresh baseline, which also
-            // reactivates the display when no snapshot went missing meanwhile.
-            self.watch(now_ms);
-            self.request_full(now_ms);
+        } else if self.phase == RoomPhase::Playing && self.ready_round == self.round_id {
+            if self.menu {
+                // Back behind an open menu: watch again from a fresh baseline, which also
+                // reactivates the display when no snapshot went missing meanwhile.
+                self.watch(now_ms);
+                self.request_full(now_ms);
+            } else {
+                self.resume(now_ms);
+            }
         }
     }
 

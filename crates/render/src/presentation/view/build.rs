@@ -219,6 +219,19 @@ impl Presentation {
         !self.building()
     }
 
+    /// Let a joining room keep its menu responsive while it builds the arena.
+    /// A cache read in progress needs another turn of the page's event loop.
+    pub fn build_slice(&mut self, state: &RenderState, yield_now: impl Fn() -> bool) -> bool {
+        while !self.build_step(state) {
+            if matches!(self.build, BuildStage::SceneryModel) || yield_now() {
+                return false;
+            }
+        }
+        // Yield once for a newly discovered soil bake. The shell can only
+        // hand it to a worker before prepare_step generates the first row.
+        !self.textures.busy()
+    }
+
     /// A build [`Self::begin_build`] began is still under way.
     pub fn building(&self) -> bool {
         !matches!(self.build, BuildStage::Done)
