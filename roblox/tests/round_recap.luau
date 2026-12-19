@@ -104,6 +104,15 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		)
 	end)
 
+	test("a first or incomplete kill record sets a target without claiming a tie", function()
+		local previous = { pickups = 1 }
+		local goal = Report.progress(3, previous.kills, false, true)
+		assert(goal.text == "Next goal · 4 KOs" and not goal.record and not goal.meter)
+		assert(Report.progress(0, nil, false, true).text == "Next goal · 1 KO")
+		assert(Report.progress(3, nil, false, false).text == "UNRANKED RUN")
+		assert(Report.progress(3, 3, false, true).record)
+	end)
+
 	test("the report leads with records and only prints three notable highlights", function()
 		local quiet = { pickups = 3, multikill = 2, busiestMinute = 2 }
 		assert(#Report.details(quiet, {}) == 0, "routine tallies stay off the strip")

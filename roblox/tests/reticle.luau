@@ -336,6 +336,56 @@ return function(test, shared, root)
 		assert(path.hot and path.target == target, "a new sight line should ignore the wreck")
 	end)
 
+	test("a partial pull requires a hull hit but a full snap can lead a moving tank", function()
+		local hud = setup()
+		local env = hud.env
+		local modules = env.game:GetService("ReplicatedStorage").Shared
+		for _, name in { "Driving", "TouchAim", "Contacts" } do
+			modules[name] = shared(name)
+		end
+		env.RaycastParams = {
+			new = function()
+				return {}
+			end,
+		}
+		env.workspace.Raycast = function()
+			return nil
+		end
+		local camera = env.workspace.CurrentCamera
+		camera.WorldToViewportPoint = function()
+			return r.Vector3.new(100, 100, 1)
+		end
+		local guide =
+			luau.load(fs.readFile(root .. "/src/client/AimGuide.luau"), { environment = env })()
+		local viewer = hud.tanks[1]
+		viewer.Vehicle = "Balanced"
+		local target = table.clone(viewer)
+		target.Team = 2
+		local stats = modules.Config.Vehicles.Balanced
+		target.PrimaryPart = {
+			CFrame = r.CFrame.identity,
+			Size = r.Vector3.new(stats.width, stats.height, stats.length),
+			AssemblyLinearVelocity = r.Vector3.zero,
+		}
+		hud.tanks[2] = target
+		local function drag(x)
+			target.PrimaryPart.Position = r.Vector3.new(x, 0, 20) * modules.Config.M
+			return guide.update(viewer, camera, nil, 0, nil, 0)
+		end
+		local angle, path = drag(4.3)
+		assert(angle > 0 and angle < math.atan2(4.3, 20), "lost partial steering")
+		assert(not path.hitTank and not path.hot and not path.target, "miss triggered auto-fire")
+		angle, path = drag(2)
+		assert(angle > 0 and angle < math.atan2(2, 20), "expected partial steering")
+		assert(path.hitTank and path.hot and path.target == target, "lost real hull hit")
+		-- The lead lands inside snap reach while the current hull remains outside the lane.
+		target.PrimaryPart.AssemblyLinearVelocity = -r.Vector3.xAxis
+			* modules.Config.Weapons.Standard.speed
+			/ 4
+		local _, lead = drag(3)
+		assert(not lead.hitTank and lead.hot and lead.target == target, "lost the snapped lead")
+	end)
+
 	test("touch aim reuses marching chevrons across stops, zoom and target changes", function()
 		local env = setup().env
 		local modules = env.game:GetService("ReplicatedStorage").Shared
@@ -376,6 +426,17 @@ return function(test, shared, root)
 		for i = 3, #boxes do
 			assert(not boxes[i].Visible, "left a chevron beyond the stop")
 		end
+		-- AimGuide clips a blocker inside the barrel to a zero-length leg.
+		leg.length = 0
+		line.update(anchor, path, 1, 1, dt)
+		for i = 1, 2 do
+			assert(boxes[i].Visible and boxes[i].Transparency == 0, "point-blank stop disappeared")
+		end
+		line.update(anchor, path, 1, 0, dt)
+		assert(
+			boxes[2].Transparency > 0 and boxes[2].Transparency < 1,
+			"the blocked muzzle should dim but stay visible during reload"
+		)
 		line.update(anchor, nil, 1, 1, dt)
 		assert(not boxes[1].Visible and not boxes[2].Visible)
 		path.hot = true

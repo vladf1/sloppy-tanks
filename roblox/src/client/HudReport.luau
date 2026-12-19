@@ -1222,15 +1222,12 @@ function HudReport.build(parent: Instance): Report
 			tiles = BattleReport.tiles(stats, best, improved, shots, hits),
 			feats = BattleReport.feats(stats, shots, hits),
 			details = BattleReport.details(stats, improved),
-			progress = if previous
-				then BattleReport.progress(stats.kills, best.kills, improved.kills == true)
-				else {
-					text = if not viewer or (viewer.earned or 0) == 0
-						then "UNRANKED RUN"
-						else "ROUND KOs",
-					record = false,
-					meter = nil,
-				},
+			progress = BattleReport.progress(
+				stats.kills,
+				if previous then previous.kills else nil,
+				improved.kills == true,
+				solo and viewer ~= nil and (viewer.earned or 0) > 0
+			),
 			noteRecord = noteRecord,
 			noteText = noteText,
 			compact = compact,

@@ -196,9 +196,14 @@ function AimGuide.update(
 				end
 			end
 		end
-		angle, target = TouchAim.choose(candidates, tracked, manual)
+		local locked
+		angle, target, locked = TouchAim.choose(candidates, tracked, manual)
 		if target or not manual then
 			tracked = target
+		end
+		-- A partial pull can still hit a hull, but gets no extra slack for lead.
+		if not locked then
+			target = nil
 		end
 	end
 	local yaw = angle or previous

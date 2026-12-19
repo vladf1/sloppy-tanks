@@ -355,8 +355,24 @@ end
 
 -- The hero tile's measure of the round's kills against the best (`best_progress`). A
 -- meter only measures a gap: a record or a tie is named in gold, with no bar.
-function BattleReport.progress(kills: number, best: number, improved: boolean): Progress
-	if improved then
+function BattleReport.progress(
+	kills: number,
+	best: number?,
+	improved: boolean,
+	ranked: boolean?
+): Progress
+	-- A prior run can have other metrics without a kill count. The current
+	-- score cannot tie itself, even when the rest of the record is loaded.
+	if best == nil or best < 0 then
+		local unit = if kills == 0 then " KO" else " KOs"
+		return {
+			text = if ranked
+				then "Next goal · " .. BattleReport.thousands(kills + 1) .. unit
+				else "UNRANKED RUN",
+			record = false,
+			meter = nil,
+		}
+	elseif improved then
 		return { text = "NEW PERSONAL BEST", record = true, meter = nil }
 	elseif best > kills then
 		return {

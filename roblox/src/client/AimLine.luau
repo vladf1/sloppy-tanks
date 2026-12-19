@@ -119,6 +119,12 @@ local function smooth(x: number): number
 	return t * t * (3 - 2 * t)
 end
 
+local function reloadOpacity(charge: number, shown: number, at: number, spacing: number): number
+	return if charge >= 1
+		then 1
+		else RELOADING + (1 - RELOADING) * smooth((charge * shown - at) / spacing + 0.5)
+end
+
 local function draw(path: TouchAim.Path, charge: number, dt: number)
 	local total = 0
 	for _, leg in path.legs do
@@ -128,9 +134,7 @@ local function draw(path: TouchAim.Path, charge: number, dt: number)
 	local spacing = SPACING * unit
 	local fade = shown < total or not path.stopped
 	local function opacity(at: number): number
-		local lit = if charge >= 1
-			then 1
-			else RELOADING + (1 - RELOADING) * smooth((charge * shown - at) / spacing + 0.5)
+		local lit = reloadOpacity(charge, shown, at, spacing)
 		local tail = if fade then smooth((shown - at) / (FADE * unit)) else 1
 		return lit * tail * smooth(at / (MUZZLE_FADE * unit))
 	end
@@ -167,7 +171,8 @@ local function draw(path: TouchAim.Path, charge: number, dt: number)
 				opacity(finish)
 			)
 		elseif path.stopped and not path.hot then
-			mark(tip, 1.24, 0.2, opacity(finish))
+			-- The stop bar must survive the chevrons' muzzle fade even at zero range.
+			mark(tip, 1.24, 0.2, reloadOpacity(charge, shown, finish, spacing))
 		end
 		start = finish
 	end
