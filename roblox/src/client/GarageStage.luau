@@ -305,7 +305,20 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 			pose()
 		end)
 	end
+	local retry: thread? = nil
+	local loaded: RBXScriptConnection? = nil
+	local function stopWaiting()
+		if loaded then
+			loaded:Disconnect()
+			loaded = nil
+		end
+		if retry then
+			task.cancel(retry)
+			retry = nil
+		end
+	end
 	view.Destroying:Once(function()
+		stopWaiting()
 		drag:Disconnect()
 		release:Disconnect()
 		if spin then
@@ -370,7 +383,6 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		lastVehicle, lastPaint, lastFlag, lastTrail = id, paint, flag, trail
 		return true
 	end
-	local generation = 0
 	local lastSlot: string? = nil
 	return function(id: string, paint: string, flag: string, trail: string, slot: string?)
 		-- The front three-quarter view hides the trails and puts the pennant
@@ -396,21 +408,31 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 			yaw, pause = angle, REST
 			pose()
 		end
-		generation += 1
+		stopWaiting()
 		if draw(id, paint, flag, trail) then
 			return
 		end
-		-- The ballot may arrive just ahead of the replicated display models.
-		local request = generation
-		task.spawn(function()
-			-- Only the current request retries, for as long as its viewport is open.
-			while world.Parent and request == generation do
-				task.wait(RETRY_SECONDS)
-				if not world.Parent or request ~= generation or draw(id, paint, flag, trail) then
-					return
-				end
+		-- Wake on the selected preload. A template can also replicate after
+		-- the opening pass has finished, without a preload notification.
+		local function complete()
+			if world.Parent and not draw(id, paint, flag, trail) then
+				return false
+			end
+			stopWaiting()
+			return true
+		end
+		local function poll()
+			retry = nil
+			if not complete() then
+				retry = task.delay(RETRY_SECONDS, poll)
+			end
+		end
+		loaded = OpeningAssets.previewLoaded:Connect(function(name)
+			if name == id .. team then
+				complete()
 			end
 		end)
+		retry = task.delay(RETRY_SECONDS, poll)
 	end
 end
 return Stage

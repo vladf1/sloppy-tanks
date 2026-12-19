@@ -103,6 +103,54 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		})()
 	end
 	local controls = loadClient("Controls", { FirstPerson = seat, AimGuide = guide })
+	test(
+		"the first battle teaches the preferred controller even with touch controls visible",
+		function()
+			services.Players = { LocalPlayer = { CareerStatus = "Studio", GetAttribute = rawget } }
+			for _, name in { "AceHunt", "Arcade", "Career" } do
+				modules[name] = shared(name)
+			end
+			local function widget()
+				return {}
+			end
+			local instruction
+			local coach = loadClient("HudCoach", {
+				HudArt = { icon = noop },
+				HudKit = {
+					hex = noop,
+					label = widget,
+					rect = widget,
+					stroke = widget,
+					create = widget,
+					corner = widget,
+					hgradient = widget,
+				},
+				RoundUI = {
+					rays = noop,
+					text = function()
+						instruction = {}
+						return instruction
+					end,
+				},
+			})
+			coach.init({})
+			local tank = { Team = 1, GetAttribute = rawget }
+			local function hint(t, device, touch)
+				input.PreferredInput = device
+				coach.update(t, tank, true, true, touch, false)
+				return instruction.Text
+			end
+			local pad = enum.PreferredInput.Gamepad
+			assert(hint(1, pad, true) == "Push the left stick")
+			coach.input(true, false)
+			assert(hint(2, pad, true):find("R2"))
+			assert(hint(3, enum.PreferredInput.Touch, true):find("Tap fire"))
+			assert(hint(4, enum.PreferredInput.KeyboardAndMouse, false):find("mouse"))
+			assert(hint(10, pad, true) == "Hold R2 to keep firing")
+			coach.input(true, true)
+			assert(hint(11, pad, true) == "Knock out a red tank")
+		end
+	)
 	test("gamepad focus follows visible menus and releases the stick to the tank", function()
 		local pad = loadClient("HudGamepad", {})
 		local gui = r.Instance.new("ScreenGui")

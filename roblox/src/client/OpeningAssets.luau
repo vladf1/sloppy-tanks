@@ -15,6 +15,8 @@ local DRAW_FETCH_LIMIT = 2
 local PRELOAD_ATTEMPTS = 2
 local previews: { [Instance]: boolean } = {}
 local missingPreviews = #Config.VehicleOrder * #Config.Teams
+local previewLoaded = Instance.new("BindableEvent")
+OpeningAssets.previewLoaded = previewLoaded.Event
 
 -- PreloadAsync and the Garage viewport both report success before the world
 -- renderer fetches these meshes. Keep one local copy per distinct draw asset
@@ -114,11 +116,12 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 			run.failed += 1
 			warn("OpeningAssets: could not preload " .. parent.Name)
 		end
-		if previews[parent] ~= nil then
-			previews[parent] = true
-		end
 		run.loaded += #parts
 		run.pending -= 1
+		if previews[parent] ~= nil then
+			previews[parent] = true
+			previewLoaded:Fire(parent.Name)
+		end
 	end)
 end
 

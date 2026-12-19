@@ -43,12 +43,13 @@ local pendingShot: TouchInput.Shot? = nil
 local fireTouch: InputObject? = nil
 local mouseLast = false
 
--- Settings' Touch controls (touch.rs `plays_by_touch`): "auto" plays by touch once a
--- finger lands, "on" always offers the touch layout, "off" leaves touches on the arena
+-- Settings' Touch controls: "auto" follows touch and mouse on hybrid devices,
+-- "on" always offers the touch layout, "off" leaves touches on the arena
 -- alone. A touch-only device always plays by touch, whatever the setting.
 Controls.touchMode = "auto"
 
 local GAMEPAD_DEADZONE = 0.2
+local TOUCH_MOUSE_GUARD = 0.2
 
 local buttons = PlayerInput.new()
 local gamepadPreferred = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
@@ -59,6 +60,7 @@ local stickVector = Vector2.zero
 local aimTouch: InputObject? = nil
 local pendingTap: Vector2? = nil
 local usingTouch = false
+local mouseAfter = 0
 -- First person's look: horizontal pixels a field finger dragged since the last frame,
 -- that finger's last X, and the right stick's sideways push.
 local lookPixels = 0
@@ -183,6 +185,24 @@ local function touchPoint(input: InputObject): Vector2
 	return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
 end
 
+local function useMouse()
+	if (mouseLast and not gamepadAim) or stickTouch or fireTouch or aimTouch or touchOnly() then
+		return
+	end
+	if usingTouch then
+		-- A tap, including a menu selection, can also deliver mouse events.
+		if
+			UserInputService.PreferredInput ~= Enum.PreferredInput.KeyboardAndMouse
+			or os.clock() < mouseAfter
+		then
+			return
+		end
+		usingTouch = false
+	end
+	mouseLast = true
+	gamepadAim = nil
+end
+
 -- The default avatar joystick must not eat the first finger on DRIVE.
 GuiService.TouchControlsEnabled = false
 
@@ -192,6 +212,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			return
 		end
 		usingTouch = true
+		mouseAfter = os.clock() + TOUCH_MOUSE_GUARD
 		gamepadAim = nil
 		mouseLast = false
 		local area = layout
@@ -228,8 +249,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		return
 	end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		mouseLast = true
-		gamepadAim = nil
+		useMouse()
 		PlayerInput.fire(buttons, "mouse", true)
 	elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 		command({ kind = "mine" })
@@ -253,6 +273,9 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 end)
 
 UserInputService.InputEnded:Connect(function(input: InputObject)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		mouseAfter = os.clock() + TOUCH_MOUSE_GUARD
+	end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
 		PlayerInput.fire(buttons, "mouse", false)
 	elseif input == stickTouch then
@@ -287,13 +310,9 @@ UserInputService.InputChanged:Connect(function(input: InputObject, processed: bo
 	elseif input == fireTouch and Controls.fire then
 		TouchInput.move(Controls.fire, touchPoint(input))
 	elseif
-		input.UserInputType == Enum.UserInputType.MouseMovement
-		and input.Delta.Magnitude > 0
-		and not touchOnly()
-		and not (stickTouch or fireTouch or aimTouch)
+		input.UserInputType == Enum.UserInputType.MouseMovement and input.Delta.Magnitude > 0
 	then
-		mouseLast = true
-		gamepadAim = nil
+		useMouse()
 	elseif input == aimTouch then
 		lookPixels += input.Position.X - aimTouchX
 		aimTouchX = input.Position.X

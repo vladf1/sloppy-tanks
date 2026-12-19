@@ -322,6 +322,8 @@ function Coach.update(
 	end
 	local team = tank:GetAttribute("Team")
 	local gamepad = input.PreferredInput == Enum.PreferredInput.Gamepad
+	-- A phone keeps the touch layout even while a controller is active.
+	touch = touch and not gamepad
 	scale.Scale = (if phone then 0.78 else 1)
 		* (1 + 0.09 * math.sin(math.pi * math.min(1, age / 0.3)))
 	if goal and step == "Goal" and not goal.untilTime then

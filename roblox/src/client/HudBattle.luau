@@ -18,6 +18,7 @@ local Catalog = require(Shared:WaitForChild("Catalog"))
 local Config = require(Shared:WaitForChild("Config"))
 
 local Controls = require(script.Parent.Controls)
+local FirstPerson = require(script.Parent.FirstPerson)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudKit = require(script.Parent.HudKit)
 local HudRoster = require(script.Parent.HudRoster)
@@ -98,11 +99,21 @@ local GAMEPAD_LINES = {
 }
 local TOUCH_LINES = {
 	{ "Drive", { "Left stick" }, "" },
-	{ "Aim and fire", { "Tap field or drag FIRE" }, "" },
+	{ "Aim and fire", { "Tap the arena" }, "" },
+	{ "Aim a shot", { "Drag FIRE, then lift" }, "" },
+	{ "Cancel shot", { "Slide FIRE to center" }, "" },
 	{ "Drop mine", { "Mine button" }, "" },
 	{ "Ammo", { "Tap ammo icon" }, "" },
-	{ "Zoom", { "−", "+" }, "" },
-	{ "Cockpit", { "Either stick" }, "sideways turns" },
+	{ "View / zoom", { "Eye button / − or +" }, "" },
+}
+local COCKPIT_LINES = {
+	{ "Drive", { "Left stick up or down" }, "" },
+	{ "Turn", { "Left stick sideways" }, "" },
+	{ "Shoot ahead", { "Hold FIRE" }, "" },
+	{ "Turn and fire", { "Slide FIRE sideways" }, "" },
+	{ "Drop mine", { "Mine button" }, "" },
+	{ "Ammo", { "Tap ammo icon" }, "" },
+	{ "Top-down", { "Eye button" }, "" },
 }
 local TIP = "Crates refill special ammo. Standard shells never run out."
 
@@ -823,7 +834,6 @@ local function buildSheet(
 	local tabHeight = if compact then buttonHeight else TAB_HEIGHT
 	local closeSize = if compact then buttonHeight else CLOSE_SIZE
 	local teamPhone = phone and not solo
-	local hasTabs = not phone or teamPhone
 	local outerWidth = if phone then PHONE_WIDTH else WIDTH
 	local width = outerWidth - 2 * side
 	local holder = create(
@@ -892,7 +902,7 @@ local function buildSheet(
 	y += if phone and solo then 30 else 30 + 18
 
 	-- Tabs over panes of one height, so switching never moves the buttons.
-	local paneTop = if hasTabs then y + tabHeight + 14 else y
+	local paneTop = y + tabHeight + 14
 	local battlePane = create(
 		"Frame",
 		{ BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Parent = content }
@@ -916,11 +926,16 @@ local function buildSheet(
 	-- was built, so choose its card each time the sheet opens.
 	local shownControls: typeof(CONTROL_LINES)? = nil
 	local function showControls()
+		if not controlsPane.Visible then
+			return
+		end
 		local lines = if UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
 			then GAMEPAD_LINES
-			elseif Controls.touchEnabled() then TOUCH_LINES
+			elseif Controls.touchEnabled() then (if FirstPerson.seatWanted
+				then COCKPIT_LINES
+				else TOUCH_LINES)
 			else CONTROL_LINES
-		if not hasTabs or lines == shownControls then
+		if lines == shownControls then
 			return
 		end
 		shownControls = lines
@@ -937,6 +952,7 @@ local function buildSheet(
 		selected = index
 		battlePane.Visible = index == 1
 		controlsPane.Visible = index == #labels
+		showControls()
 		local players = not solo and index == 2
 		if players then
 			roster = roster
@@ -948,10 +964,8 @@ local function buildSheet(
 		end
 		markTab(index)
 	end
-	if hasTabs then
-		markTab, buttons = tabs(content, Vector2.new(side, y), width, tabHeight, labels, pickTab)
-		pickTab(initialTab)
-	end
+	markTab, buttons = tabs(content, Vector2.new(side, y), width, tabHeight, labels, pickTab)
+	pickTab(initialTab)
 	y = factsTop + PANE_HEIGHT + (if phone then 16 else 20)
 
 	-- Keep the live sheet's second row on portrait phones, sharing it
@@ -1239,11 +1253,7 @@ function HudBattle.build(parent: Instance, actions: Actions): Battle
 			or current.phone ~= phone
 			or current.buttonHeight ~= buttonHeight
 		then
-			local initialTab = if current
-					and not solo
-					and not current.solo
-				then current.currentTab()
-				else 1
+			local initialTab = if current and current.solo == solo then current.currentTab() else 1
 			if current then
 				current.holder:Destroy()
 			end

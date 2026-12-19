@@ -9,6 +9,7 @@ return function(test, root)
 	local function launch(network, replay, treeReady, live)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
+		local previewSignalled = false
 		local staged, folder, cleanup = {}, nil, nil
 		local function part(mesh, texture, hidden)
 			return {
@@ -124,6 +125,18 @@ return function(test, root)
 			environment = {
 				Instance = {
 					new = function(class)
+						if class == "BindableEvent" then
+							return {
+								Event = {},
+								Fire = function(_, name)
+									assert(
+										name == "Heavy1" and not previewSignalled,
+										"unexpected preview notification"
+									)
+									previewSignalled = true
+								end,
+							}
+						end
 						assert(class == "Folder" and not folder)
 						folder = {
 							Destroy = function(self)
@@ -257,6 +270,7 @@ return function(test, root)
 		end
 		assert(fetches.flag == 2)
 		assert(assets.previewReady(heavy) and fetches.hull == 1 and fetches.turret == 1)
+		assert(previewSignalled, "missing preview notification")
 		if replay then
 			local quiet = { say = function() end, advance = function() end }
 			local function running()

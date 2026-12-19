@@ -175,32 +175,43 @@ function HudStart.build(
 	local fallback = Parts.tankPicture(display, 0, 0, display.Size.X.Offset, display.Size.Y.Offset)
 	-- A viewport can start its own draw requests after the model is complete.
 	-- Keep the existing roster picture until it can show the whole tank.
-	local pending: Model? = nil
+	local current: Model? = nil
+	local waitingFor: string? = nil
 	local firstDraw = true
+	local function reveal()
+		firstDraw = false
+		viewport.ImageTransparency = 0
+		fallback.Visible = false
+	end
 	local function ready()
 		if not fallback.Parent then
 			return
 		end
 		local copy = world:FindFirstChildOfClass("Model")
-		if not firstDraw then
-			fallback.Visible = not copy
-		elseif copy and pending ~= copy then
-			pending = copy
+		if not copy then
+			current = nil
+			fallback.Visible = true
+		elseif copy ~= current then
+			current = copy
+			local parts = copy:GetChildren()
+			-- A just-completed preload may still start a fetch on the next
+			-- frame. Keep an immediate, warm switch free of a picture flash.
+			if not firstDraw and waitingFor ~= vehicle() and not previewLoading(parts) then
+				reveal()
+				return
+			end
 			viewport.ImageTransparency = 1
+			fallback.Visible = true
 			task.spawn(function()
 				local deadline = os.clock() + PREVIEW_DRAW_LIMIT
-				local parts = copy:GetChildren()
 				task.wait()
 				repeat
 					task.wait()
-					if copy.Parent ~= world or not fallback.Parent then
+					if current ~= copy or copy.Parent ~= world or not fallback.Parent then
 						return
 					end
 				until not previewLoading(parts) or os.clock() >= deadline
-				firstDraw = false
-				pending = nil
-				viewport.ImageTransparency = 0
-				fallback.Visible = false
+				reveal()
 			end)
 		end
 		if fallback.Visible then
@@ -253,6 +264,7 @@ function HudStart.build(
 			player:GetAttribute("CareerFinish") or "Stock"
 		)
 		ready()
+		waitingFor = if current then nil else id
 	end
 	for _, dir in { -1, 1 } do
 		local arrow = Hangar.button(
