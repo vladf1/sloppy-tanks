@@ -28,17 +28,61 @@ estimates how much opening time is available to recover under these conditions.
 If only traffic drops, examine what the player is still waiting for before
 committing to a rebuild. If the result is noisy, repeat with more pairs.
 
+## Revision 105 diagnostic results
+
+Each row is one matched pair of isolated macOS Studio launches using the same
+revision 105 place file (`b7d2bdb6`). Bots held still in both arms and Play
+used the normal hangar path. The diagnostic arm prevented house damage and
+skipped the Village house batches and their shared model preparation. Both
+arms kept the intact arena, tanks, trees and other cover. Both began with a
+fresh cache directory. This experiment ran locally in Studio.
+
+| Pair | Order |  Normal | Without house preparation | Time saved |
+| ---- | ----- | ------: | ------------------------: | ---------: |
+| 1    | B → A | 7.542 s |                   3.820 s |    3.722 s |
+| 2    | A → B | 6.648 s |                   3.875 s |    2.773 s |
+| 3    | B → A | 6.660 s |                   3.717 s |    2.943 s |
+| 4    | A → B | 6.999 s |                   3.666 s |    3.333 s |
+| 5    | B → A | 7.189 s |                   3.620 s |    3.569 s |
+
+The **median paired saving was 3.333 seconds**, with a range of 2.773–3.722.
+The median per arm was 6.999 versus 3.717 seconds. Median server readiness
+was 950 versus 965 ms, so the saving came after server readiness. At frame
+120, the control held 1,164 prepared house mesh parts with 1,094 distinct IDs.
+The diagnostic arm had zero. The on-disk Roblox asset cache grew to 81.1 MiB
+in the control and 51.4 MiB with preparation disabled. Cache size is a proxy
+for unique assets kept on disk. These runs did not capture wire bytes or
+exact request counts.
+
+Both arms reported eight local tank meshes and no pending tank or terrain
+fetches in the first 20 frames. The captures showed comparable intact
+scenery. The diagnostic intentionally has no damage physics or first-hit
+visual path, so its frame times cannot certify a playable replacement.
+An initial pilot measured 7.198 versus 3.715 seconds. It is outside the table
+because the diagnostic runner failed to log the second zero-body sample
+its assertion required. The ten recorded comparison runs passed that check.
+
+[Individual timings and frame samples](house-cold-start-results.csv).
+Blank mesh memory readings mark Studio samples that reported zero despite
+visible meshes. For a fresh series, build the intended local place and run
+`bun roblox/tools/house-cold-ab.ts <first-unused-slot> [place.rbxl] [pairs]`
+from the repository root on macOS with Studio MCP available. The runner
+opens two slots per pair, saves the raw logs and cache sizes in a temporary
+folder, and stops the slots it opened. Use the actual candidate place file
+to compare revisions. Diagnostic scripts are injected into local Edit-mode
+copies and excluded from the publish tree.
+
 ## Why start with walls and roofs
 
 This snapshot covers 14 Village houses in the `codex/roblox-player-experience`
 worktree, including the experimental packed footings. It describes an export,
 not a published place or a network capture.
 
-| Geometry | Distinct mesh references | Triangles across placements |
-| --- | ---: | ---: |
-| Intact houses | 63 | 87,598 |
-| Breakable houses before packing | 1,617 | 451,844 |
-| Breakable houses with packed footings | 1,094 | — |
+| Geometry                              | Distinct mesh references | Triangles across placements |
+| ------------------------------------- | -----------------------: | --------------------------: |
+| Intact houses                         |                       63 |                      87,598 |
+| Breakable houses before packing       |                    1,617 |                     451,844 |
+| Breakable houses with packed footings |                    1,094 |                           — |
 
 Packing replaced 564 stationary mesh references with 41. The remaining
 1,094 include 559 upright wall references, 344 roof sheet references,
@@ -63,13 +107,13 @@ map. They do not measure how much the client draws in a frame.
 The counts below are design targets for the whole Village. None are measured
 prototype results.
 
-| Approach | Target custom meshes | Main question |
-| --- | ---: | --- |
-| Shared construction kit | 36 for destruction | Can the same panels, beams and broken edges fit every cottage without visible repetition? |
-| Wall grids | 0–15 for destruction | Can holes follow impacts without creating hundreds of physical parts or a frame spike? |
-| Shared debris and broken edges | 15–40 for destruction | Can a few convincing fragments preserve the character of a collapsing house? |
-| Extend the packed footings technique | About 93 for destruction | Can we keep today's shapes and reduce requests enough to justify the GPU and memory cost? |
-| Native Roblox buildings | Near zero for the whole house | Can blocks, wedges and built-in materials match the art at tank height with a reasonable part count? |
+| Approach                             |          Target custom meshes | Main question                                                                                        |
+| ------------------------------------ | ----------------------------: | ---------------------------------------------------------------------------------------------------- |
+| Shared construction kit              |            36 for destruction | Can the same panels, beams and broken edges fit every cottage without visible repetition?            |
+| Wall grids                           |          0–15 for destruction | Can holes follow impacts without creating hundreds of physical parts or a frame spike?               |
+| Shared debris and broken edges       |         15–40 for destruction | Can a few convincing fragments preserve the character of a collapsing house?                         |
+| Extend the packed footings technique |      About 93 for destruction | Can we keep today's shapes and reduce requests enough to justify the GPU and memory cost?            |
+| Native Roblox buildings              | Near zero for the whole house | Can blocks, wedges and built-in materials match the art at tank height with a reasonable part count? |
 
 ### First prototype — keep the intact cottages and share the wreckage
 
