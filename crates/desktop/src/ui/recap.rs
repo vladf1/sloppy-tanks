@@ -261,7 +261,8 @@ pub fn results(
     let solo = hud.game_mode == GameMode::Solo;
     let report = &recap.report;
     if crate::touch::phone() {
-        phone_results(context, art, &hud, report, actions);
+        let cause = phone_cause(state, &hud, report.outcome);
+        phone_results(context, art, &hud, report, cause.as_deref(), actions);
         return;
     }
     let title = report.title;
@@ -585,6 +586,32 @@ fn stat_tile(
     }
 }
 
+/// A phone has no room for the death sentence. Lead with the weapon so
+/// the cause stays readable even when the attacker's name needs an ellipsis.
+fn phone_cause(state: &UiState, hud: &Hud, outcome: Outcome) -> Option<paint::ShortText> {
+    if hud.game_mode != GameMode::Solo
+        || outcome != Outcome::Lost
+        || state.round != hud.match_state.round
+    {
+        return None;
+    }
+    let death = state.death.as_ref()?;
+    let source = if death.own_goal {
+        Some("Self-inflicted")
+    } else {
+        death.killer.as_deref().filter(|name| !name.is_empty())
+    };
+    match (death.weapon, source) {
+        (Some(weapon), Some(name)) => Some(paint::short(format_args!("{weapon}  ·  {name}"))),
+        (Some(weapon), None) => Some(paint::short(format_args!("{weapon}"))),
+        (None, Some(name)) if !death.own_goal => {
+            Some(paint::short(format_args!("Destroyed by {name}")))
+        }
+        (None, Some(name)) => Some(paint::short(format_args!("{name}"))),
+        (None, None) => None,
+    }
+}
+
 /// Keep the score and two personal stats above the actions. A short phone
 /// has room for both buttons side by side without shrinking their hit areas.
 fn phone_results(
@@ -592,6 +619,7 @@ fn phone_results(
     art: &Art,
     hud: &Hud,
     report: &BattleReport,
+    cause: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
     let solo = hud.game_mode == GameMode::Solo;
@@ -617,7 +645,18 @@ fn phone_results(
             banner_ground(painter, banner, report.outcome, light, ended_early);
             banner_rule(painter, banner, report.outcome, light);
             let center = banner.center().x;
-            if solo || ended_early {
+            if let Some(cause) = cause {
+                paint::text_fit(
+                    painter,
+                    pos2(center, origin.y + 15.0),
+                    Align2::CENTER_CENTER,
+                    cause,
+                    bold_font(13.0),
+                    GOLD_HOT,
+                    0.0,
+                    width,
+                );
+            } else if solo || ended_early {
                 paint::text(
                     painter,
                     pos2(center, origin.y + 15.0),
@@ -628,12 +667,19 @@ fn phone_results(
                     1.5,
                 );
             }
+            // TANK DESTROYED needs eight em including tracking. Fit it into
+            // the same title slot so the stats and replay controls stay put.
+            let fitted = if solo && report.outcome == Outcome::Lost {
+                (width / 8.0).floor().min(title_size)
+            } else {
+                title_size
+            };
             paint::text_fit(
                 painter,
-                pos2(center, title_top),
+                pos2(center, title_top + (title_size - fitted) * 0.5),
                 Align2::CENTER_TOP,
                 report.title,
-                display_font(title_size),
+                display_font(fitted),
                 title_color(report.outcome, hud.human_team),
                 2.0,
                 width,
@@ -1331,4 +1377,104 @@ fn board(
         height += BOARD_KEY;
     }
     height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::DeathReport;
+
+    #[test]
+    fn narrow_phone_loss_keeps_the_title_and_cause() {
+        let context = egui::Context::default();
+        crate::ui::theme::install(&context);
+        let art = Art::new(&context);
+        let hud = Hud {
+            game_mode: GameMode::Solo,
+            ..Hud::default()
+        };
+        let report = BattleReport {
+            title: "TANK DESTROYED",
+            outcome: Outcome::Lost,
+            ..BattleReport::default()
+        };
+        let cause = "Shell collision blast  ·  THUNDERCLAP";
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(320.0, 568.0));
+        let draw = || {
+            context.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..egui::RawInput::default()
+                },
+                |context| phone_results(context, &art, &hud, &report, Some(cause), &mut Vec::new()),
+            )
+        };
+        draw().textures_delta.clear(); // Measure the dialog before centering it.
+        let mut frame = draw();
+        frame.textures_delta.clear();
+        let label = |name: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.job.text == name => {
+                        assert!(!text.galley.elided, "{name} was truncated");
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (caption, title) = (label(cause), label(report.title));
+        assert!(screen.contains_rect(caption) && screen.contains_rect(title));
+        assert!(caption.bottom() <= title.top());
+    }
+
+    #[test]
+    fn a_phone_solo_loss_names_the_cause_only_for_the_current_run() {
+        let mut hud = Hud {
+            game_mode: GameMode::Solo,
+            ..Hud::default()
+        };
+        let mut state = UiState {
+            round: hud.match_state.round,
+            ..UiState::default()
+        };
+        assert!(phone_cause(&state, &hud, Outcome::Lost).is_none());
+        state.death = Some(DeathReport {
+            killer: Some("Dust Devil".into()),
+            weapon: Some("Rocket blast"),
+            ..DeathReport::default()
+        });
+        assert_eq!(
+            phone_cause(&state, &hud, Outcome::Lost).as_deref(),
+            Some("Rocket blast  ·  Dust Devil")
+        );
+        state.death = Some(DeathReport {
+            own_goal: true,
+            killer: Some("Me".into()),
+            weapon: Some("Mine explosion"),
+            ..DeathReport::default()
+        });
+        assert_eq!(
+            phone_cause(&state, &hud, Outcome::Lost).as_deref(),
+            Some("Mine explosion  ·  Self-inflicted")
+        );
+        state.death = Some(DeathReport {
+            weapon: Some("Exploding barrel"),
+            ..DeathReport::default()
+        });
+        assert_eq!(
+            phone_cause(&state, &hud, Outcome::Lost).as_deref(),
+            Some("Exploding barrel")
+        );
+        for outcome in [Outcome::Won, Outcome::Ended] {
+            assert!(phone_cause(&state, &hud, outcome).is_none());
+        }
+        hud.game_mode = GameMode::Team;
+        assert!(phone_cause(&state, &hud, Outcome::Lost).is_none());
+        hud.game_mode = GameMode::Solo;
+        state.round += 1;
+        assert!(phone_cause(&state, &hud, Outcome::Lost).is_none());
+    }
 }
