@@ -658,13 +658,21 @@ collision fidelity, render geometry and network asset references stay the same.
 | Stock map and order | First control before → after | Body page decodes before → after | Cumulative decoded bytes before → after |
 | --- | ---: | ---: | ---: |
 | Stress Test B → A | 3.168 → 2.183 s | 889 → 423 | 883.1 → 421.0 MB |
+| Stress Test A → B | 3.323 → 2.400 s | 889 → 424 | 883.1 → 421.4 MB |
 | Superstress A → B | 2.517 → 2.084 s | 211 → 92 | 172.8 → 81.2 MB |
+| Superstress B → A | 2.417 → 2.066 s | 211 → 97 | 172.8 → 83.0 MB |
 
-Both arms completed the two strikes and collapse on both maps. Stress Test
-collapse p95 was 18.39 vs. 18.34 ms over 554 frames per arm. Superstress was
-19.34 vs. 18.93 ms over 555 and 554 frames. The decoded bytes are cumulative
-server work through the recorded run. They do not measure download size or
-peak memory.
+Both arms completed the two strikes and collapse in all four pairs. The
+reverse-order Stress Test candidate recording was too short for visual review.
+In the first pair on each map, Stress Test collapse p95 was 18.39 vs. 18.34 ms
+over 554 frames per arm. Superstress was 19.34 vs. 18.93 ms over 555 and
+554 frames. The decoded bytes are cumulative server work through the recorded
+run. They do not measure download size or peak memory.
+
+Village's smoke pair completed in 2.934 vs. 3.231 s with no compressed-page
+reads or damage check failures. Roblox confirmed the page reuse fix in
+private development place revision 106. The packing experiments remain gated
+to Studio.
 
 ## Measurement and acceptance checklist
 
