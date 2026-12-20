@@ -525,7 +525,9 @@ impl Game {
             } else {
                 angle
             };
-            input.fire = input.fire_with_assist(|| self.view.touch_fires(&self.state, position));
+            input.fire = input.fire_with_assist(self.sim.tanks[human].protection, || {
+                self.view.touch_fires(&self.state, position)
+            });
             for _ in 0..steps {
                 let active = self.sim.match_state.phase == MatchPhase::Playing
                     && self.sim.tanks[human].alive;

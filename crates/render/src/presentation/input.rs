@@ -105,10 +105,10 @@ fn sign(value: f32) -> i8 {
 }
 
 impl InputFrame {
-    /// CANCEL holds back a shot from the hot aim line. An explicit trigger
-    /// still fires, and neither case needs another trace of the shell path.
-    pub fn fire_with_assist(&self, on_target: impl FnOnce() -> bool) -> bool {
-        self.fire || (!self.aim_mode.cancelled() && on_target())
+    /// Never spend spawn protection on an automatic shot. Explicit shots still
+    /// fire immediately, and CANCEL still suppresses the assisted trigger.
+    pub fn fire_with_assist(&self, protection: f64, on_target: impl FnOnce() -> bool) -> bool {
+        self.fire || (protection <= 0.0 && !self.aim_mode.cancelled() && on_target())
     }
 
     /// Read a packed frame; missing slots read as 0 and non-finite values as 0.
@@ -399,9 +399,18 @@ mod tests {
         let mut frame = builder.queue(&cancelled, true, 16.0);
         assert!(frame.aim_mode.uses_pointer());
         assert_eq!(frame.pointer, tap.pointer);
-        frame.fire = frame.fire_with_assist(|| true);
+        frame.fire = frame.fire_with_assist(0.0, || true);
         assert!(builder.command(&frame, 1.5, true).fire);
         assert!(!builder.command(&frame, 1.5, true).fire);
+    }
+
+    #[test]
+    fn only_a_deliberate_shot_can_drop_spawn_protection() {
+        let mut input = InputFrame::default();
+        assert!(!input.fire_with_assist(0.01, || panic!("traced while protected")));
+        assert!(input.fire_with_assist(0.0, || true));
+        input.fire = true;
+        assert!(input.fire_with_assist(2.0, || panic!("traced a manual shot")));
     }
 
     #[test]

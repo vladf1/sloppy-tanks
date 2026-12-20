@@ -794,7 +794,7 @@ mod tests {
         let (mut controls, start) = fire_stick();
         let hot = |controls: &mut Controls| {
             let frame = InputFrame::from_slice(&controls.take_input_at(start).pack());
-            frame.fire_with_assist(|| true)
+            frame.fire_with_assist(0.0, || true)
         };
         assert!(hot(&mut controls));
         controls.begin_fire(1, (0.0, 0.0), start);
@@ -823,11 +823,11 @@ mod tests {
         controls.touch_aims = false;
         let read =
             |controls: &mut Controls| InputFrame::from_slice(&controls.take_input_at(start).pack());
-        assert!(!read(&mut controls).fire_with_assist(|| true));
+        assert!(!read(&mut controls).fire_with_assist(0.0, || true));
         controls.button(MouseButton::Left, ElementState::Pressed);
         assert!(read(&mut controls).fire);
         controls.button(MouseButton::Left, ElementState::Released);
-        assert!(!read(&mut controls).fire_with_assist(|| true));
+        assert!(!read(&mut controls).fire_with_assist(0.0, || true));
     }
 
     #[test]

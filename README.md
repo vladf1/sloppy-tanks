@@ -137,6 +137,7 @@ Losing focus clears held input, while hiding the page pauses single player and s
 On iPads, car screens and other touchscreens, touch controls appear automatically (in the [iPad app](#iphone-and-ipad) too): drag the stick in the bottom-left corner to drive (shorter drags move slower), and touch the arena to aim and fire: the turret turns toward your finger and fires until it lifts, and the finger can stay down and slide. Tap ✹ in the bottom-right corner to drop one mine, tap an ammo slot in the weapon strip between them to select it, and use − / + to zoom. The mine button shows its cooldown. In a page, Settings' **Touch controls: Auto / On / Off** is saved: Auto shows them where the browser reports a touchscreen and from the first touch on a touch laptop, and Off keeps keyboard and mouse on the full-size layout. The phone edition always
 uses touch controls. The desktop app plays with a keyboard and mouse.
 
+Automatic fire waits until spawn protection expires. Firing manually ends it immediately.
 In the overhead view, tap **FIRE** for one tracked shot or hold it for continuous fire.
 To aim manually, drag from anywhere on the FIRE ring and lift to shoot.
 Slide back to where your thumb landed until **CANCEL** appears to let go without firing.

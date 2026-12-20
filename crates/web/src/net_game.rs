@@ -1048,7 +1048,9 @@ impl NetGame {
         let position = (viewer.position.x, viewer.position.z);
         let (angle, aim_point) = aim(&mut self.view, display, input, position, dt, true);
         let input = &InputFrame {
-            fire: input.fire_with_assist(|| self.view.touch_fires(display, position)),
+            fire: input.fire_with_assist(viewer.protection, || {
+                self.view.touch_fires(display, position)
+            }),
             ..*input
         };
         let command = self.commands.command(input, angle, true);
