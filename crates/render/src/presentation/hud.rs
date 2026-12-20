@@ -1,10 +1,13 @@
 //! Small HUD calculations shared by the world-space bars and the page HUD:
 //! `health-bar.ts`, the protection meters of `tank-bars.ts`, and the spawn cue.
 
+use glam::Vec3;
+use sloppy_core::sim::CoverKind;
 use sloppy_core::sim::data::SHIELD_CAPACITY;
+use sloppy_core::sim::render_state::RenderCover;
 use sloppy_core::sim::simulation_rules::SIMULATION_RULES;
 
-use super::view_settings::FEEDBACK;
+use super::view_settings::{BAR_HEIGHT, FEEDBACK, PLAYER_BAR_HEIGHT};
 
 /// Which of the bar's three fill colors shows; declared in the order of the
 /// bar's fill joints (`joint::BAR_FILLS`), which the bar indexes by it.
@@ -77,6 +80,93 @@ pub fn protection_meters(
         } else {
             METER_LOW_Y
         },
+    }
+}
+
+/// Cover meshes bulge a little past their nav footprints.
+const SIGHT_MARGIN: f64 = 0.3;
+
+struct BarBlocker {
+    x: f64,
+    z: f64,
+    half_width: f64,
+    half_depth: f64,
+    height: f64,
+}
+
+/// Solid footprints that can reach a sight line from this camera to a tank bar.
+/// Rebuild once per pose so moved or destroyed cover takes effect immediately.
+#[derive(Default)]
+pub struct BarSight {
+    eye: Vec3,
+    blockers: Vec<BarBlocker>,
+}
+
+impl BarSight {
+    pub fn update(&mut self, covers: &[RenderCover], eye: Vec3) {
+        self.eye = eye;
+        self.blockers.clear();
+        // The whole segment is at least as high as its lower endpoint.
+        let floor = f64::from(eye.y.min(BAR_HEIGHT.min(PLAYER_BAR_HEIGHT) as f32));
+        for cover in covers {
+            if cover.alive
+                && cover.h > floor
+                && matches!(
+                    cover.kind,
+                    CoverKind::Rock
+                        | CoverKind::Container
+                        | CoverKind::Cargo
+                        | CoverKind::House
+                        | CoverKind::Timber
+                        | CoverKind::Concrete
+                )
+            {
+                self.blockers.push(BarBlocker {
+                    x: cover.x,
+                    z: cover.z,
+                    half_width: cover.w / 2.0 + SIGHT_MARGIN,
+                    half_depth: cover.d / 2.0 + SIGHT_MARGIN,
+                    height: cover.h,
+                });
+            }
+        }
+    }
+
+    pub fn blocked(&self, target: Vec3) -> bool {
+        debug_assert!(target.y >= BAR_HEIGHT.min(PLAYER_BAR_HEIGHT) as f32);
+        let eye = self.eye;
+        let (ex, ey, ez) = (f64::from(eye.x), f64::from(eye.y), f64::from(eye.z));
+        let (dx, dy, dz) = (
+            f64::from(target.x) - ex,
+            f64::from(target.y) - ey,
+            f64::from(target.z) - ez,
+        );
+        self.blockers.iter().any(|cover| {
+            let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+            for (origin, delta, centre, half) in [
+                (ex, dx, cover.x, cover.half_width),
+                (ez, dz, cover.z, cover.half_depth),
+            ] {
+                if delta.abs() < 1e-9 {
+                    if (origin - centre).abs() > half {
+                        return false;
+                    }
+                    continue;
+                }
+                let (a, b) = (
+                    (centre - half - origin) / delta,
+                    (centre + half - origin) / delta,
+                );
+                enter = enter.max(a.min(b));
+                leave = leave.min(a.max(b));
+                if enter > leave {
+                    return false;
+                }
+            }
+            // The sight line's lowest point over the footprint.
+            let lowest = ey + dy * if dy < 0.0 { leave } else { enter };
+            lowest < cover.height
+        })
     }
 }
 
@@ -221,6 +311,61 @@ pub fn spawn_pulse(cue: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_sight_uses_the_current_camera_and_solid_footprints() {
+        let mut sight = BarSight::default();
+        let target = Vec3::new(0.0, BAR_HEIGHT as f32, 10.0);
+        let mut cover = RenderCover {
+            kind: CoverKind::Rock,
+            alive: true,
+            x: 1.2,
+            z: 5.0,
+            w: 2.0,
+            d: 2.0,
+            h: f64::from(target.y),
+            ..Default::default()
+        };
+        let mut eye = Vec3::new(0.0, target.y, 0.0);
+        sight.update(&[cover], eye);
+        assert!(sight.blockers.is_empty());
+        assert!(!sight.blocked(target));
+
+        // A camera below the bar can see the same rock across the line of sight.
+        eye.y = 1.0;
+        sight.update(&[cover], eye);
+        assert!(sight.blocked(target));
+        let capacity = sight.blockers.capacity();
+        cover.x = 1.4; // Outside the margin along the parallel axis.
+        sight.update(&[cover], eye);
+        assert!(!sight.blocked(target));
+
+        cover.x = 0.0;
+        cover.h = 3.0;
+        eye.y = 10.0;
+        sight.update(&[cover], eye);
+        assert!(!sight.blocked(target)); // Looks over the rock.
+        cover.z = 9.0;
+        sight.update(&[cover], eye);
+        assert!(sight.blocked(target));
+
+        sight.update(
+            &[
+                RenderCover {
+                    alive: false,
+                    ..cover
+                },
+                RenderCover {
+                    kind: CoverKind::Tree,
+                    ..cover
+                },
+            ],
+            eye,
+        );
+        assert!(sight.blockers.is_empty());
+        assert!(!sight.blocked(target));
+        assert_eq!(sight.blockers.capacity(), capacity);
+    }
 
     #[test]
     fn a_name_tag_clears_the_meters_showing() {

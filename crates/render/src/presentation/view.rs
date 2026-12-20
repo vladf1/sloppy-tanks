@@ -43,8 +43,8 @@ use super::generated::{GeneratedTextures, SOIL_ROWS_PER_STEP};
 use super::geometry_cache;
 use super::house_rest::HousePiles;
 use super::hud::{
-    BAR_FADE_RATE, BarTrail, TagPoint, approach, bar_scale, health_bar_state, name_tag_lift,
-    protection_meters, spawn_pulse,
+    BAR_FADE_RATE, BarSight, BarTrail, TagPoint, approach, bar_scale, health_bar_state,
+    name_tag_lift, protection_meters, spawn_pulse,
 };
 use super::model_catalog::{
     self, CoverModel, MoverPlacement, SceneryModel, SceneryMover, SceneryWater, TreeParts,
@@ -318,65 +318,9 @@ struct Library {
     complete: bool,
 }
 
-/// Whether solid cover hides the line from `eye` to `target`: seen from the turret,
-/// a bar behind a rock, container, house or wall would otherwise draw through it.
-/// Footprints are the covers' axis-aligned nav boxes, rising from the ground to
-/// their height; open or small cover (trees, towers on legs, drums) never hides one.
-/// Cover meshes bulge a little past their nav footprints.
-const SIGHT_MARGIN: f64 = 0.3;
-
 /// How far past the screen's edge (NDC) a name tag still counts as shown, so a name
 /// slides off the edge rather than vanishing as its foot crosses it.
 const TAG_SCREEN_MARGIN: f32 = 1.2;
-
-fn sight_blocked(eye: Vec3, target: Vec3, covers: &[RenderCover]) -> bool {
-    let (ex, ey, ez) = (f64::from(eye.x), f64::from(eye.y), f64::from(eye.z));
-    let (dx, dy, dz) = (
-        f64::from(target.x) - ex,
-        f64::from(target.y) - ey,
-        f64::from(target.z) - ez,
-    );
-    covers
-        .iter()
-        .filter(|cover| {
-            cover.alive
-                && matches!(
-                    cover.kind,
-                    CoverKind::Rock
-                        | CoverKind::Container
-                        | CoverKind::Cargo
-                        | CoverKind::House
-                        | CoverKind::Timber
-                        | CoverKind::Concrete
-                )
-        })
-        .any(|cover| {
-            let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
-            for (origin, delta, centre, half) in [
-                (ex, dx, cover.x, cover.w / 2.0 + SIGHT_MARGIN),
-                (ez, dz, cover.z, cover.d / 2.0 + SIGHT_MARGIN),
-            ] {
-                if delta.abs() < 1e-9 {
-                    if (origin - centre).abs() > half {
-                        return false;
-                    }
-                    continue;
-                }
-                let (a, b) = (
-                    (centre - half - origin) / delta,
-                    (centre + half - origin) / delta,
-                );
-                enter = enter.max(a.min(b));
-                leave = leave.min(a.max(b));
-                if enter > leave {
-                    return false;
-                }
-            }
-            // The sight line's lowest point over the footprint.
-            let lowest = ey + dy * if dy < 0.0 { leave } else { enter };
-            lowest < cover.h
-        })
-}
 
 /// A stowed piece `age` seconds after it left `from`: rising first and then over in
 /// its arc onto the stowage spot (`deck`, the hull's turn), tumbling a little as it
@@ -1253,6 +1197,7 @@ pub struct Presentation {
     /// Bars step aside while the battle waits behind a menu (pause, settings, the
     /// report), so none floats crisp over the dialog's blur.
     bars_hidden: bool,
+    bar_sight: BarSight,
     theme: Option<Theme>,
     library: Library,
     reticle: ReticleModel,
@@ -1363,6 +1308,7 @@ impl Presentation {
             touch_aim: None,
             css_height: 0.0,
             bars_hidden: false,
+            bar_sight: BarSight::default(),
             theme: None,
             library: Library::default(),
             reticle,
@@ -1431,13 +1377,16 @@ impl Presentation {
         let eye = camera.position;
         let fov_y = f64::from(camera.fov_y_degrees).to_radians();
         let view_projection = camera.view_projection();
+        if !self.bars_hidden {
+            self.bar_sight.update(covers, eye);
+        }
         for view in self.tanks.values_mut() {
             view.tag = None;
             if self.bars_hidden {
                 self.renderer.set_visible(view.bar, false);
                 continue;
             }
-            let shown = view.bar_shown && !sight_blocked(eye, view.bar_anchor, covers);
+            let shown = view.bar_shown && !self.bar_sight.blocked(view.bar_anchor);
             let fade = if view.bar_shown {
                 approach(view.bar_fade, f64::from(u8::from(shown)), BAR_FADE_RATE, dt)
             } else {
