@@ -511,6 +511,7 @@ local function onHurt(event)
 	if event.died then
 		-- Hurt can beat replication of Wreck. The same hull is never a respawn.
 		destroyedHull = event.model
+		Coach.clearPickup()
 		diedAt = now()
 		respawnShown = false
 		local line = lastOwnLine

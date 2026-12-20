@@ -865,16 +865,73 @@ local function prepareTimber(covers: { CoverState })
 	end
 end
 
--- Stagger complete hidden houses one per frame after the shared upload.
--- This worker never holds up deployment or a hit on a house later in the list.
-local function prepareHouses(folder: Folder, mapId: string, covers: { CoverState })
+-- Even fully transparent fragments start client downloads. In Village,
+-- warm the houses around the first team seats and middle lanes immediately.
+-- The two far corners otherwise compete with ground and armor refinements.
+-- A two-second shell flight is a priority radius, measured center to center.
+local OPENING_RADIUS = 2 * Config.Weapons.Standard.speed / M
+local CORNER_DELAY = 7
+
+local function orderHouses(houses: { CoverState }, scale: number): number
+	local blue, red = Layout.spawns(1, scale), Layout.spawns(2, scale)
+	local lanes = { blue[1], red[1], blue[3], red[3] }
+	local distance = {}
+	local near = 0
+	for _, house in houses do
+		local closest = math.huge
+		for _, lane in lanes do
+			local x, z = house.def.x - lane.X, house.def.z - lane.Y
+			closest = math.min(closest, x * x + z * z)
+		end
+		distance[house] = closest
+		if closest <= OPENING_RADIUS * OPENING_RADIUS then
+			near += 1
+		end
+	end
+	table.sort(houses, function(a, b)
+		return if distance[a] == distance[b] then a.id < b.id else distance[a] < distance[b]
+	end)
+	return near
+end
+
+-- One complete house per frame after the shared upload. Deployment releases
+-- the last two immediately. A hit always bypasses this background queue.
+local function prepareHouses(
+	folder: Folder,
+	mapId: string,
+	covers: { CoverState },
+	inHangar: (() -> boolean)?
+)
 	task.spawn(function()
 		HouseCollapse.prepareBodies(mapId)
+		if Arena.folder ~= folder or not folder.Parent then
+			return
+		end
+		local houses = {}
 		for _, cover in covers do
+			if cover.def.kind == "House" and cover.alive then
+				table.insert(houses, cover)
+			end
+		end
+		local near = if inHangar and mapId == "Village"
+			then orderHouses(houses, Arena.map.scale)
+			else #houses
+		local deadline = os.clock() + CORNER_DELAY
+		for i, cover in houses do
+			if i == near + 1 and inHangar then
+				while
+					Arena.folder == folder
+					and folder.Parent
+					and inHangar()
+					and os.clock() < deadline
+				do
+					task.wait()
+				end
+			end
 			if Arena.folder ~= folder or not folder.Parent then
 				return
 			end
-			if cover.def.kind == "House" and cover.alive then
+			if cover.alive then
 				task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
 				task.wait()
 			end
@@ -899,7 +956,7 @@ end
 -- The opening arena can build its physical layout while assets arrive.
 -- Keep it detached until the visuals are ready so clients never receive
 -- the temporary scenery. Later rounds keep their normal streaming path.
-function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
+function Arena.build(mapId: string, waitForAssets: (() -> boolean)?, inHangar: (() -> boolean)?)
 	local map = Layout.maps[mapId] or Layout.maps.Village
 	Arena.map = map
 	setupCollisionGroups()
@@ -974,12 +1031,12 @@ function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
 				end
 			end
 			folder:SetAttribute("Dressed", true)
-			prepareHouses(folder, map.id, Arena.covers)
+			prepareHouses(folder, map.id, Arena.covers, inHangar)
 			prepareTimber(Arena.covers)
 		end)
 	else
 		folder:SetAttribute("Dressed", true)
-		prepareHouses(folder, map.id, Arena.covers)
+		prepareHouses(folder, map.id, Arena.covers, inHangar)
 		prepareTimber(Arena.covers)
 	end
 end

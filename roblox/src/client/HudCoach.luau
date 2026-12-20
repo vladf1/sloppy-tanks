@@ -147,13 +147,19 @@ function Coach.startSolo(match: Instance, map: string, difficulty: string)
 	update()
 end
 
+-- A menu also hides the coach. Only death takes away the tank's pickups.
+function Coach.clearPickup()
+	pickup = nil
+	pickupUntil = 0
+end
+
 function Coach.roundOver()
 	stopSolo()
 	table.clear(goals)
 	earnedAce, hintShown = false, false
 	hiddenAt = nil
-	huntHintUntil, bonusUntil, pickupUntil = 0, 0, 0
-	pickup = nil
+	huntHintUntil, bonusUntil = 0, 0
+	Coach.clearPickup()
 end
 
 function Coach.ace(role: AceHunt.Role)
@@ -214,7 +220,6 @@ function Coach.pickup(kind: string, now: number)
 		and Arcade.pickupHints[kind]
 		and (player:GetAttribute("CareerPoints") or 0) < Config.StarterPoints
 	then
-		seen[kind] = true
 		pickup = kind
 		pickupUntil = math.max(now, bonusUntil) + FINISH_SECONDS
 	end
@@ -366,6 +371,8 @@ function Coach.update(
 		heading.Text = "ACE HUNT"
 		instruction.Text = `KO a marked enemy for +{AceHunt.BONUS}`
 	elseif step and supply then
+		-- A first KO can keep this hint hidden until after the tank dies.
+		seen[step] = true
 		color = supply.color
 		heading.Text = supply.name
 		instruction.Text = Arcade.pickupHints[step]

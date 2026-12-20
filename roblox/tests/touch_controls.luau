@@ -86,6 +86,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 						return now
 					end,
 				},
+				UDim2 = r.UDim2,
 				Vector2 = r.Vector2,
 				Vector3 = r.Vector3,
 				Enum = enum,
@@ -103,37 +104,45 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		})()
 	end
 	local controls = loadClient("Controls", { FirstPerson = seat, AimGuide = guide })
+	local function coachFixture()
+		services.Players = { LocalPlayer = { CareerStatus = "Studio", GetAttribute = rawget } }
+		for _, name in { "AceHunt", "Arcade", "Career" } do
+			modules[name] = shared(name)
+		end
+		local function widget()
+			return {}
+		end
+		local instruction
+		local prompt = {}
+		local coach = loadClient("HudCoach", {
+			HudArt = { icon = noop },
+			HudKit = {
+				hex = noop,
+				label = function()
+					return prompt
+				end,
+				setTextSize = noop,
+				rect = widget,
+				stroke = widget,
+				create = widget,
+				corner = widget,
+				hgradient = widget,
+			},
+			RoundUI = {
+				rays = noop,
+				text = function()
+					instruction = {}
+					return instruction
+				end,
+			},
+		})
+		coach.init({})
+		return coach, instruction, prompt
+	end
 	test(
 		"the first battle teaches the preferred controller even with touch controls visible",
 		function()
-			services.Players = { LocalPlayer = { CareerStatus = "Studio", GetAttribute = rawget } }
-			for _, name in { "AceHunt", "Arcade", "Career" } do
-				modules[name] = shared(name)
-			end
-			local function widget()
-				return {}
-			end
-			local instruction
-			local coach = loadClient("HudCoach", {
-				HudArt = { icon = noop },
-				HudKit = {
-					hex = noop,
-					label = widget,
-					rect = widget,
-					stroke = widget,
-					create = widget,
-					corner = widget,
-					hgradient = widget,
-				},
-				RoundUI = {
-					rays = noop,
-					text = function()
-						instruction = {}
-						return instruction
-					end,
-				},
-			})
-			coach.init({})
+			local coach, instruction = coachFixture()
 			local tank = { Team = 1, GetAttribute = rawget }
 			local function hint(t, device, touch)
 				input.PreferredInput = device
@@ -151,6 +160,31 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 			assert(hint(11, pad, true) == "Aim at tanks under arrows")
 		end
 	)
+	test("respawn keeps the first KO but drops the old hull's pickup tip", function()
+		local coach, _, prompt = coachFixture()
+		coach.layout(v(390, 320), true)
+		local function update(t, model)
+			coach.update(t, model, true, true, true, false)
+			return if prompt.Visible then prompt.Text else ""
+		end
+		local tank = { Team = 1, GetAttribute = rawget }
+		coach.firstKO(12)
+		coach.pickup("Speed", 12.1)
+		assert(update(12.1, tank):find("FIRST KO"), "pickup hid the award")
+		coach.clearPickup()
+		update(12.2, nil)
+		local fresh = { Team = 1, GetAttribute = rawget }
+		assert(update(15.2, fresh):find("FIRST KO"), "lost the award during respawn")
+		assert(not update(18.6, fresh):find("speed"), "advertised a lost boost")
+		coach.pickup("Speed", 19)
+		assert(update(19, fresh):find("speed"), "the hidden tip counted as seen")
+		update(19.1, nil)
+		assert(update(19.2, fresh):find("speed"), "a menu cancelled a live boost")
+		coach.clearPickup()
+		update(19.3, nil)
+		coach.pickup("Speed", 22.3)
+		assert(not update(22.3, table.clone(tank)):find("speed"), "repeated a seen tip on respawn")
+	end)
 	test("gamepad focus follows visible menus and releases the stick to the tank", function()
 		local pad = loadClient("HudGamepad", {})
 		local gui = r.Instance.new("ScreenGui")
@@ -212,8 +246,12 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		ViewportSize = layout.size,
 		CFrame = r.CFrame.lookAt(v3(0, 100, 75), v3(0, shared("Config").Camera.aimPlaneHeight, 0)),
 	}
-	local function read()
-		return controls.read({ PrimaryPart = { Position = v3(0, 0, 0) } }, camera, 0)
+	local function read(protected: boolean?)
+		return controls.read({
+			PrimaryPart = { Position = v3(0, 0, 0) },
+			GetAttribute = rawget,
+			Protected = protected,
+		}, camera, 0)
 	end
 	local function begin(at: any, processed: boolean?): any
 		local finger = {
@@ -296,6 +334,35 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		input.InputChanged.fire({ KeyCode = enum.KeyCode.Thumbstick2, Position = v(-1, 0) })
 		assert(math.abs(read().aim - math.pi / 2) < 0.001)
 		assert(math.abs(read().aim + math.pi / 2) < 0.001, "did not return aim to gamepad")
+		controls.release()
+	end)
+	test("spawn protection only holds back automatic Classic shots", function()
+		seat.enabled = false
+		assisted = true
+		controls.setLayout(layout)
+		finish(begin(layout.fire))
+		controls.release()
+		local idle = read(true)
+		assert(idle.aim == 0 and not idle.firing, "assist fired on a protected spawn")
+		finish(begin(layout.size / 2))
+		local tap = read(true)
+		assert(tap.firing and tap.manualFire and tap.aimPressed, "blocked a field tap")
+		assert(not read(true).firing, "kept firing after the tap")
+		finish(begin(layout.fire))
+		local shot = read(true)
+		assert(shot.firing and shot.manualFire, "blocked FIRE")
+		controls.release()
+		local drag = begin(layout.fire)
+		drag.Position = layout.fire + v(50, 0) - inset
+		input.InputChanged.fire(drag)
+		assert(not read(true).firing, "fired before release")
+		finish(drag)
+		local aimed = read(true)
+		assert(aimed.firing and aimed.manualFire and aimed.aimPressed, "blocked an aimed shot")
+		controls.release()
+		local resumed = read(false)
+		assert(resumed.firing and not resumed.manualFire, "assist did not resume")
+		assisted = false
 		controls.release()
 	end)
 	test("CANCEL suppresses only assisted fire until the thumb moves out or lifts", function()

@@ -391,6 +391,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local point = if aimTouch then touchPoint(aimTouch) else pendingTap
 	pendingTap = nil
 	local manualFire = PlayerInput.takeFire(buttons) or point ~= nil or trigger
+	local autoFire = false
 	local touchAims = layout
 		and not FirstPerson.enabled
 		and (point ~= nil or aimPressed or (not mouseLast and not gamepadAim))
@@ -418,11 +419,13 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		end
 		aim, Controls.path =
 			AimGuide.update(tank, camera, Controls.overheadView, previous, pointer, manual)
-		-- CANCEL keeps tracking, but the hot line cannot pull the trigger
-		-- again until the thumb moves out or lifts. Other controls still fire.
-		if not Controls.fire or Controls.fire.stage ~= "cancelled" then
-			trigger = trigger or (Controls.path ~= nil and Controls.path.hot)
-		end
+		-- Keep tracking through CANCEL and spawn protection. Only a deliberate
+		-- shot should give up protection on a newly deployed tank.
+		autoFire = not manualFire
+			and (not Controls.fire or Controls.fire.stage ~= "cancelled")
+			and Controls.path ~= nil
+			and Controls.path.hot
+			and not tank:GetAttribute("Protected")
 	else
 		if Controls.path then
 			Controls.path = nil
@@ -442,7 +445,7 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	return {
 		move = move,
 		aim = aim,
-		firing = manualFire or trigger,
+		firing = manualFire or autoFire,
 		manualFire = manualFire,
 		aimPressed = aimPressed,
 	}

@@ -67,7 +67,7 @@ return function(test, shared, root)
 
 	-- Hold the shared model load until every house has had time to request it.
 	-- Arena.build must return immediately; the renderable ground is already dressed.
-	local function opening(mapId, houses, uploaded, missing)
+	local function opening(mapId, houses, uploaded, missing, hangar)
 		local waiting, deferred, nextFrame = {}, {}, {}
 		local requests, prepared, downloaded = 0, false, not uploaded
 		local function spawn(fn, ...)
@@ -118,9 +118,18 @@ return function(test, shared, root)
 		local function yes()
 			return true
 		end
+		local layout = { maps = { [mapId] = { id = mapId, cover = covers, half = 40, scale = 1 } } }
+		if hangar then
+			local source = shared("Layout")
+			layout.spawns = source.spawns
+			for i, id in hangar.ids do
+				covers[i].x = source.maps[mapId].cover[id].x
+				covers[i].z = source.maps[mapId].cover[id].z
+			end
+		end
 		local assets = {
 			Config = config,
-			Layout = { maps = { [mapId] = { id = mapId, cover = covers, half = 40 } } },
+			Layout = layout,
 			Look = { apply = noop },
 			Net = { remote = noop },
 			ModelAssets = { [name] = { hash = if uploaded then "current" else "old" } },
@@ -164,6 +173,13 @@ return function(test, shared, root)
 			},
 		}
 		local env = table.clone(roblox)
+		if hangar then
+			env.os = {
+				clock = function()
+					return hangar.time
+				end,
+			}
+		end
 		env.script = { Parent = server }
 		env.workspace = roblox.Instance.new("Folder")
 		env.require = function(item)
@@ -197,7 +213,15 @@ return function(test, shared, root)
 		end
 		local arena = server.Arena
 		arena.themes[mapId] = { builders = { House = noop } }
-		arena.build(mapId)
+		arena.build(
+			mapId,
+			nil,
+			if hangar
+				then function()
+					return not hangar.playing
+				end
+				else nil
+		)
 		assert(arena.folder:GetAttribute("Dressed"))
 		return arena,
 			server.HouseCollapse,
@@ -230,6 +254,40 @@ return function(test, shared, root)
 				assert(not nextCover or not nextCover.model:FindFirstChild("Bodies"))
 				step()
 			end
+		end
+	end)
+	test("Village keeps every spawn lane and both direct shots ahead of the far corners", function()
+		local hangar = { time = 0, ids = { 12, 53, 11, 54, 42, 84, 52, 8, 9, 7, 10, 49, 50, 51 } }
+		local arena, collapse, step, finish =
+			opening("Village", table.create(#hangar.ids, houses[1]), true, nil, hangar)
+		finish()
+		local function prepared(i)
+			return arena.covers[i].model:FindFirstChild("Bodies") ~= nil
+		end
+		assert(prepared(7) and not prepared(10))
+		for _ = 1, #hangar.ids do
+			step()
+		end
+		for i, id in hangar.ids do
+			assert(prepared(i) == (i > 2), `unexpected opening state for house {id}`)
+		end
+		collapse.strike("Village", arena.covers[2], V.zero, 0.1, nil, function() end)
+		assert(prepared(2), "a hit waited behind the warmup")
+		hangar.playing = true
+		step()
+		assert(prepared(1), "deploy left the queue throttled")
+	end)
+	test("the hangar warms the whole field even when no player deploys", function()
+		local hangar = { time = 0, ids = { 12, 52, 8, 9, 7 } }
+		local arena, _, step, finish =
+			opening("Village", table.create(#hangar.ids, houses[1]), true, nil, hangar)
+		finish()
+		for _ = 1, 8 do
+			hangar.time += 1
+			step()
+		end
+		for _, cover in arena.covers do
+			assert(cover.model:FindFirstChild("Bodies"))
 		end
 	end)
 	test("a hit before or after the upload bypasses the hidden house queue", function()

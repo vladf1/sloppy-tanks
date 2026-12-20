@@ -18,24 +18,24 @@ do
 	end
 end
 
--- Four equal slices for the 896 × 504 hangar picture.
-local PIXELS_PER_SLICE = 896 * 126
+-- Four equal slices for the 896 × 504 hangar picture, two bytes per RGB565 delta.
+local PACKED_BYTES_PER_SLICE = 896 * 126 * 2
 
 function PhotoPixels.expand(
 	packed: buffer,
 	shot: { width: number, height: number },
 	pause: () -> ()
 ): buffer
-	local count = shot.width * shot.height
-	local pixels = buffer.create(count * 4)
+	local packedBytes = shot.width * shot.height * 2
+	local pixels = buffer.create(packedBytes * 2)
 	local value = 0
-	for start = 0, count - 1, PIXELS_PER_SLICE do
+	for start = 0, packedBytes - 1, PACKED_BYTES_PER_SLICE do
 		if start > 0 then
 			pause()
 		end
-		for i = start, math.min(count, start + PIXELS_PER_SLICE) - 1 do
-			value = bit32.band(value + buffer.readu16(packed, i * 2), 0xffff)
-			buffer.writeu32(pixels, i * 4, buffer.readu32(palette, value * 4))
+		for offset = start, math.min(packedBytes, start + PACKED_BYTES_PER_SLICE) - 2, 2 do
+			value = (value + buffer.readu16(packed, offset)) % 65536
+			buffer.writeu32(pixels, offset * 2, buffer.readu32(palette, value * 4))
 		end
 	end
 	return pixels

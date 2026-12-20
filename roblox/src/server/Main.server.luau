@@ -352,7 +352,7 @@ do
 	end
 	if
 		not attempt("arena setup", function()
-			Arena.build(Match.mapId(), waitForAssets)
+			Arena.build(Match.mapId(), waitForAssets, Match.awaitingDeployment)
 			if not ReplicatedStorage:GetAttribute("BuildFailed") then
 				Match.finishOpening()
 			end
