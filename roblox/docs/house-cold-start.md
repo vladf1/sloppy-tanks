@@ -1076,6 +1076,62 @@ renderer requests. The validated prototype place is 10,853,225 bytes,
 The release exporter regenerated the exact atlas index values and all
 359,168 image bytes.
 
+#### Keep the stock release schedule and require all damage art
+
+`BENCH_SOLO_ARRIVAL=1 BENCH_ALL_DAMAGE_READY=1` marks each house only
+after its stock `Bodies` folder exists. The candidate waits for that complete
+inventory and all asset IDs before first control. It creates temporary draw
+copies only for assets that are still pending and slices that work. The
+probe rejects incomplete waits, missing houses and any pending mesh at the
+hull poll.
+
+| Reserved Neighborhood Solo comparison | First control before → after | Damage |
+| --- | ---: | --- |
+| Revision 108 vs. four atlases and full check, Low B → A | 3.218 → 3.133 s | Both early strikes pass |
+| Four atlases vs. same atlases and full check, Auto A → B | 2.684 → 3.399 s | Both early strikes pass |
+| Revision 108 vs. four atlases and overlapping full check, Low A → B | 3.200 → 3.651 s | Both early strikes pass |
+| Four atlases and overlapping check, add early server body preparation, Low B → A | 3.233 → 3.766 s | Both early strikes pass |
+| Four atlases and overlapping check, overlap only the server download, Low B → A | 4.267 → 3.584 s | Both early strikes pass |
+
+Every candidate had all 2,017 damage mesh references ready at first control.
+In the first two candidates the check created 912 and zero warmup copies.
+The second still took 119 ms for readiness checks. Earlier preparation of
+the whole body group held the safe damage result but took longer in the
+first matched pair. These checks are Studio-only.
+
+#### Bundle the Neighborhood solar-panel texture
+
+In one checked run, the solar-panel texture alone held the last two
+arena batches until 2.973 s. It supplies 30 intact meshes and 44 damage
+meshes. A candidate embedded its exact original 128 × 128 RGB pixels,
+adding 8,639 bytes to the four-atlas prototype place.
+
+With both arms using early server body preparation and full damage
+readiness, first control went from 4.350 to 3.852 s. Collapse frame p95
+went from 18.48 to 18.34 ms. Both first draws and scripted damage checks
+passed. The panel on house 63 reported opaque content in the candidate
+and the matching uploaded texture in the control. The full readiness
+check recorded 2,017 distinct external damage assets in the candidate,
+down from 2,018, and all 2,017 damage mesh references present in both.
+
+In a separate Low pair the five-atlas package with the tracked full check
+took 6.834 s against revision 108's 2.514 s. The candidate hit the test's
+four-second damage readiness limit after creating 1,731 warmup copies.
+Both scripted strikes passed, and the candidate had all damage meshes by
+the hull poll. The incomplete readiness check still rejected the run.
+
+The five atlases with earlier server download and an overlapping full
+check passed both strikes in a separate Low pair. It took 4.517 s to
+first control, compared with 3.499 s for revision 108. The opening still
+warmed 1,692 temporary copies. The texture and server download results
+remain unpublished.
+
+With the same five atlases and full guard in both arms, leaving active
+requests to finish reduced warmup copies from 1,528 to 25. Total CPU
+work on those copies went from 22.021 to 0.479 ms, and first control went
+from 5.067 to 3.900 s in the first cold Low pair. Both immediate strikes
+passed. The candidate still waited for all 2,017 external damage assets.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record

@@ -16,6 +16,7 @@
 // BENCH_STOCK_WAVE=1 compares stock Neighborhood with early lane staging.
 // BENCH_TEAM_LAUNCH=1 exercises selecting Neighborhood from the initial Village ballot.
 // BENCH_SOLO_ARRIVAL=1 simulates joining a reserved Neighborhood Solo server.
+// BENCH_ALL_DAMAGE_READY=1 verifies all damage art on reserved Solo stock timing.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
@@ -52,11 +53,14 @@ const earlyTextures = process.env.BENCH_EARLY_TEXTURES === "1";
 const fieldFirst = process.env.BENCH_FIELD_FIRST === "1";
 const scoutHull = process.env.BENCH_SCOUT_HULL === "1";
 const stockWave = process.env.BENCH_STOCK_WAVE === "1";
+const allDamageReady = process.env.BENCH_ALL_DAMAGE_READY === "1";
 const teamLaunch = process.env.BENCH_TEAM_LAUNCH === "1";
 const soloArrival = process.env.BENCH_SOLO_ARRIVAL === "1";
 const packedHouses =
   !stockWave && !teamLaunch && !soloArrival && process.env.BENCH_STOCK_HOUSES !== "1" && (!scoutHull || hybrid);
 if (soloArrival && (teamLaunch || scoutHull)) throw Error("Solo arrival uses the Balanced tank and no ballot");
+if (allDamageReady && (!soloArrival || stockWave))
+  throw Error("Full damage readiness compares reserved Solo with stock house release timing");
 if (!packedHouses && hybrid) throw Error("Stock houses cannot be compared with BENCH_HYBRID=1");
 if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
 if (fieldFirst && !paced) throw Error("Field-first releases require BENCH_PACED=1");
@@ -82,13 +86,19 @@ const probe = text("roblox/tests/join_timing.studio.luau");
 const editFixture = text("roblox/tests/house_cold_ab.studio.luau");
 const soloFixture = soloArrival ? text("roblox/tests/house_solo_arrival.studio.luau") : "";
 const openingTraceFixture = openingTrace ? text("roblox/tests/opening_asset_trace.studio.luau") : "";
-const fieldFirstFixture = fieldFirst || stockWave
+const fieldFirstFixture = fieldFirst || stockWave || allDamageReady
   ? [
       `local FIELD_FIRST_CLIENT = [===[${text("roblox/tests/house_field_first.client.studio.luau")}]===]`,
       `local TEAM_OPENING_WAVE = ${teamLaunch}`,
       `local SOLO_OPENING_WAVE = ${soloArrival}`,
       teamLaunch ? text("roblox/tests/house_team_wave.studio.luau") : "",
-      text(stockWave ? "roblox/tests/house_stock_wave.studio.luau" : "roblox/tests/house_field_first.studio.luau"),
+      text(
+        allDamageReady
+          ? "roblox/tests/house_stock_readiness.studio.luau"
+          : stockWave
+            ? "roblox/tests/house_stock_wave.studio.luau"
+            : "roblox/tests/house_field_first.studio.luau",
+      ),
     ].join("\n")
   : "";
 const packedClient = text("roblox/tests/house_packed_client.studio.luau");
@@ -247,7 +257,7 @@ add("LocalScript",game.ReplicatedFirst,[==[${client}]==])
 ${openingTraceFixture}
 ${soloFixture}
 ${soloArrival ? `installSoloArrival("${level}")` : ""}
-${candidate && (stockWave ? level === "Neighborhood" : packed && fieldFirstMaps.includes(level)) ? fieldFirstFixture : ""}
+${candidate && (stockWave || allDamageReady ? level === "Neighborhood" : packed && fieldFirstMaps.includes(level)) ? fieldFirstFixture : ""}
 ${editFixture}`;
   };
   return { edit, client, expected, meshes, joints, first, later };
@@ -307,6 +317,7 @@ await Bun.write(
       fieldFirst,
       scoutHull,
       stockWave,
+      allDamageReady,
       teamLaunch,
       soloArrival,
       tier,
@@ -591,6 +602,14 @@ return game.HttpService:JSONEncode(a)`,
       issues.push("Scout hull unavailable on a first frame or Garage source");
     if ((fieldFirst || stockWave) && arm === "B" && !log.includes("PriorityWaveReady"))
       issues.push("nearby damage art was unready");
+    if (allDamageReady && arm === "B" && (
+      !/PriorityWaveReady\s+\d+\s+\d+[\s\S]*JoinTiming menu=/.test(log)
+      || log.includes("PriorityWaveIncomplete")
+      || coverage.prepared !== maps[map]
+      || coverage.meshIds === 0
+      || coverage.status.Success !== coverage.meshIds
+      || traffic.visibleNone > 0
+    )) issues.push("full house art was unready at first control");
     if (soloArrival && !/BenchSoloPreparing\s+(\d+)\s+Neighborhood[\s\S]*BenchSoloReady\s+\1\b/.test(log))
       issues.push("reserved Solo readiness handshake was incomplete");
     if (/FirstDraw status\s+(Failure|TimedOut)|FirstDraw fewest=0/.test(log))
