@@ -1698,6 +1698,42 @@ cooking earlier and had time to stage 534 of 936 originals before the
 decision. The first reuse arm staged all 936. The slower candidate arms
 kept this change experimental.
 
+### Packing only the stationary Neighborhood sills
+
+The test package replaces 708 sill placements with 95 local skins across all
+37 houses. It keeps the moving originals and the 37 fixed floors. Both arms
+require the complete damage inventory before control in the reserved Solo
+Studio launch. The stock inventory has 2,021 placements and 2,017 distinct
+mesh URIs. The candidate has 1,313 original placements with 1,311 distinct
+mesh URIs, plus 95 opaque skins and 708 joints. It adds 2,152,545 bytes over
+revision 111. The separate server fixture cooks the skins in parallel with
+staging the retained originals, so the timing measures that combined change.
+
+| Cold Low pair | First control before → after | Collapse p95 before → after | Worst collapse frame before → after |
+| --- | ---: | ---: | ---: |
+| A → B | 11.266 → 7.499 s | 17.98 → 18.48 ms | 24.43 → 66.29 ms |
+| B → A | 9.163 → 9.182 s | 17.58 → 18.51 ms | 65.21 → 65.68 ms |
+| A → B, no video | 7.432 → 7.450 s | 19.15 → 19.65 ms | 63.67 → 64.86 ms |
+
+All three pairs matched the 1,984 original source records and the two sampled
+sill ruin and shatter ledgers. All 16 sampled moving pieces retained their
+original URIs, and no visible loading states appeared in the two visits.
+In the first pair, time from ordinary field readiness to damage readiness
+fell from 6.866 to 3.463 seconds. In the reverse pair it went from 4.285
+to 5.493 seconds. The readiness gate observed 706 fewer distinct external
+mesh references in each pair. With video off, the sampled GPU time during
+the collapse stage was 5.00 and 5.08 ms. Collapse frame p95 was higher in
+all three pairs. The variant stays test-only while the full sweep and frame
+checks continue.
+
+The first expanded check observed first control at 10.032 and 6.699 seconds.
+Both arms matched the two houses' 16 surviving sill collision boxes, and
+the later sill-breaking probe retired all 16 in both arms. The new motion
+assertion flagged both arms because 10 directly hit wall pieces shattered
+instead of becoming moving bodies. The comparison preserved that failure.
+Settled Studio process RSS was 4,259,392 and 4,225,792 KiB. Those totals
+include the editor, server and client.
+
 ## Exact geometry across all maps
 
 The [offline verifier](../tools/experiments/opaque-map-inventory/README.md)
@@ -1771,6 +1807,31 @@ fell between house 10's close view and collapse, before the observer
 recorded its hidden collider fetches. The 364 deferred URI references
 reported Loading while hidden during the sweep. The variant remains
 test-only.
+
+### Earlier footing draws in stock Village
+
+A passive cold Auto trace on revision 111 measured 41 existing warm copies
+of the Village footing meshes. One URI returned to Loading for 350 ms after
+the copies entered the renderer. It returned to Success at the field handoff.
+The trace spent 3.29 ms across 984 status reads.
+
+The test overlay submitted the already fetched copies once while terrain
+textures were still downloading. The final draw and readiness checks still
+ran. Auto B → A reduced the last terrain download to handoff interval from
+400 to 85 ms. First control went from 6.865 to 7.582 seconds. The candidate
+was already 1.620 seconds behind at the first frame eligible for the change.
+Both arms passed the two damage checks. Collapse p95 was 18.67 and 18.94 ms,
+with worst frames of 20.46 and 52.01 ms. The status trace itself took 2.51 and
+4.32 ms across the full samples.
+
+Low A → B reached first control at 6.864 and 4.890 seconds. The candidate
+was already 1.962 seconds ahead at the first eligible frame. At control,
+40 original body or rig placements were still absent, and 85 of the distinct
+present mesh references showed Loading. The first house recorded 36 unbacked
+samples with at least one unsuccessful art status. The check samples art
+availability. It cannot determine which pixels were visible. Three meshes
+on the second house fetched again after the hit despite the earlier draw.
+The intact visuals held through that fetch. The overlay remains test-only.
 
 ### Guarded Superstress comparison
 
