@@ -1734,6 +1734,27 @@ instead of becoming moving bodies. The comparison preserved that failure.
 Settled Studio process RSS was 4,259,392 and 4,225,792 KiB. Those totals
 include the editor, server and client.
 
+The corrected Low B → A replay identified each piece's outcome independently
+in both arms. It matched 55 moving pieces, 10 direct shatters and 16 later
+sill hits. All 19,687 sampled visible raw statuses in the packed arm were
+Success. First control was 8.166 and 8.565 seconds. Collapse p95 was 19.26
+and 18.61 ms. Settled whole-Studio RSS was 43.62 MiB higher in the candidate
+in this pair.
+
+The full Low A → B sweep passed all 37 houses. Both arms matched 1,138
+moving original pieces and 280 surviving sill colliders, and the later
+hit check removed all 280. In the packed arm, the 708 observed source bind
+poses matched within 0.000260 studs with no measured orientation delta.
+Guarded first control moved from 10.547 to 3.665 seconds in this pair.
+During the first two collapses, p95 was 18.62 and 18.89 ms and the worst
+frame was 20.68 and 20.26 ms. Settled whole-Studio RSS was 27.95 MiB
+higher in the packed arm. The narrower comparisons include two ties
+and a slower join. The five clean pairs have a median first-control
+change of +18 ms. The stationary pack remains test-only.
+The [source archive](https://github.com/vladf1/sloppy-tanks/tree/14244b55/roblox/tools/experiments/stationary-sills-r111)
+contains the package builder, the original benchmark and the corrected
+fidelity checks.
+
 ## Exact geometry across all maps
 
 The [offline verifier](../tools/experiments/opaque-map-inventory/README.md)
