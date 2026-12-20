@@ -8,7 +8,9 @@
 //! shell is playing sound yet.
 
 use serde::{Serialize, Serializer};
-use sloppy_core::sim::{CoverKind, DeathStyle, SimEventType, Vec2, Weapon};
+use sloppy_core::sim::{
+    CoverKind, DeathStyle, GameMode, Match, MatchPhase, SimEventType, Team, Vec2, Weapon,
+};
 
 use crate::events::PendingEvent;
 
@@ -113,6 +115,47 @@ pub struct PlannedSound {
     pub playback_rate: f32,
     pub gain: f64,
     pub pan: f64,
+}
+
+/// Match the Roblox podium. Layer the promotion triad an octave apart
+/// on a win. The tank's own destruction already closes a failed Solo run.
+pub fn result_cues(
+    previous: Option<&Match>,
+    result: &Match,
+    viewer: Team,
+    mode: GameMode,
+) -> &'static [PlannedSound] {
+    const WIN: [PlannedSound; 2] = [
+        PlannedSound {
+            sound: Sound::Promotion,
+            playback_rate: 0.575,
+            gain: 0.1,
+            pan: 0.0,
+        },
+        PlannedSound {
+            sound: Sound::Promotion,
+            playback_rate: 1.15,
+            gain: 0.135,
+            pan: 0.0,
+        },
+    ];
+    const LOSS: [PlannedSound; 1] = [PlannedSound {
+        sound: Sound::Impact,
+        playback_rate: 0.38,
+        gain: 0.15,
+        pan: 0.0,
+    }];
+    if result.phase != MatchPhase::Results
+        || result.ended_early == Some(true)
+        || previous.is_some_and(|old| old.phase == MatchPhase::Results && old.round == result.round)
+    {
+        return &[];
+    }
+    match result.winner {
+        Some(team) if team == viewer => &WIN,
+        Some(_) if mode == GameMode::Team => &LOSS,
+        _ => &[],
+    }
 }
 
 /// One rate-limited family of field sounds. A close sound restarts the wait
@@ -320,6 +363,44 @@ mod tests {
     const ORIGIN: Vec2 = Vec2 { x: 0.0, z: 0.0 };
     const RIGHT: Vec2 = Vec2 { x: 1.0, z: 0.0 };
     const SILENT: [Sound; 0] = [];
+
+    #[test]
+    fn result_cues_follow_the_final_score_once_and_stay_quiet_on_early_exits() {
+        use sloppy_core::sim::match_state::new_match;
+        let mut result = new_match(3);
+        let cues = |old: Option<&Match>, state: &Match| {
+            result_cues(old, state, Team::Blue, GameMode::Team)
+        };
+        result.winner = Some(Team::Blue);
+        assert!(cues(None, &result).is_empty());
+        result.phase = MatchPhase::Results;
+        let win = cues(None, &result);
+        assert_eq!(win.len(), 2);
+        assert!(
+            win.iter()
+                .all(|v| v.sound == Sound::Promotion && v.pan == 0.0)
+        );
+        assert_eq!(win[0].playback_rate * 2.0, win[1].playback_rate);
+        assert_eq!(result_cues(None, &result, Team::Blue, GameMode::Solo), win);
+        assert!(cues(Some(&result), &result).is_empty());
+        let mut next = result.clone();
+        next.round += 1;
+        assert_eq!(cues(Some(&result), &next), win);
+        result.ended_early = Some(true);
+        assert!(cues(None, &result).is_empty());
+        result.ended_early = None;
+        result.winner = None;
+        assert!(cues(None, &result).is_empty());
+        result.winner = Some(Team::Red);
+        assert!(matches!(
+            cues(None, &result),
+            [PlannedSound {
+                sound: Sound::Impact,
+                ..
+            }]
+        ));
+        assert!(result_cues(None, &result, Team::Blue, GameMode::Solo).is_empty());
+    }
 
     fn event(kind: SimEventType, x: f64, z: f64) -> PendingEvent {
         PendingEvent {

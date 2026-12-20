@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use sloppy_core::net::client::{ClientAction, POLL_MS, SavedSeat};
 use sloppy_core::net::protocol::RoomPhase;
-use sloppy_core::sim::Team;
 use sloppy_core::sim::map_options::{MapId, map_option_for};
+use sloppy_core::sim::{GameMode, Team};
 use sloppy_web::events::EventBatch;
 use sloppy_web::hud::Hud;
 use sloppy_web::room_notices::RoomNotice;
@@ -424,7 +424,23 @@ impl RoomSession {
                 self.menu
                     .lobby(*lobby, player_id, menu, arrivals, &mut self.ui);
             }
-            RoomNotice::Result(outcome) => self.menu.outcome = Some(outcome),
+            RoomNotice::Result { outcome, team } => {
+                // Only the transition out of a visible match sounds. A lobby
+                // update or reconnect can repeat the same result.
+                if self.menu.phase() == RoomPhase::Playing
+                    && !self.menu.joining
+                    && !self.hidden()
+                    && let Some(audio) = &mut self.audio
+                {
+                    audio.play(sloppy_web::sounds::result_cues(
+                        self.menu.outcome.as_ref(),
+                        &outcome,
+                        team,
+                        GameMode::Team,
+                    ));
+                }
+                self.menu.outcome = Some(outcome);
+            }
             RoomNotice::ResetFeedback => {
                 self.ui.reset_feedback();
                 self.menu.death_cause.clear();
@@ -785,7 +801,7 @@ impl RoomSession {
             if value(slot::EVENTS) > 0.0 {
                 self.game.take_events_into(&mut self.events);
                 if let Some(audio) = &mut self.audio {
-                    audio.play(&self.events);
+                    audio.play(&self.events.sounds);
                 }
                 for event in &self.events.events {
                     self.ui.event(event);

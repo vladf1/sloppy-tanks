@@ -7,7 +7,6 @@ use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::track::MainTrackBuilder;
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Panning, Tween};
 
-use sloppy_web::events::EventBatch;
 use sloppy_web::sounds::{PlannedSound, Sound};
 
 use super::{STEAL_FADE, pool};
@@ -66,14 +65,7 @@ impl Audio {
             .set_volume(decibels(volume.clamp(0.0, 1.0)), Tween::default());
     }
 
-    /// Start an event batch's planned sounds.
-    pub fn play(&mut self, batch: &EventBatch) {
-        for &planned in &batch.sounds {
-            self.start(planned);
-        }
-    }
-
-    fn start(&mut self, planned: PlannedSound) {
+    pub(super) fn start(&mut self, planned: PlannedSound) {
         let index = planned.sound as usize;
         if matches!(self.sounds[index], Clip::Loading) {
             self.sounds[index] = decode(planned.sound);

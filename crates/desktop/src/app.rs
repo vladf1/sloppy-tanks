@@ -1130,6 +1130,16 @@ impl Session {
 
     fn refresh_hud(&mut self) {
         let hud = self.game.hud();
+        if hud.match_state.phase == MatchPhase::Results
+            && let Some(audio) = &mut self.audio
+        {
+            audio.play(sloppy_web::sounds::result_cues(
+                self.ui.hud.as_ref().map(|old| &old.match_state),
+                &hud.match_state,
+                hud.human_team,
+                hud.game_mode,
+            ));
+        }
         self.phase = hud.match_state.phase;
         self.alive = hud.human.alive;
         self.ui.tick(self.hud_dt);
@@ -1329,7 +1339,7 @@ impl Session {
             let mut batch = std::mem::take(&mut self.events);
             self.game.take_events_into(&mut batch);
             if let Some(audio) = &mut self.audio {
-                audio.play(&batch);
+                audio.play(&batch.sounds);
             }
             // A death names its killer, who may have joined since the last refresh.
             if batch
