@@ -881,16 +881,24 @@ local SPAWN_HOUSES = 4
 local FIELD_START = 0.82
 local FIELD_SPACING = 0.34
 
-local function orderHouses(houses: { CoverState }, scale: number): number
+local function openingLanes(scale: number): { Vector2 }
 	local blue, red = Layout.spawns(1, scale), Layout.spawns(2, scale)
-	local lanes = { blue[1], red[1], blue[3], red[3] }
+	return { blue[1], red[1], blue[3], red[3] }
+end
+
+local function laneDistance(house: CoverState, lane: Vector2): number
+	local x, z = house.def.x - lane.X, house.def.z - lane.Y
+	return x * x + z * z
+end
+
+local function orderHouses(houses: { CoverState }, scale: number): number
+	local lanes = openingLanes(scale)
 	local distance = {}
 	local near = 0
 	for _, house in houses do
 		local closest = math.huge
 		for _, lane in lanes do
-			local x, z = house.def.x - lane.X, house.def.z - lane.Y
-			closest = math.min(closest, x * x + z * z)
+			closest = math.min(closest, laneDistance(house, lane))
 		end
 		distance[house] = closest
 		if closest <= OPENING_RADIUS * OPENING_RADIUS then
@@ -903,19 +911,95 @@ local function orderHouses(houses: { CoverState }, scale: number): number
 	return near
 end
 
+local HYBRID_OPENING_DRAW_GAP = 0.16
+local HYBRID_LIVE_DRAW_GAP = 0.11
+local HYBRID_LANE_DEPTH = 3
+local HYBRID_OPENING_POLL = 0.1
+
+local function prioritizeLanes(houses: { CoverState }, scale: number): number
+	orderHouses(houses, scale)
+	local lanes = openingLanes(scale)
+	local nextIndex = 1
+	for _ = 1, HYBRID_LANE_DEPTH do
+		for _, lane in lanes do
+			local best, distance = nil, math.huge
+			for i = nextIndex, #houses do
+				local candidate = laneDistance(houses[i], lane)
+				if candidate < distance then
+					best, distance = i, candidate
+				end
+			end
+			if best then
+				table.insert(houses, nextIndex, table.remove(houses, best))
+				nextIndex += 1
+			end
+		end
+	end
+	return nextIndex - 1
+end
+
+local function releaseHybridDraws(
+	folder: Folder,
+	houses: { CoverState },
+	openingCount: number,
+	untimedOpening: (() -> boolean)?
+)
+	local nextDraw = os.clock() + HYBRID_OPENING_DRAW_GAP
+	for i = SPAWN_HOUSES + 1, #houses do
+		-- A slow terrain fetch should not have to share the opening with houses
+		-- outside the first lanes. The first ready vote releases that tail.
+		if i > openingCount and untimedOpening then
+			while untimedOpening() and Arena.folder == folder and folder.Parent do
+				task.wait(HYBRID_OPENING_POLL)
+			end
+		end
+		local remaining = nextDraw - os.clock()
+		if remaining > 0 then
+			task.wait(remaining)
+		end
+		if Arena.folder ~= folder or not folder.Parent then
+			return
+		end
+		if HouseCollapse.releasePrepared(houses[i]) then
+			local gap = if untimedOpening and untimedOpening()
+				then HYBRID_OPENING_DRAW_GAP
+				else HYBRID_LIVE_DRAW_GAP
+			nextDraw = os.clock() + gap
+		end
+	end
+	folder:SetAttribute("PackedReleasePending", false)
+end
+
 -- Prepare spawn houses on consecutive frames. A timed ballot or deployment
 -- releases the remaining queue. A first hit can always jump ahead.
 -- The packed batches include distant homes that can be hit during the first volley.
 -- Commit the count after the workers have built the actual rigs. Older and missing
 -- shards keep using their ordinary body meshes.
-local function preparePackedHouses(folder: Folder, mapId: string, houses: { CoverState })
+local function preparePackedHouses(
+	folder: Folder,
+	mapId: string,
+	houses: { CoverState },
+	untimedOpening: (() -> boolean)?
+)
+	local paced = mapId == "Neighborhood"
+		and workspace:GetAttribute("TestHybridHouses") == true
+		and workspace:GetAttribute("TestPacedHouseAssets") == true
+	local openingCount = if paced then prioritizeLanes(houses, Arena.map.scale) else 0
+	if paced then
+		folder:SetAttribute("PackedReleasePending", true)
+	end
 	local count = 0
 	local pending = #houses
-	for _, cover in houses do
+	for index, cover in houses do
 		task.spawn(function()
 			if Arena.folder == folder and folder.Parent and cover.alive then
-				HouseCollapse.prepare(mapId, cover, Arena.debrisFolder)
-				local bodies = cover.model:FindFirstChild("Bodies")
+				HouseCollapse.prepare(
+					mapId,
+					cover,
+					Arena.debrisFolder,
+					paced and index > SPAWN_HOUSES
+				)
+				local bodies = HouseCollapse.preparedMeshes(cover)
 				if bodies then
 					for _, mesh in bodies:GetChildren() do
 						if mesh:GetAttribute("PackedHouseSkin") then
@@ -934,6 +1018,9 @@ local function preparePackedHouses(folder: Folder, mapId: string, houses: { Cove
 	if Arena.folder == folder and folder.Parent then
 		folder:SetAttribute("PackedMeshes", count)
 		folder:SetAttribute("SpawnPieces", 0)
+		if paced then
+			task.spawn(releaseHybridDraws, folder, houses, openingCount, untimedOpening)
+		end
 	end
 end
 
@@ -963,7 +1050,7 @@ local function prepareHouses(
 				return Arena.folder == folder and folder.Parent ~= nil
 			end)
 			if ready then
-				preparePackedHouses(folder, mapId, houses)
+				preparePackedHouses(folder, mapId, houses, untimedOpening)
 				return
 			end
 			folder:SetAttribute("PackedMeshes", nil)

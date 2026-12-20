@@ -493,6 +493,30 @@ collapsed house 66, 41 visible meshes were pending. Video showed its roof
 absent for over a second. The classic staging variant failed the damage
 gate and remains a local experiment.
 
+#### Pace assets after preparing all collision bodies
+
+The pacing experiment builds all original collision bodies up front and
+holds some render folders off-world. A strike can release its own folder
+immediately. A replay destroys all unreleased folders from the old arena.
+Only the first four houses enter immediately. The experiment remains local.
+
+| Neighborhood schedule | Comparison | Control | Paced | Observation |
+| --- | --- | ---: | ---: | --- |
+| Fixed 160 ms gaps | Unpaced hybrid | 4.666 s | 3.618 s | All 37 houses eventually replicated. The late backing lasted 0.33 s. |
+| Fixed 160 ms gaps, reverse order | Unpaced hybrid | 7.631 s | 2.698 s | First and later backings lasted 0.52 and 0.34 s. |
+| Fixed 160 ms gaps | Stock | 4.198 s | 3.202 s | House 66 stayed visible, but its roof moved about 0.20 s later than stock and its eaves overlapped during the swap. |
+| Lane-priority, faster during play | Stock | 4.297 s | 9.881 s | Both damage checks passed. The cold field was much slower. |
+| Lane-priority, reverse order | Stock | 7.514 s | 3.464 s | Both damage checks passed. |
+| Lane-priority, Low tier | Stock | 8.100 s | 4.449 s | Both measured backings released at about 0.135 s. Retirement p95 was 17.86 vs. 17.91 ms over 662 and 661 frames. Both retained visible wall fade. |
+| Wait for the opening field before the distant tail | Stock | 4.332 s | 4.198 s | House 66 roof motion matched stock within a recorded frame. No empty frame or overlapping eaves observed at the later hit. |
+| Wait for the opening field, reverse order | Stock | 3.635 s | 3.632 s | All 37 houses validated by 2.87 s after control. Stock reported an uncovered asset fetch during the test. |
+
+The waiting variant gives the opening lanes the first twelve releases and
+holds the remaining homes until the opening vote advances. It removed the
+observed roof delay in the recorded comparison. Two fast stock pairs were
+effectively tied. The Low tier video and frame samples are from Studio on
+macOS and serve as an in-engine comparison.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record

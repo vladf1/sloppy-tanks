@@ -6,6 +6,8 @@
 // or BENCH_LATER_HOUSE to target a different house in the selected level.
 // BENCH_HYBRID=1 uses the optional hybrid exports (bun roblox/tools/export-levels.ts --house-hybrid).
 // BENCH_TIER=low pins the in-game budget for a Studio rendering comparison.
+// BENCH_PACED=1 separates Neighborhood’s hybrid collider prep from asset release.
+// BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
 import {
@@ -31,14 +33,21 @@ const maps: Record<string, number> = {
   Harbor: 0,
   Quarry: 0,
 };
-const capture = process.env.BENCH_CAPTURE !== "0";
+const video = process.env.BENCH_VIDEO === "1";
+const capture = !video && process.env.BENCH_CAPTURE !== "0";
 const trace = process.env.BENCH_TRACE === "1";
 const hybrid = process.env.BENCH_HYBRID === "1";
+const paced = process.env.BENCH_PACED === "1";
+if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
 const tier = process.env.BENCH_TIER ?? "auto";
 if (!["auto", "low", "medium", "high"].includes(tier)) throw Error("Invalid BENCH_TIER");
 const laterSeconds = Number(process.env.BENCH_LATER_SECONDS ?? 3.35);
 if (!Number.isFinite(laterSeconds) || laterSeconds < 1.65 || laterSeconds > 30)
   throw Error("BENCH_LATER_SECONDS must be 1.65–30");
+const settleSeconds = Number(process.env.BENCH_SETTLE_SECONDS ?? 4.75);
+if (!Number.isFinite(settleSeconds) || settleSeconds < 4.75 || settleSeconds > 30)
+  throw Error("BENCH_SETTLE_SECONDS must be 4.75–30");
+const settleMs = Math.round(1000 * settleSeconds);
 const laterMs = Math.round(1000 * laterSeconds);
 const [map, slotInput, baseline, candidate, order = "AB"] = process.argv.slice(2);
 const firstSlot = Number(slotInput);
@@ -120,6 +129,7 @@ assert(not game.ReplicatedStorage:FindFirstChild("PackedBenchPulse"))
 workspace:SetAttribute("Level", "${level}")
 workspace:SetAttribute("TestPackedHouses", ${packed})
 workspace:SetAttribute("TestHybridHouses", ${packed && hybrid})
+workspace:SetAttribute("TestPacedHouseAssets", ${packed && paced})
 local pulse=Instance.new("RemoteEvent")
 pulse.Name="PackedBenchPulse"
 pulse.Parent=game.ReplicatedStorage
@@ -127,6 +137,7 @@ local function add(kind,parent,source)
  local s=Instance.new(kind)
  s.Name="PackedBench"
  s:SetAttribute("LaterSeconds",${laterSeconds})
+ s:SetAttribute("SettleSeconds",${settleSeconds})
  s:SetAttribute("First",${first})
  s:SetAttribute("Later",${later})
  s:SetAttribute("Expected",[==[${JSON.stringify(expected)}]==])
@@ -184,10 +195,13 @@ await Bun.write(
       order,
       firstSlot,
       laterSeconds,
+      settleSeconds,
       trace,
       hybrid,
+      paced,
       tier,
       capture,
+      video,
       map,
       expected: setup.expected,
       meshes: setup.meshes,
@@ -227,6 +241,7 @@ async function sample(arm: "A" | "B", slot: number) {
     selected = "",
     claimed = false,
     playing = false,
+    recording = false,
     log = "";
   const cachePath = join(cache, "Roblox", "rbx-storage");
   const cacheSize = () => Number(run("du", ["-sk", cachePath]).trim().split(/\s/)[0]);
@@ -257,6 +272,21 @@ async function sample(arm: "A" | "B", slot: number) {
   }
   async function lines(name: string, args: Record<string, unknown>) {
     return (await call(name, args)).map((c) => c.text ?? "").join("\n");
+  }
+  async function finishVideo() {
+    if (!recording) return;
+    recording = false;
+    try {
+      const stop = JSON.parse(
+        await lines("video_capture", { is_start: false, datamodel_type: "Client" }),
+      );
+      copyFileSync(stop.artifacts.video, join(directory, "studio.mp4"));
+      copyFileSync(stop.artifacts.manifest, join(directory, "manifest.json"));
+      const manifest = JSON.parse(text(join(directory, "manifest.json")));
+      if (manifest.video.duration_seconds < laterSeconds + 2.8) issues.push("short video");
+    } catch (error) {
+      issues.push("video " + String(error));
+    }
   }
   async function shot(label: string) {
     const stamp = Date.now() - start;
@@ -340,7 +370,7 @@ async function sample(arm: "A" | "B", slot: number) {
     playing = true;
     let hullAt = 0;
     let progressAt = start + 8000;
-    while (Date.now() - start < 100000 + laterMs) {
+    while (Date.now() - start < 100000 + laterMs + settleMs) {
       await Bun.sleep(110);
       const s = await lines("get_console_output", {});
       if (s)
@@ -372,6 +402,11 @@ async function sample(arm: "A" | "B", slot: number) {
         hullAt = Date.now();
         console.log(arm, log.match(/JoinTiming menu=[^\n]+/)?.[0]);
         measureCache("hullPoll");
+        if (video) {
+          const started = await lines("video_capture", { is_start: true, datamodel_type: "Client" });
+          if (!started.includes("Success")) issues.push("could not start recording");
+          else recording = true;
+        }
         if (capture) await shot("drive");
       }
       if (capture && hullAt) {
@@ -383,6 +418,7 @@ async function sample(arm: "A" | "B", slot: number) {
       }
       if (log.includes("BenchComplete")) break;
     }
+    await finishVideo();
     measureCache("after");
     if (!log.includes("BenchComplete") || !log.includes("FirstDraw fewest"))
       throw Error("Incomplete client probe");
@@ -411,15 +447,16 @@ return game.HttpService:JSONEncode(a)`,
       issues.push("visible packed skin pending, failed or missing URI at hull");
     if (arm === "A" && coverage.packed > 0) issues.push("control already has packed houses");
     if (coverage.houses !== maps[map]) issues.push("wrong house count");
-    if (
-      arm === "B" &&
-      maps[map] &&
-      (coverage.completeHouses !== maps[map] ||
-        coverage.packed !== setup.meshes ||
+    if (arm === "B" && maps[map]) {
+      const measured = coverage.releasePending ? record("Released") : coverage;
+      if (
         coverage.expected !== setup.meshes ||
-        coverage.joints !== setup.joints)
-    )
-      issues.push("incomplete packed coverage at hull");
+        measured.completeHouses !== maps[map] ||
+        measured.packed !== setup.meshes ||
+        measured.joints !== setup.joints
+      )
+        issues.push("incomplete packed coverage");
+    }
     if (maps[map] && (!traffic.firstSeen || !traffic.laterSeen || !log.includes("BenchCollapsed")))
       issues.push("incomplete damage timeline");
     if (traffic.unbound > 0) issues.push("unbound motion links");
@@ -441,7 +478,7 @@ return game.HttpService:JSONEncode(a)`,
       log
         .split("\n")
         .filter((l) =>
-          /JoinTiming|BenchCoverage|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:/.test(
+          /JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:/.test(
             l,
           ),
         )
@@ -462,6 +499,7 @@ return game.HttpService:JSONEncode(a)`,
     throw error;
   } finally {
     try {
+      await finishVideo();
       await Bun.write(join(directory, "studio.log"), log);
       await Bun.write(
         join(directory, "run.json"),

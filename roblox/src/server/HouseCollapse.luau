@@ -109,6 +109,7 @@ type Standing = {
 	bones: { [number]: { Bone } }?,
 	motion: { [number]: { [number]: Bone } }?,
 	hybrid: boolean,
+	staged: Folder?,
 	gone: { [number]: boolean },
 	waiting: { { at: Vector3, lost: number, level: () -> () } },
 	building: boolean,
@@ -805,12 +806,37 @@ local function hybridAssets(state: Standing): string
 	return table.concat(uris, " ")
 end
 
+local function releasePrepared(state: Standing): boolean
+	local staged = state.staged
+	if not staged then
+		return false
+	end
+	state.staged = nil
+	if not state.model.Parent then
+		staged:Destroy()
+		return false
+	end
+	staged.Parent = state.model
+	return true
+end
+
+function HouseCollapse.releasePrepared(cover: any): boolean
+	local state = standing[cover]
+	return state ~= nil and releasePrepared(state)
+end
+
+function HouseCollapse.preparedMeshes(cover: any): Instance?
+	local state = standing[cover]
+	return (state and state.staged) or cover.model:FindFirstChild("Bodies")
+end
+
 -- Expose the damaged bodies when damage lands. Packed skins can require
 -- another renderer fetch at that instant, so let their clients retire the art.
 local function reveal(state: Standing)
 	if not state.hidden then
 		return
 	end
+	releasePrepared(state)
 	state.hidden = false
 	local original = handoff(state)
 	local draws = 0
@@ -863,7 +889,7 @@ end
 
 -- Stands house `cover`'s bodies in its model (yields while they build), shown in place
 -- of its drawn mesh, or `hidden` behind it until `reveal`.
-local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
+local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: boolean?): Standing?
 	local model = cover.model
 	local state = standing[cover]
 	if state and state.model == model then
@@ -900,6 +926,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		bones = nil,
 		motion = nil,
 		hybrid = false,
+		staged = nil,
 		gone = {},
 		waiting = {},
 		building = true,
@@ -919,7 +946,9 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		for _, mesh in rig.parts do
 			stagePart(mesh, folder)
 		end
-		folder.Parent = model
+		if not deferDraw or not rig.hybrid then
+			folder.Parent = model
+		end
 		staging = folder
 	end
 	local pieces: { [number]: { BasePart } } = {}
@@ -1006,7 +1035,11 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 			end
 		end
 	end
-	folder.Parent = model
+	if deferDraw and current.hybrid then
+		current.staged = folder
+	else
+		folder.Parent = model
+	end
 	current.pieces = pieces
 	current.building = false
 	if not hidden then
@@ -1084,7 +1117,7 @@ end
 
 -- Stands house `cover`'s bodies hidden in it, so that its first blow shows them at
 -- once; yields while they build. `debris` takes what the blows landing meanwhile break.
-function HouseCollapse.prepare(mapId: string, cover: any, debris: Instance?)
+function HouseCollapse.prepare(mapId: string, cover: any, debris: Instance?, deferDraw: boolean?)
 	if not cover.alive or not cover.model.Parent or cover.model:GetAttribute("Dressed") ~= true then
 		return
 	end
@@ -1096,7 +1129,7 @@ function HouseCollapse.prepare(mapId: string, cover: any, debris: Instance?)
 	if not HouseCollapse.has(mapId, cover.id) then
 		return
 	end
-	local made = standIn(mapId, cover, true)
+	local made = standIn(mapId, cover, true, deferDraw)
 	if made then
 		HouseCollapse.settle(cover, made, debris)
 	end
@@ -1219,6 +1252,9 @@ end
 -- clones when they find their state gone, without resuming a waiter twice.
 function HouseCollapse.reset()
 	for _, state in standing do
+		if state.staged then
+			state.staged:Destroy()
+		end
 		for _, thread in state.ready do
 			task.defer(thread)
 		end
@@ -1235,7 +1271,11 @@ end
 
 -- Removes a house's ruin (its cover is raised again, the Scrap Yard's rebuilding).
 function HouseCollapse.clear(cover: any)
+	local state = standing[cover]
 	standing[cover] = nil
+	if state and state.staged then
+		state.staged:Destroy()
+	end
 	local ruin = ruins[cover]
 	if ruin then
 		ruins[cover] = nil

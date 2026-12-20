@@ -205,6 +205,10 @@ return function(test, shared, root)
 		end
 		env.script = { Parent = server }
 		env.workspace = roblox.Instance.new("Folder")
+		if hangar and hangar.paced then
+			env.workspace:SetAttribute("TestHybridHouses", true)
+			env.workspace:SetAttribute("TestPacedHouseAssets", true)
+		end
 		env.require = function(item)
 			return item
 		end
@@ -227,6 +231,7 @@ return function(test, shared, root)
 			wait = function()
 				suspend(nextFrame)
 			end,
+			delay = noop,
 		}
 		for _, id in { "HouseCollapse", "Arena" } do
 			server[id] = luau.load(fs.readFile(root .. "/src/server/" .. id .. ".luau"), {
@@ -482,6 +487,66 @@ return function(test, shared, root)
 		collapse.strike("Village", cover, V.zero, 0.1, nil, function() end)
 		assert(panel.CFrame == gone and #folder:GetChildren() == 1)
 	end)
+	test(
+		"paced skins stay off-world until their turn or a hit, and reset discards the rest",
+		function()
+			local hangar = { time = 0, ids = { 63, 66, 86, 90, 92, 99 }, paced = true }
+			local function yes()
+				return true
+			end
+			local arena, collapse, step, finish =
+				opening("Neighborhood", table.create(#hangar.ids, houses[1]), true, nil, hangar, {
+					hasPacked = yes,
+					packedReady = yes,
+					pending = function()
+						return false
+					end,
+					prepare = function() end,
+					clone = function()
+						local bones = {}
+						local base = skin(bones, { 0 })
+						base:SetAttribute("PackedHouseSkin", true)
+						return {
+							parts = { base },
+							sources = { true },
+							bones = bones,
+							motion = {},
+							hybrid = true,
+						}
+					end,
+				})
+			finish()
+			for _ = 1, #hangar.ids + 2 do
+				if arena.folder:GetAttribute("PackedMeshes") == 6 then
+					break
+				end
+				step()
+			end
+			local held = {}
+			for _, cover in arena.covers do
+				if not cover.model:FindFirstChild("Bodies") then
+					local folder = assert(collapse.preparedMeshes(cover))
+					assert(not folder.Parent and #folder:GetChildren() == 3)
+					table.insert(held, { cover = cover, folder = folder })
+				end
+			end
+			assert(
+				#held == 2 and arena.folder:GetAttribute("PackedMeshes") == 6,
+				`held={#held} packed={tostring(arena.folder:GetAttribute("PackedMeshes"))}`
+			)
+			local struck = held[1]
+			collapse.strike("Neighborhood", struck.cover, V.one * 500, 0, nil, function() end)
+			assert(
+				struck.folder.Parent == struck.cover.model
+					and not collapse.releasePrepared(struck.cover)
+			)
+			arena.build("Neighborhood")
+			local retained = pcall(function()
+				return held[2].folder:GetChildren()
+			end)
+			assert(not retained, "the reset did not destroy an off-world folder")
+		end
+	)
 	test("the last section hides its skin but never a shared floor", function()
 		local house = {
 			ruin = { 1 },

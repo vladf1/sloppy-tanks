@@ -127,6 +127,7 @@ local function bench(tank)
 			phase = storage.Match:GetAttribute("Phase"),
 			guarded = player.PlayerScripts.SloppyTanks:FindFirstChild("HouseSkinHandoff") ~= nil,
 			expected = arena:GetAttribute("PackedMeshes"),
+			releasePending = arena:GetAttribute("PackedReleasePending") == true,
 			houses = 0,
 			prepared = 0,
 			packedHouses = 0,
@@ -265,6 +266,7 @@ local function bench(tank)
 	}
 	local links = {}
 	local backedParts = {}
+	local backingModels = {}
 	local function watch(part, kind)
 		local uri = part.MeshContent.Uri
 		if not uri then
@@ -339,11 +341,13 @@ local function bench(tank)
 	local function updateBackings()
 		table.clear(backings)
 		table.clear(backedParts)
+		table.clear(backingModels)
 		for _, model in collections:GetTagged("PackedHouseHandoff") do
 			local id = model:GetAttribute("CoverId")
 			local count = model:GetAttribute("DrawCount")
 			if id and count and count > 0 and #model:GetChildren() == count + 1 then
 				backings[id] = true
+				backingModels[id] = model
 				local skins = model:FindFirstChild("Skins")
 				if skins then
 					for _, link in skins:GetChildren() do
@@ -361,7 +365,25 @@ local function bench(tank)
 		local house = targets[id]
 		local bodies = house and house:FindFirstChild("Bodies")
 		-- A collapse can reparent the meshes to Ruins on the very first strike.
-		local parts = if bodies then bodies:GetChildren() else originalParts[id]
+		local parts = bodies and bodies:GetChildren()
+		if parts and #parts > 0 then
+			originalParts[id] = parts
+		else
+			parts = originalParts[id]
+			local model = backingModels[id]
+			local skins = model and model:FindFirstChild("Skins")
+			if not parts and skins then
+				parts = {}
+				for _, link in skins:GetChildren() do
+					if link.Value then
+						table.insert(parts, link.Value)
+					end
+				end
+				if #parts == expected[tostring(id)][1] then
+					originalParts[id] = parts
+				end
+			end
+		end
 		if not parts then
 			return
 		end
@@ -422,6 +444,35 @@ local function bench(tank)
 			end
 		end
 	end
+	local function released()
+		local complete, meshes, joints = 0, 0, 0
+		local all = table.clone(originalParts)
+		for _, cover in arena.Cover:GetChildren() do
+			local id = cover:GetAttribute("CoverId")
+			local bodies = cover:FindFirstChild("Bodies")
+			if id and bodies then
+				all[id] = bodies:GetChildren()
+			end
+		end
+		for id, counts in expected do
+			local parts = all[tonumber(id)] or {}
+			local count, bones = 0, 0
+			for _, part in parts do
+				if part:IsA("MeshPart") and part:GetAttribute("PackedHouseSkin") then
+					count += 1
+					local root = part:FindFirstChildWhichIsA("Bone")
+					bones += if root then #root:GetChildren() else 0
+				end
+			end
+			meshes += count
+			joints += bones
+			if count == counts[1] and bones == counts[2] then
+				complete += 1
+			end
+		end
+		log("Released", { completeHouses = complete, packed = meshes, joints = joints })
+	end
+	local paced = arena:GetAttribute("PackedReleasePending") == true
 	coverage("hull")
 	memory("hull")
 	task.spawn(firstDraw, tank)
@@ -442,7 +493,8 @@ local function bench(tank)
 		laterSeconds + 3.65,
 		laterSeconds + 4.45,
 	}
-	while not done and os.clock() - t0 < laterSeconds + 9 do
+	local settleSeconds = script:GetAttribute("SettleSeconds") or 4.75
+	while not done and os.clock() - t0 < laterSeconds + settleSeconds + 5 do
 		local dt = run.RenderStepped:Wait()
 		local elapsed = os.clock() - t0
 		table.insert(current.frames, math.round(dt * 1000 * 100) / 100)
@@ -478,6 +530,10 @@ local function bench(tank)
 					hit(id)
 				end
 			end
+			if paced and arena:GetAttribute("PackedReleasePending") == false then
+				paced = false
+				released()
+			end
 			if checks[nextCheck] and elapsed >= checks[nextCheck] then
 				debris(stage)
 				nextCheck += 1
@@ -489,6 +545,9 @@ local function bench(tank)
 		run:UnbindFromRenderStep("PackedBenchView")
 	end
 	assert(done, "missing server completion")
+	if settleSeconds > 14 then
+		debris("retired")
+	end
 	memory("settled")
 	totals.samples = late
 	if impacts[first] then

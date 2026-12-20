@@ -65,5 +65,9 @@ pulse.OnServerEvent:Connect(function(player)
 		assert(not arena.covers[first].alive and not arena.covers[later].alive, "collapse missed")
 		print("BenchCollapsed", first, later)
 	end
-	stage(laterSeconds + 4.75, "done")
+	local settleSeconds = script:GetAttribute("SettleSeconds") or 4.75
+	if first ~= 0 and settleSeconds > 14 then
+		stage(laterSeconds + 13, "retirement")
+	end
+	stage(laterSeconds + settleSeconds, "done")
 end)
