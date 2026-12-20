@@ -82,6 +82,7 @@ local ok, problem = pcall(function()
 		note.TextTruncate = Enum.TextTruncate.None
 		for _, message in
 			{
+				"COLLECT AN AMMO CRATE",
 				"RICOCHET EMPTY — COLLECT AN AMMO CRATE",
 				"PIERCING EMPTY — SWITCHED TO STANDARD (UNLIMITED)",
 				"+12 RICOCHET SHELLS",

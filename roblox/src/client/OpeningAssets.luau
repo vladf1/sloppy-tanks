@@ -395,7 +395,8 @@ local function prepare(run: Launch)
 		local steadySince: number? = nil
 		local sawTextureFetch = false
 		local spawnTracked = false
-		local retriedSpawn, retryingSpawn = false, false
+		local retriedSpawn: { [string]: boolean } = {}
+		local spawnRetries = 0
 		local nextSpawnCheck = 0
 		local meshLimit = DRAW_FETCH_LIMIT
 		local textureLimit = TEXTURE_FETCH_LIMIT
@@ -445,13 +446,14 @@ local function prepare(run: Launch)
 					else
 						run.requested[id] = nil
 						if
-							not retriedSpawn
+							not retriedSpawn[id]
 							and kind ~= "mesh"
 							and (
 								status == Enum.AssetFetchStatus.Failure
 								or status == Enum.AssetFetchStatus.TimedOut
 							)
 						then
+							retriedSpawn[id] = true
 							local batch = retry or {}
 							table.insert(batch, kind)
 							retry = batch
@@ -459,17 +461,18 @@ local function prepare(run: Launch)
 					end
 				end
 				if retry then
-					-- One best-effort retry within the original mesh deadline.
+					-- Replicated houses can fail on different frames. Give each
+					-- URI one retry within the original mesh deadline.
 					-- None is common on warm runs and never requests a retry.
-					retriedSpawn, retryingSpawn = true, true
+					spawnRetries += 1
 					task.spawn(function()
 						pcall(function()
 							ContentProvider:PreloadAsync(retry)
 						end)
-						retryingSpawn = false
+						spawnRetries -= 1
 					end)
 				end
-				meshLoading = meshLoading or retryingSpawn
+				meshLoading = meshLoading or spawnRetries > 0
 				-- A lone stalled texture keeps its normal limit. Give two
 				-- competing downloads one retry window. Only a field still
 				-- backed up behind the vehicle then uses the remaining opening

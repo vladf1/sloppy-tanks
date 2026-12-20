@@ -582,6 +582,29 @@ return function(test, shared, root)
 		match.step(45)
 		expectNotice(a, 3, 3, 45)
 		assert(#notices == 0, "unexpected notice after replay")
+
+		-- A second crate can land long before the Solo minimum. A green
+		-- completion should wait, while halfway progress still appears.
+		now = 6 * secondsPerDay
+		match.startSolo(a, "Balanced", "Quarry", "Normal", "Classic")
+		match.deploy()
+		driver = tanks.ofPlayer(a)
+		driver.participated, driver.record.stats.pickups = true, 1
+		match.step(5)
+		expectNotice(a, 6, 2, 1)
+		driver.record.stats.pickups = 2
+		match.step(0.5)
+		match.controlSolo(a, "pauseSolo", true)
+		assert(match.paused())
+		-- Main suppresses Match.step while paused. Only wall time advances.
+		now += 70
+		match.controlSolo(a, "pauseSolo", false)
+		match.step(54)
+		assert(#notices == 0, "completed before the Solo minimum")
+		match.step(0.5)
+		expectNotice(a, 6, 2, 2)
+		match.step(1)
+		assert(#notices == 0, "duplicate completion")
 		modules.Config.SoloActive = false
 	end)
 end

@@ -18,7 +18,7 @@ return function(test, shared, root)
 	local function at(x, z)
 		return v(x * M, 0, z * M)
 	end
-	local function field()
+	local function field(timber)
 		local events = {}
 		local function send(_, e)
 			table.insert(events, e)
@@ -49,7 +49,7 @@ return function(test, shared, root)
 				end,
 				push = function() end,
 			},
-			TimberWall = { lyingInPath = function() end },
+			TimberWall = { lyingFilter = function() end },
 			MovableCover = { blast = function() end },
 			HouseCollapse = {},
 		}
@@ -66,7 +66,7 @@ return function(test, shared, root)
 			Tow = {},
 			Buildings = {},
 		}
-		local chunk = luau.load(fs.readFile(root .. "/src/server/Weapons.luau"), {
+		local options = {
 			environment = {
 				script = { Parent = server },
 				game = {
@@ -98,8 +98,24 @@ return function(test, shared, root)
 					end,
 				},
 			},
-		})
-		local weapons = chunk()
+		}
+		if timber then
+			-- Exercise the server's actual query, seeding the private fallen pieces
+			-- directly so the test needs neither the wall builder nor a physics solver.
+			local env = options.environment
+			env.PhysicalProperties = { new = function() end }
+			env.OverlapParams = {
+				new = function()
+					return {}
+				end,
+			}
+			env.workspace.Blockcast = timber.cast
+			env.RaycastParams.new = timber.params
+			local source = fs.readFile(root .. "/src/server/TimberWall.luau")
+			source = source:gsub("return TimberWall%s*$", "return TimberWall, lying")
+			server.TimberWall, timber.lying = luau.load(source, options)()
+		end
+		local weapons = luau.load(fs.readFile(root .. "/src/server/Weapons.luau"), options)()
 		local function shot(team, x, speed, weapon)
 			local s = {
 				id = #weapons.shots + 1,
@@ -218,6 +234,72 @@ return function(test, shared, root)
 			server.Arena.folder:Destroy()
 		end
 	)
+	test("shells share a timber filter until an impact changes the fallen pieces", function()
+		local function fallen()
+			return { box = { Parent = true }, piece = { clearing = false } }
+		end
+		local beam, post, fresh = fallen(), fallen(), fallen()
+		local writes, casts = 0, 0
+		local timber = {}
+		function timber.params()
+			return setmetatable({}, {
+				__newindex = function(params, key, value)
+					if key == "FilterDescendantsInstances" then
+						writes += 1
+						params.boxes = table.clone(value)
+					else
+						rawset(params, key, value)
+					end
+				end,
+			})
+		end
+		function timber.cast(_, from, size, travel, params)
+			casts += 1
+			local radius = Config.Combat.shellHitRadius
+			near(size.X, 2 * radius)
+			near(size.Z, 2 * radius)
+			near(from.Position.Y + size.Y / 2, radius)
+			near(from.Position.Y - size.Y / 2, -0.7 * M)
+			local boxes = params.boxes
+			if casts <= 3 then
+				assert(#boxes == 2 and boxes[1] == beam.box and boxes[2] == post.box)
+			else
+				assert(#boxes == 1 and boxes[1] == fresh.box)
+			end
+			-- The second shell's hit is sooner, so its burst changes the next query.
+			if casts <= 2 then
+				local part = if casts == 1 then post.box else beam.box
+				local fraction = if casts == 1 then 0.8 else 0.5
+				return {
+					Instance = part,
+					Position = from.Position + travel * fraction,
+					Distance = travel.Magnitude * fraction,
+				}
+			end
+		end
+		local w, shot, _, _, server = field(timber)
+		local fallenPieces = timber.lying
+		table.insert(fallenPieces, beam)
+		table.insert(fallenPieces, post)
+		function server.Arena.structureBurst()
+			beam.piece.clearing = true
+			post.box.Parent = nil
+			table.insert(fallenPieces, fresh)
+		end
+		w.step(1 / 60, true)
+		assert(writes == 0, "no query without shots")
+		local first = shot(1, -2, 10)
+		shot(1, -1, 10)
+		local last = shot(1, 0, 10)
+		w.step(1 / 60, true)
+		assert(#w.shots == 2 and w.shots[1] == first and w.shots[2] == last)
+		assert(casts == 5 and writes == 2, `{casts} casts over {writes} timber filters`)
+		fresh.piece.clearing = true
+		w.step(1 / 60, true)
+		table.clear(fallenPieces)
+		w.step(1 / 60, true)
+		assert(casts == 5, "no stale casts once all pieces are gone")
+	end)
 	test("a bot checks the nearest live hull along the same lane as its shot", function()
 		local w, _, tank = field()
 		local shooter = tank(1, 0, 0)

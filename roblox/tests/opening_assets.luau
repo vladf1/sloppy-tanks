@@ -117,7 +117,7 @@ return function(test, root)
 		else
 			store.Match = match
 		end
-		local download, retrySpawn
+		local download, retrySpawn, retryWall
 		local provider = {
 			PreloadAsync = function(_, parts, callback)
 				if puff and parts[1] == puff then
@@ -125,6 +125,12 @@ return function(test, root)
 					puffDownload = coroutine.running()
 					coroutine.yield()
 					error("mock atlas fetch failure")
+				end
+				if parts[1].MeshContent.Uri == "wallpiece" then
+					assert(#parts == 1 and not retryWall, "duplicate wall retry")
+					retryWall = coroutine.running()
+					coroutine.yield()
+					return
 				end
 				if parts[1].MeshContent.Uri == "roof" then
 					assert(#parts == 1 and not retrySpawn, "only retry a failed spawn mesh once")
@@ -176,10 +182,13 @@ return function(test, root)
 					return "loading"
 				end
 				if id == "roof" and failure then
-					return failure
+					return if failure == "staggered" then "failed" else failure
 				end
 				if id == "wallpiece" and frame < houseReady then
 					return "loading"
+				end
+				if id == "wallpiece" and failure == "staggered" then
+					return "timedout"
 				end
 				assert(id ~= "distant", "waited for distant debris")
 				if id == "wall" then
@@ -378,6 +387,9 @@ return function(test, root)
 		end)
 		for i = 1, 601 do
 			frame = i
+			if i == 24 and retryWall then
+				assert(coroutine.resume(retryWall))
+			end
 			if i == 21 and retrySpawn and coroutine.status(retrySpawn) == "suspended" then
 				assert(coroutine.resume(retrySpawn))
 			end
@@ -505,6 +517,12 @@ return function(test, root)
 			assert(launch(nil, false, nil, nil, nil, 16, status) == 21, "unrecovered " .. status)
 		end
 		assert(launch(nil, false, nil, nil, nil, 16, "none") == 16)
+	end)
+	test("a later timeout gets its own retry while an earlier one is still in flight", function()
+		assert(
+			launch(nil, false, nil, nil, nil, 16, "staggered") == 24,
+			"released before wall retry"
+		)
 	end)
 	test("wait for late spawn houses and their first hit meshes only on a fresh field", function()
 		assert(launch(nil, false, nil, nil, nil, 18) == 18)

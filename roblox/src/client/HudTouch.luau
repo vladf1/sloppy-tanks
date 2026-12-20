@@ -190,7 +190,7 @@ local function mineKey(parent: Instance, layout: TouchInput.Layout)
 	end
 end
 
-local function ammoKey(parent: Instance, position: Vector2)
+local function ammoKey(parent: Frame, position: Vector2, onEmpty: (() -> ())?)
 	local button = key(parent, "Next ammo", position, 26)
 	local rim = button:FindFirstChildOfClass("UIStroke") :: UIStroke
 	local icon = HudIcons.make(button, "standard", Vector2.new(26, 19), 20, HudKit.WHITE)
@@ -206,6 +206,8 @@ local function ammoKey(parent: Instance, position: Vector2)
 	button.Activated:Connect(function()
 		if choice then
 			Controls.command({ kind = "cycle", direction = 1 })
+		elseif selected == "Standard" and parent.Visible and onEmpty then
+			onEmpty()
 		end
 	end)
 	return function(state: HudPanel.PanelState)
@@ -340,7 +342,7 @@ local function cockpitPlate(parent: Instance, layout: TouchInput.Layout)
 	end
 end
 
-function HudTouch.build(parent: Instance, layout: TouchInput.Layout)
+function HudTouch.build(parent: Instance, layout: TouchInput.Layout, onEmptyAmmo: (() -> ())?)
 	local root = create("Frame", {
 		Name = "Touch",
 		BackgroundTransparency = 1,
@@ -350,7 +352,7 @@ function HudTouch.build(parent: Instance, layout: TouchInput.Layout)
 	local drive = stick(root, false, layout)
 	local fire = stick(root, true, layout)
 	local mine = mineKey(root, layout)
-	local ammo = if layout.phone then ammoKey(root, layout.ammo) else nil
+	local ammo = if layout.phone then ammoKey(root, layout.ammo, onEmptyAmmo) else nil
 	local cockpit = if layout.phone then cockpitPlate(root, layout) else nil
 	local function update(state: HudPanel.PanelState?, own: Model?)
 		root.Visible = state ~= nil

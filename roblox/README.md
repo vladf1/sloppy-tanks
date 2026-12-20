@@ -137,7 +137,8 @@ single round on a regular map, in either mode. A round counts on the day it
 ends. Bonuses arrive automatically with the result. Open **Daily Goals**
 (**Goals** on smaller screens) in the hangar or **Daily** on the ballot
 to see progress and time to reset. During battle, watch for a short update
-halfway to a challenge and again when you reach the target. Complete all
+halfway to a challenge and again when you reach the target. Solo waits until
+you survive a minute to announce completed goals. Complete all
 three goals to preview tomorrow’s challenges.
 
 Open **Garage** from the hangar, the ballot or the tank picker. Drag to rotate the tank

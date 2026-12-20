@@ -729,6 +729,7 @@ local function nextContact(remaining: number, clock: number)
 	local index, kind, other = 0, "", 0
 	local result: RaycastResult? = nil
 	local edge = Arena.half() + Config.Arena.wallThickness * math.max(1, Arena.map.scale)
+	local timber = TimberWall.lyingFilter()
 	for i, s in shots do
 		local p, v = s.position, s.velocity
 		local expiry = Combat.projectileLifetime - s.age
@@ -744,7 +745,7 @@ local function nextContact(remaining: number, clock: number)
 		local travel = v * time
 		if time > 0 then
 			local hit = workspace:Raycast(p, travel, coverOnlyParams)
-			local lying = TimberWall.lyingInPath(p, travel)
+			local lying = if timber then TimberWall.lyingInPath(p, travel, timber) else nil
 			if lying and (not hit or lying.Distance < hit.Distance) then
 				index, kind, result, time =
 					i, "lying", lying, math.min(time, lying.Distance / v.Magnitude)

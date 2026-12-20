@@ -6,6 +6,126 @@ local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 
 return function(test, shared, root)
+	test("Next ammo explains an empty rack locally and leaves stocked cycling alone", function()
+		local env = table.clone(r)
+		local clock = 0
+		env.os = {
+			clock = function()
+				return clock
+			end,
+		}
+		local cues, commands = {}, {}
+		local tap
+		local function widget()
+			return {}
+		end
+		local modules = {
+			HudKit = {
+				hex = r.Color3.fromRGB,
+				round = widget,
+				vgradient = widget,
+				stroke = widget,
+				label = widget,
+				setTextSize = widget,
+				create = function(_, props)
+					assert(props.Name == "Next ammo")
+					return {
+						Activated = {
+							Connect = function(_, callback)
+								tap = callback
+							end,
+						},
+						FindFirstChildOfClass = widget,
+					}
+				end,
+			},
+			HudIcons = { make = widget, infinity = widget, swap = widget },
+			HudCoach = { clearPickup = widget, pickup = widget },
+			Controls = {
+				command = function(payload)
+					table.insert(commands, payload)
+				end,
+			},
+			Sounds = {
+				play = function(cue)
+					table.insert(cues, cue)
+				end,
+			},
+		}
+		local gui = {}
+		local assets =
+			{ Config = shared("Config"), Net = { remote = widget }, GameData = { feedback = {} } }
+		env.game = {
+			GetService = rawget,
+			GuiService = gui,
+			Players = {},
+			ReplicatedStorage = { WaitForChild = rawget, Shared = assets },
+			ReplicatedFirst = { WaitForChild = rawget, SloppyTanks = { WaitForChild = rawget } },
+		}
+		env.script = { Parent = modules }
+		env.require = function(m)
+			return m
+		end
+		local function client(name, replacement)
+			local source = fs.readFile(root .. "/src/client/" .. name .. ".luau")
+			if replacement then
+				source = source:gsub("return " .. name .. "%s*$", replacement)
+			end
+			return luau.load(source, { environment = env })()
+		end
+		modules.HudFeed = client("HudFeed")
+		local ammoKey = client("HudTouch", "return ammoKey")
+		local empty, notice, hurt, toast, setFocus = client(
+			"Hud",
+			[[
+			phone, chosen, coaching = true, true, true
+			toast = { phone = true, text = {}, rules = {}, band = {}, untilTime = 0 }
+			return onEmptyAmmo, onNotice, onHurt, toast, function(active) focused = active end
+		]]
+		)
+		local frame = { Visible = true }
+		local update = ammoKey(frame, r.Vector2.zero, empty)
+		local state = { selected = "Standard", ammo = { Piercing = 0 } }
+		update(state)
+		tap()
+		assert(
+			#commands == 0 and cues[1] == "ammoEmpty" and toast.text.Text == "COLLECT AN AMMO CRATE"
+		)
+		clock = 1.49
+		tap()
+		assert(#cues == 1 and toast.untilTime == 1.5)
+		clock = 1.5
+		tap()
+		assert(#cues == 2 and toast.untilTime == 3)
+		notice({ pickup = "Piercing", text = "+2 Piercing" })
+		tap()
+		assert(#cues == 3 and cues[3] == "pickup" and toast.text.Text == "+2 PIERCING")
+		state.ammo.Piercing = 2
+		update(state)
+		tap()
+		assert(#commands == 1 and commands[1].kind == "cycle" and commands[1].direction == 1)
+		state.ammo.Piercing = 0
+		update(state)
+		clock = 4
+		frame.Visible = false
+		tap()
+		frame.Visible = true
+		gui.MenuIsOpen = true
+		tap()
+		gui.MenuIsOpen = false
+		setFocus(false)
+		tap()
+		setFocus(true)
+		assert(#cues == 3)
+		modules.HudFeed.show(toast, "PROMOTED", "promotion", clock)
+		tap()
+		assert(#cues == 3 and toast.text.Text == "PROMOTED")
+		clock = 6
+		tap()
+		hurt({ died = true, model = {} })
+		tap()
+		assert(toast.untilTime <= clock and #cues == 4 and #commands == 1)
+	end)
 	test("phone KO rows and notices clear the coach, controls and sight", function()
 		local env = table.clone(r)
 		env.script = { Parent = { HudKit = { hex = r.Color3.fromRGB } } }

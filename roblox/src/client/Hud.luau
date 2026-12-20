@@ -585,6 +585,8 @@ local function onFeed(line)
 	end
 end
 
+local AMMO_HINT = { text = "COLLECT AN AMMO CRATE" }
+
 -- Hurt: a hit flashes the screen's rim; a death opens the respawn card, filled from the
 -- feed's line for it when that came first.
 local function onHurt(event)
@@ -592,6 +594,9 @@ local function onHurt(event)
 		-- Hurt can beat replication of Wreck. The same hull is never a respawn.
 		destroyedHull = event.model
 		Coach.clearPickup()
+		if toast.text.Text == AMMO_HINT.text then
+			toast.untilTime = 0
+		end
 		diedAt = now()
 		respawnShown = false
 		local line = lastOwnLine
@@ -632,6 +637,20 @@ local function onNotice(notice)
 		HudFeed.show(toast, string.upper(notice.text), "pickup", now())
 	else
 		panel.notice(notice.text, now())
+	end
+end
+
+-- A phone's lone ammo key has no other slot to show how to restock.
+-- Leave pickups and promotions alone. The toast also limits repeat taps.
+local function onEmptyAmmo()
+	if not phone or not chosen or not coaching or diedAt then
+		return
+	end
+	if not focused or GuiService.MenuIsOpen or Hud.menuOpen() then
+		return
+	end
+	if now() >= toast.untilTime then
+		onNotice(AMMO_HINT)
 	end
 end
 
@@ -1114,7 +1133,7 @@ local function layout(width: number, height: number)
 			if touch then
 				touch.frame:Destroy()
 			end
-			touch = HudTouch.build(layer, area)
+			touch = HudTouch.build(layer, area, onEmptyAmmo)
 		end
 		if phone then
 			local bar = TouchInput.phoneBar(area.size)

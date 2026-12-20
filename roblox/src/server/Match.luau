@@ -546,6 +546,16 @@ local function dailyProgress()
 			if not value then
 				continue
 			end
+			-- Show halfway progress right away. Revisit a completed goal
+			-- once this run could actually earn its bonus. Pauses and replays
+			-- follow the same simulation clock as Career.reward.
+			if
+				Config.SoloActive
+				and value >= goal.target
+				and Config.Solo.time - timeLeft < Career.SOLO_MIN_SECONDS
+			then
+				continue
+			end
 			-- Only consult the profile when there is something to announce.
 			local status = player:GetAttribute("CareerStatus")
 			if not status or status == "Loading" then

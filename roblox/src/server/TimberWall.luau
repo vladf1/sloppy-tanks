@@ -752,6 +752,10 @@ end
 -- when the member's top reaches within this far (m) below the shell's flight height, as
 -- a slightly plunging shot would.
 local LOW_DEBRIS_REACH = 0.7
+local SHELL_RADIUS = STRUCTURE.shellHitRadius
+local LOW_CAST_HEIGHT = LOW_DEBRIS_REACH + SHELL_RADIUS
+local LOW_CAST_SIZE = Vector3.new(2 * SHELL_RADIUS, LOW_CAST_HEIGHT, 2 * SHELL_RADIUS) * M
+local LOW_CAST_DROP = Vector3.new(0, (LOW_CAST_HEIGHT / 2 - SHELL_RADIUS) * M, 0)
 -- projectiles.rs PIERCING_THROW: how hard an armour-piercing round throws a lying member
 -- it strikes, as a share of a burst's.
 local PIERCING_THROW = 0.4
@@ -769,29 +773,40 @@ local function lyingEntry(instance: Instance)
 	return nil
 end
 
+-- One contact search sees the same debris for every shell. A resolved hit can
+-- release or splinter members, so the next search needs a fresh filter.
+local lyingBoxes: { Instance } = {}
+function TimberWall.lyingFilter(): RaycastParams?
+	if #lying == 0 then
+		return nil
+	end
+	for _, entry in lying do
+		if entry.box.Parent and not entry.piece.clearing then
+			table.insert(lyingBoxes, entry.box)
+		end
+	end
+	if #lyingBoxes == 0 then
+		return nil
+	end
+	lyingParams.FilterDescendantsInstances = lyingBoxes
+	table.clear(lyingBoxes)
+	return lyingParams
+end
+
 -- The first member lying under a shell's path from `from` over `travel` (studs) within
 -- the shell's low reach (projectiles.rs: its ball, and a capsule from it down to
 -- LOW_DEBRIS_REACH under it), or nil when none lies there.
-function TimberWall.lyingInPath(from: Vector3, travel: Vector3): RaycastResult?
-	if #lying == 0 or travel.Magnitude < 1e-6 then
+function TimberWall.lyingInPath(
+	from: Vector3,
+	travel: Vector3,
+	filter: RaycastParams
+): RaycastResult?
+	if travel.Magnitude < 1e-6 then
 		return nil
 	end
-	local boxes = {}
-	for _, entry in lying do
-		if entry.box.Parent and not entry.piece.clearing then
-			table.insert(boxes, entry.box)
-		end
-	end
-	if #boxes == 0 then
-		return nil
-	end
-	lyingParams.FilterDescendantsInstances = boxes
-	local radius = STRUCTURE.shellHitRadius
-	local tall = LOW_DEBRIS_REACH + radius
-	local size = Vector3.new(2 * radius, tall, 2 * radius) * M
-	local middle = from - Vector3.new(0, (tall / 2 - radius) * M, 0)
+	local middle = from - LOW_CAST_DROP
 	local facing = CFrame.lookAt(middle, middle + Vector3.new(travel.X, 0, travel.Z))
-	return workspace:Blockcast(facing, size, travel, lyingParams)
+	return workspace:Blockcast(facing, LOW_CAST_SIZE, travel, filter)
 end
 
 -- projectiles.rs Contact::Debris sends a timber impact even if the
