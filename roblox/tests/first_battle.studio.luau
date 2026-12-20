@@ -118,11 +118,23 @@ local ok, message = pcall(function()
 	Coach.ace("Hunt")
 	compact(71, "ACE DOWN")
 	Coach.daily(day, 2, goals[2].target)
-	compact(75, goals[2].title)
+	local _, today = daily.notice(goals[2], goals[2].target)
+	compact(75, today)
 	Coach.roundOver()
 	Coach.daily(day - 1, 2, 1)
 	Coach.update(76, tank, true, true, true, true)
-	assert(not frame.CompactMission.Text:find(goals[2].title, 1, true), "stale objective")
+	assert(not frame.CompactMission.Text:find(today, 1, true), "stale objective")
+	-- Three consecutive days starting at zero cover all six mid-round metrics.
+	for sample = 0, 2 do
+		for index, goal in daily.goals(sample) do
+			if index > 1 then
+				local _, line = daily.notice(goal, goal.target)
+				frame.CompactMission.Text = line
+				task.wait()
+				assert(frame.CompactMission.TextFits, "clipped compact " .. line)
+			end
+		end
+	end
 end)
 tank:Destroy()
 frame:Destroy()

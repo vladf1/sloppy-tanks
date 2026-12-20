@@ -185,13 +185,13 @@ function Coach.daily(day: number, index: number, value: number)
 		return
 	end
 	local goal = Daily.goals(day)[index]
-	local progress = `{value}/{goal.target}`
+	local title, compactText = Daily.notice(goal, value)
 	local notice: GoalCard = {
 		id = index,
 		resetAt = os.clock() + ((day + 1) * Daily.SECONDS - serverTime),
-		title = `DAILY   {progress}`,
+		title = title,
 		detail = goal.objective,
-		compact = `{goal.title}  {progress}`,
+		compact = compactText,
 		color = if value >= goal.target then K.hex(0x6ff5ba) else K.GOLD,
 	}
 	for i, queued in goals do

@@ -25,11 +25,13 @@ local rarity = {
 } :: { [string]: Color3 }
 local headings = { Paint = "PAINT", Trail = "TRAILS", Flag = "FLAGS" } :: { [string]: string }
 
-local function swatch(box: Frame, slot: string, item: Career.Finish)
+local function swatch(box: Frame, slot: string, item: Career.Finish, teamColor: Color3?)
 	box:ClearAllChildren()
 	K.corner(7).Parent = box
-	local a, b = hex(item.from), hex(item.to)
-	box.BackgroundColor3 = b
+	local a = teamColor or hex(item.from)
+	local b = if teamColor then teamColor:Lerp(K.INK_1, 0.6) else hex(item.to)
+	-- UIGradient multiplies its base. Keep the supplied team colour intact.
+	box.BackgroundColor3 = if teamColor then K.WHITE else b
 	if item.id == "Stock" then
 		K.hgradient({ { 0, a }, { 1, b } }).Parent = box
 		K.rect(box, 18, 21, 28, 4, K.WHITE, 0.9, 2)
@@ -391,12 +393,16 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 			if button.Name ~= item.id or icon:GetAttribute("Slot") ~= slot then
 				button.Name = item.id
 				icon:SetAttribute("Slot", slot)
-				swatch(icon, slot, item)
+				local issue = if slot == "Paint" and item.id == "Stock"
+					then Config.Teams[team]
+					else nil
+				swatch(icon, slot, item, if issue then issue.color else nil)
+				label.Text = string.upper(item.name)
+					.. (if issue then "  /  " .. issue.name else "")
 			end
 			button.BackgroundColor3 = if active then hex(0x22496e) else hex(0x122a47)
 			edge.Color = if active then K.GOLD else color
 			edge.Transparency = if active then 0 else 0.79
-			label.Text = string.upper(item.name)
 			grade.Text = string.upper(item.rarity)
 			grade.TextColor3 = color
 			local fresh = owned and unseen[slot][item.id]

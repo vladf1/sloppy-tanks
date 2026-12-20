@@ -59,6 +59,7 @@ local stickTouch: InputObject? = nil
 local stickVector = Vector2.zero
 local aimTouch: InputObject? = nil
 local pendingTap: Vector2? = nil
+local priorTap: Vector2? = nil
 local tapStart = Vector3.zero
 local usingTouch = false
 local mouseAfter = 0
@@ -98,6 +99,7 @@ local function clearTouch()
 	fireTouch = nil
 	aimTouch = nil
 	pendingTap = nil
+	priorTap = nil
 	shot = nil
 	pendingShot = nil
 	lookPixels = 0
@@ -241,6 +243,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			end
 		elseif not aimTouch then
 			aimTouch = input
+			priorTap = pendingTap
 			pendingTap = position
 			tapStart = input.Position
 			aimTouchX = tapStart.X
@@ -293,14 +296,17 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 		Controls.fire = nil
 		fireTouch = nil
 	elseif input == aimTouch then
-		if input.UserInputState ~= Enum.UserInputState.End then
-			pendingTap = nil
+		-- A cancelled touch cannot replace a completed tap from the same
+		-- heartbeat. Once read has sampled the new aim, both are consumed.
+		if pendingTap and input.UserInputState ~= Enum.UserInputState.End then
+			pendingTap = priorTap
 		elseif pendingTap and input.Position ~= tapStart then
 			-- Like input.rs move_arena, a swipe entirely between samples fires
 			-- where it ended. Keep the inset already applied on landing.
 			local travel = input.Position - tapStart
 			pendingTap += Vector2.new(travel.X, travel.Y)
 		end
+		priorTap = nil
 		aimTouch = nil
 	elseif input.UserInputType ~= Enum.UserInputType.Touch then
 		buttons.keys[input.KeyCode] = nil

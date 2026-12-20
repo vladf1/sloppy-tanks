@@ -59,6 +59,23 @@ function Daily.milestone(goal: Goal, value: number, previous: number): number?
 	return if previous < half and value >= half then value else nil
 end
 
+-- Compact missions have no second line for the objective. Name what the
+-- counter measures, especially the two KO goals with different reset rules.
+local compactNotices: { [string]: string } = {
+	played = "Daily · Qualify %s",
+	pickups = "Daily · %s pickups",
+	coverDestroyed = "Daily · Destroy cover %s",
+	damage = "Daily · %s hull damage",
+	kills = "Daily · %s round KOs",
+	longestLife = "Daily · %ss in one life",
+	bestLife = "Daily · %s KOs in one life",
+}
+
+function Daily.notice(goal: Goal, value: number): (string, string)
+	local progress = `{value}/{goal.target}`
+	return `DAILY   {progress}`, string.format(compactNotices[goal.metric], progress)
+end
+
 function Daily.boardText(day: number, complete: boolean): (string, string, string)
 	if complete then
 		local tomorrow = Daily.goals(day + 1)

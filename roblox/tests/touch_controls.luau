@@ -571,14 +571,26 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		swipe.Position += v3(0, 16, 0)
 		input.InputChanged.fire(swipe)
 		finish(swipe)
+		-- A second field touch can be cancelled before this same heartbeat.
+		finish(begin(layout.size / 2 - v(90, 0)), true)
 		heartbeat.fire(1 / 60)
-		assert(#sent == 9 and sent[9].remote == "Trigger" and sent[9].firing)
+		assert(
+			#sent == 9 and sent[9].remote == "Trigger" and sent[9].firing,
+			"cancelling a later touch erased a completed field shot"
+		)
 		assert(
 			math.abs(sent[9].aim - math.pi / 2) < 0.001,
 			`wrong bearing after swipe: {sent[9].aim}`
 		)
 		heartbeat.fire(1 / 60)
 		assert(#sent == 10 and not sent[10].firing, "repeated the field shot")
+		finish(begin(layout.size / 2 - v(90, 0)))
+		local held = begin(layout.size / 2 + v(90, 0))
+		heartbeat.fire(1 / 60)
+		assert(#sent == 11 and math.abs(sent[11].aim - math.pi / 2) < 0.001)
+		finish(held, true)
+		heartbeat.fire(1 / 60)
+		assert(#sent == 12 and not sent[12].firing, "cancel revived an already sampled tap")
 		finish(drive)
 		controls.release()
 	end)

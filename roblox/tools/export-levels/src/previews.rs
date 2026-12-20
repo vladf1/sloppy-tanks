@@ -11,7 +11,7 @@ use crate::bake::Image;
 /// A picture's window, and its origin in each kind's cell (`Art::tank`).
 const WINDOW: (usize, usize) = (560, 300);
 const CELL: (f64, f64) = (640.0, 400.0);
-const ORIGINS: [(f64, f64); 3] = [(64.0, 38.0), (75.5, 31.0), (58.5, 32.5)];
+const ORIGINS: [(f64, f64); 3] = [(64.0, 38.0), (75.5, 31.0), (46.5, 32.5)];
 /// The sheet's rows, by team.
 const TEAMS: [&str; 2] = ["blue", "red"];
 
@@ -109,6 +109,14 @@ mod tests {
                     |x: usize, y: usize| image.pixels[((kind * 300 + y) * image.width + x) * 4 + 3];
                 assert!(alpha(280, 150) > 200, "{name} {kind}'s middle");
                 assert!(alpha(1, 1) < 8, "{name} {kind}'s corner");
+                // A clear corner alone missed the Heavy's cropped muzzle.
+                // Allow the translucent ground shadow along the edges.
+                for y in 0..WINDOW.1 {
+                    assert!(
+                        alpha(0, y) < 245 && alpha(WINDOW.0 - 1, y) < 245,
+                        "{name} {kind} clipped at y={y}"
+                    );
+                }
             }
         }
     }

@@ -70,6 +70,28 @@ return function(test, shared)
 			assert(string.find(second, pair[3].objective, 1, true))
 		end
 	end)
+	test("compact notices say what counts, including round and single-life limits", function()
+		local expected = {
+			pickups = "Daily · 1/2 pickups",
+			coverDestroyed = "Daily · Destroy cover 2/4",
+			damage = "Daily · 75/150 hull damage",
+			kills = "Daily · 2/3 round KOs",
+			longestLife = "Daily · 45/90s in one life",
+			bestLife = "Daily · 1/2 KOs in one life",
+		}
+		for day = 0, 2 do
+			local goals = Daily.goals(day)
+			for index = 2, 3 do
+				local goal = goals[index]
+				local value = math.ceil(goal.target / 2)
+				local title, compact = Daily.notice(goal, value)
+				assert(compact == expected[goal.metric], compact)
+				assert(title == `DAILY   {value}/{goal.target}`)
+				local _, complete = Daily.notice(goal, goal.target)
+				assert(complete:find(`{goal.target}/{goal.target}`, 1, true))
+			end
+		end
+	end)
 	test("daily progress keeps the best eligible round across both modes", function()
 		local team = Daily.round(0, { kills = 1, pickups = 1 })
 		local solo = Daily.round(0, { kills = 2, pickups = 1 })
