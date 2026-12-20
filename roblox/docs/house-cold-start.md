@@ -1429,10 +1429,10 @@ scripted damage checks. The prototype remains test-only.
 ## Cooking all 125 Neighborhood skins
 
 The full local package retains 125 cooked templates, their 1,085
-joint bindings and 936 original mesh references. It grows the tested
-place from 10,890,774 to 17,611,307 bytes. Both arms used the larger
-place in the paired Studio tests. The measurements begin in the
-destination client.
+joint bindings and 936 original mesh references. The initial prototype
+grew the place from 10,890,774 to 17,611,307 bytes. The batched package
+weighs 17,611,686 bytes. Both arms used the same larger place in each
+Studio pair. The measurements begin in the destination client.
 
 The original two-worker cook missed the assembly budget. Batching
 face creation and per-corner attributes preserved all 356,698 faces
@@ -1452,13 +1452,18 @@ in three Studio launches. The first candidate reached control at
 | --- | ---: | ---: |
 | Cold Low A → B | 4.050 → 4.151 s | 1.710 s |
 | Cold Auto B → A | 6.030 → 4.268 s | 1.863 s |
+| Cold Low B → A | 12.516 → 5.766 s | 1.834 s |
 
-Both pairs passed the first draw and the two scripted hits. Client
-frame p95 during the damage wait was within 19 ms in all four arms.
+All three pairs passed the first draw and the two scripted hits. Client
+frame p95 during the damage wait was within 19 ms in all six arms.
 The raw server heartbeat observer recorded gaps of 437.8 and 439.7 ms
-around the paired startup cooks. The first reported interval may span
-time before the observer subscribed. Both pairs verified the cached
-templates and original colliders.
+around the first two paired startup cooks. The first reported interval
+may span time before the observer subscribed. The final pair's largest
+server gap inside the cook was 181.33 ms. Its stock arm waited on the
+house 66 mesh `rbxassetid://100373024748568` for over four seconds after
+the other damage requests cleared. The same upright wall mesh is still
+in the packed inventory. Collapse frame p95 was 18.66 ms in the stock
+arm and 18.39 ms in the packed arm.
 
 A separate Low cold launch reached control at 3.982 seconds after
 1.802 seconds of packed assembly. Four additional houses (73, 79, 94
@@ -1466,8 +1471,65 @@ and 98) passed the scripted reveal and collapse checks with 16 local
 skins and 36 moving original colliders. Reviewed footage samples showed
 the selected roofs and wall sections during the camera passes. The
 four-house probe retained 125 templates and 1,085 joints throughout its
-608 sampled frames. Repeat starts and the larger place's live server
-startup cost still need qualification.
+608 sampled frames.
+
+The follow-up Low cold launch took 5.732 seconds, including 1.626
+seconds of packed assembly. After the two opening houses, it swept
+the other 35 houses for 94.7 seconds. The sweep verified 120 additional
+local skins and 324 moving original colliders across 5,295 sampled
+frames, with no missing inventory, damage or motion checks. It used
+scripted state checks for coverage across the 35 houses.
+
+The server's first raw heartbeat in that run was 348.66 ms; just 21.31
+ms had elapsed since the observer subscribed. A later heartbeat gap
+inside the cook measured 268.61 ms. Client loading p95 was within 19 ms
+and the longest observed in-window gap was 46.34 ms. Repeat starts and
+the larger place's live server startup cost still need qualification.
+
+[Source for the test-only Neighborhood kit](https://github.com/vladf1/sloppy-tanks/tree/codex/roblox-neighborhood-opaque-skins/roblox/tools/experiments/opaque125-kit)
+
+### Starting the mesh cook during shard downloads
+
+Both arms used six workers and the same exact skin payloads. The
+candidate submitted jobs from validated local metadata while the three
+shards downloaded. It still checked every uploaded mesh's name, rig
+and bounds before installing any skin. The client's expected part count
+followed the server's assembly decision.
+
+In the first Low cold pair, the first worker started 806 ms earlier
+with overlap. The last shard was ready about 110 ms earlier, and control
+went from 5.483 to 4.598 seconds. The assembly window began after the
+original body download, so it took 1.695 seconds with overlap and zero
+seconds in the control where cooking had already finished. The candidate
+observer recorded a 350.34 ms interior server gap. The observers began
+when the first cook started in each arm, so their windows differ.
+
+A second Low cold pair reversed the order and went from 6.650 to 4.616
+seconds. Both pairs passed the first draw and damage checks. More of
+the time difference was outside mesh assembly than inside it.
+
+A separate forced stale import caused the complete stock path to run.
+The server announced 2,021 parts, the client verified all 2,021 and first
+control arrived at 6.516 seconds. The two scripted hits passed. The
+overlap prototype remains test-only.
+
+## Exact geometry across all maps
+
+The [offline verifier](../tools/experiments/opaque-map-inventory/README.md)
+checked all 61 houses, including maps outside the reserved Solo test.
+It matches the packed streams to the unaliased source geometry and
+independently reproduced all 125 Neighborhood payload hashes. Parts
+are placements, including aliases. The three additional maps with
+houses still need Studio rendering and timing checks.
+
+| Map | Houses | Original damage parts | Retained parts | Exact skins |
+| --- | ---: | ---: | ---: | ---: |
+| Village | 14 | 1,689 | 722 | 65 |
+| Neighborhood | 37 | 2,021 | 936 | 125 |
+| Stress Test | 8 | 886 | 368 | 36 |
+| Superstress | 2 | 210 | 96 | 10 |
+| Harbor | 0 | 0 | 0 | 0 |
+| Quarry | 0 | 0 | 0 | 0 |
 
 ## Measurement and acceptance checklist
 
