@@ -1291,9 +1291,11 @@ impl NetworkClient {
         host.hull = host
             .hull
             .filter(|hull| control.driver == Driver::Human && hull.life == control.life);
-        let viewer = control.tank_id;
-        self.mirror
-            .fill_render_state(&mut self.prediction_scene, viewer)?;
+        // Without a hull, receive clears prediction without reading the scene.
+        if host.hull.is_some() {
+            self.mirror
+                .fill_render_state(&mut self.prediction_scene, control.tank_id)?;
+        }
         self.prediction
             .receive(&host, &self.prediction_scene, now_ms, self.rtt_ms);
         Ok(())
@@ -1440,8 +1442,9 @@ impl NetworkClient {
             self.status("Connected", true);
             self.restart_stream(now_ms);
         }
-        // The host may start a new round while GPU compilation for the old one is pending.
-        if !current && self.connected {
+        // A new round's control may arrive while the old arena is compiling.
+        // Until the new baseline replaces the old map, let Full start the build.
+        if !current && self.connected && !self.mirror.needs_full {
             self.prepare(now_ms);
         }
     }

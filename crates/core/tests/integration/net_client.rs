@@ -17,7 +17,9 @@ use sloppy_core::net::client::{
 use sloppy_core::net::feel_readings::Samples;
 use sloppy_core::net::fixed_step_clock::{HOST_INTERVAL_MS, SIMULATION_STEP_MS};
 use sloppy_core::net::match_host::{HostEvent, MatchHost};
-use sloppy_core::net::protocol::{JoinChoice, Message, RoomPhase, RoomSettings, SNAPSHOT_MESSAGE};
+use sloppy_core::net::protocol::{
+    FULL_MESSAGE, JoinChoice, Message, RoomPhase, RoomSettings, SNAPSHOT_MESSAGE,
+};
 use sloppy_core::net::transport_delay::DelaySettings;
 use sloppy_core::sim::Tank;
 use sloppy_core::sim::combat_rules::COMBAT;
@@ -1084,7 +1086,7 @@ fn the_battle_keeps_playing_behind_the_menu_and_a_hidden_page_stops_the_stream()
 }
 
 /// Bob joins Alice mid-round and has not finished loading the arena yet.
-fn joining_during_battle() -> (Network, usize, ClientNotice) {
+fn joining_during_battle() -> (Network, [usize; 2], ClientNotice) {
     let mut net = Network::new();
     let alice = net.add(None, None);
     let bob = net.add(None, None);
@@ -1101,7 +1103,7 @@ fn joining_during_battle() -> (Network, usize, ClientNotice) {
         .clone();
     assert_eq!(net.tank(bob).driver, Driver::Bot);
     net.peers[bob].defer_prepare = false;
-    (net, bob, prepare)
+    (net, [alice, bob], prepare)
 }
 
 fn assert_stream_suspended(net: &mut Network, bob: usize) {
@@ -1130,7 +1132,7 @@ fn assert_joined(net: &mut Network, bob: usize) {
 
 #[test]
 fn joining_waits_for_the_arena_when_the_window_returns_first() {
-    let (mut net, bob, prepare) = joining_during_battle();
+    let (mut net, [_, bob], prepare) = joining_during_battle();
     net.peers[bob].client.set_hidden(true, net.now);
     net.peers[bob].client.set_hidden(false, net.now);
     assert_stream_suspended(&mut net, bob);
@@ -1140,7 +1142,7 @@ fn joining_waits_for_the_arena_when_the_window_returns_first() {
 
 #[test]
 fn joining_waits_for_the_window_when_the_arena_finishes_hidden() {
-    let (mut net, bob, prepare) = joining_during_battle();
+    let (mut net, [_, bob], prepare) = joining_during_battle();
     net.peers[bob].client.set_hidden(true, net.now);
     net.respond(bob, &[prepare]);
     assert_stream_suspended(&mut net, bob);
@@ -1150,12 +1152,86 @@ fn joining_waits_for_the_window_when_the_arena_finishes_hidden() {
 
 #[test]
 fn joining_keeps_the_stand_in_across_a_reconnect_while_preparing() {
-    let (mut net, bob, prepare) = joining_during_battle();
+    let (mut net, [_, bob], prepare) = joining_during_battle();
     net.drop_socket(bob);
     net.run(800.0);
     assert!(net.peers[bob].client.connected);
     assert_stream_suspended(&mut net, bob);
     net.respond(bob, &[prepare]);
+    assert_joined(&mut net, bob);
+}
+
+#[test]
+fn a_reconnect_waits_for_the_new_baseline_when_the_old_map_finishes_loading() {
+    let (mut net, [alice, bob], village) = joining_during_battle();
+    net.drop_socket(bob);
+    net.peers[alice].client.end(net.now);
+    net.settle();
+    net.peers[alice]
+        .client
+        .settings(settings(MapId::Harbor), net.now);
+    net.settle();
+    net.peers[alice].client.start(net.now);
+    net.settle();
+
+    // The reconnect's welcome, lobby and control arrive before the larger
+    // baseline. In that gap the renderer finishes the Village build.
+    net.stalled_until = net.now + 1000.0;
+    net.run(600.0);
+    let (_, connection) = net.peers[bob].socket.unwrap();
+    let full = net
+        .held
+        .iter()
+        .position(|event| {
+            matches!(event,
+                HostEvent::Send { connection: id, message: Message::Binary(bytes) }
+                    if *id == connection && bytes.first() == Some(&FULL_MESSAGE)
+            )
+        })
+        .unwrap();
+    for event in net.held.drain(..full).collect::<Vec<_>>() {
+        net.deliver(event);
+    }
+    let client = &mut net.peers[bob].client;
+    assert_eq!(client.lobby().unwrap().settings.map_mode, MapId::Harbor);
+    assert!(client.control().is_some());
+    assert_ne!(client.mirror().round_id, client.round_id);
+    let ClientNotice::PrepareArena {
+        round_id,
+        room_epoch,
+    } = village
+    else {
+        unreachable!()
+    };
+    client.arena_prepared(round_id, &room_epoch, net.now);
+    assert!(
+        !client
+            .take_notices()
+            .iter()
+            .any(|notice| matches!(notice, ClientNotice::PrepareArena { .. })),
+        "requested Harbor while the mirror still held Village"
+    );
+
+    net.peers[bob].defer_prepare = true;
+    net.peers[bob].notices.clear();
+    net.stalled_until = 0.0;
+    net.run(100.0);
+    let harbor = net.peers[bob]
+        .notices
+        .iter()
+        .find(|notice| matches!(notice, ClientNotice::PrepareArena { .. }))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        net.peers[bob].client.arena_state().unwrap().map_theme,
+        "harbor"
+    );
+    assert_stream_suspended(&mut net, bob);
+    net.peers[bob].defer_prepare = false;
+    net.peers[bob].client.set_hidden(true, net.now);
+    net.respond(bob, &[harbor]);
+    assert_stream_suspended(&mut net, bob);
+    net.peers[bob].client.set_hidden(false, net.now);
     assert_joined(&mut net, bob);
 }
 

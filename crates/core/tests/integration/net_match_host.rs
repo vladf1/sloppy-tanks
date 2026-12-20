@@ -621,6 +621,49 @@ fn pings_and_inputs_in_any_json_form_are_answered_as_json_reads_them() {
 }
 
 #[test]
+fn watching_the_battle_keeps_updates_but_only_drivers_get_prediction() {
+    for humans_only in [true, false] {
+        let mut h = harness();
+        h.join("alice", json!({}));
+        h.join("pilot", json!({ "bot": true }));
+        h.action(
+            "alice",
+            "settings",
+            json!({ "mapMode": "village", "difficulty": "normal", "humansOnly": humans_only }),
+        );
+        h.action("alice", "start", json!({}));
+        let epoch = h.latest("alice", "control")["controlEpoch"].clone();
+        h.action("alice", "input", input(&epoch, 1, h.host.tick(), json!({})));
+        h.advance();
+        assert_eq!(h.latest("alice", "seat")["ack"], 1);
+
+        h.action("alice", "suspend", json!({ "watch": true }));
+        let before = h.count("alice", "seat");
+        for update in 1..=2 {
+            h.advance();
+            assert_eq!(h.count("alice", "seat"), before + update);
+            assert_eq!(h.count("alice", "snapshot"), before + update);
+            let watching = h.latest("alice", "seat");
+            assert_eq!(watching["ack"], 0);
+            assert!(watching["hull"].is_null());
+            assert_eq!(watching["bodies"], json!([]));
+            // A pilot looks like a bot but drives its own seat.
+            assert_eq!(h.latest("pilot", "seat")["hull"]["tick"], h.host.tick());
+        }
+
+        h.action("alice", "resume", json!({}));
+        let control = h.latest("alice", "control");
+        let epoch = &control["controlEpoch"];
+        h.action("alice", "input", input(epoch, 2, h.host.tick(), json!({})));
+        h.advance();
+        let resumed = h.latest("alice", "seat");
+        assert_eq!(resumed["ack"], 2);
+        assert_eq!(resumed["hull"]["tick"], h.host.tick());
+        assert_eq!(resumed["hull"]["life"], control["life"]);
+    }
+}
+
+#[test]
 fn suspended_clients_receive_no_snapshot_backlog_and_resume_with_a_current_baseline() {
     let mut h = harness();
     h.join("alice", json!({}));
