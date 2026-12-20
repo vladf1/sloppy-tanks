@@ -348,6 +348,16 @@ Village runs the hull appeared 1.593–3.799 s sooner. Every packed arm failed
 at least one damage readiness check, so these timings do not qualify as
 fully drawn, playable cold-start gains.
 
+Two additional Village pairs were run with video capture. The first replay
+started recording during loading and saved less than a second of useful
+footage (control 7.064 s, packed 4.965 s). The second started recording at the
+hull (control 8.414 s, packed 4.823 s). In that recording the later hit at
+house 8 caused the full building to disappear, then the walls, roof and trim
+redrew in stages. The sampled video went from intact to absent to partly drawn
+and back over roughly 0.3 s. The fetch warning therefore corresponded to
+visible pop-in in an actual match. Keep the video runs separate from the
+timing comparisons.
+
 The experiment is preserved in the draft branch and activates only in a
 disposable local Studio place with `TestPackedHouses` enabled. Roblox keeps
 revision 105 pending a variant that clears damage readiness and device
