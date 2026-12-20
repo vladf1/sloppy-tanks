@@ -392,11 +392,10 @@ function Coach.update(
 	elseif step == "Knockout" then
 		progress = 2
 		heading.Text = "FIRST KO"
-		local enemy = if team == 1 then "a red" elseif team == 2 then "a blue" else "an enemy"
 		instruction.Text = if hint
 			then "Grab crates for power-ups"
-			elseif touch and not cockpit then `Tap {enemy} tank to fire`
-			else `Knock out {enemy} tank`
+			elseif touch and not cockpit then "Tap tanks under arrows"
+			else "Aim at tanks under arrows"
 	elseif step == "Trail" or step == "Finish" then
 		progress = if step == "Trail" then 2 else 3
 		heading.Text = "SOLAR FLARE"

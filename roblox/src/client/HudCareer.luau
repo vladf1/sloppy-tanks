@@ -171,7 +171,9 @@ function HudCareer.collection(
 			fill.Size = UDim2.fromScale(points / nextItem.cost, 1)
 		else
 			local stars, needed, fraction = Career.serviceProgress(points)
-			goal.Text = saveState() or `{needed} TO STAR {stars + 1}`
+			local _, service = Career.nextService(points)
+			local target = if service then string.upper(service.name) else `STAR {stars + 1}`
+			goal.Text = saveState() or `{needed} TO {target}`
 			fill.Size = UDim2.fromScale(fraction, 1)
 		end
 	end)
@@ -289,6 +291,22 @@ function HudCareer.result(
 	local track = fill.Parent :: Frame
 	local dailyHint: string? = nil
 	local function update()
+		local ready = Garage.ready()
+		-- Before the first profile read, CareerPoints includes only this visit.
+		-- A result snapshot, when supplied, already includes the saved points.
+		if not postPoints and not ready then
+			headline.Text = "LOADING CAREER…"
+			headline.TextColor3 = K.WHITE
+			smallPrint.Text = reason or ""
+			button.Visible = false
+			button.Interactable = false
+			preview.Visible = false
+			nextReward.Visible = false
+			reveal.Visible = false
+			track.Visible = false
+			previous = -1
+			return
+		end
 		local points = postPoints or player:GetAttribute("CareerPoints") or 0
 		local before = math.max(0, points - earned)
 		-- Player attributes and results can arrive in either order. Only the
@@ -301,7 +319,6 @@ function HudCareer.result(
 		local selected = slot and target and player:GetAttribute(Career.fields[slot]) == target.id
 		button.Visible = unlocked == true
 		preview.Visible = not button.Visible
-		local ready = Garage.ready()
 		caption.Text = if not ready
 			then "LOADING…"
 			elseif selected then "EQUIPPED"

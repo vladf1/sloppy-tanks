@@ -99,7 +99,7 @@ local GAMEPAD_LINES = {
 }
 local TOUCH_LINES = {
 	{ "Drive", { "Left stick" }, "" },
-	{ "Aim and fire", { "Tap the arena" }, "" },
+	{ "Aim and fire", { "Tap an enemy tank" }, "" },
 	{ "Aim a shot", { "Drag FIRE, then lift" }, "" },
 	{ "Cancel shot", { "Slide FIRE to center" }, "" },
 	{ "Drop mine", { "Mine button" }, "" },

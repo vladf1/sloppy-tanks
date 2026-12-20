@@ -185,12 +185,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	-- A profile may arrive after opening the showroom. Only replace the
 	-- default preview, never a choice the driver made while waiting.
 	local following = if saved then saved.Following == true else true
-	if not saved then
-		local category, reward = newReward()
-		if category and reward then
-			slot, selected, following = category, reward, false
-		end
-	end
+	local chooseInitial = not saved
 	local index = table.find(Config.VehicleOrder, vehicle) or 2
 	local connections = {}
 	local function close()
@@ -335,6 +330,7 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	local rows, tabs = {}, {}
 	local refresh: () -> ()
 	local function selectItem(category: string, id: string, follow: boolean?)
+		chooseInitial = false
 		if slot ~= category or selected ~= id then
 			Sounds.play("vote")
 		end
@@ -433,12 +429,23 @@ function Garage.open(owner: Frame, vehicle: string, team: number, saved: { [stri
 	local caption = action:FindFirstChildOfClass("TextLabel") :: TextLabel
 	K.setTextSize(caption, 24)
 	refresh = function()
-		if following then
-			selected = equipped(slot)
-		end
 		local points = player:GetAttribute("CareerPoints") or 0
 		local state = player:GetAttribute("CareerStatus")
 		local ready = Garage.ready()
+		if chooseInitial and ready then
+			chooseInitial = false
+			local category, reward = newReward()
+			if category and reward then
+				slot, selected, following = category, reward, false
+			else
+				-- After Prism each tab has its own Service Star card. Show
+				-- the next one without previewing a locked item.
+				slot = Career.nextService(points) or slot
+			end
+		end
+		if following then
+			selected = equipped(slot)
+		end
 		pointsLabel.Text = if not ready
 			then "LOADING…"
 			elseif state == "Retrying" then "SAVE PENDING"

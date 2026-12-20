@@ -6,7 +6,8 @@
 --
 -- * The player ring: a dark rim under yellow paint round the player's own tank, lying
 --   just over the spawn pads and grown with the vehicle; for 2.5 s after each spawn a
---   yellow ring pulses out from it. Hidden while seated in the turret.
+--   yellow ring pulses out from it. When touch hides the sight, the ring briefly
+--   widens on a confirmed hit. Hidden while seated in the turret.
 -- * The reticle: a dark ring and four ticks under a cream one with a gold centre, lying
 --   flat just over the aiming plane where the pointer meets it, drawn over everything.
 --   It stands in for the mouse cursor in the overhead view: faint while the gun
@@ -79,6 +80,7 @@ local LIE_FLAT = CFrame.Angles(math.pi / 2, 0, 0) -- a cylinder's axis (Z) turne
 
 -- World heights of the ring's dark rim and yellow paint: both clear the tallest spawn
 -- pad deck (0.2325 m) (`PLAYER_RING_RIM_HEIGHT`, `PLAYER_RING_PAINT_HEIGHT`).
+local RING_HIT_SCALE = 1.12 -- view.rs RING_HIT_SCALE
 local RING_RIM = { inner = 1.48, outer = 1.9, color = hex(0x172f4a), height = 0.26 }
 local RING_PAINT = { inner = 1.56, outer = 1.8, color = hex(0xffe522), height = 0.28 }
 local PULSE = { inner = 1.8, outer = 1.96, color = hex(0xffe522), height = 0.3 }
@@ -201,7 +203,7 @@ local center: CylinderHandleAdornment
 
 local own: Model? = nil
 local ownTeam: number? = nil
-local ownVehicle: string? = nil
+local ringScale = -1
 local wasAlive = false
 local spawnCue = 0
 local aimPoint = Vector3.new(0, AIM_PLANE_HEIGHT, 0)
@@ -1149,7 +1151,7 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 	end
 end
 
-local function updateRing(dt: number)
+local function updateRing(dt: number, confirmed: boolean)
 	local alive = ownAlive()
 	if alive and not wasAlive then
 		spawnCue = SPAWN_CUE_SECONDS
@@ -1170,9 +1172,12 @@ local function updateRing(dt: number)
 	ringAnchor.CFrame = CFrame.new(hull.Position.X, 0, hull.Position.Z)
 	-- The ring grows with the vehicle but keeps its heights over the spawn pads.
 	local vehicle = model:GetAttribute("Vehicle") or "Balanced"
-	if vehicle ~= ownVehicle then
-		ownVehicle = vehicle
-		local scale = (VEHICLE_SCALE[vehicle] or VEHICLE_SCALE.Balanced) * M
+	local scale = (VEHICLE_SCALE[vehicle] or VEHICLE_SCALE.Balanced) * M
+	if confirmed then
+		scale *= RING_HIT_SCALE
+	end
+	if scale ~= ringScale then
+		ringScale = scale
 		setRing(ringRim, RING_RIM.inner * scale, RING_RIM.outer * scale)
 		setRing(ringPaint, RING_PAINT.inner * scale, RING_PAINT.outer * scale)
 	end
@@ -1221,7 +1226,8 @@ local function pointerAims(): boolean
 	return last ~= Enum.UserInputType.Touch and string.sub(last.Name, 1, 7) ~= "Gamepad"
 end
 
-local function updateReticle(camera: Camera, playing: boolean, t: number, dt: number)
+-- Return whether the player ring should carry the hit cue in the absence of a sight.
+local function updateReticle(camera: Camera, playing: boolean, t: number, dt: number): boolean
 	local overhead = not FirstPerson.enabled and FirstPerson.seatBlend == 0
 	local menuOpen = GuiService.MenuIsOpen or (Camera.menuOpen ~= nil and Camera.menuOpen())
 	local aiming = playing and ownAlive() and overhead and not menuOpen
@@ -1240,7 +1246,7 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 	end
 	if not visible then
 		setCursorHidden(false)
-		return
+		return aiming and confirmUntil > t
 	end
 	local location = UserInputService:GetMouseLocation()
 	if (location - lastMouseLocation).Magnitude > 1 or t - lastOverButtonAt > 0.15 then
@@ -1276,6 +1282,7 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 		setRing(center, 0, radius)
 		center.CFrame = LIE_FLAT
 	end
+	return false
 end
 
 local function update(dt: number)
@@ -1310,8 +1317,8 @@ local function update(dt: number)
 		end
 	end
 	updateBars(camera, playing and ownTeam ~= nil, dt, t)
-	updateRing(dt)
-	updateReticle(camera, playing, t, dt)
+	local ringHit = updateReticle(camera, playing, t, dt)
+	updateRing(dt, ringHit)
 end
 
 function WorldHud.init()

@@ -151,9 +151,12 @@ return function(test, shared, root)
 		local cockpit = load("HudCockpit")
 		cockpit.init({}, {})
 		client.WorldHud.init()
-		local function frame(at)
+		local function worldFrame(at)
 			time = at
 			events.frame(1 / 60)
+		end
+		local function frame(at)
+			worldFrame(at)
 			cockpit.update(true, 1 / 60)
 			local look = client.WorldHud.reticleLook()
 			assert(
@@ -170,6 +173,7 @@ return function(test, shared, root)
 
 		return {
 			frame = frame,
+			worldFrame = worldFrame,
 			events = events,
 			match = match,
 			tanks = tanks,
@@ -245,11 +249,16 @@ return function(test, shared, root)
 			end
 			check(false)
 			client.FirstPerson.enabled, client.FirstPerson.seatBlend = false, 0
+			client.FirstPerson.inFirstPerson = false
 			check(true)
+			local radius = parts[1].Radius
+			hud.events.Effect({ kind = "playerHit" })
 			client.Controls.path = {}
 			check(false)
+			assert(parts[1].Radius > radius, "the path hides the sight")
 			client.Controls.path = nil
 			check(true)
+			assert(parts[1].Radius == radius, "the visible sight already confirms hits")
 		end
 	)
 
@@ -643,6 +652,55 @@ return function(test, shared, root)
 		assert(not visible(-22.5, 1.5, -48, -22.5, -24), "turned house")
 		cover.Parent = nil
 		assert(visible(-22.5, 1.5, -48, -22.5, -24), "removed before ChildRemoved runs")
+	end)
+
+	test("phone hits widen only the live player's ring while the sight is hidden", function()
+		local rings = {}
+		local hud = setup(function(env)
+			env.script.Parent.Controls = {
+				phone = function()
+					return true
+				end,
+			}
+			local new = env.Instance.new
+			env.Instance.new = function(kind)
+				local object = new(kind)
+				if kind == "CylinderHandleAdornment" then
+					table.insert(rings, object)
+				end
+				return object
+			end
+		end)
+		local seat = hud.env.script.Parent.FirstPerson
+		seat.enabled, seat.inFirstPerson, seat.seatBlend = false, false, 0
+		local frame, effect = hud.worldFrame, hud.events.Effect
+		frame(0)
+		local rim, paint, pulse = rings[1], rings[2], rings[3]
+		assert(rim.Parent.Name == "PlayerRing" and paint.Visible)
+		local radius, inner = rim.Radius, paint.InnerRadius
+		local height = paint.CFrame
+		effect({ kind = "explosion" })
+		frame(0.1)
+		assert(rim.Radius == radius and paint.InnerRadius == inner)
+		effect({ kind = "playerHit" }) -- A mine needs no active touch or shot.
+		frame(0.25)
+		assert(rim.Radius > radius and paint.InnerRadius > inner, "missing silent hit cue")
+		assert(paint.CFrame == height and pulse.Visible, "the spawn pulse stays independent")
+		frame(0.27)
+		assert(rim.Radius == radius and paint.InnerRadius == inner, "lingering confirmation")
+
+		effect({ kind = "playerHit" })
+		frame(0.28)
+		assert(rim.Radius > radius)
+		local tank = hud.tanks[1]
+		hud.tanks[1] = table.clone(tank)
+		tank.Parent = nil
+		frame(0.29)
+		assert(rim.Radius == radius, "confirmation crossed a respawn")
+		seat.enabled, seat.inFirstPerson, seat.seatBlend = true, true, 1
+		effect({ kind = "playerHit" })
+		frame(0.3)
+		assert(not rim.Visible and not paint.Visible)
 	end)
 
 	test("cockpit and overhead share the player's reload and confirmed hull hits", function()

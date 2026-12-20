@@ -56,6 +56,7 @@ return function(test, shared, root)
 		local modules = {
 			Contacts = Contacts,
 			Config = Config,
+			GameData = shared("GameData"),
 			Net = {
 				remote = function()
 					return { FireAllClients = send }
@@ -87,6 +88,9 @@ return function(test, shared, root)
 				},
 				Enum = roblox.Enum,
 				Vector3 = V,
+				CFrame = roblox.CFrame,
+				Color3 = roblox.Color3,
+				Instance = roblox.Instance,
 				workspace = { Raycast = function() end },
 				Random = {
 					new = function()
@@ -143,6 +147,77 @@ return function(test, shared, root)
 		end
 		return weapons, shot, tank, mine, server, events
 	end
+	test(
+		"mine bodies clear spawn decks while team caps and flat trigger positions stay aligned",
+		function()
+			local w, _, tank, _, server = field()
+			local layout = shared("Layout")
+			server.Tanks.publish = function() end
+			server.Arena.folder = roblox.Instance.new("Folder")
+			local owner = tank(1, 0, 0)
+			owner.xp, owner.life = 0, 3
+			local function place(x, z, top)
+				owner.model.PrimaryPart.Position = at(x, z) + v(0, 2, 0)
+				owner.mineCooldown = 0
+				assert(w.placeMine(owner))
+				local mine = w.mines[1]
+				local body = mine.part
+				local cap = body.Light
+				assert(mine.position == at(x, z) and mine.team == owner.team)
+				assert(mine.ownerLife == owner.life and mine.arm == Config.Mine.armSeconds)
+				assert(#body:GetDescendants() == 1 and not body.CanCollide and not cap.CanCollide)
+				assert(body.Shape == roblox.Enum.PartType.Cylinder)
+				near(body.CFrame.Position.X, mine.position.X)
+				near(body.CFrame.Position.Z, mine.position.Z)
+				near(body.CFrame.Position.Y / M, top + 0.12)
+				near(body.CFrame.RightVector.Y, 1)
+				near(body.Size.X / M, 0.17)
+				near(body.Size.Y, Config.Mine.radius * 2)
+				near(body.Size.Z, body.Size.Y)
+				near(cap.CFrame.Position.Y / M, top + 0.24)
+				near(cap.CFrame.Position.X, mine.position.X)
+				near(cap.CFrame.Position.Z, mine.position.Z)
+				assert(cap.Color == Config.Teams[owner.team].color)
+				if owner.team == 1 then
+					assert(cap.Shape == roblox.Enum.PartType.Cylinder)
+					near(cap.CFrame.RightVector.Y, 1)
+					near(cap.Size.X / M, 0.07)
+					near(cap.Size.Y / M, 0.34)
+				else
+					assert(cap.Shape == roblox.Enum.PartType.Block)
+					near(cap.CFrame.UpVector.Y, 1)
+					near(cap.CFrame.RightVector.X, math.sqrt(0.5))
+					near(cap.Size.Y / M, 0.07)
+					near(cap.Size.X / M, 0.34)
+				end
+				near(cap.Size.Z / M, 0.34)
+				w.clear()
+			end
+			for id, map in layout.maps do
+				server.Arena.map = map
+				for team = 1, 2 do
+					owner.team = team
+					local lane = layout.spawns(team, map.scale)[1]
+					local inward = if team == 1 then 1 else -1
+					if id == "Harbor" then
+						place(lane.X, lane.Y, 0.1)
+						place(lane.X, lane.Y + 2.75, 0.11)
+					elseif id == "Quarry" then
+						place(lane.X, lane.Y, 0.145)
+						place(lane.X, lane.Y + 3, 0.13)
+					else
+						place(lane.X, lane.Y, 0.2325)
+						place(lane.X, lane.Y + 1.25, 0.228)
+						place(lane.X, lane.Y + 3.2, 0.13)
+						place(lane.X + 4.4 * inward, lane.Y, 0.09)
+						place(lane.X - 4.4 * inward, lane.Y, 0)
+					end
+					place(0, 0, 0)
+				end
+			end
+			server.Arena.folder:Destroy()
+		end
+	)
 	test("a bot checks the nearest live hull along the same lane as its shot", function()
 		local w, _, tank = field()
 		local shooter = tank(1, 0, 0)

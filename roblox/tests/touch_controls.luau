@@ -148,7 +148,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 			assert(hint(4, enum.PreferredInput.KeyboardAndMouse, false):find("mouse"))
 			assert(hint(10, pad, true) == "Hold R2 to keep firing")
 			coach.input(true, true)
-			assert(hint(11, pad, true) == "Knock out a red tank")
+			assert(hint(11, pad, true) == "Aim at tanks under arrows")
 		end
 	)
 	test("gamepad focus follows visible menus and releases the stick to the tank", function()
