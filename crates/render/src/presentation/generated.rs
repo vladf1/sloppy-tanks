@@ -200,10 +200,10 @@ mod adapter {
             let image =
                 web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(&pixels, size, size)
                     .map_err(|error| format!("{key}: {error:?}"))?;
-            let Some(key) = self.take_supplied(key) else {
+            if self.take_supplied(key).is_none() {
                 return Ok(false);
-            };
-            renderer.set_generated_texture(key, image);
+            }
+            renderer.set_quarry_soil(image);
             Ok(true)
         }
 
@@ -218,10 +218,10 @@ mod adapter {
         ) -> Result<bool, String> {
             let size = QUARRY_SOIL_SIZE as u32;
             let image = image_data(size, size, rgba).map_err(|error| format!("{key}: {error}"))?;
-            let Some(key) = self.take_supplied(key) else {
+            if self.take_supplied(key).is_none() {
                 return Ok(false);
-            };
-            renderer.set_generated_texture(key, image);
+            }
+            renderer.set_quarry_soil(image);
             Ok(true)
         }
 
@@ -232,7 +232,7 @@ mod adapter {
             {
                 let size = QUARRY_SOIL_SIZE as u32;
                 match image_data(size, size, pixels) {
-                    Ok(image) => renderer.set_generated_texture(QUARRY_SOIL_TEXTURE, image),
+                    Ok(image) => renderer.set_quarry_soil(image),
                     Err(error) => report(format!("{QUARRY_SOIL_TEXTURE}: {error:?}")),
                 }
                 self.soil = None;

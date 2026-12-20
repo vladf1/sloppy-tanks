@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, rc::Rc};
 
+use sloppy_core::models::effects_scenery::QUARRY_SOIL_TEXTURE;
 use sloppy_core::scene::{TextureRef, TextureSource, Wrap};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -53,6 +54,7 @@ pub struct SamplerKey {
     pub mipmaps: bool,
 }
 
+#[derive(Default)]
 struct TextureEntry {
     texture: Option<Texture>,
     bytes: u64,
@@ -188,6 +190,17 @@ struct LoadedQueue(
 );
 
 impl LoadedQueue {
+    /// A bake used by exactly one texture key. Its GPU entry survives round
+    /// resets, so only the queued upload needs to own the source pixels.
+    fn queue_soil(&self, entries: &mut HashMap<TextureKey, TextureEntry>, image: ImageData) {
+        let key = TextureKey::of(&TextureRef::generated(QUARRY_SOIL_TEXTURE));
+        entries.entry(key.clone()).or_default().loading = true;
+        self.push(Loaded {
+            key,
+            result: Ok(Pixels::Image(image)),
+        });
+    }
+
     fn push(&self, loaded: Loaded) {
         #[cfg(target_arch = "wasm32")]
         self.0.borrow_mut().push(loaded);
@@ -524,6 +537,11 @@ impl TextureStore {
         }
     }
 
+    /// Gameplay's 16 MiB soil bake needs no CPU cache for later variants.
+    pub fn set_quarry_soil(&mut self, image: ImageData) {
+        self.loaded.queue_soil(&mut self.entries, image);
+    }
+
     /// Provide (or replace) runtime-generated pixels, rows top to bottom like a
     /// canvas. Every variant of the key re-uploads on the next frame.
     pub fn set_generated(&mut self, name: &'static str, image: ImageData) {
@@ -721,6 +739,57 @@ fn js_message(message: &str) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_pending_upload_owns_the_soil_pixels() {
+        let key = TextureKey::of(&TextureRef::generated(QUARRY_SOIL_TEXTURE));
+        let mut entries = HashMap::new();
+        let loaded = LoadedQueue::default();
+        // First supply before a material request, then replace an existing entry.
+        for _ in 0..2 {
+            let image = image_data(1, 1, vec![10, 20, 30, 255]).unwrap();
+            let pixels = Arc::downgrade(&image.pixels);
+            loaded.queue_soil(&mut entries, image);
+            let batch = loaded.take();
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].key, key);
+            assert_eq!(pixels.strong_count(), 1);
+            assert!(entries[&key].loading);
+            drop(batch);
+            assert_eq!(pixels.strong_count(), 0);
+            // Taking the queue does not signal readiness. A deferred bitmap
+            // conversion can still be waiting to return the same key.
+            assert!(entries[&key].loading);
+            entries.get_mut(&key).unwrap().loading = false;
+        }
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn all_quarry_soil_uses_share_one_gpu_texture() {
+        use sloppy_core::models::{MapTheme, build_scenery};
+
+        let scenery = build_scenery(MapTheme::Quarry);
+        let expected = TextureKey::of(&TextureRef::generated(QUARRY_SOIL_TEXTURE));
+        let mut uses = 0;
+        scenery
+            .root()
+            .traverse(glam::DMat4::IDENTITY, &mut |node, _| {
+                let Some(drawable) = &node.drawable else {
+                    return;
+                };
+                for texture in super::super::resources::texture_slots(&drawable.material)
+                    .into_iter()
+                    .flatten()
+                {
+                    if texture.source == expected.source {
+                        assert_eq!(TextureKey::of(texture), expected);
+                        uses += 1;
+                    }
+                }
+            });
+        assert!(uses > 0);
+    }
 
     #[test]
     fn a_native_image_shares_the_supplied_pixel_buffer() {

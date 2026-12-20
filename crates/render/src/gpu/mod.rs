@@ -1473,6 +1473,11 @@ impl Renderer {
         self.textures.set_generated(name, image);
     }
 
+    /// Upload the gameplay soil without retaining a copy for other texture formats.
+    pub(crate) fn set_quarry_soil(&mut self, image: ImageData) {
+        self.textures.set_quarry_soil(image);
+    }
+
     /// Fetch the texture files of `paths` not yet loaded ahead of the models that will
     /// ask for them ([`TextureStore::prefetch`]).
     pub fn prefetch_textures(&mut self, paths: &[&'static str]) {
