@@ -73,6 +73,7 @@ local function newLaunch(arena: Instance?)
 		failed = 0,
 		downloaded = {} :: { [string]: boolean },
 		downloads = 0,
+		lastDownload = -math.huge,
 	}
 end
 
@@ -133,6 +134,7 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 					elseif run.active and not run.downloaded[id] then
 						run.downloaded[id] = true
 						run.downloads += 1
+						run.lastDownload = os.clock()
 					end
 				end)
 			end)
@@ -237,6 +239,44 @@ function OpeningAssets.ready(): boolean
 	return not launch.active
 end
 
+-- Invisible fragments already start their own fetches. Track only the
+-- spawn houses and only after the count has replicated. Never preload
+-- hidden meshes as images or include the whole map's distant rubble.
+local function trackSpawnPieces(run: Launch): boolean
+	local arena = run.arena
+	local expected = arena and arena:GetAttribute("SpawnPieces")
+	if not arena or not expected or expected == 0 then
+		return true
+	end
+	local match = storage:FindFirstChild("Match")
+	if match and match:GetAttribute("Phase") == "playing" then
+		return true
+	end
+	if expected < 0 then
+		return false
+	end
+	local covers = arena:FindFirstChild("Cover")
+	if not covers then
+		return false
+	end
+	local count = 0
+	for _, cover in covers:GetChildren() do
+		local pieces = cover:FindFirstChild("Bodies")
+		if pieces and pieces:GetAttribute("NearSpawn") then
+			for _, part in pieces:GetChildren() do
+				if part:IsA("MeshPart") then
+					count += 1
+					local id = part.MeshContent.Uri
+					if id then
+						run.requested[id] = "mesh"
+					end
+				end
+			end
+		end
+	end
+	return count >= expected
+end
+
 -- Warm the arena while the player browses. Solo and untimed Team
 -- selections can request a fresh wait when the arena changes.
 local function prepare(run: Launch)
@@ -325,15 +365,38 @@ local function prepare(run: Launch)
 		local drawStarted: number? = nil
 		local steadySince: number? = nil
 		local sawTextureFetch = false
-		while run.active and os.clock() - began < OPENING_LIMIT do
+		local spawnTracked = false
+		local nextSpawnCheck = 0
+		local meshLimit = DRAW_FETCH_LIMIT
+		-- A throttled cold join resumed at 54 s, then the armor and field
+		-- finished at 61–63 s. Give real new downloads their draw window
+		-- across the cutoff, never extending a silent or duplicate retry.
+		local deadline = began + OPENING_LIMIT
+		while run.active do
+			local now = os.clock()
+			if
+				now >= deadline
+				and now >= math.min(deadline, run.lastDownload) + TEXTURE_FETCH_LIMIT
+			then
+				break
+			end
 			if run.justStaged then
 				-- Give the last replicated parts a chance to draw.
 				run.justStaged = false
 			elseif run.pending == 0 then
-				local now = os.clock()
 				drawStarted = drawStarted or now
 				local elapsed = now - drawStarted
-				local meshLoading, textureLoading = false, false
+				if not spawnTracked and now >= nextSpawnCheck then
+					spawnTracked = trackSpawnPieces(run)
+					-- A late server upload can consume almost the entire draw
+					-- window before the client sees its first fragment. Allow
+					-- those meshes one fetch window from arrival, at most once.
+					if spawnTracked and nextSpawnCheck > 0 then
+						meshLimit = math.min(elapsed, DRAW_FETCH_LIMIT) + DRAW_FETCH_LIMIT
+					end
+					nextSpawnCheck = now + REPLICATION_RETRY
+				end
+				local meshLoading, textureLoading = not spawnTracked, false
 				for id, kind in run.requested do
 					local loading = ContentProvider:GetAssetFetchStatus(id)
 						== Enum.AssetFetchStatus.Loading
@@ -362,7 +425,7 @@ local function prepare(run: Launch)
 				if waiting and elapsed >= DRAW_FETCH_LIMIT then
 					run.finishingTextures = true
 				end
-				if elapsed >= (if waiting then TEXTURE_FETCH_LIMIT else DRAW_FETCH_LIMIT) then
+				if elapsed >= (if waiting then TEXTURE_FETCH_LIMIT else meshLimit) then
 					if meshLoading or textureLoading then
 						warn("OpeningAssets: renderer still fetching at handoff")
 					end
@@ -449,17 +512,21 @@ function OpeningAssets.waitForField(view, cancelled: () -> boolean, arena: Insta
 			if run.finishingTextures then
 				if not finishing then
 					finishing = true
-					view.say("Preparing the battlefield", "FINISHING TEXTURES")
+					view.say("Preparing the battlefield", "FINISHING TEXTURES", true)
 				end
 			elseif shown ~= run.downloads then
 				shown = run.downloads
-				view.say("Preparing the battlefield", `MODELS AND TEXTURES    /    {shown} READY`)
+				view.say(
+					"Preparing the battlefield",
+					`MODELS AND TEXTURES    /    {shown} READY`,
+					true
+				)
 			end
 			view.advance(
 				if run.complete then 0.65 + 0.3 * run.loaded / math.max(1, run.queued) else 0.6
 			)
 		else
-			view.say("Preparing the battlefield", "BUILDING ARENA")
+			view.say("Preparing the battlefield", "BUILDING ARENA", true)
 			view.advance(0.5)
 		end
 		task.wait()

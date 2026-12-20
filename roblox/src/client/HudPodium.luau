@@ -327,7 +327,8 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 			false,
 			mine.postPoints,
 			phone,
-			mine.ace
+			mine.ace,
+			mine.firstKO
 		)
 	end
 	UI.text(

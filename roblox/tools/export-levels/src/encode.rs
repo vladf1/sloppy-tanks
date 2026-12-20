@@ -356,6 +356,28 @@ pub struct Output {
     pub bytes: PathBuf,
 }
 
+/// A translated house body keeps the same quantization grid spacing, vertices,
+/// corner attributes, indices and material. Only the three f32s of its origin may
+/// differ. Match the exported box dimensions too, since Roblox sizes the part by them.
+#[derive(PartialEq, Eq, Hash)]
+struct BodyShape<'a> {
+    image: u16,
+    dimensions: [u64; 3],
+    counts: &'a [u8],
+    grid_and_mesh: &'a [u8],
+}
+
+impl<'a> BodyShape<'a> {
+    fn new(bytes: &'a [u8], image: u16, dimensions: [f64; 3]) -> Self {
+        Self {
+            image,
+            dimensions: dimensions.map(f64::to_bits),
+            counts: &bytes[..20],
+            grid_and_mesh: &bytes[32..],
+        }
+    }
+}
+
 /// One generated mesh group: a module `<name>.luau` that holds the models and each
 /// chunk's place in the group's bytes, and `<name>.rbxm`, a Folder of pages holding
 /// those bytes, which the place keeps as ServerStorage.MeshBytes.<name>.
@@ -370,6 +392,8 @@ pub struct Group {
     seen: std::collections::HashMap<(Vec<u8>, u16), usize>,
     /// Chunks that hold data rather than a mesh (clones' placements), by id.
     data: std::collections::BTreeSet<usize>,
+    /// Single-chunk house bodies eligible to clone an earlier uploaded part.
+    pub single_bodies: std::collections::BTreeSet<usize>,
     /// The `models` table's Luau.
     pub models: String,
     /// The `instances` table's Luau (`instancing::write`), if the group places clones.
@@ -397,6 +421,7 @@ impl Group {
             chunks: Vec::new(),
             seen: std::collections::HashMap::new(),
             data: std::collections::BTreeSet::new(),
+            single_bodies: std::collections::BTreeSet::new(),
             models: String::new(),
             instances: None,
             labels: None,
@@ -456,6 +481,7 @@ impl Group {
             self.what
         );
         let mut gltf_chunks = Vec::new();
+        let mut templates = std::collections::HashMap::new();
         for (id, &(at, size, image)) in self.chunks.iter().enumerate() {
             write!(module, "\t\t{{ {at}, {size}").unwrap();
             if self.data.contains(&(id + 1)) {
@@ -468,7 +494,8 @@ impl Group {
             } else if image != 0 && image != crate::native::SEE_THROUGH {
                 write!(module, ", image = {image}").unwrap();
             }
-            let chunk = decode(&self.bytes[at..at + size], id + 1);
+            let bytes = &self.bytes[at..at + size];
+            let chunk = decode(bytes, id + 1);
             if chunk.see_through {
                 module.push_str(", seeThrough = true");
             }
@@ -486,15 +513,27 @@ impl Group {
                 if v == 0.0 { 0.0 } else { v }
             };
             let (center, extent) = ((low + high) / 2.0, high - low);
+            let dimensions = extent.to_array().map(round);
+            if matches!(name, "Bodies_Village" | "Bodies_Neighborhood")
+                && self.single_bodies.contains(&(id + 1))
+            {
+                // Keep the original bytes and GLB node for fallback. Every template
+                // points directly to the first occurrence, never to another alias.
+                let shape = BodyShape::new(bytes, image, dimensions);
+                let first = *templates.entry(shape).or_insert(id + 1);
+                if first != id + 1 {
+                    write!(module, ", template = {first}").unwrap();
+                }
+            }
             write!(
                 module,
                 ", box = {{ {}, {}, {}, {}, {}, {} }}",
                 round(center.x),
                 round(center.y),
                 round(center.z),
-                round(extent.x),
-                round(extent.y),
-                round(extent.z)
+                dimensions[0],
+                dimensions[1],
+                dimensions[2]
             )
             .unwrap();
             module.push_str(" },\n");
@@ -711,4 +750,39 @@ fn uploaded_images(uploads: Option<&Path>) -> std::collections::HashMap<String, 
         .filter(|(_, entry)| entry["imageId"].is_string())
         .filter_map(|(name, entry)| Some((name.clone(), entry["hash"].as_str()?.to_string())))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_shape_ignores_only_translation() {
+        let mut mesh = Baked {
+            positions: vec![DVec3::ZERO, DVec3::X, DVec3::Y],
+            normals: vec![DVec3::Z; 3],
+            colors: vec![DVec3::ONE; 3],
+            indices: vec![0, 1, 2],
+            ..Baked::default()
+        };
+        let bytes = encode(&mesh);
+        let size = [1.0, 1.0, 0.0];
+        let shape = BodyShape::new(&bytes, 0, size);
+        for p in &mut mesh.positions {
+            *p += DVec3::new(3.0, -2.0, 1.0);
+        }
+        let shifted = encode(&mesh);
+        assert_ne!(shifted, bytes);
+        assert!(shape == BodyShape::new(&shifted, 0, size));
+        assert!(shape != BodyShape::new(&shifted, 1, size));
+        assert!(shape != BodyShape::new(&shifted, 0, [1.0001, 1.0, 0.0]));
+
+        // Even one bit of scale, colour, normal, UV or index data must disqualify it.
+        let mut changed = shifted;
+        for i in (0..20).chain(32..changed.len()) {
+            changed[i] ^= 1;
+            assert!(shape != BodyShape::new(&changed, 0, size), "byte {i}");
+            changed[i] ^= 1;
+        }
+    }
 }

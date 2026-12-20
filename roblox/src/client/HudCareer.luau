@@ -192,10 +192,12 @@ function HudCareer.result(
 	solo: boolean?,
 	postPoints: number?,
 	largeEquip: boolean?,
-	ace: AceHunt.Role?
+	ace: AceHunt.Role?,
+	firstKO: boolean?
 )
 	local small = w < 660
 	local phone = w < 450
+	local koOnly = firstKO and earned == 0
 	local panel = K.rect(root, x, y, w, 100, K.WHITE, 1, 14)
 	panel.Name = "Career"
 	K.hgradient({ { 0, hex(0x274566) }, { 0.6, hex(0x142d50) }, { 1, hex(0x183958) } }).Parent =
@@ -205,7 +207,7 @@ function HudCareer.result(
 	local amountWidth = if phone then 86 elseif small then 116 else 188
 	local amount = UI.text(
 		panel,
-		"+" .. earned,
+		"+" .. (if koOnly then Career.FIRST_KO_BONUS else earned),
 		0,
 		4,
 		amountWidth,
@@ -217,7 +219,7 @@ function HudCareer.result(
 	)
 	UI.text(
 		panel,
-		"CAREER PTS",
+		if koOnly then "FIRST KO" else "CAREER PTS",
 		0,
 		62,
 		amountWidth,
@@ -267,7 +269,7 @@ function HudCareer.result(
 		true,
 		function()
 			local total = postPoints or player:GetAttribute("CareerPoints") or 0
-			local slot, unlocked = Career.resultRewards(total, earned, mastery)
+			local slot, unlocked = Career.resultRewards(total, earned, mastery, firstKO)
 			if Garage.ready() and unlocked and total >= unlocked.cost then
 				equip(unlocked, slot)
 			end
@@ -308,13 +310,12 @@ function HudCareer.result(
 			return
 		end
 		local points = postPoints or player:GetAttribute("CareerPoints") or 0
-		local before = math.max(0, points - earned)
+		local slot, target, bonus, before = Career.resultRewards(points, earned, mastery, firstKO)
 		-- Player attributes and results can arrive in either order. Only the
 		-- snapshot from a loaded profile identifies this round's new rewards.
-		if postPoints and earned > 0 then
+		if postPoints and points > before then
 			Garage.noteRewards(before, points, mastery)
 		end
-		local slot, target, bonus = Career.resultRewards(points, earned, mastery)
 		local unlocked = target and points >= target.cost
 		local selected = slot and target and player:GetAttribute(Career.fields[slot]) == target.id
 		button.Visible = unlocked == true

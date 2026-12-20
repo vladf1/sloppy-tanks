@@ -682,6 +682,59 @@ local function meshGroups(): { string }
 	return names
 end
 
+test(
+	"translated house chunks share an uploaded mesh but fall separately at their own centers",
+	function()
+		local function loadAsset()
+			local model = roblox.Instance.new("Model")
+			for i = 1, 2 do
+				local part = roblox.Instance.new("MeshPart")
+				part.Name = "c" .. i
+				part:SetAttribute("Source", i)
+				part.Parent = model
+			end
+			return model
+		end
+		local env = table.clone(GLOBALS)
+		env.game = {
+			GetService = function()
+				return { LoadAsset = loadAsset }
+			end,
+		}
+		env.script = {
+			Parent = {
+				Config = { M = 3 },
+				NativeMaterials = shared("NativeMaterials"),
+				ImageAssets = {},
+				ModelAssets = { Bodies_Village = { id = 42, hash = "current" } },
+			},
+		}
+		env.require = function(module)
+			return module
+		end
+		local mesh =
+			luau.load(fs.readFile(`{ROOT}/src/shared/MeshData.luau`), { environment = env })()
+		local group = {
+			script = { Name = "Bodies_Village" },
+			hash = "current",
+			chunks = {
+				{ box = { 1, 2, 3, 1, 2, 1 }, material = "WoodPlanks" },
+				{ box = { -4, 5, 6, 1, 2, 1 }, material = "WoodPlanks", template = 1 },
+			},
+		}
+		mesh.prepare(group)
+		local first, a = mesh.part(group, 1)
+		local second, b = mesh.part(group, 2)
+		assert(first ~= second and first:GetAttribute("Source") == second:GetAttribute("Source"))
+		assert(a == roblox.Vector3.new(3, 6, 9) and b == roblox.Vector3.new(-12, 15, 18))
+		assert(first.Size == second.Size and first.Material == second.Material)
+		first:Destroy()
+		assert(second.Size == roblox.Vector3.new(3, 6, 3))
+		local early, center = mesh.part(table.clone(group), 2)
+		assert(early and center == b, "an early first hit lost the original mesh")
+	end
+)
+
 test("every exported mesh chunk decodes to the size its header gives", function()
 	local MeshData = shared("MeshData")
 	local names = meshGroups()

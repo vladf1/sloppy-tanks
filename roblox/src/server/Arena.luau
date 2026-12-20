@@ -871,6 +871,12 @@ end
 -- A two-second shell flight is a priority radius, measured center to center.
 local OPENING_RADIUS = 2 * Config.Weapons.Standard.speed / M
 local CORNER_DELAY = 7
+-- The nearest homes to the opening team seats and Solo lane.
+local SPAWN_HOUSES = 4
+-- Release a whole house at a time without flooding the visible scene's
+-- client download queue. In Studio a burst put over 1,700 requests in flight.
+local FIELD_START = 0.82
+local FIELD_SPACING = 0.34
 
 local function orderHouses(houses: { CoverState }, scale: number): number
 	local blue, red = Layout.spawns(1, scale), Layout.spawns(2, scale)
@@ -894,15 +900,17 @@ local function orderHouses(houses: { CoverState }, scale: number): number
 	return near
 end
 
--- One complete house per frame after the shared upload. Deployment releases
--- the last two immediately. A hit always bypasses this background queue.
+-- Prepare spawn houses on consecutive frames. A timed ballot or deployment
+-- releases the remaining queue. A first hit can always jump ahead.
 local function prepareHouses(
 	folder: Folder,
 	mapId: string,
 	covers: { CoverState },
-	inHangar: (() -> boolean)?
+	untimedOpening: (() -> boolean)?
 )
 	task.spawn(function()
+		-- A slow upload uses the same budget as the background clones.
+		local started = os.clock()
 		HouseCollapse.prepareBodies(mapId)
 		if Arena.folder ~= folder or not folder.Parent then
 			return
@@ -913,16 +921,23 @@ local function prepareHouses(
 				table.insert(houses, cover)
 			end
 		end
-		local near = if inHangar and mapId == "Village"
-			then orderHouses(houses, Arena.map.scale)
-			else #houses
-		local deadline = os.clock() + CORNER_DELAY
+		local village = untimedOpening ~= nil and mapId == "Village"
+		local near = if village then orderHouses(houses, Arena.map.scale) else #houses
+		local spawnCount = 0
+		local firstBatch = if village then math.min(SPAWN_HOUSES, near) else 0
+		if village and firstBatch == 0 then
+			folder:SetAttribute("SpawnPieces", 0)
+		end
 		for i, cover in houses do
-			if i == near + 1 and inHangar then
+			if village and untimedOpening and i > firstBatch then
+				local delay = if i > near
+					then CORNER_DELAY
+					else FIELD_START + (i - firstBatch - 1) * FIELD_SPACING
+				local deadline = started + delay
 				while
 					Arena.folder == folder
 					and folder.Parent
-					and inHangar()
+					and untimedOpening()
 					and os.clock() < deadline
 				do
 					task.wait()
@@ -933,7 +948,17 @@ local function prepareHouses(
 			end
 			if cover.alive then
 				task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
+				if i <= firstBatch then
+					local pieces = cover.model:FindFirstChild("Bodies")
+					if pieces then
+						pieces:SetAttribute("NearSpawn", true)
+						spawnCount += #pieces:GetChildren()
+					end
+				end
 				task.wait()
+			end
+			if i == firstBatch and folder.Parent then
+				folder:SetAttribute("SpawnPieces", spawnCount)
 			end
 		end
 	end)
@@ -956,7 +981,11 @@ end
 -- The opening arena can build its physical layout while assets arrive.
 -- Keep it detached until the visuals are ready so clients never receive
 -- the temporary scenery. Later rounds keep their normal streaming path.
-function Arena.build(mapId: string, waitForAssets: (() -> boolean)?, inHangar: (() -> boolean)?)
+function Arena.build(
+	mapId: string,
+	waitForAssets: (() -> boolean)?,
+	untimedOpening: (() -> boolean)?
+)
 	local map = Layout.maps[mapId] or Layout.maps.Village
 	Arena.map = map
 	setupCollisionGroups()
@@ -1012,6 +1041,9 @@ function Arena.build(mapId: string, waitForAssets: (() -> boolean)?, inHangar: (
 			end
 		end
 	end
+	if untimedOpening and map.id == "Village" then
+		folder:SetAttribute("SpawnPieces", -1)
+	end
 	folder.Parent = workspace
 	Arena.folder = folder
 	Arena.coverFolder = coverFolder
@@ -1031,18 +1063,23 @@ function Arena.build(mapId: string, waitForAssets: (() -> boolean)?, inHangar: (
 				end
 			end
 			folder:SetAttribute("Dressed", true)
-			prepareHouses(folder, map.id, Arena.covers, inHangar)
+			prepareHouses(folder, map.id, Arena.covers, untimedOpening)
 			prepareTimber(Arena.covers)
 		end)
 	else
 		folder:SetAttribute("Dressed", true)
-		prepareHouses(folder, map.id, Arena.covers, inHangar)
+		prepareHouses(folder, map.id, Arena.covers, untimedOpening)
 		prepareTimber(Arena.covers)
 	end
 end
 
 -- Builds a map's meshes ahead of its round (the next map in the rotation); yields.
 function Arena.prepare(mapId: string)
+	-- Overlap the shared body upload with cover and scenery. The first
+	-- strike and the background pass join this same in-flight request.
+	if mapId == "Village" then
+		task.defer(HouseCollapse.prepareBodies, mapId)
+	end
 	MapVisuals.prepare(mapId)
 end
 

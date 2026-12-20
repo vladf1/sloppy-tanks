@@ -60,6 +60,8 @@ export type Group = {
 			-- The chunk's bounds in metres (port frame), for the uploaded-model path.
 			-- The chunk's bounds: centre then size (metres).
 			box: { number }?,
+			-- Earlier body mesh with the same local geometry and finish.
+			template: number?,
 			-- Bytes that are no mesh (an image's pixels, a variant's placements).
 			data: boolean?,
 		}
@@ -645,6 +647,13 @@ function fromUpload(group: Group, id: number, parts: { [string]: MeshPart }): (M
 	-- The importer keeps the file's units, metres, as studs.
 	local box = entry.box
 	local center = if box then Vector3.new(box[1], box[2], box[3]) * M else template.Position * M
+	-- Only the template is shared. HouseCollapse clones an independent part
+	-- and places it at this chunk's center. If a hit requests this chunk
+	-- before the earlier one is ready, keep its own upload without waiting.
+	local source = entry.template and built[group][entry.template]
+	if source and source.part and box then
+		return source.part, center
+	end
 	template.Size = if box then Vector3.new(box[4], box[5], box[6]) * M else template.Size * M
 	template.CFrame = CFrame.new(center)
 	dress(group, id, template, entry.seeThrough == true)

@@ -265,6 +265,9 @@ pub fn split_house(
         .chain(stubs.iter().map(|parts| (parts, true)))
     {
         let chunks = store(baker, group, &debris.body(parts));
+        if let [id] = chunks.as_slice() {
+            group.single_bodies.insert(*id);
+        }
         if chunks.is_empty() {
             continue;
         }

@@ -202,7 +202,10 @@ return function(test, shared, root)
 				daily = { ["3"] = { played = 1 } },
 			}
 			career.equip(transfer, "Arctic", "Paint")
-			career.award(transfer, 5, "Team", { kills = 2 }, 3)
+			assert(not career.knockout(transfer))
+			local _, _, _, pendingPoints, pendingKO =
+				career.award(transfer, 5, "Team", { kills = 2 }, 3)
+			assert(not pendingPoints and not pendingKO, "unconfirmed bonus during transfer")
 			runDelayed()
 			assert(transfer.CareerPoints == 105 and transfer.FirstKO)
 			assert(transfer.CareerFinish == "Mint" and transfer.CareerPaint == "Arctic")
@@ -289,6 +292,44 @@ return function(test, shared, root)
 					and data.gear.Flag.id == "Ember"
 			)
 			assert(data.points == points)
+			-- On a Staying Power day, two minutes without a KO earns 20.
+			-- The first KO on replay unlocks Solar even if the run is too short
+			-- for round points, records or daily goals.
+			local rules = shared("Career")
+			local mode = rules.soloMode("Village", "Normal")
+			data = {}
+			local rookie = player()
+			added(rookie)
+			local play = rules.reward(true, false, 0, 121, false)
+			career.award(rookie, play, mode, { longestLife = 121, kills = 0 }, 1)
+			runDelayed()
+			assert(rookie.CareerPoints == 20 and career.knockout(rookie))
+			runDelayed()
+			local short = rules.reward(true, false, 0, 30, false)
+			local priorRun, extra, mastery, total, firstKO =
+				career.award(rookie, short, mode, { longestLife = 30, kills = 1 }, 1)
+			assert(not priorRun and extra == 0 and not mastery and short == 0)
+			assert(firstKO and total == 25, "short replay lost the first-KO unlock")
+			assert(data.points == 25 and data.bests[mode].kills == 0 and #pending == 0)
+			assert(not select(5, career.award(rookie, 0, mode, nil, 1)), "repeated the unlock")
+			removing(rookie)
+			local returning = player()
+			added(returning)
+			assert(returning.FirstKO and not career.knockout(returning))
+			assert(not select(5, career.award(returning, 0, mode, nil, 1)), "rejoined with a bonus")
+			removing(returning)
+
+			data = { points = 45, daily = { ["1"] = { played = 1 } } }
+			local teammate = player()
+			added(teammate)
+			assert(career.knockout(teammate))
+			local _, dailyPay, _, after, scored =
+				career.award(teammate, 25, "Team", { kills = 1 }, 1)
+			assert(scored and after == 75 and dailyPay == 0, "lost one of two milestones")
+			removing(teammate)
+			runDelayed()
+			assert(data.points == 75)
+
 			-- Delay both responses. A round can end while a profile loads, then
 			-- another award can arrive before that round's write returns.
 			local slow = player()
@@ -323,6 +364,29 @@ return function(test, shared, root)
 			assert(slow.CareerStatus == "Saved" and slow.CareerPoints == 145)
 			assert(slow.Daily1 == 1 and slow.Daily2 == 2 and slow.Daily3 == 90)
 			removing(slow)
+			store.UpdateAsync = write
+			for _, known in { true, false } do
+				data = { points = if known then 25 else 20, firstKO = known }
+				local late = player()
+				local load = coroutine.wrap(added)
+				assert(load(late) == "reading" and not career.knockout(late))
+				load()
+				local _, _, _, post, fresh = career.award(late, 0, mode, nil, 1)
+				assert(late.CareerPoints == 25 and (fresh == true) == not known)
+				assert(post == (if known then nil else 25), "misattributed a late first KO")
+				removing(late)
+				runDelayed()
+			end
+			data = { points = 20 }
+			local loading = player()
+			local load = coroutine.wrap(added)
+			assert(load(loading) == "reading" and not career.knockout(loading))
+			local _, _, _, unknown, announced = career.award(loading, 0, mode, nil, 1)
+			assert(not unknown and not announced, "announced an unverified first KO")
+			load()
+			assert(loading.CareerPoints == 25)
+			assert(not select(5, career.award(loading, 0, mode, nil, 1)), "stale replay bonus")
+			removing(loading)
 		end
 	)
 end

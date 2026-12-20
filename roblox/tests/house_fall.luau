@@ -265,9 +265,21 @@ return function(test, shared, root)
 			return arena.covers[i].model:FindFirstChild("Bodies") ~= nil
 		end
 		assert(prepared(7) and not prepared(10))
+		assert(arena.folder:GetAttribute("SpawnPieces") == -1)
+		step()
+		assert(prepared(10), "a warm visit waited for the next spawn house")
+		hangar.time = 0.4
+		for _ = 1, 5 do
+			step()
+		end
+		assert(prepared(8) and prepared(9) and not prepared(3))
+		hangar.time = 4
 		for _ = 1, #hangar.ids do
 			step()
 		end
+		assert(arena.folder:GetAttribute("SpawnPieces") == 12)
+		assert(arena.covers[7].model.Bodies:GetAttribute("NearSpawn"))
+		assert(not arena.covers[3].model.Bodies:GetAttribute("NearSpawn"))
 		for i, id in hangar.ids do
 			assert(prepared(i) == (i > 2), `unexpected opening state for house {id}`)
 		end
@@ -289,6 +301,16 @@ return function(test, shared, root)
 		for _, cover in arena.covers do
 			assert(cover.model:FindFirstChild("Bodies"))
 		end
+	end)
+	test("a slow shared upload consumes the outer houses' delay", function()
+		local hangar = { time = 0, ids = { 12, 53 } }
+		local arena, _, step, finish =
+			opening("Village", table.create(2, houses[1]), true, nil, hangar)
+		hangar.time = 10
+		finish()
+		assert(arena.covers[1].model:FindFirstChild("Bodies"))
+		step()
+		assert(arena.covers[2].model:FindFirstChild("Bodies"))
 	end)
 	test("a hit before or after the upload bypasses the hidden house queue", function()
 		local arena, collapse, step, finish = opening("Village", houses, true)

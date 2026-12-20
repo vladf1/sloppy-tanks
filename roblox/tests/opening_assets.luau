@@ -6,7 +6,7 @@ local luau = require("@lune/luau")
 local Clock = require("../src/first/LoadingClock")
 
 return function(test, root)
-	local function launch(network, replay, treeReady, live, armorReady)
+	local function launch(network, replay, treeReady, live, armorReady, houseReady)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
 		local previewSignalled = false
@@ -44,6 +44,28 @@ return function(test, root)
 		local field = { part("wall"), part("wall"), part("debris", nil, true) }
 		local attributes = { SceneryVersion = 1, Dressed = true }
 		local arena = container("Arena", field, attributes)
+		if houseReady then
+			attributes.SpawnPieces = -1
+			local function home(near, name)
+				local bodies = container("Bodies", { part(name, nil, true) }, { NearSpawn = near })
+				return {
+					FindFirstChild = function()
+						return bodies
+					end,
+				}
+			end
+			local homes = { home(true, "roof"), home(false, "distant") }
+			local covers = container("Cover", homes, {})
+			arena.FindFirstChild = function()
+				return covers
+			end
+			arena.replicate = function()
+				attributes.SpawnPieces = 2
+			end
+			arena.complete = function()
+				table.insert(homes, home(true, "wallpiece"))
+			end
+		end
 		local pieces = { part("hull", if armorReady then "armor" else nil) }
 		local heavy = container("Heavy1", pieces, { PreviewDescendants = 2 })
 		local store = {
@@ -83,8 +105,11 @@ return function(test, root)
 					fetches[name] = (fetches[name] or 0) + 1
 					if name == "ground" and network then
 						download = coroutine.running()
-						for i = 1, 30 do
-							if network == "slow" then
+						for i = 1, (if network == "resuming" then 60 elseif network == "trickle" then 90 else 30) do
+							if
+								network == "slow"
+								or ((network == "resuming" or network == "trickle") and i >= 52)
+							then
 								callback("tile" .. i, "ok")
 							end
 							coroutine.yield()
@@ -102,6 +127,10 @@ return function(test, root)
 				if id == "armor" and frame ~= 10 and frame < armorReady then
 					return "loading"
 				end
+				if id == "wallpiece" and frame < houseReady then
+					return "loading"
+				end
+				assert(id ~= "distant", "waited for distant debris")
 				if id == "wall" then
 					wallChecks += 1
 				end
@@ -291,6 +320,12 @@ return function(test, root)
 		end)
 		for i = 1, 126 do
 			frame = i
+			if houseReady and i == 11 then
+				arena.replicate()
+			end
+			if houseReady and i == 13 then
+				arena.complete()
+			end
 			if i == 2 then
 				-- Dressed and WorldReady arrived before the visible count.
 				attributes.OpeningMeshes = 3
@@ -301,7 +336,7 @@ return function(test, root)
 				assert(not assets.previewReady(heavy) and not fetches.hull)
 				table.insert(pieces, part("turret"))
 			end
-			if download and network == "slow" and coroutine.status(download) == "suspended" then
+			if download and network ~= "stuck" and coroutine.status(download) == "suspended" then
 				assert(coroutine.resume(download))
 			end
 			assert(coroutine.resume(worker))
@@ -327,8 +362,10 @@ return function(test, root)
 		assert(previewSignalled, "missing preview notification")
 		if
 			network ~= "stuck"
+			and network ~= "trickle"
 			and (not treeReady or treeReady <= frame)
 			and (not armorReady or armorReady <= frame)
+			and (not houseReady or houseReady <= frame)
 		then
 			checkPuff()
 		else
@@ -383,6 +420,16 @@ return function(test, root)
 		return frame, stalled
 	end
 
+	test("wait for late spawn houses and their first hit meshes only on a fresh field", function()
+		assert(launch(nil, false, nil, nil, nil, 18) == 18)
+		assert(
+			launch(nil, false, nil, nil, nil, 29) == 29,
+			"lost the draw window to server replication"
+		)
+		local timeout = launch(nil, false, nil, nil, nil, 55)
+		assert(timeout >= 33 and timeout <= 35, "stalled rubble held the player: " .. timeout)
+		assert(launch(nil, false, 11, "stale", nil, 55) == 11)
+	end)
 	test("joining a live battle waits for scenery and assets despite destroyed cover", function()
 		assert(launch(nil, false, 11, "stale") == 11)
 		assert(launch(nil, false, 11, "absent") == 11)
@@ -417,6 +464,11 @@ return function(test, root)
 	test("a slow batch with ongoing downloads keeps the recovery clock alive", function()
 		local frame, stalled = launch("slow")
 		assert(frame == 33 and not stalled)
+	end)
+	test("a late recovery finishes the actual armor draw without unbounded retries", function()
+		local frame, stalled = launch("resuming", false, nil, nil, 66)
+		assert(frame == 67 and stalled, "went live before the recovered tank texture at " .. frame)
+		assert(launch("trickle") == 72, "continuing callbacks must not hold launch forever")
 	end)
 	test("a stuck download exposes recovery and cannot block Play forever", function()
 		local frame, stalled = launch("stuck")

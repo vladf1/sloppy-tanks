@@ -145,6 +145,11 @@ function Match.awaitingDeployment(): boolean
 	return not deployed
 end
 
+-- The outer team lanes can fill as soon as a second voter arrives.
+function Match.untimedOpening(): boolean
+	return ballot ~= nil and ballot.opening and ballot.deadline == nil
+end
+
 local function forcedLevel(): string?
 	local forced = workspace:GetAttribute("Level")
 	if type(forced) == "string" and Layout.maps[forced] then
@@ -589,9 +594,10 @@ local function awardCareer(rows, winner, endedEarly)
 			local stats = if table.find(Layout.order, currentId)
 				then BattleReport.statsOf(row, if solo then Config.Solo.time - timeLeft else nil)
 				else nil
-			local previous, bonus, mastery, postPoints =
+			local previous, bonus, mastery, postPoints, firstKO =
 				CareerStore.award(tank.player, earned, mode, stats, day)
 			row.mastery = mastery
+			row.firstKO = firstKO
 			if postPoints then
 				row.postPoints = postPoints
 				local stars = Career.serviceProgress(postPoints)

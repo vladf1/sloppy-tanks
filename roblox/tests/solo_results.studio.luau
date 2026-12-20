@@ -3,12 +3,19 @@ local player = game.Players.LocalPlayer
 local scripts = player.PlayerScripts.SloppyTanks
 local controls = require(scripts.Controls)
 local reports = require(scripts.HudReport)
+local garage = require(scripts.HudGarage)
 local host = Instance.new("Frame")
 host.Parent = player.PlayerGui.SloppyTanksHud
 local report = reports.build(host)
 local original = controls.phone
+local originalNote = garage.noteRewards
 local originalPoints = player:GetAttribute("CareerPoints")
 local ok, reason = pcall(function()
+	-- Keep these simulated rewards out of the visit's discovery badges.
+	local startPoints, endPoints
+	garage.noteRewards = function(before, points)
+		startPoints, endPoints = before, points
+	end
 	controls.phone = function()
 		return true
 	end
@@ -68,6 +75,14 @@ local ok, reason = pcall(function()
 				early = true,
 			},
 			{ outcome = "TANK DESTROYED", elapsed = 18.3, time = "0:18", earned = 0, points = 405 },
+			{
+				outcome = "TANK DESTROYED",
+				elapsed = 30,
+				time = "0:30",
+				earned = 0,
+				points = 25,
+				firstKO = true,
+			},
 		}
 	do
 		player:SetAttribute("CareerPoints", scenario.points)
@@ -93,6 +108,8 @@ local ok, reason = pcall(function()
 					earned = scenario.earned,
 					daily = scenario.daily,
 					mastery = scenario.mastery,
+					firstKO = scenario.firstKO,
+					postPoints = if scenario.firstKO then scenario.points else nil,
 					reason = if scenario.early
 						then "RUN ENDED EARLY"
 						elseif scenario.earned == 0 then "SURVIVE 60s TO EARN"
@@ -102,7 +119,19 @@ local ok, reason = pcall(function()
 		})
 		local frame = report.frame
 		local holder = frame:FindFirstChild("Outcome", true).Parent
-		if scenario.mastery then
+		if scenario.firstKO then
+			local result = frame:FindFirstChild("Career", true)
+			assert(startPoints == 20 and endPoints == 25, "missed the first-KO reward")
+			assert(result.EQUIP.Visible and result.TrailReveal.Visible)
+			assert(result.Breakdown.Text == "SURVIVE 60s TO EARN")
+			local shown = {}
+			for _, node in result:GetChildren() do
+				if node:IsA("TextLabel") and node.Visible then
+					shown[node.Text] = true
+				end
+			end
+			assert(shown["+5"] and shown["FIRST KO"] and shown["SOLAR FLARE UNLOCKED!"])
+		elseif scenario.mastery then
 			local result = frame:FindFirstChild("Career", true)
 			assert(result.EQUIP.Visible and result.TrailReveal.Visible)
 			if scenario.points == 50 then
@@ -174,7 +203,11 @@ local ok, reason = pcall(function()
 	end
 end)
 controls.phone = original
-player:SetAttribute("CareerPoints", originalPoints)
+-- The last report still watches CareerPoints while hidden. Let its deferred
+-- Destroying handler disconnect before restoring the live reward callback.
 host:Destroy()
+task.wait()
+garage.noteRewards = originalNote
+player:SetAttribute("CareerPoints", originalPoints)
 assert(ok, tostring(reason))
 return "Solo results fit four phone sizes for losses, wins, early ends and personal bests"

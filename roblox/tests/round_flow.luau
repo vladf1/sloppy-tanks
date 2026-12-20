@@ -234,7 +234,9 @@ return function(test, shared, root)
 		)
 		assert(tanks.ofPlayer(a).vehicle == "Heavy")
 		assert(match.phase() == "voting" and match.awaitingDeployment() and built == 0)
+		assert(match.untimedOpening())
 		match.join(b)
+		assert(not match.untimedOpening(), "held back the outer houses during team voting")
 		server.Arena.build(match.mapId())
 		match.finishOpening()
 		assert(match.phase() == "voting" and ballot().deadline, "early Play skipped a second voter")
@@ -315,9 +317,11 @@ return function(test, shared, root)
 		assert(ballot().opening and not ballot().deadline and #ballot().voters == 0)
 		match.join(c)
 		local ready = ballot()
+		assert(match.untimedOpening())
 		local before = built
 		assert(ready.suggested == "Quarry", "use the room’s current arena")
 		match.vote(c, { id = ready.id, map = ready.suggested, view = "Classic", ready = true })
+		assert(not match.untimedOpening())
 		assert(
 			match.phase() == "playing" and attributes.Camera == "Classic" and built == before,
 			"Play rebuilt the arena"

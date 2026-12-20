@@ -2,7 +2,13 @@
 -- equip locally, then rebuild the result and Garage in both orientations.
 local player = game.Players.LocalPlayer
 local scripts = player.PlayerScripts.SloppyTanks
-local garage = require(scripts.HudGarage)
+-- Each run needs a new visit's badges, even after an earlier preview or equip.
+local liveGarage = require(scripts.HudGarage)
+local originalNote = liveGarage.noteRewards
+local copy = scripts.HudGarage:Clone()
+copy.Name = "RewardDiscoveryGarage"
+copy.Parent = scripts
+local garage = require(copy)
 local career = require(scripts.HudCareer)
 local original = player:GetAttributes()
 local holder = Instance.new("Frame")
@@ -29,14 +35,33 @@ end
 local function checkTabs(root, paint, trail, flag)
 	for slot, fresh in { Paint = paint, Trail = trail, Flag = flag } do
 		local tab = root[slot]
-		assert(tab.TextFits and (string.find(tab.Text, "NEW") ~= nil) == fresh, tab.Text)
+		assert(tab.TextFits, "clipped " .. tab.Text)
+		assert(
+			(string.find(tab.Text, "NEW") ~= nil) == fresh,
+			tab.Text .. " expected NEW=" .. tostring(fresh)
+		)
 	end
 end
 
 local function result(width)
 	local report = Instance.new("Frame")
 	report.Parent = holder
-	career.result(report, 0, 0, width, 55, "BATTLE", nil, { "Paint", "Flag" }, false, 60)
+	-- The first KO unlocked Solar at 25 before the round paid another 35.
+	career.result(
+		report,
+		0,
+		0,
+		width,
+		35,
+		"BATTLE",
+		nil,
+		{ "Paint", "Flag" },
+		false,
+		60,
+		nil,
+		nil,
+		true
+	)
 	task.wait()
 	local hint = report.Career.RewardHint
 	assert(
@@ -47,6 +72,7 @@ local function result(width)
 end
 
 local ok, problem = pcall(function()
+	liveGarage.noteRewards = garage.noteRewards
 	holder.Size = UDim2.fromOffset(320, 568)
 	-- An award without a confirmed profile may show live progress, but must
 	-- never mark old items when the stored points and records arrive.
@@ -67,7 +93,7 @@ local ok, problem = pcall(function()
 	task.wait()
 
 	-- Simulate delivery of the result before the updated points.
-	player:SetAttribute("CareerPoints", 5)
+	player:SetAttribute("CareerPoints", 20)
 	local report = result(540)
 	player:SetAttribute("CareerPoints", 60)
 	root, owner = show("Paint", "Stock")
@@ -101,6 +127,9 @@ local ok, problem = pcall(function()
 	checkText(root.Mastery, "Equipped")
 end)
 holder:Destroy()
+task.wait()
+liveGarage.noteRewards = originalNote
+copy:Destroy()
 for _, field in { "CareerPoints", "CareerFinish", "CareerFlag", "BestStreak", "BestKOs" } do
 	player:SetAttribute(field, original[field])
 end

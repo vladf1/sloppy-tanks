@@ -183,6 +183,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	-- Keep the live stage behind recovery so a late reply can restore it
 	-- without counting the error message itself as a change of stage.
 	local errorTitle = label(card, "LOADING ERROR", 24, 20, 350, 25, 23, hex(0xff9875))
+	errorTitle.Name = "RecoveryTitle"
 	local reason = label(card, "", 24, 49, 375, 60, 20, white)
 	reason.Name = "Reason"
 	reason.FontFace = BOLD
@@ -269,10 +270,11 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 
 	local clock = LoadingClock.new(os.clock())
 	local failed = false
-	local function recovery(message: string?, allowRetry: boolean)
+	local function recovery(message: string?, allowRetry: boolean, title: string?)
 		local active = message ~= nil
 		if active then
 			gui.Enabled = true
+			errorTitle.Text = title or "LOADING ERROR"
 			reason.Text = message
 		end
 		reason.Visible = active
@@ -300,6 +302,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		if retrying and gui.Parent then
 			retrying = false
 			retry.Text = "REJOIN"
+			errorTitle.Text = "REJOIN FAILED"
 			reason.Text = "Couldn’t reconnect. Leave and reopen the game in Roblox."
 		end
 	end
@@ -327,13 +330,13 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 			retryFailed()
 		end
 	end)
-	local function say(text: string, info: string?)
+	local function say(text: string, info: string?, fieldWait: boolean?)
 		if failed then
 			return
 		end
 		if text ~= status.Text or (info and info ~= detail.Text) then
 			resume()
-			clock.changed = os.clock()
+			clock.stage(os.clock(), fieldWait)
 			status.Text = text
 			detail.Text = info or "MATCH TRANSFER"
 		end
@@ -359,14 +362,13 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		if gui.Enabled and sweep.Visible then
 			glow.Offset = Vector2.new(0.55 * math.sin(4 * (now - started)), 0)
 		end
-		if clock.stalled(now) then
-			-- A second teleport could race a pending transfer. Its own
-			-- rejection goes back to the hangar through Deployment.
-			if illustrate and clock.progress == 0 then
-				recovery("Transfer delayed. Wait or leave and reopen the game.", false)
-			else
-				recovery("Loading took too long.\nRejoin to try again.", true)
-			end
+		local delay = clock.recovery(now, illustrate ~= nil)
+		if delay == "transfer" then
+			recovery("Transfer delayed. Wait or leave and reopen the game.", false)
+		elseif delay == "field" then
+			recovery("Wait for this battle or\nrejoin a public server.", true, "STILL LOADING")
+		elseif delay == "timeout" then
+			recovery("Loading took too long.\nRejoin to try again.", true)
 		elseif clock.progress == 0 and elapsed ~= previous then
 			percent.Text = if elapsed == 0 then "" else `{elapsed}s`
 			previous = elapsed

@@ -376,9 +376,11 @@ end
 function Career.resultRewards(
 	points: number,
 	earned: number,
-	mastery: { string }?
-): (string?, Finish?, string?)
-	local before = math.max(0, points - earned)
+	mastery: { string }?,
+	firstKO: boolean?
+): (string?, Finish?, string?, number)
+	-- The first-KO bonus is already in the balance, outside the round payout.
+	local before = math.max(0, points - earned - (if firstKO then Career.FIRST_KO_BONUS else 0))
 	local slot, target = Career.nextUnlock(before)
 	-- Quiet veteran rounds still show the star count and its progress.
 	if not target then
@@ -406,7 +408,7 @@ function Career.resultRewards(
 			end
 		end
 	end
-	return slot, target, if #extras > 0 then table.concat(extras, " + ") else nil
+	return slot, target, if #extras > 0 then table.concat(extras, " + ") else nil, before
 end
 
 function Career.reward(
