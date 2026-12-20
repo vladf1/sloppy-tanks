@@ -15,6 +15,7 @@ do
 		"local OpeningAssets = {}",
 		[=[
 local traceStarted = os.clock()
+print("BenchOpeningClock", math.round(traceStarted * 1000))
 local function openingTrace(stage, ...)
 	print("OpeningPhase", math.round((os.clock() - traceStarted) * 1000), stage, ContentProvider.RequestQueueSize, ...)
 end
@@ -80,5 +81,52 @@ end
 				end
 ]=]
 	)
+	-- Older comparisons may have no full damage gate. Log from the existing
+	-- scans when it is present, without checking or requesting extra assets.
+	if source:find("function OpeningAssets.waitForSoloDamage(", 1, true) then
+		after(
+			"local parts: { MeshPart } = table.create(expected)",
+			'openingTrace("damageWatch", expected)\nlocal nextPartTrace = 0'
+		)
+		after(
+			"while #parts < expected and not cancelled() and os.clock() < deadline do",
+			[=[
+			if os.clock() >= nextPartTrace then
+				openingTrace("damageReplicated", #parts, expected)
+				nextPartTrace = os.clock() + 0.5
+			end
+]=]
+		)
+		after(
+			"local pending = table.clone(assets)",
+			'openingTrace("damageParts", #parts)\nlocal nextDamageTrace = 0'
+		)
+		after(
+			"local batch, remaining, checked = {}, 0, 0",
+			"local examples = if os.clock() >= nextDamageTrace then {} else nil"
+		)
+		after(
+			"remaining += 1",
+			[=[
+				if examples and remaining <= 4 then
+					local parent = part.Parent
+					local cover = parent and parent.Parent
+					local owner = not fieldOnly[uri] and cover and cover:GetAttribute("CoverId")
+					examples[remaining] = `{if fieldOnly[uri] then "field" else "body"}:{uri}={status.Name}@{owner or "?"}`
+				end
+]=]
+		)
+		after(
+			"retryActive = false\n\t\t\tend)\n\t\tend",
+			[=[
+		if examples or remaining == 0 then
+			openingTrace("damagePending", remaining, checked, if examples then table.concat(examples, ",") else "")
+			nextDamageTrace = os.clock() + 0.5
+		end
+]=]
+		)
+		after('print("OpeningDamageReady", expected)', 'openingTrace("damageReady", expected)')
+		after("fieldReady = true", 'openingTrace("fieldReady")')
+	end
 	module.Source = source
 end

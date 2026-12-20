@@ -27,8 +27,8 @@ local function installSoloArrival(level)
 		'if game.PlaceId == 0 then error("reserved arrival must not teleport") end\n	local now = os.clock()'
 	)
 	patch(
-		'status:FireClient(player, "preparing", round, plan)',
-		'print("BenchSoloPreparing", round, plan.mapId)\n			status:FireClient(player, "preparing", round, plan)'
+		"preparing[player] = { plan = plan, round = round }",
+		'print("BenchSoloPreparing", round, plan.mapId)\n			preparing[player] = { plan = plan, round = round }'
 	)
 	patch("Match.deploy()", 'print("BenchSoloReady", pending.round)\n			Match.deploy()')
 end

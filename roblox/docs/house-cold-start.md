@@ -1168,6 +1168,20 @@ the same four skins re-entered Loading with the house in frame. Local
 content fixes the tested transition, while the URI import cost still
 outweighs the join saving.
 
+The next house 71 trial built the four skins directly from the exported
+geometry and bind poses, avoiding editable imports from the CDN. Both
+Team arms built the default arena before the Neighborhood vote. First
+control changed from 4.899 to 4.432 seconds in one cold Low pair. The
+four meshes and 30 bone bindings were present at first control, on the
+first visible damage frame and after reparenting into `Ruins`. Three
+control skins were Loading at reparenting and were successful at the
+next sample 132 ms later. The local skins reported actual opaque content
+in all three samples. Footage showed both roof and wall collapses. Collapse
+frame p95 was 17.45 ms before and 17.71 ms after. This validates one
+house on one Studio client. A prior timing pair used different arena
+startup paths and cannot establish startup savings. Both versions remain
+test-only.
+
 #### Gate the first reserved Neighborhood Solo arrival
 
 The scoped prototype combines the five embedded atlases with the passive
@@ -1240,6 +1254,42 @@ shows a separate delay after field readiness, with its exact cause still
 unidentified.
 
 [Prototype and paired results](https://github.com/vladf1/sloppy-tanks/tree/codex/roblox-house82-opening-experiment)
+
+## Overlapping the Neighborhood body model download
+
+Both arms loaded the same revision 109 package. An Edit-mode fixture
+started the server's `Bodies_Neighborhood` model download ahead of the
+ordinary scenery work in B. It left dressing, replication and the full
+damage readiness scan in their existing paths.
+
+| Reserved Neighborhood Solo | First control before → after | Candidate delta |
+| --- | ---: | ---: |
+| Cold Low A → B | 3.567 → 4.716 s | +1.149 s |
+| Cold Auto B → A | 5.734 → 5.983 s | +0.249 s |
+| Cold Low B → A | 7.268 → 3.800 s | −3.468 s |
+
+All pairs passed the first-draw and early damage checks. In the first
+pair the last breakable piece reached the client 0.169 seconds earlier
+in B, but the client took another 2.518 seconds to finish its damage
+checks, against 1.202 seconds in A. The slow control in the last pair
+waited for the server download and then for many client meshes. This
+prototype remains test-only.
+
+Bundling the exact uploaded body templates eliminated that server
+download entirely. The build checked all 2,017 templates against the
+current mesh index. Cold Low changed from 3.682 to 3.600 seconds and
+cold Auto from 4.465 to 5.183 seconds with clean first draws and early
+hits. The place grew from 10,865,127 to 22,089,138 bytes. The client
+still requested the same external meshes. That package remains
+test-only.
+
+For a cold join trace, set `BENCH_SOLO_ARRIVAL=1 BENCH_OPENING_TRACE=1`
+and run `bun roblox/tools/house-packed-ab.ts Neighborhood <slot> <A.rbxl> <B.rbxl>`.
+Use `--check <place.rbxl>` with the same flags to verify the injection
+against its packaged code without opening Studio. The trace records
+replicated damage counts and samples pending IDs from the existing asset
+scan. It measures the Roblox Studio destination join and excludes
+matchmaking and teleport.
 
 ## Measurement and acceptance checklist
 

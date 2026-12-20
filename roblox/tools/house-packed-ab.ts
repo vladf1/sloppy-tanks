@@ -18,7 +18,7 @@
 // BENCH_SOLO_ARRIVAL=1 simulates joining a reserved Neighborhood Solo server.
 // BENCH_ALL_DAMAGE_READY=1 verifies all damage art on reserved Solo stock timing.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
-// --check compiles every injection with Lune without starting Studio.
+// --check compiles every injection with Lune. Give it a Solo place file to check the actual patch points.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
 import {
   constants,
@@ -225,6 +225,12 @@ function prepare(level: string) {
       'local function bench(tank)\n\tassert(typeof(workspace.Arena:GetAttribute("TeamLaunch")) == "number", "expected a Team launch to Neighborhood")\n',
     );
   }
+  if (soloArrival && openingTrace)
+    client = replace(
+      client,
+      "local start = os.clock()",
+      'local start = os.clock()\nprint("BenchClientClock", math.round(start * 1000))',
+    );
   if (soloArrival) client = reservedSoloProbe(client, level);
   const edit = (candidate: boolean) => {
     const packed = candidate && packedHouses;
@@ -268,6 +274,38 @@ function run(command: string, args: string[], env = process.env) {
   return r.stdout;
 }
 if (map === "--check") {
+  if (slotInput) {
+    if (!soloArrival || !existsSync(slotInput) || baseline)
+      throw Error("Set BENCH_SOLO_ARRIVAL=1 for --check <place.rbxl>");
+    const fixture = prepare("Neighborhood");
+    const input = `
+local fs, luau, roblox = require("@lune/fs"), require("@lune/luau"), require("@lune/roblox")
+local bytes = fs.readFile(${JSON.stringify(resolve(slotInput))})
+local run = { IsEdit = function() return true end }
+for _, candidate in { false, true } do
+ local place = roblox.deserializePlace(bytes)
+ local game = { PlaceId = 0, GetService = function(_, name)
+  if name == "RunService" then return run end
+  return place:GetService(name)
+ end }
+ for _, name in { "ReplicatedFirst", "ReplicatedStorage", "StarterPlayer", "ServerScriptService" } do
+  game[name] = place:GetService(name)
+ end
+ local env = { game = game, workspace = place:GetService("Workspace"), Instance = roblox.Instance }
+ local source = if candidate then [====[${fixture.edit(true)}]====] else [====[${fixture.edit(false)}]====]
+ assert(luau.load(source, { environment = env })() == "cold join instrumentation installed")
+ local server = game.ServerScriptService.SloppyTanks
+ local client = game.StarterPlayer.StarterPlayerScripts.SloppyTanks
+ for _, code in { server.Deployment, client.OpeningAssets, game.ReplicatedFirst.PackedBench, game.ServerScriptService.PackedBench } do
+  assert(luau.load(code.Source, { debugName = code.Name }))
+ end
+ place:Destroy()
+end`;
+    const result = spawnSync("lune", ["run", "-"], { input, encoding: "utf8", timeout: 30000 });
+    if (result.error || result.status !== 0) throw result.error ?? Error(result.stderr);
+    console.log("Checked both Solo arms against", slotInput);
+    process.exit(0);
+  }
   for (const level of Object.keys(maps)) {
     const fixture = prepare(level);
     const sources = [fixture.edit(false), fixture.edit(true), serverCode, fixture.client];
@@ -629,7 +667,7 @@ return game.HttpService:JSONEncode(a)`,
       log
         .split("\n")
         .filter((l) =>
-          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|BenchLethalImpact|BenchOpeningCutoff|BenchSkippedDefault|BenchSoloPreparing|BenchSoloReady|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
+          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|BenchLethalImpact|BenchOpeningCutoff|BenchSkippedDefault|BenchSoloPreparing|BenchSoloReady|BenchClientClock|BenchOpeningClock|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
             l,
           ),
         )
