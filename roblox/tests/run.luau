@@ -694,7 +694,7 @@ local function meshGroups(): { string }
 end
 
 test(
-	"raw and packed mesh pages yield the same cross-page chunk without retaining decoded pages",
+	"packed mesh pages reuse the current decode during a burst and release it afterward",
 	function()
 		local serde = require("@lune/serde")
 		local function attribute(self, key)
@@ -706,6 +706,7 @@ test(
 			MeshBytes = { FindFirstChild = attribute, Sample = pages },
 		}
 		local calls = 0
+		local release
 		local encoding = {
 			DecompressBuffer = function(_, frame, algorithm)
 				calls += 1
@@ -719,6 +720,12 @@ test(
 			end,
 		}
 		env.Enum = { Material = roblox.Enum.Material, CompressionAlgorithm = { Zstd = "zstd" } }
+		env.task = {
+			defer = function(callback)
+				assert(not release, "scheduled duplicate page cleanup")
+				release = callback
+			end,
+		}
 		env.script = { Parent = folder(ROOT .. "/src/shared") }
 		env.require = function(target)
 			return load(target.__module)
@@ -742,6 +749,11 @@ test(
 		end
 		local packed = table.clone(group)
 		check(buffer.tostring(mesh.chunkBytes(packed, 1)) == raw and calls == 2, "decoded bytes")
+		check(buffer.tostring(mesh.chunkBytes(packed, 2)) == "ef" and calls == 2, "reuse page")
+		check(release ~= nil, "scheduled packed page cleanup")
+		local cleanup = release
+		release = nil
+		cleanup()
 		pages.P002.Size += 1
 		local ok, err = pcall(mesh.chunkBytes, packed, 2)
 		check(not ok and string.find(err, "Corrupt packed mesh page"), "recheck the last page size")

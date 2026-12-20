@@ -121,6 +121,7 @@ local pageFolders: { [Group]: Instance } = {}
 local lastPage: { [Group]: { index: number, data: buffer, packed: boolean? } } = {}
 -- False while the local workers share a page, true once the group is ready.
 local prepared: { [Group]: boolean } = {}
+local packedPageReleases: { [Group]: boolean } = {}
 
 local function pagesOf(group: Group): Instance
 	local found = pageFolders[group]
@@ -156,8 +157,9 @@ local function page(group: Group, index: number): buffer
 		lastPage[group] = { index = index, data = data }
 		return data
 	end
-	-- Only published stress maps can have packed pages. A one-off read
-	-- outside prepare must not keep a decompressed page alive.
+	-- Only published stress maps have packed pages. Houses request many
+	-- adjacent chunks outside prepare. Share the page through that burst
+	-- and release it when the scheduled work yields.
 	local packed = holder and holder:GetAttribute("Zstd")
 	if not holder or type(packed) ~= "string" then
 		error(`{group.script.Name} has no page {index}`)
@@ -165,8 +167,16 @@ local function page(group: Group, index: number): buffer
 	local data = game:GetService("EncodingService")
 		:DecompressBuffer(buffer.fromstring(packed), Enum.CompressionAlgorithm.Zstd)
 	assert(buffer.len(data) == holder:GetAttribute("Size"), "Corrupt packed mesh page")
-	if prepared[group] == false then
-		lastPage[group] = { index = index, data = data, packed = true }
+	lastPage[group] = { index = index, data = data, packed = true }
+	if prepared[group] ~= false and not packedPageReleases[group] then
+		packedPageReleases[group] = true
+		task.defer(function()
+			packedPageReleases[group] = nil
+			local current = lastPage[group]
+			if prepared[group] ~= false and current and current.packed then
+				lastPage[group] = nil
+			end
+		end)
 	end
 	return data
 end

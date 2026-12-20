@@ -551,6 +551,73 @@ early texture callbacks at about 1.7 seconds. Its cache contained about
 the textures and removing opening mesh references can help individual joins,
 but this schedule did not give a repeatable improvement. It remains Studio-only.
 
+#### Separate renderer waits from stalled mesh batches
+
+A stock Neighborhood join reached first control in 6.899 s. The last typed
+batch finished 2.984 s after the client asset module started. The renderer
+then spent about 3.67 s waiting on the armor and tree atlases. This is a
+second renderer request, after the initial download succeeded.
+
+In another arm of that pair, the early texture batch finished in 1.100 s,
+but five ordinary typed batches stayed pending. At 60.198 s first control
+the content provider reported about 580 queued requests. Its pending batches
+started completing at 62.599 s. The first strikes then exposed 25 uncovered
+meshes at the monitor's samples and failed the visual gate. This was a
+different stall from the earlier packed asset's one missing callback with an
+empty queue. A 60-second recovery limit can expose incomplete art in either
+case.
+
+Two isolated follow-ups kept the hybrid schedules the same in both arms:
+
+| Experiment | Level | Control | Candidate | Observation |
+| --- | --- | ---: | ---: | --- |
+| Draw the spawn view behind the opaque loader | Neighborhood | 2.048 s | 2.180 s | The timings were close in this pair. |
+| Draw the spawn view behind the opaque loader | Village | 2.682 s | 2.414 s | The candidate failed the damage asset check. |
+| Build exact small opening textures from the place's pixels | Neighborhood | 2.515 s | 2.918 s | The candidate passed both hits. |
+| Build exact small opening textures and the four ground tiles from the place's pixels | Village | 2.899 s | 2.082 s | The candidate failed the damage asset check and its video was too short. |
+
+The embedded asset experiment added 3,750,656 bytes of exact source pixels
+to the server-only place package. It replaces the relevant external texture
+downloads with server-generated content. Image creation took up to 0.623 s
+for an individual image in the Neighborhood test. The two trials do not
+justify carrying those pixels in the place.
+
+#### Finish drawing the field before releasing the first house wave
+
+The field-first trial prepares every collision body before publishing any
+damage meshes. When the client sees ordinary field assets settle, the server
+releases four nearby houses together. The client checks all four before
+starting play. Later houses keep the paced release and a strike can still
+promote its house.
+
+| Map and order | Existing paced hybrid | Field first | Four-house wait | Observation |
+| --- | ---: | ---: | ---: | --- |
+| Neighborhood B → A | 2.454 s | 3.032 s | 0.750 s | Candidate passed both strikes. The control exposed an uncovered fetch. |
+| Village A → B | 4.267 s | 3.880 s | 0.766 s | Both arms passed both strikes. |
+
+The added checks currently trade about three quarters of a second for a
+separate fetch wave. These trials do not show whether the schedule prevents
+the long content-provider stall.
+
+#### Follow draws that are already fetching
+
+Many ordinary arena carriers were already loading before the typed preload
+would submit them. In disposable comparisons, the candidate watched those
+downloads and submitted a normal preload if they failed or stopped reporting
+an active fetch. The original renderer handoff still ran. The Neighborhood
+candidate watched some or all of the contents of 175 of 336 carriers. Village
+did so for 181 of 237 carriers. These counts do not measure HTTP requests.
+
+| Map | Existing paced hybrid | Observe active fetches | With the four-house check, control → candidate |
+| --- | ---: | ---: | ---: |
+| Neighborhood | 2.715 s | 1.937 s | 1.965 → 3.353 s |
+| Village | 3.950 s | 2.331 s | 1.881 → 3.215 s |
+
+Both faster standalone runs exposed a fetch on visible damage debris. The
+combined candidates passed both strikes, with four-house waits of 0.916 and
+0.900 s. Both combined controls were faster and exposed uncovered fetches.
+These comparisons leave the experiment off the published place.
+
 #### Stress Test collision cooking
 
 Stress Test still spends about six seconds after first control cooking original
@@ -559,6 +626,45 @@ from Stress Test with the same native size, mass (34.864807) and five measured
 slope ray hits. Its opaque runtime mesh did not draw after reload, while the URI
 control did. Saved collision data alone cannot serve as the visual mesh on
 the first hit.
+
+Re-cooking an uploaded URI with Hull fidelity did retain both art and
+collision data after serialization and cold reload. The first roof's
+486 ray hit masks matched the raw path and the worst hit depth difference at
+game scale was 0.000431 studs. Its two screenshots were identical.
+
+A follow-up compared twelve Village pieces at rest and tipped. Hit masks
+matched across 11,664 rays. Two flat pieces had depth differences of 7.70 and
+5.70 studs and one tiny piece needed Box fidelity and differed in mass. The
+ordinary shapes are candidates for pre-cooking. Flat, sliver and tiny parts
+need the raw path until their behavior can be matched.
+
+A separate hybrid trial uses the exact decoded centers and sizes for 280
+Stress Test chunks and 78 Superstress chunks that only shatter. The packed
+skins still draw those pieces. Their bounds are used for the hit and debris
+effect, and they never become falling physical bodies. Stress Test's first
+measured damage delay after the strike dropped from 4.256 to 1.955 s. First
+control was 4.583 vs. 4.772 s, and both arms still failed the damage readiness
+checks. Superstress reached control at 3.299 vs. 2.552 s and both hits passed
+in both arms.
+
+#### Share decompressed pages during body preparation
+
+The two stress maps store mesh bytes as compressed pages. Spawning several
+body reads together outside the bulk loader previously decompressed the same
+page for each read. The server now keeps the last page for the current group
+through that burst and discards it on the deferred cleanup. The mesh bytes,
+collision fidelity, render geometry and network asset references stay the same.
+
+| Stock map and order | First control before → after | Body page decodes before → after | Cumulative decoded bytes before → after |
+| --- | ---: | ---: | ---: |
+| Stress Test B → A | 3.168 → 2.183 s | 889 → 423 | 883.1 → 421.0 MB |
+| Superstress A → B | 2.517 → 2.084 s | 211 → 92 | 172.8 → 81.2 MB |
+
+Both arms completed the two strikes and collapse on both maps. Stress Test
+collapse p95 was 18.39 vs. 18.34 ms over 554 frames per arm. Superstress was
+19.34 vs. 18.93 ms over 555 and 554 frames. The decoded bytes are cumulative
+server work through the recorded run. They do not measure download size or
+peak memory.
 
 ## Measurement and acceptance checklist
 
