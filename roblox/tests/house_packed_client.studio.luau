@@ -84,7 +84,7 @@ local function bench(tank)
 	local http = game:GetService("HttpService")
 	local collections = game:GetService("CollectionService")
 	local pulse = storage.PackedBenchPulse
-	local level = workspace:GetAttribute("Level")
+	local level = script:GetAttribute("BenchMap") or workspace:GetAttribute("Level")
 	local first, later = script:GetAttribute("First"), script:GetAttribute("Later")
 	local expected = http:JSONDecode(script:GetAttribute("Expected"))
 	local t0 = os.clock()
@@ -204,6 +204,8 @@ local function bench(tank)
 	-- Collect disjoint frame intervals for the driver, the two strikes and the joint collapse.
 	local stage = "drive"
 	local struck = {}
+	local lethal = {}
+	local lethalAt, lethalFrames = {}, {}
 	local done = false
 	local windows = {}
 	local function window(label)
@@ -237,7 +239,11 @@ local function bench(tank)
 			end
 		end
 	end
-	local changed = pulse.OnClientEvent:Connect(function(name)
+	local changed = pulse.OnClientEvent:Connect(function(name, id)
+		if name == "lethal" then
+			lethal[id] = true
+			return
+		end
 		if name == "done" then
 			done = true
 			return
@@ -302,7 +308,7 @@ local function bench(tank)
 			})
 		end
 	end
-	local function debris(stageName)
+	local function debris(stageName, quiet)
 		local data = {
 			stage = stageName,
 			shown = 0,
@@ -344,7 +350,9 @@ local function bench(tank)
 		totals.maxLinks = math.max(data.links, totals.maxLinks)
 		totals.visibleCollider = math.max(totals.visibleCollider, data.visibleCollision)
 		totals.unbound = math.max(totals.unbound, data.unbound)
-		log("Debris", data)
+		if not quiet then
+			log("Debris", data)
+		end
 	end
 	local impacts = {}
 	local backings = {}
@@ -531,7 +539,19 @@ local function bench(tank)
 			end
 			updateBackings()
 			for id in struck do
-				if
+				local target = targets[id]
+				if lethal[id] and target and not target.Parent and not impacts[id] then
+					if not lethalAt[id] then
+						lethalAt[id] = ms()
+						log("LethalImpact", { id = id, sinceStrike = lethalAt[id] - struck[id] })
+					end
+					-- The client may replicate the ruined house before it sees Bodies in
+					-- its standing model. Watch the new geometry through the first draw.
+					if (lethalFrames[id] or 0) < 5 then
+						add(lethalFrames, id)
+						debris(stage, true)
+					end
+				elseif
 					not impacts[id]
 					or impacts[id].pending > 0
 					or impacts[id].backed
@@ -561,14 +581,16 @@ local function bench(tank)
 	memory("settled")
 	totals.samples = late
 	totals.visibleSamples = visibleLate
-	if impacts[first] then
-		totals.firstDelay = impacts[first].firstAt - struck[first]
+	local firstAt = if impacts[first] then impacts[first].firstAt else lethalAt[first]
+	local laterAt = if impacts[later] then impacts[later].firstAt else lethalAt[later]
+	if firstAt then
+		totals.firstDelay = firstAt - struck[first]
 	end
-	if impacts[later] then
-		totals.laterDelay = impacts[later].firstAt - struck[later]
+	if laterAt then
+		totals.laterDelay = laterAt - struck[later]
 	end
-	totals.firstSeen = impacts[first] ~= nil
-	totals.laterSeen = impacts[later] ~= nil
+	totals.firstSeen = firstAt ~= nil
+	totals.laterSeen = laterAt ~= nil
 	log("Traffic", totals)
 	for _, w in windows do
 		local frames = w.frames

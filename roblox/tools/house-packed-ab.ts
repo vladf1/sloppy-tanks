@@ -3,7 +3,7 @@
 // Alternate AB and BA in fresh pairs of slots. The same gated place can fill both roles.
 // Set BENCH_CAPTURE=0 for gameplay timing without screenshots, BENCH_TRACE=1 for
 // handoff diagnostics, BENCH_LATER_SECONDS to move the later strike (default 3.35)
-// or BENCH_LATER_HOUSE to target a different house in the selected level.
+// or BENCH_FIRST_HOUSE and BENCH_LATER_HOUSE to select the targets.
 // BENCH_OPENING_TRACE=1 logs ordinary preload and renderer activity.
 // BENCH_HYBRID=1 uses the optional hybrid exports (bun roblox/tools/export-levels.ts --house-hybrid).
 // BENCH_TIER=low pins the in-game budget for a Studio rendering comparison.
@@ -14,6 +14,7 @@
 // It keeps stock houses in both arms unless BENCH_HYBRID=1 also opts into packing.
 // BENCH_STOCK_HOUSES=1 keeps the ordinary house path in both places.
 // BENCH_STOCK_WAVE=1 compares stock Neighborhood with early lane staging.
+// BENCH_TEAM_LAUNCH=1 exercises selecting Neighborhood from the initial Village ballot.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
@@ -50,7 +51,9 @@ const earlyTextures = process.env.BENCH_EARLY_TEXTURES === "1";
 const fieldFirst = process.env.BENCH_FIELD_FIRST === "1";
 const scoutHull = process.env.BENCH_SCOUT_HULL === "1";
 const stockWave = process.env.BENCH_STOCK_WAVE === "1";
-const packedHouses = !stockWave && process.env.BENCH_STOCK_HOUSES !== "1" && (!scoutHull || hybrid);
+const teamLaunch = process.env.BENCH_TEAM_LAUNCH === "1";
+const packedHouses =
+  !stockWave && !teamLaunch && process.env.BENCH_STOCK_HOUSES !== "1" && (!scoutHull || hybrid);
 if (!packedHouses && hybrid) throw Error("Stock houses cannot be compared with BENCH_HYBRID=1");
 if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
 if (fieldFirst && !paced) throw Error("Field-first releases require BENCH_PACED=1");
@@ -68,8 +71,8 @@ const [map, slotInput, baseline, candidate, order = "AB"] = process.argv.slice(2
 const fieldFirstMaps = ["Village", "Neighborhood"];
 if (fieldFirst && map !== "--check" && !fieldFirstMaps.includes(map))
   throw Error("Field-first releases compare Village and Neighborhood");
-if (stockWave && map !== "--check" && map !== "Neighborhood")
-  throw Error("Stock lane staging compares Neighborhood");
+if ((stockWave || teamLaunch) && map !== "--check" && map !== "Neighborhood")
+  throw Error("Stock staging and Team launch compare Neighborhood");
 const firstSlot = Number(slotInput);
 const text = (file: string) => readFileSync(file, "utf8");
 const probe = text("roblox/tests/join_timing.studio.luau");
@@ -78,6 +81,8 @@ const openingTraceFixture = openingTrace ? text("roblox/tests/opening_asset_trac
 const fieldFirstFixture = fieldFirst || stockWave
   ? [
       `local FIELD_FIRST_CLIENT = [===[${text("roblox/tests/house_field_first.client.studio.luau")}]===]`,
+      `local TEAM_OPENING_WAVE = ${teamLaunch}`,
+      teamLaunch ? text("roblox/tests/house_team_wave.studio.luau") : "",
       text(stockWave ? "roblox/tests/house_stock_wave.studio.luau" : "roblox/tests/house_field_first.studio.luau"),
     ].join("\n")
   : "";
@@ -127,7 +132,9 @@ function prepare(level: string) {
     );
   const meshes = Object.values(expected).reduce((n, x) => n + x[0], 0);
   const joints = Object.values(expected).reduce((n, x) => n + x[1], 0);
-  const first = ids[0] ?? 0;
+  const firstOverride = level === map ? process.env.BENCH_FIRST_HOUSE : undefined;
+  const first = firstOverride ? Number(firstOverride) : (ids[0] ?? 0);
+  if (firstOverride && !ids.includes(first)) throw Error("Invalid first house " + first);
   const override = level === map ? process.env.BENCH_LATER_HOUSE : undefined;
   const later = override ? Number(override) : level === "Village" ? 8 : (ids.at(-1) ?? 0);
   if ((override || later !== 0) && (!ids.includes(later) || later === first))
@@ -136,7 +143,7 @@ function prepare(level: string) {
   let client = replace(
     probe,
     'ballot.suggested == "Village"',
-    'ballot.suggested == workspace:GetAttribute("Level")',
+    teamLaunch ? 'ballot.suggested == "Village"' : 'ballot.suggested == workspace:GetAttribute("Level")',
   );
   client = replace(client, "timing probe expects Village", "wrong opening ballot");
   client = replace(client, "ground_Village_", "ground_" + level + "_");
@@ -161,12 +168,20 @@ function prepare(level: string) {
       vote,
       'task.spawn(require(scripts.HudVote).send, ballot, ballot.suggested, "Classic", true, "Scout")',
     );
+  if (teamLaunch) {
+    client = replace(client, "ballot, ballot.suggested,", 'ballot, "Neighborhood",');
+    client = replace(
+      client,
+      "local function bench(tank)\n",
+      'local function bench(tank)\n\tassert(typeof(workspace.Arena:GetAttribute("TeamLaunch")) == "number", "expected a Team launch to Neighborhood")\n',
+    );
+  }
   const edit = (candidate: boolean) => {
     const packed = candidate && packedHouses;
     return `local NO_HOUSES = false
 assert(game.PlaceId==0 and game:GetService("RunService"):IsEdit())
 assert(not game.ReplicatedStorage:FindFirstChild("PackedBenchPulse"))
-workspace:SetAttribute("Level", "${level}")
+workspace:SetAttribute("Level", ${teamLaunch ? "nil" : JSON.stringify(level)})
 workspace:SetAttribute("TestPackedHouses", ${packed})
 workspace:SetAttribute("TestHybridHouses", ${packed && hybrid})
 workspace:SetAttribute("TestPacedHouseAssets", ${packed && paced})
@@ -179,6 +194,7 @@ local function add(kind,parent,source)
  s.Name="PackedBench"
  s:SetAttribute("LaterSeconds",${laterSeconds})
  s:SetAttribute("SettleSeconds",${settleSeconds})
+ s:SetAttribute("BenchMap", "${level}")
  s:SetAttribute("LocalScoutHull",${scoutHull && candidate})
  s:SetAttribute("First",${first})
  s:SetAttribute("Later",${later})
@@ -249,6 +265,7 @@ await Bun.write(
       fieldFirst,
       scoutHull,
       stockWave,
+      teamLaunch,
       tier,
       capture,
       video,
@@ -548,7 +565,7 @@ return game.HttpService:JSONEncode(a)`,
       log
         .split("\n")
         .filter((l) =>
-          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
+          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|BenchLethalImpact|BenchOpeningCutoff|BenchSkippedDefault|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
             l,
           ),
         )

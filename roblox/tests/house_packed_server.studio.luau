@@ -3,7 +3,7 @@
 assert(game.PlaceId == 0 and game:GetService("RunService"):IsStudio())
 local storage = game:GetService("ReplicatedStorage")
 local pulse = storage:WaitForChild("PackedBenchPulse")
-local level = workspace:GetAttribute("Level")
+local level = script:GetAttribute("BenchMap") or workspace:GetAttribute("Level")
 local laterSeconds = script:GetAttribute("LaterSeconds")
 local fired = false
 pulse.OnServerEvent:Connect(function(player)
@@ -42,6 +42,9 @@ pulse.OnServerEvent:Connect(function(player)
 			"hit a different cover " .. tostring(k) .. " " .. tostring(n)
 		)
 		print("BenchStrike", id, weapon, count)
+		if count == 1 and not house.alive then
+			pulse:FireClient(player, "lethal", id)
+		end
 	end
 	print(
 		"BenchArena",

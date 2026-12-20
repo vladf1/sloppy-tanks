@@ -886,6 +886,27 @@ went from 4.182 to 2.183 s and exposed damage fetches on the early strike.
 The reverse order went from 4.781 to 5.933 s and passed both strikes. The
 candidate stays in Studio while testing the skip alongside damage readiness.
 
+#### Combine the real Team switch with a guarded first wave
+
+`BENCH_TEAM_LAUNCH=1 BENCH_STOCK_WAVE=1` selects Neighborhood from the
+normal initial Village ballot. The candidate skips the detached Village
+arena when the sole alternate vote arrives before the startup cutoff.
+Its first twelve houses cover all team spawn lanes, including house 71.
+
+| Team cold comparison | First control before → after | Warmup CPU slice peak | Result |
+| --- | ---: | ---: | --- |
+| Auto B → A, house 71 first | 4.064 → 3.751 s | 7.417 ms | Both pass |
+| Low A → B | 3.967 → 3.465 s | 7.561 ms | Both pass |
+| Sliced Low B → A, house 71 first | 4.030 → 3.333 s | 2.511 ms | Both pass |
+| Sliced Auto A → B, house 71 first | 2.864 → 4.332 s | 2.517 ms | Stock exposed loading debris. The candidate's later collapse lacked an impact sample. |
+| Tracked sliced Low A → B, house 71 first | 3.881 → 2.981 s | 2.514 ms | Both pass |
+| Sliced Low B → A, house 66 at 2.5 s | 4.380 → 2.914 s | 2.513 ms | Both pass, including the candidate's lethal second strike |
+
+The client now also samples debris and ruins when a lethal debug strike
+replaces a house before the standing bodies replicate. First-draw and
+damage timing remain separate. These are single-client Studio results.
+Timed voting, two-client arrival and Solo still need equivalent coverage.
+
 #### Observe stock arena downloads already in progress
 
 The candidate used typed preloads for unrequested field assets and watched

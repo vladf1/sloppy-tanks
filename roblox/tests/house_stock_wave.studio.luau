@@ -11,6 +11,9 @@ local function patch(module, needle, replacement)
 	module.Source = string.sub(source, 1, first - 1) .. replacement .. string.sub(source, last + 1)
 end
 local server = game.ServerScriptService.SloppyTanks
+if TEAM_OPENING_WAVE then
+	installTeamWave(patch, server)
+end
 patch(
 	server.HouseCollapse,
 	"if deferDraw and current.hybrid then",
@@ -78,6 +81,33 @@ end
 
 local function prepareHouses(]==]
 )
+if TEAM_OPENING_WAVE then
+	patch(
+		server.Arena,
+		"local near = prioritizeLanes(houses, Arena.map.scale, 3)",
+		[==[
+local scale = Arena.map.scale
+	local blue, red = Layout.spawns(1, scale), Layout.spawns(2, scale)
+	local lanes = {}
+	for slot = 1, #blue do
+		table.insert(lanes, blue[slot])
+		table.insert(lanes, red[slot])
+	end
+	table.insert(lanes, blue[1])
+	table.insert(lanes, red[1])
+	local near = #lanes
+	for i, lane in lanes do
+		local chosen, closest = i, math.huge
+		for j = i, #houses do
+			local distance = laneDistance(houses[j], lane)
+			if distance < closest or (distance == closest and houses[j].id < houses[chosen].id) then
+				chosen, closest = j, distance
+			end
+		end
+		table.insert(houses, i, table.remove(houses, chosen))
+	end]==]
+	)
+end
 patch(
 	server.Arena,
 	'local village = untimedOpening ~= nil and mapId == "Village"',
@@ -104,6 +134,61 @@ local guarded = string.gsub(
 	'or arena:GetAttribute%("PackedReleasePending"%) ~= true%s+or %(arena:GetAttribute%("PackedMeshes"%) or 0%) <= 0',
 	'or arena:GetAttribute("StockOpeningWave") ~= true'
 )
+if TEAM_OPENING_WAVE then
+	guarded = string.gsub(
+		guarded,
+		'match:GetAttribute%("Phase"%) ~= "voting"',
+		'(match:GetAttribute("Phase") ~= "loading" or arena:GetAttribute("TeamLaunch") == nil)'
+	)
+	guarded = string.gsub(
+		guarded,
+		'match:GetAttribute%("Phase"%) == "voting"',
+		'match:GetAttribute("Phase") == "loading" and arena:GetAttribute("TeamLaunch") ~= nil'
+	)
+	guarded = string.gsub(guarded, "warmFolder.Parent = workspace", "")
+	guarded = string.gsub(
+		guarded,
+		"for _, part in raw do",
+		[==[
+warmFolder.Parent = workspace
+				local spent, maxSlice = 0, 0
+				local sliceStart = os.clock()
+				for _, part in raw do]==]
+	)
+	guarded = string.gsub(
+		guarded,
+		"copy.Parent = warmFolder",
+		[==[
+copy.Parent = warmFolder
+					local slice = os.clock() - sliceStart
+					if slice >= 0.0025 then
+						spent += slice
+						maxSlice = math.max(maxSlice, slice)
+						task.wait()
+						if not run.active or not arena.Parent or os.clock() >= untilTime
+							or match:GetAttribute("Phase") ~= "loading" then
+							warmFolder:Destroy()
+							warn("PriorityWaveIncomplete")
+							return true
+						end
+						sliceStart = os.clock()
+					end]==]
+	)
+	guarded = string.gsub(
+		guarded,
+		'print%("PriorityWaveWarmDraw", #warmFolder:GetChildren%(%)%)',
+		[==[
+local lastSlice = os.clock() - sliceStart
+				print("PriorityWaveWarmDraw", #warmFolder:GetChildren())
+				print("PriorityWaveWarmCost", math.round(1000000 * math.max(maxSlice, lastSlice)) / 1000,
+					math.round(1000000 * (spent + lastSlice)) / 1000)]==]
+	)
+	patch(
+		server.Arena,
+		"local bodies = HouseCollapse.preparedMeshes(cover)\n\t\tif bodies then",
+		'local bodies = assert(HouseCollapse.preparedMeshes(cover), "missing opening house " .. cover.id)\n\t\tif bodies then'
+	)
+end
 local prepare = "local function prepare(run: Launch)"
 patch(client, prepare, guarded .. "\n" .. prepare)
 patch(
@@ -131,19 +216,23 @@ if not openingWaveFinished then
 					break]==]
 )
 
-patch(
-	client,
-	"if run.justStaged then",
-	[==[
+local earlyHint = [==[
 if not earlyWaveHint and run.pending <= 3 and ContentProvider.RequestQueueSize <= 64 then
-                local arena = run.arena
-                local match = storage:FindFirstChild("Match")
-                if arena and match and match:GetAttribute("Phase") == "voting"
-                    and arena:GetAttribute("StockOpeningWave") == true then
-                    earlyWaveHint = true
-                    storage.PackedFieldReady:FireServer(arena)
-                    print("PriorityWaveEarlyHint", run.pending, ContentProvider.RequestQueueSize)
-                end
-            end
-            if run.justStaged then]==]
-)
+	local arena = run.arena
+	local match = storage:FindFirstChild("Match")
+	if arena and match and match:GetAttribute("Phase") == "voting"
+		and arena:GetAttribute("StockOpeningWave") == true then
+		earlyWaveHint = true
+		storage.PackedFieldReady:FireServer(arena)
+		print("PriorityWaveEarlyHint", run.pending, ContentProvider.RequestQueueSize)
+	end
+end
+if run.justStaged then]==]
+if TEAM_OPENING_WAVE then
+	earlyHint = string.gsub(
+		earlyHint,
+		'match:GetAttribute%("Phase"%) == "voting"',
+		'match:GetAttribute("Phase") == "loading" and arena:GetAttribute("TeamLaunch") ~= nil'
+	)
+end
+patch(client, "if run.justStaged then", earlyHint)
