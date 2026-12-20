@@ -1731,8 +1731,66 @@ matched in Superstress. The Village and Stress Test cooks each used 20
 extra vertices to keep repeated corners in 16 degenerate faces. Their
 total face counts matched and the maximum bind position difference was
 under 0.000001 m across all three cases. The fixture isolates art and
-binding from gameplay. Full-map timing and collision remain unverified
-in these three maps.
+binding from gameplay. The larger Stress Test map still needs a
+full-map runtime comparison.
+
+### Full Village comparison
+
+The Low cold pair used exact revision 110 for the stock control and
+a 12,629,104-byte package with 65 local skins for the candidate. Both
+arms waited for the full Village damage inventory before accepting
+Quick Play. The guarded control time went from 7.967 to 5.999 seconds.
+The ordinary, earlier r110 handoff is outside this comparison.
+
+All 14 houses passed the sweep. The 1,661 original body records matched
+across arms, including the original URI, source alias and collision
+mode. All 387 sampled moving source IDs matched. The opening inventory
+changed from 1,164 parts and 1,094 distinct URI references to 787 parts,
+677 distinct URI references and 65 local skins. During the full damage
+sweep, the candidate used 364 additional distinct URI references on
+hidden colliders, bringing its total to 1,041. These figures count mesh
+references in the recorded inventory.
+
+Across the first two houses, collapse frame p95 went from 18.97 to
+18.25 ms and the worst frame from 61.48 to 19.57 ms. The observer
+recorded 37 hidden mesh fetches in the candidate during those hits and
+zero visible fetch failures or loading states in both arms. Settled
+graphics mesh memory went from 38.06 to 40.43 MiB. The additional 12
+houses passed art eligibility and motion checks. Their frame times
+were outside the first recording window.
+
+The Low reverse pair went from 7.021 to 3.800 seconds and again passed
+all 14 houses and exact motion checks. The 12 additional house intervals
+recorded 1,812 stock frames and 1,811 candidate frames. Their p95 went
+from 18.82 to 18.55 ms. The worst frame went from 25.54 to 64.53 ms,
+with one and two frames over 25 ms respectively. The candidate spike
+fell between house 10's close view and collapse, before the observer
+recorded its hidden collider fetches. The 364 deferred URI references
+reported Loading while hidden during the sweep. The variant remains
+test-only.
+
+### Guarded Superstress comparison
+
+The candidate adds 255,558 bytes to the r110 place. Before the ready vote
+and before control, the stock arm verified 105 original parts per house.
+The candidate verified 48 original parts and five local skins per house.
+In the reverse Auto pair, guarded control moved from 3.100 to 3.234
+seconds. Both houses collapsed and rebuilt, and house 72 was hit again.
+All 32 tracked physical source and assembly records matched. The
+first two trials had rejected zero isolated mass on welded children.
+The corrected check also required a rigid connection and a positive
+mass assembly root. Rebuilt visual positions need a separate check.
+
+The subsequent transform probe confirmed a stock placement bug on both
+rebuilt houses. All 105 attached damage parts per stock house settled
+13.8 studs above their original height. The intact art stayed aligned.
+With packed skins, the 48 attached raw parts per house were also 13.8
+studs high. The five packed rigs, their 57 joints and the unparented
+original movers stayed at the intended height. The client confirmed
+those offsets before the restrike and during the first revealed frames
+of the house that was hit again.
+The raw bodies can finish building after the Superstress rise has
+already sunk the model, so they were attached at the wrong world height.
 
 ## Measurement and acceptance checklist
 
