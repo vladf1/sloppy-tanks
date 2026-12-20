@@ -1508,6 +1508,14 @@ A second Low cold pair reversed the order and went from 6.650 to 4.616
 seconds. Both pairs passed the first draw and damage checks. More of
 the time difference was outside mesh assembly than inside it.
 
+Two later pairs measured both arms from the first validated shard plan.
+Early cooking changed first control from 5.200 to 5.233 seconds on Low
+and from 5.449 to 5.250 seconds on Auto. The last skin was ready 128 ms
+and 86 ms earlier, respectively. The Low control had two server gaps
+of 378 and 260 ms before any jobs completed, around the same period of
+asset imports as the candidate's 332 and 174 ms gaps. Both Low clients
+had zero frame gaps over 50 ms during the damage wait.
+
 A separate forced stale import caused the complete stock path to run.
 The server announced 2,021 parts, the client verified all 2,021 and first
 control arrived at 6.516 seconds. The two scripted hits passed. The
@@ -1530,6 +1538,24 @@ houses still need Studio rendering and timing checks.
 | Superstress | 2 | 210 | 96 | 10 |
 | Harbor | 0 | 0 | 0 | 0 |
 | Quarry | 0 | 0 | 0 | 0 |
+
+An isolated Studio test also drew the largest rig in each additional
+map at rest and in the same articulated pose. The following counts use
+a maximum channel threshold of 12/255 over a 1,522,800-pixel crop.
+
+| Studio rig | Joints | Pixels over threshold at rest | Pixels over threshold posed |
+| --- | ---: | ---: | ---: |
+| Village house 9, chunk 10 | 48 | 9 | 11 |
+| Stress Test house 95, chunk 28 | 44 | 12 | 15 |
+| Superstress house 71, chunk 1 | 28 | 24 | 11 |
+
+Both versions visibly articulated in all three fixtures. Native readback
+matched in Superstress. The Village and Stress Test cooks each used 20
+extra vertices to keep repeated corners in 16 degenerate faces. Their
+total face counts matched and the maximum bind position difference was
+under 0.000001 m across all three cases. The fixture isolates art and
+binding from gameplay. Full-map timing and collision remain unverified
+in these three maps.
 
 ## Measurement and acceptance checklist
 
