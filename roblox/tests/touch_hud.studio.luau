@@ -17,6 +17,8 @@ local function check(size)
 		{ hp = 75, maxHp = 100, compass = 0, mineCooldown = 0, selected = "Standard", ammo = {} }
 	hud.update(state)
 	task.wait()
+	local mine = root.Mine:FindFirstChildOfClass("TextLabel")
+	assert(mine and mine.Text == "MINE" and mine.TextFits, "touch mine label")
 	local function bounds(node)
 		local at = node.AbsolutePosition - view.AbsolutePosition
 		local edge = at + node.AbsoluteSize
@@ -131,6 +133,22 @@ local function check(size)
 	root:Destroy()
 end
 local ok, reason = pcall(function()
+	local panel = require(scripts.HudPanel).build(view)
+	local socket = panel.frame.Mine
+	local function key(device, expected)
+		panel.setInput(device)
+		task.wait()
+		for _, item in socket:GetDescendants() do
+			if item:IsA("TextLabel") and item.Text == expected then
+				assert(item.TextFits, "clipped mine shortcut")
+				return item
+			end
+		end
+		error("missing mine shortcut " .. expected)
+	end
+	local caption = key(Enum.PreferredInput.Gamepad, "L2")
+	assert(key(Enum.PreferredInput.KeyboardAndMouse, "RMB") == caption, "rebuilt mine shortcut")
+	panel.frame:Destroy()
 	for _, size in
 		{
 			Vector2.new(320, 320),

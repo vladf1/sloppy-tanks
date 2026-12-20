@@ -15,6 +15,11 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		return {
 			Connect = function(self: any, handler: any)
 				self.fire = handler
+				return {
+					Disconnect = function()
+						self.fire = nil
+					end,
+				}
 			end,
 		}
 	end
@@ -105,8 +110,14 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 	end
 	local controls = loadClient("Controls", { FirstPerson = seat, AimGuide = guide })
 	local function coachFixture()
-		services.Players = { LocalPlayer = { CareerStatus = "Studio", GetAttribute = rawget } }
-		for _, name in { "AceHunt", "Arcade", "Career" } do
+		services.Players = {
+			LocalPlayer = {
+				CareerStatus = "Studio",
+				GetAttribute = rawget,
+				GetAttributeChangedSignal = signal,
+			},
+		}
+		for _, name in { "AceHunt", "Arcade", "Career", "SoloMilestone" } do
 			modules[name] = shared(name)
 		end
 		local function widget()
@@ -139,6 +150,27 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		coach.init({})
 		return coach, instruction, prompt
 	end
+	test("Solo shows the right controls without waiting for the next clock tick", function()
+		local coach, instruction, prompt = coachFixture()
+		local tank = { GetAttribute = rawget }
+		coach.startSolo(
+			{ GetAttribute = rawget, GetAttributeChangedSignal = signal },
+			"Village",
+			"Hard"
+		)
+		local function hint(device, touch, expected)
+			input.PreferredInput = device
+			coach.update(1, tank, false, touch, touch, true)
+			assert(instruction.Text == expected, `Solo {device} hint: {instruction.Text}`)
+		end
+		hint(enum.PreferredInput.KeyboardAndMouse, false, "WASD or click to qualify")
+		hint(enum.PreferredInput.Gamepad, true, "Left stick or R2 to qualify")
+		hint(enum.PreferredInput.Touch, true, "Drive or fire to qualify")
+		coach.layout(v(320, 320), true)
+		hint(enum.PreferredInput.Touch, true, "Drive or fire to qualify")
+		assert(prompt.Visible and prompt.Text == "Drive/fire · Survive 1:00", "compact Solo hint")
+		coach.roundOver()
+	end)
 	test(
 		"the first battle teaches the preferred controller even with touch controls visible",
 		function()

@@ -1037,7 +1037,11 @@ function Hud.init()
 	-- The first and second player share a phase, but the hangar becomes a ballot.
 	rounds.ChildAdded:Connect(focusMenu)
 	GuiService.MenuClosed:Connect(focusMenu)
-	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(focusMenu)
+	desktopPanel.setInput(UserInputService.PreferredInput)
+	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(function()
+		desktopPanel.setInput(UserInputService.PreferredInput)
+		focusMenu()
+	end)
 	bindInterruptions()
 	UserInputService.InputBegan:Connect(function(input, processed)
 		if processed then

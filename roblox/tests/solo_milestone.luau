@@ -10,8 +10,10 @@ return function(test, shared)
 	end
 
 	test("Solo guides new drivers from qualifying through Aurora to a clear", function()
-		expect(run(0, nil, nil, 0).title, "FIRST MINUTE")
-		expect(run(59, nil, nil, 0).detail, "Drive or fire · 0:01 to qualify")
+		expect(run(0, nil, nil, 0).title, "SURVIVE 1:00")
+		expect(run(59, nil, nil, 0).title, "SURVIVE 0:01")
+		expect(run(59, nil, nil, 0).detail, "Drive or fire to qualify")
+		expect(run(59, nil, nil, 0).compact, "Drive/fire · Survive 0:01")
 		expect(run(60, nil, nil, 0).compact, "Aurora in 2:00")
 		expect(run(179, nil, nil, 0).detail, "Survive 0:01 more")
 		expect(run(180, nil, nil, 0).compact, "Halfway in 2:00")

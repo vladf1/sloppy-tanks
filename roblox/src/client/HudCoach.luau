@@ -361,7 +361,10 @@ function Coach.update(
 		color = if target.fraction == 1 then K.hex(0x6ff5ba) else K.GOLD
 		progress = math.floor(target.fraction * #pips)
 		heading.Text = target.title
-		instruction.Text = target.detail
+		instruction.Text = if target.firstMinute and gamepad
+			then "Left stick or R2 to qualify"
+			elseif target.firstMinute and not touch then "WASD or click to qualify"
+			else target.detail
 	elseif step == "Marked" then
 		progress = streak
 		heading.Text = `MARKED   {streak}/{AceHunt.ESCAPE}`

@@ -728,7 +728,7 @@ function HudKit.keyCap(
 	size: number,
 	width: number,
 	boxHeight: number?
-): Frame
+): (Frame, TextLabel)
 	local height = boxHeight or size * 1.3 + 10
 	create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
@@ -748,14 +748,14 @@ function HudKit.keyCap(
 		HudKit.vgradient({ { 0, hex(0x3d659e) }, { 1, hex(0x1f3b66) } }),
 		HudKit.stroke(hex(0x8bb9dc), 1, 0.6),
 	})
-	HudKit.label({
+	local caption = HudKit.label({
 		Size = UDim2.fromScale(1, 1),
 		TextSize = size,
 		TextColor3 = HudKit.WHITE,
 		Text = text,
 		Parent = face,
 	})
-	return face
+	return face, caption
 end
 
 -- The hull's colour along its ramp (crates/web/src/hud.rs `hull_ramp`): green while

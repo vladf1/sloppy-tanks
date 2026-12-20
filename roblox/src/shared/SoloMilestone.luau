@@ -13,6 +13,7 @@ export type Target = {
 	detail: string,
 	compact: string,
 	fraction: number,
+	firstMinute: boolean?,
 }
 
 -- Map records are independent for each difficulty. Only Aurora uses the
@@ -31,10 +32,13 @@ function SoloMilestone.next(
 		and (not careerTime or careerTime < Career.SOLO_MIN_SECONDS)
 	then
 		local left = duration(Career.SOLO_MIN_SECONDS - elapsed)
+		-- The clock cannot confirm participation. Only the server qualifies
+		-- an active run that ends normally (Career.reward).
 		return {
-			title = "FIRST MINUTE",
-			detail = `Drive or fire · {left} to qualify`,
-			compact = `Qualify in {left}`,
+			firstMinute = true,
+			title = `SURVIVE {left}`,
+			detail = "Drive or fire to qualify",
+			compact = `Drive/fire · Survive {left}`,
 			fraction = elapsed / Career.SOLO_MIN_SECONDS,
 		}
 	end
