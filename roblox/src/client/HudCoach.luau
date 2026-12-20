@@ -39,6 +39,8 @@ type GoalCard = {
 }
 local goals: { GoalCard } = {}
 local soloTarget: SoloMilestone.Target?
+-- Activity belongs to this run. Control lessons, once learned, survive a replay.
+local soloActive, soloStarter = false, false
 local soloConnections: { RBXScriptConnection } = {}
 local bonus: Frame
 local bonusScale: UIScale
@@ -115,6 +117,7 @@ local function stopSolo()
 	end
 	table.clear(soloConnections)
 	soloTarget = nil
+	soloActive, soloStarter = false, false
 end
 
 -- The replicated clock stops on pause. Record attributes may arrive after
@@ -125,8 +128,12 @@ function Coach.startSolo(match: Instance, map: string, difficulty: string)
 	local function update()
 		local status = player:GetAttribute("CareerStatus")
 		local ready = status ~= nil and status ~= "Loading"
+		local left = match:GetAttribute("TimeLeft") or Config.Solo.time
+		soloStarter = ready
+			and Config.Solo.time - left < HINT_DELAY
+			and (player:GetAttribute("CareerPoints") or 0) < Career.finishes[2].cost
 		soloTarget = SoloMilestone.next(
-			match:GetAttribute("TimeLeft") or Config.Solo.time,
+			left,
 			match:GetAttribute("Kills") or 0,
 			if ready then player:GetAttribute(timeField) else nil,
 			if ready then player:GetAttribute(koField) else nil,
@@ -225,9 +232,33 @@ function Coach.pickup(kind: string, now: number)
 	end
 end
 
-function Coach.input(moving: boolean, manualFire: boolean)
+function Coach.input(moving: boolean, manualFire: boolean, firing: boolean?)
+	-- Assist is activity too, but only a deliberate shot teaches the fire control.
+	-- This changes the tip immediately, without claiming the server accepted the run.
+	if
+		soloTarget
+		and (moving or manualFire or firing)
+		and (not soloActive or (moving and not drove) or (manualFire and not fired))
+	then
+		soloActive = true
+		if displayed == "Solo" then
+			displayed = nil
+		end
+	end
 	drove = drove or moving
 	fired = fired or manualFire
+end
+
+local function fireHint(cockpit: boolean, touch: boolean, gamepad: boolean): (string, string)
+	if touch then
+		if cockpit then
+			return "Drag FIRE to turn and shoot", "Drag FIRE"
+		end
+		return "Tap fire or tap an enemy", "Tap FIRE"
+	elseif gamepad then
+		return "Right stick · R2 to fire", "R2"
+	end
+	return "Aim with mouse · Click", "Click"
 end
 
 function Coach.update(
@@ -353,6 +384,7 @@ function Coach.update(
 	local color = COLORS[Arcade.tier(streak)]
 	local progress = 0
 	local supply = step and Config.Pickups[step]
+	local soloPrompt: string? = nil
 	if step == "Goal" and goal then
 		color = goal.color
 		heading.Text = goal.title
@@ -361,10 +393,24 @@ function Coach.update(
 		color = if target.fraction == 1 then K.hex(0x6ff5ba) else K.GOLD
 		progress = math.floor(target.fraction * #pips)
 		heading.Text = target.title
-		instruction.Text = if target.firstMinute and gamepad
-			then "Left stick or R2 to qualify"
-			elseif target.firstMinute and not touch then "WASD or click to qualify"
-			else target.detail
+		if target.firstMinute and soloActive then
+			local key: string? = nil
+			if soloStarter and not drove then
+				instruction.Text = Arcade.driveHint(team, cockpit, touch or gamepad)
+				key = if touch or gamepad then "Left stick" else "WASD"
+			elseif soloStarter and not fired then
+				instruction.Text, key = fireHint(cockpit, touch, gamepad)
+			else
+				instruction.Text = "One life · Dodge shots"
+			end
+			soloPrompt = if key then `{target.title} · {key}` else target.title
+		else
+			instruction.Text = if target.firstMinute and gamepad
+				then "Left stick or R2 to qualify"
+				elseif target.firstMinute and not touch then "WASD or click to qualify"
+				else target.detail
+			soloPrompt = target.compact
+		end
 	elseif step == "Marked" then
 		progress = streak
 		heading.Text = `MARKED   {streak}/{AceHunt.ESCAPE}`
@@ -394,11 +440,7 @@ function Coach.update(
 				then "Hold fire to keep firing"
 				elseif gamepad then "Hold R2 to keep firing"
 				else "Hold left click to fire")
-			elseif touch then (if cockpit
-				then "Drag FIRE to turn and shoot"
-				else "Tap fire or tap an enemy")
-			elseif gamepad then "Right stick · R2 to fire"
-			else "Aim with mouse · Click"
+			else fireHint(cockpit, touch, gamepad)
 	elseif step == "Knockout" then
 		progress = 2
 		heading.Text = "FIRST KO"
@@ -422,7 +464,7 @@ function Coach.update(
 	end
 	prompt.Text = if step == "Goal" and goal
 		then goal.compact
-		elseif step == "Solo" and target then target.compact
+		elseif soloPrompt then soloPrompt
 		elseif step == "Marked" then `MARKED · {streak}/{AceHunt.ESCAPE} KOs`
 		elseif step == "Hunt" then `Hunt an ACE · +{AceHunt.BONUS}`
 		elseif step then instruction.Text

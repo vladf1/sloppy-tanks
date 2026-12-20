@@ -634,7 +634,12 @@ local function onNotice(notice)
 		Sounds.play("ammoEmpty")
 	end
 	if notice.color or phone then
-		HudFeed.show(toast, string.upper(notice.text), "pickup", now())
+		-- Keep the seconds suffix on timed power-ups in the same case as the panel.
+		local pickup = notice.pickup and Config.Pickups[notice.pickup]
+		local text = if pickup and pickup.duration > 0
+			then notice.text
+			else string.upper(notice.text)
+		HudFeed.show(toast, text, "pickup", now())
 	else
 		panel.notice(notice.text, now())
 	end
@@ -1261,7 +1266,7 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	local active = hudShown and alive and not GuiService.MenuIsOpen
 	local teamBattle = match and not solo and not match:GetAttribute("Solo")
 	if active and controls then
-		Coach.input(controls.move.Magnitude > 0, controls.manualFire)
+		Coach.input(controls.move.Magnitude > 0, controls.manualFire, controls.firing)
 	end
 	Coach.update(
 		clock,

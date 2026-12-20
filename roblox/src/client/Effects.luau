@@ -207,12 +207,11 @@ local TRACERS = {
 	Piercing = { tail = 7.0, width = 0.14, head = 0.9, body = Vector3.new(0.19, 0.19, 1.2) * 0.8 },
 	Ricochet = { tail = 3.0, width = 0.18, head = 1.0, body = Vector3.new(0.62, 0.24, 0.62) * 0.65 },
 } :: { [string]: { tail: number, width: number, head: number, body: Vector3 } }
--- effects/tracers.rs. Normalise the HDR tint for ColorSequence and
--- recover its intensity with the emitter's brightness.
+-- effects/tracers.rs. Normalise the HDR tint for Color3 and recover its
+-- intensity with the billboard's brightness.
 local TRACER_GAIN = 3.6
 local TRACER_WHITE = 0.7
 local TRACER_OPACITY = 0.9
-local HALO_OPACITY = 0.55
 -- effects/projectiles.rs RICOCHET_SPIN, radians per second.
 local RICOCHET_SPIN = 12
 local WIDTH_PER_SPEED = 0.0035
@@ -221,10 +220,10 @@ local WIDTH_PER_SPEED = 0.0035
 local BEAM_CORE = 0.39
 -- The built-in sprite has transparent margins. Match its visible diameter
 -- and the streak's edge fade against the web shot over the Village dirt.
-local HALO_SIZE = 1.03
+local HALO_SIZE = 2
+local HALO_OPACITY = 0.43
 local BEAM_BRIGHTNESS = 1.75
 local BEAM_EMISSION = 0.73
-local HALO_EMISSION = 0.55
 local GLOW_TEXTURE = "rbxasset://textures/particles/explosion01_implosion_main.dds"
 
 local function tracerColor(team: number): Color3
@@ -360,23 +359,23 @@ local function flightPart(
 	streak.FaceCamera = true
 	streak.Segments = 5
 	streak.Parent = part
-	-- One soft sprite fixed to the shell, not a trail of lingering particles.
-	local glow = Instance.new("ParticleEmitter")
-	glow.Enabled = false
-	glow.Texture = GLOW_TEXTURE
-	glow.LockedToPart = true
-	glow.Speed = NumberRange.new(0)
-	glow.Lifetime = NumberRange.new(Config.Combat.projectileLifetime + 1)
-	glow.LightEmission = HALO_EMISSION
-	glow.LightInfluence = 0
-	-- Against sunlit earth the stock additive sprite washes out to white.
-	-- Keep the team's hue in the halo and let the painted nose show through.
-	glow.Color = ColorSequence.new(color)
-	glow.Brightness = TRACER_GAIN + TRACER_WHITE
-	glow.Transparency = NumberSequence.new(1 - HALO_OPACITY)
-	glow.Size = NumberSequence.new(tracer.head * M * HALO_SIZE)
-	glow.Parent = head
-	glow:Emit(1)
+	-- A LockedToPart particle emitted offscreen can enter view offset from
+	-- its shell and orbit a spinning disc. Draw directly at the beam head.
+	local diameter = tracer.head * M * HALO_SIZE
+	local halo = Instance.new("BillboardGui")
+	halo.Size = UDim2.fromScale(diameter, diameter)
+	halo.Adornee = head
+	halo.AlwaysOnTop = false
+	halo.LightInfluence = 0
+	halo.Brightness = TRACER_GAIN + TRACER_WHITE
+	local glow = Instance.new("ImageLabel")
+	glow.Size = UDim2.fromScale(1, 1)
+	glow.BackgroundTransparency = 1
+	glow.Image = GLOW_TEXTURE
+	glow.ImageColor3 = color
+	glow.ImageTransparency = 1 - HALO_OPACITY
+	glow.Parent = halo
+	halo.Parent = head
 	return part, tail, tracer.tail * M, nil
 end
 

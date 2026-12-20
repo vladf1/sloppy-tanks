@@ -47,10 +47,20 @@ return function(test, shared, root)
 			RunService = { RenderStepped = signal("frame") },
 			Debris = { AddItem = noop },
 		}
-		local emitters, sounds = {}, {}
+		local emitters, sounds, images, beams = {}, {}, {}, {}
 		local function instance(class)
 			if class ~= "ParticleEmitter" then
-				return { PivotOffset = r.CFrame.identity, PivotTo = noop }
+				local item = { PivotOffset = r.CFrame.identity, PivotTo = noop }
+				if class == "ImageLabel" then
+					table.insert(images, item)
+				elseif class == "Beam" then
+					table.insert(beams, item)
+				elseif class == "Part" then
+					function item:Destroy()
+						self.destroyed = true
+					end
+				end
+				return item
 			end
 			local emitter = { writes = 0, emitted = 0 }
 			function emitter:Emit(count)
@@ -90,7 +100,7 @@ return function(test, shared, root)
 		local client =
 			luau.load(fs.readFile(root .. "/src/client/Effects.luau"), { environment = env })()
 		client.init()
-		return events, emitters, sounds
+		return events, emitters, sounds, images, beams
 	end
 
 	test("pickup broadcasts show every burst and leave the chime to the private notice", function()
@@ -118,6 +128,33 @@ return function(test, shared, root)
 		assert(table.concat(sounds, ",") == "explosion,hit", "burnout added a second blast")
 		events.Effect({ kind = "tankDeath", position = r.Vector3.zero, burnout = false })
 		assert(sounds[3] == "explosion", "a normal breakup still explodes")
+	end)
+
+	test("tracer halos share the beam head through offscreen launches, spin and bounces", function()
+		local events, emitters, _, images, beams = loadClient()
+		for id, weapon in { "Standard", "Ricochet", "Spread", "Piercing" } do
+			local start = r.Vector3.new(-61, 40, 0)
+			local velocity = r.Vector3.xAxis * config.Weapons[weapon].speed
+			events.Shot({
+				id = id,
+				weapon = weapon,
+				sidePellet = true,
+				team = 1 + id % 2,
+				position = start,
+				velocity = velocity,
+			})
+			assert(#images == id and #emitters == 0, "halo must not have a particle's own position")
+			local head = beams[id].Attachment0
+			local halo = images[id].Parent
+			assert(halo.Adornee == head and halo.Parent == head and not halo.AlwaysOnTop)
+			assert(halo.Size.X.Scale > 0 and halo.Size.X.Offset == 0 and halo.Size.X == halo.Size.Y)
+			events.frame(0.75)
+			events.ShotUpdate({ id = id, position = start + velocity, velocity = -velocity })
+			events.frame(0.25)
+			assert(halo.Adornee == beams[id].Attachment0 and #images == id)
+			events.ShotEnd({ id = id, how = "intercepted" })
+			assert(head.Parent.destroyed, "tracer outlived its projectile")
+		end
 	end)
 
 	test("live missile smoke adapts by tier and stops rewriting at cruise", function()

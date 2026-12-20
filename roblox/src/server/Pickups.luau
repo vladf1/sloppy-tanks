@@ -191,7 +191,7 @@ local function collect(tank: Tanks.Tank, supply: Supply)
 	local kind = supply.kind
 	local stats = Config.Pickups[kind]
 	local duration = stats.duration * Arena.map.rules.powerUpMultiplier
-	local label = stats.name
+	local label = if duration > 0 then `{stats.name} · {duration}s` else stats.name
 	if stats.ammo then
 		local weapon = Config.Weapons[stats.ammo]
 		local had = tank.ammo[stats.ammo] or 0

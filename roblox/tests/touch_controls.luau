@@ -171,6 +171,88 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		assert(prompt.Visible and prompt.Text == "Drive/fire · Survive 1:00", "compact Solo hint")
 		coach.roundOver()
 	end)
+	local function soloFixture(points: number)
+		local coach, instruction, prompt = coachFixture()
+		services.Players.LocalPlayer.CareerPoints = points
+		services.Players.LocalPlayer.SoloTime = 0
+		local clockChanged = signal()
+		local match = {
+			TimeLeft = shared("Config").Solo.time,
+			GetAttribute = rawget,
+			GetAttributeChangedSignal = function(_, field)
+				return if field == "TimeLeft" then clockChanged else signal()
+			end,
+		}
+		coach.startSolo(match, "Village", "Hard")
+		local function advance(seconds: number)
+			match.TimeLeft -= seconds
+			clockChanged.fire()
+		end
+		return coach, instruction, prompt, match, advance
+	end
+	test("Solo keeps its clock and teaches only the missing control after activity", function()
+		local coach, instruction, prompt, match, advance = soloFixture(0)
+		local tank = { Team = 1, GetAttribute = rawget }
+		local function show(device, cockpit)
+			input.PreferredInput = device
+			local touch = device ~= enum.PreferredInput.KeyboardAndMouse
+			coach.update(1, tank, false, touch, touch, cockpit)
+			return instruction.Text
+		end
+		local touch, pad = enum.PreferredInput.Touch, enum.PreferredInput.Gamepad
+		local keyboard = enum.PreferredInput.KeyboardAndMouse
+		coach.layout(v(320, 320), true)
+		coach.input(false, false, false)
+		assert(show(touch, false) == "Drive or fire to qualify")
+		coach.input(false, false, true)
+		assert(show(touch, false):find("left stick"), "assisted shot still asks to qualify")
+		assert(prompt.Text:find("1:00"))
+		coach.input(true, false, true)
+		assert(show(touch, false) == "Tap fire or tap an enemy", "assist taught manual fire")
+		assert(prompt.Text:find("Tap FIRE"))
+		assert(show(touch, true) == "Drag FIRE to turn and shoot")
+		assert(prompt.Text:find("Drag FIRE"))
+		assert(show(pad, true):find("R2") and prompt.Text:find("R2"))
+		assert(show(keyboard, false):find("mouse"))
+		advance(1)
+		assert(show(touch, false):find("Tap fire") and prompt.Text:find("0:59"))
+		coach.input(false, true, true)
+		assert(show(touch, false) == "One life · Dodge shots")
+		assert(prompt.Text == "SURVIVE 0:59")
+		coach.roundOver()
+		coach.startSolo(match, "Village", "Hard")
+		assert(show(touch, false) == "Drive or fire to qualify", "replay inherited input")
+		coach.input(true, false)
+		assert(show(touch, false) == "One life · Dodge shots", "repeated learned controls")
+		advance(59)
+		show(touch, false)
+		assert(prompt.Text == "Aurora in 2:00", "hints outlasted the first minute")
+		coach.roundOver()
+	end)
+	test(
+		"Solo fire before movement briefly teaches driving and skips experienced players",
+		function()
+			local keyboard = enum.PreferredInput.KeyboardAndMouse
+			for _, points in { 0, 100 } do
+				local coach, instruction, _, _, advance = soloFixture(points)
+				local function show()
+					input.PreferredInput = keyboard
+					coach.update(1, { GetAttribute = rawget, Team = 1 }, false, false, false, true)
+					return instruction.Text
+				end
+				coach.input(false, true, true)
+				assert(
+					show()
+						== if points == 0
+							then "Hold W to move forward"
+							else "One life · Dodge shots"
+				)
+				advance(10)
+				assert(show() == "One life · Dodge shots", "extended control lesson")
+				coach.roundOver()
+			end
+		end
+	)
 	test(
 		"the first battle teaches the preferred controller even with touch controls visible",
 		function()
