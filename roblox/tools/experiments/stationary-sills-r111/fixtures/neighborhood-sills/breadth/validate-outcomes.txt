@@ -1,0 +1,19 @@
+      const authority=JSON.parse(await lines("execute_luau",{datamodel_type:"Server",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+return assert(game.ServerScriptService.PackedBench:GetAttribute("Actions_${id}"))`}));
+      const actions=authority.actions;
+      const bad=expected.filter(src=>{
+       const fate=actions[src];
+       if(!fate||fate[0]!==plan.motion[src][0]) return true;
+       const uri=originals[id].find(r=>r[1]===+src&&r[0]===fate[0])?.[3];
+       if(!uri) return true;
+       if(fate[1]==="shatter")
+        return !sample.removed?.[src] || sample.moves?.[src] || !sample.missing?.[src];
+       return fate[1]!=="drop" || sample.missing?.[src] || sample.removed?.[src] || sample.moves?.[src]!==uri;
+      });
+      if(bad.length||Object.keys(actions).length!==expected.length || authority.maxPosition>=.001 || authority.maxAxes>=.0001)
+        issues.push("unresolved motion or shatter "+id+" "+JSON.stringify(bad));
+      outcome[id]=Object.entries(actions).sort((a,b)=>+a[0]-b[0]);
+      collapsedMoved+=Object.values(actions).filter(a=>a[1]==="drop").length;
+      collapsedSources+=expected.length;
+      samples[id].authority=authority;

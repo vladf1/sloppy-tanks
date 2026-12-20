@@ -1,0 +1,20 @@
+const bindChecks={position:0,axis:0,observed:0,blocks:0,errors:[]};
+const [source,packed]=["A","B"].map(a=>JSON.parse(readFileSync(join(output,a,"poses.json"),"utf8")));
+for(const id of targets){
+ const before=source[id], after=packed[id];
+ if(JSON.stringify(before.boxes)!==JSON.stringify(after.boxes)) bindChecks.errors.push("boxes "+id);
+ bindChecks.blocks+=before.boxes.length;
+ before.pose.forEach((v,i)=>{
+  const next=after.pose[i];
+  if(!next||v.slice(0,3).join("/")!==next.slice(0,3).join("/")) { bindChecks.errors.push("missing pose "+id+"/"+v[1]); return; }
+  bindChecks.observed++;
+  const pos=Math.hypot(...v.slice(3,6).map((x,j)=>x-next[3+j]))/1e5;
+  const axis=Math.max(...v.slice(6).map((x,j)=>Math.abs(x-next[6+j])))/1e5;
+  bindChecks.position=Math.max(bindChecks.position,pos);
+  bindChecks.axis=Math.max(bindChecks.axis,axis);
+  if(pos>.01||axis>.001) bindChecks.errors.push([id,v[1],pos,axis]);
+ });
+}
+console.log("Client max delta (studs,rotation matrix) and server physical boxes",bindChecks);
+if(bindChecks.errors.length||targets.length===37&&bindChecks.observed!==708) for(const row of rows) row.issues.push("bind check failed");
+await Bun.write(join(output,"bind-checks.json"),JSON.stringify(bindChecks,null,2));

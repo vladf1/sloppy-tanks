@@ -1,0 +1,27 @@
+const proven={},actives={};
+for(const id of targets) {
+ const [bind,boxes]=JSON.parse(await lines("execute_luau",{datamodel_type:"Server",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+local h,b=game.HttpService,game.ServerScriptService.PackedBench
+return h:JSONEncode({h:JSONDecode(b:GetAttribute("Bind_${id}")),h:JSONDecode(b:GetAttribute("Boxes_${id}"))})`}));
+ const pose=JSON.parse(await lines("execute_luau",{datamodel_type:"Client",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+return (assert(game.ReplicatedFirst.PackedBench:GetAttribute("Pose_${id}")))`}));
+ proven[id]={bind,boxes,pose};
+ if(bind[0]!==results[id].length || bind[1]>=.001 || bind[2]>=.0001 || pose.length!==results[id].length ||
+   pose.some(row=>row.length!==15||!results[id].some(s=>s[0]===row[0]&&s[1]===row[1]&&s[2]===row[2])))
+  issues.push("client pose or source retirement mismatch "+id);
+ const survivors=new Set(results[id].filter(x=>x[2]==="ruin").map(r=>r[0]));
+ if(boxes.length!==survivors.size || boxes.some(row=>row.length!==16||!survivors.delete(row[0]))) issues.push("block mismatch "+id);
+ const a=samples[id].dt;
+ if(!targets.slice(0,2).includes(id) && !a?.length) issues.push("missing sweep frames "+id);
+ if(a?.length) {
+  const sorted=[...a].sort((a,b)=>a-b);
+  actives[id]={n:a.length,p95:sorted[Math.ceil(.95*a.length)-1],max:sorted.at(-1)};
+ }
+}
+const expectedSurvivors=Object.values(proven).reduce((n,r)=>n+r.boxes.length,0);
+if (!compact.includes("BenchSillRetired "+targets.length+" "+expectedSurvivors+" ")) issues.push("post-window secondary hits incomplete");
+console.log(arm,"verified server box count",expectedSurvivors,"local Studio RSS KiB",rssKiB);
+await Bun.write(join(directory,"poses.json"),JSON.stringify(proven));
+await Bun.write(join(directory,"frames-extra.json"),JSON.stringify(actives,null,2));

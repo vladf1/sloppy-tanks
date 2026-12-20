@@ -1,0 +1,66 @@
+    const expectedInventory=expectPacked?"37 1408 1313 1311 95 95 708":"37 2021 2021 2017 0 0 0";
+    const compact=log.replace(/\s+/g," ");
+    const proof=["BenchVillageInventory vote "+expectedInventory,"OpeningDamageReady "+(expectPacked?1408:2021),
+      "JoinTiming menu=","BenchVillageInventory hull "+expectedInventory];
+    const steps=proof.map(s=>compact.indexOf(s));
+    if(steps.some((v,i)=>v<0||(i&&v<=steps[i-1]))||compact.split("BenchSoloReady ").length!==2)
+      issues.push("missing/repeated gate or out-of-order control");
+    if(coverage.prepared!==37 || coverage.rigs!==(expectPacked?95:0) ||
+       coverage.parts!==(expectPacked?1408:2021) || coverage.opaque!==(expectPacked?95:0) ||
+       coverage.meshIds!==(expectPacked?1311:2017) || coverage.status.Success!==coverage.meshIds ||
+       (expectPacked && skinStatus.Opaque!==95) || traffic.visibleNone>0)
+      issues.push("incomplete initial inventory or unknown visible URI");
+    if(expectPacked) {
+      const stages=compact.match(/BenchRawStage (\{.*?\})/), cooked=compact.match(/BenchSillCook (\{.*?\})/);
+      const staging=stages&&JSON.parse(stages[1]), cook=cooked&&JSON.parse(cooked[1]);
+      if(!compact.includes("BenchSillAssembly true ") || staging?.commits!==37 || staging?.adopted!==staging?.made ||
+        cook?.count!==95||cook?.peak>6||cook?.active!==0) issues.push("missing donor assembly proof");
+      await Bun.write(join(directory,"cook.json"),JSON.stringify({cook,staging},null,2));
+    }
+    if(!expectPacked && /BenchSillAssembly|BenchSillCook|BenchRawStage/.test(compact)) issues.push("unexpected treatment on stock");
+    if(/timed out waiting|DrawPending|still fetching at handoff|could not preload|BenchBad|SweepPreDamaged/.test(log))
+      issues.push("launch, neighbor damage or draw warning");
+    const summary=record("VillageSweep"),originals={},samples={},motionCounts={};
+    if(summary.visited!==targets.length || summary.retained!==(expectPacked?95:0) || Object.keys(summary.missed??{}).length)
+      issues.push("sweep missed visits or rigs");
+    for(const id of Object.keys(expectedOriginal)) {
+      const raw=await lines("execute_luau",{datamodel_type:"Server",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+return (assert(game.ServerScriptService.PackedBench:GetAttribute("Originals_${id}"),"missing originals #${id}"))`});
+      originals[id]=JSON.parse(raw);
+      if(JSON.stringify(originals[id].map(r=>r.slice(0,3)))!==JSON.stringify(expectedOriginal[id]) ||
+         originals[id].some(r=>!/^rbxassetid:\/\/\d+$/.test(r[3])||!r[4])) issues.push("original source mismatch "+id);
+    }
+    await Bun.write(join(directory,"originals.json"),JSON.stringify(originals));
+    const results={};
+    for(const id of targets) {
+      const fate=await lines("execute_luau",{datamodel_type:"Server",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+return assert(game.ServerScriptService.PackedBench:GetAttribute("Sills_${id}"))`});
+      const sills=results[id]=JSON.parse(fate);
+      const wanted=villagePlan.B[id].rigs.flatMap(r=>r.sources.map((src,i)=>[r.bodies[i],src])).sort((a,b)=>a[1]-b[1]);
+      if (JSON.stringify(wanted)!==JSON.stringify(sills.map(r=>r.slice(0,2)).sort((a,b)=>a[1]-b[1]))) issues.push("missing stub "+id);
+      const raw=await lines("execute_luau",{datamodel_type:"Client",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+return (assert(game.ReplicatedFirst.PackedBench:GetAttribute("Village_${id}"),"missing client results #${id}"))`});
+      const sample=JSON.parse(raw);
+      samples[id]=sample;
+      const plan=villagePlan[arm][id],expected=Object.keys(plan.motion);
+      motionCounts[id]=[Object.keys(sample.moves||{}).length,expected.length];
+      if(!sample.samples || sample.unsafe || sample.rehidden || sample.rigs.length!==plan.rigs.length ||
+         sample.rigs.some(r=>{
+           const batch=plan.rigs.find(item=>"c"+item.chunk===r.name);
+           if(!batch || r.donor!==batch.digest) return true;
+           const spent=batch.sources.every(src=>sills.find(s=>s[1]===src)[2]==="shatter");
+           return spent ? r.retiredBones!==batch.sources.length : (!r.shown || !r.ruin || !r.camera);
+         }) ||
+         Object.keys(sample.missing??{}).length || expected.some(src=>
+           sample.moves?.[src]!==originals[id].find(r=>r[1]===+src)?.[3]) ||
+         (!targets.slice(0,2).includes(id) && !(sample.at?.reveal<sample.at?.close && sample.at.close<sample.at.collapse && sample.at.collapse<sample.at.ruin)) ||
+         !compact.includes("BenchStrike "+id+" Standard 1"))
+        issues.push("damage, motion or coverage mismatch #"+id);
+    }
+    if(targets.length===37 && summary.moves!==340) issues.push("not all 340 movers were observed");
+    await Bun.write(join(directory,"sills.json"),JSON.stringify(results));
+    console.log(arm,"motion observations / expected",JSON.stringify(motionCounts));
+    await Bun.write(join(directory,"samples.json"),JSON.stringify({samples,summary,motionCounts},null,2));

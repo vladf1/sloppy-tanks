@@ -1,0 +1,67 @@
+{
+  "revision": "6e94770b25c4b2678c6f669de0c0df946faf436c",
+  "baseline": {
+    "path": "artifacts/performance/superstress-rise-release/SloppyTanks.rbxl",
+    "sha256": "1fd0300e0e53e0925eee7b20cd70e66020af9878eae9311966aa16cb7980ab5f",
+    "size": 10891344
+  },
+  "candidate": {
+    "path": "artifacts/performance/neighborhood-sills/B.rbxl",
+    "sha256": "4a9771883c8e6388a7a8a01260ffd190dea9b7f0071eb0f14009ef64c83e0b00",
+    "size": 13043889
+  },
+  "outputs": {
+    "manifest.json": "37f7d85054405bd94b4af8de786d948eab27d7cceb8368e544c4608e85b1517c",
+    "Metadata.luau": "54eea76749a7fe852e2270405892e8d31f13ad885ef32eb40ae8c14a64c31406",
+    "LocalBenchSkinCook.luau": "179420ece5db02436e9ce66f169e78007001d25fb4c9a0a882814e6f75a4184a"
+  },
+  "tracked": {
+    "roblox/tools/house-packed-ab.ts": "b7bfcbd14359c0385a0bcf667408a40f1d4a6dc26961ee192f398b30d405cd44",
+    "roblox/tools/studio.ts": "5d8a6d0da359fc339c74c00d83e1261e36dfb59b36145cb44adf00ab154f1f52",
+    "roblox/tools/studio-slots.ts": "ab9b3f2e3b864a459eab0af0a4368e7fc3c4b8ef930e305d28900ae975cf48c9",
+    "roblox/tools/check-place.luau": "b7791d96278a1071df7108f413454a25d6be0f39e3fc48bfd66ece2ce8f06288",
+    "roblox/tools/publish-place.ts": "f5b7b7d1e32480303728e27012dee0dbfdd2593ca170fc86282cfe346e0579c9",
+    "roblox/tools/export-levels.ts": "81d3bb9c2705f46b49e9c7944ac3696dc20ce7471918adf1d0ba5c2dc998395d",
+    "roblox/tools/experiments/verify-house-packing.py": "c5787e15b4f71137cdb90492f582b37b6cc443261741c26256b106e412abaa21",
+    "roblox/tests/house_packed_client.studio.luau": "0c2bb958ab556f19e068ae5d78d83bc9ebc0150d4e8c32120f8e74c5e1bf040f",
+    "roblox/tests/house_packed_server.studio.luau": "c5e200c3e20346a1213d384cd7ae19585eecbcea9b0429d23793e2463a0048d8",
+    "roblox/tests/house_solo_arrival.studio.luau": "1f46badb10e23e6c8a9fbd7f484ce6ddffb2f908bb8b5199244b2f209972e81a",
+    "roblox/tests/house_cold_ab.studio.luau": "06a0fb577782bdc071b5bcd183f4652c9753c2797fb7163e9a48bc94c7710c8b",
+    "roblox/tests/join_timing.studio.luau": "90546d457aa7319b03d85804e2804352dc5efae1cc2e88653c8ac032456039db",
+    "roblox/tests/opening_asset_trace.studio.luau": "44f7aabac41753bb67adfb0cd7cc1942b79cc1298e8fa8b37b3b0f6ae8b9c2c5",
+    "roblox/src/server/HouseCollapse.luau": "e53d4033f1772d178c720ce5a0a850c2bcd4998e66488219c7728fa87800e0e9",
+    "roblox/src/server/HouseFootings.luau": "93cc05fa74a91540829383a18941d0f0582da83f8ee29d891eec344350e0f775",
+    "roblox/src/server/Arena.luau": "70819e861f84710dfac0373d86cc2d96e933523a169c986e2edb541ac0999bbb",
+    "roblox/src/server/Deployment.luau": "62e0b0f42e6bfde4f6f06c81c9091e4650df9b472e9a7b4494ce359d581bfd2a",
+    "roblox/src/client/OpeningAssets.luau": "2347087f42561267fffa551164452e17ce9d74b269d07348541a5bcc8e8acb2b",
+    "roblox/default.project.json": "dac0a45f3e37e430059be319e1bba0b6bf486e959ab8cb9f56dc536e46f76a8d"
+  },
+  "fixtures": {
+    "neighborhood-sills/README.md": "641d07c82bdffbeba5cc854801566412b162cab1c780934fbdefb875445b7b17",
+    "neighborhood-sills/build.ts": "45fdb9a568bd3551d0afc94d7c09625dfa026bc491491d67311c31dd416f8645",
+    "neighborhood-sills/geometry.py": "63d0c17d8d93de840238fa03bdacd032df28d06109ec362a7bb3ff087a7b2edd",
+    "neighborhood-sills/verify.luau": "b03e981eccbdb00734264ffa73b55a33f610eed21f6f99df31cd9f61cc90feab",
+    "neighborhood-sills/run.ts": "0872e66b907597167aa0fb094ee0700eccd7d3396b55492f323a57a916d63ee9",
+    "neighborhood-sills/inject.luau": "410856b1733546072779ab270b9c2409b3e00a8d12fc3ded24e7b18d56c17a09",
+    "neighborhood-sills/audit.luau": "eaca423ebe80aba833ac6ae070d0727c7c47a8e00a408186e3b1dbe76fe4a477",
+    "neighborhood-sills/observe.luau": "b051b4a5f190caeecc390660b17804eb6647ec885c012c40bf167ea87dcb4f4d",
+    "neighborhood-sills/cook.luau": "ebf4a48370758595a07398f7a4d778593ee073a8c68058d7c1ec8444abdf7a3b",
+    "neighborhood-sills/validate.ts.txt": "90cbfae5b3bfbb3ad2793990eb76f1db7580ddebd45b679db14716f2d146cd60",
+    "neighborhood-sills/breadth/run.ts": "55150f09ab8b24e3d54c2a354575dabd121f44f852fb6c5b76ac31389a567944",
+    "neighborhood-sills/breadth/verified.ts": "b4c10f51b25686b04fa23d2f7ea7d11987af38ac1e1a18763794bde6c1c7224e",
+    "neighborhood-sills/breadth/extra.luau": "540a0b53e2284efa6992cf6a2b3781c75cd3f179323b245ec8ab59f9baf15ac3",
+    "neighborhood-sills/breadth/authority.luau": "e2a83ff1e701f8246083c63bb10d39c994e07f7b776af319b76430ef2a9ac40c",
+    "neighborhood-sills/breadth/after.luau": "9c79935853f24d84171a790dde373818c5a06203e794a439c84d46eae1d96faa",
+    "neighborhood-sills/breadth/poses.luau": "104a3a15789e973dcf267021106d9977a620fafefb36fed9b728ca70ec0a5b10",
+    "neighborhood-sills/breadth/outcomes.luau": "195c404ed9d01c1bc65772d99844e976f340ae7b0c67f66f406422bdac0eea91",
+    "neighborhood-sills/breadth/results.txt": "8735601913515f9a6656e0970d623f07ada12c3b8b17fd64e7b16eb1e088833c",
+    "neighborhood-sills/breadth/diff.txt": "a02dd5b36730e7fbaff00c2af6aab53634a091872c31d18db4b113591bda2011",
+    "neighborhood-sills/breadth/validate-outcomes.txt": "653fa682bd8375bb94e0e70153dff337771685cf6f1486568b611b9c02ea40d5",
+    "opaque-delta-build/LocalBenchSkinCook.luau": "053728ad55de0a121b2e8f0bc4faf79ad9a98ee32068ac8c0cb4ec171e4a5f23",
+    "solo-cap6-stage/stage.luau": "3d7d83b319920f498b2f78656eb5648a8e0164a43229e1a36ea937e220b624f2",
+    "solo-cap6-stage/install.luau": "e95ee66d62107f0019cdd256dca5894cb59b3493f3fd3d4b5425b3ba1991dd0e",
+    "solo-donor-sweep.server.luau": "79dc6acc59a0b5776bd4fbbe82e4a84b42448db17b07abbe077be80ebf016ae3",
+    "solo-cap6-sweep.client.luau": "5574c188dd9d1dc498a7771eebcaa13ec4dc30207a37b34e044eb1d0d7b7436b",
+    "solo-stock-stage/run.ts": "be20b28daf0a1a5eb0301d91b2b9044adc5822b096d0d5be315fbc3f8bf3b64d"
+  }
+}
