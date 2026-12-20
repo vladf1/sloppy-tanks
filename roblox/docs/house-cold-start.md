@@ -262,6 +262,112 @@ early-hit test on the actual map. Check culling when fragments travel away
 from the house, hull contacts, first-hit video and paired GPU time on a
 lower-end device before adopting this design.
 
+### All-house exact packing
+
+Exported the original house bodies into 13 upload shards. A mesh batch shares
+one material and texture. Each original chunk has its own rigid joint, including
+chunks that move separately once their body breaks. The same meshes and joints
+can show the house at its first hit, follow the original debris collider and
+retain the permanent floor. Watchtowers and other cover use their existing paths.
+
+| Level | Houses | Original placements | Packed meshes | Source triangles | Upload shards |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Village | 14 | 1,689 | 72 | 451,844 | 3 |
+| Neighborhood | 37 | 2,021 | 142 | 1,005,661 | 7 |
+| Stress Test | 8 | 886 | 40 | 248,127 | 2 |
+| Superstress | 2 | 210 | 10 | 57,454 | 1 |
+| Harbor | 0 | 0 | 0 | 0 | 0 |
+| Quarry | 0 | 0 | 0 | 0 | 0 |
+| **Total** | **61** | **4,806** | **264** | **1,763,086** | **13** |
+
+The [export verifier](../tools/experiments/verify-house-packing.py) matched
+the original position, normal, color and UV bytes, material or texture,
+triangle order, and one rigid joint per original part. The upload files
+totaled 172.14 MB. This is GLB source size, which is distinct from the player
+download size. Village's control used 1,094 distinct prepared house mesh
+references at the hull. The packed arms used 72, a 93.4% reduction in these
+references. The original collider meshes can still load when debris moves.
+
+Run the verifier from the repository root after the Roblox level export.
+
+```sh
+python3 roblox/tools/experiments/verify-house-packing.py
+```
+
+#### Initial Studio pairs
+
+The control used revision 105 (`b7d2bdb6`). The first candidate moved stripped
+warm copies earlier in the opening, retaining the original colliders on the
+server. Every arm had a fresh asset cache. The clock stopped when the hull and
+driving view appeared. Asset probes continued through the first hit, a second
+house and simultaneous collapses. A timed-out launch or pending first-hit mesh
+fails the visual gate even when the hull appears quickly.
+
+| Level and order | Control | Packed | Packed minus control | Observed |
+| --- | ---: | ---: | ---: | --- |
+| Village A → B | 8.515 s | 6.576 s | −1.939 s | 72 pending at the hull. Five on the first hit at +190 ms, all five ready by +272 ms. |
+| Village B → A | 8.265 s | 4.466 s | −3.799 s | Ready at the hull. Five requested again on the later hit at +3.434 s, ready by +3.583 s. |
+| Neighborhood B only | — | 60.162 s | — | Opening timed out. 97 of 142 skins still pending at the hull. The edited probe stopped before the control after re-striking an already collapsed house. |
+| Stress Test A → B | 2.649 s | 4.499 s | +1.850 s | All 40 skins ready. Server colliders were still building, and both arms missed the early damage check. |
+| Superstress B → A | 2.035 s | 3.234 s | +1.199 s | Both hits and the collapse completed. |
+| Harbor A → B | 4.155 s | 3.355 s | −0.800 s | Zero houses in both arms. |
+| Quarry B → A | 4.440 s | 6.933 s | +2.493 s | Zero houses in both arms. |
+
+The zero-house levels show how much timing can drift between individual runs.
+Village's two packed runs both used 112.8 MiB of on-disk asset cache at the
+hull poll, compared with 82.4 MiB in both controls. The cache includes assets
+outside houses and the poll can overlap the first hit. It measures disk use.
+The first Village pair still had 148 unique original collider mesh references
+enter Loading during the collapse. The renderer can fetch transparent
+colliders when their parts enter the world.
+
+The single Superstress pair's mean sampled GPU time across the collapse
+window went from 3.42 to 4.58 ms. The observed post-collapse graphics mesh
+memory was 10.96 versus 29.04 MB. In Stress Test that reading was 11.01
+versus 41.56 MB, with different body and asset availability across arms.
+No phone timing or memory comparison has been completed. Packed moving
+debris also keeps its original paint as it sinks and disappears. The normal
+tint and fade apply to individual original parts, which the packed experiment
+uses as invisible colliders.
+
+#### Warmup with the complete rig
+
+The next candidate retained the joints in the hidden warm copies. The
+comparison used one place build and enabled packing only for B.
+
+| Level and order | Control | Packed | Packed minus control | Observed |
+| --- | ---: | ---: | ---: | --- |
+| Village A → B | 7.225 s | 5.632 s | −1.593 s | Ready at the hull. The first shot retriggered five loads 19 ms after the hit, completed by 152 ms. Three meshes requested again on the later hit. |
+| Neighborhood B → A | 5.798 s | 60.165 s | +54.367 s | The packed run timed out with all 142 skins reporting Loading at the hull. The control reached the hull sooner with no prepared house bodies and missed the early damage check. |
+
+In the Village trace, all five sampled statuses were Success before the
+camera switched from overview to the tank. They stayed Success after the
+switch and changed to Loading after the first shot. Keeping the bones in the
+warm copy failed to prevent a second renderer fetch. Across the three paired
+Village runs the hull appeared 1.593–3.799 s sooner. Every packed arm failed
+at least one damage readiness check, so these timings do not qualify as
+fully drawn, playable cold-start gains.
+
+The experiment is preserved in the draft branch and activates only in a
+disposable local Studio place with `TestPackedHouses` enabled. Roblox keeps
+revision 105 pending a variant that clears damage readiness and device
+performance in the same runs.
+
+#### Repeat the local comparison
+
+The [runner](../tools/house-packed-ab.ts) enables the experiment only in the
+candidate's disposable Studio file. Use an unused pair of Studio slots
+and the same gated place for both arms to compare the packing toggle alone.
+
+```sh
+BENCH_CAPTURE=0 bun roblox/tools/house-packed-ab.ts Village 204 control.rbxl candidate.rbxl AB
+```
+
+Assign `BENCH_TRACE=1` to log representative asset states and the camera
+around handoff. With capture enabled, the runner records the drive view,
+each strike, the collapse and the ruins. It records raw timing and failure
+evidence under `artifacts/performance/house-packed-ab`.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record

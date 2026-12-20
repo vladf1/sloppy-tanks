@@ -222,11 +222,16 @@ return function(test, shared, root)
 		assert(not s.api.hasPacked("Village") and s.loads == 0)
 	end)
 
-	test("a moving rig must contain every body", function()
+	test("a moving rig must contain every body and permanent floor piece", function()
 		local s = fixture(true)
 		s.house.bodies[7] = { chunks = { 13 } }
 		s.api.prepare("Village", "bodies")
 		assert(not s.api.clone("Village", 7, CF.identity))
+
+		local missingFloor = fixture(true)
+		table.insert(missingFloor.house.ruin, 13)
+		missingFloor.api.prepare("Village", "bodies")
+		assert(not missingFloor.api.clone("Village", 7, CF.identity))
 	end)
 
 	test("stale or malformed house rigs never suppress original parts", function()

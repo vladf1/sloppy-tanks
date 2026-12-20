@@ -214,6 +214,9 @@ local function templates(
 			for body in ruin.bodies do
 				assert(packed[body], `missing packed body {body}`)
 			end
+			for _, source in ruin.ruin do
+				assert(house.sources[source], `missing packed floor {source}`)
+			end
 		end
 		for body in packed do
 			for _, source in ruin.bodies[body].chunks do
