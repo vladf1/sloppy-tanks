@@ -118,6 +118,41 @@ request. Ongoing multiplayer matches never wait for a joining client.
 Check the console for preload failures and timeouts alongside the timing
 line. A Studio restart still shares the machine's disk cache.
 
+### Measuring a cold Studio join on macOS
+
+Use a separate Studio process with a new temporary directory for each cold
+sample. Leave the ordinary Roblox cache alone. Pick an unused local slot
+with `studio-slots.ts status`, check the Studio limit, and open the actual
+dry-run place. For example, when slot 3 is free, run the following from
+the repository root.
+
+```sh
+export STUDIO_SLOT=3
+bun roblox/tools/publish-place.ts --dry-run
+mkdir -p roblox/build/studio-slots
+place="$PWD/roblox/build/studio-slots/SloppyTanks-slot$STUDIO_SLOT.rbxl"
+cache=$(mktemp -d /private/tmp/sloppy-cold.XXXXXX)
+cp roblox/build/SloppyTanks.rbxl "$place"
+open -g -n --env "TMPDIR=$cache/" -a /Applications/RobloxStudio.app --args -task EditFile -localPlaceFile "$place"
+```
+
+Once the new slot is listed, claim it and run `studio.ts sync --full --scripts-only`.
+Check `du -sk "$cache/Roblox/rbx-storage"` before and after the first play.
+There should initially be only Studio metadata. If this folder is missing
+or already full, discard the setup and record why. Run the immediate-launch
+probe above. Stop the play test and repeat in the same process for a return
+visit. A quick repeat can still be downloading assets from the first round.
+Keep every timing, timeout and failure. Release and stop just that test slot.
+
+`JoinTiming` starts in ReplicatedFirst. It excludes opening Roblox and
+connecting to the server. `menu` measures the active Play button and `hull`
+measures the dressed tank with the loading screen gone. `DrawPending`
+names any tank meshes or tank and Village ground textures still loading in
+the first 20 frames. One texture can explain several pending tank parts.
+Compare an immediate capture with a settled one to distinguish a missing
+model from texture sharpening. Studio runs the server and client together
+and cannot establish real phone or published-server timings.
+
 ## Measuring the cost of lobby art
 
 Use an isolated Studio file. In Edit mode move the Hangar, Solo and Team

@@ -8,6 +8,9 @@
 if not game:GetService("RunService"):IsStudio() then
 	return
 end
+-- A real cold launch can exceed ten seconds. Outlast the sixty-second
+-- recovery window so a slow sample still reports its actual result.
+local TIMEOUT_MS = 75000
 local start = os.clock()
 local player = game.Players.LocalPlayer
 local storage = game.ReplicatedStorage
@@ -18,25 +21,47 @@ local provider = game:GetService("ContentProvider")
 -- separately from the time to spawn, including the tank atlas.
 local function firstDraw(tank)
 	local peak, fewest = 0, math.huge
+	local pendingMeshes, pendingTextures = {}, {}
+	local ground = {}
+	local images = require(storage.Shared.ImageAssets)
+	for i = 0, 3 do
+		local tile = images[`ground_Village_{i}`]
+		if tile then
+			table.insert(ground, `rbxassetid://{tile.id}`)
+		end
+	end
+	local function check(uri, seen)
+		if uri and provider:GetAssetFetchStatus(uri) == Enum.AssetFetchStatus.Loading then
+			seen[uri] = true
+			return true
+		end
+		return false
+	end
 	for _ = 1, 20 do
 		local visible, pending = 0, 0
 		for _, part in tank:GetChildren() do
 			if part:IsA("MeshPart") and part.Transparency < 1 then
 				visible += 1
-				for _, uri in { part.MeshContent.Uri, part.TextureContent.Uri } do
-					if
-						uri
-						and provider:GetAssetFetchStatus(uri) == Enum.AssetFetchStatus.Loading
-					then
-						pending += 1
-						break
-					end
+				local mesh = check(part.MeshContent.Uri, pendingMeshes)
+				local texture = check(part.TextureContent.Uri, pendingTextures)
+				if mesh or texture then
+					pending += 1
 				end
 			end
+		end
+		for _, uri in ground do
+			check(uri, pendingTextures)
 		end
 		fewest = math.min(fewest, visible)
 		peak = math.max(peak, pending)
 		game:GetService("RunService").RenderStepped:Wait()
+	end
+	for _, batch in
+		{ { "tank mesh", pendingMeshes }, { "tank or ground texture", pendingTextures } }
+	do
+		for uri in batch[2] do
+			print("DrawPending", batch[1], uri)
+		end
 	end
 	print(string.format("FirstDraw fewest=%d peakLoading=%d", fewest, peak))
 end
@@ -66,7 +91,7 @@ repeat
 	then
 		menu = elapsedMs()
 		local ballot = game.HttpService:JSONDecode(match:GetAttribute("Ballot"))
-		assert(ballot.suggested == "Village")
+		assert(ballot.suggested == "Village", "timing probe expects Village")
 		local scripts = player.PlayerScripts.SloppyTanks
 		task.spawn(require(scripts.HudVote).send, ballot, ballot.suggested, "Classic", true)
 	end
@@ -111,5 +136,5 @@ repeat
 		end
 	end
 	task.wait()
-until elapsedMs() > 10000
+until elapsedMs() > TIMEOUT_MS
 warn("JoinTiming TIMEOUT " .. tostring(menu) .. " " .. tostring(world) .. " " .. tostring(playing))
