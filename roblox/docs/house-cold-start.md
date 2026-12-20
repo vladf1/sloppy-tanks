@@ -184,6 +184,26 @@ Falling panels use their mesh hulls for contact, so that discrepancy can
 alter where they come to rest. Tightening reuse to near-identical
 whole-body geometry and paint identified only ten additional mesh references.
 
+### Wall grids and native blocks
+
+An offline projection test sampled 19 thin upright bodies from cottage 7.
+It rasterized their existing triangles at 2.5 cm, then compared rectangular
+cells on the wall plane against that reference. The error percentages are
+relative to the reference's occupied area.
+
+| Cell size               | Rectangles after merging | Missing area | Extra filled area |
+| ----------------------- | -----------------------: | -----------: | ----------------: |
+| 5 cm                    |                      714 |        2.84% |             1.72% |
+| 10 cm                   |                      398 |        3.79% |             4.88% |
+| 20 cm                   |                      185 |        6.05% |             7.99% |
+| One native box per body |                       19 |           0% |            46.64% |
+
+Fine cells preserve more of the profile at a high part count. A box per
+body fills window and framing openings. This is only a two-dimensional
+shape test for the simplest native and grid substitutes. It excludes
+roof pitch, detailed native construction, material, collision and frame
+time. The direct substitutes fall short of the current cottage profile.
+
 ### Batching without changing the art
 
 Two server pacing variants and one client warmup variation reused the
