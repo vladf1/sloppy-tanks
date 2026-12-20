@@ -78,6 +78,28 @@ use crate::gpu::{
 mod build;
 mod inspect;
 
+/// On touch, the player ring carries the sight's brief hit cue. Only its radius
+/// changes, keeping the rim and paint just above the spawn pads.
+const RING_HIT_SCALE: f32 = 1.12;
+
+fn player_ring_scale(kind: VehicleKind, confirmed: bool, touch_overhead: bool) -> Vec3 {
+    let mut radius = vehicle(kind).scale as f32;
+    if confirmed && touch_overhead {
+        radius *= RING_HIT_SCALE;
+    }
+    Vec3::new(radius, 1.0, radius)
+}
+
+/// The hit belongs to the viewer who received it. Events arrive before this
+/// frame's camera update, so bind the cue to that tank's life at the first draw.
+fn same_hit_viewer(bound: &mut Option<(u32, u32)>, viewer: Option<&RenderTank>) -> bool {
+    let Some(tank) = viewer.filter(|tank| tank.alive && tank.human && !tank.bot) else {
+        return false;
+    };
+    let current = (tank.id, tank.life);
+    *bound.get_or_insert(current) == current
+}
+
 /// A dead tank's model hides; the live model rides this far below the body.
 const TANK_MODEL_DROP: f64 = 0.4;
 /// A tank takes a supply by driving over it: the load, already pressed down under
@@ -1247,6 +1269,7 @@ pub struct Presentation {
     /// The followed tank, for events that shake the camera.
     viewer_id: Option<u32>,
     hit_confirm_until: f64,
+    hit_viewer: Option<(u32, u32)>,
     spawn_cue: f64,
     player_was_alive: bool,
     sample_models: Vec<ModelId>,
@@ -1340,6 +1363,7 @@ impl Presentation {
             branches: VecDeque::new(),
             viewer_id: None,
             hit_confirm_until: 0.0,
+            hit_viewer: None,
             spawn_cue: 0.0,
             player_was_alive: false,
             sample_models: Vec::new(),
@@ -2307,6 +2331,7 @@ impl Presentation {
         }
         if player_hit {
             self.hit_confirm_until = self.time + FEEDBACK.hit_confirmation_seconds;
+            self.hit_viewer = None;
         }
         self.feel_event(event);
     }
@@ -2453,7 +2478,17 @@ impl Presentation {
             .update(&mut self.renderer, self.time, &mut self.random);
         self.update_scenery();
         self.update_camera(state, alpha, dt, overview);
-        self.update_player_indicators(state, dt, overview);
+        // A destroyed player keeps the view without aiming, in either camera, and
+        // neither reticle fits the view while the camera flies between them.
+        let rig = &self.rig;
+        let viewer_alive = state.viewer().is_some_and(|viewer| viewer.alive);
+        let aiming = state.match_state.phase == MatchPhase::Playing && viewer_alive;
+        let overhead = !rig.first_person.enabled && rig.seat_blend == 0.0;
+        self.crosshair_visible = aiming
+            && (rig.in_first_person
+                || (!self.hide_reticle && self.touch_aim.is_none() && overhead));
+        let touch_overhead = aiming && overhead && !self.crosshair_visible;
+        self.update_player_indicators(state, dt, overview, touch_overhead);
         self.update_tanks(state, alpha, dt);
         self.place_first_person_eye(state);
         // Bars face and size for the final camera, seated in the turret or overhead.
@@ -2472,15 +2507,6 @@ impl Presentation {
         self.renderer.set_camera(self.rig.camera);
         self.effects
             .update(&mut self.renderer, state, alpha, dt, self.time);
-        // A destroyed player keeps the view without aiming, in either camera, and
-        // neither reticle fits the view while the camera flies between them.
-        let rig = &self.rig;
-        let viewer_alive = state.viewer().is_some_and(|viewer| viewer.alive);
-        let aiming = state.match_state.phase == MatchPhase::Playing && viewer_alive;
-        let overhead = !rig.first_person.enabled && rig.seat_blend == 0.0;
-        self.crosshair_visible = aiming
-            && (rig.in_first_person
-                || (!self.hide_reticle && self.touch_aim.is_none() && overhead));
         self.renderer
             .set_visible(self.reticle.instance, self.crosshair_visible);
         self.renderer
@@ -2533,9 +2559,19 @@ impl Presentation {
             .update(&Self::viewer_pose(state), alpha, dt, overview, has_model);
     }
 
-    fn update_player_indicators(&mut self, state: &RenderState, dt: f64, overview: bool) {
+    fn update_player_indicators(
+        &mut self,
+        state: &RenderState,
+        dt: f64,
+        overview: bool,
+        touch_overhead: bool,
+    ) {
         let viewer = Self::viewer_pose(state);
-        let cooldown = state.viewer().map_or(0.0, |tank| tank.cooldown);
+        let tank = state.viewer();
+        let cooldown = tank.map_or(0.0, |tank| tank.cooldown);
+        if self.hit_confirm_until > self.time && !same_hit_viewer(&mut self.hit_viewer, tank) {
+            self.hit_confirm_until = 0.0;
+        }
         let confirmed = self.hit_confirm_until > self.time;
         let ready = cooldown <= 0.0;
         let instance = self.reticle.instance;
@@ -2575,16 +2611,11 @@ impl Presentation {
         // it follows nothing, hides the ring).
         let follow = self.rig.follow;
         let at = Vec3::new(follow.x as f32, 0.0, follow.z as f32);
-        let vehicle_scale = vehicle(viewer.kind).scale as f32;
+        let ring_scale = player_ring_scale(viewer.kind, confirmed, touch_overhead);
         self.renderer.set_visible(self.player_ring, ring_visible);
-        // The ring grows with the vehicle but keeps its heights above the spawn pads.
         self.renderer.set_transform(
             self.player_ring,
-            Mat4::from_scale_rotation_translation(
-                Vec3::new(vehicle_scale, 1.0, vehicle_scale),
-                Quat::IDENTITY,
-                at,
-            ),
+            Mat4::from_scale_rotation_translation(ring_scale, Quat::IDENTITY, at),
         );
         let pulse_visible = ring_visible && self.spawn_cue > 0.0;
         self.renderer.set_visible(self.pulse, pulse_visible);
@@ -4003,4 +4034,45 @@ fn random_wind(random: &mut CosmeticRandom) -> (f64, f64) {
         0.15 + random.next_f64() * 0.85,
         (random.next_f64() - 0.5) * 1.3,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hit_widens_the_ring_only_in_place_of_a_hidden_overhead_sight() {
+        let kind = VehicleKind::Balanced;
+        let normal = player_ring_scale(kind, false, true);
+        let hit = player_ring_scale(kind, true, true);
+        assert!(hit.x > normal.x && hit.z > normal.z);
+        assert_eq!(hit.y, 1.0, "keep both layers just above the spawn pad");
+        assert_eq!(player_ring_scale(kind, true, false), normal);
+    }
+
+    #[test]
+    fn a_hit_cannot_follow_another_viewer_or_life() {
+        let mut viewer = RenderTank {
+            id: 1,
+            life: 7,
+            alive: true,
+            human: true,
+            ..Default::default()
+        };
+        let mut bound = None;
+        assert!(same_hit_viewer(&mut bound, Some(&viewer)));
+        assert!(same_hit_viewer(&mut bound, Some(&viewer)));
+        viewer.id = 2;
+        assert!(!same_hit_viewer(&mut bound, Some(&viewer)));
+        viewer.id = 1;
+        viewer.life += 1;
+        assert!(!same_hit_viewer(&mut bound, Some(&viewer)));
+        assert!(same_hit_viewer(&mut None, Some(&viewer)));
+        viewer.bot = true;
+        assert!(!same_hit_viewer(&mut None, Some(&viewer)));
+        viewer.bot = false;
+        viewer.alive = false;
+        assert!(!same_hit_viewer(&mut None, Some(&viewer)));
+        assert!(!same_hit_viewer(&mut None, None));
+    }
 }

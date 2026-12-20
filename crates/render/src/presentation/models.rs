@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
 use sloppy_core::geometry::{
-    Mesh, Shape, circle_geometry, cylinder_geometry, merge_geometries, plane_geometry,
-    ring_geometry, rounded_box_geometry, shape_geometry, tetrahedron_geometry,
+    Mesh, Shape, box_geometry, circle_geometry, cylinder_geometry, merge_geometries,
+    plane_geometry, ring_geometry, rounded_box_geometry, shape_geometry, tetrahedron_geometry,
 };
 use sloppy_core::models::{
     BarrelScrap, DEFAULT_BOX_RADIUS, TEAM_COLORS, barrel_scrap_geometry, cylinder_part, paint,
@@ -603,16 +603,18 @@ pub fn mine(team: Team) -> Node {
         0.12,
         0.0,
     );
-    put(
-        &mut root,
-        named(
-            cylinder_part(0.17, 0.07, TEAM_COLORS[team.index()], 12),
-            joint::MINE_LIGHT,
-        ),
-        0.0,
-        0.24,
-        0.0,
-    );
+    // The same round blue and diamond red lights as Roblox, so the
+    // flashing silhouette identifies the team even without colour.
+    let color = TEAM_COLORS[team.index()];
+    let cap = match team {
+        Team::Blue => cylinder_part(0.17, 0.07, color, 12),
+        Team::Red => {
+            let mut diamond = shadowed(arc(box_geometry(0.34, 0.07, 0.34)), paint(color));
+            diamond.rotation = glam::DQuat::from_rotation_y(PI / 4.0);
+            diamond
+        }
+    };
+    put(&mut root, named(cap, joint::MINE_LIGHT), 0.0, 0.24, 0.0);
     root
 }
 
@@ -682,6 +684,34 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn mine_lights_distinguish_teams_by_silhouette_without_extra_parts() {
+        use crate::material::MaterialInterner;
+        use crate::model::prepare_model;
+        use glam::DMat4;
+        use sloppy_core::geometry::node_bounds;
+
+        for team in [Team::Blue, Team::Red] {
+            let model = mine(team);
+            assert_eq!(
+                prepare_model(&model, &mut MaterialInterner::default())
+                    .parts
+                    .len(),
+                2
+            );
+            let cap = &model.children[1];
+            assert_eq!(cap.name, joint::MINE_LIGHT);
+            let bounds = node_bounds(cap, DMat4::IDENTITY);
+            let width = bounds.max.x - bounds.min.x;
+            let span = match team {
+                Team::Blue => 0.34,
+                Team::Red => 0.34 * 2.0_f64.sqrt(),
+            };
+            assert!((width - span).abs() < 1e-5, "{team:?} light spans {width}");
+            assert!(bounds.max.x < MINE_RADIUS);
         }
     }
 

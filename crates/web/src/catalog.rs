@@ -371,7 +371,7 @@ pub const KEYBOARD_CONTROLS: [ControlLine; 8] = [
 /// stick turns the turret and fires immediately, without a release shot.
 pub const TOUCH_CONTROLS: [ControlLine; 7] = [
     line("Drive", &["Left stick"]),
-    line("Aim and fire", &["Tap the arena"]),
+    line("Aim and fire", &["Tap an enemy tank"]),
     line("Aim a shot", &["Drag FIRE, then lift"]),
     line("Cancel shot", &["Slide FIRE to center"]),
     line("Drop mine", &["Mine button"]),

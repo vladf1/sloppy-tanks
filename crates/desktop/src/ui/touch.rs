@@ -93,9 +93,9 @@ pub fn controls(
         zoom_key(&painter, layout.zoom_out.center(), "−");
     }
     let shown = state.touch_shown;
-    if touch.acting && !touch.learned && !touch.first_person && shown < HINT_SECONDS + HINT_FADE {
+    if touch.acting && !touch.learned && shown < HINT_SECONDS + HINT_FADE {
         let opacity = (1.0 - (shown - HINT_SECONDS).max(0.0) / HINT_FADE) as f32;
-        fire_hint(context, &painter, opacity);
+        fire_hint(context, &painter, opacity, touch.first_person);
     }
 }
 
@@ -561,7 +561,7 @@ fn zoom_key(painter: &Painter, center: Pos2, label: &str) {
 /// thumb uses, with a target ring that breathes; under the score where a narrow tablet's
 /// score takes that corner. A phone's tighter corner has the tag level with its score;
 /// held upright, where the zoom pair takes that corner, under it.
-fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32) {
+fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32, first_person: bool) {
     let viewport = context.viewport_rect();
     let content = context.content_rect();
     let (left, top) = if super::hud::score_in_corner(context) {
@@ -579,7 +579,11 @@ fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32) {
     );
     let title = paint::galley(
         painter,
-        "FIRE STICK",
+        if first_person {
+            "HOLD FIRE"
+        } else {
+            "FIRE STICK"
+        },
         bold_font(12.0),
         Color32::WHITE,
         1.4,
@@ -587,7 +591,11 @@ fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32) {
     );
     let note = paint::galley(
         painter,
-        "Drag to aim, lift to fire",
+        if first_person {
+            "Slide sideways to turn"
+        } else {
+            "Drag to aim, lift to fire"
+        },
         egui::FontId::proportional(12.0),
         hex(0xd9e8f6),
         0.0,
