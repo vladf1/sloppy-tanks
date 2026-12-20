@@ -1197,6 +1197,26 @@ sequential guard pairs were mixed at 3.733 → 4.400 s in Low and
 5.950 → 5.350 s in Auto. A follow-up aligned the guard with the existing
 late renderer allowance and added a final current-field scan.
 
+The final package passed first draws and early strikes in all four
+paired runs. The deliberately missing-part test again showed recovery
+without deploying. These are first-control times measured in isolated
+macOS Studio sessions after entering the Solo destination.
+
+| Final scoped package against revision 108 | First control before → after |
+| --- | ---: |
+| Cold Auto A → B | 5.849 → 4.383 s |
+| Cold Low B → A | 3.699 → 4.150 s |
+| Cold Low A → B | 6.334 → 3.800 s |
+| Warm Auto A → B | 3.666 → 3.534 s |
+
+The late recovery case is covered by the Luau tests. They also check
+cancellation, failed-art retry and the final renderer scan. The exporter
+reproduced the 408,320 embedded image bytes and all index values. The
+validated place is 10,865,127 bytes, SHA-256
+`e46294f7355a05a3f38b02b1abe29534a68a259a8be684b76c356d4ebf502455`.
+Roblox confirmed that exact package as private development place
+revision 109.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record
