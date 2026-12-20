@@ -1417,6 +1417,58 @@ upright wall of house 94, `Bodies_Neighborhood.c1706`
 bytes. This wait occurred before the sweep and involved an original
 body mesh, outside the 125 packed skins.
 
+Cooking that wall alone with Roblox's Hull collision mode changed 120
+of 294 ray results. The next prototype kept the original Default
+collision mode. Its 294-ray comparison matched all hit classifications
+and had a maximum hit distance difference of 0.00075 studs. The wall
+also released and moved after an adjacent support was hit. In a fresh
+Low pair, control took 6.049 seconds with the stock wall and 7.033
+seconds with the cooked wall. Both arms passed their first draw and
+scripted damage checks. The prototype remains test-only.
+
+## Cooking all 125 Neighborhood skins
+
+The full local package retains 125 cooked templates, their 1,085
+joint bindings and 936 original mesh references. It grows the tested
+place from 10,890,774 to 17,611,307 bytes. Both arms used the larger
+place in the paired Studio tests. The measurements begin in the
+destination client.
+
+The original two-worker cook missed the assembly budget. Batching
+face creation and per-corner attributes preserved all 356,698 faces
+and reduced those API calls from 1,143,839 to 4,737 in the offline
+comparison. The two-worker Studio run still fell back at 2.001
+seconds with 2,021 stock parts. In a separate eight-second diagnostic,
+the packed assembly took 5.340 seconds and reached control at 7.433
+seconds. The renderer still reported a fetch at handoff. Content
+conversion and MeshPart creation accounted for most measured cook
+time, with waits that can overlap across workers.
+
+Six workers completed assembly within the normal two-second allowance
+in three Studio launches. The first candidate reached control at
+4.982 seconds. The paired results follow.
+
+| Full local package with six workers | First control before → after | Packed assembly |
+| --- | ---: | ---: |
+| Cold Low A → B | 4.050 → 4.151 s | 1.710 s |
+| Cold Auto B → A | 6.030 → 4.268 s | 1.863 s |
+
+Both pairs passed the first draw and the two scripted hits. Client
+frame p95 during the damage wait was within 19 ms in all four arms.
+The raw server heartbeat observer recorded gaps of 437.8 and 439.7 ms
+around the paired startup cooks. The first reported interval may span
+time before the observer subscribed. Both pairs verified the cached
+templates and original colliders.
+
+A separate Low cold launch reached control at 3.982 seconds after
+1.802 seconds of packed assembly. Four additional houses (73, 79, 94
+and 98) passed the scripted reveal and collapse checks with 16 local
+skins and 36 moving original colliders. Reviewed footage samples showed
+the selected roofs and wall sections during the camera passes. The
+four-house probe retained 125 templates and 1,085 joints throughout its
+608 sampled frames. Repeat starts and the larger place's live server
+startup cost still need qualification.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record
