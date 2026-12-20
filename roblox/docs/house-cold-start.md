@@ -1480,7 +1480,7 @@ local skins and 324 moving original colliders across 5,295 sampled
 frames, with no missing inventory, damage or motion checks. It used
 scripted state checks for coverage across the 35 houses.
 
-The server's first raw heartbeat in that run was 348.66 ms; just 21.31
+The server's first raw heartbeat in that run was 348.66 ms. Only 21.31
 ms had elapsed since the observer subscribed. A later heartbeat gap
 inside the cook measured 268.61 ms. Client loading p95 was within 19 ms
 and the longest observed in-window gap was 46.34 ms. Repeat starts and
@@ -1520,6 +1520,75 @@ A separate forced stale import caused the complete stock path to run.
 The server announced 2,021 parts, the client verified all 2,021 and first
 control arrived at 6.516 seconds. The two scripted hits passed. The
 overlap prototype remains test-only.
+
+### Replicating the existing body meshes while skins cook
+
+Both arms used the same package, six early cook workers and strict
+first-draw gate. The staged arm attached the existing hidden body
+parts to the arena one house at a time during cooking. Each house adopted
+the same folder and parts at commit. The test reused all 936 original
+parts in each staged arm and checked for duplicate chunks and visible
+or queryable bodies before control.
+
+| Exact packed map with body staging | First control before → after |
+| --- | ---: |
+| Cold Low A → B | 8.067 → 6.894 s |
+| Cold Low B → A | 4.767 → 3.330 s |
+| Cold Auto A → B | 5.133 → 4.785 s |
+
+All six runs passed the first draw and the two scripted hits. The largest
+staging turn in each candidate was 0.738, 6.115 and 5.789 ms respectively.
+A separate stale-import test reused all 936 staged parts and filled in
+the remaining stock pieces. Both sides verified the 2,021-part fallback
+before control at 4.012 seconds, and the scripted hits passed. The pairs
+isolate staging within the exact packed prototype. The full shipped path
+and live server startup still need direct comparison.
+
+The follow-up Low sweep reached control at 3.249 seconds. It passed the
+two immediate damage checks and the other 35 houses, including all 120
+additional skins and 324 original moving colliders, over 5,290 sampled
+frames. The first staging turn took 6.006 ms. Instrumentation attributed
+5.535 ms to loading the house destruction metadata, 0.306 ms to assembling
+the parts and 0.149 ms to publishing the folder. The 936 staged parts
+were reused. The largest in-window client gap was 44.83 ms during loading.
+
+A separate Auto launch reached control at 3.415 seconds and verified
+16 skins and 36 moving original colliders in the four-house camera pass.
+Reviewed footage samples showed the walls and roofs through collapse.
+
+### Comparison against the published revision
+
+The stock arm used the exact 10,865,127-byte file deployed as private
+development revision 109. The staged arm used the 17,611,686-byte test
+place. Timings start at local Play after each file opens. The first Low
+pair went from 7.583 to 3.549 seconds, with both checks passing. A short
+local build overlapped the stock startup and could have influenced it.
+
+The clean Low reverse pair went from 5.099 to 3.516 seconds. Both first
+draws and immediate damage checks passed. Collapse frame p95 went from
+18.70 to 18.11 ms. Settled graphics mesh memory went from 40.43 to
+39.07 MiB. Settled Studio process RSS went from 4,239,344 to 4,432,448
+KiB. That process includes the editor, client and server, so this pair
+does not isolate client memory or measure a phone.
+
+### Lossless skin payloads in binary attributes
+
+The next test package stores Zstd frames in server-only binary attributes
+and losslessly differences the triangle indices. It rebuilt all 125 raw
+streams byte for byte through the decoder read back from the place. The
+test file is 14,769,673 bytes, 2,842,013 bytes smaller than the staged
+Base64 package. Timing comparisons use the same render and inventory
+gates with both input formats.
+
+| Staged skin input format | First control before → after | Collapse frame p95 before → after |
+| --- | ---: | ---: |
+| Cold Low B → A | 4.866 → 3.367 s | 18.71 → 18.48 ms |
+| Cold Auto A → B | 3.263 → 4.334 s | 18.79 → 19.16 ms |
+
+Both pairs passed first draw and both damage checks. In the Low pair,
+the last worker finished at 2.501 seconds in both arms. The smaller
+package therefore has a verified byte saving and mixed Studio join
+times. The timings exclude delivery of the place file.
 
 ## Exact geometry across all maps
 
