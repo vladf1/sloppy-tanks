@@ -740,8 +740,9 @@ fn grass_drawn(p: DVec2, hills: &Hills, lines: &Lines) -> [f32; 3] {
         ground_tint(at, [0.0, 1.0, 0.0], hills, lines)
     };
     // Each cell splits along the diagonal from its (x0, z1) corner to its (x1, z0) one.
-    let (a, b, d) = (corner(ix, iz), corner(ix, iz + 1.0), corner(ix + 1.0, iz));
+    let (b, d) = (corner(ix, iz + 1.0), corner(ix + 1.0, iz));
     let drawn: [f32; 3] = if u + v <= 1.0 {
+        let a = corner(ix, iz);
         std::array::from_fn(|i| a[i] + (d[i] - a[i]) * u as f32 + (b[i] - a[i]) * v as f32)
     } else {
         let c = corner(ix + 1.0, iz + 1.0);
@@ -755,8 +756,7 @@ fn grass_drawn(p: DVec2, hills: &Hills, lines: &Lines) -> [f32; 3] {
 /// How much of the planted ground's colour lies at `p`, from 0 to 1: all of it inside
 /// the planted zones, none past them, fading over the zones' own metre of edge along a
 /// line that wanders a little.
-fn planted_weight(p: DVec2, lines: &Lines) -> f64 {
-    let zone = zones(p, lines);
+fn planted_weight(p: DVec2, zone: &Zones) -> f64 {
     // Outside the level's wall only the bank under Senda Parkway is planted: the natural
     // grass runs up to the wall everywhere else.
     let open = (1.0 - zone.lawn).max(zone.front)
@@ -773,8 +773,9 @@ fn planted_weight(p: DVec2, lines: &Lines) -> f64 {
 /// What the ground looks like at `p` from above, as a tint over the packed-dirt tile:
 /// the planted ground where it lies, fading into the ground's own colour at its edges.
 fn ground_seen(p: DVec2, hills: &Hills, lines: &Lines) -> [f32; 3] {
-    let w = planted_weight(p, lines) as f32;
-    let planted = planted_tint(p, lines);
+    let zone = zones(p, lines);
+    let w = planted_weight(p, &zone) as f32;
+    let planted = planted_tint(p, &zone);
     if w >= 1.0 {
         return planted;
     }
@@ -851,7 +852,7 @@ impl PlantedGrid {
         grid.planted = (0..(cells + 1) * (cells + 1))
             .map(|k| {
                 let p = grid.corner(k % (cells + 1), k / (cells + 1));
-                planted_weight(p, lines) > 0.0 && !is_senda_paved(p.x, p.y)
+                planted_weight(p, &zones(p, lines)) > 0.0 && !is_senda_paved(p.x, p.y)
             })
             .collect();
         grid
@@ -922,19 +923,21 @@ impl GroundCover<'_> {
                 .iter()
                 .any(|middle| middle.distance(p) < CUL_DE_SAC_RADIUS - room)
             || self.streets.iter().any(|(street, line)| {
+                let signed = line.signed_distance(p);
+                let distance = signed.abs();
+                let road = distance < street.half() - room;
+                let side = signed.signum();
+                let (near, far) = walk_band(*street, side);
+                // Only points on the road or walk need the distance along the street.
+                if !(road || (near + room..far - room).contains(&distance)) {
+                    return false;
+                }
                 // Square across its ends, as its ribbons are drawn.
                 let along = line.along(p);
                 if along < room || along > line.length() - room {
                     return false;
                 }
-                let distance = line.distance(p);
-                if distance < street.half() - room {
-                    return true;
-                }
-                let side = line.signed_distance(p).signum();
-                let (near, far) = walk_band(*street, side);
-                (near + room..far - room).contains(&distance)
-                    && walk_keep(*street, side, &self.corners, &self.flares, p) > room
+                road || walk_keep(*street, side, &self.corners, &self.flares, p) > room
             })
     }
 }
@@ -1002,8 +1005,7 @@ const PLANTED_EDGE: (f64, f64) = (0.5, 0.45);
 /// groundcover drifting through it (more of it down the bank and round the tract), the
 /// shaded groundcover of the slope behind Gaviota's south row and of the bank's foot,
 /// the front beds' dark mulch and the park's mown lawn.
-fn planted_tint(p: DVec2, lines: &Lines) -> [f32; 3] {
-    let zone = zones(p, lines);
+fn planted_tint(p: DVec2, zone: &Zones) -> [f32; 3] {
     let park = lawn_tone(p, WEST_PARK_LAWN);
     let noise = 0.5
         + 0.18 * (p.x * 0.53 + p.y * 0.71).sin()
@@ -1183,20 +1185,21 @@ fn zones(p: DVec2, lines: &Lines) -> Zones {
     );
     let (inside, ahead) = lines.lot(p);
     // No lots across Senda Parkway (its left), where Neblina's line ends.
-    let south_of_way = (-lines.way.signed_distance(p)).clamp(0.0, 1.0);
-    let way = lines.way.distance(p) - Street::SendaParkway.half();
+    let signed = lines.way.signed_distance(p);
+    let south_of_way = (-signed).clamp(0.0, 1.0);
+    let way = signed.abs() - Street::SendaParkway.half();
     // South of Rumbo (its right) and north of Gaviota (its left).
     let between = ((-rumbo).min(gaviota) - rows + 1.0).clamp(0.0, 1.0)
         * ((lines.greenbelt_end - p.x) / HILLSIDE_BLEND).clamp(0.0, 1.0);
     // Past Rumbo's lots on Neblina's east side, short of Gaviota's first lot.
+    let along = lines.gaviota.along(p);
     let mouth = ((-rumbo) - rows + 1.0).clamp(0.0, 1.0)
         * (gaviota - STREET_HALF_WALK).clamp(0.0, 1.0)
-        * (lines.mouth_end - lines.gaviota.along(p)).clamp(0.0, 1.0);
+        * (lines.mouth_end - along).clamp(0.0, 1.0);
     let lawn = (inside + 0.5).clamp(0.0, 1.0) * south_of_way * (1.0 - mouth);
     // Neblina's west side and Gaviota's south side (Neblina's line's right), past
     // their rows: the field before the bend, the slope past it.
     let outer = ((-gaviota) - rows + 1.0).clamp(0.0, 1.0) * (1.0 - lawn) * south_of_way;
-    let along = lines.gaviota.along(p);
     let south = outer * ((along - lines.bend) / HILLSIDE_BLEND + 0.5).clamp(0.0, 1.0);
     // Before the west row's first lot the field comes round past the rows' back walls to
     // the corner bed by Neblina's sidewalk, so the lawn round the blue pad there does not
@@ -3003,8 +3006,12 @@ impl Thicket {
 /// lots' walls, the walk, the spots it keeps clear and the end of the greenbelt
 /// short of the hillside, and none in its planted mouth; and how far into the lane's
 /// middle it lies, from 0 by the walls to 1, where the thicket stands tallest.
+/// Only a point in the thicket needs its distance into the lane.
 fn mat_weight(p: DVec2, lines: &Lines, thicket: &Thicket) -> (f64, f64) {
     let zone = zones(p, lines);
+    if zone.greenbelt <= zone.mouth {
+        return (0.0, 0.0);
+    }
     let off_walls = -lines.lot(p).0;
     let mut w = (zone.greenbelt - zone.mouth).max(0.0)
         * rise((off_walls - MAT_WALL_ROOM) / MAT_RISE)
@@ -3386,7 +3393,7 @@ fn greenbelt_mat(lines: &Lines, thicket: &Thicket) -> Option<Node> {
         (MAT_STEP, 4.0),
         &|p| {
             let (w, slope) = mat_weight(p, lines, thicket);
-            (w, w * mat_height(p, slope))
+            mat_sample(w, || mat_height(p, slope))
         },
         &|p, height| mat_tone(p, height / tall, &MAT_TONES, MAT_SHADE),
     )
@@ -3408,6 +3415,16 @@ fn mat_tone(p: DVec2, light: f64, tones: &[[f32; 3]; 3], shade: [f32; 3]) -> [f3
         let leaf = a[i] + (b[i] - a[i]) * t as f32;
         shade[i] + (leaf - shade[i]) * (0.35 + 0.65 * light) as f32
     })
+}
+
+/// The rectangular grid extends well past the planted area. Keep its zero-weight
+/// corners for the cells along the edge, without building shrub domes there.
+fn mat_sample(weight: f64, height: impl FnOnce() -> f64) -> (f64, f64) {
+    if weight == 0.0 {
+        (0.0, 0.0)
+    } else {
+        (weight, weight * height())
+    }
 }
 
 /// A planted mat as one surface over a grid `step` metres fine across `bounds`: `field`
@@ -3567,10 +3584,14 @@ impl Outer {
             return (0.0, 0.0);
         }
         let south = (zone.south / outer).clamp(0.0, 1.0);
+        let inside = self.inside(p);
         let mut w = outer
             * park
             * rise((-lines.lot(p).0 - WALL_FOOT - 0.2) / MAT_RISE)
-            * rise((self.inside(p) - 0.4) / MAT_RISE);
+            * rise((inside - 0.4) / MAT_RISE);
+        if w == 0.0 {
+            return (0.0, 0.0);
+        }
         // Where a walk cuts across it, the mat slopes down to the paving over a couple of
         // metres, as a planted bank ends, rather than standing cut off at its full height.
         for (reach, line) in &self.streets {
@@ -3587,7 +3608,7 @@ impl Outer {
         }
         // The south slope's scrub stops short of the lane along the level's wall, which
         // follows the row's back walls rather than one line of z.
-        let lane = rise((self.inside(p) - SOUTH_LANE) / SOUTH_MAT_EDGE);
+        let lane = rise((inside - SOUTH_LANE) / SOUTH_MAT_EDGE);
         w *= 1.0 - south * (1.0 - lane);
         // Past the west band the park's lawn.
         w *= south + (1.0 - south) * west_band(p, lines);
@@ -3705,9 +3726,10 @@ fn bank_planting() -> Node {
         for &pickup in &outer.pickups {
             w *= rise((pickup.distance(p) - OUTER_PICKUP_ROOM) / BANK_MAT_EDGE);
         }
-        let mound = 0.7 * domes(p, BANK_MAT_DOME) + 0.3 * domes(p + DVec2::splat(0.31), 0.45);
-        let height = BANK_MAT.0 + (BANK_MAT.1 - BANK_MAT.0) * mound;
-        (w, w * height)
+        mat_sample(w, || {
+            let mound = 0.7 * domes(p, BANK_MAT_DOME) + 0.3 * domes(p + DVec2::splat(0.31), 0.45);
+            BANK_MAT.0 + (BANK_MAT.1 - BANK_MAT.0) * mound
+        })
     };
     let tone =
         |p: DVec2, height: f64| mat_tone(p, height / BANK_MAT.1, &BANK_MAT_TONES, BANK_MAT_SHADE);
@@ -3783,7 +3805,7 @@ fn outer_slopes() -> Node {
     let outer = Outer::new(&lines);
     let field = |p: DVec2| {
         let (w, south) = outer.weight(p, &lines);
-        (w, w * Outer::height(p, &lines, south))
+        mat_sample(w, || Outer::height(p, &lines, south))
     };
     let tall = WEST_MAT.1 + WEST_MAT_RISE;
     let tone = |p: DVec2, height: f64| {
@@ -7819,6 +7841,37 @@ mod ground_tests {
             }
         });
         found
+    }
+
+    #[test]
+    fn scrub_edges_keep_the_ground_colour_without_building_shrubs() {
+        let leaves = [0.1, 0.7, 0.2];
+        let patch = scrub_surface(
+            (DVec2::ZERO, DVec2::ONE),
+            (1.0, 1.0),
+            &|p| {
+                mat_sample(p.x * 0.5, || {
+                    assert_eq!(p.x, 1.0, "no shrub on the bare edge");
+                    1.0
+                })
+            },
+            &|_, _| leaves,
+        )
+        .expect("the half-planted cell still draws");
+        let mesh = &patch.drawable.as_ref().unwrap().mesh;
+        let (hills, lines) = (Hills::new(), Lines::new());
+        assert_eq!(mesh.positions.len(), 4);
+        assert_eq!(mesh.colors.len(), 4);
+        for (&[x, y, z], &colour) in mesh.positions.iter().zip(&mesh.colors) {
+            if x == 0.0 {
+                let at = DVec2::new(f64::from(x), f64::from(z));
+                assert_eq!(y, -MAT_SINK.0 as f32);
+                assert_eq!(colour, ground_seen(at, &hills, &lines));
+            } else {
+                assert_eq!(y, (0.5 - MAT_SINK.0) as f32);
+                assert_eq!(colour, leaves);
+            }
+        }
     }
 
     /// The bank's carpet keeps under the concrete mow strip at the view fence's foot: its

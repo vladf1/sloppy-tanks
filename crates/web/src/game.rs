@@ -989,8 +989,26 @@ impl Game {
         view_config: ViewConfig,
         config: GameConfig,
     ) -> Result<Game, PageError> {
+        let deferred = config.defer_arena;
+        let mut game = Self::create_menu(canvas, view_config, config).await?;
+        if deferred {
+            game.begin_view();
+        } else {
+            game.view.build_scenery(&game.state.map_theme);
+            game.reset_view();
+        }
+        Ok(game)
+    }
+
+    /// Create the shell's menu renderer and initial simulation without requesting
+    /// any arena assets. Start the arena with [`Self::begin_view`] on Single Player.
+    pub async fn create_menu(
+        canvas: RenderTarget,
+        view_config: ViewConfig,
+        config: GameConfig,
+    ) -> Result<Game, PageError> {
         let PageView {
-            mut view,
+            view,
             canvas,
             graphics,
             seed,
@@ -1015,9 +1033,6 @@ impl Game {
         });
         let sim = Simulation::new(seed, setup);
         let state = sim.render_state(None);
-        if !config.defer_arena {
-            view.build_scenery(&state.map_theme);
-        }
         let mut game = Game {
             sim: TrackedSimulation::new(sim),
             view,
@@ -1032,7 +1047,7 @@ impl Game {
             auto_rounds: false,
             completed_rounds: 0,
             frame_index: 0,
-            prepared: true,
+            prepared: false,
             prepare_compiled: 0,
             loading: None,
             events: Vec::new(),
@@ -1048,11 +1063,6 @@ impl Game {
             recap: None,
         };
         game.canvas.apply(&mut game.view);
-        if config.defer_arena {
-            game.begin_view();
-        } else {
-            game.reset_view();
-        }
         Ok(game)
     }
 
@@ -1363,7 +1373,7 @@ impl Game {
 
     /// Begin rebuilding the presentation for the simulation's current world; `prepare`
     /// steps build it a piece at a time, then prepare it.
-    fn begin_view(&mut self) {
+    pub fn begin_view(&mut self) {
         self.fill_state();
         self.view.begin_build(&self.state);
         self.prepared = false;

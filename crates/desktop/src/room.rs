@@ -165,6 +165,19 @@ impl RoomSession {
         selection: RoomSelection,
         network: NetworkTools,
     ) -> Result<Self, Box<(Shell, String)>> {
+        // Once the player chooses Join or Create, overlap the house download with
+        // renderer startup. An invite can name a different map than single player.
+        #[cfg(target_arch = "wasm32")]
+        let map = selection
+            .choice
+            .create
+            .as_ref()
+            .map(|settings| settings.map_mode)
+            .or_else(|| shell.rooms.selected_map());
+        #[cfg(target_arch = "wasm32")]
+        if map == Some(MapId::Neighborhood) {
+            crate::app::install_imported_home();
+        }
         let window = shell.window.clone();
         let config = NetConfig {
             server: selection.server.clone(),
@@ -254,6 +267,10 @@ impl RoomSession {
             audio.set_volume(session.prefs.volume);
         }
         session.pump();
+        // Start the socket first. The actual arena replaces this prefetch if
+        // the host changed maps since the directory listed the room.
+        #[cfg(target_arch = "wasm32")]
+        crate::app::prefetch_room_map(session.game.renderer(), map);
         Ok(session)
     }
 

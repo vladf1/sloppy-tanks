@@ -479,6 +479,11 @@ enum Progress {
 /// Preparing the chosen arena, and building what it left for later.
 #[derive(Debug, Default)]
 struct Preparation {
+    /// Only room links and returns can start without an arena.
+    options: Option<GameOptions>,
+    /// While waiting on an invite, fetch its files only when its map changes.
+    #[cfg(target_arch = "wasm32")]
+    downloading: Option<MapId>,
     /// The prepared options' arena is still preparing.
     preparing: bool,
     /// The library's wrecks, which preparation leaves for later, build a step a redraw
@@ -488,6 +493,20 @@ struct Preparation {
 }
 
 impl Preparation {
+    fn for_menu(rooms: &RoomsState, options: GameOptions) -> Self {
+        let preparing = rooms.warm_arena(options.map_mode);
+        Self {
+            options: preparing.then_some(options),
+            preparing,
+            ..Self::default()
+        }
+    }
+
+    /// Finish an arena already started, including its in-flight textures and bakes.
+    fn requested(&self, rooms: &RoomsState, wanted: GameOptions) -> Option<GameOptions> {
+        (self.options.is_some() || rooms.warm_arena(wanted.map_mode)).then_some(wanted)
+    }
+
     /// A new arena to prepare.
     fn restart(&mut self) {
         self.preparing = true;
@@ -531,6 +550,17 @@ fn map_bakes(map: MapId) -> &'static [&'static str] {
         .map_or(&[], |theme| theme_bakes(theme.as_str()))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn prefetch_room_map(renderer: &mut sloppy_render::gpu::Renderer, map: Option<MapId>) {
+    let files = map
+        .and_then(|id| {
+            sloppy_render::presentation::theme::Theme::from_name(id.as_str()).map_theme()
+        })
+        .map(sloppy_core::models::round_texture_files)
+        .unwrap_or_default();
+    renderer.prefetch_textures(&files);
+}
+
 /// The window, its game and everything around it.
 struct Session {
     window: Arc<Window>,
@@ -548,8 +578,6 @@ struct Session {
     build: String,
     /// The team the engine drew for the player (`initial_game_options`).
     human_team: Team,
-    /// The options the engine's world was built with.
-    prepared_options: GameOptions,
     preparation: Preparation,
     /// Battle Setup choices that have been on screen for a frame, ready to rebuild for.
     options_shown: Option<GameOptions>,
@@ -781,7 +809,7 @@ impl Session {
             audio,
             debug,
             build,
-            rooms,
+            mut rooms,
             seats,
             frame_log,
             autoplay,
@@ -792,9 +820,15 @@ impl Session {
         // The team is the seed's to draw.
         let extra_levels = debug || prefs.debug;
         let options = prefs.game_options(Team::Blue, extra_levels);
+        let opening_room = rooms.opening_room();
+        // Let the invite lookup run alongside renderer startup. The menu takes its
+        // answer below when available, or on a later frame as usual.
+        if opening_room {
+            rooms.poll(extra_levels);
+        }
         // Overlap a returning player's house download with renderer startup.
         #[cfg(target_arch = "wasm32")]
-        if options.map_mode == MapId::Neighborhood {
+        if !opening_room && options.map_mode == MapId::Neighborhood {
             install_imported_home();
         }
         let config = GameConfig {
@@ -805,7 +839,7 @@ impl Session {
             human_team: None,
             game_mode: Some(options.game_mode),
             autoplay,
-            defer_arena: true,
+            ..GameConfig::default()
         };
         let view = ViewConfig {
             seed,
@@ -815,12 +849,20 @@ impl Session {
         // conversion until the UI can actually show the sheet.
         #[cfg(target_arch = "wasm32")]
         let art = ui::icons::Art::preload_tanks();
-        let mut game = Game::create_with(target, view, config)
+        let mut game = Game::create_menu(target, view, config)
             .await
             .map_err(engine_error)?;
+        if opening_room {
+            rooms.poll(extra_levels);
+        }
         let hud = game.hud().into_owned();
-        let overlay = Overlay::new(window.clone(), game.renderer())?;
         let human_team = hud.human_team;
+        let preparation =
+            Preparation::for_menu(&rooms, prefs.game_options(human_team, extra_levels));
+        if preparation.preparing {
+            game.begin_view();
+        }
+        let overlay = Overlay::new(window.clone(), game.renderer())?;
         let mut session = Self {
             human_team,
             window,
@@ -840,8 +882,7 @@ impl Session {
             bakes_started: Vec::new(),
             debug,
             build,
-            prepared_options: prefs.game_options(human_team, extra_levels),
-            preparation: Preparation::default(),
+            preparation,
             options_shown: None,
             in_round: false,
             phase: MatchPhase::Ready,
@@ -863,7 +904,6 @@ impl Session {
             prefs,
         };
         session.ui.starting = autoplay;
-        session.preparation.restart();
         Ok(session)
     }
 
@@ -1072,7 +1112,7 @@ impl Session {
                 if let Err(error) = self.game.respawn_in(kind) {
                     report!("{}", engine_error(error));
                 }
-                self.prepared_options = self.wanted_options();
+                self.preparation.options = Some(self.wanted_options());
             }
             Action::SelectAmmo(slot) => {
                 if self.phase == MatchPhase::Playing && self.alive {
@@ -1177,28 +1217,49 @@ impl Session {
     /// that build it or create pipelines follow each other until the slice is spent;
     /// one that only waits (for textures, background compiles, the GPU) ends it.
     fn prepare(&mut self) -> Result<(), String> {
+        let start = poll_start(&mut self.ui);
         if !self.menu_shown {
             // The bake's workers start beside the first frame.
             self.start_bake_early();
             return Ok(());
         }
-        let start = poll_start(&mut self.ui);
-        let wanted = self.wanted_options();
+        let Some(wanted) = self
+            .preparation
+            .requested(&self.ui.rooms, self.wanted_options())
+        else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let map = self.ui.rooms.invited_map();
+                if map != self.preparation.downloading {
+                    self.preparation.downloading = map;
+                    // The room needs the house models before it can build. Give
+                    // that file a connection before the textures queue up.
+                    if map == Some(MapId::Neighborhood) {
+                        install_imported_home();
+                    }
+                    prefetch_room_map(self.game.renderer(), map);
+                }
+            }
+            return Ok(());
+        };
         // The Neighborhood's arena waits for its houses' models (hashed files a page
         // downloads once the map is chosen): built before they arrive, the round would
         // show the coded houses. Other maps draw none and never download them.
         if wanted.map_mode == MapId::Neighborhood && !install_imported_home() {
             return Ok(());
         }
-        if wanted != self.prepared_options {
+        if Some(wanted) != self.preparation.options {
             // The rebuild's first step holds this thread for a moment: the player's new
             // choice, or GO's LOADING…, shows first, as the page waits for a paint.
             if self.options_shown.as_ref() != Some(&wanted) {
                 self.options_shown = Some(wanted);
                 return Ok(());
             }
-            self.game.set_game_options(&wanted);
-            self.prepared_options = wanted;
+            if !self.game.set_game_options(&wanted) {
+                // Opening Single Player on the choices the simulation already has.
+                self.game.begin_view();
+            }
+            self.preparation.options = Some(wanted);
             self.preparation.restart();
             // A bake started for the map left behind, unclaimed, can stop.
             if let Some(bake) = &self.bake
@@ -1236,7 +1297,10 @@ impl Session {
         if self.bake.is_some() {
             return;
         }
-        let Some(&key) = map_bakes(self.prepared_options.map_mode).first() else {
+        let Some(options) = self.preparation.options else {
+            return;
+        };
+        let Some(&key) = map_bakes(options.map_mode).first() else {
             return;
         };
         if self.bakes_started.iter().any(|started| started == key) {
@@ -1769,6 +1833,41 @@ mod tests {
         }
         assert!(state.starting);
         state
+    }
+
+    #[test]
+    fn an_invite_or_a_room_exit_waits_for_single_player_before_building_its_arena() {
+        let mut ui = UiState::default();
+        let wanted = Preferences::default().game_options(Team::Blue, false);
+        ui.rooms.open_link(Some("ABCD2345"));
+        let mut preparation = Preparation::for_menu(&ui.rooms, wanted);
+        assert!(!preparation.preparing);
+        assert_eq!(preparation.requested(&ui.rooms, wanted), None);
+        preparation.prebuild(|| panic!("the room list needs no wrecks"));
+
+        ui.rooms.multiplayer = false;
+        ui.starting = true;
+        assert_eq!(preparation.requested(&ui.rooms, wanted), Some(wanted));
+        assert!(poll_start(&mut ui), "GO may arrive on the first solo frame");
+
+        ui.rooms.returned_from("ABCD2345", "");
+        let returned = Preparation::for_menu(&ui.rooms, wanted);
+        assert_eq!(returned.requested(&ui.rooms, wanted), None);
+        assert!(!poll_start(&mut ui));
+    }
+
+    #[test]
+    fn multiplayer_without_an_invite_keeps_create_room_warm() {
+        let initial = Preferences::default().game_options(Team::Blue, false);
+        let changed = GameOptions {
+            human_team: Team::Red,
+            ..initial
+        };
+        let mut rooms = RoomsState::default();
+        rooms.open_link(None);
+        let preparation = Preparation::for_menu(&rooms, initial);
+        assert!(preparation.preparing);
+        assert_eq!(preparation.requested(&rooms, changed), Some(changed));
     }
 
     #[test]
