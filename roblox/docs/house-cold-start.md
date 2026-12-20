@@ -618,6 +618,58 @@ combined candidates passed both strikes, with four-house waits of 0.916 and
 0.900 s. Both combined controls were faster and exposed uncovered fetches.
 These comparisons leave the experiment off the published place.
 
+#### Draw nearby loose pieces before the battlefield opens
+
+The field-first candidate draws temporary copies of the original loose
+pieces from the opening lanes after the ordinary field finishes. It removes
+the copies before play and repeats the ordinary renderer check. This covers
+the refetch that could hide a flying wall piece even while the intact house
+backing was still visible.
+
+| Map and order | Stock | Candidate | Observation |
+| --- | ---: | ---: | --- |
+| Neighborhood, Auto, B → A | 8.038 s | 3.656 s | Both first draws and both damage checks passed. |
+| Neighborhood, Low, A → B | 6.183 s | 3.851 s | Both first draws and both damage checks passed. |
+| Neighborhood, Auto, B → A, later house 84 | 4.949 s | 3.282 s | Both arms passed through the tracked runner. |
+| Neighborhood, Low, A → B, tracked runner | 2.233 s | 3.134 s | Both logged first draws and hits passed. The control video was too short. |
+| Village, Auto, A → B | 4.239 s | 4.350 s | The candidate passed. The stock later hit exposed fetching meshes. |
+
+The candidate warmed 305 raw mesh and texture pairs in Neighborhood and
+361 in Village. Neighborhood collapse p95 was 17.99 → 17.73 ms in Auto
+and 17.47 → 18.04 ms in Low. The nearby wave took 1.33–1.64 s in the
+original three trials. The quicker stock join in the tracked Low pair
+exposes the cost of waiting for the entire separate wave. Smooth first
+frames, download stalls and frame pacing still need verification outside Studio.
+
+The field-first experiment and ordinary asset trace can be repeated with
+the disposable local runner:
+
+```sh
+BENCH_FIELD_FIRST=1 BENCH_OPENING_TRACE=1 BENCH_HYBRID=1 BENCH_PACED=1 \
+  BENCH_EARLY_TEXTURES=1 BENCH_VIDEO=1 BENCH_LATER_HOUSE=66 \
+  bun roblox/tools/house-packed-ab.ts Neighborhood <unused-slot> <place.rbxl> <place.rbxl> BA
+```
+
+#### Isolate a Scout hull preload stall
+
+One slow Village run was held by two Scout preview batches waiting on the
+same textured hull mesh, `rbxassetid://84927875735095`. The asset remained
+in `Loading` for 5.229 s after its batch began. Both teams share that
+noncolliding hull art. A local comparison built the same 26,914-byte mesh
+chunk from the place and kept its uploaded placement, shared armor texture
+and physical tank hull. It exercised a playable Scout and checked both
+team templates.
+
+| Map and order | Uploaded Scout hull | Local Scout hull | Observation |
+| --- | ---: | ---: | --- |
+| Village B → A | 4.043 s | 2.849 s | Both first draws passed. Stock exposed a late house fetch. |
+| Village A → B | 4.349 s | 2.998 s | Both first draws passed. The same late house fetch appeared in both arms. |
+| Neighborhood A → B | 5.066 s | 4.787 s | Both arms passed the first draw and both strikes. |
+
+This experiment changes the delivery of one visual mesh. It remains local
+while warm-cache costs are checked. The first recorded Scout views had
+matching visible hull paint and tread detail.
+
 #### Stress Test collision cooking
 
 Stress Test still spends about six seconds after first control cooking original

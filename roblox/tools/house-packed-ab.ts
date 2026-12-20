@@ -4,10 +4,12 @@
 // Set BENCH_CAPTURE=0 for gameplay timing without screenshots, BENCH_TRACE=1 for
 // handoff diagnostics, BENCH_LATER_SECONDS to move the later strike (default 3.35)
 // or BENCH_LATER_HOUSE to target a different house in the selected level.
+// BENCH_OPENING_TRACE=1 logs ordinary preload and renderer activity.
 // BENCH_HYBRID=1 uses the optional hybrid exports (bun roblox/tools/export-levels.ts --house-hybrid).
 // BENCH_TIER=low pins the in-game budget for a Studio rendering comparison.
 // BENCH_PACED=1 separates hybrid collider prep from asset release in Village and Neighborhood.
 // BENCH_EARLY_TEXTURES=1 also fetches the shared opening textures early.
+// BENCH_FIELD_FIRST=1 warms nearby damage art after the ordinary field has drawn.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
@@ -37,10 +39,13 @@ const maps: Record<string, number> = {
 const video = process.env.BENCH_VIDEO === "1";
 const capture = !video && process.env.BENCH_CAPTURE !== "0";
 const trace = process.env.BENCH_TRACE === "1";
+const openingTrace = process.env.BENCH_OPENING_TRACE === "1";
 const hybrid = process.env.BENCH_HYBRID === "1";
 const paced = process.env.BENCH_PACED === "1";
 const earlyTextures = process.env.BENCH_EARLY_TEXTURES === "1";
+const fieldFirst = process.env.BENCH_FIELD_FIRST === "1";
 if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
+if (fieldFirst && !paced) throw Error("Field-first releases require BENCH_PACED=1");
 const tier = process.env.BENCH_TIER ?? "auto";
 if (!["auto", "low", "medium", "high"].includes(tier)) throw Error("Invalid BENCH_TIER");
 const laterSeconds = Number(process.env.BENCH_LATER_SECONDS ?? 3.35);
@@ -52,10 +57,20 @@ if (!Number.isFinite(settleSeconds) || settleSeconds < 4.75 || settleSeconds > 3
 const settleMs = Math.round(1000 * settleSeconds);
 const laterMs = Math.round(1000 * laterSeconds);
 const [map, slotInput, baseline, candidate, order = "AB"] = process.argv.slice(2);
+const fieldFirstMaps = ["Village", "Neighborhood"];
+if (fieldFirst && map !== "--check" && !fieldFirstMaps.includes(map))
+  throw Error("Field-first releases compare Village and Neighborhood");
 const firstSlot = Number(slotInput);
 const text = (file: string) => readFileSync(file, "utf8");
 const probe = text("roblox/tests/join_timing.studio.luau");
 const editFixture = text("roblox/tests/house_cold_ab.studio.luau");
+const openingTraceFixture = openingTrace ? text("roblox/tests/opening_asset_trace.studio.luau") : "";
+const fieldFirstFixture = fieldFirst
+  ? [
+      `local FIELD_FIRST_CLIENT = [===[${text("roblox/tests/house_field_first.client.studio.luau")}]===]`,
+      text("roblox/tests/house_field_first.studio.luau"),
+    ].join("\n")
+  : "";
 const clientCode = text("roblox/tests/house_packed_client.studio.luau");
 const serverCode = text("roblox/tests/house_packed_server.studio.luau");
 function replace(s: string, needle: string, replacement: string) {
@@ -149,6 +164,8 @@ local function add(kind,parent,source)
 end
 add("Script",game.ServerScriptService,[==[${serverCode}]==])
 add("LocalScript",game.ReplicatedFirst,[==[${client}]==])
+${openingTraceFixture}
+${packed && fieldFirstMaps.includes(level) ? fieldFirstFixture : ""}
 ${editFixture}`;
   return { edit, client, expected, meshes, joints, first, later };
 }
@@ -200,9 +217,11 @@ await Bun.write(
       laterSeconds,
       settleSeconds,
       trace,
+      openingTrace,
       hybrid,
       paced,
       earlyTextures,
+      fieldFirst,
       tier,
       capture,
       video,
@@ -480,6 +499,8 @@ return game.HttpService:JSONEncode(a)`,
       issues.push("incomplete damage timeline");
     if (traffic.unbound > 0) issues.push("unbound motion links");
     if (arm === "B" && maps[map] && traffic.seenLinks === 0) issues.push("no packed motion links");
+    if (fieldFirst && arm === "B" && !log.includes("PriorityWaveReady"))
+      issues.push("nearby damage art was unready");
     if (/FirstDraw status\s+(Failure|TimedOut)|FirstDraw fewest=0/.test(log))
       issues.push("tank or terrain unavailable");
     if (
@@ -497,7 +518,7 @@ return game.HttpService:JSONEncode(a)`,
       log
         .split("\n")
         .filter((l) =>
-          /EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:/.test(
+          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:/.test(
             l,
           ),
         )
