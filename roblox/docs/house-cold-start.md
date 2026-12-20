@@ -829,7 +829,7 @@ re-enter Loading. Two native-sized image labels behind the opaque loader
 requested those same atlases early. The labels never reported that both were
 loaded while the loader was visible. The cold candidate took 0.549 and
 1.184 s longer than stock in reversed Neighborhood pairs, and 2.606 s longer
-in Village. All first-draw checks passed. Leave the approach out of the place.
+in Village. All first-draw checks passed. The experiment ended after these trials.
 
 #### Start with four stock Neighborhood damage rigs
 
@@ -844,6 +844,23 @@ ready, and reached first control in 3.032 s. Reversed order gave
 The first debug strike landed about 0.2 s after joining, on house 63 outside
 the first four. The candidate exposed loading debris in both runs. The
 earliest opening band needs more coverage even with fewer references.
+
+Expanding the first wave to twelve houses covers house 63. It starts the
+wave once at most three field preload batches remain and the queue falls
+below 65. The original renderer and damage readiness checks still run.
+Use `BENCH_STOCK_WAVE=1` to compare both variants in the same built place.
+
+| Neighborhood cold | First control before → after | Opening damage mesh references | Collapse p95 before → after |
+| --- | ---: | ---: | ---: |
+| A → B | 3.749 → 3.470 s | 2,017 → 690 | 18.20 → 17.95 ms |
+| B → A | 8.499 → 3.133 s | 2,017 → 659 | 18.02 → 17.93 ms |
+
+Both pairs passed the first-draw checks and both damage tests. The slower
+stock run had 1,718 requests queued when its typed preloads finished and
+spent another 5.13 s on two atlas retries. The staged candidates finished
+their wave checks in 0.90–1.33 s. The reference counts describe mesh URIs,
+and the queue counts come from ContentProvider. HTTP request counts remain
+unmeasured. This remains a single-client Studio experiment.
 
 ## Measurement and acceptance checklist
 

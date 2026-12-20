@@ -13,6 +13,7 @@
 // BENCH_SCOUT_HULL=1 compares a stock place and a --local-scout-hull place as Scout.
 // It keeps stock houses in both arms unless BENCH_HYBRID=1 also opts into packing.
 // BENCH_STOCK_HOUSES=1 keeps the ordinary house path in both places.
+// BENCH_STOCK_WAVE=1 compares stock Neighborhood with early lane staging.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
@@ -48,7 +49,8 @@ const paced = process.env.BENCH_PACED === "1";
 const earlyTextures = process.env.BENCH_EARLY_TEXTURES === "1";
 const fieldFirst = process.env.BENCH_FIELD_FIRST === "1";
 const scoutHull = process.env.BENCH_SCOUT_HULL === "1";
-const packedHouses = process.env.BENCH_STOCK_HOUSES !== "1" && (!scoutHull || hybrid);
+const stockWave = process.env.BENCH_STOCK_WAVE === "1";
+const packedHouses = !stockWave && process.env.BENCH_STOCK_HOUSES !== "1" && (!scoutHull || hybrid);
 if (!packedHouses && hybrid) throw Error("Stock houses cannot be compared with BENCH_HYBRID=1");
 if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
 if (fieldFirst && !paced) throw Error("Field-first releases require BENCH_PACED=1");
@@ -66,15 +68,17 @@ const [map, slotInput, baseline, candidate, order = "AB"] = process.argv.slice(2
 const fieldFirstMaps = ["Village", "Neighborhood"];
 if (fieldFirst && map !== "--check" && !fieldFirstMaps.includes(map))
   throw Error("Field-first releases compare Village and Neighborhood");
+if (stockWave && map !== "--check" && map !== "Neighborhood")
+  throw Error("Stock lane staging compares Neighborhood");
 const firstSlot = Number(slotInput);
 const text = (file: string) => readFileSync(file, "utf8");
 const probe = text("roblox/tests/join_timing.studio.luau");
 const editFixture = text("roblox/tests/house_cold_ab.studio.luau");
 const openingTraceFixture = openingTrace ? text("roblox/tests/opening_asset_trace.studio.luau") : "";
-const fieldFirstFixture = fieldFirst
+const fieldFirstFixture = fieldFirst || stockWave
   ? [
       `local FIELD_FIRST_CLIENT = [===[${text("roblox/tests/house_field_first.client.studio.luau")}]===]`,
-      text("roblox/tests/house_field_first.studio.luau"),
+      text(stockWave ? "roblox/tests/house_stock_wave.studio.luau" : "roblox/tests/house_field_first.studio.luau"),
     ].join("\n")
   : "";
 const packedClient = text("roblox/tests/house_packed_client.studio.luau");
@@ -185,7 +189,7 @@ end
 add("Script",game.ServerScriptService,[==[${serverCode}]==])
 add("LocalScript",game.ReplicatedFirst,[==[${client}]==])
 ${openingTraceFixture}
-${packed && fieldFirstMaps.includes(level) ? fieldFirstFixture : ""}
+${candidate && (stockWave ? level === "Neighborhood" : packed && fieldFirstMaps.includes(level)) ? fieldFirstFixture : ""}
 ${editFixture}`;
   };
   return { edit, client, expected, meshes, joints, first, later };
@@ -244,6 +248,7 @@ await Bun.write(
       earlyTextures,
       fieldFirst,
       scoutHull,
+      stockWave,
       tier,
       capture,
       video,
@@ -524,7 +529,7 @@ return game.HttpService:JSONEncode(a)`,
     if (expectPacked && maps[map] && traffic.seenLinks === 0) issues.push("no packed motion links");
     if (scoutHull && !/ScoutFrameResult\s+0\s+true\s+true/.test(log))
       issues.push("Scout hull unavailable on a first frame or Garage source");
-    if (fieldFirst && arm === "B" && !log.includes("PriorityWaveReady"))
+    if ((fieldFirst || stockWave) && arm === "B" && !log.includes("PriorityWaveReady"))
       issues.push("nearby damage art was unready");
     if (/FirstDraw status\s+(Failure|TimedOut)|FirstDraw fewest=0/.test(log))
       issues.push("tank or terrain unavailable");

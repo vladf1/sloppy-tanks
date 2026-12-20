@@ -23,12 +23,12 @@ end
 	after(
 		"run.pending += 1",
 		[=[
-	local known, completed = {}, {}
-	local settled = false
+	local traceKnown, traceCallbacks = {}, {}
+	local traceSettled = false
 	for _, part in parts do
 		for _, uri in { part.MeshContent.Uri, part.TextureContent.Uri } do
 			if uri then
-				known[uri] = true
+				traceKnown[uri] = true
 			end
 		end
 	end
@@ -37,12 +37,12 @@ end
 		local began = os.clock()
 		for _, afterSeconds in { 2, 4, 8, 16, 32 } do
 			task.wait(math.max(0, afterSeconds - (os.clock() - began)))
-			if settled or not run.active then
+			if traceSettled or not run.active then
 				return
 			end
 			local missing, examples = 0, {}
-			for uri in known do
-				if not completed[uri] then
+			for uri in traceKnown do
+				if not traceCallbacks[uri] then
 					missing += 1
 					if #examples < 8 then
 						table.insert(examples, uri .. "=" .. ContentProvider:GetAssetFetchStatus(uri).Name)
@@ -54,11 +54,11 @@ end
 	end)
 ]=]
 	)
-	after("function(id, status)", "completed[id] = true")
+	after("function(id, status)", "traceCallbacks[id] = true")
 	after(
 		"run.pending -= 1",
 		[=[
-		settled = true
+		traceSettled = true
 		openingTrace("batchDone", parent.Name, #parts, run.pending)
 ]=]
 	)
