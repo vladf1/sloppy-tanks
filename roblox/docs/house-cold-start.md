@@ -1556,6 +1556,20 @@ A separate Auto launch reached control at 3.415 seconds and verified
 16 skins and 36 moving original colliders in the four-house camera pass.
 Reviewed footage samples showed the walls and roofs through collapse.
 
+A passive Auto pair used the compact package in both arms and sampled
+the same 25 original meshes. Early staging brought each selected part
+to the client 1.134 seconds earlier at the paired median, with first
+observed success 0.336 seconds earlier. In the staged arm the sampled
+parts first reported Loading within 3 ms of observation. The pair went
+from 5.516 to 4.634 seconds to control. The observer performed 75 status
+reads in each arm and measured about 1.16 ms of cumulative work.
+
+Allowing up to two houses per server turn reduced the full staging
+interval from about 0.59 to 0.29 seconds. All four runs adopted the
+same 936 originals. First control took 5.316 → 6.577 seconds on Auto
+and 5.745 → 6.066 seconds on Low. The faster staging schedule stayed
+test-only after both whole-join timings moved in the wrong direction.
+
 ### Comparison against the published revision
 
 The stock arm used the exact 10,865,127-byte file deployed as private
@@ -1618,6 +1632,17 @@ will always load promptly.
 | 97 c1863, upright wall | 77924476958978 | 12,012 | Retained |
 | 96 c1821, upright wall | 113694301366714 | 11,583 | Retained |
 | 99 c1986, upright plaster | 81474795623531 | 30,138 | Retained |
+
+The three retained wall chunks were each cooked from their exact export
+with Default collision in a stock place. All three released from their
+original assemblies. The client verified the opacity and movement of each
+part. Each preserved hit classifications across 294 sampled rays.
+Maximum hit distance differences were 0.00108
+studs for c1821, 0.08585 for c1863 and 0.07597 for c1986. The last two
+exceeded the 0.002-stud tolerance, so this replacement stays unshipped.
+The initial local fixture stopped before collision checks because its
+mode attribute had yet to reach ReplicatedFirst. The completed rerun
+set the test mode in the script itself.
 
 One Low warm pair opened fresh Studio processes with copied asset caches
 from their respective cold runs. First control went from 3.183 to 3.317
