@@ -518,9 +518,10 @@ pub fn pause_report(hud: &Hud) -> PauseReport {
     let rows: Vec<HudScore> = hud.scoreboard.rows().collect();
     let place = (!solo).then(|| team_place(&rows, human.id)).flatten();
     let last = match place {
-        Some((place, of)) => {
+        Some((place, of, tied)) => {
             let place = ordinal(place as u64).to_ascii_lowercase();
-            ("Team rank", format!("{place} of {of}"), "by kills")
+            let note = if tied { "tied" } else { "by kills" };
+            ("Team rank", format!("{place} of {of}"), note)
         }
         None => ("Bots", hud.active_enemies.to_string(), "active"),
     };
@@ -651,6 +652,11 @@ fn standing_line(scores: [u32; 2], team: Team, names: &[&str; 2]) -> String {
     }
 }
 
+/// Names order tied rows on the board but don't change the players' places.
+fn by_standing(a: &HudScore, b: &HudScore) -> Ordering {
+    b.kills.cmp(&a.kills).then(a.deaths.cmp(&b.deaths))
+}
+
 /// The scoreboard's order: most kills first, then fewest wrecks, then by name. Names
 /// compare as the page's `localeCompare` ordered ASCII names: letters alike whatever
 /// their case, then lower case first. Other letters follow by code point, which keeps
@@ -659,9 +665,7 @@ fn by_score(a: &HudScore, b: &HudScore) -> Ordering {
     fn folded(name: &str) -> impl Iterator<Item = u8> + '_ {
         name.bytes().map(|byte| byte.to_ascii_lowercase())
     }
-    b.kills
-        .cmp(&a.kills)
-        .then(a.deaths.cmp(&b.deaths))
+    by_standing(a, b)
         .then_with(|| folded(&a.name).cmp(folded(&b.name)))
         .then_with(|| b.name.cmp(&a.name))
 }
@@ -673,13 +677,21 @@ fn ranked<'a>(rows: &'a [HudScore<'a>], team: Team) -> Vec<&'a HudScore<'a>> {
     members
 }
 
-/// Where the viewer stands on their own team's board, by kills then fewest wrecks:
-/// 1-based place and the team's size, or none when the viewer is not listed.
-fn team_place(rows: &[HudScore], viewer: u32) -> Option<(usize, usize)> {
+/// The viewer's 1-based place, team size and whether they share that place.
+fn team_place(rows: &[HudScore], viewer: u32) -> Option<(usize, usize, bool)> {
     let row = rows.iter().find(|row| row.id == viewer)?;
-    let team = ranked(rows, row.team);
-    let place = team.iter().position(|other| other.id == viewer)? + 1;
-    Some((place, team.len()))
+    let mut place = 1;
+    let mut size = 0;
+    let mut tied = false;
+    for other in rows.iter().filter(|other| other.team == row.team) {
+        size += 1;
+        match by_standing(other, row) {
+            Ordering::Less => place += 1,
+            Ordering::Equal if other.id != viewer => tied = true,
+            _ => {}
+        }
+    }
+    Some((place, size, tied))
 }
 
 /// The round's most valuable tank: the most kills, fewest wrecks breaking a tie; none
@@ -1217,8 +1229,35 @@ mod tests {
             row(3, "T3", Team::Red, 0, 0),
             row(4, "T4", Team::Blue, 9, 0),
         ];
-        assert_eq!(team_place(&rows, 1), Some((2, 3)));
+        assert_eq!(team_place(&rows, 1), Some((2, 3, false)));
+        assert_eq!(team_place(&rows, 2), Some((1, 3, false)));
         assert_eq!(team_place(&rows, 99), None);
+    }
+
+    #[test]
+    fn pause_shares_rank_only_with_equal_scoring_teammates() {
+        let mut hud = team_battle(MatchPhase::Paused);
+        hud.scoreboard = Scoreboard::Kept(vec![
+            row(1, "YOU", Team::Red, 0, 0),
+            row(2, "Ace", Team::Red, 0, 0),
+            row(3, "Foe", Team::Blue, 0, 0),
+        ]);
+        let rank = &pause_report(&hud).facts[5];
+        assert_eq!((rank.value.as_str(), rank.note), ("1st of 2", "tied"));
+
+        hud.scoreboard = Scoreboard::Kept(vec![
+            row(1, "YOU", Team::Red, 2, 1),
+            row(2, "Ace", Team::Red, 2, 1),
+            row(3, "Foe", Team::Blue, 9, 0),
+            row(4, "Delta", Team::Red, 3, 8),
+            row(5, "Echo", Team::Red, 2, 0),
+            row(6, "Fox", Team::Red, 2, 2),
+        ]);
+        let rank = &pause_report(&hud).facts[5];
+        assert_eq!((rank.value.as_str(), rank.note), ("3rd of 5", "tied"));
+        hud.human.id = 6;
+        let rank = &pause_report(&hud).facts[5];
+        assert_eq!((rank.value.as_str(), rank.note), ("5th of 5", "by kills"));
     }
 
     #[test]
