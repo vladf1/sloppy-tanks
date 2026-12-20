@@ -813,6 +813,14 @@ shifted a queue peak above 770 requests into the opening hit. Hitting the
 distant house first improves substantially and still leaves a visible delay.
 The path remains Studio-only.
 
+A second trial started body preparation alongside scenery and limited it
+to 32 workers. Stress Test with the distant first strike went from 5,554 to
+1,036 ms to expose the damage, with first control at 2.566 → 2.533 s. Its
+server ready marker moved from 1.416 to 1.899 s. Superstress went from
+70 to 2 ms to expose the first strike, with first control at
+2.350 → 2.383 s and its server marker at 1.183 → 1.489 s. Early cooking
+moves work into server startup. Both candidate first-draw checks passed.
+
 An offline audit counted raw body pairs whose encodings differ only in their
 position origin. The current exporter already shares 68 of the 69 Village
 matches after applying its bounds and collision rules. Neighborhood has no
@@ -854,11 +862,13 @@ Use `BENCH_STOCK_WAVE=1` to compare both variants in the same built place.
 | --- | ---: | ---: | ---: |
 | A → B | 3.749 → 3.470 s | 2,017 → 690 | 18.20 → 17.95 ms |
 | B → A | 8.499 → 3.133 s | 2,017 → 659 | 18.02 → 17.93 ms |
+| B → A, later house 84 | 3.782 → 3.534 s | 2,017 → 687 | 18.07 → 18.19 ms |
+| Low A → B, later house 84 | 4.150 → 3.016 s | 2,017 → 710 | 17.94 → 17.45 ms |
 
-Both pairs passed the first-draw checks and both damage tests. The slower
+All four pairs passed the first-draw checks and both damage tests. The slower
 stock run had 1,718 requests queued when its typed preloads finished and
 spent another 5.13 s on two atlas retries. The staged candidates finished
-their wave checks in 0.90–1.33 s. The reference counts describe mesh URIs,
+their wave checks in 0.78–1.45 s. The reference counts describe mesh URIs,
 and the queue counts come from ContentProvider. HTTP request counts remain
 unmeasured. This remains a single-client Studio experiment.
 
@@ -869,6 +879,20 @@ Neighborhood setup used above starts with the destination already selected.
 In a real-route staging probe, an early debug strike on house 71 exposed 51
 loading pieces. The default wave chooses lanes 1 and 3, while house 71 is
 close to the fifth Red lane. That exposure needs addressing before release.
+
+Skipping the detached Village build before it reaches clients exercised the
+same existing `TeamLaunch` path. Both candidates skipped Village. One pair
+went from 4.182 to 2.183 s and exposed damage fetches on the early strike.
+The reverse order went from 4.781 to 5.933 s and passed both strikes. The
+candidate stays in Studio while testing the skip alongside damage readiness.
+
+#### Observe stock arena downloads already in progress
+
+The candidate used typed preloads for unrequested field assets and watched
+active renderer fetches. It submitted 105 of 336 carriers in one run, and
+112 of 336 in the reverse run. The cold joins were 2.519 → 3.432 s and
+4.149 → 3.555 s. Both pairs passed the first draws and damage checks. The
+change reduces preload submissions and the join timings are mixed.
 
 #### Share in-flight Garage preview requests
 
@@ -923,14 +947,20 @@ A matching CDN upload is available if local image creation fails.
 | Village cold, Auto B → A | 3.251 → 2.864 s |
 | Neighborhood cold, Low B → A | 7.099 → 3.687 s |
 | Neighborhood warm, Auto B → A | 4.149 → 3.805 s |
+| Neighborhood cold, packaged B → A | 5.019 → 3.529 s |
+| Village cold, packaged A → B | 3.601 → 3.550 s |
 
-All four pairs passed the first-draw and damage checks. Each candidate had
+All six pairs passed the first-draw and damage checks. Each candidate had
 three armor-textured pieces throughout the first 20 samples. The recorded
 opening Village frames showed the same armor colors, silhouette and terrain.
 Local image creation took 27–34 ms in the first two pairs. A two-atlas trial
 also included the alpha trees, with cold Neighborhood results of
-4.167 → 3.663 s and 3.683 → 3.704 s. The single-atlas package is the release
-candidate.
+4.167 → 3.663 s and 3.683 → 3.704 s. Collapse p95 for the single-atlas place
+was 17.97 → 17.78 ms in Neighborhood and 18.00 → 18.28 ms in Village. The
+validated package is 10,732,391 bytes, SHA-256
+`0b2d1f7c7b67540678a8355a33a6f9a58f973b10a72eaca5f84b9cbc6c4f4c69`.
+The exporter rebuilt the same image index and exact pixels. Roblox confirmed
+the tested package in private development place revision 108.
 
 ## Measurement and acceptance checklist
 
