@@ -1570,6 +1570,14 @@ same 936 originals. First control took 5.316 → 6.577 seconds on Auto
 and 5.745 → 6.066 seconds on Low. The faster staging schedule stayed
 test-only after both whole-join timings moved in the wrong direction.
 
+Alternating between lower and higher cover IDs kept one house per
+turn and the same final assembly order. In two Auto pairs, first
+success for the seven sampled meshes on houses 94 and above moved
+1.336 and 0.611 seconds earlier at the paired median. Across all 25
+sampled meshes, first success was 0.283 and 0.306 seconds later. First
+control changed from 6.145 to 6.047 and from 3.867 to 4.516 seconds.
+Both orders verified the same 936 originals and the same damage gate.
+
 ### Comparison against the published revision
 
 The stock arm used the exact 10,865,127-byte file deployed as private
@@ -1674,6 +1682,8 @@ recovery timer. The asset readiness deadline stays the same.
 Roblox confirmed **private development revision 110** for the tested
 10,891,030-byte package, SHA-256
 `05f093b0d451e43f1de2b4ef028d3cfd622c6c44402e203a35ce58180cac9a1e`.
+The Studio loading-view smoke also passed on that package, including
+the phone-size layout, touch targets and recovery text.
 
 ### Reusing the temporary face rows
 
