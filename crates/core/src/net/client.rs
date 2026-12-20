@@ -58,7 +58,9 @@ use super::input_cadence::InputCadence;
 use super::json;
 use super::network_timeline::{Dodger, NetworkTimeline, TRAIL_TICKS};
 use super::own_shots::{Firing, OwnShots};
-use super::player_controls::{Ack, Action, Aim, ControlInput, MAX_QUEUED_ACTIONS, encode_input};
+use super::player_controls::{
+    Ack, Action, Aim, ControlInput, INPUT_LEASE_MS, MAX_QUEUED_ACTIONS, encode_input,
+};
 use super::prediction::Moved;
 use super::protocol::{
     CONTENT_VERSION, Control, JoinChoice, Lobby, MAX_BATCH_FRAMES, MAX_ROOM_MS,
@@ -398,6 +400,8 @@ pub struct NetworkClient {
     active: bool,
     seq: i64,
     pending: Vec<Action>,
+    /// The bearing and time of a trigger press waiting for a send slot.
+    pending_fire: Option<(Aim, f64)>,
     pending_weapon: Option<Weapon>,
     requested_ammo: Option<Weapon>,
     last_frame_ms: Option<f64>,
@@ -488,6 +492,7 @@ impl NetworkClient {
             active: false,
             seq: 0,
             pending: Vec::new(),
+            pending_fire: None,
             pending_weapon: None,
             requested_ammo: None,
             last_frame_ms: None,
@@ -1371,6 +1376,7 @@ impl NetworkClient {
 
     fn clear_input(&mut self) {
         self.pending.clear();
+        self.pending_fire = None;
         self.pending_weapon = None;
         self.requested_ammo = None;
         if self.notices.last() != Some(&ClientNotice::ClearInput) {
@@ -1821,6 +1827,7 @@ impl NetworkClient {
     /// was predicted.
     fn collect(&mut self, now_ms: f64, input: &LocalInput, queued: bool) {
         if !self.active_input() {
+            self.pending_fire = None;
             return;
         }
         let (Some(display), Some(control)) = (self.display.as_mut(), self.control.as_ref()) else {
@@ -1839,6 +1846,18 @@ impl NetworkClient {
         }
         self.pending
             .drain(..self.pending.len().saturating_sub(MAX_QUEUED_ACTIONS));
+        // A one-frame tap can fall between two allowed sends. Keep its aim
+        // for the wire only: prediction already saw it on the frame it landed.
+        let aim = match input.aim_point {
+            Some((x, z)) => Aim::Point { x, z },
+            None => Aim::Angle(input.aim_angle),
+        };
+        if input.fire && !self.cadence.firing(control_epoch) {
+            self.pending_fire = Some((aim, now_ms));
+        }
+        self.pending_fire = self
+            .pending_fire
+            .filter(|(_, at)| now_ms - at < INPUT_LEASE_MS);
         let message = ControlInput {
             control_epoch,
             seq: self.seq + 1,
@@ -1846,11 +1865,8 @@ impl NetworkClient {
             tick: self.prediction.requested_tick(),
             move_x: input.move_x,
             move_z: input.move_z,
-            aim: match input.aim_point {
-                Some((x, z)) => Aim::Point { x, z },
-                None => Aim::Angle(input.aim_angle),
-            },
-            fire: input.fire,
+            aim: self.pending_fire.map_or(aim, |(pressed, _)| pressed),
+            fire: input.fire || self.pending_fire.is_some(),
             actions: self.pending.clone(),
             view: self.view_ticks(now_ms),
         };
@@ -1862,6 +1878,7 @@ impl NetworkClient {
             self.prediction.sent(self.seq, now_ms);
             self.cadence.sent(&message, now_ms);
             self.pending.clear();
+            self.pending_fire = None;
             self.pending_weapon = None;
         }
     }

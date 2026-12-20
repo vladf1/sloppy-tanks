@@ -17,6 +17,7 @@ use sloppy_core::net::client::{
 use sloppy_core::net::feel_readings::Samples;
 use sloppy_core::net::fixed_step_clock::{HOST_INTERVAL_MS, SIMULATION_STEP_MS};
 use sloppy_core::net::match_host::{HostEvent, MatchHost};
+use sloppy_core::net::player_controls::{Aim, read_input};
 use sloppy_core::net::protocol::{
     FULL_MESSAGE, JoinChoice, Message, RoomPhase, RoomSettings, SNAPSHOT_MESSAGE,
 };
@@ -418,6 +419,113 @@ fn a_created_room_prepares_the_arena_then_drives_with_acknowledged_input() {
     let viewer = display.viewer().unwrap();
     assert!((viewer.position.x - moved.x).hypot(viewer.position.z - moved.z) < 3.0);
     assert_eq!(viewer.aim, 0.3, "own aim shows at once");
+}
+
+/// Two steering changes fill the send allowance. The tap lands on frame three,
+/// with no open slot until frame four. A held trigger sent on frame one instead
+/// makes the third frame just a refresh.
+fn tap_between_sends(held: bool) -> (Network, usize) {
+    let mut net = Network::new();
+    let alice = net.add(None, None);
+    let room = RoomSettings {
+        humans_only: true,
+        ..settings(MapId::Harbor)
+    };
+    net.connect(alice, choice("alice", Some(room)));
+    net.run(500.0);
+    net.frame_ms = vec![17.0];
+    let before = net.peers[alice].client.stats(net.now).input_seq;
+    for (move_x, fire) in [(1.0, held), (-1.0, held), (-1.0, true)] {
+        net.peers[alice].input = LocalInput {
+            move_x,
+            fire,
+            aim_point: Some((3.0, 7.0)),
+            ..LocalInput::default()
+        };
+        net.run(17.0);
+    }
+    assert_eq!(net.peers[alice].client.stats(net.now).input_seq, before + 2);
+    net.peers[alice].input = LocalInput::default();
+    (net, alice)
+}
+
+#[test]
+fn a_tap_between_sends_keeps_its_aim_once_and_a_held_trigger_releases() {
+    for held in [false, true] {
+        let (mut net, alice) = tap_between_sends(held);
+        net.now += 17.0;
+        let client = &mut net.peers[alice].client;
+        client.frame(net.now, &LocalInput::default());
+        let actions = client.take_actions();
+        let sent = actions
+            .iter()
+            .find_map(|action| match action {
+                ClientAction::Send { text, .. } => read_input(&serde_json::from_str(text).unwrap()),
+                _ => None,
+            })
+            .expect("a tap or release goes out at the first open slot");
+        assert_eq!(sent.fire, !held);
+        assert_eq!(sent.move_x, 0.0, "stopping is immediate");
+        let aim = if held {
+            Aim::Angle(0.0)
+        } else {
+            Aim::Point { x: 3.0, z: 7.0 }
+        };
+        assert_eq!(sent.aim, aim);
+        for action in actions {
+            net.perform(alice, action);
+        }
+        net.run(1200.0);
+        let sim = net.host.simulation.as_ref().unwrap();
+        assert_eq!(sim.shots_fired, 1);
+        assert_eq!(net.tank(alice).aim, 0.0, "the release took over");
+    }
+}
+
+#[test]
+fn an_unsent_tap_cannot_follow_a_player_into_a_new_control_epoch() {
+    for interruption in ["pause", "hidden", "reconnect", "death", "stall"] {
+        let (mut net, alice) = tap_between_sends(false);
+        match interruption {
+            "pause" => {
+                net.peers[alice].client.pause(net.now);
+                net.settle();
+                net.peers[alice].client.resume(net.now);
+            }
+            "hidden" => {
+                net.peers[alice].client.set_hidden(true, net.now);
+                net.settle();
+                net.peers[alice].client.set_hidden(false, net.now);
+            }
+            "reconnect" => net.drop_socket(alice),
+            "death" => {
+                let tank = net.tank(alice).id;
+                let sim = net.host.simulation.as_mut().unwrap();
+                let index = sim.tank_index(tank).unwrap();
+                sim.tanks[index].protection = 0.0;
+                sim.damage_tank(index, 10000.0, 0, Team::Red, None, None);
+                // Deliver the death before the next frame can send the tap.
+                let epoch = net.peers[alice].client.control().unwrap().control_epoch;
+                net.peers[alice].stalled_until = net.now + 100.0;
+                net.run(51.0);
+                assert_ne!(
+                    net.peers[alice].client.control().unwrap().control_epoch,
+                    epoch
+                );
+                net.host.simulation.as_mut().unwrap().respawn(index, None);
+            }
+            "stall" => net.peers[alice].stalled_until = net.now + 500.0,
+            _ => unreachable!(),
+        }
+        net.settle();
+        net.run(1200.0);
+        assert!(net.peers[alice].client.active_input(), "{interruption}");
+        assert_eq!(
+            net.host.simulation.as_ref().unwrap().shots_fired,
+            0,
+            "{interruption}"
+        );
+    }
 }
 
 /// A page draws whenever it likes, so a frame can fall between a snapshot batch and the

@@ -429,18 +429,18 @@ fn wire_input_is_rounded_omits_idle_defaults_and_is_accepted_as_the_same_command
 fn a_click_whose_press_and_release_start_on_one_tick_still_fires_once() {
     let (mut sim, tank) = alice_room();
     let mut controls = PlayerControls::new(&sim, tank, 0.0, true).unwrap();
-    let still = json!({ "moveX": 0 });
     // The press asked for tick 3 but arrived for tick 5; its release asked for tick 5.
     let press = input(
         1,
         1,
-        net_support::merged(still.clone(), json!({ "tick": 3 })),
+        json!({ "tick": 3, "aim": { "angle": 1.25 }, "view": 7 }),
     );
     let release = input(
         1,
         2,
-        net_support::merged(still, json!({ "tick": 5, "fire": false })),
+        json!({ "tick": 5, "fire": false, "moveX": -1, "aim": { "angle": -0.25 } }),
     );
+    sim.shooter_rewind = Some(ShooterRewind::default());
     assert!(controls.accept_at(&sim, &press, 4, 5, 70.0));
     assert!(controls.accept_at(&sim, &release, 4, 5, 72.0));
     let at_five = controls.command(&mut sim, 5, 83.0).unwrap();
@@ -448,8 +448,40 @@ fn a_click_whose_press_and_release_start_on_one_tick_still_fires_once() {
         at_five.fire,
         "the overtaken press fires on the tick it was due"
     );
-    assert!(!controls.command(&mut sim, 6, 100.0).unwrap().fire);
+    assert_eq!(at_five.aim, 1.25, "the shot keeps the press's bearing");
+    assert_eq!(at_five.move_x, -1.0, "the latest movement wins");
+    assert_eq!(sim.shooter_rewind.as_ref().unwrap().view_ticks[&tank], 7);
+    let after = controls.command(&mut sim, 6, 100.0).unwrap();
+    assert!(!after.fire);
+    assert_eq!(after.aim, -0.25);
+    assert_eq!(sim.shooter_rewind.as_ref().unwrap().view_ticks[&tank], 0);
     assert_eq!(controls.ack.input_seq, 2, "the release drives from then on");
+}
+
+#[test]
+fn a_held_fire_refresh_overtaken_by_a_release_is_not_a_new_press() {
+    let (mut sim, tank) = alice_room();
+    let mut controls = PlayerControls::new(&sim, tank, 0.0, true).unwrap();
+    assert!(controls.accept(&sim, &input(1, 1, json!({})), 0, 0.0));
+    assert!(controls.command(&mut sim, 1, 16.0).unwrap().fire);
+    assert!(controls.accept(&sim, &input(1, 2, json!({})), 3, 51.0));
+    let release = input(1, 3, json!({ "fire": false }));
+    assert!(controls.accept(&sim, &release, 3, 52.0));
+    assert!(!controls.command(&mut sim, 4, 67.0).unwrap().fire);
+}
+
+#[test]
+fn a_lapsed_trigger_cannot_swallow_the_next_tap() {
+    let (mut sim, tank) = alice_room();
+    let mut controls = PlayerControls::new(&sim, tank, 0.0, true).unwrap();
+    assert!(controls.accept(&sim, &input(1, 1, json!({})), 0, 0.0));
+    assert!(controls.command(&mut sim, 1, 16.0).unwrap().fire);
+    assert!(!controls.command(&mut sim, 15, 250.0).unwrap().fire);
+    assert!(controls.accept(&sim, &input(1, 2, json!({})), 17, 290.0));
+    let release = input(1, 3, json!({ "fire": false }));
+    assert!(controls.accept(&sim, &release, 17, 294.0));
+    assert!(controls.command(&mut sim, 18, 300.0).unwrap().fire);
+    assert!(!controls.command(&mut sim, 19, 317.0).unwrap().fire);
 }
 
 #[test]

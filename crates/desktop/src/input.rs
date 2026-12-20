@@ -26,6 +26,9 @@ pub struct TouchInput {
     /// An arena press not yet sampled, in NDC. Keep its aim through release, even
     /// if a cursor moves before the frame takes a quick tap.
     arena_press: Option<(f32, f32)>,
+    /// A completed tap superseded by the current finger, in case that finger
+    /// is cancelled before the next frame samples either press.
+    prior_tap: Option<(f32, f32)>,
     /// The finger's offset from the stick's origin in stick radii (x right, y down);
     /// the knob follows it to the rim.
     pub knob: (f32, f32),
@@ -201,7 +204,7 @@ impl Controls {
         if self.touch.arena.is_none() {
             self.touch.arena = Some((finger, at.0));
             self.aim_at(at, size);
-            self.touch.arena_press = Some(self.pointer);
+            self.touch.prior_tap = self.touch.arena_press.replace(self.pointer);
         }
     }
 
@@ -225,8 +228,10 @@ impl Controls {
     /// A finger let go without lifting (a wreck took the controls, the system cancelled
     /// it): whatever it held springs back, and the fire stick fires nothing.
     pub fn clear_touch(&mut self, finger: u64) {
-        if self.touch.arena.is_some_and(|(owner, _)| owner == finger) {
-            self.touch.arena_press = None;
+        if self.touch.arena.is_some_and(|(owner, _)| owner == finger)
+            && self.touch.arena_press.is_some()
+        {
+            self.touch.arena_press = self.touch.prior_tap;
         }
         if self.touch.fire.is_some_and(|fire| fire.id == finger) {
             self.touch.fire = None;
@@ -253,6 +258,7 @@ impl Controls {
         }
         if self.touch.arena.is_some_and(|(owner, _)| owner == finger) {
             self.touch.arena = None;
+            self.touch.prior_tap = None;
         }
     }
 
@@ -656,6 +662,36 @@ mod tests {
         assert!(!after.fire);
         assert_eq!(after.aim_mode, AimMode::Track);
         assert_eq!(after.pointer, (-1.0, 1.0));
+    }
+
+    #[test]
+    fn an_arena_cancel_restores_only_the_latest_unsampled_tap() {
+        let (mut controls, now) = fire_stick();
+        let size = (200.0, 100.0);
+        controls.begin_arena(1, (25.0, 25.0), size);
+        controls.end_touch(1, now);
+        controls.begin_arena(2, (150.0, 75.0), size);
+        controls.move_arena(2, (160.0, 75.0), size);
+        controls.end_touch(2, now);
+        controls.begin_arena(3, (30.0, 20.0), size);
+        controls.move_arena(3, (50.0, 25.0), size);
+        controls.clear_touch(3);
+        let shot = controls.take_input_at(now);
+        assert!(shot.fire);
+        assert_eq!(shot.aim_mode, AimMode::Pointer);
+        assert_eq!(shot.pointer, (0.6, -0.5));
+        assert!(!controls.take_input_at(now).fire);
+
+        controls.begin_arena(4, (25.0, 25.0), size);
+        controls.end_touch(4, now);
+        controls.begin_arena(5, (150.0, 75.0), size);
+        let held = controls.take_input_at(now);
+        assert!(held.fire);
+        assert_eq!(held.pointer, (0.5, -0.5));
+        controls.clear_touch(5);
+        let after = controls.take_input_at(now);
+        assert!(!after.fire);
+        assert_eq!(after.aim_mode, AimMode::Track);
     }
 
     #[test]

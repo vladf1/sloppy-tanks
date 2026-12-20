@@ -288,8 +288,6 @@ pub struct PlayerControls {
     input: Option<ControlInput>,
     /// The arrival tick of `input`.
     input_arrival: u64,
-    /// The tick `input` took over on.
-    input_due: u64,
     waiting: VecDeque<WaitingInput>,
     last_seq: i64,
     last_received_ms: f64,
@@ -302,8 +300,6 @@ pub struct PlayerControls {
     bot_takeover: bool,
     /// Input lapses not yet collected by [`take_lapses`](Self::take_lapses).
     lapses: u64,
-    /// The current held input already lapsed; fresh input re-arms the count.
-    lapsed: bool,
 }
 
 impl PlayerControls {
@@ -328,7 +324,6 @@ impl PlayerControls {
             alive: tank.alive,
             input: None,
             input_arrival: 0,
-            input_due: 0,
             waiting: VecDeque::new(),
             last_seq: 0,
             last_received_ms: now_ms,
@@ -339,7 +334,6 @@ impl PlayerControls {
             suspended: false,
             bot_takeover,
             lapses: 0,
-            lapsed: false,
         })
     }
 
@@ -448,7 +442,6 @@ impl PlayerControls {
             arrival_tick,
             received_ms: now_ms,
         });
-        self.lapsed = false;
         true
     }
 
@@ -474,20 +467,18 @@ impl PlayerControls {
         if !tank.alive {
             return Some(command);
         }
-        // The newest input due by this tick takes over; any it overtook never drives, but a
-        // fire press it overtook still fires this tick: a click whose press arrived late
-        // with its release must not vanish, since the client already drew its shot.
-        let mut overtaken_fire = false;
+        // The newest input drives. A release arriving with a press must not
+        // erase or redirect the shot. Refreshes of held fire are not presses.
+        let mut pressed = None;
         while self
             .waiting
             .front()
             .is_some_and(|waiting| waiting.tick <= tick)
         {
             let waiting = self.waiting.pop_front().expect("checked above");
-            if let Some(overtaken) = self.input.as_ref().filter(|_| self.input_due == tick) {
-                overtaken_fire |= overtaken.fire;
+            if waiting.input.fire && self.input.as_ref().is_none_or(|input| !input.fire) {
+                pressed = Some((waiting.input.aim, waiting.input.view));
             }
-            self.input_due = tick;
             // An input asked to wait keeps its whole lease for when it starts driving, and
             // so do its actions.
             let wait_ms = (waiting.tick - waiting.arrival_tick) as f64 * SIMULATION_STEP_MS;
@@ -500,32 +491,31 @@ impl PlayerControls {
             self.input = Some(waiting.input);
         }
         self.expire_actions(now_ms);
-        let leased = now_ms - self.lease_from_ms < INPUT_LEASE_MS;
-        if !leased && !self.lapsed && self.input.as_ref().is_some_and(ControlInput::drives) {
-            self.lapsed = true;
+        // Forget the expired hold so the lapse counts once and the next
+        // trigger is a fresh press, even if no release reached us.
+        if now_ms - self.lease_from_ms >= INPUT_LEASE_MS
+            && self.input.take().is_some_and(|input| input.drives())
+        {
             self.lapses += 1;
         }
-        let held = self
-            .input
-            .as_ref()
-            .filter(|_| leased)
-            .map(|input| (input.move_x, input.move_z, input.fire, input.aim, input.seq));
-        let Some((move_x, move_z, fire, aim, seq)) = held else {
+        let Some(held) = self.input.as_ref() else {
             self.actions.clear();
             return Some(command);
         };
-        let view = self.input.as_ref().map_or(0, |input| input.view);
+        let (aim, view) = pressed
+            .filter(|_| !held.fire)
+            .unwrap_or((held.aim, held.view));
         let origin = simulation.body_translation(tank.body);
-        command.move_x = move_x;
-        command.move_z = move_z;
-        command.fire = fire || overtaken_fire;
+        command.move_x = held.move_x;
+        command.move_z = held.move_z;
+        command.fire = held.fire || pressed.is_some();
         command.aim = match aim {
             Aim::Angle(angle) => angle,
             Aim::Point { x, z } => (x - origin.x).atan2(z - origin.z),
         };
-        if self.ack.input_seq != seq {
+        if self.ack.input_seq != held.seq {
             self.ack = Ack {
-                input_seq: seq,
+                input_seq: held.seq,
                 applied_tick: tick,
                 arrival_tick: self.input_arrival,
             };

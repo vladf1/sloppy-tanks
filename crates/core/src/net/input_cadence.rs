@@ -34,6 +34,13 @@ impl Default for InputCadence {
 }
 
 impl InputCadence {
+    /// A held trigger already sent in this life needs no queued press.
+    pub(super) fn firing(&self, control_epoch: u64) -> bool {
+        self.previous
+            .as_ref()
+            .is_some_and(|input| input.control_epoch == control_epoch && input.fire)
+    }
+
     /// Whether `input` should be sent at `now_ms`.
     pub fn due(&self, input: &ControlInput, now_ms: f64) -> bool {
         if now_ms - self.sent_at[0] < ACTIVE_INTERVAL_MS {
