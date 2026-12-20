@@ -1403,6 +1403,20 @@ During retirement, frame p95 was 17.94 and 17.87 ms respectively.
 Settled graphics mesh memory was 39.56 and 39.21 MiB. These whole-join
 times include the full hybrid path. This variant remains test-only.
 
+In a separate sweep of the other 35 houses, 114 of 120 uploaded skins
+reported Loading at least once while their art was shown without a
+backing model. The retained samples recorded 47 affected skins while
+their own house was the camera target. The per-skin detail limit
+capped some additional events. These figures describe fetch status
+and camera position. Pixel visibility needs the corresponding footage.
+
+That sweep also had a 9.933-second cold join. The only remaining
+damage request in the final six seconds belonged to the original
+upright wall of house 94, `Bodies_Neighborhood.c1706`
+(`rbxassetid://71377190551487`). Its exact source chunk is 32,703
+bytes. This wait occurred before the sweep and involved an original
+body mesh, outside the 125 packed skins.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record
