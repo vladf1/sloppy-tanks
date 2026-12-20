@@ -113,6 +113,16 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(Report.progress(3, 3, false, true).record)
 	end)
 
+	test("Solo phone KOs compare with an earlier eligible run, never with this run", function()
+		assert(Report.phoneKillLabel(6, { kills = 8 }) == "KOs · BEST 8")
+		assert(Report.phoneKillLabel(0, { kills = 8 }) == "KOs · BEST 8")
+		assert(Report.phoneKillLabel(6, { kills = 6 }) == "KOs · TIED BEST")
+		assert(Report.phoneKillLabel(0, { kills = 0 }) == "KOs")
+		assert(Report.phoneKillLabel(6, { kills = 2 }) == "KOs", "keep the new-best star")
+		assert(Report.phoneKillLabel(6, { longestLife = 180 }) == "KOs", "partial best")
+		assert(Report.phoneKillLabel(6, nil) == "KOs", "first or unranked run")
+	end)
+
 	test("the report leads with records and only prints three notable highlights", function()
 		local quiet = { pickups = 3, multikill = 2, busiestMinute = 2 }
 		assert(#Report.details(quiet, {}) == 0, "routine tallies stay off the strip")

@@ -283,6 +283,18 @@ end
 
 -- The tiles ----------------------------------------------------------------------------
 
+-- The Solo phone card has no kills meter. Like battle_report.rs, compare
+-- with the prior score only. An improvement already has a star.
+function BattleReport.phoneKillLabel(kills: number, previous: Stats?): string
+	local best = previous and previous.kills
+	if best and best > kills then
+		return "KOs · BEST " .. BattleReport.thousands(best)
+	elseif kills > 0 and best == kills then
+		return "KOs · TIED BEST"
+	end
+	return "KOs"
+end
+
 local function metricValue(metric: string, value: number): string
 	if metric == "longestLife" then
 		return BattleReport.duration(value)

@@ -841,11 +841,12 @@ local function phoneStats(
 	holder: Frame,
 	top: number,
 	stats: BattleReport.Stats,
+	previous: BattleReport.Stats?,
 	improved: { [string]: boolean }
 )
 	local gap = 8
 	local width = (PHONE_WIDTH - PHONE_SIDE * 2 - 2 * gap) / 3
-	local labels = { "SURVIVED", "KOs", "DAMAGE" }
+	local labels = { "SURVIVED", BattleReport.phoneKillLabel(stats.kills, previous), "DAMAGE" }
 	for i, key in { "longestLife", "kills", "damage" } do
 		local record = improved[key]
 		local x = PHONE_SIDE + (i - 1) * (width + gap)
@@ -871,7 +872,7 @@ local function phoneStats(
 		if record then
 			HudArt.icon(box, "star", Vector2.new(17, 19), 15, HudKit.GOLD)
 		end
-		UI.text(box, labels[i], indent, 7, width - indent, 24, 14, color, true, true)
+		UI.text(box, labels[i], indent, 7, width - indent, 24, 14, color, true, true).Name = "Label"
 		local value = stats[key] or 0
 		local words = if key == "longestLife"
 			then BattleReport.duration(value)
@@ -1043,7 +1044,7 @@ function HudReport.build(parent: Instance): Report
 				true
 			).Name =
 				"Outcome"
-			phoneStats(holder, bannerBottom + 12, stats, improved)
+			phoneStats(holder, bannerBottom + 12, stats, previous, improved)
 			local careerTop = bannerBottom + 98
 			if improvedCount > 0 then
 				local record = BattleReport.note(improvedCount, "", "")

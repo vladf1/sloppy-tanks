@@ -292,11 +292,12 @@ type Slot = {
 	soot: ParticleEmitter,
 	fire: ParticleEmitter?,
 	core: ParticleEmitter?,
+	coreReady: boolean,
 	-- When (blast time) it is born and how long it lives; whether it has been emitted.
 	born: number,
 	life: number,
 	emitted: boolean,
-	used: boolean,
+	motion: BlastLook.Motion?,
 }
 
 type Rig = {
@@ -516,10 +517,11 @@ local function makeRig(): Rig
 				soot = puffEmitter(part, true),
 				fire = fire,
 				core = core,
+				coreReady = false,
 				born = 0,
 				life = 0,
 				emitted = true,
-				used = false,
+				motion = nil,
 			})
 		end
 	end
@@ -624,38 +626,34 @@ local function takeRig(): Rig
 	return oldest
 end
 
-local PUFFS = {
+local PUFFS: { [string]: (BlastLook.Blast, number, number) -> BlastLook.Puff? } = {
 	fireball = BlastLook.lobe,
 	column = BlastLook.column,
 	skirt = BlastLook.skirt,
 	jet = BlastLook.jet,
 	billow = BlastLook.billow,
+	exhaust = BlastLook.exhaust,
 }
--- A burnout's column slots carry its exhaust.
-local BURNOUT_PUFFS = table.clone(PUFFS)
-BURNOUT_PUFFS.column = BlastLook.exhaust
 
 -- Which slot groups a blast of `kind` draws: only a kill's cook-off jets fire up the
 -- turret ring, and only a burnout rolls billows off its hull.
-local function draws(kind: string, group: string): boolean
+local function draws(kind: string, slot: Slot): boolean
+	local group = slot.group
 	if group == "jet" then
 		return kind == "Tank"
 	elseif group == "billow" then
 		return kind == "Burnout"
+	elseif group == "column" and kind == "Burnout" then
+		return slot.index <= BlastLook.EXHAUST_PUFFS
 	end
 	return true
 end
 
-local function puffsOf(
-	b: BlastLook.Blast
-): { [string]: (BlastLook.Blast, number, number) -> BlastLook.Puff? }
-	return if b.kind == "Burnout" then BURNOUT_PUFFS else PUFFS
-end
-
 -- Samples puff `slot` of `b` over its life into its emitters' sequences.
 local function shapeSlot(b: BlastLook.Blast, slot: Slot)
-	local puff = puffsOf(b)[slot.group]
+	-- A burnout's column slots carry its exhaust.
 	local group = if b.kind == "Burnout" and slot.group == "column" then "exhaust" else slot.group
+	local puff = PUFFS[group]
 	-- The thicker column for wrecks and drums hid whole roof sections in
 	-- repeated impact captures. Ordinary blasts keep the web puff opacity.
 	local fill = if PUFF_IMAGE
@@ -670,6 +668,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 	local coreSizes, coreAlpha, coreColors = {}, {}, {}
 	local fiery = slot.fire ~= nil
 	local useCore = slot.core ~= nil and PerfTier.current().blastCoreEmitter
+	slot.coreReady = useCore
 	local lastSize, lastFrayed = 0.01, 1
 	for k, share in KEYS do
 		-- Just inside both ends of its life, where the puff is still defined; the last
@@ -780,7 +779,7 @@ local function shapeSlot(b: BlastLook.Blast, slot: Slot)
 		end
 	end
 	slot.emitted = false
-	slot.used = true
+	slot.motion = BlastLook.motion[group]
 end
 
 -- A glow of `diameter` (m) that grows to 1.2 times and fades as (1 - k)² × `peak` over
@@ -931,6 +930,20 @@ local function groundDust(x: number, z: number): number
 	return BlastLook.groundDust(map, x / M, z / M, senda)
 end
 
+local function lightBlast(rig: Rig, b: BlastLook.Blast, t: number)
+	local intensity, height = BlastLook.light(b, t)
+	if not rig.light.Enabled or t == 0 then
+		rig.lightAt.Position = Vector3.new(0, height * M, 0)
+		rig.light.Enabled = true
+	end
+	rig.light.Brightness = intensity * LIGHT_PER_INTENSITY
+	rig.light.Color = hexColor(
+		if t < BlastLook.FLASH_LIGHT_SECONDS
+			then BlastLook.FLASH_LIGHT_COLOR
+			else BlastLook.FIRE_LIGHT_COLOR
+	)
+end
+
 -- Set off a blast of `kind` ("Blast", "Tank", "Burnout" or "Barrel") at `position`
 -- (studs; its foot is the ground under it) at `scale` and look `variant`, `size` (m) the
 -- event's (`ExplosionEffects::event`, `sparks_for`, `clods`).
@@ -958,10 +971,10 @@ local function explode(
 	rig.started = clock
 	rig.anchor.CFrame = CFrame.new(x, y, z)
 	for _, slot in rig.slots do
-		if draws(kind, slot.group) then
+		if draws(kind, slot) then
 			shapeSlot(b, slot)
 		else
-			slot.used = false
+			slot.motion = nil
 			slot.soot:Clear()
 			if slot.fire then
 				slot.fire:Clear()
@@ -1005,11 +1018,7 @@ local function explode(
 	-- Earth flung out of the fire, and a kill's torn hull plate.
 	BlastDebris.throw(kind, Vector3.new(x, y, z), size, dustHex)
 	if PerfTier.current().blastLights then
-		local intensity, height = BlastLook.light(b, 0)
-		rig.lightAt.Position = Vector3.new(0, height * M, 0)
-		rig.light.Brightness = intensity * LIGHT_PER_INTENSITY
-		rig.light.Color = hexColor(BlastLook.FLASH_LIGHT_COLOR)
-		rig.light.Enabled = true
+		lightBlast(rig, b, 0)
 	else
 		rig.light.Enabled = false
 	end
@@ -1100,17 +1109,17 @@ local function advance(rig: Rig, dt: number)
 	end
 	local foot = rig.anchor.Position
 	for _, slot in rig.slots do
-		if not slot.used or t < slot.born then
+		local motion = slot.motion
+		local age = t - slot.born
+		if not motion or age <= 0 or age >= slot.life then
 			continue
 		end
-		local p = puffsOf(b)[slot.group](b, slot.index, t)
-		if p then
-			table.insert(moveParts, slot.part)
-			table.insert(moveFrames, CFrame.new(foot + Vector3.new(p.x, p.y, p.z) * M))
-			if not slot.emitted then
-				slot.emitted = true
-				table.insert(births, slot)
-			end
+		local x, y, z = motion(b, slot.index, age)
+		table.insert(moveParts, slot.part)
+		table.insert(moveFrames, CFrame.new(foot + Vector3.new(x, y, z) * M))
+		if not slot.emitted then
+			slot.emitted = true
+			table.insert(births, slot)
 		end
 	end
 	local ringRadius, ringFade = BlastLook.ring(b, t)
@@ -1138,13 +1147,9 @@ local function advance(rig: Rig, dt: number)
 	else
 		rig.shockDecal.Transparency = 1
 	end
-	local intensity = BlastLook.light(b, t)
-	rig.light.Brightness = intensity * LIGHT_PER_INTENSITY
-	rig.light.Color = hexColor(
-		if t < BlastLook.FLASH_LIGHT_SECONDS
-			then BlastLook.FLASH_LIGHT_COLOR
-			else BlastLook.FIRE_LIGHT_COLOR
-	)
+	if rig.light.Enabled then
+		lightBlast(rig, b, t)
+	end
 end
 
 -- An explosion event: `position` and `radius` (studs); `weapon` "Drum" marks a fuel
@@ -1240,7 +1245,9 @@ local function step(dt: number)
 		if slot.fire then
 			slot.fire:Emit(1)
 		end
-		if slot.core and useCore then
+		-- A tier upgrade between shaping and birth must not emit the
+		-- previous blast's core from a reused slot.
+		if slot.core and slot.coreReady and useCore then
 			slot.core:Emit(1)
 		end
 	end
@@ -1294,6 +1301,21 @@ function Blasts.init(effects: Instance)
 	BlastDebris.init(effects)
 	PerfTier.onChange(function(budget)
 		trimRigs(budget.maxBlastRigs)
+		for _, rig in rigs do
+			local b = rig.blast
+			if b and rig.light.Enabled ~= budget.blastLights then
+				if budget.blastLights then
+					lightBlast(rig, b, rig.age * b.tempo)
+				else
+					rig.light.Enabled = false
+				end
+			end
+		end
+		-- The strength can hold steady for 24 seconds. Reapply the new
+		-- layer budget at the next update, without waiting for it to fade.
+		for _, e in scorches do
+			e.shown = -1
+		end
 	end)
 	RunService.RenderStepped:Connect(step)
 end

@@ -1489,6 +1489,7 @@ test("the wreck's flame and column keep the original's sizes", function()
 end)
 
 -- Blasts ---------------------------------------------------------------------------
+require("./blasts")(test, shared, ROOT)
 
 -- Every puff of `b`, by group, with its start and end (blast seconds).
 local function blastPuffs(BlastLook, b)

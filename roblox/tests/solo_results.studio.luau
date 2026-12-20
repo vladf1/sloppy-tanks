@@ -22,6 +22,25 @@ local ok, reason = pcall(function()
 				points = 40,
 				daily = 5,
 				previous = { kills = 2, longestLife = 115, damage = 900 },
+				records = true,
+			},
+			{
+				outcome = "TANK DESTROYED",
+				elapsed = 90,
+				time = "1:30",
+				earned = 7,
+				points = 40,
+				previous = { kills = 123, longestLife = 180 },
+				killLabel = "KOs · BEST 123",
+			},
+			{
+				outcome = "TANK DESTROYED",
+				elapsed = 90,
+				time = "1:30",
+				earned = 7,
+				points = 40,
+				previous = { kills = 6, longestLife = 180 },
+				killLabel = "KOs · TIED BEST",
 			},
 			{
 				outcome = "SURVIVED",
@@ -104,14 +123,20 @@ local ok, reason = pcall(function()
 				and holder.kills.Value.Text == "6"
 				and holder.damage.Value.Text == "859"
 		)
-		if scenario.previous then
+		assert(holder.kills.Label.Text == (scenario.killLabel or "KOs"), holder.kills.Label.Text)
+		if scenario.records then
 			assert(
 				holder.Records.Text == "2 NEW PERSONAL BESTS"
 					and holder.longestLife:FindFirstChildOfClass("ImageLabel")
+					and holder.kills:FindFirstChildOfClass("ImageLabel")
 					and not holder.damage:FindFirstChildOfClass("ImageLabel")
 			)
 		else
 			assert(not holder:FindFirstChild("Records"))
+			assert(
+				not holder.kills:FindFirstChildOfClass("ImageLabel"),
+				"unexpected KO record star"
+			)
 		end
 		for _, size in
 			{
