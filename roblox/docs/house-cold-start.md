@@ -1217,6 +1217,30 @@ validated place is 10,865,127 bytes, SHA-256
 Roblox confirmed that exact package as private development place
 revision 109.
 
+## Follow-up on the 60-second exterior stall
+
+A test-only build bundled the exact intact exterior of Neighborhood
+house 82. It removed that one mesh URI from the client opening inventory,
+preserved the visible walls and roof in fixed-camera captures, and passed
+both damage checks. Candidate and revision 109 reached first control at
+6.433 vs 7.234 and 3.600 vs 6.465 seconds in two cold Low pairs. The
+validated candidate was slower in both cold Auto pairs, 4.582 vs 3.917
+and 7.384 vs 3.548 seconds, and in the warm Auto pair, 3.617 vs 3.401
+seconds. A fault probe forced the cook to fail and verified fallback to
+the uploaded mesh before control. These timings cover entire Studio joins.
+They do not isolate the cost of the substituted mesh from all other
+requests. The candidate remains test-only.
+
+The revision 109 control paired with the forced-failure probe reached
+ordinary field readiness at 3.198 seconds, with an empty provider queue,
+then reached control at 21.200 seconds. That run had already finished the
+ordinary preload batches. The probe's candidate used the original CDN
+exterior and reached control at 4.783 seconds. The slow control therefore
+shows a separate delay after field readiness, with its exact cause still
+unidentified.
+
+[Prototype and paired results](https://github.com/vladf1/sloppy-tanks/tree/codex/roblox-house82-opening-experiment)
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record
