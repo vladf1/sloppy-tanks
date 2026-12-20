@@ -1201,6 +1201,30 @@ align the random collapse poses. The full candidate package adds 353,199
 bytes to the Team control. It stays test-only while single-client
 captures are extended to fixed poses and late joins.
 
+A fixed-camera pose exposed a bind-axis error on house 84's main skin.
+The uploaded mesh had a 180° Y rotation in all 18 bind frames. The first
+direct cook used identity rotations. Vertex and face counts, pivots and
+weights matched, while the deformed roof and walls differed in 9.04%
+of inspected pixels by more than 12 RGB levels. Applying the imported
+rotation reduced that count to zero in a matched pose. The repeated
+uploaded frame also had zero. A separate corrected run passed bind
+readback but recorded only the backdrop in both opaque captures.
+In a follow-up with separate display positions, both the copied mesh
+and the cooked source rendered when the cooked source stayed alive.
+When the test destroyed the cooked source before replication, the copy
+showed zero foreground pixels at rest and in motion despite passing
+bind readback. This made pixel visibility a required gate alongside
+mesh and bone metadata.
+
+With the correction, two cold Low Team pairs moved from 4.665 to 3.399
+seconds and from 3.098 to 3.299 seconds. Both candidates passed their
+seven-skin and damage checks. A cold Auto candidate went from 4.399 to
+4.981 seconds and showed two still-fetching original debris pieces
+from outside its ready set. The corrected prototype and data builder
+remain in the experiment branch.
+
+[Reproducible two-house experiment](https://github.com/vladf1/sloppy-tanks/tree/codex/roblox-direct-house-skin-experiment)
+
 #### Gate the first reserved Neighborhood Solo arrival
 
 The scoped prototype combines the five embedded atlases with the passive
@@ -1323,6 +1347,39 @@ attributes, winding and repeated faces. The matches represent about 1.8%
 of mesh references, and none remained bit-identical after recentering
 the exported GLB positions. These figures are an inventory, with no
 runtime change.
+
+## Full hybrid Neighborhood readiness
+
+The full hybrid test replaced the stock 2,017 distinct damage mesh
+references with 936 original parts and 125 skinned meshes carrying
+1,085 joint bindings. All 1,061 mesh IDs passed the readiness scan before
+control. Both shots targeted houses that had exposed unready art in a
+previous limited opening wave.
+
+| Reserved Neighborhood Solo, cold Low | First control before → after | Result |
+| --- | ---: | --- |
+| All hybrid skins preloaded | 4.750 → 3.967 s | Both early hits passed. Two packed skins re-entered Loading during collapse. |
+| Hybrid with stable packed mesh parents | 4.567 → 4.850 s | All 125 skins kept their parent. Three visible skins still re-entered Loading. |
+
+These counts cover references in the damage readiness scan. The runs
+did not record HTTP traffic. Both hybrid variants remain test-only.
+
+The next test kept full-map readiness and cooked the five skins of the
+two previously failing houses locally, with the corrected bind rotation.
+Both arms used the same place file. The candidate reached control with
+1,056 successful URI references and five verified opaque skins. All 56
+target joint bindings were present. The first hits and both collapses
+passed the scripted checks, and the captured houses showed their roof
+and wall pieces through collapse.
+
+| Full hybrid with the five local skins | First control before → after | Collapse frame p95 before → after |
+| --- | ---: | ---: |
+| Cold Low A → B | 6.333 → 5.583 s | 18.67 → 18.44 ms |
+| Cold Auto B → A | 3.631 → 2.950 s | 18.55 → 18.41 ms |
+
+This covers the two controlled hits and their collapse. The other
+35 houses still use uploaded skins, and late-client delivery of the
+local skins needs separate verification. The package remains test-only.
 
 ## Measurement and acceptance checklist
 
