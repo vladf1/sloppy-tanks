@@ -1,4 +1,4 @@
-// swift artifacts/performance/opaque84-proof/compare.swift artifacts/performance/opaque84-proof/run-...
+// Compare the rest and pose captures for the three large-rig fixtures.
 import Foundation
 import CoreGraphics
 import ImageIO
