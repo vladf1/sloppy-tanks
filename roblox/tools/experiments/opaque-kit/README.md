@@ -82,4 +82,5 @@ checks all seven during the normal damage sequence.
 
 The retained-template variant passed a cold Low Team pair in reverse order.
 First control was 5.714 seconds with the uploaded skins and 4.537 seconds
-with the local templates. Both arms passed the scripted damage checks.
+with the local templates. The local templates passed the scripted damage
+checks. Four visible uploaded skins entered Loading again during collapse.
