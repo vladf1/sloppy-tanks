@@ -1,0 +1,40 @@
+{
+  "fixtures": {
+    "village-donor-ab/run.ts": "8bebfdbf27f43ab854886e767145132a188f08b45bc274acbe4667ab1fc52660",
+    "village-donor-ab/audit.luau": "f47baecdc21d78f5c2bb64277973ef2961764471e17416af822edc8326db588e",
+    "village-donor-ab/install.luau": "edac6efd9b92b262ba5e055f1d6553c748e5e78bb9cc02c15308695188dd9548",
+    "village-donor-ab/inventory.luau": "573f71e2d93124b7977c3ceb3aa85c6d4a9f60fbc166a2da8779743e0c37a4dc",
+    "village-donor-ab/observe.luau": "8d7fcbc21ef175c2eba5641edc8e95766b14f3843120216d10408af4b4994a76",
+    "village-donor-ab/validate.ts.txt": "5c6c7777a3c482f4f8babd52bc603c765695f7dbd02541f694b941f70d7472ce",
+    "village-donor-times/run.ts": "ba53017415dbde43031c6f09d4f340bb759e0b2815fae6d476a56fe79056a6aa",
+    "village-donor-times/report.ts.txt": "d19861ebb0f155f32abcf2e99bf27e7b804a8c6a3c9db0f684c646ac055105d2",
+    "superstress-donor-ab-v2/run.ts": "8241ce4a4ac3cf1d8d3130c36add9b4cfa34a79b21f3f033298bd8ed63543495",
+    "superstress-donor-ab-v2/audit.luau": "fb756e588208c4845f10addab6dca01b4f658beac34395741c7432ae1c9a6751",
+    "superstress-donor-ab-v2/install.luau": "8095d0f05d087461b447d9a7cdfe9404fd20c553d200e1c7ac7f1671f5c8dbfd",
+    "superstress-donor-ab-v2/observe.luau": "4babc739970a650f17ed5838821a929e99239d42a2570ea5a46c797ec86da6a2",
+    "superstress-donor-ab-v2/server.luau": "727a9c84b5ca29dfce10b8f7ecc3c068096f8832ac316e4d174bee933f17f609",
+    "superstress-donor-ab-v2/validate.ts.txt": "456f81654e95561eefb3dd51ab2958004f140969d71c511b5ddedcb88246a708",
+    "stresstest-donor-ab/run.ts": "913b80a06cb4e5e488bf5de33ba5e67582994783362e28bdbb0a52eed72280c2",
+    "stresstest-donor-ab/check.txt": "a2405d3fd282a697d6083b01904928208245b2d9aec3f7cb8488093043f331ea",
+    "stresstest-donor-ab/gate.luau": "456947e88edf6d7215f0c0847aedeb5f1df807a2d881c8111ddebede428b347b",
+    "stresstest-donor-ab/ledger.luau": "9ebb586ecad6d4b6bdae868dc8ff552ee943b14b6402e30111b74e8674f4415b",
+    "superstress-rise/run.ts": "f87c059a058900eb7e152d9ce626b24e956dfe043e19951fcf44b44705a3728a",
+    "superstress-rise/frames.luau": "39cc14d2625d33acd1c380e4a7c452f7b874418c2f4def25a724479c96b1374c",
+    "superstress-rise/pose.luau": "770544afa5d9237a09b128bfea40f8ec133fd8abb1f65392175937dfc2e592da",
+    "superstress-rise/validate.ts.txt": "dc8a56d12a4bf748be9217f2d5bf35d03b091070a873fe53661a3df270211e2a",
+    "superstress-fixed/run.ts": "ef83ccf388e460dabe7a91d8bb819995bde77c526def5c77e86fac4af7394c2c",
+    "superstress-fixed/extract.luau": "75ceba559ab38ed5e931685b1fff6684a202db8fbd209f7b29bb7193c6b1de24",
+    "superstress-rise-release/verify.luau": "279b33ac5913b69750bad71055181c406b83a49cd7f6383af2214089c525e752",
+    "solo-cap6-sweep.client.luau": "5574c188dd9d1dc498a7771eebcaa13ec4dc30207a37b34e044eb1d0d7b7436b",
+    "solo-donor-sweep.server.luau": "79dc6acc59a0b5776bd4fbbe82e4a84b42448db17b07abbe077be80ebf016ae3"
+  },
+  "tracked": {
+    "roblox/tools/house-packed-ab.ts": "b7bfcbd14359c0385a0bcf667408a40f1d4a6dc26961ee192f398b30d405cd44",
+    "roblox/tools/studio.ts": "5d8a6d0da359fc339c74c00d83e1261e36dfb59b36145cb44adf00ab154f1f52",
+    "roblox/tests/opening_asset_trace.studio.luau": "44f7aabac41753bb67adfb0cd7cc1942b79cc1298e8fa8b37b3b0f6ae8b9c2c5",
+    "roblox/tests/house_cold_ab.studio.luau": "06a0fb577782bdc071b5bcd183f4652c9753c2797fb7163e9a48bc94c7710c8b",
+    "roblox/tests/join_timing.studio.luau": "90546d457aa7319b03d85804e2804352dc5efae1cc2e88653c8ac032456039db",
+    "roblox/tests/house_packed_server.studio.luau": "c5e200c3e20346a1213d384cd7ae19585eecbcea9b0429d23793e2463a0048d8",
+    "roblox/tests/house_packed_client.studio.luau": "0c2bb958ab556f19e068ae5d78d83bc9ebc0150d4e8c32120f8e74c5e1bf040f"
+  }
+}

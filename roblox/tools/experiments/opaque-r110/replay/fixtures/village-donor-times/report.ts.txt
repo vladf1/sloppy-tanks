@@ -1,0 +1,47 @@
+// No traffic during the timed sequence. Retrieve and summarize only after BenchComplete.
+    const intervals={},motionByOwner={},pooled=[],allUris=new Set(),everLoading=new Set();
+    const motionType=expectPacked?"hidden":"visible";
+    function distribution(series) {
+      if(!series.length)return null;
+      const sorted=[...series].sort((a,b)=>a-b);
+      const worst=sorted.at(-1);
+      return {n:series.length,p95:sorted[Math.ceil(series.length*.95)-1],worst,worstIndex:series.indexOf(worst)+1,over25:series.filter(x=>x>25).length};
+    }
+    const columns=["firstObserved","lastObserved","firstLoading","lastLoading","Loading","Success","None","Failure","TimedOut"];
+    for(const id of targets){
+      const response=await lines("execute_luau",{datamodel_type:"Client",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+return (assert(game.ReplicatedFirst.PackedBench:GetAttribute("VillageTimes_${id}"),"missing observation #${id}"))`});
+      const record=JSON.parse(response);
+      const {dt,fetch,boundaries}=record;
+      const shifted=id!==7&&id!==8;
+      const sample=samples[id];
+      const distinct=new Set(Object.values(sample.moves||{}));
+      if(Object.keys(fetch).length!==distinct.size || [...distinct].some(uri=>!fetch[uri]))
+        issues.push("missing moving URI observations #"+id);
+      const motion={motionType,refs:Object.keys(sample.moves||{}).length,distinct:distinct.size,loading:0,none:0,failed:0,loadingObservations:0};
+      for(const [uri,t] of Object.entries(fetch)){
+        allUris.add(uri);
+        if(t.length!==9||t[0]<1||t[1]!==sample.samples||t.slice(4).reduce((s,v)=>s+v,0)!==t[1]-t[0]+1)
+          issues.push("non-contiguous motion samples #"+id);
+        if(t[4]>0){everLoading.add(uri);motion.loading++;motion.loadingObservations+=t[4]}
+        if(t[6]>0)motion.none++;
+        if(t[7]+t[8]>0)motion.failed++;
+      }
+      if(motion.failed)issues.push("motion fetch failure #"+id);
+      motionByOwner[id]=motion;
+      if(shifted){
+        const {reveal,close,collapse,ruin}=boundaries;
+        if(!(dt.length===sample.samples&&dt.every(t=>Number.isFinite(t)&&t>0)&&reveal===1&&reveal<close&&close<collapse&&collapse<ruin&&ruin<=dt.length&&record.firstCamera>=close&&record.firstCamera<=collapse))
+          issues.push("incomplete frame observations #"+id);
+        record.stats=distribution(dt);
+        record.stages={reveal:distribution(dt.slice(0,close-1)),close:distribution(dt.slice(close-1,collapse-1)),collapse:distribution(dt.slice(collapse-1,ruin-1)),ruin:distribution(dt.slice(ruin-1))};
+        pooled.push(...dt);
+      } else if(dt.length!==0) issues.push("duplicated initial windows #"+id);
+      intervals[id]=record;
+      console.log("BenchVillageFrames",arm,id,JSON.stringify({...(record.stats||{dt:"frames.txt"}),...motion}));
+    }
+    const aggregate={targets:targets.slice(2),sequential:distribution(pooled),motionType,distinctAll:allUris.size,loadingAll:everLoading.size};
+    if(targets.length===14 && allUris.size!==364) issues.push("incomplete moving URI inventory");
+    console.log("BenchVillageFrameSummary",arm,JSON.stringify(aggregate));
+    await Bun.write(join(directory,"sweep-timing.json"),JSON.stringify({columns,aggregate,motionByOwner,intervals},null,2));

@@ -1,0 +1,33 @@
+{
+  "level": "StressTest",
+  "sourceHash": "65d41969738eddf3",
+  "stock": "05f093b0d451e43f1de2b4ef028d3cfd622c6c44402e203a35ce58180cac9a1e",
+  "candidate": "6393a53d265eaf7967a5df49ba3555b68ef00792feabbaf433849cf106482c85",
+  "installer": "b354c7672dd996a9be1c43c54b2fe01c850c23ffbcfa1dfc0021d22fb06ff3b2",
+  "cook": "c09e665eeb688aef66f25bdb325f8f19692c27907ee6bac270a0ba884e02a56c",
+  "metadata": "efa7363325df6640006a42ea8ca27457ed75b9fbec2782538d97a013f4a12018",
+  "rawBytes": 6058488,
+  "packedBytes": 958113,
+  "size": 11883667,
+  "growth": 992637,
+  "houses": 8,
+  "skins": 36,
+  "joints": 518,
+  "rawPlacements": 368,
+  "hybridPlacements": 404,
+  "shards": [
+    {
+      "group": "HouseHybrid_StressTest_01",
+      "skins": 36,
+      "joints": 518,
+      "payloadBytes": 6058488,
+      "assetId": "100238490832107",
+      "hash": "64289e82f797b3ce2ab47d27e2f8e780ed278b2e9b24582943965986eff0422b",
+      "bytes": 9731456,
+      "version": "1",
+      "module": "96749edc3ae4dbb7",
+      "indexSha256": "d773f24849b1befc557d7427262df3c1ddc024b1f56c20fb3060a4c3bff83f11"
+    }
+  ],
+  "manifestSha256": "b6e6f3da319b652132137b6e49c909600481cce5549a2ab3ad15cf71e8beec03"
+}

@@ -1,0 +1,16 @@
+    const expectedInventory = expectPacked ? "8 404 368 36 518" : "8 886 886 0 0";
+    const compact=log.replace(/\s+/g," ");
+    const proof=["BenchStressTestOrdinary","OpeningDamageReady "+(expectPacked?404:886),
+      "BenchStressTestInventory vote "+expectedInventory,"BenchStressTestVote ","JoinTiming menu=",
+      "BenchStressTestInventory hull "+expectedInventory];
+    const steps=proof.map(s=>compact.indexOf(s));
+    if(steps.some((v,i)=>v<0||(i&&v<=steps[i-1]))||compact.split("BenchStressTestVote ").length!==2)
+      issues.push("missing/repeated gate or out-of-order control");
+    if(coverage.prepared!==8 || coverage.rigs!==(expectPacked?36:0) ||
+       coverage.parts!==(expectPacked?404:886) || coverage.opaque!==coverage.parts ||
+       coverage.meshIds!==0 || (expectPacked && skinStatus.Opaque!==36) || traffic.visibleNone>0)
+      issues.push("incomplete initial local inventory");
+    if(expectPacked && (!compact.includes("BenchStressTestAssembly true ") ||
+      !compact.includes("BenchDonorGroup HouseHybrid_StressTest_01 36 518 ") ||
+      !compact.includes("BenchCookStages HouseHybrid_StressTest_01 ") ||
+      !/BenchCookPeak cap6 [1-6] 36\b/.test(compact))) issues.push("missing donor assembly proof");

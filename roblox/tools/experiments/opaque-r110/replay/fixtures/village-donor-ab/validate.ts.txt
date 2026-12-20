@@ -1,0 +1,56 @@
+    const expectedInventory = expectPacked ? "14 787 722 677 65 65 967" : "14 1164 1164 1094 0 41 566";
+    const compact=log.replace(/\s+/g," ");
+    const proof=["BenchOrdinaryReady","OpeningDamageReady "+(expectPacked?787:1164),
+      "BenchVillageInventory vote "+expectedInventory,"BenchVillageVote ","JoinTiming menu=",
+      "BenchVillageInventory hull "+expectedInventory];
+    const steps=proof.map(s=>compact.indexOf(s));
+    if(steps.some((v,i)=>v<0||(i&&v<=steps[i-1]))||compact.split("BenchVillageVote ").length!==2)
+      issues.push("missing/repeated gate or out-of-order control");
+    if(coverage.prepared!==14 || coverage.rigs!==(expectPacked?65:41) ||
+       coverage.parts!==(expectPacked?787:1164) || coverage.opaque!==(expectPacked?65:0) ||
+       coverage.meshIds!==(expectPacked?677:1094) || coverage.status.Success!==coverage.meshIds ||
+       (expectPacked && skinStatus.Opaque!==65) || traffic.visibleNone>0)
+      issues.push("incomplete initial inventory or unknown visible URI");
+    if(expectPacked && (!compact.includes("BenchVillageAssembly true ") ||
+      !compact.includes("BenchDonorGroup HouseHybrid_Village_01 56 827 ") ||
+      !compact.includes("BenchDonorGroup HouseHybrid_Village_02 9 140 ") ||
+      !/BenchCookPeak cap6 [1-6] 65\b/.test(compact))) issues.push("missing donor assembly proof");
+    if(!expectPacked && /BenchVillageAssembly|BenchDonor|BenchCook/.test(compact)) issues.push("unexpected treatment on stock");
+    if(/timed out waiting|DrawPending|still fetching at handoff|could not preload|BenchBad|SweepPreDamaged/.test(log))
+      issues.push("launch, neighbor damage or draw warning");
+    const summary=record("VillageSweep"),originals={},samples={},motionCounts={};
+    if(summary.visited!==targets.length || summary.retained!==(expectPacked?65:41) || Object.keys(summary.missed??{}).length)
+      issues.push("sweep missed visits or rigs");
+    for(const id of Object.keys(expectedOriginal)) {
+      const raw=await lines("execute_luau",{datamodel_type:"Server",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+return (assert(game.ServerScriptService.PackedBench:GetAttribute("Originals_${id}"),"missing originals #${id}"))`});
+      originals[id]=JSON.parse(raw);
+      if(JSON.stringify(originals[id].map(r=>r.slice(0,3)))!==JSON.stringify(expectedOriginal[id]) ||
+         originals[id].some(r=>!/^rbxassetid:\/\/\d+$/.test(r[3])||!r[4])) issues.push("original source mismatch "+id);
+    }
+    await Bun.write(join(directory,"originals.json"),JSON.stringify(originals));
+    for(const id of targets) {
+      const raw=await lines("execute_luau",{datamodel_type:"Client",code:`
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+return (assert(game.ReplicatedFirst.PackedBench:GetAttribute("Village_${id}"),"missing client results #${id}"))`});
+      const sample=JSON.parse(raw);
+      samples[id]=sample;
+      const plan=villagePlan[arm][id],expected=Object.keys(plan.motion);
+      motionCounts[id]=[Object.keys(sample.moves||{}).length,expected.length];
+      if(!sample.samples || sample.unsafe || sample.rehidden || sample.rigs.length!==plan.rigs.length ||
+         sample.rigs.some(r=>{
+           const batch=plan.rigs.find(item=>"c"+item.chunk===r.name);
+           if(!batch || !r.shown) return true;
+           // Brick-only chunks must have shattered and retired instead of drawing forever.
+           return batch.shatterOnly ? r.retiredBones!==batch.sources.length : (!r.ruin || (id!==7 && !r.camera));
+         }) ||
+         Object.keys(sample.missing??{}).length || expected.some(src=>
+           sample.moves?.[src]!==originals[id].find(r=>r[1]===+src)?.[3]) ||
+         (id>8 && !(sample.at?.reveal<sample.at?.close && sample.at.close<sample.at.collapse && sample.at.collapse<sample.at.ruin)) ||
+         !compact.includes("BenchStrike "+id+" Standard 1"))
+        issues.push("damage, motion or coverage mismatch #"+id);
+    }
+    if(targets.length===14 && summary.moves!==387) issues.push("not all 387 roof links or stock movers were observed");
+    console.log(arm,"motion observations / expected",JSON.stringify(motionCounts));
+    await Bun.write(join(directory,"samples.json"),JSON.stringify({samples,summary,motionCounts},null,2));

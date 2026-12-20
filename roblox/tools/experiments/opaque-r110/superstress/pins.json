@@ -1,0 +1,33 @@
+{
+  "level": "Superstress",
+  "sourceHash": "e04081479d18c5cb",
+  "stock": "05f093b0d451e43f1de2b4ef028d3cfd622c6c44402e203a35ce58180cac9a1e",
+  "candidate": "d457e3da44f451d2f48e90fb7285d0657aea4ffb199ec8a4423393e57c1d623f",
+  "installer": "61537ea3ef0f3071e2a14aa1110c367b33a511b41d80313444466a778e1f9e59",
+  "cook": "9757f8902d27fb2c13596f116383ac38a81a9c0c9cbbafe75423774e799fb01a",
+  "metadata": "f5837bac42a6d95e45edca384a6f149a237ab2362da2271b0ee4dabc1d59bd07",
+  "rawBytes": 1417350,
+  "packedBytes": 222991,
+  "size": 11146588,
+  "growth": 255558,
+  "houses": 2,
+  "skins": 10,
+  "joints": 114,
+  "rawPlacements": 96,
+  "hybridPlacements": 106,
+  "shards": [
+    {
+      "group": "HouseHybrid_Superstress_01",
+      "skins": 10,
+      "joints": 114,
+      "payloadBytes": 1417350,
+      "assetId": "79960487176511",
+      "hash": "840dd4597542b3d9104d13c560352544ea63d438e9743fcb7e61d5eabac5e7e6",
+      "bytes": 2267468,
+      "version": "1",
+      "module": "7fc39e1f76b457b9",
+      "indexSha256": "d09fc594f971bdd3f84dc2bb4ecb7cae9d300e5136c703b4478d5153c12c774a"
+    }
+  ],
+  "manifestSha256": "850fe616a8b378753ec5b5d769b1f2ffc0a55a4dd6130c1ac9f6ee6d62191e5e"
+}

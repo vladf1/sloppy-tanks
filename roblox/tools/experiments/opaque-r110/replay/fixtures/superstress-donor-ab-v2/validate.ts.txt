@@ -1,0 +1,34 @@
+    const expected = expectPacked ? 106 : 210;
+    if (coverage.parts!==expected || coverage.prepared!==2 || coverage.opaque!==expected ||
+        coverage.meshIds!==0 || coverage.rigs!==(expectPacked?10:0) ||
+        (expectPacked ? coverage.expected!==10 || skinStatus.Opaque!==10 : coverage.expected!=null))
+      issues.push("wrong local mesh inventory at control");
+    if (!/BenchScrapOrdinary[\s\S]*OpeningDamageReady[\s\S]*BenchScrapGuardMs[\s\S]*BenchScrapVote[\s\S]*JoinTiming menu=/.test(log)
+       || !log.match(new RegExp("OpeningDamageReady\\s+"+expected+"\\b"))
+       || !/BenchCollapsed\s+71\s+72[\s\S]*BenchScrapInventory\s+rebuild[\s\S]*BenchStrike\s+72\s+Standard/.test(log)
+       || !/BenchScrapPaint\s+restrike\s+72/.test(log) || !frames.includes("Frames_restrike"))
+      issues.push("missing exact guarded vote, restart or restrike");
+    for(const id of [71,72]) for(const phase of ["vote","hull","rebuild"]){
+      const pat=String.raw`BenchScrapInventory\s+${phase}\s+${id}\s+`+(expectPacked?String.raw`48\s+5\s+57\b`:String.raw`105\s+0\s+0\b`);
+      if(!new RegExp(pat).test(log)) issues.push("missing inventory "+phase+" "+id);
+    }
+    if(expectPacked && (!/BenchCookPeak\s+cap6\s+[1-6]\s+10\b/.test(log)
+      || !/BenchDonorGroup\s+HouseHybrid_Superstress_01\s+10\s+114\b/.test(log)
+      || !/BenchCookStages\s+HouseHybrid_Superstress_01/.test(log)))
+      issues.push("missing full cook");
+    const physical = [71,72].map(id=>record("ScrapMotion"+id).rows);
+    const assemblies = [71,72].map(id=>record("ScrapAssembly"+id).rows);
+    for (const [index,parts] of physical.entries()) {
+      const proof=assemblies[index];
+      const bySource=new Map(parts.map(row=>[row[0],row]));
+      if (parts.length!==16 || bySource.size!==16 || proof.length!==16 ||
+          parts.some(([src,body,f,x,y,z,m,n],i)=>{
+            const [source,root,mass]=proof[i];
+            const carrier=bySource.get(root);
+            return !expectedLinks[index].some(([s,b])=>s===src&&body===b) ||
+              !["Hull","Box"].includes(f)||!(x>0&&y>0&&z>0&&m>0&&Number.isFinite(n)&&n>=0) ||
+              source!==src || !(mass>0 && Number.isFinite(mass)) || !carrier || carrier[7]<=0 ||
+              (n===0 && root===src);
+          })) issues.push("invalid physical chunks or live weld");
+    }
+    const guardMs=Number(log.match(/BenchScrapGuardMs\s+(\d+)/)?.[1]);

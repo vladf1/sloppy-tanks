@@ -1,0 +1,25 @@
+    const poses={};
+    for (const phase of ["Server","Pre1","Pre2"]) {
+      for (const owner of [71,72]) {
+        const pose=record("Rise"+phase+owner);
+        poses[phase+owner]=pose;
+        const server=phase==="Server";
+        const counts={draw:5,raw:expectPacked?48:105,rig:expectPacked?5:0,bind:expectPacked?57:0,
+          sidecar:server&&expectPacked?55:0,motion:server?16:0};
+        for(const [group,count] of Object.entries(counts)){
+          const row=pose[group];
+          if(row.n!==count) issues.push("incomplete transform set "+phase+owner+" "+group);
+          if(row.bad) issues.push("rest transform changed "+phase+owner+" "+group+" "+row.bad+"/"+row.n+" dy="+row.median);
+        }
+      }
+    }
+    const phases={};
+    for(const label of ["open","open2","open10"]) phases[label]=record("RiseFrame"+label);
+    if(log.includes("BenchRiseFramebacked")) phases.backed=record("RiseFramebacked");
+    if(phases.open2.tick!==phases.open.tick+2||phases.open10.tick!==phases.open.tick+10||
+       !(phases.open.at>=poses.Pre272.at && poses.Pre272.at>=poses.Pre172.at))
+      issues.push("unmatched rise ticks");
+    console.log(arm,"rise 72 vertical offsets / studs; count, outliers, min, median, max");
+    for(const phase of ["Server","Pre1","Pre2"])
+      console.log(phase,Object.fromEntries(Object.entries(poses[phase+"72"]).filter(([k,v])=>v.n)
+        .map(([k,v])=>[k,[v.n,v.bad,v.low,v.median,v.high]])));

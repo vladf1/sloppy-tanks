@@ -1,0 +1,45 @@
+{
+  "level": "Village",
+  "sourceHash": "88a85c1e630f77d4",
+  "stock": "05f093b0d451e43f1de2b4ef028d3cfd622c6c44402e203a35ce58180cac9a1e",
+  "candidate": "73bdf8fbdf2601f573f5c7b24ddf5609a8d1f88c2d772c03556ba391301fbac5",
+  "installer": "03492ab8fd301fd317e7aec6d845a63ca9152141d99a1da0c29dd82167d03cff",
+  "cook": "22bf7c3aa8220c17895b31fdb20a780f7ff3b99039cf5b79fe52abfde0c7c3b0",
+  "metadata": "4f7fc43c65894caccf70fa9e6e90dc3404d383679db2dcb5678dd92865186dc0",
+  "rawBytes": 10994186,
+  "packedBytes": 1724093,
+  "size": 12629104,
+  "growth": 1738074,
+  "houses": 14,
+  "skins": 65,
+  "joints": 967,
+  "rawPlacements": 722,
+  "hybridPlacements": 787,
+  "shards": [
+    {
+      "group": "HouseHybrid_Village_01",
+      "skins": 56,
+      "joints": 827,
+      "payloadBytes": 9368998,
+      "assetId": "128379168691451",
+      "hash": "9a0bb3b1f398cf93a1e32fa7266991dec5a6c1e36bb46c75dd32d9d83cd1878a",
+      "bytes": 15066012,
+      "version": "1",
+      "module": "041cb5cda41d6c34",
+      "indexSha256": "93dc40cd135d7d5c8510763a007a176188d0c45a9d8ffbd7dcbb79d2e893ef39"
+    },
+    {
+      "group": "HouseHybrid_Village_02",
+      "skins": 9,
+      "joints": 140,
+      "payloadBytes": 1625188,
+      "assetId": "111184712155300",
+      "hash": "09c071e84ae3d6ccae1bdb07b0a4467f5443ab03635caa4e9f242a5d7debb92d",
+      "bytes": 2619584,
+      "version": "1",
+      "module": "03e31339f3ef4f9f",
+      "indexSha256": "57763f0dfcbf57401273d43e58a6894e22ee43023e3ba93f7b02fd588c2dd48b"
+    }
+  ],
+  "manifestSha256": "f3c5be155db17aefaaad57830e94c11f2ba84a030169472b6f2ab6c29b07ce88"
+}
