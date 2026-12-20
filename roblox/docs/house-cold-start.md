@@ -1640,6 +1640,16 @@ release. The candidate package comparison checked three changed scripts
 and all 17 compact pages, whose 13,926,217 uncompressed bytes matched
 revision 109 exactly.
 
+Both arms of the normal Low cold smoke passed the first draw, the full
+2,021-part guard and two damage checks. First control was 10.152 seconds
+in revision 109 and 7.783 seconds in the candidate. This pair checks the
+normal path alongside the injected stalls. The earlier offer changes the
+recovery timer. The asset readiness deadline stays the same.
+
+Roblox confirmed **private development revision 110** for the tested
+10,891,030-byte package, SHA-256
+`05f093b0d451e43f1de2b4ef028d3cfd622c6c44402e203a35ce58180cac9a1e`.
+
 ### Reusing the temporary face rows
 
 Reusing each skin's batch rows cut the number of temporary row tables
