@@ -802,6 +802,10 @@ impl Session {
             seed,
             ..view_config(&window, &prefs)
         };
+        // Decode off-thread while creating the renderer. Leave the canvas
+        // conversion until the UI can actually show the sheet.
+        #[cfg(target_arch = "wasm32")]
+        let art = ui::icons::Art::preload_tanks();
         let mut game = Game::create_with(target, view, config)
             .await
             .map_err(engine_error)?;
@@ -815,6 +819,8 @@ impl Session {
             overlay,
             input: WindowInput::default(),
             ui: UiState {
+                #[cfg(target_arch = "wasm32")]
+                art,
                 hud: Some(Rc::new(hud)),
                 status: "Building the arena…".into(),
                 rooms,
