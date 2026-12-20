@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compactPages, openingModels, publish } from "../tools/publish-place.ts";
+import { compactPages, openingModels, packedScoutHull, publish } from "../tools/publish-place.ts";
 
 test("compact stress pages carry independent Zstd frames with their original binary sizes", () => {
   const full = Buffer.alloc(1 << 20, Buffer.from([0, 255, 10, 23]));
@@ -33,6 +33,22 @@ test("compact stress pages carry independent Zstd frames with their original bin
     expect(Buffer.from(Bun.zstdDecompressSync(frame)).equals(raw)).toBe(true);
   }
   expect(() => compactPages(source.subarray(0, -1))).toThrow(/Wrong mesh page sizes/);
+});
+
+test("the bundled Scout hull keeps only the pinned chunk's exact bytes", () => {
+  const prefix = Buffer.alloc(111429);
+  const hull = Buffer.alloc(26914, Buffer.from([0, 128, 255, 7]));
+  const page = Buffer.concat([prefix, hull, Buffer.from("unrelated")]);
+  const source = (hash: string, bytes: Buffer = page) =>
+    Buffer.concat([
+      Buffer.from(JSON.stringify({ hash, pages: [["P001", page.length]] }) + "\n"),
+      bytes,
+    ]);
+  const packed = packedScoutHull(source("84c41f3ee9cf165c"));
+  expect(packed?.$attributes.Chunk).toBe(2);
+  expect(packed?.$attributes.Bytes.BinaryString).toBe(hull.toString("base64"));
+  expect(packedScoutHull(source("other export"))).toBeUndefined();
+  expect(() => packedScoutHull(source("84c41f3ee9cf165c", prefix))).toThrow("Missing Scout hull");
 });
 
 test("opening builds require all six current groups and leave other cached maps out", () => {

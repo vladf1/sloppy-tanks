@@ -75,6 +75,22 @@ print(`Checked {checked} local data groups in the built place`)
 if compact then
 	assert(packed == 6, "Expected six compressed stress groups")
 end
+local scoutHull = storage:FindFirstChild("OpeningScoutHull")
+if scoutHull then
+	local index = luau.load(storage.MeshIndexes.Tanks.Source)()
+	local id = scoutHull:GetAttribute("Chunk")
+	assert(id == 2 and scoutHull:GetAttribute("Hash") == index.hash, "Stale Scout hull")
+	local chunk = index.chunks[id]
+	local reference = roblox.deserializeModel(fs.readFile(root .. "/build/meshes/Tanks.rbxm"))[1]
+	local page = reference.P001:GetAttribute("Bytes")
+	assert(
+		reference:GetAttribute("Hash") == index.hash
+			and scoutHull:GetAttribute("Bytes")
+				== string.sub(page, chunk[1] + 1, chunk[1] + chunk[2]),
+		"Wrong Scout hull bytes"
+	)
+	print("Checked the bundled Scout hull against the exact source bytes")
+end
 local opening = storage:FindFirstChild("OpeningModels")
 if not table.find(process.args, "--opening-models") then
 	assert(not opening, "Unexpected ServerStorage.OpeningModels in an ordinary build")

@@ -489,8 +489,29 @@ local dress: (group: Group, id: number, part: MeshPart, seeThrough: boolean) -> 
 local uploadedParts: (group: Group) -> { [string]: MeshPart }?
 local fromUpload: (group: Group, id: number, parts: { [string]: MeshPart }) -> (MeshPart?, Vector3)
 
+local SCOUT_HULL_CHUNK = 2
+local function openingScoutHull(group: Group, id: number): string?
+	if group.script.Name ~= "Tanks" or id ~= SCOUT_HULL_CHUNK then
+		return nil
+	end
+	local hull = ServerStorage:FindFirstChild("OpeningScoutHull")
+	local entry = group.chunks[id]
+	if
+		not hull
+		or not entry
+		or not entry.box
+		or hull:GetAttribute("Hash") ~= group.hash
+		or hull:GetAttribute("Chunk") ~= id
+	then
+		return nil
+	end
+	local bytes = hull:GetAttribute("Bytes")
+	return if typeof(bytes) == "string" and #bytes == entry[2] then bytes else nil
+end
+
 local function build(group: Group, id: number): (MeshPart?, Vector3)
-	local parts = uploadedParts(group)
+	local scoutHull = openingScoutHull(group, id)
+	local parts = if scoutHull then nil else uploadedParts(group)
 	if parts then
 		local part, center = fromUpload(group, id, parts)
 		if part then
@@ -500,7 +521,9 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	if unreadable[group] then
 		return nil, Vector3.zero
 	end
-	local read, data = pcall(MeshData.chunkBytes, group, id)
+	local read, data = pcall(function()
+		return if scoutHull then buffer.fromstring(scoutHull) else MeshData.chunkBytes(group, id)
+	end)
 	if not read then
 		unreadable[group] = true
 		warn(`MeshData: {data}`)
@@ -537,6 +560,15 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 		return meshPart, center
 	end)
 	if not made then
+		if scoutHull then
+			local upload = uploadedParts(group)
+			if upload then
+				local fallback, center = fromUpload(group, id, upload)
+				if fallback then
+					return fallback, center
+				end
+			end
+		end
 		warn(
 			string.format(
 				"MeshData: chunk %d of %s failed after %d meshes, %d vertices, %d triangles: %s",
@@ -554,6 +586,12 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	totals.vertices += buffer.readu32(data, 0)
 	totals.triangles += buffer.readu32(data, 16)
 	local _, seeThrough = MeshData.colorCount(data)
+	if scoutHull then
+		-- Match the bounds used when this art comes from the uploaded model.
+		local box = assert(group.chunks[id].box, "Missing Scout hull bounds")
+		partCenter = Vector3.new(box[1], box[2], box[3]) * M
+		part.Size = Vector3.new(box[4], box[5], box[6]) * M
+	end
 	dress(group, id, part, seeThrough)
 	return part, partCenter
 end
@@ -810,9 +848,15 @@ function MeshData.prepare(group: Group)
 		end
 	end
 	buildCounts.queued += #ids
+	local localScoutHull = openingScoutHull(group, SCOUT_HULL_CHUNK) ~= nil
+	if localScoutHull then
+		-- Cook the small visual while the rest of the tank model downloads.
+		task.spawn(ensureBuilt, group, SCOUT_HULL_CHUNK)
+	end
 	-- Uploaded groups load once from Roblox's CDN and then dress synchronously without
 	-- per-chunk async calls, so avoid spawning 48 contending workers for them.
-	if uploadedParts(group) then
+	local uploaded = uploadedParts(group)
+	if uploaded then
 		local started = os.clock()
 		for index, id in ids do
 			ensureBuilt(group, id)
@@ -824,6 +868,14 @@ function MeshData.prepare(group: Group)
 			then
 				task.wait()
 				started = os.clock()
+			end
+		end
+		if localScoutHull then
+			local key = "c" .. SCOUT_HULL_CHUNK
+			local unused = uploaded[key]
+			if unused then
+				unused:Destroy()
+				uploaded[key] = nil
 			end
 		end
 		prepared[group] = true

@@ -10,6 +10,8 @@
 // BENCH_PACED=1 separates hybrid collider prep from asset release in Village and Neighborhood.
 // BENCH_EARLY_TEXTURES=1 also fetches the shared opening textures early.
 // BENCH_FIELD_FIRST=1 warms nearby damage art after the ordinary field has drawn.
+// BENCH_SCOUT_HULL=1 compares a stock place and a --local-scout-hull place as Scout.
+// It keeps stock houses in both arms unless BENCH_HYBRID=1 also opts into packing.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
@@ -44,6 +46,8 @@ const hybrid = process.env.BENCH_HYBRID === "1";
 const paced = process.env.BENCH_PACED === "1";
 const earlyTextures = process.env.BENCH_EARLY_TEXTURES === "1";
 const fieldFirst = process.env.BENCH_FIELD_FIRST === "1";
+const scoutHull = process.env.BENCH_SCOUT_HULL === "1";
+const packedHouses = !scoutHull || hybrid;
 if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
 if (fieldFirst && !paced) throw Error("Field-first releases require BENCH_PACED=1");
 const tier = process.env.BENCH_TIER ?? "auto";
@@ -71,7 +75,12 @@ const fieldFirstFixture = fieldFirst
       text("roblox/tests/house_field_first.studio.luau"),
     ].join("\n")
   : "";
-const clientCode = text("roblox/tests/house_packed_client.studio.luau");
+const packedClient = text("roblox/tests/house_packed_client.studio.luau");
+const clientCode = scoutHull
+  ? text("roblox/tests/opening_scout.studio.luau") +
+    "\n" +
+    replace(packedClient, "local function bench(tank)\n", "local function bench(tank)\n\tscoutFirstFrames(tank)\n")
+  : packedClient;
 const serverCode = text("roblox/tests/house_packed_server.studio.luau");
 function replace(s: string, needle: string, replacement: string) {
   if (s.split(needle).length !== 2) throw Error("stale probe insertion: " + needle);
@@ -140,7 +149,15 @@ function prepare(level: string) {
       vote,
       `require(storage.Shared.PerfTier).setSetting("${tier}")\n\t\t${vote}`,
     );
-  const edit = (packed: boolean) => `local NO_HOUSES = false
+  if (scoutHull)
+    client = replace(
+      client,
+      vote,
+      'task.spawn(require(scripts.HudVote).send, ballot, ballot.suggested, "Classic", true, "Scout")',
+    );
+  const edit = (candidate: boolean) => {
+    const packed = candidate && packedHouses;
+    return `local NO_HOUSES = false
 assert(game.PlaceId==0 and game:GetService("RunService"):IsEdit())
 assert(not game.ReplicatedStorage:FindFirstChild("PackedBenchPulse"))
 workspace:SetAttribute("Level", "${level}")
@@ -156,6 +173,7 @@ local function add(kind,parent,source)
  s.Name="PackedBench"
  s:SetAttribute("LaterSeconds",${laterSeconds})
  s:SetAttribute("SettleSeconds",${settleSeconds})
+ s:SetAttribute("LocalScoutHull",${scoutHull && candidate})
  s:SetAttribute("First",${first})
  s:SetAttribute("Later",${later})
  s:SetAttribute("Expected",[==[${JSON.stringify(expected)}]==])
@@ -167,6 +185,7 @@ add("LocalScript",game.ReplicatedFirst,[==[${client}]==])
 ${openingTraceFixture}
 ${packed && fieldFirstMaps.includes(level) ? fieldFirstFixture : ""}
 ${editFixture}`;
+  };
   return { edit, client, expected, meshes, joints, first, later };
 }
 function run(command: string, args: string[], env = process.env) {
@@ -222,6 +241,7 @@ await Bun.write(
       paced,
       earlyTextures,
       fieldFirst,
+      scoutHull,
       tier,
       capture,
       video,
@@ -483,9 +503,10 @@ return game.HttpService:JSONEncode(a)`,
     const displayed = coverage.guarded ? (coverage.visibleSkinStatus ?? {}) : skinStatus;
     if (displayed.Loading || skinStatus.Failure || skinStatus.TimedOut || skinStatus.Opaque)
       issues.push("visible packed skin pending, failed or missing URI at hull");
-    if (arm === "A" && coverage.packed > 0) issues.push("control already has packed houses");
+    const expectPacked = arm === "B" && packedHouses;
+    if (!expectPacked && coverage.packed > 0) issues.push("unexpected packed houses");
     if (coverage.houses !== maps[map]) issues.push("wrong house count");
-    if (arm === "B" && maps[map]) {
+    if (expectPacked && maps[map]) {
       const measured = coverage.releasePending ? record("Released") : coverage;
       if (
         coverage.expected !== setup.meshes ||
@@ -498,7 +519,9 @@ return game.HttpService:JSONEncode(a)`,
     if (maps[map] && (!traffic.firstSeen || !traffic.laterSeen || !log.includes("BenchCollapsed")))
       issues.push("incomplete damage timeline");
     if (traffic.unbound > 0) issues.push("unbound motion links");
-    if (arm === "B" && maps[map] && traffic.seenLinks === 0) issues.push("no packed motion links");
+    if (expectPacked && maps[map] && traffic.seenLinks === 0) issues.push("no packed motion links");
+    if (scoutHull && !/ScoutFrameResult\s+0\s+true\s+true/.test(log))
+      issues.push("Scout hull unavailable on a first frame or Garage source");
     if (fieldFirst && arm === "B" && !log.includes("PriorityWaveReady"))
       issues.push("nearby damage art was unready");
     if (/FirstDraw status\s+(Failure|TimedOut)|FirstDraw fewest=0/.test(log))
@@ -518,7 +541,7 @@ return game.HttpService:JSONEncode(a)`,
       log
         .split("\n")
         .filter((l) =>
-          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:/.test(
+          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
             l,
           ),
         )

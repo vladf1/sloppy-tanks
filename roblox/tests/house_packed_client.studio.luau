@@ -251,6 +251,7 @@ local function bench(tank)
 	end)
 	local states = {}
 	local late = {}
+	local visibleLate = {}
 	local totals = {
 		seenLinks = 0,
 		unbound = 0,
@@ -290,6 +291,15 @@ local function bench(tank)
 		end
 		if #late < 8 then
 			table.insert(late, kind .. " " .. s .. " " .. uri .. " @" .. ms())
+		end
+		if kind == "visible" and #visibleLate < 12 then
+			table.insert(visibleLate, {
+				at = ms(),
+				part = part:GetFullName(),
+				packed = part:GetAttribute("PackedHouseSkin") == true,
+				status = s,
+				uri = uri,
+			})
 		end
 	end
 	local function debris(stageName)
@@ -550,6 +560,7 @@ local function bench(tank)
 	end
 	memory("settled")
 	totals.samples = late
+	totals.visibleSamples = visibleLate
 	if impacts[first] then
 		totals.firstDelay = impacts[first].firstAt - struck[first]
 	end

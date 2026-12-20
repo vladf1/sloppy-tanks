@@ -726,6 +726,41 @@ reads or damage check failures. Roblox confirmed the page reuse fix in
 private development place revision 106. The packing experiments remain gated
 to Studio.
 
+#### Bundle the Scout's small textured hull
+
+One Village trace stalled two typed preload calls on the same shared Scout
+hull (`rbxassetid://84927875735095`) for 5.23 s. Both Scout teams use this
+massless, noncolliding piece. The optional `publish-place --local-scout-hull`
+build bundles only its 26,914 source bytes, pinned to the tested Tanks export.
+The server bakes it once alongside the ordinary model load, preserves the
+indexed bounds and armor atlas, and falls back to the uploaded piece if the
+bake fails. The packaged place grows by about 23 KB. The publisher checks the
+bundled bytes against the original export.
+
+| Studio comparison | First control before → after | First draw and impact |
+| --- | ---: | --- |
+| Village cold, prototype B → A | 4.043 → 2.849 s | Scout complete |
+| Village cold, prototype A → B | 4.349 → 2.998 s | Scout complete |
+| Neighborhood cold, prototype A → B | 5.066 → 4.787 s | Scout complete |
+| Village cold, packaged B → A | 3.585 → 2.363 s | Scout complete, late house fetches in both arms |
+| Neighborhood warm, packaged A → B | 4.298 → 3.833 s | Both arms pass |
+| Village warm, packaged A → B | 3.170 → 2.918 s | Both arms pass, Scout complete in all 20 first-frame polls |
+| Village warm, packaged B → A | 3.116 → 2.483 s | Both arms pass, Scout complete in all 20 first-frame polls |
+| Village cold, packaged plus guarded houses, B → A | 3.483 → 2.281 s | Scout complete, candidate has three visible collapse fetches |
+| Village cold, packaged plus guarded houses, A → B | 3.465 → 3.488 s | Both arms pass |
+| Neighborhood cold, packaged plus guarded houses, A → B | 3.847 → 3.299 s | Both arms pass |
+
+The prototype's first Scout frames matched visually. Its warm Village pair was
+2.466 → 2.167 s, with a late house fetch in the candidate. Its warm
+Neighborhood pair was 3.566 → 4.034 s and both arms passed. An additional
+packaged warm Village run reached the first hull poll in 2.647 s. The probe
+could not identify the Scout's textured hull at that poll and stopped before
+capturing a rendered frame, leaving that run unpaired. The packaged
+comparisons use the optional place build, which has not been published.
+Use `BENCH_SCOUT_HULL=1 BENCH_VIDEO=1 bun roblox/tools/house-packed-ab.ts`
+with the stock and optional place paths to repeat a fresh-cache pair. Add the
+hybrid and field-first flags to include the guarded houses.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record
