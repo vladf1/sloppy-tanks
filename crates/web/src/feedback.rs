@@ -559,6 +559,9 @@ mod tests {
                 tone: ToastTone::Pickup
             })
         );
+        let mut timed = labelled(SimEventType::Pickup, VIEWER);
+        timed.label = Some("LASER DEFENSE · 200s".into());
+        assert_eq!(toast(&timed).unwrap().text, "LASER DEFENSE · 200s");
         assert_eq!(
             toast(&labelled(SimEventType::Promotion, VIEWER)).map(|toast| toast.tone),
             Some(ToastTone::Promotion)

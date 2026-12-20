@@ -16,6 +16,7 @@ use crate::events::PendingEvent;
 
 /// Milliseconds a throttled kind waits after it last played.
 const HIT_INTERVAL_MS: f64 = 80.0;
+const IMPACT_INTERVAL_MS: f64 = 25.0;
 const BOT_SHOT_INTERVAL_MS: f64 = 35.0;
 const EXPLOSION_INTERVAL_MS: f64 = 70.0;
 const DESTRUCTION_INTERVAL_MS: f64 = 80.0;
@@ -181,6 +182,9 @@ struct SoundLimit {
 pub struct SoundPlanner {
     now: f64,
     hit: Option<f64>,
+    near_impacts: [Option<f64>; 2],
+    far_left_impact: SoundLimit,
+    far_right_impact: SoundLimit,
     shot: SoundLimit,
     explosion: SoundLimit,
     destruction: SoundLimit,
@@ -220,6 +224,8 @@ impl SoundPlanner {
         self.explosion.replaceable = None;
         self.destruction.replaceable = None;
         self.laser.replaceable = None;
+        self.far_left_impact.replaceable = None;
+        self.far_right_impact.replaceable = None;
         let start = sounds.len();
         let mut knockout = false;
         for pending in events {
@@ -270,7 +276,7 @@ impl SoundPlanner {
         // The sound, its kind's gain, and for a throttled kind when it last played and
         // how long it waits. A silent event (a drum's shell, another tank's promotion)
         // spends no interval.
-        let (sound, kind_gain, throttle) = match event.kind {
+        let (sound, kind_gain, mut throttle) = match event.kind {
             SimEventType::Shot => (
                 shot_sound(event.weapon),
                 SHOT_GAIN,
@@ -315,6 +321,27 @@ impl SoundPlanner {
             gain: kind_gain * distance_gain(distance),
             pan: stereo_pan(Vec2::new(event.x, event.z), listener, right),
         };
+        // Keep two close impacts and the loudest stop on each distant flank
+        // in this batch. A ricochet shares the sample but has its own cue.
+        if event.kind == SimEventType::Impact {
+            if distance <= CLOSE_DISTANCE {
+                let [first, second] = &mut self.near_impacts;
+                if ready(*first, now, IMPACT_INTERVAL_MS) {
+                    *first = Some(now);
+                } else if ready(*second, now, IMPACT_INTERVAL_MS) {
+                    *second = Some(now);
+                } else {
+                    return;
+                }
+            } else {
+                let flank = if planned.pan < 0.0 {
+                    &mut self.far_left_impact
+                } else {
+                    &mut self.far_right_impact
+                };
+                throttle = Some((flank, IMPACT_INTERVAL_MS));
+            }
+        }
         if let Some((limit, interval)) = throttle {
             // The player's own shots always play, and restart the bots' interval.
             let own_shot = pending.own && event.kind == SimEventType::Shot;
@@ -458,6 +485,73 @@ mod tests {
         let sounds = SoundPlanner::default().plan(std::slice::from_ref(event), ORIGIN, RIGHT);
         assert!(sounds.len() <= 1, "{sounds:?}");
         sounds.first().copied()
+    }
+
+    #[test]
+    fn distant_impacts_leave_room_for_two_nearby_stops_and_recover_independently() {
+        let mut planner = SoundPlanner::default();
+        let impact = |x| event(SimEventType::Impact, x, 0.0);
+        let flanks = [impact(-20.0), impact(-19.0), impact(20.0), impact(19.0)];
+        let sounds = planner.plan(&flanks, ORIGIN, RIGHT);
+        assert_eq!(
+            sounds,
+            [only(&flanks[1]).unwrap(), only(&flanks[3]).unwrap()]
+        );
+        let close = |planner: &mut SoundPlanner, now| plan_at(planner, now, &[impact(12.0)]);
+        assert_eq!(close(&mut planner, 1.0), [Sound::Impact]);
+        assert_eq!(close(&mut planner, 2.0), [Sound::Impact]);
+        assert_eq!(close(&mut planner, 25.0), SILENT);
+        assert_eq!(plan_at(&mut planner, 25.0, &flanks), [Sound::Impact; 2]);
+        assert_eq!(close(&mut planner, 26.0), [Sound::Impact]);
+        assert_eq!(close(&mut planner, 27.0), [Sound::Impact]);
+    }
+
+    #[test]
+    fn each_flank_keeps_its_loudest_impact_only_within_the_current_drain() {
+        for side in [-1.0, 1.0] {
+            let faint = event(SimEventType::Impact, side * 38.0, 0.0);
+            let loud = event(SimEventType::Impact, side * 13.0, 0.0);
+            let expected = only(&loud).unwrap();
+            for batch in [[faint.clone(), loud.clone()], [loud.clone(), faint.clone()]] {
+                let mut planner = SoundPlanner::default();
+                assert_eq!(planner.plan(&batch, ORIGIN, RIGHT), [expected]);
+            }
+
+            let mut planner = SoundPlanner::default();
+            let mut sounds = planner.plan(std::slice::from_ref(&faint), ORIGIN, RIGHT);
+            let next = std::slice::from_ref(&loud);
+            planner.plan_into(next, ORIGIN, RIGHT, &mut sounds);
+            assert_eq!(sounds, [only(&faint).unwrap()]);
+            assert_eq!(plan_at(&mut planner, 24.0, next), SILENT);
+            assert_eq!(plan_at(&mut planner, 25.0, next), [Sound::Impact]);
+        }
+    }
+
+    #[test]
+    fn impact_limits_follow_the_camera_and_leave_bounces_and_own_hits_alone() {
+        let mut planner = SoundPlanner::default();
+        let right = Vec2::new(0.0, 1.0);
+        let impact = |z| event(SimEventType::Impact, 0.0, z);
+        let pair = [impact(-20.0), impact(20.0)];
+        let sounds = planner.plan(
+            &[impact(-39.0), pair[0].clone(), pair[1].clone()],
+            ORIGIN,
+            right,
+        );
+        assert_eq!(sounds.len(), 2);
+        assert_eq!((sounds[0].pan, sounds[1].pan), (-0.8, 0.8));
+
+        let mut contact = impact(0.0);
+        contact.event.ricochet_contact = true;
+        let burst = [contact, impact(0.0), impact(0.0), impact(0.0)];
+        assert_eq!(plan_at(&mut planner, 0.0, &burst), [Sound::Impact; 2]);
+        let bounce = event(SimEventType::Ricochet, 0.0, 0.0);
+        let wreck = room_wreck(Some(7), 8, Team::Red);
+        let sounds = planner.plan(&[impact(0.0), bounce, wreck], ORIGIN, right);
+        assert_eq!(sounds.len(), 3);
+        assert_eq!(sounds[0].playback_rate, BOUNCE_RATE);
+        assert_eq!(sounds[1].sound, Sound::Hit);
+        assert_eq!(sounds[2], KNOCKOUT);
     }
 
     #[test]

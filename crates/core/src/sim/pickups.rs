@@ -39,7 +39,11 @@ pub fn collect_pickup(simulation: &mut Simulation, tank_index: usize, supply: &m
     let stats = pickup(kind);
     let duration = stats.duration * simulation.power_up_duration_multiplier;
     let tank = &mut simulation.tanks[tank_index];
-    let mut label = stats.name.to_string();
+    let mut label = if duration > 0.0 {
+        format!("{} · {duration}s", stats.name)
+    } else {
+        stats.name.to_string()
+    };
     match kind {
         PickupKind::Spread | PickupKind::Rocket | PickupKind::Ricochet | PickupKind::Piercing => {
             let ammo = kind.special_ammo().expect("ammunition crate");
