@@ -744,7 +744,7 @@ local function breakNear(
 	return false
 end
 
--- Let each client retire its original draw after the packed renderer fetch.
+-- Let each client retire its original draw after the footing renderer fetch.
 -- These are the existing, non-physical draw parts. The arena owns the brief
 -- overlap so a first-hit collapse can still destroy its cover model at once.
 local HANDOFF_SECONDS = 2
@@ -752,7 +752,7 @@ local function handoff(state: Standing): Model?
 	local model = state.model
 	local covers = model.Parent
 	local arena = covers and covers.Parent
-	if not state.motion or not arena then
+	if not state.bones or not arena then
 		return nil
 	end
 	local original = Instance.new("Model")
@@ -766,7 +766,7 @@ local function handoff(state: Standing): Model?
 	links.Name = "Skins"
 	links.Parent = original
 	for _, part in (state.pieces :: { [number]: { BasePart } })[0] do
-		if part:GetAttribute("PackedHouseSkin") then
+		if part:HasTag(Config.OpeningMeshTag) then
 			local link = Instance.new("ObjectValue")
 			link.Value = part
 			link.Parent = links
@@ -846,7 +846,7 @@ local function showBodies(state: Standing)
 	end
 end
 
--- Expose the damaged bodies when damage lands. Packed skins can require
+-- Expose the damaged bodies when damage lands. Footing skins can require
 -- another renderer fetch at that instant, so let their clients retire the art.
 local function reveal(state: Standing)
 	if not state.hidden then

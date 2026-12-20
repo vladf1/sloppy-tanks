@@ -743,11 +743,13 @@ bundled bytes against the original export.
 | Village cold, prototype A → B | 4.349 → 2.998 s | Scout complete |
 | Neighborhood cold, prototype A → B | 5.066 → 4.787 s | Scout complete |
 | Village cold, packaged B → A | 3.585 → 2.363 s | Scout complete, late house fetches in both arms |
+| Village cold, packaged A → B | 2.568 → 4.133 s | Scout complete, stock house footing refetch in the candidate |
 | Neighborhood warm, packaged A → B | 4.298 → 3.833 s | Both arms pass |
 | Village warm, packaged A → B | 3.170 → 2.918 s | Both arms pass, Scout complete in all 20 first-frame polls |
 | Village warm, packaged B → A | 3.116 → 2.483 s | Both arms pass, Scout complete in all 20 first-frame polls |
 | Village cold, packaged plus guarded houses, B → A | 3.483 → 2.281 s | Scout complete, candidate has three visible collapse fetches |
 | Village cold, packaged plus guarded houses, A → B | 3.465 → 3.488 s | Both arms pass |
+| Village cold, packaged plus guarded houses, B → A | 2.848 → 3.171 s | Both arms pass |
 | Neighborhood cold, packaged plus guarded houses, A → B | 3.847 → 3.299 s | Both arms pass |
 
 The prototype's first Scout frames matched visually. Its warm Village pair was
@@ -760,6 +762,56 @@ comparisons use the optional place build, which has not been published.
 Use `BENCH_SCOUT_HULL=1 BENCH_VIDEO=1 bun roblox/tools/house-packed-ab.ts`
 with the stock and optional place paths to repeat a fresh-cache pair. Add the
 hybrid and field-first flags to include the guarded houses.
+
+#### Keep Village footings covered through the first renderer refetch
+
+Two cold runs on stock houses reproduced the same three footing meshes
+re-entering Loading up to 19 ms after the second house strike. The renderer
+reported them ready about 117 ms later. This was a Village house 8 stock rig
+under `Bodies`, independent of packed art and Scout hull packaging.
+
+The existing handoff works for the stock rig's two or three linked footing
+meshes. Reuse it when the first hit reveals the rig. Each client keeps the
+intact art while the footing mesh and texture settle for 100 ms, with the
+existing two-second server expiry. The hit, debris and collision updates
+happen immediately. No new assets or waits enter the opening path.
+
+| Village cold | First control before → after | Stock vs. candidate visual samples | Collapse p95 before → after |
+| --- | ---: | --- | ---: |
+| A → B | 3.217 → 3.150 s | Both pass, both candidate hits covered | 18.62 → 17.89 ms |
+| B → A | 4.148 → 2.948 s | Stock has three uncovered footing fetches, candidate passes | 19.07 → 18.04 ms |
+
+The candidate's intact art stayed through about 135 ms on the four recorded
+hits. Both pairs captured the two strikes and collapse. The change only runs
+after a hit, so the join differences in these pairs do not measure its impact.
+
+#### Prepare stress house bodies through the existing mesh worker pool
+
+A Studio trial used the existing 48-worker preparation pool for the compact
+stress-map house bodies. The current live path can build a house on impact
+while other houses repeatedly decompress the same pages. Grouping the
+requests saved server decode work after launch and let both test hits reveal
+body instances earlier.
+
+| Map and order | Cold first control before → after | First hit's visible instances before → after | Body page decodes before → after |
+| --- | ---: | ---: | ---: |
+| Stress Test A → B | 2.133 → 2.233 s | 5,739 → 4 ms | 424 → 7 |
+| Stress Test B → A | 2.468 → 2.501 s | 5,203 → 3 ms | 423 → 7 |
+| Superstress B → A | 1.681 → 2.017 s | 702 → 2 ms | 88 → 3 |
+| Superstress A → B | 1.884 → 1.733 s | 451 → 1 ms | 88 → 3 |
+
+These timings measure when visible instances replicate. The locally cooked
+meshes have no URI for the fetch status probe. Most recordings were too short
+to verify the first damage frame visually. The Stress Test candidate also
+shifted a queue peak above 770 requests into the opening hit. Test the distant
+house first and check render timing before enabling this path outside Studio.
+
+An offline audit counted exact source encodings whose positions differ only
+by translation, with material, topology and all corner data held equal. That
+would reduce unique raw bodies from 1,725 to 1,656 in Village, 924 to 883 in
+Stress Test, and 250 to 243 in Superstress. Neighborhood stays at 2,017. The
+counts are an upper limit on geometry reuse from this particular byte-level
+match. They do not represent HTTP requests.
 
 ## Measurement and acceptance checklist
 

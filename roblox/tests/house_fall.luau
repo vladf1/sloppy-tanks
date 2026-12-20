@@ -454,7 +454,7 @@ return function(test, shared, root)
 		end
 		return mesh
 	end
-	test("a hit opens only its packed section and never shows the original meshes", function()
+	test("a hit backs the stock footing rig and opens only the struck section", function()
 		local bones = {}
 		local rig = skin(bones, { 0, 1 })
 		local panel, floor = bones[1][1], bones[0][1]
@@ -478,14 +478,21 @@ return function(test, shared, root)
 		local cover = arena.covers[1]
 		local folder = cover.model.Bodies
 		assert(#folder:GetChildren() == 1 and rig.Parent == folder and rig.Transparency == 1)
+		local intact = roblox.Instance.new("MeshPart")
+		intact.Parent = cover.model
 		collapse.strike("Village", cover, V.zero, 0.1, nil, function() end)
 		assert(rig.Transparency == 0 and rig.CastShadow)
+		local backing = assert(arena.folder:FindFirstChild("HouseSkinHandoff"))
+		assert(intact.Parent == backing and backing:GetAttribute("DrawCount") == 1)
+		assert(backing:GetAttribute("RawAssets") == "" and backing:GetAttribute("SkinCount") == 1)
+		assert(backing.Skins:GetChildren()[1].Value == rig)
 		-- Both sources move with this body. Use the taller (8 studs) for clearance.
 		assert((panel.CFrame.Position - V.new(1, -4 - 0.3 * M, -2)).Magnitude < 1e-4)
 		assert(floor.CFrame == roblox.CFrame.identity)
 		local gone = panel.CFrame
 		collapse.strike("Village", cover, V.zero, 0.1, nil, function() end)
 		assert(panel.CFrame == gone and #folder:GetChildren() == 1)
+		assert(arena.folder:FindFirstChild("HouseSkinHandoff") == backing)
 	end)
 	test(
 		"paced skins stay off-world until their turn or a hit, and reset discards the rest",
