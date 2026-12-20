@@ -6,6 +6,7 @@ local function snapshot(checkpoint, part)
 	local pt, inView = workspace.CurrentCamera:WorldToViewportPoint(part.Position)
 	local texture = part.TextureContent
 	local row = {
+		donor = part:GetAttribute("BenchDonorTemplate"),
 		pos = {part.Position.X, part.Position.Y, part.Position.Z},
 		screen = {math.round(pt.X), math.round(pt.Y)}, inView = inView,
 		visible = part.Transparency < 1 and part.LocalTransparencyModifier < 1 and part:IsDescendantOf(workspace),

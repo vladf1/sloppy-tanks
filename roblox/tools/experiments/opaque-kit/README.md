@@ -52,15 +52,17 @@ A uses seven uploaded mesh URIs. B cooks #71 c28–31 and #84 c22–24 directly
 from the exported GLB attributes. The group models supply the original
 collision geometry to both arms. The test permits two concurrent cooks across
 groups with 2 ms cooperative slices and 4,096 entries per attribute batch.
-Native calls may take longer. A group holds cooked meshes until binding and
-destroys unused meshes on failure. A failed or mixed conversion rejects the run.
+Native calls may take longer. A group uses each cooked mesh as its actual
+cached template and attaches the original skeleton. The group destroys
+unused meshes on failure. The runner checks template identity on the server
+and source, transforms and visibility flags on the client.
 
 ## Read the evidence
 
 Each pair writes under `artifacts/performance/opaque-kit-runs/`. Keep failed
 pairs and outliers. Inspect `pair.json` for branch, geometry fit, issues and
 the raw B minus A first-control time in milliseconds. Per arm, `skins.json`
-records cook and application counts, memory samples, and 24 client snapshots
+records cook and donor identity counts, memory samples, and 24 client snapshots
 covering 58 joints. #71 is checked at control, first visible damage and ruins.
 #84 is checked at release, first ruins, removal of the intact backing and
 450 ms after the strike. The camera turns to #84 before that hit.
@@ -77,3 +79,7 @@ inspected pixels. With the bind rotation applied, zero inspected pixels
 exceeded that threshold. The repeated uploaded control also had zero.
 This comparison covers c22 at one articulated pose. The Team benchmark
 checks all seven during the normal damage sequence.
+
+The retained-template variant passed a cold Low Team pair in reverse order.
+First control was 5.714 seconds with the uploaded skins and 4.537 seconds
+with the local templates. Both arms passed the scripted damage checks.

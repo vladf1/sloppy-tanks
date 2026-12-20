@@ -336,6 +336,11 @@ function audit(log: string, arm: string) {
   const converted = [...log.matchAll(/BenchLocalSkin\s+(rbxassetid:\/\/\d+)\s+ready\s+\d+/g)].map(
     (m) => m[1],
   );
+  const donors = [
+    ...log.matchAll(/BenchDonorTemplate\s+(\w+)\s+(\w+)\s+(rbxassetid:\/\/\d+)\s+(\w+)/g),
+  ].map((m) => ({ group: m[1], chunk: m[2], uri: m[3], same: m[4] === "true" }));
+  if (donors.length !== (arm === "B" ? 7 : 0))
+    faults.push("unexpected donor template count " + donors.length);
   const applied = [
     ...log.matchAll(/BenchSkinApplied\s+(\w+)\s+(\w+)\s+(rbxassetid:\/\/\d+)\s+(\w+)\s+(\w+)/g),
   ].map((m) => ({
@@ -380,6 +385,12 @@ function audit(log: string, arm: string) {
       ).length !== 1
     )
       faults.push("missing valid server application " + group + " c" + chunk);
+    if (
+      arm === "B" &&
+      donors.filter((x) => x.group === group && x.chunk === "c" + chunk && x.uri === uri && x.same)
+        .length !== 1
+    )
+      faults.push("missing unique cooked template " + group + " c" + chunk);
     if (arm === "B" && (!converted.includes(uri) || !budgets.some((x) => x.chunk === "c" + chunk)))
       faults.push("missing direct cook " + uri);
     for (const stage of stages) {
@@ -390,6 +401,7 @@ function audit(log: string, arm: string) {
         continue;
       }
       const r = found[0];
+      if (r.donor !== (arm === "B" ? uri : undefined)) faults.push(key + " wrong donor origin");
       const hidden = stage === "hull" || stage === "release";
       if (
         r.owner !== owner ||
@@ -432,7 +444,7 @@ function audit(log: string, arm: string) {
         faults.push(key + " solar texture");
     }
   }
-  return { openingPolicy, branch, rows, faults, applied, budgets, memory };
+  return { openingPolicy, branch, rows, faults, applied, donors, budgets, memory };
 }
 function compareFit(rows: any[]) {
   const faults: string[] = [];
@@ -847,7 +859,7 @@ return game.HttpService:JSONEncode(a)`,
       log
         .split("\n")
         .filter((l) =>
-          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchSkinPulse|BenchLocalSkin|BenchLocalSkinBake|BenchCookBudget|BenchSkinApplied|BenchFrames|BenchMemory|BenchTrace|BenchImpact|BenchLethalImpact|BenchOpeningCutoff|BenchSkippedDefault|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
+          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchSkinPulse|BenchLocalSkin|BenchLocalSkinBake|BenchCookBudget|BenchSkinApplied|BenchDonorTemplate|BenchFrames|BenchMemory|BenchTrace|BenchImpact|BenchLethalImpact|BenchOpeningCutoff|BenchSkippedDefault|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
             l,
           ),
         )
