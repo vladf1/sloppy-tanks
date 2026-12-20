@@ -3,13 +3,16 @@
 local AssetService = game:GetService("AssetService")
 local EncodingService = game:GetService("EncodingService")
 local data = require(script.Parent.LocalBenchSkinData)
+-- Match the mesh-space bind axes of the original Roblox import.
+local bindRotation = CFrame.fromMatrix(Vector3.zero, -Vector3.xAxis, Vector3.yAxis, -Vector3.zAxis)
 
 local function turn(x, y, z)
 	return Vector3.new(-x, y, -z)
 end
 
 return function(id, center)
-	local entry = if id == 22 then require(script.Parent.LocalBench84Main)[id]
+	local entry = if id == 22
+		then require(script.Parent.LocalBench84Main)[id]
 		elseif id == 23 or id == 24 then require(script.Parent.LocalBench84Trim)[id]
 		else data[id]
 	assert(entry)
@@ -69,7 +72,9 @@ return function(id, center)
 		end
 		-- c22 has 19,771 vertices. Keep each native call below the largest tested V2 call.
 		local function batch(kind, values)
-			if #values <= 4096 then return mesh:BatchAdd(kind, values) end
+			if #values <= 4096 then
+				return mesh:BatchAdd(kind, values)
+			end
 			local out = table.create(#values)
 			for at = 1, #values, 4096 do
 				local finish = math.min(at + 4095, #values)
@@ -85,8 +90,11 @@ return function(id, center)
 		local uvIds = if entry.uvs then batch(Enum.MeshAttribute.UV, uvs) else {}
 		assert(#positionIds == entry.vertices and #normalIds == entry.vertices)
 		assert(not entry.uvs or #uvIds == entry.vertices)
-		local root =
-			mesh:AddBone({ Name = "r" .. id, CFrame = CFrame.new(-center), Virtual = false })
+		local root = mesh:AddBone({
+			Name = "r" .. id,
+			CFrame = CFrame.new(-center) * bindRotation,
+			Virtual = false,
+		})
 		local boneFor = {}
 		local weight = { 1 }
 		local vertex = 0
@@ -103,7 +111,7 @@ return function(id, center)
 					Name = "b" .. id .. "_" .. joint,
 					ParentId = root,
 					Virtual = false,
-					CFrame = CFrame.new(pivot - center),
+					CFrame = CFrame.new(pivot - center) * bindRotation,
 				}),
 			}
 			for _ = 1, count do

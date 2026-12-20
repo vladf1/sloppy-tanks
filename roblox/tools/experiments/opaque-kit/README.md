@@ -70,7 +70,10 @@ reloaded skins, sustained frame costs and impact timing. These results
 characterize a single Studio client. Real-device memory, late joins and live
 latency require additional measurements.
 
-The original direct cook for c22 matched vertex and joint weight counts,
-while the uploaded mesh used a 180° rotation around the Y axis in its bind
-frames. Use the current kit to reproduce the timing experiment. Matching
-counts and bounds alone are insufficient to verify the rendered pose.
+The cook preserves the uploaded mesh's 180° rotation around the Y axis in
+its bind frames. In a fixed-camera c22 pose, the earlier cook differed
+from the uploaded mesh by more than 12 intensity levels in 9.04% of the
+inspected pixels. With the bind rotation applied, zero inspected pixels
+exceeded that threshold. The repeated uploaded control also had zero.
+This comparison covers c22 at one articulated pose. The Team benchmark
+checks all seven during the normal damage sequence.
