@@ -1731,8 +1731,7 @@ matched in Superstress. The Village and Stress Test cooks each used 20
 extra vertices to keep repeated corners in 16 degenerate faces. Their
 total face counts matched and the maximum bind position difference was
 under 0.000001 m across all three cases. The fixture isolates art and
-binding from gameplay. The larger Stress Test map still needs a
-full-map runtime comparison.
+binding from gameplay.
 
 ### Full Village comparison
 
@@ -1791,6 +1790,46 @@ those offsets before the restrike and during the first revealed frames
 of the house that was hit again.
 The raw bodies can finish building after the Superstress rise has
 already sunk the model, so they were attached at the wrong world height.
+
+The stock fix gives late damage pieces the model's current displacement
+when they attach. In the replay of both houses, the rebuilt pieces matched
+their authored heights within 0.000001 studs on the server and across two
+successive client render ticks. The first revealed frames after hitting
+house 72 again matched that tolerance too. The packed test arm passed its
+separate pose, original collider and 32 moving assembly checks with the
+same fix. Both arms reported zero visible fetches or missing damage art.
+The stock collapse p95 was 18.43 ms before and after the fix in these two
+separate Auto observations, with worst frames of 62.67 and 63.96 ms.
+Before and after stock samples used the same scripted scene but ran in
+different pairs. All 365 Luau tests passed.
+
+Roblox confirmed **private development revision 111** for the stock fix.
+The tested 10,891,344-byte place had SHA-256
+`1fd0300e0e53e0925eee7b20cd70e66020af9878eae9311966aa16cb7980ab5f`.
+The package comparison verified exactly three changed scripts and matched
+all 17 compact pages to revision 110. The packed skins remain an experiment.
+
+### Full Stress Test comparison
+
+The Auto cold pair ran exact revision 110 against the local 36-skin
+package, with the full damage inventory required in both arms before
+the vote and again at first control. Guarded control went from 8.567
+to 8.891 seconds. The ordinary renderer phase took 6.102 and 7.160
+seconds. The candidate logged a renderer fetch warning before the
+added guard started. The guard held until all 404 objects were present,
+and the observer saw zero visible loading states, visible colliders
+or unbound rigs during the measured hits.
+
+All eight houses passed the damage sweep. All 222 sampled moving source
+IDs matched, and all 36 skins were retained as expected. The opening
+inventory changed from 886 original parts to 368 original parts and 36
+local skins with 518 joints. Both arm inventories used opaque locally
+cooked meshes. The candidate added 992,637 place bytes. Across the first
+two collapses, p95 moved from 18.97 to 18.85 ms and the maximum from
+46.44 to 51.06 ms. Each arm had one frame over 25 ms. The settled mesh
+graphics tag rose from 10.92 to 32.82 MiB, with 62 and zero queued
+content items at the respective samples. Neither the timing nor the
+memory evidence supports releasing this variant.
 
 ## Measurement and acceptance checklist
 
