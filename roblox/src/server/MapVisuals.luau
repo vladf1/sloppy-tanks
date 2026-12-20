@@ -114,7 +114,8 @@ local function clone(
 	model: MeshData.Model,
 	place: CFrame,
 	parent: Instance,
-	cullSceneryShadows: boolean?
+	cullSceneryShadows: boolean?,
+	grains: { [number]: number }?
 ): { MeshPart }
 	local parts = {}
 	local frames = MeshData.restFrames(model)
@@ -123,7 +124,11 @@ local function clone(
 			then Vector3.new(piece.scale[1], piece.scale[2], piece.scale[3])
 			else Vector3.one
 		for _, chunk in piece.chunks do
-			local part, center = MeshData.part(meshes, chunk)
+			local grain = grains and grains[chunk]
+			local part, center = MeshData.part(meshes, grain or chunk)
+			if grain and not part then
+				part, center = MeshData.part(meshes, chunk)
+			end
 			if part then
 				part.Anchored = true
 				part.Size *= scale
@@ -333,6 +338,67 @@ function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instan
 	return true
 end
 
+-- Cover_Village.glb: each repeated timber shape has six authored grains.
+-- Keys are representative c<id> chunks, values the members using that grain.
+-- Group only WoodPlanks with identical bounds, positions, normals and indices.
+-- Match vertex RGB and mean shade, keeping boards and wall patterns distinct.
+-- A fresh export uses its own chunks until the palette is verified again.
+local VILLAGE_COVER_HASH = "2ec60958a931ecce"
+local villageGrains: { [number]: number } = {}
+do
+	local variants = {
+		-- Posts, 0.32 × 2.8 × 0.9 m
+		[85] = { 109, 253, 276, 299 },
+		[149] = { 65, 97, 115, 121, 126, 144, 161, 167, 219, 237, 242, 305 },
+		[168] = { 79, 84, 138, 231, 236 },
+		[225] = { 72, 96, 114, 127, 139, 162, 208, 213, 247, 260, 282, 287, 293 },
+		[277] = { 156, 259, 294, 300 },
+		[306] = { 71, 91, 102, 133, 150, 155, 207, 220, 248, 265, 271, 288 },
+		-- Posts, 0.9 × 2.8 × 0.9 m
+		[254] = { 86 },
+		[266] = { 128 },
+		-- Beams, 2.3467 × 0.645 × 0.66 m
+		[95] = { 137 },
+		[136] = { 235, 275 },
+		[232] = { 134, 272 },
+		[273] = { 93, 135, 233 },
+		[274] = { 94, 234 },
+		-- Beams, 2.7577 × 0.645 × 0.66 m
+		[98] = { 140 },
+		[101] = { 90, 132, 143, 241, 281 },
+		[229] = { 88, 99, 131, 142, 240, 269, 280 },
+		[230] = { 100, 270 },
+		[238] = { 87, 129, 227, 267, 278 },
+		[239] = { 89, 130, 141, 228, 268, 279 },
+		-- Beams, 3.04 × 0.645 × 0.66 m
+		[151] = { 145, 157, 163, 283, 289, 295, 301 },
+		[152] = { 146, 158, 164, 284, 296, 302 },
+		[154] = { 148, 160, 286, 292, 298 },
+		[165] = { 147, 285, 291 },
+		[166] = { 304 },
+		[303] = { 153, 159, 290, 297 },
+		-- Beams, 3.445 × 0.645 × 0.66 m
+		[69] = { 112, 124, 206, 217, 246, 257 },
+		[125] = { 83, 258 },
+		[203] = { 67, 80, 110, 122, 215, 243, 255 },
+		[204] = { 68, 82, 244, 256 },
+		[205] = { 70, 113, 218, 245 },
+		[216] = { 81, 111, 123 },
+		-- Beams, 3.856 × 0.645 × 0.66 m
+		[107] = { 78, 211, 263 },
+		[118] = { 61, 76, 106, 222, 250 },
+		[221] = { 105, 117, 209, 249, 261 },
+		[251] = { 63, 77, 212, 223, 264 },
+		[252] = { 64, 108, 120, 224 },
+		[262] = { 62, 75, 119, 210 },
+	}
+	for grain, members in variants do
+		for _, member in members do
+			villageGrains[member] = grain
+		end
+	end
+end
+
 -- Dresses cover `coverId` (its model built and placed) in the original's model and
 -- hides its stand-in parts. When `keepStandIns` is true (destructible non-structure
 -- covers whose stand-in blocks fly off as debris on destruction), decorative stand-ins
@@ -361,7 +427,10 @@ function MapVisuals.dressCover(
 			table.insert(standIns, child)
 		end
 	end
-	local parts = clone(meshes, coverModel, CFrame.identity, model)
+	local grains = if mapId == "Village" and meshes.hash == VILLAGE_COVER_HASH
+		then villageGrains
+		else nil
+	local parts = clone(meshes, coverModel, CFrame.identity, model, nil, grains)
 	-- An empty model is a fixed cover, which the scenery draws (the exporter's
 	-- `fixed_covers`).
 	if #parts == 0 and #coverModel > 0 then
