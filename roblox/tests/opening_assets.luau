@@ -83,12 +83,12 @@ return function(test, root)
 			end
 			arena.replicate = function()
 				attributes.SpawnPieces = 2
-				if packedField then
-					attributes.PackedMeshes = 3
-				end
 			end
 			arena.complete = function()
 				table.insert(homes, home(true, "wallpiece"))
+				if packedField then
+					attributes.PackedMeshes = 3
+				end
 			end
 		end
 		local pieces = { part("hull", if armorReady then "armor" else nil) }
@@ -215,10 +215,7 @@ return function(test, root)
 				if id == "wallpiece" and failure == "staggered" then
 					return "timedout"
 				end
-				if packedField and id == "distant" and frame < houseReady then
-					return "loading"
-				end
-				assert(packedField or id ~= "distant", "waited for distant debris")
+				assert(id ~= "distant", "waited for distant debris")
 				if id == "wall" then
 					wallChecks += 1
 				end
@@ -261,6 +258,11 @@ return function(test, root)
 		local function footing(uri, transparency)
 			local mesh = part(uri)
 			mesh.Transparency = transparency
+			mesh.GetAttribute = function(_, name)
+				return packedField
+					and name == "PackedHouseSkin"
+					and (uri == "arrived" or uri == "later")
+			end
 			mesh.Clone = function()
 				local marked, bones = true, true
 				local copy = {
@@ -279,10 +281,7 @@ return function(test, root)
 				return setmetatable(copy, {
 					__newindex = function(self, key, value)
 						if key == "Parent" then
-							assert(
-								not marked and bones == (packedField == true),
-								"warm copy should preserve only the packed rig's joints"
-							)
+							assert(not marked and not bones, "warm copy should strip its rig")
 							assert(not warmed[uri], "staged a footing twice")
 							self.drawn = frame
 							warmed[uri] = self
@@ -417,25 +416,21 @@ return function(test, root)
 			assert(warmed.support and warmed.support.CanCollide == false)
 			assert(warmed.support.CanTouch == false and warmed.support.CanQuery == false)
 			assert(not warmed["already hit"])
-			if packedField then
-				assert(warmed.arrived and warmed.later, "full house skins should draw early")
-			else
-				assert(not warmed.arrived and not warmed.later)
-			end
+			assert(not warmed.arrived and not warmed.later)
 			assert(#release == 0, "abandoned warm copies before launch finished")
 		end
 		local function checkCleanup()
 			if not houseReady then
 				return
 			end
-			if not live then
+			if packedField then
+				assert(not warmed.arrived and not warmed.later, "drew a duplicate packed rig")
+			elseif not live then
 				assert(warmed.arrived and warmed.later and not warmed["already hit"])
-				if not packedField then
-					assert(
-						warmed.later.drawn >= math.min(houseReady, 33),
-						"drew before the initial fetch"
-					)
-				end
+				assert(
+					warmed.later.drawn >= math.min(houseReady, 33),
+					"drew before the initial fetch"
+				)
 			end
 			assert(#release == 1, "footings should release together on handoff")
 			onTagged(footing("after", 1))
@@ -566,8 +561,11 @@ return function(test, root)
 		end
 		assert(fetches.flag == 2)
 		if packedField then
-			assert(fetches.roof == 1 and fetches.distant == 1 and fetches.wallpiece == 1)
-			assert(frame >= houseReady, "the packed field was still fetching")
+			assert(not fetches.roof and not fetches.distant and not fetches.wallpiece)
+			assert(
+				frame >= 13 and frame < houseReady,
+				"wait for collision bodies, not packed downloads"
+			)
 		end
 		if failure and not houseReady then
 			local calls = 0
@@ -590,7 +588,7 @@ return function(test, root)
 			and (not soilReady or soilReady <= frame)
 			and (not hullReady or hullReady <= frame)
 			and (not tileReady or tileReady <= frame)
-			and (not houseReady or houseReady <= frame)
+			and (packedField or not houseReady or houseReady <= frame)
 		then
 			checkPuff()
 		else
@@ -684,7 +682,7 @@ return function(test, root)
 		assert(timeout >= 35 and timeout <= 37, "stalled rubble held the player: " .. timeout)
 		assert(launch(nil, false, 11, "stale", nil, 55) == 13)
 	end)
-	test("all packed house meshes use a typed preload, including distant ones", function()
+	test("a packed field waits for colliders without preloading its skins", function()
 		launch(nil, false, nil, nil, nil, 22, nil, nil, nil, nil, true)
 	end)
 	test("joining a live battle waits for scenery and assets despite destroyed cover", function()

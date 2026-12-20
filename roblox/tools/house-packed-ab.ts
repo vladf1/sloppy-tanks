@@ -2,7 +2,8 @@
 // bun roblox/tools/house-packed-ab.ts Village 190 control.rbxl candidate.rbxl AB
 // Alternate AB and BA in fresh pairs of slots. The same gated place can fill both roles.
 // Set BENCH_CAPTURE=0 for gameplay timing without screenshots, BENCH_TRACE=1 for
-// handoff diagnostics, or BENCH_LATER_SECONDS to move the later strike (default 3.35).
+// handoff diagnostics, BENCH_LATER_SECONDS to move the later strike (default 3.35)
+// or BENCH_LATER_HOUSE to target a different house in the selected level.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
 import {
@@ -78,7 +79,10 @@ function prepare(level: string) {
   const meshes = Object.values(expected).reduce((n, x) => n + x[0], 0);
   const joints = Object.values(expected).reduce((n, x) => n + x[1], 0);
   const first = ids[0] ?? 0;
-  const later = level === "Village" ? 8 : (ids.at(-1) ?? 0);
+  const override = level === map ? process.env.BENCH_LATER_HOUSE : undefined;
+  const later = override ? Number(override) : level === "Village" ? 8 : (ids.at(-1) ?? 0);
+  if ((override || later !== 0) && (!ids.includes(later) || later === first))
+    throw Error("Invalid later house " + later + " on " + level);
   // Use the same Play path and first-draw measurements as the ordinary cold join.
   let client = replace(
     probe,
@@ -384,8 +388,10 @@ return game.HttpService:JSONEncode(a)`,
     const coverage = record("Coverage"),
       traffic = record("Traffic");
     const skinStatus = coverage.skinStatus ?? {};
-    if (skinStatus.Loading || skinStatus.Failure || skinStatus.TimedOut || skinStatus.Opaque)
-      issues.push("packed skin pending, failed or missing URI at hull");
+    // Hidden damage assets can finish after play opens if hits keep their art backed.
+    const displayed = coverage.guarded ? (coverage.visibleSkinStatus ?? {}) : skinStatus;
+    if (displayed.Loading || skinStatus.Failure || skinStatus.TimedOut || skinStatus.Opaque)
+      issues.push("visible packed skin pending, failed or missing URI at hull");
     if (arm === "A" && coverage.packed > 0) issues.push("control already has packed houses");
     if (coverage.houses !== maps[map]) issues.push("wrong house count");
     if (

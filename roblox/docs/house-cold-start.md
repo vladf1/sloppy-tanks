@@ -378,6 +378,62 @@ around handoff. With capture enabled, the runner records the drive view,
 each strike, the collapse and the ruins. It records raw timing and failure
 evidence under `artifacts/performance/house-packed-ab`.
 
+### Neighborhood's stalled preload and the guarded reveal
+
+Three fresh Neighborhood launches traced each explicit preload batch. Roblox
+finished building the world in 0.967–1.151 s and replicated all 142 skins in
+each run. The final typed pack preload included the 142 mesh IDs and one
+shared texture.
+
+| Studio slot | Warmup copies | Preload began | Typed callbacks | Control opened |
+| --- | --- | ---: | ---: | ---: |
+| 214 | Yes | 6.620 s | 143/143 | 10.892 s |
+| 215 | Yes | 5.184 s | 143/143 | 7.381 s |
+| 216 | No | 4.767 s | 142/143 | 60.169 s |
+
+On slot 216, mesh `90191508024434` (Neighborhood house 84, batch c2) stayed
+`Loading` from the first missing-callback sample at 7.018 s through the final
+sample at 63.017 s. The reported provider queue was empty. It loaded in both
+other runs. The whole-map preload kept the door closed until the opening's
+60-second timeout. Removing that explicit preload removes the blocked
+callback from the opening path. The visible terrain and vehicles still use
+the normal readiness gate.
+
+The packed damage path retains the already-drawn intact meshes briefly.
+Each client releases that backing after the exposed skins report a settled
+fetch. The server still applies damage and starts the original collider
+motion at the hit. The client has no promise that an already successful
+asset will draw immediately. The backing bridges the second renderer fetch
+seen in the recorded failures.
+
+| Guarded variant and level | Control hull | Guarded hull | Observations |
+| --- | ---: | ---: | --- |
+| Inset backing, Village (recording) | 9.364 s | 5.700 s | Continuous art at the later hit. A roof briefly showed an overlap pattern. |
+| Inset backing, Neighborhood B → A | 27.770 s | 5.354 s | No 60-second timeout. Kept the slow control sample. |
+| Inset backing, Neighborhood A → B | 9.315 s | 3.349 s | Later hit used the backing while three meshes fetched again. |
+| Dimmed handoff, Village (recording) | 3.550 s | 2.733 s | Both monitored hits remained backed when required. Later backing held for 0.55 s. The control had an unbacked fetch at the later hit. |
+| Dimmed handoff, Neighborhood house 84 (recording) | 9.772 s | 2.548 s | Four meshes fetched again behind the backing at the later hit, including the mesh implicated in the timeout. Backing retired after about 0.49 s. |
+| Camera-aligned backing, Village (recording) | 4.301 s | 4.049 s | The cottage stayed visible through the later refetch, with the backing removed after 0.43 s. The control had an unbacked fetch at the later hit. |
+| Camera-aligned backing, Neighborhood house 84 (recording) | 4.731 s | 2.065 s | Both strikes and the joint collapse completed. Some still-hidden skins were fetching at the hull. Both measured strikes completed with no unbacked fetch. |
+
+The camera-aligned handoff shifts only the original artwork slightly toward
+the viewer, preserving its projection while the replacement becomes ready. It
+avoids the roof overlap found in the first guard and needs no change to a packed
+mesh's opacity or pose. The guard stops running as soon as it retires its backing.
+The original debris tint and retirement fade difference still applies to full
+packing, which remains Studio-only while alternative staging is evaluated.
+
+Here the timing clock measures first control. The hidden skins can still
+start a fetch after that event. Playback verification looks at the first
+damage state separately from the opening gate.
+
+The original Neighborhood path also has a separate contention problem. Two
+controls had the same 2,159 cache files and 150,396 KiB at the hull poll. The
+hidden-destruction-only files accumulated over 7.01 s in the 9.315 s run and
+24.32 s in the 27.770 s run. The arrival of shared textures showed a similar
+difference. These are file timestamps from fresh Studio caches and can
+establish arrival order. They do not measure HTTP request duration.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record

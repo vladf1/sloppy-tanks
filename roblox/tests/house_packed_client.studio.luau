@@ -120,11 +120,12 @@ local function bench(tank)
 	end
 	local targets, originalParts = {}, {}
 	local function coverage(stage)
-		local ids, miss, states, skins = {}, {}, {}, {}
+		local ids, miss, states, skins, shownSkins = {}, {}, {}, {}, {}
 		local totals = {
 			stage = stage,
 			map = level,
 			phase = storage.Match:GetAttribute("Phase"),
+			guarded = player.PlayerScripts.SloppyTanks:FindFirstChild("HouseSkinHandoff") ~= nil,
 			expected = arena:GetAttribute("PackedMeshes"),
 			houses = 0,
 			prepared = 0,
@@ -172,7 +173,11 @@ local function bench(tank)
 					end
 					if part:GetAttribute("PackedHouseSkin") then
 						count += 1
-						add(skins, status(uri))
+						local fetch = status(uri)
+						add(skins, fetch)
+						if part.Transparency < 1 then
+							add(shownSkins, fetch)
+						end
 						if root then
 							joints += #root:GetChildren()
 						end
@@ -191,7 +196,7 @@ local function bench(tank)
 				table.insert(miss, string.format("%d=%d/%d", id, count, joints))
 			end
 		end
-		totals.status, totals.skinStatus = states, skins
+		totals.status, totals.skinStatus, totals.visibleSkinStatus = states, skins, shownSkins
 		totals.incomplete = table.concat(miss, ",")
 		log("Coverage", totals)
 	end
@@ -252,10 +257,14 @@ local function bench(tank)
 		hiddenLoading = 0,
 		visibleLoading = 0,
 		visibleFailed = 0,
+		backedLoading = 0,
+		backedHits = 0,
+		maxBackingMs = 0,
 		visibleNone = 0,
 		maxLinks = 0,
 	}
 	local links = {}
+	local backedParts = {}
 	local function watch(part, kind)
 		local uri = part.MeshContent.Uri
 		if not uri then
@@ -303,7 +312,7 @@ local function bench(tank)
 			for _, part in ruins:GetChildren() do
 				if part:IsA("MeshPart") and part.Transparency < 1 then
 					data.ruin += 1
-					watch(part, "visible")
+					watch(part, if backedParts[part] then "backed" else "visible")
 				end
 			end
 		end
@@ -326,6 +335,26 @@ local function bench(tank)
 		log("Debris", data)
 	end
 	local impacts = {}
+	local backings = {}
+	local function updateBackings()
+		table.clear(backings)
+		table.clear(backedParts)
+		for _, model in collections:GetTagged("PackedHouseHandoff") do
+			local id = model:GetAttribute("CoverId")
+			local count = model:GetAttribute("DrawCount")
+			if id and count and count > 0 and #model:GetChildren() == count + 1 then
+				backings[id] = true
+				local skins = model:FindFirstChild("Skins")
+				if skins then
+					for _, link in skins:GetChildren() do
+						if link.Value then
+							backedParts[link.Value] = true
+						end
+					end
+				end
+			end
+		end
+	end
 	-- Continue watching after the first visible frame. A skin can report Success,
 	-- re-enter Loading a frame later, and disappear until the second fetch completes.
 	local function hit(id)
@@ -337,6 +366,7 @@ local function bench(tank)
 			return
 		end
 		local shown, packed, pending, failed, unknown = 0, 0, 0, 0, 0
+		local backed = backings[id] == true
 		for _, p in parts do
 			if not p:IsA("MeshPart") or p.Transparency >= 1 or not p:IsDescendantOf(arena) then
 				continue
@@ -354,12 +384,23 @@ local function bench(tank)
 				failed += 1
 			end
 			if s ~= "Success" then
-				watch(p, "visible")
+				watch(p, if backed then "backed" else "visible")
 			end
 		end
 		if shown ~= 0 then
 			local seen = impacts[id]
-			if not seen or pending ~= seen.pending or failed ~= seen.failed then
+			if backed then
+				if not seen or not seen.hadBacking then
+					add(totals, "backedHits")
+				end
+				totals.maxBackingMs = math.max(totals.maxBackingMs, ms() - struck[id])
+			end
+			if
+				not seen
+				or pending ~= seen.pending
+				or failed ~= seen.failed
+				or backed ~= seen.backed
+			then
 				log("Impact", {
 					id = id,
 					sinceStrike = ms() - struck[id],
@@ -369,10 +410,13 @@ local function bench(tank)
 					pending = pending,
 					failed = failed,
 					unknown = unknown,
+					backed = backed,
 				})
 				impacts[id] = {
 					pending = pending,
 					failed = failed,
+					backed = backed,
+					hadBacking = backed or (seen and seen.hadBacking),
 					firstAt = if seen then seen.firstAt else ms(),
 				}
 			end
@@ -423,10 +467,12 @@ local function bench(tank)
 					end
 				)
 			end
+			updateBackings()
 			for id in struck do
 				if
 					not impacts[id]
 					or impacts[id].pending > 0
+					or impacts[id].backed
 					or ms() - impacts[id].firstAt < 650
 				then
 					hit(id)

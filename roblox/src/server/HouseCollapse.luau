@@ -742,12 +742,48 @@ local function breakNear(
 	return false
 end
 
--- Shows a house's hidden bodies and takes its drawn mesh away, in one frame.
+-- Let each client retire its original draw after the packed renderer fetch.
+-- These are the existing, non-physical draw parts. The arena owns the brief
+-- overlap so a first-hit collapse can still destroy its cover model at once.
+local HANDOFF_SECONDS = 2
+local function handoff(state: Standing): Model?
+	local model = state.model
+	local covers = model.Parent
+	local arena = covers and covers.Parent
+	if not state.motion or not arena then
+		return nil
+	end
+	local original = Instance.new("Model")
+	original.Name = "HouseSkinHandoff"
+	original:SetAttribute("CoverId", model:GetAttribute("CoverId"))
+	original.WorldPivot = state.frame
+	local links = Instance.new("Folder")
+	links.Name = "Skins"
+	links.Parent = original
+	for _, part in (state.pieces :: { [number]: { BasePart } })[0] do
+		if part:GetAttribute("PackedHouseSkin") then
+			local link = Instance.new("ObjectValue")
+			link.Value = part
+			link.Parent = links
+		end
+	end
+	original:SetAttribute("SkinCount", #links:GetChildren())
+	original.Parent = arena
+	task.delay(HANDOFF_SECONDS, function()
+		original:Destroy()
+	end)
+	return original
+end
+
+-- Expose the damaged bodies when damage lands. Packed skins can require
+-- another renderer fetch at that instant, so let their clients retire the art.
 local function reveal(state: Standing)
 	if not state.hidden then
 		return
 	end
 	state.hidden = false
+	local original = handoff(state)
+	local draws = 0
 	for _, parts in state.pieces or {} do
 		for _, part in parts do
 			part.Transparency = part:GetAttribute("Shown") :: number? or 0
@@ -763,8 +799,17 @@ local function reveal(state: Standing)
 			and child.Transparency < 1
 			and child:GetAttribute("Shown") == nil
 		then
-			child:Destroy()
+			if original then
+				child.Parent = original
+				draws += 1
+			else
+				child:Destroy()
+			end
 		end
+	end
+	if original then
+		original:SetAttribute("DrawCount", draws)
+		original:AddTag(Config.PackedHouseHandoffTag)
 	end
 end
 

@@ -92,17 +92,16 @@ local WARM_COPY_SECONDS = 2
 -- Inside the overview frustum but entirely below the field.
 local WARM_POSITION = CFrame.new(0, -WARMUP_DEPTH, 0)
 local function warmHiddenMesh(part: Instance)
-	if not part:IsA("MeshPart") or part.Transparency < 1 then
+	if
+		not part:IsA("MeshPart")
+		or part.Transparency < 1
+		or part:GetAttribute("PackedHouseSkin")
+	then
 		return
 	end
 	local copy = part:Clone()
 	copy:RemoveTag(Config.OpeningMeshTag)
-	local packed = part:GetAttribute("PackedHouseSkin") == true
-	-- A stripped clone warms rigid geometry. The first skin needs its
-	-- joint data too, so keep the packed rig intact for the warm draw.
-	if not packed then
-		copy:ClearAllChildren()
-	end
+	copy:ClearAllChildren()
 	copy.Anchored = true
 	copy.CanCollide = false
 	copy.CanQuery = false
@@ -110,10 +109,7 @@ local function warmHiddenMesh(part: Instance)
 	copy.CastShadow = false
 	copy.Transparency = 0
 	copy.CFrame = WARM_POSITION
-	-- Full-size house skins start their renderer fetch while terrain is still
-	-- loading. Waiting until handoff puts a second large batch on the critical
-	-- path. Small legacy skins retain their existing final draw.
-	if not launch.active or not copy.MeshContent.Uri or packed then
+	if not launch.active or not copy.MeshContent.Uri then
 		copy.Parent = workspace
 	end
 	if launch.active then
@@ -338,13 +334,19 @@ end
 -- carrier per URI for a failed fetch, without preloading distant rubble.
 local function trackSpawnPieces(run: Launch): boolean
 	local arena = run.arena
+	local expected = arena and arena:GetAttribute("SpawnPieces")
 	local packed = arena and arena:GetAttribute("PackedMeshes")
-	local expected = packed or (arena and arena:GetAttribute("SpawnPieces"))
-	if not arena or not expected or expected == 0 then
-		return true
-	end
 	local match = storage:FindFirstChild("Match")
 	if match and match:GetAttribute("Phase") == "playing" then
+		return true
+	end
+	if typeof(packed) == "number" then
+		-- A full-map typed preload can stall the whole opening and the
+		-- renderer can request the skins again on reveal. Wait for the
+		-- original collision bodies. Each house guards its own visual swap.
+		return packed >= 0
+	end
+	if not arena or not expected or expected == 0 then
 		return true
 	end
 	if expected < 0 then
@@ -355,39 +357,21 @@ local function trackSpawnPieces(run: Launch): boolean
 		return false
 	end
 	local count = 0
-	local carriers = {} :: { MeshPart }
 	for _, cover in covers:GetChildren() do
 		local pieces = cover:FindFirstChild("Bodies")
-		if pieces and (packed or pieces:GetAttribute("NearSpawn")) then
+		if pieces and pieces:GetAttribute("NearSpawn") then
 			for _, part in pieces:GetChildren() do
-				if
-					part:IsA("MeshPart") and (not packed or part:GetAttribute("PackedHouseSkin"))
-				then
+				if part:IsA("MeshPart") then
 					count += 1
 					local id = part.MeshContent.Uri
 					if id then
 						run.requested[id] = part
-						if packed then
-							table.insert(carriers, part)
-						end
-					end
-					local texture = if packed then part.TextureContent.Uri else nil
-					if texture then
-						run.requested[texture] = "texture"
 					end
 				end
 			end
 		end
 	end
-	if count < expected then
-		return false
-	end
-	if #carriers > 0 then
-		-- Invisible parts can still report None on arrival. Require the same
-		-- typed preload as visible scenery before the first draw check.
-		preload(run, arena, carriers)
-	end
-	return true
+	return count >= expected
 end
 
 -- Warm the arena while the player browses. Solo and untimed Team
