@@ -67,7 +67,7 @@ return function(test, shared, root)
 
 	-- Hold the shared model load until every house has had time to request it.
 	-- Arena.build must return immediately; the renderable ground is already dressed.
-	local function opening(mapId, houses, uploaded, missing, hangar)
+	local function opening(mapId, houses, uploaded, missing, hangar, footings)
 		local waiting, deferred, nextFrame = {}, {}, {}
 		local requests, prepared, downloaded = 0, false, not uploaded
 		local function spawn(fn, ...)
@@ -131,7 +131,11 @@ return function(test, shared, root)
 			Config = config,
 			Layout = layout,
 			Look = { apply = noop },
-			Net = { remote = noop },
+			Net = {
+				remote = function()
+					return { FireAllClients = noop }
+				end,
+			},
 			ModelAssets = { [name] = { hash = if uploaded then "current" else "old" } },
 			MeshData = {
 				meshesFolder = function()
@@ -157,12 +161,22 @@ return function(test, shared, root)
 					local part = roblox.Instance.new("MeshPart")
 					part.Transparency = 0
 					part.CastShadow = true
+					if footings then
+						part.Size = V.new(6, if id == 3 then 8 else 6, 6)
+						part.Position = V.zero
+						part.CFrame = roblox.CFrame.identity
+					end
 					part:SetAttribute("Chunk", id)
 					return part, V.zero
 				end,
 			},
 		}
+		local function zero()
+			return 0
+		end
 		local server = {
+			FallenPieces = { MAX_FRAGMENTS = 1, makeRoom = noop, live = zero, now = zero },
+			HouseFootings = footings or { prepare = noop, clone = noop },
 			TerrainWater = { apply = noop },
 			MapVisuals = {
 				ready = yes,
@@ -173,6 +187,11 @@ return function(test, shared, root)
 			},
 		}
 		local env = table.clone(roblox)
+		env.OverlapParams = {
+			new = function()
+				return {}
+			end,
+		}
 		if hangar then
 			env.os = {
 				clock = function()
@@ -289,6 +308,26 @@ return function(test, shared, root)
 		step()
 		assert(prepared(1), "deploy left the queue throttled")
 	end)
+	test("corner houses can finish before the tank and terrain are ready", function()
+		local hangar = { time = 0, ids = { 12, 53, 52, 8, 9, 7 } }
+		local arena, _, step, finish =
+			opening("Village", table.create(#hangar.ids, houses[1]), true, nil, hangar)
+		finish()
+		for tenth = 1, 40 do
+			hangar.time = tenth / 10
+			step()
+		end
+		assert(not arena.covers[1].model:FindFirstChild("Bodies"), "competed with early textures")
+		for tenth = 41, 50 do
+			hangar.time = tenth / 10
+			step()
+		end
+		assert(
+			arena.covers[1].model:FindFirstChild("Bodies")
+				and arena.covers[2].model:FindFirstChild("Bodies"),
+			"missed early armor handoff"
+		)
+	end)
 	test("the hangar warms the whole field even when no player deploys", function()
 		local hangar = { time = 0, ids = { 12, 52, 8, 9, 7 } }
 		local arena, _, step, finish =
@@ -375,7 +414,7 @@ return function(test, shared, root)
 		end
 	)
 	test("a removed house releases an early hit and its waiting collapse", function()
-		local arena, collapse, _, finish = opening("Village", houses, true)
+		local arena, collapse, step, finish = opening("Village", houses, true)
 		local house = arena.covers[2]
 		collapse.strike("Village", house, V.zero, 0.1, nil, function() end)
 		local waiting = coroutine.create(function()
@@ -384,9 +423,155 @@ return function(test, shared, root)
 		assert(coroutine.resume(waiting))
 		assert(coroutine.status(waiting) == "suspended")
 		arena.build("Village")
-		finish()
-		assert(coroutine.status(waiting) == "dead")
+		step()
+		assert(coroutine.status(waiting) == "dead", "old collapse still waiting on the download")
+		local _, requests = finish()
+		assert(requests == 1 and arena.covers[1].model:FindFirstChild("Bodies"))
 		assert(not arena.covers[2].model:FindFirstChild("Bodies"))
+	end)
+	local function skin(bones, ids)
+		local mesh = roblox.Instance.new("MeshPart")
+		mesh.Transparency = 0
+		mesh.CastShadow = true
+		mesh:AddTag(config.OpeningMeshTag)
+		local skeleton = roblox.Instance.new("Bone")
+		skeleton.Parent = mesh
+		for _, id in ids do
+			local joint = roblox.Instance.new("Bone")
+			joint.CFrame = if id == 0 then roblox.CFrame.identity else roblox.CFrame.new(1, 7, -2)
+			joint.Parent = skeleton
+			bones[id] = bones[id] or {}
+			table.insert(bones[id], joint)
+		end
+		return mesh
+	end
+	test("a hit opens only its packed section and never shows the original meshes", function()
+		local bones = {}
+		local rig = skin(bones, { 0, 1 })
+		local panel, floor = bones[1][1], bones[0][1]
+		local house = { ruin = { 1 }, bodies = { { chunks = { 2, 3 }, glass = true } } }
+		local requested = false
+		local arena, collapse, _, finish = opening("Village", { house }, true, nil, nil, {
+			prepare = function(map, sourceHash)
+				assert(map == "Village" and sourceHash == "current")
+				requested = true
+			end,
+			clone = function(map, id)
+				assert(requested and map == "Village" and id == 1)
+				return {
+					parts = { rig },
+					sources = { true, true, true },
+					bones = bones,
+				}
+			end,
+		})
+		finish()
+		local cover = arena.covers[1]
+		local folder = cover.model.Bodies
+		assert(#folder:GetChildren() == 1 and rig.Parent == folder and rig.Transparency == 1)
+		collapse.strike("Village", cover, V.zero, 0.1, nil, function() end)
+		assert(rig.Transparency == 0 and rig.CastShadow)
+		-- Both sources move with this body. Use the taller (8 studs) for clearance.
+		assert((panel.CFrame.Position - V.new(1, -4 - 0.3 * M, -2)).Magnitude < 1e-4)
+		assert(floor.CFrame == roblox.CFrame.identity)
+		local gone = panel.CFrame
+		collapse.strike("Village", cover, V.zero, 0.1, nil, function() end)
+		assert(panel.CFrame == gone and #folder:GetChildren() == 1)
+	end)
+	test("the last section hides its skin but never a shared floor", function()
+		local house = {
+			ruin = { 1 },
+			plinth = { w = 4, h = 1, d = 4, turn = 0 },
+			bodies = {
+				{ chunks = { 2, 3 }, brick = true },
+				{ chunks = { 4, 5 }, stub = true, box = { 0, 1, 0, 1, 1, 1 } },
+				{ chunks = { 6, 7 }, stub = true, box = { 2, 1, 0, 1, 1, 1 } },
+			},
+		}
+		local bones = {}
+		local base = skin(bones, { 0, 1, 2, 3 })
+		local chimney = skin(bones, { 1 })
+		local sills = skin(bones, { 2, 3 })
+		local arena, collapse, _, finish = opening("Village", { house }, true, nil, nil, {
+			prepare = function() end,
+			clone = function()
+				return {
+					parts = { base, chimney, sills },
+					sources = table.create(7, true),
+					bones = bones,
+				}
+			end,
+		})
+		finish()
+		local cover = arena.covers[1]
+		cover.alive = false
+		local ruins = arena.coverFolder
+		assert(collapse.collapse({
+			mapId = "Village",
+			cover = cover,
+			model = cover.model,
+			from = V.one * 100,
+			debris = arena.debrisFolder,
+			ruins = ruins,
+		}))
+		assert(not chimney:HasTag(config.OpeningMeshTag), "late join warmed a broken chimney")
+		assert(chimney.Parent == ruins and chimney.Transparency == 1 and not chimney.CastShadow)
+		assert(
+			sills.Transparency == 0
+				and sills.CastShadow
+				and base.Transparency == 0
+				and base.CastShadow
+		)
+		for _, bone in bones[1] do
+			assert(math.abs(bone.CFrame.Position.Y + 4 + 0.3 * M) < 1e-4)
+		end
+		-- Lune does not derive a Part's Position from its CFrame.
+		local function nextStub()
+			local stub = assert(ruins:FindFirstChild("Stub"), "missing surviving sill")
+			stub.Position = stub.CFrame.Position
+			return stub
+		end
+		local first = nextStub()
+		assert(collapse.breakSill(first, V.zero) == cover)
+		assert(not collapse.breakSill(first, V.zero))
+		assert(sills.Transparency == 0 and sills.CastShadow)
+		local last = nextStub()
+		assert(collapse.breakSill(last, V.zero) == cover)
+		assert(not sills:HasTag(config.OpeningMeshTag), "late join warmed a cleared sill")
+		assert(sills.Parent == ruins and sills.Transparency == 1 and not sills.CastShadow)
+		assert(base.Parent == ruins and base.Transparency == 0 and base.CastShadow)
+		assert(bones[0][1].CFrame == roblox.CFrame.identity)
+	end)
+	test("replaying forgets an unbroken packed sill when its arena is destroyed", function()
+		local house = {
+			ruin = { 1 },
+			plinth = { w = 4, h = 1, d = 4, turn = 0 },
+			bodies = { { chunks = { 2 }, stub = true, box = { 0, 1, 0, 1, 1, 1 } } },
+		}
+		local arena, collapse, _, finish = opening("Village", { house }, true, nil, nil, {
+			prepare = function() end,
+			clone = function()
+				local part = roblox.Instance.new("MeshPart")
+				local bone = roblox.Instance.new("Bone")
+				bone.CFrame = roblox.CFrame.identity
+				bone.Parent = part
+				return { parts = { part }, sources = { true, true }, bones = { [1] = { bone } } }
+			end,
+		})
+		finish()
+		local cover = arena.covers[1]
+		cover.alive = false
+		assert(collapse.collapse({
+			mapId = "Village",
+			cover = cover,
+			model = cover.model,
+			from = V.one * 100,
+			debris = arena.debrisFolder,
+			ruins = arena.coverFolder,
+		}))
+		local block = assert(arena.coverFolder:FindFirstChild("Stub"))
+		arena.build("Village")
+		assert(collapse.breakSill(block, V.zero) == nil, "destroyed sill still has a house")
 	end)
 	test("a missing chunk never replaces a whole house with a partial set of bodies", function()
 		local arena, collapse, _, finish = opening("Village", houses, true, 3)

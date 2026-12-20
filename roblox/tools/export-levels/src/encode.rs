@@ -453,6 +453,18 @@ impl Group {
         self.chunks.len()
     }
 
+    /// A second presentation of existing body geometry must use the same decoded
+    /// vertices as the individual pieces, including their quantization.
+    pub fn body(&self, id: usize) -> (u16, crate::gltf::Chunk<'static>) {
+        let (at, size, image) = self.chunks[id - 1];
+        (image, decode(&self.bytes[at..at + size], id))
+    }
+
+    pub fn bodies_hash(&self) -> String {
+        assert!(self.data.is_empty());
+        hash(&self.bytes)
+    }
+
     /// Writes the group `name` into `out`, replacing what an earlier export left there
     /// (the former module folder of base64 data modules included).
     pub fn write(mut self, out: &Output, name: &str) {
@@ -501,18 +513,11 @@ impl Group {
             }
             // The chunk's vertex bounds (metres, the port's frame), where an uploaded
             // copy's part goes and how big it is.
-            let (low, high) = chunk.positions.iter().fold(
-                (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
-                |(l, h), p| {
-                    let p = DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-                    (l.min(p), h.max(p))
-                },
-            );
+            let (center, extent) = chunk.bounds();
             let round = |v: f64| {
                 let v = (v * 1e4).round() / 1e4;
                 if v == 0.0 { 0.0 } else { v }
             };
-            let (center, extent) = ((low + high) / 2.0, high - low);
             let dimensions = extent.to_array().map(round);
             if matches!(name, "Bodies_Village" | "Bodies_Neighborhood")
                 && self.single_bodies.contains(&(id + 1))
@@ -546,10 +551,11 @@ impl Group {
             });
         }
         if !gltf_chunks.is_empty() {
-            // The group as one scene to upload as a Roblox model (`gltf::write_chunks`).
+            // The group as one scene to upload as a Roblox model (`gltf::scene`).
             let models = out.bytes.with_file_name("models");
             std::fs::create_dir_all(&models).unwrap();
-            crate::gltf::write_chunks(&models.join(format!("{name}.glb")), &gltf_chunks);
+            let glb = crate::gltf::scene(&gltf_chunks, &[]);
+            std::fs::write(models.join(format!("{name}.glb")), glb).unwrap();
         }
         module.push_str("\t},\n\tmodels = ");
         module.push_str(&self.models);

@@ -88,9 +88,10 @@ end
 
 -- A qualifying round always finishes Roll Out. Until it arrives, the other
 -- values could still belong to yesterday. Keep board order on a tie.
-function Daily.hint(goals: { Goal }, values: { number }): string?
+-- The second return says whether this goal reached its in-battle milestone.
+function Daily.hint(goals: { Goal }, values: { number }): (string?, boolean)
 	if values[1] < finish.target then
-		return nil
+		return nil, false
 	end
 	local closest: Goal? = nil
 	local best = 0
@@ -101,14 +102,15 @@ function Daily.hint(goals: { Goal }, values: { number }): string?
 		end
 	end
 	if not closest then
-		return nil
+		return nil, false
 	end
 	-- Each try starts at zero, so a remaining count would promise cumulative progress.
 	local record = if closest.metric == "longestLife"
 		then `Best {best}s`
 		elseif closest.metric == "bestLife" then `Best {best}`
 		else `Round best {best}`
-	return `DAILY +{Daily.BONUS} · {closest.objective} · {record}`
+	return `DAILY +{Daily.BONUS} · {closest.objective} · {record}`,
+		Daily.milestone(closest, best, 0) ~= nil
 end
 
 function Daily.round(day: number, stats: Scores): History

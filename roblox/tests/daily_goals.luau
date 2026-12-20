@@ -70,6 +70,26 @@ return function(test, shared)
 			assert(string.find(second, pair[3].objective, 1, true))
 		end
 	end)
+	test("only halfway or closer unfinished daily goals can displace early mastery", function()
+		for day = 0, 8 do
+			local goals = Daily.goals(day)
+			local values = { 1, goals[2].target, goals[3].target }
+			for i = 2, 3 do
+				local halfway = math.ceil(goals[i].target / 2)
+				values[i] = halfway - 1
+				local early, close = Daily.hint(goals, values)
+				assert(early and close == false)
+				values[i] = halfway
+				local near, priority = Daily.hint(goals, values)
+				assert(near and priority)
+				values[i] = goals[i].target
+				local done, completePriority = Daily.hint(goals, values)
+				assert(not done and not completePriority)
+			end
+			local stale, priority = Daily.hint(goals, { 0, 1, goals[3].target - 1 })
+			assert(not stale and not priority)
+		end
+	end)
 	test("compact notices say what counts, including round and single-life limits", function()
 		local expected = {
 			pickups = "Daily · 1/2 pickups",

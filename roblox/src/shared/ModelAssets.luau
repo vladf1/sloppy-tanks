@@ -11,6 +11,7 @@ return {
 	Cover_Neighborhood = { id = 89618513693704, hash = "724b8f580074de7e" },
 	Cover_Quarry = { id = 107017263115800, hash = "8559a295f1e0d151" },
 	Cover_Village = { id = 105194912490334, hash = "2ec60958a931ecce" },
+	Footings_Village = { id = 113388942035145, hash = "96641355d66a5829" },
 	Pickups = { id = 82871828743258, hash = "9abce32a4397d8ef" },
 	Scenery_Harbor = { id = 82575652248154, hash = "d54a24cefea41b4e" },
 	Scenery_Neighborhood = { id = 99846627303934, hash = "ba436d01ca7f8114" },

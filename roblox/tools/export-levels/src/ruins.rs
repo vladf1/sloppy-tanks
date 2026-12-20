@@ -50,6 +50,8 @@ pub fn is_house(def: &CoverDef) -> bool {
 
 /// What a split house adds to the port's data.
 pub struct HouseSplit {
+    /// Parts that shatter in place (HouseCollapse.release), by 1-based body and chunk.
+    pub fixed: Vec<(usize, usize)>,
     frame: Option<String>,
     /// Each body's Luau entry, in body order (1-based in Luau; body 0 is the ruin).
     bodies: Vec<String>,
@@ -378,6 +380,13 @@ pub fn split_house(
         })
         .collect();
     HouseSplit {
+        fixed: bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| body.stub || body.brick || body.glass)
+            .flat_map(|(index, body)| body.chunks.iter().map(move |&id| (index + 1, id)))
+            .chain(ruin.iter().map(|&id| (0, id)))
+            .collect(),
         frame: Some(frame(&layout)),
         bodies: entries,
         ruin,
@@ -442,6 +451,7 @@ pub fn split_tower(baker: &mut Baker, def: &CoverDef, group: &mut encode::Group)
             },
         );
     HouseSplit {
+        fixed: Vec::new(),
         frame: None,
         bodies,
         ruin,

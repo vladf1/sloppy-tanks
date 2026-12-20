@@ -320,6 +320,16 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
   vertices are locked and checked again after simplification. The server model
   and upload GLB use the same triangles. Studio builds changed groups from the
   place's mesh bytes until their uploads match again.
+- In Pine Village, `Footings_Village.glb` packs stationary wall sections by
+  house and material. Each breakable section has its own joint. The original
+  `Bodies_Village` parts still supply hit locations and sizes on the server.
+  Falling panels and surviving sill colliders stay independent. The optional
+  upload has no mesh bytes in the place. The server uses the individual
+  meshes for a house if the upload is late or its source hash or joints
+  fail validation. After changing a cottage, export and upload both groups
+  together. For a cold-start check, hit a house promptly after Play and
+  another several seconds later. Check that only struck sections disappear,
+  the floor stays visible, and a surviving sill stops a shell until it breaks.
 - Uploaded assets: `bun roblox/tools/upload-models.ts` uploads the main maps', tanks' and
   pickups' meshes (`build/models/*.glb`) as Model assets (`assets/models.json`,
   `src/shared/ModelAssets.luau`), and `bun roblox/tools/upload-images.ts` the textures

@@ -68,6 +68,7 @@ local function newLaunch(arena: Instance?)
 		complete = false,
 		loaded = 0,
 		justStaged = false,
+		warmCopies = {} :: { MeshPart },
 		finishingTextures = false,
 		queued = 0,
 		pending = 0,
@@ -83,7 +84,66 @@ end
 type Launch = typeof(newLaunch(nil))
 local launch = newLaunch(nil)
 
+-- A hidden skin can report Success and then start a second renderer
+-- request on impact. The support vehicle has no URI at all. Submit one
+-- local copy of each mesh without joints before the camera reaches it.
+-- Remove the tag first so a copy cannot trigger its own warmup.
+local WARM_COPY_SECONDS = 2
+-- Inside the overview frustum but entirely below the field.
+local WARM_POSITION = CFrame.new(0, -WARMUP_DEPTH, 0)
+local function warmHiddenMesh(part: Instance)
+	if not part:IsA("MeshPart") or part.Transparency < 1 then
+		return
+	end
+	local copy = part:Clone()
+	copy:RemoveTag(Config.OpeningMeshTag)
+	copy:ClearAllChildren()
+	copy.Anchored = true
+	copy.CanCollide = false
+	copy.CanQuery = false
+	copy.CanTouch = false
+	copy.CastShadow = false
+	copy.Transparency = 0
+	copy.CFrame = WARM_POSITION
+	-- Opaque server-built vehicles need rendering time from arrival.
+	-- Hold downloaded skins out of the world until their initial fetch
+	-- finishes. Drawing them immediately can defer a second request to Play.
+	if not launch.active or not copy.MeshContent.Uri then
+		copy.Parent = workspace
+	end
+	if launch.active then
+		table.insert(launch.warmCopies, copy)
+		launch.justStaged = true
+	else
+		task.delay(WARM_COPY_SECONDS, function()
+			copy:Destroy()
+		end)
+	end
+end
+
+local function drawHiddenSkins(run: Launch): boolean
+	local submitted = false
+	for _, copy in run.warmCopies do
+		if not copy.Parent then
+			copy.Parent = workspace
+			submitted = true
+		end
+	end
+	return submitted
+end
+
 local function finish(run: Launch)
+	if #run.warmCopies > 0 then
+		-- A two-second timer from replication could expire before the
+		-- initial download even began. Release the batch after handoff.
+		local copies = run.warmCopies
+		run.warmCopies = {}
+		task.delay(WARM_COPY_SECONDS, function()
+			for _, copy in copies do
+				copy:Destroy()
+			end
+		end)
+	end
 	run.active = false
 	table.clear(run.requested)
 	table.clear(run.downloaded)
@@ -215,7 +275,7 @@ local function preloadVehicle(run: Launch, source: Instance)
 			copy.CanTouch = false
 			copy.CanQuery = false
 			copy.CastShadow = false
-			copy.CFrame = CFrame.new(0, -WARMUP_DEPTH, 0)
+			copy.CFrame = WARM_POSITION
 			copy.Parent = folder
 		end
 	end
@@ -400,7 +460,7 @@ local function prepare(run: Launch)
 		local nextSpawnCheck = 0
 		local meshLimit = DRAW_FETCH_LIMIT
 		local textureLimit = TEXTURE_FETCH_LIMIT
-		local vehicleChecked = false
+		local drawChecked = false
 		-- A throttled cold join resumed at 54 s, then the armor and field
 		-- finished at 61–63 s. Give real new downloads their draw window
 		-- across the cutoff, never extending a silent or duplicate retry.
@@ -416,7 +476,7 @@ local function prepare(run: Launch)
 			if run.justStaged then
 				-- Give the last replicated parts a chance to draw.
 				run.justStaged = false
-				vehicleChecked = false
+				drawChecked = false
 			elseif run.pending == 0 then
 				drawStarted = drawStarted or now
 				local elapsed = now - drawStarted
@@ -493,13 +553,20 @@ local function prepare(run: Launch)
 				end
 				local waiting = textureLoading
 					or (steadySince and now - steadySince < TEXTURE_QUIET_SECONDS)
-				-- Like textures, a tank mesh can re-enter Loading after its
+				-- Like textures, staged meshes can re-enter Loading after their
 				-- first success. Check the small staged set once at handoff,
 				-- retaining only active fetches. A simultaneous terrain and
 				-- vehicle backlog gets one final window within the global cap.
 				local atLimit = elapsed >= (if waiting then textureLimit else meshLimit)
-				if not vehicleChecked and (atLimit or (not meshLoading and not waiting)) then
-					vehicleChecked = true
+				if not drawChecked and (atLimit or (not meshLoading and not waiting)) then
+					if drawHiddenSkins(run) then
+						-- The renderer can signal Loading one frame after submission.
+						-- Yield through the next draw before sampling the new batch.
+						run.justStaged = true
+						task.wait()
+						continue
+					end
+					drawChecked = true
 					local vehicleLoading = false
 					for id, kind in stagedAssets do
 						if
@@ -511,10 +578,22 @@ local function prepare(run: Launch)
 							vehicleLoading = true
 						end
 					end
-					if vehicleLoading then
+					local footingLoading = false
+					for _, copy in run.warmCopies do
+						local id = copy.MeshContent.Uri
+						if
+							id
+							and ContentProvider:GetAssetFetchStatus(id)
+								== Enum.AssetFetchStatus.Loading
+						then
+							run.requested[id] = copy
+							footingLoading = true
+						end
+					end
+					if vehicleLoading or footingLoading then
 						meshLoading = true
 						meshLimit = math.max(meshLimit, elapsed + DRAW_FETCH_LIMIT)
-						if activeTextures > 1 then
+						if vehicleLoading and activeTextures > 1 then
 							textureLimit += TEXTURE_FETCH_LIMIT
 						end
 					end
@@ -559,6 +638,11 @@ end
 function OpeningAssets.init()
 	launch.arriving = true
 	prepare(launch)
+	local collection = game:GetService("CollectionService")
+	collection:GetInstanceAddedSignal(Config.OpeningMeshTag):Connect(warmHiddenMesh)
+	for _, part in collection:GetTagged(Config.OpeningMeshTag) do
+		warmHiddenMesh(part)
+	end
 end
 
 -- Only an initial arrival can defer its seat. The round keeps running

@@ -91,6 +91,13 @@
       "bytes": 1533136,
       "version": "1",
       "module": "6f1a1239fd41558a"
+    },
+    "Footings_Village": {
+      "assetId": "113388942035145",
+      "hash": "1167fc4d8fd1ecddfc8fa3e834ca7f6371950faa389534960ea0523ea8eda2c5",
+      "bytes": 10355988,
+      "version": "1",
+      "module": "96641355d66a5829"
     }
   }
 }

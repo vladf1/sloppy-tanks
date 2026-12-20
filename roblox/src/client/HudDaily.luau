@@ -73,9 +73,14 @@ local function watch(
 	tickClock()
 end
 
-function HudDaily.watchHint(root: Frame, draw: (string?) -> ())
+function HudDaily.watchHint(root: Frame, draw: (string?, boolean) -> ())
 	watch(root, function(_, goals, values, loading)
-		draw(if loading then nil else Daily.hint(goals, values))
+		if loading then
+			draw(nil, false)
+		else
+			local hint, halfway = Daily.hint(goals, values)
+			draw(hint, halfway)
+		end
 	end, nil)
 end
 

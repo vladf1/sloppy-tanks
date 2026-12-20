@@ -94,6 +94,7 @@ return function(test, root)
 				Config = {
 					OpeningSeconds = 60,
 					TextureFetchSeconds = 12,
+					OpeningMeshTag = "OpeningMesh",
 					VehicleOrder = { "Scout", "Balanced", "Heavy" },
 					Teams = { 1, 2 },
 				},
@@ -181,6 +182,20 @@ return function(test, root)
 				if id == "armor" and frame ~= 10 and frame < armorReady then
 					return "loading"
 				end
+				if
+					id == "later"
+					and (failure == "secondPass" or failure == "lateTag")
+					and frame >= 15
+					and frame < 20
+				then
+					return "loading"
+				end
+				if id == "later" and failure == "afterDraw" and frame >= 17 and frame < 22 then
+					return "loading"
+				end
+				if id == "last" and frame < 25 then
+					return "loading"
+				end
 				if id == "roof" and failure then
 					return if failure == "staggered" then "failed" else failure
 				end
@@ -227,6 +242,59 @@ return function(test, root)
 			end,
 			ready = function(version)
 				return frame >= (if version == 2 then 9 else 5)
+			end,
+		}
+		local tagged, onTagged, warmed, release = {}, nil, {}, {}
+		local function footing(uri, transparency)
+			local mesh = part(uri)
+			mesh.Transparency = transparency
+			mesh.Clone = function()
+				local marked, bones = true, true
+				local copy = {
+					MeshContent = mesh.MeshContent,
+					RemoveTag = function(_, tag)
+						assert(tag == "OpeningMesh")
+						marked = false
+					end,
+					ClearAllChildren = function()
+						bones = false
+					end,
+					Destroy = function(self)
+						self.destroyed = true
+					end,
+				}
+				return setmetatable(copy, {
+					__newindex = function(self, key, value)
+						if key == "Parent" then
+							assert(
+								not marked and not bones,
+								"warm copy could replicate a second rig"
+							)
+							assert(not warmed[uri], "staged a footing twice")
+							self.drawn = frame
+							warmed[uri] = self
+						end
+						rawset(self, key, value)
+					end,
+				})
+			end
+			return mesh
+		end
+		if houseReady then
+			tagged = { footing("arrived", 1), footing("already hit", 0) }
+		end
+		local collection = {
+			GetTagged = function(_, tag)
+				assert(tag == "OpeningMesh")
+				return tagged
+			end,
+			GetInstanceAddedSignal = function(_, tag)
+				assert(tag == "OpeningMesh")
+				return {
+					Connect = function(_, callback)
+						onTagged = callback
+					end,
+				}
 			end,
 		}
 		local worker
@@ -277,7 +345,10 @@ return function(test, root)
 						return frame >= 3
 					end,
 					GetService = function(_, name)
-						return if name == "ContentProvider" then provider else store
+						return if name == "ContentProvider"
+							then provider
+							elseif name == "CollectionService" then collection
+							else store
 					end,
 				},
 				workspace = {
@@ -311,7 +382,11 @@ return function(test, root)
 						end
 					end,
 					wait = coroutine.yield,
-					delay = function(_, callback)
+					delay = function(seconds, callback)
+						if seconds == 2 then
+							table.insert(release, callback)
+							return
+						end
 						assert(not cleanup)
 						cleanup = callback
 					end,
@@ -319,6 +394,40 @@ return function(test, root)
 			},
 		})()
 		assets.init()
+		if houseReady then
+			assert(onTagged, "no listener for late footing renderer requests")
+			onTagged(footing("later", 1))
+			-- The support vehicle uses opaque data model content without a URI.
+			local support = footing("support", 1)
+			support.MeshContent.Uri = nil
+			onTagged(support)
+			assert(warmed.support and warmed.support.CanCollide == false)
+			assert(warmed.support.CanTouch == false and warmed.support.CanQuery == false)
+			assert(not warmed["already hit"] and not warmed.arrived and not warmed.later)
+			assert(#release == 0, "abandoned warm copies before launch finished")
+		end
+		local function checkCleanup()
+			if not houseReady then
+				return
+			end
+			if not live then
+				assert(warmed.arrived and warmed.later and not warmed["already hit"])
+				assert(
+					warmed.later.drawn >= math.min(houseReady, 33),
+					"drew before the initial fetch"
+				)
+			end
+			assert(#release == 1, "footings should release together on handoff")
+			onTagged(footing("after", 1))
+			assert(#release == 2, "unbounded warmup")
+			for _, callback in release do
+				callback()
+			end
+			for _, copy in warmed do
+				assert(copy.Transparency == 0 and not copy.CastShadow and copy.CFrame.Y < 0)
+				assert(copy.destroyed)
+			end
+		end
 		if live then
 			local arrival = coroutine.create(assets.waitForArrival)
 			assert(coroutine.resume(arrival))
@@ -352,8 +461,9 @@ return function(test, root)
 				return frame
 			end
 			assert(assets.ready())
+			checkCleanup()
 			assert(fetches.wall == 1 and fetches.ground == 1 and fetches.tree == 1)
-			if frame == 11 then
+			if frame == (if houseReady then 13 else 11) then
 				checkPuff()
 			else
 				assert(not puff, "cancelled live launch warmed the atlas")
@@ -387,6 +497,9 @@ return function(test, root)
 		end)
 		for i = 1, 601 do
 			frame = i
+			if i == 18 and failure == "lateTag" then
+				onTagged(footing("last", 1))
+			end
 			if i == 24 and retryWall then
 				assert(coroutine.resume(retryWall))
 			end
@@ -422,6 +535,7 @@ return function(test, root)
 			end
 		end
 		assert(assets.ready() and fetches.tree == 1)
+		checkCleanup()
 		assert(
 			finishing == (if armorReady then 1 else 0),
 			"texture progress must be a real, one-time change"
@@ -514,25 +628,37 @@ return function(test, root)
 	end)
 	test("only explicit spawn mesh failures get a bounded retry before handoff", function()
 		for _, status in { "failed", "timedout" } do
-			assert(launch(nil, false, nil, nil, nil, 16, status) == 21, "unrecovered " .. status)
+			assert(launch(nil, false, nil, nil, nil, 16, status) == 23, "unrecovered " .. status)
 		end
-		assert(launch(nil, false, nil, nil, nil, 16, "none") == 16)
+		assert(launch(nil, false, nil, nil, nil, 16, "none") == 18)
+	end)
+	test("the final renderer check includes a footing that started a second fetch", function()
+		assert(
+			launch(nil, false, nil, nil, nil, 16, "secondPass") == 20,
+			"spawned during the second fetch"
+		)
+	end)
+	test("a cold skin can start fetching one frame after its first draw", function()
+		assert(launch(nil, false, nil, nil, nil, 16, "afterDraw") == 22)
+	end)
+	test("a footing arriving during renderer handoff waits for its own fetch", function()
+		assert(launch(nil, false, nil, nil, nil, 16, "lateTag") == 25, "released a late footing")
 	end)
 	test("a later timeout gets its own retry while an earlier one is still in flight", function()
 		assert(
-			launch(nil, false, nil, nil, nil, 16, "staggered") == 24,
+			launch(nil, false, nil, nil, nil, 16, "staggered") == 26,
 			"released before wall retry"
 		)
 	end)
 	test("wait for late spawn houses and their first hit meshes only on a fresh field", function()
-		assert(launch(nil, false, nil, nil, nil, 18) == 18)
+		assert(launch(nil, false, nil, nil, nil, 18) == 20)
 		assert(
-			launch(nil, false, nil, nil, nil, 29) == 29,
+			launch(nil, false, nil, nil, nil, 29) == 31,
 			"lost the draw window to server replication"
 		)
 		local timeout = launch(nil, false, nil, nil, nil, 55)
-		assert(timeout >= 33 and timeout <= 35, "stalled rubble held the player: " .. timeout)
-		assert(launch(nil, false, 11, "stale", nil, 55) == 11)
+		assert(timeout >= 35 and timeout <= 37, "stalled rubble held the player: " .. timeout)
+		assert(launch(nil, false, 11, "stale", nil, 55) == 13)
 	end)
 	test("joining a live battle waits for scenery and assets despite destroyed cover", function()
 		assert(launch(nil, false, 11, "stale") == 11)

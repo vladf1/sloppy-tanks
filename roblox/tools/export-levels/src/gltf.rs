@@ -195,6 +195,7 @@ pub fn write(path: &Path, pieces: &[Piece]) {
 
 /// One mesh chunk of a group as its bytes decode (`encode::decode`, what `MeshData`
 /// builds an EditableMesh from): a vertex per distinct corner, in its piece's frame.
+#[derive(Default)]
 pub struct Chunk<'a> {
     /// Its 1-based id in the group's index: its node is `c<id>`.
     pub id: usize,
@@ -213,13 +214,88 @@ pub struct Chunk<'a> {
 /// `FOLIAGE_CUTOFF`).
 const CUTOUT: f32 = 0.35;
 
-/// Writes a group's mesh chunks as `path`: a node `c<id>` per chunk at the identity,
+impl Chunk<'_> {
+    pub fn bounds(&self) -> (glam::DVec3, glam::DVec3) {
+        use glam::DVec3;
+        let (low, high) = self.positions.iter().fold(
+            (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+            |(l, h), &p| {
+                let p = glam::Vec3::from_array(p).as_dvec3();
+                (l.min(p), h.max(p))
+            },
+        );
+        ((low + high) / 2.0, high - low)
+    }
+}
+
+/// No interpolation: each vertex follows a single joint, at full weight.
+/// Joint 0 is an unweighted root at the origin. Other joints are siblings with distinct names.
+#[derive(Default)]
+pub struct Skin {
+    pub joints: Vec<(usize, [f32; 3])>,
+    pub vertices: Vec<u8>,
+}
+
+impl Skin {
+    fn write(
+        &self,
+        id: usize,
+        builder: &mut Builder,
+        nodes: &mut Vec<String>,
+        attributes: &mut String,
+    ) -> String {
+        use serde_json::json;
+        assert!(
+            self.vertices
+                .iter()
+                .all(|&joint| (1..=self.joints.len()).contains(&(joint as usize)))
+        );
+        let root = nodes.len();
+        let joints: Vec<_> = (root..=root + self.joints.len()).collect();
+        nodes.push(json!({"name": format!("r{id}"), "children": &joints[1..]}).to_string());
+        let mut bind = glam::Mat4::IDENTITY.to_cols_array().to_vec();
+        for &(body, [x, y, z]) in &self.joints {
+            // The same half turn as the mesh, with inverse translations in column order.
+            nodes.push(json!({"name":format!("b{id}_{body}"),"translation":[-x,y,-z]}).to_string());
+            bind.extend(glam::Mat4::from_translation(glam::vec3(x, -y, z)).to_cols_array());
+        }
+        let matrices = builder.untyped_view(
+            &bind
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
+        let inverse = builder.accessors.len();
+        builder.accessors.push(
+            json!({"bufferView":matrices,"componentType":FLOAT,"count":joints.len(),"type":"MAT4"})
+                .to_string(),
+        );
+        let indices = self
+            .vertices
+            .iter()
+            .flat_map(|&j| [j, 0, 0, 0])
+            .collect::<Vec<_>>();
+        let view = builder.view(&indices, ARRAY_BUFFER);
+        let joint_ids = builder.accessors.len();
+        builder.accessors.push(json!({"bufferView":view,"componentType":UNSIGNED_BYTE,"count":self.vertices.len(),"type":"VEC4"}).to_string());
+        let weights = builder.floats(&[1., 0., 0., 0.].repeat(self.vertices.len()), 4, false);
+        write!(
+            attributes,
+            ",\"JOINTS_0\":{joint_ids},\"WEIGHTS_0\":{weights}"
+        )
+        .unwrap();
+        json!({"name":format!("s{id}"),"skeleton":root,"joints":joints,"inverseBindMatrices":inverse}).to_string()
+    }
+}
+
+/// Encodes a group's mesh chunks as a GLB scene: a node `c<id>` per chunk at the identity,
 /// each with its own mesh (a group stores identical chunks once), on one white
 /// vertex-colour material or on its image's material, the image embedded as a PNG.
 /// Roblox's importer turns a scene 180° about Y (glTF's +Z forward to Roblox's −Z),
 /// so positions and normals are written as (−x, y, −z): imported, a part's vertices lie
 /// as the EditableMesh path places them.
-pub fn write_chunks(path: &Path, chunks: &[Chunk]) {
+pub fn scene(chunks: &[Chunk], rigs: &[Skin]) -> Vec<u8> {
+    assert!(rigs.is_empty() || rigs.len() == chunks.len());
     let mut builder = Builder {
         bin: Vec::new(),
         views: Vec::new(),
@@ -233,13 +309,15 @@ pub fn write_chunks(path: &Path, chunks: &[Chunk]) {
     let mut image_materials: Vec<(u16, usize)> = Vec::new();
     let mut meshes = Vec::new();
     let mut nodes = Vec::new();
-    for chunk in chunks {
+    let mut roots = Vec::new();
+    let mut skins = Vec::new();
+    for (i, chunk) in chunks.iter().enumerate() {
         let material = match chunk.image {
             None => 0,
             Some((id, image)) => match image_materials.iter().find(|(known, _)| *known == id) {
                 Some(&(_, material)) => material,
                 None => {
-                    let view = builder.image(&png_bytes(image));
+                    let view = builder.untyped_view(&png_bytes(image));
                     images.push(format!(
                         "{{\"name\":\"image {id}\",\"bufferView\":{view},\"mimeType\":\"image/png\"}}"
                     ));
@@ -270,18 +348,25 @@ pub fn write_chunks(path: &Path, chunks: &[Chunk]) {
             let uv = builder.floats(&flat, 2, false);
             write!(attributes, ",\"TEXCOORD_0\":{uv}").unwrap();
         }
+        let mut binding = String::new();
+        if let Some(rig) = rigs.get(i) {
+            assert_eq!(rig.vertices.len(), chunk.positions.len());
+            roots.push(nodes.len().to_string());
+            skins.push(rig.write(chunk.id, &mut builder, &mut nodes, &mut attributes));
+            binding = format!(",\"skin\":{i}");
+        }
         let indices = builder.indices(&chunk.indices);
         meshes.push(format!(
             "{{\"name\":\"c{}\",\"primitives\":[{{\"attributes\":{{{attributes}}},\"indices\":{indices},\"material\":{material}}}]}}",
             chunk.id
         ));
+        roots.push(nodes.len().to_string());
         nodes.push(format!(
-            "{{\"name\":\"c{}\",\"mesh\":{}}}",
+            "{{\"name\":\"c{}\",\"mesh\":{}{binding}}}",
             chunk.id,
             meshes.len() - 1
         ));
     }
-    let roots: Vec<String> = (0..nodes.len()).map(|n| n.to_string()).collect();
     let mut json = format!(
         "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"sloppy-roblox-export\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}],\"meshes\":[{}],\"materials\":[{}]",
         roots.join(","),
@@ -289,6 +374,9 @@ pub fn write_chunks(path: &Path, chunks: &[Chunk]) {
         meshes.join(","),
         materials.join(",")
     );
+    if !skins.is_empty() {
+        write!(json, ",\"skins\":[{}]", skins.join(",")).unwrap();
+    }
     if !images.is_empty() {
         // Linear magnification, trilinear minification, repeating.
         write!(
@@ -307,12 +395,12 @@ pub fn write_chunks(path: &Path, chunks: &[Chunk]) {
         builder.bin.len()
     )
     .unwrap();
-    std::fs::write(path, pack(json, builder.bin)).expect("write the glb");
+    pack(json, builder.bin)
 }
 
 impl Builder {
-    /// A view of image bytes (no buffer target).
-    fn image(&mut self, bytes: &[u8]) -> usize {
+    /// A view of image bytes or inverse bind matrices (no buffer target).
+    fn untyped_view(&mut self, bytes: &[u8]) -> usize {
         while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }

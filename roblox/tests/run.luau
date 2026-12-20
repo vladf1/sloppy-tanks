@@ -110,6 +110,7 @@ require("./shot_motion")(test, shared)
 require("./client_effects")(test, shared, ROOT)
 require("./contacts")(test, shared, ROOT)
 require("./cover_navigation")(test, shared, ROOT)
+require("./house_footings")(test, shared, ROOT)
 require("./house_fall")(test, shared, ROOT)
 require("./fallen_pause")(test, shared, ROOT)
 require("./deployment")(test, shared)
@@ -673,7 +674,12 @@ local function meshGroups(): { string }
 	if fs.isDir(MESHES) and fs.isDir(MESH_BYTES) then
 		for _, file in fs.readDir(MESHES) do
 			local name = string.match(file, "^(.+)%.luau$")
-			if name and not string.match(name, "^Ruins_") and not string.match(name, "^Frame_") then
+			if
+				name
+				and not string.match(name, "^Footings_")
+				and not string.match(name, "^Ruins_")
+				and not string.match(name, "^Frame_")
+			then
 				table.insert(names, name)
 			end
 		end
@@ -881,6 +887,52 @@ test(
 		assert(early and center == b, "an early first hit lost the original mesh")
 	end
 )
+
+-- Footings ship only as a skinned upload. Their fallback is the original
+-- Bodies group, so check each named source instead of expecting byte pages.
+test("packed Village sections replace complete shatter bodies and fixed bases only", function()
+	if #meshGroups() == 0 then
+		return
+	end
+	local rigs = load(`{MESHES}/Footings_Village.luau`)
+	local ruins = load(`{MESHES}/Ruins_Village.luau`)
+	local source = load(`{MESHES}/Bodies_Village.luau`)
+	check(source.hash == rigs.sourceHash, "footings match the current house geometry")
+	local count = 0
+	for cover, batches in rigs.models do
+		local house = ruins[cover]
+		check(house and not house.tower, `footings for house {cover}`)
+		local seen, packed = {}, {}
+		for _, batch in batches do
+			count += 1
+			local mesh = rigs.chunks[batch.chunk]
+			for i, body in batch.bodies do
+				local id = batch.sources[i]
+				local info = house.bodies[body]
+				local chunks = if body == 0 then house.ruin else info.chunks
+				check(
+					body == 0 or info.glass or info.brick or info.stub,
+					`moving body {cover}:{body}`
+				)
+				check(
+					table.find(chunks, id) and not seen[id],
+					`wrong or duplicate source {cover}:{id}`
+				)
+				check(source.chunks[id].material == mesh.material, `material on {id}`)
+				seen[id], packed[body] = true, true
+			end
+		end
+		for body in packed do
+			if body == 0 then
+				continue
+			end
+			for _, id in house.bodies[body].chunks do
+				check(seen[id], `unpacked source {cover}:{body}:{id}`)
+			end
+		end
+	end
+	check(count > 0 and count == #rigs.chunks, "all footings have a house")
+end)
 
 test("every exported mesh chunk decodes to the size its header gives", function()
 	local MeshData = shared("MeshData")

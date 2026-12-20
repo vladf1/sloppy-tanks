@@ -12,6 +12,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HouseFall = require(script.Parent.HouseFall)
+local HouseFootings = require(script.Parent.HouseFootings)
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
@@ -105,6 +106,7 @@ type Standing = {
 	structure: HouseFrame.Frame,
 	frame: CFrame,
 	pieces: { [number]: { BasePart } }?,
+	bones: { [number]: { Bone } }?,
 	gone: { [number]: boolean },
 	waiting: { { at: Vector3, lost: number, level: () -> () } },
 	building: boolean,
@@ -117,10 +119,46 @@ type Standing = {
 local standing: { [any]: Standing } = setmetatable({}, { __mode = "k" }) :: any
 local ruins: { [any]: { BasePart } } = setmetatable({}, { __mode = "k" }) :: any
 
-local sills: { [BasePart]: { cover: any, parts: { BasePart } } } = setmetatable(
+local sills: { [BasePart]: { cover: any, parts: { BasePart }, bones: { Bone }? } } = setmetatable(
 	{},
 	{ __mode = "k" }
 ) :: any
+
+-- The unweighted root is at ground level. Every intact joint is above
+-- ground or at the origin (the permanent floor). Leave a spent skin in
+-- the ruin for cleanup, but stop drawing and casting shadows with it.
+local BURIAL_MARGIN = 0.3 * M
+local function hideIfSpent(root: Bone)
+	for _, child in root:GetChildren() do
+		if (child :: Bone).CFrame.Position.Y > -BURIAL_MARGIN then
+			return
+		end
+	end
+	local mesh = root.Parent :: MeshPart
+	-- A late join only needs warm copies of pieces that can still appear.
+	mesh:RemoveTag(Config.OpeningMeshTag)
+	mesh.Transparency = 1
+	mesh.CastShadow = false
+end
+
+local function removeSection(parts: { BasePart }, bones: { Bone }?)
+	if bones then
+		-- Keep the skin bounds tight for culling. Each material pivots at
+		-- its own centre; clear the tallest source without relying on order.
+		local height = 0
+		for _, part in parts do
+			height = math.max(height, part.Size.Y)
+		end
+		for _, bone in bones do
+			local cf = bone.CFrame
+			bone.CFrame = CFrame.new(cf.X, -height / 2 - BURIAL_MARGIN, cf.Z) * cf.Rotation
+			hideIfSpent(bone.Parent :: Bone)
+		end
+	end
+	for _, part in parts do
+		part:Destroy()
+	end
+end
 
 -- A sill still stops a round at hull height. Once struck, both its painted
 -- pieces and its box must leave the route, without scoring a second house.
@@ -138,9 +176,7 @@ function HouseCollapse.breakSill(block: BasePart, from: Vector3): any
 		size = block.Size.Magnitude / M,
 		color = sill.cover.def.color,
 	})
-	for _, part in sill.parts do
-		part:Destroy()
-	end
+	removeSection(sill.parts, sill.bones)
 	block:Destroy()
 	return sill.cover
 end
@@ -188,6 +224,9 @@ function HouseCollapse.prepareBodies(mapId: string)
 	end
 	waiting = {}
 	preparing[group] = waiting
+	-- Optional art must never block the first shot. Each house uses the
+	-- original chunks if the smaller upload has not finished by its turn.
+	task.spawn(HouseFootings.prepare, mapId, group.hash)
 	local ok, reason = pcall(MeshData.prepare, group)
 	preparing[group] = nil
 	for _, thread in waiting do
@@ -306,9 +345,7 @@ local function shatter(cover: any, state: Standing, body: number, from: Vector3)
 	end
 	local center = middleOf(parts)
 	local size = extentOf(parts)
-	for _, part in parts do
-		part:Destroy()
-	end
+	removeSection(parts, state.bones and state.bones[body])
 	local info = state.data.bodies[body]
 	Effect:FireAllClients({
 		kind = "shatter",
@@ -689,6 +726,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		structure = require(graph) :: any,
 		frame = frame,
 		pieces = nil,
+		bones = nil,
 		gone = {},
 		waiting = {},
 		building = true,
@@ -747,9 +785,27 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		end
 		return nil
 	end
+	-- A packed mesh stays with the floor when the house falls. Keep the
+	-- separate bounds for aiming and shatter effects, but never parent them
+	-- into the world: even a fully transparent MeshPart starts a download.
+	local rig = HouseFootings.clone(mapId, cover.id, frame)
+	if rig then
+		current.bones = rig.bones
+		for i = #data.ruin, 1, -1 do
+			if rig.sources[data.ruin[i]] then
+				table.remove(pieces[0], i):Destroy()
+			end
+		end
+		for _, part in rig.parts do
+			table.insert(pieces[0], part)
+		end
+	end
 	local folder = Instance.new("Folder")
 	folder.Name = "Bodies"
-	for _, parts in pieces do
+	for body, parts in pieces do
+		if body ~= 0 and rig and rig.bones[body] then
+			continue
+		end
 		for _, part in parts do
 			-- Hidden, a body still reaches the clients with its mesh, without shadow cost.
 			part:SetAttribute("Shown", part.Transparency)
@@ -916,13 +972,16 @@ function HouseCollapse.collapse(options: Options): boolean
 			continue
 		end
 		state.gone[body] = true
-		for _, part in pieces[body] or {} do
-			part.Parent = options.ruins
-			table.insert(ruin, part)
+		local bones = state.bones and state.bones[body]
+		if not bones then
+			for _, part in pieces[body] or {} do
+				part.Parent = options.ruins
+				table.insert(ruin, part)
+			end
 		end
 		local block = stubBlock(state, info, options.ruins)
 		if block then
-			sills[block] = { cover = cover, parts = pieces[body] }
+			sills[block] = { cover = cover, parts = pieces[body], bones = bones }
 			table.insert(ruin, block)
 		end
 	end
@@ -961,6 +1020,23 @@ function HouseCollapse.collapse(options: Options): boolean
 	-- Whatever is left of the model (its stand-in boxes, the emptied bodies folder).
 	options.model:Destroy()
 	return true
+end
+
+-- Arena.build has destroyed the old folder. Surviving sills hold their cover
+-- and the cover's ruin holds the sill, so weak keys alone cannot release either.
+-- Keep shared downloads for the new arena. Old standIn workers discard their
+-- clones when they find their state gone, without resuming a waiter twice.
+function HouseCollapse.reset()
+	for _, state in standing do
+		for _, thread in state.ready do
+			task.defer(thread)
+		end
+		table.clear(state.ready)
+		table.clear(state.waiting)
+	end
+	table.clear(standing)
+	table.clear(ruins)
+	table.clear(sills)
 end
 
 -- Removes a house's ruin (its cover is raised again, the Scrap Yard's rebuilding).

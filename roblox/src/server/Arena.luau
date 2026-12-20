@@ -870,7 +870,10 @@ end
 -- The two far corners otherwise compete with ground and armor refinements.
 -- A two-second shell flight is a priority radius, measured center to center.
 local OPENING_RADIUS = 2 * Config.Weapons.Standard.speed / M
-local CORNER_DELAY = 7
+-- At seven seconds the last two homes were still fetching when a fast
+-- cold client fired. Leave the first wave to the field, then start them
+-- before the armor finishes its high-resolution pass.
+local CORNER_DELAY = 4.5
 -- The nearest homes to the opening team seats and Solo lane.
 local SPAWN_HOUSES = 4
 -- Release a whole house at a time without flooding the visible scene's
@@ -998,6 +1001,7 @@ function Arena.build(
 	if old then
 		old:Destroy()
 	end
+	HouseCollapse.reset()
 	for _, name in { "Baseplate", "SpawnLocation" } do
 		local leftover = workspace:FindFirstChild(name)
 		if leftover then

@@ -179,6 +179,17 @@ function HudCareer.collection(
 	end)
 end
 
+-- Compare only the unfinished prize selected by masteryHint. A completed
+-- streak, for example, shouldn't hide a daily behind an early round KO goal.
+local function earlyMastery(prize: Career.Finish): boolean
+	for _, goal in Career.mastery do
+		if goal.item == prize then
+			return (player:GetAttribute(goal.field) or 0) < math.ceil(goal.target / 2)
+		end
+	end
+	return false
+end
+
 HudCareer.RESULT_HEIGHT = 143
 function HudCareer.result(
 	root: Frame,
@@ -292,6 +303,7 @@ function HudCareer.result(
 	reveal.Visible = false
 	local track = fill.Parent :: Frame
 	local dailyHint: string? = nil
+	local dailyHalfway = false
 	local function update()
 		local ready = Garage.ready()
 		-- Before the first profile read, CareerPoints includes only this visit.
@@ -367,7 +379,8 @@ function HudCareer.result(
 				hint, prize = Career.masteryHint(not solo, streak, kills, seconds)
 				prefix = if solo then "TEAM   /   " else "SOLO   /   "
 			end
-			if hint and prize then
+			local preferDaily = dailyHalfway and not unlocked and prize and earlyMastery(prize)
+			if hint and prize and not preferDaily then
 				nextReward.Visible = true
 				nextReward.TextColor3 = hex(prize.from)
 				nextReward.Text = prefix .. string.upper(prize.name) .. "   ·   BEST " .. hint
@@ -459,9 +472,9 @@ function HudCareer.result(
 	end
 	watch(root, update)
 	if earned > 0 and postPoints then
-		Goals.watchHint(panel, function(hint)
-			if dailyHint ~= hint then
-				dailyHint = hint
+		Goals.watchHint(panel, function(hint, halfway)
+			if dailyHint ~= hint or dailyHalfway ~= halfway then
+				dailyHint, dailyHalfway = hint, halfway
 				update()
 			end
 		end)

@@ -55,6 +55,28 @@ local function prepareProjectiles()
 	folder.Parent = ReplicatedStorage
 end
 
+-- Both teams' support vehicles use server-built meshes. Publish one
+-- carrier per chunk, before deployment, so the client can draw the hull
+-- behind the hangar. Replication alone can leave just the barrel showing.
+local function prepareHunters()
+	TankVisuals.prepare("Humvee")
+	local group = TankModel.meshes("Humvee")
+	if not group then
+		return
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "HunterMeshes"
+	for id in group.chunks do
+		local part = MeshData.part(group, id)
+		if part then
+			part.Transparency = 1
+			part:AddTag(Config.OpeningMeshTag)
+			part.Parent = folder
+		end
+	end
+	folder.Parent = ReplicatedStorage
+end
+
 -- The opening vote has no live tanks to clone. Share static display copies of
 -- the three player vehicles, using the same prepared assets as their first spawn.
 local function prepareGarage()
@@ -307,12 +329,7 @@ do
 	-- Reserved Solo rooms return to Team Battle by teleport. Only a room
 	-- that can host a team round needs the Support bots' Hunter meshes.
 	if not soloMap then
-		table.insert(jobs, {
-			"hunters",
-			function()
-				TankVisuals.prepare("Humvee")
-			end,
-		})
+		table.insert(jobs, { "hunters", prepareHunters })
 	end
 	local finished = 0
 	local pending = {}

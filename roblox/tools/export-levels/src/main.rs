@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 mod bake;
 mod encode;
+mod footings;
 mod game_data;
 mod gltf;
 mod grade;

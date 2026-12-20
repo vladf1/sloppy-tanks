@@ -413,6 +413,9 @@ pub fn covers(output: &encode::Output) {
         group.models = out;
         group.write(output, &format!("Cover_{id}"));
         if !houses.is_empty() {
+            if id == "Village" {
+                crate::footings::write(output, &houses, &bodies);
+            }
             bodies.models = "{}".into();
             bodies.write(output, &format!("Bodies_{id}"));
         }

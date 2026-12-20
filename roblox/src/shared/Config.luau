@@ -19,6 +19,7 @@ Config.StarterPoints = 100
 -- A lone Team launch waits for the same client recovery window on both ends.
 Config.OpeningSeconds = 60
 Config.TextureFetchSeconds = 12
+Config.OpeningMeshTag = "OpeningMesh"
 
 local function hex(value: number): Color3
 	return Color3.fromHex(string.format("%06x", value))

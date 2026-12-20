@@ -39,7 +39,19 @@ return function(test, shared, root)
 					}
 				end,
 			},
-			MeshData = { meshesFolder = noop },
+			MeshData = {
+				meshesFolder = noop,
+				part = function(_, id)
+					assert(prepared.Humvee, "requested a Hunter before it was ready")
+					return {
+						AddTag = function(self, tag)
+							assert(tag == "OpeningMesh" and self.Transparency == 1)
+							assert(not prepared[id], "duplicate support mesh")
+							prepared[id] = true
+						end,
+					}
+				end,
+			},
 			TankVisuals = {
 				prepare = function(id)
 					prepared[id] = true
@@ -48,6 +60,10 @@ return function(test, shared, root)
 				dress = noop,
 			},
 			TankModel = {
+				meshes = function(id)
+					assert(id == "Humvee")
+					return { chunks = { {}, {}, {} } }
+				end,
 				build = function(id, team)
 					previews[id .. team] = frame
 					return { SetAttribute = noop, GetChildren = empty, GetDescendants = empty }
@@ -218,6 +234,9 @@ return function(test, shared, root)
 		local team = boot(nil)
 		local solo = boot("Harbor")
 		assert(team.Humvee and not solo.Humvee)
+		for id = 1, 3 do
+			assert(team[id] and not solo[id], "missing or unwanted Hunter warmup")
+		end
 	end)
 
 	test("the default Bruiser previews ship first and both teams get every chassis", function()
