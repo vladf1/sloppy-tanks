@@ -118,11 +118,11 @@ return function(test: (string, () -> ()) -> (), root: string)
 			assert(draw("Village", false) == 210)
 		end
 	)
-	test("only consecutive rounds on the same map keep their shared scenery", function()
+	r.implementMethod("ReplicatedStorage", "WaitForChild", function(self, name)
+		return self:FindFirstChild(name)
+	end)
+	local function scenery(scheduler, prepare)
 		local storage = r.Instance.new("ReplicatedStorage")
-		r.implementMethod("ReplicatedStorage", "WaitForChild", function(self, name)
-			return self:FindFirstChild(name)
-		end)
 		local function child(name, parent)
 			local folder = r.Instance.new("Folder")
 			folder.Name = name
@@ -136,14 +136,16 @@ return function(test: (string, () -> ()) -> (), root: string)
 			Scenery_Village = trees,
 			Scenery_Neighborhood = trees,
 			Scenery_Harbor = { models = {} },
-			Config = { M = 3 },
+			Cover_Harbor = {},
+			Config = { M = 3, OpeningSeconds = 60 },
 			ImageAssets = {},
 			MeshData = {
 				meshesFolder = function()
 					return shared
 				end,
-				ready = function()
-					return true
+				prepare = prepare,
+				ready = function(group)
+					return not prepare or group.ready
 				end,
 				part = function()
 					return r.Instance.new("MeshPart"), r.Vector3.zero
@@ -158,6 +160,7 @@ return function(test: (string, () -> ()) -> (), root: string)
 		end
 		local visuals = luau.load(fs.readFile(root .. "/src/server/MapVisuals.luau"), {
 			environment = {
+				task = scheduler,
 				game = {
 					GetService = function()
 						return storage
@@ -189,6 +192,10 @@ return function(test: (string, () -> ()) -> (), root: string)
 			end
 			return source, version
 		end
+		return visuals, build
+	end
+	test("only consecutive rounds on the same map keep their shared scenery", function()
+		local _, build = scenery(nil, nil)
 		local village, first = build("Village")
 		assert(village and build("Village") == village, "replay recreated the trees")
 		local suburb, second = build("Neighborhood")
@@ -199,5 +206,97 @@ return function(test: (string, () -> ()) -> (), root: string)
 		assert(not build("Harbor"), "treeless map kept old trees")
 		local back, fourth = build("Village")
 		assert(back and fourth > third, "map change reused an old version")
+	end)
+	local function replay(interrupt: string?)
+		-- Hold both downloads. The first arena can disappear while the second
+		-- one still needs its actual scenery and the treeless version marker.
+		local workers, callbacks = {}, {}
+		local timer
+		local function resume(thread, ...)
+			local ok, reason = coroutine.resume(thread, ...)
+			assert(ok, tostring(reason))
+		end
+		local function finish(thread, failure)
+			resume(thread, failure)
+			while #callbacks > 0 do
+				table.remove(callbacks, 1)()
+			end
+		end
+		local function spawn(fn, ...)
+			resume(if type(fn) == "thread" then fn else coroutine.create(fn), ...)
+		end
+		local visuals, build = scenery({
+			spawn = spawn,
+			defer = function(fn, ...)
+				local args = table.pack(...)
+				table.insert(callbacks, function()
+					spawn(fn, table.unpack(args, 1, args.n))
+				end)
+			end,
+			delay = function(seconds, fn)
+				assert(seconds > 0 and seconds <= 60)
+				timer = coroutine.create(fn)
+				return timer
+			end,
+			cancel = coroutine.close,
+		}, function(group)
+			table.insert(workers, coroutine.running())
+			local failure = coroutine.yield()
+			assert(not failure, failure)
+			group.ready = true
+		end)
+		local results = {}
+		local function start(id)
+			local thread = coroutine.create(function()
+				local ok, reason = pcall(visuals.prepare, "Harbor")
+				if ok then
+					local _, version = build("Harbor")
+					results[id] = version
+				else
+					results[id] = tostring(reason)
+				end
+			end)
+			resume(thread)
+			return thread
+		end
+		local first = start(1)
+		start(2)
+		assert(#workers == 2 and not next(results), "replacement skipped the active build")
+		if interrupt then
+			if interrupt == "timeout" then
+				finish(timer)
+			else
+				finish(workers[1], "download failed")
+			end
+			assert(type(results[1]) == "string" and results[1] == results[2])
+			assert(
+				results[1]:find(if interrupt == "timeout" then "Timed out" else "download failed")
+			)
+			start(3)
+			assert(#workers == 4, "failed map could not be retried")
+			finish(workers[2])
+			if interrupt == "timeout" then
+				finish(workers[1])
+			end
+			assert(not results[3], "late completion released the retry")
+			finish(workers[3])
+			finish(workers[4])
+			assert(results[3] == 0)
+			return
+		end
+		coroutine.close(first)
+		finish(workers[1])
+		assert(not next(results), "one group is not enough to dress the arena")
+		finish(workers[2])
+		assert(not results[1] and results[2] == 0)
+		start(3)
+		assert(results[3] == 0 and #workers == 2, "warm replay restarted the downloads")
+	end
+	test("an empty room rebuilding Harbor joins the in-flight scenery and cover", function()
+		replay(nil)
+	end)
+	test("failed or silent map downloads release all waiting arenas and allow retries", function()
+		replay("failure")
+		replay("timeout")
 	end)
 end

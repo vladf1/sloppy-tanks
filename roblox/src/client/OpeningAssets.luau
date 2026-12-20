@@ -395,6 +395,7 @@ local function prepare(run: Launch)
 		local retriedSpawn, retryingSpawn = false, false
 		local nextSpawnCheck = 0
 		local meshLimit = DRAW_FETCH_LIMIT
+		local textureLimit = TEXTURE_FETCH_LIMIT
 		-- A throttled cold join resumed at 54 s, then the armor and field
 		-- finished at 61–63 s. Give real new downloads their draw window
 		-- across the cutoff, never extending a silent or duplicate retry.
@@ -423,14 +424,14 @@ local function prepare(run: Launch)
 					end
 					nextSpawnCheck = now + REPLICATION_RETRY
 				end
-				local meshLoading, textureLoading = not spawnTracked, false
+				local meshLoading, activeTextures = not spawnTracked, 0
 				local retry: { MeshPart }? = nil
 				for id, kind in run.requested do
 					local status = ContentProvider:GetAssetFetchStatus(id)
 					local loading = status == Enum.AssetFetchStatus.Loading
 					if kind == "texture" then
 						if loading then
-							textureLoading = true
+							activeTextures += 1
 						end
 					elseif loading then
 						meshLoading = true
@@ -462,6 +463,14 @@ local function prepare(run: Launch)
 					end)
 				end
 				meshLoading = meshLoading or retryingSpawn
+				-- A single hung texture keeps its usual cutoff. On a throttled
+				-- join all four ground tiles and the armor were still loading
+				-- together after 12 s. Allow one more window for that backlog
+				-- within the same overall opening and live-join deadlines.
+				if elapsed >= TEXTURE_FETCH_LIMIT and activeTextures > 1 then
+					textureLimit = 2 * TEXTURE_FETCH_LIMIT
+				end
+				local textureLoading = activeTextures > 0
 				if textureLoading then
 					sawTextureFetch = true
 					steadySince = nil
@@ -477,7 +486,7 @@ local function prepare(run: Launch)
 				if waiting and elapsed >= DRAW_FETCH_LIMIT then
 					run.finishingTextures = true
 				end
-				if elapsed >= (if waiting then TEXTURE_FETCH_LIMIT else meshLimit) then
+				if elapsed >= (if waiting then textureLimit else meshLimit) then
 					if meshLoading or textureLoading then
 						warn("OpeningAssets: renderer still fetching at handoff")
 					end

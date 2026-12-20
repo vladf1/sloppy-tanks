@@ -6,7 +6,16 @@ local luau = require("@lune/luau")
 local Clock = require("../src/first/LoadingClock")
 
 return function(test, root)
-	local function launch(network, replay, treeReady, live, armorReady, houseReady, failure)
+	local function launch(
+		network,
+		replay,
+		treeReady,
+		live,
+		armorReady,
+		houseReady,
+		failure,
+		soilReady
+	)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
 		local previewSignalled = false
@@ -148,6 +157,9 @@ return function(test, root)
 			end,
 			GetAssetFetchStatus = function(_, id)
 				-- A texture can finish, then resume while another part is loading.
+				if id == "soil" and soilReady and frame < soilReady then
+					return "loading"
+				end
 				if id == "armor" and frame ~= 10 and frame < armorReady then
 					return "loading"
 				end
@@ -352,7 +364,7 @@ return function(test, root)
 				return false
 			end)
 		end)
-		for i = 1, 126 do
+		for i = 1, 251 do
 			frame = i
 			if i == 21 and retrySpawn and coroutine.status(retrySpawn) == "suspended" then
 				assert(coroutine.resume(retrySpawn))
@@ -413,6 +425,7 @@ return function(test, root)
 			and network ~= "trickle"
 			and (not treeReady or treeReady <= frame)
 			and (not armorReady or armorReady <= frame)
+			and (not soilReady or soilReady <= frame)
 			and (not houseReady or houseReady <= frame)
 		then
 			checkPuff()
@@ -515,6 +528,16 @@ return function(test, root)
 		local frame = launch(nil, false, nil, nil, 95)
 		assert(frame == 96, "armor still loading at " .. frame)
 		assert(launch(nil, false, nil, nil, 140) == 125, "renderer retry must remain bounded")
+	end)
+	test("a cold backlog protects both ground and armor through the renderer retry", function()
+		local frame = launch(nil, false, nil, nil, 175, nil, nil, 170)
+		assert(frame == 176, "deployed into an unfinished field at " .. frame)
+		local bounded = launch(nil, false, nil, nil, 500, nil, nil, 500)
+		assert(bounded == 245, "a renderer backlog must still have a fixed limit")
+		assert(
+			launch(nil, false, nil, nil, 180, nil, nil, 8) == 125,
+			"ordinary delay gained extra time"
+		)
 	end)
 	test("Solo waits for the rebuilt field even after a previous download timed out", function()
 		launch(nil, true)

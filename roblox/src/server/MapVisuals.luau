@@ -18,7 +18,9 @@ local M = Config.M
 
 local MapVisuals = {}
 
-local preparing: { [string]: boolean } = {}
+-- A completed map stays warm. During preparation every arena requesting
+-- that map waits on the same two downloads, even if the first arena is gone.
+local preparing: { [string]: { thread } | true } = {}
 
 local function group(kind: string, mapId: string): MeshData.Group?
 	local meshes = MeshData.meshesFolder()
@@ -26,40 +28,67 @@ local function group(kind: string, mapId: string): MeshData.Group?
 	return if module then require(module :: ModuleScript) :: any else nil
 end
 
--- Builds `mapId`'s scenery and cover meshes; yields. Calls made while another
--- preparation of the same map runs return at once.
-function MapVisuals.prepare(mapId: string)
-	if preparing[mapId] then
-		return
-	end
-	preparing[mapId] = true
+local function prepareGroups(mapId: string, waiters: { thread })
 	local started = os.clock()
-	-- Both groups at once: each waits mostly on its model's download, so the map is
-	-- ready when the slower one is rather than after the two in turn.
-	local waiter = coroutine.running()
-	local groups = {}
-	for _, kind in { "Scenery", "Cover" } do
-		local meshes = group(kind, mapId)
-		if meshes then
-			table.insert(groups, meshes)
+	local function finish(failure: string?)
+		if preparing[mapId] ~= waiters then
+			return
 		end
+		preparing[mapId] = if failure then nil else true
+		if not failure then
+			print(string.format("MapVisuals: %s ready in %.1f s", mapId, os.clock() - started))
+		end
+		for _, waiter in waiters do
+			if coroutine.status(waiter) == "suspended" then
+				task.spawn(waiter, failure)
+			end
+		end
+		-- A timed-out download can still hold this table.
+		table.clear(waiters)
 	end
-	local pending = #groups
-	for _, meshes in groups do
+	local timeout = task.delay(Config.OpeningSeconds, function()
+		finish(`Timed out preparing {mapId}`)
+	end)
+	local kinds = { "Scenery", "Cover" }
+	local pending = #kinds
+	for _, kind in kinds do
 		task.spawn(function()
-			MeshData.prepare(meshes)
+			local ok, reason = xpcall(function()
+				local meshes = group(kind, mapId)
+				if meshes then
+					MeshData.prepare(meshes)
+				end
+			end, debug.traceback)
+			-- A delayed download must not complete a later retry.
+			if preparing[mapId] ~= waiters or pending == 0 then
+				return
+			end
 			pending -= 1
-			if pending == 0 then
-				-- Deferred: it runs once this thread has yielded below, even when the
-				-- last group finished without yielding.
-				task.defer(waiter)
+			if not ok or pending == 0 then
+				pending = 0
+				task.cancel(timeout)
+				-- Even a cached group can finish before the first caller yields.
+				task.defer(finish, if ok then nil else tostring(reason))
 			end
 		end)
 	end
-	if #groups > 0 then
-		coroutine.yield()
+end
+
+function MapVisuals.prepare(mapId: string)
+	local active = preparing[mapId]
+	if active == true then
+		return
+	elseif active then
+		table.insert(active, coroutine.running())
+	else
+		local waiters = { coroutine.running() }
+		preparing[mapId] = waiters
+		prepareGroups(mapId, waiters)
 	end
-	print(string.format("MapVisuals: %s ready in %.1f s", mapId, os.clock() - started))
+	local failure = coroutine.yield()
+	if failure then
+		error(failure, 0)
+	end
 end
 
 function MapVisuals.ready(mapId: string): boolean
