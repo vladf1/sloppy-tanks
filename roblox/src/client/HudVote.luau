@@ -140,10 +140,11 @@ function HudVote.send(
 	map: string?,
 	view: string?,
 	ready: boolean?,
-	vehicle: string?
+	vehicle: string?,
+	fromHangar: boolean?
 ): boolean
 	-- A pointer can be released after the deadline but before the next HUD tick.
-	if Vote.expired(ballot, workspace:GetServerTimeNow()) then
+	if preparing or Vote.expired(ballot, workspace:GetServerTimeNow()) then
 		return false
 	end
 	if
@@ -153,13 +154,17 @@ function HudVote.send(
 		and map == ballot.suggested
 		and not OpeningAssets.ready()
 	then
-		if preparing then
-			return false
-		end
 		preparing = true
 		local match = game.ReplicatedStorage:FindFirstChild("Match")
 		local lastRaw, latest
+		local returned = false
+		local function backToHangar()
+			returned = true
+		end
 		local function cancelled(): boolean
+			if returned then
+				return true
+			end
 			local raw = match and match:GetAttribute("Ballot")
 			if not raw then
 				latest = nil
@@ -171,10 +176,16 @@ function HudVote.send(
 			end
 			return latest.id ~= ballot.id or latest.deadline ~= nil
 		end
-		local screen = LoadingView.show("PreparingField")
+		-- Only Quick Play still has a hangar to return to. Cancelling this
+		-- wait leaves the asset worker and the player's draft untouched.
+		local screen =
+			LoadingView.show("PreparingField", nil, if fromHangar then backToHangar else nil)
 		local proceed = OpeningAssets.waitForField(screen, cancelled)
 		preparing = false
 		screen.close()
+		if returned then
+			return false
+		end
 		if not proceed then
 			-- Another voter joined during launch. Preserve the choice but
 			-- never ask to start the field ahead of the countdown.
@@ -489,12 +500,13 @@ function HudVote.build(
 	end
 	local details
 	local function submit(ready: boolean)
-		actions.onTeam(draft.teamTank)
 		-- Hand off only edited fields when a second player opens the vote.
 		-- Choosing a tank alone must not vote for Classic or the suggested map.
 		local map = if ready or draft.map ~= ballot.suggested then draft.map else nil
 		local view = if ready or draft.camera ~= "Classic" then draft.camera else nil
-		HudVote.send(ballot, map, view, ready, draft.teamTank)
+		if HudVote.send(ballot, map, view, ready, draft.teamTank, true) then
+			actions.onTeam(draft.teamTank)
+		end
 	end
 	local root = HudStart.build(parent, tall, ballot.maps, draft, team, actions, function()
 		submit(true)

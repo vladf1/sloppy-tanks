@@ -8,9 +8,9 @@
 if not game:GetService("RunService"):IsStudio() then
 	return
 end
--- A real cold launch can exceed ten seconds. Outlast the sixty-second
+-- A real cold launch can exceed ten seconds. Outlast the 72-second
 -- recovery window so a slow sample still reports its actual result.
-local TIMEOUT_MS = 75000
+local TIMEOUT_MS = 85000
 local start = os.clock()
 local player = game.Players.LocalPlayer
 local storage = game.ReplicatedStorage
@@ -22,6 +22,7 @@ local provider = game:GetService("ContentProvider")
 local function firstDraw(tank)
 	local peak, fewest = 0, math.huge
 	local pendingMeshes, pendingTextures = {}, {}
+	local other = {}
 	local ground = {}
 	local images = require(storage.Shared.ImageAssets)
 	for i = 0, 3 do
@@ -31,9 +32,20 @@ local function firstDraw(tank)
 		end
 	end
 	local function check(uri, seen)
-		if uri and provider:GetAssetFetchStatus(uri) == Enum.AssetFetchStatus.Loading then
+		if not uri then
+			return false
+		end
+		local status = provider:GetAssetFetchStatus(uri)
+		if status == Enum.AssetFetchStatus.Loading then
 			seen[uri] = true
 			return true
+		elseif status ~= Enum.AssetFetchStatus.Success then
+			-- None can also mean the renderer kept a warm asset in memory.
+			-- Keep it distinct from an explicit failure or timeout.
+			other[status.Name] = other[status.Name] or {}
+			other[status.Name][uri] = if seen == pendingMeshes
+				then "tank mesh"
+				else "tank or ground texture"
 		end
 		return false
 	end
@@ -61,6 +73,11 @@ local function firstDraw(tank)
 	do
 		for uri in batch[2] do
 			print("DrawPending", batch[1], uri)
+		end
+	end
+	for status, entries in other do
+		for uri, kind in entries do
+			print("FirstDraw status", status, kind, uri)
 		end
 	end
 	print(string.format("FirstDraw fewest=%d peakLoading=%d", fewest, peak))

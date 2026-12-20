@@ -6,7 +6,7 @@ local luau = require("@lune/luau")
 local Clock = require("../src/first/LoadingClock")
 
 return function(test, root)
-	local function launch(network, replay, treeReady, live, armorReady, houseReady)
+	local function launch(network, replay, treeReady, live, armorReady, houseReady, failure)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
 		local previewSignalled = false
@@ -68,13 +68,24 @@ return function(test, root)
 		end
 		local pieces = { part("hull", if armorReady then "armor" else nil) }
 		local heavy = container("Heavy1", pieces, { PreviewDescendants = 2 })
+		local liveries = { part("flag", "paint") }
+		if failure then
+			for i = 1, 100 do
+				table.insert(liveries, part("trim" .. i, "paint"))
+			end
+		end
 		local store = {
 			Shared = {
-				Config = { VehicleOrder = { "Scout", "Balanced", "Heavy" }, Teams = { 1, 2 } },
+				Config = {
+					OpeningSeconds = 60,
+					TextureFetchSeconds = 12,
+					VehicleOrder = { "Scout", "Balanced", "Heavy" },
+					Teams = { 1, 2 },
+				},
 				ImageAssets = { effects_puff = { id = 123 } },
 			},
 			GarageTanks = container("GarageTanks", { heavy }, {}),
-			BotLiveries = container("BotLiveries", { part("flag") }, { Pieces = 1 }),
+			BotLiveries = container("BotLiveries", liveries, { Pieces = #liveries }),
 			SceneryClones = container("SceneryClones", { part("tree", "leaves") }, {}),
 			GetAttribute = function(_, key)
 				return key == "WorldReady"
@@ -91,7 +102,7 @@ return function(test, root)
 		else
 			store.Match = match
 		end
-		local download
+		local download, retrySpawn
 		local provider = {
 			PreloadAsync = function(_, parts, callback)
 				if puff and parts[1] == puff then
@@ -99,6 +110,12 @@ return function(test, root)
 					puffDownload = coroutine.running()
 					coroutine.yield()
 					error("mock atlas fetch failure")
+				end
+				if parts[1].MeshContent.Uri == "roof" then
+					assert(#parts == 1 and not retrySpawn, "only retry a failed spawn mesh once")
+					retrySpawn = coroutine.running()
+					coroutine.yield()
+					return
 				end
 				for _, p in parts do
 					local name = p.MeshContent.Uri
@@ -117,6 +134,13 @@ return function(test, root)
 					elseif name == "flag" and retries == 0 then
 						retries += 1
 						callback(name, "failed")
+						if failure == "texture" then
+							callback("paint", "failed")
+						elseif failure == "unknown" then
+							callback("alternateURL", "failed")
+						elseif failure == "throw" then
+							error("interrupted batch")
+						end
 					else
 						callback(name, "ok")
 					end
@@ -126,6 +150,9 @@ return function(test, root)
 				-- A texture can finish, then resume while another part is loading.
 				if id == "armor" and frame ~= 10 and frame < armorReady then
 					return "loading"
+				end
+				if id == "roof" and failure then
+					return failure
 				end
 				if id == "wallpiece" and frame < houseReady then
 					return "loading"
@@ -229,7 +256,14 @@ return function(test, root)
 				require = function(m)
 					return m
 				end,
-				Enum = { AssetFetchStatus = { Success = "ok", Loading = "loading" } },
+				Enum = {
+					AssetFetchStatus = {
+						Success = "ok",
+						Loading = "loading",
+						Failure = "failed",
+						TimedOut = "timedout",
+					},
+				},
 				os = {
 					clock = now,
 				},
@@ -320,6 +354,9 @@ return function(test, root)
 		end)
 		for i = 1, 126 do
 			frame = i
+			if i == 21 and retrySpawn and coroutine.status(retrySpawn) == "suspended" then
+				assert(coroutine.resume(retrySpawn))
+			end
 			if houseReady and i == 11 then
 				arena.replicate()
 			end
@@ -358,6 +395,17 @@ return function(test, root)
 			assert(wallChecks == 1, "a finished mesh should never be polled again")
 		end
 		assert(fetches.flag == 2)
+		if failure and not houseReady then
+			local calls = 0
+			for i = 1, 100 do
+				calls += fetches["trim" .. i]
+			end
+			-- A throw interrupts the first pass before the 100 remaining pieces.
+			assert(
+				calls == (if failure == "unknown" then 200 else 100),
+				"wrong retry set: " .. calls
+			)
+		end
 		assert(assets.previewReady(heavy) and fetches.hull == 1 and fetches.turret == 1)
 		assert(previewSignalled, "missing preview notification")
 		if
@@ -420,6 +468,17 @@ return function(test, root)
 		return frame, stalled
 	end
 
+	test("retry just the failed mesh and shared texture unless the batch is ambiguous", function()
+		for _, reason in { "mesh", "texture", "unknown", "throw" } do
+			launch(nil, false, nil, nil, nil, nil, reason)
+		end
+	end)
+	test("only explicit spawn mesh failures get a bounded retry before handoff", function()
+		for _, status in { "failed", "timedout" } do
+			assert(launch(nil, false, nil, nil, nil, 16, status) == 21, "unrecovered " .. status)
+		end
+		assert(launch(nil, false, nil, nil, nil, 16, "none") == 16)
+	end)
 	test("wait for late spawn houses and their first hit meshes only on a fresh field", function()
 		assert(launch(nil, false, nil, nil, nil, 18) == 18)
 		assert(

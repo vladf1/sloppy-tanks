@@ -14,6 +14,7 @@ end
 local loading = require(first.LoadingView)
 local view = loading.show("BackgroundCheck")
 local overlay = gui.BackgroundCheck
+assert(not overlay:FindFirstChild("BackToHangar", true), "initial join offered Back")
 view.showMenu(true)
 assert(not overlay.Enabled, "loading view blocked early menu")
 local card = overlay.Backdrop.Content.Progress
@@ -51,6 +52,7 @@ view.close()
 clock = require(game.ReplicatedFirst.SloppyTanks.LoadingClock).new(os.clock())
 view = loading.show("TransferCheck", function() end)
 card = gui.TransferCheck.Backdrop.Content.Progress
+assert(not gui.TransferCheck:FindFirstChild("BackToHangar", true), "transfer offered Back")
 stall()
 assert(not card.Rejoin.Visible, "a second teleport can race the active one")
 view.advance(0.5)
@@ -68,6 +70,42 @@ view.advance(0.9)
 assert(not card.Reason.Visible and card.Track.Visible, "late field completion hidden")
 stall(21)
 assert(card.RecoveryTitle.Text == "LOADING ERROR", "server silence treated as warmup")
+view.close()
+clock = require(game.ReplicatedFirst.SloppyTanks.LoadingClock).new(os.clock())
+view = loading.show("QuickPlayCheck", nil, function()
+	error("unexpected automatic return to hangar")
+end)
+local sky = gui.QuickPlayCheck.Backdrop
+local back = sky.BackToHangar
+card = sky.Content.Progress
+view.say("Preparing the battlefield", "BUILDING ARENA", true)
+view.advance(0.5)
+task.wait()
+local function firstButton(point)
+	for _, hit in gui:GetGuiObjectsAtPosition(point.X, point.Y) do
+		if hit:IsA("GuiButton") and hit.Active then
+			return hit
+		end
+	end
+end
+assert(firstButton(back.AbsolutePosition + back.AbsoluteSize / 2) == back, "Back covered")
+assert(firstButton(sky.AbsolutePosition + sky.AbsoluteSize / 2) == sky.Blocker, "tap through")
+stall(21)
+for _, size in { Vector2.new(320, 568), Vector2.new(568, 320), Vector2.new(844, 390) } do
+	sky.Size = UDim2.fromOffset(size.X, size.Y)
+	task.wait()
+	task.wait()
+	local offset = back.AbsolutePosition - sky.AbsolutePosition
+	assert(back.Visible and back.TextFits and back.AbsoluteSize.Y >= 44, `Back too small at {size}`)
+	assert(offset.X >= 0 and offset.X + back.AbsoluteSize.X <= size.X)
+	assert(offset.Y + back.AbsoluteSize.Y <= size.Y - 20, `Back too low at {size}`)
+	assert(back.AbsolutePosition.Y >= card.AbsolutePosition.Y + card.AbsoluteSize.Y + 10)
+	assert(card.Rejoin.Visible and card.Rejoin.AbsoluteSize.Y >= 43.5, "small retry")
+end
+view.advance(0.6)
+assert(back.Visible and not card.Rejoin.Visible)
+view.fail("Couldn’t join the match.")
+assert(not back.Visible and card.Rejoin.Visible, "Back offered after failure")
 view.close()
 first:Destroy()
 local boot = game.ReplicatedFirst.SloppyTanks:Clone()

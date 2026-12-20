@@ -16,6 +16,10 @@ Config.M = M
 -- Roblox career points for introductory pickup hints and Team Battle bot help.
 Config.StarterPoints = 100
 
+-- A lone Team launch waits for the same client recovery window on both ends.
+Config.OpeningSeconds = 60
+Config.TextureFetchSeconds = 12
+
 local function hex(value: number): Color3
 	return Color3.fromHex(string.format("%06x", value))
 end

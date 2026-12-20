@@ -9,7 +9,7 @@ local ImageAssets = require(storage.Shared.ImageAssets)
 local SceneryClones = require(script.Parent.SceneryClones)
 
 local OpeningAssets = {}
-local OPENING_LIMIT = 60
+local OPENING_LIMIT = Config.OpeningSeconds
 local LIVE_JOIN_LIMIT = 8
 local REPLICATION_RETRY = 0.1
 local DRAW_FETCH_LIMIT = 2
@@ -19,7 +19,7 @@ local TEXTURE_QUIET_SECONDS = 0.08
 -- The ground and armor stayed blurry for up to 10 s after a cold mesh
 -- batch in Studio. Keep this below the recovery clock. Joining an ongoing
 -- match still shares the shorter LIVE_JOIN_LIMIT with the entire launch.
-local TEXTURE_FETCH_LIMIT = 12
+local TEXTURE_FETCH_LIMIT = Config.TextureFetchSeconds
 local PRELOAD_ATTEMPTS = 2
 local previews: { [Instance]: boolean } = {}
 local missingPreviews = #Config.VehicleOrder * #Config.Teams
@@ -69,7 +69,7 @@ local function newLaunch(arena: Instance?)
 		queued = 0,
 		pending = 0,
 		-- A map change can replace a launch while its vehicles are warming.
-		requested = table.clone(stagedAssets),
+		requested = table.clone(stagedAssets) :: { [string]: "mesh" | "texture" | MeshPart },
 		failed = 0,
 		downloaded = {} :: { [string]: boolean },
 		downloads = 0,
@@ -117,6 +117,26 @@ local function visibleParts(
 	return parts, visible
 end
 
+-- Roblox can throttle just one URL in a large batch. Retry one real
+-- carrier per failed URI, including shared textures. If a callback names
+-- an unrecognizable URL, retain the full retry rather than skip an asset.
+local function retryParts(parts: { MeshPart }, failed: { [string]: boolean }): { MeshPart }
+	local retry = {}
+	for _, part in parts do
+		local mesh, texture = part.MeshContent.Uri, part.TextureContent.Uri
+		if (mesh and failed[mesh]) or (texture and failed[texture]) then
+			table.insert(retry, part)
+			if mesh then
+				failed[mesh] = nil
+			end
+			if texture then
+				failed[texture] = nil
+			end
+		end
+	end
+	return if next(failed) then parts else retry
+end
+
 local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 	if #parts > 0 then
 		run.justStaged = true
@@ -125,12 +145,15 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 	run.pending += 1
 	task.spawn(function()
 		local ok = false
-		for _ = 1, PRELOAD_ATTEMPTS do
-			local errors = 0
+		local batch = parts
+		for attempt = 1, PRELOAD_ATTEMPTS do
+			local failed: { [string]: boolean }? = nil
 			local fetched = pcall(function()
-				ContentProvider:PreloadAsync(parts, function(id, status)
+				ContentProvider:PreloadAsync(batch, function(id, status)
 					if status ~= Enum.AssetFetchStatus.Success then
-						errors += 1
+						local failures = failed or {}
+						failures[id] = true
+						failed = failures
 					elseif run.active and not run.downloaded[id] then
 						run.downloaded[id] = true
 						run.downloads += 1
@@ -138,9 +161,12 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 					end
 				end)
 			end)
-			if not run.active or (fetched and errors == 0) then
+			if not run.active or (fetched and not failed) then
 				ok = true
 				break
+			end
+			if fetched and failed and attempt < PRELOAD_ATTEMPTS then
+				batch = retryParts(batch, failed)
 			end
 		end
 		if not ok then
@@ -240,8 +266,8 @@ function OpeningAssets.ready(): boolean
 end
 
 -- Invisible fragments already start their own fetches. Track only the
--- spawn houses and only after the count has replicated. Never preload
--- hidden meshes as images or include the whole map's distant rubble.
+-- spawn houses and only after the count has replicated. Keep a real
+-- carrier per URI for a failed fetch, without preloading distant rubble.
 local function trackSpawnPieces(run: Launch): boolean
 	local arena = run.arena
 	local expected = arena and arena:GetAttribute("SpawnPieces")
@@ -268,7 +294,7 @@ local function trackSpawnPieces(run: Launch): boolean
 					count += 1
 					local id = part.MeshContent.Uri
 					if id then
-						run.requested[id] = "mesh"
+						run.requested[id] = part
 					end
 				end
 			end
@@ -366,6 +392,7 @@ local function prepare(run: Launch)
 		local steadySince: number? = nil
 		local sawTextureFetch = false
 		local spawnTracked = false
+		local retriedSpawn, retryingSpawn = false, false
 		local nextSpawnCheck = 0
 		local meshLimit = DRAW_FETCH_LIMIT
 		-- A throttled cold join resumed at 54 s, then the armor and field
@@ -397,9 +424,10 @@ local function prepare(run: Launch)
 					nextSpawnCheck = now + REPLICATION_RETRY
 				end
 				local meshLoading, textureLoading = not spawnTracked, false
+				local retry: { MeshPart }? = nil
 				for id, kind in run.requested do
-					local loading = ContentProvider:GetAssetFetchStatus(id)
-						== Enum.AssetFetchStatus.Loading
+					local status = ContentProvider:GetAssetFetchStatus(id)
+					local loading = status == Enum.AssetFetchStatus.Loading
 					if kind == "texture" then
 						if loading then
 							textureLoading = true
@@ -408,8 +436,32 @@ local function prepare(run: Launch)
 						meshLoading = true
 					else
 						run.requested[id] = nil
+						if
+							not retriedSpawn
+							and kind ~= "mesh"
+							and (
+								status == Enum.AssetFetchStatus.Failure
+								or status == Enum.AssetFetchStatus.TimedOut
+							)
+						then
+							local batch = retry or {}
+							table.insert(batch, kind)
+							retry = batch
+						end
 					end
 				end
+				if retry then
+					-- One best-effort retry within the original mesh deadline.
+					-- None is common on warm runs and never requests a retry.
+					retriedSpawn, retryingSpawn = true, true
+					task.spawn(function()
+						pcall(function()
+							ContentProvider:PreloadAsync(retry)
+						end)
+						retryingSpawn = false
+					end)
+				end
+				meshLoading = meshLoading or retryingSpawn
 				if textureLoading then
 					sawTextureFetch = true
 					steadySince = nil

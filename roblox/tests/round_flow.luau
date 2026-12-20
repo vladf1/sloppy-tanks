@@ -357,7 +357,10 @@ return function(test, shared, root)
 		now += 46
 		match.step(0)
 		assert(match.phase() == "loading", "client still fetching within its launch deadline")
-		now += 20
+		now += 26
+		match.step(0)
+		assert(match.phase() == "loading", "server cut off a recovering texture fetch")
+		now += 6
 		match.step(0)
 		assert(match.phase() == "playing", "lost acknowledgement stalled the server")
 		-- Four seats alternate blue/red. Both red players leave before

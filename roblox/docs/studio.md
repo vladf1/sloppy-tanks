@@ -149,6 +149,9 @@ connecting to the server. `menu` measures the active Play button and `hull`
 measures the dressed tank with the loading screen gone. `DrawPending`
 names any tank meshes or tank and Village ground textures still loading in
 the first 20 frames. One texture can explain several pending tank parts.
+`FirstDraw status` reports failures, timeouts and unconfirmed fetches separately.
+A warm mesh can have status `None`. Zero pending requests alone cannot
+confirm a successful download.
 Compare an immediate capture with a settled one to distinguish a missing
 model from texture sharpening. Studio runs the server and client together
 and cannot establish real phone or published-server timings.

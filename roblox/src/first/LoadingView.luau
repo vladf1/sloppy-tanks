@@ -39,7 +39,7 @@ local LoadingView =
 
 -- The first join is self-contained. Once the HUD is available it can supply
 -- the match artwork without making startup or recovery depend on HUD assets.
-function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
+function LoadingView.show(name: string, illustrate: ((Frame) -> ())?, backToHangar: (() -> ())?)
 	local player = Players.LocalPlayer
 	local gui = create("ScreenGui", {
 		Name = name,
@@ -99,6 +99,46 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		}),
 		Parent = shade,
 	})
+	local back: TextButton? = nil
+	local returning = false
+	if backToHangar and not illustrate then
+		-- Sink taps anywhere over the hangar, including through the transparent
+		-- artwork. The callback only requests cancellation on the next tick.
+		create("TextButton", {
+			Name = "Blocker",
+			Text = "",
+			AutoButtonColor = false,
+			Selectable = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Parent = sky,
+		})
+		local button = create("TextButton", {
+			Name = "BackToHangar",
+			Text = "BACK TO HANGAR",
+			TextSize = 19,
+			FontFace = DISPLAY,
+			TextColor3 = white,
+			BackgroundColor3 = hex(0x183a62),
+			AnchorPoint = Vector2.new(0.5, 0),
+			Size = UDim2.fromOffset(184, 50),
+			Parent = sky,
+		})
+		create("UICorner", { CornerRadius = UDim.new(0, 12), Parent = button })
+		create("UIStroke", {
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+			Color = hex(0x568ecc),
+			Parent = button,
+		})
+		button.Activated:Connect(function()
+			if button.Visible and gui.Parent then
+				returning = true
+				button.Visible = false
+				backToHangar()
+			end
+		end)
+		back = button
+	end
 	local center = panel(sky, 0, 0, 600, 350)
 	center.Name = "Content"
 	center.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -218,14 +258,24 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		center.Size = UDim2.fromOffset(600, if tall then 510 else 350)
 		card.Position = UDim2.fromOffset(0, center.Size.Y.Offset - 132)
 		art.Position = UDim2.fromOffset(0, if tall then 181 else 0)
+		-- Reserve room below the scaled card for an unscaled phone touch target.
+		local footer = if back then 80 else 0
+		center.Position = UDim2.new(0.5, 0, 0.5, -footer / 2)
 		scale.Scale = math.clamp(
 			math.min(
 				(size.X - 32) / (if tall then 600 else 842),
-				(size.Y - 28) / center.Size.Y.Offset
+				(size.Y - 28 - footer) / center.Size.Y.Offset
 			),
 			0.1,
 			1.5
 		)
+		if back then
+			back.Position =
+				UDim2.new(0.5, 0, 0.5, (center.Size.Y.Offset * scale.Scale - footer) / 2 + 16)
+			local height = math.max(70, math.ceil(44 / scale.Scale))
+			retry.Size = UDim2.fromOffset(155, height)
+			retry.Position = UDim2.fromOffset(422, (132 - height) / 2)
+		end
 		for side, box in art:GetChildren() do
 			box.Position = UDim2.fromOffset(
 				300 + (if side == 1 then -1 else 1) * (if tall then 157 else 281),
@@ -288,6 +338,9 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	end
 	local function fail(message: string)
 		failed = true
+		if back then
+			back.Visible = false
+		end
 		recovery(message, true)
 	end
 	local function resume()
@@ -312,10 +365,15 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		end
 	end)
 	retry.Activated:Connect(function()
-		if retrying or not retry.Visible then
+		if retrying or returning or not retry.Visible then
 			return
 		end
 		retrying = true
+		if back then
+			-- A delayed platform teleport cannot be cancelled, even if field
+			-- progress arrives or our local retry timer expires.
+			back.Visible = false
+		end
 		retry.Text = "JOINING…"
 		attempt += 1
 		local current = attempt
@@ -368,6 +426,9 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		elseif delay == "field" then
 			recovery("Wait for this battle or\nrejoin a public server.", true, "STILL LOADING")
 		elseif delay == "timeout" then
+			if back then
+				back.Visible = false
+			end
 			recovery("Loading took too long.\nRejoin to try again.", true)
 		elseif clock.progress == 0 and elapsed ~= previous then
 			percent.Text = if elapsed == 0 then "" else `{elapsed}s`

@@ -96,8 +96,9 @@ local ballotId = 0
 local resultsUntil = 0
 local loadingUntil = 0
 local LOAD_LIMIT = 45
--- Allow the launcher's 60-second client load limit and a round trip.
-local TEAM_LAUNCH_LIMIT = 65
+-- Include the client's last texture fetch and a round trip for readyTeam.
+local TEAM_ACK_SECONDS = 5
+local TEAM_LAUNCH_LIMIT = Config.OpeningSeconds + Config.TextureFetchSeconds + TEAM_ACK_SECONDS
 local teamLaunchUntil = 0
 local teamDifficulty = Config.BotDifficulty
 local deployed = false
