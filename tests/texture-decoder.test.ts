@@ -58,19 +58,45 @@ function page(block?: "constructor" | "postMessage") {
     "Worker",
     "fetch",
     "createImageBitmap",
-    source + "\nreturn {prefetchTexture, textureBitmap};",
+    source + "\nreturn {prefetchTexture, discardTexture, textureBitmap};",
   );
-  const { prefetchTexture, textureBitmap } = load(
+  const { prefetchTexture, discardTexture, textureBitmap } = load(
     { baseURI: "https://game.invalid/" },
     Decoder,
     fetch,
     bitmap,
   ) as {
     prefetchTexture(path: string, uses: number): void;
+    discardTexture(path: string): void;
     textureBitmap(path: string, flip: boolean, crop?: number[]): Promise<string>;
   };
-  return { prefetchTexture, textureBitmap, workers, calls, files, file, attempts: () => attempts };
+  return {
+    prefetchTexture,
+    discardTexture,
+    textureBitmap,
+    workers,
+    calls,
+    files,
+    file,
+    attempts: () => attempts,
+  };
 }
+
+test("abandoning an arena releases its unused files but keeps a shared atlas for the next", async () => {
+  const p = page("constructor");
+  p.prefetchTexture("houses", 1);
+  p.prefetchTexture("atlas", 2);
+  p.prefetchTexture("atlas", 1);
+  p.discardTexture("houses");
+  p.discardTexture("atlas");
+  p.discardTexture("atlas");
+  await p.textureBitmap("atlas", false, [0, 0, 256, 256]);
+  assert.equal(p.files.length, 2, "the remaining crop shares the first download");
+
+  p.prefetchTexture("houses", 1);
+  p.prefetchTexture("atlas", 1);
+  assert.deepEqual(p.files.slice(2), ["https://game.invalid/houses", "https://game.invalid/atlas"]);
+});
 
 // An abandoned promise must fail immediately without waiting for a test timeout.
 async function settled<T>(promise: Promise<T>) {

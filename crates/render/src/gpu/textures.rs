@@ -368,12 +368,21 @@ export function prefetchTexture(url, uses) {
   fetched.set(href, { file: file.catch(() => null), uses });
 }
 
+function takePrefetch(href) {
+  const early = fetched.get(href);
+  if (early && --early.uses <= 0) fetched.delete(href);
+  return early;
+}
+
+export function discardTexture(url) {
+  takePrefetch(new URL(url, document.baseURI).href);
+}
+
 // The bitmap of the file at `url`, or of the `crop` of it (left, top, width, height).
 export function textureBitmap(url, flip, crop) {
   // The worker's base is its blob URL, so it fetches an absolute one.
   const href = new URL(url, document.baseURI).href;
-  const early = fetched.get(href);
-  if (early && --early.uses <= 0) fetched.delete(href);
+  const early = takePrefetch(href);
   const decode = (file) => {
     const entry = decoder();
     const request = { id: nextId++, url: href, file, flip, crop };
@@ -396,6 +405,8 @@ extern "C" {
     fn texture_bitmap(url: &str, flip: bool, crop: Option<Vec<u32>>) -> js_sys::Promise;
     #[wasm_bindgen(js_name = prefetchTexture)]
     fn prefetch_texture(url: &str, uses: u32);
+    #[wasm_bindgen(js_name = discardTexture)]
+    fn discard_texture(url: &str);
     #[wasm_bindgen(js_name = uploadsImageData)]
     fn uploads_image_data() -> bool;
     #[wasm_bindgen(js_name = imageDataBitmap)]
@@ -424,13 +435,21 @@ pub struct TextureStore {
     /// Files [`Self::prefetch`] fetched that no request has taken yet.
     prefetched: Vec<&'static str>,
     /// Files first requested since the last prefetch that it did not fetch, while
-    /// counting ([`Self::take_prefetch_misses`] stops).
+    /// counting ([`Self::end_prefetch`] stops).
     unlisted: Option<Vec<&'static str>>,
     uploader: Uploader,
     asset_base: String,
     /// Bumped whenever a texture becomes ready, so materials rebuild bind groups.
     pub generation: u64,
     pub failures: Vec<String>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TextureStore {
+    fn drop(&mut self) {
+        // Joining a room drops the old renderer even partway through a build.
+        self.keep_prefetched(&[]);
+    }
 }
 
 impl TextureStore {
@@ -453,6 +472,7 @@ impl TextureStore {
     /// Fetch the files of `paths` this store has not loaded, ahead of the requests
     /// that decode them, and count the files requested from now on that it did not.
     pub fn prefetch(&mut self, paths: &[&'static str]) {
+        let interrupted = !self.prefetched.is_empty();
         // Each file to download, with how many of the paths decode from it
         // (`FILE_CROPS`).
         #[cfg(target_arch = "wasm32")]
@@ -475,14 +495,31 @@ impl TextureStore {
         for (file, uses) in downloads {
             prefetch_texture(&asset_url(&self.asset_base, file), uses);
         }
-        self.unlisted = Some(Vec::new());
+        // Register new crops before retiring old ones in case they share an atlas.
+        if interrupted {
+            self.keep_prefetched(paths);
+        }
+        self.unlisted = (!paths.is_empty()).then(Vec::new);
+    }
+
+    /// Release one reserved decode for each path the interrupted build never used.
+    fn keep_prefetched(&mut self, paths: &[&'static str]) {
+        self.prefetched.retain(|&path| {
+            let keep = paths.contains(&path);
+            #[cfg(target_arch = "wasm32")]
+            if !keep {
+                let file = file_crop(path).map_or(path, |crop| crop.of);
+                discard_texture(&asset_url(&self.asset_base, file));
+            }
+            keep
+        });
     }
 
     /// Stop counting, and report the files the last [`Self::prefetch`] fetched that
     /// nothing requested (downloaded for nothing) and those requested since that it
     /// left out (fetched late): its list has gone stale.
     pub fn end_prefetch(&mut self) {
-        let unused = std::mem::take(&mut self.prefetched);
+        let unused = &self.prefetched;
         let unlisted = self.unlisted.take().unwrap_or_default();
         if unused.is_empty() && unlisted.is_empty() {
             return;
@@ -491,6 +528,7 @@ impl TextureStore {
             "The arena's texture prefetch is stale: fetched but unused {unused:?}, used but not \
              fetched {unlisted:?} (round_texture_files)"
         );
+        self.keep_prefetched(&[]);
         #[cfg(target_arch = "wasm32")]
         web_sys::console::error_1(&message.into());
         #[cfg(not(target_arch = "wasm32"))]
