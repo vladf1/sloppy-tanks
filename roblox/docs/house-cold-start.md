@@ -1624,6 +1624,22 @@ from their respective cold runs. First control went from 3.183 to 3.317
 seconds. Both checks passed. The compact arm used 94.69 MiB more combined
 process RSS at 20 seconds. This measures disk-warm startup in Studio.
 
+### Earlier recovery during the reserved Solo damage wait
+
+The loading screen offers **Still Loading / Rejoin** after ten seconds
+without progress on registered damage assets once ordinary field art is
+ready. House replication and ordinary fields still use the regular wait.
+This gives the player a choice while the full draw gate continues to wait.
+
+Two disposable Studio trials held the last asset status after the platform
+reported success. The prompt appeared at 10.02 seconds after the last
+progress signal in both trials. In the first, releasing the status at 13
+seconds produced one deployment acknowledgement after the 2,021-part
+check. In the second, simulating Rejoin produced no acknowledgement after
+release. The candidate package comparison checked three changed scripts
+and all 17 compact pages, whose 13,926,217 uncompressed bytes matched
+revision 109 exactly.
+
 ### Reusing the temporary face rows
 
 Reusing each skin's batch rows cut the number of temporary row tables

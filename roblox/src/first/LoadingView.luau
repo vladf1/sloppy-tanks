@@ -388,13 +388,13 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?, backToHang
 			retryFailed()
 		end
 	end)
-	local function say(text: string, info: string?, fieldWait: boolean?)
+	local function say(text: string, info: string?, fieldWait: boolean?, fieldStallSeconds: number?)
 		if failed then
 			return
 		end
 		if text ~= status.Text or (info and info ~= detail.Text) then
 			resume()
-			clock.stage(os.clock(), fieldWait)
+			clock.stage(os.clock(), fieldWait, fieldStallSeconds)
 			status.Text = text
 			detail.Text = info or "MATCH TRANSFER"
 		end

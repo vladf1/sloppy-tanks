@@ -1,4 +1,5 @@
 --!nocheck
+local Clock = require("../src/first/LoadingClock")
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
@@ -111,7 +112,7 @@ return function(test, _, root)
 				failures += 1
 			end,
 		}
-		if mode == "handoff" then
+		if mode == "handoff" or mode == "stalled" or mode == "abandon" then
 			local worker
 			context.task.spawn = function(fn)
 				worker = coroutine.create(fn)
@@ -126,6 +127,66 @@ return function(test, _, root)
 			local withLaunch =
 				source:gsub("return OpeningAssets%s*$", "return OpeningAssets, launch")
 			local assets, launch = luau.load(withLaunch, { environment = context })()
+			if mode ~= "handoff" then
+				local clock = Clock.new(0)
+				clock.advance(0.95, 0)
+				local previous
+				view.say = function(_, detail, ...)
+					assert(launch.complete, "damage wait interrupted ordinary art")
+					if previous ~= detail then
+						previous = detail
+						clock.stage(now, ...)
+					end
+				end
+				storage.FindFirstChild = function()
+					return nil
+				end
+				arena.GetDescendants = function()
+					return {}
+				end
+				bodies.GetChildren = function()
+					return if now < 23 then { a } else { a, b }
+				end
+				statusB = "Loading"
+				assets.waitForField = function()
+					now = 11
+					launch.complete = true
+					return true
+				end
+				context.task.wait = function()
+					if coroutine.running() == worker then
+						coroutine.yield()
+						return
+					end
+					now += 1
+					if now == 30 then
+						statusB = "Success"
+					elseif now == 42 then
+						statusA = "Success"
+					end
+					if now == 22 then
+						assert(not clock.stalled(now), "shortened house replication")
+					elseif now == 39 then
+						assert(not clock.stalled(now), "a new success did not extend the wait")
+					elseif now == 40 then
+						assert(clock.recovery(now, true) == "field", "missing damage recovery")
+					end
+					assert(coroutine.resume(worker))
+				end
+				local ready = assets.waitForSoloField(view, function()
+					return mode == "abandon" and now >= 41
+				end, arena, "Balanced", 2)
+				assert(requests == 0 and failures == 0 and coroutine.status(worker) == "dead")
+				if mode == "abandon" then
+					assert(not ready and now == 41, "abandoned wait still deployed")
+				else
+					assert(
+						ready and now == 43 and not clock.stalled(now),
+						"missed late recovery or quiet check"
+					)
+				end
+				return
+			end
 			assets.waitForSoloDamage = function(_, _, _, _, deadline, fieldReady)
 				assert(deadline >= 72 and not fieldReady(), "damage check preceded the field")
 				coroutine.yield()
@@ -216,6 +277,15 @@ return function(test, _, root)
 	end)
 	test("reserved Solo rechecks field art during its damage handoff", function()
 		run("reenter")
+	end)
+	test(
+		"Solo offers recovery after ten silent seconds of registered assets, then resumes",
+		function()
+			run("stalled")
+		end
+	)
+	test("Solo abandons the stalled damage wait when the player rejoins", function()
+		run("abandon")
 	end)
 	test("reserved Solo acknowledges a field that recovers late", function()
 		run("handoff")

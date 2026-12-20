@@ -10,10 +10,12 @@ local LoadingClock = {}
 function LoadingClock.new(started: number)
 	local clock = { changed = started, progress = 0 }
 	local waitingForField = false
+	local stallSeconds = STALL_SECONDS
 
-	function clock.stage(now: number, fieldWait: boolean?)
+	function clock.stage(now: number, fieldWait: boolean?, fieldStallSeconds: number?)
 		clock.changed = now
 		waitingForField = fieldWait == true
+		stallSeconds = if waitingForField then fieldStallSeconds or STALL_SECONDS else STALL_SECONDS
 	end
 
 	function clock.advance(share: number, now: number): boolean
@@ -28,7 +30,7 @@ function LoadingClock.new(started: number)
 
 	function clock.stalled(now: number): boolean
 		return now - clock.changed
-			>= (if clock.progress == 0 then CONNECTION_SECONDS else STALL_SECONDS)
+			>= (if clock.progress == 0 then CONNECTION_SECONDS else stallSeconds)
 	end
 
 	function clock.recovery(now: number, transfer: boolean): ("field" | "transfer" | "timeout")?

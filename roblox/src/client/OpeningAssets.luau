@@ -786,6 +786,9 @@ function OpeningAssets.waitForField(view, cancelled: () -> boolean, arena: Insta
 	return run == launch and not cancelled()
 end
 
+-- Offer Rejoin sooner for a stuck fetch after replication and field warmup.
+-- The asset deadline and the quiet check before control stay unchanged.
+local DAMAGE_STALL_SECONDS = 10
 local DAMAGE_CHECK_BUDGET = 0.0025
 local DAMAGE_CHECK_INTERVAL = 128
 local DAMAGE_RETRY_BATCH = 24
@@ -962,7 +965,7 @@ function OpeningAssets.waitForSoloDamage(
 			local detail = if remaining == 0
 				then "CHECKING ART"
 				else `MODELS AND TEXTURES    /    {remaining} LEFT`
-			view.say("Preparing the battlefield", detail, true)
+			view.say("Preparing the battlefield", detail, true, DAMAGE_STALL_SECONDS)
 		end
 		task.wait(REPLICATION_RETRY)
 	end
@@ -987,13 +990,13 @@ function OpeningAssets.waitForSoloField(
 	local damageReady: boolean? = nil
 	local fieldReady = false
 	local ended = false
-	local damageMessage: { string }? = nil
+	local damageMessage: { status: string, detail: string, stall: number? }? = nil
 	local failure: string? = nil
 	task.spawn(function()
 		damageReady = OpeningAssets.waitForSoloDamage(
 			{
-				say = function(status: string, description: string)
-					damageMessage = { status, description }
+				say = function(status: string, detail: string, _: boolean, stall: number?)
+					damageMessage = { status = status, detail = detail, stall = stall }
 				end,
 				fail = function(message: string)
 					failure = message
@@ -1025,7 +1028,7 @@ function OpeningAssets.waitForSoloField(
 	fieldReady = true
 	while damageReady == nil and not cancelled() and os.clock() < deadline do
 		if damageMessage then
-			view.say(damageMessage[1], damageMessage[2], true)
+			view.say(damageMessage.status, damageMessage.detail, true, damageMessage.stall)
 			damageMessage = nil
 		end
 		task.wait()
