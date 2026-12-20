@@ -13,6 +13,12 @@ end
 local server = game.ServerScriptService.SloppyTanks
 if TEAM_OPENING_WAVE then
 	installTeamWave(patch, server)
+elseif SOLO_OPENING_WAVE then
+	patch(
+		server.Main,
+		"Arena.build(Match.mapId(), waitForAssets, Match.untimedOpening)",
+		"Arena.build(Match.mapId(), waitForAssets, Match.awaitingDeployment)"
+	)
 end
 patch(
 	server.HouseCollapse,
@@ -81,7 +87,7 @@ end
 
 local function prepareHouses(]==]
 )
-if TEAM_OPENING_WAVE then
+if TEAM_OPENING_WAVE or SOLO_OPENING_WAVE then
 	patch(
 		server.Arena,
 		"local near = prioritizeLanes(houses, Arena.map.scale, 3)",
@@ -134,17 +140,13 @@ local guarded = string.gsub(
 	'or arena:GetAttribute%("PackedReleasePending"%) ~= true%s+or %(arena:GetAttribute%("PackedMeshes"%) or 0%) <= 0',
 	'or arena:GetAttribute("StockOpeningWave") ~= true'
 )
-if TEAM_OPENING_WAVE then
-	guarded = string.gsub(
-		guarded,
-		'match:GetAttribute%("Phase"%) ~= "voting"',
-		'(match:GetAttribute("Phase") ~= "loading" or arena:GetAttribute("TeamLaunch") == nil)'
-	)
-	guarded = string.gsub(
-		guarded,
-		'match:GetAttribute%("Phase"%) == "voting"',
-		'match:GetAttribute("Phase") == "loading" and arena:GetAttribute("TeamLaunch") ~= nil'
-	)
+local guardedPhase = if SOLO_OPENING_WAVE
+	then '(match:GetAttribute("Phase") == "voting" or (match:GetAttribute("Phase") == "loading" and arena:GetAttribute("SoloRound") ~= nil))'
+	else '(match:GetAttribute("Phase") == "loading" and arena:GetAttribute("TeamLaunch") ~= nil)'
+if TEAM_OPENING_WAVE or SOLO_OPENING_WAVE then
+	guarded =
+		string.gsub(guarded, 'match:GetAttribute%("Phase"%) ~= "voting"', "not " .. guardedPhase)
+	guarded = string.gsub(guarded, 'match:GetAttribute%("Phase"%) == "voting"', guardedPhase)
 	guarded = string.gsub(guarded, "warmFolder.Parent = workspace", "")
 	guarded = string.gsub(
 		guarded,
@@ -155,10 +157,7 @@ warmFolder.Parent = workspace
 				local sliceStart = os.clock()
 				for _, part in raw do]==]
 	)
-	guarded = string.gsub(
-		guarded,
-		"copy.Parent = warmFolder",
-		[==[
+	guarded = string.gsub(guarded, "copy.Parent = warmFolder", [==[
 copy.Parent = warmFolder
 					local slice = os.clock() - sliceStart
 					if slice >= 0.0025 then
@@ -166,14 +165,13 @@ copy.Parent = warmFolder
 						maxSlice = math.max(maxSlice, slice)
 						task.wait()
 						if not run.active or not arena.Parent or os.clock() >= untilTime
-							or match:GetAttribute("Phase") ~= "loading" then
+							or not ]==] .. guardedPhase .. [==[ then
 							warmFolder:Destroy()
 							warn("PriorityWaveIncomplete")
 							return true
 						end
 						sliceStart = os.clock()
-					end]==]
-	)
+					end]==])
 	guarded = string.gsub(
 		guarded,
 		'print%("PriorityWaveWarmDraw", #warmFolder:GetChildren%(%)%)',
@@ -228,11 +226,7 @@ if not earlyWaveHint and run.pending <= 3 and ContentProvider.RequestQueueSize <
 	end
 end
 if run.justStaged then]==]
-if TEAM_OPENING_WAVE then
-	earlyHint = string.gsub(
-		earlyHint,
-		'match:GetAttribute%("Phase"%) == "voting"',
-		'match:GetAttribute("Phase") == "loading" and arena:GetAttribute("TeamLaunch") ~= nil'
-	)
+if TEAM_OPENING_WAVE or SOLO_OPENING_WAVE then
+	earlyHint = string.gsub(earlyHint, 'match:GetAttribute%("Phase"%) == "voting"', guardedPhase)
 end
 patch(client, "if run.justStaged then", earlyHint)

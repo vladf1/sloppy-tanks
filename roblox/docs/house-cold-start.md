@@ -901,11 +901,48 @@ Its first twelve houses cover all team spawn lanes, including house 71.
 | Sliced Auto A → B, house 71 first | 2.864 → 4.332 s | 2.517 ms | Stock exposed loading debris. The candidate's later collapse lacked an impact sample. |
 | Tracked sliced Low A → B, house 71 first | 3.881 → 2.981 s | 2.514 ms | Both pass |
 | Sliced Low B → A, house 66 at 2.5 s | 4.380 → 2.914 s | 2.513 ms | Both pass, including the candidate's lethal second strike |
+| Sliced Auto A → B, house 84 later | 4.548 → 3.131 s | 2.510 ms | Both pass |
 
 The client now also samples debris and ruins when a lethal debug strike
 replaces a house before the standing bodies replicate. First-draw and
 damage timing remain separate. These are single-client Studio results.
-Timed voting, two-client arrival and Solo still need equivalent coverage.
+Timed voting and concurrent arrivals still need coverage.
+
+#### Check packed skins through the final Team collapse
+
+The exact hybrid wave reduced the opening damage mesh references from
+2,017 to 344 in two cold Neighborhood pairs. First control went from
+4.414 to 3.519 s in Auto and 4.115 to 4.066 s in Low. First draws and the
+initial strikes passed. After the final collapse, both candidates showed the
+same four already drawn house 71 skins loading in `Arena.Cover.Ruins`.
+Reparenting the surviving skins is a possible trigger. The probe did not
+sample frequently enough to determine when those fetches resumed.
+
+One candidate also reached the release checkpoint after an immediate lethal
+hit removed house 66, so an intact-house count could no longer account for its
+three skins. The visible-fetch failures keep this package in Studio.
+
+#### Exercise the reserved Solo arrival
+
+`BENCH_SOLO_ARRIVAL=1 BENCH_STOCK_WAVE=1` supplies the normal, validated
+Neighborhood transfer plan to two disposable places. The HUD and server
+still exchange the real arrival, preparing and round-matched ready messages.
+First control requires a live owned hull, a dressed arena, no loading or
+pause screen and the correct Solo round. The clock starts in the destination
+client. Matchmaking and teleport time are outside this measurement.
+
+| Reserved Solo cold comparison | First control before → after | Collapse frame p95 before → after | Damage |
+| --- | ---: | ---: | --- |
+| Low A → B, house 71 first, 66 at 2.5 s | 6.417 → 2.749 s | 17.61 → 17.92 ms | Both pass, with a lethal second strike on B |
+| Low B → A, house 63 first, 84 later | 3.900 → 2.550 s | 17.57 → 17.48 ms | Both pass, with a lethal opening strike |
+| Auto A → B, house 63 first, 84 later | 6.699 → 4.100 s | 17.76 → 17.86 ms | Both pass, with two lethal strikes apiece |
+
+All six first draws passed. At the first hull poll the candidates had
+654–709 replicated damage mesh references, down from 2,017. The largest
+warmup CPU slice was 2.512 ms. HTTP and download measurements require
+separate evidence.
+The scripted test disables autonomous bot attacks. It keeps the candidate
+in Studio pending coverage of live bots and damage outside the opening wave.
 
 #### Observe stock arena downloads already in progress
 

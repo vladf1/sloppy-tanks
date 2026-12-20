@@ -15,6 +15,7 @@
 // BENCH_STOCK_HOUSES=1 keeps the ordinary house path in both places.
 // BENCH_STOCK_WAVE=1 compares stock Neighborhood with early lane staging.
 // BENCH_TEAM_LAUNCH=1 exercises selecting Neighborhood from the initial Village ballot.
+// BENCH_SOLO_ARRIVAL=1 simulates joining a reserved Neighborhood Solo server.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
@@ -52,8 +53,10 @@ const fieldFirst = process.env.BENCH_FIELD_FIRST === "1";
 const scoutHull = process.env.BENCH_SCOUT_HULL === "1";
 const stockWave = process.env.BENCH_STOCK_WAVE === "1";
 const teamLaunch = process.env.BENCH_TEAM_LAUNCH === "1";
+const soloArrival = process.env.BENCH_SOLO_ARRIVAL === "1";
 const packedHouses =
-  !stockWave && !teamLaunch && process.env.BENCH_STOCK_HOUSES !== "1" && (!scoutHull || hybrid);
+  !stockWave && !teamLaunch && !soloArrival && process.env.BENCH_STOCK_HOUSES !== "1" && (!scoutHull || hybrid);
+if (soloArrival && (teamLaunch || scoutHull)) throw Error("Solo arrival uses the Balanced tank and no ballot");
 if (!packedHouses && hybrid) throw Error("Stock houses cannot be compared with BENCH_HYBRID=1");
 if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
 if (fieldFirst && !paced) throw Error("Field-first releases require BENCH_PACED=1");
@@ -71,17 +74,19 @@ const [map, slotInput, baseline, candidate, order = "AB"] = process.argv.slice(2
 const fieldFirstMaps = ["Village", "Neighborhood"];
 if (fieldFirst && map !== "--check" && !fieldFirstMaps.includes(map))
   throw Error("Field-first releases compare Village and Neighborhood");
-if ((stockWave || teamLaunch) && map !== "--check" && map !== "Neighborhood")
-  throw Error("Stock staging and Team launch compare Neighborhood");
+if ((stockWave || teamLaunch || soloArrival) && map !== "--check" && map !== "Neighborhood")
+  throw Error("Stock staging and Team or Solo launches compare Neighborhood");
 const firstSlot = Number(slotInput);
 const text = (file: string) => readFileSync(file, "utf8");
 const probe = text("roblox/tests/join_timing.studio.luau");
 const editFixture = text("roblox/tests/house_cold_ab.studio.luau");
+const soloFixture = soloArrival ? text("roblox/tests/house_solo_arrival.studio.luau") : "";
 const openingTraceFixture = openingTrace ? text("roblox/tests/opening_asset_trace.studio.luau") : "";
 const fieldFirstFixture = fieldFirst || stockWave
   ? [
       `local FIELD_FIRST_CLIENT = [===[${text("roblox/tests/house_field_first.client.studio.luau")}]===]`,
       `local TEAM_OPENING_WAVE = ${teamLaunch}`,
+      `local SOLO_OPENING_WAVE = ${soloArrival}`,
       teamLaunch ? text("roblox/tests/house_team_wave.studio.luau") : "",
       text(stockWave ? "roblox/tests/house_stock_wave.studio.luau" : "roblox/tests/house_field_first.studio.luau"),
     ].join("\n")
@@ -96,6 +101,40 @@ const serverCode = text("roblox/tests/house_packed_server.studio.luau");
 function replace(s: string, needle: string, replacement: string) {
   if (s.split(needle).length !== 2) throw Error("stale probe insertion: " + needle);
   return s.replace(needle, () => replacement);
+}
+function reservedSoloProbe(source: string, level: string) {
+  const menu = source.match(/\tif\n\t\tnot menu\b[\s\S]*?\n\tend\n(?=\tif\n\t\tmatch)/)?.[0];
+  if (!menu) throw Error("missing ballot timing block");
+  let client = replace(
+    source,
+    menu,
+    `	local scripts = player.PlayerScripts:FindFirstChild("SloppyTanks")
+	if scripts and scripts:FindFirstChild("Hud") and match and not soloProbe then
+		soloProbe = true
+		${tier === "auto" ? "" : `require(storage.Shared.PerfTier).setSetting("${tier}")`}
+		${trace ? "task.spawn(trace, scripts, match)" : ""}
+	end
+	local transfer = gui:FindFirstChild("BattleLoading")
+`,
+  );
+  client = replace(client, "\nrepeat\n\tlocal match", "\nlocal soloProbe = false\nrepeat\n\tlocal match");
+  client = replace(
+    client,
+    'and not tank:GetAttribute("Wreck")',
+    `and not tank:GetAttribute("Wreck")
+				and match:GetAttribute("Solo") == true
+				and match:GetAttribute("Paused") == false
+				and (not transfer or not transfer.Enabled)
+				and not require(scripts.Hud).menuOpen()`,
+  );
+  return replace(
+    client,
+    'assert(workspace.Arena:GetAttribute("Dressed") and world, "premature spawn")',
+    `assert(workspace.Arena:GetAttribute("Dressed") and world, "premature spawn")
+				assert(match:GetAttribute("MapId") == "${level}", "wrong Solo map")
+				assert(typeof(workspace.Arena:GetAttribute("SoloRound")) == "number"
+					and workspace.Arena:GetAttribute("TeamLaunch") == nil, "expected reserved Solo launch")`,
+  );
 }
 // Derive per-house expectations separately from the server's count. A missing
 // upload or a late partial rig must be visible even when the server fell back.
@@ -176,12 +215,13 @@ function prepare(level: string) {
       'local function bench(tank)\n\tassert(typeof(workspace.Arena:GetAttribute("TeamLaunch")) == "number", "expected a Team launch to Neighborhood")\n',
     );
   }
+  if (soloArrival) client = reservedSoloProbe(client, level);
   const edit = (candidate: boolean) => {
     const packed = candidate && packedHouses;
     return `local NO_HOUSES = false
 assert(game.PlaceId==0 and game:GetService("RunService"):IsEdit())
 assert(not game.ReplicatedStorage:FindFirstChild("PackedBenchPulse"))
-workspace:SetAttribute("Level", ${teamLaunch ? "nil" : JSON.stringify(level)})
+workspace:SetAttribute("Level", ${teamLaunch || soloArrival ? "nil" : JSON.stringify(level)})
 workspace:SetAttribute("TestPackedHouses", ${packed})
 workspace:SetAttribute("TestHybridHouses", ${packed && hybrid})
 workspace:SetAttribute("TestPacedHouseAssets", ${packed && paced})
@@ -205,6 +245,8 @@ end
 add("Script",game.ServerScriptService,[==[${serverCode}]==])
 add("LocalScript",game.ReplicatedFirst,[==[${client}]==])
 ${openingTraceFixture}
+${soloFixture}
+${soloArrival ? `installSoloArrival("${level}")` : ""}
 ${candidate && (stockWave ? level === "Neighborhood" : packed && fieldFirstMaps.includes(level)) ? fieldFirstFixture : ""}
 ${editFixture}`;
   };
@@ -266,6 +308,7 @@ await Bun.write(
       scoutHull,
       stockWave,
       teamLaunch,
+      soloArrival,
       tier,
       capture,
       video,
@@ -548,6 +591,8 @@ return game.HttpService:JSONEncode(a)`,
       issues.push("Scout hull unavailable on a first frame or Garage source");
     if ((fieldFirst || stockWave) && arm === "B" && !log.includes("PriorityWaveReady"))
       issues.push("nearby damage art was unready");
+    if (soloArrival && !/BenchSoloPreparing\s+(\d+)\s+Neighborhood[\s\S]*BenchSoloReady\s+\1\b/.test(log))
+      issues.push("reserved Solo readiness handshake was incomplete");
     if (/FirstDraw status\s+(Failure|TimedOut)|FirstDraw fewest=0/.test(log))
       issues.push("tank or terrain unavailable");
     if (
@@ -565,7 +610,7 @@ return game.HttpService:JSONEncode(a)`,
       log
         .split("\n")
         .filter((l) =>
-          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|BenchLethalImpact|BenchOpeningCutoff|BenchSkippedDefault|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
+          /ArenaRequestStatus|PriorityWave|OpeningPhase|EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|BenchLethalImpact|BenchOpeningCutoff|BenchSkippedDefault|BenchSoloPreparing|BenchSoloReady|FirstDraw fewest|OpeningAssets:|ScoutFrame/.test(
             l,
           ),
         )
