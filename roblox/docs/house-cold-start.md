@@ -1735,6 +1735,10 @@ binding from gameplay.
 
 ### Full Village comparison
 
+The [reproducible r110 archive](https://github.com/vladf1/sloppy-tanks/tree/f3705a13/roblox/tools/experiments/opaque-r110)
+contains the exact Village, Stress Test and Superstress package builders
+and the guarded Studio replay sources, including both Superstress pose checks.
+
 The Low cold pair used exact revision 110 for the stock control and
 a 12,629,104-byte package with 65 local skins for the candidate. Both
 arms waited for the full Village damage inventory before accepting
