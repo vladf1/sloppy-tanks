@@ -21,7 +21,8 @@ return function(test, root)
 	)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
-		local previewSignalled = false
+		local previewSignals = {}
+		local garageRetry = failure == "garageRetry" or failure == "garageExhausted"
 		local staged, folder, cleanup = {}, nil, nil
 		local puff, puffDownload, puffStarted
 		local function part(mesh, texture, hidden)
@@ -93,8 +94,11 @@ return function(test, root)
 		end
 		local pieces = { part("hull", if armorReady then "armor" else nil) }
 		local heavy = container("Heavy1", pieces, { PreviewDescendants = 2 })
+		local garage = { heavy }
+		local otherHeavy
+		local previewRetry
 		local liveries = { part("flag", "paint") }
-		if failure then
+		if failure and not garageRetry then
 			for i = 1, 100 do
 				table.insert(liveries, part("trim" .. i, "paint"))
 			end
@@ -110,7 +114,7 @@ return function(test, root)
 				},
 				ImageAssets = { effects_puff = { id = 123 } },
 			},
-			GarageTanks = container("GarageTanks", { heavy }, {}),
+			GarageTanks = container("GarageTanks", garage, {}),
 			BotLiveries = container("BotLiveries", liveries, { Pieces = #liveries }),
 			SceneryClones = container("SceneryClones", { part("tree", "leaves") }, {}),
 			GetAttribute = function(_, key)
@@ -163,6 +167,18 @@ return function(test, root)
 							end
 							coroutine.yield()
 						end
+					elseif garageRetry and name == "hull" and fetches.hull <= 2 then
+						if fetches.hull == 2 then
+							assert(#parts == 1, "retried an already loaded preview part")
+							previewRetry = coroutine.running()
+							coroutine.yield()
+						end
+						callback(
+							name,
+							if fetches.hull == 1 or failure == "garageExhausted"
+								then "failed"
+								else "ok"
+						)
 					elseif name == "flag" and retries == 0 then
 						retries += 1
 						callback(name, "failed")
@@ -331,10 +347,11 @@ return function(test, root)
 								Event = {},
 								Fire = function(_, name)
 									assert(
-										name == "Heavy1" and not previewSignalled,
+										(name == "Heavy1" or (garageRetry and name == "Heavy2"))
+											and not previewSignals[name],
 										"unexpected preview notification"
 									)
-									previewSignalled = true
+									previewSignals[name] = true
 								end,
 							}
 						end
@@ -536,11 +553,28 @@ return function(test, root)
 				-- The last preview arrives during the renderer's final fetch.
 				assert(not assets.previewReady(heavy) and not fetches.hull)
 				table.insert(pieces, part("turret"))
+				if garageRetry then
+					local other = { part("hull"), part("turret") }
+					if failure == "garageRetry" then
+						table.insert(other, part("badge"))
+					end
+					otherHeavy = container("Heavy2", other, { PreviewDescendants = #other })
+					table.insert(garage, if failure == "garageExhausted" then 1 else 2, otherHeavy)
+				end
 			end
 			if download and network ~= "stuck" and coroutine.status(download) == "suspended" then
 				assert(coroutine.resume(download))
 			end
 			assert(coroutine.resume(worker))
+			if garageRetry and i == 7 then
+				assert(previewRetry and fetches.hull == 2 and fetches.turret == 1)
+				assert(not assets.previewReady(heavy) and not assets.previewReady(otherHeavy))
+				assert(next(previewSignals) == nil, "unique parts cannot complete a shared preview")
+				if failure == "garageRetry" then
+					assert(fetches.badge == 1)
+				end
+				assert(coroutine.resume(previewRetry))
+			end
 			assert(coroutine.resume(launchButton))
 			if assets.ready() then
 				break
@@ -567,7 +601,7 @@ return function(test, root)
 				"wait for collision bodies, not packed downloads"
 			)
 		end
-		if failure and not houseReady then
+		if failure and not houseReady and not garageRetry then
 			local calls = 0
 			for i = 1, 100 do
 				calls += fetches["trim" .. i]
@@ -578,8 +612,12 @@ return function(test, root)
 				"wrong retry set: " .. calls
 			)
 		end
-		assert(assets.previewReady(heavy) and fetches.hull == 1 and fetches.turret == 1)
-		assert(previewSignalled, "missing preview notification")
+		local hullFetches = if failure == "garageExhausted" then 3 elseif garageRetry then 2 else 1
+		assert(assets.previewReady(heavy) and fetches.hull == hullFetches and fetches.turret == 1)
+		assert(previewSignals.Heavy1, "missing preview notification")
+		if garageRetry then
+			assert(assets.previewReady(otherHeavy) and previewSignals.Heavy2)
+		end
 		if
 			network ~= "stuck"
 			and network ~= "trickle"
@@ -647,6 +685,10 @@ return function(test, root)
 		for _, reason in { "mesh", "texture", "unknown", "throw" } do
 			launch(nil, false, nil, nil, nil, nil, reason)
 		end
+	end)
+	test("both Garage previews wait for shared art and retry an exhausted leader", function()
+		launch(nil, false, nil, nil, nil, nil, "garageRetry")
+		launch(nil, false, nil, nil, nil, nil, "garageExhausted")
 	end)
 	test("only explicit spawn mesh failures get a bounded retry before handoff", function()
 		for _, status in { "failed", "timedout" } do

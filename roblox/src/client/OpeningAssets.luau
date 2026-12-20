@@ -112,6 +112,8 @@ end
 
 -- A replay can start while a timed-out preload is still returning.
 -- Its callbacks must only affect the arena that requested it.
+type PreviewRequest = { carrier: MeshPart, waiters: { (boolean) -> () } }
+
 local function newLaunch(arena: Instance?)
 	return {
 		arena = arena,
@@ -126,6 +128,7 @@ local function newLaunch(arena: Instance?)
 		pending = 0,
 		-- A map change can replace a launch while its vehicles are warming.
 		requested = table.clone(stagedAssets) :: { [string]: "mesh" | "texture" | MeshPart },
+		previewRequests = {} :: { [string]: PreviewRequest },
 		failed = 0,
 		downloaded = {} :: { [string]: boolean },
 		downloads = 0,
@@ -253,7 +256,12 @@ local function retryParts(parts: { MeshPart }, failed: { [string]: boolean }): {
 	return if next(failed) then parts else retry
 end
 
-local function preload(run: Launch, parent: Instance, parts: { MeshPart })
+local function preload(
+	run: Launch,
+	parent: Instance,
+	parts: { MeshPart },
+	completed: (({ MeshPart }?) -> ())?
+)
 	if #parts > 0 then
 		run.justStaged = true
 	end
@@ -262,6 +270,7 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 	task.spawn(function()
 		local ok = false
 		local batch = parts
+		local failedParts: { MeshPart }? = nil
 		for attempt = 1, PRELOAD_ATTEMPTS do
 			local failed: { [string]: boolean }? = nil
 			local fetched = pcall(function()
@@ -283,6 +292,8 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 			end
 			if fetched and failed and attempt < PRELOAD_ATTEMPTS then
 				batch = retryParts(batch, failed)
+			elseif completed and attempt == PRELOAD_ATTEMPTS then
+				failedParts = if fetched and failed then retryParts(batch, failed) else batch
 			end
 		end
 		if not ok then
@@ -291,9 +302,68 @@ local function preload(run: Launch, parent: Instance, parts: { MeshPart })
 		end
 		run.loaded += #parts
 		run.pending -= 1
-		if previews[parent] ~= nil then
-			previews[parent] = true
-			previewLoaded:Fire(parent.Name)
+		if completed then
+			completed(failedParts)
+		end
+	end)
+end
+
+-- Team paints can share meshes. Reuse active requests for identical
+-- mesh/texture pairs, but publish each preview only once its own art settles.
+local function preloadPreview(run: Launch, source: Instance, parts: { MeshPart })
+	local pending = 1
+	local ownParts = {}
+	local ownRequests: { [string]: PreviewRequest } = {}
+	local retry = {}
+	local function ready()
+		previews[source] = true
+		previewLoaded:Fire(source.Name)
+	end
+	local function settled()
+		pending -= 1
+		if pending == 0 then
+			if #retry > 0 and run.active then
+				preload(run, source, retry, ready)
+			else
+				ready()
+			end
+		end
+	end
+	for _, part in parts do
+		local mesh = part.MeshContent.Uri
+		local key = mesh and (mesh .. "|" .. (part.TextureContent.Uri or ""))
+		local shared = key and run.previewRequests[key]
+		if shared then
+			pending += 1
+			table.insert(shared.waiters, function(ok)
+				if not ok then
+					table.insert(retry, part)
+				end
+				settled()
+			end)
+		else
+			table.insert(ownParts, part)
+			if key then
+				local request = { carrier = part, waiters = {} }
+				run.previewRequests[key] = request
+				ownRequests[key] = request
+			end
+		end
+	end
+	if #ownParts == 0 then
+		settled()
+		return
+	end
+	preload(run, source, ownParts, function(failures)
+		for key in ownRequests do
+			run.previewRequests[key] = nil
+		end
+		settled()
+		for _, request in ownRequests do
+			local ok = not failures or not table.find(failures, request.carrier)
+			for _, notify in request.waiters do
+				notify(ok)
+			end
 		end
 	end)
 end
@@ -332,7 +402,11 @@ local function preloadVehicle(run: Launch, source: Instance)
 			copy.Parent = folder
 		end
 	end
-	preload(run, source, parts)
+	if previews[source] == nil then
+		preload(run, source, parts)
+	else
+		preloadPreview(run, source, parts)
+	end
 end
 
 function OpeningAssets.spawned()
@@ -490,7 +564,8 @@ local function prepare(run: Launch)
 					trees = true
 					local source = storage:FindFirstChild("SceneryClones")
 					if version ~= 0 and source then
-						preload(run, source, visibleParts(run, source))
+						local parts = visibleParts(run, source)
+						preload(run, source, parts)
 					end
 				end
 			end
