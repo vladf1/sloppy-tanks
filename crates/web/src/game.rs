@@ -1074,6 +1074,11 @@ impl Game {
         self.view.building()
     }
 
+    /// Whether the last build step yielded to the page's scenery cache.
+    pub fn waiting_for_scenery(&self) -> bool {
+        self.view.waiting_for_scenery()
+    }
+
     /// Compile up to `budget` pipelines; once nothing remains, warm every variant and
     /// draw the first frames. While the arena is still building, a step builds one
     /// piece of it instead.

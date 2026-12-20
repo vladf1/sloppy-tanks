@@ -435,7 +435,19 @@
           say("Starting the engine…");
           return received >= total;
         })().catch(() => false);
-        return { response, complete };
+        // WebGL can compile while fonts and shader tables arrive. WebGPU may
+        // still switch builds, so leave its compilation to the loader.
+        if (
+          url === webglBinary &&
+          typeof WebAssembly.compileStreaming === "function" &&
+          response.headers.get("content-type") === "application/wasm"
+        ) {
+          const module = WebAssembly.compileStreaming(response);
+          // A font or shader error can end startup before init awaits this.
+          module.catch(() => {});
+          return { module, complete };
+        }
+        return { module: response, complete };
       };
 
       // Safari starts an AudioContext made outside a gesture suspended, and the shell makes
@@ -577,9 +589,9 @@
         } else {
           [glue, binary, shaders] = webglBuild();
         }
-        let init, response, complete;
+        let init, module, complete;
         try {
-          [{ default: init, glueUrl }, { response, complete }] = await Promise.all([
+          [{ default: init, glueUrl }, { module, complete }] = await Promise.all([
             glue.catch((error) => {
               throw new Error(`The game's code did not load: ${message(error)}`);
             }),
@@ -599,7 +611,7 @@
         }
         if (init) {
           try {
-            await init({ module_or_path: response });
+            await init({ module_or_path: module });
             performance.mark("sloppy:shell-started");
           } catch (error) {
             if (!(await complete)) {

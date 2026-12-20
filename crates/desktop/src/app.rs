@@ -1197,7 +1197,7 @@ impl Session {
         loop {
             let building = self.game.building_arena();
             let status = self.prepare_step()?;
-            let progressed = building || status.compiled > 0;
+            let progressed = status.compiled > 0 || (building && !self.game.waiting_for_scenery());
             if status.ready || !progressed || now_ms() >= until {
                 return Ok(());
             }

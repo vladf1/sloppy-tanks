@@ -35,7 +35,7 @@ function resources(stats) {
 }
 
 /** One visit; `cached` keeps the geometry cache on (`?geometry-cache=off` otherwise). */
-async function visit(context, map, errors, cached) {
+async function visit(context, map, errors, cached, holdScenery = false) {
   const page = await context.newPage();
   await page.addInitScript(() => {
     const keep = (result) => {
@@ -48,6 +48,26 @@ async function visit(context, map, errors, cached) {
     const instantiate = WebAssembly.instantiate;
     WebAssembly.instantiate = (...args) => instantiate(...args).then(keep);
   });
+  if (holdScenery) {
+    // Hold just the first scenery request until this task yields. The shell
+    // must leave time for that Promise instead of polling it for a full slice.
+    await page.addInitScript(() => {
+      window.sceneryPolls = 0;
+      Object.defineProperty(window, "sloppyGeometry", {
+        configurable: true,
+        set(cache) {
+          Object.defineProperty(window, "sloppyGeometry", { value: cache, writable: true });
+          const request = cache.request;
+          const pending = Promise.resolve();
+          cache.request = (name) => {
+            if (!name.startsWith("scenery-")) return request(name);
+            if (++window.sceneryPolls === 1) queueMicrotask(() => (cache.request = request));
+            return pending;
+          };
+        },
+      });
+    });
+  }
   collectErrors(page, errors, { consoleErrors: true, prefix: `${map}: ` });
   await openShell(page, `seed=1&map=${map}${cached ? "" : "&geometry-cache=off"}`);
   // The arena ready and every library model built: the files are written then.
@@ -79,6 +99,13 @@ async function visit(context, map, errors, cached) {
     files: await page.evaluate(() => structuredClone(globalThis.sloppyGeometry?.stats ?? {})),
     memory: await page.evaluate(() => window.shellMemory?.buffer.byteLength ?? 0),
   };
+  if (holdScenery) {
+    assert.equal(
+      await page.evaluate(() => window.sceneryPolls),
+      1,
+      `${map}: yield on a pending read`,
+    );
+  }
   await page.close();
   return result;
 }
@@ -103,7 +130,7 @@ for (const map of MAPS) {
     viewport: { width: 1280, height: 800 },
   });
   try {
-    const first = await visit(context, map, errors, true);
+    const first = await visit(context, map, errors, true, true);
     const scenery = `scenery-${map}`;
     for (const file of ["vehicles", scenery]) {
       assert.ok(first.files[file]?.writeMs >= 0, `${map}: the first visit writes ${file}`);

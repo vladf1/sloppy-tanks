@@ -219,11 +219,17 @@ impl Presentation {
         !self.building()
     }
 
+    /// Immediately after a build step, only a pending cache read can leave
+    /// the build at its first stage. Its Promise needs a turn of the event loop.
+    pub fn waiting_for_scenery(&self) -> bool {
+        matches!(self.build, BuildStage::SceneryModel)
+    }
+
     /// Let a joining room keep its menu responsive while it builds the arena.
     /// A cache read in progress needs another turn of the page's event loop.
     pub fn build_slice(&mut self, state: &RenderState, yield_now: impl Fn() -> bool) -> bool {
         while !self.build_step(state) {
-            if matches!(self.build, BuildStage::SceneryModel) || yield_now() {
+            if self.waiting_for_scenery() || yield_now() {
                 return false;
             }
         }
