@@ -20,6 +20,9 @@ Config.StarterPoints = 100
 Config.OpeningSeconds = 60
 Config.TextureFetchSeconds = 12
 Config.OpeningMeshTag = "OpeningMesh"
+Config.PackedHouseMotionTag = "PackedHouseMotion"
+Config.HouseSkinBurialMargin = 0.3 * M
+Config.MeshCutoutTransparency = 0.02
 
 local function hex(value: number): Color3
 	return Color3.fromHex(string.format("%06x", value))

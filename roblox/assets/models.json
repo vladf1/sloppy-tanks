@@ -98,6 +98,97 @@
       "bytes": 10355988,
       "version": "1",
       "module": "96641355d66a5829"
+    },
+    "HouseSkins_Neighborhood_01": {
+      "assetId": "109268374722519",
+      "hash": "e7ef9fc3129949efe481f3e770c2671127d197b8efca03d22df5202d0318f5b5",
+      "bytes": 13647524,
+      "version": "1",
+      "module": "61a580e478d74804"
+    },
+    "HouseSkins_Neighborhood_02": {
+      "assetId": "81515484807683",
+      "hash": "935c48bb7ac4116eb1567c5680c20b3d639ce14c720a87dc126af4c51c4fcfd4",
+      "bytes": 13391476,
+      "version": "1",
+      "module": "51a800558fb21872"
+    },
+    "HouseSkins_Neighborhood_03": {
+      "assetId": "115969123073000",
+      "hash": "ebcb655cab75e47189bcb210c7e8da217a0fc15f0f9ff16419a8372ce9ed42f3",
+      "bytes": 13707892,
+      "version": "1",
+      "module": "995751f52f6f6938"
+    },
+    "HouseSkins_Neighborhood_04": {
+      "assetId": "99883771899776",
+      "hash": "1d4b30e3487213f2d0eecc5f8d56dcf0dbc72cd4c4235a9e2d7e799e8489f2bf",
+      "bytes": 15275788,
+      "version": "1",
+      "module": "ac264d9e6e217dd3"
+    },
+    "HouseSkins_Neighborhood_05": {
+      "assetId": "140718267890593",
+      "hash": "1662d36ed46c230770a9799e0309b4ef35053a4acda16d906ea4edfa6c568f28",
+      "bytes": 15725904,
+      "version": "1",
+      "module": "6d54b22e3ffe4a21"
+    },
+    "HouseSkins_Neighborhood_06": {
+      "assetId": "125626376046520",
+      "hash": "07e5caeeaf06b04d4a256bf61c9fe5f5de0463ff33ceb01fd0b7942b0acb86e0",
+      "bytes": 13491100,
+      "version": "1",
+      "module": "5b3e987cbccc8a48"
+    },
+    "HouseSkins_Neighborhood_07": {
+      "assetId": "111150632828823",
+      "hash": "1f27ec20de08fa2b66490207ed3f83e57471b2351a83b02e480c47836d7672c3",
+      "bytes": 13068720,
+      "version": "1",
+      "module": "d269ef210be809ea"
+    },
+    "HouseSkins_StressTest_01": {
+      "assetId": "115062671351440",
+      "hash": "908ca9aa654ba6229180a87075f524007e6043df099c681ba040a9db802ac274",
+      "bytes": 14991904,
+      "version": "1",
+      "module": "02c4b10f9615838e"
+    },
+    "HouseSkins_StressTest_02": {
+      "assetId": "133468528381985",
+      "hash": "b42aa9237763a2b1a1094e7c94cbd53eee6da19ca12d34805692ee2a407eddf2",
+      "bytes": 9211268,
+      "version": "1",
+      "module": "1bd6dd41666d9700"
+    },
+    "HouseSkins_Superstress_01": {
+      "assetId": "83613338201323",
+      "hash": "26a73393e6aa3c8482b22e106ac5b3535e15d15870d45e5426c8eb9ed5b48874",
+      "bytes": 5501972,
+      "version": "1",
+      "module": "ea75ae3cdd77ee13"
+    },
+    "HouseSkins_Village_01": {
+      "assetId": "115986799015448",
+      "hash": "d8778c76d8aedfd479e3848ca4cc0f59f5bd431ac69ca5b601d6f19b6428968b",
+      "bytes": 15789676,
+      "version": "1",
+      "module": "c4b78b3c5c13bcfa"
+    },
+    "HouseSkins_Village_02": {
+      "assetId": "126221440892600",
+      "hash": "c2358ca2ae595095a03ba8ebc5c088c68e4b459b03fe320af1ffab9df3f11676",
+      "bytes": 15454324,
+      "version": "1",
+      "module": "a42764c074b014e3"
+    },
+    "HouseSkins_Village_03": {
+      "assetId": "126158329917285",
+      "hash": "99961cf70672d16dc806be196fb51b269b2ceb25778462bc95f6bdc28f4c5a19",
+      "bytes": 12880752,
+      "version": "1",
+      "module": "8579fd6b2a410af4"
     }
   }
 }

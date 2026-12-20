@@ -97,7 +97,12 @@ local function warmHiddenMesh(part: Instance)
 	end
 	local copy = part:Clone()
 	copy:RemoveTag(Config.OpeningMeshTag)
-	copy:ClearAllChildren()
+	local packed = part:GetAttribute("PackedHouseSkin") == true
+	-- A stripped clone warms rigid geometry. The first skin needs its
+	-- joint data too, so keep the packed rig intact for the warm draw.
+	if not packed then
+		copy:ClearAllChildren()
+	end
 	copy.Anchored = true
 	copy.CanCollide = false
 	copy.CanQuery = false
@@ -105,10 +110,10 @@ local function warmHiddenMesh(part: Instance)
 	copy.CastShadow = false
 	copy.Transparency = 0
 	copy.CFrame = WARM_POSITION
-	-- Opaque server-built vehicles need rendering time from arrival.
-	-- Hold downloaded skins out of the world until their initial fetch
-	-- finishes. Drawing them immediately can defer a second request to Play.
-	if not launch.active or not copy.MeshContent.Uri then
+	-- Full-size house skins start their renderer fetch while terrain is still
+	-- loading. Waiting until handoff puts a second large batch on the critical
+	-- path. Small legacy skins retain their existing final draw.
+	if not launch.active or not copy.MeshContent.Uri or packed then
 		copy.Parent = workspace
 	end
 	if launch.active then
@@ -333,7 +338,8 @@ end
 -- carrier per URI for a failed fetch, without preloading distant rubble.
 local function trackSpawnPieces(run: Launch): boolean
 	local arena = run.arena
-	local expected = arena and arena:GetAttribute("SpawnPieces")
+	local packed = arena and arena:GetAttribute("PackedMeshes")
+	local expected = packed or (arena and arena:GetAttribute("SpawnPieces"))
 	if not arena or not expected or expected == 0 then
 		return true
 	end
@@ -349,21 +355,39 @@ local function trackSpawnPieces(run: Launch): boolean
 		return false
 	end
 	local count = 0
+	local carriers = {} :: { MeshPart }
 	for _, cover in covers:GetChildren() do
 		local pieces = cover:FindFirstChild("Bodies")
-		if pieces and pieces:GetAttribute("NearSpawn") then
+		if pieces and (packed or pieces:GetAttribute("NearSpawn")) then
 			for _, part in pieces:GetChildren() do
-				if part:IsA("MeshPart") then
+				if
+					part:IsA("MeshPart") and (not packed or part:GetAttribute("PackedHouseSkin"))
+				then
 					count += 1
 					local id = part.MeshContent.Uri
 					if id then
 						run.requested[id] = part
+						if packed then
+							table.insert(carriers, part)
+						end
+					end
+					local texture = if packed then part.TextureContent.Uri else nil
+					if texture then
+						run.requested[texture] = "texture"
 					end
 				end
 			end
 		end
 	end
-	return count >= expected
+	if count < expected then
+		return false
+	end
+	if #carriers > 0 then
+		-- Invisible parts can still report None on arrival. Require the same
+		-- typed preload as visible scenery before the first draw check.
+		preload(run, arena, carriers)
+	end
+	return true
 end
 
 -- Warm the arena while the player browses. Solo and untimed Team
@@ -489,6 +513,10 @@ local function prepare(run: Launch)
 						meshLimit = math.min(elapsed, DRAW_FETCH_LIMIT) + DRAW_FETCH_LIMIT
 					end
 					nextSpawnCheck = now + REPLICATION_RETRY
+				end
+				if run.pending > 0 or run.justStaged then
+					task.wait()
+					continue
 				end
 				local meshLoading, activeTextures = not spawnTracked, 0
 				local vehicleTexture = false

@@ -1,12 +1,14 @@
 --!strict
--- Optional skins for stationary house pieces. A partial rig must never replace
+-- Exact draw meshes for packed house pieces. A partial rig must never replace
 -- the ordinary body meshes, even when a strike races the model download.
 local InsertService = game:GetService("InsertService")
+local RunService = game:GetService("RunService")
 local ServerStorage = game:GetService("ServerStorage")
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Config = require(Shared.Config)
 local M = Config.M
 local NativeMaterials = require(Shared.NativeMaterials)
+local MeshData = require(Shared.MeshData)
 local ModelAssets = require(Shared.ModelAssets) :: { [string]: { id: number, hash: string } }
 
 local HouseFootings = {}
@@ -14,9 +16,10 @@ export type Rig = {
 	parts: { MeshPart },
 	bones: { [number]: { Bone } },
 	sources: { [number]: boolean },
+	motion: { [number]: { [number]: Bone } }?,
 }
 type Batch = { chunk: number, bodies: { number }, sources: { number } }
-type Chunk = { box: { number }, material: string? }
+type Chunk = { box: { number }, material: string?, image: number?, seeThrough: boolean? }
 type Chunks = { Chunk }
 type Index = {
 	hash: string,
@@ -24,9 +27,34 @@ type Index = {
 	chunks: Chunks,
 	models: { [number]: { Batch } },
 }
-type House = { parts: { MeshPart }, sources: { [number]: boolean } }
+type House = { parts: { MeshPart }, sources: { [number]: boolean }, moving: boolean }
 type Houses = { [number]: House }
 local cache: { [string]: { waiting: { thread }?, houses: Houses? } } = {}
+local packedByMap: { [string]: Houses } = {}
+local loading: { [string]: number } = {}
+
+local function forMap(name: string, prefix: string): boolean
+	return name:sub(1, #prefix) == prefix and name:sub(#prefix + 1):match("^%d%d$") ~= nil
+end
+
+-- The experiment is enabled only in an explicitly marked disposable local place.
+-- It can still expose a second renderer fetch on first impact.
+function HouseFootings.hasPacked(mapId: string): boolean
+	if
+		game.PlaceId ~= 0
+		or not RunService:IsStudio()
+		or workspace:GetAttribute("TestPackedHouses") ~= true
+	then
+		return false
+	end
+	local prefix = "HouseSkins_" .. mapId .. "_"
+	for name in ModelAssets do
+		if forMap(name, prefix) then
+			return true
+		end
+	end
+	return false
+end
 
 -- Body bounds are rounded to four decimals in metres. Imported skin bounds
 -- and pivots are single precision.
@@ -45,7 +73,8 @@ local function bindMesh(
 	batch: Batch,
 	entry: Chunk,
 	chunks: Chunks,
-	sources: { [number]: boolean }
+	sources: { [number]: boolean },
+	moving: boolean
 )
 	local id, box = batch.chunk, entry.box
 	local uri = part.MeshContent.Uri
@@ -65,24 +94,34 @@ local function bindMesh(
 		#joints == #batch.bodies and #joints == #batch.sources and #joints > 0,
 		`wrong joint count {id}`
 	)
-	local expected: { [string]: Vector3 } = {}
+	local slots: { [string]: number } = {}
 	for i, body in batch.bodies do
 		local source = batch.sources[i]
 		local chunk = chunks[source]
 		assert(
-			body >= 0 and body % 1 == 0 and not sources[source] and chunk.material == entry.material,
+			body >= 0
+				and body % 1 == 0
+				and chunk
+				and not sources[source]
+				and chunk.material == entry.material
+				and chunk.image == entry.image
+				and (chunk.seeThrough == true) == (entry.seeThrough == true),
 			`wrong source {source}`
 		)
 		sources[source] = true
-		expected[`b{id}_{body}`] = if body == 0 then Vector3.zero else center(chunk.box)
+		slots[`b{id}_{if moving then i else body}`] = i
 	end
 	for _, joint in joints do
-		local pivot = expected[joint.Name]
+		local slot = slots[joint.Name]
 		assert(
-			pivot and joint:IsA("Bone") and joint.Archivable and #joint:GetChildren() == 0,
+			slot and joint:IsA("Bone") and joint.Archivable and #joint:GetChildren() == 0,
 			`invalid joint {joint.Name}`
 		)
-		expected[joint.Name] = nil
+		slots[joint.Name] = nil
+		local body, source = batch.bodies[slot], batch.sources[slot]
+		local pivot = if body == 0 then Vector3.zero else center(chunks[source].box)
+		joint:SetAttribute("PackedBody", body)
+		joint:SetAttribute("PackedSource", source)
 		assert(
 			((bind * joint.CFrame).Position - pivot).Magnitude < TOLERANCE,
 			`wrong pivot {joint.Name}`
@@ -100,11 +139,17 @@ local function bindMesh(
 	part.CanTouch = false
 	part.CollisionGroup = "Cover"
 	part.TextureID = ""
+	if entry.image then
+		part.TextureContent = assert(MeshData.image(entry.image), "missing house texture")
+	end
 	part.MaterialVariant = ""
 	part.Material = NativeMaterials.material(entry.material)
-	part.Transparency = 0
+	part.Transparency = if entry.seeThrough then Config.MeshCutoutTransparency else 0
 	part.Color = Color3.new(1, 1, 1)
-	part.CastShadow = true
+	part.CastShadow = not entry.seeThrough
+	if moving then
+		part:SetAttribute("PackedHouseSkin", true)
+	end
 	part:AddTag(Config.OpeningMeshTag)
 end
 
@@ -115,7 +160,13 @@ type Ruins = {
 	},
 }
 
-local function templates(model: Model, index: Index, chunks: Chunks, ruins: Ruins): Houses
+local function templates(
+	model: Model,
+	index: Index,
+	chunks: Chunks,
+	ruins: Ruins,
+	moving: boolean
+): Houses
 	local parts: { [string]: MeshPart } = {}
 	local roots: { [string]: Bone } = {}
 	local count = 0
@@ -133,7 +184,7 @@ local function templates(model: Model, index: Index, chunks: Chunks, ruins: Ruin
 	local houses: Houses = {}
 	for cover, batches in index.models do
 		assert(#batches > 0, "empty house rig")
-		local house: House = { parts = {}, sources = {} }
+		local house: House = { parts = {}, sources = {}, moving = moving }
 		local ruin = assert(ruins[cover], `wrong cover {cover}`)
 		local packed = {}
 		for _, batch in batches do
@@ -148,13 +199,21 @@ local function templates(model: Model, index: Index, chunks: Chunks, ruins: Ruin
 					assert(table.find(ruin.ruin, source), `unrelated floor {source}`)
 				else
 					local info = ruin.bodies[body]
-					assert(info and (info.stub or info.brick or info.glass), `moving body {body}`)
+					assert(
+						info and (moving or info.stub or info.brick or info.glass),
+						`moving body {body}`
+					)
 					assert(table.find(info.chunks, source), `unrelated source {source}`)
 					packed[body] = true
 				end
 			end
-			bindMesh(part, root, batch, index.chunks[id], chunks, house.sources)
+			bindMesh(part, root, batch, index.chunks[id], chunks, house.sources, moving)
 			table.insert(house.parts, part)
+		end
+		if moving then
+			for body in ruin.bodies do
+				assert(packed[body], `missing packed body {body}`)
+			end
 		end
 		for body in packed do
 			for _, source in ruin.bodies[body].chunks do
@@ -173,22 +232,8 @@ local function templates(model: Model, index: Index, chunks: Chunks, ruins: Ruin
 	return houses
 end
 
-function HouseFootings.prepare(mapId: string, sourceHash: string?)
-	local name = "Footings_" .. mapId
-	local upload = ModelAssets[name]
-	if not upload or not sourceHash then
-		return
-	end
-	local found = cache[mapId]
-	if found then
-		if found.waiting then
-			table.insert(found.waiting, coroutine.running())
-			coroutine.yield()
-		end
-		return
-	end
-	local waiting: { thread } = {}
-	cache[mapId] = { waiting = waiting }
+local function load(name: string, mapId: string, sourceHash: string, moving: boolean): Houses?
+	local upload = assert(ModelAssets[name], "missing house upload")
 	local model: Model?
 	local ok, result = pcall(function()
 		local indexes = ServerStorage:FindFirstChild("MeshIndexes")
@@ -214,37 +259,143 @@ function HouseFootings.prepare(mapId: string, sourceHash: string?)
 		end
 		local loaded = InsertService:LoadAsset(upload.id)
 		model = loaded
-		return templates(loaded, index, bodies.chunks, require(ruins) :: Ruins)
+		return templates(loaded, index, bodies.chunks, require(ruins) :: Ruins, moving)
 	end)
 	if model then
 		model:Destroy()
 	end
-	cache[mapId] = { houses = if ok then result else nil }
-	for _, thread in waiting do
-		task.spawn(thread)
-	end
 	if not ok then
 		warn(`HouseFootings: skipping {name}: {result}`)
+		return nil
+	end
+	return result
+end
+
+function HouseFootings.preparePacked(mapId: string, sourceHash: string)
+	if packedByMap[mapId] or not HouseFootings.hasPacked(mapId) then
+		return
+	end
+	packedByMap[mapId] = {}
+	local prefix = "HouseSkins_" .. mapId .. "_"
+	local names = {}
+	for name in ModelAssets do
+		if forMap(name, prefix) then
+			table.insert(names, name)
+		end
+	end
+	local staged: Houses = {}
+	local failed = false
+	loading[mapId] = #names
+	for _, name in names do
+		task.spawn(function()
+			local started = os.clock()
+			local imported = load(name, mapId, sourceHash, true)
+			if imported then
+				local count = 0
+				for coverId, house in imported do
+					if staged[coverId] then
+						failed = true
+						for _, part in house.parts do
+							part:Destroy()
+						end
+					else
+						staged[coverId] = house
+						count += 1
+					end
+				end
+				print(
+					string.format(
+						"HouseFootings: %s ready, %d houses in %.2f s",
+						name,
+						count,
+						os.clock() - started
+					)
+				)
+			else
+				failed = true
+			end
+			loading[mapId] -= 1
+			if loading[mapId] == 0 then
+				-- A late or stale shard cannot leave an arena half packed.
+				if failed then
+					for _, house in staged do
+						for _, part in house.parts do
+							part:Destroy()
+						end
+					end
+				else
+					packedByMap[mapId] = staged
+				end
+			end
+		end)
 	end
 end
 
-function HouseFootings.clone(mapId: string, coverId: number, frame: CFrame): Rig?
+function HouseFootings.packedReady(mapId: string): boolean
+	local houses = packedByMap[mapId]
+	return houses ~= nil and next(houses) ~= nil
+end
+
+function HouseFootings.pending(mapId: string): boolean
+	return (loading[mapId] or 0) > 0
+end
+
+function HouseFootings.prepare(mapId: string, sourceHash: string?)
+	local name = "Footings_" .. mapId
+	if not sourceHash then
+		return
+	end
+	HouseFootings.preparePacked(mapId, sourceHash)
+	if not ModelAssets[name] then
+		return
+	end
 	local found = cache[mapId]
-	local house = found and found.houses and found.houses[coverId]
+	if found then
+		if found.waiting then
+			table.insert(found.waiting, coroutine.running())
+			coroutine.yield()
+		end
+		return
+	end
+	local waiting: { thread } = {}
+	cache[mapId] = { waiting = waiting }
+	cache[mapId] = { houses = load(name, mapId, sourceHash, false) }
+	for _, thread in waiting do
+		task.spawn(thread)
+	end
+end
+
+function HouseFootings.clone(
+	mapId: string,
+	coverId: number,
+	frame: CFrame,
+	allowMoving: boolean?
+): Rig?
+	local found = cache[mapId]
+	local packed = if allowMoving ~= false then packedByMap[mapId] else nil
+	local house = (packed and packed[coverId]) or (found and found.houses and found.houses[coverId])
 	if not house then
 		return nil
 	end
-	local rig: Rig = { parts = {}, bones = {}, sources = table.clone(house.sources) }
+	local motion: { [number]: { [number]: Bone } }? = if house.moving then {} else nil
+	local rig: Rig =
+		{ parts = {}, bones = {}, sources = table.clone(house.sources), motion = motion }
 	for _, template in house.parts do
 		local part = template:Clone()
 		part.CFrame = frame * template.CFrame
 		table.insert(rig.parts, part)
 		local root = part:GetChildren()[1]
 		for _, joint in root:GetChildren() do
-			local body = tonumber(joint.Name:match("_(%d+)$")) :: number
+			local bone = joint :: Bone
+			local body = bone:GetAttribute("PackedBody") :: number
 			local bones = rig.bones[body] or {}
-			table.insert(bones, joint :: Bone)
+			table.insert(bones, bone)
 			rig.bones[body] = bones
+			if motion and body > 0 then
+				local sources = motion[body] or {}
+				sources[bone:GetAttribute("PackedSource") :: number] = bone
+				motion[body] = sources
+			end
 		end
 	end
 	return rig

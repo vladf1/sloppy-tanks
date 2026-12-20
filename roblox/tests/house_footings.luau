@@ -12,7 +12,7 @@ return function(test, shared, root)
 		item.Name, item.Parent = name, parent
 		return item
 	end
-	local function fixture()
+	local function fixture(moving, unopened)
 		local index = {
 			hash = "rig",
 			sourceHash = "bodies",
@@ -46,26 +46,39 @@ return function(test, shared, root)
 			local base = child("Bone", rig, "r" .. i)
 			base.WorldCFrame = CF.identity
 			for j, id in batch.bodies do
-				local b = child("Bone", base, "b" .. i .. "_" .. id)
+				local b = child("Bone", base, "b" .. i .. "_" .. (if moving then j else id))
 				local box = bodies.chunks[batch.sources[j]].box
 				b.CFrame = if id == 0 then CF.identity else CF.new(box[1], box[2], box[3])
 			end
 		end
 		local storage = r.Instance.new("ServerStorage")
 		local folder = child("Folder", storage, "MeshIndexes")
-		local house = { ruin = { 124 }, bodies = { [6] = { chunks = { 11, 12 }, brick = true } } }
+		local house =
+			{ ruin = { 124 }, bodies = { [6] = { chunks = { 11, 12 }, brick = not moving } } }
+		local name = if moving then "HouseSkins_Village_01" else "Footings_Village"
 		local values = {
 			[child("ModuleScript", folder, "Ruins_Village")] = { [7] = house },
-			[child("ModuleScript", folder, "Footings_Village")] = index,
+			[child("ModuleScript", folder, name)] = index,
 			[child("ModuleScript", folder, "Bodies_Village")] = bodies,
 		}
 		local state = { house = house, loads = 0, model = model, index = index, bodies = bodies }
 		local modules = {
 			Config = shared("Config"),
 			NativeMaterials = shared("NativeMaterials"),
-			ModelAssets = { Footings_Village = { hash = "rig", id = 42 } },
+			ModelAssets = { [name] = { hash = "rig", id = 42 } },
+			MeshData = {
+				image = function(id)
+					assert(id == 8)
+					return r.Content.fromUri("rbxassetid://456")
+				end,
+			},
 		}
 		local services = {
+			RunService = {
+				IsStudio = function()
+					return true
+				end,
+			},
 			ServerStorage = storage,
 			ReplicatedStorage = { Shared = modules, WaitForChild = rawget },
 			InsertService = {
@@ -84,7 +97,13 @@ return function(test, shared, root)
 		}
 		state.api = luau.load(fs.readFile(root .. "/src/server/HouseFootings.luau"), {
 			environment = {
+				workspace = {
+					GetAttribute = function(_, key)
+						return not unopened and key == "TestPackedHouses"
+					end,
+				},
 				game = {
+					PlaceId = 0,
 					GetService = function(_, key)
 						return services[key]
 					end,
@@ -97,8 +116,14 @@ return function(test, shared, root)
 				Color3 = r.Color3,
 				Enum = r.Enum,
 				task = {
-					spawn = function(t)
-						assert(coroutine.resume(t))
+					spawn = function(thread)
+						assert(
+							coroutine.resume(
+								if type(thread) == "function"
+									then coroutine.create(thread)
+									else thread
+							)
+						)
 					end,
 				},
 				warn = function() end,
@@ -170,6 +195,40 @@ return function(test, shared, root)
 		a.bones[6][1].CFrame = CF.identity
 		assert(b.parts[1] ~= p and b.bones[6][1].CFrame ~= CF.identity, "shared joint state")
 	end)
+	test(
+		"full skins bind each physical source to its own moving joint and reuse textures",
+		function()
+			local s = fixture(true)
+			s.index.chunks[1].image = 8
+			s.bodies.chunks[11].image = 8
+			assert(s.api.hasPacked("Village") and not s.api.hasPacked("Harbor"))
+			s.api.prepare("Village", "bodies")
+			assert(not s.api.pending("Village") and s.loads == 1)
+			local a = assert(s.api.clone("Village", 7, CF.identity))
+			assert(#a.bones[6] == 2 and a.motion[6][11] == a.parts[1].r1.b1_1)
+			assert(a.motion[6][12] == a.parts[2].r2.b2_1 and not a.motion[0])
+			assert(a.parts[1].TextureContent.Uri == "rbxassetid://456")
+			for _, p in a.parts do
+				assert(p:GetAttribute("PackedHouseSkin") and p:HasTag("OpeningMesh"))
+			end
+			local clone = assert(s.api.clone("Village", 7, CF.identity))
+			assert(clone.motion[6][11] ~= a.motion[6][11])
+		end
+	)
+
+	test("full skins stay disabled outside the local benchmark", function()
+		local s = fixture(true, true)
+		s.api.prepare("Village", "bodies")
+		assert(not s.api.hasPacked("Village") and s.loads == 0)
+	end)
+
+	test("a moving rig must contain every body", function()
+		local s = fixture(true)
+		s.house.bodies[7] = { chunks = { 13 } }
+		s.api.prepare("Village", "bodies")
+		assert(not s.api.clone("Village", 7, CF.identity))
+	end)
+
 	test("stale or malformed house rigs never suppress original parts", function()
 		for _, errorKind in
 			{

@@ -16,7 +16,8 @@ return function(test, root)
 		failure,
 		soilReady,
 		hullReady,
-		tileReady
+		tileReady,
+		packedField
 	)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
@@ -27,6 +28,9 @@ return function(test, root)
 			return {
 				IsA = function(_, name)
 					return name == "MeshPart"
+				end,
+				GetAttribute = function(_, name)
+					return packedField and name == "PackedHouseSkin"
 				end,
 				Clone = function()
 					local copy = { ClearAllChildren = function() end }
@@ -61,6 +65,9 @@ return function(test, root)
 		local arena = container("Arena", field, attributes)
 		if houseReady then
 			attributes.SpawnPieces = -1
+			if packedField then
+				attributes.PackedMeshes = -1
+			end
 			local function home(near, name)
 				local bodies = container("Bodies", { part(name, nil, true) }, { NearSpawn = near })
 				return {
@@ -76,6 +83,9 @@ return function(test, root)
 			end
 			arena.replicate = function()
 				attributes.SpawnPieces = 2
+				if packedField then
+					attributes.PackedMeshes = 3
+				end
 			end
 			arena.complete = function()
 				table.insert(homes, home(true, "wallpiece"))
@@ -133,7 +143,7 @@ return function(test, root)
 					coroutine.yield()
 					return
 				end
-				if parts[1].MeshContent.Uri == "roof" then
+				if not packedField and parts[1].MeshContent.Uri == "roof" then
 					assert(#parts == 1 and not retrySpawn, "only retry a failed spawn mesh once")
 					retrySpawn = coroutine.running()
 					coroutine.yield()
@@ -205,7 +215,10 @@ return function(test, root)
 				if id == "wallpiece" and failure == "staggered" then
 					return "timedout"
 				end
-				assert(id ~= "distant", "waited for distant debris")
+				if packedField and id == "distant" and frame < houseReady then
+					return "loading"
+				end
+				assert(packedField or id ~= "distant", "waited for distant debris")
 				if id == "wall" then
 					wallChecks += 1
 				end
@@ -267,8 +280,8 @@ return function(test, root)
 					__newindex = function(self, key, value)
 						if key == "Parent" then
 							assert(
-								not marked and not bones,
-								"warm copy could replicate a second rig"
+								not marked and bones == (packedField == true),
+								"warm copy should preserve only the packed rig's joints"
 							)
 							assert(not warmed[uri], "staged a footing twice")
 							self.drawn = frame
@@ -403,7 +416,12 @@ return function(test, root)
 			onTagged(support)
 			assert(warmed.support and warmed.support.CanCollide == false)
 			assert(warmed.support.CanTouch == false and warmed.support.CanQuery == false)
-			assert(not warmed["already hit"] and not warmed.arrived and not warmed.later)
+			assert(not warmed["already hit"])
+			if packedField then
+				assert(warmed.arrived and warmed.later, "full house skins should draw early")
+			else
+				assert(not warmed.arrived and not warmed.later)
+			end
 			assert(#release == 0, "abandoned warm copies before launch finished")
 		end
 		local function checkCleanup()
@@ -412,10 +430,12 @@ return function(test, root)
 			end
 			if not live then
 				assert(warmed.arrived and warmed.later and not warmed["already hit"])
-				assert(
-					warmed.later.drawn >= math.min(houseReady, 33),
-					"drew before the initial fetch"
-				)
+				if not packedField then
+					assert(
+						warmed.later.drawn >= math.min(houseReady, 33),
+						"drew before the initial fetch"
+					)
+				end
 			end
 			assert(#release == 1, "footings should release together on handoff")
 			onTagged(footing("after", 1))
@@ -545,6 +565,10 @@ return function(test, root)
 			assert(wallChecks == 1, "a finished mesh should never be polled again")
 		end
 		assert(fetches.flag == 2)
+		if packedField then
+			assert(fetches.roof == 1 and fetches.distant == 1 and fetches.wallpiece == 1)
+			assert(frame >= houseReady, "the packed field was still fetching")
+		end
 		if failure and not houseReady then
 			local calls = 0
 			for i = 1, 100 do
@@ -659,6 +683,9 @@ return function(test, root)
 		local timeout = launch(nil, false, nil, nil, nil, 55)
 		assert(timeout >= 35 and timeout <= 37, "stalled rubble held the player: " .. timeout)
 		assert(launch(nil, false, 11, "stale", nil, 55) == 13)
+	end)
+	test("all packed house meshes use a typed preload, including distant ones", function()
+		launch(nil, false, nil, nil, nil, 22, nil, nil, nil, nil, true)
 	end)
 	test("joining a live battle waits for scenery and assets despite destroyed cover", function()
 		assert(launch(nil, false, 11, "stale") == 11)

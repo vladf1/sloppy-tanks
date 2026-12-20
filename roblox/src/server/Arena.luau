@@ -905,6 +905,38 @@ end
 
 -- Prepare spawn houses on consecutive frames. A timed ballot or deployment
 -- releases the remaining queue. A first hit can always jump ahead.
+-- The packed batches include distant homes that can be hit during the first volley.
+-- Commit the count after the workers have built the actual rigs. Older and missing
+-- shards keep using their ordinary body meshes.
+local function preparePackedHouses(folder: Folder, mapId: string, houses: { CoverState })
+	local count = 0
+	local pending = #houses
+	for _, cover in houses do
+		task.spawn(function()
+			if Arena.folder == folder and folder.Parent and cover.alive then
+				HouseCollapse.prepare(mapId, cover, Arena.debrisFolder)
+				local bodies = cover.model:FindFirstChild("Bodies")
+				if bodies then
+					for _, mesh in bodies:GetChildren() do
+						if mesh:GetAttribute("PackedHouseSkin") then
+							count += 1
+						end
+					end
+				end
+			end
+			pending -= 1
+		end)
+		task.wait()
+	end
+	while pending > 0 and Arena.folder == folder and folder.Parent do
+		task.wait()
+	end
+	if Arena.folder == folder and folder.Parent then
+		folder:SetAttribute("PackedMeshes", count)
+		folder:SetAttribute("SpawnPieces", 0)
+	end
+end
+
 local function prepareHouses(
 	folder: Folder,
 	mapId: string,
@@ -925,6 +957,16 @@ local function prepareHouses(
 			if cover.def.kind == "House" and cover.alive then
 				table.insert(houses, cover)
 			end
+		end
+		if folder:GetAttribute("PackedMeshes") ~= nil then
+			local ready = HouseCollapse.waitForPacked(mapId, function()
+				return Arena.folder == folder and folder.Parent ~= nil
+			end)
+			if ready then
+				preparePackedHouses(folder, mapId, houses)
+				return
+			end
+			folder:SetAttribute("PackedMeshes", nil)
 		end
 		local village = untimedOpening ~= nil and mapId == "Village"
 		local near = if village then orderHouses(houses, Arena.map.scale) else #houses
@@ -1053,6 +1095,9 @@ function Arena.build(
 	if untimedOpening and map.id == "Village" then
 		folder:SetAttribute("SpawnPieces", -1)
 	end
+	if HouseCollapse.hasPacked(map.id) then
+		folder:SetAttribute("PackedMeshes", -1)
+	end
 	folder.Parent = workspace
 	Arena.folder = folder
 	Arena.coverFolder = coverFolder
@@ -1086,7 +1131,7 @@ end
 function Arena.prepare(mapId: string)
 	-- Overlap the shared body upload with cover and scenery. The first
 	-- strike and the background pass join this same in-flight request.
-	if mapId == "Village" then
+	if mapId == "Village" or HouseCollapse.hasPacked(mapId) then
 		task.defer(HouseCollapse.prepareBodies, mapId)
 	end
 	MapVisuals.prepare(mapId)

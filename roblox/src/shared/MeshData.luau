@@ -348,7 +348,7 @@ end
 -- roblox/tools/upload-images.ts) when one was uploaded from the same pixels, which
 -- players fetch from Roblox's CDN and keep cached; otherwise built once from the place's
 -- bytes on first use (yields) as data-model content. Nil if it has neither.
-local function image(id: number): Content?
+function MeshData.image(id: number): Content?
 	local group = imagesGroup()
 	local entry: ImageEntry = group.models[id]
 	local uploaded = ImageAssets[entry.name]
@@ -432,14 +432,14 @@ function MeshData.namedImage(name: string): Content?
 	end
 	for id, entry: ImageEntry in imagesGroup().models do
 		if entry.name == name then
-			return image(id)
+			return MeshData.image(id)
 		end
 	end
 	return nil
 end
 
 -- The least transparency that makes Roblox draw a part as transparent.
-local CUTOUT_TRANSPARENCY = 0.02
+local CUTOUT_TRANSPARENCY = Config.MeshCutoutTransparency
 
 -- Whether cut-out cards (the trees' leaves and needles) cast shadows. Roblox's shadow map
 -- ignores a texture's alpha, so every card shadows as a solid quad: a broadleaf crown
@@ -554,7 +554,7 @@ end
 function dress(group: Group, id: number, part: MeshPart, seeThrough: boolean)
 	local imageId = group.chunks[id].image
 	if imageId then
-		local content = image(imageId)
+		local content = MeshData.image(imageId)
 		if content then
 			part.TextureContent = content
 			if cutsOut(imageId) then

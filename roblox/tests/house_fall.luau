@@ -174,9 +174,13 @@ return function(test, shared, root)
 		local function zero()
 			return 0
 		end
+		local skinLoader = footings or { prepare = noop, clone = noop }
+		skinLoader.hasPacked = skinLoader.hasPacked or function()
+			return false
+		end
 		local server = {
 			FallenPieces = { MAX_FRAGMENTS = 1, makeRoom = noop, live = zero, now = zero },
-			HouseFootings = footings or { prepare = noop, clone = noop },
+			HouseFootings = skinLoader,
 			TerrainWater = { apply = noop },
 			MapVisuals = {
 				ready = yes,

@@ -677,6 +677,7 @@ local function meshGroups(): { string }
 			if
 				name
 				and not string.match(name, "^Footings_")
+				and not string.match(name, "^HouseSkins_")
 				and not string.match(name, "^Ruins_")
 				and not string.match(name, "^Frame_")
 			then

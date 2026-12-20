@@ -686,6 +686,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 			SceneryClones = stub,
 			WorldHud = stub,
 			OpeningAssets = { init = noop, spawned = noop },
+			HouseSkinMotion = { init = noop },
 		}, {
 			FindFirstChild = function()
 				return folder

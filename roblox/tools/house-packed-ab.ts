@@ -1,0 +1,471 @@
+// From the repository root on macOS, with the candidate's mesh exports available:
+// bun roblox/tools/house-packed-ab.ts Village 190 control.rbxl candidate.rbxl AB
+// Alternate AB and BA in fresh pairs of slots. The same gated place can fill both roles.
+// Set BENCH_CAPTURE=0 for gameplay timing without screenshots, BENCH_TRACE=1 for
+// handoff diagnostics, or BENCH_LATER_SECONDS to move the later strike (default 3.35).
+// --check compiles every injection with Lune without starting Studio.
+// Disk usage is a cache proxy. The first hull poll can overlap an early shot.
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join, resolve } from "node:path";
+import { StudioClient, slotLock, slotOf, slotPlace, SLOTS_DIR } from "./studio.ts";
+
+const root = resolve("artifacts/performance/house-packed-ab");
+const maps: Record<string, number> = {
+  Village: 14,
+  Neighborhood: 37,
+  StressTest: 8,
+  Superstress: 2,
+  Harbor: 0,
+  Quarry: 0,
+};
+const capture = process.env.BENCH_CAPTURE !== "0";
+const trace = process.env.BENCH_TRACE === "1";
+const laterSeconds = Number(process.env.BENCH_LATER_SECONDS ?? 3.35);
+if (!Number.isFinite(laterSeconds) || laterSeconds < 1.65 || laterSeconds > 30)
+  throw Error("BENCH_LATER_SECONDS must be 1.65–30");
+const laterMs = Math.round(1000 * laterSeconds);
+const [map, slotInput, baseline, candidate, order = "AB"] = process.argv.slice(2);
+const firstSlot = Number(slotInput);
+const text = (file: string) => readFileSync(file, "utf8");
+const probe = text("roblox/tests/join_timing.studio.luau");
+const editFixture = text("roblox/tests/house_cold_ab.studio.luau");
+const clientCode = text("roblox/tests/house_packed_client.studio.luau");
+const serverCode = text("roblox/tests/house_packed_server.studio.luau");
+function replace(s: string, needle: string, replacement: string) {
+  if (s.split(needle).length !== 2) throw Error("stale probe insertion: " + needle);
+  return s.replace(needle, () => replacement);
+}
+// Derive per-house expectations separately from the server's count. A missing
+// upload or a late partial rig must be visible even when the server fell back.
+function prepare(level: string) {
+  const path = "roblox/src/meshes";
+  const expected: Record<string, [number, number]> = {};
+  for (const f of readdirSync(path).filter(
+    (f) => f.startsWith("HouseSkins_" + level + "_") && f.endsWith(".luau"),
+  )) {
+    let id = "";
+    for (const line of text(join(path, f)).split("\n")) {
+      const house = line.match(/^\s*\[(\d+)\] = \{/);
+      if (house) {
+        id = house[1];
+        if (expected[id]) throw Error("duplicate cover " + id);
+        expected[id] = [0, 0];
+      }
+      const sources = line.match(/sources = \{([^}]+)\}/);
+      if (sources) {
+        expected[id][0]++;
+        expected[id][1] += sources[1].match(/\d+/g)!.length;
+      }
+    }
+  }
+  const ids = Object.keys(expected)
+    .map(Number)
+    .sort((a, b) => a - b);
+  if (ids.length !== maps[level] || Object.values(expected).some(([n, j]) => !n || !j))
+    throw Error(
+      "Invalid packed exports for " + level + ". Run bun roblox/tools/export-levels.ts first.",
+    );
+  const meshes = Object.values(expected).reduce((n, x) => n + x[0], 0);
+  const joints = Object.values(expected).reduce((n, x) => n + x[1], 0);
+  const first = ids[0] ?? 0;
+  const later = level === "Village" ? 8 : (ids.at(-1) ?? 0);
+  // Use the same Play path and first-draw measurements as the ordinary cold join.
+  let client = replace(
+    probe,
+    'ballot.suggested == "Village"',
+    'ballot.suggested == workspace:GetAttribute("Level")',
+  );
+  client = replace(client, "timing probe expects Village", "wrong opening ballot");
+  client = replace(client, "ground_Village_", "ground_" + level + "_");
+  client = replace(client, "firstDraw(tank)\n\t\t\t\treturn", "bench(tank)\n\t\t\t\treturn");
+  client = replace(
+    client,
+    "\nrepeat\n\tlocal match",
+    "\n" + clientCode + "\nrepeat\n\tlocal match",
+  );
+  const vote =
+    'task.spawn(require(scripts.HudVote).send, ballot, ballot.suggested, "Classic", true)';
+  if (trace) client = replace(client, vote, vote + "\n\t\ttask.spawn(trace, scripts, match)");
+  const edit = (packed: boolean) => `local NO_HOUSES = false
+assert(game.PlaceId==0 and game:GetService("RunService"):IsEdit())
+assert(not game.ReplicatedStorage:FindFirstChild("PackedBenchPulse"))
+workspace:SetAttribute("Level", "${level}")
+workspace:SetAttribute("TestPackedHouses", ${packed})
+local pulse=Instance.new("RemoteEvent")
+pulse.Name="PackedBenchPulse"
+pulse.Parent=game.ReplicatedStorage
+local function add(kind,parent,source)
+ local s=Instance.new(kind)
+ s.Name="PackedBench"
+ s:SetAttribute("LaterSeconds",${laterSeconds})
+ s:SetAttribute("First",${first})
+ s:SetAttribute("Later",${later})
+ s:SetAttribute("Expected",[==[${JSON.stringify(expected)}]==])
+ s.Source=source
+ s.Parent=parent
+end
+add("Script",game.ServerScriptService,[==[${serverCode}]==])
+add("LocalScript",game.ReplicatedFirst,[==[${client}]==])
+${editFixture}`;
+  return { edit, client, expected, meshes, joints, first, later };
+}
+function run(command: string, args: string[], env = process.env) {
+  const r = spawnSync(command, args, { encoding: "utf8", timeout: 35000, env });
+  if (r.error || r.status !== 0) throw r.error ?? Error(command + " " + args[0] + " " + r.stderr);
+  return r.stdout;
+}
+if (map === "--check") {
+  for (const level of Object.keys(maps)) {
+    const fixture = prepare(level);
+    const sources = [fixture.edit(false), fixture.edit(true), serverCode, fixture.client];
+    const input =
+      'local luau = require("@lune/luau")\n' +
+      sources.map((source) => `assert(luau.load([====[${source}]====]))`).join("\n");
+    const result = spawnSync("lune", ["run", "-"], { input, encoding: "utf8", timeout: 10000 });
+    if (result.error || result.status !== 0)
+      throw result.error ?? Error(level + " " + result.stderr);
+    console.log(level, fixture.first, fixture.later, fixture.meshes, fixture.joints, "compiled");
+  }
+  process.exit(0);
+}
+if (
+  process.platform !== "darwin" ||
+  !Object.hasOwn(maps, map) ||
+  !["AB", "BA"].includes(order) ||
+  !Number.isSafeInteger(firstSlot) ||
+  firstSlot < 2 ||
+  !baseline ||
+  !candidate ||
+  ![baseline, candidate].every((p) => p.endsWith(".rbxl") && existsSync(p)) ||
+  resolve(SLOTS_DIR) !== resolve("roblox/build/studio-slots")
+)
+  throw Error(
+    "house-packed-ab.ts <map> <first fresh slot >=2> <control.rbxl> <packed.rbxl> [AB|BA]",
+  );
+const setup = prepare(map);
+mkdirSync(root, { recursive: true });
+const output = mkdtempSync(join(root, map + "-"));
+const places = { A: realpathSync(baseline), B: realpathSync(candidate) };
+console.log("Bench output", output);
+await Bun.write(
+  join(output, "plan.json"),
+  JSON.stringify(
+    {
+      places,
+      order,
+      firstSlot,
+      laterSeconds,
+      trace,
+      capture,
+      map,
+      expected: setup.expected,
+      meshes: setup.meshes,
+      joints: setup.joints,
+      first: setup.first,
+      later: setup.later,
+    },
+    null,
+    2,
+  ),
+);
+mkdirSync(SLOTS_DIR, { recursive: true });
+const placeFile = (slot: number) => join(SLOTS_DIR, slotPlace(slot));
+function fresh(slot: number) {
+  if ([placeFile(slot), placeFile(slot) + ".lock", slotLock(slot)].some(existsSync))
+    throw Error("Used Studio slot " + slot);
+}
+fresh(firstSlot);
+fresh(firstSlot + 1);
+const slotTool = "roblox/tools/studio-slots.ts";
+function processes() {
+  return run("ps", ["-axo", "pid=,args="])
+    .split("\n")
+    .filter((x) => /\/MacOS\/RobloxStudio( |$)/.test(x));
+}
+async function sample(arm: "A" | "B", slot: number) {
+  fresh(slot);
+  const directory = join(output, arm);
+  mkdirSync(directory);
+  const cache = mkdtempSync("/private/tmp/px-packed-" + slot + ".");
+  const env = { ...process.env, STUDIO_ID: "", STUDIO_NAME: "", STUDIO_SLOT: String(slot) };
+  const place = placeFile(slot);
+  const note = "packed bench " + directory;
+  const pidLock = place + ".lock";
+  const pid = () => (existsSync(pidLock) ? text(pidLock).split("\n")[0].trim() : "");
+  let owner = "",
+    selected = "",
+    claimed = false,
+    playing = false,
+    log = "";
+  const cachePath = join(cache, "Roblox", "rbx-storage");
+  const cacheSize = () => Number(run("du", ["-sk", cachePath]).trim().split(/\s/)[0]);
+  const cacheKiB: Record<string, number> = {};
+  const httpKiB: Record<string, number> = {};
+  const measureCache = (stage: string) => {
+    cacheKiB[stage] = cacheSize();
+    const http = join(cache, "Roblox", "http");
+    if (existsSync(http)) httpKiB[stage] = Number(run("du", ["-sk", http]).trim().split(/\s/)[0]);
+  };
+  const captures: Record<string, number[]> = {};
+  const issues: string[] = [];
+  let start = 0;
+  console.log("Bench launch", arm, slot, cache);
+  const client = new StudioClient();
+  function owned() {
+    return owner !== "" && pid() === owner;
+  }
+  function lockMatches() {
+    const file = join(slotLock(slot), "owner.json");
+    return existsSync(file) && JSON.parse(text(file)).note === note;
+  }
+  async function call(name: string, args: Record<string, unknown>) {
+    if (!selected || !owned() || !claimed || !lockMatches()) throw Error("Unowned Studio");
+    const reply = await client.call(name, { ...args, studio_id: selected });
+    if (reply.isError) throw Error(JSON.stringify(reply.content));
+    return reply.content as Array<{ type: string; text?: string; data?: string }>;
+  }
+  async function lines(name: string, args: Record<string, unknown>) {
+    return (await call(name, args)).map((c) => c.text ?? "").join("\n");
+  }
+  async function shot(label: string) {
+    const stamp = Date.now() - start;
+    try {
+      const content = await call("screen_capture", {
+        capture_id: "PackedBench_" + slot + "_" + label,
+        datamodel_type: "Client",
+      });
+      const image = content.find((c) => c.type === "image");
+      if (!image?.data) throw Error("capture has no data");
+      const buf = Buffer.from(image.data, "base64");
+      await Bun.write(join(directory, label + (buf[0] === 137 ? ".png" : ".jpg")), buf);
+    } catch (e) {
+      issues.push("capture " + label + " " + String(e));
+    }
+    captures[label] = [stamp, Date.now() - start];
+  }
+  try {
+    await client.start();
+    const existing = await client.studios();
+    const running = processes();
+    if (
+      existing.some((s) => slotOf(s) === slot) ||
+      running.some((s) => s.includes(slotPlace(slot))) ||
+      running.length >= Number(process.env.STUDIO_MAX ?? 4)
+    )
+      throw Error("Studio slot conflict or Studio limit reached");
+    copyFileSync(places[arm], place, constants.COPYFILE_EXCL);
+    run("open", [
+      "-g",
+      "-n",
+      "--env",
+      "TMPDIR=" + cache + "/",
+      "-a",
+      "/Applications/RobloxStudio.app",
+      "--args",
+      "-task",
+      "EditFile",
+      "-localPlaceFile",
+      place,
+    ]);
+    // Never infer a default Studio. Require a newly observed local slot, the
+    // exclusive copy's lock PID and exactly that path in the process arguments.
+    const until = Date.now() + 40000;
+    while (Date.now() < until) {
+      const studios = (await client.studios()).filter((s) => slotOf(s) === slot);
+      const name = pid();
+      if (
+        /^\d+$/.test(name) &&
+        studios.length === 1 &&
+        !studios[0].persistedToCloud &&
+        !existing.some((s) => s.id === studios[0].id)
+      ) {
+        const exact = processes().filter((s) => s.includes(slotPlace(slot)));
+        if (
+          exact.length !== 1 ||
+          !exact[0].includes(place) ||
+          exact[0].trim().split(/\s/)[0] !== name
+        )
+          throw Error("Studio pid mismatch");
+        selected = studios[0].id;
+        owner = name;
+        break;
+      }
+      await Bun.sleep(400);
+    }
+    if (!selected || existsSync(slotLock(slot))) throw Error("No isolated Studio available");
+    run("bun", [slotTool, "claim", String(slot), note], env);
+    claimed = true;
+    const result = await lines("execute_luau", {
+      datamodel_type: "Edit",
+      code: setup.edit(arm === "B"),
+    });
+    if (!result.includes("cold join instrumentation installed"))
+      throw Error("Instrumentation failed " + result);
+    measureCache("before");
+    if (cacheKiB.before > 1024) throw Error("cache already populated " + cacheKiB.before);
+    start = Date.now();
+    console.log(arm, "starting local Play");
+    await call("start_stop_play", { is_start: true });
+    playing = true;
+    let hullAt = 0;
+    let progressAt = start + 8000;
+    while (Date.now() - start < 100000 + laterMs) {
+      await Bun.sleep(110);
+      const s = await lines("get_console_output", {});
+      if (s)
+        log = s.startsWith(log)
+          ? s
+          : log +
+            "\n" +
+            s
+              .split("\n")
+              .filter((line) => !log.includes(line))
+              .join("\n");
+      if (
+        /experienced an error|Script '[^']+', Line|Startup failed|JoinTiming TIMEOUT|is not a valid member/.test(
+          log,
+        )
+      )
+        throw Error(log.slice(-1100));
+      if (!hullAt && Date.now() >= progressAt) {
+        await Bun.write(join(directory, "studio.log"), log);
+        console.log(
+          arm,
+          "waiting for hull",
+          Date.now() - start,
+          log.trim().split("\n").filter(Boolean).slice(-3),
+        );
+        progressAt = Date.now() + 8000;
+      }
+      if (!hullAt && log.includes("JoinTiming menu")) {
+        hullAt = Date.now();
+        console.log(arm, log.match(/JoinTiming menu=[^\n]+/)?.[0]);
+        measureCache("hullPoll");
+        if (capture) await shot("drive");
+      }
+      if (capture && hullAt) {
+        const t = Date.now() - hullAt;
+        if (!captures.strike && t >= 440) await shot("strike");
+        else if (!captures.later && t >= laterMs + 250) await shot("later");
+        else if (!captures.collapse && t >= laterMs + 2180) await shot("collapse");
+        else if (!captures.ruins && t >= laterMs + 3650) await shot("ruins");
+      }
+      if (log.includes("BenchComplete")) break;
+    }
+    measureCache("after");
+    if (!log.includes("BenchComplete") || !log.includes("FirstDraw fewest"))
+      throw Error("Incomplete client probe");
+    const frames = await lines("execute_luau", {
+      datamodel_type: "Client",
+      code: `
+assert(game.PlaceId==0 and game:GetService("RunService"):IsStudio())
+local a={}
+for k,v in game.ReplicatedFirst.PackedBench:GetAttributes() do
+ if k:match("^Frames_") then a[k]=game.HttpService:JSONDecode(v) end
+end
+return game.HttpService:JSONEncode(a)`,
+    });
+    await Bun.write(join(directory, "frames.txt"), frames);
+    const record = (key: string) => {
+      const match = log.match(new RegExp("Bench" + key + "\\s+(\\{[^\\n]*\\})"));
+      if (!match) throw Error("missing " + key);
+      return JSON.parse(match[1]);
+    };
+    const coverage = record("Coverage"),
+      traffic = record("Traffic");
+    const skinStatus = coverage.skinStatus ?? {};
+    if (skinStatus.Loading || skinStatus.Failure || skinStatus.TimedOut || skinStatus.Opaque)
+      issues.push("packed skin pending, failed or missing URI at hull");
+    if (arm === "A" && coverage.packed > 0) issues.push("control already has packed houses");
+    if (coverage.houses !== maps[map]) issues.push("wrong house count");
+    if (
+      arm === "B" &&
+      maps[map] &&
+      (coverage.completeHouses !== maps[map] ||
+        coverage.packed !== setup.meshes ||
+        coverage.expected !== setup.meshes ||
+        coverage.joints !== setup.joints)
+    )
+      issues.push("incomplete packed coverage at hull");
+    if (maps[map] && (!traffic.firstSeen || !traffic.laterSeen || !log.includes("BenchCollapsed")))
+      issues.push("incomplete damage timeline");
+    if (traffic.unbound > 0) issues.push("unbound motion links");
+    if (arm === "B" && maps[map] && traffic.seenLinks === 0) issues.push("no packed motion links");
+    if (/FirstDraw status\s+(Failure|TimedOut)|FirstDraw fewest=0/.test(log))
+      issues.push("tank or terrain unavailable");
+    if (
+      traffic.visibleLoading ||
+      traffic.visibleFailed ||
+      traffic.visibleCollider ||
+      /DrawPending|timed out waiting|still fetching at handoff/.test(log)
+    )
+      issues.push("visible fetch, timeout or visible collider");
+    if (capture && Object.keys(captures).length < 5) issues.push("missing captures");
+    if (!frames.includes("Frames_collapse")) issues.push("missing raw frame times");
+    if (log.includes("BenchMissingWindow")) issues.push("no frames within a stage");
+    console.log(
+      arm,
+      log
+        .split("\n")
+        .filter((l) =>
+          /JoinTiming|BenchCoverage|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:/.test(
+            l,
+          ),
+        )
+        .join("\n"),
+    );
+    console.log(arm, "cacheKiB", cacheKiB, "issues", issues);
+    return {
+      arm,
+      slot,
+      coverage,
+      traffic,
+      issues,
+      hull: Number(log.match(/hull=(\d+)/)?.[1]),
+      cacheKiB,
+    };
+  } catch (error) {
+    issues.push(String(error));
+    throw error;
+  } finally {
+    try {
+      await Bun.write(join(directory, "studio.log"), log);
+      await Bun.write(
+        join(directory, "run.json"),
+        JSON.stringify({ arm, map, slot, cache, cacheKiB, httpKiB, captures, issues }, null, 2),
+      );
+      if (playing && owned() && lockMatches()) await call("start_stop_play", { is_start: false });
+    } finally {
+      client.close();
+      if (claimed && owned() && lockMatches()) {
+        const same = processes().filter((s) => s.includes(slotPlace(slot)));
+        if (
+          same.length !== 1 ||
+          !same[0].includes(place) ||
+          same[0].trim().split(/\s/)[0] !== owner
+        )
+          throw Error("Refusing to close changed Studio");
+        run("bun", [slotTool, "release", String(slot)], env);
+        console.log(arm, "stopping disposable slot", slot);
+        run("bun", [slotTool, "stop", String(slot)], env);
+      }
+    }
+  }
+}
+const rows = [];
+for (const [index, arm] of [...order].entries())
+  rows.push(await sample(arm as "A" | "B", firstSlot + index));
+const delta = rows.find((r) => r.arm === "B")!.hull - rows.find((r) => r.arm === "A")!.hull;
+console.log("candidate minus control hull (ms)", delta, output);
+await Bun.write(join(output, "pair.json"), JSON.stringify({ rows, delta }, null, 2));
+process.exit(rows.some((row) => row.issues.length) ? 1 : 0);
