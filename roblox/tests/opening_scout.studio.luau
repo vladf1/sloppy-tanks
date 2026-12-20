@@ -14,9 +14,10 @@ local function scoutFirstFrames(tank)
 			then
 				visible += 1
 				local mesh = part.MeshContent
+				local texture = part.TextureContent
 				if
 					math.abs(part.Size.Z - 3.6895 * 3) < 0.001
-					and part.TextureContent.Uri == "rbxassetid://71305573042882"
+					and (texture.Uri == "rbxassetid://71305573042882" or texture.SourceType == Enum.ContentSourceType.Opaque or texture.SourceType == Enum.ContentSourceType.Object)
 					and (
 						(localHull and mesh.SourceType ~= Enum.ContentSourceType.Uri)
 						or (not localHull and mesh.Uri == "rbxassetid://84927875735095")

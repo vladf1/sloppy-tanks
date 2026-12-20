@@ -683,9 +683,9 @@ const UPLOADED_IMAGE_SIZE: usize = 1024;
 /// Writes every image the meshes sample as the group `Images`: each image's bytes are
 /// a chunk, and `models` lists its name, chunk, size, channels and hash. Each is also
 /// written as `build/images/<name>.png`, with `build/images/index.json` giving their
-/// hashes, for `roblox/tools/upload-images.ts` to upload. An image already uploaded
-/// from the same pixels (`uploads`, that tool's manifest) keeps no chunk: players get it
-/// from Roblox's CDN (`MeshData` reads `ImageAssets`), so the place need not carry it.
+/// hashes, for `roblox/tools/upload-images.ts` to upload. Most matching uploads
+/// use Roblox's CDN. Keep the armor atlas's exact pixels in the place because
+/// it is shared by every opening tank and can stall the first rendered frame.
 pub fn images(out: &Output, images: &[(String, Image)], uploads: Option<&Path>) {
     let uploaded = uploaded_images(uploads);
     let pngs = out.bytes.with_file_name("images");
@@ -708,9 +708,13 @@ pub fn images(out: &Output, images: &[(String, Image)], uploads: Option<&Path>) 
         keyed.extend_from_slice(&image.pixels);
         let image_hash = hash(&keyed);
         write!(models, "\t\t{{ name = {name:?}, ").unwrap();
-        if uploaded.get(name) != Some(&image_hash) {
+        let opening_armor = name == "textures_tanks_armor_wear";
+        if opening_armor || uploaded.get(name) != Some(&image_hash) {
             let chunk = group.data(image.pixels.clone());
             write!(models, "chunk = {chunk}, ").unwrap();
+        }
+        if opening_armor {
+            models.push_str("preferEmbedded = true, ");
         }
         writeln!(
             models,

@@ -93,10 +93,11 @@ export type Instances = { chunks: { number }, placements: number, count: number 
 -- placements that pass the density check need a transform or colours.
 export type Placements = { data: buffer, count: number, colorCount: number, stride: number }
 -- Meshes/Images: each image's name, size, channels and the hash of its pixels, and its
--- bytes (sRGB, rows from the top, RGB or RGBA) as a chunk unless it was uploaded.
+-- bytes (sRGB, rows from the top, RGB or RGBA) for local textures.
 type ImageEntry = {
 	name: string,
 	chunk: number?,
+	preferEmbedded: boolean?,
 	width: number,
 	height: number,
 	channels: number,
@@ -354,15 +355,14 @@ local function imagesGroup(): Group
 	return imageGroup :: Group
 end
 
--- Image `id` as content: its uploaded Image asset (`ImageAssets`,
--- roblox/tools/upload-images.ts) when one was uploaded from the same pixels, which
--- players fetch from Roblox's CDN and keep cached; otherwise built once from the place's
--- bytes on first use (yields) as data-model content. Nil if it has neither.
+-- Images normally use their matching CDN upload. The opening armor atlas is
+-- built once from the place's pixels, with its matching upload available as
+-- fallback. A local build may yield.
 function MeshData.image(id: number): Content?
 	local group = imagesGroup()
 	local entry: ImageEntry = group.models[id]
 	local uploaded = ImageAssets[entry.name]
-	if uploaded and uploaded.hash == entry.hash then
+	if uploaded and uploaded.hash == entry.hash and not (entry.preferEmbedded and entry.chunk) then
 		return Content.fromUri(`rbxassetid://{uploaded.id}`)
 	end
 	local found = images[id]
@@ -377,6 +377,7 @@ function MeshData.image(id: number): Content?
 	images[id] = found
 	local started = os.clock()
 	local converted = started
+	local workingImage: EditableImage? = nil
 	local made, content = pcall(function()
 		if not entry.chunk then
 			error(`{entry.name} is neither in the place nor uploaded from these pixels`)
@@ -396,15 +397,18 @@ function MeshData.image(id: number): Content?
 		converted = os.clock()
 		local size = Vector2.new(entry.width, entry.height)
 		local editableImage = AssetService:CreateEditableImage({ Size = size })
+		workingImage = editableImage
 		editableImage:WritePixelsBuffer(Vector2.zero, size, rgba)
 		local result, imageContent =
 			AssetService:CreateDataModelContentAsync(Content.fromObject(editableImage))
-		editableImage:Destroy()
 		if result ~= Enum.CreateContentResult.Success then
 			error(tostring(result))
 		end
 		return imageContent
 	end)
+	if workingImage then
+		workingImage:Destroy()
+	end
 	if made then
 		print(
 			string.format(
@@ -420,7 +424,13 @@ function MeshData.image(id: number): Content?
 		warn(string.format("MeshData: image %s failed: %s", entry.name, tostring(content)))
 	end
 	local waiting = found.waiting :: { thread }
-	found.content, found.waiting = if made then content else nil, nil
+	found.content = if made
+		then content
+		elseif uploaded and uploaded.hash == entry.hash then Content.fromUri(
+			`rbxassetid://{uploaded.id}`
+		)
+		else nil
+	found.waiting = nil
 	for _, thread in waiting do
 		task.spawn(thread)
 	end

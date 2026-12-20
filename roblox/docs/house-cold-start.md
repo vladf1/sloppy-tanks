@@ -862,6 +862,76 @@ their wave checks in 0.90–1.33 s. The reference counts describe mesh URIs,
 and the queue counts come from ContentProvider. HTTP request counts remain
 unmeasured. This remains a single-client Studio experiment.
 
+The normal Team launch first opens on Village. Choosing Neighborhood builds
+a replacement during `TeamLaunch`. In two real-route trials the client
+submitted 199 Village preload entries during that transition. The forced
+Neighborhood setup used above starts with the destination already selected.
+In a real-route staging probe, an early debug strike on house 71 exposed 51
+loading pieces. The default wave chooses lanes 1 and 3, while house 71 is
+close to the fifth Red lane. That exposure needs addressing before release.
+
+#### Share in-flight Garage preview requests
+
+The three pairs of team previews share four identical mesh and texture
+pairs per vehicle. Full-preview matching found zero identical batches.
+Matching individual carriers removed 12 of 48 typed preload entries.
+The scratch setup saved 0.933 s in Neighborhood and 1.797 s in Village.
+
+| Exact packaged comparison | First control before → after |
+| --- | ---: |
+| Neighborhood cold, Low A → B | 3.665 → 4.049 s |
+| Neighborhood cold, Auto B → A | 3.666 → 4.949 s |
+| Village cold, Auto A → B | 3.532 → 2.815 s |
+| Neighborhood warm, Auto B → A | 3.981 → 3.990 s |
+| Neighborhood cold, Low B → A | 3.567 → 4.500 s |
+
+All runs passed the field's first-draw and damage checks. In the slower
+Auto Neighborhood candidate, an ordinary arena batch finished at 4.786 s,
+after its last Garage batch at 2.753 s. The viewport inserted the preview
+250 ms earlier in that Neighborhood pair and 901 ms later in Village.
+
+The experiment stays on the `codex/roblox-garage-preload-experiment` branch
+at `2bad0b16`. Review found readiness gaps after an exhausted shared fetch
+and after launch cancellation. The 351-test suite covered filtered retries
+and follower waits. Per-launch preview ownership and shared failure handling
+need additional coverage.
+
+#### Include three small server-side model templates
+
+A validated optional package included the existing Tanks, Pickups and Timber
+templates in ServerStorage. The 78 mesh templates added 220,444 bytes to the
+place. Clients still use the same mesh references. The first control times
+were 3.781 → 3.665 s in Neighborhood and 3.186 → 2.834 s and
+2.880 → 2.917 s in Village. The Neighborhood control reproduced a stock
+damage fetch. All three candidates passed.
+
+The first Village Garage viewport measurement went from 1.181 to 1.098 s.
+Both arms rendered eight tank mesh parts across its first twelve samples.
+The result supports a small change in preview timing. The package stays in
+Studio while comparing the overall join path.
+
+#### Bundle the opening armor atlas
+
+The same 256 × 256 atlas was a recurring source of first-frame renderer
+waits. The exporter retains its exact pixels in the place. The server
+prepares the atlas alongside the opening jobs and caches the result.
+A matching CDN upload is available if local image creation fails.
+
+| Studio comparison | First control before → after |
+| --- | ---: |
+| Neighborhood cold, Auto A → B | 4.116 → 3.905 s |
+| Village cold, Auto B → A | 3.251 → 2.864 s |
+| Neighborhood cold, Low B → A | 7.099 → 3.687 s |
+| Neighborhood warm, Auto B → A | 4.149 → 3.805 s |
+
+All four pairs passed the first-draw and damage checks. Each candidate had
+three armor-textured pieces throughout the first 20 samples. The recorded
+opening Village frames showed the same armor colors, silhouette and terrain.
+Local image creation took 27–34 ms in the first two pairs. A two-atlas trial
+also included the alpha trees, with cold Neighborhood results of
+4.167 → 3.663 s and 3.683 → 3.704 s. The single-atlas package is the release
+candidate.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record

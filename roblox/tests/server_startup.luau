@@ -11,8 +11,8 @@ return function(test, shared, root)
 		local function empty()
 			return {}
 		end
-		local function run(fn)
-			fn()
+		local function run(fn, ...)
+			fn(...)
 		end
 		local event = { Connect = noop }
 		local prepared, previews, attributes = {}, {}, {}
@@ -41,6 +41,10 @@ return function(test, shared, root)
 			},
 			MeshData = {
 				meshesFolder = noop,
+				namedImage = function(name)
+					assert(name == "textures_tanks_armor_wear" and not prepared.armor)
+					prepared.armor = true
+				end,
 				part = function(_, id)
 					assert(prepared.Humvee, "requested a Hunter before it was ready")
 					return {
@@ -165,7 +169,9 @@ return function(test, shared, root)
 				},
 			},
 		})()
-		assert(attributes.WorldReady and attributes.MenuReady and prepared.Balanced)
+		assert(
+			attributes.WorldReady and attributes.MenuReady and prepared.Balanced and prepared.armor
+		)
 		assert(attributes.BuildTotal == attributes.BuildFinished)
 		return prepared, previews, callbacks, tank, { Parent = services.Players }, effects, polls
 	end

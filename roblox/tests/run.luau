@@ -78,6 +78,7 @@ local STEP = 1 / 60
 
 require("./loading")(test)
 require("./opening_assets")(test, ROOT)
+require("./opening_armor")(test, ROOT)
 require("./quickplay")(test, shared, ROOT)
 require("./preview_handoff")(test, shared, ROOT)
 require("./camera_motion")(test, shared, ROOT)

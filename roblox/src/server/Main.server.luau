@@ -305,6 +305,7 @@ if not soloMap then
 	ReplicatedStorage:SetAttribute("MenuReady", true)
 end
 do
+	task.defer(MeshData.namedImage, "textures_tanks_armor_wear")
 	local jobs = {
 		-- Start the CDN requests before decoding the local meshes.
 		{
