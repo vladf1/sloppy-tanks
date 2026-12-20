@@ -283,6 +283,21 @@ end
 
 -- The tiles ----------------------------------------------------------------------------
 
+-- Put the weapon first so even a truncated attacker name leaves the cause intact.
+function BattleReport.phoneCause(outcome: Outcome, cause: Cause?): string?
+	if outcome ~= "lost" or not cause then
+		return nil
+	end
+	local weapon = cause.weapon and BattleReport.DAMAGE_LABELS[cause.weapon]
+	local source = if cause.ownGoal then "Self-inflicted" else cause.killer
+	if not source or source == "" then
+		return weapon
+	elseif weapon then
+		return `{weapon}  ·  {source}`
+	end
+	return if cause.ownGoal then source else `Destroyed by {source}`
+end
+
 -- The Solo phone card has no kills meter. Like battle_report.rs, compare
 -- with the prior score only. An improvement already has a star.
 function BattleReport.phoneKillLabel(kills: number, previous: Stats?): string

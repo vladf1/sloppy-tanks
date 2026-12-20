@@ -8,6 +8,10 @@ local roblox = require("@lune/roblox")
 local place = roblox.deserializePlace(fs.readFile(process.args[1]))
 local storage = place:GetService("ServerStorage")
 local uploads = luau.load(place:GetService("ReplicatedStorage").Shared.ModelAssets.Source)()
+local serde = require("@lune/serde")
+local root = debug.info(1, "s"):match("^@?(.*)/tools/check%-place") or "."
+local compact = table.find(process.args, "--compact-stress")
+local packed = 0
 local checked = 0
 for _, index in storage.MeshIndexes:GetChildren() do
 	if not index.Source:find("pageBytes = ", 1, true) then
@@ -25,10 +29,38 @@ for _, index in storage.MeshIndexes:GetChildren() do
 		local folder = storage.MeshBytes:FindFirstChild(index.Name)
 		assert(folder, "Missing ServerStorage.MeshBytes." .. index.Name)
 		assert(folder:GetAttribute("Hash") == group.hash, "Stale bytes for " .. index.Name)
+		local reference
+		local map = index.Name:match("_(%w+)$")
+		if compact and (map == "StressTest" or map == "Superstress") then
+			local path = root .. "/build/meshes/" .. index.Name .. ".rbxm"
+			reference = roblox.deserializeModel(fs.readFile(path))[1]
+			assert(
+				reference:GetAttribute("Hash") == group.hash,
+				"Stale raw reference for " .. index.Name
+			)
+			assert(
+				#folder:GetChildren() == math.ceil(needed / group.pageBytes),
+				"Wrong page count for " .. index.Name
+			)
+			packed += 1
+		end
 		for page = 1, math.ceil(needed / group.pageBytes) do
 			local holder = folder:FindFirstChild(string.format("P%03d", page))
 			local bytes = holder and holder:GetAttribute("Bytes")
 			local size = math.min(group.pageBytes, needed - (page - 1) * group.pageBytes)
+			if reference then
+				assert(
+					holder and not bytes and holder:GetAttribute("Size") == size,
+					`Wrong decoded size for {index.Name} page {page}`
+				)
+				local frame = holder:GetAttribute("Zstd")
+				assert(type(frame) == "string", `Missing Zstd frame for {index.Name} page {page}`)
+				bytes = serde.decompress("zstd", frame)
+				assert(
+					bytes == reference[holder.Name]:GetAttribute("Bytes") and #bytes == size,
+					"Wrong compressed page: " .. index.Name
+				)
+			end
 			assert(
 				type(bytes) == "string" and #bytes >= size,
 				`Missing data for {index.Name} page {page}`
@@ -40,14 +72,15 @@ end
 assert(checked > 0, "No packaged data checked")
 print(`Checked {checked} local data groups in the built place`)
 
+if compact then
+	assert(packed == 6, "Expected six compressed stress groups")
+end
 local opening = storage:FindFirstChild("OpeningModels")
-if process.args[2] ~= "--opening-models" then
+if not table.find(process.args, "--opening-models") then
 	assert(not opening, "Unexpected ServerStorage.OpeningModels in an ordinary build")
 	return
 end
 
-local serde = require("@lune/serde")
-local root = debug.info(1, "s"):match("^@?(.*)/tools/check%-place") or "."
 local groups = serde.decode("json", fs.readFile(root .. "/assets/models.json")).groups
 local names = serde.decode("json", fs.readFile(root .. "/tools/opening-models.json"))
 assert(opening and opening:IsA("Folder"), "Missing ServerStorage.OpeningModels")

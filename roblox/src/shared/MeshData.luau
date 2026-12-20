@@ -118,7 +118,9 @@ end
 local pageFolders: { [Group]: Instance } = {}
 -- The page a group read last, kept because a group's chunks are read in order and
 -- several share a page.
-local lastPage: { [Group]: { index: number, data: buffer } } = {}
+local lastPage: { [Group]: { index: number, data: buffer, packed: boolean? } } = {}
+-- False while the local workers share a page, true once the group is ready.
+local prepared: { [Group]: boolean } = {}
 
 local function pagesOf(group: Group): Instance
 	local found = pageFolders[group]
@@ -149,11 +151,23 @@ local function page(group: Group, index: number): buffer
 	end
 	local holder = pagesOf(group):FindFirstChild(string.format("P%03d", index))
 	local bytes = holder and holder:GetAttribute("Bytes")
-	if type(bytes) ~= "string" then
+	if type(bytes) == "string" then
+		local data = buffer.fromstring(bytes)
+		lastPage[group] = { index = index, data = data }
+		return data
+	end
+	-- Only published stress maps can have packed pages. A one-off read
+	-- outside prepare must not keep a decompressed page alive.
+	local packed = holder and holder:GetAttribute("Zstd")
+	if not holder or type(packed) ~= "string" then
 		error(`{group.script.Name} has no page {index}`)
 	end
-	local data = buffer.fromstring(bytes)
-	lastPage[group] = { index = index, data = data }
+	local data = game:GetService("EncodingService")
+		:DecompressBuffer(buffer.fromstring(packed), Enum.CompressionAlgorithm.Zstd)
+	assert(buffer.len(data) == holder:GetAttribute("Size"), "Corrupt packed mesh page")
+	if prepared[group] == false then
+		lastPage[group] = { index = index, data = data, packed = true }
+	end
 	return data
 end
 
@@ -305,7 +319,6 @@ end
 
 type Built = { part: MeshPart?, center: Vector3, waiting: { thread }? }
 local built: { [Group]: { [number]: Built } } = {}
-local prepared: { [Group]: boolean } = {}
 -- What has been built, for the failure warning.
 local totals = { meshes = 0, vertices = 0, triangles = 0 }
 
@@ -824,11 +837,16 @@ function MeshData.prepare(group: Group)
 	end
 	local workers = math.min(BUILDS_IN_FLIGHT, #ids)
 	if workers > 0 then
+		prepared[group] = false
 		running = workers
 		for _ = 1, workers do
 			task.spawn(worker)
 		end
 		coroutine.yield()
+		local last = lastPage[group]
+		if last and last.packed then
+			lastPage[group] = nil
+		end
 	end
 	prepared[group] = true
 end

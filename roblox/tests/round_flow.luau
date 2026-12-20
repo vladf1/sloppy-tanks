@@ -523,6 +523,40 @@ return function(test, shared, root)
 			"Solo rebuilt the fresh arena"
 		)
 		assert(openingMeshes == 2)
+		-- An interruption can send pauseSolo directly after readySolo, before
+		-- the first Heartbeat could spawn anyone. Freeze the real lineup.
+		do
+			local spawned = 0
+			for _, tank in tanks.list do
+				tank.respawnAt = now
+			end
+			function tanks.spawn(tank)
+				assert(tank.openingSlot ~= nil and tank.respawnAt and not tank.alive)
+				tank.alive, tank.openingSlot, tank.respawnAt = true, nil, nil
+				spawned += 1
+			end
+			function tanks.setPaused()
+				assert(spawned == #tanks.list, "Solo froze before its opening tanks spawned")
+			end
+			server.FallenPieces.setPaused = noop
+			match.controlSolo(a, "pauseSolo", true)
+			match.deploy()
+			match.controlSolo(b, "pauseSolo", true)
+			assert(spawned == 0 and not match.paused(), "ordinary deployment spawned early")
+			match.controlSolo(a, "pauseSolo", true)
+			assert(match.paused() and tanks.ofPlayer(a).alive)
+			assert(attributes.Enemies == modules.Config.Solo.activeEnemies)
+			assert(attributes.TimeLeft == modules.Config.Solo.time)
+			match.controlSolo(a, "pauseSolo", true)
+			match.controlSolo(a, "pauseSolo", false)
+			assert(not match.paused() and attributes.TimeLeft == modules.Config.Solo.time)
+			-- Defeated bots must still wait for the normal reinforcement path.
+			local bot = tanks.list[#tanks.list]
+			bot.alive = false
+			match.controlSolo(a, "pauseSolo", true)
+			assert(not bot.alive and attributes.Enemies == modules.Config.Solo.activeEnemies - 1)
+			match.controlSolo(a, "pauseSolo", false)
+		end
 		match.startSolo(a, "Balanced", "Harbor", "Normal", "Classic")
 		assert(openingMeshes == 2, "a warm replay still replicates fresh meshes")
 		assert(built == before + 2, "Solo replay must reset the map")

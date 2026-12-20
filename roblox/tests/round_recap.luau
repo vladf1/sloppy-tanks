@@ -47,6 +47,20 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(line == "One more run?", "missing cause leaves the prompt intact")
 	end)
 
+	test("a phone names the weapon before the attacker on a Solo loss", function()
+		local enemy = { killer = "DUST DEVIL", weapon = "Rocket" }
+		assert(Report.phoneCause("lost", enemy) == "Rocket blast  ·  DUST DEVIL")
+		assert(
+			Report.phoneCause("lost", { killer = "Me", weapon = "Mine", ownGoal = true })
+				== "Mine explosion  ·  Self-inflicted"
+		)
+		assert(Report.phoneCause("lost", { weapon = "Drum" }) == "Exploding barrel")
+		assert(Report.phoneCause("lost", { killer = "NITRO" }) == "Destroyed by NITRO")
+		assert(Report.phoneCause("lost", { weapon = "None", killer = "" }) == nil)
+		assert(Report.phoneCause("lost", nil) == nil)
+		assert(Report.phoneCause("won", enemy) == nil and Report.phoneCause("ended", enemy) == nil)
+	end)
+
 	test("a multikill and busiest minute use rolling, half-open windows", function()
 		local record = CombatRecord.new()
 		for _, time in { 0, 5, 9, 60 } do

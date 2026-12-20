@@ -838,6 +838,16 @@ function Match.controlSolo(player: Player, action: string, value: boolean?)
 		finish(nil, true)
 	elseif action == "pauseSolo" and type(value) == "boolean" and paused ~= value then
 		paused = value
+		-- An interruption can pause right after readySolo, before the first
+		-- Heartbeat spawns the lineup. Spawn only pending opening seats, then
+		-- freeze the hulls without stepping the clock or spawn protection.
+		if paused and Tanks.acceptingRespawns then
+			for _, tank in Tanks.list do
+				if tank.openingSlot ~= nil and tank.respawnAt and not tank.alive then
+					Tanks.spawn(tank)
+				end
+			end
+		end
 		Tanks.setPaused(paused)
 		MovableCover.setPaused(paused)
 		FallenPieces.setPaused(paused)

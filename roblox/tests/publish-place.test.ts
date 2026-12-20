@@ -3,7 +3,37 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openingModels, publish } from "../tools/publish-place.ts";
+import { compactPages, openingModels, publish } from "../tools/publish-place.ts";
+
+test("compact stress pages carry independent Zstd frames with their original binary sizes", () => {
+  const full = Buffer.alloc(1 << 20, Buffer.from([0, 255, 10, 23]));
+  const tail = Buffer.from([0, 10, 128, 0]);
+  const header = {
+    hash: "sample",
+    pages: [
+      ["P001", full.length],
+      ["P002", tail.length],
+    ],
+  };
+  const source = Buffer.concat([Buffer.from(JSON.stringify(header) + "\n"), full, tail]);
+  const group = compactPages(source);
+  expect(group.$attributes.Hash).toBe(header.hash);
+  for (const [name, raw] of [
+    ["P001", full],
+    ["P002", tail],
+  ] as const) {
+    const page = group[name].$attributes;
+    expect(page.Size).toBe(raw.length);
+    const frame = Buffer.from(page.Zstd.BinaryString, "base64");
+    // EncodingService needs a known content size. Both the single-segment
+    // frame for a full page and that for a tiny tail must declare it.
+    expect(frame.readUInt32LE()).toBe(0xfd2fb528);
+    expect(frame[4] & 0xe0).toBe(raw === full ? 0xa0 : 0x20);
+    expect(raw === full ? frame.readUInt32LE(5) : frame[5]).toBe(raw.length);
+    expect(Buffer.from(Bun.zstdDecompressSync(frame)).equals(raw)).toBe(true);
+  }
+  expect(() => compactPages(source.subarray(0, -1))).toThrow(/Wrong mesh page sizes/);
+});
 
 test("opening builds require all six current groups and leave other cached maps out", () => {
   const root = mkdtempSync(join(tmpdir(), "publish-place-"));

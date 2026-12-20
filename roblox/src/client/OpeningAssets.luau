@@ -20,6 +20,9 @@ local TEXTURE_QUIET_SECONDS = 0.08
 -- batch in Studio. Keep this below the recovery clock. Joining an ongoing
 -- match still shares the shorter LIVE_JOIN_LIMIT with the entire launch.
 local TEXTURE_FETCH_LIMIT = Config.TextureFetchSeconds
+-- Simultaneous armor and multiple terrain tiles indicate a full cold
+-- field. In Studio the first full-resolution tiles then arrived at 40 s.
+local FIELD_BACKLOG = 3
 local PRELOAD_ATTEMPTS = 2
 local previews: { [Instance]: boolean } = {}
 local missingPreviews = #Config.VehicleOrder * #Config.Teams
@@ -396,6 +399,7 @@ local function prepare(run: Launch)
 		local nextSpawnCheck = 0
 		local meshLimit = DRAW_FETCH_LIMIT
 		local textureLimit = TEXTURE_FETCH_LIMIT
+		local vehicleChecked = false
 		-- A throttled cold join resumed at 54 s, then the armor and field
 		-- finished at 61–63 s. Give real new downloads their draw window
 		-- across the cutoff, never extending a silent or duplicate retry.
@@ -411,6 +415,7 @@ local function prepare(run: Launch)
 			if run.justStaged then
 				-- Give the last replicated parts a chance to draw.
 				run.justStaged = false
+				vehicleChecked = false
 			elseif run.pending == 0 then
 				drawStarted = drawStarted or now
 				local elapsed = now - drawStarted
@@ -425,6 +430,7 @@ local function prepare(run: Launch)
 					nextSpawnCheck = now + REPLICATION_RETRY
 				end
 				local meshLoading, activeTextures = not spawnTracked, 0
+				local vehicleTexture = false
 				local retry: { MeshPart }? = nil
 				for id, kind in run.requested do
 					local status = ContentProvider:GetAssetFetchStatus(id)
@@ -432,6 +438,7 @@ local function prepare(run: Launch)
 					if kind == "texture" then
 						if loading then
 							activeTextures += 1
+							vehicleTexture = vehicleTexture or stagedAssets[id] == "texture"
 						end
 					elseif loading then
 						meshLoading = true
@@ -463,12 +470,16 @@ local function prepare(run: Launch)
 					end)
 				end
 				meshLoading = meshLoading or retryingSpawn
-				-- A single hung texture keeps its usual cutoff. On a throttled
-				-- join all four ground tiles and the armor were still loading
-				-- together after 12 s. Allow one more window for that backlog
-				-- within the same overall opening and live-join deadlines.
-				if elapsed >= TEXTURE_FETCH_LIMIT and activeTextures > 1 then
-					textureLimit = 2 * TEXTURE_FETCH_LIMIT
+				-- A lone stalled texture keeps its normal limit. Give two
+				-- competing downloads one retry window. Only a field still
+				-- backed up behind the vehicle then uses the remaining opening
+				-- budget. The shorter live join always interrupts this loop.
+				if elapsed >= textureLimit then
+					if textureLimit == TEXTURE_FETCH_LIMIT and activeTextures > 1 then
+						textureLimit = 2 * TEXTURE_FETCH_LIMIT
+					elseif vehicleTexture and activeTextures >= FIELD_BACKLOG then
+						textureLimit = OPENING_LIMIT
+					end
 				end
 				local textureLoading = activeTextures > 0
 				if textureLoading then
@@ -479,6 +490,32 @@ local function prepare(run: Launch)
 				end
 				local waiting = textureLoading
 					or (steadySince and now - steadySince < TEXTURE_QUIET_SECONDS)
+				-- Like textures, a tank mesh can re-enter Loading after its
+				-- first success. Check the small staged set once at handoff,
+				-- retaining only active fetches. A simultaneous terrain and
+				-- vehicle backlog gets one final window within the global cap.
+				local atLimit = elapsed >= (if waiting then textureLimit else meshLimit)
+				if not vehicleChecked and (atLimit or (not meshLoading and not waiting)) then
+					vehicleChecked = true
+					local vehicleLoading = false
+					for id, kind in stagedAssets do
+						if
+							kind == "mesh"
+							and ContentProvider:GetAssetFetchStatus(id)
+								== Enum.AssetFetchStatus.Loading
+						then
+							run.requested[id] = "mesh"
+							vehicleLoading = true
+						end
+					end
+					if vehicleLoading then
+						meshLoading = true
+						meshLimit = math.max(meshLimit, elapsed + DRAW_FETCH_LIMIT)
+						if activeTextures > 1 then
+							textureLimit += TEXTURE_FETCH_LIMIT
+						end
+					end
+				end
 				if not meshLoading and not waiting then
 					warmPuff()
 					break

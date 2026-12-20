@@ -1,4 +1,4 @@
-// bun roblox/tools/publish-place.ts [--dry-run] [--opening-models]
+// bun roblox/tools/publish-place.ts [--dry-run] [--opening-models] [--compact-stress]
 // Build and validate the actual upload even on a dry run. Only the live run
 // reads the experience's Assets read/write key.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -41,7 +41,47 @@ export function openingModels(root = ROOT) {
   return { $className: "Folder", ...models };
 }
 
-function build(withOpeningModels: boolean) {
+// Only the two stress maps ship enough local geometry to justify decoding it.
+// Keep the export and Studio sync raw. Rojo decodes BinaryString's Base64 at
+// build time, leaving just the Zstd frame in each page's server-only attribute.
+const STRESS_GROUP = /^(Bodies|Cover|Scenery)_(StressTest|Superstress)$/;
+
+function readPages(path: string) {
+  const { success, stdout } = Bun.spawnSync(["lune", "run", "tools/read-pages.luau", path], {
+    cwd: ROOT,
+    stderr: "inherit",
+    timeout: 30_000,
+  });
+  if (!success) throw new Error("Cannot read mesh pages " + path);
+  return stdout;
+}
+
+export function compactPages(stdout: Buffer) {
+  const end = stdout.indexOf(10);
+  if (end < 0) throw new Error("Missing mesh page index");
+  const { hash, pages } = JSON.parse(stdout.toString("utf8", 0, end));
+  const group: Record<
+    string,
+    { $className: "Folder"; $attributes: { Size: number; Zstd: { BinaryString: string } } }
+  > = {};
+  let start = end + 1;
+  for (const [name, size] of pages) {
+    if (!/^P\d{3}$/.test(name) || group[name] || !Number.isSafeInteger(size) || size <= 0) {
+      throw new Error("Invalid mesh page " + name);
+    }
+    const raw = stdout.subarray(start, start + size);
+    const packed = Bun.zstdCompressSync(raw, { level: 18 });
+    group[name] = {
+      $className: "Folder",
+      $attributes: { Size: size, Zstd: { BinaryString: Buffer.from(packed).toString("base64") } },
+    };
+    start += size;
+  }
+  if (start !== stdout.length) throw new Error("Wrong mesh page sizes");
+  return { $className: "Folder", $attributes: { Hash: hash }, ...group };
+}
+
+function build(withOpeningModels: boolean, compact: boolean) {
   mkdirSync(join(ROOT, "build"), { recursive: true });
   const project = JSON.parse(
     readFileSync(join(ROOT, "default.project.json"), "utf8"),
@@ -50,7 +90,12 @@ function build(withOpeningModels: boolean) {
   // Match Studio's group selection and runtime names, including *.data.rbxm.
   project.tree.ServerStorage.MeshBytes = {
     $className: "Folder",
-    ...Object.fromEntries(collectMeshFiles().map(({ name, path }) => [name, { $path: path }])),
+    ...Object.fromEntries(
+      collectMeshFiles().map(({ name, path }) => [
+        name,
+        compact && STRESS_GROUP.test(name) ? compactPages(readPages(path)) : { $path: path },
+      ]),
+    ),
   };
   if (withOpeningModels) project.tree.ServerStorage.OpeningModels = openingModels();
   writeFileSync(PROJECT, JSON.stringify(project));
@@ -59,6 +104,7 @@ function build(withOpeningModels: boolean) {
   if (!file.size || file.size > MOST_BYTES) throw new Error("Invalid place size " + file.size);
   const check = ["lune", "run", "tools/check-place.luau", PLACE_FILE];
   if (withOpeningModels) check.push("--opening-models");
+  if (compact) check.push("--compact-stress");
   run(check);
   return file;
 }
@@ -110,7 +156,10 @@ export async function publish(
 }
 
 if (import.meta.main) {
-  const file = build(process.argv.includes("--opening-models"));
+  const file = build(
+    process.argv.includes("--opening-models"),
+    process.argv.includes("--compact-stress"),
+  );
   console.log("Built and validated " + file.size + " bytes");
   if (!process.argv.includes("--dry-run")) {
     const revision = await publish(file, readFileSync(KEY_FILE, "utf8").trim());

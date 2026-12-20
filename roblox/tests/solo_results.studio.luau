@@ -30,6 +30,8 @@ local ok, reason = pcall(function()
 				daily = 5,
 				previous = { kills = 2, longestLife = 115, damage = 900 },
 				records = true,
+				cause = { weapon = "Interception", killer = "THUNDERCLAP" },
+				caption = "Shell collision blast  ·  THUNDERCLAP",
 			},
 			{
 				outcome = "TANK DESTROYED",
@@ -39,6 +41,8 @@ local ok, reason = pcall(function()
 				points = 40,
 				previous = { kills = 123, longestLife = 180 },
 				killLabel = "KOs · BEST 123",
+				cause = { weapon = "Mine", ownGoal = true, killer = "Driver" },
+				caption = "Mine explosion  ·  Self-inflicted",
 			},
 			{
 				outcome = "TANK DESTROYED",
@@ -48,10 +52,13 @@ local ok, reason = pcall(function()
 				points = 40,
 				previous = { kills = 6, longestLife = 180 },
 				killLabel = "KOs · TIED BEST",
+				cause = { weapon = "Drum" },
+				caption = "Exploding barrel",
 			},
 			{
 				outcome = "SURVIVED",
 				elapsed = 600,
+				cause = { weapon = "Mine" },
 				time = "10:00",
 				earned = 50,
 				mastery = { "Trail" },
@@ -73,6 +80,7 @@ local ok, reason = pcall(function()
 				earned = 0,
 				points = 0,
 				early = true,
+				cause = { weapon = "Rocket" },
 			},
 			{ outcome = "TANK DESTROYED", elapsed = 18.3, time = "0:18", earned = 0, points = 405 },
 			{
@@ -95,6 +103,7 @@ local ok, reason = pcall(function()
 			winner = if scenario.elapsed == 600 then 1 else 2,
 			elapsed = scenario.elapsed,
 			endedEarly = scenario.early,
+			cause = scenario.cause,
 			scores = { 0, 0 },
 			rows = {
 				{
@@ -147,6 +156,9 @@ local ok, reason = pcall(function()
 			end
 		end
 		assert(holder.Outcome.Text == scenario.outcome)
+		assert(holder.Arena.Text == "NEIGHBORHOOD   ·   NORMAL")
+		local cause = holder:FindFirstChild("Cause")
+		assert((cause and cause.Text) == scenario.caption, "unexpected Solo cause")
 		assert(
 			holder.longestLife.Value.Text == scenario.time
 				and holder.kills.Value.Text == "6"
@@ -182,6 +194,16 @@ local ok, reason = pcall(function()
 				(size.Y - 32) / frame.Size.Y.Offset
 			)
 			task.wait()
+			if cause then
+				assert(
+					cause.AbsolutePosition.Y
+						>= holder.Outcome.AbsolutePosition.Y + holder.Outcome.AbsoluteSize.Y - 1
+				)
+				assert(
+					cause.AbsolutePosition.Y + cause.AbsoluteSize.Y
+						<= holder.kills.AbsolutePosition.Y
+				)
+			end
 			local again, menu =
 				frame:FindFirstChild("PlayAgain", true), frame:FindFirstChild("MainMenu", true)
 			assert(

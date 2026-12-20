@@ -1030,21 +1030,38 @@ function HudReport.build(parent: Instance): Report
 			if result.difficulty then
 				location ..= "   ·   " .. string.upper(result.difficulty)
 			end
-			UI.text(holder, location, PHONE_SIDE, 8, width, 22, 14, HudKit.WHITE, true, true).Name =
+			-- Keep the banner height and both action targets on short screens.
+			local cause = BattleReport.phoneCause(outcome, result.cause)
+			UI.text(
+				holder,
+				location,
+				PHONE_SIDE,
+				if cause then 1 else 8,
+				width,
+				22,
+				14,
+				HudKit.WHITE,
+				true,
+				true
+			).Name =
 				"Arena"
 			UI.text(
 				holder,
 				title,
 				PHONE_SIDE,
-				28,
+				if cause then 20 else 28,
 				width,
-				46,
-				35,
+				if cause then 40 else 46,
+				if cause then 30 else 35,
 				titleColor(outcome, team),
 				true,
 				true
 			).Name =
 				"Outcome"
+			if cause then
+				UI.text(holder, cause, PHONE_SIDE, 60, width, 20, 14, HudKit.GOLD_HOT, false, true).Name =
+					"Cause"
+			end
 			phoneStats(holder, bannerBottom + 12, stats, previous, improved)
 			local careerTop = bannerBottom + 98
 			if improvedCount > 0 then

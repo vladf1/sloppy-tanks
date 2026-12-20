@@ -273,8 +273,8 @@ return function(test, shared, root)
 			step()
 		end
 		assert(prepared(8) and prepared(9) and not prepared(3))
-		hangar.time = 4
-		for _ = 1, #hangar.ids do
+		for tenth = 5, 40 do
+			hangar.time = tenth / 10
 			step()
 		end
 		assert(arena.folder:GetAttribute("SpawnPieces") == 12)
@@ -301,6 +301,34 @@ return function(test, shared, root)
 		for _, cover in arena.covers do
 			assert(cover.model:FindFirstChild("Bodies"))
 		end
+	end)
+	test("a late upload cannot release the entire field at once", function()
+		local hangar = { time = 0, ids = { 12, 53, 11, 54, 42, 84, 52, 8, 9, 7, 10, 49, 50, 51 } }
+		local arena, _, step, finish =
+			opening("Village", table.create(#hangar.ids, houses[1]), true, nil, hangar)
+		hangar.time = 28
+		finish()
+		local function count()
+			local total = 0
+			for _, cover in arena.covers do
+				if cover.model:FindFirstChild("Bodies") then
+					total += 1
+				end
+			end
+			return total
+		end
+		for _ = 1, #hangar.ids do
+			step()
+		end
+		assert(count() == 5, "only the spawn group and first field house should be ready")
+		hangar.time += 0.35
+		step()
+		assert(count() == 6)
+		hangar.playing = true
+		for _ = 1, #hangar.ids do
+			step()
+		end
+		assert(count() == #hangar.ids)
 	end)
 	test("a slow shared upload consumes the outer houses' delay", function()
 		local hangar = { time = 0, ids = { 12, 53 } }

@@ -14,7 +14,9 @@ return function(test, root)
 		armorReady,
 		houseReady,
 		failure,
-		soilReady
+		soilReady,
+		hullReady,
+		tileReady
 	)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
@@ -50,7 +52,11 @@ return function(test, root)
 				end,
 			}
 		end
-		local field = { part("wall"), part("wall"), part("debris", nil, true) }
+		local field = {
+			part("wall", if tileReady then "soil2" else nil),
+			part("wall", if tileReady then "soil2" else nil),
+			part("debris", nil, true),
+		}
 		local attributes = { SceneryVersion = 1, Dressed = true }
 		local arena = container("Arena", field, attributes)
 		if houseReady then
@@ -157,6 +163,12 @@ return function(test, root)
 			end,
 			GetAssetFetchStatus = function(_, id)
 				-- A texture can finish, then resume while another part is loading.
+				if id == "soil2" and tileReady and frame < tileReady then
+					return "loading"
+				end
+				if id == "hull" and hullReady and frame >= 9 and frame < hullReady then
+					return "loading"
+				end
 				if id == "soil" and soilReady and frame < soilReady then
 					return "loading"
 				end
@@ -364,7 +376,7 @@ return function(test, root)
 				return false
 			end)
 		end)
-		for i = 1, 251 do
+		for i = 1, 601 do
 			frame = i
 			if i == 21 and retrySpawn and coroutine.status(retrySpawn) == "suspended" then
 				assert(coroutine.resume(retrySpawn))
@@ -426,6 +438,8 @@ return function(test, root)
 			and (not treeReady or treeReady <= frame)
 			and (not armorReady or armorReady <= frame)
 			and (not soilReady or soilReady <= frame)
+			and (not hullReady or hullReady <= frame)
+			and (not tileReady or tileReady <= frame)
 			and (not houseReady or houseReady <= frame)
 		then
 			checkPuff()
@@ -538,6 +552,19 @@ return function(test, root)
 			launch(nil, false, nil, nil, 180, nil, nil, 8) == 125,
 			"ordinary delay gained extra time"
 		)
+	end)
+	test("a fresh hull request after preload protects the tank at handoff", function()
+		assert(launch(nil, false, nil, nil, nil, nil, nil, nil, 18) == 18)
+		local late = launch(nil, false, nil, nil, 274, nil, nil, 268, 259)
+		assert(late == 275, "released the tank or ground while both were downloading")
+		local stuck = launch(nil, false, nil, nil, 500, nil, nil, 500, 500)
+		assert(stuck == 365, "a completely stalled renderer must remain bounded")
+	end)
+	test("a saturated field waits for multiple ground tiles and the armor", function()
+		local late, stalled = launch(nil, false, nil, nil, 482, nil, nil, 503, nil, 497)
+		assert(stalled and late == 504, "missed the last high resolution draw at " .. late)
+		local stuck = launch(nil, false, nil, nil, 700, nil, nil, 700, nil, 700)
+		assert(stuck == 600, "a stuck field must release at the global deadline")
 	end)
 	test("Solo waits for the rebuilt field even after a previous download timed out", function()
 		launch(nil, true)

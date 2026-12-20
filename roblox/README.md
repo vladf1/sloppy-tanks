@@ -379,6 +379,12 @@ The templates stay in `ServerStorage.OpeningModels` until first use. Clients sti
 download the same meshes and textures from Roblox. A build without the flag keeps
 the ordinary server-side model downloads and needs no cache.
 
+Use `--compact-stress` to store the six stress-test mesh groups as compressed
+server-side pages. This flag works with either publishing mode. The dry run
+decompresses each page and checks it against the original bytes. The server
+only unpacks these pages when building a stress map. The standard maps and
+Studio sync keep their existing formats.
+
 ## Differences from the web game
 
 Across all three difficulties, Roblox gives bots 15% longer reaction delays

@@ -909,7 +909,9 @@ local function prepareHouses(
 	untimedOpening: (() -> boolean)?
 )
 	task.spawn(function()
-		-- A slow upload uses the same budget as the background clones.
+		-- Charge the first delay to the upload, but space later houses
+		-- from their actual release. A late upload or a long frame must
+		-- never turn the whole remaining field into one download burst.
 		local started = os.clock()
 		HouseCollapse.prepareBodies(mapId)
 		if Arena.folder ~= folder or not folder.Parent then
@@ -928,12 +930,12 @@ local function prepareHouses(
 		if village and firstBatch == 0 then
 			folder:SetAttribute("SpawnPieces", 0)
 		end
+		local nextField = started + FIELD_START
 		for i, cover in houses do
 			if village and untimedOpening and i > firstBatch then
-				local delay = if i > near
-					then CORNER_DELAY
-					else FIELD_START + (i - firstBatch - 1) * FIELD_SPACING
-				local deadline = started + delay
+				local deadline = if i > near
+					then math.max(nextField, started + CORNER_DELAY)
+					else nextField
 				while
 					Arena.folder == folder
 					and folder.Parent
@@ -947,6 +949,9 @@ local function prepareHouses(
 				return
 			end
 			if cover.alive then
+				if i > firstBatch and i <= near then
+					nextField = os.clock() + FIELD_SPACING
+				end
 				task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
 				if i <= firstBatch then
 					local pieces = cover.model:FindFirstChild("Bodies")

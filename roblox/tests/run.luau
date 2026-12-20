@@ -684,6 +684,61 @@ local function meshGroups(): { string }
 	return names
 end
 
+test(
+	"raw and packed mesh pages yield the same cross-page chunk without retaining decoded pages",
+	function()
+		local serde = require("@lune/serde")
+		local function attribute(self, key)
+			return self[key]
+		end
+		local pages = { Hash = "current", GetAttribute = attribute, FindFirstChild = attribute }
+		local storage = {
+			FindFirstChild = attribute,
+			MeshBytes = { FindFirstChild = attribute, Sample = pages },
+		}
+		local calls = 0
+		local encoding = {
+			DecompressBuffer = function(_, frame, algorithm)
+				calls += 1
+				return buffer.fromstring(serde.decompress(algorithm, buffer.tostring(frame)))
+			end,
+		}
+		local env = table.clone(GLOBALS)
+		env.game = {
+			GetService = function(_, name)
+				return if name == "EncodingService" then encoding else storage
+			end,
+		}
+		env.Enum = { Material = roblox.Enum.Material, CompressionAlgorithm = { Zstd = "zstd" } }
+		env.script = { Parent = folder(ROOT .. "/src/shared") }
+		env.require = function(target)
+			return load(target.__module)
+		end
+		local mesh =
+			luau.load(fs.readFile(ROOT .. "/src/shared/MeshData.luau"), { environment = env })()
+		local group = {
+			script = { Name = "Sample" },
+			hash = "current",
+			pageBytes = 4,
+			chunks = { { 2, 4 }, { 4, 2 } },
+		}
+		pages.P001 = { GetAttribute = attribute, Bytes = "ab\0d" }
+		pages.P002 = { GetAttribute = attribute, Bytes = "ef" }
+		local raw = buffer.tostring(mesh.chunkBytes(group, 1))
+		check(raw == "\0def" and calls == 0, "raw data uses no decoder")
+		for _, page in { pages.P001, pages.P002 } do
+			page.Zstd = serde.compress("zstd", page.Bytes)
+			page.Size = #page.Bytes
+			page.Bytes = nil
+		end
+		local packed = table.clone(group)
+		check(buffer.tostring(mesh.chunkBytes(packed, 1)) == raw and calls == 2, "decoded bytes")
+		pages.P002.Size += 1
+		local ok, err = pcall(mesh.chunkBytes, packed, 2)
+		check(not ok and string.find(err, "Corrupt packed mesh page"), "recheck the last page size")
+	end
+)
+
 local function uploadedMeshData(upload, loadAsset, cached)
 	local storage = roblox.Instance.new("ServerStorage")
 	if cached then
