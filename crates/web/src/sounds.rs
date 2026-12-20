@@ -117,6 +117,14 @@ pub struct PlannedSound {
     pub pan: f64,
 }
 
+/// Roblox's knockout chime, pitched above an ammunition pickup.
+const KNOCKOUT: PlannedSound = PlannedSound {
+    sound: Sound::Pickup,
+    playback_rate: 1.45,
+    gain: 0.14,
+    pan: 0.0,
+};
+
 /// Match the Roblox podium. Layer the promotion triad an octave apart
 /// on a win. The tank's own destruction already closes a failed Solo run.
 pub fn result_cues(
@@ -212,8 +220,25 @@ impl SoundPlanner {
         self.explosion.replaceable = None;
         self.destruction.replaceable = None;
         self.laser.replaceable = None;
+        let start = sounds.len();
+        let mut knockout = false;
         for pending in events {
+            knockout |= pending.player_hit
+                && pending
+                    .feedback
+                    .feed
+                    .as_ref()
+                    .is_some_and(|row| row.own_kill);
             self.event(pending, listener, right, sounds);
+        }
+        // Confirm the score even when the wreck is far away or a recent hit
+        // silences the tick. One chime covers a volley or its promotion.
+        if knockout
+            && !sounds[start..]
+                .iter()
+                .any(|cue| cue.sound == Sound::Promotion)
+        {
+            sounds.push(KNOCKOUT);
         }
     }
 
@@ -741,6 +766,99 @@ mod tests {
         let mut planner = SoundPlanner::default();
         assert_eq!(plan_at(&mut planner, 0.0, &[burnout]), [Sound::Hit]);
         assert_eq!(plan_at(&mut planner, 1.0, &[blast]), [Sound::Explosion]);
+    }
+
+    /// A room death with the viewer in blue seat 7. The feed carries the
+    /// server's credit even when the tank that fired has since respawned.
+    fn room_wreck(killer: Option<u32>, victim: u32, team: Team) -> PendingEvent {
+        use crate::feedback::event_feedback;
+        use crate::hud::Scoreboard;
+        let mut wreck = event(SimEventType::Death, 4.0, 0.0);
+        wreck.event.owner = killer;
+        wreck.event.owner_life = Some(1);
+        wreck.event.id = Some(victim);
+        wreck.event.team = Some(team);
+        wreck.event.death_style = Some(DeathStyle::Burnout);
+        wreck.own = victim == 7;
+        wreck.player_hit = killer == Some(7) && team != Team::Blue;
+        wreck.feedback = event_feedback(&wreck.event, wreck.own, 7, &Scoreboard::Rendered(&[]));
+        wreck
+    }
+
+    #[test]
+    fn a_credited_knockout_sounds_once_even_after_a_hit_and_beyond_earshot() {
+        use crate::events::{EventBatch, take_events_into};
+        let mut planner = SoundPlanner::default();
+        let mut hit = event(SimEventType::Hurt, 4.0, 0.0);
+        hit.player_hit = true;
+        assert_eq!(plan_at(&mut planner, 0.0, &[hit]), [Sound::Hit]);
+        planner.set_clock(10.0);
+        let mut batch = EventBatch::default();
+        let mut drain = |mut queue: Vec<PendingEvent>| {
+            take_events_into(&mut queue, (0.0, 0.0), (1.0, 0.0), &mut planner, &mut batch);
+            batch.sounds.clone()
+        };
+        let burnout = room_wreck(Some(7), 8, Team::Red);
+        let mut distant = room_wreck(Some(7), 9, Team::Red);
+        distant.event.death_style = None;
+        distant.event.x = AUDIBLE_DISTANCE + 1.0;
+        let chime = PlannedSound {
+            sound: Sound::Pickup,
+            gain: 0.14,
+            playback_rate: 1.45,
+            pan: 0.0,
+        };
+        assert_eq!(drain(vec![burnout.clone()]), [chime]);
+        assert!(drain(vec![]).is_empty());
+        assert_eq!(drain(vec![distant.clone()]), [chime]);
+        assert_eq!(drain(vec![burnout, distant]), [chime]);
+    }
+
+    #[test]
+    fn a_knockout_needs_the_viewers_enemy_kill_credit() {
+        let events = [
+            room_wreck(None, 8, Team::Red), // a previous occupant's mine
+            room_wreck(Some(6), 8, Team::Red),
+            room_wreck(Some(7), 7, Team::Blue),
+            room_wreck(Some(7), 6, Team::Blue),
+        ];
+        assert!(
+            SoundPlanner::default()
+                .plan(&events, ORIGIN, RIGHT)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_knockout_leaves_pickups_alone_and_defers_to_an_own_promotion() {
+        let wreck = room_wreck(Some(7), 8, Team::Red);
+        let mut pickup = event(SimEventType::Pickup, 0.0, 0.0);
+        pickup.own = true;
+        let normal = only(&pickup).unwrap();
+        let mut promotion = event(SimEventType::Promotion, 0.0, 0.0);
+        let mut sounds = SoundPlanner::default().plan(
+            &[wreck.clone(), promotion.clone(), pickup],
+            ORIGIN,
+            RIGHT,
+        );
+        assert_eq!(sounds.len(), 3);
+        assert_eq!(sounds[0].sound, Sound::Hit);
+        assert_eq!(sounds[1], normal);
+        assert_eq!(sounds[2].sound, Sound::Pickup);
+        assert!(sounds[2].playback_rate > normal.playback_rate);
+        promotion.own = true;
+        sounds.clear();
+        let mut planner = SoundPlanner::default();
+        planner.plan_into(
+            &[wreck.clone(), promotion.clone()],
+            ORIGIN,
+            RIGHT,
+            &mut sounds,
+        );
+        assert_eq!(sounds.len(), 2);
+        assert_eq!(sounds[1], only(&promotion).unwrap());
+        planner.plan_into(&[wreck], ORIGIN, RIGHT, &mut sounds);
+        assert_eq!(sounds.last().unwrap().sound, Sound::Pickup);
     }
 
     #[test]
