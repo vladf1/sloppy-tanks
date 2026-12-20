@@ -12,6 +12,7 @@
 // BENCH_FIELD_FIRST=1 warms nearby damage art after the ordinary field has drawn.
 // BENCH_SCOUT_HULL=1 compares a stock place and a --local-scout-hull place as Scout.
 // It keeps stock houses in both arms unless BENCH_HYBRID=1 also opts into packing.
+// BENCH_STOCK_HOUSES=1 keeps the ordinary house path in both places.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
@@ -47,7 +48,8 @@ const paced = process.env.BENCH_PACED === "1";
 const earlyTextures = process.env.BENCH_EARLY_TEXTURES === "1";
 const fieldFirst = process.env.BENCH_FIELD_FIRST === "1";
 const scoutHull = process.env.BENCH_SCOUT_HULL === "1";
-const packedHouses = !scoutHull || hybrid;
+const packedHouses = process.env.BENCH_STOCK_HOUSES !== "1" && (!scoutHull || hybrid);
+if (!packedHouses && hybrid) throw Error("Stock houses cannot be compared with BENCH_HYBRID=1");
 if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
 if (fieldFirst && !paced) throw Error("Field-first releases require BENCH_PACED=1");
 const tier = process.env.BENCH_TIER ?? "auto";

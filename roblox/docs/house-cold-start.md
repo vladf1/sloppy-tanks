@@ -780,10 +780,15 @@ happen immediately. No new assets or waits enter the opening path.
 | --- | ---: | --- | ---: |
 | A → B | 3.217 → 3.150 s | Both pass, both candidate hits covered | 18.62 → 17.89 ms |
 | B → A | 4.148 → 2.948 s | Stock has three uncovered footing fetches, candidate passes | 19.07 → 18.04 ms |
+| Packaged A → B | 4.299 → 2.738 s | Stock has three uncovered footing fetches, candidate passes | 18.78 → 18.89 ms |
+| Packaged B → A | 3.196 → 2.917 s | Both pass, both candidate hits covered | 18.30 → 17.94 ms |
 
-The candidate's intact art stayed through about 135 ms on the four recorded
-hits. Both pairs captured the two strikes and collapse. The change only runs
-after a hit, so the join differences in these pairs do not measure its impact.
+The candidate's intact art stayed through about 135 ms on the eight recorded
+hits. The change only runs after a hit, so the join differences in these
+pairs do not measure its impact. Roblox confirmed private development place
+revision 107 from the exact tested 10,646,407-byte package, SHA-256
+`03cb55ec69d69604e2478e26f8d97512bef7b620b0da6d6e77afc1381e90c316`.
+Use `BENCH_STOCK_HOUSES=1` with the two place files to repeat the comparison.
 
 #### Prepare stress house bodies through the existing mesh worker pool
 
@@ -806,12 +811,12 @@ to verify the first damage frame visually. The Stress Test candidate also
 shifted a queue peak above 770 requests into the opening hit. Test the distant
 house first and check render timing before enabling this path outside Studio.
 
-An offline audit counted exact source encodings whose positions differ only
-by translation, with material, topology and all corner data held equal. That
-would reduce unique raw bodies from 1,725 to 1,656 in Village, 924 to 883 in
-Stress Test, and 250 to 243 in Superstress. Neighborhood stays at 2,017. The
-counts are an upper limit on geometry reuse from this particular byte-level
-match. They do not represent HTTP requests.
+An offline audit counted raw body pairs whose encodings differ only in their
+position origin. The current exporter already shares 68 of the 69 Village
+matches after applying its bounds and collision rules. Neighborhood has no
+matches among 2,017 chunks. Stress Test has at most 41 matches among 924
+chunks, and Superstress has seven among 250. These are candidate template
+matches. They do not measure HTTP requests.
 
 ## Measurement and acceptance checklist
 
