@@ -453,6 +453,15 @@ pub fn view_config(window: &Window, prefs: &Preferences) -> ViewConfig {
     }
 }
 
+/// Poll even while the arena is loading. Leaving single player cancels GO,
+/// while Settings only holds it until the player closes the dialog.
+fn poll_start(ui: &mut UiState) -> bool {
+    if ui.rooms.multiplayer {
+        ui.starting = false;
+    }
+    ui.starting && ui.settings_draft.is_none()
+}
+
 /// What preparing the arena behind Battle Setup has reached (`prepareArena` in
 /// `game.ts`).
 #[derive(Debug, PartialEq)]
@@ -1173,6 +1182,7 @@ impl Session {
             self.start_bake_early();
             return Ok(());
         }
+        let start = poll_start(&mut self.ui);
         let wanted = self.wanted_options();
         // The Neighborhood's arena waits for its houses' models (hashed files a page
         // downloads once the map is chosen): built before they arrive, the round would
@@ -1202,7 +1212,7 @@ impl Session {
             self.ui.keep_hud(self.game.hud());
         }
         if !self.preparation.preparing {
-            if self.ui.starting {
+            if start {
                 self.begin_round();
             }
             return Ok(());
@@ -1693,6 +1703,92 @@ mod tests {
             ready,
             ..PrepareStatus::default()
         }
+    }
+
+    /// Press GO before the arena is ready, then use another live setup control.
+    fn pending_go_then(label: &str) -> UiState {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        ui::theme::install(&context);
+        let prefs = Preferences::default();
+        let mut state = UiState {
+            rooms: ui::rooms::answered(vec![]),
+            ..UiState::default()
+        };
+        state.rooms.multiplayer = false;
+        let view = ui::View {
+            in_round: false,
+            phase: MatchPhase::Ready,
+            prefs: &prefs,
+            build: "test",
+            debug: false,
+            room: false,
+        };
+        let mut frame = |events| {
+            let mut actions = Vec::new();
+            let mut output = context.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| actions = ui::draw(ctx, &mut state, &view),
+            );
+            output.textures_delta.clear();
+            for action in actions {
+                match action {
+                    Action::Start => state.starting = true,
+                    Action::OpenSettings => ui::menus::open_settings(&mut state, &prefs),
+                    other => panic!("unexpected setup action {other:?}"),
+                }
+            }
+            automation::widgets(&context, &output.platform_output.accesskit_update.unwrap())
+        };
+        frame(vec![]);
+        frame(vec![]);
+        for target in ["GO!", label] {
+            let button = frame(vec![])
+                .into_iter()
+                .find(|w| w.enabled && w.label == target)
+                .unwrap_or_else(|| panic!("missing {target}"));
+            let pos = egui::pos2(
+                (button.x + button.width / 2.0) as f32,
+                (button.y + button.height / 2.0) as f32,
+            );
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+            frame(vec![click(false)]);
+        }
+        assert!(state.starting);
+        state
+    }
+
+    #[test]
+    fn multiplayer_cancels_pending_go_even_when_the_player_switches_back() {
+        let mut ui = pending_go_then("MULTIPLAYER");
+        assert!(ui.rooms.multiplayer);
+        assert!(!poll_start(&mut ui));
+        ui.rooms.multiplayer = false;
+        assert!(!poll_start(&mut ui));
+        ui.starting = true;
+        assert!(poll_start(&mut ui));
+    }
+
+    #[test]
+    fn settings_hold_pending_go_until_the_dialog_closes() {
+        let mut ui = pending_go_then("Settings");
+        assert!(ui.settings_draft.is_some());
+        assert!(!poll_start(&mut ui));
+        ui.settings_draft = None;
+        assert!(poll_start(&mut ui));
     }
 
     /// Single player builds the library's wrecks once the arena is ready and its menu
