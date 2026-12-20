@@ -41,7 +41,7 @@ return function(test, shared, root)
 			},
 			MeshData = {
 				meshesFolder = noop,
-				useReservedNeighborhoodAtlases = function()
+				useReservedNeighborhoodOpening = function()
 					assert(soloMap == "Neighborhood" and not prepared.reservedAtlases)
 					prepared.reservedAtlases = true
 				end,

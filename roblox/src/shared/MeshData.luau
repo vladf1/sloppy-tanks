@@ -336,10 +336,10 @@ local totals = { meshes = 0, vertices = 0, triangles = 0 }
 
 -- The images' group, once its module exists (the exporter always writes it).
 local imageGroup: Group? = nil
-local reservedNeighborhoodAtlases = false
+local reservedNeighborhoodOpening = false
 
-function MeshData.useReservedNeighborhoodAtlases()
-	reservedNeighborhoodAtlases = true
+function MeshData.useReservedNeighborhoodOpening()
+	reservedNeighborhoodOpening = true
 end
 
 local images: { [number]: { content: Content?, waiting: { thread }? } } = {}
@@ -370,7 +370,7 @@ function MeshData.image(id: number): Content?
 	local entry: ImageEntry = group.models[id]
 	local uploaded = ImageAssets[entry.name]
 	local preferEmbedded = entry.preferEmbedded
-		or (entry.preferReservedNeighborhood and reservedNeighborhoodAtlases)
+		or (entry.preferReservedNeighborhood and reservedNeighborhoodOpening)
 	if uploaded and uploaded.hash == entry.hash and not (preferEmbedded and entry.chunk) then
 		return Content.fromUri(`rbxassetid://{uploaded.id}`)
 	end
@@ -509,28 +509,38 @@ local uploadedParts: (group: Group) -> { [string]: MeshPart }?
 local fromUpload: (group: Group, id: number, parts: { [string]: MeshPart }) -> (MeshPart?, Vector3)
 
 local SCOUT_HULL_CHUNK = 2
-local function openingScoutHull(group: Group, id: number): string?
-	if group.script.Name ~= "Tanks" or id ~= SCOUT_HULL_CHUNK then
+local HOUSE_82_EXTERIOR_CHUNK = 68
+local function localOpeningMesh(group: Group, id: number): string?
+	local folderName
+	if group.script.Name == "Tanks" and id == SCOUT_HULL_CHUNK then
+		folderName = "OpeningScoutHull"
+	elseif
+		reservedNeighborhoodOpening
+		and group.script.Name == "Cover_Neighborhood"
+		and id == HOUSE_82_EXTERIOR_CHUNK
+	then
+		folderName = "OpeningHouse82"
+	else
 		return nil
 	end
-	local hull = ServerStorage:FindFirstChild("OpeningScoutHull")
+	local packed = ServerStorage:FindFirstChild(folderName)
 	local entry = group.chunks[id]
 	if
-		not hull
+		not packed
 		or not entry
 		or not entry.box
-		or hull:GetAttribute("Hash") ~= group.hash
-		or hull:GetAttribute("Chunk") ~= id
+		or packed:GetAttribute("Hash") ~= group.hash
+		or packed:GetAttribute("Chunk") ~= id
 	then
 		return nil
 	end
-	local bytes = hull:GetAttribute("Bytes")
+	local bytes = packed:GetAttribute("Bytes")
 	return if typeof(bytes) == "string" and #bytes == entry[2] then bytes else nil
 end
 
 local function build(group: Group, id: number): (MeshPart?, Vector3)
-	local scoutHull = openingScoutHull(group, id)
-	local parts = if scoutHull then nil else uploadedParts(group)
+	local localBytes = localOpeningMesh(group, id)
+	local parts = if localBytes then nil else uploadedParts(group)
 	if parts then
 		local part, center = fromUpload(group, id, parts)
 		if part then
@@ -541,7 +551,7 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 		return nil, Vector3.zero
 	end
 	local read, data = pcall(function()
-		return if scoutHull then buffer.fromstring(scoutHull) else MeshData.chunkBytes(group, id)
+		return if localBytes then buffer.fromstring(localBytes) else MeshData.chunkBytes(group, id)
 	end)
 	if not read then
 		unreadable[group] = true
@@ -579,7 +589,7 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 		return meshPart, center
 	end)
 	if not made then
-		if scoutHull then
+		if localBytes then
 			local upload = uploadedParts(group)
 			if upload then
 				local fallback, center = fromUpload(group, id, upload)
@@ -605,9 +615,9 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	totals.vertices += buffer.readu32(data, 0)
 	totals.triangles += buffer.readu32(data, 16)
 	local _, seeThrough = MeshData.colorCount(data)
-	if scoutHull then
+	if localBytes then
 		-- Match the bounds used when this art comes from the uploaded model.
-		local box = assert(group.chunks[id].box, "Missing Scout hull bounds")
+		local box = assert(group.chunks[id].box, "Missing local opening mesh bounds")
 		partCenter = Vector3.new(box[1], box[2], box[3]) * M
 		part.Size = Vector3.new(box[4], box[5], box[6]) * M
 	end
@@ -867,10 +877,13 @@ function MeshData.prepare(group: Group)
 		end
 	end
 	buildCounts.queued += #ids
-	local localScoutHull = openingScoutHull(group, SCOUT_HULL_CHUNK) ~= nil
-	if localScoutHull then
-		-- Cook the small visual while the rest of the tank model downloads.
-		task.spawn(ensureBuilt, group, SCOUT_HULL_CHUNK)
+	local localChunk = if localOpeningMesh(group, SCOUT_HULL_CHUNK)
+		then SCOUT_HULL_CHUNK
+		elseif localOpeningMesh(group, HOUSE_82_EXTERIOR_CHUNK) then HOUSE_82_EXTERIOR_CHUNK
+		else nil
+	if localChunk then
+		-- Build the bundled exterior while the rest of its model downloads.
+		task.spawn(ensureBuilt, group, localChunk)
 	end
 	-- Uploaded groups load once from Roblox's CDN and then dress synchronously without
 	-- per-chunk async calls, so avoid spawning 48 contending workers for them.
@@ -889,8 +902,8 @@ function MeshData.prepare(group: Group)
 				started = os.clock()
 			end
 		end
-		if localScoutHull then
-			local key = "c" .. SCOUT_HULL_CHUNK
+		if localChunk then
+			local key = "c" .. localChunk
 			local unused = uploaded[key]
 			if unused then
 				unused:Destroy()

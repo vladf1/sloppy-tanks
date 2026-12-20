@@ -142,7 +142,7 @@ CareerStore.init(function(player)
 end)
 local soloMap = Deployment.openingMap()
 if soloMap == "Neighborhood" then
-	MeshData.useReservedNeighborhoodAtlases()
+	MeshData.useReservedNeighborhoodOpening()
 end
 if not attempt("match setup", function()
 	Match.init(soloMap)

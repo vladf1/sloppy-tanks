@@ -19,6 +19,12 @@ const MOST_BYTES = 100 * 1024 * 1024;
 const UPLOAD_TIMEOUT_MS = 180_000;
 const PROCESSING_TIMEOUT_MS = 180_000;
 const SCOUT_HULL = { hash: "84c41f3ee9cf165c", chunk: 2, offset: 111429, bytes: 26914 };
+const NEIGHBORHOOD_HOUSE = {
+  hash: "724b8f580074de7e",
+  chunk: 68,
+  offset: 3393030,
+  bytes: 92256,
+};
 
 function run(cmd: string[]) {
   const result = Bun.spawnSync(cmd, {
@@ -57,31 +63,41 @@ function readPages(path: string) {
   return stdout;
 }
 
-// Both Scouts share this small textured hull. Pin the exact source that was
-// compared with the uploaded mesh. A different tank export uses the CDN.
-export function packedScoutHull(stdout: Buffer) {
+function packedChunk(stdout: Buffer, source: typeof SCOUT_HULL, label: string) {
   const end = stdout.indexOf(10);
-  if (end < 0) throw new Error("Missing tank mesh page index");
+  if (end < 0) throw new Error("Missing " + label + " mesh page index");
   const { hash, pages } = JSON.parse(stdout.toString("utf8", 0, end));
-  if (hash !== SCOUT_HULL.hash) return undefined;
-  const start = end + 1 + SCOUT_HULL.offset;
-  const finish = start + SCOUT_HULL.bytes;
-  const firstPage = pages?.[0];
-  if (
-    firstPage?.[0] !== "P001" ||
-    !Number.isSafeInteger(firstPage[1]) ||
-    finish > end + 1 + firstPage[1] ||
-    finish > stdout.length
-  )
-    throw new Error("Missing Scout hull data");
+  if (hash !== source.hash) return undefined;
+  const start = end + 1 + source.offset;
+  const finish = start + source.bytes;
+  const missing = () => new Error("Missing " + label + " data");
+  if (!Array.isArray(pages)) throw missing();
+  let pageStart = end + 1;
+  for (const [index, page] of pages.entries()) {
+    if (page?.[0] !== "P" + String(index + 1).padStart(3, "0")) throw missing();
+    const size = page[1];
+    if (!Number.isSafeInteger(size) || size <= 0) throw missing();
+    pageStart += size;
+  }
+  if (pageStart !== stdout.length || finish > pageStart) throw missing();
   return {
     $className: "Folder",
     $attributes: {
       Hash: hash,
-      Chunk: SCOUT_HULL.chunk,
+      Chunk: source.chunk,
       Bytes: { BinaryString: stdout.subarray(start, finish).toString("base64") },
     },
   };
+}
+
+// Pin the sources that were compared with their uploaded meshes. Other exports
+// use the ordinary mesh path.
+export function packedScoutHull(stdout: Buffer) {
+  return packedChunk(stdout, SCOUT_HULL, "Scout hull");
+}
+
+export function packedNeighborhoodHouse(stdout: Buffer) {
+  return packedChunk(stdout, NEIGHBORHOOD_HOUSE, "Neighborhood house 82");
 }
 
 export function compactPages(stdout: Buffer) {
@@ -129,6 +145,11 @@ function build(withOpeningModels: boolean, compact: boolean, localScoutHull: boo
   if (localScoutHull && existsSync(tankBytes)) {
     const scoutHull = packedScoutHull(readPages(tankBytes));
     if (scoutHull) project.tree.ServerStorage.OpeningScoutHull = scoutHull;
+  }
+  const neighborhoodBytes = join(ROOT, "build/meshes/Cover_Neighborhood.rbxm");
+  if (existsSync(neighborhoodBytes)) {
+    const house = packedNeighborhoodHouse(readPages(neighborhoodBytes));
+    if (house) project.tree.ServerStorage.OpeningHouse82 = house;
   }
   if (withOpeningModels) project.tree.ServerStorage.OpeningModels = openingModels();
   writeFileSync(PROJECT, JSON.stringify(project));

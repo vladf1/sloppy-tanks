@@ -1217,6 +1217,39 @@ validated place is 10,865,127 bytes, SHA-256
 Roblox confirmed that exact package as private development place
 revision 109.
 
+## Bundling the Neighborhood house 82 exterior
+
+The 60-second ordinary content wait above identified the intact house 82
+exterior as the last mesh still loading. The candidate bundles its 92,256
+source bytes and builds that exterior while the server loads the rest of
+the cover model. The build checks the chunk against the generated layout
+and original mesh page. A reserved server opened for Neighborhood Solo
+uses the bundled exterior and keeps it for replays. If its local build
+fails, the same uploaded exterior is available as a fallback. House
+damage, collision and the full readiness gate keep their existing paths.
+
+| Reserved Neighborhood Solo against revision 109 | First control before → after | Candidate delta |
+| --- | ---: | ---: |
+| Prototype cold Low A → B | 7.234 → 6.433 s | −0.801 s |
+| Prototype cold Low B → A | 6.465 → 3.600 s | −2.865 s |
+| Validated package cold Auto A → B | 3.917 → 4.582 s | +0.665 s |
+| Validated package cold Auto B → A | 3.548 → 7.384 s | +3.836 s |
+| Validated package warm Auto B → A | 3.401 → 3.617 s | +0.216 s |
+
+All five pairs reached the first draw with the 2,021 breakable pieces ready
+and passed both scripted damage checks. Each arm showed the same house
+placement and dimensions. Close-ups on Auto showed the same roof, wall
+and shadow through the first hit. The prototype removes one external
+mesh reference from the ordinary opening inventory. These Studio results
+measure the whole join and include other variation in downloads and server
+startup. The two cold Auto regressions leave this build test-only.
+A live Roblox Player cold join and physical phone tests are outside this
+sample.
+
+A separate fault probe forced the local cook to fail while the cover
+model loaded. The candidate deployed with the original uploaded exterior,
+all 2,021 breakable pieces ready, and both damage checks passing.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record

@@ -3,7 +3,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compactPages, openingModels, packedScoutHull, publish } from "../tools/publish-place.ts";
+import {
+  compactPages,
+  openingModels,
+  packedNeighborhoodHouse,
+  packedScoutHull,
+  publish,
+} from "../tools/publish-place.ts";
 
 test("compact stress pages carry independent Zstd frames with their original binary sizes", () => {
   const full = Buffer.alloc(1 << 20, Buffer.from([0, 255, 10, 23]));
@@ -49,6 +55,27 @@ test("the bundled Scout hull keeps only the pinned chunk's exact bytes", () => {
   expect(packed?.$attributes.Bytes.BinaryString).toBe(hull.toString("base64"));
   expect(packedScoutHull(source("other export"))).toBeUndefined();
   expect(() => packedScoutHull(source("84c41f3ee9cf165c", prefix))).toThrow("Missing Scout hull");
+});
+
+test("the bundled Neighborhood house exterior is read from the fourth mesh page", () => {
+  const pageSize = 1 << 20;
+  const exterior = Buffer.alloc(92256, Buffer.from([0, 89, 121, 255]));
+  const bytes = Buffer.alloc(4 * pageSize, 7);
+  exterior.copy(bytes, 3393030);
+  const pages = ["P001", "P002", "P003", "P004"].map((name) => [name, pageSize]);
+  const hash = "724b8f580074de7e";
+  const source = (index = { hash, pages }, raw = bytes) =>
+    Buffer.concat([Buffer.from(JSON.stringify(index) + "\n"), raw]);
+  const packed = packedNeighborhoodHouse(source());
+  expect(packed?.$attributes.Chunk).toBe(68);
+  expect(packed?.$attributes.Bytes.BinaryString).toBe(exterior.toString("base64"));
+  expect(packedNeighborhoodHouse(source({ hash: "other export", pages }))).toBeUndefined();
+  expect(() => packedNeighborhoodHouse(source({ hash, pages: [...pages].reverse() }))).toThrow(
+    "Missing Neighborhood house 82",
+  );
+  expect(() => packedNeighborhoodHouse(source({ hash, pages }, bytes.subarray(0, -1)))).toThrow(
+    "Missing Neighborhood house 82",
+  );
 });
 
 test("opening builds require all six current groups and leave other cached maps out", () => {

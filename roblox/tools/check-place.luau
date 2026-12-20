@@ -91,6 +91,27 @@ if scoutHull then
 	)
 	print("Checked the bundled Scout hull against the exact source bytes")
 end
+local openingHouse = storage:FindFirstChild("OpeningHouse82")
+if openingHouse then
+	local index = luau.load(storage.MeshIndexes.Cover_Neighborhood.Source)()
+	local id = openingHouse:GetAttribute("Chunk")
+	assert(id == 68 and openingHouse:GetAttribute("Hash") == index.hash, "Stale Neighborhood house")
+	assert(table.find(index.models[82][1].chunks, id), "Missing house 82 exterior chunk")
+	local chunk = index.chunks[id]
+	local pageIndex = math.floor(chunk[1] / index.pageBytes)
+	local offset = chunk[1] % index.pageBytes
+	local path = root .. "/build/meshes/Cover_Neighborhood.rbxm"
+	local reference = roblox.deserializeModel(fs.readFile(path))[1]
+	local page = reference[string.format("P%03d", pageIndex + 1)]:GetAttribute("Bytes")
+	assert(
+		reference:GetAttribute("Hash") == index.hash
+			and offset + chunk[2] <= #page
+			and openingHouse:GetAttribute("Bytes")
+				== string.sub(page, offset + 1, offset + chunk[2]),
+		"Wrong Neighborhood house bytes"
+	)
+	print("Checked the bundled Neighborhood house exterior against the exact source bytes")
+end
 local opening = storage:FindFirstChild("OpeningModels")
 if not table.find(process.args, "--opening-models") then
 	assert(not opening, "Unexpected ServerStorage.OpeningModels in an ordinary build")
