@@ -284,6 +284,7 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   await checkPhoneButtons(page, small, ["PLAY AGAIN", "BATTLE SETUP"]);
   const tiles = (await nextFrame(page, ["hud"])).extras.hud.recap.report.tiles;
   assert.equal(tiles.find((t) => t.label === "Longest life").footer, "BEST 1:34");
+  assert.equal(tiles.find((t) => t.label === "Kills").footer, "BEST 8");
   await shot("solo-report");
   await tapWidget(page, touch, "PLAY AGAIN");
   await untilState(page, (s) => s.phase === "playing" && s.touchControls, { what: "Solo replay" });

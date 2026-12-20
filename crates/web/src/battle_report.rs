@@ -143,8 +143,8 @@ pub struct ReportTile {
     /// The explanation on hover.
     pub hint: &'static str,
     pub value: String,
-    /// "NEW BEST" on a record, the best while it is out of reach ("BEST 900"), the hits
-    /// behind the hit rate, or empty. Kills says it in `progress` instead.
+    /// A record comparison, the hits behind the hit rate, or empty. Phones use the
+    /// kills footer where the full report has room for `progress`.
     pub footer: String,
     /// The round set a new personal best here, starred with the footer.
     pub record: bool,
@@ -343,13 +343,13 @@ fn tiles(recap: &RoundRecap) -> Vec<ReportTile> {
             let (label, hint) = label(metric);
             let (stat, best) = (recap.stats.get(metric), recap.best.get(metric));
             let record = recap.improved.contains(&metric);
-            // A tile only mentions its record when it was beaten or is still out of reach.
-            let footer = if metric == Metric::Kills {
-                String::new()
-            } else if record {
+            let footer = if record {
                 "NEW BEST".into()
             } else if best > stat {
                 format!("BEST {}", metric_value(recap, metric, best))
+            } else if metric == Metric::Kills && recap.had_kill_record && stat > 0.0 && stat == best
+            {
+                "TIED BEST".into()
             } else {
                 String::new()
             };
@@ -1050,6 +1050,33 @@ mod tests {
         );
         assert!(Outcome::EndedAhead.won() && Outcome::EndedBehind.lost());
         assert!(!Outcome::EndedEven.won() && !Outcome::EndedEven.lost());
+    }
+
+    #[test]
+    fn phone_kills_compare_only_with_an_existing_record() {
+        let mut hud = team_battle(MatchPhase::Results);
+        for mode in GameMode::ALL {
+            hud.game_mode = mode;
+            for (kills, best, had_record, improved, footer) in [
+                (0.0, 8.0, true, false, "BEST 8"),
+                (7.0, 8.0, true, false, "BEST 8"),
+                (8.0, 8.0, true, false, "TIED BEST"),
+                (0.0, 0.0, true, false, ""),
+                (8.0, 8.0, false, false, ""),
+                (8.0, 8.0, true, true, "NEW BEST"),
+            ] {
+                let mut round = recap(&[(Metric::Kills, kills)], &[(Metric::Kills, best)]);
+                round.had_kill_record = had_record;
+                if improved {
+                    round.improved.push(Metric::Kills);
+                }
+                let result = report(&hud, &round);
+                let tiles = result.phone_tiles(mode).unwrap();
+                let score = tiles[usize::from(mode == GameMode::Solo)];
+                assert_eq!(score.footer, footer);
+                assert_eq!(score.record, improved);
+            }
+        }
     }
 
     #[test]
