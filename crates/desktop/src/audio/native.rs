@@ -81,9 +81,7 @@ impl Audio {
         let Clip::Ready(data) = &self.sounds[index] else {
             return;
         };
-        let data = data
-            .volume(decibels(planned.gain))
-            .panning(Panning(planned.pan as f32));
+        let data = voice(data, planned);
         let playing = &mut self.voices[index];
         playing.retain(|handle| handle.state() != PlaybackState::Stopped);
         while playing.len() >= pool(planned.sound) {
@@ -97,6 +95,13 @@ impl Audio {
             playing.push(handle);
         }
     }
+}
+
+fn voice(clip: &StaticSoundData, planned: PlannedSound) -> StaticSoundData {
+    let mut data = clip.volume(decibels(planned.gain));
+    data.settings.panning = Panning(planned.pan as f32).into();
+    data.settings.playback_rate = f64::from(planned.playback_rate).into();
+    data
 }
 
 fn decode(sound: Sound) -> Clip {
@@ -121,6 +126,27 @@ mod tests {
             assert!(matches!(decode(sound), Clip::Ready(_)), "{}", sound.name());
             assert_eq!(Sound::ALL[sound as usize], sound);
         }
+    }
+
+    #[test]
+    fn a_higher_impact_reuses_the_recording_and_leaves_the_next_voice_unchanged() {
+        let Clip::Ready(clip) = decode(Sound::Impact) else {
+            panic!("missing impact");
+        };
+        let mut planned = PlannedSound {
+            sound: Sound::Impact,
+            playback_rate: 1.75,
+            gain: 0.18,
+            pan: -0.5,
+        };
+        let bounce = voice(&clip, planned);
+        planned.playback_rate = 1.0;
+        let stop = voice(&clip, planned);
+        assert!(std::sync::Arc::ptr_eq(&bounce.frames, &stop.frames));
+        assert_eq!(bounce.settings.playback_rate, 1.75.into());
+        assert_eq!(stop.settings.playback_rate, 1.0.into());
+        assert_eq!(bounce.settings.panning, stop.settings.panning);
+        assert_eq!(bounce.settings.volume, stop.settings.volume);
     }
 
     #[test]

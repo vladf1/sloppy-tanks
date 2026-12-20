@@ -1576,6 +1576,7 @@ pub fn read_event(record: &WireRecord) -> ReadResult<SimEvent> {
         _ => return Err("damageSource: Expected object".into()),
     };
     Ok(SimEvent {
+        ricochet_contact: false,
         kind: fields.choice(TYPE, &EVENT_TYPES)?,
         x: fields.fixed(X)?,
         z: fields.fixed(Z)?,

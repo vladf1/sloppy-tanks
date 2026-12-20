@@ -1066,7 +1066,25 @@ fn assert_destroyed_at(replay: &Replay, tick: f64, x: f64, z: f64, reach: f64) -
 /// starts there during the bounce's tick. Returns how many bounces were checked.
 fn assert_bounces_turn_the_drawn_shell(replay: &Replay) -> usize {
     let bounces = events_of(replay, SimEventType::Ricochet);
+    // Prediction can consume the bounce before the audio planner sees the
+    // host's contact. Only its companion flash should then be silent.
+    assert_eq!(
+        replay
+            .events
+            .iter()
+            .filter(|e| e.event.ricochet_contact)
+            .count(),
+        bounces.len()
+    );
     for bounce in &bounces {
+        assert!(
+            replay
+                .events
+                .iter()
+                .any(|e| e.event_id == bounce.event_id + 1
+                    && e.event.kind == SimEventType::Impact
+                    && e.event.ricochet_contact)
+        );
         let (tick, x, z) = (bounce.tick, bounce.event.x, bounce.event.z);
         assert!(
             replay.entries.iter().any(|entry| match entry {

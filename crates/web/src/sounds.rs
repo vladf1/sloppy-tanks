@@ -36,6 +36,11 @@ const DESTRUCTION_GAIN: f64 = 0.24;
 const SHOT_GAIN: f64 = 0.25;
 const LASER_GAIN: f64 = 0.12;
 const OTHER_GAIN: f64 = 0.18;
+/// A shorter, higher contact for a shell that keeps flying. Use the impact
+/// pool so bounces never displace a player's muzzle sound.
+const BOUNCE_RATE: f32 = 1.75;
+/// Warn of a guided Hunter launch with a higher rocket report.
+const TOW_RATE: f32 = 1.32;
 
 /// The 13 battle sounds, each one file `audio/<name>.mp3` of the shells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +108,9 @@ impl Serialize for Sound {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct PlannedSound {
     pub sound: Sound,
+    /// The typed shells control pitch. Preserve the engine's event JSON.
+    #[serde(skip)]
+    pub playback_rate: f32,
     pub gain: f64,
     pub pan: f64,
 }
@@ -161,22 +169,7 @@ impl SoundPlanner {
         self.explosion.replaceable = None;
         self.destruction.replaceable = None;
         self.laser.replaceable = None;
-        for (index, pending) in events.iter().enumerate() {
-            // A simulated bounce emits Ricochet followed by the contact's
-            // Impact at exactly the same point. Both play the same sample.
-            // Predicted bounces have no projectile ID or paired contact.
-            let bounce = &pending.event;
-            if bounce.kind == SimEventType::Ricochet
-                && bounce.id.is_some()
-                && !pending.player_hit
-                && let Some(next) = events.get(index + 1)
-                && next.event.kind == SimEventType::Impact
-                && next.event.x == bounce.x
-                && next.event.z == bounce.z
-                && next.event.size == bounce.size
-            {
-                continue;
-            }
+        for pending in events {
             self.event(pending, listener, right, sounds);
         }
     }
@@ -197,6 +190,7 @@ impl SoundPlanner {
             self.hit = Some(now);
             sounds.push(PlannedSound {
                 sound: Sound::Hit,
+                playback_rate: 1.0,
                 gain: HIT_GAIN,
                 pan: 0.0,
             });
@@ -238,11 +232,18 @@ impl SoundPlanner {
             // never sound like the player's own ammunition was refilled.
             SimEventType::Pickup if pending.own => (Sound::Pickup, OTHER_GAIN, None),
             SimEventType::Promotion if pending.own => (Sound::Promotion, OTHER_GAIN, None),
+            // The bounce already rang, possibly on an earlier predicted frame.
+            SimEventType::Impact if event.ricochet_contact => return,
             SimEventType::Impact | SimEventType::Ricochet => (Sound::Impact, OTHER_GAIN, None),
             _ => return,
         };
         let planned = PlannedSound {
             sound,
+            playback_rate: match event.kind {
+                SimEventType::Ricochet => BOUNCE_RATE,
+                SimEventType::Shot if event.weapon == Some(Weapon::Tow) => TOW_RATE,
+                _ => 1.0,
+            },
             gain: kind_gain * distance_gain(distance),
             pan: stereo_pan(Vec2::new(event.x, event.z), listener, right),
         };
@@ -360,10 +361,18 @@ mod tests {
         bounce.event.id = Some(7);
         let mut contact = event(SimEventType::Impact, 4.0, 8.0);
         contact.event.size = Some(0.6);
+        let mut paired = contact.clone();
+        paired.event.ricochet_contact = true;
         let plan = |events: &[PendingEvent]| SoundPlanner::default().plan(events, ORIGIN, RIGHT);
         let single = plan(std::slice::from_ref(&bounce));
         assert_eq!(single.len(), 1);
-        assert_eq!(plan(&[bounce.clone(), contact.clone()]), single);
+        let stop = only(&contact).unwrap();
+        assert!(single[0].playback_rate > stop.playback_rate);
+        assert_eq!(stop.playback_rate, 1.0);
+        assert_eq!(single[0].sound, Sound::Impact);
+        assert_eq!((single[0].gain, single[0].pan), (stop.gain, stop.pan));
+        assert_eq!(plan(&[bounce.clone(), paired]), single);
+        assert_eq!(plan(&[bounce.clone(), contact.clone()]), [single[0], stop]);
         assert_eq!(plan(&[contact.clone(), contact.clone()]).len(), 2);
         let mut other = contact.clone();
         other.event.x += 0.1;
@@ -371,7 +380,26 @@ mod tests {
         // A predicted bounce has no accompanying contact, even if another
         // shell hits the same location.
         bounce.event.id = None;
-        assert_eq!(plan(&[bounce, contact]).len(), 2);
+        assert_eq!(plan(&[bounce, contact]), [single[0], stop]);
+    }
+
+    #[test]
+    fn a_late_ricochet_contact_is_silent_without_hiding_a_hit_or_another_impact() {
+        let mut planner = SoundPlanner::default();
+        let bounce = event(SimEventType::Ricochet, 4.0, 8.0);
+        assert_eq!(plan_at(&mut planner, 0.0, &[bounce]), [Sound::Impact]);
+        let stop = event(SimEventType::Impact, 4.0, 8.0);
+        let mut contact = stop.clone();
+        contact.event.ricochet_contact = true;
+        assert_eq!(
+            plan_at(&mut planner, 17.0, std::slice::from_ref(&contact)),
+            SILENT
+        );
+        contact.player_hit = true;
+        assert_eq!(
+            plan_at(&mut planner, 34.0, &[contact, stop]),
+            [Sound::Hit, Sound::Impact]
+        );
     }
 
     #[test]
@@ -452,7 +480,13 @@ mod tests {
             (Weapon::Piercing, Sound::ShotPiercing),
         ] {
             shot.event.weapon = Some(weapon);
-            assert_eq!(only(&shot).map(|voice| voice.sound), Some(sound));
+            let voice = only(&shot).unwrap();
+            assert_eq!(voice.sound, sound);
+            if weapon == Weapon::Tow {
+                assert!(voice.playback_rate > 1.2);
+            } else {
+                assert_eq!(voice.playback_rate, 1.0);
+            }
         }
         let voice = only(&event(SimEventType::Death, 0.0, 0.0)).unwrap();
         assert_eq!(
@@ -500,6 +534,7 @@ mod tests {
             sounds,
             [PlannedSound {
                 sound: Sound::Hit,
+                playback_rate: 1.0,
                 gain: HIT_GAIN,
                 pan: 0.0
             }]

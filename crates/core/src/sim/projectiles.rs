@@ -879,6 +879,7 @@ fn resolve_contact(
                 0.6,
                 chipped.map_or(shot_color, |cover| cover.color),
             );
+            impact.ricochet_contact = !remove;
             impact.cover_kind = chipped.map(|cover| cover.kind);
             impact.height = chipped.map(|cover| cover.h);
             simulation.events.push(impact);

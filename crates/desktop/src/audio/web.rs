@@ -151,6 +151,9 @@ fn voice(
 ) -> Option<Voice> {
     let source = context.create_buffer_source().ok()?;
     source.set_buffer(Some(buffer));
+    if planned.playback_rate != 1.0 {
+        source.playback_rate().set_value(planned.playback_rate);
+    }
     let gain = context.create_gain().ok()?;
     gain.gain().set_value(planned.gain.max(0.0) as f32);
     let panner = context.create_stereo_panner().ok()?;
@@ -161,6 +164,6 @@ fn voice(
         .and_then(|node| node.connect_with_audio_node(master))
         .ok()?;
     AudioScheduledSourceNode::start(&source).ok()?;
-    let ends = context.current_time() + buffer.duration();
+    let ends = context.current_time() + buffer.duration() / f64::from(planned.playback_rate);
     Some(Voice { source, gain, ends })
 }

@@ -69,7 +69,7 @@ use super::wire::{
 };
 use crate::sim::data::STEP;
 use crate::sim::render_state::{RenderCover, RenderFragment, RenderState, RenderTank};
-use crate::sim::types::{Match, Mine, Pickup, SimEvent};
+use crate::sim::types::{Match, Mine, Pickup, SimEvent, SimEventType};
 
 /// Most field changes (updated records plus removals) one frame may carry.
 const MAX_CHANGES: usize = 4096;
@@ -3293,7 +3293,7 @@ impl StateMirror {
                     br.read_rice_signed(4)?
                 };
                 read_event_bits(record, &mut br).map_err(|error| format!("event: {error}"))?;
-                let event = read_event(record).map_err(|error| format!("event: {error}"))?;
+                let mut event = read_event(record).map_err(|error| format!("event: {error}"))?;
                 let event_tick = frame_tick
                     .checked_sub(back)
                     .ok_or_else(|| "Invalid number".to_string())?;
@@ -3304,9 +3304,23 @@ impl StateMirror {
                     return Err("Event gap".into());
                 }
                 frame.event_cursor = event_id;
+                let tick = event_tick as f64 / POSITION_SCALE;
+                // resolve_contact emits the bounce and its flash together. Mark
+                // the flash before prediction can consume just the bounce.
+                if event.kind == SimEventType::Impact
+                    && let Some(previous) = frame.events.last()
+                {
+                    let bounce = &previous.event;
+                    event.ricochet_contact = bounce.kind == SimEventType::Ricochet
+                        && previous.tick == tick
+                        && bounce.id.is_some()
+                        && bounce.x == event.x
+                        && bounce.z == event.z
+                        && bounce.size == event.size;
+                }
                 frame.events.push(TimedEvent {
                     event_id,
-                    tick: event_tick as f64 / POSITION_SCALE,
+                    tick,
                     event,
                 });
             }
