@@ -13,6 +13,13 @@ local OPENING_LIMIT = 60
 local LIVE_JOIN_LIMIT = 8
 local REPLICATION_RETRY = 0.1
 local DRAW_FETCH_LIMIT = 2
+-- A texture can be requested again after a successful cold fetch.
+-- Studio showed gaps of 19–35 ms between a success and a fresh request.
+local TEXTURE_QUIET_SECONDS = 0.08
+-- The ground and armor stayed blurry for up to 10 s after a cold mesh
+-- batch in Studio. Keep this below the recovery clock. Joining an ongoing
+-- match still shares the shorter LIVE_JOIN_LIMIT with the entire launch.
+local TEXTURE_FETCH_LIMIT = 12
 local PRELOAD_ATTEMPTS = 2
 local previews: { [Instance]: boolean } = {}
 local missingPreviews = #Config.VehicleOrder * #Config.Teams
@@ -26,7 +33,7 @@ local WARMUP_DEPTH = 60
 local SPAWN_HANDOFF_SECONDS = 1
 local staged: Folder? = nil
 local stagedPairs: { [string]: boolean } = {}
-local stagedAssets: { [string]: boolean } = {}
+local stagedAssets: { [string]: "mesh" | "texture" } = {}
 local spawned = false
 
 -- Blasts, wrecks and falling cover share this atlas. The first puff is a
@@ -58,6 +65,7 @@ local function newLaunch(arena: Instance?)
 		complete = false,
 		loaded = 0,
 		justStaged = false,
+		finishingTextures = false,
 		queued = 0,
 		pending = 0,
 		-- A map change can replace a launch while its vehicles are warming.
@@ -95,10 +103,10 @@ local function visibleParts(
 				if not seen[key] then
 					seen[key] = true
 					if mesh then
-						run.requested[mesh] = true
+						run.requested[mesh] = "mesh"
 					end
 					if texture then
-						run.requested[texture] = true
+						run.requested[texture] = "texture"
 					end
 					table.insert(parts, part)
 				end
@@ -166,7 +174,7 @@ local function preloadVehicle(run: Launch, source: Instance)
 			stagedPairs[key] = true
 			for _, uri in { mesh, texture } do
 				if uri then
-					stagedAssets[uri] = true
+					stagedAssets[uri] = if uri == texture then "texture" else "mesh"
 				end
 			end
 			local copy = part:Clone()
@@ -312,24 +320,52 @@ local function prepare(run: Launch)
 			end
 		end
 		-- A renderer fetch can start after a cached preload completes.
-		-- Check each URI when the field is ready, then only poll in-flight work.
-		local drawDeadline: number? = nil
+		-- Retire completed meshes immediately. Recheck the handful of shared
+		-- textures until handoff, including those that briefly said Success.
+		local drawStarted: number? = nil
+		local steadySince: number? = nil
+		local sawTextureFetch = false
 		while run.active and os.clock() - began < OPENING_LIMIT do
 			if run.justStaged then
 				-- Give the last replicated parts a chance to draw.
 				run.justStaged = false
 			elseif run.pending == 0 then
-				drawDeadline = drawDeadline or os.clock() + DRAW_FETCH_LIMIT
-				if os.clock() >= drawDeadline then
-					break
-				end
-				for id in run.requested do
-					if ContentProvider:GetAssetFetchStatus(id) ~= Enum.AssetFetchStatus.Loading then
+				local now = os.clock()
+				drawStarted = drawStarted or now
+				local elapsed = now - drawStarted
+				local meshLoading, textureLoading = false, false
+				for id, kind in run.requested do
+					local loading = ContentProvider:GetAssetFetchStatus(id)
+						== Enum.AssetFetchStatus.Loading
+					if kind == "texture" then
+						if loading then
+							textureLoading = true
+						end
+					elseif loading then
+						meshLoading = true
+					else
 						run.requested[id] = nil
 					end
 				end
-				if not next(run.requested) then
+				if textureLoading then
+					sawTextureFetch = true
+					steadySince = nil
+				elseif sawTextureFetch and not steadySince then
+					steadySince = now
+				end
+				local waiting = textureLoading
+					or (steadySince and now - steadySince < TEXTURE_QUIET_SECONDS)
+				if not meshLoading and not waiting then
 					warmPuff()
+					break
+				end
+				if waiting and elapsed >= DRAW_FETCH_LIMIT then
+					run.finishingTextures = true
+				end
+				if elapsed >= (if waiting then TEXTURE_FETCH_LIMIT else DRAW_FETCH_LIMIT) then
+					if meshLoading or textureLoading then
+						warn("OpeningAssets: renderer still fetching at handoff")
+					end
 					break
 				end
 			end
@@ -402,6 +438,7 @@ function OpeningAssets.waitForField(view, cancelled: () -> boolean, arena: Insta
 	end
 	local run = launch
 	local shown = -1
+	local finishing = false
 	while run.active do
 		if cancelled() or storage:GetAttribute("BuildFailed") then
 			return false
@@ -409,7 +446,12 @@ function OpeningAssets.waitForField(view, cancelled: () -> boolean, arena: Insta
 		if storage:GetAttribute("WorldReady") then
 			-- A single batch can take longer than the recovery clock. Report
 			-- new successes while it runs, never polling or retries as progress.
-			if shown ~= run.downloads then
+			if run.finishingTextures then
+				if not finishing then
+					finishing = true
+					view.say("Preparing the battlefield", "FINISHING TEXTURES")
+				end
+			elseif shown ~= run.downloads then
 				shown = run.downloads
 				view.say("Preparing the battlefield", `MODELS AND TEXTURES    /    {shown} READY`)
 			end

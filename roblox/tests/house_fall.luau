@@ -1,5 +1,5 @@
 --!nocheck
--- Exercise the real section watcher, supplying just the physical poses.
+-- Exercise the section watcher and house preparation with controlled poses and downloads.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
@@ -63,5 +63,231 @@ return function(test, shared, root)
 		part.AssemblyLinearVelocity = V.zero
 		piece.watch(piece, 0.38)
 		assert(fall.landed[piece])
+	end)
+
+	-- Hold the shared model load until every house has had time to request it.
+	-- Arena.build must return immediately; the renderable ground is already dressed.
+	local function opening(mapId, houses, uploaded, missing)
+		local waiting, deferred, nextFrame = {}, {}, {}
+		local requests, prepared, downloaded = 0, false, not uploaded
+		local function spawn(fn, ...)
+			local thread = if type(fn) == "thread" then fn else coroutine.create(fn)
+			assert(coroutine.resume(thread, ...))
+		end
+		local function suspend(queue)
+			table.insert(queue, coroutine.running())
+			coroutine.yield()
+		end
+		local function run(queue)
+			for _, thread in queue do
+				spawn(thread)
+			end
+		end
+		local function step()
+			local ready = nextFrame
+			nextFrame = {}
+			run(ready)
+			run(deferred)
+			table.clear(deferred)
+		end
+		local function fetch()
+			if not downloaded then
+				suspend(waiting)
+			end
+		end
+		local modules = { FindFirstChild = rawget }
+		local function index(name, data)
+			data.IsA = function()
+				return true
+			end
+			modules[name] = data
+			return data
+		end
+		local name = "Bodies_" .. mapId
+		local group = index(name, { script = { Name = name }, hash = "current" })
+		local ruins = index("Ruins_" .. mapId, {})
+		local models = index("Cover_" .. mapId, { models = {} }).models
+		local covers = {}
+		for i, house in houses do
+			index("Frame_" .. mapId .. "_" .. i, {})
+			ruins[i] = house
+			models[i] = {}
+			covers[i] = { kind = "House", x = i, z = 0, turn = 0, hp = 100 }
+		end
+		local function noop() end
+		local function yes()
+			return true
+		end
+		local assets = {
+			Config = config,
+			Layout = { maps = { [mapId] = { id = mapId, cover = covers, half = 40 } } },
+			Look = { apply = noop },
+			Net = { remote = noop },
+			ModelAssets = { [name] = { hash = if uploaded then "current" else "old" } },
+			MeshData = {
+				meshesFolder = function()
+					return modules
+				end,
+				restFrames = function()
+					return { roblox.CFrame.identity }
+				end,
+				ready = function()
+					return prepared
+				end,
+				prepare = function(g)
+					assert(g == group)
+					requests += 1
+					fetch()
+					prepared = true
+				end,
+				part = function(_, id)
+					fetch()
+					if id == missing then
+						return nil
+					end
+					local part = roblox.Instance.new("MeshPart")
+					part.Transparency = 0
+					part.CastShadow = true
+					part:SetAttribute("Chunk", id)
+					return part, V.zero
+				end,
+			},
+		}
+		local server = {
+			TerrainWater = { apply = noop },
+			MapVisuals = {
+				ready = yes,
+				placeScenery = yes,
+				dressCover = function(_, _, model)
+					model:SetAttribute("Dressed", true)
+				end,
+			},
+		}
+		local env = table.clone(roblox)
+		env.script = { Parent = server }
+		env.workspace = roblox.Instance.new("Folder")
+		env.require = function(item)
+			return item
+		end
+		env.game = {
+			GetService = function()
+				return {
+					WaitForChild = function()
+						return assets
+					end,
+					IsCollisionGroupRegistered = yes,
+					CollisionGroupSetCollidable = noop,
+				}
+			end,
+		}
+		env.task = {
+			spawn = spawn,
+			defer = function(thread)
+				table.insert(deferred, thread)
+			end,
+			wait = function()
+				suspend(nextFrame)
+			end,
+		}
+		for _, id in { "HouseCollapse", "Arena" } do
+			server[id] = luau.load(fs.readFile(root .. "/src/server/" .. id .. ".luau"), {
+				environment = env,
+				debugName = id,
+			})()
+		end
+		local arena = server.Arena
+		arena.themes[mapId] = { builders = { House = noop } }
+		arena.build(mapId)
+		assert(arena.folder:GetAttribute("Dressed"))
+		return arena,
+			server.HouseCollapse,
+			step,
+			function()
+				downloaded = true
+				run(waiting)
+				run(deferred)
+				table.clear(deferred)
+				return #waiting, requests
+			end
+	end
+	local houses =
+		table.create(3, { ruin = { 1 }, bodies = { { chunks = { 2, 3 }, sheet = true } } })
+	test("a cold house upload resumes one complete hidden house per frame", function()
+		for _, map in { "Village", "Neighborhood" } do
+			local arena, _, step, finish = opening(map, houses, true)
+			for _ = 1, #houses do
+				step()
+			end
+			local waiting, requests = finish()
+			assert(waiting == 1 and requests == 1, "parked a worker per body")
+			for i, cover in arena.covers do
+				local folder = cover.model.Bodies
+				assert(#folder:GetChildren() == 3)
+				for _, part in folder:GetChildren() do
+					assert(part.Transparency == 1 and not part.CastShadow)
+				end
+				local nextCover = arena.covers[i + 1]
+				assert(not nextCover or not nextCover.model:FindFirstChild("Bodies"))
+				step()
+			end
+		end
+	end)
+	test("a hit before or after the upload bypasses the hidden house queue", function()
+		local arena, collapse, step, finish = opening("Village", houses, true)
+		local function hit(i)
+			collapse.strike("Village", arena.covers[i], V.zero, 0.1, nil, function() end)
+		end
+		hit(3)
+		finish()
+		hit(2)
+		for _, i in { 2, 3 } do
+			local model = arena.covers[i].model
+			assert(#model.Bodies:GetChildren() == 3)
+			for _, part in model.Bodies:GetChildren() do
+				assert(part.Transparency == 0 and part.CastShadow)
+			end
+		end
+		for _ = 1, #houses do
+			step()
+		end
+		assert(#arena.covers[3].model:GetChildren() == 1, "duplicated a hit house")
+	end)
+	test(
+		"replacement arenas share a pending download and stale indexes keep the local path",
+		function()
+			local arena, _, _, finish = opening("Village", houses, true)
+			arena.build("Village")
+			local waiting, requests = finish()
+			assert(waiting == 1 and requests == 1)
+			assert(#arena.covers[1].model.Bodies:GetChildren() == 3)
+			local localArena, _, tick, done = opening("Village", houses, false)
+			tick()
+			local _, downloads = done()
+			assert(downloads == 0 and #localArena.covers[1].model.Bodies:GetChildren() == 3)
+		end
+	)
+	test("a removed house releases an early hit and its waiting collapse", function()
+		local arena, collapse, _, finish = opening("Village", houses, true)
+		local house = arena.covers[2]
+		collapse.strike("Village", house, V.zero, 0.1, nil, function() end)
+		local waiting = coroutine.create(function()
+			assert(not collapse.collapse({ mapId = "Village", cover = house, model = house.model }))
+		end)
+		assert(coroutine.resume(waiting))
+		assert(coroutine.status(waiting) == "suspended")
+		arena.build("Village")
+		finish()
+		assert(coroutine.status(waiting) == "dead")
+		assert(not arena.covers[2].model:FindFirstChild("Bodies"))
+	end)
+	test("a missing chunk never replaces a whole house with a partial set of bodies", function()
+		local arena, collapse, _, finish = opening("Village", houses, true, 3)
+		local house = arena.covers[1]
+		local intact = roblox.Instance.new("MeshPart")
+		intact.Transparency = 0
+		intact.Parent = house.model
+		finish()
+		collapse.strike("Village", house, V.zero, 0.1, nil, function() end)
+		assert(not house.model:FindFirstChild("Bodies") and intact.Parent == house.model)
 	end)
 end

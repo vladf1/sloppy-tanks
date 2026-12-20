@@ -6,7 +6,7 @@ local luau = require("@lune/luau")
 local Clock = require("../src/first/LoadingClock")
 
 return function(test, root)
-	local function launch(network, replay, treeReady, live)
+	local function launch(network, replay, treeReady, live, armorReady)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
 		local previewSignalled = false
@@ -44,7 +44,7 @@ return function(test, root)
 		local field = { part("wall"), part("wall"), part("debris", nil, true) }
 		local attributes = { SceneryVersion = 1, Dressed = true }
 		local arena = container("Arena", field, attributes)
-		local pieces = { part("hull") }
+		local pieces = { part("hull", if armorReady then "armor" else nil) }
 		local heavy = container("Heavy1", pieces, { PreviewDescendants = 2 })
 		local store = {
 			Shared = {
@@ -98,6 +98,10 @@ return function(test, root)
 				end
 			end,
 			GetAssetFetchStatus = function(_, id)
+				-- A texture can finish, then resume while another part is loading.
+				if id == "armor" and frame ~= 10 and frame < armorReady then
+					return "loading"
+				end
 				if id == "wall" then
 					wallChecks += 1
 				end
@@ -266,9 +270,13 @@ return function(test, root)
 		end), "timed ballot must interrupt Play")
 		local clock = Clock.new(0)
 		local lastDetail, stalled
+		local finishing = 0
 		local launchButton = coroutine.create(function()
 			assets.waitForField({
 				say = function(_, detail)
+					if detail == "FINISHING TEXTURES" then
+						finishing += 1
+					end
 					if detail ~= lastDetail then
 						lastDetail = detail
 						clock.changed = now()
@@ -281,7 +289,7 @@ return function(test, root)
 				return false
 			end)
 		end)
-		for i = 1, 61 do
+		for i = 1, 126 do
 			frame = i
 			if i == 2 then
 				-- Dressed and WorldReady arrived before the visible count.
@@ -306,6 +314,10 @@ return function(test, root)
 			end
 		end
 		assert(assets.ready() and fetches.tree == 1)
+		assert(
+			finishing == (if armorReady then 1 else 0),
+			"texture progress must be a real, one-time change"
+		)
 		assert(fetches.wall == 1 and fetches.ground == 1 and not fetches.debris)
 		if not network then
 			assert(wallChecks == 1, "a finished mesh should never be polled again")
@@ -313,7 +325,11 @@ return function(test, root)
 		assert(fetches.flag == 2)
 		assert(assets.previewReady(heavy) and fetches.hull == 1 and fetches.turret == 1)
 		assert(previewSignalled, "missing preview notification")
-		if network ~= "stuck" and (not treeReady or treeReady <= frame) then
+		if
+			network ~= "stuck"
+			and (not treeReady or treeReady <= frame)
+			and (not armorReady or armorReady <= frame)
+		then
 			checkPuff()
 		else
 			assert(not puff, "warmup started during stalled critical fetches")
@@ -336,7 +352,7 @@ return function(test, root)
 			end)
 			assert(coroutine.resume(again))
 			assert(not ready, "an old field cannot satisfy a new launch")
-			for i = 1, 11 do
+			for i = 1, 12 do
 				frame = i
 				if i == 1 and download then
 					-- Finish a timed-out batch while the replay is loading.
@@ -350,7 +366,7 @@ return function(test, root)
 				end
 				assert(coroutine.resume(worker))
 				assert(coroutine.resume(again))
-				assert(ready == (i == 11), "wait for fresh scenery and texture requests")
+				assert(ready == (i == 12), "wait for fresh scenery and a steady texture")
 			end
 			assert(fetches.tree == 2 and fetches.wall == 2 and fetches.quarry == 1)
 		end
@@ -388,6 +404,11 @@ return function(test, root)
 	test("a late scenery fetch waits for its first draw up to the renderer deadline", function()
 		assert(launch(nil, false, 15) == 15, "a late tree fetch outlasted the tank")
 		assert(launch(nil, false, 50) == 25, "stop two seconds after the field was ready")
+	end)
+	test("a brief success cannot hide the renderer fetching the armor texture again", function()
+		local frame = launch(nil, false, nil, nil, 95)
+		assert(frame == 96, "armor still loading at " .. frame)
+		assert(launch(nil, false, nil, nil, 140) == 125, "renderer retry must remain bounded")
 	end)
 	test("Solo waits for the rebuilt field even after a previous download timed out", function()
 		launch(nil, true)

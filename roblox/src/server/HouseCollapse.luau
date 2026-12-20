@@ -19,6 +19,7 @@ local HouseFrame = require(Shared.HouseFrame)
 local TimberMotion = require(Shared.TimberMotion)
 local GameData = require(Shared.GameData)
 local MeshData = require(Shared.MeshData)
+local ModelAssets = require(Shared.ModelAssets) :: { [string]: { hash: string? } }
 local Net = require(Shared.Net)
 local FallenPieces = require(script.Parent.FallenPieces)
 
@@ -162,6 +163,39 @@ end
 local function bodiesGroup(mapId: string): MeshData.Group?
 	local found = module("Bodies", mapId)
 	return if found then require(found) :: any else nil
+end
+
+-- Wait for the shared upload before staggering houses. Otherwise every body
+-- waits on the same download and all the hidden parts replicate in one burst.
+-- Local builds keep their existing per-house workers. A strike can still go
+-- straight to standIn while the rest of the group is being prepared.
+local preparing: { [MeshData.Group]: { thread } } = {}
+function HouseCollapse.prepareBodies(mapId: string)
+	local upload = ModelAssets["Bodies_" .. mapId]
+	if not upload then
+		return
+	end
+	local group = bodiesGroup(mapId)
+	if not group or group.hash ~= upload.hash or MeshData.ready(group) then
+		return
+	end
+	local waiting = preparing[group]
+	if waiting then
+		-- A replay can replace the arena while the first download is in flight.
+		table.insert(waiting, coroutine.running())
+		coroutine.yield()
+		return
+	end
+	waiting = {}
+	preparing[group] = waiting
+	local ok, reason = pcall(MeshData.prepare, group)
+	preparing[group] = nil
+	for _, thread in waiting do
+		task.spawn(thread)
+	end
+	if not ok then
+		warn(`HouseCollapse: preparing {mapId} bodies individually: {reason}`)
+	end
 end
 
 local function coverFrame(mapId: string, coverId: number): CFrame?
@@ -628,6 +662,14 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		if not state.pieces then
 			table.insert(state.ready, coroutine.running())
 			coroutine.yield()
+			if
+				not state.pieces
+				or standing[cover] ~= state
+				or cover.model ~= model
+				or not model.Parent
+			then
+				return nil
+			end
 		end
 		if not hidden then
 			reveal(state)
@@ -683,11 +725,25 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		end
 		coroutine.yield()
 	end
-	if standing[cover] ~= current or not model.Parent then
+	-- Never take the intact mesh away for an incomplete or obsolete replacement.
+	local complete = #pieces[0] == #data.ruin
+	for body, info in data.bodies do
+		if #pieces[body] ~= #info.chunks then
+			complete = false
+			break
+		end
+	end
+	if not complete or standing[cover] ~= current or cover.model ~= model or not model.Parent then
+		if standing[cover] == current then
+			standing[cover] = nil
+		end
 		for _, parts in pieces do
 			for _, part in parts do
 				part:Destroy()
 			end
+		end
+		for _, thread in current.ready do
+			task.spawn(thread)
 		end
 		return nil
 	end
@@ -782,7 +838,12 @@ end
 -- Stands house `cover`'s bodies hidden in it, so that its first blow shows them at
 -- once; yields while they build. `debris` takes what the blows landing meanwhile break.
 function HouseCollapse.prepare(mapId: string, cover: any, debris: Instance?)
-	if not cover.alive or cover.model:GetAttribute("Dressed") ~= true then
+	if not cover.alive or not cover.model.Parent or cover.model:GetAttribute("Dressed") ~= true then
+		return
+	end
+	-- The first hit may have started this house ahead of the background pass.
+	local state = standing[cover]
+	if state and state.model == cover.model then
 		return
 	end
 	if not HouseCollapse.has(mapId, cover.id) then

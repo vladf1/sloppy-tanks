@@ -865,13 +865,13 @@ local function prepareTimber(covers: { CoverState })
 	end
 end
 
--- Stands every dressed house's bodies hidden in it, staggered one per frame in its own
--- task so round startup avoids an 800-coroutine spike on frame 1 while errors or yields
--- in one house never block the rest.
+-- Stagger complete hidden houses one per frame after the shared upload.
+-- This worker never holds up deployment or a hit on a house later in the list.
 local function prepareHouses(folder: Folder, mapId: string, covers: { CoverState })
 	task.spawn(function()
+		HouseCollapse.prepareBodies(mapId)
 		for _, cover in covers do
-			if Arena.folder ~= folder then
+			if Arena.folder ~= folder or not folder.Parent then
 				return
 			end
 			if cover.def.kind == "House" and cover.alive then
