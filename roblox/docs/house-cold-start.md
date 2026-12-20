@@ -1590,6 +1590,53 @@ the last worker finished at 2.501 seconds in both arms. The smaller
 package therefore has a verified byte saving and mixed Studio join
 times. The timings exclude delivery of the place file.
 
+### Compact package against revision 109
+
+| Exact r109 versus the compact staged file | First control before → after |
+| --- | ---: |
+| Cold Low B → A | 3.950 → 3.584 s |
+| Cold Auto A → B | 4.282 → 5.301 s |
+| Cold Auto B → A | 68.412 → 5.349 s |
+
+All runs passed the first draw and both impacts. Offline verification
+may have overlapped the stock arms of the first two pairs. At 20 seconds
+from Play, the combined Studio process used 49.53 and 79.47 MiB more RSS
+with the compact file in those pairs. Graphics mesh memory moved from
+40.32 to 39.38 MiB on Low and from 39.51 to 39.59 MiB on Auto. The
+combined process measurements include the editor and server.
+
+The third pair reproduced a long stock tail. Ordinary field art was
+ready at 3.009 seconds. The same four house damage meshes were still
+Loading at 67.954 seconds and all four cleared by 68.055 seconds. The
+compact file replaces the roof sheet in that set and still downloads
+the three walls. This pair cannot establish that the remaining walls
+will always load promptly.
+
+| House and original chunk | Asset ID | Export bytes | Compact path |
+| --- | ---: | ---: | --- |
+| 97 c1883, roof sheet | 123499951725028 | 2,481 | Packed |
+| 97 c1863, upright wall | 77924476958978 | 12,012 | Retained |
+| 96 c1821, upright wall | 113694301366714 | 11,583 | Retained |
+| 99 c1986, upright plaster | 81474795623531 | 30,138 | Retained |
+
+One Low warm pair opened fresh Studio processes with copied asset caches
+from their respective cold runs. First control went from 3.183 to 3.317
+seconds. Both checks passed. The compact arm used 94.69 MiB more combined
+process RSS at 20 seconds. This measures disk-warm startup in Studio.
+
+### Reusing the temporary face rows
+
+Reusing each skin's batch rows cut the number of temporary row tables
+from 1,143,839 to 88,404 in the full copying mock. All 1,363,718 calls
+per arm matched. A separate native test verified the same face, normal,
+color and UV IDs after reuse and conversion.
+
+The Low cold pairs took 3.435 → 5.683 and 4.535 → 7.197 seconds.
+First draw and damage passed in all four. The second reuse arm finished
+cooking earlier and had time to stage 534 of 936 originals before the
+decision. The first reuse arm staged all 936. The slower candidate arms
+kept this change experimental.
+
 ## Exact geometry across all maps
 
 The [offline verifier](../tools/experiments/opaque-map-inventory/README.md)
