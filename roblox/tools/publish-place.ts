@@ -1,10 +1,12 @@
-// bun roblox/tools/publish-place.ts [--dry-run]
+// bun roblox/tools/publish-place.ts [--dry-run] [--opening-models]
 // Build and validate the actual upload even on a dry run. Only the live run
 // reads the experience's Assets read/write key.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { collectMeshFiles } from "./studio.ts";
+import { modelSource } from "./cache-models.ts";
+import openingGroups from "./opening-models.json";
 
 const ROOT = join(import.meta.dir, "..");
 const PROJECT = join(ROOT, "build", "publish.project.json");
@@ -27,7 +29,19 @@ function run(cmd: string[]) {
   if (!result.success) throw new Error(cmd[0] + " failed");
 }
 
-function build() {
+// Include only the approved assets, even if a local cache holds other maps.
+export function openingModels(root = ROOT) {
+  const models: Record<string, { $path: string }> = {};
+  for (const name of openingGroups) {
+    const path = join(root, "build/opening-models", name + ".rbxm");
+    if (!existsSync(path)) throw new Error("Missing opening model " + path);
+    modelSource(name, root);
+    models[name] = { $path: path };
+  }
+  return { $className: "Folder", ...models };
+}
+
+function build(withOpeningModels: boolean) {
   mkdirSync(join(ROOT, "build"), { recursive: true });
   const project = JSON.parse(
     readFileSync(join(ROOT, "default.project.json"), "utf8"),
@@ -38,11 +52,14 @@ function build() {
     $className: "Folder",
     ...Object.fromEntries(collectMeshFiles().map(({ name, path }) => [name, { $path: path }])),
   };
+  if (withOpeningModels) project.tree.ServerStorage.OpeningModels = openingModels();
   writeFileSync(PROJECT, JSON.stringify(project));
   run(["rojo", "build", PROJECT, "-o", PLACE_FILE]);
   const file = Bun.file(PLACE_FILE);
   if (!file.size || file.size > MOST_BYTES) throw new Error("Invalid place size " + file.size);
-  run(["lune", "run", "tools/check-place.luau", PLACE_FILE]);
+  const check = ["lune", "run", "tools/check-place.luau", PLACE_FILE];
+  if (withOpeningModels) check.push("--opening-models");
+  run(check);
   return file;
 }
 
@@ -93,7 +110,7 @@ export async function publish(
 }
 
 if (import.meta.main) {
-  const file = build();
+  const file = build(process.argv.includes("--opening-models"));
   console.log("Built and validated " + file.size + " bytes");
   if (!process.argv.includes("--dry-run")) {
     const revision = await publish(file, readFileSync(KEY_FILE, "utf8").trim());

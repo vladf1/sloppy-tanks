@@ -94,6 +94,7 @@ require("./reticle")(test, shared, ROOT)
 require("./tank_style")(test, shared, ROOT)
 require("./wreck_char")(test, shared, ROOT)
 require("./solo")(test, shared)
+require("./solo_interrupt")(test, ROOT)
 require("./solo_milestone")(test, shared)
 require("./hunter")(test, shared)
 require("./navigation")(test, shared)
@@ -683,6 +684,114 @@ local function meshGroups(): { string }
 	return names
 end
 
+local function uploadedMeshData(upload, loadAsset, cached)
+	local storage = roblox.Instance.new("ServerStorage")
+	if cached then
+		local folder = roblox.Instance.new("Folder")
+		folder.Name = "OpeningModels"
+		folder.Parent = storage
+		cached.Parent = folder
+	end
+	local env = table.clone(GLOBALS)
+	env.game = {
+		GetService = function(_, service)
+			return if service == "ServerStorage" then storage else { LoadAsset = loadAsset }
+		end,
+	}
+	env.script = {
+		Parent = {
+			Config = { M = 3 },
+			NativeMaterials = shared("NativeMaterials"),
+			ImageAssets = {},
+			ModelAssets = { Bodies_Village = upload },
+		},
+	}
+	env.require = function(module)
+		return module
+	end
+	return luau.load(fs.readFile(`{ROOT}/src/shared/MeshData.luau`), { environment = env })()
+end
+
+test("opening models skip insertion only for a complete current group", function()
+	local hash = string.rep("a", 64)
+	local function model(source)
+		local folder = roblox.Instance.new("Folder")
+		folder.Name = "Bodies_Village"
+		folder:SetAttribute("AssetId", 42)
+		folder:SetAttribute("Hash", "current")
+		folder:SetAttribute("Version", "2")
+		folder:SetAttribute("SourceHash", hash)
+		for id = 2, 3 do
+			local part = roblox.Instance.new("MeshPart")
+			part.Name = "c" .. id
+			part.MeshId = "rbxassetid://" .. id
+			part:SetAttribute("From", source)
+			part.Parent = folder
+		end
+		return folder
+	end
+	local function checkCache(cached, expected, legacy)
+		local group = {
+			script = { Name = "Bodies_Village" },
+			hash = "current",
+			chunks = {
+				{ data = true },
+				{ box = { 1, 2, 3, 1, 2, 1 }, material = "WoodPlanks" },
+				{ box = { 2, 2, 3, 1, 2, 1 }, material = "WoodPlanks", template = 2 },
+			},
+		}
+		local calls = 0
+		local upload = { id = 42, hash = "current" }
+		if not legacy then
+			upload.version, upload.sourceHash = "2", hash
+		end
+		local mesh = uploadedMeshData(upload, function(_, id)
+			assert(id == 42)
+			calls += 1
+			return model("insert")
+		end, cached)
+		local first, center = mesh.part(group, 2)
+		assert(first:GetAttribute("From") == expected)
+		assert(center == roblox.Vector3.new(3, 6, 9) and first.Size == roblox.Vector3.new(3, 6, 3))
+		mesh.prepare(group)
+		mesh.prepare(group)
+		local second, other = mesh.part(group, 3)
+		assert(other == roblox.Vector3.new(6, 6, 9) and first ~= second)
+		assert(second:GetAttribute("From") == expected and second.Material == first.Material)
+		assert(calls == (if expected == "insert" then 1 else 0))
+	end
+	checkCache(model("place"), "place")
+	checkCache(model("place"), "place", true)
+	checkCache(nil, "insert")
+	for key, value in
+		{ AssetId = 13, Hash = "old", Version = "1", SourceHash = string.rep("b", 64) }
+	do
+		local stale = model("place")
+		stale:SetAttribute(key, value)
+		checkCache(stale, "insert")
+	end
+	for _, key in { "Version", "SourceHash" } do
+		local absent = model("place")
+		absent:SetAttribute(key, nil)
+		checkCache(absent, "insert", true)
+	end
+	local partial = model("place")
+	partial.c3:Destroy()
+	checkCache(partial, "insert")
+	local duplicate = model("place")
+	duplicate.c3.Name = "c2"
+	checkCache(duplicate, "insert")
+	local extra = model("place")
+	extra.c3:Clone().Parent = extra
+	checkCache(extra, "insert")
+	local unexpected = model("place")
+	roblox.Instance.new("Folder").Parent = unexpected.c2
+	checkCache(unexpected, "insert")
+	local broken = model("place")
+	broken.c2.MeshId = ""
+	checkCache(broken, "insert")
+end)
+
 test(
 	"translated house chunks share an uploaded mesh but fall separately at their own centers",
 	function()
@@ -696,25 +805,7 @@ test(
 			end
 			return model
 		end
-		local env = table.clone(GLOBALS)
-		env.game = {
-			GetService = function()
-				return { LoadAsset = loadAsset }
-			end,
-		}
-		env.script = {
-			Parent = {
-				Config = { M = 3 },
-				NativeMaterials = shared("NativeMaterials"),
-				ImageAssets = {},
-				ModelAssets = { Bodies_Village = { id = 42, hash = "current" } },
-			},
-		}
-		env.require = function(module)
-			return module
-		end
-		local mesh =
-			luau.load(fs.readFile(`{ROOT}/src/shared/MeshData.luau`), { environment = env })()
+		local mesh = uploadedMeshData({ id = 42, hash = "current" }, loadAsset)
 		local group = {
 			script = { Name = "Bodies_Village" },
 			hash = "current",

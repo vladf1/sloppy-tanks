@@ -98,6 +98,7 @@ Players.CharacterAutoLoads = false
 -- A failed build must release the client into an error state. Keep the
 -- traceback in server logs and replicate only the stage that failed.
 local BUILD_PROGRESS_SECONDS = 0.1
+local EMPTY_SERVER_GRACE = 1
 ReplicatedStorage:SetAttribute("WorldReady", false)
 ReplicatedStorage:SetAttribute("BuildFailed", nil)
 ReplicatedStorage:SetAttribute("MenuReady", false)
@@ -346,6 +347,15 @@ do
 				end
 			end
 			task.wait()
+		end
+		-- With server-side templates a whole Village can finish before the first
+		-- player connects. Keep its thousands of descendants out of the initial
+		-- menu snapshot. Never hold a connected player or a reserved Solo room.
+		if not soloMap then
+			local waited = 0
+			while waited < EMPTY_SERVER_GRACE and not Players:GetPlayers()[1] do
+				waited += task.wait()
+			end
 		end
 		ReplicatedStorage:SetAttribute("BuildProgress", 1)
 		return true

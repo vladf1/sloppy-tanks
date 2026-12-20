@@ -361,6 +361,24 @@ range-checks every remote, fires on its own reload clock, and sends a client-own
 that moves faster than its tracks and a blast allow, or leaves the arena, back to its
 last good place.
 
+For faster server startup, package the current Village, tank, pickup and timber
+templates with the place. After exporting the meshes and uploading changed models,
+use a claimed local Studio slot in Edit mode to refresh the six groups. For example,
+with slot 2 claimed in this checkout, run
+
+```sh
+STUDIO_SLOT=2 bun roblox/tools/cache-models.ts
+bun roblox/tools/publish-place.ts --opening-models --dry-run
+```
+
+Use the same `--opening-models` flag when publishing. The ignored files under
+`roblox/build/opening-models` come from the uploaded Roblox models. The build checks
+them against the manifest and generated meshes, including the size and name of every
+part. Refresh a single changed group by passing its name to `cache-models.ts`.
+The templates stay in `ServerStorage.OpeningModels` until first use. Clients still
+download the same meshes and textures from Roblox. A build without the flag keeps
+the ordinary server-side model downloads and needs no cache.
+
 ## Differences from the web game
 
 Across all three difficulties, Roblox gives bots 15% longer reaction delays

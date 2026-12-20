@@ -132,6 +132,9 @@ local cachedFeedWidth = HudFeed.WIDTH
 local chosen = false
 local solo: HudStart.Options? = nil
 local waiting = nil
+local focused = true
+local soloLaunch: ("loading" | "interrupted" | "ready" | "paused")? = nil
+local PAUSE_ACK_SECONDS = 0.5
 local previewOpening = false
 local settingsOpen = false
 local wanted: string? = nil
@@ -316,8 +319,46 @@ local function openSolo(map: string)
 	layoutMenu()
 end
 
+local function pauseSolo(value: boolean)
+	-- Opening the sheet after a launch interruption must not pause twice.
+	if value and soloLaunch == "paused" then
+		return
+	end
+	command:FireServer({ kind = "pauseSolo", paused = value })
+end
+
+local function finishSoloLaunch(match: Instance)
+	-- Deployment and replicated state can arrive in either order. The
+	-- battle sheet reads Solo to choose its buttons and Resume behavior.
+	if waiting or not match:GetAttribute("Solo") or match:GetAttribute("Phase") ~= "playing" then
+		return
+	end
+	if soloLaunch == "paused" then
+		battle.open()
+		-- A burst of menu commands can spend the server's last token on
+		-- readySolo. Retry once only if this run is still behind Resume.
+		if not match:GetAttribute("Paused") then
+			local run = solo
+			task.delay(PAUSE_ACK_SECONDS, function()
+				if
+					solo == run
+					and chosen
+					and battle.isOpen()
+					and not match:GetAttribute("Paused")
+				then
+					pauseSolo(true)
+				end
+			end)
+		end
+	end
+	soloLaunch = nil
+end
+
 -- A round number keeps the previous arena from satisfying a replay's wait.
 local function deployment(status, result, plan)
+	if status ~= "preparing" and status ~= "started" and status ~= "error" then
+		return
+	end
 	-- Release the initial screen on the server's reply, including the hand-off
 	-- to a private Solo server's own preparation screen.
 	if not LoadingView.arrival then
@@ -331,6 +372,7 @@ local function deployment(status, result, plan)
 		end
 	end
 	if status == "preparing" then
+		soloLaunch = if focused and not GuiService.MenuIsOpen then "loading" else "interrupted"
 		waiting = waiting or HudTransfer.show(plan.vehicle, plan)
 		local view = waiting
 		view.say("Building the battlefield", "SOLO ASSAULT")
@@ -352,11 +394,19 @@ local function deployment(status, result, plan)
 				view.say("Joining battle", "ARENA READY")
 				view.advance(0.9)
 				command:FireServer({ kind = "readySolo", round = result })
+				local interrupted = soloLaunch == "interrupted"
+				soloLaunch = "ready"
+				if interrupted then
+					Hud.interrupt()
+				end
 				break
 			end
 			task.wait(0.05)
 		end
 		return
+	end
+	if status == "error" or not result.solo then
+		soloLaunch = nil
 	end
 	if waiting then
 		local view = waiting
@@ -409,6 +459,7 @@ local function deployment(status, result, plan)
 		else nil
 	if solo then
 		Coach.startSolo(ReplicatedStorage.Match, solo.mapId, solo.difficulty)
+		finishSoloLaunch(ReplicatedStorage.Match)
 	end
 	diedAt, death, hitAt, destroyedHull = nil, nil, nil, nil
 end
@@ -417,6 +468,7 @@ end
 -- replicated match phase changes. Nothing held should carry into the next round.
 function Hud.menuOpen(): boolean
 	return waiting ~= nil
+		or soloLaunch == "paused"
 		or soloMenu ~= nil
 		or (rounds ~= nil and rounds.Visible)
 		or (garage ~= nil and garage.isOpen())
@@ -439,7 +491,14 @@ end
 
 -- Only a private Solo run can pause under the battle sheet.
 local function toggleBattle()
-	if not chosen or soloMenu or report.frame.Visible or settingsOpen or rounds.Visible then
+	if
+		soloLaunch
+		or not chosen
+		or soloMenu
+		or report.frame.Visible
+		or settingsOpen
+		or rounds.Visible
+	then
 		return
 	end
 	if battle.isOpen() then
@@ -455,6 +514,16 @@ end
 -- System menus and app switching can both interrupt the same run. Keep
 -- the sheet up until Resume, and never toggle an existing pause off.
 function Hud.interrupt()
+	if soloLaunch == "loading" then
+		soloLaunch = "interrupted"
+		return
+	elseif soloLaunch == "ready" then
+		-- The same ordered remote delivers readySolo first. Don't wait for
+		-- the round trip with the one life running behind the system menu.
+		pauseSolo(true)
+		soloLaunch = "paused"
+		return
+	end
 	if not solo or not chosen or Hud.menuOpen() then
 		return
 	end
@@ -462,6 +531,17 @@ function Hud.interrupt()
 	if match and match:GetAttribute("Solo") and match:GetAttribute("Phase") == "playing" then
 		battle.open()
 	end
+end
+
+local function bindInterruptions()
+	GuiService.MenuOpened:Connect(Hud.interrupt)
+	UserInputService.WindowFocusReleased:Connect(function()
+		focused = false
+		Hud.interrupt()
+	end)
+	UserInputService.WindowFocused:Connect(function()
+		focused = true
+	end)
 end
 
 -- The kill feed --------------------------------------------------------------------
@@ -556,6 +636,7 @@ local function onNotice(notice)
 end
 
 local function onRoundOver(result)
+	soloLaunch = nil
 	battle.close()
 	chosen = false
 	-- Solo seats the driver on team 1. Play on receipt so rotating the phone never repeats it.
@@ -928,9 +1009,7 @@ function Hud.init()
 	settings = HudSettings.build(layer)
 	reportScale = scaleOf(report.frame)
 	battle = HudBattle.build(layer, {
-		pause = function(value)
-			command:FireServer({ kind = "pauseSolo", paused = value })
-		end,
+		pause = pauseSolo,
 		openSolo = function()
 			battle.close()
 			openSolo(ReplicatedStorage.Match:GetAttribute("MapId") or Layout.order[1])
@@ -959,8 +1038,7 @@ function Hud.init()
 	rounds.ChildAdded:Connect(focusMenu)
 	GuiService.MenuClosed:Connect(focusMenu)
 	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(focusMenu)
-	GuiService.MenuOpened:Connect(Hud.interrupt)
-	UserInputService.WindowFocusReleased:Connect(Hud.interrupt)
+	bindInterruptions()
 	UserInputService.InputBegan:Connect(function(input, processed)
 		if processed then
 			return
@@ -1131,6 +1209,9 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 
 	local match = ReplicatedStorage:FindFirstChild("Match")
 	local playing = match ~= nil and match:GetAttribute("Phase") == "playing"
+	if soloLaunch and playing then
+		finishSoloLaunch(match)
+	end
 	local alive = own ~= nil
 		and own ~= destroyedHull
 		and own.Parent ~= nil

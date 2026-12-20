@@ -13,7 +13,8 @@
 -- draws with (`NativeMaterials`), whose texture every client already has.
 --
 -- A group uploaded as a Roblox Model (`ModelAssets`, roblox/tools/upload-models.ts)
--- builds nothing: the server loads the model once and clones each chunk's MeshPart
+-- builds nothing: the server takes the model from ServerStorage.OpeningModels when
+-- packaged, otherwise loads it once from Roblox, then clones each chunk's MeshPart
 -- (`c<id>`) from it, sized and placed from the chunk's bounds in the index. Uploaded
 -- meshes reach players from Roblox's CDN and stay cached between visits, where built
 -- content downloads from the server on every join.
@@ -25,8 +26,8 @@ local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(script.Parent.Config)
 local ImageAssets = require(script.Parent.ImageAssets) :: { [string]: { id: number, hash: string } }
-local ModelAssets =
-	require(script.Parent.ModelAssets) :: { [string]: { id: number, hash: string? } }
+type Upload = { id: number, hash: string?, version: string?, sourceHash: string? }
+local ModelAssets = require(script.Parent.ModelAssets) :: { [string]: Upload }
 local NativeMaterials = require(script.Parent.NativeMaterials)
 
 local M = Config.M
@@ -577,6 +578,62 @@ end
 type Loaded = { parts: { [string]: MeshPart } | false, waiting: { thread }? }
 local loadedModels: { [Group]: Loaded } = {}
 
+-- The place builder checks the source GLB against the upload manifest.
+-- Recheck the available identity and the flat c<id> set before consuming
+-- any template. A stale or incomplete folder must take the normal CDN path.
+local function openingParts(group: Group, upload: Upload): { [string]: MeshPart }?
+	local store = ServerStorage:FindFirstChild("OpeningModels")
+	local folder = store and store:IsA("Folder") and store:FindFirstChild(group.script.Name)
+	if not folder or not folder:IsA("Folder") then
+		return nil
+	end
+	local version = folder:GetAttribute("Version")
+	local source = folder:GetAttribute("SourceHash")
+	if
+		folder:GetAttribute("Hash") ~= group.hash
+		or folder:GetAttribute("AssetId") ~= upload.id
+		or type(version) ~= "string"
+		or not string.match(version, "^[1-9]%d*$")
+		or (upload.version and version ~= upload.version)
+		or type(source) ~= "string"
+		or #source ~= 64
+		or not string.match(source, "^[0-9a-f]+$")
+		or (upload.sourceHash and source ~= upload.sourceHash)
+	then
+		return nil
+	end
+	local parts: { [string]: MeshPart } = {}
+	local children = folder:GetDescendants()
+	for _, part in children do
+		if not part:IsA("MeshPart") or part.Parent ~= folder or not part.Archivable then
+			return nil
+		end
+		local uri = part.MeshContent.Uri
+		if not uri or not string.match(uri, "^rbxassetid://[1-9]%d*$") then
+			return nil
+		end
+		parts[part.Name] = part
+	end
+	local expected = 0
+	for id, entry in group.chunks do
+		if not entry.data then
+			if not parts["c" .. id] then
+				return nil
+			end
+			expected += 1
+		end
+	end
+	if #children ~= expected then
+		return nil
+	end
+	-- As with LoadAsset, the build cache takes ownership of the originals.
+	for _, part in parts do
+		part.Parent = nil
+	end
+	folder:Destroy()
+	return parts
+end
+
 -- The parts of `group`'s uploaded model, loading it on first use (yields), or nil when
 -- the group has no upload or it could not be loaded.
 function uploadedParts(group: Group): { [string]: MeshPart }?
@@ -597,6 +654,12 @@ function uploadedParts(group: Group): { [string]: MeshPart }?
 		coroutine.yield()
 		found = loadedModels[group]
 	elseif not found then
+		local packaged = openingParts(group, upload)
+		if packaged then
+			loadedModels[group] = { parts = packaged }
+			print(`MeshData: {group.script.Name} loaded from OpeningModels`)
+			return packaged
+		end
 		found = { parts = false, waiting = {} }
 		loadedModels[group] = found
 		local started = os.clock()

@@ -39,3 +39,63 @@ for _, index in storage.MeshIndexes:GetChildren() do
 end
 assert(checked > 0, "No packaged data checked")
 print(`Checked {checked} local data groups in the built place`)
+
+local opening = storage:FindFirstChild("OpeningModels")
+if process.args[2] ~= "--opening-models" then
+	assert(not opening, "Unexpected ServerStorage.OpeningModels in an ordinary build")
+	return
+end
+
+local serde = require("@lune/serde")
+local root = debug.info(1, "s"):match("^@?(.*)/tools/check%-place") or "."
+local groups = serde.decode("json", fs.readFile(root .. "/assets/models.json")).groups
+local names = serde.decode("json", fs.readFile(root .. "/tools/opening-models.json"))
+assert(opening and opening:IsA("Folder"), "Missing ServerStorage.OpeningModels")
+assert(#opening:GetChildren() == #names, "Unexpected opening model count")
+
+-- The importer gives flat meshes 0.001 thickness. The generated box dimensions
+-- are rounded to four decimal places, with the file's metres imported as studs.
+local MIN_THICKNESS = 0.001
+local SIZE_TOLERANCE = 0.0001
+local meshes = 0
+for _, name in names do
+	local folder = opening:FindFirstChild(name)
+	assert(folder and folder:IsA("Folder"), "Missing opening model " .. name)
+	local entry = assert(groups[name], "Missing manifest entry for " .. name)
+	local upload = assert(uploads[name], "Missing upload for " .. name)
+	local index = luau.load(storage.MeshIndexes[name].Source)()
+	assert(
+		index.hash == entry.module
+			and upload.hash == entry.module
+			and upload.id == tonumber(entry.assetId)
+			and folder:GetAttribute("Hash") == entry.module
+			and folder:GetAttribute("AssetId") == upload.id
+			and folder:GetAttribute("Version") == entry.version
+			and folder:GetAttribute("SourceHash") == entry.hash,
+		"Stale opening model " .. name
+	)
+	local expected = {}
+	for id, chunk in index.chunks do
+		if not chunk.data then
+			expected["c" .. id] = assert(chunk.box, "Missing bounds in " .. name)
+		end
+	end
+	for _, part in folder:GetChildren() do
+		local path = `{name}.{part.Name}`
+		local box = assert(expected[part.Name], "Unexpected or duplicate opening mesh " .. path)
+		expected[part.Name] = nil
+		assert(part:IsA("MeshPart") and #part:GetChildren() == 0, "Invalid opening mesh " .. path)
+		local uri = part.MeshContent.Uri
+		assert(uri and uri:match("^rbxassetid://[1-9]%d*$"), "Invalid mesh asset for " .. path)
+		local size = roblox.Vector3.new(
+			math.max(MIN_THICKNESS, box[4]),
+			math.max(MIN_THICKNESS, box[5]),
+			math.max(MIN_THICKNESS, box[6])
+		)
+		assert((part.Size - size).Magnitude <= SIZE_TOLERANCE, "Stale mesh bounds for " .. path)
+		meshes += 1
+	end
+	local absent = next(expected)
+	assert(not absent, `Missing opening mesh {name}.{absent}`)
+end
+print(`Checked {meshes} meshes in {#names} opening models`)

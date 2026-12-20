@@ -5,7 +5,8 @@ local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 
 return function(test, shared, root)
-	local function boot(soloMap)
+	local function boot(soloMap, arrival)
+		local polls = 0
 		local function noop() end
 		local function empty()
 			return {}
@@ -54,7 +55,14 @@ return function(test, shared, root)
 			},
 		}
 		local services = {
-			Players = { PlayerRemoving = event },
+			Players = {
+				PlayerRemoving = event,
+				GetPlayers = function()
+					assert(attributes.MenuReady and not attributes.WorldReady)
+					polls += 1
+					return if polls > (arrival or 0) then { {} } else {}
+				end,
+			},
 			RunService = { PreSimulation = event, Heartbeat = event },
 			ReplicatedStorage = {
 				WaitForChild = function()
@@ -136,14 +144,25 @@ return function(test, shared, root)
 					defer = run,
 					wait = function()
 						frame += 1
+						return 0.125
 					end,
 				},
 			},
 		})()
 		assert(attributes.WorldReady and attributes.MenuReady and prepared.Balanced)
 		assert(attributes.BuildTotal == attributes.BuildFinished)
-		return prepared, previews, callbacks, tank, { Parent = services.Players }, effects
+		return prepared, previews, callbacks, tank, { Parent = services.Players }, effects, polls
 	end
+
+	test("an empty Team server gives the first menu priority within a bounded window", function()
+		local function checks(map, arrival)
+			return select(7, boot(map, arrival))
+		end
+		assert(checks(nil, 0) == 1, "an existing player starts immediately")
+		assert(checks(nil, 3) == 4, "publish as soon as a player arrives")
+		assert(checks(nil, math.huge) == 8, "a server without a player must still finish")
+		assert(checks("Village", math.huge) == 0, "reserved Solo has no hangar")
+	end)
 
 	test("only a successful mine drop confirms placement to its driver", function()
 		local _, _, net, tank, player, effects = boot(nil)
