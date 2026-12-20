@@ -16,6 +16,7 @@ return function(test, shared, root)
 		end
 		local event = { Connect = noop }
 		local prepared, previews, attributes = {}, {}, {}
+		local images = {}
 		local frame = 0
 		local callbacks = {}
 		local effects = {}
@@ -42,8 +43,8 @@ return function(test, shared, root)
 			MeshData = {
 				meshesFolder = noop,
 				namedImage = function(name)
-					assert(name == "textures_tanks_armor_wear" and not prepared.armor)
-					prepared.armor = true
+					assert(not images[name], "duplicate opening atlas " .. name)
+					images[name] = true
 				end,
 				part = function(_, id)
 					assert(prepared.Humvee, "requested a Hunter before it was ready")
@@ -169,9 +170,17 @@ return function(test, shared, root)
 				},
 			},
 		})()
-		assert(
-			attributes.WorldReady and attributes.MenuReady and prepared.Balanced and prepared.armor
-		)
+		assert(attributes.WorldReady and attributes.MenuReady and prepared.Balanced)
+		for _, name in
+			{
+				"textures_tanks_armor_wear",
+				"textures_trees_atlas",
+				"textures_trees_atlas_opaque",
+				"textures_pickups_atlas",
+			}
+		do
+			assert(images[name], "missing opening atlas " .. name)
+		end
 		assert(attributes.BuildTotal == attributes.BuildFinished)
 		return prepared, previews, callbacks, tank, { Parent = services.Players }, effects, polls
 	end

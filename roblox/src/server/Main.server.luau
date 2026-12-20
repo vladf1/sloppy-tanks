@@ -306,6 +306,9 @@ if not soloMap then
 end
 do
 	task.defer(MeshData.namedImage, "textures_tanks_armor_wear")
+	task.defer(MeshData.namedImage, "textures_trees_atlas")
+	task.defer(MeshData.namedImage, "textures_trees_atlas_opaque")
+	task.defer(MeshData.namedImage, "textures_pickups_atlas")
 	local jobs = {
 		-- Start the CDN requests before decoding the local meshes.
 		{
