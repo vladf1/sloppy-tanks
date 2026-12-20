@@ -922,6 +922,15 @@ One candidate also reached the release checkpoint after an immediate lethal
 hit removed house 66, so an intact-house count could no longer account for its
 three skins. The visible-fetch failures keep this package in Studio.
 
+A follow-up compared two otherwise identical hybrid builds with a
+per-frame URI probe. The original four skins began a second fetch in the
+same frame they moved to `Ruins` at final collapse, then returned to Success
+116 ms later. Moving the candidate skins to their final parent during the
+guarded first reveal prevented that collapse-time event. The same four
+still re-entered Loading for 117 ms during the latter part of the opening
+wave, when their parent was already stable. Both cases can escape a probe
+that only looks 200 ms after collapse.
+
 #### Exercise the reserved Solo arrival
 
 `BENCH_SOLO_ARRIVAL=1 BENCH_STOCK_WAVE=1` supplies the normal, validated
@@ -943,6 +952,14 @@ warmup CPU slice was 2.512 ms. HTTP and download measurements require
 separate evidence.
 The scripted test disables autonomous bot attacks. It keeps the candidate
 in Studio pending coverage of live bots and damage outside the opening wave.
+
+Forcing two early strikes outside the twelve-house wave exposed 49 loading
+pieces on house 85 and one on house 78. House 85 cleared the last pending
+piece 234 ms after the strike. First control in that pair went from
+3.084 to 3.933 s. A full 37-house wave prevented the missing assets but
+changed 3.066 to 3.482 s in one cold pair. The full wave warmed 2,017 copies
+in 27.9 ms of CPU time, with a largest batch of 2.51 ms. Both variants are
+Studio experiments.
 
 #### Observe stock arena downloads already in progress
 
@@ -1019,6 +1036,45 @@ validated package is 10,732,391 bytes, SHA-256
 `0b2d1f7c7b67540678a8355a33a6f9a58f973b10a72eaca5f84b9cbc6c4f4c69`.
 The exporter rebuilt the same image index and exact pixels. Roblox confirmed
 the tested package in private development place revision 108.
+
+#### Add the alpha tree atlas after revision 108
+
+The next candidate retained exact armor and bundled the alpha tree pixels.
+The 10,773,293-byte place added 40,902 bytes to revision 108. Under ordinary
+Neighborhood testing, cold first control went from 3.115 to 2.881 s in Auto
+and from 3.116 to 3.182 s in Low. The reserved Solo pair went from 3.484 to
+3.066 s. All six arms passed the scripted damage checks. Paired Team first
+frames showed the same tree silhouettes and shadows. In the Solo control
+the tree texture was the last identified renderer fetch. The two other
+normally pending images in those traces were the opaque tree atlas and the
+pickup atlas.
+
+#### Bundle the remaining two opening atlases
+
+The next package retains the original four shared atlases, including the
+opaque trees and pickups. The embedded image bytes match the exporter hash
+of each original image. Its first two cold pairs kept the stock house
+schedule and passed the first-draw and damage checks.
+
+| Comparison | First control before → after | Collapse frame p95 before → after |
+| --- | ---: | ---: |
+| Reserved Neighborhood Solo, Auto A → B | 3.532 → 2.749 s | 18.52 → 18.45 ms |
+| Village Team, Auto B → A | 3.132 → 2.448 s | 18.83 → 18.34 ms |
+| Reserved Neighborhood Solo, warm Auto B → A | 3.701 → 2.883 s | 19.19 → 18.89 ms |
+
+The reversed Low reserved Solo pair went from 3.450 to 2.432 s, with a
+clean tank draw. Only 35 houses had replicated their damage art in the
+candidate's first hull poll, and 1,283 mesh references were still loading.
+The forced immediate hit on house 85 exposed 49 pending pieces for up to
+751 ms. Faster field readiness had uncovered the existing gap in stock
+damage readiness. This result holds the package in Studio.
+
+The three added atlases were absent from the candidate's pending opening
+renderer requests. The validated prototype place is 10,853,225 bytes,
+120,834 bytes larger than revision 108. It has SHA-256
+`fc6e5fa116d15d14929f19d1bc85b776e8fb14c94c787b7c04b7816962105ce6`.
+The release exporter regenerated the exact atlas index values and all
+359,168 image bytes.
 
 ## Measurement and acceptance checklist
 
