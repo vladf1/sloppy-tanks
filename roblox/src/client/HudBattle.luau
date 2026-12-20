@@ -174,15 +174,6 @@ local function ownTeam(own: Model?, mine: Tally?): number
 	return 1
 end
 
--- 1st, 2nd, 3rd, 4th … 11th, 12th, 13th, 21st (`ordinal`, in lower case as the fact).
-local function ordinal(value: number): string
-	local suffix = "th"
-	if not (value % 100 >= 11 and value % 100 <= 13) then
-		suffix = ({ "st", "nd", "rd" })[value % 10] or "th"
-	end
-	return tostring(value) .. suffix
-end
-
 -- "1 kill", "3 kills" (`count_line`).
 local function countLine(count: number, noun: string): string
 	return string.format("%d %s%s", count, noun, if count == 1 then "" else "s")
@@ -270,28 +261,9 @@ local function report(match: Instance, compact: boolean, list: { Tally }): Repor
 	local deaths = if stats and stats:FindFirstChild("Deaths")
 		then (stats :: any).Deaths.Value
 		else 0
-	-- The viewer's place on their own team by kills, then fewest wrecks (`team_place`).
-	local rank = "—"
+	local rank, rankNote = "—", "by kills"
 	if mine and not solo then
-		local side = {}
-		for _, tally in list do
-			if tally.team == mine.team then
-				table.insert(side, tally)
-			end
-		end
-		table.sort(side, function(a: Tally, b: Tally): boolean
-			if a.kills ~= b.kills then
-				return a.kills > b.kills
-			elseif a.deaths ~= b.deaths then
-				return a.deaths < b.deaths
-			end
-			return a.id < b.id
-		end)
-		for place, tally in side do
-			if tally == mine then
-				rank = string.format("%s of %d", ordinal(place), #side)
-			end
-		end
+		rank, rankNote = HudRoster.teamRank(list, mine)
 	end
 	return {
 		eyebrow = (if solo then "SOLO ASSAULT · " else "TEAM BATTLE · ")
@@ -333,7 +305,7 @@ local function report(match: Instance, compact: boolean, list: { Tally }): Repor
 					value = tostring(match:GetAttribute("Enemies") or 0),
 					note = "active",
 				}
-				else { label = "Team rank", value = rank, note = "by kills" },
+				else { label = "Team rank", value = rank, note = rankNote },
 		},
 	}
 end

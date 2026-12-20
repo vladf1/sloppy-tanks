@@ -5,6 +5,40 @@ local luau = require("@lune/luau")
 local r = require("@lune/roblox")
 
 return function(test, shared, root)
+	local function loadRoster(players, kit, ui)
+		local storage = { Shared = { Config = shared("Config") }, WaitForChild = rawget }
+		local env = {
+			game = { Players = players, ReplicatedStorage = storage, GetService = rawget },
+			script = { Parent = { HudKit = kit, RoundUI = ui } },
+			require = function(module)
+				return module
+			end,
+			UDim2 = r.UDim2,
+			Enum = r.Enum,
+		}
+		local source = fs.readFile(root .. "/src/client/HudRoster.luau")
+		return luau.load(source, { environment = env })()
+	end
+
+	test("team rank shares a place only with teammates on equal kills and wrecks", function()
+		local roster = loadRoster({}, {}, {})
+		local match = { GetAttribute = rawget }
+		local function check(rows, index, expected, note)
+			local rank, actualNote = roster.teamRank(rows, rows[index])
+			assert(rank == expected and actualNote == note, rank .. " / " .. actualNote)
+		end
+		match.Standings = "1,1,0,0,0;2,1,0,0,0;3,1,0,0,0;4,1,0,0,0;5,1,0,0,0;6,1,0,0,7"
+		local rows = roster.tallies(match)
+		check(rows, 6, "1st of 6", "tied")
+		check(rows, 1, "1st of 6", "tied")
+		match.Standings = "1,1,2,1,0;2,1,3,8,0;3,1,2,0,0;4,1,2,2,0;5,2,3,8,0;6,1,2,1,7"
+		rows = roster.tallies(match)
+		check(rows, 6, "3rd of 5", "tied")
+		check(rows, 1, "3rd of 5", "tied")
+		check(rows, 2, "1st of 5", "by kills")
+		check(rows, 4, "5th of 5", "by kills")
+	end)
+
 	test("team roster follows late arrivals, wrecks, departures and rematch seats", function()
 		local function create(class, props)
 			local instance = r.Instance.new(class)
@@ -35,18 +69,7 @@ return function(test, shared, root)
 			end,
 		}
 		local players = { LocalPlayer = { UserId = 7 }, GetPlayerByUserId = rawget }
-		local storage = { Shared = { Config = shared("Config") }, WaitForChild = rawget }
-		local env = {
-			game = { Players = players, ReplicatedStorage = storage, GetService = rawget },
-			script = { Parent = { HudKit = kit, RoundUI = ui } },
-			require = function(module)
-				return module
-			end,
-			UDim2 = r.UDim2,
-			Enum = r.Enum,
-		}
-		local source = fs.readFile(root .. "/src/client/HudRoster.luau")
-		local roster = luau.load(source, { environment = env })()
+		local roster = loadRoster(players, kit, ui)
 		local match = { GetAttribute = rawget }
 		local panel = roster.build(r.Instance.new("Frame"), r.Vector2.zero, 696, 216)
 		local function show(standings)

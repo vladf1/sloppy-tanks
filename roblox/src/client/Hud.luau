@@ -985,12 +985,9 @@ function Hud.init()
 		while not ReplicatedStorage:GetAttribute("MenuReady") do
 			ReplicatedStorage:GetAttributeChangedSignal("MenuReady"):Wait()
 		end
-		local match = ReplicatedStorage:FindFirstChild("Match")
-		if match and match:GetAttribute("Phase") == "playing" then
-			LoadingView.preparing = true
-			OpeningAssets.waitForArrival(match)
-			LoadingView.preparing = false
-		end
+		LoadingView.preparing = true
+		OpeningAssets.waitForArrival()
+		LoadingView.preparing = false
 		command:FireServer({ kind = "arrival" })
 		-- Play and votes use the same ordered Command remote. The seat
 		-- request precedes any selection even on a slow round trip.

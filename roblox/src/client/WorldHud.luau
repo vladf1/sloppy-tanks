@@ -255,8 +255,22 @@ local lastOverButtonAt = 0
 local cachedOverButton = false
 
 -- Solid cover footprints, metres: axis-aligned boxes rising from the ground.
-type Footprint = { model: Instance, x: number, z: number, hw: number, hd: number, h: number }
+type Footprint = {
+	model: Instance,
+	x: number,
+	z: number,
+	hw: number,
+	hd: number,
+	h: number,
+	x0: number,
+	x1: number,
+}
 local footprints: { Footprint } = {}
+-- Both bar anchors clear the Neighborhood's low concrete fences. Append
+-- short blockers only when a sight line actually dips below them.
+local SHORT_COVER = 1.25
+local shortCover: { { model: Instance, def: Layout.Cover } } = {}
+local tallCount = 0
 local coverFolder: Instance? = nil
 local coverMap: string? = nil
 local coverDirty = true
@@ -784,8 +798,30 @@ end
 
 -- Cover ---------------------------------------------------------------------------------
 
+-- Cache both X bounds for the first rejection test on every bar. The
+-- precise intersection still needs the centre and padded half-width.
+local function addFootprint(model: Instance, def: Layout.Cover)
+	local c, s = 1, 0
+	if def.turn and def.turn ~= 0 then
+		c, s = math.abs(math.cos(def.turn)), math.abs(math.sin(def.turn))
+	end
+	local hw = (def.w * c + def.d * s) / 2 + SIGHT_MARGIN
+	table.insert(footprints, {
+		model = model,
+		x = def.x,
+		z = def.z,
+		h = def.h,
+		hw = hw,
+		hd = (def.w * s + def.d * c) / 2 + SIGHT_MARGIN,
+		x0 = def.x - hw,
+		x1 = def.x + hw,
+	})
+end
+
 local function rebuildFootprints(mapId: string?)
 	table.clear(footprints)
+	table.clear(shortCover)
+	tallCount = 0
 	local map = mapId and Layout.maps[mapId]
 	if not map or not coverFolder then
 		return
@@ -794,18 +830,14 @@ local function rebuildFootprints(mapId: string?)
 		local id = model:GetAttribute("CoverId")
 		local def = id and map.cover[id]
 		if def and SOLID_COVER[def.kind] then
-			-- The turned box's axis-aligned footprint.
-			local c, s = math.abs(math.cos(def.turn or 0)), math.abs(math.sin(def.turn or 0))
-			table.insert(footprints, {
-				model = model,
-				x = def.x,
-				z = def.z,
-				hw = (def.w * c + def.d * s) / 2 + SIGHT_MARGIN,
-				hd = (def.w * s + def.d * c) / 2 + SIGHT_MARGIN,
-				h = def.h,
-			})
+			if def.h <= SHORT_COVER then
+				table.insert(shortCover, { model = model, def = def })
+			else
+				addFootprint(model, def)
+			end
 		end
 	end
+	tallCount = #footprints
 end
 
 local function refreshCover(mapId: string?)
@@ -847,11 +879,22 @@ local function sightBlocked(eye: Vector3, target: Vector3): boolean
 		math.min(ex, target.X) - SIGHT_EPSILON, math.max(ex, target.X) + SIGHT_EPSILON
 	local minZ, maxZ =
 		math.min(ez, target.Z) - SIGHT_EPSILON, math.max(ez, target.Z) + SIGHT_EPSILON
-	for _, cover in footprints do
+	local limit = tallCount
+	if minY < SHORT_COVER then
+		if #shortCover > 0 then
+			for _, entry in shortCover do
+				addFootprint(entry.model, entry.def)
+			end
+			table.clear(shortCover)
+		end
+		limit = #footprints
+	end
+	for i = 1, limit do
+		local cover = footprints[i]
 		if
 			cover.h <= minY
-			or cover.x + cover.hw < minX
-			or cover.x - cover.hw > maxX
+			or cover.x1 < minX
+			or cover.x0 > maxX
 			or cover.z + cover.hd < minZ
 			or cover.z - cover.hd > maxZ
 		then

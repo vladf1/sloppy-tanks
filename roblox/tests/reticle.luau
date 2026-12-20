@@ -625,6 +625,19 @@ return function(test, shared, root)
 		assert(visible(-40, 1.5, -32.24, -23, -32.24), "just clear of the edge")
 		assert(not visible(-23, 1.5, -33, -40, -33), "crossing in reverse")
 		assert(visible(-23, 32, -33, -40, -33), "high enough to see over the wall")
+		-- A low camera needs the short concrete fence immediately. Returning
+		-- overhead or switching maps must not retain its obstruction.
+		hud.match.MapId, cover.CoverId = "Neighborhood", 100
+		local fence = shared("Layout").maps.Neighborhood.cover[100]
+		assert(visible(fence.x, 2, fence.z, fence.x, fence.z + 5), "above the fence")
+		assert(not visible(fence.x, 1, fence.z, fence.x, fence.z + 5), "below the fence")
+		assert(visible(fence.x, 2, fence.z, fence.x, fence.z + 5), "raised camera")
+		assert(not visible(fence.x, 1, fence.z, fence.x, fence.z + 5), "second dip")
+		cover.Parent = nil
+		assert(visible(fence.x, 1, fence.z, fence.x, fence.z + 5), "removed low fence")
+		cover.Parent = true
+		hud.match.MapId = "Village"
+		visible(0, 2, 0, 1, 0)
 		-- The turned house's projected extent reaches farther than its unturned sides.
 		hud.match.MapId, cover.CoverId = "Neighborhood", 63
 		assert(not visible(-22.5, 1.5, -48, -22.5, -24), "turned house")

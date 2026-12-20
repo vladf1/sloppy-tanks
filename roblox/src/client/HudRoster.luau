@@ -36,6 +36,38 @@ function HudRoster.tallies(match: Instance): { Tally }
 	return list
 end
 
+-- 1st, 2nd, 3rd, 4th … 11th, 12th, 13th, 21st (`ordinal`, in lower case as the fact).
+local function ordinal(value: number): string
+	local suffix = "th"
+	if not (value % 100 >= 11 and value % 100 <= 13) then
+		suffix = ({ "st", "nd", "rd" })[value % 10] or "th"
+	end
+	return tostring(value) .. suffix
+end
+
+-- Only strictly better scores count ahead. Seat order never breaks a tie (`team_place`).
+function HudRoster.teamRank(list: { Tally }, mine: Tally): (string, string)
+	local place, size, tied = 1, 0, false
+	for _, tally in list do
+		if tally.team ~= mine.team then
+			continue
+		end
+		size += 1
+		if
+			tally.kills > mine.kills or (tally.kills == mine.kills and tally.deaths < mine.deaths)
+		then
+			place += 1
+		elseif
+			tally.id ~= mine.id
+			and tally.kills == mine.kills
+			and tally.deaths == mine.deaths
+		then
+			tied = true
+		end
+	end
+	return string.format("%s of %d", ordinal(place), size), if tied then "tied" else "by kills"
+end
+
 local function column(parent: Frame, team: number, width: number, height: number)
 	local narrow = width < 250
 	local tint = K.mix(K.teamColor(team), K.WHITE, 0.4)

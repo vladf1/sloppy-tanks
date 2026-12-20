@@ -11,6 +11,7 @@ return function(test, root)
 		local wallChecks = 0
 		local previewSignalled = false
 		local staged, folder, cleanup = {}, nil, nil
+		local puff, puffDownload, puffStarted
 		local function part(mesh, texture, hidden)
 			return {
 				IsA = function(_, name)
@@ -48,6 +49,7 @@ return function(test, root)
 		local store = {
 			Shared = {
 				Config = { VehicleOrder = { "Scout", "Balanced", "Heavy" }, Teams = { 1, 2 } },
+				ImageAssets = { effects_puff = { id = 123 } },
 			},
 			GarageTanks = container("GarageTanks", { heavy }, {}),
 			BotLiveries = container("BotLiveries", { part("flag") }, { Pieces = 1 }),
@@ -59,13 +61,23 @@ return function(test, root)
 				return self[key]
 			end,
 		}
-		local phase = { Phase = "playing" }
-		if live then
-			store.Match = container("Match", {}, phase)
+		local phase = { Phase = if live then "playing" else "voting" }
+		local match = container("Match", {}, phase)
+		local delayed = live == "late" or live == "missing" or live == "vote"
+		if delayed then
+			phase.Phase = nil
+		else
+			store.Match = match
 		end
 		local download
 		local provider = {
 			PreloadAsync = function(_, parts, callback)
+				if puff and parts[1] == puff then
+					puffStarted = frame
+					puffDownload = coroutine.running()
+					coroutine.yield()
+					error("mock atlas fetch failure")
+				end
 				for _, p in parts do
 					local name = p.MeshContent.Uri
 					fetches[name] = (fetches[name] or 0) + 1
@@ -109,6 +121,13 @@ return function(test, root)
 				return "ok"
 			end,
 		}
+		local function checkPuff()
+			assert(puffDownload, "cold puff atlas never warmed")
+			assert(puffStarted == frame, "puff competed with arena or tank renderer fetches")
+			assert(puff.Texture == "rbxassetid://123" and not puff.Parent and not puff.destroyed)
+			assert(coroutine.resume(puffDownload))
+			assert(puff.destroyed, "a failed atlas fetch leaked its carrier")
+		end
 		local clones = {
 			templatesReady = function()
 				return frame >= 2
@@ -125,6 +144,15 @@ return function(test, root)
 			environment = {
 				Instance = {
 					new = function(class)
+						if class == "ParticleEmitter" then
+							assert(not puff, "puff warmed twice")
+							puff = {
+								Destroy = function(self)
+									self.destroyed = true
+								end,
+							}
+							return puff
+						end
 						if class == "BindableEvent" then
 							return {
 								Event = {},
@@ -192,13 +220,16 @@ return function(test, root)
 		})()
 		assets.init()
 		if live then
-			local arrival = coroutine.create(function()
-				assets.waitForArrival(store.Match)
-			end)
+			local arrival = coroutine.create(assets.waitForArrival)
 			assert(coroutine.resume(arrival))
-			assert(not assets.ready())
+			assert(not assets.ready() and coroutine.status(arrival) == "suspended")
 			for i = 1, 15 do
 				frame = i
+				if delayed and i == 1 then
+					store.Match = match
+				elseif delayed and i == 4 and live ~= "missing" then
+					phase.Phase = if live == "vote" then "voting" else "playing"
+				end
 				if i == 2 and live ~= "absent" then
 					-- The intact map had more cover than the live one.
 					attributes.OpeningMeshes = 100
@@ -215,10 +246,21 @@ return function(test, root)
 					break
 				end
 			end
-			assert(assets.ready() and coroutine.status(arrival) == "dead")
+			assert(coroutine.status(arrival) == "dead")
+			if live == "vote" or live == "missing" then
+				assert(not assets.ready(), "a possible ballot keeps the opening warmup")
+				return frame
+			end
+			assert(assets.ready())
 			assert(fetches.wall == 1 and fetches.ground == 1 and fetches.tree == 1)
+			if frame == 11 then
+				checkPuff()
+			else
+				assert(not puff, "cancelled live launch warmed the atlas")
+			end
 			return frame
 		end
+		assets.waitForArrival()
 		assert(not assets.waitForField({}, function()
 			return true
 		end), "timed ballot must interrupt Play")
@@ -271,6 +313,11 @@ return function(test, root)
 		assert(fetches.flag == 2)
 		assert(assets.previewReady(heavy) and fetches.hull == 1 and fetches.turret == 1)
 		assert(previewSignalled, "missing preview notification")
+		if network ~= "stuck" and (not treeReady or treeReady <= frame) then
+			checkPuff()
+		else
+			assert(not puff, "warmup started during stalled critical fetches")
+		end
 		if replay then
 			local quiet = { say = function() end, advance = function() end }
 			local function running()
@@ -323,6 +370,12 @@ return function(test, root)
 	test("joining a live battle waits for scenery and assets despite destroyed cover", function()
 		assert(launch(nil, false, 11, "stale") == 11)
 		assert(launch(nil, false, 11, "absent") == 11)
+	end)
+	test("a late match folder and phase share the live join deadline", function()
+		assert(launch(nil, false, 11, "late") == 11)
+		assert(launch(nil, false, 11, "vote") == 4)
+		assert(launch("stuck", false, nil, "late") == 8)
+		assert(launch("stuck", false, nil, "missing") == 8)
 	end)
 	test("a live arrival releases on round end, map change or a stuck download", function()
 		assert(launch(nil, false, 11, "end") == 4)

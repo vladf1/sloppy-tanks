@@ -5,6 +5,7 @@
 local ContentProvider = game:GetService("ContentProvider")
 local storage = game:GetService("ReplicatedStorage")
 local Config = require(storage.Shared.Config)
+local ImageAssets = require(storage.Shared.ImageAssets)
 local SceneryClones = require(script.Parent.SceneryClones)
 
 local OpeningAssets = {}
@@ -28,12 +29,32 @@ local stagedPairs: { [string]: boolean } = {}
 local stagedAssets: { [string]: boolean } = {}
 local spawned = false
 
+-- Blasts, wrecks and falling cover share this atlas. The first puff is a
+-- one-shot, so request it after the field's last fetch without holding Play.
+local puffQueued = false
+local function warmPuff()
+	local image = ImageAssets.effects_puff
+	if puffQueued or not image then
+		return
+	end
+	puffQueued = true
+	task.spawn(function()
+		local carrier = Instance.new("ParticleEmitter")
+		carrier.Texture = `rbxassetid://{image.id}`
+		pcall(function()
+			ContentProvider:PreloadAsync({ carrier })
+		end)
+		carrier:Destroy()
+	end)
+end
+
 -- A replay can start while a timed-out preload is still returning.
 -- Its callbacks must only affect the arena that requested it.
 local function newLaunch(arena: Instance?)
 	return {
 		arena = arena,
 		active = false,
+		arriving = false,
 		complete = false,
 		loaded = 0,
 		justStaged = false,
@@ -210,7 +231,7 @@ end
 
 -- Warm the arena while the player browses. Solo and untimed Team
 -- selections can request a fresh wait when the arena changes.
-local function prepare(run: Launch, live: boolean?)
+local function prepare(run: Launch)
 	run.active = true
 	local began = os.clock()
 	task.spawn(function()
@@ -221,10 +242,9 @@ local function prepare(run: Launch, live: boolean?)
 		while run.active and not run.complete do
 			run.justStaged = false
 			local match = storage:FindFirstChild("Match")
-			if
-				(not live and match and match:GetAttribute("Phase") == "playing")
-				or storage:GetAttribute("BuildFailed")
-			then
+			local phase = match and match:GetAttribute("Phase")
+			local live = phase == "playing"
+			if (live and not run.arriving) or storage:GetAttribute("BuildFailed") then
 				finish(run)
 				return
 			end
@@ -264,7 +284,7 @@ local function prepare(run: Launch, live: boolean?)
 							checkAt = math.huge
 							field = liveReady == true
 						end
-					else
+					elseif phase or not run.arriving then
 						local expected = current:GetAttribute("OpeningMeshes")
 						field = expected ~= nil and count >= expected
 					end
@@ -309,6 +329,7 @@ local function prepare(run: Launch, live: boolean?)
 					end
 				end
 				if not next(run.requested) then
+					warmPuff()
 					break
 				end
 			end
@@ -336,17 +357,29 @@ local function prepare(run: Launch, live: boolean?)
 end
 
 function OpeningAssets.init()
+	launch.arriving = true
 	prepare(launch)
 end
 
 -- Only an initial arrival can defer its seat. The round keeps running
 -- with the bot in place, so the player's spawn protection starts after warmup.
-function OpeningAssets.waitForArrival(match: Instance)
-	finish(launch)
-	local run = newLaunch(workspace:FindFirstChild("Arena"))
-	launch = run
+function OpeningAssets.waitForArrival()
+	local run = launch
 	local deadline = os.clock() + LIVE_JOIN_LIMIT
-	prepare(run, true)
+	-- MenuReady can arrive before Match or Phase. Keep warming the same
+	-- assets meanwhile, charging the wait against the live join limit.
+	local match = storage:FindFirstChild("Match")
+	while run.active and (not match or not match:GetAttribute("Phase")) do
+		if os.clock() >= deadline then
+			break
+		end
+		task.wait()
+		match = storage:FindFirstChild("Match")
+	end
+	if not match or match:GetAttribute("Phase") ~= "playing" then
+		run.arriving = false
+		return
+	end
 	while run.active do
 		if
 			match:GetAttribute("Phase") ~= "playing"
