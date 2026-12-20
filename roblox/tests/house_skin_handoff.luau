@@ -9,6 +9,7 @@ return function(test, root)
 		local uriStatus =
 			{ mesh = "Success", solar = "Success", roof = "Success", rawWall = "Loading" }
 		local driver
+		local rawAssets = nil
 		local eye = r.Vector3.new(0, 20, 30)
 		local function skin(name, texture)
 			return {
@@ -34,7 +35,11 @@ return function(test, root)
 				return class == "Model"
 			end,
 			GetAttribute = function(_, key)
-				return ({ SkinCount = 2, DrawCount = 1, RawAssets = "rawWall" })[key]
+				return ({
+					SkinCount = 2,
+					DrawCount = 1,
+					RawAssets = rawAssets,
+				})[key]
 			end,
 			GetChildren = function()
 				return children
@@ -128,6 +133,9 @@ return function(test, root)
 		assert(not original.inset)
 		children = { {}, {} }
 		wall.Transparency = 0
+		draw(0.1)
+		assert(not original.inset, "the ordinary art has not finished replicating its URI list")
+		rawAssets = "rawWall"
 		draw(0.1)
 		draw(0.2)
 		assert(

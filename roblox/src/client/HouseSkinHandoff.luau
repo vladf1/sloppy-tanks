@@ -81,13 +81,18 @@ local function keepBacking(instance: Instance)
 			local eye = eyePosition()
 			if not parts then
 				local count = instance:GetAttribute("DrawCount")
-				if typeof(count) == "number" and #instance:GetChildren() == count + 1 then
+				local uris = instance:GetAttribute("RawAssets")
+				if
+					eye
+					and typeof(count) == "number"
+					and #instance:GetChildren() == count + 1
+					and typeof(uris) == "string"
+				then
 					parts = findSkins(instance)
-					local uris = instance:GetAttribute("RawAssets")
-					if typeof(uris) == "string" and uris ~= "" then
+					if uris ~= "" then
 						other = string.split(uris, " ")
 					end
-					if parts and eye then
+					if parts then
 						-- Scaling around the eye preserves the backing's projection
 						-- and puts it ahead of the overlapping replacement surfaces.
 						local distance = (instance:GetPivot().Position - eye).Magnitude

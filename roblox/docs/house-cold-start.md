@@ -517,6 +517,49 @@ observed roof delay in the recorded comparison. Two fast stock pairs were
 effectively tied. The Low tier video and frame samples are from Studio on
 macOS and serve as an in-engine comparison.
 
+#### Request opening textures before the debris wave
+
+The client requests the shared tank, tree, pickup and map textures early in
+Studio. The ordinary mesh carriers and renderer checks still decide when the
+loading screen closes. Timing starts from the same Play path in each arm.
+
+| Map and experiment | Stock | Candidate | Observation |
+| --- | ---: | ---: | --- |
+| Neighborhood, early textures alone (B → A) | 9.099 s | 4.397 s | First and later hits passed. Both caches reached 152,860 KiB. |
+| Village, early textures alone (A → B) | 8.413 s | 4.668 s | Three unbacked meshes fetched on the later hit. |
+| Village, early textures plus unpaced hybrid (B → A) | 3.631 s | 4.083 s | Both candidate hits passed. The control had unbacked fetches. |
+| Village, early textures plus unpaced hybrid (A → B) | 3.685 s | 4.683 s | Both candidate hits passed. The longest backing held for 0.43 s. |
+| Neighborhood, early textures plus paced hybrid (A → B) | 5.694 s | 2.983 s | Both hits passed. 2,017 → 342 destruction mesh references at the hull poll. |
+
+In the tracked combination, Village uses two houses per opening lane and
+Neighborhood uses three. If a hit promotes an unreleased house, its original
+artwork is parented and marked before the hidden rig is promoted. The local
+handoff also waits for the server's list of surviving individual meshes.
+
+| Tracked combination | Stock | Candidate | Stock → candidate mesh references at the hull poll |
+| --- | ---: | ---: | ---: |
+| Village, B → A | 2.865 s | 10.684 s | 802 → 447 |
+| Neighborhood, A → B | 3.881 s | 11.535 s | 2,017 → 371 |
+| Village, A → B | 3.097 s | 2.953 s | 711 → 397 |
+| Neighborhood, Low tier, B → A | 5.082 s | 2.299 s | 2,017 → 232 |
+
+Every arm completed both measured strikes with no uncovered fetch in the
+sampled first-draw checks. The Low tier candidate video was too short for a
+complete visual comparison. Neighborhood's slow candidate already had its
+early texture callbacks at about 1.7 seconds. Its cache contained about
+32 MiB less at first control than its faster stock comparison. Promoting
+the textures and removing opening mesh references can help individual joins,
+but this schedule did not give a repeatable improvement. It remains Studio-only.
+
+#### Stress Test collision cooking
+
+Stress Test still spends about six seconds after first control cooking original
+house collision bodies. A fresh Studio process loaded a serialized test roof
+from Stress Test with the same native size, mass (34.864807) and five measured
+slope ray hits. Its opaque runtime mesh did not draw after reload, while the URI
+control did. Saved collision data alone cannot serve as the visual mesh on
+the first hit.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record

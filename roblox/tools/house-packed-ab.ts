@@ -6,7 +6,8 @@
 // or BENCH_LATER_HOUSE to target a different house in the selected level.
 // BENCH_HYBRID=1 uses the optional hybrid exports (bun roblox/tools/export-levels.ts --house-hybrid).
 // BENCH_TIER=low pins the in-game budget for a Studio rendering comparison.
-// BENCH_PACED=1 separates Neighborhood’s hybrid collider prep from asset release.
+// BENCH_PACED=1 separates hybrid collider prep from asset release in Village and Neighborhood.
+// BENCH_EARLY_TEXTURES=1 also fetches the shared opening textures early.
 // BENCH_VIDEO=1 records the play window; BENCH_SETTLE_SECONDS=24 follows debris retirement.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
@@ -38,6 +39,7 @@ const capture = !video && process.env.BENCH_CAPTURE !== "0";
 const trace = process.env.BENCH_TRACE === "1";
 const hybrid = process.env.BENCH_HYBRID === "1";
 const paced = process.env.BENCH_PACED === "1";
+const earlyTextures = process.env.BENCH_EARLY_TEXTURES === "1";
 if (paced && !hybrid) throw Error("Paced releases require BENCH_HYBRID=1");
 const tier = process.env.BENCH_TIER ?? "auto";
 if (!["auto", "low", "medium", "high"].includes(tier)) throw Error("Invalid BENCH_TIER");
@@ -130,6 +132,7 @@ workspace:SetAttribute("Level", "${level}")
 workspace:SetAttribute("TestPackedHouses", ${packed})
 workspace:SetAttribute("TestHybridHouses", ${packed && hybrid})
 workspace:SetAttribute("TestPacedHouseAssets", ${packed && paced})
+workspace:SetAttribute("TestEarlyTextures", ${packed && earlyTextures})
 local pulse=Instance.new("RemoteEvent")
 pulse.Name="PackedBenchPulse"
 pulse.Parent=game.ReplicatedStorage
@@ -199,6 +202,7 @@ await Bun.write(
       trace,
       hybrid,
       paced,
+      earlyTextures,
       tier,
       capture,
       video,
@@ -244,13 +248,27 @@ async function sample(arm: "A" | "B", slot: number) {
     recording = false,
     log = "";
   const cachePath = join(cache, "Roblox", "rbx-storage");
-  const cacheSize = () => Number(run("du", ["-sk", cachePath]).trim().split(/\s/)[0]);
+  function diskKiB(directory: string, stage: string): number | undefined {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const size = Number(run("du", ["-sk", directory]).trim().split(/\s/)[0]);
+        if (Number.isFinite(size)) return size;
+      } catch (error) {
+        // The live cache can remove a temporary file while du walks it.
+        if (attempt === 1) console.warn(arm, "cache sample unavailable", stage, String(error));
+      }
+    }
+  }
   const cacheKiB: Record<string, number> = {};
   const httpKiB: Record<string, number> = {};
   const measureCache = (stage: string) => {
-    cacheKiB[stage] = cacheSize();
+    const size = diskKiB(cachePath, stage);
+    if (size !== undefined) cacheKiB[stage] = size;
     const http = join(cache, "Roblox", "http");
-    if (existsSync(http)) httpKiB[stage] = Number(run("du", ["-sk", http]).trim().split(/\s/)[0]);
+    if (existsSync(http)) {
+      const size = diskKiB(http, stage);
+      if (size !== undefined) httpKiB[stage] = size;
+    }
   };
   const captures: Record<string, number[]> = {};
   const issues: string[] = [];
@@ -363,7 +381,8 @@ async function sample(arm: "A" | "B", slot: number) {
     if (!result.includes("cold join instrumentation installed"))
       throw Error("Instrumentation failed " + result);
     measureCache("before");
-    if (cacheKiB.before > 1024) throw Error("cache already populated " + cacheKiB.before);
+    if (cacheKiB.before === undefined || cacheKiB.before > 1024)
+      throw Error("could not verify a fresh cache: " + cacheKiB.before);
     start = Date.now();
     console.log(arm, "starting local Play");
     await call("start_stop_play", { is_start: true });
@@ -478,7 +497,7 @@ return game.HttpService:JSONEncode(a)`,
       log
         .split("\n")
         .filter((l) =>
-          /JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:/.test(
+          /EarlyTextures|JoinTiming|BenchCoverage|BenchReleased|BenchTraffic|BenchFrames|BenchMemory|BenchTrace|BenchImpact|FirstDraw fewest|OpeningAssets:/.test(
             l,
           ),
         )

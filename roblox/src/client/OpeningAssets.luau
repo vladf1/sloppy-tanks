@@ -39,6 +39,58 @@ local stagedPairs: { [string]: boolean } = {}
 local stagedAssets: { [string]: "mesh" | "texture" } = {}
 local spawned = false
 
+local EARLY_TEXTURE_WINDOW = 3
+local OPENING_IMAGES = {
+	"textures_tanks_armor_wear",
+	"textures_trees_atlas",
+	"textures_trees_atlas_opaque",
+	"textures_pickups_atlas",
+}
+
+-- Fetch the shared draw textures before the hidden pieces have entered the
+-- world. This is speculative. The real renderer assets still determine when
+-- the field can appear, even if an early texture fetch returns success.
+local function primeOpeningTextures()
+	local match = storage:WaitForChild("Match", EARLY_TEXTURE_WINDOW)
+	local map = (match and match:GetAttribute("MapId")) or workspace:GetAttribute("Level")
+	local names = table.clone(OPENING_IMAGES)
+	if map == "Neighborhood" then
+		table.insert(names, "textures_houses_solar")
+	elseif typeof(map) == "string" then
+		for i = 0, 3 do
+			table.insert(names, `ground_{map}_{i}`)
+		end
+	end
+	local images = {}
+	for _, name in names do
+		local asset = ImageAssets[name]
+		if asset then
+			local uri = `rbxassetid://{asset.id}`
+			if ContentProvider:GetAssetFetchStatus(uri) ~= Enum.AssetFetchStatus.Success then
+				local image = Instance.new("Decal")
+				image.Texture = uri
+				table.insert(images, image)
+			end
+		end
+	end
+	if #images == 0 then
+		return
+	end
+	local function release()
+		for _, image in images do
+			image:Destroy()
+		end
+		table.clear(images)
+	end
+	local started, count = os.clock(), #images
+	task.delay(EARLY_TEXTURE_WINDOW, release)
+	local ok = pcall(function()
+		ContentProvider:PreloadAsync(images)
+	end)
+	release()
+	print("EarlyTextures", count, math.round((os.clock() - started) * 1000), ok)
+end
+
 -- Blasts, wrecks and falling cover share this atlas. The first puff is a
 -- one-shot, so request it after the field's last fetch without holding Play.
 local puffQueued = false
@@ -648,6 +700,9 @@ local function prepare(run: Launch)
 end
 
 function OpeningAssets.init()
+	if game.PlaceId == 0 and workspace:GetAttribute("TestEarlyTextures") == true then
+		task.spawn(primeOpeningTextures)
+	end
 	launch.arriving = true
 	prepare(launch)
 	local collection = game:GetService("CollectionService")

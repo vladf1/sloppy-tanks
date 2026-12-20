@@ -913,14 +913,14 @@ end
 
 local HYBRID_OPENING_DRAW_GAP = 0.16
 local HYBRID_LIVE_DRAW_GAP = 0.11
-local HYBRID_LANE_DEPTH = 3
+local HYBRID_LANE_DEPTH = { Village = 2, Neighborhood = 3 }
 local HYBRID_OPENING_POLL = 0.1
 
-local function prioritizeLanes(houses: { CoverState }, scale: number): number
+local function prioritizeLanes(houses: { CoverState }, scale: number, depth: number): number
 	orderHouses(houses, scale)
 	local lanes = openingLanes(scale)
 	local nextIndex = 1
-	for _ = 1, HYBRID_LANE_DEPTH do
+	for _ = 1, depth do
 		for _, lane in lanes do
 			local best, distance = nil, math.huge
 			for i = nextIndex, #houses do
@@ -981,10 +981,11 @@ local function preparePackedHouses(
 	houses: { CoverState },
 	untimedOpening: (() -> boolean)?
 )
-	local paced = mapId == "Neighborhood"
+	local depth = HYBRID_LANE_DEPTH[mapId]
+	local paced = depth ~= nil
 		and workspace:GetAttribute("TestHybridHouses") == true
 		and workspace:GetAttribute("TestPacedHouseAssets") == true
-	local openingCount = if paced then prioritizeLanes(houses, Arena.map.scale) else 0
+	local openingCount = if paced then prioritizeLanes(houses, Arena.map.scale, depth) else 0
 	if paced then
 		folder:SetAttribute("PackedReleasePending", true)
 	end

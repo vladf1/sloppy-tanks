@@ -758,6 +758,9 @@ local function handoff(state: Standing): Model?
 	local original = Instance.new("Model")
 	original.Name = "HouseSkinHandoff"
 	original:SetAttribute("CoverId", model:GetAttribute("CoverId"))
+	if not state.hybrid then
+		original:SetAttribute("RawAssets", "")
+	end
 	original.WorldPivot = state.frame
 	local links = Instance.new("Folder")
 	links.Name = "Skins"
@@ -830,16 +833,8 @@ function HouseCollapse.preparedMeshes(cover: any): Instance?
 	return (state and state.staged) or cover.model:FindFirstChild("Bodies")
 end
 
--- Expose the damaged bodies when damage lands. Packed skins can require
--- another renderer fetch at that instant, so let their clients retire the art.
-local function reveal(state: Standing)
-	if not state.hidden then
-		return
-	end
+local function showBodies(state: Standing)
 	releasePrepared(state)
-	state.hidden = false
-	local original = handoff(state)
-	local draws = 0
 	for _, parts in state.pieces or {} do
 		for _, part in parts do
 			part.Transparency = part:GetAttribute("Shown") :: number? or 0
@@ -849,6 +844,20 @@ local function reveal(state: Standing)
 			end
 		end
 	end
+end
+
+-- Expose the damaged bodies when damage lands. Packed skins can require
+-- another renderer fetch at that instant, so let their clients retire the art.
+local function reveal(state: Standing)
+	if not state.hidden then
+		return
+	end
+	state.hidden = false
+	local original = handoff(state)
+	if not original then
+		showBodies(state)
+	end
+	local draws = 0
 	for _, child in state.model:GetDescendants() do
 		if
 			child:IsA("MeshPart")
@@ -863,18 +872,19 @@ local function reveal(state: Standing)
 			end
 		end
 	end
-	if original then
-		original:SetAttribute("DrawCount", draws)
-		if state.hybrid then
-			task.defer(function()
-				if original.Parent then
-					original:SetAttribute("RawAssets", hybridAssets(state))
-					original:AddTag(Config.PackedHouseHandoffTag)
-				end
-			end)
-		else
-			original:AddTag(Config.PackedHouseHandoffTag)
-		end
+	if not original then
+		return
+	end
+	-- Keep the original art in the world before submitting a promoted rig.
+	original:SetAttribute("DrawCount", draws)
+	original:AddTag(Config.PackedHouseHandoffTag)
+	showBodies(state)
+	if state.hybrid then
+		task.defer(function()
+			if original.Parent then
+				original:SetAttribute("RawAssets", hybridAssets(state))
+			end
+		end)
 	end
 end
 
