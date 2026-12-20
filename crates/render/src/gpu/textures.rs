@@ -274,18 +274,25 @@ export function assetUrl(base, path) {
   return globalThis.sloppyAssets?.[path] ?? base + path;
 }
 
-const DECODER = `const download = async (url) => {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(response.status + " " + response.statusText);
-  return response.blob();
-};
-onmessage = async ({ data: { id, url, file, flip, crop } }) => {
+// Self-contained: the worker and the page's fallback decode the same texels.
+async function decodeBitmap({ url, file, flip, crop }) {
+  if (!file) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(response.status + " " + response.statusText);
+    file = await response.blob();
+  }
+  return createImageBitmap(file, ...(crop ?? []), {
+    premultiplyAlpha: "none",
+    colorSpaceConversion: "none",
+    ...(flip ? { imageOrientation: "flipY" } : {}),
+  });
+}
+
+const DECODER = `const decode = ${decodeBitmap};
+onmessage = async ({ data }) => {
+  const { id } = data;
   try {
-    const bitmap = await createImageBitmap(file ?? (await download(url)), ...(crop ?? []), {
-      premultiplyAlpha: "none",
-      colorSpaceConversion: "none",
-      ...(flip ? { imageOrientation: "flipY" } : {}),
-    });
+    const bitmap = await decode(data);
     postMessage({ id, bitmap }, [bitmap]);
   } catch (error) {
     postMessage({ id, error: String(error?.message ?? error) });
@@ -293,23 +300,50 @@ onmessage = async ({ data: { id, url, file, flip, crop } }) => {
 };`;
 // WebKit decodes one file at a time in each worker; four finish the village's files
 // about when an `<img>` for each did, and eight were no faster.
-const DECODERS = 4;
+let decoderLimit = 4;
 const decoders = [];
-const waiting = new Map();
 let nextId = 0;
 let decoderUrl;
 
+// A failed worker cannot send the replies that release arena preparation.
+// Keep the working ones and finish only the lost requests on the page.
+function retire(entry) {
+  const index = decoders.indexOf(entry);
+  if (index < 0) return;
+  decoders.splice(index, 1);
+  decoderLimit = decoders.length;
+  entry.worker.terminate();
+  for (const { request, resolve } of entry.waiting.values()) resolve(decodeBitmap(request));
+  entry.waiting.clear();
+}
+
 function decoder() {
-  const idle = decoders.find((entry) => entry.pending === 0);
-  if (idle || decoders.length === DECODERS) {
-    return idle ?? decoders.reduce((a, b) => (b.pending < a.pending ? b : a));
+  if (!decoderLimit) return null;
+  const idle = decoders.find((entry) => entry.waiting.size === 0);
+  if (idle || decoders.length === decoderLimit) {
+    return idle ?? decoders.reduce((a, b) => (b.waiting.size < a.waiting.size ? b : a));
   }
-  decoderUrl ??= URL.createObjectURL(new Blob([DECODER], { type: "text/javascript" }));
-  const entry = { worker: new Worker(decoderUrl), pending: 0 };
-  entry.worker.onmessage = ({ data }) => {
-    entry.pending--;
-    const { resolve, reject } = waiting.get(data.id);
-    waiting.delete(data.id);
+  let worker;
+  try {
+    decoderUrl ??= URL.createObjectURL(new Blob([DECODER], { type: "text/javascript" }));
+    worker = new Worker(decoderUrl);
+  } catch {
+    decoderLimit = decoders.length;
+    return null;
+  }
+  const entry = { worker, waiting: new Map() };
+  worker.onerror = worker.onmessageerror = (event) => {
+    event.preventDefault();
+    retire(entry);
+  };
+  worker.onmessage = ({ data }) => {
+    const pending = entry.waiting.get(data.id);
+    if (!pending) {
+      data.bitmap?.close();
+      return;
+    }
+    const { resolve, reject } = pending;
+    entry.waiting.delete(data.id);
     if (data.error) reject(new Error(data.error));
     else resolve(data.bitmap);
   };
@@ -340,17 +374,20 @@ export function textureBitmap(url, flip, crop) {
   const href = new URL(url, document.baseURI).href;
   const early = fetched.get(href);
   if (early && --early.uses <= 0) fetched.delete(href);
-  return new Promise((resolve, reject) => {
-    const decode = (file) => {
-      const id = nextId++;
-      const entry = decoder();
-      entry.pending++;
-      waiting.set(id, { resolve, reject });
-      entry.worker.postMessage({ id, url: href, file, flip, crop });
-    };
-    if (early) early.file.then(decode);
-    else decode(null);
-  });
+  const decode = (file) => {
+    const entry = decoder();
+    const request = { id: nextId++, url: href, file, flip, crop };
+    if (!entry) return decodeBitmap(request);
+    return new Promise((resolve, reject) => {
+      entry.waiting.set(request.id, { request, resolve, reject });
+      try {
+        entry.worker.postMessage(request);
+      } catch {
+        retire(entry);
+      }
+    });
+  };
+  return early ? early.file.then(decode) : decode(null);
 }"#)]
 extern "C" {
     #[wasm_bindgen(js_name = assetUrl)]
