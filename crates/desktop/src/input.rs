@@ -111,8 +111,8 @@ pub struct Controls {
     /// A modifier is held: keys are shortcuts, not controls.
     command: bool,
     pub touch: TouchInput,
-    /// First person on touch: the stick's sideways push turns the view and only its
-    /// forward push drives (no strafing).
+    /// In first person either stick can turn the view. Only the drive stick
+    /// controls forward and reverse motion.
     pub stick_turns: bool,
     /// Overhead touch play: the fire stick aims the turret (with the engine's assist)
     /// whenever no finger on the arena does.
@@ -181,6 +181,12 @@ impl Controls {
             (at.0 - fire.origin.0) / STICK_RADIUS,
             (at.1 - fire.origin.1) / STICK_RADIUS,
         );
+        // In the turret FIRE is a second horizontal steering axis. Lifting
+        // ends the burst, so a return to centre cannot cancel a future shot.
+        if self.stick_turns {
+            fire.knob.1 = 0.0;
+            return;
+        }
         let out = fire.knob.0.hypot(fire.knob.1);
         fire.stage = match fire.stage {
             _ if out >= FIRE_AIM => FireStage::Aiming,
@@ -374,11 +380,12 @@ impl Controls {
 
     /// The fire stick's part of the frame at `now`: whether it fires, and what aims the
     /// turret. Touch play aims with the stick unless a finger on the arena does; first
-    /// person aims with the view, and its fire stick only fires.
+    /// person aims with the view, which either stick can turn.
     fn fire_stick(&mut self, now: Instant) -> (bool, AimMode, (f32, f32)) {
         if let Some(fire) = self.touch.fire.as_mut()
-            && fire.stage == FireStage::Pressed
-            && now.duration_since(fire.since) >= FIRE_HOLD
+            && (self.stick_turns
+                || (fire.stage == FireStage::Pressed
+                    && now.duration_since(fire.since) >= FIRE_HOLD))
         {
             fire.stage = FireStage::Holding;
         }
@@ -422,6 +429,17 @@ impl Controls {
     pub fn take_input_at(&mut self, now: Instant) -> InputFrame {
         let (stick_fire, aim_mode, aim_stick) = self.fire_stick(now);
         let (push_x, push_z) = self.touch.push;
+        // A deliberate drag takes priority over the left thumb without
+        // taking its throttle. A resting thumb keeps the drive stick's turn.
+        let stick_turn = if self.stick_turns {
+            self.touch
+                .fire
+                .map(|fire| stick_push(f64::from(fire.knob.0), 0.0).0)
+                .filter(|turn| *turn != 0.0)
+                .unwrap_or(push_x) as f32
+        } else {
+            0.0
+        };
         let frame = InputFrame {
             up: self.up.contains(&true),
             down: self.down.contains(&true),
@@ -433,7 +451,7 @@ impl Controls {
             ammo_slot: self.ammo_slot,
             ammo_step: self.ammo_step,
             pointer: self.touch.arena_press.take().unwrap_or(self.pointer),
-            stick_turn: if self.stick_turns { push_x as f32 } else { 0.0 },
+            stick_turn,
             look_pixels: self.look,
             zoom: self.zoom,
             toggle_view: self.toggle_view,
@@ -570,6 +588,41 @@ mod tests {
         assert!(
             controls.stick_turns,
             "a cleared frame keeps the view's mode"
+        );
+    }
+
+    #[test]
+    fn cockpit_fire_steers_from_the_landing_point_and_hands_back_to_drive() {
+        let mut controls = Controls {
+            stick_turns: true,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        controls.begin_drive(1, (0.0, 0.0), (-STICK_RADIUS, -STICK_RADIUS));
+        let drive = controls.take_input_at(now);
+        assert!(drive.stick_turn < 0.0);
+        let rim = (150.0, 30.0);
+        controls.begin_fire(2, rim, now);
+        controls.move_fire(2, (rim.0 + 1.0, rim.1 + 70.0));
+        let held = controls.take_input_at(now);
+        assert!(held.fire);
+        assert_eq!(held.stick_turn, drive.stick_turn);
+        controls.move_fire(2, (rim.0 + STICK_RADIUS, rim.1 + 70.0));
+        let turn = controls.take_input_at(now);
+        assert_eq!(turn.stick_turn, 1.0);
+        assert_eq!(turn.touch_move, drive.touch_move);
+        assert!(turn.fire);
+        controls.move_fire(2, rim);
+        let centred = controls.take_input_at(now);
+        assert_eq!(centred.stick_turn, drive.stick_turn);
+        assert!(centred.fire);
+        controls.end_touch(2, now);
+        assert!(!controls.take_input_at(now).fire);
+        controls.begin_fire(3, rim, now);
+        controls.end_touch(3, now);
+        assert!(
+            controls.take_input_at(now).fire,
+            "a quick tap between frames still fires"
         );
     }
 

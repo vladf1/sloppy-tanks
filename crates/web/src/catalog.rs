@@ -367,14 +367,26 @@ pub const KEYBOARD_CONTROLS: [ControlLine; 8] = [
     line("Pause", &["Esc"]),
 ];
 
-/// The same moves on a touch screen.
-pub const TOUCH_CONTROLS: [ControlLine; 6] = [
+/// Touch gestures follow the current camera. In first person the fire
+/// stick turns the turret and fires immediately, without a release shot.
+pub const TOUCH_CONTROLS: [ControlLine; 7] = [
     line("Drive", &["Left stick"]),
-    line("Aim and fire", &["Touch the arena"]),
+    line("Aim and fire", &["Tap the arena"]),
+    line("Aim a shot", &["Drag FIRE, then lift"]),
+    line("Cancel shot", &["Slide FIRE to center"]),
     line("Drop mine", &["Mine button"]),
     line("Ammo", &["Tap a round"]),
-    line("Zoom", &["−", "+"]),
-    noted("First person", &["Eye button"], "stick sideways turns"),
+    line("View / zoom", &["Eye button / − or +"]),
+];
+
+pub const COCKPIT_CONTROLS: [ControlLine; 7] = [
+    line("Drive", &["Left stick up or down"]),
+    line("Turn", &["Left stick sideways"]),
+    line("Shoot ahead", &["Hold FIRE"]),
+    line("Turn and fire", &["Slide FIRE sideways"]),
+    line("Drop mine", &["Mine button"]),
+    line("Ammo", &["Tap a round"]),
+    line("Overhead", &["Eye button"]),
 ];
 
 /// Battle Setup's line of essentials under its dialog (`.key-strip` in

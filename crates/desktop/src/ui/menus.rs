@@ -17,7 +17,8 @@ use crate::preferences::{Preferences, TouchSetting};
 use sloppy_core::sim::{GameMode, Team};
 use sloppy_web::battle_report::{PauseFact, PauseReport, StandingTone};
 use sloppy_web::catalog::{
-    ControlLine, DEFAULT_VOLUME, GRAPHICS_OPTIONS, KEYBOARD_CONTROLS, SLIDER_STEP, TOUCH_CONTROLS,
+    COCKPIT_CONTROLS, ControlLine, DEFAULT_VOLUME, GRAPHICS_OPTIONS, KEYBOARD_CONTROLS,
+    SLIDER_STEP, TOUCH_CONTROLS,
 };
 use sloppy_web::hud::Hud;
 
@@ -440,7 +441,7 @@ pub fn dialog_head(
 }
 
 /// A phone's dialog head (`.phone .menu.compact .dialog-title`): the title and its score
-/// centred on one row where both fit left of the corner X (`clear` of the width), else
+/// centred on one row when they fit between the corner buttons (`clear`), else
 /// the title centred over the score. Returns the height used.
 fn phone_head(
     painter: &Painter,
@@ -473,7 +474,7 @@ fn phone_head(
     // top and the plates a few points under their feet.
     let (title_top, title_left, plates_right, height) = if row <= clear {
         // Centred, unless that would run the score under the X.
-        let left = origin.x + ((width - row) / 2.0).min(clear - row);
+        let left = origin.x + (width - row) / 2.0;
         (
             origin.y + 3.0,
             left,
@@ -502,13 +503,55 @@ fn phone_head(
 }
 
 /// The controls card's lines and its tip; returns the height used.
-pub(super) fn controls_card(painter: &Painter, origin: Pos2, width: f32, columns: usize) -> f32 {
+pub(super) fn controls_card(
+    painter: &Painter,
+    origin: Pos2,
+    width: f32,
+    columns: usize,
+    cockpit: bool,
+) -> f32 {
+    let touch = if cockpit {
+        &COCKPIT_CONTROLS
+    } else {
+        &TOUCH_CONTROLS
+    };
+    if crate::touch::phone() {
+        // Match the two rows of battle facts so the action buttons stay put.
+        let height = 141.0;
+        painter.rect_filled(
+            Rect::from_min_size(origin, vec2(width, height)),
+            12,
+            hexa(0x050d1c, 0.8),
+        );
+        for (i, line) in touch.iter().enumerate() {
+            let y = origin.y + (i as f32 + 0.5) * height / touch.len() as f32;
+            paint::text(
+                painter,
+                pos2(origin.x + 10.0, y),
+                Align2::LEFT_CENTER,
+                line.action,
+                bold_font(13.0),
+                hex(0xa9c6dc),
+                0.0,
+            );
+            paint::text(
+                painter,
+                pos2(origin.x + width - 10.0, y),
+                Align2::RIGHT_CENTER,
+                line.keys[0],
+                bold_font(13.0),
+                Color32::WHITE,
+                0.0,
+            );
+        }
+        return height;
+    }
     let line = 40.0;
     let padding = vec2(18.0, 10.0);
     let gap = 26.0;
     let column_width = (width - 2.0 * padding.x - gap * (columns - 1) as f32) / columns as f32;
     let controls: &[ControlLine] = if crate::touch::screen() {
-        &TOUCH_CONTROLS
+        touch
     } else {
         &KEYBOARD_CONTROLS
     };
@@ -874,8 +917,7 @@ pub fn pause(
         confirm_solo_end(context, art, actions);
         return;
     }
-    // A phone's pause is the title and score, the battle's facts and the actions: no
-    // eyebrow and no Controls tab (its only controls are on screen).
+    // The phone swaps the facts and the controls in place under one header.
     let phone = crate::touch::phone();
     let (dialog_width, padding) = if phone {
         let room = dialog_room(context);
@@ -904,7 +946,39 @@ pub fn pause(
             let score = (!solo).then_some((&*hud, hud.match_state.scores));
             let mut y = origin.y;
             if phone {
-                let clear = close.left() - 6.0 - origin.x;
+                let help = Rect::from_min_size(origin, close.size());
+                let switch = ui.interact(help, Id::unique("phone pause help"), Sense::click());
+                let controls = tab == PauseTab::Controls;
+                paint::labelled(
+                    &switch,
+                    true,
+                    if controls { "Battle stats" } else { "Controls" },
+                );
+                if switch.clicked() {
+                    tab = if controls {
+                        PauseTab::Battle
+                    } else {
+                        PauseTab::Controls
+                    };
+                }
+                let selected = tab == PauseTab::Controls;
+                painter.rect_filled(help, 7, if selected { GOLD } else { hexa(0xffffff, 0.08) });
+                painter.rect_stroke(
+                    help,
+                    7,
+                    Stroke::new(1.0, hexa(0x9fd0ff, 0.32)),
+                    StrokeKind::Inside,
+                );
+                paint::text(
+                    painter,
+                    help.center(),
+                    Align2::CENTER_CENTER,
+                    "?",
+                    display_font(27.0),
+                    if selected { hex(0x0b1b30) } else { GOLD_HOT },
+                    0.0,
+                );
+                let clear = close.left() - help.right() - 12.0;
                 y += phone_head(painter, origin, width, clear, "PAUSED", score);
             } else {
                 let mut eyebrow = paint::short(format_args!("{mode} · "));
@@ -990,7 +1064,11 @@ pub fn pause(
             }
             y += 30.0;
             if phone {
-                y += facts(painter, pos2(origin.x, y), width, &pause.facts, true) + 10.0;
+                let at = pos2(origin.x, y);
+                y += match tab {
+                    PauseTab::Battle => facts(painter, at, width, &pause.facts, true),
+                    PauseTab::Controls => controls_card(painter, at, width, 1, state.cockpit),
+                } + 10.0;
                 return y + phone_pause_actions(ui, art, pos2(origin.x, y), width, actions)
                     - origin.y;
             }
@@ -1015,7 +1093,7 @@ pub fn pause(
             let facts_height = match tab {
                 PauseTab::Battle => battle_pane(painter, pos2(origin.x, y), width, &pause),
                 PauseTab::Controls => {
-                    controls_card(painter, pos2(origin.x, y), width, 2);
+                    controls_card(painter, pos2(origin.x, y), width, 2, state.cockpit);
                     0.0
                 }
             };

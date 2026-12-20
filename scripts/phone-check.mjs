@@ -227,6 +227,10 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   const actions = ["Close", "END BATTLE", "RESUME", "SETTINGS"];
   await checkPhoneButtons(page, viewport, actions);
   await shot("pause");
+  await tapWidget(page, touch, "Controls");
+  await checkPhoneButtons(page, viewport, [...actions, "Battle stats"]);
+  await shot("controls");
+  await tapWidget(page, touch, "Battle stats");
   await tapWidget(page, touch, "END BATTLE");
   await untilState(page, (state) => state.phase === "results", { what: `${name}: the report` });
   await page.waitForTimeout(800);
@@ -290,6 +294,28 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
     what: `${name}: Cockpit on replay`,
   });
   await shot("cockpit");
+  const cockpit = await nextFrame(page, ["debug"]);
+  const [x, y] = middle(cockpit.touchLayout.fire);
+  const yaw = cockpit.extras.debug.view.firstPerson.yaw;
+  await touch.start(8, x, y);
+  await touch.move(8, x + 48, y);
+  await untilState(
+    page,
+    (s) => {
+      const delta = s.extras.debug.view.firstPerson.yaw - yaw;
+      return Math.atan2(Math.sin(delta), Math.cos(delta)) < -0.08;
+    },
+    { extras: ["debug"], what: `${name}: steering right while firing in Cockpit` },
+  );
+  await touch.end(8);
+  await tapWidget(page, touch, "Pause");
+  await tapWidget(page, touch, "Controls");
+  await checkPhoneButtons(page, small, [...actions, "Battle stats"]);
+  await shot("cockpit-help");
+  await tapWidget(page, touch, "RESUME");
+  await untilState(page, (s) => s.phase === "playing" && s.firstPerson, {
+    what: "resume in Cockpit",
+  });
   assert.equal((await nextFrame(page)).error, null, `${name}: renderer errors`);
   await context.close();
 }

@@ -73,7 +73,7 @@ pub fn controls(
     };
     let layout = TouchLayout::of(context);
     if touch.acting {
-        sticks(&painter, &layout, &touch.input);
+        sticks(&painter, &layout, &touch.input, touch.first_person);
     }
     if touch.acting
         && let (Some(hud), Some(mine)) = (&state.hud, layout.mine)
@@ -279,7 +279,7 @@ struct StickLook {
 
 /// The two thumb sticks: the drive stick, and the fire stick, which aims only while
 /// dragged out and says so when brought back to cancel its shot.
-fn sticks(painter: &Painter, layout: &TouchLayout, input: &TouchInput) {
+fn sticks(painter: &Painter, layout: &TouchLayout, input: &TouchInput, first_person: bool) {
     let phone = crate::touch::phone();
     let drive = input.drive.map(|(_, origin)| pos2(origin.0, origin.1));
     stick(
@@ -297,6 +297,7 @@ fn sticks(painter: &Painter, layout: &TouchLayout, input: &TouchInput) {
     // when returning to the landing point cancels the shot.
     let label = (!phone || fire.is_none()).then_some((layout.fire_tag, "FIRE"));
     let (knob, label) = match input.fire {
+        Some(fire) if first_person => ((fire.knob.0, 0.0), label),
         Some(fire) if fire.stage == FireStage::Cancelled => {
             (fire.knob, Some((layout.fire_tag, "CANCEL")))
         }
@@ -586,7 +587,7 @@ fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32) {
     );
     let note = paint::galley(
         painter,
-        "tap to fire, drag to aim",
+        "Drag to aim, lift to fire",
         egui::FontId::proportional(12.0),
         hex(0xd9e8f6),
         0.0,
