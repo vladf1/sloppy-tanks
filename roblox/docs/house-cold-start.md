@@ -165,6 +165,83 @@ large tree of decorative parts from the server on every join.
 See Roblox's [basic parts guide](https://create.roblox.com/docs/parts)
 and [performance guidance on instancing and replication](https://create.roblox.com/docs/performance-optimization/improve).
 
+## Prototype results
+
+### Shared wall and roof meshes
+
+The Studio-only trial substituted existing meshes by material, normalized
+dimensions and sampled silhouette. It reused 30 templates across 915
+chunk references. Village went from 1,094 to 224 distinct damage mesh IDs,
+and time to play went from 7.231 to 3.788 seconds in one paired comparison.
+Fourteen house parts were still fetching on the first frame of the kit run.
+
+Reject the substitutions. The first strike exposed an incomplete roof
+plane and mismatched façade. The selected templates included undersides
+that rely on separate shingle meshes. An independent geometry review also
+found that 800 of 915 substitutions differed by over 10 cm along at least
+one diagonal support direction, even with the original chunk dimensions.
+Falling panels use their mesh hulls for contact, so that discrepancy can
+alter where they come to rest. Tightening reuse to near-identical
+whole-body geometry and paint identified only ten additional mesh references.
+
+### Batching without changing the art
+
+Two server pacing variants and one client warmup variation reused the
+original geometry. Adjustments are in seconds.
+
+| Variation                                  | Start / gap / corner | Control → variant in paired cold joins |
+| ------------------------------------------ | -------------------- | -------------------------------------- |
+| Earlier batches                            | 0.55 / 0.18 / 2.4    | 6.981 → 6.881 s, 6.365 → 7.018 s       |
+| Later batches                              | 1.50 / 0.28 / 4.5    | 7.297 → 7.347 s, 7.548 → 6.299 s       |
+| Submit warmed skins during texture loading | unchanged            | 7.231 → 8.018 s                        |
+
+The control used 0.82 / 0.34 / 4.5. All eight pacing runs had the complete
+damage mesh set ready at spawn and no loading or failure status on the
+seven monitored strikes per run. The early and late variants split their
+pairs. The single overlap trial ran slower. Keep the current pacing until
+a change repeats its saving.
+
+[Individual prototype measurements](house-cold-prototypes.csv).
+The first three rows include scripted strikes and frame captures. Their
+impact status watcher failed to log the per-strike samples, so those cells
+are blank. The subsequent pacing runs restored the watcher.
+
+### Exact geometry with moving bones
+
+Repacked the 86 original moving chunks in house 7 into two GLB skins.
+The offline round trip compared the exact position, normal, color and UV
+bytes and the rebased triangle indices. Both skins retained all 28,200
+triangles. Reproduce the offline proof from the repository root with
+`python3 roblox/tools/experiments/pack-village-cottage.py /tmp/cottage-7.glb`
+after exporting the model assets. Across all 14 houses, the existing per-mesh export limits allow
+the remaining 347,023 moving triangles from 1,109 placements to fit in
+40 additional meshes. The largest group in this estimate has 18,990
+triangles and 55 moving joints.
+
+A local Studio probe rotated and translated joints from the existing
+published Village skins. At 38 joints it took 0.015–0.034 ms of Luau
+update work per frame. At 80 joints, the Village debris body cap, it took
+0.022–0.065 ms. Both runs used already-loaded meshes and reported no
+pending fetches. The timing isolates the pose update from rendering and
+real physics work.
+
+A follow-up dropped one original wooden collider through
+`FallenPieces.drop` on the server. A matching packed section on the client
+tracked its interpolated pose for 240 frames. The collider remained
+invisible and used its original collision shape. It moved 11.35 studs
+vertically and the sampled bone position stayed within 0.00001 studs of
+the requested pose. The packed mesh reported no pending fetch. This test
+used an existing packed sill, so it establishes the physics-to-visual
+connection for one body. It does not measure the startup time, culling
+behavior or GPU cost of a map packed this way.
+
+The local [server](../tests/house_rig_physics.server.studio.luau) and
+[client](../tests/house_rig_physics.client.studio.luau) probes can repeat
+that drop. A full cottage still needs an imported moving rig and an
+early-hit test on the actual map. Check culling when fragments travel away
+from the house, hull contacts, first-hit video and paired GPU time on a
+lower-end device before adopting this design.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record
