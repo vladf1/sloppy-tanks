@@ -802,14 +802,16 @@ body instances earlier.
 | --- | ---: | ---: | ---: |
 | Stress Test A → B | 2.133 → 2.233 s | 5,739 → 4 ms | 424 → 7 |
 | Stress Test B → A | 2.468 → 2.501 s | 5,203 → 3 ms | 423 → 7 |
+| Stress Test B → A, distant house first | 2.032 → 2.316 s | 6,021 → 1,354 ms | 424 → 44 |
 | Superstress B → A | 1.681 → 2.017 s | 702 → 2 ms | 88 → 3 |
 | Superstress A → B | 1.884 → 1.733 s | 451 → 1 ms | 88 → 3 |
 
 These timings measure when visible instances replicate. The locally cooked
 meshes have no URI for the fetch status probe. Most recordings were too short
 to verify the first damage frame visually. The Stress Test candidate also
-shifted a queue peak above 770 requests into the opening hit. Test the distant
-house first and check render timing before enabling this path outside Studio.
+shifted a queue peak above 770 requests into the opening hit. Hitting the
+distant house first improves substantially and still leaves a visible delay.
+The path remains Studio-only.
 
 An offline audit counted raw body pairs whose encodings differ only in their
 position origin. The current exporter already shares 68 of the 69 Village
@@ -817,6 +819,31 @@ matches after applying its bounds and collision rules. Neighborhood has no
 matches among 2,017 chunks. Stress Test has at most 41 matches among 924
 chunks, and Superstress has seven among 250. These are candidate template
 matches. They do not measure HTTP requests.
+
+#### Draw the existing atlases behind the loading screen
+
+In 16 stock Neighborhood traces with a complete batch and renderer record,
+the nine slowest waited 1.117–4.467 s on renderer work after the typed
+preload batches ended. All nine had the armor and alpha tree atlases
+re-enter Loading. Two native-sized image labels behind the opaque loader
+requested those same atlases early. The labels never reported that both were
+loaded while the loader was visible. The cold candidate took 0.549 and
+1.184 s longer than stock in reversed Neighborhood pairs, and 2.606 s longer
+in Village. All first-draw checks passed. Leave the approach out of the place.
+
+#### Start with four stock Neighborhood damage rigs
+
+One trial staged the four nearest lane houses on the server, then released
+them behind the loader. It kept the stock art and collision bodies. The
+client drew their raw parts before play and the other houses began arriving
+after the vote. One fast control reached first control in 2.234 s with 710
+opening damage mesh references. The staged candidate had 212 references, all
+ready, and reached first control in 3.032 s. Reversed order gave
+3.583 → 2.871 s. The four-house gate took 650–667 ms.
+
+The first debug strike landed about 0.2 s after joining, on house 63 outside
+the first four. The candidate exposed loading debris in both runs. The
+earliest opening band needs more coverage even with fewer references.
 
 ## Measurement and acceptance checklist
 
