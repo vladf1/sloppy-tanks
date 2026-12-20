@@ -104,6 +104,13 @@ local function clearDebris(cover: CoverState)
 	end
 end
 
+-- A house may finish building damage pieces between any two pivots.
+local function setDepth(cover: CoverState, base: CFrame, depth: number)
+	local offset = Vector3.new(0, -depth, 0)
+	cover.riseOffset = offset
+	cover.model:PivotTo(base + offset)
+end
+
 -- Sink the freshly rebuilt model below the ground, out of the way of tanks and shells.
 local function startRise(cover: CoverState)
 	local model = cover.model
@@ -121,7 +128,7 @@ local function startRise(cover: CoverState)
 	end
 	local base = model:GetPivot()
 	local height = cover.def.h * M
-	model:PivotTo(base - Vector3.new(0, height, 0))
+	setDepth(cover, base, height)
 	rising[cover] = {
 		model = model,
 		base = base,
@@ -155,17 +162,19 @@ local function raiseCover()
 	for cover, rise in rising do
 		if not current(cover) or not cover.alive or cover.model ~= rise.model then
 			rising[cover] = nil
+			cover.riseOffset = nil
 			continue
 		end
 		local progress = math.min(1, (clock - rise.startedAt) / RISE_SECONDS)
 		if progress < 1 then
 			-- Eased out: quick from the ground, settling into place.
 			local remaining = (1 - progress) ^ 2
-			rise.model:PivotTo(rise.base - Vector3.new(0, rise.height * remaining, 0))
+			setDepth(cover, rise.base, rise.height * remaining)
 			continue
 		end
 		if not rise.up then
 			rise.up = true
+			cover.riseOffset = nil
 			rise.model:PivotTo(rise.base)
 		end
 		if not footprintOccupied(cover) then
@@ -193,6 +202,7 @@ local function brokeWhileRising(cover: CoverState)
 		return
 	end
 	rising[cover] = nil
+	cover.riseOffset = nil
 	for _, entry in rise.parts do
 		if entry.part.Parent and not entry.part.CanCollide then
 			entry.part.CanCollide = entry.canCollide

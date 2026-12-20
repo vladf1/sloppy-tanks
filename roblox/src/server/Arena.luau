@@ -31,6 +31,7 @@ export type CoverState = {
 	id: number,
 	def: Layout.Cover,
 	model: Model,
+	riseOffset: Vector3?, -- current displacement of a rebuilding model, in studs
 	cargo: CargoCrate.Crate?,
 	hp: number,
 	alive: boolean,
@@ -1245,6 +1246,7 @@ function Arena.restore(cover: CoverState)
 	local model = coverModel(cover.id, cover.def)
 	model.Parent = Arena.coverFolder
 	cover.model = model
+	cover.riseOffset = nil
 	cover.position = Vector3.new(cover.def.x * M, Config.Combat.shellHeight, cover.def.z * M)
 	if Arena.onRestore then
 		Arena.onRestore(cover)

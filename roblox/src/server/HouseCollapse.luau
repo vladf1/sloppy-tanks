@@ -905,7 +905,11 @@ local function reveal(state: Standing)
 	end
 end
 
-local function stagePart(part: BasePart, folder: Folder)
+local function stagePart(part: BasePart, folder: Folder, riseOffset: Vector3?)
+	-- Only newly attached parts missed the rebuilt model's earlier pivots.
+	if riseOffset then
+		part.CFrame += riseOffset
+	end
 	-- Invisible assets can still start loading without shadow cost.
 	part:SetAttribute("Shown", part.Transparency)
 	part:SetAttribute("ShownShadow", part.CastShadow)
@@ -971,7 +975,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		local folder = Instance.new("Folder")
 		folder.Name = "Bodies"
 		for _, mesh in rig.parts do
-			stagePart(mesh, folder)
+			stagePart(mesh, folder, cover.riseOffset)
 		end
 		if not deferDraw or not rig.hybrid then
 			folder.Parent = model
@@ -1058,7 +1062,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		end
 		for _, part in parts do
 			if part.Parent ~= folder then
-				stagePart(part, folder)
+				stagePart(part, folder, cover.riseOffset)
 			end
 		end
 	end
