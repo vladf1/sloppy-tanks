@@ -32,7 +32,12 @@ local function findSkins(model: Model): { MeshPart }?
 	return parts
 end
 
-local function drawn(parts: { MeshPart }): boolean
+local function drawn(parts: { MeshPart }, other: { string }): boolean
+	for _, uri in other do
+		if not fetched(uri) then
+			return false
+		end
+	end
 	local visible = false
 	for _, part in parts do
 		if not part.Parent then
@@ -64,6 +69,7 @@ local function keepBacking(instance: Instance)
 	task.spawn(function()
 		local readySince: number? = nil
 		local parts: { MeshPart }? = nil
+		local other = {} :: { string }
 		local origin: Vector3? = nil
 		local lastEye: Vector3? = nil
 		local inset = 0
@@ -77,6 +83,10 @@ local function keepBacking(instance: Instance)
 				local count = instance:GetAttribute("DrawCount")
 				if typeof(count) == "number" and #instance:GetChildren() == count + 1 then
 					parts = findSkins(instance)
+					local uris = instance:GetAttribute("RawAssets")
+					if typeof(uris) == "string" and uris ~= "" then
+						other = string.split(uris, " ")
+					end
 					if parts and eye then
 						-- Scaling around the eye preserves the backing's projection
 						-- and puts it ahead of the overlapping replacement surfaces.
@@ -91,7 +101,7 @@ local function keepBacking(instance: Instance)
 				instance:PivotTo(CFrame.new(origin + (eye - origin) * inset))
 				lastEye = eye
 			end
-			if parts and drawn(parts) then
+			if parts and drawn(parts, other) then
 				local now = os.clock()
 				readySince = readySince or now
 				if now - readySince >= DRAW_QUIET_SECONDS then

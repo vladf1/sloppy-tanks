@@ -4,6 +4,8 @@
 // Set BENCH_CAPTURE=0 for gameplay timing without screenshots, BENCH_TRACE=1 for
 // handoff diagnostics, BENCH_LATER_SECONDS to move the later strike (default 3.35)
 // or BENCH_LATER_HOUSE to target a different house in the selected level.
+// BENCH_HYBRID=1 uses the optional hybrid exports (bun roblox/tools/export-levels.ts --house-hybrid).
+// BENCH_TIER=low pins the in-game budget for a Studio rendering comparison.
 // --check compiles every injection with Lune without starting Studio.
 // Disk usage is a cache proxy. The first hull poll can overlap an early shot.
 import {
@@ -31,6 +33,9 @@ const maps: Record<string, number> = {
 };
 const capture = process.env.BENCH_CAPTURE !== "0";
 const trace = process.env.BENCH_TRACE === "1";
+const hybrid = process.env.BENCH_HYBRID === "1";
+const tier = process.env.BENCH_TIER ?? "auto";
+if (!["auto", "low", "medium", "high"].includes(tier)) throw Error("Invalid BENCH_TIER");
 const laterSeconds = Number(process.env.BENCH_LATER_SECONDS ?? 3.35);
 if (!Number.isFinite(laterSeconds) || laterSeconds < 1.65 || laterSeconds > 30)
   throw Error("BENCH_LATER_SECONDS must be 1.65–30");
@@ -50,9 +55,10 @@ function replace(s: string, needle: string, replacement: string) {
 // upload or a late partial rig must be visible even when the server fell back.
 function prepare(level: string) {
   const path = "roblox/src/meshes";
+  const prefix = hybrid ? "HouseHybrid_" : "HouseSkins_";
   const expected: Record<string, [number, number]> = {};
   for (const f of readdirSync(path).filter(
-    (f) => f.startsWith("HouseSkins_" + level + "_") && f.endsWith(".luau"),
+    (f) => f.startsWith(prefix + level + "_") && f.endsWith(".luau"),
   )) {
     let id = "";
     for (const line of text(join(path, f)).split("\n")) {
@@ -74,7 +80,9 @@ function prepare(level: string) {
     .sort((a, b) => a - b);
   if (ids.length !== maps[level] || Object.values(expected).some(([n, j]) => !n || !j))
     throw Error(
-      "Invalid packed exports for " + level + ". Run bun roblox/tools/export-levels.ts first.",
+      "Invalid packed exports for " + level + ". Run bun roblox/tools/export-levels.ts" +
+        (hybrid ? " --house-hybrid" : "") +
+        " first.",
     );
   const meshes = Object.values(expected).reduce((n, x) => n + x[0], 0);
   const joints = Object.values(expected).reduce((n, x) => n + x[1], 0);
@@ -100,11 +108,18 @@ function prepare(level: string) {
   const vote =
     'task.spawn(require(scripts.HudVote).send, ballot, ballot.suggested, "Classic", true)';
   if (trace) client = replace(client, vote, vote + "\n\t\ttask.spawn(trace, scripts, match)");
+  if (tier !== "auto")
+    client = replace(
+      client,
+      vote,
+      `require(storage.Shared.PerfTier).setSetting("${tier}")\n\t\t${vote}`,
+    );
   const edit = (packed: boolean) => `local NO_HOUSES = false
 assert(game.PlaceId==0 and game:GetService("RunService"):IsEdit())
 assert(not game.ReplicatedStorage:FindFirstChild("PackedBenchPulse"))
 workspace:SetAttribute("Level", "${level}")
 workspace:SetAttribute("TestPackedHouses", ${packed})
+workspace:SetAttribute("TestHybridHouses", ${packed && hybrid})
 local pulse=Instance.new("RemoteEvent")
 pulse.Name="PackedBenchPulse"
 pulse.Parent=game.ReplicatedStorage
@@ -170,6 +185,8 @@ await Bun.write(
       firstSlot,
       laterSeconds,
       trace,
+      hybrid,
+      tier,
       capture,
       map,
       expected: setup.expected,

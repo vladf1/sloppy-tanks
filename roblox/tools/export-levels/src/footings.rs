@@ -3,7 +3,7 @@
 //! Footings_Village packs only pieces that never fall and remains a fallback.
 use crate::{
     bake, encode, gltf, native,
-    ruins::{HouseChunk, HouseSplit},
+    ruins::{HouseChunk, HouseDraw, HouseSplit},
 };
 use std::fmt::Write;
 
@@ -15,6 +15,7 @@ const SHARD_BYTES: usize = 16_000_000;
 enum Pack {
     Footings,
     House,
+    Hybrid,
 }
 
 #[derive(Default)]
@@ -49,7 +50,7 @@ impl Batch {
             }
             // A body can have multiple sources with the same material.
             // Name each occurrence within this mesh.
-            Pack::House => slot,
+            Pack::House | Pack::Hybrid => slot,
         };
         self.skin.joints.push((suffix, pivot));
         self.bodies.push(body);
@@ -93,7 +94,9 @@ fn batches(pack: Pack, pieces: &[HouseChunk], source: &encode::Group) -> Vec<Bat
             "duplicate house source {}",
             piece.source
         );
-        if pack == Pack::Footings && !piece.fixed {
+        if (pack == Pack::Footings && piece.draw != HouseDraw::Fixed)
+            || (pack == Pack::Hybrid && piece.draw == HouseDraw::Individual)
+        {
             continue;
         }
         let (image, chunk) = source.body(piece.source);
@@ -175,7 +178,7 @@ impl Shard {
         assert!(glb.len() <= SHARD_BYTES, "{name} exceeds its upload budget");
         let joint = match pack {
             Pack::Footings => "b<chunk>_<body> drives one piece.",
-            Pack::House => "b<chunk>_<i> drives sources[i] (1-based).",
+            Pack::House | Pack::Hybrid => "b<chunk>_<i> drives sources[i] (1-based).",
         };
         let module = format!(
             "--!strict\n\
@@ -204,6 +207,7 @@ pub fn write(
     map: &str,
     houses: &[(usize, HouseSplit)],
     source: &encode::Group,
+    hybrid: bool,
 ) {
     let source_hash = source.bodies_hash();
     if map == "Village" {
@@ -216,31 +220,37 @@ pub fn write(
         }
         fallback.write(out, "Footings_Village", &source_hash, Pack::Footings);
     }
-    let save = |shard: Shard, index: usize| {
-        shard.write(
-            out,
-            &format!("HouseSkins_{map}_{index:02}"),
-            &source_hash,
-            Pack::House,
-        );
-    };
-    let mut shard = Shard::default();
-    let mut index = 1;
-    for (cover, house) in houses {
-        if house.chunks.is_empty() {
-            continue; // Watchtowers have a different fall.
+    let write_shards = |pack, prefix: &str| {
+        let save = |shard: Shard, index: usize| {
+            shard.write(
+                out,
+                &format!("{prefix}_{map}_{index:02}"),
+                &source_hash,
+                pack,
+            );
+        };
+        let mut shard = Shard::default();
+        let mut index = 1;
+        for (cover, house) in houses {
+            let parts = batches(pack, &house.chunks, source);
+            if parts.is_empty() {
+                continue; // Watchtowers have a different fall.
+            }
+            let bytes = parts.iter().map(Batch::budget).sum::<usize>();
+            if shard.bytes != 0 && shard.bytes + bytes > SHARD_BYTES {
+                save(shard, index);
+                shard = Shard::default();
+                index += 1;
+            }
+            shard.add_house(*cover, parts);
         }
-        let parts = batches(Pack::House, &house.chunks, source);
-        let bytes = parts.iter().map(Batch::budget).sum::<usize>();
-        if shard.bytes != 0 && shard.bytes + bytes > SHARD_BYTES {
+        if !shard.meshes.is_empty() {
             save(shard, index);
-            shard = Shard::default();
-            index += 1;
         }
-        shard.add_house(*cover, parts);
-    }
-    if !shard.meshes.is_empty() {
-        save(shard, index);
+    };
+    write_shards(Pack::House, "HouseSkins");
+    if hybrid {
+        write_shards(Pack::Hybrid, "HouseHybrid");
     }
 }
 
@@ -294,7 +304,11 @@ fn every_source_occurrence_keeps_its_decoded_attributes_and_one_joint() {
             HouseChunk {
                 body,
                 source,
-                fixed: body == 0,
+                draw: match body {
+                    0 => HouseDraw::Fixed,
+                    7 => HouseDraw::BreakUp,
+                    _ => HouseDraw::Individual,
+                },
             }
         });
     let packed = batches(Pack::House, &pieces, &group);
@@ -303,6 +317,11 @@ fn every_source_occurrence_keeps_its_decoded_attributes_and_one_joint() {
     assert_eq!(packed[0].sources, [panel, trim, wall]);
     assert_eq!(packed[1].sources, [solar]);
     assert_eq!(packed[2].sources, [floor]);
+    let hybrid = batches(Pack::Hybrid, &pieces, &group);
+    assert_eq!(hybrid.len(), 3);
+    assert_eq!(hybrid[0].sources, [panel, trim]);
+    assert_eq!(hybrid[1].sources, [solar]);
+    assert_eq!(hybrid[2].sources, [floor]);
 
     for batch in &packed {
         let (mut base, mut start) = (0, 0);
@@ -368,7 +387,7 @@ fn two_bodies_cannot_claim_the_same_source_in_one_house() {
     let pieces = [1, 2].map(|body| HouseChunk {
         body,
         source: 1,
-        fixed: false,
+        draw: HouseDraw::Individual,
     });
     // Validate even chunks the stationary fallback would otherwise skip.
     batches(Pack::Footings, &pieces, &encode::Group::new("duplicate"));

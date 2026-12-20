@@ -12,7 +12,7 @@ return function(test, shared, root)
 		item.Name, item.Parent = name, parent
 		return item
 	end
-	local function fixture(moving, unopened)
+	local function fixture(moving, unopened, hybrid)
 		local index = {
 			hash = "rig",
 			sourceHash = "bodies",
@@ -55,7 +55,14 @@ return function(test, shared, root)
 		local folder = child("Folder", storage, "MeshIndexes")
 		local house =
 			{ ruin = { 124 }, bodies = { [6] = { chunks = { 11, 12 }, brick = not moving } } }
-		local name = if moving then "HouseSkins_Village_01" else "Footings_Village"
+		local name = if hybrid
+			then "HouseHybrid_Village_01"
+			elseif moving then "HouseSkins_Village_01"
+			else "Footings_Village"
+		if hybrid then
+			house.bodies[6].roof = true
+			house.bodies[6].sheet = true
+		end
 		local values = {
 			[child("ModuleScript", folder, "Ruins_Village")] = { [7] = house },
 			[child("ModuleScript", folder, name)] = index,
@@ -99,7 +106,10 @@ return function(test, shared, root)
 			environment = {
 				workspace = {
 					GetAttribute = function(_, key)
-						return not unopened and key == "TestPackedHouses"
+						return not unopened
+							and (
+								key == "TestPackedHouses" or (key == "TestHybridHouses" and hybrid)
+							)
 					end,
 				},
 				game = {
@@ -215,6 +225,20 @@ return function(test, shared, root)
 			assert(clone.motion[6][11] ~= a.motion[6][11])
 		end
 	)
+
+	test("hybrid house skins leave the falling wall on its original mesh", function()
+		local s = fixture(true, nil, true)
+		s.house.bodies[7] = { chunks = { 13 } }
+		assert(s.api.hasPacked("Village"))
+		s.api.prepare("Village", "bodies")
+		local rig = assert(s.api.clone("Village", 7, CF.identity))
+		assert(rig.hybrid and rig.motion[6][11] and not rig.motion[7] and not rig.sources[13])
+
+		local gable = fixture(true, nil, true)
+		gable.house.bodies[6].sheet = false
+		gable.api.prepare("Village", "bodies")
+		assert(not gable.api.clone("Village", 7, CF.identity), "a fading gable cannot be packed")
+	end)
 
 	test("full skins stay disabled outside the local benchmark", function()
 		local s = fixture(true, true)

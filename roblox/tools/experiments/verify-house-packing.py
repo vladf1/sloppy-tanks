@@ -57,22 +57,32 @@ def surfaces(index):
     return [None, *(SURFACE.findall(line) for line in chunks.splitlines())]
 
 
-def houses(level):
+def houses(level, hybrid):
     path = INDEXES / f"Ruins_{level}.luau"
     if not path.is_file():
-        return {}
-    result = {}
+        return {}, {}
+    packed, ordinary = {}, {}
     for cover, entry in HOUSE.findall(path.read_text()):
         if not re.search(r"^\t\tplinth = ", entry, re.M) or re.search(r"^\t\ttower = true,", entry, re.M):
             continue
         ruin = re.search(r"^\t\truin = \{([^}]*)\}", entry, re.M)[1]
-        rows = re.findall(r"^\t\t\t\{ first = .*? chunks = \{([^}]*)\}", entry, re.M)
-        result[int(cover)] = {
-            (body, source)
-            for body, chunks in enumerate([ruin, *rows])
-            for source in numbers(chunks)
-        }
-    return result
+        rows = re.findall(r"^\t\t\t\{ (first = .*?) chunks = \{([^}]*)\}", entry, re.M)
+        expected = {(0, source) for source in numbers(ruin)}
+        raw = set()
+        by_coarse = {}
+        for body, (fields, chunks) in enumerate(rows, 1):
+            flags = set(re.findall(r"(\w+) = true", fields))
+            fixed = bool(flags & {"stub", "brick", "glass"})
+            untinted_shatter = "roof" in flags and bool(flags & {"sheet", "floor"})
+            target = expected if not hybrid or fixed or untinted_shatter else raw
+            target.update((body, source) for source in numbers(chunks))
+            group = re.search(r"coarse = ([1-9]\d*)", fields)
+            if group and not fixed:
+                by_coarse.setdefault(group[1], set()).add(untinted_shatter)
+        if hybrid:
+            assert all(len(key) == 1 for key in by_coarse.values()), (level, cover)
+        packed[int(cover)], ordinary[int(cover)] = expected, raw
+    return packed, ordinary
 
 
 def compare_batch(original, packed, mesh, pairs):
@@ -111,15 +121,19 @@ def compare_batch(original, packed, mesh, pairs):
     return vertices, corners // 3
 
 
-def verify(level):
-    expected = houses(level)
-    stats = Counter(houses=len(expected))
+def verify(level, hybrid):
+    expected, ordinary = houses(level, hybrid)
+    stats = Counter(houses=len(expected), ordinary_placements=sum(map(len, ordinary.values())))
+    prefix = "HouseHybrid" if hybrid else "HouseSkins"
     if expected:
         original = Model(MODELS / f"Bodies_{level}.glb")
+        for cover, raw in ordinary.items():
+            assert not raw & expected[cover], (level, cover)
+            assert all(source in original.parts for _, source in raw), (level, cover)
         source_index = (INDEXES / f"Bodies_{level}.luau").read_text()
         source_hash = re.search(r'\bhash = "([0-9a-f]+)"', source_index)[1]
         source_surfaces = surfaces(source_index)
-    for path in sorted(MODELS.glob(f"HouseSkins_{level}_*.glb")):
+    for path in sorted(MODELS.glob(f"{prefix}_{level}_*.glb")):
         assert expected, path
         packed = Model(path)
         index = (INDEXES / f"{path.stem}.luau").read_text()
@@ -160,14 +174,17 @@ def verify(level):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("levels", nargs="*", metavar="LEVEL")
+    parser.add_argument("--hybrid", action="store_true")
     args = parser.parse_args()
     if unknown := set(args.levels) - set(LEVELS):
         parser.error("unknown level: " + ", ".join(sorted(unknown)))
     columns = ("houses", "meshes", "placements", "vertices", "triangles", "shards", "glb_bytes")
+    if args.hybrid:
+        columns += ("ordinary_placements",)
     print("level," + ",".join(columns))
     totals = Counter()
     for level in args.levels or LEVELS:
-        result = verify(level)
+        result = verify(level, args.hybrid)
         print(level + "," + ",".join(str(result[key]) for key in columns))
         totals.update(result)
     print("Total," + ",".join(str(totals[key]) for key in columns))

@@ -17,6 +17,7 @@ export type Rig = {
 	bones: { [number]: { Bone } },
 	sources: { [number]: boolean },
 	motion: { [number]: { [number]: Bone } }?,
+	hybrid: boolean,
 }
 type Batch = { chunk: number, bodies: { number }, sources: { number } }
 type Chunk = { box: { number }, material: string?, image: number?, seeThrough: boolean? }
@@ -27,7 +28,8 @@ type Index = {
 	chunks: Chunks,
 	models: { [number]: { Batch } },
 }
-type House = { parts: { MeshPart }, sources: { [number]: boolean }, moving: boolean }
+type Pack = "Footings" | "HouseSkins" | "HouseHybrid"
+type House = { parts: { MeshPart }, sources: { [number]: boolean }, pack: Pack }
 type Houses = { [number]: House }
 local cache: { [string]: { waiting: { thread }?, houses: Houses? } } = {}
 local packedByMap: { [string]: Houses } = {}
@@ -37,17 +39,26 @@ local function forMap(name: string, prefix: string): boolean
 	return name:sub(1, #prefix) == prefix and name:sub(#prefix + 1):match("^%d%d$") ~= nil
 end
 
--- The experiment is enabled only in an explicitly marked disposable local place.
--- It can still expose a second renderer fetch on first impact.
-function HouseFootings.hasPacked(mapId: string): boolean
+-- The experiment can only replace house art in a disposable local place.
+local function experimentalPack(): Pack?
 	if
 		game.PlaceId ~= 0
 		or not RunService:IsStudio()
 		or workspace:GetAttribute("TestPackedHouses") ~= true
 	then
+		return nil
+	end
+	return if workspace:GetAttribute("TestHybridHouses") == true
+		then "HouseHybrid"
+		else "HouseSkins"
+end
+
+function HouseFootings.hasPacked(mapId: string): boolean
+	local pack = experimentalPack()
+	if not pack then
 		return false
 	end
-	local prefix = "HouseSkins_" .. mapId .. "_"
+	local prefix = pack .. "_" .. mapId .. "_"
 	for name in ModelAssets do
 		if forMap(name, prefix) then
 			return true
@@ -153,20 +164,39 @@ local function bindMesh(
 	part:AddTag(Config.OpeningMeshTag)
 end
 
-type Ruins = {
-	[number]: {
-		ruin: { number },
-		bodies: { { chunks: { number }, stub: boolean?, brick: boolean?, glass: boolean? } },
-	},
+type Body = {
+	chunks: { number },
+	stub: boolean?,
+	brick: boolean?,
+	glass: boolean?,
+	roof: boolean?,
+	sheet: boolean?,
+	floor: boolean?,
 }
+type Ruins = { [number]: { ruin: { number }, bodies: { Body } } }
+
+local function packsBody(pack: Pack, info: Body): boolean
+	-- The remaining movers still use their original individual materials
+	-- and transparency during release and retirement.
+	return pack == "HouseSkins"
+		or info.stub == true
+		or info.brick == true
+		or info.glass == true
+		or (
+			pack == "HouseHybrid"
+			and info.roof == true
+			and (info.sheet == true or info.floor == true)
+		)
+end
 
 local function templates(
 	model: Model,
 	index: Index,
 	chunks: Chunks,
 	ruins: Ruins,
-	moving: boolean
+	pack: Pack
 ): Houses
+	local moving = pack ~= "Footings"
 	local parts: { [string]: MeshPart } = {}
 	local roots: { [string]: Bone } = {}
 	local count = 0
@@ -184,7 +214,7 @@ local function templates(
 	local houses: Houses = {}
 	for cover, batches in index.models do
 		assert(#batches > 0, "empty house rig")
-		local house: House = { parts = {}, sources = {}, moving = moving }
+		local house: House = { parts = {}, sources = {}, pack = pack }
 		local ruin = assert(ruins[cover], `wrong cover {cover}`)
 		local packed = {}
 		for _, batch in batches do
@@ -199,10 +229,7 @@ local function templates(
 					assert(table.find(ruin.ruin, source), `unrelated floor {source}`)
 				else
 					local info = ruin.bodies[body]
-					assert(
-						info and (moving or info.stub or info.brick or info.glass),
-						`moving body {body}`
-					)
+					assert(info and packsBody(pack, info), `moving body {body}`)
 					assert(table.find(info.chunks, source), `unrelated source {source}`)
 					packed[body] = true
 				end
@@ -211,8 +238,10 @@ local function templates(
 			table.insert(house.parts, part)
 		end
 		if moving then
-			for body in ruin.bodies do
-				assert(packed[body], `missing packed body {body}`)
+			for body, info in ruin.bodies do
+				if packsBody(pack, info) then
+					assert(packed[body], `missing packed body {body}`)
+				end
 			end
 			for _, source in ruin.ruin do
 				assert(house.sources[source], `missing packed floor {source}`)
@@ -235,7 +264,7 @@ local function templates(
 	return houses
 end
 
-local function load(name: string, mapId: string, sourceHash: string, moving: boolean): Houses?
+local function load(name: string, mapId: string, sourceHash: string, pack: Pack): Houses?
 	local upload = assert(ModelAssets[name], "missing house upload")
 	local model: Model?
 	local ok, result = pcall(function()
@@ -262,7 +291,7 @@ local function load(name: string, mapId: string, sourceHash: string, moving: boo
 		end
 		local loaded = InsertService:LoadAsset(upload.id)
 		model = loaded
-		return templates(loaded, index, bodies.chunks, require(ruins) :: Ruins, moving)
+		return templates(loaded, index, bodies.chunks, require(ruins) :: Ruins, pack)
 	end)
 	if model then
 		model:Destroy()
@@ -275,11 +304,12 @@ local function load(name: string, mapId: string, sourceHash: string, moving: boo
 end
 
 function HouseFootings.preparePacked(mapId: string, sourceHash: string)
-	if packedByMap[mapId] or not HouseFootings.hasPacked(mapId) then
+	local pack = experimentalPack()
+	if not pack or packedByMap[mapId] then
 		return
 	end
 	packedByMap[mapId] = {}
-	local prefix = "HouseSkins_" .. mapId .. "_"
+	local prefix = pack .. "_" .. mapId .. "_"
 	local names = {}
 	for name in ModelAssets do
 		if forMap(name, prefix) then
@@ -292,7 +322,7 @@ function HouseFootings.preparePacked(mapId: string, sourceHash: string)
 	for _, name in names do
 		task.spawn(function()
 			local started = os.clock()
-			local imported = load(name, mapId, sourceHash, true)
+			local imported = load(name, mapId, sourceHash, pack)
 			if imported then
 				local count = 0
 				for coverId, house in imported do
@@ -362,7 +392,7 @@ function HouseFootings.prepare(mapId: string, sourceHash: string?)
 	end
 	local waiting: { thread } = {}
 	cache[mapId] = { waiting = waiting }
-	cache[mapId] = { houses = load(name, mapId, sourceHash, false) }
+	cache[mapId] = { houses = load(name, mapId, sourceHash, "Footings") }
 	for _, thread in waiting do
 		task.spawn(thread)
 	end
@@ -380,9 +410,14 @@ function HouseFootings.clone(
 	if not house then
 		return nil
 	end
-	local motion: { [number]: { [number]: Bone } }? = if house.moving then {} else nil
-	local rig: Rig =
-		{ parts = {}, bones = {}, sources = table.clone(house.sources), motion = motion }
+	local motion: { [number]: { [number]: Bone } }? = if house.pack ~= "Footings" then {} else nil
+	local rig: Rig = {
+		parts = {},
+		bones = {},
+		sources = table.clone(house.sources),
+		motion = motion,
+		hybrid = house.pack == "HouseHybrid",
+	}
 	for _, template in house.parts do
 		local part = template:Clone()
 		part.CFrame = frame * template.CFrame

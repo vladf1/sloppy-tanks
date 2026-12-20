@@ -189,6 +189,55 @@
       "bytes": 12880752,
       "version": "1",
       "module": "8579fd6b2a410af4"
+    },
+    "HouseHybrid_Neighborhood_01": {
+      "assetId": "128888346657698",
+      "hash": "e3efec1905bbe61805948146a3d901f46c5a244ff071f44555a2760d24771cec",
+      "bytes": 15433252,
+      "version": "1",
+      "module": "a9dfa20c004ea850"
+    },
+    "HouseHybrid_Neighborhood_02": {
+      "assetId": "118327552193453",
+      "hash": "1c8eee2f27db62ed094e702f6c4db38f7274a84959604d0d6ea7bf78df4c4cb8",
+      "bytes": 14642688,
+      "version": "1",
+      "module": "7f1df8bf4a630bf5"
+    },
+    "HouseHybrid_Neighborhood_03": {
+      "assetId": "75934649840238",
+      "hash": "686943a831035f126ac816f228c5a00d8c9885fdf551e70d09a444ff919d9e14",
+      "bytes": 5965860,
+      "version": "1",
+      "module": "0a513c39e21f1e23"
+    },
+    "HouseHybrid_StressTest_01": {
+      "assetId": "100238490832107",
+      "hash": "64289e82f797b3ce2ab47d27e2f8e780ed278b2e9b24582943965986eff0422b",
+      "bytes": 9731456,
+      "version": "1",
+      "module": "96749edc3ae4dbb7"
+    },
+    "HouseHybrid_Superstress_01": {
+      "assetId": "79960487176511",
+      "hash": "840dd4597542b3d9104d13c560352544ea63d438e9743fcb7e61d5eabac5e7e6",
+      "bytes": 2267468,
+      "version": "1",
+      "module": "7fc39e1f76b457b9"
+    },
+    "HouseHybrid_Village_01": {
+      "assetId": "128379168691451",
+      "hash": "9a0bb3b1f398cf93a1e32fa7266991dec5a6c1e36bb46c75dd32d9d83cd1878a",
+      "bytes": 15066012,
+      "version": "1",
+      "module": "041cb5cda41d6c34"
+    },
+    "HouseHybrid_Village_02": {
+      "assetId": "111184712155300",
+      "hash": "09c071e84ae3d6ccae1bdb07b0a4467f5443ab03635caa4e9f242a5d7debb92d",
+      "bytes": 2619584,
+      "version": "1",
+      "module": "03e31339f3ef4f9f"
     }
   }
 }

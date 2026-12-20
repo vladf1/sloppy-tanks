@@ -356,7 +356,7 @@ pub fn fixed_covers(map: &ArenaMap) -> Baked {
 
 /// Each map's cover, one world-space model per cover in layout order (the order
 /// LevelData lists them); a fixed cover's model is empty, its scenery drawing it.
-pub fn covers(output: &encode::Output) {
+pub fn covers(output: &encode::Output, hybrid: bool) {
     let mut baker = baker();
     for (id, map) in maps() {
         let mut group = encode::Group::new(&format!(
@@ -413,7 +413,7 @@ pub fn covers(output: &encode::Output) {
         group.models = out;
         group.write(output, &format!("Cover_{id}"));
         if !houses.is_empty() {
-            crate::footings::write(output, id, &houses, &bodies);
+            crate::footings::write(output, id, &houses, &bodies, hybrid);
             bodies.models = "{}".into();
             bodies.write(output, &format!("Bodies_{id}"));
         }

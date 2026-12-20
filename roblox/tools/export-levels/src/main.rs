@@ -222,6 +222,7 @@ fn main() {
     // `--meshes <dir> <bytes dir> [image uploads]` writes the original's meshes: their
     // index modules under `dir`, and their bytes as binary models under `bytes dir`,
     // leaving out the images `image uploads` (roblox/assets/images.json) has uploaded.
+    // Append --house-hybrid to also write experimental HouseHybrid shards.
     if let Some(at) = args.iter().position(|arg| arg == "--meshes") {
         let output = encode::Output {
             modules: std::path::PathBuf::from(&args[at + 1]),
@@ -229,11 +230,16 @@ fn main() {
         };
         meshes::tanks(&output);
         meshes::projectiles(&output);
-        meshes::covers(&output);
+        let options = &args[at + 3..];
+        let hybrid = options.iter().any(|arg| arg == "--house-hybrid");
+        meshes::covers(&output, hybrid);
         meshes::scenery(&output);
         meshes::pickups(&output);
         meshes::timber(&output);
-        let uploads = args.get(at + 3).map(std::path::Path::new);
+        let uploads = options
+            .iter()
+            .find(|arg| *arg != "--house-hybrid")
+            .map(std::path::Path::new);
         let mut images = bake::images();
         images.push(prints::track_print());
         images.push(puffs::puff());

@@ -108,6 +108,7 @@ type Standing = {
 	pieces: { [number]: { BasePart } }?,
 	bones: { [number]: { Bone } }?,
 	motion: { [number]: { [number]: Bone } }?,
+	hybrid: boolean,
 	gone: { [number]: boolean },
 	waiting: { { at: Vector3, lost: number, level: () -> () } },
 	building: boolean,
@@ -775,6 +776,35 @@ local function handoff(state: Standing): Model?
 	return original
 end
 
+-- Resolve the usual draw assets after this hit has removed its broken
+-- pieces. A mesh can already have moved into Debris by then.
+local function hybridAssets(state: Standing): string
+	local seen: { [string]: boolean } = {}
+	for _, parts in state.pieces or {} do
+		for _, part in parts do
+			if
+				part.Parent
+				and part:IsA("MeshPart")
+				and part.Transparency < 1
+				and not part:GetAttribute("PackedHouseSkin")
+			then
+				local mesh, texture = part.MeshContent.Uri, part.TextureContent.Uri
+				if mesh then
+					seen[mesh] = true
+				end
+				if texture then
+					seen[texture] = true
+				end
+			end
+		end
+	end
+	local uris = {}
+	for uri in seen do
+		table.insert(uris, uri)
+	end
+	return table.concat(uris, " ")
+end
+
 -- Expose the damaged bodies when damage lands. Packed skins can require
 -- another renderer fetch at that instant, so let their clients retire the art.
 local function reveal(state: Standing)
@@ -809,7 +839,16 @@ local function reveal(state: Standing)
 	end
 	if original then
 		original:SetAttribute("DrawCount", draws)
-		original:AddTag(Config.PackedHouseHandoffTag)
+		if state.hybrid then
+			task.defer(function()
+				if original.Parent then
+					original:SetAttribute("RawAssets", hybridAssets(state))
+					original:AddTag(Config.PackedHouseHandoffTag)
+				end
+			end)
+		else
+			original:AddTag(Config.PackedHouseHandoffTag)
+		end
 	end
 end
 
@@ -860,6 +899,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		pieces = nil,
 		bones = nil,
 		motion = nil,
+		hybrid = false,
 		gone = {},
 		waiting = {},
 		building = true,
@@ -944,6 +984,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 	if rig then
 		current.bones = rig.bones
 		current.motion = rig.motion
+		current.hybrid = rig.hybrid
 		for i = #data.ruin, 1, -1 do
 			if rig.sources[data.ruin[i]] then
 				table.remove(pieces[0], i):Destroy()

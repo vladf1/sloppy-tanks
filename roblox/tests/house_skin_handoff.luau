@@ -6,7 +6,8 @@ local r = require("@lune/roblox")
 return function(test, root)
 	test("a packed reveal waits for every surviving batched mesh to settle", function()
 		local time = 0
-		local uriStatus = { mesh = "Success", solar = "Success", roof = "Success" }
+		local uriStatus =
+			{ mesh = "Success", solar = "Success", roof = "Success", rawWall = "Loading" }
 		local driver
 		local eye = r.Vector3.new(0, 20, 30)
 		local function skin(name, texture)
@@ -33,7 +34,7 @@ return function(test, root)
 				return class == "Model"
 			end,
 			GetAttribute = function(_, key)
-				return if key == "SkinCount" then 2 else 1
+				return ({ SkinCount = 2, DrawCount = 1, RawAssets = "rawWall" })[key]
 			end,
 			GetChildren = function()
 				return children
@@ -153,6 +154,10 @@ return function(test, root)
 		draw(0.09)
 		assert(original.Parent, "first success is not a settled draw")
 		draw(0.04)
+		assert(original.Parent, "removing the backing before the original wall fetch")
+		uriStatus.rawWall = "Success"
+		draw(0.01)
+		draw(0.11)
 		assert(not original.Parent, "the backed draw has completed")
 	end)
 end

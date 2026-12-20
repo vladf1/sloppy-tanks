@@ -19,6 +19,7 @@ const target = join(roblox, "..", "target");
 const exporter = join(target, "release", "sloppy-roblox-export");
 const check = process.argv.includes("--check");
 const checkAssets = check && process.argv.includes("--assets");
+const houseHybrid = process.argv.includes("--house-hybrid");
 
 const build = Bun.spawnSync(["cargo", "build", "--release", "--quiet"], {
   cwd: crate,
@@ -103,6 +104,7 @@ const run = Bun.spawnSync(
     meshes,
     bytes,
     join(roblox, "assets", "images.json"),
+    ...(houseHybrid ? ["--house-hybrid"] : []),
   ],
   { stdout: "inherit", stderr: "inherit" },
 );

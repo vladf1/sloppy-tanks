@@ -48,12 +48,19 @@ pub fn is_house(def: &CoverDef) -> bool {
     def.kind == CoverKind::House
 }
 
+/// A shared MeshPart can't tint or fade just one of its joints.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HouseDraw {
+    Fixed,
+    BreakUp,
+    Individual,
+}
+
 /// One appearance of a body mesh in a house. Body zero is the permanent base.
 pub struct HouseChunk {
     pub body: usize,
     pub source: usize,
-    /// HouseCollapse.release shatters these in place instead of dropping them.
-    pub fixed: bool,
+    pub draw: HouseDraw,
 }
 
 /// What a split house adds to the port's data.
@@ -147,8 +154,50 @@ struct Body {
     /// Holds a roof sheet: of a slope, which the port lets fall whole (where `roof` also
     /// marks bodies of gable or attic floor alone).
     sheet: bool,
+    floor: bool,
     /// The coarse landing's body it lands whole with when the debris budget is short.
     coarse: usize,
+}
+
+impl Body {
+    // HouseCollapse.release shatters fixed sections in place. Only untinted
+    // sheets and floors break up instead of fading when FallenPieces clears them.
+    fn draw(&self) -> HouseDraw {
+        if self.stub || self.brick || self.glass {
+            HouseDraw::Fixed
+        } else if self.roof && (self.sheet || self.floor) {
+            HouseDraw::BreakUp
+        } else {
+            HouseDraw::Individual
+        }
+    }
+}
+
+#[test]
+fn hybrid_keeps_dusted_walls_and_fading_gables_individual() {
+    let mut body = Body {
+        parts: PartSet::EMPTY,
+        chunks: vec![],
+        first: 0,
+        upright: true,
+        brick: false,
+        glass: false,
+        stub: false,
+        roof: false,
+        sheet: false,
+        floor: false,
+        coarse: 1,
+    };
+    assert_eq!(body.draw(), HouseDraw::Individual);
+    body.roof = true;
+    assert_eq!(body.draw(), HouseDraw::Individual);
+    body.sheet = true;
+    assert_eq!(body.draw(), HouseDraw::BreakUp);
+    body.sheet = false;
+    body.floor = true;
+    assert_eq!(body.draw(), HouseDraw::BreakUp);
+    body.brick = true;
+    assert_eq!(body.draw(), HouseDraw::Fixed);
 }
 
 /// A landing groups many structural parts into one drawable. Keep the standing
@@ -305,6 +354,7 @@ pub fn split_house(
             parts: *parts,
             roof,
             sheet,
+            floor: parts.iter().all(|unit| kind(unit) == Some(PartKind::Floor)),
             chunks,
             first,
             upright: parts.iter().all(|unit| layout.part(unit).upright),
@@ -335,9 +385,6 @@ pub fn split_house(
     let entries = bodies
         .iter()
         .map(|body| {
-            let floor = body.parts.iter().all(|unit| {
-                matches!(&layout.part(unit).role, Role::House(role) if role.kind == PartKind::Floor)
-            });
             let mut entry = format!("{{ first = {}, coarse = {}", body.first, body.coarse);
             for (flag, name) in [
                 (body.upright, "upright"),
@@ -346,7 +393,7 @@ pub fn split_house(
                 (body.stub, "stub"),
                 (body.roof, "roof"),
                 (body.sheet, "sheet"),
-                (floor, "floor"),
+                (body.floor, "floor"),
             ] {
                 if flag {
                     write!(entry, ", {name} = true").unwrap();
@@ -394,13 +441,13 @@ pub fn split_house(
                 body.chunks.iter().map(move |&source| HouseChunk {
                     body: index + 1,
                     source,
-                    fixed: body.stub || body.brick || body.glass,
+                    draw: body.draw(),
                 })
             })
             .chain(ruin.iter().map(|&source| HouseChunk {
                 body: 0,
                 source,
-                fixed: true,
+                draw: HouseDraw::Fixed,
             }))
             .collect(),
         frame: Some(frame(&layout)),

@@ -434,6 +434,65 @@ hidden-destruction-only files accumulated over 7.01 s in the 9.315 s run and
 difference. These are file timestamps from fresh Studio caches and can
 establish arrival order. They do not measure HTTP request duration.
 
+### Keep independently tinted and fading debris on its original mesh
+
+The optional hybrid exporter packs floors, sills, immediately shattered
+pieces, and untinted roof sheets or floors that break up on landing. Each
+other moving piece keeps its original mesh, dust tint, and retirement fade.
+The original colliders still handle hits and motion. All 61 houses retain
+their original pieces.
+
+| Level | Packed meshes | Packed placements | Original placements retained separately | Upload size |
+| --- | ---: | ---: | ---: | ---: |
+| Village | 65 | 967 | 722 | 17.69 MB |
+| Neighborhood | 125 | 1,085 | 936 | 36.04 MB |
+| Stress Test | 36 | 518 | 368 | 9.73 MB |
+| Superstress | 10 | 114 | 96 | 2.27 MB |
+| **Total** | **236** | **2,684** | **2,122** | **65.73 MB** |
+
+The original exports and full packs are unchanged. The verifier checks
+the hybrid partition against the original bodies and proves byte-identical
+vertex attributes and exact triangle order within each packed piece.
+These sizes describe GLB uploads.
+
+```sh
+bun roblox/tools/export-levels.ts --house-hybrid
+python3 roblox/tools/experiments/verify-house-packing.py --hybrid
+BENCH_HYBRID=1 bun roblox/tools/house-packed-ab.ts --check
+```
+
+#### Unpaced hybrid
+
+These uncaptured pairs used the same Studio build. A used the current classic
+art. B enabled the hybrid pack and camera-aligned backing. Each arm started
+with an empty asset cache. Harbor and Quarry have no houses or hybrid changes.
+
+| Level and order | Control | Hybrid | Difference | Observed |
+| --- | ---: | ---: | ---: | --- |
+| Neighborhood A → B, house 66 | 3.480 s | 7.099 s | +3.619 s | Both strikes and joint collapse passed. 2,017 → 1,061 prepared mesh references. |
+| Village B → A | 7.021 s | 4.571 s | −2.450 s | Both hits passed. The longest backing was about 0.92 s. |
+| Neighborhood B → A, house 84 | 5.904 s | 10.566 s | +4.662 s | Both damage swaps were backed. The field handoff still reported a renderer fetch. |
+| Stress Test A → B | 2.533 s | 4.485 s | +1.952 s | Colliders were still being cooked on the server. Both arms started before the first damage could be shown. |
+| Superstress B → A | 2.050 s | 3.050 s | +1.000 s | Both strikes and joint collapse passed. |
+
+In the first Neighborhood pair, the collapse p95 was 18.48 ms over 182
+frames in the control and 18.47 ms over 177 frames in the hybrid. The
+sampled mean GPU time was 3.67 vs. 5.50 ms, draw calls 173 vs. 145, and
+mesh memory at the end 40.31 vs. 43.05 MB. The maximum frame was 20.70 vs.
+74.56 ms. These single-pair differences need replication and show why
+the smaller number of mesh references does not establish device performance.
+
+#### Classic asset pacing
+
+Applying Village's spawn-first schedule to Neighborhood reduced one control
+from 13.300 to 10.831 s and kept both scripted strikes ready. A subsequent
+lane-balanced, slower release reached play in 9.847 s vs. a 3.949 s control.
+The reverse order at different targets reached play in 3.683 s vs. a 5.649 s
+control, with only six houses' damage art prepared. When the later shot
+collapsed house 66, 41 visible meshes were pending. Video showed its roof
+absent for over a second. The classic staging variant failed the damage
+gate and remains a local experiment.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record
