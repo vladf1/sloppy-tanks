@@ -159,12 +159,18 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   );
   await shot("round");
 
-  // The ammo key over the fire stick: with crates' rounds aboard a tap loads the next
-  // one, while a thumb drives.
+  // Even with Standard alone the key explains how to get more rounds, without firing.
   assert.ok(layout.ammo, `${name}: a phone's ammo key`);
-  await page.evaluate(() => window.sloppyShell.debug("giveAmmo", 3));
   const loaded = async () =>
     (await nextFrame(page, ["hud"])).extras.hud.human.ammo.find((slot) => slot.selected).weapon;
+  const shotsBefore = shots(await debug(page));
+  await tapWidget(page, touch, "Next ammo");
+  assert.equal(await loaded(), "standard", `${name}: the hint leaves Standard loaded`);
+  assert.equal(shots(await debug(page)), shotsBefore, `${name}: the ammo tap stays off the field`);
+  await shot("ammo-hint");
+
+  // With crates' rounds aboard a tap loads the next one, while a thumb drives.
+  await page.evaluate(() => window.sloppyShell.debug("giveAmmo", 3));
   const first = await loaded();
   const drive = middle(layout.stick);
   await touch.start(5, ...drive);

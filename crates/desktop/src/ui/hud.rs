@@ -12,7 +12,10 @@ use egui::{
 use super::icons::Art;
 use super::paint::{self, ShortText, fade, hex, hexa, mix};
 use super::theme::{self, GOLD, GOLD_HOT, bold_font, display_font};
-use super::{Action, DAMAGE_RING_SECONDS, HIT_FLASH_SECONDS, ToastTone, UiState, View};
+use super::{
+    Action, DAMAGE_RING_SECONDS, HIT_FLASH_SECONDS, PICKUP_TOAST_SECONDS, Toast, ToastTone,
+    UiState, View,
+};
 use sloppy_core::sim::{GameMode, MatchPhase, Team, Weapon};
 use sloppy_web::catalog::{AMMO_OPTIONS, AmmoOption};
 use sloppy_web::feedback::CRITICAL_HULL;
@@ -345,8 +348,11 @@ fn phone_hud(
     }
     if let Some(touch) = state.touch.filter(|_| playing) {
         super::touch::controls(context, art, state, &touch, &painter);
-        if touch.acting && state.settings_draft.is_none() {
-            phone_ammo_key(context, art, human, actions);
+        if touch.acting
+            && state.settings_draft.is_none()
+            && let Some(center) = crate::touch::TouchLayout::of(context).ammo
+        {
+            phone_ammo_key(context, art, center, human, &mut state.toast, actions);
         }
     }
     let rise = context.animate_bool_with_time(Id::unique("respawn rise"), !human.alive, 0.32);
@@ -662,12 +668,16 @@ fn phone_keys(
 
 /// The phone's ammo key over its fire stick: the loaded round's icon in its colour and
 /// how many remain, and a tap loads the next stocked round (as E does). With nothing
-/// but Standard shells it stays in place, dim, so the field never shifts when a crate
-/// fills it; a tank with a fixed gun (the TOW carrier) carries no rounds and has none.
-fn phone_ammo_key(context: &egui::Context, art: &Art, human: &HudHuman, actions: &mut Vec<Action>) {
-    let Some(center) = crate::touch::TouchLayout::of(context).ammo else {
-        return;
-    };
+/// but Standard shells it stays dim and a tap explains how to get other rounds.
+/// A tank with a fixed gun (the TOW carrier) carries no rounds and has no key.
+fn phone_ammo_key(
+    context: &egui::Context,
+    art: &Art,
+    center: Pos2,
+    human: &HudHuman,
+    toast: &mut Option<Toast>,
+    actions: &mut Vec<Action>,
+) {
     let Some((option, slot)) = AMMO_OPTIONS
         .iter()
         .zip(&human.ammo)
@@ -683,9 +693,19 @@ fn phone_ammo_key(context: &egui::Context, art: &Art, human: &HudHuman, actions:
         .order(Order::Middle)
         .show(context, |ui| {
             let (_, response) = ui.allocate_exact_size(rect.size(), Sense::click());
-            paint::labelled(&response, choice, "Next ammo");
-            if choice && response.clicked() {
-                actions.push(Action::NextAmmo);
+            paint::labelled(&response, true, "Next ammo");
+            if response.clicked() {
+                if choice {
+                    actions.push(Action::NextAmmo);
+                } else {
+                    // Leave any live notice in place, including a hint already showing.
+                    toast.get_or_insert_with(|| Toast {
+                        text: "Collect an ammo crate".into(),
+                        tone: ToastTone::Pickup,
+                        age: 0.0,
+                        duration: PICKUP_TOAST_SECONDS,
+                    });
+                }
             }
             let painter = ui.painter();
             let color = hex(option.color());
@@ -3350,6 +3370,89 @@ mod tests {
             assert_ne!(glow, changed);
             assert_eq!(changed.texture_id, texture);
         }
+    }
+
+    #[test]
+    fn phone_ammo_tap_hints_only_without_a_choice() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let art = Art::new(&context);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(393.0, 852.0));
+        let center = crate::touch::TouchLayout::new(screen, screen, true)
+            .ammo
+            .unwrap();
+        let mut state = UiState::default();
+        let mut human = HudHuman {
+            alive: true,
+            ammo: sloppy_web::hud::hud_ammo(
+                sloppy_core::sim::VehicleKind::Scout,
+                &Default::default(),
+                Weapon::Standard,
+            ),
+            ..HudHuman::default()
+        };
+        let press = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let mut time = 0.0;
+        let mut tap = |human: &HudHuman, state: &mut UiState| {
+            let mut actions = Vec::new();
+            // An area's first pass only sizes it.
+            for events in [
+                Vec::new(),
+                Vec::new(),
+                vec![egui::Event::PointerMoved(center), press(true)],
+                vec![press(false)],
+            ] {
+                time += 1.0 / 60.0;
+                let mut output = context.run_pass(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |context| {
+                        phone_ammo_key(context, &art, center, human, &mut state.toast, &mut actions)
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            actions
+        };
+        assert!(tap(&human, &mut state).is_empty());
+        let hint = state
+            .toast
+            .as_ref()
+            .expect("Standard alone explains the empty key");
+        assert_eq!(hint.text, "Collect an ammo crate");
+        state.tick(0.5);
+        assert!(tap(&human, &mut state).is_empty());
+        assert_eq!(state.toast.as_ref().unwrap().age, 0.5, "no restart");
+        state.tick(1.1);
+        assert!(state.toast.is_none());
+        state.toast = Some(Toast {
+            text: "Promoted".into(),
+            tone: ToastTone::Promotion,
+            age: 0.0,
+            duration: sloppy_web::feedback::TOAST_SECONDS,
+        });
+        assert!(tap(&human, &mut state).is_empty());
+        assert_eq!(state.toast.take().unwrap().text, "Promoted");
+        human.ammo[1].available = true;
+        assert_eq!(tap(&human, &mut state), vec![Action::NextAmmo]);
+        assert!(state.toast.is_none());
+        // A fixed TOW has no selected slot and no key.
+        human.ammo = sloppy_web::hud::hud_ammo(
+            sloppy_core::sim::VehicleKind::Humvee,
+            &Default::default(),
+            Weapon::Tow,
+        );
+        assert!(tap(&human, &mut state).is_empty());
+        assert!(state.toast.is_none());
     }
 
     #[test]
