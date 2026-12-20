@@ -1182,6 +1182,25 @@ house on one Studio client. A prior timing pair used different arena
 startup paths and cannot establish startup savings. Both versions remain
 test-only.
 
+Extending the direct cook to houses 71 and 84 exposed a binding failure.
+All seven cooks succeeded, but some of their parts still used the uploaded
+URI on the client. The follow-up held each group's cooked meshes through
+binding and logged the applied source. Both cold Low Team pairs verified
+all seven opaque meshes, 58 bone bindings and both early damage paths.
+
+| Two-house direct cook | First control before → after | Collapse frame p95 before → after |
+| --- | ---: | ---: |
+| Cold Low A → B | 3.580 → 3.287 s | 17.51 → 17.48 ms |
+| Cold Low B → A | 4.033 → 3.432 s | 17.94 → 17.61 ms |
+
+Both arms built Village before switching to Neighborhood. The first
+control sample reported a visible fetch during gameplay, while both
+candidate runs passed. House 84 footage showed the tiled roof, solar
+panel and individual wall motion after impact. These captures do not
+align the random collapse poses. The full candidate package adds 353,199
+bytes to the Team control. It stays test-only while single-client
+captures are extended to fixed poses and late joins.
+
 #### Gate the first reserved Neighborhood Solo arrival
 
 The scoped prototype combines the five embedded atlases with the passive
@@ -1290,6 +1309,20 @@ against its packaged code without opening Studio. The trace records
 replicated damage counts and samples pending IDs from the existing asset
 scan. It measures the Roblox Studio destination join and excludes
 matchmaking and teleport.
+
+The same revision 109 package in both arms produced 4.050 and 4.399
+seconds in one fresh-cache Auto pair, 3.950 and 4.250 seconds in a second,
+and 4.866 and 6.032 seconds in a Low pair. All six runs passed both
+damage checks. The 0.300–1.166 second spread gives a direct measure
+of Studio variability even with identical place bytes.
+
+Checking source-grid geometry for additional shared Neighborhood body
+templates found 34 translated matches and two more with a 180° rotation
+out of 2,017 meshes. This comparison preserved materials, corner
+attributes, winding and repeated faces. The matches represent about 1.8%
+of mesh references, and none remained bit-identical after recentering
+the exported GLB positions. These figures are an inventory, with no
+runtime change.
 
 ## Measurement and acceptance checklist
 
