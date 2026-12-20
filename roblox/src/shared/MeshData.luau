@@ -98,6 +98,7 @@ type ImageEntry = {
 	name: string,
 	chunk: number?,
 	preferEmbedded: boolean?,
+	preferReservedNeighborhood: boolean?,
 	width: number,
 	height: number,
 	channels: number,
@@ -335,6 +336,12 @@ local totals = { meshes = 0, vertices = 0, triangles = 0 }
 
 -- The images' group, once its module exists (the exporter always writes it).
 local imageGroup: Group? = nil
+local reservedNeighborhoodAtlases = false
+
+function MeshData.useReservedNeighborhoodAtlases()
+	reservedNeighborhoodAtlases = true
+end
+
 local images: { [number]: { content: Content?, waiting: { thread }? } } = {}
 
 -- The server-only folder of generated mesh index modules (ServerStorage.MeshIndexes,
@@ -362,7 +369,9 @@ function MeshData.image(id: number): Content?
 	local group = imagesGroup()
 	local entry: ImageEntry = group.models[id]
 	local uploaded = ImageAssets[entry.name]
-	if uploaded and uploaded.hash == entry.hash and not (entry.preferEmbedded and entry.chunk) then
+	local preferEmbedded = entry.preferEmbedded
+		or (entry.preferReservedNeighborhood and reservedNeighborhoodAtlases)
+	if uploaded and uploaded.hash == entry.hash and not (preferEmbedded and entry.chunk) then
 		return Content.fromUri(`rbxassetid://{uploaded.id}`)
 	end
 	local found = images[id]

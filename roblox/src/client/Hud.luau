@@ -355,7 +355,7 @@ local function finishSoloLaunch(match: Instance)
 end
 
 -- A round number keeps the previous arena from satisfying a replay's wait.
-local function deployment(status, result, plan)
+local function deployment(status, result, plan, damageParts)
 	if status ~= "preparing" and status ~= "started" and status ~= "error" then
 		return
 	end
@@ -384,10 +384,20 @@ local function deployment(status, result, plan)
 				and arena:GetAttribute("SoloRound") == result
 				and arena:GetAttribute("Dressed")
 			then
+				local function cancelled()
+					return waiting ~= view
+						or not arena.Parent
+						or view.abandoning()
+						or arena:GetAttribute("SoloRound") ~= result
+				end
 				if
-					not OpeningAssets.waitForField(view, function()
-						return waiting ~= view or not arena.Parent
-					end, arena)
+					not OpeningAssets.waitForSoloField(
+						view,
+						cancelled,
+						arena,
+						plan.vehicle,
+						damageParts
+					)
 				then
 					return
 				end

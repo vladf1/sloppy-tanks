@@ -32,6 +32,7 @@ return function(test, root)
 			end,
 		}
 		local shared = {
+			Config = { OpeningSeconds = 60 },
 			GameData = { feedback = {} },
 			Net = {
 				remote = function()
@@ -63,11 +64,11 @@ return function(test, root)
 			HudCoach = { startSolo = noop },
 			HudTransfer = {
 				show = function()
-					return { say = noop, advance = noop, close = noop }
+					return { say = noop, advance = noop, close = noop, abandoning = noop }
 				end,
 			},
 			OpeningAssets = {
-				waitForField = function(_, cancelled)
+				waitForSoloField = function(_, cancelled)
 					coroutine.yield()
 					return not cancelled()
 				end,

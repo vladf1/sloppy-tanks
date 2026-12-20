@@ -786,4 +786,258 @@ function OpeningAssets.waitForField(view, cancelled: () -> boolean, arena: Insta
 	return run == launch and not cancelled()
 end
 
+local DAMAGE_CHECK_BUDGET = 0.0025
+local DAMAGE_CHECK_INTERVAL = 128
+local DAMAGE_RETRY_BATCH = 24
+local DAMAGE_LOAD_FAILED = "Battlefield assets could not finish loading.\nRejoin a public server."
+
+local function collectDamageParts(arena: Instance, parts: { MeshPart })
+	table.clear(parts)
+	local covers = arena:FindFirstChild("Cover")
+	if covers then
+		for _, cover in covers:GetChildren() do
+			local bodies = cover:FindFirstChild("Bodies")
+			if bodies then
+				for _, part in bodies:GetChildren() do
+					if part:IsA("MeshPart") then
+						table.insert(parts, part)
+					end
+				end
+			end
+		end
+	end
+end
+
+local function registerAssets(part: MeshPart, assets: { [string]: MeshPart })
+	local mesh, texture = part.MeshContent.Uri, part.TextureContent.Uri
+	if mesh then
+		assets[mesh] = part
+	end
+	if texture then
+		assets[texture] = part
+	end
+end
+
+local function soloFieldAssets(arena: Instance, vehicle: string): { [string]: MeshPart }
+	local assets = {}
+	local function collect(parent: Instance?)
+		if not parent then
+			return
+		end
+		for _, part in parent:GetDescendants() do
+			if part:IsA("MeshPart") and part.Transparency < 1 then
+				registerAssets(part, assets)
+			end
+		end
+	end
+	collect(arena)
+	collect(storage:FindFirstChild("SceneryClones"))
+	collect(storage:FindFirstChild("BotLiveries"))
+	local garage = storage:FindFirstChild("GarageTanks")
+	if garage then
+		collect(garage:FindFirstChild(vehicle .. "1"))
+		for _, family in Config.VehicleOrder do
+			collect(garage:FindFirstChild(family .. "2"))
+		end
+	end
+	return assets
+end
+
+function OpeningAssets.waitForSoloDamage(
+	view,
+	cancelled: () -> boolean,
+	arena: Instance,
+	expected: number,
+	deadline: number,
+	canRequest: () -> boolean,
+	fieldAssets: (() -> { [string]: MeshPart })?
+): boolean
+	if expected <= 0 then
+		view.fail(DAMAGE_LOAD_FAILED)
+		return false
+	end
+	local parts: { MeshPart } = table.create(expected)
+	collectDamageParts(arena, parts)
+	while #parts < expected and not cancelled() and os.clock() < deadline do
+		view.say("Preparing the battlefield", "WAITING FOR HOUSE MODELS", true)
+		task.wait(REPLICATION_RETRY)
+		collectDamageParts(arena, parts)
+	end
+	local function recover()
+		if not cancelled() then
+			view.fail(DAMAGE_LOAD_FAILED)
+		end
+		return false
+	end
+	if #parts ~= expected or cancelled() or os.clock() >= deadline then
+		return recover()
+	end
+	local assets: { [string]: MeshPart } = {}
+	for _, part in parts do
+		registerAssets(part, assets)
+	end
+	local pending = table.clone(assets)
+	local retried: { [MeshPart]: boolean } = {}
+	local retryActive = false
+	local lastRemaining = math.huge
+	local quiet: number? = nil
+	local fieldOnly: { [string]: boolean } = {}
+	while not cancelled() and os.clock() < deadline do
+		local batch, remaining, checked = {}, 0, 0
+		local requestMissing = canRequest() and not retryActive
+		if fieldAssets and canRequest() then
+			for uri, part in fieldAssets() do
+				if not assets[uri] then
+					fieldOnly[uri] = true
+					assets[uri], pending[uri] = part, part
+				end
+			end
+			fieldAssets = nil
+			quiet = nil
+			lastRemaining = math.huge
+		end
+		local slice = os.clock()
+		for uri, part in pending do
+			local status = ContentProvider:GetAssetFetchStatus(uri)
+			-- None is also returned for warm renderer resources on the field.
+			-- Hidden destruction art still needs a known successful fetch.
+			if
+				status == Enum.AssetFetchStatus.Success
+				or (fieldOnly[uri] and status == Enum.AssetFetchStatus.None)
+			then
+				pending[uri] = nil
+			else
+				remaining += 1
+				if
+					status ~= Enum.AssetFetchStatus.Loading
+					and requestMissing
+					and #batch < DAMAGE_RETRY_BATCH
+					and not retried[part]
+				then
+					retried[part] = true
+					table.insert(batch, part)
+				end
+			end
+			checked += 1
+			if
+				checked % DAMAGE_CHECK_INTERVAL == 0
+				and os.clock() - slice >= DAMAGE_CHECK_BUDGET
+			then
+				task.wait()
+				if cancelled() or os.clock() >= deadline then
+					return recover()
+				end
+				slice = os.clock()
+			end
+		end
+		if #batch > 0 then
+			retryActive = true
+			task.spawn(function()
+				pcall(function()
+					ContentProvider:PreloadAsync(batch)
+				end)
+				retryActive = false
+			end)
+		end
+		if remaining == 0 then
+			if not canRequest() then
+				while not canRequest() and not cancelled() and os.clock() < deadline do
+					task.wait(REPLICATION_RETRY)
+				end
+				quiet = nil
+			elseif quiet then
+				print("OpeningDamageReady", expected)
+				return not cancelled()
+			else
+				quiet = os.clock()
+			end
+			-- Recheck the whole set after the last success has had a frame
+			-- to enter the renderer again. Active requests are never restarted.
+			pending = table.clone(assets)
+		else
+			quiet = nil
+		end
+		if remaining < lastRemaining then
+			lastRemaining = remaining
+			local detail = if remaining == 0
+				then "CHECKING ART"
+				else `MODELS AND TEXTURES    /    {remaining} LEFT`
+			view.say("Preparing the battlefield", detail, true)
+		end
+		task.wait(REPLICATION_RETRY)
+	end
+	return recover()
+end
+
+-- Watch the hidden stock bodies while the normal field still warms. Their
+-- fallback requests can start after the visible field has finished.
+function OpeningAssets.waitForSoloField(
+	view,
+	cancelled: () -> boolean,
+	arena: Instance,
+	vehicle: string,
+	expectedDamage: number?
+): boolean
+	if expectedDamage == nil then
+		return OpeningAssets.waitForField(view, cancelled, arena)
+	end
+	-- A late ordinary field can already use a full extra texture window.
+	-- Keep the damage watch alive through that window and its quiet check.
+	local deadline = os.clock() + OPENING_LIMIT + TEXTURE_FETCH_LIMIT + 2 * REPLICATION_RETRY
+	local damageReady: boolean? = nil
+	local fieldReady = false
+	local ended = false
+	local damageMessage: { string }? = nil
+	local failure: string? = nil
+	task.spawn(function()
+		damageReady = OpeningAssets.waitForSoloDamage(
+			{
+				say = function(status: string, description: string)
+					damageMessage = { status, description }
+				end,
+				fail = function(message: string)
+					failure = message
+				end,
+			},
+			function()
+				return ended or cancelled()
+			end,
+			arena,
+			expectedDamage,
+			deadline,
+			function()
+				return fieldReady
+			end,
+			function()
+				return soloFieldAssets(arena, vehicle)
+			end
+		)
+	end)
+	if not OpeningAssets.waitForField(view, cancelled, arena) then
+		ended = true
+		return false
+	end
+	if not launch.complete then
+		ended = true
+		view.fail(DAMAGE_LOAD_FAILED)
+		return false
+	end
+	fieldReady = true
+	while damageReady == nil and not cancelled() and os.clock() < deadline do
+		if damageMessage then
+			view.say(damageMessage[1], damageMessage[2], true)
+			damageMessage = nil
+		end
+		task.wait()
+	end
+	ended = true
+	if cancelled() then
+		return false
+	end
+	if damageReady ~= true then
+		view.fail(failure or DAMAGE_LOAD_FAILED)
+	end
+	return damageReady == true
+end
+
 return OpeningAssets

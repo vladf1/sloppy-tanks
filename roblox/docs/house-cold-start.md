@@ -1132,6 +1132,71 @@ work on those copies went from 22.021 to 0.479 ms, and first control went
 from 5.067 to 3.900 s in the first cold Low pair. Both immediate strikes
 passed. The candidate still waited for all 2,017 external damage assets.
 
+A reversed matched Auto pair went from 4.564 to 4.782 s. The candidate
+created zero warmup copies, down from 931. Against revision 108 in a
+separate cold Low pair, the lighter guard and five atlases went from
+4.850 to 3.284 s, again without temporary copies. Both pairs passed their
+first-draw and immediate damage checks. Earlier server download alone
+with revision 108 changed 3.667 to 3.833 s in Low and 3.818 to 3.750 s
+in Auto. All four arms in those last two pairs used the current stock
+client path and passed.
+
+#### Verify a locally baked packed skin
+
+The Neighborhood house 85 skin `HouseSkins_Neighborhood_05.c8` round-tripped
+through EditableMesh and opaque content with all 2,255 vertices and all
+positive weights on its four weighted bones. A side-by-side Studio view
+showed both the original and baked skinned meshes moving the selected wall
+section. The editable import took 285–302 ms in two probes, and baking and
+creating the result took another 33–34 ms for this single skin. The source
+model fetch took 215–1,250 ms. This verifies deformation of one skin.
+Replication throughput, cold startup and collapse visibility still need
+separate comparisons. [Roblox EditableMesh reference](https://create.roblox.com/docs/reference/engine/classes/EditableMesh).
+
+The actual Team collapse comparison then baked the four house 71 skins
+that previously re-entered Loading. The original skins requested their
+URIs again when they moved from `Bodies` to `Ruins`, then returned to
+Success 99 ms later. The candidate skins kept opaque content through
+that same reparent, and the recorded collapse showed the original roof
+and wall motion. Cooking four skins sequentially changed cold first
+control from 3.633 to 4.918 s. This verifies the collapse in that run
+while leaving the candidate unsuitable for release on startup timing.
+
+Concurrent baking still changed 3.282 to 4.700 s in the reverse pair.
+The stable-parent alternative was faster at 3.331 versus 3.683 s, but
+the same four skins re-entered Loading with the house in frame. Local
+content fixes the tested transition, while the URI import cost still
+outweighs the join saving.
+
+#### Gate the first reserved Neighborhood Solo arrival
+
+The scoped prototype combines the five embedded atlases with the passive
+damage readiness check. The server derives the expected 2,021 pieces
+from the stock damage indices. The client verifies the matching Solo
+round, observes existing downloads while the normal field loads, and
+rechecks required visible and damage assets before acknowledging. An
+unresolved wait offers public rejoin without enabling the Solo round.
+
+| Overlapping readiness comparison | First control before → after | Result |
+| --- | ---: | --- |
+| Neighborhood Low A → B | 60.181 → 3.533 s | Control exhausted an ordinary content wait. Candidate passed. |
+| Neighborhood Auto B → A | 5.583 → 3.851 s | Both pass |
+| Neighborhood warm Auto A → B | 3.118 → 2.849 s | Both pass |
+
+The 60.181-second control stalled on `rbxassetid://129601896411030`, the
+intact exterior of house 82, after the provider queue reached zero.
+The same control took 9.04 s to load the server's body model. The
+candidate did not reproduce those stalls. This pair measures an outlier
+and does not attribute the full difference to the prototype.
+
+The scope test used the real Team map switch. It passed first-draw and
+damage checks without entering the Solo guard. A fault probe deliberately
+made the expected count one too high. It reached recovery, displayed
+REJOIN, and kept the reserved match loading with no owner hull. Earlier
+sequential guard pairs were mixed at 3.733 → 4.400 s in Low and
+5.950 → 5.350 s in Auto. A follow-up aligned the guard with the existing
+late renderer allowance and added a final current-field scan.
+
 ## Measurement and acceptance checklist
 
 - Alternate A/B and B/A. Start with five cold pairs per device and record

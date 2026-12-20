@@ -684,8 +684,8 @@ const UPLOADED_IMAGE_SIZE: usize = 1024;
 /// a chunk, and `models` lists its name, chunk, size, channels and hash. Each is also
 /// written as `build/images/<name>.png`, with `build/images/index.json` giving their
 /// hashes, for `roblox/tools/upload-images.ts` to upload. Most matching uploads
-/// use Roblox's CDN. Keep the armor atlas's exact pixels in the place because
-/// it is shared by every opening tank and can stall the first rendered frame.
+/// use Roblox's CDN. Keep the armor pixels for every opening tank, and keep the
+/// shared field atlases for the reserved Neighborhood opening.
 pub fn images(out: &Output, images: &[(String, Image)], uploads: Option<&Path>) {
     let uploaded = uploaded_images(uploads);
     let pngs = out.bytes.with_file_name("images");
@@ -709,12 +709,22 @@ pub fn images(out: &Output, images: &[(String, Image)], uploads: Option<&Path>) 
         let image_hash = hash(&keyed);
         write!(models, "\t\t{{ name = {name:?}, ").unwrap();
         let opening_armor = name == "textures_tanks_armor_wear";
-        if opening_armor || uploaded.get(name) != Some(&image_hash) {
+        let reserved_neighborhood = matches!(
+            name.as_str(),
+            "textures_trees_atlas"
+                | "textures_trees_atlas_opaque"
+                | "textures_houses_solar"
+                | "textures_pickups_atlas"
+        );
+        if opening_armor || reserved_neighborhood || uploaded.get(name) != Some(&image_hash) {
             let chunk = group.data(image.pixels.clone());
             write!(models, "chunk = {chunk}, ").unwrap();
         }
         if opening_armor {
             models.push_str("preferEmbedded = true, ");
+        }
+        if reserved_neighborhood {
+            models.push_str("preferReservedNeighborhood = true, ");
         }
         writeln!(
             models,

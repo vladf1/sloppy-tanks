@@ -141,6 +141,9 @@ CareerStore.init(function(player)
 	end
 end)
 local soloMap = Deployment.openingMap()
+if soloMap == "Neighborhood" then
+	MeshData.useReservedNeighborhoodAtlases()
+end
 if not attempt("match setup", function()
 	Match.init(soloMap)
 end) then
@@ -306,6 +309,12 @@ if not soloMap then
 end
 do
 	task.defer(MeshData.namedImage, "textures_tanks_armor_wear")
+	if soloMap == "Neighborhood" then
+		task.defer(MeshData.namedImage, "textures_trees_atlas")
+		task.defer(MeshData.namedImage, "textures_trees_atlas_opaque")
+		task.defer(MeshData.namedImage, "textures_pickups_atlas")
+		task.defer(MeshData.namedImage, "textures_houses_solar")
+	end
 	local jobs = {
 		-- Start the CDN requests before decoding the local meshes.
 		{

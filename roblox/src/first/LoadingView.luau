@@ -441,6 +441,9 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?, backToHang
 	end)
 	return {
 		say = say,
+		abandoning = function()
+			return retrying or returning
+		end,
 		showMenu = function(visible: boolean)
 			if not reason.Visible and gui.Enabled == visible then
 				gui.Enabled = not visible

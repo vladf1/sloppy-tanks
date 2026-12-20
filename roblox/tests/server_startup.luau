@@ -41,9 +41,14 @@ return function(test, shared, root)
 			},
 			MeshData = {
 				meshesFolder = noop,
+				useReservedNeighborhoodAtlases = function()
+					assert(soloMap == "Neighborhood" and not prepared.reservedAtlases)
+					prepared.reservedAtlases = true
+				end,
 				namedImage = function(name)
-					assert(name == "textures_tanks_armor_wear" and not prepared.armor)
-					prepared.armor = true
+					assert(name == "textures_tanks_armor_wear" or prepared.reservedAtlases)
+					assert(not prepared[name], "duplicate opening atlas " .. name)
+					prepared[name] = true
 				end,
 				part = function(_, id)
 					assert(prepared.Humvee, "requested a Hunter before it was ready")
@@ -169,9 +174,8 @@ return function(test, shared, root)
 				},
 			},
 		})()
-		assert(
-			attributes.WorldReady and attributes.MenuReady and prepared.Balanced and prepared.armor
-		)
+		assert(attributes.WorldReady and attributes.MenuReady and prepared.Balanced)
+		assert(prepared.textures_tanks_armor_wear)
 		assert(attributes.BuildTotal == attributes.BuildFinished)
 		return prepared, previews, callbacks, tank, { Parent = services.Players }, effects, polls
 	end
@@ -184,6 +188,21 @@ return function(test, shared, root)
 		assert(checks(nil, 3) == 4, "publish as soon as a player arrives")
 		assert(checks(nil, math.huge) == 8, "a server without a player must still finish")
 		assert(checks("Village", math.huge) == 0, "reserved Solo has no hangar")
+	end)
+
+	test("reserved Neighborhood warms its embedded field atlases", function()
+		local prepared = boot("Neighborhood")
+		assert(prepared.reservedAtlases)
+		for _, name in
+			{
+				"textures_trees_atlas",
+				"textures_trees_atlas_opaque",
+				"textures_pickups_atlas",
+				"textures_houses_solar",
+			}
+		do
+			assert(prepared[name], "missing opening atlas " .. name)
+		end
 	end)
 
 	test("only a successful mine drop confirms placement to its driver", function()

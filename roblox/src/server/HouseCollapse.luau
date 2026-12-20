@@ -262,6 +262,23 @@ local function houseData(mapId: string, coverId: number): HouseData?
 	return if data and data.bodies and not data.tower then data else nil
 end
 
+function HouseCollapse.damagePartCount(mapId: string): number
+	local found = module("Ruins", mapId)
+	if not found then
+		return 0
+	end
+	local count = 0
+	for _, house in require(found) :: { [number]: HouseData } do
+		if house.bodies and not house.tower then
+			count += #house.ruin
+			for _, body in house.bodies do
+				count += #body.chunks
+			end
+		end
+	end
+	return count
+end
+
 local function bodiesGroup(mapId: string): MeshData.Group?
 	local found = module("Bodies", mapId)
 	return if found then require(found) :: any else nil
