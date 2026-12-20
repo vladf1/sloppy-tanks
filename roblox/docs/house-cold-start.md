@@ -1213,8 +1213,9 @@ In a follow-up with separate display positions, both the copied mesh
 and the cooked source rendered when the cooked source stayed alive.
 When the test destroyed the cooked source before replication, the copy
 showed zero foreground pixels at rest and in motion despite passing
-bind readback. This made pixel visibility a required gate alongside
-mesh and bone metadata.
+bind readback. The same result reproduced with the comparison order
+reversed. This made pixel visibility a required gate alongside mesh
+and bone metadata.
 
 With the correction, two cold Low Team pairs moved from 4.665 to 3.399
 seconds and from 3.098 to 3.299 seconds. Both candidates passed their
@@ -1380,6 +1381,27 @@ and wall pieces through collapse.
 This covers the two controlled hits and their collapse. The other
 35 houses still use uploaded skins, and late-client delivery of the
 local skins needs separate verification. The package remains test-only.
+
+The next variant cached each cooked mesh as the template itself. It
+retained the original skeleton and avoided the copy whose cooked
+source could be destroyed before replication. Both arms verified the
+16 moving collider IDs and sizes from the two houses. The candidate
+used five local mesh templates, with no duplicate visual carriers in
+the verified damage inventory. Both selected houses drew their
+roof and wall pieces through collapse.
+
+| Full hybrid using the actual cooked templates | First control before → after | Collapse frame p95 before → after |
+| --- | ---: | ---: |
+| Cold Low A → B | 5.350 → 4.018 s | 18.56 → 18.90 ms |
+| Cold Auto B → A | 6.333 → 3.399 s | 18.37 → 18.44 ms |
+| Cold Low B → A, 24 s settling | 7.699 → 3.283 s | 17.59 → 17.94 ms |
+
+All three pairs passed the scripted first-draw and damage checks. The
+camera schedule was the same within each pair. The longer capture
+included one 69.56 ms collapse frame in A and one 67.26 ms frame in B.
+During retirement, frame p95 was 17.94 and 17.87 ms respectively.
+Settled graphics mesh memory was 39.56 and 39.21 MiB. These whole-join
+times include the full hybrid path. This variant remains test-only.
 
 ## Measurement and acceptance checklist
 
