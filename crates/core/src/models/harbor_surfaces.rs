@@ -178,6 +178,13 @@ pub fn apron_material(mode: ApronMode, color: u32) -> Arc<Material> {
                 extra_textures,
                 ..Material::standard(color, 0.0, APRON_ROUGHNESS)
             },
+            ApronMode::Barrier => Material {
+                vertex_colors: true,
+                shadow_side: Some(Side::Front),
+                effect,
+                extra_textures,
+                ..Material::standard(color, 0.0, APRON_ROUGHNESS)
+            },
             ApronMode::Shore => Material {
                 vertex_colors: true,
                 fog: false,

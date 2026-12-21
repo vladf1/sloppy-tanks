@@ -1,50 +1,46 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createCanvas } from "@napi-rs/canvas";
 import { Random } from "./asset-data";
 import { fbm, lattice, mix, smooth } from "./texture-noise";
 
-// Offline only: writes Harbor Havoc's container paint wear, a tile the engine
-// multiplies by each container's color (`harbor_models.rs`). One tile is
-// `CONTAINER_WEAR_TILE` (3 m) of wall across the full container height; on the
-// cover containers the corrugation itself is modelled, so their tile carries only
-// weathering, while the stowed boxes' ribbed variant also bakes in the pressed
-// ribs and the rails. The weathering: sun-faded
-// paint, touched-up patches, dents catching the light, rust blooming along the
-// roof and floor rails and running down from chips, grime climbing from the floor,
-// and bare-metal scuffs.
-// Tiles horizontally; rows run from the roof (top) to the floor (bottom).
+// Offline only: writes Harbor Havoc's container paint wear, tiles the engine
+// multiplies by each container's color (`harbor_models.rs`).
+//
+// `container.webp` is the cover containers' (and the warehouses' cladding): its top
+// half is `CONTAINER_TILE_RIBS` wall corrugations by the full container height (roof at
+// the top), its bottom half `CONTAINER_TILE_ROOF_RIBS` roof corrugations by the full
+// roof width, both laid on the modelled ribs so dirt lies in their valleys. Color is the
+// paint's multiplier; alpha is how sound the paint is, 1 where it holds down to
+// `RUSTIEST_ALPHA` at the heart of the rust. It is a slope rather than a mask: the apron
+// effect (`container_surface`) cuts it at a height of its own per box, so one tile gives
+// clean boxes and rotten ones, with crisp edges, dark cores and stained rims.
+//
+// `container-ribbed.webp` is the stowed boxes', three metres of flat wall with the
+// pressed ribs and rails baked in.
 //
 //   bun scripts/generate-harbor-textures.ts
 
 const SIZE = 512;
 const output = fileURLToPath(new URL("../public/textures/harbor/", import.meta.url));
 
-function encodeLossy(name: string, pixels: Uint8ClampedArray, quality: number) {
-  const dir = mkdtempSync(join(tmpdir(), "harbor-textures-"));
-  try {
-    const pam = join(dir, "texture.pam");
-    const header = `P7\nWIDTH ${SIZE}\nHEIGHT ${SIZE}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`;
-    writeFileSync(pam, Buffer.concat([Buffer.from(header, "ascii"), Buffer.from(pixels.buffer)]));
-    const target = join(output, name);
-    execFileSync("cwebp", [
-      "-quiet",
-      "-q",
-      String(quality),
-      "-m",
-      "6",
-      "-metadata",
-      "none",
-      pam,
-      "-o",
-      target,
-    ]);
-    console.log(target);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+function encodeLossy(
+  name: string,
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  quality: number,
+) {
+  const canvas = createCanvas(width, height);
+  const context = canvas.getContext("2d");
+  const image = context.createImageData(width, height);
+  image.data.set(pixels);
+  context.putImageData(image, 0, 0);
+  const target = join(output, name);
+  const bytes = canvas.toBuffer("image/webp", quality);
+  writeFileSync(target, bytes);
+  console.log(target, bytes.length);
 }
 
 const RUST: [number, number, number] = [0.42, 0.2, 0.09];
@@ -71,9 +67,9 @@ function ribShade(u: number) {
   return mix(shade, RIB_SHADE[0], smooth(1 - soft, 1, phase));
 }
 
-// `ribbed` bakes the corrugation and the top and bottom rails into the tile, for
-// the stowed boxes (`harbor_models::ship_container`) whose walls are flat boxes.
-function containerWear(ribbed: boolean, name: string) {
+// The stowed boxes' tile (`harbor_models::ship_container`), whose walls are flat boxes:
+// the corrugation and the top and bottom rails baked in with the weathering.
+function stowedWear(name: string) {
   const random = new Random(707);
   const coarse = lattice(11, true);
   const fine = lattice(12, true);
@@ -94,13 +90,9 @@ function containerWear(ribbed: boolean, name: string) {
       const speck = fine(u * 128, v * 128, 128);
       // Sun-faded towards the roof, paint mottled by years of weather.
       let shade = 0.82 * mix(0.86, 1.08, mottle) * mix(0.95, 1.04, speck) * mix(1.07, 0.97, v);
-      if (ribbed) {
-        // The top rail catches the light over a dark seam; the bottom rail sits
-        // in the shade of the floor.
-        const rail =
-          v < 0.035 ? 1.1 : v < 0.05 ? 0.62 : v > 0.955 ? 0.74 : v > 0.94 ? 0.6 : ribShade(u);
-        shade *= rail;
-      }
+      // The top rail catches the light over a dark seam; the bottom rail sits in
+      // the shade of the floor.
+      shade *= v < 0.035 ? 1.1 : v < 0.05 ? 0.62 : v > 0.955 ? 0.74 : v > 0.94 ? 0.6 : ribShade(u);
       // Grime rising from the floor rail, ragged at its edge, and dirt washed down
       // in vertical bands from the roof.
       const grimeEdge = 0.74 + 0.12 * fbm(grimeNoise, u * 8, 0.5, 8, 3);
@@ -214,8 +206,346 @@ function containerWear(ribbed: boolean, name: string) {
     }
     bytes[p * 4 + 3] = 255;
   }
-  encodeLossy(name, bytes, 86);
+  encodeLossy(name, bytes, SIZE, SIZE, 86);
 }
 
-containerWear(false, "container.webp");
-containerWear(true, "container-ribbed.webp");
+const TILE = 1024;
+const HALF = TILE / 2;
+// Corrugations along the tile, as `harbor_models.rs` lays its texture coordinates.
+const CONTAINER_TILE_RIBS = 12;
+const CONTAINER_TILE_ROOF_RIBS = 6;
+// The lowest alpha written: a canvas premultiplies its pixels, so the color under the
+// rust keeps enough of its bits.
+const RUSTIEST_ALPHA = 0.35;
+
+// Where a corrugation stands at `u` ribs along: 1 on its crest, 0 in its valley.
+function ribCrest(u: number) {
+  const t = ((u % 1) + 1) % 1;
+  if (t < 0.4) return 1;
+  if (t < 0.5) return (0.5 - t) / 0.1;
+  if (t < 0.9) return 0;
+  return (t - 0.9) / 0.1;
+}
+
+// How near `u` ribs along is to one of the profile's four folds, 1 on it.
+function ribFold(u: number, width: number) {
+  const t = ((u % 1) + 1) % 1;
+  let nearest = 1;
+  for (const fold of [0, 0.4, 0.5, 0.9, 1]) nearest = Math.min(nearest, Math.abs(t - fold));
+  return smooth(width, 0, nearest);
+}
+
+function coverWear(name: string) {
+  const random = new Random(4711);
+  const coarse = lattice(21, true);
+  const fine = lattice(22, true);
+  const ragged = lattice(23, true);
+  const streaky = lattice(24, true);
+  const color = new Float32Array(TILE * TILE * 3);
+  const rust = new Float32Array(TILE * TILE);
+  const at = (x: number, y: number) => y * TILE + (((x % TILE) + TILE) % TILE);
+  // Each half is painted in its own rows, so nothing bleeds from a wall to a roof.
+  const within = (y: number, top: number) => y >= top && y < top + HALF;
+  const chip = (cx: number, cy: number, rx: number, ry: number, top: number, value: number) => {
+    const reach = 1.6;
+    for (let dy = -Math.ceil(ry * reach); dy <= ry * reach; dy++) {
+      for (let dx = -Math.ceil(rx * reach); dx <= rx * reach; dx++) {
+        const x = Math.round(cx + dx);
+        const y = Math.round(cy + dy);
+        if (!within(y, top)) continue;
+        // An angular flake: its outline broken by noise a few pixels wide.
+        const broken =
+          (ragged(x * 0.16, y * 0.16) - 0.5) * 0.9 + (ragged(x * 0.45, y * 0.45) - 0.5) * 0.4;
+        const d = Math.hypot(dx / rx, dy / ry) + broken;
+        const i = at(x, y);
+        rust[i] = Math.max(rust[i], value * smooth(1.25, 0.15, d));
+      }
+    }
+  };
+  // A thin run of rusty water from (cx, cy) down `length` rows, tapering and fading.
+  const run = (
+    cx: number,
+    cy: number,
+    length: number,
+    width: number,
+    top: number,
+    value: number,
+  ) => {
+    const phase = cx * 0.37;
+    for (let step = 0; step < length; step++) {
+      const y = Math.round(cy + step);
+      if (!within(y, top)) break;
+      const along = step / length;
+      const w = width * (1 - along * 0.6);
+      const x0 = cx + (ragged(phase, y * 0.02) - 0.5) * 3;
+      const strength = value * (1 - along) ** 0.8 * mix(0.65, 1.1, streaky(phase, y * 0.06));
+      for (let dx = -Math.ceil(w * 2); dx <= w * 2; dx++) {
+        const i = at(Math.round(x0 + dx), y);
+        rust[i] = Math.max(rust[i], strength * Math.exp(-((dx / w) ** 2)));
+      }
+    }
+  };
+  // A repainted or welded-on patch: its own tone, a crisp edge, and rust at its weld.
+  const patch = (
+    x0: number,
+    y0: number,
+    w: number,
+    h: number,
+    top: number,
+    tone: number,
+    weld: number,
+  ) => {
+    for (let y = Math.floor(y0); y < y0 + h; y++) {
+      if (!within(y, top)) continue;
+      for (let x = Math.floor(x0); x < x0 + w; x++) {
+        const i = at(x, y);
+        for (let c = 0; c < 3; c++) color[i * 3 + c] *= tone;
+        const edge = Math.min(x - x0, x0 + w - x, y - y0, y0 + h - y);
+        if (edge < 2.5) {
+          rust[i] = Math.max(rust[i], weld * mix(0.4, 1, ragged(x * 0.09, y * 0.09)));
+          for (let c = 0; c < 3; c++) color[i * 3 + c] *= 0.82;
+        }
+      }
+    }
+  };
+  const scratch = (
+    x0: number,
+    y0: number,
+    angle: number,
+    length: number,
+    top: number,
+    strength: number,
+  ) => {
+    for (let t = 0; t < length; t++) {
+      const x = Math.round(x0 + Math.cos(angle) * t);
+      const y = Math.round(y0 + Math.sin(angle) * t);
+      if (!within(y, top)) continue;
+      const i = at(x, y) * 3;
+      for (let c = 0; c < 3; c++) color[i + c] = mix(color[i + c], 1, strength);
+      if (!within(y + 1, top)) continue;
+      const under = at(x, y + 1) * 3;
+      for (let c = 0; c < 3; c++) color[under + c] *= 1 - strength * 0.35;
+    }
+  };
+
+  // The wall: row 0 the roof rail, row HALF - 1 the floor.
+  for (let y = 0; y < HALF; y++) {
+    const v = y / HALF;
+    for (let x = 0; x < TILE; x++) {
+      const u = x / TILE;
+      const rib = u * CONTAINER_TILE_RIBS;
+      const crest = ribCrest(rib);
+      const mottle = fbm(coarse, u * 6, v * 4, 6, 4);
+      // Rain carries the dirt down in thin lines, each a rib or less wide.
+      const wash = smooth(0.42, 0.78, fbm(streaky, u * 72, v * 1.4, 72, 3)) * smooth(0, 0.35, v);
+      const splash = smooth(0.8 - 0.14 * fbm(coarse, u * 24, 7.5, 24, 3), 1.02, v);
+      const shade =
+        0.86 *
+        mix(0.93, 1.05, mottle) *
+        mix(0.97, 1.03, fine(x * 0.5, y * 0.5)) *
+        mix(0.86, 1, crest) *
+        (1 + 0.1 * ribFold(rib, 0.03) * crest) *
+        mix(1.05, 0.96, v);
+      const dirt = Math.min(1, splash * 0.75 + wash * mix(0.42, 0.18, crest));
+      const i = at(x, y);
+      color[i * 3] = shade * mix(1, 0.5, dirt);
+      color[i * 3 + 1] = shade * mix(1, 0.485, dirt);
+      color[i * 3 + 2] = shade * mix(1, 0.46, dirt);
+      // Rust along the floor rail, thinner along the roof rail, its top edge ragged.
+      const edge = fbm(ragged, u * 40, v * 18, 40, 4);
+      const stretch = smooth(0.3, 0.62, fbm(coarse, u * 9, 21.5, 9, 3));
+      const foot =
+        smooth(0.92 - 0.1 * edge * stretch, 1.0, v) *
+        mix(0.45, 1.15, edge) *
+        mix(0.55, 1.1, stretch);
+      const head = smooth(0.045 + 0.02 * edge, 0, v) * mix(0.35, 1.05, edge);
+      // Folds of the ribs, where the paint lies thinnest, in broken lengths low down.
+      const fold =
+        ribFold(rib, 0.035) *
+        smooth(0.52, 0.72, fbm(ragged, u * 24, v * 5 + 3, 24, 3)) *
+        mix(0.25, 0.75, v);
+      rust[i] = Math.max(foot, head, fold);
+    }
+  }
+  for (let p = 0; p < 4; p++) {
+    const ribs = Math.round(random.range(1, 3));
+    const x0 = (Math.floor(random.next() * CONTAINER_TILE_RIBS) / CONTAINER_TILE_RIBS) * TILE;
+    patch(
+      x0,
+      random.range(0.12, 0.62) * HALF,
+      (ribs / CONTAINER_TILE_RIBS) * TILE - 6,
+      random.range(50, 130),
+      0,
+      random.range(0.84, 1.1),
+      random.range(0.2, 0.5),
+    );
+  }
+  // Chips along the ribs' crests, most of them low, each weeping a thin run.
+  for (let s = 0; s < 46; s++) {
+    const rib = Math.floor(random.next() * CONTAINER_TILE_RIBS) + (random.next() < 0.5 ? 0.0 : 0.4);
+    const cx = (rib / CONTAINER_TILE_RIBS) * TILE + random.range(-5, 5);
+    const cy = (0.08 + 0.86 * Math.sqrt(random.next())) * HALF;
+    const size = random.range(2, 6);
+    chip(
+      cx,
+      cy,
+      size * random.range(0.6, 1.1),
+      size * random.range(1, 2.4),
+      0,
+      random.range(0.6, 1),
+    );
+    if (random.next() < 0.7)
+      run(cx, cy, random.range(40, 190), random.range(1, 2.2), 0, random.range(0.35, 0.62));
+  }
+  // Water off the roof rail, in thin runs of every length.
+  for (let s = 0; s < 34; s++) {
+    run(
+      random.next() * TILE,
+      0,
+      random.range(0.1, 0.7) * HALF,
+      random.range(1, 2.6),
+      0,
+      random.range(0.4, 0.78),
+    );
+  }
+  // Rubs from twistlocks and forklift tines, down to primer.
+  for (let s = 0; s < 70; s++) {
+    scratch(
+      random.next() * TILE,
+      (0.25 + 0.75 * Math.sqrt(random.next())) * HALF,
+      random.range(-0.25, 0.25) + (random.next() < 0.75 ? 0 : Math.PI / 2),
+      random.range(8, 60),
+      0,
+      random.range(0.15, 0.5),
+    );
+  }
+
+  // The roof: its long rails along the half's top and bottom rows.
+  for (let y = 0; y < HALF; y++) {
+    const v = y / HALF;
+    const rail = Math.min(v, 1 - v);
+    for (let x = 0; x < TILE; x++) {
+      const u = x / TILE;
+      const rib = u * CONTAINER_TILE_ROOF_RIBS;
+      const crest = ribCrest(rib);
+      const mottle = fbm(coarse, u * 5, v * 5 + 11, 5, 4);
+      // Rain stands where the sheet sags, whatever the ribs: broad puddles over several
+      // of them, a shade deeper in the valleys, drying to a grey film inside a tide line.
+      const settled =
+        fbm(coarse, u * 5, v * 3.2 + 5, 5, 5) + (fbm(ragged, u * 40, v * 24, 40, 3) - 0.45) * 0.07;
+      const pond = smooth(0.5, 0.56, settled);
+      const tide = Math.exp(-(((settled - 0.5) / 0.011) ** 2));
+      const dirt = pond * mix(0.62, 0.4, crest) + tide * 0.3 + (1 - crest) * 0.1;
+      // Pressed steel under a high sun: one flank of each rib catches it, the other
+      // drops into shade.
+      const phase = rib % 1;
+      const pressed = phase > 0.4 && phase < 0.5 ? 0.74 : phase > 0.9 ? 1.16 : 1;
+      const shade =
+        0.86 *
+        mix(0.94, 1.04, mottle) *
+        mix(0.96, 1.04, fine(x * 0.5, y * 0.5 + 300)) *
+        pressed *
+        (1 + 0.12 * ribFold(rib, 0.03) * crest);
+      const i = at(x, y + HALF);
+      color[i * 3] = shade * mix(1, 0.47, dirt);
+      color[i * 3 + 1] = shade * mix(1, 0.48, dirt);
+      color[i * 3 + 2] = shade * mix(1, 0.49, dirt);
+      // Rust eats in from the rails, a little further along each valley, and lines
+      // the folds in broken lengths.
+      const edge = fbm(ragged, u * 36, v * 30 + 40, 36, 4);
+      const reach = 0.022 + 0.05 * edge * (1 - crest * 0.7);
+      const stretch = smooth(0.3, 0.62, fbm(coarse, u * 8, 31.5, 8, 3));
+      const eaten = smooth(reach, 0, rail) * mix(0.35, 1.1, edge) * mix(0.5, 1.1, stretch);
+      const fold =
+        ribFold(rib, 0.03) * smooth(0.6, 0.78, fbm(ragged, u * 18, v * 8 + 20, 18, 3)) * 0.4;
+      rust[i] = Math.max(eaten, fold);
+    }
+  }
+  for (let p = 0; p < 2; p++) {
+    const x0 =
+      (Math.floor(random.next() * CONTAINER_TILE_ROOF_RIBS) / CONTAINER_TILE_ROOF_RIBS) * TILE;
+    patch(
+      x0 + 4,
+      HALF + random.range(0.12, 0.6) * HALF,
+      TILE / CONTAINER_TILE_ROOF_RIBS - 8,
+      random.range(70, 150),
+      HALF,
+      p % 2 ? random.range(1.06, 1.14) : random.range(0.74, 0.86),
+      random.range(0.3, 0.55),
+    );
+  }
+  // Paint flaked off in a few ragged areas where spreaders and lashing gear land, each a
+  // cluster of flakes over neighbouring ribs, and rain running rust along the valleys
+  // toward the rails.
+  for (let s = 0; s < 5; s++) {
+    const cx = random.next() * TILE;
+    const cy = HALF + random.range(0.14, 0.86) * HALF;
+    for (let flake = 0; flake < 9; flake++) {
+      const size = random.range(3, flake < 2 ? 20 : 9);
+      chip(
+        cx + random.range(-46, 46),
+        cy + random.range(-34, 34),
+        size * random.range(0.8, 1.3),
+        size * random.range(0.8, 1.3),
+        HALF,
+        random.range(0.5, 1),
+      );
+    }
+  }
+  for (let s = 0; s < 22; s++) {
+    const rib = Math.floor(random.next() * CONTAINER_TILE_ROOF_RIBS) + random.range(0.52, 0.88);
+    const length = random.range(0.05, 0.3) * HALF;
+    const cx = (rib / CONTAINER_TILE_ROOF_RIBS) * TILE;
+    const start = random.next() < 0.5 ? HALF : TILE - length;
+    run(cx, start, length, random.range(1.5, 3.5), HALF, random.range(0.4, 0.7));
+  }
+  // Dents: a hollow lit on its far rim and shaded on its near one.
+  const dents: [number, number, number, number, number][] = [];
+  for (let d = 0; d < 16; d++) {
+    const top = d < 9 ? HALF : 0;
+    const ry = random.range(14, 34);
+    dents.push([
+      random.next() * TILE,
+      top + random.range(0.15, 0.85) * HALF,
+      random.range(18, 52),
+      ry,
+      top,
+    ]);
+  }
+  for (const [cx, cy, rx, ry, top] of dents) {
+    const depth = random.range(0.14, 0.26);
+    for (let dy = -Math.ceil(ry); dy <= ry; dy++) {
+      for (let dx = -Math.ceil(rx); dx <= rx; dx++) {
+        const r = Math.hypot(dx / rx, dy / ry);
+        const y = Math.round(cy + dy);
+        if (r > 1 || !within(y, top)) continue;
+        const tone = 1 + (dy / ry) * depth * 4 * r * (1 - r) - depth * 0.35 * (1 - r);
+        const i = at(Math.round(cx + dx), y) * 3;
+        for (let c = 0; c < 3; c++) color[i + c] *= tone;
+      }
+    }
+  }
+  for (let s = 0; s < 46; s++) {
+    scratch(
+      random.next() * TILE,
+      HALF + random.next() * HALF,
+      random.range(-0.5, 0.5) + (random.next() < 0.5 ? 0 : Math.PI / 2),
+      random.range(12, 90),
+      HALF,
+      random.range(0.12, 0.42),
+    );
+  }
+
+  const bytes = new Uint8ClampedArray(TILE * TILE * 4);
+  for (let p = 0; p < TILE * TILE; p++) {
+    for (let c = 0; c < 3; c++) {
+      const linear = Math.min(1, Math.max(0, color[p * 3 + c]));
+      bytes[p * 4 + c] = Math.round(255 * linear ** (1 / 2.2));
+    }
+    bytes[p * 4 + 3] = Math.round(255 * mix(1, RUSTIEST_ALPHA, Math.min(1, Math.max(0, rust[p]))));
+  }
+  encodeLossy(name, bytes, TILE, TILE, 72);
+}
+
+coverWear("container.webp");
+stowedWear("container-ribbed.webp");

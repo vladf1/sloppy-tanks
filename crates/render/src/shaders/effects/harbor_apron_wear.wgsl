@@ -12,6 +12,41 @@ const WEAR_ALBEDO = 0.33;
 // Roughness of the bare concrete (`harbor_surfaces::APRON_ROUGHNESS`).
 const WEAR_CONCRETE_ROUGHNESS = 0.92;
 
+// Cracks no thinner than the bake resolves, metres.
+const WEAR_CRACK = 0.045;
+// Cut-out repairs in the asphalt, one to some cells of this grid, metres; the drips of
+// parked trucks; and the lines single tyres leave along a lane.
+const WEAR_PATCH_CELL = 8.5;
+const WEAR_DRIP_CELL = 2.7;
+const WEAR_TYRE_CELL = 0.66;
+
+// A wandering crack through the noise's middle level, `scale` metres between bends: 1 on
+// its line, broken where a second noise runs low.
+fn wear_crack(p: vec2f, scale: f32, seed: f32) -> f32 {
+    let q = p / scale + seed;
+    let ridge = apron_noise(q + (apron_noise(q * 3.1) - 0.5) * 0.24) + (apron_noise(p * 2.7 + seed) - 0.5) * 0.07;
+    let line = 1.0 - smoothstep(0.35, 1.3, abs(ridge - 0.5) * scale / WEAR_CRACK * 0.8);
+    return line * smoothstep(0.34, 0.5, apron_noise(p * 0.33 + seed * 1.7));
+}
+
+// The crazing of a failed patch of asphalt: 1 along the edges of a net of cells
+// `size` metres across.
+fn wear_crazing(p: vec2f, size: f32) -> f32 {
+    let q = p / size;
+    let cell = floor(q);
+    var nearest = 9.0;
+    var second = 9.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let at = cell + vec2f(f32(x), f32(y));
+            let d = length(q - at - 0.15 - 0.7 * apron_hash(at + 7.0).xy);
+            second = min(second, max(d, nearest));
+            nearest = min(nearest, d);
+        }
+    }
+    return 1.0 - smoothstep(0.04, 0.2, second - nearest);
+}
+
 fn wear_tint(k: vec3f, w: f32) -> vec3f {
     return mix(vec3f(1.0), k, w);
 }
@@ -42,7 +77,42 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     m = m * wear_tint(vec3f(1.08, 1.07, 1.03) + 0.012 / WEAR_ALBEDO, ghost * 0.55);
     // Grime washed into the sawn joints.
     let fringe = (1.0 - smoothstep(0.0, 0.38 + mottle * 0.4, edge)) * (0.45 + mottle);
-    m = m * wear_tint(vec3f(0.66, 0.62, 0.56), fringe * 0.5);
+    m = m * wear_tint(vec3f(0.66, 0.62, 0.56), fringe * 0.34);
+    // A few slabs have cracked right across, and grit packs the crack.
+    if slab.z > 0.86 {
+        let crack = wear_crack(p, 5.5, 13.0 + slab.x * 30.0);
+        m = m * mix(1.0, 0.45, crack);
+    } else if slab.z > 0.77 {
+        // Others were broken out and patched: a rectangle of newer or older concrete
+        // inside a saw cut.
+        let patch_half = 0.7 + 1.1 * slab.xy;
+        let patch_rel = abs((fract(slab_uv) - 0.5) * APRON_SLAB - (slab.yw - 0.5) * 1.6) - patch_half;
+        let patch_d = max(patch_rel.x, patch_rel.y) + (apron_noise(p * 3.0) - 0.5) * 0.04;
+        m = m * mix(1.0, select(0.82, 1.15, slab.w > 0.45), 1.0 - smoothstep(-0.04, 0.03, patch_d));
+        m = m * (1.0 - 0.45 * (1.0 - smoothstep(0.03, 0.09, abs(patch_d))));
+    }
+    // Corners broken off where wheels cross the joints: a crack cutting the corner, the
+    // piece inside it sunk and dirtier, its edge spalled ragged.
+    let corner_hash = apron_cell_hash(floor(slab_uv + 0.5) * 2.0 + step(vec2f(0.5), fract(slab_uv)) + vec2f(211.0, 83.0));
+    if corner_hash.x > 0.86 {
+        let reach = 0.45 + 0.9 * corner_hash.y;
+        let cut = to_edge.x * mix(0.7, 1.3, corner_hash.z) + to_edge.y * mix(1.3, 0.7, corner_hash.z)
+            + (apron_noise(p * 2.6) - 0.5) * 0.4 + (apron_noise(p * 8.0) - 0.5) * 0.12 - reach;
+        let piece = 1.0 - smoothstep(-0.05, 0.03, cut);
+        m = m * mix(1.0, mix(0.7, 0.86, corner_hash.w), piece) * (1.0 - 0.6 * (1.0 - smoothstep(0.02, 0.09, abs(cut))));
+    }
+    // Chips spalled out of the joints' arrises.
+    let spall = smoothstep(0.66, 0.78, apron_noise(p * 3.4 + 61.0)) * (1.0 - smoothstep(0.03, 0.17, edge));
+    m = m * mix(1.0, 0.56, spall);
+    // Grit and old weathering: pale scoured speckle over darker, algae-dull ground.
+    let speckle = apron_noise(p * 6.5 + 19.0) * 0.6 + apron_noise(p * 2.9 + 47.0) * 0.4;
+    m = m * mix(0.93, 1.06, smoothstep(0.25, 0.75, speckle));
+    // Run-off stains: broad damp shapes, dark within a darker tide line.
+    let stain_level = apron_noise(p / 6.3 + 87.0) * 0.72 + apron_noise(p / 1.7 + 23.0) * 0.28;
+    let stained = smoothstep(0.6, 0.64, stain_level);
+    let tide = smoothstep(0.585, 0.605, stain_level) * (1.0 - smoothstep(0.605, 0.65, stain_level));
+    m = m * wear_tint(vec3f(0.74, 0.735, 0.73), stained * 0.75) * wear_tint(vec3f(0.62, 0.59, 0.54), tide * 0.55);
+    roughness = mix(roughness, 0.8, stained * 0.6);
     // Old stains: rust washed off steel, an old diesel spill or lime leached out
     // of the concrete, weathered pale at their heart and dark at their tide line.
     let old_cell = floor(p / APRON_OLD_STAIN_CELL);
@@ -202,8 +272,8 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
 
 // An asphalt lane's wear at `p`, `across` metres from its centre line: the binder
 // oxidised paler and browner where the traffic thins and ravelled at the edges,
-// each relaid section its own age, rubber-polished wheel paths with an oil strip
-// between them, polished hardest before a crossing, skid streaks and drips.
+// each relaid section its own age, wheel paths a shade darker, darkest before a
+// crossing, single tyres' lines, cracks and crazing, cut-out repairs and oil spots.
 fn wear_asphalt(p: vec2f, along_z: bool, grime: f32, mottle: f32, offsets: vec4f, fixture: vec2f) -> vec4f {
     let across = select(offsets.y, offsets.x, along_z);
     let half = select(offsets.w, offsets.z, along_z);
@@ -211,31 +281,66 @@ fn wear_asphalt(p: vec2f, along_z: bool, grime: f32, mottle: f32, offsets: vec4f
     let traffic = apron_traffic(across, half);
     let worn = apron_noise(p / 11.0 + 5.0);
     let ravel = smoothstep(half - 1.1, half - 0.15, abs(across)) * (0.5 + 0.5 * mottle);
-    let skid = smoothstep(0.58, 0.8, apron_noise(vec2f(across * 3.2, lane_along * 0.09)) * 0.75
-        + apron_noise(vec2f(across * 9.0, lane_along * 0.6)) * 0.25) * traffic.x;
+    // Lines of rubber laid by single tyres: narrow, wandering a little with the
+    // drivers, each its own width and strength and coming and going along the lane,
+    // thickest on the wheel paths.
+    let steer = across + (apron_noise(vec2f(lane_along / 17.0, 3.7)) - 0.5) * 0.9;
+    let tyre_cell = floor(steer / WEAR_TYRE_CELL);
+    let tyre_hash = apron_hash(vec2f(tyre_cell + 31.0, floor(lane_along / 41.0) + select(9.0, 23.0, along_z)));
+    let tyre_off = abs(steer - (tyre_cell + 0.3 + 0.4 * tyre_hash.x) * WEAR_TYRE_CELL);
+    let tyre_half = 0.05 + 0.08 * tyre_hash.y;
+    let tyre_runs = smoothstep(0.46, 0.62, apron_noise(vec2f(lane_along / 6.5, tyre_cell * 7.3 + 1.5)) + traffic.x * 0.12);
+    let tyre = (1.0 - smoothstep(tyre_half * 0.6, tyre_half + 0.05, tyre_off)) * tyre_runs * step(0.4, tyre_hash.z + traffic.x * 0.3)
+        * mix(0.35, 1.0, tyre_hash.w) * mix(0.7, 1.0, apron_noise(vec2f(across * 14.0, lane_along * 1.1)));
+    // Oil dripped down the middle of each traffic half, spot by spot.
+    let drip_cell = floor(p / WEAR_DRIP_CELL);
+    let drip_hash = apron_hash(drip_cell + vec2f(57.0, 19.0));
     var drips = 0.0;
-    if traffic.y > 0.0 {
-        drips = smoothstep(0.5, 0.7, apron_noise(vec2f(across * 2.2, lane_along * 0.31)) * 0.7
-            + apron_noise(vec2f(across * 5.0, lane_along * 1.7)) * 0.3) * traffic.y;
+    if drip_hash.w > 0.66 - traffic.y * 0.25 {
+        let drip_at = (drip_cell + 0.25 + 0.5 * drip_hash.xy) * WEAR_DRIP_CELL;
+        let drip_shape = length(p - drip_at) / (0.1 + 0.34 * drip_hash.z * drip_hash.z) + (apron_noise(p * 5.0) - 0.5) * 0.9;
+        drips = 1.0 - smoothstep(0.55, 1.15, drip_shape);
     }
     let lane_centre = select(p.y - offsets.y, p.x - offsets.x, along_z);
     let lane_seed = apron_cell_hash(vec2f(lane_centre, 71.0));
     let section = apron_cell_hash(vec2f(floor(lane_along / APRON_SECTION + lane_seed.x), lane_centre * 0.37 + 5.0));
     let oxidised = clamp(worn * (1.0 - traffic.x * 0.7) + (section.y - 0.5) * 0.6, 0.0, 1.0);
-    var m = mix(0.88, 1.1, section.x) * mix(vec3f(0.92), vec3f(1.3, 1.26, 1.2), oxidised) * mix(1.0, 1.2, ravel) * grime;
+    var m = mix(0.88, 1.1, section.x) * mix(vec3f(0.96), vec3f(1.3, 1.285, 1.25), oxidised) * mix(1.0, 1.2, ravel) * grime;
     // Braking and pulling away polish the wheel paths hardest in the last stretch
     // before a crossing lane.
     let crossing_off = select(offsets.x, offsets.y, along_z);
     let crossing_half = select(offsets.z, offsets.w, along_z);
     let braking = 1.0 - smoothstep(0.0, 9.0, abs(crossing_off) - crossing_half);
-    m = m * mix(1.0, 0.72, traffic.x * (0.75 + 0.25 * mottle)) * mix(1.0, 0.8, braking * traffic.x);
-    m = m * mix(1.0, 0.8, traffic.y * smoothstep(0.3, 0.7, mottle + worn * 0.4));
-    m = m * wear_tint(vec3f(0.42, 0.41, 0.4), skid * 0.55);
-    m = m * wear_tint(vec3f(0.5, 0.49, 0.48), drips * 0.6);
+    m = m * mix(1.0, 0.93, traffic.x) * mix(1.0, 0.88, braking * traffic.x);
+    // Cracks: long ones wandering down the lane, crazing where its base has failed.
+    let failed = smoothstep(0.76, 0.86, apron_noise(p / 4.3 + 71.0));
+    var cracks = wear_crack(p, 4.6, 29.0) * step(0.3, section.w);
+    if failed > 0.0 {
+        cracks = max(cracks, wear_crazing(p + (apron_noise(p * 2.3) - 0.5) * 0.35, 0.52) * failed * 0.6);
+    }
+    m = m * mix(1.0, 0.52, cracks);
+    // Repairs cut square into the lane: fresh black asphalt or an old grey one, tar
+    // run round the saw cut.
+    let patch_uv = vec2f(lane_along, across + half) / WEAR_PATCH_CELL;
+    let patch_cell = floor(patch_uv);
+    let patch_hash = apron_hash(patch_cell + vec2f(lane_centre * 0.7 + 3.0, select(131.0, 57.0, along_z)));
+    if patch_hash.w > 0.52 {
+        let patch_half = vec2f(0.6 + 1.5 * patch_hash.z, 0.45 + 0.9 * fract(patch_hash.z * 7.3));
+        let patch_rel = abs((patch_uv - patch_cell - 0.3 - 0.4 * patch_hash.xy) * WEAR_PATCH_CELL) - patch_half
+            + (apron_noise(p * 3.0) - 0.5) * 0.05;
+        let patch_d = max(patch_rel.x, patch_rel.y);
+        let fresh = fract(patch_hash.x * 9.1) > 0.4;
+        let patch_in = 1.0 - smoothstep(-0.04, 0.03, patch_d);
+        m = mix(m, vec3f(select(1.28, 0.66, fresh)) * grime, patch_in * 0.85);
+        m = m * (1.0 - 0.45 * (1.0 - smoothstep(0.03, 0.1, abs(patch_d))));
+    }
+    m = m * wear_tint(vec3f(0.5, 0.49, 0.48), tyre * 0.75);
+    m = m * wear_tint(vec3f(0.36, 0.35, 0.34), drips * 0.85);
+    m = m * mix(0.9, 1.1, smoothstep(0.25, 0.75, apron_noise(p * 5.5 + 11.0)));
     m = m * wear_tint(vec3f(0.85, 0.55, 0.34), fixture.y * 0.5);
     var roughness = mix(0.9, 0.82, oxidised);
-    roughness = mix(roughness, 0.68, traffic.x * 0.8);
-    roughness = mix(roughness, 0.72, skid);
+    roughness = mix(roughness, 0.76, traffic.x * 0.8);
+    roughness = mix(roughness, 0.74, tyre);
     roughness = mix(roughness, 0.7, drips);
     // The drainage channel along the open edges is precast concrete: the lane's
     // binder and traffic stop at it, its dirt shades it.

@@ -2,10 +2,11 @@
 //! A cover container is a steel frame (rails, corner posts and castings) carrying
 //! modelled trapezoidal corrugation on its walls and roof, cargo doors with
 //! locking bars at one end, and a shipping line's livery wrapped over the ribs.
-//! Every wall shares the weathered paint tile (`textures/harbor/container.webp`,
-//! `scripts/generate-harbor-textures.ts`) in container space, so rust runs from the
-//! roof rail and grime climbs from the floor whatever the size. Meshes are cached
-//! per size. Cargo crates are in [`super::crate_model`].
+//! Every wall, roof and frame member shares the weathered paint tile
+//! (`textures/harbor/container.webp`, `scripts/generate-harbor-textures.ts`) in
+//! container space and laid on the ribs, so rust runs from the roof rail, dirt lies in
+//! the corrugation's valleys and grime climbs from the floor whatever the size. Meshes
+//! are cached per size. Cargo crates are in [`super::crate_model`].
 
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
@@ -27,15 +28,26 @@ pub struct CargoShape {
     pub color: u32,
 }
 
-const LOCK_SILVER: u32 = 0xc4c4ad;
+const LOCK_SILVER: u32 = 0x8f918a;
+/// The liveries' white, dulled by salt and years of sun.
+const LIVERY_WHITE: u32 = 0xc9c5b8;
 const GASKET: u32 = 0x22282a;
 const DATA_PLATE: u32 = 0xe1d9b7;
 
 const CONTAINER_TEXTURE: &str = "textures/harbor/container.webp";
 /// The same wear with the corrugation and rails baked in, for stowed boxes.
 const RIBBED_TEXTURE: &str = "textures/harbor/container-ribbed.webp";
-/// Metres of wall per repeat of the paint wear tile.
-const WEAR_TILE: f64 = 3.0;
+/// Metres of wall per repeat of the stowed boxes' ribbed tile.
+const RIBBED_TILE: f64 = 3.0;
+/// The paint wear tile holds this many wall corrugations across its top half and roof
+/// corrugations across its bottom half, so its dirt and rust lie on the modelled ribs.
+const TILE_RIBS: f64 = 12.0;
+const TILE_ROOF_RIBS: f64 = 6.0;
+/// Metres of flat steel (doors, rails, posts) per repeat of the wear tile.
+const WEAR_TILE: f64 = TILE_RIBS * WALL_PITCH;
+/// Kept off the edges of either half of the wear tile, as a fraction of the half, so
+/// minified walls and roofs do not read each other's.
+const WEAR_INSET: f64 = 0.008;
 /// Wall corrugation: pitch and depth, metres. The profile is a trapezoid: outer
 /// flat, falling flank, inner flat, rising flank.
 const WALL_PITCH: f64 = 0.46;
@@ -50,10 +62,26 @@ const RAIL: f64 = 0.16;
 const POST: f64 = 0.24;
 /// The livery sits this far proud of the ribs so it never fights them for depth.
 const LIVERY_LIFT: f64 = 0.012;
+/// Share of the wall's rib depth that the livery's own ribs keep. Its crests lie on the
+/// wall's and its valleys bridge them, so a view along the wall reads whole letters
+/// where full-depth ribs hid half of each one.
+const LIVERY_RELIEF: f64 = 0.15;
 
 static PAINT: Cache<u32, Material> = Cache::new("harbor_models::PAINT");
 static PANELS: Cache<[u64; 6], Mesh> = Cache::new("harbor_models::PANELS");
 static WEAR_BOXES: Cache<[u64; 4], Mesh> = Cache::new("harbor_models::WEAR_BOXES");
+
+/// The wear tile's v on a wall at `height`, a fraction of the container's: the tile's
+/// top half, the roof rail at its top.
+fn wall_wear(height: f64) -> f64 {
+    0.5 + 0.5 * height.clamp(WEAR_INSET, 1.0 - WEAR_INSET)
+}
+
+/// The wear tile's v on a roof at `across`, a fraction of the container's width: the
+/// tile's bottom half, a rail along each edge.
+fn roof_wear(across: f64) -> f64 {
+    0.5 * across.clamp(WEAR_INSET, 1.0 - WEAR_INSET)
+}
 
 /// Container paint: the wear tile multiplied by the container's color.
 fn container_paint(color: u32) -> Arc<Material> {
@@ -101,12 +129,14 @@ fn livery_paint() -> Arc<Material> {
     LIVERY
         .get_or_init(|| {
             Arc::new(Material {
+                // Read at grazing angles from above, where a lower filter thins the
+                // strokes to flecks.
                 map: Some(TextureRef {
-                    anisotropy: 4,
+                    anisotropy: 16,
                     ..TextureRef::generated(CONTAINER_LIVERY_TEXTURE)
                 }),
-                alpha_test: 0.5,
-                ..Material::standard(0xffffff, 0.1, 0.55)
+                alpha_test: 0.3,
+                ..Material::standard(LIVERY_WHITE, 0.0, 0.8)
             })
         })
         .clone()
@@ -192,10 +222,15 @@ fn panel_key(panel: &Panel, kind: u64) -> [u64; 6] {
 }
 
 /// A corrugated wall in container paint; `height` is the container's, so the wear
-/// tile runs from the floor (v 0) to the roof (v 1).
+/// tile runs from the floor to the roof rail, and its ribs lie on the panel's.
 fn wall_panel(panel: &Panel, height: f64, color: u32) -> Node {
     let mesh = PANELS.get_or_insert(panel_key(panel, 1), || {
-        panel.mesh(|x, y| [x / WEAR_TILE, y / height])
+        panel.mesh(|x, y| {
+            [
+                (x - panel.origin) / (panel.pitch * TILE_RIBS),
+                wall_wear(y / height),
+            ]
+        })
     });
     shadowed(mesh, container_paint(color))
 }
@@ -203,10 +238,15 @@ fn wall_panel(panel: &Panel, height: f64, color: u32) -> Node {
 /// A box in container paint, its faces mapped to the wear tile in container space
 /// (`height` again the container's, `floor` the box's bottom above the floor).
 fn wear_box(w: f64, h: f64, d: f64, height: f64, floor: f64, color: u32) -> Node {
-    shadowed(
-        wear_box_mesh(w, h, d, height, floor),
-        container_paint(color),
-    )
+    let key = [w, h, d, height + floor * 7.0].map(f64::to_bits);
+    let mesh = WEAR_BOXES.get_or_insert(key, || {
+        box_mapped(w, h, d, |along, y, across| match across {
+            // Rail tops and door sills: the rusty edge of the roof.
+            Some(across) => [along / WEAR_TILE, roof_wear(across.abs() * 0.4)],
+            None => [along / WEAR_TILE, wall_wear((y + h / 2.0 + floor) / height)],
+        })
+    });
+    shadowed(mesh, container_paint(color))
 }
 
 /// A stowed box's walls: [`wear_box`] in the ribbed paint, whose tile carries the
@@ -221,29 +261,38 @@ fn stowed_box(w: f64, h: f64, d: f64, height: f64, color: u32) -> Node {
         }),
         ..Material::standard(color, CONTAINER_METALNESS, CONTAINER_ROUGHNESS)
     });
-    shadowed(wear_box_mesh(w, h, d, height, 0.05), paint)
+    static STOWED: Cache<[u64; 4], Mesh> = Cache::new("harbor_models::STOWED");
+    let mesh = STOWED.get_or_insert([w, h, d, height].map(f64::to_bits), || {
+        box_mapped(w, h, d, |along, y, across| match across {
+            // Roofs read the mid wall, mottled but clean of rails.
+            Some(across) => [along / RIBBED_TILE, 0.45 + across / (RIBBED_TILE * 4.0)],
+            None => [along / RIBBED_TILE, (y + h / 2.0 + 0.05) / height],
+        })
+    });
+    shadowed(mesh, paint)
 }
 
-fn wear_box_mesh(w: f64, h: f64, d: f64, height: f64, floor: f64) -> Arc<Mesh> {
-    let key = [w, h, d, height + floor * 7.0].map(f64::to_bits);
-    WEAR_BOXES.get_or_insert(key, || {
-        let mut geometry = box_geometry(w, h, d);
-        for i in 0..geometry.positions.len() {
-            let [x, y, z] = geometry.positions[i].map(f64::from);
-            let [nx, ny, _] = geometry.normals[i].map(f64::from);
-            let v = (y + h / 2.0 + floor) / height;
-            let uv = if ny.abs() > 0.5 {
-                // Roofs read the mid wall, mottled but clean of rails.
-                [x / WEAR_TILE, 0.45 + z / (WEAR_TILE * 4.0)]
-            } else if nx.abs() > 0.5 {
-                [z / WEAR_TILE, v]
+/// A box whose texture coordinates `uv` maps from metres along a face, the height, and
+/// on its top and underside metres across it (their long axis is `along`).
+fn box_mapped(w: f64, h: f64, d: f64, uv: impl Fn(f64, f64, Option<f64>) -> [f64; 2]) -> Mesh {
+    let mut geometry = box_geometry(w, h, d);
+    for i in 0..geometry.positions.len() {
+        let [x, y, z] = geometry.positions[i].map(f64::from);
+        let [nx, ny, _] = geometry.normals[i].map(f64::from);
+        let mapped = if ny.abs() > 0.5 {
+            if d > w {
+                uv(z, y, Some(x))
             } else {
-                [x / WEAR_TILE, v]
-            };
-            geometry.uvs[i] = [uv[0] as f32, uv[1] as f32];
-        }
-        geometry
-    })
+                uv(x, y, Some(z))
+            }
+        } else if nx.abs() > 0.5 {
+            uv(z, y, None)
+        } else {
+            uv(x, y, None)
+        };
+        geometry.uvs[i] = mapped.map(|v| v as f32);
+    }
+    geometry
 }
 
 /// A building's corrugated steel cladding in weathered paint, facing +z from
@@ -269,7 +318,8 @@ pub(super) fn cladding(
         let livery = Panel {
             x: [-width / 2.0, width / 2.0],
             y: [height * 0.62 - width / 8.0, height * 0.62 + width / 8.0],
-            lift: LIVERY_LIFT * 2.0,
+            depth: wall.depth * LIVERY_RELIEF,
+            lift: wall.depth * (1.0 - LIVERY_RELIEF) + LIVERY_LIFT * 2.0,
             ..wall
         };
         group.children.push(livery_strip(&livery, row));
@@ -330,7 +380,7 @@ pub fn shipping_container(group: &mut Node, c: CargoShape) {
 /// clearly as the orange and teal ones do.
 fn yard_paint_for(color: u32) -> u32 {
     match color {
-        0x6689ad => 0x3f6c9a,
+        0x6689ad => 0x2f74b0,
         _ => color,
     }
 }
@@ -339,41 +389,42 @@ fn container_parts(group: &mut Node, length: f64, depth: f64, h: f64, line: u32)
     let color = yard_paint_for(line);
     let dark = scale_hex_color(color, 0.62);
     let (half_l, half_d) = (length / 2.0, depth / 2.0);
-    // Steel frame: floor and roof rails along both sides and across both ends,
-    // corner posts, and castings standing just proud of the roof (coplanar tops
-    // flicker as the camera moves).
+    // Steel frame in the box's own paint, a shade darker: floor and roof rails along
+    // both sides and across both ends, corner posts, and castings standing just proud
+    // of the roof (coplanar tops flicker as the camera moves).
+    let member = |w, height, d, floor| in_cover_paint(wear_box(w, height, d, h, floor, dark), dark);
     for s in [-1.0, 1.0] {
         put(
             group,
-            box_part(length, 0.24, RAIL, dark, 0.0),
+            member(length, 0.24, RAIL, 0.0),
             0.0,
             0.12,
             s * (half_d - RAIL / 2.0),
         );
         put(
             group,
-            box_part(length, RAIL, RAIL, dark, 0.0),
+            member(length, RAIL, RAIL, h - RAIL),
             0.0,
             h - RAIL / 2.0,
             s * (half_d - RAIL / 2.0),
         );
         put(
             group,
-            box_part(RAIL, 0.24, depth, dark, 0.0),
+            member(RAIL, 0.24, depth, 0.0),
             s * (half_l - RAIL / 2.0),
             0.12,
             0.0,
         );
         put(
             group,
-            box_part(RAIL, 0.26, depth, dark, 0.0),
+            member(RAIL, 0.26, depth, h - 0.26),
             s * (half_l - RAIL / 2.0),
             h - 0.13,
             0.0,
         );
         for t in [-1.0, 1.0] {
             let (x, z) = (s * (half_l - POST / 2.0), t * (half_d - POST / 2.0));
-            put(group, box_part(POST, h, POST, dark, 0.0), x, h / 2.0, z);
+            put(group, member(POST, h, POST, 0.0), x, h / 2.0, z);
             for y in [0.13, h - 0.11] {
                 put(group, box_part(0.28, 0.26, 0.28, LOCK_SILVER, 0.0), x, y, z);
             }
@@ -394,7 +445,8 @@ fn container_parts(group: &mut Node, length: f64, depth: f64, h: f64, line: u32)
     let livery = Panel {
         x: [-livery_width / 2.0, livery_width / 2.0],
         y: [h * 0.6 - livery_height / 2.0, h * 0.6 + livery_height / 2.0],
-        lift: LIVERY_LIFT,
+        depth: WALL_DEPTH * LIVERY_RELIEF,
+        lift: WALL_DEPTH * (1.0 - LIVERY_RELIEF) + LIVERY_LIFT,
         ..wall
     };
     let row = livery_for(line);
@@ -431,7 +483,12 @@ fn container_parts(group: &mut Node, length: f64, depth: f64, h: f64, line: u32)
         lift: 0.0,
     };
     let roof_mesh = PANELS.get_or_insert(panel_key(&roof, 9), || {
-        roof.mesh(|x, y| [x / WEAR_TILE, 0.45 + y / (WEAR_TILE * 4.0)])
+        roof.mesh(|x, y| {
+            [
+                (x - roof.origin) / (roof.pitch * TILE_ROOF_RIBS),
+                roof_wear((y + half_d) / depth),
+            ]
+        })
     });
     put(
         group,

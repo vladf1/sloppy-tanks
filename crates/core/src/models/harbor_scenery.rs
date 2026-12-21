@@ -132,8 +132,8 @@ fn batch_receivers(group: &mut Node) {
 
 /// Apron concrete under the playfield, the asphalt of its traffic lanes and the
 /// quay walls rising from the water.
-const APRON_COLOR: u32 = 0xa5a7a1;
-const ASPHALT_COLOR: u32 = 0x4b5052;
+const APRON_COLOR: u32 = 0x9ca09f;
+const ASPHALT_COLOR: u32 = 0x454c53;
 const QUAY_WALL_COLOR: u32 = 0x9c9e94;
 /// Traffic lanes: (centre, width) of the lanes running along z (centre x) and
 /// along x (centre z).

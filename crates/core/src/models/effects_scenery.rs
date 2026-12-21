@@ -68,8 +68,9 @@ pub const WATER: &str = "water";
 /// with sunlight thrown off the ripples dancing above the water (as on ship hulls,
 /// which add their plating's weathering); spawn pads their
 /// tread plate, team paint and chasing light ring; cover containers a shade of
-/// their line's color per box; the sea wall's parapet its precast panels, capping
-/// stones, stains, scuffs and worn hazard paint.
+/// their line's color per box, rusting where the wear tile's paint is thinnest; the sea
+/// wall's parapet its precast panels, capping stones, stains, scuffs and worn hazard
+/// paint; precast barriers their chips, grime and stripes.
 /// Implemented in `effects/harbor_apron.wgsl`.
 pub const HARBOR_APRON: &str = "harbor-apron";
 
@@ -82,6 +83,9 @@ pub const HARBOR_APRON: &str = "harbor-apron";
 /// A shader of its own, so neither it nor the apron compiles the other's code.
 /// Implemented in `effects/harbor_shore.wgsl`.
 pub const HARBOR_SHORE: &str = "harbor-shore";
+
+/// The uv.x offset of a barrier's striped segments ([`ApronMode::Barrier`]).
+pub const BARRIER_STRIPED: f64 = 10.0;
 
 /// What a [`HARBOR_APRON`] surface is (`params[0]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -119,6 +123,12 @@ pub enum ApronMode {
     /// holes, rain and rust stains, tank scuffs and the worn hazard paint of its
     /// kerb band and top edge are all the effect's, in world space.
     Parapet = 11,
+    /// A precast barrier (`concrete_surfaces::concrete_barrier`): the uv is the
+    /// share of the way along its segment (plus [`BARRIER_STRIPED`] on a segment painted with
+    /// hazard stripes) and the share of the barrier's height, the vertex color the
+    /// segment's own tone. The effect chips its edges, darkens its foot, runs rain
+    /// streaks down it and wears its stripes.
+    Barrier = 12,
 }
 
 /// Wind sway of the village meadow tufts (`village-vegetation.ts`), a vertex-only

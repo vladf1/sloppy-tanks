@@ -62,13 +62,14 @@ impl TextureBake {
     }
 }
 
-/// Harbor Havoc's ground wear (`harbor_apron_wear.wgsl`): 12.5 cm texels over the
-/// 128 m round the arena, enough for the stains, wheel paths and puddles it holds,
-/// whose edges are soft; the crisp detail stays per pixel.
+/// Harbor Havoc's ground wear (`harbor_apron_wear.wgsl`): 6.25 cm texels over the
+/// 128 m round the arena, two or three pixels each from the gameplay camera, enough for
+/// the tyre lines, cracks and patches it holds beside the stains and wheel paths; the
+/// aggregate and the sawn joints stay per pixel.
 pub const HARBOR_APRON_WEAR: TextureBake = TextureBake {
     key: effects_scenery::HARBOR_APRON_WEAR,
-    width: 1024,
-    height: 1024,
+    width: 2048,
+    height: 2048,
     source: None,
     wgsl: &[
         HARBOR_APRON_WGSL,
