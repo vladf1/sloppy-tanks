@@ -13,6 +13,7 @@ import {
   clickWidget,
   collectErrors,
   fingers,
+  findWidget,
   launchChrome,
   nextFrame,
   openShell,
@@ -233,6 +234,31 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   const actions = ["Close", "END BATTLE", "RESUME", "SETTINGS"];
   await checkPhoneButtons(page, viewport, actions);
   await shot("pause");
+  if (viewport.width < viewport.height) {
+    const wideClose = await untilWidget(page, "Close");
+    const narrow = { width: 320, height: 568 };
+    await page.setViewportSize(narrow);
+    await untilState(
+      page,
+      async (s) =>
+        s.phase === "paused" &&
+        (await widgets(page)).some((w) => w.label === "Close" && w.x + w.width <= narrow.width),
+      { what: "Team pause on a 320-point phone" },
+    );
+    await nextFrame(page);
+    await checkPhoneButtons(page, narrow, [...actions, "Controls"]);
+    await shot("team-pause-narrow");
+    await page.setViewportSize(viewport);
+    await untilState(
+      page,
+      async () => {
+        const close = await findWidget(page, "Close");
+        return close && Math.abs(close.x - wideClose.x) < 1;
+      },
+      { what: "the Team pause returns to its original width" },
+    );
+    await nextFrame(page);
+  }
   await tapWidget(page, touch, "Controls");
   await checkPhoneButtons(page, viewport, [...actions, "Battle stats"]);
   await shot("controls");

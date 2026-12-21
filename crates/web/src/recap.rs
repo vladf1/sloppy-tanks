@@ -136,22 +136,52 @@ mod tests {
     use super::*;
     use sloppy_core::sim::round_recap::StorageUnavailable;
 
+    struct Records(Option<String>, bool);
+    impl RecordStorage for Records {
+        fn get_item(&self, _: &str) -> Result<Option<String>, StorageUnavailable> {
+            Ok(self.0.clone())
+        }
+        fn set_item(&mut self, _: &str, value: &str) -> Result<(), StorageUnavailable> {
+            if !self.1 {
+                return Err(StorageUnavailable);
+            }
+            self.0 = Some(value.into());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn clearing_solo_saves_the_whole_survival_target_and_unlocks_kill_goals() {
+        use sloppy_core::sim::data::STEP;
+        use sloppy_core::sim::{GameMode, MatchPhase, SimulationSetup, VehicleCommand};
+
+        let mut sim = Simulation::new(
+            123.0,
+            SimulationSetup {
+                game_mode: Some(GameMode::Solo),
+                ..SimulationSetup::default()
+            },
+        );
+        let player = sim.human_index().unwrap();
+        sim.tanks[player].kills = 23;
+        sim.start();
+        // Fast-forward to the last tick, with the elapsed clock a fraction behind
+        // the countdown as it can be after thousands of floating-point steps.
+        sim.match_state.time = STEP;
+        sim.elapsed = SOLO_TIME - STEP - 1e-9;
+        sim.step(VehicleCommand::default(), false);
+        assert_eq!(sim.match_state.phase, MatchPhase::Results);
+        assert_eq!(sim.match_state.winner, Some(sim.human().team));
+        assert!(sim.elapsed < SOLO_TIME);
+
+        let mut store = Records(None, true);
+        let recap = round_recap(&sim, &mut store, Shell::Page);
+        assert_eq!(recap.stats.get(Metric::LongestLife), SOLO_TIME);
+        assert_eq!(SoloTarget::load(&sim, &store), Some(SoloTarget::Kills(24)));
+    }
+
     #[test]
     fn only_a_saved_kill_count_can_be_tied() {
-        struct Records(Option<String>, bool);
-        impl RecordStorage for Records {
-            fn get_item(&self, _: &str) -> Result<Option<String>, StorageUnavailable> {
-                Ok(self.0.clone())
-            }
-            fn set_item(&mut self, _: &str, value: &str) -> Result<(), StorageUnavailable> {
-                if !self.1 {
-                    return Err(StorageUnavailable);
-                }
-                self.0 = Some(value.into());
-                Ok(())
-            }
-        }
-
         let mut sim = Simulation::with_seed(123.0);
         let player = sim.human_index().unwrap();
         sim.tanks[player].kills = 3;

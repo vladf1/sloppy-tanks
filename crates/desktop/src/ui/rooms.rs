@@ -246,6 +246,7 @@ impl RoomsState {
     fn find_room(&mut self, code: String) {
         self.notice.clear();
         self.return_notice.clear();
+        self.returned = false;
         self.link = Some(code);
         self.linked_room.clone_from(&self.link);
         self.follow_link();
@@ -1740,6 +1741,10 @@ mod tests {
         state.returned_from("ABCD2345", "");
         state.follow_link();
         assert_eq!(state.invited_map(), None);
+        assert!(!state.warm_arena(MapId::Village));
+        state.find_room("EFGH6789".into());
+        assert_eq!(state.invited_map(), Some(MapId::Quarry));
+        assert!(state.warm_arena(MapId::Quarry));
         assert!(!state.warm_arena(MapId::Village));
         state.multiplayer = false;
         assert!(state.warm_arena(MapId::Village));

@@ -4,6 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::combat_record::longest_life;
+use super::data::SOLO_TIME;
+use super::types::MatchPhase;
+use super::GameMode;
 use super::math::{js_round, json_number};
 use super::simulation::Simulation;
 
@@ -153,7 +156,19 @@ pub fn recap_stats(simulation: &Simulation) -> RecapStats {
     stats.set(Metric::BestLife, tank.best_life_kills as f64);
     stats.set(Metric::Rank, tank.highest_rank as f64);
     stats.set(Metric::BusiestMinute, combat.busiest_minute as f64);
-    stats.set(Metric::LongestLife, longest_life(simulation).floor());
+    let round = &simulation.match_state;
+    let cleared = simulation.game_mode == GameMode::Solo
+        && round.phase == MatchPhase::Results
+        && round.time == 0.0
+        && round.winner == Some(tank.team);
+    // The countdown decides a clear. Accumulated elapsed time can round down
+    // on the final tick and should still save the full survival target.
+    let survival = if cleared {
+        SOLO_TIME
+    } else {
+        longest_life(simulation).floor()
+    };
+    stats.set(Metric::LongestLife, survival);
     stats.set(Metric::Multikill, combat.multikill as f64);
     stats.set(Metric::ClutchKills, combat.clutch_kills as f64);
     stats.set(Metric::RevengeKills, combat.revenge_kills as f64);

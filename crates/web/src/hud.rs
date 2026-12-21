@@ -846,7 +846,7 @@ impl ScorePill {
         self.objective = Some(match target {
             SoloTarget::Survive(goal) if seconds < goal => Objective::BestIn(goal - seconds),
             SoloTarget::Survive(goal) if seconds - goal >= NOTICE_SECONDS => Objective::Survive,
-            SoloTarget::Kills(goal) if kills < goal => Objective::KillTarget(goal),
+            SoloTarget::Kills(goal) => Objective::KillTarget(goal.max(kills.saturating_add(1))),
             _ => Objective::NewBest,
         });
     }
@@ -989,7 +989,8 @@ mod tests {
             (SoloTarget::Survive(61), 61.0, 2, "NEW BEST!"),
             (SoloTarget::Survive(61), 65.0, 3, "SURVIVE · ONE LIFE"),
             (SoloTarget::Kills(10), 70.0, 9, "GOAL 10 KOs"),
-            (SoloTarget::Kills(10), 70.0, 10, "NEW BEST!"),
+            (SoloTarget::Kills(10), 70.0, 10, "GOAL 11 KOs"),
+            (SoloTarget::Kills(10), 110.0, 12, "GOAL 13 KOs"),
         ] {
             pill.solo_target(target, elapsed, kills);
             assert_eq!(pill.objective.unwrap().to_string(), expected);

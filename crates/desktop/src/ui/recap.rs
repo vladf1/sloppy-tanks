@@ -586,8 +586,7 @@ fn stat_tile(
     }
 }
 
-/// A phone has no room for the death sentence. Lead with the weapon so
-/// the cause stays readable even when the attacker's name needs an ellipsis.
+/// The compact cause belongs to the Solo loss for the current round.
 fn phone_cause(state: &UiState, hud: &Hud, outcome: Outcome) -> Option<paint::ShortText> {
     if hud.game_mode != GameMode::Solo
         || outcome != Outcome::Lost
@@ -595,21 +594,9 @@ fn phone_cause(state: &UiState, hud: &Hud, outcome: Outcome) -> Option<paint::Sh
     {
         return None;
     }
-    let death = state.death.as_ref()?;
-    let source = if death.own_goal {
-        Some("Self-inflicted")
-    } else {
-        death.killer.as_deref().filter(|name| !name.is_empty())
-    };
-    match (death.weapon, source) {
-        (Some(weapon), Some(name)) => Some(paint::short(format_args!("{weapon}  ·  {name}"))),
-        (Some(weapon), None) => Some(paint::short(format_args!("{weapon}"))),
-        (None, Some(name)) if !death.own_goal => {
-            Some(paint::short(format_args!("Destroyed by {name}")))
-        }
-        (None, Some(name)) => Some(paint::short(format_args!("{name}"))),
-        (None, None) => None,
-    }
+    let mut cause = paint::ShortText::default();
+    state.death.as_ref()?.write_compact_cause(&mut cause).ok()?;
+    (!cause.is_empty()).then_some(cause)
 }
 
 /// Keep the score and two personal stats above the actions. A short phone

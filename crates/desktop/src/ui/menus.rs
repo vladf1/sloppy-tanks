@@ -35,6 +35,7 @@ const PHONE_PAUSE_WIDTH: f32 = 420.0;
 const PHONE_PAUSE_WIDE: f32 = 680.0;
 const PHONE_ACTION_ROW: f32 = 480.0;
 const PHONE_CLOSE_SIZE: f32 = 48.0;
+const SCORE_PLATE_HEIGHT: f32 = 54.0;
 const PHONE_PAUSE_PADDING: [f32; 3] = [22.0, 22.0, 22.0];
 pub const PHONE_BUTTON_HEIGHT: f32 = 52.0;
 /// Pause's END BATTLE (`.pause-actions #end-battle`): a phone's at its label's width with
@@ -295,7 +296,7 @@ pub fn score_plates(
     let name_font = bold_font(11.0);
     let label = |index: usize| plate_label(names, team, index);
     let widths = plate_widths(painter, scores, names, team);
-    let height = 54.0;
+    let height = SCORE_PLATE_HEIGHT;
     let total = widths[0] + SCORE_COLON + widths[1];
     let colon = SCORE_COLON;
     let left = right_center.x - total;
@@ -482,11 +483,15 @@ fn phone_head(
             TITLE_LINE,
         )
     } else {
+        let plates_top = PHONE_CLOSE_SIZE + 4.0;
         (
             origin.y - 12.0,
             origin.x + (width - title_width) / 2.0,
-            pos2(origin.x + (width + plates) / 2.0, origin.y + 69.0),
-            96.0,
+            pos2(
+                origin.x + (width + plates) / 2.0,
+                origin.y + plates_top + SCORE_PLATE_HEIGHT / 2.0,
+            ),
+            plates_top + SCORE_PLATE_HEIGHT,
         )
     };
     paint::shadowed(

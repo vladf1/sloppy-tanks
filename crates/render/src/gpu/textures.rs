@@ -307,9 +307,10 @@ let decoderUrl;
 
 // A failed worker cannot send the replies that release arena preparation.
 // Keep the working ones and finish only the lost requests on the page.
-function retire(entry) {
+function retire(entry, reason) {
   const index = decoders.indexOf(entry);
   if (index < 0) return;
+  console.warn("Texture decoder worker retired:", reason);
   decoders.splice(index, 1);
   decoderLimit = decoders.length;
   entry.worker.terminate();
@@ -327,14 +328,15 @@ function decoder() {
   try {
     decoderUrl ??= URL.createObjectURL(new Blob([DECODER], { type: "text/javascript" }));
     worker = new Worker(decoderUrl);
-  } catch {
+  } catch (error) {
+    console.warn("Texture decoder worker could not start:", error);
     decoderLimit = decoders.length;
     return null;
   }
   const entry = { worker, waiting: new Map() };
   worker.onerror = worker.onmessageerror = (event) => {
     event.preventDefault();
-    retire(entry);
+    retire(entry, event.message || event.type);
   };
   worker.onmessage = ({ data }) => {
     const pending = entry.waiting.get(data.id);
@@ -391,8 +393,8 @@ export function textureBitmap(url, flip, crop) {
       entry.waiting.set(request.id, { request, resolve, reject });
       try {
         entry.worker.postMessage(request);
-      } catch {
-        retire(entry);
+      } catch (error) {
+        retire(entry, error);
       }
     });
   };
@@ -423,6 +425,28 @@ async fn fetch_bitmap(
     JsFuture::from(texture_bitmap(url, flip_y && FLIP_BITMAPS_ON_DECODE, crop))
         .await?
         .dyn_into()
+}
+
+/// Holds in-flight file reservations while the shell changes renderers.
+#[cfg(target_arch = "wasm32")]
+pub struct TexturePrefetch {
+    paths: Vec<&'static str>,
+    asset_base: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TexturePrefetch {
+    fn drop(&mut self) {
+        for &path in &self.paths {
+            discard_prefetch(&self.asset_base, path);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn discard_prefetch(asset_base: &str, path: &str) {
+    let file = file_crop(path).map_or(path, |crop| crop.of);
+    discard_texture(&asset_url(asset_base, file));
 }
 
 pub struct TextureStore {
@@ -502,14 +526,23 @@ impl TextureStore {
         self.unlisted = (!paths.is_empty()).then(Vec::new);
     }
 
+    /// Hold file reservations after this store goes away, so its successor can
+    /// reserve the same downloads before releasing these uses.
+    #[cfg(target_arch = "wasm32")]
+    pub fn hold_prefetch(&mut self) -> Option<TexturePrefetch> {
+        (!self.prefetched.is_empty()).then(|| TexturePrefetch {
+            paths: std::mem::take(&mut self.prefetched),
+            asset_base: self.asset_base.clone(),
+        })
+    }
+
     /// Release one reserved decode for each path the interrupted build never used.
     fn keep_prefetched(&mut self, paths: &[&'static str]) {
         self.prefetched.retain(|&path| {
             let keep = paths.contains(&path);
             #[cfg(target_arch = "wasm32")]
             if !keep {
-                let file = file_crop(path).map_or(path, |crop| crop.of);
-                discard_texture(&asset_url(&self.asset_base, file));
+                discard_prefetch(&self.asset_base, path);
             }
             keep
         });

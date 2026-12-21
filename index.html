@@ -481,11 +481,25 @@
         document.getElementById("sloppy-assets")?.textContent || "{}",
       ));
       const files = (globalThis.sloppyFiles = {});
-      const fetchFile = async (path, priority, signal) => {
+      const fetchFile = async (path, priority, signal, progress) => {
         try {
           const response = await fetch(assets[path], { priority, signal });
           if (!response.ok) throw new Error(`HTTP ${response.status} for ${assets[path]}`);
-          files[path] = new Uint8Array(await response.arrayBuffer());
+          progress?.();
+          const file =
+            progress && response.body
+              ? new Response(
+                  response.body.pipeThrough(
+                    new TransformStream({
+                      transform(chunk, stream) {
+                        progress();
+                        stream.enqueue(chunk);
+                      },
+                    }),
+                  ),
+                )
+              : response;
+          files[path] = new Uint8Array(await file.arrayBuffer());
         } catch (error) {
           files[path] = null;
           throw error;
@@ -518,8 +532,13 @@
       globalThis.sloppyRequestFile = (path) => {
         if (path in files || !(path in assets)) return;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), modelTimeoutMs);
-        files[path] = fetchFile(path, "high", controller.signal)
+        let timer;
+        const progress = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => controller.abort(), modelTimeoutMs);
+        };
+        progress();
+        files[path] = fetchFile(path, "high", controller.signal, progress)
           .catch((error) => console.warn(`${path} did not download: ${message(error)}`))
           .finally(() => clearTimeout(timer));
       };

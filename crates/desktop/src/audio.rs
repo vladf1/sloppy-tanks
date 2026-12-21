@@ -37,7 +37,7 @@ fn pool(sound: Sound) -> usize {
         | Sound::ShotRocket
         | Sound::ShotRicochet
         | Sound::ShotPiercing => 16,
-        Sound::Promotion => 2,
+        Sound::Promotion => 3, // A rank-up can still be playing when the two win notes start.
         _ => 12,
     }
 }

@@ -58,6 +58,8 @@ pub use backend::RenderTarget;
 pub use context::GRAPHICS_API;
 pub use inspect::InstanceState;
 pub use pools::PoolId;
+#[cfg(target_arch = "wasm32")]
+pub use textures::TexturePrefetch;
 #[cfg(not(target_arch = "wasm32"))]
 pub use textures::{AssetFiles, set_asset_files};
 pub use textures::{FILE_CROPS, FileCrop};
@@ -1482,6 +1484,12 @@ impl Renderer {
     /// ask for them ([`TextureStore::prefetch`]).
     pub fn prefetch_textures(&mut self, paths: &[&'static str]) {
         self.textures.prefetch(paths);
+    }
+
+    /// Keep the pending browser downloads alive during an engine switch.
+    #[cfg(target_arch = "wasm32")]
+    pub fn hold_texture_prefetch(&mut self) -> Option<TexturePrefetch> {
+        self.textures.hold_prefetch()
     }
 
     /// Report what the last prefetch missed ([`TextureStore::end_prefetch`]).

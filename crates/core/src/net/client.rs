@@ -1781,9 +1781,7 @@ impl NetworkClient {
         self.frame_events.clear();
         self.frame_events
             .extend(displayed.drain(..).map(|event| FrameEvent {
-                player_hit: matches!(event.kind, SimEventType::Hurt | SimEventType::Death)
-                    && event.owner == Some(viewer_id)
-                    && event.team != viewer_team,
+                player_hit: event.is_enemy_hit_by(viewer_id, viewer_team),
                 own: event.id == Some(viewer_id),
                 event,
             }));

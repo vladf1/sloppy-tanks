@@ -159,10 +159,18 @@ impl App {
         match self.mode.take() {
             Some(Mode::Single(mut session)) => match session.pending_room.take() {
                 Some(selection) => {
+                    #[cfg(target_arch = "wasm32")]
+                    let prefetched = session.game.renderer().hold_texture_prefetch();
                     let shell = session.into_shell();
                     crate::surface_layers::release(&shell.window);
                     links::show(Place::Room(&selection.room));
-                    self.launch(join_room(shell, selection, self.options.network.clone()))
+                    self.launch(join_room(
+                        shell,
+                        selection,
+                        self.options.network.clone(),
+                        #[cfg(target_arch = "wasm32")]
+                        prefetched,
+                    ))
                 }
                 None => {
                     self.mode = Some(Mode::Single(session));
@@ -265,10 +273,20 @@ fn user_agent() -> String {
 
 /// The room Battle Setup chose, with `network`'s tools; Battle Setup again with the room
 /// selected, saying why, when it fails.
-async fn join_room(shell: Shell, selection: RoomSelection, network: NetworkTools) -> Option<Mode> {
+async fn join_room(
+    shell: Shell,
+    selection: RoomSelection,
+    network: NetworkTools,
+    #[cfg(target_arch = "wasm32")] prefetched: Option<sloppy_render::gpu::TexturePrefetch>,
+) -> Option<Mode> {
     let window = shell.window.clone();
     let code = selection.room.clone();
-    match RoomSession::new(shell, selection, network).await {
+    let room = RoomSession::new(shell, selection, network).await;
+    // The new renderer has reserved the files it needs, including atlas crops
+    // it shares with the previous prefetch. A failed join releases every use.
+    #[cfg(target_arch = "wasm32")]
+    drop(prefetched);
+    match room {
         Ok(room) => {
             window.request_redraw();
             Some(Mode::Room(Box::new(room)))

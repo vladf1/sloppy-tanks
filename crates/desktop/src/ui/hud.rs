@@ -700,7 +700,7 @@ fn phone_ammo_key(
                 } else {
                     // Leave any live notice in place, including a hint already showing.
                     toast.get_or_insert_with(|| Toast {
-                        text: "Collect an ammo crate".into(),
+                        text: sloppy_web::feedback::AMMO_CRATE_HINT.into(),
                         tone: ToastTone::Pickup,
                         age: 0.0,
                         duration: PICKUP_TOAST_SECONDS,

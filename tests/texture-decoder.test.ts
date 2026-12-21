@@ -13,6 +13,7 @@ const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 function page(block?: "constructor" | "postMessage") {
   const files: string[] = [];
   const calls: unknown[][] = [];
+  const warnings: unknown[][] = [];
   const workers: Decoder[] = [];
   const file = new Blob(["atlas"]);
   let attempts = 0;
@@ -58,6 +59,7 @@ function page(block?: "constructor" | "postMessage") {
     "Worker",
     "fetch",
     "createImageBitmap",
+    "console",
     source + "\nreturn {prefetchTexture, discardTexture, textureBitmap};",
   );
   const { prefetchTexture, discardTexture, textureBitmap } = load(
@@ -65,6 +67,7 @@ function page(block?: "constructor" | "postMessage") {
     Decoder,
     fetch,
     bitmap,
+    { warn: (...args: unknown[]) => warnings.push(args) },
   ) as {
     prefetchTexture(path: string, uses: number): void;
     discardTexture(path: string): void;
@@ -75,6 +78,7 @@ function page(block?: "constructor" | "postMessage") {
     discardTexture,
     textureBitmap,
     workers,
+    warnings,
     calls,
     files,
     file,
@@ -96,6 +100,21 @@ test("abandoning an arena releases its unused files but keeps a shared atlas for
   p.prefetchTexture("houses", 1);
   p.prefetchTexture("atlas", 1);
   assert.deepEqual(p.files.slice(2), ["https://game.invalid/houses", "https://game.invalid/atlas"]);
+});
+
+test("a room can reserve in-flight textures before the departing renderer releases them", async () => {
+  const p = page("constructor");
+  p.prefetchTexture("atlas", 2);
+  p.prefetchTexture("tree", 1);
+  p.prefetchTexture("atlas", 1);
+  p.discardTexture("tree");
+  p.discardTexture("atlas");
+  p.discardTexture("atlas");
+
+  await p.textureBitmap("atlas", false, [256, 0, 256, 256]);
+  assert.deepEqual(p.files, ["https://game.invalid/atlas", "https://game.invalid/tree"]);
+  p.prefetchTexture("atlas", 1);
+  assert.equal(p.files.length, 3, "the room released the last reservation when it decoded");
 });
 
 // An abandoned promise must fail immediately without waiting for a test timeout.
@@ -166,6 +185,7 @@ for (const blocked of ["constructor", "postMessage"] as const) {
     ]);
     assert.deepEqual(p.files, ["https://game.invalid/atlas"]);
     assert.equal(p.attempts(), 1);
+    assert.equal(p.warnings.length, 1);
     await assert.rejects(settled(p.textureBitmap("missing", false)), /404/);
   });
 }
@@ -177,7 +197,10 @@ for (const failure of ["onerror", "onmessageerror"] as const) {
     await nextTurn();
     const [broken, ...healthy] = p.workers;
     assert.equal(broken.requests.length, 2);
-    broken[failure]?.(new Event(failure));
+    const event = Object.assign(new Event(failure), { message: "decode crashed" });
+    broken[failure]?.(event);
+    broken[failure]?.(event);
+    assert.deepEqual(p.warnings, [["Texture decoder worker retired:", "decode crashed"]]);
     for (const worker of healthy) worker.answer();
     assert.deepEqual(await settled(Promise.all(all)), [
       "main",

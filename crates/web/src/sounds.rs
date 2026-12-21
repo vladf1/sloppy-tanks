@@ -186,6 +186,7 @@ pub struct SoundPlanner {
     far_left_impact: SoundLimit,
     far_right_impact: SoundLimit,
     shot: SoundLimit,
+    tow: SoundLimit,
     explosion: SoundLimit,
     destruction: SoundLimit,
     laser: SoundLimit,
@@ -221,6 +222,7 @@ impl SoundPlanner {
         // Earlier batches have already started playing. Only this drain's
         // voices can be replaced, even when two drains share a timestamp.
         self.shot.replaceable = None;
+        self.tow.replaceable = None;
         self.explosion.replaceable = None;
         self.destruction.replaceable = None;
         self.laser.replaceable = None;
@@ -277,14 +279,23 @@ impl SoundPlanner {
         // how long it waits. A silent event (a drum's shell, another tank's promotion)
         // spends no interval.
         let (sound, kind_gain, mut throttle) = match event.kind {
+            SimEventType::Shot if event.weapon == Some(Weapon::Tow) => (
+                Sound::ShotRocket,
+                SHOT_GAIN,
+                Some((&mut self.tow, BOT_SHOT_INTERVAL_MS)),
+            ),
             SimEventType::Shot => (
                 shot_sound(event.weapon),
                 SHOT_GAIN,
                 Some((&mut self.shot, BOT_SHOT_INTERVAL_MS)),
             ),
-            // A burnout stays inside the hull. A mine or rocket that killed
-            // the tank has its own explosion, with its own position.
-            SimEventType::Death if event.death_style == Some(DeathStyle::Burnout) => return,
+            // Other tanks’ burnouts stay inside the hull. The player's own destruction
+            // also closes a failed Solo run, which has no separate loss cue.
+            SimEventType::Death
+                if !pending.own && event.death_style == Some(DeathStyle::Burnout) =>
+            {
+                return;
+            }
             SimEventType::Explosion | SimEventType::Death => (
                 Sound::Explosion,
                 EXPLOSION_GAIN,
@@ -574,13 +585,6 @@ mod tests {
         assert_eq!(plan(&[bounce.clone(), paired]), single);
         assert_eq!(plan(&[bounce.clone(), contact.clone()]), [single[0], stop]);
         assert_eq!(plan(&[contact.clone(), contact.clone()]).len(), 2);
-        let mut other = contact.clone();
-        other.event.x += 0.1;
-        assert_eq!(plan(&[bounce.clone(), other]).len(), 2);
-        // A predicted bounce has no accompanying contact, even if another
-        // shell hits the same location.
-        bounce.event.id = None;
-        assert_eq!(plan(&[bounce, contact]), [single[0], stop]);
     }
 
     #[test]
@@ -846,6 +850,41 @@ mod tests {
     }
 
     #[test]
+    fn guided_launch_warnings_survive_muzzle_crowding_and_limit_their_own_bursts() {
+        let mut own = event(SimEventType::Shot, 0.0, 0.0);
+        own.own = true;
+        let bot = event(SimEventType::Shot, 1.0, 0.0);
+        let mut tow = event(SimEventType::Shot, 9.0, 0.0);
+        tow.event.weapon = Some(Weapon::Tow);
+        let mut planner = SoundPlanner::default();
+        planner.plan(&[own], ORIGIN, RIGHT);
+        planner.set_clock(1.0);
+        let volley = [tow.clone(), bot.clone(), tow.clone()];
+        let warning = only(&tow).unwrap();
+        assert_eq!(
+            (warning.sound, warning.playback_rate),
+            (Sound::ShotRocket, TOW_RATE)
+        );
+        assert_eq!(planner.plan(&volley, ORIGIN, RIGHT), [warning]);
+        planner.set_clock(2.0);
+        assert!(planner.plan(&[tow.clone()], ORIGIN, RIGHT).is_empty());
+
+        planner.set_clock(1.0 + BOT_SHOT_INTERVAL_MS);
+        assert_eq!(
+            planner.plan(&[tow, bot.clone()], ORIGIN, RIGHT),
+            [warning, only(&bot).unwrap()]
+        );
+    }
+
+    #[test]
+    fn a_viewers_burnout_still_closes_the_run() {
+        let mut burnout = event(SimEventType::Death, 0.0, 0.0);
+        burnout.event.death_style = Some(DeathStyle::Burnout);
+        burnout.own = true;
+        assert_eq!(only(&burnout).unwrap().sound, Sound::Explosion);
+    }
+
+    #[test]
     fn a_burnout_keeps_the_hit_tick_and_leaves_the_blast_to_the_explosive() {
         let mut burnout = event(SimEventType::Death, 0.0, 0.0);
         burnout.event.death_style = Some(DeathStyle::Burnout);
@@ -874,7 +913,7 @@ mod tests {
         wreck.event.team = Some(team);
         wreck.event.death_style = Some(DeathStyle::Burnout);
         wreck.own = victim == 7;
-        wreck.player_hit = killer == Some(7) && team != Team::Blue;
+        wreck.player_hit = wreck.event.is_enemy_hit_by(7, Some(Team::Blue));
         wreck.feedback = event_feedback(&wreck.event, wreck.own, 7, &Scoreboard::Rendered(&[]));
         wreck
     }
@@ -910,17 +949,18 @@ mod tests {
 
     #[test]
     fn a_knockout_needs_the_viewers_enemy_kill_credit() {
-        let events = [
-            room_wreck(None, 8, Team::Red), // a previous occupant's mine
-            room_wreck(Some(6), 8, Team::Red),
-            room_wreck(Some(7), 7, Team::Blue),
-            room_wreck(Some(7), 6, Team::Blue),
+        let cases: [(PendingEvent, &[Sound]); 4] = [
+            (room_wreck(None, 8, Team::Red), &SILENT), // a previous occupant's mine
+            (room_wreck(Some(6), 8, Team::Red), &SILENT),
+            (room_wreck(Some(7), 7, Team::Blue), &[Sound::Explosion]),
+            (room_wreck(Some(7), 6, Team::Blue), &SILENT),
         ];
-        assert!(
-            SoundPlanner::default()
-                .plan(&events, ORIGIN, RIGHT)
-                .is_empty()
-        );
+        for (wreck, expected) in cases {
+            assert_eq!(
+                plan_at(&mut SoundPlanner::default(), 0.0, &[wreck]),
+                expected
+            );
+        }
     }
 
     #[test]

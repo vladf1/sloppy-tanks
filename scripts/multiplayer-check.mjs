@@ -184,9 +184,37 @@ async function checkHouseInvite() {
       1,
       "joining reuses the invited house download",
     );
+    await guest.context().close();
+    await checkTextureHandoff(host, room.code);
   } finally {
     await guest.context().close();
     await host.context().close();
+  }
+}
+
+/** The room can take over a texture download still running on the setup screen. */
+async function checkTextureHandoff(host, roomCode) {
+  const guest = await player("texture-guest");
+  try {
+    // Routing also disables the HTTP cache. Use a texture exclusive to Neighborhood.
+    const textures = [];
+    await guest.route(/\/textures\/houses\/solar[.-]/, (route) => {
+      textures.push(route);
+      if (textures.length > 1) return route.continue();
+    });
+    await openShell(guest, `directory=${server.directory}&room=${roomCode}&map=village`);
+    await roomChosen(guest, roomCode);
+    await untilState(guest, () => textures.length > 0, { what: "the invite's solar texture" });
+    await clickWidget(guest, "JOIN ROOM");
+    await untilState(guest, (state) => state.engine === "room" && state.room.link === "Live", {
+      what: "the guest's socket before the texture arrives",
+    });
+    await textures[0].continue();
+    await inRoom(guest, (state) => state.room.code === roomCode && state.room.players >= 2);
+    assert.equal(textures.length, 1, "the room reuses the in-flight solar texture");
+    await noRendererErrors([host, guest], "after the texture handoff");
+  } finally {
+    await guest.context().close();
   }
 }
 

@@ -40,7 +40,7 @@ pub fn collect_pickup(simulation: &mut Simulation, tank_index: usize, supply: &m
     let duration = stats.duration * simulation.power_up_duration_multiplier;
     let tank = &mut simulation.tanks[tank_index];
     let mut label = if duration > 0.0 {
-        format!("{} · {duration}s", stats.name)
+        format!("{} · {duration:.0}s", stats.name)
     } else {
         stats.name.to_string()
     };

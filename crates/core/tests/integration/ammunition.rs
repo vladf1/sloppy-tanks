@@ -180,6 +180,14 @@ fn stress_multipliers_extend_power_ups_and_weapon_crate_payloads_tenfold() {
             "{ammo:?}"
         );
     }
+
+    let kind = PickupKind::Rapid;
+    s.power_up_duration_multiplier = 1.13;
+    let mut c = supply(&mut s, kind, 0.0, 0.0);
+    assert!(collect_pickup(&mut s, 0, &mut c));
+    assert_eq!(s.tanks[0].rapid, pickup_stats(kind).duration * 1.13);
+    let notice = format!("{} · 23s", pickup_stats(kind).name);
+    assert_eq!(s.events.last().unwrap().label.as_ref(), Some(&notice));
 }
 
 #[test]

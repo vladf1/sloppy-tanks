@@ -128,8 +128,8 @@ use sloppy_core::sim::round_recap::{RecordStorage, StorageUnavailable};
 use sloppy_core::sim::simulation::WreckView;
 use sloppy_core::sim::types::{DamageCause, DamageSource};
 use sloppy_core::sim::{
-    CoverKind, FragmentShape, GameMode, MatchPhase, RenderState, Shot, SimEvent, SimEventType,
-    Simulation, SimulationSetup, Team, VehicleCommand, VehicleKind, Weapon,
+    CoverKind, FragmentShape, GameMode, MatchPhase, RenderState, Shot, SimEvent, Simulation,
+    SimulationSetup, Team, VehicleCommand, VehicleKind, Weapon,
 };
 use sloppy_render::presentation::aim_line::TouchAim;
 use sloppy_render::presentation::input::{CommandBuilder, InputFrame};
@@ -1393,9 +1393,7 @@ impl Game {
         let (human_id, human_team) = (human.id, human.team);
         let mut events = std::mem::take(self.sim.events_mut());
         for event in events.drain(..) {
-            let player_hit = matches!(event.kind, SimEventType::Hurt | SimEventType::Death)
-                && event.owner == Some(human_id)
-                && event.team != Some(human_team);
+            let player_hit = event.is_enemy_hit_by(human_id, Some(human_team));
             let own = event.id == Some(human_id);
             let scoreboard = Scoreboard::Simulated(&self.sim.tanks);
             let feedback = event_feedback(&event, own, human_id, &scoreboard);

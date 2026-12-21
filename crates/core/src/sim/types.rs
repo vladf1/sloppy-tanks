@@ -695,6 +695,13 @@ pub struct SimEvent {
 }
 
 impl SimEvent {
+    /// Whether the viewer's weapon hit an enemy, including a hit that wrecked it.
+    pub fn is_enemy_hit_by(&self, viewer: u32, team: Option<Team>) -> bool {
+        matches!(self.kind, SimEventType::Hurt | SimEventType::Death)
+            && self.owner == Some(viewer)
+            && self.team != team
+    }
+
     /// An event of `kind` at a planar position with every optional field unset.
     pub fn at(kind: SimEventType, x: f64, z: f64) -> Self {
         Self {
