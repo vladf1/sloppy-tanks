@@ -93,7 +93,11 @@ fn vg_edge(p: vec2f, plan: VgPlan) -> VgEdge {
         edge.root_damp = smoothstep(-0.45, 0.05, edge.lawn_side) * mix(0.35, 0.8, smoothstep(0.3, 0.7, vg_noise(p * 0.08 + 61.0)));
         edge.straw = smoothstep(0.45, 0.8, vg_noise(p * 0.06 + 50.0));
     }
-    edge.cover = (edge.density - 0.5) * 1.2 + (tuft_height - 0.5) * mix(0.25, 0.75, breadth);
+    // Bald spots a stride across, in the stretches of a lawn that have them: the turf
+    // thins until the soil shows between its clumps.
+    let bald = smoothstep(0.56, 0.8, vg_noise(p * 0.4 + 53.0) * 0.7 + vg_noise(p * 1.5 + 29.0) * 0.3)
+        * smoothstep(0.42, 0.66, vg_noise(p * 0.07 + 83.0) + plan.trampled * 0.3) * plan.inside;
+    edge.cover = (edge.density - 0.5) * 1.2 - bald * 0.95 + (tuft_height - 0.5) * mix(0.25, 0.75, breadth);
     return edge;
 }
 
@@ -144,13 +148,13 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
     }
     // Clumps a couple of metres across, a shade lighter or darker, and drifts of
     // denser, darker tussocks and sparser, sunnier grazed spots.
-    grass = grass * mix(0.9, 1.08, vg_noise(p * 0.55 + 77.0));
+    grass = grass * mix(0.8, 1.16, vg_noise(p * 0.55 + 77.0)) * mix(0.86, 1.12, vg_noise(p * 1.25 + 7.0));
     let tussock_field = vg_noise(p * 0.62 + 17.0);
-    grass = mix(grass, grass * vec3f(0.84, 0.9, 0.82), smoothstep(0.58, 0.78, tussock_field) * 0.55 * (1.0 - walked));
-    grass = mix(grass, grass * vec3f(1.08, 1.06, 0.92), smoothstep(0.4, 0.22, tussock_field) * 0.4 * (1.0 - long_grass));
+    grass = mix(grass, grass * vec3f(0.84, 0.9, 0.82), smoothstep(0.55, 0.75, tussock_field) * 0.8 * (1.0 - walked));
+    grass = mix(grass, grass * vec3f(1.16, 1.08, 0.86), smoothstep(0.42, 0.22, tussock_field) * 0.7 * (1.0 - long_grass));
     // Clover and dark clumps break the carpet.
     let clover = smoothstep(0.66, 0.82, vg_noise(p * 1.3 + 2.0)) * (1.0 - wear) * (1.0 - long_grass);
-    grass = mix(grass, vg_linear(0x3d6f2e), clover * 0.1);
+    grass = mix(grass, vg_linear(0x3f6a36), clover * 0.55);
     // The turf's last metre: the earth between thinning blades in some stretches,
     // straw-dry tips in others.
     let thin = (1.0 - edge.density) * smoothstep(-0.15, 0.15, edge.cover);
@@ -204,13 +208,18 @@ fn vg_bake_earth(p: vec2f, plan: VgPlan, edge: VgEdge, damp_field: f32) -> vec3f
     let lane = select(vec2f(across.y, p.x), vec2f(along.y, p.y), along.x > across.x);
     // Loose, darker and redder where little drives; packed pale and dusty along the
     // busy lines (their streaks at their average).
-    let loose = mix(vg_linear(0x6a5442), vg_linear(0x846b53), smoothstep(0.25, 0.8, vg_fbm(p * 0.07 + 21.0)));
-    let hard = mix(vg_linear(0x8b7a60), vg_linear(0xa18f72), 0.5);
+    let loose = mix(vg_linear(0x64564a), vg_linear(0x7e6e5d), smoothstep(0.25, 0.8, vg_fbm(p * 0.07 + 21.0)));
+    let hard = mix(vg_linear(0x887c6a), vg_linear(0x9e917c), 0.5);
     var soil = mix(loose, hard, smoothstep(0.0, 1.0, packed) * 0.9);
     // The busiest lines are rolled dark and smooth, with drier, paler ground
     // churned up between them in patches a few metres long.
     let rolled = smoothstep(0.55, 0.95, packed) * smoothstep(0.35, 0.65, vg_noise(vec2f(lane.x * 0.9, lane.y * 0.06) + 13.0));
-    soil = mix(soil, soil * vec3f(0.84, 0.82, 0.8), rolled * 0.6);
+    soil = mix(soil, soil * vec3f(0.74, 0.71, 0.69), rolled * 0.75);
+    // Wheel ruts run on along the lane, a hand or two wide, in stretches.
+    let streak = vg_noise(vec2f(lane.x * 2.3, lane.y * 0.07) + 47.0) * 0.65 + vg_noise(vec2f(lane.x * 1.1, lane.y * 0.16) + 5.0) * 0.35;
+    soil = soil * mix(1.0, mix(0.74, 1.2, smoothstep(0.25, 0.75, streak)), 0.35 + packed * 0.65);
+    // Trodden clods and scattered stones, down to the bake's texels.
+    soil = soil * mix(0.88, 1.12, vg_noise(p * 2.1 + 19.0));
     // Broad patches tens of metres across: redder loam, greyer dust and sandier ground.
     let region = vg_noise(p * 0.035 + 7.0);
     soil = soil * mix(1.0, mix(0.9, 1.06, region), packed);
