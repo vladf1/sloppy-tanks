@@ -105,6 +105,8 @@ Rules that cost hours to learn:
 
 ## Checking an immediate launch
 
+For paired house-preparation and damage checks, see [Measuring house destruction during a cold join](house-cold-start.md).
+
 Use `tests/join_timing.studio.luau` as a temporary LocalScript in
 ReplicatedFirst in an isolated Studio slot. Its Play request goes through
 the hangar's own launch path. Record menu, server readiness and the first
