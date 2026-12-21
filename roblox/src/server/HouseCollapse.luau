@@ -1242,10 +1242,9 @@ function HouseCollapse.collapse(options: Options): boolean
 	return true
 end
 
--- Arena.build has destroyed the old folder. Surviving sills hold their cover
--- and the cover's ruin holds the sill, so weak keys alone cannot release either.
--- Keep shared downloads for the new arena. Old standIn workers discard their
--- clones when they find their state gone, without resuming a waiter twice.
+-- Arena.build has destroyed the old folder. Keep shared downloads for the
+-- new arena; old standIn workers discard their clones and avoid resuming
+-- waiters twice when they see their state is gone.
 function HouseCollapse.reset()
 	for _, state in standing do
 		if state.staged then
@@ -1261,5 +1260,23 @@ function HouseCollapse.reset()
 	table.clear(sills)
 	table.clear(movingBones)
 end
+
+-- A watchtower's exported fall (TowerFall): its Ruins entry (bodies, ruin, plinth and
+-- hit boxes), its map's Bodies group and its cover's frame; nil if it has none.
+function HouseCollapse.tower(mapId: string, coverId: number): (any, MeshData.Group?, CFrame?)
+	local found = module("Ruins", mapId)
+	local data = if found then (require(found) :: any)[coverId] else nil
+	if not (data and data.tower and data.bodies) then
+		return nil, nil, nil
+	end
+	local group = bodiesGroup(mapId)
+	local frame = coverFrame(mapId, coverId)
+	if not (group and frame) then
+		return nil, nil, nil
+	end
+	return data, group, frame
+end
+
+HouseCollapse.cloneBody = cloneBody
 
 return HouseCollapse

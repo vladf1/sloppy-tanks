@@ -67,7 +67,8 @@ return function(test, shared, root)
 
 	-- Hold the shared model load until every house has had time to request it.
 	-- Arena.build must return immediately; the renderable ground is already dressed.
-	local function opening(mapId, houses, uploaded, missing, hangar, footings)
+	local function opening(mapId, houses, uploaded, missing, hangar, footings, scenario)
+		scenario = scenario or {}
 		local waiting, deferred, nextFrame = {}, {}, {}
 		local requests, prepared, downloaded = 0, false, not uploaded
 		local function spawn(fn, ...)
@@ -112,13 +113,19 @@ return function(test, shared, root)
 			index("Frame_" .. mapId .. "_" .. i, {})
 			ruins[i] = house
 			models[i] = {}
-			covers[i] = { kind = "House", x = i, z = 0, turn = 0, hp = 100 }
+			covers[i] = if scenario.covers
+				then scenario.covers[i]
+				else { kind = "House", x = i, z = 0, turn = 0, hp = 100 }
 		end
 		local function noop() end
 		local function yes()
 			return true
 		end
-		local layout = { maps = { [mapId] = { id = mapId, cover = covers, half = 40, scale = 1 } } }
+		local layout = {
+			maps = {
+				[mapId] = { id = mapId, cover = covers, half = 40, scale = 1, rules = {} },
+			},
+		}
 		if hangar then
 			local source = shared("Layout")
 			layout.spawns = source.spawns
@@ -179,10 +186,16 @@ return function(test, shared, root)
 			return false
 		end
 		local server = {
-			FallenPieces = { MAX_FRAGMENTS = 1, makeRoom = noop, live = zero, now = zero },
+			FallenPieces = {
+				MAX_FRAGMENTS = 1,
+				makeRoom = noop,
+				live = zero,
+				now = zero,
+				drop = scenario.drop,
+			},
 			HouseFootings = skinLoader,
 			TerrainWater = { apply = noop },
-			MapVisuals = {
+			MapVisuals = scenario.visuals or {
 				ready = yes,
 				placeScenery = yes,
 				dressCover = function(_, _, model)
@@ -233,14 +246,14 @@ return function(test, shared, root)
 			end,
 			delay = noop,
 		}
-		for _, id in { "HouseCollapse", "Arena" } do
+		for _, id in { "HouseCollapse", "TowerFall", "Arena" } do
 			server[id] = luau.load(fs.readFile(root .. "/src/server/" .. id .. ".luau"), {
 				environment = env,
 				debugName = id,
 			})()
 		end
 		local arena = server.Arena
-		arena.themes[mapId] = { builders = { House = noop } }
+		arena.themes[mapId] = { builders = { House = noop, Tower = noop } }
 		arena.build(
 			mapId,
 			nil,
@@ -250,7 +263,9 @@ return function(test, shared, root)
 				end
 				else nil
 		)
-		assert(arena.folder:GetAttribute("Dressed"))
+		if not scenario.visuals then
+			assert(arena.folder:GetAttribute("Dressed"))
+		end
 		return arena,
 			server.HouseCollapse,
 			step,
@@ -265,6 +280,104 @@ return function(test, shared, root)
 	end
 	local houses =
 		table.create(3, { ruin = { 1 }, bodies = { { chunks = { 2, 3 }, sheet = true } } })
+	test(
+		"a voted arena retries after a scenery timeout and dresses only the active arena",
+		function()
+			for _, replace in { false, true } do
+				local attempts, dressed = 0, 0
+				local ready = false
+				local arena, _, step = opening("Neighborhood", houses, false, nil, nil, nil, {
+					visuals = {
+						ready = function()
+							return ready
+						end,
+						placeScenery = function(_, folder)
+							if not ready then
+								return false
+							end
+							assert(folder.Parent, "tried to dress a discarded arena")
+							dressed += 1
+							return true
+						end,
+						dressCover = function(_, _, model)
+							if ready then
+								model:SetAttribute("Dressed", true)
+							end
+						end,
+						prepare = function()
+							attempts += 1
+							if attempts == 1 then
+								error("Timed out preparing Neighborhood", 0)
+							end
+							ready = true
+						end,
+					},
+				})
+				local first = arena.folder
+				assert(attempts == 1 and not first:GetAttribute("Dressed"))
+				if replace then
+					arena.build("Neighborhood")
+				end
+				step()
+				assert(attempts == 2 and dressed == 1, "retry should dress only the current arena")
+				assert(arena.folder:GetAttribute("Dressed"), "late assets never reached the arena")
+				for _, cover in arena.covers do
+					assert(
+						cover.model:GetAttribute("Dressed"),
+						"late assets never dressed the cover"
+					)
+				end
+			end
+		end
+	)
+	test("both Village towers lose their hit boxes and leave footings when destroyed", function()
+		local covers, exports = {}, {}
+		for _, cover in shared("Layout").maps.Village.cover do
+			if cover.kind == "Tower" then
+				table.insert(covers, cover)
+				table.insert(exports, {
+					tower = true,
+					plinth = { turn = 0, w = 2, d = 2, h = 0 },
+					hits = { { 0, 2, 0, 0.5, 2, 0.5, 0, 0, 0, 1 } },
+					bodies = { { chunks = { 2 } } },
+					ruin = { 1 },
+				})
+			end
+		end
+		assert(#covers == 2, "expected the two authored Village towers")
+		local falls = 0
+		local arena = opening("Village", exports, false, nil, nil, nil, {
+			covers = covers,
+			drop = function(options)
+				falls += 1
+				assert(options.group == "Toppling" and #options.parts == 1)
+				local rootPart = options.parts[1]
+				assert(not rootPart.CanQuery and not rootPart.CanCollide)
+				rootPart.Parent = options.folder
+				rootPart.AssemblyCenterOfMass = rootPart.Position
+				for _, part in options.carried do
+					part.Parent = options.folder
+				end
+				return { root = rootPart }
+			end,
+		})
+		local invalidated = {}
+		arena.onFootprintChanged = function(cover)
+			assert(not cover.alive)
+			invalidated[cover.id] = true
+		end
+		for _, tower in arena.covers do
+			local model = tower.model
+			assert(model.Hit.CanQuery and model.Hit.CanCollide)
+			model.Hit.Position = model.Hit.CFrame.Position
+			assert(arena.damage(tower, tower.hp, tower.position + V.xAxis, nil))
+			assert(
+				not model.Parent and invalidated[tower.id],
+				"tower footprint stayed in the arena"
+			)
+		end
+		assert(falls == 2 and #arena.coverFolder.Ruins:GetChildren() == 2)
+	end)
 	test("a cold house upload resumes one complete hidden house per frame", function()
 		for _, map in { "Village", "Neighborhood" } do
 			local arena, _, step, finish = opening(map, houses, true)

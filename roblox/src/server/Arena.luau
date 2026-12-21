@@ -1089,6 +1089,8 @@ local function buildCover(id: number, def: Layout.Cover, parent: Instance): Cove
 	}
 end
 
+local SCENERY_RETRY_DELAY = 1
+
 -- The opening arena can build its physical layout while assets arrive.
 -- Keep it detached until the visuals are ready so clients never receive
 -- the temporary scenery. Later rounds keep their normal streaming path.
@@ -1167,8 +1169,22 @@ function Arena.build(
 	if not MapVisuals.placeScenery(map.id, folder, ground) then
 		-- The first round on a map builds its meshes, then dresses what still stands.
 		task.spawn(function()
-			MapVisuals.prepare(map.id)
-			if Arena.folder ~= folder then
+			local function current(): boolean
+				return Arena.folder == folder and folder.Parent ~= nil
+			end
+			while current() and not MapVisuals.ready(map.id) do
+				local ok, failure = pcall(MapVisuals.prepare, map.id)
+				if ok then
+					break
+				end
+				if not current() then
+					return
+				end
+				-- A timed-out download can still finish and warm both groups.
+				warn(failure)
+				task.wait(SCENERY_RETRY_DELAY)
+			end
+			if not current() then
 				return
 			end
 			MapVisuals.placeScenery(map.id, folder, ground)

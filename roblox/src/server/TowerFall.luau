@@ -108,7 +108,6 @@ function TowerFall.fall(options: {
 	for _, part in ruin do
 		part.Parent = options.ruins
 	end
-	HouseCollapse.keepRuin(cover, ruin)
 
 	-- The leg nearest the blow is shot out from under it, and the frame tips toward that
 	-- corner about the line between the two legs beside the gap, as the original's does
