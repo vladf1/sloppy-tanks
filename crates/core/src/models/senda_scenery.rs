@@ -67,8 +67,8 @@ use super::village_ground::fbm;
 const STREET_HALF_WALK: f64 = crate::sim::senda_layout::STREET_HALF + PARKWAY + SIDEWALK;
 /// How far the grass reaches across, centred on the arena (m), past the hills' crests,
 /// and its vertices' spacing (m).
-const GROUND_EXTENT: f64 = 340.0;
-const GROUND_STEP: f64 = 2.75;
+const GROUND_EXTENT: f64 = 342.0;
+const GROUND_STEP: f64 = 3.0;
 /// Paving colours: asphalt weathered to the light grey of the tract's streets (about
 /// two thirds as bright as the sidewalk), sidewalk and kerb concrete, driveways a warmer
 /// broom-finished concrete, and Senda Parkway's raised median, bark mulch under its
@@ -633,10 +633,12 @@ pub fn senda_scenery() -> Node {
     design.children.push(bank_planting());
     design.children.push(yard_props());
     design.children.push(street_lamps());
+    super::senda_drape::drape(&mut design, 1.0);
     design.scale = DVec3::splat(SENDA_SCALE);
     let mut pads = Node::group("");
     pads.children.push(create_spawn_pads(SENDA_SCALE));
     batch(&mut pads);
+    super::senda_drape::drape(&mut pads, SENDA_SCALE);
     let mut root = Node::group("senda-scenery");
     root.children.push(design);
     root.children.push(pads);

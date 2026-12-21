@@ -103,6 +103,7 @@ mod quarry_site_details;
 mod quarry_soil;
 mod quarry_terrain;
 mod scenery;
+mod senda_drape;
 mod senda_hills;
 mod senda_scenery;
 mod village_atmosphere;

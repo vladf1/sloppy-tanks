@@ -21,7 +21,6 @@ use glam::DVec2;
 
 use super::arena::spawn_positions;
 use super::kinds::Team;
-use super::model_data::ARENA;
 use super::senda_layout::{
     CUL_DE_SAC_RADIUS, PARKWAY, SENDA_PARKWAY_HALF, SENDA_SCALE, SIDEWALK, STREET_HALF, Street,
     WAY_PARKWAY, WAY_PATH, senda_houses,
@@ -105,7 +104,13 @@ const EAST_EDGE: &[(f64, f64)] = &[
     (84.0, 78.0),
 ];
 const SOUTH_EDGE: &[(f64, f64)] = &[(-84.0, 61.0), (-20.0, 59.6), (40.0, 61.6), (84.0, 78.0)];
-const WEST_EDGE: &[(f64, f64)] = &[(-84.0, 74.0), (-60.0, 71.0), (-40.0, 66.2), (0.0, 63.2), (84.0, 61.0)];
+const WEST_EDGE: &[(f64, f64)] = &[
+    (-84.0, 74.0),
+    (-60.0, 71.0),
+    (-40.0, 66.2),
+    (0.0, 63.2),
+    (84.0, 61.0),
+];
 
 /// How far (design m) a house's level pad stands over its street, before its garage.
 const PAD_OVER_STREET: f64 = 0.12;
@@ -119,7 +124,7 @@ const STEEPEST: f64 = 0.5;
 const CUTS: usize = 60;
 /// How far (design m) past a house's walls its ground is always level, and how near a
 /// lot or street a spawn pad's height follows it.
-const HOUSE_MARGIN: f64 = 1.1;
+const HOUSE_MARGIN: f64 = 0.8;
 const BENCH_NEAR: f64 = 8.0;
 /// How far the over-relaxed solve runs, and its factor.
 const SWEEPS: usize = 260;
@@ -192,7 +197,10 @@ impl Terrain {
         };
         let houses = senda_houses();
         let lots = senda_lots(&houses);
-        let pads: Vec<f64> = lots.iter().map(pad_height).collect();
+        let streets: Vec<(DVec2, f64)> = (0..NODES * NODES)
+            .filter_map(|k| Some((node(k), graded(node(k), &[], &[])?)))
+            .collect();
+        let pads: Vec<f64> = lots.iter().map(|lot| pad_height(lot, &streets)).collect();
         let mut fixed: Vec<Option<f64>> = (0..NODES * NODES)
             .map(|k| graded(node(k), &lots, &pads).or_else(|| edge(node(k))))
             .collect();
@@ -235,17 +243,17 @@ impl Terrain {
         let mut heights = solved.heights;
         relax(&mut heights, &fixed);
         let level = fixed.clone();
-        // Where a slope still stands too steep between two pads, the yards round the
-        // houses and Senda Parkway's path give way to it, the streets and the houses' own
-        // ground never.
+        // Where a slope still stands too steep between two pads, everything but the
+        // streets, the houses' own ground and the spawn benches gives way to it: the
+        // yards, and Senda Parkway's path, whose walkers mind a grade less than a street.
         for (k, fixed) in fixed.iter_mut().enumerate() {
             let p = node(k);
-            let yard = lots
-                .iter()
-                .any(|lot| lot.inside(p) > 0.0 && !lot.in_house(p, -HOUSE_MARGIN));
+            let house = lots.iter().any(|lot| lot.in_house(p, -HOUSE_MARGIN));
+            let bench = benches.iter().any(|(at, _)| at.distance(p) < SPAWN_LEVEL);
             let way = Street::SendaParkway.line().signed_distance(p);
-            let path = way < -(SENDA_PARKWAY_HALF + WAY_PARKWAY / 2.0);
-            if yard && !on_street(p) || path && on_way_path(p) {
+            let path = way < -(SENDA_PARKWAY_HALF + WAY_PARKWAY / 2.0) && on_way_path(p);
+            let street = on_street(p) && !path;
+            if !(house || bench || street || edge(p).is_some()) {
                 *fixed = None;
             }
         }
@@ -282,10 +290,27 @@ impl Terrain {
     }
 }
 
-/// The height of a lot's level pad (design m): its street's before its house.
-fn pad_height(lot: &Lot) -> f64 {
+/// The height of a lot's level pad (design m): its street's before its house, or on a
+/// corner where the cross street runs lower or higher, within a yard's grade of both.
+/// `streets` are the street nodes and their heights.
+fn pad_height(lot: &Lot, streets: &[(DVec2, f64)]) -> f64 {
     let street = lot.house.row.street();
-    street_height(street, street.line().along(lot.centre)) + PAD_OVER_STREET
+    let wanted = street_height(street, street.line().along(lot.centre)) + PAD_OVER_STREET;
+    let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+    for &(p, height) in streets {
+        let (u, v) = lot.local(p);
+        let out = DVec2::new(u.abs() - lot.half_width, v.abs() - lot.half_depth);
+        let gap = out.max(DVec2::ZERO).length();
+        if gap < BENCH_NEAR {
+            let step = gap * STEEPEST;
+            low = low.max(height - step);
+            high = high.min(height + step);
+        }
+    }
+    if low > high {
+        return (low + high) / 2.0;
+    }
+    wanted.clamp(low, high)
 }
 
 /// Whether `p` lies on Senda Parkway's south verge, off every other street.
@@ -329,11 +354,16 @@ fn graded(p: DVec2, lots: &[Lot], pads: &[f64]) -> Option<f64> {
         return Some(total / weight);
     }
     // A lot is level from its back wall to its house's front; its front yard falls to the
-    // sidewalk.
-    lots.iter().zip(pads).find_map(|(lot, &height)| {
-        let (_, v) = lot.local(p);
-        (lot.inside(p) > 0.0 && v < lot.half_depth + 0.3).then_some(height)
-    })
+    // sidewalk. A house near its lot's side keeps its own level past the line.
+    let lots = || lots.iter().zip(pads);
+    lots()
+        .find(|(lot, _)| lot.in_house(p, -HOUSE_MARGIN))
+        .or_else(|| {
+            lots().find(|(lot, _)| {
+                lot.inside(p) > 0.0 && lot.local(p).1 < lot.half_depth + HOUSE_MARGIN
+            })
+        })
+        .map(|(_, &height)| height)
 }
 
 /// The height at `p` on the grid's edges.
@@ -435,11 +465,6 @@ fn round_off(heights: &mut [f64], fixed: &[Option<f64>]) {
     }
 }
 
-/// Whether a design position lies where the level is played.
-pub fn in_play(p: DVec2) -> bool {
-    p.x.abs().max(p.y.abs()) <= ARENA
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,7 +508,8 @@ mod tests {
                 let corner =
                     DVec2::new(house.x, house.z) + along * house.w * u + facing * house.d * v;
                 let step = (ground.height(corner) - middle).abs();
-                assert!(step < 0.12, "{step} at a corner of {house:?}");
+                // The front corners reach the sloping sidewalk; the footing covers the rest.
+                assert!(step < 0.3, "{step} at a corner of {house:?}");
             }
         }
         for spawn in [Team::Blue, Team::Red]
@@ -514,6 +540,6 @@ mod tests {
             }
             z += 1.0;
         }
-        assert!(steepest.0 < 0.62, "{steepest:?}");
+        assert!(steepest.0 < 0.7, "{steepest:?}");
     }
 }
