@@ -26,7 +26,7 @@ pub const ACCUM_CELLS: usize = 105;
 const EXTENT: f64 = QUARRY_TERRAIN_EXTENT;
 
 /// The 256² value-noise table (seeded, stored as f32 like the Float32Array).
-fn soil_noise() -> &'static [f32] {
+pub(super) fn soil_noise() -> &'static [f32] {
     static NOISE: OnceLock<Vec<f32>> = OnceLock::new();
     NOISE.get_or_init(|| {
         let mut seed = Random::new(38012.0);
@@ -35,7 +35,7 @@ fn soil_noise() -> &'static [f32] {
 }
 
 /// Smooth deterministic value noise, shared by the macro soil and fine aggregate.
-fn noise(table: &[f32], x: f64, z: f64) -> f64 {
+pub(super) fn noise(table: &[f32], x: f64, z: f64) -> f64 {
     let ix = x.floor();
     let iz = z.floor();
     let hash = |a: f64, b: f64| {
@@ -101,7 +101,7 @@ const ROCK_ROW_REACH: f64 = ROCK_SHED_REACH + CONTACT_LEAN;
 
 /// The rocks whose footprints come within `reach` of the row at `z`: most rows
 /// meet none, so the per-pixel distance below rarely has anything to test.
-fn rocks_near_row(z: f64, reach: f64) -> Vec<[f64; 5]> {
+pub(super) fn rocks_near_row(z: f64, reach: f64) -> Vec<[f64; 5]> {
     rock_footprints()
         .iter()
         .filter(|&&[_, cz, _, half_d, _]| (z - cz).abs() < half_d + reach)
@@ -111,7 +111,7 @@ fn rocks_near_row(z: f64, reach: f64) -> Vec<[f64; 5]> {
 
 /// Distance (metres) from x/z to the nearest of `rocks`' footprint edges,
 /// negative inside, capped at `reach`.
-fn rock_distance(rocks: &[[f64; 5]], x: f64, z: f64, reach: f64) -> f64 {
+pub(super) fn rock_distance(rocks: &[[f64; 5]], x: f64, z: f64, reach: f64) -> f64 {
     let mut best = reach;
     for &[cx, cz, half_w, half_d, round] in rocks {
         let qx = (x - cx).abs() - (half_w - round);
@@ -181,46 +181,19 @@ const HAUL_RING_RUTS: [f64; 4] = [-3.4, -1.1, 1.1, 3.4];
 
 /// Blast patterns set out on the open floor: centre x/z, turn (radians), rows
 /// and columns of holes. Mirrored like the layout, clear of cover and roads.
-const BLAST_PATTERNS: [(f64, f64, f64, usize, usize); 2] =
+pub(super) const BLAST_PATTERNS: [(f64, f64, f64, usize, usize); 2] =
     [(9.0, -19.0, 0.25, 3, 4), (-9.0, 19.0, 0.25, 3, 4)];
-/// Spacing of a pattern's holes, and the reach of each hole's cuttings, metres.
-const BLAST_SPACING: f64 = 3.0;
-const CUTTINGS_REACH: f64 = 0.85;
+/// Spacing of a pattern's holes, metres. The holes and their cuttings are drawn with
+/// the floor's detail (`quarry_ground_detail.rs`).
+pub(super) const BLAST_SPACING: f64 = 3.0;
 
-/// A drilled blast pattern at (x, z): (hole collar, cuttings, paint mark), each
-/// 0..1. Each hole is a dark collar in a pale ring of rock flour, with a dab
-/// of orange marking paint beside it. `turns` holds each pattern's turn's sine and
-/// cosine.
-fn blast_pattern(x: f64, z: f64, turns: &[(f64, f64); 2]) -> (f64, f64, f64) {
-    for ((cx, cz, _, rows, columns), &(sin, cos)) in BLAST_PATTERNS.into_iter().zip(turns) {
-        let (dx, dz) = (x - cx, z - cz);
-        let (u, v) = (dx * cos + dz * sin, -dx * sin + dz * cos);
-        let (half_u, half_v) = (
-            (columns as f64 - 1.0) * BLAST_SPACING / 2.0,
-            (rows as f64 - 1.0) * BLAST_SPACING / 2.0,
-        );
-        if u.abs() > half_u + 1.0 || v.abs() > half_v + 1.0 {
-            continue;
-        }
-        let (gu, gv) = (
-            ((u + half_u) / BLAST_SPACING)
-                .round()
-                .clamp(0.0, columns as f64 - 1.0),
-            ((v + half_v) / BLAST_SPACING)
-                .round()
-                .clamp(0.0, rows as f64 - 1.0),
-        );
-        let (ou, ov) = (
-            u + half_u - gu * BLAST_SPACING,
-            v + half_v - gv * BLAST_SPACING,
-        );
-        let d = js_hypot2(ou, ov);
-        let collar = 1.0 - smoothstep(d, 0.08, 0.15);
-        let cuttings = (1.0 - smoothstep(d, 0.15, CUTTINGS_REACH)).powf(0.7) * (1.0 - collar);
-        let paint = 1.0 - smoothstep(js_hypot2(ou - 0.5, ov + 0.35), 0.1, 0.16);
-        return (collar, cuttings, paint);
-    }
-    (0.0, 0.0, 0.0)
+/// Distance (metres) from x/z to the centre line of the nearer haul road: the rounded
+/// loop, or the east/west crossing, whose wander's sine at `x` is `crossing`.
+pub(super) fn road_distance(x: f64, z: f64, crossing: f64) -> f64 {
+    let qx = x.abs() - 39.0;
+    let qz = z.abs() - 39.0;
+    let loop_distance = (js_hypot2(qx.max(0.0), qz.max(0.0)) + qx.max(qz).min(0.0) - 12.0).abs();
+    loop_distance.min((z - crossing * 1.6).abs())
 }
 
 /// Half width of a tyre rut's pressed trough, and how far out from a rut's
@@ -348,17 +321,17 @@ fn pixel_hash(col: usize, row: usize) -> f64 {
 
 /// The hue every soil value takes (sRGB, luma 1): the red-orange sand of the
 /// Colorado Plateau's sandstone country rather than bleached buff.
-const SOIL_HUE: [f64; 3] = [1.3, 0.93, 0.8];
+const SOIL_HUE: [f64; 3] = [1.22, 0.95, 0.85];
 /// How much of its luma a soil value keeps in that hue: the dusty sand stays paler
 /// than the red buttes, so dark red tanks and drums still stand out on it.
-const SOIL_VALUE: f64 = 0.86;
+const SOIL_VALUE: f64 = 0.895;
 /// How much of each zone's own tint survives (the road's grey, the spoil's red),
 /// so the floor still zones by colour as well as by value.
-const SOIL_ZONE_TINT: f64 = 0.25;
+const SOIL_ZONE_TINT: f64 = 0.35;
 
 /// How much of the graded roads and gravel beds keeps its grey crushed stone
 /// rather than taking the sand's hue, so they still zone apart from the sand.
-const SOIL_GREY_KEEP: f64 = 0.55;
+const SOIL_GREY_KEEP: f64 = 0.95;
 
 /// The floor's colours, laid out above as buff zones, recast in the hue of
 /// red desert sand: each zone keeps its value and part of its own tint, and
@@ -472,7 +445,6 @@ fn bake_row(
     let warp_z = (z * 0.023 - 0.6).sin();
     // The loader path that curves along z.
     let loader_z = ((z * 0.037 + 2.1).sin(), (z * 0.037 + 2.1).cos());
-    let blast_turns = BLAST_PATTERNS.map(|(_, _, turn, _, _)| turn.sin_cos());
     let pads = spawn_positions(Team::Red, 1.0);
     for col in 0..size {
         let x = columns.x[col];
@@ -489,12 +461,7 @@ fn bake_row(
         let rocky = 1.0 - smoothstep(macro_field - warp * 0.15, 0.31, 0.43);
         // Rounded outer haul loop and a gently wandering east/west crossing: a
         // graded, compacted bed with crisp shoulders and a windrow of loose spill.
-        let qx = x.abs() - 39.0;
-        let qz = z.abs() - 39.0;
-        let loop_distance =
-            (js_hypot2(qx.max(0.0), qz.max(0.0)) + qx.max(qz).min(0.0) - 12.0).abs();
-        let crossing = (z - columns.crossing[col] * 1.6).abs();
-        let distance = loop_distance.min(crossing);
+        let distance = road_distance(x, z, columns.crossing[col]);
         let mut road = 0.0;
         let mut windrow = 0.0;
         let mut rut = 0.0;
@@ -509,18 +476,24 @@ fn bake_row(
                 + (noise(table, x * 0.9, z * 0.9) - 0.5) * 0.5;
             // The compacted bed ends at the grader's cut: a defined edge that
             // wanders in long runs, frayed only where wheels have strayed over it.
-            road = 1.0 - smoothstep(distance + edge, 4.2, 4.65);
+            // In places the wind has carried sand in over the shoulder, a tongue that
+            // buries the cut and thins out across the outer wheel path.
+            let finger = (noise(table, x * 0.55 + 41.0, z * 0.55 + 7.0) - 0.5) * 1.6;
+            let spill = smoothstep(noise(table, x * 0.1 - 23.0, z * 0.1 + 15.0), 0.5, 0.72);
+            let bed = distance + edge + spill * (0.8 + finger);
+            road = 1.0 - smoothstep(bed, 4.2 - spill * 1.9, 4.65);
             // The bladed edge: a thin, broken step of shade where the bed was cut.
             let cut = (distance + edge - 4.5) / 0.22;
-            road_edge = (-cut * cut).exp() * 0.6;
+            road_edge = (-cut * cut).exp() * 0.6 * (1.0 - spill);
             // A shoulder of crushed stone the grader left outside the cut, then
             // its windrow: a ridge of pale spill, its crest broken where tyres
             // have cut through it.
             shoulder_gravel = smoothstep(distance + edge, 4.4, 4.8)
-                * (1.0 - smoothstep(distance + edge * 0.7, 5.6, 6.6));
+                * (1.0 - smoothstep(distance + edge * 0.7, 5.6, 6.6))
+                * (1.0 - spill * 0.9);
             let w = (distance + edge * 0.7 - 6.0) / 0.8;
             let breach = smoothstep(noise(table, x * 0.19 + 31.0, z * 0.19 - 8.0), 0.18, 0.3);
-            windrow = (-w * w).exp() * breach;
+            windrow = (-w * w).exp() * breach * (1.0 - spill * 0.7);
             // Two lanes, each with the two wheel paths every truck runs in: broad
             // dark compacted bands carrying the road's direction, spreading and
             // wearing deepest where traffic turns and bunches.
@@ -572,14 +545,14 @@ fn bake_row(
             0.78,
         ) * (1.0 - rut * 1.6).max(0.0);
         let packed = road * (1.0 - blown * 0.4);
-        r += (160.0 - r) * packed;
-        g += (146.0 - g) * packed;
-        b += (126.0 - b) * packed;
+        r += (150.0 - r) * packed;
+        g += (143.0 - g) * packed;
+        b += (132.0 - b) * packed;
         // The wheel paths: rolled harder and darker still, a cooler grey where
         // the fines have been ground and the water truck's damp lingers.
-        r += (134.0 - r) * rut * 0.45;
-        g += (124.0 - g) * rut * 0.45;
-        b += (110.0 - b) * rut * 0.45;
+        r += (118.0 - r) * rut * 0.5;
+        g += (114.0 - g) * rut * 0.5;
+        b += (108.0 - b) * rut * 0.5;
         // The crushed-stone shoulder: grey-buff grit a shade off the bed.
         r += (172.0 - r) * shoulder_gravel * 0.6;
         g += (158.0 - g) * shoulder_gravel * 0.6;
@@ -828,14 +801,6 @@ fn bake_row(
             - wall_shade.min(1.0) * 0.26
             - under_wall * 0.55
             - pad_contact * 0.3;
-        let (collar, cuttings, paint) = blast_pattern(x, z, &blast_turns);
-        r += (196.0 - r) * cuttings * 0.75;
-        g += (188.0 - g) * cuttings * 0.75;
-        b += (172.0 - b) * cuttings * 0.75;
-        r += (214.0 - r) * paint;
-        g += (98.0 - g) * paint;
-        b += (42.0 - b) * paint;
-        let occlusion = occlusion * (1.0 - collar * 0.6);
         let [r, g, b] = arizona_soil(
             [
                 (r + shade) * occlusion,
@@ -870,7 +835,7 @@ mod tests {
         let road = [160.0, 146.0, 126.0];
         let red_sand = arizona_soil(sand, 0.0);
         assert!(red_sand[0] > red_sand[1] && red_sand[1] > red_sand[2]);
-        assert!(warmth(red_sand) > warmth(sand) * 1.2, "{red_sand:?}");
+        assert!(warmth(red_sand) > warmth(sand) * 1.05, "{red_sand:?}");
         // The road keeps part of its crushed stone's grey.
         let graded = arizona_soil(road, 1.0);
         assert!(

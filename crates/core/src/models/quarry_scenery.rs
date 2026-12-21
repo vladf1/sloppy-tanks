@@ -40,6 +40,7 @@ use super::quarry_surfaces::{
     sandstone_rubble, sandstone_scatter, surface_height,
 };
 use super::quarry_terrain::{QUARRY_BANK_TOP, quarry_ground_drop, quarry_terrain, soil_uvs};
+use super::quarry_yard_stones::{wall_rubble, yard_stones};
 
 /// Where a loose stone at x/z rests: on `heap` (world triangles) or the drawn
 /// ground, whichever is higher there.
@@ -464,7 +465,9 @@ pub fn quarry_scenery() -> Node {
     geology
         .children
         .push(shadow_receiver(Arc::new(cuttings), spoil.clone()));
-    // Local rubble stays outside the boundary; it never advertises nonexistent cover.
+    geology.children.extend(yard_stones());
+    geology.children.extend(wall_rubble());
+    // Rubble a tank could take for cover stays outside the boundary; it never advertises nonexistent cover.
     for i in 0..BOUNDARY_ROCKS {
         let side = if i % 2 == 1 { -1.0 } else { 1.0 };
         let mut rock = sandstone_rock(
@@ -782,6 +785,22 @@ const OUTER_DRIFT: [(f64, f64); 5] = [
     (2.2, 0.05),
     (3.0, 0.0),
 ];
+/// Least height of the sand banked against a wall face `out` metres from it: a stone
+/// there sinks into the drift's swells but never hangs over its hollows.
+pub(super) fn wall_drift_height(inner: bool, out: f64) -> f64 {
+    let profile = if inner { &INNER_DRIFT } else { &OUTER_DRIFT };
+    profile
+        .windows(2)
+        .find(|pair| out <= pair[1].0)
+        .map_or(0.0, |pair| {
+            let t = (out - pair[0].0) / (pair[1].0 - pair[0].0);
+            pair[0].1 + (pair[1].1 - pair[0].1) * t
+        })
+        * DRIFT_LEAST
+}
+
+/// The lowest a drift's swell dips along the wall, of its profile.
+const DRIFT_LEAST: f64 = 0.1;
 /// Length of one culled drift chunk along the wall, in metres.
 const DRIFT_CHUNK: f64 = 30.0;
 

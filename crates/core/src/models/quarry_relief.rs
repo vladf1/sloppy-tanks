@@ -11,6 +11,7 @@
 //! costs a few percent of the soil bake. Like the bake it is a pure function of
 //! the pixel, so any row split gives the same pixels.
 
+use super::quarry_ground_detail::shade_detail;
 use super::quarry_soil::{QUARRY_SOIL_SIZE, QUARRY_TERRAIN_EXTENT, write_quarry_soil};
 
 /// Soil pixels between the relief's lattice points.
@@ -35,15 +36,15 @@ const DRIFT_TONGUE: f64 = 7.0;
 
 /// The quarry's sun (`theme_look`: from (-50, 34, 29) toward the origin), the
 /// direction toward it.
-const SUN_DIRECTION: [f64; 3] = [-0.745_6, 0.507_0, 0.432_4];
+pub(super) const SUN_DIRECTION: [f64; 3] = [-0.745_6, 0.507_0, 0.432_4];
 /// The share of the floor's light that comes straight from the sun, which the
 /// slopes turn toward or away from it; the sky's and the bounce's barely change.
-const DIRECT_SHARE: f64 = 0.65;
+pub(super) const DIRECT_SHARE: f64 = 0.65;
 /// Exponent from a linear multiplier to the sRGB-encoded one that has the same
 /// effect (the sRGB curve's power-law fit).
-const SRGB_EXPONENT: f64 = 1.0 / 2.2;
+pub(super) const SRGB_EXPONENT: f64 = 1.0 / 2.2;
 
-/// The bake's soil with its relief, rows `[start, end)`: what the quarry soil
+/// The bake's soil with its relief and detail, rows `[start, end)`: what the quarry soil
 /// texture holds.
 pub fn bake_quarry_ground(accum: &[f32], start: usize, end: usize) -> Vec<u8> {
     let mut pixels = vec![0; (end - start) * QUARRY_SOIL_SIZE * 4];
@@ -55,6 +56,7 @@ pub fn bake_quarry_ground(accum: &[f32], start: usize, end: usize) -> Vec<u8> {
 pub fn write_quarry_ground(accum: &[f32], start: usize, pixels: &mut [u8]) {
     write_quarry_soil(accum, start, pixels);
     shade_relief(pixels, start);
+    shade_detail(pixels, start);
 }
 
 /// Multiply the relief's tint and slope shade into soil rows starting at `start`
@@ -194,7 +196,7 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
 }
 
 /// Smoothstep from `e0` to `e1`, either way round.
-fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
+pub(super) fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

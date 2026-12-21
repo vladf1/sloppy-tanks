@@ -78,8 +78,8 @@ fn quarry_scenery_is_pinned() {
         "quarry scenery",
         scenery_pin(MapTheme::Quarry),
         platform_pin(&[
-            (MAC_DEBUG, 0xcc6c_1d8d_04a5_ee8a),
-            (MAC_RELEASE, 0x2928_7362_8093_8cc1),
+            (MAC_DEBUG, 0x2c8a_c925_a331_02cb),
+            (MAC_RELEASE, 0x3db3_8697_2d61_c71a),
             (LINUX_DEBUG, 0x3397_6e3d_5921_fcc1),
         ]),
     );
@@ -117,6 +117,6 @@ fn quarry_covers_are_pinned() {
     assert_pin(
         "quarry covers",
         covers_pin(MapId::Quarry),
-        0x73c0_51c3_3360_a09e,
+        0x902e_ab2b_53de_e9cb,
     );
 }

@@ -92,7 +92,20 @@ pub const VILLAGE_GROUND_BAKE: TextureBake = TextureBake {
     ],
 };
 
-pub const BAKES: [TextureBake; 2] = [HARBOR_APRON_WEAR, VILLAGE_GROUND_BAKE];
+/// Dusty Dig's broken stone (`quarry_rock_bake.wgsl`): a page of fractured rock face
+/// and a page of flaking caprock, repeating, about 7 mm a texel.
+pub const QUARRY_ROCK_RELIEF: TextureBake = TextureBake {
+    key: effects_scenery::QUARRY_ROCK_RELIEF,
+    width: 1536,
+    height: 768,
+    source: None,
+    wgsl: &[wgsl!(
+        "shaders/effects/quarry_rock_pages.wgsl",
+        "shaders/effects/quarry_rock_bake.wgsl",
+    )],
+};
+
+pub const BAKES: [TextureBake; 3] = [HARBOR_APRON_WEAR, VILLAGE_GROUND_BAKE, QUARRY_ROCK_RELIEF];
 
 /// The bake that answers a generated texture key, if any.
 pub fn bake_for(key: &str) -> Option<&'static TextureBake> {

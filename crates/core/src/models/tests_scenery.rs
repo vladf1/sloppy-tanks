@@ -167,6 +167,7 @@ fn scenery_textures_per_theme() {
             "textures/quarry/sandstone.webp",
             "textures/walls/weathered-concrete.webp",
             "textures/harbor/steel.webp",
+            "generated:quarry-rock-relief",
             "generated:quarry-sign",
         ])
     );

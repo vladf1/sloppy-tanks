@@ -11,7 +11,7 @@ use crate::geometry::math::{compose, quat_from_euler, transform_point};
 use crate::geometry::{Mesh, icosahedron_geometry, octahedron_geometry, widen};
 use crate::scene::{Effect, Material, Node, TextureRef, Wrap};
 
-use super::effects_scenery::{GRIT, SAND_DRIFT, SANDSTONE, SOIL};
+use super::effects_scenery::{GRIT, QUARRY_ROCK_RELIEF, ROCK_RELIEF, SAND_DRIFT, SANDSTONE, SOIL};
 use super::model_primitives::{Cache, shadowed};
 use super::quarry_terrain::{quarry_grit_texture, quarry_soil_texture};
 use crate::sim::math::Random;
@@ -39,11 +39,26 @@ pub fn sandstone_material() -> Arc<Material> {
                     name: SANDSTONE,
                     params: Vec::new(),
                 },
-                extra_textures: vec![(SOIL, quarry_soil_texture()), (GRIT, quarry_grit_texture())],
+                extra_textures: vec![
+                    (SOIL, quarry_soil_texture()),
+                    (GRIT, quarry_grit_texture()),
+                    (ROCK_RELIEF, rock_relief_texture()),
+                ],
                 ..Material::standard(0xffffff, 0.0, 0.95)
             })
         })
         .clone()
+}
+
+/// The arena rocks' baked relief: data, not colour, repeating.
+fn rock_relief_texture() -> TextureRef {
+    TextureRef {
+        wrap: Wrap::Repeat,
+        srgb: false,
+        flip_y: false,
+        anisotropy: 4,
+        ..TextureRef::generated(QUARRY_ROCK_RELIEF)
+    }
 }
 
 /// Quarried rocks by size, variant and what they stand on.
@@ -942,6 +957,9 @@ fn quarried_rock(w: f64, h: f64, d: f64, variant: u32, setting: RockSetting) -> 
     }
     let mut geometry = Mesh::from_f64(&positions, &[], &uvs, None);
     geometry.colors = colors;
+    if outcrop {
+        weather_edges(&mut geometry, EDGE_SPAN);
+    }
     if outcrop && setting != RockSetting::Stacked {
         // The sand skirt, then scree and fallen blocks resting on it.
         let skirt = skirt_mesh(w, d, variant);
@@ -979,6 +997,72 @@ fn quarried_rock(w: f64, h: f64, d: f64, variant: u32, setting: RockSetting) -> 
         geometry.colors.extend(&skirt.colors);
     }
     geometry.to_creased_normals(ROCK_CREASE)
+}
+
+/// Edges of an outcrop longer than this are broken in two, metres.
+const EDGE_SPAN: f64 = 1.7;
+/// How far weathering moves a corner of the drawn stone, metres.
+const EDGE_WEAR: f64 = 0.085;
+
+/// Break the straight edges of a rock or a cut block (a non-indexed mesh) longer than
+/// `span` metres and knock its corners about, so its lips and arrises run ragged instead
+/// of ruled. Each corner moves by its place alone, so the triangles that share it stay
+/// joined; the toe stays on the ground.
+pub(super) fn weather_edges(mesh: &mut Mesh, span: f64) {
+    type Corner = ([f32; 3], [f32; 2], [f32; 3]);
+    let middle = |a: Corner, b: Corner| -> Corner {
+        (
+            std::array::from_fn(|k| (a.0[k] + b.0[k]) * 0.5),
+            // Beds are named by the first coordinate, which a triangle shares.
+            [a.1[0], (a.1[1] + b.1[1]) * 0.5],
+            std::array::from_fn(|k| (a.2[k] + b.2[k]) * 0.5),
+        )
+    };
+    let long = |a: Corner, b: Corner| widen(a.0).distance(widen(b.0)) > span;
+    let mut corners: Vec<Corner> = Vec::with_capacity(mesh.positions.len() * 3);
+    for t in 0..mesh.positions.len() / 3 {
+        let [a, b, c]: [Corner; 3] = std::array::from_fn(|k| {
+            let i = t * 3 + k;
+            (mesh.positions[i], mesh.uvs[i], mesh.colors[i])
+        });
+        // Each long edge splits at its middle, whichever triangle asks, so no gap opens.
+        let (ab, bc, ca) = (middle(a, b), middle(b, c), middle(c, a));
+        match (long(a, b), long(b, c), long(c, a)) {
+            (false, false, false) => corners.extend([a, b, c]),
+            (true, false, false) => corners.extend([a, ab, c, ab, b, c]),
+            (false, true, false) => corners.extend([a, b, bc, a, bc, c]),
+            (false, false, true) => corners.extend([a, b, ca, ca, b, c]),
+            (true, true, false) => corners.extend([ab, b, bc, a, ab, bc, a, bc, c]),
+            (false, true, true) => corners.extend([bc, c, ca, a, b, bc, a, bc, ca]),
+            (true, false, true) => corners.extend([a, ab, ca, ab, b, c, ab, c, ca]),
+            (true, true, true) => {
+                corners.extend([a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]);
+            }
+        }
+    }
+    // Hashed from whole millimetres of the place, so corners that meet move alike, and
+    // without a sine, whose last bits differ between platforms.
+    let nudge = |p: DVec3, salt: u32| {
+        let mut hash = salt.wrapping_mul(0x9e37_79b9);
+        for axis in p.to_array() {
+            hash = (hash ^ (axis * 1000.0).round() as i32 as u32).wrapping_mul(0x85eb_ca6b);
+            hash ^= hash >> 15;
+        }
+        f64::from(hash) / f64::from(u32::MAX) - 0.5
+    };
+    mesh.positions.clear();
+    mesh.uvs.clear();
+    mesh.colors.clear();
+    for (position, uv, color) in corners {
+        let p = widen(position);
+        let grounded = (p.y / 0.4).clamp(0.0, 1.0);
+        let moved = p + DVec3::new(nudge(p, 1), nudge(p, 2) * 0.7, nudge(p, 3))
+            * (2.0 * EDGE_WEAR * grounded);
+        mesh.positions
+            .push([moved.x as f32, moved.y as f32, moved.z as f32]);
+        mesh.uvs.push(uv);
+        mesh.colors.push(color);
+    }
 }
 
 /// How deep a joint plane notches the faces it leaves by, in units of relief: a

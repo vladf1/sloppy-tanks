@@ -37,6 +37,14 @@ pub const APRON_WEAR: &str = "apron-wear";
 /// bake (`effects::bakes::HARBOR_APRON_WEAR`), linear, over the 128 m round the arena.
 pub const HARBOR_APRON_WEAR: &str = "harbor-apron-wear";
 
+/// Secondary texture: the cover rocks' baked relief ([`QUARRY_ROCK_RELIEF`]), sampled
+/// on a face's dominant world plane.
+pub const ROCK_RELIEF: &str = "rock-relief";
+/// The generated texture of the quarry's broken stone: a repeating page of fractured
+/// face and one of flaking caprock, each texel a slope, an openness and a tone, drawn
+/// once on the GPU by the renderer's bake (`effects::bakes::QUARRY_ROCK_RELIEF`), linear.
+pub const QUARRY_ROCK_RELIEF: &str = "quarry-rock-relief";
+
 /// Planar-reflecting water (`water-surface.ts`): the village creek and the harbor
 /// basin. Unlit (`Shading::Basic`), opaque, fogged and tone mapped. `map` is the
 /// ripple normal tile (`textures/water/normals.webp`, linear, repeat, 4x
@@ -182,7 +190,8 @@ pub const QUARRY_SOIL: &str = "quarry-soil";
 /// opaque, vertex colors. No params. `map` is the sandstone photo
 /// (`textures/quarry/sandstone.webp`, sRGB, mirrored repeat, 4x anisotropy)
 /// sampled triplanar in world space (the mesh UVs are unused). Extra texture 0:
-/// [`SOIL`], which dusts upward faces and the rock's foot. Implemented in
+/// [`SOIL`], which dusts upward faces and the rock's foot; 1: [`GRIT`]; 2:
+/// [`ROCK_RELIEF`], the arena rocks' broken stone. Implemented in
 /// `effects/sandstone.wgsl`.
 pub const SANDSTONE: &str = "sandstone";
 

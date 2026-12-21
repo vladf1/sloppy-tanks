@@ -8,19 +8,20 @@ use super::concrete_surfaces::concrete_material;
 use super::model_primitives::{
     Cache, adopt_children, box_part, cylinder_part, material, put, rotated, shadowed,
 };
-use super::quarry_surfaces::{SAWN, SKIRT, sandstone_material};
+use super::quarry_surfaces::{SAWN, SKIRT, sandstone_material, weather_edges};
 use glam::DVec3;
 
+use crate::geometry::Mesh;
 use crate::geometry::math::hex_to_linear;
-use crate::geometry::{BoxGeometry, Mesh, TorusGeometry};
 use crate::scene::{Material, Node};
 use crate::sim::math::Random;
 use crate::sim::quarry_barrier_shapes::{
     HEDGEHOG_BEAMS, dragon_tooth_point, dragon_tooth_profile, dragon_tooth_variant,
 };
 
-const TOOTH_CONCRETE: u32 = 0xe4ddcc;
-const TOOTH_SOIL: u32 = 0x8b816c;
+const TOOTH_CONCRETE: u32 = 0xc6c6c8;
+const TOOTH_SOIL: u32 = 0x9a7352;
+const TOOTH_RUST: u32 = 0x7d452a;
 const LIFTING_STEEL: u32 = 0x625447;
 const TOOTH_BUMP_SCALE: f32 = 0.055;
 /// Every tooth texture tile covers this many metres.
@@ -28,7 +29,6 @@ const TOOTH_UV_METRES: f64 = 1.4;
 
 static TEETH: Cache<([u64; 3], usize), Mesh> = Cache::new("quarry_barriers::TEETH");
 static TOOTH_MATERIAL: Cache<(), Material> = Cache::new("quarry_barriers::TOOTH_MATERIAL");
-static LIFTING_ARCH: Cache<(), Mesh> = Cache::new("quarry_barriers::LIFTING_ARCH");
 
 /// The concrete wall material with vertex colors and deeper relief.
 fn tooth_material() -> Arc<Material> {
@@ -39,38 +39,137 @@ fn tooth_material() -> Arc<Material> {
     })
 }
 
+/// Rows up a tooth's faces and points round one: four a side, the outer two either side
+/// of the corner's chamfer.
+const TOOTH_ROWS: usize = 6;
+const TOOTH_SIDE_POINTS: usize = 4;
+const TOOTH_POINTS: usize = TOOTH_SIDE_POINTS * 4;
+/// Share of the casting's height that still stands: the thin crown has broken off.
+const TOOTH_CROWN: [f64; 4] = [0.74, 0.78, 0.72, 0.76];
+/// Width of a corner's chamfer, how far a corner can be bitten back and how far a face
+/// is pitted, in widths of the tooth.
+const TOOTH_CHAMFER: (f64, f64) = (0.07, 0.13);
+const TOOTH_BITE: f64 = 0.2;
+const TOOTH_PIT: f64 = 0.02;
+/// Normals crease above this angle: chamfers stay crisp, pitted faces shade as one.
+const TOOTH_CREASE: f64 = PI / 7.0;
+
+/// A cast tooth that has stood through a few fights: its crown broken off, its corners
+/// chamfered and bitten, rust bled down from the bars in it and soil splashed up its
+/// foot. It is drawn inside the pyramid it collides as ([`dragon_tooth_point`]).
 fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
     TEETH.get_or_insert(([w, h, d].map(f64::to_bits), variant), || {
-        let mut mesh = BoxGeometry {
-            height_segments: 4,
-            ..BoxGeometry::default()
+        let mut rng = Random::new(733.0 + variant as f64 * 61.0);
+        let concrete = hex_to_linear(TOOTH_CONCRETE).map(|c| c * (0.95 + variant as f64 * 0.04));
+        let blend = |a: [f64; 3], b: [f64; 3], t: f64| -> [f64; 3] {
+            std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
+        };
+        let (soil, rust) = (hex_to_linear(TOOTH_SOIL), hex_to_linear(TOOTH_RUST));
+        let crown = TOOTH_CROWN[variant % TOOTH_CROWN.len()];
+        let streak = (rng.next() * TOOTH_POINTS as f64) as usize;
+        // A corner of the unit box as the drawn, coloured point.
+        type Point = (DVec3, [f64; 2], [f32; 3]);
+        let mut rows: Vec<Vec<Point>> = Vec::new();
+        for row in 0..=TOOTH_ROWS {
+            let up = row as f64 / TOOTH_ROWS as f64;
+            let mut ring = Vec::with_capacity(TOOTH_POINTS);
+            let chamfers: [(f64, f64); 4] = std::array::from_fn(|_| {
+                let bitten = row > 0 && rng.next() < 0.3;
+                let bite = if bitten {
+                    rng.range(0.05, TOOTH_BITE)
+                } else {
+                    0.0
+                };
+                (rng.range(TOOTH_CHAMFER.0, TOOTH_CHAMFER.1) + bite, bite)
+            });
+            for point in 0..TOOTH_POINTS {
+                let (side, at) = (point / TOOTH_SIDE_POINTS, point % TOOTH_SIDE_POINTS);
+                let (chamfer, bite) = chamfers[(side + usize::from(at >= 2)) % 4];
+                let along = match at {
+                    0 => -0.5 + chamfer,
+                    1 => -0.17,
+                    2 => 0.17,
+                    _ => 0.5 - chamfer,
+                };
+                let pit = rng.next() * TOOTH_PIT;
+                let out = 0.5 - pit;
+                let (x, z) = match side {
+                    0 => (along, -out),
+                    1 => (out, along),
+                    2 => (-along, out),
+                    _ => (-out, -along),
+                };
+                // The broken crown is ragged; the foot stands level.
+                let ragged = if row == TOOTH_ROWS {
+                    rng.next() * 0.07
+                } else {
+                    0.0
+                };
+                let y = up * crown - ragged - 0.5;
+                let corner = at == 0 || at == TOOTH_SIDE_POINTS - 1;
+                let mut color = concrete.map(|c| c * rng.range(0.84, 1.02));
+                if corner {
+                    // Struck arrises show paler, fresh concrete; deep bites the most.
+                    color = color.map(|c| c * (1.14 + bite * 1.8));
+                }
+                let from_streak = (point + TOOTH_POINTS - streak) % TOOTH_POINTS;
+                if from_streak < 2 || from_streak == 7 {
+                    color = blend(color, rust, (up - 0.15).max(0.0) * 0.75);
+                }
+                color = blend(color, soil, (1.0 - up * 2.6).max(0.0) * 0.72);
+                ring.push((
+                    DVec3::from_array(dragon_tooth_point(x, y, z, w, h, d, variant)),
+                    [
+                        (side as f64 + along + 0.5) * w / TOOTH_UV_METRES + variant as f64 * 0.23,
+                        up * crown * h / TOOTH_UV_METRES,
+                    ],
+                    color.map(|c| c as f32),
+                ));
+            }
+            rows.push(ring);
         }
-        .build();
-        let tint = 0.97 + variant as f64 * 0.02;
-        let concrete = hex_to_linear(TOOTH_CONCRETE).map(|c| c * tint);
-        let soil = hex_to_linear(TOOTH_SOIL);
-        let mut colors = Vec::with_capacity(mesh.positions.len());
-        for i in 0..mesh.positions.len() {
-            let [x, y, z] = mesh.positions[i].map(f64::from);
-            let point = dragon_tooth_point(x, y, z, w, h, d, variant);
-            mesh.positions[i] = point.map(|v| v as f32);
-            let [u, v] = mesh.uvs[i].map(f64::from);
-            mesh.uvs[i] = [
-                ((u * w) / TOOTH_UV_METRES + variant as f64 * 0.23) as f32,
-                ((v * h) / TOOTH_UV_METRES) as f32,
-            ];
-            // Soil darkens the lowest fifth of the block.
-            let alpha = (1.0 - (y + 0.5) * 5.0).max(0.0) * 0.5;
-            colors.push([0, 1, 2].map(|k| (concrete[k] + (soil[k] - concrete[k]) * alpha) as f32));
+        let mut mesh = Mesh::default();
+        let mut triangle = |corners: [Point; 3]| {
+            for (p, uv, color) in corners {
+                mesh.positions.push([p.x as f32, p.y as f32, p.z as f32]);
+                mesh.uvs.push(uv.map(|v| v as f32));
+                mesh.colors.push(color);
+            }
+        };
+        for pair in rows.windows(2) {
+            for a in 0..TOOTH_POINTS {
+                let b = (a + 1) % TOOTH_POINTS;
+                triangle([pair[0][a], pair[1][a], pair[0][b]]);
+                triangle([pair[0][b], pair[1][a], pair[1][b]]);
+            }
         }
-        mesh.colors = colors;
-        mesh.compute_vertex_normals();
-        mesh
+        // The broken top, hollowed a little, its aggregate showing darker.
+        let top = &rows[TOOTH_ROWS];
+        let middle = top.iter().map(|p| p.0).sum::<DVec3>() / TOOTH_POINTS as f64;
+        let core = concrete.map(|c| (c * 0.72) as f32);
+        let heart = |p: DVec3| [0, 2].map(|k| p[k] / TOOTH_UV_METRES);
+        for a in 0..TOOTH_POINTS {
+            let (p, q) = (top[a], top[(a + 1) % TOOTH_POINTS]);
+            triangle([
+                (p.0, heart(p.0), p.2),
+                (middle - DVec3::Y * 0.02 * h, heart(middle), core),
+                (q.0, heart(q.0), q.2),
+            ]);
+        }
+        mesh.to_creased_normals(TOOTH_CREASE)
     })
 }
 
-/// `dragonTooth(group, w, h, d, x, z)`: a separate precast block with weathered faces,
-/// a soil-darkened foot and, on most variants, an exposed rebar lifting eye.
+/// Bars standing out of a tooth's broken crown: (across, lean, turn from its yaw,
+/// length), metres and radians.
+const TOOTH_BARS: [(f64, f64, f64, f64); 3] = [
+    (0.09, 0.3, 0.4, 0.34),
+    (-0.08, -0.5, 1.9, 0.27),
+    (0.02, 0.85, 3.4, 0.24),
+];
+
+/// `dragonTooth(group, w, h, d, x, z)`: a precast block with a broken crown, chipped
+/// corners, a soil-darkened foot and, on most variants, bent bars left standing in it.
 pub fn dragon_tooth(group: &mut Node, w: f64, h: f64, d: f64, x: f64, z: f64) {
     let variant = dragon_tooth_variant(x, z);
     put(
@@ -84,32 +183,21 @@ pub fn dragon_tooth(group: &mut Node, w: f64, h: f64, d: f64, x: f64, z: f64) {
     if profile.top_scale == 0.0 {
         return;
     }
-    let yaw = profile.yaw;
-    let arch_material = material(LIFTING_STEEL, 0.55, 0.85);
-    let arch_mesh = LIFTING_ARCH.get_or_insert((), || {
-        TorusGeometry {
-            radius: 0.105,
-            tube: 0.022,
-            radial_segments: 6,
-            tubular_segments: 12,
-            arc: PI,
+    let steel = material(LIFTING_STEEL, 0.55, 0.85);
+    let top = h * (TOOTH_CROWN[variant % TOOTH_CROWN.len()] - 0.05);
+    for (across, lean, turn, length) in TOOTH_BARS {
+        let mut bar = cylinder_part(0.02, length, LIFTING_STEEL, 5);
+        if let Some(drawable) = &mut bar.drawable {
+            drawable.material = steel.clone();
         }
-        .build()
-    });
-    let mut arch = shadowed(arch_mesh, arch_material.clone());
-    arch.set_rotation_euler(0.0, yaw, 0.0);
-    put(group, arch, 0.0, h + 0.08, 0.0);
-    for side in [-1.0, 1.0] {
-        let mut stem = cylinder_part(0.022, 0.18, LIFTING_STEEL, 6);
-        if let Some(drawable) = &mut stem.drawable {
-            drawable.material = arch_material.clone();
-        }
+        let yaw = profile.yaw + turn;
+        bar.set_rotation_euler(lean * yaw.cos(), 0.0, lean * yaw.sin());
         put(
             group,
-            stem,
-            side * 0.105 * yaw.cos(),
-            h - 0.01,
-            -side * 0.105 * yaw.sin(),
+            bar,
+            across * yaw.cos(),
+            top + length * 0.38,
+            across * yaw.sin(),
         );
     }
 }
@@ -171,11 +259,15 @@ pub fn steel_hedgehog(group: &mut Node) {
 }
 
 /// Length range of one cut block along the wall, in metres.
-const BLOCK_LENGTH: (f64, f64) = (1.3, 3.3);
+const BLOCK_LENGTH: (f64, f64) = (1.1, 3.9);
 /// Open joint between neighbouring blocks, in metres.
 const BLOCK_GAP: (f64, f64) = (0.06, 0.2);
 /// Width of the arris chamfered round a block's top, in metres.
-const BLOCK_ARRIS: (f64, f64) = (0.02, 0.05);
+const BLOCK_ARRIS: (f64, f64) = (0.05, 0.16);
+/// Edges of the wall's blocks longer than this are broken in two, metres.
+const BLOCK_EDGE_SPAN: f64 = 1.7;
+/// Normals of the weathered wall crease above this angle.
+const BLOCK_CREASE: f64 = PI / 6.0;
 /// First bed number of the wall's blocks in the sandstone shader's palette.
 const BLOCK_LAYER: f64 = 100.0;
 /// Weathered tints of the wall's stone: buff, iron-stained, grey-brown, pale,
@@ -323,10 +415,10 @@ impl Block {
         // Most corners stay crisp, sawn square; a few have broken back.
         let chip = |rng: &mut Random| {
             let pick = rng.next();
-            if pick < 0.22 {
-                let most = (span * 0.2).min(0.3);
+            if pick < 0.45 {
+                let most = (span * 0.3).min(0.42);
                 (rng.range(0.08, most), rng.range(0.08, most))
-            } else if pick < 0.6 {
+            } else if pick < 0.8 {
                 (rng.range(0.02, 0.07), rng.range(0.02, 0.07))
             } else {
                 (0.012, 0.012)
@@ -540,7 +632,7 @@ fn cut_stone_geometry(w: f64, h: f64, d: f64) -> Mesh {
         };
         match setting {
             Setting::Single => {
-                let top = h * rng.range(0.86, 1.14);
+                let top = h * rng.range(0.78, 1.2);
                 block((a0, a1), (b0, b1), 0.0, top, skew).build(&mut faces, &mut rng, &world);
             }
             Setting::Pair => {
@@ -585,8 +677,18 @@ fn cut_stone_geometry(w: f64, h: f64, d: f64) -> Mesh {
             }
         }
     }
-    joint_drifts(&mut faces, &spans, thickness, length, &world);
-    faces.mesh()
+    // Struck and weathered, not sawn: the blocks' edges run ragged.
+    let mut blocks = faces.mesh().to_non_indexed();
+    weather_edges(&mut blocks, BLOCK_EDGE_SPAN);
+    let mut blocks = blocks.to_creased_normals(BLOCK_CREASE);
+    let mut sand = Faces::default();
+    joint_drifts(&mut sand, &spans, thickness, length, &world);
+    let sand = sand.mesh().to_non_indexed();
+    blocks.positions.extend(sand.positions);
+    blocks.normals.extend(sand.normals);
+    blocks.uvs.extend(sand.uvs);
+    blocks.colors.extend(sand.colors);
+    blocks
 }
 
 /// How far a joint's sand drift runs along the wall, out from its face and up

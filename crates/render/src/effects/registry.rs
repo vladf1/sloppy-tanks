@@ -355,6 +355,7 @@ pub const SANDSTONE: EffectDefinition = effect(
     wgsl!(
         "shaders/effects/ground_noise.wgsl",
         "shaders/effects/quarry_common.wgsl",
+        "shaders/effects/quarry_rock_pages.wgsl",
         "shaders/effects/sandstone.wgsl",
     ),
 );

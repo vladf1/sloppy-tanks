@@ -1,8 +1,9 @@
-// Quarried sandstone (`quarry-surfaces.ts` sandstoneMaterial): the photo map
-// sampled triplanar in world space for grain, a strata palette per bed in thin
-// bands, desert varnish down steep faces, chipped pale edges and dark partings,
-// jointed caprock, a centimetre grain for the close cameras, and soil at the foot. Extra texture 0 is the soil bake (`soil_at`), extra
-// texture 1 the packed-dirt grit.
+// Quarried sandstone (`quarry-surfaces.ts` sandstoneMaterial): broken stone's relief,
+// baked once (`quarry_rock_bake.wgsl`) and read on each face's dominant plane, over a
+// strata palette per bed, with desert varnish down steep faces, chipped pale edges,
+// bleached caprock, thin bands on the backdrop, a centimetre grain for the close
+// cameras, and soil at the foot. Extra texture 0 is the soil bake (`soil_at`), extra
+// texture 1 the packed-dirt grit; the bump slot holds the relief (`rock_relief`).
 //
 // `uv.x` names a bed (constant per triangle): positive on the cover rocks and
 // rubble (`sandstone_rock`, below 100) and the boundary's cut blocks (100 to
@@ -17,13 +18,8 @@
 // only for the kinds of stone (cover rock, cut block, bench, mesa, skirt) and the
 // faces where its weight can be non-zero; a skipped pixel keeps the value it would
 // have computed; the sand skirt skips the rock's layers altogether. A layer costs
-// every rock pixel even where it is skipped (the registers it holds), so what
-// reads only up close or on a few stones is left out: pores, lichen, freckles,
-// close-up flakes, frost hairlines, the cross-bedded laminae, tafoni pits, the
-// faces' chipped facets, crust blotches and vertical joints, drill traces, chisel
-// dressing, iron banding, the worked stone's mottle, the benches' blast rubble,
-// the caps' second set of joints, the noise in the bands' lenses and the
-// varnish's drips, and the caps' patina (which the caps' mottle stands in for).
+// every rock pixel even where it is skipped (the registers it holds), so what can lie
+// still (cracks, spalls, laminae, flakes, pits) belongs in the relief bake, not here.
 
 // Warm light bounced off the sunlit floor into faces turned from the sky: only
 // a little warm, since the stone is red already and its shade would burn.
@@ -34,6 +30,8 @@ const LAMINA_SHADE = 0.97;
 // The highest the sand banks against worked stone, metres above the floor
 // (its wandering edge's most).
 const SAND_BANK_TOP = 0.62;
+// How much of the baked relief's slope the outcrops take (1: as modelled).
+const ROCK_RELIEF_STRENGTH = 0.85;
 
 fn soil_at(p: vec3f) -> vec4f {
     let uv = vec2f(p.x / 210.0 + 0.5, 0.5 - p.z / 210.0);
@@ -90,50 +88,16 @@ fn strata_band(n: f32) -> vec3f {
 }
 
 // The backdrop's calmer stone, which the benches' and mesas' beds lean toward.
-const BACKDROP_STONE = 0xc98a5eu;
+const BACKDROP_STONE = 0xb58c70u;
 
-// Spacing of the caprock's joints, and of the cracks across the boundary's cut
-// blocks, metres.
-const CAP_JOINT_SPACING = 2.6;
-const BLOCK_CRACK_SPACING = 4.6;
-
-struct CapJoints {
-    // The open crack (1 in it) and the rounded shoulder beside it (1 at the lip).
-    crack: f32,
-    shoulder: f32,
-    // The shoulder's slope (d height / d x, d z) and the crack's width, metres.
-    slope: vec2f,
-    width: f32,
-    // Which joint interval the point lies in, naming its plate.
-    cell: f32,
-}
-
-// One set of parallel joints across a caprock, running across `dir`. Each joint
-// wanders, opens wide and pinches shut along its length, and weathers a rounded
-// shoulder down into it, so the low sun lights one lip and leaves the groove and
-// the far lip in shade. A joint thins to a faint seam before a pixel spans it.
-fn cap_joint_set(p: vec2f, dir: vec2f, spacing: f32, salt: f32, footprint: f32) -> CapJoints {
-    let along = dot(p, vec2f(-dir.y, dir.x));
-    let wander = (line_noise(along * 0.3, salt) - 0.5) * 1.1;
-    let u = (dot(p, dir) + wander) / spacing;
-    let id = floor(u);
-    let h = ground_hash(vec2f(id, salt));
-    let d = (fract(u) - 0.5 - (h.x - 0.5) * 0.35) * spacing;
-    let open = line_noise(along * 0.45 + h.y * 13.0, id + salt);
-    let present = quarry_smoothstep(0.2, 0.42, open) * step(0.25, fract(h.x * 7.3 + h.y * 3.1));
-    let width = (0.025 + 0.13 * open * open) * present;
-    let reach = width * 1.2 + 0.12;
-    let x = abs(d);
-    let soft = max(footprint, 0.004);
-    var j: CapJoints;
-    j.crack = (1.0 - quarry_smoothstep(width - soft, width + soft, x)) * width / max(width, footprint);
-    let t = clamp((width + reach - x) / reach, 0.0, 1.0) * present;
-    j.shoulder = t * t * (1.0 - j.crack);
-    j.slope = dir * (sign(d) * t * 0.7 * (1.0 - j.crack) * quarry_smoothstep(0.07, 0.02, footprint));
-    j.width = width;
-    // Plates part at the joint, not at the lattice line between joints.
-    j.cell = id + step(0.0, d);
-    return j;
+// The baked relief of broken stone (`quarry_rock_bake.wgsl`) at `uv` (repeats of a
+// page) on the face page or the top page: slope along the page's axes (xy, metres per
+// metre), openness (z) and tone (w). `dx` and `dy` are `uv`'s screen derivatives.
+fn rock_relief(uv: vec2f, dx: vec2f, dy: vec2f, top: bool) -> vec4f {
+    let span = vec2f(0.5 * (1.0 - 2.0 * ROCK_PAGE_GUTTER), 1.0);
+    let page = select(0.0, 0.5, top) + 0.5 * ROCK_PAGE_GUTTER;
+    let texel = textureSampleGrad(bump_texture, bump_sampler, vec2f(fract(uv.x), uv.y) * span + vec2f(page, 0.0), dx * span, dy * span);
+    return vec4f((texel.xy * 2.0 - 1.0) * ROCK_SLOPE_RANGE, texel.zw);
 }
 
 fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
@@ -158,10 +122,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // The face's dominant plane, for the finer octaves: one sample instead of three.
     let weights = n * n * n * n * n * n;
     let blend = weights / max(weights.x + weights.y + weights.z, 0.0001);
-    let scale = select(4.5, 2.4, cover_rock);
-    let q = p / scale;
-    let qx = dpx / scale;
-    let qy = dpy / scale;
+    let q = p / select(4.5, 2.4, cover_rock);
     let dominant = select(select(q.xy, q.xz, blend.y > blend.z), q.zy, blend.x > max(blend.y, blend.z));
     let soil = soil_at(p);
     let ground = soil.rgb;
@@ -197,30 +158,32 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // Rock in the arena (cover rocks, loose stones and the cut blocks) rather
         // than the backdrop.
         let outcrop = rocky && !backdrop;
-        let block = outcrop && worked > 0.5;
         var luma = 0.0;
-        if cover_rock {
-            // The cover rocks (and the loose stones round them) are weathered to a
-            // granular crust: the grit tile's speckle, not the photo's laminations,
-            // which read as wood figure from above and curve into it over faces and
-            // shoulders. The bedding comes from the beds' own bands instead. Faces
-            // take the grit on their own dominant plane, never the top's projection
-            // streaked down them.
-            let dominant_dx = select(select(qx.xy, qx.xz, blend.y > blend.z), qx.zy, blend.x > max(blend.y, blend.z));
-            let dominant_dy = select(select(qy.xy, qy.xz, blend.y > blend.z), qy.zy, blend.x > max(blend.y, blend.z));
-            let face_grit = dot(textureSampleGrad(extra_texture1, extra_sampler1, dominant * 1.6 + 0.53, dominant_dx * 1.6, dominant_dy * 1.6).rgb, LUMA);
-            luma = mix(sand_grit * 0.6 + near * 0.4, face_grit * 0.6 + micro * 0.4, 1.0 - blend.y) / 0.327 * 0.42;
-        } else {
-            // The worked stone and the backdrop take the photo triplanar. Tops take
-            // it crossed with itself at a right angle, so its bedding laminations
-            // average into weathered grain instead of streaking over a cap.
-            let top_grain = (textureSampleGrad(map_texture, map_sampler, q.xz + vec2f(0.57, 0.43), qx.xz, qy.xz)
-                + textureSampleGrad(map_texture, map_sampler, vec2f(q.z, -q.x) * 1.37 + vec2f(0.21, 0.66), vec2f(qx.z, -qx.x) * 1.37, vec2f(qy.z, -qy.x) * 1.37)) * 0.5;
-            let grain = (textureSampleGrad(map_texture, map_sampler, q.zy + vec2f(0.31, 0.11), qx.zy, qy.zy) * blend.x
-                + top_grain * blend.y
-                + textureSampleGrad(map_texture, map_sampler, q.xy + vec2f(0.13, 0.79), qx.xy, qy.xy) * blend.z).rgb;
-            luma = dot(grain, LUMA);
-        }
+        // All of it is broken stone: fractured beds down its faces, flaking sheets
+        // over its tops, baked once and read here on the face's dominant plane. Each
+        // bed takes its own part of the page, so joints never run on from one course to
+        // the next. The benches and mesas, seen from afar, wear it several times larger.
+        // The grit tile grains it close up.
+        let on_top = blend.y > max(blend.x, blend.z);
+        let along_z = blend.x > blend.z;
+        let page_scale = select(1.0 / ROCK_FACE_METRES, 1.0 / ROCK_TOP_METRES, on_top)
+            * select(select(1.0, 2.2, loose), select(0.36, 0.1, mesa), backdrop);
+        let shift = quarry_hash(vec2f(floor(rock_layer), 29.0)).xy;
+        let face_uv = select(p.xy, p.zy, along_z);
+        let face_dx = select(dpx.xy, dpx.zy, along_z);
+        let face_dy = select(dpy.xy, dpy.zy, along_z);
+        let relief_at = rock_relief(
+            select(face_uv, p.xz, on_top) * page_scale + shift,
+            select(face_dx, dpx.xz, on_top) * page_scale,
+            select(face_dy, dpy.xz, on_top) * page_scale,
+            on_top,
+        );
+        let relief_open = relief_at.z;
+        let relief_tone = relief_at.w;
+        let across = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), along_z && !on_top);
+        let up_page = select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), on_top);
+        tilt = -(across * relief_at.x + up_page * relief_at.y) * select(ROCK_RELIEF_STRENGTH, 0.4, loose);
+        luma = mix(sand_grit * 0.6 + near * 0.4, micro, 1.0 - blend.y) / 0.327 * 0.42;
         luma *= mix(1.0, micro / 0.33, 0.5 * close);
         let warp = sin(p.x * 0.061 + p.z * 0.047) * 0.9 + sin(p.x * 0.19 - p.z * 0.23) * 0.35;
         let sawn_cut = select(0.0, 1.0, f.uv.y > 1.5 && !loose);
@@ -238,36 +201,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let face_along = dot(p.xz, face_axis);
         let face_side = vec3f(face_axis.x, 0.0, face_axis.y);
         let rock_body = select(0.0, 1.0, outcrop);
-        // Joint cracks across the caprock, cut into the relief so their walls take
-        // the sun on one side and fall into shade on the other.
         let top = quarry_smoothstep(0.6, 0.9, n.y);
-        // A set of joints crosses each outcrop's cap, as jointed sandstone caprock
-        // parts: long weathered grooves with rounded lips that wander and open and
-        // close along their run, sand in the wide ones, never an even crazing of
-        // tiles. (A second set across it cost the rock a tenth of its time.) Loose
-        // stones are too small to carry a joint; the boundary's cut blocks carry
-        // only the odd crack right across a block, so no two tops in the line read
-        // the same.
-        var cap_cracks = vec2f(0.0);
-        var cap_sand = 0.0;
-        var plate_tone = 0.5;
-        if top > 0.05 && outcrop && !loose {
-            let cap_hash = quarry_hash(vec2f(floor(rock_layer), 11.0));
-            let turn = cap_hash.x * 3.14;
-            let first_dir = vec2f(cos(turn), sin(turn));
-            // Each cap breaks at its own scale: big tops into broad slabs, small
-            // ones into tighter blocks.
-            let joint_scale = 0.75 + 0.6 * cap_hash.y;
-            let joints = cap_joint_set(p.xz, first_dir, select(CAP_JOINT_SPACING * joint_scale, BLOCK_CRACK_SPACING, block), rock_layer * 1.3, footprint);
-            cap_cracks = vec2f(joints.crack, joints.shoulder) * top;
-            cap_sand = quarry_smoothstep(0.03, 0.07, joints.width) * top;
-            // Each slab between the joints has settled and weathered on its own: a
-            // shade and a slight tilt of its own, so the cap reads as broken slabs.
-            let plate = quarry_hash(vec2f(joints.cell, 7.0) + rock_layer * 0.37);
-            plate_tone = plate.x;
-            let cap_slope = joints.slope + (plate.yz - 0.5) * 0.09;
-            tilt = -vec3f(cap_slope.x, 0.0, cap_slope.y) * top;
-        }
         // The backdrop's faces swell gently, their slope analytic, in metres per
         // metre, so the swells keep their shading whatever a pixel spans.
         if backdrop {
@@ -281,13 +215,12 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         }
         height = luma * mix(0.8, 0.35, sawn)
             + micro * mix(0.25 * close, 0.5, max(worked, rock_body * 0.6))
-            - luma * select(0.0, 0.4, backdrop)
-            - cap_cracks.x * 0.08;
+            - luma * select(0.0, 0.4, backdrop);
         let face_wear = f.uv.y - sawn_cut * 3.0 - select(0.0, 6.0, loose);
         // Rocks color by their geometric beds; anything without a bed by world height.
         // The benches keep most of each bed's own colour, so their courses read as
         // strata even from above; the far mesas lean further toward the calm stone.
-        let bed_tint = mix(bed_color(rock_layer), srgb_hex(BACKDROP_STONE), select(0.0, select(0.15, 0.3, mesa), backdrop));
+        let bed_tint = mix(bed_color(rock_layer), srgb_hex(BACKDROP_STONE), select(0.0, select(0.4, 0.45, mesa), backdrop));
         var layered = bed_tint;
         if !rocky {
             let bench_bed = (p.y + warp) / 1.05;
@@ -304,11 +237,13 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // outcrop's cap (its own bed number) weathers its own way: most bleach
         // pale, some keep a honey tone, a few carry a darker iron crust, so the
         // field of rocks never reads as one stamped model.
-        let bleached = quarry_smoothstep(0.7, 0.95, n.y) * select(0.0, 0.42, outcrop);
+        // The bleaching frays over the shoulders with the stone's own breaks, so no
+        // facet's edge parts pale from red.
+        let bleached = quarry_smoothstep(0.42, 0.82, n.y + (relief_tone - 0.5) * 0.5) * select(0.0, 0.42, outcrop);
         let cap_pick = quarry_hash1(vec2f(floor(rock_layer), 3.0));
-        var cap_tone = srgb_hex(0xdccdb4u);
-        cap_tone = select(cap_tone, srgb_hex(0xcfb498u), cap_pick > 0.55);
-        cap_tone = select(cap_tone, srgb_hex(0xb89c80u), cap_pick > 0.86);
+        var cap_tone = srgb_hex(0xbfa98eu);
+        cap_tone = select(cap_tone, srgb_hex(0xab9178u), cap_pick > 0.55);
+        cap_tone = select(cap_tone, srgb_hex(0x937a66u), cap_pick > 0.86);
         layered = mix(layered, cap_tone, min(bleached * 2.0, 0.95));
         layered *= LAMINA_SHADE;
         // Beds of one outcrop differ in value as well as hue: hard, pale beds over
@@ -324,11 +259,10 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // Steep faces only: across a sloping shoulder the bands would curve into
         // contour lines, a board's figure.
         // Mesas, seen only far off, carry broad bands a few metres thick.
-        let band_size = select(select(0.55, 1.4, backdrop), 4.5, mesa);
+        let band_size = select(1.4, 4.5, mesa);
         let sheer = quarry_smoothstep(0.3, 0.1, abs(n.y));
         let band_fade = quarry_smoothstep(band_size * 0.5, band_size * 0.12, footprint);
-        let banding = sheer * band_fade * select(select(0.75, 0.85, rock_body > 0.5), 0.9, backdrop)
-            * (1.0 - sawn * 0.5) * (1.0 - worked * 0.7) * select(select(1.0, 0.0, loose), 0.6, mesa);
+        let banding = sheer * band_fade * select(0.9, 0.6, mesa) * select(1.0, 0.0, outcrop);
         var band_seam = 0.0;
         var band_lip = 0.0;
         if banding > 0.0 {
@@ -376,7 +310,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let lip = clamp(face_wear, 0.0, 1.0);
         let cavity = clamp(-face_wear, 0.0, 1.0);
         let chipped = quarry_smoothstep(0.2, 0.8, lip * (0.6 + luma)) * select(0.68, 0.48, cover_rock);
-        rock = mix(rock, mix(rock, srgb_hex(0xf0e2c4u), 0.5) * 1.1, chipped * 0.5);
+        rock = mix(rock, mix(rock, srgb_hex(0xd9c3a2u), 0.5) * 1.04, chipped * 0.35);
         rock *= 1.0 - cavity * 0.48;
         rock = mix(rock, rock * vec3f(1.0, 0.9, 0.82), cavity * 0.15);
         // Caprock tops: mottled by weathering, with sand caught in the hollows.
@@ -384,29 +318,21 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let up = quarry_smoothstep(0.5, 0.9, n.y);
         var mottle = 0.0;
         if top != 0.0 || (outcrop && up != 0.0) {
-            mottle = strata_noise(p.xz * 0.55 + rock_layer) * 0.6 + strata_noise(p.xz * 1.7) * 0.4;
+            mottle = select(strata_noise(p.xz * 0.55 + rock_layer) * 0.6 + strata_noise(p.xz * 1.7) * 0.4, relief_tone, outcrop);
         }
         rock *= mix(1.0, 0.72 + mottle * 0.42, top);
-        if top != 0.0 && outcrop {
-            // Weathered caprock darkens in broad patches of varnish and grime, so a
-            // top reads as old stone rather than fresh plaster, its plates each a
-            // little paler or darker, and crisp-edged blotches of darker, greyer
-            // varnish lie over the pale crust: all from the mottle.
-            let aged = quarry_smoothstep(0.3, 0.75, 1.0 - mottle);
-            rock = mix(rock, rock * vec3f(0.8, 0.76, 0.72), aged * top * 0.55);
-            rock *= mix(1.0, 0.82 + 0.34 * plate_tone, top);
-            let patina = quarry_smoothstep(0.56, 0.6, mottle * 0.5 + luma * 0.6) * top * select(0.55, 0.0, loose);
-            rock = mix(rock, vec3f(dot(rock, LUMA)) * vec3f(0.84, 0.8, 0.76), patina);
-        }
-        // The weathered lips round off paler; the groove holds deep shade, and sand
-        // drifts into the bottom of the wide ones.
-        rock = mix(rock, mix(rock, srgb_hex(0xeee0c6u), 0.3), cap_cracks.y * 0.35);
-        rock = mix(rock, rock * vec3f(0.3, 0.27, 0.26), cap_cracks.x * 0.85);
-        rock = mix(rock, ground * 0.62, cap_sand * cap_cracks.x * 0.7);
+        // The broken stone's own beds and blocks: dark iron-stained ones, the stone's own
+        // red and pale fresh faces; its cracks and undercuts hold shade.
+        let mark = relief_tone * 2.0 - 1.0;
+        rock *= mix(vec3f(1.0), select(vec3f(1.0) + mark * vec3f(0.42, 0.52, 0.56), vec3f(1.0) + mark * vec3f(0.62, 0.7, 0.74), mark < 0.0), select(1.0, 0.5, loose));
+        let shut = 1.0 - quarry_smoothstep(0.1, 0.8, relief_open);
+        rock *= mix(vec3f(1.0), vec3f(0.34, 0.27, 0.25), shut * select(0.85, 0.4, loose));
+        // Dust lies in the caps' open joints and under their steps.
+        rock = mix(rock, ground * 0.7, top * quarry_smoothstep(0.55, 0.2, relief_open) * 0.45);
         // Sandstone is red-orange, not pine: the outcrops' colour leans from
         // yellow toward the red of iron-stained desert stone, so under the warm
         // sun they never read as the timber crates beside them.
-        rock = mix(rock, vec3f(dot(rock, LUMA)) * vec3f(1.26, 0.86, 0.76), rock_body * mix(0.2, 0.36, upright));
+        rock = mix(rock, vec3f(dot(rock, LUMA)) * vec3f(1.12, 0.93, 0.87) * mix(1.0, 0.84, upright), mix(0.12, 0.62, upright) * select(1.0 - worked * 0.75, 0.75, backdrop));
         // Outcrops across the floor come from different parts of the bed: some
         // pale and bleached, some deeper rose. A field broad enough that each
         // outcrop takes one tone, so no two read as the same stamped model.

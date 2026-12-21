@@ -94,6 +94,7 @@ beyond_geometry! {
     mod loading_assets;
 }
 mod quarry_benches;
+mod quarry_ground_detail;
 mod quarry_machinery;
 mod quarry_ramp;
 mod quarry_relief;
@@ -102,6 +103,7 @@ mod quarry_scree;
 mod quarry_site_details;
 mod quarry_soil;
 mod quarry_terrain;
+mod quarry_yard_stones;
 mod scenery;
 mod senda_hills;
 mod senda_scenery;
