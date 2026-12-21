@@ -867,7 +867,11 @@ mod tests {
         );
         assert_eq!(planner.plan(&volley, ORIGIN, RIGHT), [warning]);
         planner.set_clock(2.0);
-        assert!(planner.plan(&[tow.clone()], ORIGIN, RIGHT).is_empty());
+        assert!(
+            planner
+                .plan(std::slice::from_ref(&tow), ORIGIN, RIGHT)
+                .is_empty()
+        );
 
         planner.set_clock(1.0 + BOT_SHOT_INTERVAL_MS);
         assert_eq!(
