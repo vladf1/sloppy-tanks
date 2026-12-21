@@ -10,11 +10,14 @@ return function(test, shared, root)
 		local now, built = 0, 0
 		local function noop() end
 		local attributes = {}
+		local worldAttributes = { Level = "StressTest", ExtraLevels = true }
 		local world = {
 			GetServerTimeNow = function()
 				return now
 			end,
-			GetAttribute = noop,
+			GetAttribute = function(_, key)
+				return worldAttributes[key]
+			end,
 		}
 		local state = {
 			GetAttribute = function(_, key)
@@ -222,7 +225,13 @@ return function(test, shared, root)
 			return serde.decode("json", attributes.Ballot)
 		end
 		local a, b, c = player(10), player(20), player(30)
-		match.init()
+		match.init("Superstress")
+		assert(match.mapId() == "Village", "retired map selected during bootstrap")
+		assert(
+			table.concat(ballot().maps, ",") == "Village,Harbor,Quarry,Neighborhood",
+			"stale extra levels enabled"
+		)
+		table.clear(worldAttributes)
 		match.join(a)
 		match.join(a)
 		now = 60
@@ -455,17 +464,6 @@ return function(test, shared, root)
 		expectNotice(a, 2, 2, 150)
 		expectNotice(a, 2, 3, 2)
 		assert(a.DailyDay == 0 and not a.earned, "notices must not award progress")
-
-		tanks.list = {}
-		match = makeMatch()
-		match.init(modules.Layout.extraOrder[1])
-		match.join(a)
-		match.finishOpening()
-		match.deploy()
-		driver = tanks.ofPlayer(a)
-		driver.damageDealt, driver.bestLifeKills = 200, 3
-		match.step(0.5)
-		assert(#notices == 0, "extra level should have no daily goals")
 
 		-- A sole player can press Play exactly once before the first build,
 		-- but an abandoned request must never deploy the next occupant.

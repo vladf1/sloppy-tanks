@@ -38,8 +38,6 @@ const root = resolve("artifacts/performance/house-packed-ab");
 const maps: Record<string, number> = {
   Village: 14,
   Neighborhood: 37,
-  StressTest: 8,
-  Superstress: 2,
   Harbor: 0,
   Quarry: 0,
 };

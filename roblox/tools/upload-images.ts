@@ -44,9 +44,6 @@ const CREATOR_USER_ID = JSON.parse(readFileSync(join(ROOT, "assets", "models.jso
 // How long one upload's processing, or Studio's answer, may take before the tool gives up.
 const OPERATION_LIMIT_MS = 180_000;
 const POLL_MS = 2_000;
-// The test levels' own images (Stress Grid, Scrap Yard) stay in the place, as their
-// meshes do. Naming one on the command line uploads it anyway.
-const NOT_UPLOADED = /^ground_(StressTest|Superstress)_/;
 
 type Entry = { decalId: string; imageId?: string; hash: string; bytes: number };
 type Manifest = { creatorUserId: string; images: Record<string, Entry> };
@@ -203,7 +200,7 @@ async function main() {
   if (missing.length) throw new Error(`no exported image named ${missing.join(", ")}`);
   const manifest = readManifest();
   const names = Object.keys(index)
-    .filter((name) => (only.length === 0 ? !NOT_UPLOADED.test(name) : only.includes(name)))
+    .filter((name) => only.length === 0 || only.includes(name))
     .sort();
   const changed = names.filter((name) => manifest.images[name]?.hash !== index[name].hash);
   console.log(`${changed.length} of ${names.length} images changed: ${changed.join(", ") || "none"}`);

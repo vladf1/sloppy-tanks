@@ -959,7 +959,7 @@ function Tanks.kill(
 			if killer.player and killer.model then
 				killer.model:SetAttribute("Streak", streak)
 			end
-			if Tanks.acceptingRespawns and not Config.SoloActive and not Arena.map.extra then
+			if Tanks.acceptingRespawns and not Config.SoloActive then
 				marked = streak == AceHunt.MARKED
 				if killer.model then
 					setAttr(killer.model, "Hunted", AceHunt.marked(streak) or nil)

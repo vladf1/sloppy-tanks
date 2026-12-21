@@ -284,7 +284,14 @@ test("every level has its layout and its rules generated from the Rust game", fu
 	for id in LevelData do
 		check(id == "sharedPickups" or GameData.maps[id] ~= nil, `{id} has rules in GameData`)
 	end
-	check(#Layout.order + #Layout.extraOrder == #GameData.mapOrder, "every map in a rotation")
+	check(
+		table.concat(Layout.order, ",") == "Village,Harbor,Quarry,Neighborhood",
+		"Roblox map rotation"
+	)
+	check(
+		not Layout.maps.StressTest and not Layout.maps.Superstress,
+		"stress maps excluded from Roblox"
+	)
 end)
 
 test("the first view gives narrow phones more of the arena", function()
@@ -398,11 +405,7 @@ end
 
 -- Runs a check on every map in the rotation, naming the map that fails.
 local function eachMap(run: (map: any) -> ())
-	local ids = table.clone(Layout.order)
-	for _, id in Layout.extraOrder do
-		table.insert(ids, id)
-	end
-	for _, id in ids do
+	for _, id in Layout.order do
 		local map = Layout.maps[id]
 		check(map and map.id == id, `map {id} is defined`)
 		local ok, message = pcall(run, map)
@@ -491,9 +494,8 @@ end)
 
 test("cover and pickups are mirrored by 180 degrees for equal team access", function()
 	eachMap(function(map)
-		-- The Neighborhood is traced from a real street plan and the Stress Grid's obstacle
-		-- pattern is not point-symmetric in the original either.
-		if map.id == "Neighborhood" or map.id == "StressTest" then
+		-- The Neighborhood is traced from a real street plan.
+		if map.id == "Neighborhood" then
 			return
 		end
 		local function has(list, kind: string, x: number, z: number): boolean
@@ -1320,7 +1322,6 @@ test("every map's houses and watchtowers fall to rounds as the original's do", f
 		end
 	end
 	check(seen > 0, "some buildings")
-	check(Layout.maps.Superstress.rules.debrisBudget == 240, "the Scrap Yard's debris budget")
 	check(Layout.maps.Village.rules.debrisBudget == 80, "the standard debris budget")
 end)
 
@@ -1354,11 +1355,9 @@ end)
 
 test("battle setup has a card for every map and every bot difficulty", function()
 	local Catalog = shared("Catalog")
-	for _, list in { Layout.order, Layout.extraOrder } do
-		for _, id in list do
-			local card = Catalog.MAP_CARDS[id]
-			check(card and card.description ~= "", `map card for {id}`)
-		end
+	for _, id in Layout.order do
+		local card = Catalog.MAP_CARDS[id]
+		check(card and card.description ~= "", `map card for {id}`)
 	end
 	local offered = 0
 	for _, option in Catalog.DIFFICULTY_OPTIONS do
@@ -1949,7 +1948,6 @@ end)
 test("track dust leaves the trailing end of both tracks and follows the map", function()
 	local TrackLook = shared("TrackLook")
 	check(TrackLook.dustLook("Neighborhood") == nil, "Senda's lawns raise none")
-	check(TrackLook.dustLook("StressTest") == nil, "the Stress Grid's grass raises none")
 	local quarry = TrackLook.dustLook("Quarry") :: any
 	check(quarry.gravel and quarry.spacing == 1.0, "the quarry's dust and gravel")
 	local function stir(speed: number): ({ any }, number)

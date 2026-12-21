@@ -28,15 +28,13 @@ use sloppy_core::sim::data::{
     SCORE_LIMIT, SHIELD_CAPACITY, TEAM_COLORS, TEAM_NAMES, pickup, vehicle, weapon,
 };
 use sloppy_core::sim::difficulty::{Difficulty, difficulty_tuning};
-use sloppy_core::sim::extra_levels::extra_level;
 use sloppy_core::sim::hitboxes::SHELL_HIT_RADIUS;
-use sloppy_core::sim::level_rules::{single_player_rules, standard_rules};
+use sloppy_core::sim::level_rules::standard_rules;
 use sloppy_core::sim::map_options::{MAP_OPTIONS, MapId};
 use sloppy_core::sim::simulation_rules::{SIMULATION_RULES, SOLO, SPAWN_SCORING};
 use sloppy_core::sim::structure_physics::{
     BLAST_CORE, BLAST_HEIGHT, FUSE_DISTANCE, HE_BLAST_RADIUS, STRUCTURE_BLAST_REACH,
 };
-use sloppy_core::sim::superstress_level::REBUILD_SECONDS;
 use sloppy_core::sim::tank_dimensions::tank_hull;
 use sloppy_core::sim::tank_driving::SPEED_BOOST_MULTIPLIER;
 use sloppy_core::sim::timber_layout::BEAM_COUNT;
@@ -129,8 +127,7 @@ fn map_key(id: MapId) -> &'static str {
         MapId::Harbor => "Harbor",
         MapId::Quarry => "Quarry",
         MapId::Neighborhood => "Neighborhood",
-        MapId::StressTest => "StressTest",
-        MapId::Superstress => "Superstress",
+        MapId::StressTest | MapId::Superstress => unreachable!("extra maps are web-only"),
     }
 }
 
@@ -388,21 +385,15 @@ fn teams(root: &mut Table) {
     }
 }
 
-/// Every map's name and the rules a room plays it with: the standard rules, merged with
-/// the extra level's own (`create_multiplayer_simulation` applies the same setup).
+/// The Roblox maps use the original's standard multiplayer rules.
 fn maps(root: &mut Table) {
-    let standard = standard_rules();
+    let rules = standard_rules();
     {
         let mut table = root.table("maps");
-        for option in MAP_OPTIONS {
-            let rules = match extra_level(option.id) {
-                Some(level) => single_player_rules(level),
-                None => standard.clone(),
-            };
+        for option in MAP_OPTIONS.iter().filter(|option| !option.extra) {
             let tanks = rules.round_count.expect("the standard rules set a roster");
             let mut entry = table.table(map_key(option.id));
             entry.text("name", option.name);
-            entry.boolean("extra", option.extra);
             entry.number("teamSize", (tanks / 2) as f64);
             entry.number(
                 "humanHealthMultiplier",
@@ -424,14 +415,11 @@ fn maps(root: &mut Table) {
                 "debrisBudget",
                 rules.max_fragments.expect("standard rules set it") as f64,
             );
-            if option.id == MapId::Superstress {
-                entry.number("rebuildSeconds", REBUILD_SECONDS);
-            }
         }
     }
-    // The order Battle Setup lists them in: the standard rotation, then the extra levels.
     let order: Vec<String> = MAP_OPTIONS
         .iter()
+        .filter(|option| !option.extra)
         .map(|option| format!("{:?}", map_key(option.id)))
         .collect();
     root.line(&format!("mapOrder = {{ {} }},", order.join(", ")));

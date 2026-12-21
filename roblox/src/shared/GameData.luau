@@ -331,7 +331,6 @@ return {
 	maps = {
 		Village = {
 			name = "Pine Village",
-			extra = false,
 			teamSize = 6,
 			humanHealthMultiplier = 1,
 			powerUpMultiplier = 1,
@@ -340,7 +339,6 @@ return {
 		},
 		Harbor = {
 			name = "Harbor Havoc",
-			extra = false,
 			teamSize = 6,
 			humanHealthMultiplier = 1,
 			powerUpMultiplier = 1,
@@ -349,7 +347,6 @@ return {
 		},
 		Quarry = {
 			name = "Dusty Dig",
-			extra = false,
 			teamSize = 6,
 			humanHealthMultiplier = 1,
 			powerUpMultiplier = 1,
@@ -358,34 +355,14 @@ return {
 		},
 		Neighborhood = {
 			name = "Neighborhood",
-			extra = false,
 			teamSize = 6,
 			humanHealthMultiplier = 1,
 			powerUpMultiplier = 1,
 			ammoCrateMultiplier = 1,
 			debrisBudget = 80,
 		},
-		StressTest = {
-			name = "Stress Grid",
-			extra = true,
-			teamSize = 15,
-			humanHealthMultiplier = 10000,
-			powerUpMultiplier = 10,
-			ammoCrateMultiplier = 10,
-			debrisBudget = 80,
-		},
-		Superstress = {
-			name = "Scrap Yard",
-			extra = true,
-			teamSize = 15,
-			humanHealthMultiplier = 10000,
-			powerUpMultiplier = 10,
-			ammoCrateMultiplier = 10,
-			debrisBudget = 240,
-			rebuildSeconds = 6,
-		},
 	},
-	mapOrder = { "Village", "Harbor", "Quarry", "Neighborhood", "StressTest", "Superstress" },
+	mapOrder = { "Village", "Harbor", "Quarry", "Neighborhood" },
 	spawns = {
 		{ { x = -53, z = -46 }, { x = -53, z = -23 }, { x = -53, z = 0 }, { x = -53, z = 23 }, { x = -53, z = 46 } },
 		{ { x = 53, z = 46 }, { x = 53, z = 23 }, { x = 53, z = 0 }, { x = 53, z = -23 }, { x = 53, z = -46 } },

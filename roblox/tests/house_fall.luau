@@ -455,64 +455,6 @@ return function(test, shared, root)
 		end
 		return mesh
 	end
-	test("a rebuilt house attaches late damage parts at the current rise height", function()
-		local house = { ruin = { 1 }, bodies = { { chunks = { 2 } }, { chunks = { 3 } } } }
-		for _, packed in { false, true } do
-			local rig
-			local arena, _, step, _, meshes = opening("Superstress", { house }, false, nil, nil, {
-				prepare = function() end,
-				clone = function(_, _, frame, moving)
-					if not moving then
-						return nil
-					end
-					local bones = {}
-					rig = skin(bones, { 0, 1 })
-					rig.CFrame = frame
-					return { parts = { rig }, sources = { true, true }, bones = bones, motion = {} }
-				end,
-			})
-			step()
-			local cover = arena.covers[1]
-			local parts, build = {}, meshes.part
-			local pieceCenter = V.new(4, 6, -2)
-			meshes.part = function(group, id)
-				local part = build(group, id)
-				parts[id] = part
-				return part, pieceCenter
-			end
-			if packed then
-				arena.folder:SetAttribute("PackedMeshes", 1)
-			end
-			cover.alive = false
-			cover.riseOffset = V.one
-			arena.restore(cover)
-			assert(cover.riseOffset == nil, "replacement inherited the old climb")
-			assert(parts[3] and not parts[3].Parent, "expected deferred local assembly")
-			-- Only parts already parented travel with the initial PivotTo.
-			local sink = V.new(0, -13.8, 0)
-			cover.riseOffset = sink
-			if packed then
-				assert(rig.Parent == cover.model.Bodies, "rig should precede the local bodies")
-				rig.CFrame += sink
-			end
-			step()
-			local folder = cover.model.Bodies
-			assert(parts[3].Parent == folder and parts[3].Transparency == 1, "missing staged wall")
-			local function at(part, position)
-				return (part.CFrame.Position - position).Magnitude < 1e-4
-			end
-			assert(at(parts[3], pieceCenter + sink), "late wall floated above the model")
-			if packed then
-				assert(at(rig, sink), "already attached skin moved twice")
-				assert(
-					not parts[2].Parent and at(parts[2], pieceCenter),
-					"changed an unparented collider"
-				)
-			else
-				assert(at(parts[1], pieceCenter + sink), "the fixed floor needs the same offset")
-			end
-		end
-	end)
 	test("a hit backs the stock footing rig and opens only the struck section", function()
 		local bones = {}
 		local rig = skin(bones, { 0, 1 })

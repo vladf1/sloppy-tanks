@@ -6,8 +6,7 @@
 -- Clicking the title or the X closes it, as N does. Rows refresh twice a second while
 -- it is open; the frame averages run all along so they are settled when it opens.
 --
--- The debug tools have no switch in this port's Settings (extra levels are the server's
--- `ExtraLevels`): they are on in Studio and on a server with `ExtraLevels`, unless
+-- The debug tools are available in Studio and to the place owner, unless
 -- `HudNerds.debugTools` says otherwise. The panel draws in a screen of its own, unscaled
 -- by the HUD's big-screen zoom, as the original draws it outside the HUD's layers.
 
@@ -31,7 +30,7 @@ local hex = HudKit.hex
 local player = Players.LocalPlayer
 
 local HudNerds = {}
--- Whether the debug tools are on; nil decides by Studio, the place's owner and `ExtraLevels`.
+-- Whether the debug tools are on; nil decides by Studio and the place's owner.
 HudNerds.debugTools = nil :: boolean?
 
 -- The panel (nerd_stats.rs): 32 columns of row type plus 24 pixels wide, its rows,
@@ -782,7 +781,7 @@ local function debugToolsOn(): boolean
 	-- Roblox has no `?debug` page switch, so the place's owner stands in for the developer.
 	local owner = game.CreatorType == Enum.CreatorType.User
 		and Players.LocalPlayer.UserId == game.CreatorId
-	return RunService:IsStudio() or owner or workspace:GetAttribute("ExtraLevels") == true
+	return RunService:IsStudio() or owner
 end
 
 -- A battle is on for this player: their tank is on the field, alive or a wreck.

@@ -159,16 +159,6 @@ local function forcedLevel(): string?
 	return nil
 end
 
-local function rotation(): { string }
-	local list = table.clone(Layout.order)
-	if workspace:GetAttribute("ExtraLevels") == true then
-		for _, id in Layout.extraOrder do
-			table.insert(list, id)
-		end
-	end
-	return list
-end
-
 local function currentMap(): Layout.MapInfo
 	return Layout.maps[currentId]
 end
@@ -251,7 +241,7 @@ local function beginVote(opening: boolean)
 	ballotId += 1
 	ballot = Vote.new(
 		ballotId,
-		if forced then { forced } else rotation(),
+		if forced then { forced } else Layout.order,
 		if opening then nil else currentId,
 		now,
 		currentId
@@ -594,7 +584,7 @@ local function awardCareer(rows, winner, endedEarly)
 				medalCounts[tank.id] or 0,
 				if Config.SoloActive then Config.Solo.time - timeLeft else nil,
 				endedEarly == true,
-				if currentMap().extra then nil else tank.record.ace
+				tank.record.ace
 			)
 			local row = rows[index]
 			row.earned = earned
@@ -898,7 +888,8 @@ function Match.init(bootstrapMap: string?)
 	state.Name = "Match"
 	state.Parent = ReplicatedStorage
 	setupTeams()
-	currentId = forcedLevel() or bootstrapMap or currentId
+	currentId = forcedLevel()
+		or (if bootstrapMap and Layout.maps[bootstrapMap] then bootstrapMap else currentId)
 	beginVote(true)
 	Players.PlayerAdded:Connect(function(player)
 		leaderstats(player)

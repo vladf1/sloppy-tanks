@@ -212,7 +212,7 @@ end
 
 -- The trunk and crown tip about the cut. The stump stays in `keep` with
 -- its cut showing and a block only tanks meet.
--- Returns the stump's model, which the tree regrows over (Arena.restore).
+-- Returns the stump's model for the arena's collision and ramming queries.
 function TreeFall.fell(options: {
 	way: Vector3?,
 	mapId: string,

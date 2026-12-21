@@ -148,27 +148,6 @@
       "version": "1",
       "module": "d269ef210be809ea"
     },
-    "HouseSkins_StressTest_01": {
-      "assetId": "115062671351440",
-      "hash": "908ca9aa654ba6229180a87075f524007e6043df099c681ba040a9db802ac274",
-      "bytes": 14991904,
-      "version": "1",
-      "module": "02c4b10f9615838e"
-    },
-    "HouseSkins_StressTest_02": {
-      "assetId": "133468528381985",
-      "hash": "b42aa9237763a2b1a1094e7c94cbd53eee6da19ca12d34805692ee2a407eddf2",
-      "bytes": 9211268,
-      "version": "1",
-      "module": "1bd6dd41666d9700"
-    },
-    "HouseSkins_Superstress_01": {
-      "assetId": "83613338201323",
-      "hash": "26a73393e6aa3c8482b22e106ac5b3535e15d15870d45e5426c8eb9ed5b48874",
-      "bytes": 5501972,
-      "version": "1",
-      "module": "ea75ae3cdd77ee13"
-    },
     "HouseSkins_Village_01": {
       "assetId": "115986799015448",
       "hash": "d8778c76d8aedfd479e3848ca4cc0f59f5bd431ac69ca5b601d6f19b6428968b",
@@ -210,20 +189,6 @@
       "bytes": 5965860,
       "version": "1",
       "module": "0a513c39e21f1e23"
-    },
-    "HouseHybrid_StressTest_01": {
-      "assetId": "100238490832107",
-      "hash": "64289e82f797b3ce2ab47d27e2f8e780ed278b2e9b24582943965986eff0422b",
-      "bytes": 9731456,
-      "version": "1",
-      "module": "96749edc3ae4dbb7"
-    },
-    "HouseHybrid_Superstress_01": {
-      "assetId": "79960487176511",
-      "hash": "840dd4597542b3d9104d13c560352544ea63d438e9743fcb7e61d5eabac5e7e6",
-      "bytes": 2267468,
-      "version": "1",
-      "module": "7fc39e1f76b457b9"
     },
     "HouseHybrid_Village_01": {
       "assetId": "128379168691451",

@@ -5,6 +5,22 @@ through a fully drawn Village if the client never downloads a unique mesh
 for each piece of wreckage? Keep the houses destructible, including when a
 player fires immediately or joins halfway through a collapse.
 
+## Roblox revision 112
+
+The development place now contains only the four standard Roblox maps.
+Stress Grid and Scrap Yard remain available in the web build. The verified
+place went from 10,891,344 to 4,919,266 bytes, a reduction of 5,972,078 bytes.
+All four standard layouts and their retained mesh indexes and local data
+matched revision 111. Roblox confirmed the tested package as revision 112,
+SHA-256 `927c885938c848437afdc4aee642a3aca6bcf345257b3a2ee46898b69ef03b55`.
+
+The release package passed the reserved Solo Neighborhood first-draw and
+two early damage checks. The Low cold Studio smoke observed 12.750 seconds
+to first control versus 10.500 seconds in its revision 110 control. This
+single pair measures startup after the local place opens and excludes
+delivery of the place file. Earlier stress-map measurements below describe
+the builds that included those maps.
+
 ## First test whether destruction delays play
 
 The port prepares breakable pieces behind the intact buildings so a house

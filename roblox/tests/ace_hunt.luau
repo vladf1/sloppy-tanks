@@ -177,15 +177,12 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		assert(not role and not feed.marked and not driver.record.ace)
 	end)
 
-	test("only regular Team Battles have hunts", function()
+	test("only Team Battles have hunts", function()
 		for _, map in maps do
 			arena.map = map
 			for _, solo in { false, true } do
-				if solo and map.extra then
-					continue
-				end
 				config.SoloActive = solo
-				local enabled = not solo and not map.extra
+				local enabled = not solo
 				local driver = seat(1, true)
 				driver.lifeKills = 2
 				local target = seat(2)

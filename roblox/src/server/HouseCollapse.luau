@@ -120,7 +120,6 @@ type Standing = {
 }
 
 local standing: { [any]: Standing } = setmetatable({}, { __mode = "k" }) :: any
-local ruins: { [any]: { BasePart } } = setmetatable({}, { __mode = "k" }) :: any
 
 local sills: { [BasePart]: { cover: any, parts: { BasePart }, bones: { Bone }? } } = setmetatable(
 	{},
@@ -173,13 +172,10 @@ end
 -- rigid section on each client. When the body retires, persist the erased pose for
 -- clients joining later, even if nobody saw the fall.
 local movingBones: { [Bone]: boolean } = {}
-local movingSkins: { [MeshPart]: number } = {}
-local retiredSkins: { [MeshPart]: boolean } = {}
 local function attachMotion(part: BasePart, bone: Bone)
 	local root = bone.Parent :: Bone
 	local mesh = root.Parent :: MeshPart
 	movingBones[bone] = true
-	movingSkins[mesh] = (movingSkins[mesh] or 0) + 1
 	local height = part.Size.Y
 	local link = Instance.new("ObjectValue")
 	link.Name = "DrawBone"
@@ -190,40 +186,14 @@ local function attachMotion(part: BasePart, bone: Bone)
 	part.Transparency = 1
 	part.CastShadow = false
 	part.Destroying:Once(function()
-		movingBones[bone] = nil
-		local count = movingSkins[mesh]
-		if not count then
+		if not movingBones[bone] then
 			return
 		end
+		movingBones[bone] = nil
 		if bone.Parent and mesh.Parent then
 			bury(bone, height)
 		end
-		if count == 1 then
-			movingSkins[mesh] = nil
-			if retiredSkins[mesh] then
-				retiredSkins[mesh] = nil
-				mesh:Destroy()
-			end
-		else
-			movingSkins[mesh] = count - 1
-		end
 	end)
-end
-
-local function retireSkin(part: BasePart): boolean
-	if not part:IsA("MeshPart") or not movingSkins[part] then
-		return false
-	end
-	retiredSkins[part] = true
-	local root = part:FindFirstChildWhichIsA("Bone")
-	if root then
-		for _, joint in root:GetChildren() do
-			if joint:IsA("Bone") and not movingBones[joint] then
-				bury(joint, part.Size.Y)
-			end
-		end
-	end
-	return true
 end
 
 -- A sill still stops a round at hull height. Once struck, both its painted
@@ -520,7 +490,7 @@ export type Options = {
 	-- The level's keeper for fallen pieces, if it has one (Arena.Theme.retireDebris).
 	retire: ((pieces: { BasePart }, lifetime: number) -> ())?,
 	-- The level's debris budget in fallen bodies, if not the standard MAX_FRAGMENTS (the
-	-- Scrap Yard's is three times it).
+	-- level supplies its own).
 	budget: number?,
 }
 
@@ -905,11 +875,7 @@ local function reveal(state: Standing)
 	end
 end
 
-local function stagePart(part: BasePart, folder: Folder, riseOffset: Vector3?)
-	-- Only newly attached parts missed the rebuilt model's earlier pivots.
-	if riseOffset then
-		part.CFrame += riseOffset
-	end
+local function stagePart(part: BasePart, folder: Folder)
 	-- Invisible assets can still start loading without shadow cost.
 	part:SetAttribute("Shown", part.Transparency)
 	part:SetAttribute("ShownShadow", part.CastShadow)
@@ -975,7 +941,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		local folder = Instance.new("Folder")
 		folder.Name = "Bodies"
 		for _, mesh in rig.parts do
-			stagePart(mesh, folder, cover.riseOffset)
+			stagePart(mesh, folder)
 		end
 		if not deferDraw or not rig.hybrid then
 			folder.Parent = model
@@ -1062,7 +1028,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		end
 		for _, part in parts do
 			if part.Parent ~= folder then
-				stagePart(part, folder, cover.riseOffset)
+				stagePart(part, folder)
 			end
 		end
 	end
@@ -1258,7 +1224,6 @@ function HouseCollapse.collapse(options: Options): boolean
 	passable.Parent = plinth
 	plinth.Parent = options.ruins
 	table.insert(ruin, plinth)
-	ruins[cover] = ruin
 
 	landOnWalls(ruin, falling)
 	-- The roof and the upper floor landing on it break up over the floor: the original's
@@ -1293,53 +1258,8 @@ function HouseCollapse.reset()
 		table.clear(state.waiting)
 	end
 	table.clear(standing)
-	table.clear(ruins)
 	table.clear(sills)
 	table.clear(movingBones)
-	table.clear(movingSkins)
-	table.clear(retiredSkins)
-end
-
--- Removes a house's ruin (its cover is raised again, the Scrap Yard's rebuilding).
-function HouseCollapse.clear(cover: any)
-	local state = standing[cover]
-	standing[cover] = nil
-	if state and state.staged then
-		state.staged:Destroy()
-	end
-	local ruin = ruins[cover]
-	if ruin then
-		ruins[cover] = nil
-		for _, part in ruin do
-			sills[part] = nil
-			if not retireSkin(part) then
-				part:Destroy()
-			end
-		end
-	end
-end
-
--- A watchtower's exported fall (TowerFall): its Ruins entry (bodies, ruin, plinth and
--- hit boxes), its map's Bodies group and its cover's frame; nil if it has none.
-function HouseCollapse.tower(mapId: string, coverId: number): (any, MeshData.Group?, CFrame?)
-	local found = module("Ruins", mapId)
-	local data = if found then (require(found) :: any)[coverId] else nil
-	if not (data and data.tower and data.bodies) then
-		return nil, nil, nil
-	end
-	local group = bodiesGroup(mapId)
-	local frame = coverFrame(mapId, coverId)
-	if not (group and frame) then
-		return nil, nil, nil
-	end
-	return data, group, frame
-end
-
-HouseCollapse.cloneBody = cloneBody
-
--- Keeps `parts` as cover `cover`'s ruin, which `clear` removes when it is rebuilt.
-function HouseCollapse.keepRuin(cover: any, parts: { BasePart })
-	ruins[cover] = parts
 end
 
 return HouseCollapse

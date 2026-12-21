@@ -16,11 +16,9 @@ higher score after five minutes, next-kill overtime on a timed tie. The four map
 Pine Village (destructible trees, fences, cottages and the watchtower), Harbor Havoc (container
 rows with breakable cargo plugs), Dusty Dig (rock islands, dragon's teeth, hedgehogs and
 crate-plugged cuts) and the Neighborhood (suburban streets, houses and yard walls), each with
-exploding drums. The extra levels, the Stress Grid and the Scrap Yard (fifteen a side,
-near-invulnerable players, boosted pickups; the Scrap Yard's cover rebuilds in place), join the
-rotation when the server's Workspace has the attribute `ExtraLevels = true`; `Level = "<map
-id>"` (Village, Harbor, Quarry, Neighborhood, StressTest, Superstress) holds every round on one
-level, for testing it. Skipper, Bruiser and Big Rig; Standard,
+exploding drums. Set the server's Workspace attribute `Level` to Village, Harbor,
+Quarry or Neighborhood to keep every round on that map for testing. Skipper, Bruiser
+and Big Rig; Standard,
 Spread, Rocket, Ricochet and Piercing rounds; mines; rapid fire, speed, shield and repair
 crates, and the rare laser defense at the centre; Veteran, Elite and Heroic ranks.
 
@@ -390,13 +388,10 @@ The templates stay in `ServerStorage.OpeningModels` until first use. Clients sti
 download the same meshes and textures from Roblox. A build without the flag keeps
 the ordinary server-side model downloads and needs no cache.
 
-Use `--compact-stress` to store the six stress-test mesh groups as compressed
-server-side pages. This flag works with either publishing mode. The dry run
-decompresses each page and checks it against the original bytes. The server
-only unpacks these pages when building a stress map. The standard maps and
-Studio sync keep their existing formats.
-
 ## Differences from the web game
+
+Stress Grid and Scrap Yard are available in the web version. Roblox rotates
+through the four standard maps.
 
 Across all three difficulties, Roblox gives bots 15% longer reaction delays
 and 15% wider aim error. Turrets fly higher and spin faster on destruction.

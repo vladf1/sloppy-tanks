@@ -287,7 +287,7 @@ local function buildBallot(
 	local n = #ballot.maps
 	-- At 568×320 the desktop stack leaves only 18 points for Launch.
 	-- Put the personal choices beside the shared vote in short landscapes.
-	-- Both phone canvases fit two rows of maps, even with extra levels.
+	-- Both phone canvases fit two rows of maps.
 	local split = not tall and (parent.AbsoluteSize.Y < 660 or parent.AbsoluteSize.X < 730)
 	local compact = tall or split
 	local w = if tall then 522 elseif split then 998 else 1010

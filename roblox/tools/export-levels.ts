@@ -10,7 +10,7 @@
 // textures (ignored build outputs) and fails if any uploaded model or image is older
 // than them (`upload-models.ts` and `upload-images.ts` then upload the new ones).
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join, relative } from "node:path";
 
 const roblox = join(import.meta.dir, "..");
@@ -112,6 +112,23 @@ if (run.exitCode !== 0) {
   process.exit(run.exitCode ?? 1);
 }
 console.log(`Wrote ${meshes} and ${bytes}`);
+
+// Clear obsolete outputs when regenerating an existing checkout as well as a fresh one.
+const retiredMapFile = /_(?:StressTest|Superstress)(?:_\d+)?(?:[._]|$)/;
+for (const directory of [
+  meshes,
+  bytes,
+  join(roblox, "build", "models"),
+  join(roblox, "build", "images"),
+]) {
+  if (!existsSync(directory)) continue;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isFile() && retiredMapFile.test(entry.name)) {
+      unlinkSync(join(directory, entry.name));
+    }
+  }
+}
+
 
 // The uploads each record the hash of what they were made from; compare them with this
 // export.

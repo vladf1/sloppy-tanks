@@ -33,9 +33,17 @@ use sloppy_core::sim::kinds::CoverKind;
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
 use sloppy_core::sim::ramming::ThinShape;
 use sloppy_core::sim::senda_layout::SENDA_MAP;
-use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
-use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
 use sloppy_core::sim::timber_layout::{TimberWall, timber_parts};
+
+/// Maps supported by the Roblox port, in rotation order.
+fn roblox_maps() -> [(&'static str, &'static ArenaMap); 4] {
+    [
+        ("Village", &MAPS[0]),
+        ("Harbor", &MAPS[1]),
+        ("Quarry", &MAPS[2]),
+        ("Neighborhood", &SENDA_MAP),
+    ]
+}
 
 /// Significant digits the generated modules keep. Values the layouts compute with
 /// trigonometry differ in their last digits between macOS's and Linux's maths libraries,
@@ -291,16 +299,9 @@ fn main() {
         .unwrap();
     }
     out.push_str("\t},\n");
-    for (id, entry) in [
-        ("Village", &MAPS[0]),
-        ("Harbor", &MAPS[1]),
-        ("Quarry", &MAPS[2]),
-    ] {
+    for (id, entry) in roblox_maps() {
         map(&mut out, id, entry, &mut timber);
     }
-    map(&mut out, "Neighborhood", &SENDA_MAP, &mut timber);
-    map(&mut out, "StressTest", &STRESS_TEST_MAP, &mut timber);
-    map(&mut out, "Superstress", &SUPERSTRESS_MAP, &mut timber);
     out.push_str("}\n");
     // The timber walls' member layouts, which the covers above name.
     let mut layouts = String::from("local timber = {\n");

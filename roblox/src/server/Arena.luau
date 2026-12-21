@@ -31,7 +31,6 @@ export type CoverState = {
 	id: number,
 	def: Layout.Cover,
 	model: Model,
-	riseOffset: Vector3?, -- current displacement of a rebuilding model, in studs
 	cargo: CargoCrate.Crate?,
 	hp: number,
 	alive: boolean,
@@ -67,7 +66,6 @@ Arena.coverFolder = nil :: Folder?
 Arena.stumpFolder = nil :: Folder?
 Arena.debrisFolder = nil :: Folder?
 -- MovableCover owns the assembly only while its cover is intact.
-Arena.onRestore = nil :: ((CoverState) -> ())?
 Arena.beforeBreak = nil :: ((CoverState) -> ())?
 -- The navigation grid drops cached cells when a lane opens or closes.
 Arena.onFootprintChanged = nil :: ((CoverState) -> ())?
@@ -272,31 +270,6 @@ function grounds.Quarry(parent: Instance): (Color3, Enum.Material)
 	return Color3.fromRGB(196, 170, 128), Enum.Material.Sand
 end
 
--- The stress levels reuse the standard grounds without a theme's scenery
--- (stress_test_level.rs, superstress_level.rs): dry grass in a packed-dirt surround, and
--- the Scrap Yard's packed dirt in a grass one.
-local function surround(parent: Instance, color: Color3, material: Enum.Material)
-	local half = Arena.map.half * M
-	paint(
-		parent,
-		"Yard",
-		Vector3.new(half * 2, 0.2, half * 2),
-		Vector3.new(0, 0.05, 0),
-		color,
-		material
-	)
-end
-
-function grounds.StressTest(parent: Instance): (Color3, Enum.Material)
-	surround(parent, Color3.fromRGB(128, 140, 78), Enum.Material.Grass)
-	return Color3.fromRGB(150, 122, 90), Enum.Material.Ground
-end
-
-function grounds.Superstress(parent: Instance): (Color3, Enum.Material)
-	surround(parent, Color3.fromRGB(150, 122, 90), Enum.Material.Ground)
-	return Color3.fromRGB(104, 134, 72), Enum.Material.Grass
-end
-
 local function buildGround(folder: Instance, map: Layout.MapInfo)
 	-- Everything the port draws for the ground sits in one folder, which the original's
 	-- scenery replaces once it is in place. Skip building hundreds of decorative
@@ -334,7 +307,6 @@ local BOUNDARY_MATERIAL = {
 	Village = Enum.Material.Cobblestone,
 	Harbor = Enum.Material.Concrete,
 	Quarry = Enum.Material.Sandstone,
-	Superstress = Enum.Material.CorrodedMetal,
 }
 
 function builders.Boundary(def: Layout.Cover, model: Model, at: Vector3)
@@ -1231,45 +1203,6 @@ function Arena.half(): number
 	return Arena.map.half * M
 end
 
--- Raise a broken cover again in its place, whole (the Scrap Yard's rebuilding cover).
-function Arena.restore(cover: CoverState)
-	if cover.alive or not Arena.coverFolder then
-		return
-	end
-	if Arena.onFootprintChanged then
-		Arena.onFootprintChanged(cover)
-	end
-	-- What a levelled timber wall left standing makes way for the whole one.
-	if cover.model.Parent then
-		cover.model:Destroy()
-	end
-	local model = coverModel(cover.id, cover.def)
-	model.Parent = Arena.coverFolder
-	cover.model = model
-	cover.riseOffset = nil
-	cover.position = Vector3.new(cover.def.x * M, Config.Combat.shellHeight, cover.def.z * M)
-	if Arena.onRestore then
-		Arena.onRestore(cover)
-	end
-	cover.cargo = nil
-	cover.hp = cover.def.hp
-	cover.alive = true
-	if Arena.onFootprintChanged and cover.def.kind == "Drum" then
-		-- A rolling drum may have broken far from its original cell.
-		Arena.onFootprintChanged(cover)
-	end
-	HouseCollapse.clear(cover)
-	if cover.def.kind == "House" and cover.alive then
-		task.spawn(HouseCollapse.prepare, Arena.map.id, cover, Arena.debrisFolder)
-	end
-	-- A felled tree grows back over its stump (simulation.rs `restore_cover`).
-	local stump = stumps[cover]
-	if stump then
-		stumps[cover] = nil
-		stump:Destroy()
-	end
-end
-
 -- Run the level's own rules for a step, if it has any.
 function Arena.step(dt: number)
 	local theme = Arena.themes[Arena.map.id]
@@ -1690,7 +1623,7 @@ local function blastCargo(at: Vector3, blast: TimberWall.Blast, cause: any)
 		if not cover.alive or Buildings.gap(cover.def, at.X / M, at.Z / M) >= blast.reach then
 			continue
 		end
-		-- A Scrap Yard rebuild stays intangible until the footprint is clear.
+		-- A non-colliding crate cannot be hit by the blast.
 		local box = cover.model:FindFirstChild("Crate")
 		if box and box:IsA("BasePart") and not box.CanCollide then
 			continue

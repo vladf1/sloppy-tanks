@@ -28,11 +28,8 @@ const API = "https://apis.roblox.com/assets/v1";
 // How long one upload's processing may take before the tool gives up on it.
 const OPERATION_LIMIT_MS = 180_000;
 const POLL_MS = 2_000;
-// The test levels (Stress Grid, Scrap Yard) stay built from the place's mesh bytes: each
-// uploaded mesh is an asset of its own, and they are not worth their hundreds. Naming
-// one on the command line uploads it anyway.
-// Hunters and the small projectile meshes also travel in the place.
-const NOT_UPLOADED = /^(?:Hunters|Projectiles|.*_(?:StressTest|Superstress))$/;
+// Hunters and the small projectile meshes travel in the place.
+const NOT_UPLOADED = /^(?:Hunters|Projectiles)$/;
 
 // `hash` is the .glb's; `module` the group module's own `hash` (of the mesh bytes it
 // indexes), which MeshData and studio.ts match before trusting the upload.
