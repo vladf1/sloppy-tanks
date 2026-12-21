@@ -278,6 +278,12 @@ time on an otherwise idle machine, and report sample counts with outliers.
   Time on an otherwise idle machine; an A/A run (a build against a copy of itself) shows the
   noise of the moment.
 
+`visual-capture.mjs` captures the same seeded scenes from a static build, for judging how a
+change looks: `bun scripts/visual-capture.mjs --dist <dir> --out <dir>` holds the shell's
+clock and steps it, so each map's play, close, overview and cockpit poses, three moments of
+an autoplayed battle and, with `--scenes video`, a clip of it show the same tick in every
+build. It measures nothing.
+
 CPU submission times are not GPU timings, and local frame rates are not
 guarantees for other devices.
 
