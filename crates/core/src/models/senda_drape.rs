@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec2, DVec3};
 
+use super::tree_models::tree_part;
 use crate::geometry::math::{normal_matrix, smoothstep, transform_point};
 use crate::geometry::{Attribute, Mesh, narrow, widen};
 use crate::scene::Node;
@@ -29,6 +30,8 @@ const FOOT: f64 = 0.03;
 /// with it. How far (design m) outside its walls the ground takes over from its pad.
 const YARD_HEIGHTS: (f64, f64) = (0.35, 0.9);
 const YARD_EDGE: f64 = 0.35;
+/// How far (design m) from a background tree's middle its trunk meets the ground.
+const TREE_FOOT: f64 = 0.18;
 /// How far (design m) either side of a vertex the slope its normal leans by is measured,
 /// so the ground is lit as a rolling slope rather than facet by facet.
 const NORMAL_REACH: f64 = 0.9;
@@ -152,8 +155,24 @@ beyond_geometry! {
     }
 }
 
+/// The height (design m) a background tree's foot stands at: the lowest ground about its
+/// trunk, so no side of it hangs over a slope.
+fn tree_foot(at: DVec2, ground: &Terrain) -> f64 {
+    [DVec2::X, DVec2::NEG_X, DVec2::Y, DVec2::NEG_Y]
+        .map(|way| ground.height(at + way * TREE_FOOT))
+        .into_iter()
+        .fold(ground.height(at), f64::min)
+}
+
 fn drape_node(node: &mut Node, parent: DMat4, ground: &Terrain, lay: &Lay) {
     let world = node.world_matrix(parent);
+    // A background tree stands upright whatever its ground does (and the Roblox export
+    // knows it by its shape).
+    if matches!(lay, Lay::Ground) && node.name == tree_part::CROWN {
+        let rise = DVec3::Y * tree_foot(DVec2::new(world.w_axis.x, world.w_axis.z), ground);
+        node.position += parent.inverse().transform_vector3(rise);
+        return;
+    }
     if let Some(drawable) = &mut node.drawable {
         let back = world.inverse();
         if let Some(instances) = &mut drawable.instances {
