@@ -12,15 +12,19 @@ fn puff_hash(p: vec2f) -> f32 {
     return fract((q.x + q.y) * q.z);
 }
 
-fn puff_noise(p: vec2f) -> f32 {
+// Value noise and its slope (x the value, yz the gradient), from the same four
+// hashes: the slope turns the billows' normals, so their light follows the very
+// lumps that shape the rim.
+fn puff_noise(p: vec2f) -> vec3f {
     let cell = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
     let a = puff_hash(cell);
-    let b = puff_hash(cell + vec2f(1.0, 0.0));
-    let c = puff_hash(cell + vec2f(0.0, 1.0));
-    let d = puff_hash(cell + vec2f(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    let b = puff_hash(cell + vec2f(1.0, 0.0)) - a;
+    let c = puff_hash(cell + vec2f(0.0, 1.0)) - a;
+    let d = puff_hash(cell + vec2f(1.0, 1.0)) - a - b - c;
+    return vec3f(a + b * u.x + c * u.y + d * u.x * u.y, du * (vec2f(b, c) + d * u.yx));
 }
 
 // Linear HDR blackbody-ish ramp: deep red embers, red, orange, yellow, white
@@ -123,24 +127,26 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // noise would leap to a new pattern every frame and its density flicker,
         // the more the longer the game has run.
         let boil = vec2f(0.0, frame.camera_position.w * 0.16 - heat * 0.25);
-        // Cauliflower silhouette: the noise pushes the rim in and out; haze is softer.
-        // Erosion pulls the rim in, most where the noise is thin, so an old puff frays
-        // into wisps from the outside instead of going full of holes. Fine noise
-        // breaks the rim's outline so no billow reads as a clean disc.
-        let lumpiness = mix(0.56, 0.32, softness);
+        // Cauliflower silhouette: where the noise swells a billow bulges past the rim,
+        // and where it sinks a fold cuts in; haze is softer. Erosion pulls the rim in,
+        // most in the folds, so an old puff frays into wisps from the outside instead
+        // of going full of holes. Fine noise breaks the rim's outline so no billow
+        // reads as a clean disc.
+        let lumpiness = mix(0.62, 0.34, softness);
         let rim = mix(0.8, 0.94, softness);
         let n1 = puff_noise(p * 2.1 + offset - boil);
-        // The edge is linear in the finer octaves, each in 0..1: where even their
-        // most favourable values leave it past the rim, the puff is empty.
-        let slope = lumpiness - 0.55 * erosion;
-        let least_edge = radius - 0.5 * lumpiness - 0.02 + 0.8 * erosion + slope * 0.55 * n1
-            + min(0.3 * slope, 0.0) + min(0.15 * slope + 0.04, 0.0);
-        if least_edge < rim {
+        // The edge falls with every octave, each in 0..1: where even the finer ones
+        // at their fullest leave it past the rim, the puff is empty.
+        let swell = lumpiness + 0.42 * erosion;
+        let base = radius + 0.55 * lumpiness + 0.78 * erosion;
+        if base - swell * (0.55 * n1.x + 0.45) - 0.02 < rim {
             let n2 = puff_noise(p * 4.6 + offset * 1.7 - boil * 1.5);
-            let n3 = puff_noise(p * 9.3 + offset * 2.3 - boil * 1.8);
-            let noise = n1 * 0.55 + n2 * 0.3 + n3 * 0.15;
-            let edge = radius + (noise - 0.5) * lumpiness + (n3 - 0.5) * 0.04
-                + erosion * (0.25 + 0.55 * (1.0 - noise));
+            var n3 = vec3f(0.5, 0.0, 0.0);
+            if base - swell * (0.55 * n1.x + 0.3 * n2.x + 0.15) - 0.02 < rim {
+                n3 = puff_noise(p * 9.3 + offset * 2.3 - boil * 1.8);
+            }
+            let noise = n1.x * 0.55 + n2.x * 0.3 + n3.x * 0.15;
+            let edge = base - swell * noise - (n3.x - 0.5) * 0.04;
             // Fire keeps a crisper edge than smoke, so its billows read as
             // shapes rather than a blur.
             let feather = mix(0.2, 0.56, softness) * (1.0 - 0.4 * fiery) + erosion * 0.16;
@@ -149,7 +155,10 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             let window = 1.0 - smoothstep(0.8, 1.0, radius);
             density = (1.0 - smoothstep(rim - feather, rim, edge)) * window * puff_wall_fade(f.world);
             if density > 0.0 {
-                (*s).color = puff_color((*s).color, point, radius, floor(packed) / 15.0, heat, softness, fiery, n1, n2, noise, f.view_direction);
+                // The billows' slope, turned back from the noise's frame to the card's.
+                let slope = n1.yz * 1.15 + n2.yz * 1.38 + n3.yz * 0.4;
+                let tilt = vec2f(c * slope.x + sn * slope.y, c * slope.y - sn * slope.x);
+                (*s).color = puff_color((*s).color, point, radius, floor(packed) / 15.0, heat, softness, fiery, n1.x, n2.x, noise, tilt, f.view_direction);
             }
         }
     }
@@ -168,34 +177,33 @@ fn puff_color(
     n1: f32,
     n2: f32,
     noise: f32,
+    tilt: vec2f,
     view_direction: vec3f,
 ) -> vec3f {
-    // A lumpy ball: noise tilts the sphere normal into billows, lit like the scene.
+    // A lumpy ball: each billow bulges toward the eye with its own lit and shaded
+    // face, softer on haze.
     let bulge = sqrt(max(1.0 - radius * radius, 0.0));
-    let lumps = vec2f(n2 - 0.5, n1 - 0.5) * 1.2;
+    let lumps = tilt * mix(0.62, 0.3, softness);
     let normal = normalize(
-        frame.camera_right.xyz * (point.x + lumps.x) + frame.camera_up.xyz * (point.y + lumps.y)
-            + view_direction * (bulge + 0.3),
+        frame.camera_right.xyz * (point.x - lumps.x) + frame.camera_up.xyz * (point.y - lumps.y)
+            + view_direction * (bulge * 0.8 + 0.25),
     );
     let sun = dot(normal, frame.sun_direction.xyz);
-    let direct = smoothstep(-0.25, 0.85, sun) * (0.55 + 0.45 * noise);
+    // Folds between billows see neither the sun nor much of the sky.
+    let open = smoothstep(0.2, 0.62, noise);
+    let direct = smoothstep(-0.05, 0.85, sun) * (0.5 + 0.5 * open);
     // The fill keeps the sky's and ground's brightness but little of their hue:
     // grass bounce would turn dust olive and a dusk sky smoke lilac.
     let fill = mix(frame.ground_color.rgb, frame.sky_color.rgb, normal.y * 0.5 + 0.5);
     let hemisphere = mix(vec3f(dot(fill, vec3f(0.2126, 0.7152, 0.0722))), fill, 0.3);
-    // Lit tops and shaded bellies: billows facing down sit in the cloud's own
-    // shadow, deep folds between billows take less fill, and the ball's lower
-    // half sits in the shade of its upper half.
-    let belly = mix(0.35, 1.0, smoothstep(-0.55, 0.65, normal.y));
-    let self_shadow = mix(0.62, 1.08, smoothstep(-0.9, 0.7, point.y + (n1 - 0.5) * 0.6));
-    let occlusion = (0.5 + 0.5 * smoothstep(0.2, 0.75, noise)) * belly * self_shadow;
-    var color = albedo * (frame.sun_color.rgb * direct * 1.6 * mix(0.7, 1.0, self_shadow) + hemisphere * occlusion * 0.85)
-        * RECIPROCAL_PI;
-    // The shade side cools toward the sky's blue; the sunlit rim of a billow
-    // catches a silver lining, so the shapes stay readable from above.
-    color *= mix(vec3f(0.84, 0.9, 1.06), vec3f(1.0), smoothstep(-0.2, 0.5, sun));
-    let rim_light = smoothstep(0.45, 0.95, radius) * smoothstep(0.1, 0.7, sun) * (1.0 - softness);
-    color += albedo * frame.sun_color.rgb * rim_light * 0.22;
+    // Shaded bellies: billows facing down sit in the cloud's own shadow, and the
+    // ball's lower half in the shade of its upper half.
+    let belly = mix(0.4, 1.0, smoothstep(-0.5, 0.6, normal.y));
+    let self_shadow = mix(0.55, 1.05, smoothstep(-0.9, 0.6, point.y + (n1 - 0.5) * 0.6));
+    let occlusion = (0.6 + 0.4 * open) * belly * self_shadow;
+    // The shade side cools toward the sky's blue against the warm sunlit one.
+    let lit = frame.sun_color.rgb * direct * 1.75 * mix(0.6, 1.0, self_shadow);
+    var color = albedo * (lit + hemisphere * occlusion * vec3f(0.7, 0.75, 0.86)) * RECIPROCAL_PI;
 
     var glow = 0.0;
     if heat > PUFF_FIRE_MIN_HEAT {
@@ -218,9 +226,9 @@ fn puff_color(
     }
     if underglow > 0.0 {
         // Smoke over a fire glows from below with its light.
-        let lit_from_below = underglow * (1.0 - glow) * clamp(0.75 - normal.y, 0.15, 1.0)
-            * smoothstep(0.6, -0.6, point.y);
-        color += vec3f(1.5, 0.56, 0.12) * lit_from_below * (0.4 + 0.6 * noise);
+        let lit_from_below = underglow * (1.0 - glow) * clamp(0.7 - normal.y, 0.08, 1.0)
+            * smoothstep(0.5, -0.7, point.y);
+        color += vec3f(1.9, 0.5, 0.07) * lit_from_below * (0.25 + 0.75 * open);
     }
     return color;
 }
