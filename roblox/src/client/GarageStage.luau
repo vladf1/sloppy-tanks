@@ -10,6 +10,7 @@ local TankFinish = require(ReplicatedStorage.Shared.TankFinish)
 local K = require(script.Parent.HudKit)
 local Style = require(script.Parent.TankStyle)
 local Parts = require(script.Parent.HudSetupParts)
+local OpeningAssets = require(script.Parent.OpeningAssets)
 local Stage = {}
 local make, hex = K.create, K.hex
 local SPIN = math.rad(13)
@@ -17,6 +18,10 @@ local REST = 2
 local RETRY_SECONDS = 0.2
 local CENTER = Vector3.new(1.05, 0, 0)
 local CAM_YAW = math.rad(121)
+-- Aim past the avatar on the left when previewing the track guards.
+local PAINT_YAW = math.rad(146)
+-- Big Rig's longer muzzle meets the avatar's boots at the usual angle.
+local HEAVY_PAINT_YAW = math.rad(155)
 
 local function solid(parent: Instance, size: Vector3, at: CFrame, color: Color3): Part
 	local p = Instance.new("Part")
@@ -54,7 +59,7 @@ local function stand(world: WorldModel)
 			world,
 			Vector3.new(if i % 5 == 0 then 0.69 else 0.2, 0.06, 0.36),
 			cf * CFrame.new(0, 0, 8.78),
-			if i % 5 == 0 then K.GOLD else K.TEXT_LABEL
+			hex(if i % 5 == 0 then 0xb68a47 else 0x63809c)
 		)
 	end
 end
@@ -149,6 +154,7 @@ local function paintTrail(model: Model, id: string)
 	end
 	local folder = make("Folder", { Name = "TrailPreview", Parent = model })
 	local start, finish = hex(item.from), hex(item.to)
+	local middle = TankFinish.midpoint(item.id, start, finish)
 	for _, side in { -1, 1 } do
 		for i = 0, 5 do
 			local p = solid(
@@ -160,7 +166,7 @@ local function paintTrail(model: Model, id: string)
 						-hull.Size.Y * 0.48,
 						hull.Size.Z * 0.48 + i * 0.63
 					),
-				if id == "Prism" and (i == 2 or i == 3) then K.GOLD else start:Lerp(finish, i / 5)
+				if i < 3 then start:Lerp(middle, i / 2) else middle:Lerp(finish, (i - 3) / 2)
 			)
 			p.Material = Enum.Material.Neon
 			p.Transparency = i / 8
@@ -168,37 +174,7 @@ local function paintTrail(model: Model, id: string)
 	end
 end
 
--- Warm the three already-replicated display models only on visiting the garage.
-local warmed: { [number]: boolean } = {}
-local function preload(team: number)
-	local folder = ReplicatedStorage:FindFirstChild("GarageTanks")
-	if not folder or warmed[team] then
-		return
-	end
-	local items = {}
-	for _, model in folder:GetChildren() do
-		if model:GetAttribute("Team") == team then
-			table.insert(items, model)
-		end
-	end
-	if #items == 0 then
-		return
-	end
-	warmed[team] = true
-	task.spawn(function()
-		local ok = pcall(function()
-			game:GetService("ContentProvider"):PreloadAsync(items)
-		end)
-		if not ok then
-			warmed[team] = nil
-		end
-	end)
-end
-
 function Stage.build(parent: Frame, team: number, hangar: boolean?)
-	if not hangar then
-		preload(team)
-	end
 	local inset = if hangar then 0 else 49
 	local center = if hangar then Vector3.zero else CENTER
 	-- Viewports do not cast shadows. Layer three overlapping soft spots
@@ -216,18 +192,22 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		Size = UDim2.new(1, 0, 1, -inset),
 		Position = UDim2.fromOffset(0, inset),
 		BackgroundTransparency = 1,
-		Ambient = hex(if hangar then 0xc3daff else 0x9eb4ce),
-		LightColor = hex(if hangar then 0xfff7ef else 0xffefcf),
-		LightDirection = Vector3.new(0.45, -1, -0.6),
+		-- The warm doorway washes the blue armour towards grey. Keep its
+		-- shadows cooler without tinting the red team or its white insignia.
+		Ambient = hex(if team == 1 then 0x7098e2 elseif hangar then 0x98bcf0 else 0x88abda),
+		LightColor = hex(if team == 1 then 0xfff8ee else 0xfff2dc),
+		LightDirection = if not hangar
+			then Vector3.new(0.85, -1, -0.48)
+			elseif team == 1 then Vector3.new(0.7, -1, -0.65)
+			else Vector3.new(0.22, -1, -1.04),
 		Active = true,
 		Parent = parent,
 	})
 	local world = make("WorldModel", { Parent = view })
+	-- The shallower hangar angle also keeps the garage's flag and trail
+	-- inside the frame as they pass the far and near edges of the stand.
 	local camera = make("Camera", {
-		FieldOfView = 26,
-		CFrame = if hangar
-			then CFrame.lookAt(Vector3.new(0, 15, 31), Vector3.new(0, 2, 0))
-			else CFrame.lookAt(Vector3.new(0, 17, 29), Vector3.new(0, 1.25, 0)),
+		CFrame = CFrame.lookAt(Vector3.new(0, 15, 31), Vector3.new(0, 2, 0)),
 		Parent = view,
 	})
 	view.CurrentCamera = camera
@@ -252,7 +232,7 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		task.spawn(loadDriver, world, fallback)
 	end
 	local tank: Model? = nil
-	local yaw = CAM_YAW
+	local yaw = if hangar then CAM_YAW else PAINT_YAW
 	local held: InputObject? = nil
 	local last = 0
 	local pause = REST
@@ -309,30 +289,49 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 			pause = REST
 		end
 	end)
-	local spin = RunService.RenderStepped:Connect(function(dt)
-		if held or not parent.Visible then
-			return
+	-- In the hangar, keep the cannon in profile until a drag and let the
+	-- player compare vehicles from the same angle. Only the garage spins.
+	local spin: RBXScriptConnection? = nil
+	if not hangar then
+		spin = RunService.RenderStepped:Connect(function(dt)
+			if held or not parent.Visible then
+				return
+			end
+			if pause > 0 then
+				pause -= dt
+				return
+			end
+			yaw = (yaw + dt * SPIN) % (2 * math.pi)
+			pose()
+		end)
+	end
+	local retry: thread? = nil
+	local loaded: RBXScriptConnection? = nil
+	local function stopWaiting()
+		if loaded then
+			loaded:Disconnect()
+			loaded = nil
 		end
-		if pause > 0 then
-			pause -= dt
-			return
+		if retry then
+			task.cancel(retry)
+			retry = nil
 		end
-		yaw = (yaw + dt * SPIN) % (2 * math.pi)
-		pose()
-	end)
+	end
 	view.Destroying:Once(function()
+		stopWaiting()
 		drag:Disconnect()
 		release:Disconnect()
-		spin:Disconnect()
+		if spin then
+			spin:Disconnect()
+		end
 	end)
 	local lastVehicle, lastPaint, lastFlag, lastTrail
 	local function draw(id: string, paint: string, flag: string, trail: string): boolean
 		if not tank or id ~= lastVehicle then
+			-- Big Rig sweeps a wider circle as it turns. Allow room
+			-- for its full silhouette even when passing broadside.
+			camera.FieldOfView = if id == "Heavy" then 31 else 26
 			if hangar then
-				yaw, pause = CAM_YAW, REST
-				-- Big Rig sweeps a wider circle as it turns. Allow room
-				-- for its full silhouette even when passing broadside.
-				camera.FieldOfView = if id == "Heavy" then 31 else 26
 				focal = parent.Size.Y.Offset / (2 * math.tan(math.rad(camera.FieldOfView / 2)))
 			end
 			local templates = ReplicatedStorage:FindFirstChild("GarageTanks")
@@ -343,6 +342,7 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 				not source
 				or not source:IsA("Model")
 				or not source.PrimaryPart
+				or not OpeningAssets.previewReady(source)
 				or #source:GetDescendants() ~= source:GetAttribute("PreviewDescendants")
 			then
 				if tank then
@@ -360,7 +360,7 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 			if not hangar then
 				local shadow = solid(
 					copy,
-					Vector3.new(hull.Size.X * 0.99, 0.035, hull.Size.Z * 0.88),
+					Vector3.new(hull.Size.X * 0.91, 0.035, hull.Size.Z * 0.74),
 					hull.CFrame * CFrame.new(0, -hull.Size.Y / 2 - 0.04, 0),
 					hex(0x061020)
 				)
@@ -383,30 +383,56 @@ function Stage.build(parent: Frame, team: number, hangar: boolean?)
 		lastVehicle, lastPaint, lastFlag, lastTrail = id, paint, flag, trail
 		return true
 	end
-	local generation = 0
-	return function(id: string, paint: string, flag: string, trail: string, focusTrail: boolean)
-		-- Face the tracks toward the viewer when trying a trail. The normal
-		-- front three-quarter view hides them behind the tank.
-		if focusTrail and trail ~= "Stock" and trail ~= lastTrail then
-			yaw = math.rad(56)
+	local lastSlot: string? = nil
+	return function(id: string, paint: string, flag: string, trail: string, slot: string?)
+		-- The front three-quarter view hides the trails and puts the pennant
+		-- almost edge-on. Face a new selection toward the viewer, but preserve
+		-- a manual rotation across status updates and vehicle changes.
+		local angle
+		if slot == "Paint" and (slot ~= lastSlot or (id == "Heavy" and yaw == PAINT_YAW)) then
+			angle = if id == "Heavy" then HEAVY_PAINT_YAW else PAINT_YAW
+		elseif slot == "Paint" and paint ~= lastPaint then
+			-- Give each swatch the same viewing time at the driver's chosen angle.
 			pause = REST
+		elseif
+			slot == "Trail"
+			and trail ~= "Stock"
+			and (slot ~= lastSlot or trail ~= lastTrail)
+		then
+			angle = math.rad(56)
+		elseif slot == "Flag" and flag ~= "Stock" and (slot ~= lastSlot or flag ~= lastFlag) then
+			angle = math.rad(35)
+		end
+		lastSlot = slot
+		if angle then
+			yaw, pause = angle, REST
 			pose()
 		end
-		generation += 1
+		stopWaiting()
 		if draw(id, paint, flag, trail) then
 			return
 		end
-		-- The ballot may arrive just ahead of the replicated display models.
-		local request = generation
-		task.spawn(function()
-			-- Only the current request retries, for as long as its viewport is open.
-			while world.Parent and request == generation do
-				task.wait(RETRY_SECONDS)
-				if not world.Parent or request ~= generation or draw(id, paint, flag, trail) then
-					return
-				end
+		-- Wake on the selected preload. A template can also replicate after
+		-- the opening pass has finished, without a preload notification.
+		local function complete()
+			if world.Parent and not draw(id, paint, flag, trail) then
+				return false
+			end
+			stopWaiting()
+			return true
+		end
+		local function poll()
+			retry = nil
+			if not complete() then
+				retry = task.delay(RETRY_SECONDS, poll)
+			end
+		end
+		loaded = OpeningAssets.previewLoaded:Connect(function(name)
+			if name == id .. team then
+				complete()
 			end
 		end)
+		retry = task.delay(RETRY_SECONDS, poll)
 	end
 end
 return Stage

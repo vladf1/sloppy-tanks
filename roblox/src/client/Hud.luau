@@ -6,6 +6,7 @@ local Coach = require(script.Parent.HudCoach)
 local HudPodium = require(script.Parent.HudPodium)
 local HudCareer = require(script.Parent.HudCareer)
 local HudVote = require(script.Parent.HudVote)
+local OpeningAssets = require(script.Parent.OpeningAssets)
 local HudTransfer = require(script.Parent.HudTransfer)
 local HudStart = require(script.Parent.HudStart)
 local HudSettings = require(script.Parent.HudSettings)
@@ -24,6 +25,7 @@ local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Driving = require(Shared.Driving)
 local Net = require(Shared.Net)
+local SoundPlanner = require(Shared.SoundPlanner)
 local TouchInput = require(Shared.TouchInput)
 
 local Controls = require(script.Parent.Controls)
@@ -31,6 +33,7 @@ local FirstPerson = require(script.Parent.FirstPerson)
 local HudCockpit = require(script.Parent.HudCockpit)
 local HudDamage = require(script.Parent.HudDamage)
 local HudFeed = require(script.Parent.HudFeed)
+local HudGamepad = require(script.Parent.HudGamepad)
 local HudKit = require(script.Parent.HudKit)
 local HudBattle = require(script.Parent.HudBattle)
 local HudMenus = require(script.Parent.HudMenus)
@@ -96,6 +99,7 @@ local settings
 local rounds: Frame
 local soloMenu: Frame? = nil
 local lastPhase: string?
+local coaching = false
 local lastVote: string?
 local lastResults: string?
 local celebrated = false
@@ -103,10 +107,12 @@ local lastLayout: string?
 local vote
 local expandedVote = false
 local draft: HudStart.Draft? = nil
+-- Team votes expire with their round. The player's private setup outlives
+-- the ballot, even after switching back to Team or a failed transfer.
+local publicSoloDraft: HudStart.Draft? = nil
 local battle: HudBattle.Battle
 local respawn: HudMenus.Respawn
 local report: HudReport.Report
-local respawnScale: UIScale
 local reportScale: UIScale
 local touch: HudTouch.View?
 local lastTouch = false
@@ -126,10 +132,15 @@ local cachedFeedWidth = HudFeed.WIDTH
 local chosen = false
 local solo: HudStart.Options? = nil
 local waiting = nil
+local focused = true
+local soloLaunch: ("loading" | "interrupted" | "ready" | "paused")? = nil
+local PAUSE_ACK_SECONDS = 0.5
 local previewOpening = false
 local settingsOpen = false
 local wanted: string? = nil
+local suggestedMap = ""
 local diedAt: number? = nil
+local destroyedHull: Model? = nil
 local death: HudMenus.Death? = nil
 local respawnShown = false
 local lastOwnLine: { entry: any, at: number }? = nil
@@ -139,6 +150,7 @@ local hullGhostWait = 0
 local lastRankIndex: number? = nil
 local protectedSince: number? = nil
 local longest: { [string]: number } = {}
+local NO_EFFECTS: { HudPanel.Effect } = {}
 
 local function now(): number
 	return os.clock()
@@ -182,6 +194,23 @@ local function ownTeam(own: Model?): number?
 	return nil
 end
 
+-- Several panels can change together. Select once, after the new buttons
+-- have been parented and any career panel has restored its own selection.
+local focusPending = false
+local usingPad = false
+local function focusMenu()
+	local active = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
+	if focusPending or not (usingPad or active) then
+		return
+	end
+	focusPending = true
+	task.defer(function()
+		focusPending = false
+		usingPad = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
+		HudGamepad.focus(gui, wanted or Config.VehicleOrder[1], suggestedMap, waiting ~= nil)
+	end)
+end
+
 local function choose(id: string)
 	wanted = id
 	command:FireServer({ kind = "vehicle", vehicle = id })
@@ -192,6 +221,7 @@ local function deploy(id: string, options: HudStart.Options?)
 		return
 	end
 	waiting = HudTransfer.show(id, options, solo ~= nil)
+	focusMenu()
 	if game.PlaceId == 0 and options then
 		while not ReplicatedStorage:GetAttribute("WorldReady") do
 			ReplicatedStorage:GetAttributeChangedSignal("WorldReady"):Wait()
@@ -231,6 +261,7 @@ local function closeSoloMenu()
 	if soloMenu then
 		soloMenu:Destroy()
 		soloMenu = nil
+		focusMenu()
 	end
 end
 
@@ -240,11 +271,15 @@ local function openSolo(map: string)
 	if soloMenu then
 		return
 	end
-	local draftSolo = HudStart.draft(map, wanted or "Balanced", phone)
-	draftSolo.solo = true
 	local returning = solo ~= nil
+	local draftSolo = if not returning and publicSoloDraft
+		then publicSoloDraft
+		else HudStart.draft(map, wanted or "Balanced", phone)
+	draftSolo.solo = true
 	if solo then
 		draftSolo.options = table.clone(solo)
+	else
+		publicSoloDraft = draftSolo
 	end
 	local host = create("Frame", {
 		Name = "SoloHangar",
@@ -266,7 +301,8 @@ local function openSolo(map: string)
 		local owner = HudStart.build(host, layout == "portrait", Layout.order, draftSolo, 1, {
 			settings = openSettings,
 			deploy = deploy,
-			teamLink = if returning then "Join public server  ›" else "Back to vote  ›",
+			teamLink = if returning then "Join public server  ›" else "Back to Team  ›",
+			teamLive = not returning,
 		}, function()
 			if returning then
 				deploy("Balanced", nil)
@@ -277,13 +313,52 @@ local function openSolo(map: string)
 		if restore then
 			restore(owner, 1)
 		end
+		focusMenu()
 	end
 	host:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutMenu)
 	layoutMenu()
 end
 
+local function pauseSolo(value: boolean)
+	-- Opening the sheet after a launch interruption must not pause twice.
+	if value and soloLaunch == "paused" then
+		return
+	end
+	command:FireServer({ kind = "pauseSolo", paused = value })
+end
+
+local function finishSoloLaunch(match: Instance)
+	-- Deployment and replicated state can arrive in either order. The
+	-- battle sheet reads Solo to choose its buttons and Resume behavior.
+	if waiting or not match:GetAttribute("Solo") or match:GetAttribute("Phase") ~= "playing" then
+		return
+	end
+	if soloLaunch == "paused" then
+		battle.open()
+		-- A burst of menu commands can spend the server's last token on
+		-- readySolo. Retry once only if this run is still behind Resume.
+		if not match:GetAttribute("Paused") then
+			local run = solo
+			task.delay(PAUSE_ACK_SECONDS, function()
+				if
+					solo == run
+					and chosen
+					and battle.isOpen()
+					and not match:GetAttribute("Paused")
+				then
+					pauseSolo(true)
+				end
+			end)
+		end
+	end
+	soloLaunch = nil
+end
+
 -- A round number keeps the previous arena from satisfying a replay's wait.
-local function deployment(status, result, plan)
+local function deployment(status, result, plan, damageParts)
+	if status ~= "preparing" and status ~= "started" and status ~= "error" then
+		return
+	end
 	-- Release the initial screen on the server's reply, including the hand-off
 	-- to a private Solo server's own preparation screen.
 	if not LoadingView.arrival then
@@ -297,6 +372,7 @@ local function deployment(status, result, plan)
 		end
 	end
 	if status == "preparing" then
+		soloLaunch = if focused and not GuiService.MenuIsOpen then "loading" else "interrupted"
 		waiting = waiting or HudTransfer.show(plan.vehicle, plan)
 		local view = waiting
 		view.say("Building the battlefield", "SOLO ASSAULT")
@@ -308,18 +384,44 @@ local function deployment(status, result, plan)
 				and arena:GetAttribute("SoloRound") == result
 				and arena:GetAttribute("Dressed")
 			then
+				local function cancelled()
+					return waiting ~= view
+						or not arena.Parent
+						or view.abandoning()
+						or arena:GetAttribute("SoloRound") ~= result
+				end
+				if
+					not OpeningAssets.waitForSoloField(
+						view,
+						cancelled,
+						arena,
+						plan.vehicle,
+						damageParts
+					)
+				then
+					return
+				end
 				view.say("Joining battle", "ARENA READY")
 				view.advance(0.9)
 				command:FireServer({ kind = "readySolo", round = result })
+				local interrupted = soloLaunch == "interrupted"
+				soloLaunch = "ready"
+				if interrupted then
+					Hud.interrupt()
+				end
 				break
 			end
 			task.wait(0.05)
 		end
 		return
 	end
+	if status == "error" or not result.solo then
+		soloLaunch = nil
+	end
 	if waiting then
 		local view = waiting
 		waiting = nil
+		focusMenu()
 		task.spawn(view.close)
 	end
 	if status == "error" then
@@ -365,13 +467,18 @@ local function deployment(status, result, plan)
 			camera = result.camera or "Classic",
 		}
 		else nil
-	diedAt, death, hitAt = nil, nil, nil
+	if solo then
+		Coach.startSolo(ReplicatedStorage.Match, solo.mapId, solo.difficulty)
+		finishSoloLaunch(ReplicatedStorage.Match)
+	end
+	diedAt, death, hitAt, destroyedHull = nil, nil, nil, nil
 end
 
 -- The report also releases held input, even if its remote arrives before the
 -- replicated match phase changes. Nothing held should carry into the next round.
 function Hud.menuOpen(): boolean
 	return waiting ~= nil
+		or soloLaunch == "paused"
 		or soloMenu ~= nil
 		or (rounds ~= nil and rounds.Visible)
 		or (garage ~= nil and garage.isOpen())
@@ -394,7 +501,14 @@ end
 
 -- Only a private Solo run can pause under the battle sheet.
 local function toggleBattle()
-	if not chosen or soloMenu or report.frame.Visible or settingsOpen or rounds.Visible then
+	if
+		soloLaunch
+		or not chosen
+		or soloMenu
+		or report.frame.Visible
+		or settingsOpen
+		or rounds.Visible
+	then
 		return
 	end
 	if battle.isOpen() then
@@ -407,6 +521,39 @@ local function toggleBattle()
 	end
 end
 
+-- System menus and app switching can both interrupt the same run. Keep
+-- the sheet up until Resume, and never toggle an existing pause off.
+function Hud.interrupt()
+	if soloLaunch == "loading" then
+		soloLaunch = "interrupted"
+		return
+	elseif soloLaunch == "ready" then
+		-- The same ordered remote delivers readySolo first. Don't wait for
+		-- the round trip with the one life running behind the system menu.
+		pauseSolo(true)
+		soloLaunch = "paused"
+		return
+	end
+	if not solo or not chosen or Hud.menuOpen() then
+		return
+	end
+	local match = ReplicatedStorage:FindFirstChild("Match")
+	if match and match:GetAttribute("Solo") and match:GetAttribute("Phase") == "playing" then
+		battle.open()
+	end
+end
+
+local function bindInterruptions()
+	GuiService.MenuOpened:Connect(Hud.interrupt)
+	UserInputService.WindowFocusReleased:Connect(function()
+		focused = false
+		Hud.interrupt()
+	end)
+	UserInputService.WindowFocused:Connect(function()
+		focused = true
+	end)
+end
+
 -- The kill feed --------------------------------------------------------------------
 
 local function onFeed(line)
@@ -415,18 +562,17 @@ local function onFeed(line)
 	local ownKill = line.killerId == player.UserId and line.multi > 0
 	local note
 	if ownKill then
-		if line.firstKO then
+		if coaching and line.firstKO then
 			Coach.firstKO(now())
 		end
+		if coaching and line.ace then
+			Coach.ace(line.ace)
+		end
 		note = Arcade.feedNote(line.multi, line.streak, line.firstKO == true, line.feats)
-		local tier = Arcade.tier(line.streak)
-		local special = line.firstKO or line.multi >= 2 or tier > 1
-		Sounds.play(
-			if special then "promotion" else "pickup",
-			nil,
-			nil,
-			1 + 0.07 * math.min(4, line.multi - 1) + 0.06 * (tier - 1)
-		)
+		local cue, pitch = SoundPlanner.knockout(line.multi, line.streak, line.firstKO == true)
+		Sounds.play(cue, nil, nil, pitch)
+	elseif coaching and line.marked and line.killerTeam ~= ownTeam(nil) then
+		Coach.enemyMarked()
 	end
 	local killer = if line.killer == nil then HudFeed.YARD_NAME else line.killer
 	if not phone or ownKill then
@@ -449,10 +595,18 @@ local function onFeed(line)
 	end
 end
 
+local AMMO_HINT = { text = "COLLECT AN AMMO CRATE" }
+
 -- Hurt: a hit flashes the screen's rim; a death opens the respawn card, filled from the
 -- feed's line for it when that came first.
 local function onHurt(event)
 	if event.died then
+		-- Hurt can beat replication of Wreck. The same hull is never a respawn.
+		destroyedHull = event.model
+		Coach.clearPickup()
+		if toast.text.Text == AMMO_HINT.text then
+			toast.untilTime = 0
+		end
 		diedAt = now()
 		respawnShown = false
 		local line = lastOwnLine
@@ -476,23 +630,80 @@ end
 -- A pickup's notice comes with its colour and shows as a toast; one without (a round
 -- type run dry) is the ammo notice over the tank panel.
 local function onNotice(notice)
+	if notice.daily then
+		if coaching then
+			Coach.daily(notice.day, notice.daily, notice.value)
+		end
+		return
+	end
 	if notice.pickup then
+		-- The burst is public, but only the collecting driver gets this notice.
+		Sounds.play("pickup")
 		Coach.pickup(notice.pickup, now())
+	elseif not notice.color then
+		Sounds.play("ammoEmpty")
 	end
 	if notice.color or phone then
-		HudFeed.show(toast, string.upper(notice.text), "pickup", now())
+		-- Keep the seconds suffix on timed power-ups in the same case as the panel.
+		local pickup = notice.pickup and Config.Pickups[notice.pickup]
+		local text = if pickup and pickup.duration > 0
+			then notice.text
+			else string.upper(notice.text)
+		HudFeed.show(toast, text, "pickup", now())
 	else
 		panel.notice(notice.text, now())
 	end
 end
 
+-- A phone's lone ammo key has no other slot to show how to restock.
+-- Leave pickups and promotions alone. The toast also limits repeat taps.
+local function onEmptyAmmo()
+	if not phone or not chosen or not coaching or diedAt then
+		return
+	end
+	if not focused or GuiService.MenuIsOpen or Hud.menuOpen() then
+		return
+	end
+	if now() >= toast.untilTime then
+		onNotice(AMMO_HINT)
+	end
+end
+
 local function onRoundOver(result)
+	soloLaunch = nil
 	battle.close()
 	chosen = false
+	-- Solo seats the driver on team 1. Play on receipt so rotating the phone never repeats it.
+	if result.solo and not result.endedEarly and result.winner == 1 then
+		Sounds.play("victoryBass")
+		Sounds.play("victory")
+	end
 	report.show(result, function()
 		deploy(wanted or "Balanced", solo)
 	end, function()
 		openSolo(result.mapId)
+	end)
+end
+
+-- A lone Team player chose a different map. Its assets can start loading
+-- during replication. A timed vote or a second driver never waits on this.
+local lastTeamLaunch: number? = nil
+local function prepareTeam(match: Instance)
+	local arena = workspace:FindFirstChild("Arena")
+	local id = arena and arena:GetAttribute("TeamLaunch")
+	if not arena or not id or id == lastTeamLaunch then
+		return
+	end
+	lastTeamLaunch = id
+	task.spawn(function()
+		local screen = LoadingView.show("PreparingField")
+		local proceed = OpeningAssets.waitForField(screen, function()
+			return not arena.Parent or match:GetAttribute("Phase") ~= "loading"
+		end, arena)
+		if proceed then
+			command:FireServer({ kind = "readyTeam", id = id })
+		end
+		screen.close()
 	end)
 end
 
@@ -504,14 +715,20 @@ local function updateRounds(match: Instance)
 	if phase ~= lastPhase or lastLayout ~= layout then
 		if phase ~= lastPhase then
 			celebrated = false
+			-- A slow client can skip straight from the opening hangar
+			-- to gameplay. Never discard a Solo setup with the Team vote.
+			if draft and draft.solo and rounds:FindFirstChild("QuickPlay") then
+				openSolo(draft.options.mapId)
+			end
 			draft = nil
 			if lastPhase ~= nil then
-				closeSoloMenu()
-				settings.close()
+				if not soloMenu then
+					settings.close()
+				end
 				battle.close()
 				garage.close()
 			end
-			diedAt, death, hitAt = nil, nil, nil
+			diedAt, death, hitAt, destroyedHull = nil, nil, nil, nil
 			lastOwnLine, lastRankIndex = nil, nil
 		end
 		-- Keep browsing on rotation, but never cover a new timed ballot
@@ -553,11 +770,15 @@ local function updateRounds(match: Instance)
 			)
 		end
 	end
+	if phase == "loading" and not match:GetAttribute("Solo") then
+		prepareTeam(match)
+	end
 	if phase == "voting" then
 		local raw = match:GetAttribute("Ballot")
 		if raw and raw ~= lastVote then
 			lastVote = raw
 			local ballot = HttpService:JSONDecode(raw)
+			suggestedMap = ballot.suggested
 			if ballot.deadline and rounds:FindFirstChild("QuickPlay") then
 				settings.close()
 			end
@@ -577,6 +798,9 @@ local function updateRounds(match: Instance)
 					{
 						deploy = deploy,
 						settings = openSettings,
+						onSolo = function(selection)
+							publicSoloDraft = selection
+						end,
 						onTeam = function(id)
 							wanted = id
 						end,
@@ -733,6 +957,16 @@ local function buildZoomPair()
 	end
 end
 
+local function buildRespawn()
+	if respawn then
+		respawn.hide()
+		respawn.frame:Destroy()
+		respawnShown = false
+	end
+	respawn = HudMenus.respawn(layer, choose, phone)
+	respawn.frame:GetPropertyChangedSignal("Visible"):Connect(focusMenu)
+end
+
 function Hud.init()
 	gui = create("ScreenGui", {
 		Name = "SloppyTanksHud",
@@ -791,9 +1025,8 @@ function Hud.init()
 	desktopPanel = HudPanel.build(layer)
 	panel = desktopPanel
 	panelScale = scaleOf(panel.frame)
-	respawn = HudMenus.respawn(layer, function(id: string)
-		choose(id)
-	end)
+	phone = Controls.phone(gui.AbsoluteSize)
+	buildRespawn()
 	report = HudReport.build(layer)
 	-- RoundUI fits these screens to the physical viewport. Keep them outside
 	-- the HUD's big-screen zoom so the available space is scaled only once.
@@ -808,11 +1041,12 @@ function Hud.init()
 	})
 	garage = HudMenus.garage(gui, choose)
 	settings = HudSettings.build(layer)
-	respawnScale = scaleOf(respawn.frame)
 	reportScale = scaleOf(report.frame)
 	battle = HudBattle.build(layer, {
-		pause = function(value)
-			command:FireServer({ kind = "pauseSolo", paused = value })
+		pause = pauseSolo,
+		openSolo = function()
+			battle.close()
+			openSolo(ReplicatedStorage.Match:GetAttribute("MapId") or Layout.order[1])
 		end,
 		endBattle = function()
 			if solo then
@@ -831,10 +1065,29 @@ function Hud.init()
 		end,
 	})
 
+	for _, screen in { layer.Settings, report.frame, battle.frame, gui.Garage, rounds } do
+		screen:GetPropertyChangedSignal("Visible"):Connect(focusMenu)
+	end
+	-- The first and second player share a phase, but the hangar becomes a ballot.
+	rounds.ChildAdded:Connect(focusMenu)
+	GuiService.MenuClosed:Connect(focusMenu)
+	desktopPanel.setInput(UserInputService.PreferredInput)
+	UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(function()
+		desktopPanel.setInput(UserInputService.PreferredInput)
+		focusMenu()
+	end)
+	bindInterruptions()
 	UserInputService.InputBegan:Connect(function(input, processed)
-		if not processed and input.KeyCode == Enum.KeyCode.T then
+		if processed then
+			return
+		end
+		local key = input.KeyCode
+		if key == Enum.KeyCode.T then
 			toggleGarage()
-		elseif not processed and input.KeyCode == Enum.KeyCode.P then
+		elseif
+			key == Enum.KeyCode.P
+			or (key == Enum.KeyCode.ButtonY and not GuiService.MenuIsOpen and not waiting)
+		then
 			toggleBattle()
 		end
 	end)
@@ -844,11 +1097,14 @@ function Hud.init()
 	Net.remote("Hurt").OnClientEvent:Connect(onHurt)
 	Net.remote("RoundOver").OnClientEvent:Connect(onRoundOver)
 	Net.remote("Deployment").OnClientEvent:Connect(deployment)
-	-- Request a seat as soon as the server and our event handlers are ready.
+	-- A live arrival takes over immediately. Warm the field before requesting that seat.
 	task.spawn(function()
 		while not ReplicatedStorage:GetAttribute("MenuReady") do
 			ReplicatedStorage:GetAttributeChangedSignal("MenuReady"):Wait()
 		end
+		LoadingView.preparing = true
+		OpeningAssets.waitForArrival()
+		LoadingView.preparing = false
 		command:FireServer({ kind = "arrival" })
 		-- Play and votes use the same ordered Command remote. The seat
 		-- request precedes any selection even on a slow round trip.
@@ -884,7 +1140,7 @@ local function layout(width: number, height: number)
 	-- Its width grows by the compass in first person.
 	panelScale.Scale = math.min(1, (width - 2 * EDGE) / panel.frame.Size.X.Offset)
 
-	toast.band.Position = UDim2.new(0.5, 0, 0, if phone then height * 0.22 else 150)
+	HudFeed.layoutDesktop(feed, toast)
 	panelSpan = nil
 	if lastTouch then
 		local area = TouchInput.layout(Vector2.new(width, height))
@@ -892,7 +1148,7 @@ local function layout(width: number, height: number)
 			if touch then
 				touch.frame:Destroy()
 			end
-			touch = HudTouch.build(layer, area)
+			touch = HudTouch.build(layer, area, onEmptyAmmo)
 		end
 		if phone then
 			local bar = TouchInput.phoneBar(area.size)
@@ -901,8 +1157,7 @@ local function layout(width: number, height: number)
 			scaleOf(phoneScore).Scale = bar.scale
 			zoomPair.Position = UDim2.fromOffset(bar.zoomRight, bar.top + 47)
 			zoomPair.Size = UDim2.fromOffset(88, 44)
-			feedWidth = math.min(300, width - 16)
-			feed.frame.Position = UDim2.new(1, -8, 0, bar.top + (if width < 525 then 116 else 58))
+			feedWidth = HudFeed.layoutPhone(feed, toast, area.size, bar, area.ammo.Y)
 		else
 			zoomPair.Size = UDim2.fromOffset(2 * ZOOM_RADIUS, 4 * ZOOM_RADIUS + ZOOM_GAP)
 			zoomPair.Position =
@@ -930,11 +1185,13 @@ local function layout(width: number, height: number)
 		end
 	end
 
-	respawnScale.Scale = math.min(
-		1,
-		(width - 2 * EDGE) / HudMenus.RESPAWN_WIDTH,
-		(height - HudMenus.RESPAWN_BOTTOM - HudMenus.RESPAWN_TOP_ROOM) / HudMenus.RESPAWN_HEIGHT
-	)
+	if not phone then
+		scaleOf(respawn.frame).Scale = math.min(
+			1,
+			(width - 2 * EDGE) / HudMenus.RESPAWN_WIDTH,
+			(height - HudMenus.RESPAWN_BOTTOM - HudMenus.RESPAWN_TOP_ROOM) / HudMenus.RESPAWN_HEIGHT
+		)
+	end
 	reportScale.Scale = math.min(
 		1,
 		(width - 2 * EDGE) / report.frame.Size.X.Offset,
@@ -961,7 +1218,15 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	then
 		lastScreen = screen
 		lastTouch = byTouch
-		phone = Controls.phone(screen)
+		local usePhone = Controls.phone(screen)
+		if phone ~= usePhone then
+			phone = usePhone
+			-- The phone skips the panel's effect timers. Don't reuse an old
+			-- pickup's duration when switching back to a larger layout.
+			protectedSince = nil
+			table.clear(longest)
+			buildRespawn()
+		end
 		panel.frame.Visible = false
 		if byTouch and not phone then
 			tabletPanel = tabletPanel or HudPanel.build(layer, true)
@@ -982,7 +1247,13 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 
 	local match = ReplicatedStorage:FindFirstChild("Match")
 	local playing = match ~= nil and match:GetAttribute("Phase") == "playing"
-	local alive = own ~= nil and own.Parent ~= nil and not own:GetAttribute("Wreck")
+	if soloLaunch and playing then
+		finishSoloLaunch(match)
+	end
+	local alive = own ~= nil
+		and own ~= destroyedHull
+		and own.Parent ~= nil
+		and not own:GetAttribute("Wreck")
 	local team = ownTeam(if alive then own else nil)
 	local preview = previewOpening and not LoadingView.arrival
 	if
@@ -997,11 +1268,15 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 		rounds.Visible = false
 		lastPhase = nil
 	end
+	if coaching and not playing then
+		Coach.roundOver()
+	end
+	coaching = playing
 	local hudShown = playing and chosen and not Hud.menuOpen()
 	local active = hudShown and alive and not GuiService.MenuIsOpen
 	local teamBattle = match and not solo and not match:GetAttribute("Solo")
 	if active and controls then
-		Coach.input(controls.move.Magnitude > 0, controls.manualFire)
+		Coach.input(controls.move.Magnitude > 0, controls.manualFire, controls.firing)
 	end
 	Coach.update(
 		clock,
@@ -1050,17 +1325,11 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	if not playing then
 		toast.untilTime = 0
 	end
-	HudFeed.updateToast(toast, clock)
-	if not hudShown then
-		toast.band.Visible = false
-	end
-
 	-- The tank panel, while the tank lives.
 	local state: HudPanel.PanelState? = nil
 	panel.frame.Visible = alive and chosen and hudShown and not phone
 	if alive and own then
-		diedAt = nil
-		death = nil
+		diedAt, death, destroyedHull = nil, nil, nil
 		local health = own:GetAttribute("Health") or 0
 		local maxHealth = math.max(1, own:GetAttribute("MaxHealth") or 1)
 		trailGhost(math.clamp(health / maxHealth, 0, 1), dt)
@@ -1092,7 +1361,7 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 			ammo = ammo,
 			mineCooldown = own:GetAttribute("MineCooldown") or 0,
 			panelSpan = panelSpan,
-			effects = effectsOf(own, rankIndex, clock),
+			effects = if phone then NO_EFFECTS else effectsOf(own, rankIndex, clock),
 			playing = playing,
 			now = clock,
 			compass = if cockpit and own.PrimaryPart
@@ -1107,6 +1376,11 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 		hullGhostWait = 0
 		protectedSince = nil
 		table.clear(longest)
+	end
+
+	HudFeed.updateToast(toast, clock)
+	if not hudShown then
+		toast.band.Visible = false
 	end
 
 	-- The screen's rim: a slow red pulse while the hull is critical, a flash on a hit.
@@ -1139,7 +1413,7 @@ function Hud.update(own: Model?, dt: number, controls: Controls.Reading?)
 	local showTouch = hudShown and byTouch and not GuiService.MenuIsOpen
 	zoomPair.Visible = showTouch and not cockpit
 	if touch then
-		touch.update(if showTouch and chosen then state else nil)
+		touch.update(if showTouch and chosen then state else nil, own)
 	end
 end
 

@@ -11,6 +11,7 @@ local Config = require(Shared.Config)
 local Plan = require(Shared.DeploymentPlan)
 local Net = require(Shared.Net)
 local Match = require(script.Parent.Match)
+local HouseCollapse = require(script.Parent.HouseCollapse)
 local Tanks = require(script.Parent.Tanks)
 
 local Deployment = {}
@@ -88,7 +89,12 @@ local function deploy(player: Player, plan: Plan.Plan)
 				plan.camera :: string
 			)
 			preparing[player] = { plan = plan, round = round }
-			status:FireClient(player, "preparing", round, plan)
+			local damageParts = if reserved
+					and round == 1
+					and plan.mapId == "Neighborhood"
+				then HouseCollapse.damagePartCount(plan.mapId)
+				else nil
+			status:FireClient(player, "preparing", round, plan, damageParts)
 			return
 		else
 			if Config.SoloActive then

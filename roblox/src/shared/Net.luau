@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local RELIABLE = {
+	"Trigger", -- client → server: fire edges and field taps, sequenced with Input
 	"Deployment", -- server → player: transfer progress, arrival or transfer error
 	"Command", -- client → server: { kind = "leaders" | "finish" | "ammo" | "mine" | "vehicle" | "cycle" | "vote" | "arrival" | "deploy" | "readySolo" | "pauseSolo" | "endSolo", ... }
 	"Shot", -- server → all: a round left a muzzle

@@ -32,6 +32,7 @@ type Session = {
 	finish: string,
 	points: number,
 	firstKO: boolean,
+	firstKOThisRound: boolean?,
 	transferred: boolean,
 	ready: boolean,
 	dirty: boolean,
@@ -194,6 +195,10 @@ local function join(player: Player)
 				s.bests = Career.mergeBests(s.bests, data.bests)
 				-- Backfill existing accounts and repair any missed secondary writes.
 				Leaderboards.index(player.UserId, data, s.indexed)
+				-- A knockout during this read may already belong to an older visit.
+				if data.firstKO then
+					s.firstKOThisRound = nil
+				end
 				s.firstKO = s.firstKO or data.firstKO
 				local history, pending = Daily.merge(data.daily, s.daily)
 				s.daily = history
@@ -269,13 +274,21 @@ function CareerStore.award(
 	mode: string,
 	stats: { [string]: number }?,
 	day: number
-): ({ [string]: number }?, number)
+): ({ [string]: number }?, number, { string }?, number?, boolean?)
 	local s = sessions[player]
-	if not s or s.leaving or amount <= 0 then
-		return nil, 0
+	if not s or s.leaving then
+		return nil, 0, nil, nil, nil
+	end
+	-- The first KO paid immediately. Include it in this result's unlock
+	-- range exactly once, even when the run earned no round points.
+	local firstKO = if s.ready then s.firstKOThisRound else nil
+	s.firstKOThisRound = nil
+	if amount <= 0 then
+		return nil, 0, nil, if firstKO then s.points else nil, firstKO
 	end
 	local bonus = 0
-	local previous = if s.ready then s.bests[mode] else nil
+	local before = s.bests
+	local previous = if s.ready then before[mode] else nil
 	if stats then
 		s.bests = Career.mergeBests(s.bests, { [mode] = stats })
 		s.daily, bonus = Daily.merge(s.daily, Daily.round(day, stats))
@@ -285,7 +298,24 @@ function CareerStore.award(
 	local confirmed = if s.ready and not s.transferred then bonus else 0
 	s.points += amount + confirmed
 	queue(player, s)
-	return previous, confirmed
+	local rewards = {}
+	if stats and s.ready and not s.transferred then
+		for _, slot in Career.slots do
+			local goal = Career.mastery[slot]
+			if
+				Career.masteryScore(slot, before) < goal.target
+				and Career.masteryScore(slot, s.bests) >= goal.target
+			then
+				table.insert(rewards, slot)
+			end
+		end
+	end
+	-- Results can arrive before the corresponding player attributes replicate.
+	return previous,
+		confirmed,
+		if #rewards > 0 then rewards else nil,
+		if s.ready and not s.transferred then s.points else nil,
+		firstKO
 end
 
 -- A knockout can precede the initial read. Preserve it during the merge,
@@ -296,6 +326,10 @@ function CareerStore.knockout(player: Player): boolean
 		return false
 	end
 	s.firstKO = true
+	-- An incoming transfer can still have an unmerged KO from the old server.
+	if not s.transferred then
+		s.firstKOThisRound = true
+	end
 	local confirmed = s.ready and not s.transferred
 	if confirmed then
 		s.points += Career.FIRST_KO_BONUS
@@ -312,7 +346,7 @@ function CareerStore.equip(player: Player, id: any, category: any?)
 		or not s.ready
 		or s.leaving
 		or type(slot) ~= "string"
-		or not Career.item(slot, id, s.points)
+		or not Career.item(slot, id, s.points, s.bests)
 	then
 		return
 	end

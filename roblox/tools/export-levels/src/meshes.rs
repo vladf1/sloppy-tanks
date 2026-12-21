@@ -11,13 +11,10 @@ use sloppy_core::models::{
 };
 use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::kinds::{CoverKind, PickupKind, Team, VehicleKind};
-use sloppy_core::sim::maps::{ArenaMap, MAPS};
-use sloppy_core::sim::senda_layout::SENDA_MAP;
+use sloppy_core::sim::maps::ArenaMap;
 use sloppy_core::sim::senda_yards::{
     YARD_GATE_COLOR, YARD_PERIMETER_COLOR, YARD_VIEW_COLOR, YARD_WALL_COLOR,
 };
-use sloppy_core::sim::stress_test_level::STRESS_TEST_MAP;
-use sloppy_core::sim::superstress_level::SUPERSTRESS_MAP;
 use sloppy_core::sim::timber_layout::{
     TimberPart, TimberPartKind, TimberWall, timber_parts, whole_post,
 };
@@ -26,18 +23,6 @@ use sloppy_core::sim::tree_proportions::tree_proportions;
 use crate::bake::{Baked, Baker, Piece, pieces};
 use crate::encode;
 use sloppy_core::models::tree_part;
-
-/// Every map by the port's id, in its order.
-fn maps() -> [(&'static str, &'static ArenaMap); 6] {
-    [
-        ("Village", &MAPS[0]),
-        ("Harbor", &MAPS[1]),
-        ("Quarry", &MAPS[2]),
-        ("Neighborhood", &SENDA_MAP),
-        ("StressTest", &STRESS_TEST_MAP),
-        ("Superstress", &SUPERSTRESS_MAP),
-    ]
-}
 
 pub(crate) fn shape(def: &CoverDef) -> CoverShape {
     CoverShape {
@@ -305,7 +290,7 @@ pub fn timber(output: &encode::Output) {
         "Timber posts and stumps torn apart, shared by every wall of their size on every map.",
     );
     let mut torn = std::collections::BTreeMap::new();
-    for (_, map) in maps() {
+    for (_, map) in crate::roblox_maps() {
         for def in (map.layout)()
             .iter()
             .filter(|def| def.kind == CoverKind::Timber)
@@ -356,9 +341,9 @@ pub fn fixed_covers(map: &ArenaMap) -> Baked {
 
 /// Each map's cover, one world-space model per cover in layout order (the order
 /// LevelData lists them); a fixed cover's model is empty, its scenery drawing it.
-pub fn covers(output: &encode::Output) {
+pub fn covers(output: &encode::Output, hybrid: bool) {
     let mut baker = baker();
-    for (id, map) in maps() {
+    for (id, map) in crate::roblox_maps() {
         let mut group = encode::Group::new(&format!(
             "{id}'s cover in layout order, each one piece placed in the world (none for \
              the boundary, which the scenery draws)."
@@ -413,6 +398,7 @@ pub fn covers(output: &encode::Output) {
         group.models = out;
         group.write(output, &format!("Cover_{id}"));
         if !houses.is_empty() {
+            crate::footings::write(output, id, &houses, &bodies, hybrid);
             bodies.models = "{}".into();
             bodies.write(output, &format!("Bodies_{id}"));
         }
@@ -482,7 +468,7 @@ fn split_piece(mesh: Baked, out: &mut Vec<Baked>) {
 /// clones of shared variants (`instancing`).
 pub fn scenery(output: &encode::Output) {
     let mut baker = baker();
-    for (id, map) in maps() {
+    for (id, map) in crate::roblox_maps() {
         let mut root = match map.theme {
             Some(theme) => build_scenery(theme).root().clone(),
             None => {
@@ -732,6 +718,7 @@ pub fn pickups(output: &encode::Output) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sloppy_core::sim::maps::MAPS;
 
     #[test]
     fn flights_keep_the_original_paint_scale_and_forward_axis() {

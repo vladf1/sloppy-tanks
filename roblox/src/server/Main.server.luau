@@ -55,13 +55,35 @@ local function prepareProjectiles()
 	folder.Parent = ReplicatedStorage
 end
 
+-- Both teams' support vehicles use server-built meshes. Publish one
+-- carrier per chunk, before deployment, so the client can draw the hull
+-- behind the hangar. Replication alone can leave just the barrel showing.
+local function prepareHunters()
+	TankVisuals.prepare("Humvee")
+	local group = TankModel.meshes("Humvee")
+	if not group then
+		return
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "HunterMeshes"
+	for id in group.chunks do
+		local part = MeshData.part(group, id)
+		if part then
+			part.Transparency = 1
+			part:AddTag(Config.OpeningMeshTag)
+			part.Parent = folder
+		end
+	end
+	folder.Parent = ReplicatedStorage
+end
+
 -- The opening vote has no live tanks to clone. Share static display copies of
 -- the three player vehicles, using the same prepared assets as their first spawn.
 local function prepareGarage()
 	local folder = Instance.new("Folder")
 	folder.Name = "GarageTanks"
 	folder.Parent = ReplicatedStorage
-	for _, id in Config.VehicleOrder do
+	local function preparePair(id: string)
 		for team = 1, 2 do
 			local model = TankModel.build(id, team, Vector3.zero, 0)
 			model:SetAttribute("OwnerUserId", -1)
@@ -82,7 +104,14 @@ local function prepareGarage()
 			model.Name = id .. team
 			model:SetAttribute("PreviewDescendants", #model:GetDescendants())
 			model.Parent = folder
+		end
+	end
+	-- Show the default hangar choice first without changing the carousel order.
+	preparePair("Balanced")
+	for _, id in Config.VehicleOrder do
+		if id ~= "Balanced" then
 			task.wait()
+			preparePair(id)
 		end
 	end
 end
@@ -91,6 +120,7 @@ Players.CharacterAutoLoads = false
 -- A failed build must release the client into an error state. Keep the
 -- traceback in server logs and replicate only the stage that failed.
 local BUILD_PROGRESS_SECONDS = 0.1
+local EMPTY_SERVER_GRACE = 1
 ReplicatedStorage:SetAttribute("WorldReady", false)
 ReplicatedStorage:SetAttribute("BuildFailed", nil)
 ReplicatedStorage:SetAttribute("MenuReady", false)
@@ -111,6 +141,9 @@ CareerStore.init(function(player)
 	end
 end)
 local soloMap = Deployment.openingMap()
+if soloMap == "Neighborhood" then
+	MeshData.useReservedNeighborhoodAtlases()
+end
 if not attempt("match setup", function()
 	Match.init(soloMap)
 end) then
@@ -120,6 +153,7 @@ ReplicatedStorage:SetAttribute("BuildMap", require(Shared.Layout).maps[Match.map
 
 local Input = Net.remote("Input")
 local Command = Net.remote("Command")
+local Effect = Net.remote("Effect")
 
 local function finite(value: any): boolean
 	return type(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge
@@ -161,44 +195,60 @@ Players.PlayerRemoving:Connect(function(player: Player)
 	buckets[player] = nil
 end)
 
-Input.OnServerEvent:Connect(
-	function(player: Player, aim: any, firing: any, sequence: any, drive: any)
-		if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
-			return
-		end
-		local tank = Tanks.ofPlayer(player)
-		if
-			Match.paused()
-			or Match.phase() ~= "playing"
-			or not tank
-			or not tank.alive
-			or not finite(sequence)
-			or sequence <= tank.inputSequence
-		then
-			return
-		end
-		-- A late unreliable packet must not press fire again after a release.
-		tank.inputSequence = sequence
-		tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
-		tank.aim = Driving.angleDelta(0, aim)
-		tank.drive = if finite(drive)
-			then math.clamp(
-				drive,
-				-Config.Vehicles[tank.vehicle].speed,
-				Config.Vehicles[tank.vehicle].speed
-			)
-			else 0
-		-- Preserve a press and release delivered in the same server step.
-		if firing and not tank.firing and Match.phase() == "playing" then
-			tank.firePressed = true
-		end
-		tank.firing = firing and Match.phase() == "playing"
-		if Match.phase() == "playing" and (firing or tank.drive ~= 0) then
-			tank.participated = true
-		end
-		Tanks.publishAim(tank)
-	end
+local function receiveInput(
+	player: Player,
+	aim: any,
+	firing: any,
+	sequence: any,
+	drive: any,
+	edge: boolean,
+	afterTrigger: any?
 )
+	if not allow(player, "input") or not finite(aim) or type(firing) ~= "boolean" then
+		return
+	end
+	local tank = Tanks.ofPlayer(player)
+	if
+		Match.paused()
+		or Match.phase() ~= "playing"
+		or not tank
+		or not tank.alive
+		or not finite(sequence)
+		or sequence <= tank.inputSequence
+		or (finite(afterTrigger) and afterTrigger > tank.inputSequence)
+	then
+		return
+	end
+	-- A late unreliable packet must not press fire again after a release.
+	tank.inputSequence = sequence
+	tank.inputExpires = os.clock() + Config.Match.inputLeaseSeconds
+	tank.aim = Driving.angleDelta(0, aim)
+	tank.drive = if finite(drive)
+		then math.clamp(
+			drive,
+			-Config.Vehicles[tank.vehicle].speed,
+			Config.Vehicles[tank.vehicle].speed
+		)
+		else 0
+	-- A release, or assist resuming on a different target, can arrive
+	-- before the next weapons step. Keep the tapped bearing for one shot.
+	if firing and (edge or not tank.firing) then
+		tank.pressedAim = tank.aim
+	end
+	tank.firing = firing
+	if firing or tank.drive ~= 0 then
+		tank.participated = true
+	end
+	Tanks.publishAim(tank)
+end
+
+Input.OnServerEvent:Connect(function(player, aim, firing, sequence, drive, afterTrigger)
+	receiveInput(player, aim, firing, sequence, drive, false, afterTrigger)
+end)
+
+Net.remote("Trigger").OnServerEvent:Connect(function(player, aim, firing, sequence, drive)
+	receiveInput(player, aim, firing, sequence, drive, true)
+end)
 
 Command.OnServerEvent:Connect(function(player: Player, command: any)
 	if
@@ -221,6 +271,9 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	elseif kind == "pauseSolo" or kind == "endSolo" then
 		Match.controlSolo(player, kind, command.paused)
 		return
+	elseif kind == "readyTeam" then
+		Match.readyTeam(player, command.id)
+		return
 	elseif kind == "vote" then
 		Match.vote(player, command)
 		return
@@ -234,7 +287,7 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 		return
 	end
 	local tank = Tanks.ofPlayer(player)
-	if not tank or not tank.alive then
+	if not tank or not tank.alive or not tank.model or command.model ~= tank.model then
 		return
 	end
 	local weapon = command.weapon
@@ -244,8 +297,8 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	elseif kind == "cycle" and (command.direction == 1 or command.direction == -1) then
 		Tanks.cycle(tank, command.direction)
 		Tanks.publish(tank)
-	elseif kind == "mine" and Match.phase() == "playing" then
-		Weapons.placeMine(tank)
+	elseif kind == "mine" and Weapons.placeMine(tank) then
+		Effect:FireClient(player, { kind = "minePlaced" })
 	end
 end)
 
@@ -255,21 +308,23 @@ if not soloMap then
 	ReplicatedStorage:SetAttribute("MenuReady", true)
 end
 do
+	task.defer(MeshData.namedImage, "textures_tanks_armor_wear")
+	if soloMap == "Neighborhood" then
+		task.defer(MeshData.namedImage, "textures_trees_atlas")
+		task.defer(MeshData.namedImage, "textures_trees_atlas_opaque")
+		task.defer(MeshData.namedImage, "textures_pickups_atlas")
+		task.defer(MeshData.namedImage, "textures_houses_solar")
+	end
 	local jobs = {
-		{ "effects", prepareProjectiles },
+		-- Start the CDN requests before decoding the local meshes.
 		{
 			"tanks",
 			function()
 				TankVisuals.prepare("Balanced")
+				TankVisuals.botLiveries().Parent = ReplicatedStorage
 				-- GarageStage retries incomplete previews. Neither a late preview
 				-- nor a cosmetic error should delay the first round.
 				task.defer(prepareGarage)
-			end,
-		},
-		{
-			"hunters",
-			function()
-				TankVisuals.prepare("Humvee")
 			end,
 		},
 		{ "supplies", Pickups.prepare },
@@ -279,7 +334,13 @@ do
 				Arena.prepare(Match.mapId())
 			end,
 		},
+		{ "effects", prepareProjectiles },
 	}
+	-- Reserved Solo rooms return to Team Battle by teleport. Only a room
+	-- that can host a team round needs the Support bots' Hunter meshes.
+	if not soloMap then
+		table.insert(jobs, { "hunters", prepareHunters })
+	end
 	local finished = 0
 	local pending = {}
 	for _, job in jobs do
@@ -314,12 +375,21 @@ do
 			end
 			task.wait()
 		end
+		-- With server-side templates a whole Village can finish before the first
+		-- player connects. Keep its thousands of descendants out of the initial
+		-- menu snapshot. Never hold a connected player or a reserved Solo room.
+		if not soloMap then
+			local waited = 0
+			while waited < EMPTY_SERVER_GRACE and not Players:GetPlayers()[1] do
+				waited += task.wait()
+			end
+		end
 		ReplicatedStorage:SetAttribute("BuildProgress", 1)
 		return true
 	end
 	if
 		not attempt("arena setup", function()
-			Arena.build(Match.mapId(), waitForAssets)
+			Arena.build(Match.mapId(), waitForAssets, Match.untimedOpening)
 			if not ReplicatedStorage:GetAttribute("BuildFailed") then
 				Match.finishOpening()
 			end

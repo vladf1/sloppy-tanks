@@ -6,7 +6,8 @@
 //   bun roblox/tools/studio.ts luau <file|-> [Edit|Server|Client]
 //   bun roblox/tools/studio.ts sync [--full]              push changed roblox/src scripts and build/meshes
 //                                                        groups into the open place
-//   bun roblox/tools/studio.ts shot <out.png>             capture the viewport
+//   bun roblox/tools/studio.ts sync --full --scripts-only  refresh scripts in a local build
+//   bun roblox/tools/studio.ts shot <out.png>             capture the client viewport
 //
 // STUDIO_SLOT=<n>, STUDIO_NAME=<part of the place's name> or STUDIO_ID=<id> picks the
 // Studio when several are open (studio-slots.ts); none drives slot 1, the published place.
@@ -564,7 +565,7 @@ async function main() {
         const scripts = collectScripts();
         const stateFile = syncState(await client.studio());
         let state: Record<string, string> = {};
-        if (rest[0] !== "--full") {
+        if (!rest.includes("--full")) {
           try {
             state = JSON.parse(readFileSync(stateFile, "utf8"));
           } catch {
@@ -590,6 +591,9 @@ async function main() {
         mkdirSync(join(ROOT, "build", "sync-state"), { recursive: true });
         writeFileSync(stateFile, JSON.stringify(next));
         console.log(`${changed.length} of ${scripts.length} scripts changed`);
+        // A local Rojo slot already contains the exported groups. Studio can
+        // reject even loopback HTTP. Never mark unsent mesh bytes as synced.
+        if (rest.includes("--scripts-only")) break;
         const files = collectMeshFiles();
         const synced = await syncMeshFiles(client, files, state);
         for (const file of files) {
@@ -606,6 +610,7 @@ async function main() {
         const options = rest[1] ? JSON.parse(rest[1]) : {};
         result = await client.call("screen_capture", {
           capture_id: `ScreenCapture_${Date.now()}`,
+          datamodel_type: "Client",
           ...options,
         });
         const image = (result?.content ?? []).find((part: any) => part.type === "image");

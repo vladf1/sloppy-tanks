@@ -519,6 +519,7 @@ end
 
 export type Panel = {
 	frame: Frame,
+	setInput: (Enum.PreferredInput) -> (),
 	update: (PanelState) -> (),
 	notice: (string, number) -> (),
 }
@@ -785,7 +786,11 @@ function HudPanel.build(parent: Instance, tablet: boolean?): Panel
 		TextColor3 = hex(0xe6eef8),
 		Parent = socket,
 	})
-	local mineKey = HudKit.keyCap(socket, Vector2.new(MINE_WIDTH / 2, INNER.Y - 11), "RMB", 11, 38)
+	local mineKey, shortcut =
+		HudKit.keyCap(socket, Vector2.new(MINE_WIDTH / 2, INNER.Y - 11), "RMB", 11, 38)
+	local function setInput(device: Enum.PreferredInput)
+		shortcut.Text = if device == Enum.PreferredInput.Gamepad then "L2" else "RMB"
+	end
 	local keyShade = HudKit.rect(mineKey, 0, 0, 38, 24.3, hex(0x050d1c), 0.45, 4)
 	keyShade.Size = UDim2.fromScale(1, 1)
 	local mineButton = create("TextButton", {
@@ -1043,7 +1048,7 @@ function HudPanel.build(parent: Instance, tablet: boolean?): Panel
 		noticeUntil = now + HudPanel.NOTICE_SECONDS
 	end
 
-	return { frame = frame, update = update, notice = notice }
+	return { frame = frame, setInput = setInput, update = update, notice = notice }
 end
 
 return HudPanel

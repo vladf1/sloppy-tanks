@@ -36,6 +36,7 @@ for _, level in script.Parent.Levels:GetChildren() do
 end
 
 local RoundOver = Net.remote("RoundOver")
+local Notice = Net.remote("Notice")
 
 local Match = {}
 
@@ -95,15 +96,33 @@ local ballotId = 0
 local resultsUntil = 0
 local loadingUntil = 0
 local LOAD_LIMIT = 45
+-- Include the client's last texture fetch and a round trip for readyTeam.
+local TEAM_ACK_SECONDS = 5
+local TEAM_LAUNCH_LIMIT = Config.OpeningSeconds + Config.TextureFetchSeconds + TEAM_ACK_SECONDS
+local teamLaunchUntil = 0
 local teamDifficulty = Config.BotDifficulty
 local deployed = false
 -- An opening vote can collect choices while the first arena is assembling.
 -- Only the live ballot can authorize an early Play request.
 local openingReady = false
 local startRequested = false
+-- Only an untimed Play that replaced the hangar's map needs a second
+-- acknowledgement. Any other arrival releases this wait immediately.
+local pendingTeamUser: number? = nil
 local paused = false
 local soloPlayer: Player? = nil
 local soloRound = 0
+
+-- Key by account so a respawn or a reconnect to this round never repeats
+-- a milestone. Hold no player instances or references to finished rounds.
+local noticeDay = -1
+local noticeGoals: { Daily.Goal }
+local notified: { [number]: { [number]: number } } = { [2] = {}, [3] = {} }
+
+local function clearNotices()
+	table.clear(notified[2])
+	table.clear(notified[3])
+end
 
 function Match.paused(): boolean
 	return paused
@@ -127,22 +146,17 @@ function Match.awaitingDeployment(): boolean
 	return not deployed
 end
 
+-- The outer team lanes can fill as soon as a second voter arrives.
+function Match.untimedOpening(): boolean
+	return ballot ~= nil and ballot.opening and ballot.deadline == nil
+end
+
 local function forcedLevel(): string?
 	local forced = workspace:GetAttribute("Level")
 	if type(forced) == "string" and Layout.maps[forced] then
 		return forced
 	end
 	return nil
-end
-
-local function rotation(): { string }
-	local list = table.clone(Layout.order)
-	if workspace:GetAttribute("ExtraLevels") == true then
-		for _, id in Layout.extraOrder do
-			table.insert(list, id)
-		end
-	end
-	return list
 end
 
 local function currentMap(): Layout.MapInfo
@@ -193,14 +207,41 @@ local function publish()
 	setAttr("MapId", currentId)
 end
 
+-- Dressed can replicate ahead of the visible parts. Count only arenas
+-- waiting on a single player, after pickups and scenery are both placed.
+-- Rebuilding a map for the first time may still be fetching its meshes.
+local function prepareLaunch()
+	local arena = assert(Arena.folder, "Launch requires a built arena")
+	if arena:GetAttribute("OpeningMeshes") ~= nil then
+		return
+	end
+	local function count()
+		local visible = 0
+		for _, child in arena:GetDescendants() do
+			if child:IsA("MeshPart") and child.Transparency < 1 then
+				visible += 1
+			end
+		end
+		arena:SetAttribute("OpeningMeshes", visible)
+	end
+	if arena:GetAttribute("Dressed") then
+		count()
+	else
+		arena:GetAttributeChangedSignal("Dressed"):Once(count)
+	end
+end
+
 local function beginVote(opening: boolean)
+	if opening and openingReady then
+		prepareLaunch()
+	end
 	startRequested = false
 	local now = workspace:GetServerTimeNow()
 	local forced = forcedLevel()
 	ballotId += 1
 	ballot = Vote.new(
 		ballotId,
-		if forced then { forced } else rotation(),
+		if forced then { forced } else Layout.order,
 		if opening then nil else currentId,
 		now,
 		currentId
@@ -224,6 +265,8 @@ function Match.deploy()
 		ballot = nil
 		publishBallot()
 		planOpening()
+		clearNotices()
+		pendingTeamUser = nil
 		deployed = true
 		phase = "playing"
 		publish()
@@ -399,6 +442,7 @@ function Match.join(player: Player)
 	if Config.SoloActive or Tanks.ofPlayer(player) then
 		return
 	end
+	pendingTeamUser = nil
 	local team = smallerTeam()
 	Tanks.create({
 		name = player.DisplayName,
@@ -437,6 +481,90 @@ function Match.chooseVehicle(player: Player, vehicle: string)
 	end
 end
 
+local function participated(tank: Tanks.Tank): boolean
+	return tank.participated or tank.kills > 0 or tank.damageDealt > 0
+end
+
+-- Match the report's units without building a result row or cloning its
+-- highlights. Solo survival uses the simulation clock, which stops on pause.
+local function goalValue(tank: Tanks.Tank, metric: string, clock: number): number
+	if metric == "kills" then
+		return tank.kills
+	elseif metric == "bestLife" then
+		return tank.bestLifeKills
+	elseif metric == "damage" then
+		return BattleReport.jsRound(tank.damageDealt)
+	elseif metric == "longestLife" then
+		return if Config.SoloActive
+			then math.floor(Config.Solo.time - timeLeft)
+			else BattleReport.longestLife(
+				tank.longestLife,
+				tank.lifeStartedAt,
+				clock,
+				tank.alive
+			)
+	end
+	return tank.record.stats[metric] or 0
+end
+
+local function dailyProgress()
+	if phase ~= "playing" or not table.find(Layout.order, currentId) then
+		return
+	end
+	local day = Daily.day(workspace:GetServerTimeNow())
+	if day ~= noticeDay then
+		-- The day a round ends owns the entire round, even across midnight.
+		noticeDay = day
+		noticeGoals = Daily.goals(day)
+		clearNotices()
+	end
+	local clock = os.clock()
+	for _, tank in Tanks.list do
+		local player = tank.player
+		if not player or tank.isBot or not participated(tank) then
+			continue
+		end
+		local id = player.UserId
+		for index = 2, 3 do
+			local goal = noticeGoals[index]
+			local sent = notified[index]
+			local previous = sent[id] or 0
+			if previous >= goal.target then
+				continue
+			end
+			local value = Daily.milestone(goal, goalValue(tank, goal.metric, clock), previous)
+			if not value then
+				continue
+			end
+			-- Show halfway progress right away. Revisit a completed goal
+			-- once this run could actually earn its bonus. Pauses and replays
+			-- follow the same simulation clock as Career.reward.
+			if
+				Config.SoloActive
+				and value >= goal.target
+				and Config.Solo.time - timeLeft < Career.SOLO_MIN_SECONDS
+			then
+				continue
+			end
+			-- Only consult the profile when there is something to announce.
+			local status = player:GetAttribute("CareerStatus")
+			if not status or status == "Loading" then
+				break
+			end
+			local field = if index == 2 then "Daily2" else "Daily3"
+			if
+				player:GetAttribute("DailyDay") == day
+				and (player:GetAttribute(field) or 0) >= goal.target
+			then
+				sent[id] = goal.target
+			else
+				sent[id] = value
+				Notice:FireClient(player, { daily = index, day = day, value = value })
+			end
+		end
+	end
+end
+
 -- Use the same medal winners the podium shows. Only seated humans who
 -- actually played can earn points. Never trust client-submitted totals.
 local function awardCareer(rows, winner, endedEarly)
@@ -450,22 +578,32 @@ local function awardCareer(rows, winner, endedEarly)
 	end
 	for index, tank in Tanks.list do
 		if tank.player then
-			local earned, reason = Career.reward(
-				tank.participated or tank.kills > 0 or tank.damageDealt > 0,
+			local earned, reason, ace = Career.reward(
+				participated(tank),
 				tank.team == winner,
 				medalCounts[tank.id] or 0,
 				if Config.SoloActive then Config.Solo.time - timeLeft else nil,
-				endedEarly == true
+				endedEarly == true,
+				tank.record.ace
 			)
 			local row = rows[index]
 			row.earned = earned
 			row.reason = reason
+			row.ace = ace
 			local solo = Config.SoloActive
 			local mode = if solo then Career.soloMode(currentId, Config.BotDifficulty) else "Team"
 			local stats = if table.find(Layout.order, currentId)
 				then BattleReport.statsOf(row, if solo then Config.Solo.time - timeLeft else nil)
 				else nil
-			local previous, bonus = CareerStore.award(tank.player, earned, mode, stats, day)
+			local previous, bonus, mastery, postPoints, firstKO =
+				CareerStore.award(tank.player, earned, mode, stats, day)
+			row.mastery = mastery
+			row.firstKO = firstKO
+			if postPoints then
+				row.postPoints = postPoints
+				local stars = Career.serviceProgress(postPoints)
+				row.stars = if stars > 0 then stars else nil
+			end
 			if bonus > 0 then
 				row.earned += bonus
 				row.daily = bonus
@@ -490,7 +628,7 @@ local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 	Tanks.acceptingRespawns = false
 	for _, tank in Tanks.list do
 		tank.firing = false
-		tank.firePressed = false
+		tank.pressedAim = nil
 	end
 	-- Every tank's line for the battle report (HudReport.luau): the boards' tallies and
 	-- the round's numbers its owner's report shows (round_recap.rs `recap_stats`).
@@ -548,6 +686,7 @@ local function finish(winner: number?, endedEarly: boolean?, cause: any?)
 end
 
 local function buildRound(mapId: string, reuseOpening: boolean?)
+	pendingTeamUser = nil
 	currentId = mapId
 	deployed = false
 	ballot = nil
@@ -587,6 +726,19 @@ local function resolveVote(active: Vote.Ballot)
 		Match.deploy()
 	else
 		buildRound(map)
+		if active.opening and not active.deadline and #active.voters == 1 then
+			pendingTeamUser = active.voters[1].userId
+			teamLaunchUntil = workspace:GetServerTimeNow() + TEAM_LAUNCH_LIMIT
+			prepareLaunch()
+			local arena = assert(Arena.folder, "Team launch requires a built arena")
+			arena:SetAttribute("TeamLaunch", active.id)
+		end
+	end
+end
+
+function Match.readyTeam(player: Player, id: number)
+	if pendingTeamUser == player.UserId and id == ballotId then
+		pendingTeamUser = nil
 	end
 end
 
@@ -600,7 +752,12 @@ function Match.vote(player: Player, command: any)
 	if vehicle then
 		local seat = Tanks.ofPlayer(player)
 		if seat then
+			-- A tank queued during the last life would otherwise win at spawn.
 			seat.vehicle = vehicle
+			seat.wantsVehicle = nil
+		end
+		if not command.map and not command.view then
+			return
 		end
 	end
 	if ready and not openingReady then
@@ -656,6 +813,7 @@ function Match.startSolo(
 	-- A replay must rebuild because the previous run changed the arena.
 	local untouched = ballot ~= nil and ballot.opening and currentId == mapId
 	buildRound(mapId, untouched)
+	prepareLaunch()
 	soloRound += 1
 	local arena = assert(Arena.folder, "Solo requires a built arena")
 	arena:SetAttribute("SoloRound", soloRound)
@@ -680,6 +838,16 @@ function Match.controlSolo(player: Player, action: string, value: boolean?)
 		finish(nil, true)
 	elseif action == "pauseSolo" and type(value) == "boolean" and paused ~= value then
 		paused = value
+		-- An interruption can pause right after readySolo, before the first
+		-- Heartbeat spawns the lineup. Spawn only pending opening seats, then
+		-- freeze the hulls without stepping the clock or spawn protection.
+		if paused and Tanks.acceptingRespawns then
+			for _, tank in Tanks.list do
+				if tank.openingSlot ~= nil and tank.respawnAt and not tank.alive then
+					Tanks.spawn(tank)
+				end
+			end
+		end
 		Tanks.setPaused(paused)
 		MovableCover.setPaused(paused)
 		FallenPieces.setPaused(paused)
@@ -720,7 +888,8 @@ function Match.init(bootstrapMap: string?)
 	state.Name = "Match"
 	state.Parent = ReplicatedStorage
 	setupTeams()
-	currentId = forcedLevel() or bootstrapMap or currentId
+	currentId = forcedLevel()
+		or (if bootstrapMap and Layout.maps[bootstrapMap] then bootstrapMap else currentId)
 	beginVote(true)
 	Players.PlayerAdded:Connect(function(player)
 		leaderstats(player)
@@ -772,6 +941,7 @@ end
 -- Unlike buildRound, keep the seats, ballot and deadline published at startup.
 function Match.finishOpening()
 	Pickups.build()
+	prepareLaunch()
 	Tanks.resetAll()
 	Tanks.acceptingRespawns = true
 	balanceBots(true)
@@ -799,7 +969,10 @@ function Match.step(dt: number)
 			resolveVote(ballot)
 		elseif
 			phase == "loading"
-			and ((Arena.folder and Arena.folder:GetAttribute("Dressed")) or now >= loadingUntil)
+			and (
+				(not pendingTeamUser and Arena.folder and Arena.folder:GetAttribute("Dressed"))
+				or now >= (if pendingTeamUser then teamLaunchUntil else loadingUntil)
+			)
 		then
 			Match.deploy()
 		end
@@ -823,6 +996,7 @@ function Match.step(dt: number)
 	if publishClock >= 0.5 then
 		publishClock = 0
 		publish()
+		dailyProgress()
 	end
 end
 

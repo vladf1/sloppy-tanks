@@ -105,8 +105,14 @@ function RoundVote.cast(
 		return false, false, nil
 	end
 	local map, view = command.map, command.view
+	-- A personal tank choice follows the same seat and deadline checks but
+	-- never enters the shared vote totals or obliges the driver to vote.
+	local vehicle = if type(command.vehicle) == "string"
+			and table.find(Config.VehicleOrder, command.vehicle)
+		then command.vehicle
+		else nil
 	if
-		(map == nil and view == nil)
+		(map == nil and view == nil and not vehicle)
 		or (map ~= nil and (type(map) ~= "string" or not table.find(ballot.maps, map)))
 		or (view ~= nil and (type(view) ~= "string" or not table.find(RoundVote.VIEWS, view)))
 	then
@@ -114,13 +120,6 @@ function RoundVote.cast(
 	end
 	voter.map = map or voter.map
 	voter.view = view or voter.view
-	-- Only an accepted opening vote may choose a first spawn. A stale packet
-	-- must never change a tank after the countdown ends.
-	local vehicle = if ballot.opening
-			and type(command.vehicle) == "string"
-			and table.find(Config.VehicleOrder, command.vehicle)
-		then command.vehicle
-		else nil
 	return true,
 		command.ready == true and #ballot.voters == 1 and map ~= nil and view ~= nil,
 		vehicle

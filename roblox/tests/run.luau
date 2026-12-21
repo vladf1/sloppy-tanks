@@ -77,10 +77,27 @@ local Layout = shared("Layout")
 local STEP = 1 / 60
 
 require("./loading")(test)
+require("./opening_assets")(test, ROOT)
+require("./opening_armor")(test, ROOT)
+require("./quickplay")(test, shared, ROOT)
+require("./preview_handoff")(test, shared, ROOT)
+require("./camera_motion")(test, shared, ROOT)
+require("./scenery_clones")(test, ROOT, shared)
+require("./scenery_replay")(test, ROOT)
 require("./startup_failure")(test, ROOT)
+require("./server_startup")(test, shared, ROOT)
+require("./solo_damage_readiness")(test, shared, ROOT)
 require("./sounds")(test, shared)
 require("./touch")(test, shared)
+require("./touch_controls")(test, shared, ROOT)
+require("./phone_feedback")(test, shared, ROOT)
+require("./roster")(test, shared, ROOT)
+require("./reticle")(test, shared, ROOT)
+require("./tank_style")(test, shared, ROOT)
+require("./wreck_char")(test, shared, ROOT)
 require("./solo")(test, shared)
+require("./solo_interrupt")(test, ROOT)
+require("./solo_milestone")(test, shared)
 require("./hunter")(test, shared)
 require("./navigation")(test, shared)
 require("./bot_navigation")(test, shared)
@@ -92,14 +109,18 @@ require("./timber")(test, shared)
 require("./house_frame")(test, shared)
 require("./tow")(test, shared)
 require("./shot_motion")(test, shared)
+require("./client_effects")(test, shared, ROOT)
 require("./contacts")(test, shared, ROOT)
 require("./cover_navigation")(test, shared, ROOT)
+require("./house_footings")(test, shared, ROOT)
+require("./house_skin_handoff")(test, ROOT)
 require("./house_fall")(test, shared, ROOT)
 require("./fallen_pause")(test, shared, ROOT)
 require("./deployment")(test, shared)
 require("./career")(test, shared)
 require("./daily_goals")(test, shared)
 require("./arcade")(test, shared)
+require("./ace_hunt")(test, shared, ROOT)
 require("./career_store")(test, shared, ROOT)
 require("./leaderboards")(test, shared, ROOT)
 require("./teleport")(test, shared, ROOT)
@@ -141,6 +162,30 @@ test("first player starts immediately until a second player arrives", function()
 	Vote.leave(ballot, 7)
 	local map, view = Vote.resolve(ballot)
 	check(map == Layout.order[1] and view == "Classic", "leaving withdraws both votes")
+end)
+
+test("a personal tank choice casts no votes and respects the ballot deadline", function()
+	local Vote = shared("RoundVote")
+	for _, opening in { true, false } do
+		local ballot = Vote.new(4, Layout.order, if opening then nil else "Village", 30)
+		Vote.join(ballot, 1, 30)
+		local pick = { id = 4, vehicle = "Heavy", ready = true }
+		local accepted, skip, vehicle = Vote.cast(ballot, 1, pick, 31)
+		check(accepted and not skip and vehicle == "Heavy", "tank alone cannot launch")
+		Vote.join(ballot, 2, 31)
+		local first = ballot.voters[1]
+		check(not first.map and not first.view, "tank cast a default vote")
+		Vote.cast(ballot, 2, { id = 4, view = "Cockpit" }, 32)
+		local _, _, changed = Vote.cast(ballot, 2, { id = 4, vehicle = "Scout" }, 33)
+		check(changed == "Scout" and ballot.voters[2].view == "Cockpit", "vote overwritten")
+		local map, view = Vote.resolve(ballot)
+		check(map == ballot.suggested and view == "Cockpit", "tank affected the result")
+		for _, invalid in { "Humvee", "unknown", {} } do
+			check(not Vote.cast(ballot, 2, { id = 4, vehicle = invalid }, 33), "invalid tank")
+		end
+		check(not Vote.cast(ballot, 3, pick, 33), "unseated player")
+		check(not Vote.cast(ballot, 1, pick, ballot.deadline), "late tank")
+	end
 end)
 
 test("map and perspective votes are independent, replaceable and scoped to one round", function()
@@ -239,7 +284,14 @@ test("every level has its layout and its rules generated from the Rust game", fu
 	for id in LevelData do
 		check(id == "sharedPickups" or GameData.maps[id] ~= nil, `{id} has rules in GameData`)
 	end
-	check(#Layout.order + #Layout.extraOrder == #GameData.mapOrder, "every map in a rotation")
+	check(
+		table.concat(Layout.order, ",") == "Village,Harbor,Quarry,Neighborhood",
+		"Roblox map rotation"
+	)
+	check(
+		not Layout.maps.StressTest and not Layout.maps.Superstress,
+		"stress maps excluded from Roblox"
+	)
 end)
 
 test("the first view gives narrow phones more of the arena", function()
@@ -353,11 +405,7 @@ end
 
 -- Runs a check on every map in the rotation, naming the map that fails.
 local function eachMap(run: (map: any) -> ())
-	local ids = table.clone(Layout.order)
-	for _, id in Layout.extraOrder do
-		table.insert(ids, id)
-	end
-	for _, id in ids do
+	for _, id in Layout.order do
 		local map = Layout.maps[id]
 		check(map and map.id == id, `map {id} is defined`)
 		local ok, message = pcall(run, map)
@@ -446,9 +494,8 @@ end)
 
 test("cover and pickups are mirrored by 180 degrees for equal team access", function()
 	eachMap(function(map)
-		-- The Neighborhood is traced from a real street plan and the Stress Grid's obstacle
-		-- pattern is not point-symmetric in the original either.
-		if map.id == "Neighborhood" or map.id == "StressTest" then
+		-- The Neighborhood is traced from a real street plan.
+		if map.id == "Neighborhood" then
 			return
 		end
 		local function has(list, kind: string, x: number, z: number): boolean
@@ -632,7 +679,14 @@ local function meshGroups(): { string }
 	if fs.isDir(MESHES) and fs.isDir(MESH_BYTES) then
 		for _, file in fs.readDir(MESHES) do
 			local name = string.match(file, "^(.+)%.luau$")
-			if name and not string.match(name, "^Ruins_") and not string.match(name, "^Frame_") then
+			if
+				name
+				and not string.match(name, "^Footings_")
+				and not string.match(name, "^HouseSkins_")
+				and not string.match(name, "^HouseHybrid_")
+				and not string.match(name, "^Ruins_")
+				and not string.match(name, "^Frame_")
+			then
 				table.insert(names, name)
 			end
 		end
@@ -642,6 +696,262 @@ local function meshGroups(): { string }
 	end
 	return names
 end
+
+test(
+	"packed mesh pages reuse the current decode during a burst and release it afterward",
+	function()
+		local serde = require("@lune/serde")
+		local function attribute(self, key)
+			return self[key]
+		end
+		local pages = { Hash = "current", GetAttribute = attribute, FindFirstChild = attribute }
+		local storage = {
+			FindFirstChild = attribute,
+			MeshBytes = { FindFirstChild = attribute, Sample = pages },
+		}
+		local calls = 0
+		local release
+		local encoding = {
+			DecompressBuffer = function(_, frame, algorithm)
+				calls += 1
+				return buffer.fromstring(serde.decompress(algorithm, buffer.tostring(frame)))
+			end,
+		}
+		local env = table.clone(GLOBALS)
+		env.game = {
+			GetService = function(_, name)
+				return if name == "EncodingService" then encoding else storage
+			end,
+		}
+		env.Enum = { Material = roblox.Enum.Material, CompressionAlgorithm = { Zstd = "zstd" } }
+		env.task = {
+			defer = function(callback)
+				assert(not release, "scheduled duplicate page cleanup")
+				release = callback
+			end,
+		}
+		env.script = { Parent = folder(ROOT .. "/src/shared") }
+		env.require = function(target)
+			return load(target.__module)
+		end
+		local mesh =
+			luau.load(fs.readFile(ROOT .. "/src/shared/MeshData.luau"), { environment = env })()
+		local group = {
+			script = { Name = "Sample" },
+			hash = "current",
+			pageBytes = 4,
+			chunks = { { 2, 4 }, { 4, 2 } },
+		}
+		pages.P001 = { GetAttribute = attribute, Bytes = "ab\0d" }
+		pages.P002 = { GetAttribute = attribute, Bytes = "ef" }
+		local raw = buffer.tostring(mesh.chunkBytes(group, 1))
+		check(raw == "\0def" and calls == 0, "raw data uses no decoder")
+		for _, page in { pages.P001, pages.P002 } do
+			page.Zstd = serde.compress("zstd", page.Bytes)
+			page.Size = #page.Bytes
+			page.Bytes = nil
+		end
+		local packed = table.clone(group)
+		check(buffer.tostring(mesh.chunkBytes(packed, 1)) == raw and calls == 2, "decoded bytes")
+		check(buffer.tostring(mesh.chunkBytes(packed, 2)) == "ef" and calls == 2, "reuse page")
+		check(release ~= nil, "scheduled packed page cleanup")
+		local cleanup = release
+		release = nil
+		cleanup()
+		pages.P002.Size += 1
+		local ok, err = pcall(mesh.chunkBytes, packed, 2)
+		check(not ok and string.find(err, "Corrupt packed mesh page"), "recheck the last page size")
+	end
+)
+
+local function uploadedMeshData(upload, loadAsset, cached)
+	local storage = roblox.Instance.new("ServerStorage")
+	if cached then
+		local folder = roblox.Instance.new("Folder")
+		folder.Name = "OpeningModels"
+		folder.Parent = storage
+		cached.Parent = folder
+	end
+	local env = table.clone(GLOBALS)
+	env.game = {
+		GetService = function(_, service)
+			return if service == "ServerStorage" then storage else { LoadAsset = loadAsset }
+		end,
+	}
+	env.script = {
+		Parent = {
+			Config = { M = 3 },
+			NativeMaterials = shared("NativeMaterials"),
+			ImageAssets = {},
+			ModelAssets = { Bodies_Village = upload },
+		},
+	}
+	env.require = function(module)
+		return module
+	end
+	return luau.load(fs.readFile(`{ROOT}/src/shared/MeshData.luau`), { environment = env })()
+end
+
+test("opening models skip insertion only for a complete current group", function()
+	local hash = string.rep("a", 64)
+	local function model(source)
+		local folder = roblox.Instance.new("Folder")
+		folder.Name = "Bodies_Village"
+		folder:SetAttribute("AssetId", 42)
+		folder:SetAttribute("Hash", "current")
+		folder:SetAttribute("Version", "2")
+		folder:SetAttribute("SourceHash", hash)
+		for id = 2, 3 do
+			local part = roblox.Instance.new("MeshPart")
+			part.Name = "c" .. id
+			part.MeshId = "rbxassetid://" .. id
+			part:SetAttribute("From", source)
+			part.Parent = folder
+		end
+		return folder
+	end
+	local function checkCache(cached, expected, legacy)
+		local group = {
+			script = { Name = "Bodies_Village" },
+			hash = "current",
+			chunks = {
+				{ data = true },
+				{ box = { 1, 2, 3, 1, 2, 1 }, material = "WoodPlanks" },
+				{ box = { 2, 2, 3, 1, 2, 1 }, material = "WoodPlanks", template = 2 },
+			},
+		}
+		local calls = 0
+		local upload = { id = 42, hash = "current" }
+		if not legacy then
+			upload.version, upload.sourceHash = "2", hash
+		end
+		local mesh = uploadedMeshData(upload, function(_, id)
+			assert(id == 42)
+			calls += 1
+			return model("insert")
+		end, cached)
+		local first, center = mesh.part(group, 2)
+		assert(first:GetAttribute("From") == expected)
+		assert(center == roblox.Vector3.new(3, 6, 9) and first.Size == roblox.Vector3.new(3, 6, 3))
+		mesh.prepare(group)
+		mesh.prepare(group)
+		local second, other = mesh.part(group, 3)
+		assert(other == roblox.Vector3.new(6, 6, 9) and first ~= second)
+		assert(second:GetAttribute("From") == expected and second.Material == first.Material)
+		assert(calls == (if expected == "insert" then 1 else 0))
+	end
+	checkCache(model("place"), "place")
+	checkCache(model("place"), "place", true)
+	checkCache(nil, "insert")
+	for key, value in
+		{ AssetId = 13, Hash = "old", Version = "1", SourceHash = string.rep("b", 64) }
+	do
+		local stale = model("place")
+		stale:SetAttribute(key, value)
+		checkCache(stale, "insert")
+	end
+	for _, key in { "Version", "SourceHash" } do
+		local absent = model("place")
+		absent:SetAttribute(key, nil)
+		checkCache(absent, "insert", true)
+	end
+	local partial = model("place")
+	partial.c3:Destroy()
+	checkCache(partial, "insert")
+	local duplicate = model("place")
+	duplicate.c3.Name = "c2"
+	checkCache(duplicate, "insert")
+	local extra = model("place")
+	extra.c3:Clone().Parent = extra
+	checkCache(extra, "insert")
+	local unexpected = model("place")
+	roblox.Instance.new("Folder").Parent = unexpected.c2
+	checkCache(unexpected, "insert")
+	local broken = model("place")
+	broken.c2.MeshId = ""
+	checkCache(broken, "insert")
+end)
+
+test(
+	"translated house chunks share an uploaded mesh but fall separately at their own centers",
+	function()
+		local function loadAsset()
+			local model = roblox.Instance.new("Model")
+			for i = 1, 2 do
+				local part = roblox.Instance.new("MeshPart")
+				part.Name = "c" .. i
+				part:SetAttribute("Source", i)
+				part.Parent = model
+			end
+			return model
+		end
+		local mesh = uploadedMeshData({ id = 42, hash = "current" }, loadAsset)
+		local group = {
+			script = { Name = "Bodies_Village" },
+			hash = "current",
+			chunks = {
+				{ box = { 1, 2, 3, 1, 2, 1 }, material = "WoodPlanks" },
+				{ box = { -4, 5, 6, 1, 2, 1 }, material = "WoodPlanks", template = 1 },
+			},
+		}
+		mesh.prepare(group)
+		local first, a = mesh.part(group, 1)
+		local second, b = mesh.part(group, 2)
+		assert(first ~= second and first:GetAttribute("Source") == second:GetAttribute("Source"))
+		assert(a == roblox.Vector3.new(3, 6, 9) and b == roblox.Vector3.new(-12, 15, 18))
+		assert(first.Size == second.Size and first.Material == second.Material)
+		first:Destroy()
+		assert(second.Size == roblox.Vector3.new(3, 6, 3))
+		local early, center = mesh.part(table.clone(group), 2)
+		assert(early and center == b, "an early first hit lost the original mesh")
+	end
+)
+
+-- Footings ship only as a skinned upload. Their fallback is the original
+-- Bodies group, so check each named source instead of expecting byte pages.
+test("packed Village sections replace complete shatter bodies and fixed bases only", function()
+	if #meshGroups() == 0 then
+		return
+	end
+	local rigs = load(`{MESHES}/Footings_Village.luau`)
+	local ruins = load(`{MESHES}/Ruins_Village.luau`)
+	local source = load(`{MESHES}/Bodies_Village.luau`)
+	check(source.hash == rigs.sourceHash, "footings match the current house geometry")
+	local count = 0
+	for cover, batches in rigs.models do
+		local house = ruins[cover]
+		check(house and not house.tower, `footings for house {cover}`)
+		local seen, packed = {}, {}
+		for _, batch in batches do
+			count += 1
+			local mesh = rigs.chunks[batch.chunk]
+			for i, body in batch.bodies do
+				local id = batch.sources[i]
+				local info = house.bodies[body]
+				local chunks = if body == 0 then house.ruin else info.chunks
+				check(
+					body == 0 or info.glass or info.brick or info.stub,
+					`moving body {cover}:{body}`
+				)
+				check(
+					table.find(chunks, id) and not seen[id],
+					`wrong or duplicate source {cover}:{id}`
+				)
+				check(source.chunks[id].material == mesh.material, `material on {id}`)
+				seen[id], packed[body] = true, true
+			end
+		end
+		for body in packed do
+			if body == 0 then
+				continue
+			end
+			for _, id in house.bodies[body].chunks do
+				check(seen[id], `unpacked source {cover}:{body}:{id}`)
+			end
+		end
+	end
+	check(count > 0 and count == #rigs.chunks, "all footings have a house")
+end)
 
 test("every exported mesh chunk decodes to the size its header gives", function()
 	local MeshData = shared("MeshData")
@@ -748,27 +1058,37 @@ test("every scenery variant's placements decode, one colour per chunk", function
 			end
 			local data = chunkBytes(group, bytes, variant.placements)
 			local placements = MeshData.decodePlacements(data)
-			check(#placements == variant.count, `{name} variant {v}: {#placements} placements`)
+			check(
+				placements.count == variant.count,
+				`{name} variant {v}: {placements.count} placements`
+			)
 			check(
 				buffer.len(data) == 8 + variant.count * (40 + 3 * #variant.chunks),
 				`{name} variant {v}: {buffer.len(data)} bytes of placements`
 			)
-			for _, placement in placements do
-				check(
-					#placement.colors == #variant.chunks,
-					`{name} variant {v}: a colour per chunk`
-				)
-				local scale = placement.scale
+			check(
+				placements.colorCount == #variant.chunks,
+				`{name} variant {v}: a colour per chunk`
+			)
+			for i = 1, placements.count do
+				local frame, scale = MeshData.placementFrame(placements, i)
+				local x, z = MeshData.placementXZ(placements, i)
+				local pos = frame.Position
+				near(x * Config.M, pos.X, 0.0001, "scenery thinning X")
+				near(z * Config.M, pos.Z, 0.0001, "scenery thinning Z")
+				for k = 1, #variant.chunks do
+					check(MeshData.placementColor(placements, i, k), "missing scenery colour")
+				end
 				check(
 					scale.X > 0 and scale.Y > 0 and scale.Z > 0 and scale.Magnitude < 10,
 					`{name} variant {v}: scale {scale}`
 				)
 				check(
-					math.abs(placement.cframe.UpVector.Magnitude - 1) < 1e-4,
+					math.abs(frame.UpVector.Magnitude - 1) < 1e-4,
 					`{name} variant {v}: a turn, not a skew`
 				)
 			end
-			clones += #placements
+			clones += placements.count
 		end
 	end
 	if #meshGroups() > 0 then
@@ -1002,7 +1322,6 @@ test("every map's houses and watchtowers fall to rounds as the original's do", f
 		end
 	end
 	check(seen > 0, "some buildings")
-	check(Layout.maps.Superstress.rules.debrisBudget == 240, "the Scrap Yard's debris budget")
 	check(Layout.maps.Village.rules.debrisBudget == 80, "the standard debris budget")
 end)
 
@@ -1036,11 +1355,9 @@ end)
 
 test("battle setup has a card for every map and every bot difficulty", function()
 	local Catalog = shared("Catalog")
-	for _, list in { Layout.order, Layout.extraOrder } do
-		for _, id in list do
-			local card = Catalog.MAP_CARDS[id]
-			check(card and card.description ~= "", `map card for {id}`)
-		end
+	for _, id in Layout.order do
+		local card = Catalog.MAP_CARDS[id]
+		check(card and card.description ~= "", `map card for {id}`)
 	end
 	local offered = 0
 	for _, option in Catalog.DIFFICULTY_OPTIONS do
@@ -1440,6 +1757,7 @@ test("the wreck's flame and column keep the original's sizes", function()
 end)
 
 -- Blasts ---------------------------------------------------------------------------
+require("./blasts")(test, shared, ROOT)
 
 -- Every puff of `b`, by group, with its start and end (blast seconds).
 local function blastPuffs(BlastLook, b)
@@ -1630,7 +1948,6 @@ end)
 test("track dust leaves the trailing end of both tracks and follows the map", function()
 	local TrackLook = shared("TrackLook")
 	check(TrackLook.dustLook("Neighborhood") == nil, "Senda's lawns raise none")
-	check(TrackLook.dustLook("StressTest") == nil, "the Stress Grid's grass raises none")
 	local quarry = TrackLook.dustLook("Quarry") :: any
 	check(quarry.gravel and quarry.spacing == 1.0, "the quarry's dust and gravel")
 	local function stir(speed: number): ({ any }, number)

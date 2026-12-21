@@ -505,15 +505,18 @@ function BlastLook.span(b: Blast, group: string, j: number): (number, number)
 	end
 end
 
+-- A moving emitter only needs x, y and z at the puff's age. The full samplers
+-- also use these trajectories when baking the size and colour sequences once.
+export type Motion = (Blast, number, number) -> (number, number, number, ...number)
+
 -- The fireball (`fireball`): lobes of white-hot fire burst out of the source within a
 -- few frames and fly out and up; each cools from its rim through orange and deep red
 -- into the soot it carries, which climbs on its own heat at its own rate, swells, pales
 -- and thins on the wind. `t` is blast time (age × tempo).
-function BlastLook.lobe(b: Blast, j: number, t: number): Puff?
+local function lobeMotion(b: Blast, j: number, age: number)
 	local s = b.scale
 	local shape = b.shape
 	local blastLook = b.look
-	local cooling = COOLING / blastLook.fireLife
 	local source, seamHeight, hatchHeight, spread, lobe, column
 	if b.vehicle then
 		source, seamHeight, hatchHeight = HULL_SEAMS, HULL_SEAM_HEIGHT, HULL_HATCH_HEIGHT
@@ -526,12 +529,7 @@ function BlastLook.lobe(b: Blast, j: number, t: number): Puff?
 	spread *= 0.78 + 0.44 * b.build
 	column *= 1.15 - 0.4 * b.build
 	local d = b.fireball[j]
-	local r1, r2, r3, r4 = d.r[1], d.r[2], d.r[3], d.r[4]
-	local born, life = BlastLook.span(b, "fireball", j)
-	local age = t - born
-	if age <= 0 or age >= life then
-		return nil
-	end
+	local r1, r2, r3 = d.r[1], d.r[2], d.r[3]
 	local seam = j - 1 < shape.seams
 	-- Most of the way out within a tenth of a second.
 	local out = settle(age, 22 + 10 * r2)
@@ -546,66 +544,92 @@ function BlastLook.lobe(b: Blast, j: number, t: number): Puff?
 		height = hatchHeight + column * (1 + 1.3 * r3) * settle(age, 6 + 3 * r2)
 		size = 0.22 + (0.5 + 0.6 * r1 * r1) * out
 	end
-	-- White-hot for the flash's first frames, then the lobe's own cooling.
-	local heat = fireHeat(age, cooling * (0.8 + 0.45 * r4))
-		+ FLASH_HEAT * math.exp(-age / FLASH_HEAT_SECONDS)
-	local fire = burning(heat)
 	local sootAge = math.max(age - blastLook.fireLife * 0.5, 0)
 	local buoyancy = SOOT_BUOYANCY * (0.55 + 0.9 * r2)
 	local climb = 0.5 * buoyancy * sootAge * sootAge
 	local lift = (height + blastLook.fireRise * age * 0.6) * s + climb * math.sqrt(s)
 	reach = (reach + 0.35 * sootAge) * s
-	-- The burning part shrinks back a little as it cools; the soot keeps spreading.
-	size = size * lobe * (0.84 + 0.16 * fire) * s * blastLook.fireSize * shape.size
-		+ (0.35 + 0.3 * r2) * sootAge * math.sqrt(s)
-	local pale = smoothstep(sootAge, 0.1, 0.1 + SOOT_SECONDS)
 	local carry = sootAge * sootAge * 0.5
 	local wind = BlastLook.WIND
+	return d.cos * reach + b.phaseCos * age * blastLook.drift * 0.5 + wind[1] * carry,
+		lift,
+		d.sin * reach + b.phaseSin * age * blastLook.drift * 0.5 + wind[2] * carry,
+		size * lobe,
+		sootAge
+end
+
+function BlastLook.lobe(b: Blast, j: number, t: number): Puff?
+	local born, life = BlastLook.span(b, "fireball", j)
+	local age = t - born
+	if age <= 0 or age >= life then
+		return nil
+	end
+	local x, y, z, size, sootAge = lobeMotion(b, j, age)
+	local s, blastLook = b.scale, b.look
+	local r = b.fireball[j].r
+	-- White-hot for the flash's first frames, then the lobe's own cooling.
+	local heat = fireHeat(age, COOLING / blastLook.fireLife * (0.8 + 0.45 * r[4]))
+		+ FLASH_HEAT * math.exp(-age / FLASH_HEAT_SECONDS)
+	local fire = burning(heat)
+	-- The burning part shrinks back a little as it cools; the soot keeps spreading.
+	size = size * (0.84 + 0.16 * fire) * s * blastLook.fireSize * b.shape.size
+		+ (0.35 + 0.3 * r[2]) * sootAge * math.sqrt(s)
+	local pale = smoothstep(sootAge, 0.1, 0.1 + SOOT_SECONDS)
 	-- Fire is dense; its soot is a veil that thins as it climbs and spreads.
 	local veil = 0.5 + 0.48 * fire
-	local gone = 1 - smoothstep(sootAge, 0.25, 1.3 + 0.7 * r3)
+	local gone = 1 - smoothstep(sootAge, 0.25, 1.3 + 0.7 * r[3])
 	return {
-		x = d.cos * reach + b.phaseCos * age * blastLook.drift * 0.5 + wind[1] * carry,
-		y = lift,
-		z = d.sin * reach + b.phaseSin * age * blastLook.drift * 0.5 + wind[2] * carry,
+		x = x,
+		y = y,
+		z = z,
 		size = size,
 		opacity = math.min(age / 0.015, 1) * veil * gone,
 		heat = heat,
 		color = scaled(linear(blastLook.smoke), 0.42 + 0.75 * pale),
 		underglow = math.min(heat / 0.45, 1) * 0.85,
-		erosion = math.max(smoothstep(sootAge, 0, 1.4 + 0.6 * r3) * 0.85, 0.25 * (1 - fire)),
+		erosion = math.max(smoothstep(sootAge, 0, 1.4 + 0.6 * r[3]) * 0.85, 0.25 * (1 - fire)),
 	}
 end
 
 -- The smoke rolling off the top of the fireball (`column`): puffs born small just above
 -- the fire that rise on its heat, swell, thin out and drift on the wind, their
 -- undersides lit by the fire while it burns.
-function BlastLook.column(b: Blast, j: number, t: number): Puff?
+local function columnMotion(b: Blast, j: number, age: number)
 	local s = b.scale
 	local blastLook = b.look
-	local fire = burning(fireHeat(t, COOLING / blastLook.fireLife))
 	local d = b.column[j]
 	local r1, r2, r3 = d.r[1], d.r[2], d.r[3]
-	local born, ends = BlastLook.span(b, "column", j)
-	local age = t - born
-	local life = blastLook.lifetime - born
-	if age <= 0 or age >= ends then
-		return nil
-	end
 	local spread = (0.25 + 0.95 * settle(age, 1.6)) * s * (0.55 + 0.6 * r3)
 	local rise = blastLook.smokeRise * math.sqrt(s) * (0.7 + 0.5 * r2)
 	local y = (1.3 + 0.5 * r1) * s
 		+ rise * settle(age, 0.8) / 0.8
 		+ 0.5 * SOOT_BUOYANCY * 0.5 * age * age
 	local carry = age * (0.6 + 0.3 * y)
+	local wind = BlastLook.WIND
+	return d.cos * spread + wind[1] * carry + b.phaseCos * age * blastLook.drift * 0.4,
+		y,
+		d.sin * spread + wind[2] * carry + b.phaseSin * age * blastLook.drift * 0.4
+end
+
+function BlastLook.column(b: Blast, j: number, t: number): Puff?
+	local born, ends = BlastLook.span(b, "column", j)
+	local age = t - born
+	if age <= 0 or age >= ends then
+		return nil
+	end
+	local x, y, z = columnMotion(b, j, age)
+	local s, blastLook = b.scale, b.look
+	local fire = burning(fireHeat(t, COOLING / blastLook.fireLife))
+	local life = blastLook.lifetime - born
+	local r = b.column[j].r
+	local r2, r3 = r[2], r[3]
 	local size = (0.55 + 1.4 * math.sqrt(age)) * s * blastLook.smokeSize * (0.8 + 0.4 * r2)
 	-- The same smoke spread over a bigger billow is thinner.
 	local thin = math.clamp(1.15 * s * blastLook.smokeSize / size, 0.3, 1) ^ 0.8
-	local wind = BlastLook.WIND
 	return {
-		x = d.cos * spread + wind[1] * carry + b.phaseCos * age * blastLook.drift * 0.4,
+		x = x,
 		y = y,
-		z = d.sin * spread + wind[2] * carry + b.phaseSin * age * blastLook.drift * 0.4,
+		z = z,
 		size = size,
 		-- Thinning as it climbs, so the column frays out overhead.
 		opacity = math.min(age / 0.2, 1) * 0.55 * thin * (1 - 0.55 * smoothstep(
@@ -622,22 +646,32 @@ end
 
 -- The ground's dust racing out low from under the blast (`skirt`): billows of different
 -- sizes and timing that roll out, spread and thin away.
-function BlastLook.skirt(b: Blast, j: number, t: number): Puff?
+local function skirtMotion(b: Blast, j: number, age: number)
 	local s = b.scale
 	local d = b.skirt[j]
 	local r1, r2, r3 = d.r[1], d.r[2], d.r[3]
+	local reach = (0.5 + (1.8 + 2.4 * r3) * settle(age, 3 + 3 * r2)) * s
+	local size = (0.45 + 0.35 * r1 + (0.8 + 0.6 * r2) * math.sqrt(age)) * s
+	local wind = BlastLook.WIND
+	return d.cos * reach + wind[1] * age * 0.5,
+		0.2 * s + size * 0.3,
+		d.sin * reach + wind[2] * age * 0.5,
+		size
+end
+
+function BlastLook.skirt(b: Blast, j: number, t: number): Puff?
 	local born, ends = BlastLook.span(b, "skirt", j)
 	local age = t - born
 	if age <= 0 or age >= ends then
 		return nil
 	end
-	local reach = (0.5 + (1.8 + 2.4 * r3) * settle(age, 3 + 3 * r2)) * s
-	local size = (0.45 + 0.35 * r1 + (0.8 + 0.6 * r2) * math.sqrt(age)) * s
-	local wind = BlastLook.WIND
+	local x, y, z, size = skirtMotion(b, j, age)
+	local s = b.scale
+	local r2, r3 = b.skirt[j].r[2], b.skirt[j].r[3]
 	return {
-		x = d.cos * reach + wind[1] * age * 0.5,
-		y = 0.2 * s + size * 0.3,
-		z = d.sin * reach + wind[2] * age * 0.5,
+		x = x,
+		y = y,
+		z = z,
 		size = size,
 		opacity = math.min(age / 0.05, 1)
 			* (0.36 + 0.24 * r3)
@@ -652,24 +686,34 @@ end
 
 -- A tank's ammunition cooking off (`turret_jet`): gouts of fire shooting up from the
 -- turret ring, each leaning its own way and burning out as it climbs.
-function BlastLook.jet(b: Blast, j: number, t: number): Puff?
+local function jetMotion(b: Blast, j: number, age: number)
 	local s = b.scale
 	local jf = j - 1
-	local born, ends = BlastLook.span(b, "jet", j)
-	local age = t - born
-	if age <= 0 or age >= ends then
-		return nil
-	end
-	local heat = fireHeat(age, 4.5 + jf * 0.8)
 	local r1 = hash(b.phase * 1.21 + jf * 0.917)
 	local r2 = hash(b.phase * 0.67 + jf * 1.733)
 	local lean = b.phase + jf * 2.399
 	local off = (0.15 + 0.55 * r1) * math.min(jf, 1)
 	local wind = BlastLook.WIND
+	return math.cos(lean) * off + wind[1] * age * 0.6,
+		(1.2 + (3.2 + 3 * r2) * settle(age, 3) * (1 - 0.22 * jf)) * s,
+		math.sin(lean) * off + wind[2] * age * 0.6,
+		r1,
+		r2
+end
+
+function BlastLook.jet(b: Blast, j: number, t: number): Puff?
+	local born, ends = BlastLook.span(b, "jet", j)
+	local age = t - born
+	if age <= 0 or age >= ends then
+		return nil
+	end
+	local x, y, z, r1, r2 = jetMotion(b, j, age)
+	local s, jf = b.scale, j - 1
+	local heat = fireHeat(age, 4.5 + jf * 0.8)
 	return {
-		x = math.cos(lean) * off + wind[1] * age * 0.6,
-		y = (1.2 + (3.2 + 3 * r2) * settle(age, 3) * (1 - 0.22 * jf)) * s,
-		z = math.sin(lean) * off + wind[2] * age * 0.6,
+		x = x,
+		y = y,
+		z = z,
 		size = (0.4 + 0.35 * r1 + (0.6 + 0.5 * r2) * math.sqrt(age)) * s,
 		opacity = math.min(age / 0.04, 1) * 0.95 * burning(heat),
 		heat = heat,
@@ -681,22 +725,30 @@ end
 
 -- A burnout's billows (`burnout_flare`): gouts of fire and black smoke rolling up off
 -- the hull, much smaller than a cook-off's fireball, each burning out on its own.
-function BlastLook.billow(b: Blast, j: number, t: number): Puff?
+local function billowMotion(b: Blast, j: number, age: number)
 	local s = b.hullScale
 	local jf = j - 1
+	local angle = b.phase + jf * 2.399
+	local reach = (0.3 + 0.5 * settle(age, 6)) * s
+	local wind = BlastLook.WIND
+	return math.cos(angle) * reach + wind[1] * age * 0.5,
+		(1.0 + 2.2 * settle(age, 2.5) + 0.3 * jf) * s,
+		math.sin(angle) * reach + wind[2] * age * 0.5
+end
+
+function BlastLook.billow(b: Blast, j: number, t: number): Puff?
 	local born, life = BlastLook.span(b, "billow", j)
 	local age = t - born
 	if age <= 0 or age >= life then
 		return nil
 	end
-	local angle = b.phase + jf * 2.399
+	local x, y, z = billowMotion(b, j, age)
+	local s, jf = b.hullScale, j - 1
 	local heat = fireHeat(age, 4.2 + jf * 0.6)
-	local reach = (0.3 + 0.5 * settle(age, 6)) * s
-	local wind = BlastLook.WIND
 	return {
-		x = math.cos(angle) * reach + wind[1] * age * 0.5,
-		y = (1.0 + 2.2 * settle(age, 2.5) + 0.3 * jf) * s,
-		z = math.sin(angle) * reach + wind[2] * age * 0.5,
+		x = x,
+		y = y,
+		z = z,
 		size = (0.75 + 0.9 * math.sqrt(age)) * s,
 		opacity = math.min(age / 0.03, 1)
 			* 0.9
@@ -710,22 +762,28 @@ end
 
 -- A burnout's thin exhaust-like smoke rising off the hull after its billows
 -- (`burnout`), its underside lit a moment by the fire inside.
+local function exhaustMotion(b: Blast, j: number, age: number)
+	local s = b.hullScale
+	local jf = j - 1
+	local wind = BlastLook.WIND
+	return wind[1] * age * 0.6, (1.1 + jf * 0.3 + age * 0.85) * s, wind[2] * age * 0.6
+end
+
 function BlastLook.exhaust(b: Blast, j: number, t: number): Puff?
 	if j > BlastLook.EXHAUST_PUFFS then
 		return nil
 	end
-	local s = b.hullScale
-	local jf = j - 1
 	local born, life = BlastLook.span(b, "exhaust", j)
 	local age = t - born
 	if age <= 0 or age >= life then
 		return nil
 	end
-	local wind = BlastLook.WIND
+	local x, y, z = exhaustMotion(b, j, age)
+	local s = b.hullScale
 	return {
-		x = wind[1] * age * 0.6,
-		y = (1.1 + jf * 0.3 + age * 0.85) * s,
-		z = wind[2] * age * 0.6,
+		x = x,
+		y = y,
+		z = z,
 		size = (0.4 + math.sqrt(age) * 0.5) * s,
 		opacity = math.min(age * 7, 1) * (1 - smoothstep(t, 1.5, 2.7)) * 0.6,
 		heat = 0,
@@ -734,6 +792,15 @@ function BlastLook.exhaust(b: Blast, j: number, t: number): Puff?
 		erosion = smoothstep(t, 1.0, 2.7) * 0.8,
 	}
 end
+
+BlastLook.motion = {
+	fireball = lobeMotion,
+	column = columnMotion,
+	skirt = skirtMotion,
+	jet = jetMotion,
+	billow = billowMotion,
+	exhaust = exhaustMotion,
+} :: { [string]: Motion }
 
 -- A flame tongue standing on the blast's foot `t` seconds in (`turret_jet`'s two for a
 -- cook-off, `burnout_flare`'s one), or nil once it is out: its base height, width and

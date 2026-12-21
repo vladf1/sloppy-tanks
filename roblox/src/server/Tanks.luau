@@ -7,6 +7,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local AceHunt = require(Shared.AceHunt)
 local CombatRecord = require(Shared.CombatRecord)
 local Arcade = require(Shared.Arcade)
 local CareerStore = require(script.Parent.CareerStore)
@@ -60,7 +61,7 @@ export type Tank = {
 	mineCooldown: number,
 	aim: number,
 	firing: boolean,
-	firePressed: boolean,
+	pressedAim: number?,
 	previousPosition: Vector3?,
 	inputSequence: number,
 	inputExpires: number,
@@ -95,6 +96,11 @@ Tanks.acceptingRespawns = true
 Tanks.onHit = nil :: ((Tank, Tank?, string?) -> ())?
 
 local nextId = 0
+-- Give each human spawn a fresh sequence range, including across rounds.
+-- One attribute per spawn keeps a model reference off every 20 Hz input.
+-- At 20 Hz this leaves over nine days of continuous input in a single life.
+local INPUT_RANGE = 2 ^ 24
+local nextInputBase = 0
 local reinforcementDelay = 0
 local byModelMap: { [Instance]: Tank } = {}
 local spawnQueryFolder: Instance? = nil
@@ -153,7 +159,7 @@ function Tanks.create(options: {
 		mineCooldown = 0,
 		aim = 0,
 		firing = false,
-		firePressed = false,
+		pressedAim = nil,
 		inputSequence = 0,
 		inputExpires = 0,
 		drive = 0,
@@ -432,14 +438,20 @@ function Tanks.publish(tank: Tank)
 	setAttr(model, "Health", math.max(0, math.ceil(tank.hp)))
 	setAttr(model, "MaxHealth", math.ceil(Tanks.maxHealth(tank)))
 	setAttr(model, "Shield", math.ceil(tank.shield))
+	setAttr(model, "Protected", tank.protection > 0)
+	local rank, rankIndex = Config.rankFor(tank.xp)
+	setAttr(model, "RankIndex", rankIndex)
+	-- Other tanks' bars only need to know whether the shield is active.
+	-- Bots never have a driver who needs a countdown or ammunition display.
+	if tank.isBot then
+		setAttr(model, "ShieldTime", if tank.shieldTime > 0 then 1 else 0)
+		return
+	end
 	setAttr(model, "ShieldTime", tenth(tank.shieldTime))
 	setAttr(model, "Rapid", tenth(tank.rapid))
 	setAttr(model, "Laser", tenth(tank.laser))
 	setAttr(model, "Boost", tenth(tank.speed))
-	setAttr(model, "Protected", tank.protection > 0)
-	local rank, rankIndex = Config.rankFor(tank.xp)
 	setAttr(model, "Rank", rank.name)
-	setAttr(model, "RankIndex", rankIndex)
 	setAttr(model, "Xp", tank.xp)
 	setAttr(model, "Selected", Tanks.equipped(tank))
 	setAttr(model, "MineCooldown", tenth(tank.mineCooldown))
@@ -467,6 +479,10 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	model:SetAttribute("OwnerUserId", if tank.player then tank.player.UserId else 0)
 	TankVisuals.dress(model)
 	if tank.player then
+		nextInputBase += INPUT_RANGE
+		tank.inputSequence = nextInputBase
+		tank.inputExpires = 0
+		model:SetAttribute("InputBase", nextInputBase)
 		TankFinish.apply(model, tank.player:GetAttribute("CareerFinish"))
 	end
 	model:SetAttribute("IsBot", tank.isBot)
@@ -495,7 +511,7 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	end
 	tank.heading = heading
 	tank.firing = false
-	tank.firePressed = false
+	tank.pressedAim = nil
 	tank.protection = Config.Match.spawnProtection
 	tank.respawnAt = nil
 	Tanks.publish(tank)
@@ -906,7 +922,7 @@ function Tanks.kill(
 	victim.record.revengeTarget = if killer and killer ~= victim then killer.id else nil
 	victim.longestLife = math.max(victim.longestLife, now() - victim.lifeStartedAt)
 	victim.hp = 0
-	victim.firePressed = false
+	victim.pressedAim = nil
 	victim.firing = false
 	victim.laser = 0
 	victim.ammo = {}
@@ -916,6 +932,8 @@ function Tanks.kill(
 	local position = Tanks.position(victim) or Vector3.zero
 	local multi, streak = 0, 0
 	local feats, firstKO = nil, false
+	local ace: AceHunt.Role? = nil
+	local marked = false
 	if killer and killer ~= victim and killer.team ~= victim.team then
 		killer.kills += 1
 		if killer.player then
@@ -941,6 +959,15 @@ function Tanks.kill(
 			if killer.player and killer.model then
 				killer.model:SetAttribute("Streak", streak)
 			end
+			if Tanks.acceptingRespawns and not Config.SoloActive then
+				marked = streak == AceHunt.MARKED
+				if killer.model then
+					setAttr(killer.model, "Hunted", AceHunt.marked(streak) or nil)
+				end
+				ace = AceHunt.role(streak, victim.lifeKills)
+				-- Every feat reaches the feed. Only the first pays at round end.
+				killer.record.ace = killer.record.ace or ace
+			end
 			killer.bestLifeKills = math.max(killer.bestLifeKills, killer.lifeKills)
 		end
 	end
@@ -949,6 +976,8 @@ function Tanks.kill(
 		victimId = victim.player and victim.player.UserId,
 		feats = feats,
 		firstKO = firstKO or nil,
+		ace = ace,
+		marked = marked or nil,
 		multi = multi,
 		streak = streak,
 		killer = killer and killer.name,
@@ -984,10 +1013,12 @@ function Tanks.kill(
 		burnout = burnout,
 	})
 	if victim.player then
-		Hurt:FireClient(
-			victim.player,
-			{ died = true, killer = killer and killer.name, ownGoal = victim == killer }
-		)
+		Hurt:FireClient(victim.player, {
+			died = true,
+			model = model,
+			killer = killer and killer.name,
+			ownGoal = victim == killer,
+		})
 	end
 	-- Humans drive on the owning client. Capture the replicated pose before
 	-- the wreck can tumble. Bots already store the driver's heading.
@@ -996,6 +1027,7 @@ function Tanks.kill(
 	end
 	victim.model = nil
 	if model then
+		setAttr(model, "Hunted", nil)
 		model:SetAttribute("Health", 0)
 		wreck(model, burnout, victim)
 	end
@@ -1213,7 +1245,7 @@ function Tanks.setPaused(paused: boolean)
 			end
 			-- A button released in the menu must not fire on resuming.
 			tank.firing = false
-			tank.firePressed = false
+			tank.pressedAim = nil
 			tank.inputExpires = 0
 		end
 		return
@@ -1367,7 +1399,7 @@ function Tanks.step(dt: number)
 				-- A suspended phone may never deliver its last button-up.
 				if t >= tank.inputExpires then
 					tank.firing = false
-					tank.firePressed = false
+					tank.pressedAim = nil
 				end
 				checkOwnedHull(tank, t)
 			end

@@ -12,7 +12,9 @@ local scripts = player.PlayerScripts.SloppyTanks
 local HudVote = require(scripts.HudVote)
 local HudStart = require(scripts.HudStart)
 local Vote = require(game.ReplicatedStorage.Shared.RoundVote)
+local Config = require(game.ReplicatedStorage.Shared.Config)
 local Layout = require(game.ReplicatedStorage.Shared.Layout)
+local gold = require(scripts.HudKit).GOLD
 local inset = game.GuiService:GetGuiInset().Y
 local function check(canvas, button, size)
 	local top = canvas.AbsolutePosition - viewport.AbsolutePosition
@@ -43,17 +45,75 @@ local function check(canvas, button, size)
 	assert(top.X >= 0 and top.X + canvas.AbsoluteSize.X <= size.X, `horizontal clipping at {size}`)
 end
 
+local function checkBallot(full, selected, size)
+	check(full, full["LET’S GO!"], size)
+	local buttons = {}
+	for _, button in full:GetChildren() do
+		if button:IsA("TextLabel") and button.Visible then
+			assert(button.TextFits, `clipped ballot label {button.Text} at {size}`)
+		elseif button:IsA("TextButton") and button.Visible then
+			local pos, extent = button.AbsolutePosition, button.AbsoluteSize
+			assert(
+				extent.Y >= 43.5 and extent.X >= 43.5,
+				`small {button.Name} at {size} ({extent})`
+			)
+			local offset = pos - full.AbsolutePosition
+			assert(
+				offset.X >= -1
+					and offset.Y >= -1
+					and offset.X + extent.X <= full.AbsoluteSize.X + 1
+					and offset.Y + extent.Y <= full.AbsoluteSize.Y + 1,
+				`ballot {button.Name} outside canvas at {size}`
+			)
+			for _, other in buttons do
+				local delta = pos - other.AbsolutePosition
+				assert(
+					delta.Y >= other.AbsoluteSize.Y + 6
+						or delta.X >= other.AbsoluteSize.X + 6
+						or -delta.Y >= extent.Y + 6
+						or -delta.X >= extent.X + 6,
+					`ballot {button.Name} crowded by {other.Name} at {size}`
+				)
+			end
+			for _, label in button:GetChildren() do
+				if label:IsA("TextLabel") and label.Visible then
+					assert(label.TextFits, `clipped ballot button {label.Text} at {size}`)
+				end
+			end
+			table.insert(buttons, button)
+		end
+	end
+	for _, id in Config.VehicleOrder do
+		local button = full[id]
+		assert(button.Title.Text == Config.Vehicles[id].name, "wrong tank name")
+		assert((button.UIStroke.Color == gold) == (id == selected), "wrong tank highlighted")
+		assert(
+			button.AbsolutePosition.Y + button.AbsoluteSize.Y
+				< full["SOLO ASSAULT"].AbsolutePosition.Y
+		)
+	end
+end
+
 local function checkOpening(size, solo)
 	local ballot = Vote.new(1, Layout.order, nil, 0, "Neighborhood")
 	local draft = HudStart.draft(ballot.suggested, "Balanced", false)
 	draft.solo = solo
 	draft.soloTank = "Scout"
 	draft.options.camera = "Cockpit"
+	draft.options.mapId = "Harbor"
+	draft.options.difficulty = "Hard"
+	local handoffs = 0
+	local function openSolo(map)
+		handoffs += 1
+		assert(solo and map == "Harbor", "Team ballot replaced Solo map")
+		assert(draft.soloTank == "Scout" and draft.options.camera == "Cockpit")
+		assert(draft.options.difficulty == "Hard")
+	end
 	local screen = HudVote.build(
 		viewport,
 		ballot,
 		size.Y > size.X,
-		function() end,
+		openSolo,
 		"Balanced",
 		1,
 		false,
@@ -129,16 +189,27 @@ local function checkOpening(size, solo)
 	Vote.join(ballot, -2, 3)
 	screen.update(ballot)
 	screen.tick(4)
+	screen.update(ballot)
+	assert(handoffs == (if solo then 1 else 0), "lost or repeated Solo handoff")
 	task.wait()
 	local full = viewport.RoundVote
 	assert(not start.Parent and not full["LET’S GO!"].Visible, "still offering solo start")
 	assert(full:GetAttribute("Countdown") == "0:11", "shared timer missing")
-	check(full, full["LET’S GO!"], size)
-	for _, group in { ballot.maps, Vote.VIEWS } do
+	checkBallot(full, "Balanced", size)
+	for _, group in { ballot.maps, Vote.VIEWS, Config.VehicleOrder } do
 		for _, id in group do
 			assert(full[id].Interactable and full[id].Selectable, "open vote disabled " .. id)
 		end
 	end
+	-- A public vote selects only the option the player picked.
+	Vote.cast(ballot, player.UserId, { id = ballot.id, map = "Harbor" }, 5)
+	screen.update(ballot)
+	assert(full.Harbor.UIStroke.Color == gold and full.Classic.UIStroke.Color ~= gold)
+	Vote.cast(ballot, player.UserId, { id = ballot.id, view = "Cockpit" }, 6)
+	screen.update(ballot)
+	task.wait()
+	assert(full.Harbor.UIStroke.Color == gold and full.Cockpit.UIStroke.Color == gold)
+	checkBallot(full, "Balanced", size)
 	local storage = game.ReplicatedStorage
 	local ready = storage:GetAttribute("WorldReady")
 	storage:SetAttribute("WorldReady", false)
@@ -149,7 +220,7 @@ local function checkOpening(size, solo)
 		waiting == "PREPARING ARENA" and full:GetAttribute("Countdown") == "",
 		"expired vote looks stuck"
 	)
-	for _, group in { ballot.maps, Vote.VIEWS } do
+	for _, group in { ballot.maps, Vote.VIEWS, Config.VehicleOrder } do
 		for _, id in group do
 			assert(
 				not full[id].Interactable and not full[id].Selectable,
@@ -163,19 +234,56 @@ local function checkOpening(size, solo)
 		"missing launch status"
 	)
 	full:Destroy()
+	if solo then
+		HudVote.build(
+			viewport,
+			ballot,
+			size.Y > size.X,
+			openSolo,
+			"Balanced",
+			1,
+			true,
+			draft,
+			{ deploy = function() end, settings = function() end, onTeam = function() end }
+		)
+		assert(handoffs == 1, "rotation reopened Solo setup after returning to Team")
+		viewport.RoundVote:Destroy()
+	end
+	-- A rematch rebuild (including after rotation) starts with the player's
+	-- queued tank even if they have not voted for either shared choice.
+	if not solo then
+		local nextVote = Vote.new(2, Layout.order, "Village", 30)
+		Vote.join(nextVote, player.UserId, 30)
+		HudVote.build(
+			viewport,
+			nextVote,
+			size.Y > size.X,
+			function() end,
+			"Heavy",
+			1,
+			true,
+			draft,
+			{ deploy = function() end, settings = function() end, onTeam = function() end }
+		)
+		task.wait()
+		assert(viewport.RoundVote["LET’S GO!"].Visible, "missing lone rematch start")
+		checkBallot(viewport.RoundVote, "Heavy", size)
+		viewport.RoundVote:Destroy()
+	end
 	return bounds
 end
 
-local function checkSoloReturn(size)
+local function checkSoloReturn(size, teamLive)
 	local draft = HudStart.draft("Harbor", "Heavy", false)
 	draft.solo = true
 	draft.options.camera = "Cockpit"
 	draft.options.difficulty = "Hard"
-	local link = "Join public server  ›"
+	local link = if teamLive then "Back to Team  ›" else "Join public server  ›"
 	local start = HudStart.build(viewport, size.Y > size.X, Layout.order, draft, 1, {
 		deploy = function() end,
 		settings = function() end,
 		teamLink = link,
+		teamLive = teamLive,
 	}, function() end)
 	task.wait()
 	assert(start.Display.Turntable.WorldModel:FindFirstChild("Heavy1"), "lost Solo tank")
@@ -192,7 +300,14 @@ local function checkSoloReturn(size)
 			found = label.Visible and label.TextFits
 		end
 	end
-	assert(found, `missing return to public server at {size}`)
+	assert(found, `missing Team link at {size}`)
+	local warning = false
+	for _, label in start.PLAY:GetChildren() do
+		if label:IsA("TextLabel") and string.find(label.Text, "leaves the match") then
+			warning = label.Visible and label.TextFits
+		end
+	end
+	assert(warning == teamLive, `incorrect Solo launch warning at {size}`)
 	start:Destroy()
 end
 
@@ -221,7 +336,8 @@ local ok, problem = pcall(function()
 		for name, rect in teamBounds do
 			assert(soloBounds[name] == rect, `{name} moves or resizes between modes at {size}`)
 		end
-		checkSoloReturn(size)
+		checkSoloReturn(size, false)
+		checkSoloReturn(size, true)
 		check(viewport.Garage.PickTank, viewport.Garage.PickTank["SELECT TANK"], size)
 	end
 end)

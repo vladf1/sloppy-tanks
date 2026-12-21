@@ -34,11 +34,12 @@ local function create(
 end
 
 local LoadingClock = require(script.Parent:WaitForChild("LoadingClock"))
-local LoadingView = { arrival = nil :: string?, menuReady = false, launching = false }
+local LoadingView =
+	{ arrival = nil :: string?, menuReady = false, launching = false, preparing = false }
 
 -- The first join is self-contained. Once the HUD is available it can supply
 -- the match artwork without making startup or recovery depend on HUD assets.
-function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
+function LoadingView.show(name: string, illustrate: ((Frame) -> ())?, backToHangar: (() -> ())?)
 	local player = Players.LocalPlayer
 	local gui = create("ScreenGui", {
 		Name = name,
@@ -98,6 +99,46 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		}),
 		Parent = shade,
 	})
+	local back: TextButton? = nil
+	local returning = false
+	if backToHangar and not illustrate then
+		-- Sink taps anywhere over the hangar, including through the transparent
+		-- artwork. The callback only requests cancellation on the next tick.
+		create("TextButton", {
+			Name = "Blocker",
+			Text = "",
+			AutoButtonColor = false,
+			Selectable = false,
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Parent = sky,
+		})
+		local button = create("TextButton", {
+			Name = "BackToHangar",
+			Text = "BACK TO HANGAR",
+			TextSize = 19,
+			FontFace = DISPLAY,
+			TextColor3 = white,
+			BackgroundColor3 = hex(0x183a62),
+			AnchorPoint = Vector2.new(0.5, 0),
+			Size = UDim2.fromOffset(184, 50),
+			Parent = sky,
+		})
+		create("UICorner", { CornerRadius = UDim.new(0, 12), Parent = button })
+		create("UIStroke", {
+			ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+			Color = hex(0x568ecc),
+			Parent = button,
+		})
+		button.Activated:Connect(function()
+			if button.Visible and gui.Parent then
+				returning = true
+				button.Visible = false
+				backToHangar()
+			end
+		end)
+		back = button
+	end
 	local center = panel(sky, 0, 0, 600, 350)
 	center.Name = "Content"
 	center.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -182,6 +223,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	-- Keep the live stage behind recovery so a late reply can restore it
 	-- without counting the error message itself as a change of stage.
 	local errorTitle = label(card, "LOADING ERROR", 24, 20, 350, 25, 23, hex(0xff9875))
+	errorTitle.Name = "RecoveryTitle"
 	local reason = label(card, "", 24, 49, 375, 60, 20, white)
 	reason.Name = "Reason"
 	reason.FontFace = BOLD
@@ -216,14 +258,24 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		center.Size = UDim2.fromOffset(600, if tall then 510 else 350)
 		card.Position = UDim2.fromOffset(0, center.Size.Y.Offset - 132)
 		art.Position = UDim2.fromOffset(0, if tall then 181 else 0)
+		-- Reserve room below the scaled card for an unscaled phone touch target.
+		local footer = if back then 80 else 0
+		center.Position = UDim2.new(0.5, 0, 0.5, -footer / 2)
 		scale.Scale = math.clamp(
 			math.min(
 				(size.X - 32) / (if tall then 600 else 842),
-				(size.Y - 28) / center.Size.Y.Offset
+				(size.Y - 28 - footer) / center.Size.Y.Offset
 			),
 			0.1,
 			1.5
 		)
+		if back then
+			back.Position =
+				UDim2.new(0.5, 0, 0.5, (center.Size.Y.Offset * scale.Scale - footer) / 2 + 16)
+			local height = math.max(70, math.ceil(44 / scale.Scale))
+			retry.Size = UDim2.fromOffset(155, height)
+			retry.Position = UDim2.fromOffset(422, (132 - height) / 2)
+		end
 		for side, box in art:GetChildren() do
 			box.Position = UDim2.fromOffset(
 				300 + (if side == 1 then -1 else 1) * (if tall then 157 else 281),
@@ -250,14 +302,16 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		if not gui.Parent then
 			return
 		end
-		for _, image in { images.previews_tanks_blue_mirrored, images.previews_tanks_red } do
+		-- Reuse the hangar atlas. Reverse the blue crop to face the
+		-- opponent without downloading a second copy of all three tanks.
+		for side, image in { images.previews_tanks_blue, images.previews_tanks_red } do
 			create("ImageLabel", {
 				AnchorPoint = Vector2.new(0.5, 0.5),
 				BackgroundTransparency = 1,
 				Size = UDim2.fromOffset(320, 171),
 				Image = "rbxassetid://" .. image.id,
-				ImageRectOffset = Vector2.new(0, 300),
-				ImageRectSize = Vector2.new(560, 300),
+				ImageRectOffset = Vector2.new(if side == 1 then 560 else 0, 300),
+				ImageRectSize = Vector2.new(if side == 1 then -560 else 560, 300),
 				Parent = art,
 			})
 		end
@@ -266,10 +320,11 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 
 	local clock = LoadingClock.new(os.clock())
 	local failed = false
-	local function recovery(message: string?, allowRetry: boolean)
+	local function recovery(message: string?, allowRetry: boolean, title: string?)
 		local active = message ~= nil
 		if active then
 			gui.Enabled = true
+			errorTitle.Text = title or "LOADING ERROR"
 			reason.Text = message
 		end
 		reason.Visible = active
@@ -283,6 +338,9 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	end
 	local function fail(message: string)
 		failed = true
+		if back then
+			back.Visible = false
+		end
 		recovery(message, true)
 	end
 	local function resume()
@@ -297,6 +355,7 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		if retrying and gui.Parent then
 			retrying = false
 			retry.Text = "REJOIN"
+			errorTitle.Text = "REJOIN FAILED"
 			reason.Text = "Couldn’t reconnect. Leave and reopen the game in Roblox."
 		end
 	end
@@ -306,10 +365,15 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		end
 	end)
 	retry.Activated:Connect(function()
-		if retrying or not retry.Visible then
+		if retrying or returning or not retry.Visible then
 			return
 		end
 		retrying = true
+		if back then
+			-- A delayed platform teleport cannot be cancelled, even if field
+			-- progress arrives or our local retry timer expires.
+			back.Visible = false
+		end
 		retry.Text = "JOINING…"
 		attempt += 1
 		local current = attempt
@@ -324,13 +388,13 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 			retryFailed()
 		end
 	end)
-	local function say(text: string, info: string?)
+	local function say(text: string, info: string?, fieldWait: boolean?, fieldStallSeconds: number?)
 		if failed then
 			return
 		end
 		if text ~= status.Text or (info and info ~= detail.Text) then
 			resume()
-			clock.changed = os.clock()
+			clock.stage(os.clock(), fieldWait, fieldStallSeconds)
 			status.Text = text
 			detail.Text = info or "MATCH TRANSFER"
 		end
@@ -356,14 +420,16 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 		if gui.Enabled and sweep.Visible then
 			glow.Offset = Vector2.new(0.55 * math.sin(4 * (now - started)), 0)
 		end
-		if clock.stalled(now) then
-			-- A second teleport could race a pending transfer. Its own
-			-- rejection goes back to the hangar through Deployment.
-			if illustrate and clock.progress == 0 then
-				recovery("Transfer delayed. Wait or leave and reopen the game.", false)
-			else
-				recovery("Loading took too long.\nRejoin to try again.", true)
+		local delay = clock.recovery(now, illustrate ~= nil)
+		if delay == "transfer" then
+			recovery("Transfer delayed. Wait or leave and reopen the game.", false)
+		elseif delay == "field" then
+			recovery("Wait for this battle or\nrejoin a public server.", true, "STILL LOADING")
+		elseif delay == "timeout" then
+			if back then
+				back.Visible = false
 			end
+			recovery("Loading took too long.\nRejoin to try again.", true)
 		elseif clock.progress == 0 and elapsed ~= previous then
 			percent.Text = if elapsed == 0 then "" else `{elapsed}s`
 			previous = elapsed
@@ -375,6 +441,9 @@ function LoadingView.show(name: string, illustrate: ((Frame) -> ())?)
 	end)
 	return {
 		say = say,
+		abandoning = function()
+			return retrying or returning
+		end,
 		showMenu = function(visible: boolean)
 			if not reason.Visible and gui.Enabled == visible then
 				gui.Enabled = not visible

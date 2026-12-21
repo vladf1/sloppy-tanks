@@ -1,11 +1,12 @@
 --!strict
 -- Presentation only. Knockouts, multikill windows and per-life stats belong to
 -- the server's existing combat record.
+local AceHunt = require(script.Parent.AceHunt)
 local Awards = require(script.Parent.RoundAwards)
 local Arcade = {}
 local LONG_SHOT_METRES = 40
-local DOMINATING = 3
-local UNSTOPPABLE = 5
+local DOMINATING = AceHunt.MARKED
+local UNSTOPPABLE = AceHunt.ESCAPE
 
 function Arcade.feats(revenge: boolean, bounced: boolean, metres: number?): string
 	local tags = {}
@@ -60,11 +61,24 @@ Arcade.pickupHints = {
 	Rocket = "Blasts a whole area",
 } :: { [string]: string }
 
--- A first-time driver may shoot before moving. Never ask them to repeat it.
+-- Classic is north-up, with Blue on the west edge and Red on the east.
+-- Cockpit turns the drive axes with the view.
+function Arcade.driveHint(team: number?, cockpit: boolean, stick: boolean): string
+	if cockpit then
+		return if stick then "Push the left stick up" else "Hold W to move forward"
+	elseif team == 1 then
+		return if stick then "Push the left stick right" else "Press D to steer right"
+	elseif team == 2 then
+		return if stick then "Push the left stick left" else "Press A to steer left"
+	end
+	return if stick then "Push the left stick" else "Use WASD to drive"
+end
+
+-- A driver can fire before moving or score with touch auto-fire alone.
 function Arcade.lesson(drove: boolean, fired: boolean, needsKO: boolean, starter: boolean): string?
 	if starter and not drove then
 		return "Drive"
-	elseif starter and not fired then
+	elseif starter and needsKO and not fired then
 		return "Fire"
 	elseif needsKO then
 		return "Knockout"

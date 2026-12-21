@@ -21,12 +21,16 @@ local Controls = require(script.Parent.Controls)
 local Effects = require(script.Parent.Effects)
 local FirstPerson = require(script.Parent.FirstPerson)
 local Hud = require(script.Parent.Hud)
+local HouseSkinHandoff = require(script.Parent.HouseSkinHandoff)
+local HouseSkinMotion = require(script.Parent.HouseSkinMotion)
+local OpeningAssets = require(script.Parent.OpeningAssets)
 local HudNerds = require(script.Parent.HudNerds)
 local SceneryClones = require(script.Parent.SceneryClones)
 local WorldHud = require(script.Parent.WorldHud)
 
 local player = Players.LocalPlayer
 local Input = Net.remote("Input")
+local Trigger = Net.remote("Trigger")
 local Command = Net.remote("Command")
 
 local INPUT_INTERVAL = 1 / 20
@@ -42,10 +46,25 @@ local lastAim = 0
 local wasCovered = false
 local focused = true
 local inputSequence = 0
+local triggerSequence = 0
+local triggerDeadline = 0
 
-local function sendInput(firing: boolean, drive: number?)
+local function sendInput(firing: boolean, drive: number?, tapped: boolean?)
+	-- Reliable edges carry the same sequence as continuous aim updates.
+	-- A single short tap can be the only packet with its bearing.
 	inputSequence += 1
-	Input:FireServer(lastAim, firing, inputSequence, drive or 0)
+	if tapped or firing ~= lastFiring then
+		lastFiring = firing
+		triggerSequence = inputSequence
+		triggerDeadline = os.clock() + Config.Match.inputLeaseSeconds
+		Trigger:FireServer(lastAim, firing, inputSequence, drive or 0)
+	elseif os.clock() < triggerDeadline then
+		-- A movement datagram can beat the ordered press and release to
+		-- the server. Only depend on a trigger while that input is fresh.
+		Input:FireServer(lastAim, firing, inputSequence, drive or 0, triggerSequence)
+	else
+		Input:FireServer(lastAim, firing, inputSequence, drive or 0)
+	end
 end
 
 local function findOwnTank(): Model?
@@ -74,6 +93,7 @@ Controls.onCommand = function(command)
 	-- One-shot inputs bypass the heartbeat. They must respect the same menu
 	-- boundary, including keys pressed while the player is choosing a tank.
 	if focused and not Hud.menuOpen() and not GuiService.MenuIsOpen and ownAlive() then
+		command.model = own
 		Command:FireServer(command)
 	end
 end
@@ -97,6 +117,9 @@ do
 end
 
 SceneryClones.init()
+OpeningAssets.init()
+HouseSkinHandoff.init()
+HouseSkinMotion.init()
 Hud.init()
 HudNerds.init()
 Effects.init()
@@ -111,11 +134,19 @@ RunService.Heartbeat:Connect(function(dt: number)
 			lastFiring = false
 		end
 		local found = findOwnTank()
-		if found and found.PrimaryPart then
+		local base = found and found:GetAttribute("InputBase")
+		if found and found.PrimaryPart and base then
+			-- A network stall can skip the wreck frame entirely.
+			if own and own ~= found then
+				Controls.release()
+			end
+			inputSequence = math.max(inputSequence, base)
 			own = found
+			triggerDeadline = 0
 			heading = Driving.headingOf(found.PrimaryPart.CFrame)
 			lastAim = found:GetAttribute("Aim") or heading
 			Camera.follow(found)
+			OpeningAssets.spawned()
 		else
 			own = nil
 		end
@@ -159,10 +190,10 @@ RunService.Heartbeat:Connect(function(dt: number)
 		FirstPerson.aim = lastAim
 		inputClock += dt
 		local firing = controls.firing and live
-		if inputClock >= INPUT_INTERVAL or firing ~= lastFiring then
+		local tapped = live and controls.aimPressed
+		if inputClock >= INPUT_INTERVAL or firing ~= lastFiring or tapped then
 			inputClock = 0
-			lastFiring = firing
-			sendInput(firing, drive)
+			sendInput(firing, drive, tapped)
 		end
 	end
 	Hud.update(own, dt, if live then controls else nil)

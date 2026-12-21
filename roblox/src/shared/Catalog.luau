@@ -8,9 +8,8 @@
 local Catalog = {}
 
 export type MapCard = {
-	-- The card's line, and a shorter one for the extra levels' narrower cards.
+	-- The card's line.
 	description: string,
-	shortDescription: string?,
 	-- The colour the card is washed in.
 	tint: number,
 }
@@ -20,16 +19,6 @@ Catalog.MAP_CARDS = {
 	Harbor = { description = "Salt air. Hot steel.", tint = 0x2c6fa8 },
 	Quarry = { description = "Open pits. Dig a shortcut.", tint = 0xa8733a },
 	Neighborhood = { description = "Cul-de-sacs. Clay roofs.", tint = 0xc0794a },
-	StressTest = {
-		description = "30 tanks · 83 destructibles · cottages fall, barriers stand",
-		shortDescription = "30 tanks · 83 destructibles",
-		tint = 0x6a5ea8,
-	},
-	Superstress = {
-		description = "Compact yard · 30 tanks · cover rebuilds and debris lingers",
-		shortDescription = "Compact yard · cover rebuilds",
-		tint = 0x8a5a44,
-	},
 } :: { [string]: MapCard }
 
 export type BattleFormat = { id: string, name: string, detail: string }

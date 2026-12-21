@@ -1,0 +1,77 @@
+# Measuring house destruction during a cold join
+
+## Opening and damage readiness
+
+The server prepares breakable house meshes behind the intact buildings. Hidden
+meshes can still trigger client downloads. Mesh data in `ServerStorage` stays on
+the server. Count the visible field, the hidden damage inventory and the assets
+that the renderer fetches again when damage first reveals a mesh.
+
+The first reserved Neighborhood Solo launch checks both the visible field and
+the full registered damage inventory before handing over control. Once the field
+is ready, a stalled damage fetch can offer **Rejoin** while the readiness gate
+continues to wait.
+
+When damage exposes a Village footing rig, the client keeps the intact art
+visible until the new draw settles. The hit and debris motion proceed on the
+server. Packed house skins are available for experiments in disposable Studio
+places.
+
+## Isolate house preparation
+
+Use [an isolated macOS Studio cache](studio.md#measuring-a-cold-studio-join-on-macos)
+and run from the repository root.
+
+```sh
+bun roblox/tools/publish-place.ts --dry-run
+bun roblox/tools/house-cold-ab.ts <first-unused-slot> [place.rbxl] [pairs]
+```
+
+Both arms use the same local place and start through the normal Village
+hangar path. The control keeps the ordinary destruction paths. The diagnostic
+arm holds the intact art in place and disables house preparation and damage.
+The fixture keeps the other scenery, tanks and cover available. Each arm uses
+its own temporary copy of the place and an empty asset cache. The runner prints
+the directory containing the logs and captures and closes the slots it opened.
+Run the diagnostic only in local Studio.
+
+Confirm in the trace that the diagnostic removed the intended house assets.
+Read the first fully drawn, controllable frame alongside server readiness and
+asset status. The diagnostic measures the cost of preparation and leaves the
+damage and gameplay checks to a separate playable comparison.
+
+## Compare playable packages
+
+The paired launcher accepts the actual local place files. Set
+`BENCH_STOCK_HOUSES=1` for ordinary house preparation in both arms.
+
+```sh
+BENCH_STOCK_HOUSES=1 bun roblox/tools/house-packed-ab.ts Village <first-unused-slot> <control.rbxl> <candidate.rbxl> AB
+```
+
+For the reserved Neighborhood Solo arrival, use `BENCH_SOLO_ARRIVAL=1` and
+`Neighborhood` in place of the stock Village settings. This exercises the
+destination's readiness handshake with local test transfer metadata.
+`BENCH_OPENING_TRACE=1` logs the opening stages and asset status. The
+launcher's first-control time excludes matchmaking, teleport and delivery
+of the place file.
+
+- Alternate `AB` and `BA` with fresh slots and caches. Start with five cold
+  pairs per device. Match the map, graphics, camera, launch input and server
+  state. Keep Studio, Roblox Player, cold and disk-warm results separate.
+- Record menu readiness, Play, server readiness, first control and first
+  full draw. Keep every run, including timeouts and slow samples. Report
+  paired differences, medians and ranges alongside the raw observations.
+- Inspect immediate and distant strikes, repeated hits, full and simultaneous
+  collapses, late joins and round resets. Review [full-speed footage](practices.md#judge-motion-from-video)
+  for missing textures, disappearing buildings, seams and delayed rubble.
+- Verify sill collision, shell blocking, tank routes, roof support and debris
+  retirement. Track frame time, memory and replication during damage on both
+  desktop and a lower-end phone before releasing a variant.
+- Count distinct mesh references separately from placements, resolving mesh
+  aliases in the generated indexes. Label cache size and content-provider
+  queue counts as proxies. Use network traces for HTTP request or transfer
+  size claims.
+
+Save each tested package's revision and hash, settings, sample order, raw logs
+and captures under the ignored `artifacts/performance/` directory.

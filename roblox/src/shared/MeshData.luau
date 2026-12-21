@@ -13,7 +13,8 @@
 -- draws with (`NativeMaterials`), whose texture every client already has.
 --
 -- A group uploaded as a Roblox Model (`ModelAssets`, roblox/tools/upload-models.ts)
--- builds nothing: the server loads the model once and clones each chunk's MeshPart
+-- builds nothing: the server takes the model from ServerStorage.OpeningModels when
+-- packaged, otherwise loads it once from Roblox, then clones each chunk's MeshPart
 -- (`c<id>`) from it, sized and placed from the chunk's bounds in the index. Uploaded
 -- meshes reach players from Roblox's CDN and stay cached between visits, where built
 -- content downloads from the server on every join.
@@ -25,8 +26,8 @@ local ServerStorage = game:GetService("ServerStorage")
 
 local Config = require(script.Parent.Config)
 local ImageAssets = require(script.Parent.ImageAssets) :: { [string]: { id: number, hash: string } }
-local ModelAssets =
-	require(script.Parent.ModelAssets) :: { [string]: { id: number, hash: string? } }
+type Upload = { id: number, hash: string?, version: string?, sourceHash: string? }
+local ModelAssets = require(script.Parent.ModelAssets) :: { [string]: Upload }
 local NativeMaterials = require(script.Parent.NativeMaterials)
 
 local M = Config.M
@@ -60,6 +61,8 @@ export type Group = {
 			-- The chunk's bounds in metres (port frame), for the uploaded-model path.
 			-- The chunk's bounds: centre then size (metres).
 			box: { number }?,
+			-- Earlier body mesh with the same local geometry and finish.
+			template: number?,
 			-- Bytes that are no mesh (an image's pixels, a variant's placements).
 			data: boolean?,
 		}
@@ -84,16 +87,18 @@ export type Label = {
 }
 -- A scenery group's shared variants (`instancing.rs`: the forests' trees, the meadows'
 -- tufts and flowers), each exported once and cloned at every placement: its mesh
--- chunks, the data chunk of its placements (`MeshData.placements`) and their count.
+-- chunks, the data chunk of its placements and their count.
 export type Instances = { chunks: { number }, placements: number, count: number }
--- One clone of a variant: where it stands and how it turns (studs), its scale along its
--- own axes, and the colour each of the variant's chunks takes there, in chunk order.
-export type Placement = { cframe: CFrame, scale: Vector3, colors: { Color3 } }
+-- A single immutable variant, shared by all quality tiers. Only the
+-- placements that pass the density check need a transform or colours.
+export type Placements = { data: buffer, count: number, colorCount: number, stride: number }
 -- Meshes/Images: each image's name, size, channels and the hash of its pixels, and its
--- bytes (sRGB, rows from the top, RGB or RGBA) as a chunk unless it was uploaded.
+-- bytes (sRGB, rows from the top, RGB or RGBA) for local textures.
 type ImageEntry = {
 	name: string,
 	chunk: number?,
+	preferEmbedded: boolean?,
+	preferReservedNeighborhood: boolean?,
 	width: number,
 	height: number,
 	channels: number,
@@ -115,7 +120,10 @@ end
 local pageFolders: { [Group]: Instance } = {}
 -- The page a group read last, kept because a group's chunks are read in order and
 -- several share a page.
-local lastPage: { [Group]: { index: number, data: buffer } } = {}
+local lastPage: { [Group]: { index: number, data: buffer, packed: boolean? } } = {}
+-- False while the local workers share a page, true once the group is ready.
+local prepared: { [Group]: boolean } = {}
+local packedPageReleases: { [Group]: boolean } = {}
 
 local function pagesOf(group: Group): Instance
 	local found = pageFolders[group]
@@ -146,11 +154,32 @@ local function page(group: Group, index: number): buffer
 	end
 	local holder = pagesOf(group):FindFirstChild(string.format("P%03d", index))
 	local bytes = holder and holder:GetAttribute("Bytes")
-	if type(bytes) ~= "string" then
+	if type(bytes) == "string" then
+		local data = buffer.fromstring(bytes)
+		lastPage[group] = { index = index, data = data }
+		return data
+	end
+	-- Only published stress maps have packed pages. Houses request many
+	-- adjacent chunks outside prepare. Share the page through that burst
+	-- and release it when the scheduled work yields.
+	local packed = holder and holder:GetAttribute("Zstd")
+	if not holder or type(packed) ~= "string" then
 		error(`{group.script.Name} has no page {index}`)
 	end
-	local data = buffer.fromstring(bytes)
-	lastPage[group] = { index = index, data = data }
+	local data = game:GetService("EncodingService")
+		:DecompressBuffer(buffer.fromstring(packed), Enum.CompressionAlgorithm.Zstd)
+	assert(buffer.len(data) == holder:GetAttribute("Size"), "Corrupt packed mesh page")
+	lastPage[group] = { index = index, data = data, packed = true }
+	if prepared[group] ~= false and not packedPageReleases[group] then
+		packedPageReleases[group] = true
+		task.defer(function()
+			packedPageReleases[group] = nil
+			local current = lastPage[group]
+			if prepared[group] ~= false and current and current.packed then
+				lastPage[group] = nil
+			end
+		end)
+	end
 	return data
 end
 
@@ -302,12 +331,17 @@ end
 
 type Built = { part: MeshPart?, center: Vector3, waiting: { thread }? }
 local built: { [Group]: { [number]: Built } } = {}
-local prepared: { [Group]: boolean } = {}
 -- What has been built, for the failure warning.
 local totals = { meshes = 0, vertices = 0, triangles = 0 }
 
 -- The images' group, once its module exists (the exporter always writes it).
 local imageGroup: Group? = nil
+local reservedNeighborhoodAtlases = false
+
+function MeshData.useReservedNeighborhoodAtlases()
+	reservedNeighborhoodAtlases = true
+end
+
 local images: { [number]: { content: Content?, waiting: { thread }? } } = {}
 
 -- The server-only folder of generated mesh index modules (ServerStorage.MeshIndexes,
@@ -328,15 +362,16 @@ local function imagesGroup(): Group
 	return imageGroup :: Group
 end
 
--- Image `id` as content: its uploaded Image asset (`ImageAssets`,
--- roblox/tools/upload-images.ts) when one was uploaded from the same pixels, which
--- players fetch from Roblox's CDN and keep cached; otherwise built once from the place's
--- bytes on first use (yields) as data-model content. Nil if it has neither.
-local function image(id: number): Content?
+-- Images normally use their matching CDN upload. The opening armor atlas is
+-- built once from the place's pixels, with its matching upload available as
+-- fallback. A local build may yield.
+function MeshData.image(id: number): Content?
 	local group = imagesGroup()
 	local entry: ImageEntry = group.models[id]
 	local uploaded = ImageAssets[entry.name]
-	if uploaded and uploaded.hash == entry.hash then
+	local preferEmbedded = entry.preferEmbedded
+		or (entry.preferReservedNeighborhood and reservedNeighborhoodAtlases)
+	if uploaded and uploaded.hash == entry.hash and not (preferEmbedded and entry.chunk) then
 		return Content.fromUri(`rbxassetid://{uploaded.id}`)
 	end
 	local found = images[id]
@@ -351,6 +386,7 @@ local function image(id: number): Content?
 	images[id] = found
 	local started = os.clock()
 	local converted = started
+	local workingImage: EditableImage? = nil
 	local made, content = pcall(function()
 		if not entry.chunk then
 			error(`{entry.name} is neither in the place nor uploaded from these pixels`)
@@ -370,15 +406,18 @@ local function image(id: number): Content?
 		converted = os.clock()
 		local size = Vector2.new(entry.width, entry.height)
 		local editableImage = AssetService:CreateEditableImage({ Size = size })
+		workingImage = editableImage
 		editableImage:WritePixelsBuffer(Vector2.zero, size, rgba)
 		local result, imageContent =
 			AssetService:CreateDataModelContentAsync(Content.fromObject(editableImage))
-		editableImage:Destroy()
 		if result ~= Enum.CreateContentResult.Success then
 			error(tostring(result))
 		end
 		return imageContent
 	end)
+	if workingImage then
+		workingImage:Destroy()
+	end
 	if made then
 		print(
 			string.format(
@@ -394,7 +433,13 @@ local function image(id: number): Content?
 		warn(string.format("MeshData: image %s failed: %s", entry.name, tostring(content)))
 	end
 	local waiting = found.waiting :: { thread }
-	found.content, found.waiting = if made then content else nil, nil
+	found.content = if made
+		then content
+		elseif uploaded and uploaded.hash == entry.hash then Content.fromUri(
+			`rbxassetid://{uploaded.id}`
+		)
+		else nil
+	found.waiting = nil
 	for _, thread in waiting do
 		task.spawn(thread)
 	end
@@ -416,14 +461,14 @@ function MeshData.namedImage(name: string): Content?
 	end
 	for id, entry: ImageEntry in imagesGroup().models do
 		if entry.name == name then
-			return image(id)
+			return MeshData.image(id)
 		end
 	end
 	return nil
 end
 
 -- The least transparency that makes Roblox draw a part as transparent.
-local CUTOUT_TRANSPARENCY = 0.02
+local CUTOUT_TRANSPARENCY = Config.MeshCutoutTransparency
 
 -- Whether cut-out cards (the trees' leaves and needles) cast shadows. Roblox's shadow map
 -- ignores a texture's alpha, so every card shadows as a solid quad: a broadleaf crown
@@ -463,8 +508,29 @@ local dress: (group: Group, id: number, part: MeshPart, seeThrough: boolean) -> 
 local uploadedParts: (group: Group) -> { [string]: MeshPart }?
 local fromUpload: (group: Group, id: number, parts: { [string]: MeshPart }) -> (MeshPart?, Vector3)
 
+local SCOUT_HULL_CHUNK = 2
+local function openingScoutHull(group: Group, id: number): string?
+	if group.script.Name ~= "Tanks" or id ~= SCOUT_HULL_CHUNK then
+		return nil
+	end
+	local hull = ServerStorage:FindFirstChild("OpeningScoutHull")
+	local entry = group.chunks[id]
+	if
+		not hull
+		or not entry
+		or not entry.box
+		or hull:GetAttribute("Hash") ~= group.hash
+		or hull:GetAttribute("Chunk") ~= id
+	then
+		return nil
+	end
+	local bytes = hull:GetAttribute("Bytes")
+	return if typeof(bytes) == "string" and #bytes == entry[2] then bytes else nil
+end
+
 local function build(group: Group, id: number): (MeshPart?, Vector3)
-	local parts = uploadedParts(group)
+	local scoutHull = openingScoutHull(group, id)
+	local parts = if scoutHull then nil else uploadedParts(group)
 	if parts then
 		local part, center = fromUpload(group, id, parts)
 		if part then
@@ -474,7 +540,9 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	if unreadable[group] then
 		return nil, Vector3.zero
 	end
-	local read, data = pcall(MeshData.chunkBytes, group, id)
+	local read, data = pcall(function()
+		return if scoutHull then buffer.fromstring(scoutHull) else MeshData.chunkBytes(group, id)
+	end)
 	if not read then
 		unreadable[group] = true
 		warn(`MeshData: {data}`)
@@ -511,6 +579,15 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 		return meshPart, center
 	end)
 	if not made then
+		if scoutHull then
+			local upload = uploadedParts(group)
+			if upload then
+				local fallback, center = fromUpload(group, id, upload)
+				if fallback then
+					return fallback, center
+				end
+			end
+		end
 		warn(
 			string.format(
 				"MeshData: chunk %d of %s failed after %d meshes, %d vertices, %d triangles: %s",
@@ -528,6 +605,12 @@ local function build(group: Group, id: number): (MeshPart?, Vector3)
 	totals.vertices += buffer.readu32(data, 0)
 	totals.triangles += buffer.readu32(data, 16)
 	local _, seeThrough = MeshData.colorCount(data)
+	if scoutHull then
+		-- Match the bounds used when this art comes from the uploaded model.
+		local box = assert(group.chunks[id].box, "Missing Scout hull bounds")
+		partCenter = Vector3.new(box[1], box[2], box[3]) * M
+		part.Size = Vector3.new(box[4], box[5], box[6]) * M
+	end
 	dress(group, id, part, seeThrough)
 	return part, partCenter
 end
@@ -538,7 +621,7 @@ end
 function dress(group: Group, id: number, part: MeshPart, seeThrough: boolean)
 	local imageId = group.chunks[id].image
 	if imageId then
-		local content = image(imageId)
+		local content = MeshData.image(imageId)
 		if content then
 			part.TextureContent = content
 			if cutsOut(imageId) then
@@ -575,6 +658,62 @@ end
 type Loaded = { parts: { [string]: MeshPart } | false, waiting: { thread }? }
 local loadedModels: { [Group]: Loaded } = {}
 
+-- The place builder checks the source GLB against the upload manifest.
+-- Recheck the available identity and the flat c<id> set before consuming
+-- any template. A stale or incomplete folder must take the normal CDN path.
+local function openingParts(group: Group, upload: Upload): { [string]: MeshPart }?
+	local store = ServerStorage:FindFirstChild("OpeningModels")
+	local folder = store and store:IsA("Folder") and store:FindFirstChild(group.script.Name)
+	if not folder or not folder:IsA("Folder") then
+		return nil
+	end
+	local version = folder:GetAttribute("Version")
+	local source = folder:GetAttribute("SourceHash")
+	if
+		folder:GetAttribute("Hash") ~= group.hash
+		or folder:GetAttribute("AssetId") ~= upload.id
+		or type(version) ~= "string"
+		or not string.match(version, "^[1-9]%d*$")
+		or (upload.version and version ~= upload.version)
+		or type(source) ~= "string"
+		or #source ~= 64
+		or not string.match(source, "^[0-9a-f]+$")
+		or (upload.sourceHash and source ~= upload.sourceHash)
+	then
+		return nil
+	end
+	local parts: { [string]: MeshPart } = {}
+	local children = folder:GetDescendants()
+	for _, part in children do
+		if not part:IsA("MeshPart") or part.Parent ~= folder or not part.Archivable then
+			return nil
+		end
+		local uri = part.MeshContent.Uri
+		if not uri or not string.match(uri, "^rbxassetid://[1-9]%d*$") then
+			return nil
+		end
+		parts[part.Name] = part
+	end
+	local expected = 0
+	for id, entry in group.chunks do
+		if not entry.data then
+			if not parts["c" .. id] then
+				return nil
+			end
+			expected += 1
+		end
+	end
+	if #children ~= expected then
+		return nil
+	end
+	-- As with LoadAsset, the build cache takes ownership of the originals.
+	for _, part in parts do
+		part.Parent = nil
+	end
+	folder:Destroy()
+	return parts
+end
+
 -- The parts of `group`'s uploaded model, loading it on first use (yields), or nil when
 -- the group has no upload or it could not be loaded.
 function uploadedParts(group: Group): { [string]: MeshPart }?
@@ -595,6 +734,12 @@ function uploadedParts(group: Group): { [string]: MeshPart }?
 		coroutine.yield()
 		found = loadedModels[group]
 	elseif not found then
+		local packaged = openingParts(group, upload)
+		if packaged then
+			loadedModels[group] = { parts = packaged }
+			print(`MeshData: {group.script.Name} loaded from OpeningModels`)
+			return packaged
+		end
 		found = { parts = false, waiting = {} }
 		loadedModels[group] = found
 		local started = os.clock()
@@ -645,6 +790,13 @@ function fromUpload(group: Group, id: number, parts: { [string]: MeshPart }): (M
 	-- The importer keeps the file's units, metres, as studs.
 	local box = entry.box
 	local center = if box then Vector3.new(box[1], box[2], box[3]) * M else template.Position * M
+	-- Only the template is shared. HouseCollapse clones an independent part
+	-- and places it at this chunk's center. If a hit requests this chunk
+	-- before the earlier one is ready, keep its own upload without waiting.
+	local source = entry.template and built[group][entry.template]
+	if source and source.part and box then
+		return source.part, center
+	end
 	template.Size = if box then Vector3.new(box[4], box[5], box[6]) * M else template.Size * M
 	template.CFrame = CFrame.new(center)
 	dress(group, id, template, entry.seeThrough == true)
@@ -689,7 +841,10 @@ end
 -- a time left the server idle: Pine Village's 60 first scenery chunks took 2.05 s in
 -- turn and 0.08 s together. The cap bounds the editable meshes alive at once.
 local BUILDS_IN_FLIGHT = 48
-local UPLOAD_DRESS_BATCH = 64
+-- During a cold boot the next server heartbeat can be hundreds of ms
+-- away. Dressing dozens of cached parts often takes less than 0.2 ms.
+local DRESS_CHECK_INTERVAL = 32
+local DRESS_BUDGET_SECONDS = 0.002
 
 -- Chunks queued to build by `prepare` and how many of them are built, over every group,
 -- for the loading view's progress.
@@ -712,14 +867,34 @@ function MeshData.prepare(group: Group)
 		end
 	end
 	buildCounts.queued += #ids
+	local localScoutHull = openingScoutHull(group, SCOUT_HULL_CHUNK) ~= nil
+	if localScoutHull then
+		-- Cook the small visual while the rest of the tank model downloads.
+		task.spawn(ensureBuilt, group, SCOUT_HULL_CHUNK)
+	end
 	-- Uploaded groups load once from Roblox's CDN and then dress synchronously without
 	-- per-chunk async calls, so avoid spawning 48 contending workers for them.
-	if uploadedParts(group) then
+	local uploaded = uploadedParts(group)
+	if uploaded then
+		local started = os.clock()
 		for index, id in ids do
 			ensureBuilt(group, id)
 			buildCounts.built += 1
-			if index % UPLOAD_DRESS_BATCH == 0 then
+			if
+				index % DRESS_CHECK_INTERVAL == 0
+				and index < #ids
+				and os.clock() - started >= DRESS_BUDGET_SECONDS
+			then
 				task.wait()
+				started = os.clock()
+			end
+		end
+		if localScoutHull then
+			local key = "c" .. SCOUT_HULL_CHUNK
+			local unused = uploaded[key]
+			if unused then
+				unused:Destroy()
+				uploaded[key] = nil
 			end
 		end
 		prepared[group] = true
@@ -743,11 +918,16 @@ function MeshData.prepare(group: Group)
 	end
 	local workers = math.min(BUILDS_IN_FLIGHT, #ids)
 	if workers > 0 then
+		prepared[group] = false
 		running = workers
 		for _ = 1, workers do
 			task.spawn(worker)
 		end
 		coroutine.yield()
+		local last = lastPage[group]
+		if last and last.packed then
+			lastPage[group] = nil
+		end
 	end
 	prepared[group] = true
 end
@@ -756,43 +936,60 @@ end
 -- `placement_bytes`): a count and colours per clone, then per clone its position
 -- (metres), rotation quaternion (x, y, z, w) and scale as f32s and an sRGB byte triple
 -- per colour.
-function MeshData.decodePlacements(data: buffer): { Placement }
-	local count = buffer.readu32(data, 0)
+local PLACEMENT_HEADER = 8
+local PLACEMENT_TRANSFORM = 40
+local COLOR_BYTES = 3
+
+function MeshData.decodePlacements(data: buffer): Placements
 	local colorCount = buffer.readu32(data, 4)
-	local out = table.create(count)
-	local at = 8
-	for i = 1, count do
-		local cframe = CFrame.new(
-			buffer.readf32(data, at) * M,
-			buffer.readf32(data, at + 4) * M,
-			buffer.readf32(data, at + 8) * M,
-			buffer.readf32(data, at + 12),
-			buffer.readf32(data, at + 16),
-			buffer.readf32(data, at + 20),
-			buffer.readf32(data, at + 24)
-		)
-		local scale = Vector3.new(
+	return {
+		data = data,
+		count = buffer.readu32(data, 0),
+		colorCount = colorCount,
+		stride = PLACEMENT_TRANSFORM + COLOR_BYTES * colorCount,
+	}
+end
+
+local function placementOffset(placements: Placements, index: number): number
+	return PLACEMENT_HEADER + (index - 1) * placements.stride
+end
+
+-- Distance thinning uses the exported metres, before conversion to studs.
+function MeshData.placementXZ(placements: Placements, index: number): (number, number)
+	local at = placementOffset(placements, index)
+	return buffer.readf32(placements.data, at), buffer.readf32(placements.data, at + 8)
+end
+
+function MeshData.placementFrame(placements: Placements, index: number): (CFrame, Vector3)
+	local data = placements.data
+	local at = placementOffset(placements, index)
+	return CFrame.new(
+		buffer.readf32(data, at) * M,
+		buffer.readf32(data, at + 4) * M,
+		buffer.readf32(data, at + 8) * M,
+		buffer.readf32(data, at + 12),
+		buffer.readf32(data, at + 16),
+		buffer.readf32(data, at + 20),
+		buffer.readf32(data, at + 24)
+	),
+		Vector3.new(
 			buffer.readf32(data, at + 28),
 			buffer.readf32(data, at + 32),
 			buffer.readf32(data, at + 36)
 		)
-		at += 40
-		local colors = table.create(colorCount)
-		for k = 1, colorCount do
-			colors[k] = Color3.fromRGB(
-				buffer.readu8(data, at),
-				buffer.readu8(data, at + 1),
-				buffer.readu8(data, at + 2)
-			)
-			at += 3
-		end
-		out[i] = { cframe = cframe, scale = scale, colors = colors }
-	end
-	return out
 end
 
-function MeshData.placements(group: Group, id: number): { Placement }
-	return MeshData.decodePlacements(MeshData.chunkBytes(group, id))
+function MeshData.placementColor(placements: Placements, index: number, chunk: number): Color3?
+	if chunk > placements.colorCount then
+		return nil
+	end
+	local at = placementOffset(placements, index) + PLACEMENT_TRANSFORM + (chunk - 1) * COLOR_BYTES
+	local data = placements.data
+	return Color3.fromRGB(
+		buffer.readu8(data, at),
+		buffer.readu8(data, at + 1),
+		buffer.readu8(data, at + 2)
+	)
 end
 
 function MeshData.ready(group: Group): boolean

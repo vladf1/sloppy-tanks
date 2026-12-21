@@ -1,7 +1,7 @@
 --!strict
 -- Every level: its authored cover and pickups (LevelData), its name and rules
--- (map_options.rs, extra_levels.rs, stress_test_level.rs, superstress_level.rs) and the
--- team spawn lanes (GameData), all generated from crates/core. Positions and sizes are
+-- (map_options.rs and level_rules.rs), and the team spawn lanes (GameData),
+-- all generated from crates/core. Positions and sizes are
 -- metres here, as in the Rust layouts; the arena builder converts them with Config.M.
 
 local GameData = require(script.Parent.GameData)
@@ -48,10 +48,9 @@ export type PickupPlacement = { kind: string, x: number, z: number }
 
 export type LevelRules = {
 	teamSize: number, -- tanks a side, players first and bots filling the rest
-	humanHealthMultiplier: number, -- players' hulls (the stress levels' near-invulnerability)
+	humanHealthMultiplier: number, -- multiplier for players' hulls
 	powerUpMultiplier: number, -- timed power-ups last this much longer
 	ammoCrateMultiplier: number, -- ammunition crates hold this much more
-	rebuildSeconds: number?, -- destroyed cover rises again after this long (Scrap Yard)
 	-- The most fallen pieces at once (simulation_rules.rs MAX_FRAGMENTS, or the level's
 	-- own); a house falling with too little room lands in coarser pieces.
 	debrisBudget: number?,
@@ -60,7 +59,6 @@ export type LevelRules = {
 export type MapInfo = {
 	id: string,
 	name: string,
-	extra: boolean, -- an extra level: off the normal rotation
 	scale: number, -- the yard's size against the standard arena
 	half: number, -- the playable square's half size, metres
 	cover: { Cover },
@@ -70,9 +68,7 @@ export type MapInfo = {
 
 local STANDARD_ARENA = GameData.arenaHalf -- model_data.rs `ARENA`, metres
 
--- The rules a room plays the level with (the standard rules merged with the level's
--- own). The stress levels' near-invulnerable players and boosted pickups find
--- regressions: weaken them in the Rust game, if ever, not here.
+-- The original's standard multiplayer rules.
 local function rules(id: string): LevelRules
 	local data = GameData.maps[id]
 	return {
@@ -80,7 +76,6 @@ local function rules(id: string): LevelRules
 		humanHealthMultiplier = data.humanHealthMultiplier,
 		powerUpMultiplier = data.powerUpMultiplier,
 		ammoCrateMultiplier = data.ammoCrateMultiplier,
-		rebuildSeconds = data.rebuildSeconds,
 		debrisBudget = data.debrisBudget,
 	}
 end
@@ -150,7 +145,6 @@ local function level(id: string): MapInfo
 	return {
 		id = id,
 		name = option.name,
-		extra = option.extra,
 		scale = data.scale,
 		half = STANDARD_ARENA * data.scale,
 		cover = cover,
@@ -159,20 +153,11 @@ local function level(id: string): MapInfo
 	}
 end
 
-local Layout = {}
+local Layout = { order = GameData.mapOrder }
 
 Layout.maps = {} :: { [string]: MapInfo }
 for _, id in GameData.mapOrder do
 	Layout.maps[id] = level(id)
-end
-
--- The standard rotation, one map a round, in ballot order. Extra levels join it
--- when the server's `ExtraLevels` attribute is set (see Match), as the original offers
--- them with ?debug.
-Layout.order = {}
-Layout.extraOrder = {}
-for _, id in GameData.mapOrder do
-	table.insert(if GameData.maps[id].extra then Layout.extraOrder else Layout.order, id)
 end
 
 -- A corner is a separate cover supporting the open ends of two perpendicular

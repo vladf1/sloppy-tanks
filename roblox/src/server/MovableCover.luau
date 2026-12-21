@@ -214,12 +214,6 @@ Arena.beforeBreak = function(cover)
 	end
 end
 
-Arena.onRestore = function(cover)
-	if builtFrom == Arena.covers then
-		bodies[cover] = setup(cover)
-	end
-end
-
 -- Finds the moving pieces of a newly built arena.
 local function refresh()
 	if builtFrom == Arena.covers then
@@ -254,8 +248,7 @@ end
 -- Wakes `body` in the server's hands and shoves it by `impulse` (the original's mass
 -- times m/s) at `at` (studs).
 local function shove(body: Body, impulse: Vector3, at: Vector3)
-	-- A fatal hit can freeze Solo mid-blast. A rising Scrap Yard
-	-- obstacle belongs to the rebuild animation until it is solid.
+	-- A paused match or non-colliding body cannot move from a shove.
 	if paused or not body.root.CanCollide then
 		return
 	end

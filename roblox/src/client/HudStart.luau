@@ -2,16 +2,17 @@
 -- The first player can set up either mode while the arena builds. Keep
 -- drafts local until deployment so Solo choices never cast public votes.
 local Storage = game:GetService("ReplicatedStorage")
+local ContentProvider = game:GetService("ContentProvider")
 local player = game:GetService("Players").LocalPlayer
 local Shared = Storage:WaitForChild("Shared")
 local Layout = require(Shared.Layout)
 local Catalog = require(Shared.Catalog)
 local Config = require(Shared.Config)
 local Career = require(Shared.Career)
-local Report = require(Shared.BattleReport)
 local Plan = require(Shared.DeploymentPlan)
 local Vote = require(Shared.RoundVote)
 local Art = require(script.Parent.HudArt)
+local Sounds = require(script.Parent.Sounds)
 local Hangar = require(script.Parent.HangarArt)
 local Parts = require(script.Parent.HudSetupParts)
 local Garage = require(script.Parent.HudGarage)
@@ -37,6 +38,8 @@ export type Actions = {
 	deploy: (string, Options) -> (),
 	settings: () -> (),
 	teamLink: string?,
+	onSolo: ((Draft) -> ())?,
+	teamLive: boolean?,
 }
 
 function HudStart.draft(map: string, vehicle: string, phone: boolean): Draft
@@ -53,6 +56,24 @@ end
 -- A 320 x 568 portrait leaves 486 points below the top bar and margins.
 -- Keep every row at least 44 points high even at that scale.
 local PORTRAIT_BUTTON = 68
+local PREVIEW_DRAW_LIMIT = 2
+
+local function fetching(uri: string?): boolean
+	return uri ~= nil and ContentProvider:GetAssetFetchStatus(uri) == Enum.AssetFetchStatus.Loading
+end
+
+local function previewLoading(parts: { Instance }): boolean
+	for _, part in parts do
+		if
+			part:IsA("MeshPart")
+			and (fetching(part.MeshContent.Uri) or fetching(part.TextureContent.Uri))
+		then
+			return true
+		end
+	end
+	return false
+end
+
 function HudStart.layout(size: Vector2): string
 	if size.Y > size.X then
 		return "portrait"
@@ -104,7 +125,7 @@ local function navigation(
 	end
 	local prefs = Hangar.button(root, "SETTINGS", x + g + w + gap * 2, y, h, h, settings)
 	Art.icon(prefs, "sliders", V(h / 2, mid), if compact then 30 else 36, K.TEXT_LABEL)
-	return points
+	return points, Garage.markEntry(root, garage)
 end
 
 function HudStart.build(
@@ -128,9 +149,16 @@ function HudStart.build(
 	local function vehicle()
 		return if draft.solo then draft.soloTank else draft.teamTank
 	end
-	local points = navigation(root, side, tall or short, if short then stageWidth else w, function()
-		Garage.open(root, vehicle(), team)
-	end, actions.settings)
+	local points, updateBadge = navigation(
+		root,
+		side,
+		tall or short,
+		if short then stageWidth else w,
+		function()
+			Garage.open(root, vehicle(), team)
+		end,
+		actions.settings
+	)
 	local display = K.rect(
 		root,
 		0,
@@ -145,11 +173,47 @@ function HudStart.build(
 	local viewport = display:FindFirstChild("Turntable") :: ViewportFrame
 	local world = viewport:FindFirstChildOfClass("WorldModel") :: WorldModel
 	local fallback = Parts.tankPicture(display, 0, 0, display.Size.X.Offset, display.Size.Y.Offset)
+	-- A viewport can start its own draw requests after the model is complete.
+	-- Keep the existing roster picture until it can show the whole tank.
+	local current: Model? = nil
+	local waitingFor: string? = nil
+	local firstDraw = true
+	local function reveal()
+		firstDraw = false
+		viewport.ImageTransparency = 0
+		fallback.Visible = false
+	end
 	local function ready()
 		if not fallback.Parent then
 			return
 		end
-		fallback.Visible = not world:FindFirstChildOfClass("Model")
+		local copy = world:FindFirstChildOfClass("Model")
+		if not copy then
+			current = nil
+			fallback.Visible = true
+		elseif copy ~= current then
+			current = copy
+			local parts = copy:GetChildren()
+			-- A just-completed preload may still start a fetch on the next
+			-- frame. Keep an immediate, warm switch free of a picture flash.
+			if not firstDraw and waitingFor ~= vehicle() and not previewLoading(parts) then
+				reveal()
+				return
+			end
+			viewport.ImageTransparency = 1
+			fallback.Visible = true
+			task.spawn(function()
+				local deadline = os.clock() + PREVIEW_DRAW_LIMIT
+				task.wait()
+				repeat
+					task.wait()
+					if current ~= copy or copy.Parent ~= world or not fallback.Parent then
+						return
+					end
+				until not previewLoading(parts) or os.clock() >= deadline
+				reveal()
+			end)
+		end
 		if fallback.Visible then
 			Parts.fillPreview(fallback, vehicle(), team)
 		end
@@ -186,6 +250,7 @@ function HudStart.build(
 		if not root.Parent then
 			return
 		end
+		updateBadge()
 		local id = vehicle()
 		name.Text = Config.Vehicles[id].name
 		class.Text = string.upper(HudMenus.TANK_CARDS[id].class)
@@ -196,10 +261,10 @@ function HudStart.build(
 			id,
 			player:GetAttribute("CareerPaint") or "Stock",
 			player:GetAttribute("CareerFlag") or "Stock",
-			player:GetAttribute("CareerFinish") or "Stock",
-			false
+			player:GetAttribute("CareerFinish") or "Stock"
 		)
 		ready()
+		waitingFor = if current then nil else id
 	end
 	for _, dir in { -1, 1 } do
 		local arrow = Hangar.button(
@@ -213,6 +278,7 @@ function HudStart.build(
 				local order = Config.VehicleOrder
 				local index = table.find(order, vehicle()) or 2
 				local id = order[(index - 1 + dir) % #order + 1]
+				Sounds.play("tankSelect")
 				if draft.solo then
 					draft.soloTank = id
 				else
@@ -225,6 +291,12 @@ function HudStart.build(
 	end
 	for _, field in { "CareerPaint", "CareerFlag", "CareerFinish", "CareerPoints", "CareerStatus" } do
 		local changed = player:GetAttributeChangedSignal(field):Connect(style)
+		root.Destroying:Once(function()
+			changed:Disconnect()
+		end)
+	end
+	for _, goal in Career.mastery do
+		local changed = player:GetAttributeChangedSignal(goal.field):Connect(updateBadge)
 		root.Destroying:Once(function()
 			changed:Disconnect()
 		end)
@@ -253,24 +325,37 @@ function HudStart.build(
 	local teamCard = Hangar.mode(root, false, x, y, width, cardH, tall, function()
 		if actions.teamLink then
 			play()
-		else
+		elseif draft.solo then
+			Sounds.play("vote")
 			draft.solo = false
 			refresh()
 		end
 	end)
 	local soloCard = Hangar.mode(root, true, x, y + cardH + gap, width, cardH, tall, function()
+		if draft.solo then
+			return
+		end
+		Sounds.play("vote")
 		draft.solo = true
+		if actions.onSolo then
+			actions.onSolo(draft)
+		end
 		refresh()
 	end)
 	local half = (width - gap) / 2
 	local mapChoice = Hangar.choice(root, "MAP", x, choiceY, half, choiceH, function()
+		local selected = if draft.solo then draft.options.mapId else draft.map
 		Hangar.picker(
 			root,
 			"MAP",
 			if draft.solo then Layout.order else maps,
-			if draft.solo then draft.options.mapId else draft.map,
+			selected,
 			tall,
 			function(id)
+				if id == selected then
+					return
+				end
+				Sounds.play("vote")
 				if draft.solo then
 					draft.options.mapId = id
 				else
@@ -289,21 +374,19 @@ function HudStart.build(
 		half,
 		choiceH,
 		function()
-			Hangar.picker(
-				root,
-				"CAMERA",
-				Vote.VIEWS,
-				if draft.solo then draft.options.camera else draft.camera,
-				tall,
-				function(id)
-					if draft.solo then
-						draft.options.camera = id
-					else
-						draft.camera = id
-					end
-					refresh()
+			local selected = if draft.solo then draft.options.camera else draft.camera
+			Hangar.picker(root, "CAMERA", Vote.VIEWS, selected, tall, function(id)
+				if id == selected then
+					return
 				end
-			)
+				Sounds.play("vote")
+				if draft.solo then
+					draft.options.camera = id
+				else
+					draft.camera = id
+				end
+				refresh()
+			end)
 		end
 	)
 	local rules = Hangar.rules(root, x, rulesY, width, difficultyH, tall)
@@ -321,6 +404,10 @@ function HudStart.build(
 			optionWidth,
 			difficultyH,
 			function()
+				if draft.options.difficulty == option.id then
+					return
+				end
+				Sounds.play("vote")
 				draft.options.difficulty = option.id
 				refresh()
 			end
@@ -354,13 +441,20 @@ function HudStart.build(
 		options[option.id] = button
 	end
 	local function updateBests()
+		mapChoice(
+			if draft.solo then draft.options.mapId else draft.map,
+			if draft.solo then draft.options.difficulty else nil
+		)
 		local hasRecord = false
 		for id, button in options do
 			local field = Career.soloFields(draft.options.mapId, id)
 			local seconds = player:GetAttribute(field)
 			hasRecord = hasRecord or seconds ~= nil
-			button.BestTime.Text = if seconds then "BEST  " .. Report.duration(seconds) else "—"
-			button.BestTime.TextColor3 = if seconds then K.GOLD_HOT else K.TEXT_DIM
+			if seconds then
+				button.BestTime.Text, button.BestTime.TextColor3 = Hangar.soloBest(seconds)
+			else
+				button.BestTime.Text, button.BestTime.TextColor3 = "—", K.TEXT_DIM
+			end
 		end
 		for _, button in options do
 			button.BestTime.Visible = hasRecord
@@ -380,6 +474,7 @@ function HudStart.build(
 	end)
 	local launch = UI.action(root, "PLAY", x, h - launchH, width, launchH, true, function()
 		if draft.solo then
+			Sounds.play("deploy")
 			actions.deploy(draft.soloTank, table.clone(draft.options))
 		else
 			play()
@@ -388,7 +483,13 @@ function HudStart.build(
 	local label = launch:FindFirstChildOfClass("TextLabel") :: TextLabel
 	K.setTextSize(label, if tall then 30 else 36)
 	label.Position = UDim2.fromOffset(14, 0)
-	Art.icon(launch, "resume", V(width * 0.29, launchH / 2), 36, K.INK_1)
+	Art.icon(
+		launch,
+		"resume",
+		V(width * 0.29, launchH / 2 - (if actions.teamLive then 10 else 0)),
+		36,
+		K.INK_1
+	)
 	for _, edge in { 0, width - 50 } do
 		for i = 0, 2 do
 			K.line(
@@ -405,11 +506,13 @@ function HudStart.build(
 	local function updateStatus()
 		local building = not Storage:GetAttribute("WorldReady") and not draft.solo
 		label.Text = if draft.solo then "START SOLO" else "TO BATTLE!"
-		label.Size = UDim2.fromOffset(width, if building then launchH - 20 else launchH)
+		label.Size =
+			UDim2.fromOffset(width, if building or actions.teamLive then launchH - 20 else launchH)
 		local total = Storage:GetAttribute("BuildTotal")
 		local finished = Storage:GetAttribute("BuildFinished") or 0
-		status.Text = if Storage:GetAttribute("WorldReady") or draft.solo
-			then ""
+		status.Text = if actions.teamLive
+			then "Team play continues. Starting Solo leaves the match."
+			elseif Storage:GetAttribute("WorldReady") or draft.solo then ""
 			elseif total and finished < total then `Preparing arena · {finished} of {total}`
 			else "Preparing arena…"
 	end
@@ -424,7 +527,6 @@ function HudStart.build(
 		teamCard(isSolo, draft.map, actions.teamLink)
 		soloCard(isSolo, draft.map, nil)
 		rules.Visible = not isSolo
-		mapChoice(if isSolo then draft.options.mapId else draft.map)
 		viewChoice(if isSolo then draft.options.camera else draft.camera)
 		difficulty.Visible = isSolo
 		updateBests()

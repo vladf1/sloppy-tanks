@@ -32,6 +32,10 @@ Rules that cost hours to learn:
   `sync` sends what changed since that Studio's last sync; after Studio restarts or the
   place is reopened, use `sync --full` (a reopened place lacks modules the cache thinks
   it has). `playtest.ts` always syncs fully unless given `--no-sync`.
+- **Local Rojo slots** already contain their build's mesh groups. When Studio
+  rejects loopback HTTP, use `sync --full --scripts-only` on a fresh local
+  build of the same export, then `playtest.ts <MapId> --no-sync`. This leaves
+  mesh bytes alone. Rebuild the slot after another mesh export.
 - **Every wait has a deadline and fails fast.** Poll the console with a limit (about 90 s)
   and stop at once on a script error (`experienced an error`, `is not a valid member`,
   `Script '…', Line`) or `Place is not open`. A play test whose server never got ready
@@ -77,6 +81,12 @@ Rules that cost hours to learn:
   to check all three previews through a full rotation. Run
   `bun tools/studio.ts luau tests/transfer.studio.luau Client` to check both
   match transfer screens, progress and recovery without teleporting.
+- **Check phone controls and mastery** on the opening hangar. Run
+  `bun tools/studio.ts luau tests/touch_hud.studio.luau Client` and
+  `bun tools/studio.ts luau tests/mastery.studio.luau Client` from `roblox/`.
+  To play through a reward in Team Battle, use the server hook to hold the bots
+  with `calm`, invoke `knockout` five times, then `finish`. Check Sky Ace appears
+  in the rewards and can be equipped from the Paint tab in the Garage.
 - **Check career and battle menus** on that same opening screen. Use
   `bun tools/studio.ts luau tests/battle_menu.studio.luau Client` to check the
   Team menu, Next Tank and their phone layouts. Run `daily_goals.studio.luau`,
@@ -92,6 +102,61 @@ Rules that cost hours to learn:
   you mean to test may be rubble by the time you strike it. Check what `strike` returns
   (`House`, not `Tree`), restart the play test for a fresh map, and test the first
   houses soon after it starts.
+
+## Checking an immediate launch
+
+For paired house-preparation and damage checks, see [Measuring house destruction during a cold join](house-cold-start.md).
+
+Use `tests/join_timing.studio.luau` as a temporary LocalScript in
+ReplicatedFirst in an isolated Studio slot. Its Play request goes through
+the hangar's own launch path. Record menu, server readiness and the first
+dressed player hull separately. A direct ready vote through the remote
+bypasses the client wait. Remove the probe before other tests.
+
+`OpeningAssets` warms the visible models, their textures and bot liveries
+while the player browses. The opening map waits for its local trees and
+ground cover as well. A timed ballot takes over from a pending Play
+request. Ongoing multiplayer matches never wait for a joining client.
+Check the console for preload failures and timeouts alongside the timing
+line. A Studio restart still shares the machine's disk cache.
+
+### Measuring a cold Studio join on macOS
+
+Use a separate Studio process with a new temporary directory for each cold
+sample. Leave the ordinary Roblox cache alone. Pick an unused local slot
+with `studio-slots.ts status`, check the Studio limit, and open the actual
+dry-run place. For example, when slot 3 is free, run the following from
+the repository root.
+
+```sh
+export STUDIO_SLOT=3
+bun roblox/tools/publish-place.ts --dry-run
+mkdir -p roblox/build/studio-slots
+place="$PWD/roblox/build/studio-slots/SloppyTanks-slot$STUDIO_SLOT.rbxl"
+cache=$(mktemp -d /private/tmp/sloppy-cold.XXXXXX)
+cp roblox/build/SloppyTanks.rbxl "$place"
+open -g -n --env "TMPDIR=$cache/" -a /Applications/RobloxStudio.app --args -task EditFile -localPlaceFile "$place"
+```
+
+Once the new slot is listed, claim it and run `studio.ts sync --full --scripts-only`.
+Check `du -sk "$cache/Roblox/rbx-storage"` before and after the first play.
+There should initially be only Studio metadata. If this folder is missing
+or already full, discard the setup and record why. Run the immediate-launch
+probe above. Stop the play test and repeat in the same process for a return
+visit. A quick repeat can still be downloading assets from the first round.
+Keep every timing, timeout and failure. Release and stop just that test slot.
+
+`JoinTiming` starts in ReplicatedFirst. It excludes opening Roblox and
+connecting to the server. `menu` measures the active Play button and `hull`
+measures the dressed tank with the loading screen gone. `DrawPending`
+names any tank meshes or tank and Village ground textures still loading in
+the first 20 frames. One texture can explain several pending tank parts.
+`FirstDraw status` reports failures, timeouts and unconfirmed fetches separately.
+A warm mesh can have status `None`. Zero pending requests alone cannot
+confirm a successful download.
+Compare an immediate capture with a settled one to distinguish a missing
+model from texture sharpening. Studio runs the server and client together
+and cannot establish real phone or published-server timings.
 
 ## Measuring the cost of lobby art
 

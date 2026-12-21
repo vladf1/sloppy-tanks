@@ -8,6 +8,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
 local Contacts = require(Shared.Contacts)
+local GameData = require(Shared.GameData)
 local Net = require(Shared.Net)
 local TankModel = require(Shared.TankModel)
 local Tow = require(Shared.Tow)
@@ -225,7 +226,7 @@ function Weapons.firstHull(
 	return distance, first
 end
 
-function Weapons.fire(tank: Tanks.Tank): boolean
+function Weapons.fire(tank: Tanks.Tank, pressedAim: number?): boolean
 	local model = tank.model
 	if not tank.alive or not model or tank.cooldown > 0 then
 		return false
@@ -251,8 +252,9 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 	local hull = model.PrimaryPart :: BasePart
 	local vehicle = Config.Vehicles[tank.vehicle]
 	local origin = Vector3.new(hull.Position.X, vehicle.muzzleHeight, hull.Position.Z)
-	local muzzle = TankModel.muzzle(model, tank.aim)
-	local direction = Vector3.new(math.sin(tank.aim), 0, math.cos(tank.aim))
+	local aim = pressedAim or tank.aim
+	local muzzle = TankModel.muzzle(model, aim)
+	local direction = Vector3.new(math.sin(aim), 0, math.cos(aim))
 	-- weapons.rs traces to the combat muzzle. The visible muzzle can be
 	-- farther away, and another tank can be closer than either one.
 	refreshFilter()
@@ -270,7 +272,7 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 		then { -Combat.spreadAngle, 0, Combat.spreadAngle }
 		else { 0 }
 	for _, offset in offsets do
-		local angle = tank.aim + offset
+		local angle = aim + offset
 		local velocity = Vector3.new(math.sin(angle), 0, math.cos(angle)) * stats.speed
 		nextShotId += 1
 		local position = origin + direction * spawnDistance
@@ -305,6 +307,8 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 			weapon = weapon,
 			team = tank.team,
 			shooter = tank.id,
+			-- The replicated pickup timer can lag the shot by one update.
+			rapid = if tank.player and offset == 0 and tank.rapid > 0 then true else nil,
 			sidePellet = if offset ~= 0 then true else nil,
 			-- Where the server had the barrel's tip: each client measures from it to the
 			-- tip it draws, to launch the round from there.
@@ -326,6 +330,118 @@ function Weapons.fire(tank: Tanks.Tank): boolean
 	return true
 end
 
+-- presentation/models.rs mine_lift and effects/spawn_pad_decks.rs. Only the
+-- drawing rises over a pad. Test the mine's entire disc once at placement,
+-- in metres from the spawn point with +X toward the arena on either side.
+local MINE_RADIUS = Config.Mine.radius / M
+local function overPolygon(x: number, z: number, radius: number, sides: number): boolean
+	local r = math.sqrt(x * x + z * z)
+	local half = math.pi / sides
+	local angle = math.atan2(x, z) % (2 * half) - half
+	return r <= radius + MINE_RADIUS
+		and r * math.cos(angle) <= radius * math.cos(half) + MINE_RADIUS
+end
+
+local function overBox(x: number, z: number, w: number, d: number, yaw: number): boolean
+	local c, s = math.cos(yaw), math.sin(yaw)
+	local dx = math.max(0, math.abs(x * c - z * s) - w / 2)
+	local dz = math.max(0, math.abs(x * s + z * c) - d / 2)
+	return dx * dx + dz * dz <= MINE_RADIUS * MINE_RADIUS
+end
+
+-- One arm of the plinth's ground arrows, mirrored across Z.
+local ARROW = { { -0.28, 0.55 }, { -0.48, 0.37 }, { -0.1, 0 }, { 0.28, 0 } }
+local function overArrow(x: number, z: number): boolean
+	local a = ARROW[#ARROW]
+	local inside = true
+	for _, b in ARROW do
+		local dx, dz = x - a[1], math.abs(z) - a[2]
+		local ex, ez = b[1] - a[1], b[2] - a[2]
+		inside = inside and ex * dz >= ez * dx
+		local t = math.clamp((dx * ex + dz * ez) / (ex * ex + ez * ez), 0, 1)
+		if (dx - t * ex) ^ 2 + (dz - t * ez) ^ 2 <= MINE_RADIUS * MINE_RADIUS then
+			return true
+		end
+		a = b
+	end
+	return inside
+end
+
+-- Highest tier first. Harbor has a painted ring, Quarry has gravel, dashes
+-- and a wedge, and the other maps share the village plinth at their scale.
+local function deckHeight(id: string, x: number, z: number): number
+	local r = math.sqrt(x * x + z * z)
+	if id == "Harbor" then
+		if r >= 2.1 - MINE_RADIUS and r <= 2.3 + MINE_RADIUS then
+			return 0.11
+		end
+		return if overPolygon(x, z, 2.65, 12) then 0.1 else 0
+	elseif id == "Quarry" then
+		if
+			overBox(x - 0.322, z - 0.527, 2.2, 0.26, 0.5)
+			or overBox(x - 0.322, z + 0.527, 2.2, 0.26, -0.5)
+		then
+			return 0.145
+		end
+		if overPolygon(x, z, 2.15, 20) then
+			return 0.13
+		end
+		for i = 0, 11 do
+			local a = i * math.pi / 6
+			if overBox(x - math.cos(a) * 2.38, z - math.sin(a) * 2.38, 0.45, 0.45, 0) then
+				return 0.13
+			end
+		end
+		return if overPolygon(x, z, 2.6, 20) then 0.105 else 0
+	end
+	if overBox(x, z, 0.7, 0.7, math.pi / 4) then
+		return 0.2325
+	end
+	for i = -2, 2 do
+		if overBox(x - i * 0.26, math.abs(z) - 1.25, 0.18, 0.4, 0) then
+			return 0.228
+		end
+	end
+	if overPolygon(x, z, 1.98, 8) then
+		return 0.2055
+	end
+	if r >= 2.05 - MINE_RADIUS and r <= 2.3 + MINE_RADIUS then
+		return 0.198
+	end
+	if overPolygon(x, z, 2.37, 32) then
+		return 0.1875
+	end
+	for i = 0, 7 do
+		local a = i * math.pi / 4
+		if overPolygon(x - math.cos(a) * 2.58, z - math.sin(a) * 2.58, 0.075, 8) then
+			return 0.1875
+		end
+	end
+	if overPolygon(x, z, 2.52, 8) then
+		return 0.1575
+	end
+	if overPolygon(x, z, 2.75, 8) then
+		return 0.13
+	end
+	return if overArrow(x - 3.1, z) or overArrow(x - 3.8, z) then 0.09 else 0
+end
+
+local function mineLift(position: Vector3): number
+	local x, z = position.X / M, position.Z / M
+	local map = Arena.map
+	-- Even the smallest map's lanes are farther apart than two pads.
+	local reach = 3.8 + 0.28 + MINE_RADIUS
+	for team, lanes in GameData.spawns do
+		for _, lane in lanes do
+			local dx, dz = x - lane.x * map.scale, z - lane.z * map.scale
+			if math.abs(dx) <= reach and math.abs(dz) <= reach then
+				return deckHeight(map.id, if team == 1 then dx else -dx, dz)
+			end
+		end
+	end
+	return 0
+end
+
 function Weapons.placeMine(tank: Tanks.Tank): boolean
 	local position = tank.alive and Tanks.position(tank)
 	if not position or tank.mineCooldown > 0 then
@@ -334,29 +450,39 @@ function Weapons.placeMine(tank: Tanks.Tank): boolean
 	tank.mineCooldown = Config.Mine.cooldownSeconds
 	tank.lastCombat = os.clock()
 	local rank = Config.rankFor(tank.xp)
+	local lift = mineLift(position)
+	local flat = CFrame.Angles(0, 0, math.pi / 2) -- Roblox cylinders run along local X.
 	local part = Instance.new("Part")
 	part.Name = "Mine"
 	part.Shape = Enum.PartType.Cylinder
-	part.Size = Vector3.new(0.18 * M, 0.9 * M, 0.9 * M)
-	part.CFrame = CFrame.new(position.X, 0.09 * M, position.Z) * CFrame.Angles(0, 0, math.pi / 2)
-	part.Color = Color3.fromRGB(64, 70, 52)
+	part.Size = Vector3.new(0.17 * M, 2 * Config.Mine.radius, 2 * Config.Mine.radius)
+	part.CFrame = CFrame.new(position.X, (lift + 0.12) * M, position.Z) * flat
+	part.Color = Color3.fromRGB(56, 79, 71)
 	part.Material = Enum.Material.Metal
 	part.Anchored = true
 	part.CanCollide = false
 	part.CanQuery = false
 	part:SetAttribute("Team", tank.team)
-	part.Parent = Arena.folder
 	local light = Instance.new("Part")
 	light.Name = "Light"
-	light.Shape = Enum.PartType.Ball
-	light.Size = Vector3.new(0.15, 0.15, 0.15) * M
-	light.CFrame = CFrame.new(position.X, 0.2 * M, position.Z)
+	-- A blue disc or red diamond still reads when the hues look alike.
+	local cap = CFrame.new(position.X, (lift + 0.24) * M, position.Z)
+	if tank.team == 1 then
+		light.Shape = Enum.PartType.Cylinder
+		light.Size = Vector3.new(0.07, 0.34, 0.34) * M
+		light.CFrame = cap * flat
+	else
+		light.Shape = Enum.PartType.Block
+		light.Size = Vector3.new(0.34, 0.07, 0.34) * M
+		light.CFrame = cap * CFrame.Angles(0, math.pi / 4, 0)
+	end
 	light.Color = Config.Teams[tank.team].color
 	light.Material = Enum.Material.Neon
 	light.Anchored = true
 	light.CanCollide = false
 	light.CanQuery = false
 	light.Parent = part
+	part.Parent = Arena.folder
 	nextShotId += 1
 	table.insert(mines, {
 		id = nextShotId,
@@ -603,6 +729,7 @@ local function nextContact(remaining: number, clock: number)
 	local index, kind, other = 0, "", 0
 	local result: RaycastResult? = nil
 	local edge = Arena.half() + Config.Arena.wallThickness * math.max(1, Arena.map.scale)
+	local timber = TimberWall.lyingFilter()
 	for i, s in shots do
 		local p, v = s.position, s.velocity
 		local expiry = Combat.projectileLifetime - s.age
@@ -618,7 +745,7 @@ local function nextContact(remaining: number, clock: number)
 		local travel = v * time
 		if time > 0 then
 			local hit = workspace:Raycast(p, travel, coverOnlyParams)
-			local lying = TimberWall.lyingInPath(p, travel)
+			local lying = if timber then TimberWall.lyingInPath(p, travel, timber) else nil
 			if lying and (not hit or lying.Distance < hit.Distance) then
 				index, kind, result, time =
 					i, "lying", lying, math.min(time, lying.Distance / v.Magnitude)
@@ -884,10 +1011,10 @@ function Weapons.step(dt: number, playing: boolean)
 	end
 	refreshFilter()
 	for _, tank in Tanks.list do
-		local fire = tank.firing or tank.firePressed
-		tank.firePressed = false
-		if fire and tank.alive then
-			Weapons.fire(tank)
+		local pressedAim = tank.pressedAim
+		tank.pressedAim = nil
+		if (tank.firing or pressedAim ~= nil) and tank.alive then
+			Weapons.fire(tank, pressedAim)
 		end
 	end
 	stepShots(dt)

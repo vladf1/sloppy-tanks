@@ -15,7 +15,7 @@ local mint = hex(0x6ff5ba)
 -- wakes at the day boundary even if no player attributes change.
 local function watch(
 	root: GuiObject,
-	draw: (number, { Daily.Goal }, { number }, boolean) -> (),
+	draw: (number, { Daily.Goal }, { number }, boolean, number) -> (),
 	clock: TextLabel?
 )
 	local connections = {}
@@ -37,7 +37,7 @@ local function watch(
 				total += 1
 			end
 		end
-		draw(total, goals, values, player:GetAttribute("CareerStatus") == "Loading")
+		draw(total, goals, values, player:GetAttribute("CareerStatus") == "Loading", day)
 	end
 	local function tickClock()
 		if not root.Parent then
@@ -71,6 +71,17 @@ local function watch(
 		end
 	end)
 	tickClock()
+end
+
+function HudDaily.watchHint(root: Frame, draw: (string?, boolean) -> ())
+	watch(root, function(_, goals, values, loading)
+		if loading then
+			draw(nil, false)
+		else
+			local hint, halfway = Daily.hint(goals, values)
+			draw(hint, halfway)
+		end
+	end, nil)
 end
 
 local function card(root: Frame, tall: boolean, index: number, image: string, accent: Color3)
@@ -177,37 +188,26 @@ function HudDaily.open(owner: Frame)
 		card(root, tall, 2, "Harbor", hex(0xffb15a)),
 		card(root, tall, 3, "Solo", hex(0xe5b0ff)),
 	}
-	UI.text(
-		root,
-		"Your best round counts for each goal.",
-		0,
-		h - 70,
-		w,
-		30,
-		19,
-		K.WHITE,
-		false,
-		true
-	)
-	UI.text(
-		root,
-		"Earn points in Team Battle or survive 1 min in Solo.",
-		0,
-		h - 36,
-		w,
-		30,
-		if tall then 16 else 17,
-		K.TEXT_LABEL,
-		false,
-		true
-	)
-	watch(shade, function(total, goals, values, loading)
+	local line = if tall then 33 else 26
+	local top = h - 3 * line - 3
+	local heading = UI.text(root, "", 0, top, w, line, 19, K.WHITE, false, true)
+	local first = UI.text(root, "", 0, top + line, w, line, 17, K.TEXT_LABEL, false, true)
+	local second = UI.text(root, "", 0, top + 2 * line, w, line, 17, K.TEXT_LABEL, false, true)
+	local shownDay: number? = nil
+	watch(shade, function(total, goals, values, loading, day)
+		local complete = not loading and total == #goals
 		summary.Text = if loading
 			then "LOADING…"
-			elseif total == #goals then "COMPLETE   +" .. total * Daily.BONUS .. " PTS"
+			elseif complete then "COMPLETE   +" .. total * Daily.BONUS .. " PTS"
 			else total * Daily.BONUS .. " / " .. #goals * Daily.BONUS .. " PTS EARNED"
 		for i, draw in cards do
 			draw(goals[i], values[i], loading)
+		end
+		local previewDay = if complete then day + 1 else 0
+		if previewDay ~= shownDay then
+			shownDay = previewDay
+			heading.Text, first.Text, second.Text = Daily.boardText(day, complete)
+			heading.TextColor3 = if complete then mint else K.WHITE
 		end
 	end, reset)
 end

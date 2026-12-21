@@ -7,8 +7,7 @@
 // cards send (so it works with the display asleep or Studio behind other windows, where
 // clicks on GUI coordinates miss), and checks the live camera and player seat. It fails fast, with
 // exit code 1, on a script error, on "Place is not open", when Studio stops answering or
-// when a deadline passes. Map ids: Layout.order and Layout.extraOrder (Village, Harbor,
-// Quarry, Neighborhood, StressTest, Superstress). STUDIO_SLOT and the other studio.ts
+// when a deadline passes. Map ids: Layout.order (Village, Harbor, Quarry, Neighborhood). STUDIO_SLOT and the other studio.ts
 // selectors pick the Studio.
 
 import { spawnSync } from "node:child_process";

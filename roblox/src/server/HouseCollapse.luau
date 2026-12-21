@@ -12,6 +12,7 @@
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HouseFall = require(script.Parent.HouseFall)
+local HouseFootings = require(script.Parent.HouseFootings)
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
@@ -19,6 +20,7 @@ local HouseFrame = require(Shared.HouseFrame)
 local TimberMotion = require(Shared.TimberMotion)
 local GameData = require(Shared.GameData)
 local MeshData = require(Shared.MeshData)
+local ModelAssets = require(Shared.ModelAssets) :: { [string]: { hash: string? } }
 local Net = require(Shared.Net)
 local FallenPieces = require(script.Parent.FallenPieces)
 
@@ -104,6 +106,10 @@ type Standing = {
 	structure: HouseFrame.Frame,
 	frame: CFrame,
 	pieces: { [number]: { BasePart } }?,
+	bones: { [number]: { Bone } }?,
+	motion: { [number]: { [number]: Bone } }?,
+	hybrid: boolean,
+	staged: Folder?,
 	gone: { [number]: boolean },
 	waiting: { { at: Vector3, lost: number, level: () -> () } },
 	building: boolean,
@@ -114,12 +120,81 @@ type Standing = {
 }
 
 local standing: { [any]: Standing } = setmetatable({}, { __mode = "k" }) :: any
-local ruins: { [any]: { BasePart } } = setmetatable({}, { __mode = "k" }) :: any
 
-local sills: { [BasePart]: { cover: any, parts: { BasePart } } } = setmetatable(
+local sills: { [BasePart]: { cover: any, parts: { BasePart }, bones: { Bone }? } } = setmetatable(
 	{},
 	{ __mode = "k" }
 ) :: any
+
+-- The unweighted root is at ground level. Every intact joint is above
+-- ground or at the origin (the permanent floor). Leave a spent skin in
+-- the ruin for cleanup, but stop drawing and casting shadows with it.
+local BURIAL_MARGIN = Config.HouseSkinBurialMargin
+local function hideIfSpent(root: Bone)
+	for _, child in root:GetChildren() do
+		if (child :: Bone).CFrame.Position.Y > -BURIAL_MARGIN then
+			return
+		end
+	end
+	local mesh = root.Parent :: MeshPart
+	-- A late join only needs warm copies of pieces that can still appear.
+	mesh:RemoveTag(Config.OpeningMeshTag)
+	mesh.Transparency = 1
+	mesh.CastShadow = false
+end
+
+local function bury(bone: Bone, height: number)
+	if not bone.Parent then
+		return
+	end
+	local cf = bone.CFrame
+	bone.CFrame = CFrame.new(cf.X, -height / 2 - BURIAL_MARGIN, cf.Z) * cf.Rotation
+	hideIfSpent(bone.Parent :: Bone)
+end
+
+local function removeSection(parts: { BasePart }, bones: { Bone }?)
+	if bones then
+		-- Keep the skin bounds tight for culling without relying on material order.
+		local height = 0
+		for _, part in parts do
+			height = math.max(height, part.Size.Y)
+		end
+		for _, bone in bones do
+			bury(bone, height)
+		end
+	end
+	for _, part in parts do
+		part:Destroy()
+	end
+end
+
+-- Only the original body collides. Its initial render pose drives the corresponding
+-- rigid section on each client. When the body retires, persist the erased pose for
+-- clients joining later, even if nobody saw the fall.
+local movingBones: { [Bone]: boolean } = {}
+local function attachMotion(part: BasePart, bone: Bone)
+	local root = bone.Parent :: Bone
+	local mesh = root.Parent :: MeshPart
+	movingBones[bone] = true
+	local height = part.Size.Y
+	local link = Instance.new("ObjectValue")
+	link.Name = "DrawBone"
+	link.Value = bone
+	link:SetAttribute("Offset", part.CFrame:ToObjectSpace(bone.WorldCFrame))
+	link:AddTag(Config.PackedHouseMotionTag)
+	link.Parent = part
+	part.Transparency = 1
+	part.CastShadow = false
+	part.Destroying:Once(function()
+		if not movingBones[bone] then
+			return
+		end
+		movingBones[bone] = nil
+		if bone.Parent and mesh.Parent then
+			bury(bone, height)
+		end
+	end)
+end
 
 -- A sill still stops a round at hull height. Once struck, both its painted
 -- pieces and its box must leave the route, without scoring a second house.
@@ -137,9 +212,7 @@ function HouseCollapse.breakSill(block: BasePart, from: Vector3): any
 		size = block.Size.Magnitude / M,
 		color = sill.cover.def.color,
 	})
-	for _, part in sill.parts do
-		part:Destroy()
-	end
+	removeSection(sill.parts, sill.bones)
 	block:Destroy()
 	return sill.cover
 end
@@ -159,9 +232,71 @@ local function houseData(mapId: string, coverId: number): HouseData?
 	return if data and data.bodies and not data.tower then data else nil
 end
 
+function HouseCollapse.damagePartCount(mapId: string): number
+	local found = module("Ruins", mapId)
+	if not found then
+		return 0
+	end
+	local count = 0
+	for _, house in require(found) :: { [number]: HouseData } do
+		if house.bodies and not house.tower then
+			count += #house.ruin
+			for _, body in house.bodies do
+				count += #body.chunks
+			end
+		end
+	end
+	return count
+end
+
 local function bodiesGroup(mapId: string): MeshData.Group?
 	local found = module("Bodies", mapId)
 	return if found then require(found) :: any else nil
+end
+
+-- Wait for the shared upload before staggering houses. Otherwise every body
+-- waits on the same download and all the hidden parts replicate in one burst.
+-- Local builds keep their existing per-house workers. A strike can still go
+-- straight to standIn while the rest of the group is being prepared.
+local preparing: { [MeshData.Group]: { thread } } = {}
+HouseCollapse.hasPacked = HouseFootings.hasPacked
+
+function HouseCollapse.prepareBodies(mapId: string)
+	local upload = ModelAssets["Bodies_" .. mapId]
+	local group = bodiesGroup(mapId)
+	if not group then
+		return
+	end
+	task.spawn(HouseFootings.prepare, mapId, group.hash)
+	if not upload or group.hash ~= upload.hash or MeshData.ready(group) then
+		return
+	end
+	local waiting = preparing[group]
+	if waiting then
+		-- A replay can replace the arena while the first download is in flight.
+		table.insert(waiting, coroutine.running())
+		coroutine.yield()
+		return
+	end
+	waiting = {}
+	preparing[group] = waiting
+	local ok, reason = pcall(MeshData.prepare, group)
+	preparing[group] = nil
+	for _, thread in waiting do
+		task.spawn(thread)
+	end
+	if not ok then
+		warn(`HouseCollapse: preparing {mapId} bodies individually: {reason}`)
+	end
+end
+
+local PACKED_ASSEMBLY_WAIT = 2
+function HouseCollapse.waitForPacked(mapId: string, valid: () -> boolean): boolean
+	local deadline = os.clock() + PACKED_ASSEMBLY_WAIT
+	while HouseFootings.pending(mapId) and os.clock() < deadline and valid() do
+		task.wait()
+	end
+	return HouseFootings.packedReady(mapId) and valid()
 end
 
 local function coverFrame(mapId: string, coverId: number): CFrame?
@@ -272,9 +407,7 @@ local function shatter(cover: any, state: Standing, body: number, from: Vector3)
 	end
 	local center = middleOf(parts)
 	local size = extentOf(parts)
-	for _, part in parts do
-		part:Destroy()
-	end
+	removeSection(parts, state.bones and state.bones[body])
 	local info = state.data.bodies[body]
 	Effect:FireAllClients({
 		kind = "shatter",
@@ -357,7 +490,7 @@ export type Options = {
 	-- The level's keeper for fallen pieces, if it has one (Arena.Theme.retireDebris).
 	retire: ((pieces: { BasePart }, lifetime: number) -> ())?,
 	-- The level's debris budget in fallen bodies, if not the standard MAX_FRAGMENTS (the
-	-- Scrap Yard's is three times it).
+	-- level supplies its own).
 	budget: number?,
 }
 
@@ -413,7 +546,12 @@ local function release(
 			slope = slope or info.sheet == true
 			floor = floor or info.floor == true
 			table.insert(runs, pieces[body])
-			for _, part in pieces[body] do
+			local motion = state.motion and state.motion[body]
+			for index, part in pieces[body] do
+				local bone = motion and motion[info.chunks[index]]
+				if bone then
+					attachMotion(part, bone)
+				end
 				part.CustomPhysicalProperties = TIMBER
 				if not info.roof then
 					part.Color = DUSTED
@@ -593,12 +731,97 @@ local function breakNear(
 	return false
 end
 
--- Shows a house's hidden bodies and takes its drawn mesh away, in one frame.
-local function reveal(state: Standing)
-	if not state.hidden then
-		return
+-- Let each client retire its original draw after the footing renderer fetch.
+-- These are the existing, non-physical draw parts. The arena owns the brief
+-- overlap so a first-hit collapse can still destroy its cover model at once.
+local HANDOFF_SECONDS = 2
+local function handoff(state: Standing): Model?
+	local model = state.model
+	local covers = model.Parent
+	local arena = covers and covers.Parent
+	if not state.bones or not arena then
+		return nil
 	end
-	state.hidden = false
+	local original = Instance.new("Model")
+	original.Name = "HouseSkinHandoff"
+	original:SetAttribute("CoverId", model:GetAttribute("CoverId"))
+	if not state.hybrid then
+		original:SetAttribute("RawAssets", "")
+	end
+	original.WorldPivot = state.frame
+	local links = Instance.new("Folder")
+	links.Name = "Skins"
+	links.Parent = original
+	for _, part in (state.pieces :: { [number]: { BasePart } })[0] do
+		if part:HasTag(Config.OpeningMeshTag) then
+			local link = Instance.new("ObjectValue")
+			link.Value = part
+			link.Parent = links
+		end
+	end
+	original:SetAttribute("SkinCount", #links:GetChildren())
+	original.Parent = arena
+	task.delay(HANDOFF_SECONDS, function()
+		original:Destroy()
+	end)
+	return original
+end
+
+-- Resolve the usual draw assets after this hit has removed its broken
+-- pieces. A mesh can already have moved into Debris by then.
+local function hybridAssets(state: Standing): string
+	local seen: { [string]: boolean } = {}
+	for _, parts in state.pieces or {} do
+		for _, part in parts do
+			if
+				part.Parent
+				and part:IsA("MeshPart")
+				and part.Transparency < 1
+				and not part:GetAttribute("PackedHouseSkin")
+			then
+				local mesh, texture = part.MeshContent.Uri, part.TextureContent.Uri
+				if mesh then
+					seen[mesh] = true
+				end
+				if texture then
+					seen[texture] = true
+				end
+			end
+		end
+	end
+	local uris = {}
+	for uri in seen do
+		table.insert(uris, uri)
+	end
+	return table.concat(uris, " ")
+end
+
+local function releasePrepared(state: Standing): boolean
+	local staged = state.staged
+	if not staged then
+		return false
+	end
+	state.staged = nil
+	if not state.model.Parent then
+		staged:Destroy()
+		return false
+	end
+	staged.Parent = state.model
+	return true
+end
+
+function HouseCollapse.releasePrepared(cover: any): boolean
+	local state = standing[cover]
+	return state ~= nil and releasePrepared(state)
+end
+
+function HouseCollapse.preparedMeshes(cover: any): Instance?
+	local state = standing[cover]
+	return (state and state.staged) or cover.model:FindFirstChild("Bodies")
+end
+
+local function showBodies(state: Standing)
+	releasePrepared(state)
 	for _, parts in state.pieces or {} do
 		for _, part in parts do
 			part.Transparency = part:GetAttribute("Shown") :: number? or 0
@@ -608,26 +831,76 @@ local function reveal(state: Standing)
 			end
 		end
 	end
+end
+
+-- Expose the damaged bodies when damage lands. Footing skins can require
+-- another renderer fetch at that instant, so let their clients retire the art.
+local function reveal(state: Standing)
+	if not state.hidden then
+		return
+	end
+	state.hidden = false
+	local original = handoff(state)
+	if not original then
+		showBodies(state)
+	end
+	local draws = 0
 	for _, child in state.model:GetDescendants() do
 		if
 			child:IsA("MeshPart")
 			and child.Transparency < 1
 			and child:GetAttribute("Shown") == nil
 		then
-			child:Destroy()
+			if original then
+				child.Parent = original
+				draws += 1
+			else
+				child:Destroy()
+			end
 		end
 	end
+	if not original then
+		return
+	end
+	-- Keep the original art in the world before submitting a promoted rig.
+	original:SetAttribute("DrawCount", draws)
+	original:AddTag(Config.PackedHouseHandoffTag)
+	showBodies(state)
+	if state.hybrid then
+		task.defer(function()
+			if original.Parent then
+				original:SetAttribute("RawAssets", hybridAssets(state))
+			end
+		end)
+	end
+end
+
+local function stagePart(part: BasePart, folder: Folder)
+	-- Invisible assets can still start loading without shadow cost.
+	part:SetAttribute("Shown", part.Transparency)
+	part:SetAttribute("ShownShadow", part.CastShadow)
+	part.Transparency = 1
+	part.CastShadow = false
+	part.Parent = folder
 end
 
 -- Stands house `cover`'s bodies in its model (yields while they build), shown in place
 -- of its drawn mesh, or `hidden` behind it until `reveal`.
-local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
+local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: boolean?): Standing?
 	local model = cover.model
 	local state = standing[cover]
 	if state and state.model == model then
 		if not state.pieces then
 			table.insert(state.ready, coroutine.running())
 			coroutine.yield()
+			if
+				not state.pieces
+				or standing[cover] ~= state
+				or cover.model ~= model
+				or not model.Parent
+			then
+				return nil
+			end
 		end
 		if not hidden then
 			reveal(state)
@@ -647,6 +920,10 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		structure = require(graph) :: any,
 		frame = frame,
 		pieces = nil,
+		bones = nil,
+		motion = nil,
+		hybrid = false,
+		staged = nil,
 		gone = {},
 		waiting = {},
 		building = true,
@@ -655,6 +932,22 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 	}
 	standing[cover] = current
 	local started = os.clock()
+	local covers = model.Parent
+	local arena = covers and covers.Parent
+	local allowMoving = arena ~= nil and arena:GetAttribute("PackedMeshes") ~= nil
+	local rig = if allowMoving then HouseFootings.clone(mapId, cover.id, frame, true) else nil
+	local staging: Folder?
+	if rig and rig.motion then
+		local folder = Instance.new("Folder")
+		folder.Name = "Bodies"
+		for _, mesh in rig.parts do
+			stagePart(mesh, folder)
+		end
+		if not deferDraw or not rig.hybrid then
+			folder.Parent = model
+		end
+		staging = folder
+	end
 	local pieces: { [number]: { BasePart } } = {}
 	if MeshData.ready(group) then
 		pieces[0] = cloneBody(group, data.ruin, frame)
@@ -683,27 +976,67 @@ local function standIn(mapId: string, cover: any, hidden: boolean?): Standing?
 		end
 		coroutine.yield()
 	end
-	if standing[cover] ~= current or not model.Parent then
+	-- Never take the intact mesh away for an incomplete or obsolete replacement.
+	local complete = #pieces[0] == #data.ruin
+	for body, info in data.bodies do
+		if #pieces[body] ~= #info.chunks then
+			complete = false
+			break
+		end
+	end
+	if not complete or standing[cover] ~= current or cover.model ~= model or not model.Parent then
+		if standing[cover] == current then
+			standing[cover] = nil
+		end
+		if staging then
+			staging:Destroy()
+		elseif rig then
+			for _, mesh in rig.parts do
+				mesh:Destroy()
+			end
+		end
 		for _, parts in pieces do
 			for _, part in parts do
 				part:Destroy()
 			end
 		end
+		for _, thread in current.ready do
+			task.spawn(thread)
+		end
 		return nil
 	end
-	local folder = Instance.new("Folder")
-	folder.Name = "Bodies"
-	for _, parts in pieces do
-		for _, part in parts do
-			-- Hidden, a body still reaches the clients with its mesh, without shadow cost.
-			part:SetAttribute("Shown", part.Transparency)
-			part:SetAttribute("ShownShadow", part.CastShadow)
-			part.Transparency = 1
-			part.CastShadow = false
-			part.Parent = folder
+	-- Original hit bounds stay on the server until their body needs to move.
+	rig = rig or HouseFootings.clone(mapId, cover.id, frame, false)
+	if rig then
+		current.bones = rig.bones
+		current.motion = rig.motion
+		current.hybrid = rig.hybrid
+		for i = #data.ruin, 1, -1 do
+			if rig.sources[data.ruin[i]] then
+				table.remove(pieces[0], i):Destroy()
+			end
+		end
+		for _, part in rig.parts do
+			table.insert(pieces[0], part)
 		end
 	end
-	folder.Parent = model
+	local folder = staging or Instance.new("Folder")
+	folder.Name = "Bodies"
+	for body, parts in pieces do
+		if body ~= 0 and rig and rig.bones[body] then
+			continue
+		end
+		for _, part in parts do
+			if part.Parent ~= folder then
+				stagePart(part, folder)
+			end
+		end
+	end
+	if deferDraw and current.hybrid then
+		current.staged = folder
+	else
+		folder.Parent = model
+	end
 	current.pieces = pieces
 	current.building = false
 	if not hidden then
@@ -781,14 +1114,19 @@ end
 
 -- Stands house `cover`'s bodies hidden in it, so that its first blow shows them at
 -- once; yields while they build. `debris` takes what the blows landing meanwhile break.
-function HouseCollapse.prepare(mapId: string, cover: any, debris: Instance?)
-	if not cover.alive or cover.model:GetAttribute("Dressed") ~= true then
+function HouseCollapse.prepare(mapId: string, cover: any, debris: Instance?, deferDraw: boolean?)
+	if not cover.alive or not cover.model.Parent or cover.model:GetAttribute("Dressed") ~= true then
+		return
+	end
+	-- The first hit may have started this house ahead of the background pass.
+	local state = standing[cover]
+	if state and state.model == cover.model then
 		return
 	end
 	if not HouseCollapse.has(mapId, cover.id) then
 		return
 	end
-	local made = standIn(mapId, cover, true)
+	local made = standIn(mapId, cover, true, deferDraw)
 	if made then
 		HouseCollapse.settle(cover, made, debris)
 	end
@@ -855,13 +1193,16 @@ function HouseCollapse.collapse(options: Options): boolean
 			continue
 		end
 		state.gone[body] = true
-		for _, part in pieces[body] or {} do
-			part.Parent = options.ruins
-			table.insert(ruin, part)
+		local bones = state.bones and state.bones[body]
+		if not bones then
+			for _, part in pieces[body] or {} do
+				part.Parent = options.ruins
+				table.insert(ruin, part)
+			end
 		end
 		local block = stubBlock(state, info, options.ruins)
 		if block then
-			sills[block] = { cover = cover, parts = pieces[body] }
+			sills[block] = { cover = cover, parts = pieces[body], bones = bones }
 			table.insert(ruin, block)
 		end
 	end
@@ -883,7 +1224,6 @@ function HouseCollapse.collapse(options: Options): boolean
 	passable.Parent = plinth
 	plinth.Parent = options.ruins
 	table.insert(ruin, plinth)
-	ruins[cover] = ruin
 
 	landOnWalls(ruin, falling)
 	-- The roof and the upper floor landing on it break up over the floor: the original's
@@ -902,17 +1242,23 @@ function HouseCollapse.collapse(options: Options): boolean
 	return true
 end
 
--- Removes a house's ruin (its cover is raised again, the Scrap Yard's rebuilding).
-function HouseCollapse.clear(cover: any)
-	standing[cover] = nil
-	local ruin = ruins[cover]
-	if ruin then
-		ruins[cover] = nil
-		for _, part in ruin do
-			sills[part] = nil
-			part:Destroy()
+-- Arena.build has destroyed the old folder. Keep shared downloads for the
+-- new arena; old standIn workers discard their clones and avoid resuming
+-- waiters twice when they see their state is gone.
+function HouseCollapse.reset()
+	for _, state in standing do
+		if state.staged then
+			state.staged:Destroy()
 		end
+		for _, thread in state.ready do
+			task.defer(thread)
+		end
+		table.clear(state.ready)
+		table.clear(state.waiting)
 	end
+	table.clear(standing)
+	table.clear(sills)
+	table.clear(movingBones)
 end
 
 -- A watchtower's exported fall (TowerFall): its Ruins entry (bodies, ruin, plinth and
@@ -932,10 +1278,5 @@ function HouseCollapse.tower(mapId: string, coverId: number): (any, MeshData.Gro
 end
 
 HouseCollapse.cloneBody = cloneBody
-
--- Keeps `parts` as cover `cover`'s ruin, which `clear` removes when it is rebuilt.
-function HouseCollapse.keepRuin(cover: any, parts: { BasePart })
-	ruins[cover] = parts
-end
 
 return HouseCollapse

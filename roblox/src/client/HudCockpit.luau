@@ -1,8 +1,8 @@
 -- What first person adds to the screen beneath the HUD (crates/desktop/src/ui/hud.rs
 -- `hud`, crates/render/src/presentation/models.rs `reticle`, view.rs): the cockpit's
 -- vignette, darkest in the corners round an optical centre a little above the middle;
--- the reticle floating on the shell lane, which the overhead view has none of (the
--- mouse's own cursor aims there); and pickups faded so tanks behind them stay visible.
+-- the reticle floating on the shell lane with the overhead sight's reload and hit
+-- feedback; and pickups faded so tanks behind them stay visible.
 -- The toolbar's lit eye, the hull compass and the shorter kill feed are the HUD's.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -12,6 +12,7 @@ local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Co
 local FirstPerson = require(script.Parent.FirstPerson)
 local HudArt = require(script.Parent.HudArt)
 local HudKit = require(script.Parent.HudKit)
+local WorldHud = require(script.Parent.WorldHud)
 
 local create = HudKit.create
 local hex = HudKit.hex
@@ -47,6 +48,10 @@ local PICKUP_SCAN_SECONDS = 0.25
 local vignette: Frame
 local reticle: Frame
 local reticleScale: UIScale
+local inkRing: UIStroke
+local inkTicks: { Frame }
+local center: Frame
+local paintedLook: typeof(WorldHud.reticleLook())? = nil
 local faded: { [BasePart]: boolean } = {}
 local scanClock = math.huge
 
@@ -108,17 +113,19 @@ end
 local function reticleLayer(layer: { ring: { number }, tick: { number }, color: Color3 })
 	local k = RETICLE_BUILD_UNIT
 	local inner, outer = layer.ring[1], layer.ring[2]
+	local stroke = HudKit.stroke(layer.color, (outer - inner) * k)
+	local ticks = {}
 	create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		BackgroundTransparency = 1,
 		Position = UDim2.fromScale(0.5, 0.5),
 		Size = UDim2.fromOffset(2 * inner * k, 2 * inner * k),
 		Parent = reticle,
-	}, { HudKit.round(), HudKit.stroke(layer.color, (outer - inner) * k) })
+	}, { HudKit.round(), stroke })
 	local length, width = layer.tick[1], layer.tick[2]
 	for _, side in { Vector2.new(-1, 0), Vector2.new(1, 0), Vector2.new(0, -1), Vector2.new(0, 1) } do
 		local size = if side.X ~= 0 then Vector2.new(length, width) else Vector2.new(width, length)
-		create("Frame", {
+		local tick = create("Frame", {
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			BackgroundColor3 = layer.color,
 			BorderSizePixel = 0,
@@ -126,7 +133,9 @@ local function reticleLayer(layer: { ring: { number }, tick: { number }, color: 
 			Size = UDim2.fromOffset(size.X * k, size.Y * k),
 			Parent = reticle,
 		})
+		table.insert(ticks, tick)
 	end
+	return stroke, ticks
 end
 
 function HudCockpit.init(parent: Instance, hud: ScreenGui): ScreenGui
@@ -159,8 +168,8 @@ function HudCockpit.init(parent: Instance, hud: ScreenGui): ScreenGui
 	})
 	reticleScale = create("UIScale", { Parent = reticle })
 	reticleLayer(OUTLINE)
-	reticleLayer(INK)
-	create("Frame", {
+	inkRing, inkTicks = reticleLayer(INK)
+	center = create("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		BackgroundColor3 = DOT.color,
 		Position = UDim2.fromScale(0.5, 0.5),
@@ -220,14 +229,26 @@ function HudCockpit.update(cockpit: boolean, dt: number)
 	if vignette.Visible ~= cockpit then
 		vignette.Visible = cockpit
 	end
-	local sight = FirstPerson.reticle
+	local sight = if cockpit then FirstPerson.reticle else nil
 	local sightShown = sight ~= nil
 	if reticle.Visible ~= sightShown then
 		reticle.Visible = sightShown
 	end
 	if sight then
+		local look = WorldHud.reticleLook()
+		if paintedLook ~= look then
+			paintedLook = look
+			inkRing.Color = look.ink
+			inkRing.Transparency = 1 - look.opacity
+			for _, tick in inkTicks do
+				tick.BackgroundColor3 = look.ink
+				tick.BackgroundTransparency = 1 - look.opacity
+			end
+			center.BackgroundColor3 = look.center
+			center.BackgroundTransparency = 1 - look.opacity
+		end
 		reticle.Position = UDim2.fromOffset(sight.position.X, sight.position.Y)
-		reticleScale.Scale = sight.unit / RETICLE_BUILD_UNIT
+		reticleScale.Scale = sight.unit * look.scale / RETICLE_BUILD_UNIT
 	end
 	fadePickups(FirstPerson.inFirstPerson, dt)
 end

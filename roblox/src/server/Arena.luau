@@ -66,7 +66,6 @@ Arena.coverFolder = nil :: Folder?
 Arena.stumpFolder = nil :: Folder?
 Arena.debrisFolder = nil :: Folder?
 -- MovableCover owns the assembly only while its cover is intact.
-Arena.onRestore = nil :: ((CoverState) -> ())?
 Arena.beforeBreak = nil :: ((CoverState) -> ())?
 -- The navigation grid drops cached cells when a lane opens or closes.
 Arena.onFootprintChanged = nil :: ((CoverState) -> ())?
@@ -271,31 +270,6 @@ function grounds.Quarry(parent: Instance): (Color3, Enum.Material)
 	return Color3.fromRGB(196, 170, 128), Enum.Material.Sand
 end
 
--- The stress levels reuse the standard grounds without a theme's scenery
--- (stress_test_level.rs, superstress_level.rs): dry grass in a packed-dirt surround, and
--- the Scrap Yard's packed dirt in a grass one.
-local function surround(parent: Instance, color: Color3, material: Enum.Material)
-	local half = Arena.map.half * M
-	paint(
-		parent,
-		"Yard",
-		Vector3.new(half * 2, 0.2, half * 2),
-		Vector3.new(0, 0.05, 0),
-		color,
-		material
-	)
-end
-
-function grounds.StressTest(parent: Instance): (Color3, Enum.Material)
-	surround(parent, Color3.fromRGB(128, 140, 78), Enum.Material.Grass)
-	return Color3.fromRGB(150, 122, 90), Enum.Material.Ground
-end
-
-function grounds.Superstress(parent: Instance): (Color3, Enum.Material)
-	surround(parent, Color3.fromRGB(150, 122, 90), Enum.Material.Ground)
-	return Color3.fromRGB(104, 134, 72), Enum.Material.Grass
-end
-
 local function buildGround(folder: Instance, map: Layout.MapInfo)
 	-- Everything the port draws for the ground sits in one folder, which the original's
 	-- scenery replaces once it is in place. Skip building hundreds of decorative
@@ -333,7 +307,6 @@ local BOUNDARY_MATERIAL = {
 	Village = Enum.Material.Cobblestone,
 	Harbor = Enum.Material.Concrete,
 	Quarry = Enum.Material.Sandstone,
-	Superstress = Enum.Material.CorrodedMetal,
 }
 
 function builders.Boundary(def: Layout.Cover, model: Model, at: Vector3)
@@ -865,18 +838,238 @@ local function prepareTimber(covers: { CoverState })
 	end
 end
 
--- Stands every dressed house's bodies hidden in it, staggered one per frame in its own
--- task so round startup avoids an 800-coroutine spike on frame 1 while errors or yields
--- in one house never block the rest.
-local function prepareHouses(folder: Folder, mapId: string, covers: { CoverState })
+-- Even fully transparent fragments start client downloads. In Village,
+-- warm the houses around the first team seats and middle lanes immediately.
+-- The two far corners otherwise compete with ground and armor refinements.
+-- A two-second shell flight is a priority radius, measured center to center.
+local OPENING_RADIUS = 2 * Config.Weapons.Standard.speed / M
+-- At seven seconds the last two homes were still fetching when a fast
+-- cold client fired. Leave the first wave to the field, then start them
+-- before the armor finishes its high-resolution pass.
+local CORNER_DELAY = 4.5
+-- The nearest homes to the opening team seats and Solo lane.
+local SPAWN_HOUSES = 4
+-- Release a whole house at a time without flooding the visible scene's
+-- client download queue. In Studio a burst put over 1,700 requests in flight.
+local FIELD_START = 0.82
+local FIELD_SPACING = 0.34
+
+local function openingLanes(scale: number): { Vector2 }
+	local blue, red = Layout.spawns(1, scale), Layout.spawns(2, scale)
+	return { blue[1], red[1], blue[3], red[3] }
+end
+
+local function laneDistance(house: CoverState, lane: Vector2): number
+	local x, z = house.def.x - lane.X, house.def.z - lane.Y
+	return x * x + z * z
+end
+
+local function orderHouses(houses: { CoverState }, scale: number): number
+	local lanes = openingLanes(scale)
+	local distance = {}
+	local near = 0
+	for _, house in houses do
+		local closest = math.huge
+		for _, lane in lanes do
+			closest = math.min(closest, laneDistance(house, lane))
+		end
+		distance[house] = closest
+		if closest <= OPENING_RADIUS * OPENING_RADIUS then
+			near += 1
+		end
+	end
+	table.sort(houses, function(a, b)
+		return if distance[a] == distance[b] then a.id < b.id else distance[a] < distance[b]
+	end)
+	return near
+end
+
+local HYBRID_OPENING_DRAW_GAP = 0.16
+local HYBRID_LIVE_DRAW_GAP = 0.11
+local HYBRID_LANE_DEPTH = { Village = 2, Neighborhood = 3 }
+local HYBRID_OPENING_POLL = 0.1
+
+local function prioritizeLanes(houses: { CoverState }, scale: number, depth: number): number
+	orderHouses(houses, scale)
+	local lanes = openingLanes(scale)
+	local nextIndex = 1
+	for _ = 1, depth do
+		for _, lane in lanes do
+			local best, distance = nil, math.huge
+			for i = nextIndex, #houses do
+				local candidate = laneDistance(houses[i], lane)
+				if candidate < distance then
+					best, distance = i, candidate
+				end
+			end
+			if best then
+				table.insert(houses, nextIndex, table.remove(houses, best))
+				nextIndex += 1
+			end
+		end
+	end
+	return nextIndex - 1
+end
+
+local function releaseHybridDraws(
+	folder: Folder,
+	houses: { CoverState },
+	openingCount: number,
+	untimedOpening: (() -> boolean)?
+)
+	local nextDraw = os.clock() + HYBRID_OPENING_DRAW_GAP
+	for i = SPAWN_HOUSES + 1, #houses do
+		-- A slow terrain fetch should not have to share the opening with houses
+		-- outside the first lanes. The first ready vote releases that tail.
+		if i > openingCount and untimedOpening then
+			while untimedOpening() and Arena.folder == folder and folder.Parent do
+				task.wait(HYBRID_OPENING_POLL)
+			end
+		end
+		local remaining = nextDraw - os.clock()
+		if remaining > 0 then
+			task.wait(remaining)
+		end
+		if Arena.folder ~= folder or not folder.Parent then
+			return
+		end
+		if HouseCollapse.releasePrepared(houses[i]) then
+			local gap = if untimedOpening and untimedOpening()
+				then HYBRID_OPENING_DRAW_GAP
+				else HYBRID_LIVE_DRAW_GAP
+			nextDraw = os.clock() + gap
+		end
+	end
+	folder:SetAttribute("PackedReleasePending", false)
+end
+
+-- Prepare spawn houses on consecutive frames. A timed ballot or deployment
+-- releases the remaining queue. A first hit can always jump ahead.
+-- The packed batches include distant homes that can be hit during the first volley.
+-- Commit the count after the workers have built the actual rigs. Older and missing
+-- shards keep using their ordinary body meshes.
+local function preparePackedHouses(
+	folder: Folder,
+	mapId: string,
+	houses: { CoverState },
+	untimedOpening: (() -> boolean)?
+)
+	local depth = HYBRID_LANE_DEPTH[mapId]
+	local paced = depth ~= nil
+		and workspace:GetAttribute("TestHybridHouses") == true
+		and workspace:GetAttribute("TestPacedHouseAssets") == true
+	local openingCount = if paced then prioritizeLanes(houses, Arena.map.scale, depth) else 0
+	if paced then
+		folder:SetAttribute("PackedReleasePending", true)
+	end
+	local count = 0
+	local pending = #houses
+	for index, cover in houses do
+		task.spawn(function()
+			if Arena.folder == folder and folder.Parent and cover.alive then
+				HouseCollapse.prepare(
+					mapId,
+					cover,
+					Arena.debrisFolder,
+					paced and index > SPAWN_HOUSES
+				)
+				local bodies = HouseCollapse.preparedMeshes(cover)
+				if bodies then
+					for _, mesh in bodies:GetChildren() do
+						if mesh:GetAttribute("PackedHouseSkin") then
+							count += 1
+						end
+					end
+				end
+			end
+			pending -= 1
+		end)
+		task.wait()
+	end
+	while pending > 0 and Arena.folder == folder and folder.Parent do
+		task.wait()
+	end
+	if Arena.folder == folder and folder.Parent then
+		folder:SetAttribute("PackedMeshes", count)
+		folder:SetAttribute("SpawnPieces", 0)
+		if paced then
+			task.spawn(releaseHybridDraws, folder, houses, openingCount, untimedOpening)
+		end
+	end
+end
+
+local function prepareHouses(
+	folder: Folder,
+	mapId: string,
+	covers: { CoverState },
+	untimedOpening: (() -> boolean)?
+)
 	task.spawn(function()
+		-- Charge the first delay to the upload, but space later houses
+		-- from their actual release. A late upload or a long frame must
+		-- never turn the whole remaining field into one download burst.
+		local started = os.clock()
+		HouseCollapse.prepareBodies(mapId)
+		if Arena.folder ~= folder or not folder.Parent then
+			return
+		end
+		local houses = {}
 		for _, cover in covers do
-			if Arena.folder ~= folder then
+			if cover.def.kind == "House" and cover.alive then
+				table.insert(houses, cover)
+			end
+		end
+		if folder:GetAttribute("PackedMeshes") ~= nil then
+			local ready = HouseCollapse.waitForPacked(mapId, function()
+				return Arena.folder == folder and folder.Parent ~= nil
+			end)
+			if ready then
+				preparePackedHouses(folder, mapId, houses, untimedOpening)
 				return
 			end
-			if cover.def.kind == "House" and cover.alive then
+			folder:SetAttribute("PackedMeshes", nil)
+		end
+		local village = untimedOpening ~= nil and mapId == "Village"
+		local near = if village then orderHouses(houses, Arena.map.scale) else #houses
+		local spawnCount = 0
+		local firstBatch = if village then math.min(SPAWN_HOUSES, near) else 0
+		if village and firstBatch == 0 then
+			folder:SetAttribute("SpawnPieces", 0)
+		end
+		local nextField = started + FIELD_START
+		for i, cover in houses do
+			if village and untimedOpening and i > firstBatch then
+				local deadline = if i > near
+					then math.max(nextField, started + CORNER_DELAY)
+					else nextField
+				while
+					Arena.folder == folder
+					and folder.Parent
+					and untimedOpening()
+					and os.clock() < deadline
+				do
+					task.wait()
+				end
+			end
+			if Arena.folder ~= folder or not folder.Parent then
+				return
+			end
+			if cover.alive then
+				if i > firstBatch and i <= near then
+					nextField = os.clock() + FIELD_SPACING
+				end
 				task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
+				if i <= firstBatch then
+					local pieces = cover.model:FindFirstChild("Bodies")
+					if pieces then
+						pieces:SetAttribute("NearSpawn", true)
+						spawnCount += #pieces:GetChildren()
+					end
+				end
 				task.wait()
+			end
+			if i == firstBatch and folder.Parent then
+				folder:SetAttribute("SpawnPieces", spawnCount)
 			end
 		end
 	end)
@@ -896,10 +1089,16 @@ local function buildCover(id: number, def: Layout.Cover, parent: Instance): Cove
 	}
 end
 
+local SCENERY_RETRY_DELAY = 1
+
 -- The opening arena can build its physical layout while assets arrive.
 -- Keep it detached until the visuals are ready so clients never receive
 -- the temporary scenery. Later rounds keep their normal streaming path.
-function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
+function Arena.build(
+	mapId: string,
+	waitForAssets: (() -> boolean)?,
+	untimedOpening: (() -> boolean)?
+)
 	local map = Layout.maps[mapId] or Layout.maps.Village
 	Arena.map = map
 	setupCollisionGroups()
@@ -907,6 +1106,7 @@ function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
 	if old then
 		old:Destroy()
 	end
+	HouseCollapse.reset()
 	for _, name in { "Baseplate", "SpawnLocation" } do
 		local leftover = workspace:FindFirstChild(name)
 		if leftover then
@@ -955,6 +1155,12 @@ function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
 			end
 		end
 	end
+	if untimedOpening and map.id == "Village" then
+		folder:SetAttribute("SpawnPieces", -1)
+	end
+	if HouseCollapse.hasPacked(map.id) then
+		folder:SetAttribute("PackedMeshes", -1)
+	end
 	folder.Parent = workspace
 	Arena.folder = folder
 	Arena.coverFolder = coverFolder
@@ -963,8 +1169,22 @@ function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
 	if not MapVisuals.placeScenery(map.id, folder, ground) then
 		-- The first round on a map builds its meshes, then dresses what still stands.
 		task.spawn(function()
-			MapVisuals.prepare(map.id)
-			if Arena.folder ~= folder then
+			local function current(): boolean
+				return Arena.folder == folder and folder.Parent ~= nil
+			end
+			while current() and not MapVisuals.ready(map.id) do
+				local ok, failure = pcall(MapVisuals.prepare, map.id)
+				if ok then
+					break
+				end
+				if not current() then
+					return
+				end
+				-- A timed-out download can still finish and warm both groups.
+				warn(failure)
+				task.wait(SCENERY_RETRY_DELAY)
+			end
+			if not current() then
 				return
 			end
 			MapVisuals.placeScenery(map.id, folder, ground)
@@ -974,62 +1194,29 @@ function Arena.build(mapId: string, waitForAssets: (() -> boolean)?)
 				end
 			end
 			folder:SetAttribute("Dressed", true)
-			prepareHouses(folder, map.id, Arena.covers)
+			prepareHouses(folder, map.id, Arena.covers, untimedOpening)
 			prepareTimber(Arena.covers)
 		end)
 	else
 		folder:SetAttribute("Dressed", true)
-		prepareHouses(folder, map.id, Arena.covers)
+		prepareHouses(folder, map.id, Arena.covers, untimedOpening)
 		prepareTimber(Arena.covers)
 	end
 end
 
 -- Builds a map's meshes ahead of its round (the next map in the rotation); yields.
 function Arena.prepare(mapId: string)
+	-- Overlap the shared body upload with cover and scenery. The first
+	-- strike and the background pass join this same in-flight request.
+	if mapId == "Village" or HouseCollapse.hasPacked(mapId) then
+		task.defer(HouseCollapse.prepareBodies, mapId)
+	end
 	MapVisuals.prepare(mapId)
 end
 
 -- The playable square's half size in studs for the map that is up.
 function Arena.half(): number
 	return Arena.map.half * M
-end
-
--- Raise a broken cover again in its place, whole (the Scrap Yard's rebuilding cover).
-function Arena.restore(cover: CoverState)
-	if cover.alive or not Arena.coverFolder then
-		return
-	end
-	if Arena.onFootprintChanged then
-		Arena.onFootprintChanged(cover)
-	end
-	-- What a levelled timber wall left standing makes way for the whole one.
-	if cover.model.Parent then
-		cover.model:Destroy()
-	end
-	local model = coverModel(cover.id, cover.def)
-	model.Parent = Arena.coverFolder
-	cover.model = model
-	cover.position = Vector3.new(cover.def.x * M, Config.Combat.shellHeight, cover.def.z * M)
-	if Arena.onRestore then
-		Arena.onRestore(cover)
-	end
-	cover.cargo = nil
-	cover.hp = cover.def.hp
-	cover.alive = true
-	if Arena.onFootprintChanged and cover.def.kind == "Drum" then
-		-- A rolling drum may have broken far from its original cell.
-		Arena.onFootprintChanged(cover)
-	end
-	HouseCollapse.clear(cover)
-	if cover.def.kind == "House" and cover.alive then
-		task.spawn(HouseCollapse.prepare, Arena.map.id, cover, Arena.debrisFolder)
-	end
-	-- A felled tree grows back over its stump (simulation.rs `restore_cover`).
-	local stump = stumps[cover]
-	if stump then
-		stumps[cover] = nil
-		stump:Destroy()
-	end
 end
 
 -- Run the level's own rules for a step, if it has any.
@@ -1124,6 +1311,18 @@ local function destroyed(cover: CoverState, cause: any)
 	end
 end
 
+-- Intact cover models are direct children. Ruins still take part in shell
+-- and navigation queries, but no longer hide bars over an entire footprint.
+local function ruinsFolder(coverFolder: Instance): Instance
+	local ruins = coverFolder:FindFirstChild("Ruins")
+	if not ruins then
+		ruins = Instance.new("Folder")
+		ruins.Name = "Ruins"
+		ruins.Parent = coverFolder
+	end
+	return ruins
+end
+
 -- A dressed house comes apart as the original's cottages do (HouseCollapse). Its
 -- stand-ins and hitbox go at once, so tanks, shells and paths pass where it stood the
 -- moment it breaks; its drawn model stays until its pieces take its place.
@@ -1147,12 +1346,7 @@ local function fallHouse(cover: CoverState, from: Vector3)
 	})
 	-- The ruin lies among the cover, where shells meet its stubs of wall.
 	local arena = Arena.coverFolder
-	local ruins = arena and arena:FindFirstChild("Ruins")
-	if arena and not ruins then
-		ruins = Instance.new("Folder")
-		ruins.Name = "Ruins"
-		ruins.Parent = arena
-	end
+	local ruins = arena and ruinsFolder(arena)
 	local debris = Arena.debrisFolder
 	local theme = Arena.themes[Arena.map.id]
 	local mapId = Arena.map.id
@@ -1166,7 +1360,7 @@ local function fallHouse(cover: CoverState, from: Vector3)
 				from = from,
 				model = model,
 				debris = debris :: Instance,
-				ruins = ruins :: Instance,
+				ruins = ruins,
 				retire = theme and theme.retireDebris,
 				budget = Arena.map.rules.debrisBudget,
 			})
@@ -1217,13 +1411,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 		and TowerFall.has(Arena.map.id, cover)
 	then
 		local theme = Arena.themes[Arena.map.id]
-		local arena = Arena.coverFolder :: Instance
-		local ruins = arena:FindFirstChild("Ruins")
-		if not ruins then
-			ruins = Instance.new("Folder")
-			ruins.Name = "Ruins"
-			ruins.Parent = arena
-		end
+		local ruins = ruinsFolder(Arena.coverFolder)
 		local mapId = Arena.map.id
 		local debris = Arena.debrisFolder :: Instance
 		task.spawn(TowerFall.fall, {
@@ -1231,7 +1419,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any)
 			cover = cover,
 			from = from,
 			debris = debris,
-			ruins = ruins :: Instance,
+			ruins = ruins,
 			retire = theme and theme.retireDebris,
 			budget = Arena.map.rules.debrisBudget,
 		})
@@ -1375,6 +1563,9 @@ local function timberContext(cause: any): TimberWall.Context
 		changed = Arena.onFootprintChanged,
 		levelled = function(cover: CoverState)
 			cover.alive = false
+			-- Moving the model keeps its standing posts hittable and signals
+			-- Cover.ChildRemoved to WorldHud.
+			cover.model.Parent = ruinsFolder(Arena.coverFolder :: Instance)
 			destroyed(cover, cause)
 		end,
 	}
@@ -1448,7 +1639,7 @@ local function blastCargo(at: Vector3, blast: TimberWall.Blast, cause: any)
 		if not cover.alive or Buildings.gap(cover.def, at.X / M, at.Z / M) >= blast.reach then
 			continue
 		end
-		-- A Scrap Yard rebuild stays intangible until the footprint is clear.
+		-- A non-colliding crate cannot be hit by the blast.
 		local box = cover.model:FindFirstChild("Crate")
 		if box and box:IsA("BasePart") and not box.CanCollide then
 			continue

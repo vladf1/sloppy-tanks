@@ -12,7 +12,7 @@
 --
 -- In first person (FirstPerson.luau) the drive turns with the view, the locked mouse's
 -- travel turns it (Camera.luau reads that), and so do a finger dragged across the field,
--- the touch stick's sideways push (which then no longer strafes) and the right stick
+-- a sideways push on either touch stick, and the gamepad right stick
 -- (crates/desktop/src/input.rs `stick_turns`, `look`).
 
 local ContextActionService = game:GetService("ContextActionService")
@@ -39,23 +39,30 @@ Controls.fire = nil :: TouchInput.Finger?
 Controls.path = nil :: TouchAim.Path?
 local layout: TouchInput.Layout? = nil
 local shot: TouchInput.Shot? = nil
+local pendingShot: TouchInput.Shot? = nil
 local fireTouch: InputObject? = nil
 local mouseLast = false
 
--- Settings' Touch controls (touch.rs `plays_by_touch`): "auto" plays by touch once a
--- finger lands, "on" always offers the touch layout, "off" leaves touches on the arena
+-- Settings' Touch controls: "auto" follows touch and mouse on hybrid devices,
+-- "on" always offers the touch layout, "off" leaves touches on the arena
 -- alone. A touch-only device always plays by touch, whatever the setting.
 Controls.touchMode = "auto"
 
 local GAMEPAD_DEADZONE = 0.2
+local TOUCH_MOUSE_GUARD = 0.2
 
 local buttons = PlayerInput.new()
+local gamepadPreferred = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
 local gamepadAim: Vector2? = nil
 local gamepadMove = Vector2.zero
 local stickTouch: InputObject? = nil
 local stickVector = Vector2.zero
 local aimTouch: InputObject? = nil
+local pendingTap: Vector2? = nil
+local priorTap: Vector2? = nil
+local tapStart = Vector3.zero
 local usingTouch = false
+local mouseAfter = 0
 -- First person's look: horizontal pixels a field finger dragged since the last frame,
 -- that finger's last X, and the right stick's sideways push.
 local lookPixels = 0
@@ -91,7 +98,10 @@ local function clearTouch()
 	Controls.path = nil
 	fireTouch = nil
 	aimTouch = nil
+	pendingTap = nil
+	priorTap = nil
 	shot = nil
+	pendingShot = nil
 	lookPixels = 0
 	AimGuide.clear()
 end
@@ -105,13 +115,27 @@ function Controls.setLayout(nextLayout: TouchInput.Layout?)
 	end
 end
 
-function Controls.release()
-	buttons = PlayerInput.new()
+local function clearGamepad()
 	gamepadMove = Vector2.zero
 	gamepadAim = nil
-	clearTouch()
 	gamepadTurn = 0
 end
+
+function Controls.release()
+	buttons = PlayerInput.new()
+	clearGamepad()
+	clearTouch()
+end
+
+UserInputService:GetPropertyChangedSignal("PreferredInput"):Connect(function()
+	gamepadPreferred = UserInputService.PreferredInput == Enum.PreferredInput.Gamepad
+end)
+
+-- A controller can disappear without a final stick or trigger release.
+UserInputService.GamepadDisconnected:Connect(function()
+	clearGamepad()
+	PlayerInput.fire(buttons, "gamepad", false)
+end)
 
 -- Stop the default character controls and camera from claiming these keys.
 local function sink(_action: string, state: Enum.UserInputState, input: InputObject)
@@ -164,6 +188,24 @@ local function touchPoint(input: InputObject): Vector2
 	return Vector2.new(input.Position.X, input.Position.Y) + GuiService:GetGuiInset()
 end
 
+local function useMouse()
+	if (mouseLast and not gamepadAim) or stickTouch or fireTouch or aimTouch or touchOnly() then
+		return
+	end
+	if usingTouch then
+		-- A tap, including a menu selection, can also deliver mouse events.
+		if
+			UserInputService.PreferredInput ~= Enum.PreferredInput.KeyboardAndMouse
+			or os.clock() < mouseAfter
+		then
+			return
+		end
+		usingTouch = false
+	end
+	mouseLast = true
+	gamepadAim = nil
+end
+
 -- The default avatar joystick must not eat the first finger on DRIVE.
 GuiService.TouchControlsEnabled = false
 
@@ -173,6 +215,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			return
 		end
 		usingTouch = true
+		mouseAfter = os.clock() + TOUCH_MOUSE_GUARD
 		gamepadAim = nil
 		mouseLast = false
 		local area = layout
@@ -180,7 +223,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 			return
 		end
 		local position = touchPoint(input)
-		local control = TouchInput.hit(area, position)
+		local control, dragOrigin = TouchInput.hit(area, position)
 		if control == "drive" then
 			if not stickTouch then
 				stickTouch = input
@@ -190,11 +233,20 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		elseif control == "fire" then
 			if not fireTouch then
 				fireTouch = input
-				Controls.fire = TouchInput.begin(area.fire, position, os.clock())
+				Controls.fire = TouchInput.begin(
+					area.fire,
+					position,
+					os.clock(),
+					FirstPerson.enabled,
+					dragOrigin
+				)
 			end
 		elseif not aimTouch then
 			aimTouch = input
-			aimTouchX = input.Position.X
+			priorTap = pendingTap
+			pendingTap = position
+			tapStart = input.Position
+			aimTouchX = tapStart.X
 		end
 		return
 	end
@@ -202,8 +254,7 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 		return
 	end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
-		mouseLast = true
-		gamepadAim = nil
+		useMouse()
 		PlayerInput.fire(buttons, "mouse", true)
 	elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 		command({ kind = "mine" })
@@ -227,6 +278,9 @@ UserInputService.InputBegan:Connect(function(input: InputObject, processed: bool
 end)
 
 UserInputService.InputEnded:Connect(function(input: InputObject)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		mouseAfter = os.clock() + TOUCH_MOUSE_GUARD
+	end
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
 		PlayerInput.fire(buttons, "mouse", false)
 	elseif input == stickTouch then
@@ -238,11 +292,23 @@ UserInputService.InputEnded:Connect(function(input: InputObject)
 		shot = if fire and input.UserInputState == Enum.UserInputState.End
 			then TouchInput.lift(fire, os.clock())
 			else nil
+		pendingShot = shot or pendingShot
 		Controls.fire = nil
 		fireTouch = nil
 	elseif input == aimTouch then
+		-- A cancelled touch cannot replace a completed tap from the same
+		-- heartbeat. Once read has sampled the new aim, both are consumed.
+		if pendingTap and input.UserInputState ~= Enum.UserInputState.End then
+			pendingTap = priorTap
+		elseif pendingTap and input.Position ~= tapStart then
+			-- Like input.rs move_arena, a swipe entirely between samples fires
+			-- where it ended. Keep the inset already applied on landing.
+			local travel = input.Position - tapStart
+			pendingTap += Vector2.new(travel.X, travel.Y)
+		end
+		priorTap = nil
 		aimTouch = nil
-	else
+	elseif input.UserInputType ~= Enum.UserInputType.Touch then
 		buttons.keys[input.KeyCode] = nil
 		if input.KeyCode == Enum.KeyCode.ButtonR2 then
 			PlayerInput.fire(buttons, "gamepad", false)
@@ -257,13 +323,9 @@ UserInputService.InputChanged:Connect(function(input: InputObject, processed: bo
 	elseif input == fireTouch and Controls.fire then
 		TouchInput.move(Controls.fire, touchPoint(input))
 	elseif
-		input.UserInputType == Enum.UserInputType.MouseMovement
-		and input.Delta.Magnitude > 0
-		and not touchOnly()
-		and not (stickTouch or fireTouch or aimTouch)
+		input.UserInputType == Enum.UserInputType.MouseMovement and input.Delta.Magnitude > 0
 	then
-		mouseLast = true
-		gamepadAim = nil
+		useMouse()
 	elseif input == aimTouch then
 		lookPixels += input.Position.X - aimTouchX
 		aimTouchX = input.Position.X
@@ -294,7 +356,13 @@ local function groundPoint(camera: Camera, screen: Vector2): Vector3?
 	return PlayerInput.ground(Controls.overheadView or camera.CFrame, camera.ViewportSize, screen)
 end
 
-export type Reading = { move: Vector2, aim: number?, firing: boolean, manualFire: boolean }
+export type Reading = {
+	move: Vector2,
+	aim: number?,
+	firing: boolean,
+	manualFire: boolean,
+	aimPressed: boolean,
+}
 
 function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local stick = gamepadMove
@@ -305,15 +373,34 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	local move = PlayerInput.move(buttons, stick)
 	local aim: number? = nil
 	local hull = tank and tank.PrimaryPart
-	local trigger, knob = TouchInput.fire(Controls.fire, shot, os.clock(), FirstPerson.enabled)
-	local manualFire = PlayerInput.takeFire(buttons) or aimTouch ~= nil or trigger
-	local touchAims = layout and not mouseLast and not gamepadAim and not FirstPerson.enabled
+	-- A second press can arrive before the previous lift is sampled. In
+	-- Classic give the release one reading before resuming the stick. Cockpit
+	-- always fires on press, so keep sampling the live finger there.
+	local now = os.clock()
+	local released = not FirstPerson.enabled and pendingShot ~= nil and now < pendingShot.expires
+	local trigger, knob = TouchInput.fire(
+		if released then nil else Controls.fire,
+		pendingShot or shot,
+		now,
+		FirstPerson.enabled
+	)
+	pendingShot = nil
+	-- Send a Classic tap or aimed release immediately even if assist was
+	-- already firing. Only the first sample needs the reliable trigger.
+	local aimPressed = not FirstPerson.enabled and (pendingTap ~= nil or (released and knob ~= nil))
+	local point = if aimTouch then touchPoint(aimTouch) else pendingTap
+	pendingTap = nil
+	local manualFire = PlayerInput.takeFire(buttons) or point ~= nil or trigger
+	local autoFire = false
+	local touchAims = layout
+		and not FirstPerson.enabled
+		and (point ~= nil or aimPressed or (not mouseLast and not gamepadAim))
 	if tank and hull and touchAims then
 		local pointer: number? = nil
 		local manual: number? = nil
 		local pos = hull.Position
-		if aimTouch then
-			local ground = groundPoint(camera, touchPoint(aimTouch))
+		if point then
+			local ground = groundPoint(camera, point)
 			if ground then
 				pointer = math.atan2(ground.X - pos.X, ground.Z - pos.Z)
 			end
@@ -332,8 +419,13 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		end
 		aim, Controls.path =
 			AimGuide.update(tank, camera, Controls.overheadView, previous, pointer, manual)
-		-- page.rs touch_fires: while the line is hot, fire as the gun reloads.
-		trigger = trigger or (Controls.path ~= nil and Controls.path.hot)
+		-- Keep tracking through CANCEL and spawn protection. Only a deliberate
+		-- shot should give up protection on a newly deployed tank.
+		autoFire = not manualFire
+			and (not Controls.fire or Controls.fire.stage ~= "cancelled")
+			and Controls.path ~= nil
+			and Controls.path.hot
+			and not tank:GetAttribute("Protected")
 	else
 		if Controls.path then
 			Controls.path = nil
@@ -341,7 +433,8 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 		end
 		if gamepadAim then
 			aim = math.atan2(gamepadAim.X, gamepadAim.Y)
-		elseif hull and not FirstPerson.enabled then
+		elseif hull and not FirstPerson.enabled and not gamepadPreferred then
+			-- The gamepad has no visible cursor. Keep the spawn bearing until aimed.
 			local ground = groundPoint(camera, UserInputService:GetMouseLocation())
 			if ground then
 				local offset = ground - hull.Position
@@ -352,8 +445,9 @@ function Controls.read(tank: Model?, camera: Camera, previous: number): Reading
 	return {
 		move = move,
 		aim = aim,
-		firing = manualFire or trigger,
+		firing = manualFire or autoFire,
 		manualFire = manualFire,
+		aimPressed = aimPressed,
 	}
 end
 
@@ -366,6 +460,15 @@ function Controls.takeLook(): (number, number)
 	local stick = 0
 	if FirstPerson.enabled then
 		stick = if stickTouch then stickVector.X else gamepadTurn
+		-- Let a deliberate right-thumb drag steer independently of throttle.
+		-- Resting on FIRE keeps the usual one-thumb turn on DRIVE.
+		local fire = Controls.fire
+		if fire and fire.cockpitX then
+			local turn = TouchInput.drive(fire).X
+			if turn ~= 0 then
+				stick = turn
+			end
+		end
 	end
 	return pixels, stick
 end

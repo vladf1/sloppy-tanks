@@ -10,80 +10,80 @@
     },
     "Tanks": {
       "assetId": "87890075714053",
-      "hash": "d01d6365f2507dcadd634330c38bbd1eac4ea5f18af069822b37e38f5092b0a0",
-      "bytes": 4112788,
-      "version": "4",
-      "module": "5040a8848df3e1c4"
+      "hash": "4f9b90b083394bd7ce95bceec5e482a43d1e8642bffaa831680edf018fa1b282",
+      "bytes": 3125344,
+      "version": "5",
+      "module": "84c41f3ee9cf165c"
     },
     "Cover_Harbor": {
       "assetId": "124593156215386",
-      "hash": "fd2a2f6b7259168b2d2b7b3daea9f8642fe62f3520edaf6fa02b989e9b8af622",
-      "bytes": 1069136,
-      "version": "6",
-      "module": "8ac0919624de7b8b"
+      "hash": "f86ae4f70eed2702fcd941426490b5c6b7f263064ecbe53a630323b695d9f9e2",
+      "bytes": 1068972,
+      "version": "7",
+      "module": "b6739b7b63545ad7"
     },
     "Cover_Neighborhood": {
       "assetId": "89618513693704",
-      "hash": "3587f605c3165239d12dc23f0ac9f6df99b2a8f4c8821965c823c5119b96afd5",
-      "bytes": 22781864,
-      "version": "8",
-      "module": "40078e2a2daed0ff"
+      "hash": "83024e7b9abdc67d8c1c1af8669a6a9bfbdefdf80ec8420d476786d121b46de2",
+      "bytes": 22763844,
+      "version": "9",
+      "module": "724b8f580074de7e"
     },
     "Cover_Quarry": {
       "assetId": "107017263115800",
-      "hash": "5f8926989232a5ed61af770c773469b96853415f5e00d2d3ecf98918246ba003",
-      "bytes": 2404980,
-      "version": "8",
-      "module": "022732b6dee335e1"
+      "hash": "64726018e7fda71f4a76edaefde4f9b2794c3b96b498cc5dde37198191d2049b",
+      "bytes": 2396644,
+      "version": "9",
+      "module": "8559a295f1e0d151"
     },
     "Cover_Village": {
       "assetId": "105194912490334",
-      "hash": "9e05ed65ebcba227fd8469364a913f8434eb6479a69c0c33e05a964505de7a86",
-      "bytes": 7397232,
-      "version": "9",
-      "module": "64a864d521597681"
+      "hash": "82d45e76585589d87ef908b7c3a201954c4d776d08d6afdac02fbe6d498ae4d2",
+      "bytes": 7373844,
+      "version": "10",
+      "module": "2ec60958a931ecce"
     },
     "Scenery_Harbor": {
       "assetId": "82575652248154",
-      "hash": "d369d17c6cd4b7bb68d182216f85dd5feae5775a17ef17f92a8a217c0c3c87d5",
-      "bytes": 5351100,
-      "version": "11",
-      "module": "3e8f8f7bc798acdf"
+      "hash": "84d32d6f9e6eb425e4e4406c8a031dcfdc47c9729abaffc52f78a1c2c5cbf1df",
+      "bytes": 4933784,
+      "version": "12",
+      "module": "d54a24cefea41b4e"
     },
     "Scenery_Neighborhood": {
       "assetId": "99846627303934",
-      "hash": "fff28053b3caafdc28b0ec022fef8318dc68d8290abbf26fda8fcae2fad32b09",
-      "bytes": 16859020,
-      "version": "9",
-      "module": "2c3742b8fed503dc"
+      "hash": "80694444763ad5673c2b66640a2b69c218f55f060893cc163bd69149060fba2a",
+      "bytes": 16795412,
+      "version": "10",
+      "module": "ba436d01ca7f8114"
     },
     "Scenery_Quarry": {
       "assetId": "89495987233310",
-      "hash": "a418789be00173710099ceedf8a90aef905bf4c17590827ee0c027bcfa845d61",
-      "bytes": 12106488,
-      "version": "10",
-      "module": "3829512a80c1af06"
+      "hash": "3993719c0b3840f30c4f8b37391e0c74e4abeaf365960cf8806134b0906a5ea8",
+      "bytes": 11365656,
+      "version": "11",
+      "module": "dbff440af66c5ccd"
     },
     "Scenery_Village": {
       "assetId": "109829232727146",
-      "hash": "e8aa597feca0aad9fd3a8448bfb7fd281e9b7b32bf3e450e37704665be27de2f",
-      "bytes": 5272884,
-      "version": "9",
-      "module": "329222160fa0c872"
+      "hash": "8486c7adb572661de9518d70f4b1ead50f955c440e1269d23a7f33e450873c10",
+      "bytes": 5120928,
+      "version": "10",
+      "module": "4138dc4ceaae1493"
     },
     "Bodies_Neighborhood": {
       "assetId": "127226560402974",
-      "hash": "1115931c9e0f1d7811a3e9bc89fbf1e9269e29f2bbc69ba74cc875214fc80223",
-      "bytes": 66333424,
-      "version": "1",
-      "module": "70511070c4b80d69"
+      "hash": "c4fd80639abfd590c597a2e31c3b2d4f995c87bbaf55612c9a2777ea3b6032ca",
+      "bytes": 63371332,
+      "version": "2",
+      "module": "ec1d48784f5fdbc3"
     },
     "Bodies_Village": {
       "assetId": "139677055449968",
-      "hash": "fe0510e19a67e9f0ababc3bec3d3494bcd97fc7f2cfbcae29360bcbd9dd46ab6",
-      "bytes": 33129968,
-      "version": "1",
-      "module": "3cdbdf46c8e7c53f"
+      "hash": "e410b26ee5373262a83a82d2125b80f0636a34403303cc44c24cb3dbdddc437b",
+      "bytes": 32477696,
+      "version": "2",
+      "module": "88a85c1e630f77d4"
     },
     "Timber": {
       "assetId": "88243417864036",
@@ -91,6 +91,118 @@
       "bytes": 1533136,
       "version": "1",
       "module": "6f1a1239fd41558a"
+    },
+    "Footings_Village": {
+      "assetId": "113388942035145",
+      "hash": "1167fc4d8fd1ecddfc8fa3e834ca7f6371950faa389534960ea0523ea8eda2c5",
+      "bytes": 10355988,
+      "version": "1",
+      "module": "96641355d66a5829"
+    },
+    "HouseSkins_Neighborhood_01": {
+      "assetId": "109268374722519",
+      "hash": "e7ef9fc3129949efe481f3e770c2671127d197b8efca03d22df5202d0318f5b5",
+      "bytes": 13647524,
+      "version": "1",
+      "module": "61a580e478d74804"
+    },
+    "HouseSkins_Neighborhood_02": {
+      "assetId": "81515484807683",
+      "hash": "935c48bb7ac4116eb1567c5680c20b3d639ce14c720a87dc126af4c51c4fcfd4",
+      "bytes": 13391476,
+      "version": "1",
+      "module": "51a800558fb21872"
+    },
+    "HouseSkins_Neighborhood_03": {
+      "assetId": "115969123073000",
+      "hash": "ebcb655cab75e47189bcb210c7e8da217a0fc15f0f9ff16419a8372ce9ed42f3",
+      "bytes": 13707892,
+      "version": "1",
+      "module": "995751f52f6f6938"
+    },
+    "HouseSkins_Neighborhood_04": {
+      "assetId": "99883771899776",
+      "hash": "1d4b30e3487213f2d0eecc5f8d56dcf0dbc72cd4c4235a9e2d7e799e8489f2bf",
+      "bytes": 15275788,
+      "version": "1",
+      "module": "ac264d9e6e217dd3"
+    },
+    "HouseSkins_Neighborhood_05": {
+      "assetId": "140718267890593",
+      "hash": "1662d36ed46c230770a9799e0309b4ef35053a4acda16d906ea4edfa6c568f28",
+      "bytes": 15725904,
+      "version": "1",
+      "module": "6d54b22e3ffe4a21"
+    },
+    "HouseSkins_Neighborhood_06": {
+      "assetId": "125626376046520",
+      "hash": "07e5caeeaf06b04d4a256bf61c9fe5f5de0463ff33ceb01fd0b7942b0acb86e0",
+      "bytes": 13491100,
+      "version": "1",
+      "module": "5b3e987cbccc8a48"
+    },
+    "HouseSkins_Neighborhood_07": {
+      "assetId": "111150632828823",
+      "hash": "1f27ec20de08fa2b66490207ed3f83e57471b2351a83b02e480c47836d7672c3",
+      "bytes": 13068720,
+      "version": "1",
+      "module": "d269ef210be809ea"
+    },
+    "HouseSkins_Village_01": {
+      "assetId": "115986799015448",
+      "hash": "d8778c76d8aedfd479e3848ca4cc0f59f5bd431ac69ca5b601d6f19b6428968b",
+      "bytes": 15789676,
+      "version": "1",
+      "module": "c4b78b3c5c13bcfa"
+    },
+    "HouseSkins_Village_02": {
+      "assetId": "126221440892600",
+      "hash": "c2358ca2ae595095a03ba8ebc5c088c68e4b459b03fe320af1ffab9df3f11676",
+      "bytes": 15454324,
+      "version": "1",
+      "module": "a42764c074b014e3"
+    },
+    "HouseSkins_Village_03": {
+      "assetId": "126158329917285",
+      "hash": "99961cf70672d16dc806be196fb51b269b2ceb25778462bc95f6bdc28f4c5a19",
+      "bytes": 12880752,
+      "version": "1",
+      "module": "8579fd6b2a410af4"
+    },
+    "HouseHybrid_Neighborhood_01": {
+      "assetId": "128888346657698",
+      "hash": "e3efec1905bbe61805948146a3d901f46c5a244ff071f44555a2760d24771cec",
+      "bytes": 15433252,
+      "version": "1",
+      "module": "a9dfa20c004ea850"
+    },
+    "HouseHybrid_Neighborhood_02": {
+      "assetId": "118327552193453",
+      "hash": "1c8eee2f27db62ed094e702f6c4db38f7274a84959604d0d6ea7bf78df4c4cb8",
+      "bytes": 14642688,
+      "version": "1",
+      "module": "7f1df8bf4a630bf5"
+    },
+    "HouseHybrid_Neighborhood_03": {
+      "assetId": "75934649840238",
+      "hash": "686943a831035f126ac816f228c5a00d8c9885fdf551e70d09a444ff919d9e14",
+      "bytes": 5965860,
+      "version": "1",
+      "module": "0a513c39e21f1e23"
+    },
+    "HouseHybrid_Village_01": {
+      "assetId": "128379168691451",
+      "hash": "9a0bb3b1f398cf93a1e32fa7266991dec5a6c1e36bb46c75dd32d9d83cd1878a",
+      "bytes": 15066012,
+      "version": "1",
+      "module": "041cb5cda41d6c34"
+    },
+    "HouseHybrid_Village_02": {
+      "assetId": "111184712155300",
+      "hash": "09c071e84ae3d6ccae1bdb07b0a4467f5443ab03635caa4e9f242a5d7debb92d",
+      "bytes": 2619584,
+      "version": "1",
+      "module": "03e31339f3ef4f9f"
     }
   }
 }

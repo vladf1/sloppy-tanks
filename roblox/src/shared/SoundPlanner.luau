@@ -2,6 +2,7 @@
 -- crates/web/src/sounds.rs: the event mix, before the shell's volume control.
 -- The listener rides the tank, so a zoom or a flight into the seat changes no gain.
 
+local Arcade = require(script.Parent.Arcade)
 local M = require(script.Parent.Config).M
 
 local SoundPlanner = {}
@@ -11,6 +12,24 @@ local FADE_DISTANCE = 40 * M
 local MIN_DISTANCE_GAIN = 0.05
 local STEREO_DISTANCE = 25 * M
 
+-- On Roblox a single network update can deliver a whole volley. Preserve a
+-- pair of close impacts and a separate report from each distant flank so
+-- incoming fire still reads over the rest of the room.
+local CLOSE_IMPACT = 12 * M
+local IMPACT_INTERVAL_MS = 25
+
+-- Each event plays immediately, before we know what else the server will send.
+-- A close effect checks its own clock and restarts both, so only a far-then-close
+-- pair can play within one interval.
+local CLOSE_CLOCK: { [string]: string } = {
+	shot = "closeShot",
+	destruction = "closeDestruction",
+	laser = "closeLaser",
+	explosion = "closeExplosion",
+	bounce = "closeBounce",
+	spreadHit = "closeSpreadHit",
+}
+
 -- All variants in a family share its interval, in milliseconds on the frame clock.
 local INTERVAL_MS: { [string]: number } = {
 	hit = 80,
@@ -18,6 +37,8 @@ local INTERVAL_MS: { [string]: number } = {
 	explosion = 70,
 	destruction = 80,
 	laser = 50,
+	-- A special KO in Feed can also raise RankIndex on the next HUD update.
+	promotion = 100,
 }
 local GAIN: { [string]: number } = {
 	hit = 0.14,
@@ -28,6 +49,42 @@ local GAIN: { [string]: number } = {
 }
 local OTHER_GAIN = 0.18
 
+-- Roblox cues reuse the uploaded clips. A bounce rings higher than the muzzle,
+-- and the three Spread pellets landing together make one heavier impact. Keep
+-- their clocks separate from the muzzle, a final stop, and the player's hit tick.
+type Cue = { sample: string, pitch: number, gain: number, intervalMs: number? }
+local cues: { [string]: Cue } = {
+	bounce = {
+		sample = "shot-ricochet",
+		pitch = 1.43,
+		gain = 0.14,
+		intervalMs = IMPACT_INTERVAL_MS,
+	},
+	pierce = { sample = "impact", pitch = 1.45, gain = 0.18 },
+	spreadHit = { sample = "impact", pitch = 0.77, gain = 0.21, intervalMs = 30 },
+	minePlaced = { sample = "impact", pitch = 0.45, gain = 0.15 },
+	ammoEmpty = { sample = "impact", pitch = 1.8, gain = 0.1, intervalMs = 350 },
+	knockout = { sample = "pickup", pitch = 1.45, gain = 0.14 },
+	tankSelect = { sample = "impact", pitch = 0.52, gain = 0.14, intervalMs = 75 },
+	vote = { sample = "impact", pitch = 1.25, gain = 0.1, intervalMs = 75 },
+	equip = { sample = "pickup", pitch = 1.25, gain = 0.14, intervalMs = 100 },
+	deploy = { sample = "promotion", pitch = 1.25, gain = 0.13, intervalMs = 400 },
+	-- Playing the same triad an octave down gives it a slower answering line.
+	victoryBass = { sample = "promotion", pitch = 0.575, gain = 0.1 },
+	victory = { sample = "promotion", pitch = 1.15, gain = 0.135 },
+	defeat = { sample = "impact", pitch = 0.38, gain = 0.15 },
+}
+SoundPlanner.cues = cues
+
+-- Match the feed's milestones. Holding a streak is quieter than reaching a new tier.
+function SoundPlanner.knockout(multi: number, streak: number, first: boolean): (string, number?)
+	local tier = Arcade.tier(streak)
+	if first or multi >= 2 or tier > Arcade.tier(streak - 1) then
+		return "promotion", 1 + 0.07 * math.min(4, multi - 1) + 0.06 * (tier - 1)
+	end
+	return "knockout", nil
+end
+
 local SHOT_BY_WEAPON: { [string]: string } = {
 	Standard = "shot",
 	Spread = "shot-spread",
@@ -37,8 +94,10 @@ local SHOT_BY_WEAPON: { [string]: string } = {
 	Piercing = "shot-piercing",
 }
 
-function SoundPlanner.shot(weapon: string?): string
-	return SHOT_BY_WEAPON[weapon or "Standard"] or "shot"
+-- The guided Hunter missile has a higher launch report than an ordinary rocket.
+local TOW_RATE = 1.32
+function SoundPlanner.shot(weapon: string?): (string, number?)
+	return SHOT_BY_WEAPON[weapon or "Standard"] or "shot", if weapon == "Tow" then TOW_RATE else nil
 end
 
 function SoundPlanner.destruction(cover: string?): string?
@@ -70,17 +129,32 @@ function SoundPlanner.plan(
 	if distance > AUDIBLE_DISTANCE then
 		return nil, 0
 	end
+	local across = offset.X * right.X + offset.Z * right.Z
 	local kind = FAMILY[name] or name
-	local interval = INTERVAL_MS[kind]
+	local cue = cues[name]
+	local gain = if cue then cue.gain else GAIN[kind] or OTHER_GAIN
+	local interval = if cue then cue.intervalMs else INTERVAL_MS[kind]
+	if kind == "impact" then
+		interval = IMPACT_INTERVAL_MS
+		if distance > CLOSE_IMPACT then
+			kind = if across < 0 then "farLeft" else "farRight"
+		elseif last.impact and nowMs - last.impact < IMPACT_INTERVAL_MS then
+			kind = "secondImpact"
+		end
+	end
 	if interval then
-		if not ownShot and last[kind] and nowMs - last[kind] < interval then
+		local close = if ownShot or distance <= CLOSE_IMPACT then CLOSE_CLOCK[kind] else nil
+		local previous = last[close or kind]
+		if not ownShot and previous and nowMs - previous < interval then
 			return nil, 0
+		end
+		if close then
+			last[close] = nowMs
 		end
 		last[kind] = nowMs
 	end
 	local fade = math.max(MIN_DISTANCE_GAIN, 1 - distance / FADE_DISTANCE)
-	local across = offset.X * right.X + offset.Z * right.Z
-	return (GAIN[kind] or OTHER_GAIN) * fade, math.clamp(across / STEREO_DISTANCE, -1, 1)
+	return gain * fade, math.clamp(across / STEREO_DISTANCE, -1, 1)
 end
 
 return SoundPlanner

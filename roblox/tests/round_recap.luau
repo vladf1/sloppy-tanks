@@ -47,6 +47,20 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(line == "One more run?", "missing cause leaves the prompt intact")
 	end)
 
+	test("a phone names the weapon before the attacker on a Solo loss", function()
+		local enemy = { killer = "DUST DEVIL", weapon = "Rocket" }
+		assert(Report.phoneCause("lost", enemy) == "Rocket blast  ·  DUST DEVIL")
+		assert(
+			Report.phoneCause("lost", { killer = "Me", weapon = "Mine", ownGoal = true })
+				== "Mine explosion  ·  Self-inflicted"
+		)
+		assert(Report.phoneCause("lost", { weapon = "Drum" }) == "Exploding barrel")
+		assert(Report.phoneCause("lost", { killer = "NITRO" }) == "Destroyed by NITRO")
+		assert(Report.phoneCause("lost", { weapon = "None", killer = "" }) == nil)
+		assert(Report.phoneCause("lost", nil) == nil)
+		assert(Report.phoneCause("won", enemy) == nil and Report.phoneCause("ended", enemy) == nil)
+	end)
+
 	test("a multikill and busiest minute use rolling, half-open windows", function()
 		local record = CombatRecord.new()
 		for _, time in { 0, 5, 9, 60 } do
@@ -102,6 +116,25 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 			#fresh.recentKills == 0 and fresh.stats.multikill == 0,
 			"the next round starts empty"
 		)
+	end)
+
+	test("a first or incomplete kill record sets a target without claiming a tie", function()
+		local previous = { pickups = 1 }
+		local goal = Report.progress(3, previous.kills, false, true)
+		assert(goal.text == "Next goal · 4 KOs" and not goal.record and not goal.meter)
+		assert(Report.progress(0, nil, false, true).text == "Next goal · 1 KO")
+		assert(Report.progress(3, nil, false, false).text == "UNRANKED RUN")
+		assert(Report.progress(3, 3, false, true).record)
+	end)
+
+	test("Solo phone KOs compare with an earlier eligible run, never with this run", function()
+		assert(Report.phoneKillLabel(6, { kills = 8 }) == "KOs · BEST 8")
+		assert(Report.phoneKillLabel(0, { kills = 8 }) == "KOs · BEST 8")
+		assert(Report.phoneKillLabel(6, { kills = 6 }) == "KOs · TIED BEST")
+		assert(Report.phoneKillLabel(0, { kills = 0 }) == "KOs")
+		assert(Report.phoneKillLabel(6, { kills = 2 }) == "KOs", "keep the new-best star")
+		assert(Report.phoneKillLabel(6, { longestLife = 180 }) == "KOs", "partial best")
+		assert(Report.phoneKillLabel(6, nil) == "KOs", "first or unranked run")
 	end)
 
 	test("the report leads with records and only prints three notable highlights", function()

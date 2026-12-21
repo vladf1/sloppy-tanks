@@ -34,6 +34,7 @@ type Plume = {
 	flame: Beam,
 	tip: Attachment,
 	spacing: number,
+	rate: number?,
 	scale: number,
 	phase: number,
 }
@@ -206,12 +207,11 @@ local TRACERS = {
 	Piercing = { tail = 7.0, width = 0.14, head = 0.9, body = Vector3.new(0.19, 0.19, 1.2) * 0.8 },
 	Ricochet = { tail = 3.0, width = 0.18, head = 1.0, body = Vector3.new(0.62, 0.24, 0.62) * 0.65 },
 } :: { [string]: { tail: number, width: number, head: number, body: Vector3 } }
--- effects/tracers.rs. Normalise the HDR tint for ColorSequence and
--- recover its intensity with the emitter's brightness.
+-- effects/tracers.rs. Normalise the HDR tint for Color3 and recover its
+-- intensity with the billboard's brightness.
 local TRACER_GAIN = 3.6
 local TRACER_WHITE = 0.7
 local TRACER_OPACITY = 0.9
-local HALO_OPACITY = 0.55
 -- effects/projectiles.rs RICOCHET_SPIN, radians per second.
 local RICOCHET_SPIN = 12
 local WIDTH_PER_SPEED = 0.0035
@@ -220,10 +220,10 @@ local WIDTH_PER_SPEED = 0.0035
 local BEAM_CORE = 0.39
 -- The built-in sprite has transparent margins. Match its visible diameter
 -- and the streak's edge fade against the web shot over the Village dirt.
-local HALO_SIZE = 1.03
+local HALO_SIZE = 2
+local HALO_OPACITY = 0.43
 local BEAM_BRIGHTNESS = 1.75
 local BEAM_EMISSION = 0.73
-local HALO_EMISSION = 0.55
 local GLOW_TEXTURE = "rbxasset://textures/particles/explosion01_implosion_main.dds"
 
 local function tracerColor(team: number): Color3
@@ -243,6 +243,7 @@ local FLAME_COLOR = ColorSequence.new({
 	ColorSequenceKeypoint.new(1, Color3.fromHex("c0280a")),
 })
 local SMOKE_LIFE = NumberRange.new(0.8, 1.5)
+local exhaustDensity: number
 
 local function missilePlume(part: BasePart, weapon: string, phase: number, scale: number): Plume
 	local root = Instance.new("Attachment")
@@ -296,7 +297,13 @@ local function animatePlume(plume: Plume, age: number, speed: number)
 	plume.tip.Position = plume.flame.Attachment0.Position
 		+ Vector3.new(0, 0, 1.05 * flicker * plume.scale)
 	plume.flame.Width0 = 0.42 * plume.scale * pulse
-	plume.smoke.Rate = speed / plume.spacing
+	-- Thin only the lingering smoke. The motor stays visible at every tier.
+	-- Once a rocket reaches top speed, avoid rewriting Rate every frame.
+	local rate = speed / plume.spacing * exhaustDensity
+	if rate ~= plume.rate then
+		plume.rate = rate
+		plume.smoke.Rate = rate
+	end
 end
 
 local function flightPart(
@@ -352,23 +359,23 @@ local function flightPart(
 	streak.FaceCamera = true
 	streak.Segments = 5
 	streak.Parent = part
-	-- One soft sprite fixed to the shell, not a trail of lingering particles.
-	local glow = Instance.new("ParticleEmitter")
-	glow.Enabled = false
-	glow.Texture = GLOW_TEXTURE
-	glow.LockedToPart = true
-	glow.Speed = NumberRange.new(0)
-	glow.Lifetime = NumberRange.new(Config.Combat.projectileLifetime + 1)
-	glow.LightEmission = HALO_EMISSION
-	glow.LightInfluence = 0
-	-- Against sunlit earth the stock additive sprite washes out to white.
-	-- Keep the team's hue in the halo and let the painted nose show through.
-	glow.Color = ColorSequence.new(color)
-	glow.Brightness = TRACER_GAIN + TRACER_WHITE
-	glow.Transparency = NumberSequence.new(1 - HALO_OPACITY)
-	glow.Size = NumberSequence.new(tracer.head * M * HALO_SIZE)
-	glow.Parent = head
-	glow:Emit(1)
+	-- A LockedToPart particle emitted offscreen can enter view offset from
+	-- its shell and orbit a spinning disc. Draw directly at the beam head.
+	local diameter = tracer.head * M * HALO_SIZE
+	local halo = Instance.new("BillboardGui")
+	halo.Size = UDim2.fromScale(diameter, diameter)
+	halo.Adornee = head
+	halo.AlwaysOnTop = false
+	halo.LightInfluence = 0
+	halo.Brightness = TRACER_GAIN + TRACER_WHITE
+	local glow = Instance.new("ImageLabel")
+	glow.Size = UDim2.fromScale(1, 1)
+	glow.BackgroundTransparency = 1
+	glow.Image = GLOW_TEXTURE
+	glow.ImageColor3 = color
+	glow.ImageTransparency = 1 - HALO_OPACITY
+	glow.Parent = halo
+	halo.Parent = head
 	return part, tail, tracer.tail * M, nil
 end
 
@@ -587,9 +594,13 @@ function handlers.playerHit()
 	Sounds.play("hit")
 end
 
+function handlers.minePlaced()
+	Sounds.play("minePlaced")
+end
+
 function handlers.pierce(event)
 	impact(event.position, "Piercing")
-	Sounds.play("impact", event.position)
+	Sounds.play("pierce", event.position)
 end
 
 function handlers.explosion(event)
@@ -600,7 +611,10 @@ end
 function handlers.tankDeath(event)
 	Blasts.tankDeath(event)
 	WreckFires.start(event)
-	Sounds.play("explosion", event.position)
+	-- sounds.rs: a burnout stays inside the hull. A mine or rocket plays its own blast.
+	if not event.burnout then
+		Sounds.play("explosion", event.position)
+	end
 end
 
 handlers["break"] = function(event)
@@ -1050,7 +1064,6 @@ function handlers.pickup(event)
 		}),
 		acceleration = Vector3.new(0, 1.5 * M, 0),
 	})
-	Sounds.play("pickup", event.position)
 end
 
 function Effects.init()
@@ -1070,6 +1083,10 @@ function Effects.init()
 	WreckFires.init(folder)
 	Blasts.init(folder)
 	Tracks.init(folder)
+	exhaustDensity = PerfTier.current().particles
+	PerfTier.onChange(function(budget)
+		exhaustDensity = budget.particles
+	end)
 	local paused = false
 
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
@@ -1102,7 +1119,8 @@ function Effects.init()
 			local own = shot.shooter == Players.LocalPlayer:GetAttribute("TankId")
 			muzzleFlash(shot.muzzle + correction, shot.weapon, shot.velocity.Unit)
 			recoil(shot.shooter)
-			Sounds.play(SoundPlanner.shot(shot.weapon), shot.muzzle + correction, own)
+			local sample, pitch = SoundPlanner.shot(shot.weapon)
+			Sounds.play(sample, shot.muzzle + correction, own, pitch)
 		end
 	end)
 
@@ -1126,7 +1144,7 @@ function Effects.init()
 			flight.correction = Vector3.zero
 			place(flight)
 		end
-		Sounds.play("impact", update.position)
+		Sounds.play("bounce", update.position)
 	end)
 
 	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
@@ -1144,7 +1162,10 @@ function Effects.init()
 		end
 		if ending.how == "hit" and ending.weapon ~= "Rocket" then
 			impact(ending.position, ending.weapon)
-			Sounds.play("impact", ending.position)
+			Sounds.play(
+				if ending.weapon == "Spread" then "spreadHit" else "impact",
+				ending.position
+			)
 		end
 	end)
 

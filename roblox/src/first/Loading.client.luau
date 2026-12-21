@@ -9,6 +9,24 @@ local LoadingView = require(script.Parent:WaitForChild("LoadingView"))
 local view = LoadingView.show("Loading")
 ReplicatedFirst:RemoveDefaultLoadingScreen()
 
+-- In legacy places the chat window can initialize after the game hides
+-- CoreGui and cover the hangar. Close it once when its client registers.
+if game:GetService("TextChatService").ChatVersion == Enum.ChatVersion.LegacyChatService then
+	task.spawn(function()
+		local gui = game:GetService("StarterGui")
+		local playerGui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui", 5)
+		if not playerGui or not playerGui:WaitForChild("Chat", 5) then
+			return
+		end
+		for _ = 1, 10 do
+			if pcall(gui.SetCore, gui, "ChatActive", false) then
+				return
+			end
+			task.wait(0.1)
+		end
+	end)
+end
+
 local loaded, ready = false, false
 while true do
 	local failure = storage:GetAttribute("BuildFailed")
@@ -36,7 +54,11 @@ while true do
 				print(string.format("Loading: joined in %.2f s", os.clock() - started))
 				break
 			end
-			view.say("Joining match", "FINDING YOUR SEAT")
+			if LoadingView.preparing then
+				view.say("Joining battle", "PREPARING MODELS AND TEXTURES")
+			else
+				view.say("Joining match", "FINDING YOUR SEAT")
+			end
 			view.advance(0.95)
 		else
 			local map = storage:GetAttribute("BuildMap") or "the battlefield"

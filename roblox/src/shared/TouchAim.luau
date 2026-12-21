@@ -41,12 +41,13 @@ function TouchAim.bearing(offset: Vector3, velocity: Vector3, speed: number): nu
 end
 
 -- Keep the previous target unless another is clearly nearer. A drag chooses the
--- nearest lane to its direction, snapping completely within the hull's width.
+-- nearest lane to its direction. Remember even a partial pull for the next tap,
+-- but return a lock only when tracking or fully snapped.
 function TouchAim.choose(
 	candidates: { Candidate },
 	tracked: Model?,
 	manual: number?
-): (number?, Model?)
+): (number?, Model?, boolean)
 	local best, kept = nil, nil
 	local closest = math.huge
 	local angle = manual
@@ -75,7 +76,7 @@ function TouchAim.choose(
 		end
 		angle = best and best.angle
 	end
-	return angle, best and best.tank
+	return angle, best and best.tank, best ~= nil and (not manual or closest <= SNAP_REACH)
 end
 
 -- A led target can drive onto the line. A wall before the target's projection

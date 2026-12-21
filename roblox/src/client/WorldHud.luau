@@ -6,15 +6,16 @@
 --
 -- * The player ring: a dark rim under yellow paint round the player's own tank, lying
 --   just over the spawn pads and grown with the vehicle; for 2.5 s after each spawn a
---   yellow ring pulses out from it. Hidden while seated in the turret.
+--   yellow ring pulses out from it. When touch hides the sight, the ring briefly
+--   widens on a confirmed hit. Hidden while seated in the turret.
 -- * The reticle: a dark ring and four ticks under a cream one with a gold centre, lying
 --   flat just over the aiming plane where the pointer meets it, drawn over everything.
 --   It stands in for the mouse cursor in the overhead view: faint while the gun
---   reloads, white and a fifth larger for 0.16 s after the player's round hurts an
---   enemy. First person draws its own reticle (FirstPerson.reticle).
+--   reloads, white and a fifth larger for 0.16 s after the player damages an
+--   enemy hull. First person draws its own reticle (FirstPerson.reticle).
 -- * The tank bars over every tank: the hull fill (green, orange or red by its share,
---   never the team's colour) on a navy track in a dark rim, with a team-coloured edge
---   and pointer, the dark ember trail of the last hit, rank chevrons, and the shield and
+--   never the team's colour) on a navy track in a dark rim, with a team-coloured edge,
+--   a pointer for opponents, the last hit's trail, rank chevrons, and the shield and
 --   spawn-protection meters over it. World-sized, but held under a share of the view
 --   and turned to face it; faded out behind solid cover.
 --
@@ -65,8 +66,6 @@ local PLAYER_BAR_HEIGHT = 2.85
 local HIT_CONFIRMATION_SECONDS = 0.16
 local SPAWN_CUE_SECONDS = 2.5
 local SPAWN_PULSE_SECONDS = 1.25
--- A new tank's gun is loaded this long after it spawns (Tanks.luau `spawn`).
-local SPAWN_RELOAD_SECONDS = 0.5
 -- The vehicles' model scale (sim/model_data.rs `vehicle_scale`): the ring grows with it.
 local VEHICLE_SCALE = {
 	Scout = (3.59 / 2.3) * (1.95 / 3.66),
@@ -81,6 +80,7 @@ local LIE_FLAT = CFrame.Angles(math.pi / 2, 0, 0) -- a cylinder's axis (Z) turne
 
 -- World heights of the ring's dark rim and yellow paint: both clear the tallest spawn
 -- pad deck (0.2325 m) (`PLAYER_RING_RIM_HEIGHT`, `PLAYER_RING_PAINT_HEIGHT`).
+local RING_HIT_SCALE = 1.12 -- view.rs RING_HIT_SCALE
 local RING_RIM = { inner = 1.48, outer = 1.9, color = hex(0x172f4a), height = 0.26 }
 local RING_PAINT = { inner = 1.56, outer = 1.8, color = hex(0xffe522), height = 0.28 }
 local PULSE = { inner = 1.8, outer = 1.96, color = hex(0xffe522), height = 0.3 }
@@ -124,6 +124,10 @@ local BAR_TRAIL = hex(0xa8432a)
 local BAR_EDGE_COLORS = { hex(0x2a78d0), hex(0xc22c3c) }
 -- The edge's band round the rim: 1.95 × 0.43 outside, 1.82 × 0.30 inside.
 local BAR_EDGE_BAND = 0.065
+-- Roblox draws the bar as UI. At long range on a phone, keep enough pixels
+-- for the enemy notch and a full pixel of team colour around the health fill.
+local BAR_MIN_WIDTH_PIXELS = 22
+local BAR_MIN_EDGE_PIXELS = 1
 local HEALTHY_COLOR = hex(0x5fe39a)
 local WARNING_COLOR = hex(0xff9a3c)
 local CRITICAL_COLOR = hex(0xff4d5e)
@@ -151,6 +155,7 @@ local TRAIL_DRAIN_PER_SECOND = 2.2
 -- footprints get for meshes bulging past them (`BAR_FADE_RATE`, `SIGHT_MARGIN`).
 local BAR_FADE_RATE = 14
 local SIGHT_MARGIN = 0.3
+local SIGHT_EPSILON = 1e-9
 local SOLID_COVER = {
 	Rock = true,
 	Container = true,
@@ -180,13 +185,6 @@ local UNDER_RIM: Canvas = {
 	height = RIM_BOTTOM - (BOARD.top - BOARD.height),
 }
 
--- Hit confirmation: the server tells the shooter nothing, so a hit is the player's own
--- round ending (or a piercing one passing) at an enemy whose hull or shield drops within
--- this window (seconds), however the two arrive. A contact counts out to the hull's
--- half length and this slack (metres).
-local CONFIRM_WINDOW = 0.4
-local CONTACT_SLACK = 1
-
 -- State --------------------------------------------------------------------------------
 
 local folder: Folder
@@ -205,26 +203,26 @@ local center: CylinderHandleAdornment
 
 local own: Model? = nil
 local ownTeam: number? = nil
-local ownVehicle: string? = nil
+local ringScale = -1
 local wasAlive = false
 local spawnCue = 0
 local aimPoint = Vector3.new(0, AIM_PLANE_HEIGHT, 0)
 local reticleScale = -1
-local reticleLook: string? = nil
+local paintedLook: typeof(RETICLE_LOOKS.ready)? = nil
 local cursorHidden = false
 local reloadUntil = 0
-local reloadDuration = SPAWN_RELOAD_SECONDS
+local reloadDuration = 0
+local reloadRate = 1
 local confirmUntil = 0
-local myShots: { [any]: { weapon: string, at: number } } = {}
-local contacts: { { at: Vector3, reach: number, time: number } } = {}
-local drops: { { model: Model, time: number } } = {}
--- Each tank's last hull and shield, to see them drop.
-local lastArmor: { [Model]: { health: number, shield: number } } = {}
+local pausedAt: number? = nil
+local pausedSeconds = 0
 
 type Trail = { ratio: number, last: number, hold: number, time: number }
 type Paint = { object: Instance, property: string, opacity: number }
 type Bar = {
-	model: Model,
+	team: number,
+	pointer: Frame,
+	huntChanged: RBXScriptConnection,
 	board: Frame,
 	paints: { Paint },
 	edge: UIStroke,
@@ -259,8 +257,22 @@ local lastOverButtonAt = 0
 local cachedOverButton = false
 
 -- Solid cover footprints, metres: axis-aligned boxes rising from the ground.
-type Footprint = { model: Instance, x: number, z: number, hw: number, hd: number, h: number }
+type Footprint = {
+	model: Instance,
+	x: number,
+	z: number,
+	hw: number,
+	hd: number,
+	h: number,
+	x0: number,
+	x1: number,
+}
 local footprints: { Footprint } = {}
+-- Both bar anchors clear the Neighborhood's low concrete fences. Append
+-- short blockers only when a sight line actually dips below them.
+local SHORT_COVER = 1.25
+local shortCover: { { model: Instance, def: Layout.Cover } } = {}
+local tallCount = 0
 local coverFolder: Instance? = nil
 local coverMap: string? = nil
 local coverDirty = true
@@ -277,7 +289,7 @@ local function approach(current: number, target: number, rate: number, dt: numbe
 end
 
 local function now(): number
-	return os.clock()
+	return (pausedAt or os.clock()) - pausedSeconds
 end
 
 local function ownAlive(): boolean
@@ -408,7 +420,8 @@ end
 
 local function tint(bar: Bar, object: Instance, property: string, opacity: number)
 	table.insert(bar.paints, { object = object, property = property, opacity = opacity });
-	(object :: any)[property] = 1 - opacity
+	-- A hunt can start mid-fade. Match what was last drawn, even when hidden.
+	(object :: any)[property] = 1 - opacity * (if bar.appliedFade < 0 then 1 else bar.appliedFade)
 end
 
 -- A rectangle of the bar centred on (x, y) in `canvas` units; `radius` rounds it, and a
@@ -545,6 +558,41 @@ local function chevron(bar: Bar, parent: Instance, x: number, y: number): Frame
 	return group
 end
 
+-- The bar already handles cover, distance and the flight into the cockpit.
+-- Keep the same gold tab for either side, opposite the rank chevrons and
+-- outside the team rim. At minimum bar size a name can sit just 3 px above it.
+local function watchHunt(model: Model, bar: Bar): RBXScriptConnection
+	local mark: TextLabel? = nil
+	local function update()
+		local hunted = model:GetAttribute("Hunted") == true
+		if mark then
+			mark.Visible = hunted
+		elseif hunted then
+			local tab = Instance.new("TextLabel")
+			tab.Name = "AceHunt"
+			tab.Text = "ACE"
+			tab.FontFace = HudKit.BOLD
+			tab.TextSize = 14
+			tab.TextColor3 = BAR_DARK
+			tab.BackgroundColor3 = HudKit.GOLD
+			tab.BorderSizePixel = 0
+			tab.AnchorPoint = Vector2.new(0, 0.5)
+			local right = (BAR_RIM_WIDTH / 2 + BAR_EDGE_BAND - BOARD.left) / BOARD.width
+			tab.Position = UDim2.new(right, 2, BOARD.top / BOARD.height, if bar.tag then 5 else 0)
+			tab.Size = UDim2.fromOffset(30, 15)
+			local corner = Instance.new("UICorner")
+			corner.CornerRadius = UDim.new(0, 3)
+			corner.Parent = tab
+			tint(bar, tab, "BackgroundTransparency", 1)
+			tint(bar, tab, "TextTransparency", 1)
+			tab.Parent = bar.board
+			mark = tab
+		end
+	end
+	update()
+	return model:GetAttributeChangedSignal("Hunted"):Connect(update)
+end
+
 local function buildBar(model: Model): Bar
 	local team = model:GetAttribute("Team") or 1
 	local edgeColor = BAR_EDGE_COLORS[team] or BAR_EDGE_COLORS[1]
@@ -556,7 +604,7 @@ local function buildBar(model: Model): Bar
 	board.AnchorPoint = Vector2.new(0.5, BOARD.top / BOARD.height)
 	board.Visible = false
 	local bar = {
-		model = model,
+		team = team,
 		board = board,
 		paints = {},
 		chevrons = {},
@@ -576,9 +624,13 @@ local function buildBar(model: Model): Bar
 		seen = frameNumber,
 	} :: any
 
-	-- The rim, and under it the notch with the team's pointer in it.
+	-- Only enemies get the downward point, so shape still distinguishes the
+	-- two sides when team colours are hard to tell apart.
 	rect(bar, board, BOARD, 0, 0, BAR_RIM_WIDTH, BAR_RIM_HEIGHT, BAR_DARK, 0.9, 10, 0.08)
 	local under = Instance.new("Frame")
+	bar.pointer = under
+	under.Name = "EnemyPointer"
+	under.Visible = ownTeam ~= nil and team ~= ownTeam
 	under.BackgroundTransparency = 1
 	under.BorderSizePixel = 0
 	under.ClipsDescendants = true
@@ -586,8 +638,8 @@ local function buildBar(model: Model): Bar
 	under.ZIndex = 11
 	place(under, BOARD, 0, UNDER_RIM.top - UNDER_RIM.height / 2, UNDER_RIM.width, UNDER_RIM.height)
 	under.Parent = board
-	diamond(bar, under, UNDER_RIM, 0, RIM_BOTTOM + 0.01, 0.155, BAR_DARK, 0.9, 1)
-	diamond(bar, under, UNDER_RIM, 0, RIM_BOTTOM - 0.005, 0.0975, edgeColor, 1, 2)
+	diamond(bar, under, UNDER_RIM, 0, RIM_BOTTOM + 0.01, 0.24, BAR_DARK, 0.9, 1)
+	diamond(bar, under, UNDER_RIM, 0, RIM_BOTTOM - 0.005, 0.165, edgeColor, 1, 2)
 	-- The empty track, then the team's edge round the rim.
 	rect(
 		bar,
@@ -697,14 +749,15 @@ local function buildBar(model: Model): Bar
 		tint(bar, label.Parent :: Instance, "TextTransparency", 0.6)
 		bar.tag = tag
 	end
+	bar.huntChanged = watchHunt(model, bar)
 	board.Parent = barLayer
 	return bar
 end
 
 -- `bar_scale`: the world scale of a bar `distance` metres from a lens with a vertical
--- field of view of `fovY` radians, on a view `viewHeight` pixels tall.
-local function barScale(distance: number, fovY: number, viewHeight: number): number
-	local view = 2 * distance * math.tan(fovY / 2)
+-- span of `span` at unit depth, on a view `viewHeight` pixels tall.
+local function barScale(distance: number, span: number, viewHeight: number): number
+	local view = distance * span
 	local far =
 		math.clamp((distance - BAR_NEAR_DISTANCE) / (BAR_FAR_DISTANCE - BAR_NEAR_DISTANCE), 0, 1)
 	far = far * far * (3 - 2 * far)
@@ -747,8 +800,30 @@ end
 
 -- Cover ---------------------------------------------------------------------------------
 
+-- Cache both X bounds for the first rejection test on every bar. The
+-- precise intersection still needs the centre and padded half-width.
+local function addFootprint(model: Instance, def: Layout.Cover)
+	local c, s = 1, 0
+	if def.turn and def.turn ~= 0 then
+		c, s = math.abs(math.cos(def.turn)), math.abs(math.sin(def.turn))
+	end
+	local hw = (def.w * c + def.d * s) / 2 + SIGHT_MARGIN
+	table.insert(footprints, {
+		model = model,
+		x = def.x,
+		z = def.z,
+		h = def.h,
+		hw = hw,
+		hd = (def.w * s + def.d * c) / 2 + SIGHT_MARGIN,
+		x0 = def.x - hw,
+		x1 = def.x + hw,
+	})
+end
+
 local function rebuildFootprints(mapId: string?)
 	table.clear(footprints)
+	table.clear(shortCover)
+	tallCount = 0
 	local map = mapId and Layout.maps[mapId]
 	if not map or not coverFolder then
 		return
@@ -757,18 +832,14 @@ local function rebuildFootprints(mapId: string?)
 		local id = model:GetAttribute("CoverId")
 		local def = id and map.cover[id]
 		if def and SOLID_COVER[def.kind] then
-			-- The turned box's axis-aligned footprint.
-			local c, s = math.abs(math.cos(def.turn or 0)), math.abs(math.sin(def.turn or 0))
-			table.insert(footprints, {
-				model = model,
-				x = def.x,
-				z = def.z,
-				hw = (def.w * c + def.d * s) / 2 + SIGHT_MARGIN,
-				hd = (def.w * s + def.d * c) / 2 + SIGHT_MARGIN,
-				h = def.h,
-			})
+			if def.h <= SHORT_COVER then
+				table.insert(shortCover, { model = model, def = def })
+			else
+				addFootprint(model, def)
+			end
 		end
 	end
+	tallCount = #footprints
 end
 
 local function refreshCover(mapId: string?)
@@ -803,8 +874,32 @@ end
 local function sightBlocked(eye: Vector3, target: Vector3): boolean
 	local ex: number, ey: number, ez: number = eye.X, eye.Y, eye.Z
 	local dx: number, dy: number, dz: number = target.X - ex, target.Y - ey, target.Z - ez
-	for _, cover in footprints do
-		if cover.model.Parent == nil then
+	-- Expand the segment's bounds slightly so rounding at grazing edges
+	-- leaves the decision to the exact intersection below.
+	local minY = math.min(ey, target.Y) - SIGHT_EPSILON
+	local minX, maxX =
+		math.min(ex, target.X) - SIGHT_EPSILON, math.max(ex, target.X) + SIGHT_EPSILON
+	local minZ, maxZ =
+		math.min(ez, target.Z) - SIGHT_EPSILON, math.max(ez, target.Z) + SIGHT_EPSILON
+	local limit = tallCount
+	if minY < SHORT_COVER then
+		if #shortCover > 0 then
+			for _, entry in shortCover do
+				addFootprint(entry.model, entry.def)
+			end
+			table.clear(shortCover)
+		end
+		limit = #footprints
+	end
+	for i = 1, limit do
+		local cover = footprints[i]
+		if
+			cover.h <= minY
+			or cover.x1 < minX
+			or cover.x0 > maxX
+			or cover.z + cover.hd < minZ
+			or cover.z - cover.hd > maxZ
+		then
 			continue
 		end
 		local enter, leave = 0, 1
@@ -816,7 +911,7 @@ local function sightBlocked(eye: Vector3, target: Vector3): boolean
 			else
 				origin, delta, centre, half = ez, dz, cover.z, cover.hd
 			end
-			if math.abs(delta) < 1e-9 then
+			if math.abs(delta) < SIGHT_EPSILON then
 				if math.abs(origin - centre) > half then
 					missed = true
 					break
@@ -834,7 +929,7 @@ local function sightBlocked(eye: Vector3, target: Vector3): boolean
 		if not missed then
 			-- The sight line's lowest point over the footprint.
 			local lowest = ey + dy * (if dy < 0 then leave else enter)
-			if lowest < cover.h then
+			if lowest < cover.h and cover.model.Parent ~= nil then
 				return true
 			end
 		end
@@ -844,119 +939,45 @@ end
 
 -- Hits and reloads ----------------------------------------------------------------------
 
-local function nearContact(
-	model: Model,
-	contact: { at: Vector3, reach: number, time: number }
-): boolean
-	local hull = model.PrimaryPart
-	if not hull then
-		return false
-	end
-	local stats = Config.Vehicles[model:GetAttribute("Vehicle") or ""]
-	local body = if stats then math.max(stats.width, stats.length) / 2 else 2 * M
-	local offset = hull.Position - contact.at
-	return Vector2.new(offset.X, offset.Z).Magnitude <= contact.reach + body + CONTACT_SLACK * M
-end
-
-local function confirm()
-	confirmUntil = now() + HIT_CONFIRMATION_SECONDS
-end
-
-local function addContact(at: Vector3, reach: number)
-	local contact = { at = at, reach = reach, time = now() }
-	table.insert(contacts, contact)
-	for _, drop in drops do
-		if contact.time - drop.time <= CONFIRM_WINDOW and nearContact(drop.model, contact) then
-			confirm()
-			return
-		end
-	end
-end
-
--- An enemy's hull or shield went down this frame.
-local function addDrop(model: Model)
-	local drop = { model = model, time = now() }
-	table.insert(drops, drop)
-	for _, contact in contacts do
-		if drop.time - contact.time <= CONFIRM_WINDOW and nearContact(model, contact) then
-			confirm()
-			return
-		end
-	end
-end
-
-local function watchArmor(model: Model)
-	local health = model:GetAttribute("Health") or 0
-	local shield = model:GetAttribute("Shield") or 0
-	local last = lastArmor[model]
-	if not last then
-		lastArmor[model] = { health = health, shield = shield }
-		return
-	end
-	local enemy = ownTeam ~= nil and model:GetAttribute("Team") ~= ownTeam
-	if enemy and (health < last.health or shield < last.shield) then
-		addDrop(model)
-	end
-	last.health, last.shield = health, shield
-end
-
-local function prune(t: number)
-	for i = #contacts, 1, -1 do
-		if t - contacts[i].time > CONFIRM_WINDOW then
-			table.remove(contacts, i)
-		end
-	end
-	for i = #drops, 1, -1 do
-		if t - drops[i].time > CONFIRM_WINDOW then
-			table.remove(drops, i)
-		end
-	end
-	for id, shot in myShots do
-		if t - shot.at > Config.Combat.projectileLifetime + 1 then
-			myShots[id] = nil
-		end
-	end
-	for model in lastArmor do
-		if model.Parent == nil then
-			lastArmor[model] = nil
-		end
-	end
+-- Both sights use the same timer and paint. A hit briefly takes precedence
+-- over the current reload without restarting it (view.rs update_player_indicators).
+function WorldHud.reticleLook(t: number?)
+	local time = t or now()
+	return if confirmUntil > time
+		then RETICLE_LOOKS.confirmed
+		elseif reloadUntil > time then RETICLE_LOOKS.reloading
+		else RETICLE_LOOKS.ready
 end
 
 -- The gun's reload after firing `weapon` (Weapons.luau `fireInterval`, a player's).
-local function fireInterval(model: Model, weapon: string): number
+local function fireInterval(model: Model, weapon: string, rapid: boolean?): (number, number)
 	local stats = Config.Weapons[weapon] or Config.Weapons.Standard
 	local interval = stats.interval
-	if (model:GetAttribute("Rapid") or 0) > 0 then
+	if rapid then
 		interval *= Config.Combat.rapidReloadMultiplier
 	end
 	local rank = Config.rankFor(model:GetAttribute("Xp") or 0)
-	return interval / (rank.fireRate * Config.Combat.playerFireRateMultiplier)
+	return interval / (rank.fireRate * Config.Combat.playerFireRateMultiplier), rank.fireRate
 end
 
 local function listen()
 	Net.remote("Shot").OnClientEvent:Connect(function(shot)
 		local model = own
-		if not model or shot.shooter == nil or shot.shooter ~= model:GetAttribute("TankId") then
-			return
+		if
+			model
+			and not shot.sidePellet
+			and shot.shooter ~= nil
+			and shot.shooter == model:GetAttribute("TankId")
+		then
+			reloadDuration, reloadRate = fireInterval(model, shot.weapon, shot.rapid)
+			reloadUntil = now() + reloadDuration
 		end
-		myShots[shot.id] = { weapon = shot.weapon, at = now() }
-		reloadDuration = fireInterval(model, shot.weapon)
-		reloadUntil = now() + reloadDuration
 	end)
-	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)
-		local shot = myShots[ending.id]
-		if not shot then
-			return
-		end
-		myShots[ending.id] = nil
-		local rocket = shot.weapon == "Rocket"
-		if ending.how == "intercepted" then
-			addContact(ending.position, ending.radius or Config.Combat.interceptionBlastRadius)
-		elseif ending.how == "mine" then
-			addContact(ending.position, Config.Mine.blastRadius)
-		elseif ending.how == "hit" then
-			addContact(ending.position, if rocket then Config.Combat.rocketBlastRadius else 0)
+	-- Tanks.damage sends this only to the attacker, on enemy hull damage.
+	-- A shield loss or another player's hit nearby must not confirm our shot.
+	Net.remote("Effect").OnClientEvent:Connect(function(event)
+		if event.kind == "playerHit" then
+			confirmUntil = now() + HIT_CONFIRMATION_SECONDS
 		end
 	end)
 end
@@ -967,7 +988,7 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 	frameNumber += 1
 	local tanks = workspace:FindFirstChild("Tanks")
 	local eye = camera.CFrame.Position
-	local fovY = math.rad(camera.FieldOfView)
+	local span = 2 * math.tan(math.rad(camera.FieldOfView) / 2)
 	local viewHeight = camera.ViewportSize.Y
 	local blend = FirstPerson.seatBlend
 	if tanks then
@@ -975,7 +996,6 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 			if not model:IsA("Model") then
 				continue
 			end
-			watchArmor(model)
 			local hull = model.PrimaryPart
 			if model:GetAttribute("Wreck") or not hull then
 				continue
@@ -1032,6 +1052,15 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 			end
 			local rank = math.max(0, (model:GetAttribute("RankIndex") or 1) - 1)
 			if rank ~= bar.rank then
+				-- Tanks.earnExperience preserves the fraction loaded when a
+				-- promotion speeds up the gun, including during the hit flash.
+				if viewer and reloadUntil > t then
+					local rate = Config.Ranks[rank + 1].fireRate
+					local factor = reloadRate / rate
+					reloadUntil = t + (reloadUntil - t) * factor
+					reloadDuration *= factor
+					reloadRate = rate
+				end
 				bar.rank = rank
 				for i, mark in bar.chevrons do
 					mark.Visible = i <= rank
@@ -1096,11 +1125,14 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 				continue
 			end
 			applyFade(bar, fade)
-			local size = barScale((anchor - eye).Magnitude / M, fovY, viewHeight)
-			local pixels = size * M * viewHeight / (2 * point.Z * math.tan(fovY / 2))
+			local size = barScale((anchor - eye).Magnitude / M, span, viewHeight)
+			local pixels = math.max(
+				BAR_MIN_WIDTH_PIXELS / BAR_RIM_WIDTH,
+				size * M * viewHeight / (point.Z * span)
+			)
 			board.Size = UDim2.fromOffset(BOARD.width * pixels, BOARD.height * pixels)
 			board.Position = UDim2.fromOffset(point.X, point.Y)
-			local edgeThickness = BAR_EDGE_BAND * pixels
+			local edgeThickness = math.max(BAR_MIN_EDGE_PIXELS, BAR_EDGE_BAND * pixels)
 			if math.abs(edgeThickness - (bar.shownEdge or -1)) > 0.2 then
 				bar.shownEdge = edgeThickness
 				bar.edge.Thickness = edgeThickness
@@ -1112,13 +1144,14 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 	end
 	for model, bar in bars do
 		if bar.seen ~= frameNumber then
+			bar.huntChanged:Disconnect()
 			bar.board:Destroy()
 			bars[model] = nil
 		end
 	end
 end
 
-local function updateRing(dt: number)
+local function updateRing(dt: number, confirmed: boolean)
 	local alive = ownAlive()
 	if alive and not wasAlive then
 		spawnCue = SPAWN_CUE_SECONDS
@@ -1139,9 +1172,12 @@ local function updateRing(dt: number)
 	ringAnchor.CFrame = CFrame.new(hull.Position.X, 0, hull.Position.Z)
 	-- The ring grows with the vehicle but keeps its heights over the spawn pads.
 	local vehicle = model:GetAttribute("Vehicle") or "Balanced"
-	if vehicle ~= ownVehicle then
-		ownVehicle = vehicle
-		local scale = (VEHICLE_SCALE[vehicle] or VEHICLE_SCALE.Balanced) * M
+	local scale = (VEHICLE_SCALE[vehicle] or VEHICLE_SCALE.Balanced) * M
+	if confirmed then
+		scale *= RING_HIT_SCALE
+	end
+	if scale ~= ringScale then
+		ringScale = scale
 		setRing(ringRim, RING_RIM.inner * scale, RING_RIM.outer * scale)
 		setRing(ringPaint, RING_PAINT.inner * scale, RING_PAINT.outer * scale)
 	end
@@ -1190,22 +1226,27 @@ local function pointerAims(): boolean
 	return last ~= Enum.UserInputType.Touch and string.sub(last.Name, 1, 7) ~= "Gamepad"
 end
 
-local function updateReticle(camera: Camera, playing: boolean, t: number, dt: number)
+-- Return whether the player ring should carry the hit cue in the absence of a sight.
+local function updateReticle(camera: Camera, playing: boolean, t: number, dt: number): boolean
 	local overhead = not FirstPerson.enabled and FirstPerson.seatBlend == 0
 	local menuOpen = GuiService.MenuIsOpen or (Camera.menuOpen ~= nil and Camera.menuOpen())
 	local aiming = playing and ownAlive() and overhead and not menuOpen
 	local settings = Config.Camera
 	local zoom = (camera.CFrame.Position.Y / M - settings.followHeight) / settings.height
 	local scale = math.clamp(zoom / settings.zoom, RETICLE_ZOOM_RANGE[1], RETICLE_ZOOM_RANGE[2])
-	local charge = 1 - math.clamp((reloadUntil - t) / reloadDuration, 0, 1)
+	local charge = if reloadUntil > t
+		then 1 - math.min(1, (reloadUntil - t) / reloadDuration)
+		else 1
 	AimLine.update(lineAnchor, if aiming then Controls.path else nil, scale, charge, dt)
 	local visible = aiming and pointerAims()
-	showSight(outline, visible)
-	showSight(ink, visible)
-	center.Visible = visible
+	if center.Visible ~= visible then
+		showSight(outline, visible)
+		showSight(ink, visible)
+		center.Visible = visible
+	end
 	if not visible then
 		setCursorHidden(false)
-		return
+		return aiming and confirmUntil > t
 	end
 	local location = UserInputService:GetMouseLocation()
 	if (location - lastMouseLocation).Magnitude > 1 or t - lastOverButtonAt > 0.15 then
@@ -1225,13 +1266,9 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 	local at = Vector3.new(aimPoint.X, RETICLE_HEIGHT, aimPoint.Z)
 	reticleAnchor.CFrame = CFrame.new(camera.CFrame.Position:Lerp(at, AimLine.DEPTH))
 
-	local lookName = if confirmUntil > t
-		then "confirmed"
-		elseif reloadUntil > t then "reloading"
-		else "ready"
-	local look = RETICLE_LOOKS[lookName]
-	if lookName ~= reticleLook then
-		reticleLook = lookName
+	local look = WorldHud.reticleLook(t)
+	if look ~= paintedLook then
+		paintedLook = look
 		paintSight(ink, look.ink, 1 - look.opacity)
 		center.Color3 = look.center
 		center.Transparency = 1 - look.opacity
@@ -1245,29 +1282,43 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 		setRing(center, 0, radius)
 		center.CFrame = LIE_FLAT
 	end
+	return false
 end
 
 local function update(dt: number)
 	local camera = workspace.CurrentCamera
-	local t = now()
 	local match = ReplicatedStorage:FindFirstChild("Match")
+	-- Only Solo can pause. Freeze the same clock for shots and HUD timers
+	-- so opening the menu cannot finish the gun's reload.
+	if match and match:GetAttribute("Paused") then
+		pausedAt = pausedAt or os.clock()
+	elseif pausedAt then
+		pausedSeconds += os.clock() - pausedAt
+		pausedAt = nil
+	end
+	local t = now()
 	local playing = match == nil or match:GetAttribute("Phase") == "playing"
 	refreshCover(match and match:GetAttribute("MapId"))
 	local found = findOwn()
 	if found ~= own then
 		own = found
-		if found then
-			reloadDuration = SPAWN_RELOAD_SECONDS
-			reloadUntil = t + reloadDuration
-		end
+		-- Tanks.spawn gives every new life a loaded gun.
+		reloadUntil, confirmUntil = 0, 0
 	end
 	if own then
-		ownTeam = own:GetAttribute("Team") or ownTeam
+		-- Other bars can arrive before our tank. A new round can also
+		-- move us to the opposite team, but a model keeps its side for life.
+		local team = own:GetAttribute("Team")
+		if team and team ~= ownTeam then
+			ownTeam = team
+			for _, bar in bars do
+				bar.pointer.Visible = bar.team ~= team
+			end
+		end
 	end
-	prune(t)
 	updateBars(camera, playing and ownTeam ~= nil, dt, t)
-	updateRing(dt)
-	updateReticle(camera, playing, t, dt)
+	local ringHit = updateReticle(camera, playing, t, dt)
+	updateRing(dt, ringHit)
 end
 
 function WorldHud.init()

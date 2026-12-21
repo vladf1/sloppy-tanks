@@ -176,10 +176,10 @@ export type DustLook = {
 }
 
 -- What a map's tracks kick up, or nil where they raise none: the per-map colour,
--- spacing and peak of `TrackDust::update`. Plain grass floors (the Stress Grid) and
--- Senda raise no dust; the village raises it only on its dirt roads.
+-- spacing and peak of `TrackDust::update`. Neighborhood grass raises no dust.
+-- Village tracks raise it on dirt roads.
 function TrackLook.dustLook(mapId: string): DustLook?
-	if mapId == "Neighborhood" or mapId == "StressTest" then
+	if mapId == "Neighborhood" then
 		return nil
 	elseif mapId == "Quarry" then
 		return {

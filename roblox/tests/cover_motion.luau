@@ -130,7 +130,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, path: s
 		step(1 / 60)
 		assert(not root.Anchored)
 	end)
-	test("Scrap Yard keeps a rising drum fixed until solid", function()
+	test("a non-colliding drum stays fixed until solid", function()
 		local root, hull, step, blast = drumFixture(shared, path)
 		hull.Position = root.Position
 		root.CanCollide = false

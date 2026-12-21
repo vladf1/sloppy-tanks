@@ -35,6 +35,36 @@ function TankVisuals.prepare(vehicle: string)
 	end
 end
 
+-- Garage tanks already include the crews. Share only the bot insignia
+-- missing from those models so their first appearance needn't fetch a mesh.
+function TankVisuals.botLiveries(): Folder
+	local folder = Instance.new("Folder")
+	folder.Name = "BotLiveries"
+	local group = TankModel.meshes("Balanced")
+	if group then
+		local seen = {}
+		for _, teams in group.models do
+			for _, model in teams do
+				for _, piece in model do
+					if table.find(BOT_LIVERIES, piece.name) then
+						for _, id in piece.chunks do
+							if not seen[id] then
+								seen[id] = true
+								local part = MeshData.part(group, id)
+								if part then
+									part.Parent = folder
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	folder:SetAttribute("Pieces", #folder:GetChildren())
+	return folder
+end
+
 local function underTurret(meshModel: MeshData.Model, index: number): boolean
 	local i: number? = index
 	while i do

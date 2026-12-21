@@ -1,6 +1,5 @@
 --!nocheck
--- Run the server hooks against the bots' real cell cache. Hold a mesh build
--- or a tank over a rising wall to query the gap before it becomes solid.
+-- Run the server hooks against the bots' real cell cache during cover damage.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
@@ -49,69 +48,35 @@ return function(test, shared, root)
 		end
 		return grid
 	end
-	local function rise()
-		local part = {
-			CanCollide = true,
-			CanQuery = true,
-			Parent = true,
-			IsA = function()
-				return true
-			end,
-		}
-		local model = {
-			GetDescendants = function()
-				return { part }
-			end,
-			GetPivot = function()
-				return roblox.CFrame.new()
-			end,
-			PivotTo = function() end,
-		}
+	test("levelling timber clears the HUD footprint but leaves posts in cover queries", function()
+		local arena = server("Arena", {
+			TimberWall = {
+				strike = function(wall, _, _, _, _, _, context)
+					context.levelled(wall.cover)
+					return true
+				end,
+				build = function() end,
+			},
+			HouseCollapse = { clear = function() end },
+			MapVisuals = { dressCover = function() end },
+		})
+		local folder = roblox.Instance.new("Folder")
+		arena.coverFolder = folder
+		local model = roblox.Instance.new("Model")
+		model:SetAttribute("CoverId", 1)
+		model.Parent = folder
+		local post = roblox.Instance.new("Part")
+		post.Parent = model
 		local cover = {
 			id = 1,
-			position = origin,
-			def = { x = 0, z = 0, w = 2, d = 2, h = 2, turn = 0 },
+			def = { kind = "Timber", members = {}, x = 0, z = 0, turn = 0, hp = 80 },
 			model = model,
-			alive = false,
+			alive = true,
 		}
-		local arena = {
-			themes = {},
-			covers = { cover },
-			map = { rules = { rebuildSeconds = 1 } },
-			restore = function(c)
-				c.alive = true
-			end,
-		}
-		local tanks = {
-			list = {},
-			position = function()
-				return origin
-			end,
-		}
-		local grid = watch(arena, function()
-			return part.CanCollide
-		end)
-		server("Levels/Superstress", { Parent = { Arena = arena, Tanks = tanks } })
-		local yard = arena.themes.Superstress
-		yard.onDestroyed(cover)
-		yard.step(1)
-		assert(cover.alive and not part.CanCollide and not grid.blocked(origin))
-		return yard, grid, cover, tanks
-	end
-	test("rebuilding cover closes a cached route only after the last tank clears it", function()
-		local yard, grid, _, tanks = rise()
-		tanks.list = { { alive = true } }
-		yard.step(1)
-		assert(not grid.blocked(origin))
-		tanks.list = {}
-		yard.step(1 / 60)
-		assert(grid.blocked(origin), "the raised wall is solid again")
-	end)
-	test("breaking a climbing wall refreshes its remaining colliders", function()
-		local yard, grid, cover = rise()
-		cover.alive = false
-		yard.onDestroyed(cover)
-		assert(grid.blocked(origin), "the remaining members regained collision")
+		arena.covers[1] = cover
+		arena.strikeTimber({ cover = cover }, 1, 80, true, origin, origin, nil)
+		assert(not cover.alive and model.Parent ~= folder, "a levelled wall still hides tank bars")
+		assert(post.Parent == model and post:IsDescendantOf(folder), "post left the raycast filter")
 	end)
 	local function collapse()
 		local finish

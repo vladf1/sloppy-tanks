@@ -19,6 +19,9 @@ local last: { [string]: number } = {}
 -- Roblox's volume calibration for the original Web Audio gains.
 local VOLUME_SCALE = 2
 local MAX_PLAYING = 24
+-- About half a semitone either way on gunfire. Keep the chimes and hit tick in tune.
+local PITCH_VARIATION = 0.03
+local random = Random.new()
 local BUILT_IN_EXPLOSION = "rbxasset://sounds/impact_explosion_03.mp3"
 
 -- A Sound has no pan control. Place its point source on a semicircle in the
@@ -85,8 +88,11 @@ local function borrow(sample: Voice, personal: boolean): Voice?
 	end
 	for _, spare in overlaps do
 		if not spare.sound.Playing then
-			spare.sound.Name = sample.sound.Name
-			spare.sound.SoundId = sample.sound.SoundId
+			-- Overlapping bursts often reuse the same clip on the same voice.
+			if spare.sound.SoundId ~= sample.sound.SoundId then
+				spare.sound.Name = sample.sound.Name
+				spare.sound.SoundId = sample.sound.SoundId
+			end
 			return spare
 		end
 	end
@@ -110,11 +116,13 @@ end
 
 function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?, pitch: number?)
 	local camera = workspace.CurrentCamera
-	-- Until the first deployment there is no tank to hear the room's battle.
-	if not name or not camera or not player.Team then
+	-- The hangar can accept input before our team replicates. Only sounds
+	-- on the field need a seat.
+	if not name or not camera or (position and not player.Team) then
 		return
 	end
-	local sample = samples[name]
+	local cue = SoundPlanner.cues[name]
+	local sample = samples[if cue then cue.sample else name]
 	if not sample or not sample.sound.IsLoaded then
 		return
 	end
@@ -129,6 +137,11 @@ function Sounds.play(name: string?, position: Vector3?, ownShot: boolean?, pitch
 	end
 	chosen.emitter.Position = Vector3.new(pan, 0, -math.sqrt(1 - pan * pan)) * PAN_RADIUS
 	chosen.sound.Volume = gain * VOLUME_SCALE
+	if cue then
+		pitch = cue.pitch
+	elseif not pitch and position and name ~= "laser" then
+		pitch = random:NextNumber(1 - PITCH_VARIATION, 1 + PITCH_VARIATION)
+	end
 	chosen.sound.PlaybackSpeed = pitch or 1
 	chosen.sound:Play()
 end

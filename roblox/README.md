@@ -16,13 +16,15 @@ higher score after five minutes, next-kill overtime on a timed tie. The four map
 Pine Village (destructible trees, fences, cottages and the watchtower), Harbor Havoc (container
 rows with breakable cargo plugs), Dusty Dig (rock islands, dragon's teeth, hedgehogs and
 crate-plugged cuts) and the Neighborhood (suburban streets, houses and yard walls), each with
-exploding drums. The extra levels, the Stress Grid and the Scrap Yard (fifteen a side,
-near-invulnerable players, boosted pickups; the Scrap Yard's cover rebuilds in place), join the
-rotation when the server's Workspace has the attribute `ExtraLevels = true`; `Level = "<map
-id>"` (Village, Harbor, Quarry, Neighborhood, StressTest, Superstress) holds every round on one
-level, for testing it. Skipper, Bruiser and Big Rig; Standard,
+exploding drums. Set the server's Workspace attribute `Level` to Village, Harbor,
+Quarry or Neighborhood to keep every round on that map for testing. Skipper, Bruiser
+and Big Rig; Standard,
 Spread, Rocket, Ricochet and Piercing rounds; mines; rapid fire, speed, shield and repair
 crates, and the rare laser defense at the centre; Veteran, Elite and Heroic ranks.
+
+When joining a Team Battle already in play, the bot keeps driving while your
+device prepares the current scenery, tanks and textures. This wait ends after
+eight seconds or when the round changes. Spawn protection starts with your tank.
 
 The opening formation matches the Rust game. Respawns favor lanes out of enemy
 sight. Bots follow four-neighbor grid routes, steer around traffic and check
@@ -39,7 +41,8 @@ In Team Battle, Support bots drive Hunters. Their two team paints travel in the
 place's Hunters mesh group. Solo Assault keeps the three original tank classes.
 Pick a standard map, difficulty and camera and survive ten minutes on one life against
 six bots. Reinforcements reuse defeated enemies' seats. The solo menu pauses
-the round and lets you end the run. On the results screen, **Play Again**
+the round and lets you end the run. Opening the Roblox menu or switching away
+during live Solo also pauses play. Choose **Resume** to continue. On the results screen, **Play Again**
 restarts with the same choices. **Main Menu** returns to the 3D hangar with
 your tank, map, camera and difficulty selected. From there, **Team Battle**
 takes you back to public matchmaking.
@@ -50,10 +53,16 @@ The first player enters the hangar while the server prepares the arena.
 Drag to rotate the 3D tank and use the arrows to select your first vehicle.
 **Team Battle** starts with the ready map and top-down view. Tap **Map** or
 **Camera** to change either, then **To Battle!**. An early tap is remembered.
+When you open a different map alone, launch waits for its meshes, textures and
+scenery. A second player can still join without waiting on your connection.
 **Solo Assault** has its own tank, map and camera choices. Its difficulty
 selector replaces the team rules above the launch button. Each difficulty shows
 your best survival time on that map. Open **Map** to compare times and KO records
-at the selected difficulty. These are independent bests. Tap **Start Solo** to begin.
+at the selected difficulty. These are independent bests. Survive the full
+ten minutes to mark a map cleared. Each difficulty tracks its own clear count. Tap **Start Solo** to begin.
+During a run, watch the goal card for the next milestone, from qualifying
+for points to unlocking the Aurora trail or beating your survival time.
+After a clear, it challenges you to beat your KO record on that map and difficulty.
 The phone report shows time survived, KOs and damage. A star marks each new best
 among these three stats.
 Switching modes or rotating the device keeps both sets of choices. Garage,
@@ -61,17 +70,27 @@ Daily Goals, Leaderboards and Settings are available directly from the hangar.
 
 The clock and bots wait until you start or another player arrives. A second
 player opens a shared 12-second vote. Tap any card to change your vote. Each player
-gets one vote for the map and another for the camera.
+gets one vote for the map and another for the camera. Pick **Your Tank** here
+or between rounds to choose your next vehicle independently of those votes.
+Your choice replaces a vehicle queued during the last round.
 Bots do not vote. Tied leaders get a random tiebreak. An empty vote keeps the ready arena on entry and advances the
 rotation between rounds. The default camera is Classic.
 
 Everyone plays the same view until the round ends. **Classic** looks down on
 the field. **Cockpit** puts the camera in the turret and turns movement with
-your view. Join a running game and you take a bot's seat in a Bruiser. Pick a
+your view. Roblox’s **Reduce Motion** setting suppresses impact shake, tread bob
+and speed zoom. An enemy health bar has a downward pointer, an ally’s bar a flat edge.
+Join a running game and you take a bot's seat in a Bruiser. Pick a
 different tank on the respawn card, with T or through **Next Tank** in the battle
 menu. Tap a tank, then **Queue** to use it on your next life. The live clock
-keeps ticking through these menus. Choose **Back to Battle** to return to the
-field. Only Solo Assault has a pause button and **Resume**.
+keeps ticking through these menus. Open **Players** in the battle menu to
+see who is on each team, their KOs and wrecks, and how many seats bots hold.
+Your row appears in gold. Press Tab to cycle the battle menu tabs.
+Choose **Back to Battle** to return to the
+field. To switch modes mid-round, open **Solo Assault** in the battle menu.
+Your Team Battle continues while you choose a tank and map. **Start Solo**
+leaves that match. The setup stays open if voting ends while you choose.
+Only Solo Assault has a pause button and **Resume**.
 
 In your first Team Battle, follow the prompts to drive, fire and get your first
 knockout. If you get stuck, the prompt changes to a more specific tip. Until
@@ -84,27 +103,41 @@ finish a Team Battle to unlock Solar Flare, even if you get no knockouts.
 Choose **Equip** on the podium to try your new trail. The streak counter
 resets when you respawn.
 
-A quiet tick confirms a hit. Your kill feed highlights revenge, ricochets,
+A quiet tick confirms a hit. Listen for the higher ring of a ricochet,
+the sharp crack of a piercing shot and the low thud of a Spread volley. Your kill feed highlights revenge, ricochets,
 shots from 40 metres or more, and rapid knockouts. Reach
 three knockouts in one life for Dominating and five for Unstoppable. After the
 battle, the podium shows the top three, your stats and up to two side awards for
 human players. Six seconds later, vote on three other maps and both cameras.
 A lone player can start early. Phones support portrait and landscape.
 
+### Ace Hunt
+
+In a regular Team Battle, a tank with three KOs in one life gets a gold
+**ACE** tag beside its health bar. Both teams can see it when the bar is
+visible. Knock out an enemy Ace before they get five KOs, or make it to
+five yourself and lose the mark. Finish the round to collect **5 extra
+career points** for your first successful hunt or escape. Bots can become
+Aces too. The bonus never changes team scores or tank stats.
+
 ### Career points and the garage
 
 Drive or fire and stay through the end of a Team Battle to earn 25 points.
 A win adds 15 and each side award adds 5. After one active minute, Solo pays
 5 points per minute survived, rounded down to whole points and capped at 25.
-Surviving the full ten minutes adds 15. Ending
-a run early earns no round reward. Points are permanent and separate from per-life ranks.
+Surviving the full ten minutes adds 15. Choosing **End Battle** pauses the
+run and asks you to confirm. Ending early forfeits round points, daily progress
+and personal bests. Points are permanent and separate from per-life ranks.
 
 **Daily Goals** adds up to 15 points per UTC day. Finish a qualifying round for
 5 points. Two rotating challenges pay another 5 each. Each goal uses your best
 single round on a regular map, in either mode. A round counts on the day it
 ends. Bonuses arrive automatically with the result. Open **Daily Goals**
 (**Goals** on smaller screens) in the hangar or **Daily** on the ballot
-to see progress and time to reset.
+to see progress and time to reset. During battle, watch for a short update
+halfway to a challenge and again when you reach the target. Solo waits until
+you survive a minute to announce completed goals. Complete all
+three goals to preview tomorrow’s challenges.
 
 Open **Garage** from the hangar, the ballot or the tank picker. Drag to rotate the tank
 beside your avatar. The arrows preview other tanks without changing your next
@@ -118,6 +151,26 @@ on the results screen.
 | Paint | Team Issue, Pit Crew | Arctic Camo 50, Neon Tiger 175, Molten Core 400                     |
 | Trail | Stock                | Solar Flare 25, Mint Rush 100, Supernova 250, Prism 500              |
 | Flag  | No Flag, Checkered   | High Tide 75, Nightfall 200, Gold Rush 350                          |
+
+Earn your first **Service Star** with Prism at 500 lifetime points, then one
+more every 250 points. Unlock **Honor Guard** paint at 750 points, the
+**Gold Dust** trail at 1,000 and the **Four Stars** flag at 1,250.
+The Garage shows the distance to your next star and
+the Points leaderboard displays your star count. Reach the round podium
+to show your stars beside your portrait. Existing points count too.
+
+Each tab has a **Mastery** card beside the next points reward. Tap it to
+preview the item or check your best. Finish a qualifying round on a regular
+map to set a record. Existing records count, and a new mastery can be equipped
+from the results when there is no point unlock that round. If you miss the results, look for **NEW** on
+the Garage button. Opening it previews your first unseen reward from this session.
+Previewing clears that item’s mark. Choose **Equip** to put it on your tank.
+
+| Mastery reward | Personal best required |
+| --- | --- |
+| Sky Ace paint | 5 KOs in one Team Battle life |
+| Aurora trail | Survive 3 minutes in one Solo Assault run on any difficulty |
+| Ember flag | 12 KOs in one Team Battle round |
 
 Paint covers the track guards so the team turret stays recognizable. In Cockpit,
 your flag stays out of your sightline while other players can still see it.
@@ -157,8 +210,8 @@ enabled. A separate production experience will have its own data store.
 | Shift + wheel        | Zoom                                      |
 | P                    | Open the battle menu |
 | T                    | Pick another tank (applies next life)     |
-| Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo |
-| Touch                | Drive with the left stick. Tap the right stick to fire or drag to aim. Touch the field to aim and fire directly. |
+| Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo, Y battle menu |
+| Touch                | Push DRIVE to move. Tap FIRE to shoot or hold to keep firing. In Classic, drag FIRE to aim and release to shoot. Slide back to your starting point to cancel. Tap the field to aim and fire directly. In Cockpit, push either stick sideways to turn. Drag FIRE to turn while shooting. |
 
 Adjust volume in the Roblox menu. In the game settings, leave **Effects Quality** on
 **Auto** to adapt effects like smoke, debris and shadows to your frame rate.
@@ -265,6 +318,16 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
   vertices are locked and checked again after simplification. The server model
   and upload GLB use the same triangles. Studio builds changed groups from the
   place's mesh bytes until their uploads match again.
+- In Pine Village, `Footings_Village.glb` packs stationary wall sections by
+  house and material. Each breakable section has its own joint. The original
+  `Bodies_Village` parts still supply hit locations and sizes on the server.
+  Falling panels and surviving sill colliders stay independent. The optional
+  upload has no mesh bytes in the place. The server uses the individual
+  meshes for a house if the upload is late or its source hash or joints
+  fail validation. After changing a cottage, export and upload both groups
+  together. For a cold-start check, hit a house promptly after Play and
+  another several seconds later. Check that only struck sections disappear,
+  the floor stays visible, and a surviving sill stops a shell until it breaks.
 - Uploaded assets: `bun roblox/tools/upload-models.ts` uploads the main maps', tanks' and
   pickups' meshes (`build/models/*.glb`) as Model assets (`assets/models.json`,
   `src/shared/ModelAssets.luau`), and `bun roblox/tools/upload-images.ts` the textures
@@ -307,7 +370,28 @@ range-checks every remote, fires on its own reload clock, and sends a client-own
 that moves faster than its tracks and a blast allow, or leaves the arena, back to its
 last good place.
 
+For faster server startup, package the current Village, tank, pickup and timber
+templates with the place. After exporting the meshes and uploading changed models,
+use a claimed local Studio slot in Edit mode to refresh the six groups. For example,
+with slot 2 claimed in this checkout, run
+
+```sh
+STUDIO_SLOT=2 bun roblox/tools/cache-models.ts
+bun roblox/tools/publish-place.ts --opening-models --dry-run
+```
+
+Use the same `--opening-models` flag when publishing. The ignored files under
+`roblox/build/opening-models` come from the uploaded Roblox models. The build checks
+them against the manifest and generated meshes, including the size and name of every
+part. Refresh a single changed group by passing its name to `cache-models.ts`.
+The templates stay in `ServerStorage.OpeningModels` until first use. Clients still
+download the same meshes and textures from Roblox. A build without the flag keeps
+the ordinary server-side model downloads and needs no cache.
+
 ## Differences from the web game
+
+Stress Grid and Scrap Yard are available in the web version. Roblox rotates
+through the four standard maps.
 
 Across all three difficulties, Roblox gives bots 15% longer reaction delays
 and 15% wider aim error. Turrets fly higher and spin faster on destruction.

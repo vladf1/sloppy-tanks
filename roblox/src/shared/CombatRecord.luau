@@ -2,6 +2,7 @@
 -- Round counters beyond the score and life timers (sim/combat_record.rs). A record
 -- belongs to one seat occupant for one round. Death never clears its rolling windows.
 
+local AceHunt = require(script.Parent.AceHunt)
 local CombatRecord = {}
 
 local MAX_RECENT_KILLS = 4096
@@ -13,6 +14,7 @@ export type Record = {
 	stats: { [string]: number },
 	recentKills: { number },
 	revengeTarget: number?,
+	ace: AceHunt.Role?,
 }
 
 function CombatRecord.new(): Record
@@ -31,6 +33,7 @@ function CombatRecord.new(): Record
 		},
 		recentKills = {},
 		revengeTarget = nil,
+		ace = nil,
 	}
 end
 

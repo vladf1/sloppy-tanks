@@ -85,6 +85,9 @@ export type ResultRow = {
 	previous: BattleReport.Stats?,
 	earned: number?,
 	daily: number?,
+	mastery: { string }?,
+	postPoints: number?,
+	firstKO: boolean?,
 	reason: string?,
 }
 
@@ -839,11 +842,12 @@ local function phoneStats(
 	holder: Frame,
 	top: number,
 	stats: BattleReport.Stats,
+	previous: BattleReport.Stats?,
 	improved: { [string]: boolean }
 )
 	local gap = 8
 	local width = (PHONE_WIDTH - PHONE_SIDE * 2 - 2 * gap) / 3
-	local labels = { "SURVIVED", "KOs", "DAMAGE" }
+	local labels = { "SURVIVED", BattleReport.phoneKillLabel(stats.kills, previous), "DAMAGE" }
 	for i, key in { "longestLife", "kills", "damage" } do
 		local record = improved[key]
 		local x = PHONE_SIDE + (i - 1) * (width + gap)
@@ -869,7 +873,7 @@ local function phoneStats(
 		if record then
 			HudArt.icon(box, "star", Vector2.new(17, 19), 15, HudKit.GOLD)
 		end
-		UI.text(box, labels[i], indent, 7, width - indent, 24, 14, color, true, true)
+		UI.text(box, labels[i], indent, 7, width - indent, 24, 14, color, true, true).Name = "Label"
 		local value = stats[key] or 0
 		local words = if key == "longestLife"
 			then BattleReport.duration(value)
@@ -1026,22 +1030,39 @@ function HudReport.build(parent: Instance): Report
 			if result.difficulty then
 				location ..= "   ·   " .. string.upper(result.difficulty)
 			end
-			UI.text(holder, location, PHONE_SIDE, 8, width, 22, 14, HudKit.WHITE, true, true).Name =
+			-- Keep the banner height and both action targets on short screens.
+			local cause = BattleReport.phoneCause(outcome, result.cause)
+			UI.text(
+				holder,
+				location,
+				PHONE_SIDE,
+				if cause then 1 else 8,
+				width,
+				22,
+				14,
+				HudKit.WHITE,
+				true,
+				true
+			).Name =
 				"Arena"
 			UI.text(
 				holder,
 				title,
 				PHONE_SIDE,
-				28,
+				if cause then 20 else 28,
 				width,
-				46,
-				35,
+				if cause then 40 else 46,
+				if cause then 30 else 35,
 				titleColor(outcome, team),
 				true,
 				true
 			).Name =
 				"Outcome"
-			phoneStats(holder, bannerBottom + 12, stats, improved)
+			if cause then
+				UI.text(holder, cause, PHONE_SIDE, 60, width, 20, 14, HudKit.GOLD_HOT, false, true).Name =
+					"Cause"
+			end
+			phoneStats(holder, bannerBottom + 12, stats, previous, improved)
 			local careerTop = bannerBottom + 98
 			if improvedCount > 0 then
 				local record = BattleReport.note(improvedCount, "", "")
@@ -1067,7 +1088,13 @@ function HudReport.build(parent: Instance): Report
 				width,
 				if viewer then viewer.earned or 0 else 0,
 				if viewer then viewer.reason else nil,
-				if viewer then viewer.daily else nil
+				if viewer then viewer.daily else nil,
+				if viewer then viewer.mastery else nil,
+				true,
+				if viewer then viewer.postPoints else nil,
+				nil,
+				nil,
+				if viewer then viewer.firstKO else nil
 			)
 			present(
 				PHONE_WIDTH,
@@ -1217,15 +1244,12 @@ function HudReport.build(parent: Instance): Report
 			tiles = BattleReport.tiles(stats, best, improved, shots, hits),
 			feats = BattleReport.feats(stats, shots, hits),
 			details = BattleReport.details(stats, improved),
-			progress = if previous
-				then BattleReport.progress(stats.kills, best.kills, improved.kills == true)
-				else {
-					text = if not viewer or (viewer.earned or 0) == 0
-						then "UNRANKED RUN"
-						else "ROUND KOs",
-					record = false,
-					meter = nil,
-				},
+			progress = BattleReport.progress(
+				stats.kills,
+				if previous then previous.kills else nil,
+				improved.kills == true,
+				solo and viewer ~= nil and (viewer.earned or 0) > 0
+			),
 			noteRecord = noteRecord,
 			noteText = noteText,
 			compact = compact,
@@ -1255,7 +1279,13 @@ function HudReport.build(parent: Instance): Report
 				width,
 				viewer.earned or 0,
 				viewer.reason,
-				viewer.daily
+				viewer.daily,
+				viewer.mastery,
+				true,
+				viewer.postPoints,
+				nil,
+				nil,
+				viewer.firstKO
 			)
 			y += HudCareer.RESULT_HEIGHT
 		end

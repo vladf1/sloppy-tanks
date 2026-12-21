@@ -23,15 +23,17 @@ for (const id of only.length ? only : maps) {
     h = scale * image.height;
   context.drawImage(image, (width - w) / 2, (height - h) / 2, w, h);
   const rgba = context.getImageData(0, 0, width, height).data;
-  // RGB565. Keep each module under Studio's source size cap even for the full backdrop.
+  // Neighbouring pixels tend to be alike. Compress their RGB565 differences,
+  // wrapping at 16 bits. PhotoPixels carries the previous value across slices.
   const pixels = Buffer.alloc(width * height * 2);
+  let previous = 0;
   for (let i = 0; i < rgba.length; i += 4) {
-    pixels.writeUInt16LE(
-      ((rgba[i]! >> 3) << 11) | ((rgba[i + 1]! >> 2) << 5) | (rgba[i + 2]! >> 3),
-      i / 2,
-    );
+    const value = ((rgba[i]! >> 3) << 11) | ((rgba[i + 1]! >> 2) << 5) | (rgba[i + 2]! >> 3);
+    pixels.writeUInt16LE((value - previous) & 0xffff, i / 2);
+    previous = value;
   }
-  const encoded = Buffer.from(Bun.zstdCompressSync(pixels)).toString("base64");
+  const compressed = Bun.zstdCompressSync(pixels, { level: 18 });
+  const encoded = Buffer.from(compressed).toString("base64");
   let source = JSON.stringify(encoded);
   if (pages > 1) {
     const names = [];
