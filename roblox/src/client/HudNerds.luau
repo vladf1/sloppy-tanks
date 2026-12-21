@@ -351,12 +351,16 @@ local function read(now: number): NerdRows.Readings
 		return Stats:GetTotalMemoryUsageMb()
 	end)
 	readings.memoryMb = if totalOk then total else nil
-	readings.memoryLuaMb = memoryOf("LuaHeap")
-	readings.memoryInstancesMb = memoryOf("Instances")
-	readings.memoryTexturesMb = memoryOf("GraphicsTexture")
-	readings.memoryMeshesMb = memoryOf("GraphicsMeshParts")
-	readings.memoryPhysicsMb = memoryOf("PhysicsParts", "PhysicsCollision")
-	readings.memorySoundsMb = memoryOf("Sounds", "StreamingSounds")
+	-- The total is available without tracking. Tag queries warn on every call
+	-- when tracking is off, even inside pcall.
+	if Stats.MemoryTrackingEnabled then
+		readings.memoryLuaMb = memoryOf("LuaHeap")
+		readings.memoryInstancesMb = memoryOf("Instances")
+		readings.memoryTexturesMb = memoryOf("GraphicsTexture")
+		readings.memoryMeshesMb = memoryOf("GraphicsMeshParts")
+		readings.memoryPhysicsMb = memoryOf("PhysicsParts", "PhysicsCollision")
+		readings.memorySoundsMb = memoryOf("Sounds", "StreamingSounds")
+	end
 
 	readBattle(readings)
 

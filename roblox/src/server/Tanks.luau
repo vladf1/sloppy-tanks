@@ -313,6 +313,16 @@ local LOOSE_GROUPS = { Debris = true, Timber = true, TimberThrough = true }
 local spawnQuery = OverlapParams.new()
 spawnQuery.FilterType = Enum.RaycastFilterType.Include
 
+local function overlapsSpawn(cframe: CFrame, size: Vector3, gap: number, part: BasePart): boolean
+	local relative = cframe:ToObjectSpace(part.CFrame)
+	local half = part.Size / 2
+	local x, y, z = relative.XVector, relative.YVector, relative.ZVector
+	local extentX = math.abs(x.X) * half.X + math.abs(y.X) * half.Y + math.abs(z.X) * half.Z
+	local extentZ = math.abs(x.Z) * half.X + math.abs(y.Z) * half.Y + math.abs(z.Z) * half.Z
+	return math.abs(relative.X) < size.X / 2 + extentX + gap
+		and math.abs(relative.Z) < size.Z / 2 + extentZ + gap
+end
+
 -- Whether a hull of `size` placed at `cframe` (its footprint centre on the ground) would
 -- overlap another tank or wreck, or solid cover, or poke past the arena's edge.
 local function spawnBlocked(cframe: CFrame, size: Vector3, gap: number): boolean
@@ -321,25 +331,22 @@ local function spawnBlocked(cframe: CFrame, size: Vector3, gap: number): boolean
 	if math.abs(cframe.X) + reach > half or math.abs(cframe.Z) + reach > half then
 		return true
 	end
-	-- Every hull in the folder, wrecks included: a model built this very step is not in
-	-- the spatial index yet, and wrecks no longer answer queries.
+	-- A hull built this very step may be missing from the spatial index. Wrecks
+	-- also include detached colliders that have no place in the shell query.
 	local folder = Tanks.folder
 	for _, model in if folder then folder:GetChildren() else {} do
-		local other = model:IsA("Model") and model.PrimaryPart
-		if other then
-			local relative = cframe:ToObjectSpace(other.CFrame)
-			local otherHalf = other.Size / 2
-			local x, y, z = relative.XVector, relative.YVector, relative.ZVector
-			local extentX = math.abs(x.X) * otherHalf.X
-				+ math.abs(y.X) * otherHalf.Y
-				+ math.abs(z.X) * otherHalf.Z
-			local extentZ = math.abs(x.Z) * otherHalf.X
-				+ math.abs(y.Z) * otherHalf.Y
-				+ math.abs(z.Z) * otherHalf.Z
-			if
-				math.abs(relative.X) < size.X / 2 + extentX + gap
-				and math.abs(relative.Z) < size.Z / 2 + extentZ + gap
-			then
+		if model:IsA("Model") then
+			if model:GetAttribute("Wreck") then
+				for _, piece in model:GetChildren() do
+					if
+						piece:IsA("BasePart")
+						and piece.CanCollide
+						and overlapsSpawn(cframe, size, gap, piece)
+					then
+						return true
+					end
+				end
+			elseif model.PrimaryPart and overlapsSpawn(cframe, size, gap, model.PrimaryPart) then
 				return true
 			end
 		end
@@ -548,6 +555,9 @@ end
 -- last second, as the original's cleanup does (debris_cleanup.rs).
 local function sink(model: Model, root: BasePart)
 	local depth = assemblyHeight(model, root) + SINK_MARGIN
+	-- Leave no fixed obstacle while the last visible part sinks.
+	root.CanCollide = false
+	root.CanQuery = false
 	root.Anchored = true
 	TweenService:Create(
 		root,
@@ -593,14 +603,9 @@ local CLEAR_LANDINGS = {
 local LANDING_CLEARANCE = 1.5
 local LANDING_EDGE = 3
 -- The original's gravity (simulation_rules.rs GRAVITY, m/s²), lighter than Roblox's: a
--- wreck piece carries a lift making up the difference while it flies.
+-- wreck piece keeps its lift after landing so the tracks can overcome ground friction.
 local WRECK_GRAVITY = 22
 local LANDED_HEIGHT = 0.3
--- A landed piece rests once slower than this (m/s), or this long (s) after its flight
--- should have ended, and is then anchored where it lies.
-local SETTLE_SPEED = 0.4
-local SETTLE_GRACE = 1.5
-local SETTLE_POLL = 0.1
 -- Wreck steel grips the ground and barely bounces (`add_wreck_piece`'s collider; the
 -- live hull is frictionless for its tracks' mover). Every thrown piece takes it: a
 -- turret on plain plastic bounced and rolled on its spin 2.5 to 3 m past where it
@@ -666,8 +671,12 @@ local function landing(x: number, z: number): (number, number)
 	return x, z
 end
 
--- Free `root`'s assembly to fly under the original's gravity; returns the lift.
-local function release(root: BasePart): VectorForce
+-- As in sim/wrecks.rs, every solid piece stays dynamic until cleanup. Let the
+-- physics solver put it to sleep so a tank can wake and push it after landing.
+local function release(root: BasePart)
+	root.Massless = false
+	root.CanCollide = true
+	root.CollisionGroup = "Tanks"
 	root.Anchored = false
 	local props = root.CustomPhysicalProperties
 	root.CustomPhysicalProperties = PhysicalProperties.new(
@@ -690,7 +699,38 @@ local function release(root: BasePart): VectorForce
 	lift.ApplyAtCenterOfMass = true
 	lift.Force = Vector3.new(0, root.AssemblyMass * (workspace.Gravity - WRECK_GRAVITY * M), 0)
 	lift.Parent = root
-	return lift
+end
+
+-- As with MovableCover, solve the contact alongside the player's tracks. With
+-- the wreck on the server and the tank on the client even a loose hull can pin it.
+-- Allow about 0.2 seconds at Scout speed for the handoff. Waiting for contact
+-- let a fast client drive over a small turret before ownership reached it.
+local PUSH_MARGIN = 0.2 * Config.Vehicles.Scout.speed
+local PUSH_POLL = 0.05
+local function followPusher(root: BasePart)
+	local query = OverlapParams.new()
+	query.FilterType = Enum.RaycastFilterType.Include
+	query.FilterDescendantsInstances = { Tanks.folder }
+	local size = root.Size + Vector3.one * (2 * PUSH_MARGIN)
+	while root.Parent and not root.Anchored do
+		local current = root:GetNetworkOwner()
+		local pusher: Player? = nil
+		for _, hull in workspace:GetPartBoundsInBox(root.CFrame, size, query) do
+			-- Only a live hull has tracks. Prefer the current driver in a pile-up.
+			if hull.Name == "Hull" and hull:FindFirstChild("Drive") and not hull.Anchored then
+				local driver = hull:GetNetworkOwner()
+				if driver and driver == current then
+					pusher = driver
+					break
+				end
+				pusher = pusher or driver
+			end
+		end
+		if current ~= pusher then
+			pcall(root.SetNetworkOwner, root, pusher)
+		end
+		task.wait(PUSH_POLL)
+	end
 end
 
 -- Throw `root`'s assembly to land at (x, z) metres on ground `ground` (studs) after
@@ -711,6 +751,7 @@ local function throw(
 	root.AssemblyLinearVelocity = Vector3.new((x - start.X) / flight, vy, (z - start.Z) / flight)
 		* M
 	root.AssemblyAngularVelocity = spin
+	task.delay(flight, followPusher, root)
 	return flight
 end
 
@@ -727,36 +768,6 @@ local function tumble(rate: number, tip: number): Vector3
 	)
 end
 
--- Once `root` has flown `flight` seconds and come to rest, drop its lift and anchor it
--- where it lies.
-local function settle(root: BasePart, lift: VectorForce, flight: number)
-	task.spawn(function()
-		local started = os.clock()
-		task.wait(flight)
-		while root.Parent and not root.Anchored do
-			local slow = root.AssemblyLinearVelocity.Magnitude / M < SETTLE_SPEED
-				and root.AssemblyAngularVelocity.Magnitude < SETTLE_SPEED
-			if slow or os.clock() - started > flight + SETTLE_GRACE then
-				root.Anchored = true
-				break
-			end
-			task.wait(SETTLE_POLL)
-		end
-		local at = lift.Attachment0
-		lift:Destroy()
-		if at then
-			at:Destroy()
-		end
-	end)
-end
-
--- Make `part` (a turret or gun) a loose wreck piece of its own.
-local function loosen(part: BasePart)
-	part.Massless = false
-	part.CanCollide = true
-	part.CollisionGroup = "Debris"
-end
-
 -- The dressed barrel and muzzle already travel with the gun.
 local function detachGun(model: Model): BasePart?
 	local gun = model:FindFirstChild("Barrel") :: BasePart?
@@ -767,7 +778,6 @@ local function detachGun(model: Model): BasePart?
 	if joint then
 		joint:Destroy()
 	end
-	loosen(gun)
 	return gun
 end
 
@@ -808,7 +818,7 @@ local function wreck(model: Model, burnout: boolean, tank: Tank)
 			-- The ammunition goes inside: a jolt, not a launch.
 			local hop = BURNOUT_HOP + throwRandom:NextInteger(0, 2) * 0.08
 			local pitch = if throwRandom:NextNumber() < 0.5 then BURNOUT_PITCH else -BURNOUT_PITCH
-			local lift = release(hull)
+			release(hull)
 			local x, z = origin.X + velocity.X * 0.2, origin.Z + velocity.Z * 0.2
 			local spin = hull.CFrame.RightVector * pitch + Vector3.yAxis * pitch * 0.15
 			local hunter = tank.vehicle == "Humvee" and not burnout
@@ -827,12 +837,10 @@ local function wreck(model: Model, burnout: boolean, tank: Tank)
 						* M
 					+ Vector3.yAxis * hull.AssemblyLinearVelocity.Y
 			end
-			settle(hull, lift, flight)
 			table.insert(pieces, hull)
 			longest = flight + WHOLE_WRECK_REST - WreckFire.WRECK_REST
 		else
 			joint:Destroy()
-			loosen(turret)
 			local gun = if throwRandom:NextNumber() < DETACHED_GUN then detachGun(model) else nil
 			local separation = between(WRECK_SEPARATION)
 			local angle = throwRandom:NextNumber(-THROW_ANGLE, THROW_ANGLE)
@@ -849,9 +857,8 @@ local function wreck(model: Model, burnout: boolean, tank: Tank)
 					origin.X + side * separation * throwX,
 					origin.Z + side * separation * throwZ - drop
 				)
-				local lift = release(root)
+				release(root)
 				local flight = throw(root, x, z, peak, spin, ground)
-				settle(root, lift, flight)
 				table.insert(pieces, root)
 				longest = math.max(longest, flight)
 			end
