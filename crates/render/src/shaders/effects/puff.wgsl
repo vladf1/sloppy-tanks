@@ -5,7 +5,8 @@
 // its origin is the scaled corner.
 // Tint = linear smoke albedo and opacity; instance_data = (seed 0..1 plus the
 // underglow level 0..15 above it, heat 0..1.5, erosion 0..1 that eats the puff
-// from its rim into wisps, softness 0 billow .. 1 haze).
+// from its rim into wisps, softness 0 billow .. 1 haze, with the height of rolling
+// ground packed above it).
 fn puff_hash(p: vec2f) -> f32 {
     var q = fract(vec3f(p.x, p.y, p.x) * 0.1031);
     q += dot(q, q.yzx + 33.33);
@@ -56,13 +57,13 @@ const PUFF_NEAR_FADE: vec2f = vec2f(2.5, 8.5);
 // soft-particle fade along the view. The walls are material.params: up to three
 // boxes as (centre x, centre z, half width, half depth) standing on the ground,
 // their heights in params[3].xyz and their count in params[3].w (`walls.rs`).
-fn puff_wall_fade(p: vec3f) -> f32 {
+fn puff_wall_fade(p: vec3f, ground: f32) -> f32 {
     let ray = normalize(p - frame.camera_position.xyz);
     // Every component away from zero, so the slabs' divisions stay finite.
     let dir = select(ray, vec3f(1e-4), abs(ray) < vec3f(1e-4));
     var fade = smoothstep(PUFF_NEAR_FADE.x, PUFF_NEAR_FADE.y, length(p - frame.camera_position.xyz));
     if dir.y < 0.0 {
-        fade = min(fade, smoothstep(0.0, PUFF_GROUND_SOFTNESS, p.y / -dir.y));
+        fade = min(fade, smoothstep(0.0, PUFF_GROUND_SOFTNESS, (p.y - ground) / -dir.y));
     }
     let count = material.params[3].w;
     if count > 0.5 {
@@ -109,7 +110,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let seed = fract(packed);
         let heat = f.instance_data.y;
         let erosion = f.instance_data.z;
-        let softness = f.instance_data.w;
+        let level = floor(f.instance_data.w * 0.5);
+        let softness = f.instance_data.w - level * 2.0;
+        let ground = select(0.0, (level - 1.0) * 0.05 - 8.0, level > 0.5);
         let fiery = smoothstep(0.04, 0.25, heat);
         // Each puff turns its noise its own way, and the noise boils slowly upward.
         let turn = seed * 6.2831853;
@@ -147,7 +150,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             // The card's own edge is always clear, however far the noise pushes the
             // rim, so no puff shows the straight side of its quad.
             let window = 1.0 - smoothstep(0.8, 1.0, radius);
-            density = (1.0 - smoothstep(rim - feather, rim, edge)) * window * puff_wall_fade(f.world);
+            density = (1.0 - smoothstep(rim - feather, rim, edge)) * window * puff_wall_fade(f.world, ground);
             if density > 0.0 {
                 (*s).color = puff_color((*s).color, point, radius, floor(packed) / 15.0, heat, softness, fiery, n1, n2, noise, f.view_direction);
             }

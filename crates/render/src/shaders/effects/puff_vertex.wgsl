@@ -20,7 +20,7 @@ fn effect_world(w: ptr<function, EffectWorld>, v: EffectVertex) {
     }
     up = normalize(up);
     let right = normalize(cross(up, to_eye));
-    let lowest = v.instance_origin.y - abs(up.y) * height;
+    let lowest = v.instance_origin.y - puff_foot(v.instance_data.w) - abs(up.y) * height;
     let lift = max(0.06 - lowest, 0.0) / max(to_eye.y, 0.2);
     let far = length(to_eye_far);
     // However near the camera a billow drifts, its card never spans more than
@@ -33,3 +33,10 @@ fn effect_world(w: ptr<function, EffectWorld>, v: EffectVertex) {
 
 // The widest a puff's card may be, as a share of its distance from the eye.
 const PUFF_SCREEN_SHARE: f32 = 0.2;
+
+// The ground's height under a puff, packed above its softness (`relief.rs`); 0 where
+// nothing is, over a level floor.
+fn puff_foot(packed: f32) -> f32 {
+    let level = floor(packed * 0.5);
+    return select(0.0, (level - 1.0) * 0.05 - 8.0, level > 0.5);
+}

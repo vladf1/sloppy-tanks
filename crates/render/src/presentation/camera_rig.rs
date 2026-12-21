@@ -20,6 +20,7 @@ use super::first_person::{FirstPersonLook, seat_flight, seat_turn};
 use super::posing::{euler_yxz, lerp};
 use super::view_settings::{AIM_PLANE_HEIGHT, CAMERA, CAMERA_FEEL, FIRST_PERSON, first_person_eye};
 use crate::camera::PerspectiveCamera;
+use crate::relief::Relief;
 
 /// Overhead camera offset per metre of zoom: up and back toward the player, at
 /// about 52 degrees. A lower, closer camera hid the field around the tank and
@@ -120,6 +121,12 @@ impl CameraShake {
     }
 }
 
+/// The stretch of ground (m) ahead of and behind a seated tank whose grade its view takes,
+/// and how fast it takes it (1/s).
+const GRADE_AHEAD: f64 = 9.0;
+const GRADE_BEHIND: f64 = 2.0;
+const GRADE_RATE: f64 = 6.0;
+
 pub struct CameraRig {
     pub zoom: f64,
     /// The interpolated followed point (tank position at `FOLLOW_HEIGHT`), which
@@ -168,8 +175,13 @@ pub struct CameraRig {
     pub listener_right: (f64, f64),
     pub wreck_view: WreckView,
     corners: [Vec3; 4],
-    /// Last aim point on the aiming plane.
+    /// Last aim point on the aiming plane, over the level floor.
     pub aim_point: Vec3,
+    /// The ground the scene is drawn over, and its height under the followed tank.
+    pub relief: Relief,
+    pub ground: f64,
+    /// The seated view's lean into the ground's grade ahead (radians up).
+    grade: f64,
 }
 
 impl Default for CameraRig {
@@ -210,6 +222,9 @@ impl Default for CameraRig {
             },
             corners: [Vec3::ZERO; 4],
             aim_point: Vec3::ZERO,
+            relief: Relief::Flat,
+            ground: 0.0,
+            grade: 0.0,
         }
     }
 }
@@ -277,11 +292,14 @@ impl CameraRig {
         self.follow = if overview {
             DVec3::ZERO
         } else {
-            DVec3::new(
-                lerp(viewer.previous.x, position.x, alpha),
-                FOLLOW_HEIGHT,
-                lerp(viewer.previous.z, position.z, alpha),
-            )
+            let x = lerp(viewer.previous.x, position.x, alpha);
+            let z = lerp(viewer.previous.z, position.z, alpha);
+            DVec3::new(x, FOLLOW_HEIGHT + self.relief.seat(x, z), z)
+        };
+        self.ground = if overview {
+            0.0
+        } else {
+            self.follow.y - FOLLOW_HEIGHT
         };
         // The overhead camera sits at a fixed offset from the tank and looks
         // straight at it: it never leads the aim, the drive or the fight, lags
@@ -305,14 +323,15 @@ impl CameraRig {
         } else {
             self.zoom
         };
-        let landing_eye = self.follow
+        // The simulation reads the wreck landing bounds, so they stay over its level floor.
+        let level = self.follow - DVec3::Y * self.ground;
+        let landing_eye = level
             + DVec3::new(
                 0.0,
                 landing_zoom * OVERVIEW_HEIGHT,
                 landing_zoom * OVERVIEW_BACK,
             );
-        self.landing
-            .look_at(landing_eye.as_vec3(), self.follow.as_vec3());
+        self.landing.look_at(landing_eye.as_vec3(), level.as_vec3());
         self.shake.step(dt);
         let speed = viewer.velocity.x.hypot(viewer.velocity.z);
         if viewer.alive {
@@ -376,7 +395,12 @@ impl CameraRig {
             let overhead_yaw = (-gaze.x as f64).atan2(-gaze.z as f64);
             let turn = seat_turn(self.seat_blend);
             let step = smoothstep(self.destroyed_step, 0.0, 1.0);
-            let seat_pitch = lerp(FIRST_PERSON.pitch, FIRST_PERSON.destroyed_pitch, step);
+            // On a grade the view looks along the ground, as the shells fly, and never
+            // rolls with a slope across it.
+            let grade = self.grade_ahead(yaw);
+            self.grade += (grade - self.grade) * (1.0 - (-GRADE_RATE * dt).exp());
+            let seat_pitch =
+                lerp(FIRST_PERSON.pitch, FIRST_PERSON.destroyed_pitch, step) + self.grade;
             self.rotation = euler_yxz(
                 lerp(overhead_pitch, seat_pitch, turn) as f32,
                 (overhead_yaw + angle_delta(overhead_yaw, yaw + std::f64::consts::PI) * turn)
@@ -419,6 +443,29 @@ impl CameraRig {
             min_z: c[2].z as f64,
             max_z: c[0].z as f64,
         };
+    }
+
+    /// The ground's grade (radians up) from the followed tank toward `yaw`.
+    fn grade_ahead(&self, yaw: f64) -> f64 {
+        if self.relief.is_flat() {
+            return 0.0;
+        }
+        let (sin, cos) = yaw.sin_cos();
+        let at = |d: f64| {
+            self.relief
+                .height(self.follow.x + sin * d, self.follow.z + cos * d)
+        };
+        ((at(GRADE_AHEAD) - at(-GRADE_BEHIND)) / (GRADE_AHEAD + GRADE_BEHIND)).atan()
+    }
+
+    /// The overhead camera as it stands over the level floor, for reckoning near the
+    /// followed tank on it.
+    pub fn level_overhead(&self) -> PerspectiveCamera {
+        let mut camera = self.overhead;
+        let down = Vec3::Y * self.ground as f32;
+        camera.position -= down;
+        camera.target -= down;
+        camera
     }
 
     /// Place the drawn camera at `position` facing `rotation`, with this frame's
@@ -486,6 +533,9 @@ impl CameraRig {
         // The seated view rides part of the hull's pitch and roll: the turret's up
         // axis leans with the suspension.
         let up = turret.y_axis.truncate().normalize_or(Vec3::Y);
+        // The ground's own lean is the view's grade ahead (`update`), not a tilt.
+        let lean = self.relief.lean(self.follow.x, self.follow.z).inverse();
+        let tilt = lean * up;
         let share = (CAMERA_FEEL.first_person_tilt * f64::from(flight)) as f32;
         // Driving sways the seat side to side with the treads and bobs it twice a
         // cycle, both growing with speed. Standing still, the seat holds still: the
@@ -495,7 +545,7 @@ impl CameraRig {
         let roll = CAMERA_FEEL.first_person_sway_roll * sway * phase.sin();
         let bob = CAMERA_FEEL.first_person_bob * sway * (phase * 2.0).cos().abs();
         let forward = turret.z_axis.truncate().normalize_or(Vec3::Z);
-        self.seat_tilt = Quat::IDENTITY.slerp(Quat::from_rotation_arc(Vec3::Y, up), share)
+        self.seat_tilt = Quat::IDENTITY.slerp(Quat::from_rotation_arc(Vec3::Y, tilt), share)
             * Quat::from_axis_angle(forward, roll as f32);
         let eye_swayed = eye + up * bob as f32;
         self.orient(self.overhead.position.lerp(eye_swayed, flight));
@@ -508,11 +558,11 @@ impl CameraRig {
     /// toward the horizon. Returns its world transform without scale.
     pub fn first_person_reticle(&self, muzzle_height: f64) -> Mat4 {
         let yaw = self.first_person.yaw;
-        let lane = Vec3::new(
+        let lane = self.relief.raise(Vec3::new(
             (self.follow.x + yaw.sin() * FIRST_PERSON.reticle_range) as f32,
             muzzle_height as f32,
             (self.follow.z + yaw.cos() * FIRST_PERSON.reticle_range) as f32,
-        );
+        ));
         let to_lane = (lane - self.camera.position).normalize();
         let position = self.camera.position + to_lane * FIRST_PERSON.reticle_distance as f32;
         // The reticle's rings lie flat; stand them up to face the viewer.
@@ -523,7 +573,10 @@ impl CameraRig {
     /// Overhead aim reads the overhead pose, which a view transition leaves in
     /// place. `ndc` is the pointer (x right, y up, -1..1).
     pub fn aim(&mut self, ndc: Vec2) -> Vec3 {
-        if let Some(point) = self.overhead.pick_ground(ndc, AIM_PLANE_HEIGHT as f32) {
+        if let Some(point) = self
+            .relief
+            .pick(&self.overhead, ndc, AIM_PLANE_HEIGHT as f32)
+        {
             self.aim_point = point;
         }
         self.aim_point

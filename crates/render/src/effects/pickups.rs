@@ -762,6 +762,7 @@ fn pop(effect: &PickupEffect, puffs: &mut PoolBuffer) {
 mod tests {
     use super::*;
     use crate::camera::PerspectiveCamera;
+    use crate::relief::Relief;
     use sloppy_core::sim::PickupKind;
     use sloppy_core::sim::types::Pickup;
 
@@ -824,13 +825,24 @@ mod tests {
         let mut camera = PerspectiveCamera::new(20.0, 0.1, 500.0);
         // Steeply down at the ground beyond the drop, which stands above the view.
         camera.look_at(Vec3::new(0.0, 10.0, 50.0), Vec3::new(0.0, -40.0, 0.0));
-        assert_eq!(draw(&EffectView::new(&camera.view_projection(), None)), 0);
+        assert_eq!(
+            draw(&EffectView::new(
+                &camera.view_projection(),
+                None,
+                Relief::Flat
+            )),
+            0
+        );
         // Water below mirrors the column into the view.
-        let mirrored = EffectView::new(&camera.view_projection(), Some(-15.0));
+        let mirrored = EffectView::new(&camera.view_projection(), Some(-15.0), Relief::Flat);
         assert_eq!(draw(&mirrored), full);
         camera.look_at(Vec3::new(0.0, 30.0, 25.0), Vec3::ZERO);
         assert_eq!(
-            draw(&EffectView::new(&camera.view_projection(), None)),
+            draw(&EffectView::new(
+                &camera.view_projection(),
+                None,
+                Relief::Flat
+            )),
             full
         );
     }

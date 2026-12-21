@@ -14,8 +14,14 @@ use crate::geometry::{Attribute, Mesh, narrow, widen};
 use crate::scene::Node;
 use crate::sim::senda_terrain::{TERRAIN_REACH, TERRAIN_STEP, Terrain, terrain};
 
-/// How far (design m) the ground may leave a triangle's own plane before it is cut.
+/// How far (design m) the ground may leave a triangle's own plane before it is cut: for
+/// the paving's stacked layers, and for walls, which only run along it.
 const FLATNESS: f64 = 0.0012;
+const WALL_FLATNESS: f64 = 0.03;
+/// How far (design m) a wall's foot reaches under the ground it follows, and up to what
+/// height over the level floor its foot counts.
+const FOOTING: f64 = 0.2;
+const FOOT: f64 = 0.03;
 /// How far (design m) either side of a vertex the slope its normal leans by is measured,
 /// so the ground is lit as a rolling slope rather than facet by facet.
 const NORMAL_REACH: f64 = 0.9;
@@ -26,11 +32,27 @@ pub(super) fn drape(root: &mut Node, metre: f64) {
     let ground = terrain();
     let design = DMat4::from_scale(DVec3::splat(1.0 / metre));
     for child in &mut root.children {
-        drape_node(child, design, ground);
+        drape_node(child, design, ground, false);
     }
 }
 
-fn drape_node(node: &mut Node, parent: DMat4, ground: &Terrain) {
+beyond_geometry! {
+    /// Stands a cover's model, built on the level floor, on the ground at its place: a
+    /// wall runs along the ground, its foot sunk in it, and anything else stands on the
+    /// ground's height under its middle.
+    pub fn stand_cover(model: &mut Node, kind: crate::sim::kinds::CoverKind, x: f64, z: f64) {
+        use crate::sim::kinds::CoverKind;
+        use crate::sim::senda_layout::SENDA_SCALE;
+        if matches!(kind, CoverKind::Concrete | CoverKind::Boundary) {
+            let design = DMat4::from_scale(DVec3::splat(1.0 / SENDA_SCALE));
+            drape_node(model, design, terrain(), true);
+        } else {
+            model.position.y += crate::sim::senda_terrain::senda_height(x, z);
+        }
+    }
+}
+
+fn drape_node(node: &mut Node, parent: DMat4, ground: &Terrain, wall: bool) {
     let world = node.world_matrix(parent);
     if let Some(drawable) = &mut node.drawable {
         let back = world.inverse();
@@ -42,11 +64,11 @@ fn drape_node(node: &mut Node, parent: DMat4, ground: &Terrain) {
                 instance.matrix = back * DMat4::from_translation(rise) * placed;
             }
         } else {
-            drawable.mesh = Arc::new(draped(&drawable.mesh, &world, &back, ground));
+            drawable.mesh = Arc::new(draped(&drawable.mesh, &world, &back, ground, wall));
         }
     }
     for child in &mut node.children {
-        drape_node(child, world, ground);
+        drape_node(child, world, ground, wall);
     }
 }
 
@@ -67,7 +89,8 @@ impl Cut {
     }
 }
 
-fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain) -> Mesh {
+fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, wall: bool) -> Mesh {
+    let flatness = if wall { WALL_FLATNESS } else { FLATNESS };
     let places: Vec<DVec3> = mesh
         .positions
         .iter()
@@ -103,7 +126,12 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain) -> Mesh {
     let mut push = |triangle: &[u32], cut: Cut| -> u32 {
         let index = out.positions.len() as u32;
         let flat = DVec2::new(cut.at.x, cut.at.z);
-        let lifted = cut.at + DVec3::Y * ground.height(flat);
+        let foot = if wall && cut.at.y < FOOT {
+            FOOTING
+        } else {
+            0.0
+        };
+        let lifted = cut.at + DVec3::Y * (ground.height(flat) - foot);
         out.positions.push(narrow(transform_point(back, lifted)));
         let corners = [0, 1, 2].map(|k| triangle[k] as usize);
         let share = cut.share.to_array();
@@ -146,7 +174,7 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain) -> Mesh {
     let mut pieces: Vec<Vec<Cut>> = Vec::new();
     for triangle in indices.chunks_exact(3) {
         let corners = [0, 1, 2].map(|k| places[triangle[k] as usize]);
-        if lies_flat(corners, ground) {
+        if lies_flat(corners, ground, flatness) {
             for (k, &source) in triangle.iter().enumerate() {
                 let known = &mut kept[source as usize];
                 if *known == u32::MAX {
@@ -221,7 +249,7 @@ fn blend<const N: usize>(values: &[[f32; N]], corners: [usize; 3], share: [f64; 
 
 /// Whether the ground under a triangle is as flat as the triangle itself: at every node
 /// of the grid under it, and halfway along its edges.
-fn lies_flat(corners: [DVec3; 3], ground: &Terrain) -> bool {
+fn lies_flat(corners: [DVec3; 3], ground: &Terrain, flatness: f64) -> bool {
     let flat = corners.map(|p| DVec2::new(p.x, p.z));
     let heights = flat.map(|p| ground.height(p));
     let (low, high) = (
@@ -242,7 +270,7 @@ fn lies_flat(corners: [DVec3; 3], ground: &Terrain) -> bool {
             let t = step as f64 / steps.max(2) as f64;
             let off = ground.height(flat[a].lerp(flat[b], t))
                 - (heights[a] + (heights[b] - heights[a]) * t);
-            if off.abs() > FLATNESS {
+            if off.abs() > flatness {
                 return false;
             }
         }
@@ -262,7 +290,7 @@ fn lies_flat(corners: [DVec3; 3], ground: &Terrain) -> bool {
             if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
                 let plane =
                     heights[0] + (heights[1] - heights[0]) * u + (heights[2] - heights[0]) * v;
-                if (ground.height(p) - plane).abs() > FLATNESS {
+                if (ground.height(p) - plane).abs() > flatness {
                     return false;
                 }
             }

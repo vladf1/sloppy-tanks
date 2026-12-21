@@ -591,11 +591,9 @@ impl NetGame {
     /// Where the ground point `x`, `z` shows on the canvas, as `[x, y]` in normalized
     /// device coordinates, or empty when it is off screen: for browser checks that aim.
     pub fn debug_screen_point(&self, x: f64, z: f64) -> Vec<f32> {
-        let point = self
-            .view
-            .rig
-            .camera
-            .project(glam::Vec3::new(x as f32, 0.0, z as f32));
+        let rig = &self.view.rig;
+        let at = rig.relief.raise(glam::Vec3::new(x as f32, 0.0, z as f32));
+        let point = rig.camera.project(at);
         if point.z > 0.0 && point.z < 1.0 && point.x.abs() < 1.0 && point.y.abs() < 1.0 {
             vec![point.x, point.y]
         } else {

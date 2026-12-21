@@ -29,7 +29,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let charred = mix(0.55, 0.92, smoothstep(0.8, 0.4, brightness));
     let p = f.world.xz * 1.1 + vec2f(f.world.y * 0.9, -f.world.y * 0.6);
     let soot = wreck_noise(p) * 0.6 + wreck_noise(p * 2.7) * 0.4;
-    let low = 1.0 - smoothstep(0.3, 1.6, f.world.y);
+    // Over the ground it lies on (0 on a level floor).
+    let low = 1.0 - smoothstep(0.3, 1.6, f.world.y - f.instance_data.w);
     let up = smoothstep(0.2, 0.9, (*s).normal.y);
     // Soot streaks run up the sides from the fire, so the char has a grain the
     // eye reads as burnt metal at any distance, never a flat dark slab.

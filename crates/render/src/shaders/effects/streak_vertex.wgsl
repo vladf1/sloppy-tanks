@@ -7,7 +7,10 @@ fn effect_world(w: ptr<function, EffectWorld>, v: EffectVertex) {
         return;
     }
     if kind > 4.5 {
-        (*w).position = v.instance_origin + vec3f(corner.x, 0.0, corner.y);
+        // Lying on the ground, whose normal its direction is.
+        let up = v.instance_data.xyz;
+        let rise = -(up.x * corner.x + up.z * corner.y) / up.y;
+        (*w).position = v.instance_origin + vec3f(corner.x, rise, corner.y);
         return;
     }
     let width = abs(corner.x) * 2.0;
