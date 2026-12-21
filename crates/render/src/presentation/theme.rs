@@ -438,13 +438,13 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         sun_intensity: if senda {
             SENDA_SUN.2
         } else {
-            pick(theme, 4.1, 3.9, 4.0)
+            pick(theme, 4.3, 4.3, 4.3)
         },
         sun_position,
         fill_color: if senda {
             SENDA_FILL.0
         } else {
-            pick(theme, 0x9cb4da, 0xa0b2cc, 0x9eb6da)
+            pick(theme, 0xa8b4cc, 0xb0b4bc, 0xa4b6d2)
         },
         // Senda's bounce comes off driveways, sidewalks and stucco as much as lawn: a
         // warm grey, under which its cream and tan walls keep their colour in shade
@@ -457,7 +457,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_intensity: if senda {
             SENDA_FILL.1
         } else {
-            pick(theme, 1.55, 1.85, 1.8)
+            pick(theme, 1.45, 1.65, 1.65)
         },
         shadow,
         atmosphere: theme_atmosphere(theme),
