@@ -448,6 +448,48 @@ test("respawn scoring considers sight to every enemy and nearby allies", functio
 	near(Spawn.score(Vector3.zero, { at(80) }, {}, exposed), 50, 1e-6, "maximum distance")
 end)
 
+test("a detached wreck piece blocks a respawn until it stops colliding", function()
+	local CFrame = roblox.CFrame
+	local folder = roblox.Instance.new("Folder")
+	local wreck = roblox.Instance.new("Model")
+	wreck:SetAttribute("Wreck", true)
+	wreck.Parent = folder
+	local hull = roblox.Instance.new("Part")
+	hull.Size = Vector3.new(6, 2, 10)
+	hull.CFrame = CFrame.new(-14, 1, 0)
+	hull.Parent = wreck
+	wreck.PrimaryPart = hull
+	local turret = roblox.Instance.new("Part")
+	turret.Size = Vector3.new(3, 1, 4)
+	turret.CanCollide = true
+	turret.CFrame = CFrame.new(10, 0.5, 0)
+	turret.Parent = wreck
+
+	local source = fs.readFile(ROOT .. "/src/server/Tanks.luau")
+	local first = assert(source:find("local spawnQuery = ", 1, true))
+	local last = assert(source:find("-- Keep the authored opening", first, true))
+	local environment = table.clone(GLOBALS)
+	environment.OverlapParams = {
+		new = function()
+			return {}
+		end,
+	}
+	environment.Tanks = { folder = folder }
+	environment.Arena = {
+		half = function()
+			return 100
+		end,
+	}
+	local spawnBlocked = luau.load(
+		source:sub(first, last - 1) .. "\nreturn spawnBlocked",
+		{ environment = environment }
+	)()
+	local contact = CFrame.new(10, 0, 0)
+	assert(spawnBlocked(contact, hull.Size, 0), "detached turret overlaps the new hull")
+	turret.CanCollide = false
+	assert(not spawnBlocked(contact, hull.Size, 0), "sinking turret no longer blocks a spawn")
+end)
+
 test("every spawn lane clears cover by a hull's reach", function()
 	eachMap(function(map)
 		for team = 1, 2 do

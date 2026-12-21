@@ -313,6 +313,16 @@ local LOOSE_GROUPS = { Debris = true, Timber = true, TimberThrough = true }
 local spawnQuery = OverlapParams.new()
 spawnQuery.FilterType = Enum.RaycastFilterType.Include
 
+local function overlapsSpawn(cframe: CFrame, size: Vector3, gap: number, part: BasePart): boolean
+	local relative = cframe:ToObjectSpace(part.CFrame)
+	local half = part.Size / 2
+	local x, y, z = relative.XVector, relative.YVector, relative.ZVector
+	local extentX = math.abs(x.X) * half.X + math.abs(y.X) * half.Y + math.abs(z.X) * half.Z
+	local extentZ = math.abs(x.Z) * half.X + math.abs(y.Z) * half.Y + math.abs(z.Z) * half.Z
+	return math.abs(relative.X) < size.X / 2 + extentX + gap
+		and math.abs(relative.Z) < size.Z / 2 + extentZ + gap
+end
+
 -- Whether a hull of `size` placed at `cframe` (its footprint centre on the ground) would
 -- overlap another tank or wreck, or solid cover, or poke past the arena's edge.
 local function spawnBlocked(cframe: CFrame, size: Vector3, gap: number): boolean
@@ -321,25 +331,22 @@ local function spawnBlocked(cframe: CFrame, size: Vector3, gap: number): boolean
 	if math.abs(cframe.X) + reach > half or math.abs(cframe.Z) + reach > half then
 		return true
 	end
-	-- Every hull in the folder, wrecks included: a model built this very step is not in
-	-- the spatial index yet, and wrecks no longer answer queries.
+	-- A hull built this very step may be missing from the spatial index. Wrecks
+	-- also include detached colliders that have no place in the shell query.
 	local folder = Tanks.folder
 	for _, model in if folder then folder:GetChildren() else {} do
-		local other = model:IsA("Model") and model.PrimaryPart
-		if other then
-			local relative = cframe:ToObjectSpace(other.CFrame)
-			local otherHalf = other.Size / 2
-			local x, y, z = relative.XVector, relative.YVector, relative.ZVector
-			local extentX = math.abs(x.X) * otherHalf.X
-				+ math.abs(y.X) * otherHalf.Y
-				+ math.abs(z.X) * otherHalf.Z
-			local extentZ = math.abs(x.Z) * otherHalf.X
-				+ math.abs(y.Z) * otherHalf.Y
-				+ math.abs(z.Z) * otherHalf.Z
-			if
-				math.abs(relative.X) < size.X / 2 + extentX + gap
-				and math.abs(relative.Z) < size.Z / 2 + extentZ + gap
-			then
+		if model:IsA("Model") then
+			if model:GetAttribute("Wreck") then
+				for _, piece in model:GetChildren() do
+					if
+						piece:IsA("BasePart")
+						and piece.CanCollide
+						and overlapsSpawn(cframe, size, gap, piece)
+					then
+						return true
+					end
+				end
+			elseif model.PrimaryPart and overlapsSpawn(cframe, size, gap, model.PrimaryPart) then
 				return true
 			end
 		end
