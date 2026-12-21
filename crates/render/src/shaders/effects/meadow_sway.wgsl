@@ -853,7 +853,8 @@ fn vg_tips(u: f32, seed: f32) -> vec2f {
         let tall = VG_TIP_HEIGHT * mix(0.55, 1.25, pick.y);
         let half = tall * 0.3;
         let offset = u - centre;
-        let rise = tall * (1.0 - abs(offset) / half);
+        // Drooping tiers of boughs notch the flanks.
+        let rise = tall * (1.0 - abs(offset) / half) + (abs(fract(abs(offset) * 1.9 + pick.x) - 0.5) - 0.25) * tall * 0.24;
         if rise > best.x {
             best = vec2f(rise, clamp(offset / half, -1.0, 1.0));
         }
@@ -984,6 +985,14 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     // and below it in shade; the deeper ranks a little darker.
     let tip_light = (1.0 - smoothstep(0.0, VG_RANK_STEP * 1.1, depth)) * mix(0.45, 1.0, smoothstep(-0.4, 0.6, sunward));
     var canopy = mix(needles_dark, needles_lit, tip_light);
+    // Boughs and gaps through the crowns, a metre or two across, while a pixel
+    // still holds them.
+    let bough_view = 1.0 - smoothstep(0.4, 1.3, footprint);
+    if bough_view > 0.0 {
+        let across = mix(p.x, p.z, along_z);
+        let boughs = vg_noise(vec2f(across * 1.5, p.y * 0.9)) * 0.6 + vg_noise(vec2f(across * 0.5, p.y * 0.4) + 9.0) * 0.4;
+        canopy = canopy * mix(1.0, mix(0.55, 1.4, boughs), bough_view);
+    }
     canopy = canopy * rank_tone * mix(0.94, 1.05, stands) * height_tint;
     let larch_drift = smoothstep(0.7, 0.86, vg_noise(p.xz * 0.06 + 3.0));
     canopy = mix(canopy, vg_linear(0x66803a) * height_tint * mix(0.7, 1.05, tip_light), larch_drift * 0.3);
