@@ -215,6 +215,14 @@ local SUN_TINT = 0.5
 -- 0.62 and its meadows' 0.46 against 0.50. This many stops more put them at 0.61 and
 -- 0.53 (more washed the meadows out: tone mapping takes saturation as it brightens).
 local EXPOSURE_CALIBRATION = 0.25
+-- ... and its tone mapper crushes what the sun misses: at the formula's value the
+-- village's shaded grass came out at rgb 0, 16, 15 against the original's 19, 47, 27
+-- and its shaded earth at 19, 15, 14 against 49, 40, 36, so tanks sank into black. The
+-- sky fill takes this many times the formula's light, which lands both ...
+local FILL_CALIBRATION = 2.4
+-- ... and this share of the fill's hue: in full, its blue turned the sunlit meadow mint
+-- (rgb 91, 141, 75 against 87, 136, 62).
+local FILL_TINT = 0.45
 -- Roblox dims and cools its own sun as it sinks, which the calibration above (made under
 -- Pine Village's sun, 41 degrees up) does not see: under the harbor's 25-degree sun the
 -- apron's lit concrete and lanes came out at about half the original's light and greyer
@@ -656,7 +664,8 @@ function Look.apply(mapId: string)
 	Lighting.ShadowSoftness = SHADOW_SOFTNESS
 
 	-- The sky fill on an upward face: fillColor × fillIntensity / π.
-	local fill = linear(theme.fillColor, theme.fillIntensity / math.pi)
+	local fill = linear(theme.fillColor, theme.fillIntensity / math.pi) * FILL_CALIBRATION
+	fill = (Vector3.one * luminance(fill)):Lerp(fill, FILL_TINT)
 	Lighting.OutdoorAmbient = color(fill * (1 - OCCLUSION_FLOOR))
 	Lighting.Ambient = color(fill * OCCLUSION_FLOOR)
 	-- OutdoorAmbient carries the whole sky fill; Roblox's sky-derived fill would add a
