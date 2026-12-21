@@ -9,19 +9,26 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec2, DVec3};
 
-use crate::geometry::math::{normal_matrix, transform_point};
+use crate::geometry::math::{normal_matrix, smoothstep, transform_point};
 use crate::geometry::{Attribute, Mesh, narrow, widen};
 use crate::scene::Node;
 use crate::sim::senda_terrain::{TERRAIN_REACH, TERRAIN_STEP, Terrain, terrain};
 
 /// How far (design m) the ground may leave a triangle's own plane before it is cut: for
-/// the paving's stacked layers, and for walls, which only run along it.
+/// the paving's stacked layers, for walls, which only run along it, and for the yard a
+/// house's model carries.
 const FLATNESS: f64 = 0.0012;
 const WALL_FLATNESS: f64 = 0.03;
-/// How far (design m) a wall's foot reaches under the ground it follows, and up to what
-/// height over the level floor its foot counts.
-const FOOTING: f64 = 0.2;
+const YARD_FLATNESS: f64 = 0.004;
+/// How far (design m) a wall's or a house's foot reaches under the ground it stands on,
+/// and up to what height over the level floor its foot counts.
+const FOOTING: f64 = 0.25;
 const FOOT: f64 = 0.03;
+/// Below the first of these heights (design m) a structure's outdoor parts lie on the
+/// ground (its driveway, path, steps and planting); above the second they stand level
+/// with it. How far (design m) outside its walls the ground takes over from its pad.
+const YARD_HEIGHTS: (f64, f64) = (0.35, 0.9);
+const YARD_EDGE: f64 = 0.35;
 /// How far (design m) either side of a vertex the slope its normal leans by is measured,
 /// so the ground is lit as a rolling slope rather than facet by facet.
 const NORMAL_REACH: f64 = 0.9;
@@ -32,27 +39,106 @@ pub(super) fn drape(root: &mut Node, metre: f64) {
     let ground = terrain();
     let design = DMat4::from_scale(DVec3::splat(1.0 / metre));
     for child in &mut root.children {
-        drape_node(child, design, ground, false);
+        drape_node(child, design, ground, &Lay::Ground);
+    }
+}
+
+/// How a mesh takes the ground.
+enum Lay {
+    /// Every vertex rises by the ground under it.
+    Ground,
+    /// The same, its foot sunk in the ground.
+    #[cfg_attr(sloppy_geometry_only, allow(dead_code))]
+    Wall,
+    /// Level on its pad, at `base`, but for the low parts outside its walls, a box about
+    /// `centre` reaching `half` along each of `axes`, which lie on the ground.
+    #[cfg_attr(sloppy_geometry_only, allow(dead_code))]
+    Structure {
+        base: f64,
+        centre: DVec2,
+        axes: [DVec2; 2],
+        half: DVec2,
+    },
+}
+
+impl Lay {
+    fn flatness(&self) -> f64 {
+        match self {
+            Lay::Ground => FLATNESS,
+            Lay::Wall => WALL_FLATNESS,
+            Lay::Structure { .. } => YARD_FLATNESS,
+        }
+    }
+
+    /// How much (0 to 1) of the ground's shape a vertex takes.
+    fn share(&self, at: DVec3) -> f64 {
+        let Lay::Structure {
+            centre, axes, half, ..
+        } = self
+        else {
+            return 1.0;
+        };
+        let offset = DVec2::new(at.x, at.z) - *centre;
+        let out = DVec2::new(offset.dot(axes[0]).abs(), offset.dot(axes[1]).abs()) - *half;
+        let outside = smoothstep(out.x.max(out.y), 0.0, YARD_EDGE);
+        outside * (1.0 - smoothstep(at.y, YARD_HEIGHTS.0, YARD_HEIGHTS.1))
+    }
+
+    /// How far a vertex built over the level floor rises.
+    fn rise(&self, at: DVec3, ground: &Terrain) -> f64 {
+        let foot = if at.y < FOOT { FOOTING } else { 0.0 };
+        let height = ground.height(DVec2::new(at.x, at.z));
+        match self {
+            Lay::Ground => height,
+            Lay::Wall => height - foot,
+            Lay::Structure { base, .. } => {
+                let share = self.share(at);
+                base + (height - base) * share - foot * (1.0 - share)
+            }
+        }
     }
 }
 
 beyond_geometry! {
     /// Stands a cover's model, built on the level floor, on the ground at its place: a
-    /// wall runs along the ground, its foot sunk in it, and anything else stands on the
-    /// ground's height under its middle.
-    pub fn stand_cover(model: &mut Node, kind: crate::sim::kinds::CoverKind, x: f64, z: f64) {
+    /// wall runs along the ground, a house or an entry stands level on its pad with its
+    /// yard on the ground, and anything else stands on the ground under its middle.
+    pub fn stand_cover(model: &mut Node, cover: &super::CoverShape) {
+        use crate::sim::arena::box_turn;
         use crate::sim::kinds::CoverKind;
         use crate::sim::senda_layout::SENDA_SCALE;
-        if matches!(kind, CoverKind::Concrete | CoverKind::Boundary) {
-            let design = DMat4::from_scale(DVec3::splat(1.0 / SENDA_SCALE));
-            drape_node(model, design, terrain(), true);
-        } else {
-            model.position.y += crate::sim::senda_terrain::senda_height(x, z);
-        }
+        use super::cover_model::{SendaStand, senda_stand};
+        let ground = terrain();
+        let centre = DVec2::new(cover.x, cover.z) / SENDA_SCALE;
+        let (sin, cos) = box_turn(cover.kind, cover.house_plan).sin_cos();
+        let axes = [DVec2::new(cos, -sin), DVec2::new(sin, cos)];
+        let half = DVec2::new(cover.w, cover.d) / (2.0 * SENDA_SCALE);
+        let lay = match senda_stand(cover.kind, cover.color) {
+            SendaStand::Wall => Lay::Wall,
+            SendaStand::Structure => {
+                // An entry keeps its house's level: the pad begins behind it.
+                let pad = if cover.kind == CoverKind::House {
+                    centre
+                } else {
+                    centre - axes[1] * (half.y + ENTRY_TO_PAD)
+                };
+                Lay::Structure { base: ground.height(pad), centre, axes, half }
+            }
+            SendaStand::Post => {
+                model.position.y += ground.height(centre) * SENDA_SCALE;
+                return;
+            }
+        };
+        let design = DMat4::from_scale(DVec3::splat(1.0 / SENDA_SCALE));
+        drape_node(model, design, ground, &lay);
     }
 }
 
-fn drape_node(node: &mut Node, parent: DMat4, ground: &Terrain, wall: bool) {
+/// How far (design m) behind an entry its house's pad is measured.
+#[cfg_attr(sloppy_geometry_only, allow(dead_code))]
+const ENTRY_TO_PAD: f64 = 1.0;
+
+fn drape_node(node: &mut Node, parent: DMat4, ground: &Terrain, lay: &Lay) {
     let world = node.world_matrix(parent);
     if let Some(drawable) = &mut node.drawable {
         let back = world.inverse();
@@ -64,11 +150,11 @@ fn drape_node(node: &mut Node, parent: DMat4, ground: &Terrain, wall: bool) {
                 instance.matrix = back * DMat4::from_translation(rise) * placed;
             }
         } else {
-            drawable.mesh = Arc::new(draped(&drawable.mesh, &world, &back, ground, wall));
+            drawable.mesh = Arc::new(draped(&drawable.mesh, &world, &back, ground, lay));
         }
     }
     for child in &mut node.children {
-        drape_node(child, world, ground, wall);
+        drape_node(child, world, ground, lay);
     }
 }
 
@@ -89,8 +175,8 @@ impl Cut {
     }
 }
 
-fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, wall: bool) -> Mesh {
-    let flatness = if wall { WALL_FLATNESS } else { FLATNESS };
+fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, lay: &Lay) -> Mesh {
+    let flatness = lay.flatness();
     let places: Vec<DVec3> = mesh
         .positions
         .iter()
@@ -126,12 +212,7 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, wall: bool
     let mut push = |triangle: &[u32], cut: Cut| -> u32 {
         let index = out.positions.len() as u32;
         let flat = DVec2::new(cut.at.x, cut.at.z);
-        let foot = if wall && cut.at.y < FOOT {
-            FOOTING
-        } else {
-            0.0
-        };
-        let lifted = cut.at + DVec3::Y * (ground.height(flat) - foot);
+        let lifted = cut.at + DVec3::Y * lay.rise(cut.at, ground);
         out.positions.push(narrow(transform_point(back, lifted)));
         let corners = [0, 1, 2].map(|k| triangle[k] as usize);
         let share = cut.share.to_array();
@@ -143,10 +224,11 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, wall: bool
             let slope = |step: DVec2| {
                 (ground.height(flat + step) - ground.height(flat - step)) / (2.0 * NORMAL_REACH)
             };
+            let taken = lay.share(cut.at) * n.y;
             let leaned = DVec3::new(
-                n.x - slope(DVec2::X * NORMAL_REACH) * n.y,
+                n.x - slope(DVec2::X * NORMAL_REACH) * taken,
                 n.y,
-                n.z - slope(DVec2::Y * NORMAL_REACH) * n.y,
+                n.z - slope(DVec2::Y * NORMAL_REACH) * taken,
             );
             out.normals
                 .push(narrow((to_node * leaned).normalize_or_zero()));
@@ -174,7 +256,8 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, wall: bool
     let mut pieces: Vec<Vec<Cut>> = Vec::new();
     for triangle in indices.chunks_exact(3) {
         let corners = [0, 1, 2].map(|k| places[triangle[k] as usize]);
-        if lies_flat(corners, ground, flatness) {
+        let level = corners.iter().all(|&at| lay.share(at) == 0.0);
+        if level || lies_flat(corners, ground, flatness) {
             for (k, &source) in triangle.iter().enumerate() {
                 let known = &mut kept[source as usize];
                 if *known == u32::MAX {

@@ -8,13 +8,13 @@ use std::sync::Arc;
 use glam::{BVec3, DMat4, DVec3, Mat4, Quat, Vec3};
 use sloppy_core::geometry::math::smoothstep;
 use sloppy_core::geometry::{Aabb, node_bounds};
-use sloppy_core::models::stand_cover;
 use sloppy_core::models::{
     CoverShape, FLAG_CLOTH_NODE, HouseBuild, LOAD_SCALE, PALLET_HEIGHT, SUPPLY_SCALE, TreeShape,
     create_arena_floor, create_spawn_pads, flags_model, part, pickup_cube, pickup_signal,
     pickup_tile_offset, release_tank_models, structure_debris, tank_model, tree_branch_stage,
     tree_debris, tree_foliage, tree_part, wreck_brightness, wreck_model,
 };
+use sloppy_core::models::{SendaStand, senda_stand, stand_cover};
 use sloppy_core::scene::Node;
 use sloppy_core::sim::ammunition::AMMO_RESPAWN_SECONDS;
 use sloppy_core::sim::crate_structure::crate_structure;
@@ -1874,7 +1874,7 @@ impl Presentation {
         let movable = cover.motion.is_some();
         let built = Self::built_cover(cover);
         let relief = self.rig.relief;
-        let wall = !movable && runs_along_ground(cover.kind);
+        let shaped = !movable && shaped_by_ground(cover);
         let key = Self::cover_model_key(cover, relief);
         if let Some(entry) = self.cover_models.get_mut(&key) {
             entry.users += 1;
@@ -1888,8 +1888,8 @@ impl Presentation {
                     child.position.y -= drop;
                 }
             }
-            if wall && !relief.is_flat() {
-                stand_cover(&mut root, cover.kind, built.x, built.z);
+            if shaped && !relief.is_flat() {
+                stand_cover(&mut root, &CoverShape::from(&*built));
             }
             self.textures.request_scenery(&mut self.renderer, &root);
             let model = self.renderer.add_model(&root, Lifetime::Round);
@@ -1899,7 +1899,7 @@ impl Presentation {
         }
         // Covers sharing a look share its model; each stands at its own footprint.
         let entry = &self.cover_models[&key];
-        let rise = if wall {
+        let rise = if shaped {
             0.0
         } else {
             relief.height(built.x, built.z)
@@ -1911,13 +1911,13 @@ impl Presentation {
 
     /// The key a cover's look's model is kept under in `cover_models`: covers that look
     /// the same share it, movable ones apart (their parts are dropped to the body's
-    /// centre), and none a wall on rolling ground.
+    /// centre), and none shaped by rolling ground.
     fn cover_model_key(cover: &RenderCover, relief: Relief) -> String {
         let mut key = cover_key(&Self::built_cover(cover));
         if cover.motion.is_some() {
             key += "/movable";
-        } else if !relief.is_flat() && runs_along_ground(cover.kind) {
-            // Each wall follows the ground where it stands.
+        } else if !relief.is_flat() && shaped_by_ground(cover) {
+            // Shaped by the ground where it stands.
             key += &format!("/ground{}", cover.id);
         }
         key
@@ -2200,7 +2200,7 @@ impl Presentation {
             }
         };
         if !self.rig.relief.is_flat() {
-            stand_cover(&mut model, cover.kind, cover.x, cover.z);
+            stand_cover(&mut model, &CoverShape::from(cover));
         }
         let crown = tree
             .as_ref()
@@ -3931,10 +3931,10 @@ impl Presentation {
     }
 }
 
-/// Whether a cover of `kind` runs along rolling ground, following it, rather than
-/// standing on it at one height (`models::stand_cover`).
-fn runs_along_ground(kind: CoverKind) -> bool {
-    matches!(kind, CoverKind::Concrete | CoverKind::Boundary)
+/// Whether a cover's model is shaped by the rolling ground where it stands
+/// (`models::stand_cover`), rather than raised whole.
+fn shaped_by_ground(cover: &RenderCover) -> bool {
+    senda_stand(cover.kind, cover.color) != SendaStand::Post
 }
 
 /// A structure's falling part on rolling ground. It starts out about the structure's
