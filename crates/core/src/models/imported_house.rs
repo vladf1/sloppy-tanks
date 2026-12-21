@@ -26,12 +26,13 @@ use super::house_model::{
 };
 use super::model_primitives::Cache;
 use super::tank_kit::KitMeshes;
+use super::village_ground::fbm;
 use crate::geometry::Mesh;
 use crate::geometry::{narrow, widen};
 use crate::scene::Node;
 use crate::sim::arena::cover_turn;
 use crate::sim::house_layout::{
-    HOUSE_MODELS, HouseDesign, HouseModel, HousePart, HousePlan, ModelFit, SENDA_STYLES,
+    HOUSE_MODELS, HouseDesign, HouseModel, HousePart, HousePlan, ModelFit, PLINTH, SENDA_STYLES,
     house_model,
 };
 use crate::sim::kinds::CoverKind;
@@ -59,6 +60,11 @@ impl ImportedHouse {
             .map(|(_, surface, mesh)| (*surface, mesh.clone()))
             .collect();
         grime(&mut meshes, ridge);
+        for (surface, mesh) in &mut meshes {
+            if *surface == Surface::Siding {
+                soil(Arc::make_mut(mesh), ridge);
+            }
+        }
         meshes
     }
 
@@ -443,12 +449,121 @@ fn house_from(objects: Vec<(String, Mesh)>) -> Result<ImportedHouse, String> {
         for uv in &mut mesh.uvs {
             *uv = uv.map(|c| c * uv_scale);
         }
+        if surface == Surface::Roof {
+            tile_tones(&mut mesh);
+        }
         match part {
             Some(part) => meshes.push((part, surface, Arc::new(mesh))),
             None => entry.push((surface, Arc::new(mesh))),
         }
     }
     Ok(ImportedHouse { meshes, entry })
+}
+
+/// What a tract house's stucco keeps of its paint at its foot, linear: dust and splashed
+/// soil, warmer than the coded cottages' grime.
+const STUCCO_FOOT: [f32; 3] = [0.6, 0.54, 0.46];
+
+/// Soils a stucco wall from [`STUCCO_FOOT`] at the plinth to clean at the `ridge`, linear
+/// in height as [`grime`] is, so its colours do not depend on how the wall is cut.
+fn soil(wall: &mut Mesh, ridge: f64) {
+    let span = (ridge - PLINTH).max(1.0) as f32;
+    wall.colors = wall
+        .positions
+        .iter()
+        .map(|p| {
+            let up = (p[1] - PLINTH as f32) / span;
+            STUCCO_FOOT.map(|foot| foot + (1.0 - foot) * up)
+        })
+        .collect();
+}
+
+/// Roof tiles' tones: rows of tiles are split into lengths of at most this (m) so a row
+/// can change along its run, and a triangle whose shortest side is over this (m) is the
+/// sheet under the rows, which is left whole.
+const TILE_RUN: f32 = 2.6;
+const TILE_ROW: f32 = 0.4;
+/// How far each tile's brightness strays either way, and the soft weathering's: its
+/// patches' size (m) and depth, and the light a slope keeps at its eave, where dirt
+/// gathers.
+const TILE_STRAY: f32 = 0.13;
+const ROOF_WEATHER: (f64, f32) = (1.5, 0.42);
+const EAVE_LIGHT: f32 = 0.72;
+
+/// Splits the long triangles of a roof's rows at their longest sides' middles until none
+/// is longer than [`TILE_RUN`]: neighbours split a side they share at the same point.
+fn split_rows(mesh: &mut Mesh) {
+    let Some(indices) = mesh.indices.take() else {
+        return;
+    };
+    let mut pending: Vec<[u32; 3]> = indices.as_chunks::<3>().0.to_vec();
+    let mut middles: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut split = Vec::with_capacity(indices.len() * 4);
+    while let Some(triangle) = pending.pop() {
+        let side = |k: usize| {
+            let [a, b] = [triangle[k], triangle[(k + 1) % 3]].map(|i| mesh.positions[i as usize]);
+            (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+        };
+        let sides = [side(0), side(1), side(2)];
+        let longest = (0..3)
+            .max_by(|&a, &b| sides[a].total_cmp(&sides[b]))
+            .expect("three sides");
+        let shortest = sides.iter().copied().fold(f32::INFINITY, f32::min);
+        if sides[longest] <= TILE_RUN || shortest > TILE_ROW {
+            split.extend(triangle);
+            continue;
+        }
+        let [a, b, c] = [0, 1, 2].map(|k| triangle[(longest + k) % 3]);
+        let middle = *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
+            let [i, j] = [a as usize, b as usize];
+            let halfway = |x: f32, y: f32| (x + y) / 2.0;
+            let position = std::array::from_fn(|k| {
+                halfway(mesh.positions[i][k], mesh.positions[j][k])
+            });
+            let normal =
+                std::array::from_fn(|k| halfway(mesh.normals[i][k], mesh.normals[j][k]));
+            let uv = std::array::from_fn(|k| halfway(mesh.uvs[i][k], mesh.uvs[j][k]));
+            mesh.positions.push(position);
+            mesh.normals.push(normal);
+            mesh.uvs.push(uv);
+            mesh.positions.len() as u32 - 1
+        });
+        pending.extend([[a, middle, c], [middle, b, c]]);
+    }
+    mesh.indices = Some(split);
+}
+
+/// Tones a roof's tiles through vertex colours: each tile a little lighter or darker than
+/// its neighbours, soft patches of weathering over them, all of them dirtier toward the
+/// eave. The roof's paint multiplies them (`house_model`), in the draw it was in already.
+fn tile_tones(mesh: &mut Mesh) {
+    split_rows(mesh);
+    let (low, high) = mesh
+        .positions
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), p| {
+            (low.min(p[1]), high.max(p[1]))
+        });
+    let rise = (high - low).max(0.1);
+    let (size, depth) = ROOF_WEATHER;
+    mesh.colors = mesh
+        .positions
+        .iter()
+        .map(|&[x, y, z]| {
+            // One tone to a tile, whichever of its corners this is.
+            let tile = [x, y, z].map(|c| (c * 4.0).round());
+            let chance = |salt: f32| {
+                let seed = tile[0] * 12.9898 + tile[1] * 37.719 + tile[2] * 78.233 + salt;
+                (seed.sin() * 43_758.547).fract().abs()
+            };
+            let weather = fbm(f64::from(x) / size, f64::from(z) / size, 97) as f32 - 0.5;
+            let up = ((y - low) / rise).sqrt();
+            let light = (1.0 + TILE_STRAY * (2.0 * chance(1.0) - 1.0) + 2.0 * depth * weather)
+                * (EAVE_LIGHT + (1.08 - EAVE_LIGHT) * up);
+            let warm = 0.1 * (chance(3.0) - 0.5);
+            [light * (1.0 + warm), light, light * (1.0 - warm)]
+        })
+        .collect();
 }
 
 /// Development dump: the coded home's pieces as an OBJ (one group per

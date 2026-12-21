@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec2, DVec3};
 
+use super::batching::vertex_material;
 use super::building_kit;
 use super::building_kit::{
     BRICK_TEXTURE, CASING, Glazing, Opening, Palette, STUCCO_AVERAGE, STUCCO_TEXTURE, Surface,
@@ -33,7 +34,7 @@ use super::house_surfaces::{HouseSurface, house_material};
 use super::model_primitives::{Cache, material, put, shadowed};
 use super::quarry_surfaces::SANDSTONE_TEXTURE;
 use super::tank_kit::{Kit, KitMeshes, aim, pose, shift};
-use crate::geometry::math::scale_hex_color;
+use crate::geometry::math::{hex_to_linear, scale_hex_color};
 use crate::geometry::{Mesh, octahedron_geometry};
 use crate::scene::{Color, Material, Node, TextureRef};
 use crate::sim::house_layout::{
@@ -406,8 +407,17 @@ fn add_finished(
     walls: WallFinish,
     rooms: bool,
 ) {
-    for (surface, mesh) in meshes {
+    for (surface, mut mesh) in meshes {
         let material = match surface {
+            // A tract house's roof brings its tiles' tones ([`super::imported_house`]):
+            // its paint goes into them, so it still joins the satin draw.
+            Surface::Roof if !mesh.colors.is_empty() => {
+                let paint = weathered_clay(palette.roof);
+                for color in &mut Arc::make_mut(&mut mesh).colors {
+                    *color = std::array::from_fn(|i| color[i] * paint[i]);
+                }
+                vertex_material(&cottage_material(surface, palette, walls))
+            }
             Surface::Siding => GRIMED.get_or_insert((palette.siding, walls), || Material {
                 vertex_colors: true,
                 ..(*cottage_material(Surface::Siding, palette, walls)).clone()
@@ -418,6 +428,20 @@ fn add_finished(
         };
         group.children.push(shadowed(mesh, material));
     }
+}
+
+/// How far a tract roof's paint is drawn from grey, how far its red may then stand over
+/// its grey (a redder roof would read as the red team's) and how much of its light it
+/// keeps: weathered clay and concrete tile, a clear step darker than the stucco under it.
+const ROOF_CLAY: (f64, f64, f64) = (1.75, 0.6, 0.6);
+
+/// A tract roof's paint, linear ([`ROOF_CLAY`]).
+fn weathered_clay(paint: u32) -> [f32; 3] {
+    let (chroma, reddest, light) = ROOF_CLAY;
+    let linear = hex_to_linear(paint);
+    let grey = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    let chroma = chroma.min(reddest * grey / (linear[0] - grey).max(1e-6));
+    linear.map(|c| ((grey + (c - grey) * chroma).max(0.0) * light) as f32)
 }
 
 /// Matte-looking satin for planting, so it joins the cottage's satin draw.

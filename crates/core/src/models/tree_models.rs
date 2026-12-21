@@ -513,11 +513,11 @@ pub enum TreeLook {
 }
 
 /// The parkway sycamores' leaves, linear tints over the sprig texture's green (they may
-/// pass 1: the product stays a leaf's colour): tan gold and olive at either end of a
+/// pass 1: the product stays a leaf's colour): clear gold and fresh olive at either end of a
 /// tree's mix, and the green of the few that have not turned (this share of them); each
 /// tree this much lighter or darker either way. Their bark, birch's pale bark darker.
-const SYCAMORE_GOLD: [f64; 3] = [1.55, 0.84, 1.75];
-const SYCAMORE_OLIVE: [f64; 3] = [1.08, 0.76, 1.25];
+const SYCAMORE_GOLD: [f64; 3] = [1.5, 0.98, 0.95];
+const SYCAMORE_OLIVE: [f64; 3] = [0.8, 0.95, 0.8];
 const SYCAMORE_GREEN: [f64; 3] = [0.6, 0.66, 0.42];
 const SYCAMORE_STILL_GREEN: f64 = 0.12;
 const SYCAMORE_VALUE: f64 = 0.1;

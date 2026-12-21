@@ -16,6 +16,11 @@ pub use crate::sim::maps::GroundKind;
 
 /// World metres per ground texture tile.
 const GROUND_TILE: f64 = 8.0;
+/// Senda's own ground tiles (`scripts/generate-senda-textures.ts`): close-mown turf, whose
+/// mean is the packed-dirt tile's, so a tint gives the same colour over either; and the
+/// grain, stains and hairline cracks its concrete and asphalt share, near white.
+pub(super) const TURF_TEXTURE: &str = "textures/ground/turf.webp";
+pub(super) const PAVING_TEXTURE: &str = "textures/ground/paving.webp";
 /// Ground maps ask for 4x anisotropy (`Math.min(4, renderer.getMaxAnisotropy())`);
 /// the renderer clamps to the adapter's limit.
 const GROUND_ANISOTROPY: u8 = 4;
@@ -50,6 +55,20 @@ pub fn repeated_ground_material(kind: GroundKind) -> Material {
         map.wrap = Wrap::Repeat;
     }
     material
+}
+
+/// A Senda ground surface ([`TURF_TEXTURE`], [`PAVING_TEXTURE`]) under vertex colours:
+/// its tile, seamless at its edges, repeated.
+pub(super) fn vertex_tinted_ground(path: &'static str) -> Material {
+    let map = TextureRef {
+        anisotropy: GROUND_ANISOTROPY,
+        ..TextureRef::file(path)
+    };
+    Material {
+        map: Some(map),
+        vertex_colors: true,
+        ..Material::standard(0xffffff, 0.0, 1.0)
+    }
 }
 
 /// The Pine Village ground shared by the arena floor and the valley: the

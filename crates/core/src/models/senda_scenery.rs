@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use glam::{DQuat, DVec2, DVec3};
 
+use crate::geometry::math::hex_to_linear;
 use crate::geometry::{
     Mesh, RingGeometry, box_geometry, cylinder_geometry, icosahedron_geometry, octahedron_geometry,
     plane_geometry_segments, sphere_geometry,
@@ -51,10 +52,13 @@ use crate::sim::senda_yards::{
 };
 use crate::sim::tree_proportions::tree_proportions;
 
-use super::batching::{batch, batch_in_cells, paint_mesh};
+use super::batching::{batch, batch_in_cells};
 use super::building_kit::{textured, tint_over};
 use super::concrete_surfaces::CONCRETE_TEXTURE;
-use super::ground_surfaces::{GroundKind, ground_material, ground_uvs, repeated_ground_material};
+use super::ground_surfaces::{
+    GroundKind, PAVING_TEXTURE, TURF_TEXTURE, ground_uvs, repeated_ground_material,
+    vertex_tinted_ground,
+};
 use super::model_primitives::{
     box_part, cylinder_part, paint, put, rotated, shadow_receiver, shadowed,
 };
@@ -73,29 +77,29 @@ const GROUND_STEP: f64 = 2.75;
 /// two thirds as bright as the sidewalk), sidewalk and kerb concrete, driveways a warmer
 /// broom-finished concrete, and Senda Parkway's raised median, bark mulch under its
 /// shrubs and trees.
-const ASPHALT: u32 = 0x707274;
-const SIDEWALK_CONCRETE: u32 = 0xc4bfb3;
-const KERB: u32 = 0xd3cec2;
+const ASPHALT: u32 = 0x595d63;
+const SIDEWALK_CONCRETE: u32 = 0x9b9994;
+const KERB: u32 = 0xa9a7a1;
 /// The concrete gutter pan along every kerb's foot: its width (m) on the asphalt and its
 /// colour, a little darker than the kerb, which gives each street its light edge from
 /// above.
-const GUTTER: (f64, u32) = (0.4, 0xb0aa9e);
+const GUTTER: (f64, u32) = (0.4, 0x888680);
 /// The narrower pan round the turning circles' islands and along the splitter island.
 const ISLAND_GUTTER: f64 = 0.25;
 /// The walks' score lines: one every so far (m), their width (m) and colour.
 const WALK_SCORE: f64 = 1.4;
-const CONCRETE_JOINT_WIDTH: f64 = 0.025;
-const CONCRETE_JOINT: u32 = 0x958f83;
+const CONCRETE_JOINT_WIDTH: f64 = 0.035;
+const CONCRETE_JOINT: u32 = 0x57524a;
 /// The residential streets' paving seam (its offset from the middle and width, m) and
 /// crack sealant; their utility trench patches (length along the street and width, m,
 /// about one every so far, m), long and narrow beside a gutter, only a shade darker than
 /// the asphalt round them so they never read as holes.
 const ASPHALT_SEAM: (f64, f64) = (0.45, 0.05);
-const ASPHALT_SEALED: u32 = 0x65676a;
-const ASPHALT_PATCH: (f64, f64) = (4.4, 0.65);
-const ASPHALT_PATCH_STEP: f64 = 19.0;
-const ASPHALT_PATCH_TONE: u32 = 0x6a6c6e;
-const DRIVEWAY: u32 = 0xbdb3a1;
+const ASPHALT_SEALED: u32 = 0x3c3d40;
+const ASPHALT_PATCH: (f64, f64) = (3.6, 0.95);
+const ASPHALT_PATCH_STEP: f64 = 13.0;
+const ASPHALT_PATCH_TONE: u32 = 0x45484d;
+const DRIVEWAY: u32 = 0x9d968a;
 /// Where the driveways' cross joints fall, as shares from the garage door to the
 /// sidewalk.
 const DRIVEWAY_JOINTS: [f64; 3] = [0.34, 0.67, 1.0];
@@ -122,7 +126,7 @@ const WALK_TOP: f64 = 0.06;
 /// The entry walk's width, and the strip of darker pavers bordering some driveways along
 /// their outer side (width, paint).
 const FRONT_WALK: f64 = 0.9;
-const PAVER_STRIP: (f64, u32) = (0.3, 0x9a8470);
+const PAVER_STRIP: (f64, u32) = (0.3, 0x7d6656);
 /// Ground tints over the dry-grass tile, linear: they multiply its mustard straw, and a
 /// blue past 1 draws it back toward grey-green. The small lawns front and back a
 /// watered but dusty green, the greenbelt's irrigated grass and groundcover a mid green
@@ -136,7 +140,7 @@ const LAWN: [f32; 3] = [0.36, 0.5, 0.85];
 /// green.
 const GREENBELT_TONES: [[f32; 3]; 3] = [[0.26, 0.38, 0.5], [0.3, 0.45, 0.8], [0.17, 0.26, 0.38]];
 const GROUNDCOVER: [f32; 3] = [0.36, 0.44, 0.95];
-/// The park's mown lawn on the west field, over the packed-dirt tile as the front lawns
+/// The park's mown lawn on the west field, over the turf tile as the front lawns
 /// are (the planted ground draws it): calmer and greener than the natural ground round
 /// it, a little drier than the front lawns' [`FRONT_LAWN_TINT`].
 const WEST_PARK_LAWN: [f32; 3] = [0.22, 0.56, 0.84];
@@ -155,7 +159,7 @@ const BANK_PLANTED: (f64, f64) = (0.8, 0.95);
 /// How much of the other planted slopes (round the tract) is groundcover, at least and
 /// at most.
 const SLOPE_PLANTED: (f64, f64) = (0.7, 0.9);
-/// The planted ground's tints over the packed-dirt tile, linear (it is an orange tan, so
+/// The planted ground's tints over the turf tile, linear (it is an orange tan, so
 /// they draw its red down and its blue up): bark mulch, the sage grey-green groundcover
 /// drifting through it, the shaded groundcover under the slopes' trees and the front
 /// beds' darker mulch; it reaches this far (m) past the arena's edge, in cells this fine
@@ -167,7 +171,7 @@ const DIRT_BED: [f32; 3] = [0.22, 0.25, 0.7];
 /// The groundcover on the greenbelt's mouth, grey-green senecio.
 const MOUTH_COVER: [f32; 3] = [0.3, 0.8, 1.9];
 /// The bank's bark mulch, grey-brown rather than the slopes' warmer brown.
-const DIRT_BANK_MULCH: [f32; 3] = [0.4, 0.68, 2.1];
+const DIRT_BANK_MULCH: [f32; 3] = [0.3, 0.38, 0.95];
 const PLANTED_REACH: f64 = 12.0;
 const PLANTED_STEP: f64 = 1.5;
 /// The foothills' ground over the dry-grass tile: tan dry grass, gold where it faces the
@@ -204,8 +208,8 @@ const BANK_FALL: f64 = 10.0;
 /// The hillside's terrace drains along its contours: concrete V-ditches this wide (m), in
 /// this paint, with a darker crease down their middle (its width).
 const HILL_TRAIL_WIDTH: f64 = 1.0;
-const TRAIL: u32 = 0xc4c1b8;
-const TRAIL_CREASE: (f64, u32) = (0.1, 0x9c998f);
+const TRAIL: u32 = 0x9a9589;
+const TRAIL_CREASE: (f64, u32) = (0.1, 0x6f6b61);
 /// The terrace walk along the bank under Senda Parkway: this share of the way down from the
 /// Way's path to the back walls, where the bank is at least this wide (m), this wide (m),
 /// with a paler edge this wide (m) either side; and the straight spur walks from it up to
@@ -213,7 +217,7 @@ const TRAIL_CREASE: (f64, u32) = (0.1, 0x9c998f);
 const BANK_TERRACE_DOWN: f64 = 0.33;
 const BANK_TRAIL_ROOM: f64 = 4.0;
 const BANK_WALK: f64 = 1.2;
-const BANK_WALK_EDGE: (f64, u32) = (0.08, 0xd8d3c6);
+const BANK_WALK_EDGE: (f64, u32) = (0.08, 0x837c6f);
 const BANK_SPURS: [f64; 3] = [-14.0, 8.0, 27.0];
 const BANK_SPUR: f64 = 0.9;
 /// How far (m) the terrace walk may run on past the bank's wide part to reach a street's
@@ -249,9 +253,9 @@ const TRAIL_SHRUBS: (f64, f64) = (1.0, 2.4);
 /// The lots' yards inside their walls: decomposed granite over the side yards, and a
 /// patio paving the back yard from the house's back wall (concrete and pavers by turns)
 /// out to the planter strip of bark mulch along the back wall.
-const YARD_GRAVEL: u32 = 0x9d907a;
-const PATIO_CONCRETE: u32 = 0xd2cbbd;
-const PATIO_PAVERS: u32 = 0xb59f86;
+const YARD_GRAVEL: u32 = 0x8b7c66;
+const PATIO_CONCRETE: u32 = 0xa19b8f;
+const PATIO_PAVERS: u32 = 0x957c65;
 /// The back yards' planting: low plants along the planter strip, about one every this many
 /// metres with a gap now and then (this share of the spots bare), their spread (radius,
 /// m); and the leaves of the potted plant on a patio, dark glossy greens or a red-leaved
@@ -289,7 +293,7 @@ const UMBRELLA_CANVAS: (u32, u32) = (0xd9cfb2, 0x9c4a36);
 const POT: (f64, f64, u32) = (0.2, 0.3, 0xa65e3e);
 const POT_PLANT: f64 = 0.24;
 /// The mown lawns' tint (the front lawns, the parkways and the bend park's) over the
-/// packed-dirt tile, linear: a calm mid green. That tile's fine, low-contrast grain
+/// turf tile, linear: a calm mid green. That tile's fine, low-contrast grain
 /// reads as close-mown turf; the dry-grass tile's leafy straw, pushed green, shimmered as
 /// the camera moved.
 const FRONT_LAWN_TINT: [f32; 3] = [0.23, 0.64, 0.95];
@@ -297,7 +301,7 @@ const FRONT_LAWN_TINT: [f32; 3] = [0.23, 0.64, 0.95];
 const ISLAND_GROUNDCOVER_TINT: [f32; 3] = [0.19, 0.52, 0.72];
 /// The mottle over a lawn: how much its brightness swells and falls over a few metres,
 /// and from cell to cell.
-const LAWN_MOTTLE: (f64, f64) = (0.07, 0.04);
+const LAWN_MOTTLE: (f64, f64) = (0.12, 0.09);
 /// The house models' entry passage along the front corner away from the garage, its
 /// width on a [`HOUSE_WIDTH`] front (the models scale with their width), and how far (m)
 /// the entry walk runs into it under the steps.
@@ -311,7 +315,7 @@ const OFFICE_EAVE: f64 = 0.3;
 const OFFICE_BED: f64 = 0.32;
 const LEAST_FRONT_LAWN: f64 = 0.12;
 /// The decomposed granite of the gravel front yards.
-const FRONT_GRAVEL: u32 = 0xb4a68c;
+const FRONT_GRAVEL: u32 = 0x9c8c72;
 /// The front yards' shrubs: the upright one by the garage (radius, m, and how tall for its
 /// breadth), the low ones in the beds (radius range, m), in dark glossy greens, and the
 /// gravel yards' small agaves (size range, m).
@@ -330,7 +334,7 @@ const FRONT_BLOSSOM: [u32; 2] = [0xd8782c, 0xb8382c];
 const FRONT_AGAVE: (f64, f64) = (0.22, 0.3);
 /// The little park on the outside of Neblina's bend: its kidney lawn's half width and
 /// half depth as shares of the park's, and the bite out of its street side; the walk's
-/// width (m); the bark mulch round it (a tint over the packed-dirt tile, linear); its
+/// width (m); the bark mulch round it (a tint over the turf tile, linear); its
 /// benches' length and seat height (m) and wood.
 const PARK_LAWN: (f64, f64, f64) = (0.5, 0.48, 0.28);
 const PARK_WALK: f64 = 1.2;
@@ -504,6 +508,9 @@ const CONTOUR_LEAVES: [u32; 3] = [0x58603f, 0x4e5638, 0x5f6845];
 const WEST_MAT: (f64, f64) = (0.22, 0.5);
 const WEST_MAT_RISE: f64 = 0.15;
 const OUTER_MAT_STEP: f64 = 0.5;
+/// How much denser than the lawns' a planted mat's leaves lie on the ground's tile: much
+/// finer and the overhead camera's mipmaps blur them into a flat smear.
+const MAT_GRAIN: f32 = 1.3;
 /// How far (m) a planted mat's surface sits below its mounds' height, so where it thins
 /// out it sinks under the ground; and over how much height above the ground it takes on
 /// its leaves' colour from the ground's.
@@ -693,7 +700,7 @@ const GRASS_TILE_TURN: f64 = 0.41;
 /// How far (m) the ground and the planted ground over it stand off the arena's floor.
 const GRASS_LIFT: f64 = 0.008;
 const PLANTED_LIFT: f64 = 0.014;
-/// The dry-grass tile's mean colour over the packed-dirt tile's (linear, each channel):
+/// The dry-grass tile's mean colour over the turf tile's (linear, each channel):
 /// a tint over the dry grass times this is the same colour, on the whole, over the dirt.
 const DRY_GRASS_OVER_DIRT: [f32; 3] = [0.527, 0.747, 0.601];
 
@@ -723,7 +730,7 @@ fn ground_tint(at: DVec2, normal: [f32; 3], hills: &Hills, lines: &Lines) -> [f3
 const GROUND_MOTTLE: (f64, f64) = (0.06, 0.05);
 
 /// The colour the ground ([`grass`]) is drawn in at `p` on the level's floor, as a tint
-/// over the packed-dirt tile: its vertices' [`ground_tint`] as its triangles blend them.
+/// over the turf tile: its vertices' [`ground_tint`] as its triangles blend them.
 fn grass_drawn(p: DVec2, hills: &Hills, lines: &Lines) -> [f32; 3] {
     let segments = (GROUND_EXTENT / GROUND_STEP).round();
     let step = GROUND_EXTENT / segments;
@@ -770,12 +777,12 @@ fn planted_weight(p: DVec2, zone: &Zones) -> f64 {
     rise((open - middle) / middle + 0.5 + wander * uneven)
 }
 
-/// What the ground looks like at `p` from above, as a tint over the packed-dirt tile:
+/// What the ground looks like at `p` from above, as a tint over the turf tile:
 /// the planted ground where it lies, fading into the ground's own colour at its edges.
 fn ground_seen(p: DVec2, hills: &Hills, lines: &Lines) -> [f32; 3] {
     let zone = zones(p, lines);
     let w = planted_weight(p, &zone) as f32;
-    let planted = planted_tint(p, &zone);
+    let planted = planted_tint(p, &zone, lines);
     if w >= 1.0 {
         return planted;
     }
@@ -1001,12 +1008,65 @@ fn drop_covered(mesh: &mut Mesh, covered: &dyn Fn(DVec2) -> bool) {
 /// way.
 const PLANTED_EDGE: (f64, f64) = (0.5, 0.45);
 
-/// The planted ground's tint at `p` over the packed-dirt tile, linear: bark mulch with
+/// The park lawn's mowing bands: two of the planted ground's cells wide each, so their
+/// edges fall along its vertices, and how much a pass leaning toward the camera brightens
+/// or darkens; its dry patches (tint, linear) and clover (tint).
+const MOWING_CELLS: i64 = 2;
+const MOWING: f32 = 0.17;
+const DRY_LAWN: [f32; 3] = [0.235, 0.47, 0.85];
+const CLOVER: [f32; 3] = [0.13, 0.44, 0.9];
+/// Where feet have worn it to soil: along the walks' edges (over this far, m, past the
+/// slab) and round the benches of the plazas, more in some stretches than others.
+const WORN_LAWN: [f32; 3] = [0.36, 0.5, 0.95];
+const WALK_WEAR: f64 = 2.2;
+const PLAZA_WEAR: f64 = 3.0;
+
+/// How far the park's lawn is worn to soil at `p`, 0 to 1.
+fn park_wear(p: DVec2, lines: &Lines) -> f64 {
+    let walk = lines
+        .park_walks
+        .iter()
+        .map(|walk| walk.distance(p) - WEST_PARK_WALK / 2.0)
+        .fold(f64::INFINITY, f64::min);
+    let plaza = lines
+        .park_plazas
+        .iter()
+        .map(|plaza| plaza.distance(p) - PARK_PLAZA)
+        .fold(f64::INFINITY, f64::min);
+    let near = rise(1.0 - walk / WALK_WEAR).max(rise(1.0 - plaza / PLAZA_WEAR));
+    near * (0.25 + 0.75 * rise((patches(p, 3.5, 107) - 0.35) / 0.35))
+}
+
+/// The park's mown lawn at `p`: bands of mowing, drying out in patches and thick with
+/// clover in others.
+fn park_lawn(p: DVec2, lines: &Lines) -> [f32; 3] {
+    let column = ((p.x + ARENA + PLANTED_REACH) / PLANTED_STEP).round() as i64;
+    let band = if column.div_euclid(MOWING_CELLS) % 2 == 0 {
+        1.0 + MOWING
+    } else {
+        1.0 - MOWING
+    };
+    let dry = 0.65 * rise((patches(p, 9.0, 73) - 0.52) / 0.3) as f32;
+    let clover = 0.7 * rise((patches(p, 5.0, 79) - 0.6) / 0.2) as f32;
+    let worn = park_wear(p, lines) as f32;
+    let tone = lawn_tone(p, WEST_PARK_LAWN);
+    std::array::from_fn(|i| {
+        let grass = tone[i] + (CLOVER[i] - tone[i]) * clover;
+        let mown = (grass + (DRY_LAWN[i] - grass) * dry) * band;
+        mown + (WORN_LAWN[i] - mown) * worn
+    })
+}
+
+/// The planted ground's tint at `p` over the turf tile, linear: bark mulch with
 /// groundcover drifting through it (more of it down the bank and round the tract), the
 /// shaded groundcover of the slope behind Gaviota's south row and of the bank's foot,
 /// the front beds' dark mulch and the park's mown lawn.
-fn planted_tint(p: DVec2, zone: &Zones) -> [f32; 3] {
-    let park = lawn_tone(p, WEST_PARK_LAWN);
+fn planted_tint(p: DVec2, zone: &Zones, lines: &Lines) -> [f32; 3] {
+    let park = if zone.park > 0.0 {
+        park_lawn(p, lines)
+    } else {
+        WEST_PARK_LAWN
+    };
     let noise = 0.5
         + 0.18 * (p.x * 0.53 + p.y * 0.71).sin()
         + 0.16 * (p.x * 0.67 - p.y * 0.37).cos()
@@ -1064,6 +1124,9 @@ struct Lines {
     /// hillside runs on.
     greenbelt_end: f64,
     lots: Vec<Lot>,
+    /// The park's walks (their middles) and plazas, worn round their edges.
+    park_walks: Vec<Line>,
+    park_plazas: Vec<DVec2>,
     /// The level's wall: past it the ground is the hillside's natural grass.
     boundary: Vec<DVec2>,
 }
@@ -1096,6 +1159,10 @@ impl Lines {
             })
             .map(|corner| gaviota.along(corner))
             .fold(f64::INFINITY, f64::min);
+        let (park_walks, park_plazas) = west_park().map_or_else(Default::default, |park| {
+            let walks = park.walks.iter().cloned().chain([park.oval_line()]);
+            (walks.map(Line).collect(), park.plazas)
+        });
         Lines {
             rumbo: Street::Rumbo.line(),
             gaviota,
@@ -1109,6 +1176,8 @@ impl Lines {
                 .map(|middle| middle.x)
                 .fold(f64::INFINITY, f64::min),
             lots,
+            park_walks,
+            park_plazas,
             boundary: senda_boundary(),
         }
     }
@@ -2524,13 +2593,268 @@ fn asphalt_wear(
         s += ASPHALT_PATCH_STEP * (0.7 + 0.6 * hash(seed + 1.7));
         k += 1;
     }
+    street_cracks(group, &trace, street.half(), by_a_corner);
 }
 
-/// A painted, shadow-receiving flat piece.
-fn flat(mesh: Mesh, color: u32) -> Node {
-    let mut node = shadow_receiver(Arc::new(mesh), paint(color));
-    paint_mesh(&mut node);
+/// A street's cracks: one across it or along it every so far (m), as thin sealed lines
+/// this wide (m) that wander in steps about this long (m); and an oil spot or two between
+/// them on the lanes (radius range, m).
+const CRACK_STEP: f64 = 4.2;
+const CRACK: (f64, f64) = (0.05, 0.42);
+const OIL_SPOT: (f64, f64) = (0.16, 0.42);
+const OIL: u32 = 0x232326;
+
+fn street_cracks(group: &mut Node, trace: &Line, half: f64, by_a_corner: &dyn Fn(DVec2) -> bool) {
+    let mut cracks = Surface::default();
+    let (width, step) = CRACK;
+    let mut s = CRACK_STEP;
+    while s < trace.length() {
+        let seed = s * 2.17;
+        let (point, along) = trace.at(s);
+        s += CRACK_STEP * (0.6 + 0.9 * hash(seed));
+        if by_a_corner(point) {
+            continue;
+        }
+        let across = left(along);
+        let side = if hash(seed + 0.2) < 0.5 { -1.0 } else { 1.0 };
+        // Across from one gutter pan, or along a wheel path.
+        let crosswise = hash(seed + 0.4) < 0.6;
+        let (mut at, heading) = if crosswise {
+            (point + across * side * (half - GUTTER.0), across * -side)
+        } else {
+            let lane = half * (0.25 + 0.4 * hash(seed + 0.6));
+            (point + across * side * lane, along)
+        };
+        let steps = 4 + (hash(seed + 0.8) * 7.0) as usize;
+        for k in 0..steps {
+            let bend = 1.5 * (hash(seed + 1.1 + k as f64 * 1.9) - 0.5);
+            let on = DVec2::from_angle(bend).rotate(heading);
+            let next = at + on * step * (0.7 + 0.6 * hash(seed + k as f64));
+            if trace.distance(next) > half - GUTTER.0 {
+                break;
+            }
+            // Thinning out to its end.
+            let thick = |k: usize| width / 2.0 * (1.0 - 0.7 * k as f64 / steps as f64);
+            let (a, b) = (left(on) * thick(k), left(on) * thick(k + 1));
+            cracks.polygon(
+                &[at - a, next - b, next + b, at + a],
+                STREET_TOP + SEAM_LIFT,
+            );
+            at = next;
+        }
+        if hash(seed + 1.5) < 0.45 {
+            let lane = side * half / 2.0;
+            let spot = point + along * 1.3 + across * lane;
+            let radius = OIL_SPOT.0 + (OIL_SPOT.1 - OIL_SPOT.0) * hash(seed + 1.9);
+            let around = |p: DVec2| street_tone(trace.signed_distance(p), half, p);
+            let rim = hex_to_linear(ASPHALT);
+            let y = STREET_TOP + PATCH_LIFT;
+            group
+                .children
+                .push(stain(spot, radius, y, &|p| rim.map(|c| c * around(p))));
+        }
+    }
+    group.children.push(flat(cracks.mesh(), ASPHALT_SEALED));
+}
+
+/// An oil stain round `at`, dark in its middle and fading over an uneven rim into
+/// `ground`, the colour (linear) of the paving it lies on.
+fn stain(at: DVec2, radius: f64, y: f64, ground: &dyn Fn(DVec2) -> [f64; 3]) -> Node {
+    const SIDES: usize = 9;
+    let oil = hex_to_linear(OIL);
+    let ring = |k: usize, share: f64| {
+        let k = k % SIDES;
+        let angle = std::f64::consts::TAU * k as f64 / SIDES as f64;
+        let reach = radius * share * (0.7 + 0.5 * hash(at.x * 3.1 + at.y + k as f64 * 2.3));
+        at + DVec2::from_angle(angle) * reach
+    };
+    let mut surface = Surface::default();
+    let mut colors: Vec<[f32; 3]> = Vec::new();
+    for k in 0..SIDES {
+        let (a, b, c, d) = (
+            ring(k, 0.55),
+            ring(k + 1, 0.55),
+            ring(k + 1, 1.0),
+            ring(k, 1.0),
+        );
+        for (triangle, shares) in [
+            ([at, a, b], [0.6, 0.45, 0.45]),
+            ([a, d, c], [0.45, 0.0, 0.0]),
+            ([a, c, b], [0.45, 0.0, 0.45]),
+        ] {
+            let before = surface.positions.len();
+            surface.polygon(&triangle, y);
+            // The surface may have turned the triangle to face up: colour what it holds.
+            for p in surface.positions[before..].chunks(3) {
+                let p = DVec2::new(p[0], p[2]);
+                let nearest = (0..3)
+                    .min_by(|&i, &j| triangle[i].distance(p).total_cmp(&triangle[j].distance(p)))
+                    .expect("three corners");
+                let (base, share) = (ground(p), shares[nearest]);
+                colors.push(std::array::from_fn(|i| {
+                    (base[i] + (oil[i] - base[i]) * share) as f32
+                }));
+            }
+        }
+    }
+    let mut node = flat(surface.mesh(), OIL);
+    if let Some(drawable) = &mut node.drawable {
+        Arc::make_mut(&mut drawable.mesh).colors = colors;
+    }
     node
+}
+
+/// Grass creeping over a walk's edge: a strip of turf along the edge `offset` (m) to the
+/// left of `line` whose inner side wanders this far (m) in over the slab at most, sampled
+/// every so far (m), in the colour of the ground beside it, where `skip` does not hold.
+const OVERGROWTH: (f64, f64) = (0.17, 0.24);
+const OVERGROWTH_LIFT: f64 = 0.006;
+
+fn overgrowth(
+    group: &mut Node,
+    line: &[DVec2],
+    offset: f64,
+    top: f64,
+    lines: &Lines,
+    skip: &dyn Fn(DVec2) -> bool,
+) {
+    let length = Line(line.to_vec()).length();
+    let hills = Hills::new();
+    let (reach, step) = OVERGROWTH;
+    let steps = (length / step).ceil().max(1.0) as usize;
+    let edge = |k: usize| {
+        let (point, normal) = line_frame(line, length * k as f64 / steps as f64);
+        let at = point + normal * offset;
+        // Broad creeping, with a few blades' raggedness.
+        let creep =
+            rise((patches(at, 1.3, 89) - 0.3) / 0.5) * (0.7 + 0.5 * hash(at.x * 7.3 + at.y));
+        (
+            at + normal * 0.05 * offset.signum(),
+            at - normal * offset.signum() * (reach * creep - 0.03),
+        )
+    };
+    let mut surface = Surface::default();
+    for k in 0..steps {
+        let ((a, b), (d, c)) = (edge(k), edge(k + 1));
+        if !skip((a + c) / 2.0) {
+            surface.polygon(&[a, b, c, d], top + OVERGROWTH_LIFT);
+        }
+    }
+    let mut mesh = surface.mesh();
+    ground_uvs(&mut mesh, 0.0, 0.0);
+    mesh.colors = mesh
+        .positions
+        .iter()
+        .map(|p| ground_seen(DVec2::new(p[0].into(), p[2].into()), &hills, lines))
+        .collect();
+    group
+        .children
+        .push(shadow_receiver(Arc::new(mesh), lawn_material()));
+}
+
+/// A street's traffic wear across each lane: how far (m) either side of the lane's middle
+/// the wheels run, how much they polish the asphalt, how much the oil dripped between them
+/// darkens it, and how much darker its dirty edge by the gutter lies over this width (m).
+const WHEEL_PATHS: (f64, f64) = (0.62, 0.2);
+const OIL_STRIP: f64 = 0.2;
+const DIRTY_EDGE: (f64, f64) = (0.7, 0.22);
+
+/// The offsets across a street of half width `half` its asphalt is laid between, so its
+/// vertices carry [`street_tone`]'s bands: each lane's edge, wheel paths and middle.
+fn wear_lines(half: f64) -> Vec<f64> {
+    let lane = half / 2.0;
+    let (wheel, _) = WHEEL_PATHS;
+    let mut lines: Vec<f64> = [0.0, lane - wheel, lane, lane + wheel, half - 0.25, half]
+        .into_iter()
+        .flat_map(|x| [-x, x])
+        .collect();
+    lines.sort_by(f64::total_cmp);
+    lines.dedup();
+    lines
+}
+
+/// A street's brightness over its paint at `p`, `offset` (m) from its middle.
+fn street_tone(offset: f64, half: f64, p: DVec2) -> f64 {
+    let from_lane = (offset.abs() - half / 2.0).abs();
+    let (wheel, polish) = WHEEL_PATHS;
+    let worn = 0.4 + 1.2 * patches(p, 6.0, 71);
+    let bump = |x: f64| (1.0 - x.abs() / wheel).max(0.0);
+    let traffic = polish * bump(from_lane - wheel) - OIL_STRIP * bump(from_lane);
+    let (edge, dirt) = DIRTY_EDGE;
+    let gutter = rise((offset.abs() - (half - edge)) / edge);
+    paving_wear(p) * (1.0 + traffic * worn - dirt * gutter)
+}
+
+/// World metres per tile of the paving's grain.
+const PAVING_TILE: f64 = 6.0;
+/// The paving's weathering: how much lighter and darker than its paint it runs, in clouds
+/// about this far across (m).
+const PAVING_WEAR: (f64, f64) = (0.3, 4.5);
+
+/// The material of everything paved: concrete, asphalt and what is painted on them share
+/// one grain under their vertex colours, and so one draw.
+fn paving_material() -> Arc<crate::scene::Material> {
+    static MATERIAL: crate::models::shared_values::SharedOnce<crate::scene::Material> =
+        crate::models::shared_values::SharedOnce::new("senda_scenery::PAVING");
+    MATERIAL
+        .get_or_init(|| Arc::new(vertex_tinted_ground(PAVING_TEXTURE)))
+        .clone()
+}
+
+/// How much brighter than its paint the paving is at `p`, from sun, dirt and rain.
+fn paving_wear(p: DVec2) -> f64 {
+    let (swing, size) = PAVING_WEAR;
+    1.0 + swing * (patches(p, size, 61) - 0.5)
+}
+
+/// A flat, shadow-receiving paved piece in `color`, weathered ([`paving_wear`]).
+fn flat(mesh: Mesh, color: u32) -> Node {
+    toned(mesh, color, &paving_wear)
+}
+
+/// [`flat`], its brightness over `color` at each spot from `tone`.
+fn toned(mut mesh: Mesh, color: u32, tone: &dyn Fn(DVec2) -> f64) -> Node {
+    let paint = hex_to_linear(color);
+    mesh.uvs = mesh
+        .positions
+        .iter()
+        .map(|&[x, y, z]| {
+            // An upright kerb face takes its grain from its height too.
+            let [x, y, z] = [x, y, z].map(f64::from);
+            [
+                ((x + 0.6 * y) / PAVING_TILE) as f32,
+                ((z + 0.8 * y) / PAVING_TILE) as f32,
+            ]
+        })
+        .collect();
+    mesh.colors = mesh
+        .positions
+        .iter()
+        .map(|p| {
+            let tone = tone(DVec2::new(p[0].into(), p[2].into()));
+            paint.map(|c| (c * tone) as f32)
+        })
+        .collect();
+    shadow_receiver(Arc::new(mesh), paving_material())
+}
+
+/// The turf tile's mean colour, linear.
+const TURF_MEAN: [f64; 3] = [0.5666, 0.2896, 0.076];
+
+/// A flat piece of bare earth or bark mulch in `color`, on the lawns' ground tile.
+fn earth(mut mesh: Mesh, color: u32) -> Node {
+    let paint = hex_to_linear(color);
+    ground_uvs(&mut mesh, 0.0, 0.0);
+    mesh.colors = mesh
+        .positions
+        .iter()
+        .map(|p| {
+            let p = DVec2::new(p[0].into(), p[2].into());
+            let tone = 1.0 + 0.5 * (patches(p, 2.2, 67) - 0.5);
+            std::array::from_fn(|i| (paint[i] / TURF_MEAN[i] * tone) as f32)
+        })
+        .collect();
+    shadow_receiver(Arc::new(mesh), lawn_material())
 }
 
 /// The paseos' ways out: each from the west park's nearest walk through its paseo to the
@@ -2616,7 +2940,7 @@ fn paseo_grounds() -> Node {
                 PASEO_GRANITE,
             ));
             let (a, b) = (side * granite, side * strip);
-            group.children.push(flat(
+            group.children.push(earth(
                 ribbon(&inner, a.min(b), a.max(b), 0.03, &off),
                 BED_MULCH,
             ));
@@ -2702,10 +3026,11 @@ fn paving() -> Node {
         // The asphalt runs on into the junctions and the turning circles; the kerbs turn
         // their corners and flare into the circles, and the walks give way to each other
         // at a corner slab.
-        group.children.push(flat(
-            ribbon(line, -half, half, STREET_TOP, &nothing),
-            ASPHALT,
-        ));
+        let worn = |p: DVec2| street_tone(trace.signed_distance(p), half, p);
+        for pair in wear_lines(half).windows(2) {
+            let strip = ribbon(line, pair[0], pair[1], STREET_TOP, &nothing);
+            group.children.push(toned(strip, ASPHALT, &worn));
+        }
         for side in [-1.0, 1.0] {
             let (near, far) = walk_band(street, side);
             let keep = |p: DVec2| walk_keep(street, side, &corners, &flares, p);
@@ -2761,7 +3086,7 @@ fn paving() -> Node {
     splitter_island(&mut group);
     greenbelt_path(&mut group, &lines);
     trails(&mut group, &lines);
-    yard_grounds(&mut group, &lines.lots);
+    yard_grounds(&mut group, &lines);
     front_lawns(&mut group, &lines.lots, &lawn, &runs);
     bend_park_grounds(&mut group, &lines, &lawn);
     west_park_grounds(&mut group, &lines);
@@ -2880,7 +3205,7 @@ fn senda_parkway(group: &mut Node, line: &[DVec2]) {
         if span.len() < 2 {
             continue;
         }
-        group.children.push(flat(
+        group.children.push(earth(
             ribbon(&span, -MEDIAN_HALF, MEDIAN_HALF, top, &nothing),
             MEDIAN,
         ));
@@ -2900,7 +3225,7 @@ fn senda_parkway(group: &mut Node, line: &[DVec2]) {
             let out = along * outward;
             group
                 .children
-                .push(flat(nose(centre, out, (0.0, MEDIAN_HALF), top), MEDIAN));
+                .push(earth(nose(centre, out, (0.0, MEDIAN_HALF), top), MEDIAN));
             group.children.push(flat(
                 nose(centre, out, (MEDIAN_HALF, reach), KERB_HEIGHT),
                 KERB,
@@ -3390,7 +3715,7 @@ fn greenbelt_mat(lines: &Lines, thicket: &Thicket) -> Option<Node> {
     let tall = MAT_HEIGHT.1 + MAT_SLOPE.1;
     scrub_surface(
         bounds,
-        (MAT_STEP, 4.0),
+        (MAT_STEP, MAT_GRAIN),
         &|p| {
             let (w, slope) = mat_weight(p, lines, thicket);
             mat_sample(w, || mat_height(p, slope))
@@ -3659,21 +3984,43 @@ const BANK_MAT_STEP: f64 = 0.45;
 const BANK_MAT: (f64, f64) = (0.1, 0.34);
 const BANK_MAT_DOME: f64 = 0.7;
 const BANK_MAT_EDGE: f64 = 0.35;
-/// The carpet's tints over the packed-dirt tile, linear (its orange tan drawn to a muted
+/// The carpet's tints over the turf tile, linear (its orange tan drawn to a muted
 /// grey green, about sRGB (105, 118, 88) in the sun as the drone footage shows it; more
 /// red read as tan dirt, more blue as mint): three tones in drifts, darker toward this in
 /// its hollows.
-const BANK_MAT_TONES: [[f32; 3]; 3] = [
-    [0.197, 0.454, 1.48],
-    [0.171, 0.4, 1.29],
-    [0.222, 0.508, 1.68],
-];
-const BANK_MAT_SHADE: [f32; 3] = [0.088, 0.2, 0.545];
+const BANK_MAT_TONES: [[f32; 3]; 3] = [[0.15, 0.43, 0.56], [0.105, 0.33, 0.48], [0.21, 0.52, 0.6]];
+const BANK_MAT_SHADE: [f32; 3] = [0.035, 0.1, 0.17];
+/// What breaks a wide carpet up from the zoomed-out camera, in broad patches: olive where it
+/// is trodden and dry, and darker where older clumps stand, each with its patches' size
+/// (m) and its share at its strongest.
+const BANK_MAT_DRY: ([f32; 3], f64, f32) = ([0.215, 0.42, 0.66], 7.0, 0.75);
+const BANK_MAT_CLUMPS: ([f32; 3], f64, f32) = ([0.05, 0.19, 0.3], 4.5, 0.8);
+
+/// The bank's carpet at `p`, `light` of the way up from its hollows to its tops.
+fn bank_mat_tone(p: DVec2, light: f64) -> [f32; 3] {
+    broken_up(
+        p,
+        light,
+        mat_tone(p, light, &BANK_MAT_TONES, BANK_MAT_SHADE),
+    )
+}
+
+/// A carpet's `tone` at `p`, dry in some patches and darker in others.
+fn broken_up(p: DVec2, light: f64, tone: [f32; 3]) -> [f32; 3] {
+    let (dry, dry_size, dry_most) = BANK_MAT_DRY;
+    let (clump, clump_size, clump_most) = BANK_MAT_CLUMPS;
+    let drying = dry_most * rise((patches(p, dry_size, 101) - 0.5) / 0.3) as f32;
+    let growing = clump_most * rise((patches(p, clump_size, 103) - 0.55) / 0.25) as f32;
+    std::array::from_fn(|i| {
+        let worn = tone[i] + (dry[i] * (0.7 + 0.3 * light as f32) - tone[i]) * drying;
+        worn + (clump[i] - worn) * growing
+    })
+}
 /// The concrete mow strip along the inside of the level's view fence (its width and top,
 /// m, and paint): the pale line that marks the level's edge from overhead. The bank's
 /// carpet stops this far (m) short of it: its mounds rose over the strip's top in places,
 /// leaving torn pale shards of it at the fence's foot.
-pub(super) const MOW_STRIP: (f64, f64, u32) = (0.5, 0.05, 0xb8b2a5);
+pub(super) const MOW_STRIP: (f64, f64, u32) = (0.5, 0.05, 0x8f887b);
 const MOW_STRIP_ROOM: f64 = 0.15;
 const BANK_HEDGE_OUT: f64 = 1.0;
 const BANK_HEDGE_STEP: f64 = 0.7;
@@ -3731,10 +4078,9 @@ fn bank_planting() -> Node {
             BANK_MAT.0 + (BANK_MAT.1 - BANK_MAT.0) * mound
         })
     };
-    let tone =
-        |p: DVec2, height: f64| mat_tone(p, height / BANK_MAT.1, &BANK_MAT_TONES, BANK_MAT_SHADE);
+    let tone = |p: DVec2, height: f64| bank_mat_tone(p, height / BANK_MAT.1);
     let bounds = (DVec2::new(-ARENA, -ARENA - 2.0), DVec2::new(ARENA, -10.0));
-    if let Some(mat) = scrub_surface(bounds, (BANK_MAT_STEP, 4.0), &field, &tone) {
+    if let Some(mat) = scrub_surface(bounds, (BANK_MAT_STEP, MAT_GRAIN), &field, &tone) {
         group.children.push(mat);
     }
     // The clipped hedge along the bank's foot.
@@ -3814,7 +4160,11 @@ fn outer_slopes() -> Node {
         let top = WEST_COVER.1 + (tall - WEST_COVER.1) * west_shoulder(p, &lines).max(south);
         let light = height / top;
         let west = mat_tone(p, light, &WEST_MAT_TONES, WEST_MAT_SHADE);
-        let scrub = mat_tone(p, light, &SOUTH_MAT_TONES, SOUTH_MAT_SHADE);
+        let scrub = broken_up(
+            p,
+            light,
+            mat_tone(p, light, &SOUTH_MAT_TONES, SOUTH_MAT_SHADE),
+        );
         std::array::from_fn(|i| west[i] + (scrub[i] - west[i]) * south as f32)
     };
     // The west slope's side and the south slope's, meeting along a grid line.
@@ -3824,7 +4174,7 @@ fn outer_slopes() -> Node {
         (DVec2::new(-edge, -edge), DVec2::new(split.x, edge)),
         (DVec2::new(split.x, split.y), DVec2::new(edge, edge)),
     ] {
-        if let Some(mat) = scrub_surface(bounds, (OUTER_MAT_STEP, 4.0), &field, &tone) {
+        if let Some(mat) = scrub_surface(bounds, (OUTER_MAT_STEP, MAT_GRAIN), &field, &tone) {
             group.children.push(mat);
         }
     }
@@ -4078,6 +4428,8 @@ fn trails(group: &mut Node, lines: &Lines) {
         ));
         let (edge, paler) = BANK_WALK_EDGE;
         for side in [-1.0, 1.0] {
+            let over = |p: DVec2| skip(p) || keep(p) < 0.1;
+            overgrowth(group, &line, side * half, top, lines, &over);
             let (a, b) = (side * half, side * (half - edge));
             let lift = top + BANK_WALK_EDGE_LIFT;
             group.children.push(flat(
@@ -4578,6 +4930,22 @@ fn front_yard_ground(
             CONCRETE_JOINT,
         );
     }
+    // Oil under where a car stands.
+    let slab = lot.at(yard.garage, (yard.front + kerb) / 2.0);
+    let poured = hex_to_linear(DRIVEWAY).map(|c| c * slab_tone(slab));
+    for n in 0..2 {
+        let seed = k as f64 * 5.7 + f64::from(n) * 2.9;
+        if hash(seed) < 0.35 {
+            continue;
+        }
+        let u = yard.garage + yard.driveway * (0.5 * f64::from(n) - 0.25);
+        let v = yard.front + (yard.sidewalk - yard.front) * (0.3 + 0.4 * hash(seed + 0.4));
+        let radius = OIL_SPOT.0 + (OIL_SPOT.1 - OIL_SPOT.0) * hash(seed + 0.8);
+        let y = 0.055 + 2.0 * JOINT_LIFT;
+        group
+            .children
+            .push(stain(lot.at(u, v), radius, y, &|_| poured));
+    }
     if yard.pavers {
         let (u, w) = span(yard.driveway_edge(-1.0), yard.paving_edge());
         lot_slab(
@@ -4828,28 +5196,86 @@ fn lot_slab(
 ) {
     let at = lot.at(u, v);
     let yaw = lot.front.x.atan2(lot.front.y);
-    let piece = rotated(box_part(w, SLAB, d, color, 0.0), 0.0, yaw, 0.0);
-    put(group, piece, at.x, top - SLAB / 2.0, at.y);
+    let mut slab = box_geometry(w, SLAB, d);
+    slab.rotate_y(yaw).translate(at.x, top - SLAB / 2.0, at.y);
+    // One tone across it: its corners alone would stretch the weathering over it.
+    let tone = slab_tone(at);
+    group.children.push(toned(slab, color, &|_| tone));
+}
+
+/// The one tone of a slab poured round `at`.
+fn slab_tone(at: DVec2) -> f64 {
+    0.9 + 0.2 * hash(at.x * 1.7 + at.y * 2.9)
+}
+
+/// The bark mulch along the foot of `lot`'s back wall: full for most of [`WALL_FOOT`], then
+/// fading over an edge that wanders into the ground beyond, and past the lot's corners, so
+/// one lot's strip runs into the next's however their walls turn instead of ending square.
+fn wall_foot_mulch(group: &mut Node, lot: &Lot, lines: &Lines) {
+    const CELL: f64 = 0.5;
+    const PAST_CORNER: f64 = 0.6;
+    let [low, high] = lot.sides;
+    let hills = Hills::new();
+    let run = high.rear - low.rear;
+    let along = run.normalize_or_zero();
+    let columns = ((run.length() + 2.0 * PAST_CORNER) / CELL).ceil().max(1.0) as usize;
+    let length = run.length() + 2.0 * PAST_CORNER;
+    let bark = hex_to_linear(BED_MULCH);
+    let mut positions: Vec<f64> = Vec::new();
+    let mut colors: Vec<[f32; 3]> = Vec::new();
+    for i in 0..=columns {
+        let s = length * i as f64 / columns as f64 - PAST_CORNER;
+        let from = low.rear + along * s;
+        let wander = 0.5 * (patches(from, 1.6, 83) - 0.5);
+        let end = rise((s + PAST_CORNER) / PAST_CORNER)
+            .min(rise((length - PAST_CORNER - s) / PAST_CORNER));
+        for (out, share) in [(0.0, 1.0), (0.6 + wander, 1.0), (1.05 + wander, 0.0)] {
+            let at = from - lot.front * out;
+            let ground = ground_seen(at, &hills, lines);
+            let tone = 0.8 + 0.4 * patches(at, 1.2, 67);
+            let mulch: [f64; 3] = std::array::from_fn(|c| bark[c] / TURF_MEAN[c] * tone);
+            positions.extend([at.x, 0.028, at.y]);
+            colors.push(std::array::from_fn(|c| {
+                ground[c] + (mulch[c] as f32 - ground[c]) * (share * end) as f32
+            }));
+        }
+    }
+    let mut indices: Vec<u32> = Vec::new();
+    // Wound to face up whichever way the wall runs.
+    let flip = along.perp_dot(-lot.front) < 0.0;
+    for i in 0..columns as u32 {
+        for j in 0..2 {
+            let a = i * 3 + j;
+            let [b, c, d] = [a + 3, a + 4, a + 1];
+            if flip {
+                indices.extend([a, b, c, a, c, d]);
+            } else {
+                indices.extend([a, c, b, a, d, c]);
+            }
+        }
+    }
+    let count = positions.len() / 3;
+    let normals: Vec<f64> = (0..count).flat_map(|_| [0.0, 1.0, 0.0]).collect();
+    let mut mesh = Mesh::from_f64(&positions, &normals, &vec![0.0; count * 2], Some(indices));
+    ground_uvs(&mut mesh, 0.0, 0.0);
+    mesh.colors = colors;
+    group
+        .children
+        .push(shadow_receiver(Arc::new(mesh), lawn_material()));
 }
 
 /// The ground of every walled yard: decomposed granite inside the walls behind the gate
 /// returns, the patio paving the back yard from the house's back wall to the planting
 /// strips along the back and side walls, and outside the back wall the bark mulch along
 /// its foot.
-fn yard_grounds(group: &mut Node, lots: &[Lot]) {
-    for (k, lot) in lots.iter().enumerate() {
+fn yard_grounds(group: &mut Node, lines: &Lines) {
+    for (k, lot) in lines.lots.iter().enumerate() {
         let [low, high] = lot.sides;
         group.children.push(flat(
             quad([low.gate, high.gate, high.rear, low.rear], 0.03),
             YARD_GRAVEL,
         ));
-        let foot = [
-            low.rear,
-            high.rear,
-            high.rear - lot.front * WALL_FOOT,
-            low.rear - lot.front * WALL_FOOT,
-        ];
-        group.children.push(flat(quad(foot, 0.028), BED_MULCH));
+        wall_foot_mulch(group, lot, lines);
         let back = house_back(lot);
         let depth = patio_depth(lot);
         let paving = if k % 3 == 1 {
@@ -4897,7 +5323,7 @@ fn yard_grounds(group: &mut Node, lots: &[Lot]) {
     }
 }
 
-/// The beds' bark mulch over the packed-dirt tile (linear), darker than the walls' block,
+/// The beds' bark mulch over the turf tile (linear), darker than the walls' block,
 /// mottled over cells this long (m); and the low concrete header along a back yard's
 /// planter strip, its width and its top (m).
 const BED_MULCH_TINT: [f32; 3] = [0.17, 0.21, 0.46];
@@ -4931,18 +5357,13 @@ fn front_lawns(
 }
 
 /// The ground's material, one for all of it (the ground, the planted ground, the mown
-/// lawns, the planted islands and beds and the groundcover mats): the packed-dirt tile
-/// under vertex tints.
+/// lawns, the planted islands and beds and the groundcover mats): the turf tile under
+/// vertex tints.
 fn lawn_material() -> Arc<crate::scene::Material> {
     static MATERIAL: crate::models::shared_values::SharedOnce<crate::scene::Material> =
         crate::models::shared_values::SharedOnce::new("senda_scenery::GROUND");
     MATERIAL
-        .get_or_init(|| {
-            let mut surface = ground_material(GroundKind::PackedDirt);
-            surface.vertex_colors = true;
-            surface.color = crate::scene::Color(0xffffff);
-            Arc::new(surface)
-        })
+        .get_or_init(|| Arc::new(vertex_tinted_ground(TURF_TEXTURE)))
         .clone()
 }
 
@@ -5550,6 +5971,14 @@ fn west_park_grounds(group: &mut Node, lines: &Lines) {
             SIDEWALK_CONCRETE,
         ));
     }
+    let oval = park.oval_line();
+    let branch_joins = |p: DVec2| off(p) || Line(oval.clone()).distance(p) < WEST_PARK_WALK;
+    for side in [-half, half] {
+        overgrowth(group, &oval, side, PARK_OVAL_TOP, lines, &off);
+        for line in &park.walks {
+            overgrowth(group, line, side, PARK_BRANCH_TOP, lines, &branch_joins);
+        }
+    }
     let disc = |radius: f64, color: u32, y: f64, at: DVec2| {
         let mut geometry = RingGeometry {
             inner_radius: 0.0,
@@ -5956,7 +6385,7 @@ fn end_lot_beds(group: &mut Node, lines: &Lines) {
                 }
                 group
                     .children
-                    .push(flat(quad(corners, 0.04), SIDE_BED_COVER));
+                    .push(earth(quad(corners, 0.04), SIDE_BED_COVER));
                 for line in 0..2 {
                     let shift = if line == 0 { 0.0 } else { SIDE_BED_TUFT / 2.0 };
                     let reach = fence + width * (0.3 + 0.4 * line as f64);

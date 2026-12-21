@@ -33,7 +33,8 @@ pub fn scenery_texture_files(theme: MapTheme) -> &'static [&'static str] {
         ],
         MapTheme::Neighborhood => &[
             "textures/ground/dry-grass.webp",
-            "textures/ground/packed-dirt.webp",
+            "textures/ground/turf.webp",
+            "textures/ground/paving.webp",
             "textures/trees/atlas.webp",
         ],
         MapTheme::Quarry => &[
@@ -60,6 +61,13 @@ const ROUND_TEXTURE_FILES: &[&str] = &[
 /// The standard maps' concrete walls, timber walls, crates and drums.
 const STANDARD_COVER_TEXTURE_FILES: &[&str] = &[
     "textures/walls/weathered-concrete.webp",
+    "textures/wood/timber.webp",
+    "textures/barrels/painted-drum.webp",
+];
+
+/// Harbor Havoc's crates and drums. Its barriers and sea wall are drawn from the dock
+/// tile its scenery already fetches.
+const HARBOR_COVER_TEXTURE_FILES: &[&str] = &[
     "textures/wood/timber.webp",
     "textures/barrels/painted-drum.webp",
 ];
@@ -97,7 +105,8 @@ const SENDA_COVER_TEXTURE_FILES: &[&str] = &[
 pub fn round_texture_files(theme: MapTheme) -> Vec<&'static str> {
     let covers = match theme {
         MapTheme::Village => VILLAGE_COVER_TEXTURE_FILES,
-        MapTheme::Harbor | MapTheme::Quarry => STANDARD_COVER_TEXTURE_FILES,
+        MapTheme::Harbor => HARBOR_COVER_TEXTURE_FILES,
+        MapTheme::Quarry => STANDARD_COVER_TEXTURE_FILES,
         MapTheme::Neighborhood => SENDA_COVER_TEXTURE_FILES,
     };
     let mut files: Vec<&'static str> = Vec::new();
