@@ -47,9 +47,9 @@ pub(super) fn drape(root: &mut Node, metre: f64) {
 enum Lay {
     /// Every vertex rises by the ground under it.
     Ground,
-    /// The same, its foot sunk in the ground.
+    /// The same over the ground's height at its middle, `base`, its foot sunk in it.
     #[cfg_attr(sloppy_geometry_only, allow(dead_code))]
-    Wall,
+    Wall { base: f64 },
     /// Level on its pad, at `base`, but for the low parts outside its walls, a box about
     /// `centre` reaching `half` along each of `axes`, which lie on the ground.
     #[cfg_attr(sloppy_geometry_only, allow(dead_code))]
@@ -65,7 +65,7 @@ impl Lay {
     fn flatness(&self) -> f64 {
         match self {
             Lay::Ground => FLATNESS,
-            Lay::Wall => WALL_FLATNESS,
+            Lay::Wall { .. } => WALL_FLATNESS,
             Lay::Structure { .. } => YARD_FLATNESS,
         }
     }
@@ -84,59 +84,73 @@ impl Lay {
         outside * (1.0 - smoothstep(at.y, YARD_HEIGHTS.0, YARD_HEIGHTS.1))
     }
 
-    /// How far a vertex built over the level floor rises.
+    /// How far a vertex built over the level floor rises over its model's base.
     fn rise(&self, at: DVec3, ground: &Terrain) -> f64 {
         let foot = if at.y < FOOT { FOOTING } else { 0.0 };
         let height = ground.height(DVec2::new(at.x, at.z));
         match self {
             Lay::Ground => height,
-            Lay::Wall => height - foot,
+            Lay::Wall { base } => height - base - foot,
             Lay::Structure { base, .. } => {
                 let share = self.share(at);
-                base + (height - base) * share - foot * (1.0 - share)
+                (height - base) * share - foot * (1.0 - share)
             }
         }
     }
 }
 
 beyond_geometry! {
+    /// The height (m) one of Senda's covers stands at: the ground's under its middle, and
+    /// for a house and what is built onto its front or back, its house's pad's.
+    pub fn stand_height(cover: &super::CoverShape) -> f64 {
+        use super::cover_model::{SendaStand, senda_stand};
+        use crate::sim::kinds::CoverKind;
+        use crate::sim::senda_layout::SENDA_SCALE;
+        let mut at = DVec2::new(cover.x, cover.z) / SENDA_SCALE;
+        let stand = senda_stand(cover.kind, cover.color);
+        if stand == SendaStand::Structure && cover.kind != CoverKind::House {
+            // It keeps its house's level: the pad begins behind it.
+            let half = cover.d / (2.0 * SENDA_SCALE);
+            at -= stand_axes(cover)[1] * (half + ENTRY_TO_PAD);
+        }
+        terrain().height(at) * SENDA_SCALE
+    }
+
+    /// The directions (design x/z) a cover's width and depth run in.
+    fn stand_axes(cover: &super::CoverShape) -> [DVec2; 2] {
+        let turn = crate::sim::arena::box_turn(cover.kind, cover.house_plan);
+        let (sin, cos) = turn.sin_cos();
+        [DVec2::new(cos, -sin), DVec2::new(sin, cos)]
+    }
+
+    /// How far (design m) behind an entry its house's pad is measured.
+    const ENTRY_TO_PAD: f64 = 1.0;
+
     /// Stands a cover's model, built on the level floor, on the ground at its place: a
     /// wall runs along the ground, a house or an entry stands level on its pad with its
     /// yard on the ground, and anything else stands on the ground under its middle.
     pub fn stand_cover(model: &mut Node, cover: &super::CoverShape) {
-        use crate::sim::arena::box_turn;
-        use crate::sim::kinds::CoverKind;
-        use crate::sim::senda_layout::SENDA_SCALE;
         use super::cover_model::{SendaStand, senda_stand};
-        let ground = terrain();
-        let centre = DVec2::new(cover.x, cover.z) / SENDA_SCALE;
-        let (sin, cos) = box_turn(cover.kind, cover.house_plan).sin_cos();
-        let axes = [DVec2::new(cos, -sin), DVec2::new(sin, cos)];
-        let half = DVec2::new(cover.w, cover.d) / (2.0 * SENDA_SCALE);
+        use crate::sim::senda_layout::SENDA_SCALE;
+        let height = stand_height(cover);
+        let base = height / SENDA_SCALE;
         let lay = match senda_stand(cover.kind, cover.color) {
-            SendaStand::Wall => Lay::Wall,
-            SendaStand::Structure => {
-                // An entry keeps its house's level: the pad begins behind it.
-                let pad = if cover.kind == CoverKind::House {
-                    centre
-                } else {
-                    centre - axes[1] * (half.y + ENTRY_TO_PAD)
-                };
-                Lay::Structure { base: ground.height(pad), centre, axes, half }
-            }
-            SendaStand::Post => {
-                model.position.y += ground.height(centre) * SENDA_SCALE;
-                return;
-            }
+            SendaStand::Wall => Some(Lay::Wall { base }),
+            SendaStand::Structure => Some(Lay::Structure {
+                base,
+                centre: DVec2::new(cover.x, cover.z) / SENDA_SCALE,
+                axes: stand_axes(cover),
+                half: DVec2::new(cover.w, cover.d) / (2.0 * SENDA_SCALE),
+            }),
+            SendaStand::Post => None,
         };
-        let design = DMat4::from_scale(DVec3::splat(1.0 / SENDA_SCALE));
-        drape_node(model, design, ground, &lay);
+        if let Some(lay) = lay {
+            let design = DMat4::from_scale(DVec3::splat(1.0 / SENDA_SCALE));
+            drape_node(model, design, terrain(), &lay);
+        }
+        model.position.y += height;
     }
 }
-
-/// How far (design m) behind an entry its house's pad is measured.
-#[cfg_attr(sloppy_geometry_only, allow(dead_code))]
-const ENTRY_TO_PAD: f64 = 1.0;
 
 fn drape_node(node: &mut Node, parent: DMat4, ground: &Terrain, lay: &Lay) {
     let world = node.world_matrix(parent);
@@ -254,7 +268,7 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, lay: &Lay)
         index
     };
     let mut pieces: Vec<Vec<Cut>> = Vec::new();
-    for triangle in indices.chunks_exact(3) {
+    for triangle in indices.as_chunks::<3>().0 {
         let corners = [0, 1, 2].map(|k| places[triangle[k] as usize]);
         let level = corners.iter().all(|&at| lay.share(at) == 0.0);
         if level || lies_flat(corners, ground, flatness) {
@@ -463,7 +477,7 @@ mod tests {
             let mesh = &slab.drawable.as_ref().unwrap().mesh;
             let indices = mesh.indices.as_ref().unwrap();
             let mut area = 0.0;
-            for triangle in indices.chunks_exact(3) {
+            for triangle in indices.as_chunks::<3>().0 {
                 let at =
                     [0, 1, 2].map(|k| widen(mesh.positions[triangle[k] as usize]) + slab.position);
                 let middle = (at[0] + at[1] + at[2]) / 3.0;
@@ -472,6 +486,101 @@ mod tests {
                 area += (at[1] - at[0]).cross(at[2] - at[0]).y / 2.0;
             }
             assert!((area - 1200.0).abs() < 0.05, "{area}");
+        }
+    }
+
+    /// Every vertex of `node`, in the design's metres.
+    fn places(node: &Node, parent: DMat4, out: &mut Vec<DVec3>) {
+        let world = node.world_matrix(parent);
+        if let Some(drawable) = &node.drawable {
+            let positions = &drawable.mesh.positions;
+            out.extend(positions.iter().map(|p| transform_point(&world, widen(*p))));
+        }
+        for child in &node.children {
+            places(child, world, out);
+        }
+    }
+
+    /// A cover's vertices as built on the level floor, and once stood on the ground.
+    fn stood(cover: &super::super::CoverShape) -> (Vec<DVec3>, Vec<DVec3>) {
+        use super::super::{TreeDetail, cover_model};
+        let design = DMat4::from_scale(DVec3::splat(1.0 / crate::sim::senda_layout::SENDA_SCALE));
+        let mut model = cover_model(cover, TreeDetail::Full);
+        let (mut level, mut raised) = (Vec::new(), Vec::new());
+        places(&model, design, &mut level);
+        stand_cover(&mut model, cover);
+        places(&model, design, &mut raised);
+        (level, raised)
+    }
+
+    fn senda_covers(kind: crate::sim::kinds::CoverKind) -> Vec<super::super::CoverShape> {
+        let covers = (crate::sim::senda_layout::SENDA_MAP.layout)();
+        let of_kind = covers.iter().filter(|cover| cover.kind == kind);
+        of_kind
+            .map(|def| super::super::CoverShape {
+                kind,
+                x: def.x,
+                z: def.z,
+                w: def.w,
+                d: def.d,
+                h: def.h,
+                color: def.color,
+                timber_join: def.timber_join,
+                house_plan: def.house_plan,
+                broken: Default::default(),
+                cracked: Default::default(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_house_stands_level_with_its_yard_on_the_ground() {
+        let ground = terrain();
+        let houses = senda_covers(crate::sim::kinds::CoverKind::House);
+        assert!(!houses.is_empty());
+        for house in houses.iter().step_by(6) {
+            let scale = crate::sim::senda_layout::SENDA_SCALE;
+            let pad = ground.height(DVec2::new(house.x, house.z) / scale);
+            let (level, raised) = stood(house);
+            let top = |places: &[DVec3]| places.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+            assert!((top(&raised) - top(&level) - pad).abs() < 1e-4);
+            let (half_w, half_d) = (house.w / 2.0 / scale, house.d / 2.0 / scale);
+            let clear = half_w.hypot(half_d) + YARD_EDGE;
+            let far = |p: &&DVec3| {
+                let off = DVec2::new(p.x - house.x / scale, p.z - house.z / scale);
+                off.length() > clear && p.y < pad + YARD_HEIGHTS.0
+            };
+            // What lies beyond the walls lies on the ground, not at the pad's level.
+            for p in raised.iter().filter(far) {
+                let over = p.y - ground.height(DVec2::new(p.x, p.z));
+                assert!((-0.3..1.2).contains(&over), "{over} at {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wall_follows_the_ground_from_end_to_end() {
+        let ground = terrain();
+        for wall in senda_covers(crate::sim::kinds::CoverKind::Boundary)
+            .iter()
+            .step_by(9)
+        {
+            let (level, raised) = stood(wall);
+            let top = level.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+            for p in &raised {
+                let over = p.y - ground.height(DVec2::new(p.x, p.z));
+                assert!(
+                    (-FOOTING - 1e-3..top + 1e-3).contains(&over),
+                    "{over} at {p}"
+                );
+            }
+            let foot = raised
+                .iter()
+                .map(|p| p.y - ground.height(DVec2::new(p.x, p.z)));
+            assert!(
+                foot.fold(f64::MAX, f64::min) < -0.1,
+                "its foot is in the ground"
+            );
         }
     }
 }

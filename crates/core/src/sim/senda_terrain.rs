@@ -392,9 +392,9 @@ fn first_guess(fixed: &[Option<f64>]) -> Vec<f64> {
         for i in 0..NODES {
             let Some(height) = fixed[i] else { continue };
             let from = fixed[last].unwrap_or(height);
-            for k in last..=i {
-                let share = (k - last) as f64 / (i - last).max(1) as f64;
-                row[k] = from + (height - from) * share;
+            for (k, node) in row[last..=i].iter_mut().enumerate() {
+                let share = k as f64 / (i - last).max(1) as f64;
+                *node = from + (height - from) * share;
             }
             last = i;
         }

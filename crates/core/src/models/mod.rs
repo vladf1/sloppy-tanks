@@ -137,7 +137,7 @@ beyond_geometry! {
 beyond_geometry! {
     pub use barrel_debris::{BarrelScrap, barrel_scrap_geometry};
     pub use cover_model::{CoverShape, SendaStand, cover_model, senda_stand, structure_debris, tree_debris};
-    pub use senda_drape::stand_cover;
+    pub use senda_drape::{stand_cover, stand_height};
     pub use house_parts_model::{HouseBuild, HouseDebris, house_debris, structural_house};
     pub use crate_model::crate_piece_model;
     pub use effects_props::{aged_wreck_material, wreck_brightness};
