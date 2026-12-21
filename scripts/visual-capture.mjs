@@ -188,7 +188,7 @@ async function posedScenes(map) {
   await context.close();
 }
 
-/** Autoplay's battle: stills 12, 20 and 28 s in, or `--seconds` of video from 12 s. */
+/** Autoplay's battle: stills 12, 20 and 28 s in, and `--seconds` of video from 12 s. */
 async function battle(map) {
   const { context, page } = await openMap(map);
   await holdClock(page);
@@ -210,7 +210,9 @@ async function battle(map) {
     console.log(`${map}-video`);
   }
   if (scenes.includes("battle")) {
-    await step(page, scenes.includes("video") ? 60 : 8 * 60);
+    // The clip already played part of the way: the stills keep their moments with or without it.
+    const filmed = scenes.includes("video") ? Number(options.seconds) * 60 : 0;
+    await step(page, Math.max(8 * 60 - filmed, 0));
     await shoot(page, `${map}-battle-2`);
     await step(page, 8 * 60);
     await shoot(page, `${map}-battle-3`);
