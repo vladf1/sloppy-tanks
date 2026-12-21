@@ -37,12 +37,11 @@ use running_gear::running_gear;
 /// reads as metal beside either team's paint rather than as a blue trim.
 pub(crate) const DARK: u32 = 0x1b1c1d;
 pub(crate) const STEEL: u32 = 0x6f706c;
-/// The trim every vehicle wears with its team paint: a deep shade of the team color
-/// on the lower hull, mantlet, gun fittings, add-on armor and frames. The team
-/// color is the body and the deep trim frames it, so the paint reads as a designed
-/// two-tone livery and the trim still reads as its team rather than as a black
-/// outline round the hull.
-const TRIM: [u32; 2] = [0x26406f, 0x5a1b1c];
+/// The trim every vehicle wears with its team paint: dark primed steel with a hint
+/// of the team's hue on the fenders, lower hull, add-on armor and frames. The team
+/// color fills the big top planes and the dark steel frames them, so the hull, its
+/// running gear and the ground part at a glance from the overhead camera.
+const TRIM: [u32; 2] = [0x27333d, 0x3a2726];
 /// Sight and vision-block glass: a deep teal optical coating that mirrors the sky
 /// and glints in the sun, the turret's focal sparkle, rather than a black slot or a
 /// flat cyan square.
@@ -52,10 +51,10 @@ pub(crate) const MARKING_WHITE: u32 = 0xdce7ee;
 /// paint, so a sign reads as a worn marking on the plate rather than as the
 /// brightest thing on the vehicle or a hole in its roof from overhead.
 pub(crate) const STENCIL: u32 = 0xa3a19a;
-/// Machine guns, muzzle brakes, clamp bands and cable: dark gun metal.
-const GUNMETAL: u32 = 0x3a3d3e;
-/// Olive-drab canvas of tarps, bags and the mantlet's dust cover.
-const CANVAS: u32 = 0x4f5236;
+/// Gun tubes, machine guns, muzzle brakes, clamp bands and cable: dark gun metal.
+const GUNMETAL: u32 = 0x484c4e;
+/// Sun-bleached khaki canvas of tarps, bags and the mantlet's dust cover.
+const CANVAS: u32 = 0x77704e;
 const WOOD: u32 = 0x6a4c30;
 const TAIL_LIGHT: u32 = 0x9a2016;
 /// Lamp lenses: just rough enough for the livery to draw them with the matte

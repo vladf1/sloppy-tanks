@@ -340,20 +340,39 @@ fn ring_guard(kit: &mut Kit, c: &Chassis, f: &HullFrame) {
     );
 }
 
+/// Facets of a hatch lid, the width of its worn rim, and the dark gap round it: its
+/// width and how far its floor stands above the lid's base.
+const HATCH_SIDES: u32 = 12;
+const HATCH_RIM: f64 = 0.026;
+const HATCH_GAP: f64 = 0.03;
+const HATCH_GAP_RISE: f64 = 0.009;
+
 /// A low round painted hatch lid lying on a surface, local y up.
 fn hatch_lid(kit: &mut Kit, placement: DMat4, radius: f64, thickness: f64) {
-    let profile = p2(&[
-        (radius, 0.0),
-        (radius, thickness * 0.6),
-        (radius - 0.02, thickness),
-        (0.0, thickness),
-    ]);
-    kit.turned(
-        Coat::Paint,
-        &profile,
-        10,
-        placement * DMat4::from_rotation_x(-PI / 2.0),
-    );
+    // A painted lid with its rim worn to bare steel, over the dark gap round it: the
+    // hatch keeps a crisp outline from overhead.
+    let gap = radius + HATCH_GAP;
+    let turned = placement * DMat4::from_rotation_x(-PI / 2.0);
+    for (coat, profile) in [
+        (
+            Coat::Dark,
+            &[(gap, 0.0), (gap, HATCH_GAP_RISE), (0.0, HATCH_GAP_RISE)][..],
+        ),
+        (
+            Coat::Steel,
+            &[
+                (radius, 0.0),
+                (radius, thickness * 0.6),
+                (radius - HATCH_RIM, thickness),
+            ],
+        ),
+        (
+            Coat::Paint,
+            &[(radius - HATCH_RIM, thickness), (0.0, thickness)],
+        ),
+    ] {
+        kit.turned(coat, &p2(profile), HATCH_SIDES, turned);
+    }
     // Hinge at the back, grab handle at the front.
     kit.block(
         Coat::Steel,
@@ -2000,7 +2019,7 @@ fn gun(kit: &mut Kit, c: &Chassis) {
     let mut widest = (0.0, from, from);
     for &(start, end) in &stops {
         kit.turned(
-            Coat::Paint,
+            Coat::Gunmetal,
             &p2(&[(sleeve, from), (sleeve, start)]),
             TUBE_SIDES,
             axis,
@@ -2012,7 +2031,7 @@ fn gun(kit: &mut Kit, c: &Chassis) {
     }
     let taper = r * 1.02;
     kit.turned(
-        Coat::Paint,
+        Coat::Gunmetal,
         &p2(&[(sleeve, from), (taper, sleeve_end)]),
         TUBE_SIDES,
         axis,
@@ -2044,7 +2063,7 @@ fn gun(kit: &mut Kit, c: &Chassis) {
     let bulge = r * 1.62;
     let [e0, e1] = evacuator;
     kit.turned(
-        Coat::Shade,
+        Coat::Paint,
         &p2(&[
             (sleeve, e0),
             (bulge, e0 + 0.07),

@@ -31,17 +31,17 @@ use crate::geometry::math::hex_to_linear;
 use crate::geometry::{Attribute, Buckets, Mesh, VERTEX_ALPHA, node_bounds};
 use crate::scene::{Color, Effect, Material, Node, Shading, TextureRef};
 
-/// Service paint per team: a strong cobalt blue and a deep oxide red, each one
+/// Service paint per team: a deep service blue and a deep oxide red, each one
 /// color without a camouflage, so a tank's side reads at a glance. The red keeps
-/// its green and blue equal, so it neither drifts to magenta under the cards' white
-/// key nor to orange under a warm grade, and it stays deep enough that a sunlit
-/// deck reads as painted steel rather than bleaching to salmon. The blue stays
-/// bright enough not to fall to black in shade. In a round the paint shader holds
+/// its blue just under its green, so it neither drifts to pink in the sky's cold
+/// shade nor to orange under a warm grade, and it stays deep enough that a sunlit
+/// deck reads as painted steel rather than bleaching to salmon. The blue leans to
+/// green, since a purer one turned violet under the warm sun and in shade. In a round the paint shader holds
 /// their saturation back under the map's saturating grade.
-pub const VEHICLE_PAINT: [u32; 2] = [0x3864ae, 0x82201f];
+pub const VEHICLE_PAINT: [u32; 2] = [0x1d5f9f, 0x861d18];
 /// The Humvee's paint per team: the same team hue a step deeper and flatter, a
 /// soft-skinned truck's matte finish rather than the tanks' satin armor enamel.
-pub const HUMVEE_PAINT: [u32; 2] = [0x3a62a0, 0x7e2224];
+pub const HUMVEE_PAINT: [u32; 2] = [0x275b92, 0x7e211c];
 
 /// A team's vehicle body paint.
 pub fn vehicle_paint(team: Team) -> u32 {
@@ -130,9 +130,21 @@ const UPRIGHT: f64 = 0.6;
 /// vertex data is described at [`paint_colors`] and [`paint_alpha`]; its UVs are
 /// the wear tile's. Running gear keeps its own vertex colors and takes only the fill.
 pub const VEHICLE_PAINT_EFFECT: &str = "vehicle-paint";
-/// The team rim's strength at a silhouette, and the paint's own fill light.
-const RIM_STRENGTH: f32 = 0.6;
-const PAINT_FILL: f32 = 0.55;
+/// A paint's own light: the team rim's strength at a silhouette and the fill.
+struct PaintLight {
+    rim: f32,
+    fill: f32,
+}
+/// Vehicles keep little of it, so sun and shade model their plates as they do the
+/// world's; the machines keep what their map was graded with.
+const VEHICLE_LIGHT: PaintLight = PaintLight {
+    rim: 0.42,
+    fill: 0.34,
+};
+const MACHINE_LIGHT: PaintLight = PaintLight {
+    rim: 0.6,
+    fill: 0.55,
+};
 /// Running gear sits in the hull's shadow: more fill, no rim.
 const GEAR_FILL: f32 = 1.6;
 /// Bare steel where the paint chipped through (sRGB): bright enough to read as
@@ -154,8 +166,8 @@ struct PaintValues {
     /// foot and at its top edge.
     gradient_foot: f64,
     gradient_top: f64,
-    /// Bare metal in the vehicles' worn finish rather than the machines' polish.
-    worn_metal: bool,
+    /// Paint and bare metal in the vehicles' worn finish rather than the machines'.
+    worn: bool,
     /// The lowest value any plate takes: the stacked gradients never crush a lower
     /// hull or a shaded rear plate below it.
     floor: f64,
@@ -165,14 +177,14 @@ struct PaintValues {
 /// light-to-dark gradient down each side, so the turret, the deck and the flanks
 /// part by value from the overhead camera and the boxy plates read as forms.
 const VEHICLE_VALUES: PaintValues = PaintValues {
-    hull: 0.78,
-    turret: 1.06,
-    deck_low: 0.66,
-    deck_high: 1.04,
-    gradient_foot: 0.78,
+    hull: 0.92,
+    turret: 1.0,
+    deck_low: 0.7,
+    deck_high: 1.0,
+    gradient_foot: 0.62,
     gradient_top: 1.1,
-    worn_metal: true,
-    floor: 0.6,
+    worn: true,
+    floor: 0.46,
 };
 /// Machines in the vehicles' worn finish (the quarry fleet) keep the gentler
 /// shading their map was graded with.
@@ -183,7 +195,7 @@ const MACHINE_VALUES: PaintValues = PaintValues {
     deck_high: 1.08,
     gradient_foot: 0.8,
     gradient_top: 1.04,
-    worn_metal: false,
+    worn: false,
     floor: 0.0,
 };
 /// Recognition panels and turret bands: matte cloth and paint in a team's signal
@@ -259,6 +271,8 @@ enum Finish {
         trim: u32,
         /// The Humvee's flat finish rather than the tanks' satin enamel.
         matte: bool,
+        /// Lit as the vehicles are ([`VEHICLE_LIGHT`]) rather than the machines.
+        worn: bool,
     },
     /// Bare steel and gun metal, `worn` in the vehicles' finish.
     Metal {
@@ -292,17 +306,27 @@ fn finish_material(finish: Finish) -> Arc<Material> {
     static MATTE: crate::models::shared_values::SharedOnce<Material> =
         crate::models::shared_values::SharedOnce::new("tank_surfaces::MATTE");
     match finish {
-        Finish::Paint { paint, trim, matte } => {
-            static PAINTS: Cache<(u32, u32, bool), Material> = Cache::new("tank_surfaces::PAINTS");
+        Finish::Paint {
+            paint,
+            trim,
+            matte,
+            worn,
+        } => {
+            static PAINTS: Cache<(u32, u32, bool, bool), Material> =
+                Cache::new("tank_surfaces::PAINTS");
             let roughness = if matte {
                 MATTE_PAINT_ROUGHNESS
             } else {
                 PAINT_ROUGHNESS
             };
-            return PAINTS.get_or_insert((paint, trim, matte), || Material {
+            return PAINTS.get_or_insert((paint, trim, matte, worn), || Material {
                 effect: Effect::Custom {
                     name: VEHICLE_PAINT_EFFECT,
-                    params: paint_params(paint, trim),
+                    params: paint_params(
+                        paint,
+                        trim,
+                        if worn { VEHICLE_LIGHT } else { MACHINE_LIGHT },
+                    ),
                 },
                 extra_textures: vec![(PAINT_WEAR_TILE, paint_wear_tile())],
                 ..white_vertex_material(PAINT_METALNESS, roughness)
@@ -334,14 +358,14 @@ fn finish_material(finish: Finish) -> Arc<Material> {
 
 /// The vehicle paint effect's params for a team's paint and trim: its rim is the
 /// paint's hue at full brightness.
-fn paint_params(paint: u32, trim: u32) -> Vec<f32> {
+fn paint_params(paint: u32, trim: u32, light: PaintLight) -> Vec<f32> {
     let hue = hex_to_linear(paint);
     let peak = hue.iter().copied().fold(1e-6, f64::max);
     let mut params = Vec::with_capacity(16);
     params.extend(hue.map(|c| c as f32));
-    params.push(RIM_STRENGTH);
+    params.push(light.rim);
     params.extend(hex_to_linear(trim).map(|c| c as f32));
-    params.push(PAINT_FILL);
+    params.push(light.fill);
     params.extend(hue.map(|c| (c / peak) as f32));
     params.push(PAINT_REPEAT);
     params.extend(hex_to_linear(BARE_STEEL).map(|c| c as f32));
@@ -544,6 +568,7 @@ impl Livery<'_> {
                     paint: self.paint[0],
                     trim: self.paint.get(1).copied().unwrap_or(self.paint[0]),
                     matte: self.matte,
+                    worn: false,
                 }
             } else if color == self.signal {
                 Finish::Signal(color)
@@ -772,8 +797,14 @@ fn repaint(node: &mut Node, parent: DMat4, paint: &mut Repaint, (lift, soot): (f
         let finish = livery
             .finish(&drawable.material)
             .map(|finish| match finish {
-                Finish::Metal { .. } => Finish::Metal {
-                    worn: values.worn_metal,
+                Finish::Metal { .. } => Finish::Metal { worn: values.worn },
+                Finish::Paint {
+                    paint, trim, matte, ..
+                } => Finish::Paint {
+                    paint,
+                    trim,
+                    matte,
+                    worn: values.worn,
                 },
                 other => other,
             });
