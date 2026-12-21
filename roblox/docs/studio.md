@@ -70,6 +70,16 @@ Rules that cost hours to learn:
   advances the streak without paying that bonus again. Use `finish` to see the trail reveal.
   Compare the [pickup](screenshots/first-pickup.jpg), [first knockout](screenshots/first-knockout.jpg)
   and [podium](screenshots/first-trail.jpg) to the Studio captures.
+- **Check memory readings and particle rates** in an isolated place. Add
+  `tests/memory_stats.studio.luau` and `tests/particle_rates.studio.luau` as temporary
+  LocalScripts under StarterPlayerScripts before Play. The memory probe checks
+  that total memory stays readable and disabled tag readings show a dash without
+  warnings. Run the particle probe with Workspace's SignalBehavior set to
+  Immediate and Deferred to check that tier changes scale each rate once.
+- **Check wreck pushes** in a fresh Village Team Battle. From `roblox/`, run
+  `bun tools/studio.ts luau tests/wreck_push.studio.luau Server`. The probe checks
+  that client-owned Scouts can push a whole wreck, a separated hull, and a
+  detached turret, and that the server takes ownership back and removes the wrecks.
 - **Check Dusty Dig** once scenery loads. Run
   `bun tools/studio.ts luau tests/quarry_ground.studio.luau Server` on each arena.
   Only Quarry soil should have detail tiles. In the [matched comparison](screenshots/dusty-dig.jpg),

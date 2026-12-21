@@ -67,26 +67,31 @@ local GRAPHICS_CHOICES = {
 local tier: PerfTier.Budget = PerfTier.current()
 -- The emitters' own rates, the parts whose shadows this client turned off, and the
 -- bloom it turned off, so a richer tier puts them back.
-local emitterRates: { [ParticleEmitter]: number } = setmetatable({}, { __mode = "k" }) :: any
+type EmissionRate = { base: number, applied: number? }
+local emitterRates: { [ParticleEmitter]: EmissionRate } = setmetatable({}, { __mode = "k" }) :: any
 local shadowless: { [BasePart]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 local bloomOff: BloomEffect? = nil
-local writingRate = false
 local watching = false
 
-local function setRate(emitter: ParticleEmitter)
-	writingRate = true
-	emitter.Rate = (emitterRates[emitter] or emitter.Rate) * tier.particles
-	writingRate = false
+local function setRate(emitter: ParticleEmitter, rate: EmissionRate)
+	-- Ignore immediate callbacks during the write and deferred ones reporting
+	-- the rate Roblox stored. Only the effect itself changes the base rate.
+	rate.applied = nil
+	emitter.Rate = rate.base * tier.particles
+	rate.applied = emitter.Rate
 end
 
 local function trackEmitter(emitter: ParticleEmitter)
-	emitterRates[emitter] = emitter.Rate
-	setRate(emitter)
-	-- A rate the effect sets later is its own, scaled in turn.
+	if emitterRates[emitter] then
+		return
+	end
+	local rate: EmissionRate = { base = emitter.Rate }
+	emitterRates[emitter] = rate
+	setRate(emitter, rate)
 	emitter:GetPropertyChangedSignal("Rate"):Connect(function()
-		if not writingRate then
-			emitterRates[emitter] = emitter.Rate
-			setRate(emitter)
+		if rate.applied ~= nil and emitter.Rate ~= rate.applied then
+			rate.base = emitter.Rate
+			setRate(emitter, rate)
 		end
 	end)
 end
@@ -137,8 +142,8 @@ local function applyBudget(nextTier: PerfTier.Budget)
 			applyBloom()
 		end)
 	else
-		for emitter in emitterRates do
-			setRate(emitter)
+		for emitter, rate in emitterRates do
+			setRate(emitter, rate)
 		end
 	end
 	if tier.sceneryShadows then
