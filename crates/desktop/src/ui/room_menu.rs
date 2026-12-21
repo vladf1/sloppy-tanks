@@ -337,7 +337,10 @@ fn note(ui: &mut Ui, text: &str) {
 
 fn text_button(ui: &mut Ui, text: &str) -> egui::Response {
     let width = paint::text_width(ui.painter(), text, bold_font(12.0), 0.2) + 24.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, if crate::touch::phone() { 44.0 } else { 28.0 }),
+        Sense::click(),
+    );
     paint::labelled(&response, true, text);
     paint_text_button(ui.painter(), rect, text, response.hovered());
     response
@@ -507,11 +510,10 @@ pub fn draw(
     let mut actions = Vec::new();
     menu.copied = (menu.copied - dt).max(0.0);
     menu.copy_answered();
-    let mut art = state
+    let art = state
         .art
         .take()
-        .unwrap_or_else(|| super::icons::Art::new(context));
-    art.refresh(context);
+        .unwrap_or_else(super::icons::Art::icons_only);
     if menu.joining {
         joining(context, menu, &art, &mut actions);
     } else {
@@ -527,7 +529,7 @@ pub fn draw(
         }
         match &menu.link {
             Link::Live if !menu.in_battle() && state.settings_draft.is_none() => {
-                room_menu(context, menu, &art, view, &mut actions)
+                room_menu(context, menu, &art, view, state.cockpit, &mut actions)
             }
             Link::Live => {}
             _ => connection(context, menu, &art, &mut actions),
@@ -744,6 +746,7 @@ fn room_menu(
     menu: &mut RoomMenu,
     art: &Art,
     view: &View,
+    cockpit: bool,
     actions: &mut Vec<Action>,
 ) {
     let Some(lobby) = menu.lobby.clone() else {
@@ -754,7 +757,7 @@ fn room_menu(
     let alone = lobby.players.len() == 1;
     let text = menu.text.clone();
     // A phone gets the short menu: the room, what is happening, the results and the
-    // actions. Rules, team and tank changes and the controls need a larger screen (a
+    // actions. Rules, team and tank changes need a larger screen (a
     // phone keeps the tank it chose in Battle Setup); the teams show only in the lobby,
     // where they say who the battle waits for.
     let phone = crate::touch::phone();
@@ -854,6 +857,18 @@ fn room_menu(
                 actions.push(Action::OpenSettings);
             }
             if phone {
+                if text_button(
+                    ui,
+                    if menu.controls_open {
+                        "Hide controls"
+                    } else {
+                        "Controls"
+                    },
+                )
+                .clicked()
+                {
+                    menu.controls_open = !menu.controls_open;
+                }
                 return;
             }
             // The fold arrow is painted: the page's fonts have no ▸ or ▾.
@@ -896,7 +911,7 @@ fn room_menu(
         });
         if menu.controls_open {
             let origin = ui.cursor().min;
-            let height = menus::controls_card(ui.painter(), origin, width, 1);
+            let height = menus::controls_card(ui.painter(), origin, width, 1, cockpit);
             ui.allocate_rect(
                 Rect::from_min_size(origin, vec2(width, height)),
                 Sense::hover(),

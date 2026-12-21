@@ -91,6 +91,8 @@ enum ListState {
 pub struct RoomsState {
     /// The Multiplayer tab is the one showing.
     pub multiplayer: bool,
+    /// A room we just left stays selected for convenience, not as a new invite.
+    returned: bool,
     /// The directory's base address (`--directory`, else the build's).
     pub directory: String,
     request: Option<DirectoryRequest>,
@@ -131,6 +133,7 @@ impl Default for RoomsState {
     fn default() -> Self {
         Self {
             multiplayer: false,
+            returned: false,
             directory: directory::default_directory(),
             request: None,
             next_poll: None,
@@ -192,6 +195,7 @@ impl RoomsState {
     /// selected once the directory lists it.
     pub fn returned_from(&mut self, room: &str, notice: &str) {
         self.multiplayer = true;
+        self.returned = true;
         self.link = (!room.is_empty()).then(|| room.to_owned());
         self.linked_room.clone_from(&self.link);
         self.notice = notice.to_owned();
@@ -199,10 +203,31 @@ impl RoomsState {
         self.next_poll = None;
     }
 
+    /// An invite or return needs the directory before Battle Setup knows the map.
+    pub fn opening_room(&self) -> bool {
+        self.multiplayer && self.linked_room.is_some()
+    }
+
+    /// Only the linked room itself, once resolved. A phone may automatically pick
+    /// another room while the link is unavailable.
+    pub fn invited_map(&self) -> Option<MapId> {
+        if self.returned || self.link.is_some() || self.linked_room.as_ref() != Some(&self.selected)
+        {
+            return None;
+        }
+        self.selected_map()
+    }
+
+    /// Creating a room or joining the same map benefits from the warm arena.
+    pub fn warm_arena(&self, map: MapId) -> bool {
+        !self.opening_room() || self.invited_map() == Some(map)
+    }
+
     /// Open on the tab as a link asks (`initialPlayMode`): `?multiplayer`, or an invite
     /// link's `room`, selected once the directory lists it (`linkedRoom`).
     pub fn open_link(&mut self, room: Option<&str>) {
         self.returned_from(room.unwrap_or_default(), "");
+        self.returned = false;
     }
 
     /// Keep the page's address on the tab showing, so that a reload opens it again.
@@ -221,6 +246,7 @@ impl RoomsState {
     fn find_room(&mut self, code: String) {
         self.notice.clear();
         self.return_notice.clear();
+        self.returned = false;
         self.link = Some(code);
         self.linked_room.clone_from(&self.link);
         self.follow_link();
@@ -231,7 +257,7 @@ impl RoomsState {
     }
 
     /// Ask the directory when it is time, and take its answer once it comes.
-    fn poll(&mut self, extra_levels: bool) {
+    pub(crate) fn poll(&mut self, extra_levels: bool) {
         let now = Instant::now();
         if let Some(answer) = self.request.as_ref().and_then(DirectoryRequest::answer) {
             self.request = None;
@@ -1696,6 +1722,32 @@ mod tests {
             .iter()
             .map(|room| room.room.as_str())
             .collect()
+    }
+
+    #[test]
+    fn only_the_resolved_invite_warms_its_map() {
+        let mut state = answered(vec![
+            listing("ABCD2345", MapId::Village),
+            listing("EFGH6789", MapId::Quarry),
+        ]);
+        state.open_link(Some("ABCD2345"));
+        assert_eq!(state.invited_map(), None);
+        state.follow_link();
+        assert_eq!(state.invited_map(), Some(MapId::Village));
+        assert!(state.warm_arena(MapId::Village));
+        assert!(!state.warm_arena(MapId::Neighborhood));
+        state.choose("EFGH6789");
+        assert_eq!(state.invited_map(), None);
+        state.returned_from("ABCD2345", "");
+        state.follow_link();
+        assert_eq!(state.invited_map(), None);
+        assert!(!state.warm_arena(MapId::Village));
+        state.find_room("EFGH6789".into());
+        assert_eq!(state.invited_map(), Some(MapId::Quarry));
+        assert!(state.warm_arena(MapId::Quarry));
+        assert!(!state.warm_arena(MapId::Village));
+        state.multiplayer = false;
+        assert!(state.warm_arena(MapId::Village));
     }
 
     /// Servers of another version mean this game is out of date; no server at all means

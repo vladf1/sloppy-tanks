@@ -168,6 +168,8 @@ fn stress_multipliers_extend_power_ups_and_weapon_crate_payloads_tenfold() {
             _ => tank.laser,
         };
         assert_eq!(value, pickup_stats(kind).duration * 10.0, "{kind:?}");
+        let notice = format!("{} · 200s", pickup_stats(kind).name);
+        assert_eq!(s.events.last().unwrap().label.as_ref(), Some(&notice));
     }
     for ammo in SpecialAmmo::ALL {
         let mut c = ammo_crate(&mut s, ammo);
@@ -178,6 +180,14 @@ fn stress_multipliers_extend_power_ups_and_weapon_crate_payloads_tenfold() {
             "{ammo:?}"
         );
     }
+
+    let kind = PickupKind::Rapid;
+    s.power_up_duration_multiplier = 1.13;
+    let mut c = supply(&mut s, kind, 0.0, 0.0);
+    assert!(collect_pickup(&mut s, 0, &mut c));
+    assert_eq!(s.tanks[0].rapid, pickup_stats(kind).duration * 1.13);
+    let notice = format!("{} · 23s", pickup_stats(kind).name);
+    assert_eq!(s.events.last().unwrap().label.as_ref(), Some(&notice));
 }
 
 #[test]
@@ -355,6 +365,7 @@ fn rapid_fire_modifies_only_selected_ammunition_and_expires_independently() {
     assert_eq!(s.tanks[0].cooldown, weapon(Weapon::Spread).interval / 1.2);
     s.tanks[0].hp = 1.0;
     pickup(&mut s, PickupKind::Repair);
+    assert_eq!(s.events.last().unwrap().label.as_deref(), Some("REPAIR"));
     let health = vehicle(s.tanks[0].kind).health;
     assert_eq!(s.tanks[0].hp, health);
     pickup(&mut s, PickupKind::Repair);
@@ -365,6 +376,10 @@ fn rapid_fire_modifies_only_selected_ammunition_and_expires_independently() {
 fn shield_absorbs_three_shells_spills_excess_damage_expires_and_resets_on_respawn() {
     let mut s = arena(1);
     pickup(&mut s, PickupKind::Shield);
+    assert_eq!(
+        s.events.last().unwrap().label.as_deref(),
+        Some("SHIELD · 20s")
+    );
     let hp = s.tanks[0].hp;
     for _ in 0..3 {
         s.damage_tank(0, 40.0, 999, Team::Red, None, None);

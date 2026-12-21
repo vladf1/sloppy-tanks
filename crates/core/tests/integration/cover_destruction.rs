@@ -100,6 +100,12 @@ fn only_ricochet_ammo_reflects_off_surviving_cover() {
     for kind in [Weapon::Standard, Weapon::Spread, Weapon::Ricochet] {
         let (s, cover) = wall_shot(200.0, kind, None);
         assert_eq!(s.covers[cover].hp, 200.0 - weapon(kind).damage, "{kind:?}");
+        let contact = s
+            .events
+            .iter()
+            .find(|e| e.kind == SimEventType::Impact)
+            .unwrap();
+        assert_eq!(contact.ricochet_contact, kind == Weapon::Ricochet);
         if kind == Weapon::Ricochet {
             assert_eq!(s.shots[0].bounces, 2);
             assert!(s.shots[0].vx < 0.0);

@@ -93,9 +93,12 @@ impl Presentation {
         // The round's texture files download from now, not as each model that draws
         // them is registered: the scenery's come only after its model, a build's
         // costliest piece.
-        if let Some(theme) = Theme::from_name(&state.map_theme).map_theme() {
-            self.renderer.prefetch_textures(&round_texture_files(theme));
-        }
+        // A plain yard has no list but can still replace a half-built themed map.
+        let files = Theme::from_name(&state.map_theme)
+            .map_theme()
+            .map(round_texture_files)
+            .unwrap_or_default();
+        self.renderer.prefetch_textures(&files);
         self.build = BuildStage::SceneryModel;
         self.cache_wait_since = Some(geometry_cache::now());
     }
@@ -217,6 +220,25 @@ impl Presentation {
             self.renderer.load_textures();
         }
         !self.building()
+    }
+
+    /// Immediately after a build step, only a pending cache read can leave
+    /// the build at its first stage. Its Promise needs a turn of the event loop.
+    pub fn waiting_for_scenery(&self) -> bool {
+        matches!(self.build, BuildStage::SceneryModel)
+    }
+
+    /// Let a joining room keep its menu responsive while it builds the arena.
+    /// A cache read in progress needs another turn of the page's event loop.
+    pub fn build_slice(&mut self, state: &RenderState, yield_now: impl Fn() -> bool) -> bool {
+        while !self.build_step(state) {
+            if self.waiting_for_scenery() || yield_now() {
+                return false;
+            }
+        }
+        // Yield once for a newly discovered soil bake. The shell can only
+        // hand it to a worker before prepare_step generates the first row.
+        !self.textures.busy()
     }
 
     /// A build [`Self::begin_build`] began is still under way.

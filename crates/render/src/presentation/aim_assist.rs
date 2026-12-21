@@ -59,6 +59,10 @@ pub enum AimMode {
     Track,
     /// The fire stick dragged: its direction, pulled toward an enemy near its line.
     Manual,
+    /// Dragged back to the landing point: keep tracking but withhold automatic fire.
+    Cancelled,
+    /// A mouse took over aiming while the thumb still holds CANCEL.
+    CancelledPointer,
 }
 
 impl AimMode {
@@ -66,6 +70,8 @@ impl AimMode {
         match code.round() as i32 {
             1 => Self::Track,
             2 => Self::Manual,
+            3 => Self::Cancelled,
+            4 => Self::CancelledPointer,
             _ => Self::Pointer,
         }
     }
@@ -75,7 +81,17 @@ impl AimMode {
             Self::Pointer => 0.0,
             Self::Track => 1.0,
             Self::Manual => 2.0,
+            Self::Cancelled => 3.0,
+            Self::CancelledPointer => 4.0,
         }
+    }
+
+    pub(super) fn uses_pointer(self) -> bool {
+        matches!(self, Self::Pointer | Self::CancelledPointer)
+    }
+
+    pub(super) fn cancelled(self) -> bool {
+        matches!(self, Self::Cancelled | Self::CancelledPointer)
     }
 }
 
@@ -86,7 +102,7 @@ pub struct Assisted {
     /// The reticle's ground point: on the target, or along a drag's line. `None` hides
     /// it (tracking with no target in reach).
     pub reticle: Option<(f64, f64)>,
-    /// The enemy the aim is on, if any.
+    /// A fully tracked enemy whose movement the shell trace can allow for.
     pub target: Option<u32>,
 }
 
@@ -115,7 +131,7 @@ impl AimAssist {
 
     /// The aim for `mode` from the viewer of `state`, seen through the overhead
     /// `camera`; `stick` is the fire stick's direction on screen (x right, y down).
-    /// `None` for [`AimMode::Pointer`] or without a live viewer.
+    /// `None` while the pointer aims or without a live viewer.
     pub fn aim(
         &mut self,
         state: &RenderState,
@@ -125,15 +141,15 @@ impl AimAssist {
     ) -> Option<Assisted> {
         let viewer = state.viewer().filter(|viewer| viewer.alive)?;
         // The mouse aims without the assist: skip the scan of every enemy's lane.
-        if mode == AimMode::Pointer {
+        if mode.uses_pointer() {
             return None;
         }
         self.candidates.clear();
         self.candidates.extend(candidates(state, viewer, camera));
         let from = (viewer.position.x, viewer.position.z);
         match mode {
-            AimMode::Pointer => None,
-            AimMode::Track => {
+            AimMode::Pointer | AimMode::CancelledPointer => None,
+            AimMode::Track | AimMode::Cancelled => {
                 let target = self.track(&self.candidates);
                 self.target = target.map(|candidate| candidate.id);
                 Some(match target {
@@ -160,7 +176,9 @@ impl AimAssist {
                     Some((target, share)) => (
                         line + angle_delta(line, bearing(from, target.aim)) * share,
                         target.distance,
-                        Some(target.id),
+                        // A partial pull still steers, but only a real contact can
+                        // light the brackets and fire along that lane.
+                        (share >= 1.0).then_some(target.id),
                     ),
                     None => (line, MANUAL_RANGE, None),
                 };
@@ -491,25 +509,58 @@ mod tests {
             right.angle
         );
         assert_eq!(right.target, None);
-        // Screen up is the world's +z; the enemy 3 m off that line is pulled in fully.
+        // Screen up is the world's +z. The enemy 3 m off that line pulls only partway.
         let up = assist
             .aim(&state, &camera, AimMode::Manual, (0.0, -1.0))
             .unwrap();
-        assert_eq!(up.target, Some(2));
-        assert!((up.angle - 3.0_f64.atan2(25.0)).abs() < 0.1);
-        let share = (PULL_REACH - 25.0 * (3.0_f64.atan2(25.0)).sin()) / (PULL_REACH - SNAP_REACH);
-        assert!(share < 1.0 && share > 0.0);
+        assert!(up.angle > 0.0 && up.angle < 3.0_f64.atan2(25.0));
+        assert_eq!(
+            assist.target,
+            Some(2),
+            "a later tap keeps the manual choice"
+        );
+        assert_eq!(up.target, None, "a partial pull is not a lock");
         // Within a hull's width it lands exactly on the enemy, and a later tap keeps it
         // over one a little nearer.
         let (state, camera) = scene(&[(2, 1.0, 25.0), (3, 20.0, 0.0)], Vec::new());
         let on = assist
             .aim(&state, &camera, AimMode::Manual, (0.0, -1.0))
             .unwrap();
+        assert_eq!(on.target, Some(2));
         assert!((on.angle - 1.0_f64.atan2(25.0)).abs() < 1e-9);
         let tap = assist
             .aim(&state, &camera, AimMode::Track, (0.0, 0.0))
             .unwrap();
         assert_eq!(tap.target, Some(2));
+    }
+
+    #[test]
+    fn only_a_full_snap_can_fire_without_a_hull_hit() {
+        use crate::presentation::shell_path::{Stop, TouchAim};
+
+        // Two partial pulls at stationary tanks, then a tank moving across the lane
+        // whose led position is within snap reach while its hull is still outside.
+        for (x, crossing, contact) in [(4.3, false, false), (2.0, false, true), (3.0, true, false)]
+        {
+            let (mut state, camera) = scene(&[(2, x, 20.0)], Vec::new());
+            if crossing {
+                state.tanks[1].velocity.x = -weapon(state.tanks[0].selected_ammo).speed / 4.0;
+            }
+            let aim = AimAssist::default()
+                .aim(&state, &camera, AimMode::Manual, (0.0, -1.0))
+                .unwrap();
+            assert!(aim.angle > 0.0 && aim.angle < x.atan2(20.0));
+            assert_eq!(aim.target, crossing.then_some(2));
+            let touch = TouchAim {
+                angle: aim.angle,
+                target: aim.target,
+            };
+            let viewer = state.viewer().unwrap();
+            let mut legs = Vec::new();
+            let on = touch.trace(&state, viewer, (0.0, 0.0), &mut legs);
+            assert_eq!(legs.last().unwrap().stop == Stop::Tank(2), contact);
+            assert_eq!(on.is_some(), crossing || contact, "lateral offset {x} m");
+        }
     }
 
     #[test]

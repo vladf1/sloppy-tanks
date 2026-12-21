@@ -14,6 +14,7 @@ import {
   openShell,
   shellDebug,
   untilState,
+  untilWidget,
 } from "./browser-helpers.mjs";
 
 const out = "artifacts/performance/round-check";
@@ -64,7 +65,7 @@ async function startHeld(what) {
     what: `${what}: the round`,
   });
   await frames(3);
-  const held = (await nextFrame(page, ["debug"])).extras.debug;
+  const { debug: held, hud } = (await nextFrame(page, ["debug", "hud"])).extras;
   assert.equal(held.elapsed, 0, `${what}: held frames step nothing`);
   const tanks = held.tanks.filter((tank) => tank.alive);
   const human = tanks.find((tank) => tank.human);
@@ -82,14 +83,22 @@ async function startHeld(what) {
     extras: ["debug"],
     what: `${what}: the round playing on`,
   });
-  return { ...state.extras.debug, held };
+  return { ...state.extras.debug, held, hud };
 }
 
 /** Pause and END BATTLE: the battle report, ended early. */
-async function endBattle(what) {
+async function endBattle(what, solo = false) {
   await page.keyboard.press("Escape");
   await untilState(page, (state) => state.phase === "paused", { what: `${what}: the pause` });
   await clickWidget(page, "END BATTLE");
+  if (solo) {
+    await untilWidget(page, "END RUN");
+    await clickWidget(page, "RESUME");
+    await untilState(page, (state) => state.phase === "playing", { what: "resume this Solo run" });
+    await page.keyboard.press("Escape");
+    await clickWidget(page, "END BATTLE");
+    await clickWidget(page, "END RUN");
+  }
   const state = await untilState(page, (state) => state.phase === "results", {
     extras: ["debug"],
     what: `${what}: the battle report`,
@@ -185,8 +194,16 @@ try {
   await untilState(page, (state) => state.prefs.gameMode === "solo" && state.ready, {
     what: "Solo Assault's arena",
   });
+  // Only a record for this map and difficulty should appear under the clock.
+  const bestKey = `sloppy-records-v1:solo:PINE VILLAGE:${(await nextFrame(page)).prefs.difficulty}`;
+  await page.evaluate((key) => {
+    localStorage.setItem(key, JSON.stringify({ longestLife: 125, kills: 12 }));
+  }, bestKey);
   const solo = await startHeld("Solo Assault");
   assert.equal(solo.gameMode, "solo", "Solo Assault's rules");
+  const target = async () => (await nextFrame(page, ["hud"])).extras.hud.scorePill.objective;
+  assert.equal(solo.hud.scorePill.objective, "BEST IN 2:06");
+  await shot("solo-record");
   await shellDebug(page, "killHuman");
   const report = await untilState(page, (state) => state.phase === "results", {
     extras: ["debug"],
@@ -200,11 +217,15 @@ try {
   assert.notEqual(report.extras.debug.match.winner, report.extras.debug.humanTeam);
   await page.waitForTimeout(800);
   await shot("solo-report");
+  await page.evaluate((key) => {
+    localStorage.setItem(key, JSON.stringify({ longestLife: 600, kills: 12 }));
+  }, bestKey);
   await clickWidget(page, "PLAY AGAIN");
   await untilState(page, (state) => state.phase === "playing" && state.alive, {
     what: "Solo Assault again",
   });
-  await endBattle("Solo Assault again");
+  assert.equal(await target(), "GOAL 13 KOs");
+  await endBattle("Solo Assault again", true);
   await battleSetup("Solo Assault");
   await clickWidget(page, "Team Battle");
 

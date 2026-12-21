@@ -150,6 +150,74 @@ async function listed(room, test, what) {
   }
 }
 
+/** A Village player opens a Neighborhood invite, changes tabs, then joins. */
+async function checkHouseInvite() {
+  const host = await player("house-host");
+  const guest = await player("house-guest");
+  try {
+    await openShell(host, `directory=${server.directory}&multiplayer&map=neighborhood`);
+    await clickWidget(host, "CREATE ROOM");
+    const { room } = await inRoom(host);
+    // Hold the model across the tab switch. Routing disables the HTTP cache, so
+    // a second fetch on JOIN would reach the handler again.
+    const requests = [];
+    await guest.route(/\/(models\/houses|textures\/ground\/)/, (route) => {
+      requests.push(route);
+      if (requests.length > 1) return route.continue();
+    });
+    await openShell(guest, `directory=${server.directory}&room=${room.code}&map=village`);
+    await roomChosen(guest, room.code);
+    await untilState(guest, () => requests.length > 0, { what: "the invite's first asset" });
+    assert.match(requests[0].request().url(), /\/models\/houses/, "models before textures");
+    await clickWidget(guest, "SINGLE PLAYER");
+    await untilState(guest, (state) => !state.multiplayerTab && state.prefs.map === "village", {
+      what: "switching to Village with the house file still pending",
+    });
+    await requests[0].continue();
+    await untilState(guest, (state) => state.ready, { what: "Village ready" });
+    await clickWidget(guest, "MULTIPLAYER");
+    await roomChosen(guest, room.code);
+    await clickWidget(guest, "JOIN ROOM");
+    await inRoom(guest, (state) => state.room.code === room.code && state.room.players === 2);
+    assert.equal(
+      requests.filter((route) => route.request().url().includes("/models/")).length,
+      1,
+      "joining reuses the invited house download",
+    );
+    await guest.context().close();
+    await checkTextureHandoff(host, room.code);
+  } finally {
+    await guest.context().close();
+    await host.context().close();
+  }
+}
+
+/** The room can take over a texture download still running on the setup screen. */
+async function checkTextureHandoff(host, roomCode) {
+  const guest = await player("texture-guest");
+  try {
+    // Routing also disables the HTTP cache. Use a texture exclusive to Neighborhood.
+    const textures = [];
+    await guest.route(/\/textures\/houses\/solar[.-]/, (route) => {
+      textures.push(route);
+      if (textures.length > 1) return route.continue();
+    });
+    await openShell(guest, `directory=${server.directory}&room=${roomCode}&map=village`);
+    await roomChosen(guest, roomCode);
+    await untilState(guest, () => textures.length > 0, { what: "the invite's solar texture" });
+    await clickWidget(guest, "JOIN ROOM");
+    await untilState(guest, (state) => state.engine === "room" && state.room.link === "Live", {
+      what: "the guest's socket before the texture arrives",
+    });
+    await textures[0].continue();
+    await inRoom(guest, (state) => state.room.code === roomCode && state.room.players >= 2);
+    assert.equal(textures.length, 1, "the room reuses the in-flight solar texture");
+    await noRendererErrors([host, guest], "after the texture handoff");
+  } finally {
+    await guest.context().close();
+  }
+}
+
 /** Neither page reports a renderer error. */
 async function noRendererErrors(pages, when) {
   for (const page of pages) {
@@ -438,6 +506,7 @@ try {
   await inRoom(a, () => true, "a battle on the restarted server");
   observations.restarted = await listed(room, (listing) => listing, "the room again");
   await noRendererErrors([a], "after the restart");
+  await checkHouseInvite();
 
   // A deploy's graceful stop ends the room: ROOM CLOSED, and the way back to Battle Setup.
   outage = true;

@@ -34,7 +34,8 @@ use sloppy_core::sim::map_options::MapId;
 use sloppy_core::sim::math::{Point3, Quat4};
 use sloppy_core::sim::structure::PartSet;
 use sloppy_core::sim::types::{
-    CoverKind, FragmentShape, PlayerAssignment, Team, VehicleCommand, VehicleKind, Weapon,
+    AmmoInventory, CoverKind, FragmentShape, PlayerAssignment, Team, VehicleCommand, VehicleKind,
+    Weapon,
 };
 use sloppy_core::sim::types::{SimEvent, SimEventType};
 
@@ -96,6 +97,69 @@ fn view_from(full: &[u8]) -> WireView {
 /// A batch's single frame as the former JSON.
 fn frame_json(view: &mut WireView, message: &[u8]) -> Value {
     view.binary(message).unwrap()["snapshots"][0].clone()
+}
+
+#[test]
+fn fill_bots_keep_public_effects_without_driver_updates_but_seats_keep_their_hud() {
+    let mut sim = room(MapId::Village, &one_player());
+    let fill = sim.tanks.iter().position(|tank| !tank.human).unwrap();
+    let seat = sim.human_index().unwrap();
+    // A pilot or stand-in still occupies a human seat.
+    sim.tanks[seat].bot = true;
+    let before = Scene::capture(&sim);
+    let update = |tank: &mut sloppy_core::sim::types::Tank| {
+        tank.cooldown = 0.5;
+        tank.mine_cooldown = 2.0;
+        tank.last_combat = 12.0;
+        tank.rapid = 6.0;
+        tank.respawn = 1.0;
+        tank.selected_ammo = Weapon::Rocket;
+        tank.ammo = AmmoInventory {
+            spread: 1.0,
+            rocket: 2.0,
+            ricochet: 3.0,
+            piercing: 4.0,
+        };
+    };
+    update(&mut sim.tanks[fill]);
+    let after = Scene::capture(&sim);
+    assert_eq!(before.entities[TANKS][fill], after.entities[TANKS][fill]);
+
+    update(&mut sim.tanks[seat]);
+    let bot = &mut sim.tanks[fill];
+    bot.shield = 3.0;
+    bot.shield_points = 14.0;
+    bot.protection = 0.5;
+    bot.laser = 4.0;
+    bot.speed = 5.0;
+    let scene = Scene::capture(&sim);
+    let mut stream = StateStream::new("room", 1);
+    let mut mirror = StateMirror::default();
+    mirror
+        .apply_full(&baseline(&full(&mut stream, &before, 0)), "room", 1)
+        .unwrap();
+    let message = frame(&mut stream, &mut scene.clone(), 1);
+    apply_batch(&mut mirror, &message);
+    let state = mirror.render(human(&sim)).unwrap();
+    assert_eq!(state, read_scene(&scene).render(human(&sim)).unwrap());
+    let viewer = state.viewer().unwrap();
+    assert_eq!(viewer.selected_ammo, Weapon::Rocket);
+    assert_eq!(viewer.ammo, sim.tanks[seat].ammo);
+    assert_eq!(
+        (viewer.cooldown, viewer.mine_cooldown, viewer.last_combat),
+        (0.5, 2.0, 12.0)
+    );
+    assert_eq!((viewer.rapid, viewer.respawn), (6.0, 1.0));
+    let seen = state
+        .tanks
+        .iter()
+        .find(|t| t.id == sim.tanks[fill].id)
+        .unwrap();
+    assert_eq!(
+        (seen.shield, seen.shield_points, seen.protection),
+        (3.0, 14.0, 0.5)
+    );
+    assert_eq!((seen.laser, seen.speed), (4.0, 5.0));
 }
 
 #[test]
@@ -927,7 +991,19 @@ fn reference_scene(sim: &Simulation) -> Value {
             Value::Array(records)
         };
     let mut entities = Map::new();
-    entities.insert("tanks".into(), kind_records(0, &[], &|_| {}));
+    let tanks = kind_records(TANKS, &[], &|tank| {
+        if tank["human"] == false {
+            // No seat sees the fill bot's private HUD.
+            for field in ["cooldown", "mineCooldown", "lastCombat", "rapid", "respawn"] {
+                tank.insert(field.into(), json!(0));
+            }
+            if tank["selectedAmmo"] != "tow" {
+                tank.insert("selectedAmmo".into(), json!("standard"));
+            }
+            tank.insert("ammo".into(), json!(AmmoInventory::default()));
+        }
+    });
+    entities.insert("tanks".into(), tanks);
     let covers = kind_records(1, &["hp", "maxHp"], &|cover| {
         // Timber joins keep only their set ends, and unmarked walls carry no hit list.
         if let Some(Value::Object(join)) = cover.get_mut("timberJoin") {

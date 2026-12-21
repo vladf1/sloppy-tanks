@@ -7,6 +7,8 @@
 //! An event is the viewer's when its tank was the viewer's in the frame that showed it:
 //! the rule the event's `own` flag, damage angle and hit tick already follow.
 
+use std::fmt;
+
 use serde::Serialize;
 use sloppy_core::sim::data::vehicle;
 use sloppy_core::sim::{DamageCause, SimEvent, SimEventType, Team};
@@ -25,6 +27,7 @@ pub const HIT_FLASH_SECONDS: f64 = 0.6;
 pub const DAMAGE_RING_SECONDS: f64 = 1.2;
 /// An ammunition notice shows above the tank panel this long.
 pub const AMMO_NOTICE_SECONDS: f64 = 3.0;
+pub const AMMO_CRATE_HINT: &str = "Collect an ammo crate";
 /// A pickup's toast shows this long, and a promotion's or the viewer's death's.
 pub const PICKUP_TOAST_SECONDS: f64 = 1.5;
 pub const TOAST_SECONDS: f64 = 2.0;
@@ -105,6 +108,24 @@ pub struct DeathReport {
     /// The whole of it as a sentence, such as "Bob destroyed you with a rocket blast.";
     /// an unreported weapon is left out rather than called unknown.
     pub sentence: String,
+}
+
+impl DeathReport {
+    /// Lead with the weapon in narrow results layouts, where a long name may be clipped.
+    pub fn write_compact_cause(&self, out: &mut impl fmt::Write) -> fmt::Result {
+        let source = if self.own_goal {
+            Some("Self-inflicted")
+        } else {
+            self.killer.as_deref().filter(|name| !name.is_empty())
+        };
+        match (self.weapon, source) {
+            (Some(weapon), Some(name)) => write!(out, "{weapon}  ·  {name}"),
+            (Some(weapon), None) => out.write_str(weapon),
+            (None, Some(name)) if !self.own_goal => write!(out, "Destroyed by {name}"),
+            (None, Some(name)) => out.write_str(name),
+            (None, None) => Ok(()),
+        }
+    }
 }
 
 /// Which side a kill-feed name is drawn in: a team's colour, or neutral for the yard.
@@ -559,6 +580,9 @@ mod tests {
                 tone: ToastTone::Pickup
             })
         );
+        let mut timed = labelled(SimEventType::Pickup, VIEWER);
+        timed.label = Some("LASER DEFENSE · 200s".into());
+        assert_eq!(toast(&timed).unwrap().text, "LASER DEFENSE · 200s");
         assert_eq!(
             toast(&labelled(SimEventType::Promotion, VIEWER)).map(|toast| toast.tone),
             Some(ToastTone::Promotion)

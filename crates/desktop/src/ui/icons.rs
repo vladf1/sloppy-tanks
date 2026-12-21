@@ -537,6 +537,22 @@ const SHEET_CELL: [f32; 2] = [640.0, 400.0];
 /// chassis sizes stay comparable.
 const PREVIEW_SIZE: [f32; 2] = [560.0, 300.0];
 
+/// The source window in sheet pixels. A Humvee shows as the middle tank.
+fn tank_window(kind: VehicleKind, team: Team) -> Rect {
+    let (column, x, y) = match kind {
+        VehicleKind::Scout => (0.0, 64.0, 38.0),
+        VehicleKind::Heavy => (2.0, 46.5, 32.5),
+        VehicleKind::Balanced | VehicleKind::Humvee => (1.0, 75.5, 31.0),
+    };
+    Rect::from_min_size(
+        pos2(
+            column * SHEET_CELL[0] + x,
+            team.index() as f32 * SHEET_CELL[1] + y,
+        ),
+        PREVIEW_SIZE.into(),
+    )
+}
+
 /// The textures the screens draw: icons by name, each rasterized the first time a
 /// screen draws it (rasterizing all of them held Battle Setup's first frame), and the
 /// tank sheet.
@@ -553,6 +569,8 @@ enum Preview {
     Loading,
     /// The browser decodes a page's preview off the main thread; Rust's WebP decoder
     /// took about 90 ms of the page's first frame.
+    #[cfg(target_arch = "wasm32")]
+    Bitmap(js_sys::Promise),
     #[cfg(target_arch = "wasm32")]
     Decoding(crate::assets::Decoding),
     /// Then the overlay uploads its pixels from the browser to the GPU, never through
@@ -598,7 +616,10 @@ fn preview(context: &egui::Context, path: &str, name: &str) -> Preview {
 fn preview(context: &egui::Context, path: &str, _name: &str) -> Preview {
     use crate::assets::PageFile;
     match crate::assets::page_file(path) {
-        PageFile::Ready(bytes) => Preview::Decoding(crate::assets::decode(&bytes, context)),
+        PageFile::Ready(bytes) => Preview::Decoding(crate::assets::decode(
+            &crate::assets::decode_bitmap(&bytes),
+            context,
+        )),
         PageFile::Loading => Preview::Loading,
         PageFile::Missing => Preview::Missing,
     }
@@ -610,8 +631,28 @@ const TANK_SHEET_NAME: &str = "tank previews";
 impl Art {
     pub fn new(context: &egui::Context) -> Self {
         Self {
-            icons: RefCell::default(),
             tanks: preview(context, TANK_SHEET, TANK_SHEET_NAME),
+            ..Self::icons_only()
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn preload_tanks() -> Option<Self> {
+        let crate::assets::PageFile::Ready(bytes) = crate::assets::page_file(TANK_SHEET) else {
+            return None;
+        };
+        Some(Self {
+            tanks: Preview::Bitmap(crate::assets::decode_bitmap(&bytes)),
+            ..Self::icons_only()
+        })
+    }
+
+    /// A room owns a separate overlay and never draws Setup's tank sheet.
+    /// Avoid decoding and uploading a second copy when the player joins.
+    pub fn icons_only() -> Self {
+        Self {
+            icons: RefCell::default(),
+            tanks: Preview::Missing,
         }
     }
 
@@ -619,6 +660,10 @@ impl Art {
     pub fn refresh(&mut self, context: &egui::Context) {
         match &self.tanks {
             Preview::Loading => self.tanks = preview(context, TANK_SHEET, TANK_SHEET_NAME),
+            #[cfg(target_arch = "wasm32")]
+            Preview::Bitmap(pending) => {
+                self.tanks = Preview::Decoding(crate::assets::decode(pending, context))
+            }
             #[cfg(target_arch = "wasm32")]
             Preview::Decoding(decoding) => {
                 if let Some(image) = decoding.take() {
@@ -726,22 +771,10 @@ impl Art {
         let Some(texture) = self.tanks.texture() else {
             return;
         };
-        // The sheet has the player's tanks; a Humvee shows as the middle one.
-        let (column, origin) = match kind {
-            VehicleKind::Scout => (0.0, [64.0, 38.0]),
-            VehicleKind::Heavy => (2.0, [58.5, 32.5]),
-            VehicleKind::Balanced | VehicleKind::Humvee => (1.0, [75.5, 31.0]),
-        };
-        let min = [
-            column * SHEET_CELL[0] + origin[0],
-            team.index() as f32 * SHEET_CELL[1] + origin[1],
-        ];
+        let window = tank_window(kind, team);
         let mut uv = Rect::from_min_max(
-            pos2(min[0] / SHEET_SIZE[0], min[1] / SHEET_SIZE[1]),
-            pos2(
-                (min[0] + PREVIEW_SIZE[0]) / SHEET_SIZE[0],
-                (min[1] + PREVIEW_SIZE[1]) / SHEET_SIZE[1],
-            ),
+            pos2(window.min.x / SHEET_SIZE[0], window.min.y / SHEET_SIZE[1]),
+            pos2(window.max.x / SHEET_SIZE[0], window.max.y / SHEET_SIZE[1]),
         );
         if mirrored {
             std::mem::swap(&mut uv.min.x, &mut uv.max.x);
@@ -1328,6 +1361,40 @@ fn arc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tank_windows_keep_the_whole_silhouette_including_the_barrel() {
+        use VehicleKind::{Balanced, Heavy, Scout};
+        let sheet = image::load_from_memory(crate::assets::file(TANK_SHEET).unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(
+            sheet.dimensions(),
+            (SHEET_SIZE[0] as u32, SHEET_SIZE[1] as u32)
+        );
+        let [width, height] = SHEET_CELL.map(|size| size as u32);
+        for team in [Team::Blue, Team::Red] {
+            for (column, kind) in [Scout, Balanced, Heavy].into_iter().enumerate() {
+                // Each opaque pixel must fit all the way to its edges.
+                let centers = tank_window(kind, team).shrink(0.5);
+                let left = column as u32 * width;
+                let top = team.index() as u32 * height;
+                let mut clipped = 0;
+                for y in top..top + height {
+                    for x in left..left + width {
+                        // Translucent shadow can bleed past the crop.
+                        if sheet.get_pixel(x, y)[3] == 255
+                            && !centers.contains(pos2(x as f32 + 0.5, y as f32 + 0.5))
+                        {
+                            clipped += 1;
+                        }
+                    }
+                }
+                assert_eq!(clipped, 0, "{team:?} {kind:?} lost opaque pixels");
+            }
+        }
+    }
 
     #[test]
     fn every_icon_parses_and_covers_some_texels() {

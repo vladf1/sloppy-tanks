@@ -8,18 +8,24 @@
 //! shell is playing sound yet.
 
 use serde::{Serialize, Serializer};
-use sloppy_core::sim::{CoverKind, SimEventType, Vec2, Weapon};
+use sloppy_core::sim::{
+    CoverKind, DeathStyle, GameMode, Match, MatchPhase, SimEventType, Team, Vec2, Weapon,
+};
 
 use crate::events::PendingEvent;
 
 /// Milliseconds a throttled kind waits after it last played.
 const HIT_INTERVAL_MS: f64 = 80.0;
+const IMPACT_INTERVAL_MS: f64 = 25.0;
 const BOT_SHOT_INTERVAL_MS: f64 = 35.0;
 const EXPLOSION_INTERVAL_MS: f64 = 70.0;
 const DESTRUCTION_INTERVAL_MS: f64 = 80.0;
 const LASER_INTERVAL_MS: f64 = 50.0;
 /// Events farther than this from the listener stay silent.
 const AUDIBLE_DISTANCE: f64 = 38.0;
+/// Like Roblox's SoundPlanner, let a nearby effect follow a distant one even
+/// if it arrives in the next frame, before the interval expires.
+const CLOSE_DISTANCE: f64 = 12.0;
 /// The distance at which the fade would reach zero; `MIN_DISTANCE_GAIN` holds it above.
 const FADE_DISTANCE: f64 = 40.0;
 const MIN_DISTANCE_GAIN: f64 = 0.05;
@@ -33,6 +39,11 @@ const DESTRUCTION_GAIN: f64 = 0.24;
 const SHOT_GAIN: f64 = 0.25;
 const LASER_GAIN: f64 = 0.12;
 const OTHER_GAIN: f64 = 0.18;
+/// A shorter, higher contact for a shell that keeps flying. Use the impact
+/// pool so bounces never displace a player's muzzle sound.
+const BOUNCE_RATE: f32 = 1.75;
+/// Warn of a guided Hunter launch with a higher rocket report.
+const TOW_RATE: f32 = 1.32;
 
 /// The 13 battle sounds, each one file `audio/<name>.mp3` of the shells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,20 +111,85 @@ impl Serialize for Sound {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct PlannedSound {
     pub sound: Sound,
+    /// The typed shells control pitch. Preserve the engine's event JSON.
+    #[serde(skip)]
+    pub playback_rate: f32,
     pub gain: f64,
     pub pan: f64,
 }
 
-/// The frame clock and when each throttled kind last played, in milliseconds (`None`
-/// before it first plays).
+/// Roblox's knockout chime, pitched above an ammunition pickup.
+const KNOCKOUT: PlannedSound = PlannedSound {
+    sound: Sound::Pickup,
+    playback_rate: 1.45,
+    gain: 0.14,
+    pan: 0.0,
+};
+
+/// Match the Roblox podium. Layer the promotion triad an octave apart
+/// on a win. The tank's own destruction already closes a failed Solo run.
+pub fn result_cues(
+    previous: Option<&Match>,
+    result: &Match,
+    viewer: Team,
+    mode: GameMode,
+) -> &'static [PlannedSound] {
+    const WIN: [PlannedSound; 2] = [
+        PlannedSound {
+            sound: Sound::Promotion,
+            playback_rate: 0.575,
+            gain: 0.1,
+            pan: 0.0,
+        },
+        PlannedSound {
+            sound: Sound::Promotion,
+            playback_rate: 1.15,
+            gain: 0.135,
+            pan: 0.0,
+        },
+    ];
+    const LOSS: [PlannedSound; 1] = [PlannedSound {
+        sound: Sound::Impact,
+        playback_rate: 0.38,
+        gain: 0.15,
+        pan: 0.0,
+    }];
+    if result.phase != MatchPhase::Results
+        || result.ended_early == Some(true)
+        || previous.is_some_and(|old| old.phase == MatchPhase::Results && old.round == result.round)
+    {
+        return &[];
+    }
+    match result.winner {
+        Some(team) if team == viewer => &WIN,
+        Some(_) if mode == GameMode::Team => &LOSS,
+        _ => &[],
+    }
+}
+
+/// One rate-limited family of field sounds. A close sound restarts the wait
+/// for both ranges. A distant one only starts a wait for other distant sounds.
+#[derive(Clone, Debug, Default)]
+struct SoundLimit {
+    last: Option<f64>,
+    close: bool,
+    /// Slot in this batch where a louder event can replace an earlier one.
+    replaceable: Option<usize>,
+}
+
+/// The frame clock and when each throttled kind last played, in milliseconds.
 #[derive(Clone, Debug, Default)]
 pub struct SoundPlanner {
     now: f64,
     hit: Option<f64>,
-    shot: Option<f64>,
-    explosion: Option<f64>,
-    destruction: Option<f64>,
-    laser: Option<f64>,
+    near_impacts: [Option<f64>; 2],
+    far_left_impact: SoundLimit,
+    far_right_impact: SoundLimit,
+    shot: SoundLimit,
+    tow: SoundLimit,
+    explosion: SoundLimit,
+    destruction: SoundLimit,
+    laser: SoundLimit,
 }
 
 impl SoundPlanner {
@@ -143,8 +219,34 @@ impl SoundPlanner {
         right: Vec2,
         sounds: &mut Vec<PlannedSound>,
     ) {
-        for event in events {
-            self.event(event, listener, right, sounds);
+        // Earlier batches have already started playing. Only this drain's
+        // voices can be replaced, even when two drains share a timestamp.
+        self.shot.replaceable = None;
+        self.tow.replaceable = None;
+        self.explosion.replaceable = None;
+        self.destruction.replaceable = None;
+        self.laser.replaceable = None;
+        self.far_left_impact.replaceable = None;
+        self.far_right_impact.replaceable = None;
+        let start = sounds.len();
+        let mut knockout = false;
+        for pending in events {
+            knockout |= pending.player_hit
+                && pending
+                    .feedback
+                    .feed
+                    .as_ref()
+                    .is_some_and(|row| row.own_kill);
+            self.event(pending, listener, right, sounds);
+        }
+        // Confirm the score even when the wreck is far away or a recent hit
+        // silences the tick. One chime covers a volley or its promotion.
+        if knockout
+            && !sounds[start..]
+                .iter()
+                .any(|cue| cue.sound == Sound::Promotion)
+        {
+            sounds.push(KNOCKOUT);
         }
     }
 
@@ -164,6 +266,7 @@ impl SoundPlanner {
             self.hit = Some(now);
             sounds.push(PlannedSound {
                 sound: Sound::Hit,
+                playback_rate: 1.0,
                 gain: HIT_GAIN,
                 pan: 0.0,
             });
@@ -175,12 +278,24 @@ impl SoundPlanner {
         // The sound, its kind's gain, and for a throttled kind when it last played and
         // how long it waits. A silent event (a drum's shell, another tank's promotion)
         // spends no interval.
-        let (sound, kind_gain, throttle) = match event.kind {
+        let (sound, kind_gain, mut throttle) = match event.kind {
+            SimEventType::Shot if event.weapon == Some(Weapon::Tow) => (
+                Sound::ShotRocket,
+                SHOT_GAIN,
+                Some((&mut self.tow, BOT_SHOT_INTERVAL_MS)),
+            ),
             SimEventType::Shot => (
                 shot_sound(event.weapon),
                 SHOT_GAIN,
                 Some((&mut self.shot, BOT_SHOT_INTERVAL_MS)),
             ),
+            // Other tanks’ burnouts stay inside the hull. The player's own destruction
+            // also closes a failed Solo run, which has no separate loss cue.
+            SimEventType::Death
+                if !pending.own && event.death_style == Some(DeathStyle::Burnout) =>
+            {
+                return;
+            }
             SimEventType::Explosion | SimEventType::Death => (
                 Sound::Explosion,
                 EXPLOSION_GAIN,
@@ -198,24 +313,67 @@ impl SoundPlanner {
                 let throttle = (&mut self.destruction, DESTRUCTION_INTERVAL_MS);
                 (sound, DESTRUCTION_GAIN, Some(throttle))
             }
-            SimEventType::Pickup => (Sound::Pickup, OTHER_GAIN, None),
+            // Match the pickup toast. A nearby tank collecting a crate should
+            // never sound like the player's own ammunition was refilled.
+            SimEventType::Pickup if pending.own => (Sound::Pickup, OTHER_GAIN, None),
             SimEventType::Promotion if pending.own => (Sound::Promotion, OTHER_GAIN, None),
+            // The bounce already rang, possibly on an earlier predicted frame.
+            SimEventType::Impact if event.ricochet_contact => return,
             SimEventType::Impact | SimEventType::Ricochet => (Sound::Impact, OTHER_GAIN, None),
             _ => return,
         };
-        if let Some((last, interval)) = throttle {
-            // The player's own shots always play, and restart the bots' interval.
-            let own_shot = pending.own && event.kind == SimEventType::Shot;
-            if !own_shot && !ready(*last, now, interval) {
-                return;
-            }
-            *last = Some(now);
-        }
-        sounds.push(PlannedSound {
+        let planned = PlannedSound {
             sound,
+            playback_rate: match event.kind {
+                SimEventType::Ricochet => BOUNCE_RATE,
+                SimEventType::Shot if event.weapon == Some(Weapon::Tow) => TOW_RATE,
+                _ => 1.0,
+            },
             gain: kind_gain * distance_gain(distance),
             pan: stereo_pan(Vec2::new(event.x, event.z), listener, right),
-        });
+        };
+        // Keep two close impacts and the loudest stop on each distant flank
+        // in this batch. A ricochet shares the sample but has its own cue.
+        if event.kind == SimEventType::Impact {
+            if distance <= CLOSE_DISTANCE {
+                let [first, second] = &mut self.near_impacts;
+                if ready(*first, now, IMPACT_INTERVAL_MS) {
+                    *first = Some(now);
+                } else if ready(*second, now, IMPACT_INTERVAL_MS) {
+                    *second = Some(now);
+                } else {
+                    return;
+                }
+            } else {
+                let flank = if planned.pan < 0.0 {
+                    &mut self.far_left_impact
+                } else {
+                    &mut self.far_right_impact
+                };
+                throttle = Some((flank, IMPACT_INTERVAL_MS));
+            }
+        }
+        if let Some((limit, interval)) = throttle {
+            // The player's own shots always play, and restart the bots' interval.
+            let own_shot = pending.own && event.kind == SimEventType::Shot;
+            let close = distance <= CLOSE_DISTANCE;
+            if !own_shot {
+                if let Some(slot) = limit.replaceable {
+                    if planned.gain > sounds[slot].gain {
+                        sounds[slot] = planned;
+                        limit.close = close;
+                    }
+                    return;
+                }
+                if (limit.close || !close) && !ready(limit.last, now, interval) {
+                    return;
+                }
+            }
+            limit.last = Some(now);
+            limit.close = close || own_shot;
+            limit.replaceable = (!own_shot).then_some(sounds.len());
+        }
+        sounds.push(planned);
     }
 }
 
@@ -269,6 +427,44 @@ mod tests {
     const RIGHT: Vec2 = Vec2 { x: 1.0, z: 0.0 };
     const SILENT: [Sound; 0] = [];
 
+    #[test]
+    fn result_cues_follow_the_final_score_once_and_stay_quiet_on_early_exits() {
+        use sloppy_core::sim::match_state::new_match;
+        let mut result = new_match(3);
+        let cues = |old: Option<&Match>, state: &Match| {
+            result_cues(old, state, Team::Blue, GameMode::Team)
+        };
+        result.winner = Some(Team::Blue);
+        assert!(cues(None, &result).is_empty());
+        result.phase = MatchPhase::Results;
+        let win = cues(None, &result);
+        assert_eq!(win.len(), 2);
+        assert!(
+            win.iter()
+                .all(|v| v.sound == Sound::Promotion && v.pan == 0.0)
+        );
+        assert_eq!(win[0].playback_rate * 2.0, win[1].playback_rate);
+        assert_eq!(result_cues(None, &result, Team::Blue, GameMode::Solo), win);
+        assert!(cues(Some(&result), &result).is_empty());
+        let mut next = result.clone();
+        next.round += 1;
+        assert_eq!(cues(Some(&result), &next), win);
+        result.ended_early = Some(true);
+        assert!(cues(None, &result).is_empty());
+        result.ended_early = None;
+        result.winner = None;
+        assert!(cues(None, &result).is_empty());
+        result.winner = Some(Team::Red);
+        assert!(matches!(
+            cues(None, &result),
+            [PlannedSound {
+                sound: Sound::Impact,
+                ..
+            }]
+        ));
+        assert!(result_cues(None, &result, Team::Blue, GameMode::Solo).is_empty());
+    }
+
     fn event(kind: SimEventType, x: f64, z: f64) -> PendingEvent {
         PendingEvent {
             event: SimEvent::at(kind, x, z),
@@ -300,6 +496,114 @@ mod tests {
         let sounds = SoundPlanner::default().plan(std::slice::from_ref(event), ORIGIN, RIGHT);
         assert!(sounds.len() <= 1, "{sounds:?}");
         sounds.first().copied()
+    }
+
+    #[test]
+    fn distant_impacts_leave_room_for_two_nearby_stops_and_recover_independently() {
+        let mut planner = SoundPlanner::default();
+        let impact = |x| event(SimEventType::Impact, x, 0.0);
+        let flanks = [impact(-20.0), impact(-19.0), impact(20.0), impact(19.0)];
+        let sounds = planner.plan(&flanks, ORIGIN, RIGHT);
+        assert_eq!(
+            sounds,
+            [only(&flanks[1]).unwrap(), only(&flanks[3]).unwrap()]
+        );
+        let close = |planner: &mut SoundPlanner, now| plan_at(planner, now, &[impact(12.0)]);
+        assert_eq!(close(&mut planner, 1.0), [Sound::Impact]);
+        assert_eq!(close(&mut planner, 2.0), [Sound::Impact]);
+        assert_eq!(close(&mut planner, 25.0), SILENT);
+        assert_eq!(plan_at(&mut planner, 25.0, &flanks), [Sound::Impact; 2]);
+        assert_eq!(close(&mut planner, 26.0), [Sound::Impact]);
+        assert_eq!(close(&mut planner, 27.0), [Sound::Impact]);
+    }
+
+    #[test]
+    fn each_flank_keeps_its_loudest_impact_only_within_the_current_drain() {
+        for side in [-1.0, 1.0] {
+            let faint = event(SimEventType::Impact, side * 38.0, 0.0);
+            let loud = event(SimEventType::Impact, side * 13.0, 0.0);
+            let expected = only(&loud).unwrap();
+            for batch in [[faint.clone(), loud.clone()], [loud.clone(), faint.clone()]] {
+                let mut planner = SoundPlanner::default();
+                assert_eq!(planner.plan(&batch, ORIGIN, RIGHT), [expected]);
+            }
+
+            let mut planner = SoundPlanner::default();
+            let mut sounds = planner.plan(std::slice::from_ref(&faint), ORIGIN, RIGHT);
+            let next = std::slice::from_ref(&loud);
+            planner.plan_into(next, ORIGIN, RIGHT, &mut sounds);
+            assert_eq!(sounds, [only(&faint).unwrap()]);
+            assert_eq!(plan_at(&mut planner, 24.0, next), SILENT);
+            assert_eq!(plan_at(&mut planner, 25.0, next), [Sound::Impact]);
+        }
+    }
+
+    #[test]
+    fn impact_limits_follow_the_camera_and_leave_bounces_and_own_hits_alone() {
+        let mut planner = SoundPlanner::default();
+        let right = Vec2::new(0.0, 1.0);
+        let impact = |z| event(SimEventType::Impact, 0.0, z);
+        let pair = [impact(-20.0), impact(20.0)];
+        let sounds = planner.plan(
+            &[impact(-39.0), pair[0].clone(), pair[1].clone()],
+            ORIGIN,
+            right,
+        );
+        assert_eq!(sounds.len(), 2);
+        assert_eq!((sounds[0].pan, sounds[1].pan), (-0.8, 0.8));
+
+        let mut contact = impact(0.0);
+        contact.event.ricochet_contact = true;
+        let burst = [contact, impact(0.0), impact(0.0), impact(0.0)];
+        assert_eq!(plan_at(&mut planner, 0.0, &burst), [Sound::Impact; 2]);
+        let bounce = event(SimEventType::Ricochet, 0.0, 0.0);
+        let wreck = room_wreck(Some(7), 8, Team::Red);
+        let sounds = planner.plan(&[impact(0.0), bounce, wreck], ORIGIN, right);
+        assert_eq!(sounds.len(), 3);
+        assert_eq!(sounds[0].playback_rate, BOUNCE_RATE);
+        assert_eq!(sounds[1].sound, Sound::Hit);
+        assert_eq!(sounds[2], KNOCKOUT);
+    }
+
+    #[test]
+    fn a_bounce_and_its_contact_make_one_sound_but_separate_contacts_still_play() {
+        let mut bounce = event(SimEventType::Ricochet, 4.0, 8.0);
+        bounce.event.size = Some(0.6);
+        bounce.event.id = Some(7);
+        let mut contact = event(SimEventType::Impact, 4.0, 8.0);
+        contact.event.size = Some(0.6);
+        let mut paired = contact.clone();
+        paired.event.ricochet_contact = true;
+        let plan = |events: &[PendingEvent]| SoundPlanner::default().plan(events, ORIGIN, RIGHT);
+        let single = plan(std::slice::from_ref(&bounce));
+        assert_eq!(single.len(), 1);
+        let stop = only(&contact).unwrap();
+        assert!(single[0].playback_rate > stop.playback_rate);
+        assert_eq!(stop.playback_rate, 1.0);
+        assert_eq!(single[0].sound, Sound::Impact);
+        assert_eq!((single[0].gain, single[0].pan), (stop.gain, stop.pan));
+        assert_eq!(plan(&[bounce.clone(), paired]), single);
+        assert_eq!(plan(&[bounce.clone(), contact.clone()]), [single[0], stop]);
+        assert_eq!(plan(&[contact.clone(), contact.clone()]).len(), 2);
+    }
+
+    #[test]
+    fn a_late_ricochet_contact_is_silent_without_hiding_a_hit_or_another_impact() {
+        let mut planner = SoundPlanner::default();
+        let bounce = event(SimEventType::Ricochet, 4.0, 8.0);
+        assert_eq!(plan_at(&mut planner, 0.0, &[bounce]), [Sound::Impact]);
+        let stop = event(SimEventType::Impact, 4.0, 8.0);
+        let mut contact = stop.clone();
+        contact.event.ricochet_contact = true;
+        assert_eq!(
+            plan_at(&mut planner, 17.0, std::slice::from_ref(&contact)),
+            SILENT
+        );
+        contact.player_hit = true;
+        assert_eq!(
+            plan_at(&mut planner, 34.0, &[contact, stop]),
+            [Sound::Hit, Sound::Impact]
+        );
     }
 
     #[test]
@@ -380,7 +684,13 @@ mod tests {
             (Weapon::Piercing, Sound::ShotPiercing),
         ] {
             shot.event.weapon = Some(weapon);
-            assert_eq!(only(&shot).map(|voice| voice.sound), Some(sound));
+            let voice = only(&shot).unwrap();
+            assert_eq!(voice.sound, sound);
+            if weapon == Weapon::Tow {
+                assert!(voice.playback_rate > 1.2);
+            } else {
+                assert_eq!(voice.playback_rate, 1.0);
+            }
         }
         let voice = only(&event(SimEventType::Death, 0.0, 0.0)).unwrap();
         assert_eq!(
@@ -394,7 +704,10 @@ mod tests {
         );
         let voice = only(&event(SimEventType::Ricochet, 0.0, 0.0)).unwrap();
         assert_eq!((voice.sound, voice.gain), (Sound::Impact, OTHER_GAIN));
-        let voice = only(&event(SimEventType::Pickup, 0.0, 0.0)).unwrap();
+        let mut pickup = event(SimEventType::Pickup, 0.0, 0.0);
+        assert_eq!(only(&pickup), None);
+        pickup.own = true;
+        let voice = only(&pickup).unwrap();
         assert_eq!((voice.sound, voice.gain), (Sound::Pickup, OTHER_GAIN));
         let voice = only(&event(SimEventType::Laser, 0.0, 0.0)).unwrap();
         assert_eq!((voice.sound, voice.gain), (Sound::Laser, LASER_GAIN));
@@ -425,6 +738,7 @@ mod tests {
             sounds,
             [PlannedSound {
                 sound: Sound::Hit,
+                playback_rate: 1.0,
                 gain: HIT_GAIN,
                 pan: 0.0
             }]
@@ -472,6 +786,217 @@ mod tests {
         let mut planner = SoundPlanner::default();
         let ticks = [0.0, 40.0, 80.0, 100.0].map(|now| plan_at(&mut planner, now, &pellets));
         assert_eq!(ticks, [vec![Sound::Hit], vec![], vec![Sound::Hit], vec![]]);
+    }
+
+    #[test]
+    fn nearby_sounds_win_a_batch_and_can_follow_a_faint_sound_next_frame() {
+        use SimEventType::*;
+        for (mut far, mut near, interval) in [
+            (
+                event(Shot, 0.0, 0.0),
+                event(Shot, 0.0, 0.0),
+                BOT_SHOT_INTERVAL_MS,
+            ),
+            (
+                event(Explosion, 0.0, 0.0),
+                event(Death, 0.0, 0.0),
+                EXPLOSION_INTERVAL_MS,
+            ),
+            (
+                destroy(CoverKind::House),
+                destroy(CoverKind::Tree),
+                DESTRUCTION_INTERVAL_MS,
+            ),
+            (
+                event(Laser, 0.0, 0.0),
+                event(Laser, 0.0, 0.0),
+                LASER_INTERVAL_MS,
+            ),
+        ] {
+            far.event.x = -38.0;
+            near.event.x = 2.0;
+            let expected = only(&near).unwrap();
+            for batch in [[far.clone(), near.clone()], [near.clone(), far.clone()]] {
+                let mut planner = SoundPlanner::default();
+                assert_eq!(planner.plan(&batch, ORIGIN, RIGHT), [expected]);
+            }
+            let mut planner = SoundPlanner::default();
+            assert_eq!(
+                plan_at(&mut planner, 0.0, std::slice::from_ref(&far)).len(),
+                1
+            );
+            assert_eq!(
+                plan_at(&mut planner, 1.0, std::slice::from_ref(&near)),
+                [expected.sound]
+            );
+            assert_eq!(
+                plan_at(&mut planner, interval, &[near, far.clone()]),
+                SILENT
+            );
+            assert_eq!(plan_at(&mut planner, interval + 1.0, &[far]).len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_nearby_bot_cannot_replace_the_players_own_shot() {
+        let mut own = event(SimEventType::Shot, 2.0, 0.0);
+        own.own = true;
+        own.event.weapon = Some(Weapon::Rocket);
+        let bot = event(SimEventType::Shot, 0.0, 0.0);
+        assert_eq!(
+            plan_at(&mut SoundPlanner::default(), 1.0, &[own, bot]),
+            [Sound::ShotRocket]
+        );
+    }
+
+    #[test]
+    fn guided_launch_warnings_survive_muzzle_crowding_and_limit_their_own_bursts() {
+        let mut own = event(SimEventType::Shot, 0.0, 0.0);
+        own.own = true;
+        let bot = event(SimEventType::Shot, 1.0, 0.0);
+        let mut tow = event(SimEventType::Shot, 9.0, 0.0);
+        tow.event.weapon = Some(Weapon::Tow);
+        let mut planner = SoundPlanner::default();
+        planner.plan(&[own], ORIGIN, RIGHT);
+        planner.set_clock(1.0);
+        let volley = [tow.clone(), bot.clone(), tow.clone()];
+        let warning = only(&tow).unwrap();
+        assert_eq!(
+            (warning.sound, warning.playback_rate),
+            (Sound::ShotRocket, TOW_RATE)
+        );
+        assert_eq!(planner.plan(&volley, ORIGIN, RIGHT), [warning]);
+        planner.set_clock(2.0);
+        assert!(
+            planner
+                .plan(std::slice::from_ref(&tow), ORIGIN, RIGHT)
+                .is_empty()
+        );
+
+        planner.set_clock(1.0 + BOT_SHOT_INTERVAL_MS);
+        assert_eq!(
+            planner.plan(&[tow, bot.clone()], ORIGIN, RIGHT),
+            [warning, only(&bot).unwrap()]
+        );
+    }
+
+    #[test]
+    fn a_viewers_burnout_still_closes_the_run() {
+        let mut burnout = event(SimEventType::Death, 0.0, 0.0);
+        burnout.event.death_style = Some(DeathStyle::Burnout);
+        burnout.own = true;
+        assert_eq!(only(&burnout).unwrap().sound, Sound::Explosion);
+    }
+
+    #[test]
+    fn a_burnout_keeps_the_hit_tick_and_leaves_the_blast_to_the_explosive() {
+        let mut burnout = event(SimEventType::Death, 0.0, 0.0);
+        burnout.event.death_style = Some(DeathStyle::Burnout);
+        assert_eq!(only(&burnout), None);
+        let blast = event(SimEventType::Explosion, 3.0, 0.0);
+        assert_eq!(
+            SoundPlanner::default().plan(&[blast.clone(), burnout.clone()], ORIGIN, RIGHT),
+            [only(&blast).unwrap()]
+        );
+
+        burnout.player_hit = true;
+        let mut planner = SoundPlanner::default();
+        assert_eq!(plan_at(&mut planner, 0.0, &[burnout]), [Sound::Hit]);
+        assert_eq!(plan_at(&mut planner, 1.0, &[blast]), [Sound::Explosion]);
+    }
+
+    /// A room death with the viewer in blue seat 7. The feed carries the
+    /// server's credit even when the tank that fired has since respawned.
+    fn room_wreck(killer: Option<u32>, victim: u32, team: Team) -> PendingEvent {
+        use crate::feedback::event_feedback;
+        use crate::hud::Scoreboard;
+        let mut wreck = event(SimEventType::Death, 4.0, 0.0);
+        wreck.event.owner = killer;
+        wreck.event.owner_life = Some(1);
+        wreck.event.id = Some(victim);
+        wreck.event.team = Some(team);
+        wreck.event.death_style = Some(DeathStyle::Burnout);
+        wreck.own = victim == 7;
+        wreck.player_hit = wreck.event.is_enemy_hit_by(7, Some(Team::Blue));
+        wreck.feedback = event_feedback(&wreck.event, wreck.own, 7, &Scoreboard::Rendered(&[]));
+        wreck
+    }
+
+    #[test]
+    fn a_credited_knockout_sounds_once_even_after_a_hit_and_beyond_earshot() {
+        use crate::events::{EventBatch, take_events_into};
+        let mut planner = SoundPlanner::default();
+        let mut hit = event(SimEventType::Hurt, 4.0, 0.0);
+        hit.player_hit = true;
+        assert_eq!(plan_at(&mut planner, 0.0, &[hit]), [Sound::Hit]);
+        planner.set_clock(10.0);
+        let mut batch = EventBatch::default();
+        let mut drain = |mut queue: Vec<PendingEvent>| {
+            take_events_into(&mut queue, (0.0, 0.0), (1.0, 0.0), &mut planner, &mut batch);
+            batch.sounds.clone()
+        };
+        let burnout = room_wreck(Some(7), 8, Team::Red);
+        let mut distant = room_wreck(Some(7), 9, Team::Red);
+        distant.event.death_style = None;
+        distant.event.x = AUDIBLE_DISTANCE + 1.0;
+        let chime = PlannedSound {
+            sound: Sound::Pickup,
+            gain: 0.14,
+            playback_rate: 1.45,
+            pan: 0.0,
+        };
+        assert_eq!(drain(vec![burnout.clone()]), [chime]);
+        assert!(drain(vec![]).is_empty());
+        assert_eq!(drain(vec![distant.clone()]), [chime]);
+        assert_eq!(drain(vec![burnout, distant]), [chime]);
+    }
+
+    #[test]
+    fn a_knockout_needs_the_viewers_enemy_kill_credit() {
+        let cases: [(PendingEvent, &[Sound]); 4] = [
+            (room_wreck(None, 8, Team::Red), &SILENT), // a previous occupant's mine
+            (room_wreck(Some(6), 8, Team::Red), &SILENT),
+            (room_wreck(Some(7), 7, Team::Blue), &[Sound::Explosion]),
+            (room_wreck(Some(7), 6, Team::Blue), &SILENT),
+        ];
+        for (wreck, expected) in cases {
+            assert_eq!(
+                plan_at(&mut SoundPlanner::default(), 0.0, &[wreck]),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_knockout_leaves_pickups_alone_and_defers_to_an_own_promotion() {
+        let wreck = room_wreck(Some(7), 8, Team::Red);
+        let mut pickup = event(SimEventType::Pickup, 0.0, 0.0);
+        pickup.own = true;
+        let normal = only(&pickup).unwrap();
+        let mut promotion = event(SimEventType::Promotion, 0.0, 0.0);
+        let mut sounds = SoundPlanner::default().plan(
+            &[wreck.clone(), promotion.clone(), pickup],
+            ORIGIN,
+            RIGHT,
+        );
+        assert_eq!(sounds.len(), 3);
+        assert_eq!(sounds[0].sound, Sound::Hit);
+        assert_eq!(sounds[1], normal);
+        assert_eq!(sounds[2].sound, Sound::Pickup);
+        assert!(sounds[2].playback_rate > normal.playback_rate);
+        promotion.own = true;
+        sounds.clear();
+        let mut planner = SoundPlanner::default();
+        planner.plan_into(
+            &[wreck.clone(), promotion.clone()],
+            ORIGIN,
+            RIGHT,
+            &mut sounds,
+        );
+        assert_eq!(sounds.len(), 2);
+        assert_eq!(sounds[1], only(&promotion).unwrap());
+        planner.plan_into(&[wreck], ORIGIN, RIGHT, &mut sounds);
+        assert_eq!(sounds.last().unwrap().sound, Sound::Pickup);
     }
 
     #[test]

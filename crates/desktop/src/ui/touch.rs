@@ -14,13 +14,14 @@ use super::icons::Art;
 use super::paint::{self, hex, hexa};
 use super::theme::{GOLD, GOLD_HOT, bold_font};
 use crate::input::{FireStage, TouchInput};
-use crate::touch::{MINE_RADIUS, TouchLayout, ZOOM_RADIUS};
+use crate::touch::{
+    MINE_RADIUS, PHONE_BASE_INSET, TouchLayout, ZOOM_RADIUS, stick_base, stick_tag,
+};
 use sloppy_render::presentation::input::STICK_RADIUS;
 
 /// How far the stick's base ring sits inside its square (a phone's smaller one keeps
 /// more of its ring), and the knob's radius.
 const BASE_INSET: f32 = 18.0;
-const PHONE_BASE_INSET: f32 = 14.0;
 const KNOB_RADIUS: f32 = 27.0;
 /// The knob's light rim, where the light on its domed face sits (a share of the face's
 /// height from its top), and the radius of its grip ring.
@@ -72,7 +73,7 @@ pub fn controls(
     };
     let layout = TouchLayout::of(context);
     if touch.acting {
-        sticks(&painter, &layout, &touch.input);
+        sticks(&painter, &layout, &touch.input, touch.first_person);
     }
     if touch.acting
         && let (Some(hud), Some(mine)) = (&state.hud, layout.mine)
@@ -92,9 +93,9 @@ pub fn controls(
         zoom_key(&painter, layout.zoom_out.center(), "−");
     }
     let shown = state.touch_shown;
-    if touch.acting && !touch.learned && !touch.first_person && shown < HINT_SECONDS + HINT_FADE {
+    if touch.acting && !touch.learned && shown < HINT_SECONDS + HINT_FADE {
         let opacity = (1.0 - (shown - HINT_SECONDS).max(0.0) / HINT_FADE) as f32;
-        fire_hint(context, &painter, opacity);
+        fire_hint(context, &painter, opacity, touch.first_person);
     }
 }
 
@@ -278,7 +279,8 @@ struct StickLook {
 
 /// The two thumb sticks: the drive stick, and the fire stick, which aims only while
 /// dragged out and says so when brought back to cancel its shot.
-fn sticks(painter: &Painter, layout: &TouchLayout, input: &TouchInput) {
+fn sticks(painter: &Painter, layout: &TouchLayout, input: &TouchInput, first_person: bool) {
+    let phone = crate::touch::phone();
     let drive = input.drive.map(|(_, origin)| pos2(origin.0, origin.1));
     stick(
         painter,
@@ -286,14 +288,21 @@ fn sticks(painter: &Painter, layout: &TouchLayout, input: &TouchInput) {
         drive,
         input.knob,
         &DRIVE_LOOK,
-        "DRIVE",
+        (!phone).then(|| (stick_tag(layout.stick, false), "DRIVE")),
     );
-    let fire = input.fire.map(|fire| pos2(fire.origin.0, fire.origin.1));
+    let fire = input
+        .fire
+        .map(|fire| stick_base(layout.fire, pos2(fire.origin.0, fire.origin.1)));
+    // Clear the phone's lower rim for the moving knob. Bring the tag back
+    // when returning to the landing point cancels the shot.
+    let label = (!phone || fire.is_none()).then_some((layout.fire_tag, "FIRE"));
     let (knob, label) = match input.fire {
-        Some(fire) if fire.stage == FireStage::Cancelled => (fire.knob, "CANCEL"),
-        Some(fire) if fire.stage == FireStage::Aiming => (fire.knob, "FIRE"),
-        // A tap or a hold aims at the target: the knob stays put under the thumb.
-        _ => ((0.0, 0.0), "FIRE"),
+        Some(fire) if first_person => ((fire.knob.0, 0.0), label),
+        Some(fire) if fire.stage == FireStage::Cancelled => {
+            (fire.knob, Some((layout.fire_tag, "CANCEL")))
+        }
+        Some(fire) if fire.stage == FireStage::Aiming => (fire.knob, label),
+        _ => ((0.0, 0.0), label),
     };
     stick(painter, layout.fire, fire, knob, &FIRE_LOOK, label);
 }
@@ -307,7 +316,7 @@ fn stick(
     origin: Option<Pos2>,
     knob: (f32, f32),
     look: &StickLook,
-    name: &str,
+    tag: Option<(Rect, &str)>,
 ) {
     let phone = crate::touch::phone();
     let held = origin.is_some();
@@ -433,20 +442,7 @@ fn stick(
         KNOB_RADIUS - KNOB_RIM / 2.0,
         Stroke::new(KNOB_RIM, if held { Color32::WHITE } else { hex(0xe8f4ff) }),
     );
-    // The stick's name on a small dark tag under its rim; a phone's corner has no room.
-    if phone {
-        return;
-    }
-    let label = pos2(center.x, square.bottom() + crate::touch::STICK_TAG_BELOW);
-    let text = paint::galley(
-        painter,
-        name,
-        bold_font(12.0),
-        hex(0xe6f0fa),
-        2.4,
-        f32::INFINITY,
-    );
-    let tag = Align2::CENTER_BOTTOM.anchor_size(label, text.size() + vec2(22.0, 6.0));
+    let Some((tag, name)) = tag else { return };
     painter.rect_filled(tag, 255, hexa(0x06102a, 0.77));
     painter.rect_stroke(
         tag,
@@ -454,7 +450,15 @@ fn stick(
         Stroke::new(1.0, hexa(0x9fd0ff, 0.2)),
         egui::StrokeKind::Inside,
     );
-    painter.galley(tag.min + vec2(12.0, 3.0), text, Color32::WHITE);
+    paint::text(
+        painter,
+        tag.center(),
+        Align2::CENTER_CENTER,
+        name,
+        bold_font(12.0),
+        hex(0xe6f0fa),
+        2.4,
+    );
 }
 
 /// The mine key of `radius` (a tablet's [`MINE_RADIUS`], a phone's smaller): armed, or
@@ -557,7 +561,7 @@ fn zoom_key(painter: &Painter, center: Pos2, label: &str) {
 /// thumb uses, with a target ring that breathes; under the score where a narrow tablet's
 /// score takes that corner. A phone's tighter corner has the tag level with its score;
 /// held upright, where the zoom pair takes that corner, under it.
-fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32) {
+fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32, first_person: bool) {
     let viewport = context.viewport_rect();
     let content = context.content_rect();
     let (left, top) = if super::hud::score_in_corner(context) {
@@ -575,7 +579,11 @@ fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32) {
     );
     let title = paint::galley(
         painter,
-        "FIRE STICK",
+        if first_person {
+            "HOLD FIRE"
+        } else {
+            "FIRE STICK"
+        },
         bold_font(12.0),
         Color32::WHITE,
         1.4,
@@ -583,7 +591,11 @@ fn fire_hint(context: &egui::Context, painter: &Painter, opacity: f32) {
     );
     let note = paint::galley(
         painter,
-        "tap to fire, drag to aim",
+        if first_person {
+            "Slide sideways to turn"
+        } else {
+            "Drag to aim, lift to fire"
+        },
         egui::FontId::proportional(12.0),
         hex(0xd9e8f6),
         0.0,

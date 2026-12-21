@@ -86,6 +86,23 @@ try {
     const stick = middle(layout.stick);
     await page.waitForTimeout(500);
 
+    // Touch down and up during frames that run no physics. The next tick
+    // must take the tap's bearing before automatic tracking resumes.
+    const heldAt = (await nextFrame(page)).now;
+    await page.evaluate((ms) => window.sloppyShell.hold(ms), heldAt);
+    await nextFrame(page);
+    const held = await debug(page);
+    await touch.tap(8, 180, 340);
+    assert.equal(shots(await debug(page)), shots(held), "no tick while the finger was down");
+    await page.evaluate((ms) => window.sloppyShell.hold(ms + 34), heldAt);
+    const tap = await untilState(page, (s) => shots(s.extras.debug) > shots(held), {
+      extras: ["debug"],
+      what: "a released arena tap reaches the next tick",
+    });
+    assert.equal(shots(tap.extras.debug), shots(held) + 1);
+    assert.ok(Math.sin(tap.extras.debug.human.aim) < -0.5, "the tap still aims left");
+    await page.evaluate(() => window.sloppyShell.hold(null));
+
     // The stick drives.
     let before = await debug(page);
     await touch.start(1, ...stick);
@@ -159,12 +176,14 @@ try {
     await touch.end(6);
     now = await settled(page, 400);
     assert.equal(shots(now) - shots(before), 1, "the drag fires as it lets go");
-    // Dragged back to the middle, it fires nothing.
+    // A thumb landing off centre can still cancel by returning to where
+    // it touched. The ring cannot follow the full 50-point offset.
     await page.waitForTimeout(600);
     before = await debug(page);
-    await touch.start(7, ...fire);
-    await touch.move(7, fire[0] + 60, fire[1]);
-    await touch.move(7, fire[0] + 3, fire[1]);
+    const leftRim = fire[0] - 50;
+    await touch.start(7, leftRim, fire[1]);
+    await touch.move(7, leftRim + 60, fire[1]);
+    await touch.move(7, leftRim + 3, fire[1]);
     await touch.end(7);
     now = await settled(page, 400);
     assert.equal(shots(now), shots(before), "a cancelled drag fires nothing");

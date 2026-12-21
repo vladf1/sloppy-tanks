@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 use sloppy_core::net::client::ClientNotice;
 use sloppy_core::net::protocol::Lobby;
-use sloppy_core::sim::Match;
+use sloppy_core::sim::{Match, Team};
 
 use crate::Shell;
 use crate::hud::PageMatch;
@@ -33,7 +33,7 @@ pub enum RoomNotice {
         arrivals: Vec<Arrival>,
     },
     /// The finished round as the viewer's tank played it; precedes its results lobby.
-    Result(Match),
+    Result { outcome: Match, team: Team },
     /// A new room instance or round: clear the kill feed and damage indicators.
     ResetFeedback,
     /// Drop held keys, clicks and pending ammo choices.
@@ -77,7 +77,7 @@ impl RoomNotice {
             }
             ClientNotice::Result { outcome, team } => {
                 room_text.result(&outcome, team);
-                RoomNotice::Result(outcome)
+                RoomNotice::Result { outcome, team }
             }
             ClientNotice::ResetFeedback => RoomNotice::ResetFeedback,
             ClientNotice::ClearInput => RoomNotice::ClearInput,
@@ -121,7 +121,7 @@ impl RoomNotice {
                     "arrivals": arrivals,
                 })
             }
-            RoomNotice::Result(outcome) => {
+            RoomNotice::Result { outcome, .. } => {
                 json!({ "type": "result", "match": PageMatch::from(outcome) })
             }
             RoomNotice::ResetFeedback => json!({ "type": "resetFeedback" }),

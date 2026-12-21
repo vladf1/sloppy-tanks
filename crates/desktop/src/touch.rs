@@ -233,6 +233,8 @@ const BOTTOM: f32 = 28.0;
 pub const STICK_TAG_BELOW: f32 = 6.0;
 /// A phone's smaller stick, nearer its corner.
 pub const PHONE_STICK_SIZE: f32 = 150.0;
+/// The phone's base ring sits this far inside its square, with FIRE on its lower rim.
+pub const PHONE_BASE_INSET: f32 = 14.0;
 const PHONE_STICK_MARGIN: f32 = 12.0;
 /// The mine button's centre from the fire stick's, up and to the left: clear of the
 /// stick's ring and its thumb, where a thumb rolls to it.
@@ -258,6 +260,7 @@ pub struct TouchLayout {
     pub stick: Rect,
     /// The fire stick's square, in the bottom-right corner.
     pub fire: Rect,
+    pub fire_tag: Rect,
     /// The mine button's centre and radius: a tablet's on the fire stick's shoulder, a
     /// phone's smaller one beside its ammo key.
     pub mine: Option<Pos2>,
@@ -289,6 +292,7 @@ impl TouchLayout {
                     Vec2::splat(PHONE_STICK_SIZE),
                 ),
                 fire,
+                fire_tag: stick_tag(fire, true),
                 mine: Some(phone_thumb_key(fire, PHONE_MINE_REACH, PHONE_MINE_TURN)),
                 mine_radius: PHONE_THUMB_KEY_RADIUS,
                 ammo: Some(phone_thumb_key(
@@ -313,6 +317,7 @@ impl TouchLayout {
         Self {
             stick: Rect::from_min_size(pos2(left, bottom - STICK_SIZE), Vec2::splat(STICK_SIZE)),
             fire,
+            fire_tag: stick_tag(fire, false),
             // The mine rides the fire stick's upper-left shoulder and the zoom pair
             // stands over it, one family of right-thumb buttons.
             mine: Some(fire.center() + MINE_FROM_FIRE),
@@ -337,6 +342,26 @@ impl TouchLayout {
             .min(right);
         (self.stick.right() + PANEL_STICK_GAP, end)
     }
+}
+
+/// The ring follows the thumb only far enough to stay clear of nearby controls.
+/// DRIVE measures its push from here. FIRE measures travel from the thumb itself.
+pub fn stick_base(square: Rect, at: Pos2) -> Pos2 {
+    let center = square.center();
+    let limit = Vec2::splat(STICK_ANCHOR_SHIFT);
+    center + (at - center).clamp(-limit, limit)
+}
+
+/// The tag sits over a phone's lower rim or just under a tablet's. Its corners
+/// outside the FIRE circle take the same taps and drags as the rest of the stick.
+pub fn stick_tag(square: Rect, phone: bool) -> Rect {
+    let size = vec2(80.0, 22.0);
+    let y = if phone {
+        square.bottom() - PHONE_BASE_INSET
+    } else {
+        square.bottom() + STICK_TAG_BELOW - size.y / 2.0
+    };
+    Rect::from_center_size(pos2(square.center().x, y), size)
 }
 
 /// A phone's right-thumb key's centre `reach` from its `fire` stick's, turned `turn`
@@ -509,30 +534,16 @@ impl Fingers {
                         }
                     }
                 } else if layout.stick.contains(point) {
-                    let center = layout.stick.center();
-                    let shift = (point - center).clamp(
-                        Vec2::splat(-STICK_ANCHOR_SHIFT),
-                        Vec2::splat(STICK_ANCHOR_SHIFT),
-                    );
-                    let origin = center + shift;
+                    let origin = stick_base(layout.stick, point);
                     controls.begin_drive(touch.id, (origin.x, origin.y), (point.x, point.y));
                 } else if layout.mine.is_some_and(|mine| on(mine, layout.mine_radius)) {
                     if play.mine_ready {
                         controls.drop_mine();
                     }
-                } else if on(layout.fire.center(), layout.fire.width() / 2.0) {
-                    let center = layout.fire.center();
-                    let shift = (point - center).clamp(
-                        Vec2::splat(-STICK_ANCHOR_SHIFT),
-                        Vec2::splat(STICK_ANCHOR_SHIFT),
-                    );
-                    let origin = center + shift;
-                    controls.begin_fire(
-                        touch.id,
-                        (origin.x, origin.y),
-                        (point.x, point.y),
-                        Instant::now(),
-                    );
+                } else if on(layout.fire.center(), layout.fire.width() / 2.0)
+                    || layout.fire_tag.contains(point)
+                {
+                    controls.begin_fire(touch.id, (point.x, point.y), Instant::now());
                     self.learned = true;
                 } else if let Some(amount) = zoom {
                     controls.zoom_by(amount);
@@ -803,6 +814,53 @@ mod tests {
         assert!(!route(&mut fingers, &mut controls, shot));
         assert!(fingers.learned);
         assert!(controls.take_input().fire);
+    }
+
+    #[test]
+    fn the_fire_rim_and_label_take_taps_holds_and_drags_from_the_landing_point() {
+        for (size, offset) in [
+            (vec2(852.0, 393.0), vec2(50.0, 0.0)),
+            (vec2(393.0, 852.0), vec2(30.0, 69.0)),
+            (SCREEN, vec2(-50.0, 0.0)),
+            (SCREEN, vec2(24.0, 92.0)),
+        ] {
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let play = Play {
+                layout: TouchLayout::new(screen, screen, size != SCREEN),
+                ..play()
+            };
+            let start = play.layout.fire.center() + offset;
+            let mut fingers = Fingers::default();
+            let mut controls = Controls::default();
+            controls.touch_aims = true;
+            let mut route = |controls: &mut Controls, phase, at: Pos2| {
+                let touch = touch(7, phase, f64::from(at.x), f64::from(at.y));
+                assert!(!fingers.route(&touch, 1.0, Some(&play), |_| false, size, controls));
+            };
+
+            route(&mut controls, TouchPhase::Started, start);
+            route(&mut controls, TouchPhase::Ended, start);
+            let tap = controls.take_input();
+            assert!(tap.fire);
+            assert_eq!(tap.aim_mode, AimMode::Track, "{size:?} at {offset:?}");
+            controls.clear();
+
+            route(&mut controls, TouchPhase::Started, start);
+            let since = controls.touch.fire.unwrap().since;
+            let hold = controls.take_input_at(since + std::time::Duration::from_secs(1));
+            assert!(hold.fire && hold.aim_mode == AimMode::Track);
+            route(&mut controls, TouchPhase::Ended, start);
+            assert!(!controls.take_input().fire);
+
+            route(&mut controls, TouchPhase::Started, start);
+            route(&mut controls, TouchPhase::Moved, start - vec2(0.0, 58.0));
+            let drag = controls.take_input();
+            assert!(!drag.fire && drag.aim_mode == AimMode::Manual);
+            assert_eq!(drag.aim_stick, (0.0, -1.0));
+            route(&mut controls, TouchPhase::Moved, start);
+            route(&mut controls, TouchPhase::Ended, start);
+            assert!(!controls.take_input().fire);
+        }
     }
 
     /// The fire stick takes its own finger beside the drive stick's: a drag aims by hand,

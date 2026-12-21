@@ -39,7 +39,7 @@ use super::shot_paths::ShotPathRecorder;
 use crate::sim::bot_personalities::shuffled_bot_names;
 use crate::sim::shooter_rewind::ShooterRewind;
 use crate::sim::simulation::Simulation;
-use crate::sim::types::{MatchPhase, PlayerAssignment, SimEventType, Team, VehicleCommand};
+use crate::sim::types::{Driver, MatchPhase, PlayerAssignment, SimEventType, Team, VehicleCommand};
 
 const MAX_MESSAGES_PER_SECOND: u32 = 60;
 /// A client that sends nothing (not even pings) for this long is dropped.
@@ -1430,9 +1430,12 @@ impl MatchHost {
             };
             let controls = self.seats[seat].controls.as_ref();
             let ack = controls.map(|controls| controls.ack).unwrap_or_default();
-            // The viewer's own hull, for its client to predict from.
+            // A watching client still needs the acknowledgement but draws
+            // its stand-in from the shared scene. Pilots drive their own hull.
             let simulation = self.simulation.as_ref().expect("checked above");
-            let index = controls.and_then(|controls| simulation.tank_index(controls.tank_id));
+            let index = controls
+                .and_then(|controls| simulation.tank_index(controls.tank_id))
+                .filter(|&index| simulation.tanks[index].driver == Driver::Human);
             let hull = index.and_then(|index| HullState::capture(simulation, index, tick));
             // And what moves near it, which prediction carries on.
             moving.clear();

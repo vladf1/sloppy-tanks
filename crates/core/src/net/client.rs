@@ -58,7 +58,9 @@ use super::input_cadence::InputCadence;
 use super::json;
 use super::network_timeline::{Dodger, NetworkTimeline, TRAIL_TICKS};
 use super::own_shots::{Firing, OwnShots};
-use super::player_controls::{Ack, Action, Aim, ControlInput, MAX_QUEUED_ACTIONS, encode_input};
+use super::player_controls::{
+    Ack, Action, Aim, ControlInput, INPUT_LEASE_MS, MAX_QUEUED_ACTIONS, encode_input,
+};
 use super::prediction::Moved;
 use super::protocol::{
     CONTENT_VERSION, Control, JoinChoice, Lobby, MAX_BATCH_FRAMES, MAX_ROOM_MS,
@@ -398,6 +400,8 @@ pub struct NetworkClient {
     active: bool,
     seq: i64,
     pending: Vec<Action>,
+    /// The bearing and time of a trigger press waiting for a send slot.
+    pending_fire: Option<(Aim, f64)>,
     pending_weapon: Option<Weapon>,
     requested_ammo: Option<Weapon>,
     last_frame_ms: Option<f64>,
@@ -488,6 +492,7 @@ impl NetworkClient {
             active: false,
             seq: 0,
             pending: Vec::new(),
+            pending_fire: None,
             pending_weapon: None,
             requested_ammo: None,
             last_frame_ms: None,
@@ -1041,9 +1046,23 @@ impl NetworkClient {
                 self.own_shots.reset();
                 self.feel.restart();
                 self.reset_display(now_ms)?;
-                if self.ready_round != self.round_id {
+                if self.ready_round != self.round_id && !self.preparing {
                     self.prepare(now_ms);
+                } else if self.hidden || self.preparing {
+                    // A reconnect gives the seat back even if the window is still
+                    // hidden or the first baseline's arena is still compiling.
+                    self.send("suspend", now_ms, |_| {});
                 } else if self.has_arena && self.display.is_some() {
+                    // Reconnecting gives the player control even behind an open
+                    // menu. Keep the stream live but let the stand-in drive.
+                    if self.menu
+                        && self
+                            .control
+                            .as_ref()
+                            .is_some_and(|control| control.driver == Driver::Human)
+                    {
+                        self.watch(now_ms);
+                    }
                     self.show_baseline();
                 }
             }
@@ -1277,9 +1296,11 @@ impl NetworkClient {
         host.hull = host
             .hull
             .filter(|hull| control.driver == Driver::Human && hull.life == control.life);
-        let viewer = control.tank_id;
-        self.mirror
-            .fill_render_state(&mut self.prediction_scene, viewer)?;
+        // Without a hull, receive clears prediction without reading the scene.
+        if host.hull.is_some() {
+            self.mirror
+                .fill_render_state(&mut self.prediction_scene, control.tank_id)?;
+        }
         self.prediction
             .receive(&host, &self.prediction_scene, now_ms, self.rtt_ms);
         Ok(())
@@ -1355,6 +1376,7 @@ impl NetworkClient {
 
     fn clear_input(&mut self) {
         self.pending.clear();
+        self.pending_fire = None;
         self.pending_weapon = None;
         self.requested_ammo = None;
         if self.notices.last() != Some(&ClientNotice::ClearInput) {
@@ -1418,13 +1440,17 @@ impl NetworkClient {
                 self.receive_failure();
                 return;
             }
+            // A hidden window takes the seat back when shown. A disconnected
+            // one gets its fresh baseline when it rejoins.
+            if self.hidden || !self.connected {
+                return;
+            }
             self.status("Connected", true);
-            self.last_resume_ms = now_ms;
-            // Resuming sends a fresh full state; its baseline starts the arena.
-            self.send("resume", now_ms, |_| {});
+            self.restart_stream(now_ms);
         }
-        // The host may start a new round while GPU compilation for the old one is pending.
-        if !current && self.connected {
+        // A new round's control may arrive while the old arena is compiling.
+        // Until the new baseline replaces the old map, let Full start the build.
+        if !current && self.connected && !self.mirror.needs_full {
             self.prepare(now_ms);
         }
     }
@@ -1513,6 +1539,18 @@ impl NetworkClient {
         });
     }
 
+    /// The arena is visible again. Both modes need a fresh baseline, but
+    /// taking control behind the menu would interrupt the stand-in's life.
+    fn restart_stream(&mut self, now_ms: f64) {
+        if self.menu {
+            self.watch(now_ms);
+            self.request_full(now_ms);
+        } else {
+            self.last_resume_ms = now_ms;
+            self.send("resume", now_ms, |_| {});
+        }
+    }
+
     /// Closes the menu and asks for the tank back with a fresh baseline.
     pub fn resume(&mut self, now_ms: f64) {
         if !self.connected {
@@ -1521,8 +1559,7 @@ impl NetworkClient {
         self.clear_input();
         self.menu = false;
         self.active = false;
-        self.last_resume_ms = now_ms;
-        self.send("resume", now_ms, |_| {});
+        self.restart_stream(now_ms);
     }
 
     pub fn end(&mut self, now_ms: f64) {
@@ -1568,13 +1605,12 @@ impl NetworkClient {
             self.send("suspend", now_ms, |_| {});
             self.active = false;
             self.last_batch_ms = None;
-        } else if self.phase == RoomPhase::Playing && !self.menu {
-            self.resume(now_ms);
-        } else if self.phase == RoomPhase::Playing {
-            // Back behind an open menu: watch again from a fresh baseline, which also
-            // reactivates the display when no snapshot went missing meanwhile.
-            self.watch(now_ms);
-            self.request_full(now_ms);
+        } else if self.connected
+            && self.phase == RoomPhase::Playing
+            && self.ready_round == self.round_id
+        {
+            self.active = false;
+            self.restart_stream(now_ms);
         }
     }
 
@@ -1745,9 +1781,7 @@ impl NetworkClient {
         self.frame_events.clear();
         self.frame_events
             .extend(displayed.drain(..).map(|event| FrameEvent {
-                player_hit: matches!(event.kind, SimEventType::Hurt | SimEventType::Death)
-                    && event.owner == Some(viewer_id)
-                    && event.team != viewer_team,
+                player_hit: event.is_enemy_hit_by(viewer_id, viewer_team),
                 own: event.id == Some(viewer_id),
                 event,
             }));
@@ -1791,6 +1825,7 @@ impl NetworkClient {
     /// was predicted.
     fn collect(&mut self, now_ms: f64, input: &LocalInput, queued: bool) {
         if !self.active_input() {
+            self.pending_fire = None;
             return;
         }
         let (Some(display), Some(control)) = (self.display.as_mut(), self.control.as_ref()) else {
@@ -1809,6 +1844,18 @@ impl NetworkClient {
         }
         self.pending
             .drain(..self.pending.len().saturating_sub(MAX_QUEUED_ACTIONS));
+        // A one-frame tap can fall between two allowed sends. Keep its aim
+        // for the wire only: prediction already saw it on the frame it landed.
+        let aim = match input.aim_point {
+            Some((x, z)) => Aim::Point { x, z },
+            None => Aim::Angle(input.aim_angle),
+        };
+        if input.fire && !self.cadence.firing(control_epoch) {
+            self.pending_fire = Some((aim, now_ms));
+        }
+        self.pending_fire = self
+            .pending_fire
+            .filter(|(_, at)| now_ms - at < INPUT_LEASE_MS);
         let message = ControlInput {
             control_epoch,
             seq: self.seq + 1,
@@ -1816,11 +1863,8 @@ impl NetworkClient {
             tick: self.prediction.requested_tick(),
             move_x: input.move_x,
             move_z: input.move_z,
-            aim: match input.aim_point {
-                Some((x, z)) => Aim::Point { x, z },
-                None => Aim::Angle(input.aim_angle),
-            },
-            fire: input.fire,
+            aim: self.pending_fire.map_or(aim, |(pressed, _)| pressed),
+            fire: input.fire || self.pending_fire.is_some(),
             actions: self.pending.clone(),
             view: self.view_ticks(now_ms),
         };
@@ -1832,6 +1876,7 @@ impl NetworkClient {
             self.prediction.sent(self.seq, now_ms);
             self.cadence.sent(&message, now_ms);
             self.pending.clear();
+            self.pending_fire = None;
             self.pending_weapon = None;
         }
     }

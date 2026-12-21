@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, rc::Rc};
 
+use sloppy_core::models::effects_scenery::QUARRY_SOIL_TEXTURE;
 use sloppy_core::scene::{TextureRef, TextureSource, Wrap};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -53,6 +54,7 @@ pub struct SamplerKey {
     pub mipmaps: bool,
 }
 
+#[derive(Default)]
 struct TextureEntry {
     texture: Option<Texture>,
     bytes: u64,
@@ -188,6 +190,17 @@ struct LoadedQueue(
 );
 
 impl LoadedQueue {
+    /// A bake used by exactly one texture key. Its GPU entry survives round
+    /// resets, so only the queued upload needs to own the source pixels.
+    fn queue_soil(&self, entries: &mut HashMap<TextureKey, TextureEntry>, image: ImageData) {
+        let key = TextureKey::of(&TextureRef::generated(QUARRY_SOIL_TEXTURE));
+        entries.entry(key.clone()).or_default().loading = true;
+        self.push(Loaded {
+            key,
+            result: Ok(Pixels::Image(image)),
+        });
+    }
+
     fn push(&self, loaded: Loaded) {
         #[cfg(target_arch = "wasm32")]
         self.0.borrow_mut().push(loaded);
@@ -261,18 +274,25 @@ export function assetUrl(base, path) {
   return globalThis.sloppyAssets?.[path] ?? base + path;
 }
 
-const DECODER = `const download = async (url) => {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(response.status + " " + response.statusText);
-  return response.blob();
-};
-onmessage = async ({ data: { id, url, file, flip, crop } }) => {
+// Self-contained: the worker and the page's fallback decode the same texels.
+async function decodeBitmap({ url, file, flip, crop }) {
+  if (!file) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(response.status + " " + response.statusText);
+    file = await response.blob();
+  }
+  return createImageBitmap(file, ...(crop ?? []), {
+    premultiplyAlpha: "none",
+    colorSpaceConversion: "none",
+    ...(flip ? { imageOrientation: "flipY" } : {}),
+  });
+}
+
+const DECODER = `const decode = ${decodeBitmap};
+onmessage = async ({ data }) => {
+  const { id } = data;
   try {
-    const bitmap = await createImageBitmap(file ?? (await download(url)), ...(crop ?? []), {
-      premultiplyAlpha: "none",
-      colorSpaceConversion: "none",
-      ...(flip ? { imageOrientation: "flipY" } : {}),
-    });
+    const bitmap = await decode(data);
     postMessage({ id, bitmap }, [bitmap]);
   } catch (error) {
     postMessage({ id, error: String(error?.message ?? error) });
@@ -280,23 +300,52 @@ onmessage = async ({ data: { id, url, file, flip, crop } }) => {
 };`;
 // WebKit decodes one file at a time in each worker; four finish the village's files
 // about when an `<img>` for each did, and eight were no faster.
-const DECODERS = 4;
+let decoderLimit = 4;
 const decoders = [];
-const waiting = new Map();
 let nextId = 0;
 let decoderUrl;
 
+// A failed worker cannot send the replies that release arena preparation.
+// Keep the working ones and finish only the lost requests on the page.
+function retire(entry, reason) {
+  const index = decoders.indexOf(entry);
+  if (index < 0) return;
+  console.warn("Texture decoder worker retired:", reason);
+  decoders.splice(index, 1);
+  decoderLimit = decoders.length;
+  entry.worker.terminate();
+  for (const { request, resolve } of entry.waiting.values()) resolve(decodeBitmap(request));
+  entry.waiting.clear();
+}
+
 function decoder() {
-  const idle = decoders.find((entry) => entry.pending === 0);
-  if (idle || decoders.length === DECODERS) {
-    return idle ?? decoders.reduce((a, b) => (b.pending < a.pending ? b : a));
+  if (!decoderLimit) return null;
+  const idle = decoders.find((entry) => entry.waiting.size === 0);
+  if (idle || decoders.length === decoderLimit) {
+    return idle ?? decoders.reduce((a, b) => (b.waiting.size < a.waiting.size ? b : a));
   }
-  decoderUrl ??= URL.createObjectURL(new Blob([DECODER], { type: "text/javascript" }));
-  const entry = { worker: new Worker(decoderUrl), pending: 0 };
-  entry.worker.onmessage = ({ data }) => {
-    entry.pending--;
-    const { resolve, reject } = waiting.get(data.id);
-    waiting.delete(data.id);
+  let worker;
+  try {
+    decoderUrl ??= URL.createObjectURL(new Blob([DECODER], { type: "text/javascript" }));
+    worker = new Worker(decoderUrl);
+  } catch (error) {
+    console.warn("Texture decoder worker could not start:", error);
+    decoderLimit = decoders.length;
+    return null;
+  }
+  const entry = { worker, waiting: new Map() };
+  worker.onerror = worker.onmessageerror = (event) => {
+    event.preventDefault();
+    retire(entry, event.message || event.type);
+  };
+  worker.onmessage = ({ data }) => {
+    const pending = entry.waiting.get(data.id);
+    if (!pending) {
+      data.bitmap?.close();
+      return;
+    }
+    const { resolve, reject } = pending;
+    entry.waiting.delete(data.id);
     if (data.error) reject(new Error(data.error));
     else resolve(data.bitmap);
   };
@@ -321,23 +370,35 @@ export function prefetchTexture(url, uses) {
   fetched.set(href, { file: file.catch(() => null), uses });
 }
 
+function takePrefetch(href) {
+  const early = fetched.get(href);
+  if (early && --early.uses <= 0) fetched.delete(href);
+  return early;
+}
+
+export function discardTexture(url) {
+  takePrefetch(new URL(url, document.baseURI).href);
+}
+
 // The bitmap of the file at `url`, or of the `crop` of it (left, top, width, height).
 export function textureBitmap(url, flip, crop) {
   // The worker's base is its blob URL, so it fetches an absolute one.
   const href = new URL(url, document.baseURI).href;
-  const early = fetched.get(href);
-  if (early && --early.uses <= 0) fetched.delete(href);
-  return new Promise((resolve, reject) => {
-    const decode = (file) => {
-      const id = nextId++;
-      const entry = decoder();
-      entry.pending++;
-      waiting.set(id, { resolve, reject });
-      entry.worker.postMessage({ id, url: href, file, flip, crop });
-    };
-    if (early) early.file.then(decode);
-    else decode(null);
-  });
+  const early = takePrefetch(href);
+  const decode = (file) => {
+    const entry = decoder();
+    const request = { id: nextId++, url: href, file, flip, crop };
+    if (!entry) return decodeBitmap(request);
+    return new Promise((resolve, reject) => {
+      entry.waiting.set(request.id, { request, resolve, reject });
+      try {
+        entry.worker.postMessage(request);
+      } catch (error) {
+        retire(entry, error);
+      }
+    });
+  };
+  return early ? early.file.then(decode) : decode(null);
 }"#)]
 extern "C" {
     #[wasm_bindgen(js_name = assetUrl)]
@@ -346,6 +407,8 @@ extern "C" {
     fn texture_bitmap(url: &str, flip: bool, crop: Option<Vec<u32>>) -> js_sys::Promise;
     #[wasm_bindgen(js_name = prefetchTexture)]
     fn prefetch_texture(url: &str, uses: u32);
+    #[wasm_bindgen(js_name = discardTexture)]
+    fn discard_texture(url: &str);
     #[wasm_bindgen(js_name = uploadsImageData)]
     fn uploads_image_data() -> bool;
     #[wasm_bindgen(js_name = imageDataBitmap)]
@@ -364,6 +427,28 @@ async fn fetch_bitmap(
         .dyn_into()
 }
 
+/// Holds in-flight file reservations while the shell changes renderers.
+#[cfg(target_arch = "wasm32")]
+pub struct TexturePrefetch {
+    paths: Vec<&'static str>,
+    asset_base: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TexturePrefetch {
+    fn drop(&mut self) {
+        for &path in &self.paths {
+            discard_prefetch(&self.asset_base, path);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn discard_prefetch(asset_base: &str, path: &str) {
+    let file = file_crop(path).map_or(path, |crop| crop.of);
+    discard_texture(&asset_url(asset_base, file));
+}
+
 pub struct TextureStore {
     entries: HashMap<TextureKey, TextureEntry>,
     loaded: LoadedQueue,
@@ -374,13 +459,21 @@ pub struct TextureStore {
     /// Files [`Self::prefetch`] fetched that no request has taken yet.
     prefetched: Vec<&'static str>,
     /// Files first requested since the last prefetch that it did not fetch, while
-    /// counting ([`Self::take_prefetch_misses`] stops).
+    /// counting ([`Self::end_prefetch`] stops).
     unlisted: Option<Vec<&'static str>>,
     uploader: Uploader,
     asset_base: String,
     /// Bumped whenever a texture becomes ready, so materials rebuild bind groups.
     pub generation: u64,
     pub failures: Vec<String>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TextureStore {
+    fn drop(&mut self) {
+        // Joining a room drops the old renderer even partway through a build.
+        self.keep_prefetched(&[]);
+    }
 }
 
 impl TextureStore {
@@ -403,6 +496,7 @@ impl TextureStore {
     /// Fetch the files of `paths` this store has not loaded, ahead of the requests
     /// that decode them, and count the files requested from now on that it did not.
     pub fn prefetch(&mut self, paths: &[&'static str]) {
+        let interrupted = !self.prefetched.is_empty();
         // Each file to download, with how many of the paths decode from it
         // (`FILE_CROPS`).
         #[cfg(target_arch = "wasm32")]
@@ -425,14 +519,40 @@ impl TextureStore {
         for (file, uses) in downloads {
             prefetch_texture(&asset_url(&self.asset_base, file), uses);
         }
-        self.unlisted = Some(Vec::new());
+        // Register new crops before retiring old ones in case they share an atlas.
+        if interrupted {
+            self.keep_prefetched(paths);
+        }
+        self.unlisted = (!paths.is_empty()).then(Vec::new);
+    }
+
+    /// Hold file reservations after this store goes away, so its successor can
+    /// reserve the same downloads before releasing these uses.
+    #[cfg(target_arch = "wasm32")]
+    pub fn hold_prefetch(&mut self) -> Option<TexturePrefetch> {
+        (!self.prefetched.is_empty()).then(|| TexturePrefetch {
+            paths: std::mem::take(&mut self.prefetched),
+            asset_base: self.asset_base.clone(),
+        })
+    }
+
+    /// Release one reserved decode for each path the interrupted build never used.
+    fn keep_prefetched(&mut self, paths: &[&'static str]) {
+        self.prefetched.retain(|&path| {
+            let keep = paths.contains(&path);
+            #[cfg(target_arch = "wasm32")]
+            if !keep {
+                discard_prefetch(&self.asset_base, path);
+            }
+            keep
+        });
     }
 
     /// Stop counting, and report the files the last [`Self::prefetch`] fetched that
     /// nothing requested (downloaded for nothing) and those requested since that it
     /// left out (fetched late): its list has gone stale.
     pub fn end_prefetch(&mut self) {
-        let unused = std::mem::take(&mut self.prefetched);
+        let unused = &self.prefetched;
         let unlisted = self.unlisted.take().unwrap_or_default();
         if unused.is_empty() && unlisted.is_empty() {
             return;
@@ -441,6 +561,7 @@ impl TextureStore {
             "The arena's texture prefetch is stale: fetched but unused {unused:?}, used but not \
              fetched {unlisted:?} (round_texture_files)"
         );
+        self.keep_prefetched(&[]);
         #[cfg(target_arch = "wasm32")]
         web_sys::console::error_1(&message.into());
         #[cfg(not(target_arch = "wasm32"))]
@@ -522,6 +643,11 @@ impl TextureStore {
                 }
             }
         }
+    }
+
+    /// Gameplay's 16 MiB soil bake needs no CPU cache for later variants.
+    pub fn set_quarry_soil(&mut self, image: ImageData) {
+        self.loaded.queue_soil(&mut self.entries, image);
     }
 
     /// Provide (or replace) runtime-generated pixels, rows top to bottom like a
@@ -721,6 +847,57 @@ fn js_message(message: &str) -> String {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_pending_upload_owns_the_soil_pixels() {
+        let key = TextureKey::of(&TextureRef::generated(QUARRY_SOIL_TEXTURE));
+        let mut entries = HashMap::new();
+        let loaded = LoadedQueue::default();
+        // First supply before a material request, then replace an existing entry.
+        for _ in 0..2 {
+            let image = image_data(1, 1, vec![10, 20, 30, 255]).unwrap();
+            let pixels = Arc::downgrade(&image.pixels);
+            loaded.queue_soil(&mut entries, image);
+            let batch = loaded.take();
+            assert_eq!(batch.len(), 1);
+            assert_eq!(batch[0].key, key);
+            assert_eq!(pixels.strong_count(), 1);
+            assert!(entries[&key].loading);
+            drop(batch);
+            assert_eq!(pixels.strong_count(), 0);
+            // Taking the queue does not signal readiness. A deferred bitmap
+            // conversion can still be waiting to return the same key.
+            assert!(entries[&key].loading);
+            entries.get_mut(&key).unwrap().loading = false;
+        }
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn all_quarry_soil_uses_share_one_gpu_texture() {
+        use sloppy_core::models::{MapTheme, build_scenery};
+
+        let scenery = build_scenery(MapTheme::Quarry);
+        let expected = TextureKey::of(&TextureRef::generated(QUARRY_SOIL_TEXTURE));
+        let mut uses = 0;
+        scenery
+            .root()
+            .traverse(glam::DMat4::IDENTITY, &mut |node, _| {
+                let Some(drawable) = &node.drawable else {
+                    return;
+                };
+                for texture in super::super::resources::texture_slots(&drawable.material)
+                    .into_iter()
+                    .flatten()
+                {
+                    if texture.source == expected.source {
+                        assert_eq!(TextureKey::of(texture), expected);
+                        uses += 1;
+                    }
+                }
+            });
+        assert!(uses > 0);
+    }
 
     #[test]
     fn a_native_image_shares_the_supplied_pixel_buffer() {

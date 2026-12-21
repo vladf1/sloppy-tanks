@@ -119,6 +119,23 @@ pub struct BattleReport {
     pub board: ReportBoard,
 }
 
+impl BattleReport {
+    /// The two numbers that fit above a phone's replay buttons. Solo has one
+    /// life, so its longest life is exactly the survival time.
+    pub fn phone_tiles(&self, mode: GameMode) -> Option<[&ReportTile; 2]> {
+        let tile = |metric| {
+            self.tiles
+                .get(FEATURED.iter().position(|&key| key == metric)?)
+        };
+        let kills = tile(Metric::Kills)?;
+        Some(if mode == GameMode::Solo {
+            [tile(Metric::LongestLife)?, kills]
+        } else {
+            [kills, tile(Metric::Damage)?]
+        })
+    }
+}
+
 /// A stat tile.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ReportTile {
@@ -126,8 +143,8 @@ pub struct ReportTile {
     /// The explanation on hover.
     pub hint: &'static str,
     pub value: String,
-    /// "NEW BEST" on a record, the best while it is out of reach ("BEST 900"), the hits
-    /// behind the hit rate, or empty. Kills says it in `progress` instead.
+    /// A record comparison, the hits behind the hit rate, or empty. Phones use the
+    /// kills footer where the full report has room for `progress`.
     pub footer: String,
     /// The round set a new personal best here, starred with the footer.
     pub record: bool,
@@ -232,11 +249,7 @@ pub fn battle_report(hud: &Hud, recap: &RoundRecap, shell: Shell) -> BattleRepor
         title,
         lede,
         tiles: tiles(recap),
-        progress: best_progress(
-            recap.stats.get(Metric::Kills),
-            recap.best.get(Metric::Kills),
-            recap.improved.contains(&Metric::Kills),
-        ),
+        progress: best_progress(hud, recap),
         details: details(recap),
         note: note(hud, recap, shell),
         board: ReportBoard {
@@ -330,13 +343,13 @@ fn tiles(recap: &RoundRecap) -> Vec<ReportTile> {
             let (label, hint) = label(metric);
             let (stat, best) = (recap.stats.get(metric), recap.best.get(metric));
             let record = recap.improved.contains(&metric);
-            // A tile only mentions its record when it was beaten or is still out of reach.
-            let footer = if metric == Metric::Kills {
-                String::new()
-            } else if record {
+            let footer = if record {
                 "NEW BEST".into()
             } else if best > stat {
                 format!("BEST {}", metric_value(recap, metric, best))
+            } else if metric == Metric::Kills && recap.had_kill_record && stat > 0.0 && stat == best
+            {
+                "TIED BEST".into()
             } else {
                 String::new()
             };
@@ -390,20 +403,32 @@ fn standout(recap: &RoundRecap) -> Option<Lit> {
 }
 
 /// The hero tile's measure of the round's kills against the personal best.
-fn best_progress(kills: f64, best: f64, improved: bool) -> BestProgress {
+fn best_progress(hud: &Hud, recap: &RoundRecap) -> BestProgress {
+    let kills = recap.stats.get(Metric::Kills);
+    let best = recap.best.get(Metric::Kills);
     // A meter only measures a gap: a record or a tie is named in gold, with no bar that
     // fills toward nothing.
-    let (text, record, meter) = if improved {
+    let (text, record, meter) = if recap.improved.contains(&Metric::Kills) {
         ("NEW PERSONAL BEST".to_owned(), true, None)
     } else if best > kills {
         let short = thousands(best - kills);
         let text = format!("{short} short of your best · {}", thousands(best));
         (text, false, Some((kills / best).clamp(0.0, 1.0)))
-    } else if kills > 0.0 {
+    } else if kills == 0.0 {
+        ("No kills this round".to_owned(), false, Some(0.0))
+    } else if recap.had_kill_record {
         // The kills beside it already say the number: the line only names the record.
         ("Ties your personal best".to_owned(), true, None)
+    } else if recap.persisted
+        && (hud.game_mode == GameMode::Solo || kills < f64::from(hud.score_limit))
+    {
+        (
+            format!("Next goal · {} kills", thousands(kills + 1.0)),
+            false,
+            None,
+        )
     } else {
-        ("No kills this round".to_owned(), false, Some(0.0))
+        ("Round total".to_owned(), false, None)
     };
     BestProgress {
         text,
@@ -493,9 +518,10 @@ pub fn pause_report(hud: &Hud) -> PauseReport {
     let rows: Vec<HudScore> = hud.scoreboard.rows().collect();
     let place = (!solo).then(|| team_place(&rows, human.id)).flatten();
     let last = match place {
-        Some((place, of)) => {
+        Some((place, of, tied)) => {
             let place = ordinal(place as u64).to_ascii_lowercase();
-            ("Team rank", format!("{place} of {of}"), "by kills")
+            let note = if tied { "tied" } else { "by kills" };
+            ("Team rank", format!("{place} of {of}"), note)
         }
         None => ("Bots", hud.active_enemies.to_string(), "active"),
     };
@@ -626,6 +652,11 @@ fn standing_line(scores: [u32; 2], team: Team, names: &[&str; 2]) -> String {
     }
 }
 
+/// Names order tied rows on the board but don't change the players' places.
+fn by_standing(a: &HudScore, b: &HudScore) -> Ordering {
+    b.kills.cmp(&a.kills).then(a.deaths.cmp(&b.deaths))
+}
+
 /// The scoreboard's order: most kills first, then fewest wrecks, then by name. Names
 /// compare as the page's `localeCompare` ordered ASCII names: letters alike whatever
 /// their case, then lower case first. Other letters follow by code point, which keeps
@@ -634,9 +665,7 @@ fn by_score(a: &HudScore, b: &HudScore) -> Ordering {
     fn folded(name: &str) -> impl Iterator<Item = u8> + '_ {
         name.bytes().map(|byte| byte.to_ascii_lowercase())
     }
-    b.kills
-        .cmp(&a.kills)
-        .then(a.deaths.cmp(&b.deaths))
+    by_standing(a, b)
         .then_with(|| folded(&a.name).cmp(folded(&b.name)))
         .then_with(|| b.name.cmp(&a.name))
 }
@@ -648,13 +677,21 @@ fn ranked<'a>(rows: &'a [HudScore<'a>], team: Team) -> Vec<&'a HudScore<'a>> {
     members
 }
 
-/// Where the viewer stands on their own team's board, by kills then fewest wrecks:
-/// 1-based place and the team's size, or none when the viewer is not listed.
-fn team_place(rows: &[HudScore], viewer: u32) -> Option<(usize, usize)> {
+/// The viewer's 1-based place, team size and whether they share that place.
+fn team_place(rows: &[HudScore], viewer: u32) -> Option<(usize, usize, bool)> {
     let row = rows.iter().find(|row| row.id == viewer)?;
-    let team = ranked(rows, row.team);
-    let place = team.iter().position(|other| other.id == viewer)? + 1;
-    Some((place, team.len()))
+    let mut place = 1;
+    let mut size = 0;
+    let mut tied = false;
+    for other in rows.iter().filter(|other| other.team == row.team) {
+        size += 1;
+        match by_standing(other, row) {
+            Ordering::Less => place += 1,
+            Ordering::Equal if other.id != viewer => tied = true,
+            _ => {}
+        }
+    }
+    Some((place, size, tied))
 }
 
 /// The round's most valuable tank: the most kills, fewest wrecks breaking a tie; none
@@ -774,8 +811,8 @@ mod tests {
         assert_eq!(
             report.progress,
             BestProgress {
-                text: "Ties your personal best".into(),
-                record: true,
+                text: "Next goal · 4 kills".into(),
+                record: false,
                 meter: None,
             }
         );
@@ -787,6 +824,19 @@ mod tests {
         assert!(report.tiles.iter().all(|tile| !tile.record));
         assert!(report.tiles[1..4].iter().all(|tile| tile.footer.is_empty()));
         assert_eq!(report.note, None);
+    }
+
+    #[test]
+    fn the_next_kill_goal_respects_the_team_score_limit() {
+        let mut hud = team_battle(MatchPhase::Results);
+        let stats = [(Metric::Kills, f64::from(hud.score_limit))];
+        let round = recap(&stats, &stats);
+        assert_eq!(best_progress(&hud, &round).text, "Round total");
+        hud.game_mode = GameMode::Solo;
+        assert_eq!(
+            best_progress(&hud, &round).text,
+            format!("Next goal · {} kills", hud.score_limit + 1)
+        );
     }
 
     #[test]
@@ -854,8 +904,13 @@ mod tests {
 
     #[test]
     fn the_kills_meter_measures_the_gap_to_the_best() {
+        let hud = team_battle(MatchPhase::Results);
+        let progress = |kills, best| {
+            let round = recap(&[(Metric::Kills, kills)], &[(Metric::Kills, best)]);
+            best_progress(&hud, &round)
+        };
         assert_eq!(
-            best_progress(7.0, 11.0, false),
+            progress(7.0, 11.0),
             BestProgress {
                 text: "4 short of your best · 11".into(),
                 record: false,
@@ -863,7 +918,7 @@ mod tests {
             }
         );
         assert_eq!(
-            best_progress(0.0, 0.0, false),
+            progress(0.0, 0.0),
             BestProgress {
                 text: "No kills this round".into(),
                 record: false,
@@ -871,7 +926,7 @@ mod tests {
             }
         );
         assert_eq!(
-            best_progress(1234.0, 2000.0, false).text,
+            progress(1234.0, 2000.0).text,
             "766 short of your best · 2,000"
         );
     }
@@ -1010,6 +1065,61 @@ mod tests {
     }
 
     #[test]
+    fn phone_kills_compare_only_with_an_existing_record() {
+        let mut hud = team_battle(MatchPhase::Results);
+        for mode in GameMode::ALL {
+            hud.game_mode = mode;
+            for (kills, best, had_record, improved, footer) in [
+                (0.0, 8.0, true, false, "BEST 8"),
+                (7.0, 8.0, true, false, "BEST 8"),
+                (8.0, 8.0, true, false, "TIED BEST"),
+                (0.0, 0.0, true, false, ""),
+                (8.0, 8.0, false, false, ""),
+                (8.0, 8.0, true, true, "NEW BEST"),
+            ] {
+                let mut round = recap(&[(Metric::Kills, kills)], &[(Metric::Kills, best)]);
+                round.had_kill_record = had_record;
+                if improved {
+                    round.improved.push(Metric::Kills);
+                }
+                let result = report(&hud, &round);
+                let tiles = result.phone_tiles(mode).unwrap();
+                let score = tiles[usize::from(mode == GameMode::Solo)];
+                assert_eq!(score.footer, footer);
+                assert_eq!(score.record, improved);
+            }
+        }
+    }
+
+    #[test]
+    fn the_phone_shows_survival_or_damage_with_kills_and_personal_bests() {
+        let hud = team_battle(MatchPhase::Results);
+        let mut round = recap(
+            &[
+                (Metric::Kills, 7.0),
+                (Metric::Damage, 420.0),
+                (Metric::LongestLife, 94.0),
+            ],
+            &[(Metric::Kills, 7.0), (Metric::LongestLife, 120.0)],
+        );
+        round.improved.push(Metric::Kills);
+        let report = report(&hud, &round);
+        let [survival, kills] = report.phone_tiles(GameMode::Solo).unwrap();
+        assert_eq!(survival.value, "1:34");
+        assert_eq!(survival.footer, "BEST 2:00");
+        assert!(kills.record);
+        assert_eq!(kills.value, "7");
+        let [score, damage] = report.phone_tiles(hud.game_mode).unwrap();
+        assert_eq!(score, kills);
+        assert_eq!(damage.value, "420");
+        assert!(
+            BattleReport::default()
+                .phone_tiles(GameMode::Solo)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_decided_battle_names_the_winning_side_plainly() {
         let mut hud = team_battle(MatchPhase::Results);
         let called = |hud: &Hud| {
@@ -1119,8 +1229,35 @@ mod tests {
             row(3, "T3", Team::Red, 0, 0),
             row(4, "T4", Team::Blue, 9, 0),
         ];
-        assert_eq!(team_place(&rows, 1), Some((2, 3)));
+        assert_eq!(team_place(&rows, 1), Some((2, 3, false)));
+        assert_eq!(team_place(&rows, 2), Some((1, 3, false)));
         assert_eq!(team_place(&rows, 99), None);
+    }
+
+    #[test]
+    fn pause_shares_rank_only_with_equal_scoring_teammates() {
+        let mut hud = team_battle(MatchPhase::Paused);
+        hud.scoreboard = Scoreboard::Kept(vec![
+            row(1, "YOU", Team::Red, 0, 0),
+            row(2, "Ace", Team::Red, 0, 0),
+            row(3, "Foe", Team::Blue, 0, 0),
+        ]);
+        let rank = &pause_report(&hud).facts[5];
+        assert_eq!((rank.value.as_str(), rank.note), ("1st of 2", "tied"));
+
+        hud.scoreboard = Scoreboard::Kept(vec![
+            row(1, "YOU", Team::Red, 2, 1),
+            row(2, "Ace", Team::Red, 2, 1),
+            row(3, "Foe", Team::Blue, 9, 0),
+            row(4, "Delta", Team::Red, 3, 8),
+            row(5, "Echo", Team::Red, 2, 0),
+            row(6, "Fox", Team::Red, 2, 2),
+        ]);
+        let rank = &pause_report(&hud).facts[5];
+        assert_eq!((rank.value.as_str(), rank.note), ("3rd of 5", "tied"));
+        hud.human.id = 6;
+        let rank = &pause_report(&hud).facts[5];
+        assert_eq!((rank.value.as_str(), rank.note), ("5th of 5", "by kills"));
     }
 
     #[test]

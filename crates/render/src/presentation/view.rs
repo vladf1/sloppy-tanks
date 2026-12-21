@@ -43,8 +43,8 @@ use super::generated::{GeneratedTextures, SOIL_ROWS_PER_STEP};
 use super::geometry_cache;
 use super::house_rest::HousePiles;
 use super::hud::{
-    BAR_FADE_RATE, BarTrail, TagPoint, approach, bar_scale, health_bar_state, name_tag_lift,
-    protection_meters, spawn_pulse,
+    BAR_FADE_RATE, BarSight, BarTrail, TagPoint, approach, bar_scale, health_bar_state,
+    name_tag_lift, protection_meters, spawn_pulse,
 };
 use super::model_catalog::{
     self, CoverModel, MoverPlacement, SceneryModel, SceneryMover, SceneryWater, TreeParts,
@@ -77,6 +77,28 @@ use crate::gpu::{
 
 mod build;
 mod inspect;
+
+/// On touch, the player ring carries the sight's brief hit cue. Only its radius
+/// changes, keeping the rim and paint just above the spawn pads.
+const RING_HIT_SCALE: f32 = 1.12;
+
+fn player_ring_scale(kind: VehicleKind, confirmed: bool, touch_overhead: bool) -> Vec3 {
+    let mut radius = vehicle(kind).scale as f32;
+    if confirmed && touch_overhead {
+        radius *= RING_HIT_SCALE;
+    }
+    Vec3::new(radius, 1.0, radius)
+}
+
+/// The hit belongs to the viewer who received it. Events arrive before this
+/// frame's camera update, so bind the cue to that tank's life at the first draw.
+fn same_hit_viewer(bound: &mut Option<(u32, u32)>, viewer: Option<&RenderTank>) -> bool {
+    let Some(tank) = viewer.filter(|tank| tank.alive && tank.human && !tank.bot) else {
+        return false;
+    };
+    let current = (tank.id, tank.life);
+    *bound.get_or_insert(current) == current
+}
 
 /// A dead tank's model hides; the live model rides this far below the body.
 const TANK_MODEL_DROP: f64 = 0.4;
@@ -307,7 +329,8 @@ struct ReticleModel {
 #[derive(Default)]
 struct Library {
     tanks: HashMap<(VehicleKind, Team), TankModel>,
-    bars: HashMap<Team, BarModel>,
+    bars: HashMap<own::BarStyle, BarModel>,
+    viewer_team: Option<Team>,
     wrecks: HashMap<(VehicleKind, Team, WreckPart), BoundedModel>,
     pickups: HashMap<PickupKind, PickupModel>,
     mines: HashMap<Team, MineModel>,
@@ -317,65 +340,9 @@ struct Library {
     complete: bool,
 }
 
-/// Whether solid cover hides the line from `eye` to `target`: seen from the turret,
-/// a bar behind a rock, container, house or wall would otherwise draw through it.
-/// Footprints are the covers' axis-aligned nav boxes, rising from the ground to
-/// their height; open or small cover (trees, towers on legs, drums) never hides one.
-/// Cover meshes bulge a little past their nav footprints.
-const SIGHT_MARGIN: f64 = 0.3;
-
 /// How far past the screen's edge (NDC) a name tag still counts as shown, so a name
 /// slides off the edge rather than vanishing as its foot crosses it.
 const TAG_SCREEN_MARGIN: f32 = 1.2;
-
-fn sight_blocked(eye: Vec3, target: Vec3, covers: &[RenderCover]) -> bool {
-    let (ex, ey, ez) = (f64::from(eye.x), f64::from(eye.y), f64::from(eye.z));
-    let (dx, dy, dz) = (
-        f64::from(target.x) - ex,
-        f64::from(target.y) - ey,
-        f64::from(target.z) - ez,
-    );
-    covers
-        .iter()
-        .filter(|cover| {
-            cover.alive
-                && matches!(
-                    cover.kind,
-                    CoverKind::Rock
-                        | CoverKind::Container
-                        | CoverKind::Cargo
-                        | CoverKind::House
-                        | CoverKind::Timber
-                        | CoverKind::Concrete
-                )
-        })
-        .any(|cover| {
-            let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
-            for (origin, delta, centre, half) in [
-                (ex, dx, cover.x, cover.w / 2.0 + SIGHT_MARGIN),
-                (ez, dz, cover.z, cover.d / 2.0 + SIGHT_MARGIN),
-            ] {
-                if delta.abs() < 1e-9 {
-                    if (origin - centre).abs() > half {
-                        return false;
-                    }
-                    continue;
-                }
-                let (a, b) = (
-                    (centre - half - origin) / delta,
-                    (centre + half - origin) / delta,
-                );
-                enter = enter.max(a.min(b));
-                leave = leave.min(a.max(b));
-                if enter > leave {
-                    return false;
-                }
-            }
-            // The sight line's lowest point over the footprint.
-            let lowest = ey + dy * if dy < 0.0 { leave } else { enter };
-            lowest < cover.h
-        })
-}
 
 /// A stowed piece `age` seconds after it left `from`: rising first and then over in
 /// its arc onto the stowage spot (`deck`, the hull's turn), tumbling a little as it
@@ -591,8 +558,9 @@ impl Library {
     }
 
     fn bar(&mut self, renderer: &mut Renderer, team: Team) -> &BarModel {
-        self.bars.entry(team).or_insert_with(|| {
-            let source = own::tank_bar(team);
+        let style = own::BarStyle::new(team, self.viewer_team);
+        self.bars.entry(style).or_insert_with(|| {
+            let source = own::tank_bar(style);
             // Bars fade out behind cover.
             let model = renderer.add_fading_model(&source, Lifetime::Shared);
             BarModel {
@@ -606,6 +574,15 @@ impl Library {
                 spawn_fill: basis(renderer, model, &source, joint::BAR_SPAWN_FILL),
             }
         })
+    }
+
+    fn add_bar(&mut self, renderer: &mut Renderer, team: Team) -> InstanceId {
+        let model = self.bar(renderer, team).model;
+        let bar = renderer
+            .add_instance(model, Mat4::IDENTITY, Lifetime::Round)
+            .expect("bar model");
+        renderer.set_reflected(bar, false);
+        bar
     }
 
     fn wreck(
@@ -1242,6 +1219,7 @@ pub struct Presentation {
     /// Bars step aside while the battle waits behind a menu (pause, settings, the
     /// report), so none floats crisp over the dialog's blur.
     bars_hidden: bool,
+    bar_sight: BarSight,
     theme: Option<Theme>,
     library: Library,
     reticle: ReticleModel,
@@ -1291,6 +1269,7 @@ pub struct Presentation {
     /// The followed tank, for events that shake the camera.
     viewer_id: Option<u32>,
     hit_confirm_until: f64,
+    hit_viewer: Option<(u32, u32)>,
     spawn_cue: f64,
     player_was_alive: bool,
     sample_models: Vec<ModelId>,
@@ -1352,6 +1331,7 @@ impl Presentation {
             touch_aim: None,
             css_height: 0.0,
             bars_hidden: false,
+            bar_sight: BarSight::default(),
             theme: None,
             library: Library::default(),
             reticle,
@@ -1383,6 +1363,7 @@ impl Presentation {
             branches: VecDeque::new(),
             viewer_id: None,
             hit_confirm_until: 0.0,
+            hit_viewer: None,
             spawn_cue: 0.0,
             player_was_alive: false,
             sample_models: Vec::new(),
@@ -1420,13 +1401,16 @@ impl Presentation {
         let eye = camera.position;
         let fov_y = f64::from(camera.fov_y_degrees).to_radians();
         let view_projection = camera.view_projection();
+        if !self.bars_hidden {
+            self.bar_sight.update(covers, eye);
+        }
         for view in self.tanks.values_mut() {
             view.tag = None;
             if self.bars_hidden {
                 self.renderer.set_visible(view.bar, false);
                 continue;
             }
-            let shown = view.bar_shown && !sight_blocked(eye, view.bar_anchor, covers);
+            let shown = view.bar_shown && !self.bar_sight.blocked(view.bar_anchor);
             let fade = if view.bar_shown {
                 approach(view.bar_fade, f64::from(u8::from(shown)), BAR_FADE_RATE, dt)
             } else {
@@ -1661,6 +1645,7 @@ impl Presentation {
 
     /// Show the theme's scenery (built by now), water and light.
     fn show_theme(&mut self, state: &RenderState) {
+        self.library.viewer_team = state.viewer().map(|viewer| viewer.team);
         let theme = Theme::from_name(&state.map_theme);
         for (&key, view) in &mut self.scenery {
             let shown = key == theme.name();
@@ -1820,7 +1805,6 @@ impl Presentation {
             let tank_model = self.library.tank(&mut self.renderer, tank.kind, tank.team);
             (tank_model.model, tank_model.joints, tank_model.liveries)
         };
-        let bar_model = self.library.bar(&mut self.renderer, tank.team).model;
         let instance = self
             .renderer
             .add_instance(model, Mat4::IDENTITY, Lifetime::Round)
@@ -1838,11 +1822,7 @@ impl Presentation {
                     .set_node_visible(instance, joint, index == worn);
             }
         }
-        let bar = self
-            .renderer
-            .add_instance(bar_model, Mat4::IDENTITY, Lifetime::Round)
-            .expect("bar model");
-        self.renderer.set_reflected(bar, false);
+        let bar = self.library.add_bar(&mut self.renderer, tank.team);
         if let Some(old) = self.tanks.insert(
             tank.id,
             TankView {
@@ -2351,6 +2331,7 @@ impl Presentation {
         }
         if player_hit {
             self.hit_confirm_until = self.time + FEEDBACK.hit_confirmation_seconds;
+            self.hit_viewer = None;
         }
         self.feel_event(event);
     }
@@ -2464,6 +2445,16 @@ impl Presentation {
 
     // -------------------------------------------------------------- frame
 
+    /// Whether a shell along the touch aim line from the current hull would
+    /// hit or lead an enemy, so the gun can fire as it reloads.
+    pub fn touch_fires(&mut self, state: &RenderState, from: (f64, f64)) -> bool {
+        let (Some(aim), Some(viewer)) = (self.touch_aim, state.viewer()) else {
+            return false;
+        };
+        aim.trace(state, viewer, from, &mut self.aim_line.path)
+            .is_some()
+    }
+
     /// Synchronize entity visuals, then draw. `alpha` blends the previous and
     /// current physics poses; `dt` is the frame time.
     pub fn render(
@@ -2487,7 +2478,17 @@ impl Presentation {
             .update(&mut self.renderer, self.time, &mut self.random);
         self.update_scenery();
         self.update_camera(state, alpha, dt, overview);
-        self.update_player_indicators(state, dt, overview);
+        // A destroyed player keeps the view without aiming, in either camera, and
+        // neither reticle fits the view while the camera flies between them.
+        let rig = &self.rig;
+        let viewer_alive = state.viewer().is_some_and(|viewer| viewer.alive);
+        let aiming = state.match_state.phase == MatchPhase::Playing && viewer_alive;
+        let overhead = !rig.first_person.enabled && rig.seat_blend == 0.0;
+        self.crosshair_visible = aiming
+            && (rig.in_first_person
+                || (!self.hide_reticle && self.touch_aim.is_none() && overhead));
+        let touch_overhead = aiming && overhead && !self.crosshair_visible;
+        self.update_player_indicators(state, dt, overview, touch_overhead);
         self.update_tanks(state, alpha, dt);
         self.place_first_person_eye(state);
         // Bars face and size for the final camera, seated in the turret or overhead.
@@ -2506,15 +2507,6 @@ impl Presentation {
         self.renderer.set_camera(self.rig.camera);
         self.effects
             .update(&mut self.renderer, state, alpha, dt, self.time);
-        // A destroyed player keeps the view without aiming, in either camera, and
-        // neither reticle fits the view while the camera flies between them.
-        let rig = &self.rig;
-        let viewer_alive = state.viewer().is_some_and(|viewer| viewer.alive);
-        let aiming = state.match_state.phase == MatchPhase::Playing && viewer_alive;
-        let overhead = !rig.first_person.enabled && rig.seat_blend == 0.0;
-        self.crosshair_visible = aiming
-            && (rig.in_first_person
-                || (!self.hide_reticle && self.touch_aim.is_none() && overhead));
         self.renderer
             .set_visible(self.reticle.instance, self.crosshair_visible);
         self.renderer
@@ -2567,9 +2559,19 @@ impl Presentation {
             .update(&Self::viewer_pose(state), alpha, dt, overview, has_model);
     }
 
-    fn update_player_indicators(&mut self, state: &RenderState, dt: f64, overview: bool) {
+    fn update_player_indicators(
+        &mut self,
+        state: &RenderState,
+        dt: f64,
+        overview: bool,
+        touch_overhead: bool,
+    ) {
         let viewer = Self::viewer_pose(state);
-        let cooldown = state.viewer().map_or(0.0, |tank| tank.cooldown);
+        let tank = state.viewer();
+        let cooldown = tank.map_or(0.0, |tank| tank.cooldown);
+        if self.hit_confirm_until > self.time && !same_hit_viewer(&mut self.hit_viewer, tank) {
+            self.hit_confirm_until = 0.0;
+        }
         let confirmed = self.hit_confirm_until > self.time;
         let ready = cooldown <= 0.0;
         let instance = self.reticle.instance;
@@ -2609,16 +2611,11 @@ impl Presentation {
         // it follows nothing, hides the ring).
         let follow = self.rig.follow;
         let at = Vec3::new(follow.x as f32, 0.0, follow.z as f32);
-        let vehicle_scale = vehicle(viewer.kind).scale as f32;
+        let ring_scale = player_ring_scale(viewer.kind, confirmed, touch_overhead);
         self.renderer.set_visible(self.player_ring, ring_visible);
-        // The ring grows with the vehicle but keeps its heights above the spawn pads.
         self.renderer.set_transform(
             self.player_ring,
-            Mat4::from_scale_rotation_translation(
-                Vec3::new(vehicle_scale, 1.0, vehicle_scale),
-                Quat::IDENTITY,
-                at,
-            ),
+            Mat4::from_scale_rotation_translation(ring_scale, Quat::IDENTITY, at),
         );
         let pulse_visible = ring_visible && self.spawn_cue > 0.0;
         self.renderer.set_visible(self.pulse, pulse_visible);
@@ -2637,6 +2634,16 @@ impl Presentation {
     }
 
     fn update_tanks(&mut self, state: &RenderState, alpha: f64, dt: f64) {
+        // Following another side mid-round swaps only the bar instances. The
+        // tanks keep their motion and the bars keep their trails and fades.
+        let viewer_team = state.viewer().map(|viewer| viewer.team);
+        if viewer_team != self.library.viewer_team {
+            self.library.viewer_team = viewer_team;
+            for view in self.tanks.values_mut() {
+                self.renderer.remove_instance(view.bar);
+                view.bar = self.library.add_bar(&mut self.renderer, view.team);
+            }
+        }
         let seat_blend = self.rig.seat_blend;
         let seat_wanted = self.rig.seat_wanted;
         let look_yaw = self.rig.first_person.yaw;
@@ -2650,7 +2657,7 @@ impl Presentation {
                 self.add_tank(tank);
             }
             let model = &self.library.tanks[&(tank.kind, tank.team)];
-            let bar = &self.library.bars[&tank.team];
+            let bar = &self.library.bars[&own::BarStyle::new(tank.team, viewer_team)];
             let view = self.tanks.get_mut(&tank.id).expect("tank view");
             let renderer = &mut self.renderer;
             let viewer = tank.id == state.viewer_id;
@@ -4027,4 +4034,45 @@ fn random_wind(random: &mut CosmeticRandom) -> (f64, f64) {
         0.15 + random.next_f64() * 0.85,
         (random.next_f64() - 0.5) * 1.3,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hit_widens_the_ring_only_in_place_of_a_hidden_overhead_sight() {
+        let kind = VehicleKind::Balanced;
+        let normal = player_ring_scale(kind, false, true);
+        let hit = player_ring_scale(kind, true, true);
+        assert!(hit.x > normal.x && hit.z > normal.z);
+        assert_eq!(hit.y, 1.0, "keep both layers just above the spawn pad");
+        assert_eq!(player_ring_scale(kind, true, false), normal);
+    }
+
+    #[test]
+    fn a_hit_cannot_follow_another_viewer_or_life() {
+        let mut viewer = RenderTank {
+            id: 1,
+            life: 7,
+            alive: true,
+            human: true,
+            ..Default::default()
+        };
+        let mut bound = None;
+        assert!(same_hit_viewer(&mut bound, Some(&viewer)));
+        assert!(same_hit_viewer(&mut bound, Some(&viewer)));
+        viewer.id = 2;
+        assert!(!same_hit_viewer(&mut bound, Some(&viewer)));
+        viewer.id = 1;
+        viewer.life += 1;
+        assert!(!same_hit_viewer(&mut bound, Some(&viewer)));
+        assert!(same_hit_viewer(&mut None, Some(&viewer)));
+        viewer.bot = true;
+        assert!(!same_hit_viewer(&mut None, Some(&viewer)));
+        viewer.bot = false;
+        viewer.alive = false;
+        assert!(!same_hit_viewer(&mut None, Some(&viewer)));
+        assert!(!same_hit_viewer(&mut None, None));
+    }
 }

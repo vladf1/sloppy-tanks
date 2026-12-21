@@ -14,7 +14,7 @@ use super::paint::{self, ButtonStyle, fade, hex, hexa};
 use super::theme::{GOLD, GOLD_HOT, bold_font, display_font};
 use super::{Action, UiState, View};
 use sloppy_core::sim::{GameMode, Team};
-use sloppy_web::battle_report::{BattleReport, BestProgress, Outcome};
+use sloppy_web::battle_report::{BattleReport, BestProgress, Outcome, ReportTile};
 use sloppy_web::hud::{BOT_TAG, Hud, HudScore};
 use sloppy_web::recap::RoundRecap;
 
@@ -261,7 +261,8 @@ pub fn results(
     let solo = hud.game_mode == GameMode::Solo;
     let report = &recap.report;
     if crate::touch::phone() {
-        phone_results(context, art, &hud, report, actions);
+        let cause = phone_cause(state, &hud, report.outcome);
+        phone_results(context, art, &hud, report, cause.as_deref(), actions);
         return;
     }
     let title = report.title;
@@ -487,33 +488,142 @@ pub fn results(
     );
 }
 
-/// A phone's battle report (`.phone .menu.results`): the outcome on one line over its
-/// score, in a band of the side's light that runs edge to edge over its rule, then
-/// PLAY AGAIN and BATTLE SETUP.
+/// Shared stat card for both report sizes.
+fn stat_tile(
+    painter: &Painter,
+    art: &Art,
+    rect: Rect,
+    tile: &ReportTile,
+    compact: bool,
+    caption: &str,
+    footer: &str,
+) {
+    let value = &tile.value;
+    let (record, standout) = (tile.record, tile.standout);
+    if record {
+        paint::glass(
+            painter,
+            rect,
+            10.0,
+            hex(0x2a2a2e),
+            hex(0x14131a),
+            hexa(0xffda78, 0.6),
+        );
+    } else {
+        paint::glass(
+            painter,
+            rect,
+            10.0,
+            hex(0x0f2442),
+            hex(0x081429),
+            if standout {
+                hexa(0xffda78, 0.5)
+            } else {
+                hexa(0xa6dfff, 0.13)
+            },
+        );
+    }
+    if standout {
+        painter.rect_filled(
+            Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(rect.width() - 12.0, 3.0)),
+            1,
+            GOLD,
+        );
+    }
+    paint::text_fit(
+        painter,
+        pos2(
+            rect.center().x,
+            rect.top() + if compact { 8.0 } else { 11.0 },
+        ),
+        Align2::CENTER_TOP,
+        &paint::upper(caption),
+        bold_font(12.0),
+        hex(0xa6c4d8),
+        1.0,
+        rect.width() - 8.0,
+    );
+    paint::shadowed(
+        painter,
+        pos2(
+            rect.center().x,
+            rect.top() + if compact { 41.0 } else { 44.0 },
+        ),
+        Align2::CENTER_CENTER,
+        value,
+        display_font(28.0),
+        if standout { GOLD_HOT } else { Color32::WHITE },
+        0.5,
+    );
+    if !footer.is_empty() {
+        let color = if record { hex(0xffda78) } else { hex(0x8fb3cb) };
+        let font = if record {
+            bold_font(12.0)
+        } else {
+            egui::FontId::proportional(12.0)
+        };
+        let width_text =
+            paint::text_width(painter, footer, font.clone(), 0.0) + if record { 16.0 } else { 0.0 };
+        let mut x = rect.center().x - width_text / 2.0;
+        if record {
+            art.icon(
+                painter,
+                "star",
+                Rect::from_center_size(pos2(x + 6.0, rect.bottom() - 15.0), Vec2::splat(12.0)),
+                color,
+            );
+            x += 16.0;
+        }
+        paint::text(
+            painter,
+            pos2(x, rect.bottom() - 15.0),
+            Align2::LEFT_CENTER,
+            footer,
+            font,
+            color,
+            0.0,
+        );
+    }
+}
+
+/// The compact cause belongs to the Solo loss for the current round.
+fn phone_cause(state: &UiState, hud: &Hud, outcome: Outcome) -> Option<paint::ShortText> {
+    if hud.game_mode != GameMode::Solo
+        || outcome != Outcome::Lost
+        || state.round != hud.match_state.round
+    {
+        return None;
+    }
+    let mut cause = paint::ShortText::default();
+    state.death.as_ref()?.write_compact_cause(&mut cause).ok()?;
+    (!cause.is_empty()).then_some(cause)
+}
+
+/// Keep the score and two personal stats above the actions. A short phone
+/// has room for both buttons side by side without shrinking their hit areas.
 fn phone_results(
     context: &egui::Context,
     art: &Art,
     hud: &Hud,
     report: &BattleReport,
+    cause: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
     let solo = hud.game_mode == GameMode::Solo;
     let ended_early = hud.match_state.ended_early.unwrap_or(false);
+    let wide = context.content_rect().height() < 400.0 && context.content_rect().width() >= 500.0;
+    let panel_width = if wide { 508.0 } else { PHONE_RESULTS_WIDTH };
     dialog_with_padding(
         context,
         "results",
-        phone_width(context, PHONE_RESULTS_WIDTH),
-        [20.0, 0.0, 18.0],
+        phone_width(context, panel_width),
+        [20.0, 0.0, 14.0],
         |ui, painter, origin, width| {
             let light = banner_light(report.outcome, hud.human_team);
-            let title_size = 40.0;
-            let title_top = origin.y + 18.0;
-            let score_top = title_top + title_size * 0.95 + 10.0;
-            let banner_bottom = if solo {
-                score_top + 6.0
-            } else {
-                score_top + 54.0 + 16.0
-            };
+            let title_size = if wide { 34.0 } else { 40.0 };
+            let title_top = origin.y + if solo || ended_early { 26.0 } else { 14.0 };
+            let score_top = title_top + title_size * 0.95 + 8.0;
+            let banner_bottom = score_top + if solo { 4.0 } else { 64.0 };
             let banner = Rect::from_min_max(
                 pos2(origin.x - 20.0, origin.y),
                 pos2(origin.x + width + 20.0, banner_bottom),
@@ -522,12 +632,41 @@ fn phone_results(
             banner_ground(painter, banner, report.outcome, light, ended_early);
             banner_rule(painter, banner, report.outcome, light);
             let center = banner.center().x;
+            if let Some(cause) = cause {
+                paint::text_fit(
+                    painter,
+                    pos2(center, origin.y + 15.0),
+                    Align2::CENTER_CENTER,
+                    cause,
+                    bold_font(13.0),
+                    GOLD_HOT,
+                    0.0,
+                    width,
+                );
+            } else if solo || ended_early {
+                paint::text(
+                    painter,
+                    pos2(center, origin.y + 15.0),
+                    Align2::CENTER_CENTER,
+                    if solo { "SOLO ASSAULT" } else { "ENDED EARLY" },
+                    bold_font(11.0),
+                    GOLD_HOT,
+                    1.5,
+                );
+            }
+            // TANK DESTROYED needs eight em including tracking. Fit it into
+            // the same title slot so the stats and replay controls stay put.
+            let fitted = if solo && report.outcome == Outcome::Lost {
+                (width / 8.0).floor().min(title_size)
+            } else {
+                title_size
+            };
             paint::text_fit(
                 painter,
-                pos2(center, title_top),
+                pos2(center, title_top + (title_size - fitted) * 0.5),
                 Align2::CENTER_TOP,
                 report.title,
-                display_font(title_size),
+                display_font(fitted),
                 title_color(report.outcome, hud.human_team),
                 2.0,
                 width,
@@ -548,8 +687,27 @@ fn phone_results(
                     hud.human_team,
                 );
             }
+            let gap = 10.0;
+            let column = (width - gap) * 0.5;
+            let mut y = banner_bottom + gap;
+            if let Some(tiles) = report.phone_tiles(hud.game_mode) {
+                for (index, tile) in tiles.into_iter().enumerate() {
+                    let x = origin.x + index as f32 * (column + gap);
+                    let rect = Rect::from_min_size(pos2(x, y), vec2(column, 78.0));
+                    let time = solo && index == 0;
+                    let caption = if time { "Time alive" } else { tile.label };
+                    let footer = if tile.record {
+                        "NEW BEST"
+                    } else {
+                        &tile.footer
+                    };
+                    stat_tile(painter, art, rect, tile, true, caption, footer);
+                }
+                y += 78.0 + gap;
+            }
             let height = super::menus::PHONE_BUTTON_HEIGHT;
-            let mut y = banner_bottom + 16.0;
+            let mut x = origin.x;
+            let button_width = if wide { column } else { width };
             for (label, icon, style, action) in [
                 ("PLAY AGAIN", "again", ButtonStyle::Primary, Action::Start),
                 (
@@ -559,13 +717,21 @@ fn phone_results(
                     Action::BattleSetup,
                 ),
             ] {
-                let rect = Rect::from_min_size(pos2(origin.x, y), vec2(width, height));
+                let rect = Rect::from_min_size(pos2(x, y), vec2(button_width, height));
                 if paint::button_at(ui, art, rect, label, Some(icon), style, true).clicked() {
                     actions.push(action);
                 }
-                y += height + 10.0;
+                if wide {
+                    x += column + gap;
+                } else {
+                    y += height + gap;
+                }
             }
-            y - 10.0 - origin.y
+            if wide {
+                y + height - origin.y
+            } else {
+                y - gap - origin.y
+            }
         },
     );
 }
@@ -701,8 +867,6 @@ fn recap_body(
     let columns = layout.tile_columns;
     let tile_width = (width - (columns - 1) as f32 * 8.0) / columns as f32;
     for (index, tile) in small_tiles.iter().enumerate() {
-        let (caption, value, footer) = (tile.label, &tile.value, &tile.footer);
-        let (record, standout) = (tile.record, tile.standout);
         let rect = Rect::from_min_size(
             pos2(
                 origin.x + (index % columns) as f32 * (tile_width + 8.0),
@@ -710,90 +874,7 @@ fn recap_body(
             ),
             vec2(tile_width, tile_height),
         );
-        if record {
-            paint::glass(
-                painter,
-                rect,
-                10.0,
-                hex(0x2a2a2e),
-                hex(0x14131a),
-                hexa(0xffda78, 0.6),
-            );
-        } else {
-            paint::glass(
-                painter,
-                rect,
-                10.0,
-                hex(0x0f2442),
-                hex(0x081429),
-                if standout {
-                    hexa(0xffda78, 0.5)
-                } else {
-                    hexa(0xa6dfff, 0.13)
-                },
-            );
-        }
-        if standout {
-            painter.rect_filled(
-                Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(rect.width() - 12.0, 3.0)),
-                1,
-                GOLD,
-            );
-        }
-        paint::text_fit(
-            painter,
-            pos2(
-                rect.center().x,
-                rect.top() + if compact { 8.0 } else { 11.0 },
-            ),
-            Align2::CENTER_TOP,
-            &paint::upper(caption),
-            bold_font(12.0),
-            hex(0xa6c4d8),
-            1.0,
-            rect.width() - 8.0,
-        );
-        paint::shadowed(
-            painter,
-            pos2(
-                rect.center().x,
-                rect.top() + if compact { 41.0 } else { 44.0 },
-            ),
-            Align2::CENTER_CENTER,
-            value,
-            display_font(28.0),
-            if standout { GOLD_HOT } else { Color32::WHITE },
-            0.5,
-        );
-        if !footer.is_empty() {
-            let color = if record { hex(0xffda78) } else { hex(0x8fb3cb) };
-            let font = if record {
-                bold_font(12.0)
-            } else {
-                egui::FontId::proportional(12.0)
-            };
-            let width_text = paint::text_width(painter, footer, font.clone(), 0.0)
-                + if record { 16.0 } else { 0.0 };
-            let mut x = rect.center().x - width_text / 2.0;
-            if record {
-                art.icon(
-                    painter,
-                    "star",
-                    Rect::from_center_size(pos2(x + 6.0, rect.bottom() - 15.0), Vec2::splat(12.0)),
-                    color,
-                );
-                x += 16.0;
-            }
-            paint::text(
-                painter,
-                pos2(x, rect.bottom() - 15.0),
-                Align2::LEFT_CENTER,
-                footer,
-                font,
-                color,
-                0.0,
-            );
-        }
+        stat_tile(painter, art, rect, tile, compact, tile.label, &tile.footer);
     }
     y += small_tile_rows(small_tiles.len(), layout) as f32 * (tile_height + 8.0) - 8.0;
     // The highlights beyond the tiles, new bests first.
@@ -1283,4 +1364,104 @@ fn board(
         height += BOARD_KEY;
     }
     height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::DeathReport;
+
+    #[test]
+    fn narrow_phone_loss_keeps_the_title_and_cause() {
+        let context = egui::Context::default();
+        crate::ui::theme::install(&context);
+        let art = Art::new(&context);
+        let hud = Hud {
+            game_mode: GameMode::Solo,
+            ..Hud::default()
+        };
+        let report = BattleReport {
+            title: "TANK DESTROYED",
+            outcome: Outcome::Lost,
+            ..BattleReport::default()
+        };
+        let cause = "Shell collision blast  ·  THUNDERCLAP";
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(320.0, 568.0));
+        let draw = || {
+            context.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..egui::RawInput::default()
+                },
+                |context| phone_results(context, &art, &hud, &report, Some(cause), &mut Vec::new()),
+            )
+        };
+        draw().textures_delta.clear(); // Measure the dialog before centering it.
+        let mut frame = draw();
+        frame.textures_delta.clear();
+        let label = |name: &str| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.job.text == name => {
+                        assert!(!text.galley.elided, "{name} was truncated");
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (caption, title) = (label(cause), label(report.title));
+        assert!(screen.contains_rect(caption) && screen.contains_rect(title));
+        assert!(caption.bottom() <= title.top());
+    }
+
+    #[test]
+    fn a_phone_solo_loss_names_the_cause_only_for_the_current_run() {
+        let mut hud = Hud {
+            game_mode: GameMode::Solo,
+            ..Hud::default()
+        };
+        let mut state = UiState {
+            round: hud.match_state.round,
+            ..UiState::default()
+        };
+        assert!(phone_cause(&state, &hud, Outcome::Lost).is_none());
+        state.death = Some(DeathReport {
+            killer: Some("Dust Devil".into()),
+            weapon: Some("Rocket blast"),
+            ..DeathReport::default()
+        });
+        assert_eq!(
+            phone_cause(&state, &hud, Outcome::Lost).as_deref(),
+            Some("Rocket blast  ·  Dust Devil")
+        );
+        state.death = Some(DeathReport {
+            own_goal: true,
+            killer: Some("Me".into()),
+            weapon: Some("Mine explosion"),
+            ..DeathReport::default()
+        });
+        assert_eq!(
+            phone_cause(&state, &hud, Outcome::Lost).as_deref(),
+            Some("Mine explosion  ·  Self-inflicted")
+        );
+        state.death = Some(DeathReport {
+            weapon: Some("Exploding barrel"),
+            ..DeathReport::default()
+        });
+        assert_eq!(
+            phone_cause(&state, &hud, Outcome::Lost).as_deref(),
+            Some("Exploding barrel")
+        );
+        for outcome in [Outcome::Won, Outcome::Ended] {
+            assert!(phone_cause(&state, &hud, outcome).is_none());
+        }
+        hud.game_mode = GameMode::Team;
+        assert!(phone_cause(&state, &hud, Outcome::Lost).is_none());
+        hud.game_mode = GameMode::Solo;
+        state.round += 1;
+        assert!(phone_cause(&state, &hud, Outcome::Lost).is_none());
+    }
 }

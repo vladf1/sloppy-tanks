@@ -69,7 +69,7 @@ use super::wire::{
 };
 use crate::sim::data::STEP;
 use crate::sim::render_state::{RenderCover, RenderFragment, RenderState, RenderTank};
-use crate::sim::types::{Match, Mine, Pickup, SimEvent};
+use crate::sim::types::{Match, Mine, Pickup, SimEvent, SimEventType};
 
 /// Most field changes (updated records plus removals) one frame may carry.
 const MAX_CHANGES: usize = 4096;
@@ -3293,7 +3293,7 @@ impl StateMirror {
                     br.read_rice_signed(4)?
                 };
                 read_event_bits(record, &mut br).map_err(|error| format!("event: {error}"))?;
-                let event = read_event(record).map_err(|error| format!("event: {error}"))?;
+                let mut event = read_event(record).map_err(|error| format!("event: {error}"))?;
                 let event_tick = frame_tick
                     .checked_sub(back)
                     .ok_or_else(|| "Invalid number".to_string())?;
@@ -3304,9 +3304,23 @@ impl StateMirror {
                     return Err("Event gap".into());
                 }
                 frame.event_cursor = event_id;
+                let tick = event_tick as f64 / POSITION_SCALE;
+                // resolve_contact emits the bounce and its flash together. Mark
+                // the flash before prediction can consume just the bounce.
+                if event.kind == SimEventType::Impact
+                    && let Some(previous) = frame.events.last()
+                {
+                    let bounce = &previous.event;
+                    event.ricochet_contact = bounce.kind == SimEventType::Ricochet
+                        && previous.tick == tick
+                        && bounce.id.is_some()
+                        && bounce.x == event.x
+                        && bounce.z == event.z
+                        && bounce.size == event.size;
+                }
                 frame.events.push(TimedEvent {
                     event_id,
-                    tick: event_tick as f64 / POSITION_SCALE,
+                    tick,
                     event,
                 });
             }
@@ -3391,6 +3405,65 @@ impl StateMirror {
 mod tests {
     use super::*;
     use crate::sim::{Simulation, SimulationSetup};
+
+    #[test]
+    fn snapshot_marks_only_the_contact_that_matches_an_identified_bounce() {
+        let sim = Simulation::new(4242.0, SimulationSetup::default());
+        let mut stream = StateStream::new("room", 1);
+        let mut scene = Scene::capture(&sim);
+        let full = stream.full(0, 0, [], || scene.clone());
+        let BinaryMessage::Full(baseline) = read_binary_message(&full).unwrap() else {
+            panic!("expected a full baseline");
+        };
+        let mut mirror = StateMirror::default();
+        mirror.apply_full(&baseline, "room", 1).unwrap();
+
+        let mut bounce = SimEvent::at(SimEventType::Ricochet, 4.0, 8.0);
+        bounce.id = Some(7);
+        bounce.size = Some(0.6);
+        let mut contact = SimEvent::at(SimEventType::Impact, bounce.x, bounce.z);
+        contact.size = bounce.size;
+        let mut elsewhere = contact.clone();
+        elsewhere.x += 0.1;
+        let mut other_size = contact.clone();
+        other_size.size = Some(0.8);
+        let mut idless = bounce.clone();
+        idless.id = None;
+
+        let pairs = [
+            (bounce.clone(), contact.clone(), 1.0, true),
+            (bounce.clone(), elsewhere, 1.0, false),
+            (bounce.clone(), other_size, 1.0, false),
+            (bounce, contact.clone(), 0.5, false),
+            (idless, contact, 1.0, false),
+        ];
+        let mut expected = Vec::new();
+        let mut events = Vec::new();
+        for (bounce, contact, bounce_tick, marked) in pairs {
+            for (event, tick) in [(bounce, bounce_tick), (contact, 1.0)] {
+                events.push(TimedEvent {
+                    event_id: events.len() as u64 + 1,
+                    tick,
+                    event,
+                });
+            }
+            expected.extend([false, marked]);
+        }
+        let body = stream.snapshot(&mut scene, 1, &events, &[]);
+        let mut bytes = Vec::new();
+        write_snapshot_header(&mut bytes, 1, 1, 1, 1);
+        write_snapshot_frame(&mut bytes, 1, 1, &body, true);
+        let BinaryMessage::Snapshot(mut batch) = read_binary_message(&bytes).unwrap() else {
+            panic!("expected a snapshot");
+        };
+        let decoded = mirror.apply_snapshot(&mut batch).unwrap();
+        let marks: Vec<_> = decoded
+            .events
+            .iter()
+            .map(|timed| timed.event.ricochet_contact)
+            .collect();
+        assert_eq!(marks, expected);
+    }
 
     #[test]
     fn snapshot_without_baseline_encodes_match_section_as_slice() {

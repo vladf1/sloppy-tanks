@@ -13,7 +13,6 @@ use web_sys::{
     AudioBuffer, AudioBufferSourceNode, AudioContext, AudioScheduledSourceNode, GainNode,
 };
 
-use sloppy_web::events::EventBatch;
 use sloppy_web::sounds::{PlannedSound, Sound};
 
 use super::{STEAL_FADE, pool};
@@ -78,14 +77,7 @@ impl Audio {
         self.master.gain().set_value(volume.clamp(0.0, 1.0) as f32);
     }
 
-    /// Start an event batch's planned sounds.
-    pub fn play(&mut self, batch: &EventBatch) {
-        for &planned in &batch.sounds {
-            self.start(planned);
-        }
-    }
-
-    fn start(&mut self, planned: PlannedSound) {
+    pub(super) fn start(&mut self, planned: PlannedSound) {
         let index = planned.sound as usize;
         if matches!(*self.sounds[index].borrow(), Clip::Loading) {
             self.decode(planned.sound);
@@ -151,6 +143,9 @@ fn voice(
 ) -> Option<Voice> {
     let source = context.create_buffer_source().ok()?;
     source.set_buffer(Some(buffer));
+    if planned.playback_rate != 1.0 {
+        source.playback_rate().set_value(planned.playback_rate);
+    }
     let gain = context.create_gain().ok()?;
     gain.gain().set_value(planned.gain.max(0.0) as f32);
     let panner = context.create_stereo_panner().ok()?;
@@ -161,6 +156,6 @@ fn voice(
         .and_then(|node| node.connect_with_audio_node(master))
         .ok()?;
     AudioScheduledSourceNode::start(&source).ok()?;
-    let ends = context.current_time() + buffer.duration();
+    let ends = context.current_time() + buffer.duration() / f64::from(planned.playback_rate);
     Some(Voice { source, gain, ends })
 }

@@ -17,7 +17,10 @@ use sloppy_core::net::client::{
 use sloppy_core::net::feel_readings::Samples;
 use sloppy_core::net::fixed_step_clock::{HOST_INTERVAL_MS, SIMULATION_STEP_MS};
 use sloppy_core::net::match_host::{HostEvent, MatchHost};
-use sloppy_core::net::protocol::{JoinChoice, Message, RoomPhase, RoomSettings, SNAPSHOT_MESSAGE};
+use sloppy_core::net::player_controls::{Aim, read_input};
+use sloppy_core::net::protocol::{
+    FULL_MESSAGE, JoinChoice, Message, RoomPhase, RoomSettings, SNAPSHOT_MESSAGE,
+};
 use sloppy_core::net::transport_delay::DelaySettings;
 use sloppy_core::sim::Tank;
 use sloppy_core::sim::combat_rules::COMBAT;
@@ -41,6 +44,8 @@ struct Peer {
     opening: Vec<(u32, u64)>,
     input: LocalInput,
     frames: usize,
+    /// Hold the renderer's reply to PrepareArena while the room keeps running.
+    defer_prepare: bool,
     /// The page draws no frames until then, like a tab stalled by garbage collection.
     stalled_until: f64,
     /// Every drawn frame's time, shells and events, while recording.
@@ -144,6 +149,7 @@ impl Network {
             opening: Vec::new(),
             input: LocalInput::default(),
             frames: 0,
+            defer_prepare: false,
             stalled_until: 0.0,
             recording: false,
             drawn: Vec::new(),
@@ -217,7 +223,7 @@ impl Network {
         }
     }
 
-    /// The page's renderer: prepares arenas and draws baselines at once.
+    /// The page's renderer: normally prepares arenas and draws baselines at once.
     fn respond(&mut self, index: usize, notices: &[ClientNotice]) {
         let now = self.now;
         for notice in notices {
@@ -225,7 +231,7 @@ impl Network {
                 ClientNotice::PrepareArena {
                     round_id,
                     room_epoch,
-                } => {
+                } if !self.peers[index].defer_prepare => {
                     assert!(self.peers[index].client.arena_state().is_some());
                     self.peers[index]
                         .client
@@ -331,6 +337,16 @@ impl Network {
         self.settle();
     }
 
+    /// The network drops the socket without a close handshake.
+    fn drop_socket(&mut self, index: usize) {
+        let (socket, connection) = self.peers[index].socket.take().unwrap();
+        self.routes.remove(&connection);
+        self.host.disconnect(connection, self.now as u64);
+        self.peers[index]
+            .client
+            .socket_closed(socket, 1006, self.now);
+    }
+
     fn ended(&self, index: usize) -> Option<(EndCause, String)> {
         self.peers[index]
             .notices
@@ -403,6 +419,113 @@ fn a_created_room_prepares_the_arena_then_drives_with_acknowledged_input() {
     let viewer = display.viewer().unwrap();
     assert!((viewer.position.x - moved.x).hypot(viewer.position.z - moved.z) < 3.0);
     assert_eq!(viewer.aim, 0.3, "own aim shows at once");
+}
+
+/// Two steering changes fill the send allowance. The tap lands on frame three,
+/// with no open slot until frame four. A held trigger sent on frame one instead
+/// makes the third frame just a refresh.
+fn tap_between_sends(held: bool) -> (Network, usize) {
+    let mut net = Network::new();
+    let alice = net.add(None, None);
+    let room = RoomSettings {
+        humans_only: true,
+        ..settings(MapId::Harbor)
+    };
+    net.connect(alice, choice("alice", Some(room)));
+    net.run(500.0);
+    net.frame_ms = vec![17.0];
+    let before = net.peers[alice].client.stats(net.now).input_seq;
+    for (move_x, fire) in [(1.0, held), (-1.0, held), (-1.0, true)] {
+        net.peers[alice].input = LocalInput {
+            move_x,
+            fire,
+            aim_point: Some((3.0, 7.0)),
+            ..LocalInput::default()
+        };
+        net.run(17.0);
+    }
+    assert_eq!(net.peers[alice].client.stats(net.now).input_seq, before + 2);
+    net.peers[alice].input = LocalInput::default();
+    (net, alice)
+}
+
+#[test]
+fn a_tap_between_sends_keeps_its_aim_once_and_a_held_trigger_releases() {
+    for held in [false, true] {
+        let (mut net, alice) = tap_between_sends(held);
+        net.now += 17.0;
+        let client = &mut net.peers[alice].client;
+        client.frame(net.now, &LocalInput::default());
+        let actions = client.take_actions();
+        let sent = actions
+            .iter()
+            .find_map(|action| match action {
+                ClientAction::Send { text, .. } => read_input(&serde_json::from_str(text).unwrap()),
+                _ => None,
+            })
+            .expect("a tap or release goes out at the first open slot");
+        assert_eq!(sent.fire, !held);
+        assert_eq!(sent.move_x, 0.0, "stopping is immediate");
+        let aim = if held {
+            Aim::Angle(0.0)
+        } else {
+            Aim::Point { x: 3.0, z: 7.0 }
+        };
+        assert_eq!(sent.aim, aim);
+        for action in actions {
+            net.perform(alice, action);
+        }
+        net.run(1200.0);
+        let sim = net.host.simulation.as_ref().unwrap();
+        assert_eq!(sim.shots_fired, 1);
+        assert_eq!(net.tank(alice).aim, 0.0, "the release took over");
+    }
+}
+
+#[test]
+fn an_unsent_tap_cannot_follow_a_player_into_a_new_control_epoch() {
+    for interruption in ["pause", "hidden", "reconnect", "death", "stall"] {
+        let (mut net, alice) = tap_between_sends(false);
+        match interruption {
+            "pause" => {
+                net.peers[alice].client.pause(net.now);
+                net.settle();
+                net.peers[alice].client.resume(net.now);
+            }
+            "hidden" => {
+                net.peers[alice].client.set_hidden(true, net.now);
+                net.settle();
+                net.peers[alice].client.set_hidden(false, net.now);
+            }
+            "reconnect" => net.drop_socket(alice),
+            "death" => {
+                let tank = net.tank(alice).id;
+                let sim = net.host.simulation.as_mut().unwrap();
+                let index = sim.tank_index(tank).unwrap();
+                sim.tanks[index].protection = 0.0;
+                sim.damage_tank(index, 10000.0, 0, Team::Red, None, None);
+                // Deliver the death before the next frame can send the tap.
+                let epoch = net.peers[alice].client.control().unwrap().control_epoch;
+                net.peers[alice].stalled_until = net.now + 100.0;
+                net.run(51.0);
+                assert_ne!(
+                    net.peers[alice].client.control().unwrap().control_epoch,
+                    epoch
+                );
+                net.host.simulation.as_mut().unwrap().respawn(index, None);
+            }
+            "stall" => net.peers[alice].stalled_until = net.now + 500.0,
+            _ => unreachable!(),
+        }
+        net.settle();
+        net.run(1200.0);
+        assert!(net.peers[alice].client.active_input(), "{interruption}");
+        assert_eq!(
+            net.host.simulation.as_ref().unwrap().shots_fired,
+            0,
+            "{interruption}"
+        );
+    }
 }
 
 /// A page draws whenever it likes, so a frame can fall between a snapshot batch and the
@@ -1070,6 +1193,221 @@ fn the_battle_keeps_playing_behind_the_menu_and_a_hidden_page_stops_the_stream()
     );
 }
 
+/// Bob joins Alice mid-round and has not finished loading the arena yet.
+fn joining_during_battle() -> (Network, [usize; 2], ClientNotice) {
+    let mut net = Network::new();
+    let alice = net.add(None, None);
+    let bob = net.add(None, None);
+    net.connect(alice, choice("alice", Some(settings(MapId::Village))));
+    net.run(100.0);
+    net.peers[bob].defer_prepare = true;
+    net.connect(bob, choice("bob", None));
+    net.run(100.0);
+    let prepare = net.peers[bob]
+        .notices
+        .iter()
+        .find(|notice| matches!(notice, ClientNotice::PrepareArena { .. }))
+        .unwrap()
+        .clone();
+    assert_eq!(net.tank(bob).driver, Driver::Bot);
+    net.peers[bob].defer_prepare = false;
+    (net, [alice, bob], prepare)
+}
+
+fn assert_stream_suspended(net: &mut Network, bob: usize) {
+    net.settle();
+    let updates = net.peers[bob].client.stats(net.now).received_updates;
+    net.run(100.0);
+    assert_eq!(net.tank(bob).driver, Driver::Bot);
+    assert_eq!(
+        net.peers[bob].client.stats(net.now).received_updates,
+        updates
+    );
+    assert!(!net.peers[bob].client.active_input());
+}
+
+fn assert_joined(net: &mut Network, bob: usize) {
+    net.run(100.0);
+    assert_eq!(net.tank(bob).driver, Driver::Human);
+    assert!(net.peers[bob].client.active_input());
+    let baselines = net.peers[bob]
+        .notices
+        .iter()
+        .filter(|notice| matches!(notice, ClientNotice::ShowBaseline { .. }))
+        .count();
+    assert_eq!(baselines, 1);
+}
+
+#[test]
+fn joining_waits_for_the_arena_when_the_window_returns_first() {
+    let (mut net, [_, bob], prepare) = joining_during_battle();
+    net.peers[bob].client.set_hidden(true, net.now);
+    net.peers[bob].client.set_hidden(false, net.now);
+    assert_stream_suspended(&mut net, bob);
+    net.respond(bob, &[prepare]);
+    assert_joined(&mut net, bob);
+}
+
+#[test]
+fn joining_waits_for_the_window_when_the_arena_finishes_hidden() {
+    let (mut net, [_, bob], prepare) = joining_during_battle();
+    net.peers[bob].client.set_hidden(true, net.now);
+    net.respond(bob, &[prepare]);
+    assert_stream_suspended(&mut net, bob);
+    net.peers[bob].client.set_hidden(false, net.now);
+    assert_joined(&mut net, bob);
+}
+
+#[test]
+fn joining_keeps_the_stand_in_across_a_reconnect_while_preparing() {
+    let (mut net, [_, bob], prepare) = joining_during_battle();
+    net.drop_socket(bob);
+    net.run(800.0);
+    assert!(net.peers[bob].client.connected);
+    assert_stream_suspended(&mut net, bob);
+    net.respond(bob, &[prepare]);
+    assert_joined(&mut net, bob);
+}
+
+#[test]
+fn a_reconnect_waits_for_the_new_baseline_when_the_old_map_finishes_loading() {
+    let (mut net, [alice, bob], village) = joining_during_battle();
+    net.drop_socket(bob);
+    net.peers[alice].client.end(net.now);
+    net.settle();
+    net.peers[alice]
+        .client
+        .settings(settings(MapId::Harbor), net.now);
+    net.settle();
+    net.peers[alice].client.start(net.now);
+    net.settle();
+
+    // The reconnect's welcome, lobby and control arrive before the larger
+    // baseline. In that gap the renderer finishes the Village build.
+    net.stalled_until = net.now + 1000.0;
+    net.run(600.0);
+    let (_, connection) = net.peers[bob].socket.unwrap();
+    let full = net
+        .held
+        .iter()
+        .position(|event| {
+            matches!(event,
+                HostEvent::Send { connection: id, message: Message::Binary(bytes) }
+                    if *id == connection && bytes.first() == Some(&FULL_MESSAGE)
+            )
+        })
+        .unwrap();
+    for event in net.held.drain(..full).collect::<Vec<_>>() {
+        net.deliver(event);
+    }
+    let client = &mut net.peers[bob].client;
+    assert_eq!(client.lobby().unwrap().settings.map_mode, MapId::Harbor);
+    assert!(client.control().is_some());
+    assert_ne!(client.mirror().round_id, client.round_id);
+    let ClientNotice::PrepareArena {
+        round_id,
+        room_epoch,
+    } = village
+    else {
+        unreachable!()
+    };
+    client.arena_prepared(round_id, &room_epoch, net.now);
+    assert!(
+        !client
+            .take_notices()
+            .iter()
+            .any(|notice| matches!(notice, ClientNotice::PrepareArena { .. })),
+        "requested Harbor while the mirror still held Village"
+    );
+
+    net.peers[bob].defer_prepare = true;
+    net.peers[bob].notices.clear();
+    net.stalled_until = 0.0;
+    net.run(100.0);
+    let harbor = net.peers[bob]
+        .notices
+        .iter()
+        .find(|notice| matches!(notice, ClientNotice::PrepareArena { .. }))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        net.peers[bob].client.arena_state().unwrap().map_theme,
+        "harbor"
+    );
+    assert_stream_suspended(&mut net, bob);
+    net.peers[bob].defer_prepare = false;
+    net.peers[bob].client.set_hidden(true, net.now);
+    net.respond(bob, &[harbor]);
+    assert_stream_suspended(&mut net, bob);
+    net.peers[bob].client.set_hidden(false, net.now);
+    assert_joined(&mut net, bob);
+}
+
+#[test]
+fn reconnecting_behind_the_menu_keeps_the_stand_in_until_resume() {
+    for (hidden, next_round) in [(false, false), (true, false), (false, true)] {
+        let mut net = Network::new();
+        let alice = net.add(None, None);
+        let bob = net.add(None, None);
+        net.connect(alice, choice("alice", Some(settings(MapId::Harbor))));
+        net.connect(bob, choice("bob", None));
+        net.run(300.0);
+        net.peers[bob].client.pause(net.now);
+        if hidden {
+            net.peers[bob].client.set_hidden(true, net.now);
+        }
+        net.settle();
+        assert_eq!(net.tank(bob).driver, Driver::Bot);
+        net.drop_socket(bob);
+        if next_round {
+            net.peers[bob].defer_prepare = true;
+            net.peers[alice].client.end(net.now);
+            net.settle();
+            net.peers[alice].client.start(net.now);
+            net.settle();
+        }
+        net.run(800.0);
+        assert!(net.peers[bob].client.connected);
+        assert_eq!(
+            net.tank(bob).driver,
+            Driver::Bot,
+            "hidden={hidden} next_round={next_round}"
+        );
+        let life = net.tank(bob).life;
+        if hidden || next_round {
+            assert_stream_suspended(&mut net, bob);
+        }
+        if hidden {
+            net.peers[bob].client.set_hidden(false, net.now);
+        }
+        if next_round {
+            let prepare = net.peers[bob]
+                .notices
+                .iter()
+                .rev()
+                .find(|notice| matches!(notice, ClientNotice::PrepareArena { .. }))
+                .unwrap()
+                .clone();
+            net.peers[bob].defer_prepare = false;
+            net.respond(bob, &[prepare]);
+        }
+        net.run(100.0);
+        let updates = net.peers[bob].client.stats(net.now).received_updates;
+        let frames = net.peers[bob].frames;
+        net.run(200.0);
+        let client = &net.peers[bob].client;
+        assert!(client.menu_open() && !client.active_input());
+        assert!(client.stats(net.now).received_updates > updates);
+        assert!(net.peers[bob].frames > frames);
+        assert_eq!(net.tank(bob).driver, Driver::Bot);
+        assert_eq!(net.tank(bob).life, life, "watching must not swap drivers");
+        net.peers[bob].client.resume(net.now);
+        net.run(100.0);
+        assert_eq!(net.tank(bob).driver, Driver::Human);
+        assert!(net.peers[bob].client.active_input());
+    }
+}
+
 #[test]
 fn a_dropped_socket_reconnects_within_the_grace_and_keeps_its_seat() {
     let mut net = Network::new();
@@ -1080,11 +1418,7 @@ fn a_dropped_socket_reconnects_within_the_grace_and_keeps_its_seat() {
     net.run(300.0);
     let player = net.peers[bob].client.player_id.clone();
     let tank = net.peers[bob].client.control().unwrap().tank_id;
-    // The network drops bob's socket without a close handshake.
-    let (socket, connection) = net.peers[bob].socket.take().unwrap();
-    net.routes.remove(&connection);
-    net.host.disconnect(connection, net.now as u64);
-    net.peers[bob].client.socket_closed(socket, 1006, net.now);
+    net.drop_socket(bob);
     net.settle();
     assert!(!net.peers[bob].client.connected);
     assert!(net.peers[bob].notices.iter().any(|notice| matches!(

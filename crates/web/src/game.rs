@@ -102,9 +102,9 @@ use crate::nerd_rows::{GameStats, SceneStats, StatsSection, game_sections};
 use crate::page::{
     BakedPixels, CameraPreferences, CanvasSize, Graphics, HUD_UPDATE_EVERY_FRAMES, PREPARED,
     PageError, PageView, ViewConfig, aim, create_view, js_error, now_ms, parse, prepare_result,
-    queue_event, touch_fires,
+    queue_event,
 };
-use crate::recap::{RoundRecap, round_recap};
+use crate::recap::{RoundRecap, SoloTarget, round_recap};
 use crate::sounds::SoundPlanner;
 use crate::stats::{frame_readings, presentation_stats, renderer_readings};
 use sloppy_render::gpu::RenderTarget;
@@ -128,8 +128,8 @@ use sloppy_core::sim::round_recap::{RecordStorage, StorageUnavailable};
 use sloppy_core::sim::simulation::WreckView;
 use sloppy_core::sim::types::{DamageCause, DamageSource};
 use sloppy_core::sim::{
-    CoverKind, FragmentShape, GameMode, MatchPhase, RenderState, Shot, SimEvent, SimEventType,
-    Simulation, SimulationSetup, Team, VehicleCommand, VehicleKind, Weapon,
+    CoverKind, FragmentShape, GameMode, MatchPhase, RenderState, Shot, SimEvent, Simulation,
+    SimulationSetup, Team, VehicleCommand, VehicleKind, Weapon,
 };
 use sloppy_render::presentation::aim_line::TouchAim;
 use sloppy_render::presentation::input::{CommandBuilder, InputFrame};
@@ -338,6 +338,8 @@ pub struct Game {
     hud_tank: RenderTank,
     /// How long the human's effects have run, which their timer rings drain from.
     effect_timers: EffectTimers,
+    /// Read once at GO, never during play or on resume.
+    solo_target: Option<SoloTarget>,
     /// The finished round's recap; personal bests are saved once per result.
     recap: Option<Arc<RoundRecap>>,
 }
@@ -407,6 +409,9 @@ impl Game {
             self.finish_view();
         }
         self.commands.clear();
+        if self.sim.game_mode == GameMode::Solo {
+            self.solo_target = SoloTarget::load(&self.sim, &BrowserStorage::local());
+        }
         self.sim.start();
         self.active = true;
         self.steps.reset();
@@ -495,7 +500,7 @@ impl Game {
         let human = self.human_index();
         let playing = self.sim.match_state.phase == MatchPhase::Playing;
         let alive = self.sim.tanks[human].alive;
-        self.commands.queue(&input, playing && alive, now);
+        input = self.commands.queue(&input, playing && alive, now);
         if playing {
             let steps = self.steps.advance(dt);
             let position = self.human_position();
@@ -520,7 +525,9 @@ impl Game {
             } else {
                 angle
             };
-            input.fire |= touch_fires(&self.view, &self.state, position);
+            input.fire = input.fire_with_assist(self.sim.tanks[human].protection, || {
+                self.view.touch_fires(&self.state, position)
+            });
             for _ in 0..steps {
                 let active = self.sim.match_state.phase == MatchPhase::Playing
                     && self.sim.tanks[human].alive;
@@ -982,8 +989,26 @@ impl Game {
         view_config: ViewConfig,
         config: GameConfig,
     ) -> Result<Game, PageError> {
+        let deferred = config.defer_arena;
+        let mut game = Self::create_menu(canvas, view_config, config).await?;
+        if deferred {
+            game.begin_view();
+        } else {
+            game.view.build_scenery(&game.state.map_theme);
+            game.reset_view();
+        }
+        Ok(game)
+    }
+
+    /// Create the shell's menu renderer and initial simulation without requesting
+    /// any arena assets. Start the arena with [`Self::begin_view`] on Single Player.
+    pub async fn create_menu(
+        canvas: RenderTarget,
+        view_config: ViewConfig,
+        config: GameConfig,
+    ) -> Result<Game, PageError> {
         let PageView {
-            mut view,
+            view,
             canvas,
             graphics,
             seed,
@@ -1008,9 +1033,6 @@ impl Game {
         });
         let sim = Simulation::new(seed, setup);
         let state = sim.render_state(None);
-        if !config.defer_arena {
-            view.build_scenery(&state.map_theme);
-        }
         let mut game = Game {
             sim: TrackedSimulation::new(sim),
             view,
@@ -1025,7 +1047,7 @@ impl Game {
             auto_rounds: false,
             completed_rounds: 0,
             frame_index: 0,
-            prepared: true,
+            prepared: false,
             prepare_compiled: 0,
             loading: None,
             events: Vec::new(),
@@ -1037,14 +1059,10 @@ impl Game {
             graphics,
             hud_tank: RenderTank::default(),
             effect_timers: EffectTimers::default(),
+            solo_target: None,
             recap: None,
         };
         game.canvas.apply(&mut game.view);
-        if config.defer_arena {
-            game.begin_view();
-        } else {
-            game.reset_view();
-        }
         Ok(game)
     }
 
@@ -1066,6 +1084,11 @@ impl Game {
     /// The arena's views are still being built, a piece a `prepare` step.
     pub fn building_arena(&self) -> bool {
         self.view.building()
+    }
+
+    /// Whether the last build step yielded to the page's scenery cache.
+    pub fn waiting_for_scenery(&self) -> bool {
+        self.view.waiting_for_scenery()
     }
 
     /// Compile up to `budget` pipelines; once nothing remains, warm every variant and
@@ -1122,12 +1145,19 @@ impl Game {
         } else {
             None
         };
-        simulation_hud(
+        let mut hud = simulation_hud(
             &self.sim,
             &mut self.hud_tank,
             recap,
             &mut self.effect_timers,
-        )
+        );
+        if let Some(target) = self.solo_target
+            && hud.match_state.phase == MatchPhase::Playing
+        {
+            hud.score_pill
+                .solo_target(target, hud.elapsed, hud.human.kills);
+        }
+        hud
     }
 
     /// Battle Setup's line for the latest `prepare` step: `None` once the arena is
@@ -1343,12 +1373,13 @@ impl Game {
 
     /// Begin rebuilding the presentation for the simulation's current world; `prepare`
     /// steps build it a piece at a time, then prepare it.
-    fn begin_view(&mut self) {
+    pub fn begin_view(&mut self) {
         self.fill_state();
         self.view.begin_build(&self.state);
         self.prepared = false;
         self.prepare_compiled = 0;
         self.loading = None;
+        self.solo_target = None;
         self.recap = None;
         self.events.clear();
         self.steps.reset();
@@ -1362,9 +1393,7 @@ impl Game {
         let (human_id, human_team) = (human.id, human.team);
         let mut events = std::mem::take(self.sim.events_mut());
         for event in events.drain(..) {
-            let player_hit = matches!(event.kind, SimEventType::Hurt | SimEventType::Death)
-                && event.owner == Some(human_id)
-                && event.team != Some(human_team);
+            let player_hit = event.is_enemy_hit_by(human_id, Some(human_team));
             let own = event.id == Some(human_id);
             let scoreboard = Scoreboard::Simulated(&self.sim.tanks);
             let feedback = event_feedback(&event, own, human_id, &scoreboard);

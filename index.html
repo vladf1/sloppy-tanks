@@ -435,7 +435,19 @@
           say("Starting the engine…");
           return received >= total;
         })().catch(() => false);
-        return { response, complete };
+        // WebGL can compile while fonts and shader tables arrive. WebGPU may
+        // still switch builds, so leave its compilation to the loader.
+        if (
+          url === webglBinary &&
+          typeof WebAssembly.compileStreaming === "function" &&
+          response.headers.get("content-type") === "application/wasm"
+        ) {
+          const module = WebAssembly.compileStreaming(response);
+          // A font or shader error can end startup before init awaits this.
+          module.catch(() => {});
+          return { module, complete };
+        }
+        return { module: response, complete };
       };
 
       // Safari starts an AudioContext made outside a gesture suspended, and the shell makes
@@ -469,11 +481,25 @@
         document.getElementById("sloppy-assets")?.textContent || "{}",
       ));
       const files = (globalThis.sloppyFiles = {});
-      const fetchFile = async (path, priority) => {
+      const fetchFile = async (path, priority, signal, progress) => {
         try {
-          const response = await fetch(assets[path], { priority });
+          const response = await fetch(assets[path], { priority, signal });
           if (!response.ok) throw new Error(`HTTP ${response.status} for ${assets[path]}`);
-          files[path] = new Uint8Array(await response.arrayBuffer());
+          progress?.();
+          const file =
+            progress && response.body
+              ? new Response(
+                  response.body.pipeThrough(
+                    new TransformStream({
+                      transform(chunk, stream) {
+                        progress();
+                        stream.enqueue(chunk);
+                      },
+                    }),
+                  ),
+                )
+              : response;
+          files[path] = new Uint8Array(await file.arrayBuffer());
         } catch (error) {
           files[path] = null;
           throw error;
@@ -500,11 +526,21 @@
 
       // Files only some arenas draw (the Neighborhood's house models) download once the
       // shell asks for them (`assets::request`), wanted before that arena is built.
+      // A stalled optional model must still settle so the arena can use
+      // its built-in houses for the whole round.
+      const modelTimeoutMs = 8000;
       globalThis.sloppyRequestFile = (path) => {
         if (path in files || !(path in assets)) return;
-        files[path] = fetchFile(path, "high").catch((error) =>
-          console.warn(`${path} did not download: ${message(error)}`),
-        );
+        const controller = new AbortController();
+        let timer;
+        const progress = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => controller.abort(), modelTimeoutMs);
+        };
+        progress();
+        files[path] = fetchFile(path, "high", controller.signal, progress)
+          .catch((error) => console.warn(`${path} did not download: ${message(error)}`))
+          .finally(() => clearTimeout(timer));
       };
 
       // The shader stages the chosen build draws, generated with it (bun run wasm,
@@ -572,9 +608,9 @@
         } else {
           [glue, binary, shaders] = webglBuild();
         }
-        let init, response, complete;
+        let init, module, complete;
         try {
-          [{ default: init, glueUrl }, { response, complete }] = await Promise.all([
+          [{ default: init, glueUrl }, { module, complete }] = await Promise.all([
             glue.catch((error) => {
               throw new Error(`The game's code did not load: ${message(error)}`);
             }),
@@ -594,7 +630,7 @@
         }
         if (init) {
           try {
-            await init({ module_or_path: response });
+            await init({ module_or_path: module });
             performance.mark("sloppy:shell-started");
           } catch (error) {
             if (!(await complete)) {

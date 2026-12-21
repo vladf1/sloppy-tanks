@@ -18,7 +18,7 @@ use sloppy_core::net::client::POLL_MS;
 use sloppy_core::sim::game_options::GameOptions;
 use sloppy_core::sim::map_options::{MapId, is_extra_level};
 use sloppy_core::sim::maps::MAPS;
-use sloppy_core::sim::{MatchPhase, SimEventType, Team};
+use sloppy_core::sim::{GameMode, MatchPhase, SimEventType, Team};
 use sloppy_render::gpu::RenderTarget;
 use sloppy_render::presentation::PrepareStatus;
 use sloppy_render::presentation::generated::theme_bakes;
@@ -53,7 +53,7 @@ use crate::window_input::{Battle, Request, WindowInput};
 const PREPARE_BUDGET: u32 = 4;
 /// Milliseconds of a redraw that preparation steps may take before the menu paints;
 /// a step that is the arena's scenery or a native pipeline compile can overrun it.
-const PREPARE_SLICE_MS: f64 = 8.0;
+pub(crate) const PREPARE_SLICE_MS: f64 = 8.0;
 /// The window's first size, in points.
 #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 const WINDOW_SIZE: winit::dpi::LogicalSize<f64> = winit::dpi::LogicalSize::new(1280.0, 800.0);
@@ -159,10 +159,18 @@ impl App {
         match self.mode.take() {
             Some(Mode::Single(mut session)) => match session.pending_room.take() {
                 Some(selection) => {
+                    #[cfg(target_arch = "wasm32")]
+                    let prefetched = session.game.renderer().hold_texture_prefetch();
                     let shell = session.into_shell();
                     crate::surface_layers::release(&shell.window);
                     links::show(Place::Room(&selection.room));
-                    self.launch(join_room(shell, selection, self.options.network.clone()))
+                    self.launch(join_room(
+                        shell,
+                        selection,
+                        self.options.network.clone(),
+                        #[cfg(target_arch = "wasm32")]
+                        prefetched,
+                    ))
                 }
                 None => {
                     self.mode = Some(Mode::Single(session));
@@ -265,10 +273,20 @@ fn user_agent() -> String {
 
 /// The room Battle Setup chose, with `network`'s tools; Battle Setup again with the room
 /// selected, saying why, when it fails.
-async fn join_room(shell: Shell, selection: RoomSelection, network: NetworkTools) -> Option<Mode> {
+async fn join_room(
+    shell: Shell,
+    selection: RoomSelection,
+    network: NetworkTools,
+    #[cfg(target_arch = "wasm32")] prefetched: Option<sloppy_render::gpu::TexturePrefetch>,
+) -> Option<Mode> {
     let window = shell.window.clone();
     let code = selection.room.clone();
-    match RoomSession::new(shell, selection, network).await {
+    let room = RoomSession::new(shell, selection, network).await;
+    // The new renderer has reserved the files it needs, including atlas crops
+    // it shares with the previous prefetch. A failed join releases every use.
+    #[cfg(target_arch = "wasm32")]
+    drop(prefetched);
+    match room {
         Ok(room) => {
             window.request_redraw();
             Some(Mode::Room(Box::new(room)))
@@ -453,6 +471,15 @@ pub fn view_config(window: &Window, prefs: &Preferences) -> ViewConfig {
     }
 }
 
+/// Poll even while the arena is loading. Leaving single player cancels GO,
+/// while Settings only holds it until the player closes the dialog.
+fn poll_start(ui: &mut UiState) -> bool {
+    if ui.rooms.multiplayer {
+        ui.starting = false;
+    }
+    ui.starting && ui.settings_draft.is_none()
+}
+
 /// What preparing the arena behind Battle Setup has reached (`prepareArena` in
 /// `game.ts`).
 #[derive(Debug, PartialEq)]
@@ -470,6 +497,11 @@ enum Progress {
 /// Preparing the chosen arena, and building what it left for later.
 #[derive(Debug, Default)]
 struct Preparation {
+    /// Only room links and returns can start without an arena.
+    options: Option<GameOptions>,
+    /// While waiting on an invite, fetch its files only when its map changes.
+    #[cfg(target_arch = "wasm32")]
+    downloading: Option<MapId>,
     /// The prepared options' arena is still preparing.
     preparing: bool,
     /// The library's wrecks, which preparation leaves for later, build a step a redraw
@@ -479,6 +511,20 @@ struct Preparation {
 }
 
 impl Preparation {
+    fn for_menu(rooms: &RoomsState, options: GameOptions) -> Self {
+        let preparing = rooms.warm_arena(options.map_mode);
+        Self {
+            options: preparing.then_some(options),
+            preparing,
+            ..Self::default()
+        }
+    }
+
+    /// Finish an arena already started, including its in-flight textures and bakes.
+    fn requested(&self, rooms: &RoomsState, wanted: GameOptions) -> Option<GameOptions> {
+        (self.options.is_some() || rooms.warm_arena(wanted.map_mode)).then_some(wanted)
+    }
+
     /// A new arena to prepare.
     fn restart(&mut self) {
         self.preparing = true;
@@ -522,6 +568,17 @@ fn map_bakes(map: MapId) -> &'static [&'static str] {
         .map_or(&[], |theme| theme_bakes(theme.as_str()))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn prefetch_room_map(renderer: &mut sloppy_render::gpu::Renderer, map: Option<MapId>) {
+    let files = map
+        .and_then(|id| {
+            sloppy_render::presentation::theme::Theme::from_name(id.as_str()).map_theme()
+        })
+        .map(sloppy_core::models::round_texture_files)
+        .unwrap_or_default();
+    renderer.prefetch_textures(&files);
+}
+
 /// The window, its game and everything around it.
 struct Session {
     window: Arc<Window>,
@@ -539,8 +596,6 @@ struct Session {
     build: String,
     /// The team the engine drew for the player (`initial_game_options`).
     human_team: Team,
-    /// The options the engine's world was built with.
-    prepared_options: GameOptions,
     preparation: Preparation,
     /// Battle Setup choices that have been on screen for a frame, ready to rebuild for.
     options_shown: Option<GameOptions>,
@@ -772,7 +827,7 @@ impl Session {
             audio,
             debug,
             build,
-            rooms,
+            mut rooms,
             seats,
             frame_log,
             autoplay,
@@ -783,6 +838,17 @@ impl Session {
         // The team is the seed's to draw.
         let extra_levels = debug || prefs.debug;
         let options = prefs.game_options(Team::Blue, extra_levels);
+        let opening_room = rooms.opening_room();
+        // Let the invite lookup run alongside renderer startup. The menu takes its
+        // answer below when available, or on a later frame as usual.
+        if opening_room {
+            rooms.poll(extra_levels);
+        }
+        // Overlap a returning player's house download with renderer startup.
+        #[cfg(target_arch = "wasm32")]
+        if !opening_room && options.map_mode == MapId::Neighborhood {
+            install_imported_home();
+        }
         let config = GameConfig {
             map: Some(options.map_mode),
             difficulty: Some(options.difficulty),
@@ -791,18 +857,30 @@ impl Session {
             human_team: None,
             game_mode: Some(options.game_mode),
             autoplay,
-            defer_arena: true,
+            ..GameConfig::default()
         };
         let view = ViewConfig {
             seed,
             ..view_config(&window, &prefs)
         };
-        let mut game = Game::create_with(target, view, config)
+        // Decode off-thread while creating the renderer. Leave the canvas
+        // conversion until the UI can actually show the sheet.
+        #[cfg(target_arch = "wasm32")]
+        let art = ui::icons::Art::preload_tanks();
+        let mut game = Game::create_menu(target, view, config)
             .await
             .map_err(engine_error)?;
+        if opening_room {
+            rooms.poll(extra_levels);
+        }
         let hud = game.hud().into_owned();
-        let overlay = Overlay::new(window.clone(), game.renderer())?;
         let human_team = hud.human_team;
+        let preparation =
+            Preparation::for_menu(&rooms, prefs.game_options(human_team, extra_levels));
+        if preparation.preparing {
+            game.begin_view();
+        }
+        let overlay = Overlay::new(window.clone(), game.renderer())?;
         let mut session = Self {
             human_team,
             window,
@@ -810,6 +888,8 @@ impl Session {
             overlay,
             input: WindowInput::default(),
             ui: UiState {
+                #[cfg(target_arch = "wasm32")]
+                art,
                 hud: Some(Rc::new(hud)),
                 status: "Building the arena…".into(),
                 rooms,
@@ -820,8 +900,7 @@ impl Session {
             bakes_started: Vec::new(),
             debug,
             build,
-            prepared_options: prefs.game_options(human_team, extra_levels),
-            preparation: Preparation::default(),
+            preparation,
             options_shown: None,
             in_round: false,
             phase: MatchPhase::Ready,
@@ -843,7 +922,6 @@ impl Session {
             prefs,
         };
         session.ui.starting = autoplay;
-        session.preparation.restart();
         Ok(session)
     }
 
@@ -1010,6 +1088,7 @@ impl Session {
                 }
             }
             Action::Resume => {
+                self.ui.confirm_solo_end = false;
                 self.input.controls.clear();
                 self.game.resume();
                 self.refresh_hud();
@@ -1022,6 +1101,17 @@ impl Session {
                 }
             }
             Action::EndBattle => {
+                if !self.ui.confirm_solo_end
+                    && self
+                        .ui
+                        .hud
+                        .as_ref()
+                        .is_some_and(|hud| hud.game_mode == GameMode::Solo)
+                {
+                    self.ui.confirm_solo_end = true;
+                    return;
+                }
+                self.ui.confirm_solo_end = false;
                 self.game.end_battle();
                 self.refresh_hud();
             }
@@ -1040,7 +1130,7 @@ impl Session {
                 if let Err(error) = self.game.respawn_in(kind) {
                     report!("{}", engine_error(error));
                 }
-                self.prepared_options = self.wanted_options();
+                self.preparation.options = Some(self.wanted_options());
             }
             Action::SelectAmmo(slot) => {
                 if self.phase == MatchPhase::Playing && self.alive {
@@ -1107,6 +1197,16 @@ impl Session {
 
     fn refresh_hud(&mut self) {
         let hud = self.game.hud();
+        if hud.match_state.phase == MatchPhase::Results
+            && let Some(audio) = &mut self.audio
+        {
+            audio.play(sloppy_web::sounds::result_cues(
+                self.ui.hud.as_ref().map(|old| &old.match_state),
+                &hud.match_state,
+                hud.human_team,
+                hud.game_mode,
+            ));
+        }
         self.phase = hud.match_state.phase;
         self.alive = hud.human.alive;
         self.ui.tick(self.hud_dt);
@@ -1135,27 +1235,49 @@ impl Session {
     /// that build it or create pipelines follow each other until the slice is spent;
     /// one that only waits (for textures, background compiles, the GPU) ends it.
     fn prepare(&mut self) -> Result<(), String> {
+        let start = poll_start(&mut self.ui);
         if !self.menu_shown {
             // The bake's workers start beside the first frame.
             self.start_bake_early();
             return Ok(());
         }
-        let wanted = self.wanted_options();
+        let Some(wanted) = self
+            .preparation
+            .requested(&self.ui.rooms, self.wanted_options())
+        else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let map = self.ui.rooms.invited_map();
+                if map != self.preparation.downloading {
+                    self.preparation.downloading = map;
+                    // The room needs the house models before it can build. Give
+                    // that file a connection before the textures queue up.
+                    if map == Some(MapId::Neighborhood) {
+                        install_imported_home();
+                    }
+                    prefetch_room_map(self.game.renderer(), map);
+                }
+            }
+            return Ok(());
+        };
         // The Neighborhood's arena waits for its houses' models (hashed files a page
         // downloads once the map is chosen): built before they arrive, the round would
         // show the coded houses. Other maps draw none and never download them.
         if wanted.map_mode == MapId::Neighborhood && !install_imported_home() {
             return Ok(());
         }
-        if wanted != self.prepared_options {
+        if Some(wanted) != self.preparation.options {
             // The rebuild's first step holds this thread for a moment: the player's new
             // choice, or GO's LOADING…, shows first, as the page waits for a paint.
             if self.options_shown.as_ref() != Some(&wanted) {
                 self.options_shown = Some(wanted);
                 return Ok(());
             }
-            self.game.set_game_options(&wanted);
-            self.prepared_options = wanted;
+            if !self.game.set_game_options(&wanted) {
+                // Opening Single Player on the choices the simulation already has.
+                self.game.begin_view();
+            }
+            self.preparation.options = Some(wanted);
             self.preparation.restart();
             // A bake started for the map left behind, unclaimed, can stop.
             if let Some(bake) = &self.bake
@@ -1169,7 +1291,7 @@ impl Session {
             self.ui.keep_hud(self.game.hud());
         }
         if !self.preparation.preparing {
-            if self.ui.starting {
+            if start {
                 self.begin_round();
             }
             return Ok(());
@@ -1180,7 +1302,7 @@ impl Session {
         loop {
             let building = self.game.building_arena();
             let status = self.prepare_step()?;
-            let progressed = building || status.compiled > 0;
+            let progressed = status.compiled > 0 || (building && !self.game.waiting_for_scenery());
             if status.ready || !progressed || now_ms() >= until {
                 return Ok(());
             }
@@ -1193,7 +1315,10 @@ impl Session {
         if self.bake.is_some() {
             return;
         }
-        let Some(&key) = map_bakes(self.prepared_options.map_mode).first() else {
+        let Some(options) = self.preparation.options else {
+            return;
+        };
+        let Some(&key) = map_bakes(options.map_mode).first() else {
             return;
         };
         if self.bakes_started.iter().any(|started| started == key) {
@@ -1306,7 +1431,7 @@ impl Session {
             let mut batch = std::mem::take(&mut self.events);
             self.game.take_events_into(&mut batch);
             if let Some(audio) = &mut self.audio {
-                audio.play(&batch);
+                audio.play(&batch.sounds);
             }
             // A death names its killer, who may have joined since the last refresh.
             if batch
@@ -1660,6 +1785,127 @@ mod tests {
             ready,
             ..PrepareStatus::default()
         }
+    }
+
+    /// Press GO before the arena is ready, then use another live setup control.
+    fn pending_go_then(label: &str) -> UiState {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        ui::theme::install(&context);
+        let prefs = Preferences::default();
+        let mut state = UiState {
+            rooms: ui::rooms::answered(vec![]),
+            ..UiState::default()
+        };
+        state.rooms.multiplayer = false;
+        let view = ui::View {
+            in_round: false,
+            phase: MatchPhase::Ready,
+            prefs: &prefs,
+            build: "test",
+            debug: false,
+            room: false,
+        };
+        let mut frame = |events| {
+            let mut actions = Vec::new();
+            let mut output = context.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| actions = ui::draw(ctx, &mut state, &view),
+            );
+            output.textures_delta.clear();
+            for action in actions {
+                match action {
+                    Action::Start => state.starting = true,
+                    Action::OpenSettings => ui::menus::open_settings(&mut state, &prefs),
+                    other => panic!("unexpected setup action {other:?}"),
+                }
+            }
+            automation::widgets(&context, &output.platform_output.accesskit_update.unwrap())
+        };
+        frame(vec![]);
+        frame(vec![]);
+        for target in ["GO!", label] {
+            let button = frame(vec![])
+                .into_iter()
+                .find(|w| w.enabled && w.label == target)
+                .unwrap_or_else(|| panic!("missing {target}"));
+            let pos = egui::pos2(
+                (button.x + button.width / 2.0) as f32,
+                (button.y + button.height / 2.0) as f32,
+            );
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+            frame(vec![click(false)]);
+        }
+        assert!(state.starting);
+        state
+    }
+
+    #[test]
+    fn an_invite_or_a_room_exit_waits_for_single_player_before_building_its_arena() {
+        let mut ui = UiState::default();
+        let wanted = Preferences::default().game_options(Team::Blue, false);
+        ui.rooms.open_link(Some("ABCD2345"));
+        let mut preparation = Preparation::for_menu(&ui.rooms, wanted);
+        assert!(!preparation.preparing);
+        assert_eq!(preparation.requested(&ui.rooms, wanted), None);
+        preparation.prebuild(|| panic!("the room list needs no wrecks"));
+
+        ui.rooms.multiplayer = false;
+        ui.starting = true;
+        assert_eq!(preparation.requested(&ui.rooms, wanted), Some(wanted));
+        assert!(poll_start(&mut ui), "GO may arrive on the first solo frame");
+
+        ui.rooms.returned_from("ABCD2345", "");
+        let returned = Preparation::for_menu(&ui.rooms, wanted);
+        assert_eq!(returned.requested(&ui.rooms, wanted), None);
+        assert!(!poll_start(&mut ui));
+    }
+
+    #[test]
+    fn multiplayer_without_an_invite_keeps_create_room_warm() {
+        let initial = Preferences::default().game_options(Team::Blue, false);
+        let changed = GameOptions {
+            human_team: Team::Red,
+            ..initial
+        };
+        let mut rooms = RoomsState::default();
+        rooms.open_link(None);
+        let preparation = Preparation::for_menu(&rooms, initial);
+        assert!(preparation.preparing);
+        assert_eq!(preparation.requested(&rooms, changed), Some(changed));
+    }
+
+    #[test]
+    fn multiplayer_cancels_pending_go_even_when_the_player_switches_back() {
+        let mut ui = pending_go_then("MULTIPLAYER");
+        assert!(ui.rooms.multiplayer);
+        assert!(!poll_start(&mut ui));
+        ui.rooms.multiplayer = false;
+        assert!(!poll_start(&mut ui));
+        ui.starting = true;
+        assert!(poll_start(&mut ui));
+    }
+
+    #[test]
+    fn settings_hold_pending_go_until_the_dialog_closes() {
+        let mut ui = pending_go_then("Settings");
+        assert!(ui.settings_draft.is_some());
+        assert!(!poll_start(&mut ui));
+        ui.settings_draft = None;
+        assert!(poll_start(&mut ui));
     }
 
     /// Single player builds the library's wrecks once the arena is ready and its menu

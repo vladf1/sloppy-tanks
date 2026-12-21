@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use sloppy_core::net::client::{ClientAction, POLL_MS, SavedSeat};
 use sloppy_core::net::protocol::RoomPhase;
-use sloppy_core::sim::Team;
 use sloppy_core::sim::map_options::{MapId, map_option_for};
+use sloppy_core::sim::{GameMode, Team};
 use sloppy_web::events::EventBatch;
 use sloppy_web::hud::Hud;
 use sloppy_web::room_notices::RoomNotice;
@@ -165,6 +165,19 @@ impl RoomSession {
         selection: RoomSelection,
         network: NetworkTools,
     ) -> Result<Self, Box<(Shell, String)>> {
+        // Once the player chooses Join or Create, overlap the house download with
+        // renderer startup. An invite can name a different map than single player.
+        #[cfg(target_arch = "wasm32")]
+        let map = selection
+            .choice
+            .create
+            .as_ref()
+            .map(|settings| settings.map_mode)
+            .or_else(|| shell.rooms.selected_map());
+        #[cfg(target_arch = "wasm32")]
+        if map == Some(MapId::Neighborhood) {
+            crate::app::install_imported_home();
+        }
         let window = shell.window.clone();
         let config = NetConfig {
             server: selection.server.clone(),
@@ -254,6 +267,10 @@ impl RoomSession {
             audio.set_volume(session.prefs.volume);
         }
         session.pump();
+        // Start the socket first. The actual arena replaces this prefetch if
+        // the host changed maps since the directory listed the room.
+        #[cfg(target_arch = "wasm32")]
+        crate::app::prefetch_room_map(session.game.renderer(), map);
         Ok(session)
     }
 
@@ -417,10 +434,30 @@ impl RoomSession {
                 menu,
                 arrivals,
             } => {
+                // Start the house download alongside the first baseline.
+                if lobby.settings.map_mode == MapId::Neighborhood {
+                    crate::app::install_imported_home();
+                }
                 self.menu
                     .lobby(*lobby, player_id, menu, arrivals, &mut self.ui);
             }
-            RoomNotice::Result(outcome) => self.menu.outcome = Some(outcome),
+            RoomNotice::Result { outcome, team } => {
+                // Only the transition out of a visible match sounds. A lobby
+                // update or reconnect can repeat the same result.
+                if self.menu.phase() == RoomPhase::Playing
+                    && !self.menu.joining
+                    && !self.hidden()
+                    && let Some(audio) = &mut self.audio
+                {
+                    audio.play(sloppy_web::sounds::result_cues(
+                        self.menu.outcome.as_ref(),
+                        &outcome,
+                        team,
+                        GameMode::Team,
+                    ));
+                }
+                self.menu.outcome = Some(outcome);
+            }
             RoomNotice::ResetFeedback => {
                 self.ui.reset_feedback();
                 self.menu.death_cause.clear();
@@ -698,6 +735,18 @@ impl RoomSession {
 
     /// One step of compiling the arena the room asked for, between frames.
     fn prepare(&mut self, now: f64) {
+        // A built arena keeps its chosen house models for the whole round.
+        // Keep pumping the room and showing the loading card until the file
+        // settles, just as Battle Setup does before building this map.
+        if self
+            .menu
+            .lobby
+            .as_ref()
+            .is_some_and(|lobby| lobby.settings.map_mode == MapId::Neighborhood)
+            && !crate::app::install_imported_home()
+        {
+            return;
+        }
         if self.bake.is_none()
             && let Some(key) = self.game.claim_texture_bake()
         {
@@ -720,26 +769,25 @@ impl RoomSession {
                 Err(_) => self.game.release_texture_bake(&key),
             }
         }
-        let status = self.game.prepare(PREPARE_BUDGET, now);
-        if status.ready {
-            self.preparing = false;
-            self.prebuilding = true;
+        let until = now_ms() + crate::app::PREPARE_SLICE_MS;
+        loop {
+            let status = self.game.prepare(PREPARE_BUDGET, now);
+            if status.ready {
+                self.preparing = false;
+                self.prebuilding = true;
+                break;
+            }
+            // Use any remaining time for another batch of pipelines. A cache
+            // read, background bake or pending GPU operation needs a redraw.
+            if status.compiled == 0 || status.gpu_pending || now_ms() >= until {
+                break;
+            }
         }
         self.pump();
     }
 
     /// One engine frame: input in, the drawn scene, its events and HUD out.
     fn frame(&mut self, now: f64) -> Result<(), String> {
-        // A Neighborhood room's arena may build before its house models arrive (its rounds
-        // are not held for them): rounds built after draw them. Other maps never fetch them.
-        if self
-            .menu
-            .lobby
-            .as_ref()
-            .is_some_and(|lobby| lobby.settings.map_mode == MapId::Neighborhood)
-        {
-            crate::app::install_imported_home();
-        }
         let input = self.input.take_input(self.first_person);
         let camera_input = input.zoom != 0.0 || input.toggle_view;
         let result = self
@@ -770,7 +818,7 @@ impl RoomSession {
             if value(slot::EVENTS) > 0.0 {
                 self.game.take_events_into(&mut self.events);
                 if let Some(audio) = &mut self.audio {
-                    audio.play(&self.events);
+                    audio.play(&self.events.sounds);
                 }
                 for event in &self.events.events {
                     self.ui.event(event);

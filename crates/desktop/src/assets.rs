@@ -123,9 +123,18 @@ impl Decoding {
 // rounds (ecolor's `mul_frac_round`), handed over as a bitmap that keeps them as they
 // are (exact, like the renderer's generated textures).
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export async function decodeImage(bytes) {
-  const exact = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
-  const bitmap = await createImageBitmap(new Blob([bytes]), exact);
+#[wasm_bindgen::prelude::wasm_bindgen(
+    inline_js = "const exact = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
+export async function decodeBitmap(bytes) {
+  try {
+    return await createImageBitmap(new Blob([bytes]), exact);
+  } catch {
+    return null;
+  }
+}
+export async function decodeImage(pending) {
+  const bitmap = await pending;
+  if (!bitmap) return null;
   const canvas = typeof OffscreenCanvas === 'function'
     ? new OffscreenCanvas(bitmap.width, bitmap.height)
     : Object.assign(document.createElement('canvas'), { width: bitmap.width, height: bitmap.height });
@@ -134,31 +143,40 @@ impl Decoding {
   bitmap.close();
   const image = context.getImageData(0, 0, canvas.width, canvas.height);
   const data = image.data;
+  // Most of the tank sheet is transparent. Clear those pixels in one store.
+  const pixels = new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
   for (let i = 0; i < data.length; i += 4) {
     const alpha = data[i + 3];
     if (alpha === 255) continue;
+    if (alpha === 0) {
+      pixels[i >> 2] = 0;
+      continue;
+    }
     for (let channel = i; channel < i + 3; channel++) {
       const product = data[channel] * alpha + 128;
       data[channel] = (product + (product >> 8)) >> 8;
     }
   }
   return createImageBitmap(image, exact);
-}")]
+}"
+)]
 extern "C" {
+    #[wasm_bindgen(js_name = decodeBitmap)]
+    pub fn decode_bitmap(bytes: &js_sys::Uint8Array) -> js_sys::Promise;
     #[wasm_bindgen(js_name = decodeImage)]
-    fn decode_image(bytes: &js_sys::Uint8Array) -> js_sys::Promise;
+    fn decode_image(bitmap: &js_sys::Promise) -> js_sys::Promise;
 }
 
-/// Decode the image file `bytes` with the browser into pixels that stay there: a
+/// Convert the browser’s decoded bitmap into pixels that stay there: a
 /// 1920×800 preview copied into the heap kept 6 MB of it for good. `context` repaints
 /// once it has.
 #[cfg(target_arch = "wasm32")]
-pub fn decode(bytes: &js_sys::Uint8Array, context: &egui::Context) -> Decoding {
+pub fn decode(bitmap: &js_sys::Promise, context: &egui::Context) -> Decoding {
     use wasm_bindgen::JsCast;
     let decoding = Decoding(std::rc::Rc::default());
     let slot = std::rc::Rc::clone(&decoding.0);
     let context = context.clone();
-    let promise = decode_image(bytes);
+    let promise = decode_image(bitmap);
     wasm_bindgen_futures::spawn_local(async move {
         let decoded = wasm_bindgen_futures::JsFuture::from(promise)
             .await

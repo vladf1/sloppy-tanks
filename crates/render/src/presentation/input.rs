@@ -105,6 +105,12 @@ fn sign(value: f32) -> i8 {
 }
 
 impl InputFrame {
+    /// Never spend spawn protection on an automatic shot. Explicit shots still
+    /// fire immediately, and CANCEL still suppresses the assisted trigger.
+    pub fn fire_with_assist(&self, protection: f64, on_target: impl FnOnce() -> bool) -> bool {
+        self.fire || (protection <= 0.0 && !self.aim_mode.cancelled() && on_target())
+    }
+
     /// Read a packed frame; missing slots read as 0 and non-finite values as 0.
     pub fn from_slice(data: &[f32]) -> Self {
         let get = |index: usize| {
@@ -176,20 +182,25 @@ pub struct CommandBuilder {
     /// Fire pressed since the last tick: a click on a frame that runs no tick (or
     /// waits for the GPU) still fires once after its release.
     fire: bool,
+    /// An arena tap can return to automatic tracking before the gun gets a tick.
+    /// Keep the tapped point with the queued press until then.
+    fire_pointer: Option<(f32, f32)>,
     mine: bool,
     ammo_selection: Option<AmmoSelection>,
     last_ammo_scroll_ms: Option<f64>,
 }
 
 impl CommandBuilder {
-    /// Queue this frame's one-shot actions. `active` is whether the player may
-    /// act (playing and alive); inactive presses are dropped, like the page's
-    /// input handlers did.
-    pub fn queue(&mut self, input: &InputFrame, active: bool, now_ms: f64) {
+    /// Queue this frame's one-shot actions and return the frame to aim with.
+    /// Inactive presses (out of play or dead) are dropped.
+    pub fn queue(&mut self, input: &InputFrame, active: bool, now_ms: f64) -> InputFrame {
         if !active {
-            return;
+            return *input;
         }
-        self.fire |= input.fire;
+        if input.fire {
+            self.fire = true;
+            self.fire_pointer = input.aim_mode.uses_pointer().then_some(input.pointer);
+        }
         if input.mine {
             self.mine = true;
         }
@@ -207,6 +218,22 @@ impl CommandBuilder {
             self.ammo_selection = Some(AmmoSelection::Step(input.wheel_ammo));
             self.last_ammo_scroll_ms = Some(now_ms);
         }
+        // A live mouse or manual drag still steers. Only idle tracking would
+        // redirect the queued shot. The trigger itself stays a one-shot.
+        if matches!(input.aim_mode, AimMode::Track | AimMode::Cancelled)
+            && let Some(pointer) = self.fire_pointer
+        {
+            return InputFrame {
+                aim_mode: if input.aim_mode == AimMode::Cancelled {
+                    AimMode::CancelledPointer
+                } else {
+                    AimMode::Pointer
+                },
+                pointer,
+                ..*input
+            };
+        }
+        *input
     }
 
     /// Drop queued actions (pause, death, results, a new round).
@@ -224,6 +251,7 @@ impl CommandBuilder {
         // Taken even while fire is held, so a click held over ticks fires no extra
         // shot after its release.
         let fire_pressed = std::mem::take(&mut self.fire);
+        self.fire_pointer = None;
         let mine = std::mem::take(&mut self.mine);
         let ammo_selection = self.ammo_selection.take().filter(|_| active);
         VehicleCommand {
@@ -322,6 +350,67 @@ mod tests {
         builder.queue(&pressed, true, 48.0);
         builder.clear();
         assert!(!builder.command(&released, 0.0, true).fire);
+    }
+
+    #[test]
+    fn a_tap_keeps_its_aim_until_a_tick_even_across_skipped_frames() {
+        let tap = InputFrame {
+            fire: true,
+            pointer: (0.5, -0.75),
+            ..InputFrame::default()
+        };
+        let released = InputFrame {
+            aim_mode: AimMode::Track,
+            ..InputFrame::default()
+        };
+        let mut builder = CommandBuilder::default();
+        // The GPU skips the tap, the next frame runs no simulation tick.
+        builder.queue(&tap, true, 0.0);
+        builder.queue(&released, true, 8.0);
+        let frame = builder.queue(&released, true, 16.0);
+        assert_eq!(frame.aim_mode, AimMode::Pointer);
+        assert_eq!(frame.pointer, tap.pointer);
+        assert!(builder.command(&frame, 1.5, true).fire);
+        assert!(!builder.command(&frame, 1.5, true).fire);
+        assert_eq!(builder.queue(&released, true, 24.0), released);
+
+        // A mouse still follows the cursor, and a pause drops aim and shot.
+        builder.queue(&tap, true, 32.0);
+        let mouse = InputFrame::default();
+        assert_eq!(builder.queue(&mouse, true, 40.0), mouse);
+        builder.clear();
+        assert_eq!(builder.queue(&released, true, 48.0), released);
+        assert!(!builder.command(&released, 0.0, true).fire);
+    }
+
+    #[test]
+    fn a_queued_field_tap_fires_once_while_cancel_is_held() {
+        let mut builder = CommandBuilder::default();
+        let tap = InputFrame {
+            fire: true,
+            pointer: (0.5, -0.75),
+            ..InputFrame::default()
+        };
+        builder.queue(&tap, true, 0.0);
+        let cancelled = InputFrame {
+            aim_mode: AimMode::Cancelled,
+            ..InputFrame::default()
+        };
+        let mut frame = builder.queue(&cancelled, true, 16.0);
+        assert!(frame.aim_mode.uses_pointer());
+        assert_eq!(frame.pointer, tap.pointer);
+        frame.fire = frame.fire_with_assist(0.0, || true);
+        assert!(builder.command(&frame, 1.5, true).fire);
+        assert!(!builder.command(&frame, 1.5, true).fire);
+    }
+
+    #[test]
+    fn only_a_deliberate_shot_can_drop_spawn_protection() {
+        let mut input = InputFrame::default();
+        assert!(!input.fire_with_assist(0.01, || panic!("traced while protected")));
+        assert!(input.fire_with_assist(0.0, || true));
+        input.fire = true;
+        assert!(input.fire_with_assist(2.0, || panic!("traced a manual shot")));
     }
 
     #[test]

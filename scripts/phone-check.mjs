@@ -13,11 +13,13 @@ import {
   clickWidget,
   collectErrors,
   fingers,
+  findWidget,
   launchChrome,
   nextFrame,
   openShell,
   tapWidget,
   untilState,
+  untilWidget,
 } from "./browser-helpers.mjs";
 
 const out = "artifacts/performance/phone-check";
@@ -54,6 +56,20 @@ const settled = async (page, ms) => {
   return debug(page);
 };
 const widgets = (page) => page.evaluate(() => window.sloppyShell.widgets());
+
+async function checkPhoneButtons(page, viewport, labels) {
+  for (const label of labels) {
+    const button = await untilWidget(page, label);
+    assert.ok(Math.min(button.width, button.height) >= 44, `${label} has a thumb-sized target`);
+    assert.ok(
+      button.x >= 0 &&
+        button.y >= 0 &&
+        button.x + button.width <= viewport.width + 0.5 &&
+        button.y + button.height <= viewport.height + 0.5,
+      `${label} fits the phone`,
+    );
+  }
+}
 
 /** Battle Setup shows exactly the phone's choices, each inside `viewport`. */
 async function phoneSetup(page, viewport, what, difficulty = "Easy") {
@@ -144,12 +160,18 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   );
   await shot("round");
 
-  // The ammo key over the fire stick: with crates' rounds aboard a tap loads the next
-  // one, while a thumb drives.
+  // Even with Standard alone the key explains how to get more rounds, without firing.
   assert.ok(layout.ammo, `${name}: a phone's ammo key`);
-  await page.evaluate(() => window.sloppyShell.debug("giveAmmo", 3));
   const loaded = async () =>
     (await nextFrame(page, ["hud"])).extras.hud.human.ammo.find((slot) => slot.selected).weapon;
+  const shotsBefore = shots(await debug(page));
+  await tapWidget(page, touch, "Next ammo");
+  assert.equal(await loaded(), "standard", `${name}: the hint leaves Standard loaded`);
+  assert.equal(shots(await debug(page)), shotsBefore, `${name}: the ammo tap stays off the field`);
+  await shot("ammo-hint");
+
+  // With crates' rounds aboard a tap loads the next one, while a thumb drives.
+  await page.evaluate(() => window.sloppyShell.debug("giveAmmo", 3));
   const first = await loaded();
   const drive = middle(layout.stick);
   await touch.start(5, ...drive);
@@ -209,13 +231,124 @@ async function playPhone(name, viewport, [tank, tankKind], [map, mapId]) {
   // The top row's pause, END BATTLE, the battle report and BATTLE SETUP.
   await tapWidget(page, touch, "Pause");
   await untilState(page, (state) => state.phase === "paused", { what: `${name}: the pause` });
+  const actions = ["Close", "END BATTLE", "RESUME", "SETTINGS"];
+  await checkPhoneButtons(page, viewport, actions);
+  await shot("pause");
+  if (viewport.width < viewport.height) {
+    const wideClose = await untilWidget(page, "Close");
+    const narrow = { width: 320, height: 568 };
+    await page.setViewportSize(narrow);
+    await untilState(
+      page,
+      async (s) =>
+        s.phase === "paused" &&
+        (await widgets(page)).some((w) => w.label === "Close" && w.x + w.width <= narrow.width),
+      { what: "Team pause on a 320-point phone" },
+    );
+    await nextFrame(page);
+    await checkPhoneButtons(page, narrow, [...actions, "Controls"]);
+    await shot("team-pause-narrow");
+    await page.setViewportSize(viewport);
+    await untilState(
+      page,
+      async () => {
+        const close = await findWidget(page, "Close");
+        return close && Math.abs(close.x - wideClose.x) < 1;
+      },
+      { what: "the Team pause returns to its original width" },
+    );
+    await nextFrame(page);
+  }
+  await tapWidget(page, touch, "Controls");
+  await checkPhoneButtons(page, viewport, [...actions, "Battle stats"]);
+  await shot("controls");
+  await tapWidget(page, touch, "Battle stats");
   await tapWidget(page, touch, "END BATTLE");
   await untilState(page, (state) => state.phase === "results", { what: `${name}: the report` });
   await page.waitForTimeout(800);
+  await checkPhoneButtons(page, viewport, ["PLAY AGAIN", "BATTLE SETUP"]);
   await shot("report");
   await tapWidget(page, touch, "BATTLE SETUP");
   await untilState(page, (state) => !state.inRound, { what: `${name}: Battle Setup again` });
   await phoneSetup(page, viewport, `${name} back from the report`, "Normal");
+  // A short or narrow Solo pause still fits all actions. Ending requires
+  // a separate tap away from END BATTLE, and Resume preserves the run.
+  await tapWidget(page, touch, "Solo Assault");
+  await untilState(page, (s) => s.prefs.gameMode === "solo" && s.ready, { what: "Solo ready" });
+  await page.evaluate((mapName) => {
+    localStorage.setItem(
+      `sloppy-records-v1:solo:${mapName.toUpperCase()}:normal`,
+      JSON.stringify({ longestLife: 94, kills: 8 }),
+    );
+  }, map);
+  await tapWidget(page, touch, "GO!");
+  await untilState(page, (s) => s.inRound && s.touchControls, { what: "Solo controls" });
+  await tapWidget(page, touch, "Pause");
+  await untilWidget(page, "END BATTLE");
+  const small =
+    viewport.width < viewport.height ? { width: 320, height: 568 } : { width: 568, height: 320 };
+  await page.setViewportSize(small);
+  await untilState(
+    page,
+    async (s) =>
+      s.phase === "paused" &&
+      (await widgets(page)).some(
+        (w) => w.label === "Close" && w.x + w.width <= small.width && w.y < small.height / 4,
+      ),
+    { what: "paused after resize" },
+  );
+  await nextFrame(page);
+  await checkPhoneButtons(page, small, actions);
+  await shot("solo-pause");
+  const end = await untilWidget(page, "END BATTLE");
+  await tapWidget(page, touch, "END BATTLE");
+  await checkPhoneButtons(page, small, ["RESUME", "END RUN"]);
+  const confirm = await untilWidget(page, "END RUN");
+  assert.ok(end.x + end.width / 2 < confirm.x, "a repeat tap cannot end the run");
+  await shot("confirm");
+  await tapWidget(page, touch, "RESUME");
+  await untilState(page, (s) => s.phase === "playing", { what: "same run resumed" });
+  await tapWidget(page, touch, "Pause");
+  await tapWidget(page, touch, "END BATTLE");
+  await tapWidget(page, touch, "END RUN");
+  await untilState(page, (s) => s.phase === "results", { what: "Solo ended with confirmation" });
+  await page.waitForTimeout(800);
+  await checkPhoneButtons(page, small, ["PLAY AGAIN", "BATTLE SETUP"]);
+  const tiles = (await nextFrame(page, ["hud"])).extras.hud.recap.report.tiles;
+  assert.equal(tiles.find((t) => t.label === "Longest life").footer, "BEST 1:34");
+  assert.equal(tiles.find((t) => t.label === "Kills").footer, "BEST 8");
+  await shot("solo-report");
+  await tapWidget(page, touch, "PLAY AGAIN");
+  await untilState(page, (s) => s.phase === "playing" && s.touchControls, { what: "Solo replay" });
+  await untilWidget(page, "Switch view");
+  await tapWidget(page, touch, "Switch view");
+  await untilState(page, (s) => s.firstPerson && s.extras.debug.view.inFirstPerson, {
+    extras: ["debug"],
+    what: `${name}: Cockpit on replay`,
+  });
+  await shot("cockpit");
+  const cockpit = await nextFrame(page, ["debug"]);
+  const [x, y] = middle(cockpit.touchLayout.fire);
+  const yaw = cockpit.extras.debug.view.firstPerson.yaw;
+  await touch.start(8, x, y);
+  await touch.move(8, x + 48, y);
+  await untilState(
+    page,
+    (s) => {
+      const delta = s.extras.debug.view.firstPerson.yaw - yaw;
+      return Math.atan2(Math.sin(delta), Math.cos(delta)) < -0.08;
+    },
+    { extras: ["debug"], what: `${name}: steering right while firing in Cockpit` },
+  );
+  await touch.end(8);
+  await tapWidget(page, touch, "Pause");
+  await tapWidget(page, touch, "Controls");
+  await checkPhoneButtons(page, small, [...actions, "Battle stats"]);
+  await shot("cockpit-help");
+  await tapWidget(page, touch, "RESUME");
+  await untilState(page, (s) => s.phase === "playing" && s.firstPerson, {
+    what: "resume in Cockpit",
+  });
   assert.equal((await nextFrame(page)).error, null, `${name}: renderer errors`);
   await context.close();
 }

@@ -651,6 +651,10 @@ pub enum DeathStyle {
 pub struct SimEvent {
     #[serde(rename = "type")]
     pub kind: SimEventType,
+    /// This impact shares its sound with a bounce. Set before prediction
+    /// can separate the two effects, without adding a field to the wire format.
+    #[serde(skip)]
+    pub ricochet_contact: bool,
     pub x: f64,
     pub z: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -691,10 +695,18 @@ pub struct SimEvent {
 }
 
 impl SimEvent {
+    /// Whether the viewer's weapon hit an enemy, including a hit that wrecked it.
+    pub fn is_enemy_hit_by(&self, viewer: u32, team: Option<Team>) -> bool {
+        matches!(self.kind, SimEventType::Hurt | SimEventType::Death)
+            && self.owner == Some(viewer)
+            && self.team != team
+    }
+
     /// An event of `kind` at a planar position with every optional field unset.
     pub fn at(kind: SimEventType, x: f64, z: f64) -> Self {
         Self {
             kind,
+            ricochet_contact: false,
             x,
             z,
             id: None,
