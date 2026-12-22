@@ -23,7 +23,7 @@ use super::ease::EaseTable;
 use super::explosions::{WIND, smoke_puff};
 use super::pool::{PoolBuffer, record};
 use super::random::CosmeticRandom;
-use super::sparks::{EMBERS, Sparks, glow, ground_glow};
+use super::sparks::{EMBERS, Sparks, glow, ground_glow, rim_glow};
 use crate::color::hex_to_linear;
 
 pub const MAX_BURNING_WRECKS: usize = 12;
@@ -48,6 +48,8 @@ const COLUMN_BASE: f64 = 1.6;
 const COLUMN_GROWTH: f64 = 1.6;
 /// A wreck resting on its roof smokes, but the covered openings cannot vent flame.
 const UPTURNED: f32 = -0.3;
+/// Coals glow only in a hull standing on its tracks (`wreck_aging.wgsl`).
+const RIM_UPRIGHT: f32 = 0.75;
 /// Flames stand this deep in their opening (m), below its floor when it has one
 /// (the open turret ring's well, whose rim then hides their root along its
 /// curve): just enough that no gap shows under them, while their ragged root
@@ -92,6 +94,12 @@ const GLOW_OPACITY: f64 = 0.4;
 const BLOOM_SIZE: f32 = 4.2;
 const BLOOM_COLOR: [f32; 3] = [1.5, 0.46, 0.07];
 const BLOOM_OPACITY: f64 = 0.3;
+/// Emberlight on the open turret ring's lip: its colour, its opacity under a full
+/// fire, the share left while the wreck smoulders, and its height over the deck (m).
+const RIM_COLOR: [f32; 3] = [0.95, 0.2, 0.03];
+const RIM_OPACITY: f64 = 0.42;
+const RIM_SMOULDER: f64 = 0.55;
+const RIM_LIFT: f32 = 0.03;
 const FIRE_LIGHT: f64 = 13.0;
 const FIRE_LIGHT_COLOR: u32 = 0xff9a55;
 /// The light's (and the ground glow's) share of the fire, steady whatever the
@@ -552,6 +560,22 @@ fn draw(
         puffs,
         soot,
     );
+    // The coals outlast the smoke, so their light holds until near its end.
+    let smoulder = settled * (1.0 - smoothstep(age, SMOULDER_SECONDS * 0.8, SMOULDER_SECONDS));
+    let emberlight = left * smoulder * (RIM_SMOULDER + (1.0 - RIM_SMOULDER) * fire);
+    if let Some(ring) = burner.vents.first().filter(|vent| vent.depth > 0.0)
+        && normal.y > RIM_UPRIGHT
+        && emberlight > 0.0
+    {
+        let [r, g, b] = RIM_COLOR;
+        rim_glow(
+            &mut sparks.records,
+            top + normal * RIM_LIFT,
+            normal,
+            ring.half_size.x as f32 * scale,
+            [r, g, b, (emberlight * RIM_OPACITY) as f32],
+        );
+    }
     if fire <= 0.0 {
         return;
     }

@@ -1,9 +1,10 @@
-//! Shell tracers: every shell, pellet and disc in flight burns as hot metal with a
-//! small halo in the firing team's colour, and draws a thin thread of smoke that hangs
-//! where it flew and thins away, so shots read from the top-down camera as bright
-//! points with a line behind them. The thread grows out of the muzzle rather than
-//! reaching back into the tank that fired it, and outlasts the shell for a moment.
-//! Written into the additive streak pool after the sparks each frame.
+//! Shell tracers: a glowing streak in the firing team's colour behind every shell,
+//! pellet and disc in flight, with a halo of that colour and a white-hot point on its
+//! head, so a player sees from the top-down camera that a shot is coming and whose it
+//! is. A faint thread of smoke in the same colour hangs where it flew and thins away.
+//! Both grow out of the muzzle rather than reaching back into the tank that fired, and
+//! the smoke outlasts the shell for a moment. Written into the additive streak pool
+//! after the sparks each frame.
 
 use glam::Vec3;
 use sloppy_core::sim::Weapon;
@@ -15,22 +16,22 @@ use super::projectiles::{PROJECTILE_CAPACITY, shot_position};
 use super::sparks::{glow, shell_smoke, tracer_streak};
 use crate::color::hex_to_linear;
 
-/// The burning base's light, and how much of the team's colour tints it.
-const HOT: [f32; 3] = [3.4, 1.55, 0.36];
-const HOT_TEAM_SHARE: f32 = 0.12;
-const TRACER_OPACITY: f32 = 0.95;
+/// How hot a tracer burns over its team's colour, and the white it adds. The colour
+/// says whose shell it is, so nothing else may tint it.
+const TRACER_GAIN: f32 = 3.6;
+const TRACER_WHITE: f32 = 0.7;
+const TRACER_OPACITY: f32 = 0.9;
 /// A tracer's width grows with its shell's speed: this many metres per m/s.
 const WIDTH_PER_SPEED: f32 = 0.0035;
-/// The glow of the burning base: how much of it is the team's colour, how hot that
-/// burns, its opacity, and how far behind the shell's middle it sits, in its diameters.
-const HALO_TEAM_SHARE: f32 = 0.3;
-const HALO_TEAM_GAIN: f32 = 2.4;
-const HALO_OPACITY: f32 = 0.62;
-const HALO_BEHIND: f32 = 0.6;
-/// The smoke thread: its light (linear, added), its width (m) and longest reach (m),
-/// and how long (s) it hangs once its shell is gone.
-const SMOKE: [f32; 3] = [0.62, 0.57, 0.5];
-const SMOKE_OPACITY: f32 = 0.26;
+/// The head's halo in the team's colour, and the white-hot point inside it: its size
+/// as a share of the halo's, and its light.
+const HALO_OPACITY: f32 = 0.55;
+const HEAD_SHARE: f32 = 0.35;
+const HEAD_WHITE: [f32; 4] = [3.2, 2.9, 2.4, 0.95];
+/// The smoke thread: its share of the tracer's light, its opacity, its width (m) and
+/// longest reach (m), and how long (s) it hangs once its shell is gone.
+const SMOKE_LIGHT: f32 = 0.45;
+const SMOKE_OPACITY: f32 = 0.13;
 const SMOKE_WIDTH: f32 = 0.62;
 const SMOKE_REACH: f32 = 10.0;
 const SMOKE_LINGER: f32 = 0.4;
@@ -38,10 +39,10 @@ const SMOKE_LINGER: f32 = 0.4;
 /// A munition's tracer: tail length and width, and head glow diameter (m).
 fn tracer(kind: Weapon) -> Option<(f32, f32, f32)> {
     match kind {
-        Weapon::Standard => Some((2.6, 0.22, 0.95)),
-        Weapon::Spread => Some((1.4, 0.14, 0.6)),
-        Weapon::Piercing => Some((3.8, 0.16, 0.85)),
-        Weapon::Ricochet => Some((1.7, 0.2, 0.9)),
+        Weapon::Standard => Some((5.5, 0.2, 1.1)),
+        Weapon::Spread => Some((2.4, 0.13, 0.65)),
+        Weapon::Piercing => Some((7.0, 0.14, 0.9)),
+        Weapon::Ricochet => Some((3.0, 0.18, 1.0)),
         // Missiles carry their own flame and smoke trail.
         Weapon::Rocket | Weapon::Tow => None,
     }
@@ -52,6 +53,7 @@ fn tracer(kind: Weapon) -> Option<(f32, f32, f32)> {
 #[derive(Clone, Copy, Debug)]
 struct Flight {
     id: u32,
+    team: usize,
     start: Vec3,
     head: Vec3,
     direction: Vec3,
@@ -60,13 +62,13 @@ struct Flight {
 }
 
 impl Flight {
-    fn draw_smoke(&self, streaks: &mut PoolBuffer) {
+    fn draw_smoke(&self, color: [f32; 3], streaks: &mut PoolBuffer) {
         let length = self.head.distance(self.start).min(SMOKE_REACH);
         let left = 1.0 - self.spent.unwrap_or(0.0) / SMOKE_LINGER;
         if length < SMOKE_WIDTH || left <= 0.0 {
             return;
         }
-        let [r, g, b] = SMOKE;
+        let [r, g, b] = color.map(|c| c * SMOKE_LIGHT);
         shell_smoke(
             streaks,
             self.head,
@@ -82,20 +84,16 @@ impl Flight {
 pub struct Tracers {
     /// Shells in flight and the smoke of those just gone; reused every frame.
     flights: Vec<Flight>,
-    /// Per team, the hot streak's and the halo's colours.
-    colors: [[[f32; 3]; 2]; 2],
+    /// Each team's light.
+    colors: [[f32; 3]; 2],
 }
 
 impl Default for Tracers {
     fn default() -> Self {
-        let mix = |a: f32, b: f32, share: f32| a + (b - a) * share;
         Self {
             flights: Vec::with_capacity(PROJECTILE_CAPACITY),
-            colors: TEAM_COLORS.map(|hex| {
-                let team = hex_to_linear(hex).map(|c| c * HALO_TEAM_GAIN);
-                [HOT_TEAM_SHARE, HALO_TEAM_SHARE]
-                    .map(|share| [0, 1, 2].map(|i| mix(HOT[i], team[i], share)))
-            }),
+            colors: TEAM_COLORS
+                .map(|hex| hex_to_linear(hex).map(|c| c * TRACER_GAIN + TRACER_WHITE)),
         }
     }
 }
@@ -144,6 +142,7 @@ impl Tracers {
                     if self.flights.len() < PROJECTILE_CAPACITY {
                         self.flights.push(Flight {
                             id: shot.id,
+                            team: shot.team.index(),
                             start: position,
                             head: position,
                             direction,
@@ -155,7 +154,7 @@ impl Tracers {
             };
             let length = length.min(position.distance(start)).max(width);
             let width = width + speed as f32 * WIDTH_PER_SPEED;
-            let [[r, g, b], [hr, hg, hb]] = self.colors[shot.team.index()];
+            let [r, g, b] = self.colors[shot.team.index()];
             tracer_streak(
                 streaks,
                 position,
@@ -164,11 +163,11 @@ impl Tracers {
                 length,
                 [r, g, b, TRACER_OPACITY],
             );
-            let base = position - direction * (head * HALO_BEHIND);
-            glow(streaks, base, head, [hr, hg, hb, HALO_OPACITY]);
+            glow(streaks, position, head, [r, g, b, HALO_OPACITY]);
+            glow(streaks, position, head * HEAD_SHARE, HEAD_WHITE);
         }
         for flight in &self.flights {
-            flight.draw_smoke(streaks);
+            flight.draw_smoke(self.colors[flight.team], streaks);
         }
     }
 }
@@ -201,13 +200,13 @@ mod tests {
             shell(2, Weapon::Rocket, 0.0),
         ];
         tracers.update(&shots, 1.0, 0.0, &mut streaks);
-        assert_eq!(streaks.len(), 2, "one shell's tail and head, no smoke yet");
+        assert_eq!(streaks.len(), 3, "one shell's tail and head, no smoke yet");
         let first = streaks.records()[0].world().y_axis.length();
         streaks.clear();
         let shots = [shell(1, Weapon::Standard, 2.0)];
         tracers.update(&shots, 1.0, 0.0, &mut streaks);
-        assert_eq!(streaks.len(), 3, "its tail, head and smoke");
-        for slot in [0, 2] {
+        assert_eq!(streaks.len(), 4, "its tail, head and smoke");
+        for slot in [0, 3] {
             let grown = streaks.records()[slot].world().y_axis.length();
             assert!(
                 grown > first && (grown - 2.0).abs() < 1e-4,
@@ -230,7 +229,7 @@ mod tests {
         tracers.update(&[back], 1.0, 0.01, &mut streaks);
         assert_eq!(
             streaks.len(),
-            3,
+            4,
             "the turned shell's tail and head, the old smoke"
         );
         streaks.clear();

@@ -34,7 +34,10 @@ const KIND_TRACER: f32 = 3.0;
 /// A licking flame, with its seed in the kind's fraction (0..0.49).
 const KIND_FLAME: f32 = 4.0;
 const KIND_GROUND_GLOW: f32 = 5.0;
+const KIND_RIM_GLOW: f32 = 5.25;
 const KIND_SHELL_SMOKE: f32 = 6.0;
+/// How far a rim's glow reaches, in its opening's radii (`RIM_LIP` in `streak.wgsl`).
+const RIM_GLOW_REACH: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spark {
@@ -420,6 +423,28 @@ pub fn ground_glow(records: &mut PoolBuffer, center: Vec3, diameter: f32, tint: 
         center,
     );
     records.push(record(world, tint, [0.0, 1.0, 0.0, KIND_GROUND_GLOW]))
+}
+
+/// Emberlight on the lip of a round opening of `radius` metres: a ring lying in the
+/// plane of `normal`, which must point up.
+pub fn rim_glow(
+    records: &mut PoolBuffer,
+    center: Vec3,
+    normal: Vec3,
+    radius: f32,
+    tint: [f32; 4],
+) -> bool {
+    let diameter = 2.0 * radius * RIM_GLOW_REACH;
+    let world = Mat4::from_scale_rotation_translation(
+        Vec3::new(diameter, diameter, 1.0),
+        Quat::IDENTITY,
+        center,
+    );
+    records.push(record(
+        world,
+        tint,
+        [normal.x, normal.y, normal.z, KIND_RIM_GLOW],
+    ))
 }
 
 /// A flame tongue from `base`, `length` metres along `direction`. The shader's

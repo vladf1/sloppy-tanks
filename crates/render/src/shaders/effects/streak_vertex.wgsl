@@ -6,6 +6,14 @@ fn effect_world(w: ptr<function, EffectWorld>, v: EffectVertex) {
         (*w).position = v.instance_origin + frame.camera_right.xyz * corner.x + frame.camera_up.xyz * corner.y;
         return;
     }
+    if kind > 5.1 && kind < 5.5 {
+        // Flat on the deck an opening's lip glows on, its front face up.
+        let normal = v.instance_data.xyz;
+        let flat = vec2f(corner.x, -corner.y);
+        let climb = -dot(normal.xz, flat) / max(normal.y, 0.3);
+        (*w).position = v.instance_origin + vec3f(flat.x, climb, flat.y);
+        return;
+    }
     if kind > 4.5 && kind < 5.5 {
         (*w).position = v.instance_origin + vec3f(corner.x, 0.0, corner.y);
         return;

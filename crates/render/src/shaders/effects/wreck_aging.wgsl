@@ -55,6 +55,21 @@ fn wreck_belt(uv: vec2f, links_per_pixel: f32) -> vec3f {
     return steel * mix(0.7, 0.2 + 0.9 * shoe, resolved);
 }
 
+// The bed of a burnt-out well or hatch (a disc whose uv spans it): black clinker with
+// coals alight in its gaps, thickest against the wall, where they redden the rim.
+fn wreck_embers(s: ptr<function, Surface>, uv: vec2f, lit: f32) {
+    let out = length(uv * 2.0 - 1.0);
+    let heap = value_noise(uv * 4.0 + vec2f(5.3, 1.7));
+    let coal = value_noise(uv * 13.0 + vec2f(2.1, 8.4));
+    let wall = smoothstep(0.45, 1.0, out);
+    let heat = smoothstep(0.5, 0.82, heap * 0.5 + coal * 0.5 + wall * 0.2);
+    let breathe = 0.8 + 0.2 * sin(frame.camera_position.w * 2.1 + heap * 9.0);
+    let light = (*s).emissive * lit;
+    (*s).color *= 0.35 + 0.9 * coal;
+    (*s).emissive = light * (heat * breathe * mix(vec3f(0.55, 0.3, 0.2), vec3f(1.5, 2.4, 2.0), heat * heat)
+        + vec3f(0.1, 0.06, 0.05) * wall);
+}
+
 fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // Derivatives first, in uniform control flow.
     let links_per_pixel = fwidth(f.uv.x);
@@ -110,6 +125,11 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // turret well, never as a disc on an upturned belly: a hull on its side or its
         // roof (instance_data.z) shows none.
         let upright = select(1.0, smoothstep(0.6, 0.9, f.instance_data.z), f.instance_data.y > 0.5);
-        (*s).emissive *= brightness * 0.55 * up * upright;
+        let lit = brightness * 0.55 * up * upright;
+        if (*s).emissive.r > 0.0 && lit > 0.0 {
+            wreck_embers(s, f.uv, lit);
+        } else {
+            (*s).emissive = vec3f(0.0);
+        }
     }
 }
