@@ -489,7 +489,7 @@ fn limb(
 }
 
 /// Leaf tint per family; it multiplies the foliage texture.
-const LEAF_COLORS: [u32; 6] = [0xb0bd86, 0x98ac90, 0xb0be8c, 0xb3c08c, 0xc6d08e, 0xd2d08a];
+const LEAF_COLORS: [u32; 6] = [0xa9b892, 0x97ab9a, 0xa6b795, 0xb4b99a, 0xbcc39e, 0xc6c39a];
 /// Bark tint per family: warm pine, grey-brown spruce, fir and oak; the pale
 /// families use their own birch bark colors.
 const BARK_COLORS: [u32; 4] = [0xb89c86, 0x9e9286, 0xa6998c, 0x9e9488];
@@ -533,30 +533,30 @@ pub enum TreeLook {
 }
 
 /// The parkway sycamores' leaves, linear tints over the sprig texture's green (they may
-/// pass 1: the product stays a leaf's colour): clear gold and fresh olive at either end of a
+/// pass 1: the product stays a leaf's colour): dull gold and brown olive at either end of a
 /// tree's mix, and the green of the few that have not turned (this share of them); each
 /// tree this much lighter or darker either way. Their bark, birch's pale bark darker.
-const SYCAMORE_GOLD: [f64; 3] = [1.5, 0.98, 0.95];
-const SYCAMORE_OLIVE: [f64; 3] = [0.8, 0.95, 0.8];
+const SYCAMORE_GOLD: [f64; 3] = [1.36, 0.79, 1.3];
+const SYCAMORE_OLIVE: [f64; 3] = [1.06, 0.76, 1.1];
 const SYCAMORE_GREEN: [f64; 3] = [0.6, 0.66, 0.42];
 const SYCAMORE_STILL_GREEN: f64 = 0.12;
 const SYCAMORE_VALUE: f64 = 0.1;
 const SYCAMORE_BARK: u32 = 0xcdc3ad;
 
 /// Leaves are lighter than their texture's and families' colours multiply to: this much,
-/// so a crown stands a little above the lawn's green in the sun rather than under it.
-const LEAF_LIFT: f64 = 1.45;
-/// How far one tree's leaves stray from its family's colour either way: its lightness,
-/// and its warmth from olive to blue-green.
-const OWN_VALUE: f64 = 0.13;
-const OWN_WARMTH: f64 = 0.13;
+/// so a crown in the sun is about as light as the lawn and never the brightest green.
+const LEAF_LIFT: f64 = 1.06;
+/// The hues a species' trees come in (deep green, olive and a cooler grey-green), and how
+/// far one tree's lightness strays from its own either way.
+const OWN_HUES: [[f64; 3]; 3] = [[0.86, 0.94, 0.86], [1.12, 0.97, 0.88], [0.92, 1.0, 1.12]];
+const OWN_VALUE: f64 = 0.12;
 
 /// A cover tree's own linear leaf tint over its family's colour, so neighbours of one
 /// species differ.
 fn own_tint(seed: u32) -> [f64; 3] {
     let value = LEAF_LIFT * (1.0 + (seed_unit(seed, 14) - 0.5) * 2.0 * OWN_VALUE);
-    let warm = (seed_unit(seed, 15) - 0.45) * 2.0 * OWN_WARMTH;
-    [value * (1.0 + warm), value, value * (1.0 - warm)]
+    let hue = (seed_unit(seed, 15) * OWN_HUES.len() as f64) as usize;
+    OWN_HUES[hue.min(OWN_HUES.len() - 1)].map(|c| c * value)
 }
 
 /// A tree's bark surface, its bark's sRGB colour, its foliage material's colour and its
@@ -625,14 +625,16 @@ fn foliage_color(family: u32) -> u32 {
 }
 
 /// The light on a crown's underside and on its top (linear, per channel).
-const UNDERSIDE_LIGHT: [f64; 3] = [0.64, 0.82, 0.98];
-const CROWN_LIGHT: [f64; 3] = [1.5, 1.38, 1.03];
+const UNDERSIDE_LIGHT: [f64; 3] = [0.46, 0.56, 0.62];
+const CROWN_LIGHT: [f64; 3] = [1.4, 1.36, 1.28];
 /// What a card keeps of its light where its twig leaves the clump and at its leaves'
 /// tips, so each clump of leaves reads as a rounded cluster with a dark heart; and how
 /// much lighter or darker whole clumps are than their crown.
-const CARD_HEART: f64 = 0.7;
-const CARD_TIPS: f64 = 1.14;
+const CARD_HEART: f64 = 0.54;
+const CARD_TIPS: f64 = 1.18;
 const CLUMP_VALUE: f64 = 0.16;
+/// How far down a crown's side its cards still count as seen from overhead.
+const SEEN_FROM_SIDE: f64 = 0.8;
 /// How much a leaf's shading normal follows the crown's volume, its own clump's and its
 /// card's.
 const NORMAL_SHARES: [f64; 3] = [0.46, 0.44, 0.1];
@@ -715,19 +717,66 @@ fn clump_value(clump: DVec3) -> f64 {
     1.0 + (seed_unit(seed, 21) - 0.5) * 2.0 * CLUMP_VALUE
 }
 
+/// The smallest four-cornered outline round the leaves in each cell of the foliage
+/// textures (`OAK_CELLS`, `OVATE_CELLS`, then the conifer's spray), as shares across and up
+/// the cell from its bottom left, counter-clockwise: a card is cut to it, since a card's
+/// empty corners cost every pass that draws them as much as its leaves do.
+const OAK_OUTLINES: [[[f64; 2]; 4]; 2] = [
+    [[0.074, 0.0], [1.0, 0.0], [1.0, 0.828], [0.074, 0.828]],
+    [[0.004, 0.0], [0.98, 0.0], [0.901, 0.906], [0.004, 0.666]],
+];
+const OVATE_OUTLINES: [[[f64; 2]; 4]; 2] = [
+    [[0.101, 0.0], [0.995, 0.0], [0.826, 0.958], [0.0, 0.573]],
+    [[0.043, 0.0], [0.982, 0.0], [0.835, 0.835], [0.043, 0.696]],
+];
+const SPRAY_OUTLINE: [[f64; 2]; 4] = [[0.219, 0.0], [0.793, 0.0], [0.965, 0.979], [0.134, 0.979]];
+
+/// The outline of the leaves in the texture's `cell`, mirrored as the cell is.
+fn cell_outline(cell: [f64; 4]) -> [[f64; 2]; 4] {
+    let [u0, v0, u1, _] = cell;
+    let outlines = if v0 > 0.0 {
+        OAK_OUTLINES
+    } else {
+        OVATE_OUTLINES
+    };
+    if (u1 - u0).abs() > 0.75 {
+        return SPRAY_OUTLINE;
+    }
+    if u0 < u1 {
+        return outlines[usize::from(u0 > 0.25)];
+    }
+    let [a, b, c, d] = outlines[usize::from(u1 > 0.25)].map(|[s, t]| [1.0 - s, t]);
+    [b, a, d, c]
+}
+
 /// The foliage mesh of `cards`, shaded as part of `shape`: normals lean out of the
 /// crown and out of each card's clump, vertex colors carry the card's tint dimmed
 /// by the skylight its position receives and toward its clump's heart. Each card is
 /// wound to face out of the crown, so the side seen from outside keeps its normals in
-/// the still trees too, whose material flips them on a card's back.
+/// the still trees too, whose material flips them on a card's back. The cards at the top
+/// and outside of the crown come first, so from overhead they hide the ones inside it
+/// before those are shaded.
 fn foliage_mesh(cards: &[&Card], shape: &CrownShape, tint: [f64; 3]) -> Mesh {
     let mut positions = Vec::with_capacity(cards.len() * 6);
     let mut normals = Vec::with_capacity(cards.len() * 6);
     let mut uvs = Vec::with_capacity(cards.len() * 6);
     let mut colors = Vec::with_capacity(cards.len() * 6);
+    let mut cards = cards.to_vec();
+    cards.sort_by(|a, b| {
+        let seen_first = |card: &Card| {
+            let (outward, depth, _) = shape.locate(card.corners.iter().sum::<DVec3>() / 4.0);
+            depth * (outward.y + SEEN_FROM_SIDE)
+        };
+        seen_first(b).total_cmp(&seen_first(a))
+    });
     for card in cards {
         let [u0, v0, u1, v1] = card.cell;
-        let corner_uvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+        let outline = cell_outline(card.cell);
+        let corner_uvs = outline.map(|[s, t]| [u0 + (u1 - u0) * s, v0 + (v1 - v0) * t]);
+        let corners = outline.map(|[s, t]| {
+            let [a, b, c, d] = card.corners;
+            a.lerp(b, s).lerp(d.lerp(c, s), t)
+        });
         let [a, b, c, d] = card.corners;
         let face = (b - a).cross(d - a).normalize_or(DVec3::Y);
         let (out, _, _) = shape.locate((a + c) / 2.0);
@@ -738,15 +787,16 @@ fn foliage_mesh(cards: &[&Card], shape: &CrownShape, tint: [f64; 3]) -> Mesh {
             [0, 2, 1, 0, 3, 2]
         };
         let value = clump_value(card.clump);
-        let mut along = [CARD_HEART, CARD_HEART, CARD_TIPS, CARD_TIPS].into_iter();
+        let mut along = outline.into_iter();
         // Each corner shaded once: the card's two triangles share two of them.
-        let shaded = card.corners.map(|p| {
+        let shaded = corners.map(|p| {
             let (outward, depth, height) = shape.locate(p);
             let face = if face.dot(outward) < 0.0 { -face } else { face };
             let bulge = (p - card.clump).normalize_or(outward);
             let [crown, own, flat] = NORMAL_SHARES;
             let normal = (outward * crown + bulge * own + face * flat).normalize_or(outward);
-            let clump = value * along.next().unwrap_or(1.0);
+            let [_, t] = along.next().unwrap_or_default();
+            let clump = value * (CARD_HEART + (CARD_TIPS - CARD_HEART) * t);
             let light = CrownShape::light(depth, height).map(|k| k * clump);
             (
                 narrow(normal),
@@ -755,7 +805,7 @@ fn foliage_mesh(cards: &[&Card], shape: &CrownShape, tint: [f64; 3]) -> Mesh {
         });
         for index in order {
             let (normal, color) = shaded[index];
-            positions.push(narrow(card.corners[index]));
+            positions.push(narrow(corners[index]));
             normals.push(normal);
             uvs.push(corner_uvs[index].map(|v| v as f32));
             colors.push(color);
@@ -1297,5 +1347,36 @@ pub fn branch_drop_stage(node: &Node) -> Option<u32> {
         tree_part::BRANCH_STAGE_1 => Some(1),
         tree_part::BRANCH_STAGE_2 => Some(2),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A card cut to an outline that left its cell would show a neighbour's leaves, and one
+    /// wound the other way would face into the crown.
+    #[test]
+    fn cards_are_cut_inside_their_cells_and_keep_their_winding() {
+        let spray = [0.0, 0.0, 1.0, 1.0];
+        for cell in OAK_CELLS.into_iter().chain(OVATE_CELLS).chain([spray]) {
+            let [u0, v0, u1, v1] = cell;
+            for cell in [cell, [u1, v0, u0, v1]] {
+                let outline = cell_outline(cell);
+                assert!(
+                    outline
+                        .iter()
+                        .flatten()
+                        .all(|share| (0.0..=1.0).contains(share))
+                );
+                let area: f64 = (0..4)
+                    .map(|k| {
+                        let ([x0, y0], [x1, y1]) = (outline[k], outline[(k + 1) % 4]);
+                        (x0 * y1 - x1 * y0) / 2.0
+                    })
+                    .sum();
+                assert!(area > 0.5 && area < 0.8, "{cell:?} is cut to {area}");
+            }
+        }
     }
 }
