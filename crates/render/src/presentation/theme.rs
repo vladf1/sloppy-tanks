@@ -372,11 +372,13 @@ pub struct ThemeLook {
 
 /// Senda's ground bounce ([`ThemeLook::fill_ground`]).
 const SENDA_FILL_GROUND: u32 = 0xa08e74;
-/// Senda's early-afternoon autumn sun, about 43 degrees up in the south-west and a touch
-/// warmer than the village's, so shadows stay about as long as what casts them is high
-/// and leave the streets open, and its sky fill, the village's.
-const SENDA_SUN: (Vec3, u32, f32) = (Vec3::new(-42.0, 52.0, 36.0), 0xffe8cc, 4.1);
-const SENDA_FILL: (u32, f32) = (0x9eb6da, 1.8);
+/// Senda's clear early-afternoon sun, about 41 degrees up in the west. It stands beside
+/// the camera's view rather than behind it, so every roof has a lit and a shaded slope and
+/// the house fronts turn away from it; shadows stay about as long as what casts them is
+/// high and fall along the streets, not across them. Nearly white: a warmer sun turned the
+/// tile roofs, the stucco and the dry lawns into one brown. Its sky fill is the bluest.
+const SENDA_SUN: (Vec3, u32, f32) = (Vec3::new(-57.0, 50.0, 8.0), 0xffe8d0, 5.9);
+const SENDA_FILL: (u32, f32) = (0x94b2e6, 1.7);
 
 pub fn theme_look(theme: Theme) -> ThemeLook {
     /// The theme's value; extra levels take the village look.
@@ -388,8 +390,9 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         }
     }
     let quarry = theme == Theme::Quarry;
-    // A late-morning sun over the village, a low golden late-afternoon one over the
-    // harbor and a raking one across the quarry's layered rock.
+    // A morning sun from the village's side, so its houses and fences show a lit and a
+    // shaded face, a low golden late-afternoon one over the harbor and a raking one
+    // across the quarry's layered rock.
     let senda = theme == Theme::Senda;
     let sun_position = if senda {
         SENDA_SUN.0
@@ -398,7 +401,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
             theme,
             Vec3::new(-50.0, 34.0, 29.0),
             Vec3::new(-50.0, 30.0, 38.0),
-            Vec3::new(-45.0, 46.0, 28.0),
+            Vec3::new(-55.0, 45.0, 8.0),
         )
     };
     let shadow = if quarry {
@@ -424,8 +427,9 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
             SHADOW_DEPTH,
         )
     };
-    // Warm key, a soft blue-grey sky fill and a bounce tinted by each map's ground
-    // (grass, concrete, sand), so shade is lit rather than graded.
+    // A strong warm key against a dimmer blue sky fill (about five to one), and a bounce
+    // tinted by each map's ground (grass, concrete, sand), so sunlight reads as sunlight
+    // and shade is lit rather than graded.
     ThemeLook {
         sky: pick(theme, 0xd6c9b0, 0xa7bdc5, 0xaacbc2),
         fog_near: pick(theme, 110.0, 150.0, 210.0),
@@ -433,18 +437,18 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         sun_color: if senda {
             SENDA_SUN.1
         } else {
-            pick(theme, 0xffeedc, 0xffcf9c, 0xffeacc)
+            pick(theme, 0xfff0d2, 0xffc88c, 0xffe9c5)
         },
         sun_intensity: if senda {
             SENDA_SUN.2
         } else {
-            pick(theme, 4.3, 4.3, 4.3)
+            pick(theme, 5.4, 6.2, 5.6)
         },
         sun_position,
         fill_color: if senda {
             SENDA_FILL.0
         } else {
-            pick(theme, 0xa8b4cc, 0xb0b4bc, 0xa4b6d2)
+            pick(theme, 0x9cb8dc, 0x9cb2d8, 0xa4b8d8)
         },
         // Senda's bounce comes off driveways, sidewalks and stucco as much as lawn: a
         // warm grey, under which its cream and tan walls keep their colour in shade
@@ -452,19 +456,19 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_ground: if senda {
             SENDA_FILL_GROUND
         } else {
-            pick(theme, 0xbc8862, 0x8e8a82, 0x8c8c5e)
+            pick(theme, 0xac9276, 0x8e8a82, 0x8c8c5e)
         },
         fill_intensity: if senda {
             SENDA_FILL.1
         } else {
-            pick(theme, 1.45, 1.65, 1.65)
+            pick(theme, 1.6, 1.75, 1.75)
         },
         shadow,
         atmosphere: theme_atmosphere(theme),
     }
 }
 
-/// Each map's sky, haze and light, a distinct time of day: a crisp, clear late
+/// Each map's sky, haze and light, a distinct time of day: a crisp, clear
 /// morning over the pine village under a deep blue sky and white fair-weather
 /// cumulus; a golden late afternoon over the harbor, its horizon peach toward the sun
 /// and blue away from it over a cool sea; and a bright, hot desert day over the
@@ -490,10 +494,10 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
     /// A firm toe that keeps blacks black and shade readable, a long shoulder that
     /// keeps sunlit paint from flattening into one colour.
     const TONE: Tone = Tone {
-        contrast: 1.5,
+        contrast: 1.6,
         shoulder: 0.98,
-        mid: 0.26,
-        white: 5.0,
+        mid: 0.3,
+        white: 3.6,
     };
     /// The grade every map shares: no cast, no lift, no toning, no vignette.
     const GRADE: Grade = Grade {
@@ -528,7 +532,7 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 coverage: 0.52,
                 lit: 0xffffff,
                 shade: 0x95a4b8,
-                shadow: 0.34,
+                shadow: 0.2,
             },
             haze: Haze {
                 density: 0.0016,
@@ -563,7 +567,10 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             exposure: 1.06,
             occlusion: 0.95,
             tone: TONE,
-            grade: GRADE,
+            grade: Grade {
+                saturation: 1.17,
+                ..GRADE
+            },
         },
         Theme::Harbor => Atmosphere {
             enabled: true,
@@ -577,7 +584,7 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 coverage: 0.5,
                 lit: 0xfff0dc,
                 shade: 0x8c9cb0,
-                shadow: 0.33,
+                shadow: 0.2,
             },
             haze: Haze {
                 density: 0.0009,
@@ -609,11 +616,11 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             },
             rim: 0.3,
             bloom: BLOOM,
-            exposure: 1.15,
+            exposure: 1.25,
             occlusion: 0.95,
             tone: TONE,
             grade: Grade {
-                saturation: 1.18,
+                saturation: 1.21,
                 highlight_tint: 0xffecd4,
                 highlight_toning: 0.12,
                 foliage: 0.6,
@@ -633,7 +640,7 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 coverage: 0.36,
                 lit: 0xfffaf0,
                 shade: 0xa8b0bc,
-                shadow: 0.3,
+                shadow: 0.2,
             },
             haze: Haze {
                 density: 0.0013,
@@ -667,15 +674,17 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             },
             rim: 0.28,
             bloom: BLOOM,
-            exposure: 0.86,
+            exposure: 0.8,
             occlusion: 0.95,
             tone: TONE,
             grade: Grade {
-                saturation: 1.12,
+                saturation: 1.2,
                 vibrance: 0.3,
                 foliage: 0.5,
-                // Dusty Dig's red rock and sand are the point: no calming orange.
-                earth: 0.0,
+                // Dusty Dig's red rock is the point, so its orange calms only a little; its
+                // sand gives up a trace of red, or a white sun turns it salmon pink.
+                gain: [0.98, 1.0, 1.0],
+                earth: 0.3,
                 ..GRADE
             },
         },
@@ -696,7 +705,7 @@ fn senda_atmosphere(village: Atmosphere) -> Atmosphere {
             coverage: 0.4,
             lit: 0xfff6ea,
             shade: 0x9ea6b6,
-            shadow: 0.3,
+            shadow: 0.2,
         },
         haze: Haze {
             aerial: 0x92a2bc,

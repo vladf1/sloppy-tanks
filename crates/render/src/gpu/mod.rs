@@ -312,7 +312,8 @@ impl WaterSettings {
             distortion_scale: 0.65,
             normal_strength: 0.75,
             time_scale: 0.65,
-            sun_direction: Vec3::new(-45.0, 68.0, 25.0).normalize(),
+            // The bearing and height of the village sun (`presentation::theme`).
+            sun_direction: Vec3::new(-55.0, 45.0, 8.0).normalize(),
             sun_color: 0xffebce,
             deep_color: 0x244b3f,
             shallow_color: 0x638466,
