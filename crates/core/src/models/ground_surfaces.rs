@@ -21,6 +21,8 @@ const GROUND_TILE: f64 = 8.0;
 /// grain, stains and hairline cracks its concrete and asphalt share, near white.
 pub(super) const TURF_TEXTURE: &str = "textures/ground/turf.webp";
 pub(super) const PAVING_TEXTURE: &str = "textures/ground/paving.webp";
+/// World metres per tile of the turf ([`turf_uvs`]): its blades a few centimetres long.
+const TURF_TILE: f64 = 4.0;
 /// Ground maps ask for 4x anisotropy (`Math.min(4, renderer.getMaxAnisotropy())`);
 /// the renderer clamps to the adapter's limit.
 const GROUND_ANISOTROPY: u8 = 4;
@@ -165,5 +167,14 @@ pub fn ground_uvs(mesh: &mut Mesh, x: f64, z: f64) {
                 ((f64::from(p[2]) + z) / GROUND_TILE) as f32,
             ]
         })
+        .collect();
+}
+
+/// World-aligned UVs for [`TURF_TEXTURE`].
+pub(super) fn turf_uvs(mesh: &mut Mesh) {
+    mesh.uvs = mesh
+        .positions
+        .iter()
+        .map(|p| [p[0], p[2]].map(|c| (f64::from(c) / TURF_TILE) as f32))
         .collect();
 }

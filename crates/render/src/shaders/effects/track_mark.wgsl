@@ -1,10 +1,12 @@
 // Tread marks (tracks.ts): a mark keeps its strength for four seconds, then fades
-// out by TRACK_LIFETIME (24 s). instance_data = (birth s, strength); params[0].x
-// is the trail clock in simulation seconds, written by the pool each frame, so
-// marks freeze with the simulation while paused. Each mark is one grouser's
+// out by TRACK_LIFETIME (24 s). instance_data = (birth s, strength, 1 on
+// paving); params[0].x is the trail clock in simulation seconds, written by the
+// pool each frame, so marks freeze with the simulation while paused. Each mark is one grouser's
 // imprint, as long as the grousers' spacing, so they join into one rut.
 const TRACK_RUT = vec3f(0.036, 0.026, 0.017);
-const TRACK_LIP = vec3f(0.34, 0.27, 0.185);
+const TRACK_LIP = vec3f(0.17, 0.13, 0.085);
+// The dirt and rubber a belt leaves on paving.
+const TRACK_SCUFF = vec3f(0.05, 0.041, 0.031);
 
 fn track_hash(p: vec2f) -> f32 {
     var q = fract(vec3f(p.x, p.y, p.x) * 0.1031);
@@ -27,14 +29,19 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let age = material.params[0].x - f.instance_data.x;
     let across = abs(f.uv.x * 2.0 - 1.0);
     let along = abs(f.uv.y * 2.0 - 1.0);
-    let grain = track_noise(f.world.xz * 3.6);
+    let paved = f.instance_data.z;
+    // Fine crumbling on earth; on paving, patches a stride long where the belt left dirt.
+    let grain = track_noise(f.world.xz * mix(3.6, 1.3, paved));
     let edge = across + (grain - 0.5) * 0.24;
-    let side = 1.0 - smoothstep(0.72, 1.0, edge);
     let press = 1.0 - smoothstep(0.3, 0.75, along + (grain - 0.5) * 0.3);
-    // A broad pressed band, each grouser's bite darker across it where the ground took it,
-    // and the earth it squeezed out along both sides as a soft, paler lip.
-    let lip = smoothstep(0.62, 0.84, edge);
-    (*s).color = mix(TRACK_RUT * mix(1.5, 0.8, press), TRACK_LIP, lip);
-    (*s).opacity *= f.instance_data.y * side * mix(mix(0.8, 1.55, press * smoothstep(0.25, 0.6, grain)), 0.95, lip) * (0.7 + 0.5 * grain)
-        * (1.0 - smoothstep(4.0, 24.0, age));
+    // Earth takes a broad pressed band, a little darker where each grouser bit, that ends in
+    // the soft lip it squeezed out.
+    let side = 1.0 - smoothstep(0.74, 1.0, edge);
+    let lip = smoothstep(0.7, 0.92, edge);
+    let rut = mix(TRACK_RUT * mix(1.3, 1.0, press), TRACK_LIP, lip);
+    let sunk = mix(mix(0.98, 1.34, press * smoothstep(0.25, 0.6, grain)), 0.6, lip) * (0.7 + 0.5 * grain);
+    // Paving takes no print: only faint, broken scuffs of dirt.
+    let scuff = 0.85 * smoothstep(0.3, 0.7, grain);
+    (*s).color = mix(rut, TRACK_SCUFF, paved);
+    (*s).opacity *= f.instance_data.y * side * mix(sunk, scuff, paved) * (1.0 - smoothstep(4.0, 24.0, age));
 }

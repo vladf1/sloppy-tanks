@@ -120,7 +120,8 @@ function turf(): Field {
     const length = between(3, 7);
     field.stroke(x, y, x + Math.cos(angle) * length, y + Math.sin(angle) * length, 1.3, 1.6, 0.6);
   }
-  field.flatten(40, 0.9);
+  // Down to a tuft's own size: whatever is broader repeats as a grid from overhead.
+  field.flatten(12, 1);
   return field;
 }
 

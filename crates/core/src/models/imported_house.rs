@@ -13,7 +13,7 @@
 //! supports and the cells each part is drawn from) cuts them when it breaks exactly as
 //! it cuts the coded meshes. Layout, colliders and navigation stay the coded house's.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::FRAC_PI_2;
 use std::sync::{Arc, Mutex};
 
@@ -481,7 +481,7 @@ fn soil(wall: &mut Mesh, ridge: f64) {
 /// Roof tiles' tones: rows of tiles are split into lengths of at most this (m) so a row
 /// can change along its run, and a triangle whose shortest side is over this (m) is the
 /// sheet under the rows, which is left whole.
-const TILE_RUN: f32 = 2.6;
+const TILE_RUN: f32 = 4.0;
 const TILE_ROW: f32 = 0.4;
 /// How far each tile's brightness strays either way, and the soft weathering's: its
 /// patches' size (m) and depth, and the light a slope keeps at its eave, where dirt
@@ -489,6 +489,170 @@ const TILE_ROW: f32 = 0.4;
 const TILE_STRAY: f32 = 0.13;
 const ROOF_WEATHER: (f64, f32) = (1.5, 0.42);
 const EAVE_LIGHT: f32 = 0.72;
+
+/// The Blender kit's tile course (`house_kit.py`): the height of a course's upright lip on
+/// clay and on flat tile, and how far its top runs up the slope from there (m).
+const LIP_HEIGHTS: [f64; 2] = [0.0466, 0.03];
+const LIP_RUN: f64 = 0.136;
+/// Edges between faces that turn less than this (its cosine) are a barrel's crest.
+const CREST_TURN: f64 = 0.55;
+/// How far a barrel's side turns back up at its foot, from its flat facet toward its
+/// crest: seen from overhead the side turned away lies near edge-on, and glints there.
+const BARREL_FOOT: f64 = 0.5;
+/// The light a barrel keeps at its crest and down in the valley beside it, and a course's
+/// lip at its top and foot.
+const BARREL_LIGHT: (f32, f32) = (1.08, 0.66);
+const LIP_LIGHT: (f32, f32) = (0.68, 0.56);
+
+/// Shades a roof's tiles round without moving a vertex. The model's barrels are two flat
+/// facets and its courses one flat wedge across them, so in the sun every wedge showed
+/// between the crests as a pale chip. The facets' normals here meet at the crest, the wedge
+/// takes its slope's own normal, and the vertex colours, which [`tile_tones`] goes on to
+/// tone, darken the valleys the wedges run down into.
+fn round_tiles(mesh: &mut Mesh) {
+    let Some(indices) = &mesh.indices else {
+        return;
+    };
+    let triangles = indices.as_chunks::<3>().0;
+    let place = |i: u32| widen(mesh.positions[i as usize]);
+    let facing = |i: u32| widen(mesh.normals[i as usize]);
+    // Each face has corners of its own, so an edge two faces share is found by its place.
+    let key = |i: u32| mesh.positions[i as usize].map(|c| (c * 500.0).round() as i32);
+    let mut edges: BTreeMap<[[i32; 3]; 2], Vec<[u32; 3]>> = BTreeMap::new();
+    for t in triangles {
+        for k in 0..3 {
+            let [a, b, c] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+            let mut ends = [key(a), key(b)];
+            ends.sort_unstable();
+            edges.entry(ends).or_default().push([a, b, c]);
+        }
+    }
+    let mut normals: Vec<Option<DVec3>> = vec![None; mesh.positions.len()];
+    let mut light: Vec<Option<f32>> = vec![None; mesh.positions.len()];
+    // The crest's normal over each way a barrel's facet turns.
+    let turn = |facet: DVec3| (facet * 50.0).round().as_ivec3().to_array();
+    let mut crests: BTreeMap<[i32; 3], DVec3> = BTreeMap::new();
+    // The corners whose neighbours in their own face are still to follow them: a crest's,
+    // a wedge's top or a lip's edge.
+    let mut crest = vec![false; mesh.positions.len()];
+    let mut wedge = vec![false; mesh.positions.len()];
+    let mut edge = vec![false; mesh.positions.len()];
+    for sides in edges.values() {
+        let &[one, two] = sides.as_slice() else {
+            continue;
+        };
+        let (n, m) = (facing(one[0]), facing(two[0]));
+        let convex = (place(two[2]) - place(two[0])).dot(n) < -1e-4;
+        if !convex || n.dot(m) > 0.9999 {
+            continue;
+        }
+        if n.dot(m) > CREST_TURN {
+            for facet in [n, m] {
+                crests.insert(turn(facet), (n + m).normalize());
+            }
+            for i in [one[0], one[1], two[0], two[1]] {
+                normals[i as usize] = Some((n + m).normalize());
+                light[i as usize] = Some(BARREL_LIGHT.0);
+                crest[i as usize] = true;
+            }
+            continue;
+        }
+        let run = |[a, b, c]: [u32; 3]| {
+            let along = (place(b) - place(a)).normalize_or_zero();
+            let across = place(c) - place(a);
+            (across - along * across.dot(along)).length()
+        };
+        let near = |x: f64, wanted: f64| (x - wanted).abs() < 0.05 * wanted;
+        let is_lip = |t| LIP_HEIGHTS.iter().any(|&height| near(run(t), height));
+        let (lip, top) = if is_lip(one) && near(run(two), LIP_RUN) {
+            (one, two)
+        } else if is_lip(two) && near(run(one), LIP_RUN) {
+            (two, one)
+        } else {
+            continue;
+        };
+        let (front, tilted) = (facing(lip[0]), facing(top[0]));
+        let slope = (tilted - front * tilted.dot(front)).normalize();
+        for i in [top[0], top[1]] {
+            normals[i as usize] = Some(slope);
+            light[i as usize] = Some(BARREL_LIGHT.0);
+            wedge[i as usize] = true;
+        }
+        // The lip leans back as a tile's rounded edge does, so no row of them glints in the
+        // sun or goes black out of it.
+        for i in [lip[0], lip[1]] {
+            normals[i as usize] = Some((front + slope * 1.6).normalize());
+            light[i as usize] = Some(LIP_LIGHT.0);
+            edge[i as usize] = true;
+        }
+    }
+    for t in triangles {
+        let leads = |i: u32| crest[i as usize] || wedge[i as usize] || edge[i as usize];
+        let lead = t.iter().copied().find(|&i| leads(i));
+        let Some(lead) = lead else { continue };
+        let top = normals[lead as usize].expect("a crest has a normal");
+        for &i in t {
+            let at = i as usize;
+            if normals[at].is_some() {
+                continue;
+            }
+            let flat = facing(i);
+            let (normal, foot) = if edge[lead as usize] {
+                (top, LIP_LIGHT.1)
+            } else if wedge[lead as usize] {
+                (top, BARREL_LIGHT.1)
+            } else {
+                let leaning = flat.lerp(top, BARREL_FOOT).normalize();
+                (leaning, BARREL_LIGHT.1)
+            };
+            normals[at] = Some(normal);
+            light[at] = Some(foot);
+        }
+    }
+    // The joint between two of the house's pieces can part a barrel along its crest: each
+    // half is shaded as if the other were there.
+    for t in triangles {
+        let facet = facing(t[0]);
+        let Some(&top) = crests.get(&turn(facet)) else {
+            continue;
+        };
+        if t.iter().any(|&i| normals[i as usize].is_some()) {
+            continue;
+        }
+        let height = t.map(|i| place(i).dot(top));
+        let crown = height.iter().copied().fold(f64::MIN, f64::max);
+        for (&i, height) in t.iter().zip(height) {
+            let at_crest = crown - height < 0.01;
+            normals[i as usize] = Some(if at_crest {
+                top
+            } else {
+                facet.lerp(top, BARREL_FOOT).normalize()
+            });
+            let (crest, foot) = BARREL_LIGHT;
+            light[i as usize] = Some(if at_crest { crest } else { foot });
+        }
+    }
+    // A row cut by a hip or a valley has more corners along its foot, in triangles that
+    // reach no crest: they are like the foot's corners beside them.
+    for t in triangles {
+        let done = |&i: &u32| normals[i as usize].is_some();
+        let Some(beside) = t.iter().copied().rfind(done) else {
+            continue;
+        };
+        for &i in t {
+            if normals[i as usize].is_none() {
+                normals[i as usize] = normals[beside as usize];
+                light[i as usize] = light[beside as usize];
+            }
+        }
+    }
+    mesh.colors = light.iter().map(|light| [light.unwrap_or(1.0); 3]).collect();
+    for (normal, rounded) in mesh.normals.iter_mut().zip(normals) {
+        if let Some(rounded) = rounded {
+            *normal = narrow(rounded);
+        }
+    }
+}
 
 /// Splits the long triangles of a roof's rows at their longest sides' middles until none
 /// is longer than [`TILE_RUN`]: neighbours split a side they share at the same point.
@@ -524,8 +688,10 @@ fn split_rows(mesh: &mut Mesh) {
                 std::array::from_fn(|k| halfway(mesh.normals[i][k], mesh.normals[j][k]));
             let uv = std::array::from_fn(|k| halfway(mesh.uvs[i][k], mesh.uvs[j][k]));
             mesh.positions.push(position);
+            let color = std::array::from_fn(|k| halfway(mesh.colors[i][k], mesh.colors[j][k]));
             mesh.normals.push(normal);
             mesh.uvs.push(uv);
+            mesh.colors.push(color);
             mesh.positions.len() as u32 - 1
         });
         pending.extend([[a, middle, c], [middle, b, c]]);
@@ -537,6 +703,7 @@ fn split_rows(mesh: &mut Mesh) {
 /// its neighbours, soft patches of weathering over them, all of them dirtier toward the
 /// eave. The roof's paint multiplies them (`house_model`), in the draw it was in already.
 fn tile_tones(mesh: &mut Mesh) {
+    round_tiles(mesh);
     split_rows(mesh);
     let (low, high) = mesh
         .positions
@@ -549,7 +716,8 @@ fn tile_tones(mesh: &mut Mesh) {
     mesh.colors = mesh
         .positions
         .iter()
-        .map(|&[x, y, z]| {
+        .zip(&mesh.colors)
+        .map(|(&[x, y, z], shade)| {
             // One tone to a tile, whichever of its corners this is.
             let tile = [x, y, z].map(|c| (c * 4.0).round());
             let chance = |salt: f32| {
@@ -561,7 +729,8 @@ fn tile_tones(mesh: &mut Mesh) {
             let light = (1.0 + TILE_STRAY * (2.0 * chance(1.0) - 1.0) + 2.0 * depth * weather)
                 * (EAVE_LIGHT + (1.08 - EAVE_LIGHT) * up);
             let warm = 0.1 * (chance(3.0) - 0.5);
-            [light * (1.0 + warm), light, light * (1.0 - warm)]
+            let tone = [light * (1.0 + warm), light, light * (1.0 - warm)];
+            std::array::from_fn(|i| tone[i] * shade[i])
         })
         .collect();
 }

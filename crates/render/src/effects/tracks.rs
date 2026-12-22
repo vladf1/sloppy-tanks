@@ -1,13 +1,14 @@
 //! Cosmetic, distance-spaced twin vehicle trails in one bounded draw
 //! (`tracks.ts`). Each mark stores its birth time and strength in the record's
-//! effect data; the shader fades it against the trail clock, so a mark is written
-//! once and uploaded once.
+//! effect data, and whether it lies on paving; the shader fades it against the trail
+//! clock, so a mark is written once and uploaded once.
 
 use glam::{Mat4, Vec3};
 use sloppy_core::sim::data::vehicle;
 use sloppy_core::sim::math::angle_delta;
 use sloppy_core::sim::{RenderState, VehicleKind};
 
+use super::ground::is_paved;
 use super::pool::{PoolBuffer, record};
 use super::spawn_pad_decks::SpawnPadDecks;
 
@@ -16,6 +17,13 @@ use super::spawn_pad_decks::SpawnPadDecks;
 pub const TRACK_CAPACITY: usize = 81920;
 pub const TRACK_LIFETIME: f64 = 24.0;
 const SPACING: f64 = 0.42;
+/// From a hull's middle to the middle of each belt, and the band of ground a belt
+/// presses: the belt and the shoulder of earth that gives way with it, out to the hull's
+/// side (m before the vehicle's scale; `tank_running_gear`).
+const TRACK_GAUGE: f64 = 0.92;
+const TRACK_BAND: f64 = 0.72;
+/// Half the distance between an HMMWV's wheels.
+const HUMVEE_GAUGE: f64 = 1.0;
 /// HMMWV wheels leave overlapping narrow lines.
 const HUMVEE_SPACING: f64 = 0.16;
 pub const HUMVEE_TRACK_STRENGTH: f32 = 0.18;
@@ -152,10 +160,11 @@ impl TrackTrails {
                     let cz = previous.z + (z - previous.z) * u - cos * 1.1 * scale;
                     // Capacity pressure must not erase marks before they finish fading.
                     if !self.records.is_full() {
+                        let gauge = if humvee { HUMVEE_GAUGE } else { TRACK_GAUGE } * scale;
                         for side in [-1.0, 1.0] {
-                            let mx = cx + cos * side * scale;
-                            let mz = cz - sin * side * scale;
-                            self.lay(mx, mz, angle, scale, humvee);
+                            let mx = cx + cos * side * gauge;
+                            let mz = cz - sin * side * gauge;
+                            self.lay(&state.map_theme, mx, mz, angle, scale, humvee);
                         }
                     }
                     d += spacing;
@@ -169,9 +178,15 @@ impl TrackTrails {
         }
     }
 
-    fn lay(&mut self, x: f64, z: f64, angle: f64, scale: f64, humvee: bool) {
-        let (width, length) = if humvee { (0.18, 0.3) } else { (0.78, SPACING) };
+    fn lay(&mut self, theme: &str, x: f64, z: f64, angle: f64, scale: f64, humvee: bool) {
+        let (width, length) = if humvee {
+            (0.18, 0.3)
+        } else {
+            (TRACK_BAND, SPACING)
+        };
         let y = self.pads.decal_height(x, z, 0.0, MARK_HEIGHT);
+        // A spawn pad's steel deck takes no print either.
+        let paved = y > MARK_HEIGHT || is_paved(theme, x, z);
         let world = Mat4::from_translation(Vec3::new(x as f32, y as f32, z as f32))
             * Mat4::from_rotation_y(angle as f32)
             * Mat4::from_scale(Vec3::new(
@@ -184,7 +199,7 @@ impl TrackTrails {
         if self.records.push(record(
             world,
             [1.0; 4],
-            [self.clock as f32, strength, 0.0, 0.0],
+            [self.clock as f32, strength, f32::from(u8::from(paved)), 0.0],
         )) {
             let queue = (self.oldest + slot) % TRACK_CAPACITY;
             self.slots[queue] = slot as u32;
@@ -499,6 +514,30 @@ mod tests {
                 s.elapsed - birth(&trails.records, slot) < TRACK_LIFETIME,
                 "expired marks must not be submitted"
             );
+        }
+    }
+
+    #[test]
+    fn marks_know_paving_from_soft_ground() {
+        for (theme, x, paved) in [
+            ("harbor", 30.0, true),
+            ("quarry", 30.0, false),
+            ("village", 0.0, true),
+            ("village", 12.0, false),
+            ("stress-test", 0.0, false),
+        ] {
+            let mut s = state(VehicleKind::Balanced);
+            s.map_theme = theme.into();
+            let mut trails = TrackTrails::default();
+            for step in 0..=4 {
+                // Clear of the crossing, so the village's second case is its lawn.
+                place(&mut s, x, 10.0 + f64::from(step) * 0.5);
+                trails.update(&s, 1.0);
+            }
+            assert!(!trails.is_empty());
+            for mark in trails.records.records() {
+                assert_eq!(mark.data[2] > 0.5, paved, "{theme} at x {x}");
+            }
         }
     }
 

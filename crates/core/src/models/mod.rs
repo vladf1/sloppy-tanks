@@ -178,7 +178,7 @@ pub use village_ground::{
     GROUND_PLAN_SIZE, PLAN_SQUARES, VILLAGE_GROUND_BAKE, bake_village_ground,
 };
 pub use village_landmarks::WATERWHEEL;
-pub use village_roads::is_village_dirt;
+pub use village_roads::{in_village_square, is_village_dirt};
 pub use village_scenery::VillageScenery;
 
 /// Names of the vehicle parts the TypeScript kept in `userData`. Every vehicle

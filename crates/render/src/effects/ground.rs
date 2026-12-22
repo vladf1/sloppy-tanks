@@ -3,7 +3,7 @@
 //! brown dirt, on its meadows dark earth and grass, on the harbor's concrete grey
 //! grit and in the quarry pale sand.
 
-use sloppy_core::models::is_village_dirt;
+use sloppy_core::models::{in_village_square, is_village_dirt};
 use sloppy_core::sim::senda_layout::{is_senda_paved, senda_design_point};
 
 use crate::color::hex_to_linear;
@@ -47,6 +47,17 @@ fn senda_paved(x: f64, z: f64) -> bool {
     is_senda_paved(at.x, at.y)
 }
 
+/// Whether the ground at `(x, z)` on the map of `theme` is paved (concrete, asphalt or
+/// setts), which tracks scuff but cannot sink into.
+pub fn is_paved(theme: &str, x: f64, z: f64) -> bool {
+    match theme {
+        "harbor" => true,
+        "village" => in_village_square(x, z, 0.0),
+        "neighborhood" => senda_paved(x, z),
+        _ => false,
+    }
+}
+
 impl Ground {
     pub fn from_theme(theme: &str) -> Self {
         match theme {
@@ -73,5 +84,22 @@ impl Ground {
     /// Linear dust color at a point.
     pub fn dust(self, x: f64, z: f64) -> [f64; 3] {
         hex_to_linear(self.soil(x, z).dust).map(f64::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sloppy_core::sim::senda_layout::{SENDA_SCALE, Street};
+
+    #[test]
+    fn streets_are_paved_and_the_greenbelt_is_not() {
+        for street in Street::ALL {
+            let line = street.line();
+            let (at, _) = line.at(line.length() / 2.0);
+            let at = at * SENDA_SCALE;
+            assert!(is_paved("neighborhood", at.x, at.y), "{street:?}");
+        }
+        assert!(!is_paved("neighborhood", 1e3, 1e3));
     }
 }

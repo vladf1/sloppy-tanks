@@ -1336,8 +1336,10 @@ impl ExplosionEffects {
             self.tower_scuff(x, z, phase, ground);
         }
         if let Some((strike, phase, powder)) = wall_mark {
-            // Crushed concrete spills pale powder on the ground at the wall's foot.
-            if strike.material == WallMaterial::Stone {
+            // Crushed concrete spills pale powder on the ground at the wall's foot. The
+            // quarry's rocks stand in banked sand, which would bury part of a flat stain
+            // and cut it along a line.
+            if strike.material == WallMaterial::Stone && self.ground != Ground::Quarry {
                 let out = POWDER_REACH + 0.5 * hash(phase);
                 self.stain(
                     f64::from(strike.point.x + strike.normal.x * out as f32),
