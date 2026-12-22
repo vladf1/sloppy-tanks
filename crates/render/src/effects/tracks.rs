@@ -36,29 +36,51 @@ pub(super) const TELEPORT_DISTANCE: f64 = 5.0;
 pub(super) const TELEPORT_TURN: f64 = 0.8;
 pub(super) const AIRBORNE_HEIGHT: f64 = 1.25;
 const MARK_HEIGHT: f64 = 0.075;
-/// The sand's print grid: cells of `PRINT_CELL` m, `PRINT_CELLS` a side, wrapping round
+/// The print grid of soft and paved ground alike: cells of `PRINT_CELL` m, `PRINT_CELLS` a side, wrapping round
 /// further apart than the arena is wide.
 const PRINT_CELL: f64 = 0.25;
 const PRINT_CELLS: usize = 512;
-/// The grid's clock ticks a second.
-const PRINT_TICKS: f64 = 8.0;
+/// The grid's clock ticks a second. A tick is a byte, so a print's age wraps after 64 s;
+/// `Prints::sweep` finds each faded print well before that.
+const PRINT_TICKS: f64 = 4.0;
+/// Rows of the grid a frame's sweep looks over: the whole grid in four seconds at 60 fps.
+const PRINT_ROWS_SWEPT: usize = 2;
 /// A mark that would press less than this share of its ground is not laid.
 const LEAST_PRINT: f64 = 0.15;
 
-/// When each patch of sand was last pressed, so a belt that crosses a rut, or turns in
+/// When each patch of ground was last pressed, so a belt that crosses a rut, or turns in
 /// its own, presses only ground that is not pressed yet: marks never add up past one.
 /// Without it a turning tank, which lays marks by its angle too, stacks them in dark
 /// knots.
 #[derive(Clone, Debug, Default)]
 struct Prints {
-    /// The clock tick of each cell's last print, wrapping (two hours); empty until a map
-    /// of sand needs it.
-    pressed: Vec<u16>,
+    /// The clock tick of each cell's last print, wrapping; empty until a belt needs it.
+    pressed: Vec<u8>,
+    /// The row the next sweep starts at.
+    row: usize,
 }
 
 impl Prints {
-    fn tick(clock: f64) -> u16 {
-        (clock * PRINT_TICKS) as u64 as u16
+    fn tick(clock: f64) -> u8 {
+        (clock * PRINT_TICKS) as u64 as u8
+    }
+
+    /// Hold the faded prints of the next few rows at the age they faded, so none grows
+    /// old enough to wrap round and pass for a fresh one.
+    fn sweep(&mut self, clock: f64) {
+        if self.pressed.is_empty() {
+            return;
+        }
+        let (now, faded) = (Self::tick(clock), Self::tick(TRACK_LIFETIME));
+        for _ in 0..PRINT_ROWS_SWEPT {
+            let start = self.row * PRINT_CELLS;
+            for tick in &mut self.pressed[start..start + PRINT_CELLS] {
+                if now.wrapping_sub(*tick) > faded {
+                    *tick = now.wrapping_sub(faded);
+                }
+            }
+            self.row = (self.row + 1) % PRINT_CELLS;
+        }
     }
 
     /// How much of a print `age` s old still shows: the shader's fade.
@@ -179,6 +201,7 @@ impl TrackTrails {
         let elapsed = state.elapsed;
         self.clock = elapsed;
         self.pads.sync(state);
+        self.prints.sweep(elapsed);
         // Retire only expired entries, not a scan of every live mark each frame.
         // Moving the last live slot into each hole keeps a single compact draw.
         while !self.records.is_empty() {
@@ -273,7 +296,7 @@ impl TrackTrails {
         // An HMMWV's faint lines overlap by design.
         let strength = if humvee {
             HUMVEE_TRACK_STRENGTH
-        } else if sand {
+        } else {
             let share = self
                 .prints
                 .press(self.clock, x, z, angle, width * scale, length * scale);
@@ -281,8 +304,6 @@ impl TrackTrails {
                 return;
             }
             share as f32
-        } else {
-            1.0
         };
         let world = Mat4::from_translation(Vec3::new(x as f32, y as f32, z as f32))
             * Mat4::from_rotation_y(angle as f32)
@@ -481,6 +502,10 @@ mod tests {
         let mut trails = TrackTrails::default();
         let fill_steps = TRACK_CAPACITY / 2;
         for i in 0..fill_steps {
+            // This straight field never ends, but the print grid wraps round.
+            if i % 100 == 0 {
+                trails.prints.pressed.clear();
+            }
             step(&mut trails, &mut s, i as f64);
         }
         assert_eq!(trails.len(), TRACK_CAPACITY);
@@ -579,6 +604,7 @@ mod tests {
                 id: i,
                 kind: VehicleKind::Scout,
                 alive: true,
+                heading: std::f64::consts::FRAC_PI_2,
                 ..RenderTank::default()
             });
         }
@@ -595,6 +621,10 @@ mod tests {
                     x: tank.position.x,
                     z: tank.position.z,
                 };
+            }
+            // This straight field never ends, but the print grid wraps round.
+            if frame % 240 == 0 {
+                trails.prints.pressed.clear();
             }
             trails.update(&s, 1.0);
             trails.records.take_dirty(|_, _| {});
@@ -654,7 +684,18 @@ mod tests {
     }
 
     #[test]
-    fn sand_takes_one_print_however_often_a_tank_turns_or_crosses_it() {
+    fn faded_prints_never_come_back_when_the_grid_clock_wraps() {
+        let mut prints = Prints::default();
+        assert!(prints.press(1.0, 3.0, -7.0, 0.4, 0.72, 0.42) > 0.99);
+        assert!(prints.press(1.5, 3.0, -7.0, 0.4, 0.72, 0.42) < 0.01);
+        for frame in 90..=65 * 60 {
+            prints.sweep(f64::from(frame) / 60.0);
+        }
+        assert!(prints.press(65.0, 3.0, -7.0, 0.4, 0.72, 0.42) > 0.99);
+    }
+
+    #[test]
+    fn ground_takes_one_print_however_often_a_tank_turns_or_crosses_it() {
         let drive = |theme: &str| {
             let mut s = state(VehicleKind::Balanced);
             s.map_theme = theme.into();
@@ -675,15 +716,14 @@ mod tests {
             }
             (straight, trails)
         };
-        let (straight, sand) = drive("quarry");
-        let (lawn_straight, lawn) = drive("village");
-        assert_eq!(straight, lawn_straight, "a fresh rut has no gaps");
-        for mark in &sand.records.records()[..straight] {
-            assert!(mark.data[1] > 0.99, "a fresh rut is at full strength");
+        // Sand, a lawn and paving.
+        for theme in ["quarry", "village", "harbor"] {
+            let (straight, marks) = drive(theme);
+            for mark in &marks.records.records()[..straight] {
+                assert!(mark.data[1] > 0.99, "a fresh rut is at full strength");
+            }
+            assert!(deepest(&marks) < 1.7, "{theme}: {}", deepest(&marks));
         }
-        assert!(sand.len() < lawn.len());
-        assert!(deepest(&lawn) > 3.0, "{}", deepest(&lawn));
-        assert!(deepest(&sand) < 1.7, "{}", deepest(&sand));
     }
 
     #[test]

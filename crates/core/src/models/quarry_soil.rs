@@ -404,7 +404,7 @@ fn pixel_hash(col: usize, row: usize) -> f64 {
 
 /// The hue every soil value takes (sRGB, luma 1): the red-orange sand of the
 /// Colorado Plateau's sandstone country rather than bleached buff.
-const SOIL_HUE: [f64; 3] = [1.26, 0.945, 0.815];
+const SOIL_HUE: [f64; 3] = [1.25, 0.94, 0.93];
 /// How much of its luma a soil value keeps in that hue: the dusty sand stays paler
 /// than the red buttes, so dark red tanks and drums still stand out on it.
 const SOIL_VALUE: f64 = 0.88;
@@ -412,26 +412,29 @@ const SOIL_VALUE: f64 = 0.88;
 /// so the floor still zones by colour as well as by value.
 const SOIL_ZONE_TINT: f64 = 0.3;
 
-/// How much of the graded roads and gravel beds keeps its grey crushed stone
+/// How much of the graded roads and gravel beds shows its grey crushed stone
 /// rather than taking the sand's hue, so they still zone apart from the sand.
-const SOIL_GREY_KEEP: f64 = 0.6;
+const SOIL_GREY_KEEP: f64 = 0.95;
+/// That stone's hue (sRGB, luma 1). Half-covered ground blends from the sand straight to
+/// it: blending to the ground's own buff instead turned the roads' edges yellow.
+const SOIL_STONE_HUE: [f64; 3] = [1.084, 0.9755, 0.993];
 
 /// The floor's colours, laid out above as buff zones, recast in the hue of
 /// red desert sand: each zone keeps its value and part of its own tint, and
-/// `grey` (0..1, the crushed-stone roads and gravel) keeps that much of its own
-/// colour.
+/// `grey` (0..1, the crushed-stone roads and gravel) takes that much of the stone's
+/// hue.
 fn arizona_soil([r, g, b]: [f64; 3], grey: f64) -> [f64; 3] {
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let value = luma * SOIL_VALUE;
     let keep = grey.clamp(0.0, 1.0) * SOIL_GREY_KEEP;
-    let channel = |own: f64, hue: f64| {
+    let channel = |own: f64, hue: f64, stone: f64| {
         let recast = value * hue + (own - luma) * SOIL_ZONE_TINT;
-        recast + (own - recast) * keep
+        recast + (luma * stone - recast) * keep
     };
     [
-        channel(r, SOIL_HUE[0]),
-        channel(g, SOIL_HUE[1]),
-        channel(b, SOIL_HUE[2]),
+        channel(r, SOIL_HUE[0], SOIL_STONE_HUE[0]),
+        channel(g, SOIL_HUE[1], SOIL_STONE_HUE[1]),
+        channel(b, SOIL_HUE[2], SOIL_STONE_HUE[2]),
     ]
 }
 
@@ -655,12 +658,12 @@ fn bake_row(
             0.0
         };
         let packed = road * (1.0 - blown * 0.45);
-        toward(&mut soil, [163.0, 146.0, 126.0], packed);
+        toward(&mut soil, [190.0, 171.0, 174.0], packed);
         // The wheel paths: rolled harder and darker still, a cooler grey where
         // the fines have been ground and the water truck's damp lingers.
-        toward(&mut soil, [136.0, 121.0, 105.0], rut * 0.45);
+        toward(&mut soil, [155.0, 139.0, 140.0], rut * 0.45);
         // The crushed-stone shoulder: grey-buff grit a shade off the bed.
-        toward(&mut soil, [172.0, 158.0, 136.0], shoulder_gravel * 0.6);
+        toward(&mut soil, [187.0, 169.0, 164.0], shoulder_gravel * 0.6);
         toward(&mut soil, [201.0, 188.0, 163.0], windrow * 0.7);
         toward(&mut soil, [171.0, 151.0, 122.0], wear * 0.45 * off_road);
         // Machinery apron: darker fines, spattered with the same stony patches.
@@ -746,7 +749,7 @@ fn bake_row(
         } else {
             0.0
         };
-        toward(&mut soil, [162.0, 150.0, 132.0], gravel_bed * 0.45);
+        toward(&mut soil, [166.0, 148.0, 126.0], gravel_bed * 0.45);
         // Twin tyre ruts of loaders that cut across the open floor between the
         // haul roads, wandering, fading where sand has blown over them.
         let (tyres, tyre_berm) = if apron < 1.0 {
@@ -897,7 +900,7 @@ fn bake_row(
                 (g + shade) * occlusion,
                 (b + shade) * (occlusion - contact * 0.015),
             ],
-            packed + gravel_bed * 0.5 + shoulder_gravel * 0.5,
+            packed + gravel_bed * 0.2 + shoulder_gravel * 0.5,
         );
         let i = col * 4;
         out[i] = to_uint8_clamp(r);
@@ -960,6 +963,20 @@ mod tests {
             "{graded:?}"
         );
         assert!(warmth(graded) < warmth(red_sand));
+    }
+
+    #[test]
+    fn road_edges_run_from_sand_to_stone_without_turning_yellow() {
+        // Yellow is a dip in blue on the way, green a dip in red against green.
+        for soil in [[186.0, 165.0, 134.0], [201.0, 188.0, 163.0]] {
+            let blue = |grey: f64| {
+                let [r, g, b] = arizona_soil(soil, grey);
+                assert!(r > g * 1.1, "{soil:?} at {grey}: {r} {g}");
+                b / (r + g + b)
+            };
+            let shares: Vec<f64> = (0..=10).map(|step| blue(f64::from(step) / 10.0)).collect();
+            assert!(shares.is_sorted(), "{soil:?}: {shares:?}");
+        }
     }
 
     #[test]

@@ -241,9 +241,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // facet's edge parts pale from red.
         let bleached = quarry_smoothstep(0.3, 0.7, n.y + (relief_tone - 0.5) * 0.4) * select(0.0, 0.42, outcrop);
         let cap_pick = quarry_hash1(vec2f(floor(rock_layer), 3.0));
-        var cap_tone = srgb_hex(0xbfa98eu);
-        cap_tone = select(cap_tone, srgb_hex(0xab9178u), cap_pick > 0.55);
-        cap_tone = select(cap_tone, srgb_hex(0x937a66u), cap_pick > 0.86);
+        var cap_tone = srgb_hex(0xc9bcaau);
+        cap_tone = select(cap_tone, srgb_hex(0xb5a390u), cap_pick > 0.55);
+        cap_tone = select(cap_tone, srgb_hex(0x9c8877u), cap_pick > 0.86);
         layered = mix(layered, cap_tone, min(bleached * 2.0, 0.95));
         layered *= LAMINA_SHADE;
         // Beds of one outcrop differ in value as well as hue: hard, pale beds over
@@ -287,7 +287,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         layered = mix(layered, layered * vec3f(0.92, 0.9, 0.88), quarry_smoothstep(0.6, 0.9, tone) * 0.5);
         // The benches' photo laminae curve into wood figure over their long faces:
         // there the bands carry the bedding instead.
-        let relief = mix(1.0, luma / 0.4, mix(select(select(0.55, 0.36, backdrop), 0.38, cover_rock), 0.3, sawn));
+        let relief = mix(1.0, luma / 0.4, mix(select(select(0.55, select(0.36, 0.2, mesa), backdrop), 0.38, cover_rock), 0.3, sawn));
         var rock = layered * relief;
         rock *= (1.0 - band_seam * 0.4) * (1.0 + band_lip * 0.07);
         // Sawn faces are fresh, paler stone.
@@ -296,7 +296,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let steep = quarry_smoothstep(select(0.55, 0.35, cover_rock), select(0.15, 0.08, cover_rock), abs(n.y));
         let varnish_weathered = 1.0 - sawn * (1.0 - worked * 0.6);
         if steep != 0.0 && varnish_weathered != 0.0 {
-            let varnish_column = strata_noise(vec2f(face_along * 1.6 + rock_layer * 3.3, p.y * 0.18));
+            // (On a mesa they are as broad as its buttresses, or they would not show from here.)
+            let varnish_column = strata_noise(vec2f(face_along * select(1.6, 0.24, mesa) + rock_layer * 3.3, p.y * select(0.18, 0.03, mesa)));
             let varnish = quarry_smoothstep(0.6 - worked * 0.12 - select(0.0, 0.1, cover_rock), 0.88, varnish_column) * steep
                 * 0.8 * select(0.4, 0.7, backdrop || !rocky) * varnish_weathered;
             rock = mix(rock, rock * vec3f(0.55, 0.47, 0.42), varnish);
@@ -345,8 +346,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         }
         // A film of fine dust dulls every top: paler and less saturated than the
         // stone under it, so sunlit caps read as weathered rock, not glazed clay.
-        let dust_film = top * select(0.3, 0.45, outcrop);
-        let dusted = vec3f(dot(rock, LUMA)) * vec3f(1.09, 0.97, 0.9);
+        let dust_film = top * select(0.3, 0.6, outcrop);
+        let dusted = vec3f(dot(rock, LUMA)) * vec3f(1.01, 0.99, 1.0);
         rock = mix(rock, dusted, dust_film) * (1.0 + top * select(-0.08, 0.07, outcrop));
         // Ledge undersides and undercuts sit in their own shade.
         let under = quarry_smoothstep(-0.05, -0.7, n.y);
@@ -361,7 +362,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             let patchy = sin(p.x * 0.37 + sin(p.z * 0.29) * 1.7) * sin(p.z * 0.41 - p.x * 0.13) * 0.5 + 0.5;
             sand_cover = up * quarry_smoothstep(0.35, 0.65, patchy * 0.6 + sand_grit * 0.7 + up * 0.25);
         }
-        let settled = mix(sand, vec3f(dot(sand, LUMA)) * vec3f(1.2, 0.98, 0.76), select(0.0, 0.65, outcrop));
+        let settled = mix(sand, vec3f(dot(sand, LUMA)) * vec3f(1.13, 0.985, 0.84), select(0.0, 0.75, outcrop));
         rock = mix(rock, settled, sand_cover * 0.85);
         // Far treads of the benches: varnished desert pavement, darker than the
         // sunlit sand below, so each shelf steps back in value instead of reading
@@ -383,12 +384,12 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             let shaded_side = quarry_smoothstep(0.3, -0.4, dot(n, frame.sun_direction.xyz));
             // The far mesas carry deeper shade, so the haze over them still leaves a
             // lit and a shaded side, a form rather than a flat card.
-            let shade_depth = select(1.0, 0.62, mesa);
+            let shade_depth = select(1.0, 0.5, mesa);
             let distant = rock * mix(vec3f(1.04, 0.99, 0.93), vec3f(0.86, 0.9, 1.04) * shade_depth, shaded_side) + vec3f(0.01, 0.014, 0.026);
             rock = mix(rock, distant, far);
             // The far mesas sink further into the warm haze, so the near benches lead
             // and the ranges step back in value.
-            rock = mix(rock, srgb_hex(0xe0bc96u) * 0.84, far * select(0.0, 0.45, mesa));
+            rock = mix(rock, srgb_hex(0xe0bc96u) * 0.84, far * select(0.0, 0.32, mesa));
         }
         // `quarry_ground_drop`: flat to the wall's outer face (62 m), down 1.8 m by 66 m.
         let floor_y = -min(max(max(abs(p.x), abs(p.z)) - 62.0, 0.0) * 0.45, 1.8);
@@ -432,10 +433,10 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // The cool sky fill would turn pale sandstone lavender: rock takes the sky's
     // light at its own brightness, a little warm, by trading the fill's blue
     // for that. Never more than the fill gives, so no channel goes negative.
-    let sky = frame.sky_color.rgb;
+    let sky = frame.sky_color.rgb * QUARRY_SHADE_SKY;
     let warm_sky = vec3f(dot(sky, LUMA)) * vec3f(1.02, 1.0, 0.95);
     // Fully on the tops; faces keep some of the sky's cool, so their shade
     // never reads as warm timber, but not enough to turn mauve.
     let sky_share = (bumped.y * 0.5 + 0.5) * mix(0.45, 0.8, quarry_smoothstep(0.3, 0.9, bumped.y)) * rock_light;
-    (*s).emissive += (*s).color * (warm_sky - sky) * sky_share * RECIPROCAL_PI;
+    (*s).emissive += (*s).color * (warm_sky - sky) * sky_share * RECIPROCAL_PI + quarry_shade((*s).color, bumped.y);
 }

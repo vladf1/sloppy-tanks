@@ -860,19 +860,20 @@ fn boundary_dressing(equipment: &mut Node) {
             );
         }
         // A buried concrete footing closes the gap where the bank starts falling away
-        // at the wall's outer face.
-        let footing_length = QUARRY_BANK_TOP * 2.0 + 0.8;
-        let footing = QUARRY_BANK_TOP - 0.3;
+        // at the wall's outer face. It ends there: any further out, the falling bank bared
+        // its top in pale slivers.
+        let footing_length = QUARRY_BANK_TOP * 2.0;
+        let footing = QUARRY_BANK_TOP - 0.5;
         put(
             equipment,
-            concrete_wall(1.4, 0.55, footing_length),
+            concrete_wall(1.0, 0.55, footing_length),
             side * footing,
             -0.27,
             0.0,
         );
         put(
             equipment,
-            concrete_wall(footing_length, 0.55, 1.4),
+            concrete_wall(footing_length, 0.55, 1.0),
             0.0,
             -0.27,
             side * footing,

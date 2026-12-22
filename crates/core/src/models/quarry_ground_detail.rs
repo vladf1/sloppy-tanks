@@ -223,7 +223,7 @@ const TRACK_HALF: f32 = 0.27;
 /// Depth of a track, metres.
 const TRACK_DEPTH: f32 = 0.11;
 /// How far the stone a rock sheds fans out from its foot, metres (range).
-const FAN_REACH: (f64, f64) = (1.6, 7.0);
+const FAN_REACH: (f64, f64) = (1.4, 6.0);
 /// Crest to crest of the wind's ripples, and their height, metres.
 const RIPPLE_LENGTH: f64 = 0.95;
 const RIPPLE_HEIGHT: f32 = 0.045;
@@ -266,7 +266,7 @@ impl BrokenRow {
     fn at(&mut self, x: f64) -> (f64, f64) {
         let middle = self.middle.at(x * 0.42 + 5.0);
         let field = self.field.at(x * 0.07 + 63.0);
-        let yard = smooth(0.66, 0.78, field + (middle - 0.5) * 0.45);
+        let yard = smooth(0.72, 0.9, field + (middle - 0.5) * 0.45) * 0.7;
         let near = rock_distance(&self.rocks, x, self.z, FAN_REACH.1);
         let away = near + (middle - 0.5) * 2.0;
         if away >= FAN_REACH.1 {
@@ -275,7 +275,7 @@ impl BrokenRow {
         // A fan runs far out on some sides of a rock and hardly at all on others.
         let run = smooth(0.35, 0.75, self.run.at(x * 0.13 - 51.0));
         let reach = FAN_REACH.0 + (FAN_REACH.1 - FAN_REACH.0) * run;
-        (yard.max(1.0 - smooth(0.45 * reach, reach, away)), middle)
+        (yard.max(1.0 - smooth(0.15 * reach, reach, away)), middle)
     }
 }
 
@@ -476,11 +476,15 @@ impl GroundRow {
             }
         };
         // Gravel: iron-dark stone among pale chips, as bright together as the sand round
-        // them, so a fan reads by its stones and never as a dark cloud.
+        // them, so a fan reads by its stones and never as a dark cloud. It thins out through
+        // smaller and smaller drifts with single stones beyond them, so no fan has an outline.
+        let mut gravel = 0.0;
         if broken > 0.0 {
+            gravel = ((broken * 1.75 - 1.0 + lump * 0.45 + clod * 0.55) * 1.6).clamp(0.0, 1.0)
+                * (broken * 2.5).min(1.0);
             let chips = ((lump - 0.35) / 0.3).clamp(0.0, 1.0);
-            let chip = 1.18 - 0.42 * chips;
-            blend([chip, chip * 1.02, chip * 1.05], broken * 0.9);
+            let chip = 1.09 - 0.21 * chips;
+            blend([chip, chip * 1.02, chip * 1.05], gravel * 0.9);
             // Single stones, one to three texels across, each somewhere in its own cell and
             // no two cells alike: a lit back and a shaded lee, pale or iron-dark.
             let (cx, cz) = ((x / STONE_CELL).floor(), (z / STONE_CELL).floor());
@@ -495,10 +499,13 @@ impl GroundRow {
                 let oz = (z / STONE_CELL - cz) as f32 - 0.3 - 0.4 * dz;
                 (ox * ox + oz * oz * 1.7).sqrt() * STONE_CELL as f32 / radius
             };
-            if let Some(off) = (here < rough * 1.5).then(off).filter(|off| *off < 1.0) {
+            if let Some(off) = (here < rough * 1.3 + (broken * 5.0).min(1.0) * 0.12)
+                .then(off)
+                .filter(|off| *off < 1.0)
+            {
                 let proud = ((1.0 - off) * 2.5).min(1.0);
                 height += proud * radius * 0.42;
-                let pale = if dx > 0.35 { 1.42 } else { 0.72 };
+                let pale = if dx > 0.35 { 1.25 } else { 0.84 };
                 blend([pale, pale * 1.02, pale * 1.06], proud * 0.7);
             }
         }
@@ -533,7 +540,7 @@ impl GroundRow {
         Ground {
             height,
             tint,
-            kind: (broken * 220.0 + wash * 80.0) * (1.0 - pan) - dust * 25.0 - pan * 150.0,
+            kind: (gravel * 125.0 + wash * 80.0) * (1.0 - pan) - dust * 25.0 - pan * 150.0,
         }
     }
 }
@@ -560,18 +567,20 @@ fn nearest_hole(x: f64, z: f64) -> Option<f64> {
             let (sin, cos) = turn.sin_cos();
             let nearest = |along: f64, count: usize| {
                 let half = (count as f64 - 1.0) / 2.0;
-                along
-                    - ((along / BLAST_SPACING + half)
-                        .round()
-                        .clamp(0.0, half * 2.0)
-                        - half)
-                        * BLAST_SPACING
+                let hole = (along / BLAST_SPACING + half)
+                    .round()
+                    .clamp(0.0, half * 2.0);
+                (hole, along - (hole - half) * BLAST_SPACING)
             };
-            let d = length(
-                nearest(dx * cos + dz * sin, columns),
-                nearest(dz * cos - dx * sin, rows),
-            );
-            (d < reach).then_some(d)
+            let (column, along) = nearest(dx * cos + dz * sin, columns);
+            let (row, across) = nearest(dz * cos - dx * sin, rows);
+            // Half have been filled in again, and none of the rest was drilled dead on its
+            // mark or left as large a heap as the next.
+            let [kept, off_x, off_z, size] =
+                cell_hash(column as i64 + (cx * 8.0) as i64, row as i64).map(f64::from);
+            let d = length(along + (off_x - 0.5) * 0.9, across + (off_z - 0.5) * 0.9)
+                * (1.0 + size * 0.7);
+            (kept < 0.5 && d < reach).then_some(d)
         })
 }
 

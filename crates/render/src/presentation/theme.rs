@@ -451,7 +451,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_color: if senda {
             SENDA_FILL.0
         } else {
-            pick(theme, 0x8694a4, 0xb8bac0, 0xaeb7be)
+            pick(theme, 0x9cb8dc, 0xb8bac0, 0xaeb7be)
         },
         // Near-neutral bounces: the grade lifts saturation, so an olive one turned the
         // village's cream trim yellow-green in shade, and a warm one ran Senda's shaded
@@ -465,7 +465,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_intensity: if senda {
             SENDA_FILL.1
         } else {
-            pick(theme, 2.3, 2.3, 3.2)
+            pick(theme, 2.65, 2.3, 3.2)
         },
         shadow,
         atmosphere: theme_atmosphere(theme),
