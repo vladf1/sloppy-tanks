@@ -371,14 +371,15 @@ pub struct ThemeLook {
 }
 
 /// Senda's ground bounce ([`ThemeLook::fill_ground`]).
-const SENDA_FILL_GROUND: u32 = 0xa08e74;
+const SENDA_FILL_GROUND: u32 = 0x92969c;
 /// Senda's clear early-afternoon sun, about 41 degrees up in the west. It stands beside
 /// the camera's view rather than behind it, so every roof has a lit and a shaded slope and
 /// the house fronts turn away from it; shadows stay about as long as what casts them is
 /// high and fall along the streets, not across them. Nearly white: a warmer sun turned the
-/// tile roofs, the stucco and the dry lawns into one brown. Its sky fill is the bluest.
-const SENDA_SUN: (Vec3, u32, f32) = (Vec3::new(-57.0, 50.0, 8.0), 0xffe8d0, 5.9);
-const SENDA_FILL: (u32, f32) = (0x94b2e6, 1.7);
+/// tile roofs, the stucco and the dry lawns into one brown. Its sky fill is the bluest;
+/// the harbor's is nearly grey, so that asphalt in shade still looks like asphalt.
+const SENDA_SUN: (Vec3, u32, f32) = (Vec3::new(-57.0, 50.0, 8.0), 0xffecd8, 5.9);
+const SENDA_FILL: (u32, f32) = (0x88aef2, 1.8);
 
 pub fn theme_look(theme: Theme) -> ThemeLook {
     /// The theme's value; extra levels take the village look.
@@ -427,9 +428,9 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
             SHADOW_DEPTH,
         )
     };
-    // A strong warm key against a dimmer blue sky fill (about five to one), and a bounce
-    // tinted by each map's ground (grass, concrete, sand), so sunlight reads as sunlight
-    // and shade is lit rather than graded.
+    // A strong warm key against a much dimmer blue sky fill, and a bounce tinted by each
+    // map's ground (grass, concrete, sand), so sunlight reads as sunlight and shade is
+    // lit rather than graded.
     ThemeLook {
         sky: pick(theme, 0xd6c9b0, 0xa7bdc5, 0xaacbc2),
         fog_near: pick(theme, 110.0, 150.0, 210.0),
@@ -448,20 +449,20 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_color: if senda {
             SENDA_FILL.0
         } else {
-            pick(theme, 0x9cb8dc, 0x9cb2d8, 0xa4b8d8)
+            pick(theme, 0x9cb8dc, 0xb2b8c4, 0xa4b8d8)
         },
-        // Senda's bounce comes off driveways, sidewalks and stucco as much as lawn: a
-        // warm grey, under which its cream and tan walls keep their colour in shade
-        // rather than turning mint under the village's olive bounce and blue sky.
+        // Near-neutral bounces: the grade lifts saturation, so an olive one turned the
+        // village's cream trim yellow-green in shade, and a warm one ran Senda's shaded
+        // stucco into its sunlit tiles. Senda's is a cool grey, which parts the two.
         fill_ground: if senda {
             SENDA_FILL_GROUND
         } else {
-            pick(theme, 0xac9276, 0x8e8a82, 0x8c8c5e)
+            pick(theme, 0xac9276, 0x8e8a82, 0x928b82)
         },
         fill_intensity: if senda {
             SENDA_FILL.1
         } else {
-            pick(theme, 1.6, 1.75, 1.75)
+            pick(theme, 1.6, 1.8, 1.8)
         },
         shadow,
         atmosphere: theme_atmosphere(theme),
@@ -535,18 +536,18 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 shadow: 0.2,
             },
             haze: Haze {
-                density: 0.0016,
+                density: 0.0026,
                 falloff: 0.045,
                 start: 55.0,
                 max: 0.8,
                 clear_half_size: HAZE_CLEAR_HALF_SIZE,
                 clear_fade: HAZE_CLEAR_FADE,
-                arena_share: 0.2,
+                arena_share: 0.5,
                 aerial: 0x86a4c8,
                 far_density: 0.009,
                 far_start: 135.0,
                 sun_scatter: 0.3,
-                mist: 0.2,
+                mist: 0.4,
             },
             ridges: Ridges {
                 color: 0x56739a,
@@ -587,18 +588,18 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 shadow: 0.2,
             },
             haze: Haze {
-                density: 0.0009,
+                density: 0.002,
                 falloff: 0.04,
                 start: 55.0,
                 max: 0.8,
                 clear_half_size: HAZE_CLEAR_HALF_SIZE,
                 clear_fade: HAZE_CLEAR_FADE,
-                arena_share: 0.2,
+                arena_share: 0.5,
                 aerial: 0x7c9cc4,
                 far_density: 0.009,
                 far_start: 125.0,
                 sun_scatter: 0.3,
-                mist: 0.18,
+                mist: 0.35,
             },
             ridges: Ridges {
                 color: 0x8aa2b4,
@@ -643,20 +644,20 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 shadow: 0.2,
             },
             haze: Haze {
-                density: 0.0013,
+                density: 0.0022,
                 falloff: 0.035,
                 start: 55.0,
                 max: 0.78,
                 clear_half_size: HAZE_CLEAR_HALF_SIZE,
                 clear_fade: HAZE_CLEAR_FADE,
-                arena_share: 0.2,
+                arena_share: 0.5,
                 // Warm desert dust rather than a cool blue-grey, which turned the far
                 // red buttes mauve.
                 aerial: 0xb69c86,
                 far_density: 0.0026,
                 far_start: 110.0,
                 sun_scatter: 0.45,
-                mist: 0.16,
+                mist: 0.3,
             },
             ridges: Ridges {
                 color: 0xb8845f,
@@ -709,7 +710,7 @@ fn senda_atmosphere(village: Atmosphere) -> Atmosphere {
         },
         haze: Haze {
             aerial: 0x92a2bc,
-            density: 0.0018,
+            density: 0.0028,
             far_density: 0.007,
             sun_scatter: 0.4,
             // Clear over the level and its wall as it stands, SENDA_SCALE times its design.
