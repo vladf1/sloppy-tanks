@@ -148,7 +148,7 @@ fn rock_face(uv: vec2f) -> RockRelief {
 // Where the caprock's upper sheet ends, as a height of the field it has worn back along, and
 // how high its ledge stands, metres.
 const TOP_SHEET = 0.5;
-const TOP_LEDGE = 0.26;
+const TOP_LEDGE = 0.17;
 
 // The field the sheet wears back along.
 fn rock_sheet(uv: vec2f) -> f32 {
@@ -164,7 +164,7 @@ fn rock_top(uv: vec2f) -> RockRelief {
     let facets = rock_facets(uv + (fine - 0.5) * 0.01, vec2f(9.0), 111.0);
     // Stone breaks along planes: the facets notch the line, the grain frays it.
     let sheet = rock_sheet(uv);
-    let field = sheet + facets * 0.03 + (fine - 0.5) * 0.03;
+    let field = sheet + facets * 0.03 + (fine - 0.5) * 0.02;
     // Its own slope turns heights of the field into metres across the ground, so the ledge is
     // as wide on a gentle rise as on a steep one.
     let slope = vec2f(rock_sheet(uv + vec2f(0.01, 0.0)), rock_sheet(uv + vec2f(0.0, 0.01))) - sheet;
@@ -182,7 +182,7 @@ fn rock_top(uv: vec2f) -> RockRelief {
     r.height = upper * TOP_LEDGE + banked * 0.03 + facets * 0.01 * bare
         + (broad - 0.5) * 0.08 + (fine - 0.5) * 0.07 * bare;
     r.open = clamp(0.88 - foot * 0.62 - banked * 0.34 + (fine - 0.5) * 0.3 * bare, 0.0, 1.0);
-    r.tone = clamp(0.42 + upper * 0.19 + (broad - 0.5) * 0.16 + facets * 0.03 - foot * 0.16 + (fine - 0.5) * 0.4 * bare, 0.0, 1.0);
+    r.tone = clamp(0.42 + upper * 0.19 + (broad - 0.5) * 0.16 + facets * 0.03 - foot * 0.1 + (fine - 0.5) * 0.4 * bare, 0.0, 1.0);
     return r;
 }
 

@@ -610,8 +610,8 @@ fn bake_row(
             let (inner, inner_treads) = inner_path.at(x, distance - 0.85, spread);
             let (outer, outer_treads) = outer_path.at(x, distance - 3.35, spread);
             let bunched = 0.8 + 0.35 * spread;
-            rut = inner.max(outer * 0.8) * road * bunched;
-            treads = inner_treads.max(outer_treads * 0.8) * road;
+            rut = inner.max(outer * 0.3) * road * bunched;
+            treads = inner_treads.max(outer_treads * 0.3) * road;
             // Graded to shed water: the bed stands a little proud down its middle.
             crown = road * (1.0 - distance / 2.2).max(0.0);
         }
@@ -657,7 +657,7 @@ fn bake_row(
         } else {
             0.0
         };
-        let packed = road * (1.0 - blown * 0.45);
+        let packed = road * (1.0 - blown * 0.08);
         toward(&mut soil, [190.0, 171.0, 174.0], packed);
         // The wheel paths: rolled harder and darker still, a cooler grey where
         // the fines have been ground and the water truck's damp lingers.
@@ -741,7 +741,7 @@ fn bake_row(
         let damp =
             ((1.0 - smoothstep(stain - bands * 0.08, 0.27, 0.41)) * (1.0 - worn_sand) * off_road)
                 .max(rut_damp * 0.9);
-        toward(&mut soil, [156.0, 122.0, 96.0], damp * 0.28 * road);
+        toward(&mut soil, [152.0, 130.0, 118.0], damp * 0.28 * road);
         // Beds of loose grey gravel where spill has been graded out.
         let gravel_room = off_road * (1.0 - worn_sand) * (1.0 - apron);
         let gravel_bed = if gravel_room > 0.0 {
@@ -878,7 +878,7 @@ fn bake_row(
                 + stand * 0.4
                 - lee * 0.8
                 - worn_sand * 0.4
-                + road * 0.26
+                + road * 0.22
                 - rut * 0.6
                 - drift * 0.5 * (1.0 - shed),
         ));
