@@ -597,18 +597,19 @@ pub fn mine_lift(pads: &SpawnPadDecks, x: f64, z: f64) -> f64 {
 }
 
 /// A mine's section from its foot to the middle of its plate: (radius, height, sRGB
-/// colour of the band from there to the next), metres. Dug earth lies dark round its foot, where it also stands for the
-/// shade under it; the worn steel lip is bright against dark ground and shade, and the
-/// plate and the earth dark against sand and concrete, so one of them shows anywhere.
+/// colour of the band from there to the next), metres. Dug earth lies dark round its foot,
+/// where it also stands for the shade under it. The mine is dark all over, to stand out on
+/// pale cobbles, sand and concrete, but for the worn edge of its steel lip, a thin bright
+/// line that finds it on dark ground and in shade (a wide one matched the cobbles).
 const MINE_SECTION: [(f64, f64, u32); 8] = [
-    (0.6, 0.036, 0x241f19),
-    (MINE_RADIUS, 0.055, 0x1b1916),
-    (MINE_RADIUS, 0.15, 0x4b5049),
-    (0.47, 0.198, 0xa8a79b),
-    (0.385, 0.205, 0x8d8c82),
-    (0.36, 0.182, 0x1e211e),
-    (0.33, 0.198, 0x3f4a40),
-    (0.0, 0.205, 0x465247),
+    (0.6, 0.036, 0x1c1814),
+    (MINE_RADIUS, 0.055, 0x161512),
+    (MINE_RADIUS, 0.15, 0x22261f),
+    (0.44, 0.198, 0xa8a79b),
+    (0.39, 0.205, 0x262b25),
+    (0.36, 0.182, 0x141613),
+    (0.33, 0.198, 0x2b342c),
+    (0.0, 0.205, 0x2b342c),
 ];
 const MINE_SIDES: usize = 20;
 /// The section's band that is the lip's top, and how far its sides differ from its

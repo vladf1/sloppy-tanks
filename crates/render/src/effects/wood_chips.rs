@@ -111,14 +111,14 @@ const HIGH_ARC: f64 = 0.2;
 const STRAW_TUFTS: usize = 6;
 const STRAW_FIBRES: [usize; 2] = [7, 4];
 
-/// Wood colors: split-open fresh wood, and a crate's weathered boards when the event
-/// names none.
-const FRESH_WOOD: [u32; 2] = [0xe2c596, 0xd2ad78];
+/// Wood colors: split-open fresh wood, tan (any paler, splinters on grass read as scraps
+/// of paper), and a crate's weathered boards when the event names none.
+const FRESH_WOOD: [u32; 2] = [0xddb57f, 0xcda065];
 const CRATE_WOOD: u32 = 0xb47a49;
 /// Sawn and split wood's bare grain, and how far a piece's bare wood (its end grain,
 /// split sides and a board's back) turns from its own wood's color toward it: a piece
 /// keeps its wood's hue with pale ends, never a grey shard.
-const END_GRAIN: u32 = 0xead6ae;
+const END_GRAIN: u32 = 0xe4c494;
 const END_GRAIN_SHARE: f32 = 0.6;
 /// How much darker a piece's broken heart is than its faces.
 const HEART_SHADE: f64 = 0.8;

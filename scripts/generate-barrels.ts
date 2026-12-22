@@ -20,8 +20,10 @@ let seed = 47;
 const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
 const hoops = [38, 218];
 
-// Enamel and placards.
-c.fillStyle = "#bd3a2b";
+// Enamel and placards. The enamel is a deep, worn red: any brighter, its red clipped in
+// the sun and every drum was one flat orange-red.
+const ENAMEL = [168, 48, 40];
+c.fillStyle = `rgb(${ENAMEL})`;
 c.fillRect(0, 0, width, height);
 for (const x of [64, 192, 320]) {
   c.save();
@@ -59,10 +61,10 @@ for (const x of [64, 192, 320]) {
 const lid = { x: 448, y: 128 };
 for (const [radius, colour, line] of [
   [61, "#4c3a30", 4],
-  [57, "#cf6a58", 2],
-  [44, "#8a2a20", 3],
-  [43, "#c95f4e", 1],
-  [26, "#8a2a20", 2],
+  [57, "#b85e4c", 2],
+  [44, "#74261c", 3],
+  [43, "#b25444", 1],
+  [26, "#74261c", 2],
 ] as const) {
   c.strokeStyle = colour;
   c.lineWidth = line;
@@ -92,7 +94,10 @@ const RUST = [112, 58, 30];
 const GRIME = [64, 46, 34];
 const RUST_FRESH = [150, 78, 36];
 const PRIMER = [122, 66, 50];
-const FADED = [204, 92, 74];
+const FADED = [184, 80, 68];
+// Enamel gone dull and brown with weather, in broad patches.
+const OXIDE = [116, 50, 34];
+const OXIDE_SHARE = 0.5;
 const flake = lattice(14);
 const bite = lattice(15);
 // Dents knocked into the wall between the hoops and the lid: centre, radii (pixels) and
@@ -119,7 +124,7 @@ for (let y = 0; y < height; y++) {
     // The wall wraps horizontally every `wall` pixels.
     const u = onWall ? x / wall : (x - wall) / 128;
     const tone = fbm(mottle, u * 12, y / 18, onWall ? 12 : 0, 4);
-    rgb = rgb.map((v) => v * (0.86 + tone * 0.28));
+    rgb = rgb.map((v) => v * (0.8 + tone * 0.4));
     let bare = 0;
     let rust = 0;
     let grime = 0;
@@ -181,9 +186,16 @@ for (let y = 0; y < height; y++) {
       faded = 0.3 * smooth(0.4, 0.7, tone) * (1 - smooth(40, 60, r));
       grime = smooth(30, 60, r) * 0.2 * tone;
     }
+    // Only the red paint browns, not the placards, bars or bungs.
+    const enamelled = smooth(1.8, 2.6, rgb[0] / rgb[1]);
+    const oxide =
+      OXIDE_SHARE *
+      enamelled *
+      smooth(0.42, 0.66, fbm(flake, u * (onWall ? 10 : 4) + 5, y / 34, onWall ? 10 : 0, 4));
     if (onWall && onPlacard(x, y)) bare = rust = grime = primer = faded = 0;
     const speck = bite(x * 0.7, y * 0.7);
-    rgb = rgb.map((v, k) => mix(v, FADED[k] * (v / [189, 58, 43][k]), faded));
+    rgb = rgb.map((v, k) => mix(v, FADED[k] * (v / ENAMEL[k]), faded));
+    rgb = rgb.map((v, k) => mix(v, OXIDE[k], oxide));
     rgb = rgb.map((v, k) => mix(v, PRIMER[k], primer * 0.9));
     rgb = rgb.map((v, k) => mix(v, STEEL[k] * (0.85 + chip * 0.4), bare));
     rgb = rgb.map((v, k) => mix(v, mix(RUST[k], RUST_FRESH[k], speck * 0.8), rust));
