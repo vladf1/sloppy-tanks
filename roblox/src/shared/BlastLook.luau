@@ -17,10 +17,14 @@ BlastLook.MAX_EXPLOSIONS = 40
 -- A plain blast's lifetime (EXPLOSION_LIFETIME); tank blasts take their look's.
 BlastLook.EXPLOSION_LIFETIME = 2.8
 -- The puff budget of one blast (PUFFS_PER_BLAST): a tank's fireball, column, skirt and
--- turret jet fit inside it.
+-- turret jet fit inside it. The web's fireball has 11 lobes and 5 licks (FIRE_PUFFS); the
+-- port's two lobes and two licks fewer keep its emitters and overdraw down.
 BlastLook.PUFFS_PER_BLAST = 34
 BlastLook.FIRE_PUFFS = 12
-BlastLook.SMOKE_PUFFS = 6
+-- The last of them: licks of flame that tear off the ball's top, climb away from it and
+-- burn out small (FIRE_LICKS).
+BlastLook.FIRE_LICKS = 3
+BlastLook.SMOKE_PUFFS = 5
 BlastLook.SKIRT_PUFFS = 7
 BlastLook.JET_PUFFS = 3
 -- A burnout's billows of fire and smoke rolling up off the hull (BURNOUT_BILLOWS) and
@@ -33,15 +37,11 @@ BlastLook.MAX_SCORCHES = 40
 BlastLook.SCORCH_LIFETIME = 45
 BlastLook.SCORCH_FADE_FROM = 0.55
 -- A scorch's diameter per blast kind at scale 1 (`event`'s `scorch`).
-BlastLook.SCORCH_DIAMETER = { Blast = 5.2, Barrel = 6.2, Tank = 7.4, Burnout = 4.4 }
+BlastLook.SCORCH_DIAMETER = { Blast = 6.8, Barrel = 8.0, Tank = 9.6, Burnout = 7.0 }
 -- A burnout (one death in five: the ammunition goes inside the hull, which stays
 -- whole) lasts this long, and its fireball is this share of a cook-off's.
 BlastLook.BURNOUT_LIFETIME = 3.6
 BlastLook.BURNOUT_FIRE_SCALE = 0.72
--- The white-hot tongues of a cook-off shooting up the turret ring, and a burnout's one
--- out of its hatches, burn this long (s) in this HDR colour (JET_SECONDS, JET_COLOR).
-BlastLook.JET_SECONDS = 0.45
-BlastLook.JET_COLOR = { 1.3, 1.1, 1.0 }
 -- The dust ring shows for the first RING_SECONDS, spreading from RING_START to
 -- RING_START + RING_SPREAD (times the scale); the shockwave for SHOCK_SECONDS.
 BlastLook.RING_SECONDS = 0.75
@@ -59,14 +59,16 @@ BlastLook.RING_PEAK = 0.84
 BlastLook.SHOCK_CREST = 0.92
 -- The flash core: how long it burns (s), its diameter (m, times the scale) and HDR
 -- colour, then the wider orange bloom round it.
-BlastLook.FLASH_SECONDS = 0.06
-BlastLook.FLASH_SIZE = 2.2
+BlastLook.FLASH_SECONDS = 0.1
+BlastLook.FLASH_SIZE = 3.2
 BlastLook.FLASH_COLOR = { 3.4, 2.9, 2.2 }
 BlastLook.BLOOM_SECONDS = 0.15
 BlastLook.BLOOM_SIZE = 3.4
 BlastLook.BLOOM_COLOR = { 1.8, 0.62, 0.12 }
--- The flash core and bloom stand this high over the ground (m, times the scale).
+-- The flash core and bloom stand this high (m, times the scale): on open ground, and
+-- on a vehicle's deck, which hid a flash in the middle of its hull.
 BlastLook.FLASH_HEIGHT = 0.9
+BlastLook.HULL_FLASH_HEIGHT = 1.8
 -- The light a blast throws: peak intensity (times its scale), reach (m), height over
 -- the blast (m, times its scale, plus a lift), and its flash and fire terms.
 BlastLook.BLAST_LIGHT = 34
@@ -95,26 +97,52 @@ local COOLING = 2.8
 -- soot takes to pale.
 local SOOT_BUOYANCY = 5.0
 local SOOT_SECONDS = 1.7
+-- How dense a lobe's soot is once its fire is out and the least time (s) it takes to
+-- thin away: over a vehicle, whose wreck must stay in sight, and over open ground.
+local HULL_SOOT = { 0.66, 0.85 }
+local GROUND_SOOT = { 0.5, 1.3 }
+-- How fast each lick climbs (m/s, slowest and span, times the scale) and how long (s) its
+-- soot takes to thin away.
+local LICK_CLIMB = { 3.6, 5.0 }
+local LICK_SOOT = 0.6
+-- How dense a blast's column is at its thickest.
+local COLUMN_DENSITY = 0.62
+-- The share of its density a blast's column has at its foot, over what blew up, and how
+-- brightly a burning vehicle lights that foot from below (0..1).
+local COLUMN_FOOT = 0.4
+local COLUMN_EMBERS = 0.3
+-- The way to the sun over the ground (x, z), and how much brighter a column's billows
+-- stand on that side than in its middle, and its lee darker.
+local SUNWARD = { -0.87, 0.49 }
+local SUNWARD_SHADE = 0.35
 -- A fire puff burns out (thins to nothing from its rim) as its heat falls through this.
 local BURN_OUT = { 0.1, 0.42 }
--- A vehicle's fireball bursts out of its hull's seams and hatches round its middle: the
--- ring its seam lobes start on (m, times the scale), how high, where its hatch lobes
--- start, and how high they jet as a share of the eruption's column.
-local HULL_SEAMS = 1.3
-local HULL_SEAM_HEIGHT = 0.45
+-- A vehicle's fireball bursts out of its turret ring as one mass that rolls out over the
+-- hull and breaks into black smoke from its rim: the ring its outer lobes start on (m,
+-- times the scale), how high, where its middle lobes start, and how high they jet as a
+-- share of the eruption's column.
+local HULL_SEAMS = 0.35
+local HULL_SEAM_HEIGHT = 0.85
 local HULL_HATCH_HEIGHT = 1.35
 local HULL_COLUMN = 0.7
+-- How far its outer lobes roll out (m, least and span, times the look's spread), how much
+-- smaller the furthest are, how much faster they burn to soot, and how much sooner its
+-- second pop comes.
+local HULL_ROLL = { 0.45, 1.25 }
+local HULL_ROLL_TAPER = 0.4
+local RIM_COOLING = 1.3
+local HULL_LATE = 0.4
 -- A blast on open ground bursts from a fist-sized heart low over the ground, its lobes
 -- bigger and closer packed (spread, lobe size).
 local GROUND_SEAMS = 0.4
-local GROUND_LOBES = { 0.8, 1.35 }
+local GROUND_LOBES = { 0.8, 1.39 }
 local GROUND_COLUMN = 0.75
 local GROUND_SEAM_HEIGHT = 0.3
 local GROUND_HATCH_HEIGHT = 0.55
 
 -- Smoke colours (sRGB hex).
-local SMOKE = 0x76787c
-local TANK_SMOKE = 0x57534f
+local SMOKE = 0x4b4c4f
+local TANK_SMOKE = 0x2f2f31
 
 export type Shape = {
 	seams: number,
@@ -133,42 +161,42 @@ export type Shape = {
 local TAU = 2 * math.pi
 BlastLook.SHAPES = {
 	{
-		seams = 8,
+		seams = 7,
 		arc = TAU,
 		reach = 1.0,
 		rise = 0.8,
 		column = 1.0,
-		lateFrom = 12,
+		lateFrom = 99,
 		late = 0,
 		size = 1.0,
 	},
 	{
-		seams = 8,
-		arc = 2.5,
+		seams = 6,
+		arc = 3.8,
 		reach = 1.4,
 		rise = 0.7,
 		column = 0.8,
-		lateFrom = 10,
+		lateFrom = 8,
 		late = 0.13,
 		size = 1.08,
 	},
 	{
-		seams = 5,
+		seams = 4,
 		arc = TAU,
 		reach = 0.75,
 		rise = 0.6,
 		column = 1.9,
-		lateFrom = 12,
+		lateFrom = 99,
 		late = 0,
 		size = 0.92,
 	},
 	{
-		seams = 7,
+		seams = 6,
 		arc = TAU,
 		reach = 0.85,
 		rise = 0.9,
 		column = 1.25,
-		lateFrom = 6,
+		lateFrom = 5,
 		late = 0.11,
 		size = 1.0,
 	},
@@ -215,13 +243,13 @@ end
 BlastLook.BLAST = look(2.8, 0.98, 0.85, 0.5, 1.2, SMOKE, 0.92, 2.6, 0.35)
 BlastLook.TANK_BLASTS = {
 	look(4.2, 1.15, 0.9, 0.6, 1.8, TANK_SMOKE, 1.25, 3.4, 0.3),
-	look(3.9, 1.22, 1.12, 0.56, 1.1, 0x5c554e, 1.3, 2.8, 0.25),
-	look(4.0, 1.1, 1.0, 0.58, 1.4, 0x5a5856, 1.22, 3.1, 1.2),
+	look(3.9, 1.22, 1.12, 0.56, 1.1, 0x343335, 1.3, 2.8, 0.25),
+	look(4.0, 1.1, 1.0, 0.58, 1.4, 0x323234, 1.22, 3.1, 1.2),
 }
 BlastLook.BARREL_BLASTS = {
-	look(6.0, 1.02, 0.76, 0.5, 1.9, 0x4d4844, 1.1, 3.0, 0.3),
-	look(6.0, 0.97, 0.68, 0.5, 2.1, 0x4a4542, 1.05, 3.2, 1.3),
-	look(6.0, 0.99, 0.72, 0.5, 2.2, 0x524a44, 1.08, 3.3, 0.6),
+	look(6.0, 1.02, 0.76, 0.5, 1.9, 0x2a292b, 1.1, 3.0, 0.3),
+	look(6.0, 0.97, 0.68, 0.5, 2.1, 0x282729, 1.05, 3.2, 1.3),
+	look(6.0, 0.99, 0.72, 0.5, 2.2, 0x2d2b2d, 1.08, 3.3, 0.6),
 }
 
 -- `geometry::math::smoothstep(x, min, max)`.
@@ -357,7 +385,7 @@ function BlastLook.frayed(erosion: number): number
 end
 
 -- The underglow a fire lights the smoke over it with (puff.wgsl), linear HDR.
-BlastLook.UNDERGLOW_COLOR = { 1.5, 0.56, 0.12 }
+BlastLook.UNDERGLOW_COLOR = { 1.9, 0.5, 0.07 }
 
 export type Draw = { r: { number }, cos: number, sin: number }
 
@@ -477,17 +505,26 @@ export type Puff = {
 	erosion: number,
 }
 
+local function isLick(j: number): boolean
+	return j > BlastLook.FIRE_PUFFS - BlastLook.FIRE_LICKS
+end
+
 -- When (blast seconds) a puff starts and how long it lasts, by group and index (1..).
 function BlastLook.span(b: Blast, group: string, j: number): (number, number)
 	local jf = j - 1
 	if group == "fireball" then
 		local r = b.fireball[j].r
-		local late = if jf >= b.shape.lateFrom then b.shape.late else 0
-		-- Once its soot has thinned to nothing the lobe is spent.
-		return r[1] * 0.035 + late, b.look.fireLife * 0.5 + 1.3 + 0.7 * r[3]
+		local late = if jf < b.shape.lateFrom
+			then 0
+			else b.shape.late * (if b.vehicle then HULL_LATE else 1)
+		-- Once its soot has thinned to nothing the lobe is spent; a lick leaves little.
+		local soot = if isLick(j)
+			then LICK_SOOT
+			else (if b.vehicle then HULL_SOOT else GROUND_SOOT)[2] + 0.7 * r[3]
+		return r[1] * 0.035 + late, b.look.fireLife * 0.5 + soot
 	elseif group == "column" then
 		local r = b.column[j].r
-		local born = 0.1 + jf * 0.05 + r[1] * 0.04
+		local born = 0.085 + jf * 0.05 + r[1] * 0.04
 		-- By 85% of its life the billow has thinned to nothing.
 		return born, (b.look.lifetime - born) * 0.85
 	elseif group == "skirt" then
@@ -535,14 +572,29 @@ local function lobeMotion(b: Blast, j: number, age: number)
 	local out = settle(age, 22 + 10 * r2)
 	local reach, height, size
 	if seam then
-		reach = source + (0.3 + 0.5 * r3) * shape.reach * blastLook.fireSpread * spread * out
+		local least, span = 0.26, 0.46
+		if b.vehicle then
+			least, span = HULL_ROLL[1], HULL_ROLL[2]
+		end
+		reach = source + (least + span * r3) * shape.reach * blastLook.fireSpread * spread * out
 		height = seamHeight + 0.3 * r2 + 1.0 * shape.rise * out
-		-- A few big lobes among small ones.
-		size = 0.25 + (0.55 + 0.85 * r1 * r1) * out
+		-- A few big lobes among smaller ones, all wide enough to meet their neighbours:
+		-- one rolling fireball, not a ring of pops.
+		size = 0.24 + (0.53 + 0.7 * r1 * r1) * out
+		if b.vehicle then
+			size *= 1.32 - HULL_ROLL_TAPER * r3
+		end
+	elseif isLick(j) then
+		-- Still climbing when the ball has stopped growing, and thinning out.
+		reach = 0.2 + (0.4 + 0.9 * r3) * out
+		height = hatchHeight
+			+ 0.35 * column * out
+			+ (LICK_CLIMB[1] + LICK_CLIMB[2] * r2) * settle(age, 2.6) / 2.6
+		size = 0.16 + (0.3 + 0.32 * r1) * out
 	else
 		reach = 0.1 + 0.5 * r3 * out
 		height = hatchHeight + column * (1 + 1.3 * r3) * settle(age, 6 + 3 * r2)
-		size = 0.22 + (0.5 + 0.6 * r1 * r1) * out
+		size = 0.2 + (0.44 + 0.62 * r1 * r1) * out
 	end
 	local sootAge = math.max(age - blastLook.fireLife * 0.5, 0)
 	local buoyancy = SOOT_BUOYANCY * (0.55 + 0.9 * r2)
@@ -568,16 +620,20 @@ function BlastLook.lobe(b: Blast, j: number, t: number): Puff?
 	local s, blastLook = b.scale, b.look
 	local r = b.fireball[j].r
 	-- White-hot for the flash's first frames, then the lobe's own cooling.
-	local heat = fireHeat(age, COOLING / blastLook.fireLife * (0.8 + 0.45 * r[4]))
-		+ FLASH_HEAT * math.exp(-age / FLASH_HEAT_SECONDS)
+	-- A vehicle's rim turns to soot first, so its ball blackens from outside in.
+	local rim = if b.vehicle and j <= b.shape.seams then RIM_COOLING * r[3] else 0
+	local flash = if j > b.shape.lateFrom then 0.4 * FLASH_HEAT else FLASH_HEAT
+	local heat = fireHeat(age, COOLING / blastLook.fireLife * (0.72 + 0.6 * r[4] + rim))
+		+ flash * math.exp(-age / FLASH_HEAT_SECONDS)
 	local fire = burning(heat)
 	-- The burning part shrinks back a little as it cools; the soot keeps spreading.
 	size = size * (0.84 + 0.16 * fire) * s * blastLook.fireSize * b.shape.size
-		+ (0.35 + 0.3 * r[2]) * sootAge * math.sqrt(s)
+		+ (0.29 + 0.26 * r[2]) * sootAge * math.sqrt(s)
 	local pale = smoothstep(sootAge, 0.1, 0.1 + SOOT_SECONDS)
 	-- Fire is dense; its soot is a veil that thins as it climbs and spreads.
-	local veil = 0.5 + 0.48 * fire
-	local gone = 1 - smoothstep(sootAge, 0.25, 1.3 + 0.7 * r[3])
+	local soot = if b.vehicle then HULL_SOOT else GROUND_SOOT
+	local veil = soot[1] + (0.98 - soot[1]) * fire
+	local gone = 1 - smoothstep(sootAge, 0.2, soot[2] + 0.7 * r[3])
 	return {
 		x = x,
 		y = y,
@@ -620,10 +676,15 @@ function BlastLook.column(b: Blast, j: number, t: number): Puff?
 	local x, y, z = columnMotion(b, j, age)
 	local s, blastLook = b.scale, b.look
 	local fire = burning(fireHeat(t, COOLING / blastLook.fireLife))
+	-- The burning hull goes on lighting the column's foot after the fireball.
+	if b.kind == "Tank" then
+		fire = math.max(fire, COLUMN_EMBERS * (1 - smoothstep(t, 0.8, 2.6)))
+	end
 	local life = blastLook.lifetime - born
-	local r = b.column[j].r
-	local r2, r3 = r[2], r[3]
-	local size = (0.55 + 1.4 * math.sqrt(age)) * s * blastLook.smokeSize * (0.8 + 0.4 * r2)
+	local d = b.column[j]
+	local r2, r3 = d.r[2], d.r[3]
+	local sunward = SUNWARD[1] * d.cos + SUNWARD[2] * d.sin
+	local size = (0.55 + 1.25 * math.sqrt(age)) * s * blastLook.smokeSize * (0.8 + 0.4 * r2)
 	-- The same smoke spread over a bigger billow is thinner.
 	local thin = math.clamp(1.15 * s * blastLook.smokeSize / size, 0.3, 1) ^ 0.8
 	return {
@@ -632,14 +693,21 @@ function BlastLook.column(b: Blast, j: number, t: number): Puff?
 		z = z,
 		size = size,
 		-- Thinning as it climbs, so the column frays out overhead.
-		opacity = math.min(age / 0.2, 1) * 0.55 * thin * (1 - 0.55 * smoothstep(
-			y,
-			2.5 * s,
-			7.5 * s
-		)) * (1 - smoothstep(age, life * 0.3, life * 0.85)),
+		opacity = math.min(age / 0.2, 1)
+			* COLUMN_DENSITY
+			* thin
+			* (COLUMN_FOOT + (1 - COLUMN_FOOT) * smoothstep(y, 1.6 * s, 3.4 * s))
+			* (1 - 0.55 * smoothstep(y, 2.5 * s, 7.5 * s))
+			* (1 - smoothstep(age, life * 0.3, life * 0.85)),
 		heat = 0,
-		color = scaled(linear(blastLook.smoke), 0.85 + 0.3 * r3),
-		underglow = fire * (1 - smoothstep(age, 0.2, 1.4)),
+		-- It leaves the fire black with soot and pales as it spreads.
+		color = scaled(
+			linear(blastLook.smoke),
+			(0.85 + 0.2 * r3)
+				* (0.5 + 0.5 * smoothstep(age, 0.1, 1.1))
+				* (1 + SUNWARD_SHADE * sunward)
+		),
+		underglow = fire * (1 - smoothstep(age, 0.3, 1.5)),
 		erosion = smoothstep(age, life * 0.25, life) * 0.85,
 	}
 end
@@ -650,12 +718,12 @@ local function skirtMotion(b: Blast, j: number, age: number)
 	local s = b.scale
 	local d = b.skirt[j]
 	local r1, r2, r3 = d.r[1], d.r[2], d.r[3]
-	local reach = (0.5 + (1.8 + 2.4 * r3) * settle(age, 3 + 3 * r2)) * s
-	local size = (0.45 + 0.35 * r1 + (0.8 + 0.6 * r2) * math.sqrt(age)) * s
+	local reach = (0.9 + (1.9 + 2.4 * r3) * settle(age, 3 + 3 * r2)) * s
+	local size = (0.5 + 0.3 * r1 + (0.75 + 0.5 * r2) * math.sqrt(age)) * s
 	local wind = BlastLook.WIND
-	return d.cos * reach + wind[1] * age * 0.5,
-		0.2 * s + size * 0.3,
-		d.sin * reach + wind[2] * age * 0.5,
+	return d.cos * reach + wind[1] * age * 0.9,
+		0.1 * s + size * 0.15,
+		d.sin * reach + wind[2] * age * 0.9,
 		size
 end
 
@@ -674,13 +742,13 @@ function BlastLook.skirt(b: Blast, j: number, t: number): Puff?
 		z = z,
 		size = size,
 		opacity = math.min(age / 0.05, 1)
-			* (0.36 + 0.24 * r3)
+			* (0.2 + 0.14 * r3)
 			* (1 - smoothstep(age, 0.25, ends))
 			* math.clamp(0.9 * s / size, 0.35, 1),
 		heat = 0,
 		color = scaled(b.dust, 0.8 + 0.25 * r2),
 		underglow = 0,
-		erosion = smoothstep(age, 0.2, ends) * 0.9,
+		erosion = smoothstep(age, 0.2, ends) * 0.55,
 	}
 end
 
@@ -801,51 +869,6 @@ BlastLook.motion = {
 	billow = billowMotion,
 	exhaust = exhaustMotion,
 } :: { [string]: Motion }
-
--- A flame tongue standing on the blast's foot `t` seconds in (`turret_jet`'s two for a
--- cook-off, `burnout_flare`'s one), or nil once it is out: its base height, width and
--- length (m), lean (x and z of its direction, whose y is 1) and opacity.
-export type Tongue = {
-	base: number,
-	width: number,
-	length: number,
-	leanX: number,
-	leanZ: number,
-	opacity: number,
-}
-function BlastLook.tongue(b: Blast, i: number, t: number): Tongue?
-	if t >= BlastLook.JET_SECONDS or t < 0 then
-		return nil
-	end
-	local s = b.hullScale
-	local k = t / BlastLook.JET_SECONDS
-	local fade = (1 - k) * math.sqrt(1 - k)
-	local wind = BlastLook.WIND
-	if b.kind == "Burnout" then
-		if i > 1 then
-			return nil
-		end
-		return {
-			base = 0.9 * s,
-			width = 1.1 * s * (1 - 0.3 * k),
-			length = (1.6 + 2.0 * settle(t, 9)) * s,
-			leanX = wind[1] * 0.1,
-			leanZ = wind[2] * 0.1,
-			opacity = fade * 0.85,
-		}
-	elseif b.kind ~= "Tank" or i > 2 then
-		return nil
-	end
-	local lean = math.cos(b.phase + (i - 1) * 2.1) * 0.15
-	return {
-		base = 0.8 * s,
-		width = 1.5 * s * (1 - 0.3 * k) * (1 - 0.3 * (i - 1)),
-		length = (2.4 + 3.2 * settle(t, 9)) * s * (1 - 0.25 * (i - 1)),
-		leanX = wind[1] * 0.1 + lean,
-		leanZ = wind[2] * 0.1 - lean,
-		opacity = fade,
-	}
-end
 
 -- Sparks a fiery blast throws (sparks.rs `Burst`): count, speed (m/s), life (s), width
 -- (m), HDR colour, fall (m/s², negative rises), drag (1/s), scatter radius (m), the
@@ -992,6 +1015,19 @@ end
 -- What each map's ground throws up (ground.rs `Soil` dust, sRGB): a village lane's
 -- brown dirt, its meadows' dark earth, the harbor's grey concrete grit, the quarry's
 -- pale sand. Senda's paving throws concrete grit, its lawns earth.
+-- Hung in the air a blast's dust greys and darkens (`blast_dust`): the lanes' ochre at
+-- full strength read as mustard clouds.
+local LIFTED_MUTING = 0.35
+local LIFTED_SHADE = 0.82
+function BlastLook.lifted(dust: { number }): { number }
+	local grey = 0.2126 * dust[1] + 0.7152 * dust[2] + 0.0722 * dust[3]
+	local lifted = {}
+	for i, c in dust do
+		lifted[i] = (c + (grey - c) * LIFTED_MUTING) * LIFTED_SHADE
+	end
+	return lifted
+end
+
 BlastLook.LANE_DUST = 0xc29a6b
 BlastLook.MEADOW_DUST = 0x77706a
 BlastLook.CONCRETE_DUST = 0xa9a7a0

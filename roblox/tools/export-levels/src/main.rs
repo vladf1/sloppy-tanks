@@ -9,6 +9,7 @@ mod footings;
 mod game_data;
 mod gltf;
 mod grade;
+mod grains;
 mod ground;
 mod harbor_surfaces;
 mod harbor_water;
@@ -20,13 +21,14 @@ mod models;
 mod native;
 mod neighborhood;
 mod paint;
+mod palette;
 mod previews;
 mod prints;
 mod puffs;
 mod ruins;
 mod sandstone;
 mod simplify;
-mod water;
+mod water_tiles;
 
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
 use sloppy_core::sim::kinds::CoverKind;
@@ -252,18 +254,13 @@ fn main() {
         images.push(prints::track_print());
         images.push(puffs::puff());
         images.extend(previews::tank_previews());
-        images.push(ground::quarry_grit());
+        images.push(water_tiles::lace());
         encode::images(&output, &images, uploads);
         return;
     }
     // `--game-data` prints the rules and tuning (GameData.luau) instead.
     if std::env::args().any(|arg| arg == "--game-data") {
         print!("{}", game_data::module());
-        return;
-    }
-    // `--water` prints the water regions (WaterData.luau) instead.
-    if std::env::args().any(|arg| arg == "--water") {
-        print!("{}", water::module());
         return;
     }
     if std::env::args().any(|arg| arg == "--model-stats") {

@@ -76,7 +76,8 @@ pub fn encode_indices(mesh: &Baked, indices: &[u32]) -> Vec<u8> {
     }
     let step = ((max - min) / 65535.0).max(DVec3::splat(1e-6));
     let see_through = mesh.textures.first() == Some(&crate::native::SEE_THROUGH);
-    let textured = mesh.textures.first().is_some_and(|&t| t != 0) && !see_through;
+    // Foam draws through its lace tile, so its triangles keep their UVs.
+    let textured = mesh.textures.first().is_some_and(|&t| t != 0);
     let mut uv_min = DVec2::splat(f64::INFINITY);
     let mut uv_max = DVec2::splat(f64::NEG_INFINITY);
     if textured {
@@ -394,6 +395,8 @@ pub struct Group {
     data: std::collections::BTreeSet<usize>,
     /// Single-chunk house bodies eligible to clone an earlier uploaded part.
     pub single_bodies: std::collections::BTreeSet<usize>,
+    /// The chunk each timber member draws with instead of its own (`grains`), by id.
+    pub grains: std::collections::BTreeMap<usize, usize>,
     /// The `models` table's Luau.
     pub models: String,
     /// The `instances` table's Luau (`instancing::write`), if the group places clones.
@@ -422,6 +425,7 @@ impl Group {
             seen: std::collections::HashMap::new(),
             data: std::collections::BTreeSet::new(),
             single_bodies: std::collections::BTreeSet::new(),
+            grains: std::collections::BTreeMap::new(),
             models: String::new(),
             instances: None,
             labels: None,
@@ -530,6 +534,9 @@ impl Group {
                     write!(module, ", template = {first}").unwrap();
                 }
             }
+            if let Some(board) = self.grains.get(&(id + 1)) {
+                write!(module, ", grain = {board}").unwrap();
+            }
             write!(
                 module,
                 ", box = {{ {}, {}, {}, {}, {}, {} }}",
@@ -635,7 +642,7 @@ fn write_pages(path: &Path, name: &str, hash: &str, bytes: &[u8]) {
 }
 
 /// Writes one model's pieces as a Luau table literal at `indent`, storing their
-/// meshes in `group`.
+/// meshes in `group` (`model_with` returns their chunk ids).
 pub fn model(group: &mut Group, out: &mut String, pieces: &[Piece], indent: &str) {
     model_with(group, out, pieces, indent, encode);
 }
@@ -646,7 +653,8 @@ pub fn model_with(
     pieces: &[Piece],
     indent: &str,
     pack: fn(&Baked) -> Vec<u8>,
-) {
+) -> Vec<usize> {
+    let mut ids = Vec::new();
     out.push_str("{\n");
     for piece in pieces {
         write!(
@@ -661,6 +669,7 @@ pub fn model_with(
         .unwrap();
         for chunk in piece.mesh.chunks(MAX_TRIANGLES) {
             let id = group.chunk(&chunk, pack);
+            ids.push(id);
             write!(out, " {id},").unwrap();
         }
         out.push_str(" }");
@@ -675,10 +684,34 @@ pub fn model_with(
         });
     }
     write!(out, "{indent}}}").unwrap();
+    ids
 }
 
 /// The longest side Roblox draws an uploaded image at: it scales larger ones down.
 const UPLOADED_IMAGE_SIZE: usize = 1024;
+
+/// `pixels` as a PNG, the smallest of its row filters' choice, none and, for few enough
+/// colours, a palette (the ground images).
+pub fn png(pixels: &[u8], width: usize, height: usize, color: image::ExtendedColorType) -> Vec<u8> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    [FilterType::Adaptive, FilterType::NoFilter]
+        .into_iter()
+        .map(|filter| {
+            let mut file = Vec::new();
+            PngEncoder::new_with_quality(&mut file, CompressionType::Best, filter)
+                .write_image(pixels, width as u32, height as u32, color)
+                .expect("encode a png");
+            file
+        })
+        .chain(
+            (color == image::ExtendedColorType::Rgb8)
+                .then(|| crate::palette::png(pixels, width, height))
+                .flatten(),
+        )
+        .min_by_key(Vec::len)
+        .expect("two encodings")
+}
 
 /// Writes every image the meshes sample as the group `Images`: each image's bytes are
 /// a chunk, and `models` lists its name, chunk, size, channels and hash. Each is also
@@ -737,14 +770,8 @@ pub fn images(out: &Output, images: &[(String, Image)], uploads: Option<&Path>) 
         } else {
             image::ExtendedColorType::Rgb8
         };
-        image::save_buffer(
-            pngs.join(format!("{name}.png")),
-            &image.pixels,
-            image.width as u32,
-            image.height as u32,
-            color,
-        )
-        .unwrap();
+        let file = png(&image.pixels, image.width, image.height, color);
+        std::fs::write(pngs.join(format!("{name}.png")), file).unwrap();
         index.insert(name.clone(), serde_json::json!({ "hash": image_hash }));
     }
     models.push_str("\t}");

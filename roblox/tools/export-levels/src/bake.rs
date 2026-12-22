@@ -187,13 +187,15 @@ enum PaintMode {
 const MARKING_WHITE: u32 = 0xdce7ee;
 /// The water's colour from overhead: its scatter colour under the sky's reflection.
 /// Calibrated in a playtest so the lit creek samples like the original's (#2b4759 on
-/// the Village gameplay camera); the earlier 0x3c5866 rendered a greener #314948.
-const CREEK_WATER: u32 = 0x34567d;
+/// the Village gameplay camera). Under the later, brighter light 0x34567d rendered
+/// (49,127,182) where the web now reads (37,71,80).
+const CREEK_WATER: u32 = 0x2b4550;
 /// The harbor's open basin, 15 m off a quay (`harbor_water.rs` shades the rest from
 /// it). Calibrated against the original's basin: 0x224d6e under Look.luau's low-sun
 /// calibration rendered (7,71,109) where the original's open water reads (22,88,125)
-/// and its lee (13,60,83), so it is lifted toward teal by about 15%.
-const HARBOR_WATER: u32 = 0x325e7e;
+/// and its lee (13,60,83), so it was lifted toward teal by about 15% (0x325e7e). The
+/// web's later water is a greener, darker (30,85,110), and brighter light falls here.
+const HARBOR_WATER: u32 = 0x23434f;
 const LAMP_LENS: u32 = 0xe8dcc0;
 /// The paint shader's dark link steel for track belts.
 const BELT_STEEL: u32 = 0x3b3934;
@@ -213,12 +215,6 @@ fn harbor_water(material: &Material) -> bool {
     matches!(&material.effect, sloppy_core::scene::Effect::Custom { name, .. } if *name == "water")
         && !creek_water(material)
 }
-
-/// Whether the port fills the water with Roblox terrain (`water.rs`, the server's
-/// `TerrainWater`) instead of baking the water surfaces into the scenery: the creek
-/// then bakes nothing and the harbor only its foam along the quays, piers and hulls
-/// (`harbor_water::bake_foam`), a see-through band over the terrain water.
-const TERRAIN_WATER: bool = true;
 
 fn paint_mode(material: &Material) -> Option<PaintMode> {
     let sloppy_core::scene::Effect::Custom { name, params } = &material.effect else {
@@ -440,6 +436,11 @@ const IMAGE_SIZE: usize = 256;
 /// export writes: their ids are shared.
 static IMAGES: std::sync::Mutex<Vec<(String, bool, Image)>> = std::sync::Mutex::new(Vec::new());
 
+/// The whole images' means (`Baker::image_mean`), which every triangle of the harbor's
+/// water asks for. An image is whole once registered.
+static IMAGE_MEANS: std::sync::Mutex<std::collections::BTreeMap<u16, DVec3>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 /// The images registered so far, in id order, each with a name that stays the same
 /// across exports (its file and colour space, or its map's ground tile), which the
 /// uploaded copies (`roblox/assets/images.json`) are known by.
@@ -478,6 +479,39 @@ fn image_name(key: &str, srgb: bool) -> String {
 /// The least alpha whose texel keeps its own colour when a cut-out bleeds (`bleed`):
 /// the texels a card shows.
 const BLEED_SOURCE_ALPHA: u8 = 128;
+
+/// The tree atlas, and the light the texels of some of its columns keep (linear RGB) from
+/// the share of its width each begins at: birch bark (pale as painted, it stood out white
+/// in the sun from the gameplay camera, its dark marks lost at this size), cut wood as it
+/// is, the broadleaves' sprigs, then the conifers' sprays. Roblox's shadow map lays no shadow on a cut-out card, so every
+/// card draws in full sun: the conifers came out mint (rgb 142, 187, 147 against the
+/// original's 41, 62, 24) and glowed beside the darker meadow.
+const TREE_ATLAS: &str = "textures/trees/atlas.webp";
+const BIRCH_LIGHT: DVec3 = DVec3::new(0.52, 0.45, 0.34);
+/// Birch bark on its own, as the stumps take it.
+const BIRCH_BARK: &str = "textures/trees/birch.webp";
+const ATLAS_LIGHT: [(f64, DVec3); 4] = [
+    (1.0 / 7.0, BIRCH_LIGHT),
+    (2.0 / 7.0, DVec3::ONE),
+    (0.45, DVec3::new(0.7, 0.64, 0.42)),
+    (0.72, DVec3::new(0.3, 0.27, 0.15)),
+];
+
+fn calm_tree_atlas(path: &str, rgba: &mut [u8], width: usize) {
+    if path != TREE_ATLAS {
+        return;
+    }
+    for (i, texel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let column = (i % width) as f64 / width as f64;
+        let Some((_, keep)) = ATLAS_LIGHT.iter().rev().find(|(from, _)| column >= *from) else {
+            continue;
+        };
+        for (channel, keep) in texel.iter_mut().zip(keep.to_array()) {
+            let light = srgb_to_linear(*channel as f64 / 255.0) * keep;
+            *channel = (linear_to_srgb(light) * 255.0).round() as u8;
+        }
+    }
+}
 
 /// Spreads a cut-out image's (RGBA) shown colours into its transparent texels, ring by
 /// ring: each texel next to a coloured one takes their mean, until every texel has one.
@@ -640,7 +674,7 @@ struct Opacity {
 const OPAQUE_ALPHA: u8 = 250;
 
 /// A square RGB8 image at half its size, each pixel the mean of four.
-/// Applies the grade's hue steps (`grade::hues`) to sRGB RGB8 pixels in place.
+/// Applies the map's hue steps (`grade::hues`) to sRGB RGB8 pixels in place.
 fn grade_srgb(rgb: &mut [u8]) {
     let decode = |b: u8| srgb_to_linear(b as f64 / 255.0);
     let encode = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -650,9 +684,80 @@ fn grade_srgb(rgb: &mut [u8]) {
     }
 }
 
+/// The containers' paint tile, whose alpha is how sound the paint is, not an opacity: read
+/// as one, it cut holes in every container and took their shadows.
+const CONTAINER_TILE: &str = "textures/harbor/container.webp";
+
+/// A texel of `CONTAINER_TILE` (linear) with the stain and rust its alpha stands for, as
+/// `container_surface` (`harbor_apron.wgsl`) lays them on a box of middling age. They
+/// darken the paint, which the vertex colours multiply in, so rust stays a brown shade
+/// of its box.
+fn container_wear([r, g, b, sound]: [f32; 4]) -> [f32; 4] {
+    // `CONTAINER_RUST_SPAN`, and the decay at which the paint of a middling box gives way.
+    const SPAN: f64 = 1.0 / 0.65;
+    const GIVES_WAY: f64 = 0.6;
+    const STAIN: DVec3 = DVec3::new(0.78, 0.58, 0.42);
+    const RUST: DVec3 = DVec3::new(0.42, 0.26, 0.17);
+    let decay = (1.0 - sound as f64) * SPAN;
+    let stain = smoothstep(GIVES_WAY - 0.34, GIVES_WAY, decay);
+    let rust = smoothstep(GIVES_WAY, GIVES_WAY + 0.1, decay);
+    let worn = DVec3::new(r as f64, g as f64, b as f64)
+        * DVec3::ONE.lerp(STAIN, stain * 0.75).lerp(RUST, rust);
+    [worn.x as f32, worn.y as f32, worn.z as f32, 1.0]
+}
+
+/// Village ground texels as Roblox's lighting needs them to draw like the original's:
+/// measured in the same sun, its meadow came out bluish (rgb 87, 132, 72 against 87,
+/// 133, 60) and its earth dark and red (142, 90, 48 against 165, 115, 63), then, with
+/// its strewn stones and straw, grey (194, 164, 131 against 181, 136, 80).
+fn match_meadow(rgb: &mut [u8]) {
+    const MEADOW: DVec3 = DVec3::new(1.0, 1.0, 0.72);
+    const EARTH: DVec3 = DVec3::new(1.42, 1.3, 0.92);
+    for p in rgb.as_chunks_mut::<3>().0 {
+        let light = DVec3::from_array(p.map(|b| srgb_to_linear(b as f64 / 255.0)));
+        // 0 on green turf, 1 on earth, whose red leads its green.
+        let earth = smoothstep(
+            -0.1,
+            0.25,
+            (light.x - light.y) / light.max_element().max(1e-6),
+        );
+        // Grey paving keeps its own light.
+        let turf = smoothstep(
+            0.0,
+            0.1,
+            (light.y - light.x) / light.max_element().max(1e-6),
+        );
+        let earth = DVec3::ONE.lerp(EARTH, earth * crate::ground::earthy(light));
+        let light = light * earth.lerp(MEADOW, turf);
+        *p = light
+            .to_array()
+            .map(|v| (linear_to_srgb(v.min(1.0)) * 255.0).round() as u8);
+    }
+}
+
+/// The least roughness of a plain surface that takes a Roblox material.
+const PLAIN_ROUGHNESS: f32 = 0.6;
+
+/// How much lighter and warmer a sandstone rock's flat top draws: Roblox's Sandstone
+/// greyed Dusty Dig's bleached caps (rgb 155, 127, 91 against the original's 193, 152,
+/// 102).
+const SANDSTONE_CAP: DVec3 = DVec3::new(1.38, 1.2, 1.02);
+/// What the Quarry's dry scrub keeps of its colour: Roblox's blue sky fill turned its sage
+/// saltbushes into mint green lumps beside the wall.
+const DRY_SCRUB: DVec3 = DVec3::new(0.62, 0.5, 0.3);
+/// The `uv` (bed, wear) of sand banked against a barrier (`quarry_barriers::BLOCK_LAYER`,
+/// `quarry_surfaces::SKIRT`).
+const BARRIER_SAND: [f64; 2] = [100.0, -3.0];
+/// The same round a rock's toe, which lay on the floor as a brown, hard-edged mat.
+const TOE_SAND: [f64; 2] = [0.0, -3.0];
+/// The steepest normal (its height) of an outcrop's side, which draws in beds.
+const SIDE_MOST_UP: f64 = 0.55;
+
 /// The coarsest texel (metres) a ground image is halved to: the village bake's over
 /// its arena (`meadow_bake.wgsl`, 128 m on a 512-texel page).
 const MAX_HALVED_TEXEL: f64 = 0.25;
+/// The finest texel (metres) halving leaves: the arenas' images keep their full size.
+const LEAST_HALVED_TEXEL: f64 = 0.15;
 
 /// How far round a far vertex the ground image's colour is gathered when hazing it
 /// (`haze`), metres: about the spacing of the valley mesh's vertices.
@@ -720,6 +825,29 @@ const GROUND_CUT_EPSILON: f64 = 1e-6;
 /// `ApronMode::Pad` and `ApronMode::Parapet`.
 const APRON_PAD: f32 = 8.0;
 const APRON_PARAPET: f32 = 11.0;
+/// `ApronMode::Container`.
+const APRON_CONTAINER: f32 = 10.0;
+
+/// A cover container's paint, `container_surface` (`harbor_apron.wgsl`) on the middle box
+/// of its yard: chalked a little, the reddest line an oxide red and the green line's
+/// enamel a dark industrial one. Without it the boxes shone like toys. Its rust and
+/// stains are in the wear tile ([`container_wear`]).
+fn container_paint(paint: DVec3) -> DVec3 {
+    const OXIDE: DVec3 = DVec3::new(0.4, 0.062, 0.074);
+    const LUMA: DVec3 = DVec3::new(0.2126, 0.7152, 0.0722);
+    // `variant` and `broad` at their middle, the brushed mean (standing water and rails
+    // shade the roofs a little more than the walls).
+    const AGE: f64 = 0.86;
+    let red = smoothstep(-0.16, -0.02, (paint.z - paint.y) / paint.x.max(1e-4))
+        * f64::from(paint.y.max(paint.z) <= paint.x * 0.6);
+    let paint = paint.lerp(OXIDE * paint.x, red);
+    let green = (1.0 - smoothstep(0.65, 0.95, paint.z / paint.y.max(1e-4)))
+        * f64::from(paint.x <= paint.y * 0.7);
+    let bleached = 0.1 + (0.04 - 0.1) * green + 0.03 * (1.0 - red) - 0.07 * red;
+    let paint = paint * DVec3::ONE.lerp(DVec3::new(0.76, 0.8, 0.52), green);
+    let chalk = paint.dot(LUMA) * DVec3::new(1.04, 1.03, 1.0) + 0.006;
+    paint.lerp(chalk, bleached) * AGE
+}
 
 /// The quarry's sandstone (`sandstone.wgsl`), coloured by `crate::sandstone`.
 fn is_sandstone(material: &Material) -> bool {
@@ -751,12 +879,17 @@ pub struct Baker {
     /// Ship texture maps as images that textured triangles sample, rather than
     /// sampling them into vertex colours.
     pub textured: bool,
+    /// Draw plain masonry, paving and stones with Roblox's materials
+    /// (`native::plain_material`).
+    pub plain_materials: bool,
     /// The current map's ground images, arena tiles before wider ones.
     pub ground: Vec<GroundTile>,
     /// The current map's ground variation (`ground::ground_macro`), which the
     /// original's lit shader gives every flat, rough surface; the ground images carry
     /// it already, so it colours only the vertex-coloured surfaces.
     ground_macro: Option<crate::ground::GroundMacro>,
+    /// The map whose ground is set (`set_ground`).
+    map_id: String,
     /// Cut-out images by id, with where they are opaque.
     opacity: HashMap<u16, Opacity>,
     /// The vehicle paint's wear tiles by file.
@@ -772,47 +905,54 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// `water.wgsl`'s creek branch: `shore`, metres in from the ribbon's edge, is
-/// `(1 - |2 uv.x - 1|)` times this.
-const CREEK_SHORE_SPAN: f64 = 6.5;
-/// The creek's foam colour there, mixed in at half the foam's strength.
-const CREEK_FOAM: DVec3 = DVec3::new(0.54, 0.67, 0.61);
-/// The original's creek as its gameplay camera shows it, which `CREEK_WATER` was
-/// calibrated against: the foam takes the same step per channel from the original's
-/// colour to the port's.
-const CREEK_SEEN: u32 = 0x2b4759;
-/// Shore distances (metres) the ribbon is cut along, so its vertex colours carry the
-/// wash's ramp from the bank (it fades out between 0.12 and 0.85 m, plus the swell).
-const CREEK_FOAM_CUTS: [f64; 4] = [0.15, 0.4, 0.65, 0.95];
+/// Half the creek's ribbon, its bed's depth in midstream and how far the water stands
+/// below the valley floor, metres (`water.wgsl`).
+const CREEK_HALF_WIDTH: f64 = 6.5;
+const CREEK_DEPTH: f64 = 3.35;
+const CREEK_SHELF: f64 = 1.8;
+/// The creek's deep water, the silt of its bed and its foam, linear (`water.wgsl`).
+const CREEK_DEEP: DVec3 = DVec3::new(0.018, 0.047, 0.034);
+const CREEK_BED: DVec3 = DVec3::new(0.105, 0.098, 0.045);
+const CREEK_FOAM: DVec3 = DVec3::new(0.42, 0.5, 0.47);
+/// Metres in from the bank the ribbon is cut along, so its vertex colours carry the
+/// foam's ramp, the damp line and the shelving bed.
+const CREEK_CUTS: [f64; 6] = [0.3, 0.75, 1.2, 1.8, 3.0, 4.5];
 
-/// The creek's wash `shore` metres from the ribbon's edge (`water.wgsl`:
-/// `1 - smoothstep(0.12, 0.85, shore + sin(t * 1.8 + ..) * 0.18)`), averaged over the
-/// swell's phase.
-fn creek_wash(shore: f64) -> f64 {
-    const PHASES: usize = 16;
-    let sum: f64 = (0..PHASES)
-        .map(|k| {
-            let swell = (std::f64::consts::TAU * (k as f64 + 0.5) / PHASES as f64).sin() * 0.18;
-            1.0 - smoothstep(0.12, 0.85, shore + swell)
-        })
-        .sum();
-    sum / PHASES as f64
+/// `creek_water`'s still colour `bank` metres in from the ribbon's edge: the bed shows
+/// through the shallows, reds going first, and the bank shades its foot.
+fn creek_body(bank: f64) -> DVec3 {
+    let off = CREEK_HALF_WIDTH - bank;
+    let depth = CREEK_DEPTH * (1.0 - smoothstep(3.0, 8.6, off)) - CREEK_SHELF;
+    let clear = |k: f64| (-depth.max(0.0) * k).exp();
+    let clear = DVec3::new(clear(1.9), clear(1.15), clear(1.5));
+    let scatter = CREEK_DEEP * (DVec3::ONE - clear) + CREEK_BED * 0.85 * clear;
+    // About what the mirrored sky adds from overhead (`reflectance` over the haze's grey).
+    let sky = DVec3::new(0.018, 0.045, 0.085);
+    (scatter + sky) * (0.55 + 0.45 * smoothstep(0.0, 0.6, bank))
 }
 
-/// The creek's ribbon in the flat `water` colour with the original's foam along its
-/// banks: each triangle cut along the ribbon at `CREEK_FOAM_CUTS` and coloured by its
-/// wash times `breakup`, the share of the water its lace covers.
+/// How thick the creek's foam lies `bank` metres in from the ribbon's edge at `p`:
+/// breaking in patches against the bank, 0..1.
+fn creek_foam(bank: f64, p: DVec2) -> f64 {
+    let lull = smoothstep(0.25, 0.7, crate::harbor_water::water_noise(p / 2.9));
+    (1.0 - smoothstep(0.1, 0.75, bank)) * 0.7 * lull
+}
+
+/// The creek's ribbon in the port's `water` colour, shelving to its banks as the
+/// original's does (each triangle cut along the ribbon at `CREEK_CUTS`), with the foam
+/// along its banks as a see-through band of lace over it.
 fn bake_creek(
     mesh: &sloppy_core::geometry::Mesh,
     indices: &[u32],
     positions: &[DVec3],
     mirrored: bool,
     water: DVec3,
-    breakup: f64,
+    swell: u16,
     out: &mut Baked,
 ) {
-    let foam_color =
-        (CREEK_FOAM * hex_linear(CREEK_WATER) / hex_linear(CREEK_SEEN)).min(DVec3::ONE);
+    let foam_color = crate::grade::hues((CREEK_FOAM * 1.2).min(DVec3::ONE));
+    let middle = creek_body(CREEK_HALF_WIDTH);
+    let mut foam = Baked::default();
     for tri in indices.as_chunks::<3>().0 {
         let corners = [tri[0], tri[1], tri[2]].map(|i| {
             let i = i as usize;
@@ -825,8 +965,8 @@ fn bake_creek(
             }
         });
         let mut pieces = vec![corners];
-        for shore in CREEK_FOAM_CUTS {
-            let across = shore / (2.0 * CREEK_SHORE_SPAN);
+        for bank in CREEK_CUTS {
+            let across = bank / (2.0 * CREEK_HALF_WIDTH);
             for level in [across, 1.0 - across] {
                 let mut next = Vec::with_capacity(pieces.len() + 2);
                 for piece in pieces {
@@ -836,27 +976,92 @@ fn bake_creek(
             }
         }
         for piece in pieces {
-            let [a, b, c] = piece.map(|corner| corner.position);
-            let mut normal = (b - a).cross(c - a).normalize_or_zero();
-            if mirrored {
-                normal = -normal;
-            }
-            let start = out.positions.len() as u32;
             let order = if mirrored { [0, 2, 1] } else { [0, 1, 2] };
+            let bank =
+                |c: &crate::paint::Corner| (1.0 - (c.uv.x * 2.0 - 1.0).abs()) * CREEK_HALF_WIDTH;
+            let plan = |c: &crate::paint::Corner| DVec2::new(c.position.x, c.position.z);
+            let start = out.positions.len() as u32;
             for k in order {
-                let corner = piece[k];
-                let shore = (1.0 - (corner.uv.x * 2.0 - 1.0).abs()) * CREEK_SHORE_SPAN;
-                let foam = creek_wash(shore) * breakup * 0.5;
+                let corner = &piece[k];
                 out.positions.push(corner.position);
-                out.normals.push(normal);
+                out.normals.push(DVec3::Y);
+                let color = crate::grade::hues(water * creek_body(bank(corner)) / middle);
                 out.colors
-                    .push(crate::grade::hues(water.lerp(foam_color, foam)));
-                out.uvs.push(DVec2::ZERO);
+                    .push(crate::harbor_water::under_swell(color, swell));
+                out.uvs
+                    .push(crate::harbor_water::swell_uv(plan(corner), swell));
             }
             out.indices.extend([start, start + 1, start + 2]);
-            out.textures.push(0);
+            out.textures.push(swell);
+            if piece.iter().all(|c| creek_foam(bank(c), plan(c)) < 0.02) {
+                continue;
+            }
+            let start = foam.positions.len() as u32;
+            for k in order {
+                let corner = &piece[k];
+                foam.push_alpha(creek_foam(bank(corner), plan(corner)));
+                foam.positions
+                    .push(corner.position + DVec3::Y * crate::harbor_water::FOAM_LIFT);
+                foam.normals.push(DVec3::Y);
+                foam.colors.push(foam_color);
+                foam.uvs.push(plan(corner) / crate::harbor_water::LACE_TILE);
+            }
+            foam.indices.extend([start, start + 1, start + 2]);
+            foam.textures.push(crate::native::SEE_THROUGH);
         }
     }
+    append(out, foam);
+}
+
+/// Cuts the triangles from `first_index` on that `side` names, where they stand upright,
+/// into their rock's beds (`sandstone::beds`).
+fn lay_beds(out: &mut Baked, first_index: usize, side: &[bool]) {
+    let indices = out.indices.split_off(first_index);
+    let textures = out.textures.split_off(first_index / 3);
+    for (t, tri) in indices.as_chunks::<3>().0.iter().enumerate() {
+        let corners = tri.map(|i| {
+            let i = i as usize;
+            crate::paint::Corner {
+                position: out.positions[i],
+                normal: out.normals[i],
+                uv: out.uvs[i],
+                channels: out.colors[i],
+                alpha: 0.0,
+            }
+        });
+        let [a, b, c] = corners.map(|c| c.position);
+        let up = (b - a).cross(c - a).normalize_or_zero().y;
+        if !side[t] || up.abs() > SIDE_MOST_UP {
+            out.indices.extend(tri);
+            out.textures.push(textures[t]);
+            continue;
+        }
+        for (piece, shade) in crate::sandstone::beds(corners) {
+            let start = out.positions.len() as u32;
+            for corner in piece {
+                out.positions.push(corner.position);
+                out.normals.push(corner.normal);
+                out.colors.push((corner.channels * shade).min(DVec3::ONE));
+                out.uvs.push(corner.uv);
+            }
+            out.indices.extend([start, start + 1, start + 2]);
+            out.textures.push(textures[t]);
+        }
+    }
+}
+
+/// Adds `more`'s see-through triangles after `out`'s.
+fn append(out: &mut Baked, more: Baked) {
+    let start = out.positions.len() as u32;
+    for i in 0..more.positions.len() {
+        out.push_alpha(more.alpha(i));
+        out.positions.push(more.positions[i]);
+        out.normals.push(more.normals[i]);
+        out.colors.push(more.colors[i]);
+        out.uvs.push(more.uvs[i]);
+    }
+    out.indices.extend(more.indices.iter().map(|i| i + start));
+    out.textures.extend(more.textures);
 }
 
 /// Adds back faces for the triangles from `first_index` on: Roblox culls them, where
@@ -879,6 +1084,32 @@ fn hazard_image() -> u16 {
     images.len() as u16
 }
 
+/// The id of the water's swell tile (`water_tiles::swell`).
+fn swell_image() -> u16 {
+    made_image("water:swell", crate::water_tiles::swell)
+}
+
+/// The id of the harbor's road paint (`harbor_surfaces::marking_tile`).
+fn marking_image() -> u16 {
+    made_image("generated:road-paint", crate::harbor_surfaces::marking_tile)
+}
+
+/// The id of the image `key` names, which `make` paints the first time.
+fn made_image(name: &str, make: impl Fn() -> Image) -> u16 {
+    let known =
+        |images: &[(String, bool, Image)]| images.iter().position(|(key, _, _)| key == name);
+    if let Some(index) = known(&IMAGES.lock().unwrap()) {
+        return index as u16 + 1;
+    }
+    let tile = make();
+    let mut images = IMAGES.lock().unwrap();
+    if let Some(index) = known(&images) {
+        return index as u16 + 1;
+    }
+    images.push((name.to_string(), true, tile));
+    images.len() as u16
+}
+
 fn add_back_faces(out: &mut Baked, first_index: usize) {
     let back: Vec<u32> = out.indices[first_index..]
         .as_chunks::<3>()
@@ -898,8 +1129,10 @@ impl Baker {
             skip_translucent: true,
             pickup_tile: [0.0, 0.0],
             textured: true,
+            plain_materials: false,
             ground: Vec::new(),
             ground_macro: None,
+            map_id: String::new(),
             opacity: HashMap::new(),
             paint_tiles: HashMap::new(),
         }
@@ -961,12 +1194,15 @@ impl Baker {
             };
             (srgb_value.clamp(0.0, 1.0) * 255.0).round() as u8
         };
-        let cuts_out = pixels.iter().any(|p| p[3] < 0.98);
+        let worn = path == CONTAINER_TILE;
+        let cuts_out = !worn && pixels.iter().any(|p| p[3] < 0.98);
         let channels = if cuts_out { 4 } else { 3 };
         let mut bytes = Vec::with_capacity(width * height * channels);
         for p in pixels {
+            let p = &if worn { container_wear(*p) } else { *p };
             let p = if srgb {
-                let graded = crate::grade::hues(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
+                let graded =
+                    crate::grade::shared_hues(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
                 [graded.x as f32, graded.y as f32, graded.z as f32, p[3]]
             } else {
                 *p
@@ -978,6 +1214,7 @@ impl Baker {
         }
         if cuts_out {
             bleed(&mut bytes, *width, *height);
+            calm_tree_atlas(path, &mut bytes, *width);
         }
         let image = Image {
             width: *width,
@@ -1075,13 +1312,15 @@ impl Baker {
     /// material's triangles to sample by world position; replaces earlier ones.
     pub fn set_ground(&mut self, map_id: &str, grounds: Vec<crate::ground::GroundImage>) {
         self.ground.clear();
+        self.map_id = map_id.to_string();
         self.ground_macro = crate::ground::ground_macro(map_id);
         for (n, ground) in grounds.into_iter().enumerate() {
-            // Halved: a 12.5 cm texel still reads at the gameplay camera, at a quarter
-            // of the download. Not where that would leave texels coarser than the
+            // Halved outside the arena, where a 20 cm texel reads from the gameplay camera
+            // at a quarter of the download, unless that leaves texels coarser than the
             // original's own bake over its arena: halved, the village valley's 66 cm
             // texels smeared its grass and creek banks into smudges.
-            let (pixels, mut rgb) = if ground.texel() * 2.0 <= MAX_HALVED_TEXEL {
+            let halved = ground.texel() * 2.0;
+            let (pixels, mut rgb) = if (LEAST_HALVED_TEXEL..=MAX_HALVED_TEXEL).contains(&halved) {
                 halve(ground.pixels, &ground.rgb)
             } else {
                 (ground.pixels, ground.rgb.clone())
@@ -1112,6 +1351,9 @@ impl Baker {
                 continue;
             }
             grade_srgb(&mut rgb);
+            if map_id == "Village" {
+                match_meadow(&mut rgb);
+            }
             let image = Image {
                 width: pixels,
                 height: pixels,
@@ -1133,6 +1375,17 @@ impl Baker {
                 ungraded,
             });
         }
+        let ids: Vec<u16> = self.ground.iter().map(|tile| tile.image).collect();
+        let mut images = IMAGES.lock().unwrap();
+        let mut shipped: Vec<&mut Vec<u8>> = images
+            .iter_mut()
+            .enumerate()
+            .filter(|(at, _)| ids.contains(&(*at as u16 + 1)))
+            .map(|(_, (_, _, image))| &mut image.pixels)
+            .collect();
+        if !shipped.is_empty() {
+            crate::palette::limit(&mut shipped, crate::palette::GROUND_COLORS);
+        }
     }
 
     /// The mean linear colour image `image` shows round `at`, as shipped (graded): a
@@ -1141,6 +1394,9 @@ impl Baker {
     pub fn image_mean(&self, image: u16, at: DVec3) -> DVec3 {
         if let Some(tile) = self.ground.iter().find(|t| t.image == image) {
             return crate::grade::hues(tile.mean_around(at.x, at.z, GROUND_MEAN_REACH));
+        }
+        if let Some(&mean) = IMAGE_MEANS.lock().unwrap().get(&image) {
+            return mean;
         }
         let images = IMAGES.lock().unwrap();
         let Some((_, _, shipped)) = images.get(image as usize - 1) else {
@@ -1161,11 +1417,13 @@ impl Baker {
             ) * alpha;
             weight += alpha;
         }
-        if weight > 0.0 {
+        let mean = if weight > 0.0 {
             sum / weight
         } else {
             DVec3::ONE
-        }
+        };
+        IMAGE_MEANS.lock().unwrap().insert(image, mean);
+        mean
     }
 
     /// Bakes a ground mesh's triangles, each sampling the ground image under its
@@ -1277,7 +1535,7 @@ impl Baker {
                     out.positions.push(v.position);
                     out.normals.push(v.normal);
                     out.colors.push(match tile {
-                        Some(t) => crate::grade::hues_over(v.tint, t.mean),
+                        Some(t) => crate::grade::hues_over_ground(v.tint, t.mean),
                         None => crate::grade::hues(v.tint),
                     });
                     out.uvs.push(match tile {
@@ -1342,9 +1600,6 @@ impl Baker {
     }
 
     fn drawn(&self, material: &Material) -> bool {
-        if TERRAIN_WATER && creek_water(material) {
-            return false;
-        }
         if !self.skip_translucent {
             return true;
         }
@@ -1399,8 +1654,8 @@ impl Baker {
             && mesh.uvs.len() == count
         {
             let first_index = out.indices.len();
-            let share = self.creek_breakup_share(material);
-            bake_creek(mesh, &indices, &positions, mirrored, water, share, out);
+            let swell = if self.textured { swell_image() } else { 0 };
+            bake_creek(mesh, &indices, &positions, mirrored, water, swell, out);
             if material.side != sloppy_core::scene::Side::Front {
                 add_back_faces(out, first_index);
             }
@@ -1420,11 +1675,6 @@ impl Baker {
                         .normalize_or_zero()
                 })
                 .collect();
-            let uvs: Vec<DVec2> = mesh
-                .uvs
-                .iter()
-                .map(|uv| DVec2::new(uv[0] as f64, uv[1] as f64))
-                .collect();
             let teams: Vec<DVec3> = mesh
                 .colors
                 .iter()
@@ -1433,7 +1683,6 @@ impl Baker {
             crate::harbor_surfaces::bake_pad(
                 &positions,
                 &normals,
-                &uvs,
                 &teams,
                 hex_linear(material.color.0),
                 &indices,
@@ -1449,11 +1698,9 @@ impl Baker {
             && harbor_water(material)
         {
             let first_index = out.indices.len();
-            if TERRAIN_WATER {
-                crate::harbor_water::bake_foam(&positions, &indices, out);
-            } else {
-                crate::harbor_water::bake(&positions, &indices, water, out);
-            }
+            let swell = if self.textured { swell_image() } else { 0 };
+            crate::harbor_water::bake(&positions, &indices, water, swell, out);
+            crate::harbor_water::bake_foam(&positions, &indices, out);
             if material.side != sloppy_core::scene::Side::Front {
                 add_back_faces(out, first_index);
             }
@@ -1550,6 +1797,8 @@ impl Baker {
             if (image == 0 || native)
                 && let Some(texture) = self.texture(map)
             {
+                let birch = matches!(&map.source, TextureSource::File(path) if *path == BIRCH_BARK);
+                let kept = if birch { BIRCH_LIGHT } else { DVec3::ONE };
                 let (w, h, _) = texture.levels[0];
                 let mut footprint = vec![0.0f64; count];
                 for tri in indices.as_chunks::<3>().0 {
@@ -1569,8 +1818,17 @@ impl Baker {
                 for i in 0..count {
                     let level = footprint[i].max(1.0).log2().ceil() as usize;
                     let texel = texture.sample(uv(i), level, wrap, flip_y);
-                    texel_color[i] = DVec3::new(texel[0] as f64, texel[1] as f64, texel[2] as f64);
+                    texel_color[i] =
+                        DVec3::new(texel[0] as f64, texel[1] as f64, texel[2] as f64) * kept;
                 }
+            }
+        }
+
+        // The harbor's road paint draws through a tile of its chips, laid over the plan.
+        if self.textured && material.map.is_none() && apron_marking(material) {
+            image = marking_image();
+            for (at, p) in vertex_uvs.iter_mut().zip(&positions) {
+                *at = DVec2::new(p.x, p.z) / crate::harbor_surfaces::MARKING_TILE;
             }
         }
 
@@ -1578,6 +1836,25 @@ impl Baker {
         // texture coordinates: the photo is sampled triplanar in world space, so the
         // Roblox material under it tiles the same way.
         let sandstone = is_sandstone(material) && mesh.uvs.len() == count;
+        // Sand banked against the precast teeth and the wall's blocks lies on the floor in its
+        // own soil, but Roblox's Sandstone draws it darker: every tooth wore a brown collar.
+        // The floor runs under it, so it stays out.
+        let banked = |tri: &[u32; 3]| {
+            sandstone
+                && [BARRIER_SAND, TOE_SAND].iter().any(|sand| {
+                    tri.iter()
+                        .all(|&i| mesh.uvs[i as usize] == sand.map(|v| v as f32))
+                })
+        };
+        let kept: Vec<u32> = indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|tri| !banked(tri))
+            .flatten()
+            .copied()
+            .collect();
+        let indices = &kept;
         // The floor's soil under each sandstone vertex, which its feet and skirt take.
         let soils: Vec<DVec3> = if sandstone {
             positions
@@ -1600,7 +1877,25 @@ impl Baker {
                     .normalize_or_zero()
             })
         };
-        if sandstone {
+        // The Roblox material each vertex's plain colour stands for.
+        let plain: Vec<Option<u16>> = if self.plain_materials
+            && material.map.is_none()
+            && material.roughness >= PLAIN_ROUGHNESS
+        {
+            (0..count)
+                .map(|i| {
+                    let vertex = mesh.colors.get(i).filter(|_| vertex_colors);
+                    let vertex = vertex.map_or(DVec3::ONE, |c| {
+                        DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64)
+                    });
+                    crate::native::plain_material(hex_linear(material.color.0) * vertex)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let plain = |tri: &[u32; 3]| plain.get(tri[0] as usize).copied().flatten();
+        if sandstone || self.plain_materials && material.map.is_none() {
             for (i, out_uv) in vertex_uvs.iter_mut().enumerate() {
                 let (p, n) = (positions[i], world_normal(i).abs());
                 let plane = if n.y >= n.x && n.y >= n.z {
@@ -1621,6 +1916,7 @@ impl Baker {
             .flatten()
             .map(|tile| tile.mean_around(origin.x, origin.y, TUFT_MEADOW_REACH));
         let parapet = apron_mode(material) == Some(APRON_PARAPET);
+        let container = apron_mode(material) == Some(APRON_CONTAINER);
         let instance_tint = tint.map_or(DVec3::ONE, |t| {
             DVec3::new(t[0] as f64, t[1] as f64, t[2] as f64)
         });
@@ -1628,6 +1924,12 @@ impl Baker {
             material.shading == sloppy_core::scene::Shading::Standard && meadow.is_none()
         });
         let roughness = material.roughness as f64;
+        let scrub = self.map_id == "Quarry"
+            && material.vertex_colors
+            && material.map.is_none()
+            && material.side == sloppy_core::scene::Side::Double
+            && material.color.0 == 0xffffff
+            && !sandstone;
         let color_of = |i: usize| {
             if let Some(paint) = &paint
                 && let Some(color) = paint.color(mesh.colors.get(i))
@@ -1638,7 +1940,11 @@ impl Baker {
                 let p = positions[i];
                 let soil = soils[i];
                 let uv = DVec2::new(mesh.uvs[i][0] as f64, mesh.uvs[i][1] as f64);
-                base * crate::sandstone::color(p, world_normal(i), uv, soil)
+                let normal = world_normal(i);
+                // Sand banked against a foot (`quarry_surfaces::SKIRT`) is floor, not caprock.
+                let stone = f64::from(uv.y > -1.5);
+                let cap = DVec3::ONE.lerp(SANDSTONE_CAP, stone * smoothstep(0.6, 0.9, normal.y));
+                base * crate::sandstone::color(p, normal, uv, soil) * cap
             } else {
                 base * texel_color[i]
             };
@@ -1646,7 +1952,13 @@ impl Baker {
             if vertex_colors {
                 let c = mesh.colors[i];
                 vertex = DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+                if container {
+                    vertex = container_paint(vertex);
+                }
                 color *= vertex;
+            }
+            if scrub {
+                color *= DRY_SCRUB;
             }
             if let Some(meadow) = meadow {
                 color = crate::ground::tuft_color(color, vertex, instance_tint, meadow, origin);
@@ -1689,7 +2001,11 @@ impl Baker {
                 }
                 out.indices.extend([start, start + 1, start + 2]);
                 let uvs = [vertex_uvs[i0], vertex_uvs[i1], vertex_uvs[i2]];
-                out.textures.push(self.triangle_image(image, uvs));
+                let texture = plain(tri).unwrap_or_else(|| self.triangle_image(image, uvs));
+                out.textures.push(crate::native::planted(
+                    texture,
+                    [0, 1, 2].map(|k| out.colors[(start + k) as usize]),
+                ));
             }
         } else {
             let start = out.positions.len() as u32;
@@ -1705,7 +2021,11 @@ impl Baker {
             }
             for tri in indices.as_chunks::<3>().0 {
                 let uvs = [0, 1, 2].map(|k| vertex_uvs[tri[k] as usize]);
-                out.textures.push(self.triangle_image(image, uvs));
+                let texture = plain(tri).unwrap_or_else(|| self.triangle_image(image, uvs));
+                out.textures.push(crate::native::planted(
+                    texture,
+                    tri.map(|i| out.colors[(start + i) as usize]),
+                ));
                 if mirrored {
                     out.indices
                         .extend([start + tri[0], start + tri[2], start + tri[1]]);
@@ -1714,6 +2034,21 @@ impl Baker {
                         .extend([start + tri[0], start + tri[1], start + tri[2]]);
                 }
             }
+        }
+        if sandstone {
+            // An outcrop's upright faces (`uv`: a bed of 1..99, no loose stone).
+            let side: Vec<bool> = indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| {
+                    tri.iter().all(|&i| {
+                        let [bed, wear] = mesh.uvs[i as usize];
+                        bed > 0.5 && bed < 99.5 && wear > -1.5 && wear < 4.5
+                    })
+                })
+                .collect();
+            lay_beds(out, first_index, &side);
         }
         if parapet && self.textured {
             crate::harbor_surfaces::paint_hazard(out, first_index, hazard_image());
@@ -1789,23 +2124,6 @@ impl Baker {
                 crate::paint::Tile::load(&public.join(path)).map(std::sync::Arc::new)
             })
             .clone()
-    }
-
-    /// The share of the creek that breaks into foam (`water.wgsl`: `smoothstep(0.46,
-    /// 0.64, breakup)`, `breakup` the red of its ripple tile, its map), averaged over
-    /// the tile: the foam's lace drifts with the ripples, so the vertex colours carry
-    /// its mean.
-    fn creek_breakup_share(&mut self, material: &Material) -> f64 {
-        let Some(texture) = material.map.as_ref().and_then(|map| self.texture(map)) else {
-            return 0.0;
-        };
-        let (_, _, texels) = &texture.levels[0];
-        let sum: f64 = texels
-            .iter()
-            // The tile is data: `Texture` decoded it as sRGB, so encode it back.
-            .map(|t| smoothstep(0.46, 0.64, linear_to_srgb(t[0] as f64)))
-            .sum();
-        sum / texels.len().max(1) as f64
     }
 
     /// Bakes `node` and its subtree in `parent`'s frame into `out`, leaving out
@@ -1974,6 +2292,32 @@ mod tests {
         }
     }
 
+    /// Every line's paint is chalkier than its catalogue colour, and still its own hue.
+    #[test]
+    fn container_paint_is_weathered_and_keeps_its_line() {
+        let spread = |c: DVec3| (c.max_element() - c.min_element()) / c.max_element();
+        for hex in [0x2c6f9c, 0xc8602a, 0x2f8f5a] {
+            let line = hex_linear(hex);
+            let worn = container_paint(line);
+            assert!(spread(worn) < spread(line) && worn.max_element() < line.max_element());
+            assert_eq!(worn.max_position(), line.max_position());
+        }
+    }
+
+    /// Its wear darkens a container and never cuts it.
+    #[test]
+    fn container_wear_is_shade_not_holes() {
+        let sound = container_wear([0.5, 0.5, 0.5, 1.0]);
+        let rusted = container_wear([0.5, 0.5, 0.5, 0.0]);
+        assert_eq!(sound, [0.5, 0.5, 0.5, 1.0]);
+        assert!(rusted[0] < sound[0] && rusted[2] < rusted[0]);
+        assert_eq!(rusted[3], 1.0);
+        let public = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../public");
+        let mut baker = Baker::new(PathBuf::from(public));
+        let tile = baker.image(&TextureRef::file(CONTAINER_TILE));
+        assert_eq!(IMAGES.lock().unwrap()[tile as usize - 1].2.channels, 3);
+    }
+
     /// A cut-out's transparent texels take the colour of the shown texels beside them,
     /// however far away, and keep their alpha; shown texels keep their colour.
     #[test]
@@ -2046,18 +2390,16 @@ mod tests {
         assert!(Baker::new(PathBuf::new()).drawn(&marking));
     }
 
-    /// The creek's ribbon is cut along its banks and pales into foam at them, the
-    /// open water keeping its flat colour.
+    /// The creek shelves from its bed's silt at the banks to the port's colour in
+    /// midstream, and its foam is a see-through band along the banks alone.
     #[test]
-    fn the_creek_foams_along_its_banks() {
-        assert!(creek_wash(0.0) > 0.9);
-        assert_eq!(creek_wash(1.2), 0.0);
-        // A ribbon 1 m long, 13 m across, as `stream_geometry` lays it out.
+    fn the_creek_shelves_and_foams_along_its_banks() {
+        // A ribbon 8 m long, 13 m across, as `stream_geometry` lays it out.
         let positions = [
             [0.0, 0.0, 0.0],
             [13.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [13.0, 0.0, 1.0],
+            [0.0, 0.0, 8.0],
+            [13.0, 0.0, 8.0],
         ];
         let uvs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
         let mesh = sloppy_core::geometry::Mesh::from_f64(
@@ -2069,27 +2411,29 @@ mod tests {
         let world: Vec<DVec3> = positions.iter().map(|&p| DVec3::from(p)).collect();
         let water = hex_linear(CREEK_WATER);
         let mut out = Baked::default();
-        bake_creek(
-            &mesh,
-            &[0, 1, 2, 1, 3, 2],
-            &world,
-            false,
-            water,
-            0.4,
-            &mut out,
+        let indices = [0, 1, 2, 1, 3, 2];
+        bake_creek(&mesh, &indices, &world, false, water, 0, &mut out);
+        let foam = |t: usize| out.textures[t] == crate::native::SEE_THROUGH;
+        let mut foamed = 0;
+        for (t, tri) in out.indices.as_chunks::<3>().0.iter().enumerate() {
+            for &i in tri {
+                let p = out.positions[i as usize];
+                let bank = p.x.min(13.0 - p.x);
+                if foam(t) {
+                    foamed += 1;
+                    assert!(bank < 1.9 && out.alpha(i as usize) < 0.95);
+                } else if (bank - 6.5).abs() < 1e-9 {
+                    let miss = (out.colors[i as usize] - crate::grade::hues(water)).length();
+                    assert!(miss < 1e-6, "midstream keeps the port's colour");
+                }
+            }
+        }
+        assert!(foamed > 0);
+        let (shallow, deep) = (creek_body(1.2), creek_body(6.5));
+        assert!(
+            shallow.x / shallow.z > deep.x / deep.z * 1.5,
+            "{shallow} {deep}"
         );
-        assert!(out.indices.len() > 6 * 4, "the bank bands cut the ribbon");
-        let open = crate::grade::hues(water);
-        let at = |x: f64| {
-            let i = out
-                .positions
-                .iter()
-                .position(|p| (p.x - x).abs() < 1e-9)
-                .unwrap();
-            (out.colors[i] - open).length()
-        };
-        assert!(at(0.0) > 0.05 && (at(0.0) - at(13.0)).abs() < 1e-9);
-        assert!(at(0.95) < at(0.4) && at(0.4) < at(0.0));
     }
 
     #[test]

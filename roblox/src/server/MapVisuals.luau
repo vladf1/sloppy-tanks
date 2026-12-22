@@ -12,7 +12,6 @@ local TextService = game:GetService("TextService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local MeshData = require(Shared.MeshData)
-local ImageAssets = require(Shared.ImageAssets) :: { [string]: { id: number } }
 
 local M = Config.M
 
@@ -143,8 +142,7 @@ local function clone(
 	model: MeshData.Model,
 	place: CFrame,
 	parent: Instance,
-	cullSceneryShadows: boolean?,
-	grains: { [number]: number }?
+	cullSceneryShadows: boolean?
 ): { MeshPart }
 	local parts = {}
 	local frames = MeshData.restFrames(model)
@@ -153,7 +151,8 @@ local function clone(
 			then Vector3.new(piece.scale[1], piece.scale[2], piece.scale[3])
 			else Vector3.one
 		for _, chunk in piece.chunks do
-			local grain = grains and grains[chunk]
+			-- Timber members of one shape share a few boards, for fewer draws.
+			local grain = meshes.chunks[chunk].grain
 			local part, center = MeshData.part(meshes, grain or chunk)
 			if grain and not part then
 				part, center = MeshData.part(meshes, chunk)
@@ -189,7 +188,10 @@ end
 -- them locally, avoiding replicating 12,000+ MeshParts per join and letting slower
 -- devices thin decorative tufts and drop distant shadows.
 local CLONE_PAGE_BYTES = 196608
+-- A variant both this low and this narrow (metres) is a tuft, which slower devices thin
+-- out; a spawn deck is as low but always stays.
 local SMALL_VARIANT_HEIGHT = 2.0
+local SMALL_VARIANT_WIDTH = 4.0
 local cloneVersion = 0
 
 local function publishClones(mapId: string, meshes: MeshData.Group)
@@ -218,11 +220,12 @@ local function publishClones(mapId: string, meshes: MeshData.Group)
 	for index, variant in instances do
 		local holder = Instance.new("Folder")
 		holder.Name = string.format("V%03d", index)
-		local maxHeight = 0
+		local maxHeight, maxWidth = 0, 0
 		for k, chunkId in variant.chunks do
 			local entry = meshes.chunks[chunkId]
 			if entry and entry.box then
 				maxHeight = math.max(maxHeight, entry.box[5])
+				maxWidth = math.max(maxWidth, entry.box[4], entry.box[6])
 			end
 			local part, center = MeshData.part(meshes, chunkId)
 			if part then
@@ -233,7 +236,10 @@ local function publishClones(mapId: string, meshes: MeshData.Group)
 			end
 		end
 		holder:SetAttribute("ChunkCount", #variant.chunks)
-		holder:SetAttribute("Small", maxHeight > 0 and maxHeight < SMALL_VARIANT_HEIGHT)
+		holder:SetAttribute(
+			"Small",
+			maxHeight > 0 and maxHeight < SMALL_VARIANT_HEIGHT and maxWidth < SMALL_VARIANT_WIDTH
+		)
 		local raw = MeshData.chunkBytes(meshes, variant.placements)
 		local total = buffer.len(raw)
 		local pages = math.max(1, math.ceil(total / CLONE_PAGE_BYTES))
@@ -313,34 +319,6 @@ local function paintLabels(labels: { MeshData.Label }, parent: Instance)
 	end
 end
 
--- The web ground shader mirrors its packed dirt every 3.3 metres. One shared
--- detail tile restores that scale on the soil alone. Align the top projections
--- in world space since each terrain cell has a different bounding box.
-local function quarryGrit(folder: Folder)
-	local soil = {}
-	for name, image in ImageAssets do
-		if string.match(name, "^ground_Quarry_%d+$") then
-			soil[`rbxassetid://{image.id}`] = true
-		end
-	end
-	local period = 6.6 * M
-	for _, part in folder:GetChildren() do
-		if part:IsA("MeshPart") and soil[part.TextureID] then
-			local corner = part.Position - part.Size / 2
-			local grit = Instance.new("Texture")
-			grit.Name = "QuarryGrit"
-			grit.Face = Enum.NormalId.Top
-			grit.Texture = `rbxassetid://{ImageAssets.quarry_grit.id}`
-			grit.StudsPerTileU = period
-			grit.StudsPerTileV = period
-			grit.OffsetStudsU = corner.X % period
-			grit.OffsetStudsV = corner.Z % period
-			grit.Transparency = 0.63
-			grit.Parent = part
-		end
-	end
-end
-
 -- Puts the map's scenery into `parent` and hides the port's own ground drawing in
 -- `ground`. Returns false, changing nothing, until the meshes are ready.
 function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instance): boolean
@@ -358,74 +336,10 @@ function MapVisuals.placeScenery(mapId: string, parent: Instance, ground: Instan
 		"SceneryVersion",
 		if meshes.instances and #meshes.instances > 0 then cloneVersion else 0
 	)
-	if mapId == "Quarry" then
-		quarryGrit(folder)
-	end
 	paintLabels(meshes.labels or {}, folder)
 	folder.Parent = parent
 	hide(ground)
 	return true
-end
-
--- Cover_Village.glb: each repeated timber shape has six authored grains.
--- Keys are representative c<id> chunks, values the members using that grain.
--- Group only WoodPlanks with identical bounds, positions, normals and indices.
--- Match vertex RGB and mean shade, keeping boards and wall patterns distinct.
--- A fresh export uses its own chunks until the palette is verified again.
-local VILLAGE_COVER_HASH = "2ec60958a931ecce"
-local villageGrains: { [number]: number } = {}
-do
-	local variants = {
-		-- Posts, 0.32 × 2.8 × 0.9 m
-		[85] = { 109, 253, 276, 299 },
-		[149] = { 65, 97, 115, 121, 126, 144, 161, 167, 219, 237, 242, 305 },
-		[168] = { 79, 84, 138, 231, 236 },
-		[225] = { 72, 96, 114, 127, 139, 162, 208, 213, 247, 260, 282, 287, 293 },
-		[277] = { 156, 259, 294, 300 },
-		[306] = { 71, 91, 102, 133, 150, 155, 207, 220, 248, 265, 271, 288 },
-		-- Posts, 0.9 × 2.8 × 0.9 m
-		[254] = { 86 },
-		[266] = { 128 },
-		-- Beams, 2.3467 × 0.645 × 0.66 m
-		[95] = { 137 },
-		[136] = { 235, 275 },
-		[232] = { 134, 272 },
-		[273] = { 93, 135, 233 },
-		[274] = { 94, 234 },
-		-- Beams, 2.7577 × 0.645 × 0.66 m
-		[98] = { 140 },
-		[101] = { 90, 132, 143, 241, 281 },
-		[229] = { 88, 99, 131, 142, 240, 269, 280 },
-		[230] = { 100, 270 },
-		[238] = { 87, 129, 227, 267, 278 },
-		[239] = { 89, 130, 141, 228, 268, 279 },
-		-- Beams, 3.04 × 0.645 × 0.66 m
-		[151] = { 145, 157, 163, 283, 289, 295, 301 },
-		[152] = { 146, 158, 164, 284, 296, 302 },
-		[154] = { 148, 160, 286, 292, 298 },
-		[165] = { 147, 285, 291 },
-		[166] = { 304 },
-		[303] = { 153, 159, 290, 297 },
-		-- Beams, 3.445 × 0.645 × 0.66 m
-		[69] = { 112, 124, 206, 217, 246, 257 },
-		[125] = { 83, 258 },
-		[203] = { 67, 80, 110, 122, 215, 243, 255 },
-		[204] = { 68, 82, 244, 256 },
-		[205] = { 70, 113, 218, 245 },
-		[216] = { 81, 111, 123 },
-		-- Beams, 3.856 × 0.645 × 0.66 m
-		[107] = { 78, 211, 263 },
-		[118] = { 61, 76, 106, 222, 250 },
-		[221] = { 105, 117, 209, 249, 261 },
-		[251] = { 63, 77, 212, 223, 264 },
-		[252] = { 64, 108, 120, 224 },
-		[262] = { 62, 75, 119, 210 },
-	}
-	for grain, members in variants do
-		for _, member in members do
-			villageGrains[member] = grain
-		end
-	end
 end
 
 -- Dresses cover `coverId` (its model built and placed) in the original's model and
@@ -456,10 +370,7 @@ function MapVisuals.dressCover(
 			table.insert(standIns, child)
 		end
 	end
-	local grains = if mapId == "Village" and meshes.hash == VILLAGE_COVER_HASH
-		then villageGrains
-		else nil
-	local parts = clone(meshes, coverModel, CFrame.identity, model, nil, grains)
+	local parts = clone(meshes, coverModel, CFrame.identity, model)
 	-- An empty model is a fixed cover, which the scenery draws (the exporter's
 	-- `fixed_covers`).
 	if #parts == 0 and #coverModel > 0 then

@@ -2,9 +2,9 @@
 -- A wreck's burnt paint, ported from crates/core's models/wreck_model.rs (`scorch`:
 -- soot blooms over the batched paint, heavier on faces turned up, with rust-brown
 -- blistered patches) and crates/render's shaders/effects/wreck_aging.wgsl (the
--- presentation's charring as the wreck ages, from `wreck_brightness`: dark gunmetal
--- under a soot bloom, rust-brown blisters, grey ash on faces turned up and ragged
--- patches of scorched paint left on the panels). The original chars every pixel; the
+-- presentation's charring as the wreck ages, from `wreck_brightness`: black soot round
+-- the turret well, cool bare steel and dull rust past its ragged front, thin ash on
+-- faces turned up and greyed patches of the paint on the sides). The original chars every pixel; the
 -- port chars every vertex colour (WreckChar.luau), so its patches are as coarse as the
 -- low-poly meshes.
 --
@@ -144,28 +144,56 @@ function WreckPaint.scorch(paint: Vector3, at: Vector3, up: number): Vector3
 	return rusted + (SOOT - rusted) * burnt
 end
 
+-- wreck_aging.wgsl's metal, soot, ash and rust, linear. They lie far under their real
+-- albedo: at the maps' exposure 0.05 already shows as a sunlit tan.
+local WRECK_STEEL = Vector3.new(0.034, 0.038, 0.044)
+local WRECK_PLATE_RUST = Vector3.new(0.052, 0.025, 0.014)
+local WRECK_SOOT = Vector3.new(0.0125, 0.0115, 0.011)
+local WRECK_ASH = Vector3.new(0.088, 0.086, 0.084)
+-- The share of its colour burnt paint loses, so no wreck passes for a live tank, and
+-- the light the fire takes from what is left.
+local WRECK_COVER_FADE = 0.6
+local WRECK_COVER_CHAR = 0.7
+local WRECK_LUMA = Vector3.new(0.2126, 0.7152, 0.0722)
+-- The fire's mouths are the turret well and the hatches: the soot is solid within
+-- FIRE_CORE metres of the hull's middle at deck height, and gone past FIRE_REACH.
+local FIRE_HEIGHT = 1.3
+local FIRE_CORE = 0.5
+local FIRE_REACH = 2.4
+
 -- wreck_aging.wgsl's charring of the scorched `color` at `at`, normal's upward part
 -- `up`: the colour it starts from and the char it goes to, which the wreck's age
--- blends (`aged`).
+-- blends (`aged`). Black soot round the fire's mouth with a ragged front, cool bare
+-- steel blooming dull rust beyond it, greyed paint on the sides and thin ash on top.
 function WreckPaint.charring(color: Vector3, at: Vector3, up: number): (Vector3, Vector3)
 	local px, py = at.X * 1.1 + at.Y * 0.9, at.Z * 1.1 - at.Y * 0.6
-	local soot = noise2(px, py) * 0.6 + noise2(px * 2.7, py * 2.7) * 0.4
+	local blotch = noise2(px * 1.3 + 3.7, py * 1.3 + 1.9)
+	local fleck = noise2(px * 4.7 + 7.1, py * 4.7 + 2.3)
 	local low = 1 - smoothstep(0.3, 1.6, at.Y)
 	local facing = smoothstep(0.2, 0.9, up)
 	-- Soot streaks run up the sides from the fire, so the char has a grain.
 	local streak = noise2(at.X * 2.3 + at.Z * 1.7, at.Y * 0.45)
-	local paint = smoothstep(0.62, 0.8, soot + 0.08 * (1 - low) - 0.12 * streak)
-	local rusted = smoothstep(0.42, 0.6, soot) * (1 - paint) * (1 - 0.6 * facing)
-	local steel = Vector3.new(0.062, 0.058, 0.055) * (0.65 + 0.7 * streak)
-	local ash = Vector3.new(0.2, 0.19, 0.18) * (0.6 + 0.6 * noise2(px * 4.3 + 2.9, py * 4.3 + 5.1))
-	local ashen = facing * smoothstep(0.4, 0.7, noise2(px * 1.7 + 9.1, py * 1.7 + 4.4))
-	local burnt = steel:Lerp(Vector3.new(0.13, 0.07, 0.04) * (0.7 + 0.5 * streak), rusted * 0.85)
-	burnt = burnt:Lerp(ash, ashen * 0.75)
-	-- The paint left is scorched: darker, browner, sootier low down.
-	local scorched = color * Vector3.new(0.5, 0.44, 0.38) * (0.6 + 0.3 * soot - 0.25 * low)
-	local char = burnt:Lerp(scorched, paint * 0.85)
-	local start = color * (0.86 + 0.2 * soot - 0.12 * low)
-	return start, char
+
+	-- Bare plate: the folds between its dents dark, rust where the heat stripped it.
+	local rusted = smoothstep(0.5, 0.72, (1 - blotch) * 0.65 + fleck * 0.35)
+	local metal = WRECK_STEEL:Lerp(WRECK_PLATE_RUST * (0.7 + 0.6 * fleck), rusted * 0.7)
+	metal *= 0.6 + 0.6 * noise2(px * 2.6 + 11.3, py * 2.6 + 4.9)
+
+	-- What the fire left: greyed paint on the sides, thin ash on faces it can rest on.
+	local grey = Vector3.new(1.12, 0.98, 0.86) * color:Dot(WRECK_LUMA)
+	local paint = color:Lerp(grey, WRECK_COVER_FADE):Lerp(WRECK_ASH, facing)
+	local kept = smoothstep(0.48, 0.72, 1 - streak * 0.6 - blotch * 0.3) * (1 - 0.7 * facing)
+	local plate = metal:Lerp(paint * WRECK_COVER_CHAR, kept)
+
+	-- The soot's front, torn by the blotches and drawn out along the streaks.
+	local across = math.sqrt(at.X * at.X + at.Z * at.Z)
+	local away = math.sqrt(across * across + (at.Y - FIRE_HEIGHT) ^ 2)
+	local fire = 1 - smoothstep(FIRE_CORE, FIRE_REACH, away)
+	local front = fire + (blotch - 0.5) * 0.7 + (fleck - 0.5) * 0.35 + (streak - 0.5) * 0.42
+	local soot = smoothstep(0.2, 0.92, front)
+	local char = plate:Lerp(WRECK_SOOT + plate * 0.22, soot)
+
+	return color * (0.86 + 0.2 * blotch - 0.12 * low), char
 end
 
 -- The charred colour at `brightness` (`brightness`): half the paint goes at the

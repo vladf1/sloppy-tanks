@@ -4,10 +4,10 @@
 //!
 //! A pad's deck is a disc of steel tread plate: the bake lays it out again as rings
 //! along the shader's radial bands (the hatch, the plate, the hazard rim in sectors of
-//! team paint and black) with the four team chevrons on it, each at the mean of the
-//! shader over its area. The steel is metal, so its colour is what a matte surface
-//! needs to look as bright under the harbor's light: its diffuse share plus the sky it
-//! mirrors. The light ring takes its glow as the same lit-equivalent colour.
+//! team paint and black) with the broad team chevron that points into the arena on it,
+//! each at the mean of the shader over its area. The steel is metal, so its colour is
+//! what a matte surface needs to look as bright under the harbor's light: its diffuse
+//! share plus the sky it mirrors.
 //!
 //! The parapet's faces keep their geometry; each corner takes the shader's mean
 //! there: the cap paler, the flat top trodden dark, rain and splashed road dirt down
@@ -24,35 +24,35 @@ use crate::harbor_water::{light_up, mirrored_sky, water_noise};
 
 const APRON_LUMA: DVec3 = DVec3::new(0.2126, 0.7152, 0.0722);
 
-// `harbor_apron.wgsl`'s pad: radius, the light ring's outer edge, the team paint's
-// kept saturation and the ring's, the hatch, the chevrons' reach and the rim.
+// `harbor_apron.wgsl`'s pad: radius, the rim's inner edge, the team paint's kept
+// saturation, the hatch, and the chevron: its tip (metres from the centre, toward the
+// arena), how far its arms fall back per metre across, half its width and its reach.
 const PAD_RADIUS: f64 = 2.65;
-const PAD_RING_OUTER: f64 = 2.3;
-const PAD_SATURATION: f64 = 0.42;
-const PAD_LIGHT_SATURATION: f64 = 0.55;
+const PAD_RIM: f64 = 2.33;
+const PAD_SATURATION: f64 = 0.72;
 const PAD_HATCH: f64 = 0.6;
-const PAD_RIM: f64 = PAD_RING_OUTER + 0.03;
-const CHEVRON_INNER: f64 = 1.12;
-const CHEVRON_OUTER: f64 = 1.9;
+const CHEVRON_TIP: f64 = 1.12;
+const CHEVRON_SWEEP: f64 = 1.1;
+const CHEVRON_HALF: f64 = 0.36;
+const CHEVRON_REACH: f64 = 1.5;
+/// The chips' mean width along the chevron's edges (`PAD_CHIP_REACH`), which narrows it.
+const CHEVRON_WORN: f64 = 0.03;
 /// `PAD_METALNESS` (harbor_surfaces.rs): the deck's steel, which the paint covers.
 const PAD_METALNESS: f64 = 0.55;
 /// The dielectric reflectance Roblox's own lighting already gives every surface.
 const DIELECTRIC_F0: f64 = 0.04;
-/// The light strip's mean pulse: `pow(0.5 + 0.5 cos(x), 6)` over a turn.
-const CHASE_MEAN: f64 = 924.0 / 4096.0;
-
-/// Rings of the deck between these radii (the hatch, the plate inside the chevrons,
-/// the chevrons' band, the plate under the light ring), with their segments.
+/// Rings of the deck between these radii (the hatch, then the plate, dustier toward the
+/// rim), with their segments.
 const DECK_BANDS: [(f64, f64, usize); 4] = [
     (0.0, PAD_HATCH, 12),
-    (PAD_HATCH, CHEVRON_INNER, 24),
-    (CHEVRON_INNER, CHEVRON_OUTER, 24),
-    (CHEVRON_OUTER, PAD_RIM, 24),
+    (PAD_HATCH, 1.2, 24),
+    (1.2, 1.8, 24),
+    (1.8, PAD_RIM, 24),
 ];
 /// Sectors of the hazard rim: `fract((around + r) × 0.9)` makes 14 stripe pairs at
 /// the rim's middle.
 const RIM_SECTORS: usize = 28;
-/// Lift of the chevrons' paint over the deck, metres.
+/// Lift of the chevron's paint over the deck, metres.
 const CHEVRON_LIFT: f64 = 0.008;
 
 fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
@@ -113,20 +113,30 @@ fn pad_sample(pad: DVec2, steel: DVec3, team_vertex: DVec3, layer: PadLayer) -> 
         DVec3::new(0.15, 0.142, 0.128) * mix(0.85, 1.15, 0.5),
         dust * 0.55,
     );
-    let chip = smoothstep(0.3, 0.36, worn_noise * 0.6 + 0.12);
+    let chip = smoothstep(
+        0.34,
+        0.42,
+        worn_noise * 0.62
+            + if let PadLayer::Rim { .. } = layer {
+                0.4
+            } else {
+                0.42
+            }
+            - lug * 0.04,
+    );
     let hatch = if pad_r < PAD_HATCH { 1.0 } else { 0.0 };
     let seam = 1.0 - smoothstep(0.0, 0.025, (pad_r - PAD_HATCH).abs());
     let mut color = deck.lerp(deck * DVec3::new(0.85, 0.9, 0.95) * 1.1, hatch);
     let (painted, stripe) = match layer {
         PadLayer::Plate => (0.0, 0.5),
         PadLayer::Chevron => {
-            color = color.lerp(team * mix(0.7, 0.95, 0.5), chip);
+            color = color.lerp(team * mix(0.44, 0.76, 0.5) * mix(1.0, 0.72, dust), chip);
             (chip, 0.5)
         }
         PadLayer::Rim { team_stripe } => {
             let stripe = if team_stripe { 1.0 } else { 0.0 };
-            let rim_paint = DVec3::new(0.035, 0.037, 0.04).lerp(team * 0.6, stripe)
-                * mix(0.75, 1.0, worn_noise);
+            let rim_paint =
+                DVec3::new(0.035, 0.037, 0.04).lerp(team * 0.7, stripe) * mix(0.8, 1.0, worn_noise);
             color = color.lerp(rim_paint * mix(0.85, 1.05, 0.5), chip);
             (1.0, stripe)
         }
@@ -139,6 +149,58 @@ fn pad_sample(pad: DVec2, steel: DVec3, team_vertex: DVec3, layer: PadLayer) -> 
             smoothstep(2.0, 2.6, pad_r) * (1.0 - stripe * 0.3),
         );
     lit_equivalent(color, mix(PAD_METALNESS, 0.0, painted))
+}
+
+/// Traffic has worn the port's pads as the web's: how much of the chevron's and the rim's
+/// paint is gone to the deck's steel, on average and either way of it from place to place.
+const CHEVRON_GONE: (f64, f64) = (0.42, 0.7);
+const RIM_GONE: (f64, f64) = (0.72, 0.6);
+/// How many runs an arm of the chevron is cut into, for its wear.
+const CHEVRON_RUNS: usize = 5;
+
+/// `paint` at `p` (world plan) where its wear has left some of it on `deck`.
+fn worn_paint(paint: DVec3, deck: DVec3, (gone, spread): (f64, f64), p: DVec2) -> DVec3 {
+    let gone = gone + (water_noise(p * 1.9 + 7.0) - 0.5) * 2.0 * spread;
+    paint.lerp(deck, gone.clamp(0.08, 0.95))
+}
+
+/// Metres one tile of the road paint's chips spans, and its pixels.
+pub const MARKING_TILE: f64 = 4.0;
+const MARKING_PIXELS: usize = 256;
+/// The light the paint keeps under its grime, and what shows where it is gone: asphalt,
+/// as a share of the paint it multiplies.
+const MARKING_AGED: DVec3 = DVec3::new(0.74, 0.7, 0.62);
+const MARKING_BARE: f64 = 0.2;
+/// The share of the chips' noise under which paint is gone (`apron_paint`'s `lost`).
+const MARKING_LOST: f64 = 0.4;
+
+/// A tile of the lanes' and bays' paint as `apron_paint` wears it, multiplied into each
+/// mark's own colour: chips a few centimetres across, grime and tyre marks.
+pub fn marking_tile() -> Image {
+    use crate::water_tiles::noise;
+    let encode = |v: f64| (crate::bake::linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut pixels = Vec::with_capacity(MARKING_PIXELS * MARKING_PIXELS * 3);
+    for row in 0..MARKING_PIXELS {
+        for col in 0..MARKING_PIXELS {
+            let uv = (DVec2::new(col as f64, row as f64) + 0.5) / MARKING_PIXELS as f64;
+            let at = |cells: f64, shift: f64| noise(uv * cells + shift, DVec2::splat(cells)) + 0.5;
+            let ragged = at(25.0, 11.0) * 0.5 + at(67.0, 3.0) * 0.5;
+            let age = at(4.0, 1.0);
+            let lost = MARKING_LOST + (age - 0.5) * 0.3;
+            let held = smoothstep(lost - 0.04, lost + 0.04, ragged);
+            let grime = 1.0 - 0.3 * at(9.0, 5.0) * at(33.0, 2.0) - 0.12 * age;
+            let light = DVec3::splat(MARKING_BARE).lerp(MARKING_AGED * grime, held);
+            pixels.extend(light.to_array().map(encode));
+        }
+    }
+    let mut image = Image {
+        width: MARKING_PIXELS,
+        height: MARKING_PIXELS,
+        channels: 3,
+        pixels,
+    };
+    crate::palette::limit(&mut [&mut image.pixels], 48);
+    image
 }
 
 /// The mean of `pad_sample` over the part of the annulus `[r0, r1]` that `keep`
@@ -171,36 +233,31 @@ fn pad_mean(
     sum / weight.max(1.0)
 }
 
-/// The four chevrons, each two arms: `abs(abs(v) × 0.9 − (u − 1.2)) < 0.12` between
-/// 1.12 and 1.9 m out along its quarter's spoke (u) and within 0.66 m across it (v).
-fn chevron_arms() -> Vec<[DVec2; 4]> {
-    let mut arms = Vec::new();
-    for quarter in 0..4 {
-        let angle = quarter as f64 * std::f64::consts::FRAC_PI_2;
-        let radial = DVec2::new(angle.cos(), angle.sin());
-        let across = DVec2::new(-radial.y, radial.x);
-        for side in [1.0, -1.0] {
-            let at = |u: f64, v: f64| radial * u + across * (v * side);
-            arms.push([
-                at(CHEVRON_INNER, 0.0),
-                at(1.32, 0.0),
-                at(CHEVRON_OUTER, 0.644),
-                at(1.674, 0.66),
-            ]);
-        }
-    }
-    arms
+/// The chevron's two arms on a pad whose arena lies toward `inward` (1 or -1) along x:
+/// each a parallelogram from the tip back to its reach.
+fn chevron_arms(inward: f64) -> [[DVec2; 4]; 2] {
+    let half = (CHEVRON_HALF - CHEVRON_WORN) * (1.0 + CHEVRON_SWEEP * CHEVRON_SWEEP).sqrt();
+    [1.0, -1.0].map(|side| {
+        let at = |across: f64, off: f64| {
+            DVec2::new(
+                (CHEVRON_TIP - across * CHEVRON_SWEEP + off) * inward,
+                across * side,
+            )
+        };
+        [
+            at(0.0, -half),
+            at(0.0, half),
+            at(CHEVRON_REACH, half),
+            at(CHEVRON_REACH, -half),
+        ]
+    })
 }
 
+/// Whether the chevron pointing along +x covers `p`.
 fn in_chevron(p: DVec2) -> bool {
-    let angle = p.y.atan2(p.x);
-    let quarter = (angle / std::f64::consts::FRAC_PI_2).round() * std::f64::consts::FRAC_PI_2;
-    let radial = DVec2::new(quarter.cos(), quarter.sin());
-    let u = p.dot(radial);
-    let v = p.dot(DVec2::new(-radial.y, radial.x));
-    (v.abs() * 0.9 - (u - 1.2)).abs() < 0.12
-        && (CHEVRON_INNER..=CHEVRON_OUTER).contains(&u)
-        && v.abs() <= 0.66
+    let sweep = p.x - CHEVRON_TIP + p.y.abs() * CHEVRON_SWEEP;
+    sweep.abs() / (1.0 + CHEVRON_SWEEP * CHEVRON_SWEEP).sqrt() < CHEVRON_HALF
+        && p.y.abs() <= CHEVRON_REACH
 }
 
 /// Pushes a triangle facing up (+y), whichever way its corners run.
@@ -222,27 +279,19 @@ fn push_up(out: &mut Baked, corners: [DVec3; 3], colors: [DVec3; 3]) {
     out.textures.push(0);
 }
 
-/// The pad's colours, worked out once per team: its deck bands, chevrons, rim
-/// stripes, sides and light ring.
+/// The pad's colours, worked out once per team: its deck bands, chevron, rim stripes
+/// and sides.
 struct PadColors {
     bands: [DVec3; DECK_BANDS.len()],
     chevron: DVec3,
     rim: [DVec3; 2],
     side: DVec3,
-    light: DVec3,
 }
 
 fn pad_colors(steel: DVec3, team: DVec3) -> PadColors {
     let bands = DECK_BANDS
         .map(|(r0, r1, _)| pad_mean(r0, r1, steel, team, PadLayer::Plate, |p| !in_chevron(p)));
-    let chevron = pad_mean(
-        CHEVRON_INNER,
-        CHEVRON_OUTER,
-        steel,
-        team,
-        PadLayer::Chevron,
-        in_chevron,
-    );
+    let chevron = pad_mean(0.0, PAD_RIM, steel, team, PadLayer::Chevron, in_chevron);
     let rim = [false, true].map(|team_stripe| {
         pad_mean(
             PAD_RIM,
@@ -255,31 +304,24 @@ fn pad_colors(steel: DVec3, team: DVec3) -> PadColors {
     });
     // The sides: stripes of near black and team paint at 0.7, half each.
     let side = DVec3::new(0.04, 0.045, 0.05).lerp(desaturate(team, PAD_SATURATION) * 0.7, 0.5);
-    // The ring: its paint at 0.35 lit like the deck, and its glow at its mean pulse
-    // as the colour that would reflect as much under the harbor's light.
-    let light = desaturate(team, PAD_LIGHT_SATURATION);
-    let light = light * 0.35 + light * (0.22 + 0.7 * CHASE_MEAN) / light_up();
     PadColors {
         bands,
         chevron,
         rim,
         side,
-        light: light.min(DVec3::ONE),
     }
 }
 
-/// Bakes spawn pads' decks and light rings (`ApronMode::Pad`); one mesh may hold
-/// many pads of either team, as the scenery merges what shares a material. The ring
-/// (uv.x past `PAD_LIGHT_FLAG / 2`) keeps its geometry in its light; each deck's top
-/// (the triangles joined through shared corners into one pad) is laid out again
-/// round its own centre as the shader's bands, rim sectors and chevrons; the sides
-/// take the stripes' mean, and the bottom, which faces the ground, is left out.
+/// Bakes spawn pads' decks (`ApronMode::Pad`); one mesh may hold many pads of either
+/// team, as the scenery merges what shares a material. Each deck's top (the triangles
+/// joined through shared corners into one pad) is laid out again round its own centre as
+/// the shader's bands, rim sectors and chevron; the sides take the stripes' mean, and the
+/// bottom, which faces the ground, is left out.
 /// `corner_normals` are in world space and `teams` are the corners' team colours.
 #[allow(clippy::too_many_arguments)]
 pub fn bake_pad(
     positions: &[DVec3],
     corner_normals: &[DVec3],
-    uvs: &[DVec2],
     teams: &[DVec3],
     steel: DVec3,
     indices: &[u32],
@@ -308,12 +350,9 @@ pub fn bake_pad(
             [tri[0], tri[1], tri[2]]
         }
         .map(|i| i as usize);
-        let ring = order.iter().any(|&i| uvs[i].x > 5.0);
         let up = order.iter().all(|&i| corner_normals[i].y > 0.5);
         let down = order.iter().all(|&i| corner_normals[i].y < -0.5);
-        if ring {
-            emitted.push((order, colors_of(teams[order[0]]).light));
-        } else if up {
+        if up {
             tops.push(order);
         } else if !down {
             emitted.push((order, colors_of(teams[order[0]]).side));
@@ -380,8 +419,7 @@ fn pads(positions: &[DVec3], tops: &[[usize; 3]]) -> Vec<Vec<usize>> {
     groups.into_iter().map(|(_, members)| members).collect()
 }
 
-/// One pad's deck top round `centre` at `height`: its bands, rim sectors and
-/// chevrons.
+/// One pad's deck top round `centre` at `height`: its bands, rim sectors and chevron.
 fn deck(out: &mut Baked, centre: DVec3, height: f64, colors: &PadColors) {
     let at = |p: DVec2, lift: f64| DVec3::new(centre.x + p.x, height + lift, centre.z + p.y);
     let polar = |r: f64, angle: f64| DVec2::new(angle.cos(), angle.sin()) * r;
@@ -414,21 +452,27 @@ fn deck(out: &mut Baked, centre: DVec3, height: f64, colors: &PadColors) {
             at(polar(PAD_RADIUS, a0), 0.0),
             at(polar(PAD_RADIUS, a1), 0.0),
         ];
-        push_up(out, [inner[0], outer[0], outer[1]], [color; 3]);
-        push_up(out, [inner[0], outer[1], inner[1]], [color; 3]);
+        let deck = colors.bands[DECK_BANDS.len() - 1];
+        let worn = |p: DVec3| worn_paint(color, deck, RIM_GONE, DVec2::new(p.x, p.z));
+        for corners in [
+            [inner[0], outer[0], outer[1]],
+            [inner[0], outer[1], inner[1]],
+        ] {
+            push_up(out, corners, corners.map(worn));
+        }
     }
-    for [a, b, c, d] in chevron_arms() {
-        let corners = [a, b, c, d].map(|p| at(p, CHEVRON_LIFT));
-        push_up(
-            out,
-            [corners[0], corners[1], corners[2]],
-            [colors.chevron; 3],
-        );
-        push_up(
-            out,
-            [corners[0], corners[2], corners[3]],
-            [colors.chevron; 3],
-        );
+    let inward = if centre.x > 0.0 { -1.0 } else { 1.0 };
+    for [a, b, c, d] in chevron_arms(inward) {
+        let deck = colors.bands[1];
+        let worn = |p: DVec3| worn_paint(colors.chevron, deck, CHEVRON_GONE, DVec2::new(p.x, p.z));
+        for run in 0..CHEVRON_RUNS {
+            let [t0, t1] = [run, run + 1].map(|k| k as f64 / CHEVRON_RUNS as f64);
+            let [p, q, r, s] = [a.lerp(d, t0), b.lerp(c, t0), b.lerp(c, t1), a.lerp(d, t1)]
+                .map(|p| at(p, CHEVRON_LIFT));
+            for corners in [[p, q, r], [p, r, s]] {
+                push_up(out, corners, corners.map(worn));
+            }
+        }
     }
 }
 
@@ -530,13 +574,17 @@ const PARAPET_KERB_STRIPE: f64 = 1.1;
 const PARAPET_TOP: f64 = 1.2;
 const PARAPET_TOP_STRIPE: f64 = 1.2;
 const PARAPET_PAINT_RUN: f64 = 9.0;
-const BEVEL_GHOSTS: f64 = 0.16;
-const KERB_GHOSTS: f64 = 0.24;
+const BEVEL_GHOSTS: f64 = 0.46;
+const KERB_GHOSTS: f64 = 0.42;
 /// The paint's mean age (`age`: the panels' wear at its mean, half to all of it by run).
 const HAZARD_AGE: f64 = 0.375;
+/// The wall's concrete as the stripes' flakes bare it (linear).
+const HAZARD_CONCRETE: DVec3 = DVec3::new(0.33, 0.33, 0.3);
 /// The stain a ghost run's old coat leaves on the concrete, and how much of it shows.
 const GHOST_STAIN: DVec3 = DVec3::new(0.78, 0.74, 0.62);
 const GHOST_SHOWS: f64 = 0.55 * 0.45;
+/// How much of a painted run's coat still holds (`lost` and the foot's wear took the rest).
+const HAZARD_HOLDS: f64 = 0.8;
 /// Pixels per side of the stripe tile, and samples per pixel side its edges average.
 const HAZARD_PIXELS: usize = 64;
 const HAZARD_SAMPLES: usize = 4;
@@ -548,9 +596,11 @@ const HAZARD_SAMPLES: usize = 4;
 pub fn hazard_stripes() -> Image {
     let yellow = HAZARD_YELLOW.lerp(
         DVec3::splat(HAZARD_YELLOW.dot(APRON_LUMA)) * DVec3::new(1.25, 1.1, 0.85),
-        HAZARD_AGE * 0.35,
-    ) * mix(1.0, 0.82, HAZARD_AGE);
-    let black = HAZARD_BLACK + 0.01 * HAZARD_AGE;
+        0.2 + HAZARD_AGE * 0.4,
+    ) * mix(0.8, 0.6, HAZARD_AGE);
+    let black = HAZARD_BLACK + DVec3::new(0.018, 0.017, 0.015) * (1.0 + HAZARD_AGE);
+    // Between the flakes shows the stained concrete under the old coat.
+    let bare = HAZARD_CONCRETE * DVec3::ONE.lerp(GHOST_STAIN, 0.55);
     let encode = |v: f64| (crate::bake::linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut pixels = Vec::with_capacity(HAZARD_PIXELS * HAZARD_PIXELS * 3);
     for row in 0..HAZARD_PIXELS {
@@ -567,7 +617,7 @@ pub fn hazard_stripes() -> Image {
                 }
             }
             let share = dark / (HAZARD_SAMPLES * HAZARD_SAMPLES) as f64;
-            let color = crate::grade::hues(yellow.lerp(black, share));
+            let color = crate::grade::hues(bare.lerp(yellow.lerp(black, share), HAZARD_HOLDS));
             pixels.extend([encode(color.x), encode(color.y), encode(color.z)]);
         }
     }
@@ -733,7 +783,7 @@ mod tests {
     }
 
     /// The pad's plate reads as grey steel, not as the team's paint: its colour
-    /// keeps close to neutral, while the chevrons and the team's rim stripes carry
+    /// keeps close to neutral, while the chevron and the team's rim stripes carry
     /// the knocked-back team colour.
     #[test]
     fn the_pad_is_steel_with_team_paint() {
@@ -743,14 +793,24 @@ mod tests {
         assert!(plate.z < plate.x * 3.0, "plate stays grey steel: {plate}");
         assert!(
             colors.chevron.z > colors.chevron.x * 2.0,
-            "chevrons are blue: {}",
+            "the chevron is blue: {}",
             colors.chevron
         );
         assert!(
             colors.rim[1].z > colors.rim[0].z * 3.0,
             "team stripes and black"
         );
-        assert!(colors.light.z > 0.2, "the ring glows: {}", colors.light);
+    }
+
+    /// The chevron points into the arena from either team's side, and stays on the deck.
+    #[test]
+    fn the_chevron_points_into_the_arena() {
+        for inward in [1.0, -1.0] {
+            for arm in chevron_arms(inward) {
+                assert!(arm[1].x * inward > arm[2].x * inward, "{arm:?}");
+                assert!(arm.iter().all(|p| p.length() < PAD_RIM), "{arm:?}");
+            }
+        }
     }
 
     /// The parapet's flat top is darker than its faces' clean concrete.
@@ -768,9 +828,9 @@ mod tests {
         let tile = hazard_stripes();
         let (mut yellow, mut black) = (0, 0);
         for p in tile.pixels.as_chunks::<3>().0 {
-            if p[0] > 150 && u32::from(p[2]) * 5 < u32::from(p[0]) * 3 {
+            if p[0] > 140 && u32::from(p[2]) * 4 < u32::from(p[0]) * 3 {
                 yellow += 1;
-            } else if p[0] < 40 {
+            } else if p[0] < 90 {
                 black += 1;
             }
         }

@@ -44,7 +44,7 @@ local MARK_MATERIAL = Enum.Material.SmoothPlastic
 -- alpha the shader's imprint and grain. Until it loads no print is laid; if it cannot
 -- load, prints fall back to flat boxes of the mark colour (PRINT_WIDTH, PRINT_OPACITY).
 local PRINT_IMAGE = "effects_track_print"
-local PRINT_TINT = 1.25
+local PRINT_TINT = 3
 local ATLAS_CELLS = 2
 -- A hull's floor rests this far over the ground (TankModel's clearance, m).
 local REST_CLEARANCE = 0.05

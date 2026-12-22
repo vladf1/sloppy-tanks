@@ -19,7 +19,7 @@
 use glam::{DVec2, DVec3};
 use sloppy_core::scene::{Effect, Material, TextureRef, TextureSource};
 
-use crate::bake::Baked;
+use crate::bake::{Baked, linear_to_srgb};
 
 /// Texture ids at or above this name a Roblox material (`MATERIALS[id - MATERIAL_BIT]`).
 pub const MATERIAL_BIT: u16 = 0x8000;
@@ -31,7 +31,7 @@ pub const MATERIAL_BIT: u16 = 0x8000;
 pub const SEE_THROUGH: u16 = MATERIAL_BIT - 1;
 
 /// The Roblox materials the port uses, by their `Enum.Material` names.
-const MATERIALS: [&str; 13] = [
+const MATERIALS: [&str; 14] = [
     "Asphalt",
     "Brick",
     "Cobblestone",
@@ -40,6 +40,7 @@ const MATERIALS: [&str; 13] = [
     "Ground",
     "Metal",
     "Plaster",
+    "Slate",
     "RoofShingles",
     "Sand",
     "Sandstone",
@@ -55,7 +56,7 @@ const MATERIALS: [&str; 13] = [
 /// divided out: dividing each channel (Grass measured 0.69, 0.67, 0.56) also took the
 /// materials' warmth out and left the Neighborhood's lawn grey (saturation 0.24 against
 /// the web's 0.47-0.52), where keeping it gave 0.40-0.43 at the same brightness.
-const MATERIAL_BRIGHTNESS: [f64; 13] = [
+const MATERIAL_BRIGHTNESS: [f64; 14] = [
     // Asphalt lifts dark vertex colours far more than the grey slab showed (1.13), and
     // the more the darker they are: calibrated on the harbor's dark lanes, against the
     // web (value 0.26-0.32, which the same lanes on SmoothPlastic matched).
@@ -63,10 +64,15 @@ const MATERIAL_BRIGHTNESS: [f64; 13] = [
     1.09, // Brick
     0.89, // Cobblestone
     0.79, // Concrete
-    0.67, // Grass
+    // Grass measured 0.67, but its pile shades itself: the village's valley and the
+    // Neighborhood's lawns drew at luma 74-90 against the original's 103-123.
+    0.45, // Grass
     0.43, // Ground
     0.70, // Metal
     0.73, // Plaster
+    // Slate measured 0.71; at that the river stones still drew far paler than the
+    // original (luma 194 against about 150).
+    0.95, // Slate
     0.55, // RoofShingles
     0.94, // Sand
     1.01, // Sandstone
@@ -122,18 +128,76 @@ pub fn tile_material(map: &TextureRef) -> Option<u16> {
         "textures/quarry/sandstone.webp" => "Sandstone",
         "textures/harbor/steel.webp" => "Metal",
         "textures/ground/dry-grass.webp" => "Grass",
-        "textures/ground/packed-dirt.webp" => "Ground",
+        // The turf tile's mean is the packed dirt's; `planted` turns the lawns to Grass.
+        "textures/ground/packed-dirt.webp" | "textures/ground/turf.webp" => "Ground",
+        "textures/ground/paving.webp" => "Concrete",
         _ => return None,
     };
     Some(id(name))
 }
 
+/// The scenery's plain painted stones and beds, by the colour (sRGB) the
+/// models give them, and the Roblox material each draws with. The original lights them
+/// with its own surface relief; plain vertex colours drew them as bare plastic, pale
+/// against the textured surfaces round them.
+const PLAIN_MATERIALS: [(u32, &str); 6] = [
+    // Pine Village's riverbank stones, and the wall piers' caps.
+    (0x879087, "Slate"),
+    (0xa4aa92, "Slate"),
+    (0x717f76, "Slate"),
+    (0xa9a59d, "Concrete"),
+    // The Neighborhood's mulch beds. Its streets, walks and patios wear the paving tile.
+    (0x5c4a36, "Ground"),
+    (0x4a3b2c, "Ground"),
+];
+
+/// How far (sRGB, 0-1 a channel) a colour may lie from a `PLAIN_MATERIALS` entry.
+const PLAIN_TOLERANCE: f64 = 0.006;
+
+/// The Roblox material an untextured surface of `color` (linear, ungraded) draws with.
+pub fn plain_material(color: DVec3) -> Option<u16> {
+    let shown = DVec3::new(
+        linear_to_srgb(color.x),
+        linear_to_srgb(color.y),
+        linear_to_srgb(color.z),
+    );
+    PLAIN_MATERIALS
+        .iter()
+        .find(|(hex, _)| {
+            let entry = DVec3::new(
+                (hex >> 16 & 0xff) as f64,
+                (hex >> 8 & 0xff) as f64,
+                (hex & 0xff) as f64,
+            ) / 255.0;
+            (shown - entry).abs().max_element() <= PLAIN_TOLERANCE
+        })
+        .map(|(_, name)| id(name))
+}
+
+/// The least share of its red a triangle's green is for it to be a lawn. Turf worn to
+/// soil along the walks (about 0.72) is still lawn: the soil's darker material changed
+/// triangle by triangle there, in hard brown wedges. Bark mulch lies at 0.6 to 0.67.
+const LAWN_GREEN: f64 = 0.695;
+
+/// The texture a triangle of vertex `colors` draws with when its surface's is `texture`:
+/// earth painted green is a lawn, and draws as Roblox's Grass. The original waters the
+/// Neighborhood's lawns green over its packed dirt, whose fine grain reads as mown turf
+/// there; Roblox's Ground under the same paint read as dark, clotted soil.
+pub fn planted(texture: u16, colors: [DVec3; 3]) -> u16 {
+    let color = colors[0] + colors[1] + colors[2];
+    if texture == id("Ground") && color.y > color.x * LAWN_GREEN {
+        id("Grass")
+    } else {
+        texture
+    }
+}
+
 /// Whether ground image `index` of map `map_id` (`ground::grounds`) gives way to Roblox
-/// materials: the village's valley (its fifth, 340 m image) alone. The village's arena,
+/// materials: the village's valley (its last, 340 m image) alone. The village's arena,
 /// the harbor's apron and the quarry's soil keep their images: under a vertex grid their
 /// paths, ruts, slab joints, sealant, gutters and soil plates flattened to even colour.
 pub fn native_ground_tile(map_id: &str, index: usize) -> bool {
-    map_id == "Village" && index == 4
+    map_id == "Village" && index == crate::ground::ARENA_TILES * crate::ground::ARENA_TILES
 }
 
 /// How a ground material draws natively: its Roblox material, the grid (metres) its
@@ -281,6 +345,33 @@ pub fn push_ground(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earth_painted_green_draws_as_grass() {
+        let (green, brown) = (DVec3::new(0.1, 0.2, 0.05), DVec3::new(0.3, 0.2, 0.1));
+        assert_eq!(planted(id("Ground"), [green; 3]), id("Grass"));
+        assert_eq!(planted(id("Ground"), [brown; 3]), id("Ground"));
+        assert_eq!(planted(id("Sandstone"), [green; 3]), id("Sandstone"));
+        assert_eq!(planted(0, [green; 3]), 0);
+    }
+
+    /// The Neighborhood's tints (`senda_scenery`) over its turf tile's mean colour, graded.
+    #[test]
+    fn worn_turf_stays_grass_and_mulch_stays_soil() {
+        const TURF: DVec3 = DVec3::new(0.552, 0.283, 0.074);
+        let drawn = |r, g, b| {
+            planted(
+                id("Ground"),
+                [crate::grade::hues(DVec3::new(r, g, b) * TURF); 3],
+            )
+        };
+        for (r, g, b) in [(0.36, 0.5, 0.95), (0.235, 0.47, 0.85), (0.22, 0.56, 0.84)] {
+            assert_eq!(drawn(r, g, b), id("Grass"), "lawn {r} {g} {b}");
+        }
+        for (r, g, b) in [(0.3, 0.34, 0.85), (0.3, 0.38, 0.95), (0.17, 0.21, 0.46)] {
+            assert_eq!(drawn(r, g, b), id("Ground"), "mulch {r} {g} {b}");
+        }
+    }
 
     /// A colour under a material comes out as bright as that colour once Roblox
     /// multiplies the material's brightness back in, up to white; images and plain

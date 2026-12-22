@@ -1,14 +1,13 @@
 //! The tread print's image (`effects_track_print`): crates/render's track_mark.wgsl
-//! baked into four variants, so a print reads as one grouser's churned imprint, pressed
-//! deepest across its middle with soft edges broken by the ground's grain, rather than
-//! a flat box. The shader takes its grain from the print's place on the ground; here
+//! baked into four variants, so a print reads as one cleat's bar pressed across the
+//! belt, its edges broken by the ground's grain, with a pale rim of thrown earth past it,
+//! rather than a flat box. The shader takes its grain from the print's place on the ground; here
 //! each variant takes it from a place of its own, and Tracks.luau gives the prints the
 //! variants in turn.
 //!
 //! The atlas is 2 × 2 cells, each one print: across the track along the image's width,
-//! along it down the height. Its colour is the shader's brightening of the mark colour
-//! (1.25 in the pressed middle down to 0.9 on the rims) over 1.25, so the print's tint
-//! is the mark colour times 1.25; its alpha is the shader's opacity before the
+//! along it down the height. Its colour is the mark colour's brightening over
+//! [`PRINT_TINT`], so the print's tint is the mark colour times that; its alpha is the shader's opacity before the
 //! print's strength, TRACK_OPACITY and the age fade, which Tracks.luau applies.
 
 use crate::bake::Image;
@@ -22,7 +21,12 @@ const PRINT_SIZE: (f64, f64) = (0.48, 0.24);
 /// the four share no noise cell.
 const VARIANT_GROUND: [(f64, f64); 4] = [(3.1, 7.7), (19.4, 2.3), (11.9, 31.6), (40.2, 23.5)];
 /// The shader's brightest tint, which the image's colour is a fraction of.
-pub const PRINT_TINT: f64 = 1.25;
+pub const PRINT_TINT: f64 = 3.0;
+/// The tint of the rim of earth past a cleat, where its bar ends along the print, and how
+/// far (in prints) the bar sweeps back at the belt's edges.
+const RIM_TINT: f64 = 2.7;
+const BAR_END: f64 = 0.72;
+const CHEVRON: f64 = 0.24;
 
 fn fract(x: f64) -> f64 {
     x - x.floor()
@@ -59,13 +63,16 @@ fn noise(x: f64, y: f64) -> f64 {
 /// whose ground is at `(x, z)` m.
 fn print_at(u: f64, v: f64, x: f64, z: f64) -> (f64, f64) {
     let across = (u * 2.0 - 1.0).abs();
-    let along = (v * 2.0 - 1.0).abs();
     let grain = noise(x * 4.5, z * 4.5) * 0.6 + noise(x * 11.0, z * 11.0) * 0.4;
-    let side = 1.0 - smoothstep(0.55, 1.0, across + (grain - 0.5) * 0.35);
-    let press = 1.0 - smoothstep(0.35, 1.0, along + (grain - 0.5) * 0.3);
-    let imprint = side * (0.35 + 0.65 * press);
-    let tint = 0.9 + (PRINT_TINT - 0.9) * press;
-    let alpha = imprint * (0.6 + 0.5 * grain) * 0.9;
+    let side = 1.0 - smoothstep(0.7, 1.0, across + (grain - 0.5) * 0.25);
+    // The bar sweeps back a little toward the belt's edges.
+    let along = v + across * CHEVRON - CHEVRON * 0.5 + (grain - 0.5) * 0.12;
+    let bar =
+        smoothstep(0.08, 0.22, along) * (1.0 - smoothstep(BAR_END - 0.08, BAR_END + 0.04, along));
+    // Past its end lies the earth it threw up, paler and thin.
+    let rim = smoothstep(BAR_END, BAR_END + 0.07, along) * (1.0 - smoothstep(0.86, 0.98, along));
+    let tint = 1.05 + (RIM_TINT - 1.05) * rim;
+    let alpha = side * (bar * (0.72 + 0.4 * grain)).max(rim * 0.42);
     (tint / PRINT_TINT, alpha.clamp(0.0, 1.0))
 }
 
