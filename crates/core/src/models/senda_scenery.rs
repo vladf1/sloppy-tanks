@@ -143,7 +143,7 @@ const GROUNDCOVER: [f32; 3] = [0.36, 0.44, 0.95];
 /// The park's mown lawn on the west field, over the turf tile as the front lawns
 /// are (the planted ground draws it): calmer and greener than the natural ground round
 /// it, a little drier than the front lawns' [`FRONT_LAWN_TINT`].
-const WEST_PARK_LAWN: [f32; 3] = [0.22, 0.56, 0.84];
+const WEST_PARK_LAWN: [f32; 3] = [0.175, 0.5, 0.6];
 const MULCH: [f32; 3] = [0.46, 0.44, 0.9];
 /// The slope south of Gaviota's south row down toward Gardenia, and the bank's lower
 /// third: green groundcover under the trees, a little darker than the lawns.
@@ -861,6 +861,19 @@ fn planted_ground(lines: &Lines, grid: &PlantedGrid) -> Node {
     ground
 }
 
+/// How much larger the planted ground's turf is laid than the lots' lawns, so its blades
+/// read from overhead over so wide a lawn; a finer, sharper grass there swam as the
+/// camera moved.
+const PLANTED_TURF_SCALE: f32 = 1.6;
+
+/// UVs for the turf tile over the planted ground and the mats on it.
+fn planted_uvs(mesh: &mut Mesh) {
+    turf_uvs(mesh);
+    for uv in &mut mesh.uvs {
+        *uv = uv.map(|c| c / PLANTED_TURF_SCALE);
+    }
+}
+
 /// The planted ground's cells on the bank under Senda Parkway, or all the others.
 fn planted_cells(lines: &Lines, grid: &PlantedGrid, bank: bool) -> Node {
     let hills = Hills::new();
@@ -904,7 +917,7 @@ fn planted_cells(lines: &Lines, grid: &PlantedGrid, bank: bool) -> Node {
         onto_natural_ground(&mut mesh);
         natural_ground()
     } else {
-        turf_uvs(&mut mesh);
+        planted_uvs(&mut mesh);
         lawn_material()
     };
     let mut node = shadow_receiver(Arc::new(mesh), material);
@@ -1082,9 +1095,11 @@ const PLANTED_EDGE: (f64, f64) = (0.5, 0.45);
 /// edges fall along its vertices, and how much a pass leaning toward the camera brightens
 /// or darkens; its dry patches (tint, linear) and clover (tint).
 const MOWING_CELLS: i64 = 2;
-const MOWING: f32 = 0.12;
-const DRY_LAWN: [f32; 3] = [0.235, 0.47, 0.85];
-const CLOVER: [f32; 3] = [0.13, 0.44, 0.9];
+const MOWING: f32 = 0.15;
+/// The lawn's tufts: how large they are (m) and how far their light strays either way.
+const PARK_TUFTS: (f64, f32) = (1.7, 0.3);
+const DRY_LAWN: [f32; 3] = [0.24, 0.5, 0.66];
+const CLOVER: [f32; 3] = [0.085, 0.33, 0.5];
 
 /// The park's mown lawn at `p`: bands of mowing, drying out in wide patches and thick
 /// with clover in others.
@@ -1095,12 +1110,16 @@ fn park_lawn(p: DVec2) -> [f32; 3] {
     } else {
         1.0 - MOWING
     };
-    let dry = 0.6 * rise((patches(p, 14.0, 73) - 0.5) / 0.35) as f32;
-    let clover = 0.7 * rise((patches(p, 8.0, 79) - 0.55) / 0.3) as f32;
+    let (size, stray) = PARK_TUFTS;
+    let tufts = 1.0 + 2.0 * stray * (patches(p, size, 229) as f32 - 0.5);
+    // Dry where it lies high and thin, in patches broken up by its own tufts.
+    let thin = 0.6 * patches(p, 9.0, 73) + 0.4 * patches(p, 2.2, 233);
+    let dry = 0.5 * rise((thin - 0.56) / 0.16) as f32;
+    let clover = 0.7 * rise((patches(p, 4.5, 79) - 0.58) / 0.2) as f32;
     let tone = lawn_tone(p, WEST_PARK_LAWN);
     std::array::from_fn(|i| {
         let grass = tone[i] + (CLOVER[i] - tone[i]) * clover;
-        (grass + (DRY_LAWN[i] - grass) * dry) * band
+        (grass + (DRY_LAWN[i] - grass) * dry) * band * tufts
     })
 }
 
@@ -4086,7 +4105,7 @@ fn scrub_surface(
         onto_natural_ground(&mut mesh);
         natural_ground()
     } else {
-        turf_uvs(&mut mesh);
+        planted_uvs(&mut mesh);
         lawn_material()
     };
     let mut node = shadowed(Arc::new(mesh), material);
@@ -5680,9 +5699,9 @@ const VERGE_STEP: (f64, f64) = (1.0, 0.7);
 const VERGE_REACH: f64 = PARKWAY - KERB_WIDTH + 0.35;
 /// How dry and how worn to soil a verge is in patches: their size (m), the share of them
 /// that shows and how strongly; and beside a driveway, within this far (m) of its edge.
-const VERGE_DRY: (f64, f64, f64) = (2.6, 0.58, 0.4);
+const VERGE_DRY: (f64, f64, f64) = (1.3, 0.6, 0.45);
 const VERGE_WORN: (f64, f64, f64) = (1.1, 0.7, 0.8);
-const VERGE_DRY_TINT: [f32; 3] = [0.38, 0.62, 1.1];
+const VERGE_DRY_TINT: [f32; 3] = [0.33, 0.55, 1.15];
 const VERGE_CORNER: f64 = 0.7;
 /// The tufts lapping over the kerb and the walk along a verge: how far apart (m) they grow,
 /// how far (m) over the paving they lie, their width along it (m), how far (m) into the
@@ -7220,7 +7239,7 @@ fn slope_trees(hills: &Hills) -> Node {
 }
 
 /// How dark a leafy shrub's heart is beside its leaves.
-const LEAFY_HEART: f64 = 0.6;
+const LEAFY_HEART: f64 = 0.34;
 /// How much broader a leafy shrub may be one way than the other, and how much lower than
 /// its kind stands.
 const LEAFY_UNEVEN: f64 = 0.16;
@@ -7229,8 +7248,9 @@ const LEAFY_LOWER: f64 = 0.28;
 /// out from its middle they stand, so the clump grows into one mass.
 const NESTLED_SIZE: (f64, f64) = (0.6, 0.95);
 const NESTLED_REACH: (f64, f64) = (0.6, 0.85);
-/// How far out toward its leaves the heart reaches, a share of the shrub.
-const LEAFY_HEART_SIZE: f64 = 0.5;
+/// How far toward its leaves the heart reaches, a share of the shrub: high enough to close
+/// the gaps seen from above, and narrow, so it stays hidden behind the leaves at its foot.
+const LEAFY_HEART_SIZE: DVec3 = DVec3::new(0.4, 0.5, 0.4);
 
 /// A kind of shrub clump: its grid's spacing (m), its leaves, its lumps' size range
 /// and how tall a lump stands for its breadth.

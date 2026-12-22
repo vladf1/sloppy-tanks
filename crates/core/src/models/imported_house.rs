@@ -744,18 +744,22 @@ const TILE_ROW: f32 = 0.4;
 /// How far each tile's brightness strays either way, and the soft weathering's: its
 /// patches' size (m) and depth, and the light a slope keeps at its eave, where dirt
 /// gathers.
-const TILE_STRAY: f32 = 0.05;
+const TILE_STRAY: f32 = 0.08;
 const ROOF_WEATHER: (f64, f32) = (4.5, 0.2);
 /// How a slope fades from its ridge, bleached by the sun, to its eave, which dirt washes
 /// down to: its tint at the ridge, and at the eave of the cleanest and the most weathered.
-const RIDGE_TINT: [f32; 3] = [1.2, 1.24, 1.27];
-const EAVE_TINTS: [[f32; 3]; 2] = [[0.84, 0.8, 0.76], [0.55, 0.52, 0.5]];
+const RIDGE_TINT: [f32; 3] = [1.3, 1.34, 1.37];
+const EAVE_TINTS: [[f32; 3]; 2] = [[0.8, 0.76, 0.72], [0.58, 0.55, 0.53]];
+/// The line of dirt along a slope's eave: how high up it reaches (m), and its light.
+const EAVE_LINE: (f64, f32) = (0.12, 0.78);
+/// The least light a slope keeps however old, worn and drained it is.
+const ROOF_DARKEST: f32 = 0.62;
 /// The lichen and soot a slope's worn part gathers: its patches' size (m), the tint at
 /// their thickest, and how the slope's age moves the level its noise has to pass.
 const ROOF_WORN: (f64, [f32; 3]) = (3.4, [0.56, 0.6, 0.62]);
-const ROOF_WORN_LEVEL: (f64, f64) = (0.72, 0.42);
+const ROOF_WORN_LEVEL: (f64, f64) = (0.66, 0.38);
 /// The runs rain leaves down a slope: how wide (m), and how far their light strays.
-const ROOF_RUNS: (f64, f32) = (0.7, 0.16);
+const ROOF_RUNS: (f64, f32) = (0.7, 0.26);
 /// How far (m) from a valley, where two slopes drain, its dirt reaches, and its tint.
 const VALLEY_REACH: f64 = 1.1;
 const VALLEY_TINT: [f32; 3] = [0.5, 0.48, 0.47];
@@ -782,22 +786,19 @@ const LIP_LIGHT: (f32, f32) = (0.92, 0.84);
 const BARREL_HALF: f64 = 0.15 * 0.533;
 const BARREL_HEIGHTS: [f64; 2] = [0.07 * 0.533, 0.025 * 0.533];
 const TILE_COURSES: [f64; 2] = [0.42 * 0.533, 0.34 * 0.533];
-/// The tiles laid over the model's own where a slope is worn, replaced and slipped ones:
-/// how far they stand proud of it (m), the share of the tiles that get one where the wear
-/// is thickest, their tints (a sooty, a paler and a barely different kind) and how far a
+/// The tiles laid over the model's own where a slope wears out first, replaced ones:
+/// how far they stand proud of it (m), the share of the tiles that get one in the thick of a
+/// group ([`Weather::broken`]), their tints (a sooty, a paler and a barely different kind) and how far a
 /// tint strays to warm or cool.
 const LAID_PROUD: f64 = 0.007;
 /// How far a laid tile's light turns to its sides, as a barrel's does.
 const LAID_ROUND: f64 = 0.4;
-const LAID_SHARE: f64 = 0.11;
-const LAID_TINTS: [(f64, f64); 3] = [(0.74, 0.88), (1.1, 1.28), (0.88, 1.0)];
-const LAID_WARM: f64 = 0.07;
-/// One laid tile in this many has slipped down its slope, by this much (m), and turned by
-/// up to this much; the hole it leaves is this dark.
-const SLIPPED_ONE_IN: f64 = 14.0;
-const SLIPPED: (f64, f64) = (0.05, 0.1);
-const SLIPPED_TURN: f64 = 0.16;
-const SLIPPED_HOLE: f32 = 0.42;
+const LAID_SHARE: f64 = 0.3;
+const LAID_TINTS: [(f64, f64); 3] = [(0.87, 0.94), (1.04, 1.11), (0.94, 1.0)];
+const LAID_WARM: f64 = 0.04;
+/// The groups they keep to: their size (m), the level the noise has to pass, and how high
+/// (m) over the eave they still are; the others lie as far from a valley as its dirt.
+const LAID_GROUP: (f64, f64, f64) = (1.3, 0.64, 0.4);
 /// How far (m) from a solar panel no tile is laid.
 const PANEL_ROOM: f64 = 0.25;
 /// A barrel of the model's tiles: its crest from the eave's end up, the way its slope
@@ -914,6 +915,25 @@ impl Weather {
         ((patch - level) / 0.16).clamp(0.0, 1.0)
     }
 
+    /// How near `p` lies to a valley, from 0 at its dirt's reach to 1 in it.
+    fn drained(&self, p: DVec3) -> f64 {
+        let nearest = (self.valleys.iter())
+            .map(|at| at.distance_squared(p))
+            .fold(f64::INFINITY, f64::min);
+        (1.0 - nearest.sqrt() / VALLEY_REACH).clamp(0.0, 1.0)
+    }
+
+    /// How many of the slope `k`'s tiles have been replaced about `p`, from 0 to 1: a tight
+    /// group here and there along its eave and its valleys, where water stands longest.
+    fn broken(&self, k: usize, p: DVec3) -> f64 {
+        let (size, level, over_eave) = LAID_GROUP;
+        if p.y - self.slopes[k].low > over_eave && self.drained(p) <= 0.0 {
+            return 0.0;
+        }
+        let group = fbm(p.x / size + 3.1 * k as f64, p.z / size, 227);
+        ((group - level) / 0.08).clamp(0.0, 1.0)
+    }
+
     /// How old the slope `k` looks, from 0 to 1.
     fn age(&self, k: usize) -> f64 {
         let top = self.slopes[k].top;
@@ -946,19 +966,16 @@ impl Weather {
         let (width, stray) = ROOF_RUNS;
         let run = noise(across / width, k as f64 * 5.7, 223) as f32 - 0.5;
         let run = 1.0 + 2.0 * stray * run * (1.0 - 0.6 * up);
-        let valley = self
-            .valleys
-            .iter()
-            .map(|at| at.distance_squared(p))
-            .fold(f64::INFINITY, f64::min)
-            .sqrt();
-        let drained = (1.0 - valley / VALLEY_REACH).clamp(0.0, 1.0) as f32;
+        let drained = self.drained(p) as f32;
         let worn = self.worn(k, p) as f32;
+        let (line, dirt) = EAVE_LINE;
+        let eave_line = if p.y - slope.low < line { dirt } else { 1.0 };
         std::array::from_fn(|c| {
             let eave = EAVE_TINTS[0][c] + (EAVE_TINTS[1][c] - EAVE_TINTS[0][c]) * age;
             let faded = eave + (RIDGE_TINT[c] - eave) * up;
             let toward = |tint: f32, share: f32| 1.0 + (tint - 1.0) * share;
-            mottle * run * faded * toward(ROOF_WORN.1[c], worn) * toward(VALLEY_TINT[c], drained)
+            let dirt = eave_line * toward(ROOF_WORN.1[c], worn) * toward(VALLEY_TINT[c], drained);
+            mottle * run * (faded * dirt).max(ROOF_DARKEST)
         })
     }
 }
@@ -1275,7 +1292,7 @@ fn tile_tones(mesh: &mut Mesh, tiles: &Tiles, panels: &[[DVec3; 3]], weather: &W
 
 /// Lays single tiles over a roof's barrels, each a course long and one barrel wide, a hair
 /// proud of the model's: some sooty and some paler than the rest, all where the slope is
-/// worn; a few slipped down over the course below.
+/// wettest.
 /// None lies under a solar panel or stands above the roof's own top, so a roof keeps its
 /// box. `weather` is what the roof has been through.
 fn lay_tiles(mesh: &mut Mesh, tiles: &Tiles, panels: &[[DVec3; 3]], weather: &Weather) {
@@ -1311,7 +1328,7 @@ fn lay_tiles(mesh: &mut Mesh, tiles: &Tiles, panels: &[[DVec3; 3]], weather: &We
                 (seed.sin() * 43_758.545).fract().abs()
             };
             let middle = barrel.low + up * (foot + course / 2.0);
-            if chance(0.0) >= LAID_SHARE * weather.worn(slope, middle)
+            if chance(0.0) >= LAID_SHARE * weather.broken(slope, middle)
                 || panels
                     .iter()
                     .any(|panel| lies_under(middle, barrel.top, panel))
@@ -1327,24 +1344,8 @@ fn lay_tiles(mesh: &mut Mesh, tiles: &Tiles, panels: &[[DVec3; 3]], weather: &We
             // A tile starts at its lip's height and comes down to the barrel's crest under
             // the next, as the course's own wedge does.
             let head = foot + course;
-            if chance(4.0) * SLIPPED_ONE_IN < 1.0 && k > 0 {
-                let slip = SLIPPED.0 + (SLIPPED.1 - SLIPPED.0) * chance(5.0);
-                let turn = SLIPPED_TURN * (2.0 * chance(6.0) - 1.0);
-                let turn = glam::DQuat::from_axis_angle(barrel.top, turn);
-                let pivot = at(foot + course / 2.0, 0.0, 0.0);
-                let lay = |points: [DVec3; 2]| points.map(|p| pivot + turn * (p - pivot));
-                // Raised over the course it slid onto, the hole it left dark behind it.
-                let slid = [
-                    lay(row(foot - slip, lip + 0.018)),
-                    lay(row(head - slip, barrel.height + 0.006)),
-                ];
-                lay_tile(barrel.top, slid, [tint; 2]);
-                let hole = [head - slip * 1.2, head].map(|v| row(v, barrel.height));
-                lay_tile(barrel.top, hole, [tint.map(|c| c * SLIPPED_HOLE); 2]);
-            } else {
-                let rows = [row(foot, lip), row(head, barrel.height)];
-                lay_tile(barrel.top, rows, [tint; 2]);
-            }
+            let rows = [row(foot, lip), row(head, barrel.height)];
+            lay_tile(barrel.top, rows, [tint; 2]);
         }
     }
 }

@@ -250,11 +250,49 @@ fn palette(design: &HouseDesign, x: f64, z: f64) -> Palette {
         siding: style.siding,
         trim: style.trim,
         accent: style.accent,
-        roof: scale_hex_color(
-            style.roof,
-            0.92 + 0.12 * (0.5 + 0.5 * (x * 3.7 + z * 1.9).sin()),
-        ),
+        roof: if style.walls == WallFinish::Stucco {
+            tract_roof(style.roof, x, z)
+        } else {
+            scale_hex_color(
+                style.roof,
+                0.92 + 0.12 * (0.5 + 0.5 * (x * 3.7 + z * 1.9).sin()),
+            )
+        },
     }
+}
+
+/// How far a tract roof strays from its scheme's paint: its light, and its red and blue
+/// apart, from a warmer clay to a greyer concrete.
+const TRACT_ROOF_STRAY: (f64, f64) = (0.08, 0.045);
+/// How much warmer than its scheme a tract roof is on the whole: sun-baked clay, not slate.
+const TRACT_ROOF_WARM: f64 = 0.02;
+
+/// The `paint` of the tract roof at `x`, `z`, weathered lighter or darker, warmer or
+/// greyer than its scheme: neighbours in one paint are still two roofs. It ends in vertex
+/// colours ([`add_finished`]), so it makes no material.
+fn tract_roof(paint: u32, x: f64, z: f64) -> u32 {
+    let (light, hue) = TRACT_ROOF_STRAY;
+    let stray = |salt: f64| {
+        2.0 * ((x * 12.9898 + z * 78.233 + salt).sin() * 43_758.545)
+            .fract()
+            .abs()
+            - 1.0
+    };
+    let (light, hue) = (
+        0.98 + light * stray(0.0),
+        TRACT_ROOF_WARM + hue * stray(1.7),
+    );
+    [
+        (16, light * (1.0 + hue)),
+        (8, light),
+        (0, light * (1.0 - hue)),
+    ]
+    .into_iter()
+    .map(|(shift, scale)| {
+        let channel = f64::from((paint >> shift) & 0xff);
+        ((channel * scale).round().min(255.0) as u32) << shift
+    })
+    .sum()
 }
 
 /// The material a finish draws with on a cottage: walls in clapboard or brick,

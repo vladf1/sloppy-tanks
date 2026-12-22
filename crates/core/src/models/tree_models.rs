@@ -1322,6 +1322,9 @@ fn shrub_card(
     }
 }
 
+/// What a shrub's leaves keep of a tree's sunlight, a cooler share of it (linear).
+const SHRUB_COOLER: [f64; 3] = [0.78, 0.92, 1.12];
+
 /// A leafy shrub for scenery: clumps of small-leaved sprig cards over an ellipsoid of
 /// `radii` round `middle` (world space, under a node at the origin), shaded as one
 /// rounded mass like a crown, in `color` (the sRGB its leaves average) with each card a
@@ -1330,8 +1333,9 @@ fn shrub_card(
 pub fn leafy_shrub(middle: DVec3, radii: DVec3, color: u32, seed: u32) -> Node {
     let mut rng = Random::new(f64::from(seed) * 7.31 + 0.5);
     let (sprig, wanted) = (hex_to_linear(SPRIG_GREEN), hex_to_linear(color));
-    // The crown's skylight dims its leaves by about this much on average.
-    let tint = [0, 1, 2].map(|k| wanted[k] / sprig[k] / 0.82);
+    // The crown's skylight dims its leaves by about this much on average, and warms its sunny
+    // side: a small shrub is mostly that side, and went mustard in a tree's full warmth.
+    let tint = [0, 1, 2].map(|k| wanted[k] / sprig[k] / 0.82 * SHRUB_COOLER[k]);
     let clumps = if radii.x.max(radii.z) > 0.6 { 5 } else { 4 };
     let cards_per_clump = 8;
     let size = radii.x.max(radii.z);
