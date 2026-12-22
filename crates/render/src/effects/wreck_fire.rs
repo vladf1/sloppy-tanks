@@ -27,7 +27,7 @@ use super::sparks::{EMBERS, Sparks, glow, ground_glow};
 use crate::color::hex_to_linear;
 
 pub const MAX_BURNING_WRECKS: usize = 12;
-const SMOKE_PUFFS: usize = 12;
+const SMOKE_PUFFS: usize = 10;
 const TRAIL_PUFFS: usize = 6;
 /// The most openings a wreck burns out of (`wreck_vents`).
 const MAX_VENTS: usize = 5;
@@ -112,6 +112,8 @@ const DIED_DOWN_SMOKE: f64 = 0.45;
 /// Oily black smoke at the fire, paling to grey as it climbs and spreads.
 const SOOT: u32 = 0x1f1d1c;
 const SOOT_HIGH: u32 = 0x757371;
+/// How much brighter the column's sunlit side is than its middle, and its lee darker.
+const COLUMN_SHADE: f64 = 0.32;
 /// A burnout's fire against a cook-off's: the hull burns from the inside, out
 /// of every hatch, so it reads as dead from across the field.
 const BURNOUT_FIRE: f64 = 0.85;
@@ -505,9 +507,10 @@ fn draw(
         let cycle = age / SMOKE_CYCLE + j as f64 / SMOKE_PUFFS as f64 + seed;
         let a = cycle.fract();
         let lap = cycle.floor();
-        let swirl = per_lap(&mut burner.swirls[j], lap, || {
+        let side = per_lap(&mut burner.swirls[j], lap, || {
             (lap * 2.3 + j as f64 + seed * 7.0).sin()
-        }) * (0.25 + 0.4 * a);
+        });
+        let swirl = side * (0.25 + 0.4 * a);
         let rise = climb.at(a);
         // The wind shears the column more the higher it climbs.
         let lean = a * a * SMOKE_CYCLE * 0.9;
@@ -517,13 +520,17 @@ fn draw(
             top.z + (WIND[1] * lean - swirl * 0.6) as f32,
         );
         let pale = smoothstep(a, 0.05, 0.9) as f32;
-        let color = [0, 1, 2].map(|i| soot[i] + (soot_high[i] - soot[i]) * pale);
+        // The sun stands to the west on every map, so the billows on the column's west
+        // are its lit side and those on its east its shaded one.
+        let shade = (1.0 - COLUMN_SHADE * side) as f32;
+        let color = [0, 1, 2].map(|i| (soot[i] + (soot_high[i] - soot[i]) * pale) * shade);
         let size = (1.0 + 2.9 * widening.at(a)) * vigour;
-        // Born quickly at the fire, densest low, thinning out as it spreads; a
-        // puff shows only once the column has climbed to it.
+        // Thin over the hull, so the wreck shows through, densest just above it and
+        // thinning out as it spreads; a puff shows only once the column has climbed
+        // to it.
         let grown = smoothstep(burner.column - a * SMOKE_CYCLE, 0.0, 0.6);
         let opacity =
-            smoke * grown * smoothstep(a, 0.0, 0.08) * (1.0 - smoothstep(a, 0.35, 1.0)) * 0.85;
+            smoke * grown * smoothstep(a, 0.0, 0.2) * (1.0 - smoothstep(a, 0.3, 1.0)) * 0.85;
         smoke_puff(
             puffs,
             position,
@@ -532,9 +539,9 @@ fn draw(
             opacity as f32,
             (burner.seed * 3.1 + lap * 0.37 + j as f64 * 0.19) as f32,
             0.0,
-            (smoothstep(a, 0.35, 1.0) * 0.8) as f32,
+            (smoothstep(a, 0.2, 1.0) * 0.85) as f32,
             (0.08 + 0.3 * a) as f32,
-            (fire * (1.0 - a).powi(6) * 0.55) as f32,
+            (fire * (1.0 - a).powi(4) * 0.7) as f32,
         );
     }
     trail(burner, &burner.trail, burner.trail_count, puffs, soot);

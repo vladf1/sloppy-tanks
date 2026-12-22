@@ -169,9 +169,14 @@ const SHOCK_START: f64 = 0.6;
 const SHOCK_SPREAD: f64 = 5.4;
 /// The flash core: how long it burns (s), its diameter (m, times the scale) and
 /// the wider orange bloom around it.
-/// Kept small and below white so it never blows out a hull beside it.
-const FLASH_SECONDS: f64 = 0.06;
-const FLASH_SIZE: f64 = 2.2;
+/// One smooth fall over a few frames: enough to read as the blast's first instant,
+/// over before it can hide or bleach the hull beside it.
+const FLASH_SECONDS: f64 = 0.1;
+const FLASH_SIZE: f64 = 3.2;
+/// How high the flash stands (m, times the scale): on open ground, and on a vehicle's
+/// deck, which hid a flash in the middle of its hull.
+const FLASH_HEIGHT: f64 = 0.9;
+const HULL_FLASH_HEIGHT: f64 = 1.8;
 const FLASH_COLOR: [f32; 3] = [3.4, 2.9, 2.2];
 /// Heat every fireball lobe adds over its first frames, falling away with this
 /// time constant (s): the blast is white-hot before it is orange.
@@ -189,6 +194,15 @@ const SEAM_FLASH_COLOR: [f32; 3] = [3.2, 2.6, 1.7];
 const BLOOM_SECONDS: f64 = 0.15;
 const BLOOM_SIZE: f64 = 3.4;
 const BLOOM_COLOR: [f32; 3] = [1.8, 0.62, 0.12];
+/// The share of its density a blast's column has at its foot, over what blew up.
+const COLUMN_FOOT: f64 = 0.4;
+/// How brightly a burning vehicle lights that foot from below (0..1).
+const COLUMN_EMBERS: f64 = 0.3;
+/// The way to the sun over the ground (x, z), the same on every map, and how much
+/// brighter a column's billows stand on that side than in its middle, and its lee
+/// darker, so the column has a lit flank and a shaded one.
+const SUNWARD: [f64; 2] = [-0.87, 0.49];
+const SUNWARD_SHADE: f64 = 0.35;
 /// Puffs are slightly flattened.
 const PUFF_HEIGHT: f64 = 0.9;
 /// The hottest a fireball puff starts (the puff shader's heat).
@@ -199,11 +213,15 @@ const COOLING: f64 = 2.8;
 const SOOT_BUOYANCY: f64 = 5.0;
 /// A blast's soot thins away over this many seconds once its fire is out.
 const SOOT_SECONDS: f64 = 1.7;
+/// How dense a lobe's soot is once its fire is out and the least time (s) it takes to
+/// thin away: over a vehicle, whose wreck must stay in sight, and over open ground.
+const HULL_SOOT: (f64, f64) = (0.36, 0.95);
+const GROUND_SOOT: (f64, f64) = (0.5, 1.3);
 /// A fire puff burns out (thins to nothing from its rim) as its heat falls
 /// through this range.
 const BURN_OUT: [f64; 2] = [0.1, 0.42];
-const FIRE_PUFFS: usize = 12;
-const SMOKE_PUFFS: usize = 6;
+const FIRE_PUFFS: usize = 10;
+const SMOKE_PUFFS: usize = 5;
 /// A vehicle's fireball bursts out of its hull's seams and hatches, round its
 /// middle rather than over it, so the hull stays in sight inside the blast:
 /// the ring its seam lobes start on (m, times the scale) and how high on the
@@ -432,7 +450,7 @@ struct Shape {
 /// geyser up the middle, and a small burst swallowed by a bigger second one.
 const SHAPES: [Shape; 4] = [
     Shape {
-        seams: 8,
+        seams: 7,
         arc: TAU,
         reach: 1.0,
         rise: 0.8,
@@ -442,17 +460,17 @@ const SHAPES: [Shape; 4] = [
         size: 1.0,
     },
     Shape {
-        seams: 8,
+        seams: 6,
         arc: 2.5,
         reach: 1.4,
         rise: 0.7,
         column: 0.8,
-        late_from: 10,
+        late_from: 8,
         late: 0.13,
         size: 1.08,
     },
     Shape {
-        seams: 5,
+        seams: 4,
         arc: TAU,
         reach: 0.75,
         rise: 0.6,
@@ -462,12 +480,12 @@ const SHAPES: [Shape; 4] = [
         size: 0.92,
     },
     Shape {
-        seams: 7,
+        seams: 6,
         arc: TAU,
         reach: 0.85,
         rise: 0.9,
         column: 1.25,
-        late_from: 6,
+        late_from: 5,
         late: 0.11,
         size: 1.0,
     },
@@ -1671,10 +1689,16 @@ impl ExplosionEffects {
                 }
                 self.fireball(b, t, &look, smoke, streaks);
                 let s = b.scale;
-                // Low in the hull's middle: the seams' glows carry the flash round
-                // it, and the hull stands dark against them.
-                let center =
-                    Vec3::new(b.x as f32, (0.9 * s + b.enclosed_lift()) as f32, b.z as f32);
+                let flash_height = if b.kind == Kind::Tank {
+                    HULL_FLASH_HEIGHT
+                } else {
+                    FLASH_HEIGHT
+                };
+                let center = Vec3::new(
+                    b.x as f32,
+                    (flash_height * s + b.enclosed_lift()) as f32,
+                    b.z as f32,
+                );
                 // A burst in a room draws no flash sprite: a camera-facing glow wider
                 // than the room's depth showed past the cottage's corner, outside.
                 if t < BLOOM_SECONDS && !b.enclosed {
@@ -1694,7 +1718,7 @@ impl ExplosionEffects {
                         streaks,
                         center,
                         (FLASH_SIZE * s * (0.7 + 0.5 * k)) as f32,
-                        [r, g, bl, ((1.0 - k) * (1.0 - k) * 0.7) as f32],
+                        [r, g, bl, ((1.0 - k) * (1.0 - k).sqrt() * 0.9) as f32],
                     );
                 }
                 // The room's floor and walls hold the shock and the ring on the ground.
@@ -1824,6 +1848,12 @@ impl ExplosionEffects {
         } else {
             0.0
         };
+        // The burning hull goes on lighting the column's foot after the fireball.
+        let embers = if glows {
+            COLUMN_EMBERS * (1.0 - smoothstep(t, 0.8, 2.6))
+        } else {
+            0.0
+        };
         let (phase_cos, phase_sin) = (b.draws.phase_cos, b.draws.phase_sin);
         for (j, draw) in b.draws.column.iter().enumerate() {
             let jf = j as f64;
@@ -1841,7 +1871,7 @@ impl ExplosionEffects {
                 + rise * settle(age, 0.8) / 0.8
                 + 0.5 * SOOT_BUOYANCY * 0.5 * age * age;
             let carry = age * (0.6 + 0.3 * y);
-            let size = (0.55 + 1.4 * age.sqrt()) * s * look.smoke_size * (0.8 + 0.4 * r2);
+            let size = (0.55 + 1.25 * age.sqrt()) * s * look.smoke_size * (0.8 + 0.4 * r2);
             // The same smoke spread over a bigger billow is thinner.
             let thin = (1.15 * s * look.smoke_size / size)
                 .clamp(0.3, 1.0)
@@ -1853,19 +1883,24 @@ impl ExplosionEffects {
                     b.z + draw.sin * spread + WIND[1] * carry + phase_sin * age * look.drift * 0.4,
                 ],
                 size,
-                color: scaled(smoke, 0.85 + 0.3 * r3),
+                color: scaled(
+                    smoke,
+                    (0.85 + 0.2 * r3)
+                        * (1.0 + SUNWARD_SHADE * (SUNWARD[0] * draw.cos + SUNWARD[1] * draw.sin)),
+                ),
                 // Thinning as it climbs, so the column frays out overhead rather
                 // than standing as one dark mass.
                 opacity: (age / 0.2).min(1.0)
-                    * 0.55
+                    * 0.48
                     * thin
+                    * (COLUMN_FOOT + (1.0 - COLUMN_FOOT) * smoothstep(y, 1.6 * s, 3.4 * s))
                     * (1.0 - 0.55 * smoothstep(y, 2.5 * s, 7.5 * s))
                     * (1.0 - smoothstep(age, life * 0.3, life * 0.85)),
                 seed: b.phase * 0.71 + jf * 0.173,
                 heat: 0.0,
                 erosion: smoothstep(age, life * 0.25, life) * 0.85,
                 softness: 0.32 + 0.22 * r1,
-                underglow: fire * (1.0 - smoothstep(age, 0.2, 1.4)),
+                underglow: fire.max(embers) * (1.0 - smoothstep(age, 0.3, 1.5)),
             });
         }
     }
@@ -1907,6 +1942,8 @@ impl ExplosionEffects {
                 shape.column * GROUND_COLUMN,
             )
         };
+        // A vehicle's soot thins sooner: it hung over the wreck as one grey mass.
+        let (soot_veil, soot_seconds) = if vehicle { HULL_SOOT } else { GROUND_SOOT };
         // Every blast its own build: some squat and wide, some tall and narrow.
         let build = b.draws.build;
         let spread = spread * (0.78 + 0.44 * build);
@@ -1918,7 +1955,8 @@ impl ExplosionEffects {
             let late = j >= shape.late_from;
             let age = t - r1 * 0.035 - if late { shape.late } else { 0.0 };
             // Once its soot has thinned to nothing (`gone` below) the lobe is spent.
-            if age <= 0.0 || (age - look.fire_life * 0.5).max(0.0) >= 1.3 + 0.7 * r3 {
+            let soot_end = soot_seconds + 0.7 * r3;
+            if age <= 0.0 || (age - look.fire_life * 0.5).max(0.0) >= soot_end {
                 continue;
             }
             let seam = j < shape.seams;
@@ -1928,15 +1966,16 @@ impl ExplosionEffects {
             // golden angle (`BlastDraws`).
             let (reach, height, size) = if seam {
                 let reach =
-                    source + (0.3 + 0.5 * r3) * shape.reach * look.fire_spread * spread * out;
+                    source + (0.25 + 0.38 * r3) * shape.reach * look.fire_spread * spread * out;
                 let height = seam_height + 0.3 * r2 + 1.0 * shape.rise * out;
-                // A few big lobes among small ones.
-                let size = 0.25 + (0.55 + 0.85 * r1 * r1) * out;
+                // A few big lobes among smaller ones, all wide enough to meet their
+                // neighbours: one rolling fireball, not a ring of pops.
+                let size = 0.25 + (0.72 + 0.68 * r1 * r1) * out;
                 (reach, height, size)
             } else {
                 let reach = 0.1 + 0.5 * r3 * out;
                 let height = hatch_height + column * (1.0 + 1.3 * r3) * settle(age, 6.0 + 3.0 * r2);
-                let size = 0.22 + (0.5 + 0.6 * r1 * r1) * out;
+                let size = 0.22 + (0.66 + 0.5 * r1 * r1) * out;
                 (reach, height, size)
             };
             // White-hot for the flash's first frames, then the lobe's own cooling.
@@ -1990,8 +2029,8 @@ impl ExplosionEffects {
             }
             // Fire is dense; its soot is a veil that thins as it climbs and
             // spreads, never a sitting balloon.
-            let veil = 0.5 + 0.48 * fire;
-            let gone = 1.0 - smoothstep(soot_age, 0.25, 1.3 + 0.7 * r3);
+            let veil = soot_veil + (0.98 - soot_veil) * fire;
+            let gone = 1.0 - smoothstep(soot_age, 0.2, soot_end);
             // Jets up the middle burst tall, lobes out of the seams wide; both
             // round out as they turn to soot.
             let burst = match (seam, vehicle) {

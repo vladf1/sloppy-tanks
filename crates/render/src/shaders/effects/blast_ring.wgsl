@@ -146,9 +146,12 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             let flicker = 0.6 + 0.4 * sin(frame.camera_position.w * 6.0 + ember_phase);
             let cool = exp(-age / 1.8);
             let smoulder = 0.14 * (1.0 - smoothstep(4.0, 14.0, age)) * smoothstep(0.7, 0.95, speck);
-            embers = ((ring * smoothstep(0.58, 0.85, n) * 0.8 + smoothstep(0.6, 0.9, speck) * burn * 0.7) * cool
+            // Broken into coals by the finer noise: the broad patches alone read as
+            // flat orange cut-outs.
+            let coals = smoothstep(0.34, 0.72, speck);
+            embers = ((ring * smoothstep(0.55, 0.85, n) * coals * 0.9 + smoothstep(0.6, 0.9, speck) * burn * 0.7) * cool
                 + smoulder * burn) * flicker;
-            color += mix(vec3f(1.1, 0.1, 0.02), vec3f(3.2, 0.95, 0.15), cool) * embers;
+            color += mix(vec3f(1.1, 0.1, 0.02), vec3f(3.2, 0.95, 0.15), cool * smoothstep(0.1, 0.7, embers)) * embers;
         }
         (*s).color = color;
         (*s).opacity = clamp(max(alpha, embers), 0.0, 1.0) * strength * inside;
