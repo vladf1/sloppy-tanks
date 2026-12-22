@@ -9,8 +9,8 @@ const textures = [
   ["tanks/armor-wear.webp", "tanks/armor-wear.webp", 85],
   ["tanks/armor-camo.webp", "tanks/armor-camo.webp", 85, 384],
   ["tanks/armor-scorch.webp", "tanks/armor-scorch.webp", 82],
-  ["trees/conifer-spray.webp", "trees/conifer-spray.webp", 90],
   // Leaf colour bled under the cut-out is kept (`-exact`) so mipmaps stay green.
+  ["trees/conifer-spray.webp", "trees/conifer-spray.webp", 90, 512, ["-exact"]],
   ["trees/leaf-sprigs.webp", "trees/leaf-sprigs.webp", 90, 512, ["-exact"]],
   ["houses/clapboard.webp", "houses/clapboard.webp", 82, 512],
   ["houses/brick.webp", "houses/brick.webp", 80, 512],

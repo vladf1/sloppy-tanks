@@ -118,7 +118,10 @@ function stroke(from: number[], to: number[], width: number) {
   ctx.stroke();
 }
 
-/** A sprig in the cell at `(left, top)`: forking twigs carrying leaves. */
+/** A sprig in the cell at `(left, top)`: twigs forking from the bottom centre into a few
+ * tufts of leaves that close into one rounded cluster. Each tuft is a small dome of its
+ * own, its crown bright and the leaves under it dark, so a card reads as a mass of leaves
+ * with depth even where a leaf covers a pixel or two. */
 function sprig(left: number, top: number, oak: boolean) {
   ctx.save();
   ctx.beginPath();
@@ -126,53 +129,43 @@ function sprig(left: number, top: number, oak: boolean) {
   ctx.clip();
   ctx.lineCap = "round";
   const base = [left + cell / 2, top + cell * 0.99];
-  const fork = [left + cell / 2 + rng.range(-12, 12), top + cell * 0.74];
-  type Leaf = { x: number; y: number; angle: number; length: number; depth: number };
-  const leaves: Leaf[] = [];
-  const twigs: number[][][] = [[base, fork]];
-  const branches = oak ? 5 : 6;
-  for (let i = 0; i < branches; i++) {
-    const spread = (i / (branches - 1) - 0.5) * 2.3 + rng.range(-0.15, 0.15);
-    const angle = -Math.PI / 2 + spread;
-    const reach = cell * rng.range(0.38, 0.5) * (1 - Math.abs(spread) * 0.12);
-    const start = [
-      fork[0] + rng.range(-10, 10),
-      fork[1] + rng.range(-6, 30) + Math.abs(spread) * 30,
-    ];
-    const end = [start[0] + Math.cos(angle) * reach, start[1] + Math.sin(angle) * reach];
-    twigs.push([start, end]);
-    const count = oak ? 10 : 17;
-    for (let j = 0; j < count; j++) {
-      const u = 0.2 + (j / count) * 0.85;
-      const px = start[0] + (end[0] - start[0]) * u;
-      const py = start[1] + (end[1] - start[1]) * u;
-      const side = j % 2 ? 1 : -1;
-      const tip = j === count - 1;
-      leaves.push({
-        x: px,
-        y: py,
-        angle: angle + (tip ? rng.range(-0.2, 0.2) : side * rng.range(0.55, 1.1)),
-        length: (oak ? rng.range(62, 92) : rng.range(40, 58)) * (1 - u * 0.15),
-        depth: rng.next(),
-      });
-    }
-  }
-  // Leaves near the fork fill the lower middle of the mass.
-  for (let j = 0; j < (oak ? 6 : 12); j++) {
-    leaves.push({
-      x: fork[0] + rng.range(-30, 30),
-      y: fork[1] + rng.range(-20, 40),
-      angle: -Math.PI / 2 + rng.range(-1.6, 1.6),
-      length: oak ? rng.range(60, 80) : rng.range(38, 52),
-      depth: rng.next() * 0.5,
-    });
-  }
+  const fork = [left + cell / 2 + rng.range(-12, 12), top + cell * 0.76];
+  type Tuft = { x: number; y: number; r: number; light: number };
+  // The low tufts at the sides and the middle one lie behind the upper ones.
+  const spots: [number, number, number, number][] = [
+    [0, -0.62, 0.15, 0.86],
+    [-0.27, -0.36, 0.15, 0.76],
+    [0.27, -0.36, 0.15, 0.76],
+    [-0.16, -0.52, 0.15, 0.96],
+    [0.17, -0.5, 0.15, 0.98],
+    [0, -0.38, 0.16, 1.06],
+  ];
+  const tufts: Tuft[] = spots.map(([x, y, r, light]) => ({
+    x: base[0] + (x + rng.range(-0.03, 0.03)) * cell,
+    y: base[1] + (y + rng.range(-0.03, 0.03)) * cell,
+    r: r * cell * rng.range(0.92, 1.08),
+    light,
+  }));
   ctx.strokeStyle = "#5d4c38";
-  for (const [from, to] of twigs) stroke(from, to, from === base ? 7 : 3.5);
-  // Paint back to front: leaves behind the sprig are darker.
-  leaves.sort((a, b) => a.depth - b.depth);
-  for (const l of leaves) {
-    leaf(l.x, l.y, l.angle, l.length, oak, 0.68 + l.depth * 0.42);
+  stroke(base, fork, 7);
+  for (const tuft of tufts) stroke(fork, [tuft.x, tuft.y], 3.5);
+  const count = oak ? 19 : 32;
+  for (const tuft of tufts) {
+    const leaves = Array.from({ length: count }, (_, j) => {
+      // Stalks spread over the tuft's disc, the outer leaves first and the crown's last.
+      const out = Math.sqrt(1 - (j + 0.5) / count);
+      const turn = j * 2.39996 + rng.range(-0.3, 0.3);
+      const x = Math.cos(turn) * out;
+      const y = Math.sin(turn) * out;
+      return { x, y, height: -y * 0.55 + (1 - out) * 0.45 };
+    });
+    for (const { x, y, height } of leaves) {
+      const length = oak ? rng.range(46, 64) : rng.range(34, 46);
+      // Leaves point out of the tuft and hang a little.
+      const angle = Math.atan2(y + 0.25, x) + rng.range(-0.45, 0.45);
+      const light = tuft.light * (0.86 + height * 0.42 + rng.range(-0.07, 0.07));
+      leaf(tuft.x + x * tuft.r * 0.62, tuft.y + y * tuft.r * 0.62, angle, length, oak, light);
+    }
   }
   ctx.restore();
 }

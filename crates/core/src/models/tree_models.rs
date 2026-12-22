@@ -430,6 +430,26 @@ fn stump_geometry(variant: u32) -> (Mesh, Mesh) {
     (bark, cut)
 }
 
+/// The light the foot of a trunk keeps at the ground, and how high (m) its shade reaches.
+const FOOT_LIGHT: f32 = 0.5;
+const FOOT_SHADE: f32 = 0.55;
+
+/// Darken a batched stump toward the ground its roots dive into, so it stands in the
+/// soil rather than on it.
+fn shade_foot(stump: &mut Node) {
+    for drawable in stump
+        .children
+        .iter_mut()
+        .filter_map(|n| n.drawable.as_mut())
+    {
+        let mesh = Arc::make_mut(&mut drawable.mesh);
+        for (color, position) in mesh.colors.iter_mut().zip(&mesh.positions) {
+            let up = (position[1] / FOOT_SHADE).clamp(0.0, 1.0);
+            *color = color.map(|c| c * (FOOT_LIGHT + (1.0 - FOOT_LIGHT) * up));
+        }
+    }
+}
+
 /// `mesh(parent, geo, mat, x, y, z, sx, sy, sz)`: a shadowed part, appended.
 fn add_mesh(
     parent: &mut Node,
@@ -469,15 +489,15 @@ fn limb(
 }
 
 /// Leaf tint per family; it multiplies the foliage texture.
-const LEAF_COLORS: [u32; 6] = [0xa9c68a, 0x8bb0a0, 0xafcb94, 0xb3c08c, 0xc6d08e, 0xd2d08a];
+const LEAF_COLORS: [u32; 6] = [0xb0bd86, 0x98ac90, 0xb0be8c, 0xb3c08c, 0xc6d08e, 0xd2d08a];
 /// Bark tint per family: warm pine, grey-brown spruce, fir and oak; the pale
 /// families use their own birch bark colors.
 const BARK_COLORS: [u32; 4] = [0xb89c86, 0x9e9286, 0xa6998c, 0x9e9488];
 const BIRCH_COLORS: [u32; 2] = [0xe5ddc5, 0xc4c6a0];
 const RINGS_COLOR: u32 = 0xd9b77f;
 /// The average color of each foliage texture's leaves, for colors derived from it.
-const SPRIG_GREEN: u32 = 0x7d964b;
-const SPRAY_GREEN: u32 = 0x8b9d6f;
+const SPRIG_GREEN: u32 = 0x738a45;
+const SPRAY_GREEN: u32 = 0x7a915b;
 /// Golden-angle step between successive whorls, lobes and cards.
 /// The cells of `leaf-sprigs.webp` as (u0, v0, u1, v1) with V up the image: two
 /// lobed oak sprigs across its top half, two small ovate sprigs below. Each sprig's
@@ -523,6 +543,22 @@ const SYCAMORE_STILL_GREEN: f64 = 0.12;
 const SYCAMORE_VALUE: f64 = 0.1;
 const SYCAMORE_BARK: u32 = 0xcdc3ad;
 
+/// Leaves are lighter than their texture's and families' colours multiply to: this much,
+/// so a crown stands a little above the lawn's green in the sun rather than under it.
+const LEAF_LIFT: f64 = 1.45;
+/// How far one tree's leaves stray from its family's colour either way: its lightness,
+/// and its warmth from olive to blue-green.
+const OWN_VALUE: f64 = 0.13;
+const OWN_WARMTH: f64 = 0.13;
+
+/// A cover tree's own linear leaf tint over its family's colour, so neighbours of one
+/// species differ.
+fn own_tint(seed: u32) -> [f64; 3] {
+    let value = LEAF_LIFT * (1.0 + (seed_unit(seed, 14) - 0.5) * 2.0 * OWN_VALUE);
+    let warm = (seed_unit(seed, 15) - 0.45) * 2.0 * OWN_WARMTH;
+    [value * (1.0 + warm), value, value * (1.0 - warm)]
+}
+
 /// A tree's bark surface, its bark's sRGB colour, its foliage material's colour and its
 /// leaves' linear tint, for its `look`, `family` and `seed`.
 fn look_colors(look: TreeLook, family: u32, seed: u32) -> (TreeSurface, u32, u32, [f64; 3]) {
@@ -531,13 +567,13 @@ fn look_colors(look: TreeLook, family: u32, seed: u32) -> (TreeSurface, u32, u32
             TreeSurface::Birch,
             BIRCH_COLORS[family as usize - 4],
             LEAF_COLORS[family as usize],
-            [1.0; 3],
+            own_tint(seed),
         ),
         TreeLook::Family => (
             TreeSurface::Bark,
             BARK_COLORS[family as usize],
             LEAF_COLORS[family as usize],
-            [1.0; 3],
+            own_tint(seed),
         ),
         TreeLook::StreetSycamore => {
             let mut leaf = lerp_color(SYCAMORE_OLIVE, SYCAMORE_GOLD, seed_unit(seed, 11));
@@ -560,7 +596,7 @@ fn look_colors(look: TreeLook, family: u32, seed: u32) -> (TreeSurface, u32, u32
 /// bluer, and a few broadleaves already turning, so a wood reads as many trees.
 fn background_tints(seed: u32, family: u32) -> ([f64; 3], [f64; 3]) {
     let leaf = hex_to_linear(LEAF_COLORS[family as usize]);
-    let value = 0.8 + seed_unit(seed, 1) * 0.32;
+    let value = LEAF_LIFT * (0.8 + seed_unit(seed, 1) * 0.32);
     let warm = (seed_unit(seed, 2) - 0.45) * 0.16 + if family == 1 { -0.05 } else { 0.0 };
     let mut leaf = [
         leaf[0] * value * (1.0 + warm),
@@ -589,8 +625,17 @@ fn foliage_color(family: u32) -> u32 {
 }
 
 /// The light on a crown's underside and on its top (linear, per channel).
-const UNDERSIDE_LIGHT: [f64; 3] = [0.58, 0.68, 0.8];
-const CROWN_LIGHT: [f64; 3] = [1.5, 1.4, 1.05];
+const UNDERSIDE_LIGHT: [f64; 3] = [0.64, 0.82, 0.98];
+const CROWN_LIGHT: [f64; 3] = [1.5, 1.38, 1.03];
+/// What a card keeps of its light where its twig leaves the clump and at its leaves'
+/// tips, so each clump of leaves reads as a rounded cluster with a dark heart; and how
+/// much lighter or darker whole clumps are than their crown.
+const CARD_HEART: f64 = 0.7;
+const CARD_TIPS: f64 = 1.14;
+const CLUMP_VALUE: f64 = 0.16;
+/// How much a leaf's shading normal follows the crown's volume, its own clump's and its
+/// card's.
+const NORMAL_SHARES: [f64; 3] = [0.46, 0.44, 0.1];
 
 /// The rounded volume a crown's foliage shades as.
 #[derive(Clone, Copy, Debug)]
@@ -641,8 +686,8 @@ impl CrownShape {
     /// Light reaching a point of foliage, per channel: dim deep inside, warm and bright
     /// on the crown's sunlit top, cool and dark underneath.
     fn light(depth: f64, height: f64) -> [f64; 3] {
-        let inside = 0.64 + 0.36 * smoothstep(depth, 0.15, 1.0);
-        let top = smoothstep(height, -0.7, 0.85);
+        let inside = 0.55 + 0.45 * smoothstep(depth, 0.2, 1.0);
+        let top = smoothstep(height, -0.75, 0.8);
         [0, 1, 2]
             .map(|k| inside * (UNDERSIDE_LIGHT[k] + (CROWN_LIGHT[k] - UNDERSIDE_LIGHT[k]) * top))
     }
@@ -663,9 +708,18 @@ fn card_tint_of(light: f64, warm: f64) -> [f64; 3] {
     [light * (1.0 + warm), light, light * (1.0 - warm * 1.6)]
 }
 
+/// A clump's own lightness, from where it grows: every card of it shares it.
+fn clump_value(clump: DVec3) -> f64 {
+    let key = |v: f64| (v * 64.0).round() as i64 as u32;
+    let seed = key(clump.x) ^ key(clump.y).rotate_left(11) ^ key(clump.z).rotate_left(22);
+    1.0 + (seed_unit(seed, 21) - 0.5) * 2.0 * CLUMP_VALUE
+}
+
 /// The foliage mesh of `cards`, shaded as part of `shape`: normals lean out of the
 /// crown and out of each card's clump, vertex colors carry the card's tint dimmed
-/// by the skylight its position receives.
+/// by the skylight its position receives and toward its clump's heart. Each card is
+/// wound to face out of the crown, so the side seen from outside keeps its normals in
+/// the still trees too, whose material flips them on a card's back.
 fn foliage_mesh(cards: &[&Card], shape: &CrownShape, tint: [f64; 3]) -> Mesh {
     let mut positions = Vec::with_capacity(cards.len() * 6);
     let mut normals = Vec::with_capacity(cards.len() * 6);
@@ -674,21 +728,32 @@ fn foliage_mesh(cards: &[&Card], shape: &CrownShape, tint: [f64; 3]) -> Mesh {
     for card in cards {
         let [u0, v0, u1, v1] = card.cell;
         let corner_uvs = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
-        let [a, b, _, d] = card.corners;
+        let [a, b, c, d] = card.corners;
         let face = (b - a).cross(d - a).normalize_or(DVec3::Y);
+        let (out, _, _) = shape.locate((a + c) / 2.0);
+        let outward_first = face.dot(out + DVec3::Y * 0.4) >= 0.0;
+        let order = if outward_first {
+            [0, 1, 2, 0, 2, 3]
+        } else {
+            [0, 2, 1, 0, 3, 2]
+        };
+        let value = clump_value(card.clump);
+        let mut along = [CARD_HEART, CARD_HEART, CARD_TIPS, CARD_TIPS].into_iter();
         // Each corner shaded once: the card's two triangles share two of them.
         let shaded = card.corners.map(|p| {
             let (outward, depth, height) = shape.locate(p);
             let face = if face.dot(outward) < 0.0 { -face } else { face };
             let bulge = (p - card.clump).normalize_or(outward);
-            let normal = (outward * 0.62 + bulge * 0.26 + face * 0.12).normalize();
-            let light = CrownShape::light(depth, height);
+            let [crown, own, flat] = NORMAL_SHARES;
+            let normal = (outward * crown + bulge * own + face * flat).normalize_or(outward);
+            let clump = value * along.next().unwrap_or(1.0);
+            let light = CrownShape::light(depth, height).map(|k| k * clump);
             (
                 narrow(normal),
                 [0, 1, 2].map(|k| (card.tint[k] * tint[k] * light[k]) as f32),
             )
         });
-        for index in [0, 1, 2, 0, 2, 3] {
+        for index in order {
             let (normal, color) = shaded[index];
             positions.push(narrow(card.corners[index]));
             normals.push(normal);
@@ -912,6 +977,7 @@ pub fn standing_tree_model(
             );
         }
         batch(&mut stump);
+        shade_foot(&mut stump);
         let cut = add_mesh(
             &mut stump,
             geometry(TreeGeometry::StumpCut(variant)),

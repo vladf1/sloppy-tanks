@@ -20,6 +20,8 @@ of lobed oak sprigs (top row) and small ovate birch/aspen sprigs (bottom row), d
 `bun scripts/generate-leaf-texture.ts`. Its transparent texels keep a
 leaf green so mipmaps do not darken the cut-out edges; `bun run optimize:textures`
 writes the 512 px runtime copy with `-exact` to preserve them.
+`conifer-spray.webp`, the needle spray of the conifers' cards, is made the same way by
+`bun scripts/generate-conifer-texture.ts`.
 
 Living trees draw from `public/textures/trees/atlas.webp`, every runtime tree surface
 side by side, so a tree or a cell of background trees is one material
