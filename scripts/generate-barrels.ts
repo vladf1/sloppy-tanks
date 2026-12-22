@@ -13,7 +13,7 @@ import { fbm, lattice, mix, smooth } from "./texture-noise";
 const width = 512;
 const height = 256;
 const wall = 384;
-const DRUM_QUALITY = 92;
+const DRUM_QUALITY = 86;
 const canvas = createCanvas(width, height);
 const c = canvas.getContext("2d");
 let seed = 47;

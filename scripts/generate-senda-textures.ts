@@ -153,5 +153,5 @@ function paving(): Field {
   return field;
 }
 
-await save("turf", turf(), TURF_MEAN, 72);
-await save("paving", paving(), [PAVING_MEAN, PAVING_MEAN, PAVING_MEAN], 80);
+await save("turf", turf(), TURF_MEAN, 60);
+await save("paving", paving(), [PAVING_MEAN, PAVING_MEAN, PAVING_MEAN], 72);

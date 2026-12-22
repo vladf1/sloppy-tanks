@@ -15,8 +15,11 @@ const kinds = ["scout", "balanced", "heavy"];
 const output = process.env.SLOPPY_PREVIEWS_OUT ?? "public/previews/tanks.webp";
 const TILE = { width: 640, height: 400 };
 /** WebP quality of the packed sheet. The menu shows a tile at most about 0.8 of its
- * size on a 2x screen, where quality 80 looks the same as 88. */
-const QUALITY = 80;
+ * size on a 2x screen, where quality 76 looks the same as 88. */
+const QUALITY = 76;
+/** Steps the alpha is rounded to, of 255: it packs losslessly, and every level of the soft
+ * contact shadows was a third of the sheet. A step this small does not show. */
+const ALPHA_STEP = 8;
 
 async function packTankPreviews(assets) {
   const canvas = createCanvas(TILE.width * kinds.length, TILE.height * 2);
@@ -31,6 +34,12 @@ async function packTankPreviews(assets) {
       context.drawImage(image, column * TILE.width, team * TILE.height);
     }
   }
+  const sheet = context.getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 3; i < sheet.data.length; i += 4) {
+    // Opaque stays opaque: 255 rounds to 256, which the array clamps.
+    sheet.data[i] = Math.round(sheet.data[i] / ALPHA_STEP) * ALPHA_STEP;
+  }
+  context.putImageData(sheet, 0, 0);
   // cwebp rather than the canvas's own encoder: at the same quality it packs the
   // alpha (the soft contact shadows) a quarter smaller and writes no ICC profile.
   const args = ["-quiet", "-q", String(QUALITY), "-m", "6", "-alpha_filter", "best"];

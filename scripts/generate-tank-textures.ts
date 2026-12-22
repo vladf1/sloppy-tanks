@@ -129,7 +129,10 @@ console.log(fileURLToPath(target));
 // soot out along them from the openings and leaves the paint between them. It never
 // reaches 1, which tells this tile apart from the materials without one, and stays high
 // enough that a premultiplying encoder keeps the dark steel.
-const SCORCH_SIZE = 512;
+// It is small because the alpha packs losslessly and is most of the download; each pixel
+// averages samples of the noise so the seams and bolts, a pixel wide, stay smooth.
+const SCORCH_SIZE = 256;
+const SCORCH_SAMPLES = 2;
 /** Metres one tile covers (`PAINT_UV_PER_METRE` in Rust), and panels across it. */
 const SCORCH_METRES = 4;
 const PANEL_ROWS = 6;
@@ -140,7 +143,7 @@ const BOLT_INSET = 0.05;
 const STREAK_LOW = 0.7;
 const STREAK_HIGH = 0.94;
 /** Coarse steps keep the lossless alpha small; filtering smooths them again. */
-const STREAK_STEPS = 12;
+const STREAK_STEPS = 8;
 /** Linear albedo of the burnt surfaces. */
 const STEEL = [0.12, 0.121, 0.122];
 const STEEL_WARM = [0.108, 0.099, 0.09];
@@ -171,37 +174,47 @@ function streaks(u: number, v: number, across: number, along: number) {
   const wrapped = streakNoise(u * across, (v - 1) * along, across);
   return here + (wrapped - here) * smooth(0.7, 1, v);
 }
+/** The steel's linear color at a point of the tile (UVs), and its streak field. */
+function scorchAt(u: number, v: number) {
+  const broad = broadNoise(u * 3, v * 3, 3);
+  const warm = warmNoise(u * 3 + 0.5, v * 3 + 0.5, 3);
+  const grain = fbm(grainNoise, u * 64, v * 64, 64, 2) / 0.75;
+  const { seam, bolt } = seamDistances(u, v);
+  // Rust creeps out of the seams and bolts, further in some stretches than in others.
+  const damp = 0.1 + 0.9 * smooth(0.45, 0.8, rustNoise(u * 5, v * 5, 5));
+  const bloom = Math.max(
+    Math.exp(-seam / (0.018 + 0.05 * damp)) * damp,
+    0.7 * Math.exp(-((bolt / 0.03) ** 2)),
+  );
+  const rust = Math.min(1, bloom * (0.6 + 0.8 * grain));
+  // The seam itself: a groove of shadow about a pixel wide.
+  const groove = smooth(0.016, 0.006, seam);
+  const head = smooth(0.016, 0.01, bolt);
+  const shade = (0.8 + 0.4 * broad) * (0.78 + 0.44 * grain) * (1 - 0.65 * groove);
+  const color = STEEL.map((steel, c) => {
+    const tone = steel + (STEEL_WARM[c] - steel) * warm;
+    return (tone + (RUST[c] - tone) * rust * 0.85) * shade * (1 - 0.3 * head);
+  });
+  const streak =
+    0.4 * streaks(u, v, 48, 12) +
+    0.3 * streaks(u, v, 96, 32) +
+    0.35 * broad +
+    0.3 * grain +
+    0.1 * smooth(0.05, 0.0, seam);
+  return { color, streak };
+}
 for (let y = 0; y < SCORCH_SIZE; y++)
   for (let x = 0; x < SCORCH_SIZE; x++) {
-    const u = x / SCORCH_SIZE,
-      v = y / SCORCH_SIZE;
     const i = y * SCORCH_SIZE + x;
-    const broad = broadNoise(u * 3, v * 3, 3);
-    const warm = warmNoise(u * 3 + 0.5, v * 3 + 0.5, 3);
-    const grain = fbm(grainNoise, u * 64, v * 64, 64, 2) / 0.75;
-    const { seam, bolt } = seamDistances(u, v);
-    // Rust creeps out of the seams and bolts, further in some stretches than in others.
-    const damp = 0.1 + 0.9 * smooth(0.45, 0.8, rustNoise(u * 5, v * 5, 5));
-    const bloom = Math.max(
-      Math.exp(-seam / (0.018 + 0.05 * damp)) * damp,
-      0.7 * Math.exp(-((bolt / 0.03) ** 2)),
-    );
-    const rust = Math.min(1, bloom * (0.6 + 0.8 * grain));
-    // The seam itself: a groove of shadow a little over a pixel wide.
-    const groove = smooth(0.016, 0.006, seam);
-    const head = smooth(0.016, 0.01, bolt);
-    const shade = (0.8 + 0.4 * broad) * (0.78 + 0.44 * grain) * (1 - 0.65 * groove);
-    for (let c = 0; c < 3; c++) {
-      let tone = STEEL[c] + (STEEL_WARM[c] - STEEL[c]) * warm;
-      tone += (RUST[c] - tone) * rust * 0.85;
-      scorch[i * 3 + c] = tone * shade * (1 - 0.3 * head);
+    for (let sample = 0; sample < SCORCH_SAMPLES ** 2; sample++) {
+      const { color, streak } = scorchAt(
+        (x + (sample % SCORCH_SAMPLES) / SCORCH_SAMPLES) / SCORCH_SIZE,
+        (y + Math.floor(sample / SCORCH_SAMPLES) / SCORCH_SAMPLES) / SCORCH_SIZE,
+      );
+      const share = 1 / SCORCH_SAMPLES ** 2;
+      color.forEach((channel, c) => (scorch[i * 3 + c] += channel * share));
+      streakField[i] += streak * share;
     }
-    streakField[i] =
-      0.4 * streaks(u, v, 48, 12) +
-      0.3 * streaks(u, v, 96, 32) +
-      0.35 * broad +
-      0.3 * grain +
-      0.1 * smooth(0.05, 0.0, seam);
   }
 // The streak field as a rank: a threshold is then a share of the plate.
 const order = Uint32Array.from(streakField.keys()).sort((a, b) => streakField[a] - streakField[b]);
