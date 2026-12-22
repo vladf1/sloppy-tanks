@@ -1466,7 +1466,7 @@ impl Drop for BackdropTargets {
 }
 
 /// The water's uniform, reflection target and bind group (uniform, normals,
-/// reflection). Dropping it destroys the uniform and the target.
+/// reflection, baked pages). Dropping it destroys the uniform and the target.
 pub struct WaterGpu {
     uniform: wgpu::Buffer,
     target: ColorTarget,
@@ -1478,12 +1478,19 @@ impl WaterGpu {
         gpu: &Gpu,
         frame: &Frame,
         size: u32,
-        normals: &TextureView,
+        [normals, waves, field]: [&TextureView; 3],
         sampler: Sampler,
     ) -> Self {
         let uniform = uniform_buffer(&gpu.device, "water", size_of::<WaterUniform>() as u64);
         let target = ColorTarget::new(gpu, "water reflection", size, size);
-        let bind_group = Self::bind_group(gpu, frame, &uniform, &target, normals, &sampler);
+        let bind_group = Self::bind_group(
+            gpu,
+            frame,
+            &uniform,
+            &target,
+            [normals, waves, field],
+            &sampler,
+        );
         Self {
             uniform,
             target,
@@ -1496,7 +1503,7 @@ impl WaterGpu {
         frame: &Frame,
         uniform: &wgpu::Buffer,
         target: &ColorTarget,
-        normals: &TextureView,
+        [normals, waves, field]: [&TextureView; 3],
         sampler: &Sampler,
     ) -> wgpu::BindGroup {
         gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1523,14 +1530,28 @@ impl WaterGpu {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&frame.linear_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(waves),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(field),
+                },
             ],
         })
     }
 
-    /// Bind another normal map (the real one, once it has loaded).
-    pub fn rebind(&mut self, gpu: &Gpu, frame: &Frame, normals: &TextureView, sampler: Sampler) {
+    /// Bind other textures (the real ones, once they have loaded or been baked).
+    pub fn rebind(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        textures: [&TextureView; 3],
+        sampler: Sampler,
+    ) {
         self.bind_group =
-            Self::bind_group(gpu, frame, &self.uniform, &self.target, normals, &sampler);
+            Self::bind_group(gpu, frame, &self.uniform, &self.target, textures, &sampler);
     }
 
     pub fn write(&self, gpu: &Gpu, uniform: &WaterUniform) {

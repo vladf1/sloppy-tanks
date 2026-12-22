@@ -424,7 +424,8 @@ pub mod glsl {
         /// Group 0 binding 5: the instance records (`texelFetch`, no sampler).
         pub const INSTANCES: u32 = 2;
         /// Group 1 bindings 1, 3, 5, 7 and 9: a material's map, bump, emissive and two
-        /// effect textures; the water's normals and reflection; a cutout caster's map.
+        /// effect textures; the water's normals, reflection, waves and field; a cutout
+        /// caster's map.
         pub const MATERIAL: u32 = 3;
         /// Group 0 binding 0 of the output and mipmap programs: the texture they read.
         pub const SOURCE: u32 = 8;
