@@ -214,6 +214,39 @@ fn container_ship(color: u32, variant: usize) -> Node {
         12.62,
         0.0,
     );
+    // The cabins' windows deck by deck, along the sides and across the stern, and the
+    // deck lines between them.
+    for (deck, y) in [4.5, 6.5, 8.5].into_iter().enumerate() {
+        for side in [-1.0, 1.0] {
+            for i in 0..4 {
+                put(
+                    &mut ship,
+                    box_part(0.75, 0.8, 0.08, CABIN_GLASS, 0.0),
+                    -28.9 + f64::from(i) * 1.9,
+                    y,
+                    side * 5.25,
+                );
+            }
+        }
+        for i in 0..5 {
+            put(
+                &mut ship,
+                box_part(0.08, 0.8, 0.8, CABIN_GLASS, 0.0),
+                -30.0,
+                y,
+                -3.8 + f64::from(i) * 1.9,
+            );
+        }
+        if deck > 0 {
+            put(
+                &mut ship,
+                box_part(8.12, 0.14, 10.62, 0xb9ab86, 0.0),
+                -26.0,
+                y - 1.0,
+                0.0,
+            );
+        }
+    }
     for side in [-1.0, 1.0] {
         for i in 0..6 {
             put(
@@ -517,6 +550,8 @@ fn container_ship(color: u32, variant: usize) -> Node {
     ship
 }
 
+/// The ships' cabin windows.
+const CABIN_GLASS: u32 = 0x3d5f6e;
 /// Paint of the ships' deck cranes.
 const DECK_CRANE: u32 = 0xe2b443;
 

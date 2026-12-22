@@ -487,7 +487,7 @@ fn apron_paint(s: ptr<function, Surface>, f: EffectFragment) {
     } else {
         wear_flakes = apron_pixel_noise(p * 0.7) * 0.85 + (grain_luma - 1.0) * 0.08;
     }
-    let threshold = select(0.1 + smoothstep(0.55, 0.9, age) * 0.22 + traffic * 0.2, 0.06 + traffic * 0.42, lettering);
+    let threshold = select(0.11 + smoothstep(0.52, 0.88, age) * 0.24 + traffic * 0.2, 0.06 + traffic * 0.42, lettering);
     let flake_aa = max(fwidth(wear_flakes), 0.01);
     let worn = smoothstep(threshold - flake_aa, threshold + flake_aa, wear_flakes);
     // The ground's own wear goes on through the paint: tyre lines and grime over it, the
@@ -514,7 +514,7 @@ fn apron_paint(s: ptr<function, Surface>, f: EffectFragment) {
     if lettering {
         (*s).opacity = (*s).opacity * mix(0.2, 0.9, worn) * mix(1.0, 0.85, age) * (1.0 - rubber * 0.3) * (1.0 - broken * 0.5);
     } else {
-        (*s).opacity = worn * mix(0.25, 0.94, film) * (1.0 - broken * 0.7);
+        (*s).opacity = worn * mix(0.2, 0.86, film) * (1.0 - broken * 0.7);
     }
 }
 

@@ -53,6 +53,56 @@ fn wear_worked(p: vec2f) -> f32 {
     return smoothstep(0.55, 0.63, apron_noise(p / 17.0 + 41.0));
 }
 
+// Tyre scrub where vehicles swing round a lane crossing's corner: 1 on the pairs of dark
+// arcs the inner and outer wheels leave, each corner with its own radius, strength and
+// strays. The arcs run from lane to lane, over the corner of the slabs between.
+fn wear_turning(p: vec2f, offsets: vec4f) -> f32 {
+    let side = sign(offsets.xy);
+    let from_corner = abs(offsets.xy) - offsets.zw;
+    let corner = apron_hash(round((p - offsets.xy) * 0.25) + side * 3.0 + vec2f(67.0, 29.0));
+    let radius = 4.6 + 2.6 * corner.x;
+    let rel = from_corner - vec2f(radius);
+    let d = length(rel);
+    // Off the turn's quarter circle the scrub straightens out into the lane and fades.
+    let span = (1.0 - smoothstep(-1.5, 2.5, rel.x)) * (1.0 - smoothstep(-1.5, 2.5, rel.y));
+    if span <= 0.0 || d > radius + 9.0 {
+        return 0.0;
+    }
+    let around = atan2(rel.y, rel.x);
+    let waver = (apron_noise(vec2f(around * 2.6, corner.y * 40.0)) - 0.5) * 0.9;
+    var arcs = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let swing = apron_hash(vec2f(f32(i) * 5.0 + 1.0, floor(corner.z * 97.0)));
+        let at = radius + 0.5 + 1.75 * f32(i) + swing.x * 1.1 + waver * (0.5 + swing.y);
+        let near = min(abs(d - at), abs(d - at - 1.95));
+        let half = 0.1 + 0.12 * swing.z;
+        arcs = max(arcs, (1.0 - smoothstep(half, half + 0.16, near)) * mix(0.4, 1.0, swing.w)
+            * smoothstep(0.3, 0.6, apron_noise(vec2f(around * 5.0 + swing.x * 30.0, f32(i) * 3.7)) + 0.12));
+    }
+    return arcs * span * mix(0.55, 1.0, corner.w);
+}
+
+// Drips under trucks parked at the containers' sides, 1.6 to 4.4 m off them: spots of
+// oil strung close together where the engines stand, run into one stain in places.
+fn wear_parked(p: vec2f, fixture: f32) -> f32 {
+    let berth = smoothstep(1.2, 1.9, fixture) * (1.0 - smoothstep(4.4, 6.0, fixture));
+    let stand = smoothstep(0.44, 0.58, apron_noise(p / 3.4 + 113.0));
+    if berth * stand <= 0.0 {
+        return 0.0;
+    }
+    var spots = 0.0;
+    for (var i = 0; i < 2; i++) {
+        let size = 0.62 + 0.55 * f32(i);
+        let q = p / size + f32(i) * 17.3;
+        let hash = apron_hash(floor(q) + vec2f(151.0, 47.0));
+        let r = 0.12 + 0.3 * hash.z * hash.z;
+        let d = length(fract(q) - 0.3 - 0.4 * hash.xy) + (apron_noise(p * 6.0) - 0.5) * 0.14;
+        spots = max(spots, (1.0 - smoothstep(r * 0.6, r + 0.05, d)) * step(0.35, hash.w));
+    }
+    let soaked = smoothstep(0.66, 0.82, apron_noise(p / 1.3 + 71.0) * 0.7 + stand * 0.3);
+    return berth * stand * max(spots * 0.85, soaked * 0.75);
+}
+
 fn wear_tint(k: vec3f, w: f32) -> vec3f {
     return mix(vec3f(1.0), k, w);
 }
@@ -69,8 +119,16 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     let to_edge = (0.5 - abs(fract(slab_uv) - 0.5)) * APRON_SLAB;
     let edge = min(to_edge.x, to_edge.y);
     let slab = apron_cell_hash(cell + vec2f(17.0, 5.0));
-    // Poured on its own day, each slab is a shade of its own.
-    var m = vec3f(grime * mix(0.92, 1.06, slab.w));
+    // Poured on its own day, each slab is a shade of its own, and a few stand out: broken
+    // up and poured again in new grey concrete, or left from the first apron, dark and
+    // brown with it.
+    let era = apron_cell_hash(cell + vec2f(139.0, 77.0));
+    var m = vec3f(grime * mix(0.91, 1.06, slab.w));
+    if era.x > 0.9 {
+        m = m * mix(vec3f(0.78, 0.86, 0.98), vec3f(0.9, 0.98, 1.1), era.y);
+    } else if era.x < 0.08 {
+        m = m * mix(vec3f(0.62, 0.59, 0.54), vec3f(0.78, 0.74, 0.68), era.y);
+    }
     var roughness = WEAR_CONCRETE_ROUGHNESS;
     // Ghosts of bay lines ground off when the yard was re-marked.
     let ghost_cell = floor(p / APRON_GHOST_CELL);
@@ -85,6 +143,10 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     // Grime washed into the sawn joints.
     let fringe = (1.0 - smoothstep(0.0, 0.38 + mottle * 0.4, edge)) * (0.45 + mottle);
     m = m * wear_tint(vec3f(0.66, 0.62, 0.56), fringe * 0.4);
+    // The joints themselves, packed dark with dirt over most of their length: the slabs'
+    // outline is what the eye reads from the gameplay camera.
+    let packed = smoothstep(0.3, 0.55, apron_noise(p * 0.45 + 29.0));
+    m = m * wear_tint(vec3f(0.34, 0.31, 0.27), (1.0 - smoothstep(0.035, 0.13, edge)) * mix(0.35, 0.85, packed));
     // Grit swept into the joints and left there in drifts, on one side more than the other.
     let drift = smoothstep(0.5, 0.72, apron_noise(p * 0.8 + 53.0));
     let grit = (1.0 - smoothstep(0.05, 0.2 + 0.4 * drift, edge + (apron_noise(p * 4.4 + 3.0) - 0.5) * 0.2)) * drift;
@@ -125,7 +187,7 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     let stain_level = apron_noise(p / 6.3 + 87.0) * 0.72 + apron_noise(p / 1.7 + 23.0) * 0.28;
     let stained = smoothstep(0.6, 0.64, stain_level);
     let tide = smoothstep(0.585, 0.605, stain_level) * (1.0 - smoothstep(0.605, 0.65, stain_level));
-    m = m * wear_tint(vec3f(0.74, 0.735, 0.73), stained * mix(0.4, 0.8, worked)) * wear_tint(vec3f(0.62, 0.59, 0.54), tide * mix(0.25, 0.6, worked));
+    m = m * wear_tint(vec3f(0.7, 0.69, 0.68), stained * mix(0.6, 0.85, worked)) * wear_tint(vec3f(0.6, 0.56, 0.5), tide * mix(0.4, 0.6, worked));
     roughness = mix(roughness, 0.8, stained * 0.6);
     // Old stains: rust washed off steel, an old diesel spill or lime leached out
     // of the concrete, weathered pale at their heart and dark at their tide line.
@@ -248,6 +310,9 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
         m = m * wear_tint(vec3f(0.38, 0.37, 0.36), clamp(scuff, 0.0, 1.0) * 0.72);
         roughness = mix(roughness, 0.82, clamp(scuff, 0.0, 1.0));
     }
+    let parked = wear_parked(p, fixture.x);
+    m = m * wear_tint(vec3f(0.3, 0.28, 0.26), parked * 0.8);
+    roughness = mix(roughness, 0.72, parked);
     // Fresh oil: a spill in some cells (more of them beside the containers, where
     // handlers park), dark and still wet at its core with a thin-film sheen, and a
     // drip trailing off it.
@@ -392,6 +457,9 @@ fn fs_bake(input: BakeOut) -> @location(0) vec4f {
     } else {
         wear = wear_concrete(p, grime, mottle, offsets, fixture, outside);
     }
+    // Rubber scrubbed off in the turns, over slabs and lanes alike.
+    let turning = wear_turning(p, offsets);
+    wear = vec4f(wear.rgb * wear_tint(vec3f(0.36, 0.35, 0.34), turning * select(0.7, 0.55, along_x || along_z)), mix(wear.a, 0.8, turning));
     // Contact occlusion against fixed cover and the boundary wall, and the damp
     // hollows that hold water after a shower, deepest as puddles: water lies only
     // where the yard is low, in the sawn joints, along the lanes' edges where the
@@ -409,7 +477,10 @@ fn fs_bake(input: BakeOut) -> @location(0) vec4f {
         max(1.0 - smoothstep(0.12, 0.7, edge), 1.0 - smoothstep(0.25, 1.4, abs(lane_edge))),
         max((1.0 - smoothstep(0.6, 2.4, cover_d)) * has_cover, 1.0 - smoothstep(0.3, 2.0, -outside)),
     );
-    var damp = smoothstep(0.79, 0.86, hollow) * low;
+    // Whole patches of the yard dry late: soaked through dark, with an uneven rim, and
+    // the slabs' joints darker still inside them.
+    let sodden = apron_noise(p / 8.5 + 171.0) * 0.72 + apron_noise(p / 1.9 + 83.0) * 0.2 + apron_noise(p * 1.7 + 7.0) * 0.08;
+    var damp = max(smoothstep(0.79, 0.86, hollow) * low, smoothstep(0.565, 0.6, sodden) * mix(0.8, 1.0, low));
     var puddle = smoothstep(0.86, 0.9, hollow) * low;
     let asphalt = along_x || along_z;
     if !asphalt {
@@ -422,7 +493,7 @@ fn fs_bake(input: BakeOut) -> @location(0) vec4f {
         puddle = max(puddle, smoothstep(0.5, 0.8, gutter));
     }
     var m = wear.rgb * (1.0 - contact * select(1.0, 0.8, asphalt));
-    m = m * mix(1.0, select(0.74, 0.84, asphalt), damp) * mix(1.0, select(0.66, 0.72, asphalt), puddle);
+    m = m * mix(1.0, select(0.68, 0.82, asphalt), damp) * mix(1.0, select(0.66, 0.72, asphalt), puddle);
     // Standing water is a dull sheen under the yard's dust film, never a mirror.
     var roughness = mix(wear.a, 0.86, damp);
     roughness = mix(roughness, 0.74, puddle);

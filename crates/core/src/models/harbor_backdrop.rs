@@ -1376,93 +1376,80 @@ fn built_up(theta: f64) -> bool {
     (-0.75..0.52).contains(&theta) || (0.52..1.15).contains(&theta) || (1.3..1.95).contains(&theta)
 }
 
-/// Crowns in a clump of far woods, as (x, z offset, height, radius, shoulder) in
-/// units of the clump's height: a leader and the shorter crowns crowding round
-/// it, their skirts overlapping so the clump reads as one massed canopy. The
-/// shoulder is the height of a crown's widest ring as a fraction of its own:
-/// low on a spruce's narrow spire, high on a broadleaf's rounded dome, so the
-/// woods' skyline is lumpy rather than a row of spikes.
-/// One crown of a clump: (x, z offset, height, radius, shoulder).
-type Crown = (f64, f64, f64, f64, f64);
-const CLUMPS: [[Crown; 4]; 3] = [
-    [
-        (0.0, 0.0, 1.0, 0.55, 0.5),
-        (0.55, 0.16, 0.78, 0.56, 0.62),
-        (-0.5, 0.26, 0.7, 0.54, 0.66),
-        (0.08, -0.5, 0.84, 0.52, 0.55),
-    ],
-    [
-        (0.0, 0.0, 0.92, 0.6, 0.62),
-        (-0.6, -0.12, 1.0, 0.5, 0.48),
-        (0.56, -0.24, 0.68, 0.54, 0.66),
-        (0.14, 0.52, 0.76, 0.56, 0.6),
-    ],
-    [
-        (0.0, 0.0, 1.0, 0.56, 0.56),
-        (0.58, 0.06, 0.86, 0.52, 0.5),
-        (-0.54, -0.1, 0.74, 0.58, 0.66),
-        (0.2, 0.56, 0.7, 0.54, 0.62),
-    ],
-];
-/// Sides round a far crown: seen only from across the bay, it needs no more.
-const CROWN_SIDES: u32 = 5;
+/// Trees in a stand of far woods, by kind of stand: (spruces, broadleaves). A spruce is
+/// an open spire of [`SPRUCE_SIDES`] triangles on four vertices and a broadleaf a dome on
+/// seven, so a stand takes at most 44 vertices; many narrow crowns break the woods'
+/// outline where a few wide ones read as boulders.
+const STANDS: [(u32, u32); 3] = [(11, 0), (9, 1), (7, 2)];
+const SPRUCE_SIDES: u32 = 3;
+/// How far a stand's trees spread from its middle, in units of its height.
+const STAND_SPREAD: f64 = 0.95;
 
-/// A clump of far woods, unit high: open crowns of a tip, a shoulder ring and a
-/// skirt (no base cap), their uv.x stepping from 0 at a crown's foot to its
-/// height at the tip so the far-shore effect shades the clump from a dark heart
-/// to sky-lit tops.
-fn pine_clump_mesh(variant: usize) -> Arc<Mesh> {
-    static CLUMP_MESHES: std::sync::OnceLock<Vec<Arc<Mesh>>> = std::sync::OnceLock::new();
-    CLUMP_MESHES.get_or_init(|| {
-        CLUMPS
-            .iter()
-            .map(|crowns| {
-                let (mut positions, mut normals, mut uvs, mut indices) =
-                    (Vec::new(), Vec::new(), Vec::new(), Vec::<u32>::new());
-                for (s, &(ox, oz, height, radius, shoulder)) in crowns.iter().enumerate() {
-                    let base = (positions.len() / 3) as u32;
-                    let twist = TAU * hash(s as u32, 233);
-                    let mut vertex = |x: f64, y: f64, z: f64, shade: f64| {
-                        positions.extend([ox + x, y, oz + z]);
-                        // Normals out from a point under the crown's middle, as
-                        // stylised foliage is shaded: the crown darkens softly away
-                        // from the light instead of splitting into a lit and a
-                        // shaded facet that read as a paper cut-out.
-                        let n = glam::DVec3::new(x, y + 0.6 * height, z).normalize();
-                        normals.extend([n.x, n.y, n.z]);
-                        uvs.extend([shade, f64::from(TREE_FLAG)]);
-                    };
-                    vertex(0.0, height, 0.0, height);
-                    let sides = CROWN_SIDES;
-                    for i in 0..sides {
-                        let a = twist + TAU * f64::from(i) / f64::from(sides);
-                        let lump = 0.85 + 0.3 * hash(s as u32 * 16 + i, 239);
-                        let shoulder_y = height * shoulder;
-                        vertex(
-                            radius * lump * a.cos(),
-                            shoulder_y,
-                            radius * lump * a.sin(),
-                            shoulder_y,
-                        );
-                    }
-                    for i in 0..sides {
-                        let a = twist + TAU * (f64::from(i) + 0.5) / f64::from(sides);
-                        vertex(radius * 0.7 * a.cos(), 0.0, radius * 0.7 * a.sin(), 0.0);
-                    }
-                    for i in 0..sides {
-                        let j = (i + 1) % sides;
-                        let (ring_i, ring_j) = (base + 1 + i, base + 1 + j);
-                        let (skirt, skirt_next) = (base + 1 + sides + i, base + 1 + sides + j);
-                        indices.extend([base, ring_j, ring_i]);
-                        indices.extend([ring_i, ring_j, skirt]);
-                        indices.extend([ring_j, skirt_next, skirt]);
-                    }
-                }
-                Arc::new(Mesh::from_f64(&positions, &normals, &uvs, Some(indices)))
-            })
-            .collect()
-    })[variant % CLUMPS.len()]
-    .clone()
+/// The far woods' trees over one sector of the coast, gathered as one mesh. Their uv.x
+/// steps from 0 at a crown's foot to its tone at the tip, so the far-shore effect
+/// shades the woods from dark hearts to sky-lit tops.
+#[derive(Default)]
+struct FarTrees {
+    positions: Vec<f64>,
+    normals: Vec<f64>,
+    uvs: Vec<f64>,
+    indices: Vec<u32>,
+}
+
+impl FarTrees {
+    /// A vertex of the crown standing at `foot`, `offset` from it. Normals point out from
+    /// under the crown's middle, as stylised foliage is shaded: the crown darkens softly
+    /// away from the light instead of splitting into a lit and a shaded facet.
+    fn vertex(&mut self, foot: [f64; 3], offset: [f64; 3], height: f64, shade: f64) -> u32 {
+        let [x, y, z] = offset;
+        self.positions
+            .extend([foot[0] + x, foot[1] + y, foot[2] + z]);
+        let n = glam::DVec3::new(x, y * 0.4 + 0.25 * height, z).normalize();
+        self.normals.extend([n.x, n.y, n.z]);
+        self.uvs.extend([shade, f64::from(TREE_FLAG)]);
+        (self.positions.len() / 3 - 1) as u32
+    }
+
+    /// A ring of the crown's vertices, `radius` wide at `y`, each side its own reach.
+    fn ring(&mut self, foot: [f64; 3], key: u32, radius: f64, y: f64, crown: [f64; 2]) -> u32 {
+        let [height, shade] = crown;
+        let twist = TAU * hash(key, 233);
+        let first = (self.positions.len() / 3) as u32;
+        for side in 0..SPRUCE_SIDES {
+            let a = twist + TAU * f64::from(side) / f64::from(SPRUCE_SIDES);
+            let reach = radius * (0.75 + 0.5 * hash(key.wrapping_mul(8) + side, 239));
+            self.vertex(foot, [reach * a.cos(), y, reach * a.sin()], height, shade);
+        }
+        first
+    }
+
+    /// The sides from a ring up to the crown's tip.
+    fn cap(&mut self, tip: u32, ring: u32) {
+        for side in 0..SPRUCE_SIDES {
+            let next = (side + 1) % SPRUCE_SIDES;
+            self.indices.extend([tip, ring + next, ring + side]);
+        }
+    }
+
+    fn spruce(&mut self, foot: [f64; 3], key: u32, height: f64, radius: f64, tone: f64) {
+        let tip = self.vertex(foot, [0.0, height, 0.0], height, tone);
+        let skirt = self.ring(foot, key, radius, 0.0, [height, 0.0]);
+        self.cap(tip, skirt);
+    }
+
+    fn broadleaf(&mut self, foot: [f64; 3], key: u32, height: f64, radius: f64, tone: f64) {
+        let tip = self.vertex(foot, [0.0, height, 0.0], height, tone);
+        let shoulder = self.ring(foot, key, radius, height * 0.62, [height, tone * 0.62]);
+        let skirt = self.ring(foot, key, radius * 0.7, 0.0, [height, 0.0]);
+        self.cap(tip, shoulder);
+        for side in 0..SPRUCE_SIDES {
+            let next = (side + 1) % SPRUCE_SIDES;
+            self.indices
+                .extend([shoulder + side, shoulder + next, skirt + side]);
+            self.indices
+                .extend([shoulder + next, skirt + next, skirt + side]);
+        }
+    }
 }
 
 /// The far-shore effect's `apron_hash(cell).x` (`harbor_apron.wgsl`), so trees can
@@ -1504,11 +1491,11 @@ fn woods_depth(x: f64, z: f64) -> f64 {
         + 0.035
 }
 
-/// Trees in the woods the far-shore effect paints over the headlands: clumps of
-/// pines, tallest deep in the woods, as dark as the canopy painted round them, so
-/// their ragged tops rise out of the painted canopy along the ridges and the woods
-/// read as dark masses rather than single trees dotted over the grass.
+/// Trees in the woods the far-shore effect paints over the headlands: stands of spruce
+/// with a few broadleaves, tallest deep in the woods, as dark as the canopy painted round
+/// them, so their pointed tops break the painted canopy's edge and the ridge's line.
 fn woods(sectors: &mut Sectors) {
+    let mut planted: [FarTrees; SECTORS] = std::array::from_fn(|_| FarTrees::default());
     for i in 0..TREE_SITES {
         let theta = -PI + TAU * hash(i, 201);
         // None on the slopes under the low sun: seen against it, the haze's
@@ -1532,15 +1519,45 @@ fn woods(sectors: &mut Sectors) {
         }
         let deep = ((depth - WOODS_EDGE) / 0.14).min(1.0);
         let height = (4.6 + 4.4 * hash(i, 207)) * (0.8 + 0.45 * deep);
-        let width = height * (1.1 + 0.4 * hash(i, 223));
-        let color = [0x1a2e1d, 0x1f3621, 0x223b22, 0x182a1b][(hash(i, 211) * 4.0) as usize % 4];
-        let mut part = Node::mesh(pine_clump_mesh((hash(i, 227) * 3.0) as usize), paint(color));
-        part.scale = glam::DVec3::new(width, height, width);
-        let part = rotated(part, 0.0, TAU * hash(i, 229), 0.0);
-        place_at(sectors, theta, part, x, y - 0.5, z);
+        let spread = height * (1.0 + 0.4 * hash(i, 223)) * STAND_SPREAD;
+        let (spruces, broadleaves) = STANDS[(hash(i, 227) * 3.0) as usize % STANDS.len()];
+        let turn = TAU * hash(i, 229);
+        let trees = spruces + broadleaves;
+        let stand = &mut planted[sector_of(theta)];
+        for tree in 0..trees {
+            // Spread evenly over the stand (a sunflower's spiral, jostled), each tree on
+            // the hillside's own ground.
+            let key = i * 16 + tree;
+            let out = ((f64::from(tree) + 0.5) / f64::from(trees)).sqrt() * spread;
+            let bearing = turn + f64::from(tree) * 2.4 + 0.7 * hash(key, 241);
+            let (tx, _, tz) = (x + out * bearing.cos(), y, z + out * bearing.sin());
+            let at = tz.atan2(tx);
+            let (_, ground, _) = on_land(at, tx.hypot(tz) - shore_radius(at));
+            let foot = [tx, ground - 0.5, tz];
+            let tall = height * (0.62 + 0.5 * hash(key, 251));
+            let tone = 0.62 + 0.38 * hash(key, 257);
+            if tree < broadleaves {
+                stand.broadleaf(foot, key, tall * 0.8, tall * 0.38, tone * 0.85);
+            } else {
+                stand.spruce(foot, key, tall, tall * 0.28, tone);
+            }
+        }
+    }
+    for (sector, trees) in sectors.iter_mut().zip(planted) {
+        if !trees.indices.is_empty() {
+            let mesh = Mesh::from_f64(
+                &trees.positions,
+                &trees.normals,
+                &trees.uvs,
+                Some(trees.indices),
+            );
+            sector
+                .children
+                .push(Node::mesh(Arc::new(mesh), paint(0x1f3621)));
+        }
     }
 }
-/// Points tried for a clump of trees around the bay; only those in the painted
+/// Points tried for a stand of trees around the bay; only those in the painted
 /// woods grow one.
 const TREE_SITES: u32 = 3000;
 /// Bearing of the harbor's afternoon sun round the bay (`theme_look`'s sun at

@@ -56,8 +56,8 @@ const SHORE_CLUMP = 6.5;
 const SHORE_CLUMP_STEP = 0.16;
 const SHORE_TREELINE = vec2f(28.0, 70.0);
 // The far woods' crowns, and the share of the hillside's haze in front of them.
-const SHORE_CANOPY = vec3f(0.03, 0.058, 0.04);
-const SHORE_CANOPY_HAZE = 0.45;
+const SHORE_CANOPY = vec3f(0.024, 0.06, 0.03);
+const SHORE_CANOPY_HAZE = 0.34;
 // The share of the scene's low sea mist the far shore takes: enough to seat the
 // coast in it, little enough that the terminal and the woods keep their colour.
 const SHORE_MIST = 0.45;
@@ -290,7 +290,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let backlit = smoothstep(0.0, 0.75, dot((f.world - frame.camera_position.xyz) / max(distance, 1e-3), frame.sun_direction.xyz));
     // The canopy keeps its own dark conifer green under a little less air than
     // the open hillside, so near woods read green and far ones blue, in steps.
-    let canopy = SHORE_CANOPY * mix(0.5, 1.3, f.uv.x) * mix(1.0, 0.5, backlit);
+    // From a dark heart to tips that catch the sky, a shade more on the side toward the sun.
+    let canopy = SHORE_CANOPY * mix(0.3, 1.7, f.uv.x) * (1.0 + 0.35 * dot(n, frame.sun_direction.xyz)) * mix(1.0, 0.5, backlit);
     let wood = mix(canopy, horizon, haze * SHORE_CANOPY_HAZE);
     hazed = mix(hazed, wood, tree);
     if atmosphere_on() {

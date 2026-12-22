@@ -1101,6 +1101,136 @@ fn pallet_stack(details: &mut Node, x: f64, z: f64, levels: u32) {
     }
 }
 
+/// An outer quay's width, and the ends of it either side of the transit shed: from its
+/// end wall to the quay's own edge, metres from the quay's middle.
+const OUTER_QUAY_WIDTH: f64 = 22.0;
+const OUTER_YARD: (f64, f64) = (36.0, 65.5);
+/// Slabs of an outer quay's yard, and the dirt showing between them.
+const OUTER_SLABS: [u32; 5] = [0x9b9484, 0x8b8676, 0xa39d8d, 0x7f7a6c, 0x949287];
+const OUTER_JOINT: u32 = 0x544e42;
+const OUTER_ROAD: u32 = 0x514d47;
+
+/// The yard at one `end` (-1 or 1) of the outer quay at `x`: slabs laid over the quay's
+/// bare top, a truck road along the edge toward the arena with its worn dashes and
+/// kerb, bollards, a tractor with its trailer and pallets waiting. All of it plain
+/// paint, which merges into the draws of the shed and stacks beside it.
+fn outer_yard(details: &mut Node, x: f64, end: f64) {
+    const COLUMNS: u32 = 3;
+    const ROWS: u32 = 5;
+    const ROAD_WIDTH: f64 = 5.6;
+    let inward = -x.signum();
+    let length = OUTER_YARD.1 - OUTER_YARD.0;
+    let middle = end * (OUTER_YARD.0 + OUTER_YARD.1) / 2.0;
+    let floor = WAREHOUSE_FLOOR;
+    put(
+        details,
+        box_part(OUTER_QUAY_WIDTH - 0.6, 0.04, length, OUTER_JOINT, 0.0),
+        x,
+        floor + 0.02,
+        middle,
+    );
+    let slab = (
+        (OUTER_QUAY_WIDTH - 0.6 - ROAD_WIDTH) / f64::from(COLUMNS),
+        length / f64::from(ROWS),
+    );
+    let far_edge = x - inward * (OUTER_QUAY_WIDTH / 2.0 - 0.3);
+    let near_edge = x + inward * (OUTER_QUAY_WIDTH / 2.0 - 0.3);
+    let seed = u32::from(x > 0.0) * 2 + u32::from(end > 0.0);
+    for row in 0..ROWS {
+        let z = middle - length / 2.0 + slab.1 * (f64::from(row) + 0.5);
+        for column in 0..COLUMNS {
+            let key = (row * 5 + column * 11 + seed * 23).wrapping_mul(2_654_435_761) >> 27;
+            put(
+                details,
+                box_part(
+                    slab.0 - 0.14,
+                    0.05,
+                    slab.1 - 0.14,
+                    OUTER_SLABS[key as usize % OUTER_SLABS.len()],
+                    0.0,
+                ),
+                far_edge + inward * slab.0 * (f64::from(column) + 0.5),
+                floor + 0.045,
+                z,
+            );
+        }
+        put(
+            details,
+            box_part(0.16, 0.05, 2.4, LINE_WHITE, 0.0),
+            near_edge - inward * ROAD_WIDTH * 0.5,
+            floor + 0.09,
+            z,
+        );
+        put(
+            details,
+            box_part(0.5, 0.5, 0.5, BOLLARD_CAP, 0.0),
+            near_edge - inward * 0.3,
+            floor + 0.3,
+            z,
+        );
+    }
+    put(
+        details,
+        box_part(ROAD_WIDTH, 0.05, length, OUTER_ROAD, 0.0),
+        near_edge - inward * ROAD_WIDTH / 2.0,
+        floor + 0.05,
+        middle,
+    );
+    put(
+        details,
+        box_part(0.18, 0.05, length, LINE_YELLOW, 0.0),
+        near_edge - inward * (ROAD_WIDTH + 0.1),
+        floor + 0.08,
+        middle,
+    );
+    let mut waiting = Node::group("");
+    let road = near_edge - inward * ROAD_WIDTH * 0.75;
+    trailer_truck(
+        &mut waiting,
+        road,
+        middle + end * 2.0,
+        if end * inward > 0.0 { 0.0 } else { PI },
+        YARD_PAINT[(seed as usize * 3 + 1) % YARD_PAINT.len()],
+    );
+    pallet_stack(&mut waiting, x + inward * 3.4, middle + end * 11.0, 4);
+    pallet_stack(&mut waiting, x + inward * 3.4, middle + end * 9.2, 2);
+    waiting.position = glam::DVec3::new(0.0, floor + 0.07, 0.0);
+    adopt_children(details, waiting);
+}
+
+/// A road tractor (nose toward -z before its `yaw`) and the box on its trailer, at
+/// (x, z).
+fn trailer_truck(details: &mut Node, x: f64, z: f64, yaw: f64, color: u32) {
+    let mut truck = Node::group("");
+    let mut part = |w: f64, h: f64, d: f64, color: u32, x: f64, y: f64, z: f64| {
+        put(&mut truck, box_part(w, h, d, color, 0.0), x, y, z);
+    };
+    part(2.3, 1.9, 1.9, TRACTOR_CAB, 0.0, 1.95, -7.2);
+    part(2.32, 0.75, 1.0, 0x2f4a56, 0.0, 2.3, -7.7);
+    part(2.3, 0.5, 0.5, 0x2c383c, 0.0, 0.75, -8.0);
+    part(1.0, 0.35, 14.6, 0x2c383c, 0.0, 0.85, 0.2);
+    for z in [-7.3, -4.7, 4.6, 5.9] {
+        part(2.4, 0.9, 0.9, 0x23292b, 0.0, 0.47, z);
+    }
+    let mut cargo = Node::group("");
+    ship_container(
+        &mut cargo,
+        CargoShape {
+            w: 2.45,
+            d: 12.2,
+            h: 2.6,
+            color,
+        },
+    );
+    cargo.position = glam::DVec3::new(0.0, 1.05, 1.2);
+    adopt_children(&mut truck, cargo);
+    let mut truck = rotated(truck, 0.0, yaw, 0.0);
+    truck.position = glam::DVec3::new(x, 0.0, z);
+    adopt_children(details, truck);
+}
+
+const TRACTOR_CAB: u32 = 0xc9c3b0;
+
 /// Bollards, fenders, life rings, masts and berth clutter along the quays, laid
 /// out differently on each side so the port does not read as a mirror image.
 fn quay_dressing(details: &mut Node, beacons: &mut Node) {
@@ -1139,11 +1269,11 @@ fn quay_dressing(details: &mut Node, beacons: &mut Node) {
     container_block(details, [-125.0, 44.0], 2, 4, 3, 1);
     yard_gantry(details, [-125.0, 44.0], 2, 4, 3);
     for z in [45.0, 38.6] {
-        reefer(details, -110.0, WAREHOUSE_FLOOR, z);
+        reefer(details, -112.5, WAREHOUSE_FLOOR, z);
     }
     container_block(details, [-125.0, -60.0], 2, 3, 2, 2);
-    container_block(details, [109.0, 44.0], 2, 3, 2, 3);
-    container_block(details, [109.0, -58.0], 2, 4, 3, 4);
+    container_block(details, [115.4, 44.0], 2, 3, 2, 3);
+    container_block(details, [115.4, -58.0], 2, 4, 3, 4);
 }
 
 impl HarborScenery {
@@ -1478,7 +1608,7 @@ impl HarborScenery {
             put(
                 &mut ground,
                 apron_box(
-                    22.0,
+                    OUTER_QUAY_WIDTH,
                     3.0,
                     OUTER_QUAY_LENGTH,
                     QUAY_WALL_COLOR,
@@ -1494,6 +1624,9 @@ impl HarborScenery {
             batch(&mut shed);
             let shed = rotated(shed, 0.0, if x < 0.0 { 0.0 } else { PI }, 0.0);
             put(&mut details, shed, x, WAREHOUSE_FLOOR, 0.0);
+            for end in [-1.0, 1.0] {
+                outer_yard(&mut details, x, end);
+            }
         }
         quay_dressing(&mut details, &mut beacons);
         for (x, z, red) in BUOYS {

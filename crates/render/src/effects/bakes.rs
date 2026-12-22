@@ -116,12 +116,13 @@ pub const WATER_WAVES: TextureBake = TextureBake {
 };
 
 /// The harbor basin's still layers (`harbor_water_field.wgsl`): how far the quays and
-/// hulls lie from the water at each 31 cm of the basin, how they churn it and their
-/// shade.
+/// hulls lie from the water at each 62 cm of the basin, how they churn it and their
+/// shade. All of them vary slowly, the distances linearly, so twice the size looked the
+/// same for 4 MB more.
 pub const HARBOR_WATER_FIELD: TextureBake = TextureBake {
     key: "harbor-water-field",
-    width: 1024,
-    height: 1024,
+    width: 512,
+    height: 512,
     source: None,
     wgsl: &[wgsl!("shaders/effects/harbor_water_field.wgsl")],
 };

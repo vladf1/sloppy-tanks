@@ -52,8 +52,8 @@ fn village_scenery_is_pinned() {
         "village scenery",
         scenery_pin(MapTheme::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0x3171_dc92_7cb3_4551),
-            (MAC_RELEASE, 0x88a5_ebf7_d4e9_b1c2),
+            (MAC_DEBUG, 0xde7a_b619_7372_5278),
+            (MAC_RELEASE, 0x65c2_971a_081d_c6eb),
             (LINUX_DEBUG, 0x7d7d_5148_c5d1_dffa),
         ]),
     );
@@ -65,8 +65,8 @@ fn harbor_scenery_is_pinned() {
         "harbor scenery",
         scenery_pin(MapTheme::Harbor),
         platform_pin(&[
-            (MAC_DEBUG, 0xff11_47d6_286a_d934),
-            (MAC_RELEASE, 0xff11_47d6_286a_d934),
+            (MAC_DEBUG, 0xcfcd_a49b_93d4_89cb),
+            (MAC_RELEASE, 0xcfcd_a49b_93d4_89cb),
             (LINUX_DEBUG, 0x74b5_1f76_a06d_eec8),
         ]),
     );
@@ -96,8 +96,8 @@ fn village_covers_are_pinned() {
         "village covers",
         covers_pin(MapId::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0xbdbb_fcc4_bd0c_a7a2),
-            (MAC_RELEASE, 0xa802_75fe_97b5_8ccd),
+            (MAC_DEBUG, 0xd1e4_2357_dfdb_f174),
+            (MAC_RELEASE, 0x0f87_b087_61d0_f183),
             (LINUX_DEBUG, 0xde69_5f2d_c018_8640),
         ]),
     );
