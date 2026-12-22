@@ -266,7 +266,7 @@ impl BrokenRow {
     fn at(&mut self, x: f64) -> (f64, f64) {
         let middle = self.middle.at(x * 0.42 + 5.0);
         let field = self.field.at(x * 0.07 + 63.0);
-        let yard = smooth(0.6, 0.8, field + (middle - 0.5) * 0.45);
+        let yard = smooth(0.66, 0.78, field + (middle - 0.5) * 0.45);
         let near = rock_distance(&self.rocks, x, self.z, FAN_REACH.1);
         let away = near + (middle - 0.5) * 2.0;
         if away >= FAN_REACH.1 {
@@ -275,7 +275,7 @@ impl BrokenRow {
         // A fan runs far out on some sides of a rock and hardly at all on others.
         let run = smooth(0.35, 0.75, self.run.at(x * 0.13 - 51.0));
         let reach = FAN_REACH.0 + (FAN_REACH.1 - FAN_REACH.0) * run;
-        (yard.max(1.0 - smooth(0.2 * reach, reach, away)), middle)
+        (yard.max(1.0 - smooth(0.45 * reach, reach, away)), middle)
     }
 }
 
@@ -458,7 +458,7 @@ impl GroundRow {
         ] = *fields;
         let lump = self.lump.at(x * 3.9 + 17.0) as f32;
         let clod = self.clod.at(x * 1.6) as f32;
-        let mut height = ((clod - 0.5) + (lump - 0.5)) * 0.075 * rough;
+        let mut height = ((clod - 0.5) + (lump - 0.5)) * 0.035 * rough;
         if ripples > 0.0 {
             let along = x + z * 0.35 + f64::from(bend + (clod - 0.5) * 0.35);
             let phase = (along * std::f64::consts::TAU / RIPPLE_LENGTH) as f32;
@@ -475,10 +475,12 @@ impl GroundRow {
                 *tint += (*tint * colour - *tint) * amount;
             }
         };
-        // Gravel: darker, greyer stone among pale chips.
+        // Gravel: iron-dark stone among pale chips, as bright together as the sand round
+        // them, so a fan reads by its stones and never as a dark cloud.
         if broken > 0.0 {
             let chips = ((lump - 0.35) / 0.3).clamp(0.0, 1.0);
-            blend([0.72, 0.75, 0.8], broken * (0.25 + 0.75 * chips) * 0.85);
+            let chip = 1.18 - 0.42 * chips;
+            blend([chip, chip * 1.02, chip * 1.05], broken * 0.9);
             // Single stones, one to three texels across, each somewhere in its own cell and
             // no two cells alike: a lit back and a shaded lee, pale or iron-dark.
             let (cx, cz) = ((x / STONE_CELL).floor(), (z / STONE_CELL).floor());
@@ -487,16 +489,16 @@ impl GroundRow {
                 self.stone = cell_hash(cx as i64, cz as i64);
             }
             let [here, dx, dz, own] = self.stone;
-            let radius = 0.07 + 0.2 * own * own;
+            let radius = 0.1 + 0.24 * own * own;
             let off = || {
                 let ox = (x / STONE_CELL - cx) as f32 - 0.3 - 0.4 * dx;
                 let oz = (z / STONE_CELL - cz) as f32 - 0.3 - 0.4 * dz;
                 (ox * ox + oz * oz * 1.7).sqrt() * STONE_CELL as f32 / radius
             };
-            if let Some(off) = (here < rough * 1.1).then(off).filter(|off| *off < 1.0) {
+            if let Some(off) = (here < rough * 1.5).then(off).filter(|off| *off < 1.0) {
                 let proud = ((1.0 - off) * 2.5).min(1.0);
-                height += proud * radius * 0.3;
-                let pale = if dx > 0.3 { 1.38 } else { 0.86 };
+                height += proud * radius * 0.42;
+                let pale = if dx > 0.35 { 1.42 } else { 0.72 };
                 blend([pale, pale * 1.02, pale * 1.06], proud * 0.7);
             }
         }
@@ -531,7 +533,7 @@ impl GroundRow {
         Ground {
             height,
             tint,
-            kind: (broken * 115.0 + wash * 80.0) * (1.0 - pan) - dust * 25.0 - pan * 150.0,
+            kind: (broken * 220.0 + wash * 80.0) * (1.0 - pan) - dust * 25.0 - pan * 150.0,
         }
     }
 }

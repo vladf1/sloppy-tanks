@@ -68,8 +68,8 @@ fn bed_color(layer: f32) -> vec3f {
     let shade = strata_hash(layer + 17.3);
     var c = srgb_hex(0xcf8c62u);
     c = select(c, srgb_hex(0xb85e3au), h > 0.2);
-    c = select(c, srgb_hex(0xa44a2eu), h > 0.55);
-    c = select(c, srgb_hex(0x84402eu), h > 0.8);
+    c = select(c, srgb_hex(0xad5638u), h > 0.55);
+    c = select(c, srgb_hex(0x945442u), h > 0.8);
     c = select(c, srgb_hex(0xe0cdb0u), h > 0.92);
     return c * (0.94 + 0.1 * shade);
 }
@@ -298,8 +298,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         if steep != 0.0 && varnish_weathered != 0.0 {
             let varnish_column = strata_noise(vec2f(face_along * 1.6 + rock_layer * 3.3, p.y * 0.18));
             let varnish = quarry_smoothstep(0.6 - worked * 0.12 - select(0.0, 0.1, cover_rock), 0.88, varnish_column) * steep
-                * 0.8 * select(select(0.4, 0.62, cover_rock), 0.7, backdrop || !rocky) * varnish_weathered;
-            rock = mix(rock, rock * vec3f(0.55, 0.45, 0.38), varnish);
+                * 0.8 * select(0.4, 0.7, backdrop || !rocky) * varnish_weathered;
+            rock = mix(rock, rock * vec3f(0.55, 0.47, 0.42), varnish);
         }
         // Each of the boundary's blocks came out of its own part of the bed: a value
         // of its own, so the line never reads as one block repeated.
@@ -324,38 +324,45 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // The broken stone's own beds and blocks: dark iron-stained ones, the stone's own
         // red and pale fresh faces; its cracks and undercuts hold shade.
         let mark = relief_tone * 2.0 - 1.0;
-        rock *= mix(vec3f(1.0), select(vec3f(1.0) + mark * vec3f(0.42, 0.52, 0.56), vec3f(1.0) + mark * vec3f(0.62, 0.7, 0.74), mark < 0.0), select(1.0, 0.5, loose));
+        rock *= mix(vec3f(1.0), select(vec3f(1.0) + mark * vec3f(0.8, 0.98, 1.06), vec3f(1.0) + mark * vec3f(0.52, 0.56, 0.58), mark < 0.0), select(1.0, 0.5, loose));
         let shut = 1.0 - quarry_smoothstep(0.1, 0.8, relief_open);
-        rock *= mix(vec3f(1.0), vec3f(0.34, 0.27, 0.25), shut * select(0.85, 0.4, loose));
-        // Dust lies in the caps' open joints and under their steps.
-        rock = mix(rock, ground * 0.7, top * quarry_smoothstep(0.55, 0.2, relief_open) * 0.45);
+        rock *= mix(vec3f(1.0), vec3f(0.4, 0.35, 0.33), shut * select(0.85, 0.4, loose));
+        // Down a face, ledges catch the open sky and hold pale dust, and what overhangs
+        // them sits in shade: the sky's fill alone hardly tells one slope from another, so
+        // without this a face turned from the sun reads as one flat slab from beside it.
+        let shelf = clamp(-relief_at.y, -1.0, 1.0) * upright * rock_body;
+        rock *= 1.0 + shelf * select(0.45, 0.9, shelf > 0.0);
         // Sandstone is red-orange, not pine: the outcrops' colour leans from
         // yellow toward the red of iron-stained desert stone, so under the warm
         // sun they never read as the timber crates beside them.
-        rock = mix(rock, vec3f(dot(rock, LUMA)) * vec3f(1.12, 0.93, 0.87) * mix(1.0, 0.84, upright), mix(0.12, 0.62, upright) * select(1.0 - worked * 0.75, 0.75, backdrop));
+        rock = mix(rock, vec3f(dot(rock, LUMA)) * vec3f(1.12, 0.93, 0.87) * mix(1.0, 0.95, upright), mix(0.12, 0.7, upright) * select(1.0 - worked * 0.75, 0.75, backdrop));
         // Outcrops across the floor come from different parts of the bed: some
         // pale and bleached, some deeper rose. A field broad enough that each
         // outcrop takes one tone, so no two read as the same stamped model.
         if cover_rock {
             let outcrop_tone = quarry_value(p.xz / 23.0 + vec2f(5.3, -2.1));
-            rock *= mix(vec3f(1.05, 1.02, 0.97), vec3f(0.93, 0.83, 0.78), quarry_smoothstep(0.25, 0.75, outcrop_tone));
+            rock *= mix(vec3f(1.05, 1.02, 0.97), vec3f(0.96, 0.89, 0.85), quarry_smoothstep(0.25, 0.75, outcrop_tone));
         }
         // A film of fine dust dulls every top: paler and less saturated than the
         // stone under it, so sunlit caps read as weathered rock, not glazed clay.
         let dust_film = top * select(0.3, 0.45, outcrop);
-        let dusted = vec3f(dot(rock, LUMA)) * vec3f(1.06, 0.98, 0.9);
-        rock = mix(rock, dusted, dust_film) * (1.0 - top * 0.08);
+        let dusted = vec3f(dot(rock, LUMA)) * vec3f(1.09, 0.97, 0.9);
+        rock = mix(rock, dusted, dust_film) * (1.0 + top * select(-0.08, 0.07, outcrop));
         // Ledge undersides and undercuts sit in their own shade.
         let under = quarry_smoothstep(-0.05, -0.7, n.y);
         rock *= mix(1.0, 0.72, under);
         // Windblown sand settles on ledges and in the caprock's joints and hollows;
         // the backdrop's broad treads hold sheets of it.
-        var sand_cover = up * quarry_smoothstep(0.62, 0.8, mottle * 0.7 + sand_grit * 0.5) * 0.8;
+        // On a cap it gathers softly under the ledges and along the shallow cracks (the
+        // relief's half open stone), bleached toward the cap's own cream: the floor's red
+        // sand lay there as patches of peeling paint.
+        var sand_cover = up * quarry_smoothstep(0.78, 0.5, relief_open) * quarry_smoothstep(0.12, 0.42, relief_open) * 0.75;
         if !outcrop {
             let patchy = sin(p.x * 0.37 + sin(p.z * 0.29) * 1.7) * sin(p.z * 0.41 - p.x * 0.13) * 0.5 + 0.5;
             sand_cover = up * quarry_smoothstep(0.35, 0.65, patchy * 0.6 + sand_grit * 0.7 + up * 0.25);
         }
-        rock = mix(rock, sand, sand_cover * 0.85);
+        let settled = mix(sand, vec3f(dot(sand, LUMA)) * vec3f(1.2, 0.98, 0.76), select(0.0, 0.65, outcrop));
+        rock = mix(rock, settled, sand_cover * 0.85);
         // Far treads of the benches: varnished desert pavement, darker than the
         // sunlit sand below, so each shelf steps back in value instead of reading
         // as a pale strip between the cliffs.
@@ -392,7 +399,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         rock *= 1.0 - splash * select(1.0, 0.3, loose);
         // Outcrops darken toward their feet, where the sky is half hidden and the
         // dust settles, so each stands on the floor instead of floating over it.
-        rock *= select(1.0, mix(select(0.7, 0.86, loose), 1.0, quarry_smoothstep(0.0, 3.0, lift)), outcrop);
+        rock *= select(1.0, mix(0.86, 1.0, quarry_smoothstep(0.0, 3.0, lift)), outcrop);
         // Loose stones are the floor's own stone under a film of its dust: their
         // value sits inside the ground's, a step paler or darker, never black.
         rock = mix(rock, ground * vec3f(1.04, 1.0, 0.95) * (0.82 + 0.4 * luma), select(0.0, 0.28, loose));
@@ -415,11 +422,13 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // so undercuts read as warm shade instead of blue-black holes.
     let away = quarry_smoothstep(0.35, -0.8, n.y);
     // Upright faces turned from the sun take the most of it: the sunlit floor
-    // in front of them is what lights their shade.
+    // in front of them is what lights their shade. The rocks among the tanks take more,
+    // and greyer than the stone, or beside one its shade closes up to a dark red.
     let sun_side = quarry_smoothstep(0.15, -0.55, dot(n, frame.sun_direction.xyz)) * upright;
     let rock_light = select(1.0, 0.0, skirt);
-    let bounce = (0.05 + 0.22 * away + 0.1 * sun_side) * rock_light * (1.0 - far);
-    (*s).emissive += (*s).color * FLOOR_BOUNCE * bounce;
+    let shaded_rock = sun_side * select(0.0, 1.0, cover_rock);
+    let bounce = (0.05 + 0.22 * away + 0.1 * sun_side + 0.16 * shaded_rock) * rock_light * (1.0 - far);
+    (*s).emissive += mix((*s).color, vec3f(dot((*s).color, LUMA)), 0.3 * shaded_rock) * FLOOR_BOUNCE * bounce;
     // The cool sky fill would turn pale sandstone lavender: rock takes the sky's
     // light at its own brightness, a little warm, by trading the fill's blue
     // for that. Never more than the fill gives, so no channel goes negative.

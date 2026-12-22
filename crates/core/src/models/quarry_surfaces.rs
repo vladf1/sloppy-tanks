@@ -1053,6 +1053,9 @@ const COLLIDER_REACH: f64 = 0.1;
 
 /// Shade a corner takes for each metre it was pulled out of a notch, and the most.
 const NOTCH_SHADE: (f64, f64) = (1.5, 0.55);
+/// The least all the passes together leave a corner: a notch's shade spreads over the broad
+/// faces round it, and deeper it stood on them as a black blot.
+const NOTCH_DARKEST: f32 = 0.62;
 
 /// Pull a cover rock's corners to within [`COLLIDER_REACH`] of its collision shape
 /// (`grid`, as [`rock_grid`] gives it), so no shell bursts on air beside the stone or
@@ -1093,7 +1096,8 @@ fn hug_collider(mesh: &mut Mesh, grid: &[DVec3]) {
     let shared = mesh.positions.iter_mut().zip(&mut mesh.colors);
     for ((position, color), &place) in shared.zip(&corners) {
         *position = places[place].to_array().map(|v| v as f32);
-        *color = color.map(|c| shades[place].iter().fold(c, |c, shade| c * shade));
+        let shade = shades[place].iter().product::<f32>().max(NOTCH_DARKEST);
+        *color = color.map(|c| c * shade);
     }
 }
 

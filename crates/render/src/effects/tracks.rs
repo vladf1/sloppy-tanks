@@ -1,6 +1,7 @@
 //! Cosmetic, distance-spaced twin vehicle trails in one bounded draw
 //! (`tracks.ts`). Each mark stores its birth time and strength in the record's
-//! effect data, and whether it lies on paving or sand; the shader fades it against the trail
+//! effect data, whether it lies on paving or sand, and its heading, by which the shader
+//! knows the edge of its cleat the sun lights; the shader fades it against the trail
 //! clock, so a mark is written once and uploaded once.
 
 use glam::{Mat4, Vec3};
@@ -297,8 +298,8 @@ impl TrackTrails {
             [
                 self.clock as f32,
                 strength,
-                f32::from(u8::from(paved)),
-                f32::from(u8::from(sand)),
+                f32::from(i8::from(paved) - i8::from(sand)),
+                angle as f32,
             ],
         )) {
             let queue = (self.oldest + slot) % TRACK_CAPACITY;

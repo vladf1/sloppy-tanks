@@ -27,7 +27,11 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let near = dot(textureSample(extra_texture0, extra_sampler0, p / 3.3).rgb, LUMA);
     let turned = vec2f(p.x * 0.6 + p.y * 0.8, p.y * 0.6 - p.x * 0.8) / 11.7;
     let far = textureSample(extra_texture0, extra_sampler0, turned);
-    let detail = near * (dot(far.rgb, LUMA) + 0.327) / (0.327 * 0.327 * 2.0);
+    let far_luma = dot(far.rgb, LUMA);
+    let detail = near * (far_luma + 0.327) / (0.327 * 0.327 * 2.0);
+    // Where stone gathers, the broad tile's own pebbles (a hand across, each with its lit
+    // and its shaded side) stand out of the sand: a fan reads as stones, not as a stain.
+    let pebbles = clamp((far_luma - 0.335) * 6.0, -0.4, 0.5) * quarry_smoothstep(0.55, 0.95, stony);
     // Mud plates only where the bake dried some; their crack depth joins the relief.
     var cracks = vec2f(0.0);
     if dried > 0.02 {
@@ -40,7 +44,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let bake_height = dot(baked.rgb, LUMA);
     let height = near * mix(0.6, 1.9, stony) + bake_height * SOIL_BAKE_RELIEF
         - cracks.x * 0.04 + cracks.y * 0.03;
-    var color = baked.rgb * mix(1.0, detail, mix(0.8, 1.7, stony));
+    var color = baked.rgb * mix(1.0, detail, mix(0.8, 1.7, stony)) * (1.0 + pebbles);
     // Dried plates are paler and cooler; the cracks hold shade and moisture.
     color *= 1.0 + cracks.y * 0.12;
     color = mix(color, color * vec3f(0.55, 0.5, 0.46), cracks.x * 0.65);

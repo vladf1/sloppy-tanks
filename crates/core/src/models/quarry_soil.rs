@@ -404,17 +404,17 @@ fn pixel_hash(col: usize, row: usize) -> f64 {
 
 /// The hue every soil value takes (sRGB, luma 1): the red-orange sand of the
 /// Colorado Plateau's sandstone country rather than bleached buff.
-const SOIL_HUE: [f64; 3] = [1.3, 0.93, 0.8];
+const SOIL_HUE: [f64; 3] = [1.26, 0.945, 0.815];
 /// How much of its luma a soil value keeps in that hue: the dusty sand stays paler
 /// than the red buttes, so dark red tanks and drums still stand out on it.
-const SOIL_VALUE: f64 = 0.86;
+const SOIL_VALUE: f64 = 0.88;
 /// How much of each zone's own tint survives (the road's grey, the spoil's red),
 /// so the floor still zones by colour as well as by value.
-const SOIL_ZONE_TINT: f64 = 0.25;
+const SOIL_ZONE_TINT: f64 = 0.3;
 
 /// How much of the graded roads and gravel beds keeps its grey crushed stone
 /// rather than taking the sand's hue, so they still zone apart from the sand.
-const SOIL_GREY_KEEP: f64 = 0.55;
+const SOIL_GREY_KEEP: f64 = 0.6;
 
 /// The floor's colours, laid out above as buff zones, recast in the hue of
 /// red desert sand: each zone keeps its value and part of its own tint, and
@@ -643,7 +643,7 @@ fn bake_row(
         // Spoil: darker, redder crushed rock, so the floor zones by value as well
         // as by grain: pale loose sand, the mid haul roads, dark spoil.
         let stony = (rocky + fill * 0.7).min(1.0) * off_road;
-        toward(&mut soil, [150.0, 123.0, 95.0], stony);
+        toward(&mut soil, [150.0, 123.0, 95.0], stony * (0.3 + 0.7 * fill));
         // The compacted bed: grey crushed-stone fines rolled smooth by the
         // trucks, near the sand's own value so the road reads by its cooler colour,
         // its gravel and its ruts rather than as a shadow across the lane, with
@@ -738,7 +738,7 @@ fn bake_row(
         let damp =
             ((1.0 - smoothstep(stain - bands * 0.08, 0.27, 0.41)) * (1.0 - worn_sand) * off_road)
                 .max(rut_damp * 0.9);
-        toward(&mut soil, [156.0, 122.0, 96.0], damp * 0.28);
+        toward(&mut soil, [156.0, 122.0, 96.0], damp * 0.28 * road);
         // Beds of loose grey gravel where spill has been graded out.
         let gravel_room = off_road * (1.0 - worn_sand) * (1.0 - apron);
         let gravel_bed = if gravel_room > 0.0 {
@@ -783,7 +783,7 @@ fn bake_row(
         } else {
             0.0
         };
-        let shade = (macro_field - 0.5) * 11.0 + (grit - 0.5) * 15.0 + fine + aggregate
+        let shade = (macro_field - 0.5) * 7.0 + (grit - 0.5) * 15.0 + fine + aggregate
             - rut * 6.0
             - treads * 17.0
             + crown * 7.0
@@ -795,7 +795,7 @@ fn bake_row(
             - loading * 5.0
             + ripple
             + pebbles
-            - damp * 4.0;
+            - damp * 4.0 * road;
         // Drifted sand against cover bases and along the quiet outer shoulders.
         // Sand banks up against the inside of the boundary wall.
         let shoulder = (smoothstep(reach, 48.0, 58.0) * 0.6 + smoothstep(reach, 56.0, 59.3) * 0.9)
@@ -849,6 +849,12 @@ fn bake_row(
         } else {
             0.0
         };
+        // The line of shade where the stone meets the ground, against it all round.
+        let foot_line = if rock_edge < 1.1 {
+            smoothstep(rock_edge, -1.6, -0.6) * (1.0 - smoothstep(rock_edge, 0.0, 1.1))
+        } else {
+            0.0
+        };
         let shed = 1.0 - smoothstep(rock_edge, 0.2, ROCK_SHED_REACH);
         // Sand trails off each rock's lee in a tapering tongue; the windward foot
         // is scoured to bare gravel.
@@ -856,7 +862,8 @@ fn bake_row(
             * smoothstep(rock_edge, -0.3, 0.4)
             * (1.0 - road);
         toward(&mut soil, [220.0, 203.0, 170.0], lee * 0.45);
-        // Gravel shows through stony ground and spill; sand and traffic bury it.
+        // Gravel shows through stony ground and spill; sand and traffic bury it, and the
+        // lanes stay rolled smooth between their stony shoulders.
         let gravel = 0.0f64.max(1.0f64.min(
             0.5 + stony * 0.45
                 + windrow * 0.85
@@ -868,7 +875,7 @@ fn bake_row(
                 + stand * 0.4
                 - lee * 0.8
                 - worn_sand * 0.4
-                + road * 0.5
+                + road * 0.1
                 - rut * 0.3
                 - drift * 0.5 * (1.0 - shed),
         ));
@@ -879,6 +886,7 @@ fn bake_row(
             * (1.0 - smoothstep(reach, QUARRY_BANK_TOP - 0.1, QUARRY_BANK_TOP + 0.15));
         let occlusion = 1.0
             - contact * 0.16
+            - foot_line * 0.1
             - wall_shade.min(1.0) * 0.26
             - under_wall * 0.55
             - pad_contact * 0.3;
