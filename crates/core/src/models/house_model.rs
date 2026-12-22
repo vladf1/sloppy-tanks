@@ -263,9 +263,11 @@ fn palette(design: &HouseDesign, x: f64, z: f64) -> Palette {
 
 /// How far a tract roof strays from its scheme's paint: its light, and its red and blue
 /// apart, from a warmer clay to a greyer concrete.
-const TRACT_ROOF_STRAY: (f64, f64) = (0.08, 0.045);
-/// How much warmer than its scheme a tract roof is on the whole: sun-baked clay, not slate.
-const TRACT_ROOF_WARM: f64 = 0.02;
+const TRACT_ROOF_STRAY: (f64, f64) = (0.07, 0.02);
+/// How much greyer than its paint a concrete roof is, which the evening sun turned ochre
+/// where clay stays clay; and the green over red its paints have more of than clay's.
+const CONCRETE_ROOF_GREY: f64 = 0.02;
+const CONCRETE_ROOF: f64 = 0.88;
 
 /// The `paint` of the tract roof at `x`, `z`, weathered lighter or darker, warmer or
 /// greyer than its scheme: neighbours in one paint are still two roofs. It ends in vertex
@@ -278,20 +280,17 @@ fn tract_roof(paint: u32, x: f64, z: f64) -> u32 {
             .abs()
             - 1.0
     };
-    let (light, hue) = (
-        0.98 + light * stray(0.0),
-        TRACT_ROOF_WARM + hue * stray(1.7),
-    );
+    let channel = |shift: u32| f64::from((paint >> shift) & 0xff);
+    let concrete = channel(8) > channel(16) * CONCRETE_ROOF;
+    let grey = if concrete { CONCRETE_ROOF_GREY } else { 0.0 };
+    let (light, hue) = (0.96 + light * stray(0.0), hue * stray(1.7) - grey);
     [
         (16, light * (1.0 + hue)),
         (8, light),
         (0, light * (1.0 - hue)),
     ]
     .into_iter()
-    .map(|(shift, scale)| {
-        let channel = f64::from((paint >> shift) & 0xff);
-        ((channel * scale).round().min(255.0) as u32) << shift
-    })
+    .map(|(shift, scale)| ((channel(shift) * scale).round().min(255.0) as u32) << shift)
     .sum()
 }
 

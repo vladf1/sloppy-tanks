@@ -816,11 +816,11 @@ const CREST_TURN: f64 = 0.55;
 const BARREL_FOOT: f64 = 0.68;
 /// The light a barrel keeps at its crest and down in the valley beside it, and a course's
 /// lip at its top and foot.
-const BARREL_LIGHT: (f32, f32) = (1.0, 0.9);
+const BARREL_LIGHT: (f32, f32) = (1.0, 0.83);
 /// How far a lip leans back toward its slope: upright, each row of them drew the same
 /// sawtooth across the whole roof from the overhead camera.
 const LIP_LEAN: f64 = 2.6;
-const LIP_LIGHT: (f32, f32) = (0.92, 0.84);
+const LIP_LIGHT: (f32, f32) = (0.88, 0.75);
 
 /// The kit's barrel: half its width, and its height on clay and on flat tile (m); and the
 /// length of a course on each.
@@ -1030,34 +1030,6 @@ impl Tiles {
         let course = lip.course();
         let first = (lip.ends[0] - barrel.low).dot(up).rem_euclid(course);
         Some((first, course, lip.height))
-    }
-
-    /// Barrels a course long to lay tiles by on the slopes that have courses alone (some
-    /// flat tile is modelled without its low ribs), clear of the hips at the courses' ends.
-    fn flat_barrels(&self) -> Vec<Barrel> {
-        let mut laid = Vec::new();
-        for lip in &self.lips {
-            if self.barrels.iter().any(|barrel| lip.shares_slope(barrel)) {
-                continue;
-            }
-            let [a, b] = lip.ends;
-            let along = (b - a).normalize_or_zero();
-            let mut up = lip.top.cross(along);
-            up *= up.y.signum();
-            let height = BARREL_HEIGHTS[1];
-            let columns = (a.distance(b) / (2.0 * BARREL_HALF)) as usize;
-            for column in 2..columns.saturating_sub(2) {
-                let at = a + along * ((column as f64 + 0.5) * 2.0 * BARREL_HALF);
-                let low = at - lip.top * (lip.height - height) - up * 0.01;
-                laid.push(Barrel {
-                    low,
-                    high: low + up * (lip.course() + 0.02),
-                    top: lip.top,
-                    height,
-                });
-            }
-        }
-        laid
     }
 }
 
@@ -1332,7 +1304,8 @@ fn tile_tones(mesh: &mut Mesh, tiles: &Tiles, panels: &[[DVec3; 3]], weather: &W
 }
 
 /// Lays single tiles over a roof's barrels, each a course long and one barrel wide, a hair
-/// proud of the model's: some sooty and some paler than the rest, all where the slope is
+/// proud of the model's, on its barrels alone (on flat tile each looked like a brick left
+/// lying there): some sooty and some paler than the rest, all where the slope is
 /// wettest.
 /// None lies under a solar panel or stands above the roof's own top, so a roof keeps its
 /// box. `weather` is what the roof has been through.
@@ -1346,8 +1319,7 @@ fn lay_tiles(mesh: &mut Mesh, tiles: &Tiles, panels: &[[DVec3; 3]], weather: &We
             lay_tile(mesh, top, rows, tints);
         }
     };
-    let flat = tiles.flat_barrels();
-    for (n, barrel) in tiles.barrels.iter().chain(&flat).enumerate() {
+    for (n, barrel) in tiles.barrels.iter().enumerate() {
         let Some((first, course, lip)) = tiles.courses(barrel) else {
             continue;
         };
