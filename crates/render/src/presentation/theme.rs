@@ -379,7 +379,7 @@ const SENDA_FILL_GROUND: u32 = 0x92969c;
 /// tile roofs, the stucco and the dry lawns into one brown. Its sky fill is the bluest;
 /// the harbor's is nearly grey, so that asphalt in shade still looks like asphalt.
 const SENDA_SUN: (Vec3, u32, f32) = (Vec3::new(-57.0, 50.0, 8.0), 0xffecd8, 5.9);
-const SENDA_FILL: (u32, f32) = (0x98b2e2, 2.8);
+const SENDA_FILL: (u32, f32) = (0x98b2e2, 3.4);
 
 pub fn theme_look(theme: Theme) -> ThemeLook {
     /// The theme's value; extra levels take the village look.
@@ -462,7 +462,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_intensity: if senda {
             SENDA_FILL.1
         } else {
-            pick(theme, 2.3, 2.3, 2.8)
+            pick(theme, 3.1, 2.3, 3.6)
         },
         shadow,
         atmosphere: theme_atmosphere(theme),
@@ -501,6 +501,9 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
         mid: 0.3,
         white: 3.6,
     };
+    /// The share of the haze a noon map keeps inside its walls. More laid a pale veil over
+    /// the whole playfield in the overview.
+    const CLEAR_ARENA_SHARE: f32 = 0.05;
     /// The grade every map shares: no cast, no lift, no toning, no vignette.
     const GRADE: Grade = Grade {
         lift: [0.0; 3],
@@ -543,7 +546,7 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 max: 0.8,
                 clear_half_size: HAZE_CLEAR_HALF_SIZE,
                 clear_fade: HAZE_CLEAR_FADE,
-                arena_share: 0.5,
+                arena_share: CLEAR_ARENA_SHARE,
                 aerial: 0x86a4c8,
                 far_density: 0.009,
                 far_start: 135.0,
@@ -566,11 +569,18 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             },
             rim: 0.3,
             bloom: BLOOM,
-            exposure: 1.06,
+            exposure: 0.84,
             occlusion: 0.7,
             tone: TONE,
             grade: Grade {
-                saturation: 1.17,
+                // The dirt streets keep their red-brown: less green and an earth hardly
+                // calmed, or a white sun bleaches them to straw.
+                gain: [1.0, 0.97, 1.0],
+                saturation: 1.18,
+                vibrance: 0.45,
+                // Contacts and the deepest shade reach near black.
+                black: 0.011,
+                earth: 0.1,
                 ..GRADE
             },
         },
@@ -651,7 +661,7 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
                 max: 0.78,
                 clear_half_size: HAZE_CLEAR_HALF_SIZE,
                 clear_fade: HAZE_CLEAR_FADE,
-                arena_share: 0.5,
+                arena_share: CLEAR_ARENA_SHARE,
                 // Warm desert dust rather than a cool blue-grey, which turned the far
                 // red buttes mauve.
                 aerial: 0xb69c86,
@@ -676,17 +686,18 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             },
             rim: 0.28,
             bloom: BLOOM,
-            exposure: 0.8,
+            exposure: 0.59,
             occlusion: 0.7,
             tone: TONE,
             grade: Grade {
                 saturation: 1.2,
-                vibrance: 0.3,
+                vibrance: 0.35,
+                black: 0.012,
                 foliage: 0.5,
-                // Dusty Dig's red rock is the point, so its orange calms only a little; its
-                // sand gives up a trace of red, or a white sun turns it salmon pink.
-                gain: [0.98, 1.0, 1.0],
-                earth: 0.3,
+                // Dusty Dig's red rock and sand are the point, so its orange is not calmed at
+                // all, and green gives way, or a white sun bleaches the sand to straw.
+                gain: [1.0, 0.915, 0.99],
+                earth: 0.0,
                 ..GRADE
             },
         },
@@ -711,7 +722,7 @@ fn senda_atmosphere(village: Atmosphere) -> Atmosphere {
         },
         haze: Haze {
             aerial: 0x92a2bc,
-            density: 0.0028,
+            density: 0.0022,
             far_density: 0.007,
             sun_scatter: 0.4,
             // Clear over the level and its wall as it stands, SENDA_SCALE times its design.
@@ -735,6 +746,16 @@ fn senda_atmosphere(village: Atmosphere) -> Atmosphere {
         ground: Ground {
             dry_bleach: 0.2,
             ..village.ground
+        },
+        exposure: 0.95,
+        // Its concrete and stucco are neutral, so it takes none of the village's warmer earth.
+        grade: Grade {
+            gain: [1.0; 3],
+            saturation: 1.19,
+            vibrance: 0.4,
+            black: 0.008,
+            earth: 0.45,
+            ..village.grade
         },
         ..village
     }
