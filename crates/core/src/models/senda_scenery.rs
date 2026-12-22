@@ -17,8 +17,9 @@
 //! walls. The lots' walls are cover
 //! ([`crate::sim::senda_yards`]); [`yard_wall`] draws them.
 //!
-//! The paving is drawn, not collided: tanks drive on the arena's flat floor, and the
-//! slabs stand a few centimetres proud of the grass as the village roads float.
+//! The paving is drawn, not collided: the simulation's tanks drive on a level plane, and
+//! all of this is draped over the tract's ground ([`crate::sim::senda_terrain`]), the
+//! slabs a few centimetres proud of the grass as the village roads float.
 
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
