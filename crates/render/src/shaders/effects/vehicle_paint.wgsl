@@ -135,6 +135,17 @@ const VEHICLE_ROUND_SATURATION: f32 = 0.84;
 // of its value lift above 1 it keeps there.
 const VEHICLE_CLOSE_PIXEL: vec2f = vec2f(0.004, 0.01);
 const VEHICLE_CLOSE_LIFT: f32 = 0.25;
+// Close up the team paint is deeper and greyer than the overhead camera needs to tell
+// the teams apart, and its sun-faded patches fainter: a roof that fills the lower frame
+// reads as service enamel rather than as a bright cloudy sheet.
+const VEHICLE_CLOSE_VALUE: f32 = 0.7;
+const VEHICLE_CLOSE_SATURATION: f32 = 0.8;
+const VEHICLE_CLOSE_FADE: f32 = 0.35;
+// Relief close up: how far rivet heads and weld beads round the normal at their rims,
+// and a seam's groove at its walls.
+const VEHICLE_RIVET_DOME: f32 = 0.9;
+const VEHICLE_SEAM_BEAD: f32 = 0.55;
+const VEHICLE_SEAM_WALL: f32 = 0.6;
 // Paint lifted above its base value (the turret roof, sunlit decks) gains this much
 // saturation per unit of lift, so a lighter plate reads as a brighter red or blue
 // rather than paling toward salmon or sky under ACES's shoulder.
@@ -201,10 +212,10 @@ const VEHICLE_RIVET_PIXEL_TO: f32 = 0.012;
 // Non-skid coating on decks: a grain this many cells per metre, varying the paint
 // by this much either way, resolved only close up (the turret roof seen from the
 // commander's hatch).
-const VEHICLE_GRAIN_CELLS: f32 = 55.0;
+const VEHICLE_GRAIN_CELLS: f32 = 110.0;
 const VEHICLE_GRAIN_VALUE: f32 = 0.34;
-const VEHICLE_GRAIN_PIXEL_FROM: f32 = 0.003;
-const VEHICLE_GRAIN_PIXEL_TO: f32 = 0.009;
+const VEHICLE_GRAIN_PIXEL_FROM: f32 = 0.002;
+const VEHICLE_GRAIN_PIXEL_TO: f32 = 0.007;
 // Tread plate on the trim's decks (fender tops, steps): raised lozenges in a cell
 // this many metres square, alternating their angle cell by cell, this long and
 // wide (shares of a cell), their tops scuffed toward bare steel, resolved while a
@@ -596,57 +607,69 @@ fn vehicle_belt(s: ptr<function, Surface>, f: EffectFragment, tangent: vec3f, li
 // its screen derivatives, and the paint UVs' (`d_uv` = (du/dx, du/dy, dv/dx,
 // dv/dy)). The channel's gradient in UV space gives the direction along its
 // border lines, and so a coordinate along them for the heads' spacing. Returns
-// the strongest head coverage (x) and its dark ring (y).
-fn vehicle_rivets(c: f32, dcx: f32, dcy: f32, uv: vec2f, d_uv: vec4f, metres_wide: f32, aa: f32) -> vec2f {
+// the strongest head coverage (x), its dark ring (y) and the pixel's place on that head
+// from its middle, in metres along the paint UVs' axes (zw).
+fn vehicle_rivets(c: f32, dcx: f32, dcy: f32, uv: vec2f, d_uv: vec4f, metres_wide: f32, aa: f32) -> vec4f {
     let det = d_uv.x * d_uv.w - d_uv.z * d_uv.y;
     if abs(det) < 1e-20 {
-        return vec2f(0.0);
+        return vec4f(0.0);
     }
     let g = vec2f(dcx * d_uv.w - d_uv.z * dcy, d_uv.x * dcy - dcx * d_uv.y) / det;
     let g_length = length(g);
     if g_length < 1e-6 {
-        return vec2f(0.0);
+        return vec4f(0.0);
     }
     let state = floor(c);
     let far = floor(state / 3.0);
     let near = state - far * 3.0;
     let t = clamp((c - state - VEHICLE_EDGE_MARGIN) / VEHICLE_EDGE_SPAN, 0.0, 1.0);
-    let along = dot(uv, vec2f(-g.y, g.x) / g_length) * VEHICLE_METRES_PER_UV;
+    let inward = g / g_length;
+    let along = dot(uv, vec2f(-inward.y, inward.x)) * VEHICLE_METRES_PER_UV;
     let q = (fract(along / VEHICLE_RIVET_PITCH) - 0.5) * VEHICLE_RIVET_PITCH;
     var head = 0.0;
     var ring = 0.0;
+    var place = vec2f(0.0);
     for (var k = 0; k < 2; k++) {
         let kind = select(near, far, k == 1);
         let distance = select(t, 1.0 - t, k == 1) * metres_wide;
         if kind > 0.5 {
             let r = length(vec2f(q, distance - VEHICLE_RIVET_INSET));
-            head = max(head, 1.0 - smoothstep(VEHICLE_RIVET_RADIUS - aa, VEHICLE_RIVET_RADIUS + aa, r));
+            let covered = 1.0 - smoothstep(VEHICLE_RIVET_RADIUS - aa, VEHICLE_RIVET_RADIUS + aa, r);
+            // The far border's distance runs against the gradient.
+            let out = (distance - VEHICLE_RIVET_INSET) * select(1.0, -1.0, k == 1);
+            place = select(place, vec2f(-inward.y, inward.x) * q + inward * out, covered > head);
+            head = max(head, covered);
             ring = max(ring, 1.0 - smoothstep(VEHICLE_RIVET_RADIUS, VEHICLE_RIVET_RADIUS + VEHICLE_RIVET_RING + aa, r));
         }
     }
-    return vec2f(head, ring);
+    return vec4f(head, ring, place);
 }
 
 // A welded seam's groove (x) and the weld lip beside it (y) at `offset` metres
-// from the seam's centre line.
-fn vehicle_seam(offset: f32, aa: f32) -> vec2f {
+// from the seam's centre line, and how far the two tilt the surface toward +offset (z).
+fn vehicle_seam(offset: f32, aa: f32) -> vec3f {
     // At least about a pixel wide, so a panel line stays a line from overhead.
     let half_width = max(VEHICLE_SEAM_WIDTH * 0.5, aa * 0.35);
     let groove = 1.0 - smoothstep(half_width, half_width + aa, abs(offset));
-    let lip_centre = abs(offset - (half_width + VEHICLE_SEAM_LIP * 0.5));
-    let lip = 1.0 - smoothstep(VEHICLE_SEAM_LIP * 0.5, VEHICLE_SEAM_LIP * 0.5 + aa, lip_centre);
-    return vec2f(groove, lip);
+    let across_lip = offset - (half_width + VEHICLE_SEAM_LIP * 0.5);
+    let lip = 1.0 - smoothstep(VEHICLE_SEAM_LIP * 0.5, VEHICLE_SEAM_LIP * 0.5 + aa, abs(across_lip));
+    // A groove's walls face its middle, a bead's flanks away from its own.
+    let tilt = across_lip / (VEHICLE_SEAM_LIP * 0.5) * lip * VEHICLE_SEAM_BEAD
+        - clamp(offset / half_width, -1.0, 1.0) * groove * (1.0 - lip) * VEHICLE_SEAM_WALL;
+    return vec3f(groove, lip, tilt);
 }
 
 // Scratches on decks close up: one straight scuff in some of the cells of a grid this
 // many metres square (this share of them), up to this share of a cell long and this
 // wide in metres, scraped through to bright steel.
 const VEHICLE_SCRATCH_CELL: f32 = 0.2;
-const VEHICLE_SCRATCH_SHARE: f32 = 0.45;
+const VEHICLE_SCRATCH_SHARE: f32 = 0.24;
 const VEHICLE_SCRATCH_LENGTH: f32 = 0.42;
-const VEHICLE_SCRATCH_WIDTH: f32 = 0.004;
-const VEHICLE_SCRATCH_PIXEL_FROM: f32 = 0.0035;
-const VEHICLE_SCRATCH_PIXEL_TO: f32 = 0.008;
+const VEHICLE_SCRATCH_WIDTH: f32 = 0.0011;
+// How much of the steel a scratch bares.
+const VEHICLE_SCRATCH_DEPTH: f32 = 0.4;
+const VEHICLE_SCRATCH_PIXEL_FROM: f32 = 0.002;
+const VEHICLE_SCRATCH_PIXEL_TO: f32 = 0.005;
 
 // The scratch through `metres` (0 none, 1 its middle), `aa` metres of antialiasing.
 fn vehicle_scratch(metres: vec2f, aa: f32) -> f32 {
@@ -664,7 +687,8 @@ fn vehicle_scratch(metres: vec2f, aa: f32) -> f32 {
     let across = abs(dot(local, vec2f(-along_axis.y, along_axis.x)));
     // Tapered toward both ends, as a dragged edge lifts off.
     let width = VEHICLE_SCRATCH_WIDTH * (1.0 - smoothstep(0.2, 1.0, along / half_length));
-    return (1.0 - smoothstep(width, width + aa, across)) * step(along, half_length);
+    // Thinner than a pixel, it covers only a share of one.
+    return (1.0 - smoothstep(width, width + aa, across)) * step(along, half_length) * min(1.0, 2.0 * VEHICLE_SCRATCH_WIDTH / aa);
 }
 
 // Dirt over paint by `share`. A warm dust thinly over blue paint would mix to violet:
@@ -844,7 +868,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // shoulder turns a bright red pink: they show it a step deeper.
     let round_paint = mix(vec3f(paint_luma), paint_rgb, select(VEHICLE_STUDIO_SATURATION, VEHICLE_ROUND_SATURATION, atmosphere_on()))
         * select(VEHICLE_STUDIO_VALUE, 1.0, atmosphere_on());
-    let lit_base = mix(material.params[1].rgb, round_paint, team) * value * f.tint.rgb;
+    let near_team = close * team * armor * select(0.0, 1.0, atmosphere_on());
+    let near_paint = mix(vec3f(paint_luma), round_paint, VEHICLE_CLOSE_SATURATION) * VEHICLE_CLOSE_VALUE;
+    let lit_base = mix(material.params[1].rgb, mix(round_paint, near_paint, near_team), team) * value * f.tint.rgb;
     let lift_saturation = 1.0 + VEHICLE_LIFT_SATURATION * max(value - 1.0, 0.0) * team;
     let base = max(mix(vec3f(dot(lit_base, vec3f(0.2126, 0.7152, 0.0722))), lit_base, lift_saturation), vec3f(0.0));
     let chamfer = step(0.51, f.vertex_color.a);
@@ -873,7 +899,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // edge treatment: lit edge by edge they broke up into dotted lines.
     let wide_enough = smoothstep(1.5, 4.0, edges.narrowest / max(pixel, 1e-5));
     let bevel = edges.bevel * (1.0 - chamfer) * wide_enough;
-    let normal = normalize((*s).normal + edges.roll * (1.0 - chamfer) * VEHICLE_BEVEL_ROLL);
+    var normal = normalize((*s).normal + edges.roll * (1.0 - chamfer) * VEHICLE_BEVEL_ROLL);
     let metres = f.uv * VEHICLE_METRES_PER_UV;
     let paint_fill = vehicle_fill(normal) * material.params[1].w;
 
@@ -925,7 +951,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let panel_resolved = 1.0 - smoothstep(VEHICLE_PANEL_PIXEL_FROM, VEHICLE_PANEL_PIXEL_TO, pixel);
     let panel = mix(1.0, mix(VEHICLE_PANEL_BORDER, 1.0, smoothstep(0.0, panel_reach, edges.nearest)), panel_resolved);
     let fade = value_noise(metres * VEHICLE_FADE_CELLS) * 0.65 + value_noise(metres * VEHICLE_FADE_CELLS * 2.7 + 3.1) * 0.35;
-    var color = base * (1.0 + (fade - 0.5) * 2.0 * VEHICLE_FADE_VALUE) * panel;
+    var color = base * (1.0 + (fade - 0.5) * 2.0 * VEHICLE_FADE_VALUE * mix(1.0, VEHICLE_CLOSE_FADE, close)) * panel;
     // Rubbed edges: a lighter band on each bevel and over chamfer strips.
     let roll_length = length(edges.roll);
     let roll_direction = edges.roll / max(roll_length, 1e-4);
@@ -949,21 +975,25 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // bright domed head in a dark ring of shadow, so a plate reads as bolted armor.
     let rivet_resolved = (1.0 - smoothstep(VEHICLE_RIVET_PIXEL_FROM, VEHICLE_RIVET_PIXEL_TO, pixel))
         * smoothstep(VEHICLE_RIVET_MIN_PLATE, VEHICLE_RIVET_MIN_PLATE * 1.5, edges.narrowest) * (1.0 - chamfer) * armor;
-    var rivet = vec2f(0.0);
+    var rivet = vec4f(0.0);
+    // Which way rivets, seams and their beads tilt the surface, along the paint UVs' axes.
+    var relief = vec2f(0.0);
     if rivet_resolved > 0.0 {
         let d_uv = vec4f(dux, duy, dvx, dvy);
         let aa = max(pixel * 0.75, 1e-4);
         let gu = length(gradient_u);
         let gv = length(gradient_v);
         if gu > 1e-6 {
-            rivet = max(rivet, vehicle_rivets(f.vertex_color.r, dcx.x, dcy.x, f.uv, d_uv, VEHICLE_EDGE_SPAN / gu, aa));
+            rivet = vehicle_rivets(f.vertex_color.r, dcx.x, dcy.x, f.uv, d_uv, VEHICLE_EDGE_SPAN / gu, aa);
         }
         if gv > 1e-6 {
-            rivet = max(rivet, vehicle_rivets(f.vertex_color.g, dcx.y, dcy.y, f.uv, d_uv, VEHICLE_EDGE_SPAN / gv, aa));
+            let other = vehicle_rivets(f.vertex_color.g, dcx.y, dcy.y, f.uv, d_uv, VEHICLE_EDGE_SPAN / gv, aa);
+            rivet = vec4f(max(rivet.xy, other.xy), select(rivet.zw, other.zw, other.x > rivet.x));
         }
-        rivet *= rivet_resolved;
+        rivet = vec4f(rivet.xy * rivet_resolved, rivet.zw);
+        relief = rivet.zw / VEHICLE_RIVET_RADIUS * rivet.x * VEHICLE_RIVET_DOME;
     }
-    color = color * (1.0 - (rivet.y - rivet.x) * 0.55) * (1.0 + rivet.x * 0.45);
+    color = color * (1.0 - (rivet.y - rivet.x) * 0.5) * (1.0 + rivet.x * 0.15);
 
     // Welded seams cut broad plates into panels: across decks, and upright on the
     // sides and faces, so a deck seam turns the corner down the side. A dark groove
@@ -994,22 +1024,31 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             let start = along / VEHICLE_SEAM_LONG + lattice_hash(vec2i(i32(row), 53));
             column = floor(start + 0.5);
             long_offset = (fract(start) - 0.5) * VEHICLE_SEAM_LONG;
-            groove = max(groove, vehicle_seam(long_offset, aa));
+            let long_groove = vehicle_seam(long_offset, aa);
+            relief += vec2f(long_groove.z, groove.z) * close;
+            groove = max(groove, long_groove);
+        } else {
+            relief.x += groove.z * close;
         }
         seam = groove.x * seam_resolved;
         lip = groove.y * seam_resolved;
         // Rivet heads in a row either side of each seam.
         let rivet_set = VEHICLE_SEAM_WIDTH * 0.5 + VEHICLE_SEAM_RIVET_SET;
         let q_along = (fract(along / VEHICLE_SEAM_RIVET_PITCH) - 0.5) * VEHICLE_SEAM_RIVET_PITCH;
-        var r = length(vec2f(q_along, abs(offset) - rivet_set));
+        var seat = vec2f(q_along, (abs(offset) - rivet_set) * sign(offset));
         if on_deck {
             let q_across = (fract(across / VEHICLE_SEAM_RIVET_PITCH) - 0.5) * VEHICLE_SEAM_RIVET_PITCH;
-            r = min(r, length(vec2f(q_across, abs(long_offset) - rivet_set)));
+            let long_seat = vec2f((abs(long_offset) - rivet_set) * sign(long_offset), q_across);
+            seat = select(seat, long_seat, dot(long_seat, long_seat) < dot(seat, seat));
+        } else {
+            seat = seat.yx;
         }
+        let r = length(seat);
         seam_rivet = vec2f(
             1.0 - smoothstep(VEHICLE_RIVET_RADIUS - aa, VEHICLE_RIVET_RADIUS + aa, r),
             1.0 - smoothstep(VEHICLE_RIVET_RADIUS, VEHICLE_RIVET_RADIUS + VEHICLE_RIVET_RING + aa, r),
         ) * seam_resolved * (1.0 - smoothstep(VEHICLE_SEAM_RIVET_PIXEL_FROM, VEHICLE_SEAM_RIVET_PIXEL_TO, pixel));
+        relief += seat / VEHICLE_RIVET_RADIUS * seam_rivet.x * VEHICLE_RIVET_DOME;
         // Grime gathers along the seams, so a panel is cleanest in its middle.
         let beside = 1.0 - smoothstep(0.0, VEHICLE_SEAM_GRIME_REACH, min(abs(offset), abs(long_offset)));
         seam_grime = beside * VEHICLE_SEAM_GRIME * (1.4 - 0.8 * grime) * seam_resolved;
@@ -1017,7 +1056,13 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         panel_shift = (lattice_hash(vec2i(vec2f(row, column)) + vec2i(37, 91)) - 0.5) * 2.0 * VEHICLE_PANEL_SHIFT * seam_resolved;
     }
     color = color * (1.0 - seam * 0.65) * (1.0 + lip * 0.3) * (1.0 + panel_shift) * (1.0 - seam_grime);
-    color = color * (1.0 - (seam_rivet.y - seam_rivet.x) * 0.55) * (1.0 + seam_rivet.x * 0.45);
+    color = color * (1.0 - (seam_rivet.y - seam_rivet.x) * 0.5) * (1.0 + seam_rivet.x * 0.15);
+    if any(relief != vec2f(0.0)) {
+        // The world directions in which the paint's u and v grow.
+        let u_axis = (r1 * dux + r2 * duy) * inverse;
+        let v_axis = (r1 * dvx + r2 * dvy) * inverse;
+        normal = normalize(normal + (u_axis * relief.x + v_axis * relief.y) * VEHICLE_METRES_PER_UV);
+    }
 
     // Non-skid grain on decks close up.
     let deck = smoothstep(0.55, 0.8, (*s).normal.y);
@@ -1056,7 +1101,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     if scratch_resolved > 0.0 {
         let aa = max(pixel, 1e-4);
         scratch = max(vehicle_scratch(metres, aa), vehicle_scratch(metres * 1.37 + vec2f(3.1, 7.9), aa) * 0.8) * scratch_resolved;
-        color = mix(color, material.params[3].rgb * (0.9 + 0.4 * grime), scratch * 0.7);
+        color = mix(color, material.params[3].rgb * (0.9 + 0.4 * grime), scratch * VEHICLE_SCRATCH_DEPTH);
     }
     color = mix(color, material.params[3].rgb * (0.7 + 0.5 * grime), lug * VEHICLE_TREAD_WEAR);
 

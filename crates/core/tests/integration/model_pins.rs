@@ -87,7 +87,7 @@ fn quarry_scenery_is_pinned() {
 
 #[test]
 fn vehicles_and_wrecks_are_pinned() {
-    assert_pin("vehicles and wrecks", vehicles_pin(), 0xe8ba_1104_8e95_a46b);
+    assert_pin("vehicles and wrecks", vehicles_pin(), 0x14fd_3cd8_e6f1_39e3);
 }
 
 #[test]

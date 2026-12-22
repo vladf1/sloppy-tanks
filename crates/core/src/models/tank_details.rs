@@ -34,10 +34,12 @@ pub(super) const HULL_TOP_RISE: f64 = 0.06;
 const END_REACH: f64 = 0.022;
 /// Height of the lower hull's belly plate.
 const BELLY_Y: f64 = 0.07;
-/// Sides of the gun's turned fittings (evacuator, muzzle brake), of the long painted
-/// tube and its clamp bands, whose silhouette and sheen run across the whole
-/// first-person view, and of the breech hidden in the turret.
+/// Sides of the gun's muzzle brake, of the bore evacuator, whose painted drum stands
+/// in the middle of the first-person view a few metres from the eye, of the long tube
+/// and its clamp bands, whose silhouette and sheen run across that whole view, and of
+/// the breech hidden in the turret.
 const GUN_SIDES: u32 = 10;
+const EVACUATOR_SIDES: u32 = 20;
 const TUBE_SIDES: u32 = 14;
 const BREECH_SIDES: u32 = 6;
 /// The crew livery's variant number (see [`part::CREW_LIVERY`]).
@@ -555,31 +557,6 @@ fn glacis_details(kit: &mut Kit, c: &Chassis, f: &HullFrame) {
     );
 }
 
-/// Bolts round the edge of a turret roof outline at `roof`, inset from its rim.
-fn roof_bolts(kit: &mut Kit, outline: &[DVec2], roof: f64, inset_by: f64, pitch: f64) {
-    let inner = inset(outline, inset_by);
-    let n = inner.len();
-    for i in 0..n {
-        let (a, b) = (inner[i], inner[(i + 1) % n]);
-        let length = a.distance(b);
-        let count = (length / pitch).floor() as u32;
-        if count < 1 {
-            continue;
-        }
-        // Leave the corner itself to the neighbouring edge.
-        let step = (b - a) / f64::from(count);
-        let from = a + step * 0.5;
-        let to = b - step * 0.5;
-        bolt_row(
-            kit,
-            v(from.x, roof, from.y),
-            v(to.x, roof, to.y),
-            count,
-            DVec3::Y,
-        );
-    }
-}
-
 /// Bolts round the gun on the mantlet face.
 fn mantlet_bolts(kit: &mut Kit, gun_y: f64, face_z: f64, size: DVec3) {
     let (x, y) = (size.x / 2.0 - 0.045, size.y / 2.0 - 0.045);
@@ -1042,11 +1019,31 @@ fn mantlet(kit: &mut Kit, gun_y: f64, face_z: f64, size: DVec3, tube: f64, coax_
     );
 }
 
+/// How far a sight head's lid stands above its box.
+const SIGHT_LID: f64 = 0.012;
+
 /// A boxy sight head in the team paint (in the deep trim it read as a black hole
 /// from the commander's seat) with a glass window in front, optionally with its
 /// two armored doors swung open.
 fn sight_head(kit: &mut Kit, center: DVec3, size: DVec3, yaw: f64, doors: bool) {
     kit.chamfer_block(Coat::Paint, size, 0.02, pose(center, v(0.0, yaw, 0.0)));
+    // A bolted lid on top, on a hinge pin along the back: the driver looks straight
+    // down on it from a metre away, where a bare box top reads as a painted slab.
+    let top = size.y / 2.0;
+    kit.chamfer_block(
+        Coat::Paint,
+        v(size.x - 0.07, SIGHT_LID * 2.0, size.z - 0.1),
+        0.006,
+        pose(yawed(center, yaw, v(0.0, top, 0.012)), v(0.0, yaw, 0.0)),
+    );
+    let pin = |side: f64| {
+        yawed(
+            center,
+            yaw,
+            v(side * size.x * 0.3, top + 0.006, 0.05 - size.z / 2.0),
+        )
+    };
+    kit.rod(Coat::Gunmetal, 0.011, pin(-1.0), pin(1.0), 6);
     let face = size.z / 2.0;
     let window = v(size.x * 0.7, size.y * 0.42, 0.012);
     let glass_at = yawed(center, yaw, v(0.0, size.y * 0.06, face));
@@ -1418,8 +1415,9 @@ pub(super) fn turret_outline(c: &Chassis) -> Vec<DVec2> {
     widest
 }
 
-/// The turret armor and its band in the deep trim.
-fn turret_armor(kit: &mut Kit, c: &Chassis, bevel: f64) -> [(Vec<DVec2>, f64); 3] {
+/// The turret armor and its band in the deep trim. The paint shader sets the rivets
+/// round its roof.
+fn turret_armor(kit: &mut Kit, c: &Chassis, bevel: f64) {
     let levels = turret_levels(c);
     kit.solid(Coat::Paint, &chamfered_levels(&levels, bevel));
     turret_band(
@@ -1429,15 +1427,13 @@ fn turret_armor(kit: &mut Kit, c: &Chassis, bevel: f64) -> [(Vec<DVec2>, f64); 3
         BAND_PROUD,
         Coat::Shade,
     );
-    levels
 }
 
 /// M1 Abrams: flat-faced wedge turret, long bustle with its rack, commander's
 /// cupola with the .50 cal, loader's M240, gunner's sight doghouse and CITV.
 fn balanced_turret(kit: &mut Kit, c: &Chassis, roof: f64, gun_y: f64) {
     let d = c.deck;
-    let levels = turret_armor(kit, c, 0.03);
-    roof_bolts(kit, &levels[2].0, roof, 0.08, 0.17);
+    turret_armor(kit, c, 0.03);
     mantlet(kit, gun_y, 1.13, v(0.46, 0.32, 0.2), 0.068, -0.17);
     // Gunner's primary sight doghouse (right front) with open ballistic doors.
     sight_head(
@@ -1484,6 +1480,7 @@ fn balanced_turret(kit: &mut Kit, c: &Chassis, roof: f64, gun_y: f64) {
     for side in [-1.0, 1.0] {
         cavity_cover(kit, roof, side);
     }
+    breech_plate(kit, roof);
     // Bustle rack and its load: bags, rolled tarp, water cans and an ammo box.
     stowage_rack(kit, 0.96, -1.3, -2.18, d + 0.2, d + 0.5);
     bag(kit, v(0.5, d + 0.205, -2.02), v(0.5, 0.26, 0.26), 0.05);
@@ -1506,6 +1503,39 @@ fn balanced_turret(kit: &mut Kit, c: &Chassis, roof: f64, gun_y: f64) {
         lifting_eye(kit, v(x, roof, z));
     }
 }
+
+/// The Bruiser's bolted access plate over the breech, between its two sights, and a
+/// run of spare track links clamped down across it: the roof its driver looks over
+/// reads as fitted armor with the crew's spares on it.
+fn breech_plate(kit: &mut Kit, roof: f64) {
+    let outline = p2(&[(0.22, 0.28), (0.19, 0.86), (-0.19, 0.86), (-0.22, 0.28)]);
+    let rings = vec![
+        sloped_ring(&outline, |_| roof - 0.002),
+        sloped_ring(&outline, |_| roof + COVER_THICKNESS - 0.006),
+        sloped_ring(&inset(&outline, 0.006), |_| roof + COVER_THICKNESS),
+    ];
+    kit.solid(Coat::Paint, &rings);
+    // The links and their guide horns, a finger apart, under one clamping bar.
+    let (z, link) = (0.68, v(0.078, 0.034, 0.15));
+    let y = roof + COVER_THICKNESS + link.y / 2.0;
+    for i in 0..SPARE_LINKS {
+        let x = (f64::from(i) - f64::from(SPARE_LINKS - 1) / 2.0) * (link.x + 0.009);
+        kit.block(Coat::Steel, link, shift(v(x, y, z)));
+        kit.block(
+            Coat::Steel,
+            v(0.026, 0.04, 0.034),
+            shift(v(x, y + 0.03, z + 0.03)),
+        );
+    }
+    kit.block(
+        Coat::Dark,
+        v(0.4, 0.014, 0.026),
+        shift(v(0.0, y + link.y / 2.0 + 0.004, z - 0.03)),
+    );
+}
+
+/// Spare track links on the Bruiser's breech plate.
+const SPARE_LINKS: u32 = 4;
 
 /// Thickness of an armor cavity cover on the turret roof.
 const COVER_THICKNESS: f64 = 0.016;
@@ -1537,8 +1567,7 @@ fn cavity_cover(kit: &mut Kit, roof: f64, side: f64) {
 /// tiles, panoramic commander's sight, laser dazzler and the 12.7 mm HMG.
 fn heavy_turret(kit: &mut Kit, c: &Chassis, roof: f64, gun_y: f64) {
     let d = c.deck;
-    let levels = turret_armor(kit, c, 0.03);
-    roof_bolts(kit, &levels[2].0, roof, 0.08, 0.17);
+    turret_armor(kit, c, 0.03);
     // Arrowhead wedges, their tops dipping toward the tips.
     for side in [-1.0, 1.0] {
         let outline: Vec<DVec2> = p2(&[
@@ -1579,7 +1608,18 @@ fn heavy_turret(kit: &mut Kit, c: &Chassis, roof: f64, gun_y: f64) {
             }
         }
     }
-    mantlet(kit, gun_y, 1.3, v(0.38, 0.3, 0.42), 0.074, -0.13);
+    let shield = v(0.38, 0.3, 0.42);
+    mantlet(kit, gun_y, 1.3, shield, 0.074, -0.13);
+    // The shield's bolted top cover: its driver looks down on it all match.
+    let cover = v(0.0, gun_y + shield.y / 2.0, 1.3 - shield.z / 2.0);
+    kit.chamfer_block(Coat::Gunmetal, v(0.27, 0.03, 0.3), 0.007, shift(cover));
+    for (x, z) in [(-0.1, -0.115), (0.1, -0.115), (-0.1, 0.115), (0.1, 0.115)] {
+        kit.block(
+            Coat::Steel,
+            v(0.026, 0.014, 0.026),
+            shift(cover + v(x, 0.018, z)),
+        );
+    }
     // Commander's panoramic sight (right front) and gunner's sight (left).
     let pano = v(-0.48, roof, 0.06);
     kit.post(Coat::Gunmetal, 0.075, 0.12, pano, 10);
@@ -1679,8 +1719,7 @@ fn heavy_turret(kit: &mut Kit, c: &Chassis, roof: f64, gun_y: f64) {
 /// heads, cupola with .50 cal, loader's M240 and a rear basket.
 fn scout_turret(kit: &mut Kit, c: &Chassis, roof: f64, gun_y: f64) {
     let d = c.deck;
-    let levels = turret_armor(kit, c, 0.025);
-    roof_bolts(kit, &levels[2].0, roof, 0.07, 0.16);
+    turret_armor(kit, c, 0.025);
     // Bolted side armor modules, leaning with the turret sides.
     for side in [-1.0, 1.0] {
         let lean = side * 0.06;
@@ -1990,6 +2029,9 @@ fn stencil_number(kit: &mut Kit, text: &str, center: DVec3, right: DVec3, up: DV
 /// The gun tube from the breech (inside the turret) to the muzzle face: thermal
 /// sleeve with clamp bands, bore evacuator, muzzle brake or reference sensor.
 /// The bore disc named `muzzle` is added by the caller.
+/// Length along the tube of each clamp that holds the bore evacuator.
+const EVACUATOR_CLAMP: f64 = 0.032;
+
 fn gun(kit: &mut Kit, c: &Chassis) {
     let r = tube_radius(c);
     let muzzle = muzzle_z(c);
@@ -2060,19 +2102,37 @@ fn gun(kit: &mut Kit, c: &Chassis) {
             axis,
         );
     }
+    // The bore evacuator: a painted drum with rounded shoulders between two steel
+    // clamps, so it reads as a part fitted over the tube.
     let bulge = r * 1.62;
     let [e0, e1] = evacuator;
     kit.turned(
         Coat::Paint,
         &p2(&[
-            (sleeve, e0),
-            (bulge, e0 + 0.07),
-            (bulge, e1 - 0.07),
-            (sleeve, e1),
+            (r * 1.38, e0 + EVACUATOR_CLAMP),
+            (r * 1.55, e0 + 0.07),
+            (bulge, e0 + 0.105),
+            (bulge, e1 - 0.105),
+            (r * 1.55, e1 - 0.07),
+            (r * 1.38, e1 - EVACUATOR_CLAMP),
         ]),
-        GUN_SIDES,
+        EVACUATOR_SIDES,
         axis,
     );
+    for z in [e0, e1 - EVACUATOR_CLAMP] {
+        let clamp = r * 1.44;
+        kit.turned(
+            Coat::Gunmetal,
+            &p2(&[
+                (sleeve, z),
+                (clamp, z),
+                (clamp, z + EVACUATOR_CLAMP),
+                (sleeve, z + EVACUATOR_CLAMP),
+            ]),
+            TUBE_SIDES,
+            axis,
+        );
+    }
     let bore = r * 0.76;
     if c.scout {
         // Multi-baffle muzzle brake.
