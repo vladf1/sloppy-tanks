@@ -19,6 +19,16 @@ const WEAR_CRACK = 0.07;
 const WEAR_PATCH_CELL = 8.5;
 const WEAR_DRIP_CELL = 2.7;
 const WEAR_TYRE_CELL = 0.66;
+// The yards were poured in blocks of three slabs by three, some years apart.
+const WEAR_POUR = 18.0;
+// Each yard drains to a channel let into the slab joint at this |z|, between these |x|, and
+// its half width; and the two ways vehicles take through a yard, as |x|, with half their
+// gauge. All in metres, the same in the four yards.
+const WEAR_DRAIN_Z = 24.0;
+const WEAR_DRAIN_SPAN = vec2f(8.4, 46.0);
+const WEAR_DRAIN_HALF = 0.22;
+const WEAR_ROUTES = vec2f(22.6, 40.2);
+const WEAR_GAUGE = 1.15;
 
 // A wandering crack through the noise's middle level, `scale` metres between bends: 1 on
 // its line, broken where a second noise runs low.
@@ -137,10 +147,18 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     // brown with it.
     let era = apron_cell_hash(cell + vec2f(139.0, 77.0));
     var m = vec3f(grime * mix(0.97, 1.03, slab.w));
-    if era.x > 0.9 {
+    if era.x > 0.95 {
         m = m * mix(vec3f(0.89, 0.93, 0.99), vec3f(0.95, 0.99, 1.05), era.y);
-    } else if era.x < 0.08 {
+    } else if era.x < 0.05 {
         m = m * mix(vec3f(0.81, 0.79, 0.77), vec3f(0.89, 0.87, 0.84), era.y);
+    }
+    // The pours' ages: most of the yard warm and worn, some blocks older, browner and darker,
+    // some new, paler and greyer. Blocks this wide read as history; single slabs as a board.
+    let pour = apron_hash(floor(p / WEAR_POUR) + vec2f(19.0, 43.0));
+    if pour.x > 0.68 {
+        m = m * mix(vec3f(1.05, 1.11, 1.2), vec3f(0.97, 1.03, 1.12), pour.y);
+    } else if pour.x < 0.4 {
+        m = m * mix(vec3f(0.63, 0.615, 0.59), vec3f(0.74, 0.72, 0.69), pour.y);
     }
     var roughness = WEAR_CONCRETE_ROUGHNESS;
     // Ghosts of bay lines ground off when the yard was re-marked.
@@ -324,6 +342,42 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
         m = m * wear_tint(vec3f(0.38, 0.37, 0.36), clamp(scuff, 0.0, 1.0) * 0.72);
         roughness = mix(roughness, 0.82, clamp(scuff, 0.0, 1.0));
     }
+    // The ways through the yard: two wheel paths a tank's width apart, rubbed dark and
+    // smooth, weaving a little and thinning out between the bays.
+    let q = abs(p);
+    let quarter = select(0.0, 1.0, p.x > 0.0) + select(0.0, 2.0, p.y > 0.0);
+    let route = select(WEAR_ROUTES.x, WEAR_ROUTES.y, q.x > (WEAR_ROUTES.x + WEAR_ROUTES.y) * 0.5);
+    let route_off = q.x - route + (apron_noise(vec2f(p.y / 11.0, route + quarter * 7.0)) - 0.5) * 2.2;
+    let path = (abs(route_off) - WEAR_GAUGE) * (1.0 / 0.28);
+    let passed = smoothstep(0.28, 0.62, apron_noise(vec2f(p.y / 12.0, route * 3.0 + quarter * 5.0)));
+    let paths = (exp(-path * path) * mix(0.5, 1.0, passed) + (1.0 - smoothstep(0.9, 2.6, abs(route_off))) * 0.28)
+        * smoothstep(0.3, 1.2, fixture.x);
+    m = m * wear_tint(vec3f(0.4, 0.375, 0.345), clamp(paths, 0.0, 1.0) * 0.68 * mix(0.8, 1.1, mottle));
+    roughness = mix(roughness, 0.8, clamp(paths, 0.0, 1.0) * 0.6);
+    // One cut-out a yard, made good in fresh grey concrete or black cold-lay asphalt, the
+    // saw's overrun and a tar seam round it.
+    let mend = apron_hash(vec2f(quarter * 3.0 + 7.0, 101.0));
+    let mend_half = vec2f(1.7 + 0.9 * mend.z, 1.3 + 0.7 * mend.w);
+    let mend_rel = abs(q - vec2f(13.5 + 3.0 * mend.x, 31.0 + 4.0 * mend.y)) - mend_half;
+    let mend_d = max(mend_rel.x, mend_rel.y) + (apron_noise(p * 3.0) - 0.5) * 0.05;
+    let mended = 1.0 - smoothstep(-0.05, 0.03, mend_d);
+    let black = abs(quarter - 1.5) > 1.0;
+    m = mix(m, select(vec3f(1.04, 1.09, 1.16), vec3f(0.3, 0.31, 0.33), black) * mix(0.86, 1.06, mottle), mended * 0.9);
+    roughness = mix(roughness, 0.86, mended);
+    m = m * (1.0 - 0.45 * (1.0 - smoothstep(0.04, 0.12, abs(mend_d))));
+    // The drain channel: a dark cast grating between pale new kerbs, and the dirt that rain
+    // leaves on its way there.
+    let drain_x = min(q.x - WEAR_DRAIN_SPAN.x, WEAR_DRAIN_SPAN.y - q.x);
+    if drain_x > 0.0 {
+        let drain_d = abs(q.y - WEAR_DRAIN_Z);
+        let runs = apron_noise(vec2f(p.x * 1.7, quarter * 9.0 + 3.0));
+        m = m * wear_tint(vec3f(0.62, 0.57, 0.5), (1.0 - smoothstep(0.3, 0.7 + 1.8 * runs, drain_d)) * 0.55);
+        m = mix(m, vec3f(0.98, 0.99, 1.0) * mix(0.8, 1.0, runs), (1.0 - smoothstep(0.4, 0.5, drain_d)) * 0.35);
+        // Cast in lengths of a metre and a half, a bar of light between them.
+        let bar = smoothstep(0.03, 0.1, abs(fract(p.x / 1.5) - 0.5) * 1.5);
+        m = mix(m, vec3f(0.27, 0.262, 0.25) * mix(0.8, 1.15, runs) * mix(1.45, 1.0, bar), 1.0 - smoothstep(WEAR_DRAIN_HALF - 0.05, WEAR_DRAIN_HALF + 0.05, drain_d));
+        roughness = mix(roughness, 0.7, 1.0 - smoothstep(WEAR_DRAIN_HALF - 0.05, WEAR_DRAIN_HALF + 0.05, drain_d));
+    }
     let parked = wear_parked(p, fixture.x);
     m = m * wear_tint(vec3f(0.3, 0.28, 0.26), parked * 0.8);
     roughness = mix(roughness, 0.72, parked);
@@ -371,18 +425,23 @@ fn wear_asphalt(p: vec2f, along_z: bool, grime: f32, mottle: f32, offsets: vec4f
     let across = select(offsets.y, offsets.x, along_z);
     let half = select(offsets.w, offsets.z, along_z);
     let lane_along = select(p.x, p.y, along_z);
-    let traffic = apron_traffic(across, half);
+    // The wheel paths weave with the drivers and fade out for stretches, each side of the
+    // lane on its own: ruled straight and even they read as stripes from the air.
+    let side = select(0.0, 1.0, across > 0.0) + select(0.0, 5.0, along_z);
+    let weave = (apron_noise(vec2f(lane_along / 8.5, side * 9.1 + 2.3)) - 0.5) * 1.3;
+    let polish = smoothstep(0.3, 0.72, apron_noise(vec2f(lane_along / 5.2, across * 0.55 + side * 7.7)));
+    let traffic = apron_traffic(across + weave, half) * vec2f(mix(0.1, 1.15, polish), 1.0);
     let worn = apron_noise(p / 11.0 + 5.0);
     let ravel = smoothstep(half - 1.1, half - 0.15, abs(across)) * (0.5 + 0.5 * mottle);
     // Lines of rubber laid by single tyres: narrow, wandering a little with the
     // drivers, each its own width and strength and coming and going along the lane,
     // thickest on the wheel paths.
-    let steer = across + (apron_noise(vec2f(lane_along / 17.0, 3.7)) - 0.5) * 0.9;
+    let steer = across + (apron_noise(vec2f(lane_along / 17.0, 3.7)) - 0.5) * 1.3 + weave * 0.5;
     let tyre_cell = floor(steer / WEAR_TYRE_CELL);
     let tyre_hash = apron_hash(vec2f(tyre_cell + 31.0, floor(lane_along / 41.0) + select(9.0, 23.0, along_z)));
     let tyre_off = abs(steer - (tyre_cell + 0.3 + 0.4 * tyre_hash.x) * WEAR_TYRE_CELL);
     let tyre_half = 0.05 + 0.08 * tyre_hash.y;
-    let tyre_runs = smoothstep(0.46, 0.62, apron_noise(vec2f(lane_along / 6.5, tyre_cell * 7.3 + 1.5)) + traffic.x * 0.12);
+    let tyre_runs = smoothstep(0.46, 0.62, apron_noise(vec2f(lane_along / 3.8, tyre_cell * 7.3 + 1.5)) + traffic.x * 0.12);
     let tyre = (1.0 - smoothstep(tyre_half * 0.6, tyre_half + 0.05, tyre_off)) * tyre_runs * step(0.4, tyre_hash.z + traffic.x * 0.3)
         * mix(0.35, 1.0, tyre_hash.w) * mix(0.7, 1.0, apron_noise(vec2f(across * 14.0, lane_along * 1.1)));
     // Oil dripped down the middle of each traffic half, spot by spot.
@@ -482,7 +541,8 @@ fn fs_bake(input: BakeOut) -> @location(0) vec4f {
     let standing = wear_standing(p);
     let near_standing = max(min(standing.x, standing.y), 0.0);
     let contact = max(
-        (1.0 - smoothstep(0.0, 0.8, fixture.x)) * 0.42 + (1.0 - smoothstep(0.0, 3.2, fixture.x)) * 0.16,
+        // A tight dark line at the foot, where no light gets in, then quickly out into the open.
+        (1.0 - smoothstep(0.04, 0.3, fixture.x)) * 0.36 + (1.0 - smoothstep(0.0, 1.0, fixture.x)) * 0.26 + (1.0 - smoothstep(0.0, 3.2, fixture.x)) * 0.12,
         (1.0 - smoothstep(0.05, 0.4, near_standing)) * 0.4 + (1.0 - smoothstep(0.0, 1.5, near_standing)) * 0.3,
     );
     let hollow = apron_noise(p / 7.0 + 3.3) * 0.7 + apron_noise(p / 2.1) * 0.3;

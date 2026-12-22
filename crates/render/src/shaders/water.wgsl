@@ -253,9 +253,9 @@ fn vs_water(@location(0) position: vec3f, @location(2) uv: vec2f) -> WaterOut {
 // The wave page at `p` metres, `tile` metres across, turned by the unit vector `axis`
 // and drifting `drift` tiles: x, z the surface's slope over the world's x and z, y the
 // height above its middle, w the foam lace.
-fn waves(p: vec2f, axis: vec2f, tile: f32, drift: vec2f) -> vec4f {
+fn waves(p: vec2f, axis: vec2f, tile: f32, drift: vec2f, blur: f32) -> vec4f {
     let turned = vec2f(p.x * axis.x + p.y * axis.y, p.y * axis.x - p.x * axis.y);
-    let page = textureSample(water_waves, water_sampler, turned / tile + drift);
+    let page = textureSampleBias(water_waves, water_sampler, turned / tile + drift, blur);
     let slope = page.xy * 2.0 - 1.0;
     return vec4f(slope.x * axis.x - slope.y * axis.y, page.z - WAVE_MIDDLE, slope.x * axis.y + slope.y * axis.x, page.w);
 }
@@ -290,9 +290,12 @@ fn harbor_water(input: WaterOut, footprint: f32) -> vec3f {
     let gust_a = textureSample(water_normals, water_sampler, p / 173.0 + vec2f(t * 0.0021, t * 0.0013)).r;
     let gust_b = textureSample(water_normals, water_sampler, vec2f(p.y, -p.x) / 91.0 - vec2f(t * 0.0017, 0.0)).g;
     let gust = smoothstep(0.38, 0.62, gust_a * 0.6 + gust_b * 0.4);
-    // The swell rolling in, the chop riding on it across its line, and ripples.
-    let swell = waves(p, vec2f(0.94, 0.34), 47.0, vec2f(t * 0.004, t * 0.027));
-    let chop = waves(p, vec2f(0.77, -0.64), 15.5, vec2f(-t * 0.013, t * 0.043));
+    // The swell rolling in, the chop riding on it across its line, and ripples. Near by both
+    // are read some mips down: the page's sharp folds, drawn large, mirrored the sky as pale
+    // curled strokes that read as scribbles, where broad soft slopes read as swell.
+    let soft = 1.0 - smoothstep(0.05, 0.3, footprint);
+    let swell = waves(p, vec2f(0.94, 0.34), 47.0, vec2f(t * 0.004, t * 0.027), 2.2 * soft);
+    let chop = waves(p, vec2f(0.77, -0.64), 15.5, vec2f(-t * 0.013, t * 0.043), 3.4 * soft);
     let ripple = textureSample(water_normals, water_sampler, p / 3.1 + vec2f(t * 0.031, -t * 0.023)).rg * 2.0 - 1.0;
     // Foam's web, frayed by a finer one so its cells never show.
     let web = textureSample(water_waves, water_sampler, p / 8.3 + vec2f(swell.y * 0.06, t * 0.011)).a;
@@ -385,8 +388,9 @@ fn harbor_water(input: WaterOut, footprint: f32) -> vec3f {
     // ripple on a wave's flank tilts its facet to the sun.
     let half_way = normalize(sun + eye);
     let sheen = pow(max(dot(half_way, mirror_normal), 0.0), 40.0) * blurred * 0.4;
-    let facet = normalize(vec3f(ripple - slope * 1.6 + (fray.rg * 2.0 - 1.0) * 0.9, 1.0).xzy);
-    let glint = smoothstep(0.98, 1.0, dot(facet, half_way)) * smoothstep(0.1, 0.35, height) * (0.3 + 0.7 * gust) * (1.0 - smoothstep(0.05, 0.16, footprint));
+    // They gather on the few crests the wind has roughened, never strewn over the water.
+    let facet = normalize(vec3f(ripple * 1.1 - slope * 1.6, 1.0).xzy);
+    let glint = smoothstep(0.955, 0.995, dot(facet, half_way)) * smoothstep(0.08, 0.26, height) * smoothstep(0.3, 0.7, gust) * (1.0 - smoothstep(0.05, 0.16, footprint));
     var color = mix(scatter * mix(WATER_SHADE, 1.0, sunlit), reflected * mix(0.75, 1.0, sunlit), mirror_weight)
         + sun_color * (sheen + glint * 0.9) * sunlit;
 

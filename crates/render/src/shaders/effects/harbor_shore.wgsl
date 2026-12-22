@@ -172,7 +172,10 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // landform with a wooded skirt rather than camouflage blotches.
     let treeline = 1.0 - smoothstep(SHORE_TREELINE.x, SHORE_TREELINE.y, f.world.y + (woods - 0.5) * 30.0);
     // The woods' edge is ragged by the crowns along it, never a smooth blob.
-    let crown_noise = shore_noise(ground / 4.2) * 0.6 + shore_noise(ground / 1.6 + 7.0) * 0.4;
+    // The crowns are laid out over the slope, not the map: seen from the yard a steep
+    // hillside otherwise drew them down it in smears.
+    let draped = ground + normalize(ground + vec2f(1e-3)) * f.world.y * 0.9;
+    let crown_noise = shore_noise(draped / 4.2) * 0.6 + shore_noise(draped / 1.6 + 7.0) * 0.4;
     let woods_edge = woods * 0.8 + slope * 0.3 + 0.17 - (1.0 - treeline) * 0.55 + (crown_noise - 0.5) * 0.2;
     let woods_aa = max(fwidth(woods_edge), 1e-4) + 0.012;
     let forest = smoothstep(0.5 - woods_aa, 0.5 + woods_aa, woods_edge);
@@ -184,7 +187,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     var crowns = 0.5;
     if forest * terrain > 0.0 {
         let toward_sun = normalize(frame.sun_direction.xz + vec2f(1e-4)) * SHORE_CLUMP_STEP;
-        let clump_at = ground / SHORE_CLUMP;
+        let clump_at = draped / SHORE_CLUMP;
         let clump = shore_noise(clump_at) * 0.6 + shore_noise(clump_at * 2.7 + 5.0) * 0.4;
         let sunward = shore_noise(clump_at + toward_sun) * 0.6 + shore_noise((clump_at + toward_sun) * 2.7 + 5.0) * 0.4;
         let facing = clamp((clump - sunward) * 7.0 + 0.5, 0.0, 1.0);

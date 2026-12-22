@@ -8,7 +8,7 @@ use std::sync::Arc;
 use glam::DVec3;
 
 use crate::geometry::math::hex_to_linear;
-use crate::geometry::{Mesh, torus_geometry};
+use crate::geometry::{Mesh, box_geometry, torus_geometry};
 use crate::scene::{Material, Node};
 use crate::sim::math::Random;
 
@@ -77,7 +77,7 @@ fn hull_band(outline: &[[f64; 2]], bottom: f64, top: f64, lower_scale: f64, colo
     Node::mesh(Arc::new(flat), apron_material(ApronMode::Hull, 0xffffff))
 }
 
-const CARGO_PAINT: [u32; 5] = [0xcb7d43, 0x3b9394, 0x6e8eae, 0xbaad7c, 0xa76155];
+const CARGO_PAINT: [u32; 5] = [0xb97a4a, 0x3b9394, 0x6e8eae, 0xbaad7c, 0x94584c];
 const GRATING_DARK: u32 = 0x3d4548;
 /// The hatch covers over the holds, in the deck's worn grey.
 const HATCH_COVER: u32 = 0x6b716c;
@@ -196,20 +196,12 @@ fn container_ship(color: u32, variant: usize) -> Node {
         put(&mut ship, drum, x, if x > 0.0 { 4.75 } else { 3.3 }, z);
     }
     // Accommodation block, wraparound bridge glazing, deck rails and twin exhausts.
-    put(
-        &mut ship,
-        steel_box(8.0, 7.5, 10.5, 0xf0e6c9),
-        -26.0,
-        6.55,
-        0.0,
-    );
-    put(
-        &mut ship,
-        steel_box(9.3, 2.3, 11.4, 0xf0e6c9),
-        -25.5,
-        11.35,
-        0.0,
-    );
+    for ([w, h, d], x, y) in [
+        ([8.0, 7.5, 10.5], -26.0, 6.55),
+        ([9.3, 2.3, 11.4], -25.5, 11.35),
+    ] {
+        put(&mut ship, plated_box(w, h, d, HOUSE_WHITE), x, y, 0.0);
+    }
     put(
         &mut ship,
         box_part(9.7, 0.22, 11.8, 0xd9d4b9, DEFAULT_BOX_RADIUS),
@@ -222,28 +214,19 @@ fn container_ship(color: u32, variant: usize) -> Node {
     for (deck, y) in [4.5, 6.5, 8.5].into_iter().enumerate() {
         for side in [-1.0, 1.0] {
             for i in 0..4 {
-                put(
-                    &mut ship,
-                    box_part(0.75, 0.8, 0.08, CABIN_GLASS, 0.0),
-                    -28.9 + f64::from(i) * 1.9,
-                    y,
-                    side * 5.25,
-                );
+                let at = [-28.9 + f64::from(i) * 1.9, y, side * 5.25];
+                cabin_window(&mut ship, at, false);
             }
         }
         for i in 0..5 {
-            put(
-                &mut ship,
-                box_part(0.08, 0.8, 0.8, CABIN_GLASS, 0.0),
-                -30.0,
-                y,
-                -3.8 + f64::from(i) * 1.9,
-            );
+            let at = [-30.0, y, -3.8 + f64::from(i) * 1.9];
+            cabin_window(&mut ship, at, true);
         }
         if deck > 0 {
             put(
                 &mut ship,
-                box_part(8.12, 0.14, 10.62, 0xb9ab86, 0.0),
+                // A walkway round each deck, proud enough to shade the wall under it.
+                box_part(8.9, 0.14, 11.4, 0xc9c4b4, 0.0),
                 -26.0,
                 y - 1.0,
                 0.0,
@@ -254,7 +237,7 @@ fn container_ship(color: u32, variant: usize) -> Node {
         for i in 0..6 {
             put(
                 &mut ship,
-                box_part(1.05, 1.15, 0.08, 0x335b6c, 0.0),
+                box_part(1.05, 1.15, 0.08, CABIN_GLASS, 0.0),
                 -29.2 + f64::from(i) * 1.45,
                 11.4,
                 side * 5.72,
@@ -262,15 +245,25 @@ fn container_ship(color: u32, variant: usize) -> Node {
         }
         put(
             &mut ship,
-            box_part(0.08, 1.15, 8.8, 0x335b6c, 0.0),
+            box_part(0.08, 1.15, 4.4, CABIN_GLASS, 0.0),
             -20.82,
             11.4,
-            0.0,
+            side * 2.2,
         );
+        // Mullions between the bridge's panes.
+        for i in 0..4 {
+            put(
+                &mut ship,
+                box_part(0.06, 1.15, 0.12, HOUSE_WHITE, 0.0),
+                -20.77,
+                11.4,
+                side * (0.5 + f64::from(i) * 1.2),
+            );
+        }
         for i in 0..3 {
             put(
                 &mut ship,
-                box_part(0.08, 1.1, 1.1, 0x526e75, DEFAULT_BOX_RADIUS),
+                box_part(0.08, 1.1, 1.1, CABIN_GLASS, 0.0),
                 -21.95,
                 5.0 + f64::from(i) * 1.7,
                 side * 2.8,
@@ -372,7 +365,7 @@ fn container_ship(color: u32, variant: usize) -> Node {
         );
         put(
             &mut ship,
-            box_part(2.44, 0.7, 1.44, 0x335b6c, 0.0),
+            box_part(2.44, 0.7, 1.44, CABIN_GLASS, 0.0),
             -22.0,
             11.35,
             side * 7.1,
@@ -466,7 +459,7 @@ fn container_ship(color: u32, variant: usize) -> Node {
     );
     put(
         &mut ship,
-        box_part(0.06, 0.6, 1.0, 0x335b6c, 0.0),
+        box_part(0.06, 0.6, 1.0, CABIN_GLASS, 0.0),
         2.12,
         8.0,
         crane_z,
@@ -553,15 +546,47 @@ fn container_ship(color: u32, variant: usize) -> Node {
     ship
 }
 
-/// The ships' cabin windows.
-const CABIN_GLASS: u32 = 0x3d5f6e;
+/// The ships' windows: glass seen from outside by day, dark whatever the sky does.
+const CABIN_GLASS: u32 = 0x1c2b33;
+/// The steel frame round a cabin's window.
+const WINDOW_FRAME: u32 = 0x8d8c84;
+/// The ships' deckhouses, white enamel gone to cream.
+const HOUSE_WHITE: u32 = 0xe4dfd0;
+
+/// Metres of deckhouse per repeat of the hull's steel tile: so small that from the yard its
+/// pits average out and the walls read as smooth enamel, not concrete.
+const ENAMEL_TILE: f32 = 0.8;
+
+/// A cabin window in its frame, centred on `at` and facing along x or z.
+fn cabin_window(ship: &mut Node, at: [f64; 3], faces_x: bool) {
+    for (size, proud, color) in [(1.0, 0.06, WINDOW_FRAME), (0.76, 0.12, CABIN_GLASS)] {
+        let (w, d) = if faces_x {
+            (proud, size)
+        } else {
+            (size, proud)
+        };
+        put(ship, box_part(w, size, d, color, 0.0), at[0], at[1], at[2]);
+    }
+}
+
+/// A box of a ship's upperworks in the hull's own plated, streaked paint, drawn with it.
+fn plated_box(w: f64, h: f64, d: f64, color: u32) -> Node {
+    let mut mesh = box_geometry(w, h, d);
+    mesh.uvs = mesh
+        .positions
+        .iter()
+        .map(|p| [(p[0] + p[2]) / ENAMEL_TILE, p[1] / ENAMEL_TILE])
+        .collect();
+    mesh.colors = vec![hex_to_linear(color).map(|channel| channel as f32); mesh.positions.len()];
+    Node::mesh(Arc::new(mesh), apron_material(ApronMode::Hull, 0xffffff))
+}
 /// Paint of the ships' deck cranes.
 const DECK_CRANE: u32 = 0xe2b443;
 
 const CRANE_GOLD: u32 = 0xe9b347;
 /// The side berths' older pair, in a signal red long faded, still warm against the teal
 /// water.
-const CRANE_SIGNAL: u32 = 0x8c4034;
+const CRANE_SIGNAL: u32 = 0x974938;
 /// Machinery house roof and the walkway grating around it.
 const ROOF_GREY: u32 = 0xb4b9b4;
 const GRATING: u32 = 0x5d676a;

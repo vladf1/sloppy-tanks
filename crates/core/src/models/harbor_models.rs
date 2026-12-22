@@ -114,13 +114,16 @@ pub(super) const CONTAINER_ROUGHNESS: f32 = 0.58;
 
 /// How much of its paint's red, green and blue the darkest grime on a rib hides: brown.
 const RIB_GRIME: [f64; 3] = [0.36, 0.41, 0.46];
+/// The share of a groove's grime that the crest beside it keeps.
+const CREST_GRIME: f64 = 0.15;
 /// How far grime reaches in from a corrugated panel's ends, metres.
 const END_GRIME_REACH: f64 = 1.5;
 
-/// How dirty each vertex of a container's part is, 0 to 1, from its wear-tile coordinates:
-/// on a wall, streaks down the ribs from the roof rail, no two ribs alike; on a roof, ribs
-/// that hold more dirt than others; on both, grime gathered toward the ends. Flat steel
-/// (`corrugated` false) stays clean, its wear is the tile's.
+/// How dirty each vertex of a container's part is, 0 to 1, from its wear-tile coordinates.
+/// Dirt lies in the grooves and rain and boots keep the crests clean: on a wall it streaks
+/// down each groove from the roof rail, no two alike; on a roof some grooves hold more than
+/// others; on both it gathers toward the ends. Flat steel (`corrugated` false) stays clean,
+/// its wear is the tile's.
 fn rib_grime(uvs: &[[f32; 2]], corrugated: bool) -> impl Iterator<Item = f64> {
     let along = |uv: &[f32; 2]| f64::from(uv[0]);
     let first = uvs.iter().map(along).fold(f64::MAX, f64::min);
@@ -138,21 +141,23 @@ fn rib_grime(uvs: &[[f32; 2]], corrugated: bool) -> impl Iterator<Item = f64> {
         };
         let from_end = (along(uv) - first).min(last - along(uv)) * tile;
         let ends = 1.0 - smoothstep(from_end, 0.0, END_GRIME_REACH);
-        // A value per rib, blended between ribs.
+        // A value per rib, and whether this vertex stands in its groove: the profile's folds
+        // lie at `PROFILE_BREAKS`, so the thresholds between them are never near a vertex.
         let rib = along(uv) * ribs;
-        let held = |salt: f64| {
-            let of = |k: f64| (k * 0.754_877_666 + salt).rem_euclid(1.0);
-            let (k, t) = (rib.floor(), rib - rib.floor());
-            of(k) + (of(k + 1.0) - of(k)) * t
+        let held = |salt: f64| (rib.floor() * 0.754_877_666 + salt).rem_euclid(1.0);
+        let grooved = if (0.45..0.95).contains(&(rib - rib.floor())) {
+            1.0
+        } else {
+            CREST_GRIME
         };
         if wall {
             let height = (v - 0.5) * 2.0;
             let streak = smoothstep(held(0.2), 0.4, 0.9) * 0.95;
             let foot = 0.18 + 0.3 * held(0.55);
-            (foot + (streak - foot) * height + ends * (0.6 - 0.3 * height)).min(1.0)
+            ((foot + (streak - foot) * height) * grooved + ends * (0.6 - 0.3 * height)).min(1.0)
         } else {
             let side = if v < 0.25 { 0.15 } else { 0.62 };
-            (smoothstep(held(side), 0.4, 1.0) * 0.8 + ends * 0.45).min(1.0)
+            ((0.25 + 0.75 * smoothstep(held(side), 0.3, 1.0)) * grooved + ends * 0.35).min(1.0)
         }
     })
 }
@@ -685,7 +690,9 @@ fn container_parts(group: &mut Node, length: f64, depth: f64, h: f64, line: u32)
 
 /// Paint of the shipping lines whose boxes a ship's cargo mixes in
 /// (`harbor_vessels::CARGO_PAINT`).
-const FREIGHT_LINES: [u32; 5] = [0xcb7d43, 0x3b9394, 0x6e8eae, 0xbaad7c, 0xa76155];
+const FREIGHT_LINES: [u32; 5] = [0xb97a4a, 0x3b9394, 0x6e8eae, 0xbaad7c, 0x94584c];
+/// How much of its brightness a stowed box's paint has kept.
+const STOWED_FADE: [f64; 4] = [0.8, 0.55, 0.68, 0.92];
 /// A twenty-foot box's length and width, metres: a block of ship's cargo is stowed
 /// as boxes of about this size.
 const BOX_LENGTH: f64 = 6.1;
@@ -696,14 +703,16 @@ const STOW_GAP: f64 = 0.14;
 
 /// The paint of box `index` of a block of cargo in `color`: the first box and most
 /// of the rest its own line's, with other lines' boxes mixed in, as a ship loads at
-/// many terminals.
+/// many terminals. Each has weathered its own amount: fresh paint on every box
+/// outshone the yard's.
 fn stowed_paint(color: u32, index: u32) -> u32 {
     let mixed = (color ^ index.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b) >> 27;
-    if index == 0 || mixed.is_multiple_of(3) {
+    let paint = if index == 0 || mixed.is_multiple_of(3) {
         color
     } else {
         FREIGHT_LINES[mixed as usize % FREIGHT_LINES.len()]
-    }
+    };
+    scale_hex_color(paint, STOWED_FADE[(mixed / 5) as usize % STOWED_FADE.len()])
 }
 
 /// A container stacked on a moored ship or in an outer quay's stacks. Seen only
