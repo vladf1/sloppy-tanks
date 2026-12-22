@@ -163,29 +163,30 @@ fn barrier_mesh(length: f64, h: f64, thickness: f64, segments: u32) -> Mesh {
         let tone = 0.84 + 0.24 * (f64::from(segment) * 0.618 + 0.35).fract();
         let color = [tone, tone * 0.99, tone * 0.96].map(|v| v as f32);
         // The first coordinate runs 0 to 1 along the segment, which the effect folds
-        // to the nearer end; its end faces are all end.
-        let mut triangle = |corners: [[f64; 3]; 3], end_face: bool| {
+        // to the nearer end, past the segment's number, which picks its broken corners;
+        // the far end stops just short, or it would count as the next segment's.
+        // The top's height runs on from 1 to 2 across it, away from its +z side.
+        let on_top = |z0: f64, y0: f64, z1: f64, y1: f64| y0 == h && y1 == h && z0 > z1;
+        let mut triangle = |corners: [[f64; 3]; 3], top: bool| {
             for [x, y, z] in corners {
                 positions.extend([x, y, z]);
-                let along = if end_face {
-                    0.0
-                } else {
-                    (x - start) / (end - start)
-                };
-                uvs.extend([along + striped, y / h]);
+                let along = ((x - start) / (end - start)).min(0.999);
+                let across = if top && z < 0.0 { 1.0 } else { 0.0 };
+                uvs.extend([along + f64::from(segment) + striped, y / h + across]);
                 colors.push(color);
             }
         };
         for pair in outline.windows(2) {
             let ((z0, y0), (z1, y1)) = (pair[0], pair[1]);
-            triangle([[start, y0, z0], [end, y0, z0], [end, y1, z1]], false);
-            triangle([[start, y0, z0], [end, y1, z1], [start, y1, z1]], false);
+            let top = on_top(z0, y0, z1, y1);
+            triangle([[start, y0, z0], [end, y0, z0], [end, y1, z1]], top);
+            triangle([[start, y0, z0], [end, y1, z1], [start, y1, z1]], top);
         }
         // End caps: the section is convex, so a fan from its first corner.
         for i in 1..outline.len() - 1 {
             let ((za, ya), (zb, yb), (zc, yc)) = (outline[0], outline[i], outline[i + 1]);
-            triangle([[end, ya, za], [end, yc, zc], [end, yb, zb]], true);
-            triangle([[start, ya, za], [start, yb, zb], [start, yc, zc]], true);
+            triangle([[end, ya, za], [end, yc, zc], [end, yb, zb]], false);
+            triangle([[start, ya, za], [start, yb, zb], [start, yc, zc]], false);
         }
     }
     let mut mesh = Mesh::from_f64(&positions, &[], &uvs, None);

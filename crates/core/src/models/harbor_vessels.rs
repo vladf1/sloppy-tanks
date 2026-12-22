@@ -9,12 +9,15 @@ use glam::DVec3;
 
 use crate::geometry::math::hex_to_linear;
 use crate::geometry::{Mesh, torus_geometry};
-use crate::scene::Node;
+use crate::scene::{Material, Node};
+use crate::sim::math::Random;
 
-use super::batching::batch;
+use super::batching::{batch, vertex_material};
 use super::effects_scenery::ApronMode;
 use super::harbor_models::{CargoShape, livery_decal, ship_container};
-use super::harbor_surfaces::{apron_box, apron_material, steel_beam, steel_box};
+use super::harbor_surfaces::{
+    HarborSurface, apron_box, apron_material, harbor_material, steel_beam, steel_box,
+};
 use super::model_primitives::{DEFAULT_BOX_RADIUS, box_part, cylinder_part, paint, put, rotated};
 use super::model_primitives::{adopt_children, beam};
 
@@ -585,6 +588,39 @@ const BOGIE: u32 = 0x6a7377;
 const GANTRY_HALF_SPAN: f64 = 4.6;
 const GANTRY_HALF_GAUGE: f64 = 2.6;
 const PORTAL_TOP: f64 = 18.0;
+/// The width of its legs, and the heights of the ties across the gauge, where a bolted
+/// splice clasps each leg.
+const LEG: f64 = 0.9;
+const LEG_TIES: [f64; 2] = [7.0, 12.5];
+/// A splice's height, how far its plates stand proud of the leg, and its bolts: where
+/// they sit across and up it (shares of each), their heads' half width and height.
+const SPLICE: f64 = 1.1;
+const SPLICE_LIFT: f64 = 0.04;
+const BOLTS: [f64; 2] = [-0.33, 0.33];
+const BOLT: f64 = 0.07;
+const BOLT_HEAD: f64 = 0.06;
+/// Faces of the crane's steel that look up have bleached, those that look down are sooty.
+const BLEACHED: f64 = 1.12;
+const SOOTY: f64 = 0.7;
+/// How unevenly its members have faded, and how far rust has crept into the paint at the
+/// foot of each that stands upright.
+const FADED: (f64, f64) = (0.72, 1.15);
+const FOOT_RUST: (f64, f64) = (0.2, 0.75);
+const STEEL_RUST: u32 = 0x5d3520;
+/// A leg's bevelled corners, worn toward bare steel by a different amount at each
+/// vertex, and the grime that runs down from the joint above over the length `RUN`.
+const BEVEL: f64 = 0.1;
+const CORNER_WEAR: (f64, f64) = (0.1, 0.75);
+const BARE_STEEL: u32 = 0xa39a8c;
+const RUN: f64 = 1.5;
+const RUN_SHARE: (f64, f64) = (0.45, 0.85);
+const GRIME: u32 = 0x2b211b;
+/// Thin members run into others at both ends, so they are drawn without end caps: those
+/// this slender (length over width) and at most this wide.
+const SLENDER: f64 = 4.0;
+const THIN: f64 = 0.6;
+/// A splice's plates against the paint of the leg they clasp.
+const PLATE_SHADE: f64 = 0.7;
 const BOOM_Y: f64 = 19.4;
 const BOOM_DEPTH: f64 = 1.5;
 const BOOM_TIP: f64 = -24.0;
@@ -592,6 +628,199 @@ const BACKREACH: f64 = 5.5;
 const APEX: [f64; 3] = [0.0, 29.0, 1.2];
 /// The spreader's drop below the trolley.
 const SPREADER_DROP: f64 = 8.0;
+
+/// One lift of a crane's leg, standing `length` tall on `foot` between two joints: a
+/// bevelled box column without ends, in the leg's paint, its corners rubbed to the
+/// steel, rust at its foot and grime under the joint above.
+fn leg_lift(group: &mut Node, foot: DVec3, length: f64, color: u32) {
+    let mut rng = Random::new(foot.x * 7.3 + foot.y * 3.1 + foot.z * 5.7 + 400.0);
+    let paint = hex_to_linear(color);
+    let [bare, rust, grime] = [BARE_STEEL, STEEL_RUST, GRIME].map(hex_to_linear);
+    let mix = |a: [f64; 3], b: [f64; 3], t: f64| -> [f64; 3] {
+        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
+    };
+    let tone = rng.range(FADED.0, FADED.1);
+    let faded = paint.map(|c| c * tone);
+    let (half, inner) = (LEG / 2.0, LEG / 2.0 - BEVEL);
+    // Round the column: each side's two edges, so sides and bevels alternate.
+    let ring = [
+        [inner, half],
+        [half, inner],
+        [half, -inner],
+        [inner, -half],
+        [-inner, -half],
+        [-half, -inner],
+        [-half, inner],
+        [-inner, half],
+    ];
+    let mut mesh = Mesh {
+        indices: Some(Vec::new()),
+        ..Mesh::default()
+    };
+    for k in 0..ring.len() {
+        let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+        let bevel = k % 2 == 0;
+        let normal = DVec3::new(a[0] + b[0], 0.0, a[1] + b[1]).normalize();
+        let base = mesh.positions.len() as u32;
+        for (y, dirt, share) in [
+            (0.0, rust, rng.range(FOOT_RUST.0, FOOT_RUST.1)),
+            (length - RUN, grime, 0.0),
+            (length, grime, rng.range(RUN_SHARE.0, RUN_SHARE.1)),
+        ] {
+            for [x, z] in [a, b] {
+                let clean = if bevel {
+                    mix(faded, bare, rng.range(CORNER_WEAR.0, CORNER_WEAR.1))
+                } else {
+                    faded
+                };
+                mesh.positions.push([x as f32, y as f32, z as f32]);
+                mesh.normals.push(normal.as_vec3().to_array());
+                mesh.uvs
+                    .push([((x + z) / 4.0) as f32, ((foot.y + y) / 4.0) as f32]);
+                mesh.colors.push(mix(clean, dirt, share).map(|c| c as f32));
+            }
+        }
+        let indices = mesh.indices.as_mut().expect("indexed");
+        for row in [base, base + 2] {
+            indices.extend([row, row + 1, row + 3, row, row + 3, row + 2]);
+        }
+    }
+    let mut node = steel_box(LEG, length, LEG, color);
+    if let Some(drawable) = &mut node.drawable {
+        drawable.mesh = Arc::new(mesh);
+        drawable.material = vertex_material(&drawable.material);
+    }
+    put(group, node, foot.x, foot.y, foot.z);
+}
+
+/// `mesh`, a box, without the two faces that end it, when it is a slender member.
+fn open_ended(mesh: &Mesh) -> Mesh {
+    let bounds = mesh.bounding_box();
+    let size = bounds.max - bounds.min;
+    let along = (0..3).fold(0, |best, k| if size[k] > size[best] { k } else { best });
+    let width = (0..3)
+        .filter(|&k| k != along)
+        .fold(0.0, |widest: f64, k| widest.max(size[k]));
+    let mut open = mesh.clone();
+    let Some(indices) = &mut open.indices else {
+        return open;
+    };
+    if width > THIN || size[along] < width * SLENDER {
+        return open;
+    }
+    let ends = |i: u32| mesh.normals[i as usize][along].abs() > 0.5;
+    let mut kept = Vec::new();
+    let mut place = vec![0; mesh.positions.len()];
+    for i in 0..mesh.positions.len() as u32 {
+        if !ends(i) {
+            place[i as usize] = kept.len() as u32;
+            kept.push(i as usize);
+        }
+    }
+    *indices = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|corners| !ends(corners[0]))
+        .flatten()
+        .map(|&i| place[i as usize])
+        .collect();
+    open.positions = kept.iter().map(|&i| mesh.positions[i]).collect();
+    open.normals = kept.iter().map(|&i| mesh.normals[i]).collect();
+    open.uvs = kept.iter().map(|&i| mesh.uvs[i]).collect();
+    open
+}
+
+/// The plates bolted round a crane's leg at `at`, in the leg's paint, with four bolt
+/// heads on each side that faces along the quay.
+fn splice(group: &mut Node, at: DVec3, color: u32) {
+    let size = LEG + 2.0 * SPLICE_LIFT;
+    let plate = [16, 8, 0].into_iter().fold(0, |plate, shift| {
+        let channel = f64::from((color >> shift) & 0xff) * PLATE_SHADE;
+        plate | ((channel as u32) << shift)
+    });
+    put(
+        group,
+        steel_box(size, SPLICE, size, plate),
+        at.x,
+        at.y,
+        at.z,
+    );
+    let mut heads = Mesh {
+        indices: Some(Vec::new()),
+        ..Mesh::default()
+    };
+    for side in [-1.0, 1.0] {
+        for across in BOLTS {
+            for up in BOLTS {
+                let middle = DVec3::new(across * size, up * SPLICE, side * size / 2.0);
+                let ring = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                    .map(|(x, y)| middle + DVec3::new(x * side, y, 0.0) * BOLT);
+                let tip = middle + DVec3::Z * side * BOLT_HEAD;
+                for k in 0..4 {
+                    let corners = [ring[k], ring[(k + 1) % 4], tip];
+                    let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+                    let base = heads.positions.len() as u32;
+                    for corner in corners {
+                        heads.positions.push(corner.as_vec3().to_array());
+                        heads.normals.push(normal.normalize().as_vec3().to_array());
+                        heads.uvs.push([corner.x as f32, corner.y as f32]);
+                    }
+                    let indices = heads.indices.as_mut().expect("indexed");
+                    indices.extend([base, base + 1, base + 2]);
+                }
+            }
+        }
+    }
+    let mut node = steel_box(size, SPLICE, size, color);
+    if let Some(drawable) = &mut node.drawable {
+        drawable.mesh = Arc::new(heads);
+    }
+    put(group, node, at.x, at.y, at.z);
+}
+
+fn crane_steel(color: u32) -> Arc<Material> {
+    harbor_material(HarborSurface::Steel, color)
+}
+
+/// Age those of `parts` that wear `finish` in their own color, in their vertex colors:
+/// each has faded its own amount, bleached above and sooty below, and rust has crept up
+/// the foot of the upright ones. They keep the finish's shared vertex material, so they
+/// draw as often as unaged ones.
+pub(super) fn weather(parts: &mut [Node], finish: fn(u32) -> Arc<Material>) {
+    let mut rng = Random::new(83.0);
+    let rust = hex_to_linear(STEEL_RUST);
+    for part in parts {
+        let Some(drawable) = &mut part.drawable else {
+            continue;
+        };
+        let plain = finish(drawable.material.color.0);
+        if !Arc::ptr_eq(&drawable.material, &plain) {
+            continue;
+        }
+        let paint = hex_to_linear(drawable.material.color.0);
+        let mut mesh = open_ended(&drawable.mesh);
+        let tone = rng.range(FADED.0, FADED.1);
+        let crept = rng.range(FOOT_RUST.0, FOOT_RUST.1);
+        let bounds = mesh.bounding_box();
+        let upright = bounds.max.y - bounds.min.y > 4.0 * (bounds.max.x - bounds.min.x);
+        mesh.colors = mesh
+            .positions
+            .iter()
+            .zip(&mesh.normals)
+            .map(|(&point, &normal)| {
+                let up = (part.rotation * DVec3::from(normal.map(f64::from))).y;
+                let light = if up > 0.0 { BLEACHED } else { SOOTY };
+                let light = tone * (1.0 + (light - 1.0) * up.abs());
+                let foot = upright && f64::from(point[1]) < 0.0;
+                let share = if foot { crept } else { 0.0 };
+                std::array::from_fn(|k| (paint[k] * light * (1.0 - share) + rust[k] * share) as f32)
+            })
+            .collect();
+        drawable.mesh = Arc::new(mesh);
+        drawable.material = vertex_material(&plain);
+    }
+}
 
 /// A ship-to-shore gantry crane on its quay plinth: four legs on wheel bogies, a
 /// braced portal, an A-frame apex whose stays carry the boom, a machinery house
@@ -623,7 +852,14 @@ fn gantry_crane(livery: CraneLivery) -> Node {
                 put(g, wheel, x + dx, 0.42, z);
             }
             put(g, steel_box(1.2, 0.5, 1.2, gold), x, 1.4, z);
-            steel_beam(g, [x, 1.4, z], [x, PORTAL_TOP + 0.6, z], 0.9, gold);
+            // The leg stands in lifts, joined where the ties meet it.
+            let joints = [1.4, LEG_TIES[0], LEG_TIES[1], PORTAL_TOP + 0.6];
+            for lift in joints.windows(2) {
+                leg_lift(g, DVec3::new(x, lift[0], z), lift[1] - lift[0], gold);
+            }
+            for y in LEG_TIES {
+                splice(g, DVec3::new(x, y, z), gold);
+            }
             // Red-and-white collision band at the foot of each leg.
             for band in 0..4 {
                 let color = if band % 2 == 0 {
@@ -659,7 +895,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
     for side in [-1.0, 1.0] {
         let x = side * GANTRY_HALF_SPAN;
         // Leg ties across the gauge and a K-brace on each portal frame.
-        for y in [7.0, 12.5] {
+        for y in LEG_TIES {
             steel_beam(
                 g,
                 [x, y, -GANTRY_HALF_GAUGE],
@@ -882,6 +1118,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
         BOOM_Y - 2.55,
         trolley_z - 0.65,
     );
+    weather(&mut g.children, crane_steel);
     batch(g);
 
     let mut load = Node::group("");
@@ -925,6 +1162,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
     );
     cargo.position.y = -SPREADER_DROP - 0.25 - 2.6;
     adopt_children(&mut load, cargo);
+    weather(&mut load.children, crane_steel);
     batch(&mut load);
     put(&mut group, load, 0.0, BOOM_Y - 1.6, trolley_z);
     group

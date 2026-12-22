@@ -103,6 +103,19 @@ fn wear_parked(p: vec2f, fixture: f32) -> f32 {
     return berth * stand * max(spots * 0.85, soaked * 0.75);
 }
 
+// Metres from `p` to the nearest cargo crate (x) and drum (y) as `harbor_layout` stands
+// them; both are the same in all four quadrants, and the pairs of crates that plug the
+// gaps between containers stand as one box. They can be destroyed, so what this lays
+// down also reads as the mark they leave.
+fn wear_standing(p: vec2f) -> vec2f {
+    let q = abs(p);
+    let crates = min(
+        apron_box_distance(q, vec4f(4.0, 20.0, 1.5, 1.5)),
+        apron_box_distance(q, vec4f(30.0, 22.0, 3.15, 1.5)),
+    );
+    return vec2f(crates, length(q - vec2f(24.0, 22.0)) - 0.45);
+}
+
 fn wear_tint(k: vec3f, w: f32) -> vec3f {
     return mix(vec3f(1.0), k, w);
 }
@@ -464,7 +477,13 @@ fn fs_bake(input: BakeOut) -> @location(0) vec4f {
     // hollows that hold water after a shower, deepest as puddles: water lies only
     // where the yard is low, in the sawn joints, along the lanes' edges where the
     // camber drains, round the drain covers and at the foot of the wall.
-    let contact = (1.0 - smoothstep(0.0, 0.8, fixture.x)) * 0.42 + (1.0 - smoothstep(0.0, 3.2, fixture.x)) * 0.16;
+    // Crates and drums shade less far out, and shade the line where they stand darkest.
+    let standing = wear_standing(p);
+    let near_standing = max(min(standing.x, standing.y), 0.0);
+    let contact = max(
+        (1.0 - smoothstep(0.0, 0.8, fixture.x)) * 0.42 + (1.0 - smoothstep(0.0, 3.2, fixture.x)) * 0.16,
+        (1.0 - smoothstep(0.05, 0.4, near_standing)) * 0.4 + (1.0 - smoothstep(0.0, 1.5, near_standing)) * 0.3,
+    );
     let hollow = apron_noise(p / 7.0 + 3.3) * 0.7 + apron_noise(p / 2.1) * 0.3;
     let slab_uv = p / APRON_SLAB;
     let to_edge = (0.5 - abs(fract(slab_uv) - 0.5)) * APRON_SLAB;
@@ -502,5 +521,8 @@ fn fs_bake(input: BakeOut) -> @location(0) vec4f {
     let cover_rust = (1.0 - smoothstep(cover_radius, cover_radius + 0.25 + mottle * 0.3, cover_d))
         * step(cover_radius, cover_d) * has_cover * smoothstep(0.3, 0.6, mottle);
     m = m * wear_tint(vec3f(0.8, 0.55, 0.38), cover_rust * select(0.6, 0.5, asphalt));
+    // The ring a drum rusts into the ground round its foot.
+    let drum_rust = 1.0 - smoothstep(0.02, 0.2 + mottle * 0.3, abs(standing.y));
+    m = m * wear_tint(vec3f(0.85, 0.55, 0.35), drum_rust * 0.6);
     return vec4f(clamp(m / APRON_WEAR_RANGE, vec3f(0.0), vec3f(1.0)), roughness);
 }

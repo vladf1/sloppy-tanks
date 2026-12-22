@@ -1296,14 +1296,24 @@ pub fn leafy_shrub(middle: DVec3, radii: DVec3, color: u32, seed: u32) -> Node {
     let mut cards = Vec::with_capacity((clumps * cards_per_clump) as usize);
     for j in 0..clumps {
         let angle = rng.range(0.0, PI * 2.0);
-        let reach = if j == 0 { 0.0 } else { 0.5 };
+        // The first tuft crowns the shrub; the rest shoulder out round it, each its own
+        // size, so its outline is lobed.
+        let (reach, rise, share) = if j == 0 {
+            (0.12, rng.range(0.1, 0.32), 0.58)
+        } else {
+            (
+                rng.range(0.42, 0.62),
+                rng.range(-0.32, 0.08),
+                rng.range(0.42, 0.66),
+            )
+        };
         let tip = middle
             + DVec3::new(
                 angle.cos() * radii.x * reach,
-                rng.range(-0.15, 0.25) * radii.y,
+                rise * radii.y,
                 angle.sin() * radii.z * reach,
             );
-        let clump = radii * 0.6;
+        let clump = radii * share;
         let phase = rng.range(0.0, PI * 2.0);
         for k in 0..cards_per_clump {
             cards.push(shrub_card(
@@ -1313,7 +1323,8 @@ pub fn leafy_shrub(middle: DVec3, radii: DVec3, color: u32, seed: u32) -> Node {
                 k,
                 cards_per_clump,
                 phase,
-                size * 1.05,
+                // A sprig or two of each tuft stands out past the others.
+                size * if k % 4 == 1 { 1.3 } else { 0.98 },
                 &OVATE_CELLS,
             ));
         }

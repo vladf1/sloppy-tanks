@@ -800,7 +800,7 @@ fn barrier_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let stripe_u = (along + y * 0.9) / BARRIER_STRIPE;
     let stripe_aa = max(fwidth(stripe_u), 1e-3);
 
-    var color = (*s).color * mix(vec3f(1.0), grain, 1.3) * mix(0.84, 1.08, blotch);
+    var color = (*s).color * mix(vec3f(1.0), grain, 1.3) * mix(0.66, 0.98, blotch);
     // The stripes, between the plinth and the chamfer.
     if striped {
         let band = smoothstep(0.45, 0.47, height) * (1.0 - smoothstep(0.95, 0.965, height));
@@ -822,10 +822,21 @@ fn barrier_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // Chips along the top arrises, the plinth's and the segment's ends, metres.
     let to_end = min(segment, 1.0 - segment) * BARRIER_SEGMENT;
     let to_arris = select(min(abs(height - 0.965), abs(height - 0.22) * 1.6) * BARRIER_HEIGHT, 0.12, top);
-    let depth = 0.005 + 0.15 * smoothstep(0.45, 0.8, ragged) - min(to_end, to_arris);
+    var depth = 0.005 + 0.15 * smoothstep(0.45, 0.8, ragged) - min(to_end, to_arris);
+    // Half the segments have lost a corner outright, broken back to the aggregate, on
+    // the side toward +x or +z that the play camera sees: down that face and in across
+    // the top, whose height runs on from 1 to 2 away from that side.
+    let corner = floor(f.uv.x) * 2.0 + select(0.0, 1.0, segment > 0.5);
+    let knocked = ground_hash(vec2f(corner, floor(f.world.x / 22.0) * 7.0 + 53.0));
+    let bite = 0.16 + 0.34 * knocked.y;
+    let from_arris = select((1.0 - height) * BARRIER_HEIGHT, (height - 1.0) * 0.85, top);
+    let broken = bite - to_end - from_arris * 1.1 + (ragged - 0.5) * 0.3;
+    depth = max(depth, select(-1.0, broken, knocked.x > 0.4 && (top || n.x + n.z > 0.0)));
     let chip = smoothstep(0.0, 0.02, depth);
     let lip = smoothstep(-0.03, 0.0, depth) * (1.0 - chip);
-    color = mix(color, vec3f(0.24, 0.215, 0.18) * mix(0.55, 1.35, grain_luma * 0.5), chip * 0.8) * (1.0 + lip * 0.2);
+    // The break is dark at its rim, where it steps in, and pale with stone inside it.
+    let rim = 1.0 - smoothstep(0.0, 0.07, depth);
+    color = mix(color, vec3f(0.17, 0.155, 0.135) * mix(0.5, 1.4, grain_luma * 0.5) * mix(1.0, 0.45, rim), chip * 0.85) * (1.0 + lip * 0.25);
     (*s).color = color;
     (*s).roughness = mix((*s).roughness, 0.72, max(foot, scuff) * 0.6);
 }
@@ -905,9 +916,9 @@ fn pad_surface(s: ptr<function, Surface>, f: EffectFragment) {
     (*s).normal = apron_relief((*s).normal, dpdx(f.world), dpdy(f.world), relief_dh);
 }
 
-// Ship hull plating: welded seams, rust running down from the scuppers and the
-// deck edge, a slimy band at the waterline, fender scrapes and the blotchy fade of
-// a hull painted in sections.
+// Ship hull plating: welded seams, plates dished between the frames, rust running down
+// from the scuppers and the deck edge, a slimy band at the waterline under a dried salt
+// line, the black rub of fenders and the blotchy fade of a hull painted in sections.
 fn hull_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let faces_x = abs((*s).normal.x) > abs((*s).normal.z);
     let along = select(f.world.x, f.world.z, faces_x);
@@ -922,29 +933,47 @@ fn hull_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let run_cell = floor(along / 2.7);
     let run_hash = apron_pixel_hash(vec2f(run_cell, 13.0));
     let run_x = (run_cell + 0.2 + 0.6 * run_hash.x) * 2.7;
-    let run_width = 0.05 + 0.14 * run_hash.y;
     let run_top = 5.0 - run_hash.w * 0.6;
     let run_length = 1.0 + 3.5 * run_hash.z;
+    // A run fans out as it goes down, dark under its scupper.
+    let run_fall = clamp((run_top - height) / run_length, 0.0, 1.0);
+    let run_width = (0.07 + 0.15 * run_hash.y) * (0.7 + 0.9 * run_fall);
     let run_d = (along - run_x + (mottle - 0.5) * 0.08) / run_width;
-    let run = exp(-run_d * run_d) * smoothstep(run_top - run_length, run_top - 0.3, height) * step(0.3, run_hash.z);
-    let bleed = smoothstep(0.55, 0.85, apron_pixel_noise(vec2f(along * 0.6, height * 2.2)) * mottle * 1.8);
-    let slime = 1.0 - smoothstep(0.1, 0.55 + mottle * 0.4, height);
-    let scrape = smoothstep(0.78, 0.9, apron_pixel_noise(vec2f(along * 0.35, height * 6.0))) * (1.0 - smoothstep(1.0, 3.2, height));
+    let run = exp(-run_d * run_d) * (1.0 - run_fall * run_fall) * (1.0 - smoothstep(run_top - 0.15, run_top + 0.1, height))
+        * step(0.3, run_hash.z);
+    // Thin weeping all along the deck edge, drawn out down the plates.
+    let weep = apron_pixel_noise(vec2f(along * 2.3, height * 0.2 + 5.0));
+    let bleed = smoothstep(0.52, 0.8, weep) * smoothstep(1.2, 4.6, height) * (0.4 + mottle);
+    let water = height + (weep - 0.5) * 0.16;
+    let slime = 1.0 - smoothstep(0.1, 0.5 + mottle * 0.4, water);
+    let salt = smoothstep(0.55, 0.8, water) * (1.0 - smoothstep(0.85, 1.35, water)) * (1.0 - slime);
+    // Low on the side the fenders bear: bright scrapes along it, and black rubber.
+    let rubbed = apron_pixel_noise(vec2f(along * 0.35, height * 6.0));
+    let bearing = (1.0 - smoothstep(1.6, 3.2, height)) * smoothstep(0.5, 1.0, height);
+    let scrape = smoothstep(0.7, 0.84, rubbed) * bearing;
+    let rubber = (1.0 - smoothstep(0.2, 0.36, rubbed)) * bearing;
     let section = apron_pixel_hash(vec2f(floor(along / 9.0), floor(height / 2.5)) + 3.0).x;
     var color = (*s).color * mix(0.88, 1.06, section) * mix(0.92, 1.05, mottle) * mix(0.9, 1.04, grain_luma * 0.5 + 0.25);
     color = color * (1.0 - seam * 0.32);
     color = mix(color, color * vec3f(1.15, 1.12, 1.08) + vec3f(0.02), scrape * 0.5);
-    color = mix(color, vec3f(0.17, 0.065, 0.025), clamp(run * 0.85 + bleed * 0.35, 0.0, 1.0));
-    color = mix(color, vec3f(0.03, 0.045, 0.03), slime * 0.8);
+    color = color * (1.0 - rubber * 0.45);
+    color = mix(color, vec3f(0.33, 0.32, 0.29), salt * 0.24);
+    color = mix(color, mix(vec3f(0.19, 0.075, 0.028), vec3f(0.07, 0.028, 0.014), run * run), clamp(run * 0.9 + bleed * 0.45, 0.0, 0.92));
+    color = mix(color, vec3f(0.026, 0.042, 0.027), slime * 0.85);
     var roughness = mix((*s).roughness, 0.85, run);
     roughness = mix(roughness, 0.4, slime);
+    // The plates dish between the frames, 0.8 m apart, so the low sun ripples along the
+    // side; faded where a pixel spans a frame.
+    let dish = cos(along * 7.854) * (0.03 + 0.05 * section) * (1.0 - smoothstep(0.1, 0.35, footprint));
+    (*s).normal = normalize((*s).normal + select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), faces_x) * dish);
     (*s).color = color;
     (*s).roughness = roughness;
     (*s).emissive = (*s).emissive + frame.sun_color.rgb * apron_caustics(along, f.world.y, footprint) * 0.022;
 }
 
 // Quay wall: weathered concrete panels, a dark wet tide band crusted with barnacles
-// and weed at the waterline, and rust and lime streaks running down from the top.
+// and hung with weed at the waterline, rust and lime streaks running down from the top
+// and the weep holes that drain the yard, each with its stain.
 // A quay's top is ground like the apron: its grain lies in x/z, not stretched along
 // a face's height.
 fn quay_wall_surface(s: ptr<function, Surface>, f: EffectFragment) {
@@ -966,24 +995,32 @@ fn quay_wall_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // ragged edge from across the basin instead of breaking into speckle.
     let resolved = 1.0 - smoothstep(0.03, 0.12, footprint);
     let ragged = (mottle - 0.5) * 0.35 + (grain_luma - 1.0) * 0.08 * resolved;
-    let wet = 1.0 - smoothstep(APRON_TIDE * 0.45, APRON_TIDE, height + ragged);
-    let weed = 1.0 - smoothstep(0.05, 0.45, height + ragged * 0.6);
+    // Runs and joints belong to the faces; a quay's top only weathers.
+    let runs = apron_pixel_noise(vec2f(along * 2.7, f.world.y * 0.3));
+    let fringe = apron_pixel_noise(vec2f(along * 2.9 + 19.0, f.world.y * 0.35)) - 0.5;
+    let wet = 1.0 - smoothstep(APRON_TIDE * 0.45, APRON_TIDE, height + ragged + fringe * 0.5);
+    let weed = 1.0 - smoothstep(0.1, 0.5, height + ragged * 0.6 + fringe * 0.9);
     let barnacles = smoothstep(0.62, 0.72, apron_pixel_noise(vec2f(along * 6.0, f.world.y * 6.0)))
         * (1.0 - smoothstep(0.25, 0.6, abs(height - 0.32 - ragged * 0.4))) * resolved;
-    // Runs and joints belong to the faces; a quay's top only weathers.
-    let runs = apron_pixel_noise(vec2f(along * 1.3, f.world.y * 0.08));
-    let rust = smoothstep(0.62, 0.8, runs) * smoothstep(-2.5, -0.4, f.world.y) * 0.6 * face;
-    let lime = smoothstep(0.7, 0.86, apron_pixel_noise(vec2f(along * 0.9 + 19.0, f.world.y * 0.1))) * 0.5 * face;
+    let rust = smoothstep(0.6, 0.78, runs) * smoothstep(-2.5, -0.4, f.world.y) * 0.55 * face;
+    let lime = (1.0 - smoothstep(0.2, 0.36, runs)) * 0.6 * face;
+    // A weep hole to every 4 m or so and the stain down from it.
+    let weep_cell = floor(along / 4.0);
+    let weep = ground_hash(vec2f(weep_cell, 29.0));
+    let weep_at = vec2f(along - (weep_cell + 0.25 + 0.5 * weep.x) * 4.0, f.world.y + 0.42 + 0.12 * weep.y);
+    let hole = (1.0 - smoothstep(0.075, 0.075 + max(footprint, 0.01), length(weep_at))) * face;
+    let weep_d = weep_at.x / (0.1 - weep_at.y * 0.12);
+    let stain = exp(-weep_d * weep_d) * (1.0 - smoothstep(-0.08, 0.04, weep_at.y)) * (0.45 + 0.55 * weep.y) * face;
     let joint = clamp((0.03 - wall_edge) / wall_aa + 0.5, 0.0, 1.0) * face;
     var color = material.color.rgb * f.tint.rgb * grain * grime;
     color = mix(color, color * vec3f(1.1, 1.08, 1.02), lime * (1.0 - wet));
-    color = mix(color, color * vec3f(0.62, 0.42, 0.28), rust * (1.0 - wet));
+    color = mix(color, color * vec3f(0.58, 0.44, 0.33), rust * (1.0 - wet));
     color = mix(color, color * vec3f(0.3, 0.33, 0.31), wet);
     color = mix(color, vec3f(0.03, 0.055, 0.032) * mix(1.0, grain_luma, resolved), weed * 0.85);
     color = mix(color, vec3f(0.42, 0.42, 0.38) * grain_luma, barnacles * 0.7);
-    color = color * (1.0 - joint * 0.55);
+    color = color * (1.0 - joint * 0.55) * mix(vec3f(1.0), vec3f(0.4, 0.33, 0.26), stain * 0.85) * (1.0 - hole * 0.85);
     (*s).color = color;
-    (*s).roughness = mix((*s).roughness, 0.35, wet * (1.0 - barnacles));
+    (*s).roughness = mix((*s).roughness, 0.35, max(wet * (1.0 - barnacles), stain * 0.5));
     (*s).emissive = (*s).emissive + frame.sun_color.rgb * apron_caustics(along, f.world.y, footprint) * 0.03 * face;
 }
 

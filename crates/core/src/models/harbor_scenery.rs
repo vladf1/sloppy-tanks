@@ -17,7 +17,7 @@ use super::effects_scenery::{
 use super::harbor_backdrop::{harbor_backdrop, wedge_part};
 use super::harbor_models::{CargoShape, cladding, ship_container};
 use super::harbor_surfaces::{apron_box, apron_material, arrow_marking, marking};
-use super::harbor_vessels::{harbor_fleet, update_harbor_fleet};
+use super::harbor_vessels::{harbor_fleet, update_harbor_fleet, weather};
 use super::harbor_water::harbor_water;
 use super::model_primitives::{
     Cache, DEFAULT_BOX_RADIUS, TEAM_COLORS, adopt_children, beam, box_part, cylinder_part, paint,
@@ -441,16 +441,54 @@ const LAMP_HOUSING: u32 = 0x64819a;
 const LAMP_LENS: u32 = 0xfff1c4;
 /// Mooring lines: hemp color, thickness, sag at mid-span as a fraction of the
 /// span, and the segments a line is drawn with.
-const ROPE: u32 = 0x9c8862;
+const ROPE: u32 = 0x6f6350;
 const ROPE_WIDTH: f64 = 0.13;
 const ROPE_SAG: f64 = 0.06;
-const ROPE_SEGMENTS: usize = 8;
+const ROPE_SEGMENTS: usize = 6;
+
+/// How far apart a mooring's two lines come aboard, metres, and how much slacker the
+/// second one hangs.
+const ROPE_SPREAD: f64 = 0.7;
+const ROPE_SLACK: f64 = 1.5;
+/// How far along a line its rat guard sits.
+const RAT_GUARD_AT: f64 = 0.8;
+
+/// A ship's mooring from the bollard at `a` to her side at `b`: two lines, one slacker,
+/// their eyes round the bollard and a rat guard on the taut one.
+fn mooring(group: &mut Node, a: [f64; 3], b: [f64; 3]) {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    let span = dx.hypot(dz);
+    mooring_line(group, a, b, ROPE_SAG);
+    let spread = [dz / span * ROPE_SPREAD, -dx / span * ROPE_SPREAD];
+    mooring_line(
+        group,
+        [a[0], a[1] - 0.16, a[2]],
+        [b[0] + spread[0], b[1], b[2] + spread[1]],
+        ROPE_SAG * ROPE_SLACK,
+    );
+    put(
+        group,
+        cylinder_part(0.35, 0.3, ROPE, 8),
+        a[0],
+        a[1] - 0.12,
+        a[2],
+    );
+    let guard = rotated(
+        cylinder_part(0.34, 0.04, POST_WHITE, 8),
+        0.0,
+        (-dz).atan2(dx),
+        FRAC_PI_2,
+    );
+    let sag = 4.0 * RAT_GUARD_AT * (1.0 - RAT_GUARD_AT) * span * ROPE_SAG;
+    let [x, y, z] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * RAT_GUARD_AT);
+    put(group, guard, x, y - sag, z);
+}
 
 /// A mooring line hanging between two points in a shallow catenary.
-fn mooring_line(group: &mut Node, a: [f64; 3], b: [f64; 3]) {
+fn mooring_line(group: &mut Node, a: [f64; 3], b: [f64; 3], slack: f64) {
     let span = ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
     let point = |t: f64| {
-        let sag = 4.0 * t * (1.0 - t) * span * ROPE_SAG;
+        let sag = 4.0 * t * (1.0 - t) * span * slack;
         [
             a[0] + (b[0] - a[0]) * t,
             a[1] + (b[1] - a[1]) * t - sag,
@@ -593,6 +631,34 @@ fn fender(details: &mut Node, x: f64, z: f64, yaw: f64) {
             &mut fender,
             [side, 0.3, 0.9],
             [side * 1.25, WALL_TOP - 0.05, 0.05],
+            0.05,
+            CABLE_GREY,
+        );
+    }
+    on_quay_face(details, fender, x, z, yaw);
+}
+
+/// A worn truck tyre hung on two chains down the quay face, to fend off small craft
+/// between the cone fenders.
+fn tyre_fender(details: &mut Node, x: f64, z: f64, yaw: f64) {
+    static TYRE: crate::models::shared_values::SharedOnce<crate::geometry::Mesh> =
+        crate::models::shared_values::SharedOnce::new("harbor_scenery::TYRE");
+    let tyre = TYRE
+        .get_or_init(|| Arc::new(torus_geometry(0.46, 0.17, 6, 12)))
+        .clone();
+    let mut fender = Node::group("");
+    put(
+        &mut fender,
+        Node::mesh(tyre, paint(FENDER_RUBBER)),
+        0.0,
+        -0.55,
+        0.2,
+    );
+    for side in [-0.3, 0.3] {
+        beam(
+            &mut fender,
+            [side, -0.15, 0.2],
+            [side * 1.2, WALL_TOP - 0.05, 0.05],
             0.05,
             CABLE_GREY,
         );
@@ -877,6 +943,7 @@ fn yard_gantry(details: &mut Node, origin: [f64; 2], columns: u32, rows: u32, ti
     let top = WAREHOUSE_FLOOR + f64::from(tiers) * 2.62 + 3.4;
     let span = right - left;
     let mid = (left + right) / 2.0;
+    let first = details.children.len();
     for leg_x in [left, right] {
         for dz in [-3.4, 3.4] {
             put(
@@ -942,6 +1009,7 @@ fn yard_gantry(details: &mut Node, origin: [f64; 2], columns: u32, rows: u32, ti
         top - 1.2,
         centre_z - 2.3,
     );
+    weather(&mut details.children[first..], paint);
 }
 /// The yard gantries' paint and the trim of their trolley and cab.
 const RTG_PAINT: u32 = 0xdcae3c;
@@ -1251,6 +1319,10 @@ fn quay_dressing(details: &mut Node, beacons: &mut Node) {
         ladder(details, side * QUAY_EDGE, 30.0, side * FRAC_PI_2);
         ladder(details, side * 12.0, -QUAY_EDGE, PI);
         ladder(details, side * 30.0, QUAY_EDGE, 0.0);
+        // The one quay face the play camera looks at.
+        for x in [8.0, 15.5, 35.5, 42.0] {
+            tyre_fender(details, side * x, QUAY_EDGE, 0.0);
+        }
         for (along, ring) in [(-36.0, true), (12.0, true), (36.0, false)] {
             if ring {
                 life_ring(details, along * side, side * (QUAY_EDGE - 1.0), 0.0);
@@ -1445,7 +1517,7 @@ impl HarborScenery {
                     );
                 }
             }
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * BOLLARD_LINE, WALL_TOP + 0.5, -24.0],
                 [
@@ -1454,7 +1526,7 @@ impl HarborScenery {
                     if side < 0.0 { -27.0 } else { -4.0 },
                 ],
             );
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * BOLLARD_LINE, WALL_TOP + 0.5, 24.0],
                 [
@@ -1463,7 +1535,7 @@ impl HarborScenery {
                     if side < 0.0 { 12.0 } else { 34.0 },
                 ],
             );
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * BOLLARD_LINE, WALL_TOP + 0.5, 0.0],
                 [
@@ -1472,12 +1544,12 @@ impl HarborScenery {
                     if side < 0.0 { 8.0 } else { 6.0 },
                 ],
             );
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * 24.0, WALL_TOP + 0.5, -BOLLARD_LINE],
                 [side * 20.0 - 8.0, 3.0, -73.0],
             );
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * 48.0, WALL_TOP + 0.5, -BOLLARD_LINE],
                 [if side < 0.0 { -38.0 } else { 22.0 }, 3.0, -73.2],

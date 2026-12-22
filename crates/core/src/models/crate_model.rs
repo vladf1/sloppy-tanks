@@ -22,10 +22,10 @@ use crate::sim::crate_layout::{
     CRATE_BASE, CRATE_BATTEN, CRATE_BATTEN_WIDTH, CRATE_BOARD_PITCH, CRATE_LID, CRATE_PLANK,
     CRATE_SKID_WIDTH, CratePiece,
 };
-use crate::sim::math::{Random, js_round, to_int32};
 use crate::sim::crate_structure::{
     CRATE_BASE_PART, CRATE_LID_PART, CRATE_WALLS, WIDE_CRATE, crate_board_part,
 };
+use crate::sim::math::{Random, js_round, to_int32};
 use crate::sim::structure::PartSet;
 
 /// `Pick<Cover, "x" | "z" | "w" | "d" | "h" | "color">`: crates also seed their
@@ -205,6 +205,42 @@ fn crate_seed(c: &CrateShape) -> i32 {
 fn scrap(mut mesh: Mesh, color: u32) -> Node {
     mesh.uvs.fill(SCRAP_TEXEL);
     shadowed(Arc::new(mesh), timber_wood(color))
+}
+
+/// The dark, splintered wood where an arris has been knocked away, how long a scar is and how deep it goes (m),
+/// and how many each edge toward the camera carries.
+const SCAR_COLOR: u32 = 0x4a2f1a;
+const SCAR_LENGTH: [f64; 2] = [0.16, 0.42];
+const SCAR_DEPTH: [f64; 2] = [0.05, 0.12];
+const SCARS: usize = 3;
+const SCAR_STREAM: i32 = 731;
+
+/// Scars along an arris of a face's battens, from `start` over `run` (face coordinates),
+/// biting `inward` from it: two triangles each.
+fn scars(face: &Face, start: DVec2, run: DVec2, inward: DVec2, rng: &mut Random) -> Node {
+    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    let along = run.normalize();
+    let flipped = along.perp_dot(inward) < 0.0;
+    for scar in 0..SCARS {
+        let at = start + run * ((scar as f64 + rng.range(0.15, 0.85)) / SCARS as f64);
+        let length = rng.range(SCAR_LENGTH[0], SCAR_LENGTH[1]);
+        let depth = rng.range(SCAR_DEPTH[0], SCAR_DEPTH[1]);
+        let first = (positions.len() / 3) as u32;
+        for (share, bite) in [(-0.5, 0.0), (0.5, 0.0), (0.22, 1.0), (-0.3, 0.7)] {
+            let p = at + along * (length * share) + inward * (depth * bite);
+            positions.extend(face.at(p.x, p.y, CRATE_BATTEN + DECAL_LIFT).to_array());
+            normals.extend(face.n.to_array());
+        }
+        for [a, b, c] in [[0, 1, 2], [0, 2, 3]] {
+            let (b, c) = if flipped { (c, b) } else { (b, c) };
+            indices.extend([first + a, first + b, first + c]);
+        }
+    }
+    let uvs = vec![0.0; positions.len() / 3 * 2];
+    scrap(
+        Mesh::from_f64(&positions, &normals, &uvs, Some(indices)),
+        SCAR_COLOR,
+    )
 }
 
 /// Salts of the streams a crate's age and its lid's marks are drawn from, picked so the
@@ -778,7 +814,13 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
                 skin: !opened,
                 ..Damage::default()
             };
-            lay(group, crate_board_part(c.h, index, row), face, &board, &skin);
+            lay(
+                group,
+                crate_board_part(c.h, index, row),
+                face,
+                &board,
+                &skin,
+            );
         }
         let reach = if long {
             face.half + CRATE_BATTEN
@@ -844,8 +886,7 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
     let _sprung = rng.next();
     // What sets this lid apart from its neighbours, drawn apart from the boards' stream.
     let mut own = random(seed, LID_STREAM);
-    let stencil =
-        (own.next() < STENCILLED).then(|| (own.next() * STENCIL_PANELS as f64) as usize);
+    let stencil = (own.next() < STENCILLED).then(|| (own.next() * STENCIL_PANELS as f64) as usize);
     // The panel lies between the straps, whose edges hide its ends.
     let first_stencilled = (rows as usize - STENCIL_BOARDS) / 2;
     // Boards split along the grain, in from one end or the other.
@@ -910,7 +951,11 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
         let x = side * strap_x;
         for wall in [-1.0, 1.0] {
             // The front wall faces +z, the back -z.
-            let part = if wall > 0.0 { CRATE_WALLS[0] } else { CRATE_WALLS[1] };
+            let part = if wall > 0.0 {
+                CRATE_WALLS[0]
+            } else {
+                CRATE_WALLS[1]
+            };
             if standing(part) {
                 let size = DVec3::new(STRAP_WIDTH, rise, STRAP_THICKNESS);
                 let mut down = strap(size, hash(seed, (500.0 + side + 3.0 * wall) as i32));
@@ -931,6 +976,45 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
             buckle.position = DVec3::new(x, over + STRAP_THICKNESS, buckle_at);
             add(group, CRATE_LID_PART, buckle);
         }
+    }
+    // The arrises toward the camera, knocked by forks and hulls: the front wall's top and
+    // corners and the lid's front edge.
+    let mut knocks = random(seed, SCAR_STREAM);
+    let front = &faces[0];
+    let reach = front.half + CRATE_BATTEN;
+    let post = DVec2::new(0.0, c.h - CRATE_BASE);
+    for (part, face, start, run, inward) in [
+        (
+            CRATE_WALLS[0],
+            front,
+            DVec2::new(-reach, c.h),
+            DVec2::new(2.0 * reach, 0.0),
+            DVec2::NEG_Y,
+        ),
+        (
+            CRATE_WALLS[0],
+            front,
+            DVec2::new(-reach, CRATE_BASE),
+            post,
+            DVec2::X,
+        ),
+        (
+            CRATE_WALLS[0],
+            front,
+            DVec2::new(reach, CRATE_BASE),
+            post,
+            DVec2::NEG_X,
+        ),
+        (
+            CRATE_LID_PART,
+            lid,
+            DVec2::new(-c.w / 2.0, -c.d / 2.0),
+            DVec2::new(c.w, 0.0),
+            DVec2::Y,
+        ),
+    ] {
+        let marks = scars(face, start, run, inward, &mut knocks);
+        add(group, part, marks);
     }
     batch(group);
     let edge = DVec2::new(c.w, c.d) / 2.0;
@@ -1182,9 +1266,8 @@ pub fn crate_piece_model(piece: CratePiece, size: DVec3, color: u32, look: u32) 
                     let x = side * length * STRAP_SPREAD;
                     let edge = edge_side * height / 2.0;
                     let rest = size.z / 2.0 + STRAP_THICKNESS / 2.0;
-                    let band = |long: f64| {
-                        strap(DVec3::new(STRAP_WIDTH, long, STRAP_THICKNESS), seed)
-                    };
+                    let band =
+                        |long: f64| strap(DVec3::new(STRAP_WIDTH, long, STRAP_THICKNESS), seed);
                     let mut lying = band(flat);
                     lying.position = DVec3::new(x, edge + toward * flat / 2.0, rest);
                     group.children.push(lying);
@@ -1325,7 +1408,10 @@ mod tests {
         let through = first_board(&blown, front, -DVec3::Z).expect("the back wall");
         assert!(through > c.d, "the front is gone: {through}");
         let far = first_board(&blown, back, DVec3::Z).expect("the back is boarded");
-        assert!((far - c.d / 2.0).abs() < 1e-3, "the back wall is whole: {far}");
+        assert!(
+            (far - c.d / 2.0).abs() < 1e-3,
+            "the back wall is whole: {far}"
+        );
     }
 
     #[test]
@@ -1358,10 +1444,14 @@ mod tests {
     fn every_section_look_fits_the_body_it_rides() {
         for (w, d, h) in [(3.1, 3.0, 2.6), (2.4, 2.8, 2.1), (2.0, 2.0, 2.0)] {
             let layout = crate_structure(w, d, h);
-            let sections = layout.parts.iter().chain(&layout.pieces).filter_map(|part| match part.role {
-                Role::Crate(crate_part) => crate_part.section,
-                _ => None,
-            });
+            let sections = layout
+                .parts
+                .iter()
+                .chain(&layout.pieces)
+                .filter_map(|part| match part.role {
+                    Role::Crate(crate_part) => crate_part.section,
+                    _ => None,
+                });
             for section in sections {
                 let piece = section.piece;
                 for look in 0..3 {

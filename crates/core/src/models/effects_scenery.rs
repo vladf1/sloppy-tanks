@@ -131,8 +131,8 @@ pub enum ApronMode {
     /// kerb band and top edge are all the effect's, in world space.
     Parapet = 11,
     /// A precast barrier (`concrete_surfaces::concrete_barrier`): the uv is the
-    /// share of the way along its segment (plus [`BARRIER_STRIPED`] on a segment painted with
-    /// hazard stripes) and the share of the barrier's height, the vertex color the
+    /// segment's number and the share of the way along it (plus [`BARRIER_STRIPED`] on a
+    /// segment painted with hazard stripes) and the share of the barrier's height, the vertex color the
     /// segment's own tone. The effect chips its edges, darkens its foot, runs rain
     /// streaks down it and wears its stripes.
     Barrier = 12,
