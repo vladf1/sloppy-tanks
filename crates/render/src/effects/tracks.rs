@@ -1,6 +1,6 @@
 //! Cosmetic, distance-spaced twin vehicle trails in one bounded draw
 //! (`tracks.ts`). Each mark stores its birth time and strength in the record's
-//! effect data, and whether it lies on paving; the shader fades it against the trail
+//! effect data, and whether it lies on paving or sand; the shader fades it against the trail
 //! clock, so a mark is written once and uploaded once.
 
 use glam::{Mat4, Vec3};
@@ -8,7 +8,7 @@ use sloppy_core::sim::data::vehicle;
 use sloppy_core::sim::math::angle_delta;
 use sloppy_core::sim::{RenderState, VehicleKind};
 
-use super::ground::is_paved;
+use super::ground::{Ground, is_paved};
 use super::pool::{PoolBuffer, record};
 use super::spawn_pad_decks::SpawnPadDecks;
 
@@ -16,6 +16,8 @@ use super::spawn_pad_decks::SpawnPadDecks;
 // Reserve that lifetime budget so busy scenes do not stop drawing new trails.
 pub const TRACK_CAPACITY: usize = 81920;
 pub const TRACK_LIFETIME: f64 = 24.0;
+/// How long a mark keeps its strength before it starts to fade (s; `track_mark.wgsl`).
+const TRACK_FRESH: f64 = 4.0;
 const SPACING: f64 = 0.42;
 /// From a hull's middle to the middle of each belt, and the band of ground a belt
 /// presses: the belt and the shoulder of earth that gives way with it, out to the hull's
@@ -33,6 +35,82 @@ pub(super) const TELEPORT_DISTANCE: f64 = 5.0;
 pub(super) const TELEPORT_TURN: f64 = 0.8;
 pub(super) const AIRBORNE_HEIGHT: f64 = 1.25;
 const MARK_HEIGHT: f64 = 0.075;
+/// The sand's print grid: cells of `PRINT_CELL` m, `PRINT_CELLS` a side, wrapping round
+/// further apart than the arena is wide.
+const PRINT_CELL: f64 = 0.25;
+const PRINT_CELLS: usize = 512;
+/// The grid's clock ticks a second.
+const PRINT_TICKS: f64 = 8.0;
+/// A mark that would press less than this share of its ground is not laid.
+const LEAST_PRINT: f64 = 0.15;
+
+/// When each patch of sand was last pressed, so a belt that crosses a rut, or turns in
+/// its own, presses only ground that is not pressed yet: marks never add up past one.
+/// Without it a turning tank, which lays marks by its angle too, stacks them in dark
+/// knots.
+#[derive(Clone, Debug, Default)]
+struct Prints {
+    /// The clock tick of each cell's last print, wrapping (two hours); empty until a map
+    /// of sand needs it.
+    pressed: Vec<u16>,
+}
+
+impl Prints {
+    fn tick(clock: f64) -> u16 {
+        (clock * PRINT_TICKS) as u64 as u16
+    }
+
+    /// How much of a print `age` s old still shows: the shader's fade.
+    fn shown(age: f64) -> f64 {
+        let t = ((age - TRACK_FRESH) / (TRACK_LIFETIME - TRACK_FRESH)).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Press the `width` by `length` ground centred on (`x`, `z`) and turned by `angle`;
+    /// returns the share of it that was still to press.
+    fn press(&mut self, clock: f64, x: f64, z: f64, angle: f64, width: f64, length: f64) -> f64 {
+        let now = Self::tick(clock);
+        if self.pressed.is_empty() {
+            let faded = now.wrapping_sub(Self::tick(TRACK_LIFETIME));
+            self.pressed = vec![faded; PRINT_CELLS * PRINT_CELLS];
+        }
+        let (sin, cos) = angle.sin_cos();
+        let reach_x = (cos.abs() * width + sin.abs() * length) / 2.0;
+        let reach_z = (sin.abs() * width + cos.abs() * length) / 2.0;
+        let cell = |v: f64| (v / PRINT_CELL).floor() as i64;
+        // Fixed size: a mark covers a handful of cells and this runs for each one laid.
+        let mut under = [0; 32];
+        let (mut count, mut fresh) = (0, 0.0);
+        for row in cell(z - reach_z)..=cell(z + reach_z) {
+            for column in cell(x - reach_x)..=cell(x + reach_x) {
+                let dx = (column as f64 + 0.5) * PRINT_CELL - x;
+                let dz = (row as f64 + 0.5) * PRINT_CELL - z;
+                let across = dx * cos - dz * sin;
+                let along = dx * sin + dz * cos;
+                if across.abs() > width / 2.0 || along.abs() > length / 2.0 || count == under.len()
+                {
+                    continue;
+                }
+                let wrap = |v: i64| v.rem_euclid(PRINT_CELLS as i64) as usize;
+                let index = wrap(row) * PRINT_CELLS + wrap(column);
+                let age = f64::from(now.wrapping_sub(self.pressed[index])) / PRINT_TICKS;
+                fresh += 1.0 - Self::shown(age);
+                under[count] = index;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return 1.0;
+        }
+        let share = fresh / count as f64;
+        if share >= LEAST_PRINT {
+            for &index in &under[..count] {
+                self.pressed[index] = now;
+            }
+        }
+        share
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Pose {
@@ -52,6 +130,7 @@ pub struct TrackTrails {
     poses: Vec<(u32, Pose)>,
     /// Spawn pads stand proud of the ground, so prints on them ride on their decks.
     pads: SpawnPadDecks,
+    prints: Prints,
     // Expiry order is a ring; render slots stay dense so the draw count excludes
     // dead marks. `slots[queue]` is a mark's slot, `queue_indices[slot]` its queue.
     oldest: usize,
@@ -66,6 +145,7 @@ impl Default for TrackTrails {
             clock: 0.0,
             poses: Vec::new(),
             pads: SpawnPadDecks::default(),
+            prints: Prints::default(),
             oldest: 0,
             slots: vec![0; TRACK_CAPACITY],
             queue_indices: vec![0; TRACK_CAPACITY],
@@ -82,6 +162,7 @@ impl TrackTrails {
         self.records.clear();
         self.oldest = 0;
         self.poses.clear();
+        self.prints.pressed.clear();
         self.clock = 0.0;
     }
 
@@ -187,6 +268,21 @@ impl TrackTrails {
         let y = self.pads.decal_height(x, z, 0.0, MARK_HEIGHT);
         // A spawn pad's steel deck takes no print either.
         let paved = y > MARK_HEIGHT || is_paved(theme, x, z);
+        let sand = !paved && Ground::from_theme(theme) == Ground::Quarry;
+        // An HMMWV's faint lines overlap by design.
+        let strength = if humvee {
+            HUMVEE_TRACK_STRENGTH
+        } else if sand {
+            let share = self
+                .prints
+                .press(self.clock, x, z, angle, width * scale, length * scale);
+            if share < LEAST_PRINT {
+                return;
+            }
+            share as f32
+        } else {
+            1.0
+        };
         let world = Mat4::from_translation(Vec3::new(x as f32, y as f32, z as f32))
             * Mat4::from_rotation_y(angle as f32)
             * Mat4::from_scale(Vec3::new(
@@ -194,12 +290,16 @@ impl TrackTrails {
                 1.0,
                 (length * scale) as f32,
             ));
-        let strength = if humvee { HUMVEE_TRACK_STRENGTH } else { 1.0 };
         let slot = self.records.len();
         if self.records.push(record(
             world,
             [1.0; 4],
-            [self.clock as f32, strength, f32::from(u8::from(paved)), 0.0],
+            [
+                self.clock as f32,
+                strength,
+                f32::from(u8::from(paved)),
+                f32::from(u8::from(sand)),
+            ],
         )) {
             let queue = (self.oldest + slot) % TRACK_CAPACITY;
             self.slots[queue] = slot as u32;
@@ -539,6 +639,61 @@ mod tests {
                 assert_eq!(mark.data[2] > 0.5, paved, "{theme} at x {x}");
             }
         }
+    }
+
+    /// The strength of all marks lying on each print cell, at its strongest.
+    fn deepest(trails: &TrackTrails) -> f32 {
+        let mut cells = std::collections::HashMap::<(i32, i32), f32>::new();
+        for mark in trails.records.records() {
+            let p = mark.translation();
+            let cell = |v: f32| (f64::from(v) / 0.2).floor() as i32;
+            *cells.entry((cell(p.x), cell(p.z))).or_default() += mark.data[1];
+        }
+        cells.into_values().fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn sand_takes_one_print_however_often_a_tank_turns_or_crosses_it() {
+        let drive = |theme: &str| {
+            let mut s = state(VehicleKind::Balanced);
+            s.map_theme = theme.into();
+            let mut trails = TrackTrails::default();
+            // Straight on, a jog to and fro on the spot, then back over the same ruts.
+            for step in 0..=20 {
+                place(&mut s, 30.0, 10.0 + f64::from(step) * 0.5);
+                trails.update(&s, 1.0);
+            }
+            let straight = trails.len();
+            for step in 0..60 {
+                s.tanks[0].heading += if step / 10 % 2 == 0 { 0.1 } else { -0.1 };
+                trails.update(&s, 1.0);
+            }
+            for step in 0..=20 {
+                place(&mut s, 30.0, 20.0 - f64::from(step) * 0.5);
+                trails.update(&s, 1.0);
+            }
+            (straight, trails)
+        };
+        let (straight, sand) = drive("quarry");
+        let (lawn_straight, lawn) = drive("village");
+        assert_eq!(straight, lawn_straight, "a fresh rut has no gaps");
+        for mark in &sand.records.records()[..straight] {
+            assert!(mark.data[1] > 0.99, "a fresh rut is at full strength");
+        }
+        assert!(sand.len() < lawn.len());
+        assert!(deepest(&lawn) > 3.0, "{}", deepest(&lawn));
+        assert!(deepest(&sand) < 1.7, "{}", deepest(&sand));
+    }
+
+    #[test]
+    fn sand_can_be_pressed_again_once_its_print_has_faded() {
+        let mut prints = Prints::default();
+        let mut press = |clock: f64| prints.press(clock, 3.0, -7.0, 0.4, 0.72, 0.42);
+        assert_eq!(press(0.0), 1.0);
+        assert_eq!(press(2.0), 0.0);
+        let half = press(14.0);
+        assert!((half - 0.5).abs() < 0.05, "{half}");
+        assert_eq!(press(14.0 + TRACK_LIFETIME + 0.5), 1.0);
     }
 
     #[test]
