@@ -5,9 +5,10 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
-use glam::DVec3;
+use glam::{DMat4, DVec3};
 
-use crate::scene::{Effect, Material, Node};
+use crate::geometry::Mesh;
+use crate::scene::{Material, Node};
 
 use super::batching::{batch, vertex_material};
 use super::harbor_surfaces::{steel_beam, steel_box};
@@ -15,15 +16,15 @@ use super::model_primitives::{
     CYLINDER_METALNESS, DEFAULT_METALNESS, DEFAULT_ROUGHNESS, box_part, cylinder_part, material,
     put, rotated,
 };
-use super::tank_surfaces::{Grime, Livery, apply_livery};
-use crate::geometry::math::{normalize, quat_from_unit_vectors};
+use super::worn_steel::worn_mesh;
+use crate::geometry::math::{hex_to_linear, normalize, quat_from_unit_vectors};
 
 // Sun-faded industrial yellow, dusty steel, rusty red and one muted teal accent.
 pub(super) const PAINT: u32 = 0xc69a4b;
 const STEEL: u32 = 0x5a564c;
 const RUBBER: u32 = 0x343431;
 const GLASS: u32 = 0x526c72;
-const RUST: u32 = 0x8a4f2e;
+const RUST: u32 = 0x6f432c;
 const TEAL: u32 = 0x4e7d7c;
 const DUST: u32 = 0xc9b78d;
 /// The cab roof's pale paint, weathered like the fleet yellow.
@@ -39,56 +40,93 @@ fn accent(w: f64, h: f64, d: f64, color: u32, metal: f64, rough: f64) -> Node {
     mesh
 }
 
-/// No part of a machine wears a recognition panel.
-const NO_SIGNAL: u32 = 0x010203;
-/// Bare and polished steel the fleet's worn finish keeps metallic.
-const FLEET_METAL: [u32; 4] = [STEEL, 0x9a9a92, 0xb8b8af, 0x5a564c];
+/// The length of the plates a machine's body is welded from, metres. Parts whose second
+/// longest side is under [`PLATED`] are rails and bars: painted, not plated.
+const FLEET_PLATE: f64 = 3.0;
+const PLATED: f64 = 0.7;
+/// How much brighter the fleet's paint is mixed where the steel tile will darken it.
+const TILE_LIFT: f64 = 1.6;
+/// The most dust that lies on a machine: caked on at the ground, thinning to nothing at
+/// its dusty band's top, and a film settled on whatever faces up.
+const CAKED: f64 = 0.27;
+/// Moving rubber and running gear shed most of it.
+const SHED: f64 = 0.45;
+const SETTLED: f64 = 0.16;
 
-/// The fleet's worn paint: the vehicles' weathered finish over a whole machine
-/// (in its own frame, standing at y 0), so its yellow chips to bare steel along
-/// its edges, catches a bevel highlight on every boxy form, darkens in its
-/// recesses and dusts over from the ground up to `dust_top`, rather than one flat
-/// yellow.
+/// The fleet's worn finish over a whole machine (in its own frame, standing at y 0): its
+/// plates are welded, faded, chipped along their edges and streaked with rust
+/// (`worn_steel`), and pale quarry dust cakes everything from the ground up to
+/// `dust_top`. Its parts take the equipment batch's own three finishes (tiled steel,
+/// plain and bare metal), so a parked machine brings no material of its own.
 pub(super) fn fleet_livery(node: &mut Node, dust_top: f64) {
-    apply_livery(
-        node,
-        &Livery {
-            paint: &[PAINT, CAB_ROOF],
-            // The fleet keeps the satin enamel the quarry round was graded with.
-            matte: false,
-            metal: &FLEET_METAL,
-            signal: NO_SIGNAL,
-            grime: Grime {
-                ground: 0.0,
-                dust_top,
-            },
-        },
-    );
+    let finishes = [DEFAULT_METALNESS, CYLINDER_METALNESS]
+        .map(|metalness| vertex_material(&material(0xffffff, metalness, DEFAULT_ROUGHNESS)));
+    let mut seed = 0;
+    for child in &mut node.children {
+        weather_part(child, DMat4::IDENTITY, dust_top, &finishes, &mut seed);
+    }
 }
 
-/// The fleet's worn paint on a machine parked in the apron's equipment batch
-/// (the wheel loader, the drill rig): its matte and bare-metal parts take the
-/// batch's own plain and steel finishes, so the livery adds only its paint to
-/// the batch's draws, not a matte and a metal draw of its own.
-pub(super) fn site_livery(node: &mut Node, dust_top: f64) {
-    fleet_livery(node, dust_top);
-    let plain = vertex_material(&material(0xffffff, DEFAULT_METALNESS, DEFAULT_ROUGHNESS));
-    let steel = vertex_material(&material(0xffffff, CYLINDER_METALNESS, DEFAULT_ROUGHNESS));
-    share_finishes(node, &plain, &steel);
-}
-
-fn share_finishes(node: &mut Node, plain: &Arc<Material>, steel: &Arc<Material>) {
+fn weather_part(
+    node: &mut Node,
+    parent: DMat4,
+    dust_top: f64,
+    finishes: &[Arc<Material>; 2],
+    seed: &mut u32,
+) {
+    let world = parent * node.local_matrix();
     if let Some(drawable) = &mut node.drawable {
-        let finish = &drawable.material;
-        let livery_finish = finish.vertex_colors && finish.effect == Effect::None;
-        if livery_finish && finish.map.is_none() && finish.metalness == 0.0 {
-            drawable.material = plain.clone();
-        } else if livery_finish && finish.map.is_some() {
-            drawable.material = steel.clone();
-        }
+        *seed += 1;
+        let color = drawable.material.color.0;
+        let tiled = drawable.material.map.is_some();
+        let lift = if tiled && [PAINT, CAB_ROOF].contains(&color) {
+            TILE_LIFT
+        } else {
+            1.0
+        };
+        let paint = hex_to_linear(color).map(|c| c * lift);
+        let bounds = drawable.mesh.bounding_box();
+        let size = bounds.max - bounds.min;
+        let second = size.x + size.y + size.z - size.max_element() - size.min_element();
+        let mut mesh = if tiled && second >= PLATED {
+            let down = world.inverse().transform_vector3(DVec3::NEG_Y).normalize();
+            worn_mesh(size, down, paint, FLEET_PLATE, *seed)
+        } else {
+            let mut mesh = (*drawable.mesh).clone();
+            mesh.colors = vec![paint.map(|c| c as f32); mesh.positions.len()];
+            mesh
+        };
+        dust_over(&mut mesh, world, dust_top, if tiled { 1.0 } else { SHED });
+        drawable.mesh = mesh.into();
+        drawable.material = if tiled {
+            vertex_material(&drawable.material)
+        } else if drawable.material.metalness == finishes[1].metalness {
+            finishes[1].clone()
+        } else {
+            finishes[0].clone()
+        };
     }
     for child in &mut node.children {
-        share_finishes(child, plain, steel);
+        weather_part(child, world, dust_top, finishes, seed);
+    }
+}
+
+/// Quarry dust over a part's vertex colors.
+fn dust_over(mesh: &mut Mesh, world: DMat4, dust_top: f64, amount: f64) {
+    let dust = hex_to_linear(DUST);
+    for i in 0..mesh.positions.len() {
+        let height = world
+            .transform_point3(DVec3::from(mesh.positions[i].map(f64::from)))
+            .y;
+        let up = world
+            .transform_vector3(DVec3::from(mesh.normals[i].map(f64::from)))
+            .normalize()
+            .y;
+        let band = (1.0 - height / dust_top).clamp(0.0, 1.0);
+        let share = amount * (band * CAKED + up.max(0.0) * SETTLED);
+        for (c, dust) in mesh.colors[i].iter_mut().zip(dust) {
+            *c += (dust as f32 - *c) * share as f32;
+        }
     }
 }
 
@@ -97,7 +135,7 @@ fn piston(group: &mut Node, a: [f64; 3], b: [f64; 3]) {
     let from = DVec3::from_array(a);
     let direction = DVec3::from_array(b) - from;
     let length = direction.length();
-    for (fraction, radius, color) in [(0.65, 0.21, STEEL), (1.0, 0.105, 0xb8b8af)] {
+    for (fraction, radius, color) in [(0.65, 0.21, STEEL), (1.0, 0.105, 0x77766f)] {
         let mut mesh = cylinder_part(radius, length * fraction, color, 10);
         mesh.position = from + direction * (fraction / 2.0);
         mesh.rotation = quat_from_unit_vectors(DVec3::Y, normalize(direction));

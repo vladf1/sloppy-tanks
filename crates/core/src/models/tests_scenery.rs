@@ -162,8 +162,6 @@ fn scenery_textures_per_theme() {
         set(&[
             "generated:quarry-soil",
             "textures/ground/packed-dirt.webp",
-            "textures/tanks/armor-wear.webp",
-            "textures/tanks/armor-camo.webp",
             "textures/quarry/sandstone.webp",
             "textures/walls/weathered-concrete.webp",
             "textures/harbor/steel.webp",

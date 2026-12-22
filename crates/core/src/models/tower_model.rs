@@ -17,17 +17,17 @@ use std::sync::Arc;
 
 use glam::{DMat4, DQuat, DVec2, DVec3};
 
-use super::batching::batch;
+use super::batching::{batch, vertex_material};
 use super::building_kit::{
-    Glazing, Opening, Palette, Surface, add_building, door, uv_per_metre, wall, window,
+    Glazing, Opening, Palette, Surface, add_building, door, surface_material, uv_per_metre, wall, window,
 };
 use super::concrete_surfaces::concrete_wall;
 use super::house_model::wall_frames;
-use super::model_primitives::put;
+use super::model_primitives::{put, shadowed};
 use super::tank_kit::{Kit, aim, pose};
 use super::timber_model::timber_member;
 use crate::geometry::Mesh;
-use crate::geometry::math::js_round;
+use crate::geometry::math::{hex_to_linear, js_round};
 use crate::scene::Node;
 use crate::sim::structure::PartSet;
 use crate::sim::math::Random;
@@ -46,9 +46,10 @@ use crate::sim::tower_structure::{
 const TOWER_POST: u32 = 0x887454;
 const TOWER_BRACE: u32 = 0x96734c;
 const TOWER_DECK: u32 = 0x887d59;
-const TOWER_ROOF: u32 = 0x2b6a4c;
+/// Aged copper-green roof paint, long in the sun.
+const TOWER_ROOF: u32 = 0x3d5c49;
 const TOWER_TRIM: u32 = 0xe6dcc2;
-const TOWER_SHUTTERS: u32 = 0x7a3a2c;
+const TOWER_SHUTTERS: u32 = 0x693a2e;
 /// Freshly torn timber, and timber a shell's burst charred.
 const FRESH_WOOD: u32 = 0xc5a073;
 const SCORCH: u32 = 0x2e241c;
@@ -57,6 +58,21 @@ const WINDOW_WIDTH: f64 = 0.95;
 /// How far awning shutters swing out from the wall (radians from hanging).
 const AWNING_OPEN: f64 = 1.1;
 const SEAM_SPACING: f64 = 0.45;
+/// How a standing roof's sheets have weathered: each its own tone of the paint, chalky
+/// up to `SHEET_CHALK` near the ridge, and on some of them rust creeping up from the
+/// eave as far as `SHEET_RUST_REACH` of the slope. They lie `SHEET_LIFT` (m) over the
+/// shell the seams stand on.
+const SHEET_TONE: (f64, f64) = (0.74, 1.12);
+const SHEET_CHALK: f64 = 0.3;
+const CHALK: u32 = 0x8d9a8a;
+const SHEET_RUST: u32 = 0x6e4024;
+const SHEET_RUSTED: f64 = 0.45;
+const SHEET_RUST_REACH: (f64, f64) = (0.12, 0.4);
+const SHEET_LIFT: f64 = 0.01;
+/// How dark the ground's splashes and damp leave the footings' concrete at their foot,
+/// and its top where the shoes' rust washes down.
+const FOOTING_FOOT: [f64; 3] = [0.42, 0.36, 0.27];
+const FOOTING_TOP: [f64; 3] = [0.8, 0.76, 0.68];
 /// The railing gap above the ladder.
 const GAP: (f64, f64) = (1.3, 2.2);
 /// A stub's section (a little inside the post's).
@@ -307,6 +323,7 @@ fn part_model(group: &mut Node, kit: &mut Kit<Surface>, part: usize, scars: &Sca
         cabin_wall(kit, wall, false);
     } else if part == ROOF {
         hip_roof(kit, false);
+        group.children.push(roof_sheets());
     } else if part == LADDER {
         ladder(kit);
     }
@@ -1105,13 +1122,7 @@ fn footing(
     next: &mut impl FnMut() -> i32,
 ) {
     let x = side * TOWER_BASE.offset;
-    put(
-        group,
-        concrete_wall(TOWER_BASE.width, TOWER_BASE.height, TOWER_BASE.depth),
-        x,
-        TOWER_BASE.height / 2.0,
-        0.0,
-    );
+    put(group, stained_footing(), x, TOWER_BASE.height / 2.0, 0.0);
     shoes(kit, x);
     let fall = scars.fall();
     for (corner, &(sx, sz)) in CORNERS.iter().enumerate() {
@@ -1507,6 +1518,79 @@ fn awning(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
             hung.transform_point3(DVec3::new(side * (width / 2.0 - 0.12), -height + 0.04, 0.0));
         kit.rod(Surface::Trim, 0.018, foot, tip, 5);
     }
+}
+
+/// A footing's concrete, stained from the ground up.
+fn stained_footing() -> Node {
+    let mut node = concrete_wall(TOWER_BASE.width, TOWER_BASE.height, TOWER_BASE.depth);
+    if let Some(drawable) = &mut node.drawable {
+        let mut mesh = (*drawable.mesh).clone();
+        let base = hex_to_linear(drawable.material.color.0);
+        mesh.colors = mesh
+            .positions
+            .iter()
+            .map(|p| {
+                let up = (f64::from(p[1]) / TOWER_BASE.height + 0.5).clamp(0.0, 1.0);
+                std::array::from_fn(|k| {
+                    let stain = FOOTING_FOOT[k] + (FOOTING_TOP[k] - FOOTING_FOOT[k]) * up;
+                    (base[k] * stain) as f32
+                })
+            })
+            .collect();
+        drawable.mesh = Arc::new(mesh);
+        drawable.material = vertex_material(&drawable.material);
+    }
+    node
+}
+
+/// The painted sheets of a standing roof, one between each two seams on each slope,
+/// weathered sheet by sheet in vertex colors over the roof metal.
+fn roof_sheets() -> Node {
+    let (ex, ez) = (CABIN_X + ROOF_OVERHANG, CABIN_Z + ROOF_OVERHANG);
+    let mut rng = Random::new(41.7);
+    let paint = hex_to_linear(TOWER_ROOF);
+    let (chalk, rust) = (hex_to_linear(CHALK), hex_to_linear(SHEET_RUST));
+    let mix = |a: [f64; 3], b: [f64; 3], t: f64| -> [f64; 3] {
+        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
+    };
+    let mut mesh = Mesh { indices: Some(Vec::new()), ..Mesh::default() };
+    // The four slopes: the way out over the eave, half the eave's length and how far in
+    // the slope runs `at` metres along it.
+    for (out, half) in [(DVec3::Z, ex), (DVec3::NEG_Z, ex), (DVec3::X, ez), (DVec3::NEG_X, ez)] {
+        let along = DVec3::Y.cross(out);
+        let run = if half == ex { ez } else { ex };
+        let inward = |at: f64| (half - at.abs()).min(ez);
+        let normal = (out * ROOF_PITCH + DVec3::Y).normalize();
+        let count = (2.0 * half / SEAM_SPACING).floor() as i32;
+        let line = |i: i32| -half + 2.0 * half * f64::from(i) / f64::from(count);
+        for i in 0..count {
+            let (from, to) = (line(i), line(i + 1));
+            let tone = rng.range(SHEET_TONE.0, SHEET_TONE.1);
+            let reach = rng.range(SHEET_RUST_REACH.0, SHEET_RUST_REACH.1);
+            let rusted = if rng.next() < SHEET_RUSTED { rng.range(0.5, 0.95) } else { 0.0 };
+            let base = mesh.positions.len() as u32;
+            for (up, rust_here) in [(0.0, rusted), (reach, 0.0), (1.0, 0.0)] {
+                for at in [from, to] {
+                    let inward = inward(at) * up;
+                    let y = CABIN_TOP + ROOF_EDGE + ROOF_PITCH * inward + SHEET_LIFT;
+                    let point = along * at + out * (run - inward) + DVec3::Y * y;
+                    let chalked = mix(paint.map(|c| c * tone), chalk, SHEET_CHALK * up);
+                    let color = mix(chalked, rust, rust_here * rng.range(0.6, 1.0));
+                    mesh.positions.push(point.as_vec3().to_array());
+                    mesh.normals.push(normal.as_vec3().to_array());
+                    mesh.uvs.push([at as f32, inward as f32]);
+                    mesh.colors.push(color.map(|c| c as f32));
+                }
+            }
+            let indices = mesh.indices.as_mut().expect("indexed");
+            for row in [0, 2] {
+                let a = base + row;
+                indices.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
+            }
+        }
+    }
+    let metal = surface_material(Surface::Roof, &palette(0));
+    shadowed(Arc::new(mesh), vertex_material(&metal))
 }
 
 /// The hipped roof: a boxed soffit at the wall top, a trimmed fascia, standing

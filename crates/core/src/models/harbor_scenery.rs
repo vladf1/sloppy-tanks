@@ -16,7 +16,7 @@ use super::effects_scenery::{
 };
 use super::harbor_backdrop::{harbor_backdrop, wedge_part};
 use super::harbor_models::{CargoShape, cladding, ship_container};
-use super::harbor_surfaces::{apron_box, apron_material, arrow_marking, marking, steel_box};
+use super::harbor_surfaces::{apron_box, apron_material, arrow_marking, marking};
 use super::harbor_vessels::{harbor_fleet, update_harbor_fleet};
 use super::harbor_water::harbor_water;
 use super::model_primitives::{
@@ -774,35 +774,36 @@ fn flood_mast(details: &mut Node, beacons: &mut Node, [x, floor, z]: [f64; 3], t
         0.0,
     );
     // Headframe: the service platform, an open grating of bars in a frame with a rail
-    // along its back, and the lamp bar under it.
+    // along its back, and the lamp bar under it. All plain paint, which merges into the
+    // quay dressing's own draws: a textured steel would add one to every cell.
     let deck = LAMP_HEIGHT - 0.35;
     for side in [-1.0, 1.0] {
-        let end = steel_box(0.09, 0.16, 1.1, LAMP_HOUSING);
+        let end = box_part(0.09, 0.16, 1.1, LAMP_HOUSING, 0.0);
         put(&mut mast, end, side * 1.5, deck, 0.0);
-        let edge = steel_box(3.0, 0.16, 0.09, LAMP_HOUSING);
+        let edge = box_part(3.0, 0.16, 0.09, LAMP_HOUSING, 0.0);
         put(&mut mast, edge, 0.0, deck, side * 0.52);
     }
     for bar in 0..13 {
         let x = -1.32 + f64::from(bar) * 0.22;
-        let slat = steel_box(0.07, 0.05, 1.0, GRATING_STEEL);
+        let slat = box_part(0.07, 0.05, 1.0, GRATING_STEEL, 0.0);
         put(&mut mast, slat, x, deck + 0.02, 0.0);
     }
     for x in [-1.45, 0.0, 1.45] {
-        let post = steel_box(0.06, 0.9, 0.06, LAMP_HOUSING);
+        let post = box_part(0.06, 0.9, 0.06, LAMP_HOUSING, 0.0);
         put(&mut mast, post, x, deck + 0.45, -0.52);
     }
-    let rail = steel_box(2.96, 0.06, 0.06, LAMP_HOUSING);
+    let rail = box_part(2.96, 0.06, 0.06, LAMP_HOUSING, 0.0);
     put(&mut mast, rail, 0.0, deck + 0.9, -0.52);
-    let bar = steel_box(3.0, 0.16, 0.16, LAMP_HOUSING);
+    let bar = box_part(3.0, 0.16, 0.16, LAMP_HOUSING, 0.0);
     put(&mut mast, bar, 0.0, LAMP_HEIGHT - 0.55, 0.5);
     for dx in [-1.05, 0.0, 1.05] {
         // A floodlight: its housing, a ballast box on the back, the hood over the glass.
         let mut lamp = Node::group("");
-        let housing = steel_box(0.8, 0.62, 0.26, LAMP_HOUSING);
+        let housing = box_part(0.8, 0.62, 0.26, LAMP_HOUSING, 0.0);
         put(&mut lamp, housing, 0.0, 0.0, 0.0);
-        let ballast = steel_box(0.44, 0.34, 0.2, GRATING_STEEL);
+        let ballast = box_part(0.44, 0.34, 0.2, GRATING_STEEL, 0.0);
         put(&mut lamp, ballast, 0.0, 0.04, -0.2);
-        let hood = steel_box(0.88, 0.05, 0.34, GRATING_STEEL);
+        let hood = box_part(0.88, 0.05, 0.34, GRATING_STEEL, 0.0);
         put(&mut lamp, hood, 0.0, 0.33, 0.2);
         let lens = box_part(0.66, 0.48, 0.04, LAMP_LENS, 0.0);
         put(&mut lamp, lens, 0.0, 0.0, 0.14);
@@ -1441,7 +1442,7 @@ impl HarborScenery {
         );
         put(
             &mut details,
-            steel_box(1.6, 0.9, 0.3, LAMP_HOUSING),
+            box_part(1.6, 0.9, 0.3, LAMP_HOUSING, 0.0),
             63.4,
             7.6,
             47.2,

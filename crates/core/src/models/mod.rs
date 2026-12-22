@@ -83,6 +83,7 @@ mod house_model;
 mod house_surfaces;
 mod quarry_surfaces;
 mod water_surface;
+mod worn_steel;
 
 // Map scenery (village, harbor, quarry, extra-level floors).
 pub mod effects_scenery;

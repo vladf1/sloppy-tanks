@@ -17,7 +17,6 @@ use crate::sim::model_data::ARENA;
 
 use super::batching::batch;
 use super::concrete_surfaces::concrete_wall;
-use super::harbor_surfaces::steel_box;
 use super::model_primitives::{box_part, put, rotated, shadow_receiver};
 use super::quarry_barriers::cut_stone_block;
 use super::quarry_benches::{
@@ -38,6 +37,7 @@ use super::quarry_surfaces::{
 use super::quarry_terrain::{QUARRY_BANK_TOP, quarry_ground_drop, quarry_terrain, soil_uvs};
 use super::quarry_yard_stones::{wall_rubble, yard_stones};
 use super::spawn_pads::create_spawn_pads;
+use super::worn_steel::worn_box;
 
 /// Where a loose stone at x/z rests: on `heap` (world triangles) or the drawn
 /// ground, whichever is higher there.
@@ -411,14 +411,14 @@ pub fn quarry_scenery() -> Node {
     // Parked site office and stacked cut stone provide scale at the far quarry edge.
     put(
         &mut equipment,
-        steel_box(11.0, 3.5, 5.0, 0x9eaca5),
+        worn_box(11.0, 3.5, 5.0, 0x9eaca5, 2.2, 5),
         37.0,
         -0.04,
         -70.0,
     );
     put(
         &mut equipment,
-        steel_box(11.6, 0.2, 5.6, 0x787e76),
+        worn_box(11.6, 0.2, 5.6, 0x787e76, 2.2, 6),
         37.0,
         1.81,
         -70.0,

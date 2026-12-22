@@ -1061,10 +1061,39 @@ const NOTCH_SHADE: (f64, f64) = (1.5, 0.55);
 fn hug_collider(mesh: &mut Mesh, grid: &[DVec3]) {
     let hull = collider_faces(grid);
     let center = grid[grid.len() - 1] * 0.5;
-    hold_corners(mesh, &hull, center);
-    for spread in FILL_SPREADS {
-        fill_out(mesh, grid, spread);
-        hold_corners(mesh, &hull, center);
+    // Corners that meet share a place, so each place is worked out once.
+    let mut places: Vec<DVec3> = Vec::new();
+    let mut known: HashMap<[u32; 3], usize> = HashMap::with_capacity(mesh.positions.len() / 3);
+    let corners: Vec<usize> = mesh
+        .positions
+        .iter()
+        .map(|p| {
+            *known.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                places.push(widen(*p));
+                places.len() - 1
+            })
+        })
+        .collect();
+    let faces = corners.as_chunks::<3>().0;
+    // The places a pass must measure: those the last one drew out or held.
+    let mut stirred = vec![true; places.len()];
+    let mut shades = vec![[1.0f32; 1 + FILL_SPREADS.len()]; places.len()];
+    hold_places(&mut places, &mut stirred, &mut shades, 0, &hull, center);
+    for (pass, spread) in FILL_SPREADS.into_iter().enumerate() {
+        fill_out(&mut places, faces, &mut stirred, grid, spread);
+        hold_places(
+            &mut places,
+            &mut stirred,
+            &mut shades,
+            pass + 1,
+            &hull,
+            center,
+        );
+    }
+    let shared = mesh.positions.iter_mut().zip(&mut mesh.colors);
+    for ((position, color), &place) in shared.zip(&corners) {
+        *position = places[place].to_array().map(|v| v as f32);
+        *color = color.map(|c| shades[place].iter().fold(c, |c, shade| c * shade));
     }
 }
 
@@ -1086,9 +1115,23 @@ fn collider_faces(grid: &[DVec3]) -> Vec<[DVec3; 3]> {
     hull
 }
 
-/// Bring every corner of `mesh` to within [`COLLIDER_REACH`] of `hull`, round `center`.
-fn hold_corners(mesh: &mut Mesh, hull: &[[DVec3; 3]], center: DVec3) {
-    // Most corners already lie close, and most faces far off: a ball round each face
+/// A place as the mesh holds it: every pass measures the corners it would draw.
+fn stored(p: DVec3) -> DVec3 {
+    widen(p.to_array().map(|v| v as f32))
+}
+
+/// Bring each of the `stirred` places to within [`COLLIDER_REACH`] of `hull`, round
+/// `center`, and note in `shades` how much shade this `pass` gives the ones that stood in
+/// a notch. The ones it moved stay stirred.
+fn hold_places(
+    places: &mut [DVec3],
+    stirred: &mut [bool],
+    shades: &mut [[f32; 1 + FILL_SPREADS.len()]],
+    pass: usize,
+    hull: &[[DVec3; 3]],
+    center: DVec3,
+) {
+    // Most places already lie close, and most faces far off: a ball round each face
     // rules those out without measuring to it.
     let balls: Vec<([DVec3; 3], DVec3, f64)> = hull
         .iter()
@@ -1098,41 +1141,40 @@ fn hold_corners(mesh: &mut Mesh, hull: &[[DVec3; 3]], center: DVec3) {
             (face, middle, radius)
         })
         .collect();
-    // Corners that meet share a place, so each place is worked out once.
-    let mut pulled: HashMap<[u32; 3], ([f32; 3], f32)> = HashMap::new();
-    for (position, color) in mesh.positions.iter_mut().zip(&mut mesh.colors) {
-        let (held, shade) = *pulled.entry(position.map(f32::to_bits)).or_insert_with(|| {
-            let p = widen(*position);
-            let mut nearest = (f64::INFINITY, p, hull[0]);
-            for &(triangle, middle, radius) in &balls {
-                let reach = nearest.0 + radius;
-                if middle.distance_squared(p) >= reach * reach {
-                    continue;
-                }
-                let on = closest_on_triangle(p, triangle);
-                let away = on.distance(p);
-                if away <= COLLIDER_REACH {
-                    return (*position, 1.0);
-                }
-                if away < nearest.0 {
-                    nearest = (away, on, triangle);
-                }
+    for ((place, stirred), shades) in places.iter_mut().zip(stirred).zip(shades) {
+        if !*stirred {
+            continue;
+        }
+        *place = stored(*place);
+        let p = *place;
+        let mut nearest = (f64::INFINITY, p, hull[0]);
+        for &(triangle, middle, radius) in &balls {
+            let reach = nearest.0 + radius;
+            if middle.distance_squared(p) >= reach * reach {
+                continue;
             }
-            let away = nearest.0;
-            let held = nearest.1 + (p - nearest.1) * (COLLIDER_REACH / away);
-            let [a, b, c] = nearest.2;
-            let normal = (b - a).cross(c - a);
-            let outward = normal * normal.dot(a - center).signum();
-            let notched = outward.dot(p - nearest.1) < 0.0;
-            let shade = if notched {
-                1.0 - ((away - COLLIDER_REACH) * NOTCH_SHADE.0).min(NOTCH_SHADE.1)
-            } else {
-                1.0
-            };
-            ([held.x as f32, held.y as f32, held.z as f32], shade as f32)
-        });
-        *position = held;
-        *color = color.map(|c| c * shade);
+            let on = closest_on_triangle(p, triangle);
+            let away = on.distance(p);
+            if away < nearest.0 {
+                nearest = (away, on, triangle);
+            }
+            if away <= COLLIDER_REACH {
+                break;
+            }
+        }
+        let away = nearest.0;
+        *stirred = away > COLLIDER_REACH;
+        if !*stirred {
+            continue;
+        }
+        *place = stored(nearest.1 + (p - nearest.1) * (COLLIDER_REACH / away));
+        let [a, b, c] = nearest.2;
+        let normal = (b - a).cross(c - a);
+        let outward = normal * normal.dot(a - center).signum();
+        if outward.dot(p - nearest.1) < 0.0 {
+            let shade = 1.0 - ((away - COLLIDER_REACH) * NOTCH_SHADE.0).min(NOTCH_SHADE.1);
+            shades[pass] = shade as f32;
+        }
     }
 }
 
@@ -1146,54 +1188,53 @@ const FILL_SPREADS: [f64; 2] = [1.3, 0.7];
 
 /// Where the collision shape still stands more than [`COLLIDER_REACH`] proud of the drawn
 /// stone (a broken corner, a chamfer across its rim), draw the nearest corner out to it.
-fn fill_out(mesh: &mut Mesh, grid: &[DVec3], spread: f64) {
-    let mut places: Vec<DVec3> = Vec::new();
-    let mut known: HashMap<[u32; 3], usize> = HashMap::new();
-    let corners: Vec<usize> = mesh
-        .positions
-        .iter()
-        .map(|p| {
-            *known.entry(p.map(f32::to_bits)).or_insert_with(|| {
-                places.push(widen(*p));
-                places.len() - 1
-            })
-        })
-        .collect();
+/// The mesh's triangles are `faces`, by place; what is drawn is marked `stirred`.
+fn fill_out(
+    places: &mut [DVec3],
+    faces: &[[usize; 3]],
+    stirred: &mut [bool],
+    grid: &[DVec3],
+    spread: f64,
+) {
     let rings = grid.len() / SHAPE_SIDES;
     let at = |ring: usize, side: usize| grid[ring * SHAPE_SIDES + side % SHAPE_SIDES];
-    // Whether a triangle's box comes within `margin` of `p` along `axes`.
-    let boxed = |triangle: &[DVec3; 3], p: DVec3, axes: &[usize], margin: f64| {
-        axes.iter().all(|&k| {
-            let [a, b, c] = triangle.map(|v| v[k]);
-            p[k] > a.min(b).min(c) - margin && p[k] < a.max(b).max(c) + margin
-        })
-    };
-    let faces = corners.as_chunks::<3>().0;
+    let around = |[a, b, c]: [DVec3; 3]| (a.min(b).min(c), a.max(b).max(c));
+    // The box round each triangle, kept up as its corners are drawn, so looking for the
+    // few near a point reads no corner.
+    let mut boxes: Vec<(DVec3, DVec3)> =
+        faces.iter().map(|t| around(t.map(|i| places[i]))).collect();
+    let mut drawn = vec![false; places.len()];
+    let (mut course, mut about): (Vec<usize>, Vec<usize>) = Default::default();
     for ring in (1..rings).rev() {
         // The faces at this ring's height, then those about one side of it: the exact
         // measure below runs on a handful.
-        let course: Vec<[usize; 3]> = faces
-            .iter()
-            .copied()
-            .filter(|t| {
-                let level = (at(ring, 0) + at(ring - 1, 0)) * 0.5;
-                let half = (at(ring, 0).y - at(ring - 1, 0).y).abs() * 0.5;
-                boxed(&t.map(|i| places[i]), level, &[1], half + FILL_SEARCH)
-            })
-            .collect();
+        let level = (at(ring, 0) + at(ring - 1, 0)).y * 0.5;
+        let margin = (at(ring, 0).y - at(ring - 1, 0).y).abs() * 0.5 + FILL_SEARCH;
+        course.clear();
+        course.extend((0..faces.len()).filter(|&face| {
+            let (low, high) = boxes[face];
+            level > low.y - margin && level < high.y + margin
+        }));
         for side in 0..SHAPE_SIDES {
             let here = at(ring, side);
-            let about: Vec<[usize; 3]> = course
-                .iter()
-                .copied()
-                .filter(|t| boxed(&t.map(|i| places[i]), here, &[0, 2], FILL_SEARCH * 3.0))
-                .collect();
+            let margin = FILL_SEARCH * 3.0;
+            about.clear();
+            about.extend(course.iter().copied().filter(|&face| {
+                let (low, high) = boxes[face];
+                here.x > low.x - margin
+                    && here.x < high.x + margin
+                    && here.z > low.z - margin
+                    && here.z < high.z + margin
+            }));
             let below = (here + at(ring - 1, side)) * 0.5;
             for target in [here, (here + at(ring, side + 1)) * 0.5, below] {
-                let filled = about.iter().any(|t| {
-                    let triangle = t.map(|i| places[i]);
-                    boxed(&triangle, target, &[0, 1, 2], COLLIDER_REACH)
-                        && closest_on_triangle(target, triangle).distance(target) < COLLIDER_REACH
+                let filled = about.iter().any(|&face| {
+                    let (low, high) = boxes[face];
+                    target.cmpgt(low - COLLIDER_REACH).all()
+                        && target.cmplt(high + COLLIDER_REACH).all()
+                        && closest_on_triangle(target, faces[face].map(|i| places[i]))
+                            .distance(target)
+                            < COLLIDER_REACH
                 });
                 if filled {
                     continue;
@@ -1210,17 +1251,22 @@ fn fill_out(mesh: &mut Mesh, grid: &[DVec3], spread: f64) {
                 }
                 // The stone round it comes along, less the farther off it lies, so the
                 // corner swells out instead of tearing into a shard.
-                for place in &mut places {
+                let corners = places.iter_mut().zip(&mut *stirred).zip(&mut drawn);
+                for ((place, stirred), drawn) in corners {
                     let off = place.distance(nearest) / spread;
-                    if off < 1.0 {
+                    *drawn = off < 1.0;
+                    if *drawn {
                         *place += pull * (1.0 - off * off).powi(2);
+                        *stirred = true;
+                    }
+                }
+                for (bounds, face) in boxes.iter_mut().zip(faces) {
+                    if face.iter().any(|&i| drawn[i]) {
+                        *bounds = around(face.map(|i| places[i]));
                     }
                 }
             }
         }
-    }
-    for (position, corner) in mesh.positions.iter_mut().zip(corners) {
-        *position = places[corner].to_array().map(|v| v as f32);
     }
 }
 

@@ -53,7 +53,7 @@ pub fn vehicle_paint(team: Team) -> u32 {
 /// toward a reflector ring, rather than a flat white or cyan square.
 pub const LAMP_LENS: u32 = 0xe8dcc0;
 
-/// The worn-metal image under `public/`, also used by the quarry's machinery.
+/// The worn-metal image under `public/`.
 pub const ARMOR_WEAR_TEXTURE: &str = "textures/tanks/armor-wear.webp";
 /// The livery's wear tile under `public/` (the file keeps the name of the
 /// camouflage it replaced): alpha shapes chips, the grey the dust line and streaks.
@@ -187,18 +187,6 @@ const VEHICLE_VALUES: PaintValues = PaintValues {
     worn: true,
     floor: 0.56,
 };
-/// Machines in the vehicles' worn finish (the quarry fleet) keep the gentler
-/// shading their map was graded with.
-const MACHINE_VALUES: PaintValues = PaintValues {
-    hull: 0.86,
-    turret: 1.06,
-    deck_low: 0.6,
-    deck_high: 1.08,
-    gradient_foot: 0.8,
-    gradient_top: 1.04,
-    worn: false,
-    floor: 0.0,
-};
 /// Recognition panels and turret bands: matte cloth and paint in a team's signal
 /// color, without a glow of their own (a glowing stripe has no source).
 const SIGNAL_GLOW: f32 = 0.0;
@@ -245,7 +233,7 @@ pub struct Grime {
     pub dust_top: f64,
 }
 
-/// The armor-wear texture as the quarry machinery configures it: sRGB, repeating,
+/// The armor-wear texture as bare metal wears it: sRGB, repeating,
 /// 4x anisotropy.
 pub fn armor_wear_texture() -> TextureRef {
     TextureRef {
@@ -624,15 +612,10 @@ fn is_opaque_standard(material: &Material) -> bool {
         && !std::ptr::eq(material, &*ember_material())
 }
 
-/// Repaint every opaque part of `root` (a vehicle model in its own frame; the
-/// root's transform is ignored) with the livery's weathered finishes. Parts that
-/// are already vertex-colored (tracks, tyres) keep their colors and finish, gain
-/// the grime and take the running gear's fill.
-pub fn apply_livery(root: &mut Node, livery: &Livery) {
-    apply_livery_shaded(root, livery, &MACHINE_VALUES, None);
-}
-
-/// [`apply_livery`] for a tank or the Humvee, with the vehicles' value hierarchy.
+/// Repaint every opaque part of `root` (a tank or Humvee model in its own frame; the
+/// root's transform is ignored) with the livery's weathered finishes, in the vehicles'
+/// value hierarchy. Parts that are already vertex-colored (tracks, tyres) keep their
+/// colors and finish, gain the grime and take the running gear's fill.
 pub fn apply_vehicle_livery(root: &mut Node, livery: &Livery) {
     apply_livery_shaded(root, livery, &VEHICLE_VALUES, Some(&VEHICLE_WEATHERING));
 }
