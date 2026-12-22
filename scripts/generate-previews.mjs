@@ -15,8 +15,8 @@ const kinds = ["scout", "balanced", "heavy"];
 const output = process.env.SLOPPY_PREVIEWS_OUT ?? "public/previews/tanks.webp";
 const TILE = { width: 640, height: 400 };
 /** WebP quality of the packed sheet. The menu shows a tile at most about 0.8 of its
- * size on a 2x screen, where quality 76 looks the same as 88. */
-const QUALITY = 76;
+ * size on a 2x screen, where quality 72 looks the same as 88. */
+const QUALITY = 72;
 /** Steps the alpha is rounded to, of 255: it packs losslessly, and every level of the soft
  * contact shadows was a third of the sheet. A step this small does not show. */
 const ALPHA_STEP = 8;

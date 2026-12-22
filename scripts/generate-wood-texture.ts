@@ -331,7 +331,7 @@ const image = context.createImageData(width, height);
 image.data.set(data);
 context.putImageData(image, 0, 0);
 const target = new URL("../public/textures/wood/timber.webp", import.meta.url);
-const bytes = atlas.toBuffer("image/webp", 82);
+const bytes = atlas.toBuffer("image/webp", 78);
 await writeFile(target, bytes);
 
 // `timber_model.rs` tints members against the planks' average (`PLANK_AVERAGE`).
