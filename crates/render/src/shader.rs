@@ -506,6 +506,17 @@ pub mod glsl {
         pub samplers: Vec<(String, Binding)>,
     }
 
+    /// `source` without its indentation and blank lines, which the page would download.
+    #[cfg(any(test, feature = "shader-tables"))]
+    fn unindented(source: &str) -> String {
+        let lines: Vec<&str> = source
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines.join("\n") + "\n"
+    }
+
     /// Translate the entry points `entries` of one WGSL module, in order.
     #[cfg(any(test, feature = "shader-tables"))]
     pub fn translate(label: &str, wgsl: &str, entries: &[&str]) -> Result<Vec<Stage>, String> {
@@ -557,7 +568,7 @@ pub mod glsl {
                 .and_then(|mut writer| writer.write())
                 .map_err(|error| format!("{label} {name}: {error}"))?;
                 Ok(Stage {
-                    source,
+                    source: unindented(&source),
                     blocks: reflection
                         .uniforms
                         .iter()

@@ -143,7 +143,7 @@ const BOLT_INSET = 0.05;
 const STREAK_LOW = 0.7;
 const STREAK_HIGH = 0.94;
 /** Coarse steps keep the lossless alpha small; filtering smooths them again. */
-const STREAK_STEPS = 8;
+const STREAK_STEPS = 4;
 /** Linear albedo of the burnt surfaces. */
 const STEEL = [0.12, 0.121, 0.122];
 const STEEL_WARM = [0.108, 0.099, 0.09];
