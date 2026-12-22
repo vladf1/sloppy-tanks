@@ -259,6 +259,8 @@ const VG_GRASS_TILE_LUMA = 0.221;
 // Metres the grass tile spans at the blades' own scale: blades a few millimetres wide, so
 // they stay sharp in front of a turret camera.
 const VG_BLADE_TILE = 5.6;
+// How far beyond a point on a puddle the view off its water passes over the bank (m).
+const VG_BANK_MIRROR = 0.45;
 const VG_BLADES_MEAN = vec3f(3.742, 4.587, 8.621);
 // Earth seen between thinning blades at the turf's edge.
 const VG_ROOT_EARTH = vec3f(0.135, 0.095, 0.06);
@@ -565,7 +567,9 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     let packed = smoothstep(0.2, 0.85, tracks.b * inside);
     // The plan's texels are a quarter metre: the broad tile gives a shore of its own.
     var standing = clamp((1.0 - tracks.a) / 0.6, 0.0, 1.0) * inside;
-    standing = clamp(standing + clamp(tussock - 1.0, -0.6, 0.6) * 0.45 * smoothstep(0.02, 0.3, standing), 0.0, 1.0);
+    // On the square water lies between the stones, its shore smooth.
+    let shore = select(0.32, 0.08, on_square);
+    standing = clamp(standing + clamp(tussock - 1.0, -0.6, 0.6) * shore * smoothstep(0.02, 0.3, standing), 0.0, 1.0);
     var tread_bed = 0.0;
     var rut = 0.0;
     var berm = 0.0;
@@ -585,8 +589,8 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         berm = tread_berm * smoothstep(0.35, 0.9, fresh);
     }
     // Water stands in the deepest ruts and the junctions' potholes, in a ring of mud.
-    let puddle = smoothstep(0.34, 0.6, standing);
-    let mud_rim = smoothstep(0.02, 0.3, standing);
+    let puddle = smoothstep(0.42, 0.62, standing);
+    let mud_rim = smoothstep(0.01, 0.24, standing);
     let wet = max(standing * 0.85, rut * fresh * 0.35);
 
     // The tile's blade speckle flattens with distance, so it never sparkles.
@@ -648,7 +652,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         let damp_rim = (1.0 - smoothstep(0.0, 0.025, abs(damp_field - 0.58))) * dirt * (1.0 - damp);
         soil = mix(soil, soil * vec3f(0.8, 0.79, 0.8), damp);
         // The soaked mud round each puddle.
-        soil = mix(soil, soil * vec3f(0.5, 0.47, 0.44), mud_rim * 0.85);
+        soil = mix(soil, soil * vec3f(0.5, 0.47, 0.44), mud_rim * 0.95);
         soil = mix(soil, soil * vec3f(0.9, 0.88, 0.86), damp_rim * 0.5);
         soil = mix(soil, soil * vec3f(1.14, 1.11, 1.05), berm * 0.75);
         // Ruts: a worn-out tread is only pressed a little paler into the dirt;
@@ -755,7 +759,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             let joint = mix(granite * 0.78, mix(vg_linear(0x3b2f23), vg_linear(0x3c4a24), (1.0 - lane) * 0.4), joint_view);
             var paving = mix(joint, granite, mix(0.8, stone, joint_view));
             paving = mix(paving, soil * mix(0.82, 1.0, silted), silted);
-            paving = mix(paving, paving * vec3f(0.62, 0.6, 0.58), wet * 0.6);
+            paving = mix(paving, paving * vec3f(0.55, 0.53, 0.51), smoothstep(0.0, 0.45, wet) * 0.8);
             color = mix(color, paving, paved);
         }
         if inward < 0.0 && inward > -0.6 {
@@ -767,23 +771,30 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         }
     }
 
-    // Puddles: muddy water, dark where it is deep, mirroring the pale sky
-    // overhead and the hills at the horizon when the view grazes it.
+    // Puddles: one sheet of muddy water, clear over the mud at its edge and brown in the
+    // middle, mirroring the sky, its far bank as a dark strip along the far shore, and the
+    // hills when the view grazes it.
     var mirror = vec3f(0.0);
     if puddle > 0.0 {
-        let view_up = normalize(frame.camera_position.xyz - f.world).y;
-        let depth = smoothstep(0.4, 0.95, standing);
-        let water = mix(color * vec3f(0.62, 0.58, 0.52), vg_linear(0x2a261d), depth * 0.75);
-        // Overhead it mirrors only a dull sky, with a small bright glint where the
-        // clouds part; the hills and the horizon come in as the view grazes it.
-        let glint = smoothstep(0.52, 0.72, vg_pixel_noise(vec2f(p.x * 0.7, p.y * 1.5) + 40.0));
-        let mirrored = mix(vg_linear(0x6d7d74), mix(vg_linear(0x3f6184), vg_linear(0xe6ecee), glint), smoothstep(0.1, 0.55, view_up));
+        let to_camera = frame.camera_position.xyz - f.world;
+        let view_up = normalize(to_camera).y;
+        let depth = smoothstep(0.45, 1.0, standing);
+        let water = mix(color * vec3f(0.62, 0.58, 0.52), vg_linear(0x2a251c), depth * 0.8);
+        // What the ray off the water passes over: still water, and it meets the sky; the
+        // shore, and it meets the bank. The plan's second mip softens the one into the other.
+        let beyond = p - normalize(to_camera.xz + vec2f(1e-4, 0.0)) * VG_BANK_MIRROR;
+        let open_water = (1.0 - textureSampleLevel(extra_texture1, extra_sampler1, vg_plan_uv(beyond, VG_ARENA_PLAN, 2.0), 1.0).a) / 0.6;
+        // The clouds' reflection drifts across as the view moves.
+        let cloud = ground_noise((p + frame.camera_position.xz * 0.35) * 0.16 + 40.0).x;
+        let sky = mix(vg_linear(0x7a94a8), vg_linear(0xdde3e2), smoothstep(0.3, 0.7, cloud));
+        let overhead = mix(vg_linear(0x3d3428), sky, smoothstep(0.25, 0.95, open_water));
+        let mirrored = mix(vg_linear(0x6f766a), overhead, smoothstep(0.1, 0.55, view_up));
         let graze = 1.0 - clamp(view_up, 0.0, 1.0);
-        let fresnel = 0.05 + 0.15 * glint + 0.4 * graze * graze * graze * graze;
+        let fresnel = 0.21 + 0.28 * graze * graze * graze * graze;
         color = mix(color, water, puddle);
         // Its own light, so the reflection holds in shade too; the surface stays
         // matte to the lighting, which would mirror the whole bright sky as foil.
-        mirror = mirrored * fresnel * depth * puddle;
+        mirror = mirrored * fresnel * puddle;
     }
 
     // Detail tuned for the gameplay camera tilts by its height per pixel, so

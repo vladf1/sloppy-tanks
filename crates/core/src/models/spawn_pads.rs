@@ -34,21 +34,23 @@ const SECTORS: usize = 32;
 /// Rings of the slab's vertices, which carry its stains.
 const SLAB_RINGS: [f64; 6] = [0.45, 0.95, 1.4, 1.8, 2.15, KERB_INNER];
 /// The painted band round the slab: its edges, and its arcs' share of the circle.
-const BAND: [f64; 2] = [2.02, 2.32];
+const BAND: [f64; 2] = [1.98, 2.36];
 const BAND_ARCS: usize = 8;
-const BAND_FILL: f64 = 0.84;
+const BAND_FILL: f64 = 0.9;
 /// The chevron, pointing along +x: its tip, its arms' feet and how wide they are painted.
 const CHEVRON_TIP: f64 = 1.5;
 const CHEVRON_FOOT: [f64; 2] = [-0.55, 1.5];
-const CHEVRON_WIDTH: f64 = 0.62;
+const CHEVRON_WIDTH: f64 = 0.7;
 /// Tracks drive over the pad this far either side of its middle; their prints are
 /// bars this long and wide at this pitch, and this share of them has worn away.
 const TRACK_AT: f64 = 0.98;
 const PRINT: [f64; 2] = [0.5, 0.085];
 const PRINT_PITCH: f64 = 0.2;
 const PRINTS_LOST: f64 = 0.34;
-/// Chips knocked out of the paint, and their radii.
-const CHIPS: usize = 46;
+/// Chips knocked out of the paint, their radii, and how far in from a stroke's edge
+/// their middles lie: the strokes themselves stay whole, so they read at once.
+const CHIPS: usize = 40;
+const CHIP_EDGE: f64 = 0.05;
 const CHIP: [f64; 2] = [0.03, 0.13];
 /// Metres one tile of the concrete spans on a pad, its average colour, and the pad's own
 /// concrete, kerb and dirt (sRGB).
@@ -60,8 +62,8 @@ const KERB_BARE: u32 = 0x6d6a66;
 const DIRT: u32 = 0x5c4d3b;
 /// Worn paint against the team's own colour: how much of its saturation it keeps, and
 /// how bright it still is.
-const PAINT_SATURATION: f64 = 0.8;
-const PAINT_WEAR: f64 = 0.56;
+const PAINT_SATURATION: f64 = 0.82;
+const PAINT_WEAR: f64 = 0.64;
 
 /// `color` as the vertex colour that paints it over the concrete's average.
 fn over_concrete(color: u32) -> [f64; 3] {
@@ -164,11 +166,11 @@ impl Pad {
         scaled(mix(concrete, over_concrete(DIRT), dirt), 1.0 - oil)
     }
 
-    /// The team's paint at `p`, thin where it has worn to the slab.
+    /// The team's paint at `p`, a little dusty in patches.
     fn painted(&self, p: DVec2) -> [f64; 3] {
-        let worn = smoothstep(blotch(p + DVec2::splat(4.0), 2.6), 0.5, 1.0) * 0.6;
-        let tone = PAINT_WEAR * (0.7 + 0.5 * blotch(p, 1.7));
-        mix(scaled(self.paint, tone), self.slab(p), 0.12 + worn)
+        let patch = smoothstep(blotch(p + DVec2::splat(4.0), 2.6), 0.4, 0.9);
+        let tone = PAINT_WEAR * (0.8 + 0.4 * blotch(p, 1.7));
+        mix(scaled(self.paint, tone), self.slab(p), 0.05 + 0.13 * patch)
     }
 
     /// Whether the chevron or the band is painted at `p`.
@@ -177,6 +179,15 @@ impl Pad {
         let arc = (p.y.atan2(p.x) / TAU * BAND_ARCS as f64).rem_euclid(1.0) - 0.5;
         let on_band = r > BAND[0] && r < BAND[1] && arc.abs() < BAND_FILL / 2.0;
         on_band || chevron_across(p).abs() < CHEVRON_WIDTH / 2.0
+    }
+
+    /// How far `p` lies inside the edge of the nearer stroke; negative outside both.
+    fn paint_edge(p: DVec2) -> f64 {
+        let r = p.length();
+        let arc = (p.y.atan2(p.x) / TAU * BAND_ARCS as f64).rem_euclid(1.0) - 0.5;
+        let end = (BAND_FILL / 2.0 - arc.abs()) * TAU / BAND_ARCS as f64 * r;
+        let band = (r - BAND[0]).min(BAND[1] - r).min(end);
+        band.max(CHEVRON_WIDTH / 2.0 - chevron_across(p).abs())
     }
 
     fn surface(&self, p: DVec2) -> [f64; 3] {
@@ -348,7 +359,12 @@ fn wear(pad: &mut Pad, rng: &mut Random) {
                     continue;
                 }
                 let under = pad.surface(middle);
-                let color = scaled(mix(under, over_concrete(DIRT), 0.45), depth);
+                // Only a trace on the paint, which stays clean enough to read.
+                let color = if Pad::is_painted(middle) {
+                    scaled(under, 0.5 + 0.5 * depth)
+                } else {
+                    scaled(mix(under, over_concrete(DIRT), 0.45), depth)
+                };
                 let points = [(-half.y, from), (half.y, from), (half.y, to), (-half.y, to)];
                 pad.fan(
                     &points.map(|(dx, z)| DVec2::new(x + dx, z)),
@@ -364,7 +380,7 @@ fn wear(pad: &mut Pad, rng: &mut Random) {
         if left == 0 {
             break;
         }
-        if !Pad::is_painted(at) {
+        if Pad::paint_edge(at).abs() > CHIP_EDGE {
             continue;
         }
         left -= 1;

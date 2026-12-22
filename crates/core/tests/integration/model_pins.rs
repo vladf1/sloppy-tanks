@@ -52,8 +52,8 @@ fn village_scenery_is_pinned() {
         "village scenery",
         scenery_pin(MapTheme::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0xa882_dd69_008c_c146),
-            (MAC_RELEASE, 0x4f91_8ceb_a817_8ad5),
+            (MAC_DEBUG, 0xae48_e13d_edda_9f81),
+            (MAC_RELEASE, 0xd728_3904_58e7_de9e),
             (LINUX_DEBUG, 0x7d7d_5148_c5d1_dffa),
         ]),
     );
@@ -78,8 +78,8 @@ fn quarry_scenery_is_pinned() {
         "quarry scenery",
         scenery_pin(MapTheme::Quarry),
         platform_pin(&[
-            (MAC_DEBUG, 0x5bad_d80a_4956_499e),
-            (MAC_RELEASE, 0x85fe_3438_ee56_e9c1),
+            (MAC_DEBUG, 0x624b_c693_e2b9_94dc),
+            (MAC_RELEASE, 0x969e_9403_68c2_70a7),
             (LINUX_DEBUG, 0x3397_6e3d_5921_fcc1),
         ]),
     );
@@ -96,8 +96,8 @@ fn village_covers_are_pinned() {
         "village covers",
         covers_pin(MapId::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0x2b5b_393a_5553_0d1f),
-            (MAC_RELEASE, 0x081f_41fd_bce2_3298),
+            (MAC_DEBUG, 0x34fd_f3c2_abe6_f7dc),
+            (MAC_RELEASE, 0xaba3_5cb7_79dc_ed4b),
             (LINUX_DEBUG, 0xde69_5f2d_c018_8640),
         ]),
     );

@@ -26,8 +26,16 @@ const BOLT_COLOR: u32 = 0x5b554c;
 /// Height of a post's iron band and the radius of its bolt heads.
 const STRAP_HEIGHT: f64 = 0.085;
 const BOLT_RADIUS: f64 = 0.032;
-/// How much paler a member's worn chamfers are than its faces.
-const EDGE_WEAR: f64 = 1.32;
+/// How much paler a member's worn chamfers are than its faces: the upper ones, which
+/// rain, boots and light reach, draw a wall's outline against the ground it stands on.
+const EDGE_WEAR: f64 = 1.3;
+const TOP_EDGE_WEAR: f64 = 2.0;
+/// A member's brightness against its paint, and how silvered most and the other members
+/// are: dark and warm enough to stand off the pale dirt round the walls.
+const TONE: [f64; 2] = [0.7, 0.94];
+const SILVERED: [f64; 2] = [0.32, 0.56];
+const LESS_SILVERED: [f64; 2] = [0.08, 0.22];
+const MOSTLY_SILVERED: f64 = 0.7;
 /// Sun-silvered wood against its own grey (linear): the atlas's planks are warm, so
 /// the silver leans cool to come out neutral.
 const SILVER: [f64; 3] = [0.76, 0.97, 1.36];
@@ -426,12 +434,13 @@ fn torn_end(group: &mut Node, p: &TimberPart, end: f64) {
 /// member's height above the ground.
 fn weather_wood(group: &mut Node, centre: f64, seed: i32) {
     let mut rng = Random::new(f64::from(seed) * 1.37 + 11.0);
-    let tone = rng.range(0.98, 1.36);
-    let silvered = if rng.next() < 0.78 {
-        rng.range(0.6, 0.92)
+    let tone = rng.range(TONE[0], TONE[1]);
+    let [low, high] = if rng.next() < MOSTLY_SILVERED {
+        SILVERED
     } else {
-        rng.range(0.15, 0.35)
+        LESS_SILVERED
     };
+    let silvered = rng.range(low, high);
     for child in &mut group.children {
         let Some(drawable) = &mut child.drawable else {
             continue;
@@ -455,8 +464,12 @@ fn weather_wood(group: &mut Node, centre: f64, seed: i32) {
             let height = centre + f64::from(position[1]);
             let splash = 0.6 + 0.4 * smoothstep(height, 0.0, 0.8);
             let mud = 0.6 * (1.0 - smoothstep(height, 0.0, MUD_HEIGHT));
-            let bleached = (silvered + 0.25 * f64::from(normal[1]).max(0.0)).min(0.95);
-            let wear = if edge { EDGE_WEAR } else { 1.0 };
+            let bleached = silvered + 0.12 * f64::from(normal[1]).max(0.0);
+            let wear = match edge {
+                true if normal[1] > 0.05 => TOP_EDGE_WEAR,
+                true => EDGE_WEAR,
+                false => 1.0,
+            };
             let grey = (f64::from(color[0]) + f64::from(color[1]) + f64::from(color[2])) / 3.0;
             for (k, c) in color.iter_mut().enumerate() {
                 let aged = f64::from(*c) * (1.0 - bleached) + grey * SILVER[k] * bleached;

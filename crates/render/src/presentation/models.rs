@@ -12,13 +12,14 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
+use sloppy_core::geometry::math::hex_to_linear;
 use sloppy_core::geometry::{
     Mesh, Shape, box_geometry, circle_geometry, cylinder_geometry, merge_geometries,
     plane_geometry, ring_geometry, rounded_box_geometry, shape_geometry, tetrahedron_geometry,
 };
 use sloppy_core::models::{
     BarrelScrap, DEFAULT_BOX_RADIUS, TEAM_COLORS, barrel_scrap_geometry, cylinder_part, paint,
-    pickup_board, pickup_pallet, pickup_parcel, put, shadowed, siding_box,
+    pickup_board, pickup_pallet, pickup_parcel, put, shadowed, siding_box, vertex_material,
 };
 use sloppy_core::scene::{Material, Node, Side};
 use sloppy_core::sim::data::{MINE_RADIUS, pickup};
@@ -593,16 +594,98 @@ pub fn mine_lift(pads: &SpawnPadDecks, x: f64, z: f64) -> f64 {
     pads.top_within(x, z, MINE_RADIUS).unwrap_or(0.0)
 }
 
-/// A mine painted like the pickups' bases, with a blinking team cap.
+/// A mine's section from its foot to the middle of its plate: (radius, height, sRGB
+/// colour of the band from there to the next), metres. Dug earth lies dark round its foot, where it also stands for the
+/// shade under it; the worn steel lip is bright against dark ground and shade, and the
+/// plate and the earth dark against sand and concrete, so one of them shows anywhere.
+const MINE_SECTION: [(f64, f64, u32); 8] = [
+    (0.6, 0.036, 0x241f19),
+    (MINE_RADIUS, 0.055, 0x1b1916),
+    (MINE_RADIUS, 0.15, 0x4b5049),
+    (0.47, 0.198, 0xa8a79b),
+    (0.385, 0.205, 0x8d8c82),
+    (0.36, 0.182, 0x1e211e),
+    (0.33, 0.198, 0x3f4a40),
+    (0.0, 0.205, 0x465247),
+];
+const MINE_SIDES: usize = 20;
+/// The section's band that is the lip's top, and how far its sides differ from its
+/// colour where tracks and boots scuffed it.
+const MINE_LIP: usize = 3;
+const MINE_LIP_WEAR: [f64; 5] = [1.0, 0.86, 1.04, 0.72, 0.95];
+/// The team's mark painted on the plate under the lamp, which shows it between
+/// blinks: the lamp's own shape, a disc or a diamond, this far out from the middle.
+const MINE_MARK: [f64; 2] = [0.265, 0.31];
+const MINE_MARK_HEIGHT: f64 = 0.212;
+
+/// The mine but for its lamp, one vertex-coloured mesh.
+fn mine_body(team: Team) -> Mesh {
+    let mut body = Mesh::default();
+    let mut indices = Vec::new();
+    let mut vertex = |p: DVec3, normal: DVec3, color: [f64; 3]| {
+        body.positions.push(p.as_vec3().to_array());
+        body.normals.push(normal.as_vec3().to_array());
+        body.uvs.push([0.0, 0.0]);
+        body.colors.push(color.map(|c| c as f32));
+        body.positions.len() as u32 - 1
+    };
+    let around = |k: usize, sides: usize| {
+        let angle = k as f64 / sides as f64 * 2.0 * PI;
+        DVec3::new(angle.cos(), 0.0, angle.sin())
+    };
+    for (band, edges) in MINE_SECTION.windows(2).enumerate() {
+        let [(r0, y0, color), (r1, y1, _)] = [edges[0], edges[1]];
+        let color = hex_to_linear(color);
+        // Outward and up: the section climbs toward the middle.
+        let slope = DVec2::new(y1 - y0, r0 - r1).normalize();
+        for k in 0..MINE_SIDES {
+            let worn = if band == MINE_LIP {
+                MINE_LIP_WEAR[k * 7 % MINE_LIP_WEAR.len()]
+            } else {
+                1.0
+            };
+            let color = color.map(|c| c * worn);
+            let [a, b] = [k, k + 1].map(|k| around(k, MINE_SIDES));
+            let mut corner = |out: DVec3, r: f64, y: f64| {
+                let normal = out * slope.x + DVec3::Y * slope.y;
+                vertex(out * r + DVec3::Y * y, normal, color)
+            };
+            let quad = [
+                corner(a, r0, y0),
+                corner(b, r0, y0),
+                corner(b, r1, y1),
+                corner(a, r1, y1),
+            ];
+            indices.extend([quad[0], quad[2], quad[1]]);
+            if r1 > 0.0 {
+                indices.extend([quad[0], quad[3], quad[2]]);
+            }
+        }
+    }
+    let (sides, radius) = match team {
+        Team::Blue => (MINE_SIDES, MINE_MARK[0]),
+        Team::Red => (4, MINE_MARK[1]),
+    };
+    let color = hex_to_linear(TEAM_COLORS[team.index()]);
+    let mark: Vec<u32> = (0..sides)
+        .map(|k| {
+            let p = around(k, sides) * radius + DVec3::Y * MINE_MARK_HEIGHT;
+            vertex(p, DVec3::Y, color)
+        })
+        .collect();
+    for pair in mark[1..].windows(2) {
+        indices.extend([mark[0], pair[1], pair[0]]);
+    }
+    body.indices = Some(indices);
+    body
+}
+
+/// A mine lying in scraped earth, its team's mark painted on its plate under a
+/// blinking lamp.
 pub fn mine(team: Team) -> Node {
     let mut root = Node::group("mine");
-    put(
-        &mut root,
-        cylinder_part(MINE_RADIUS, 0.17, 0x384f47, 12),
-        0.0,
-        0.12,
-        0.0,
-    );
+    let body = shadowed(arc(mine_body(team)), vertex_material(&paint(0xffffff)));
+    root.children.push(body);
     // The same round blue and diamond red lights as Roblox, so the
     // flashing silhouette identifies the team even without colour.
     let color = TEAM_COLORS[team.index()];
@@ -712,6 +795,20 @@ mod tests {
             };
             assert!((width - span).abs() < 1e-5, "{team:?} light spans {width}");
             assert!(bounds.max.x < MINE_RADIUS);
+        }
+    }
+
+    #[test]
+    fn a_mine_is_closed_from_above_and_lit_as_it_faces() {
+        for team in [Team::Blue, Team::Red] {
+            let body = mine_body(team);
+            for t in body.indices.as_ref().unwrap().as_chunks::<3>().0 {
+                let [a, b, c] =
+                    t.map(|i| DVec3::from_array(body.positions[i as usize].map(f64::from)));
+                let face = (b - a).cross(c - a).normalize();
+                let normal = DVec3::from_array(body.normals[t[0] as usize].map(f64::from));
+                assert!(face.dot(normal) > 0.9, "{team:?}: {face} against {normal}");
+            }
         }
     }
 

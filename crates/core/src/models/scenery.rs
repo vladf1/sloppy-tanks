@@ -19,7 +19,7 @@ use glam::DVec3;
 use super::batching::{batch, paint_mesh};
 use super::ground_surfaces::{GroundKind, ground_material, ground_uvs, village_ground_material};
 use super::harbor_scenery::HarborScenery;
-use super::model_primitives::{TEAM_COLORS, box_part, put, shadow_receiver, shadowed};
+use super::model_primitives::{TEAM_COLORS, box_part, put, shadow_receiver};
 use super::quarry_scenery::quarry_scenery;
 use super::senda_scenery::senda_scenery;
 use super::spawn_pads::create_spawn_pads;
@@ -285,8 +285,10 @@ fn team_bunting() -> Node {
         side: crate::scene::Side::Double,
         ..Material::standard(0xffffff, 0.0, 0.85)
     };
+    // The pennants cast no shadow: from the wall's height theirs fell on the lane as a
+    // row of black teeth along the wall's own.
     group
         .children
-        .push(shadowed(Arc::new(cloth), Arc::new(material)));
+        .push(shadow_receiver(Arc::new(cloth), Arc::new(material)));
     group
 }

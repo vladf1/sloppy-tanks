@@ -86,7 +86,7 @@ const BLOCKER_SEARCH_TEXELS: f32 = 5.0;
 const BLOCKER_BANDS: vec4f = vec4f(0.5, 1.75, 3.75, 6.5);
 // The share of the sky fill that remains at contact, rising to all of it over the
 // caster distances in metres.
-const SHADOW_CONTACT_FILL: f32 = 0.7;
+const SHADOW_CONTACT_FILL: f32 = 0.85;
 const SHADOW_FILL_OPENING: vec2f = vec2f(0.3, 5.0);
 
 // The share of the sky fill that reaches the receiver inside its cast shadow, set by

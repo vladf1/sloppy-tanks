@@ -4,7 +4,7 @@
 //! its silhouette names it from the gameplay camera, and one broad band of worn
 //! enamel in its own colour names it again, with the kind's code sprayed in it:
 //! across the middle of a crate's lid and on down its faces, across a tarp lashed
-//! over rocket tubes, round shell canisters near their caps, over the tops of
+//! over rocket tubes, across the caps of shell canisters and round each, over the tops of
 //! jerry cans. Nine hues, one per kind, none repeated. Each stands on a raw wooden
 //! pallet in a scuffed patch of ground, drawn larger than its pallet's deck so the
 //! kind reads from the gameplay camera, the smoke grenade that marks it standing in
@@ -28,11 +28,11 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec3};
 
-use super::model_primitives::Cache;
+use super::model_primitives::{Cache, shadow_receiver};
 use crate::geometry::{
     Attribute, Mesh, VERTEX_ALPHA, box_geometry, cone_geometry, cylinder_geometry, merge_geometries,
 };
-use crate::scene::{Effect, Material, Node, Shading, TextureRef, Wrap};
+use crate::scene::{Effect, Material, Node, TextureRef, Wrap};
 use crate::sim::types::PickupKind;
 
 /// `PICKUP_ATLAS_TILES[kind]`: (column, row) of the kind's tile.
@@ -199,7 +199,7 @@ const CONTACT_REACH: f64 = 0.72;
 const CONTACT_LIFT: f64 = 0.01;
 const DRIFT_BANK: f64 = 0.15;
 const DRIFT_OPACITY: f32 = 0.56;
-const DRIFT_COLOR: [f32; 3] = [0.2, 0.16, 0.11];
+const DRIFT_COLOR: [f32; 3] = [0.092, 0.082, 0.068];
 
 static SHARED: Cache<u8, Mesh> = Cache::new("pickup_visuals::SHARED");
 static MATERIALS: Cache<u8, Material> = Cache::new("pickup_visuals::MATERIALS");
@@ -1096,15 +1096,16 @@ pub fn pickup_pallet() -> Node {
     let mesh = SHARED.get_or_insert(PALLET_KEY, pallet_geometry);
     let mut group = Node::default();
     group.children.push(part(mesh));
+    // Lit and shadowed like the ground it lies on: unlit, its dust shone in a tree's
+    // shade as if the shadow had been rubbed out around the drop.
     let shade = MATERIALS.get_or_insert(1, || Material {
-        shading: Shading::Basic,
         vertex_colors: true,
         transparent: true,
         depth_write: false,
         polygon_offset: Some((-1.0, -4.0)),
         ..Material::standard(0xffffff, 0.0, 1.0)
     });
-    group.children.push(Node::mesh(
+    group.children.push(shadow_receiver(
         SHARED.get_or_insert(SHADE_KEY, contact_shade_geometry),
         shade,
     ));

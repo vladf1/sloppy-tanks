@@ -379,7 +379,7 @@ const SENDA_FILL_GROUND: u32 = 0x92969c;
 /// tile roofs, the stucco and the dry lawns into one brown. Its sky fill is the bluest;
 /// the harbor's is nearly grey, so that asphalt in shade still looks like asphalt.
 const SENDA_SUN: (Vec3, u32, f32) = (Vec3::new(-57.0, 50.0, 8.0), 0xffecd8, 5.9);
-const SENDA_FILL: (u32, f32) = (0x88aef2, 1.8);
+const SENDA_FILL: (u32, f32) = (0x98b2e2, 2.8);
 
 pub fn theme_look(theme: Theme) -> ThemeLook {
     /// The theme's value; extra levels take the village look.
@@ -391,9 +391,9 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         }
     }
     let quarry = theme == Theme::Quarry;
-    // A morning sun from the village's side, so its houses and fences show a lit and a
-    // shaded face, a low golden late-afternoon one over the harbor and a raking one
-    // across the quarry's layered rock.
+    // A morning sun from the village's side that just rakes its house fronts, so houses
+    // and fences show a lit and a shaded face, a low golden late-afternoon one over the
+    // harbor and a raking one across the quarry's layered rock.
     let senda = theme == Theme::Senda;
     let sun_position = if senda {
         SENDA_SUN.0
@@ -402,7 +402,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
             theme,
             Vec3::new(-50.0, 34.0, 29.0),
             Vec3::new(-50.0, 30.0, 38.0),
-            Vec3::new(-55.0, 45.0, 8.0),
+            Vec3::new(-52.0, 45.0, 20.0),
         )
     };
     let shadow = if quarry {
@@ -428,7 +428,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
             SHADOW_DEPTH,
         )
     };
-    // A strong warm key against a much dimmer blue sky fill, and a bounce tinted by each
+    // A strong warm key against a dimmer blue sky fill, and a bounce tinted by each
     // map's ground (grass, concrete, sand), so sunlight reads as sunlight and shade is
     // lit rather than graded.
     ThemeLook {
@@ -449,7 +449,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_color: if senda {
             SENDA_FILL.0
         } else {
-            pick(theme, 0x9cb8dc, 0xb2b8c4, 0xa4b8d8)
+            pick(theme, 0x9cb8dc, 0xb8bac0, 0xa4b8d8)
         },
         // Near-neutral bounces: the grade lifts saturation, so an olive one turned the
         // village's cream trim yellow-green in shade, and a warm one ran Senda's shaded
@@ -462,7 +462,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_intensity: if senda {
             SENDA_FILL.1
         } else {
-            pick(theme, 1.6, 1.8, 1.8)
+            pick(theme, 2.3, 2.3, 2.8)
         },
         shadow,
         atmosphere: theme_atmosphere(theme),
@@ -492,10 +492,11 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
         threshold: 3.0,
         knee: 0.6,
     };
-    /// A firm toe that keeps blacks black and shade readable, a long shoulder that
-    /// keeps sunlit paint from flattening into one colour.
+    /// A soft toe, which with the fill puts ground in shade at about a third of its
+    /// sunlit luminance: a firmer one sank mines and tanks in shade into black. A long
+    /// shoulder keeps sunlit paint from flattening into one colour.
     const TONE: Tone = Tone {
-        contrast: 1.6,
+        contrast: 1.35,
         shoulder: 0.98,
         mid: 0.3,
         white: 3.6,
@@ -566,7 +567,7 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             rim: 0.3,
             bloom: BLOOM,
             exposure: 1.06,
-            occlusion: 0.95,
+            occlusion: 0.7,
             tone: TONE,
             grade: Grade {
                 saturation: 1.17,
@@ -618,7 +619,7 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             rim: 0.3,
             bloom: BLOOM,
             exposure: 1.25,
-            occlusion: 0.95,
+            occlusion: 0.7,
             tone: TONE,
             grade: Grade {
                 saturation: 1.21,
@@ -676,7 +677,7 @@ fn theme_atmosphere(theme: Theme) -> Atmosphere {
             rim: 0.28,
             bloom: BLOOM,
             exposure: 0.8,
-            occlusion: 0.95,
+            occlusion: 0.7,
             tone: TONE,
             grade: Grade {
                 saturation: 1.2,

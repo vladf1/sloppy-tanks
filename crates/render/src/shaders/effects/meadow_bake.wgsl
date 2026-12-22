@@ -136,6 +136,9 @@ fn vg_land(p: vec2f) -> f32 {
 // A lawn's own mid green (linear), about its patches' mean.
 const VG_LAWN_EVEN = vec3f(0.116, 0.158, 0.074);
 
+// Metres between the paths trodden across the lawns.
+const VG_PATH_GAP = 23.0;
+
 // The meadow's colour without the tile's blades or the gusts.
 fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f32, texel: f32) -> vec3f {
     let lawn = vg_lawn_tone(p);
@@ -168,6 +171,23 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
     // Clover and dark clumps break the carpet.
     let clover = smoothstep(0.66, 0.82, vg_noise(p * 1.3 + 2.0)) * (1.0 - wear) * (1.0 - long_grass);
     grass = mix(grass, vg_linear(0x3f6a36), clover * mix(0.55, 0.2, calm));
+    // Out on the lawns: broad drifts of clover, bluer and darker with pale heads, coarse
+    // clumps, and the paths people and stock tread across, a stride wide, their blades
+    // flattened and bleached.
+    if calm > 0.0 {
+        let drift = vg_noise(p * 0.12 + 91.0) * 0.64 + vg_noise(p * 0.5 + 12.0) * 0.36;
+        let clover_drift = smoothstep(0.5, 0.58, drift) * calm;
+        let heads = smoothstep(0.66, 0.8, vg_noise(p * 3.1 + 44.0));
+        grass = mix(grass, mix(grass * vec3f(0.56, 0.76, 0.7), grass * vec3f(1.05, 1.08, 1.3), heads * 0.6), clover_drift * 0.85);
+        let clump = smoothstep(0.62, 0.74, vg_noise(p * 0.9 + 57.0)) * (1.0 - clover_drift);
+        grass = mix(grass, grass * vec3f(0.74, 0.84, 0.72), clump * calm * 0.7);
+        // Paths cross the lawns slantwise every VG_PATH_GAP m, bending as they go.
+        let bend = (vg_noise(p * 0.045 + 15.0) - 0.5) * 9.0 + (vg_noise(p * 0.2 + 66.0) - 0.5) * 1.6;
+        let off_path = abs(fract((p.x * 0.55 + p.y * 0.835 + bend) / VG_PATH_GAP) - 0.5) * VG_PATH_GAP;
+        let path = (1.0 - smoothstep(0.35, 1.0, off_path + (vg_noise(p * 1.4 + 9.0) - 0.5) * 0.5)) * calm;
+        let flattened = vec3f(dot(grass, VG_LUMA)) * vec3f(1.14, 1.14, 0.9);
+        grass = mix(grass, flattened, path * 0.6);
+    }
     // The turf's last metre: the earth between thinning blades in some stretches,
     // straw-dry tips in others.
     let thin = (1.0 - edge.density) * smoothstep(-0.15, 0.15, edge.cover);

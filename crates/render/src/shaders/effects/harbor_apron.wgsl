@@ -114,10 +114,12 @@ const PAD_BOLTS = 1.92;
 // arms sweep back per metre across, half its stroke, and how far across they reach.
 const PAD_CHEVRON_TIP = 1.12;
 const PAD_CHEVRON_SWEEP = 1.1;
-const PAD_CHEVRON_HALF = 0.31;
+const PAD_CHEVRON_HALF = 0.36;
 const PAD_CHEVRON_REACH = 1.5;
 // How much of the team's saturation a pad's paint keeps.
-const PAD_SATURATION = 0.66;
+const PAD_SATURATION = 0.72;
+// How far in from its edges the chevron's paint chips, metres.
+const PAD_CHIP_REACH = 0.14;
 // Cover containers each stand inside one cell of this grid (`harbor_layout`), so
 // a box takes one shade of its line's color from its cell.
 const CONTAINER_CELL = 20.0;
@@ -868,13 +870,15 @@ fn pad_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let stripe_aa = max(fwidth(around), 1e-3) * 0.9;
     let stripe = smoothstep(0.5 - stripe_aa, 0.5 + stripe_aa, fract((around + pad_r) * 0.9));
     let rim = smoothstep(PAD_RIM - pad_aa, PAD_RIM + pad_aa, pad_r);
-    let rim_paint = mix(vec3f(0.035, 0.037, 0.04), team * 0.6, stripe) * mix(0.75, 1.0, worn_noise);
+    let rim_paint = mix(vec3f(0.035, 0.037, 0.04), team * 0.7, stripe) * mix(0.8, 1.0, worn_noise);
     let inward = select(1.0, -1.0, f.world.x > 0.0);
     let sweep = pad.x * inward - PAD_CHEVRON_TIP + abs(pad.y) * PAD_CHEVRON_SWEEP;
     let chevron_d = abs(sweep) / sqrt(1.0 + PAD_CHEVRON_SWEEP * PAD_CHEVRON_SWEEP) - PAD_CHEVRON_HALF;
     let chevron = (1.0 - smoothstep(-pad_aa, pad_aa, chevron_d)) * step(abs(pad.y), PAD_CHEVRON_REACH);
-    // Worn through in patches and scraped off the lugs' tops, where tracks bite.
-    let chip = smoothstep(0.34, 0.42, worn_noise * 0.62 + (grain_luma - 1.0) * 0.22 + 0.16 - lug * 0.04);
+    // Chipped along the chevron's edges and scraped off the lugs' tops there; whole
+    // inside, so it reads at once.
+    let edge = 1.0 - smoothstep(0.0, PAD_CHIP_REACH, abs(chevron_d));
+    let chip = smoothstep(0.34, 0.42, worn_noise * 0.62 + (grain_luma - 1.0) * 0.22 + 0.42 - edge * 0.26 - lug * 0.04);
     let paint = chevron * chip;
     // Bolt circle and the central hatch's seam.
     let bolt_angle = round(angle / 0.3926991) * 0.3926991;
@@ -883,7 +887,7 @@ fn pad_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let seam = 1.0 - smoothstep(0.0, 0.025 + pad_aa, abs(pad_r - 0.6));
     let hatch = 1.0 - smoothstep(0.6 - pad_aa, 0.6 + pad_aa, pad_r);
     var color = mix(deck, deck * vec3f(0.85, 0.9, 0.95) * 1.1, hatch);
-    color = mix(color, team * mix(0.38, 0.74, grain_luma * 0.5) * mix(1.0, 0.6, dust), paint);
+    color = mix(color, team * mix(0.44, 0.76, grain_luma * 0.5) * mix(1.0, 0.72, dust), paint);
     color = mix(color, rim_paint * mix(0.85, 1.05, grain_luma * 0.5), rim * chip);
     color = mix(color, vec3f(0.5, 0.5, 0.48), bolt);
     color = color * (1.0 - seam * 0.6);
