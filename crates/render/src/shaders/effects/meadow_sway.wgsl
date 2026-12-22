@@ -570,8 +570,8 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     let cover_static = vg_cover_decode(fields.r);
     let close = 1.0 - smoothstep(0.012, 0.03, footprint);
     let lively = max(1.0 - smoothstep(0.1, 0.55, cover_static), close);
-    let blades = clamp(mix(vec3f(1.0), mix(vec3f(grass_luma), grass_near, 0.6) * VG_BLADES_MEAN, mix(0.46, 0.68, lively))
-        * mix(vec3f(1.0), mix(vec3f(far_luma), grass_far, 0.6) * VG_BLADES_MEAN, select(mix(0.36, 0.44, lively) - close * 0.15, 0.75, seat) * broad_share), vec3f(0.35), vec3f(1.75));
+    let blades = clamp(mix(vec3f(1.0), mix(vec3f(grass_luma), grass_near, 0.6) * VG_BLADES_MEAN, mix(0.22, 0.68, lively))
+        * mix(vec3f(1.0), mix(vec3f(far_luma), grass_far, 0.6) * VG_BLADES_MEAN, select(mix(0.2, 0.44, lively) - close * 0.15, 0.75, seat) * broad_share), vec3f(0.35), vec3f(1.75));
 
     // ---- Treads (`village_tracks.rs`): metres to the nearest tread's centre,
     // how fresh it is, the traffic that packed the ground and standing water.
@@ -725,8 +725,8 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             // little off true, so the joints are never one width.
             let jitter = fract(pick.yx * vec2f(5.3, 9.1) + 0.27);
             local = local - (jitter - 0.5) * 0.01;
-            var half = vec2f(reach, VG_SETT.y * 0.5) - vec2f(0.007, 0.007) - jitter * vec2f(0.012, 0.011);
-            var radius = mix(0.02, 0.05, pick.y);
+            var half = vec2f(reach, VG_SETT.y * 0.5) - vec2f(0.01, 0.009) - jitter * vec2f(0.014, 0.012);
+            var radius = mix(0.028, 0.055, pick.y);
             if kerb > 0.0 {
                 let run = square_edge.y + dot(square_edge.zw, vec2f(13.7, 29.3));
                 pick = vg_pixel_hash2(vec2f(floor(run / VG_KERB_STONE) + 5.0, 216.0));
@@ -736,13 +736,15 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             }
             let gap = -vg_box(local, half, radius);
             let stone = smoothstep(-joint_aa, joint_aa, gap);
-            let crown = smoothstep(0.0, 0.07, gap);
+            let crown = smoothstep(0.0, 0.09, gap);
+            // One stone in nine has sunk under the traffic: darker, and first to silt up.
+            let sunk = select(0.0, 1.0 - kerb, fract(pick.x * 29.3 + pick.y * 3.1) < 0.11);
             // The worn round top leans out from the middle and each stone sits a
             // little askew, so every sett catches the sun its own way.
-            let lean = local / max(half, vec2f(0.05)) * (1.0 - crown) * 0.6 + (pick - 0.5) * 0.2;
+            let lean = local / max(half, vec2f(0.05)) * (1.0 - crown) * 0.95 + (pick - 0.5) * 0.22;
             // The joints fill first and the proudest crowns last; far off the
             // stones' average height decides.
-            let height = stone * mix(0.45, 1.0, pick.x) * mix(0.75, 1.0, crown);
+            let height = stone * mix(0.45, 1.0, pick.x) * mix(0.75, 1.0, crown) * (1.0 - 0.45 * sunk);
             let level = mix(0.5, height, joint_view);
             silted = smoothstep(level - 0.1, level + 0.1, fields.a * VG_SILT_RANGE * 1.3 - 0.18 - kerb * 0.55);
             sett_slope = select(select(lean, lean.yx, arm), (pick - 0.5) * 0.05, kerb > 0.5) * sett_view * (1.0 - silted * 0.8);
@@ -754,23 +756,29 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             // paving's warm average; the lanes' crowns polished and rubbed darker,
             // their joints packed with earth and moss.
             let lane = smoothstep(0.15, 0.75, packed);
+            // The shoulder toward the sun is lit and the one away from it dim, and the
+            // stone darkens down into its joint.
+            let facing = dot(select(lean, lean.yx, arm), frame.sun_direction.xz) * (1.0 - kerb);
+            let shoulder = (1.0 + clamp(facing, -0.4, 0.4) * 0.6) * mix(0.7, 1.0, smoothstep(0.0, 0.045, gap)) * (1.0 - 0.26 * sunk);
             let kind = fract(pick.x * 13.1);
             var granite = mix(vg_linear(0x7e7870), vg_linear(0xa1988a), pick.y);
             granite = select(granite, mix(vg_linear(0x977f62), vg_linear(0xb09872), pick.y), kind > 0.76);
             granite = select(granite, vg_linear(0x86684f), kind > 0.94);
             granite = select(granite, mix(vg_linear(0x524e48), vg_linear(0x68625a), pick.y), fract(pick.x * 5.7) < 0.12);
+            // Kin from one quarry: their paints keep only part of their difference.
+            granite = mix(vg_linear(0x89816f), granite, 0.62);
             granite = mix(granite, mix(vg_linear(0x9f9686), vg_linear(0xb5ac99), pick.x), kerb);
             granite = mix(mix(vg_linear(0x807b73), vg_linear(0x9a9486), kerb * 0.8), granite, mix(0.15, 1.0, joint_view));
             granite = granite * mix(1.0, mix(0.9, 1.08, dirt_detail * 0.5), mid);
             granite = granite * mix(1.0, mix(0.88, 1.08 + lane * 0.06, crown), sett_view);
-            granite = granite * mix(1.0, mix(0.72, 1.12, fract(pick.y * 7.9 + pick.x * 2.3)), joint_view);
+            granite = granite * mix(1.0, mix(0.86, 1.08, fract(pick.y * 7.9 + pick.x * 2.3)) * shoulder, joint_view);
             granite = mix(granite, granite * vec3f(0.84, 0.82, 0.8), lane * 0.45);
             // The bake's drifts of loam and dust stain the stones too.
             granite = granite * clamp(dot(soil, VG_LUMA) / 0.16, 0.6, 1.3);
             let dust = clamp(0.1 + (1.0 - lane) * 0.2 + (1.0 - crown) * 0.35, 0.0, 0.75) * (1.0 - lane * 0.5);
             let soil_grey = vec3f(dot(soil, VG_LUMA));
             granite = mix(granite, mix(soil_grey, soil, 0.6) * 1.15, dust * 0.42);
-            let joint = mix(granite * 0.78, mix(vg_linear(0x35291e), vg_linear(0x343a20), (1.0 - lane) * 0.3), joint_view);
+            let joint = mix(granite * 0.78, mix(vg_linear(0x2c2219), vg_linear(0x2c301b), (1.0 - lane) * 0.3), joint_view);
             var paving = mix(joint, granite, mix(0.8, stone, joint_view));
             paving = mix(paving, soil * mix(0.82, 1.0, silted), silted);
             paving = mix(paving, paving * vec3f(0.55, 0.53, 0.51), max(smoothstep(0.0, 0.45, wet) * 0.8, mud_rim * 0.9));

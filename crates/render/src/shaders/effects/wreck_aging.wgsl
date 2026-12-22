@@ -16,20 +16,22 @@
 // alpha above which there is no tile.
 const WRECK_FIELD: vec2f = vec2f(0.7, 0.94);
 const WRECK_TILE_ALPHA: f32 = 0.97;
-// Soot: its color over the steel's own, how far a streak carries it past the solid
-// black round an opening, and the heat over which it fades in.
-const WRECK_SOOT: vec3f = vec3f(0.0065, 0.006, 0.006);
+// Soot: its color over the steel's own, the share of the plate under it that still
+// shows where it is solid, how far a streak carries it past the solid black round an
+// opening, and the heat over which it fades in.
+const WRECK_SOOT: vec3f = vec3f(0.0125, 0.0115, 0.011);
+const WRECK_SOOT_SHOWS: f32 = 0.22;
 const WRECK_SOOT_STREAK: f32 = 0.42;
 // Soot runs down upright plates; on decks it settles, and long streaks looked planked.
 const WRECK_DECK_STREAK: f32 = 0.8;
-const WRECK_SOOT_FADE: vec2f = vec2f(0.36, 0.86);
+const WRECK_SOOT_FADE: vec2f = vec2f(0.2, 1.02);
 // How far past the openings the char's front stands at death and once burnt out, and
 // how much the plates' blotches and flecks (per tile of 4 m) tear it.
 const WRECK_FRONT: vec2f = vec2f(0.06, 0.12);
 const WRECK_RAGGED: vec2f = vec2f(0.7, 0.35);
 const WRECK_BLOTCHES: vec2f = vec2f(5.2, 19.0);
 // The pale ash along that front.
-const WRECK_ASH_RIM: f32 = 0.45;
+const WRECK_ASH_RIM: f32 = 0.6;
 // Bare metal: the tile's steel darkened and cooled, and the dull rust that blooms on it.
 const WRECK_STEEL_TINT: vec3f = vec3f(0.4, 0.46, 0.55);
 const WRECK_PLATE_RUST: vec3f = vec3f(0.052, 0.025, 0.014);
@@ -140,8 +142,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // Fine pale ash lies where the char ends, on faces it can rest on.
         let ashy = smoothstep(0.1, 0.5, soot) * (1.0 - smoothstep(0.5, 0.95, soot))
             * smoothstep(0.35, 0.75, fleck) * up * WRECK_ASH_RIM;
-        // A little of the plate shows through, so seams still read in the black.
-        (*s).color = mix(mix(plate, WRECK_SOOT + plate * 0.1, soot), WRECK_ASH, ashy);
+        // The plate shows through, so its seams still read in the black.
+        (*s).color = mix(mix(plate, WRECK_SOOT + plate * WRECK_SOOT_SHOWS, soot), WRECK_ASH, ashy);
         // Bare steel still answers the sun a little; soot, paint and ash lie flat.
         let shine = (1.0 - kept) * (1.0 - soot) * (1.0 - rusted);
         (*s).roughness = mix(0.9, 0.62, shine);

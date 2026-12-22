@@ -59,10 +59,15 @@ impl ImportedHouse {
             .filter(|(p, ..)| *p == part)
             .map(|(_, surface, mesh)| (*surface, mesh.clone()))
             .collect();
+        let streaked = meshes
+            .iter()
+            .find(|(surface, _)| *surface == Surface::Siding)
+            .map(|(_, mesh)| mesh.colors.clone())
+            .unwrap_or_default();
         grime(&mut meshes, ridge);
         for (surface, mesh) in &mut meshes {
             if *surface == Surface::Siding {
-                soil(Arc::make_mut(mesh), ridge);
+                soil(Arc::make_mut(mesh), ridge, &streaked);
             }
         }
         meshes
@@ -457,23 +462,171 @@ fn house_from(objects: Vec<(String, Mesh)>) -> Result<ImportedHouse, String> {
             None => entry.push((surface, Arc::new(mesh))),
         }
     }
+    let panes: Vec<(HousePart, Arc<Mesh>)> = meshes
+        .iter()
+        .filter(|(_, surface, _)| *surface == Surface::Glass)
+        .map(|(part, _, mesh)| (*part, mesh.clone()))
+        .collect();
+    for (part, surface, mesh) in &mut meshes {
+        if *surface == Surface::Siding {
+            cut_across(Arc::make_mut(mesh), (PLINTH + SPLASH_BAND.0) as f32);
+        }
+        let glass = panes.iter().find(|(wall, _)| wall == part);
+        if let (Surface::Siding, Some((_, glass))) = (*surface, glass) {
+            streak_wall(Arc::make_mut(mesh), glass, &entry);
+        }
+    }
     Ok(ImportedHouse { meshes, entry })
 }
 
 /// What a tract house's stucco keeps of its paint at its foot, linear: dust and splashed
 /// soil, warmer than the coded cottages' grime.
-const STUCCO_FOOT: [f32; 3] = [0.6, 0.54, 0.46];
+const STUCCO_FOOT: [f32; 3] = [0.5, 0.44, 0.37];
+/// The splash band over the plinth, where rain throws the soil up the wall: its height (m)
+/// and how much of the way from the foot's light to clean the wall has come at its top.
+const SPLASH_BAND: (f64, f32) = (0.55, 0.62);
 
-/// Soils a stucco wall from [`STUCCO_FOOT`] at the plinth to clean at the `ridge`, linear
-/// in height as [`grime`] is, so its colours do not depend on how the wall is cut.
-fn soil(wall: &mut Mesh, ridge: f64) {
+/// Cuts the `wall`'s triangles that cross the level `y` in two along it, so its vertex
+/// colours can turn there.
+fn cut_across(wall: &mut Mesh, y: f32) {
+    let Some(indices) = wall.indices.take() else {
+        return;
+    };
+    let mut kept = Vec::with_capacity(indices.len() * 2);
+    // Where the edge from `a` to `b` meets the level.
+    let meet = |wall: &mut Mesh, a: u32, b: u32| {
+        let (a, b) = (a as usize, b as usize);
+        let (from, to) = (wall.positions[a], wall.positions[b]);
+        let t = (y - from[1]) / (to[1] - from[1]);
+        let between = |i: usize| from[i] + (to[i] - from[i]) * t;
+        wall.positions.push([between(0), y, between(2)]);
+        wall.normals.push(wall.normals[a]);
+        let (from, to) = (wall.uvs[a], wall.uvs[b]);
+        wall.uvs
+            .push(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t));
+        wall.positions.len() as u32 - 1
+    };
+    for &corners in indices.as_chunks::<3>().0 {
+        let above = corners.map(|i| wall.positions[i as usize][1] > y + 0.002);
+        let below = corners.map(|i| wall.positions[i as usize][1] < y - 0.002);
+        // The corner alone on its side of the level, the other two both across it.
+        let alone = (0..3).find(|&k| {
+            let (b, c) = ((k + 1) % 3, (k + 2) % 3);
+            (above[k] && below[b] && below[c]) || (below[k] && above[b] && above[c])
+        });
+        let Some(k) = alone else {
+            kept.extend(corners);
+            continue;
+        };
+        let [a, b, c] = [corners[k], corners[(k + 1) % 3], corners[(k + 2) % 3]];
+        let (ab, ac) = (meet(wall, a, b), meet(wall, a, c));
+        kept.extend([a, ab, ac, ab, b, c, ab, c, ac]);
+    }
+    wall.indices = Some(kept);
+}
+
+/// The streaks rain leaves down the stucco under a window's sill: how far out from the
+/// pane the wall's face stands and the sill's height (`house_kit.py`), how far proud of
+/// the wall they are drawn and past the pane they reach on either side, their length down
+/// the wall (m), and what they keep of the wall's light at the sill, across it.
+const PANE_DEPTH: f64 = 0.11;
+const SILL_HEIGHT: f64 = 0.035;
+const STREAK_PROUD: f64 = 0.006;
+const STREAK_PAST: f64 = 0.06;
+const STREAK_LENGTH: (f64, f64) = (0.35, 0.8);
+const STREAK_LIGHT: [f32; 4] = [1.0, 0.62, 0.78, 1.0];
+
+/// Adds the streaks under each of `panes`' windows to its `wall`, in the wall's own draw:
+/// their light (the wall's elsewhere) is left in the vertex colours for [`soil`]. None
+/// runs down behind the `entry`, which stands apart from the house.
+fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
+    let Some(panes_indices) = &panes.indices else {
+        return;
+    };
+    wall.colors = vec![[1.0; 3]; wall.positions.len()];
+    let (entry_low, entry_high) = entry.iter().flat_map(|(_, mesh)| &mesh.positions).fold(
+        (DVec3::INFINITY, DVec3::NEG_INFINITY),
+        |(low, high), &p| (low.min(widen(p)), high.max(widen(p))),
+    );
+    let metres = uv_per_metre(Surface::Siding) as f32;
+    for quad in panes_indices.as_chunks::<6>().0 {
+        let out = widen(panes.normals[quad[0] as usize]);
+        if out.y.abs() > 0.01 {
+            continue;
+        }
+        let along = DVec3::Y.cross(out).normalize();
+        let corners = quad.iter().map(|&i| widen(panes.positions[i as usize]));
+        let (mut low, mut high) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+        let depth = widen(panes.positions[quad[0] as usize]).dot(out);
+        for p in corners {
+            let p = DVec3::new(p.dot(along), p.y, 0.0);
+            (low, high) = (low.min(p), high.max(p));
+        }
+        let chance = ((low.x * 12.9898 + low.y * 78.233 + depth * 37.719).sin() * 43_758.547)
+            .fract()
+            .abs();
+        let top = low.y - SILL_HEIGHT;
+        let length = (STREAK_LENGTH.0 + (STREAK_LENGTH.1 - STREAK_LENGTH.0) * chance)
+            .min(top - PLINTH - 0.1);
+        if length < 0.15 {
+            continue;
+        }
+        let (from, to) = (low.x - STREAK_PAST, high.x + STREAK_PAST);
+        let feet = [from, to].map(|u| {
+            along * u + out * (depth + PANE_DEPTH + STREAK_PROUD) + DVec3::Y * (top - length)
+        });
+        if feet
+            .iter()
+            .any(|p| p.cmpge(entry_low).all() && p.cmple(entry_high).all())
+        {
+            continue;
+        }
+        let (Some(indices), first) = (&mut wall.indices, wall.positions.len() as u32) else {
+            return;
+        };
+        for (k, light) in STREAK_LIGHT.into_iter().enumerate() {
+            // Heavier toward one end or the other, as the sill drains.
+            let share = [0.0, 0.16, 0.84, 1.0][if chance < 0.5 { k } else { 3 - k }];
+            let u = from + (to - from) * share;
+            for (y, light) in [(top, light), (top - length, 1.0)] {
+                let p = along * u + out * (depth + PANE_DEPTH + STREAK_PROUD) + DVec3::Y * y;
+                wall.positions.push(narrow(p));
+                wall.normals.push(narrow(out));
+                wall.uvs.push([u as f32 * metres, y as f32 * metres]);
+                wall.colors.push([light, light * 0.985, light * 0.96]);
+            }
+        }
+        for k in 0..3 {
+            let a = first + 2 * k;
+            // Wound to face out whichever end they start from.
+            indices.extend(if chance < 0.5 {
+                [a, a + 1, a + 3, a, a + 3, a + 2]
+            } else {
+                [a, a + 3, a + 1, a, a + 2, a + 3]
+            });
+        }
+    }
+}
+
+/// Soils a stucco wall from [`STUCCO_FOOT`] at the plinth, up through its splash band
+/// ([`SPLASH_BAND`], cut into it by [`cut_across`]) to clean at the `ridge`, and darker by
+/// its `streaks`' light ([`streak_wall`]), where it has any.
+fn soil(wall: &mut Mesh, ridge: f64, streaks: &[[f32; 3]]) {
     let span = (ridge - PLINTH).max(1.0) as f32;
     wall.colors = wall
         .positions
         .iter()
-        .map(|p| {
-            let up = (p[1] - PLINTH as f32) / span;
-            STUCCO_FOOT.map(|foot| foot + (1.0 - foot) * up)
+        .enumerate()
+        .map(|(i, p)| {
+            let (band, reached) = (SPLASH_BAND.0 as f32, SPLASH_BAND.1);
+            let over = p[1] - PLINTH as f32;
+            let up = if over < band {
+                reached * over / band
+            } else {
+                reached + (1.0 - reached) * (over - band) / (span - band).max(0.1)
+            };
+            let streak = streaks.get(i).copied().unwrap_or([1.0; 3]);
+            std::array::from_fn(|c| (STUCCO_FOOT[c] + (1.0 - STUCCO_FOOT[c]) * up) * streak[c])
         })
         .collect();
 }

@@ -109,8 +109,8 @@ const CREEK_PITCH = 1.5;
 const CREEK_DEPTH = 3.35;
 const CREEK_SHELF = 1.8;
 // Linear colors: the deep water, the silt and gravel of its bed, and its foam.
-const CREEK_WATER = vec3f(0.018, 0.047, 0.034);
-const CREEK_BED = vec3f(0.105, 0.098, 0.045);
+const CREEK_WATER = vec3f(0.024, 0.06, 0.045);
+const CREEK_BED = vec3f(0.145, 0.135, 0.07);
 const CREEK_FOAM = vec3f(0.42, 0.5, 0.47);
 
 fn water_hash(p: vec2f) -> f32 {
@@ -420,10 +420,10 @@ fn creek_water(input: WaterOut, footprint: f32) -> vec3f {
     let along = input.uv.y * CREEK_PITCH;
     // The current: long waves drawn out along the stream, and ripples it carries.
     let flow = textureSample(water_waves, water_sampler, vec2f(along / 38.0 - t * 0.045, off / 14.0));
-    let chop = textureSample(water_waves, water_sampler, vec2f(along / 12.5 - t * 0.13, off / 6.7 + 0.37));
+    let chop = textureSample(water_waves, water_sampler, vec2f(along / 21.0 - t * 0.077, off / 11.0 + 0.37));
     let ripple = textureSample(water_normals, water_sampler, p / 3.1 + vec2f(t * 0.031, -t * 0.023)).rg * 2.0 - 1.0;
     let bed = textureSample(water_waves, water_sampler, p / 5.3 + ripple * 0.012).ba;
-    let slope = (flow.rg * 2.0 - 1.0) * 0.16 + (chop.rg * 2.0 - 1.0) * 0.12 + ripple * 0.09 * detail;
+    let slope = (flow.rg * 2.0 - 1.0) * 0.15 + (chop.rg * 2.0 - 1.0) * 0.07 + ripple * 0.045 * detail;
     let height = (flow.b - WAVE_MIDDLE) * 0.6 + (chop.b - WAVE_MIDDLE) * 0.35;
     let normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
     let world_to_eye = frame.camera_position.xyz - input.world;
@@ -435,7 +435,7 @@ fn creek_water(input: WaterOut, footprint: f32) -> vec3f {
     // The bed shelves as `village_landscape::valley_height_at` cuts it: its light comes
     // back through the water over it, the reds going first.
     let depth = CREEK_DEPTH * (1.0 - smoothstep(3.0, 8.6, abs(off) + (bed.x - 0.4) * 1.3)) - CREEK_SHELF;
-    let clear = exp(-max(depth, 0.0) * vec3f(1.9, 1.15, 1.5));
+    let clear = exp(-max(depth, 0.0) * vec3f(1.15, 0.6, 0.85));
     let ground = CREEK_BED * mix(0.6, 1.35, bed.y) * mix(0.75, 1.0, bed.x);
     var scatter = mix(CREEK_WATER * clamp(1.0 + height * 1.4, 0.4, 1.9), ground, clear);
     scatter = scatter * (0.8 + 0.3 * max(dot(sun, normal), 0.0));
@@ -450,12 +450,12 @@ fn creek_water(input: WaterOut, footprint: f32) -> vec3f {
     let half_way = normalize(sun + eye);
     let facet = normalize(vec3f(ripple * 0.9 - slope * 2.2, 1.0).xzy);
     let glint = smoothstep(0.985, 1.0, dot(facet, half_way)) * smoothstep(0.14, 0.32, height) * (1.0 - smoothstep(0.05, 0.16, footprint));
-    var color = mix(scatter, mirrored, clamp(reflectance, 0.0, 0.92)) + sun_color * glint * 0.55;
+    var color = mix(scatter, mirrored, clamp(reflectance, 0.0, 0.92)) + sun_color * glint * 0.35;
 
     // Foam where the current breaks against the banks, and riffles' threads down it.
     let bank = CREEK_HALF_WIDTH - abs(off);
-    let edge = (1.0 - smoothstep(0.0, 1.5, bank)) * clamp(0.45 + height * 1.2, 0.1, 0.8);
-    let riffle = smoothstep(0.12, 0.45, height) * 0.36;
+    let edge = (1.0 - smoothstep(0.0, 0.8, bank)) * clamp(0.5 + height * 1.2, 0.15, 0.8);
+    let riffle = smoothstep(0.16, 0.5, height) * 0.14;
     let foam = foam_cover(chop.a * 0.5 + bed.y * 0.6, max(edge, riffle)) * 0.6;
     color = mix(color, CREEK_FOAM, foam);
     // Damp shade where the water meets the bank.
