@@ -54,7 +54,7 @@ fn village_scenery_is_pinned() {
         platform_pin(&[
             (MAC_DEBUG, 0xa8ad_87fe_187e_6447),
             (MAC_RELEASE, 0xcb41_0556_3caf_5504),
-            (LINUX_DEBUG, 0x7d7d_5148_c5d1_dffa),
+            (LINUX_DEBUG, 0xe18d_fe64_3b09_9688),
         ]),
     );
 }
@@ -67,7 +67,7 @@ fn harbor_scenery_is_pinned() {
         platform_pin(&[
             (MAC_DEBUG, 0xc897_bf01_ec5c_4759),
             (MAC_RELEASE, 0xc897_bf01_ec5c_4759),
-            (LINUX_DEBUG, 0x74b5_1f76_a06d_eec8),
+            (LINUX_DEBUG, 0x978f_fdca_82b5_2040),
         ]),
     );
 }
@@ -80,7 +80,7 @@ fn quarry_scenery_is_pinned() {
         platform_pin(&[
             (MAC_DEBUG, 0x83e3_545c_f428_87ea),
             (MAC_RELEASE, 0xc884_5da6_a8a7_e757),
-            (LINUX_DEBUG, 0x3397_6e3d_5921_fcc1),
+            (LINUX_DEBUG, 0x4b61_d62c_6eef_e3e7),
         ]),
     );
 }
@@ -98,7 +98,7 @@ fn village_covers_are_pinned() {
         platform_pin(&[
             (MAC_DEBUG, 0x3143_5be5_2ebe_5078),
             (MAC_RELEASE, 0x849d_a746_4f30_63b7),
-            (LINUX_DEBUG, 0xde69_5f2d_c018_8640),
+            (LINUX_DEBUG, 0xfe56_f208_f684_c47f),
         ]),
     );
 }
