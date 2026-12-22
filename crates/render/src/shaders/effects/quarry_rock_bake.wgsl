@@ -145,71 +145,44 @@ fn rock_face(uv: vec2f) -> RockRelief {
     return r;
 }
 
-// A caprock top: a sheet of stone broken back in places, so slabs stand at two levels. Where the level changes the border is a ledge, a riser under a pale chipped rim
-// with sand banked soft against its foot; between slabs of one level it is a crack, one or
-// two of them open and the rest hairlines.
+// Where the caprock's upper sheet ends, as a height of the field it has worn back along, and
+// how high its ledge stands, metres.
+const TOP_SHEET = 0.5;
+const TOP_LEDGE = 0.26;
+
+// The field the sheet wears back along.
+fn rock_sheet(uv: vec2f) -> f32 {
+    return rock_noise(uv * 2.0, vec2f(2.0), 61.0) * 0.88 + rock_noise(uv * 5.0, vec2f(5.0), 67.0) * 0.12;
+}
+
+// A caprock top: one thin sheet of paler stone worn back from a darker one along a single
+// ledge, with a thin line of shade under it and sand banked against its foot. The light does
+// the work: two broad calm planes, and hardly a crack.
 fn rock_top(uv: vec2f) -> RockRelief {
-    let warp = vec2f(rock_fbm(uv, vec2f(5.0), 61.0), rock_fbm(uv, vec2f(5.0), 67.0)) - 0.5;
     let fine = rock_fbm(uv, vec2f(34.0), 71.0);
     let broad = rock_fbm(uv, vec2f(2.0), 73.0);
-    // Slabs: the cells of a jittered lattice, whose straight borders are only chipped, not
-    // bent: stone breaks along planes.
-    let cells = vec2f(3.0);
-    let ragged = (vec2f(rock_noise(uv * 19.0, vec2f(19.0), 103.0), rock_noise(uv * 19.0, vec2f(19.0), 107.0)) - 0.5) * 0.026;
-    let g = (uv + warp * 0.05 + ragged + (fine - 0.5) * 0.024) * cells;
-    let id = floor(g);
-    var f1 = 8.0;
-    var f2 = 8.0;
-    var slab = id;
-    var beside = id;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
-            let o = vec2f(f32(i), f32(j));
-            let h = rock_hash(id + o, cells, 81.0);
-            let d = length(id + o + 0.1 + h * 0.8 - g);
-            if d < f1 {
-                f2 = f1;
-                beside = slab;
-                f1 = d;
-                slab = id + o;
-            } else if d < f2 {
-                f2 = d;
-                beside = id + o;
-            }
-        }
-    }
-    let own = rock_hash(slab, cells, 83.0);
-    let other = rock_hash(beside, cells, 83.0);
-    let to_joint = (f2 - f1) / cells.x * ROCK_TOP_METRES * 0.6;
-    // The slab's level less its neighbour's: 1 on a rim, -1 at its foot.
-    let level = step(0.34, own.x);
-    let step_up = level - step(0.34, other.x);
-    let ledge = select(0.0, 1.0, abs(step_up) > 0.5);
-    // The pair of slabs names the border, the same from either side.
-    let strength = smoothstep(0.55, 0.9, fract((own.x + other.x) * 7.31 + own.y * other.y * 5.7)) * (1.0 - ledge);
-    // A crack narrows and widens along its run, and never breaks off.
-    let run = 0.45 + 0.55 * smoothstep(0.35, 0.7, rock_noise(uv * 5.0, vec2f(5.0), 87.0));
-    let gape = mix(0.012, 0.075, strength * run);
-    let joint = (1.0 - smoothstep(gape * 0.45, gape, to_joint)) * mix(0.09, 1.0, strength) * (1.0 - ledge * 0.7);
-    let shoulder = (1.0 - smoothstep(0.0, 0.26, to_joint)) * strength * run;
-    // The rim is knocked off in chips of its own; below it, shade, then the sand it shelters.
-    let chip = 0.05 + 0.16 * rock_noise(uv * 23.0, vec2f(23.0), 109.0);
-    let rim = select(0.0, 1.0, step_up > 0.5) * (1.0 - smoothstep(chip * 0.55, chip, to_joint));
-    let below = select(0.0, 1.0, step_up < -0.5);
-    let foot = below * (1.0 - smoothstep(0.02, 0.13, to_joint));
-    let banked = below * (1.0 - smoothstep(0.1, 0.55 + 0.5 * broad, to_joint));
-    // Loose sand also lies thin in the broad hollows, fading out with no edge.
-    let hollow = smoothstep(0.55, 0.25, broad + (fine - 0.5) * 0.15) * 0.4;
-    let bare = 1.0 - max(banked * 0.8, hollow);
-    let pit = smoothstep(0.72, 0.84, rock_noise(uv * 58.0, vec2f(58.0), 91.0)) * smoothstep(0.5, 0.7, rock_noise(uv * 5.0, vec2f(5.0), 93.0)) * bare;
-    let facets = rock_facets(uv + warp * 0.05, vec2f(7.0), 111.0) * bare;
-    // Half the step on either side of the border, over the riser's width.
-    let riser = step_up * 0.5 * (1.0 - smoothstep(0.0, 0.11, to_joint));
+    let facets = rock_facets(uv + (fine - 0.5) * 0.01, vec2f(9.0), 111.0);
+    // Stone breaks along planes: the facets notch the line, the grain frays it.
+    let sheet = rock_sheet(uv);
+    let field = sheet + facets * 0.03 + (fine - 0.5) * 0.03;
+    // Its own slope turns heights of the field into metres across the ground, so the ledge is
+    // as wide on a gentle rise as on a steep one.
+    let slope = vec2f(rock_sheet(uv + vec2f(0.01, 0.0)), rock_sheet(uv + vec2f(0.0, 0.01))) - sheet;
+    let above = (field - TOP_SHEET) * ROCK_TOP_METRES / max(length(slope) * 100.0, 0.7);
+    // How fresh each stretch of the ledge is.
+    let run = smoothstep(0.32, 0.68, rock_noise(uv * 4.0, vec2f(4.0), 87.0));
+    let riser = mix(0.22, 0.06, run);
+    let upper = smoothstep(-riser, riser, above);
+    let below = 1.0 - step(0.0, above);
+    let foot = below * (1.0 - smoothstep(0.03, 0.22, -above)) * mix(0.35, 1.0, run);
+    // Sand lies deepest against the ledge's foot and thins out over the sheet below.
+    let banked = below * (1.0 - smoothstep(0.15, 0.6 + 0.9 * broad, -above)) * (1.0 - foot * 0.6);
+    let bare = 1.0 - banked * 0.8;
     var r: RockRelief;
-    r.height = (level - riser) * 0.22 - rim * 0.03 + banked * 0.035 + facets * 0.035 + (own.y - 0.5) * 0.05 * strength
-        - shoulder * shoulder * 0.06 - joint * 0.1 + (broad - 0.5) * 0.08 + (fine - 0.5) * 0.07 * bare - pit * 0.02;
-    r.open = clamp(0.88 - joint * 0.85 - shoulder * 0.1 - foot * 0.6 - banked * 0.24 - hollow * 0.3 + rim * 0.12 - pit * 0.35 + (fine - 0.5) * 0.36 * bare, 0.0, 1.0);
-    r.tone = clamp(0.47 + (own.y - 0.5) * 0.14 + (level - 0.6) * 0.1 + facets * 0.12 + rim * 0.34 - foot * 0.15 + (fine - 0.5) * 0.5 * bare, 0.0, 1.0);
+    r.height = upper * TOP_LEDGE + banked * 0.03 + facets * 0.01 * bare
+        + (broad - 0.5) * 0.08 + (fine - 0.5) * 0.07 * bare;
+    r.open = clamp(0.88 - foot * 0.62 - banked * 0.34 + (fine - 0.5) * 0.3 * bare, 0.0, 1.0);
+    r.tone = clamp(0.42 + upper * 0.19 + (broad - 0.5) * 0.16 + facets * 0.03 - foot * 0.16 + (fine - 0.5) * 0.4 * bare, 0.0, 1.0);
     return r;
 }
 

@@ -241,9 +241,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // facet's edge parts pale from red.
         let bleached = quarry_smoothstep(0.3, 0.7, n.y + (relief_tone - 0.5) * 0.4) * select(0.0, 0.42, outcrop);
         let cap_pick = quarry_hash1(vec2f(floor(rock_layer), 3.0));
-        var cap_tone = srgb_hex(0xc9bcaau);
-        cap_tone = select(cap_tone, srgb_hex(0xb5a390u), cap_pick > 0.55);
-        cap_tone = select(cap_tone, srgb_hex(0x9c8877u), cap_pick > 0.86);
+        var cap_tone = srgb_hex(0xd0b3b0u);
+        cap_tone = select(cap_tone, srgb_hex(0xbc9c95u), cap_pick > 0.55);
+        cap_tone = select(cap_tone, srgb_hex(0xa2827cu), cap_pick > 0.86);
         layered = mix(layered, cap_tone, min(bleached * 2.0, 0.95));
         layered *= LAMINA_SHADE;
         // Beds of one outcrop differ in value as well as hue: hard, pale beds over
@@ -347,7 +347,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // A film of fine dust dulls every top: paler and less saturated than the
         // stone under it, so sunlit caps read as weathered rock, not glazed clay.
         let dust_film = top * select(0.3, 0.6, outcrop);
-        let dusted = vec3f(dot(rock, LUMA)) * vec3f(1.01, 0.99, 1.0);
+        let dusted = vec3f(dot(rock, LUMA)) * vec3f(1.14, 0.95, 1.1);
         rock = mix(rock, dusted, dust_film) * (1.0 + top * select(-0.08, 0.07, outcrop));
         // Ledge undersides and undercuts sit in their own shade.
         let under = quarry_smoothstep(-0.05, -0.7, n.y);
@@ -362,7 +362,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             let patchy = sin(p.x * 0.37 + sin(p.z * 0.29) * 1.7) * sin(p.z * 0.41 - p.x * 0.13) * 0.5 + 0.5;
             sand_cover = up * quarry_smoothstep(0.35, 0.65, patchy * 0.6 + sand_grit * 0.7 + up * 0.25);
         }
-        let settled = mix(sand, vec3f(dot(sand, LUMA)) * vec3f(1.13, 0.985, 0.84), select(0.0, 0.75, outcrop));
+        let settled = mix(sand, vec3f(dot(sand, LUMA)) * vec3f(1.2, 0.93, 0.82), select(0.0, 0.65, outcrop));
         rock = mix(rock, settled, sand_cover * 0.85);
         // Far treads of the benches: varnished desert pavement, darker than the
         // sunlit sand below, so each shelf steps back in value instead of reading

@@ -392,7 +392,8 @@ impl FieldRow {
         // Loose sand rippled across the wind, in fields between the packed ground, each
         // crest dying out along its run.
         let field = self.sheet.at(x * 0.06 + 91.0) + (middle - 0.5) * 0.3;
-        let ripples = smooth(0.54, 0.72, field) * (1.0 - broken) * open * (0.35 + 0.65 * crowd);
+        let ripples =
+            smooth(0.47, 0.68, field) * (1.0 - broken * 0.6) * open * (0.35 + 0.65 * crowd);
         // Dry washes: shallow channels winding down the yard, floored with coarse grit.
         let run = (self.wash.at(x * 0.045 - 13.0) - 0.5).abs() + (middle - 0.5).abs() * 0.012;
         let wash = smooth(0.034, 0.012, run)
@@ -493,19 +494,19 @@ impl GroundRow {
                 self.stone = cell_hash(cx as i64, cz as i64);
             }
             let [here, dx, dz, own] = self.stone;
-            let radius = 0.1 + 0.24 * own * own;
+            let radius = 0.1 + 0.26 * own * own * own;
             let off = || {
                 let ox = (x / STONE_CELL - cx) as f32 - 0.3 - 0.4 * dx;
                 let oz = (z / STONE_CELL - cz) as f32 - 0.3 - 0.4 * dz;
                 (ox * ox + oz * oz * 1.7).sqrt() * STONE_CELL as f32 / radius
             };
-            if let Some(off) = (here < rough * 1.3 + (broken * 5.0).min(1.0) * 0.12)
+            if let Some(off) = (here < rough * 0.42 + (broken * 5.0).min(1.0) * 0.05)
                 .then(off)
                 .filter(|off| *off < 1.0)
             {
                 let proud = ((1.0 - off) * 2.5).min(1.0);
-                height += proud * radius * 0.42;
-                let pale = if dx > 0.35 { 1.25 } else { 0.84 };
+                height += proud * radius * 0.26;
+                let pale = if dx > 0.25 { 1.32 } else { 0.8 };
                 blend([pale, pale * 1.02, pale * 1.06], proud * 0.7);
             }
         }

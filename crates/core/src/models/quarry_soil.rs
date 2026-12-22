@@ -661,7 +661,7 @@ fn bake_row(
         toward(&mut soil, [190.0, 171.0, 174.0], packed);
         // The wheel paths: rolled harder and darker still, a cooler grey where
         // the fines have been ground and the water truck's damp lingers.
-        toward(&mut soil, [155.0, 139.0, 140.0], rut * 0.45);
+        toward(&mut soil, [146.0, 130.0, 130.0], rut * 0.62);
         // The crushed-stone shoulder: grey-buff grit a shade off the bed.
         toward(&mut soil, [187.0, 169.0, 164.0], shoulder_gravel * 0.6);
         toward(&mut soil, [201.0, 188.0, 163.0], windrow * 0.7);
@@ -878,8 +878,8 @@ fn bake_row(
                 + stand * 0.4
                 - lee * 0.8
                 - worn_sand * 0.4
-                + road * 0.1
-                - rut * 0.3
+                + road * 0.26
+                - rut * 0.6
                 - drift * 0.5 * (1.0 - shed),
         ));
         // Under the wall line the joints between the blocks open onto shaded,

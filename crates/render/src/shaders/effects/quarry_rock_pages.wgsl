@@ -4,7 +4,7 @@
 
 // Metres one repeat of each page covers.
 const ROCK_FACE_METRES = 5.2;
-const ROCK_TOP_METRES = 6.4;
+const ROCK_TOP_METRES = 9.0;
 // Share of a page's width that repeats its other edge on each side, so a filtered or
 // mipmapped lookup at the seam never reads the neighbouring page.
 const ROCK_PAGE_GUTTER = 0.0625;
