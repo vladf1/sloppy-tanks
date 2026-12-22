@@ -80,6 +80,7 @@ pub struct DecodeError(pub &'static str);
 
 /// Write `root` for the cache under `key` (what built it: a content version and
 /// theme), which [`decode`] checks.
+#[inline(never)]
 pub fn encode<'a>(root: &'a Node, key: &str) -> Encoded<'a> {
     // The tree first: it registers every string, mesh and material, then the stores
     // that share them, so the tables are complete before they are written ahead of it.

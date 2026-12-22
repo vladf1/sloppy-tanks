@@ -24,7 +24,7 @@ use super::building_kit::{
 use super::concrete_surfaces::concrete_wall;
 use super::house_model::wall_frames;
 use super::model_primitives::{put, shadowed};
-use super::tank_kit::{Kit, aim, pose};
+use super::tank_kit::{Kit, aim, pose, shift};
 use super::timber_model::timber_member;
 use crate::geometry::Mesh;
 use crate::geometry::math::{hex_to_linear, js_round};
@@ -337,7 +337,7 @@ fn bent_bolts(kit: &mut Kit<Surface>, face: usize, k: usize) {
     kit.block(
         Surface::Iron,
         DVec3::new(0.02, 0.06, 0.06),
-        DMat4::from_translation(DVec3::new(
+        shift(DVec3::new(
             x + side * out * (POST / 2.0 + 0.125),
             (BENT_BRACE_LOW + POST_TOP - 0.2) / 2.0,
             0.0,
@@ -424,7 +424,7 @@ fn bitten_leg(
         let raw = k % 3 != 0;
         let at = DVec3::new(face + sx * size.x / 2.0, y, z + across);
         if raw {
-            kit.block(Surface::Splinters, size, DMat4::from_translation(at));
+            kit.block(Surface::Splinters, size, shift(at));
         } else {
             put(group, timber_member(size, next(), SCORCH), at.x, at.y, at.z);
         }
@@ -941,7 +941,7 @@ fn torn_sheet(kit: &mut Kit<Surface>, side: f64, x0: f64, x1: f64) {
         kit.block(
             Surface::Splinters,
             DVec3::new(width - 0.04, 0.02, TORN_SHEET_LENGTH / 4.0 - 0.03),
-            DMat4::from_translation(at) * DMat4::from_rotation_x(side * slope),
+            shift(at) * DMat4::from_rotation_x(side * slope),
         );
     }
     // The sheet: hinged at its top, peeled back over in two bends.
@@ -953,7 +953,7 @@ fn torn_sheet(kit: &mut Kit<Surface>, side: f64, x0: f64, x1: f64) {
         kit.block(
             Surface::Roof,
             DVec3::new(width - 0.02 * k as f64, 0.02, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
         from = to;
     }
@@ -976,7 +976,7 @@ fn scrapes(kit: &mut Kit<Surface>) {
             kit.block(
                 Surface::Metal,
                 DVec3::new(rng.range(0.6, 1.5), 0.012, rng.range(0.08, 0.2)),
-                DMat4::from_translation(DVec3::new(x, y, z)) * tilt * turn,
+                shift(DVec3::new(x, y, z)) * tilt * turn,
             );
         }
     }
@@ -1178,7 +1178,7 @@ fn shoes(kit: &mut Kit<Surface>, x: f64) {
         kit.block(
             Surface::Iron,
             DVec3::new(0.52, 0.03, 0.52),
-            DMat4::from_translation(DVec3::new(x, base + 0.015, z)),
+            shift(DVec3::new(x, base + 0.015, z)),
         );
         for (dx, dz) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             kit.post(
@@ -1196,12 +1196,12 @@ fn shoes(kit: &mut Kit<Surface>, x: f64) {
             kit.block(
                 Surface::Iron,
                 DVec3::new(0.024, height, POST + 0.048),
-                DMat4::from_translation(DVec3::new(x + sign * face, y, z)),
+                shift(DVec3::new(x + sign * face, y, z)),
             );
             kit.block(
                 Surface::Iron,
                 DVec3::new(POST, height, 0.024),
-                DMat4::from_translation(DVec3::new(x, y, z + sign * face)),
+                shift(DVec3::new(x, y, z + sign * face)),
             );
         }
     }
@@ -1448,7 +1448,7 @@ fn cabin_wall(kit: &mut Kit<Surface>, wall_index: usize, torn: bool) {
         door(kit, frame, &entry, CABIN_WALL);
     }
     let block = |kit: &mut Kit<Surface>, size: DVec3, at: DVec3| {
-        kit.block(Surface::Trim, size, frame * DMat4::from_translation(at));
+        kit.block(Surface::Trim, size, frame * shift(at));
     };
     for side in [-1.0, 1.0] {
         block(
@@ -1482,7 +1482,7 @@ fn awning(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
     let hinge = DVec3::new(opening.u, opening.top() + 0.2, 0.05);
     let tilt = DVec3::new(-AWNING_OPEN, 0.0, 0.0);
     let hung = frame * pose(hinge, tilt);
-    let at = |p: DVec3| hung * DMat4::from_translation(p);
+    let at = |p: DVec3| hung * shift(p);
     kit.block(
         Surface::Accent,
         DVec3::new(width, height, 0.03),
@@ -1625,7 +1625,7 @@ fn hip_roof(kit: &mut Kit<Surface>, landed: bool) {
         kit.block(
             Surface::Trim,
             DVec3::new(2.0 * ex - 0.02, 0.01, 2.0 * ez - 0.02),
-            DMat4::from_translation(DVec3::new(0.0, eave - 0.005, 0.0)),
+            shift(DVec3::new(0.0, eave - 0.005, 0.0)),
         );
     }
     let (board, y) = (ROOF_EDGE + 0.04, eave + ROOF_EDGE / 2.0 - 0.02);
@@ -1633,14 +1633,14 @@ fn hip_roof(kit: &mut Kit<Surface>, landed: bool) {
         kit.block(
             Surface::Trim,
             DVec3::new(2.0 * ex + 0.06, board, 0.03),
-            DMat4::from_translation(DVec3::new(0.0, y, sign * (ez + 0.015))),
+            shift(DVec3::new(0.0, y, sign * (ez + 0.015))),
         );
     }
     for sign in [1.0, -1.0] {
         kit.block(
             Surface::Trim,
             DVec3::new(0.03, board, 2.0 * ez),
-            DMat4::from_translation(DVec3::new(sign * (ex + 0.015), y, 0.0)),
+            shift(DVec3::new(sign * (ex + 0.015), y, 0.0)),
         );
     }
     // Seams stand on each slope from the eave to the hip or ridge.
@@ -1652,7 +1652,7 @@ fn hip_roof(kit: &mut Kit<Surface>, landed: bool) {
             kit.block(
                 Surface::Roof,
                 DVec3::new(0.03, 0.03, length),
-                aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+                aim(from, to) * shift(DVec3::Z * (length / 2.0)),
             );
         }
     };
@@ -1737,18 +1737,18 @@ fn ladder(kit: &mut Kit<Surface>) {
         kit.block(
             Surface::Metal,
             DVec3::new(0.05, LADDER_TOP - 0.01, 0.07),
-            DMat4::from_translation(DVec3::new(x, (LADDER_TOP + 0.01) / 2.0, LADDER_Z)),
+            shift(DVec3::new(x, (LADDER_TOP + 0.01) / 2.0, LADDER_Z)),
         );
         kit.block(
             Surface::Metal,
             DVec3::new(0.12, 0.012, 0.12),
-            DMat4::from_translation(DVec3::new(x, 0.016, LADDER_Z)),
+            shift(DVec3::new(x, 0.016, LADDER_Z)),
         );
         // Stand-offs to the deck rim.
         kit.block(
             Surface::Metal,
             DVec3::new(0.05, 0.06, LADDER_Z - DECK_Z + 0.02),
-            DMat4::from_translation(DVec3::new(x, DECK_TOP - 0.13, (LADDER_Z + DECK_Z) / 2.0)),
+            shift(DVec3::new(x, DECK_TOP - 0.13, (LADDER_Z + DECK_Z) / 2.0)),
         );
     }
     let rungs = ((DECK_TOP - 0.3) / 0.3).floor() as i32;
@@ -1775,13 +1775,13 @@ fn searchlight(kit: &mut Kit<Surface>) {
     kit.block(
         Surface::Iron,
         DVec3::new(0.42, 0.04, 0.06),
-        DMat4::from_translation(base + DVec3::new(0.0, 0.08, 0.0)),
+        shift(base + DVec3::new(0.0, 0.08, 0.0)),
     );
     for side in [-1.0, 1.0] {
         kit.block(
             Surface::Iron,
             DVec3::new(0.03, 0.26, 0.05),
-            DMat4::from_translation(base + DVec3::new(side * 0.2, 0.2, 0.0)),
+            shift(base + DVec3::new(side * 0.2, 0.2, 0.0)),
         );
     }
     let pivot = base + DVec3::new(0.0, 0.28, 0.0);
@@ -1806,6 +1806,6 @@ fn searchlight(kit: &mut Kit<Surface>) {
         Surface::Lamp,
         &[(0.165, 0.0), (0.12, 0.012), (0.0, 0.018)].map(|(r, z)| DVec2::new(r, z)),
         14,
-        housing * DMat4::from_translation(DVec3::Z * 0.4),
+        housing * shift(DVec3::Z * 0.4),
     );
 }

@@ -31,6 +31,8 @@ impl CosmeticRandom {
         }
     }
 
+    // Called, not inlined: the effects draw from it at over a hundred places.
+    #[inline(never)]
     pub fn next_f64(&mut self) -> f64 {
         if let Some(value) = self.fixed {
             return value;

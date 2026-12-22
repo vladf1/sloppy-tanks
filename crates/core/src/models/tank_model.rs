@@ -146,6 +146,7 @@ pub fn built_tank_model_count() -> usize {
 /// Every vehicle model as one group, children in a fixed order, once all are built:
 /// what a page's geometry cache keeps, written in one piece so the models' shared
 /// meshes stay shared.
+#[inline(never)]
 pub fn built_tank_models() -> Option<Node> {
     let mut group = Node::group("vehicles");
     for key in tank_model_keys() {
@@ -157,6 +158,7 @@ pub fn built_tank_models() -> Option<Node> {
 /// Hand [`tank_model_variant`] the models of a [`built_tank_models`] group read back
 /// from a page's geometry cache: each is returned instead of built from now on,
 /// unless it is built already. False for a group of another shape.
+#[inline(never)]
 pub fn offer_tank_models(group: Node) -> bool {
     let keys = tank_model_keys();
     if group.children.len() != keys.len() {

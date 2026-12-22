@@ -1390,12 +1390,7 @@ fn door_steps(kit: &mut Kit<Surface>, design: &HouseDesign) {
             step_finish(design),
             DVec3::new(width, plinth / 2.0, depth),
             0.02,
-            door_frame
-                * DMat4::from_translation(DVec3::new(
-                    u,
-                    top - plinth / 4.0,
-                    out + 0.05 + depth / 2.0,
-                )),
+            door_frame * shift(DVec3::new(u, top - plinth / 4.0, out + 0.05 + depth / 2.0)),
         );
     }
 }
@@ -1413,7 +1408,7 @@ fn house_base(parts: &mut Parts, design: &HouseDesign) {
             footing(design),
             DVec3::new(w + 0.1, plinth, d + 0.1),
             0.03,
-            DMat4::from_translation(DVec3::new(0.0, plinth / 2.0, 0.0)),
+            shift(DVec3::new(0.0, plinth / 2.0, 0.0)),
         );
     }
     door_steps(base, design);
@@ -2248,7 +2243,7 @@ fn wall_trim(
 ) {
     let corner_boards = finish == WallFinish::Clapboard;
     let block = |kit: &mut Kit<Surface>, size: DVec3, at: DVec3| {
-        kit.block(Surface::Trim, size, frame * DMat4::from_translation(at));
+        kit.block(Surface::Trim, size, frame * shift(at));
     };
     const TABLE: f64 = 0.14;
     let board_bottom = roof.plinth + TABLE;
@@ -2284,7 +2279,7 @@ fn wall_trim(
             DVec3::new(to - from, TABLE, 0.04),
             0.012,
             frame
-                * DMat4::from_translation(DVec3::new(
+                * shift(DVec3::new(
                     (from + to) / 2.0,
                     roof.plinth + TABLE / 2.0,
                     0.02,
@@ -2302,7 +2297,7 @@ fn wall_trim(
 
 /// A louvred gable vent: dark back, sloping slats and a plain casing.
 fn gable_vent(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
-    let at = |p: DVec3| frame * DMat4::from_translation(p);
+    let at = |p: DVec3| frame * shift(p);
     kit.block(
         Surface::Dark,
         DVec3::new(opening.width, opening.height, 0.01),
@@ -2354,12 +2349,12 @@ fn window_box(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         Surface::Wood,
         DVec3::new(width, 0.2, 0.28),
         0.015,
-        frame * DMat4::from_translation(DVec3::new(u, y - 0.29, 0.17)),
+        frame * shift(DVec3::new(u, y - 0.29, 0.17)),
     );
     kit.block(
         Surface::Dark,
         DVec3::new(width - 0.06, 0.012, 0.22),
-        frame * DMat4::from_translation(DVec3::new(u, y - 0.19, 0.17)),
+        frame * shift(DVec3::new(u, y - 0.19, 0.17)),
     );
     for side in [-1.0, 1.0] {
         let x = u + side * (width / 2.0 - 0.12);
@@ -2369,12 +2364,12 @@ fn window_box(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         kit.block(
             Surface::Wood,
             DVec3::new(0.04, 0.04, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
         kit.block(
             Surface::Wood,
             DVec3::new(0.04, 0.24, 0.03),
-            frame * DMat4::from_translation(DVec3::new(x, y - 0.51, 0.015)),
+            frame * shift(DVec3::new(x, y - 0.51, 0.015)),
         );
     }
 }
@@ -2678,12 +2673,7 @@ fn canopy(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.03, 0.09, PROJECT),
-            frame
-                * DMat4::from_translation(DVec3::new(
-                    side * (HALF - 0.04),
-                    base - 0.03,
-                    PROJECT / 2.0,
-                )),
+            frame * shift(DVec3::new(side * (HALF - 0.04), base - 0.03, PROJECT / 2.0)),
         );
     }
     // Pediment infill and its bottom board, set back from the roof edge.
@@ -2703,7 +2693,7 @@ fn canopy(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.07, 0.42, 0.06),
-            frame * DMat4::from_translation(DVec3::new(u, base - 0.25, 0.03)),
+            frame * shift(DVec3::new(u, base - 0.25, 0.03)),
         );
         let from = at(u, base - 0.42, 0.04);
         let to = at(u, base - 0.06, PROJECT - 0.1);
@@ -2711,7 +2701,7 @@ fn canopy(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.055, 0.07, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
 }
@@ -2747,14 +2737,14 @@ fn porch(kit: &mut Kit<Surface>, frame: DMat4, half: f64, roof: &Roof) {
         kit.block(
             Surface::Roof,
             DVec3::new(0.03, 0.03, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
     // Fascia along the front edge and down both sides.
     kit.block(
         Surface::Trim,
         DVec3::new(2.0 * reach + 0.04, 0.12, 0.035),
-        frame * DMat4::from_translation(DVec3::new(0.0, base - FALL - 0.02, PROJECT + 0.0175)),
+        frame * shift(DVec3::new(0.0, base - FALL - 0.02, PROJECT + 0.0175)),
     );
     for side in [-1.0, 1.0] {
         let from = at(side * (reach + 0.0175), base - 0.03, 0.02);
@@ -2763,7 +2753,7 @@ fn porch(kit: &mut Kit<Surface>, frame: DMat4, half: f64, roof: &Roof) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.035, 0.11, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
     // Brackets from the wall up under the slab: at both ends and the middle.
@@ -2774,12 +2764,12 @@ fn porch(kit: &mut Kit<Surface>, frame: DMat4, half: f64, roof: &Roof) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.07, 0.08, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
         kit.block(
             Surface::Trim,
             DVec3::new(0.08, 0.5, 0.06),
-            frame * DMat4::from_translation(DVec3::new(u, base - 0.32, 0.03)),
+            frame * shift(DVec3::new(u, base - 0.32, 0.03)),
         );
     }
 }
@@ -4054,7 +4044,7 @@ fn skirt_porch(
             kit.block(
                 Surface::Wood,
                 DVec3::new(RAFTER_TAIL.0, RAFTER_TAIL.1, length),
-                aim(a, b) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+                aim(a, b) * shift(DVec3::Z * (length / 2.0)),
             );
             u += RAFTER_TAIL_SPACING;
         }
@@ -4542,7 +4532,7 @@ fn garage_bay(
         kit.block(
             paint,
             DVec3::new(0.05, 0.05, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
     // Its hood, falling off the bay's front from under the eave.
@@ -5085,10 +5075,8 @@ fn solar_block(parts: &mut Parts, slope: &Slope, block: SolarBlock, lift: f64) {
 /// A wall lantern `size` times a cottage's: back plate, arm, glass box under a cap and
 /// finial.
 fn lantern(kit: &mut Kit<Surface>, frame: DMat4, u: f64, y: f64, size: f64) {
-    let frame = frame
-        * DMat4::from_translation(DVec3::new(u, y, 0.0))
-        * DMat4::from_scale(DVec3::splat(size));
-    let at = |p: DVec3| frame * DMat4::from_translation(p);
+    let frame = frame * shift(DVec3::new(u, y, 0.0)) * DMat4::from_scale(DVec3::splat(size));
+    let at = |p: DVec3| frame * shift(p);
     kit.block(
         Surface::Iron,
         DVec3::new(0.09, 0.24, 0.02),
@@ -5155,7 +5143,7 @@ fn rafters(parts: &mut Parts, design: &HouseDesign, roof: &Roof) {
             kit.block(
                 Surface::Wood,
                 DVec3::new(WIDTH, RAFTER_DEPTH, length),
-                aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+                aim(from, to) * shift(DVec3::Z * (length / 2.0)),
             );
         }
     }
@@ -5221,7 +5209,7 @@ fn gable_deck(parts: &mut Parts, roof: &Roof) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.035, t + 0.13, 2.0 * zr + 0.09),
-            DMat4::from_translation(DVec3::new(
+            shift(DVec3::new(
                 side * (xe + 0.0175),
                 ye + (t - 0.1 + 0.03) / 2.0,
                 0.0,
@@ -5280,7 +5268,7 @@ fn hip_deck(parts: &mut Parts, roof: &Roof) {
         kit.block(
             Surface::Trim,
             size,
-            DMat4::from_translation(out * (edge + 0.0175) + DVec3::Y * (ye + (t - 0.07) / 2.0)),
+            shift(out * (edge + 0.0175) + DVec3::Y * (ye + (t - 0.07) / 2.0)),
         );
     }
 }
@@ -5676,7 +5664,7 @@ fn ridge_caps(parts: &mut Parts, design: &HouseDesign, roof: &Roof) {
         parts.kit(piece).block(
             if tiled { Surface::Roof } else { Surface::Metal },
             DVec3::new(0.18, 0.05, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
 }
@@ -5763,7 +5751,7 @@ fn eave_tails(parts: &mut Parts, design: &HouseDesign, roof: &Roof) {
         kit.block(
             Surface::Wood,
             DVec3::new(RAFTER_TAIL.0, RAFTER_TAIL.1, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
 }
@@ -5813,13 +5801,13 @@ fn gutters(parts: &mut Parts, w: f64, d: f64, roof: &Roof, metal: Surface) {
         });
         for (from, to) in [(top, bend), (bend, foot), (foot, spout)] {
             kit.rod(metal, 0.04, from, to, 6);
-            kit.block(metal, DVec3::splat(0.095), DMat4::from_translation(to));
+            kit.block(metal, DVec3::splat(0.095), shift(to));
         }
         for y in [1.2, 2.3] {
             kit.block(
                 metal,
                 DVec3::new(0.11, 0.03, 0.11),
-                DMat4::from_translation(DVec3::new(bend.x - side * 0.01, y, bend.z)),
+                shift(DVec3::new(bend.x - side * 0.01, y, bend.z)),
             );
         }
         let base = parts.ground();
@@ -5827,7 +5815,7 @@ fn gutters(parts: &mut Parts, w: f64, d: f64, roof: &Roof, metal: Surface) {
             Surface::Concrete,
             DVec3::new(0.48, 0.05, 0.26),
             0.015,
-            DMat4::from_translation(DVec3::new(side * (w / 2.0 + 0.36), 0.025, bend.z)),
+            shift(DVec3::new(side * (w / 2.0 + 0.36), 0.025, bend.z)),
         );
     }
 }
@@ -6177,19 +6165,19 @@ fn chimney(kit: &mut Kit<Surface>, design: &HouseDesign, roof: &Roof) {
     kit.block(
         Surface::Brick,
         DVec3::new(CHIMNEY, top - bottom, CHIMNEY),
-        DMat4::from_translation(DVec3::new(cx, (top + bottom) / 2.0, cz)),
+        shift(DVec3::new(cx, (top + bottom) / 2.0, cz)),
     );
     kit.chamfer_block(
         Surface::Brick,
         DVec3::new(CHIMNEY + 0.1, 0.1, CHIMNEY + 0.1),
         0.01,
-        DMat4::from_translation(DVec3::new(cx, top + 0.05, cz)),
+        shift(DVec3::new(cx, top + 0.05, cz)),
     );
     kit.chamfer_block(
         Surface::Concrete,
         DVec3::new(CHIMNEY + 0.18, 0.06, CHIMNEY + 0.18),
         0.015,
-        DMat4::from_translation(DVec3::new(cx, top + 0.13, cz)),
+        shift(DVec3::new(cx, top + 0.13, cz)),
     );
     let pot_base = DVec3::new(cx, top + 0.16, cz);
     let pot_height = flue.y - pot_base.y;
@@ -6216,7 +6204,7 @@ fn chimney(kit: &mut Kit<Surface>, design: &HouseDesign, roof: &Roof) {
             kit.block(
                 Surface::Metal,
                 DVec3::new(CHIMNEY + 0.02, 0.025, CHIMNEY + 0.02),
-                DMat4::from_translation(DVec3::new(cx, y, cz)),
+                shift(DVec3::new(cx, y, cz)),
             );
         }
         kit.post(

@@ -504,6 +504,14 @@ const BARREL_FOOT: f64 = 0.5;
 const BARREL_LIGHT: (f32, f32) = (1.08, 0.66);
 const LIP_LIGHT: (f32, f32) = (0.68, 0.56);
 
+/// A vertex's place to 2 mm, its three coordinates packed so that keys sort as the places
+/// do, x first; a house is far smaller than the 2 km each holds either way.
+fn place_key(p: [f32; 3]) -> u64 {
+    p.iter().fold(0, |key, c| {
+        key << 21 | ((c * 500.0).round() as i64 + (1 << 20)) as u64
+    })
+}
+
 /// Shades a roof's tiles round without moving a vertex. The model's barrels are two flat
 /// facets and its courses one flat wedge across them, so in the sun every wedge showed
 /// between the crests as a pale chip. The facets' normals here meet at the crest, the wedge
@@ -517,30 +525,27 @@ fn round_tiles(mesh: &mut Mesh) {
     let place = |i: u32| widen(mesh.positions[i as usize]);
     let facing = |i: u32| widen(mesh.normals[i as usize]);
     // Each face has corners of its own, so an edge two faces share is found by its place:
-    // by the ranks of its ends among all places, which sort as the places do.
-    let keys: Vec<[i32; 3]> = mesh
-        .positions
-        .iter()
-        .map(|p| p.map(|c| (c * 500.0).round() as i32))
-        .collect();
-    let mut order: Vec<u32> = (0..keys.len() as u32).collect();
-    order.sort_unstable_by_key(|&i| keys[i as usize]);
-    let mut ranks = vec![0u32; keys.len()];
+    // by the ranks of its ends among all places, which sort as the places do. Both sorts
+    // order (key, index) pairs, so the binary holds one sort for the two.
+    let mut order: Vec<(u64, u32)> = mesh.positions.iter().map(|&p| place_key(p)).zip(0..).collect();
+    order.sort_unstable();
+    let mut ranks = vec![0u32; order.len()];
     for pair in order.windows(2) {
-        let [before, i] = [pair[0] as usize, pair[1] as usize];
-        ranks[i] = ranks[before] + u32::from(keys[i] != keys[before]);
+        let [(before_key, before), (key, i)] = [pair[0], pair[1]];
+        ranks[i as usize] = ranks[before as usize] + u32::from(key != before_key);
     }
-    let mut edges: Vec<([u32; 2], [u32; 3])> = Vec::with_capacity(indices.len());
-    for t in triangles {
-        for k in 0..3 {
-            let [a, b, c] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
-            let mut ends = [ranks[a as usize], ranks[b as usize]];
-            ends.sort_unstable();
-            edges.push((ends, [a, b, c]));
-        }
-    }
-    // Stable, so an edge's faces keep the mesh's order.
-    edges.sort_by_key(|&(ends, _)| ends);
+    let corners = |side: u32| {
+        let (t, k) = (&triangles[side as usize / 3], side as usize % 3);
+        [t[k], t[(k + 1) % 3], t[(k + 2) % 3]]
+    };
+    // Every triangle's sides by their ends, an edge's faces in the mesh's order.
+    let mut edges: Vec<(u64, u32)> = (0..triangles.len() as u32 * 3)
+        .map(|side| {
+            let [a, b, _] = corners(side).map(|i| u64::from(ranks[i as usize]));
+            (a.min(b) << 32 | a.max(b), side)
+        })
+        .collect();
+    edges.sort_unstable();
     let mut normals: Vec<Option<DVec3>> = vec![None; mesh.positions.len()];
     let mut light: Vec<Option<f32>> = vec![None; mesh.positions.len()];
     // The crest's normal over each way a barrel's facet turns.
@@ -555,6 +560,7 @@ fn round_tiles(mesh: &mut Mesh) {
         let &[(_, one), (_, two)] = sides else {
             continue;
         };
+        let (one, two) = (corners(one), corners(two));
         let (n, m) = (facing(one[0]), facing(two[0]));
         let convex = (place(two[2]) - place(two[0])).dot(n) < -1e-4;
         if !convex || n.dot(m) > 0.9999 {

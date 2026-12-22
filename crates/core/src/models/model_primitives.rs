@@ -201,12 +201,14 @@ pub(super) fn lumpy(mut mesh: Mesh, amount: f64) -> Mesh {
 }
 
 /// `put(parent, obj, x, y, z)`: position a part and append it to its parent.
+#[inline(never)]
 pub fn put(parent: &mut Node, mut child: Node, x: f64, y: f64, z: f64) {
     child.position = DVec3::new(x, y, z);
     parent.children.push(child);
 }
 
 /// A part rotated by Euler angles (Three's XYZ order), for `put`.
+#[inline(never)]
 pub fn rotated(mut node: Node, x: f64, y: f64, z: f64) -> Node {
     node.set_rotation_euler(x, y, z);
     node

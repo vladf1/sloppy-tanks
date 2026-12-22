@@ -1087,6 +1087,7 @@ fn part(mesh: Arc<Mesh>) -> Node {
 /// `pickupCube(kind)`: the supply the kind ships as, standing on y = 0; the
 /// instance data's `xy` ([`pickup_tile_offset`]) picks the kind's paint.
 /// Presentation stands it on its pallet.
+#[inline(never)]
 pub fn pickup_cube(kind: PickupKind) -> Node {
     let mut group = Node::default();
     group.children.push(part(item_geometry(kind)));
@@ -1095,6 +1096,7 @@ pub fn pickup_cube(kind: PickupKind) -> Node {
 
 /// The pallet under every pickup, shared by every kind, in its scuffed patch of
 /// ground; its instance data's `xy` paints its smoke grenade's top for the kind.
+#[inline(never)]
 pub fn pickup_pallet() -> Node {
     let mesh = SHARED.get_or_insert(PALLET_KEY, pallet_geometry);
     let mut group = Node::default();
@@ -1117,6 +1119,7 @@ pub fn pickup_pallet() -> Node {
 
 /// The piece of `kind`'s stock a collected drop sends aboard, centred on its
 /// bounds; its instance data's `xy` paints it for the kind.
+#[inline(never)]
 pub fn pickup_parcel(kind: PickupKind) -> Node {
     let mut group = Node::default();
     group.children.push(part(
@@ -1127,6 +1130,7 @@ pub fn pickup_parcel(kind: PickupKind) -> Node {
 
 /// A board of a broken-open load, centred on its bounds, shared by every kind; its
 /// instance data's `xy` paints it for the kind.
+#[inline(never)]
 pub fn pickup_board() -> Node {
     let mut group = Node::default();
     group

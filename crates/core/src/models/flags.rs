@@ -59,6 +59,7 @@ fn instances(y: f64, positions: impl IntoIterator<Item = (f64, f64)>) -> Vec<Ins
 
 /// The `Flags` group: one instanced pole mesh (team 0 then team 1) and one
 /// instanced cloth mesh per team. The cloth is not frustum culled.
+#[inline(never)]
 pub fn flags_model() -> Node {
     let mut group = Node::group("flags");
     let mut pole = cylinder_part(0.055, 4.8, POLE_COLOR, 8);

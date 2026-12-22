@@ -133,6 +133,7 @@ fn wreck_center(kind: VehicleKind, wreck_part: WreckPart) -> DVec3 {
 /// `wreckModel(kind, team, part)`: a flat group of batched meshes in the part's
 /// centred frame, the same for both teams ([`burn_paint`]). The vehicle's overall
 /// scale is not applied (the parts leave the scaled root), as in the TypeScript.
+#[inline(never)]
 pub fn wreck_model(kind: VehicleKind, wreck_part: WreckPart) -> Arc<Node> {
     Arc::new(build_wreck(kind, wreck_part))
 }

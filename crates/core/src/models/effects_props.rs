@@ -53,6 +53,7 @@ pub fn wreck_brightness(seconds_since_death: f64) -> f64 {
 
 /// A per-wreck copy of `base` darkened for `seconds_since_death`. It holds both teams'
 /// paints: the instance says which one a wreck wore.
+#[inline(never)]
 pub fn aged_wreck_material(base: &Material, seconds_since_death: f64) -> Material {
     let paints = VEHICLE_PAINT.into_iter().flat_map(|paint| {
         let [r, g, b] = hex_to_linear(paint).map(|c| c as f32);

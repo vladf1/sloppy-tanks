@@ -110,6 +110,7 @@ impl Scenery {
 /// Each floor gets its own material, like the TypeScript (the village terrain
 /// shares it). Extra levels use it as `customFloor(kind, extent, y)`: the floor
 /// (`y` 0.008) or outer floor (`y` -0.002), cached by the caller per key.
+#[inline(never)]
 pub fn create_arena_floor(kind: GroundKind, extent: f64, y: f64) -> Node {
     let mut surface = ground_material(kind);
     let grass = kind == GroundKind::DryGrass;
