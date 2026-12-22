@@ -780,15 +780,16 @@ fn foliage_mesh(cards: &[&Card], shape: &CrownShape, tint: [f64; 3], turning: f6
     let mut normals = Vec::with_capacity(cards.len() * 6);
     let mut uvs = Vec::with_capacity(cards.len() * 6);
     let mut colors = Vec::with_capacity(cards.len() * 6);
-    let mut cards = cards.to_vec();
-    cards.sort_by(|a, b| {
-        let seen_first = |card: &Card| {
+    // Each card's place located once, not again at every comparison.
+    let mut seen: Vec<(f64, &Card)> = cards
+        .iter()
+        .map(|card| {
             let (outward, depth, _) = shape.locate(card.corners.iter().sum::<DVec3>() / 4.0);
-            depth * (outward.y + SEEN_FROM_SIDE)
-        };
-        seen_first(b).total_cmp(&seen_first(a))
-    });
-    for card in cards {
+            (depth * (outward.y + SEEN_FROM_SIDE), *card)
+        })
+        .collect();
+    seen.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+    for (_, card) in seen {
         let [u0, v0, u1, v1] = card.cell;
         let outline = cell_outline(card.cell);
         let corner_uvs = outline.map(|[s, t]| [u0 + (u1 - u0) * s, v0 + (v1 - v0) * t]);

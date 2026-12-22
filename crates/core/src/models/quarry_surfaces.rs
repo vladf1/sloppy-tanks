@@ -1145,15 +1145,25 @@ fn hold_places(
             (face, middle, radius)
         })
         .collect();
+    // Corners come in the order the faces run, so the face the last one lay on is mostly
+    // this one's too: it settles those that lie close, and bounds the search for the rest.
+    let mut last = 0;
     for ((place, stirred), shades) in places.iter_mut().zip(stirred).zip(shades) {
         if !*stirred {
             continue;
         }
         *place = stored(*place);
         let p = *place;
+        let guess = closest_on_triangle(p, hull[last]).distance(p);
+        if guess <= COLLIDER_REACH {
+            *stirred = false;
+            continue;
+        }
+        // A hair over the guess, so faces as near as that one still go by their order.
+        let bound = guess * (1.0 + 1e-9);
         let mut nearest = (f64::INFINITY, p, hull[0]);
-        for &(triangle, middle, radius) in &balls {
-            let reach = nearest.0 + radius;
+        for (face, &(triangle, middle, radius)) in balls.iter().enumerate() {
+            let reach = nearest.0.min(bound) + radius;
             if middle.distance_squared(p) >= reach * reach {
                 continue;
             }
@@ -1161,6 +1171,7 @@ fn hold_places(
             let away = on.distance(p);
             if away < nearest.0 {
                 nearest = (away, on, triangle);
+                last = face;
             }
             if away <= COLLIDER_REACH {
                 break;
@@ -1207,8 +1218,26 @@ fn fill_out(
     // few near a point reads no corner.
     let mut boxes: Vec<(DVec3, DVec3)> =
         faces.iter().map(|t| around(t.map(|i| places[i]))).collect();
-    let mut drawn = vec![false; places.len()];
+    let boxes = boxes.as_mut_slice();
+    // The triangles that meet at each place, as a run of `meeting` from its `first`, whose
+    // boxes follow it when it is drawn.
+    let mut first = vec![0usize; places.len() + 1];
+    for &place in faces.iter().flatten() {
+        first[place + 1] += 1;
+    }
+    for place in 0..places.len() {
+        first[place + 1] += first[place];
+    }
+    let mut next = first.clone();
+    let mut meeting = vec![0usize; faces.len() * 3];
+    for (face, corners) in faces.iter().enumerate() {
+        for &place in corners {
+            meeting[next[place]] = face;
+            next[place] += 1;
+        }
+    }
     let (mut course, mut about): (Vec<usize>, Vec<usize>) = Default::default();
+    let mut close: Vec<usize> = Vec::new();
     for ring in (1..rings).rev() {
         // The faces at this ring's height, then those about one side of it: the exact
         // measure below runs on a handful.
@@ -1243,7 +1272,14 @@ fn fill_out(
                 if filled {
                     continue;
                 }
-                let Some(nearest) = places.iter().copied().min_by(|a, b| {
+                // Only places this near can be the one drawn, or come along with it.
+                let reach = FILL_REACH + spread;
+                close.clear();
+                close.extend(places.iter().enumerate().filter_map(|(i, place)| {
+                    let off = *place - target;
+                    (off.x.abs() < reach && off.y.abs() < reach && off.z.abs() < reach).then_some(i)
+                }));
+                let Some(nearest) = close.iter().map(|&i| places[i]).min_by(|a, b| {
                     let away = |p: &DVec3| p.distance_squared(target);
                     away(a).total_cmp(&away(b))
                 }) else {
@@ -1255,18 +1291,18 @@ fn fill_out(
                 }
                 // The stone round it comes along, less the farther off it lies, so the
                 // corner swells out instead of tearing into a shard.
-                let corners = places.iter_mut().zip(&mut *stirred).zip(&mut drawn);
-                for ((place, stirred), drawn) in corners {
-                    let off = place.distance(nearest) / spread;
-                    *drawn = off < 1.0;
-                    if *drawn {
-                        *place += pull * (1.0 - off * off).powi(2);
-                        *stirred = true;
+                close.retain(|&i| {
+                    let off = places[i].distance(nearest) / spread;
+                    let drawn = off < 1.0;
+                    if drawn {
+                        places[i] += pull * (1.0 - off * off).powi(2);
+                        stirred[i] = true;
                     }
-                }
-                for (bounds, face) in boxes.iter_mut().zip(faces) {
-                    if face.iter().any(|&i| drawn[i]) {
-                        *bounds = around(face.map(|i| places[i]));
+                    drawn
+                });
+                for &place in &close {
+                    for &face in &meeting[first[place]..first[place + 1]] {
+                        boxes[face] = around(faces[face].map(|i| places[i]));
                     }
                 }
             }
