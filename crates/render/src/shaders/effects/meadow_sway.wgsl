@@ -566,12 +566,13 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     // Both scales in their own colours, folded into one at once (a colour held to the
     // end slows every pixel): green blades, straw and the specks of earth between them,
     // quiet out in the lawn, where mines and debris have to show, and fuller towards its edges
-    // and up close.
+    // and up close. Out there the pale blades stop short of drawing lines of their own: the
+    // shade between them gives the turf its depth.
     let cover_static = vg_cover_decode(fields.r);
     let close = 1.0 - smoothstep(0.012, 0.03, footprint);
     let lively = max(1.0 - smoothstep(0.1, 0.55, cover_static), close);
-    let blades = clamp(mix(vec3f(1.0), mix(vec3f(grass_luma), grass_near, 0.6) * VG_BLADES_MEAN, mix(0.22, 0.68, lively))
-        * mix(vec3f(1.0), mix(vec3f(far_luma), grass_far, 0.6) * VG_BLADES_MEAN, select(mix(0.2, 0.44, lively) - close * 0.15, 0.75, seat) * broad_share), vec3f(0.35), vec3f(1.75));
+    let blades = clamp(mix(vec3f(1.0), mix(vec3f(grass_luma), grass_near, 0.6) * VG_BLADES_MEAN, mix(0.42, 0.68, lively))
+        * mix(vec3f(1.0), mix(vec3f(far_luma), grass_far, 0.6) * VG_BLADES_MEAN, select(mix(0.3, 0.44, lively) - close * 0.15, 0.75, seat) * broad_share), vec3f(0.35), vec3f(mix(1.2, 1.75, lively)));
 
     // ---- Treads (`village_tracks.rs`): metres to the nearest tread's centre,
     // how fresh it is, the traffic that packed the ground and standing water.
@@ -707,7 +708,9 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             let kerb = select(0.0, 1.0, inward < VG_KERB_WIDTH);
             let arm = abs(p.x) > VG_SQUARE_MAIN.x;
             let straight = select(p, p.yx, arm);
-            let bowed = straight + (ground_noise(straight * 0.09 + 5.0) - 0.5) * vec2f(0.8, 1.2);
+            let bow = ground_noise(straight * 0.09 + 5.0);
+            let bowed = straight + (bow - 0.5) * vec2f(0.8, 1.2);
+            let lane = smoothstep(0.15, 0.75, packed);
             let row_index = floor(bowed.y / VG_SETT.y);
             let shift = vg_pixel_hash(vec2f(row_index, 7.0)) * VG_SETT.x;
             let column = floor((bowed.x + shift) / VG_SETT.x);
@@ -725,7 +728,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             // little off true, so the joints are never one width.
             let jitter = fract(pick.yx * vec2f(5.3, 9.1) + 0.27);
             local = local - (jitter - 0.5) * 0.01;
-            var half = vec2f(reach, VG_SETT.y * 0.5) - vec2f(0.01, 0.009) - jitter * vec2f(0.014, 0.012);
+            var half = vec2f(reach, VG_SETT.y * 0.5) - vec2f(0.008, 0.007) - jitter * vec2f(0.013, 0.011);
             var radius = mix(0.028, 0.055, pick.y);
             if kerb > 0.0 {
                 let run = square_edge.y + dot(square_edge.zw, vec2f(13.7, 29.3));
@@ -752,33 +755,37 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             paved_stone = stone * (1.0 - silted);
             // Warm-grey granite with the odd sandstone or dark whinstone, the kerb a
             // paler, finer granite, every stone weathered its own way (all picked
-            // from the stone's one hash); far off the stones settle into the
-            // paving's warm average; the lanes' crowns polished and rubbed darker,
-            // their joints packed with earth and moss.
-            let lane = smoothstep(0.15, 0.75, packed);
+            // from the stone's one hash). The loads came from different quarries, so a
+            // stretch leans to grey, sand or rust (the noise the rows bow by). Far off
+            // the stones settle into the paving's warm average; the driven lanes are
+            // worn flatter and paler.
             // The shoulder toward the sun is lit and the one away from it dim, and the
             // stone darkens down into its joint.
             let facing = dot(select(lean, lean.yx, arm), frame.sun_direction.xz) * (1.0 - kerb);
-            let shoulder = (1.0 + clamp(facing, -0.4, 0.4) * 0.6) * mix(0.7, 1.0, smoothstep(0.0, 0.045, gap)) * (1.0 - 0.26 * sunk);
+            let round = 1.0 - lane * 0.6;
+            let shoulder = (1.0 + clamp(facing, -0.4, 0.4) * 0.6 * round) * mix(1.0 - 0.26 * round, 1.0, smoothstep(0.0, 0.045, gap)) * (1.0 - 0.26 * sunk);
             let kind = fract(pick.x * 13.1);
-            var granite = mix(vg_linear(0x7e7870), vg_linear(0xa1988a), pick.y);
-            granite = select(granite, mix(vg_linear(0x977f62), vg_linear(0xb09872), pick.y), kind > 0.76);
-            granite = select(granite, vg_linear(0x86684f), kind > 0.94);
-            granite = select(granite, mix(vg_linear(0x524e48), vg_linear(0x68625a), pick.y), fract(pick.x * 5.7) < 0.12);
-            // Kin from one quarry: their paints keep only part of their difference.
-            granite = mix(vg_linear(0x89816f), granite, 0.62);
+            var granite = mix(vg_linear(0x7b7a78), vg_linear(0xa19d95), pick.y);
+            granite = select(granite, mix(vg_linear(0x977f62), vg_linear(0xb09872), pick.y), kind > mix(0.95, 0.45, smoothstep(0.35, 0.65, bow.x)));
+            granite = select(granite, vg_linear(0x86684f), kind > mix(0.99, 0.84, smoothstep(0.45, 0.7, bow.y)));
+            granite = select(granite, mix(vg_linear(0x4e5054), vg_linear(0x66676a), pick.y), fract(pick.x * 5.7) < mix(0.26, 0.06, smoothstep(0.3, 0.6, bow.x)));
             granite = mix(granite, mix(vg_linear(0x9f9686), vg_linear(0xb5ac99), pick.x), kerb);
             granite = mix(mix(vg_linear(0x807b73), vg_linear(0x9a9486), kerb * 0.8), granite, mix(0.15, 1.0, joint_view));
             granite = granite * mix(1.0, mix(0.9, 1.08, dirt_detail * 0.5), mid);
             granite = granite * mix(1.0, mix(0.88, 1.08 + lane * 0.06, crown), sett_view);
-            granite = granite * mix(1.0, mix(0.86, 1.08, fract(pick.y * 7.9 + pick.x * 2.3)) * shoulder, joint_view);
-            granite = mix(granite, granite * vec3f(0.84, 0.82, 0.8), lane * 0.45);
+            granite = granite * mix(1.0, mix(0.76, 1.12, fract(pick.y * 7.9 + pick.x * 2.3)) * shoulder, joint_view);
+            granite = granite * (1.0 + lane * 0.14);
             // The bake's drifts of loam and dust stain the stones too.
             granite = granite * clamp(dot(soil, VG_LUMA) / 0.16, 0.6, 1.3);
             let dust = clamp(0.1 + (1.0 - lane) * 0.2 + (1.0 - crown) * 0.35, 0.0, 0.75) * (1.0 - lane * 0.5);
             let soil_grey = vec3f(dot(soil, VG_LUMA));
-            granite = mix(granite, mix(soil_grey, soil, 0.6) * 1.15, dust * 0.42);
-            let joint = mix(granite * 0.78, mix(vg_linear(0x2c2219), vg_linear(0x2c301b), (1.0 - lane) * 0.3), joint_view);
+            granite = mix(granite, mix(soil_grey, soil, 0.6) * 1.15, dust * 0.3);
+            // Joints: bare and dark in some stretches, sanded flush in others, mossy where
+            // little traffic passes.
+            let sanded = smoothstep(0.4, 0.62, bow.y * 0.6 + dirt_broad * 0.2 + lane * 0.15);
+            let mossy = smoothstep(0.5, 0.7, 1.0 - bow.x) * (1.0 - lane);
+            let packing = mix(mix(vg_linear(0x2c2219), soil * 0.72, sanded), vg_linear(0x3b4028), mossy * 0.6);
+            let joint = mix(granite * 0.78, packing, joint_view);
             var paving = mix(joint, granite, mix(0.8, stone, joint_view));
             paving = mix(paving, soil * mix(0.82, 1.0, silted), silted);
             paving = mix(paving, paving * vec3f(0.55, 0.53, 0.51), max(smoothstep(0.0, 0.45, wet) * 0.8, mud_rim * 0.9));

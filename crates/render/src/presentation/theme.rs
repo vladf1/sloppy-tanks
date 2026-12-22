@@ -429,9 +429,10 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
             SHADOW_DEPTH,
         )
     };
-    // A strong warm key against a dimmer blue sky fill, and a bounce tinted by each
-    // map's ground (grass, concrete, sand), so sunlight reads as sunlight and shade is
-    // lit rather than graded.
+    // A strong warm key against a dimmer sky fill, and a bounce tinted by each map's
+    // ground (grass, concrete, sand), so sunlight reads as sunlight and shade is lit
+    // rather than graded. The village's fill is only just cool: the grade widens a blue
+    // one, which turned its shaded dirt to slate and its grass and roofs toward teal.
     ThemeLook {
         sky: pick(theme, 0xd6c9b0, 0xa7bdc5, 0xaacbc2),
         fog_near: pick(theme, 110.0, 150.0, 210.0),
@@ -450,7 +451,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_color: if senda {
             SENDA_FILL.0
         } else {
-            pick(theme, 0x8694a4, 0xb8bac0, 0xa4b8d8)
+            pick(theme, 0x8694a4, 0xb8bac0, 0xaeb7be)
         },
         // Near-neutral bounces: the grade lifts saturation, so an olive one turned the
         // village's cream trim yellow-green in shade, and a warm one ran Senda's shaded
@@ -464,7 +465,7 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         fill_intensity: if senda {
             SENDA_FILL.1
         } else {
-            pick(theme, 2.3, 2.3, 3.4)
+            pick(theme, 2.3, 2.3, 3.2)
         },
         shadow,
         atmosphere: theme_atmosphere(theme),
@@ -752,7 +753,7 @@ fn senda_atmosphere(village: Atmosphere) -> Atmosphere {
         ground: Ground {
             // The warm sun already yellows the lawns' drier patches.
             dry_bleach: 0.06,
-            bounce: 0.18,
+            bounce: 0.1,
             ..village.ground
         },
         exposure: 0.93,
