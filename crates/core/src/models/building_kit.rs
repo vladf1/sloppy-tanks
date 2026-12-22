@@ -805,6 +805,24 @@ fn weather_stone(mesh: &mut Mesh, h: f64) {
         .collect();
 }
 
+/// Carries the stone of the wall's upright faces on round its bevels, `reach` metres out
+/// from the wall's middle (z = 0): mapped from above like level ground, a bevel a hand
+/// wide drew one row of the tile's stones and joints as a line of dashes along the wall.
+fn wrap_bevels(mesh: &mut Mesh, reach: f64) {
+    for corners in 0..mesh.positions.len() / 3 {
+        let corners = corners * 3..corners * 3 + 3;
+        let normal = mesh.normals[corners.start].map(f64::from);
+        if normal[1].abs() < 0.3 || normal[2].abs() < 0.3 {
+            continue;
+        }
+        for i in corners {
+            let [x, y, z] = mesh.positions[i].map(f64::from);
+            let up = y + (reach - z.abs()) * normal[1].signum();
+            mesh.uvs[i] = [x, up].map(|c| (c / WALL_STONE_TILE + 0.5) as f32);
+        }
+    }
+}
+
 /// Pine Village's perimeter for a boundary cover of footprint `w` × `d` and
 /// height `h` centred at `x, z`: a battered fieldstone wall on a footing course,
 /// capped by irregular coping stones, with buttress piers under dressed caps
@@ -948,7 +966,9 @@ pub(super) fn fieldstone_wall(group: &mut Node, w: f64, h: f64, d: f64, x: f64, 
         if drawable.material.map.is_none() {
             continue;
         }
-        weather_stone(Arc::make_mut(&mut drawable.mesh), h);
+        let mesh = Arc::make_mut(&mut drawable.mesh);
+        wrap_bevels(mesh, thickness / 2.0 + 0.1);
+        weather_stone(mesh, h);
         drawable.material = vertex_material(&drawable.material);
     }
     for mut part in wall.children {

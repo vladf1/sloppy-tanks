@@ -126,10 +126,10 @@ const PATH_STONES: usize = 4;
 /// A garage's driveway: how far it reaches past the door's sides, where its apron
 /// meets the ground and how high it lies on it there, and how far it runs out (m).
 const DRIVEWAY: (f64, f64, f64, f64) = (0.3, 1.4, 0.03, 4.5);
-/// The bare earth round a cottage's plinth: how far it reaches out from the walls
-/// (m, least and most), how often its ragged edge turns (m) and its lift over the
-/// ground.
-const SPLASH: (f64, f64) = (0.3, 0.62);
+/// The bare earth round a cottage's plinth: how far it reaches out from the walls (m,
+/// least and most: just past the gravel over it), how often its ragged edge turns (m)
+/// and its lift over the ground.
+const SPLASH: (f64, f64) = (0.2, 0.44);
 const SPLASH_STEP: f64 = 0.9;
 const SPLASH_LIFT: f64 = 0.008;
 /// Wallpapers a fallen wall shows inside (sage, duck-egg, rose, buttercup), and
@@ -426,10 +426,61 @@ fn add_finished(
             }),
             Surface::Lining if rooms => shaded_wallpaper(palette),
             Surface::Lining => wallpaper(palette),
+            Surface::Glass => {
+                let glass = cottage_material(surface, palette, walls);
+                mesh = Arc::new(mirrored_sky(&mesh, glass.color));
+                vertex_material(&glass)
+            }
             _ => cottage_material(surface, palette, walls),
         };
         group.children.push(shadowed(mesh, material));
     }
+}
+
+/// What an upright pane keeps of its paint at its foot and at its head, and how much more
+/// of it the half of the pane over its diagonal keeps than the half under it.
+const PANE_SHADES: (f32, f32) = (0.42, 1.9);
+const PANE_BREAK: f32 = 0.3;
+
+/// Window glass in `paint` as it mirrors the street from a tank's height: the dark of the
+/// yard at a pane's foot, the pale sky at its head, broken along the pane's diagonal as a
+/// reflection in old glass is. Its two triangles carry it in their vertex colours, so it
+/// still joins the glossy draw. Panes of any other shape keep their paint.
+fn mirrored_sky(glass: &Mesh, paint: Color) -> Mesh {
+    let mut glass = glass.to_non_indexed();
+    let paint = hex_to_linear(paint.0).map(|channel| channel as f32);
+    glass.colors = glass
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|corners| {
+            let heights = corners.map(|corner| corner[1]);
+            let (foot, head) = heights
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(low, high), &y| {
+                    (low.min(y), high.max(y))
+                });
+            let at_head = heights.map(|y| head - y < 0.001);
+            let square =
+                head - foot > 0.05 && (0..3).all(|i| at_head[i] || heights[i] - foot < 0.001);
+            // The half over the diagonal has two of its corners at the pane's head.
+            let half = if at_head.iter().filter(|&&high| high).count() == 2 {
+                1.0 + PANE_BREAK / 2.0
+            } else {
+                1.0 - PANE_BREAK / 2.0
+            };
+            at_head.map(|high| {
+                let shade = match (square, high) {
+                    (false, _) => 1.0,
+                    (true, true) => PANE_SHADES.1 * half,
+                    (true, false) => PANE_SHADES.0 * half,
+                };
+                paint.map(|channel| channel * shade)
+            })
+        })
+        .collect();
+    glass
 }
 
 /// How far a tract roof's paint is drawn from grey, how far its red may then stand over
@@ -5788,6 +5839,7 @@ fn gutters(parts: &mut Parts, w: f64, d: f64, roof: &Roof, metal: Surface) {
 fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
     const LOG: f64 = 0.19;
     const STACK: (usize, usize) = (6, 3);
+    const LOG_SIDES: u32 = 7;
     let (w, d) = (design.w, design.d);
     let mut rng = Random::new(f64::from(design.variant) * 5.0 + 3.0);
     // A tract house keeps no firewood or rain barrel.
@@ -5803,22 +5855,20 @@ fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
                 let z = z0 + (k as f64 + 0.5 + (row % 2) as f64 * 0.5) * (LOG + 0.02);
                 let y = 0.04 + LOG / 2.0 + row as f64 * (LOG - 0.02);
                 let length = 0.44 + rng.range(-0.04, 0.06);
-                let placement = pose(
-                    DVec3::new(x, y, z),
-                    DVec3::new(rng.range(-0.2, 0.2), 0.0, 0.0),
+                // Split and round logs, each turned its own way and the thinner ones
+                // showing a gap, out from the wall towards the yard.
+                let turn = rng.range(-0.2, 0.2);
+                let log = pose(
+                    DVec3::new(x + length / 2.0, y, z),
+                    DVec3::new(0.0, -PI / 2.0, turn * 2.5),
                 );
-                kit.block(Surface::Wood, DVec3::new(length, LOG, LOG), placement);
+                let r = LOG * (0.53 + turn.abs() * 0.2);
+                let bark = [(r, 0.0), (r, length)].map(|(r, z)| DVec2::new(r, z));
+                kit.turned(Surface::Wood, &bark, LOG_SIDES, log);
                 // The pale sawn end facing the yard, so the stack reads as
                 // firewood rather than a dark hole in the wall.
-                let end = |y: f64, z: f64| {
-                    placement.transform_point3(DVec3::new(-(length / 2.0 + 0.004), y, z))
-                };
-                let r = LOG * 0.43;
-                kit.quad(
-                    Surface::Splinters,
-                    [end(-r, -r), end(-r, r), end(r, r), end(r, -r)],
-                    placement.transform_vector3(-DVec3::X),
-                );
+                let sawn = [(r, length), (0.0, length)].map(|(r, z)| DVec2::new(r, z));
+                kit.turned(Surface::Splinters, &sawn, LOG_SIDES, log);
             }
         }
         // A stake at each end holding the stack, open to the sun: under a plank
@@ -5919,7 +5969,7 @@ fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
             }
             let inner = |p: DVec3| DVec3::new(p.x, SPLASH_LIFT, 0.0);
             kit.quad(
-                Surface::Wood,
+                Surface::Soil,
                 [inner(a), inner(b), b, a].map(|p| frame.transform_point3(p)),
                 DVec3::Y,
             );
