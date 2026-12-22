@@ -12,6 +12,9 @@ const WEAR_ALBEDO = 0.33;
 // Roughness of the bare concrete (`harbor_surfaces::APRON_ROUGHNESS`).
 const WEAR_CONCRETE_ROUGHNESS = 0.92;
 
+// What sun and salt have taken the whole yard to, over its concrete's own colour.
+const WEAR_BLEACH = vec3f(1.03, 1.055, 1.1);
+
 // Cracks no thinner than the bake resolves, metres.
 const WEAR_CRACK = 0.07;
 // Cut-out repairs in the asphalt, one to some cells of this grid, metres; the drips of
@@ -96,7 +99,7 @@ fn wear_turning(p: vec2f, offsets: vec4f) -> f32 {
 // oil strung close together where the engines stand, run into one stain in places.
 fn wear_parked(p: vec2f, fixture: f32) -> f32 {
     let berth = smoothstep(1.2, 1.9, fixture) * (1.0 - smoothstep(4.4, 6.0, fixture));
-    let stand = smoothstep(0.44, 0.58, apron_noise(p / 3.4 + 113.0));
+    let stand = smoothstep(0.52, 0.64, apron_noise(p / 3.4 + 113.0));
     if berth * stand <= 0.0 {
         return 0.0;
     }
@@ -106,8 +109,12 @@ fn wear_parked(p: vec2f, fixture: f32) -> f32 {
         let q = p / size + f32(i) * 17.3;
         let hash = apron_hash(floor(q) + vec2f(151.0, 47.0));
         let r = 0.12 + 0.3 * hash.z * hash.z;
-        let d = length(fract(q) - 0.3 - 0.4 * hash.xy) + (apron_noise(p * 6.0) - 0.5) * 0.14;
-        spots = max(spots, (1.0 - smoothstep(r * 0.6, r + 0.05, d)) * step(0.35, hash.w));
+        // Smeared one way or the other by tyres, and ragged: round dots all alike read as a
+        // pattern.
+        let smear = vec2f(1.0, 1.0 + 1.6 * fract(hash.w * 7.7));
+        let spot = fract(q) - 0.3 - 0.4 * hash.xy;
+        let d = length(select(spot, spot.yx, hash.z > 0.5) * smear) + (apron_noise(p * 6.0) - 0.5) * 0.3;
+        spots = max(spots, (1.0 - smoothstep(r * 0.6, r + 0.05, d)) * step(0.6, hash.w));
     }
     let soaked = smoothstep(0.66, 0.82, apron_noise(p / 1.3 + 71.0) * 0.7 + stand * 0.3);
     return berth * stand * max(spots * 0.85, soaked * 0.75);
@@ -146,19 +153,19 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     // up and poured again in new grey concrete, or left from the first apron, dark and
     // brown with it.
     let era = apron_cell_hash(cell + vec2f(139.0, 77.0));
-    var m = vec3f(grime * mix(0.97, 1.03, slab.w));
+    var m = WEAR_BLEACH * grime * mix(0.985, 1.015, slab.w);
     if era.x > 0.95 {
-        m = m * mix(vec3f(0.89, 0.93, 0.99), vec3f(0.95, 0.99, 1.05), era.y);
+        m = m * mix(vec3f(0.945, 0.965, 0.995), vec3f(0.975, 0.995, 1.025), era.y);
     } else if era.x < 0.05 {
-        m = m * mix(vec3f(0.81, 0.79, 0.77), vec3f(0.89, 0.87, 0.84), era.y);
+        m = m * mix(vec3f(0.9, 0.89, 0.88), vec3f(0.945, 0.935, 0.92), era.y);
     }
     // The pours' ages: most of the yard warm and worn, some blocks older, browner and darker,
     // some new, paler and greyer. Blocks this wide read as history; single slabs as a board.
     let pour = apron_hash(floor(p / WEAR_POUR) + vec2f(19.0, 43.0));
     if pour.x > 0.68 {
-        m = m * mix(vec3f(1.05, 1.11, 1.2), vec3f(0.97, 1.03, 1.12), pour.y);
+        m = m * mix(vec3f(1.03, 1.06, 1.1), vec3f(0.99, 1.02, 1.06), pour.y);
     } else if pour.x < 0.4 {
-        m = m * mix(vec3f(0.63, 0.615, 0.59), vec3f(0.74, 0.72, 0.69), pour.y);
+        m = m * mix(vec3f(0.81, 0.8, 0.785), vec3f(0.87, 0.86, 0.845), pour.y);
     }
     var roughness = WEAR_CONCRETE_ROUGHNESS;
     // Ghosts of bay lines ground off when the yard was re-marked.
@@ -177,7 +184,7 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     // The joints themselves, packed dark with dirt over most of their length: the slabs'
     // outline is what the eye reads from the gameplay camera.
     let packed = smoothstep(0.3, 0.55, apron_noise(p * 0.45 + 29.0));
-    m = m * wear_tint(vec3f(0.34, 0.31, 0.27), (1.0 - smoothstep(0.035, 0.13, edge)) * mix(0.2, 0.6, packed));
+    m = m * wear_tint(vec3f(0.34, 0.31, 0.27), (1.0 - smoothstep(0.035, 0.13, edge)) * mix(0.14, 0.54, packed));
     // Grit swept into the joints and left there in drifts, on one side more than the other.
     let drift = smoothstep(0.5, 0.72, apron_noise(p * 0.8 + 53.0));
     let grit = (1.0 - smoothstep(0.05, 0.2 + 0.4 * drift, edge + (apron_noise(p * 4.4 + 3.0) - 0.5) * 0.2)) * drift;
@@ -189,14 +196,14 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     if slab.z > 0.86 {
         let crack = wear_crack(p, 5.5, 13.0 + slab.x * 30.0);
         m = m * mix(1.0, mix(0.68, 0.45, worked), crack);
-    } else if slab.z > 0.74 && worked > 0.5 {
+    } else if slab.z > 0.8 && worked > 0.5 {
         // Others were broken out and patched: a rectangle of newer or older concrete
         // inside a saw cut.
         let patch_half = 1.1 + 1.1 * slab.xy;
         let patch_rel = abs((fract(slab_uv) - 0.5) * APRON_SLAB - (slab.yw - 0.5) * 1.6) - patch_half;
         let patch_d = max(patch_rel.x, patch_rel.y) + (apron_noise(p * 3.0) - 0.5) * 0.04;
-        m = m * mix(1.0, select(0.86, 1.1, slab.w > 0.45), 1.0 - smoothstep(-0.04, 0.03, patch_d));
-        m = m * (1.0 - 0.22 * (1.0 - smoothstep(0.03, 0.09, abs(patch_d))));
+        m = m * mix(1.0, select(0.9, 1.05, slab.w > 0.45) * mix(0.9, 1.1, apron_noise(p * 4.1 + 9.0)), 1.0 - smoothstep(-0.04, 0.03, patch_d));
+        m = m * (1.0 - 0.2 * (1.0 - smoothstep(0.02, 0.09, abs(patch_d))) * smoothstep(0.25, 0.6, apron_noise(p * 1.9 + 5.0)));
     }
     // Corners broken off where wheels cross the joints: a crack cutting the corner, the
     // piece inside it sunk and dirtier, its edge spalled ragged.
@@ -350,48 +357,77 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     let route_off = q.x - route + (apron_noise(vec2f(p.y / 11.0, route + quarter * 7.0)) - 0.5) * 2.2;
     let path = (abs(route_off) - WEAR_GAUGE) * (1.0 / 0.28);
     let passed = smoothstep(0.28, 0.62, apron_noise(vec2f(p.y / 12.0, route * 3.0 + quarter * 5.0)));
-    let paths = (exp(-path * path) * mix(0.5, 1.0, passed) + (1.0 - smoothstep(0.9, 2.6, abs(route_off))) * 0.28)
+    let paths = (exp(-path * path) * mix(0.15, 1.0, passed) + (1.0 - smoothstep(0.9, 2.6, abs(route_off))) * 0.28)
         * smoothstep(0.3, 1.2, fixture.x);
     m = m * wear_tint(vec3f(0.4, 0.375, 0.345), clamp(paths, 0.0, 1.0) * 0.68 * mix(0.8, 1.1, mottle));
     roughness = mix(roughness, 0.8, clamp(paths, 0.0, 1.0) * 0.6);
-    // One cut-out a yard, made good in fresh grey concrete or black cold-lay asphalt, the
-    // saw's overrun and a tar seam round it.
-    let mend = apron_hash(vec2f(quarter * 3.0 + 7.0, 101.0));
-    let mend_half = vec2f(1.7 + 0.9 * mend.z, 1.3 + 0.7 * mend.w);
-    let mend_rel = abs(q - vec2f(13.5 + 3.0 * mend.x, 31.0 + 4.0 * mend.y)) - mend_half;
-    let mend_d = max(mend_rel.x, mend_rel.y) + (apron_noise(p * 3.0) - 0.5) * 0.05;
-    let mended = 1.0 - smoothstep(-0.05, 0.03, mend_d);
-    let black = abs(quarter - 1.5) > 1.0;
-    m = mix(m, select(vec3f(1.04, 1.09, 1.16), vec3f(0.3, 0.31, 0.33), black) * mix(0.86, 1.06, mottle), mended * 0.9);
-    roughness = mix(roughness, 0.86, mended);
-    m = m * (1.0 - 0.45 * (1.0 - smoothstep(0.04, 0.12, abs(mend_d))));
+    // Two cut-outs, in opposite yards: one made good in cold-lay asphalt, a plain bay
+    // between the saw's cuts; one in new concrete, an L that starts from a slab joint. Each
+    // keeps the yard's own dirt and has a grain of its own.
+    if quarter == 0.0 || quarter == 3.0 {
+        let tarred = quarter == 0.0;
+        let mend_at = q - select(vec2f(12.0, 30.0), vec2f(14.6, 32.2), tarred);
+        let mend_bay = abs(mend_at - select(vec2f(1.5, 1.1), vec2f(1.7, 1.15), tarred)) - select(vec2f(1.5, 1.1), vec2f(1.7, 1.15), tarred);
+        let mend_leg = abs(mend_at - vec2f(0.65, 2.2)) - vec2f(0.65, 1.7);
+        let mend_d = min(max(mend_bay.x, mend_bay.y), select(max(mend_leg.x, mend_leg.y), 1e3, tarred));
+        let ragged = (apron_noise(p * 2.3 + 15.0) - 0.5) * 0.24 + (apron_noise(p * 6.1 + 33.0) - 0.5) * 0.14;
+        let own_grain = mix(0.86, 1.12, apron_noise(p * 4.3 + 61.0)) * mix(0.97, 1.03, apron_noise(vec2f(p.x * 0.7, p.y * 5.0)));
+        let filled = 1.0 - smoothstep(-0.05, 0.04, mend_d + select(0.02, 0.35, tarred) * ragged);
+        m = m * wear_tint(select(vec3f(1.05, 1.08, 1.12), vec3f(0.56, 0.555, 0.56), tarred) * own_grain, filled * 0.9);
+        // Tar squeezed out over the cut by a hand's width here and there, and the saw's own
+        // hairline, run on past the corners.
+        let tar = (1.0 - smoothstep(0.04, 0.14, abs(mend_d + ragged * 0.6))) * smoothstep(0.3, 0.6, apron_noise(p * 1.6 + 27.0));
+        let sawn = select(1e3, abs(mend_bay.x), mend_bay.y < 0.4);
+        let sawn_across = select(1e3, abs(mend_bay.y), mend_bay.x < 0.4);
+        let hairline = 1.0 - smoothstep(0.01, 0.08, min(sawn, sawn_across));
+        m = m * (1.0 - tar * select(0.25, 0.62, tarred)) * (1.0 - hairline * 0.24);
+        roughness = mix(roughness, 0.86, filled);
+    }
     // The drain channel: a dark cast grating between pale new kerbs, and the dirt that rain
     // leaves on its way there.
     let drain_x = min(q.x - WEAR_DRAIN_SPAN.x, WEAR_DRAIN_SPAN.y - q.x);
     if drain_x > 0.0 {
         let drain_d = abs(q.y - WEAR_DRAIN_Z);
         let runs = apron_noise(vec2f(p.x * 1.7, quarter * 9.0 + 3.0));
-        m = m * wear_tint(vec3f(0.62, 0.57, 0.5), (1.0 - smoothstep(0.3, 0.7 + 1.8 * runs, drain_d)) * 0.55);
-        m = mix(m, vec3f(0.98, 0.99, 1.0) * mix(0.8, 1.0, runs), (1.0 - smoothstep(0.4, 0.5, drain_d)) * 0.35);
+        m = m * wear_tint(vec3f(0.62, 0.57, 0.5), (1.0 - smoothstep(0.2, 0.5 + 1.8 * runs, drain_d)) * 0.6 * smoothstep(0.42, 0.68, runs));
+        m = mix(m, vec3f(0.98, 0.99, 1.0) * mix(0.8, 1.0, runs), (1.0 - smoothstep(0.4, 0.5, drain_d)) * 0.25);
         // Cast in lengths of a metre and a half, a bar of light between them.
         let bar = smoothstep(0.03, 0.1, abs(fract(p.x / 1.5) - 0.5) * 1.5);
-        m = mix(m, vec3f(0.27, 0.262, 0.25) * mix(0.8, 1.15, runs) * mix(1.45, 1.0, bar), 1.0 - smoothstep(WEAR_DRAIN_HALF - 0.05, WEAR_DRAIN_HALF + 0.05, drain_d));
-        roughness = mix(roughness, 0.7, 1.0 - smoothstep(WEAR_DRAIN_HALF - 0.05, WEAR_DRAIN_HALF + 0.05, drain_d));
+        // Silted level with the slabs over much of its length: open and dark only in short
+        // stretches, never one ruled band across the yard.
+        let open = smoothstep(0.5, 0.66, apron_noise(vec2f(p.x / 2.6, quarter * 17.0 + 1.0)));
+        let channel = (1.0 - smoothstep(WEAR_DRAIN_HALF - 0.05, WEAR_DRAIN_HALF + 0.05, drain_d)) * mix(0.22, 0.85, open);
+        m = mix(m, vec3f(0.33, 0.32, 0.305) * mix(0.8, 1.15, runs) * mix(1.4, 1.0, bar), channel);
+        roughness = mix(roughness, 0.7, channel);
     }
     let parked = wear_parked(p, fixture.x);
     m = m * wear_tint(vec3f(0.3, 0.28, 0.26), parked * 0.8);
     roughness = mix(roughness, 0.72, parked);
+    // One leak a yard drove off dripping: the pool where the truck stood, then a long broken
+    // trail or two after it, wandering as it went.
+    let leak = apron_hash(vec2f(quarter * 5.0 + 3.0, 207.0));
+    let leak_at = select(vec2f(16.0 + 6.0 * leak.x, 27.0 + 3.0 * leak.y), vec2f(37.5 + 4.0 * leak.x, 8.0 + 8.0 * leak.y), p.x > 0.0);
+    let leak_u = q.y - leak_at.y;
+    let leak_v = q.x - leak_at.x - leak_u * (leak.z - 0.5) * 0.5 + (apron_noise(vec2f(leak_u * 0.45, quarter * 11.0)) - 0.5) * 1.1 * smoothstep(0.0, 1.5, leak_u);
+    let leak_d = min(abs(leak_v), abs(leak_v - 0.3 - leak_u * 0.09) + 1e3 * step(leak.w, 0.4));
+    let leak_drops = smoothstep(0.34, 0.5, apron_noise(vec2f(leak_u * 1.7, quarter * 13.0 + 5.0)));
+    let leak_trail = (1.0 - smoothstep(0.07, 0.2, leak_d)) * step(0.0, leak_u) * (1.0 - smoothstep(3.5, 9.0, leak_u)) * leak_drops;
+    let leak_pool = 1.0 - smoothstep(0.35, 0.7, length(vec2f(leak_v, leak_u * 0.6)) + (apron_noise(p * 2.7) - 0.5) * 0.5);
+    let leaked = max(leak_trail * 0.8, leak_pool);
+    m = m * wear_tint(vec3f(0.26, 0.245, 0.23), leaked * 0.85);
+    roughness = mix(roughness, 0.7, leaked);
     // Fresh oil: a spill in some cells (more of them beside the containers, where
     // handlers park), dark and still wet at its core with a thin-film sheen, and a
     // drip trailing off it.
     let stain_cell = floor(p / APRON_STAIN_CELL);
     let spill = apron_hash(stain_cell + vec2f(5.0, 29.0));
     let near_cover = 1.0 - smoothstep(1.0, 7.0, fixture.x);
-    if fract(spill.x * 13.7 + spill.y * 7.1) <= 0.05 + 0.5 * near_cover {
+    if fract(spill.x * 13.7 + spill.y * 7.1) <= 0.05 + 0.28 * near_cover {
         let spill_at = (stain_cell + 0.2 + 0.6 * spill.xy) * APRON_STAIN_CELL;
         let spill_dir = vec2f(cos(spill.w * 6.283), sin(spill.w * 6.283));
         let spill_radius = 0.25 + 0.9 * spill.z * spill.z;
-        let shape = apron_blotch(p, spill_at, spill_dir, 1.8, spill_radius, (apron_noise(p * 1.9 + spill.xy * 40.0) - 0.5) * 0.7);
+        let shape = apron_blotch(p, spill_at, spill_dir, 1.4 + 1.5 * fract(spill.w * 9.7), spill_radius,
+            (apron_noise(p * 1.9 + spill.xy * 40.0) - 0.5) * 0.9 + (apron_noise(p * 5.3 + spill.xy * 40.0) - 0.5) * 0.5);
         let drip_at = spill_at + spill_dir * spill_radius * (1.6 + spill.y);
         let drip = apron_blotch(p, drip_at, spill_dir, 1.0, 0.12 + 0.12 * spill.x, (apron_noise(p * 6.0) - 0.5) * 0.5);
         let oil = max(1.0 - smoothstep(0.55, 1.0, shape), (1.0 - smoothstep(0.6, 1.0, drip)) * 0.8);

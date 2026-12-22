@@ -58,7 +58,11 @@ const APRON_CRACK_CELL = 0.5;
 const APRON_TAR = vec3f(0.028, 0.027, 0.028);
 // What the lanes' binder keeps of its paint colour: bitumen, clearly darker than the slabs so
 // the roads read first from the air, never near black, where shadows and wrecks would drown.
-const APRON_BINDER = vec3f(0.56, 0.58, 0.61);
+// It cancels the paint's blue, which the sky's light alone turned navy in shade.
+const APRON_BINDER = vec3f(0.545, 0.55, 0.55);
+// The sunlight that the yard throws back onto its own shade: a share of the sun's, warm, too
+// little to see where the sun lies, so one shadow keeps one colour over slab and lane.
+const APRON_WARM_FILL = vec3f(0.0115, 0.009, 0.0);
 // Length of a relaid stretch of asphalt lane, metres.
 const APRON_SECTION = 23.0;
 // Harbor water level (`harbor_water::HARBOR_WATER_HEIGHT`) and how far the tide
@@ -152,6 +156,8 @@ const CONTAINER_RUST_SPAN = 1.0 / 0.65;
 const CONTAINER_HUE_SPREAD = 0.85;
 // Share of the sunlight that the apron throws back up onto a container's walls.
 const CONTAINER_BOUNCE = 0.045;
+// The same off the sky and the water onto the ships' white upperworks, cooler.
+const ENAMEL_FILL = vec3f(0.022, 0.03, 0.042);
 
 // The sea wall's parapet (`harbor_surfaces::harbor_parapet`, the boundary cover of
 // `sim::harbor_layout`): its height and the depth of its capping beam, the length
@@ -415,9 +421,9 @@ fn apron_ground(s: ptr<function, Surface>, f: EffectFragment) {
         let patched = step(slab.y, 0.09);
         // Close to its neighbours': a wide step between slabs reads as a chequerboard
         // from the air, so the yard's broad stains carry its tone instead.
-        let tone = mix(0.8, 1.035, slab.x) * mix(1.0, 1.07, patched);
+        let tone = mix(0.86, 0.976, slab.x) * mix(1.0, 1.035, patched);
         let hue = mix(vec3f(1.018, 1.0, 0.97), vec3f(0.97, 0.998, 1.025), slab.w);
-        let pour = 1.0 + dot(fract(slab_uv) - 0.5, slab.zw - 0.5) * 0.26;
+        let pour = 1.0 + dot(fract(slab_uv) - 0.5, slab.zw - 0.5) * 0.16;
         let grit = max(vec3f(1.0) + (grain - 1.0) * APRON_GRIT, vec3f(0.2));
         color = material.color.rgb * f.tint.rgb * grit * tone * hue * pour;
         let groove = clamp((APRON_JOINT - edge) / aa + 0.5, 0.0, 1.0) * min(1.0, 2.0 * APRON_JOINT / aa);
@@ -428,7 +434,7 @@ fn apron_ground(s: ptr<function, Surface>, f: EffectFragment) {
         roughness = mix(roughness, 0.75, sealant);
         // No two slabs were laid dead level: each tilts a hair its own way and
         // catches the low sun a shade differently.
-        tilt = vec3f(slab.z - 0.5, 0.0, slab.w - 0.5) * 0.07;
+        tilt = vec3f(slab.z - 0.5, 0.0, slab.w - 0.5) * 0.04;
         // A cast-iron utility cover in some cells, clear of the lane edges.
         let cover_cell = floor(p / APRON_COVER_CELL);
         let cover_hash = apron_cell_hash(cover_cell + vec2f(41.0, 7.0));
@@ -482,6 +488,7 @@ fn apron_ground(s: ptr<function, Surface>, f: EffectFragment) {
     }
     (*s).normal = normalize(apron_relief((*s).normal, dpx, dpy, relief_dh) + tilt);
     (*s).color = color * wear.rgb;
+    (*s).emissive = (*s).color * frame.sun_color.rgb * APRON_WARM_FILL;
     (*s).roughness = roughness;
 }
 
@@ -540,7 +547,7 @@ fn apron_paint(s: ptr<function, Surface>, f: EffectFragment) {
     let chroma = dot(color, APRON_LUMA);
     color = mix(color, vec3f(chroma) * vec3f(1.02, 1.0, 0.95), age * 0.25 * (1.0 - yellow));
     let dirt = clamp(age * 0.75 + (fine - 1.0) * 0.12 + traffic * 0.4 - 0.2, 0.0, 1.0);
-    color = mix(color, color * vec3f(0.6, 0.58, 0.53), dirt * 0.6);
+    color = mix(color, color * vec3f(0.6, 0.58, 0.53), dirt * (0.6 - 0.35 * yellow)) * (1.0 + 0.15 * yellow);
     let rubber = traffic * smoothstep(0.4, 0.7, fine * 0.5);
     color = mix(color, color * vec3f(0.45, 0.44, 0.43), rubber * 0.5);
     color = color * mix(0.62, 0.9, clamp(fine - 0.3, 0.0, 1.0)) * mix(vec3f(1.0), min(ground, vec3f(1.1)), 0.6);
@@ -811,9 +818,13 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let rib = fract(ribs);
         let groove = smoothstep(0.42, 0.5, rib) * (1.0 - smoothstep(0.9, 0.98, rib)) * step(0.0, inside);
         let own = fract(floor(ribs) * 0.7549 + variant.x * 5.0);
-        paint = paint * mix(vec3f(1.0), vec3f(0.66, 0.64, 0.6), groove * smoothstep(0.35, 0.65, broad));
+        // Deep and turned from the low sun, a groove still takes the light its ridges throw
+        // into it; only its low spots and its ends lie dark.
+        let low_spot = max(smoothstep(0.56, 0.74, broad), 0.7 * (1.0 - smoothstep(0.1, 0.9, inside)));
+        paint = paint * mix(vec3f(1.0), mix(vec3f(1.22), vec3f(0.74, 0.72, 0.68), low_spot), groove);
+        (*s).emissive = (*s).emissive + paint * frame.sun_color.rgb * CONTAINER_BOUNCE * groove * (1.0 - low_spot) * mix(0.35, 0.8, own);
         stain = max(stain, groove * (1.0 - smoothstep(0.0, 0.2 + 1.5 * own * own, inside)) * mix(0.5, 1.0, age));
-        paint = paint * (1.0 + 0.2 * (1.0 - smoothstep(0.02, 0.06, abs(rib - 0.37))) * step(0.0, inside));
+        paint = paint * (1.0 + 0.1 * (1.0 - smoothstep(0.02, 0.06, abs(rib - 0.37))) * step(0.0, inside));
         paint = paint * select(1.0 + 0.4 * (1.0 - smoothstep(0.02, 0.08, box_edge)), mix(0.5, 1.0, smoothstep(-0.02, 0.42, inside)), inside > 0.0);
     }
     paint = mix(paint, paint * vec3f(0.78, 0.58, 0.42), stain * 0.75);
@@ -1006,7 +1017,10 @@ fn hull_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let scrape = smoothstep(0.7, 0.84, rubbed) * bearing;
     let rubber = (1.0 - smoothstep(0.2, 0.36, rubbed)) * bearing;
     let section = apron_pixel_hash(vec2f(floor(along / 9.0), floor(height / 2.5)) + 3.0).x;
-    var color = (*s).color * mix(0.88, 1.06, section) * mix(0.92, 1.05, mottle) * mix(0.9, 1.04, grain_luma * 0.5 + 0.25);
+    // The upperworks' white enamel: smoother than the hull's plates and lit by the sky and
+    // the water where the sun misses it, or its shaded walls read as bare concrete.
+    let enamel = smoothstep(5.3, 6.0, height) * smoothstep(0.3, 0.5, f.vertex_color.b);
+    var color = (*s).color * mix(mix(0.88, 1.06, section) * mix(0.92, 1.05, mottle) * mix(0.9, 1.04, grain_luma * 0.5 + 0.25), 1.06, enamel * 0.8);
     color = color * (1.0 - seam * 0.32);
     color = mix(color, color * vec3f(1.15, 1.12, 1.08) + vec3f(0.02), scrape * 0.5);
     color = color * (1.0 - rubber * 0.45);
@@ -1021,7 +1035,8 @@ fn hull_surface(s: ptr<function, Surface>, f: EffectFragment) {
     (*s).normal = normalize((*s).normal + select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), faces_x) * dish);
     (*s).color = color;
     (*s).roughness = roughness;
-    (*s).emissive = (*s).emissive + frame.sun_color.rgb * apron_caustics(along, f.world.y, footprint) * 0.022;
+    (*s).emissive = (*s).emissive + frame.sun_color.rgb * apron_caustics(along, f.world.y, footprint) * 0.022
+        + color * ENAMEL_FILL * dot(frame.sun_color.rgb, APRON_LUMA) * enamel;
 }
 
 // Quay wall: weathered concrete panels, a dark wet tide band crusted with barnacles

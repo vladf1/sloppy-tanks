@@ -517,10 +517,10 @@ fn yard_paint(markings: &mut Node) {
     }
     let (cx, cz, half) = (-43.0, -26.0, 3.0);
     for (w, d, x, z) in [
-        (half * 2.0, 0.2, cx, cz - half),
-        (half * 2.0, 0.2, cx, cz + half),
-        (0.2, half * 2.0, cx - half, cz),
-        (0.2, half * 2.0, cx + half, cz),
+        (half * 2.0, 0.28, cx, cz - half),
+        (half * 2.0, 0.28, cx, cz + half),
+        (0.28, half * 2.0, cx - half, cz),
+        (0.28, half * 2.0, cx + half, cz),
     ] {
         put(markings, marking(w, 0.02, d, LINE_YELLOW), x, 0.03, z);
     }
@@ -532,7 +532,7 @@ fn yard_paint(markings: &mut Node) {
         put(
             markings,
             rotated(
-                marking(0.2, 0.02, length, LINE_YELLOW),
+                marking(0.3, 0.02, length, LINE_YELLOW),
                 0.0,
                 std::f64::consts::FRAC_PI_4,
                 0.0,
@@ -541,7 +541,7 @@ fn yard_paint(markings: &mut Node) {
             0.031,
             z,
         );
-        offset += 1.1;
+        offset += 1.35;
     }
     for stall in 0..6 {
         put(

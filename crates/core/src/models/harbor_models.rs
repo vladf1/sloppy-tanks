@@ -157,7 +157,7 @@ fn rib_grime(uvs: &[[f32; 2]], corrugated: bool) -> impl Iterator<Item = f64> {
             ((foot + (streak - foot) * height) * grooved + ends * (0.6 - 0.3 * height)).min(1.0)
         } else {
             let side = if v < 0.25 { 0.15 } else { 0.62 };
-            ((0.25 + 0.75 * smoothstep(held(side), 0.3, 1.0)) * grooved + ends * 0.35).min(1.0)
+            ((0.12 + 0.5 * smoothstep(held(side), 0.3, 1.0)) * grooved + ends * 0.35).min(1.0)
         }
     })
 }
@@ -690,7 +690,7 @@ fn container_parts(group: &mut Node, length: f64, depth: f64, h: f64, line: u32)
 
 /// Paint of the shipping lines whose boxes a ship's cargo mixes in
 /// (`harbor_vessels::CARGO_PAINT`).
-const FREIGHT_LINES: [u32; 5] = [0xb97a4a, 0x3b9394, 0x6e8eae, 0xbaad7c, 0x94584c];
+const FREIGHT_LINES: [u32; 5] = [0xa4714d, 0x3b8a8a, 0x6a86a2, 0xa79c74, 0x845148];
 /// How much of its brightness a stowed box's paint has kept.
 const STOWED_FADE: [f64; 4] = [0.8, 0.55, 0.68, 0.92];
 /// A twenty-foot box's length and width, metres: a block of ship's cargo is stowed

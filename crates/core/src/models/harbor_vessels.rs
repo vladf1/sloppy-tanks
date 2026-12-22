@@ -77,7 +77,7 @@ fn hull_band(outline: &[[f64; 2]], bottom: f64, top: f64, lower_scale: f64, colo
     Node::mesh(Arc::new(flat), apron_material(ApronMode::Hull, 0xffffff))
 }
 
-const CARGO_PAINT: [u32; 5] = [0xb97a4a, 0x3b9394, 0x6e8eae, 0xbaad7c, 0x94584c];
+const CARGO_PAINT: [u32; 5] = [0xa4714d, 0x3b8a8a, 0x6a86a2, 0xa79c74, 0x845148];
 const GRATING_DARK: u32 = 0x3d4548;
 /// The hatch covers over the holds, in the deck's worn grey.
 const HATCH_COVER: u32 = 0x6b716c;
@@ -226,7 +226,7 @@ fn container_ship(color: u32, variant: usize) -> Node {
             put(
                 &mut ship,
                 // A walkway round each deck, proud enough to shade the wall under it.
-                box_part(8.9, 0.14, 11.4, 0xc9c4b4, 0.0),
+                box_part(8.9, 0.14, 11.4, 0xc6c9c5, 0.0),
                 -26.0,
                 y - 1.0,
                 0.0,
@@ -547,11 +547,11 @@ fn container_ship(color: u32, variant: usize) -> Node {
 }
 
 /// The ships' windows: glass seen from outside by day, dark whatever the sky does.
-const CABIN_GLASS: u32 = 0x1c2b33;
+const CABIN_GLASS: u32 = 0x10191f;
 /// The steel frame round a cabin's window.
-const WINDOW_FRAME: u32 = 0x8d8c84;
+const WINDOW_FRAME: u32 = 0x737876;
 /// The ships' deckhouses, white enamel gone to cream.
-const HOUSE_WHITE: u32 = 0xe4dfd0;
+const HOUSE_WHITE: u32 = 0xe4e5e0;
 
 /// Metres of deckhouse per repeat of the hull's steel tile: so small that from the yard its
 /// pits average out and the walls read as smooth enamel, not concrete.
@@ -586,7 +586,7 @@ const DECK_CRANE: u32 = 0xe2b443;
 const CRANE_GOLD: u32 = 0xe9b347;
 /// The side berths' older pair, in a signal red long faded, still warm against the teal
 /// water.
-const CRANE_SIGNAL: u32 = 0x974938;
+const CRANE_SIGNAL: u32 = 0x874536;
 /// Machinery house roof and the walkway grating around it.
 const ROOF_GREY: u32 = 0xb4b9b4;
 const GRATING: u32 = 0x5d676a;
