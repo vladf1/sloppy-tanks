@@ -71,10 +71,9 @@ const STENCIL_TOP: f64 = 0.25;
 const STENCIL_SIZE: [f64; 2] = [0.25, 224.0 / 1024.0];
 const STENCIL_PANELS: usize = 3;
 const STENCIL_BOARDS: usize = 4;
-/// The share of crates that carry a stencil, and of those that stand with it upside
-/// down to the camera: they were dropped where they stand by whoever unloaded them.
-const STENCILLED: f64 = 0.75;
-const STENCIL_TURNED: f64 = 0.3;
+/// The share of crates that carry a stencil. Every one reads upright from the camera's
+/// side (+z), which the overhead view never leaves.
+const STENCILLED: f64 = 2.0 / 3.0;
 /// The atlas strip of rusted steel the straps wear, along u, how much of its height is
 /// clear of its neighbours' mipmaps, and the metres its length spans.
 const STRAP_U: [f64; 2] = [0.25, 1.0];
@@ -88,8 +87,11 @@ const STRAP_TINT: u32 = 0xba9a74;
 /// than their faces that leaves them.
 const BATTEN_WEAR: f64 = 0.014;
 const EDGE_WEAR: f64 = 1.45;
-/// Sun-silvered wood against its own grey (linear), over the planks' warm ground.
-const SILVER: [f64; 3] = [0.88, 0.97, 1.12];
+/// The hues wood ages to against its own grey (linear), over the planks' warm ground:
+/// silvered by the sun, or warm where resin and oil keep its colour, which stands out
+/// from sand and concrete alike.
+const SILVERED: [f64; 3] = [0.88, 0.97, 1.12];
+const WARM: [f64; 3] = [1.13, 1.0, 0.82];
 /// Dirt thrown up the foot of the walls (linear, against the wood's own grey), solid at
 /// the ground and gone by this height (m), and how much of the wood it hides there.
 const DIRT: [f64; 3] = [0.34, 0.26, 0.19];
@@ -207,48 +209,51 @@ fn scrap(mut mesh: Mesh, color: u32) -> Node {
 
 /// Salts of the streams a crate's age and its lid's marks are drawn from, picked so the
 /// crates standing side by side on the maps come out different.
-const AGE_STREAM: i32 = 429;
-const LID_STREAM: i32 = 103;
+const AGE_STREAM: i32 = 424;
+const LID_STREAM: i32 = 162;
 
-/// How one crate has aged: its boards' tone and how far the sun has silvered them.
+/// How one crate has aged: its boards' tone, and the hue they have turned to and how far.
 #[derive(Clone, Copy, Debug)]
 struct Age {
     tone: f64,
-    silver: f64,
+    hue: [f64; 3],
+    turned: f64,
 }
 
 impl Age {
-    /// A crate's own, from its cosmetic `seed`: new pine, greyed stock and dark, oiled
+    /// A crate's own, from its cosmetic `seed`: warm pine, greyed stock and dark, oiled
     /// boxes stand side by side.
     fn of_crate(seed: i32) -> Self {
         let mut rng = random(seed, AGE_STREAM);
         let pick = rng.next();
-        let (tone, silver) = if pick < 0.3 {
-            ((0.92, 1.04), (0.3, 0.45))
-        } else if pick < 0.75 {
-            ((0.78, 0.96), (0.6, 0.9))
+        let (tone, hue) = if pick < 0.35 {
+            ((0.78, 0.9), WARM)
+        } else if pick < 0.65 {
+            ((0.7, 0.82), SILVERED)
         } else {
-            ((0.5, 0.64), (0.4, 0.6))
+            ((0.42, 0.52), WARM)
         };
         Self {
             tone: rng.range(tone.0, tone.1),
-            silver: rng.range(silver.0, silver.1),
+            hue,
+            turned: rng.range(0.6, 0.8),
         }
     }
 
     /// The broken sections', which every crate of a size shares.
     const SECTION: Self = Self {
-        tone: 0.82,
-        silver: 0.45,
+        tone: 0.7,
+        hue: WARM,
+        turned: 0.7,
     };
 
-    /// Ages a painted colour of a surface: silvered, toned, and paler along an arris.
+    /// Ages a painted colour of a surface: turned, toned, and paler along an arris.
     fn weather(self, color: [f32; 3], arris: bool) -> [f64; 3] {
         let grey = color.iter().map(|&c| f64::from(c)).sum::<f64>() / 3.0;
         let tone = self.tone * if arris { EDGE_WEAR } else { 1.0 };
         std::array::from_fn(|k| {
             let own = f64::from(color[k]);
-            (own + (grey * SILVER[k] - own) * self.silver) * tone
+            (own + (grey * self.hue[k] - own) * self.turned) * tone
         })
     }
 }
@@ -305,12 +310,11 @@ fn strap(size: DVec3, seed: i32) -> Node {
 }
 
 /// One board's strip of stencilled panel `panel`: the `slice`-th from its foot, `width`
-/// long and `height` across the grain, facing +z; `turned` reads the other way up.
-fn stencil_strip(panel: usize, slice: usize, width: f64, height: f64, turned: bool) -> Mesh {
+/// long and `height` across the grain, facing +z.
+fn stencil_strip(panel: usize, slice: usize, width: f64, height: f64) -> Mesh {
     let [span, rise] = STENCIL_SIZE;
     let foot = STENCIL_TOP - rise;
     let at = |x: f64, y: f64| {
-        let (x, y) = if turned { (1.0 - x, 1.0 - y) } else { (x, y) };
         [
             (STENCIL_LEFT + (panel as f64 + x) * span) as f32,
             (foot + rise * y) as f32,
@@ -840,10 +844,8 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
     let _sprung = rng.next();
     // What sets this lid apart from its neighbours, drawn apart from the boards' stream.
     let mut own = random(seed, LID_STREAM);
-    let stencil = (own.next() < STENCILLED).then(|| {
-        let panel = (own.next() * STENCIL_PANELS as f64) as usize;
-        (panel, own.next() < STENCIL_TURNED)
-    });
+    let stencil =
+        (own.next() < STENCILLED).then(|| (own.next() * STENCIL_PANELS as f64) as usize);
     // The panel lies between the straps, whose edges hide its ends.
     let first_stencilled = (rows as usize - STENCIL_BOARDS) / 2;
     // Boards split along the grain, in from one end or the other.
@@ -872,12 +874,12 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
             skin.cracks.push((end * (c.w * 0.4 - reach), reach, crack));
         }
         lay(group, CRATE_LID_PART, lid, &board, &skin);
-        let Some((panel, turned)) = stencil else {
+        let Some(panel) = stencil else {
             continue;
         };
         if (first_stencilled..first_stencilled + STENCIL_BOARDS).contains(&row) {
             let slice = row - first_stencilled;
-            let strip = stencil_strip(panel, slice, 2.0 * strap_x, board.width, turned);
+            let strip = stencil_strip(panel, slice, 2.0 * strap_x, board.width);
             let mut marked = shadowed(Arc::new(strip), timber_wood(board.color));
             marked.position = lid.at(0.0, v, STENCIL_LIFT);
             marked.rotation = lid.turn(0.0);

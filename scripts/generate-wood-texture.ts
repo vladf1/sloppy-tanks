@@ -250,22 +250,22 @@ function arrow(x: number, y: number, size: number) {
   cut.fillRect(x - size * 0.13, y - size * 0.46, size * 0.26, size * 0.46);
 }
 
+// Boards are 56 px tall, and their seams cut through whatever crosses them: the big line
+// straddles the first seam, the small one keeps inside the third board.
 const PANELS = [
   () => {
-    letters("105 MM", 128, 78, 70, 4);
-    letters("LOT 47 - 12 RDS", 128, 158, 30, 3);
+    letters("105 MM", 128, 56, 62, 3);
+    letters("LOT 47", 128, 140, 46, 5);
   },
   () => {
-    arrow(42, 118, 78);
-    arrow(214, 118, 78);
-    letters("ORD", 128, 80, 68, 5);
-    letters("GR WT 640 KG", 128, 162, 32, 3);
+    arrow(38, 96, 78);
+    arrow(218, 96, 78);
+    letters("ORD", 128, 56, 62, 5);
+    letters("640 KG", 128, 140, 46, 5);
   },
   () => {
-    letters("DEPOT 9", 128, 66, 56, 4);
-    cut.fillStyle = "#fff";
-    cut.fillRect(30, 108, 196, 7);
-    letters("SPARES", 128, 158, 56, 5);
+    letters("DEPOT 9", 128, 56, 60, 4);
+    letters("SPARES", 128, 140, 48, 5);
   },
 ];
 PANELS.forEach((paint, index) => {
@@ -294,7 +294,7 @@ PANELS.forEach((paint, index) => {
       const grain = fibre(px * 0.09 + index * 31, py * 0.9 + index * 17);
       const scuff = fbm(blotch, px * 0.03 + index * 9, py * 0.05, 0, 3);
       const worn = smooth(0.62, 0.9, grain * 0.75 + scuff * 0.55);
-      const paintAt = (mask[(py * PANEL.width + px) * 4 + 3] / 255) * 0.86 * (1 - worn * 0.85);
+      const paintAt = (mask[(py * PANEL.width + px) * 4 + 3] / 255) * 0.9 * (1 - worn * 0.6);
       put(
         PANEL.left + index * PANEL.width + px,
         3 * row + py,

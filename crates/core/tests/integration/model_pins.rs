@@ -108,7 +108,7 @@ fn harbor_covers_are_pinned() {
     assert_pin(
         "harbor covers",
         covers_pin(MapId::Harbor),
-        0xf844_4ae0_a7d4_5f65,
+        0xe100_1d40_aaf8_f6e3,
     );
 }
 
@@ -117,6 +117,6 @@ fn quarry_covers_are_pinned() {
     assert_pin(
         "quarry covers",
         covers_pin(MapId::Quarry),
-        0x821d_ab56_c31d_348f,
+        0x158d_dce2_69be_190b,
     );
 }

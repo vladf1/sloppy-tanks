@@ -591,11 +591,12 @@ fn parapet_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // Hazard paint: a kerb band of broad diagonal stripes on the apron side and
     // a coping stripe along the cap's inner chamfer, the flat top left bare
     // concrete, so from the air the wall reads as a concrete quay edged in
-    // safety paint rather than a painted frame. Laid in runs: most stretches
-    // repainted in their own year, a few left to the ghost of the old coat.
+    // safety paint rather than a painted frame. Laid in runs: each stretch painted in
+    // its own year, half of them long since left to the ghost of the old coat, and the
+    // rest worn away a metre or two at a time where the wall's own mottle is weakest.
     let run = apron_pixel_hash(vec2f(floor(along / PARAPET_PAINT_RUN + wall * 0.37), wall * 13.0 + 5.0));
-    let bevel_coat = select(1.0, 0.0, run.z < 0.16);
-    let kerb_coat = select(1.0, 0.0, run.w < 0.24);
+    let bevel_coat = select(1.0, 0.0, run.z < 0.46);
+    let kerb_coat = select(1.0, 0.0, run.w < 0.42);
     let kerb_zone = (1.0 - smoothstep(PARAPET_KERB - y_aa, PARAPET_KERB + y_aa, y)) * inner;
     let bevel_zone = chamfer * inner_side;
     let kerb = kerb_zone * kerb_coat;
@@ -611,7 +612,9 @@ fn parapet_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let corners = 1.0 - smoothstep(0.0, 0.35, select(panel_edge, stone_edge, top));
     let chafe = 1.0 - smoothstep(0.4, 1.6, abs(along - bollard_at));
     let wear = select(kerb_foot * 0.7 + corners * 0.35, band_edge * 0.25 * chamfer + corners * 0.2 + chafe * 0.4, top);
-    let threshold = 0.02 + age * 0.06 + wear * 0.38 + scuff * 0.45;
+    let mottle = apron_pixel_noise(p * vec2f(0.6, 1.4) + wall * 3.0);
+    let lost = smoothstep(0.46, 0.8, mottle);
+    let threshold = 0.1 + age * 0.14 + wear * 0.42 + scuff * 0.45 + lost * 0.6;
     let painted = smoothstep(threshold - flake_aa, threshold + flake_aa, flakes) * max(kerb, top_band);
     // Ghost of the paint left in the scrapes and on the runs not repainted:
     // stained concrete, not bare white.
@@ -624,13 +627,12 @@ fn parapet_surface(s: ptr<function, Surface>, f: EffectFragment) {
         top,
     );
     let stripe = mix(stripe_raw, 0.45, smoothstep(0.2, 0.45, select(kerb_aa, top_aa, top)));
-    let faded = mix(HAZARD_YELLOW, vec3f(dot(HAZARD_YELLOW, APRON_LUMA)) * vec3f(1.25, 1.1, 0.85), age * 0.35) * mix(1.0, 0.82, age);
-    var hazard = mix(faded, HAZARD_BLACK + vec3f(0.01) * age, stripe) * mix(0.9, 1.06, grain_luma * 0.5 + 0.25);
+    let faded = mix(HAZARD_YELLOW, vec3f(dot(HAZARD_YELLOW, APRON_LUMA)) * vec3f(1.25, 1.1, 0.85), 0.2 + age * 0.4) * mix(0.8, 0.6, age);
+    var hazard = mix(faded, HAZARD_BLACK + vec3f(0.018, 0.017, 0.015) * (1.0 + age), stripe) * mix(0.9, 1.06, grain_luma * 0.5 + 0.25);
 
     // Concrete: each panel and stone its own pour, the cap paler and smoother.
     let tone = mix(0.86, 1.08, panel.x) * mix(1.0, mix(1.04, 1.18, stone.x), cap);
     let hue = mix(vec3f(1.03, 1.0, 0.95), vec3f(0.97, 1.0, 1.03), panel.z);
-    let mottle = apron_pixel_noise(p * vec2f(0.6, 1.4) + wall * 3.0);
     var color = material.color.rgb * f.tint.rgb * grain * tone * hue * mix(0.88, 1.06, mottle);
     color = mix(color, color * vec3f(0.6, 0.58, 0.53), rain * 0.7);
     color = mix(color, color * vec3f(0.78, 0.5, 0.3), clamp(bollard_rust * 0.7 + tie_run * 0.8, 0.0, 1.0));

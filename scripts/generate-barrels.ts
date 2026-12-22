@@ -1,4 +1,3 @@
-import { encodeLossyWebp } from "./encode-webp";
 import { createCanvas } from "@napi-rs/canvas";
 import { mkdir, writeFile } from "node:fs/promises";
 import { fbm, lattice, mix, smooth } from "./texture-noise";
@@ -7,9 +6,10 @@ import { fbm, lattice, mix, smooth } from "./texture-noise";
 // left three quarters, the lid on the right. The wall runs from the top chime
 // (row 0) to the bottom chime (row 255); its two rolling hoops sit at rows 38 and
 // 218, where the lathed drum's ribs sample it. Red enamel over steel, worn bare
-// on the hoops and chimes, scratched, rust-streaked from the top and grimy at the
-// foot, with three flame placards that stay legible from any side. Encoded lossy
-// (`DRUM_QUALITY`): the enamel is noise, which lossless packed at 86 KB.
+// on the hoops and chimes, chipped to primer and rust, dented (the dents' light and
+// shade are painted in), rust-streaked from the top and eaten by rust round the foot,
+// where it stands in the wet, with three flame placards that stay legible from any
+// side. Encoded lossy (`DRUM_QUALITY`): the enamel is noise, which lossless packed at 86 KB.
 const width = 512;
 const height = 256;
 const wall = 384;
@@ -90,6 +90,22 @@ const streak = lattice(13);
 const STEEL = [118, 114, 108];
 const RUST = [112, 58, 30];
 const GRIME = [64, 46, 34];
+const RUST_FRESH = [150, 78, 36];
+const PRIMER = [122, 66, 50];
+const FADED = [205, 112, 84];
+const flake = lattice(14);
+const bite = lattice(15);
+// Dents knocked into the wall between the hoops and the lid: centre, radii (pixels) and
+// depth. The sun is high, so a dent's upper lip is in shade and its lower one catches it.
+const DENTS = [
+  { x: 24, y: 96, rx: 22, ry: 34, depth: 0.34 },
+  { x: 126, y: 176, rx: 26, ry: 20, depth: 0.3 },
+  { x: 156, y: 78, rx: 13, ry: 16, depth: 0.26 },
+  { x: 256, y: 186, rx: 28, ry: 18, depth: 0.34 },
+  { x: 262, y: 88, rx: 17, ry: 26, depth: 0.28 },
+  { x: 366, y: 150, rx: 16, ry: 38, depth: 0.32 },
+  { x: 430, y: 160, rx: 22, ry: 15, depth: 0.22 },
+];
 for (let y = 0; y < height; y++) {
   for (let x = 0; x < width; x++) {
     const i = (y * width + x) * 4;
@@ -102,6 +118,17 @@ for (let y = 0; y < height; y++) {
     let bare = 0;
     let rust = 0;
     let grime = 0;
+    let primer = 0;
+    let faded = 0;
+    let shade = 1;
+    for (const d of DENTS) {
+      const ex = (x - d.x) / d.rx;
+      const ey = (y - d.y) / d.ry;
+      const r = ex * ex + ey * ey;
+      if (r > 2.2) continue;
+      // A crease across the middle, soft at the rim.
+      shade += d.depth * ey * Math.exp(-r * 1.4) * 1.9;
+    }
     const chip = fbm(chips, u * 40, y / 6, onWall ? 40 : 0, 3);
     if (onWall) {
       const rim = Math.min(y, height - 1 - y);
@@ -117,16 +144,38 @@ for (let y = 0; y < height; y++) {
         drip * 0.55,
         smooth(0.55, 0.8, chip) * (1 - smooth(1, 9, Math.min(rim, hoop))) * 0.6,
       );
-      grime = smooth(170, 255, y) * (0.45 + tone * 0.4);
+      grime = smooth(150, 255, y) * (0.5 + tone * 0.45);
+      // Flakes: ragged patches down to primer, rusted through at their hearts, thicker
+      // toward the foot and round the dents' lips.
+      const patch = fbm(flake, u * 22, y / 13, 22, 4) + smooth(120, 250, y) * 0.07;
+      primer = smooth(0.625, 0.64, patch);
+      rust = Math.max(rust, smooth(0.65, 0.7, patch) * 0.95);
+      // The ring of rust round the foot: a ragged edge climbing past the lower hoop.
+      const climb = 236 - 26 * fbm(bite, u * 14, 0, 14, 3) - 10 * streak(u * 60, 3, 60);
+      const foot = smooth(climb - 3, climb + 9, y);
+      primer = Math.max(primer, smooth(climb - 9, climb - 5, y));
+      rust = Math.max(rust, foot * (0.78 + 0.2 * chip));
+      // Sun-bleached enamel in broad patches.
+      faded = smooth(0.45, 0.75, fbm(mottle, u * 5 + 3, y / 60, 5, 3)) * 0.34;
     } else {
       const r = Math.hypot(x - lid.x, y - lid.y);
       bare = (1 - smooth(1.5, 5, Math.abs(r - 61))) * smooth(0.4, 0.6, chip);
-      rust = smooth(0.58, 0.8, chip) * smooth(48, 60, r) * 0.7;
+      const patch = fbm(flake, u * 9, y / 13, 0, 4);
+      // Water stands in the lid: it rusts in tide marks and flakes most of all.
+      primer = smooth(0.57, 0.585, patch) * (1 - smooth(58, 62, r));
+      rust = Math.max(
+        smooth(0.5, 0.75, chip) * smooth(46, 58, r) * 0.85,
+        smooth(0.6, 0.66, patch) * 0.9,
+      );
+      faded = 0.3 * smooth(0.4, 0.7, tone) * (1 - smooth(40, 60, r));
       grime = smooth(30, 60, r) * 0.2 * tone;
     }
+    const speck = bite(x * 0.7, y * 0.7);
+    rgb = rgb.map((v, k) => mix(v, FADED[k] * (v / 150), faded * 0.8));
+    rgb = rgb.map((v, k) => mix(v, PRIMER[k], primer * 0.9));
     rgb = rgb.map((v, k) => mix(v, STEEL[k] * (0.85 + chip * 0.4), bare));
-    rgb = rgb.map((v, k) => mix(v, RUST[k], rust));
-    rgb = rgb.map((v, k) => mix(v, GRIME[k], grime * 0.55));
+    rgb = rgb.map((v, k) => mix(v, mix(RUST[k], RUST_FRESH[k], speck * 0.8), rust));
+    rgb = rgb.map((v, k) => mix(v, GRIME[k], grime * 0.55) * shade);
     data[i] = rgb[0];
     data[i + 1] = rgb[1];
     data[i + 2] = rgb[2];
@@ -158,4 +207,4 @@ for (let n = 0; n < 80; n++) {
 
 const target = new URL("../public/textures/barrels/", import.meta.url);
 await mkdir(target, { recursive: true });
-await writeFile(new URL("painted-drum.webp", target), encodeLossyWebp(canvas, DRUM_QUALITY));
+await writeFile(new URL("painted-drum.webp", target), canvas.toBuffer("image/webp", DRUM_QUALITY));
