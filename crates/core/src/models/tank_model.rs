@@ -41,7 +41,7 @@ pub(crate) const STEEL: u32 = 0x6f706c;
 /// of the team's hue on the fenders, lower hull, add-on armor and frames. The team
 /// color fills the big top planes and the dark steel frames them, so the hull, its
 /// running gear and the ground part at a glance from the overhead camera.
-const TRIM: [u32; 2] = [0x27333d, 0x3a2726];
+const TRIM: [u32; 2] = [0x2d4257, 0x502c29];
 /// Sight and vision-block glass: a deep teal optical coating that mirrors the sky
 /// and glints in the sun, the turret's focal sparkle, rather than a black slot or a
 /// flat cyan square.

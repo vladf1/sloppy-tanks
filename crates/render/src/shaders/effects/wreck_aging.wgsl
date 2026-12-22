@@ -20,15 +20,19 @@ const WRECK_TILE_ALPHA: f32 = 0.97;
 // black round an opening, and the heat over which it fades in.
 const WRECK_SOOT: vec3f = vec3f(0.036, 0.034, 0.0325);
 const WRECK_SOOT_STREAK: f32 = 0.42;
+// Soot runs down upright plates; on decks it settles, and long streaks looked planked.
+const WRECK_DECK_STREAK: f32 = 0.8;
 const WRECK_SOOT_FADE: vec2f = vec2f(0.05, 0.85);
 // The share of a plate burnt bare at death and once burnt out, far from the fire, and
 // half the width (in that share) of the paint's ragged edge and of the ash's.
 const WRECK_BARE_FRESH: f32 = 0.35;
 const WRECK_BARE_BURNT: f32 = 0.6;
 const WRECK_EDGE: vec2f = vec2f(0.1, 0.45);
-const WRECK_ASH_COVER: f32 = 0.5;
+const WRECK_ASH_COVER: f32 = 0.3;
 // How far the fire darkens the paint and ash it leaves, and the steel, once burnt out.
-const WRECK_COVER_CHAR: f32 = 0.8;
+const WRECK_COVER_CHAR: f32 = 0.7;
+// The share of its color burnt paint loses, so no wreck passes for a live tank.
+const WRECK_COVER_FADE: f32 = 0.6;
 const WRECK_STEEL_CHAR: f32 = 0.9;
 // Gear, guns and rubber, sooted already, at death and burnt out.
 const WRECK_GEAR_CHAR: vec2f = vec2f(1.0, 0.85);
@@ -64,8 +68,10 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         (*s).color = wreck_belt(f.uv, links_per_pixel) * f.tint.rgb;
         (*s).roughness = 0.8;
     } else if alpha < WRECK_TILE_ALPHA {
-        let cover = f.vertex_color.rgb * f.tint.rgb;
-        let steel = (*s).color / max(cover, vec3f(1e-3)) * mix(1.0, WRECK_STEEL_CHAR, burnt_out);
+        let left = f.vertex_color.rgb * f.tint.rgb;
+        let left_grey = dot(left, vec3f(0.2126, 0.7152, 0.0722)) * vec3f(1.12, 0.98, 0.86);
+        let cover = mix(left, left_grey, burnt_out * WRECK_COVER_FADE);
+        let steel = (*s).color / max(left, vec3f(1e-3)) * mix(1.0, WRECK_STEEL_CHAR, burnt_out);
         let field = (alpha - WRECK_FIELD.x) / (WRECK_FIELD.y - WRECK_FIELD.x);
         let fire = f.vertex_color.a * 2.0 - 1.0;
         let bare = mix(WRECK_BARE_FRESH, WRECK_BARE_BURNT, burnt_out);
@@ -75,7 +81,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let soot = smoothstep(
             WRECK_SOOT_FADE.x,
             WRECK_SOOT_FADE.y,
-            fire + (field - 0.5) * WRECK_SOOT_STREAK * smoothstep(0.0, 0.25, fire + 0.1),
+            fire + (field - 0.5) * WRECK_SOOT_STREAK * mix(1.0, WRECK_DECK_STREAK, up) * smoothstep(0.0, 0.25, fire + 0.1),
         );
         // A little of the plate shows through, so seams still read in the black.
         (*s).color = mix(plate, WRECK_SOOT + plate * 0.14, soot);

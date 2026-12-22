@@ -140,10 +140,10 @@ const BOLT_INSET = 0.05;
 const STREAK_LOW = 0.7;
 const STREAK_HIGH = 0.94;
 /** Coarse steps keep the lossless alpha small; filtering smooths them again. */
-const STREAK_STEPS = 20;
+const STREAK_STEPS = 12;
 /** Linear albedo of the burnt surfaces. */
-const STEEL = [0.112, 0.108, 0.105];
-const STEEL_WARM = [0.098, 0.081, 0.067];
+const STEEL = [0.12, 0.121, 0.122];
+const STEEL_WARM = [0.108, 0.099, 0.09];
 const RUST = [0.175, 0.076, 0.032];
 const scorch = new Float32Array(SCORCH_SIZE * SCORCH_SIZE * 3);
 const streakField = new Float32Array(SCORCH_SIZE * SCORCH_SIZE);
@@ -197,10 +197,10 @@ for (let y = 0; y < SCORCH_SIZE; y++)
       scorch[i * 3 + c] = tone * shade * (1 - 0.3 * head);
     }
     streakField[i] =
-      0.5 * streaks(u, v, 48, 6) +
-      0.3 * streaks(u, v, 96, 14) +
+      0.4 * streaks(u, v, 48, 12) +
+      0.3 * streaks(u, v, 96, 32) +
       0.35 * broad +
-      0.2 * grain +
+      0.3 * grain +
       0.1 * smooth(0.05, 0.0, seam);
   }
 // The streak field as a rank: a threshold is then a share of the plate.

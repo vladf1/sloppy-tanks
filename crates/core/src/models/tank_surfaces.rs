@@ -140,7 +140,7 @@ struct PaintLight {
 /// world's; the machines keep what their map was graded with.
 const VEHICLE_LIGHT: PaintLight = PaintLight {
     rim: 0.42,
-    fill: 0.34,
+    fill: 0.42,
 };
 const MACHINE_LIGHT: PaintLight = PaintLight {
     rim: 0.6,
@@ -180,12 +180,12 @@ struct PaintValues {
 const VEHICLE_VALUES: PaintValues = PaintValues {
     hull: 0.92,
     turret: 1.0,
-    deck_low: 0.7,
+    deck_low: 0.78,
     deck_high: 1.0,
-    gradient_foot: 0.62,
+    gradient_foot: 0.7,
     gradient_top: 1.1,
     worn: true,
-    floor: 0.46,
+    floor: 0.56,
 };
 /// Machines in the vehicles' worn finish (the quarry fleet) keep the gentler
 /// shading their map was graded with.

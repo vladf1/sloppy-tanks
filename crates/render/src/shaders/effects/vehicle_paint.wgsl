@@ -122,7 +122,7 @@ const VEHICLE_RIM_COOL: vec3f = vec3f(0.72, 0.84, 1.0);
 const VEHICLE_RIM_COOL_SHARE: f32 = 0.08;
 // Bevels catch the rim as a thin line round every plate, a share of its strength
 // however the plate faces, so the boxy forms stay outlined in the shade.
-const VEHICLE_RIM_BEVEL: f32 = 0.35;
+const VEHICLE_RIM_BEVEL: f32 = 0.5;
 // Soot over the gun's muzzle end (`SOOT_ALPHA` in Rust: the vertex alpha's dip
 // below 0.2), an oily black-brown.
 const VEHICLE_SOOT_ALPHA: f32 = 0.08;
@@ -446,6 +446,17 @@ fn vehicle_fill(n: vec3f) -> vec3f {
     let hemisphere = mix(frame.ground_color.rgb, frame.sky_color.rgb, n.y * 0.5 + 0.5);
     let away = 1.0 - clamp(dot(n, frame.sun_direction.xyz), 0.0, 1.0);
     return hemisphere * (0.5 + 0.5 * away);
+}
+
+// The clean paint's share: this much brighter than on dirt and bare steel, and this
+// far toward a neutral light of the same brightness, so a red in the sky's blue shade
+// and a blue on warm ground keep the hue that names their team.
+const VEHICLE_TEAM_FILL: f32 = 1.2;
+const VEHICLE_TEAM_FILL_NEUTRAL: f32 = 0.4;
+
+fn vehicle_team_fill(fill: vec3f, clean: f32) -> vec3f {
+    let level = dot(fill, vec3f(0.2126, 0.7152, 0.0722));
+    return mix(fill, vec3f(level), VEHICLE_TEAM_FILL_NEUTRAL * clean) * (1.0 + VEHICLE_TEAM_FILL * clean);
 }
 
 // The running gear's fill: the paint fill's brightness in a warm neutral, half
@@ -1103,7 +1114,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // The paint's own fill, and its team rim at grazing angles, strongest on the
     // side turned from the sun and on bevels that roll toward the view's edge.
     let paint = (1.0 - chip) * (1.0 - soot);
-    (*s).emissive += color * paint_fill;
+    // Studio cards light their paint fully as it is.
+    let clean = paint * (1.0 - dirt) * select(0.0, 1.0, atmosphere_on());
+    (*s).emissive += color * vehicle_team_fill(paint_fill, clean);
     let bounce_facing = 1.0 - smoothstep(-0.2, 0.6, normal.y);
     let bounce = VEHICLE_BOUNCE * select(VEHICLE_BOUNCE_STUDIO, 1.0, atmosphere_on()) * bounce_facing * (0.35 + 0.65 * low);
     (*s).emissive += color * frame.ground_color.rgb * bounce;
