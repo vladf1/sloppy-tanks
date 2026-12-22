@@ -195,17 +195,20 @@ fn wall_mark(
     let streaks = ring_noise(around * 3.5 + seed) * 0.6 + ring_noise(around * 7.0 - seed) * 0.4;
     let soot = (1.0 - smoothstep(0.3, 0.7 + 0.3 * streaks, r)) * (0.6 + 0.4 * n);
     let blister = smoothstep(0.45, 0.58, r) * (1.0 - smoothstep(0.66, 0.82, r + (fine - 0.5) * 0.2)) * smoothstep(0.35, 0.65, fine);
-    let bare = vec3f(0.55, 0.56, 0.58) * (0.75 + 0.35 * fine);
-    var color = paint * shade;
-    color = mix(color, vec3f(0.035, 0.03, 0.026), soot * 0.85);
-    color = mix(color, vec3f(0.16, 0.08, 0.04), blister * 0.7);
+    // The mark is drawn unlit, and the frame's exposure lifts it: its paint, steel and
+    // soot are held as dark as the light leaves the wall's own. At their full colors
+    // they stood round the hole as a pale ring.
+    let bare = vec3f(0.1, 0.1, 0.105) * (0.75 + 0.35 * fine);
+    var color = paint * shade * 0.32;
+    color = mix(color, vec3f(0.012, 0.01, 0.009), soot * 0.85);
+    color = mix(color, vec3f(0.05, 0.028, 0.016), blister * 0.7);
     color = mix(color, bare, lip);
     color += bare * shine * 0.6;
     color = mix(color, vec3f(0.004), hole);
-    // The torn edges stay hot for a few seconds after the hit.
-    let hot = exp(-age / 1.8) * (lip + 0.6 * hole * smoothstep(0.0, breach, r));
+    // The torn edges stay hot for a second or two after the hit.
+    let hot = exp(-age / 0.7) * (lip + 0.6 * hole * smoothstep(0.0, breach, r));
     color += mix(vec3f(1.4, 0.18, 0.03), vec3f(4.0, 1.7, 0.4), exp(-age / 0.35)) * hot;
-    let alpha = max(max(hole, lip), max(soot * 0.95, max(slope * 0.8, blister * 0.75)));
+    let alpha = max(max(hole, lip), max(soot * 0.95, max(slope * 0.6, blister * 0.75)));
     (*s).color = color;
     (*s).opacity = clamp(alpha, 0.0, 1.0) * edge * strength;
 }

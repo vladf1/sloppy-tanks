@@ -36,7 +36,7 @@ use crate::color::hex_to_linear;
 pub const MAX_EXPLOSIONS: usize = 40;
 /// A plain blast's lifetime; tank and drum blasts take their look's.
 pub const EXPLOSION_LIFETIME: f64 = 2.8;
-pub const PUFFS_PER_BLAST: usize = 34;
+pub const PUFFS_PER_BLAST: usize = 40;
 /// Scorches left on the ground at once; the oldest makes room.
 pub const MAX_SCORCHES: usize = 40;
 /// Marks shells leave on hard walls at once; the oldest makes room.
@@ -131,6 +131,11 @@ const SIDING_DUST_SHADE: f64 = 0.92;
 /// breach reads between shells instead of behind a standing ball of dust.
 const SIDING_HIT_LIFETIME: f64 = 1.4;
 const SIDING_BILLOWS: usize = 4;
+/// How near (m) a broken part's middle lies to the outer face it bursts out of, and how
+/// close together (m, s) parts broken by one shell share one burst.
+const BREACH_DEPTH: f64 = 0.7;
+const BREACH_APART: f64 = 1.6;
+const BREACH_SECONDS: f64 = 0.06;
 const SIDING_RISE: [f64; 2] = [1.3, 0.9];
 const SIDING_THIN: [f64; 2] = [0.08, 1.0];
 const SIDING_RING: f64 = 0.3;
@@ -150,7 +155,7 @@ const RUBBLE_STRETCH: f64 = 1.3;
 const RUBBLE_THIN: [f64; 2] = [0.35, 2.7];
 const HIT_LIFETIME: f64 = 1.1;
 /// Grit off a wall hangs and settles longer than a hull's puff of smoke.
-const STONE_HIT_LIFETIME: f64 = 3.0;
+const STONE_HIT_LIFETIME: f64 = 2.0;
 /// A holed container smokes from its breach a while after the hit: how long,
 /// and the wisps cycling up out of it (s per trip).
 const SHEET_HIT_LIFETIME: f64 = 3.2;
@@ -190,6 +195,9 @@ const SEAM_FLASH_COLOR: [f32; 3] = [3.2, 2.6, 1.7];
 const BLOOM_SECONDS: f64 = 0.15;
 const BLOOM_SIZE: f64 = 3.4;
 const BLOOM_COLOR: [f32; 3] = [1.8, 0.62, 0.12];
+/// How dense a blast's column is at its thickest; it leaves the fire black with soot and
+/// pales as it climbs.
+const COLUMN_DENSITY: f64 = 0.62;
 /// The share of its density a blast's column has at its foot, over what blew up.
 const COLUMN_FOOT: f64 = 0.4;
 /// How brightly a burning vehicle lights that foot from below (0..1).
@@ -203,7 +211,7 @@ const SUNWARD_SHADE: f64 = 0.35;
 const PUFF_HEIGHT: f64 = 0.9;
 /// A blast's dust skirt lies this many times wider than tall and the wind goes on
 /// drawing it out by this much a second.
-const SKIRT_DRAWN: f64 = 1.25;
+const SKIRT_DRAWN: f64 = 1.4;
 const SKIRT_DRAW_RATE: f64 = 0.2;
 /// The hottest a fireball puff starts (the puff shader's heat).
 const FIRE_HEAT: f64 = 1.6;
@@ -215,20 +223,34 @@ const SOOT_BUOYANCY: f64 = 5.0;
 const SOOT_SECONDS: f64 = 1.7;
 /// How dense a lobe's soot is once its fire is out and the least time (s) it takes to
 /// thin away: over a vehicle, whose wreck must stay in sight, and over open ground.
-const HULL_SOOT: (f64, f64) = (0.36, 0.95);
+const HULL_SOOT: (f64, f64) = (0.66, 0.85);
 const GROUND_SOOT: (f64, f64) = (0.5, 1.3);
 /// A fire puff burns out (thins to nothing from its rim) as its heat falls
 /// through this range.
 const BURN_OUT: [f64; 2] = [0.1, 0.42];
-const FIRE_PUFFS: usize = 10;
+const FIRE_PUFFS: usize = 16;
+/// The last of them: licks of flame that tear off the ball's top, climb away from it
+/// and burn out small, each at its own speed (m/s, [slowest, span], times the scale).
+const FIRE_LICKS: usize = 5;
+const LICK_CLIMB: [f64; 2] = [3.6, 5.0];
+/// How long (s) a lick's soot takes to thin away.
+const LICK_SOOT: f64 = 0.6;
 const SMOKE_PUFFS: usize = 5;
-/// A vehicle's fireball bursts out of its hull's seams and hatches, round its
-/// middle rather than over it, so the hull stays in sight inside the blast:
-/// the ring its seam lobes start on (m, times the scale) and how high on the
-/// hull, and where its hatch lobes start, over the deck.
-const HULL_SEAMS: f64 = 1.3;
-const HULL_SEAM_HEIGHT: f64 = 0.45;
+/// A vehicle's fireball bursts out of its turret ring as one mass that rolls out over
+/// the hull, breaks into black smoke from its rim and is gone before the wreck's fire
+/// takes hold: the ring its outer lobes start on (m, times the scale) and how high on
+/// the hull, and where its middle lobes start, over the deck.
+const HULL_SEAMS: f64 = 0.35;
+const HULL_SEAM_HEIGHT: f64 = 0.85;
 const HULL_HATCH_HEIGHT: f64 = 1.35;
+/// How far its outer lobes roll out (m, [least, span], times the look's spread), and how
+/// much smaller the furthest are than those that stay by the ring.
+const HULL_ROLL: [f64; 2] = [0.45, 1.25];
+const HULL_ROLL_TAPER: f64 = 0.4;
+/// Its second pop comes this much sooner, before the first has left the hull bare.
+const HULL_LATE: f64 = 0.4;
+/// How much faster (1/s shares of the look's cooling) the furthest lobes burn to soot.
+const RIM_COOLING: f64 = 1.3;
 /// How high a vehicle's hatch lobes jet, as a share of the eruption's column: a
 /// burst out of the hatches, never a pillar standing on the hull.
 const HULL_COLUMN: f64 = 0.7;
@@ -236,7 +258,7 @@ const HULL_COLUMN: f64 = 0.7;
 /// its lobes bigger and closer packed than a vehicle's: one rolling ball with
 /// a broken rim rather than a ring of pops.
 const GROUND_SEAMS: f64 = 0.4;
-const GROUND_LOBES: [f64; 2] = [0.8, 1.35];
+const GROUND_LOBES: [f64; 2] = [0.8, 1.39];
 /// How high a ground blast's middle jets, against a vehicle's.
 const GROUND_COLUMN: f64 = 0.75;
 const GROUND_SEAM_HEIGHT: f64 = 0.3;
@@ -320,9 +342,10 @@ const FUEL_FIRE: [f64; 2] = [0.25, 2.6];
 const FUEL_PLUME: usize = 5;
 const FUEL_PLUME_CYCLE: f64 = 2.6;
 const FUEL_PLUME_HEIGHT: f64 = 5.5;
-/// A tank's cook-off jet: how long its tongue of flame roars up, and its color.
-const JET_SECONDS: f64 = 0.3;
-const JET_COLOR: [f32; 3] = [1.3, 1.1, 1.0];
+/// How much taller than wide a cook-off's gouts leave the turret ring; they round out as
+/// they cool. Drawn as additive flames the jet stood over bright sand as beams of light.
+const JET_STRETCH: f64 = 1.0;
+const JET_ROUNDS_OUT: f64 = 0.35;
 /// The decal shader's kinds (`blast_ring.wgsl`).
 const DUST_RING: f32 = 0.0;
 const SHOCK_RING: f32 = 1.0;
@@ -336,17 +359,21 @@ const POWDER_SIZE: f64 = 2.0;
 /// Soot off a shell striking a steel wall.
 const STEEL_SOOT: u32 = 0x3d3a37;
 
-const SMOKE: u32 = 0x76787c;
-const TANK_SMOKE: u32 = 0x57534f;
+// Charcoal, a little cool: under a low sun a mid grey drifted as tan as the dust.
+const SMOKE: u32 = 0x4b4c4f;
+const TANK_SMOKE: u32 = 0x2f2f31;
 const DUST: u32 = 0xaa9273;
 /// How far the ground's dust greys and what share of its brightness it keeps in the air.
 const LIFTED_MUTING: f64 = 0.35;
 const LIFTED_SHADE: f64 = 0.82;
-/// A struck tank's oily smoke and a struck wall's grit.
-const HIT_SMOKE: u32 = 0x55524f;
+/// A struck tank's oily smoke, and how far it is thrown back toward the gun against a
+/// wall's grit.
+const HIT_SMOKE: u32 = 0x37373a;
+const STEEL_THROW: f64 = 0.8;
+/// A struck wall's grit.
 const GRIT: u32 = 0xb4ada2;
 /// Crushed concrete: a pale powder, paler than the wall's weathered skin.
-const CONCRETE_POWDER: u32 = 0xd9d5cc;
+const CONCRETE_POWDER: u32 = 0xc6cad0;
 /// A hit's white-hot point and its bloom (linear color and opacity): warm on
 /// steel, a cold white crack of light on concrete.
 const HIT_FLASH: [f32; 4] = [2.6, 1.7, 0.75, 1.0];
@@ -373,7 +400,7 @@ const LANDING_MEMORY: usize = DEBRIS_LANDING_MEMORY;
 
 /// Wood dust: a struck face's puff and a burst crate's cloud last this long.
 const WOOD_HIT_LIFETIME: f64 = 0.9;
-const WOOD_BURST_LIFETIME: f64 = 3.6;
+const WOOD_BURST_LIFETIME: f64 = 2.2;
 /// Warm sawdust rolling low, and the paler dust that rises and blows out.
 const SAWDUST: u32 = 0xbda483;
 const SAWDUST_LIGHT: u32 = 0xcfbc9d;
@@ -381,6 +408,8 @@ const SAWDUST_LIGHT: u32 = 0xcfbc9d;
 const WOOD_RING_SCALE: f64 = 0.6;
 /// Low billows of sawdust that settle round a burst crate and linger.
 const SETTLING_DUST: usize = 4;
+/// How much of a burst crate's dust is the ground's own.
+const CRATE_DUST_SOIL: f64 = 0.55;
 const SETTLING_BLOWN: f64 = 1.2;
 
 /// The dust a cargo crate raises.
@@ -410,6 +439,9 @@ enum Struck {
     /// A fallen cottage's pile: a flash and a column of plaster dust boiling up
     /// off it and drifting away.
     Rubble,
+    /// Parts broken out of a cottage's siding by a shell flying on through, or by a hull:
+    /// their dust alone.
+    Breach,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -462,13 +494,13 @@ const SHAPES: [Shape; 4] = [
         reach: 1.0,
         rise: 0.8,
         column: 1.0,
-        late_from: FIRE_PUFFS,
+        late_from: usize::MAX,
         late: 0.0,
         size: 1.0,
     },
     Shape {
         seams: 6,
-        arc: 2.5,
+        arc: 3.8,
         reach: 1.4,
         rise: 0.7,
         column: 0.8,
@@ -482,7 +514,7 @@ const SHAPES: [Shape; 4] = [
         reach: 0.75,
         rise: 0.6,
         column: 1.9,
-        late_from: FIRE_PUFFS,
+        late_from: usize::MAX,
         late: 0.0,
         size: 0.92,
     },
@@ -548,7 +580,7 @@ const TANK_BLASTS: [Look; 3] = [
         fire_spread: 1.12,
         fire_life: 0.56,
         fire_rise: 1.1,
-        smoke: 0x5c554e,
+        smoke: 0x343335,
         smoke_size: 1.3,
         smoke_rise: 2.8,
         drift: 0.25,
@@ -559,7 +591,7 @@ const TANK_BLASTS: [Look; 3] = [
         fire_spread: 1.0,
         fire_life: 0.58,
         fire_rise: 1.4,
-        smoke: 0x5a5856,
+        smoke: 0x323234,
         smoke_size: 1.22,
         smoke_rise: 3.1,
         drift: 1.2,
@@ -575,7 +607,7 @@ const BARREL_BLASTS: [Look; 3] = [
         fire_spread: 0.76,
         fire_life: 0.5,
         fire_rise: 1.9,
-        smoke: 0x4d4844,
+        smoke: 0x2a292b,
         smoke_size: 1.1,
         smoke_rise: 3.0,
         drift: 0.3,
@@ -586,7 +618,7 @@ const BARREL_BLASTS: [Look; 3] = [
         fire_spread: 0.68,
         fire_life: 0.5,
         fire_rise: 2.1,
-        smoke: 0x4a4542,
+        smoke: 0x282729,
         smoke_size: 1.05,
         smoke_rise: 3.2,
         drift: 1.3,
@@ -597,7 +629,7 @@ const BARREL_BLASTS: [Look; 3] = [
         fire_spread: 0.72,
         fire_life: 0.5,
         fire_rise: 2.2,
-        smoke: 0x524a44,
+        smoke: 0x2d2b2d,
         smoke_size: 1.08,
         smoke_rise: 3.3,
         drift: 0.6,
@@ -792,7 +824,7 @@ impl Blast {
             Kind::Hit(Struck::Stone) => STONE_HIT_LIFETIME,
             Kind::Hit(Struck::Steel) => HIT_LIFETIME,
             Kind::Hit(Struck::Sheet) => SHEET_HIT_LIFETIME,
-            Kind::Hit(Struck::Siding) => SIDING_HIT_LIFETIME,
+            Kind::Hit(Struck::Siding | Struck::Breach) => SIDING_HIT_LIFETIME,
             Kind::Hit(Struck::Rubble) => RUBBLE_HIT_LIFETIME,
             Kind::Landing => LANDING_LIFETIME,
             Kind::TowerCrash => COLLAPSE_LIFETIME,
@@ -1113,7 +1145,35 @@ impl ExplosionEffects {
             self.event(&out, random);
         }
         let fire = matches!(event.kind, SimEventType::Explosion | SimEventType::Death);
+        // A part broken out of a cottage's outer wall, a boarded window too, bursts out of
+        // that face as a siding hit's does: thrown on with the shell its dust stayed in the
+        // room, unseen under the roof. A shell breaks several parts at once: one burst.
+        let breach = (event.kind == SimEventType::Shatter
+            && event.cover_kind == Some(CoverKind::House))
+        .then(|| {
+            self.walls
+                .strike(event.x, event.height.unwrap_or(HIT_HEIGHT), event.z)
+        })
+        .flatten()
+        .filter(|strike| {
+            strike.material == WallMaterial::Siding
+                && (f64::from(strike.point.x) - event.x).hypot(f64::from(strike.point.z) - event.z)
+                    < BREACH_DEPTH
+        });
+        if let Some(strike) = breach
+            && self.blasts.iter().any(|blast| {
+                blast.active
+                    && matches!(blast.kind, Kind::Hit(Struck::Siding | Struck::Breach))
+                    && blast.age < BREACH_SECONDS
+                    && (blast.x - f64::from(strike.point.x))
+                        .hypot(blast.z - f64::from(strike.point.z))
+                        < BREACH_APART
+            })
+        {
+            return;
+        }
         let wood = match (event.kind, event.cover_kind) {
+            _ if breach.is_some() => None,
             (SimEventType::Impact, Some(CoverKind::Cargo))
             | (
                 SimEventType::Shatter,
@@ -1128,11 +1188,13 @@ impl ExplosionEffects {
             && event.cover_kind.is_none()
             && event.height.is_none())
         .then(|| self.walls.strike(event.x, 1.0, event.z))
-        .flatten();
+        .flatten()
+        .or(breach);
         // A shell bursting in a fallen cottage's pile: a dull hit in its dust.
         let rubble =
             event.kind == SimEventType::Impact && event.cover_kind == Some(CoverKind::House);
         let struck = match event.kind {
+            _ if breach.is_some() => Some(Struck::Breach),
             SimEventType::Impact if rubble => Some(Struck::Rubble),
             SimEventType::Impact if event.cover_kind.is_none() => Some(if event.height.is_some() {
                 Struck::Steel
@@ -1487,6 +1549,7 @@ impl ExplosionEffects {
                     BLAST_LIGHT * BURNOUT_FIRE_SCALE * s * blast.fire_light(t, &blast.look()),
                     LIGHT_HEIGHT * s * BURNOUT_FIRE_SCALE + LIGHT_LIFT,
                 ),
+                Kind::Hit(Struck::Breach) => continue,
                 Kind::Hit(_) => (HIT_LIGHT * (-t * HIT_LIGHT_DECAY).exp(), blast.y + 0.6),
                 _ => continue,
             };
@@ -1651,7 +1714,7 @@ impl ExplosionEffects {
                 self.skirt(&inner, t, b.dust);
                 self.fireball(&inner, t, &look, linear(TANK_SMOKE), streaks);
                 self.burnout(b, t);
-                self.burnout_flare(b, t, streaks);
+                self.burnout_flare(b, t);
                 self.ring(b, t, inner.scale);
             }
             Kind::Landing => self.skirt(b, t, scaled(b.dust, 1.05)),
@@ -1697,7 +1760,7 @@ impl ExplosionEffects {
                     self.column(b, t, lifetime, &look, smoke, true);
                 }
                 if b.kind == Kind::Tank {
-                    self.turret_jet(b, t, smoke, streaks);
+                    self.turret_jet(b, t, smoke);
                 }
                 if b.kind == Kind::Barrel {
                     let fire = fuel_fire(b, t, lifetime, streaks);
@@ -1828,18 +1891,18 @@ impl ExplosionEffects {
             if age <= 0.0 || age >= end {
                 continue;
             }
-            let reach = (0.5 + (1.8 + 2.4 * r3) * settle(age, 3.0 + 3.0 * r2)) * s;
-            let size = (0.6 + 0.35 * r1 + (0.95 + 0.6 * r2) * age.sqrt()) * s;
+            let reach = (0.9 + (1.9 + 2.4 * r3) * settle(age, 3.0 + 3.0 * r2)) * s;
+            let size = (0.5 + 0.3 * r1 + (0.75 + 0.5 * r2) * age.sqrt()) * s;
             let puff = Puff {
                 position: [
                     b.x + draw.cos * reach + WIND[0] * age * 0.9,
-                    0.15 * s + size * 0.2,
+                    0.1 * s + size * 0.15,
                     b.z + draw.sin * reach + WIND[1] * age * 0.9,
                 ],
                 size,
                 color: scaled(color, 0.8 + 0.25 * r2),
                 opacity: (age / 0.05).min(1.0)
-                    * (0.26 + 0.18 * r3)
+                    * (0.2 + 0.14 * r3)
                     * (1.0 - smoothstep(age, 0.25, end))
                     * (0.9 * s / size).clamp(0.35, 1.0),
                 seed: b.phase * 0.53 + jf * 0.137,
@@ -1880,7 +1943,7 @@ impl ExplosionEffects {
         for (j, draw) in b.draws.column.iter().enumerate() {
             let jf = j as f64;
             let [r1, r2, r3] = draw.r;
-            let born = 0.1 + jf * 0.05 + r1 * 0.04;
+            let born = 0.085 + jf * 0.05 + r1 * 0.04;
             let age = t - born;
             let life = lifetime - born;
             // By 85% of its life the billow has thinned to nothing.
@@ -1908,12 +1971,13 @@ impl ExplosionEffects {
                 color: scaled(
                     smoke,
                     (0.85 + 0.2 * r3)
+                        * (0.5 + 0.5 * smoothstep(age, 0.1, 1.1))
                         * (1.0 + SUNWARD_SHADE * (SUNWARD[0] * draw.cos + SUNWARD[1] * draw.sin)),
                 ),
                 // Thinning as it climbs, so the column frays out overhead rather
                 // than standing as one dark mass.
                 opacity: (age / 0.2).min(1.0)
-                    * 0.48
+                    * COLUMN_DENSITY
                     * thin
                     * (COLUMN_FOOT + (1.0 - COLUMN_FOOT) * smoothstep(y, 1.6 * s, 3.4 * s))
                     * (1.0 - 0.55 * smoothstep(y, 2.5 * s, 7.5 * s))
@@ -1932,9 +1996,9 @@ impl ExplosionEffects {
     /// the hull stays in sight, and fly out and up. Each lobe cools from its rim
     /// through orange and deep red into the soot it carries, so a dark sooty rim
     /// takes over within a third of a second while the hearts burn on a beat
-    /// longer. The soot then climbs on its own heat, each lobe at its own rate so
-    /// the cloud tears apart as it rises, swells, pales and thins on the wind:
-    /// the blast leaves rising wisps, never a sitting ball.
+    /// longer. A few small licks tear off the top, climb away and burn out. The soot
+    /// then climbs on its own heat, each lobe at its own rate so the cloud tears apart
+    /// as it rises, swells, pales and thins on the wind: the blast leaves rising wisps, never a sitting ball.
     fn fireball(
         &mut self,
         b: &Blast,
@@ -1975,9 +2039,20 @@ impl ExplosionEffects {
             let jf = j as f64;
             let [r1, r2, r3, r4] = draw.r;
             let late = j >= shape.late_from;
-            let age = t - r1 * 0.035 - if late { shape.late } else { 0.0 };
-            // Once its soot has thinned to nothing (`gone` below) the lobe is spent.
-            let soot_end = soot_seconds + 0.7 * r3;
+            let wait = match (late, vehicle) {
+                (false, _) => 0.0,
+                (true, false) => shape.late,
+                (true, true) => shape.late * HULL_LATE,
+            };
+            let age = t - r1 * 0.035 - wait;
+            // Once its soot has thinned to nothing (`gone` below) the lobe is spent. A
+            // lick is too thin to leave much.
+            let lick = j >= FIRE_PUFFS - FIRE_LICKS;
+            let soot_end = if lick {
+                LICK_SOOT
+            } else {
+                soot_seconds + 0.7 * r3
+            };
             if age <= 0.0 || (age - look.fire_life * 0.5).max(0.0) >= soot_end {
                 continue;
             }
@@ -1987,22 +2062,40 @@ impl ExplosionEffects {
             // Seam lobes fan out over the eruption's arc; the middle ones keep the
             // golden angle (`BlastDraws`).
             let (reach, height, size) = if seam {
+                let [least, span] = if vehicle { HULL_ROLL } else { [0.26, 0.46] };
                 let reach =
-                    source + (0.25 + 0.38 * r3) * shape.reach * look.fire_spread * spread * out;
+                    source + (least + span * r3) * shape.reach * look.fire_spread * spread * out;
                 let height = seam_height + 0.3 * r2 + 1.0 * shape.rise * out;
                 // A few big lobes among smaller ones, all wide enough to meet their
                 // neighbours: one rolling fireball, not a ring of pops.
-                let size = 0.25 + (0.72 + 0.68 * r1 * r1) * out;
+                let size = 0.24 + (0.53 + 0.7 * r1 * r1) * out;
+                let size = if vehicle {
+                    size * (1.32 - HULL_ROLL_TAPER * r3)
+                } else {
+                    size
+                };
                 (reach, height, size)
+            } else if lick {
+                // Still climbing when the ball has stopped growing, and thinning out.
+                let climb = (LICK_CLIMB[0] + LICK_CLIMB[1] * r2) * settle(age, 2.6) / 2.6;
+                let reach = 0.2 + (0.4 + 0.9 * r3) * out;
+                let size = 0.16 + (0.3 + 0.32 * r1) * out;
+                (reach, hatch_height + 0.35 * column * out + climb, size)
             } else {
                 let reach = 0.1 + 0.5 * r3 * out;
                 let height = hatch_height + column * (1.0 + 1.3 * r3) * settle(age, 6.0 + 3.0 * r2);
-                let size = 0.22 + (0.66 + 0.5 * r1 * r1) * out;
+                let size = 0.2 + (0.44 + 0.62 * r1 * r1) * out;
                 (reach, height, size)
             };
             // White-hot for the flash's first frames, then the lobe's own cooling.
-            let heat = fire_heat(age, cooling * (0.8 + 0.45 * r4))
-                + FLASH_HEAT * (-age / FLASH_HEAT_SECONDS).exp();
+            // A vehicle's rim turns to soot first, so its ball blackens from outside in.
+            let rim = if vehicle && seam {
+                RIM_COOLING * r3
+            } else {
+                0.0
+            };
+            let heat = fire_heat(age, cooling * (0.72 + 0.6 * r4 + rim))
+                + if late { 0.4 } else { 1.0 } * FLASH_HEAT * (-age / FLASH_HEAT_SECONDS).exp();
             let fire = burning(heat);
             // Soot rises on its own heat once the fire is out, each lobe at its own
             // rate, so the cloud tears apart into rising wisps.
@@ -2015,7 +2108,7 @@ impl ExplosionEffects {
             // The burning part shrinks back a little as it cools; the soot it
             // leaves keeps spreading.
             let size = size * lobe * (0.84 + 0.16 * fire) * s * look.fire_size * shape.size
-                + (0.35 + 0.3 * r2) * soot_age * s.sqrt();
+                + (0.29 + 0.26 * r2) * soot_age * s.sqrt();
             let pale = smoothstep(soot_age, 0.1, 0.1 + SOOT_SECONDS);
             let carry = soot_age * soot_age * 0.5;
             let mut x =
@@ -2037,9 +2130,9 @@ impl ExplosionEffects {
                     z -= uz * (along - limit);
                 }
             }
-            // Each seam glows white-hot round the hull for the flash's first frames,
-            // outlining the hull rather than hiding it.
-            if vehicle && seam && age < SEAM_FLASH_SECONDS {
+            // Each outer lobe of the first burst starts from a white-hot point at the turret
+            // ring; a late one's stood alone over the dark hull as a pale ball.
+            if vehicle && seam && !late && age < SEAM_FLASH_SECONDS {
                 let k = age / SEAM_FLASH_SECONDS;
                 let [r, g, bl] = SEAM_FLASH_COLOR;
                 glow(
@@ -2056,6 +2149,7 @@ impl ExplosionEffects {
             // Jets up the middle burst tall, lobes out of the seams wide; both
             // round out as they turn to soot.
             let burst = match (seam, vehicle) {
+                _ if lick => 1.45 + 0.35 * r4,
                 (true, true) => 0.8 + 0.15 * r4,
                 (true, false) => 1.0 + 0.2 * r4,
                 (false, true) => 1.05 + 0.25 * r4,
@@ -2074,7 +2168,7 @@ impl ExplosionEffects {
                     heat,
                     erosion: (smoothstep(soot_age, 0.0, 1.4 + 0.6 * r3) * 0.85)
                         .max(0.25 * (1.0 - fire)),
-                    softness: (1.0 - fire) * (0.2 + 0.35 * pale),
+                    softness: (1.0 - fire) * (0.3 + 0.35 * pale),
                     underglow: (heat / 0.45).min(1.0) * 0.85,
                 },
                 stretch,
@@ -2084,35 +2178,8 @@ impl ExplosionEffects {
 
     /// A tank's ammunition cooking off: a jet of fire shooting up from the turret
     /// ring, burning out as it climbs.
-    fn turret_jet(&mut self, b: &Blast, t: f64, smoke: [f64; 3], streaks: &mut PoolBuffer) {
+    fn turret_jet(&mut self, b: &Blast, t: f64, smoke: [f64; 3]) {
         let s = b.scale;
-        if t < JET_SECONDS {
-            let k = t / JET_SECONDS;
-            let [r, g, bl] = JET_COLOR;
-            for i in 0..2 {
-                let lean = (b.phase + i as f64 * 2.1).cos() as f32 * 0.15;
-                flame(
-                    streaks,
-                    Vec3::new(b.x as f32, (0.8 * s) as f32, b.z as f32),
-                    Vec3::new(
-                        WIND[0] as f32 * 0.1 + lean,
-                        1.0,
-                        WIND[1] as f32 * 0.1 - lean,
-                    )
-                    .normalize(),
-                    (1.5 * s * (1.0 - 0.3 * k)) as f32 * (1.0 - 0.3 * i as f32),
-                    ((2.4 + 3.2 * settle(t, 9.0)) * s) as f32 * (1.0 - 0.25 * i as f32),
-                    (b.phase * 0.37 + i as f64 * 0.41) as f32,
-                    // Reddening as it burns out, never a pale yellow ghost.
-                    [
-                        r,
-                        g * (1.0 - 0.55 * k as f32),
-                        bl * (1.0 - 0.9 * k as f32),
-                        (0.8 * (1.0 - k) * (1.0 - k).sqrt()) as f32,
-                    ],
-                );
-            }
-        }
         for j in 0..3 {
             let jf = j as f64;
             let age = t - 0.05 - jf * 0.07;
@@ -2126,21 +2193,26 @@ impl ExplosionEffects {
             let r2 = hash(b.phase * 0.67 + jf * 1.733);
             let lean = b.phase + jf * 2.399;
             let off = (0.15 + 0.55 * r1) * jf.min(1.0);
-            self.puff(Puff {
-                position: [
-                    b.x + lean.cos() * off + WIND[0] * age * 0.6,
-                    (1.2 + (3.2 + 3.0 * r2) * settle(age, 3.0) * (1.0 - 0.22 * jf)) * s,
-                    b.z + lean.sin() * off + WIND[1] * age * 0.6,
-                ],
-                size: (0.4 + 0.35 * r1 + (0.6 + 0.5 * r2) * age.sqrt()) * s,
-                color: scaled(smoke, 0.7),
-                opacity: (age / 0.04).min(1.0) * 0.95 * burning(heat),
-                seed: b.phase * 0.43 + jf * 0.5,
-                heat,
-                erosion: (1.0 - smoothstep(heat, 0.3, 1.2)) * 0.8,
-                softness: 0.0,
-                underglow: 0.0,
-            });
+            let stretch = 1.0 + JET_STRETCH * (-age / JET_ROUNDS_OUT).exp();
+            push_stretched_puff(
+                &mut self.puffs,
+                Puff {
+                    position: [
+                        b.x + lean.cos() * off + WIND[0] * age * 0.6,
+                        (1.2 + (3.2 + 3.0 * r2) * settle(age, 3.0) * (1.0 - 0.22 * jf)) * s,
+                        b.z + lean.sin() * off + WIND[1] * age * 0.6,
+                    ],
+                    size: (0.4 + 0.35 * r1 + (0.6 + 0.5 * r2) * age.sqrt()) * s,
+                    color: scaled(smoke, 0.7),
+                    opacity: (age / 0.04).min(1.0) * 0.95 * burning(heat),
+                    seed: b.phase * 0.43 + jf * 0.5,
+                    heat,
+                    erosion: (1.0 - smoothstep(heat, 0.3, 1.2)) * 0.8,
+                    softness: 0.0,
+                    underglow: 0.0,
+                },
+                stretch,
+            );
         }
     }
 
@@ -2222,21 +2294,8 @@ impl ExplosionEffects {
     /// A burnout's moment: the ammunition goes inside the hull, so fire jets out
     /// of its hatches and a gout of fire and black smoke rolls up off it, much
     /// smaller than a cook-off's fireball.
-    fn burnout_flare(&mut self, b: &Blast, t: f64, streaks: &mut PoolBuffer) {
+    fn burnout_flare(&mut self, b: &Blast, t: f64) {
         let s = b.scale;
-        if t < JET_SECONDS {
-            let k = t / JET_SECONDS;
-            let [r, g, bl] = JET_COLOR;
-            flame(
-                streaks,
-                Vec3::new(b.x as f32, (0.9 * s) as f32, b.z as f32),
-                Vec3::new(WIND[0] as f32 * 0.1, 1.0, WIND[1] as f32 * 0.1).normalize(),
-                (1.1 * s * (1.0 - 0.3 * k)) as f32,
-                ((1.6 + 2.0 * settle(t, 9.0)) * s) as f32,
-                (b.phase * 0.29).fract() as f32,
-                [r, g, bl, ((1.0 - k) * (1.0 - k).sqrt() * 0.85) as f32],
-            );
-        }
         let smoke = linear(TANK_SMOKE);
         for j in 0..BURNOUT_BILLOWS {
             let jf = j as f64;
@@ -2312,6 +2371,10 @@ impl ExplosionEffects {
     /// burst of fire that burns out at once and a gout of smoke or grit.
     fn hit(&mut self, b: &Blast, struck: Struck, t: f64, streaks: &mut PoolBuffer) {
         let y = b.y.max(0.3);
+        if struck == Struck::Breach {
+            self.siding_dust(b, t, y, b.dust);
+            return;
+        }
         let at = Vec3::new(b.x as f32, y as f32, b.z as f32);
         // A small hot point in a warm bloom, kept below white so the struck
         // hull keeps its silhouette; the sparks carry the rest.
@@ -2319,8 +2382,8 @@ impl ExplosionEffects {
         let wall = struck != Struck::Steel;
         let (flash_seconds, flare) = match struck {
             Struck::Sheet => (0.14, 2.3),
-            Struck::Stone | Struck::Siding | Struck::Rubble => (0.12, 1.8),
-            Struck::Steel => (0.09, 1.0),
+            Struck::Stone | Struck::Siding | Struck::Breach | Struck::Rubble => (0.12, 1.8),
+            Struck::Steel => (0.1, 1.5),
         };
         // Concrete and plaster flash white and burst into powder; only steel burns.
         let powder = matches!(struck, Struck::Stone | Struck::Siding | Struck::Rubble);
@@ -2348,9 +2411,9 @@ impl ExplosionEffects {
             );
         }
         let (color, softness, rise) = match struck {
-            Struck::Steel => (linear(HIT_SMOKE), 0.2, 1.5),
+            Struck::Steel => (linear(HIT_SMOKE), 0.3, 2.1),
             Struck::Sheet => (linear(STEEL_SOOT), 0.3, 1.2),
-            Struck::Stone | Struck::Siding | Struck::Rubble => (b.dust, 0.85, 0.8),
+            Struck::Stone | Struck::Siding | Struck::Breach | Struck::Rubble => (b.dust, 0.85, 0.8),
         };
         let heat = fire_heat(t, 9.0);
         if !powder && burning(heat) > 0.0 {
@@ -2396,8 +2459,9 @@ impl ExplosionEffects {
             self.breach_smoke(b, t, y);
         }
         // A wall blows its grit or soot out of the face it struck, each billow
-        // its own distance and size; a hull's smoke just rolls.
-        let [bx, bz] = if wall { b.direction } else { [0.0; 2] };
+        // its own distance and size; a hull's smoke is thrown back off the plate, clear
+        // of the tank it would hide.
+        let [bx, bz] = b.direction.map(|d| if wall { d } else { d * STEEL_THROW });
         if stone {
             self.grit_fall(b, t, color);
         }
@@ -2419,7 +2483,9 @@ impl ExplosionEffects {
             let size = match struck {
                 Struck::Stone => (0.45 + 1.25 * age.sqrt()) * (0.75 + 0.5 * r),
                 Struck::Sheet => (0.4 + 0.95 * age.sqrt()) * (0.8 + 0.4 * r),
-                Struck::Steel | Struck::Siding | Struck::Rubble => 0.4 + 0.9 * age.sqrt(),
+                Struck::Steel | Struck::Siding | Struck::Breach | Struck::Rubble => {
+                    0.4 + 0.9 * age.sqrt()
+                }
             };
             // Held a little over its own radius out of the face, so the wall's
             // soft fade thins only the billow's far edge, never the whole of it.
@@ -2807,7 +2873,8 @@ impl ExplosionEffects {
         }
     }
 
-    /// A cargo crate's dust, in the blast's puff slots.
+    /// A cargo crate's dust, in the blast's puff slots: thin, and mostly the ground's own,
+    /// so it stays under the turret of a tank that drives through the crate.
     fn wood_dust(&mut self, b: &Blast, wood: WoodDust, t: f64, lifetime: f64) {
         let s = b.scale;
         // Without a known direction, the blast's own phase picks one.
@@ -2818,6 +2885,7 @@ impl ExplosionEffects {
         };
         let fade = 1.0 - smoothstep(t, lifetime * 0.25, lifetime);
         let erosion = smoothstep(t, lifetime * 0.2, lifetime) * 0.8;
+        let raised = mixed(linear(SAWDUST), b.dust, CRATE_DUST_SOIL);
         match wood {
             WoodDust::Hit => {
                 // Three small puffs blown out of the face, fanning along it.
@@ -2856,18 +2924,18 @@ impl ExplosionEffects {
                         continue;
                     }
                     let angle = b.phase + jf * TAU / 5.0 + (j % 2) as f64 * 0.3;
-                    let roll = (0.8 + 1.7 * settle(age, 3.5)) * s;
+                    let roll = (0.9 + 1.9 * settle(age, 3.5)) * s;
                     let drift = age * 0.45 * s;
-                    let size = (0.95 + 0.9 * age.sqrt()) * s;
+                    let size = (0.8 + 0.7 * age.sqrt()) * s;
                     self.puff(Puff {
                         position: [
                             b.x + angle.cos() * roll + dx * drift,
-                            0.3 * s + size * 0.45,
+                            0.15 * s + size * 0.35,
                             b.z + angle.sin() * roll + dz * drift,
                         ],
                         size,
-                        color: scaled(linear(SAWDUST), 0.88 + jf * 0.035),
-                        opacity: (age / 0.08).min(1.0) * fade * 0.58,
+                        color: scaled(raised, 0.88 + jf * 0.035),
+                        opacity: (age / 0.08).min(1.0) * fade * 0.42,
                         seed: b.phase * 0.2 + jf * 0.19,
                         heat: 0.0,
                         erosion,
@@ -2899,12 +2967,12 @@ impl ExplosionEffects {
                     self.puff(Puff {
                         position: [
                             b.x + angle.cos() * 0.35 * s + dx * age * 0.6,
-                            b.y * (0.5 + jf * 0.2) + age * 0.65 * s,
+                            b.y * (0.4 + jf * 0.15) + age * 0.3 * s,
                             b.z + angle.sin() * 0.35 * s + dz * age * 0.6,
                         ],
                         size: (0.5 + 0.7 * age.sqrt()) * s,
                         color: scaled(linear(SAWDUST_LIGHT), 0.97 - jf * 0.05),
-                        opacity: (age / 0.1).min(1.0) * fade * 0.36,
+                        opacity: (age / 0.1).min(1.0) * fade * 0.24,
                         seed: b.phase * 0.6 + jf * 0.41,
                         heat: 0.0,
                         erosion,
@@ -2932,9 +3000,9 @@ impl ExplosionEffects {
                             b.z + angle.sin() * roll + dz * blown + WIND[1] * age * 0.35,
                         ],
                         size,
-                        color: scaled(linear(SAWDUST), 0.92 + 0.04 * jf),
+                        color: scaled(raised, 0.92 + 0.04 * jf),
                         opacity: (age / 0.3).min(1.0)
-                            * 0.3
+                            * 0.24
                             * (1.0 - smoothstep(t, lifetime * 0.55, lifetime)),
                         seed: b.phase * 0.33 + jf * 0.29,
                         heat: 0.0,
@@ -3072,6 +3140,48 @@ mod tests {
             }
             streaks.clear();
         }
+    }
+
+    #[test]
+    fn a_window_shot_out_of_a_cottage_bursts_its_dust_outward_once() {
+        let mut random = CosmeticRandom::default();
+        let mut effects = ExplosionEffects::default();
+        effects.walls.sync(&sloppy_core::sim::RenderState {
+            covers: vec![sloppy_core::sim::render_state::RenderCover {
+                kind: CoverKind::House,
+                w: 5.0,
+                d: 7.0,
+                h: 4.9,
+                alive: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        // Three boards of one window in the wall at z = 3.5, shot from outside.
+        for x in [-0.2, 0.0, 0.3] {
+            let mut event = SimEvent::at(SimEventType::Shatter, x, 3.4);
+            event.height = Some(1.4);
+            event.cover_kind = Some(CoverKind::House);
+            event.from = Some(Point3::new(0.0, 1.4, 12.0));
+            effects.event(&event, &mut random);
+        }
+        assert_eq!(effects.active(), 1, "one burst for the shell");
+        let mut streaks = PoolBuffer::new(16);
+        effects.update(0.3, &mut streaks);
+        assert!(!effects.puffs.is_empty());
+        assert!(
+            effects
+                .puffs
+                .records()
+                .iter()
+                .all(|r| r.translation().z > 3.5)
+        );
+        assert!(streaks.is_empty(), "dust alone: nothing went off");
+        // A partition deep inside keeps its dust in the room.
+        let mut event = SimEvent::at(SimEventType::Shatter, 0.0, 0.5);
+        event.cover_kind = Some(CoverKind::House);
+        effects.event(&event, &mut random);
+        assert_eq!(effects.blasts[1].kind, Kind::Wood(WoodDust::Hit));
     }
 
     #[test]

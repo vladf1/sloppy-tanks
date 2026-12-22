@@ -55,16 +55,19 @@ const PUFF_GROUND_SOFTNESS: f32 = 0.3;
 // Smoke this close to the camera (m) thins away, so a billow drifting up past a
 // low camera never becomes a flat curtain over the view.
 const PUFF_NEAR_FADE: vec2f = vec2f(2.5, 8.5);
+// Fire is gone in a few frames, so it may burn closer: a cockpit sees its own gun's flash.
+const PUFF_FIRE_NEAR_FADE: vec2f = vec2f(1.2, 3.5);
 
 // How much of a puff survives at world point `p`: the ground's and the walls'
 // soft-particle fade along the view. The walls are material.params: up to three
 // boxes as (centre x, centre z, half width, half depth) standing on the ground,
 // their heights in params[3].xyz and their count in params[3].w (`walls.rs`).
-fn puff_wall_fade(p: vec3f) -> f32 {
+fn puff_wall_fade(p: vec3f, fiery: f32) -> f32 {
     let ray = normalize(p - frame.camera_position.xyz);
     // Every component away from zero, so the slabs' divisions stay finite.
     let dir = select(ray, vec3f(1e-4), abs(ray) < vec3f(1e-4));
-    var fade = smoothstep(PUFF_NEAR_FADE.x, PUFF_NEAR_FADE.y, length(p - frame.camera_position.xyz));
+    let near = mix(PUFF_NEAR_FADE, PUFF_FIRE_NEAR_FADE, fiery);
+    var fade = smoothstep(near.x, near.y, length(p - frame.camera_position.xyz));
     if dir.y < 0.0 {
         fade = min(fade, smoothstep(0.0, PUFF_GROUND_SOFTNESS, p.y / -dir.y));
     }
@@ -133,7 +136,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // of going full of holes. Fine noise breaks the rim's outline so no billow
         // reads as a clean disc.
         let lumpiness = mix(0.62, 0.34, softness);
-        let rim = mix(0.8, 0.94, softness);
+        // Fire fills its card nearly to the edge, since most of its wide feather is faint.
+        let rim = mix(mix(0.8, 0.94, softness), 0.96, fiery);
         let n1 = puff_noise(p * 2.1 + offset - boil);
         // The edge falls with every octave, each in 0..1: where even the finer ones
         // at their fullest leave it past the rim, the puff is empty.
@@ -147,13 +151,16 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             }
             let noise = n1.x * 0.55 + n2.x * 0.3 + n3.x * 0.15;
             let edge = base - swell * noise - (n3.x - 0.5) * 0.04;
-            // Fire keeps a crisper edge than smoke, so its billows read as
-            // shapes rather than a blur.
-            let feather = mix(0.2, 0.56, softness) * (1.0 - 0.4 * fiery) + erosion * 0.16;
+            // Fire thins out over a wide band, ragged with the noise: a glowing gas has
+            // no outline, and an edge as crisp as a billow's made its lobes read as clay.
+            let feather = mix(mix(0.2, 0.56, softness), 0.5, fiery) + erosion * 0.16;
             // The card's own edge is always clear, however far the noise pushes the
             // rim, so no puff shows the straight side of its quad.
             let window = 1.0 - smoothstep(0.8, 1.0, radius);
-            density = (1.0 - smoothstep(rim - feather, rim, edge)) * window * puff_wall_fade(f.world);
+            // Behind that soft edge fire is thick: its opacity builds fast inward, or a
+            // blast seen from beside it against a wall washed out into a pale veil.
+            let body = 1.0 - smoothstep(rim - feather, rim, edge);
+            density = mix(body, body * (2.0 - body), fiery) * window * puff_wall_fade(f.world, fiery);
             if density > 0.0 {
                 // The billows' slope, turned back from the noise's frame to the card's.
                 let slope = n1.yz * 1.15 + n2.yz * 1.38 + n3.yz * 0.4;
@@ -202,7 +209,10 @@ fn puff_color(
     let self_shadow = mix(0.55, 1.05, smoothstep(-0.9, 0.6, point.y + (n1 - 0.5) * 0.6));
     let occlusion = (0.6 + 0.4 * open) * belly * self_shadow;
     // The shade side cools toward the sky's blue against the warm sunlit one.
-    let lit = frame.sun_color.rgb * direct * 1.75 * mix(0.6, 1.0, self_shadow);
+    // A low sun is orange enough to turn charcoal smoke and concrete dust the same tan, so
+    // only half of its hue reaches a billow.
+    let sun_light = mix(vec3f(dot(frame.sun_color.rgb, vec3f(0.2126, 0.7152, 0.0722))), frame.sun_color.rgb, 0.5);
+    let lit = sun_light * direct * 1.75 * mix(0.6, 1.0, self_shadow);
     var color = albedo * (lit + hemisphere * occlusion * vec3f(0.7, 0.75, 0.86)) * RECIPROCAL_PI;
 
     var glow = 0.0;
@@ -211,20 +221,24 @@ fn puff_color(
         // As a fire puff cools its rim goes first, through deep red into the soot it
         // carries, so a fireball keeps a dark smoky rim and then turns to smoke.
         let core = clamp(1.0 - radius * 0.85, 0.0, 1.0);
-        // Broad noise only, so the bands cool in large lobes rather than speckles,
-        // sharpened so the fire splits into bright billows with dark creases of
-        // soot laced between them rather than one flat orange blob.
-        let broad = mix(n1 * 0.85 + n2 * 0.15, noise, 0.35);
+        // The first frames burn white nearly to the rim; then the soot closes in from it.
+        let flash = smoothstep(1.5, 2.6, heat);
+        let reach = mix(core * core, sqrt(core), flash);
+        let soot = 0.95 * (1.0 - smoothstep(0.35, 1.0, heat)) * radius * (1.12 - noise);
+        // Mostly the billows' own noise over its broadest octave, so the fire cools in
+        // ragged lobes rather than speckles or discs, sharpened so it splits into bright
+        // billows with dark creases of soot laced between them.
+        let broad = mix(n1 * 0.85 + n2 * 0.15, noise, 0.75);
         let lobes = smoothstep(0.28, 0.74, broad);
-        // The creases cut the outside of a lobe, never its heart: a cold middle
-        // inside a burning rim read as a flat ring.
-        let split = mix(0.15 + 1.05 * lobes, 0.8 + 0.4 * lobes, core * core);
-        let temperature = puff_bands(heat * (0.14 + 0.86 * core * core) * split);
+        // The creases cut the outside of a lobe deepest and its heart least: a cold
+        // middle inside a burning rim read as a flat ring, and a smooth one as a disc.
+        let split = mix(0.15 + 1.05 * lobes, mix(0.45 + 0.85 * lobes, 1.1, flash), core * core);
+        let temperature = max(puff_bands(heat * (0.14 + 0.86 * reach) * split) - soot, 0.0);
         glow = smoothstep(0.05, 0.32, temperature);
-        // Each lobe of a fireball is brighter on its upper face and deepens into
-        // its folds, so the fire keeps its rolling volume.
-        let lobe = 0.5 + 0.7 * smoothstep(-0.35, 0.85, dot(normal, frame.camera_up.xyz) * 0.7 + (n2 - 0.5) * 0.9)
-            * (0.75 + 0.25 * smoothstep(0.3, 0.7, noise));
+        // Fire deepens into its folds, and only a little toward its underside: it lights
+        // itself, and a shaded belly made each lobe a painted ball.
+        let lobe = 0.62 + 0.2 * smoothstep(-0.35, 0.85, dot(normal, frame.camera_up.xyz) * 0.7 + (n2 - 0.5) * 0.9)
+            + 0.36 * smoothstep(0.3, 0.68, noise);
         color = mix(color, puff_fire(temperature) * mix(1.0, lobe, fiery), glow);
     }
     if underglow > 0.0 {

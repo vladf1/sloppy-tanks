@@ -82,8 +82,9 @@ const VEHICLE_BEVEL_LIFT_LIT: f32 = 2.6;
 const VEHICLE_BEVEL_LIT_PIXEL_FROM: f32 = 0.05;
 const VEHICLE_BEVEL_LIT_PIXEL_TO: f32 = 0.12;
 // The highlight's share of the bare steel under the paint: paint alone lifted this
-// far turned a red edge pink.
-const VEHICLE_BEVEL_STEEL: f32 = 0.3;
+// far turned a red edge pink. The first where the edge still holds its paint, the
+// second where the rub field has worn it bare.
+const VEHICLE_BEVEL_STEEL: vec2f = vec2f(0.34, 0.8);
 const VEHICLE_BEVEL_TINT: f32 = 0.9;
 // Dust and wet mud (linear) and how strongly they cover the lowest armor. In a
 // round (the atmosphere on) the dust takes this share of its hue from the map's
@@ -107,6 +108,11 @@ const VEHICLE_GRIME_STRENGTH: f32 = 0.8;
 // otherwise texture them in world space as they drive.
 const VEHICLE_PAINT_ROUGHNESS: f32 = 0.44;
 const VEHICLE_DECK_ROUGHNESS: f32 = 0.54;
+// The turret roof takes a soft sheen of the sun for the overhead camera: smoother than
+// the hull's decks, and its normal crowned by this much at a plate's border, so the
+// highlight lies over one side of the roof and slides across it as the turret turns.
+const VEHICLE_ROOF_ROUGHNESS: f32 = 0.4;
+const VEHICLE_ROOF_CROWN: f32 = 0.34;
 const VEHICLE_SHEEN_BREAKUP: f32 = 0.1;
 const VEHICLE_DIRT_ROUGHNESS: f32 = 0.92;
 const VEHICLE_STEEL_ROUGHNESS: f32 = 0.55;
@@ -130,7 +136,14 @@ const VEHICLE_SOOT: vec3f = vec3f(0.014, 0.012, 0.011);
 const VEHICLE_SOOT_ROUGHNESS: f32 = 0.85;
 // In a round, team paint keeps this share of its saturation: the maps' grades
 // saturate, and a full-strength red clipped every sunlit plate to one value.
-const VEHICLE_ROUND_SATURATION: f32 = 0.84;
+// The blue, which the sky's own light pushes toward azure, holds back a little further
+// (the second); a red as grey turned salmon.
+const VEHICLE_ROUND_SATURATION: vec2f = vec2f(0.84, 0.78);
+// The paint's brightness from above: a tank is the brightest, cleanest thing on its
+// ground, its decks and roofs lightest and its upright plates a step darker, so the
+// boxy form reads at a glance.
+const VEHICLE_ROUND_TOP: f32 = 1.16;
+const VEHICLE_ROUND_SIDE: f32 = 0.9;
 // Pixel sizes (metres) between which a plate counts as seen close up, and the share
 // of its value lift above 1 it keeps there.
 const VEHICLE_CLOSE_PIXEL: vec2f = vec2f(0.004, 0.01);
@@ -238,7 +251,7 @@ const VEHICLE_DECK_DUST_FILM: f32 = 0.3;
 // roof, which keeps the team color the overhead camera reads, about a third of it, so
 // a hull sits in its world and the turret stands off it as the brighter mass.
 // Paint values above `VEHICLE_TURRET_VALUE` are the turret's (`VEHICLE_VALUES`).
-const VEHICLE_DECK_DUST_FAR: f32 = 0.2;
+const VEHICLE_DECK_DUST_FAR: f32 = 0.3;
 const VEHICLE_TURRET_VALUE: vec2f = vec2f(0.92, 1.0);
 const VEHICLE_DECK_DUST_DRIFT: f32 = 0.6;
 const VEHICLE_DECK_DUST_MIN_PLATE: f32 = 0.25;
@@ -262,7 +275,7 @@ const VEHICLE_SPLASH_FEATHER: f32 = 0.1;
 const VEHICLE_SPLASH_TOP: f32 = 0.12;
 const VEHICLE_DUST_FILM: f32 = 0.1;
 // The road film's strength at the ground line.
-const VEHICLE_ROAD_FILM: f32 = 0.66;
+const VEHICLE_ROAD_FILM: f32 = 0.74;
 // Cells per metre of the fine breakup in settled deck dust.
 const VEHICLE_DECK_DUST_GRAIN: f32 = 9.0;
 // Edge wear: how far toward a convex edge the chip field is exposed, and how much
@@ -281,6 +294,11 @@ const VEHICLE_CHIP_CLUSTER: f32 = 2.2;
 // much either way: broad enough never to read as speckle.
 const VEHICLE_FADE_CELLS: f32 = 3.2;
 const VEHICLE_FADE_VALUE: f32 = 0.12;
+// The same field weathers the paint for the overhead camera: where it runs high the sun
+// has chalked the enamel toward a pale grey of its own hue, where it runs low oil and
+// soot have soaked in. Shares of the paint at each patch's middle.
+const VEHICLE_CHALKED: vec3f = vec3f(0.56, 0.74, 0.16);
+const VEHICLE_SOAKED: vec3f = vec3f(0.44, 0.24, 0.12);
 // Worn paint along convex edges: before it chips through, the paint along an
 // edge rubs thin and pale in broken runs a few centimetres wide, down
 // toward bare steel. Resolved while a pixel is smaller than these sizes, so it
@@ -337,6 +355,8 @@ struct VehicleEdges {
     recess: f32,
     // Outward directions of the bevels the pixel lies in, weighted by the band.
     roll: vec3f,
+    // Outward from the plate's middle, 1 at a marked border.
+    crown: vec3f,
     // Metres to the nearest marked border, and the plate's narrowest width.
     nearest: f32,
     narrowest: f32,
@@ -370,6 +390,7 @@ fn vehicle_channel(c: f32, gradient: vec3f, bevel_width: f32, e: ptr<function, V
     let across = gradient / g;
     let far = floor(state / 3.0);
     let near = state - far * 3.0;
+    (*e).crown += across * ((2.0 * t - 1.0) * select(0.0, 1.0, min(near, far) > 0.5));
     vehicle_border(near, t * width, -across, bevel_width, e);
     vehicle_border(far, (1.0 - t) * width, across, bevel_width, e);
 }
@@ -866,7 +887,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let paint_luma = dot(paint_rgb, vec3f(0.2126, 0.7152, 0.0722));
     // Studio cards light the paint with a strong key and rim under ACES, whose
     // shoulder turns a bright red pink: they show it a step deeper.
-    let round_paint = mix(vec3f(paint_luma), paint_rgb, select(VEHICLE_STUDIO_SATURATION, VEHICLE_ROUND_SATURATION, atmosphere_on()))
+    let round_saturation = select(VEHICLE_ROUND_SATURATION.x, VEHICLE_ROUND_SATURATION.y, paint_rgb.b > paint_rgb.r);
+    let round_paint = mix(vec3f(paint_luma), paint_rgb, select(VEHICLE_STUDIO_SATURATION, round_saturation, atmosphere_on()))
         * select(VEHICLE_STUDIO_VALUE, 1.0, atmosphere_on());
     let near_team = close * team * armor * select(0.0, 1.0, atmosphere_on());
     let near_paint = mix(vec3f(paint_luma), round_paint, VEHICLE_CLOSE_SATURATION) * VEHICLE_CLOSE_VALUE;
@@ -952,19 +974,27 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let panel = mix(1.0, mix(VEHICLE_PANEL_BORDER, 1.0, smoothstep(0.0, panel_reach, edges.nearest)), panel_resolved);
     let fade = value_noise(metres * VEHICLE_FADE_CELLS) * 0.65 + value_noise(metres * VEHICLE_FADE_CELLS * 2.7 + 3.1) * 0.35;
     var color = base * (1.0 + (fade - 0.5) * 2.0 * VEHICLE_FADE_VALUE * mix(1.0, VEHICLE_CLOSE_FADE, close)) * panel;
-    // Rubbed edges: a lighter band on each bevel and over chamfer strips.
+    let weathered_far = (1.0 - close) * select(0.0, 1.0, atmosphere_on());
+    let chalked = smoothstep(VEHICLE_CHALKED.x, VEHICLE_CHALKED.y, fade) * VEHICLE_CHALKED.z * weathered_far;
+    color *= mix(1.0, mix(VEHICLE_ROUND_SIDE, VEHICLE_ROUND_TOP, smoothstep(0.2, 0.75, (*s).normal.y)), weathered_far * team);
+    let soaked = (1.0 - smoothstep(VEHICLE_SOAKED.y, VEHICLE_SOAKED.x, fade)) * VEHICLE_SOAKED.z * weathered_far;
+    color = mix(color, vec3f(dot(color, vec3f(0.2126, 0.7152, 0.0722))) * vec3f(1.5, 1.46, 1.38), chalked);
+    color = mix(color, color * VEHICLE_GRIME, soaked);
+    // Rubbed edges: a lighter band on each bevel and over chamfer strips, painted here and
+    // worn to steel there.
+    let rub_field = value_noise(metres * VEHICLE_RUB_CELLS + 9.1) * 0.65 + grime * 0.35;
+    let bared = smoothstep(0.42, 0.58, rub_field);
     let roll_length = length(edges.roll);
     let roll_direction = edges.roll / max(roll_length, 1e-4);
     let edge_light = select(0.0, clamp(max(dot(roll_direction, frame.sun_direction.xyz), roll_direction.y), 0.0, 1.0), roll_length > 1e-4);
     let lit_resolved = 1.0 - smoothstep(VEHICLE_BEVEL_LIT_PIXEL_FROM, VEHICLE_BEVEL_LIT_PIXEL_TO, pixel);
     let lifted = mix(color * mix(VEHICLE_BEVEL_LIFT, VEHICLE_BEVEL_LIFT_LIT, edge_light * lit_resolved),
-        material.params[3].rgb * (0.7 + 0.9 * edge_light), VEHICLE_BEVEL_STEEL);
+        material.params[3].rgb * (0.8 + 1.3 * edge_light), mix(VEHICLE_BEVEL_STEEL.x, VEHICLE_BEVEL_STEEL.y, bared));
     color = mix(color, lifted, max(bevel, chamfer * 0.45 * wide_enough) * VEHICLE_BEVEL_TINT);
     // Worn paint along convex edges of broad plates, in broken runs.
     let rub_resolved = 1.0 - smoothstep(VEHICLE_RUB_PIXEL_FROM, VEHICLE_RUB_PIXEL_TO, pixel);
     let rub_plate = smoothstep(VEHICLE_CHIP_PLATE_FROM, VEHICLE_CHIP_PLATE_TO, edges.narrowest);
-    let rub_field = value_noise(metres * VEHICLE_RUB_CELLS + 9.1) * 0.65 + grime * 0.35;
-    let rub = edges.near_edge * edges.near_edge * smoothstep(0.42, 0.58, rub_field) * select(0.3, 1.0, atmosphere_on())
+    let rub = edges.near_edge * edges.near_edge * bared * select(0.3, 1.0, atmosphere_on())
         * rub_resolved * rub_plate * (1.0 - chamfer) * VEHICLE_RUB_STRENGTH;
     color = mix(color, mix(color * VEHICLE_RUB_LIFT, material.params[3].rgb * (0.8 + 0.5 * grime), VEHICLE_RUB_STEEL), rub);
     // Grime settled into recesses, patchy along their length.
@@ -1147,13 +1177,15 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         + (0.5 - grime) * VEHICLE_SHEEN_BREAKUP * (1.0 - deck) + streak * 0.08
         + (grain - 0.5) * 0.08 * grain_resolved + (fade - 0.5) * 2.0 * VEHICLE_ROUGHNESS_DRIFT
         - rubbed * VEHICLE_RUB_POLISH;
-    roughness = mix(roughness, VEHICLE_DIRT_ROUGHNESS, max(dirt, recess * 0.6));
+    let roof = deck * (1.0 - hull_deck) * (1.0 - chamfer) * team * weathered_far;
+    roughness = mix(roughness, VEHICLE_ROOF_ROUGHNESS, roof);
+    roughness = mix(roughness, VEHICLE_DIRT_ROUGHNESS, max(dirt * (1.0 - 0.6 * roof), recess * 0.6));
     roughness = mix(roughness, VEHICLE_STEEL_ROUGHNESS, max(max(chip, chip_lip), lug * VEHICLE_TREAD_WEAR));
     roughness = mix(roughness, VEHICLE_SOOT_ROUGHNESS, soot);
     roughness = mix(roughness, VEHICLE_STEEL_ROUGHNESS, scratch);
     (*s).roughness = clamp(roughness + finish, 0.0, 1.0);
     (*s).metalness = mix((*s).metalness, VEHICLE_STEEL_METALNESS, max(chip_lip * (1.0 - chip), lug * VEHICLE_TREAD_WEAR));
-    (*s).normal = normal;
+    (*s).normal = normalize(normal + edges.crown * (VEHICLE_ROOF_CROWN * roof));
     (*s).color = color;
 
     // The paint's own fill, and its team rim at grazing angles, strongest on the

@@ -11,18 +11,20 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Mat3, Quat, Vec3};
 use sloppy_core::geometry::math::hex_to_linear;
 use sloppy_core::geometry::{
     Mesh, Shape, box_geometry, circle_geometry, cylinder_geometry, merge_geometries,
-    plane_geometry, ring_geometry, rounded_box_geometry, shape_geometry, tetrahedron_geometry,
+    plane_geometry, ring_geometry, rounded_box_geometry, shape_geometry,
 };
 use sloppy_core::models::{
-    BarrelScrap, DEFAULT_BOX_RADIUS, TEAM_COLORS, barrel_scrap_geometry, cylinder_part, paint,
-    pickup_board, pickup_pallet, pickup_parcel, put, shadowed, siding_box, vertex_material,
+    BarrelScrap, DEFAULT_BOX_RADIUS, TEAM_COLORS, barrel_scrap_geometry, paint, pickup_board,
+    pickup_pallet, pickup_parcel, put, shadowed, siding_box, vertex_material,
 };
-use sloppy_core::scene::{Material, Node, Side};
+use sloppy_core::scene::{Color, Material, Node, Side};
 use sloppy_core::sim::data::{MINE_RADIUS, pickup};
+use sloppy_core::sim::senda_layout::street_lamp_look;
+use sloppy_core::sim::senda_yards::{YARD_GATE_COLOR, YARD_VIEW_COLOR};
 use sloppy_core::sim::{FragmentShape, PickupKind, Team};
 
 use super::hud::{CRITICAL_COLOR, HEALTHY_COLOR, METER_LOW_Y, WARNING_COLOR};
@@ -613,14 +615,18 @@ const MINE_SIDES: usize = 20;
 /// colour where tracks and boots scuffed it.
 const MINE_LIP: usize = 3;
 const MINE_LIP_WEAR: [f64; 5] = [1.0, 0.86, 1.04, 0.72, 0.95];
-/// The team's mark painted on the plate under the lamp, which shows it between
-/// blinks: the lamp's own shape, a disc or a diamond, this far out from the middle.
+/// The unlit lens on the plate, which shows the team between blinks by its shape, the
+/// lamp's own disc or diamond, this far out from the middle. It is plain dark glass: any
+/// team colour in it took from the flash.
 const MINE_MARK: [f64; 2] = [0.265, 0.31];
 const MINE_MARK_HEIGHT: f64 = 0.212;
-/// The mark is worn, dirty paint, not the lamp's own colour: this much of the team
-/// colour's saturation and brightness, so the lit lamp still flashes against it.
-const MINE_MARK_SATURATION: f64 = 0.6;
-const MINE_MARK_BRIGHTNESS: f64 = 0.12;
+const MINE_LENS: u32 = 0x10140f;
+/// The lamp's half width: a disc's radius or half a square's side.
+const MINE_LAMP: f64 = 0.21;
+/// The lit lamp's own light by team and its strength, so that it flashes as hard in
+/// shade as in the sun. Red stays pure: any paler, it turned salmon in the sun.
+const MINE_LAMP_LIGHT: [u32; 2] = [0x3aa4ff, 0xff1010];
+const MINE_LAMP_STRENGTH: f32 = 0.9;
 
 /// The mine but for its lamp, one vertex-coloured mesh.
 fn mine_body(team: Team) -> Mesh {
@@ -670,10 +676,7 @@ fn mine_body(team: Team) -> Mesh {
         Team::Blue => (MINE_SIDES, MINE_MARK[0]),
         Team::Red => (4, MINE_MARK[1]),
     };
-    let team_color = hex_to_linear(TEAM_COLORS[team.index()]);
-    let grey = 0.2126 * team_color[0] + 0.7152 * team_color[1] + 0.0722 * team_color[2];
-    let color =
-        team_color.map(|c| (grey + (c - grey) * MINE_MARK_SATURATION) * MINE_MARK_BRIGHTNESS);
+    let color = hex_to_linear(MINE_LENS);
     let mark: Vec<u32> = (0..sides)
         .map(|k| {
             let p = around(k, sides) * radius + DVec3::Y * MINE_MARK_HEIGHT;
@@ -687,25 +690,110 @@ fn mine_body(team: Team) -> Mesh {
     body
 }
 
-/// A mine lying in scraped earth, its team's mark painted on its plate under a
-/// blinking lamp.
+/// A mine lying in scraped earth, a blinking lamp in its team's shape on its plate.
 pub fn mine(team: Team) -> Node {
     let mut root = Node::group("mine");
     let body = shadowed(arc(mine_body(team)), vertex_material(&paint(0xffffff)));
     root.children.push(body);
     // The same round blue and diamond red lights as Roblox, so the
     // flashing silhouette identifies the team even without colour.
-    let color = TEAM_COLORS[team.index()];
+    let lit = Arc::new(Material {
+        emissive: Color(MINE_LAMP_LIGHT[team.index()]),
+        emissive_intensity: MINE_LAMP_STRENGTH,
+        ..(*paint(TEAM_COLORS[team.index()])).clone()
+    });
+    let size = MINE_LAMP * 2.0;
     let cap = match team {
-        Team::Blue => cylinder_part(0.17, 0.07, color, 12),
+        Team::Blue => shadowed(arc(cylinder_geometry(MINE_LAMP, MINE_LAMP, 0.07, 12)), lit),
         Team::Red => {
-            let mut diamond = shadowed(arc(box_geometry(0.34, 0.07, 0.34)), paint(color));
+            let mut diamond = shadowed(arc(box_geometry(size, 0.07, size)), lit);
             diamond.rotation = glam::DQuat::from_rotation_y(PI / 4.0);
             diamond
         }
     };
     put(&mut root, named(cap, joint::MINE_LIGHT), 0.0, 0.24, 0.0);
     root
+}
+
+/// A box's corners and how far each is knocked off square (shares of its half extents).
+const CHUNK_DENTS: [[f64; 3]; 8] = [
+    [0.05, 0.2, 0.3],
+    [0.3, 0.0, 0.05],
+    [0.0, 0.35, 0.1],
+    [0.25, 0.1, 0.4],
+    [0.35, 0.05, 0.0],
+    [0.1, 0.3, 0.25],
+    [0.3, 0.15, 0.1],
+    [0.0, 0.0, 0.35],
+];
+
+/// A lump broken out of a unit cube, no two of its sides square: as it is, a chunk of
+/// block; stretched ([`LooseLook`]), a snapped bar or board.
+fn broken_chunk() -> Mesh {
+    let mut mesh = box_geometry(1.0, 1.0, 1.0).to_non_indexed();
+    for corner in &mut mesh.positions {
+        let side = corner.map(|c| usize::from(c > 0.0));
+        let dents = CHUNK_DENTS[side[0] * 4 + side[1] * 2 + side[2]];
+        for (c, dent) in corner.iter_mut().zip(dents) {
+            *c *= (1.0 - dent) as f32;
+        }
+    }
+    mesh.compute_vertex_normals();
+    mesh
+}
+
+/// How a loose piece of a cover without pieces of its own is drawn: its proportions
+/// (shares of its size) and paint. Such covers are the Neighborhood's lamps and yard
+/// walls, whose colour names what they are built of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LooseLook {
+    pub scale: Vec3,
+    pub color: u32,
+}
+
+impl LooseLook {
+    pub fn of(color: u32) -> Self {
+        let (scale, color) = match color {
+            // Painted steel bar: its broken pieces show worn metal, since the paint
+            // alone, near black, read as holes in the ground.
+            YARD_VIEW_COLOR => (Vec3::new(1.9, 0.12, 0.12), 0x50545a),
+            _ if street_lamp_look(color).is_some() => (Vec3::new(1.7, 0.2, 0.2), 0x56645a),
+            YARD_GATE_COLOR => (Vec3::new(1.7, 0.09, 0.34), color),
+            _ => (Vec3::new(1.0, 0.75, 0.85), color),
+        };
+        Self { scale, color }
+    }
+
+    /// Whether it is a bar or board, which lies flat however its body landed.
+    pub fn thin(&self) -> bool {
+        self.scale.y < 0.5
+    }
+}
+
+/// Metres over which a falling bar or board turns from its body's pose to flat.
+const LAY_FLAT: f32 = 0.6;
+
+/// The pose of a thin loose piece `thick` high whose body, a block `size` across, is at
+/// `position` turned by `rotation`: in the air its body's own, and on the ground laid
+/// flat on it along the body's heading (the block stands on any of its sides, so the
+/// piece would float or stand on end).
+pub fn lay_flat(position: Vec3, rotation: Quat, size: f32, thick: f32) -> (Vec3, Quat) {
+    let aloft = ((position.y - size * 0.5) / LAY_FLAT).clamp(0.0, 1.0);
+    if aloft == 1.0 {
+        return (position, rotation);
+    }
+    let level = |axis: Vec3| Vec3::new(axis.x, axis.y * aloft, axis.z);
+    let along = level(rotation * Vec3::X).try_normalize().unwrap_or(Vec3::X);
+    let own_up = rotation * Vec3::Y;
+    let up = own_up * aloft + Vec3::Y * (1.0 - aloft).copysign(own_up.y);
+    let side = along
+        .cross(up)
+        .try_normalize()
+        .unwrap_or(rotation * Vec3::Z);
+    let turned = Quat::from_mat3(&Mat3::from_cols(along, side.cross(along), side));
+    let low = thick * 0.5;
+    let y = low + (position.y - low) * aloft;
+    (Vec3::new(position.x, y, position.z), turned)
 }
 
 /// The instanced debris pieces (`presentation.ts`), unit-colored (white) so the
@@ -724,7 +812,7 @@ pub fn debris_piece(shape: FragmentShape) -> Node {
         )),
         FragmentShape::Wheel => piece(cylinder_geometry(0.48, 0.48, 0.28, 10)),
         FragmentShape::Track => piece(rounded_box_geometry(0.5, 0.2, 1.5, 1, DEFAULT_BOX_RADIUS)),
-        FragmentShape::Shard => piece(tetrahedron_geometry(0.75, 0)),
+        FragmentShape::Shard => piece(broken_chunk()),
         FragmentShape::DrumShell => piece(barrel_scrap_geometry(BarrelScrap::Shell)),
         FragmentShape::DrumLid => piece(barrel_scrap_geometry(BarrelScrap::Lid)),
         FragmentShape::Wood => siding_box(1.5, 0.18, 0.45, 0xffffff),
@@ -778,6 +866,29 @@ mod tests {
     }
 
     #[test]
+    fn thin_loose_pieces_lie_flat_on_the_ground_and_tumble_in_the_air() {
+        let bar = LooseLook::of(YARD_VIEW_COLOR);
+        assert!(bar.thin() && LooseLook::of(YARD_GATE_COLOR).thin());
+        assert!(!LooseLook::of(0x8f7762).thin());
+        let size = 0.6;
+        let thick = bar.scale.y * size;
+        for body in [
+            Quat::IDENTITY,
+            Quat::from_rotation_z(1.57),
+            Quat::from_euler(glam::EulerRot::XYZ, 1.6, 0.7, 1.5),
+            Quat::from_rotation_x(3.1),
+        ] {
+            let at = Vec3::new(3.0, size * 0.4, -2.0);
+            let (down, turned) = lay_flat(at, body, size, thick);
+            assert!((down.y - thick / 2.0).abs() < 1e-5 && turned.is_normalized());
+            assert!((turned * Vec3::X).y.abs() < 1e-4);
+            assert!((turned * Vec3::Y).y.abs() > 0.999);
+            let up = Vec3::new(3.0, 4.0, -2.0);
+            assert_eq!(lay_flat(up, body, size, thick), (up, body));
+        }
+    }
+
+    #[test]
     fn mine_lights_distinguish_teams_by_silhouette_without_extra_parts() {
         use crate::material::MaterialInterner;
         use crate::model::prepare_model;
@@ -797,8 +908,8 @@ mod tests {
             let bounds = node_bounds(cap, DMat4::IDENTITY);
             let width = bounds.max.x - bounds.min.x;
             let span = match team {
-                Team::Blue => 0.34,
-                Team::Red => 0.34 * 2.0_f64.sqrt(),
+                Team::Blue => MINE_LAMP * 2.0,
+                Team::Red => MINE_LAMP * 2.0 * 2.0_f64.sqrt(),
             };
             assert!((width - span).abs() < 1e-5, "{team:?} light spans {width}");
             assert!(bounds.max.x < MINE_RADIUS);

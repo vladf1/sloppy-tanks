@@ -189,6 +189,8 @@ pub struct EffectSystems {
     pub pickups: PickupEffects,
     /// This frame's brightest fire lights.
     pub lights: [Flash; FIRE_LIGHTS],
+    /// The camera's place (set before each update); `None` stands for far off.
+    pub eye: Option<Vec3>,
     /// What the frame's views show (set before each update).
     pub view: EffectView,
 }
@@ -301,7 +303,7 @@ impl EffectSystems {
         self.particles.update(dt, time);
         let particles = &mut self.particles;
         self.tracers
-            .update(&state.shots, alpha, &mut particles.sparks.records);
+            .update(&state.shots, alpha, self.eye, &mut particles.sparks.records);
         self.muzzle.update(
             state,
             alpha,
@@ -473,8 +475,9 @@ mod browser {
             } else {
                 EffectView::new(&renderer.camera().view_projection(), mirror)
             };
-            self.systems.update(state, alpha, dt, time);
             let eye = renderer.camera().position;
+            self.systems.eye = Some(eye);
+            self.systems.update(state, alpha, dt, time);
             let puffs = &mut self.systems.particles.explosions.puffs;
             // Smoke between the camera and the player's tank thins, but for the drops'
             // signal wisps, which mark them; the pool is still in written order.

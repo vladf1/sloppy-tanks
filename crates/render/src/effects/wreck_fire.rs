@@ -96,7 +96,7 @@ const GLOW_BREATH_RATE: f64 = 1.4;
 /// vehicle's scale), colour and opacity.
 const BLOOM_SIZE: f32 = 4.2;
 const BLOOM_COLOR: [f32; 3] = [1.5, 0.46, 0.07];
-const BLOOM_OPACITY: f64 = 0.3;
+const BLOOM_OPACITY: f64 = 0.45;
 /// Emberlight on the open turret ring's lip: its colour, its opacity under a full
 /// fire, the share left while the wreck smoulders, and its height over the deck (m).
 const RIM_COLOR: [f32; 3] = [0.95, 0.2, 0.03];
@@ -120,11 +120,14 @@ const CLEAR_RATE: f64 = 0.9;
 const DIE_DOWN_RATE: f64 = 4.0;
 /// The smoke left once the fire has died down, thinning on until the hull is gone.
 const DIED_DOWN_SMOKE: f64 = 0.45;
-/// Oily black smoke at the fire, paling to grey as it climbs and spreads.
+/// Oily black smoke at the fire, paling to charcoal as it climbs and spreads.
 const SOOT: u32 = 0x1f1d1c;
-const SOOT_HIGH: u32 = 0x757371;
+const SOOT_HIGH: u32 = 0x3f3e3f;
 /// How much brighter the column's sunlit side is than its middle, and its lee darker.
 const COLUMN_SHADE: f64 = 0.32;
+/// How fast the fire's light on the column dies with height (a power of the trip left):
+/// only the smoke just over the flame is orange, and the rest charcoal.
+const COLUMN_UNDERGLOW_FALL: i32 = 9;
 /// A burnout's fire against a cook-off's: the hull burns from the inside, out
 /// of every hatch, so it reads as dead from across the field.
 const BURNOUT_FIRE: f64 = 0.85;
@@ -570,7 +573,7 @@ fn draw(
             0.0,
             (smoothstep(a, 0.2, 1.0) * 0.85) as f32,
             (0.08 + 0.3 * a) as f32,
-            (fire * (1.0 - a).powi(4) * 0.7) as f32,
+            (fire * (1.0 - a).powi(COLUMN_UNDERGLOW_FALL) * 0.8) as f32,
             1.0,
         );
     }

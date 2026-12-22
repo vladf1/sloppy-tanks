@@ -3668,9 +3668,17 @@ impl Presentation {
                         (t * t * (3.0 - 2.0 * t)) as f32
                     });
                     let size = fragment.size as f32 * emerged;
+                    let loose =
+                        (shape == FragmentShape::Shard).then(|| own::LooseLook::of(fragment.color));
                     let scale = fragment
                         .dimensions
-                        .map_or(Vec3::splat(size), |d| vec3(d) * size);
+                        .map_or(loose.map_or(Vec3::ONE, |look| look.scale) * size, |d| {
+                            vec3(d) * size
+                        });
+                    let mut rotation = rotation;
+                    if loose.is_some_and(|look| look.thin()) {
+                        (position, rotation) = own::lay_flat(position, rotation, size, scale.y);
+                    }
                     let mut matrix =
                         Mat4::from_scale_rotation_translation(scale, rotation, position);
                     // Sinking only moves the matrix's translation.
@@ -3686,10 +3694,10 @@ impl Presentation {
                         matrix.w_axis.y = position.y;
                     }
                     self.renderer.set_transform(view.instance, matrix);
-                    if view.tint != Some(fragment.color) {
-                        self.renderer
-                            .set_tint(view.instance, hex_to_linear(fragment.color));
-                        view.tint = Some(fragment.color);
+                    let color = loose.map_or(fragment.color, |look| look.color);
+                    if view.tint != Some(color) {
+                        self.renderer.set_tint(view.instance, hex_to_linear(color));
+                        view.tint = Some(color);
                     }
                 }
                 FragmentLook::Wreck(..) | FragmentLook::Owned(..) | FragmentLook::Shared(..) => {

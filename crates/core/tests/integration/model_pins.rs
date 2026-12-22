@@ -65,8 +65,8 @@ fn harbor_scenery_is_pinned() {
         "harbor scenery",
         scenery_pin(MapTheme::Harbor),
         platform_pin(&[
-            (MAC_DEBUG, 0x1a4a_30cf_9059_d3cd),
-            (MAC_RELEASE, 0x1a4a_30cf_9059_d3cd),
+            (MAC_DEBUG, 0xfbb0_2d34_84ec_66f1),
+            (MAC_RELEASE, 0xfbb0_2d34_84ec_66f1),
             (LINUX_DEBUG, 0x74b5_1f76_a06d_eec8),
         ]),
     );
@@ -78,8 +78,8 @@ fn quarry_scenery_is_pinned() {
         "quarry scenery",
         scenery_pin(MapTheme::Quarry),
         platform_pin(&[
-            (MAC_DEBUG, 0xc10f_8259_5eab_2b69),
-            (MAC_RELEASE, 0xda2d_04bb_a1d4_45e0),
+            (MAC_DEBUG, 0x83e3_545c_f428_87ea),
+            (MAC_RELEASE, 0xc884_5da6_a8a7_e757),
             (LINUX_DEBUG, 0x3397_6e3d_5921_fcc1),
         ]),
     );
@@ -108,7 +108,7 @@ fn harbor_covers_are_pinned() {
     assert_pin(
         "harbor covers",
         covers_pin(MapId::Harbor),
-        0x1a99_6240_9cae_21f3,
+        0x1204_d575_4d79_38cb,
     );
 }
 

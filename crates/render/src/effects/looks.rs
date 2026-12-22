@@ -192,6 +192,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
             shard_mesh(),
             Material {
                 flat_shading: true,
+                vertex_colors: true,
                 effect: custom(DEBRIS_CHIP.name),
                 ..Material::standard(0xffffff, 0.0, 0.85)
             },

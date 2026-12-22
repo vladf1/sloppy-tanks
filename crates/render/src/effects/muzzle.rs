@@ -26,13 +26,15 @@ pub const PUFFS_PER_MUZZLE: usize = 6;
 /// Shots waiting for the frame's poses; more in one frame are dropped.
 const MAX_PENDING: usize = 64;
 /// The flame lasts a few frames; the smoke longer.
-const FLAME_SECONDS: f64 = 0.07;
+const FLAME_SECONDS: f64 = 0.085;
 const SMOKE_SECONDS: f64 = 1.2;
 /// The wind draws gunsmoke out this many times its width a second.
 const SMOKE_DRAW_RATE: f32 = 0.45;
 const GUNSMOKE: u32 = 0xc8c4bc;
-/// The flame star's points around the bore (rad from the barrel's line).
-const STAR_ANGLES: [f32; 4] = [-1.15, -0.55, 0.55, 1.15];
+/// The burning gas behind the flame: white-hot as it leaves the bore, soot-dark a few
+/// frames later (the puffs' heat, and how fast it falls, 1/s).
+const GAS_HEAT: f32 = 2.1;
+const GAS_COOLING: f32 = 24.0;
 /// The muzzle light's peak intensity (times the shot size) and reach.
 pub const MUZZLE_LIGHT: f32 = 11.0;
 pub const MUZZLE_LIGHT_DISTANCE: f32 = 10.0;
@@ -209,28 +211,17 @@ fn draw(flash: &Muzzle, sparks: &mut Sparks, puffs: &mut PoolBuffer) {
                 (1.25 + 0.6 * k) * s,
                 [r, g, b, fade],
             );
-            // ...a star of flame points fanning around it...
-            for (i, angle) in STAR_ANGLES.into_iter().enumerate() {
-                let (sin, cos) = angle.sin_cos();
-                let direction = (forward * cos + side * sin + Vec3::Y * 0.12).normalize();
-                let length = (0.55 + 0.25 * ((flash.seed * 13.0 + i as f32 * 2.7).sin() + 1.0)) * s;
-                tongue(
-                    streaks,
-                    base,
-                    direction,
-                    0.32 * s,
-                    length * (0.8 + 0.4 * k),
-                    [r, g * 0.95, b, fade * 0.9],
-                );
-            }
-            // ...and two side jets out of the muzzle brake.
+            // ...and two ragged jets out of the muzzle brake, never a matched pair, and
+            // short: longer ones stood out as beams of light from the cockpit.
+            let lean = (flash.seed * 13.0).sin();
             for sign in [-1.0, 1.0] {
                 tongue(
                     streaks,
                     base - forward * 0.12,
-                    (side * sign + forward * 0.3).normalize(),
-                    0.45 * s,
-                    0.8 * s,
+                    (side * sign + forward * 0.8 + Vec3::Y * (0.15 + 0.15 * lean * sign))
+                        .normalize(),
+                    0.5 * s,
+                    (0.6 + 0.2 * lean * sign) * (0.8 + 0.4 * k) * s,
                     [r, g * 0.9, b, fade * 0.85],
                 );
             }
@@ -251,7 +242,7 @@ fn draw(flash: &Muzzle, sparks: &mut Sparks, puffs: &mut PoolBuffer) {
     let smoke = hex_to_linear(GUNSMOKE);
     let fade = 1.0 - smoothstep(t, 0.2, SMOKE_SECONDS as f32);
     let erosion = smoothstep(t, 0.15, SMOKE_SECONDS as f32) * 0.5;
-    let heat = 0.9 * (-t * 22.0).exp();
+    let heat = GAS_HEAT * (-t * GAS_COOLING).exp();
     let wind = Vec3::new(WIND[0] as f32, 0.0, WIND[1] as f32);
     for j in 0..PUFFS_PER_MUZZLE {
         let jf = j as f32;
@@ -299,7 +290,7 @@ fn draw(flash: &Muzzle, sparks: &mut Sparks, puffs: &mut PoolBuffer) {
             if j < 2 { heat } else { 0.0 },
             erosion,
             softness,
-            if j < 4 { heat * 0.6 } else { 0.0 },
+            if j < 4 { (heat * 0.6).min(0.6) } else { 0.0 },
             1.0 + SMOKE_DRAW_RATE * t,
         );
     }
@@ -354,10 +345,7 @@ mod tests {
         assert!(!sparks.is_empty());
         // The burst's sparks draw from the next update; these are the flames.
         let flames = sparks.records.len();
-        assert_eq!(
-            flames, 9,
-            "a tongue, a star of four points, two brake jets and two glows"
-        );
+        assert_eq!(flames, 5, "a tongue, two brake jets and two glows");
         assert_eq!(puffs.len(), PUFFS_PER_MUZZLE);
         for _ in 0..90 {
             puffs.clear();

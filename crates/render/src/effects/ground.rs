@@ -30,7 +30,7 @@ const LANE: Soil = Soil {
 };
 const MEADOW: Soil = Soil {
     dust: 0x77706a,
-    clods: [0x4a3a26, 0x3f5a26, 0x5c4a30],
+    clods: [0x4a3a26, 0x454026, 0x5c4a30],
 };
 const CONCRETE: Soil = Soil {
     dust: 0xa9a7a0,
@@ -40,6 +40,16 @@ const SAND: Soil = Soil {
     dust: 0xd4a07a,
     clods: [0xa86a48, 0xc68a60, 0x80503a],
 };
+
+/// Dry grass on a clod of turf (a truer green reads as an emerald in the map grades).
+const SOD: u32 = 0x42462a;
+
+impl Soil {
+    /// The grass on top of this soil's clods of turf, if it grows any.
+    pub fn sod(&self) -> Option<u32> {
+        (*self == MEADOW).then_some(SOD)
+    }
+}
 
 /// Whether the world point `(x, z)` lies on Senda's paving.
 fn senda_paved(x: f64, z: f64) -> bool {

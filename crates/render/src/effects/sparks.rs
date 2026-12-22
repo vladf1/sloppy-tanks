@@ -114,11 +114,11 @@ pub const EMBERS: Burst = Burst {
 };
 /// A shell striking steel: a bright, quick spray glancing off the armour.
 pub const METAL_SPARKS: Burst = Burst {
-    count: 16,
-    speed: [7.0, 15.0],
-    lift: 0.45,
-    life: [0.2, 0.42],
-    width: 0.07,
+    count: 22,
+    speed: [6.0, 19.0],
+    lift: 0.5,
+    life: [0.2, 0.6],
+    width: 0.085,
     color: [3.6, 1.4, 0.3],
     gravity: 13.0,
     scatter: 0.1,

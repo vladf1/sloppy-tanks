@@ -263,8 +263,8 @@ pub const TRACK_MARK: EffectDefinition =
     effect("track-mark", "").with_shared_unlit_surface(wgsl!("shaders/effects/track_mark.wgsl"));
 
 /// Lit debris chips with a per-instance glow for hot clods, and sawn wood with its bare
-/// wood paler than its faces. `instance_data` = (glow rgb linear, 0) or (bare wood rgb
-/// linear, 1), the wood's vertex colours its shade and bare-wood mask. No params.
+/// wood paler than its faces. `instance_data` = (glow rgb linear, 0) or (second rgb
+/// linear, 1), the vertex colours a piece's shade and the mask of that second colour. No params.
 pub const DEBRIS_CHIP: EffectDefinition = EffectDefinition {
     shared_surface: wgsl!("shaders/effects/debris_chip.wgsl"),
     ..effect("debris-chip", "")
