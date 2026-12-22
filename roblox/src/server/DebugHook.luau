@@ -16,6 +16,9 @@
 -- `weapon` (Rocket by default) from it, `seconds` apart, as a player's gun does; it
 -- returns the tank's id and fires in the background.
 --
+-- `SloppyDebug:Invoke("place", x, z, degrees)` sets the player's tank down at (x, z)
+-- metres, as the web page's `place` does.
+--
 -- `SloppyDebug:Invoke("calm", on)` holds the bots still, neither moving nor firing, as
 -- the web page's `calm` does for its captures; the field's cover still takes damage.
 
@@ -211,6 +214,16 @@ function commands.finish()
 	commands.knockout()
 	Match.step(Config.Match.roundTime)
 	return Match.phase() == "over"
+end
+
+function commands.place(x: number, z: number, degrees: number?): boolean
+	for _, tank in Tanks.list do
+		if tank.player and tank.alive then
+			Tanks.place(tank, x * M, z * M, math.rad(degrees or 0))
+			return true
+		end
+	end
+	return false
 end
 
 function commands.calm(on: boolean?)

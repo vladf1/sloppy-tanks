@@ -116,6 +116,10 @@ function Driving.apply(model: Model, result: DriveResult)
 		local height = hull:GetAttribute("Standing") :: number
 		local frame = Relief.frame(at.X, at.Z, facing, height)
 		stand.Position = frame.Position
+		-- The server lets go of a player's hull once its client drives it (Tanks.luau).
+		if not stand.Enabled then
+			stand.Enabled = true
+		end
 		facing = frame.Rotation
 	end
 	if align then
