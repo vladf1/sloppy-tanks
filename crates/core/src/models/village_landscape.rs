@@ -807,7 +807,7 @@ fn backdrop(group: &mut Node) {
     let mut rng = Random::new(8274.0);
     let mut forest = Forest::new();
     let mut rocks = Node::group("");
-    let stone = Arc::new(lumpy(icosahedron_geometry(1.0, 0), 0.22, 0.0));
+    let stone = Arc::new(lumpy(icosahedron_geometry(1.0, 0), 0.22));
     let stone_materials = [0x716d65, 0x86806f, 0x5b5a56].map(|color| {
         Arc::new(Material {
             flat_shading: true,

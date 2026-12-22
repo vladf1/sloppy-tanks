@@ -64,6 +64,9 @@ const PROFILE_BREAKS: [f64; 4] = [0.0, 0.4, 0.5, 0.9];
 /// hard creases and 1 for a round wave: pressed steel bends over a radius, so each rib
 /// shades from a lit side to a dark one rather than in flat bands.
 const FOLD_ROUNDING: f64 = 0.8;
+/// The same for a roof, seen from far above: only facets with near-hard folds between
+/// them still read as ribs there, a rounder shade blurs into waves.
+const ROOF_FOLD_ROUNDING: f64 = 0.12;
 /// Section of the steel frame's rails and posts, metres.
 const RAIL: f64 = 0.16;
 const POST: f64 = 0.24;
@@ -176,7 +179,7 @@ struct Panel {
 }
 
 impl Panel {
-    fn mesh(&self, uv: impl Fn(f64, f64) -> [f64; 2]) -> Mesh {
+    fn mesh(&self, rounding: f64, uv: impl Fn(f64, f64) -> [f64; 2]) -> Mesh {
         let [x0, x1] = self.x;
         let mut breaks = vec![x0];
         let first = ((x0 - self.origin) / self.pitch).floor() as i64;
@@ -206,7 +209,7 @@ impl Panel {
         let folded = |strip: usize, beside: Option<&[f64; 2]>| {
             let [x, z] = flat[strip];
             let [bx, bz] = *beside.unwrap_or(&flat[strip]);
-            let share = FOLD_ROUNDING / 2.0;
+            let share = rounding / 2.0;
             let (x, z) = (x + (bx - x) * share, z + (bz - z) * share);
             let length = x.hypot(z);
             [x / length, 0.0, z / length]
@@ -249,7 +252,7 @@ fn panel_key(panel: &Panel, kind: u64) -> [u64; 6] {
 /// tile runs from the floor to the roof rail, and its ribs lie on the panel's.
 fn wall_panel(panel: &Panel, height: f64, color: u32) -> Node {
     let mesh = PANELS.get_or_insert(panel_key(panel, 1), || {
-        panel.mesh(|x, y| {
+        panel.mesh(FOLD_ROUNDING, |x, y| {
             [
                 (x - panel.origin) / (panel.pitch * TILE_RIBS),
                 wall_wear(y / height),
@@ -357,7 +360,7 @@ fn livery_strip(livery: &Panel, row: usize) -> Node {
         let [x0, x1] = livery.x;
         let [y0, y1] = livery.y;
         // Row 0 of the sheet is its top, uploaded at v = 1.
-        livery.mesh(|x, y| {
+        livery.mesh(FOLD_ROUNDING, |x, y| {
             [
                 (x - x0) / (x1 - x0),
                 1.0 - (row as f64 + 1.0 - (y - y0) / (y1 - y0)) / rows,
@@ -510,7 +513,7 @@ fn container_parts(group: &mut Node, length: f64, depth: f64, h: f64, line: u32)
     let first_rib = line.wrapping_mul(0x9e37_79b9) >> 28;
     let turned = first_rib.is_multiple_of(2);
     let roof_mesh = PANELS.get_or_insert(panel_key(&roof, 9 + (u64::from(first_rib) << 8)), || {
-        roof.mesh(|x, y| {
+        roof.mesh(ROOF_FOLD_ROUNDING, |x, y| {
             let across = (y + half_d) / depth;
             [
                 (x - roof.origin) / ROOF_TILE + f64::from(first_rib) / TILE_ROOF_RIBS,

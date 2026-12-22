@@ -696,11 +696,9 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let n = (*s).normal;
     let roof = n.y > 0.5;
     var decay = (1.0 - (*s).opacity) * CONTAINER_RUST_SPAN;
-    // Metres along the box to its nearer end, and to its nearest corner in plan. The
-    // containers mirror across both axes, so the box is the nearest of those in the
-    // point's own quadrant.
+    // Metres to the box's edge and to its nearest corner, in plan. The containers mirror
+    // across both axes, so the box is the nearest of those in the point's own quadrant.
     var box_edge = 1e3;
-    var box_end = 1e3;
     var corner = 1e3;
     let mirrored = abs(f.world.xz);
     for (var i = 0; i < 3; i++) {
@@ -709,7 +707,6 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
         if d < box_edge {
             box_edge = d;
             let q = abs(mirrored - b.xy) - b.zw;
-            box_end = select(-q.x, -q.y, b.w > b.z);
             corner = length(q);
         }
     }
@@ -746,10 +743,12 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let red = smoothstep(-0.16, -0.02, (paint.b - paint.g) / max(paint.r, 1e-4)) * step(max(paint.g, paint.b), paint.r * 0.6);
     paint = mix(paint, paint.r * CONTAINER_OXIDE, red);
     // Paint keeps its color where it is sound, and only the oldest coats have chalked:
-    // dirt, rust and shade carry the wear, not a pale wash over the whole box. Greens
-    // grey soonest to the eye, so they chalk least.
+    // dirt, rust and shade carry the wear, not a pale wash over the whole box. The
+    // green line's enamel is a dark industrial one: under the low sun its full color
+    // glowed.
     let green = (1.0 - smoothstep(0.65, 0.95, paint.b / max(paint.g, 1e-4))) * step(paint.r, paint.g * 0.7);
-    let bleached = mix(0.24, 0.02, green) + 0.1 * fade * (1.0 - red);
+    let bleached = mix(0.24, 0.16, green) + 0.1 * fade * (1.0 - red);
+    paint = paint * mix(vec3f(1.0), vec3f(0.76, 0.8, 0.86), green);
     paint = mix(paint, vec3f(dot(paint, APRON_LUMA)) * vec3f(1.04, 1.03, 1.0) + 0.006, bleached);
     paint = paint * mix(0.82, 1.04, variant.z) * mix(0.9, 1.06, broad) * mix(0.76, 1.24, brushed);
     if roof {

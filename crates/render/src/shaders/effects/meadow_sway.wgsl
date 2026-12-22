@@ -17,8 +17,8 @@
 //    the ground bake (`meadow_bake.wgsl`, `effects::bakes`); per pixel the shader
 //    only cuts the turf's edge, the treads and puddles and the square's setts
 //    from it, the plan's tracks and the two tiles, and lets the gusts roll over
-//    the long grass. The map is the grass tile at the
-//    mesh UVs (world / 8 m), extra texture 0 the packed-dirt tile, extra texture 1
+//    the long grass. The map is the grass tile (every
+//    `VG_BLADE_TILE` m), extra texture 0 the packed-dirt tile, extra texture 1
 //    the baked ground plan (`village_ground.rs`, linear, unflipped), extra texture
 //    2 the ground bake (`vg_bake_uv`; bound in the bump map's slot,
 //    `gpu::resources` `texture_slots`), and the noise tile (`ground_noise.wgsl`)
@@ -256,6 +256,9 @@ const VG_TUFT_ROOT_SHADE = 0.72;
 // (0.298, 0.216, 0.046). Its luminance, and one over it with two fifths of its colour
 // drawn to grey, as the blades' colours are, so they average 1.
 const VG_GRASS_TILE_LUMA = 0.221;
+// Metres the grass tile spans at the blades' own scale: blades a few millimetres wide, so
+// they stay sharp in front of a turret camera.
+const VG_BLADE_TILE = 5.6;
 const VG_BLADES_MEAN = vec3f(3.742, 4.587, 8.621);
 // Earth seen between thinning blades at the turf's edge.
 const VG_ROOT_EARTH = vec3f(0.135, 0.095, 0.06);
@@ -538,7 +541,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
 
     // ---- Textures: two scales of each tile, turned against each other.
     let turned = vec2f(p.x * 0.6 + p.y * 0.8, p.y * 0.6 - p.x * 0.8);
-    let grass_near = textureSample(map_texture, map_sampler, f.uv).rgb;
+    let grass_near = textureSample(map_texture, map_sampler, p / VG_BLADE_TILE).rgb;
     let grass_far = textureSample(map_texture, map_sampler, turned / 21.0).rgb;
     let grass_luma = dot(grass_near, VG_LUMA);
     let far_luma = dot(grass_far, VG_LUMA);

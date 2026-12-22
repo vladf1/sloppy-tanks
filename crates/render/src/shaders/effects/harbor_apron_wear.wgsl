@@ -13,7 +13,7 @@ const WEAR_ALBEDO = 0.33;
 const WEAR_CONCRETE_ROUGHNESS = 0.92;
 
 // Cracks no thinner than the bake resolves, metres.
-const WEAR_CRACK = 0.045;
+const WEAR_CRACK = 0.07;
 // Cut-out repairs in the asphalt, one to some cells of this grid, metres; the drips of
 // parked trucks; and the lines single tyres leave along a lane.
 const WEAR_PATCH_CELL = 8.5;

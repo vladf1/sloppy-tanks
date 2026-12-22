@@ -31,7 +31,7 @@ use super::building_kit::{
     uv_per_metre, window,
 };
 use super::house_surfaces::{HouseSurface, house_material};
-use super::model_primitives::{Cache, lumpy, material, put, shadowed};
+use super::model_primitives::{Cache, material, put, shadowed};
 use super::quarry_surfaces::SANDSTONE_TEXTURE;
 use super::tank_kit::{Kit, KitMeshes, aim, pose, shift};
 use crate::geometry::math::{hex_to_linear, scale_hex_color};
@@ -451,9 +451,9 @@ fn satin(color: u32) -> Arc<Material> {
 
 static OCTAHEDRON: Cache<(), Mesh> = Cache::new("house_model::OCTAHEDRON");
 /// A shrub's clump of leaves.
-static BUSH: Cache<(), Mesh> = Cache::new("house_model::BUSH");
+static BUSH: Cache<u32, Mesh> = Cache::new("house_model::BUSH");
 /// A window box's clump of leaves.
-static SPRIG: Cache<(), Mesh> = Cache::new("house_model::SPRIG");
+static SPRIG: Cache<u32, Mesh> = Cache::new("house_model::SPRIG");
 
 /// [`palette`] for the imported house ([`super::imported_house`]).
 pub(super) fn palette_for(design: &HouseDesign, x: f64, z: f64) -> Palette {
@@ -2330,7 +2330,6 @@ fn window_box(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
 #[allow(clippy::too_many_arguments)]
 fn window_plants(nodes: &mut Vec<Node>, frame: DMat4, role: WallRole, windows: &[Opening], v: u32) {
     let octahedron = OCTAHEDRON.get_or_insert((), || octahedron_geometry(1.0, 0));
-    let sprig = SPRIG.get_or_insert((), || lumpy(icosahedron_geometry(1.0, 0), 0.3, 0.9));
     let mut rng = Random::new(f64::from(v) + 17.0 + role.index as f64 * 3.0);
     let flower = FLOWERS[(v / 3) as usize % FLOWERS.len()];
     let mut group = Node::group("");
@@ -2351,7 +2350,10 @@ fn window_plants(nodes: &mut Vec<Node>, frame: DMat4, role: WallRole, windows: &
             } else {
                 LEAVES_LIGHT
             };
-            let mut clump = shadowed(sprig.clone(), satin(leaves));
+            let mut clump = shadowed(
+                SPRIG.get_or_insert(leaves, || leaf_clump(leaves, 0)),
+                vertex_material(&satin(leaves)),
+            );
             clump.scale = DVec3::new(
                 rng.range(0.12, 0.15),
                 rng.range(0.09, 0.14),
@@ -2427,10 +2429,65 @@ fn flower_beds(door: f64, half: f64, garage: Option<Opening>, entry: Entry) -> V
         .collect()
 }
 
+/// A clump of leaves in the green `leaves`, about 1 across: a leaf sprouting from each
+/// facet of a ball (20 facets at `detail` 0, 80 at 1) over a dark heart. Each leaf has its
+/// own size, lean and tone, pale at the tip and deeper toward the clump's shaded foot, so
+/// it reads as foliage and not as a ball or a cut stone.
+fn leaf_clump(leaves: u32, detail: u32) -> Mesh {
+    /// A leaf's length and half its width, by detail.
+    const LEAF: [(f64, f64); 2] = [(0.95, 0.42), (0.62, 0.27)];
+    /// The dark heart's radius.
+    const HEART: f64 = 0.8;
+    let ball = icosahedron_geometry(1.0, detail);
+    let (length, half) = LEAF[detail as usize];
+    let paint = hex_to_linear(leaves);
+    let mut rng = Random::new(f64::from(leaves) + f64::from(detail));
+    let mut mesh = Mesh::default();
+    let mut corner = |at: DVec3, normal: DVec3, tone: [f64; 3]| {
+        mesh.positions.push(at.to_array().map(|v| v as f32));
+        mesh.normals.push(normal.to_array().map(|v| v as f32));
+        mesh.uvs.push([0.0; 2]);
+        mesh.colors
+            .push(std::array::from_fn(|i| (paint[i] * tone[i]) as f32));
+    };
+    for facet in ball.positions.chunks(3) {
+        let points: [DVec3; 3] =
+            std::array::from_fn(|i| DVec3::from_array(facet[i].map(f64::from)));
+        for point in points {
+            corner(point * HEART, point.normalize(), [0.3; 3]);
+        }
+        let out = ((points[0] + points[1] + points[2]) / 3.0).normalize();
+        // Leaves lean every way round their twig, more of them up toward the light.
+        let lean = DVec3::new(
+            rng.range(-1.0, 1.0),
+            rng.range(-0.3, 1.2),
+            rng.range(-1.0, 1.0),
+        );
+        let along = (lean - out * lean.dot(out)).normalize_or(DVec3::Y.cross(out)) + out * 0.45;
+        let along = along.normalize();
+        let across = out.cross(along).normalize_or(DVec3::X);
+        let size = rng.range(0.8, 1.25);
+        let root = out * 0.84 - along * (length * 0.4 * size);
+        let height = out.y * 0.5 + 0.5;
+        let light = (0.68 + height * 0.62) * rng.range(0.75, 1.35);
+        // New growth is yellower.
+        let fresh = rng.range(0.0, 0.6) * height;
+        let tone = [1.0 + fresh, 1.0 + fresh * 0.4, 1.0 - fresh * 0.3];
+        let normal = (out + along * 0.25 + across * rng.range(-0.35, 0.35)).normalize();
+        for (at, shade) in [
+            (root + across * (half * size), 0.7),
+            (root - across * (half * size), 0.7),
+            (root + along * (length * size), 1.35),
+        ] {
+            corner(at, normal, tone.map(|channel| channel * light * shade));
+        }
+    }
+    mesh
+}
+
 /// A bark-mulch bed for each of `beds`, each planted with two shrubs, so the cottage
 /// sits in its yard rather than on bare ground.
 fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
-    let foliage = BUSH.get_or_insert((), || lumpy(icosahedron_geometry(1.0, 1), 0.2, 0.9));
     let mut rng = Random::new(f64::from(v) * 7.0 + 29.0);
     let mut group = Node::group("");
     for &FlowerBed {
@@ -2457,7 +2514,10 @@ fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
                     0.36 + rng.range(-0.1, 0.1),
                 );
                 let leaves = SHRUB_LEAVES[(lump + v as usize) % SHRUB_LEAVES.len()];
-                let mut bush = shadowed(foliage.clone(), material(leaves, 0.0, 0.95));
+                let mut bush = shadowed(
+                    BUSH.get_or_insert(leaves, || leaf_clump(leaves, 1)),
+                    vertex_material(&material(leaves, 0.0, 0.95)),
+                );
                 bush.scale = DVec3::new(r, r * 0.85, r);
                 bush.set_rotation_euler(
                     rng.range(-0.4, 0.4),

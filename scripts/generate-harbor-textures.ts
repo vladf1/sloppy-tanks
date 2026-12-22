@@ -211,6 +211,11 @@ function stowedWear(name: string) {
 
 const TILE = 1024;
 const HALF = TILE / 2;
+// The file's size in pixels. WebP keeps alpha lossless, so the rust is written in a few
+// steps, and none at all where too faint to show: unstepped it was nine tenths of the file.
+const TILE_WRITTEN = 768;
+const RUST_STEPS = 16;
+const RUST_FLOOR = 0.12;
 // Corrugations along the tile, as `harbor_models.rs` lays its texture coordinates.
 const CONTAINER_TILE_RIBS = 12;
 const CONTAINER_TILE_ROOF_RIBS = 16;
@@ -233,6 +238,17 @@ function ribFold(u: number, width: number) {
   let nearest = 1;
   for (const fold of [0, 0.4, 0.5, 0.9, 1]) nearest = Math.min(nearest, Math.abs(t - fold));
   return smooth(width, 0, nearest);
+}
+
+// The roof's folds drawn as creases: each crest's edge worn bright, each flank's foot a
+// dark line of dirt. The same on both flanks, since boxes lie either way round: which one
+// the sun lights is the mesh's to say.
+function roofCrease(u: number) {
+  const t = ((u % 1) + 1) % 1;
+  const line = (fold: number, width: number) => smooth(width, width * 0.35, Math.abs(t - fold));
+  const worn = Math.max(line(0.385, 0.03), line(0.015, 0.03), line(1.015, 0.03));
+  const dirty = Math.max(line(0.515, 0.045), line(0.885, 0.045));
+  return (1 + 0.16 * worn) * (1 - 0.42 * dirty);
 }
 
 function coverWear(name: string) {
@@ -439,8 +455,8 @@ function coverWear(name: string) {
         0.86 *
         mix(0.95, 1.04, mottle) *
         mix(0.96, 1.04, fine(x * 0.5, y * 0.5 + 300)) *
-        mix(0.86, 1, crest) *
-        (1 + 0.08 * ribFold(rib, 0.05) * crest);
+        mix(0.8, 1, crest) *
+        roofCrease(rib);
       const i = at(x, y + HALF);
       color[i * 3] = shade * mix(1, 0.47, dirt);
       color[i * 3 + 1] = shade * mix(1, 0.48, dirt);
@@ -530,15 +546,35 @@ function coverWear(name: string) {
     );
   }
 
-  const bytes = new Uint8ClampedArray(TILE * TILE * 4);
-  for (let p = 0; p < TILE * TILE; p++) {
-    for (let c = 0; c < 3; c++) {
-      const linear = Math.min(1, Math.max(0, color[p * 3 + c]));
-      bytes[p * 4 + c] = Math.round(255 * linear ** (1 / 2.2));
+  // Written smaller than it is painted, each pixel the mean of those it covers.
+  const bytes = new Uint8ClampedArray(TILE_WRITTEN * TILE_WRITTEN * 4);
+  const scale = TILE / TILE_WRITTEN;
+  const sum = [0, 0, 0, 0];
+  for (let y = 0; y < TILE_WRITTEN; y++) {
+    for (let x = 0; x < TILE_WRITTEN; x++) {
+      sum.fill(0);
+      let covered = 0;
+      for (let ty = Math.floor(y * scale); ty < (y + 1) * scale; ty++) {
+        const high = Math.min(ty + 1, (y + 1) * scale) - Math.max(ty, y * scale);
+        for (let tx = Math.floor(x * scale); tx < (x + 1) * scale; tx++) {
+          const share = high * (Math.min(tx + 1, (x + 1) * scale) - Math.max(tx, x * scale));
+          const from = ty * TILE + tx;
+          for (let c = 0; c < 3; c++) sum[c] += color[from * 3 + c] * share;
+          sum[3] += rust[from] * share;
+          covered += share;
+        }
+      }
+      const to = (y * TILE_WRITTEN + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const linear = Math.min(1, Math.max(0, sum[c] / covered));
+        bytes[to + c] = Math.round(255 * linear ** (1 / 2.2));
+      }
+      const eaten = Math.min(1, Math.max(0, sum[3] / covered));
+      const step = eaten < RUST_FLOOR ? 0 : Math.round(eaten * RUST_STEPS) / RUST_STEPS;
+      bytes[to + 3] = Math.round(255 * mix(1, RUSTIEST_ALPHA, step));
     }
-    bytes[p * 4 + 3] = Math.round(255 * mix(1, RUSTIEST_ALPHA, Math.min(1, Math.max(0, rust[p]))));
   }
-  encodeLossy(name, bytes, TILE, TILE, 72);
+  encodeLossy(name, bytes, TILE_WRITTEN, TILE_WRITTEN, 80);
 }
 
 coverWear("container.webp");

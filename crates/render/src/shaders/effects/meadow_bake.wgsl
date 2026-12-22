@@ -257,7 +257,9 @@ fn vg_bake_earth(p: vec2f, plan: VgPlan, edge: VgEdge, damp_field: f32) -> vec3f
     soil = mix(soil, soil * vec3f(1.06, 1.05, 1.02), baked * 0.5);
     // Sandy creek banks outside the wall, and damp mud by the water.
     soil = mix(soil, vg_linear(0x9d917a) * 0.985, (1.0 - plan.inside) * 0.35);
-    soil = mix(soil, soil * vec3f(0.55, 0.53, 0.5), plan.wet_bank);
+    // The water stands at about a quarter of the bank's wetness, so the mud above it is
+    // dark from there and dries out within a stride.
+    soil = mix(soil, soil * vec3f(0.33, 0.31, 0.29), smoothstep(0.02, 0.3, plan.wet_bank));
     // Gravelly patches in the loose ground where the topsoil washed off the crests.
     let runoff = vg_noise(p * 0.12 + 33.0);
     let gravel_patch = smoothstep(0.5, 0.7, (1.0 - runoff) * 0.75 + vg_swell(p) * 0.3) * (1.0 - packed * 0.6) * (1.0 - vg_paved(p, plan.inside));
