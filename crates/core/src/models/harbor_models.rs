@@ -11,7 +11,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
-use crate::geometry::math::{hex_to_linear, scale_hex_color};
+use crate::geometry::math::{hex_to_linear, scale_hex_color, smoothstep};
 use crate::geometry::{Mesh, box_geometry};
 use crate::scene::{Material, Node, TextureRef, Wrap};
 
@@ -112,6 +112,51 @@ pub(super) fn container_wear() -> TextureRef {
 pub(super) const CONTAINER_METALNESS: f32 = 0.25;
 pub(super) const CONTAINER_ROUGHNESS: f32 = 0.58;
 
+/// How much of its paint's red, green and blue the darkest grime on a rib hides: brown.
+const RIB_GRIME: [f64; 3] = [0.36, 0.41, 0.46];
+/// How far grime reaches in from a corrugated panel's ends, metres.
+const END_GRIME_REACH: f64 = 1.5;
+
+/// How dirty each vertex of a container's part is, 0 to 1, from its wear-tile coordinates:
+/// on a wall, streaks down the ribs from the roof rail, no two ribs alike; on a roof, ribs
+/// that hold more dirt than others; on both, grime gathered toward the ends. Flat steel
+/// (`corrugated` false) stays clean, its wear is the tile's.
+fn rib_grime(uvs: &[[f32; 2]], corrugated: bool) -> impl Iterator<Item = f64> {
+    let along = |uv: &[f32; 2]| f64::from(uv[0]);
+    let first = uvs.iter().map(along).fold(f64::MAX, f64::min);
+    let last = uvs.iter().map(along).fold(f64::MIN, f64::max);
+    uvs.iter().map(move |uv| {
+        if !corrugated {
+            return 0.0;
+        }
+        let v = f64::from(uv[1]);
+        let wall = v >= 0.5;
+        let (tile, ribs) = if wall {
+            (WEAR_TILE, TILE_RIBS)
+        } else {
+            (ROOF_TILE, TILE_ROOF_RIBS)
+        };
+        let from_end = (along(uv) - first).min(last - along(uv)) * tile;
+        let ends = 1.0 - smoothstep(from_end, 0.0, END_GRIME_REACH);
+        // A value per rib, blended between ribs.
+        let rib = along(uv) * ribs;
+        let held = |salt: f64| {
+            let of = |k: f64| (k * 0.754_877_666 + salt).rem_euclid(1.0);
+            let (k, t) = (rib.floor(), rib - rib.floor());
+            of(k) + (of(k + 1.0) - of(k)) * t
+        };
+        if wall {
+            let height = (v - 0.5) * 2.0;
+            let streak = smoothstep(held(0.2), 0.4, 0.9) * 0.95;
+            let foot = 0.18 + 0.3 * held(0.55);
+            (foot + (streak - foot) * height + ends * (0.6 - 0.3 * height)).min(1.0)
+        } else {
+            let side = if v < 0.25 { 0.15 } else { 0.62 };
+            (smoothstep(held(side), 0.4, 1.0) * 0.8 + ends * 0.45).min(1.0)
+        }
+    })
+}
+
 /// A cover container's part in its paint: the wear tile through the apron
 /// effect's container mode, which gives each box in the yard its own shade of the
 /// color. The color is baked into the part's vertex colors, so every container
@@ -123,8 +168,12 @@ fn in_cover_paint(mut part: Node, color: u32) -> Node {
         // The source meshes are cached for good, so their addresses are stable keys.
         drawable.mesh = TINTED.get_or_insert((Arc::as_ptr(&source) as usize, color), || {
             let mut mesh = (*source).clone();
-            let [r, g, b] = hex_to_linear(color);
-            mesh.colors = vec![[r as f32, g as f32, b as f32]; mesh.positions.len()];
+            mesh.colors = rib_grime(&mesh.uvs, mesh.indices.is_none())
+                .map(|grime| {
+                    let paint = hex_to_linear(color);
+                    std::array::from_fn(|k| (paint[k] * (1.0 - grime * RIB_GRIME[k])) as f32)
+                })
+                .collect();
             mesh
         });
         drawable.material = apron_material(ApronMode::Container, 0xffffff);

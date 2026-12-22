@@ -136,11 +136,11 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     // up and poured again in new grey concrete, or left from the first apron, dark and
     // brown with it.
     let era = apron_cell_hash(cell + vec2f(139.0, 77.0));
-    var m = vec3f(grime * mix(0.91, 1.06, slab.w));
+    var m = vec3f(grime * mix(0.97, 1.03, slab.w));
     if era.x > 0.9 {
-        m = m * mix(vec3f(0.78, 0.86, 0.98), vec3f(0.9, 0.98, 1.1), era.y);
+        m = m * mix(vec3f(0.89, 0.93, 0.99), vec3f(0.95, 0.99, 1.05), era.y);
     } else if era.x < 0.08 {
-        m = m * mix(vec3f(0.62, 0.59, 0.54), vec3f(0.78, 0.74, 0.68), era.y);
+        m = m * mix(vec3f(0.81, 0.79, 0.77), vec3f(0.89, 0.87, 0.84), era.y);
     }
     var roughness = WEAR_CONCRETE_ROUGHNESS;
     // Ghosts of bay lines ground off when the yard was re-marked.
@@ -155,15 +155,15 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     m = m * wear_tint(vec3f(1.08, 1.07, 1.03) + 0.012 / WEAR_ALBEDO, ghost * 0.55);
     // Grime washed into the sawn joints.
     let fringe = (1.0 - smoothstep(0.0, 0.38 + mottle * 0.4, edge)) * (0.45 + mottle);
-    m = m * wear_tint(vec3f(0.66, 0.62, 0.56), fringe * 0.4);
+    m = m * wear_tint(vec3f(0.66, 0.62, 0.56), fringe * 0.28);
     // The joints themselves, packed dark with dirt over most of their length: the slabs'
     // outline is what the eye reads from the gameplay camera.
     let packed = smoothstep(0.3, 0.55, apron_noise(p * 0.45 + 29.0));
-    m = m * wear_tint(vec3f(0.34, 0.31, 0.27), (1.0 - smoothstep(0.035, 0.13, edge)) * mix(0.35, 0.85, packed));
+    m = m * wear_tint(vec3f(0.34, 0.31, 0.27), (1.0 - smoothstep(0.035, 0.13, edge)) * mix(0.2, 0.6, packed));
     // Grit swept into the joints and left there in drifts, on one side more than the other.
     let drift = smoothstep(0.5, 0.72, apron_noise(p * 0.8 + 53.0));
     let grit = (1.0 - smoothstep(0.05, 0.2 + 0.4 * drift, edge + (apron_noise(p * 4.4 + 3.0) - 0.5) * 0.2)) * drift;
-    m = m * wear_tint(vec3f(0.5, 0.45, 0.38), grit * 0.7);
+    m = m * wear_tint(vec3f(0.5, 0.45, 0.38), grit * 0.5);
     // A few slabs have cracked right across, and grit packs the crack.
     // Damage gathers where the yard works hardest, in a few bays along the lanes, and
     // leaves the ground between them quiet.
@@ -197,7 +197,8 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     let speckle = apron_noise(p * 6.5 + 19.0) * 0.6 + apron_noise(p * 2.9 + 47.0) * 0.4;
     m = m * mix(0.96, 1.03, smoothstep(0.25, 0.75, speckle));
     // Run-off stains: broad damp shapes, dark within a darker tide line.
-    let stain_level = apron_noise(p / 6.3 + 87.0) * 0.72 + apron_noise(p / 1.7 + 23.0) * 0.28;
+    // They spread over several slabs at once, and leave whole stretches between them clean.
+    let stain_level = apron_noise(p / 11.0 + 87.0) * 0.74 + apron_noise(p / 2.3 + 23.0) * 0.2 + apron_noise(p * 1.4) * 0.06;
     let stained = smoothstep(0.6, 0.64, stain_level);
     let tide = smoothstep(0.585, 0.605, stain_level) * (1.0 - smoothstep(0.605, 0.65, stain_level));
     m = m * wear_tint(vec3f(0.7, 0.69, 0.68), stained * mix(0.6, 0.85, worked)) * wear_tint(vec3f(0.6, 0.56, 0.5), tide * mix(0.4, 0.6, worked));
@@ -235,7 +236,7 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     }
     // A few slabs soaked dark by years of drips where machines stood.
     let soaked = step(0.9, slab.y) * smoothstep(0.2, 0.7, apron_noise(p / 2.3 + slab.zw * 11.0) + 0.25);
-    m = m * wear_tint(vec3f(0.62, 0.56, 0.5), soaked * 0.55);
+    m = m * wear_tint(vec3f(0.62, 0.56, 0.5), soaked * 0.3);
     roughness = mix(roughness, 0.8, soaked * 0.5);
     // The print of a container that stood here: the ground under it kept clean of
     // the yard's grime, dirt banked along its sides and rust squares where its

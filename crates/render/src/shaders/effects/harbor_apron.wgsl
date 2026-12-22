@@ -53,6 +53,8 @@ const APRON_FOOTPRINT_CELL = 16.0;
 const APRON_FOOTPRINT_HALF_WIDTH = 1.22;
 const APRON_FOOTPRINT_HALF_LENGTHS = vec2f(3.03, 6.1);
 // Linear color of the tar sealant run into the joints and over the worst cracks.
+// The grid the road paint's cracks lie in, metres.
+const APRON_CRACK_CELL = 0.5;
 const APRON_TAR = vec3f(0.028, 0.027, 0.028);
 // Length of a relaid stretch of asphalt lane, metres.
 const APRON_SECTION = 23.0;
@@ -128,10 +130,14 @@ const CONTAINER_CELL = 20.0;
 const CONTAINER_HEIGHT = 3.6;
 const CONTAINER_RUST = vec3f(0.082, 0.04, 0.025);
 // The oxide red of the orange line's reddest boxes, to their paint's red.
-const CONTAINER_OXIDE = vec3f(0.34, 0.078, 0.09);
+const CONTAINER_OXIDE = vec3f(0.4, 0.062, 0.074);
 // Section of a container's roof rails (`harbor_models::RAIL`), metres, and the
 // distances from the camera between which its paint's finest wear fades out.
 const CONTAINER_RAIL = 0.16;
+// Bays of five wall ribs and of three roof ribs in one repeat of the wear tile
+// (`harbor_models::TILE_RIBS`, `TILE_ROOF_RIBS`).
+const CONTAINER_WALL_BAYS = 2.4;
+const CONTAINER_ROOF_BAYS = 16.0 / 3.0;
 const CONTAINER_NEAR = vec2f(5.0, 10.0);
 // The wear tile's alpha runs from 1 where the paint is sound to `RUSTIEST_ALPHA` (0.35,
 // `generate-harbor-textures.ts`) at the heart of the rust: the scale back to 0..1.
@@ -390,8 +396,10 @@ fn apron_ground(s: ptr<function, Surface>, f: EffectFragment) {
         // hairlines from the gameplay camera, with tar run thinly into the sealed ones.
         let slab = apron_cell_hash(floor(slab_uv) + vec2f(17.0, 5.0));
         let patched = step(slab.y, 0.09);
-        let tone = mix(0.66, 1.13, slab.x) * mix(1.0, 1.16, patched);
-        let hue = mix(vec3f(1.035, 1.0, 0.94), vec3f(0.94, 0.995, 1.05), slab.w);
+        // Close to its neighbours': a wide step between slabs reads as a chequerboard
+        // from the air, so the yard's broad stains carry its tone instead.
+        let tone = mix(0.8, 1.035, slab.x) * mix(1.0, 1.07, patched);
+        let hue = mix(vec3f(1.018, 1.0, 0.97), vec3f(0.97, 0.998, 1.025), slab.w);
         let pour = 1.0 + dot(fract(slab_uv) - 0.5, slab.zw - 0.5) * 0.26;
         let grit = max(vec3f(1.0) + (grain - 1.0) * APRON_GRIT, vec3f(0.2));
         color = material.color.rgb * f.tint.rgb * grit * tone * hue * pour;
@@ -403,7 +411,7 @@ fn apron_ground(s: ptr<function, Surface>, f: EffectFragment) {
         roughness = mix(roughness, 0.75, sealant);
         // No two slabs were laid dead level: each tilts a hair its own way and
         // catches the low sun a shade differently.
-        tilt = vec3f(slab.z - 0.5, 0.0, slab.w - 0.5) * 0.12;
+        tilt = vec3f(slab.z - 0.5, 0.0, slab.w - 0.5) * 0.07;
         // A cast-iron utility cover in some cells, clear of the lane edges.
         let cover_cell = floor(p / APRON_COVER_CELL);
         let cover_hash = apron_cell_hash(cover_cell + vec2f(41.0, 7.0));
@@ -481,24 +489,33 @@ fn apron_paint(s: ptr<function, Surface>, f: EffectFragment) {
     let traffic_x = apron_traffic(offsets.y, offsets.w);
     let traffic = max(max(traffic_z.x, traffic_x.x), max(traffic_z.y, traffic_x.y) * 0.6);
     let age = apron_pixel_noise(p / 13.0 + 31.0);
-    var wear_flakes = 0.0;
-    if lettering {
-        wear_flakes = apron_pixel_noise(p * vec2f(3.1, 0.9)) * 0.8 + (grain_luma - 1.0) * 0.12 + 0.1;
-    } else {
-        wear_flakes = apron_pixel_noise(p * 0.7) * 0.85 + (grain_luma - 1.0) * 0.08;
+    // Paint goes in chips a few centimetres across, broken by the stones under it, never
+    // along one smooth level of a noise, which draws contour lines: few where the line is
+    // sound, most of it in the wheel paths.
+    let ragged = apron_pixel_noise(p * 6.3 + 11.0) * 0.5 + apron_pixel_noise(p * 17.0) * 0.5;
+    let chips = ragged + (grain_luma - 1.0) * 0.1 + (fine - 1.0) * 0.06;
+    var lost = select(0.17 + 0.2 * smoothstep(0.45, 0.85, age) + traffic * 0.2, min(0.1 + traffic * 0.36, 0.38), lettering);
+    if !lettering && f.uv.x > 0.5 {
+        // An arrow (`harbor_surfaces::arrow_marking`) must still point the way: it loses at
+        // most a third of its paint, and that from its edges, uv.x running 1 to 2 inward.
+        lost = min(lost, 0.4) - 0.14 * (f.uv.x - 1.0);
     }
-    let threshold = select(0.11 + smoothstep(0.52, 0.88, age) * 0.24 + traffic * 0.2, 0.06 + traffic * 0.42, lettering);
-    let flake_aa = max(fwidth(wear_flakes), 0.01);
-    let worn = smoothstep(threshold - flake_aa, threshold + flake_aa, wear_flakes);
+    let chip_aa = max(fwidth(chips), 0.02);
+    let worn = smoothstep(lost - chip_aa, lost + chip_aa, chips);
     // The ground's own wear goes on through the paint: tyre lines and grime over it, the
     // shade beside cover, and the asphalt back in sight where it has cracked or been
     // patched since. The paint's film breaks over the stones it was rolled onto.
     let ground = apron_wear(p).rgb;
     let broken = 1.0 - smoothstep(0.42, 0.66, dot(ground, APRON_LUMA));
-    // Then its own crazing, a net of cracks and the chips lifted between them.
-    let flaw = apron_pixel_noise(p * 2.3 + 11.0);
-    let crazed = max(1.0 - smoothstep(0.012, 0.045, abs(flaw - 0.5)), smoothstep(0.7, 0.76, flaw));
-    let film = smoothstep(0.62, 0.9, fine) * (1.0 - 0.85 * crazed);
+    // Then its own cracks: a short one, nearly straight, in about half the cells of a grid.
+    let crack_at = ground_hash(floor(p / APRON_CRACK_CELL) + vec2f(31.0, 87.0));
+    let crack_dir = vec2f(cos(crack_at.x * 6.283), sin(crack_at.x * 6.283));
+    let crack_rel = (fract(p / APRON_CRACK_CELL) - 0.5) * APRON_CRACK_CELL;
+    let crack_d = abs(dot(crack_rel, vec2f(-crack_dir.y, crack_dir.x)) + (ragged - 0.5) * 0.06);
+    let crack_aa = max(length(fwidth(p)) * 0.7, 0.004);
+    let crack = (1.0 - smoothstep(0.004, 0.004 + crack_aa, crack_d)) * step(0.45, crack_at.y)
+        * step(abs(dot(crack_rel, crack_dir)), APRON_CRACK_CELL * 0.5 * crack_at.y);
+    let film = smoothstep(0.62, 0.9, fine) * (1.0 - 0.75 * crack);
     var color = (*s).color;
     if !lettering {
         color = material.color.rgb * f.vertex_color.rgb * f.tint.rgb;
@@ -714,6 +731,12 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
             corner = length(q);
         }
     }
+    // One bay of the sheet let in new and painted since, at a place of the box's own.
+    let bay_at = f.uv.x * select(CONTAINER_WALL_BAYS, CONTAINER_ROOF_BAYS, roof);
+    let bay = floor(bay_at);
+    let bays = select(4.0, 3.0, roof);
+    let repaired = step(abs(bay - bays * floor(bay / bays) - floor(variant.z * bays)), 0.5);
+    decay = decay * (1.0 - 0.45 * repaired);
     // How far gone this box is: some lines keep their boxes painted, others run them
     // to rust.
     let age = smoothstep(0.15, 0.95, variant.w);
@@ -751,10 +774,15 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // green line's enamel is a dark industrial one: under the low sun its full color
     // glowed.
     let green = (1.0 - smoothstep(0.65, 0.95, paint.b / max(paint.g, 1e-4))) * step(paint.r, paint.g * 0.7);
-    let bleached = mix(0.24, 0.16, green) + 0.1 * fade * (1.0 - red);
+    let bleached = mix(0.24, 0.16, green) + 0.1 * fade * (1.0 - red) - 0.07 * red;
     paint = paint * mix(vec3f(1.0), vec3f(0.76, 0.8, 0.86), green);
     paint = mix(paint, vec3f(dot(paint, APRON_LUMA)) * vec3f(1.04, 1.03, 1.0) + 0.006, bleached);
     paint = paint * mix(0.82, 1.04, variant.z) * mix(0.9, 1.06, broad) * mix(0.76, 1.24, brushed);
+    // The new sheet's paint is a shade off the box's, lighter on some and darker on others,
+    // between two welded seams.
+    let bay_edge = min(fract(bay_at), 1.0 - fract(bay_at));
+    let sheet = select(paint * vec3f(0.66, 0.68, 0.72), mix(paint, vec3f(dot(paint, APRON_LUMA)), 0.22) * 1.32, variant.y > 0.5);
+    paint = mix(paint, sheet * mix(0.55, 1.0, smoothstep(0.0, 0.045, bay_edge)), repaired);
     if roof {
         // Rain stands where the sheet sags and dries to a dull film: broad soft stains at
         // the box's own places, deepest in the valleys the tile has darkened. The roof lies sunk in its frame, whose
@@ -795,7 +823,7 @@ fn barrier_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let grain = apron_grain(p * 1.6);
     let grain_luma = dot(grain, APRON_LUMA);
     let blotch = apron_pixel_noise(p * 1.3 + 7.0);
-    let ragged = apron_pixel_noise(p * 5.3 + 31.0) * 0.6 + apron_pixel_noise(p * 13.0) * 0.4;
+    let ragged = apron_pixel_noise(p * 5.3 + 31.0) * 0.4 + apron_pixel_noise(p * 15.0) * 0.5 + 0.05 + (grain_luma - 1.0) * 0.12;
     let streak = apron_pixel_noise(vec2f(along * 6.1, y * 0.55 + 3.0));
     let stripe_u = (along + y * 0.9) / BARRIER_STRIPE;
     let stripe_aa = max(fwidth(stripe_u), 1e-3);
@@ -836,7 +864,7 @@ fn barrier_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let lip = smoothstep(-0.03, 0.0, depth) * (1.0 - chip);
     // The break is dark at its rim, where it steps in, and pale with stone inside it.
     let rim = 1.0 - smoothstep(0.0, 0.07, depth);
-    color = mix(color, vec3f(0.17, 0.155, 0.135) * mix(0.5, 1.4, grain_luma * 0.5) * mix(1.0, 0.45, rim), chip * 0.85) * (1.0 + lip * 0.25);
+    color = mix(color, vec3f(0.17, 0.155, 0.135) * mix(0.5, 1.4, grain_luma * 0.5) * mix(1.0, 0.45, rim), chip * 0.85) * (1.0 + lip * 0.12);
     (*s).color = color;
     (*s).roughness = mix((*s).roughness, 0.72, max(foot, scuff) * 0.6);
 }
