@@ -693,10 +693,11 @@ fn tool_chest() -> Mesh {
             ));
         }
     }
+    // The carry bar stands at the back of the lid, clear of the code.
     let top = h + th;
-    parts.push(Part::cube([0.62, 0.04, 0.05], swatch(GUNMETAL)).at(0.0, top + 0.1, cz));
+    parts.push(Part::cube([0.62, 0.04, 0.05], swatch(GUNMETAL)).at(0.0, top + 0.1, cz - 0.29));
     for x in [-0.29, 0.29] {
-        parts.push(Part::cube([0.04, 0.1, 0.05], swatch(GUNMETAL)).at(x, top + 0.05, cz));
+        parts.push(Part::cube([0.04, 0.1, 0.05], swatch(GUNMETAL)).at(x, top + 0.05, cz - 0.29));
     }
     // A pry bar and a sledge laid along the front of the deck.
     parts.push(
@@ -734,12 +735,14 @@ fn transit_case() -> Mesh {
     let top = h + top[1];
     parts.push(Part::cube([0.12, 0.08, 0.12], swatch(GUNMETAL)).at(0.54, top + 0.04, -0.33));
     parts.push(Part::drum(0.02, 1.1, 5, swatch(BRIGHT)).at(0.54, top + 0.08 + 0.55, -0.33));
-    // The handset lying in its cradle: a dark bar with an earpiece and mouthpiece.
-    parts.push(Part::cube([0.4, 0.04, 0.16], swatch(GUNMETAL)).at(-0.36, top + 0.02, 0.22));
-    for x in [-0.2, 0.2] {
-        parts.push(Part::cube([0.1, 0.07, 0.13], swatch(RUBBER)).at(-0.36 + x, top + 0.07, 0.22));
+    // The handset lying in its cradle along the lid's end, clear of the code: a dark bar
+    // with an earpiece and mouthpiece.
+    let handset = |part: Part, y: f64, z: f64| part.turned(FRAC_PI_2).at(-0.48, top + y, z);
+    parts.push(handset(Part::cube([0.4, 0.04, 0.16], swatch(GUNMETAL)), 0.02, 0.0));
+    for z in [-0.2, 0.2] {
+        parts.push(handset(Part::cube([0.1, 0.07, 0.13], swatch(RUBBER)), 0.07, z));
     }
-    parts.push(Part::cube([0.22, 0.05, 0.08], swatch(RUBBER)).at(-0.36, top + 0.09, 0.22));
+    parts.push(handset(Part::cube([0.22, 0.05, 0.08], swatch(RUBBER)), 0.09, 0.0));
     build(parts)
 }
 

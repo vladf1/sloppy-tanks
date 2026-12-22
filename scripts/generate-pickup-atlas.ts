@@ -61,6 +61,9 @@ const FOOT = 14;
 const BAND_ACROSS = [72, 184] as const;
 /** The wider band of a load whose own surface is too dark to carry a narrow one. */
 const BAND_WIDE = [40, 216] as const;
+/** The cream piping down both edges of a wide band: its green would otherwise sink into
+ * the dark chest and the grass. */
+const PIPING = 20;
 const BAND_RING = [4, 30] as const;
 const BAND_UPPER = 176;
 /** The code's centre and largest extent, and the lot line's centre and largest
@@ -563,6 +566,10 @@ function craftTile(kind: PickupKind) {
   paintLayer(c, { x0: 0, x1: SIZE, y0: TILE_ROWS.paint[0], y1: TILE_ROWS.paint[1] }, tint, seed);
   bandRects(kind).forEach((rect, index) => {
     paintLayer(c, rect, tint, seed + 11 + index * 6, 0.7);
+    if (PICKUP_BANDS[kind] !== "wide") return;
+    for (const x0 of [rect.x0, rect.x1 - PIPING]) {
+      paintLayer(c, { ...rect, x0, x1: x0 + PIPING }, STENCIL_CREAM, seed + 23 + index * 6, 0.5);
+    }
   });
   // The code and lot line, in the band.
   const band = PICKUP_BANDS[kind];

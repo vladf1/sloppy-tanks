@@ -5,7 +5,8 @@ import { fbm, lattice, mix, smooth } from "./texture-noise";
 // Offline atlas for the explosive drum (`barrel_surfaces.rs`): the wall wrap on the
 // left three quarters, the lid on the right. The wall runs from the top chime
 // (row 0) to the bottom chime (row 255); its two rolling hoops sit at rows 38 and
-// 218, where the lathed drum's ribs sample it. Red enamel over steel, worn bare
+// 218, where the lathed drum's ribs sample it. Red oxide enamel over steel (mixed
+// browner and darker than it shows, since the map grades push reds), worn bare
 // on the hoops and chimes, chipped to primer and rust, dented (the dents' light and
 // shade are painted in), rust-streaked from the top and eaten by rust round the foot,
 // where it stands in the wet, with three flame placards that stay legible from any
@@ -21,7 +22,7 @@ const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 42
 const hoops = [38, 218];
 
 // Enamel and placards.
-c.fillStyle = "#c4442a";
+c.fillStyle = "#752a2a";
 c.fillRect(0, 0, width, height);
 for (const x of [64, 192, 320]) {
   c.save();
@@ -29,7 +30,7 @@ for (const x of [64, 192, 320]) {
   c.rotate(Math.PI / 4);
   c.fillStyle = "#241c17";
   c.fillRect(-32, -32, 64, 64);
-  c.fillStyle = "#f3d27e";
+  c.fillStyle = "#dcbc72";
   c.fillRect(-27, -27, 54, 54);
   c.strokeStyle = "#241c17";
   c.lineWidth = 2;
@@ -44,7 +45,7 @@ for (const x of [64, 192, 320]) {
   c.lineTo(x - 6, 127);
   c.bezierCurveTo(x + 3, 118, x - 5, 110, x, 100);
   c.fill();
-  c.fillStyle = "#f3d27e";
+  c.fillStyle = "#dcbc72";
   c.beginPath();
   c.moveTo(x, 127);
   c.quadraticCurveTo(x + 11, 142, x, 143);
@@ -59,10 +60,10 @@ for (const x of [64, 192, 320]) {
 const lid = { x: 448, y: 128 };
 for (const [radius, colour, line] of [
   [61, "#4c3a30", 4],
-  [57, "#e2805a", 2],
-  [44, "#a83a24", 3],
-  [43, "#d9684a", 1],
-  [26, "#a83a24", 2],
+  [57, "#8c5049", 2],
+  [44, "#55201d", 3],
+  [43, "#82443e", 1],
+  [26, "#55201d", 2],
 ] as const) {
   c.strokeStyle = colour;
   c.lineWidth = line;
@@ -92,7 +93,7 @@ const RUST = [112, 58, 30];
 const GRIME = [64, 46, 34];
 const RUST_FRESH = [150, 78, 36];
 const PRIMER = [122, 66, 50];
-const FADED = [205, 112, 84];
+const FADED = [136, 88, 84];
 const flake = lattice(14);
 const bite = lattice(15);
 // Dents knocked into the wall between the hoops and the lid: centre, radii (pixels) and
@@ -171,7 +172,7 @@ for (let y = 0; y < height; y++) {
       grime = smooth(30, 60, r) * 0.2 * tone;
     }
     const speck = bite(x * 0.7, y * 0.7);
-    rgb = rgb.map((v, k) => mix(v, FADED[k] * (v / 150), faded * 0.8));
+    rgb = rgb.map((v, k) => mix(v, FADED[k] * (v / 115), faded));
     rgb = rgb.map((v, k) => mix(v, PRIMER[k], primer * 0.9));
     rgb = rgb.map((v, k) => mix(v, STEEL[k] * (0.85 + chip * 0.4), bare));
     rgb = rgb.map((v, k) => mix(v, mix(RUST[k], RUST_FRESH[k], speck * 0.8), rust));

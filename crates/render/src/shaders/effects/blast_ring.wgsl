@@ -3,8 +3,8 @@
 // ground's dust color), kind 1 the shock front racing ahead of it: one continuous
 // band of lifted dust, frayed by noise as it spreads (tint the same dust), kind 2
 // the scorch it leaves behind: a shallow charred bowl in a wide bloom of soot, grey
-// ash settled round it and the soil it threw out (tint the dust), with embers that
-// flicker and cool, faded out by `strength` as it ages. Kinds 3 and 4 stand on a wall's face where a
+// ash settled round it and the soil it threw out (tint the dust), with coals that
+// flicker and die, faded out by `strength` as it ages. Kinds 3 and 4 stand on a wall's face where a
 // shell struck it: a chipped crater in stone (tint = the wall's color) and a sooty
 // dent in steel with a hot heart that cools within a second or two. Kind 5 is the
 // pale powder a concrete hit spills on the ground at the wall's foot.
@@ -131,27 +131,26 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         alpha += burn_alpha * (1.0 - alpha);
         color /= max(alpha, 1e-4);
         var embers = 0.0;
-        // The last ember is out by then, and most scorches on the field are older.
-        if age < 14.0 {
-            // Embers lie in patches round the burn's edge and through its heart,
-            // never a continuous glowing ring; the hottest die within seconds and a
-            // few smoulder on.
-            let ring = smoothstep(0.2, 0.34, r) * (1.0 - smoothstep(0.36, 0.54, r));
-            let speck = ring_noise(point * 7.0 + seed * 2.0);
-            // One rate for every ember, each with its own phase: a rate that varied
-            // across the decal would scale the running time into per-pixel sparkle.
-            // The phase drifts slowly across the scorch: a phase that ran steeply
-            // with fine noise would draw its gradient as bands of light.
-            let ember_phase = ring_noise(point * 4.0 + seed * 3.0) * 6.2831853;
-            let flicker = 0.6 + 0.4 * sin(frame.camera_position.w * 6.0 + ember_phase);
-            let cool = exp(-age / 1.8);
-            let smoulder = 0.14 * (1.0 - smoothstep(4.0, 14.0, age)) * smoothstep(0.7, 0.95, speck);
-            // Broken into coals by the finer noise: the broad patches alone read as
-            // flat orange cut-outs.
-            let coals = smoothstep(0.34, 0.72, speck);
-            embers = ((ring * smoothstep(0.55, 0.85, n) * coals * 0.9 + smoothstep(0.6, 0.9, speck) * burn * 0.7) * cool
-                + smoulder * burn) * flicker;
-            color += mix(vec3f(1.1, 0.1, 0.02), vec3f(3.2, 0.95, 0.15), cool * smoothstep(0.1, 0.7, embers)) * embers;
+        // The last coal is out by then, and most scorches on the field are older.
+        if age < 10.0 {
+            // Coals: a few bright specks no wider than a hand in the burn, each
+            // burning its own few seconds and then out. Patches of the noise read as
+            // red paint spilled on the soot once they had cooled.
+            let grid = turned * 17.0 + warp * 9.0;
+            let cell = floor(grid);
+            let pick = ring_hash(cell + seed);
+            let other = ring_hash(cell - seed * 1.7 + 31.0);
+            let centre = cell + 0.5 + (vec2f(other, fract(other * 7.13)) - 0.5) * 0.6;
+            let size = 0.09 + 0.11 * fract(pick * 41.0);
+            let speck = 1.0 - smoothstep(0.3 * size, size, length(grid - centre));
+            let lit = step(0.86, pick) * smoothstep(0.25, 0.8, burn);
+            // Most die within a second or two; none lingers as a dull red.
+            let life = 1.2 + 8.0 * other * other;
+            let left = clamp(1.0 - age / life, 0.0, 1.0);
+            // One rate for every coal, each in its own phase.
+            let flicker = 0.8 + 0.2 * sin(frame.camera_position.w * 6.0 + pick * 60.0);
+            embers = speck * lit * smoothstep(0.0, 0.35, left) * flicker;
+            color += mix(vec3f(2.4, 0.5, 0.05), vec3f(3.4, 1.05, 0.14), left) * embers;
         }
         (*s).color = color;
         (*s).opacity = clamp(max(alpha, embers), 0.0, 1.0) * strength * inside;
