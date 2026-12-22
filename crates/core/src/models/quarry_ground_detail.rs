@@ -67,7 +67,8 @@ impl Ground {
 }
 
 /// Shade the detail into soil rows starting at `start` (RGBA8, sRGB colour, the
-/// ground kind in alpha).
+/// ground kind in alpha). Its steps are functions of their own, called for each row: a
+/// Wasm engine only swaps in optimized code between calls (as `quarry_soil::bake_row`).
 pub fn shade_detail(pixels: &mut [u8], start: usize) {
     let size = QUARRY_SOIL_SIZE;
     let rows = pixels.len() / (size * 4);
@@ -84,74 +85,127 @@ pub fn shade_detail(pixels: &mut [u8], start: usize) {
         .collect();
     let mut lattice: Vec<Fields> = Vec::with_capacity((last + 1 - first) * columns);
     for r in first..=last {
-        let z = world(r * FIELD_STEP);
-        let mut row = FieldRow::new(z);
-        lattice.extend((0..columns).map(|c| row.at(world(c * FIELD_STEP), crossings[c])));
+        lattice_row(world(r * FIELD_STEP), &crossings, &mut lattice);
     }
     let mut between = vec![Fields::default(); columns];
-    let mut ground_row = |row: usize, out: &mut [Ground]| {
+    let mut ground = |row: usize, out: &mut [Ground]| {
         let r = row / FIELD_STEP - first;
         let t = (row % FIELD_STEP) as f32 / FIELD_STEP as f32;
-        let (above, below) = lattice[r * columns..(r + 2) * columns].split_at(columns);
-        for ((out, a), b) in between.iter_mut().zip(above).zip(below) {
-            *out = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
-        }
-        let mut row = GroundRow::new(world(row));
-        for (cell, out) in out.chunks_mut(FIELD_STEP).enumerate() {
-            let (a, b) = (between[cell], between[cell + 1]);
-            if a == Fields::default() && b == Fields::default() {
-                out.fill(Ground::BARE);
-                continue;
-            }
-            for (step, out) in out.iter_mut().enumerate() {
-                let t = step as f32 / FIELD_STEP as f32;
-                let fields = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
-                *out = row.at(&fields, world(cell * FIELD_STEP + step));
-            }
-        }
+        between_rows(&lattice[r * columns..(r + 2) * columns], t, &mut between);
+        ground_row(&between, world(row), out);
     };
     let mut above = vec![Ground::BARE; size];
-    let mut row_of = vec![Ground::BARE; size];
-    ground_row(start.saturating_sub(1), &mut above);
+    let mut here = vec![Ground::BARE; size];
+    ground(start.saturating_sub(1), &mut above);
+    for (offset, out) in pixels.chunks_exact_mut(size * 4).enumerate() {
+        ground(start + offset, &mut here);
+        shade_row(&here, &above, out);
+        std::mem::swap(&mut above, &mut here);
+    }
+}
+
+/// Append the lattice's points along `z`.
+#[inline(never)]
+fn lattice_row(z: f64, crossings: &[f64], lattice: &mut Vec<Fields>) {
+    let mut row = FieldRow::new(z);
+    lattice.extend(
+        crossings
+            .iter()
+            .enumerate()
+            .map(|(c, &crossing)| row.at(world(c * FIELD_STEP), crossing)),
+    );
+}
+
+/// The two lattice rows in `pair` blended `t` of the way from the first to the second.
+#[inline(never)]
+fn between_rows(pair: &[Fields], t: f32, out: &mut [Fields]) {
+    let (above, below) = pair.split_at(out.len());
+    for ((out, a), b) in out.iter_mut().zip(above).zip(below) {
+        for k in 0..out.len() {
+            out[k] = a[k] + (b[k] - a[k]) * t;
+        }
+    }
+}
+
+/// The ground of one row of pixels at `z`, whose broad fields are `fields`.
+#[inline(never)]
+fn ground_row(fields: &[Fields], z: f64, out: &mut [Ground]) {
+    let mut row = GroundRow::new(z);
+    for (cell, out) in out.chunks_mut(FIELD_STEP).enumerate() {
+        let (a, b) = (&fields[cell], &fields[cell + 1]);
+        if *a == Fields::default() && *b == Fields::default() {
+            out.fill(Ground::BARE);
+            continue;
+        }
+        // Packed ground, most of the floor: at most a film of dust.
+        if shapeless(a) && shapeless(b) {
+            for (step, out) in out.iter_mut().enumerate() {
+                let t = step as f32 / FIELD_STEP as f32;
+                let dust = a[DUST] + (b[DUST] - a[DUST]) * t;
+                *out = Ground {
+                    height: 0.0,
+                    tint: [0.15, 0.18, 0.22].map(|pale| 1.0 + pale * dust * 0.85),
+                    kind: -dust * 25.0,
+                };
+            }
+            continue;
+        }
+        for (step, out) in out.iter_mut().enumerate() {
+            let t = step as f32 / FIELD_STEP as f32;
+            let mut fields = *a;
+            for (field, b) in fields.iter_mut().zip(b) {
+                *field += (b - *field) * t;
+            }
+            *out = row.at(&fields, world(cell * FIELD_STEP + step));
+        }
+    }
+}
+
+/// Whether nothing at a point stands up or lies apart from packed ground.
+#[inline(always)]
+fn shapeless(f: &Fields) -> bool {
+    f[BROKEN] + f[RIPPLES] + f[WASH] + f[PAN] + f[DRILLED] + f[CIRCLED] == 0.0
+}
+
+/// Light and tint one row of pixels by its ground, `above` the row before it.
+#[inline(never)]
+fn shade_row(ground: &[Ground], above: &[Ground], out: &mut [u8]) {
     let [lx, ly, lz] = SUN_DIRECTION.map(|v| v as f32);
     let (exponent, direct) = (SRGB_EXPONENT as f32, DIRECT_SHARE as f32);
     let rate = 1.0 / PIXEL as f32;
-    for (offset, out) in pixels.chunks_exact_mut(size * 4).enumerate() {
-        ground_row(start + offset, &mut row_of);
-        let mut before = row_of[0].height;
-        for ((pixel, here), up) in out
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(&row_of)
-            .zip(&above)
-        {
-            if *here == Ground::BARE && before == 0.0 && up.height == 0.0 {
-                continue;
-            }
-            let sx = (here.height - before) * rate;
-            let sz = (here.height - up.height) * rate;
-            before = here.height;
-            let sun = if sx == 0.0 && sz == 0.0 {
-                1.0
-            } else {
-                let facing = (ly - sx * lx - sz * lz) / (1.0 + sx * sx + sz * sz).sqrt() / ly;
-                (1.0 + direct * (facing.max(0.0) - 1.0)).min(1.5)
-            };
-            for k in 0..3 {
-                // The sRGB curve about 1, to its second order: the multipliers stay near it.
-                let away = here.tint[k] * sun - 1.0;
-                let scale = if away.abs() < 0.4 {
-                    1.0 + exponent * away * (1.0 + 0.5 * (exponent - 1.0) * away)
-                } else {
-                    (1.0 + away).powf(exponent)
-                };
-                pixel[k] = (f32::from(pixel[k]) * scale).round().clamp(0.0, 255.0) as u8;
-            }
-            pixel[3] = (f32::from(pixel[3]) + here.kind).round().clamp(0.0, 255.0) as u8;
+    let mut before = ground[0].height;
+    let pixels = out.as_chunks_mut::<4>().0;
+    for ((pixel, here), up) in pixels.iter_mut().zip(ground).zip(above) {
+        if *here == Ground::BARE && before == 0.0 && up.height == 0.0 {
+            continue;
         }
-        std::mem::swap(&mut above, &mut row_of);
+        let sx = (here.height - before) * rate;
+        let sz = (here.height - up.height) * rate;
+        before = here.height;
+        let sun = if sx == 0.0 && sz == 0.0 {
+            1.0
+        } else {
+            let facing = (ly - sx * lx - sz * lz) / (1.0 + sx * sx + sz * sz).sqrt() / ly;
+            (1.0 + direct * (facing.max(0.0) - 1.0)).min(1.5)
+        };
+        for k in 0..3 {
+            // The sRGB curve about 1, to its second order: the multipliers stay near it.
+            let away = here.tint[k] * sun - 1.0;
+            let scale = if away.abs() < 0.4 {
+                1.0 + exponent * away * (1.0 + 0.5 * (exponent - 1.0) * away)
+            } else {
+                (1.0 + away).powf(exponent)
+            };
+            pixel[k] = to_byte(f32::from(pixel[k]) * scale);
+        }
+        pixel[3] = to_byte(f32::from(pixel[3]) + here.kind);
     }
+}
+
+/// The nearest byte (the cast clamps).
+#[inline(always)]
+pub(super) fn to_byte(value: f32) -> u8 {
+    (value + 0.5) as u8
 }
 
 fn world(i: usize) -> f64 {
@@ -402,14 +456,6 @@ impl GroundRow {
             circled,
             across,
         ] = *fields;
-        if broken + ripples + wash + pan + drilled + circled == 0.0 {
-            // Packed ground, most of the floor: at most a film of dust.
-            return Ground {
-                height: 0.0,
-                tint: [0.15, 0.18, 0.22].map(|pale| 1.0 + pale * dust * 0.85),
-                kind: -dust * 25.0,
-            };
-        }
         let lump = self.lump.at(x * 3.9 + 17.0) as f32;
         let clod = self.clod.at(x * 1.6) as f32;
         let mut height = ((clod - 0.5) + (lump - 0.5)) * 0.075 * rough;
@@ -432,7 +478,7 @@ impl GroundRow {
         // Gravel: darker, greyer stone among pale chips.
         if broken > 0.0 {
             let chips = ((lump - 0.35) / 0.3).clamp(0.0, 1.0);
-            blend([0.78, 0.8, 0.84], broken * (0.25 + 0.75 * chips) * 0.75);
+            blend([0.72, 0.75, 0.8], broken * (0.25 + 0.75 * chips) * 0.85);
             // Single stones, one to three texels across, each somewhere in its own cell and
             // no two cells alike: a lit back and a shaded lee, pale or iron-dark.
             let (cx, cz) = ((x / STONE_CELL).floor(), (z / STONE_CELL).floor());
@@ -447,7 +493,7 @@ impl GroundRow {
                 let oz = (z / STONE_CELL - cz) as f32 - 0.3 - 0.4 * dz;
                 (ox * ox + oz * oz * 1.7).sqrt() * STONE_CELL as f32 / radius
             };
-            if let Some(off) = (here < rough * 0.85).then(off).filter(|off| *off < 1.0) {
+            if let Some(off) = (here < rough * 1.1).then(off).filter(|off| *off < 1.0) {
                 let proud = ((1.0 - off) * 2.5).min(1.0);
                 height += proud * radius * 0.3;
                 let pale = if dx > 0.3 { 1.38 } else { 0.86 };
@@ -485,7 +531,7 @@ impl GroundRow {
         Ground {
             height,
             tint,
-            kind: (broken * 70.0 + wash * 60.0) * (1.0 - pan) - dust * 25.0 - pan * 150.0,
+            kind: (broken * 115.0 + wash * 80.0) * (1.0 - pan) - dust * 25.0 - pan * 150.0,
         }
     }
 }

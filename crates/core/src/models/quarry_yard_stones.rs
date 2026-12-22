@@ -28,7 +28,7 @@ use crate::sim::quarry_layout::quarry_layout;
 use crate::sim::quarry_rock_shape::quarry_rock_variant;
 
 /// Places tried for a cluster, and the most stones one holds.
-const CLUSTERS: usize = 400;
+const CLUSTERS: usize = 325;
 const CLUSTER_STONES: f64 = 7.0;
 /// Reach of a cluster and clearance from cover and the wall, metres.
 const CLUSTER_REACH: f64 = 1.5;
@@ -110,7 +110,7 @@ pub(super) fn wall_rubble() -> Vec<Node> {
 
 /// Grass tufts at one rock's foot, how far out from its face they stand, blades in one,
 /// and a blade's height and lean, metres. They hide nothing: a tank's track is taller.
-const ROCK_TUFTS: usize = 5;
+const ROCK_TUFTS: usize = 8;
 const TUFT_LIES: (f64, f64) = (0.3, 0.95);
 const TUFT_BLADES: usize = 7;
 const BLADE_HEIGHT: (f64, f64) = (0.4, 0.72);

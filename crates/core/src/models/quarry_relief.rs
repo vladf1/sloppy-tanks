@@ -11,7 +11,7 @@
 //! costs a few percent of the soil bake. Like the bake it is a pure function of
 //! the pixel, so any row split gives the same pixels.
 
-use super::quarry_ground_detail::shade_detail;
+use super::quarry_ground_detail::{shade_detail, to_byte};
 use super::quarry_soil::{QUARRY_SOIL_SIZE, QUARRY_TERRAIN_EXTENT, write_quarry_soil};
 
 /// Soil pixels between the relief's lattice points.
@@ -70,11 +70,10 @@ pub fn shade_relief(pixels: &mut [u8], start: usize) {
     let columns = (size - 1) / RELIEF_STEP + 2;
     let first = start / RELIEF_STEP;
     let last = (start + rows - 1) / RELIEF_STEP + 1;
-    let lattice: Vec<[f32; 3]> = (first..=last)
-        .flat_map(|r| {
-            (0..columns).map(move |c| relief_multiplier(c * RELIEF_STEP, r * RELIEF_STEP))
-        })
-        .collect();
+    let mut lattice: Vec<[f32; 3]> = Vec::with_capacity((last + 1 - first) * columns);
+    for r in first..=last {
+        lattice_row(r, columns, &mut lattice);
+    }
     let mut between = vec![[0.0f32; 3]; columns];
     for (offset, row) in pixels.chunks_exact_mut(size * 4).enumerate() {
         let y = start + offset;
@@ -85,14 +84,27 @@ pub fn shade_relief(pixels: &mut [u8], start: usize) {
         for ((out, a), b) in between.iter_mut().zip(above).zip(below) {
             *out = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * fy);
         }
-        for (cell, pixels) in row.chunks_mut(4 * RELIEF_STEP).enumerate() {
-            let (a, b) = (between[cell], between[cell + 1]);
-            for (step, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let fx = step as f32 / RELIEF_STEP as f32;
-                for k in 0..3 {
-                    let scale = a[k] + (b[k] - a[k]) * fx;
-                    pixel[k] = (f32::from(pixel[k]) * scale).round().clamp(0.0, 255.0) as u8;
-                }
+        shade_row(&between, row);
+    }
+}
+
+/// Append the lattice's row `r`. This and [`shade_row`] are functions of their own, called
+/// for each row, so a Wasm engine can swap in their optimized code between calls.
+#[inline(never)]
+fn lattice_row(r: usize, columns: usize, lattice: &mut Vec<[f32; 3]>) {
+    lattice.extend((0..columns).map(|c| relief_multiplier(c * RELIEF_STEP, r * RELIEF_STEP)));
+}
+
+/// Multiply one row of pixels by the relief, `multipliers` its lattice points.
+#[inline(never)]
+fn shade_row(multipliers: &[[f32; 3]], row: &mut [u8]) {
+    for (cell, pixels) in row.chunks_mut(4 * RELIEF_STEP).enumerate() {
+        let (a, b) = (multipliers[cell], multipliers[cell + 1]);
+        for (step, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let fx = step as f32 / RELIEF_STEP as f32;
+            for k in 0..3 {
+                let scale = a[k] + (b[k] - a[k]) * fx;
+                pixel[k] = to_byte(f32::from(pixel[k]) * scale);
             }
         }
     }

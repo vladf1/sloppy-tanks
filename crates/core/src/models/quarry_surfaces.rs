@@ -977,8 +977,10 @@ fn quarried_rock(w: f64, h: f64, d: f64, variant: u32, setting: RockSetting) -> 
     }
     let mut geometry = Mesh::from_f64(&positions, &[], &uvs, None);
     geometry.colors = colors;
+    let mut stone_corners = 0;
     if outcrop {
         weather_edges(&mut geometry, EDGE_SPAN);
+        stone_corners = geometry.positions.len();
         if setting == RockSetting::Drift {
             hug_collider(&mut geometry, &grid);
         }
@@ -1019,7 +1021,31 @@ fn quarried_rock(w: f64, h: f64, d: f64, variant: u32, setting: RockSetting) -> 
         geometry.uvs.extend(&skirt.uvs);
         geometry.colors.extend(&skirt.colors);
     }
-    geometry.to_creased_normals(ROCK_CREASE)
+    let mut geometry = geometry.to_creased_normals(ROCK_CREASE);
+    level_cap(&mut geometry, stone_corners, cap_layer as f32);
+    geometry
+}
+
+/// How much of a cap facet's lean its shading keeps: the cap is a few broad triangles,
+/// and lit as they lie they read as folded paper, not as weathered stone. Its ledges and
+/// breaks are baked instead (`quarry_rock_bake.wgsl`'s top page).
+const CAP_LEAN: f32 = 0.3;
+/// The least a cap corner's shade may be: a notch's depth ([`NOTCH_SHADE`]) baked into one
+/// corner spread over the whole of its broad triangles.
+const CAP_SHADE: f32 = 0.92;
+
+/// Shade a cap (bed `layer` of the first `corners` corners) as nearly level stone. Its
+/// chamfers and the steps at its joints keep their own shade.
+fn level_cap(mesh: &mut Mesh, corners: usize, layer: f32) {
+    let shading = mesh.normals.iter_mut().zip(&mut mesh.colors);
+    for ((normal, color), uv) in shading.zip(&mesh.uvs).take(corners) {
+        if uv[0] == layer && normal[1] > 0.75 {
+            *color = color.map(|c| c.max(CAP_SHADE));
+            let [x, y, z] = [normal[0] * CAP_LEAN, normal[1], normal[2] * CAP_LEAN];
+            let length = (x * x + y * y + z * z).sqrt();
+            *normal = [x / length, y / length, z / length];
+        }
+    }
 }
 
 /// How far a cover rock's drawn stone may stand off the shape shells hit, metres.

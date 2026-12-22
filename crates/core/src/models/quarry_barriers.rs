@@ -45,13 +45,16 @@ const TOOTH_POINTS: usize = TOOTH_SIDE_POINTS * 4;
 /// crack's zigzag, the crown's ragged break), and how far in the crack is cut, metres.
 const TOOTH_ROWS: [(f64, f64, f64); 7] = [
     (0.0, 0.0, 0.0),
-    (0.3, 0.04, 0.0),
-    (0.56, 0.03, 0.0),
+    (0.2, 0.05, 0.0),
+    (0.225, 0.05, 0.0),
     (0.705, 0.05, 0.0),
     (0.72, 0.05, 0.03),
     (0.735, 0.05, 0.0),
     (0.965, 0.012, 0.0),
 ];
+/// The row the soil splashed up the foot ends at: the next, close above it, is bare
+/// concrete, so the dirt keeps an edge.
+const TOOTH_DIRT_ROW: usize = 1;
 /// The row at the bottom of the crack round the crown, and the one the crown ends at.
 const TOOTH_CRACK_ROW: usize = 4;
 const TOOTH_TOP_ROW: usize = TOOTH_ROWS.len() - 1;
@@ -117,16 +120,22 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
                     2 => (-along, out),
                     _ => (-out, -along),
                 };
-                // The crack's three rows zigzag together, so it stays a crack.
-                let zigzag = if (3..=5).contains(&row) {
-                    (((point * 7 + variant * 5) % 11) as f64 / 11.0 - 0.5) * 2.0
-                } else {
-                    rng.range(-1.0, 1.0)
+                // The dirt line's two rows zigzag together, and the crack's three: each
+                // stays a line.
+                let ragged =
+                    |step: usize| (((point * step + variant * 5) % 11) as f64 / 11.0 - 0.5) * 2.0;
+                let zigzag = match row {
+                    1 | 2 => ragged(4),
+                    3..=5 => ragged(7),
+                    _ => rng.range(-1.0, 1.0),
                 };
                 let up = (level + stray * zigzag).max(0.0);
                 let y = up - 0.5;
                 let corner = at == 0 || at == TOOTH_SIDE_POINTS - 1;
-                let mut color = concrete.map(|c| c * rng.range(0.84, 1.02));
+                // Damp above the dirt, washed paler toward the crown. The shade runs in
+                // bands across the casting: varied from point to point it read as cloth.
+                let washed = 0.62 + 0.3 * up;
+                let mut color = concrete.map(|c| c * washed * rng.range(0.97, 1.03));
                 if corner {
                     // Struck arrises show paler, fresh concrete; deep bites the most.
                     color = color.map(|c| c * (1.16 + bite * 2.4));
@@ -136,9 +145,11 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
                 }
                 let from_streak = (point + TOOTH_POINTS - streak) % TOOTH_POINTS;
                 if from_streak < 2 || from_streak == 7 {
-                    color = blend(color, rust, (up - 0.15).max(0.0) * 0.6);
+                    color = blend(color, rust, (up - 0.1).max(0.0) * 0.85);
                 }
-                color = blend(color, soil, (1.0 - up * 2.6).max(0.0) * 0.72);
+                if row <= TOOTH_DIRT_ROW {
+                    color = blend(color, soil, 0.85);
+                }
                 let p = DVec3::from_array(dragon_tooth_point(x, y, z, w, h, d, variant));
                 // The crown keeps a blunt end where the casting runs to a point, and the
                 // crack is cut in toward the axis.
@@ -146,9 +157,10 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
                 let inward = (half.max(TOOTH_CROWN_HALF) - cut) / half.max(1e-3);
                 ring.push((
                     DVec3::new(p.x * inward, p.y, p.z * inward),
+                    // Turned a quarter: the form boards lay level, one lift on another.
                     [
-                        (side as f64 + along + 0.5) * w / TOOTH_UV_METRES + variant as f64 * 0.23,
-                        up * h / TOOTH_UV_METRES,
+                        up * h / TOOTH_UV_METRES + variant as f64 * 0.23,
+                        (side as f64 + along + 0.5) * w / TOOTH_UV_METRES,
                     ],
                     color.map(|c| c as f32),
                 ));
@@ -187,6 +199,7 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
     })
 }
 
+const TOOTH_BAR_RADIUS: f64 = 0.03;
 /// Bars standing out of a tooth's cracked crown: (across, lean, turn from its yaw,
 /// length), metres and radians.
 const TOOTH_BARS: [(f64, f64, f64, f64); 3] = [
@@ -213,7 +226,7 @@ pub fn dragon_tooth(group: &mut Node, w: f64, h: f64, d: f64, x: f64, z: f64) {
     let steel = material(LIFTING_STEEL, 0.55, 0.85);
     let top = h * 0.93;
     for (across, lean, turn, length) in TOOTH_BARS {
-        let mut bar = cylinder_part(0.02, length, LIFTING_STEEL, 5);
+        let mut bar = cylinder_part(TOOTH_BAR_RADIUS, length, LIFTING_STEEL, 5);
         if let Some(drawable) = &mut bar.drawable {
             drawable.material = steel.clone();
         }
@@ -231,12 +244,17 @@ pub fn dragon_tooth(group: &mut Node, w: f64, h: f64, d: f64, x: f64, z: f64) {
 
 /// A hedgehog's weathered mill steel, the rust that climbs from its feet and the
 /// darker rivet heads.
-const STEEL: u32 = 0x7d868e;
+const STEEL: u32 = 0x70767a;
 const STEEL_RUST: u32 = 0x8a4a26;
 const RIVET: u32 = 0x565c62;
-/// Shade of a beam's faces: its flanges' rolled edges rubbed bright, their outer faces,
+/// Shade of a beam's faces: its flanges' rolled edges, rust breaking through their paint,
 /// then the channel between them, which reads the beam as an I-section from above.
-const EDGE_STEEL: f64 = 1.45;
+const EDGE_STEEL: f64 = 1.3;
+/// How far rust has taken an edge, wherever it is on the beam.
+const EDGE_RUST: f64 = 0.6;
+/// The dust that lies on faces turned up, and how thick at most.
+const STEEL_DUST: u32 = 0xc09470;
+const DUST_COVER: f64 = 0.6;
 const OUTER_STEEL: f64 = 1.0;
 const INNER_STEEL: f64 = 0.62;
 const WEB_STEEL: f64 = 0.5;
@@ -286,13 +304,18 @@ impl Steelwork {
         let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
         let outward = normal.dot(corners[0] - inside) >= 0.0;
         let (steel, rust) = (hex_to_linear(steel), hex_to_linear(STEEL_RUST));
+        let up = normal.normalize_or_zero().y * if outward { 1.0 } else { -1.0 };
+        let dust = hex_to_linear(STEEL_DUST);
+        let dusted = ((up - 0.25) / 0.6).clamp(0.0, 1.0) * DUST_COVER;
+        let worn = if shade == EDGE_STEEL { EDGE_RUST } else { 0.0 };
         for k in 1..corners.len() - 1 {
             let (b, c) = if outward { (k, k + 1) } else { (k + 1, k) };
             for p in [corners[0], corners[b], corners[c]] {
                 self.positions.extend(p.to_array());
-                let rusted = (1.0 - p.y / RUST_LINE).clamp(0.0, 1.0) * 0.95;
+                let rusted = ((1.0 - p.y / RUST_LINE).clamp(0.0, 1.0) * 0.95).max(worn);
                 self.colors.push(std::array::from_fn(|i| {
-                    ((steel[i] + (rust[i] - steel[i]) * rusted) * shade) as f32
+                    let metal = (steel[i] + (rust[i] - steel[i]) * rusted) * shade;
+                    (metal + (dust[i] - metal) * dusted) as f32
                 }));
             }
         }

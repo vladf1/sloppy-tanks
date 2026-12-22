@@ -38,9 +38,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             * quarry_smoothstep(0.02, 0.55, dried);
     }
     let bake_height = dot(baked.rgb, LUMA);
-    let height = near * mix(0.35, 1.6, stony) + bake_height * SOIL_BAKE_RELIEF
+    let height = near * mix(0.6, 1.9, stony) + bake_height * SOIL_BAKE_RELIEF
         - cracks.x * 0.04 + cracks.y * 0.03;
-    var color = baked.rgb * mix(1.0, detail, mix(0.55, 1.5, stony));
+    var color = baked.rgb * mix(1.0, detail, mix(0.8, 1.7, stony));
     // Dried plates are paler and cooler; the cracks hold shade and moisture.
     color *= 1.0 + cracks.y * 0.12;
     color = mix(color, color * vec3f(0.55, 0.5, 0.46), cracks.x * 0.65);

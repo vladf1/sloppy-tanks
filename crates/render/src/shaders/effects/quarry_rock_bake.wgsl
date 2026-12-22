@@ -152,13 +152,18 @@ fn rock_top(uv: vec2f) -> RockRelief {
     let warp = vec2f(rock_fbm(uv, vec2f(5.0), 61.0), rock_fbm(uv, vec2f(5.0), 67.0)) - 0.5;
     let fine = rock_fbm(uv, vec2f(34.0), 71.0);
     let broad = rock_fbm(uv, vec2f(2.0), 73.0);
-    // One sheet's broken edge: a riser along part of the field's middle level, dying out
-    // along its run, so it never closes on itself.
-    let level = broad + warp.x * 0.12 + (fine - 0.5) * 0.06 - 0.5;
-    let peeled = smoothstep(0.52, 0.7, rock_noise(uv * 4.0, vec2f(4.0), 89.0));
-    let rise = smoothstep(-0.012, 0.012, level);
-    let foot = (1.0 - smoothstep(0.0, 0.03, abs(level + 0.02))) * peeled;
-    let lip = (1.0 - smoothstep(0.0, 0.03, abs(level - 0.03))) * peeled;
+    // Ledges: the stone has weathered back in two sheets, each a riser along a level of
+    // the broad field with a chipped rim above it and shade and sand below. Their run is
+    // ragged, and each dies out along parts of it, so it never closes on itself.
+    let chipped = (rock_noise(uv * 21.0, vec2f(21.0), 109.0) - 0.5) * 0.05;
+    let level = broad + warp.x * 0.3 + chipped + (fine - 0.5) * 0.08;
+    let peeled = smoothstep(vec2f(0.36), vec2f(0.56), vec2f(rock_noise(uv * 3.0, vec2f(3.0), 89.0), rock_noise(uv * 3.0, vec2f(3.0), 97.0)));
+    let above = level - vec2f(0.44, 0.57);
+    let rises = dot(smoothstep(vec2f(-0.01), vec2f(0.01), above), 0.3 + 0.7 * peeled);
+    let foot = dot((1.0 - smoothstep(vec2f(0.0), vec2f(0.035), abs(above + 0.018))), peeled);
+    let lip = dot((1.0 - smoothstep(vec2f(0.0), vec2f(0.022), abs(above - 0.022))), peeled);
+    // Sand banked against each riser, thinning away from it.
+    let drifted = dot(smoothstep(vec2f(-0.13), vec2f(-0.03), above) * (1.0 - step(vec2f(0.0), above)), peeled);
     // Fractures: the borders of a few big slabs, bent and ragged as they run. Each border has its own strength.
     let cells = vec2f(2.0);
     let ragged = (vec2f(rock_noise(uv * 13.0, vec2f(13.0), 103.0), rock_noise(uv * 13.0, vec2f(13.0), 107.0)) - 0.5) * 0.034;
@@ -195,15 +200,15 @@ fn rock_top(uv: vec2f) -> RockRelief {
     let joint = (1.0 - smoothstep(gape * 0.45, gape, to_joint)) * mix(0.3, 1.0, strength);
     let shoulder = (1.0 - smoothstep(0.0, 0.26, to_joint)) * strength * run;
     // Dust in the basins fills the fine relief there.
-    let basin = smoothstep(0.52, 0.36, broad + warp.y * 0.2);
+    let basin = max(smoothstep(0.5, 0.36, broad + warp.y * 0.2 + (fine - 0.5) * 0.2), drifted * 0.85);
     let bare = 1.0 - basin * 0.7;
     let pit = smoothstep(0.72, 0.84, rock_noise(uv * 58.0, vec2f(58.0), 91.0)) * smoothstep(0.5, 0.7, rock_noise(uv * 5.0, vec2f(5.0), 93.0)) * bare;
     let facets = rock_facets(uv + warp * 0.05, vec2f(7.0), 111.0) * bare;
     var r: RockRelief;
-    r.height = rise * peeled * 0.06 + facets * 0.035 + (own.x - 0.5) * 0.06 * strength - shoulder * shoulder * 0.06 - joint * 0.1
-        + (broad - 0.5) * 0.3 + (fine - 0.5) * 0.045 * bare - pit * 0.02;
-    r.open = clamp(0.86 - joint * 0.85 - shoulder * 0.1 - foot * 0.3 + lip * 0.14 - pit * 0.35 + (fine - 0.5) * 0.4 * bare, 0.0, 1.0);
-    r.tone = clamp(0.48 + (own.y - 0.5) * 0.16 + facets * 0.1 + basin * 0.13 + shoulder * 0.1 + lip * 0.1 + (fine - 0.5) * 0.5 * bare, 0.0, 1.0);
+    r.height = rises * 0.085 + facets * 0.035 + (own.x - 0.5) * 0.06 * strength - shoulder * shoulder * 0.06 - joint * 0.1
+        + (broad - 0.5) * 0.08 + (fine - 0.5) * 0.07 * bare - pit * 0.02;
+    r.open = clamp(0.86 - joint * 0.85 - shoulder * 0.1 - foot * 0.42 + lip * 0.14 - pit * 0.35 + (fine - 0.5) * 0.4 * bare, 0.0, 1.0);
+    r.tone = clamp(0.48 + (own.y - 0.5) * 0.16 + facets * 0.1 + basin * 0.3 + shoulder * 0.1 + lip * 0.3 - foot * 0.12 + (fine - 0.5) * 0.5 * bare, 0.0, 1.0);
     return r;
 }
 

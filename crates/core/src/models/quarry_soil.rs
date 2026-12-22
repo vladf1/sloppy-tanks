@@ -264,7 +264,7 @@ fn rut_profile(offset: f64) -> (f64, f64) {
     (trough, berm)
 }
 
-/// How fresh a rut is along its length on a row, 0.3..1: recent passes cut
+/// How fresh a rut is along its length on a row, 0.2..1: recent passes cut
 /// deep, older ones have half filled with blown sand.
 struct RutAge<'a> {
     field: RowNoise<'a>,
@@ -280,7 +280,7 @@ impl<'a> RutAge<'a> {
     }
 
     fn at(&mut self, x: f64) -> f64 {
-        0.3 + 0.7 * smoothstep(self.field.at(x * 0.045 + self.salt), 0.3, 0.7)
+        0.2 + 0.8 * smoothstep(self.field.at(x * 0.045 + self.salt), 0.3, 0.7)
     }
 }
 
@@ -578,6 +578,7 @@ fn bake_row(
         let mut treads = 0.0;
         let mut road_edge = 0.0;
         let mut shoulder_gravel = 0.0;
+        let mut crown = 0.0;
         if distance < 9.5 {
             // The grader's line wanders in long, uneven runs with the odd bite
             // where a wheel has broken the shoulder, never a regular scallop that
@@ -606,8 +607,10 @@ fn bake_row(
             let (inner, inner_treads) = inner_path.at(x, distance - 0.85, spread);
             let (outer, outer_treads) = outer_path.at(x, distance - 3.35, spread);
             let bunched = 0.8 + 0.35 * spread;
-            rut = inner.max(outer * 0.9) * road * bunched;
-            treads = inner_treads.max(outer_treads * 0.9) * road;
+            rut = inner.max(outer * 0.8) * road * bunched;
+            treads = inner_treads.max(outer_treads * 0.8) * road;
+            // Graded to shed water: the bed stands a little proud down its middle.
+            crown = road * (1.0 - distance / 2.2).max(0.0);
         }
         // Trampled work floor: one broad central apron plus two midfield patches
         // between the rock shoulders. Fixed smooth shapes, no extra noise.
@@ -655,7 +658,7 @@ fn bake_row(
         toward(&mut soil, [163.0, 146.0, 126.0], packed);
         // The wheel paths: rolled harder and darker still, a cooler grey where
         // the fines have been ground and the water truck's damp lingers.
-        toward(&mut soil, [124.0, 111.0, 98.0], rut * 0.6);
+        toward(&mut soil, [136.0, 121.0, 105.0], rut * 0.45);
         // The crushed-stone shoulder: grey-buff grit a shade off the bed.
         toward(&mut soil, [172.0, 158.0, 136.0], shoulder_gravel * 0.6);
         toward(&mut soil, [201.0, 188.0, 163.0], windrow * 0.7);
@@ -781,8 +784,9 @@ fn bake_row(
             0.0
         };
         let shade = (macro_field - 0.5) * 11.0 + (grit - 0.5) * 15.0 + fine + aggregate
-            - rut * 12.0
-            - treads * 27.0
+            - rut * 6.0
+            - treads * 17.0
+            + crown * 7.0
             - road_edge * 16.0
             - tyres * 13.0
             + tyre_berm * 4.0
@@ -864,8 +868,8 @@ fn bake_row(
                 + stand * 0.4
                 - lee * 0.8
                 - worn_sand * 0.4
-                + road * 0.22
-                + rut * 0.15
+                + road * 0.5
+                - rut * 0.3
                 - drift * 0.5 * (1.0 - shed),
         ));
         // Under the wall line the joints between the blocks open onto shaded,
@@ -874,7 +878,7 @@ fn bake_row(
         let under_wall = smoothstep(reach, ARENA - 0.15, ARENA + 0.1)
             * (1.0 - smoothstep(reach, QUARRY_BANK_TOP - 0.1, QUARRY_BANK_TOP + 0.15));
         let occlusion = 1.0
-            - contact * 0.32
+            - contact * 0.16
             - wall_shade.min(1.0) * 0.26
             - under_wall * 0.55
             - pad_contact * 0.3;
@@ -883,7 +887,7 @@ fn bake_row(
             [
                 (r + shade) * occlusion,
                 (g + shade) * occlusion,
-                (b + shade) * (occlusion - contact * 0.03),
+                (b + shade) * (occlusion - contact * 0.015),
             ],
             packed + gravel_bed * 0.5 + shoulder_gravel * 0.5,
         );
