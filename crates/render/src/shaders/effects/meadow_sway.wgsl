@@ -259,6 +259,12 @@ const VG_GRASS_TILE_LUMA = 0.221;
 // Metres the grass tile spans at the blades' own scale: blades a few millimetres wide, so
 // they stay sharp in front of a turret camera.
 const VG_BLADE_TILE = 5.6;
+// Metres the lawn's broad sample of the grass tile spans, and the span it takes in
+// front of a tank's seat, where the blades' own scale has run out of texels: nearer
+// than a pixel footprint of VG_SEAT_FOOTPRINT metres.
+const VG_TUSSOCK_TILE = 21.0;
+const VG_SEAT_TILE = 1.7;
+const VG_SEAT_FOOTPRINT = 0.012;
 // How far beyond a point on a puddle the view off its water passes over the bank (m).
 const VG_BANK_MIRROR = 0.45;
 const VG_BLADES_MEAN = vec3f(3.742, 4.587, 8.621);
@@ -544,9 +550,17 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     // ---- Textures: two scales of each tile, turned against each other.
     let turned = vec2f(p.x * 0.6 + p.y * 0.8, p.y * 0.6 - p.x * 0.8);
     let grass_near = textureSample(map_texture, map_sampler, p / VG_BLADE_TILE).rgb;
-    let grass_far = textureSample(map_texture, map_sampler, turned / 21.0).rgb;
+    // The broad scale has nothing to show within a few metres of the eye, so there the
+    // same lookup draws single blades instead. It fades out towards the change on both
+    // sides, which leaves no seam.
+    let seat = footprint < VG_SEAT_FOOTPRINT;
+    let broad = select(1.0 / VG_TUSSOCK_TILE, 1.0 / VG_SEAT_TILE, seat);
+    let broad_share = smoothstep(0.0, 0.5, abs(footprint / VG_SEAT_FOOTPRINT - 1.0));
+    let turned_x = vec2f(world_x.x * 0.6 + world_x.z * 0.8, world_x.z * 0.6 - world_x.x * 0.8);
+    let turned_y = vec2f(world_y.x * 0.6 + world_y.z * 0.8, world_y.z * 0.6 - world_y.x * 0.8);
+    let grass_far = textureSampleGrad(map_texture, map_sampler, turned * broad, turned_x * broad, turned_y * broad).rgb;
     let grass_luma = dot(grass_near, VG_LUMA);
-    let far_luma = dot(grass_far, VG_LUMA);
+    let far_luma = mix(VG_GRASS_TILE_LUMA, dot(grass_far, VG_LUMA), broad_share);
     // The broad scale's tussocks, 1 on average: what stands proud at the turf's edge.
     let tussock = far_luma / VG_GRASS_TILE_LUMA;
     // Both scales in their own colours, folded into one at once (a colour held to the
@@ -557,7 +571,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     let close = 1.0 - smoothstep(0.012, 0.03, footprint);
     let lively = max(1.0 - smoothstep(0.1, 0.55, cover_static), close);
     let blades = clamp(mix(vec3f(1.0), mix(vec3f(grass_luma), grass_near, 0.6) * VG_BLADES_MEAN, mix(0.46, 0.68, lively))
-        * mix(vec3f(1.0), mix(vec3f(far_luma), grass_far, 0.6) * VG_BLADES_MEAN, mix(0.36, 0.44, lively) - close * 0.15), vec3f(0.35), vec3f(1.75));
+        * mix(vec3f(1.0), mix(vec3f(far_luma), grass_far, 0.6) * VG_BLADES_MEAN, select(mix(0.36, 0.44, lively) - close * 0.15, 0.75, seat) * broad_share), vec3f(0.35), vec3f(1.75));
 
     // ---- Treads (`village_tracks.rs`): metres to the nearest tread's centre,
     // how fresh it is, the traffic that packed the ground and standing water.
@@ -710,9 +724,9 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             // Hand-laid: each stone its own size, rounded its own way, set a
             // little off true, so the joints are never one width.
             let jitter = fract(pick.yx * vec2f(5.3, 9.1) + 0.27);
-            local = local - (jitter - 0.5) * 0.02;
-            var half = vec2f(reach, VG_SETT.y * 0.5) - vec2f(0.016, 0.014) - jitter * vec2f(0.022, 0.02);
-            var radius = mix(0.04, 0.09, pick.y);
+            local = local - (jitter - 0.5) * 0.01;
+            var half = vec2f(reach, VG_SETT.y * 0.5) - vec2f(0.007, 0.007) - jitter * vec2f(0.012, 0.011);
+            var radius = mix(0.02, 0.05, pick.y);
             if kerb > 0.0 {
                 let run = square_edge.y + dot(square_edge.zw, vec2f(13.7, 29.3));
                 pick = vg_pixel_hash2(vec2f(floor(run / VG_KERB_STONE) + 5.0, 216.0));
@@ -756,7 +770,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             let dust = clamp(0.1 + (1.0 - lane) * 0.2 + (1.0 - crown) * 0.35, 0.0, 0.75) * (1.0 - lane * 0.5);
             let soil_grey = vec3f(dot(soil, VG_LUMA));
             granite = mix(granite, mix(soil_grey, soil, 0.6) * 1.15, dust * 0.42);
-            let joint = mix(granite * 0.78, mix(vg_linear(0x3b2f23), vg_linear(0x3c4a24), (1.0 - lane) * 0.4), joint_view);
+            let joint = mix(granite * 0.78, mix(vg_linear(0x35291e), vg_linear(0x343a20), (1.0 - lane) * 0.3), joint_view);
             var paving = mix(joint, granite, mix(0.8, stone, joint_view));
             paving = mix(paving, soil * mix(0.82, 1.0, silted), silted);
             paving = mix(paving, paving * vec3f(0.55, 0.53, 0.51), smoothstep(0.0, 0.45, wet) * 0.8);
