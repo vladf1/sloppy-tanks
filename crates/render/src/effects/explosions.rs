@@ -131,9 +131,7 @@ const SIDING_DUST_SHADE: f64 = 0.92;
 /// breach reads between shells instead of behind a standing ball of dust.
 const SIDING_HIT_LIFETIME: f64 = 1.4;
 const SIDING_BILLOWS: usize = 4;
-/// How near (m) a broken part's middle lies to the outer face it bursts out of, and how
-/// close together (m, s) parts broken by one shell share one burst.
-const BREACH_DEPTH: f64 = 0.7;
+/// How close together (m, s) parts broken by one shell share one burst.
 const BREACH_APART: f64 = 1.6;
 const BREACH_SECONDS: f64 = 0.06;
 const SIDING_RISE: [f64; 2] = [1.3, 0.9];
@@ -1156,18 +1154,7 @@ impl ExplosionEffects {
         // A part broken out of a cottage's outer wall, a boarded window too, bursts out of
         // that face as a siding hit's does: thrown on with the shell its dust stayed in the
         // room, unseen under the roof. A shell breaks several parts at once: one burst.
-        let breach = (event.kind == SimEventType::Shatter
-            && event.cover_kind == Some(CoverKind::House))
-        .then(|| {
-            self.walls
-                .strike(event.x, event.height.unwrap_or(HIT_HEIGHT), event.z)
-        })
-        .flatten()
-        .filter(|strike| {
-            strike.material == WallMaterial::Siding
-                && (f64::from(strike.point.x) - event.x).hypot(f64::from(strike.point.z) - event.z)
-                    < BREACH_DEPTH
-        });
+        let breach = self.walls.breached(event);
         if let Some(strike) = breach
             && self.blasts.iter().any(|blast| {
                 blast.active
