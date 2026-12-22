@@ -588,6 +588,10 @@ fn foliage_color(family: u32) -> u32 {
     multiply_hex(green, LEAF_COLORS[family as usize])
 }
 
+/// The light on a crown's underside and on its top (linear, per channel).
+const UNDERSIDE_LIGHT: [f64; 3] = [0.58, 0.68, 0.8];
+const CROWN_LIGHT: [f64; 3] = [1.5, 1.4, 1.05];
+
 /// The rounded volume a crown's foliage shades as.
 #[derive(Clone, Copy, Debug)]
 enum CrownShape {
@@ -634,9 +638,13 @@ impl CrownShape {
         }
     }
 
-    /// Skylight reaching a point of foliage: dim deep inside and underneath.
-    fn light(depth: f64, height: f64) -> f64 {
-        (0.64 + 0.36 * smoothstep(depth, 0.15, 1.0)) * (0.84 + 0.16 * smoothstep(height, -0.9, 0.5))
+    /// Light reaching a point of foliage, per channel: dim deep inside, warm and bright
+    /// on the crown's sunlit top, cool and dark underneath.
+    fn light(depth: f64, height: f64) -> [f64; 3] {
+        let inside = 0.64 + 0.36 * smoothstep(depth, 0.15, 1.0);
+        let top = smoothstep(height, -0.7, 0.85);
+        [0, 1, 2]
+            .map(|k| inside * (UNDERSIDE_LIGHT[k] + (CROWN_LIGHT[k] - UNDERSIDE_LIGHT[k]) * top))
     }
 }
 
@@ -677,7 +685,7 @@ fn foliage_mesh(cards: &[&Card], shape: &CrownShape, tint: [f64; 3]) -> Mesh {
             let light = CrownShape::light(depth, height);
             (
                 narrow(normal),
-                [0, 1, 2].map(|k| (card.tint[k] * tint[k] * light) as f32),
+                [0, 1, 2].map(|k| (card.tint[k] * tint[k] * light[k]) as f32),
             )
         });
         for index in [0, 1, 2, 0, 2, 3] {

@@ -181,6 +181,32 @@ pub fn cylinder_part(radius: f64, height: f64, color: u32, sides: u32) -> Node {
     shadowed(mesh, material(color, CYLINDER_METALNESS, DEFAULT_ROUGHNESS))
 }
 
+/// A round `mesh` knocked out of true, each corner in or out by up to `amount` of its
+/// distance from the middle and its normal tipped by up to `ruffle`: a stone, or a clump
+/// of leaves. Corners at one place move together, so it stays closed.
+pub(super) fn lumpy(mut mesh: Mesh, amount: f64, ruffle: f64) -> Mesh {
+    // Hashed from whole sixty-fourths, so every platform builds the same mesh.
+    let noise = |p: [f32; 3], salt: u32| {
+        let mixed = p
+            .iter()
+            .fold(salt.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995, |h, v| {
+                let h =
+                    (h ^ (f64::from(*v) * 64.0).round() as i32 as u32).wrapping_mul(0x85eb_ca6b);
+                h ^ (h >> 15)
+            });
+        f64::from(mixed.wrapping_mul(0x2c1b_3c6d) >> 8) / f64::from(1u32 << 23) - 1.0
+    };
+    for (position, normal) in mesh.positions.iter_mut().zip(&mut mesh.normals) {
+        let at = *position;
+        let reach = 1.0 + noise(at, 0) * amount;
+        *position = at.map(|v| (f64::from(v) * reach) as f32);
+        let tipped = DVec3::from_array(normal.map(f64::from))
+            + DVec3::new(noise(at, 1), noise(at, 2), noise(at, 3)) * ruffle;
+        *normal = tipped.normalize_or(DVec3::Y).to_array().map(|v| v as f32);
+    }
+    mesh
+}
+
 /// `put(parent, obj, x, y, z)`: position a part and append it to its parent.
 pub fn put(parent: &mut Node, mut child: Node, x: f64, y: f64, z: f64) {
     child.position = DVec3::new(x, y, z);

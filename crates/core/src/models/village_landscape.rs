@@ -16,7 +16,7 @@ use crate::scene::{Effect, Material, Node};
 use super::batching::batch;
 use super::effects_scenery::MEADOW_SWAY;
 use super::ground_surfaces::ground_uvs;
-use super::model_primitives::{adopt_children, put, shadow_receiver};
+use super::model_primitives::{adopt_children, lumpy, put, shadow_receiver};
 use super::tree_models::{TreeDetail, TreeShape, tree_model};
 use super::village_ground::farmed;
 use super::water_surface::{WaterKind, water_surface};
@@ -807,8 +807,8 @@ fn backdrop(group: &mut Node) {
     let mut rng = Random::new(8274.0);
     let mut forest = Forest::new();
     let mut rocks = Node::group("");
-    let stone = Arc::new(icosahedron_geometry(1.0, 0));
-    let stone_materials = [0x879087, 0xa4aa92, 0x717f76].map(|color| {
+    let stone = Arc::new(lumpy(icosahedron_geometry(1.0, 0), 0.22, 0.0));
+    let stone_materials = [0x716d65, 0x86806f, 0x5b5a56].map(|color| {
         Arc::new(Material {
             flat_shading: true,
             ..Material::standard(color, 0.0, 0.96)

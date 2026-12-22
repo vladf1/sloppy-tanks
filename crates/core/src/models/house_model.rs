@@ -31,11 +31,11 @@ use super::building_kit::{
     uv_per_metre, window,
 };
 use super::house_surfaces::{HouseSurface, house_material};
-use super::model_primitives::{Cache, material, put, shadowed};
+use super::model_primitives::{Cache, lumpy, material, put, shadowed};
 use super::quarry_surfaces::SANDSTONE_TEXTURE;
 use super::tank_kit::{Kit, KitMeshes, aim, pose, shift};
 use crate::geometry::math::{hex_to_linear, scale_hex_color};
-use crate::geometry::{Mesh, octahedron_geometry};
+use crate::geometry::{Mesh, icosahedron_geometry, octahedron_geometry};
 use crate::scene::{Color, Material, Node, TextureRef};
 use crate::sim::house_layout::{
     BEAN_POLE, BEAN_SPREAD, CHIMNEY, DOOR_HEIGHT, GARAGE_HEIGHT, GARAGE_PAIR, GarageLook,
@@ -450,6 +450,10 @@ fn satin(color: u32) -> Arc<Material> {
 }
 
 static OCTAHEDRON: Cache<(), Mesh> = Cache::new("house_model::OCTAHEDRON");
+/// A shrub's clump of leaves.
+static BUSH: Cache<(), Mesh> = Cache::new("house_model::BUSH");
+/// A window box's clump of leaves.
+static SPRIG: Cache<(), Mesh> = Cache::new("house_model::SPRIG");
 
 /// [`palette`] for the imported house ([`super::imported_house`]).
 pub(super) fn palette_for(design: &HouseDesign, x: f64, z: f64) -> Palette {
@@ -2326,6 +2330,7 @@ fn window_box(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
 #[allow(clippy::too_many_arguments)]
 fn window_plants(nodes: &mut Vec<Node>, frame: DMat4, role: WallRole, windows: &[Opening], v: u32) {
     let octahedron = OCTAHEDRON.get_or_insert((), || octahedron_geometry(1.0, 0));
+    let sprig = SPRIG.get_or_insert((), || lumpy(icosahedron_geometry(1.0, 0), 0.3, 0.9));
     let mut rng = Random::new(f64::from(v) + 17.0 + role.index as f64 * 3.0);
     let flower = FLOWERS[(v / 3) as usize % FLOWERS.len()];
     let mut group = Node::group("");
@@ -2346,7 +2351,7 @@ fn window_plants(nodes: &mut Vec<Node>, frame: DMat4, role: WallRole, windows: &
             } else {
                 LEAVES_LIGHT
             };
-            let mut clump = shadowed(octahedron.clone(), satin(leaves));
+            let mut clump = shadowed(sprig.clone(), satin(leaves));
             clump.scale = DVec3::new(
                 rng.range(0.12, 0.15),
                 rng.range(0.09, 0.14),
@@ -2425,7 +2430,7 @@ fn flower_beds(door: f64, half: f64, garage: Option<Opening>, entry: Entry) -> V
 /// A bark-mulch bed for each of `beds`, each planted with two shrubs, so the cottage
 /// sits in its yard rather than on bare ground.
 fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
-    let octahedron = OCTAHEDRON.get_or_insert((), || octahedron_geometry(1.0, 0));
+    let foliage = BUSH.get_or_insert((), || lumpy(icosahedron_geometry(1.0, 1), 0.2, 0.9));
     let mut rng = Random::new(f64::from(v) * 7.0 + 29.0);
     let mut group = Node::group("");
     for &FlowerBed {
@@ -2452,7 +2457,7 @@ fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
                     0.36 + rng.range(-0.1, 0.1),
                 );
                 let leaves = SHRUB_LEAVES[(lump + v as usize) % SHRUB_LEAVES.len()];
-                let mut bush = shadowed(octahedron.clone(), satin(leaves));
+                let mut bush = shadowed(foliage.clone(), material(leaves, 0.0, 0.95));
                 bush.scale = DVec3::new(r, r * 0.85, r);
                 bush.set_rotation_euler(
                     rng.range(-0.4, 0.4),

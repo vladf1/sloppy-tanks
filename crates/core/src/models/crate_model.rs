@@ -14,8 +14,8 @@ use glam::{DMat3, DQuat, DVec2, DVec3};
 
 use super::batching::batch;
 use super::model_primitives::shadowed;
-use super::timber_model::{timber_member, timber_member_face, wood as timber_wood};
-use crate::geometry::math::scale_hex_color;
+use super::timber_model::{timber_member, timber_member_face, wood as timber_wood, worn_member};
+use crate::geometry::math::{scale_hex_color, smoothstep};
 use crate::geometry::{Mesh, Shape, box_geometry, shape_geometry};
 use crate::scene::Node;
 use crate::sim::crate_layout::{
@@ -51,7 +51,6 @@ const STRAP_SPREAD: f64 = 0.3;
 
 const BATTEN_COLOR: u32 = 0xd2b07c;
 const SKID_COLOR: u32 = 0x6e5139;
-const STRAP_COLOR: u32 = 0x3b4044;
 /// Fresh wood where boards tore, and the darker fibres under it.
 /// The inside of the walls, out of the sun.
 const HOLD_COLOR: u32 = 0x2b1f14;
@@ -64,6 +63,46 @@ const CRACK_COLOR: u32 = 0x2b1d12;
 /// whole crate batches into a single draw.
 const SCRAP_TEXEL: [f32; 2] = [0.3, 0.875];
 
+/// The timber atlas's stencilled lid panels (`scripts/generate-wood-texture.ts`
+/// `PANELS`): the first one's left edge, their shared top (v runs up), their size, how
+/// many there are and how many of the lid's boards one covers.
+const STENCIL_LEFT: f64 = 0.25;
+const STENCIL_TOP: f64 = 0.25;
+const STENCIL_SIZE: [f64; 2] = [0.25, 224.0 / 1024.0];
+const STENCIL_PANELS: usize = 3;
+const STENCIL_BOARDS: usize = 4;
+/// The share of crates that carry a stencil, and of those that stand with it upside
+/// down to the camera: they were dropped where they stand by whoever unloaded them.
+const STENCILLED: f64 = 0.75;
+const STENCIL_TURNED: f64 = 0.3;
+/// The atlas strip of rusted steel the straps wear, along u, how much of its height is
+/// clear of its neighbours' mipmaps, and the metres its length spans.
+const STRAP_U: [f64; 2] = [0.25, 1.0];
+const STRAP_V: [f64; 2] = [0.0, 32.0 / 1024.0];
+const STRAP_CLEAR: f64 = 0.5;
+const STRAP_SPAN: f64 = 3.6;
+/// The strip is the steel's own colour.
+const STRAP_TINT: u32 = 0xba9a74;
+
+/// How a crate's battens are worn back along their arrises (m), and how much paler
+/// than their faces that leaves them.
+const BATTEN_WEAR: f64 = 0.014;
+const EDGE_WEAR: f64 = 1.45;
+/// Sun-silvered wood against its own grey (linear), over the planks' warm ground.
+const SILVER: [f64; 3] = [0.88, 0.97, 1.12];
+/// Dirt thrown up the foot of the walls (linear, against the wood's own grey), solid at
+/// the ground and gone by this height (m), and how much of the wood it hides there.
+const DIRT: [f64; 3] = [0.34, 0.26, 0.19];
+const DIRT_HEIGHT: f64 = 1.3;
+const DIRT_COVER: f64 = 0.82;
+/// How much darker the lid's outer boards are, where hands, rain and grime gather, and
+/// how far in from its edge that reaches (m).
+const LID_GRIME: f64 = 0.72;
+const LID_GRIME_REACH: f64 = 0.45;
+
+/// A lid's stencilled strips lie this far over its boards, enough to win the depth test
+/// from the farthest zoom.
+const STENCIL_LIFT: f64 = 0.012;
 /// Decals sit this far over the board they mark, enough to win the depth test.
 const DECAL_LIFT: f64 = 0.003;
 
@@ -144,9 +183,10 @@ fn random(seed: i32, salt: i32) -> Random {
     Random::new(f64::from(hash(seed, salt)))
 }
 
-/// Shades a crate's boards vary between. Each paint is a material the shared cache
-/// keeps for good, so the shades are few rather than drawn continuously.
-const BOARD_TONES: [f64; 4] = [0.87, 0.93, 0.99, 1.05];
+/// Shades a crate's boards vary between: a few old and dark, most alike, the odd one
+/// replaced. Each paint is a material the shared cache keeps for good, so the shades
+/// are few rather than drawn continuously.
+const BOARD_TONES: [f64; 5] = [0.76, 0.88, 0.94, 1.0, 1.12];
 
 fn board_tone(color: u32, rng: &mut Random) -> u32 {
     let tone = BOARD_TONES[(rng.next() * BOARD_TONES.len() as f64) as usize];
@@ -163,6 +203,130 @@ fn crate_seed(c: &CrateShape) -> i32 {
 fn scrap(mut mesh: Mesh, color: u32) -> Node {
     mesh.uvs.fill(SCRAP_TEXEL);
     shadowed(Arc::new(mesh), timber_wood(color))
+}
+
+/// Salts of the streams a crate's age and its lid's marks are drawn from, picked so the
+/// crates standing side by side on the maps come out different.
+const AGE_STREAM: i32 = 429;
+const LID_STREAM: i32 = 103;
+
+/// How one crate has aged: its boards' tone and how far the sun has silvered them.
+#[derive(Clone, Copy, Debug)]
+struct Age {
+    tone: f64,
+    silver: f64,
+}
+
+impl Age {
+    /// A crate's own, from its cosmetic `seed`: new pine, greyed stock and dark, oiled
+    /// boxes stand side by side.
+    fn of_crate(seed: i32) -> Self {
+        let mut rng = random(seed, AGE_STREAM);
+        let pick = rng.next();
+        let (tone, silver) = if pick < 0.3 {
+            ((0.92, 1.04), (0.3, 0.45))
+        } else if pick < 0.75 {
+            ((0.78, 0.96), (0.6, 0.9))
+        } else {
+            ((0.5, 0.64), (0.4, 0.6))
+        };
+        Self {
+            tone: rng.range(tone.0, tone.1),
+            silver: rng.range(silver.0, silver.1),
+        }
+    }
+
+    /// The broken sections', which every crate of a size shares.
+    const SECTION: Self = Self {
+        tone: 0.82,
+        silver: 0.45,
+    };
+
+    /// Ages a painted colour of a surface: silvered, toned, and paler along an arris.
+    fn weather(self, color: [f32; 3], arris: bool) -> [f64; 3] {
+        let grey = color.iter().map(|&c| f64::from(c)).sum::<f64>() / 3.0;
+        let tone = self.tone * if arris { EDGE_WEAR } else { 1.0 };
+        std::array::from_fn(|k| {
+            let own = f64::from(color[k]);
+            (own + (grey * SILVER[k] - own) * self.silver) * tone
+        })
+    }
+}
+
+/// Ages a batched crate's vertex colours; `dirt` is how much of a vertex at a position
+/// the dirt covers, and how dark grime leaves it.
+fn weather_crate(group: &mut Node, age: Age, dirt: impl Fn(DVec3, DVec3) -> (f64, f64)) {
+    for child in &mut group.children {
+        let Some(drawable) = &mut child.drawable else {
+            continue;
+        };
+        let mesh = Arc::make_mut(&mut drawable.mesh);
+        for (((color, position), normal), uv) in mesh
+            .colors
+            .iter_mut()
+            .zip(&mesh.positions)
+            .zip(&mesh.normals)
+            .zip(&mesh.uvs)
+        {
+            let normal = DVec3::from_array(normal.map(f64::from));
+            // Steel does not silver.
+            let steel = f64::from(uv[1]) < STRAP_V[1] && f64::from(uv[0]) > STRAP_U[0];
+            let arris = normal.abs().max_element() < 0.97;
+            let aged = if steel {
+                color.map(f64::from)
+            } else {
+                age.weather(*color, arris)
+            };
+            let grey = aged.iter().sum::<f64>() / 3.0;
+            let (cover, grime) = dirt(DVec3::from_array(position.map(f64::from)), normal);
+            *color = std::array::from_fn(|k| {
+                ((aged[k] + (grey * DIRT[k] - aged[k]) * cover) * grime) as f32
+            });
+        }
+    }
+}
+
+/// A length of steel strap, `size` metres with its longest side along the strap,
+/// wearing the atlas's rusted strip from a point `seed` picks.
+fn strap(size: DVec3, seed: i32) -> Node {
+    let long = if size.y > size.z { 1 } else { 2 };
+    let mut mesh = box_geometry(size.x, size.y, size.z);
+    let share = (size[long] / STRAP_SPAN).min(1.0);
+    let start = random(seed, 5).next() * (1.0 - share);
+    for (uv, p) in mesh.uvs.iter_mut().zip(&mesh.positions) {
+        let along = start + (f64::from(p[long]) / size[long] + 0.5) * share;
+        let across = f64::from(p[0]) / size.x * STRAP_CLEAR + 0.5;
+        *uv = [
+            (STRAP_U[0] + (STRAP_U[1] - STRAP_U[0]) * along) as f32,
+            (STRAP_V[0] + (STRAP_V[1] - STRAP_V[0]) * across) as f32,
+        ];
+    }
+    shadowed(Arc::new(mesh), timber_wood(STRAP_TINT))
+}
+
+/// One board's strip of stencilled panel `panel`: the `slice`-th from its foot, `width`
+/// long and `height` across the grain, facing +z; `turned` reads the other way up.
+fn stencil_strip(panel: usize, slice: usize, width: f64, height: f64, turned: bool) -> Mesh {
+    let [span, rise] = STENCIL_SIZE;
+    let foot = STENCIL_TOP - rise;
+    let at = |x: f64, y: f64| {
+        let (x, y) = if turned { (1.0 - x, 1.0 - y) } else { (x, y) };
+        [
+            (STENCIL_LEFT + (panel as f64 + x) * span) as f32,
+            (foot + rise * y) as f32,
+        ]
+    };
+    let boards = STENCIL_BOARDS as f64;
+    let (low, high) = (slice as f64 / boards, (slice + 1) as f64 / boards);
+    let (w, h) = (width / 2.0, height / 2.0);
+    let mut mesh = Mesh::from_f64(
+        &[-w, -h, 0.0, w, -h, 0.0, w, h, 0.0, -w, h, 0.0],
+        &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        &[],
+        Some(vec![0, 1, 2, 0, 2, 3]),
+    );
+    mesh.uvs = vec![at(0.0, low), at(1.0, low), at(1.0, high), at(0.0, high)];
+    mesh
 }
 
 /// A splinter: a thin three-sided spike from its base at the origin to its tip
@@ -282,18 +446,19 @@ fn lay_board(group: &mut Node, face: &Face, board: &Board, damage: &Damage) {
         let strips = &strips[..stripped];
         let length = ends[1] - ends[0];
         let whole = damage.skin && strips.is_empty() && transform.is_none();
+        let size = DVec3::new(length, board.width, board.thickness);
+        let seed = hash(board.seed, index as i32);
+        // Battens stand proud of the boards and take the knocks.
         let member = if whole {
-            timber_member_face
+            timber_member_face(size, seed, board.color)
+        } else if board.out > 0.0 {
+            worn_member(size, seed, board.color, BATTEN_WEAR)
         } else {
-            timber_member
+            timber_member(size, seed, board.color)
         };
         place(
             group,
-            member(
-                DVec3::new(length, board.width, board.thickness),
-                hash(board.seed, index as i32),
-                board.color,
-            ),
+            member,
             (ends[0] + ends[1]) / 2.0,
             0.0,
             0.0,
@@ -494,7 +659,6 @@ fn crate_faces(c: &CrateShape) -> [Face; 5] {
 }
 
 const LID: usize = 4;
-
 /// `cargoStack(group, c, damageStage)`'s replacement: a framed, strapped crate of
 /// boards on skids, drawn without the parts of its structure in `broken`
 /// (`crate_structure`: the four walls, the lid with the straps over it, and the base of
@@ -674,6 +838,16 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
     let strap_x = c.w * STRAP_SPREAD;
     // Once drawn for a sprung board; still drawn so the lid's boards keep their tones.
     let _sprung = rng.next();
+    // What sets this lid apart from its neighbours, drawn apart from the boards' stream.
+    let mut own = random(seed, LID_STREAM);
+    let stencil = (own.next() < STENCILLED).then(|| {
+        let panel = (own.next() * STENCIL_PANELS as f64) as usize;
+        (panel, own.next() < STENCIL_TURNED)
+    });
+    // The panel lies between the straps, whose edges hide its ends.
+    let first_stencilled = (rows as usize - STENCIL_BOARDS) / 2;
+    // Boards split along the grain, in from one end or the other.
+    let splits = [own.next(), own.next(), own.next()].map(|at| (at * rows) as usize);
     for row in 0..rows as usize {
         let v = -c.d / 2.0 + pitch * (row as f64 + 0.5);
         let board = Board {
@@ -687,11 +861,28 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
             color: tone(&mut rng),
             seed: hash(seed, 300 + row as i32),
         };
-        let skin = Damage {
+        let mut skin = Damage {
             skin: !opened,
             ..Damage::default()
         };
+        for (index, _) in splits.iter().enumerate().filter(|&(_, &at)| at == row) {
+            let crack = hash(board.seed, index as i32);
+            let reach = random(crack, 10).range(0.2, 0.5);
+            let end = if index == 1 { -1.0 } else { 1.0 };
+            skin.cracks.push((end * (c.w * 0.4 - reach), reach, crack));
+        }
         lay(group, CRATE_LID_PART, lid, &board, &skin);
+        let Some((panel, turned)) = stencil else {
+            continue;
+        };
+        if (first_stencilled..first_stencilled + STENCIL_BOARDS).contains(&row) {
+            let slice = row - first_stencilled;
+            let strip = stencil_strip(panel, slice, 2.0 * strap_x, board.width, turned);
+            let mut marked = shadowed(Arc::new(strip), timber_wood(board.color));
+            marked.position = lid.at(0.0, v, STENCIL_LIFT);
+            marked.rotation = lid.turn(0.0);
+            add(group, CRATE_LID_PART, marked);
+        }
     }
     for (salt, side) in [(0, -1.0), (1, 1.0)] {
         let board = Board {
@@ -710,7 +901,6 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
 
     // Two steel straps over the lid and down the long walls, bridging between the
     // battens like tensioned bands: each length goes with the wall or lid it lies on.
-    let band = |size: DVec3| scrap(box_geometry(size.x, size.y, size.z), STRAP_COLOR);
     let over = c.h + CRATE_BATTEN + STRAP_THICKNESS / 2.0;
     let wrap = c.d / 2.0 + CRATE_BATTEN + STRAP_THICKNESS / 2.0;
     let rise = over + STRAP_THICKNESS / 2.0 - CRATE_BASE;
@@ -720,7 +910,8 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
             // The front wall faces +z, the back -z.
             let part = if wall > 0.0 { CRATE_WALLS[0] } else { CRATE_WALLS[1] };
             if standing(part) {
-                let mut down = band(DVec3::new(STRAP_WIDTH, rise, STRAP_THICKNESS));
+                let size = DVec3::new(STRAP_WIDTH, rise, STRAP_THICKNESS);
+                let mut down = strap(size, hash(seed, (500.0 + side + 3.0 * wall) as i32));
                 down.position = DVec3::new(x, CRATE_BASE + rise / 2.0, wall * wrap);
                 add(group, part, down);
             }
@@ -729,14 +920,28 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
         let buckle_at = rng.range(-0.2, 0.2) * c.d;
         if standing(CRATE_LID_PART) {
             let span = 2.0 * wrap + STRAP_THICKNESS;
-            let mut across = band(DVec3::new(STRAP_WIDTH, STRAP_THICKNESS, span));
+            let size = DVec3::new(STRAP_WIDTH, STRAP_THICKNESS, span);
+            let mut across = strap(size, hash(seed, 510 + side as i32));
             across.position = DVec3::new(x, over, 0.0);
             add(group, CRATE_LID_PART, across);
-            let mut buckle = band(DVec3::new(STRAP_WIDTH + 0.025, 0.014, 0.1));
+            let size = DVec3::new(STRAP_WIDTH + 0.025, 0.014, 0.1);
+            let mut buckle = strap(size, hash(seed, 520 + side as i32));
             buckle.position = DVec3::new(x, over + STRAP_THICKNESS, buckle_at);
             add(group, CRATE_LID_PART, buckle);
         }
     }
+    batch(group);
+    let edge = DVec2::new(c.w, c.d) / 2.0;
+    weather_crate(group, Age::of_crate(seed), |p, normal| {
+        let splash = DIRT_COVER * (1.0 - smoothstep(p.y, 0.0, DIRT_HEIGHT));
+        let grime = if normal.y > 0.5 && p.y > top {
+            let inside = (edge.y - p.z.abs()).min(LID_GRIME_REACH).max(0.0);
+            LID_GRIME + (1.0 - LID_GRIME) * inside / LID_GRIME_REACH
+        } else {
+            1.0
+        };
+        (splash, grime)
+    });
 }
 
 /// The model of a broken crate's section, centred on its body: `size` is along
@@ -976,10 +1181,7 @@ pub fn crate_piece_model(piece: CratePiece, size: DVec3, color: u32, look: u32) 
                     let edge = edge_side * height / 2.0;
                     let rest = size.z / 2.0 + STRAP_THICKNESS / 2.0;
                     let band = |long: f64| {
-                        scrap(
-                            box_geometry(STRAP_WIDTH, long, STRAP_THICKNESS),
-                            STRAP_COLOR,
-                        )
+                        strap(DVec3::new(STRAP_WIDTH, long, STRAP_THICKNESS), seed)
                     };
                     let mut lying = band(flat);
                     lying.position = DVec3::new(x, edge + toward * flat / 2.0, rest);
@@ -1049,6 +1251,7 @@ pub fn crate_piece_model(piece: CratePiece, size: DVec3, color: u32, look: u32) 
         }
     }
     batch(&mut group);
+    weather_crate(&mut group, Age::SECTION, |_, _| (0.0, 1.0));
     group
 }
 

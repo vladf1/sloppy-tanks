@@ -30,7 +30,7 @@ const BOLT_RADIUS: f64 = 0.032;
 const EDGE_WEAR: f64 = 1.32;
 /// Sun-silvered wood against its own grey (linear): the atlas's planks are warm, so
 /// the silver leans cool to come out neutral.
-const SILVER: [f64; 3] = [0.8, 0.96, 1.22];
+const SILVER: [f64; 3] = [0.76, 0.97, 1.36];
 /// Mud splashed up a wall's foot (linear, against the wood's own grey), solid at the
 /// ground and gone by this height (m).
 const MUD: [f64; 3] = [0.62, 0.5, 0.42];
@@ -51,11 +51,15 @@ const TORN_SPLINTERS: usize = 5;
 const FRESH_WOOD: u32 = 0xb98a5a;
 
 /// The timber atlas (`scripts/generate-wood-texture.ts`): [`GRAIN_ROWS`] rows of
-/// flat-sawn plank faces, each tileable along the grain, over a row of
-/// [`END_CELLS`] end-grain cells.
+/// flat-sawn plank faces, each tileable along the grain, over a row that starts with
+/// [`END_CELLS`] end-grain cells, two by two; the rest of it is a cargo crate's
+/// stencilled lid panels and strap (`crate_model.rs`).
 pub const TIMBER_TEXTURE: &str = "textures/wood/timber.webp";
 const GRAIN_ROWS: usize = 3;
 const END_CELLS: usize = 4;
+/// End-grain cells to a side of their block, and the atlas share one spans.
+const END_GRID: usize = 2;
+const END_SPAN: f64 = 0.125;
 /// Metres of board the atlas width spans along the grain, and one row across it.
 const GRAIN_SPAN: f64 = 2.4;
 const ROW_SPAN: f64 = 0.6;
@@ -64,7 +68,7 @@ const ATLAS_INSET: f64 = 0.02;
 /// The average sRGB colour of the atlas's plank faces. A member's tint is its
 /// paint divided by it, so the textured wood averages the paint it replaces:
 /// posts stay darker than beams, and beams keep their alternating tones.
-const PLANK_AVERAGE: u32 = 0xbd9b74;
+const PLANK_AVERAGE: u32 = 0xba9a74;
 /// The largest edge chamfer on a member, in metres.
 const MEMBER_BEVEL: f64 = 0.03;
 
@@ -117,7 +121,8 @@ impl MemberUvs {
             } else {
                 (other(0), other(2))
             };
-            [(self.cell as f64 + u) / END_CELLS as f64, v / rows]
+            let (column, line) = (self.cell % END_GRID, self.cell / END_GRID);
+            [(column as f64 + u) * END_SPAN, (line as f64 + v) * END_SPAN]
         } else {
             let across = 3 - axis - self.grain;
             let fit = (ROW_SPAN * (1.0 - 2.0 * ATLAS_INSET) / size[across]).min(1.0);
@@ -274,6 +279,12 @@ pub(super) fn timber_member(size: DVec3, seed: i32, color: u32) -> Node {
     )
 }
 
+/// A [`timber_member`] whose arrises are worn back by `bevel`, wide enough to catch the
+/// light from the gameplay camera: a crate's battens.
+pub(super) fn worn_member(size: DVec3, seed: i32, color: u32, bevel: f64) -> Node {
+    shadowed(Arc::new(member_mesh(size, seed, bevel)), wood(color))
+}
+
 /// Only the +z face of [`timber_member`] (2 triangles instead of 12), for boards
 /// whose other faces nothing can see: the face an unchamfered member mesh would
 /// have last of its six, built alone.
@@ -415,9 +426,9 @@ fn torn_end(group: &mut Node, p: &TimberPart, end: f64) {
 /// member's height above the ground.
 fn weather_wood(group: &mut Node, centre: f64, seed: i32) {
     let mut rng = Random::new(f64::from(seed) * 1.37 + 11.0);
-    let tone = rng.range(0.7, 1.12);
+    let tone = rng.range(0.98, 1.36);
     let silvered = if rng.next() < 0.78 {
-        rng.range(0.5, 0.88)
+        rng.range(0.6, 0.92)
     } else {
         rng.range(0.15, 0.35)
     };
@@ -443,7 +454,7 @@ fn weather_wood(group: &mut Node, centre: f64, seed: i32) {
             let edge = normal.iter().filter(|n| n.abs() > 0.05).count() > 1;
             let height = centre + f64::from(position[1]);
             let splash = 0.6 + 0.4 * smoothstep(height, 0.0, 0.8);
-            let mud = 0.8 * (1.0 - smoothstep(height, 0.0, MUD_HEIGHT));
+            let mud = 0.6 * (1.0 - smoothstep(height, 0.0, MUD_HEIGHT));
             let bleached = (silvered + 0.25 * f64::from(normal[1]).max(0.0)).min(0.95);
             let wear = if edge { EDGE_WEAR } else { 1.0 };
             let grey = (f64::from(color[0]) + f64::from(color[1]) + f64::from(color[2])) / 3.0;
