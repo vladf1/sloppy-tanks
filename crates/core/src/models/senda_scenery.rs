@@ -52,7 +52,7 @@ use crate::sim::senda_yards::{
 };
 use crate::sim::tree_proportions::tree_proportions;
 
-use super::batching::{batch, batch_in_cells};
+use super::batching::{batch, batch_in_cells, vertex_material};
 use super::building_kit::{textured, tint_over};
 use super::concrete_surfaces::CONCRETE_TEXTURE;
 use super::ground_surfaces::{
@@ -344,8 +344,12 @@ const BENCH_WOOD: u32 = 0x5a4632;
 const SIDE_BED: (f64, f64) = (1.3, 1.0);
 const SIDE_BED_COVER: u32 = 0x4f5a3c;
 const SIDE_BED_TUFT: f64 = 0.55;
-const TALL_GRASS: (f64, f64, f64) = (0.06, 0.8, 1.0);
-const TALL_GRASS_BLADES: usize = 9;
+const TALL_GRASS: (f64, f64, f64) = (0.052, 0.8, 1.0);
+const TALL_GRASS_BLADES: usize = 12;
+/// How far up a blade it is widest and starts to taper, and what it keeps of its leaf's
+/// colour at its foot, there and at its tip.
+const BLADE_BEND: f64 = 0.5;
+const BLADE_SHADES: [f64; 3] = [0.45, 0.95, 1.35];
 /// How tall a tuft of the lower grasses stands for its size and squash.
 const TUFT_HEIGHT: f64 = 1.5;
 const TALL_GRASS_LEAVES: [u32; 3] = [0x5a6236, 0x6a6a42, 0x60673a];
@@ -429,7 +433,7 @@ const BELT_WAY_ROOM: f64 = 4.0;
 /// ornamental grasses down Senda Parkway's median and on the corner beds), their leaves
 /// and their lumps' size range (m).
 const SAGE_SPACING: f64 = 5.5;
-const SAGE_LEAVES: [u32; 3] = [0x5a5e40, 0x63653f, 0x52583a];
+const SAGE_LEAVES: [u32; 3] = [0x566042, 0x616748, 0x4c573a];
 const SAGE_LUMP: (f64, f64) = (0.55, 1.0);
 const PLANTED_SPACING: f64 = 2.6;
 /// The planted slopes' shrubs grow in drifts where a slow noise from -2 to 2 passes
@@ -1075,6 +1079,11 @@ fn planted_tint(p: DVec2, zone: &Zones) -> [f32; 3] {
         SLOPE_PLANTED
     };
     let cover = (least + (most - least) * noise.clamp(0.0, 1.0)) * (1.0 - zone.front);
+    let carpeted = if zone.bank_land > 0.0 {
+        carpet_stands(p)
+    } else {
+        0.0
+    };
     let mix = |a: f32, b: f32, t: f64| a + (b - a) * t as f32;
     std::array::from_fn(|i| {
         let planted = mix(DIRT_MULCH[i], DIRT_COVER[i], cover);
@@ -1094,7 +1103,7 @@ fn planted_tint(p: DVec2, zone: &Zones) -> [f32; 3] {
         let planted = mix(planted, mouth, zone.mouth);
         // The bank: grey-brown bark mulch under its contour rows of shrubs, and the dark
         // underside of its groundcover carpet over the upper band.
-        let carpet = rise((BANK_COVER_DOWN + 0.03 - zone.bank_fall) / 0.05);
+        let carpet = rise((BANK_COVER_DOWN + 0.03 - zone.bank_fall) / 0.05) * carpeted;
         let mulch = DIRT_BANK_MULCH[i] * (0.92 + 0.16 * noise) as f32;
         let bank = mix(mulch, BANK_MAT_SHADE[i], carpet);
         let planted = mix(planted, bank, zone.bank_land);
@@ -1102,6 +1111,23 @@ fn planted_tint(p: DVec2, zone: &Zones) -> [f32; 3] {
         // The park's mown lawn, mottled as the front lawns are.
         mix(planted, park[i], zone.park)
     })
+}
+
+/// How far the bank's carpet stands over the ground at `p`, from 0 in the clearings it
+/// leaves round the pickups and spawn pads ([`bank_planting`]) to 1 a cell of the ground's
+/// grid past them: the carpet's dark underside showed in a clearing as a black patch, and
+/// went blacker still in a tree's shade.
+fn carpet_stands(p: DVec2) -> f64 {
+    let pads = [Team::Blue, Team::Red]
+        .into_iter()
+        .flat_map(|team| spawn_positions(team, 1.0))
+        .map(|pad| (DVec2::new(pad.x, pad.z), OUTER_PAD_ROOM));
+    let pickups = SENDA_PICKUPS
+        .iter()
+        .map(|pickup| (DVec2::new(pickup.x, pickup.z), OUTER_PICKUP_ROOM));
+    pads.chain(pickups)
+        .map(|(spot, room)| rise((spot.distance(p) - room - PLANTED_STEP) / PLANTED_STEP))
+        .fold(1.0, f64::min)
 }
 
 /// A lot's rectangle in its own frame ([`Lot::inside`]), worked out once: the ground's
@@ -6669,22 +6695,66 @@ fn tall_grass(group: &mut Node, at: DVec2, seed: f64) {
     grass_blades(group, at, height, &TALL_GRASS_LEAVES, seed);
 }
 
-/// A fountain of long narrow blades `height` tall leaning out from `at`, in `leaves`.
+/// A fountain of long narrow blades `height` tall arching out from `at`, in `leaves`: each
+/// a keeled blade tapering to a point, dark in the thick of the tuft and paler where the
+/// sun reaches it. One mesh a tuft, in the painted parts' own material, so it joins their
+/// batch.
 fn grass_blades(group: &mut Node, at: DVec2, height: f64, leaves: &[u32], seed: f64) {
-    let blade = TALL_GRASS.0;
+    let mut tuft = Mesh::default();
     for n in 0..TALL_GRASS_BLADES {
         let k = seed + n as f64 * 1.9;
         let turn = n as f64 / TALL_GRASS_BLADES as f64 * std::f64::consts::TAU + hash(k);
-        // Leaning out from upright, the inner blades the least.
-        let lean = 0.12 + 0.4 * hash(k + 0.4);
-        let length = height * (0.75 + 0.25 * hash(k + 0.8)) / lean.cos();
-        let tone = leaves[(hash(k + 2.3) * leaves.len() as f64) as usize % leaves.len()];
-        // Tipped up from lying along +z to `lean` off upright, then turned to face out.
-        let mut part = box_part(blade, 0.02, length, tone, 0.0);
-        part.rotation = DQuat::from_rotation_y(turn) * DQuat::from_rotation_x(-(FRAC_PI_2 - lean));
-        let reach = at + DVec2::new(turn.sin(), turn.cos()) * lean.sin() * length / 2.0;
-        put(group, part, reach.x, lean.cos() * length / 2.0, reach.y);
+        // Arching out from upright, the inner blades the least.
+        let lean = 0.12 + 0.6 * hash(k + 0.4);
+        let length = height * (0.7 + 0.3 * hash(k + 0.8));
+        let tone =
+            hex_to_linear(leaves[(hash(k + 2.3) * leaves.len() as f64) as usize % leaves.len()]);
+        let out = DVec3::new(turn.sin(), 0.0, turn.cos());
+        let side = DVec3::new(out.z, 0.0, -out.x) * (TALL_GRASS.0 / 2.0);
+        let keel = -out * (TALL_GRASS.0 * 0.35);
+        // The blade's spine: up, and out the faster the higher it is.
+        let spine = |t: f64| {
+            DVec3::Y * (length * t * (1.0 - 0.25 * lean * t)) + out * (length * lean * t * t)
+        };
+        let section = |t: f64, width: f64| {
+            let middle = spine(t) + out * 0.03;
+            [
+                middle - side * width,
+                middle + side * width,
+                middle + keel * width,
+            ]
+        };
+        let (foot, bend, tip) = (
+            section(0.0, 0.7),
+            section(BLADE_BEND, 1.0),
+            spine(1.0) + out * 0.03,
+        );
+        let shades = BLADE_SHADES.map(|shade| tone.map(|channel| (channel * shade) as f32));
+        for edge in 0..3 {
+            let (a, b) = (edge, (edge + 1) % 3);
+            let face = (foot[b] - foot[a]).cross(bend[a] - foot[a]).normalize();
+            // Leaning up toward the sky, as light through a leaf evens out its faces.
+            let normal = (face + DVec3::Y * 0.7).normalize();
+            for (corner, shade) in [
+                (foot[a], 0),
+                (foot[b], 0),
+                (bend[b], 1),
+                (foot[a], 0),
+                (bend[b], 1),
+                (bend[a], 1),
+                (bend[a], 1),
+                (bend[b], 1),
+                (tip, 2),
+            ] {
+                tuft.positions.push(corner.to_array().map(|c| c as f32));
+                tuft.normals.push(normal.to_array().map(|c| c as f32));
+                tuft.uvs.push([0.0; 2]);
+                tuft.colors.push(shades[shade]);
+            }
+        }
     }
+    let part = shadowed(Arc::new(tuft), vertex_material(&paint(0xffffff)));
+    put(group, part, at.x, 0.0, at.y);
 }
 
 /// A red aloe at `at`: a low rosette of grey-green leaves under a few orange-red flower
@@ -6899,6 +6969,14 @@ fn slope_trees(hills: &Hills) -> Node {
 
 /// How dark a leafy shrub's heart is beside its leaves.
 const LEAFY_HEART: f64 = 0.6;
+/// How much broader a leafy shrub may be one way than the other, and how much lower than
+/// its kind stands.
+const LEAFY_UNEVEN: f64 = 0.16;
+const LEAFY_LOWER: f64 = 0.28;
+/// The lumps nestled against a clump's biggest one: their share of its size, and how far
+/// out from its middle they stand, so the clump grows into one mass.
+const NESTLED_SIZE: (f64, f64) = (0.6, 0.95);
+const NESTLED_REACH: (f64, f64) = (0.6, 0.85);
 /// How far out toward its leaves the heart reaches, a share of the shrub.
 const LEAFY_HEART_SIZE: f64 = 0.5;
 
@@ -6967,11 +7045,27 @@ fn clumps(
             let (cx, cz) = (x + dx * kind.spacing * 0.45, z + dz * kind.spacing * 0.45);
             if wanted(DVec2::new(cx, cz)) {
                 let (least, most) = kind.lump;
+                // Each clump has a biggest lump, of any size its kind grows to.
+                let lead = least + (most - least) * hash(cx * 1.7 + cz * 2.9);
                 for n in 0..2 + k % 2 {
-                    let size = least + (most - least) * jitter(cx + n as f64).fract().abs();
+                    let mut size = least + (most - least) * jitter(cx + n as f64).fract().abs();
                     let leaves = kind.leaves[(k + n) % kind.leaves.len()];
                     let offset = n as f64 * size * 0.65;
-                    let spot = DVec2::new(cx + offset, cz - offset * 0.6);
+                    let mut spot = DVec2::new(cx + offset, cz - offset * 0.6);
+                    if kind.form == LumpForm::Leafy {
+                        let own = cx * 5.3 + cz * 0.9 + n as f64 * 2.7;
+                        let within = |(low, high): (f64, f64), salt: f64| {
+                            low + (high - low) * hash(own + salt)
+                        };
+                        let reach = lead * within(NESTLED_REACH, 0.4) * f64::from(u8::from(n > 0));
+                        let turn = hash(own) * std::f64::consts::TAU;
+                        size = if n == 0 {
+                            lead
+                        } else {
+                            lead * within(NESTLED_SIZE, 0.9)
+                        };
+                        spot = DVec2::new(cx + turn.cos() * reach, cz + turn.sin() * reach);
+                    }
                     match kind.form {
                         LumpForm::Leafy => {
                             let seed = cx * 3.1 + cz * 1.7 + n as f64;
@@ -7256,6 +7350,11 @@ fn tuft(group: &mut Node, at: DVec2, size: f64, squash: f64, leaves: &[u32], see
     grass_blades(group, at, size * squash * TUFT_HEIGHT, leaves, seed);
 }
 
+/// How tall the shrub of `seed` stands, a share of its kind's height.
+fn leafy_stand(seed: f64) -> f64 {
+    1.0 - hash(seed + 0.71) * LEAFY_LOWER
+}
+
 /// One leafy shrub on ground `base` metres up at `at`, `size` metres in radius and
 /// `squash` as tall for its breadth, in `color`: small-leaved sprig cards shaded as one
 /// soft mound ([`leafy_shrub`]) round a darker heart on `core` that keeps the mass dense
@@ -7268,7 +7367,10 @@ fn leafy(
     color: u32,
     seed: f64,
 ) {
-    let radii = DVec3::new(size, size * squash, size);
+    // Broader one way than the other and some lower than others, so no two are one ball.
+    let broad = 1.0 + (hash(seed + 0.53) - 0.5) * 2.0 * LEAFY_UNEVEN;
+    let low = leafy_stand(seed);
+    let radii = DVec3::new(size * broad, size * squash * low, size * (2.0 - broad));
     let middle = DVec3::new(at.x, base + radii.y * 0.8, at.y);
     core.put(
         group,
@@ -8756,9 +8858,13 @@ mod ground_tests {
             assert!(normal.dot(out) > 0.3, "a dome face turns in");
             assert!(normal.y > -0.5, "a dome face turns to the ground");
         }
+        let stand = leafy_stand(1.0);
         // As tall as the ball's height would be, its top at its middle's rise plus its
         // half height; the ball, an icosahedron on an edge, stops a little short.
-        for (heart, low, high) in [(Heart::dome(), 0.0, 0.43), (Heart::ball(), 0.1, 0.4)] {
+        for (heart, low, high) in [
+            (Heart::dome(), 0.0, 0.43 * stand),
+            (Heart::ball(), 0.1, 0.4 * stand),
+        ] {
             let mut group = Node::default();
             leafy(
                 &mut group,

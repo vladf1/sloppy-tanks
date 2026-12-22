@@ -371,15 +371,16 @@ pub struct ThemeLook {
 }
 
 /// Senda's ground bounce ([`ThemeLook::fill_ground`]).
-const SENDA_FILL_GROUND: u32 = 0x92969c;
+const SENDA_FILL_GROUND: u32 = 0x9a968e;
 /// Senda's late-afternoon sun, about 34 degrees up in the south-west. It reaches past the
 /// camera's side onto the house fronts, so the stucco glows warm, every roof keeps a lit
 /// and a shaded slope, and shadows fall away up the picture, half as long again as what
 /// casts them is high. Warm, but no further: a more golden sun turned the tile roofs, the
-/// stucco and the lawns into one brown. Its sky fill is the bluest, which parts shade from
-/// sun; the harbor's is nearly grey, so that asphalt in shade still looks like asphalt.
+/// stucco and the lawns into one brown. Its sky fill is only a cool grey, as the harbor's
+/// is: a blue one, which the grade widens on neutral concrete and asphalt, turned the
+/// driveways in shade to the colour of water and of the blue team.
 const SENDA_SUN: (Vec3, u32, f32) = (Vec3::new(-50.0, 40.0, 32.0), 0xffe2c0, 6.9);
-const SENDA_FILL: (u32, f32) = (0x90b2e6, 3.7);
+const SENDA_FILL: (u32, f32) = (0xa4b1c7, 3.7);
 
 pub fn theme_look(theme: Theme) -> ThemeLook {
     /// The theme's value; extra levels take the village look.
@@ -453,7 +454,8 @@ pub fn theme_look(theme: Theme) -> ThemeLook {
         },
         // Near-neutral bounces: the grade lifts saturation, so an olive one turned the
         // village's cream trim yellow-green in shade, and a warm one ran Senda's shaded
-        // stucco into its sunlit tiles. Senda's is a cool grey, which parts the two.
+        // stucco into its sunlit tiles. Senda's is a grey with a touch of warmth, for the
+        // stucco's bounce onto the paving beside it.
         fill_ground: if senda {
             SENDA_FILL_GROUND
         } else {
@@ -750,7 +752,7 @@ fn senda_atmosphere(village: Atmosphere) -> Atmosphere {
         ground: Ground {
             // The warm sun already yellows the lawns' drier patches.
             dry_bleach: 0.06,
-            bounce: 0.12,
+            bounce: 0.18,
             ..village.ground
         },
         exposure: 0.93,
