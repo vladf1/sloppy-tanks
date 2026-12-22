@@ -13,7 +13,7 @@
 //! supports and the cells each part is drawn from) cuts them when it breaks exactly as
 //! it cuts the coded meshes. Layout, colliders and navigation stay the coded house's.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::FRAC_PI_2;
 use std::sync::{Arc, Mutex};
 
@@ -26,7 +26,7 @@ use super::house_model::{
 };
 use super::model_primitives::Cache;
 use super::tank_kit::KitMeshes;
-use super::village_ground::fbm;
+use super::village_ground::{fbm, noise};
 use crate::geometry::Mesh;
 use crate::geometry::{narrow, widen};
 use crate::scene::Node;
@@ -232,7 +232,12 @@ impl ImportedHouse {
 
     /// The entry's meshes fitted by `fit`, then moved and turned by `place` into its
     /// cover's frame.
-    fn fitted_entry(&self, fit: &ModelFit, place: impl Fn(DVec3) -> DVec3, turn: f64) -> Vec<(Surface, Arc<Mesh>)> {
+    fn fitted_entry(
+        &self,
+        fit: &ModelFit,
+        place: impl Fn(DVec3) -> DVec3,
+        turn: f64,
+    ) -> Vec<(Surface, Arc<Mesh>)> {
         self.entry
             .iter()
             .map(|(surface, mesh)| {
@@ -378,7 +383,12 @@ fn turned(p: DVec3, angle: f64) -> DVec3 {
 /// ([`entry_fit`]): drawn in the cover's frame, the house's street frame about the box's
 /// middle, which the cover turns into the world. `None` while the house's model is not
 /// installed.
-pub(super) fn standing_entry(plan: HousePlan, x: f64, z: f64, size: (f64, f64, f64)) -> Option<Node> {
+pub(super) fn standing_entry(
+    plan: HousePlan,
+    x: f64,
+    z: f64,
+    size: (f64, f64, f64),
+) -> Option<Node> {
     let EntryFit {
         model,
         fit,
@@ -400,7 +410,14 @@ pub(super) fn standing_entry(plan: HousePlan, x: f64, z: f64, size: (f64, f64, f
     let offset = turned(centre, cover_turn(CoverKind::Concrete, Some(plan)) + turn);
     let (house_x, house_z) = (x - offset.x, z - offset.z);
     let authored = model.authored();
-    let design = HouseDesign::planned(house_x, house_z, authored.w, authored.d, authored.ridge, plan);
+    let design = HouseDesign::planned(
+        house_x,
+        house_z,
+        authored.w,
+        authored.d,
+        authored.ridge,
+        plan,
+    );
     let palette = palette_for(&design, house_x, house_z);
     let mut group = Node::group("");
     paint_cottage_whole(&mut group, (*meshes).clone(), &design, &palette);
@@ -436,10 +453,24 @@ pub fn parse_pack(bytes: &[u8]) -> Result<Vec<(String, ImportedHouse)>, String> 
 /// A model from its objects, named `<HousePart>__<Surface>` (or `Entry__<Surface>`, the
 /// office and entry before the front), in the build frame (Blender's +Y up and -Z forward
 /// export lands there as is), their metre UVs scaled to each finish's texture.
-fn house_from(objects: Vec<(String, Mesh)>) -> Result<ImportedHouse, String> {
+fn house_from(mut objects: Vec<(String, Mesh)>) -> Result<ImportedHouse, String> {
     let mut meshes = Vec::new();
     let mut entry = Vec::new();
-    for (name, mut mesh) in objects {
+    let panels = solar_panels(&objects);
+    // A roof is cut into the house's parts, and a slope or a valley runs on across them: it
+    // weathers as one.
+    let mut roofs: Vec<Option<Tiles>> = (objects.iter_mut())
+        .map(|(name, mesh)| {
+            let surface = name.split('.').next()?.split_once("__")?.1;
+            (surface_named(surface)? == Surface::Roof).then(|| {
+                let tiles = round_tiles(mesh);
+                split_rows(mesh);
+                tiles
+            })
+        })
+        .collect();
+    let weather = Weather::new(roofs.iter().flatten());
+    for ((name, mut mesh), tiles) in objects.into_iter().zip(&mut roofs) {
         let base = name.split('.').next().unwrap_or(&name);
         let Some((part, surface)) = base.split_once("__") else {
             return Err(format!("object {name} is not <HousePart>__<Surface>"));
@@ -454,8 +485,8 @@ fn house_from(objects: Vec<(String, Mesh)>) -> Result<ImportedHouse, String> {
         for uv in &mut mesh.uvs {
             *uv = uv.map(|c| c * uv_scale);
         }
-        if surface == Surface::Roof {
-            tile_tones(&mut mesh);
+        if let Some(tiles) = tiles.take() {
+            tile_tones(&mut mesh, &tiles, &panels, &weather);
         }
         match part {
             Some(part) => meshes.push((part, surface, Arc::new(mesh))),
@@ -477,6 +508,35 @@ fn house_from(objects: Vec<(String, Mesh)>) -> Result<ImportedHouse, String> {
         }
     }
     Ok(ImportedHouse { meshes, entry })
+}
+
+/// The triangles of the solar panels on a house's roof.
+fn solar_panels(objects: &[(String, Mesh)]) -> Vec<[DVec3; 3]> {
+    let mut panels = Vec::new();
+    for (_, mesh) in objects.iter().filter(|(name, _)| name.contains("__Solar")) {
+        let indices = mesh.indices.as_deref().unwrap_or_default();
+        for t in indices.as_chunks::<3>().0 {
+            panels.push(t.map(|i| widen(mesh.positions[i as usize])));
+        }
+    }
+    panels
+}
+
+/// Whether a tile at `p` on a slope facing `top` lies under `panel`, or so near it that a
+/// slipped one would reach it.
+fn lies_under(p: DVec3, top: DVec3, panel: &[DVec3; 3]) -> bool {
+    let middle = (panel[0] + panel[1] + panel[2]) / 3.0;
+    if (p - middle).dot(top).abs() > 0.3 {
+        return false;
+    }
+    let side = |k: usize| {
+        let (a, b) = (panel[k], panel[(k + 1) % 3]);
+        let along = (b - a) - top * (b - a).dot(top);
+        let inward = top.cross(along).normalize_or_zero();
+        let way = inward.dot(middle - a).signum();
+        (p - a).dot(inward) * way
+    };
+    (0..3).all(|k| side(k) > -PANEL_ROOM)
 }
 
 /// What a tract house's stucco keeps of its paint at its foot, linear: dust and splashed
@@ -544,10 +604,12 @@ fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
         return;
     };
     wall.colors = vec![[1.0; 3]; wall.positions.len()];
-    let (entry_low, entry_high) = entry.iter().flat_map(|(_, mesh)| &mesh.positions).fold(
-        (DVec3::INFINITY, DVec3::NEG_INFINITY),
-        |(low, high), &p| (low.min(widen(p)), high.max(widen(p))),
-    );
+    let (entry_low, entry_high) = entry
+        .iter()
+        .flat_map(|(_, mesh)| &mesh.positions)
+        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), &p| {
+            (low.min(widen(p)), high.max(widen(p)))
+        });
     let metres = uv_per_metre(Surface::Siding) as f32;
     for quad in panes_indices.as_chunks::<6>().0 {
         let out = widen(panes.normals[quad[0] as usize]);
@@ -634,14 +696,26 @@ fn soil(wall: &mut Mesh, ridge: f64, streaks: &[[f32; 3]]) {
 /// Roof tiles' tones: rows of tiles are split into lengths of at most this (m) so a row
 /// can change along its run, and a triangle whose shortest side is over this (m) is the
 /// sheet under the rows, which is left whole.
-const TILE_RUN: f32 = 4.0;
+const TILE_RUN: f32 = 8.0;
 const TILE_ROW: f32 = 0.4;
 /// How far each tile's brightness strays either way, and the soft weathering's: its
 /// patches' size (m) and depth, and the light a slope keeps at its eave, where dirt
 /// gathers.
-const TILE_STRAY: f32 = 0.13;
-const ROOF_WEATHER: (f64, f32) = (1.5, 0.42);
-const EAVE_LIGHT: f32 = 0.72;
+const TILE_STRAY: f32 = 0.05;
+const ROOF_WEATHER: (f64, f32) = (4.5, 0.2);
+/// How a slope fades from its ridge, bleached by the sun, to its eave, which dirt washes
+/// down to: its tint at the ridge, and at the eave of the cleanest and the most weathered.
+const RIDGE_TINT: [f32; 3] = [1.2, 1.24, 1.27];
+const EAVE_TINTS: [[f32; 3]; 2] = [[0.84, 0.8, 0.76], [0.55, 0.52, 0.5]];
+/// The lichen and soot a slope's worn part gathers: its patches' size (m), the tint at
+/// their thickest, and how the slope's age moves the level its noise has to pass.
+const ROOF_WORN: (f64, [f32; 3]) = (3.4, [0.56, 0.6, 0.62]);
+const ROOF_WORN_LEVEL: (f64, f64) = (0.72, 0.42);
+/// The runs rain leaves down a slope: how wide (m), and how far their light strays.
+const ROOF_RUNS: (f64, f32) = (0.7, 0.16);
+/// How far (m) from a valley, where two slopes drain, its dirt reaches, and its tint.
+const VALLEY_REACH: f64 = 1.1;
+const VALLEY_TINT: [f32; 3] = [0.5, 0.48, 0.47];
 
 /// The Blender kit's tile course (`house_kit.py`): the height of a course's upright lip on
 /// clay and on flat tile, and how far its top runs up the slope from there (m).
@@ -651,11 +725,240 @@ const LIP_RUN: f64 = 0.136;
 const CREST_TURN: f64 = 0.55;
 /// How far a barrel's side turns back up at its foot, from its flat facet toward its
 /// crest: seen from overhead the side turned away lies near edge-on, and glints there.
-const BARREL_FOOT: f64 = 0.5;
+const BARREL_FOOT: f64 = 0.68;
 /// The light a barrel keeps at its crest and down in the valley beside it, and a course's
 /// lip at its top and foot.
-const BARREL_LIGHT: (f32, f32) = (1.08, 0.66);
-const LIP_LIGHT: (f32, f32) = (0.68, 0.56);
+const BARREL_LIGHT: (f32, f32) = (1.0, 0.9);
+/// How far a lip leans back toward its slope: upright, each row of them drew the same
+/// sawtooth across the whole roof from the overhead camera.
+const LIP_LEAN: f64 = 2.6;
+const LIP_LIGHT: (f32, f32) = (0.92, 0.84);
+
+/// The kit's barrel: half its width, and its height on clay and on flat tile (m); and the
+/// length of a course on each.
+const BARREL_HALF: f64 = 0.15 * 0.533;
+const BARREL_HEIGHTS: [f64; 2] = [0.07 * 0.533, 0.025 * 0.533];
+const TILE_COURSES: [f64; 2] = [0.42 * 0.533, 0.34 * 0.533];
+/// The tiles laid over the model's own where a slope is worn, replaced and slipped ones:
+/// how far they stand proud of it (m), the share of the tiles that get one where the wear
+/// is thickest, their tints (a sooty, a paler and a barely different kind) and how far a
+/// tint strays to warm or cool.
+const LAID_PROUD: f64 = 0.007;
+/// How far a laid tile's light turns to its sides, as a barrel's does.
+const LAID_ROUND: f64 = 0.4;
+const LAID_SHARE: f64 = 0.11;
+const LAID_TINTS: [(f64, f64); 3] = [(0.74, 0.88), (1.1, 1.28), (0.88, 1.0)];
+const LAID_WARM: f64 = 0.07;
+/// One laid tile in this many has slipped down its slope, by this much (m), and turned by
+/// up to this much; the hole it leaves is this dark.
+const SLIPPED_ONE_IN: f64 = 14.0;
+const SLIPPED: (f64, f64) = (0.05, 0.1);
+const SLIPPED_TURN: f64 = 0.16;
+const SLIPPED_HOLE: f32 = 0.42;
+/// How far (m) from a solar panel no tile is laid.
+const PANEL_ROOM: f64 = 0.25;
+/// A barrel of the model's tiles: its crest from the eave's end up, the way its slope
+/// faces and its height.
+struct Barrel {
+    low: DVec3,
+    high: DVec3,
+    top: DVec3,
+    height: f64,
+}
+
+/// The upper edge of a course's lip from end to end, the way its slope faces and the lip's
+/// height.
+struct Lip {
+    ends: [DVec3; 2],
+    top: DVec3,
+    height: f64,
+}
+
+/// One slope of a roof: the way it faces, how far its plane stands out that way, and its
+/// eave's and its ridge's heights.
+struct Slope {
+    top: DVec3,
+    out: f64,
+    low: f64,
+    high: f64,
+}
+
+/// What [`round_tiles`] finds of a roof's tiles: its barrels and its courses' lips.
+#[derive(Default)]
+struct Tiles {
+    barrels: Vec<Barrel>,
+    lips: Vec<Lip>,
+}
+
+impl Lip {
+    fn course(&self) -> f64 {
+        let flat = (self.height - LIP_HEIGHTS[1]).abs() < 0.005;
+        TILE_COURSES[usize::from(flat)]
+    }
+
+    fn shares_slope(&self, barrel: &Barrel) -> bool {
+        self.top.dot(barrel.top) > 0.999 && (self.ends[0] - barrel.low).dot(barrel.top).abs() < 0.03
+    }
+}
+
+impl Slope {
+    /// Whether `p`, on tiles facing about `normal`, lies on the slope.
+    fn holds(&self, p: DVec3, normal: DVec3) -> bool {
+        (p.dot(self.top) - self.out).abs() < 0.12 && normal.dot(self.top) > 0.85
+    }
+}
+
+/// How a roof has weathered: its slopes, each its own age, and its valleys.
+struct Weather {
+    slopes: Vec<Slope>,
+    valleys: Vec<DVec3>,
+}
+
+impl Weather {
+    /// The weather of a whole roof, from the tiles of all its pieces.
+    fn new<'a>(pieces: impl Iterator<Item = &'a Tiles> + Clone) -> Weather {
+        let mut slopes: Vec<Slope> = Vec::new();
+        let barrels = || pieces.clone().flat_map(|tiles| &tiles.barrels);
+        let ends = barrels().flat_map(|b| [(b.top, b.low), (b.top, b.high)]);
+        let lips = pieces.clone().flat_map(|tiles| &tiles.lips);
+        for (top, at) in ends.chain(lips.map(|lip| (lip.top, lip.ends[0]))) {
+            let out = at.dot(top);
+            let same = |s: &&mut Slope| s.top.dot(top) > 0.999 && (s.out - out).abs() < 0.12;
+            if let Some(slope) = slopes.iter_mut().find(same) {
+                slope.low = slope.low.min(at.y);
+                slope.high = slope.high.max(at.y);
+            } else {
+                slopes.push(Slope {
+                    top,
+                    out,
+                    low: at.y,
+                    high: at.y,
+                });
+            }
+        }
+        // A valley runs where barrels end above their slope's eave and none carries on
+        // below them, as it does past the cut between two pieces: one spot of it every half
+        // metre or so.
+        let cell = |p: DVec3, size: f64| (p / size).round().as_ivec3().to_array();
+        let mut tops: BTreeSet<[i32; 3]> = BTreeSet::new();
+        for barrel in barrels() {
+            let [x, y, z] = cell(barrel.high, 0.15);
+            for near in 0..27 {
+                tops.insert([x + near % 3 - 1, y + near / 3 % 3 - 1, z + near / 9 - 1]);
+            }
+        }
+        let valleys: BTreeMap<[i32; 3], DVec3> = barrels()
+            .filter(|barrel| {
+                let slope = slopes.iter().find(|s| s.holds(barrel.low, barrel.top));
+                slope.is_some_and(|slope| barrel.low.y > slope.low + 0.35)
+                    && !tops.contains(&cell(barrel.low, 0.15))
+            })
+            .map(|barrel| (cell(barrel.low, 0.5), barrel.low))
+            .collect();
+        Weather {
+            slopes,
+            valleys: valleys.into_values().collect(),
+        }
+    }
+
+    /// How worn the slope `k` is at `p`, from 0 to 1: in one or two wide patches, few on
+    /// a clean slope.
+    fn worn(&self, k: usize, p: DVec3) -> f64 {
+        let (size, _) = ROOF_WORN;
+        let (clean, old) = ROOF_WORN_LEVEL;
+        let level = clean + (old - clean) * self.age(k);
+        let patch = fbm(p.x / size + 7.3 * k as f64, p.z / size, 211);
+        ((patch - level) / 0.16).clamp(0.0, 1.0)
+    }
+
+    /// How old the slope `k` looks, from 0 to 1.
+    fn age(&self, k: usize) -> f64 {
+        let top = self.slopes[k].top;
+        let seed = k as f64 * 12.9898 + top.x * 78.233 + top.z * 37.719;
+        (seed.sin() * 43_758.545).fract().abs()
+    }
+
+    /// The slope `p` lies on, on tiles facing about `normal`.
+    fn slope(&self, p: DVec3, normal: DVec3) -> Option<usize> {
+        (0..self.slopes.len())
+            .filter(|&k| self.slopes[k].holds(p, normal))
+            .max_by(|&a, &b| {
+                let facing = |k: usize| self.slopes[k].top.dot(normal);
+                facing(a).total_cmp(&facing(b))
+            })
+    }
+
+    /// The tint the weather leaves at `p`, on tiles facing about `normal`.
+    fn tint(&self, p: DVec3, normal: DVec3) -> [f32; 3] {
+        let (size, depth) = ROOF_WEATHER;
+        let mottle = 1.0 + 2.0 * depth * (fbm(p.x / size, p.z / size, 97) as f32 - 0.5);
+        let Some(k) = self.slope(p, normal) else {
+            return [mottle; 3];
+        };
+        let slope = &self.slopes[k];
+        let age = self.age(k) as f32;
+        let up = ((p.y - slope.low) / (slope.high - slope.low).max(0.5)).clamp(0.0, 1.0) as f32;
+        // Runs of dirt down the slope, thickening toward its eave.
+        let across = p.dot(slope.top.cross(DVec3::Y).normalize_or_zero());
+        let (width, stray) = ROOF_RUNS;
+        let run = noise(across / width, k as f64 * 5.7, 223) as f32 - 0.5;
+        let run = 1.0 + 2.0 * stray * run * (1.0 - 0.6 * up);
+        let valley = self
+            .valleys
+            .iter()
+            .map(|at| at.distance_squared(p))
+            .fold(f64::INFINITY, f64::min)
+            .sqrt();
+        let drained = (1.0 - valley / VALLEY_REACH).clamp(0.0, 1.0) as f32;
+        let worn = self.worn(k, p) as f32;
+        std::array::from_fn(|c| {
+            let eave = EAVE_TINTS[0][c] + (EAVE_TINTS[1][c] - EAVE_TINTS[0][c]) * age;
+            let faded = eave + (RIDGE_TINT[c] - eave) * up;
+            let toward = |tint: f32, share: f32| 1.0 + (tint - 1.0) * share;
+            mottle * run * faded * toward(ROOF_WORN.1[c], worn) * toward(VALLEY_TINT[c], drained)
+        })
+    }
+}
+
+impl Tiles {
+    /// The first course line at or above `barrel`'s foot, as a length up its crest (m), the
+    /// courses' length and their lips' height: `None` where its slope has no course.
+    fn courses(&self, barrel: &Barrel) -> Option<(f64, f64, f64)> {
+        let up = (barrel.high - barrel.low).normalize();
+        let lip = self.lips.iter().find(|lip| lip.shares_slope(barrel))?;
+        let course = lip.course();
+        let first = (lip.ends[0] - barrel.low).dot(up).rem_euclid(course);
+        Some((first, course, lip.height))
+    }
+
+    /// Barrels a course long to lay tiles by on the slopes that have courses alone (some
+    /// flat tile is modelled without its low ribs), clear of the hips at the courses' ends.
+    fn flat_barrels(&self) -> Vec<Barrel> {
+        let mut laid = Vec::new();
+        for lip in &self.lips {
+            if self.barrels.iter().any(|barrel| lip.shares_slope(barrel)) {
+                continue;
+            }
+            let [a, b] = lip.ends;
+            let along = (b - a).normalize_or_zero();
+            let mut up = lip.top.cross(along);
+            up *= up.y.signum();
+            let height = BARREL_HEIGHTS[1];
+            let columns = (a.distance(b) / (2.0 * BARREL_HALF)) as usize;
+            for column in 2..columns.saturating_sub(2) {
+                let at = a + along * ((column as f64 + 0.5) * 2.0 * BARREL_HALF);
+                let low = at - lip.top * (lip.height - height) - up * 0.01;
+                laid.push(Barrel {
+                    low,
+                    high: low + up * (lip.course() + 0.02),
+                    top: lip.top,
+                    height,
+                });
+            }
+        }
+        laid
+    }
+}
 
 /// A vertex's place to 2 mm, its three coordinates packed so that keys sort as the places
 /// do, x first; a house is far smaller than the 2 km each holds either way.
@@ -670,9 +973,10 @@ fn place_key(p: [f32; 3]) -> u64 {
 /// between the crests as a pale chip. The facets' normals here meet at the crest, the wedge
 /// takes its slope's own normal, and the vertex colours, which [`tile_tones`] goes on to
 /// tone, darken the valleys the wedges run down into.
-fn round_tiles(mesh: &mut Mesh) {
+fn round_tiles(mesh: &mut Mesh) -> Tiles {
+    let mut tiles = Tiles::default();
     let Some(indices) = &mesh.indices else {
-        return;
+        return tiles;
     };
     let triangles = indices.as_chunks::<3>().0;
     let place = |i: u32| widen(mesh.positions[i as usize]);
@@ -680,7 +984,12 @@ fn round_tiles(mesh: &mut Mesh) {
     // Each face has corners of its own, so an edge two faces share is found by its place:
     // by the ranks of its ends among all places, which sort as the places do. Both sorts
     // order (key, index) pairs, so the binary holds one sort for the two.
-    let mut order: Vec<(u64, u32)> = mesh.positions.iter().map(|&p| place_key(p)).zip(0..).collect();
+    let mut order: Vec<(u64, u32)> = mesh
+        .positions
+        .iter()
+        .map(|&p| place_key(p))
+        .zip(0..)
+        .collect();
     order.sort_unstable();
     let mut ranks = vec![0u32; order.len()];
     for pair in order.windows(2) {
@@ -719,7 +1028,30 @@ fn round_tiles(mesh: &mut Mesh) {
         if !convex || n.dot(m) > 0.9999 {
             continue;
         }
+        let run = |[a, b, c]: [u32; 3]| {
+            let along = (place(b) - place(a)).normalize_or_zero();
+            let across = place(c) - place(a);
+            (across - along * across.dot(along)).length()
+        };
+        let near = |x: f64, wanted: f64| (x - wanted).abs() < 0.05 * wanted;
         if n.dot(m) > CREST_TURN {
+            // The cap tiles over the ridges and hips have crests of their own, wider ones.
+            let (a, b, top) = (place(one[0]), place(one[1]), (n + m).normalize());
+            let barrel = BARREL_HEIGHTS.into_iter().find(|&height| {
+                let side = BARREL_HALF.hypot(height);
+                near(run(one), side) && near(run(two), side)
+            });
+            if let Some(height) = barrel
+                && (a.y - b.y).abs() > 0.1
+            {
+                let (low, high) = if a.y < b.y { (a, b) } else { (b, a) };
+                tiles.barrels.push(Barrel {
+                    low,
+                    high,
+                    top,
+                    height,
+                });
+            }
             for facet in [n, m] {
                 crests.insert(turn(facet), (n + m).normalize());
             }
@@ -730,12 +1062,6 @@ fn round_tiles(mesh: &mut Mesh) {
             }
             continue;
         }
-        let run = |[a, b, c]: [u32; 3]| {
-            let along = (place(b) - place(a)).normalize_or_zero();
-            let across = place(c) - place(a);
-            (across - along * across.dot(along)).length()
-        };
-        let near = |x: f64, wanted: f64| (x - wanted).abs() < 0.05 * wanted;
         let is_lip = |t| LIP_HEIGHTS.iter().any(|&height| near(run(t), height));
         let (lip, top) = if is_lip(one) && near(run(two), LIP_RUN) {
             (one, two)
@@ -746,6 +1072,11 @@ fn round_tiles(mesh: &mut Mesh) {
         };
         let (front, tilted) = (facing(lip[0]), facing(top[0]));
         let slope = (tilted - front * tilted.dot(front)).normalize();
+        tiles.lips.push(Lip {
+            ends: [place(lip[0]), place(lip[1])],
+            top: slope,
+            height: run(lip),
+        });
         for i in [top[0], top[1]] {
             normals[i as usize] = Some(slope);
             light[i as usize] = Some(BARREL_LIGHT.0);
@@ -754,7 +1085,7 @@ fn round_tiles(mesh: &mut Mesh) {
         // The lip leans back as a tile's rounded edge does, so no row of them glints in the
         // sun or goes black out of it.
         for i in [lip[0], lip[1]] {
-            normals[i as usize] = Some((front + slope * 1.6).normalize());
+            normals[i as usize] = Some((front + slope * LIP_LEAN).normalize());
             light[i as usize] = Some(LIP_LIGHT.0);
             edge[i as usize] = true;
         }
@@ -819,12 +1150,16 @@ fn round_tiles(mesh: &mut Mesh) {
             }
         }
     }
-    mesh.colors = light.iter().map(|light| [light.unwrap_or(1.0); 3]).collect();
+    mesh.colors = light
+        .iter()
+        .map(|light| [light.unwrap_or(1.0); 3])
+        .collect();
     for (normal, rounded) in mesh.normals.iter_mut().zip(normals) {
         if let Some(rounded) = rounded {
             *normal = narrow(rounded);
         }
     }
+    tiles
 }
 
 /// Splits the long triangles of a roof's rows at their longest sides' middles until none
@@ -854,11 +1189,9 @@ fn split_rows(mesh: &mut Mesh) {
         let middle = *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
             let [i, j] = [a as usize, b as usize];
             let halfway = |x: f32, y: f32| (x + y) / 2.0;
-            let position = std::array::from_fn(|k| {
-                halfway(mesh.positions[i][k], mesh.positions[j][k])
-            });
-            let normal =
-                std::array::from_fn(|k| halfway(mesh.normals[i][k], mesh.normals[j][k]));
+            let position =
+                std::array::from_fn(|k| halfway(mesh.positions[i][k], mesh.positions[j][k]));
+            let normal = std::array::from_fn(|k| halfway(mesh.normals[i][k], mesh.normals[j][k]));
             let uv = std::array::from_fn(|k| halfway(mesh.uvs[i][k], mesh.uvs[j][k]));
             mesh.positions.push(position);
             let color = std::array::from_fn(|k| halfway(mesh.colors[i][k], mesh.colors[j][k]));
@@ -872,40 +1205,124 @@ fn split_rows(mesh: &mut Mesh) {
     mesh.indices = Some(split);
 }
 
-/// Tones a roof's tiles through vertex colours: each tile a little lighter or darker than
-/// its neighbours, soft patches of weathering over them, all of them dirtier toward the
-/// eave. The roof's paint multiplies them (`house_model`), in the draw it was in already.
-fn tile_tones(mesh: &mut Mesh) {
-    round_tiles(mesh);
-    split_rows(mesh);
-    let (low, high) = mesh
-        .positions
-        .iter()
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), p| {
-            (low.min(p[1]), high.max(p[1]))
-        });
-    let rise = (high - low).max(0.1);
-    let (size, depth) = ROOF_WEATHER;
-    mesh.colors = mesh
-        .positions
-        .iter()
+/// Tones a roof's tiles through vertex colours: whole slopes fading from a bleached ridge to
+/// a dirty eave, each as old as it looks, worn in a patch or two and dark along the valleys
+/// ([`Weather`]), each tile only a little lighter or darker than its neighbours; and lays single tiles of other tones over
+/// them ([`lay_tiles`]). The roof's paint multiplies it all (`house_model`), in the draw it
+/// was in already. `panels` are its solar panels' triangles.
+fn tile_tones(mesh: &mut Mesh, tiles: &Tiles, panels: &[[DVec3; 3]], weather: &Weather) {
+    mesh.colors = (mesh.positions.iter().zip(&mesh.normals))
         .zip(&mesh.colors)
-        .map(|(&[x, y, z], shade)| {
+        .map(|((&p, &normal), shade)| {
             // One tone to a tile, whichever of its corners this is.
-            let tile = [x, y, z].map(|c| (c * 4.0).round());
+            let tile = p.map(|c| (c * 4.0).round());
             let chance = |salt: f32| {
                 let seed = tile[0] * 12.9898 + tile[1] * 37.719 + tile[2] * 78.233 + salt;
                 (seed.sin() * 43_758.547).fract().abs()
             };
-            let weather = fbm(f64::from(x) / size, f64::from(z) / size, 97) as f32 - 0.5;
-            let up = ((y - low) / rise).sqrt();
-            let light = (1.0 + TILE_STRAY * (2.0 * chance(1.0) - 1.0) + 2.0 * depth * weather)
-                * (EAVE_LIGHT + (1.08 - EAVE_LIGHT) * up);
-            let warm = 0.1 * (chance(3.0) - 0.5);
+            let light = 1.0 + TILE_STRAY * (2.0 * chance(1.0) - 1.0);
+            let warm = 0.05 * (chance(3.0) - 0.5);
             let tone = [light * (1.0 + warm), light, light * (1.0 - warm)];
-            std::array::from_fn(|i| tone[i] * shade[i])
+            let tint = weather.tint(widen(p), widen(normal));
+            std::array::from_fn(|i| tone[i] * tint[i] * shade[i])
         })
         .collect();
+    lay_tiles(mesh, tiles, panels, weather);
+}
+
+/// Lays single tiles over a roof's barrels, each a course long and one barrel wide, a hair
+/// proud of the model's: some sooty and some paler than the rest, all where the slope is
+/// worn; a few slipped down over the course below.
+/// None lies under a solar panel or stands above the roof's own top, so a roof keeps its
+/// box. `weather` is what the roof has been through.
+fn lay_tiles(mesh: &mut Mesh, tiles: &Tiles, panels: &[[DVec3; 3]], weather: &Weather) {
+    let ceiling = mesh
+        .positions
+        .iter()
+        .fold(f64::NEG_INFINITY, |high, p| high.max(f64::from(p[1])));
+    let mut lay_tile = |top: DVec3, rows: [[DVec3; 2]; 2], tints: [[f32; 3]; 2]| {
+        if rows.iter().flatten().all(|p| p.y <= ceiling) {
+            lay_tile(mesh, top, rows, tints);
+        }
+    };
+    let flat = tiles.flat_barrels();
+    for (n, barrel) in tiles.barrels.iter().chain(&flat).enumerate() {
+        let Some((first, course, lip)) = tiles.courses(barrel) else {
+            continue;
+        };
+        let up = (barrel.high - barrel.low).normalize();
+        let length = barrel.low.distance(barrel.high);
+        let across = up.cross(barrel.top);
+        let deck = barrel.low - barrel.top * barrel.height;
+        let at = |v: f64, side: f64, height: f64| {
+            deck + up * v + across * (side * BARREL_HALF) + barrel.top * (height + LAID_PROUD)
+        };
+        let row = |v: f64, height: f64| [-1.0, 1.0].map(|side| at(v, side, height));
+        let Some(slope) = weather.slope(barrel.low + up * (length / 2.0), barrel.top) else {
+            continue;
+        };
+        for k in 0..((length - first) / course) as usize {
+            let foot = first + k as f64 * course;
+            let chance = |salt: f64| {
+                let seed = n as f64 * 12.9898 + k as f64 * 78.233 + salt * 37.719;
+                (seed.sin() * 43_758.545).fract().abs()
+            };
+            let middle = barrel.low + up * (foot + course / 2.0);
+            if chance(0.0) >= LAID_SHARE * weather.worn(slope, middle)
+                || panels
+                    .iter()
+                    .any(|panel| lies_under(middle, barrel.top, panel))
+            {
+                continue;
+            }
+            let (dark, pale) = LAID_TINTS[(chance(1.0) * 3.0) as usize % 3];
+            let tint = dark + (pale - dark) * chance(2.0);
+            let warm = LAID_WARM * (2.0 * chance(3.0) - 1.0);
+            let own = weather.tint(at(foot + course / 2.0, 0.0, 0.0), barrel.top);
+            let tint = [tint * (1.0 + warm), tint, tint * (1.0 - warm)];
+            let tint: [f32; 3] = std::array::from_fn(|c| tint[c] as f32 * own[c]);
+            // A tile starts at its lip's height and comes down to the barrel's crest under
+            // the next, as the course's own wedge does.
+            let head = foot + course;
+            if chance(4.0) * SLIPPED_ONE_IN < 1.0 && k > 0 {
+                let slip = SLIPPED.0 + (SLIPPED.1 - SLIPPED.0) * chance(5.0);
+                let turn = SLIPPED_TURN * (2.0 * chance(6.0) - 1.0);
+                let turn = glam::DQuat::from_axis_angle(barrel.top, turn);
+                let pivot = at(foot + course / 2.0, 0.0, 0.0);
+                let lay = |points: [DVec3; 2]| points.map(|p| pivot + turn * (p - pivot));
+                // Raised over the course it slid onto, the hole it left dark behind it.
+                let slid = [
+                    lay(row(foot - slip, lip + 0.018)),
+                    lay(row(head - slip, barrel.height + 0.006)),
+                ];
+                lay_tile(barrel.top, slid, [tint; 2]);
+                let hole = [head - slip * 1.2, head].map(|v| row(v, barrel.height));
+                lay_tile(barrel.top, hole, [tint.map(|c| c * SLIPPED_HOLE); 2]);
+            } else {
+                let rows = [row(foot, lip), row(head, barrel.height)];
+                lay_tile(barrel.top, rows, [tint; 2]);
+            }
+        }
+    }
+}
+
+/// One flat tile facing `top` between its lower and its upper edge, each from left to right
+/// and with its own tint, lit across as the barrel it lies on.
+fn lay_tile(mesh: &mut Mesh, top: DVec3, rows: [[DVec3; 2]; 2], tints: [[f32; 3]; 2]) {
+    let first = mesh.positions.len() as u32;
+    let across = (rows[0][1] - rows[0][0]).normalize();
+    for (row, tint) in rows.into_iter().zip(tints) {
+        for (p, side) in row.into_iter().zip([-1.0, 1.0]) {
+            let normal = (top + across * (side * LAID_ROUND)).normalize();
+            mesh.positions.push(narrow(p));
+            mesh.normals.push(narrow(normal));
+            mesh.uvs.push([0.0; 2]);
+            mesh.colors.push(tint);
+        }
+    }
+    if let Some(indices) = &mut mesh.indices {
+        indices.extend([0, 1, 3, 0, 3, 2].map(|k| first + k));
+    }
 }
 
 /// Development dump: the coded home's pieces as an OBJ (one group per
@@ -990,12 +1407,17 @@ mod tests {
         let bin = &bytes[20 + json_length + 8..];
         let accessor = |index: &serde_json::Value| -> (&[u8], usize, u64) {
             let accessor = &json["accessors"][index.as_u64().expect("accessor") as usize];
-            let view = &json["bufferViews"][accessor["bufferView"].as_u64().expect("view") as usize];
+            let view =
+                &json["bufferViews"][accessor["bufferView"].as_u64().expect("view") as usize];
             assert!(view["byteStride"].is_null(), "an interleaved view");
             let offset = view["byteOffset"].as_u64().unwrap_or(0) as usize
                 + accessor["byteOffset"].as_u64().unwrap_or(0) as usize;
             let count = accessor["count"].as_u64().expect("count") as usize;
-            (&bin[offset..], count, accessor["componentType"].as_u64().expect("type"))
+            (
+                &bin[offset..],
+                count,
+                accessor["componentType"].as_u64().expect("type"),
+            )
         };
         let floats = |index: &serde_json::Value, n: usize| -> Vec<f32> {
             let (data, count, component) = accessor(index);
@@ -1012,7 +1434,11 @@ mod tests {
             let Some(mesh) = node["mesh"].as_u64() else {
                 continue;
             };
-            assert!(node["translation"].is_null() && node["rotation"].is_null() && node["scale"].is_null());
+            assert!(
+                node["translation"].is_null()
+                    && node["rotation"].is_null()
+                    && node["scale"].is_null()
+            );
             let primitive = &json["meshes"][mesh as usize]["primitives"][0];
             let attributes = &primitive["attributes"];
             let (data, count, component) = accessor(&primitive["indices"]);
@@ -1024,9 +1450,15 @@ mod tests {
                 .map(|b| u32::from(u16::from_le_bytes(*b)))
                 .collect();
             let mesh = Mesh {
-                positions: floats(&attributes["POSITION"], 3).as_chunks::<3>().0.to_vec(),
+                positions: floats(&attributes["POSITION"], 3)
+                    .as_chunks::<3>()
+                    .0
+                    .to_vec(),
                 normals: floats(&attributes["NORMAL"], 3).as_chunks::<3>().0.to_vec(),
-                uvs: floats(&attributes["TEXCOORD_0"], 2).as_chunks::<2>().0.to_vec(),
+                uvs: floats(&attributes["TEXCOORD_0"], 2)
+                    .as_chunks::<2>()
+                    .0
+                    .to_vec(),
                 indices: Some(indices),
                 ..Mesh::default()
             };
@@ -1047,7 +1479,10 @@ mod tests {
         let names: Vec<&str> = pack.iter().map(|(name, _)| name.as_str()).collect();
         let mut expected: Vec<&str> = HOUSE_MODELS.iter().map(|model| model.name).collect();
         expected.sort_unstable();
-        assert_eq!(names, expected, "the pack's models (rebuild it: bun run house:pack)");
+        assert_eq!(
+            names, expected,
+            "the pack's models (rebuild it: bun run house:pack)"
+        );
         for (name, objects) in &pack {
             let source = source(name);
             assert_eq!(
@@ -1060,12 +1495,18 @@ mod tests {
                 assert_eq!(packed.indices, blender.indices, "{stale}: indices");
                 assert_eq!(packed.positions.len(), blender.positions.len(), "{stale}");
                 for vertex in 0..blender.positions.len() {
-                    let (p, q) = (widen(packed.positions[vertex]), widen(blender.positions[vertex]));
+                    let (p, q) = (
+                        widen(packed.positions[vertex]),
+                        widen(blender.positions[vertex]),
+                    );
                     assert!(
                         (p - q).abs().max_element() <= f64::from(PACKED_POSITION),
                         "{stale}: vertex {vertex} at {p} against {q}"
                     );
-                    let (n, m) = (widen(packed.normals[vertex]), widen(blender.normals[vertex]));
+                    let (n, m) = (
+                        widen(packed.normals[vertex]),
+                        widen(blender.normals[vertex]),
+                    );
                     assert!(
                         n.angle_between(m).to_degrees() <= f64::from(PACKED_NORMAL),
                         "{stale}: vertex {vertex} normal {n} against {m}"

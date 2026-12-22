@@ -14,7 +14,7 @@ use glam::DVec3;
 use super::{
     Card, Crown, CrownShape, OAK_CELLS, OVATE_CELLS, RINGS_COLOR, TreeDetail, TreeGeometry,
     TreeLook, TreeShape, TreeSurface, add_mesh, batch, card_tint_of, geometry, into_atlas, limb,
-    look_colors, shadowed, surface,
+    look_colors, shadowed, surface, yellowed_share,
 };
 use crate::geometry::math::quat_from_euler;
 use crate::geometry::{Mesh, narrow};
@@ -274,7 +274,7 @@ pub fn grown_pieces(
         center: (low + high) / 2.0,
         radii: (high - low) / 2.0,
     };
-    crown.grow_foliage(&foliage, &shape, leaf_tint);
+    crown.grow_foliage(&foliage, &shape, leaf_tint, yellowed_share(look, seed));
     let mut node = crown.node;
     batch(&mut node);
     into_atlas(&mut node, false);

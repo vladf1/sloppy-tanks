@@ -52,8 +52,8 @@ fn village_scenery_is_pinned() {
         "village scenery",
         scenery_pin(MapTheme::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0x4a0e_dd40_7026_d0a8),
-            (MAC_RELEASE, 0x5f3b_3904_f7fa_6067),
+            (MAC_DEBUG, 0xa8ad_87fe_187e_6447),
+            (MAC_RELEASE, 0xcb41_0556_3caf_5504),
             (LINUX_DEBUG, 0x7d7d_5148_c5d1_dffa),
         ]),
     );
@@ -96,8 +96,8 @@ fn village_covers_are_pinned() {
         "village covers",
         covers_pin(MapId::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0xd925_97f5_8d94_5ce5),
-            (MAC_RELEASE, 0xd20c_f4bd_6048_0d1a),
+            (MAC_DEBUG, 0x3143_5be5_2ebe_5078),
+            (MAC_RELEASE, 0x849d_a746_4f30_63b7),
             (LINUX_DEBUG, 0xde69_5f2d_c018_8640),
         ]),
     );

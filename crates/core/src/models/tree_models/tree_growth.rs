@@ -199,7 +199,7 @@ pub fn tree_pieces(c: &TreeShape, keep: &dyn Fn(TreePart) -> bool, shed: u32) ->
         }
     }
     let shape = add_tree_crown(&mut crown, &tree, &bark, false, shed, keep);
-    crown.grow_foliage(&foliage, &shape, super::own_tint(seed));
+    crown.grow_foliage(&foliage, &shape, super::own_tint(seed), 0.0);
     let mut node = crown.node;
     batch(&mut node);
     into_atlas(&mut node, false);
