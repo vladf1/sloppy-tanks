@@ -220,6 +220,10 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, lay: &Lay)
         None => (0..mesh.positions.len() as u32).collect(),
     };
     let mut out = Mesh {
+        positions: Vec::with_capacity(mesh.positions.len()),
+        normals: Vec::with_capacity(mesh.normals.len()),
+        uvs: Vec::with_capacity(mesh.uvs.len()),
+        colors: Vec::with_capacity(mesh.colors.len()),
         attributes: mesh
             .attributes
             .iter()
@@ -334,7 +338,23 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, lay: &Lay)
         }
     }
     out.indices = Some(draped_indices);
+    trim(&mut out);
     out
+}
+
+/// Gives back the room a mesh's lists grew by and did not fill: a quarter of the scenery's
+/// memory, which would last until its upload, and the page's heap never shrinks.
+fn trim(mesh: &mut Mesh) {
+    mesh.positions.shrink_to_fit();
+    mesh.normals.shrink_to_fit();
+    mesh.uvs.shrink_to_fit();
+    mesh.colors.shrink_to_fit();
+    if let Some(indices) = &mut mesh.indices {
+        indices.shrink_to_fit();
+    }
+    for attribute in &mut mesh.attributes {
+        attribute.data.shrink_to_fit();
+    }
 }
 
 /// What names a cut vertex on one of its triangle's edges or corners, the same for both
