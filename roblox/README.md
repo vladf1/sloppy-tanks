@@ -340,7 +340,9 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
   ids; the tool finds the Image asset the upload made (the id texture properties need)
   through the Assets API. Cut-out textures (the tree leaves) have their shown colours
   spread into their transparent texels at export, so Roblox's compression and mipmaps
-  rim no leaf in black or grey.
+  rim no leaf in black or grey. A changed mesh group replaces its asset under every
+  published place, so a branch first runs `upload-models.ts --new-ids` to give its
+  changed groups new ids, which leaves the live place intact until the branch publishes.
 - Test: `lune run tests/run.luau` checks the balance tables, the track steering and every
   map's layout (spawn and pickup clearance, mirror symmetry, reachability for the widest
   hull, a builder for every cover kind) without Studio.
