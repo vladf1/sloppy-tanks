@@ -93,6 +93,10 @@ fn blend_state(mode: BlendMode) -> Option<wgpu::BlendState> {
             color: component(BlendFactor::SrcAlpha, BlendFactor::One),
             alpha: component(BlendFactor::Zero, BlendFactor::One),
         }),
+        BlendMode::Brighten => Some(wgpu::BlendState {
+            color: component(BlendFactor::Dst, BlendFactor::One),
+            alpha: component(BlendFactor::Zero, BlendFactor::One),
+        }),
     }
 }
 

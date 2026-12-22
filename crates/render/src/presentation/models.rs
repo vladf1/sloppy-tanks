@@ -617,6 +617,10 @@ const MINE_LIP_WEAR: [f64; 5] = [1.0, 0.86, 1.04, 0.72, 0.95];
 /// blinks: the lamp's own shape, a disc or a diamond, this far out from the middle.
 const MINE_MARK: [f64; 2] = [0.265, 0.31];
 const MINE_MARK_HEIGHT: f64 = 0.212;
+/// The mark is worn, dirty paint, not the lamp's own colour: this much of the team
+/// colour's saturation and brightness, so the lit lamp still flashes against it.
+const MINE_MARK_SATURATION: f64 = 0.6;
+const MINE_MARK_BRIGHTNESS: f64 = 0.12;
 
 /// The mine but for its lamp, one vertex-coloured mesh.
 fn mine_body(team: Team) -> Mesh {
@@ -666,7 +670,10 @@ fn mine_body(team: Team) -> Mesh {
         Team::Blue => (MINE_SIDES, MINE_MARK[0]),
         Team::Red => (4, MINE_MARK[1]),
     };
-    let color = hex_to_linear(TEAM_COLORS[team.index()]);
+    let team_color = hex_to_linear(TEAM_COLORS[team.index()]);
+    let grey = 0.2126 * team_color[0] + 0.7152 * team_color[1] + 0.0722 * team_color[2];
+    let color =
+        team_color.map(|c| (grey + (c - grey) * MINE_MARK_SATURATION) * MINE_MARK_BRIGHTNESS);
     let mark: Vec<u32> = (0..sides)
         .map(|k| {
             let p = around(k, sides) * radius + DVec3::Y * MINE_MARK_HEIGHT;

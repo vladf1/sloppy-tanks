@@ -28,6 +28,8 @@ const MAX_PENDING: usize = 64;
 /// The flame lasts a few frames; the smoke longer.
 const FLAME_SECONDS: f64 = 0.07;
 const SMOKE_SECONDS: f64 = 1.2;
+/// The wind draws gunsmoke out this many times its width a second.
+const SMOKE_DRAW_RATE: f32 = 0.45;
 const GUNSMOKE: u32 = 0xc8c4bc;
 /// The flame star's points around the bore (rad from the barrel's line).
 const STAR_ANGLES: [f32; 4] = [-1.15, -0.55, 0.55, 1.15];
@@ -248,7 +250,7 @@ fn draw(flash: &Muzzle, sparks: &mut Sparks, puffs: &mut PoolBuffer) {
     }
     let smoke = hex_to_linear(GUNSMOKE);
     let fade = 1.0 - smoothstep(t, 0.2, SMOKE_SECONDS as f32);
-    let erosion = smoothstep(t, 0.15, SMOKE_SECONDS as f32) * 0.9;
+    let erosion = smoothstep(t, 0.15, SMOKE_SECONDS as f32) * 0.5;
     let heat = 0.9 * (-t * 22.0).exp();
     let wind = Vec3::new(WIND[0] as f32, 0.0, WIND[1] as f32);
     for j in 0..PUFFS_PER_MUZZLE {
@@ -261,12 +263,12 @@ fn draw(flash: &Muzzle, sparks: &mut Sparks, puffs: &mut PoolBuffer) {
             0..=3 => (
                 base + forward * ((0.3 + jf * 0.75) * settle(t, 7.5 - jf * 1.3) * s)
                     + side * (wobble * 0.18 * jf * settle(t, 4.0) * s)
-                    + Vec3::Y * (t * (0.45 + 0.1 * jf))
+                    + Vec3::Y * (t * (0.3 + 0.08 * jf))
                     + wind * t,
-                (0.3 + 0.12 * jf + (0.6 + 0.15 * jf) * t.sqrt()) * s,
+                (0.32 + 0.12 * jf + (0.6 + 0.15 * jf) * t.sqrt()) * s,
                 smoke.map(|c| c * (1.04 - 0.07 * jf)),
-                0.62 - jf * 0.08,
-                0.25,
+                0.42 - jf * 0.06,
+                0.75 + 0.08 * jf,
             ),
             // Blown sideways out of the muzzle brake.
             4 => (
@@ -275,8 +277,8 @@ fn draw(flash: &Muzzle, sparks: &mut Sparks, puffs: &mut PoolBuffer) {
                     + wind * t,
                 (0.28 + 0.6 * t.sqrt()) * s,
                 smoke,
-                0.4,
-                0.3,
+                0.26,
+                0.85,
             ),
             // The blast kicks the ground's dust up under the muzzle.
             _ => (
@@ -298,6 +300,7 @@ fn draw(flash: &Muzzle, sparks: &mut Sparks, puffs: &mut PoolBuffer) {
             erosion,
             softness,
             if j < 4 { heat * 0.6 } else { 0.0 },
+            1.0 + SMOKE_DRAW_RATE * t,
         );
     }
 }

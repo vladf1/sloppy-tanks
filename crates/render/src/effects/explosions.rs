@@ -182,10 +182,6 @@ const FLASH_COLOR: [f32; 3] = [3.4, 2.9, 2.2];
 /// time constant (s): the blast is white-hot before it is orange.
 const FLASH_HEAT: f64 = 1.3;
 const FLASH_HEAT_SECONDS: f64 = 0.04;
-/// The flash's light on the ground round the blast: diameter (m, times the
-/// scale) and HDR colour, gone within a few frames.
-const FLASH_GROUND_SIZE: f64 = 10.0;
-const FLASH_GROUND_COLOR: [f32; 3] = [1.6, 1.25, 0.8];
 /// The white-hot seams a vehicle's flash shows round its hull for its first
 /// frames: each glow's diameter (m, times the scale) and colour.
 const SEAM_FLASH_SECONDS: f64 = 0.08;
@@ -205,6 +201,10 @@ const SUNWARD: [f64; 2] = [-0.87, 0.49];
 const SUNWARD_SHADE: f64 = 0.35;
 /// Puffs are slightly flattened.
 const PUFF_HEIGHT: f64 = 0.9;
+/// A blast's dust skirt lies this many times wider than tall and the wind goes on
+/// drawing it out by this much a second.
+const SKIRT_DRAWN: f64 = 1.25;
+const SKIRT_DRAW_RATE: f64 = 0.2;
 /// The hottest a fireball puff starts (the puff shader's heat).
 const FIRE_HEAT: f64 = 1.6;
 /// Heat falls by this factor of e over a look's `fire_life`.
@@ -292,10 +292,17 @@ const BLAST_FIRE_LIGHT_WAVER: f64 = 0.04;
 /// The light's color at the white flash and through the fire.
 const FLASH_LIGHT_COLOR: u32 = 0xffe4c8;
 const FIRE_LIGHT_COLOR: u32 = 0xffa465;
-/// The fire's additive light on the ground: diameter (m, times the scale) and
-/// HDR color.
-const GROUND_GLOW_SIZE: f64 = 7.0;
-const GROUND_GLOW_COLOR: [f32; 3] = [0.95, 0.5, 0.16];
+/// The fire's light on the ground: its diameter (m, times the scale, up to the
+/// largest) and how many times brighter it makes the ground under it, in the flash and
+/// in the fire. A drum's burning fuel lights a smaller patch, less.
+const GROUND_GLOW_SIZE: f64 = 10.0;
+const GROUND_GLOW_MAX_SIZE: f64 = 13.0;
+const FUEL_GLOW_SIZE: f64 = 6.0;
+const FUEL_GLOW: f64 = 0.7;
+const GROUND_FLASH_COLOR: [f32; 3] = [6.0, 4.4, 2.2];
+const GROUND_GLOW_COLOR: [f32; 3] = [5.5, 3.0, 0.8];
+/// Blasts and burning wrecks lighting the ground at once.
+pub const MAX_GROUND_GLOWS: usize = 24;
 /// A drum's spilled fuel burns as one pool where it stood, a low sheet of flame
 /// across the spill with a taller tongue over its middle: (width, height) of each
 /// (m, times the scale), between these times (s).
@@ -842,11 +849,11 @@ fn mixed(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
 
 /// A burst drum's spilled fuel: a pool of low flame on the ground where it stood,
 /// catching just after the fireball and guttering out, with its glow.
-fn fuel_fire(b: &Blast, t: f64, lifetime: f64, streaks: &mut PoolBuffer) {
+fn fuel_fire(b: &Blast, t: f64, lifetime: f64, streaks: &mut PoolBuffer) -> f64 {
     let fire = smoothstep(t, FUEL_FIRE[0], FUEL_FIRE[0] + 0.2)
         * (1.0 - smoothstep(t, FUEL_FIRE[1], lifetime * 0.95));
     if fire <= 0.01 {
-        return;
+        return 0.0;
     }
     let s = b.scale as f32;
     let up = Vec3::new(WIND[0] as f32 * 0.25, 1.0, WIND[1] as f32 * 0.25).normalize();
@@ -864,14 +871,7 @@ fn fuel_fire(b: &Blast, t: f64, lifetime: f64, streaks: &mut PoolBuffer) {
             [1.05, 1.0, 1.0, (fire * 0.65) as f32],
         );
     }
-    // Added light turns sunlit grass lime: a faint glow, the light does the rest.
-    let [r, g, bl] = GROUND_GLOW_COLOR;
-    ground_glow(
-        streaks,
-        Vec3::new(b.x as f32, 0.08, b.z as f32),
-        3.2 * s,
-        [r, g, bl, (fire * 0.3) as f32],
-    );
+    fire
 }
 
 /// A plain blast's scale from its event's radius: a shell's interception stays a
@@ -929,14 +929,24 @@ fn push_puff(pool: &mut PoolBuffer, puff: Puff) {
 /// Push a puff `stretch` times as tall as a plain one: a jet of fire or a
 /// lobe flattened as it bursts out.
 fn push_stretched_puff(pool: &mut PoolBuffer, puff: Puff, stretch: f64) {
+    push_shaped_puff(pool, puff, 1.0, stretch);
+}
+
+/// Push a puff the wind has drawn out to `draw` times its width and flattened by as
+/// much, so it covers no more of the screen: dust and gunsmoke lying low.
+fn push_drawn_puff(pool: &mut PoolBuffer, puff: Puff, draw: f64) {
+    push_shaped_puff(pool, puff, draw, 1.0 / draw);
+}
+
+fn push_shaped_puff(pool: &mut PoolBuffer, puff: Puff, width: f64, height: f64) {
     if puff.size <= 0.0 || puff.opacity <= 0.003 {
         return;
     }
     // Billboards ignore rotation, so the pose is translation × scale only.
     let world = Mat4::from_scale_rotation_translation(
         Vec3::new(
-            puff.size as f32,
-            (puff.size * PUFF_HEIGHT * stretch) as f32,
+            (puff.size * width) as f32,
+            (puff.size * PUFF_HEIGHT * height) as f32,
             puff.size as f32,
         ),
         glam::Quat::IDENTITY,
@@ -974,6 +984,8 @@ pub struct ExplosionEffects {
     scorch_cursor: usize,
     pub puffs: PoolBuffer,
     pub rings: PoolBuffer,
+    /// Firelight on the ground, under the smoke: these blasts' and the burning wrecks'.
+    pub ground_glows: PoolBuffer,
     /// The current map's spawn pads, which rings on or beside them ride over.
     pub pads: SpawnPadDecks,
     /// The current map's ground, for the dust blasts kick up.
@@ -1004,6 +1016,7 @@ impl Default for ExplosionEffects {
             scorch_cursor: 0,
             puffs: PoolBuffer::new(super::PUFF_CAPACITY),
             rings: PoolBuffer::new(DECAL_CAPACITY),
+            ground_glows: PoolBuffer::new(MAX_GROUND_GLOWS),
             pads: SpawnPadDecks::default(),
             ground: Ground::default(),
             walls: Walls::default(),
@@ -1453,6 +1466,7 @@ impl ExplosionEffects {
         self.walls.clear();
         self.puffs.clear();
         self.rings.clear();
+        self.ground_glows.clear();
     }
 
     /// Offer every live blast's and hit's light to `lights`, which keeps the
@@ -1513,6 +1527,7 @@ impl ExplosionEffects {
         self.clock += dt.max(0.0);
         self.puffs.clear();
         self.rings.clear();
+        self.ground_glows.clear();
         self.scorch_decals(dt);
         self.wall_marks(dt);
         for index in 0..MAX_EXPLOSIONS {
@@ -1632,7 +1647,7 @@ impl ExplosionEffects {
                 // hull smokes on.
                 let mut inner = *b;
                 inner.scale *= BURNOUT_FIRE_SCALE;
-                self.ground_glow(&inner, t, &look, streaks);
+                self.ground_glow(&inner, t, &look);
                 self.skirt(&inner, t, b.dust);
                 self.fireball(&inner, t, &look, linear(TANK_SMOKE), streaks);
                 self.burnout(b, t);
@@ -1677,7 +1692,7 @@ impl ExplosionEffects {
                 // column in; only the flash in the room and what bursts out of the
                 // hole show.
                 if !b.enclosed {
-                    self.ground_glow(b, t, &look, streaks);
+                    self.ground_glow(b, t, &look);
                     self.skirt(b, t, b.dust);
                     self.column(b, t, lifetime, &look, smoke, true);
                 }
@@ -1685,7 +1700,8 @@ impl ExplosionEffects {
                     self.turret_jet(b, t, smoke, streaks);
                 }
                 if b.kind == Kind::Barrel {
-                    fuel_fire(b, t, lifetime, streaks);
+                    let fire = fuel_fire(b, t, lifetime, streaks);
+                    self.fuel_glow(b, fire);
                     self.fuel_smoke(b, t, lifetime, smoke);
                     self.fuel_plume(b, t, lifetime, smoke);
                 }
@@ -1732,38 +1748,41 @@ impl ExplosionEffects {
         }
     }
 
-    /// The fire's light on the ground around it: a flash, then a flickering
-    /// glow that dies as the fireball burns out, added onto the ground.
-    fn ground_glow(&self, b: &Blast, t: f64, look: &Look, streaks: &mut PoolBuffer) {
+    /// The fire's light on the ground around it: pale and brightest in the flash, then
+    /// the fire's own orange, gone as the fireball burns out.
+    fn ground_glow(&mut self, b: &Blast, t: f64, look: &Look) {
         let strength = b.fire_light(t, look);
         if strength <= 0.01 {
             return;
         }
-        let s = b.scale;
-        let diameter =
-            (GROUND_GLOW_SIZE * s * look.fire_size * (0.75 + 0.35 * settle(t, 8.0))) as f32;
+        let diameter = (GROUND_GLOW_SIZE * b.scale * look.fire_size).min(GROUND_GLOW_MAX_SIZE);
         let y = self
             .pads
-            .decal_height(b.x, b.z, f64::from(diameter) * 0.5, RING_HEIGHT + 0.03)
-            as f32;
+            .decal_height(b.x, b.z, diameter * 0.5, RING_HEIGHT + 0.03);
+        let flash = (-t * BLAST_FLASH_DECAY).exp() as f32;
+        let light = [0, 1, 2]
+            .map(|i| GROUND_GLOW_COLOR[i] + (GROUND_FLASH_COLOR[i] - GROUND_GLOW_COLOR[i]) * flash);
+        let [r, g, bl] = light;
+        ground_glow(
+            &mut self.ground_glows,
+            Vec3::new(b.x as f32, y as f32, b.z as f32),
+            diameter as f32,
+            [r, g, bl, strength.min(1.0) as f32],
+        );
+    }
+
+    /// Spilled fuel burning at `fire` (0..1) lights the ground round its pool.
+    fn fuel_glow(&mut self, b: &Blast, fire: f64) {
+        if fire <= 0.0 {
+            return;
+        }
         let [r, g, bl] = GROUND_GLOW_COLOR;
         ground_glow(
-            streaks,
-            Vec3::new(b.x as f32, y, b.z as f32),
-            diameter,
-            [r, g, bl, (0.5 * strength).min(0.55) as f32],
+            &mut self.ground_glows,
+            Vec3::new(b.x as f32, FUEL_FIRE_ROOT, b.z as f32),
+            (FUEL_GLOW_SIZE * b.scale) as f32,
+            [r, g, bl, (FUEL_GLOW * fire) as f32],
         );
-        // The flash lights the ground white round the blast for a frame or two.
-        if t < SEAM_FLASH_SECONDS {
-            let k = t / SEAM_FLASH_SECONDS;
-            let [r, g, bl] = FLASH_GROUND_COLOR;
-            ground_glow(
-                streaks,
-                Vec3::new(b.x as f32, y + 0.005, b.z as f32),
-                (FLASH_GROUND_SIZE * s * (0.8 + 0.3 * k)) as f32,
-                [r, g, bl, ((1.0 - k) * (1.0 - k) * 0.85) as f32],
-            );
-        }
     }
 
     /// A broad, faint haze that settles over the blast and lingers, drifting.
@@ -1810,25 +1829,26 @@ impl ExplosionEffects {
                 continue;
             }
             let reach = (0.5 + (1.8 + 2.4 * r3) * settle(age, 3.0 + 3.0 * r2)) * s;
-            let size = (0.45 + 0.35 * r1 + (0.8 + 0.6 * r2) * age.sqrt()) * s;
-            self.puff(Puff {
+            let size = (0.6 + 0.35 * r1 + (0.95 + 0.6 * r2) * age.sqrt()) * s;
+            let puff = Puff {
                 position: [
-                    b.x + draw.cos * reach + WIND[0] * age * 0.5,
-                    0.2 * s + size * 0.3,
-                    b.z + draw.sin * reach + WIND[1] * age * 0.5,
+                    b.x + draw.cos * reach + WIND[0] * age * 0.9,
+                    0.15 * s + size * 0.2,
+                    b.z + draw.sin * reach + WIND[1] * age * 0.9,
                 ],
                 size,
                 color: scaled(color, 0.8 + 0.25 * r2),
                 opacity: (age / 0.05).min(1.0)
-                    * (0.36 + 0.24 * r3)
+                    * (0.26 + 0.18 * r3)
                     * (1.0 - smoothstep(age, 0.25, end))
                     * (0.9 * s / size).clamp(0.35, 1.0),
                 seed: b.phase * 0.53 + jf * 0.137,
                 heat: 0.0,
-                erosion: smoothstep(age, 0.2, end) * 0.9,
-                softness: 0.45 + 0.25 * r1,
+                erosion: smoothstep(age, 0.2, end) * 0.55,
+                softness: 0.8 + 0.2 * r1,
                 underglow: 0.0,
-            });
+            };
+            push_drawn_puff(&mut self.puffs, puff, SKIRT_DRAWN + SKIRT_DRAW_RATE * age);
         }
     }
 
@@ -2965,7 +2985,8 @@ pub fn clear_sight_line(
 }
 
 /// A puff written by another effect (muzzle smoke, burning wrecks) into the
-/// shared puff pool, with the same look as the blasts' puffs.
+/// shared puff pool, with the same look as the blasts' puffs, drawn out `draw` times by
+/// the wind.
 #[allow(clippy::too_many_arguments)]
 pub fn smoke_puff(
     pool: &mut PoolBuffer,
@@ -2978,8 +2999,9 @@ pub fn smoke_puff(
     erosion: f32,
     softness: f32,
     underglow: f32,
+    draw: f32,
 ) {
-    push_puff(
+    push_drawn_puff(
         pool,
         Puff {
             position: position.to_array().map(f64::from),
@@ -2992,6 +3014,7 @@ pub fn smoke_puff(
             softness: f64::from(softness),
             underglow: f64::from(underglow),
         },
+        f64::from(draw),
     );
 }
 
@@ -3064,11 +3087,8 @@ mod tests {
             &mut random,
         );
         effects.update(0.03, &mut streaks);
-        assert_eq!(
-            streaks.len(),
-            4,
-            "the flash core, its bloom, the flash's and the fire's light on the ground"
-        );
+        assert_eq!(streaks.len(), 2, "the flash core and its bloom");
+        assert_eq!(effects.ground_glows.len(), 1, "its light on the ground");
         assert!(heat(&effects.puffs) > 1.0, "a white-hot fireball");
         assert_eq!(rings_of(&effects.rings, SHOCK_RING), 1);
         assert_eq!(rings_of(&effects.rings, DUST_RING), 1);

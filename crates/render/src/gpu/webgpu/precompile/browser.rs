@@ -645,6 +645,7 @@ fn blend_factor(factor: wgpu::BlendFactor) -> Result<&'static str, String> {
     Ok(match factor {
         B::Zero => "zero",
         B::One => "one",
+        B::Dst => "dst",
         B::SrcAlpha => "src-alpha",
         B::OneMinusSrcAlpha => "one-minus-src-alpha",
         other => return Err(format!("blend factor {other:?}")),

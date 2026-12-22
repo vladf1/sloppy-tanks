@@ -84,11 +84,14 @@ const DOUSE_RATE: f64 = 5.0;
 const UNFOUND_CATCH_SECONDS: f64 = 1.2;
 /// Seconds between intermittent releases of embers at full burn.
 const EMBER_INTERVAL: [f64; 2] = [0.22, 1.05];
-/// The fire's glow on the ground (m across) and its light. Added light turns
-/// sunlit grass lime, so the glow stays faint and red; the light warms the rest.
-const GLOW_SIZE: f32 = 6.5;
-const GLOW_COLOR: [f32; 3] = [0.95, 0.27, 0.035];
-const GLOW_OPACITY: f64 = 0.4;
+/// The fire's light on the ground: how far across it reaches (m), how many times
+/// brighter it makes the ground under the fire, and its height (m). It breathes this
+/// much at this one rate (rad/s), each wreck in its own phase.
+const GLOW_SIZE: f32 = 10.0;
+const GLOW_COLOR: [f32; 3] = [6.5, 3.8, 1.1];
+const GLOW_HEIGHT: f32 = 0.1;
+const GLOW_BREATH: f64 = 0.12;
+const GLOW_BREATH_RATE: f64 = 1.4;
 /// The fire's bloom over the hull it burns out of: its diameter (m, times the
 /// vehicle's scale), colour and opacity.
 const BLOOM_SIZE: f32 = 4.2;
@@ -100,7 +103,7 @@ const RIM_COLOR: [f32; 3] = [0.95, 0.2, 0.03];
 const RIM_OPACITY: f64 = 0.42;
 const RIM_SMOULDER: f64 = 0.55;
 const RIM_LIFT: f32 = 0.03;
-const FIRE_LIGHT: f64 = 13.0;
+const FIRE_LIGHT: f64 = 18.0;
 const FIRE_LIGHT_COLOR: u32 = 0xff9a55;
 /// The light's (and the ground glow's) share of the fire, steady whatever the
 /// flames' flicker. Swinging with it (±20%) breathed over a wall facing the fire like
@@ -306,7 +309,25 @@ impl WreckFires {
         }
     }
 
-    /// Rebuild the visible plumes, smoke, embers and ground glow.
+    /// The fires' light on the ground under them, low and slowly breathing.
+    pub fn light_ground(&self, time: f64, glows: &mut PoolBuffer) {
+        for burner in &self.burners {
+            if !burner.active || burner.fire <= 0.0 {
+                continue;
+            }
+            let at = burner.position;
+            let [r, g, b] = GLOW_COLOR;
+            let breath = 1.0 + GLOW_BREATH * (time * GLOW_BREATH_RATE + burner.seed * 40.0).sin();
+            ground_glow(
+                glows,
+                Vec3::new(at.x, GLOW_HEIGHT, at.z),
+                GLOW_SIZE,
+                [r, g, b, (burner.fire * breath) as f32],
+            );
+        }
+    }
+
+    /// Rebuild the visible plumes, smoke and embers.
     pub fn update(
         &mut self,
         state: &RenderState,
@@ -550,6 +571,7 @@ fn draw(
             (smoothstep(a, 0.2, 1.0) * 0.85) as f32,
             (0.08 + 0.3 * a) as f32,
             (fire * (1.0 - a).powi(4) * 0.7) as f32,
+            1.0,
         );
     }
     trail(burner, &burner.trail, burner.trail_count, puffs, soot);
@@ -632,14 +654,6 @@ fn draw(
         embers.count = 1 + (random.next_f64().powi(2) * 5.0) as usize;
         sparks.burst(opening(vent), Vec3::Y, 0.7, &embers, random);
     }
-    let size = GLOW_SIZE * (0.9 + 0.1 * flicker as f32);
-    let [r, g, b] = GLOW_COLOR;
-    ground_glow(
-        &mut sparks.records,
-        Vec3::new(top.x, 0.1, top.z),
-        size,
-        [r, g, b, (burner.fire * GLOW_OPACITY) as f32],
-    );
     let [r, g, b] = BLOOM_COLOR;
     glow(
         &mut sparks.records,
@@ -676,6 +690,7 @@ fn trail(
             (0.2 + k * 0.6) as f32,
             0.3,
             if i == 0 { (hot * 0.5) as f32 } else { 0.0 },
+            1.0,
         );
     }
 }

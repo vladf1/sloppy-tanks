@@ -23,6 +23,7 @@ use sloppy_core::scene::{Blending, Effect, Material, Shading, Side, TextureRef};
 
 use crate::color::hex_to_linear;
 use crate::effects::EffectRegistry;
+use crate::effects::registry::brightens;
 use crate::material::shadow_side;
 
 #[cfg(any(test, feature = "specializer"))]
@@ -307,6 +308,8 @@ pub enum BlendMode {
     Normal,
     /// srcAlpha, one; alpha one, one.
     Additive,
+    /// dst, one: what is drawn times one plus the colour, light on its own surface.
+    Brighten,
 }
 
 /// Three's `polygonOffset` as a WebGPU depth bias: `constant` is the units,
@@ -352,6 +355,7 @@ impl PipelineKey {
     /// `faded` draws an opaque material with blending, for per-instance opacity.
     pub fn main(shader: ShaderKey, material: &Material, faded: bool) -> Self {
         let blend = match material.blending {
+            _ if brightens(material) => BlendMode::Brighten,
             Blending::Additive => BlendMode::Additive,
             Blending::Normal if material.transparent || faded => BlendMode::Normal,
             Blending::Normal => BlendMode::Replace,

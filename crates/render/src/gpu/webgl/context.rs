@@ -610,6 +610,9 @@ impl Gl {
                 BlendMode::Additive => unsafe {
                     gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE, glow::ZERO, glow::ONE)
                 },
+                BlendMode::Brighten => unsafe {
+                    gl.blend_func_separate(glow::DST_COLOR, glow::ONE, glow::ZERO, glow::ONE)
+                },
                 BlendMode::Replace => {}
             }
         }

@@ -301,7 +301,7 @@ impl EffectSystems {
         self.particles.update(dt, time);
         let particles = &mut self.particles;
         self.tracers
-            .update(&state.shots, alpha, dt, &mut particles.sparks.records);
+            .update(&state.shots, alpha, &mut particles.sparks.records);
         self.muzzle.update(
             state,
             alpha,
@@ -318,6 +318,8 @@ impl EffectSystems {
             &mut particles.sparks,
             &mut self.random,
         );
+        self.wrecks
+            .light_ground(time, &mut particles.explosions.ground_glows);
         self.pickups
             .draw(state, &self.view, &mut particles.explosions.puffs);
         // Every puff is written: keep the billows clear of the walls beside them.
@@ -356,6 +358,7 @@ impl EffectSystems {
         visit(&mut self.wood.scrap_records);
         visit(&mut self.wood.straw_records);
         visit(&mut self.particles.explosions.rings);
+        visit(&mut self.particles.explosions.ground_glows);
         visit(&mut self.wrecks.flames);
         visit(&mut self.particles.explosions.puffs);
         visit(&mut self.particles.sparks.records);

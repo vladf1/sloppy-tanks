@@ -14,14 +14,16 @@ use sloppy_core::sim::ammunition::PROJECTILE_ORDER;
 use sloppy_core::sim::data::pickup;
 
 use super::PUFF_CAPACITY;
-use super::explosions::DECAL_CAPACITY;
+use super::explosions::{DECAL_CAPACITY, MAX_GROUND_GLOWS};
 use super::laser::LASER_CAPACITY;
 use super::leaves::{MAX_LEAVES, leaf_mesh};
 use super::particles::{MAX_PARTICLES, shard_mesh};
 use super::pool::{PoolDesc, pool};
 use super::projectiles::{PROJECTILE_CAPACITY, projectile_model};
 use super::quarry_dust::QUARRY_DUST_CAPACITY;
-use super::registry::{BLAST_RING, DEBRIS_CHIP, DUST, PUFF, STREAK, TRACK_MARK, WRECK_FLAME};
+use super::registry::{
+    BLAST_RING, DEBRIS_CHIP, DUST, GROUND_LIGHT, PUFF, STREAK, TRACK_MARK, WRECK_FLAME,
+};
 use super::rocket_smoke::ROCKET_SMOKE_CAPACITY;
 use super::sparks::STREAK_CAPACITY;
 use super::track_dust::TRACK_DUST_CAPACITY;
@@ -275,6 +277,20 @@ pub fn pool_descs() -> Vec<PoolDesc> {
                 ..soft_billboard(BLAST_RING.name)
             },
             DECAL_CAPACITY,
+        )
+    });
+    // Under the fire and smoke, which must stay as dense as they are.
+    pools.push(PoolDesc {
+        render_order: TRACK_RENDER_ORDER,
+        ..PoolDesc::new(
+            "ground lights",
+            ground_quad(),
+            Material {
+                blending: Blending::Additive,
+                tone_mapped: false,
+                ..soft_billboard(GROUND_LIGHT.name)
+            },
+            MAX_GROUND_GLOWS,
         )
     });
     pools.push(PoolDesc {
