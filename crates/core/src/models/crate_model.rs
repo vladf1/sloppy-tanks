@@ -935,7 +935,7 @@ pub fn cargo_crate(group: &mut Node, c: CrateShape, broken: &PartSet) {
     weather_crate(group, Age::of_crate(seed), |p, normal| {
         let splash = DIRT_COVER * (1.0 - smoothstep(p.y, 0.0, DIRT_HEIGHT));
         let grime = if normal.y > 0.5 && p.y > top {
-            let inside = (edge.y - p.z.abs()).min(LID_GRIME_REACH).max(0.0);
+            let inside = (edge.y - p.z.abs()).clamp(0.0, LID_GRIME_REACH);
             LID_GRIME + (1.0 - LID_GRIME) * inside / LID_GRIME_REACH
         } else {
             1.0
