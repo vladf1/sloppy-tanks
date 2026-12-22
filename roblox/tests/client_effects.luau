@@ -20,6 +20,7 @@ return function(test, shared, root)
 		end
 		local modules = {
 			Config = config,
+			Relief = shared("Relief"),
 			ShotMotion = shared("ShotMotion"),
 			Contacts = shared("Contacts"),
 			ImageAssets = {},

@@ -27,6 +27,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Buildings = require(Shared.Buildings)
 local Config = require(Shared.Config)
 local Net = require(Shared.Net)
+local Relief = require(Shared.Relief)
 
 local Driving = require(Shared.Driving)
 
@@ -84,7 +85,12 @@ function commands.strike(
 				task.wait(seconds or 1)
 			end
 			-- The round's own impact, as a shell's end draws it (no shell flies, so no id).
-			ShotEnd:FireAllClients({ id = 0, position = at, how = "hit", weapon = round })
+			ShotEnd:FireAllClients({
+				id = 0,
+				position = Relief.lift(at),
+				how = "hit",
+				weapon = round,
+			})
 			Arena.damage(cover, amount, at, { weapon = round })
 		end
 	end)
@@ -120,7 +126,8 @@ function commands.shoot(
 	end
 	local aim = math.atan2(tx - x, tz - z)
 	local pivot = model:GetPivot()
-	model:PivotTo(CFrame.new(x * M, pivot.Y, z * M) * Driving.orientation(aim))
+	local over = Relief.level(pivot.Position).Y
+	model:PivotTo(Relief.frame(x * M, z * M, Driving.orientation(aim), over))
 	-- Its tracks hold it there, facing the target: the hull's AlignOrientation kept the
 	-- spawn heading and turned it back.
 	Driving.apply(model, { heading = aim, velocity = Vector2.zero })

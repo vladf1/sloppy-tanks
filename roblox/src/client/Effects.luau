@@ -17,6 +17,7 @@ local Net = require(Shared.Net)
 local PerfTier = require(Shared.PerfTier)
 local ShotMotion = require(Shared.ShotMotion)
 local SoundPlanner = require(Shared.SoundPlanner)
+local Relief = require(Shared.Relief)
 
 local Blasts = require(script.Parent.Blasts)
 local Camera = require(script.Parent.Camera)
@@ -390,7 +391,11 @@ local function place(flight: Flight)
 		shown += Vector3.new(0, flight.visualRise, 0)
 		animatePlume(flight.plume, flight.age, flight.velocity.Magnitude)
 	end
-	local pose = CFrame.lookAt(shown, shown + direction)
+	-- The rules fly it level; it is drawn as high over the ground, along its grade.
+	shown = Relief.lift(shown)
+	local east, south = Relief.slope(shown.X, shown.Z)
+	local heading = direction + Vector3.new(0, direction.X * east + direction.Z * south, 0)
+	local pose = CFrame.lookAt(shown, shown + heading)
 	if flight.spin then
 		pose *= CFrame.Angles(0, flight.spin + flight.age * RICOCHET_SPIN, 0)
 	end
@@ -404,7 +409,7 @@ local function place(flight: Flight)
 		local length = math.min(travelled, flight.tailLength)
 		local past = ShotMotion.offset(flight.correction, travelled - length, flight.blend)
 		-- A spinning disc turns under its streak. Anchor the tail in world space.
-		tail.WorldPosition = flight.position - direction * length + past
+		tail.WorldPosition = Relief.lift(flight.position - direction * length + past)
 	end
 end
 
@@ -1003,7 +1008,7 @@ function handlers.treeLand(event)
 	local across = Vector3.new(-along.Z, 0, along.X)
 	for i = 1, TREE_LAND_PUFFS do
 		local t = (i - 0.5) / TREE_LAND_PUFFS - 0.5
-		local at = event.position + along * t * event.length
+		local at = Relief.lift(Relief.level(event.position) + along * t * event.length)
 		local side = if i % 2 == 0 then 1 else -1
 		dustPuff(
 			at + Vector3.new(0, 0.3 * M, 0),
@@ -1117,10 +1122,11 @@ function Effects.init()
 		-- The original emits Shot once per volley, even with three flights.
 		if not shot.sidePellet then
 			local own = shot.shooter == Players.LocalPlayer:GetAttribute("TankId")
-			muzzleFlash(shot.muzzle + correction, shot.weapon, shot.velocity.Unit)
+			local muzzle = Relief.lift(shot.muzzle + correction)
+			muzzleFlash(muzzle, shot.weapon, shot.velocity.Unit)
 			recoil(shot.shooter)
 			local sample, pitch = SoundPlanner.shot(shot.weapon)
-			Sounds.play(sample, shot.muzzle + correction, own, pitch)
+			Sounds.play(sample, muzzle, own, pitch)
 		end
 	end)
 
@@ -1144,7 +1150,7 @@ function Effects.init()
 			flight.correction = Vector3.zero
 			place(flight)
 		end
-		Sounds.play("bounce", update.position)
+		Sounds.play("bounce", Relief.lift(update.position))
 	end)
 
 	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)

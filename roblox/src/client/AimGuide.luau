@@ -5,6 +5,7 @@
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
+local Relief = require(Shared.Relief)
 local Contacts = require(Shared.Contacts)
 local TouchAim = require(Shared.TouchAim)
 
@@ -54,7 +55,7 @@ end
 
 local function visible(camera: Camera, overhead: CFrame?, point: Vector3): boolean
 	-- aim_assist.rs on_screen projects all hulls on the same aim plane.
-	local at = Vector3.new(point.X, Config.Camera.aimPlaneHeight, point.Z)
+	local at = Relief.lift(Vector3.new(point.X, Config.Camera.aimPlaneHeight, point.Z))
 	local p = AimGuide.project(camera, overhead, at)
 	local half = camera.ViewportSize / 2
 	return p.Z > 0
@@ -72,7 +73,13 @@ local function hitHull(from: Vector3, direction: Vector3, length: number): (Mode
 			local vehicle = Config.Vehicles[tank:GetAttribute("Vehicle") or ""]
 			if vehicle then
 				local forward = (body.CFrame.LookVector * flat).Unit
-				local hit = Contacts.hull(from - body.Position, direction, forward, vehicle, length)
+				local hit = Contacts.hull(
+					from - Relief.level(body.Position),
+					direction,
+					forward,
+					vehicle,
+					length
+				)
 				if hit and hit < length then
 					struck, length = tank, hit
 				end
@@ -80,6 +87,23 @@ local function hitHull(from: Vector3, direction: Vector3, length: number): (Mode
 		end
 	end
 	return struck, length
+end
+
+-- Whether nothing stands between `from` and the hull of `tank`, `delta` away. On rolling
+-- ground the hulls stand off the plane the level rays follow, so their footprints answer
+-- for them, as they do for the shot itself.
+local function sighted(tank: Model, from: Vector3, delta: Vector3): boolean
+	if Relief.active then
+		if delta.Magnitude < 1e-3 then
+			return true
+		elseif workspace:Raycast(from, delta, coverParams) then
+			return false
+		end
+		local struck = hitHull(from, delta.Unit, delta.Magnitude)
+		return struck == nil or struck == tank
+	end
+	local hit = workspace:Raycast(from, delta, params)
+	return hit == nil or hit.Instance:IsDescendantOf(tank)
 end
 
 local function trace(
@@ -186,8 +210,7 @@ function AimGuide.update(
 					filterReady = true
 				end
 				local delta = (other.Position - from) * flat
-				local hit = workspace:Raycast(from, delta, params)
-				if not hit or hit.Instance:IsDescendantOf(tank) then
+				if sighted(tank, from, delta) then
 					table.insert(candidates, {
 						tank = tank,
 						distance = delta.Magnitude,

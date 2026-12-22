@@ -23,11 +23,13 @@ mod paint;
 mod previews;
 mod prints;
 mod puffs;
+mod relief;
 mod ruins;
 mod sandstone;
 mod simplify;
 mod water;
 
+use sloppy_core::models::stand_height;
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
 use sloppy_core::sim::kinds::CoverKind;
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
@@ -72,7 +74,7 @@ pub(crate) fn number(value: f64) -> String {
     text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 
-fn cover(out: &mut String, cover: &CoverDef, timber: &mut Vec<String>) {
+fn cover(out: &mut String, cover: &CoverDef, y: f64, timber: &mut Vec<String>) {
     let turn = box_turn(cover.kind, cover.house_plan);
     write!(
         out,
@@ -108,6 +110,10 @@ fn cover(out: &mut String, cover: &CoverDef, timber: &mut Vec<String>) {
     };
     if let Some(radius) = shape.radius() {
         write!(out, ", ramRadius = {}", number(radius)).unwrap();
+    }
+    // The height its place on the Neighborhood's ground lies at.
+    if y != 0.0 {
+        write!(out, ", y = {}", number(y)).unwrap();
     }
     if turn != 0.0 {
         write!(out, ", turn = {}", number(turn)).unwrap();
@@ -204,7 +210,12 @@ fn map(out: &mut String, id: &str, map: &ArenaMap, timber: &mut Vec<String>) {
     writeln!(out, "\t\tscale = {},", number(map.scale.unwrap_or(1.0))).unwrap();
     out.push_str("\t\tcover = {\n");
     for entry in (map.layout)() {
-        cover(out, &entry, timber);
+        let y = if meshes::on_relief(map) {
+            stand_height(&meshes::shape(&entry))
+        } else {
+            0.0
+        };
+        cover(out, &entry, y, timber);
     }
     out.push_str("\t\t},\n");
     let shared = std::ptr::eq(map.pickups, &PICKUP_LAYOUT[..]);
@@ -264,6 +275,11 @@ fn main() {
     // `--water` prints the water regions (WaterData.luau) instead.
     if std::env::args().any(|arg| arg == "--water") {
         print!("{}", water::module());
+        return;
+    }
+    // `--relief` prints the Neighborhood's ground heights (ReliefData.luau) instead.
+    if std::env::args().any(|arg| arg == "--relief") {
+        print!("{}", relief::module());
         return;
     }
     if std::env::args().any(|arg| arg == "--model-stats") {

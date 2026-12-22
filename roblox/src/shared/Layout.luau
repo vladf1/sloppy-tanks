@@ -18,6 +18,8 @@ export type Cover = {
 	h: number,
 	hp: number,
 	color: Color3,
+	-- How high (m) over the level plane it stands (Relief): 0 on level maps.
+	y: number,
 	turn: number, -- radians about +Y; the box's w runs along its turned X
 	ramRadius: number?, -- ramming.rs ThinShape radius for a sapling or narrow post
 	bays: number?,
@@ -126,6 +128,7 @@ local function level(id: string): MapInfo
 			h = entry.h,
 			hp = entry.hp,
 			color = hex(entry.color),
+			y = entry.y or 0,
 			turn = entry.turn or 0,
 			bays = entry.bays,
 			ramRadius = entry.ramRadius,

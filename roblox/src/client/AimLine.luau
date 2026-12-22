@@ -5,6 +5,7 @@
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
+local Relief = require(Shared.Relief)
 local TouchAim = require(Shared.TouchAim)
 
 local M = Config.M
@@ -64,6 +65,10 @@ local function mark(pose: CFrame, width: number, depth: number, opacity: number)
 		pool[used] = slot
 	end
 	local outline, ink = slot.outline, slot.ink
+	-- The path is reckoned on the rules' plane and drawn lying on the ground.
+	if Relief.active then
+		pose = Relief.frame(pose.X, pose.Z, pose.Rotation, 0)
+	end
 	local at = pose.Rotation + pose.Position * AimLine.DEPTH
 	outline.CFrame = at
 	ink.CFrame = at + INK_LIFT

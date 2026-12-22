@@ -16,6 +16,7 @@ local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
 local Ramming = require(Shared.Ramming)
+local Relief = require(Shared.Relief)
 local Solo = require(Shared.Solo)
 local Spawn = require(Shared.Spawn)
 local TankVisuals = require(Shared.TankVisuals)
@@ -261,10 +262,11 @@ function Tanks.ofPart(instance: Instance): Tank?
 	return Tanks.byModel(node)
 end
 
+-- Where `tank` is for the rules: its hull's middle over the level plane (Relief).
 function Tanks.position(tank: Tank): Vector3?
 	local model = tank.model
 	local hull = model and model.PrimaryPart
-	return hull and hull.Position
+	return hull and Relief.level(hull.Position)
 end
 
 local SIGHT_HEIGHT = 1 * M -- simulation.rs `visible` casts this high over the ground
@@ -481,6 +483,8 @@ function Tanks.spawn(tank: Tank, reinforcement: Vector3?)
 	local at = reinforcement or chooseSpawn(tank, heading)
 	tank.openingSlot = nil
 	local model = TankModel.build(tank.vehicle, tank.team, at, heading)
+	local hull = model.PrimaryPart :: BasePart
+	Driving.stand(model, heading, hull.Position.Y - at.Y)
 	model:SetAttribute("TankId", tank.id)
 	model:SetAttribute("DisplayName", tank.name)
 	model:SetAttribute("OwnerUserId", if tank.player then tank.player.UserId else 0)
@@ -676,7 +680,7 @@ end
 local function release(root: BasePart)
 	root.Massless = false
 	root.CanCollide = true
-	root.CollisionGroup = "Tanks"
+	root.CollisionGroup = if Relief.active then "Wreck" else "Tanks"
 	root.Anchored = false
 	local props = root.CustomPhysicalProperties
 	root.CustomPhysicalProperties = PhysicalProperties.new(
@@ -858,7 +862,9 @@ local function wreck(model: Model, burnout: boolean, tank: Tank)
 					origin.Z + side * separation * throwZ - drop
 				)
 				release(root)
-				local flight = throw(root, x, z, peak, spin, ground)
+				-- It comes down as far under or over the hull's foot as the ground does.
+				local fall = Relief.height(x * M, z * M) - Relief.height(origin.X * M, origin.Z * M)
+				local flight = throw(root, x, z, peak, spin, ground + fall)
 				table.insert(pieces, root)
 				longest = math.max(longest, flight)
 			end
@@ -1014,7 +1020,7 @@ function Tanks.kill(
 	local model = victim.model
 	Effect:FireAllClients({
 		kind = "tankDeath",
-		position = position,
+		position = Relief.lift(position),
 		team = victim.team,
 		model = model,
 		burnout = burnout,
@@ -1202,7 +1208,7 @@ local function checkOwnedHull(tank: Tank, t: number)
 	local stats = Config.Vehicles[tank.vehicle]
 	local topSpeed = stats.speed * Config.Driving.speedBoost * HULL_SPEED_ALLOWANCE
 		+ Config.Combat.blastImpulse * 2
-	local position = hull.Position
+	local position = Relief.level(hull.Position)
 	local moved = ((position - check.cframe.Position) * Vector3.new(1, 0, 1)).Magnitude
 	local half = Arena.half()
 	local plausible = position.X == position.X

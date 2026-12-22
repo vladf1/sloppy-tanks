@@ -43,6 +43,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 	}
 	local modules: { [string]: any } = {
 		Config = shared("Config"),
+		Relief = shared("Relief"),
 		Driving = shared("Driving"),
 		TouchInput = shared("TouchInput"),
 		TouchAim = shared("TouchAim"),

@@ -31,6 +31,7 @@ return function(test, shared, root)
 		}
 		local modules = {
 			Config = config,
+			Relief = shared("Relief"),
 			Driving = shared("Driving"),
 			Look = { seatAtmosphere = noop },
 			TankModel = {

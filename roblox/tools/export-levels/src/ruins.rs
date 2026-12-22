@@ -296,10 +296,12 @@ fn frame(layout: &Structure) -> String {
 const FINE_HOUSES: usize = 20;
 
 /// Splits the house cover `def` into its bodies, their meshes stored in `group`; a map
-/// of `houses` houses past [`FINE_HOUSES`] in the coarse landing.
+/// of `houses` houses past [`FINE_HOUSES`] in the coarse landing. The yard that stays of
+/// one `on_relief` lies on the ground round its level pad, as the standing house's does.
 pub fn split_house(
     baker: &mut Baker,
     def: &CoverDef,
+    on_relief: bool,
     group: &mut encode::Group,
     houses: usize,
 ) -> HouseSplit {
@@ -379,6 +381,18 @@ pub fn split_house(
         def.house_plan,
         &gone,
     );
+    if on_relief {
+        let shape = crate::meshes::shape(def);
+        let standing = cover_model(&shape, TreeDetail::Full);
+        let mut placed = Node {
+            position: standing.position,
+            rotation: standing.rotation,
+            children: vec![ruin],
+            ..Node::default()
+        };
+        sloppy_core::models::stand_cover(&mut placed, &shape);
+        ruin = placed.children.remove(0);
+    }
     let ruin = store(baker, group, &ruin);
 
     let scale = design.scale();

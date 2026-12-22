@@ -5,6 +5,7 @@
 -- this: the player's client for their own tank, the server for bots.
 
 local Config = require(script.Parent.Config)
+local Relief = require(script.Parent.Relief)
 
 local Driving = {}
 
@@ -65,6 +66,37 @@ function Driving.step(
 	}
 end
 
+-- Rolling ground (Relief) carries a live hull at its own height and lean, not on the
+-- slabs that hold up loose things: their lips would jolt it. This pull is what holds it
+-- there, stiff enough to follow the steepest street at a boosted Scout's speed.
+local STAND_RESPONSIVENESS = 120
+local STAND_FORCE = 40 -- times the hull's weight
+
+-- Stands a newly built `model` on rolling ground, its hull's middle `height` over it.
+function Driving.stand(model: Model, heading: number, height: number)
+	local hull = model.PrimaryPart
+	if not hull or not Relief.active then
+		return
+	end
+	local at = hull.Position
+	model:PivotTo(Relief.frame(at.X, at.Z, Driving.orientation(heading), height))
+	hull:SetAttribute("Standing", height)
+	local stand = Instance.new("AlignPosition")
+	stand.Name = "Stand"
+	stand.Mode = Enum.PositionAlignmentMode.OneAttachment
+	stand.Attachment0 = hull:FindFirstChild("Root") :: Attachment
+	stand.ForceLimitMode = Enum.ForceLimitMode.PerAxis
+	stand.ForceRelativeTo = Enum.ActuatorRelativeTo.World
+	stand.MaxAxesForce = Vector3.new(0, hull.AssemblyMass * workspace.Gravity * STAND_FORCE, 0)
+	stand.Responsiveness = STAND_RESPONSIVENESS
+	stand.Position = hull.Position
+	stand.Parent = hull
+	local align = hull:FindFirstChild("Align") :: AlignOrientation?
+	if align then
+		align.CFrame = hull.CFrame.Rotation
+	end
+end
+
 -- Point a tank's movers at the drive result. The LinearVelocity's force limit bounds
 -- the acceleration, so knockback keeps its momentum as in the original's impulses.
 function Driving.apply(model: Model, result: DriveResult)
@@ -77,8 +109,17 @@ function Driving.apply(model: Model, result: DriveResult)
 	if mover then
 		mover.PlaneVelocity = result.velocity
 	end
+	local facing = Driving.orientation(result.heading)
+	local stand = hull:FindFirstChild("Stand") :: AlignPosition?
+	if stand then
+		local at = hull.Position
+		local height = hull:GetAttribute("Standing") :: number
+		local frame = Relief.frame(at.X, at.Z, facing, height)
+		stand.Position = frame.Position
+		facing = frame.Rotation
+	end
 	if align then
-		align.CFrame = Driving.orientation(result.heading)
+		align.CFrame = facing
 	end
 end
 

@@ -12,6 +12,7 @@ return function(test, shared, root)
 		local assets = {
 			Config = Config,
 			Layout = shared("Layout"),
+			Relief = shared("Relief"),
 			Net = {
 				remote = function()
 					return { FireAllClients = function() end }
@@ -103,7 +104,7 @@ return function(test, shared, root)
 		model:SetAttribute("Dressed", true)
 		local cover = {
 			id = 1,
-			def = { kind = "House", x = 0, z = 0 },
+			def = { kind = "House", x = 0, y = 0, z = 0 },
 			model = model,
 			alive = true,
 			hp = 1,
