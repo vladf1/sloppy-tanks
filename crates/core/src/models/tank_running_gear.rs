@@ -1296,31 +1296,72 @@ impl MeshBuilder {
 
 #[cfg(test)]
 mod tests {
-    use glam::DMat4;
+    use std::sync::Arc;
+
+    use glam::{DMat4, DVec3};
 
     use super::super::tank_model;
+    use crate::geometry::math::compose;
     use crate::geometry::node_bounds;
-    use crate::models::tank_surfaces::{ember_material, is_signal_panel};
+    use crate::models::tank_surfaces::{
+        ember_material, is_camouflaged, is_signal_panel, scorched_paint_material,
+    };
     use crate::models::{Team, VehicleKind, WreckPart, part, wreck_model};
-    use crate::scene::Node;
+    use crate::scene::{Material, Node};
 
-    /// Triangles of every shown part but the recognition panels and turret bands,
-    /// which burn away on wrecks, the embers wrecks add in their hatches, and the
-    /// live vehicle's turret occlusion.
+    /// Painted armor, live or burnt.
+    fn is_plate(material: &Arc<Material>) -> bool {
+        is_camouflaged(material) || Arc::ptr_eq(material, &scorched_paint_material())
+    }
+
+    /// Triangles of every shown part but the armor plates, which wrecks cut finer (see
+    /// [`plate_area`]), the recognition panels and turret bands, which burn away on
+    /// wrecks, the embers wrecks add in their hatches, and the live vehicle's turret
+    /// occlusion.
     fn triangles(node: &Node) -> usize {
         if !node.visible || node.name == part::TURRET_OCCLUSION {
             return 0;
         }
         let own = node.drawable.as_ref().map_or(0, |drawable| {
-            let burnt = is_signal_panel(&drawable.material)
+            let left_out = is_plate(&drawable.material)
+                || is_signal_panel(&drawable.material)
                 || drawable.material.emissive.0 == ember_material().emissive.0;
-            if burnt {
+            if left_out {
                 0
             } else {
                 drawable.mesh.triangle_count()
             }
         });
         own + node.children.iter().map(triangles).sum::<usize>()
+    }
+
+    /// The surface of the shown armor plates in square metres.
+    fn plate_area(node: &Node, world: DMat4) -> f64 {
+        if !node.visible {
+            return 0.0;
+        }
+        let own = node
+            .drawable
+            .as_ref()
+            .filter(|drawable| is_plate(&drawable.material))
+            .map_or(0.0, |drawable| {
+                let mesh = drawable.mesh.to_non_indexed();
+                let corners = mesh.positions.as_chunks::<3>().0.iter();
+                corners
+                    .map(|corners| {
+                        let p =
+                            corners.map(|v| world.transform_point3(DVec3::from(v.map(f64::from))));
+                        (p[1] - p[0]).cross(p[2] - p[0]).length() / 2.0
+                    })
+                    .sum()
+            });
+        let child = |child: &Node| {
+            plate_area(
+                child,
+                world * compose(child.position, child.rotation, child.scale),
+            )
+        };
+        own + node.children.iter().map(child).sum::<f64>()
     }
 
     /// Wrecks merge parts per material and drop any batch whose meshes disagree on
@@ -1332,6 +1373,12 @@ mod tests {
             let live = tank_model(kind, Team::Red);
             let wreck = wreck_model(kind, Team::Red, WreckPart::Intact);
             assert_eq!(triangles(&wreck), triangles(&live), "{kind:?}");
+            // Both before the vehicle scale, which only the live root carries.
+            let [wreck, live] = [&wreck, &live].map(|model| plate_area(model, DMat4::IDENTITY));
+            assert!(
+                (wreck - live).abs() < live * 1e-3,
+                "{kind:?}: {wreck} of {live} m2 of armor"
+            );
         }
     }
 

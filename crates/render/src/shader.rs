@@ -1311,8 +1311,8 @@ mod tests {
                 .fragment
                 .expect("a fragment stage")
         };
-        assert!(unlit(wreck).contains("fn wreck_noise(") && !unlit(wreck).contains("features.y"));
-        assert!(!unlit(0).contains("fn wreck_noise("));
+        assert!(unlit(wreck).contains("fn wreck_belt(") && !unlit(wreck).contains("features.y"));
+        assert!(!unlit(0).contains("fn wreck_belt("));
         let cutout = Material {
             alpha_test: 0.5,
             ..Material::default()
@@ -1322,7 +1322,7 @@ mod tests {
         let caster = StageSources::variant(&caster, &effects)
             .fragment
             .expect("a cutout");
-        assert!(caster.contains("fn wreck_noise(") && !caster.contains("features.y"));
+        assert!(caster.contains("fn wreck_belt(") && !caster.contains("features.y"));
         // The WebGL build's lit variants take the hook as their effect's own too.
         let lit = |effect| ShaderKey {
             lit: true,
@@ -1330,8 +1330,8 @@ mod tests {
             ..ShaderKey::default()
         };
         let webgl = |effect| shader_source_for(&lit(effect), &effects, InstanceSource::Texture);
-        assert!(webgl(wreck).contains("fn wreck_noise(") && !webgl(wreck).contains("features.y"));
-        assert!(!webgl(0).contains("fn wreck_noise("));
+        assert!(webgl(wreck).contains("fn wreck_belt(") && !webgl(wreck).contains("features.y"));
+        assert!(!webgl(0).contains("fn wreck_belt("));
     }
 
     #[test]

@@ -65,6 +65,7 @@ pub const ARMOR_SCORCH_TEXTURE: &str = "textures/tanks/armor-scorch.webp";
 /// Burnt paint: dull, rough, a little relief where it blistered.
 const SCORCH_ROUGHNESS: f32 = 0.92;
 const SCORCH_BUMP_SCALE: f32 = 0.02;
+const SOOTED_METALNESS: f32 = 0.15;
 const TEXTURE_ANISOTROPY: u8 = 4;
 /// Paint UVs per metre of armor, shared with the wrecks' scorch tile (one tile per
 /// 4 m), and how often the wear tile repeats over one UV unit: one tile per 3.6 m,
@@ -464,6 +465,22 @@ fn signal_material(color: u32) -> Arc<Material> {
     })
 }
 
+/// Whether a part is a track belt ([`track_belt_material`]).
+pub fn is_track_belt(material: &Material) -> bool {
+    matches!(&material.effect, Effect::Custom { name, params }
+        if *name == VEHICLE_PAINT_EFFECT && params.get(15) == Some(&3.0))
+}
+
+/// Everything of a wreck without a texture (wheels, belts, rubber, sooted glass) in
+/// its sooted vertex colors.
+pub fn sooted_gear_material() -> Arc<Material> {
+    static SOOTED: crate::models::shared_values::SharedOnce<Material> =
+        crate::models::shared_values::SharedOnce::new("tank_surfaces::SOOTED");
+    SOOTED
+        .get_or_init(|| Arc::new(white_vertex_material(SOOTED_METALNESS, SCORCH_ROUGHNESS)))
+        .clone()
+}
+
 /// Whether a part wears the team paint finish.
 pub fn is_camouflaged(material: &Material) -> bool {
     matches!(&material.effect, Effect::Custom { name, params }
@@ -486,8 +503,8 @@ pub fn unpaint(mesh: &mut Mesh, material: &Material) {
     }
 }
 
-/// The scorched material of a wreck's burnt paint: the scorch tile over a
-/// vertex-colored ash base, on the paint's UVs.
+/// The scorched material of a wreck's burnt plates: the scorch tile's steel and paint
+/// field, with the ash and paint left in the vertex colors, on the paint's UVs.
 pub fn scorched_paint_material() -> Arc<Material> {
     static SCORCHED: crate::models::shared_values::SharedOnce<Material> =
         crate::models::shared_values::SharedOnce::new("tank_surfaces::SCORCHED");

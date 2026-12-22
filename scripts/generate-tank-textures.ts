@@ -116,78 +116,97 @@ const target = new URL("armor-camo.webp", sources);
 await writeFile(target, encodePixelsWebp(pixels, SIZE, SIZE));
 console.log(fileURLToPath(target));
 
-// The burnt-out wreck's paint (`wreck_model.rs`): a second tile on the same UVs that
-// multiplies a pale ash base. Mottled soot over most of it, crazed grey ash where the
-// paint burnt off entirely, rust-orange heat blooms, blistered flakes of paint and
-// soot run down the plates. Linear multipliers, seamless, at half the camouflage's
-// resolution: wrecks are seen from the gameplay cameras, not up close.
+// The burnt-out wreck's plates (`wreck_model.rs`, `wreck_aging.wgsl`): a second tile on
+// the paint's UVs, drawn as it is rather than over a base color, so a wreck pays one
+// texture read for all of this.
+//
+// RGB is the steel the fire left: heat-greyed, varying softly over a metre and a half and
+// finely under a hand's width with nothing between, which reads as camouflage from the
+// play camera, and rust blooming softly along the welded seams and their bolts.
+//
+// Alpha is the streak field, `STREAK_LOW` to `STREAK_HIGH`: thin streaks along v, the way
+// soot runs, ranked so that a threshold is a share of the plate. The shader draws the
+// soot out along them from the openings and leaves the paint between them. It never
+// reaches 1, which tells this tile apart from the materials without one, and stays high
+// enough that a premultiplying encoder keeps the dark steel.
 const SCORCH_SIZE = 512;
-/** Linear multipliers of the burnt surfaces over the ash base. */
-const SOOT = [0.2, 0.19, 0.18];
-const ASH = [0.95, 0.93, 0.9];
-const HEAT = [0.72, 0.4, 0.22];
+/** Metres one tile covers (`PAINT_UV_PER_METRE` in Rust), and panels across it. */
+const SCORCH_METRES = 4;
+const PANEL_ROWS = 6;
+const PANEL_COLUMNS = 4;
+/** Metres between a seam's bolts, and from the seam to them. */
+const BOLT_SPACING = SCORCH_METRES / 24;
+const BOLT_INSET = 0.05;
+const STREAK_LOW = 0.7;
+const STREAK_HIGH = 0.94;
+/** Coarse steps keep the lossless alpha small; filtering smooths them again. */
+const STREAK_STEPS = 20;
+/** Linear albedo of the burnt surfaces. */
+const STEEL = [0.112, 0.108, 0.105];
+const STEEL_WARM = [0.098, 0.081, 0.067];
+const RUST = [0.175, 0.076, 0.032];
 const scorch = new Float32Array(SCORCH_SIZE * SCORCH_SIZE * 3);
-const sootNoise = lattice(41, true);
-const ashNoise = lattice(42, true);
-const heatNoise = lattice(43, true);
-const crackNoise = lattice(44, true);
+const streakField = new Float32Array(SCORCH_SIZE * SCORCH_SIZE);
+const broadNoise = lattice(41, true);
+const warmNoise = lattice(42, true);
+const rustNoise = lattice(43, true);
+const streakNoise = lattice(45, true);
+const grainNoise = lattice(46, true);
 const scorchRandom = new Random(4127);
+const panelStarts = Array.from({ length: PANEL_ROWS }, () => scorchRandom.next());
+/** Metres from a point (tile UVs) to the nearest panel seam, and to its nearest bolt. */
+function seamDistances(u: number, v: number) {
+  const row = v * PANEL_ROWS;
+  const across = Math.min(row % 1, 1 - (row % 1)) * (SCORCH_METRES / PANEL_ROWS);
+  const column = (u * PANEL_COLUMNS + panelStarts[Math.floor(row) % PANEL_ROWS]) % 1;
+  const along = Math.min(column, 1 - column) * (SCORCH_METRES / PANEL_COLUMNS);
+  const seam = Math.min(across, along);
+  const step = ((along < across ? v : u) * SCORCH_METRES) / BOLT_SPACING;
+  const bolt = Math.hypot((step % 1) * BOLT_SPACING - BOLT_SPACING / 2, seam - BOLT_INSET);
+  return { seam, bolt };
+}
+/** Noise `across` cells wide and `along` cells long over the tile, seamless both ways. */
+function streaks(u: number, v: number, across: number, along: number) {
+  const here = streakNoise(u * across, v * along, across);
+  const wrapped = streakNoise(u * across, (v - 1) * along, across);
+  return here + (wrapped - here) * smooth(0.7, 1, v);
+}
 for (let y = 0; y < SCORCH_SIZE; y++)
   for (let x = 0; x < SCORCH_SIZE; x++) {
     const u = x / SCORCH_SIZE,
       v = y / SCORCH_SIZE;
-    const soot = fbm(sootNoise, u * 6, v * 6, 6, 5);
-    // Ash lies where the fire burnt hottest, crazed by a fine crack network.
-    const ash = smooth(0.56, 0.6, fbm(ashNoise, u * 4, v * 4, 4, 5));
-    const crack = Math.abs(fbm(crackNoise, u * 24, v * 24, 24, 3) - 0.5);
-    const crazed = ash * (1 - 0.7 * smooth(0.035, 0.0, crack));
-    const heat = smooth(0.61, 0.68, fbm(heatNoise, u * 5, v * 5, 5, 4)) * (1 - ash);
-    const shade = 0.75 + 0.5 * soot;
-    const grain = 1 + (scorchRandom.next() - 0.5) * 0.12;
-    const i = (y * SCORCH_SIZE + x) * 3;
+    const i = y * SCORCH_SIZE + x;
+    const broad = broadNoise(u * 3, v * 3, 3);
+    const warm = warmNoise(u * 3 + 0.5, v * 3 + 0.5, 3);
+    const grain = fbm(grainNoise, u * 64, v * 64, 64, 2) / 0.75;
+    const { seam, bolt } = seamDistances(u, v);
+    // Rust creeps out of the seams and bolts, further in some stretches than in others.
+    const damp = 0.1 + 0.9 * smooth(0.45, 0.8, rustNoise(u * 5, v * 5, 5));
+    const bloom = Math.max(
+      Math.exp(-seam / (0.018 + 0.05 * damp)) * damp,
+      0.7 * Math.exp(-((bolt / 0.03) ** 2)),
+    );
+    const rust = Math.min(1, bloom * (0.6 + 0.8 * grain));
+    // The seam itself: a groove of shadow a little over a pixel wide.
+    const groove = smooth(0.016, 0.006, seam);
+    const head = smooth(0.016, 0.01, bolt);
+    const shade = (0.8 + 0.4 * broad) * (0.78 + 0.44 * grain) * (1 - 0.65 * groove);
     for (let c = 0; c < 3; c++) {
-      let tone = SOOT[c] * shade;
-      tone += (HEAT[c] * (0.55 + 0.4 * soot) - tone) * heat;
-      tone += (ASH[c] * (0.7 + 0.3 * soot) - tone) * crazed;
-      scorch[i + c] = tone * grain;
+      let tone = STEEL[c] + (STEEL_WARM[c] - STEEL[c]) * warm;
+      tone += (RUST[c] - tone) * rust * 0.85;
+      scorch[i * 3 + c] = tone * shade * (1 - 0.3 * head);
     }
+    streakField[i] =
+      0.5 * streaks(u, v, 48, 6) +
+      0.3 * streaks(u, v, 96, 14) +
+      0.35 * broad +
+      0.2 * grain +
+      0.1 * smooth(0.05, 0.0, seam);
   }
-// Soot runs down the plates along v, like the camouflage tile's rain streaks.
-for (let s = 0; s < 140; s++) {
-  const x0 = scorchRandom.next() * SCORCH_SIZE,
-    y0 = scorchRandom.next() * SCORCH_SIZE;
-  const length = 20 + scorchRandom.next() ** 1.5 * 140;
-  const width = 1 + scorchRandom.next() * 2;
-  for (let t = 0; t < length; t++) {
-    const along = (1 - t / length) ** 0.8;
-    for (let dx = -Math.ceil(width); dx <= Math.ceil(width); dx++) {
-      const across = Math.max(0, 1 - Math.abs(dx) / width);
-      const px = (((Math.round(x0 + dx) % SCORCH_SIZE) + SCORCH_SIZE) % SCORCH_SIZE) | 0;
-      const py = (((Math.round(y0 + t) % SCORCH_SIZE) + SCORCH_SIZE) % SCORCH_SIZE) | 0;
-      const i = (py * SCORCH_SIZE + px) * 3;
-      for (let c = 0; c < 3; c++) scorch[i + c] *= 1 - 0.45 * along * across;
-    }
-  }
-}
-// Blistered flakes: small pale lifted chips with a dark shadow edge.
-for (let f = 0; f < 220; f++) {
-  const x0 = scorchRandom.next() * SCORCH_SIZE,
-    y0 = scorchRandom.next() * SCORCH_SIZE;
-  const radius = 0.8 + scorchRandom.next() * 2.2;
-  const reach = Math.ceil(radius + 2);
-  for (let dy = -reach; dy <= reach; dy++)
-    for (let dx = -reach; dx <= reach; dx++) {
-      const d = Math.hypot(dx, dy);
-      const px = (((Math.round(x0 + dx) % SCORCH_SIZE) + SCORCH_SIZE) % SCORCH_SIZE) | 0;
-      const py = (((Math.round(y0 + dy) % SCORCH_SIZE) + SCORCH_SIZE) % SCORCH_SIZE) | 0;
-      const i = (py * SCORCH_SIZE + px) * 3;
-      const lift = smooth(radius, radius - 0.8, d);
-      const rim = d > radius && d < radius + 1.2 && dy > 0 ? 0.6 : 1;
-      for (let c = 0; c < 3; c++) {
-        scorch[i + c] = (scorch[i + c] + (0.55 - scorch[i + c]) * lift * 0.7) * rim;
-      }
-    }
-}
+// The streak field as a rank: a threshold is then a share of the plate.
+const order = Uint32Array.from(streakField.keys()).sort((a, b) => streakField[a] - streakField[b]);
+const rank = new Float32Array(streakField.length);
+order.forEach((p, i) => (rank[p] = i / (order.length - 1)));
 const srgb = (linear: number) =>
   linear <= 0.0031308 ? linear * 12.92 : 1.055 * linear ** (1 / 2.4) - 0.055;
 const scorchPixels = new Uint8ClampedArray(SCORCH_SIZE * SCORCH_SIZE * 4);
@@ -195,7 +214,8 @@ for (let p = 0; p < SCORCH_SIZE * SCORCH_SIZE; p++) {
   for (let c = 0; c < 3; c++) {
     scorchPixels[p * 4 + c] = Math.round(255 * srgb(Math.min(1, Math.max(0, scorch[p * 3 + c]))));
   }
-  scorchPixels[p * 4 + 3] = 255;
+  const streak = Math.round(rank[p] * STREAK_STEPS) / STREAK_STEPS;
+  scorchPixels[p * 4 + 3] = Math.round(255 * (STREAK_LOW + (STREAK_HIGH - STREAK_LOW) * streak));
 }
 const scorchTarget = new URL("armor-scorch.webp", sources);
 await writeFile(scorchTarget, encodePixelsWebp(scorchPixels, SCORCH_SIZE, SCORCH_SIZE));
