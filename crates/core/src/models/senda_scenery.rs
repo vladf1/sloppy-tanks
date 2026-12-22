@@ -63,8 +63,8 @@ use super::model_primitives::{
     CYLINDER_METALNESS, DEFAULT_ROUGHNESS, box_part, cylinder_part, material, paint, put, rotated,
     shadow_receiver, shadowed,
 };
-use super::scenery::create_spawn_pads;
 use super::senda_hills::Hills;
+use super::spawn_pads::create_spawn_pads;
 use super::tree_models::{TreeDetail, TreeShape, leafy_shrub, tree_model};
 use super::village_ground::fbm;
 
@@ -659,12 +659,9 @@ pub fn senda_scenery() -> Node {
     batch_in_cells(&mut standing, STANDING_CELL);
     design.children.push(standing);
     design.scale = DVec3::splat(SENDA_SCALE);
-    let mut pads = Node::group("");
-    pads.children.push(create_spawn_pads(SENDA_SCALE));
-    batch(&mut pads);
     let mut root = Node::group("senda-scenery");
     root.children.push(design);
-    root.children.push(pads);
+    root.children.push(create_spawn_pads(SENDA_SCALE));
     root
 }
 

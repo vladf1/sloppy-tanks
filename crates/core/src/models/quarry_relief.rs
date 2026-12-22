@@ -106,7 +106,7 @@ fn relief_multiplier(col: usize, row: usize) -> [f32; 3] {
     // Hollows hold damp, darker fines; crests are bleached, paler sand.
     let hollow = smooth(-0.2, -1.4, relief.height);
     let crest = smooth(0.3, 1.4, relief.height);
-    let value = (1.0 - 0.14 * hollow) * (1.0 + 0.07 * crest);
+    let value = (1.0 - 0.07 * hollow) * (1.0 + 0.07 * crest);
     let damp = [0.96, 0.93, 0.91];
     // Drift sand is finer and paler than the worked ground, palest on the crests.
     let drift = [
@@ -122,7 +122,7 @@ fn relief_multiplier(col: usize, row: usize) -> [f32; 3] {
     let sun = 1.0 + DIRECT_SHARE * (facing - 1.0);
     std::array::from_fn(|k| {
         let linear = value
-            * mix(1.0, damp[k], 0.6 * hollow)
+            * mix(1.0, damp[k], 0.35 * hollow)
             * mix(1.0, drift[k], 0.8 * relief.drift_field)
             * sun;
         linear.max(0.0).powf(SRGB_EXPONENT) as f32

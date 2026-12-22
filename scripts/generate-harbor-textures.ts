@@ -213,7 +213,7 @@ const TILE = 1024;
 const HALF = TILE / 2;
 // Corrugations along the tile, as `harbor_models.rs` lays its texture coordinates.
 const CONTAINER_TILE_RIBS = 12;
-const CONTAINER_TILE_ROOF_RIBS = 6;
+const CONTAINER_TILE_ROOF_RIBS = 16;
 // The lowest alpha written: a canvas premultiplies its pixels, so the color under the
 // rust keeps enough of its bits.
 const RUSTIEST_ALPHA = 0.35;
@@ -346,7 +346,7 @@ function coverWear(name: string) {
         mix(0.86, 1, crest) *
         (1 + 0.1 * ribFold(rib, 0.03) * crest) *
         mix(1.05, 0.96, v);
-      const dirt = Math.min(1, splash * 0.75 + wash * mix(0.42, 0.18, crest));
+      const dirt = Math.min(1, splash * 0.75 + wash * mix(0.6, 0.32, crest));
       const i = at(x, y);
       color[i * 3] = shade * mix(1, 0.5, dirt);
       color[i * 3 + 1] = shade * mix(1, 0.485, dirt);
@@ -428,76 +428,70 @@ function coverWear(name: string) {
       const u = x / TILE;
       const rib = u * CONTAINER_TILE_ROOF_RIBS;
       const crest = ribCrest(rib);
-      const mottle = fbm(coarse, u * 5, v * 5 + 11, 5, 4);
-      // Rain stands where the sheet sags, whatever the ribs: broad puddles over several
-      // of them, a shade deeper in the valleys, drying to a grey film inside a tide line.
-      const settled =
-        fbm(coarse, u * 5, v * 3.2 + 5, 5, 5) + (fbm(ragged, u * 40, v * 24, 40, 3) - 0.45) * 0.07;
-      const pond = smooth(0.5, 0.56, settled);
-      const tide = Math.exp(-(((settled - 0.5) / 0.011) ** 2));
-      const dirt = pond * mix(0.62, 0.4, crest) + tide * 0.3 + (1 - crest) * 0.1;
-      // Pressed steel under a high sun: one flank of each rib catches it, the other
-      // drops into shade.
-      const phase = rib % 1;
-      const pressed = phase > 0.4 && phase < 0.5 ? 0.74 : phase > 0.9 ? 1.16 : 1;
+      const mottle = fbm(coarse, u * 12, v * 5 + 11, 12, 4);
+      // Dirt lies along the valleys, thickest where they end at the rails. The broad
+      // stains of standing rain are the shader's (`container_surface`), each box its own.
+      const silt = fbm(streaky, u * 48, v * 3 + 9, 48, 3);
+      const dirt =
+        (1 - crest) * mix(0.1, 0.4, smooth(0.35, 0.7, silt)) +
+        smooth(0.16, 0, rail) * mix(0.1, 0.35, silt);
       const shade =
         0.86 *
-        mix(0.94, 1.04, mottle) *
+        mix(0.95, 1.04, mottle) *
         mix(0.96, 1.04, fine(x * 0.5, y * 0.5 + 300)) *
-        pressed *
-        (1 + 0.12 * ribFold(rib, 0.03) * crest);
+        mix(0.86, 1, crest) *
+        (1 + 0.08 * ribFold(rib, 0.05) * crest);
       const i = at(x, y + HALF);
       color[i * 3] = shade * mix(1, 0.47, dirt);
       color[i * 3 + 1] = shade * mix(1, 0.48, dirt);
       color[i * 3 + 2] = shade * mix(1, 0.49, dirt);
-      // Rust eats in from the rails, a little further along each valley, and lines
-      // the folds in broken lengths.
-      const edge = fbm(ragged, u * 36, v * 30 + 40, 36, 4);
-      const reach = 0.022 + 0.05 * edge * (1 - crest * 0.7);
-      const stretch = smooth(0.3, 0.62, fbm(coarse, u * 8, 31.5, 8, 3));
-      const eaten = smooth(reach, 0, rail) * mix(0.35, 1.1, edge) * mix(0.5, 1.1, stretch);
+      // Rust eats in from the rails, much further along each valley, and lines the
+      // folds in broken lengths near them.
+      const edge = fbm(ragged, u * 64, v * 22 + 40, 64, 4);
+      const stretch = smooth(0.38, 0.66, fbm(coarse, u * 14, 31.5, 14, 3));
+      const reach = (0.02 + 0.1 * edge * (1 - crest * 0.75)) * mix(0.45, 1.5, stretch);
+      const eaten = smooth(reach, 0, rail) * mix(0.35, 1.05, edge) * mix(0.5, 1.1, stretch);
       const fold =
-        ribFold(rib, 0.03) * smooth(0.6, 0.78, fbm(ragged, u * 18, v * 8 + 20, 18, 3)) * 0.4;
+        ribFold(rib, 0.05) *
+        smooth(0.55, 0.78, fbm(ragged, u * 40, v * 6 + 20, 40, 3)) *
+        mix(0.45, 0.12, smooth(0, 0.3, rail));
       rust[i] = Math.max(eaten, fold);
     }
   }
-  for (let p = 0; p < 2; p++) {
-    const x0 =
-      (Math.floor(random.next() * CONTAINER_TILE_ROOF_RIBS) / CONTAINER_TILE_ROOF_RIBS) * TILE;
-    patch(
-      x0 + 4,
-      HALF + random.range(0.12, 0.6) * HALF,
-      TILE / CONTAINER_TILE_ROOF_RIBS - 8,
-      random.range(70, 150),
-      HALF,
-      p % 2 ? random.range(1.06, 1.14) : random.range(0.74, 0.86),
-      random.range(0.3, 0.55),
-    );
-  }
-  // Paint flaked off in a few ragged areas where spreaders and lashing gear land, each a
-  // cluster of flakes over neighbouring ribs, and rain running rust along the valleys
-  // toward the rails.
-  for (let s = 0; s < 5; s++) {
-    const cx = random.next() * TILE;
-    const cy = HALF + random.range(0.14, 0.86) * HALF;
-    for (let flake = 0; flake < 9; flake++) {
-      const size = random.range(3, flake < 2 ? 20 : 9);
-      chip(
-        cx + random.range(-46, 46),
-        cy + random.range(-34, 34),
-        size * random.range(0.8, 1.3),
-        size * random.range(0.8, 1.3),
-        HALF,
-        random.range(0.5, 1),
-      );
+  // Where spreaders land by the rails and lashing gear drags, the paint wears through
+  // along a fold and weeps down the valley beside it: a soft run toward the rail, its
+  // head a few small flakes. Some valleys carry a run all the way from the rail.
+  for (let s = 0; s < 26; s++) {
+    const rib = Math.floor(random.next() * CONTAINER_TILE_ROOF_RIBS);
+    const cx = ((rib + random.range(0.55, 0.85)) / CONTAINER_TILE_ROOF_RIBS) * TILE;
+    const far = random.next() < 0.5;
+    const length = random.range(0.06, 0.34) * HALF * random.range(0.5, 1);
+    const strength = random.range(0.55, 0.95);
+    // Runs fade away from their source, which here is the rail.
+    for (let step = 0; step < length; step++) {
+      const y = far ? TILE - 1 - step : HALF + step;
+      const along = step / length;
+      const w = random.range(3.2, 4.2) * (1 - along * 0.6);
+      const x0 = cx + (ragged(cx * 0.37, y * 0.03) - 0.5) * 7;
+      const fades = strength * (1 - along) ** 1.2 * mix(0.55, 1.15, streaky(cx * 0.37, y * 0.05));
+      for (let dx = -Math.ceil(w * 2); dx <= w * 2; dx++) {
+        const i = at(Math.round(x0 + dx), y);
+        rust[i] = Math.max(rust[i], fades * Math.exp(-((dx / w) ** 2)));
+      }
     }
   }
-  for (let s = 0; s < 22; s++) {
-    const rib = Math.floor(random.next() * CONTAINER_TILE_ROOF_RIBS) + random.range(0.52, 0.88);
-    const length = random.range(0.05, 0.3) * HALF;
-    const cx = (rib / CONTAINER_TILE_ROOF_RIBS) * TILE;
-    const start = random.next() < 0.5 ? HALF : TILE - length;
-    run(cx, start, length, random.range(1.5, 3.5), HALF, random.range(0.4, 0.7));
+  for (let s = 0; s < 14; s++) {
+    const rib =
+      Math.floor(random.next() * CONTAINER_TILE_ROOF_RIBS) + (random.next() < 0.5 ? 0.4 : 0.9);
+    const size = random.range(2, 4.5);
+    chip(
+      (rib / CONTAINER_TILE_ROOF_RIBS) * TILE,
+      HALF + random.range(0.06, 0.94) * HALF,
+      size * 0.7,
+      size * random.range(1.2, 3),
+      HALF,
+      random.range(0.5, 0.85),
+    );
   }
   // Dents: a hollow lit on its far rim and shaded on its near one.
   const dents: [number, number, number, number, number][] = [];

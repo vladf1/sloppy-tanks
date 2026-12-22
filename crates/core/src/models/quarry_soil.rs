@@ -74,7 +74,7 @@ fn sample_accum(grid: &[f32], x: f64, z: f64) -> f64 {
 /// Rock covers' footprints as rounded rectangles: centre x/z, half width and
 /// depth, corner radius. The rocks are indestructible, so the shade and stone
 /// baked round their feet never outlive them.
-fn rock_footprints() -> &'static [[f64; 5]] {
+pub(super) fn rock_footprints() -> &'static [[f64; 5]] {
     static ROCKS: OnceLock<Vec<[f64; 5]>> = OnceLock::new();
     ROCKS.get_or_init(|| {
         quarry_layout()
@@ -147,13 +147,13 @@ fn machine_stand(x: f64, z: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Radius of a spawn pad's gravel disc (`quarry_spawn_pad_pieces`), and how far
+/// Radius of a spawn pad's hardstand (`SPAWN_PAD_RADIUS`), and how far
 /// the ground trodden round it reaches past that, metres.
 const PAD_RADIUS: f64 = 2.6;
 const PAD_APRON: f64 = 3.2;
 
 /// How the ground round the nearest spawn pad is marked at (x, z): (contact,
-/// apron), each 0..1. A shade hugs the disc's edge so the pad sits in the ground,
+/// apron), each 0..1. A shade hugs the slab's edge so the pad sits in the ground,
 /// and the tracks of every tank that has rolled off it tread a darker, gravelly
 /// apron round it. `pads` are one team's spawn positions (the other's mirror them).
 fn spawn_pad_ground(x: f64, z: f64, pads: &[Vec2; 5]) -> (f64, f64) {
@@ -331,7 +331,7 @@ const SOIL_ZONE_TINT: f64 = 0.35;
 
 /// How much of the graded roads and gravel beds keeps its grey crushed stone
 /// rather than taking the sand's hue, so they still zone apart from the sand.
-const SOIL_GREY_KEEP: f64 = 0.95;
+const SOIL_GREY_KEEP: f64 = 0.62;
 
 /// The floor's colours, laid out above as buff zones, recast in the hue of
 /// red desert sand: each zone keeps its value and part of its own tint, and
@@ -472,28 +472,23 @@ fn bake_row(
             // The grader's line wanders in long, uneven runs with the odd bite
             // where a wheel has broken the shoulder, never a regular scallop that
             // reads as a cast shadow.
-            let edge = (noise(table, x * 0.11 + 5.0, z * 0.11 - 2.0) - 0.5) * 1.3
-                + (noise(table, x * 0.9, z * 0.9) - 0.5) * 0.5;
-            // The compacted bed ends at the grader's cut: a defined edge that
-            // wanders in long runs, frayed only where wheels have strayed over it.
-            // In places the wind has carried sand in over the shoulder, a tongue that
-            // buries the cut and thins out across the outer wheel path.
-            let finger = (noise(table, x * 0.55 + 41.0, z * 0.55 + 7.0) - 0.5) * 1.6;
-            let spill = smoothstep(noise(table, x * 0.1 - 23.0, z * 0.1 + 15.0), 0.5, 0.72);
-            let bed = distance + edge + spill * (0.8 + finger);
-            road = 1.0 - smoothstep(bed, 4.2 - spill * 1.9, 4.65);
-            // The bladed edge: a thin, broken step of shade where the bed was cut.
-            let cut = (distance + edge - 4.5) / 0.22;
-            road_edge = (-cut * cut).exp() * 0.6 * (1.0 - spill);
+            let edge = (noise(table, x * 0.11 + 5.0, z * 0.11 - 2.0) - 0.5) * 0.8;
+            // The compacted bed runs on unbroken; outside the wheels its stone thins
+            // out into the dust, frayed grain by grain and in short feathers.
+            let fray = (noise(table, x * 0.9, z * 0.9) - 0.5) * 0.9 + (grit - 0.5) * 0.7;
+            let bed = distance + edge + fray + (pixel_hash(col, row) - 0.5) * 0.7;
+            road = 1.0 - smoothstep(bed, 3.7, 5.9);
+            // The bladed edge: a faint, broken step of shade where the bed was cut.
+            let cut = (distance + edge - 4.7) / 0.3;
+            road_edge = (-cut * cut).exp() * 0.35 * smoothstep(fray, -0.1, 0.3);
             // A shoulder of crushed stone the grader left outside the cut, then
             // its windrow: a ridge of pale spill, its crest broken where tyres
             // have cut through it.
             shoulder_gravel = smoothstep(distance + edge, 4.4, 4.8)
-                * (1.0 - smoothstep(distance + edge * 0.7, 5.6, 6.6))
-                * (1.0 - spill * 0.9);
+                * (1.0 - smoothstep(distance + edge * 0.7, 5.6, 6.6));
             let w = (distance + edge * 0.7 - 6.0) / 0.8;
             let breach = smoothstep(noise(table, x * 0.19 + 31.0, z * 0.19 - 8.0), 0.18, 0.3);
-            windrow = (-w * w).exp() * breach * (1.0 - spill * 0.7);
+            windrow = (-w * w).exp() * breach * 0.7;
             // Two lanes, each with the two wheel paths every truck runs in: broad
             // dark compacted bands carrying the road's direction, spreading and
             // wearing deepest where traffic turns and bunches.
@@ -538,21 +533,21 @@ fn bake_row(
         // The compacted bed: grey crushed-stone fines rolled smooth by the
         // trucks, near the sand's own value so the road reads by its cooler colour,
         // its gravel and its ruts rather than as a shadow across the lane, with
-        // tongues of sand blown across it between the wheel paths.
+        // thin tongues of sand drawn out along the wind between the wheel paths.
         let blown = smoothstep(
-            noise(table, x * 0.06 + 17.0, z * 0.11 - 4.0) + warp * 0.2,
-            0.55,
-            0.78,
+            noise(table, x * 0.09 + 17.0, z * 0.85 - 4.0) + warp * 0.1,
+            0.6,
+            0.86,
         ) * (1.0 - rut * 1.6).max(0.0);
-        let packed = road * (1.0 - blown * 0.4);
-        r += (150.0 - r) * packed;
-        g += (143.0 - g) * packed;
-        b += (132.0 - b) * packed;
+        let packed = road * (1.0 - blown * 0.45);
+        r += (163.0 - r) * packed;
+        g += (146.0 - g) * packed;
+        b += (126.0 - b) * packed;
         // The wheel paths: rolled harder and darker still, a cooler grey where
         // the fines have been ground and the water truck's damp lingers.
-        r += (118.0 - r) * rut * 0.5;
-        g += (114.0 - g) * rut * 0.5;
-        b += (108.0 - b) * rut * 0.5;
+        r += (124.0 - r) * rut * 0.6;
+        g += (111.0 - g) * rut * 0.6;
+        b += (98.0 - b) * rut * 0.6;
         // The crushed-stone shoulder: grey-buff grit a shade off the bed.
         r += (172.0 - r) * shoulder_gravel * 0.6;
         g += (158.0 - g) * shoulder_gravel * 0.6;
@@ -703,7 +698,7 @@ fn bake_row(
         };
         let shade = (macro_field - 0.5) * 11.0 + (grit - 0.5) * 15.0 + fine + aggregate
             - rut * 12.0
-            - treads * 20.0
+            - treads * 27.0
             - road_edge * 16.0
             - tyres * 13.0
             + tyre_berm * 4.0

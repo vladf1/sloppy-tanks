@@ -47,6 +47,12 @@ fn wear_crazing(p: vec2f, size: f32) -> f32 {
     return 1.0 - smoothstep(0.04, 0.2, second - nearest);
 }
 
+// Where the yard's ground has been worked hardest: 1 in a few bays some 15 m across,
+// 0 over the rest.
+fn wear_worked(p: vec2f) -> f32 {
+    return smoothstep(0.55, 0.63, apron_noise(p / 17.0 + 41.0));
+}
+
 fn wear_tint(k: vec3f, w: f32) -> vec3f {
     return mix(vec3f(1.0), k, w);
 }
@@ -79,17 +85,20 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     let fringe = (1.0 - smoothstep(0.0, 0.38 + mottle * 0.4, edge)) * (0.45 + mottle);
     m = m * wear_tint(vec3f(0.66, 0.62, 0.56), fringe * 0.34);
     // A few slabs have cracked right across, and grit packs the crack.
+    // Damage gathers where the yard works hardest, in a few bays along the lanes, and
+    // leaves the ground between them quiet.
+    let worked = wear_worked(p) * (1.0 - smoothstep(4.0, 11.0, lane_edge));
     if slab.z > 0.86 {
         let crack = wear_crack(p, 5.5, 13.0 + slab.x * 30.0);
-        m = m * mix(1.0, 0.45, crack);
-    } else if slab.z > 0.77 {
+        m = m * mix(1.0, mix(0.68, 0.45, worked), crack);
+    } else if slab.z > 0.74 && worked > 0.5 {
         // Others were broken out and patched: a rectangle of newer or older concrete
         // inside a saw cut.
-        let patch_half = 0.7 + 1.1 * slab.xy;
+        let patch_half = 1.1 + 1.1 * slab.xy;
         let patch_rel = abs((fract(slab_uv) - 0.5) * APRON_SLAB - (slab.yw - 0.5) * 1.6) - patch_half;
         let patch_d = max(patch_rel.x, patch_rel.y) + (apron_noise(p * 3.0) - 0.5) * 0.04;
-        m = m * mix(1.0, select(0.82, 1.15, slab.w > 0.45), 1.0 - smoothstep(-0.04, 0.03, patch_d));
-        m = m * (1.0 - 0.45 * (1.0 - smoothstep(0.03, 0.09, abs(patch_d))));
+        m = m * mix(1.0, select(0.86, 1.1, slab.w > 0.45), 1.0 - smoothstep(-0.04, 0.03, patch_d));
+        m = m * (1.0 - 0.22 * (1.0 - smoothstep(0.03, 0.09, abs(patch_d))));
     }
     // Corners broken off where wheels cross the joints: a crack cutting the corner, the
     // piece inside it sunk and dirtier, its edge spalled ragged.
@@ -296,7 +305,8 @@ fn wear_asphalt(p: vec2f, along_z: bool, grime: f32, mottle: f32, offsets: vec4f
     let drip_cell = floor(p / WEAR_DRIP_CELL);
     let drip_hash = apron_hash(drip_cell + vec2f(57.0, 19.0));
     var drips = 0.0;
-    if drip_hash.w > 0.66 - traffic.y * 0.25 {
+    let worked = wear_worked(p);
+    if drip_hash.w > 0.94 - traffic.y * 0.12 - worked * 0.35 {
         let drip_at = (drip_cell + 0.25 + 0.5 * drip_hash.xy) * WEAR_DRIP_CELL;
         let drip_shape = length(p - drip_at) / (0.1 + 0.34 * drip_hash.z * drip_hash.z) + (apron_noise(p * 5.0) - 0.5) * 0.9;
         drips = 1.0 - smoothstep(0.55, 1.15, drip_shape);
@@ -318,21 +328,21 @@ fn wear_asphalt(p: vec2f, along_z: bool, grime: f32, mottle: f32, offsets: vec4f
     if failed > 0.0 {
         cracks = max(cracks, wear_crazing(p + (apron_noise(p * 2.3) - 0.5) * 0.35, 0.52) * failed * 0.6);
     }
-    m = m * mix(1.0, 0.52, cracks);
+    m = m * mix(1.0, mix(0.72, 0.52, worked), cracks);
     // Repairs cut square into the lane: fresh black asphalt or an old grey one, tar
     // run round the saw cut.
     let patch_uv = vec2f(lane_along, across + half) / WEAR_PATCH_CELL;
     let patch_cell = floor(patch_uv);
     let patch_hash = apron_hash(patch_cell + vec2f(lane_centre * 0.7 + 3.0, select(131.0, 57.0, along_z)));
-    if patch_hash.w > 0.52 {
-        let patch_half = vec2f(0.6 + 1.5 * patch_hash.z, 0.45 + 0.9 * fract(patch_hash.z * 7.3));
+    if patch_hash.w > 0.3 && wear_worked((patch_cell + 0.5) * WEAR_PATCH_CELL + lane_centre) > 0.5 {
+        let patch_half = vec2f(1.6 + 1.9 * patch_hash.z, 0.8 + 0.8 * fract(patch_hash.z * 7.3));
         let patch_rel = abs((patch_uv - patch_cell - 0.3 - 0.4 * patch_hash.xy) * WEAR_PATCH_CELL) - patch_half
             + (apron_noise(p * 3.0) - 0.5) * 0.05;
         let patch_d = max(patch_rel.x, patch_rel.y);
         let fresh = fract(patch_hash.x * 9.1) > 0.4;
         let patch_in = 1.0 - smoothstep(-0.04, 0.03, patch_d);
-        m = mix(m, vec3f(select(1.28, 0.66, fresh)) * grime, patch_in * 0.85);
-        m = m * (1.0 - 0.45 * (1.0 - smoothstep(0.03, 0.1, abs(patch_d))));
+        m = mix(m, vec3f(select(1.2, 0.72, fresh)) * grime, patch_in * 0.85);
+        m = m * (1.0 - 0.3 * (1.0 - smoothstep(0.03, 0.1, abs(patch_d))));
     }
     m = m * wear_tint(vec3f(0.5, 0.49, 0.48), tyre * 0.75);
     m = m * wear_tint(vec3f(0.36, 0.35, 0.34), drips * 0.85);

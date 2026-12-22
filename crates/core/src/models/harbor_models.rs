@@ -41,10 +41,13 @@ const RIBBED_TEXTURE: &str = "textures/harbor/container-ribbed.webp";
 const RIBBED_TILE: f64 = 3.0;
 /// The paint wear tile holds this many wall corrugations across its top half and roof
 /// corrugations across its bottom half, so its dirt and rust lie on the modelled ribs.
+/// The roofs' half outreaches the longest box, so nothing on a roof comes twice.
 const TILE_RIBS: f64 = 12.0;
-const TILE_ROOF_RIBS: f64 = 6.0;
+const TILE_ROOF_RIBS: f64 = 16.0;
 /// Metres of flat steel (doors, rails, posts) per repeat of the wear tile.
 const WEAR_TILE: f64 = TILE_RIBS * WALL_PITCH;
+/// Metres of roof per repeat of the wear tile.
+const ROOF_TILE: f64 = TILE_ROOF_RIBS * ROOF_PITCH;
 /// Kept off the edges of either half of the wear tile, as a fraction of the half, so
 /// minified walls and roofs do not read each other's.
 const WEAR_INSET: f64 = 0.008;
@@ -54,9 +57,13 @@ const WALL_PITCH: f64 = 0.46;
 const WALL_DEPTH: f64 = 0.06;
 /// The roof's shallower corrugation.
 const ROOF_PITCH: f64 = 0.92;
-const ROOF_DEPTH: f64 = 0.035;
+const ROOF_DEPTH: f64 = 0.06;
 /// Fractions of a pitch where the profile's four segments start.
 const PROFILE_BREAKS: [f64; 4] = [0.0, 0.4, 0.5, 0.9];
+/// How far the normals of a corrugated panel turn toward those across each fold, 0 for
+/// hard creases and 1 for a round wave: pressed steel bends over a radius, so each rib
+/// shades from a lit side to a dark one rather than in flat bands.
+const FOLD_ROUNDING: f64 = 0.8;
 /// Section of the steel frame's rails and posts, metres.
 const RAIL: f64 = 0.16;
 const POST: f64 = 0.24;
@@ -185,21 +192,38 @@ impl Panel {
         breaks.push(x1);
         let [y0, y1] = self.y;
         let (mut positions, mut normals, mut uvs) = (Vec::new(), Vec::new(), Vec::new());
-        for pair in breaks.windows(2) {
+        let height = |x| profile(x, self.origin, self.pitch, self.depth) + self.lift;
+        // Each strip's normal in the panel's x and z, then turned toward its neighbours'
+        // at its ends.
+        let flat: Vec<[f64; 2]> = breaks
+            .windows(2)
+            .map(|pair| {
+                let (dx, dz) = (pair[1] - pair[0], height(pair[1]) - height(pair[0]));
+                let length = dx.hypot(dz);
+                [-dz / length, dx / length]
+            })
+            .collect();
+        let folded = |strip: usize, beside: Option<&[f64; 2]>| {
+            let [x, z] = flat[strip];
+            let [bx, bz] = *beside.unwrap_or(&flat[strip]);
+            let share = FOLD_ROUNDING / 2.0;
+            let (x, z) = (x + (bx - x) * share, z + (bz - z) * share);
+            let length = x.hypot(z);
+            [x / length, 0.0, z / length]
+        };
+        for (strip, pair) in breaks.windows(2).enumerate() {
             let (xa, xb) = (pair[0], pair[1]);
-            let za = profile(xa, self.origin, self.pitch, self.depth) + self.lift;
-            let zb = profile(xb, self.origin, self.pitch, self.depth) + self.lift;
-            let (dx, dz) = (xb - xa, zb - za);
-            let length = dx.hypot(dz);
-            let normal = [-dz / length, 0.0, dx / length];
+            let (za, zb) = (height(xa), height(xb));
+            let na = folded(strip, strip.checked_sub(1).and_then(|k| flat.get(k)));
+            let nb = folded(strip, flat.get(strip + 1));
             // Counter-clockwise seen from +z.
-            for (x, y, z) in [
-                (xa, y0, za),
-                (xb, y0, zb),
-                (xb, y1, zb),
-                (xa, y0, za),
-                (xb, y1, zb),
-                (xa, y1, za),
+            for (x, y, z, normal) in [
+                (xa, y0, za, na),
+                (xb, y0, zb, nb),
+                (xb, y1, zb, nb),
+                (xa, y0, za, na),
+                (xb, y1, zb, nb),
+                (xa, y1, za, na),
             ] {
                 positions.extend([x, y, z]);
                 normals.extend(normal);
@@ -242,7 +266,7 @@ fn wear_box(w: f64, h: f64, d: f64, height: f64, floor: f64, color: u32) -> Node
     let mesh = WEAR_BOXES.get_or_insert(key, || {
         box_mapped(w, h, d, |along, y, across| match across {
             // Rail tops and door sills: the rusty edge of the roof.
-            Some(across) => [along / WEAR_TILE, roof_wear(across.abs() * 0.4)],
+            Some(across) => [along / ROOF_TILE, roof_wear(across.abs() * 0.4)],
             None => [along / WEAR_TILE, wall_wear((y + h / 2.0 + floor) / height)],
         })
     });
@@ -482,11 +506,15 @@ fn container_parts(group: &mut Node, length: f64, depth: f64, h: f64, line: u32)
         depth: ROOF_DEPTH,
         lift: 0.0,
     };
-    let roof_mesh = PANELS.get_or_insert(panel_key(&roof, 9), || {
+    // Each line's roofs read the tile from a rib of their own, some of them turned.
+    let first_rib = line.wrapping_mul(0x9e37_79b9) >> 28;
+    let turned = first_rib.is_multiple_of(2);
+    let roof_mesh = PANELS.get_or_insert(panel_key(&roof, 9 + (u64::from(first_rib) << 8)), || {
         roof.mesh(|x, y| {
+            let across = (y + half_d) / depth;
             [
-                (x - roof.origin) / (roof.pitch * TILE_ROOF_RIBS),
-                roof_wear((y + half_d) / depth),
+                (x - roof.origin) / ROOF_TILE + f64::from(first_rib) / TILE_ROOF_RIBS,
+                roof_wear(if turned { 1.0 - across } else { across }),
             ]
         })
     });

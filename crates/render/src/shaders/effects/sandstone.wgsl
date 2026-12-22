@@ -239,7 +239,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // field of rocks never reads as one stamped model.
         // The bleaching frays over the shoulders with the stone's own breaks, so no
         // facet's edge parts pale from red.
-        let bleached = quarry_smoothstep(0.42, 0.82, n.y + (relief_tone - 0.5) * 0.5) * select(0.0, 0.42, outcrop);
+        let bleached = quarry_smoothstep(0.3, 0.7, n.y + (relief_tone - 0.5) * 0.4) * select(0.0, 0.42, outcrop);
         let cap_pick = quarry_hash1(vec2f(floor(rock_layer), 3.0));
         var cap_tone = srgb_hex(0xbfa98eu);
         cap_tone = select(cap_tone, srgb_hex(0xab9178u), cap_pick > 0.55);

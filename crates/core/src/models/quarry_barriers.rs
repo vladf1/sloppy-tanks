@@ -5,9 +5,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use super::concrete_surfaces::concrete_material;
-use super::model_primitives::{
-    Cache, adopt_children, box_part, cylinder_part, material, put, rotated, shadowed,
-};
+use super::model_primitives::{Cache, cylinder_part, material, put, shadowed};
 use super::quarry_surfaces::{SAWN, SKIRT, sandstone_material, weather_edges};
 use glam::DVec3;
 
@@ -16,7 +14,8 @@ use crate::geometry::math::hex_to_linear;
 use crate::scene::{Material, Node};
 use crate::sim::math::Random;
 use crate::sim::quarry_barrier_shapes::{
-    HEDGEHOG_BEAMS, dragon_tooth_point, dragon_tooth_profile, dragon_tooth_variant,
+    HEDGEHOG_BEAMS, HedgehogBeam, ToothProfile, dragon_tooth_point, dragon_tooth_profile,
+    dragon_tooth_variant,
 };
 
 const TOOTH_CONCRETE: u32 = 0xc6c6c8;
@@ -39,24 +38,39 @@ fn tooth_material() -> Arc<Material> {
     })
 }
 
-/// Rows up a tooth's faces and points round one: four a side, the outer two either side
-/// of the corner's chamfer.
-const TOOTH_ROWS: usize = 6;
+/// Points round a tooth: four a side, the outer two either side of the corner's chamfer.
 const TOOTH_SIDE_POINTS: usize = 4;
 const TOOTH_POINTS: usize = TOOTH_SIDE_POINTS * 4;
-/// Share of the casting's height that still stands: the thin crown has broken off.
-const TOOTH_CROWN: [f64; 4] = [0.74, 0.78, 0.72, 0.76];
-/// Width of a corner's chamfer, how far a corner can be bitten back and how far a face
-/// is pitted, in widths of the tooth.
-const TOOTH_CHAMFER: (f64, f64) = (0.07, 0.13);
-const TOOTH_BITE: f64 = 0.2;
-const TOOTH_PIT: f64 = 0.02;
+/// Rows up a tooth: share of its height, how far each point strays from that (the
+/// crack's zigzag, the crown's ragged break), and how far in the crack is cut, metres.
+const TOOTH_ROWS: [(f64, f64, f64); 7] = [
+    (0.0, 0.0, 0.0),
+    (0.3, 0.04, 0.0),
+    (0.56, 0.03, 0.0),
+    (0.705, 0.05, 0.0),
+    (0.72, 0.05, 0.03),
+    (0.735, 0.05, 0.0),
+    (0.965, 0.012, 0.0),
+];
+/// The row at the bottom of the crack round the crown, and the one the crown ends at.
+const TOOTH_CRACK_ROW: usize = 4;
+const TOOTH_TOP_ROW: usize = TOOTH_ROWS.len() - 1;
+/// The drawn tooth stays this close to the pyramid shells hit, as a share of its size.
+const TOOTH_TOLERANCE: f64 = 0.05;
+/// Half width of the blunt crown, metres: a casting's point never survives.
+const TOOTH_CROWN_HALF: f64 = 0.08;
+/// Width of a corner's chamfer, how much further it can be bitten back and how far a
+/// face is pitted, in widths of the tooth.
+const TOOTH_CHAMFER: (f64, f64) = (0.045, 0.08);
+const TOOTH_BITE: f64 = 0.24;
+const TOOTH_PIT: f64 = 0.018;
 /// Normals crease above this angle: chamfers stay crisp, pitted faces shade as one.
 const TOOTH_CREASE: f64 = PI / 7.0;
 
-/// A cast tooth that has stood through a few fights: its crown broken off, its corners
-/// chamfered and bitten, rust bled down from the bars in it and soil splashed up its
-/// foot. It is drawn inside the pyramid it collides as ([`dragon_tooth_point`]).
+/// A cast tooth that has stood through a few fights: its crown cracked through but
+/// standing, its corners chamfered and bitten, rust bled down from the bars in it and
+/// soil splashed up its foot. It keeps within [`TOOTH_TOLERANCE`] of the pyramid it
+/// collides as ([`dragon_tooth_point`]), so no shell bursts on air.
 fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
     TEETH.get_or_insert(([w, h, d].map(f64::to_bits), variant), || {
         let mut rng = Random::new(733.0 + variant as f64 * 61.0);
@@ -65,22 +79,26 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
             std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
         };
         let (soil, rust) = (hex_to_linear(TOOTH_SOIL), hex_to_linear(TOOTH_RUST));
-        let crown = TOOTH_CROWN[variant % TOOTH_CROWN.len()];
+        let ToothProfile { yaw, top_scale } = dragon_tooth_profile(variant);
+        let turn = yaw.cos().abs() + yaw.sin().abs();
         let streak = (rng.next() * TOOTH_POINTS as f64) as usize;
         // A corner of the unit box as the drawn, coloured point.
         type Point = (DVec3, [f64; 2], [f32; 3]);
         let mut rows: Vec<Vec<Point>> = Vec::new();
-        for row in 0..=TOOTH_ROWS {
-            let up = row as f64 / TOOTH_ROWS as f64;
+        for (row, (level, stray, cut)) in TOOTH_ROWS.into_iter().enumerate() {
+            // The face's width here, and the most of a corner that can go.
+            let across = w.min(d) * (1.0 - (1.0 - top_scale) * level) / turn;
+            let most = (TOOTH_TOLERANCE * w.min(d) * 0.9 * 2.0f64.sqrt() / across).min(0.3);
             let mut ring = Vec::with_capacity(TOOTH_POINTS);
             let chamfers: [(f64, f64); 4] = std::array::from_fn(|_| {
-                let bitten = row > 0 && rng.next() < 0.3;
+                let bitten = row > 0 && rng.next() < 0.55;
                 let bite = if bitten {
                     rng.range(0.05, TOOTH_BITE)
                 } else {
                     0.0
                 };
-                (rng.range(TOOTH_CHAMFER.0, TOOTH_CHAMFER.1) + bite, bite)
+                let chamfer = rng.range(TOOTH_CHAMFER.0, TOOTH_CHAMFER.1);
+                ((chamfer + bite).min(most), bite)
             });
             for point in 0..TOOTH_POINTS {
                 let (side, at) = (point / TOOTH_SIDE_POINTS, point % TOOTH_SIDE_POINTS);
@@ -99,29 +117,38 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
                     2 => (-along, out),
                     _ => (-out, -along),
                 };
-                // The broken crown is ragged; the foot stands level.
-                let ragged = if row == TOOTH_ROWS {
-                    rng.next() * 0.07
+                // The crack's three rows zigzag together, so it stays a crack.
+                let zigzag = if (3..=5).contains(&row) {
+                    (((point * 7 + variant * 5) % 11) as f64 / 11.0 - 0.5) * 2.0
                 } else {
-                    0.0
+                    rng.range(-1.0, 1.0)
                 };
-                let y = up * crown - ragged - 0.5;
+                let up = (level + stray * zigzag).max(0.0);
+                let y = up - 0.5;
                 let corner = at == 0 || at == TOOTH_SIDE_POINTS - 1;
                 let mut color = concrete.map(|c| c * rng.range(0.84, 1.02));
                 if corner {
                     // Struck arrises show paler, fresh concrete; deep bites the most.
-                    color = color.map(|c| c * (1.14 + bite * 1.8));
+                    color = color.map(|c| c * (1.16 + bite * 2.4));
+                }
+                if row == TOOTH_CRACK_ROW {
+                    color = color.map(|c| c * 0.3);
                 }
                 let from_streak = (point + TOOTH_POINTS - streak) % TOOTH_POINTS;
                 if from_streak < 2 || from_streak == 7 {
-                    color = blend(color, rust, (up - 0.15).max(0.0) * 0.75);
+                    color = blend(color, rust, (up - 0.15).max(0.0) * 0.6);
                 }
                 color = blend(color, soil, (1.0 - up * 2.6).max(0.0) * 0.72);
+                let p = DVec3::from_array(dragon_tooth_point(x, y, z, w, h, d, variant));
+                // The crown keeps a blunt end where the casting runs to a point, and the
+                // crack is cut in toward the axis.
+                let half = w.min(d) * (1.0 - (1.0 - top_scale) * up) / turn * 0.5;
+                let inward = (half.max(TOOTH_CROWN_HALF) - cut) / half.max(1e-3);
                 ring.push((
-                    DVec3::from_array(dragon_tooth_point(x, y, z, w, h, d, variant)),
+                    DVec3::new(p.x * inward, p.y, p.z * inward),
                     [
                         (side as f64 + along + 0.5) * w / TOOTH_UV_METRES + variant as f64 * 0.23,
-                        up * crown * h / TOOTH_UV_METRES,
+                        up * h / TOOTH_UV_METRES,
                     ],
                     color.map(|c| c as f32),
                 ));
@@ -144,7 +171,7 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
             }
         }
         // The broken top, hollowed a little, its aggregate showing darker.
-        let top = &rows[TOOTH_ROWS];
+        let top = &rows[TOOTH_TOP_ROW];
         let middle = top.iter().map(|p| p.0).sum::<DVec3>() / TOOTH_POINTS as f64;
         let core = concrete.map(|c| (c * 0.72) as f32);
         let heart = |p: DVec3| [0, 2].map(|k| p[k] / TOOTH_UV_METRES);
@@ -152,7 +179,7 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
             let (p, q) = (top[a], top[(a + 1) % TOOTH_POINTS]);
             triangle([
                 (p.0, heart(p.0), p.2),
-                (middle - DVec3::Y * 0.02 * h, heart(middle), core),
+                (middle - DVec3::Y * 0.01 * h, heart(middle), core),
                 (q.0, heart(q.0), q.2),
             ]);
         }
@@ -160,15 +187,15 @@ fn tooth_geometry(w: f64, h: f64, d: f64, variant: usize) -> Arc<Mesh> {
     })
 }
 
-/// Bars standing out of a tooth's broken crown: (across, lean, turn from its yaw,
+/// Bars standing out of a tooth's cracked crown: (across, lean, turn from its yaw,
 /// length), metres and radians.
 const TOOTH_BARS: [(f64, f64, f64, f64); 3] = [
-    (0.09, 0.3, 0.4, 0.34),
-    (-0.08, -0.5, 1.9, 0.27),
-    (0.02, 0.85, 3.4, 0.24),
+    (0.05, 0.35, 0.4, 0.3),
+    (-0.05, -0.55, 1.9, 0.24),
+    (0.02, 0.9, 3.4, 0.22),
 ];
 
-/// `dragonTooth(group, w, h, d, x, z)`: a precast block with a broken crown, chipped
+/// `dragonTooth(group, w, h, d, x, z)`: a precast block with a cracked crown, chipped
 /// corners, a soil-darkened foot and, on most variants, bent bars left standing in it.
 pub fn dragon_tooth(group: &mut Node, w: f64, h: f64, d: f64, x: f64, z: f64) {
     let variant = dragon_tooth_variant(x, z);
@@ -184,7 +211,7 @@ pub fn dragon_tooth(group: &mut Node, w: f64, h: f64, d: f64, x: f64, z: f64) {
         return;
     }
     let steel = material(LIFTING_STEEL, 0.55, 0.85);
-    let top = h * (TOOTH_CROWN[variant % TOOTH_CROWN.len()] - 0.05);
+    let top = h * 0.93;
     for (across, lean, turn, length) in TOOTH_BARS {
         let mut bar = cylinder_part(0.02, length, LIFTING_STEEL, 5);
         if let Some(drawable) = &mut bar.drawable {
@@ -202,60 +229,248 @@ pub fn dragon_tooth(group: &mut Node, w: f64, h: f64, d: f64, x: f64, z: f64) {
     }
 }
 
-/// Dusty, rust-bloomed mill steel: pale enough that the sun on its flanges
-/// separates a hedgehog from its shadow instead of drawing a black glyph.
-const WEB: u32 = 0x9a8670;
-const FLANGE: u32 = 0x8a7660;
-const BOLT: u32 = 0x999083;
+/// A hedgehog's weathered mill steel, the rust that climbs from its feet and the
+/// darker rivet heads.
+const STEEL: u32 = 0x7d868e;
+const STEEL_RUST: u32 = 0x8a4a26;
+const RIVET: u32 = 0x565c62;
+/// Shade of a beam's faces: its flanges' rolled edges rubbed bright, their outer faces,
+/// then the channel between them, which reads the beam as an I-section from above.
+const EDGE_STEEL: f64 = 1.45;
+const OUTER_STEEL: f64 = 1.0;
+const INNER_STEEL: f64 = 0.62;
+const WEB_STEEL: f64 = 0.5;
+/// How high the rust climbs from the ground, metres of the unscaled model.
+const RUST_LINE: f64 = 1.25;
 /// Height of the beams' crossing point above the ground in the unscaled model.
 const HEDGEHOG_CENTER_Y: f64 = 1.3;
-/// The hedgehog's weathered mill steel: dust has killed the sheen.
-const HEDGEHOG_METALNESS: f64 = 0.2;
-const HEDGEHOG_ROUGHNESS: f64 = 0.82;
+/// Dust has dulled the steel, not killed its sheen.
+const HEDGEHOG_METALNESS: f64 = 0.3;
+const HEDGEHOG_ROUGHNESS: f64 = 0.62;
+/// An I-beam's section across (x) and through (z) the beam, in order round it: two
+/// flanges on the web that joins them. The flanges are the ones shells hit
+/// (`quarry_barrier_hulls`); each edge carries its face's shade.
+const BEAM_SECTION: [(f64, f64, f64); 12] = [
+    (-0.27, -0.26, EDGE_STEEL),
+    (-0.17, -0.26, INNER_STEEL),
+    (-0.17, -0.11, WEB_STEEL),
+    (0.17, -0.11, INNER_STEEL),
+    (0.17, -0.26, EDGE_STEEL),
+    (0.27, -0.26, OUTER_STEEL),
+    (0.27, 0.26, EDGE_STEEL),
+    (0.17, 0.26, INNER_STEEL),
+    (0.17, 0.11, WEB_STEEL),
+    (-0.17, 0.11, INNER_STEEL),
+    (-0.17, 0.26, EDGE_STEEL),
+    (-0.27, 0.26, OUTER_STEEL),
+];
+/// Sides of a rivet head's cone.
+const RIVET_SIDES: usize = 5;
+/// A rivet head: radius and height, metres.
+const RIVET_SIZE: (f64, f64) = (0.06, 0.045);
 
-/// One plate of a hedgehog: a plain box of dusty steel. The harbor's tiled steel
-/// bumps by box UVs that go degenerate on the long tilted members, turning whole
-/// flanges black.
-fn hedgehog_plate(w: f64, h: f64, d: f64, color: u32) -> Node {
-    let mut plate = box_part(w, h, d, color, 0.0);
-    if let Some(drawable) = &mut plate.drawable {
-        drawable.material = material(color, HEDGEHOG_METALNESS, HEDGEHOG_ROUGHNESS);
-    }
-    plate
+static HEDGEHOG: Cache<(), Mesh> = Cache::new("quarry_barriers::HEDGEHOG");
+static HEDGEHOG_STEEL: Cache<(), Material> = Cache::new("quarry_barriers::HEDGEHOG_STEEL");
+
+/// The hedgehog's faces as they are laid: flat shaded, coloured by corner.
+#[derive(Default)]
+struct Steelwork {
+    positions: Vec<f64>,
+    colors: Vec<[f32; 3]>,
 }
 
-/// `steelHedgehog(group)`: three crossed I-sections with real flange depth and bolted
-/// connecting plates, in a 2.9 x 2.7 x 3.2 m frame that the cover scales to its size.
-pub fn steel_hedgehog(group: &mut Node) {
-    for beam in HEDGEHOG_BEAMS {
-        let mut assembly = rotated(Node::group(""), beam.rx, 0.0, beam.rz);
-        assembly.position.y = HEDGEHOG_CENTER_Y;
-        assembly
-            .children
-            .push(hedgehog_plate(0.12, beam.length, 0.44, WEB));
-        for x in [-0.22, 0.22] {
-            let flange = hedgehog_plate(0.1, beam.length, 0.52, FLANGE);
-            put(&mut assembly, flange, x, 0.0, 0.0);
-        }
-        // Bake assemblies into the cover's batch without separate draw calls.
-        adopt_children(group, assembly);
-    }
-    for z in [-0.29, 0.29] {
-        put(
-            group,
-            hedgehog_plate(0.64, 0.64, 0.08, FLANGE),
-            0.0,
-            HEDGEHOG_CENTER_Y,
-            z,
-        );
-        for x in [-0.2, 0.2] {
-            for y in [1.1, 1.5] {
-                let mut bolt = cylinder_part(0.055, 0.1, BOLT, 6);
-                bolt.set_rotation_euler(PI / 2.0, 0.0, 0.0);
-                put(group, bolt, x, y, z);
+impl Steelwork {
+    /// A convex face wound away from `inside`, `shade` of `steel` rusting toward the
+    /// ground.
+    fn face(&mut self, corners: &[DVec3], inside: DVec3, steel: u32, shade: f64) {
+        let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+        let outward = normal.dot(corners[0] - inside) >= 0.0;
+        let (steel, rust) = (hex_to_linear(steel), hex_to_linear(STEEL_RUST));
+        for k in 1..corners.len() - 1 {
+            let (b, c) = if outward { (k, k + 1) } else { (k + 1, k) };
+            for p in [corners[0], corners[b], corners[c]] {
+                self.positions.extend(p.to_array());
+                let rusted = (1.0 - p.y / RUST_LINE).clamp(0.0, 1.0) * 0.95;
+                self.colors.push(std::array::from_fn(|i| {
+                    ((steel[i] + (rust[i] - steel[i]) * rusted) * shade) as f32
+                }));
             }
         }
     }
+
+    /// An I-beam as the collider's plates lie, parted at `cuts` along its length so the
+    /// rust can climb it.
+    fn beam(&mut self, beam: &HedgehogBeam, cuts: &[f64]) {
+        let place = |x: f64, y: f64, z: f64| on_beam(beam, x, y * beam.length, z);
+        for pair in cuts.windows(2) {
+            for (i, &(x, z, shade)) in BEAM_SECTION.iter().enumerate() {
+                let (nx, nz, _) = BEAM_SECTION[(i + 1) % BEAM_SECTION.len()];
+                let corners = [
+                    place(x, pair[0], z),
+                    place(nx, pair[0], nz),
+                    place(nx, pair[1], nz),
+                    place(x, pair[1], z),
+                ];
+                // A point just behind the face: the section runs round its steel.
+                let (dx, dz) = (nx - x, nz - z);
+                let behind = place(
+                    (x + nx) * 0.5 - dz.signum() * 0.01 * f64::from(u8::from(dz != 0.0)),
+                    (pair[0] + pair[1]) * 0.5,
+                    (z + nz) * 0.5 + dx.signum() * 0.01 * f64::from(u8::from(dx != 0.0)),
+                );
+                self.face(&corners, behind, STEEL, shade);
+            }
+        }
+        for end in [-0.5, 0.5] {
+            for (x0, x1, z) in [
+                (-0.27, -0.17, 0.26),
+                (-0.17, 0.17, 0.11),
+                (0.17, 0.27, 0.26),
+            ] {
+                let corners = [(x0, -z), (x1, -z), (x1, z), (x0, z)].map(|(x, z)| place(x, end, z));
+                self.face(&corners, place(0.0, 0.0, 0.0), STEEL, EDGE_STEEL);
+            }
+        }
+    }
+
+    /// A rivet head standing on `at` along `out`.
+    fn rivet(&mut self, at: DVec3, out: DVec3) {
+        let side = out.any_orthonormal_vector();
+        let up = out.cross(side);
+        let rim = |k: usize| {
+            let (sin, cos) = (k as f64 * PI * 2.0 / RIVET_SIDES as f64).sin_cos();
+            at + (side * cos + up * sin) * RIVET_SIZE.0
+        };
+        for k in 0..RIVET_SIDES {
+            let facet = [rim(k), rim(k + 1), at + out * RIVET_SIZE.1];
+            self.face(&facet, at - out, RIVET, 1.0);
+        }
+    }
+}
+
+/// A point of a hedgehog beam's own frame in the model's.
+fn on_beam(beam: &HedgehogBeam, x: f64, y: f64, z: f64) -> DVec3 {
+    let (sin_x, cos_x) = beam.rx.sin_cos();
+    let (sin_z, cos_z) = beam.rz.sin_cos();
+    let (y, z) = (y * cos_x - z * sin_x, y * sin_x + z * cos_x);
+    DVec3::new(
+        x * cos_z - y * sin_z,
+        x * sin_z + y * cos_z + HEDGEHOG_CENTER_Y,
+        z,
+    )
+}
+
+fn hedgehog_geometry() -> Arc<Mesh> {
+    HEDGEHOG.get_or_insert((), || {
+        let mut steel = Steelwork::default();
+        for beam in &HEDGEHOG_BEAMS {
+            // The level beam rusts evenly; the leaning ones from the foot up.
+            let leaning = beam.rz != 0.0;
+            let cuts: &[f64] = if !leaning {
+                &[-0.5, 0.5]
+            } else {
+                &[-0.5, -0.12, 0.5]
+            };
+            steel.beam(beam, cuts);
+            if !leaning {
+                continue;
+            }
+            // Pairs of rivets where cleats once held the beam's ends.
+            for (flange, end) in [(-0.27, -1.0), (-0.27, 1.0), (0.27, -1.0), (0.27, 1.0)] {
+                for z in [-0.14, 0.14] {
+                    let at = on_beam(beam, flange, end, z);
+                    steel.rivet(at, (at - on_beam(beam, 0.0, end, z)).normalize());
+                }
+            }
+        }
+        // The gusset plates that clamp the crossing, riveted at their corners.
+        for side in [-1.0, 1.0] {
+            let (near, far) = (side * 0.25, side * 0.33);
+            let corner = |k: usize, z: f64| {
+                let (x, y) = [(-0.32, -0.32), (0.32, -0.32), (0.32, 0.32), (-0.32, 0.32)][k % 4];
+                DVec3::new(x, y + HEDGEHOG_CENTER_Y, z)
+            };
+            let inside = DVec3::new(0.0, HEDGEHOG_CENTER_Y, side * 0.29);
+            let front = [0, 1, 2, 3].map(|k| corner(k, far));
+            steel.face(&front, inside, STEEL, OUTER_STEEL * 1.1);
+            for k in 0..4 {
+                let edge = [
+                    corner(k, near),
+                    corner(k + 1, near),
+                    corner(k + 1, far),
+                    corner(k, far),
+                ];
+                steel.face(&edge, inside, STEEL, EDGE_STEEL);
+            }
+            for (x, y) in [(-0.2, -0.2), (0.2, -0.2), (0.2, 0.2), (-0.2, 0.2)] {
+                let at = DVec3::new(x, y + HEDGEHOG_CENTER_Y, far);
+                steel.rivet(at, DVec3::Z * side);
+            }
+        }
+        let mut mesh = Mesh::from_f64(&steel.positions, &[], &[], None);
+        mesh.uvs = vec![[0.0; 2]; mesh.positions.len()];
+        mesh.colors = steel.colors;
+        mesh.compute_vertex_normals();
+        mesh
+    })
+}
+
+/// `steelHedgehog(group)`: three crossed I-beams on riveted gusset plates, rusting from
+/// the feet up, in a 2.9 x 2.7 x 3.2 m frame that the cover scales to its size. One mesh
+/// and one material, so one draw.
+pub fn steel_hedgehog(group: &mut Node) {
+    let steel = HEDGEHOG_STEEL.get_or_insert((), || Material {
+        vertex_colors: true,
+        ..Material::standard(
+            0xffffff,
+            HEDGEHOG_METALNESS as f32,
+            HEDGEHOG_ROUGHNESS as f32,
+        )
+    });
+    put(group, shadowed(hedgehog_geometry(), steel), 0.0, 0.0, 0.0);
+}
+
+/// Points round a tooth's sand skirt, how high the sand lies against the tooth, how far
+/// it runs out from it and how much further downwind (+x), metres.
+const MOUND_POINTS: usize = 12;
+const MOUND_HEIGHT: f64 = 0.2;
+const MOUND_REACH: (f64, f64) = (0.3, 0.6);
+const MOUND_LEE: f64 = 0.45;
+
+/// The sand the wind has banked round a tooth (`w` x `d`, standing at `x`, `z`), in the
+/// floor's own soil (the sandstone shader's skirt). It is part of the floor: a tooth that
+/// is knocked away leaves it behind.
+pub(super) fn tooth_mound(w: f64, d: f64, x: f64, z: f64) -> Mesh {
+    let mut rng = Random::new(1709.0 + x * 31.0 + z * 17.0);
+    let variant = dragon_tooth_variant(x, z);
+    let mut faces = Faces::default();
+    let ring: Vec<(DVec3, DVec3)> = (0..MOUND_POINTS)
+        .map(|k| {
+            let angle = k as f64 / MOUND_POINTS as f64 * PI * 2.0;
+            // Out to the tooth's square foot, whatever the bearing.
+            let (sin, cos) = angle.sin_cos();
+            let reach = 0.5 / sin.abs().max(cos.abs());
+            let [fx, _, fz] =
+                dragon_tooth_point(cos * reach, -0.5, sin * reach, w, 1.0, d, variant);
+            let foot = DVec3::new(fx, 0.0, fz);
+            let out = foot.normalize();
+            let run = rng.range(MOUND_REACH.0, MOUND_REACH.1) + out.x.max(0.0) * MOUND_LEE;
+            let height = MOUND_HEIGHT * rng.range(0.6, 1.1);
+            let at = DVec3::new(x, 0.0, z);
+            // The crest lies just inside the tooth's sloping face.
+            (at + foot * 0.86 + DVec3::Y * height, at + foot + out * run)
+        })
+        .collect();
+    let sand = [0.97f32; 3];
+    for k in 0..MOUND_POINTS {
+        let (a, b) = (ring[k], ring[(k + 1) % MOUND_POINTS]);
+        let corners = [a.1, b.1, b.0, a.0].map(|p| (p, SKIRT, sand));
+        faces.polygon(&corners, BLOCK_LAYER, DVec3::Y);
+    }
+    let crest: Vec<(DVec3, f64)> = ring.iter().map(|p| (p.0, SKIRT)).collect();
+    let middle = DVec3::new(x, MOUND_HEIGHT * 0.5, z);
+    faces.fan((middle, SKIRT), &crest, BLOCK_LAYER, sand);
+    faces.mesh()
 }
 
 /// Length range of one cut block along the wall, in metres.
@@ -730,6 +945,39 @@ fn joint_drifts(
                 let corners = corners.map(|p| (p, SKIRT, sand));
                 faces.polygon(&corners, BLOCK_LAYER, facing);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shells hit a tooth where it is drawn: its crown and its faces keep within the
+    /// tolerance of the pyramid it collides as.
+    #[test]
+    fn dragon_teeth_fill_the_pyramid_shells_hit() {
+        let (w, h, d) = (1.8, 1.84, 1.8);
+        for variant in 0..4 {
+            let mesh = tooth_geometry(w, h, d, variant);
+            let ToothProfile { yaw, top_scale } = dragon_tooth_profile(variant);
+            let turn = yaw.cos().abs() + yaw.sin().abs();
+            let mut top = f64::NEG_INFINITY;
+            for p in &mesh.positions {
+                let [x, y, z] = p.map(f64::from);
+                let up = y / h + 0.5;
+                top = top.max(up);
+                if y > h * 0.44 {
+                    continue; // The crown's hollow.
+                }
+                // Back in the unit box's own axes, the point lies on one of its sides.
+                let half = w * 0.5 * (1.0 - (1.0 - top_scale) * up) / turn;
+                let across = (x * yaw.cos() - z * yaw.sin()).abs();
+                let along = (z * yaw.cos() + x * yaw.sin()).abs();
+                let short = (across.max(along) - half).abs();
+                assert!(short < TOOTH_TOLERANCE * w, "{short} at {p:?}");
+            }
+            assert!(top > 1.0 - TOOTH_TOLERANCE, "{top}");
         }
     }
 }

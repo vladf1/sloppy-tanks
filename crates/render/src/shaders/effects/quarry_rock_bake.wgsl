@@ -145,29 +145,29 @@ fn rock_face(uv: vec2f) -> RockRelief {
     return r;
 }
 
-// Steps of the flaking sheets on the top page.
-const TOP_SHEETS = 6.0;
-
-// A caprock top: sheets of stone a hand thick peel back in ragged steps, joints
-// wander across them, opening here and there.
+// A caprock top: broad quiet planes parted by a few long fractures, one or two of them
+// wide open and the rest closing to hairlines, with a sheet of stone peeled back here and
+// there. Dust settles in the shallow basins between.
 fn rock_top(uv: vec2f) -> RockRelief {
     let warp = vec2f(rock_fbm(uv, vec2f(5.0), 61.0), rock_fbm(uv, vec2f(5.0), 67.0)) - 0.5;
     let fine = rock_fbm(uv, vec2f(34.0), 71.0);
-    let broad = rock_fbm(uv + warp * 0.05, vec2f(3.0), 73.0) + (fine - 0.5) * 0.035;
-    // The sheets: a terraced field, flat treads between short risers.
-    let level = broad * TOP_SHEETS;
-    let tread = floor(level);
-    let rise = smoothstep(0.0, 0.16, level - tread);
-    let sheets = tread + rise;
-    let lip = smoothstep(0.1, 0.2, level - tread) * (1.0 - smoothstep(0.2, 0.42, level - tread));
-    let foot = (1.0 - smoothstep(0.0, 0.1, level - tread)) + smoothstep(0.86, 1.0, level - tread);
-    // Joints: the borders of a jittered lattice of slabs.
-    let cells = vec2f(3.0);
-    let g = (uv + warp * 0.11) * cells;
+    let broad = rock_fbm(uv, vec2f(2.0), 73.0);
+    // One sheet's broken edge: a riser along part of the field's middle level, dying out
+    // along its run, so it never closes on itself.
+    let level = broad + warp.x * 0.12 + (fine - 0.5) * 0.06 - 0.5;
+    let peeled = smoothstep(0.52, 0.7, rock_noise(uv * 4.0, vec2f(4.0), 89.0));
+    let rise = smoothstep(-0.012, 0.012, level);
+    let foot = (1.0 - smoothstep(0.0, 0.03, abs(level + 0.02))) * peeled;
+    let lip = (1.0 - smoothstep(0.0, 0.03, abs(level - 0.03))) * peeled;
+    // Fractures: the borders of a few big slabs, bent and ragged as they run. Each border has its own strength.
+    let cells = vec2f(2.0);
+    let ragged = (vec2f(rock_noise(uv * 13.0, vec2f(13.0), 103.0), rock_noise(uv * 13.0, vec2f(13.0), 107.0)) - 0.5) * 0.034;
+    let g = (uv + warp * 0.13 + ragged + (fine - 0.5) * 0.03) * cells;
     let id = floor(g);
     var f1 = 8.0;
     var f2 = 8.0;
     var slab = id;
+    var beside = id;
     for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
             let o = vec2f(f32(i), f32(j));
@@ -175,26 +175,35 @@ fn rock_top(uv: vec2f) -> RockRelief {
             let d = length(id + o + 0.1 + h * 0.8 - g);
             if d < f1 {
                 f2 = f1;
+                beside = slab;
                 f1 = d;
                 slab = id + o;
             } else if d < f2 {
                 f2 = d;
+                beside = id + o;
             }
         }
     }
     let own = rock_hash(slab, cells, 83.0);
+    let other = rock_hash(beside, cells, 83.0);
     let to_joint = (f2 - f1) / cells.x * ROCK_TOP_METRES;
-    // Joints open and pinch shut along their run.
-    let open_joint = smoothstep(0.5, 0.72, rock_noise(uv * 5.0, vec2f(5.0), 87.0));
-    let joint = (1.0 - smoothstep(0.02, 0.075, to_joint)) * open_joint;
-    let shoulder = (1.0 - smoothstep(0.0, 0.3, to_joint)) * open_joint;
-    let pit = smoothstep(0.72, 0.84, rock_noise(uv * 58.0, vec2f(58.0), 91.0)) * smoothstep(0.5, 0.7, rock_noise(uv * 5.0, vec2f(5.0), 93.0));
-    let facets = rock_facets(uv + warp * 0.05, vec2f(11.0), 111.0);
+    // The pair of slabs names the border, the same from either side.
+    let strength = smoothstep(0.25, 0.75, fract((own.x + other.x) * 7.31 + own.y * other.y * 5.7));
+    // It narrows and widens along its run, and never breaks off.
+    let run = 0.45 + 0.55 * smoothstep(0.35, 0.7, rock_noise(uv * 5.0, vec2f(5.0), 87.0));
+    let gape = mix(0.012, 0.085, strength * run);
+    let joint = (1.0 - smoothstep(gape * 0.45, gape, to_joint)) * mix(0.3, 1.0, strength);
+    let shoulder = (1.0 - smoothstep(0.0, 0.26, to_joint)) * strength * run;
+    // Dust in the basins fills the fine relief there.
+    let basin = smoothstep(0.52, 0.36, broad + warp.y * 0.2);
+    let bare = 1.0 - basin * 0.7;
+    let pit = smoothstep(0.72, 0.84, rock_noise(uv * 58.0, vec2f(58.0), 91.0)) * smoothstep(0.5, 0.7, rock_noise(uv * 5.0, vec2f(5.0), 93.0)) * bare;
+    let facets = rock_facets(uv + warp * 0.05, vec2f(7.0), 111.0) * bare;
     var r: RockRelief;
-    r.height = sheets * 0.06 + facets * 0.045 + (own.x - 0.5) * 0.07 * open_joint - shoulder * shoulder * 0.07 - joint * 0.09
-        + (rock_fbm(uv, vec2f(7.0), 97.0) - 0.5) * 0.14 + (fine - 0.5) * 0.05 - pit * 0.02;
-    r.open = clamp(0.86 - joint * 0.8 - shoulder * 0.12 - foot * 0.2 + lip * 0.14 - pit * 0.35 + (fine - 0.5) * 0.4, 0.0, 1.0);
-    r.tone = clamp(0.5 + (own.y - 0.5) * 0.12 + facets * 0.12 + (rock_hash(vec2f(tread, 5.0), vec2f(64.0), 95.0).x - 0.5) * 0.36 + lip * 0.1 + (fine - 0.5) * 0.5, 0.0, 1.0);
+    r.height = rise * peeled * 0.06 + facets * 0.035 + (own.x - 0.5) * 0.06 * strength - shoulder * shoulder * 0.06 - joint * 0.1
+        + (broad - 0.5) * 0.3 + (fine - 0.5) * 0.045 * bare - pit * 0.02;
+    r.open = clamp(0.86 - joint * 0.85 - shoulder * 0.1 - foot * 0.3 + lip * 0.14 - pit * 0.35 + (fine - 0.5) * 0.4 * bare, 0.0, 1.0);
+    r.tone = clamp(0.48 + (own.y - 0.5) * 0.16 + facets * 0.1 + basin * 0.13 + shoulder * 0.1 + lip * 0.1 + (fine - 0.5) * 0.5 * bare, 0.0, 1.0);
     return r;
 }
 

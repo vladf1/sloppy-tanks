@@ -7,8 +7,8 @@
 // lettering), 5 quay wall faces (the horizontal coordinate follows the face, y
 // climbs out of the water), 6 ship hull plating (7, the far shore, is the
 // `harbor_shore.wgsl` effect of its own), 8 a spawn pad's
-// steel deck and its light ring (team paint in the vertex color, the pad's own
-// coordinates in the uv, offset by `PAD_LIGHT_FLAG` on the ring), 10 a cover
+// steel deck (team paint in the vertex color, the pad's own coordinates in the uv),
+// 10 a cover
 // container's paint (standard, over its wear tile), shaded per box, 11 the sea
 // wall's parapet round the apron, 12 a precast barrier.
 //
@@ -105,28 +105,37 @@ const APRON_END_BARRIERS = array<vec4f, 2>(
 // over this range in rgb and its roughness in a.
 const APRON_WEAR_EXTENT = 128.0;
 const APRON_WEAR_RANGE = 2.0;
-// A spawn pad's radius (`harbor_scenery::PAD_RADIUS`), the light ring's outer
-// edge and the radius of its bolt circle, metres.
+// A spawn pad's radius (`harbor_scenery::PAD_RADIUS`), the inner edge of its hazard
+// rim and the radius of its bolt circle, metres.
 const PAD_RADIUS = 2.65;
-const PAD_RING_OUTER = 2.3;
+const PAD_RIM = 2.33;
 const PAD_BOLTS = 1.92;
-// The uv.x offset of a pad's light ring (`harbor_scenery::PAD_LIGHT_FLAG`).
-const PAD_LIGHT_FLAG = 10.0;
-// How much of the team's saturation a pad's paint keeps, and its light ring.
-const PAD_SATURATION = 0.42;
-const PAD_LIGHT_SATURATION = 0.55;
+// The chevron that points into the arena: how far out its tip is painted, how far its
+// arms sweep back per metre across, half its stroke, and how far across they reach.
+const PAD_CHEVRON_TIP = 1.12;
+const PAD_CHEVRON_SWEEP = 1.1;
+const PAD_CHEVRON_HALF = 0.31;
+const PAD_CHEVRON_REACH = 1.5;
+// How much of the team's saturation a pad's paint keeps.
+const PAD_SATURATION = 0.66;
 // Cover containers each stand inside one cell of this grid (`harbor_layout`), so
 // a box takes one shade of its line's color from its cell.
 const CONTAINER_CELL = 20.0;
 // Height of a cover container (`harbor_layout`), metres, and the linear color of its
 // rust.
 const CONTAINER_HEIGHT = 3.6;
-const CONTAINER_RUST = vec3f(0.12, 0.05, 0.026);
+const CONTAINER_RUST = vec3f(0.082, 0.04, 0.025);
+// The oxide red of the orange line's reddest boxes, to their paint's red.
+const CONTAINER_OXIDE = vec3f(0.36, 0.05, 0.04);
+// Section of a container's roof rails (`harbor_models::RAIL`), metres, and the
+// distances from the camera between which its paint's finest wear fades out.
+const CONTAINER_RAIL = 0.16;
+const CONTAINER_NEAR = vec2f(5.0, 10.0);
 // The wear tile's alpha runs from 1 where the paint is sound to `RUSTIEST_ALPHA` (0.35,
 // `generate-harbor-textures.ts`) at the heart of the rust: the scale back to 0..1.
 const CONTAINER_RUST_SPAN = 1.0 / 0.65;
 // How far a box's paint turns round the color wheel from its line's, radians.
-const CONTAINER_HUE_SPREAD = 0.6;
+const CONTAINER_HUE_SPREAD = 0.85;
 // Share of the sunlight that the apron throws back up onto a container's walls.
 const CONTAINER_BOUNCE = 0.045;
 
@@ -686,7 +695,7 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let variant = apron_hash(floor(f.world.xz / CONTAINER_CELL) + vec2f(5.0, 77.0));
     let n = (*s).normal;
     let roof = n.y > 0.5;
-    let decay = (1.0 - (*s).opacity) * CONTAINER_RUST_SPAN;
+    var decay = (1.0 - (*s).opacity) * CONTAINER_RUST_SPAN;
     // Metres along the box to its nearer end, and to its nearest corner in plan. The
     // containers mirror across both axes, so the box is the nearest of those in the
     // point's own quadrant.
@@ -708,17 +717,50 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // to rust.
     let age = smoothstep(0.15, 0.95, variant.w);
     let broad = apron_pixel_noise(f.world.xz * 0.45 + variant.xy * 30.0 + vec2f(f.world.y * 0.3));
-    let knocked = 1.0 - smoothstep(0.1, 1.3, select(corner, box_end, roof));
+    let knocked = 1.0 - smoothstep(0.1, 1.3, corner);
     let sound = mix(0.74, 0.46, age) - knocked * 0.2 - (broad - 0.5) * 0.36;
-    let rust = smoothstep(sound, sound + 0.1, decay);
+    // Seen from the seat, a wall shows what its tile is too coarse for: flakes along the
+    // rust's edge, brush marks and pocks in the paint. Past a few metres neither would
+    // cover a pixel, and the camera overhead never comes this near.
+    let near = 1.0 - smoothstep(CONTAINER_NEAR.x, CONTAINER_NEAR.y, distance(f.world, frame.camera_position.xyz));
+    var flakes = 0.5;
+    var brushed = 0.5;
+    if near > 0.0 {
+        let along = f.world.x + f.world.z;
+        let fine = ground_noise(vec2f(along, f.world.y) * 95.0);
+        let coarse = ground_noise(vec2f(along, f.world.y) * 27.0);
+        flakes = mix(0.5, fine.x * 0.45 + coarse.x * 0.55, near);
+        // Dust in the brush marks, and pocks where the paint has lifted.
+        let marks = ground_noise(vec2f(along * 130.0, f.world.y * 9.0)).x;
+        brushed = mix(0.5, marks * 0.35 + fine.y * 0.35 + coarse.y * 0.3 - smoothstep(0.76, 0.86, fine.x * 0.6 + coarse.y * 0.4) * 0.7, near);
+        decay = decay * (1.0 + (flakes - 0.5) * 2.2);
+    }
+    // On a roof the rust fades out in the rain's own runs; a wall's keeps a crisp edge.
+    let rust = smoothstep(sound - select(0.0, 0.18, roof), sound + select(0.1, 0.2, roof), decay);
     let stain = smoothstep(sound - 0.34, sound, decay);
     let core = smoothstep(sound + 0.1, sound + 0.42, decay);
 
     var paint = apron_hue((*s).color, (variant.x - 0.5) * CONTAINER_HUE_SPREAD);
     let fade = smoothstep(0.45, 1.0, variant.y);
-    let bleached = 0.3 + 0.14 * fade + select(0.0, 0.08, roof);
+    // The orange line's reddest boxes wear a deep oxide red, darker than any red tank.
+    let red = smoothstep(-0.16, -0.02, (paint.b - paint.g) / max(paint.r, 1e-4)) * step(max(paint.g, paint.b), paint.r * 0.6);
+    paint = mix(paint, paint.r * CONTAINER_OXIDE, red);
+    // Paint keeps its color where it is sound, and only the oldest coats have chalked:
+    // dirt, rust and shade carry the wear, not a pale wash over the whole box. Greens
+    // grey soonest to the eye, so they chalk least.
+    let green = (1.0 - smoothstep(0.65, 0.95, paint.b / max(paint.g, 1e-4))) * step(paint.r, paint.g * 0.7);
+    let bleached = mix(0.24, 0.02, green) + 0.1 * fade * (1.0 - red);
     paint = mix(paint, vec3f(dot(paint, APRON_LUMA)) * vec3f(1.04, 1.03, 1.0) + 0.006, bleached);
-    paint = paint * mix(0.78, 1.0, variant.z) * mix(0.9, 1.06, broad);
+    paint = paint * mix(0.82, 1.04, variant.z) * mix(0.9, 1.06, broad) * mix(0.76, 1.24, brushed);
+    if roof {
+        // Rain stands where the sheet sags and dries to a dull film: broad soft stains at
+        // the box's own places, deepest in the valleys the tile has darkened. The roof lies sunk in its frame, whose
+        // rails shade it, and the rails' worn outer edge catches the light.
+        let film = smoothstep(0.42, 0.8, broad);
+        paint = paint * mix(vec3f(1.0), vec3f(0.62, 0.64, 0.65), film);
+        let inside = box_edge - CONTAINER_RAIL;
+        paint = paint * select(1.0 + 0.4 * (1.0 - smoothstep(0.02, 0.08, box_edge)), mix(0.5, 1.0, smoothstep(-0.02, 0.42, inside)), inside > 0.0);
+    }
     paint = mix(paint, paint * vec3f(0.78, 0.58, 0.42), stain * 0.75);
     paint = mix(paint, CONTAINER_RUST * mix(1.2, 0.32, core) * mix(0.8, 1.2, broad), rust);
     if abs(n.y) < 0.5 {
@@ -786,16 +828,14 @@ fn barrier_surface(s: ptr<function, Surface>, f: EffectFragment) {
 }
 
 // Spawn pad: a gunmetal tread plate polished where tanks turn on it, a hazard rim
-// in the team's paint, team chevrons pointing in, a bolt circle and the hatch at
-// its heart; the ring above it is a light strip that a pulse chases round. Team
-// paint is knocked back toward grey, so from the air the pads mark the spawns
-// without outshining the tanks on them.
+// and a broad chevron of team paint that points into the arena, all chipped
+// to the steel and dusty, so from the air the pads mark the spawns without competing
+// with the tanks.
 fn pad_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let grain = apron_grain(f.world.xz);
     let grain_luma = dot(grain, APRON_LUMA);
     let footprint = length(fwidth(f.world));
-    let pad_light = f.uv.x > PAD_LIGHT_FLAG * 0.5;
-    let pad = (f.uv - vec2f(select(0.0, PAD_LIGHT_FLAG, pad_light), 0.0)) * PAD_RADIUS;
+    let pad = f.uv * PAD_RADIUS;
     let pad_r = length(pad);
     let pad_aa = max(fwidth(pad_r), 1e-4);
     // The lugs of its tread plate, which alternate their lie from one diamond to
@@ -828,17 +868,14 @@ fn pad_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let around = angle * pad_r;
     let stripe_aa = max(fwidth(around), 1e-3) * 0.9;
     let stripe = smoothstep(0.5 - stripe_aa, 0.5 + stripe_aa, fract((around + pad_r) * 0.9));
-    let rim = smoothstep(PAD_RING_OUTER + 0.03 - pad_aa, PAD_RING_OUTER + 0.03 + pad_aa, pad_r);
+    let rim = smoothstep(PAD_RIM - pad_aa, PAD_RIM + pad_aa, pad_r);
     let rim_paint = mix(vec3f(0.035, 0.037, 0.04), team * 0.6, stripe) * mix(0.75, 1.0, worn_noise);
-    // Chevrons: four Vs pointing at the centre, between 1.15 and 1.95 m out.
-    let quarter = round(angle / 1.5707963) * 1.5707963;
-    let radial = vec2f(cos(quarter), sin(quarter));
-    let u = dot(pad, radial);
-    let v = dot(pad, vec2f(-radial.y, radial.x));
-    let chevron_d = abs(abs(v) * 0.9 - (u - 1.2)) - 0.12;
-    let chevron = (1.0 - smoothstep(-pad_aa, pad_aa, chevron_d))
-        * step(1.12, u) * step(u, 1.9) * step(abs(v), 0.66);
-    let chip = smoothstep(0.3, 0.36, worn_noise * 0.6 + (grain_luma - 1.0) * 0.15 + 0.12);
+    let inward = select(1.0, -1.0, f.world.x > 0.0);
+    let sweep = pad.x * inward - PAD_CHEVRON_TIP + abs(pad.y) * PAD_CHEVRON_SWEEP;
+    let chevron_d = abs(sweep) / sqrt(1.0 + PAD_CHEVRON_SWEEP * PAD_CHEVRON_SWEEP) - PAD_CHEVRON_HALF;
+    let chevron = (1.0 - smoothstep(-pad_aa, pad_aa, chevron_d)) * step(abs(pad.y), PAD_CHEVRON_REACH);
+    // Worn through in patches and scraped off the lugs' tops, where tracks bite.
+    let chip = smoothstep(0.34, 0.42, worn_noise * 0.62 + (grain_luma - 1.0) * 0.22 + 0.16 - lug * 0.04);
     let paint = chevron * chip;
     // Bolt circle and the central hatch's seam.
     let bolt_angle = round(angle / 0.3926991) * 0.3926991;
@@ -847,7 +884,7 @@ fn pad_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let seam = 1.0 - smoothstep(0.0, 0.025 + pad_aa, abs(pad_r - 0.6));
     let hatch = 1.0 - smoothstep(0.6 - pad_aa, 0.6 + pad_aa, pad_r);
     var color = mix(deck, deck * vec3f(0.85, 0.9, 0.95) * 1.1, hatch);
-    color = mix(color, team * mix(0.7, 0.95, grain_luma * 0.5), paint);
+    color = mix(color, team * mix(0.38, 0.74, grain_luma * 0.5) * mix(1.0, 0.6, dust), paint);
     color = mix(color, rim_paint * mix(0.85, 1.05, grain_luma * 0.5), rim * chip);
     color = mix(color, vec3f(0.5, 0.5, 0.48), bolt);
     color = color * (1.0 - seam * 0.6);
@@ -861,17 +898,6 @@ fn pad_surface(s: ptr<function, Surface>, f: EffectFragment) {
     (*s).roughness = mix(mix(mix(0.66, 0.42, worn), 0.9, dust), 0.66, max(paint, rim));
     (*s).metalness = mix(0.55, 0.0, max(paint, rim));
     (*s).normal = apron_relief((*s).normal, dpdx(f.world), dpdy(f.world), relief_dh);
-    if pad_light {
-        // The ring is a light strip; no early return, so the derivatives above
-        // stay in uniform control flow.
-        let chase = pow(0.5 + 0.5 * cos(angle * 3.0 - frame.camera_position.w * 2.2), 6.0);
-        let light = mix(vec3f(dot(f.vertex_color.rgb, APRON_LUMA)), f.vertex_color.rgb, PAD_LIGHT_SATURATION);
-        (*s).color = light * 0.35;
-        // Calm while idle, so a dozen pads never out-shout the tanks on them.
-        (*s).emissive = light * (0.22 + 0.7 * chase);
-        (*s).roughness = 0.3;
-        (*s).metalness = 0.0;
-    }
 }
 
 // Ship hull plating: welded seams, rust running down from the scuppers and the

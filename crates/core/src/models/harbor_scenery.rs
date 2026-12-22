@@ -7,7 +7,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use crate::geometry::math::hex_to_linear;
-use crate::geometry::{Mesh, cylinder_geometry, plane_geometry, ring_geometry, torus_geometry};
+use crate::geometry::{Mesh, cylinder_geometry, plane_geometry, torus_geometry};
 use crate::scene::{Material, Node, TextureRef};
 
 use super::batching::{batch, batch_in_cells};
@@ -73,40 +73,27 @@ fn paint_label(group: &mut Node, text: &'static str, x: f64, z: f64, width: f64,
     put(group, rotated(label, -FRAC_PI_2, 0.0, 0.0), x, 0.035, z);
 }
 
-/// A spawn pad: a twelve-sided steel deck and the light ring set into it, both
-/// in the team's paint as vertex colors with the pad's own coordinates as uv, so
-/// the apron effect draws the tread plate, chevrons and chasing light, and every
-/// pad of both teams is two draws. Heights and footprints are the decks
+/// A spawn pad: a twelve-sided steel deck in the team's paint as vertex colors with the
+/// pad's own coordinates as uv, so the apron effect draws the tread plate and the worn
+/// chevron on it. Its height and footprint are the deck
 /// `effects::spawn_pad_decks` lays decals and mines on.
 fn spawn_pad(details: &mut Node, team: Team, x: f64, z: f64) {
-    static PADS: Cache<(u32, bool), Mesh> = Cache::new("harbor_scenery::PADS");
+    static PADS: Cache<u32, Mesh> = Cache::new("harbor_scenery::PADS");
     let color = TEAM_COLORS[team.index()];
-    // The ring's uv is offset by `PAD_LIGHT_FLAG`, which the effect reads as the
-    // light strip, so deck and ring share one material.
-    let team_mesh = |mut mesh: Mesh, flag: f32| {
+    let deck = PADS.get_or_insert(color, || {
+        let mut mesh = cylinder_geometry(PAD_RADIUS, PAD_RADIUS, 0.08, 12);
         let [r, g, b] = hex_to_linear(color);
         mesh.colors = vec![[r as f32, g as f32, b as f32]; mesh.positions.len()];
         mesh.uvs = mesh
             .positions
             .iter()
-            .map(|p| [p[0] / PAD_RADIUS as f32 + flag, p[2] / PAD_RADIUS as f32])
+            .map(|p| [p[0] / PAD_RADIUS as f32, p[2] / PAD_RADIUS as f32])
             .collect();
         mesh
-    };
-    let deck = PADS.get_or_insert((color, false), || {
-        team_mesh(cylinder_geometry(PAD_RADIUS, PAD_RADIUS, 0.08, 12), 0.0)
     });
     let material = apron_material(ApronMode::Pad, PAD_STEEL);
-    put(details, shadow_receiver(deck, material.clone()), x, 0.06, z);
-    let ring = PADS.get_or_insert((color, true), || {
-        let mut ring = ring_geometry(2.1, 2.3, 32);
-        ring.rotate_x(-FRAC_PI_2);
-        team_mesh(ring, PAD_LIGHT_FLAG)
-    });
-    put(details, shadow_receiver(ring, material), x, 0.11, z);
+    put(details, shadow_receiver(deck, material), x, 0.06, z);
 }
-/// The uv.x offset that marks a spawn pad's light ring (`effects/harbor_apron.wgsl`).
-const PAD_LIGHT_FLAG: f32 = 10.0;
 /// Radius of a spawn pad's deck and its steel.
 const PAD_RADIUS: f64 = 2.65;
 const PAD_STEEL: u32 = 0x3a4850;

@@ -75,7 +75,7 @@ pub const WATER: &str = "water";
 /// Quay walls take a wet tide band, barnacles, weed at the waterline and rust runs,
 /// with sunlight thrown off the ripples dancing above the water (as on ship hulls,
 /// which add their plating's weathering); spawn pads their
-/// tread plate, team paint and chasing light ring; cover containers a shade of
+/// tread plate and worn team paint; cover containers a shade of
 /// their line's color per box, rusting where the wear tile's paint is thinnest; the sea
 /// wall's parapet its precast panels, capping stones, stains, scuffs and worn hazard
 /// paint; precast barriers their chips, grime and stripes.
@@ -118,9 +118,8 @@ pub enum ApronMode {
     /// separation whatever the scene fog; pure red vertices are warning lights.
     Shore = 7,
     /// A spawn pad: the team color is the vertex color and the uv is the pad's own
-    /// x/z over its radius. Its steel deck takes a tread plate, hazard rim,
-    /// chevrons and bolts; the light ring set into it (uv.x offset by 10) shines
-    /// in the team's color with a pulse chasing round it.
+    /// x/z over its radius. Its steel deck takes a tread plate, hazard rim and bolts,
+    /// and a worn chevron of team paint that points into the arena.
     Pad = 8,
     /// The paint of a cover container's walls, doors and roof (standard, over the
     /// wear tile): each box standing in its own 20 m cell of the yard takes its own

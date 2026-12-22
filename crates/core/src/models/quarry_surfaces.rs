@@ -2,6 +2,7 @@
 //! merged rubble and the feathered sand footings around rock cover. The shading
 //! is the renderer's ([`effects_scenery::SANDSTONE`], [`effects_scenery::SAND_DRIFT`]).
 
+use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::{Arc, OnceLock};
 
@@ -838,7 +839,8 @@ fn quarried_rock(w: f64, h: f64, d: f64, variant: u32, setting: RockSetting) -> 
         let p = points[top_row * columns + c] - outward[c] * chamfer[c].0;
         DVec3::new(p.x, slab_height(slab, p), p.z)
     };
-    let rim_wear = |c: usize| if spall[c] > 0.0 { 1.0 } else { 0.45 };
+    // A spalled rim has weathered like the cap it borders: worn, not a fresh pale face.
+    let rim_wear = |c: usize| if spall[c] > 0.0 { 0.35 } else { 0.2 };
     let face_top = top_row * columns;
     for c in 0..columns {
         let n = (c + 1) % columns;
@@ -847,27 +849,45 @@ fn quarried_rock(w: f64, h: f64, d: f64, variant: u32, setting: RockSetting) -> 
         corner(
             points[face_top + c],
             cap_layer,
-            wears[face_top + c].max(0.3),
-            shade,
-            false,
-        );
-        corner(rim(c, slab), cap_layer, rim_wear(c), shade, false);
-        corner(
-            points[face_top + n],
-            cap_layer,
-            wears[face_top + n].max(0.3),
+            wears[face_top + c].clamp(0.0, 0.3),
             shade,
             false,
         );
         corner(
+            rim(c, slab),
+            cap_layer,
+            rim_wear(c),
+            shade * RIM_LIGHT,
+            false,
+        );
+        corner(
             points[face_top + n],
             cap_layer,
-            wears[face_top + n].max(0.3),
+            wears[face_top + n].clamp(0.0, 0.3),
             shade,
             false,
         );
-        corner(rim(c, slab), cap_layer, rim_wear(c), shade, false);
-        corner(rim(n, slab), cap_layer, rim_wear(n), shade, false);
+        corner(
+            points[face_top + n],
+            cap_layer,
+            wears[face_top + n].clamp(0.0, 0.3),
+            shade,
+            false,
+        );
+        corner(
+            rim(c, slab),
+            cap_layer,
+            rim_wear(c),
+            shade * RIM_LIGHT,
+            false,
+        );
+        corner(
+            rim(n, slab),
+            cap_layer,
+            rim_wear(n),
+            shade * RIM_LIGHT,
+            false,
+        );
         // Where two slabs meet at a column, close the notch between their rims.
         let before = segment_slab[(c + columns - 1) % columns];
         if before != slab {
@@ -959,6 +979,9 @@ fn quarried_rock(w: f64, h: f64, d: f64, variant: u32, setting: RockSetting) -> 
     geometry.colors = colors;
     if outcrop {
         weather_edges(&mut geometry, EDGE_SPAN);
+        if setting == RockSetting::Drift {
+            hug_collider(&mut geometry, &grid);
+        }
     }
     if outcrop && setting != RockSetting::Stacked {
         // The sand skirt, then scree and fallen blocks resting on it.
@@ -999,10 +1022,219 @@ fn quarried_rock(w: f64, h: f64, d: f64, variant: u32, setting: RockSetting) -> 
     geometry.to_creased_normals(ROCK_CREASE)
 }
 
+/// How far a cover rock's drawn stone may stand off the shape shells hit, metres.
+const COLLIDER_REACH: f64 = 0.1;
+
+/// Shade a corner takes for each metre it was pulled out of a notch, and the most.
+const NOTCH_SHADE: (f64, f64) = (1.5, 0.55);
+
+/// Pull a cover rock's corners to within [`COLLIDER_REACH`] of its collision shape
+/// (`grid`, as [`rock_grid`] gives it), so no shell bursts on air beside the stone or
+/// flies through its edge. The beds, joints and spalls keep that much depth, and what a
+/// notch gives up is baked as shade ([`NOTCH_SHADE`]), so it still reads as deep.
+fn hug_collider(mesh: &mut Mesh, grid: &[DVec3]) {
+    let hull = collider_faces(grid);
+    let center = grid[grid.len() - 1] * 0.5;
+    hold_corners(mesh, &hull, center);
+    for spread in FILL_SPREADS {
+        fill_out(mesh, grid, spread);
+        hold_corners(mesh, &hull, center);
+    }
+}
+
+/// The faces of a cover rock's collision shape, from its rings and cap centre (`grid`).
+fn collider_faces(grid: &[DVec3]) -> Vec<[DVec3; 3]> {
+    let rings = grid.len() / SHAPE_SIDES;
+    let mut hull: Vec<[DVec3; 3]> = Vec::with_capacity(SHAPE_SIDES * (rings * 2 - 1));
+    for side in 0..SHAPE_SIDES {
+        let next = (side + 1) % SHAPE_SIDES;
+        for ring in 0..rings - 1 {
+            let at = |ring: usize, side: usize| grid[ring * SHAPE_SIDES + side];
+            let (a, b) = (at(ring, side), at(ring, next));
+            let (up, up_next) = (at(ring + 1, side), at(ring + 1, next));
+            hull.extend([[a, up, b], [b, up, up_next]]);
+        }
+        let cap = (rings - 1) * SHAPE_SIDES;
+        hull.push([grid[grid.len() - 1], grid[cap + next], grid[cap + side]]);
+    }
+    hull
+}
+
+/// Bring every corner of `mesh` to within [`COLLIDER_REACH`] of `hull`, round `center`.
+fn hold_corners(mesh: &mut Mesh, hull: &[[DVec3; 3]], center: DVec3) {
+    // Most corners already lie close, and most faces far off: a ball round each face
+    // rules those out without measuring to it.
+    let balls: Vec<([DVec3; 3], DVec3, f64)> = hull
+        .iter()
+        .map(|&face| {
+            let middle = (face[0] + face[1] + face[2]) / 3.0;
+            let radius = face.iter().map(|p| p.distance(middle)).fold(0.0, f64::max);
+            (face, middle, radius)
+        })
+        .collect();
+    // Corners that meet share a place, so each place is worked out once.
+    let mut pulled: HashMap<[u32; 3], ([f32; 3], f32)> = HashMap::new();
+    for (position, color) in mesh.positions.iter_mut().zip(&mut mesh.colors) {
+        let (held, shade) = *pulled.entry(position.map(f32::to_bits)).or_insert_with(|| {
+            let p = widen(*position);
+            let mut nearest = (f64::INFINITY, p, hull[0]);
+            for &(triangle, middle, radius) in &balls {
+                let reach = nearest.0 + radius;
+                if middle.distance_squared(p) >= reach * reach {
+                    continue;
+                }
+                let on = closest_on_triangle(p, triangle);
+                let away = on.distance(p);
+                if away <= COLLIDER_REACH {
+                    return (*position, 1.0);
+                }
+                if away < nearest.0 {
+                    nearest = (away, on, triangle);
+                }
+            }
+            let away = nearest.0;
+            let held = nearest.1 + (p - nearest.1) * (COLLIDER_REACH / away);
+            let [a, b, c] = nearest.2;
+            let normal = (b - a).cross(c - a);
+            let outward = normal * normal.dot(a - center).signum();
+            let notched = outward.dot(p - nearest.1) < 0.0;
+            let shade = if notched {
+                1.0 - ((away - COLLIDER_REACH) * NOTCH_SHADE.0).min(NOTCH_SHADE.1)
+            } else {
+                1.0
+            };
+            ([held.x as f32, held.y as f32, held.z as f32], shade as f32)
+        });
+        *position = held;
+        *color = color.map(|c| c * shade);
+    }
+}
+
+/// How far a corner may be drawn to fill the collision shape's, metres.
+const FILL_REACH: f64 = 1.1;
+/// How far about a stretch of the shape its stone is looked for, metres.
+const FILL_SEARCH: f64 = 0.6;
+/// How far round that corner the stone follows it, metres: broadly, then closely where the
+/// first pass left the shape bare.
+const FILL_SPREADS: [f64; 2] = [1.3, 0.7];
+
+/// Where the collision shape still stands more than [`COLLIDER_REACH`] proud of the drawn
+/// stone (a broken corner, a chamfer across its rim), draw the nearest corner out to it.
+fn fill_out(mesh: &mut Mesh, grid: &[DVec3], spread: f64) {
+    let mut places: Vec<DVec3> = Vec::new();
+    let mut known: HashMap<[u32; 3], usize> = HashMap::new();
+    let corners: Vec<usize> = mesh
+        .positions
+        .iter()
+        .map(|p| {
+            *known.entry(p.map(f32::to_bits)).or_insert_with(|| {
+                places.push(widen(*p));
+                places.len() - 1
+            })
+        })
+        .collect();
+    let rings = grid.len() / SHAPE_SIDES;
+    let at = |ring: usize, side: usize| grid[ring * SHAPE_SIDES + side % SHAPE_SIDES];
+    // Whether a triangle's box comes within `margin` of `p` along `axes`.
+    let boxed = |triangle: &[DVec3; 3], p: DVec3, axes: &[usize], margin: f64| {
+        axes.iter().all(|&k| {
+            let [a, b, c] = triangle.map(|v| v[k]);
+            p[k] > a.min(b).min(c) - margin && p[k] < a.max(b).max(c) + margin
+        })
+    };
+    let faces = corners.as_chunks::<3>().0;
+    for ring in (1..rings).rev() {
+        // The faces at this ring's height, then those about one side of it: the exact
+        // measure below runs on a handful.
+        let course: Vec<[usize; 3]> = faces
+            .iter()
+            .copied()
+            .filter(|t| {
+                let level = (at(ring, 0) + at(ring - 1, 0)) * 0.5;
+                let half = (at(ring, 0).y - at(ring - 1, 0).y).abs() * 0.5;
+                boxed(&t.map(|i| places[i]), level, &[1], half + FILL_SEARCH)
+            })
+            .collect();
+        for side in 0..SHAPE_SIDES {
+            let here = at(ring, side);
+            let about: Vec<[usize; 3]> = course
+                .iter()
+                .copied()
+                .filter(|t| boxed(&t.map(|i| places[i]), here, &[0, 2], FILL_SEARCH * 3.0))
+                .collect();
+            let below = (here + at(ring - 1, side)) * 0.5;
+            for target in [here, (here + at(ring, side + 1)) * 0.5, below] {
+                let filled = about.iter().any(|t| {
+                    let triangle = t.map(|i| places[i]);
+                    boxed(&triangle, target, &[0, 1, 2], COLLIDER_REACH)
+                        && closest_on_triangle(target, triangle).distance(target) < COLLIDER_REACH
+                });
+                if filled {
+                    continue;
+                }
+                let Some(nearest) = places.iter().copied().min_by(|a, b| {
+                    let away = |p: &DVec3| p.distance_squared(target);
+                    away(a).total_cmp(&away(b))
+                }) else {
+                    continue;
+                };
+                let pull = target - nearest;
+                if pull.length() > FILL_REACH {
+                    continue;
+                }
+                // The stone round it comes along, less the farther off it lies, so the
+                // corner swells out instead of tearing into a shard.
+                for place in &mut places {
+                    let off = place.distance(nearest) / spread;
+                    if off < 1.0 {
+                        *place += pull * (1.0 - off * off).powi(2);
+                    }
+                }
+            }
+        }
+    }
+    for (position, corner) in mesh.positions.iter_mut().zip(corners) {
+        *position = places[corner].to_array().map(|v| v as f32);
+    }
+}
+
+/// The point of a triangle nearest to `p` (Ericson, Real-Time Collision Detection 5.1.5).
+fn closest_on_triangle(p: DVec3, [a, b, c]: [DVec3; 3]) -> DVec3 {
+    let (ab, ac) = (b - a, c - a);
+    let (d1, d2) = (ab.dot(p - a), ac.dot(p - a));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let (d3, d4) = (ab.dot(p - b), ac.dot(p - b));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let (d5, d6) = (ab.dot(p - c), ac.dot(p - c));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 >= d3 && d5 >= d6 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let share = 1.0 / (va + vb + vc);
+    a + ab * (vb * share) + ac * (vc * share)
+}
+
+/// How much paler the knocked-off rim of a cap is than the stone behind it.
+const RIM_LIGHT: f64 = 1.16;
 /// Edges of an outcrop longer than this are broken in two, metres.
 const EDGE_SPAN: f64 = 1.7;
 /// How far weathering moves a corner of the drawn stone, metres.
-const EDGE_WEAR: f64 = 0.085;
+const EDGE_WEAR: f64 = 0.05;
 
 /// Break the straight edges of a rock or a cut block (a non-indexed mesh) longer than
 /// `span` metres and knock its corners about, so its lips and arrises run ragged instead
@@ -1514,6 +1746,9 @@ pub fn sandstone_footing(_w: f64, _d: f64, _variant: u32) -> Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::kinds::CoverKind;
+    use crate::sim::quarry_layout::quarry_layout;
+    use crate::sim::quarry_rock_shape::quarry_rock_variant;
 
     /// The drawn rock walks the collision shape's rings by `SHAPE_LEVELS` and
     /// `SHAPE_SIDES`, so the two must agree on its layout.
@@ -1522,6 +1757,51 @@ mod tests {
         for setting in [RockSetting::Ground, RockSetting::Stacked] {
             let grid = rock_grid(2.0, 1.0, 3.0, 5, setting);
             assert_eq!(grid.len(), SHAPE_LEVELS.len() * SHAPE_SIDES + 1);
+        }
+    }
+
+    /// Shells hit a cover rock where it is drawn: no corner of its stone stands off the
+    /// collision shape, and next to none of that shape stands proud of the stone.
+    #[test]
+    fn cover_rocks_are_drawn_where_shells_hit_them() {
+        // The east half mirrors the west.
+        let layout = quarry_layout();
+        let rocks = layout
+            .iter()
+            .filter(|c| c.kind == CoverKind::Rock && c.x <= 0.0);
+        for rock in rocks {
+            let variant = quarry_rock_variant(rock.x, rock.z);
+            let grid = rock_grid(rock.w, rock.h, rock.d, variant, RockSetting::Drift);
+            let hull = collider_faces(&grid);
+            let mesh = sandstone_rock_mesh(rock.w, rock.h, rock.d, variant, RockSetting::Drift);
+            // The stone itself, without the scree and the skirt at its toe.
+            let stone: Vec<[DVec3; 3]> = mesh_triangles(&mesh)
+                .into_iter()
+                .zip(mesh.uvs.as_chunks::<3>().0)
+                .filter(|(_, uvs)| uvs[0][1] > -1.5 && uvs[0][1] < 4.5)
+                .map(|(triangle, _)| triangle)
+                .collect();
+            let off = |p: DVec3, faces: &[[DVec3; 3]]| {
+                faces
+                    .iter()
+                    .map(|&face| closest_on_triangle(p, face).distance(p))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            for &p in stone.iter().flatten() {
+                let away = off(p, &hull);
+                assert!(away < COLLIDER_REACH + 0.01, "{away} at {p}");
+            }
+            let gaps: Vec<f64> = grid[SHAPE_SIDES..]
+                .iter()
+                .map(|&p| off(p, &stone))
+                .collect();
+            let widest = gaps.iter().copied().fold(0.0, f64::max);
+            let close = gaps
+                .iter()
+                .filter(|&&gap| gap < COLLIDER_REACH * 1.3)
+                .count();
+            assert!(widest < 0.3, "{widest}");
+            assert!(close * 10 >= gaps.len() * 9, "{close} of {}", gaps.len());
         }
     }
 }

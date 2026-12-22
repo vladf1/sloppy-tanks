@@ -740,16 +740,9 @@ mod tests {
     fn player_ring_and_spawn_pulse_clear_every_spawn_pad_deck() {
         use glam::DMat4;
         use sloppy_core::geometry::node_bounds;
-        use sloppy_core::models::{SpawnPadShape, create_spawn_pads, quarry_spawn_pad_pieces};
-        // Village and extra-level plinths; harbor decks (0.1, team ring 0.11) are lower.
-        let mut deck = node_bounds(&create_spawn_pads(1.0), DMat4::IDENTITY).max.y;
-        for team in [Team::Blue, Team::Red] {
-            for piece in quarry_spawn_pad_pieces(team) {
-                if !matches!(piece.shape, SpawnPadShape::Post | SpawnPadShape::Cap) {
-                    deck = deck.max(piece.y + piece.h / 2.0);
-                }
-            }
-        }
+        use sloppy_core::models::SPAWN_PAD_TOP;
+        // The hardstand; the harbor's plate (0.1) is lower.
+        let deck = SPAWN_PAD_TOP;
         // Several depth-buffer steps at the farthest overhead zoom.
         const CLEARANCE: f64 = 0.02;
         let ring = node_bounds(&player_ring(), DMat4::IDENTITY);

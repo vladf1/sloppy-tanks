@@ -36,6 +36,7 @@ pub fn scenery_texture_files(theme: MapTheme) -> &'static [&'static str] {
             "textures/ground/turf.webp",
             "textures/ground/paving.webp",
             "textures/trees/atlas.webp",
+            "textures/walls/weathered-concrete.webp",
         ],
         MapTheme::Quarry => &[
             "textures/ground/packed-dirt.webp",

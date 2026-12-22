@@ -107,6 +107,7 @@ mod quarry_yard_stones;
 mod scenery;
 mod senda_hills;
 mod senda_scenery;
+mod spawn_pads;
 mod village_atmosphere;
 mod village_ground;
 mod village_landmarks;
@@ -169,10 +170,10 @@ beyond_geometry! {
     pub use loading_assets::{node_textures, round_texture_files, scenery_texture_files};
 }
 pub use quarry_relief::{bake_quarry_ground, write_quarry_ground};
-pub use quarry_scenery::{SpawnPadShape, quarry_spawn_pad_pieces};
 pub use quarry_soil::{QUARRY_SOIL_SIZE, bake_quarry_soil};
 pub use quarry_terrain::sand_accum;
-pub use scenery::{MapTheme, Scenery, build_scenery, create_arena_floor, create_spawn_pads};
+pub use scenery::{MapTheme, Scenery, build_scenery, create_arena_floor};
+pub use spawn_pads::{SPAWN_PAD_RADIUS, SPAWN_PAD_TOP, create_spawn_pads};
 pub use village_atmosphere::{CHIMNEY_SMOKE_NODE, SmokeCover};
 pub use village_ground::{
     GROUND_PLAN_SIZE, PLAN_SQUARES, VILLAGE_GROUND_BAKE, bake_village_ground,

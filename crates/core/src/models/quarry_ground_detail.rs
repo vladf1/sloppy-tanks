@@ -7,14 +7,21 @@
 //!
 //! Like the soil it is a pure function of the pixel: any row split gives the same bytes.
 
+use std::f64::consts::PI;
+use std::sync::OnceLock;
+
 use super::quarry_relief::{DIRECT_SHARE, SRGB_EXPONENT, SUN_DIRECTION, smooth};
 use super::quarry_soil::{
     BLAST_PATTERNS, BLAST_SPACING, QUARRY_SOIL_SIZE, QUARRY_TERRAIN_EXTENT, noise, road_distance,
-    rock_distance, rocks_near_row, soil_noise,
+    rock_distance, rock_footprints, rocks_near_row, soil_noise,
 };
+use crate::geometry::math::js_hypot2;
+use crate::sim::math::Random;
 
 /// Metres one soil pixel spans.
 const PIXEL: f64 = QUARRY_TERRAIN_EXTENT / (QUARRY_SOIL_SIZE - 1) as f64;
+/// Cell of the floor that may hold one loose stone, metres.
+const STONE_CELL: f64 = 0.7;
 /// Radius and height of a drilled hole's cone of cuttings, and the hole's, metres.
 const CONE_RADIUS: f64 = 0.95;
 const CONE_HEIGHT: f32 = 0.2;
@@ -45,7 +52,11 @@ const WASH: usize = 5;
 const PAN: usize = 6;
 /// Whether a drilled hole's cuttings may lie here.
 const DRILLED: usize = 7;
-type Fields = [f32; 8];
+/// How plainly the tracks round a rock show, and where across them the point lies: metres
+/// from the middle of the pair.
+const CIRCLED: usize = 8;
+const ACROSS: usize = 9;
+type Fields = [f32; 10];
 
 impl Ground {
     /// Packed ground, left as the soil below it is.
@@ -146,11 +157,30 @@ fn world(i: usize) -> f64 {
     (i as f64 / (QUARRY_SOIL_SIZE - 1) as f64 - 0.5) * QUARRY_TERRAIN_EXTENT
 }
 
+/// Vehicles skirting a rock pass this far from its face (to the middle of their tracks) on
+/// a wide turn of this radius, metres, and the turn shows for so much of a circle, radians;
+/// how far apart their tracks lie and half the width of one.
+const TRACKS_OUT: (f64, f64) = (2.6, 4.2);
+const TURN_RADIUS: (f64, f64) = (13.0, 34.0);
+const TURN_ARC: (f64, f64) = (0.5, 0.95);
+const TRACK_SPREAD: f32 = 1.05;
+const TRACK_HALF: f32 = 0.27;
+/// Depth of a track, metres.
+const TRACK_DEPTH: f32 = 0.11;
 /// How far the stone a rock sheds fans out from its foot, metres (range).
 const FAN_REACH: (f64, f64) = (1.6, 7.0);
 /// Crest to crest of the wind's ripples, and their height, metres.
 const RIPPLE_LENGTH: f64 = 0.95;
 const RIPPLE_HEIGHT: f32 = 0.045;
+
+/// Four numbers in [0, 1) for a stone's cell.
+fn cell_hash(x: i64, z: i64) -> [f32; 4] {
+    let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (z as u32).wrapping_mul(0x85eb_ca77);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
+    h ^= h >> 15;
+    h.to_le_bytes().map(|byte| f32::from(byte) / 256.0)
+}
 
 /// Noise about a tank's length across, which frays the edges of the fields below.
 fn middle_noise(table: &[f32], x: f64, z: f64) -> f64 {
@@ -167,6 +197,59 @@ fn broken_field(table: &[f32], rocks: &[[f64; 5]], x: f64, z: f64, middle: f64) 
     let reach = FAN_REACH.0 + (FAN_REACH.1 - FAN_REACH.0) * run;
     let away = rock_distance(rocks, x, z, FAN_REACH.1) + (middle - 0.5) * 2.0;
     yard.max(1.0 - smooth(0.2 * reach, reach, away))
+}
+
+/// The turns vehicles have worn past the rocks, one or two each: centre x/z, radius, the
+/// bearing of their middle and how far either side of it they show, metres and radians.
+fn passing_turns() -> &'static [[f64; 5]] {
+    static TURNS: OnceLock<Vec<[f64; 5]>> = OnceLock::new();
+    TURNS.get_or_init(|| {
+        let mut rng = Random::new(5381.0);
+        let mut turns = Vec::new();
+        for [cx, cz, half_w, half_d, _] in rock_footprints() {
+            let first = rng.range(0.0, PI * 2.0);
+            for pass in 0..2 {
+                let bearing = first + f64::from(pass) * rng.range(1.9, 3.4);
+                let (sin, cos) = bearing.sin_cos();
+                // Where the rock's ellipse stands farthest out that way.
+                let face = js_hypot2(half_w * cos, half_d * sin);
+                let out = face + rng.range(TRACKS_OUT.0, TRACKS_OUT.1);
+                let radius = rng.range(TURN_RADIUS.0, TURN_RADIUS.1);
+                let arc = rng.range(TURN_ARC.0, TURN_ARC.1) * TURN_RADIUS.0 / radius;
+                // The turn bends round the rock, its middle passing the face.
+                turns.push([
+                    cx + cos * (out - radius),
+                    cz + sin * (out - radius),
+                    radius,
+                    bearing,
+                    arc,
+                ]);
+            }
+        }
+        turns
+    })
+}
+
+/// The track the nearest passing turn has worn at x/z: how plainly it shows, 0..1, and the
+/// metres from the middle of its pair. Where two cross, both have been churned away.
+fn passing_track(x: f64, z: f64) -> (f64, f64) {
+    let (mut shows, mut across, mut second) = (0.0, 0.0, 0.0);
+    for &[cx, cz, radius, bearing, arc] in passing_turns() {
+        let (dx, dz) = (x - cx, z - cz);
+        let off = js_hypot2(dx, dz) - radius;
+        if off.abs() > 3.0 {
+            continue;
+        }
+        let (sin, cos) = bearing.sin_cos();
+        let turned = (dz * cos - dx * sin).atan2(dx * cos + dz * sin).abs();
+        let here = smooth(3.0, 2.0, off.abs()) * smooth(arc, arc * 0.45, turned);
+        if here > shows {
+            (second, shows, across) = (shows, here, off);
+        } else {
+            second = f64::max(second, here);
+        }
+    }
+    (shows * (1.0 - second), across)
 }
 
 /// How broken the open ground is at x/z, 0..1: where loose stone gathers.
@@ -203,7 +286,11 @@ fn fields_at(rocks: &[[f64; 5]], x: f64, z: f64, crossing: f64) -> Fields {
     // Pans: puddled silt that dried pale, smooth and cracked.
     let puddle = noise(table, x * 0.05 - 37.0, z * 0.05 + 101.0) + (middle - 0.5) * 0.12;
     let pan = smooth(0.66, 0.73, puddle) * (1.0 - dust * 0.6) * open;
+    let (circled, across) = passing_track(x, z);
+    let circled = circled * open * (1.0 - dust * 0.6);
     let mut fields = Fields::default();
+    fields[CIRCLED] = circled as f32;
+    fields[ACROSS] = across as f32;
     fields[BROKEN] = broken as f32;
     fields[DUST] = dust as f32;
     fields[ROUGH] = rough as f32;
@@ -218,8 +305,19 @@ fn fields_at(rocks: &[[f64; 5]], x: f64, z: f64, crossing: f64) -> Fields {
 /// The floor's own detail at x/z, where the broad fields are `fields`.
 fn ground_at(fields: &Fields, x: f64, z: f64) -> Ground {
     let table = soil_noise();
-    let [broken, dust, rough, ripples, bend, wash, pan, drilled] = *fields;
-    if broken + ripples + wash + pan + drilled == 0.0 {
+    let [
+        broken,
+        dust,
+        rough,
+        ripples,
+        bend,
+        wash,
+        pan,
+        drilled,
+        circled,
+        across,
+    ] = *fields;
+    if broken + ripples + wash + pan + drilled + circled == 0.0 {
         // Packed ground, most of the floor: at most a film of dust.
         return Ground {
             height: 0.0,
@@ -229,7 +327,7 @@ fn ground_at(fields: &Fields, x: f64, z: f64) -> Ground {
     }
     let lump = noise(table, x * 3.9 + 17.0, z * 3.9) as f32;
     let clod = noise(table, x * 1.6, z * 1.6 + 33.0) as f32;
-    let mut height = ((clod - 0.5) + (lump - 0.5)) * 0.1 * rough;
+    let mut height = ((clod - 0.5) + (lump - 0.5)) * 0.075 * rough;
     if ripples > 0.0 {
         let along = x + z * 0.35 + f64::from(bend + (clod - 0.5) * 0.35);
         let phase = (along * std::f64::consts::TAU / RIPPLE_LENGTH) as f32;
@@ -246,7 +344,34 @@ fn ground_at(fields: &Fields, x: f64, z: f64) -> Ground {
     // Gravel: darker, greyer stone among pale chips.
     if broken > 0.0 {
         let chips = ((lump - 0.35) / 0.3).clamp(0.0, 1.0);
-        blend([0.74, 0.78, 0.84], broken * (0.35 + 0.65 * chips) * 0.8);
+        blend([0.78, 0.8, 0.84], broken * (0.25 + 0.75 * chips) * 0.75);
+        // Single stones, one to three texels across, each somewhere in its own cell and
+        // no two cells alike: a lit back and a shaded lee, pale or iron-dark.
+        let (cx, cz) = ((x / STONE_CELL).floor(), (z / STONE_CELL).floor());
+        let [here, dx, dz, own] = cell_hash(cx as i64, cz as i64);
+        let radius = 0.07 + 0.2 * own * own;
+        let (ox, oz) = (
+            (x / STONE_CELL - cx) as f32 - 0.3 - 0.4 * dx,
+            (z / STONE_CELL - cz) as f32 - 0.3 - 0.4 * dz,
+        );
+        let off = (ox * ox + oz * oz * 1.7).sqrt() * STONE_CELL as f32 / radius;
+        if off < 1.0 && here < rough * 0.85 {
+            let proud = ((1.0 - off) * 2.5).min(1.0);
+            height += proud * radius * 0.3;
+            let pale = if dx > 0.3 { 1.38 } else { 0.86 };
+            blend([pale, pale * 1.02, pale * 1.06], proud * 0.7);
+        }
+    }
+    // Tracks pressed into the ground, a paler lip shoved up along each.
+    if circled > 0.0 {
+        let off = (across.abs() - TRACK_SPREAD).abs() / TRACK_HALF;
+        if off < 2.2 {
+            let trough = 1.0 - ((off - 0.75) / 0.35).clamp(0.0, 1.0);
+            let lip = (1.0 - ((off - 1.4) / 0.5).abs()).clamp(0.0, 1.0);
+            height += (lip * 0.35 - trough * (0.8 + 0.4 * lump)) * TRACK_DEPTH * circled;
+            blend([0.74, 0.74, 0.76], trough * circled * 0.75);
+            blend([1.1, 1.12, 1.14], lip * circled * 0.6);
+        }
     }
     blend([1.15, 1.18, 1.22], dust * 0.85);
     if wash > 0.0 {
@@ -301,7 +426,7 @@ fn nearest_hole(x: f64, z: f64) -> Option<f64> {
                         - half)
                         * BLAST_SPACING
             };
-            let d = crate::geometry::math::js_hypot2(
+            let d = js_hypot2(
                 nearest(dx * cos + dz * sin, columns),
                 nearest(dz * cos - dx * sin, rows),
             );
