@@ -128,7 +128,7 @@ const CONTAINER_CELL = 20.0;
 const CONTAINER_HEIGHT = 3.6;
 const CONTAINER_RUST = vec3f(0.082, 0.04, 0.025);
 // The oxide red of the orange line's reddest boxes, to their paint's red.
-const CONTAINER_OXIDE = vec3f(0.36, 0.05, 0.04);
+const CONTAINER_OXIDE = vec3f(0.34, 0.078, 0.09);
 // Section of a container's roof rails (`harbor_models::RAIL`), metres, and the
 // distances from the camera between which its paint's finest wear fades out.
 const CONTAINER_RAIL = 0.16;
@@ -490,12 +490,15 @@ fn apron_paint(s: ptr<function, Surface>, f: EffectFragment) {
     let threshold = select(0.1 + smoothstep(0.55, 0.9, age) * 0.22 + traffic * 0.2, 0.06 + traffic * 0.42, lettering);
     let flake_aa = max(fwidth(wear_flakes), 0.01);
     let worn = smoothstep(threshold - flake_aa, threshold + flake_aa, wear_flakes);
-    // Contact shade where paint runs up to fixed cover or the wall.
-    var contact = 0.0;
-    if max(abs(p.x), abs(p.y)) > APRON_ARENA - 8.0 || min(abs(abs(p.x) - 30.0), abs(abs(p.x) - 13.0)) < 9.0 {
-        let fixture = apron_fixture(p, 0.5).x;
-        contact = (1.0 - smoothstep(0.0, 0.8, fixture)) * 0.42 + (1.0 - smoothstep(0.0, 3.2, fixture)) * 0.16;
-    }
+    // The ground's own wear goes on through the paint: tyre lines and grime over it, the
+    // shade beside cover, and the asphalt back in sight where it has cracked or been
+    // patched since. The paint's film breaks over the stones it was rolled onto.
+    let ground = apron_wear(p).rgb;
+    let broken = 1.0 - smoothstep(0.42, 0.66, dot(ground, APRON_LUMA));
+    // Then its own crazing, a net of cracks and the chips lifted between them.
+    let flaw = apron_pixel_noise(p * 2.3 + 11.0);
+    let crazed = max(1.0 - smoothstep(0.012, 0.045, abs(flaw - 0.5)), smoothstep(0.7, 0.76, flaw));
+    let film = smoothstep(0.62, 0.9, fine) * (1.0 - 0.85 * crazed);
     var color = (*s).color;
     if !lettering {
         color = material.color.rgb * f.vertex_color.rgb * f.tint.rgb;
@@ -506,13 +509,12 @@ fn apron_paint(s: ptr<function, Surface>, f: EffectFragment) {
     color = mix(color, color * vec3f(0.6, 0.58, 0.53), dirt * 0.6);
     let rubber = traffic * smoothstep(0.4, 0.7, fine * 0.5);
     color = mix(color, color * vec3f(0.45, 0.44, 0.43), rubber * 0.5);
-    color = color * mix(0.8, 1.04, clamp(fine - 0.3, 0.0, 1.0)) * 0.97;
-    color = color * (1.0 - contact * 0.4);
+    color = color * mix(0.62, 0.9, clamp(fine - 0.3, 0.0, 1.0)) * mix(vec3f(1.0), min(ground, vec3f(1.1)), 0.6);
     (*s).color = color;
     if lettering {
-        (*s).opacity = (*s).opacity * mix(0.2, 0.9, worn) * mix(1.0, 0.85, age) * (1.0 - rubber * 0.3);
+        (*s).opacity = (*s).opacity * mix(0.2, 0.9, worn) * mix(1.0, 0.85, age) * (1.0 - rubber * 0.3) * (1.0 - broken * 0.5);
     } else {
-        (*s).opacity = worn;
+        (*s).opacity = worn * mix(0.25, 0.94, film) * (1.0 - broken * 0.7);
     }
 }
 

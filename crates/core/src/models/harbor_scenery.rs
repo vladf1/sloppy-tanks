@@ -16,7 +16,7 @@ use super::effects_scenery::{
 };
 use super::harbor_backdrop::{harbor_backdrop, wedge_part};
 use super::harbor_models::{CargoShape, cladding, ship_container};
-use super::harbor_surfaces::{apron_box, apron_material, arrow_marking, marking};
+use super::harbor_surfaces::{apron_box, apron_material, arrow_marking, marking, steel_box};
 use super::harbor_vessels::{harbor_fleet, update_harbor_fleet};
 use super::harbor_water::harbor_water;
 use super::model_primitives::{
@@ -437,7 +437,7 @@ const BOLLARD_DARK: u32 = 0x262d30;
 const BOLLARD_CAP: u32 = 0xe1b64d;
 /// Flood-light masts at the quay corners.
 const LAMP_HEIGHT: f64 = 9.0;
-const LAMP_HOUSING: u32 = 0x4b585e;
+const LAMP_HOUSING: u32 = 0x64819a;
 const LAMP_LENS: u32 = 0xfff1c4;
 /// Mooring lines: hemp color, thickness, sag at mid-span as a fraction of the
 /// span, and the segments a line is drawn with.
@@ -773,44 +773,41 @@ fn flood_mast(details: &mut Node, beacons: &mut Node, [x, floor, z]: [f64; 3], t
         LAMP_HEIGHT / 2.0,
         0.0,
     );
-    // Headframe: the service platform's grating and the lamp bar under it.
-    put(
-        &mut mast,
-        box_part(3.0, 0.12, 1.1, GRATING_STEEL, 0.0),
-        0.0,
-        LAMP_HEIGHT - 0.35,
-        0.0,
-    );
-    put(
-        &mut mast,
-        box_part(3.0, 0.16, 0.16, LAMP_HOUSING, 0.0),
-        0.0,
-        LAMP_HEIGHT - 0.55,
-        0.5,
-    );
+    // Headframe: the service platform, an open grating of bars in a frame with a rail
+    // along its back, and the lamp bar under it.
+    let deck = LAMP_HEIGHT - 0.35;
+    for side in [-1.0, 1.0] {
+        let end = steel_box(0.09, 0.16, 1.1, LAMP_HOUSING);
+        put(&mut mast, end, side * 1.5, deck, 0.0);
+        let edge = steel_box(3.0, 0.16, 0.09, LAMP_HOUSING);
+        put(&mut mast, edge, 0.0, deck, side * 0.52);
+    }
+    for bar in 0..13 {
+        let x = -1.32 + f64::from(bar) * 0.22;
+        let slat = steel_box(0.07, 0.05, 1.0, GRATING_STEEL);
+        put(&mut mast, slat, x, deck + 0.02, 0.0);
+    }
+    for x in [-1.45, 0.0, 1.45] {
+        let post = steel_box(0.06, 0.9, 0.06, LAMP_HOUSING);
+        put(&mut mast, post, x, deck + 0.45, -0.52);
+    }
+    let rail = steel_box(2.96, 0.06, 0.06, LAMP_HOUSING);
+    put(&mut mast, rail, 0.0, deck + 0.9, -0.52);
+    let bar = steel_box(3.0, 0.16, 0.16, LAMP_HOUSING);
+    put(&mut mast, bar, 0.0, LAMP_HEIGHT - 0.55, 0.5);
     for dx in [-1.05, 0.0, 1.05] {
+        // A floodlight: its housing, a ballast box on the back, the hood over the glass.
         let mut lamp = Node::group("");
-        put(
-            &mut lamp,
-            box_part(0.8, 0.62, 0.32, LAMP_HOUSING, 0.0),
-            0.0,
-            0.0,
-            0.0,
-        );
-        put(
-            &mut lamp,
-            box_part(0.66, 0.48, 0.04, LAMP_LENS, 0.0),
-            0.0,
-            0.0,
-            0.17,
-        );
-        put(
-            &mut mast,
-            rotated(lamp, 0.6, 0.0, 0.0),
-            dx,
-            LAMP_HEIGHT - 0.85,
-            0.72,
-        );
+        let housing = steel_box(0.8, 0.62, 0.26, LAMP_HOUSING);
+        put(&mut lamp, housing, 0.0, 0.0, 0.0);
+        let ballast = steel_box(0.44, 0.34, 0.2, GRATING_STEEL);
+        put(&mut lamp, ballast, 0.0, 0.04, -0.2);
+        let hood = steel_box(0.88, 0.05, 0.34, GRATING_STEEL);
+        put(&mut lamp, hood, 0.0, 0.33, 0.2);
+        let lens = box_part(0.66, 0.48, 0.04, LAMP_LENS, 0.0);
+        put(&mut lamp, lens, 0.0, 0.0, 0.14);
+        let lamp = rotated(lamp, 0.6, 0.0, 0.0);
+        put(&mut mast, lamp, dx, LAMP_HEIGHT - 0.85, 0.72);
     }
     // The lamps face local +z; turn them toward the apron.
     let mut mast = rotated(mast, 0.0, toward[0].atan2(toward[1]), 0.0);
@@ -826,7 +823,7 @@ fn flood_mast(details: &mut Node, beacons: &mut Node, [x, floor, z]: [f64; 3], t
 }
 /// Galvanised steel of the masts, and the platforms' grating.
 const MAST_GALVANISED: u32 = 0x8e979a;
-const GRATING_STEEL: u32 = 0x4d575b;
+const GRATING_STEEL: u32 = 0x4f6a80;
 
 /// A yard block of boxes along z on an outer quay: `columns` of them end to end
 /// from (x, z), `rows` side by side toward +x, each stack up to `tiers` high as the
@@ -1444,7 +1441,7 @@ impl HarborScenery {
         );
         put(
             &mut details,
-            box_part(1.6, 0.9, 0.3, LAMP_HOUSING, 0.0),
+            steel_box(1.6, 0.9, 0.3, LAMP_HOUSING),
             63.4,
             7.6,
             47.2,

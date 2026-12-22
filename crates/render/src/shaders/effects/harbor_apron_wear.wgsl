@@ -69,7 +69,8 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     let to_edge = (0.5 - abs(fract(slab_uv) - 0.5)) * APRON_SLAB;
     let edge = min(to_edge.x, to_edge.y);
     let slab = apron_cell_hash(cell + vec2f(17.0, 5.0));
-    var m = vec3f(grime);
+    // Poured on its own day, each slab is a shade of its own.
+    var m = vec3f(grime * mix(0.92, 1.06, slab.w));
     var roughness = WEAR_CONCRETE_ROUGHNESS;
     // Ghosts of bay lines ground off when the yard was re-marked.
     let ghost_cell = floor(p / APRON_GHOST_CELL);
@@ -83,7 +84,11 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     m = m * wear_tint(vec3f(1.08, 1.07, 1.03) + 0.012 / WEAR_ALBEDO, ghost * 0.55);
     // Grime washed into the sawn joints.
     let fringe = (1.0 - smoothstep(0.0, 0.38 + mottle * 0.4, edge)) * (0.45 + mottle);
-    m = m * wear_tint(vec3f(0.66, 0.62, 0.56), fringe * 0.34);
+    m = m * wear_tint(vec3f(0.66, 0.62, 0.56), fringe * 0.4);
+    // Grit swept into the joints and left there in drifts, on one side more than the other.
+    let drift = smoothstep(0.5, 0.72, apron_noise(p * 0.8 + 53.0));
+    let grit = (1.0 - smoothstep(0.05, 0.2 + 0.4 * drift, edge + (apron_noise(p * 4.4 + 3.0) - 0.5) * 0.2)) * drift;
+    m = m * wear_tint(vec3f(0.5, 0.45, 0.38), grit * 0.7);
     // A few slabs have cracked right across, and grit packs the crack.
     // Damage gathers where the yard works hardest, in a few bays along the lanes, and
     // leaves the ground between them quiet.
@@ -115,12 +120,12 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     m = m * mix(1.0, 0.56, spall);
     // Grit and old weathering: pale scoured speckle over darker, algae-dull ground.
     let speckle = apron_noise(p * 6.5 + 19.0) * 0.6 + apron_noise(p * 2.9 + 47.0) * 0.4;
-    m = m * mix(0.93, 1.06, smoothstep(0.25, 0.75, speckle));
+    m = m * mix(0.96, 1.03, smoothstep(0.25, 0.75, speckle));
     // Run-off stains: broad damp shapes, dark within a darker tide line.
     let stain_level = apron_noise(p / 6.3 + 87.0) * 0.72 + apron_noise(p / 1.7 + 23.0) * 0.28;
     let stained = smoothstep(0.6, 0.64, stain_level);
     let tide = smoothstep(0.585, 0.605, stain_level) * (1.0 - smoothstep(0.605, 0.65, stain_level));
-    m = m * wear_tint(vec3f(0.74, 0.735, 0.73), stained * 0.75) * wear_tint(vec3f(0.62, 0.59, 0.54), tide * 0.55);
+    m = m * wear_tint(vec3f(0.74, 0.735, 0.73), stained * mix(0.4, 0.8, worked)) * wear_tint(vec3f(0.62, 0.59, 0.54), tide * mix(0.25, 0.6, worked));
     roughness = mix(roughness, 0.8, stained * 0.6);
     // Old stains: rust washed off steel, an old diesel spill or lime leached out
     // of the concrete, weathered pale at their heart and dark at their tide line.
@@ -229,18 +234,18 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     // circle, fading in and out along it.
     let scuff_cell = floor(p / APRON_SCUFF_CELL);
     let scuff_hash = apron_hash(scuff_cell + vec2f(91.0, 37.0));
-    if fract(scuff_hash.z * 5.7) >= 0.62 {
+    if fract(scuff_hash.z * 5.7) >= 0.5 {
         let scuff_at = (scuff_cell + 0.5 + (scuff_hash.xy - 0.5) * 0.15) * APRON_SCUFF_CELL;
         let scuff_radius = 3.0 + 2.6 * scuff_hash.z;
         let scuff_rel = p - scuff_at;
         let scuff_d = length(scuff_rel);
         let scuff_dir = vec2f(cos(scuff_hash.w * 6.283), sin(scuff_hash.w * 6.283));
         let scuff_span = smoothstep(0.45, 0.9, dot(scuff_rel / max(scuff_d, 1e-3), scuff_dir));
-        let inner_track = (scuff_d - scuff_radius) * (1.0 / 0.13);
-        let outer_track = (scuff_d - scuff_radius - 1.7) * (1.0 / 0.13);
+        let inner_track = (scuff_d - scuff_radius) * (1.0 / 0.2);
+        let outer_track = (scuff_d - scuff_radius - 1.7) * (1.0 / 0.2);
         let scuff = (exp(-inner_track * inner_track) + exp(-outer_track * outer_track)) * scuff_span
             * smoothstep(0.3, 0.7, apron_noise(vec2f(scuff_d * 4.0, atan2(scuff_rel.y, scuff_rel.x) * 9.0)) + 0.3);
-        m = m * wear_tint(vec3f(0.38, 0.37, 0.36), clamp(scuff, 0.0, 1.0) * 0.4);
+        m = m * wear_tint(vec3f(0.38, 0.37, 0.36), clamp(scuff, 0.0, 1.0) * 0.72);
         roughness = mix(roughness, 0.82, clamp(scuff, 0.0, 1.0));
     }
     // Fresh oil: a spill in some cells (more of them beside the containers, where
@@ -249,7 +254,7 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
     let stain_cell = floor(p / APRON_STAIN_CELL);
     let spill = apron_hash(stain_cell + vec2f(5.0, 29.0));
     let near_cover = 1.0 - smoothstep(1.0, 7.0, fixture.x);
-    if fract(spill.x * 13.7 + spill.y * 7.1) <= 0.04 + 0.34 * near_cover {
+    if fract(spill.x * 13.7 + spill.y * 7.1) <= 0.05 + 0.5 * near_cover {
         let spill_at = (stain_cell + 0.2 + 0.6 * spill.xy) * APRON_STAIN_CELL;
         let spill_dir = vec2f(cos(spill.w * 6.283), sin(spill.w * 6.283));
         let spill_radius = 0.25 + 0.9 * spill.z * spill.z;
@@ -372,7 +377,7 @@ fn fs_bake(input: BakeOut) -> @location(0) vec4f {
     let mottle = apron_noise(p / 9.0) * 0.6 + apron_noise(p / 2.7 + 7.0) * 0.4;
     let broad = apron_noise(p / 43.0 + 3.0) * 0.65 + apron_noise(p / 15.0 + 8.0) * 0.35;
     let vast = apron_noise(p / 71.0 + 21.0) * 0.7 + apron_noise(p / 29.0 + 5.0) * 0.3;
-    let grime = mix(0.88, 1.07, smoothstep(0.25, 0.75, mottle)) * mix(0.84, 1.1, smoothstep(0.28, 0.72, broad))
+    let grime = mix(0.93, 1.04, smoothstep(0.25, 0.75, mottle)) * mix(0.84, 1.1, smoothstep(0.28, 0.72, broad))
         * mix(0.84, 1.14, smoothstep(0.25, 0.75, vast));
     let offsets = apron_lane_offsets(p);
     let lane_edge = min(abs(offsets.x) - offsets.z, abs(offsets.y) - offsets.w);

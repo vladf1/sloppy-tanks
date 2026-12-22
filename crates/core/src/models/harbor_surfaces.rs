@@ -134,14 +134,20 @@ pub fn apron_material(mode: ApronMode, color: u32) -> Arc<Material> {
                 transparent: true,
                 depth_write: false,
                 effect,
-                extra_textures,
+                extra_textures: vec![
+                    (DOCK_GRAIN, dock_tile(Wrap::Repeat)),
+                    (APRON_WEAR, apron_wear()),
+                ],
                 ..Material::standard(color, 0.0, PAINT_ROUGHNESS)
             },
             ApronMode::Label => Material {
                 transparent: true,
                 depth_write: false,
                 effect,
-                extra_textures,
+                extra_textures: vec![
+                    (DOCK_GRAIN, dock_tile(Wrap::Repeat)),
+                    (APRON_WEAR, apron_wear()),
+                ],
                 ..Material::standard(color, 0.0, PAINT_ROUGHNESS)
             },
             ApronMode::Hull => Material {

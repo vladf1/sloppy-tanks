@@ -14,7 +14,7 @@ use crate::scene::Node;
 use super::batching::batch;
 use super::effects_scenery::ApronMode;
 use super::harbor_models::{CargoShape, livery_decal, ship_container};
-use super::harbor_surfaces::{apron_box, apron_material, steel_box};
+use super::harbor_surfaces::{apron_box, apron_material, steel_beam, steel_box};
 use super::model_primitives::{DEFAULT_BOX_RADIUS, box_part, cylinder_part, paint, put, rotated};
 use super::model_primitives::{adopt_children, beam};
 
@@ -521,8 +521,9 @@ fn container_ship(color: u32, variant: usize) -> Node {
 const DECK_CRANE: u32 = 0xe2b443;
 
 const CRANE_GOLD: u32 = 0xe9b347;
-/// The side berths' older pair, in a signal red that stands off the teal water.
-const CRANE_SIGNAL: u32 = 0xbd4a2e;
+/// The side berths' older pair, in a signal red long faded, still warm against the teal
+/// water.
+const CRANE_SIGNAL: u32 = 0x8c4034;
 /// Machinery house roof and the walkway grating around it.
 const ROOF_GREY: u32 = 0xb4b9b4;
 const GRATING: u32 = 0x5d676a;
@@ -586,8 +587,8 @@ fn gantry_crane(livery: CraneLivery) -> Node {
                 let wheel = rotated(cylinder_part(0.36, 0.5, 0x4a5256, 12), FRAC_PI_2, 0.0, 0.0);
                 put(g, wheel, x + dx, 0.42, z);
             }
-            put(g, box_part(1.2, 0.5, 1.2, gold, 0.0), x, 1.4, z);
-            beam(g, [x, 1.4, z], [x, PORTAL_TOP + 0.6, z], 0.9, gold);
+            put(g, steel_box(1.2, 0.5, 1.2, gold), x, 1.4, z);
+            steel_beam(g, [x, 1.4, z], [x, PORTAL_TOP + 0.6, z], 0.9, gold);
             // Red-and-white collision band at the foot of each leg.
             for band in 0..4 {
                 let color = if band % 2 == 0 {
@@ -597,7 +598,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
                 };
                 put(
                     g,
-                    box_part(0.96, 0.4, 0.96, color, 0.0),
+                    steel_box(0.96, 0.4, 0.96, color),
                     x,
                     2.0 + f64::from(band) * 0.4,
                     z,
@@ -605,14 +606,14 @@ fn gantry_crane(livery: CraneLivery) -> Node {
             }
         }
         // Sill beam low between the bogies, portal beams across the top.
-        beam(
+        steel_beam(
             g,
             [-GANTRY_HALF_SPAN, 2.6, z],
             [GANTRY_HALF_SPAN, 2.6, z],
             0.55,
             gold,
         );
-        beam(
+        steel_beam(
             g,
             [-GANTRY_HALF_SPAN, PORTAL_TOP, z],
             [GANTRY_HALF_SPAN, PORTAL_TOP, z],
@@ -624,7 +625,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
         let x = side * GANTRY_HALF_SPAN;
         // Leg ties across the gauge and a K-brace on each portal frame.
         for y in [7.0, 12.5] {
-            beam(
+            steel_beam(
                 g,
                 [x, y, -GANTRY_HALF_GAUGE],
                 [x, y, GANTRY_HALF_GAUGE],
@@ -632,14 +633,14 @@ fn gantry_crane(livery: CraneLivery) -> Node {
                 gold,
             );
         }
-        beam(
+        steel_beam(
             g,
             [x, 7.0, -GANTRY_HALF_GAUGE],
             [x, 12.5, GANTRY_HALF_GAUGE],
             0.28,
             gold,
         );
-        beam(
+        steel_beam(
             g,
             [x, 12.5, -GANTRY_HALF_GAUGE],
             [x, PORTAL_TOP, GANTRY_HALF_GAUGE],
@@ -653,14 +654,14 @@ fn gantry_crane(livery: CraneLivery) -> Node {
         let x = side * 1.5;
         put(
             g,
-            box_part(0.7, BOOM_DEPTH, BACKREACH - BOOM_TIP, gold, 0.0),
+            steel_box(0.7, BOOM_DEPTH, BACKREACH - BOOM_TIP, gold),
             x,
             BOOM_Y,
             (BACKREACH + BOOM_TIP) / 2.0,
         );
         put(
             g,
-            box_part(0.12, 0.12, BACKREACH - BOOM_TIP, CRANE_WHITE, 0.0),
+            steel_box(0.12, 0.12, BACKREACH - BOOM_TIP, CRANE_WHITE),
             side * 2.15,
             BOOM_Y + 1.25,
             (BACKREACH + BOOM_TIP) / 2.0,
@@ -669,7 +670,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
         while z < BACKREACH {
             put(
                 g,
-                box_part(0.06, 0.9, 0.06, CRANE_WHITE, 0.0),
+                steel_box(0.06, 0.9, 0.06, CRANE_WHITE),
                 side * 2.15,
                 BOOM_Y + 0.8,
                 z,
@@ -677,20 +678,20 @@ fn gantry_crane(livery: CraneLivery) -> Node {
             z += 2.0;
         }
         // Apex legs from the portal up to the A-frame's head, and the stays.
-        beam(
+        steel_beam(
             g,
             [x * 2.4, PORTAL_TOP, -GANTRY_HALF_GAUGE],
             APEX,
             0.6,
             gold,
         );
-        beam(g, [x * 2.4, PORTAL_TOP, GANTRY_HALF_GAUGE], APEX, 0.6, gold);
+        steel_beam(g, [x * 2.4, PORTAL_TOP, GANTRY_HALF_GAUGE], APEX, 0.6, gold);
         for (z, width) in [
             (BOOM_TIP + 1.5, 0.22),
             (-14.0, 0.26),
             (BACKREACH - 0.5, 0.3),
         ] {
-            beam(
+            steel_beam(
                 g,
                 [APEX[0] + x * 0.3, APEX[1], APEX[2]],
                 [x, BOOM_Y + 0.7, z],
@@ -701,10 +702,10 @@ fn gantry_crane(livery: CraneLivery) -> Node {
     }
     let mut z = BOOM_TIP + 1.0;
     while z < BACKREACH {
-        put(g, box_part(3.0, 0.3, 0.3, gold, 0.0), 0.0, BOOM_Y - 0.6, z);
+        put(g, steel_box(3.0, 0.3, 0.3, gold), 0.0, BOOM_Y - 0.6, z);
         z += 3.0;
     }
-    put(g, box_part(3.6, 1.2, 1.2, gold, 0.0), 0.0, APEX[1], APEX[2]);
+    put(g, steel_box(3.6, 1.2, 1.2, gold), 0.0, APEX[1], APEX[2]);
     // Warning lights at the apex and the boom tip.
     put(
         g,
@@ -768,13 +769,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
         (0.06, 4.4, 2.4, BACKREACH - 2.6),
         (0.06, 4.4, -2.4, BACKREACH - 2.6),
     ] {
-        put(
-            g,
-            box_part(w, 0.06, d, CRANE_WHITE, 0.0),
-            x,
-            BOOM_Y + 4.75,
-            z,
-        );
+        put(g, steel_box(w, 0.06, d, CRANE_WHITE), x, BOOM_Y + 4.75, z);
     }
     put(
         g,
@@ -800,7 +795,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
             (1.4, -1.4)
         };
         let x = -GANTRY_HALF_SPAN - 1.0;
-        beam(
+        steel_beam(
             g,
             [x, y, GANTRY_HALF_GAUGE + from * 0.5],
             [x, y + 2.2, GANTRY_HALF_GAUGE + to * 0.5],
@@ -857,7 +852,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
     let mut load = Node::group("");
     for x in [-1.1, 1.1] {
         for z in [-0.6, 0.6] {
-            beam(
+            steel_beam(
                 &mut load,
                 [x, 0.0, z],
                 [x * 1.4, -SPREADER_DROP, z],
@@ -868,7 +863,7 @@ fn gantry_crane(livery: CraneLivery) -> Node {
     }
     put(
         &mut load,
-        box_part(6.4, 0.5, 2.6, gold, 0.0),
+        steel_box(6.4, 0.5, 2.6, gold),
         0.0,
         -SPREADER_DROP,
         0.0,
