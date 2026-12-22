@@ -582,8 +582,8 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     let packed = smoothstep(0.2, 0.85, tracks.b * inside);
     // The plan's texels are a quarter metre: the broad tile gives a shore of its own.
     var standing = clamp((1.0 - tracks.a) / 0.6, 0.0, 1.0) * inside;
-    // On the square water lies between the stones, its shore smooth.
-    let shore = select(0.32, 0.08, on_square);
+    // On the square water lies between the stones, its shore smooth; the dirt's is broken.
+    let shore = select(0.5, 0.08, on_square);
     standing = clamp(standing + clamp(tussock - 1.0, -0.6, 0.6) * shore * smoothstep(0.02, 0.3, standing), 0.0, 1.0);
     var tread_bed = 0.0;
     var rut = 0.0;
@@ -813,7 +813,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         // from a tank's seat the water hides it.
         let seated = 1.0 - smoothstep(0.35, 0.65, view_up);
         let water = mix(color * mix(mix(vec3f(0.82, 0.81, 0.8), vec3f(0.44, 0.44, 0.45), smoothstep(0.0, 0.45, depth)), vec3f(0.62, 0.58, 0.52), seated), vg_linear(0x2a251c),
-            depth * mix(0.45, 0.8, seated));
+            depth * mix(mix(0.72, 0.45, paved), 0.8, seated));
         // What the ray off the water passes over: still water, and it meets the sky; the
         // shore, and it meets the bank. The plan's second mip softens the one into the other.
         let beyond = p - normalize(to_camera.xz + vec2f(1e-4, 0.0)) * VG_BANK_MIRROR;
@@ -821,7 +821,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         // The clouds' reflection drifts across as the view moves.
         let cloud = ground_noise((p + frame.camera_position.xz * 0.35) * 0.16 + 40.0).x;
         let sky = mix(vg_linear(0x7a94a8), vg_linear(0xdde3e2), smoothstep(0.3, 0.7, cloud));
-        let overhead = mix(vg_linear(0x3d3428), sky, smoothstep(0.25, 0.95, open_water));
+        let overhead = mix(vg_linear(0x3d3428), sky, max(smoothstep(0.25, 0.95, open_water), paved * 0.8));
         // From a tank's seat the stones sink into the dark and the water mirrors what
         // stands before it: the clouds near by, the wooded slopes farther off.
         let hills = mix(vg_linear(0x39483c), vg_linear(0x7f8f94), smoothstep(0.35, 0.6, cloud));
@@ -830,10 +830,11 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         let mirrored = mix(overhead, mix(vg_linear(0x3d3428), ahead, smoothstep(0.1, 0.7, open_water)), seated);
         let graze = 1.0 - clamp(view_up, 0.0, 1.0);
         // From above the sky glints in patches a stride across, broken where the water
-        // stirs and gone at its edge.
+        // stirs and gone at its edge; the square's clear water shines from shore to shore.
         let still = ground_noise(vec2f(p.x * 0.6 + p.y * 0.4, p.y * 1.1 - p.x * 0.7) + 71.0).x;
-        let glint = smoothstep(0.38, 0.6, cloud * 0.35 + still * 0.65) * smoothstep(0.02, 0.4, depth);
-        let fresnel = mix(0.05 + glint * 0.19, 0.21, seated) + (0.28 * graze * graze + 0.22) * graze * graze * seated;
+        let glint = mix(smoothstep(0.42, 0.66, cloud * 0.35 + still * 0.65) * smoothstep(0.02, 0.4, depth) * 0.32,
+            mix(0.12, 0.72, smoothstep(0.3, 0.7, cloud * 0.35 + still * 0.65)) * smoothstep(0.0, 0.2, depth), paved);
+        let fresnel = mix(mix(0.03, 0.05, paved) + glint * 0.19, 0.21, seated) + (0.28 * graze * graze + 0.22) * graze * graze * seated;
         color = mix(color, water * mix(1.0, 0.35, seated * depth), puddle);
         // Its own light, so the reflection holds in shade too; the surface stays
         // matte to the lighting, which would mirror the whole bright sky as foil.

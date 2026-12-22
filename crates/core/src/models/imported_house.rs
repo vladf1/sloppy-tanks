@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::FRAC_PI_2;
 use std::sync::{Arc, Mutex};
 
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 
 use super::batching::batch;
 use super::building_kit::{Surface, uv_per_metre};
@@ -609,10 +609,24 @@ const DRIPS: [(f64, f32, f64); 7] = [
 const REVEAL_LIGHT: f32 = 0.5;
 /// How far past its pane a window's frame reaches at most (m).
 const FRAME_REACH: f64 = 0.12;
+/// How far (m) from a streak's plane the stucco it runs down may lie, and how far apart it is
+/// looked for down the wall and across the streak.
+const ON_STUCCO: f64 = 0.02;
+const STUCCO_STEP: (f64, f64) = (0.05, 7.0);
+
+/// Whether `q` lies in one of the triangles `faces`, whichever way they wind.
+fn covered(faces: &[[DVec2; 3]], q: DVec2) -> bool {
+    faces.iter().any(|[a, b, c]| {
+        let side = |from: DVec2, to: DVec2| (to - from).perp_dot(q - from);
+        let sides = [side(*a, *b), side(*b, *c), side(*c, *a)];
+        sides.iter().all(|&d| d >= -1e-6) || sides.iter().all(|&d| d <= 1e-6)
+    })
+}
 
 /// Adds the streaks under each of `panes`' windows to its `wall`, in the wall's own draw:
-/// their light (the wall's elsewhere) is left in the vertex colours for [`soil`]. None
-/// runs down behind the `entry`, which stands apart from the house.
+/// their light (the wall's elsewhere) is left in the vertex colours for [`soil`]. They keep
+/// to the stucco: a pane in a garage door has none under it, and one over a door stops above
+/// its frame. None runs down behind the `entry`, which stands apart from the house.
 fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
     let Some(panes_indices) = &panes.indices else {
         return;
@@ -626,6 +640,13 @@ fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
         });
     let metres = uv_per_metre(Surface::Siding) as f32;
     let faces = wall.positions.len();
+    let stucco: Vec<([DVec3; 3], DVec3)> = (wall.indices.iter())
+        .flat_map(|indices| indices.as_chunks::<3>().0)
+        .map(|t| {
+            let points = t.map(|i| widen(wall.positions[i as usize]));
+            (points, widen(wall.normals[t[0] as usize]))
+        })
+        .collect();
     // The upright panes: how far out each one's wall faces, which way its width runs, and
     // its corners across and up.
     let upright: Vec<(DVec3, DVec3, f64, DVec3, DVec3)> = panes_indices
@@ -673,10 +694,30 @@ fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
             .iter()
             .filter(|(_, _, _, l, h)| h.y < low.y && l.x < high.x + 0.2 && h.x > low.x - 0.2)
             .fold(length, |length, (.., h)| length.min(top - h.y - 2.0 * FRAME_REACH));
+        let (from, to) = (low.x - STREAK_PAST, high.x + STREAK_PAST);
+        // It ends where the stucco under the sill does, clear of the frame there.
+        let behind: Vec<[DVec2; 3]> = stucco
+            .iter()
+            .filter(|(points, normal)| {
+                normal.dot(out) > 0.99
+                    && (points[0].dot(out) - depth - PANE_DEPTH).abs() < ON_STUCCO
+            })
+            .map(|(points, _)| points.map(|p| DVec2::new(p.dot(along), p.y)))
+            .collect();
+        let (down, across) = STUCCO_STEP;
+        let bare = (1..=(length / down).ceil() as usize).find(|&row| {
+            let y = top - down * row as f64;
+            !(0..=across as usize).all(|k| {
+                let u = from + (to - from) * k as f64 / across;
+                covered(&behind, DVec2::new(u, y))
+            })
+        });
+        let length = bare.map_or(length, |row| {
+            length.min(down * (row - 1) as f64 - FRAME_REACH)
+        });
         if length < 0.15 {
             continue;
         }
-        let (from, to) = (low.x - STREAK_PAST, high.x + STREAK_PAST);
         let feet = [from, to].map(|u| {
             along * u + out * (depth + PANE_DEPTH + STREAK_PROUD) + DVec3::Y * (top - length)
         });
@@ -1408,8 +1449,6 @@ pub fn coded_pieces_obj(design: &HouseDesign, x: f64, z: f64) -> (String, Vec<(S
 
 #[cfg(test)]
 mod tests {
-    use glam::{DVec2, DVec3};
-
     use super::*;
     use crate::sim::house_layout::{
         GARAGE_HOUSE_PITCH, GarageSide, HouseModel, HousePlan, OpeningKind, REFERENCE_HOUSE,
@@ -1562,6 +1601,79 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Everything `surface` names in `objects`' walls, by part: its triangles and the way
+    /// each faces.
+    fn wall_faces(
+        objects: &[(HousePart, Surface, Arc<Mesh>)],
+        part: HousePart,
+        surface: Surface,
+    ) -> Vec<([DVec3; 3], DVec3)> {
+        (objects.iter())
+            .filter(|(p, s, _)| *p == part && *s == surface)
+            .flat_map(|(_, _, mesh)| {
+                (mesh.indices.as_ref().expect("indexed").as_chunks::<3>().0)
+                    .iter()
+                    .map(|t| {
+                        let points = t.map(|i| widen(mesh.positions[i as usize]));
+                        (points, widen(mesh.normals[t[0] as usize]))
+                    })
+            })
+            .collect()
+    }
+
+    /// How far before a door or a pane (m) a wall's face still hides it.
+    const HIDES: f64 = 0.5;
+
+    #[test]
+    fn doors_and_panes_keep_their_paint_under_the_walls_wear() {
+        for (name, objects) in super::super::house_pack::unpack(&shipped_pack()).expect("a pack") {
+            let bare: Vec<(HousePart, Surface, Arc<Mesh>)> = (objects.iter())
+                .filter_map(|(object, mesh)| {
+                    let (part, surface) = object.split('.').next()?.split_once("__")?;
+                    Some((part_named(part)?, surface_named(surface)?, Arc::new(mesh.clone())))
+                })
+                .collect();
+            let worn = shipped(&name);
+            let mut doors = 0;
+            // A drip's light is warm, the rest of the wall's grey.
+            let drips = (worn.meshes.iter())
+                .flat_map(|(_, _, mesh)| &mesh.colors)
+                .filter(|c| c[0] != c[2])
+                .count();
+            for part in HousePart::ALL {
+                let walls = [&bare, &worn.meshes].map(|m| wall_faces(m, part, Surface::Siding));
+                for surface in [Surface::GarageDoor, Surface::Glass, Surface::Trim] {
+                    for (points, out) in wall_faces(&bare, part, surface) {
+                        if out.y.abs() > 0.01 {
+                            continue;
+                        }
+                        doors += usize::from(surface == Surface::GarageDoor);
+                        let along = DVec3::Y.cross(out).normalize();
+                        let middle = (points[0] + points[1] + points[2]) / 3.0;
+                        for q in [middle].into_iter().chain(points.map(|p| p.lerp(middle, 0.2))) {
+                            let [before, after] = [&walls[0], &walls[1]].map(|wall| {
+                                let over: Vec<[DVec2; 3]> = (wall.iter())
+                                    .filter(|(face, normal)| {
+                                        normal.dot(out) > 0.99
+                                            && (0.0..HIDES).contains(&(face[0] - q).dot(out))
+                                    })
+                                    .map(|(face, _)| face.map(|p| DVec2::new(p.dot(along), p.y)))
+                                    .collect();
+                                covered(&over, DVec2::new(q.dot(along), q.y))
+                            });
+                            assert!(
+                                before || !after,
+                                "{name}: the wall's wear hides the {part:?}'s {surface:?} at {q}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(doors > 0, "{name}: no garage door");
+            assert!(drips > 0, "{name}: no drips on its walls");
         }
     }
 

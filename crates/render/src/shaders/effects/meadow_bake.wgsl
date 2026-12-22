@@ -186,7 +186,7 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
     if walk_drive > 0.0 {
         let scuff = vg_noise(p * 1.1 + 31.0) * 0.6 + 0.2;
         walked = smoothstep(0.35, 0.7, walk_drive + (scuff - 0.5) * 0.8);
-        let khaki = vec3f(dot(grass, VG_LUMA)) * vec3f(1.08, 1.0, 0.76) * mix(0.84, 0.98, scuff);
+        let khaki = vec3f(dot(grass, VG_LUMA)) * vec3f(1.14, 0.965, 0.93) * mix(0.84, 0.98, scuff);
         grass = mix(grass, khaki, walked * 0.4);
     }
     // Clumps a couple of metres across, a shade lighter or darker, and drifts of
@@ -194,7 +194,7 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
     grass = grass * mix(1.0, mix(0.8, 1.16, vg_noise(p * 0.55 + 77.0)) * mix(0.86, 1.12, vg_noise(p * 1.25 + 7.0)), 1.0 - calm * 0.4);
     let tussock_field = vg_noise(p * 0.62 + 17.0);
     grass = mix(grass, grass * vec3f(0.84, 0.9, 0.82), smoothstep(0.55, 0.75, tussock_field) * 0.8 * (1.0 - walked) * (1.0 - calm * 0.5));
-    grass = mix(grass, grass * vec3f(1.16, 1.08, 0.86), smoothstep(0.42, 0.22, tussock_field) * 0.7 * (1.0 - long_grass) * (1.0 - calm * 0.6));
+    grass = mix(grass, grass * vec3f(1.13, 1.07, 0.98), smoothstep(0.42, 0.22, tussock_field) * 0.7 * (1.0 - long_grass) * (1.0 - calm * 0.6));
     // Clover and dark clumps break the carpet.
     let clover = smoothstep(0.66, 0.82, vg_noise(p * 1.3 + 2.0)) * (1.0 - wear) * (1.0 - long_grass);
     grass = mix(grass, vg_linear(0x3f6a36), clover * mix(0.55, 0.2, calm));
@@ -208,7 +208,7 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
         grass = mix(grass, mix(grass * vec3f(0.68, 0.87, 0.7), grass * vec3f(1.05, 1.08, 1.25), heads * 0.6), clover_drift * 0.85);
         // Stretches grazed down to the thatch, straw and a little earth between the blades.
         let grazed = smoothstep(0.64, 0.8, vg_noise(p * 0.23 + 57.0) * 0.6 + vg_noise(p * 0.85 + 21.0) * 0.4) * (1.0 - clover_drift) * calm;
-        grass = mix(grass, mix(vec3f(dot(grass, VG_LUMA)) * vec3f(1.08, 1.1, 0.92), VG_ROOT_EARTH * 1.5, 0.12), grazed * 0.45);
+        grass = mix(grass, mix(vec3f(dot(grass, VG_LUMA)) * vec3f(1.14, 1.08, 1.02), VG_ROOT_EARTH * 1.5, 0.12), grazed * 0.45);
         // Blades lie the way the traffic and the wind push them, in long streaks.
         let along = dot(p, VG_WIND) + (vg_noise(p * 0.09 + 34.0) - 0.5) * 7.0;
         let across = dot(p, vec2f(-VG_WIND.y, VG_WIND.x)) + (vg_noise(p * 0.07 + 83.0) - 0.5) * 9.0;
@@ -226,7 +226,7 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
         let bend = (vg_noise(p * 0.045 + 15.0) - 0.5) * 9.0 + (vg_noise(p * 0.2 + 66.0) - 0.5) * 1.6;
         let off_path = abs(fract((p.x * 0.55 + p.y * 0.835 + bend) / VG_PATH_GAP) - 0.5) * VG_PATH_GAP;
         let path = (1.0 - smoothstep(0.35, 1.0, off_path + (vg_noise(p * 1.4 + 9.0) - 0.5) * 0.5)) * calm;
-        let flattened = vec3f(dot(grass, VG_LUMA)) * vec3f(1.14, 1.14, 0.9);
+        let flattened = vec3f(dot(grass, VG_LUMA)) * vec3f(1.23, 1.08, 1.0);
         grass = mix(grass, flattened, path * 0.6);
     }
     // The turf's last metre: the earth between thinning blades in some stretches,
@@ -240,8 +240,8 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
     let verge_band = (1.0 - smoothstep(0.02, mix(0.06, 0.4, verge_gate), edge.lawn_side)) * plan.inside * mix(0.2, 1.0, verge_gate);
     if verge_band > 0.0 {
         let verge_mottle = mix(0.45, 1.0, smoothstep(0.25, 0.75, vg_noise(p * 0.7 + 13.0)));
-        let verge_tone = mix(vec3f(dot(grass, VG_LUMA)) * vec3f(1.04, 0.98, 0.76) * 0.86, VG_ROOT_EARTH * 2.2, 0.5);
-        grass = mix(grass, verge_tone, verge_band * verge_mottle * 0.45);
+        let verge_tone = mix(vec3f(dot(grass, VG_LUMA)) * vec3f(1.12, 0.93, 0.98) * 0.86, VG_ROOT_EARTH * 2.2, 0.5);
+        grass = mix(grass, verge_tone, verge_band * verge_mottle * 0.6);
     }
     // At the foot of what stands on the turf the grass thins, darkens and browns.
     let foot = smoothstep(0.0, 0.45, 1.0 - plan.open) * plan.inside;
