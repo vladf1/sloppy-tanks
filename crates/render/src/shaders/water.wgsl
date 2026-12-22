@@ -458,9 +458,9 @@ fn creek_water(input: WaterOut, footprint: f32) -> vec3f {
 
     // Foam where the current breaks against the banks, and riffles' threads down it.
     let bank = CREEK_HALF_WIDTH - abs(off);
-    let edge = (1.0 - smoothstep(0.0, 0.8, bank)) * clamp(0.5 + height * 1.2, 0.15, 0.8);
+    let edge = (1.0 - smoothstep(0.15, 1.35, bank)) * clamp(0.58 + height * 1.2, 0.25, 0.9);
     let riffle = smoothstep(0.16, 0.5, height) * 0.14;
-    let foam = foam_cover(chop.a * 0.5 + bed.y * 0.6, max(edge, riffle)) * 0.6;
+    let foam = foam_cover(chop.a * 0.5 + bed.y * 0.6, max(edge, riffle)) * 0.72;
     color = mix(color, CREEK_FOAM, foam);
     // Damp shade where the water meets the bank.
     return color * mix(0.55, 1.0, smoothstep(0.0, 0.6, bank));

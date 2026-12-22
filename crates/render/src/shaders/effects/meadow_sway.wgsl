@@ -604,7 +604,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         berm = tread_berm * smoothstep(0.35, 0.9, fresh);
     }
     // Water stands in the deepest ruts and the junctions' potholes, in a ring of mud.
-    let puddle = smoothstep(0.46, 0.55, standing);
+    var puddle = smoothstep(0.44, 0.56, standing);
     let mud_rim = smoothstep(0.01, 0.24, standing);
     let wet = max(standing * 0.85, rut * fresh * 0.35);
 
@@ -766,15 +766,15 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             let shoulder = (1.0 + clamp(facing, -0.4, 0.4) * 0.6 * round) * mix(1.0 - 0.26 * round, 1.0, smoothstep(0.0, 0.045, gap)) * (1.0 - 0.26 * sunk);
             let kind = fract(pick.x * 13.1);
             var granite = mix(vg_linear(0x7b7a78), vg_linear(0xa19d95), pick.y);
-            granite = select(granite, mix(vg_linear(0x977f62), vg_linear(0xb09872), pick.y), kind > mix(0.95, 0.45, smoothstep(0.35, 0.65, bow.x)));
-            granite = select(granite, vg_linear(0x86684f), kind > mix(0.99, 0.84, smoothstep(0.45, 0.7, bow.y)));
-            granite = select(granite, mix(vg_linear(0x4e5054), vg_linear(0x66676a), pick.y), fract(pick.x * 5.7) < mix(0.26, 0.06, smoothstep(0.3, 0.6, bow.x)));
+            granite = select(granite, mix(vg_linear(0x94846b), vg_linear(0xa9977a), pick.y), kind > mix(0.95, 0.45, smoothstep(0.35, 0.65, bow.x)));
+            granite = select(granite, vg_linear(0x846e5b), kind > mix(0.99, 0.84, smoothstep(0.45, 0.7, bow.y)));
+            granite = select(granite, mix(vg_linear(0x606162), vg_linear(0x707070), pick.y), fract(pick.x * 5.7) < mix(0.26, 0.06, smoothstep(0.3, 0.6, bow.x)));
             granite = mix(granite, mix(vg_linear(0x9f9686), vg_linear(0xb5ac99), pick.x), kerb);
             granite = mix(mix(vg_linear(0x807b73), vg_linear(0x9a9486), kerb * 0.8), granite, mix(0.15, 1.0, joint_view));
             granite = granite * mix(1.0, mix(0.9, 1.08, dirt_detail * 0.5), mid);
             granite = granite * mix(1.0, mix(0.88, 1.08 + lane * 0.06, crown), sett_view);
-            granite = granite * mix(1.0, mix(0.76, 1.12, fract(pick.y * 7.9 + pick.x * 2.3)) * shoulder, joint_view);
-            granite = granite * (1.0 + lane * 0.14);
+            granite = granite * mix(1.0, mix(0.82, 1.08, fract(pick.y * 7.9 + pick.x * 2.3)) * shoulder, joint_view);
+            granite = granite * (1.0 + lane * 0.06);
             // The bake's drifts of loam and dust stain the stones too.
             granite = granite * clamp(dot(soil, VG_LUMA) / 0.16, 0.6, 1.3);
             let dust = clamp(0.1 + (1.0 - lane) * 0.2 + (1.0 - crown) * 0.35, 0.0, 0.75) * (1.0 - lane * 0.5);
@@ -807,10 +807,12 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         let to_camera = frame.camera_position.xyz - f.world;
         let view_up = normalize(to_camera).y;
         let depth = smoothstep(0.45, 1.0, standing);
+        // The proudest setts stand out of the shallows, wet to their crowns.
+        puddle = puddle * (1.0 - paved_stone * paved_crown * (1.0 - smoothstep(0.5, 0.72, standing)) * 0.8);
         // From above the bed shows through, soaked dark, and dims as the water deepens;
         // from a tank's seat the water hides it.
         let seated = 1.0 - smoothstep(0.35, 0.65, view_up);
-        let water = mix(color * mix(vec3f(0.42, 0.4, 0.37), vec3f(0.62, 0.58, 0.52), seated), vg_linear(0x2a251c),
+        let water = mix(color * mix(mix(vec3f(0.82, 0.81, 0.8), vec3f(0.44, 0.44, 0.45), smoothstep(0.0, 0.45, depth)), vec3f(0.62, 0.58, 0.52), seated), vg_linear(0x2a251c),
             depth * mix(0.45, 0.8, seated));
         // What the ray off the water passes over: still water, and it meets the sky; the
         // shore, and it meets the bank. The plan's second mip softens the one into the other.
@@ -827,7 +829,11 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             smoothstep(0.14, 0.24, view_up + (cloud - 0.5) * 0.12));
         let mirrored = mix(overhead, mix(vg_linear(0x3d3428), ahead, smoothstep(0.1, 0.7, open_water)), seated);
         let graze = 1.0 - clamp(view_up, 0.0, 1.0);
-        let fresnel = mix(0.05, 0.21, seated) + (0.28 * graze * graze + 0.22) * graze * graze * seated;
+        // From above the sky glints in patches a stride across, broken where the water
+        // stirs and gone at its edge.
+        let still = ground_noise(vec2f(p.x * 0.6 + p.y * 0.4, p.y * 1.1 - p.x * 0.7) + 71.0).x;
+        let glint = smoothstep(0.38, 0.6, cloud * 0.35 + still * 0.65) * smoothstep(0.02, 0.4, depth);
+        let fresnel = mix(0.05 + glint * 0.19, 0.21, seated) + (0.28 * graze * graze + 0.22) * graze * graze * seated;
         color = mix(color, water * mix(1.0, 0.35, seated * depth), puddle);
         // Its own light, so the reflection holds in shade too; the surface stays
         // matte to the lighting, which would mirror the whole bright sky as foil.

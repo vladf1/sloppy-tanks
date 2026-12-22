@@ -541,10 +541,10 @@ fn lies_under(p: DVec3, top: DVec3, panel: &[DVec3; 3]) -> bool {
 
 /// What a tract house's stucco keeps of its paint at its foot, linear: dust and splashed
 /// soil, warmer than the coded cottages' grime.
-const STUCCO_FOOT: [f32; 3] = [0.5, 0.44, 0.37];
+const STUCCO_FOOT: [f32; 3] = [0.61, 0.58, 0.55];
 /// The splash band over the plinth, where rain throws the soil up the wall: its height (m)
 /// and how much of the way from the foot's light to clean the wall has come at its top.
-const SPLASH_BAND: (f64, f32) = (0.55, 0.62);
+const SPLASH_BAND: (f64, f32) = (0.7, 0.72);
 
 /// Cuts the `wall`'s triangles that cross the level `y` in two along it, so its vertex
 /// colours can turn there.
@@ -588,13 +588,27 @@ fn cut_across(wall: &mut Mesh, y: f32) {
 /// The streaks rain leaves down the stucco under a window's sill: how far out from the
 /// pane the wall's face stands and the sill's height (`house_kit.py`), how far proud of
 /// the wall they are drawn and past the pane they reach on either side, their length down
-/// the wall (m), and what they keep of the wall's light at the sill, across it.
+/// the wall (m).
 const PANE_DEPTH: f64 = 0.11;
 const SILL_HEIGHT: f64 = 0.035;
 const STREAK_PROUD: f64 = 0.006;
 const STREAK_PAST: f64 = 0.06;
-const STREAK_LENGTH: (f64, f64) = (0.35, 0.8);
-const STREAK_LIGHT: [f32; 4] = [1.0, 0.62, 0.78, 1.0];
+const STREAK_LENGTH: (f64, f64) = (0.5, 1.3);
+/// The drips: how far along the sill each edge between them lies, what the wall keeps of
+/// its light there under the sill, and how much of the streak's length it runs down.
+const DRIPS: [(f64, f32, f64); 7] = [
+    (0.0, 1.0, 0.3),
+    (0.1, 0.6, 1.0),
+    (0.27, 0.91, 0.5),
+    (0.48, 0.7, 0.75),
+    (0.7, 0.93, 0.4),
+    (0.9, 0.64, 0.85),
+    (1.0, 1.0, 0.3),
+];
+/// What the wall's returns into a window, round its pane, keep of the wall's light.
+const REVEAL_LIGHT: f32 = 0.5;
+/// How far past its pane a window's frame reaches at most (m).
+const FRAME_REACH: f64 = 0.12;
 
 /// Adds the streaks under each of `panes`' windows to its `wall`, in the wall's own draw:
 /// their light (the wall's elsewhere) is left in the vertex colours for [`soil`]. None
@@ -611,18 +625,42 @@ fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
             (low.min(widen(p)), high.max(widen(p)))
         });
     let metres = uv_per_metre(Surface::Siding) as f32;
-    for quad in panes_indices.as_chunks::<6>().0 {
-        let out = widen(panes.normals[quad[0] as usize]);
-        if out.y.abs() > 0.01 {
-            continue;
-        }
-        let along = DVec3::Y.cross(out).normalize();
-        let corners = quad.iter().map(|&i| widen(panes.positions[i as usize]));
-        let (mut low, mut high) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
-        let depth = widen(panes.positions[quad[0] as usize]).dot(out);
-        for p in corners {
-            let p = DVec3::new(p.dot(along), p.y, 0.0);
-            (low, high) = (low.min(p), high.max(p));
+    let faces = wall.positions.len();
+    // The upright panes: how far out each one's wall faces, which way its width runs, and
+    // its corners across and up.
+    let upright: Vec<(DVec3, DVec3, f64, DVec3, DVec3)> = panes_indices
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .filter_map(|quad| {
+            let out = widen(panes.normals[quad[0] as usize]);
+            if out.y.abs() > 0.01 {
+                return None;
+            }
+            let along = DVec3::Y.cross(out).normalize();
+            let depth = widen(panes.positions[quad[0] as usize]).dot(out);
+            let corners = quad.iter().map(|&i| widen(panes.positions[i as usize]));
+            let (low, high) = corners.fold(
+                (DVec3::INFINITY, DVec3::NEG_INFINITY),
+                |(low, high), p| {
+                    let p = DVec3::new(p.dot(along), p.y, 0.0);
+                    (low.min(p), high.max(p))
+                },
+            );
+            Some((out, along, depth, low, high))
+        })
+        .collect();
+    for &(out, along, depth, low, high) in &upright {
+        for i in 0..faces {
+            let p = widen(wall.positions[i]);
+            let (u, inward) = (p.dot(along), p.dot(out) - depth);
+            if widen(wall.normals[i]).dot(out).abs() < 0.5
+                && (low.x - FRAME_REACH..high.x + FRAME_REACH).contains(&u)
+                && (low.y - FRAME_REACH..high.y + FRAME_REACH).contains(&p.y)
+                && (-0.05..PANE_DEPTH + 0.02).contains(&inward)
+            {
+                wall.colors[i] = [REVEAL_LIGHT; 3];
+            }
         }
         let chance = ((low.x * 12.9898 + low.y * 78.233 + depth * 37.719).sin() * 43_758.547)
             .fract()
@@ -630,6 +668,11 @@ fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
         let top = low.y - SILL_HEIGHT;
         let length = (STREAK_LENGTH.0 + (STREAK_LENGTH.1 - STREAK_LENGTH.0) * chance)
             .min(top - PLINTH - 0.1);
+        // It ends above the head of a window below it.
+        let length = upright
+            .iter()
+            .filter(|(_, _, _, l, h)| h.y < low.y && l.x < high.x + 0.2 && h.x > low.x - 0.2)
+            .fold(length, |length, (.., h)| length.min(top - h.y - 2.0 * FRAME_REACH));
         if length < 0.15 {
             continue;
         }
@@ -646,11 +689,11 @@ fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
         let (Some(indices), first) = (&mut wall.indices, wall.positions.len() as u32) else {
             return;
         };
-        for (k, light) in STREAK_LIGHT.into_iter().enumerate() {
-            // Heavier toward one end or the other, as the sill drains.
-            let share = [0.0, 0.16, 0.84, 1.0][if chance < 0.5 { k } else { 3 - k }];
+        for k in 0..DRIPS.len() {
+            // From one end of the sill or the other.
+            let (share, light, run) = DRIPS[if chance < 0.5 { k } else { DRIPS.len() - 1 - k }];
             let u = from + (to - from) * share;
-            for (y, light) in [(top, light), (top - length, 1.0)] {
+            for (y, light) in [(top, light), (top - length * run, 1.0)] {
                 let p = along * u + out * (depth + PANE_DEPTH + STREAK_PROUD) + DVec3::Y * y;
                 wall.positions.push(narrow(p));
                 wall.normals.push(narrow(out));
@@ -658,7 +701,7 @@ fn streak_wall(wall: &mut Mesh, panes: &Mesh, entry: &[(Surface, Arc<Mesh>)]) {
                 wall.colors.push([light, light * 0.985, light * 0.96]);
             }
         }
-        for k in 0..3 {
+        for k in 0..DRIPS.len() as u32 - 1 {
             let a = first + 2 * k;
             // Wound to face out whichever end they start from.
             indices.extend(if chance < 0.5 {

@@ -26,9 +26,9 @@ pub const CLAPBOARD_TEXTURE: &str = "textures/houses/clapboard.webp";
 pub const BRICK_TEXTURE: &str = "textures/houses/brick.webp";
 /// Mortared fieldstone of the cottage plinths and steps.
 pub const STONE_TEXTURE: &str = "textures/houses/stone.webp";
-/// Dash-finish stucco, small rounded bumps, near white for paint tints. A model's
-/// walls carry the clapboard's texture density whatever their finish; the stucco
-/// repeats within it (`house_model.rs`).
+/// Hand-floated plaster, sand and the float's lumps, near white for paint tints. A
+/// model's walls carry the clapboard's texture density whatever their finish; how often
+/// the stucco repeats within it is in `house_model.rs`.
 pub const STUCCO_TEXTURE: &str = "textures/houses/stucco.webp";
 /// A solar array's cells: dark navy in fine silver gaps, painted in its own colours.
 pub const SOLAR_TEXTURE: &str = "textures/houses/solar.webp";

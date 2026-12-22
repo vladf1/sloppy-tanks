@@ -157,9 +157,10 @@ fn vg_clumps(p: vec2f) -> f32 {
             let at = cell + vec2f(f32(x), f32(y));
             let place = vg_hash2(at + 311.0);
             let own = vg_hash2(at + 77.0);
-            let size = mix(0.3, 0.68, own.x);
+            // Many small, a few big.
+            let size = mix(0.22, 0.95, own.x * own.x * own.x);
             let off = (q - at - 0.5 - (place - 0.5) * 0.8) / size;
-            top = max(top, (1.0 - dot(off, off)) * mix(0.6, 1.0, own.x) * step(own.y, mix(0.25, 0.85, crowd)));
+            top = max(top, (1.0 - dot(off, off)) * mix(0.55, 1.0, own.x) * step(own.y, mix(0.25, 0.85, crowd)));
         }
     }
     return smoothstep(0.0, 0.6, top);
@@ -204,7 +205,7 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
         let drift = vg_noise(p * 0.12 + 91.0) * 0.64 + vg_noise(p * 0.5 + 12.0) * 0.36;
         let clover_drift = smoothstep(0.5, 0.58, drift) * calm;
         let heads = smoothstep(0.66, 0.8, vg_noise(p * 3.1 + 44.0));
-        grass = mix(grass, mix(grass * vec3f(0.56, 0.76, 0.7), grass * vec3f(1.05, 1.08, 1.3), heads * 0.6), clover_drift * 0.85);
+        grass = mix(grass, mix(grass * vec3f(0.68, 0.87, 0.7), grass * vec3f(1.05, 1.08, 1.25), heads * 0.6), clover_drift * 0.85);
         // Stretches grazed down to the thatch, straw and a little earth between the blades.
         let grazed = smoothstep(0.64, 0.8, vg_noise(p * 0.23 + 57.0) * 0.6 + vg_noise(p * 0.85 + 21.0) * 0.4) * (1.0 - clover_drift) * calm;
         grass = mix(grass, mix(vec3f(dot(grass, VG_LUMA)) * vec3f(1.08, 1.1, 0.92), VG_ROOT_EARTH * 1.5, 0.12), grazed * 0.45);
@@ -212,15 +213,15 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
         let along = dot(p, VG_WIND) + (vg_noise(p * 0.09 + 34.0) - 0.5) * 7.0;
         let across = dot(p, vec2f(-VG_WIND.y, VG_WIND.x)) + (vg_noise(p * 0.07 + 83.0) - 0.5) * 9.0;
         let lay = vg_noise(vec2f(along * 0.3, across * 1.5)) * 0.65 + vg_noise(vec2f(along * 0.55 + 9.0, across * 2.6)) * 0.35;
-        grass = grass * mix(vec3f(1.0), mix(vec3f(0.78, 0.84, 0.82), vec3f(1.2, 1.16, 1.02), smoothstep(0.25, 0.75, lay)), calm * 0.8);
-        // Clumps of coarser grass, their tips lit toward the sun, dark at the roots and in
-        // the shade behind.
+        grass = grass * mix(vec3f(1.0), mix(vec3f(0.86, 0.93, 0.85), vec3f(1.17, 1.14, 1.0), smoothstep(0.25, 0.75, lay)), calm * 0.8);
+        // Clumps of coarser grass, their tips lit toward the sun and a deeper green at the
+        // roots and in the shade behind: never dark without its lit side.
         let stand = vg_clumps(p);
         let sunward = vg_clumps(p + normalize(frame.sun_direction.xz + vec2f(1e-4, 0.0)) * VG_CLUMP_SHADE);
         let tips = max(stand - sunward, 0.0) * calm;
         let roots = max(sunward - stand, 0.0) * calm;
-        grass = grass * mix(vec3f(1.0), vec3f(0.84, 0.93, 0.78), stand * calm);
-        grass = grass * (1.0 + min(tips, 0.65) * vec3f(0.82, 0.72, 0.45)) * (1.0 - min(roots, 0.7) * vec3f(0.72, 0.6, 0.62));
+        grass = grass * mix(vec3f(1.0), vec3f(0.92, 0.98, 0.86), stand * calm);
+        grass = grass * (1.0 + min(tips, 0.65) * vec3f(0.82, 0.74, 0.42)) * (1.0 - min(roots, 0.7) * vec3f(0.42, 0.25, 0.44));
         // Paths cross the lawns slantwise every VG_PATH_GAP m, bending as they go.
         let bend = (vg_noise(p * 0.045 + 15.0) - 0.5) * 9.0 + (vg_noise(p * 0.2 + 66.0) - 0.5) * 1.6;
         let off_path = abs(fract((p.x * 0.55 + p.y * 0.835 + bend) / VG_PATH_GAP) - 0.5) * VG_PATH_GAP;

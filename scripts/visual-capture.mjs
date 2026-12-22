@@ -116,7 +116,10 @@ async function openMap(map) {
 /**
  * Holds the clock from here on: `window.__steps(n)` advances n frames of 1/60 s. The
  * timeline starts on a whole second past the page's own clock, which never runs back, so
- * GO's first frame takes the same capped step in every run.
+ * GO's first frame takes the same capped step in every run. The frames after it fall a
+ * quarter tick past the ticks: on them, rounding (which differs with the second the
+ * timeline starts at) would decide whether a frame runs one tick, none or two, and the
+ * same seed would play a slightly different match.
  */
 async function holdClock(page) {
   await page.evaluate((stepMs) => {
@@ -125,7 +128,8 @@ async function holdClock(page) {
     let frame = 0;
     window.__steps = async (count) => {
       for (let index = 0; index < count; index++) {
-        shell.hold(origin + frame++ * stepMs);
+        shell.hold(origin + (frame && frame + 0.25) * stepMs);
+        frame++;
         await shell.frame([]);
       }
     };

@@ -586,12 +586,16 @@ function pageInstruments({ settingsJson, freezeClock, hz }) {
     return row;
   };
 
-  /** `count` frames from frame `first` of the `--hz` timeline starting at `origin` (ms). */
+  /** `count` frames from frame `first` of the `--hz` timeline starting at `origin` (ms).
+   * Every frame but the first falls a quarter tick past the simulation's ticks: on them,
+   * rounding (which differs with the second `origin` is) would decide whether a frame runs
+   * one tick, none or two, and two runs would time slightly different matches. */
   bench.run = async ({ first, count, origin, probeLast }) => {
     const rows = [];
     for (let index = 0; index < count; index++) {
       const frame = first + index;
-      const row = await bench.step(origin + frame * (1000 / hz), probeLast && index === count - 1);
+      const time = origin + frame * (1000 / hz) + (frame > 0 ? 1000 / 240 : 0);
+      const row = await bench.step(time, probeLast && index === count - 1);
       row.frame = frame;
       rows.push(row);
     }
