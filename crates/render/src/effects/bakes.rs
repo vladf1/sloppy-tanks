@@ -62,14 +62,14 @@ impl TextureBake {
     }
 }
 
-/// Harbor Havoc's ground wear (`harbor_apron_wear.wgsl`): 6.25 cm texels over the
-/// 128 m round the arena, two or three pixels each from the gameplay camera, enough for
-/// the tyre lines, cracks and patches it holds beside the stains and wheel paths; the
-/// aggregate and the sawn joints stay per pixel.
+/// Harbor Havoc's ground wear (`harbor_apron_wear.wgsl`): 12.5 cm texels over the
+/// 128 m round the arena, enough for the stains, wheel paths, tyre lines, cracks and
+/// repairs it holds, none of them narrower than a texel; the aggregate and the sawn
+/// joints stay per pixel. Twice the size drew the cracks finer for 17 MB more.
 pub const HARBOR_APRON_WEAR: TextureBake = TextureBake {
     key: effects_scenery::HARBOR_APRON_WEAR,
-    width: 2048,
-    height: 2048,
+    width: 1024,
+    height: 1024,
     source: None,
     wgsl: &[
         HARBOR_APRON_WGSL,
@@ -93,11 +93,11 @@ pub const VILLAGE_GROUND_BAKE: TextureBake = TextureBake {
 };
 
 /// Dusty Dig's broken stone (`quarry_rock_bake.wgsl`): a page of fractured rock face
-/// and a page of flaking caprock, repeating, about 7 mm a texel.
+/// and a page of flaking caprock, repeating, about a centimetre a texel.
 pub const QUARRY_ROCK_RELIEF: TextureBake = TextureBake {
     key: effects_scenery::QUARRY_ROCK_RELIEF,
-    width: 1536,
-    height: 768,
+    width: 1024,
+    height: 512,
     source: None,
     wgsl: &[wgsl!(
         "shaders/effects/quarry_rock_pages.wgsl",
