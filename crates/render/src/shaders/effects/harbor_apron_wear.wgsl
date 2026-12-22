@@ -12,8 +12,9 @@ const WEAR_ALBEDO = 0.33;
 // Roughness of the bare concrete (`harbor_surfaces::APRON_ROUGHNESS`).
 const WEAR_CONCRETE_ROUGHNESS = 0.92;
 
-// What sun and salt have taken the whole yard to, over its concrete's own colour.
-const WEAR_BLEACH = vec3f(1.03, 1.055, 1.1);
+// What sun and salt have taken the whole yard to, over its concrete's own colour, less what
+// `APRON_SLAB_FILL` adds to it in the sun.
+const WEAR_BLEACH = vec3f(1.005, 1.04, 1.145);
 
 // Cracks no thinner than the bake resolves, metres.
 const WEAR_CRACK = 0.07;
@@ -361,26 +362,20 @@ fn wear_concrete(p: vec2f, grime: f32, mottle: f32, offsets: vec4f, fixture: vec
         * smoothstep(0.3, 1.2, fixture.x);
     m = m * wear_tint(vec3f(0.4, 0.375, 0.345), clamp(paths, 0.0, 1.0) * 0.68 * mix(0.8, 1.1, mottle));
     roughness = mix(roughness, 0.8, clamp(paths, 0.0, 1.0) * 0.6);
-    // Two cut-outs, in opposite yards: one made good in cold-lay asphalt, a plain bay
-    // between the saw's cuts; one in new concrete, an L that starts from a slab joint. Each
-    // keeps the yard's own dirt and has a grain of its own.
-    if quarter == 0.0 || quarter == 3.0 {
-        let tarred = quarter == 0.0;
-        let mend_at = q - select(vec2f(12.0, 30.0), vec2f(14.6, 32.2), tarred);
-        let mend_bay = abs(mend_at - select(vec2f(1.5, 1.1), vec2f(1.7, 1.15), tarred)) - select(vec2f(1.5, 1.1), vec2f(1.7, 1.15), tarred);
+    // One cut-out, in the far right yard, made good in new concrete: an L that starts from a
+    // slab joint, under the yard's own dirt and with a grain of its own.
+    if quarter == 3.0 {
+        let mend_at = q - vec2f(12.0, 30.0);
+        let mend_bay = abs(mend_at - vec2f(1.5, 1.1)) - vec2f(1.5, 1.1);
         let mend_leg = abs(mend_at - vec2f(0.65, 2.2)) - vec2f(0.65, 1.7);
-        let mend_d = min(max(mend_bay.x, mend_bay.y), select(max(mend_leg.x, mend_leg.y), 1e3, tarred));
+        let mend_d = min(max(mend_bay.x, mend_bay.y), max(mend_leg.x, mend_leg.y));
         let ragged = (apron_noise(p * 2.3 + 15.0) - 0.5) * 0.24 + (apron_noise(p * 6.1 + 33.0) - 0.5) * 0.14;
         let own_grain = mix(0.86, 1.12, apron_noise(p * 4.3 + 61.0)) * mix(0.97, 1.03, apron_noise(vec2f(p.x * 0.7, p.y * 5.0)));
-        let filled = 1.0 - smoothstep(-0.05, 0.04, mend_d + select(0.02, 0.35, tarred) * ragged);
-        m = m * wear_tint(select(vec3f(1.05, 1.08, 1.12), vec3f(0.56, 0.555, 0.56), tarred) * own_grain, filled * 0.9);
-        // Tar squeezed out over the cut by a hand's width here and there, and the saw's own
-        // hairline, run on past the corners.
+        let filled = 1.0 - smoothstep(-0.05, 0.04, mend_d + 0.02 * ragged);
+        m = m * wear_tint(vec3f(1.05, 1.08, 1.12) * own_grain, filled * 0.9);
+        // Tar squeezed out over the cut here and there, and the saw's own hairline.
         let tar = (1.0 - smoothstep(0.04, 0.14, abs(mend_d + ragged * 0.6))) * smoothstep(0.3, 0.6, apron_noise(p * 1.6 + 27.0));
-        let sawn = select(1e3, abs(mend_bay.x), mend_bay.y < 0.4);
-        let sawn_across = select(1e3, abs(mend_bay.y), mend_bay.x < 0.4);
-        let hairline = 1.0 - smoothstep(0.01, 0.08, min(sawn, sawn_across));
-        m = m * (1.0 - tar * select(0.25, 0.62, tarred)) * (1.0 - hairline * 0.24);
+        m = m * (1.0 - tar * 0.25) * (1.0 - 0.24 * (1.0 - smoothstep(0.01, 0.08, abs(mend_d))));
         roughness = mix(roughness, 0.86, filled);
     }
     // The drain channel: a dark cast grating between pale new kerbs, and the dirt that rain

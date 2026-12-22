@@ -61,8 +61,11 @@ const APRON_TAR = vec3f(0.028, 0.027, 0.028);
 // It cancels the paint's blue, which the sky's light alone turned navy in shade.
 const APRON_BINDER = vec3f(0.545, 0.55, 0.55);
 // The sunlight that the yard throws back onto its own shade: a share of the sun's, warm, too
-// little to see where the sun lies, so one shadow keeps one colour over slab and lane.
+// little to see where the sun lies, so one shadow keeps one colour over slab and lane. The
+// pale slabs show the sky's blue more: theirs is warmer and takes a little of the blue away
+// (their wear texture gives it back in the sun, `WEAR_BLEACH`).
 const APRON_WARM_FILL = vec3f(0.0115, 0.009, 0.0);
+const APRON_SLAB_FILL = vec3f(0.019, 0.014, -0.023);
 // Length of a relaid stretch of asphalt lane, metres.
 const APRON_SECTION = 23.0;
 // Harbor water level (`harbor_water::HARBOR_WATER_HEIGHT`) and how far the tide
@@ -488,7 +491,7 @@ fn apron_ground(s: ptr<function, Surface>, f: EffectFragment) {
     }
     (*s).normal = normalize(apron_relief((*s).normal, dpx, dpy, relief_dh) + tilt);
     (*s).color = color * wear.rgb;
-    (*s).emissive = (*s).color * frame.sun_color.rgb * APRON_WARM_FILL;
+    (*s).emissive = (*s).color * frame.sun_color.rgb * select(APRON_SLAB_FILL, APRON_WARM_FILL, asphalt);
     (*s).roughness = roughness;
 }
 
@@ -819,10 +822,10 @@ fn container_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let groove = smoothstep(0.42, 0.5, rib) * (1.0 - smoothstep(0.9, 0.98, rib)) * step(0.0, inside);
         let own = fract(floor(ribs) * 0.7549 + variant.x * 5.0);
         // Deep and turned from the low sun, a groove still takes the light its ridges throw
-        // into it; only its low spots and its ends lie dark.
-        let low_spot = max(smoothstep(0.56, 0.74, broad), 0.7 * (1.0 - smoothstep(0.1, 0.9, inside)));
-        paint = paint * mix(vec3f(1.0), mix(vec3f(1.22), vec3f(0.74, 0.72, 0.68), low_spot), groove);
-        (*s).emissive = (*s).emissive + paint * frame.sun_color.rgb * CONTAINER_BOUNCE * groove * (1.0 - low_spot) * mix(0.35, 0.8, own);
+        // into it; only its low spots and its ends lie darker, fading along it.
+        let low_spot = max(smoothstep(0.42, 0.88, broad), 0.7 * (1.0 - smoothstep(0.1, 0.9, inside)));
+        paint = paint * mix(vec3f(1.0), mix(vec3f(1.2), vec3f(0.96, 0.95, 0.92), low_spot), groove);
+        (*s).emissive = (*s).emissive + paint * frame.sun_color.rgb * CONTAINER_BOUNCE * groove * (1.0 - 0.5 * low_spot) * mix(0.35, 0.8, own);
         stain = max(stain, groove * (1.0 - smoothstep(0.0, 0.2 + 1.5 * own * own, inside)) * mix(0.5, 1.0, age));
         paint = paint * (1.0 + 0.1 * (1.0 - smoothstep(0.02, 0.06, abs(rib - 0.37))) * step(0.0, inside));
         paint = paint * select(1.0 + 0.4 * (1.0 - smoothstep(0.02, 0.08, box_edge)), mix(0.5, 1.0, smoothstep(-0.02, 0.42, inside)), inside > 0.0);
