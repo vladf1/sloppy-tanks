@@ -404,17 +404,17 @@ fn pixel_hash(col: usize, row: usize) -> f64 {
 
 /// The hue every soil value takes (sRGB, luma 1): the red-orange sand of the
 /// Colorado Plateau's sandstone country rather than bleached buff.
-const SOIL_HUE: [f64; 3] = [1.22, 0.95, 0.85];
+const SOIL_HUE: [f64; 3] = [1.3, 0.93, 0.8];
 /// How much of its luma a soil value keeps in that hue: the dusty sand stays paler
 /// than the red buttes, so dark red tanks and drums still stand out on it.
-const SOIL_VALUE: f64 = 0.895;
+const SOIL_VALUE: f64 = 0.86;
 /// How much of each zone's own tint survives (the road's grey, the spoil's red),
 /// so the floor still zones by colour as well as by value.
-const SOIL_ZONE_TINT: f64 = 0.35;
+const SOIL_ZONE_TINT: f64 = 0.25;
 
 /// How much of the graded roads and gravel beds keeps its grey crushed stone
 /// rather than taking the sand's hue, so they still zone apart from the sand.
-const SOIL_GREY_KEEP: f64 = 0.62;
+const SOIL_GREY_KEEP: f64 = 0.55;
 
 /// The floor's colours, laid out above as buff zones, recast in the hue of
 /// red desert sand: each zone keeps its value and part of its own tint, and
