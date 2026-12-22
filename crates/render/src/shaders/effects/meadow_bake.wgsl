@@ -93,10 +93,13 @@ fn vg_edge(p: vec2f, plan: VgPlan) -> VgEdge {
         edge.root_damp = smoothstep(-0.45, 0.05, edge.lawn_side) * mix(0.35, 0.8, smoothstep(0.3, 0.7, vg_noise(p * 0.08 + 61.0)));
         edge.straw = smoothstep(0.45, 0.8, vg_noise(p * 0.06 + 50.0));
     }
-    // Bald spots a stride across, in the stretches of a lawn that have them: the turf
-    // thins until the soil shows between its clumps.
-    let bald = smoothstep(0.56, 0.8, vg_noise(p * 0.4 + 53.0) * 0.7 + vg_noise(p * 1.5 + 29.0) * 0.3)
-        * smoothstep(0.42, 0.66, vg_noise(p * 0.07 + 83.0) + plan.trampled * 0.3) * plan.inside;
+    // Worn patches a few strides across where something wears the turf: the traffic spilling
+    // off the lanes and through the gates, and the feet of what stands on it, never out in a lawn.
+    let traffic = max(max(smoothstep(0.12, 0.55, plan.trampled), smoothstep(0.04, 0.35, plan.worn) * 0.8), smoothstep(0.12, 0.5, 1.0 - plan.open) * 0.85);
+    var bald = 0.0;
+    if traffic > 0.0 {
+        bald = smoothstep(0.34, 0.6, vg_noise(p * 0.2 + 83.0) * 0.55 + vg_noise(p * 0.55 + 53.0) * 0.3 + vg_noise(p * 1.5 + 29.0) * 0.15) * traffic * plan.inside;
+    }
     edge.cover = (edge.density - 0.5) * 1.2 - bald * 0.95 + (tuft_height - 0.5) * mix(0.25, 0.75, breadth);
     return edge;
 }
@@ -130,10 +133,20 @@ fn vg_land(p: vec2f) -> f32 {
     return vg_swell(p) * 1.25 + bank * plan.inside * 0.6 + mounds + vg_road_berm(p, plan, packed) * 0.08;
 }
 
-// The meadow's colour without the tile's blades, the gusts and the far flower tint.
+// A lawn's own mid green (linear), about its patches' mean.
+const VG_LAWN_EVEN = vec3f(0.116, 0.158, 0.074);
+
+// The meadow's colour without the tile's blades or the gusts.
 fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f32, texel: f32) -> vec3f {
     let lawn = vg_lawn_tone(p);
-    var grass = mix(lawn.rgb, lawn.rgb * vec3f(0.8, 0.92, 0.86), long_grass * 0.75);
+    // Out in a lawn the tones draw together, so what lies on it shows; they part towards its
+    // worn edges and beyond the wall.
+    let calm = plan.inside * (1.0 - smoothstep(0.05, 0.4, max(plan.worn, plan.trampled)));
+    let even = VG_LAWN_EVEN * mix(0.92, 1.08, smoothstep(0.08, 0.22, dot(lawn.rgb, VG_LUMA)));
+    // Drier, lusher and lightly trampled stretches, six to fifteen metres across.
+    let stretch = smoothstep(0.2, 0.8, vg_noise(p * 0.1 + 37.0) * 0.7 + vg_noise(p * 0.21 + 71.0) * 0.3);
+    let sward = mix(lawn.rgb, even, calm * 0.4) * mix(vec3f(1.0), mix(vec3f(0.72, 0.84, 0.79), vec3f(1.27, 1.13, 1.06), stretch), calm);
+    var grass = mix(sward, sward * vec3f(0.8, 0.92, 0.86), long_grass * 0.75);
     // Walked grass: flattened blades, paler and greyer, in scuffs a stride across
     // where the traffic spills onto the turf, and in only some stretches of the
     // turf's last metres, so no halo rings a lawn.
@@ -143,35 +156,35 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
     if walk_drive > 0.0 {
         let scuff = vg_noise(p * 1.1 + 31.0) * 0.6 + 0.2;
         walked = smoothstep(0.35, 0.7, walk_drive + (scuff - 0.5) * 0.8);
-        let khaki = vec3f(dot(grass, VG_LUMA)) * vec3f(1.12, 1.02, 0.7) * mix(0.95, 1.1, scuff);
+        let khaki = vec3f(dot(grass, VG_LUMA)) * vec3f(1.08, 1.0, 0.76) * mix(0.84, 0.98, scuff);
         grass = mix(grass, khaki, walked * 0.4);
     }
     // Clumps a couple of metres across, a shade lighter or darker, and drifts of
     // denser, darker tussocks and sparser, sunnier grazed spots.
-    grass = grass * mix(0.8, 1.16, vg_noise(p * 0.55 + 77.0)) * mix(0.86, 1.12, vg_noise(p * 1.25 + 7.0));
+    grass = grass * mix(1.0, mix(0.8, 1.16, vg_noise(p * 0.55 + 77.0)) * mix(0.86, 1.12, vg_noise(p * 1.25 + 7.0)), 1.0 - calm * 0.4);
     let tussock_field = vg_noise(p * 0.62 + 17.0);
-    grass = mix(grass, grass * vec3f(0.84, 0.9, 0.82), smoothstep(0.55, 0.75, tussock_field) * 0.8 * (1.0 - walked));
-    grass = mix(grass, grass * vec3f(1.16, 1.08, 0.86), smoothstep(0.42, 0.22, tussock_field) * 0.7 * (1.0 - long_grass));
+    grass = mix(grass, grass * vec3f(0.84, 0.9, 0.82), smoothstep(0.55, 0.75, tussock_field) * 0.8 * (1.0 - walked) * (1.0 - calm * 0.5));
+    grass = mix(grass, grass * vec3f(1.16, 1.08, 0.86), smoothstep(0.42, 0.22, tussock_field) * 0.7 * (1.0 - long_grass) * (1.0 - calm * 0.6));
     // Clover and dark clumps break the carpet.
     let clover = smoothstep(0.66, 0.82, vg_noise(p * 1.3 + 2.0)) * (1.0 - wear) * (1.0 - long_grass);
-    grass = mix(grass, vg_linear(0x3f6a36), clover * 0.55);
+    grass = mix(grass, vg_linear(0x3f6a36), clover * mix(0.55, 0.2, calm));
     // The turf's last metre: the earth between thinning blades in some stretches,
     // straw-dry tips in others.
     let thin = (1.0 - edge.density) * smoothstep(-0.15, 0.15, edge.cover);
     grass = mix(grass, mix(grass, VG_ROOT_EARTH, 0.45), thin * (1.0 - edge.straw * 0.5) * 0.55);
-    grass = mix(grass, vec3f(dot(grass, VG_LUMA)) * vec3f(1.1, 1.0, 0.72), thin * edge.straw * 0.15);
+    grass = mix(grass, vec3f(dot(grass, VG_LUMA)) * vec3f(1.05, 0.98, 0.78), thin * edge.straw * 0.12);
     // The verge: the last metre or two of turf before the earth is grazed short,
     // walked and sun-dried, paler and browner in drifts, so every lawn grades into
     // its road instead of stopping at a line.
     let verge_band = (1.0 - smoothstep(0.02, mix(0.06, 0.4, verge_gate), edge.lawn_side)) * plan.inside * mix(0.2, 1.0, verge_gate);
     if verge_band > 0.0 {
         let verge_mottle = mix(0.45, 1.0, smoothstep(0.25, 0.75, vg_noise(p * 0.7 + 13.0)));
-        let verge_tone = mix(vec3f(dot(grass, VG_LUMA)) * vec3f(1.12, 1.04, 0.72), VG_ROOT_EARTH * 2.4, 0.45);
+        let verge_tone = mix(vec3f(dot(grass, VG_LUMA)) * vec3f(1.04, 0.98, 0.76) * 0.86, VG_ROOT_EARTH * 2.2, 0.5);
         grass = mix(grass, verge_tone, verge_band * verge_mottle * 0.45);
     }
     // At the foot of what stands on the turf the grass thins, darkens and browns.
     let foot = smoothstep(0.0, 0.45, 1.0 - plan.open) * plan.inside;
-    grass = mix(grass, mix(grass * vec3f(0.8, 0.74, 0.6), VG_ROOT_EARTH * 1.7, 0.3), foot * 0.75);
+    grass = mix(grass, mix(grass * vec3f(0.78, 0.76, 0.74), vec3f(0.15, 0.13, 0.105), 0.3), foot * 0.75);
     // Out in the valley the pasture is grazed short in some stretches and left
     // rough in others, bracken browning the crests, parcelled into fields of their
     // own tone by hedgerows.
@@ -370,12 +383,7 @@ fn village_ground_bake(uv: vec2f) -> vec4f {
             let trodden = smoothstep(0.58, 0.86, vg_noise(p * 0.18 + 9.0) * 0.7 + vg_noise(p * 0.9 + 2.0) * 0.3) * (1.0 - packed * 0.4);
             extra = max(against * mix(0.75, 1.15, vg_noise(p * 0.6 + 11.0)), trodden * 0.8) / VG_SILT_RANGE;
         } else {
-            // Wildflowers in meadow drifts, never where the ground is worn or walked,
-            // nor in the crop fields.
-            let wear = smoothstep(0.0, 0.9, max(plan.worn, plan.trampled * 0.85));
-            let flowers = vg_noise(p * 0.08 + 61.0) * 0.65 + vg_noise(p * 0.17 + 3.0) * 0.35;
-            let meadow = smoothstep(0.45, 0.72, flowers) * (1.0 - smoothstep(0.1, 0.4, wear));
-            extra = vg_meadow_encode(meadow * (1.0 - plan.field), plan.field);
+            extra = vg_field_encode(plan.field);
         }
         return vec4f(vg_cover_encode(edge.cover), vg_slope_encode(slope.x), vg_slope_encode(slope.y), clamp(extra, 0.0, 1.0));
     }
@@ -390,6 +398,11 @@ fn village_ground_bake(uv: vec2f) -> vec4f {
     let wear = smoothstep(0.0, 0.9, max(plan.worn, plan.trampled * 0.85));
     let stand_field = vg_long_grass(p) + (vg_noise(p * 0.31 + 23.0) - 0.5) * 0.5;
     let long_grass = smoothstep(0.08, 0.4, stand_field) * (1.0 - smoothstep(0.05, 0.45, wear)) * (1.0 - plan.field);
-    let grass = vg_bake_finish(vg_bake_grass(p, plan, edge, long_grass, wear, size), p, plan, size);
+    var grass = vg_bake_finish(vg_bake_grass(p, plan, edge, long_grass, wear, size), p, plan, size);
+    // Wildflower drifts tint the meadows, never where the ground is worn or walked, nor
+    // in the crop fields.
+    let flowers = vg_noise(p * 0.08 + 61.0) * 0.65 + vg_noise(p * 0.17 + 3.0) * 0.35;
+    let meadow = smoothstep(0.45, 0.72, flowers) * (1.0 - smoothstep(0.1, 0.4, wear)) * (1.0 - plan.field);
+    grass = mix(grass, vg_linear(0xe0d8a8), meadow * 0.08);
     return vec4f(sqrt(max(grass, vec3f(0.0))), long_grass);
 }
