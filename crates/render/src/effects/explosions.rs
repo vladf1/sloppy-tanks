@@ -209,6 +209,8 @@ const SUNWARD: [f64; 2] = [-0.87, 0.49];
 const SUNWARD_SHADE: f64 = 0.35;
 /// Puffs are slightly flattened.
 const PUFF_HEIGHT: f64 = 0.9;
+/// How fast a blast's low dust lifts off the ground as it thins (m/s).
+const SKIRT_LIFT: f64 = 0.5;
 /// A blast's dust skirt lies this many times wider than tall and the wind goes on
 /// drawing it out by this much a second.
 const SKIRT_DRAWN: f64 = 1.4;
@@ -285,6 +287,10 @@ const CARD_REACH: f64 = 2.05;
 const ROOM_PUFF_SHARE: f64 = 0.9;
 /// How far (m) a burst in a room is drawn back toward the hole it came in by.
 const ENCLOSED_SETBACK: f64 = 0.2;
+/// How far out from where it went off a blast against a house's wall burns (m).
+const EAVE_CLEARANCE: f32 = 1.3;
+/// How much higher (m) that blast's light hangs, to reach the tiles over both eaves.
+const EAVE_LIGHT_LIFT: f64 = 3.2;
 pub const BLAST_LIGHT_DISTANCE: f32 = 15.0;
 /// How much bigger a shell's burst in a fallen cottage's pile is than its hit on a
 /// wall: the pile's loose dust goes up with it.
@@ -661,6 +667,8 @@ struct Blast {
     /// Inside a cottage, the unit direction to the wall it came in through and how far
     /// that wall is (m): its fire and soot stay on the room's side of it.
     room: Option<([f64; 2], f64)>,
+    /// Beside a house, under its eaves.
+    under_eaves: bool,
     /// What its fireball, column and skirt puffs draw from its phase.
     draws: BlastDraws,
 }
@@ -1280,6 +1288,17 @@ impl ExplosionEffects {
         // A shell's burst in a room stays in the room, at the height it went off, drawn
         // a little back toward the hole it came in by, clear of a wall it struck from
         // inside, whose face its fire would show through.
+        // Against a house's wall it burns out from the face, clear of the eave that hid
+        // most of it from the overhead camera.
+        if kind == Kind::Blast
+            && !blast.enclosed
+            && let Some(face) = self.walls.strike(event.x, HIT_HEIGHT, event.z)
+            && face.material == WallMaterial::Siding
+        {
+            blast.x += f64::from(face.normal.x * EAVE_CLEARANCE);
+            blast.z += f64::from(face.normal.z * EAVE_CLEARANCE);
+            blast.under_eaves = true;
+        }
         if blast.enclosed {
             blast.scale = ENCLOSED_SCALE;
             blast.y = event.height.unwrap_or(1.0);
@@ -1543,7 +1562,14 @@ impl ExplosionEffects {
                         * s
                         * blast.fire_light(t, &blast.look())
                         * if blast.enclosed { ENCLOSED_LIGHT } else { 1.0 },
-                    LIGHT_HEIGHT * s + LIGHT_LIFT + blast.enclosed_lift(),
+                    LIGHT_HEIGHT * s
+                        + LIGHT_LIFT
+                        + blast.enclosed_lift()
+                        + if blast.under_eaves {
+                            EAVE_LIGHT_LIFT
+                        } else {
+                            0.0
+                        },
                 ),
                 Kind::Burnout => (
                     BLAST_LIGHT * BURNOUT_FIRE_SCALE * s * blast.fire_light(t, &blast.look()),
@@ -1886,7 +1912,7 @@ impl ExplosionEffects {
             let jf = j as f64;
             let [r1, r2, r3] = draw.r;
             let age = t - r1 * 0.07;
-            let end = 1.1 + 0.8 * r3;
+            let end = 0.9 + 0.5 * r3;
             // Past its end the billow has thinned to nothing.
             if age <= 0.0 || age >= end {
                 continue;
@@ -1896,7 +1922,7 @@ impl ExplosionEffects {
             let puff = Puff {
                 position: [
                     b.x + draw.cos * reach + WIND[0] * age * 0.9,
-                    0.1 * s + size * 0.15,
+                    0.1 * s + size * 0.15 + SKIRT_LIFT * age,
                     b.z + draw.sin * reach + WIND[1] * age * 0.9,
                 ],
                 size,

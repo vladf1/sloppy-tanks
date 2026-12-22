@@ -1103,7 +1103,7 @@ fn framing(
             continue;
         }
         kit.block(
-            Surface::Wood,
+            Surface::Sheathing,
             DVec3::new(STUD.0, top - plinth - 0.05, STUD.1),
             frame * shift(DVec3::new(u, (top + plinth) / 2.0, z)),
         );
@@ -1132,7 +1132,7 @@ fn framing(
         }
         for (from, to) in runs {
             kit.block(
-                Surface::Wood,
+                Surface::Sheathing,
                 DVec3::new(to - from, STUD.0, STUD.1),
                 frame * shift(DVec3::new((from + to) / 2.0, y, z - STUD.1 * 0.5)),
             );
@@ -1588,7 +1588,7 @@ fn house_wall(
                 DVec2::new(half, roof.wall),
                 DVec2::new(0.0, roof.ridge),
             ];
-            kit.face_with_holes(Surface::Wood, &mirrored(&attic), &high, back);
+            kit.face_with_holes(Surface::Sheathing, &mirrored(&attic), &high, back);
         }
         framing(kit, frame, &outline, &openings, roof.wall);
         plaster_falls(kit, frame, half, roof.wall, &openings, rng);
@@ -1601,7 +1601,7 @@ fn house_wall(
             let (a, b) = (inset(outline[i]), inset(outline[(i + 1) % outline.len()]));
             let out = (a + b) / 2.0 - center;
             kit.quad(
-                Surface::Wood,
+                Surface::Sheathing,
                 [at(a, 0.0), at(b, 0.0), at(b, LINING), at(a, LINING)],
                 frame.transform_vector3(DVec3::new(out.x, out.y, 0.0)),
             );

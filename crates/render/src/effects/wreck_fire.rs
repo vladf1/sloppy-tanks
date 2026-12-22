@@ -60,6 +60,8 @@ const FLAME_SINK: f32 = 0.04;
 const PLUME_DIAMETERS: f32 = 2.5;
 /// Fraction of each opening’s half extents occupied by the flame at its mouth.
 const MOUTH_RADIUS: f32 = 0.94;
+/// A flame is opaque once its fire has reached one over this of its full strength.
+const FLAME_CATCHES: f32 = 3.0;
 const MAIN_FLAME_HEIGHT: f32 = 4.6;
 const VENT_FLAME_HEIGHT: f32 = 1.45;
 const VENT_FIRE: f64 = 0.8;
@@ -78,7 +80,7 @@ const TRAIL_SECONDS: f64 = 2.6;
 /// this (m/s), not one shoved along the ground.
 const REST_SPEED: f32 = 1.2;
 const THROWN_CLIMB: f32 = 2.0;
-const CATCH_RATE: f64 = 3.0;
+const CATCH_RATE: f64 = 7.0;
 const DOUSE_RATE: f64 = 5.0;
 /// Delay before smoke rises at a death whose hull piece was never found (s).
 const UNFOUND_CATCH_SECONDS: f64 = 1.2;
@@ -125,6 +127,9 @@ const SOOT: u32 = 0x1f1d1c;
 const SOOT_HIGH: u32 = 0x3f3e3f;
 /// How much brighter the column's sunlit side is than its middle, and its lee darker.
 const COLUMN_SHADE: f64 = 0.32;
+/// The column is clear over the flame and thickens above it, between these shares of a
+/// puff's trip.
+const COLUMN_THICKENS: [f64; 2] = [0.06, 0.34];
 /// How fast the fire's light on the column dies with height (a power of the trip left):
 /// only the smoke just over the flame is orange, and the rest charcoal.
 const COLUMN_UNDERGLOW_FALL: i32 = 9;
@@ -561,8 +566,11 @@ fn draw(
         // thinning out as it spreads; a puff shows only once the column has climbed
         // to it.
         let grown = smoothstep(burner.column - a * SMOKE_CYCLE, 0.0, 0.6);
-        let opacity =
-            smoke * grown * smoothstep(a, 0.0, 0.2) * (1.0 - smoothstep(a, 0.3, 1.0)) * 0.85;
+        let opacity = smoke
+            * grown
+            * smoothstep(a, COLUMN_THICKENS[0], COLUMN_THICKENS[1])
+            * (1.0 - smoothstep(a, 0.35, 1.0))
+            * 0.85;
         smoke_puff(
             puffs,
             position,
@@ -621,7 +629,9 @@ fn draw(
             } else {
                 VENT_FLAME_HEIGHT
             };
-        let height = well_depth + reach * (0.18 + 0.82 * level);
+        // A fire that has just caught climbs out of its well at once: a plume shorter than
+        // the well is deep showed as a glowing ring with an empty middle.
+        let height = well_depth + reach * (0.55 + 0.45 * level);
         let width = 2.0 * radius * PLUME_DIAMETERS;
         let world = Mat4::from_scale_rotation_translation(
             Vec3::new(
@@ -642,7 +652,8 @@ fn draw(
                 MOUTH_RADIUS * radius / width,
                 well_depth / height,
                 phase as f32,
-                level,
+                // Solid from the moment it catches: only its height grows with the fire.
+                (level * FLAME_CATCHES).min(1.0),
             ],
             [well_depth, width, rectangular, frame as f32],
         ));

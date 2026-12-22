@@ -105,7 +105,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let blown = mix(0.5, rays, smoothstep(0.12, 0.42, radius));
         let r = length(point + warp * 0.3) + (n - 0.5) * 0.26 + (fine - 0.5) * 0.1 + (grit - 0.5) * 0.05;
         let reach = r - (blown - 0.5) * 0.34;
-        let burn = 1.0 - smoothstep(0.17, 0.46, r - (blown - 0.5) * 0.2);
+        let burn = 1.0 - smoothstep(0.18, 0.44, r - (blown - 0.5) * 0.2);
         let bloom = 1.0 - smoothstep(0.2, 0.78, reach);
         let ash = smoothstep(0.24, 0.4, r) * (1.0 - smoothstep(0.46, 0.72, reach)) * smoothstep(0.4, 0.76, fine * 0.4 + n * 0.45 + grit * 0.15);
         let clods = smoothstep(0.36, 0.74, fine * 0.4 + blown * 0.4 + grit * 0.2);
@@ -120,7 +120,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let soil = (*s).color * vec3f(0.98, 0.9, 0.8) * (0.17 + 0.2 * grit) * relief * sunlit;
         var alpha = thrown * 0.55;
         var color = soil * alpha;
-        let soot_alpha = bloom * (0.42 + 0.2 * n + 0.16 * grit);
+        let soot_alpha = bloom * (0.34 + 0.2 * n + 0.18 * grit);
         color = color * (1.0 - soot_alpha) + vec3f(0.05, 0.041, 0.033) * relief * soot_alpha;
         alpha += soot_alpha * (1.0 - alpha);
         let ash_alpha = ash * 0.28;

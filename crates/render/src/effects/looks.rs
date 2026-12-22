@@ -40,7 +40,9 @@ const TRACK_RENDER_ORDER: i32 = 1;
 /// The smoke puffs' pool label, by which the browser finds it for its params.
 pub const PUFF_POOL: &str = "blast puffs";
 const PUFF_RENDER_ORDER: i32 = 2;
-const STREAK_RENDER_ORDER: i32 = 3;
+/// A wreck's flames shine through the smoke that hangs over their hatch.
+const FLAME_RENDER_ORDER: i32 = 3;
+const STREAK_RENDER_ORDER: i32 = 4;
 const TRACK_COLOR: u32 = 0x283222;
 const TRACK_OPACITY: f32 = 0.38;
 const GRAVEL_COLOR: u32 = 0xb09c7b;
@@ -295,7 +297,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
         )
     });
     pools.push(PoolDesc {
-        render_order: PUFF_RENDER_ORDER - 1,
+        render_order: FLAME_RENDER_ORDER,
         ..PoolDesc::new(
             "wreck flames",
             super::wreck_fire::plume_mesh(),

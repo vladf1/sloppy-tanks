@@ -243,7 +243,8 @@ impl EffectSystems {
         }
         // A cottage levelled throws nothing of its own: its parts broke and fell where
         // they were struck, each throwing its pieces then.
-        self.wood.event(event, &mut self.random);
+        let breached = self.particles.explosions.walls.breached(event);
+        self.wood.event(event, breached, &mut self.random);
         if let Some(strike) = self.siding_strike(event) {
             self.wood.siding_hit(
                 strike.point,

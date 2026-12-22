@@ -29,11 +29,13 @@ const MIN_HEIGHT: f64 = 0.1;
 const SPLINTER_STRETCH: Vec3 = Vec3::new(0.4, 2.4, 0.4);
 /// Chips and clods are flattened, uneven lumps rather than round beads.
 const CHIP_STRETCH: Vec3 = Vec3::new(1.0, 0.8, 0.9);
-/// Torn plate and flakes of paint are thin and wide.
-const PLATE_STRETCH: Vec3 = Vec3::new(1.3, 0.3, 1.0);
-/// A resting chip's or plate's centre stands this share of its size off the ground.
+/// Torn plate and flakes of paint are thin sheet, longer than they are wide.
+const PLATE_STRETCH: Vec3 = Vec3::new(1.5, 0.12, 0.85);
+/// A resting chip's, plate's or splinter's centre stands this share of its size off the
+/// ground (a plate's tilt props it up more than its thickness).
 const CHIP_REST: f64 = 0.55;
-const PLATE_REST: f64 = 0.26;
+const PLATE_REST: f64 = 0.24;
+const SPLINTER_REST: f64 = 0.52;
 /// A shell striking a container's steel: a hard shower of sparks off the face,
 /// and flakes of its paint and bare metal knocked off it ([minimum, span]).
 const SHEET_SPARKS: Burst = Burst {
@@ -50,8 +52,13 @@ const SHEET_SPARKS: Burst = Burst {
     cools: true,
 };
 const FLAKES: usize = 7;
-const FLAKE_SIZE: [f64; 2] = [0.13, 0.11];
-const BARE_STEEL: u32 = 0x8d9296;
+/// Mostly small flakes and a few torn strips of the panel.
+const FLAKE_SIZE: [f64; 2] = [0.06, 0.15];
+const BARE_STEEL: u32 = 0x5c6063;
+/// How much darker torn sheet is than the container's paint, which its panels show only
+/// through the grime of `container_wear`, and the red-brown primer under it.
+const WORN_PAINT: f32 = 0.42;
+const STEEL_PRIMER: u32 = 0x4c3329;
 /// Concrete and stone spall knocked off a wall by a shell: count, life (s),
 /// size (m) and the grey it is (mixed with the ground's dust at the hit).
 const SPALL: usize = 20;
@@ -525,7 +532,7 @@ impl ParticleEffects {
         let paint = strike.map_or(hex_to_linear(BARE_STEEL), |strike| {
             hex_to_linear(strike.color)
         });
-        let bare = hex_to_linear(BARE_STEEL);
+        let [bare, primer] = [BARE_STEEL, STEEL_PRIMER].map(hex_to_linear);
         let ([x, y, z], back) = Self::burst_from(event, strike);
         let (bx, bz) = back.unwrap_or((0.0, 0.0));
         for i in 0..FLAKES {
@@ -536,10 +543,10 @@ impl ParticleEffects {
             let vx = bx * 2.2 + (random.next_f64() - 0.5) * 3.0;
             let vz = bz * 2.2 + (random.next_f64() - 0.5) * 3.0;
             let vy = 1.0 + random.next_f64() * 2.5;
-            let color = if i % 3 == 0 {
-                bare
-            } else {
-                paint.map(|c| c * 0.85)
+            let color = match i % 7 {
+                0 | 3 => bare,
+                5 => primer,
+                _ => paint.map(|c| c * WORN_PAINT),
             };
             self.particles.push(Particle {
                 splinter: false,
@@ -551,7 +558,7 @@ impl ParticleEffects {
                 vz,
                 life,
                 max: life,
-                size: FLAKE_SIZE[0] + random.next_f64() * FLAKE_SIZE[1],
+                size: FLAKE_SIZE[0] + random.next_f64().powi(2) * FLAKE_SIZE[1],
                 color,
                 hot: if i % 3 == 0 { 0.35 } else { 0.0 },
                 glow: 0.0,
@@ -807,8 +814,10 @@ impl ParticleEffects {
                 return false;
             }
             let rest = q.size
-                * if q.plate || q.splinter {
-                    PLATE_REST * 2.0
+                * if q.splinter {
+                    SPLINTER_REST
+                } else if q.plate {
+                    PLATE_REST
                 } else {
                     CHIP_REST
                 };

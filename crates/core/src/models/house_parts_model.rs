@@ -204,7 +204,7 @@ impl HouseBuild {
             if design.garage.is_some() {
                 Surface::Concrete
             } else {
-                Surface::Wood
+                Surface::Sheathing
             },
             DVec3::new(design.w - 2.0 * WALL_DEPTH, FLOOR_BOARDS, design.d - 2.0 * WALL_DEPTH),
             DMat4::from_translation(DVec3::new(0.0, FLOOR_BOARDS / 2.0, 0.0)),
@@ -478,7 +478,7 @@ fn rooms_into(group: &mut Node, layout: &Structure, pieces: &CottagePieces, draw
             PartKind::Floor => {
                 let boards = DVec3::new(size.x, FLOOR_BOARDS, size.z);
                 rooms.block(
-                    Surface::Wood,
+                    Surface::Sheathing,
                     boards,
                     DMat4::from_translation(DVec3::new(middle.x, part.max.y - FLOOR_BOARDS / 2.0, middle.z)),
                 );
@@ -486,7 +486,7 @@ fn rooms_into(group: &mut Node, layout: &Structure, pieces: &CottagePieces, draw
                 for k in 1..seams {
                     let z = part.min.z + size.z * k as f64 / seams as f64;
                     rooms.block(
-                        Surface::Sheathing,
+                        Surface::Wood,
                         DVec3::new(size.x, SEAM_PROUD, SEAM_WIDTH),
                         DMat4::from_translation(DVec3::new(middle.x, part.max.y + SEAM_PROUD / 2.0, z)),
                     );
@@ -505,7 +505,7 @@ fn rooms_into(group: &mut Node, layout: &Structure, pieces: &CottagePieces, draw
                 for k in 0..=studs {
                     let x = part.min.x + size.x * k as f64 / studs as f64;
                     rooms.block(
-                        Surface::Wood,
+                        Surface::Sheathing,
                         DVec3::new(STUD_WIDTH, size.y, size.z + 2.0 * SEAM_PROUD),
                         DMat4::from_translation(DVec3::new(x, middle.y, middle.z)),
                     );

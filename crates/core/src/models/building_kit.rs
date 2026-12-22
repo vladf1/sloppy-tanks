@@ -59,7 +59,7 @@ const TERRACOTTA: u32 = 0xa0512f;
 const STAINED_WOOD: u32 = 0x76512f;
 /// Old roof boards seen from under the roof: weathered grey-brown deal, which a slab
 /// lying upturned in the sun shows as boards (darker, it read as a black hole).
-const SHEATHING: u32 = 0x7a6650;
+const SHEATHING: u32 = 0x775b3f;
 const LAMP_GLASS: u32 = 0xf1d18f;
 /// Timber freshly split where a building broke apart, paler than its stain.
 const SPLIT_TIMBER: u32 = 0xb48d5c;
