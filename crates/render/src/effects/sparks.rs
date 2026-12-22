@@ -34,6 +34,7 @@ const KIND_TRACER: f32 = 3.0;
 /// A licking flame, with its seed in the kind's fraction (0..0.49).
 const KIND_FLAME: f32 = 4.0;
 const KIND_GROUND_GLOW: f32 = 5.0;
+const KIND_SHELL_SMOKE: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spark {
@@ -350,6 +351,27 @@ pub fn tracer_streak(
         world,
         tint,
         [direction.x, direction.y, direction.z, KIND_TRACER],
+    ))
+}
+
+/// The thin smoke a shell draws `length` metres behind `head`, thinning down its tail.
+pub fn shell_smoke(
+    records: &mut PoolBuffer,
+    head: Vec3,
+    direction: Vec3,
+    width: f32,
+    length: f32,
+    tint: [f32; 4],
+) -> bool {
+    let world = Mat4::from_scale_rotation_translation(
+        Vec3::new(width, length, 1.0),
+        Quat::IDENTITY,
+        head - direction * (length * 0.5),
+    );
+    records.push(record(
+        world,
+        tint,
+        [direction.x, direction.y, direction.z, KIND_SHELL_SMOKE],
     ))
 }
 

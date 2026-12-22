@@ -183,16 +183,19 @@ pub fn pool_descs() -> Vec<PoolDesc> {
 
     // Faceted shards lit like the scene; sparky flecks and hot clods glow
     // through the chip effect's emissive.
-    pools.push(PoolDesc::new(
-        "particles",
-        shard_mesh(),
-        Material {
-            flat_shading: true,
-            effect: custom(DEBRIS_CHIP.name),
-            ..Material::standard(0xffffff, 0.0, 0.85)
-        },
-        MAX_PARTICLES,
-    ));
+    pools.push(PoolDesc {
+        receive_shadow: true,
+        ..PoolDesc::new(
+            "particles",
+            shard_mesh(),
+            Material {
+                flat_shading: true,
+                effect: custom(DEBRIS_CHIP.name),
+                ..Material::standard(0xffffff, 0.0, 0.85)
+            },
+            MAX_PARTICLES,
+        )
+    });
     // Lit like the crowns they fell from; the instance tint is the leaf's color.
     pools.push(PoolDesc {
         receive_shadow: true,

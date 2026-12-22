@@ -11,6 +11,7 @@ use sloppy_core::sim::{CoverKind, DeathStyle, SimEvent, SimEventType};
 
 use super::explosions::ExplosionEffects;
 use super::explosions::blast_scale;
+use super::ground::Ground;
 use super::pool::{PoolBuffer, pose, record};
 use super::random::CosmeticRandom;
 use super::sparks::{BLAST_SPARKS, Burst, EMBERS, METAL_SPARKS, STONE_SPARKS, Sparks};
@@ -27,9 +28,9 @@ const MIN_HEIGHT: f64 = 0.1;
 /// Splinters are long thin chips.
 const SPLINTER_STRETCH: Vec3 = Vec3::new(0.4, 2.4, 0.4);
 /// Chips and clods are flattened, uneven lumps rather than round beads.
-const CHIP_STRETCH: Vec3 = Vec3::new(1.0, 0.62, 0.84);
+const CHIP_STRETCH: Vec3 = Vec3::new(1.0, 0.8, 0.9);
 /// Torn plate and flakes of paint are thin and wide.
-const PLATE_STRETCH: Vec3 = Vec3::new(1.5, 0.26, 1.05);
+const PLATE_STRETCH: Vec3 = Vec3::new(1.3, 0.3, 1.0);
 /// A resting chip's or plate's centre stands this share of its size off the ground.
 const CHIP_REST: f64 = 0.55;
 const PLATE_REST: f64 = 0.26;
@@ -110,11 +111,11 @@ pub fn shard_mesh() -> Mesh {
         let h = ((x * 12.9898 + y * 78.233 + z * 37.719).sin() * 43_758.547)
             .fract()
             .abs();
-        let k = 0.5 + 0.75 * h;
-        let (x, y, z) = (x * k * 1.15, y * k * 0.85, z * k * 0.82);
+        let k = 0.78 + 0.34 * h;
+        let (x, y, z) = (x * k * 1.08, y * k * 0.95, z * k * 0.92);
         // A split face across the top and a chipped corner.
-        let y = y.min(0.4 - 0.3 * x);
-        let x = x.min(0.72 + 0.3 * z);
+        let y = y.min(0.5 - 0.22 * x);
+        let x = x.min(0.7 + 0.25 * z);
         *corner = [x, y, z];
     }
     mesh.compute_vertex_normals();
@@ -188,7 +189,7 @@ const SCRAP_SIZE: [f64; 2] = [0.1, 0.18];
 const DRUM_SCRAP: usize = 7;
 const DRUM_SCRAP_SIZE: [f64; 2] = [0.16, 0.16];
 const DRUM_SCRAP_COLORS: [u32; 3] = [0x8f2a1a, 0x2a2420, 0x5a2a1c];
-const SCRAP_COLORS: [u32; 3] = [0x55534d, 0x6a5444, 0x45433f];
+const SCRAP_COLORS: [u32; 3] = [0x4f4238, 0x7a4f33, 0x3f352d];
 const CLOD_GLOW: [f32; 3] = [2.2, 0.62, 0.09];
 const HURT: Style = Style {
     count: 12,
@@ -426,6 +427,8 @@ impl ParticleEffects {
     fn spall(&mut self, event: &SimEvent, strike: Option<Strike>, random: &mut CosmeticRandom) {
         let dust = self.explosions.ground.dust(event.x, event.z);
         let skin = strike.map(|strike| hex_to_linear(strike.color));
+        let quarry = self.explosions.ground == Ground::Quarry;
+        let soil = self.explosions.ground.soil(event.x, event.z);
         let ([x, y, z], back) = Self::burst_from(event, strike);
         for i in 0..SPALL {
             if self.particles.len() >= MAX_PARTICLES {
@@ -441,7 +444,13 @@ impl ParticleEffects {
             // A few heavy chunks among the grit.
             let size = (SPALL_SIZE[0] + random.next_f64() * SPALL_SIZE[1])
                 * SPALL_SCALES[i % SPALL_SCALES.len()];
-            let grey = hex_to_linear(SPALL_COLORS[i % SPALL_COLORS.len()]);
+            // Sandstone breaks rusty like the quarry's own rubble; the rest grey.
+            let broken = if quarry {
+                soil.clods[i % soil.clods.len()]
+            } else {
+                SPALL_COLORS[i % SPALL_COLORS.len()]
+            };
+            let grey = hex_to_linear(broken);
             let color = match skin {
                 Some(skin) => [0, 1, 2].map(|c| {
                     // Broken stone is darker and greyer than the weathered skin.

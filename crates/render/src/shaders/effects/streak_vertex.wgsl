@@ -6,7 +6,7 @@ fn effect_world(w: ptr<function, EffectWorld>, v: EffectVertex) {
         (*w).position = v.instance_origin + frame.camera_right.xyz * corner.x + frame.camera_up.xyz * corner.y;
         return;
     }
-    if kind > 4.5 {
+    if kind > 4.5 && kind < 5.5 {
         (*w).position = v.instance_origin + vec3f(corner.x, 0.0, corner.y);
         return;
     }

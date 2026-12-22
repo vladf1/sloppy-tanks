@@ -23,7 +23,7 @@ use super::ease::EaseTable;
 use super::explosions::{WIND, smoke_puff};
 use super::pool::{PoolBuffer, record};
 use super::random::CosmeticRandom;
-use super::sparks::{EMBERS, Sparks, ground_glow};
+use super::sparks::{EMBERS, Sparks, glow, ground_glow};
 use crate::color::hex_to_linear;
 
 pub const MAX_BURNING_WRECKS: usize = 12;
@@ -58,7 +58,7 @@ const FLAME_SINK: f32 = 0.04;
 const PLUME_DIAMETERS: f32 = 2.5;
 /// Fraction of each opening’s half extents occupied by the flame at its mouth.
 const MOUTH_RADIUS: f32 = 0.94;
-const MAIN_FLAME_HEIGHT: f32 = 3.8;
+const MAIN_FLAME_HEIGHT: f32 = 4.6;
 const VENT_FLAME_HEIGHT: f32 = 1.45;
 const VENT_FIRE: f64 = 0.8;
 const PLUME_FRAMES: f64 = 144.0;
@@ -83,9 +83,15 @@ const UNFOUND_CATCH_SECONDS: f64 = 1.2;
 /// Seconds between intermittent releases of embers at full burn.
 const EMBER_INTERVAL: [f64; 2] = [0.22, 1.05];
 /// The fire's glow on the ground (m across) and its light. Added light turns
-/// sunlit grass lime, so the glow stays small and faint; the light warms the rest.
-const GLOW_SIZE: f32 = 4.5;
-const GLOW_COLOR: [f32; 3] = [0.9, 0.34, 0.07];
+/// sunlit grass lime, so the glow stays faint and red; the light warms the rest.
+const GLOW_SIZE: f32 = 6.5;
+const GLOW_COLOR: [f32; 3] = [0.95, 0.27, 0.035];
+const GLOW_OPACITY: f64 = 0.4;
+/// The fire's bloom over the hull it burns out of: its diameter (m, times the
+/// vehicle's scale), colour and opacity.
+const BLOOM_SIZE: f32 = 4.2;
+const BLOOM_COLOR: [f32; 3] = [1.5, 0.46, 0.07];
+const BLOOM_OPACITY: f64 = 0.3;
 const FIRE_LIGHT: f64 = 13.0;
 const FIRE_LIGHT_COLOR: u32 = 0xff9a55;
 /// The light's (and the ground glow's) share of the fire, steady whatever the
@@ -601,7 +607,14 @@ fn draw(
         &mut sparks.records,
         Vec3::new(top.x, 0.1, top.z),
         size,
-        [r, g, b, (burner.fire * 0.28) as f32],
+        [r, g, b, (burner.fire * GLOW_OPACITY) as f32],
+    );
+    let [r, g, b] = BLOOM_COLOR;
+    glow(
+        &mut sparks.records,
+        top + Vec3::Y * 0.7,
+        BLOOM_SIZE * scale * (0.95 + 0.05 * flicker as f32),
+        [r, g, b, (burner.fire * BLOOM_OPACITY) as f32],
     );
 }
 

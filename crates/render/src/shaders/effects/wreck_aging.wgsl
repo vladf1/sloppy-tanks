@@ -39,13 +39,13 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // and ragged patches of the scorched paint left on the panels.
     let paint = smoothstep(0.62, 0.8, soot + 0.08 * (1.0 - low) - 0.12 * streak);
     let rusted = smoothstep(0.42, 0.6, soot) * (1.0 - paint) * (1.0 - 0.6 * up);
-    let steel = vec3f(0.062, 0.058, 0.055) * (0.65 + 0.7 * streak);
-    let ash = vec3f(0.2, 0.19, 0.18) * (0.6 + 0.6 * wreck_noise(p * 4.3 + vec2f(2.9, 5.1)));
+    let steel = vec3f(0.046, 0.042, 0.04) * (0.65 + 0.7 * streak);
+    let ash = vec3f(0.12, 0.112, 0.105) * (0.6 + 0.6 * wreck_noise(p * 4.3 + vec2f(2.9, 5.1)));
     let ashen = up * smoothstep(0.4, 0.7, wreck_noise(p * 1.7 + vec2f(9.1, 4.4)));
     var burnt = mix(steel, vec3f(0.13, 0.07, 0.04) * (0.7 + 0.5 * streak), rusted * 0.85);
     burnt = mix(burnt, ash, ashen * 0.75);
     // The paint left is scorched: darker, browner, sootier low down.
-    let scorched = (*s).color * vec3f(0.5, 0.44, 0.38) * (0.6 + 0.3 * soot - 0.25 * low);
+    let scorched = (*s).color * vec3f(0.4, 0.34, 0.29) * (0.6 + 0.3 * soot - 0.25 * low);
     let char_color = mix(burnt, scorched, paint * 0.85);
     (*s).color = mix((*s).color * (0.86 + 0.2 * soot - 0.12 * low), char_color, charred);
     (*s).color *= mix(1.0, 0.85 + 0.15 * brightness / 0.8, 1.0 - charred);

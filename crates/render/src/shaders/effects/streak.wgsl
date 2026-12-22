@@ -7,7 +7,8 @@
 // sits on the origin, 3 a tracer centred like a streak, white-hot at its head and
 // fading down a tapered tail, 4 (plus a seed fraction) a licking flame based like
 // a tongue, rising out of its opening in tongues that burn from yellow through
-// orange to red, 5 firelight lying flat on the ground. Tint = linear HDR color
+// orange to red, 5 firelight lying flat on the ground, 6 the thin smoke a shell
+// draws behind it, newest at its head. Tint = linear HDR color
 // and opacity.
 fn streak_hash(p: vec2f) -> f32 {
     var q = fract(vec3f(p.x, p.y, p.x) * 0.1031);
@@ -102,7 +103,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let radius = length(f.uv * 2.0 - 1.0);
         let fall = clamp(1.0 - radius, 0.0, 1.0);
         shape = fall * fall;
-        core = pow(fall, 6.0);
+        // Only a flash burns white at its heart; a fire's bloom stays its own colour.
+        core = pow(fall, 6.0) * smoothstep(1.6, 2.6, f.tint.r);
     } else if kind < 2.5 {
         // A tongue of flame: wide and white at its base, ragged and licking to
         // its tip.
@@ -113,10 +115,25 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let body = 1.0 - smoothstep(half_width * 0.35, half_width, across);
         shape = body * smoothstep(0.0, 0.08, along) * (1.0 - smoothstep(0.7, 1.0, along));
         core = body * (1.0 - smoothstep(0.0, 0.45, along)) * (1.0 - smoothstep(0.0, half_width * 0.5, across)) * 0.6;
+    } else if kind > 5.5 {
+        // A shell's smoke: a thread at the shell that widens, wanders and tears as it
+        // ages down the trail. Its noise is laid along the world, so the smoke hangs
+        // where the shell left it while the quad moves on.
+        let at = dot(f.world, f.instance_data.xyz);
+        let age = 1.0 - along;
+        let wander = (streak_noise(vec2f(at * 0.8, 3.7)) - 0.5) * 0.9 * age;
+        let torn = streak_noise(vec2f(at * 2.1, f.uv.x * 2.0));
+        let body = 1.0 - smoothstep(0.0, 0.16 + 0.5 * age, abs(f.uv.x * 2.0 - 1.0 - wander));
+        (*s).opacity *= body * (0.45 + 0.55 * torn) * smoothstep(0.0, 0.5, along) * (1.0 - smoothstep(0.93, 1.0, along));
+        return;
     } else if kind > 4.5 {
         // Firelight on the ground: soft, brightest under the fire, its edge
         // trembling with the flames.
         let point = f.uv * 2.0 - 1.0;
+        if dot(point, point) > 1.0 {
+            (*s).opacity = 0.0;
+            return;
+        }
         let wobble = streak_noise(point * 3.0 + vec2f(frame.camera_position.w * 1.7, 0.0)) - 0.5;
         let r = length(point) + wobble * 0.18;
         let fall = clamp(1.0 - r, 0.0, 1.0);
@@ -126,14 +143,15 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         streak_flame(s, f, kind);
         return;
     } else {
-        // A tracer: a slim white-hot core at the head, the team's glow widening
-        // a little and dying away exponentially down the tail.
+        // A tracer: burning metal, a slim white-hot core at the head cooling
+        // through amber to red down a tapered tail.
         let tail = along;
-        let falloff = exp((tail - 1.0) * 3.2);
-        let half_width = 0.35 + 0.65 * tail;
+        let falloff = exp((tail - 1.0) * 2.6);
+        let half_width = 0.25 + 0.75 * tail;
         let body = 1.0 - smoothstep(0.0, half_width, across);
         shape = body * body * falloff * smoothstep(0.0, 0.08, tail) * (1.0 - smoothstep(0.97, 1.0, tail));
-        core = pow(body, 5.0) * smoothstep(0.6, 0.97, tail) * 0.8;
+        core = pow(body, 4.0) * smoothstep(0.45, 0.95, tail) * 0.9;
+        (*s).color *= mix(vec3f(0.8, 0.32, 0.12), vec3f(1.0), smoothstep(0.1, 0.8, tail));
     }
     (*s).color = (*s).color * (0.75 + 0.5 * shape) + vec3f(2.0, 1.8, 1.4) * core;
     (*s).opacity *= max(shape, core);

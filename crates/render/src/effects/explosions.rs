@@ -296,7 +296,7 @@ const FUEL_PLUME: usize = 5;
 const FUEL_PLUME_CYCLE: f64 = 2.6;
 const FUEL_PLUME_HEIGHT: f64 = 5.5;
 /// A tank's cook-off jet: how long its tongue of flame roars up, and its color.
-const JET_SECONDS: f64 = 0.45;
+const JET_SECONDS: f64 = 0.3;
 const JET_COLOR: [f32; 3] = [1.3, 1.1, 1.0];
 /// The decal shader's kinds (`blast_ring.wgsl`).
 const DUST_RING: f32 = 0.0;
@@ -314,6 +314,9 @@ const STEEL_SOOT: u32 = 0x3d3a37;
 const SMOKE: u32 = 0x76787c;
 const TANK_SMOKE: u32 = 0x57534f;
 const DUST: u32 = 0xaa9273;
+/// How far the ground's dust greys and what share of its brightness it keeps in the air.
+const LIFTED_MUTING: f64 = 0.35;
+const LIFTED_SHADE: f64 = 0.82;
 /// A struck tank's oily smoke and a struck wall's grit.
 const HIT_SMOKE: u32 = 0x55524f;
 const GRIT: u32 = 0xb4ada2;
@@ -803,6 +806,14 @@ fn linear(hex: u32) -> [f64; 3] {
     hex_to_linear(hex).map(f64::from)
 }
 
+/// The ground's dust as a blast lifts it: hung in the air it greys and darkens, where
+/// the lanes' ochre at full strength read as mustard clouds over the cobbles.
+fn blast_dust(ground: Ground, x: f64, z: f64) -> [f64; 3] {
+    let dust = ground.dust(x, z);
+    let grey = 0.2126 * dust[0] + 0.7152 * dust[1] + 0.0722 * dust[2];
+    scaled(mixed(dust, [grey; 3], LIFTED_MUTING), LIFTED_SHADE)
+}
+
 fn scaled(color: [f64; 3], factor: f64) -> [f64; 3] {
     color.map(|c| c * factor)
 }
@@ -1041,7 +1052,7 @@ impl ExplosionEffects {
     /// the soil, muted and darkened, since the ground's dust (the lanes' ochre)
     /// thinning over the grass round a pile read as mustard-yellow blobs.
     fn landing_dust(&self, x: f64, z: f64) -> [f64; 3] {
-        let ground = self.ground.dust(x, z);
+        let ground = blast_dust(self.ground, x, z);
         if self.walls.in_ruin(x, z, RUIN_DUST_REACH) {
             let dust = mixed(linear(RUBBLE_DUST), ground, RUIN_DUST_SOIL);
             let grey = 0.2126 * dust[0] + 0.7152 * dust[1] + 0.0722 * dust[2];
@@ -1143,7 +1154,7 @@ impl ExplosionEffects {
             kind,
             x: event.x,
             z: event.z,
-            dust: self.ground.dust(event.x, event.z),
+            dust: blast_dust(self.ground, event.x, event.z),
             enclosed: event.kind == SimEventType::Explosion
                 && event.cover_kind == Some(CoverKind::House),
             ..Blast::default()
@@ -1221,6 +1232,11 @@ impl ExplosionEffects {
                 // The dust is the wall's own: grey concrete grit, not the ground's.
                 blast.dust = match strike.material {
                     WallMaterial::Steel => mixed(linear(strike.color), linear(GRIT), 0.45),
+                    // In the quarry the walls are the ground's own sandstone, whose
+                    // dust is rusty, not concrete's grey.
+                    WallMaterial::Stone if self.ground == Ground::Quarry => {
+                        mixed(linear(strike.color), blast.dust, 0.6)
+                    }
                     WallMaterial::Stone => {
                         mixed(linear(strike.color), linear(CONCRETE_POWDER), 0.75)
                     }
@@ -1284,10 +1300,10 @@ impl ExplosionEffects {
         let scorch = match kind {
             // The floor boards cover the ground a blast in a room would char.
             Kind::Blast if blast.enclosed => None,
-            Kind::Blast => Some(5.2),
-            Kind::Barrel => Some(6.2),
-            Kind::Tank => Some(7.4),
-            Kind::Burnout => Some(4.4),
+            Kind::Blast => Some(6.8),
+            Kind::Barrel => Some(8.0),
+            Kind::Tank => Some(9.6),
+            Kind::Burnout => Some(7.0),
             _ => None,
         };
         if let Some(diameter) = scorch {
@@ -2026,7 +2042,13 @@ impl ExplosionEffects {
                     (1.5 * s * (1.0 - 0.3 * k)) as f32 * (1.0 - 0.3 * i as f32),
                     ((2.4 + 3.2 * settle(t, 9.0)) * s) as f32 * (1.0 - 0.25 * i as f32),
                     (b.phase * 0.37 + i as f64 * 0.41) as f32,
-                    [r, g, bl, ((1.0 - k) * (1.0 - k).sqrt()) as f32],
+                    // Reddening as it burns out, never a pale yellow ghost.
+                    [
+                        r,
+                        g * (1.0 - 0.55 * k as f32),
+                        bl * (1.0 - 0.9 * k as f32),
+                        (0.8 * (1.0 - k) * (1.0 - k).sqrt()) as f32,
+                    ],
                 );
             }
         }

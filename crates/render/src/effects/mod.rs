@@ -301,7 +301,7 @@ impl EffectSystems {
         self.particles.update(dt, time);
         let particles = &mut self.particles;
         self.tracers
-            .update(&state.shots, alpha, &mut particles.sparks.records);
+            .update(&state.shots, alpha, dt, &mut particles.sparks.records);
         self.muzzle.update(
             state,
             alpha,
