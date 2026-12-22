@@ -177,16 +177,21 @@ fn occlusion_blur(input: PostOut) -> vec4f {
     return vec4f(ao / 16.0);
 }
 
-// A 3×3 tent over the smaller level, added onto the larger one by the blend.
+// A 3×3 tent of bilinear taps a texel apart over the smaller level, added onto the
+// larger one by the blend. Along each axis its taps weigh four texels in a row, by
+// 1 - f, 2 - f, 1 + f and f quarters (f how far the point lies past the second), which
+// two taps between the texels of each pair weigh alike: four taps in place of nine.
 fn bloom_up(input: PostOut) -> vec4f {
-    let t = 1.0 / vec2f(textureDimensions(source));
-    let uv = input.uv;
-    var color = tap(uv) * 4.0;
-    color += (tap(uv + vec2f(-t.x, 0.0)) + tap(uv + vec2f(t.x, 0.0))) * 2.0;
-    color += (tap(uv + vec2f(0.0, -t.y)) + tap(uv + vec2f(0.0, t.y))) * 2.0;
-    color += tap(uv + vec2f(-t.x, -t.y)) + tap(uv + vec2f(t.x, -t.y));
-    color += tap(uv + vec2f(-t.x, t.y)) + tap(uv + vec2f(t.x, t.y));
-    return vec4f(color / 16.0, 1.0);
+    let size = vec2f(textureDimensions(source));
+    let at = input.uv * size - 0.5;
+    let f = fract(at);
+    let second = floor(at) + 0.5;
+    let near = vec2f(0.75) - 0.5 * f;
+    let low = (second - 1.0 + (2.0 - f) / (3.0 - 2.0 * f)) / size;
+    let high = (second + 1.0 + f / (1.0 + 2.0 * f)) / size;
+    let first_row = mix(tap(vec2f(high.x, low.y)), tap(low), near.x);
+    let last_row = mix(tap(high), tap(vec2f(low.x, high.y)), near.x);
+    return vec4f(mix(last_row, first_row, near.y), 1.0);
 }
 
 // The weights CSS's `saturate()` mixes toward (the filter effects matrix).
@@ -348,12 +353,6 @@ fn fit_gamut(color: vec3f) -> vec3f {
     return clamp(c, vec3f(0.0), vec3f(1.0));
 }
 
-fn srgb_encode(color: vec3f) -> vec3f {
-    let high = pow(color, vec3f(0.41666)) * 1.055 - 0.055;
-    let low = color * 12.92;
-    return select(high, low, color <= vec3f(0.0031308));
-}
-
 // Hue of a color, 0..1 around the wheel (0 red, 1/3 green, 2/3 blue).
 fn hue_of(c: vec3f) -> f32 {
     let high = max(max(c.r, c.g), c.b);
@@ -406,7 +405,7 @@ const SHADE_BAND: vec4f = vec4f(0.006, 0.03, 0.12, 0.3);
 // The grade on the tone-mapped display color: gain scales the whites, the black point
 // holds the shadows down, lift and gamma bend them, split toning cools shadows and
 // warms highlights, a few hues are tamed, then saturation (and vibrance for muted
-// colors) and a contrast curve around mid grey that never clips the blacks.
+// colors). `display_encode` adds the contrast.
 fn grade(color: vec3f) -> vec3f {
     // Uniform branches skip the steps a neutral setting leaves as they are (the
     // tone-mapped colour is never negative).
@@ -469,21 +468,7 @@ fn grade(color: vec3f) -> vec3f {
     // there it would only pump the sky fill's blue into a violet decal.
     let vibrance = 1.0 + output.tone.x * (1.0 - smoothstep(0.0, 0.6, chroma)) * smoothstep(SHADE_BAND.z, SHADE_BAND.w, level);
     let saturation = output.lift.w * vibrance * (1.0 - 0.32 * earth) * (1.0 - MEADOW_CALM * meadow);
-    c = max(mix(vec3f(grey), c, saturation), vec3f(0.0));
-    c = contrast_curve(c, output.gamma.w);
-    return highlight_rolloff(c);
-}
-
-// Contrast around mid grey: a power curve below it, which never clips the blacks,
-// and above it a quadratic of the same slope at mid grey that lands exactly on
-// white, so the brightest sunlit faces keep their gradations instead of the power
-// curve pushing them past 1 into one flat colour.
-fn contrast_curve(c: vec3f, contrast: f32) -> vec3f {
-    // A firm toe: below mid grey the power pulls shade down toward black.
-    let low = MID_GREY * pow(max(c, vec3f(0.0)) / MID_GREY, vec3f(contrast));
-    let x = clamp((c - MID_GREY) / (1.0 - MID_GREY), vec3f(0.0), vec3f(1.0));
-    let high = MID_GREY + (1.0 - MID_GREY) * x * (contrast - (contrast - 1.0) * x);
-    return select(high, low, c <= vec3f(MID_GREY));
+    return max(mix(vec3f(grey), c, saturation), vec3f(0.0));
 }
 
 // Where a graded colour's brightest channel starts to roll off, and the headroom its
@@ -491,19 +476,43 @@ fn contrast_curve(c: vec3f, contrast: f32) -> vec3f {
 const GRADE_SHOULDER: f32 = 0.9;
 const GRADE_HEADROOM: f32 = 0.25;
 
-// Gain and warm highlight toning can push one channel of a saturated colour past
-// white: a sunlit red hull would clip its red flat while green and blue climb on.
-// The whole colour scales down over a soft shoulder instead, so its hue and the
-// form shading between lit faces survive.
-fn highlight_rolloff(c: vec3f) -> vec3f {
-    let peak = max(max(c.r, c.g), c.b);
-    if peak <= GRADE_SHOULDER {
-        return max(c, vec3f(0.0));
-    }
-    let over = peak - GRADE_SHOULDER;
-    let eased = GRADE_SHOULDER + over * GRADE_HEADROOM / (over + GRADE_HEADROOM);
-    return clamp(c * (eased / peak), vec3f(0.0), vec3f(1.0));
+// The contrast curve above mid grey: a quadratic of the power curve's slope there that
+// lands exactly on white, so the brightest sunlit faces keep their gradations instead
+// of the power curve pushing them past 1 into one flat colour.
+fn contrast_above(c: vec3f, contrast: f32) -> vec3f {
+    let x = clamp((c - MID_GREY) / (1.0 - MID_GREY), vec3f(0.0), vec3f(1.0));
+    return MID_GREY + (1.0 - MID_GREY) * x * (contrast - (contrast - 1.0) * x);
 }
+
+// The graded colour `c` to the display: contrast around mid grey (below it a power
+// curve, a firm toe that pulls shade down toward black and never clips it), the
+// highlights' rolloff, the vignette's `shade` and the sRGB encoding. Both powers are
+// taken in one logarithm and one exponential a channel.
+//
+// The rolloff: gain and warm highlight toning can push one channel of a saturated
+// colour past white, where a sunlit red hull would clip its red flat while green and
+// blue climb on. The whole colour scales down over a soft shoulder instead, so its hue
+// and the form shading between lit faces survive.
+fn display_encode(c: vec3f, contrast: f32, shade: f32) -> vec3f {
+    let above = contrast_above(c, contrast);
+    // The curve rises with its input, and only colours past mid grey reach the shoulder.
+    let peak = max(max(above.r, above.g), above.b);
+    var scale = shade;
+    if peak > GRADE_SHOULDER {
+        let over = peak - GRADE_SHOULDER;
+        scale *= (GRADE_SHOULDER + over * GRADE_HEADROOM / (over + GRADE_HEADROOM)) / peak;
+    }
+    let in_toe = c <= vec3f(MID_GREY);
+    let logarithm = log2(max(select(above * scale, c / MID_GREY, in_toe), vec3f(1e-12)));
+    let level = select(logarithm, logarithm * contrast + log2(max(MID_GREY * scale, 1e-12)), in_toe);
+    // sRGB's straight foot, below 0.0031308.
+    let foot = level <= vec3f(SRGB_FOOT_LOG2);
+    let value = exp2(select(level * 0.41666, level, foot));
+    return select(value * 1.055 - 0.055, value * 12.92, foot);
+}
+
+// log2(0.0031308).
+const SRGB_FOOT_LOG2: f32 = -8.319253;
 
 // Edge sharpening: push a colour away from its four neighbours' mean, held within
 // their range so edges steepen without a halo or ringing.
@@ -570,15 +579,17 @@ fn fs_output(@builtin(position) position: vec4f) -> @location(0) vec4f {
         // camera panned.
         let corners = vec2f(textureDimensions(occlusion));
         let ao = textureSampleLevel(occlusion, linear_clamp, (pixel * 0.25 + 0.5) / corners, 0.0).r;
-        // Occlusion takes away sky fill, which sunlit surfaces barely depend on: it
-        // darkens shade fully and bright sunlit ground only lightly, so a tank sits in
-        // a soft contact shade rather than on a dark decal. What it removes is the
-        // cool sky's share a little more, so creases deepen without turning blue.
-        let lit = smoothstep(OCCLUSION_SHADE_LEVEL, OCCLUSION_LIT_LEVEL, luminance(color));
-        // It never takes more than part of the light: contact shade stays a soft,
-        // coloured shade under a hull, never a black pool.
-        let open = max(mix(1.0, ao, strength * mix(1.0, OCCLUSION_IN_SUN, lit)), OCCLUSION_FLOOR);
-        color *= pow(vec3f(open), OCCLUSION_HUE);
+        if ao < 1.0 {
+            // Occlusion takes away sky fill, which sunlit surfaces barely depend on: it
+            // darkens shade fully and bright sunlit ground only lightly, so a tank sits in
+            // a soft contact shade rather than on a dark decal. What it removes is the
+            // cool sky's share a little more, so creases deepen without turning blue.
+            let lit = smoothstep(OCCLUSION_SHADE_LEVEL, OCCLUSION_LIT_LEVEL, luminance(color));
+            // It never takes more than part of the light: contact shade stays a soft,
+            // coloured shade under a hull, never a black pool.
+            let open = max(mix(1.0, ao, strength * mix(1.0, OCCLUSION_IN_SUN, lit)), OCCLUSION_FLOOR);
+            color *= pow(vec3f(open), OCCLUSION_HUE);
+        }
     }
     // After the occlusion, which shades the surface rather than the air before it.
     color = scene_haze(color, alpha, uv);
@@ -598,14 +609,16 @@ fn fs_output(@builtin(position) position: vec4f) -> @location(0) vec4f {
     } else {
         toned = aces_filmic(color, output.settings.x);
     }
-    var display = grade(toned);
+    let graded = grade(toned);
+    var shade = 1.0;
     let vignette = output.gain.w;
     if vignette > 0.0 {
         let centered = (uv - 0.5) * vec2f(size.x / size.y, 1.0);
         let reach = length(centered);
-        display *= 1.0 - vignette * smoothstep(0.55, 1.25, reach) * smoothstep(0.55, 1.25, reach);
+        let corner = smoothstep(0.55, 1.25, reach);
+        shade = 1.0 - vignette * corner * corner;
     }
-    var encoded = srgb_encode(display);
+    var encoded = display_encode(graded, output.gamma.w, shade);
     let dither = output.effects.w;
     if dither > 0.0 {
         // Interleaved gradient noise, ±half an 8-bit step.

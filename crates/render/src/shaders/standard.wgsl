@@ -43,9 +43,18 @@ fn brdf_ggx(l: vec3f, v: vec3f, n: vec3f, f0: vec3f, f90: f32, roughness: f32) -
     return f_schlick(f0, f90, dot_vh) * v_ggx_smith_correlated(alpha, dot_nl, dot_nv) * d_ggx(alpha, dot_nh);
 }
 
+// The normal reflectance up to which `brdf_ggx_multiscatter` leaves out the light
+// scattered more than once. For plain (non-metal) surfaces, at 0.04, that is at most
+// 2.1e-5 of the light (at any roughness and angle), a third of an 8-bit step under the
+// sun, for two table samples in every sunlit pixel. Metals keep it.
+const SINGLE_SCATTER_F0: f32 = 0.05;
+
 // r185 BRDF_GGX_Multiscatter: single scattering plus Turquin's energy compensation.
 fn brdf_ggx_multiscatter(l: vec3f, v: vec3f, n: vec3f, f0: vec3f, f90: f32, roughness: f32) -> vec3f {
     let single = brdf_ggx(l, v, n, f0, f90, roughness);
+    if max(max(f0.r, f0.g), f0.b) <= SINGLE_SCATTER_F0 {
+        return single;
+    }
     let dot_nl = clamp(dot(n, l), 0.0, 1.0);
     let dot_nv = clamp(dot(n, v), 0.0, 1.0);
     let dfg_v = dfg(roughness, dot_nv);
@@ -306,7 +315,11 @@ fn shade_standard(s: Surface, world: vec3f, v: vec3f, geometry_roughness: f32) -
         let span = dx * dx + dy * dy + dz * dz;
         // Past the cutoff the attenuation window is exactly zero: the rest runs only
         // where some light reaches.
-        let reaches = (strength > vec4f(0.0)) & ((cutoff <= vec4f(0.0)) | (span < cutoff * cutoff)) & !light_blocked(world, dx, dy, dz);
+        var reaches = (strength > vec4f(0.0)) & ((cutoff <= vec4f(0.0)) | (span < cutoff * cutoff));
+        // The walls in the way matter only within a light's reach, a few metres of the frame.
+        if any(reaches) {
+            reaches = reaches & !light_blocked(world, dx, dy, dz);
+        }
         if any(reaches) {
             let distance = sqrt(span);
             // Three's distance attenuation (`distance_attenuation`), lane by lane.
