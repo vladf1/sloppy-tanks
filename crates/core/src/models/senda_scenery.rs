@@ -1104,6 +1104,36 @@ fn planted_tint(p: DVec2, zone: &Zones) -> [f32; 3] {
     })
 }
 
+/// A lot's rectangle in its own frame ([`Lot::inside`]), worked out once: the ground's
+/// colours ask every lot about a spot, hundreds of thousands of spots over.
+struct LotGround {
+    centre: DVec2,
+    across: DVec2,
+    front: DVec2,
+    /// Its lot lines, along `across`.
+    low: f64,
+    high: f64,
+    /// Its back wall and its sidewalk, along `front`.
+    rear: f64,
+    sidewalk: f64,
+    half_depth: f64,
+}
+
+impl LotGround {
+    fn new(lot: &Lot) -> Self {
+        Self {
+            centre: lot.centre,
+            across: lot.across,
+            front: lot.front,
+            low: lot.line_u(0),
+            high: lot.line_u(1),
+            rear: lot.rear_v(),
+            sidewalk: lot.half_depth + lot.house.setback,
+            half_depth: lot.half_depth,
+        }
+    }
+}
+
 /// The street lines and lots the ground's tint follows.
 struct Lines {
     rumbo: &'static Line,
@@ -1122,6 +1152,8 @@ struct Lines {
     /// hillside runs on.
     greenbelt_end: f64,
     lots: Vec<Lot>,
+    /// The lots' rectangles, for [`Lines::lot`].
+    grounds: Vec<LotGround>,
     /// The level's wall: past it the ground is the hillside's natural grass.
     boundary: Vec<DVec2>,
 }
@@ -1166,6 +1198,7 @@ impl Lines {
                 .filter_map(Street::cul_de_sac)
                 .map(|middle| middle.x)
                 .fold(f64::INFINITY, f64::min),
+            grounds: lots.iter().map(LotGround::new).collect(),
             lots,
             boundary: senda_boundary(),
         }
@@ -1174,12 +1207,21 @@ impl Lines {
     /// How far `p` lies inside the lot it is deepest in (negative outside them all), and
     /// how far in front of that lot's house.
     fn lot(&self, p: DVec2) -> (f64, f64) {
-        self.lots
-            .iter()
-            .map(|lot| (lot.inside(p), lot.local(p).1 - lot.half_depth))
-            .fold((f64::NEG_INFINITY, 0.0), |best, lot| {
-                if lot.0 > best.0 { lot } else { best }
-            })
+        let mut best = (f64::NEG_INFINITY, 0.0);
+        for ground in &self.grounds {
+            let offset = p - ground.centre;
+            let v = offset.dot(ground.front);
+            let deep = (v - ground.rear).min(ground.sidewalk - v);
+            if deep <= best.0 {
+                continue;
+            }
+            let u = offset.dot(ground.across);
+            let inside = (u - ground.low).min(ground.high - u).min(deep);
+            if inside > best.0 {
+                best = (inside, v - ground.half_depth);
+            }
+        }
+        best
     }
 
     /// How far (m) out from `street`'s line at `s` metres along it, to its left

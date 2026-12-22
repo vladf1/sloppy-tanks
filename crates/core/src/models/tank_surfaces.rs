@@ -487,19 +487,35 @@ pub fn is_camouflaged(material: &Material) -> bool {
         if *name == VEHICLE_PAINT_EFFECT && params.get(15) == Some(&1.0))
 }
 
-/// Give a painted mesh plain paint colors again (the team paint or trim at the
-/// vertex's value) in place of the paint shader's edge data, for a wreck that burns
-/// it with a material of its own. `material` is the paint material it wore.
-pub fn unpaint(mesh: &mut Mesh, material: &Material) {
-    let Effect::Custom { params, .. } = &material.effect else {
-        return;
-    };
-    let paint = [params[0], params[1], params[2]];
-    let trim = [params[4], params[5], params[6]];
+/// Take a painted mesh's markings off: the numbers and emblems a team wears burn away
+/// with the paint, and a wreck showed them only as one more layer of it. The mesh has
+/// no indices, so a triangle is three vertices in a row.
+pub fn burn_off_markings(mesh: &mut Mesh) {
+    let kept: Vec<bool> = mesh.colors.iter().map(|c| c[2].floor() != 1.0).collect();
+    fn keep<T: Copy>(values: &mut Vec<T>, kept: &[bool]) {
+        let mut kept = kept.iter();
+        values.retain(|_| *kept.next().unwrap_or(&true));
+    }
+    keep(&mut mesh.positions, &kept);
+    keep(&mut mesh.normals, &kept);
+    keep(&mut mesh.uvs, &kept);
+    keep(&mut mesh.colors, &kept);
+    for attribute in &mut mesh.attributes {
+        keep(&mut attribute.data, &kept);
+    }
+}
+
+/// Replace a painted mesh's edge data by how bright its team paint and its trim are at
+/// each vertex (`[paint, trim, 0]`, one of them 0), for a wreck that burns them with a
+/// material of its own.
+pub fn paint_shares(mesh: &mut Mesh) {
     for color in &mut mesh.colors {
         let (base, value) = paint_value_decoded(color[2]);
-        let rgb = if base { paint } else { trim };
-        *color = rgb.map(|c| c * value);
+        *color = if base {
+            [value, 0.0, 0.0]
+        } else {
+            [0.0, value, 0.0]
+        };
     }
 }
 

@@ -516,17 +516,31 @@ fn round_tiles(mesh: &mut Mesh) {
     let triangles = indices.as_chunks::<3>().0;
     let place = |i: u32| widen(mesh.positions[i as usize]);
     let facing = |i: u32| widen(mesh.normals[i as usize]);
-    // Each face has corners of its own, so an edge two faces share is found by its place.
-    let key = |i: u32| mesh.positions[i as usize].map(|c| (c * 500.0).round() as i32);
-    let mut edges: BTreeMap<[[i32; 3]; 2], Vec<[u32; 3]>> = BTreeMap::new();
+    // Each face has corners of its own, so an edge two faces share is found by its place:
+    // by the ranks of its ends among all places, which sort as the places do.
+    let keys: Vec<[i32; 3]> = mesh
+        .positions
+        .iter()
+        .map(|p| p.map(|c| (c * 500.0).round() as i32))
+        .collect();
+    let mut order: Vec<u32> = (0..keys.len() as u32).collect();
+    order.sort_unstable_by_key(|&i| keys[i as usize]);
+    let mut ranks = vec![0u32; keys.len()];
+    for pair in order.windows(2) {
+        let [before, i] = [pair[0] as usize, pair[1] as usize];
+        ranks[i] = ranks[before] + u32::from(keys[i] != keys[before]);
+    }
+    let mut edges: Vec<([u32; 2], [u32; 3])> = Vec::with_capacity(indices.len());
     for t in triangles {
         for k in 0..3 {
             let [a, b, c] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
-            let mut ends = [key(a), key(b)];
+            let mut ends = [ranks[a as usize], ranks[b as usize]];
             ends.sort_unstable();
-            edges.entry(ends).or_default().push([a, b, c]);
+            edges.push((ends, [a, b, c]));
         }
     }
+    // Stable, so an edge's faces keep the mesh's order.
+    edges.sort_by_key(|&(ends, _)| ends);
     let mut normals: Vec<Option<DVec3>> = vec![None; mesh.positions.len()];
     let mut light: Vec<Option<f32>> = vec![None; mesh.positions.len()];
     // The crest's normal over each way a barrel's facet turns.
@@ -537,8 +551,8 @@ fn round_tiles(mesh: &mut Mesh) {
     let mut crest = vec![false; mesh.positions.len()];
     let mut wedge = vec![false; mesh.positions.len()];
     let mut edge = vec![false; mesh.positions.len()];
-    for sides in edges.values() {
-        let &[one, two] = sides.as_slice() else {
+    for sides in edges.chunk_by(|a, b| a.0 == b.0) {
+        let &[(_, one), (_, two)] = sides else {
             continue;
         };
         let (n, m) = (facing(one[0]), facing(two[0]));

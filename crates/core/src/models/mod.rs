@@ -210,6 +210,9 @@ pub mod part {
     /// The soft occlusion band on the deck round a turret's foot (a turret part, so
     /// it turns with it); wrecks leave it out.
     pub const TURRET_OCCLUSION: &str = "turret-occlusion";
+    /// The team's sign on a tracked hull's skirts; wrecks, shared by both teams, leave
+    /// it out.
+    pub const SKIRT_SIGN: &str = "skirt-sign";
 }
 
 /// The side a vehicle, flag or spawn pad belongs to; indexes [`TEAM_COLORS`].

@@ -50,6 +50,7 @@ const GLASS: u32 = 0x5a7184;
 /// Net curtains drawn to the sides of cottage windows.
 const CURTAIN: u32 = 0xebe4d3;
 const DARK: u32 = 0x1e1b18;
+const SOIL: u32 = 0x5c412b;
 const GALVANISED: u32 = 0x9ba3a6;
 const IRON: u32 = 0x25272b;
 const BRASS: u32 = 0xb08a3e;
@@ -76,6 +77,8 @@ pub(super) enum Surface {
     Glass,
     /// Unlit openings, vent backs and soil.
     Dark,
+    /// Turned garden soil and bark mulch.
+    Soil,
     /// Galvanised gutters, downspouts and flashing.
     Metal,
     /// Black iron hardware, antenna and ladder rungs.
@@ -136,6 +139,7 @@ impl Finishes for Surface {
         Surface::Solar,
         Surface::GarageDoor,
         Surface::Cladding,
+        Surface::Soil,
     ];
 }
 
@@ -218,6 +222,7 @@ pub(super) fn surface_material(surface: Surface, palette: &Palette) -> Arc<Mater
         // Painted standing-seam steel: satin, so the paint reads from above.
         Surface::Roof => finish(palette.roof, SATIN),
         Surface::Dark => finish(DARK, MATTE),
+        Surface::Soil => finish(SOIL, MATTE),
         Surface::Concrete => finish(CONCRETE, MATTE),
         Surface::Terracotta => finish(TERRACOTTA, MATTE),
         Surface::Wood => finish(STAINED_WOOD, MATTE),

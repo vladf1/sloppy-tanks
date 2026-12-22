@@ -392,8 +392,9 @@ const OCCLUSION_SHADE_LEVEL: f32 = 0.08;
 const OCCLUSION_LIT_LEVEL: f32 = 0.45;
 const OCCLUSION_IN_SUN: f32 = 0.75;
 const OCCLUSION_HUE: vec3f = vec3f(0.95, 1.0, 1.05);
-// The least light occlusion leaves anywhere.
-const OCCLUSION_FLOOR: f32 = 0.45;
+// The least light occlusion leaves anywhere: the ground under a tree's crown reads as a
+// deep crease from above, and lower than this its shade went dark twice.
+const OCCLUSION_FLOOR: f32 = 0.65;
 // The share of its own saturation the bloom keeps.
 const BLOOM_CHROMA: f32 = 0.6;
 // Display mid grey, the pivot of the contrast curve.

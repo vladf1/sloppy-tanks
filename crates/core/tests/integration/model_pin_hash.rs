@@ -146,15 +146,15 @@ pub fn vehicles_pin() -> u64 {
             for open_turret_ring in [false, true] {
                 pin.node(&tank_model_variant(kind, team, open_turret_ring));
             }
-            for part in [
-                WreckPart::Intact,
-                WreckPart::Hull,
-                WreckPart::Turret,
-                WreckPart::TurretBarrel,
-                WreckPart::Barrel,
-            ] {
-                pin.node(&wreck_model(kind, team, part));
-            }
+        }
+        for part in [
+            WreckPart::Intact,
+            WreckPart::Hull,
+            WreckPart::Turret,
+            WreckPart::TurretBarrel,
+            WreckPart::Barrel,
+        ] {
+            pin.node(&wreck_model(kind, part));
         }
     }
     pin.0

@@ -52,8 +52,8 @@ fn village_scenery_is_pinned() {
         "village scenery",
         scenery_pin(MapTheme::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0xae48_e13d_edda_9f81),
-            (MAC_RELEASE, 0xd728_3904_58e7_de9e),
+            (MAC_DEBUG, 0x3171_dc92_7cb3_4551),
+            (MAC_RELEASE, 0x88a5_ebf7_d4e9_b1c2),
             (LINUX_DEBUG, 0x7d7d_5148_c5d1_dffa),
         ]),
     );
@@ -65,8 +65,8 @@ fn harbor_scenery_is_pinned() {
         "harbor scenery",
         scenery_pin(MapTheme::Harbor),
         platform_pin(&[
-            (MAC_DEBUG, 0xa52d_f020_c7f9_1070),
-            (MAC_RELEASE, 0xa52d_f020_c7f9_1070),
+            (MAC_DEBUG, 0xb3d6_d087_aaf1_e8e7),
+            (MAC_RELEASE, 0xb3d6_d087_aaf1_e8e7),
             (LINUX_DEBUG, 0x74b5_1f76_a06d_eec8),
         ]),
     );
@@ -78,8 +78,8 @@ fn quarry_scenery_is_pinned() {
         "quarry scenery",
         scenery_pin(MapTheme::Quarry),
         platform_pin(&[
-            (MAC_DEBUG, 0x624b_c693_e2b9_94dc),
-            (MAC_RELEASE, 0x969e_9403_68c2_70a7),
+            (MAC_DEBUG, 0xcc99_6d9c_06e7_2361),
+            (MAC_RELEASE, 0xb850_5334_be59_fd66),
             (LINUX_DEBUG, 0x3397_6e3d_5921_fcc1),
         ]),
     );
@@ -87,7 +87,7 @@ fn quarry_scenery_is_pinned() {
 
 #[test]
 fn vehicles_and_wrecks_are_pinned() {
-    assert_pin("vehicles and wrecks", vehicles_pin(), 0xe8c8_acb7_44f3_904b);
+    assert_pin("vehicles and wrecks", vehicles_pin(), 0xe8ba_1104_8e95_a46b);
 }
 
 #[test]
@@ -96,8 +96,8 @@ fn village_covers_are_pinned() {
         "village covers",
         covers_pin(MapId::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0x34fd_f3c2_abe6_f7dc),
-            (MAC_RELEASE, 0xaba3_5cb7_79dc_ed4b),
+            (MAC_DEBUG, 0xa770_66e3_facd_8cd0),
+            (MAC_RELEASE, 0x6b80_43e7_e26f_2927),
             (LINUX_DEBUG, 0xde69_5f2d_c018_8640),
         ]),
     );
@@ -117,6 +117,6 @@ fn quarry_covers_are_pinned() {
     assert_pin(
         "quarry covers",
         covers_pin(MapId::Quarry),
-        0x72b4_7b5d_162a_bf35,
+        0xf7ee_ea69_ba29_66a7,
     );
 }

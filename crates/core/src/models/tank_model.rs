@@ -123,8 +123,10 @@ fn tank_model_keys() -> Vec<(VehicleKind, Team, bool)> {
     for kind in VehicleKind::ALL {
         for team in [Team::Blue, Team::Red] {
             for open_turret_ring in [false, true] {
-                // The Humvee's two variants are one model.
-                if !(open_turret_ring && kind == VehicleKind::Humvee) {
+                // The Humvee's two variants are one model, and only wrecks open the ring:
+                // either team's comes from the blue vehicle (`build_wreck`). A key no page
+                // builds would keep the group, and so the cache, from ever being complete.
+                if !open_turret_ring || (team == Team::Blue && kind != VehicleKind::Humvee) {
                     keys.push((kind, team, open_turret_ring));
                 }
             }

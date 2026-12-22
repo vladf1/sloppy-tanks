@@ -2,15 +2,17 @@
 //!
 //! Extract the part from a live model, center it, flatten every mesh into one
 //! group with its transform baked, and batch once. Presentation registers each of
-//! the chassis × teams × assemblies once per page and draws instances of it, so the
-//! wreck is built on request rather than cached: a cache kept every wreck's
+//! the chassis × assemblies once per page and draws instances of it for either team,
+//! so the wreck is built on request rather than cached: a cache kept every wreck's
 //! vertices on the CPU for good after the GPU had them (about 20 MB of the heap).
 //!
 //! The batched paint is then scorched: the plates take the scorch tile's burnt steel,
 //! blackest round the openings the fire came out of ([`FireSource`]), under ash on the
 //! faces that looked up and the last of the team paint on the sheltered sides, and the
-//! gear is sooted. Presentation burns the paint back and
-//! darkens the whole wreck further as it ages.
+//! gear is sooted. The vertices hold how much of each cover lies there and the instance
+//! says whose paint it was: a copy of every wreck per team took 20 MB of the GPU's
+//! memory on every map. Presentation burns the paint back and darkens the whole wreck
+//! further as it ages.
 
 use std::sync::{Arc, OnceLock};
 
@@ -20,8 +22,8 @@ use super::batching::batch;
 use super::humvee_model::wreck_openings as humvee_wreck_openings;
 use super::tank_model::{WreckPose, tank_model_variant, wreck_openings, wreck_pose};
 use super::tank_surfaces::{
-    is_camouflaged, is_signal_panel, is_track_belt, scorched_paint_material,
-    sooted_gear_material, sooted_glass, unpaint,
+    burn_off_markings, is_camouflaged, is_signal_panel, is_track_belt, scorched_paint_material,
+    paint_shares, sooted_gear_material, sooted_glass,
 };
 use super::{Team, VehicleKind, part};
 use crate::geometry::{Attribute, Mesh, VERTEX_ALPHA};
@@ -129,10 +131,10 @@ fn wreck_center(kind: VehicleKind, wreck_part: WreckPart) -> DVec3 {
 }
 
 /// `wreckModel(kind, team, part)`: a flat group of batched meshes in the part's
-/// centred frame. The vehicle's overall scale is not applied (the parts leave the
-/// scaled root), as in the TypeScript.
-pub fn wreck_model(kind: VehicleKind, team: Team, wreck_part: WreckPart) -> Arc<Node> {
-    Arc::new(build_wreck(kind, team, wreck_part))
+/// centred frame, the same for both teams ([`burn_paint`]). The vehicle's overall
+/// scale is not applied (the parts leave the scaled root), as in the TypeScript.
+pub fn wreck_model(kind: VehicleKind, wreck_part: WreckPart) -> Arc<Node> {
+    Arc::new(build_wreck(kind, wreck_part))
 }
 
 fn take_child(parent: &mut Node, name: &str) -> Node {
@@ -144,8 +146,9 @@ fn take_child(parent: &mut Node, name: &str) -> Node {
     parent.children.remove(index)
 }
 
-fn build_wreck(kind: VehicleKind, team: Team, wreck_part: WreckPart) -> Node {
-    let mut source = (*tank_model_variant(kind, team, wreck_part == WreckPart::Hull)).clone();
+fn build_wreck(kind: VehicleKind, wreck_part: WreckPart) -> Node {
+    // Either team's vehicle: they differ only in paint, which burns to shares of it.
+    let mut source = (*tank_model_variant(kind, Team::Blue, wreck_part == WreckPart::Hull)).clone();
     let hull = take_child(&mut source, part::HULL);
     let mut turret = take_child(&mut source, part::TURRET);
     let pose = wreck_pose(kind);
@@ -200,7 +203,8 @@ fn build_wreck(kind: VehicleKind, team: Team, wreck_part: WreckPart) -> Node {
         {
             let mut mesh = (*drawable.mesh).clone();
             if is_camouflaged(&drawable.material) {
-                unpaint(&mut mesh, &drawable.material);
+                burn_off_markings(&mut mesh);
+                paint_shares(&mut mesh);
                 burn_paint(&mut mesh, &fires);
                 drawable.material = scorched_paint_material();
             } else if is_track_belt(&drawable.material) {
@@ -210,7 +214,7 @@ fn build_wreck(kind: VehicleKind, team: Team, wreck_part: WreckPart) -> Node {
                 }
                 drawable.material = sooted_gear_material();
             } else {
-                scorch(&mut mesh);
+                scorch(&mut mesh, &fires);
                 // Embers keep the material that glows.
                 if drawable.material.map.is_none() && drawable.material.emissive == Color(0) {
                     drawable.material = sooted_gear_material();
@@ -392,24 +396,25 @@ fn split_plates(mesh: &mut Mesh, values: &mut Vec<f32>, sources: &[FireSource]) 
     }
 }
 
-/// What lies on a wreck's plates where the scorch tile's field keeps it: ash (sRGB) on
-/// the faces that looked up when it burnt, and the scorched team paint, this share of
-/// its brightness, on the sheltered sides.
-const ASH: u32 = 0x6e6963;
+/// What lies on a wreck's plates where the scorch tile's field keeps it: ash on the
+/// faces that looked up when it burnt, and the scorched paint, this share of its
+/// brightness, on the sheltered sides.
 const PAINT_KEPT: f64 = 0.8;
+/// Either team's dark trim as shares of its paint and of the ash: their blend lands
+/// within a few sRGB steps of both trims.
+const TRIM_SHARES: (f64, f64) = (0.23, 0.16);
 /// Upward normals between which a face changes from paint to ash.
 const ASH_UP: (f64, f64) = (0.35, 0.75);
-/// The rust (sRGB) along the plates' chamfered edges, and its share there.
-const EDGE_RUST: u32 = 0x7a4a2c;
+/// The share of rust along the plates' chamfered edges.
 const EDGE_RUSTED: f64 = 0.7;
 /// Live paint's vertex alphas above this mark a chamfer (`paint_alpha`).
 const CHAMFER_ALPHA: f32 = 0.51;
-/// The least any channel holds: the aging shader divides the tile by this color.
-const LEAST_CHANNEL: f64 = 0.02;
+/// The least any share is: the aging shader divides the tile by them.
+const LEAST_SHARE: f64 = 0.02;
 
-/// Vertex colors of a wreck's burnt plates (see `wreck_aging.wgsl`): the ash or team
-/// paint left on them, rust along their edges, and in the alpha, 0.5 to 1, how sooted
-/// they are. The tile brings the burnt steel under it.
+/// Vertex colors of a wreck's burnt plates (see `wreck_aging.wgsl`): how much team
+/// paint, ash and rust cover them, and in the alpha, 0.5 to 1, how sooted they are. The
+/// tile brings the burnt steel under it. `mesh` holds [`paint_shares`].
 fn burn_paint(mesh: &mut Mesh, sources: &[FireSource]) {
     let count = mesh.positions.len();
     let mut alphas = mesh
@@ -419,17 +424,19 @@ fn burn_paint(mesh: &mut Mesh, sources: &[FireSource]) {
         .map_or_else(|| vec![0.0; count], |attribute| attribute.data.clone());
     mesh.attributes.clear();
     split_plates(mesh, &mut alphas, sources);
-    let (ash, rust) = (hex_to_linear(ASH), hex_to_linear(EDGE_RUST));
     for (i, alpha) in alphas.iter_mut().enumerate() {
         let up = f64::from(mesh.normals[i][1]);
         let ashen = smooth01((up - ASH_UP.0) / (ASH_UP.1 - ASH_UP.0));
         let rusted = if *alpha > CHAMFER_ALPHA { EDGE_RUSTED } else { 0.0 };
         let color = &mut mesh.colors[i];
-        for c in 0..3 {
-            let paint = f64::from(color[c]) * PAINT_KEPT;
-            let cover = paint + (ash[c] - paint) * ashen;
-            color[c] = (cover + (rust[c] - cover) * rusted).max(LEAST_CHANNEL) as f32;
-        }
+        let painted = PAINT_KEPT * (1.0 - ashen) * (1.0 - rusted);
+        let [paint, trim, _] = color.map(|share| f64::from(share) * painted);
+        let shares = [
+            paint + trim * TRIM_SHARES.0,
+            ashen * (1.0 - rusted) + trim * TRIM_SHARES.1,
+            rusted,
+        ];
+        *color = shares.map(|share| share.max(LEAST_SHARE) as f32);
         let position = DVec3::from(mesh.positions[i].map(f64::from));
         *alpha = (0.5 + 0.5 * soot_at(sources, position)) as f32;
     }
@@ -448,8 +455,8 @@ const SOOT_TOP: f64 = 0.12;
 const SCORCH_FREQUENCY: f64 = 2.3;
 const RUST_STRENGTH: f64 = 0.55;
 
-/// Burn the vertex colors of a batched wreck mesh.
-fn scorch(mesh: &mut Mesh) {
+/// Burn the vertex colors of a batched wreck mesh, black at the mouths of `sources`.
+fn scorch(mesh: &mut Mesh, sources: &[FireSource]) {
     let soot = hex_to_linear(SOOT);
     let rust = hex_to_linear(RUST);
     let normals = mesh.normals.clone();
@@ -459,7 +466,10 @@ fn scorch(mesh: &mut Mesh) {
         let up = normals.get(i).map_or(0.0, |n| f64::from(n[1]).max(0.0));
         let blotch = blotches.at(p);
         let rusty = smooth01((rust_patches.at(p * 1.7 + DVec3::splat(19.3)) - 0.58) / 0.12);
-        let burnt = (SOOT_MIN + SOOT_BLOTCH * blotch + SOOT_TOP * up).min(0.95);
+        let position = DVec3::from(mesh.positions[i].map(f64::from));
+        let burnt = (SOOT_MIN + SOOT_BLOTCH * blotch + SOOT_TOP * up)
+            .max(soot_at(sources, position))
+            .min(0.95);
         for c in 0..3 {
             let paint = f64::from(color[c]);
             let rusted = paint + (rust[c] - paint) * rusty * RUST_STRENGTH;
@@ -529,9 +539,9 @@ fn lattice_value(q: DVec3) -> f64 {
 /// decomposed back into position, rotation and scale, so a sheared product loses
 /// its shear exactly as Three.js did.
 fn collect_meshes(node: &Node, parent_world: DMat4, out: &mut Vec<Node>) {
-    // Hidden alternatives (the liveries a wreck does not wear) and the live
-    // turret's deck occlusion stay out.
-    if !node.visible || node.name == part::TURRET_OCCLUSION {
+    // Hidden alternatives (the liveries a wreck does not wear), the live turret's deck
+    // occlusion and the team's skirt signs stay out.
+    if !node.visible || [part::TURRET_OCCLUSION, part::SKIRT_SIGN].contains(&node.name.as_str()) {
         return;
     }
     let world = parent_world * compose(node.position, node.rotation, node.scale);
@@ -595,7 +605,7 @@ mod tests {
         for kind in VehicleKind::ALL {
             for part in [WreckPart::Intact, WreckPart::Hull, WreckPart::Turret] {
                 let mut burnt = 0;
-                for child in &wreck_model(kind, Team::Blue, part).children {
+                for child in &wreck_model(kind, part).children {
                     let drawable = child.drawable.as_ref().unwrap();
                     if Arc::ptr_eq(&drawable.material, &scorched_paint_material()) {
                         burnt = drawable.mesh.positions.len();
@@ -612,7 +622,7 @@ mod tests {
     fn embers(kind: VehicleKind, wreck_part: WreckPart) -> Aabb {
         let ember = ember_material();
         let mut glow = Node::group("embers");
-        glow.children = wreck_model(kind, Team::Blue, wreck_part)
+        glow.children = wreck_model(kind, wreck_part)
             .children
             .iter()
             .filter(|child| {
@@ -633,7 +643,7 @@ mod tests {
                 let vents = wreck_vents(kind, part);
                 assert_eq!(vents.iter().filter(|vent| vent.main).count(), 1);
                 assert!(vents[0].main, "{kind:?} {part:?}: the main blaze first");
-                let bounds = node_bounds(&wreck_model(kind, Team::Blue, part), DMat4::IDENTITY);
+                let bounds = node_bounds(&wreck_model(kind, part), DMat4::IDENTITY);
                 for vent in vents {
                     // Over the piece and up on it (an intact wreck's turret stands
                     // above its engine deck), neither floating above it nor buried

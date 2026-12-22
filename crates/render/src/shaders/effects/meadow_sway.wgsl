@@ -772,8 +772,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     }
 
     // Puddles: one sheet of muddy water, clear over the mud at its edge and brown in the
-    // middle, mirroring the sky, its far bank as a dark strip along the far shore, and the
-    // hills when the view grazes it.
+    // middle, mirroring the sky and its far bank as a dark strip along the far shore.
     var mirror = vec3f(0.0);
     if puddle > 0.0 {
         let to_camera = frame.camera_position.xyz - f.world;
@@ -788,10 +787,16 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         let cloud = ground_noise((p + frame.camera_position.xz * 0.35) * 0.16 + 40.0).x;
         let sky = mix(vg_linear(0x7a94a8), vg_linear(0xdde3e2), smoothstep(0.3, 0.7, cloud));
         let overhead = mix(vg_linear(0x3d3428), sky, smoothstep(0.25, 0.95, open_water));
-        let mirrored = mix(vg_linear(0x6f766a), overhead, smoothstep(0.1, 0.55, view_up));
+        // From a tank's seat the stones sink into the dark and the water mirrors what
+        // stands before it: the clouds near by, the wooded slopes farther off.
+        let seated = 1.0 - smoothstep(0.35, 0.65, view_up);
+        let hills = mix(vg_linear(0x39483c), vg_linear(0x7f8f94), smoothstep(0.35, 0.6, cloud));
+        let ahead = mix(hills, mix(vg_linear(0x86a3bb), vg_linear(0xf0f2ee), smoothstep(0.35, 0.62, cloud)),
+            smoothstep(0.14, 0.24, view_up + (cloud - 0.5) * 0.12));
+        let mirrored = mix(overhead, mix(vg_linear(0x3d3428), ahead, smoothstep(0.1, 0.7, open_water)), seated);
         let graze = 1.0 - clamp(view_up, 0.0, 1.0);
-        let fresnel = 0.21 + 0.28 * graze * graze * graze * graze;
-        color = mix(color, water, puddle);
+        let fresnel = 0.21 + (0.28 * graze * graze + 0.22) * graze * graze * seated;
+        color = mix(color, water * mix(1.0, 0.35, seated * depth), puddle);
         // Its own light, so the reflection holds in shade too; the surface stays
         // matte to the lighting, which would mirror the whole bright sky as foil.
         mirror = mirrored * fresnel * puddle;
@@ -831,10 +836,9 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     (*s).opacity = material.color.a * f.tint.a;
 }
 
-// Ridged relief on one plane: 0 in the creases, 1 on the ribs.
-fn vg_ridged(q: vec2f) -> f32 {
-    let r = 1.0 - abs(vg_noise(q) * 2.0 - 1.0);
-    return r * r;
+// Relief on one plane, 0 in the sharp gullies to 1 on the broad ribs between them.
+fn vg_ribs(q: vec2f) -> f32 {
+    return min(abs(vg_noise(q) * 2.0 - 1.0) * 1.7, 1.0);
 }
 
 // One rank of conifer tips along a wood's edge, as a painted backdrop draws
@@ -860,6 +864,9 @@ fn vg_tips(u: f32, seed: f32) -> vec2f {
     return best;
 }
 
+// Height of the ranges' ribs, in metres.
+const VG_CRAG_RELIEF: f32 = 4.5;
+
 fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     let p = f.world;
     let base = (*s).color;
@@ -872,22 +879,26 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     weights = weights / (weights.x + weights.y + weights.z);
     // The finer octave only where it shows, and with the tier's fine detail.
     let fine = (1.0 - smoothstep(0.35, 1.2, footprint)) * select(0.0, 1.0, fine_detail());
-    var ribs_x = vg_ridged(vec2f(p.z * 0.085, p.y * 0.05)) * 0.75;
-    var ribs_z = vg_ridged(vec2f(p.x * 0.085, p.y * 0.05) + 9.1) * 0.75;
-    var outcrop = vg_ridged(p.xz * 0.06 + 1.3) * 0.75;
+    // The broad ribs alone reach as far as both octaves together.
+    let broad = mix(1.0, 0.66, fine);
+    // Ribs run down the whole face, swaying as they fall, between narrow gullies.
+    let sway = sin(p.y * 0.13 + (p.x + p.z) * 0.05) * 0.22;
+    var ribs_x = vg_ribs(vec2f(p.z * 0.16 + sway, p.y * 0.007)) * broad;
+    var ribs_z = vg_ribs(vec2f(p.x * 0.16 + sway, p.y * 0.007) + 9.1) * broad;
+    var outcrop = vg_ribs(p.xz * 0.09 + 1.3) * broad;
     if fine > 0.0 {
-        ribs_x += vg_ridged(vec2f(p.z * 0.23, p.y * 0.14) + 3.7) * 0.25 * fine;
-        ribs_z += vg_ridged(vec2f(p.x * 0.23, p.y * 0.14) + 5.3) * 0.25 * fine;
-        outcrop += vg_ridged(p.xz * 0.17) * 0.25 * fine;
+        // Finer clefts branch off them on a slant.
+        ribs_x += vg_ribs(vec2f(p.z * 0.45 + p.y * 0.11, p.y * 0.035) + 3.7) * 0.34 * fine;
+        ribs_z += vg_ribs(vec2f(p.x * 0.45 - p.y * 0.11, p.y * 0.035) + 5.3) * 0.34 * fine;
+        outcrop += vg_ribs(p.xz * 0.31) * 0.34 * fine;
     }
     let crag = ribs_x * weights.x + outcrop * weights.y + ribs_z * weights.z;
     let relief_fade = 1.0 - smoothstep(1.5, 4.0, footprint);
-    // A touch of the mesh's own planes keeps the rock crisp without showing
-    // the grid as facets.
+    // The mesh's own planes break the rock into broad facets under the ribs.
     var flat_normal = normalize(cross(dpdx(p), dpdy(p)));
     flat_normal = flat_normal * sign(dot(flat_normal, smooth_normal));
-    let planar = normalize(mix(smooth_normal, flat_normal, 0.08));
-    let crag_normal = vg_bump(crag * 1.6 * relief_fade, p, planar, f.front_facing);
+    let planar = normalize(mix(smooth_normal, flat_normal, 0.35));
+    let crag_normal = vg_bump(crag * VG_CRAG_RELIEF * relief_fade, p, planar, f.front_facing);
 
     // Bands, broken by the relief and broad noise so no contour line shows.
     let band_noise = vg_fbm(p.xz * 0.016 + 30.0);
@@ -900,17 +911,16 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     // Rock: light, warm ribs over cool, dark gullies, faint bedding across the
     // faces, mossy toward its foot.
     let tone = vg_fbm(p.xz * 0.04 + p.y * 0.015);
-    let bedding = sin(p.y * 0.9 + vg_noise(p.xz * 0.05) * 6.0) * 0.5 + 0.5;
+    let bedding = sin(p.y * 1.3 + (p.x + p.z) * 0.12 + tone * 7.0) * 0.5 + 0.5;
     // Painted value groups: the relief splits into crisp lit ribs and shaded
     // gullies, with a soft step between, rather than a smooth airbrush.
     let rock_value = crag * 0.9 + tone * 0.15;
     let rock_aa = max(fwidth(rock_value), 0.02);
     let rock_step = smoothstep(0.45 - rock_aa, 0.45 + rock_aa, rock_value) * 0.6 + smoothstep(0.7 - rock_aa, 0.7 + rock_aa, rock_value) * 0.4;
-    // Mostly the light models the rock (`crag_normal`); the colour keeps only a
-    // gentle value step between ribs and gullies, so the faces never break into
-    // spots.
-    var rock = mix(vg_linear(0x7b766b), vg_linear(0xa69d8b), mix(smoothstep(0.1, 0.8, rock_value), rock_step, 0.15));
-    rock = rock * mix(0.96, 1.03, bedding * fine);
+    // The light models the rock (`crag_normal`), and the colour backs it: weathered
+    // grey ribs over dark gullies, with ledges of paler strata across the faces.
+    var rock = mix(vg_linear(0x3f4148), vg_linear(0xa09a90), mix(smoothstep(0.3, 0.85, rock_value), rock_step, 0.25));
+    rock = rock * mix(1.0, mix(0.93, 1.03, smoothstep(0.3, 0.6, bedding)), fine);
     rock = mix(rock, rock * vec3f(0.8, 0.84, 0.9), (1.0 - smoothstep(0.04, 0.4, crag)) * 0.25 * (1.0 - weights.y * 0.6));
     rock = mix(rock, vg_linear(0x5b684f), (1.0 - smoothstep(14.0, 30.0, p.y + crag * 6.0)) * 0.55);
 
@@ -919,7 +929,7 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     // tongues down the gullies between the ribs (the relief runs down the fall
     // line on steep faces), the steepest rock and the ribs' crests blown bare.
     // No blotchy noise of its own, so it never spots the rock like a hide.
-    let gully = (0.5 - crag) * (1.0 - weights.y * 0.7);
+    let gully = (0.5 - crag) * (1.0 - weights.y * 0.7) * 2.2;
     let snow_drive = (p.y - snowline) / 3.5 + (up - 0.55) * 1.6 + gully * 1.1;
     let snow_aa = clamp(fwidth(snow_drive), 0.04, 0.35);
 

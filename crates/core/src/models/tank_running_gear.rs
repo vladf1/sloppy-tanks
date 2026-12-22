@@ -19,11 +19,11 @@ use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
 
-use super::super::Team;
 use super::super::model_primitives::{Cache, box_part, material, put, shadowed};
 use super::super::tank_kit::planar_uv;
 use super::super::tank_surfaces::{LAMP_LENS, TRACK_BELT_PERIOD, track_belt_material};
 use super::super::vertex_material;
+use super::super::{Team, part};
 use super::{Chassis, STENCIL};
 use crate::geometry::Mesh;
 use crate::geometry::math::hex_to_linear;
@@ -841,10 +841,11 @@ fn skirt(hull: &mut Node, c: &Chassis, gear: &GearLayout, path: &BeltPath, side:
     };
     if let Some(panel) = panels.get(insignia_panel) {
         let height = (top - bottom) * INSIGNIA_HEIGHT;
-        let part = shadowed(
+        let mut part = shadowed(
             insignia_mesh(c.team, height, side),
             material(STENCIL, 0.0, 0.85),
         );
+        part.name = part::SKIRT_SIGN.into();
         put(
             hull,
             part,
@@ -1317,9 +1318,10 @@ mod tests {
     /// Triangles of every shown part but the armor plates, which wrecks cut finer (see
     /// [`plate_area`]), the recognition panels and turret bands, which burn away on
     /// wrecks, the embers wrecks add in their hatches, and the live vehicle's turret
-    /// occlusion.
+    /// occlusion and skirt signs.
     fn triangles(node: &Node) -> usize {
-        if !node.visible || node.name == part::TURRET_OCCLUSION {
+        let live_only = [part::TURRET_OCCLUSION, part::SKIRT_SIGN];
+        if !node.visible || live_only.contains(&node.name.as_str()) {
             return 0;
         }
         let own = node.drawable.as_ref().map_or(0, |drawable| {
@@ -1335,7 +1337,8 @@ mod tests {
         own + node.children.iter().map(triangles).sum::<usize>()
     }
 
-    /// The surface of the shown armor plates in square metres.
+    /// The surface of the shown armor plates in square metres, without the live paint's
+    /// markings, which burn off a wreck (`burn_off_markings`).
     fn plate_area(node: &Node, world: DMat4) -> f64 {
         if !node.visible {
             return 0.0;
@@ -1346,9 +1349,17 @@ mod tests {
             .filter(|drawable| is_plate(&drawable.material))
             .map_or(0.0, |drawable| {
                 let mesh = drawable.mesh.to_non_indexed();
-                let corners = mesh.positions.as_chunks::<3>().0.iter();
-                corners
-                    .map(|corners| {
+                let live = is_camouflaged(&drawable.material);
+                let marking = |triangle: usize| {
+                    live && mesh
+                        .colors
+                        .get(triangle * 3)
+                        .is_some_and(|c| c[2].floor() == 1.0)
+                };
+                let triangles = mesh.positions.as_chunks::<3>().0.iter().enumerate();
+                triangles
+                    .filter(|(triangle, _)| !marking(*triangle))
+                    .map(|(_, corners)| {
                         let p =
                             corners.map(|v| world.transform_point3(DVec3::from(v.map(f64::from))));
                         (p[1] - p[0]).cross(p[2] - p[0]).length() / 2.0
@@ -1370,8 +1381,9 @@ mod tests {
     #[test]
     fn wrecks_keep_every_running_gear_triangle() {
         for kind in VehicleKind::PLAYABLE {
-            let live = tank_model(kind, Team::Red);
-            let wreck = wreck_model(kind, Team::Red, WreckPart::Intact);
+            // The team every wreck is built from (`build_wreck`).
+            let live = tank_model(kind, Team::Blue);
+            let wreck = wreck_model(kind, WreckPart::Intact);
             assert_eq!(triangles(&wreck), triangles(&live), "{kind:?}");
             // Both before the vehicle scale, which only the live root carries.
             let [wreck, live] = [&wreck, &live].map(|model| plate_area(model, DMat4::IDENTITY));

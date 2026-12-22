@@ -9,6 +9,8 @@
 //! Rock cover draws with the scenery's sandstone and sand-drift effects
 //! ([`super::effects_scenery::SANDSTONE`], [`super::effects_scenery::SAND_DRIFT`]).
 
+use super::tank_surfaces::VEHICLE_PAINT;
+use crate::geometry::math::hex_to_linear;
 use crate::scene::{Effect, Material};
 
 /// Waving flag cloth (`Flags.clothPosition` in `flags.ts`). Params: none.
@@ -30,8 +32,9 @@ use crate::scene::{Effect, Material};
 pub const FLAG_CLOTH: &str = "flag-cloth";
 
 /// Burnt wreck darkening (`ageWreckMaterial` in `wreck-aging.ts`). Params:
-/// `[brightness]`, from [`wreck_brightness`] of the seconds since the vehicle died
-/// (0.8 at death, falling linearly to 0.2 after 2.5 s).
+/// `[brightness, 0, 0, 0]`, from [`wreck_brightness`] of the seconds since the vehicle
+/// died (0.8 at death, falling linearly to 0.2 after 2.5 s), then both teams' paint
+/// (linear RGB, 0), of which the instance picks one.
 ///
 /// Fragment: the material's base color (after vertex colors and map) and its
 /// emissive color are both multiplied by `brightness`; everything else is
@@ -48,12 +51,20 @@ pub fn wreck_brightness(seconds_since_death: f64) -> f64 {
     0.8 - 0.6 * (seconds_since_death / WRECK_AGING_SECONDS).clamp(0.0, 1.0)
 }
 
-/// A per-wreck copy of `base` darkened for `seconds_since_death`.
+/// A per-wreck copy of `base` darkened for `seconds_since_death`. It holds both teams'
+/// paints: the instance says which one a wreck wore.
 pub fn aged_wreck_material(base: &Material, seconds_since_death: f64) -> Material {
+    let paints = VEHICLE_PAINT.into_iter().flat_map(|paint| {
+        let [r, g, b] = hex_to_linear(paint).map(|c| c as f32);
+        [r, g, b, 0.0]
+    });
     Material {
         effect: Effect::Custom {
             name: WRECK_AGING,
-            params: vec![wreck_brightness(seconds_since_death) as f32],
+            params: [wreck_brightness(seconds_since_death) as f32, 0.0, 0.0, 0.0]
+                .into_iter()
+                .chain(paints)
+                .collect(),
         },
         ..base.clone()
     }

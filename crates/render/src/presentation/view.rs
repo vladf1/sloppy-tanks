@@ -331,7 +331,8 @@ struct Library {
     tanks: HashMap<(VehicleKind, Team), TankModel>,
     bars: HashMap<own::BarStyle, BarModel>,
     viewer_team: Option<Team>,
-    wrecks: HashMap<(VehicleKind, Team, WreckPart), BoundedModel>,
+    /// Both teams' vehicles leave the same wrecks; the instance says whose it was.
+    wrecks: HashMap<(VehicleKind, WreckPart), BoundedModel>,
     pickups: HashMap<PickupKind, PickupModel>,
     mines: HashMap<Team, MineModel>,
     debris: HashMap<FragmentShape, BoundedModel>,
@@ -589,11 +590,10 @@ impl Library {
         &mut self,
         renderer: &mut Renderer,
         kind: VehicleKind,
-        team: Team,
         part: WreckPart,
     ) -> &BoundedModel {
-        self.wrecks.entry((kind, team, part)).or_insert_with(|| {
-            let mut source = (*wreck_model(kind, team, part)).clone();
+        self.wrecks.entry((kind, part)).or_insert_with(|| {
+            let mut source = (*wreck_model(kind, part)).clone();
             age_materials(&mut source);
             // Wreckage fades as it is cleared away.
             BoundedModel {
@@ -801,7 +801,7 @@ impl CoverModelEntry {
 
 enum FragmentLook {
     Piece,
-    Wreck(VehicleKind, Team, WreckPart),
+    Wreck(VehicleKind, WreckPart),
     Owned(ModelId, Aabb),
     /// A shared structure debris model ([`shared_debris_key`]), which every fragment
     /// of its look shares while any shows it.
@@ -1754,10 +1754,10 @@ impl Presentation {
         if self.library.complete {
             return false;
         }
-        if let Some((kind, team, part)) =
+        if let Some((kind, part)) =
             library_wrecks().find(|wreck| !self.library.wrecks.contains_key(wreck))
         {
-            self.library.wreck(&mut self.renderer, kind, team, part);
+            self.library.wreck(&mut self.renderer, kind, part);
             return true;
         }
         geometry_cache::write_vehicles();
@@ -3694,9 +3694,9 @@ impl Presentation {
                 }
                 FragmentLook::Wreck(..) | FragmentLook::Owned(..) | FragmentLook::Shared(..) => {
                     let (scale, bounds) = match &view.look {
-                        FragmentLook::Wreck(kind, team, part) => (
+                        FragmentLook::Wreck(kind, part) => (
                             vehicle(*kind).scale as f32,
-                            self.library.wrecks[&(*kind, *team, *part)].bounds,
+                            self.library.wrecks[&(*kind, *part)].bounds,
                         ),
                         FragmentLook::Owned(_, bounds) | FragmentLook::Shared(bounds, _) => {
                             (1.0, *bounds)
@@ -3723,8 +3723,10 @@ impl Presentation {
                         // How upright the piece lies, so embers glow only in a
                         // hull resting on its tracks, never out of an upturned belly.
                         let upright = (rotation * Vec3::Y).y;
+                        // Whose paint is left on it.
+                        let team = fragment.team.unwrap_or(Team::Blue).index() as f32;
                         self.renderer
-                            .set_instance_data(view.instance, [brightness, 1.0, upright, 0.0]);
+                            .set_instance_data(view.instance, [brightness, 1.0, upright, team]);
                     }
                 }
             }
@@ -3820,13 +3822,9 @@ impl Presentation {
                 look
             }
         } else if let Some(kind) = fragment.wreck {
-            let team = fragment.team.unwrap_or(Team::Blue);
             let part = fragment.part.unwrap_or(WreckPart::Hull);
-            let model = self
-                .library
-                .wreck(&mut self.renderer, kind, team, part)
-                .model;
-            (model, FragmentLook::Wreck(kind, team, part))
+            let model = self.library.wreck(&mut self.renderer, kind, part).model;
+            (model, FragmentLook::Wreck(kind, part))
         } else {
             let shape = fragment.shape.unwrap_or(FragmentShape::Shard);
             let model = self.library.debris(&mut self.renderer, shape).model;

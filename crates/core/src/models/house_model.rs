@@ -81,6 +81,8 @@ const DORMER_HALF: f64 = 0.62;
 /// cabbages' spacing along a row, the bean poles' height and the cabbages' green.
 const GARDEN_SPACING: f64 = 0.55;
 const CABBAGE: u32 = 0x6f9257;
+/// The side of the box a row of cabbages is earthed up with.
+const EARTHED: f64 = 0.3;
 const PLANT_CLUMPS: u32 = 4;
 const PLANT_BLOOMS: u32 = 5;
 const LEAVES: u32 = 0x3d6b3a;
@@ -269,7 +271,7 @@ fn cottage_material(surface: Surface, palette: &Palette, walls: WallFinish) -> A
         Surface::Siding if walls == WallFinish::Stucco => stucco(palette.siding),
         // The tract's timber (garage doors, box bays, porch posts, mulch) is stained a
         // dark chocolate, never the village's orange-tan.
-        Surface::Wood if walls == WallFinish::Stucco => satin(TRACT_STAIN),
+        Surface::Wood | Surface::Soil if walls == WallFinish::Stucco => satin(TRACT_STAIN),
         // Its brick veneer is a dark brown.
         Surface::Brick if walls == WallFinish::Stucco => {
             textured(BRICK_TEXTURE, SENDA_BRICK, 0.035, 0.9)
@@ -454,6 +456,7 @@ static OCTAHEDRON: Cache<(), Mesh> = Cache::new("house_model::OCTAHEDRON");
 static BUSH: Cache<u32, Mesh> = Cache::new("house_model::BUSH");
 /// A window box's clump of leaves.
 static SPRIG: Cache<u32, Mesh> = Cache::new("house_model::SPRIG");
+static CABBAGES: Cache<u32, Mesh> = Cache::new("house_model::CABBAGES");
 
 /// [`palette`] for the imported house ([`super::imported_house`]).
 pub(super) fn palette_for(design: &HouseDesign, x: f64, z: f64) -> Palette {
@@ -2485,6 +2488,66 @@ fn leaf_clump(leaves: u32, detail: u32) -> Mesh {
     mesh
 }
 
+/// A cabbage in the green `leaves`, about 1 in radius and standing on y = -0.75: broad
+/// leaves lying open round a cup of younger ones and a tight, pale heart.
+fn cabbage(leaves: u32) -> Mesh {
+    /// Rings of leaves from the ground up: how many, their length and half width, the
+    /// heights of root, middle and tip, and their tone.
+    const RINGS: [(usize, f64, f64, [f64; 3], f64); 2] = [
+        (7, 1.45, 0.62, [-0.7, -0.32, -0.42], 0.8),
+        (5, 0.92, 0.55, [-0.6, 0.02, 0.24], 1.2),
+    ];
+    const HEART: f64 = 0.5;
+    let paint = hex_to_linear(leaves);
+    let mut mesh = Mesh::default();
+    let mut triangle = |corners: [(DVec3, f64); 3]| {
+        let [a, b, c] = corners.map(|(at, _)| at);
+        let normal = (b - a).cross(c - a).normalize_or(DVec3::Y);
+        for (at, tone) in corners {
+            mesh.positions.push(at.to_array().map(|v| v as f32));
+            mesh.normals.push(normal.to_array().map(|v| v as f32));
+            mesh.uvs.push([0.0; 2]);
+            // Paler and yellower where the leaf thins.
+            mesh.colors.push(std::array::from_fn(|i| {
+                (paint[i] * tone * (1.0 + [0.12, 0.05, 0.0][i] * tone)) as f32
+            }));
+        }
+    };
+    for (ring, (count, length, half, [low, middle, high], tone)) in RINGS.into_iter().enumerate() {
+        for k in 0..count {
+            // No two leaves alike: the golden ratio spreads their sizes.
+            let odd = (k as f64 * 0.618 + ring as f64 * 0.31).fract();
+            let turn = (k as f64 + ring as f64 * 0.5 + odd * 0.3) * 2.0 * PI / count as f64;
+            let size = 0.85 + 0.3 * odd;
+            let out = DVec3::new(turn.sin(), 0.0, turn.cos());
+            let side = DVec3::Y.cross(out);
+            let root = (out * 0.1 + DVec3::Y * low, tone * 0.35);
+            // The leaf dishes along its pale midrib.
+            let rib = (
+                out * (length * 0.55 * size) + DVec3::Y * middle,
+                tone * 1.25,
+            );
+            let tip = (out * (length * size) + DVec3::Y * high, tone);
+            let edge = |way: f64| {
+                let at = out * (length * 0.66 * size) + side * (half * way * size);
+                (at + DVec3::Y * (middle + 0.18), tone * (0.8 + 0.25 * odd))
+            };
+            triangle([root, rib, edge(1.0)]);
+            triangle([root, edge(-1.0), rib]);
+            triangle([rib, tip, edge(1.0)]);
+            triangle([rib, edge(-1.0), tip]);
+        }
+    }
+    for facet in icosahedron_geometry(HEART, 0).positions.chunks(3) {
+        let points: [DVec3; 3] =
+            std::array::from_fn(|i| DVec3::from_array(facet[i].map(f64::from)));
+        if points.iter().map(|p| p.y).sum::<f64>() > 0.0 {
+            triangle(points.map(|p| (p - DVec3::Y * 0.12, 1.35 + p.y * 0.5)));
+        }
+    }
+    mesh
+}
+
 /// A bark-mulch bed for each of `beds`, each planted with two shrubs, so the cottage
 /// sits in its yard rather than on bare ground.
 fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
@@ -2499,7 +2562,7 @@ fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
     {
         let base = parts.ground();
         base.block(
-            Surface::Wood,
+            Surface::Soil,
             DVec3::new(to - from, 0.05, 0.62),
             frame * shift(DVec3::new(middle + side * (from + to) / 2.0, 0.0, 0.36)),
         );
@@ -5927,7 +5990,6 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
     let Some((bed, mut rng)) = design.garden_bed() else {
         return;
     };
-    let octahedron = OCTAHEDRON.get_or_insert((), || octahedron_geometry(1.0, 0));
     let (frame, _) = wall_frames(design.w, design.d)[1];
     let GardenBed {
         u0,
@@ -5942,7 +6004,7 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
     let at = |u: f64, out: f64, y: f64| frame.transform_point3(DVec3::new(u, y, out));
     // Turned soil inside boards laid round it.
     kit.quad(
-        Surface::Wood,
+        Surface::Soil,
         [
             at(u0, near, 0.05),
             at(u1, near, 0.05),
@@ -5975,8 +6037,8 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
             frame * shift(center + DVec3::Y * 0.04),
         );
     }
-    let mut plant = |p: DVec3, r: f64, color: u32, rng: &mut Random| {
-        let mut clump = shadowed(octahedron.clone(), satin(color));
+    let mut plant = |p: DVec3, r: f64, mesh: Arc<Mesh>, color: u32, rng: &mut Random| {
+        let mut clump = shadowed(mesh, vertex_material(&satin(color)));
         clump.scale = DVec3::new(r, r * 0.75, r);
         clump.set_rotation_euler(rng.range(-0.3, 0.3), rng.range(0.0, PI), 0.0);
         clump.position = p;
@@ -5987,6 +6049,16 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
         let rows = if depth > 1.75 { 3 } else { 2 };
         for row in 0..rows {
             let out = near + depth * (row as f64 + 0.5) / rows as f64;
+            // The row is earthed up: a box on its edge, most of it underground.
+            kit.block(
+                Surface::Soil,
+                DVec3::new(length - 0.1, EARTHED, EARTHED),
+                frame
+                    * pose(
+                        DVec3::new((u0 + u1) / 2.0, -EARTHED * 0.45, out),
+                        DVec3::new(PI / 4.0, 0.0, 0.0),
+                    ),
+            );
             let count = (length / GARDEN_SPACING).floor() as usize;
             for k in 0..count {
                 let u = u0 + (k as f64 + 0.5) * length / count as f64;
@@ -6001,7 +6073,8 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
                     out + rng.range(-0.05, 0.05),
                     r * 0.6,
                 );
-                plant(p, r, color, &mut rng);
+                let mesh = CABBAGES.get_or_insert(color, || cabbage(color));
+                plant(p, r, mesh, color, &mut rng);
             }
         }
     } else {
@@ -6013,7 +6086,9 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
                 let foot = at(u, (near + far) / 2.0 + side * BEAN_SPREAD, 0.0);
                 kit.rod(Surface::Splinters, 0.02, foot, top, 4);
                 let p = foot.lerp(top, rng.range(0.4, 0.6));
-                plant(p, rng.range(0.16, 0.22), LEAVES, &mut rng);
+                let r = rng.range(0.16, 0.22);
+                let mesh = SPRIG.get_or_insert(LEAVES, || leaf_clump(LEAVES, 0));
+                plant(p, r, mesh, LEAVES, &mut rng);
             }
         }
         let compost = rng.range(-0.4, 0.4);
