@@ -54,6 +54,7 @@ use super::model_catalog::{
 use super::models::{self as own, joint};
 use super::posing::{JointBasis, dvec3, euler_yxz, joint_world, lerp, quat, vec3};
 use super::preparation::Preparation;
+use super::shell_flight::GunPivot;
 use super::suspension::{MotionInput, TankMotion, engine_shudder};
 use super::theme::{
     SHADOW_BIAS, SHADOW_FILTER_RADIUS, SHADOW_MAP_SIZE, SHADOW_NORMAL_BIAS, SHADOW_RECEIVER_FLOOR,
@@ -104,6 +105,8 @@ fn same_hit_viewer(bound: &mut Option<(u32, u32)>, viewer: Option<&RenderTank>) 
 
 /// A dead tank's model hides; the live model rides this far below the body.
 const TANK_MODEL_DROP: f64 = 0.4;
+/// How far along from the hull's middle to its muzzle a gun turns up and down.
+const TRUNNION: f64 = 0.4;
 /// A tank takes a supply by driving over it: the load, already pressed down under
 /// the hull's edge, bursts open under it. Its lid board pops off and two splinters
 /// of it fly out from under the hull's side (`LOOSE_*`), land, hop once and lie
@@ -279,6 +282,8 @@ struct TankModel {
     barrel: JointBasis,
     track: JointBasis,
     muzzle_height: f64,
+    /// Where the gun turns up and down, in the barrel's own frame.
+    trunnion: Vec3,
     /// Where a collected supply's pieces land: two spots in the frame of the
     /// turret (or, without one, the hull) as `stow_on_turret` says.
     stow: [Vec3; 2],
@@ -533,6 +538,23 @@ fn stowage(source: &Node, kind: VehicleKind) -> ([Vec3; 2], bool) {
     (spots, false)
 }
 
+/// The point of `source`'s gun it is laid up and down about, behind its muzzle, in the
+/// barrel's own frame.
+fn trunnion(source: &Node) -> Vec3 {
+    let world = |name| {
+        let (node, parent) = source
+            .find_with_parent_world(name, DMat4::IDENTITY)
+            .expect("vehicle models have a gun");
+        node.world_matrix(parent)
+    };
+    let muzzle = world(part::MUZZLE).w_axis.truncate();
+    let point = DVec3::new(muzzle.x, muzzle.y, muzzle.z * TRUNNION);
+    world(part::BARREL)
+        .inverse()
+        .transform_point3(point)
+        .as_vec3()
+}
+
 fn basis(renderer: &Renderer, model: ModelId, source: &Node, name: &str) -> JointBasis {
     JointBasis::new(renderer.model_nodes(model), source, name)
         .unwrap_or_else(|| panic!("model joint {name}"))
@@ -553,6 +575,7 @@ impl Library {
                 barrel: basis(renderer, model, &source, part::BARREL),
                 track: basis(renderer, model, &source, part::TRACK_GROUP),
                 muzzle_height: tank_visual_muzzle(kind).y,
+                trunnion: trunnion(&source),
                 stow,
                 stow_on_turret,
             }
@@ -2789,6 +2812,37 @@ impl Presentation {
                 barrel.rotation * Quat::from_rotation_x(-(recoil * TANK_FEEL.recoil_climb) as f32),
                 barrel.scale,
             );
+            let barrel_pose = if relief.is_flat() {
+                barrel_pose
+            } else {
+                // The gun lays itself on its line of fire, whatever the hull leans, and
+                // slides and climbs with its recoil about that.
+                let rest = barrel.pose(barrel.position, barrel.rotation, barrel.scale);
+                view.pose[hull.index] = Some(hull_pose);
+                view.pose[turret.index] = Some(turret_pose);
+                view.pose[barrel.index] = Some(rest);
+                let nodes = renderer.model_nodes(model.model);
+                let gun = joint_world(nodes, &view.pose, world, barrel.index);
+                let pivot = gun.transform_point3(model.trunnion);
+                let (sin, cos) = aim.sin_cos();
+                let ahead = (f64::from(pivot.x) - x) * sin + (f64::from(pivot.z) - z) * cos;
+                let height = f64::from(pivot.y);
+                let slope = self.effects.systems.flights.lay_gun(
+                    state,
+                    tank,
+                    (x, z),
+                    GunPivot { height, ahead },
+                    aim,
+                    dt,
+                );
+                let line = Vec3::new(sin as f32, slope as f32, cos as f32);
+                let line = gun.inverse().transform_vector3(line).normalize();
+                rest * Mat4::from_translation(model.trunnion)
+                    * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Z, line))
+                    * Mat4::from_translation(-model.trunnion)
+                    * rest.inverse()
+                    * barrel_pose
+            };
             let track_pose = if tank.kind == VehicleKind::Humvee {
                 // The wheels stay planted while the body rocks on its springs: the
                 // wheel group takes back the hull's pitch and roll.
@@ -2882,9 +2936,11 @@ impl Presentation {
         self.rig.place_eye(&turret, viewer.kind);
         if self.rig.in_first_person {
             let muzzle = f64::from(view.world.w_axis.y) - self.rig.ground + model.muzzle_height;
+            let flights = &self.effects.systems.flights;
+            let laid = flights.line_height(state.viewer_id, FIRST_PERSON.reticle_range);
             let scale = self.crosshair.x_axis.length();
             self.crosshair =
-                self.rig.first_person_reticle(muzzle) * Mat4::from_scale(Vec3::splat(scale));
+                self.rig.first_person_reticle(muzzle, laid) * Mat4::from_scale(Vec3::splat(scale));
         }
     }
 

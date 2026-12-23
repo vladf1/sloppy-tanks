@@ -123,7 +123,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
     for kind in PROJECTILE_ORDER {
         let model = projectile_model(kind);
         pools.push(PoolDesc {
-            lay: Lay::Sloped,
+            lay: Lay::Placed,
             ..pool(
                 "projectile bodies",
                 &Arc::new(model.body),
@@ -132,7 +132,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
             )
         });
         pools.push(PoolDesc {
-            lay: Lay::Sloped,
+            lay: Lay::Placed,
             ..pool(
                 "projectile team bands",
                 &Arc::new(model.team),
@@ -142,7 +142,7 @@ pub fn pool_descs() -> Vec<PoolDesc> {
         });
         if let Some(exhaust) = model.exhaust {
             pools.push(PoolDesc {
-                lay: Lay::Sloped,
+                lay: Lay::Placed,
                 ..pool(
                     "projectile flames",
                     &Arc::new(exhaust),

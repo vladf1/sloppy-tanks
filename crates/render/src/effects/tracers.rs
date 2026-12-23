@@ -10,9 +10,10 @@ use sloppy_core::sim::data::TEAM_COLORS;
 use sloppy_core::sim::render_state::RenderShot;
 
 use super::pool::PoolBuffer;
-use super::projectiles::{PROJECTILE_CAPACITY, shot_position};
+use super::projectiles::PROJECTILE_CAPACITY;
 use super::sparks::{glow, tracer_streak};
 use crate::color::hex_to_linear;
+use crate::presentation::shell_flight::{ShellFlights, ShellPose};
 
 /// How hot a tracer burns over its team's color, and the white it adds.
 const TRACER_GAIN: f32 = 3.6;
@@ -59,7 +60,13 @@ impl Tracers {
         self.starts.clear();
     }
 
-    pub fn update(&mut self, shots: &[RenderShot], alpha: f64, streaks: &mut PoolBuffer) {
+    pub fn update(
+        &mut self,
+        shots: &[RenderShot],
+        flights: &ShellFlights,
+        alpha: f64,
+        streaks: &mut PoolBuffer,
+    ) {
         // Forget shells no longer in flight; a ricochet keeps its id and is
         // re-anchored where it bounced (a sharp turn in its velocity).
         self.starts
@@ -72,13 +79,13 @@ impl Tracers {
             if speed <= 0.0 {
                 continue;
             }
-            let direction = Vec3::new((shot.vx / speed) as f32, 0.0, (shot.vz / speed) as f32);
-            let position = shot_position(shot, alpha);
+            let ShellPose { position, slope } = flights.pose(shot, alpha);
+            let direction = Vec3::new((shot.vx / speed) as f32, slope, (shot.vz / speed) as f32);
             let start = match self.starts.iter_mut().find(|(id, _)| *id == shot.id) {
                 Some((_, start)) => {
                     // A bounce leaves the start off the shell's line: start over.
                     let back = position - *start;
-                    if back.normalize_or_zero().dot(direction) < 0.9 {
+                    if back.normalize_or_zero().dot(direction) < 0.9 * direction.length() {
                         *start = position;
                     }
                     *start
@@ -93,14 +100,18 @@ impl Tracers {
             let length = length.min(position.distance(start)).max(width);
             let width = width + speed as f32 * WIDTH_PER_SPEED;
             let [r, g, b] = self.colors[shot.team.index()];
+            // The streak pool is raised over the ground under each streak's middle.
+            let middle = position - direction * (length * 0.5);
+            let laid = flights.relief.lower_slope(middle, direction);
             tracer_streak(
                 streaks,
-                position,
-                direction,
+                flights.relief.lower(middle) + laid * (length * 0.5),
+                laid,
                 width,
                 length,
                 [r, g, b, TRACER_OPACITY],
             );
+            let position = flights.relief.lower(position);
             glow(streaks, position, head, [r, g, b, HALO_OPACITY]);
             glow(streaks, position, head * 0.35, HEAD_WHITE);
         }
@@ -128,24 +139,25 @@ mod tests {
 
     #[test]
     fn tracers_grow_from_the_muzzle_and_skip_missiles() {
+        let level = ShellFlights::default();
         let mut tracers = Tracers::default();
         let mut streaks = PoolBuffer::new(64);
         let shots = [
             shell(1, Weapon::Standard, 0.0),
             shell(2, Weapon::Rocket, 0.0),
         ];
-        tracers.update(&shots, 1.0, &mut streaks);
+        tracers.update(&shots, &level, 1.0, &mut streaks);
         assert_eq!(streaks.len(), 3, "one shell's tail, halo and hot head");
         let first = streaks.records()[0].world().y_axis.length();
         streaks.clear();
         let shots = [shell(1, Weapon::Standard, 2.0)];
-        tracers.update(&shots, 1.0, &mut streaks);
+        tracers.update(&shots, &level, 1.0, &mut streaks);
         let grown = streaks.records()[0].world().y_axis.length();
         assert!(
             grown > first && (grown - 2.0).abs() < 1e-4,
             "{first} {grown}"
         );
-        tracers.update(&[], 1.0, &mut streaks);
+        tracers.update(&[], &level, 1.0, &mut streaks);
         assert!(tracers.starts.is_empty());
     }
 }

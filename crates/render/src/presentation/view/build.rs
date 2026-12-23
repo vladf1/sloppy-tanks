@@ -103,6 +103,7 @@ impl Presentation {
         let relief = Relief::of(Theme::from_name(&state.map_theme));
         self.rig.relief = relief;
         self.effects.relief = relief;
+        self.effects.systems.flights.relief = relief;
         self.aim_line.relief = relief;
         self.build = BuildStage::SceneryModel;
         self.cache_wait_since = Some(geometry_cache::now());

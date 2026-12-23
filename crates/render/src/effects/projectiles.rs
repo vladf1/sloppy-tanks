@@ -16,6 +16,7 @@ use sloppy_core::sim::render_state::RenderShot;
 
 use super::pool::{PoolBuffer, record};
 use crate::color::hex_to_linear;
+use crate::presentation::shell_flight::{ShellFlights, ShellPose};
 
 /// Shots drawn at once, across every munition.
 pub const PROJECTILE_CAPACITY: usize = 600;
@@ -305,19 +306,27 @@ impl ProjectileVisuals {
         }
     }
 
-    /// Rebuild every layer from the shots, placed by [`shot_position`].
-    pub fn update(&mut self, shots: &[RenderShot], time: f64, alpha: f64) {
+    /// Rebuild every layer from the shots, placed on their `flights`.
+    pub fn update(&mut self, shots: &[RenderShot], flights: &ShellFlights, time: f64, alpha: f64) {
         self.reset();
         for shot in shots.iter().take(PROJECTILE_CAPACITY) {
             let batch = &mut self.batches[batch_index(shot.weapon)];
-            let position = shot_position(shot, alpha);
+            let ShellPose { position, slope } = flights.pose(shot, alpha);
             let spin = if shot.weapon == Weapon::Ricochet {
                 time * RICOCHET_SPIN + f64::from(shot.id)
             } else {
                 0.0
             };
-            let yaw = shot.vx.atan2(shot.vz) + spin;
-            let world = Mat4::from_translation(position) * Mat4::from_rotation_y(yaw as f32);
+            let yaw = shot.vx.atan2(shot.vz);
+            let turn = if slope == 0.0 {
+                Mat4::from_rotation_y((yaw + spin) as f32)
+            } else {
+                // Its nose along its line, whatever it spins about.
+                Mat4::from_rotation_y(yaw as f32)
+                    * Mat4::from_rotation_x(-slope.atan())
+                    * Mat4::from_rotation_y(spin as f32)
+            };
+            let world = Mat4::from_translation(position) * turn;
             batch.body.push(record(world, [1.0; 4], [0.0; 4]));
             let team = self.team_colors[shot.team.index()];
             batch.team.push(record(world, team, [0.0; 4]));
@@ -397,8 +406,9 @@ mod tests {
 
     #[test]
     fn every_munition_draws_aligned_body_team_and_exhaust_instances() {
+        let level = ShellFlights::default();
         let mut visuals = ProjectileVisuals::default();
-        visuals.update(&volley(), 2.0, 1.0);
+        visuals.update(&volley(), &level, 2.0, 1.0);
         let counts: Vec<_> = visuals.batches.iter().map(|b| b.body.len()).collect();
         assert_eq!(counts, [2, 6, 2, 2, 2, 0]);
         for (batch, kind) in visuals.batches.iter().zip(PROJECTILE_ORDER) {
@@ -425,11 +435,12 @@ mod tests {
 
     #[test]
     fn instances_sit_at_the_shot_position_facing_its_velocity() {
+        let level = ShellFlights::default();
         let mut visuals = ProjectileVisuals::default();
         let batch = batch_index(Weapon::Piercing);
         let mut piercing = shot(1, Weapon::Piercing, Team::Blue, 3.0, -4.0);
         piercing.visual_y = Some(1.4);
-        visuals.update(&[piercing], 0.0, 1.0);
+        visuals.update(&[piercing], &level, 0.0, 1.0);
         let world = visuals.batches[batch].body.records()[0].world();
         let (_, rotation, position) = world.to_scale_rotation_translation();
         assert!(
@@ -440,7 +451,7 @@ mod tests {
         let expected = 12f32.atan2(-18.0);
         assert!((forward.x.atan2(forward.z) - expected).abs() < 1e-6);
         // Between ticks the shell sits back along its flight, level with the tanks.
-        visuals.update(&[piercing], 0.0, 0.5);
+        visuals.update(&[piercing], &level, 0.0, 0.5);
         let world = visuals.batches[batch].body.records()[0].world();
         let back = world.w_axis.truncate();
         let expected = Vec3::new(
@@ -462,6 +473,7 @@ mod tests {
 
     #[test]
     fn a_flood_of_shots_is_capped_and_cleared_by_the_next_empty_update() {
+        let level = ShellFlights::default();
         let mut visuals = ProjectileVisuals::default();
         let template = volley();
         let shots: Vec<_> = (0..650)
@@ -472,7 +484,7 @@ mod tests {
                 ..template[i % template.len()]
             })
             .collect();
-        visuals.update(&shots, 3.0, 1.0);
+        visuals.update(&shots, &level, 3.0, 1.0);
         let drawn: usize = visuals.batches.iter().map(|b| b.body.len()).sum();
         assert_eq!(drawn, PROJECTILE_CAPACITY);
         for batch in &visuals.batches {
@@ -489,7 +501,7 @@ mod tests {
                 );
             }
         }
-        visuals.update(&[], 4.0, 1.0);
+        visuals.update(&[], &level, 4.0, 1.0);
         assert!(visuals.batches.iter().all(|b| b.body.is_empty()
             && b.team.is_empty()
             && b.exhaust.as_ref().is_none_or(PoolBuffer::is_empty)));

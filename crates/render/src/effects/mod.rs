@@ -44,6 +44,7 @@ use glam::{Mat4, Vec3};
 use sloppy_core::sim::{RenderState, SimEvent, SimEventType};
 
 use crate::camera::{Frustum, Sphere};
+use crate::presentation::shell_flight::ShellFlights;
 use crate::relief::Relief;
 
 pub use pool::{PoolBuffer, PoolDesc};
@@ -188,6 +189,8 @@ pub struct EffectSystems {
     pub tracks: TrackTrails,
     pub track_dust: TrackDust,
     pub quarry_dust: QuarryDust,
+    /// Every shell's line over the ground; the view lays the guns on it.
+    pub flights: ShellFlights,
     pub projectiles: ProjectileVisuals,
     pub tracers: Tracers,
     pub rocket_smoke: RocketSmoke,
@@ -209,6 +212,7 @@ impl EffectSystems {
         self.tracks.reset();
         self.track_dust.reset();
         self.quarry_dust.reset();
+        self.flights.reset();
         self.projectiles.reset();
         self.tracers.reset();
         self.rocket_smoke.reset();
@@ -236,7 +240,7 @@ impl EffectSystems {
         if event.kind == T::Impact && event.id.is_some() && event.size.is_none() {
             return;
         }
-        self.laser.event(event);
+        self.laser.event(event, &self.flights);
         if event.kind == T::Hurt && (event.id.is_none() || event.size.unwrap_or(0.0) <= 0.0) {
             return;
         }
@@ -300,18 +304,25 @@ impl EffectSystems {
         self.particles.explosions.ground = ground;
         self.track_dust.update(state, &mut self.random);
         self.quarry_dust.update(state, dt, &mut self.random);
-        self.projectiles.update(&state.shots, time, alpha);
+        self.flights.track(state, alpha);
+        self.projectiles
+            .update(&state.shots, &self.flights, time, alpha);
         self.rocket_smoke
-            .update(&state.shots, alpha, dt, &mut self.random);
+            .update(&state.shots, &self.flights, alpha, dt, &mut self.random);
         self.laser.update(state, alpha, dt);
         // The sparks and blasts rebuild the streak and puff pools; tracers,
         // muzzle flashes and burning wrecks add theirs after them.
         self.particles.update(dt, time);
         let particles = &mut self.particles;
-        self.tracers
-            .update(&state.shots, alpha, &mut particles.sparks.records);
+        self.tracers.update(
+            &state.shots,
+            &self.flights,
+            alpha,
+            &mut particles.sparks.records,
+        );
         self.muzzle.update(
             state,
+            &self.flights,
             alpha,
             dt,
             ground,

@@ -9,6 +9,7 @@ use sloppy_core::sim::tank_dimensions::tank_muzzle;
 use sloppy_core::sim::{MatchPhase, RenderState, SimEvent, SimEventType};
 
 use super::pool::{PoolBuffer, record};
+use crate::presentation::shell_flight::ShellFlights;
 
 pub const LASER_CAPACITY: usize = 64;
 pub const FLASH_SECONDS: f64 = 0.12;
@@ -72,7 +73,7 @@ impl LaserVisuals {
         self.beams.len()
     }
 
-    pub fn event(&mut self, event: &SimEvent) {
+    pub fn event(&mut self, event: &SimEvent, flights: &ShellFlights) {
         let (SimEventType::Laser, Some(from)) = (event.kind, event.from) else {
             return;
         };
@@ -84,7 +85,11 @@ impl LaserVisuals {
             from: Vec3::new(from.x as f32, from.y as f32, from.z as f32),
             to: Vec3::new(
                 event.x as f32,
-                event.height.unwrap_or(DEFAULT_TARGET_HEIGHT) as f32,
+                // The shell it burns, where that was drawn.
+                flights
+                    .height_near(event.x, event.z)
+                    .or(event.height)
+                    .unwrap_or(DEFAULT_TARGET_HEIGHT) as f32,
                 event.z as f32,
             ),
             life: FLASH_SECONDS,
@@ -174,9 +179,12 @@ mod tests {
             z: 0.0,
         };
         for i in 0..100 {
-            visuals.event(&laser(origin, 4.0, i as f64));
+            visuals.event(&laser(origin, 4.0, i as f64), &ShellFlights::default());
         }
-        visuals.event(&SimEvent::at(SimEventType::Laser, 0.0, 0.0));
+        visuals.event(
+            &SimEvent::at(SimEventType::Laser, 0.0, 0.0),
+            &ShellFlights::default(),
+        );
         assert_eq!(visuals.beams(), LASER_CAPACITY);
         visuals.update(&state, 1.0, 0.01);
         assert_eq!(visuals.halo.len(), LASER_CAPACITY);
@@ -220,7 +228,7 @@ mod tests {
         let mut visuals = LaserVisuals::default();
         let mut event = laser(Point3::new(0.0, 1.5, 0.0), 0.0, 7.0);
         event.id = Some(7);
-        visuals.event(&event);
+        visuals.event(&event, &ShellFlights::default());
         // The tank drives 2 m sideways while the beam is still flashing.
         state.tanks[0].previous = Vec2::new(2.0, 0.0);
         state.tanks[0].position = Point3::new(2.0, 0.65, 0.0);

@@ -395,7 +395,7 @@ impl CameraRig {
             let overhead_yaw = (-gaze.x as f64).atan2(-gaze.z as f64);
             let turn = seat_turn(self.seat_blend);
             let step = smoothstep(self.destroyed_step, 0.0, 1.0);
-            // On a grade the view looks along the ground, as the shells fly, and never
+            // On a grade the view looks along the ground, and never
             // rolls with a slope across it.
             let grade = self.grade_ahead(yaw);
             self.grade += (grade - self.grade) * (1.0 - (-GRADE_RATE * dt).exp());
@@ -456,16 +456,6 @@ impl CameraRig {
                 .height(self.follow.x + sin * d, self.follow.z + cos * d)
         };
         ((at(GRADE_AHEAD) - at(-GRADE_BEHIND)) / (GRADE_AHEAD + GRADE_BEHIND)).atan()
-    }
-
-    /// The overhead camera as it stands over the level floor, for reckoning near the
-    /// followed tank on it.
-    pub fn level_overhead(&self) -> PerspectiveCamera {
-        let mut camera = self.overhead;
-        let down = Vec3::Y * self.ground as f32;
-        camera.position -= down;
-        camera.target -= down;
-        camera
     }
 
     /// Place the drawn camera at `position` facing `rotation`, with this frame's
@@ -555,14 +545,18 @@ impl CameraRig {
 
     /// The first-person reticle floats on the shell lane at a typical range:
     /// shells fly level at muzzle height, below the eye, so on screen they climb
-    /// toward the horizon. Returns its world transform without scale.
-    pub fn first_person_reticle(&self, muzzle_height: f64) -> Mat4 {
+    /// toward the horizon. Over rolling ground the gun is `laid` to be so high (m) there.
+    /// Returns its world transform without scale.
+    pub fn first_person_reticle(&self, muzzle_height: f64, laid: Option<f64>) -> Mat4 {
         let yaw = self.first_person.yaw;
-        let lane = self.relief.raise(Vec3::new(
+        let mut lane = self.relief.raise(Vec3::new(
             (self.follow.x + yaw.sin() * FIRST_PERSON.reticle_range) as f32,
             muzzle_height as f32,
             (self.follow.z + yaw.cos() * FIRST_PERSON.reticle_range) as f32,
         ));
+        if let Some(height) = laid {
+            lane.y = height as f32;
+        }
         let to_lane = (lane - self.camera.position).normalize();
         let position = self.camera.position + to_lane * FIRST_PERSON.reticle_distance as f32;
         // The reticle's rings lie flat; stand them up to face the viewer.

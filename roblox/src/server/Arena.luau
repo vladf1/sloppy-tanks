@@ -867,6 +867,15 @@ local function standOnGround(model: Model, rise: number)
 			child.CanQuery = false
 		end
 		child.CFrame += Vector3.new(0, rise, 0)
+		if child.CanCollide and child.Transparency >= 1 then
+			-- A long wall's box stands at one height on ground that climbs along it:
+			-- reach down to the lowest and up over the highest, so no tank drives under
+			-- or over an end.
+			local low, high = Relief.span(child.CFrame, child.Size)
+			local under, over = math.max(0, rise - low), math.max(0, high - rise)
+			child.Size += Vector3.new(0, under + over, 0)
+			child.CFrame += Vector3.new(0, (over - under) / 2, 0)
+		end
 	end
 end
 

@@ -20,6 +20,7 @@ use super::pool::PoolBuffer;
 use super::random::CosmeticRandom;
 use super::sparks::{MUZZLE_SPARKS, Sparks, glow, tongue};
 use crate::color::hex_to_linear;
+use crate::presentation::shell_flight::ShellFlights;
 
 pub const MAX_MUZZLE_FLASHES: usize = 32;
 pub const PUFFS_PER_MUZZLE: usize = 6;
@@ -116,6 +117,7 @@ impl MuzzleFlashes {
     pub fn update(
         &mut self,
         state: &RenderState,
+        flights: &ShellFlights,
         alpha: f64,
         dt: f64,
         ground: Ground,
@@ -135,14 +137,15 @@ impl MuzzleFlashes {
                     let muzzle = tank_visual_muzzle(tank.kind);
                     let x = tank.previous.x + (tank.position.x - tank.previous.x) * alpha;
                     let z = tank.previous.z + (tank.position.z - tank.previous.z) * alpha;
-                    (
-                        Vec3::new(
-                            (x + sin * muzzle.z) as f32,
-                            (tank.position.y - HULL_OFFSET + muzzle.y) as f32,
-                            (z + cos * muzzle.z) as f32,
-                        ),
-                        Vec3::new(sin as f32, 0.0, cos as f32),
-                    )
+                    let origin = Vec3::new(
+                        (x + sin * muzzle.z) as f32,
+                        (tank.position.y - HULL_OFFSET + muzzle.y) as f32,
+                        (z + cos * muzzle.z) as f32,
+                    );
+                    let direction = Vec3::new(sin as f32, 0.0, cos as f32);
+                    flights
+                        .muzzle(tank.id, origin, direction, muzzle.z)
+                        .unwrap_or((origin, direction))
                 }
                 None => (Vec3::new(shot.x as f32, 1.0, shot.z as f32), Vec3::ZERO),
             };
@@ -335,6 +338,7 @@ mod tests {
         sparks.update(0.0);
         muzzles.update(
             &state,
+            &ShellFlights::default(),
             1.0,
             1.0 / 60.0,
             Ground::Village,
@@ -361,6 +365,7 @@ mod tests {
             sparks.update(1.0 / 60.0);
             muzzles.update(
                 &state,
+                &ShellFlights::default(),
                 1.0,
                 1.0 / 60.0,
                 Ground::Village,

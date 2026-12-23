@@ -22,6 +22,7 @@ return function(test, shared, root)
 			Config = config,
 			Relief = shared("Relief"),
 			ShotMotion = shared("ShotMotion"),
+			ShellFlight = shared("ShellFlight"),
 			Contacts = shared("Contacts"),
 			ImageAssets = {},
 			PerfTier = {
@@ -79,9 +80,20 @@ return function(test, shared, root)
 				end,
 			})
 		end
+		local guns = {
+			-- Nothing stands in a shell's way for 30 m.
+			meet = function()
+				return 30 * config.M, 0
+			end,
+		}
+		function guns.fired(_, at, velocity)
+			local from = shared("Relief").height(at.X, at.Z) + at.Y
+			return shared("ShellFlight").laid(at, velocity.Unit, from, guns.meet())
+		end
 		local unused = { init = noop, start = noop, tankDeath = noop, explosion = noop }
 		local env = table.clone(r)
-		env.script = { Parent = { WreckFires = unused, Blasts = unused, Tracks = unused } }
+		env.script =
+			{ Parent = { WreckFires = unused, Blasts = unused, Tracks = unused, Guns = guns } }
 		env.script.Parent.Sounds = {
 			play = function(name)
 				table.insert(sounds, name)

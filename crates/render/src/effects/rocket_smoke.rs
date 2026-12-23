@@ -10,9 +10,10 @@ use sloppy_core::sim::Weapon;
 use sloppy_core::sim::render_state::RenderShot;
 
 use super::pool::{PoolBuffer, record};
-use super::projectiles::{model_scale, shot_position};
+use super::projectiles::model_scale;
 use super::random::CosmeticRandom;
 use crate::color::hex_to_linear;
+use crate::presentation::shell_flight::{ShellFlights, ShellPose};
 
 pub const ROCKET_SMOKE_CAPACITY: usize = 720;
 /// Metres of flight between puffs, by munition (the TOW's motor smokes less).
@@ -76,11 +77,12 @@ impl RocketSmoke {
         self.records.clear();
     }
 
-    /// Lay puffs behind every missile in flight (at its [`shot_position`]), age
+    /// Lay puffs behind every missile in flight (on its line of `flights`), age
     /// the trail by `dt` and write the records.
     pub fn update(
         &mut self,
         shots: &[RenderShot],
+        flights: &ShellFlights,
         alpha: f64,
         dt: f64,
         random: &mut CosmeticRandom,
@@ -107,9 +109,9 @@ impl RocketSmoke {
             if speed <= 0.0 {
                 continue;
             }
-            let back = Vec3::new((-shot.vx / speed) as f32, 0.0, (-shot.vz / speed) as f32);
-            let nozzle =
-                shot_position(shot, alpha) + back * (NOZZLE * model_scale(shot.weapon)) as f32;
+            let ShellPose { position, slope } = flights.pose(shot, alpha);
+            let back = Vec3::new((-shot.vx / speed) as f32, -slope, (-shot.vz / speed) as f32);
+            let nozzle = position + back * (NOZZLE * model_scale(shot.weapon)) as f32;
             let mut last = self
                 .trails
                 .get(&shot.id)
@@ -120,7 +122,7 @@ impl RocketSmoke {
             while gap >= spacing as f32 {
                 last = last.move_towards(nozzle, spacing as f32);
                 gap -= spacing as f32;
-                self.lay(last, back, random);
+                self.lay(flights.relief.lower(last), back, random);
             }
             self.trails.insert(
                 shot.id,
@@ -196,14 +198,27 @@ mod tests {
     #[test]
     fn missiles_lay_an_even_trail_that_fades_after_they_are_gone() {
         let mut random = CosmeticRandom::seeded(5);
+        let level = ShellFlights::default();
         let mut smoke = RocketSmoke::default();
         // A shell lays nothing; a rocket lays one puff per spacing of flight.
-        smoke.update(&[missile(1, Weapon::Standard, 0.0)], 1.0, STEP, &mut random);
+        smoke.update(
+            &[missile(1, Weapon::Standard, 0.0)],
+            &level,
+            1.0,
+            STEP,
+            &mut random,
+        );
         assert!(smoke.puffs.is_empty());
         let mut x = 0.0;
         for _ in 0..30 {
             x += 20.0 * STEP;
-            smoke.update(&[missile(2, Weapon::Rocket, x)], 1.0, STEP, &mut random);
+            smoke.update(
+                &[missile(2, Weapon::Rocket, x)],
+                &level,
+                1.0,
+                STEP,
+                &mut random,
+            );
         }
         let flown = 20.0 * STEP * 29.0;
         let expected = (flown / ROCKET_SPACING) as usize;
@@ -220,7 +235,7 @@ mod tests {
         );
         // Gone with the rocket, the trail fades within its puffs' longest life.
         for _ in 0..((LIFE[0] + LIFE[1]) / STEP) as usize + 1 {
-            smoke.update(&[], 1.0, STEP, &mut random);
+            smoke.update(&[], &level, 1.0, STEP, &mut random);
         }
         assert!(smoke.puffs.is_empty() && smoke.records.is_empty());
     }
@@ -228,12 +243,13 @@ mod tests {
     #[test]
     fn trail_history_reuses_storage_and_drops_spent_or_stopped_missiles() {
         let mut random = CosmeticRandom::seeded(5);
+        let level = ShellFlights::default();
         let mut smoke = RocketSmoke::default();
         let volley = [
             missile(1, Weapon::Rocket, 0.0),
             missile(2, Weapon::Tow, 0.0),
         ];
-        smoke.update(&volley, 1.0, STEP, &mut random);
+        smoke.update(&volley, &level, 1.0, STEP, &mut random);
         let capacity = smoke.trails.capacity();
         let continuing = smoke.trails[&1].position;
 
@@ -241,12 +257,12 @@ mod tests {
             vx: 0.0,
             ..missile(2, Weapon::Tow, 1.0)
         };
-        smoke.update(&[volley[0], stopped], 1.0, STEP, &mut random);
+        smoke.update(&[volley[0], stopped], &level, 1.0, STEP, &mut random);
         assert_eq!(smoke.trails.len(), 1);
         assert_eq!(smoke.trails[&1].position, continuing);
         assert_eq!(smoke.trails.capacity(), capacity);
 
-        smoke.update(&[], 1.0, STEP, &mut random);
+        smoke.update(&[], &level, 1.0, STEP, &mut random);
         assert!(smoke.trails.is_empty());
         assert_eq!(
             smoke.trails.capacity(),
@@ -261,12 +277,13 @@ mod tests {
     #[test]
     fn the_pool_stays_bounded() {
         let mut random = CosmeticRandom::seeded(9);
+        let level = ShellFlights::default();
         let mut smoke = RocketSmoke::default();
         let mut x = 0.0;
         for _ in 0..400 {
             x += 20.0 * STEP;
             let volley: Vec<_> = (0..8).map(|id| missile(id, Weapon::Rocket, x)).collect();
-            smoke.update(&volley, 1.0, STEP, &mut random);
+            smoke.update(&volley, &level, 1.0, STEP, &mut random);
         }
         assert_eq!(smoke.puffs.len(), ROCKET_SMOKE_CAPACITY);
         assert_eq!(smoke.records.len(), ROCKET_SMOKE_CAPACITY);

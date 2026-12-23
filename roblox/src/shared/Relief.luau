@@ -2,8 +2,9 @@
 -- The rolling ground of the Neighborhood (crates/core's `senda_terrain`, exported as
 -- ReliefData). The game's rules stay on a level plane at y = 0 on every map, as in the
 -- original: shots, blasts, sight and paths are planar. What stands or is drawn on the
--- ground rises by its height here: tanks, cover, wrecks, effects, cameras. Every other
--- map is level, and everything here then changes nothing.
+-- ground rises by its height here: tanks, cover, wrecks, effects, cameras. Shells are
+-- drawn on straight lines over it instead (ShellFlight). Every other map is level, and
+-- everything here then changes nothing.
 --
 -- Positions and heights are in studs. A "level" position is one the rules use, over the
 -- plane; a "standing" one is where the world shows it.
@@ -84,6 +85,22 @@ function Relief.level(at: Vector3): Vector3
 		return at
 	end
 	return at - Vector3.new(0, Relief.height(at.X, at.Z), 0)
+end
+
+-- The lowest and highest the ground stands under an upright box.
+function Relief.span(frame: CFrame, size: Vector3): (number, number)
+	local low, high = math.huge, -math.huge
+	local across = math.max(1, math.ceil(size.X / step))
+	local down = math.max(1, math.ceil(size.Z / step))
+	for i = 0, across do
+		for j = 0, down do
+			local at = frame
+				* Vector3.new((i / across - 0.5) * size.X, 0, (j / down - 0.5) * size.Z)
+			local ground = Relief.height(at.X, at.Z)
+			low, high = math.min(low, ground), math.max(high, ground)
+		end
+	end
+	return low, high
 end
 
 -- How far (studs) either side of a point the slope under a tank or a mark is measured.

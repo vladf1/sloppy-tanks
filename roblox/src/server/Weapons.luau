@@ -313,7 +313,7 @@ function Weapons.fire(tank: Tanks.Tank, pressedAim: number?): boolean
 			sidePellet = if offset ~= 0 then true else nil,
 			-- Where the server had the barrel's tip: each client measures from it to the
 			-- tip it draws, to launch the round from there.
-			muzzle = muzzle,
+			muzzle = Relief.level(muzzle),
 		})
 	end
 	if weapon == "Tow" then
@@ -886,9 +886,10 @@ local function resolve(
 			tank.laserReady = clock + Config.LaserDefense.recharge
 			Effect:FireAllClients({
 				kind = "laser",
-				from = Relief.lift(hulls[other].at)
+				from = hulls[other].at
 					+ Vector3.new(0, Config.Vehicles[tank.vehicle].height + 0.6 * M, 0),
 				to = Relief.lift(s.position),
+				shot = s.id,
 				color = Config.Pickups.Laser.color,
 				weapon = s.weapon,
 			})

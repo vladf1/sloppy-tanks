@@ -35,6 +35,7 @@ local TankModel = require(Shared.TankModel)
 
 local Controls = require(script.Parent.Controls)
 local FirstPerson = require(script.Parent.FirstPerson)
+local Guns = require(script.Parent.Guns)
 
 local Camera = {}
 -- Whether a menu covers the battle: the mouse is freed for it.
@@ -163,8 +164,7 @@ local function seatTilt(turret: CFrame, flight: number, roll: number): CFrame
 end
 
 -- The ground's grade (radians up) from the followed tank toward `yaw`. On a grade the
--- seated view looks along the ground, as the shells fly, and never rolls with a slope
--- across it.
+-- seated view looks along the ground, and never rolls with a slope across it.
 local function gradeAhead(yaw: number): number
 	local function at(distance: number): number
 		return Relief.height(
@@ -397,6 +397,7 @@ local function update(camera: Camera, dt: number)
 			-- The drawn turret turns with the view in this same frame, so the barrel
 			-- holds its place in the seat however the render steps are ordered.
 			TankModel.aim(model, yaw)
+			Guns.lay(model, yaw, 0)
 		elseif heldEye then
 			-- A destroyed tank has no turret to sit in: the camera steps back and up
 			-- from the last eye, out of the wreck, still facing the look.
@@ -432,6 +433,11 @@ local function update(camera: Camera, dt: number)
 				follow.Z + math.cos(yaw) * seat.reticleRange * M
 			)
 		)
+		-- Over rolling ground, where the gun is laid to be there.
+		local laid = Guns.lineHeight(model, seat.reticleRange * M)
+		if laid then
+			lane = Vector3.new(lane.X, laid, lane.Z)
+		end
 		local point, inFront = camera:WorldToViewportPoint(lane)
 		if inFront then
 			local focal = camera.ViewportSize.Y / 2 / math.tan(math.rad(camera.FieldOfView) / 2)

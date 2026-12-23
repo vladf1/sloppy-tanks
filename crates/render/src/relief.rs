@@ -3,7 +3,7 @@
 //! (`sim::senda_terrain`), so the renderer raises each thing it draws by the ground's
 //! height under it. Presentation and effects keep reckoning over the level floor and
 //! are raised last: tanks and cover as they are placed, effect records as they upload.
-//! Shells keep their height over the ground, as they fly level over the floor.
+//! Shells fly straight instead (`presentation::shell_flight`).
 
 use glam::{Mat4, Quat, Vec2, Vec3};
 use sloppy_core::sim::senda_terrain::{senda_height, senda_slope};
@@ -28,8 +28,10 @@ pub enum Lay {
     /// Raised, keeping its shape and turn: chips, dust and glows.
     #[default]
     Upright,
-    /// Raised and sheared along the ground's slope: tread marks and shells.
+    /// Raised and sheared along the ground's slope: tread marks.
     Sloped,
+    /// Left as it is, for what is already placed over the ground: shells.
+    Placed,
     /// Laid over the ground across its whole spread, clear of its bumps: blast rings.
     Spread,
     /// A beam along its y axis, each end raised by the ground under it.
@@ -135,6 +137,24 @@ impl Relief {
         at + Vec3::Y * self.height_at(at)
     }
 
+    /// `at` over the ground, brought down over the level floor: what [`raise`](Self::raise)
+    /// takes back to it.
+    pub fn lower(self, at: Vec3) -> Vec3 {
+        if self.is_flat() {
+            return at;
+        }
+        at - Vec3::Y * self.height_at(at)
+    }
+
+    /// `slope` over the ground at `at` as it is over the level floor.
+    pub fn lower_slope(self, at: Vec3, slope: Vec3) -> Vec3 {
+        if self.is_flat() {
+            return slope;
+        }
+        let ground = self.slope(f64::from(at.x), f64::from(at.z));
+        slope - Vec3::Y * (ground.x * slope.x + ground.y * slope.z)
+    }
+
     /// The point over the level floor under a screen position: where the ray through
     /// `ndc` first comes within `height` of the ground. On level ground, exactly
     /// [`PerspectiveCamera::pick_ground`].
@@ -185,6 +205,7 @@ impl Relief {
         };
         let slope = || self.slope(f64::from(at.x), f64::from(at.z));
         match lay {
+            Lay::Placed => {}
             Lay::Upright => rows[1][3] += ground,
             Lay::Sloped => {
                 shear(rows, slope());
@@ -293,6 +314,7 @@ mod tests {
         for lay in [
             Lay::Upright,
             Lay::Sloped,
+            Lay::Placed,
             Lay::Spread,
             Lay::Span,
             Lay::Puff,
