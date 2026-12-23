@@ -192,20 +192,38 @@ async function posedScenes(map) {
   await context.close();
 }
 
+/** When a battle's stills are taken and its video starts, in ticks after GO. */
+const BATTLE_STILLS = [12, 20, 28].map((seconds) => seconds * 60);
+const VIDEO_START = BATTLE_STILLS[0];
+/** Ticks between a video's frames: 30 a second. */
+const VIDEO_STEP = 2;
+
 /** Autoplay's battle: stills 12, 20 and 28 s in, and `--seconds` of video from 12 s. */
 async function battle(map) {
   const { context, page } = await openMap(map);
   await holdClock(page);
   await command(page, "start");
   await command(page, "autoplay", true);
-  await step(page, 12 * 60);
-  if (scenes.includes("battle")) await shoot(page, `${map}-battle-1`);
+  const stills = scenes.includes("battle") ? [...BATTLE_STILLS] : [];
+  let tick = 0;
+  /** Plays on to tick `target`, taking each still at its own tick, filming or not. */
+  const playTo = async (target) => {
+    while (stills.length > 0 && stills[0] <= target) {
+      const still = stills.shift();
+      await step(page, still - tick);
+      tick = still;
+      await shoot(page, `${map}-battle-${BATTLE_STILLS.indexOf(still) + 1}`);
+    }
+    await step(page, target - tick);
+    tick = target;
+  };
   if (scenes.includes("video")) {
+    await playTo(VIDEO_START);
     const dir = path.join(options.out, `${map}-video`);
     mkdirSync(dir, { recursive: true });
     const lines = [];
     for (let frame = 0; frame < Number(options.seconds) * 30; frame++) {
-      await step(page, 2);
+      await playTo(tick + VIDEO_STEP);
       const file = `f${String(frame).padStart(5, "0")}.jpg`;
       await page.screenshot({ path: path.join(dir, file), type: "jpeg", quality: 88 });
       lines.push(`${(frame / 30).toFixed(4)} ${file}`);
@@ -213,14 +231,7 @@ async function battle(map) {
     writeFileSync(path.join(dir, "frames.txt"), `${lines.join("\n")}\n`);
     console.log(`${map}-video`);
   }
-  if (scenes.includes("battle")) {
-    // The clip already played part of the way: the stills keep their moments with or without it.
-    const filmed = scenes.includes("video") ? Number(options.seconds) * 60 : 0;
-    await step(page, Math.max(8 * 60 - filmed, 0));
-    await shoot(page, `${map}-battle-2`);
-    await step(page, 8 * 60);
-    await shoot(page, `${map}-battle-3`);
-  }
+  if (stills.length > 0) await playTo(stills.at(-1));
   await context.close();
 }
 
