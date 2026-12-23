@@ -22,6 +22,13 @@ const WALL_EDGE: f64 = 0.2;
 const BOARD_COURSE: f64 = 0.2;
 const BOARD_THICKNESS: f64 = 0.025;
 const BOARD_REACH: f64 = 0.32;
+/// A slab wall's crack: the least and most it runs on past the cut, the lengths it breaks
+/// in, how far (m) its faces lie inside the wall's own, so none shows through a neighbour
+/// still standing, and how often a torn lath stands out of it.
+const CRACK_REACH: (f64, f64) = (0.0, 0.3);
+const CRACK_STEP: (f64, f64) = (0.12, 0.36);
+const CRACK_SUNK: f64 = 0.003;
+const LATH_SPACING: f64 = 0.8;
 /// A roof's torn edge: the top of its covering over the deck (no higher than its
 /// sheet), and how far below the deck top it runs, through the deck and a lath.
 const COVER_TOP: f64 = 0.004;
@@ -277,111 +284,249 @@ fn outward(region: &ShardRegion, a: DVec2, b: DVec2) -> DVec2 {
     }
 }
 
-/// Torn timber along the broken edges of a wall's `region` (of its `outline` in its
-/// `plane`): the cut through siding, sheathing and lining between its openings,
-/// splintered clapboards sticking out of it and a snapped stud.
+/// How a wall's torn edge breaks: board by board, or through a slab of stucco or brick
+/// faced in this finish.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum WallTear {
+    Boards,
+    Slab(Surface),
+}
+
+/// The torn edges of a wall's `region` (of its `outline` in its `plane`), between its
+/// `openings` ([`torn_edge`]).
 pub(super) fn wall_breaks(
     kit: &mut Kit<Surface>,
     plane: &PartPlane,
     outline: &[DVec2],
     region: &ShardRegion,
     openings: &[[f64; 4]],
+    tear: WallTear,
+    rng: &mut Random,
+) {
+    for (a, b) in region.broken_edges(outline) {
+        let n = outward(region, a, b);
+        torn_edge(kit, plane, (a, b), n, openings, tear, rng);
+    }
+}
+
+/// A wall's torn edge from `a` to `b` (its `plane`'s points), `n` out of what stands.
+pub(super) fn torn_edge(
+    kit: &mut Kit<Surface>,
+    plane: &PartPlane,
+    (a, b): (DVec2, DVec2),
+    n: DVec2,
+    openings: &[[f64; 4]],
+    tear: WallTear,
+    rng: &mut Random,
+) {
+    match tear {
+        WallTear::Boards => torn_boards(kit, plane, (a, b), n, openings, rng),
+        WallTear::Slab(face) => torn_slab(kit, plane, (a, b), n, openings, face, rng),
+    }
+}
+
+/// A slab wall's torn edge: past the cut the stucco (or brick) of its `face` and the
+/// plaster behind it run on to a crack that wanders, no two lengths of it alike, the
+/// frame's end grain between them, with a stud and the odd lath standing out.
+fn torn_slab(
+    kit: &mut Kit<Surface>,
+    plane: &PartPlane,
+    (a, b): (DVec2, DVec2),
+    n: DVec2,
+    openings: &[[f64; 4]],
+    face: Surface,
     rng: &mut Random,
 ) {
     let out = plane.s.cross(plane.t);
     let at = |q: DVec2, depth: f64| plane.origin + plane.s * q.x + plane.t * q.y - out * depth;
-    for (a, b) in region.broken_edges(outline) {
-        let n = outward(region, a, b);
-        let facing = plane.s * n.x + plane.t * n.y;
-        for (a, b) in outside_openings(a, b, openings) {
-            // The cut through the wall: the studs' and boards' end grain.
+    let facing = plane.s * n.x + plane.t * n.y;
+    for (a, b) in outside_openings(a, b, openings) {
+        let length = (b - a).length();
+        let along = (b - a).normalize_or_zero();
+        // The crack: how far along it each corner lies, and how far out the face and the
+        // lining behind it reach there.
+        let mut corners: Vec<(f64, f64, f64)> = Vec::new();
+        let mut run = 0.0;
+        loop {
+            let q = a + along * run;
+            let reach = if near_opening(q, 0.0, openings) {
+                0.0
+            } else {
+                rng.range(CRACK_REACH.0, CRACK_REACH.1)
+            };
+            corners.push((run, reach, reach * rng.range(0.3, 0.9)));
+            if run >= length {
+                break;
+            }
+            run += rng.range(CRACK_STEP.0, CRACK_STEP.1);
+            if run > length - CRACK_STEP.0 / 2.0 {
+                run = length;
+            }
+        }
+        for pair in corners.windows(2) {
+            let [(from, face_from, back_from), (to, face_to, back_to)] = [pair[0], pair[1]];
+            let (p, q) = (a + along * from, a + along * to);
+            let front =
+                [(p, face_from), (q, face_to)].map(|(q, reach)| at(q + n * reach, CRACK_SUNK));
+            let back = [(p, back_from), (q, back_to)]
+                .map(|(q, reach)| at(q + n * reach, WALL_EDGE - CRACK_SUNK));
+            kit.quad(
+                face,
+                [at(p, CRACK_SUNK), at(q, CRACK_SUNK), front[1], front[0]],
+                out,
+            );
+            kit.quad(
+                Surface::Lining,
+                [
+                    at(p, WALL_EDGE - CRACK_SUNK),
+                    at(q, WALL_EDGE - CRACK_SUNK),
+                    back[1],
+                    back[0],
+                ],
+                -out,
+            );
             kit.quad(
                 Surface::Wood,
-                [at(a, 0.0), at(b, 0.0), at(b, WALL_EDGE), at(a, WALL_EDGE)],
+                [front[0], front[1], back[1], back[0]],
                 facing,
             );
-            // Along an upright tear, each clapboard breaks off at its own length, so
-            // the hole's side is ragged board ends rather than a sawn line.
-            if n.x.abs() > 0.5 {
-                let (low, high) = (a.y.min(b.y), a.y.max(b.y));
-                let courses = ((high - low) / BOARD_COURSE).floor() as u32;
-                for course in 0..courses {
-                    let y = low + (f64::from(course) + 0.5) * BOARD_COURSE;
-                    let q = DVec2::new(a.x, y);
-                    let reach = rng.range(0.03, BOARD_REACH);
-                    if near_opening(q, reach, openings) {
-                        continue;
-                    }
-                    let along = plane.s * n.x;
-                    let center = at(q + n * reach / 2.0, BOARD_THICKNESS / 2.0);
-                    let frame = DMat4::from_cols(
-                        along.extend(0.0),
-                        DVec3::Y.extend(0.0),
-                        out.extend(0.0),
-                        center.extend(1.0),
-                    ) * pose(DVec3::ZERO, DVec3::new(0.0, 0.0, rng.range(-0.06, 0.06)));
-                    kit.block(
-                        Surface::Siding,
-                        DVec3::new(reach, BOARD_COURSE * 0.92, BOARD_THICKNESS),
-                        frame,
-                    );
-                }
+        }
+        // A snapped stud, and laths torn long, inside the wall's thickness.
+        let laths = (length / LATH_SPACING).round() as u32;
+        for k in 0..laths + u32::from(length > 0.5) {
+            let stud = k == laths;
+            let q = a + (b - a) * rng.range(0.1, 0.9);
+            let reach = if stud {
+                rng.range(0.16, 0.34)
+            } else {
+                rng.range(0.14, 0.4)
+            };
+            let tilt = rng.range(-0.3, 0.3);
+            if near_opening(q, reach, openings) {
+                continue;
             }
-            let length = (b - a).length();
-            let count = (length / SPLINTER_SPACING).round().max(1.0) as u32;
-            for i in 0..count {
-                let q = a + (b - a) * ((f64::from(i) + rng.range(0.25, 0.75)) / f64::from(count));
-                let reach = rng.range(0.06, 0.3);
-                // A board torn off long inside the wall's thickness, between the
-                // siding and the lining: hidden while the cottage stands whole, so
-                // its facade shows the breaches and not every crack it will part
-                // along, and bristling from the torn edge once the shard falls.
-                let along = plane.s * n.x + plane.t * n.y;
-                let up = plane.s * -n.y + plane.t * n.x;
-                let center = at(q + n * reach / 2.0, rng.range(0.05, 0.15));
+            let (long, up) = (facing, plane.s * -n.y + plane.t * n.x);
+            let centre = at(
+                q + n * (reach / 2.0 - 0.02),
+                WALL_EDGE * rng.range(0.35, 0.65),
+            );
+            let frame = DMat4::from_cols(
+                long.extend(0.0),
+                up.extend(0.0),
+                long.cross(up).extend(0.0),
+                centre.extend(1.0),
+            ) * pose(DVec3::ZERO, DVec3::new(0.0, 0.0, tilt));
+            let (coat, size) = if stud {
+                (Surface::Wood, DVec3::new(reach, 0.09, 0.05))
+            } else {
+                (Surface::Splinters, DVec3::new(reach, 0.045, 0.015))
+            };
+            kit.block(coat, size, frame);
+        }
+    }
+}
+
+/// A clapboard wall's torn edge: the cut through siding, sheathing and lining between its
+/// openings, splintered clapboards sticking out of it and a snapped stud.
+fn torn_boards(
+    kit: &mut Kit<Surface>,
+    plane: &PartPlane,
+    (a, b): (DVec2, DVec2),
+    n: DVec2,
+    openings: &[[f64; 4]],
+    rng: &mut Random,
+) {
+    let out = plane.s.cross(plane.t);
+    let at = |q: DVec2, depth: f64| plane.origin + plane.s * q.x + plane.t * q.y - out * depth;
+    let facing = plane.s * n.x + plane.t * n.y;
+    for (a, b) in outside_openings(a, b, openings) {
+        // The cut through the wall: the studs' and boards' end grain.
+        kit.quad(
+            Surface::Wood,
+            [at(a, 0.0), at(b, 0.0), at(b, WALL_EDGE), at(a, WALL_EDGE)],
+            facing,
+        );
+        // Along an upright tear, each clapboard breaks off at its own length, so
+        // the hole's side is ragged board ends rather than a sawn line.
+        if n.x.abs() > 0.5 {
+            let (low, high) = (a.y.min(b.y), a.y.max(b.y));
+            let courses = ((high - low) / BOARD_COURSE).floor() as u32;
+            for course in 0..courses {
+                let y = low + (f64::from(course) + 0.5) * BOARD_COURSE;
+                let q = DVec2::new(a.x, y);
+                let reach = rng.range(0.03, BOARD_REACH);
+                if near_opening(q, reach, openings) {
+                    continue;
+                }
+                let along = plane.s * n.x;
+                let center = at(q + n * reach / 2.0, BOARD_THICKNESS / 2.0);
                 let frame = DMat4::from_cols(
                     along.extend(0.0),
-                    up.extend(0.0),
+                    DVec3::Y.extend(0.0),
                     out.extend(0.0),
                     center.extend(1.0),
-                ) * pose(
-                    DVec3::ZERO,
-                    DVec3::new(
-                        rng.range(-0.08, 0.08),
-                        rng.range(-0.08, 0.08),
-                        rng.range(-0.35, 0.35),
-                    ),
+                ) * pose(DVec3::ZERO, DVec3::new(0.0, 0.0, rng.range(-0.06, 0.06)));
+                kit.block(
+                    Surface::Siding,
+                    DVec3::new(reach, BOARD_COURSE * 0.92, BOARD_THICKNESS),
+                    frame,
                 );
-                let coat = if rng.next() < 0.75 {
-                    Surface::Siding
-                } else {
-                    Surface::Splinters
-                };
-                let size = DVec3::new(reach, rng.range(0.07, 0.13), 0.025);
-                // None by an opening, whose reveal would show it while the cottage
-                // still stands.
-                if !near_opening(q, reach, openings) {
-                    kit.block(coat, size, frame);
-                }
             }
-            if length > 0.5 {
-                // A stud snapped across the crack, standing out of the torn edge
-                // inside the wall's thickness, so the standing shards hide it (and no
-                // window shows it) until they part.
-                let q = a + (b - a) * rng.range(0.3, 0.7);
-                let reach = rng.range(0.12, 0.2);
-                let along = plane.s * n.x + plane.t * n.y;
-                let up = plane.s * -n.y + plane.t * n.x;
-                let center = at(q + n * (reach / 2.0 - 0.05), WALL_EDGE * 0.5);
-                let frame = DMat4::from_cols(
-                    along.extend(0.0),
-                    up.extend(0.0),
-                    out.extend(0.0),
-                    center.extend(1.0),
-                ) * pose(DVec3::ZERO, DVec3::new(0.0, 0.0, rng.range(-0.35, 0.35)));
-                if !near_opening(q, reach, openings) {
-                    kit.block(Surface::Wood, DVec3::new(reach, 0.09, 0.06), frame);
-                }
+        }
+        let length = (b - a).length();
+        let count = (length / SPLINTER_SPACING).round().max(1.0) as u32;
+        for i in 0..count {
+            let q = a + (b - a) * ((f64::from(i) + rng.range(0.25, 0.75)) / f64::from(count));
+            let reach = rng.range(0.06, 0.3);
+            // A board torn off long inside the wall's thickness, between the
+            // siding and the lining: hidden while the cottage stands whole, so
+            // its facade shows the breaches and not every crack it will part
+            // along, and bristling from the torn edge once the shard falls.
+            let along = plane.s * n.x + plane.t * n.y;
+            let up = plane.s * -n.y + plane.t * n.x;
+            let center = at(q + n * reach / 2.0, rng.range(0.05, 0.15));
+            let frame = DMat4::from_cols(
+                along.extend(0.0),
+                up.extend(0.0),
+                out.extend(0.0),
+                center.extend(1.0),
+            ) * pose(
+                DVec3::ZERO,
+                DVec3::new(
+                    rng.range(-0.08, 0.08),
+                    rng.range(-0.08, 0.08),
+                    rng.range(-0.35, 0.35),
+                ),
+            );
+            let coat = if rng.next() < 0.75 {
+                Surface::Siding
+            } else {
+                Surface::Splinters
+            };
+            let size = DVec3::new(reach, rng.range(0.07, 0.13), 0.025);
+            // None by an opening, whose reveal would show it while the cottage
+            // still stands.
+            if !near_opening(q, reach, openings) {
+                kit.block(coat, size, frame);
+            }
+        }
+        if length > 0.5 {
+            // A stud snapped across the crack, standing out of the torn edge
+            // inside the wall's thickness, so the standing shards hide it (and no
+            // window shows it) until they part.
+            let q = a + (b - a) * rng.range(0.3, 0.7);
+            let reach = rng.range(0.12, 0.2);
+            let along = plane.s * n.x + plane.t * n.y;
+            let up = plane.s * -n.y + plane.t * n.x;
+            let center = at(q + n * (reach / 2.0 - 0.05), WALL_EDGE * 0.5);
+            let frame = DMat4::from_cols(
+                along.extend(0.0),
+                up.extend(0.0),
+                out.extend(0.0),
+                center.extend(1.0),
+            ) * pose(DVec3::ZERO, DVec3::new(0.0, 0.0, rng.range(-0.35, 0.35)));
+            if !near_opening(q, reach, openings) {
+                kit.block(Surface::Wood, DVec3::new(reach, 0.09, 0.06), frame);
             }
         }
     }
@@ -398,14 +543,28 @@ pub(super) fn roof_breaks(
     roof: &Roof,
     rng: &mut Random,
 ) {
+    let top = |x: f64, z: f64| roof.top(x, z);
+    deck_breaks(kit, plane, outline, region, &top, roof.thick, rng);
+}
+
+/// [`roof_breaks`] for a deck `thick` metres deep whose top is `top` over `(x, z)`.
+pub(super) fn deck_breaks(
+    kit: &mut Kit<Surface>,
+    plane: &PartPlane,
+    outline: &[DVec2],
+    region: &ShardRegion,
+    top: &dyn Fn(f64, f64) -> f64,
+    thick: f64,
+    rng: &mut Random,
+) {
     let at = |q: DVec2, lift: f64| {
         let p = plane.origin + plane.s * q.x + plane.t * q.y;
-        DVec3::new(p.x, roof.top(p.x, p.z) + lift, p.z)
+        DVec3::new(p.x, top(p.x, p.z) + lift, p.z)
     };
     for (a, b) in region.broken_edges(outline) {
         let n = outward(region, a, b);
         let facing = plane.s * n.x + plane.t * n.y;
-        let depth = roof.thick + DECK_EDGE;
+        let depth = thick + DECK_EDGE;
         // The torn covering is its own colour, flush with it and on down into the
         // deck, and only below that dark, so a crack that has barely parted shows no
         // black seam across the roof: the held slabs settle apart by millimetres
@@ -439,7 +598,7 @@ pub(super) fn roof_breaks(
             // until its slabs part, deep enough that a sagging fold over a breach,
             // which bends the deck but not a straight splinter, still covers them.
             let tip = at(q + n * reach, -SPLINTER_SINK);
-            let root = at(q, rng.range(-roof.thick * 0.8, -0.03));
+            let root = at(q, rng.range(-thick * 0.8, -0.03));
             let droop = DVec3::Y * rng.range(-0.06, 0.0);
             // Mostly broken shingles; the odd split board under them.
             let coat = if rng.next() < 0.85 {
@@ -457,9 +616,9 @@ pub(super) fn roof_breaks(
             // A rafter snapped where the deck tore, its end jutting out below.
             let q = a + (b - a) * rng.range(0.3, 0.7);
             let reach = rng.range(0.2, 0.5);
-            let root = at(q - n * 0.2, -roof.thick - RAFTER_DEPTH / 2.0);
-            let tip = at(q + n * reach, -roof.thick - RAFTER_DEPTH / 2.0)
-                - DVec3::Y * rng.range(0.0, 0.15);
+            let root = at(q - n * 0.2, -thick - RAFTER_DEPTH / 2.0);
+            let tip =
+                at(q + n * reach, -thick - RAFTER_DEPTH / 2.0) - DVec3::Y * rng.range(0.0, 0.15);
             kit.block(
                 Surface::Wood,
                 DVec3::new(0.06, RAFTER_DEPTH, (tip - root).length()),

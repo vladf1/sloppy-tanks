@@ -794,7 +794,7 @@ end
 
 local function throwsStandIns(def: Layout.Cover): boolean
 	return def.hp ~= math.huge
-		and def.kind ~= "House"
+		and not Buildings.isHouse(def)
 		and def.kind ~= "Tower"
 		and def.kind ~= "Cargo"
 		and def.kind ~= "Tree"
@@ -1012,12 +1012,14 @@ local function prepareHouses(
 		if Arena.folder ~= folder or not folder.Parent then
 			return
 		end
-		local houses = {}
+		-- The houses first: an entry's few bodies can wait for them.
+		local houses, entries = {}, {}
 		for _, cover in covers do
-			if cover.def.kind == "House" and cover.alive then
-				table.insert(houses, cover)
+			if cover.alive and Buildings.isHouse(cover.def) then
+				table.insert(if cover.def.home then entries else houses, cover)
 			end
 		end
+		table.move(entries, 1, #entries, #houses + 1, houses)
 		if folder:GetAttribute("PackedMeshes") ~= nil then
 			local ready = HouseCollapse.waitForPacked(mapId, function()
 				return Arena.folder == folder and folder.Parent ~= nil
@@ -1341,6 +1343,7 @@ local function fallHouse(cover: CoverState, from: Vector3)
 	Effect:FireAllClients({
 		kind = "houseFall",
 		position = Vector3.new(cover.def.x * M, 0, cover.def.z * M),
+		share = if cover.def.home then HouseCollapse.ENTRY_SHARE else nil,
 	})
 	-- The ruin lies among the cover, where shells meet its stubs of wall.
 	local arena = Arena.coverFolder
@@ -1386,19 +1389,28 @@ end
 
 -- Break a cover apart: its parts fall as debris thrown away from `from`, a tree topples
 -- and leaves its stump, a drum blows up.
-local function destroy(cover: CoverState, from: Vector3, cause: any)
+local function destroy(cover: CoverState, from: Vector3, cause: any): ()
 	cover.alive = false
 	if Arena.beforeBreak then
 		Arena.beforeBreak(cover)
 	end
 	local kind = cover.def.kind
 	if
-		kind == "House"
+		Buildings.isHouse(cover.def)
 		and cover.model:GetAttribute("Dressed") == true
 		and HouseCollapse.has(Arena.map.id, cover.id)
 	then
 		fallHouse(cover, from)
 		destroyed(cover, cause)
+		-- An entry's roof hangs from the house's front wall and comes down with it
+		-- (structure_physics.rs `let_go_entry`). The original's walls may outlast their
+		-- roof; here an entry that has lost its roof is down, as a house is.
+		for _, entry in Arena.covers do
+			if entry.alive and entry.def.home == cover.id then
+				entry.hp = 0
+				destroy(entry, cover.position, cause)
+			end
+		end
 		return
 	end
 	if
@@ -1682,7 +1694,7 @@ function Arena.damage(cover: CoverState, amount: number, from: Vector3, cause: a
 		destroy(cover, from, cause)
 		return true
 	end
-	if cover.def.kind == "House" then
+	if Buildings.isHouse(cover.def) then
 		-- The blow shows on it: the walls nearest it break out as its hit points go.
 		-- Preserve the triggering hit's credit when mesh loading defers the collapse.
 		local function level()

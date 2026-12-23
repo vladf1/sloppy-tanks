@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use glam::{DVec2, DVec3};
 
 use super::batching::batch;
-use super::building_kit::{Surface, uv_per_metre};
+use super::building_kit::{Palette, Surface, uv_per_metre};
 use super::house_model::{
     CottagePiece, CottagePieces, cottage_pieces, grime, paint_cottage_whole, palette_for,
 };
@@ -252,6 +252,20 @@ impl ImportedHouse {
     }
 }
 
+/// [`entry_source`] from the shipped models, whatever is installed.
+#[cfg(test)]
+pub(super) fn shipped_entry_source(plan: HousePlan, size: (f64, f64, f64)) -> Option<EntrySource> {
+    let EntryFit { model, fit, centre, turn } = entry_fit(plan, size)?;
+    let path = format!("{}/../../public/{MODELS_PATH}", env!("CARGO_MANIFEST_DIR"));
+    let pack = std::fs::read(&path).expect("the models are shipped");
+    let house = parse_pack(&pack).ok()?.into_iter().find(|(name, _)| name == model.name)?.1;
+    let meshes = house.fitted_entry(&fit, |p| turned(p - centre, turn), turn);
+    Some(EntrySource {
+        meshes: Some(Arc::new(meshes)),
+        ..entry_source(plan, 0.0, 0.0, size)?
+    })
+}
+
 /// The part a mirror across x (or across z, `along_z`) draws `part` as.
 fn mirrored(part: HousePart, along_z: bool) -> HousePart {
     use HousePart::{
@@ -389,6 +403,30 @@ pub(super) fn standing_entry(
     z: f64,
     size: (f64, f64, f64),
 ) -> Option<Node> {
+    let source = entry_source(plan, x, z, size)?;
+    let meshes = source.meshes?;
+    let mut group = Node::group("");
+    paint_cottage_whole(&mut group, (*meshes).clone(), &source.design, &source.palette);
+    batch(&mut group);
+    Some(group)
+}
+
+/// What an entry is drawn from: its house's model of it fitted to its cover, in the cover's
+/// frame (`None` while that model is not installed), and its house's design and paints.
+pub(super) struct EntrySource {
+    pub meshes: Option<Arc<KitMeshes<Surface>>>,
+    pub design: HouseDesign,
+    pub palette: Palette,
+}
+
+/// [`EntrySource`] for the entry before a house of `plan` whose cover stands at `(x, z)`
+/// with a box of `size`.
+pub(super) fn entry_source(
+    plan: HousePlan,
+    x: f64,
+    z: f64,
+    size: (f64, f64, f64),
+) -> Option<EntrySource> {
     let EntryFit {
         model,
         fit,
@@ -398,13 +436,14 @@ pub(super) fn standing_entry(
     let source = MODELS
         .lock()
         .expect("house models")
-        .as_ref()?
-        .get(model.name)?
-        .clone();
-    let meshes = ENTRIES.get_or_insert(fit_key(model.name, &fit), || {
-        let mut meshes = source.fitted_entry(&fit, |p| turned(p - centre, turn), turn);
-        grime(&mut meshes, fit.to.1);
-        meshes
+        .as_ref()
+        .and_then(|models| models.get(model.name).cloned());
+    let meshes = source.map(|source| {
+        ENTRIES.get_or_insert(fit_key(model.name, &fit), || {
+            let mut meshes = source.fitted_entry(&fit, |p| turned(p - centre, turn), turn);
+            grime(&mut meshes, fit.to.1);
+            meshes
+        })
     });
     // The house's centre, for its paint (its roof's shade varies with where it stands).
     let offset = turned(centre, cover_turn(CoverKind::Concrete, Some(plan)) + turn);
@@ -419,10 +458,11 @@ pub(super) fn standing_entry(
         plan,
     );
     let palette = palette_for(&design, house_x, house_z);
-    let mut group = Node::group("");
-    paint_cottage_whole(&mut group, (*meshes).clone(), &design, &palette);
-    batch(&mut group);
-    Some(group)
+    Some(EntrySource {
+        meshes,
+        design,
+        palette,
+    })
 }
 
 fn part_named(name: &str) -> Option<HousePart> {

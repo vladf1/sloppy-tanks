@@ -103,11 +103,18 @@ local function reference(weapon: string): number?
 end
 
 -- The kinds the original builds of parts (structure_physics.rs `structural`): a round
--- strikes one of their parts and flies on or bursts there, never glancing off.
+-- strikes one of their parts and flies on or bursts there, never glancing off. So are the
+-- entries before the Neighborhood's houses.
 local STRUCTURAL = { House = true, Tower = true, Timber = true, Cargo = true, Tree = true }
 
-function Buildings.isStructure(kind: string): boolean
-	return STRUCTURAL[kind] == true
+function Buildings.isStructure(def: { kind: string, home: number? }): boolean
+	return STRUCTURAL[def.kind] == true or def.home ~= nil
+end
+
+-- Whether a cover comes apart wall by wall (HouseCollapse): a house, or the office and
+-- entry before one.
+function Buildings.isHouse(def: { kind: string, home: number? }): boolean
+	return def.kind == "House" or def.home ~= nil
 end
 
 -- The levelling counts for a cover, if it is a building.

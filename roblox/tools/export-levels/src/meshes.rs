@@ -373,11 +373,16 @@ pub fn covers(output: &encode::Output, hybrid: bool) {
             } else {
                 placed_piece(&mut baker, &cover_model(&shape(def), TreeDetail::Full))
             };
-            // The bodies a house or a watchtower comes apart as (`ruins`).
+            // The bodies a house, its entry or a watchtower comes apart as (`ruins`).
             if crate::ruins::is_house(def) {
                 houses.push((
                     index,
                     crate::ruins::split_house(&mut baker, def, &mut bodies, house_count),
+                ));
+            } else if crate::ruins::is_entry(def) {
+                houses.push((
+                    index,
+                    crate::ruins::split_entry(&mut baker, def, &mut bodies),
                 ));
             } else if crate::ruins::is_tower(def) {
                 houses.push((

@@ -74,7 +74,8 @@ pub(crate) fn number(value: f64) -> String {
     text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 
-fn cover(out: &mut String, cover: &CoverDef, timber: &mut Vec<String>) {
+/// Writes `cover`; `home` is the index of the house an entry stands before.
+fn cover(out: &mut String, cover: &CoverDef, home: Option<usize>, timber: &mut Vec<String>) {
     let turn = box_turn(cover.kind, cover.house_plan);
     write!(
         out,
@@ -135,6 +136,9 @@ fn cover(out: &mut String, cover: &CoverDef, timber: &mut Vec<String>) {
             plan.style, plan.street, plan.angle, plan.garage
         )
         .unwrap();
+    }
+    if let Some(home) = home {
+        write!(out, ", home = {}", home + 1).unwrap();
     }
     out.push_str(" },\n");
 }
@@ -205,8 +209,10 @@ fn map(out: &mut String, id: &str, map: &ArenaMap, timber: &mut Vec<String>) {
     writeln!(out, "\t{id} = {{").unwrap();
     writeln!(out, "\t\tscale = {},", number(map.scale.unwrap_or(1.0))).unwrap();
     out.push_str("\t\tcover = {\n");
-    for entry in (map.layout)() {
-        cover(out, &entry, timber);
+    let covers = (map.layout)();
+    for entry in &covers {
+        let home = ruins::is_entry(entry).then(|| ruins::home_of(&covers, entry));
+        cover(out, entry, home, timber);
     }
     out.push_str("\t\t},\n");
     let shared = std::ptr::eq(map.pickups, &PICKUP_LAYOUT[..]);

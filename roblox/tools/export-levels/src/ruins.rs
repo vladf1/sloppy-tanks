@@ -24,13 +24,16 @@ use std::path::Path;
 
 use glam::{DMat4, DVec3};
 use sloppy_core::models::{
-    HouseDebris, TreeDetail, TreeShape, cover_model, structural_house, tower_debris, tree_foliage,
+    HouseDebris, TreeDetail, TreeShape, cover_model, structural_house, structure_debris,
+    tower_debris, tree_foliage,
 };
 use sloppy_core::scene::Node;
 use sloppy_core::sim::arena::CoverDef;
+use sloppy_core::sim::entry_structure::{EntryPartKind, standing_entry_structure};
 use sloppy_core::sim::house_layout::HouseDesign;
 use sloppy_core::sim::house_structure::PartKind;
 use sloppy_core::sim::house_structure::shared_house_structure;
+use sloppy_core::sim::senda_entries;
 use sloppy_core::sim::structure::{Breaking, PartSet, PartShape, Role, Structure};
 use sloppy_core::sim::tower_structure::tower_structure;
 use sloppy_core::sim::tree_proportions::tree_proportions;
@@ -44,8 +47,27 @@ use crate::encode::{self, MAX_TRIANGLES};
 /// off over it, leaving the stub (house_structure.rs `STUB_TOP`).
 const STUB_TOP: f64 = 1.5;
 
+/// How thick (m) the slab is that fallen pieces of an entry land on.
+const ENTRY_SLAB: f64 = 0.05;
+/// The highest (m, as it stands) an entry's sill reaches: its piers reach the window's head.
+const ENTRY_SILL: f64 = 0.9;
+
 pub fn is_house(def: &CoverDef) -> bool {
     def.kind == CoverKind::House
+}
+
+/// The office and entry before a Neighborhood home, which comes apart as houses do.
+pub fn is_entry(def: &CoverDef) -> bool {
+    def.kind == CoverKind::Concrete && senda_entries::is_entry(def.color)
+}
+
+/// The index in `covers` of the house entry `def` stands before: the nearest of its plan.
+pub fn home_of(covers: &[CoverDef], def: &CoverDef) -> usize {
+    let gap = |house: &CoverDef| (house.x - def.x).hypot(house.z - def.z);
+    (0..covers.len())
+        .filter(|&i| is_house(&covers[i]) && covers[i].house_plan == def.house_plan)
+        .min_by(|&a, &b| gap(&covers[a]).total_cmp(&gap(&covers[b])))
+        .expect("an entry stands before a house")
 }
 
 /// A shared MeshPart can't tint or fade just one of its joints.
@@ -95,9 +117,13 @@ fn sheet_of(layout: &Structure, unit: usize) -> usize {
 }
 
 /// Whether part `index` is the wall's bottom course: standing on the plinth no higher
-/// than the stub top, it stays when the house falls.
+/// than the stub top, it stays when the house falls. An entry's is the sill under its
+/// window.
 fn is_stub(layout: &Structure, index: usize) -> bool {
     let part = &layout.parts[index];
+    if let Role::Entry(role) = &part.role {
+        return role.kind == EntryPartKind::Wall && part.grounded && part.max.y <= ENTRY_SILL;
+    }
     !part.footing && part.grounded && part.max.y <= STUB_TOP
 }
 
@@ -205,7 +231,7 @@ fn hybrid_keeps_dusted_walls_and_fading_gables_individual() {
 /// are one-based like the Luau arrays, including joints and alternative braces.
 fn frame(layout: &Structure) -> String {
     use sloppy_core::sim::structure::{FALL_BELOW, FIRM, end_rank};
-    let tipping = layout.tipping.expect("cottage balance rule");
+    let tipping = layout.tipping.expect("a house's balance rule");
     let indices = |list: &[u16]| {
         let mut text = String::from("{");
         for &index in list {
@@ -401,16 +427,16 @@ pub fn split_house(
             }
             entry.push_str(", chunks = {");
             for id in &body.chunks {
-                write!(entry, " {id},").unwrap();
+                write!(entry, "{id},").unwrap();
             }
-            entry.push_str(" }, members = {");
+            entry.push_str("}, members = {");
             let members =
                 PartSet::from_indices(body.parts.iter().map(|unit| sheet_of(&layout, unit)));
             for member in members.iter() {
                 assert!(member < layout.parts.len());
-                write!(entry, " {},", member + 1).unwrap();
+                write!(entry, "{},", member + 1).unwrap();
             }
-            entry.push_str(" }");
+            entry.push('}');
             if body.stub {
                 // The stub's box in the build frame (m, scaled), which stands on in the
                 // ruin and blocks tanks and shells.
@@ -459,6 +485,142 @@ pub fn split_house(
             design.d * scale,
             design.roof().plinth * scale,
         ],
+        tower: false,
+        hits: Vec::new(),
+    }
+}
+
+/// The bodies of an entry: its street wall piece by piece (piers, sill, window, header),
+/// each side wall and the porch beside it whole, and its roof two sheets at a time. Finer,
+/// the Neighborhood's entries added a third to its houses' meshes. A porch without a room
+/// comes apart post by post.
+fn entry_bodies(layout: &Structure) -> Vec<Vec<usize>> {
+    let glass = |index: usize| layout.parts[index].material.breaking == Breaking::Glass;
+    let room = (0..layout.parts.len()).any(glass);
+    let mut bodies: Vec<(u16, Vec<usize>)> = Vec::new();
+    for (index, part) in layout.parts.iter().enumerate() {
+        let Role::Entry(role) = &part.role else {
+            unreachable!("an entry's part")
+        };
+        let most = match role.kind {
+            EntryPartKind::Ledger | EntryPartKind::Floor => continue,
+            EntryPartKind::Sheet => 2,
+            _ if !room => 1,
+            _ if (0..layout.parts.len())
+                .any(|other| glass(other) && layout.parts[other].element == part.element) =>
+            {
+                1
+            }
+            _ => usize::MAX,
+        };
+        match bodies.last_mut() {
+            Some((element, parts)) if *element == part.element && parts.len() < most => {
+                parts.push(index);
+            }
+            _ => bodies.push((part.element, vec![index])),
+        }
+    }
+    bodies.into_iter().map(|(_, parts)| parts).collect()
+}
+
+/// Splits the entry cover `def` into its bodies (`entry_bodies`), each wall's (`coarse`)
+/// falling together. Its slab stays on the ground.
+pub fn split_entry(baker: &mut Baker, def: &CoverDef, group: &mut encode::Group) -> HouseSplit {
+    let plan = def.house_plan.expect("an entry's house plan");
+    let layout =
+        standing_entry_structure(plan, DVec3::new(def.w, def.h, def.d)).expect("a framed entry");
+    let shape = crate::meshes::shape(def);
+    let mut elements: Vec<u16> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
+    let mut chunks = Vec::new();
+    let mut gone = PartSet::EMPTY;
+    for parts in entry_bodies(&layout) {
+        let first = parts[0];
+        let set = PartSet::from_indices(parts.iter().copied());
+        gone = gone.union(&set);
+        let part = &layout.parts[first];
+        let mut node = structure_debris(&shape, &set);
+        // Drawn in the cover's frame, which the port turns.
+        for child in &mut node.children {
+            child.rotation = glam::DQuat::IDENTITY;
+        }
+        let ids = store(baker, group, &node);
+        if let [id] = ids.as_slice() {
+            group.single_bodies.insert(*id);
+        }
+        if ids.is_empty() {
+            continue;
+        }
+        let stub = is_stub(&layout, first);
+        let sheet = matches!(&part.role, Role::Entry(role) if role.kind == EntryPartKind::Sheet);
+        let glass = part.material.breaking == Breaking::Glass;
+        if !elements.contains(&part.element) {
+            elements.push(part.element);
+        }
+        let element = elements.iter().position(|&element| element == part.element);
+        let coarse = if stub { 0 } else { element.unwrap() + 1 };
+        let mut entry = format!("{{ first = {first}, coarse = {coarse}");
+        for (flag, name) in [
+            (part.upright, "upright"),
+            (glass, "glass"),
+            (stub, "stub"),
+            (sheet, "roof"),
+            (sheet, "sheet"),
+        ] {
+            if flag {
+                write!(entry, ", {name} = true").unwrap();
+            }
+        }
+        entry.push_str(", chunks = {");
+        for id in &ids {
+            write!(entry, "{id},").unwrap();
+        }
+        entry.push_str("}, members = {");
+        for index in &parts {
+            write!(entry, "{},", index + 1).unwrap();
+        }
+        entry.push('}');
+        if stub {
+            let (center, size) = ((part.min + part.max) / 2.0, part.max - part.min);
+            write!(
+                entry,
+                ", box = {{ {:.4}, {:.4}, {:.4}, {:.4}, {:.4}, {:.4} }}",
+                center.x, center.y, center.z, size.x, size.y, size.z
+            )
+            .unwrap();
+        }
+        entry.push_str(" }");
+        bodies.push(entry);
+        let draw = if stub || glass {
+            HouseDraw::Fixed
+        } else if sheet {
+            HouseDraw::BreakUp
+        } else {
+            HouseDraw::Individual
+        };
+        chunks.extend(ids.iter().map(|&source| HouseChunk {
+            body: bodies.len(),
+            source,
+            draw,
+        }));
+    }
+    let mut left = shape;
+    left.broken = gone;
+    let mut ruin = cover_model(&left, TreeDetail::Full);
+    ruin.position = DVec3::ZERO;
+    ruin.rotation = glam::DQuat::IDENTITY;
+    let ruin = store(baker, group, &ruin);
+    chunks.extend(ruin.iter().map(|&source| HouseChunk {
+        body: 0,
+        source,
+        draw: HouseDraw::Fixed,
+    }));
+    HouseSplit {
+        chunks,
+        frame: Some(frame(&layout)),
+        bodies,
+        ruin,
+        plinth: [0.0, def.w, def.d, ENTRY_SLAB],
         tower: false,
         hits: Vec::new(),
     }
@@ -595,6 +757,8 @@ pub fn write(dir: &Path, map: &str, houses: &[(usize, HouseSplit)], trees: &[(us
         let _ = std::fs::remove_file(&path);
         return;
     }
+    // Lists are written without spaces: Studio's sync sets a script's Source, which takes
+    // at most 199,999 characters.
     let mut out = format!(
         "--!strict\n\
          -- GENERATED by roblox/tools/export-levels (ruins.rs): do not edit.\n\
@@ -650,5 +814,6 @@ pub fn write(dir: &Path, map: &str, houses: &[(usize, HouseSplit)], trees: &[(us
         writeln!(out, "\t[{}] = {{ {tree} }},", index + 1).unwrap();
     }
     out.push_str("}\n");
+    assert!(out.len() < encode::MAX_SCRIPT, "Ruins_{map} is too long a script");
     std::fs::write(path, out).unwrap();
 }

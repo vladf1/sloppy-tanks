@@ -16,8 +16,8 @@
 //!   for the anchors it stands in ([`Part::anchor`]) to hold it upright.
 //!
 //! No count of hits decides it, and no random draw. Each object kind supplies its parts,
-//! materials and joints as data from a builder (`house_structure`, `tower_structure`,
-//! `timber_structure`, `crate_structure`); `structure_physics` plays any structure.
+//! materials and joints as data from a builder (`house_structure`, `entry_structure`,
+//! `tower_structure`, `timber_structure`, `crate_structure`); `structure_physics` plays any structure.
 //!
 //! Parts are measured in the structure's build frame: its ground centre at the origin, y
 //! up, turned [`Structure::yaw`] about y from the world's axes.
@@ -29,9 +29,11 @@ use serde::{Deserialize, Serialize};
 
 use super::crate_structure::{CratePart, crate_structure};
 use super::debris_physics::DebrisMaterial;
+use super::entry_structure::{EntryRole, standing_entry_structure};
 use super::house_layout::{HouseDesign, HousePlan, Roof};
 use super::house_structure::{HouseRole, standing_house_structure};
 use super::kinds::CoverKind;
+use super::senda_entries::is_entry;
 use super::tree_structure::{TreePart, tree_structure};
 use super::structure_physics::ShapeCache;
 use super::timber_layout::TimberJoin;
@@ -485,6 +487,14 @@ impl Part {
         ]
     }
 
+    /// An entry part's role.
+    pub fn entry(&self) -> &EntryRole {
+        match &self.role {
+            Role::Entry(role) => role,
+            _ => panic!("not an entry's part"),
+        }
+    }
+
     /// A cottage part's role.
     pub fn house(&self) -> &HouseRole {
         match &self.role {
@@ -521,6 +531,7 @@ fn shape_volume(shape: &PartShape) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Role {
     House(HouseRole),
+    Entry(EntryRole),
     Tower {
         kind: TowerPartKind,
         /// A leg's corner.
@@ -589,6 +600,9 @@ pub struct DebrisRules {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Build {
     House { design: HouseDesign, roof: Roof },
+    /// The office and entry before a Senda home, its cover's box `size` in its design's
+    /// metres.
+    Entry { size: DVec3 },
     Tower,
     Timber,
     Crate,
@@ -693,7 +707,16 @@ impl<K: PartialEq> HeldLayouts<K> {
     }
 }
 
-/// The structure a cover of `kind` stands for, if it is built of parts.
+/// Whether a cover of `kind` and `color` is built of parts ([`structure_of`]).
+pub fn structural(kind: CoverKind, color: u32) -> bool {
+    match kind {
+        CoverKind::House | CoverKind::Tower | CoverKind::Timber | CoverKind::Cargo | CoverKind::Tree => true,
+        CoverKind::Concrete => is_entry(color),
+        _ => false,
+    }
+}
+
+/// The structure a cover of `kind` and `color` stands for, if it is built of parts.
 #[allow(clippy::too_many_arguments)]
 pub fn structure_of(
     kind: CoverKind,
@@ -704,6 +727,7 @@ pub fn structure_of(
     h: f64,
     join: Option<TimberJoin>,
     plan: Option<HousePlan>,
+    color: u32,
 ) -> Option<Arc<Structure>> {
     match kind {
         CoverKind::House => Some(standing_house_structure(&HouseDesign::for_cover(
@@ -713,6 +737,9 @@ pub fn structure_of(
         CoverKind::Timber => Some(timber_structure(w, d, h, join)),
         CoverKind::Cargo => Some(crate_structure(w, d, h)),
         CoverKind::Tree => Some(tree_structure(x, z, w, d, h)),
+        CoverKind::Concrete if is_entry(color) => {
+            standing_entry_structure(plan?, DVec3::new(w, h, d))
+        }
         _ => None,
     }
 }
@@ -875,8 +902,8 @@ impl Structure {
         }
     }
 
-    /// A cottage's structure standing `scale` times as large about its ground centre (a
-    /// Senda house, built to its design: [`HouseDesign::scale`]). Every length in its
+    /// A house's or its entry's structure standing `scale` times as large about its ground
+    /// centre (Senda's, built to their designs: [`HouseDesign::scale`]). Every length in its
     /// parts and landing pieces scales: their shapes, boxes, mass centres, ground
     /// contacts, model cells and tear reach, the tipping rule's margin and stub height
     /// and the standing colliders' seam, so it stands, tips and comes apart as its
@@ -891,7 +918,10 @@ impl Structure {
     /// [`GROUND_BLOCK`] no longer does. Its build keeps the design, which its model is
     /// built to before it is scaled.
     pub fn scaled(&self, scale: f64) -> Structure {
-        debug_assert!(matches!(self.build, Build::House { .. }), "only a cottage's roles are scaled");
+        debug_assert!(
+            matches!(self.build, Build::House { .. } | Build::Entry { .. }),
+            "only a house's and an entry's roles are scaled"
+        );
         let mut scaled = self.clone();
         for part in scaled.parts.iter_mut().chain(&mut scaled.pieces) {
             for shape in &mut part.shapes {
@@ -909,6 +939,7 @@ impl Structure {
             part.contacts.iter_mut().for_each(|p| *p *= scale);
             part.material.tear *= scale;
             part.blocks_ground &= part.min.y < GROUND_BLOCK;
+            // An entry's model is cut to its design's own layout.
             if let Role::House(role) = &mut part.role {
                 for cell in &mut role.cells {
                     cell.min *= scale;
