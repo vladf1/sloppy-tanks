@@ -244,7 +244,7 @@ fn puff_color(
     if underglow > 0.0 {
         // Smoke over a fire glows from below with its light.
         let lit_from_below = underglow * (1.0 - glow) * clamp(0.7 - normal.y, 0.08, 1.0)
-            * smoothstep(0.5, -0.7, point.y);
+            * (1.0 - smoothstep(-0.7, 0.5, point.y));
         color += vec3f(1.9, 0.5, 0.07) * lit_from_below * (0.25 + 0.75 * open);
     }
     return color;

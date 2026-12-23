@@ -102,7 +102,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let world_dx = dpdx(f.world);
     let world_dy = dpdy(f.world);
     let brightness = select(material.params[0].x, f.instance_data.x, f.instance_data.y > 0.5);
-    let burnt_out = smoothstep(0.8, 0.3, brightness);
+    let burnt_out = 1.0 - smoothstep(0.3, 0.8, brightness);
     let alpha = (*s).opacity / max(f.vertex_color.a * f.tint.a, 1e-3);
     // The vertex alpha is the live paint's data, not a wreck's opacity.
     (*s).opacity = f.tint.a;
@@ -163,7 +163,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             let sparse = smoothstep(0.55, 0.75, value_noise(f.uv * 3.2 + vec2f(3.7, 1.9)));
             if sparse > 0.0 {
                 let crack = value_noise(f.uv * 14.0 + vec2f(7.1, 2.3));
-                let seam = smoothstep(0.022, 0.0, abs(crack - 0.5)) * sparse * (1.0 - 0.6 * up);
+                let seam = (1.0 - smoothstep(0.0, 0.022, abs(crack - 0.5))) * sparse * (1.0 - 0.6 * up);
                 let breathe = 0.65 + 0.35 * sin(frame.camera_position.w * 3.1 + sparse * 11.0);
                 (*s).emissive += mix(vec3f(0.9, 0.12, 0.02), vec3f(1.8, 0.5, 0.08), heat) * seam * breathe * heat;
             }

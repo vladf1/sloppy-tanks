@@ -462,7 +462,7 @@ fn apron_ground(s: ptr<function, Surface>, f: EffectFragment) {
         let across = select(offsets.y, offsets.x, along_z);
         let half = select(offsets.w, offsets.z, along_z);
         let lane_along = select(p.x, p.y, along_z);
-        let aggregate = smoothstep(1.25, 2.0, fine) - smoothstep(0.6, 0.25, fine) * 0.6;
+        let aggregate = smoothstep(1.25, 2.0, fine) - (1.0 - smoothstep(0.25, 0.6, fine)) * 0.6;
         // Relaid a stretch at a time, each section meeting the next at a straight
         // transverse joint.
         let lane_centre = select(p.y - offsets.y, p.x - offsets.x, along_z);

@@ -188,7 +188,7 @@ fn wall_mark(
     let lip = smoothstep(breach - 0.01, breach + 0.02, r) * (1.0 - smoothstep(breach + 0.05, breach + 0.15 + 0.08 * petals, r));
     // The dent: the sheet sags in toward the breach, darker on its shaded
     // side and bright where it faces the light.
-    let dent = smoothstep(0.85, 0.3, r) * (1.0 - hole);
+    let dent = (1.0 - smoothstep(0.3, 0.85, r)) * (1.0 - hole);
     let slope = dent * smoothstep(0.15, 0.6, r);
     let shade = 1.0 - 0.55 * slope * smoothstep(-0.2, 0.8, -lit_side);
     let shine = slope * smoothstep(0.3, 0.9, lit_side);

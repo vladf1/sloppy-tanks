@@ -378,7 +378,7 @@ fn vg_lawn_tone(p: vec2f) -> vec4f {
     // meadow: deep, damp grass, fresh green and patches gone to hay, with soft
     // edges, so the lawns read as patchwork meadow from every camera.
     let sward = vg_noise(q * 0.052 + 11.0) * 0.75 + patches * 0.25;
-    let lush = clamp(max(smoothstep(0.36, 0.72, broad * 0.7 + patches * 0.3) * 0.6 + smoothstep(-0.05, -0.8, swell) * 0.45, smoothstep(0.4, 0.28, sward) * 0.9), 0.0, 1.0);
+    let lush = clamp(max(smoothstep(0.36, 0.72, broad * 0.7 + patches * 0.3) * 0.6 + (1.0 - smoothstep(-0.8, -0.05, swell)) * 0.45, (1.0 - smoothstep(0.28, 0.4, sward)) * 0.9), 0.0, 1.0);
     let fresh = smoothstep(0.45, 0.78, patches) * (1.0 - lush);
     let dry = clamp(max(smoothstep(0.3, 0.95, swell) * 0.8 + smoothstep(0.62, 0.84, vg_noise(vec2f(q.y, -q.x) * 0.052 + 20.0)) * 0.3, smoothstep(0.6, 0.72, sward) * 0.85), 0.0, 1.0)
         * (1.0 - lush * 0.85);
@@ -994,8 +994,8 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     let stands = vg_fbm(p.xz * 0.012 + 50.0);
     // Glades open only on gentle ground, where they hold grass: on a steep face
     // a gap in the wood would show bare rock as a pale blot.
-    let glade = smoothstep(0.31, 0.24, vg_noise(p.xz * 0.022 + 3.1) * 0.75 + vg_noise(p.xz * 0.07 + 1.7) * 0.25
-        + smoothstep(14.0, 40.0, p.y) * 0.07) * smoothstep(0.66, 0.78, up);
+    let glade = (1.0 - smoothstep(0.24, 0.31, vg_noise(p.xz * 0.022 + 3.1) * 0.75 + vg_noise(p.xz * 0.07 + 1.7) * 0.25
+        + smoothstep(14.0, 40.0, p.y) * 0.07)) * smoothstep(0.66, 0.78, up);
     // The tips run along whichever horizontal axis the face lies across.
     let face_dir = normalize(smooth_normal.xz + vec2f(1e-4, 0.0));
     let along_z = smoothstep(0.35, 0.65, abs(face_dir.x));
@@ -1107,7 +1107,7 @@ fn vg_tuft_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let tip = smoothstep(0.7, 1.1, f.vertex_color.g);
     let seeded = smoothstep(0.62, 0.81, pick) * tip;
     tuft = mix(tuft, vg_linear(0x9c9160) * shade * f.vertex_color.rgb, seeded * 0.55);
-    tuft = mix(tuft, tuft * vec3f(0.86, 0.98, 1.02), smoothstep(0.25, 0.08, pick) * 0.6);
+    tuft = mix(tuft, tuft * vec3f(0.86, 0.98, 1.02), (1.0 - smoothstep(0.08, 0.25, pick)) * 0.6);
     // The clump's own shade deepens towards its roots. Ambient occlusion leaves the
     // tufts out (`EffectDefinition::skips_occlusion`), so this steady term stands
     // in for the shade it gave them.

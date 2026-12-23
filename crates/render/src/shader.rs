@@ -603,6 +603,64 @@ pub(crate) mod webgl_check {
         )
         .validate(&module)
         .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert_ramps_rise(label, &module);
+    }
+
+    /// GLSL ES leaves `smoothstep` undefined unless its first edge is below its second,
+    /// so a falling ramp is `1.0 - smoothstep(low, high, x)`. Checks every ramp whose
+    /// edges are constants.
+    fn assert_ramps_rise(label: &str, module: &naga::Module) {
+        let entries = module.entry_points.iter().map(|entry| &entry.function);
+        for function in module.functions.iter().map(|(_, f)| f).chain(entries) {
+            for (_, expression) in function.expressions.iter() {
+                let naga::Expression::Math {
+                    fun: naga::MathFunction::SmoothStep,
+                    arg: low,
+                    arg1: Some(high),
+                    ..
+                } = *expression
+                else {
+                    continue;
+                };
+                let edges = [low, high].map(|e| constant(module, &function.expressions, e));
+                if let [Some(low), Some(high)] = edges {
+                    assert!(
+                        low < high,
+                        "{label}: smoothstep({low}, {high}, ..) in {:?} does not rise",
+                        function.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// The number `expression` always is, if it is a literal, a constant, one part of a
+    /// constant vector or a vector of one number.
+    fn constant(
+        module: &naga::Module,
+        expressions: &naga::Arena<naga::Expression>,
+        expression: naga::Handle<naga::Expression>,
+    ) -> Option<f32> {
+        let globals = &module.global_expressions;
+        match expressions[expression] {
+            naga::Expression::Literal(naga::Literal::F32(value)) => Some(value),
+            naga::Expression::Constant(handle) => {
+                constant(module, globals, module.constants[handle].init)
+            }
+            naga::Expression::Splat { value, .. } => constant(module, expressions, value),
+            naga::Expression::AccessIndex { base, index } => {
+                let naga::Expression::Constant(handle) = expressions[base] else {
+                    return None;
+                };
+                match &globals[module.constants[handle].init] {
+                    naga::Expression::Compose { components, .. } => {
+                        constant(module, globals, *components.get(index as usize)?)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Translate every entry point as the WebGL backend does (GLSL ES 3.00).
@@ -753,6 +811,30 @@ pub(crate) mod webgl_check {
 mod tests {
     use super::webgl_check::{check_variant, translate_for_webgl, validate};
     use super::*;
+
+    /// A shader whose one ramp runs between `edges`.
+    fn ramp(edges: &str) -> String {
+        format!(
+            "const FROM = 0.8;\nconst BAND = vec2f(0.8, 0.3);\n@fragment\nfn fs(@location(0) x: f32) -> @location(0) vec4f {{ return vec4f(smoothstep({edges}, x)); }}\n"
+        )
+    }
+
+    #[test]
+    fn a_rising_ramp_passes() {
+        validate("rising", &ramp("BAND.y, FROM"));
+    }
+
+    #[test]
+    #[should_panic(expected = "does not rise")]
+    fn a_ramp_with_reversed_literals_fails() {
+        validate("literals", &ramp("0.8, 0.3"));
+    }
+
+    #[test]
+    #[should_panic(expected = "does not rise")]
+    fn a_ramp_with_reversed_constants_fails() {
+        validate("constants", &ramp("BAND.x, BAND.y"));
+    }
 
     #[test]
     fn every_variant_is_valid_wgsl_and_translates_for_webgl() {

@@ -194,7 +194,7 @@ fn vg_bake_grass(p: vec2f, plan: VgPlan, edge: VgEdge, long_grass: f32, wear: f3
     grass = grass * mix(1.0, mix(0.8, 1.16, vg_noise(p * 0.55 + 77.0)) * mix(0.86, 1.12, vg_noise(p * 1.25 + 7.0)), 1.0 - calm * 0.4);
     let tussock_field = vg_noise(p * 0.62 + 17.0);
     grass = mix(grass, grass * vec3f(0.84, 0.9, 0.82), smoothstep(0.55, 0.75, tussock_field) * 0.8 * (1.0 - walked) * (1.0 - calm * 0.5));
-    grass = mix(grass, grass * vec3f(1.13, 1.07, 0.98), smoothstep(0.42, 0.22, tussock_field) * 0.7 * (1.0 - long_grass) * (1.0 - calm * 0.6));
+    grass = mix(grass, grass * vec3f(1.13, 1.07, 0.98), (1.0 - smoothstep(0.22, 0.42, tussock_field)) * 0.7 * (1.0 - long_grass) * (1.0 - calm * 0.6));
     // Clover and dark clumps break the carpet.
     let clover = smoothstep(0.66, 0.82, vg_noise(p * 1.3 + 2.0)) * (1.0 - wear) * (1.0 - long_grass);
     grass = mix(grass, vg_linear(0x3f6a36), clover * mix(0.55, 0.2, calm));
@@ -298,7 +298,7 @@ fn vg_bake_earth(p: vec2f, plan: VgPlan, edge: VgEdge, damp_field: f32) -> vec3f
     let region = vg_noise(p * 0.035 + 7.0);
     soil = soil * mix(1.0, mix(0.9, 1.06, region), packed);
     soil = mix(soil, soil * vec3f(1.1, 0.95, 0.82), smoothstep(0.58, 0.85, region) * 0.75);
-    soil = mix(soil, soil * vec3f(0.92, 0.95, 1.0), smoothstep(0.42, 0.15, region) * 0.8);
+    soil = mix(soil, soil * vec3f(0.92, 0.95, 1.0), (1.0 - smoothstep(0.15, 0.42, region)) * 0.8);
     // Darker, richer loam down in the hollows, paler sun-dried dust over the crests.
     let lie = smoothstep(-0.9, 0.9, vg_swell(p));
     soil = soil * mix(vec3f(0.82, 0.79, 0.76), vec3f(1.1, 1.07, 1.02), lie);

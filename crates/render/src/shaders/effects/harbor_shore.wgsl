@@ -201,7 +201,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let field = shore_hash(floor(field_at) + vec2f(7.0, 19.0));
     let field_to_edge = (0.5 - abs(fract(field_at) - 0.5)) * SHORE_FIELD;
     let field_edge = min(field_to_edge.x, field_to_edge.y);
-    let fields = step(0.3, field.x) * smoothstep(0.16, 0.1, slope) * (1.0 - forest);
+    let fields = step(0.3, field.x) * (1.0 - smoothstep(0.1, 0.16, slope)) * (1.0 - forest);
     let crop = SHORE_CROPS[u32(field.y * 4.0) % 4u] * mix(0.85, 1.12, field.z)
         * mix(0.92, 1.06, shore_noise(field_at * vec2f(40.0, 3.0)));
     let hedge = 1.0 - smoothstep(0.6, 1.6 + shore_footprint, field_edge);
