@@ -36,13 +36,6 @@
       "version": "1",
       "module": "03e31339f3ef4f9f"
     },
-    "Bodies_Village": {
-      "assetId": "120461973690681",
-      "hash": "159e3c77db5bef080524f5e058a5cd6a40f1b08dc62c0df3e3a0646774009a25",
-      "bytes": 34384224,
-      "version": "1",
-      "module": "a57577de035e13b8"
-    },
     "Cover_Harbor": {
       "assetId": "84398061882485",
       "hash": "a67d5aa452732fccbc00209bba1995b63b15beff31572e8cc31027c3a9769e11",
@@ -64,13 +57,6 @@
       "version": "1",
       "module": "8d3c79c97a1cd89c"
     },
-    "Footings_Village": {
-      "assetId": "129999368025963",
-      "hash": "20264ac8beecb5648e6ecf7bcc8fb40d90f39e735ef272de51769a9e4a85111a",
-      "bytes": 13363568,
-      "version": "1",
-      "module": "42925be05ea90276"
-    },
     "HouseSkins_Village_01": {
       "assetId": "95535618467643",
       "hash": "a1ca584b283cdc6a85779ba78e0c8932d040c282a86a0f6c877e85dcd4e51cb2",
@@ -84,20 +70,6 @@
       "bytes": 15375752,
       "version": "1",
       "module": "20115145e0b24f01"
-    },
-    "HouseSkins_Village_03": {
-      "assetId": "110240022392931",
-      "hash": "a7f450351b688ef8a91cba09b2bc4eada4a34f6c7431ca7c36bc520c22af5c86",
-      "bytes": 13028040,
-      "version": "1",
-      "module": "2a259f654e8dd26e"
-    },
-    "HouseSkins_Village_04": {
-      "assetId": "81576941287294",
-      "hash": "8d178df568b995bea9f39e582ea7993521239f8faa49837ccb4d9604bade3c40",
-      "bytes": 6581292,
-      "version": "1",
-      "module": "7333642bf8a3eb15"
     },
     "Pickups": {
       "assetId": "89434043506285",
@@ -141,62 +113,6 @@
       "version": "1",
       "module": "6e2bf3b1211a4130"
     },
-    "Bodies_Neighborhood": {
-      "assetId": "135396396333931",
-      "hash": "12b16154863b7afa60ec1c78e2c198f8221f483f1d432e73ef0b83a1fa4dd330",
-      "bytes": 64409292,
-      "version": "1",
-      "module": "a8396de8a62f6d18"
-    },
-    "Cover_Neighborhood": {
-      "assetId": "96725442201981",
-      "hash": "edaef5506ab65da8d4266835915cc0bf8ba157210505a8736da0d4e12f2333c7",
-      "bytes": 25799988,
-      "version": "1",
-      "module": "410fc7a68e3d372c"
-    },
-    "HouseSkins_Neighborhood_01": {
-      "assetId": "120001179187751",
-      "hash": "a39595dcad7e9f407877f27d0d723bd937e45d7a5b1787989b6dc62bf14102e5",
-      "bytes": 13910248,
-      "version": "1",
-      "module": "232925e8cf06d318"
-    },
-    "HouseSkins_Neighborhood_02": {
-      "assetId": "130122069623502",
-      "hash": "93cf5b06ed3c9e012a17441254db1936e250e674d8d7fcf1ec97b9098fb41b82",
-      "bytes": 13612400,
-      "version": "1",
-      "module": "032e5dd94a677d28"
-    },
-    "HouseSkins_Neighborhood_03": {
-      "assetId": "96972495245712",
-      "hash": "458dc0cc89e55d26c527d6c69b5c5896e0de9b1769d85aedb6487c461c41b78b",
-      "bytes": 13941336,
-      "version": "1",
-      "module": "608371bc1ee13f19"
-    },
-    "HouseSkins_Neighborhood_04": {
-      "assetId": "93052075857151",
-      "hash": "bb497a0f7e201ea873254f59022fc676c40b75ecddb469b9dd3bb537e27d2be1",
-      "bytes": 15531332,
-      "version": "1",
-      "module": "99bf51cba5d52929"
-    },
-    "HouseSkins_Neighborhood_05": {
-      "assetId": "116785139653274",
-      "hash": "d5d657368dd7fb5ad97096d442261b36b926c10c08d7e1d5ed6d9f4a5fd81496",
-      "bytes": 13769664,
-      "version": "1",
-      "module": "30438d59f6ce230a"
-    },
-    "HouseSkins_Neighborhood_06": {
-      "assetId": "134728168251412",
-      "hash": "07379815c470ac167d15fcbef03218470b3ecd4c024264bcc4d3fe9273a7c572",
-      "bytes": 15877496,
-      "version": "1",
-      "module": "d14eae000f2886d3"
-    },
     "HouseSkins_Neighborhood_07": {
       "assetId": "94534877158530",
       "hash": "8443ef2df9104814c6764911294bdd9606a7fc6a84bfdb698db600b4f53fb18e",
@@ -204,12 +120,96 @@
       "version": "1",
       "module": "584009adf6ff6932"
     },
-    "Scenery_Neighborhood": {
-      "assetId": "107598968851354",
-      "hash": "690d31878211591477eadf02dffd5d77627dc7fecf21cf87a32db326ee94c20c",
-      "bytes": 25189960,
+    "Bodies_Village": {
+      "assetId": "121088814753109",
+      "hash": "dd83e325e38f428a783060bd418a5435137a1d66d0b79b6b810c712fa0771c08",
+      "bytes": 34008344,
       "version": "1",
-      "module": "9a8f7a994e0ed1b3"
+      "module": "95a5c836f3b525c2"
+    },
+    "Footings_Village": {
+      "assetId": "83207594927815",
+      "hash": "41e6557484b3aa06940d81b438e5a88bdf8c42d08ddd979fc42de47548e8e155",
+      "bytes": 13195820,
+      "version": "1",
+      "module": "6ecd6e5fe0291e38"
+    },
+    "HouseSkins_Village_03": {
+      "assetId": "91199517600549",
+      "hash": "2fee550117debeabbe06dfb545150a4df241e399847122aedd1ecbbf087a7507",
+      "bytes": 15855564,
+      "version": "1",
+      "module": "8e587f4d59b91c58"
+    },
+    "HouseSkins_Village_04": {
+      "assetId": "106495865157406",
+      "hash": "5bbac08b1a698732f0d8dfe47facd98b82b20ac5c11730f8b103fe02e720435c",
+      "bytes": 3199284,
+      "version": "1",
+      "module": "1e100b454f8dc613"
+    },
+    "Bodies_Neighborhood": {
+      "assetId": "96981428026597",
+      "hash": "b79bab2c6ecccb156ecdb59a4bc17f863d297c7581230a924a46b9fca31e13c5",
+      "bytes": 56142192,
+      "version": "2",
+      "module": "5ee50fb2759acebb"
+    },
+    "Cover_Neighborhood": {
+      "assetId": "136497791845839",
+      "hash": "d5d3e8365b609013286bb2a8f3221c6972578b3774a2dac545cc6ab8ff084606",
+      "bytes": 26643816,
+      "version": "2",
+      "module": "dc8b19fead60e80d"
+    },
+    "HouseSkins_Neighborhood_01": {
+      "assetId": "124908330017440",
+      "hash": "3587e69c579001bd33d5fec658824fefb0aa8b3e8b0a55f228bc08d65bc78301",
+      "bytes": 14870768,
+      "version": "2",
+      "module": "c8ac612f4ec14951"
+    },
+    "HouseSkins_Neighborhood_02": {
+      "assetId": "101504120632469",
+      "hash": "271e601e5795c49661ec602a64f44ab7aaf03f0113de8fa7a0183166d527b192",
+      "bytes": 14280364,
+      "version": "2",
+      "module": "ad70e99f0ce65e74"
+    },
+    "HouseSkins_Neighborhood_03": {
+      "assetId": "124138500070658",
+      "hash": "0972695cd430125df3e1c8f6f9501eae91a463968a370e92546de9b6ae3f577c",
+      "bytes": 15290428,
+      "version": "2",
+      "module": "42b5d7a149a5aeb4"
+    },
+    "HouseSkins_Neighborhood_04": {
+      "assetId": "136805204037406",
+      "hash": "e58402b346ff107ed8bf5de85cef1d8e4a67c998e728b644fb23173844e8e68e",
+      "bytes": 14199968,
+      "version": "2",
+      "module": "7fb68391c8e3e6b1"
+    },
+    "HouseSkins_Neighborhood_05": {
+      "assetId": "127067398309618",
+      "hash": "90e4e637ab846a8054bee299407d6071173e70b9bbeaf3d2309bf5338aaebd43",
+      "bytes": 13641220,
+      "version": "2",
+      "module": "dc15c290d2bc673e"
+    },
+    "HouseSkins_Neighborhood_06": {
+      "assetId": "133222069509342",
+      "hash": "e55f6de3e8a03f9f0f8e90590487ce4b086973b4d478d4501e3b59747bad86a1",
+      "bytes": 15336192,
+      "version": "2",
+      "module": "9b37aa2f604ef395"
+    },
+    "Scenery_Neighborhood": {
+      "assetId": "100450666949782",
+      "hash": "3e83db57eae74a91415c7a449cc28f9c97bc4da93203f2d1eb3a84253621312c",
+      "bytes": 25186816,
+      "version": "1",
+      "module": "e08847fb81fd0fad"
     }
   }
 }

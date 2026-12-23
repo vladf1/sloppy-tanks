@@ -9,7 +9,7 @@ use sloppy_core::models::round_texture_files;
 use sloppy_core::models::{CoverShape, structure_debris};
 use sloppy_core::sim::render_state::RenderCover;
 use sloppy_core::sim::structure::PartSet;
-use sloppy_core::sim::structure_physics::structural;
+use sloppy_core::sim::structure::structural;
 use sloppy_core::sim::tower_structure::tower_structure;
 use sloppy_core::sim::{CoverKind, PickupKind, RenderState, Team, VehicleKind};
 
@@ -295,7 +295,7 @@ impl Presentation {
     fn add_cover_samples(&mut self, covers: &[RenderCover]) {
         let mut seen = crate::fixed_hash::HashSet::default();
         for cover in covers {
-            if !structural(cover.kind) || !seen.insert(cover.kind) {
+            if !structural(cover.kind, cover.color) || !seen.insert(cover.kind) {
                 continue;
             }
             // A structure with parts broken out registers its torn edges and lining, and

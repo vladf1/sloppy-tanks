@@ -135,6 +135,7 @@ return function(test, shared, root)
 			end
 		end
 		local assets = {
+			Buildings = shared("Buildings"),
 			Config = config,
 			Layout = layout,
 			Relief = shared("Relief"),

@@ -7,6 +7,7 @@ use std::f64::consts::TAU;
 
 use glam::{Mat4, Quat, Vec3};
 use sloppy_core::geometry::{Mesh, icosahedron_geometry};
+use sloppy_core::sim::senda_entries::is_entry;
 use sloppy_core::sim::{CoverKind, DeathStyle, SimEvent, SimEventType};
 
 use super::explosions::ExplosionEffects;
@@ -313,11 +314,12 @@ impl ParticleEffects {
         // A crate's, a timber wall's and a fallen cottage's splinters are lit wood in
         // the struck wood's own colour (`wood_chips.rs`): these grey-lit faceted chips
         // read as stone round them.
+        // So are the stucco and framing of a home's entry coming down.
         if cover_effect
-            && matches!(
+            && (matches!(
                 event.cover_kind,
                 Some(CoverKind::Cargo | CoverKind::Timber | CoverKind::House)
-            )
+            ) || event.color.is_some_and(is_entry))
         {
             return false;
         }

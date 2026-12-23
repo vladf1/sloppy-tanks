@@ -1317,8 +1317,9 @@ test("each round and blast levels a building in as many as the original takes", 
 			Container = false,
 		}
 	do
-		check(Buildings.isStructure(kind) == built, `{kind} built of parts: {built}`)
+		check(Buildings.isStructure({ kind = kind }) == built, `{kind} built of parts: {built}`)
 	end
+	check(Buildings.isStructure({ kind = "Concrete", home = 1 }), "an entry is built of parts")
 end)
 
 test("a blast reaches a building by its gap to the turned walls", function()
@@ -1393,6 +1394,52 @@ test("every house has wall bodies for its blows to break out", function()
 			check(walls >= 4, `{mapId} house {coverId}: {walls} wall bodies`)
 		end
 	end
+end)
+
+test("an entry stands before its house and breaks a wall at a time", function()
+	local cover = Layout.maps.Neighborhood.cover
+	local HouseFrame = shared("HouseFrame")
+	local entries = 0
+	for id, def in cover do
+		if not def.home then
+			continue
+		end
+		entries += 1
+		local house = cover[def.home]
+		check(house and house.kind == "House", `entry {id} has a house`)
+		local dx, dz = house.x - def.x, house.z - def.z
+		check(math.sqrt(dx * dx + dz * dz) < 8, `entry {id} stands before its house`)
+		check(cover[id].plan.style == house.plan.style, `entry {id} is of its house's design`)
+		if #meshGroups() == 0 then
+			continue
+		end
+		local bodies = load(`{MESHES}/Ruins_Neighborhood.luau`)[id].bodies
+		local frame = load(`{MESHES}/Frame_Neighborhood_{id}.luau`)
+		check(next(HouseFrame.falls(frame, bodies, {})) == nil, `entry {id} stands whole`)
+		local gone, sheets = {}, 0
+		for body, info in bodies do
+			if info.sheet then
+				sheets += 1
+			elseif not info.stub then
+				-- One piece of wall out never brings the whole entry down.
+				local falls = HouseFrame.falls(frame, bodies, { [body] = true })
+				local standing = 0
+				for other in bodies do
+					if other ~= body and not falls[other] then
+						standing += 1
+					end
+				end
+				check(standing >= 3, `entry {id} without {body}: {standing} bodies stand`)
+				gone[body] = true
+			end
+		end
+		check(sheets >= 1, `entry {id} has a roof`)
+		local falls = HouseFrame.falls(frame, bodies, gone)
+		for body, info in bodies do
+			check(not info.sheet or falls[body], `entry {id}: roof {body} needs its walls`)
+		end
+	end
+	check(entries == 37, `{entries} entries`)
 end)
 
 -- Battle Setup ---------------------------------------------------------------------

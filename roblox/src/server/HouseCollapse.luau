@@ -5,6 +5,9 @@
 -- every broken edge, into Meshes/Bodies_<map> (uploaded as a Roblox model like the
 -- rest). Ruins_<map> lists the bodies and Frame_<map>_<id> their structural members.
 --
+-- The offices and entries before the Neighborhood's houses come apart the same way, by
+-- their own frames (entry_structure.rs).
+--
 -- Stage the meshes before the first hit. Each opening then removes real
 -- supports from the Rust house frame. Unsupported sections come down under
 -- gravity and break apart at their landing cuts. Only the plinth and
@@ -29,6 +32,10 @@ local M = Config.M
 local Effect = Net.remote("Effect")
 
 local HouseCollapse = {}
+
+-- The share of a house's dust and litter its entry throws up (entry_structure.rs
+-- ENTRY_DUST over house_structure.rs COTTAGE_DUST).
+HouseCollapse.ENTRY_SHARE = 3 / 7
 
 -- The original's numbers (metres, seconds, radians):
 -- A part giving way slumps out from the structure's middle at this speed, and a wall
@@ -67,6 +74,9 @@ local STRIKE_REACH = 1.4
 -- held went with them: the whole front, both storeys, at once.
 local LOST_WHEN_LEVELLED = 0.55
 local BREAK_GROWTH = 3
+-- An entry that has lost its roof is down once less than this share of it stands, the
+-- original's share for any entry (entry_structure.rs LEVELLED).
+local ENTRY_LEVELLED = 0.4
 -- How often (s) the falling pieces are checked for clearing the walls left standing,
 -- and for how long: each moves to the "Landing" group, which meets those walls, once
 -- its box overlaps none of them. Falling as "Rubble", which meets no standing cover (it
@@ -568,7 +578,9 @@ local function release(
 			then plinth.w <= plinth.d
 			else math.abs(relative.X) / plinth.w >= math.abs(relative.Z) / plinth.d
 		local axis = if acrossX then Vector3.xAxis else Vector3.zAxis
-		local side = if relative:Dot(axis) < 0 then -1 else 1
+		-- An entry's roof swings down off the house behind it, out to the street.
+		local entry = cover.def.home ~= nil and axis == Vector3.zAxis
+		local side = if relative:Dot(axis) < 0 and not entry then -1 else 1
 		local out = turned:VectorToWorldSpace(axis * side)
 		if wall then
 			out = HouseFall.normal(parts[1], out)
@@ -634,6 +646,17 @@ local function release(
 		})
 	end
 	return falling
+end
+
+-- The share of a house's bodies that stand once those in `falls` are down.
+local function standingShare(state: Standing, falls: { [number]: boolean }): number
+	local stands = 0
+	for body in state.data.bodies do
+		if not state.gone[body] and not falls[body] then
+			stands += 1
+		end
+	end
+	return stands / #state.data.bodies
 end
 
 -- A blow at `at` on a standing house that has lost `lost` of its hit points: the wall
@@ -726,7 +749,10 @@ local function breakNear(
 	end
 	-- The roof is a levelling key in house_structure.rs. Let Arena
 	-- own the final drop so its collision, score and navigation agree.
-	if not anySheet then
+	-- An entry's roof is two halves here, where the original's four sheets fall one by
+	-- one: levelled with its roof, it went in two shells, where the original's takes
+	-- five or six. Its walls stand on until most are down.
+	if not anySheet and not (cover.def.home and standingShare(state, falls) >= ENTRY_LEVELLED) then
 		return true
 	end
 	release(cover, state, falls, debris, at, nil)
@@ -1247,6 +1273,7 @@ function HouseCollapse.collapse(options: Options): boolean
 		depth = data.plinth.d * M,
 		color = cover.def.color,
 		from = options.from,
+		share = if cover.def.home then HouseCollapse.ENTRY_SHARE else nil,
 	})
 	-- Whatever is left of the model (its stand-in boxes, the emptied bodies folder).
 	options.model:Destroy()

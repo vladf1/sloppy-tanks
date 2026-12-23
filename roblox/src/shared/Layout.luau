@@ -26,6 +26,9 @@ export type Cover = {
 	join: { openMin: boolean, openMax: boolean, post: boolean }?,
 	-- A laid-out house's or yard wall's plan (house_layout.rs `HousePlan`).
 	plan: { style: number, street: number, angle: number, garage: string }?,
+	-- The house this stands before, by its index in the cover: it is that house's office
+	-- and entry (senda_entries.rs).
+	home: number?,
 	-- A timber wall's members as its structure numbers them (timber_layout.rs
 	-- `timber_parts`): beams bottom up, then posts, then their stumps.
 	members: { TimberMember }?,
@@ -134,6 +137,7 @@ local function level(id: string): MapInfo
 			ramRadius = entry.ramRadius,
 			join = entry.join,
 			plan = entry.plan,
+			home = entry.home,
 			members = members(entry.members),
 		})
 	end

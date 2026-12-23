@@ -54,6 +54,7 @@ beyond_geometry! {
     mod barrel_debris;
     mod barrel_surfaces;
     mod cover_model;
+    mod entry_model;
     mod house_parts_model;
     mod house_pack;
     pub mod imported_house;

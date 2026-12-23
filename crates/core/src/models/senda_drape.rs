@@ -16,11 +16,9 @@ use crate::scene::Node;
 use crate::sim::senda_terrain::{TERRAIN_REACH, TERRAIN_STEP, Terrain, terrain};
 
 /// How far (design m) the ground may leave a triangle's own plane before it is cut: for
-/// the paving's stacked layers, for walls, which only run along it, and for the yard a
-/// house's model carries.
+/// the paving's stacked layers and for walls, which only run along it.
 const FLATNESS: f64 = 0.0012;
 const WALL_FLATNESS: f64 = 0.03;
-const YARD_FLATNESS: f64 = 0.004;
 /// How far (design m) a wall's or a house's foot reaches under the ground it stands on,
 /// and up to what height over the level floor its foot counts.
 const FOOTING: f64 = 0.25;
@@ -65,39 +63,66 @@ enum Lay {
 }
 
 impl Lay {
-    fn flatness(&self) -> f64 {
+    /// How far the ground may leave a triangle before it is cut. A structure's are cut
+    /// wherever they take the ground's shape: it fades out up its walls, so an edge cut on
+    /// one side alone would open.
+    fn flatness(&self) -> Option<f64> {
         match self {
-            Lay::Ground => FLATNESS,
-            Lay::Wall { .. } => WALL_FLATNESS,
-            Lay::Structure { .. } => YARD_FLATNESS,
+            Lay::Ground => Some(FLATNESS),
+            Lay::Wall { .. } => Some(WALL_FLATNESS),
+            Lay::Structure { .. } => None,
         }
     }
 
     /// How much (0 to 1) of the ground's shape a vertex takes.
     fn share(&self, at: DVec3) -> f64 {
+        self.outside(at).map_or(1.0, |out| {
+            smoothstep(out, 0.0, YARD_EDGE)
+                * (1.0 - smoothstep(at.y, YARD_HEIGHTS.0, YARD_HEIGHTS.1))
+        })
+    }
+
+    /// How far outside a structure's walls a vertex lies, below 0 inside them.
+    fn outside(&self, at: DVec3) -> Option<f64> {
         let Lay::Structure {
             centre, axes, half, ..
         } = self
         else {
-            return 1.0;
+            return None;
         };
         let offset = DVec2::new(at.x, at.z) - *centre;
         let out = DVec2::new(offset.dot(axes[0]).abs(), offset.dot(axes[1]).abs()) - *half;
-        let outside = smoothstep(out.x.max(out.y), 0.0, YARD_EDGE);
-        outside * (1.0 - smoothstep(at.y, YARD_HEIGHTS.0, YARD_HEIGHTS.1))
+        Some(out.x.max(out.y))
     }
 
-    /// How far a vertex built over the level floor rises over its model's base.
+    /// Whether no part of a triangle takes the ground's shape: it lies inside a
+    /// structure's walls or stands above its yard.
+    fn level(&self, corners: [DVec3; 3]) -> bool {
+        let inside = |&at: &DVec3| self.outside(at).is_some_and(|out| out <= 0.0);
+        matches!(self, Lay::Structure { .. })
+            && (corners.iter().all(inside) || corners.iter().all(|at| at.y >= YARD_HEIGHTS.1))
+    }
+
+    /// How far a vertex built over the level floor rises over its model's base, before
+    /// its foot sinks ([`Lay::sink`]).
     fn rise(&self, at: DVec3, ground: &Terrain) -> f64 {
-        let foot = if at.y < FOOT { FOOTING } else { 0.0 };
         let height = ground.height(DVec2::new(at.x, at.z));
         match self {
             Lay::Ground => height,
-            Lay::Wall { base } => height - base - foot,
-            Lay::Structure { base, .. } => {
-                let share = self.share(at);
-                (height - base) * share - foot * (1.0 - share)
-            }
+            Lay::Wall { base } => height - base,
+            Lay::Structure { base, .. } => (height - base) * self.share(at),
+        }
+    }
+
+    /// How far a source vertex sinks into the ground, if it is a wall's foot. A cut one
+    /// sinks by its place between its triangle's corners, or the edge would open beside a
+    /// triangle that is not cut.
+    fn sink(&self, corner: DVec3) -> f64 {
+        match self {
+            _ if corner.y >= FOOT => 0.0,
+            Lay::Ground => 0.0,
+            Lay::Wall { .. } => FOOTING,
+            Lay::Structure { .. } => FOOTING * (1.0 - self.share(corner)),
         }
     }
 }
@@ -249,10 +274,13 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, lay: &Lay)
     let mut push = |triangle: &[u32], cut: Cut| -> u32 {
         let index = out.positions.len() as u32;
         let flat = DVec2::new(cut.at.x, cut.at.z);
-        let lifted = cut.at + DVec3::Y * lay.rise(cut.at, ground);
-        out.positions.push(narrow(transform_point(back, lifted)));
         let corners = [0, 1, 2].map(|k| triangle[k] as usize);
         let share = cut.share.to_array();
+        let sunk: f64 = (0..3)
+            .map(|k| lay.sink(places[corners[k]]) * share[k])
+            .sum();
+        let lifted = cut.at + DVec3::Y * (lay.rise(cut.at, ground) - sunk);
+        out.positions.push(narrow(transform_point(back, lifted)));
         if !mesh.normals.is_empty() {
             let normal: DVec3 = (0..3)
                 .map(|k| widen(mesh.normals[corners[k]]) * share[k])
@@ -293,8 +321,8 @@ fn draped(mesh: &Mesh, world: &DMat4, back: &DMat4, ground: &Terrain, lay: &Lay)
     let mut pieces: Vec<Vec<Cut>> = Vec::new();
     for triangle in indices.as_chunks::<3>().0 {
         let corners = [0, 1, 2].map(|k| places[triangle[k] as usize]);
-        let level = corners.iter().all(|&at| lay.share(at) == 0.0);
-        if level || lies_flat(corners, ground, flatness) {
+        let flat = |flatness| lies_flat(corners, ground, flatness);
+        if lay.level(corners) || flatness.is_some_and(flat) {
             for (k, &source) in triangle.iter().enumerate() {
                 let known = &mut kept[source as usize];
                 if *known == u32::MAX {
@@ -501,6 +529,78 @@ mod tests {
     use crate::geometry::plane_geometry_segments;
     use crate::scene::Material;
 
+    /// Where a wall is shaped by the ground, no edge opens inside its outline: its foot
+    /// sinks and its low part takes the ground's shape, and a triangle cut along the grid
+    /// once left the uncut one beside it.
+    #[test]
+    fn a_wall_on_a_slope_has_no_open_edges() {
+        const HIGH: f64 = 2.4;
+        let mut cuts = 0;
+        for cover in senda_covers(crate::sim::kinds::CoverKind::Concrete) {
+            if !crate::sim::senda_entries::is_entry(cover.color) {
+                continue;
+            }
+            let scale = crate::sim::senda_layout::SENDA_SCALE;
+            let centre = DVec2::new(cover.x, cover.z) / scale;
+            let axes = stand_axes(&cover);
+            let (half_w, half_d) = (cover.w / 2.0 / scale, cover.d / 2.0 / scale);
+            let wide = half_w * 3.0;
+            let mut wall = plane_geometry_segments(wide, HIGH, 5, 2);
+            // Its panes stand askew, as those round a window do, so the two triangles along
+            // an edge span different stretches of the ground.
+            for (p, uv) in wall.positions.iter_mut().zip(&mut wall.uvs) {
+                if uv[1] == 0.5 && uv[0] > 0.0 && uv[0] < 1.0 {
+                    let aside = if uv[0] < 0.5 { 0.08 } else { -0.08 };
+                    (uv[0], uv[1]) = (uv[0] + aside, 0.35);
+                    p[0] += aside * wide as f32;
+                    p[1] = (0.35 - 0.5) * HIGH as f32;
+                }
+            }
+            wall.translate(0.0, HIGH / 2.0, half_d);
+            let turn = DMat4::from_rotation_y(f64::atan2(axes[1].x, axes[1].y));
+            let world = DMat4::from_translation(DVec3::new(centre.x, 0.0, centre.y)) * turn;
+            // Standing out from its footprint, and in it but for its ends.
+            for out in [0.2, -0.1] {
+                let lay = Lay::Structure {
+                    base: stand_height(&cover) / scale,
+                    centre,
+                    axes,
+                    half: DVec2::new(half_w, half_d - out),
+                };
+                let mesh = draped(&wall, &world, &world.inverse(), terrain(), &lay);
+                cuts += mesh.positions.len() - wall.positions.len();
+                assert_closed(&mesh);
+            }
+        }
+        assert!(cuts > 0, "the ground cuts none");
+    }
+
+    /// Fails where two triangles of a wall that meet at a vertex differ there in height:
+    /// each place on the wall, which its texture names, has one.
+    fn assert_closed(mesh: &Mesh) {
+        const GAP: f64 = 0.001;
+        let place = |i: usize| DVec2::new(mesh.uvs[i][0].into(), mesh.uvs[i][1].into());
+        let height = |i: usize| f64::from(mesh.positions[i][1]);
+        for triangle in mesh.indices.as_ref().unwrap().as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|i| i as usize);
+            let (ab, ac) = (place(b) - place(a), place(c) - place(a));
+            let area = ab.perp_dot(ac);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            for i in 0..mesh.positions.len() {
+                let at = place(i) - place(a);
+                let (u, v) = (at.perp_dot(ac) / area, ab.perp_dot(at) / area);
+                if u.min(v).min(1.0 - u - v) < -1e-5 {
+                    continue;
+                }
+                let here = height(a) + (height(b) - height(a)) * u + (height(c) - height(a)) * v;
+                let gap = (here - height(i)).abs();
+                assert!(gap < GAP, "open by {gap} at {}", place(i));
+            }
+        }
+    }
+
     #[test]
     fn a_coarse_slab_and_a_fine_one_lie_on_the_same_ground() {
         let ground = terrain();
@@ -570,6 +670,21 @@ mod tests {
                 cracked: Default::default(),
             })
             .collect()
+    }
+
+    /// Its falling parts start at the ground's height under its middle, so they must not
+    /// jump from where it stood.
+    #[test]
+    fn an_entry_stands_near_the_ground_under_its_middle() {
+        let covers = senda_covers(crate::sim::kinds::CoverKind::Concrete);
+        let entries = covers
+            .iter()
+            .filter(|cover| crate::sim::senda_entries::is_entry(cover.color));
+        for entry in entries {
+            let ground = crate::sim::senda_terrain::senda_height(entry.x, entry.z);
+            let over = stand_height(entry) - ground;
+            assert!(over.abs() < 0.2, "{over} at {}, {}", entry.x, entry.z);
+        }
     }
 
     #[test]

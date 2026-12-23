@@ -25,7 +25,7 @@ use sloppy_core::sim::senda_layout::is_street_tree;
 use sloppy_core::sim::simulation::WreckView;
 use sloppy_core::sim::simulation_rules::FRAGMENT_CAPACITY;
 use sloppy_core::sim::structure::PartSet;
-use sloppy_core::sim::structure_physics::structural;
+use sloppy_core::sim::structure::structural;
 use sloppy_core::sim::tank_dimensions::{tank_hull, tank_visual_muzzle};
 use sloppy_core::sim::tower_structure::{LOWER_LEGS, tower_structure};
 use sloppy_core::sim::tree_proportions::tree_proportions;
@@ -3075,7 +3075,7 @@ impl Presentation {
             let stump = cover.kind == CoverKind::Tree && !cover.alive;
             let shown = self.covers.get(&cover.id);
             // A structure changes as its parts break, levelled or not.
-            let structure = structural(cover.kind);
+            let structure = structural(cover.kind, cover.color);
             let rebuild = shown.is_none_or(|view| structure && view.marks != look_print(cover));
             // A blast that breaks several structures at once rebuilds them over a few
             // frames on a slow device: one step a frame at least, more while this frame's

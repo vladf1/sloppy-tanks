@@ -356,11 +356,13 @@ export type Litter = {
 	color: Color3?,
 	-- Where the blows came from.
 	from: Vector3?,
+	-- The share of a house's litter to throw (an entry's is less).
+	share: number?,
 }
 
 -- Strews a fallen house's floor with its broken boards, studs and plaster.
 function Chips.litter(event: Litter)
-	local share = PerfTier.current().maxChips / BASE_MAX_CHIPS
+	local share = PerfTier.current().maxChips / BASE_MAX_CHIPS * (event.share or 1)
 	local litterCount = math.max(4, math.round(LITTER * share))
 	local litterOutCount = math.max(2, math.round(LITTER_OUT * share))
 	local paint = event.color or Color3.fromRGB(0xd8, 0xcf, 0xbd)

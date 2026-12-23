@@ -349,6 +349,19 @@ pub const MAX_TRIANGLES: usize = 19_000;
 /// attribute (`Bytes`) on its own Folder; Roblox caps attribute values far below a
 /// group's size.
 pub const PAGE_BYTES: usize = 1 << 20;
+/// A script's `Source`, which Studio's sync sets, takes fewer characters than this.
+pub const MAX_SCRIPT: usize = 200_000;
+
+/// `value` as Luau reads it, without the zero before its point: a big group's thousands of
+/// bounds have to fit in one script (`MAX_SCRIPT`).
+fn short(value: f64) -> String {
+    let text = value.to_string();
+    match text.strip_prefix('-') {
+        Some(size) if size.starts_with("0.") => format!("-{}", &size[1..]),
+        None if text.starts_with("0.") => text[1..].to_string(),
+        _ => text,
+    }
+}
 
 /// Where an export goes: the Luau modules (models and chunk indexes, which replicate)
 /// and the binary models (the chunks' bytes, which the server alone reads).
@@ -539,13 +552,13 @@ impl Group {
             }
             write!(
                 module,
-                ", box = {{ {}, {}, {}, {}, {}, {} }}",
-                round(center.x),
-                round(center.y),
-                round(center.z),
-                dimensions[0],
-                dimensions[1],
-                dimensions[2]
+                ", box = {{{},{},{},{},{},{}}}",
+                short(round(center.x)),
+                short(round(center.y)),
+                short(round(center.z)),
+                short(dimensions[0]),
+                short(dimensions[1]),
+                short(dimensions[2])
             )
             .unwrap();
             module.push_str(" },\n");
@@ -578,6 +591,7 @@ impl Group {
             module.push_str(labels);
         }
         module.push_str(",\n}\n");
+        assert!(module.len() < MAX_SCRIPT, "{name} is too long a script");
         std::fs::write(out.modules.join(format!("{name}.luau")), module).unwrap();
         write_pages(
             &out.bytes.join(format!("{name}.rbxm")),

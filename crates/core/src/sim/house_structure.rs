@@ -173,7 +173,7 @@ const COTTAGE_DUST: f64 = 7.0;
 /// to that plus its spread by its parts (so a pile clears one piece after another), and
 /// a ruin is clear of them by its deadline. Standing parts' colliders reach a centimetre
 /// into their neighbours'.
-const COTTAGE_DEBRIS: DebrisRules = DebrisRules {
+pub(super) const COTTAGE_DEBRIS: DebrisRules = DebrisRules {
     landing_speed: 1.5,
     firm_only: false,
     one_clock: false,

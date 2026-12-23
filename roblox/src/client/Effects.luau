@@ -872,17 +872,22 @@ end
 
 function handlers.houseFall(event)
 	local center: Vector3 = event.position
+	-- An entry raises a share of a house's dust, from its own footprint.
+	local share: number = event.share or 1
+	local foot = HOUSE_FOOT * share
 	local phase = math.random() * math.pi * 2
 	local function around(angle: number, reach: number, height: number): Vector3
 		return center + Vector3.new(math.cos(angle) * reach, height, math.sin(angle) * reach) * M
 	end
 	-- The surge: every other billow rolls along the ground, dark with soil; the rest
 	-- climb off it paler and thinner.
-	for j = 0, SURGE_BILLOWS - 1 do
+	for j = 0, math.ceil(SURGE_BILLOWS * share) - 1 do
 		local r1, r2, r3 = math.random(), math.random(), math.random()
 		local ground = j % 2 == 0
-		local angle = phase * 0.9 + j * 2 * math.pi / SURGE_BILLOWS + (r2 - 0.5) * 0.9
-		local reach = HOUSE_FOOT * (0.6 + 0.25 * r3)
+		local angle = phase * 0.9
+			+ j * 2 * math.pi / math.ceil(SURGE_BILLOWS * share)
+			+ (r2 - 0.5) * 0.9
+		local reach = foot * (0.6 + 0.25 * r3)
 		local roll = SURGE_REACH * (0.65 + 0.35 * r2) * (if ground then 1 else 0.75)
 		local rise = SURGE_RISE * (if ground then 0.2 else 1) * (0.5 + 0.5 * r1)
 		local size = if ground then 1.3 + 0.5 * r2 else 1.0 + 0.4 * r2
@@ -903,14 +908,14 @@ function handlers.houseFall(event)
 		end)
 	end
 	-- The walls striking the ground round the footprint.
-	for j = 0, HOUSE_BILLOWS - 1 do
+	for j = 0, math.ceil(HOUSE_BILLOWS * share) - 1 do
 		local r1, r2, r3 = math.random(), math.random(), math.random()
-		local angle = phase + j * 2 * math.pi / HOUSE_BILLOWS + (r2 - 0.5) * 0.5
+		local angle = phase + j * 2 * math.pi / math.ceil(HOUSE_BILLOWS * share) + (r2 - 0.5) * 0.5
 		local size = 0.7 + 0.3 * r2
 		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
 		task.delay(HOUSE_IMPACT + r1 * HOUSE_LANDINGS, function()
 			dustPuff(
-				around(angle, HOUSE_FOOT * (0.85 + 0.3 * r3), 0.1 + size * 0.26),
+				around(angle, foot * (0.85 + 0.3 * r3), 0.1 + size * 0.26),
 				(dir * HOUSE_ROLL + Vector3.new(0, 0.4, 0)) * M,
 				1.4 + 0.4 * r2,
 				size,
@@ -923,7 +928,7 @@ function handlers.houseFall(event)
 		end)
 	end
 	-- Plaster dust driven up out of the pile as the roof lands on it.
-	for j = 0, HOUSE_CORE - 1 do
+	for j = 0, math.ceil(HOUSE_CORE * share) - 1 do
 		local r1, r2, r3 = math.random(), math.random(), math.random()
 		local angle = phase * 1.7 + j * 2.399 + (r2 - 0.5) * 0.6
 		local size = 0.8 + 0.3 * r2
@@ -931,7 +936,7 @@ function handlers.houseFall(event)
 		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
 		task.delay(SURGE_AT + j * CORE_STAGGER, function()
 			dustPuff(
-				around(angle, HOUSE_FOOT * (0.15 + 0.3 * r3), 0.6 + size * 0.3),
+				around(angle, foot * (0.15 + 0.3 * r3), 0.6 + size * 0.3),
 				(dir * 0.6 + Vector3.new(0, height, 0)) * M,
 				CORE_RATE * (0.8 + 0.4 * r1),
 				size,
