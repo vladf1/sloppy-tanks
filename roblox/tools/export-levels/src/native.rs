@@ -12,7 +12,9 @@
 //!
 //! What stays an image: cut-out cards (the tree atlas), the tanks' armour wear, the
 //! pickups' stencils, the drums' hazard bands, the containers' ribbing and the solar
-//! panels' cells, which no Roblox material draws, and the Village arena's and the
+//! panels' cells, which no Roblox material draws, the Neighborhood's paving, smooth
+//! poured slabs and even asphalt that Roblox's Concrete covers in dark pits (its Pavement
+//! is brick and its Asphalt too dark for a sidewalk), and the Village arena's and the
 //! Quarry's ground, whose crisp paths, ruts, paving and soil plates a vertex colour
 //! cannot carry.
 
@@ -130,7 +132,6 @@ pub fn tile_material(map: &TextureRef) -> Option<u16> {
         "textures/ground/dry-grass.webp" => "Grass",
         // The turf tile's mean is the packed dirt's; `planted` turns the lawns to Grass.
         "textures/ground/packed-dirt.webp" | "textures/ground/turf.webp" => "Ground",
-        "textures/ground/paving.webp" => "Concrete",
         _ => return None,
     };
     Some(id(name))

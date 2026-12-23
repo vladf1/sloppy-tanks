@@ -74,36 +74,40 @@ const STREET_HALF_WALK: f64 = crate::sim::senda_layout::STREET_HALF + PARKWAY + 
 /// and its vertices' spacing (m).
 const GROUND_EXTENT: f64 = 340.0;
 const GROUND_STEP: f64 = 2.75;
-/// Paving colours: asphalt weathered to the light grey of the tract's streets (about
-/// two thirds as bright as the sidewalk), sidewalk and kerb concrete, driveways a warmer
-/// broom-finished concrete, and Senda Parkway's raised median, bark mulch under its
+/// Paving colours: asphalt weathered to the even grey of the tract's streets (about
+/// two thirds as bright as the sidewalk), sidewalk and kerb concrete, driveways a warmer,
+/// slightly darker broom-finished concrete, and Senda Parkway's raised median, bark mulch under its
 /// shrubs and trees.
-const ASPHALT: u32 = 0x606264;
-const SIDEWALK_CONCRETE: u32 = 0x9b9994;
-const KERB: u32 = 0xa9a7a1;
+const ASPHALT: u32 = 0x66686a;
+const SIDEWALK_CONCRETE: u32 = 0xb5b2ab;
+const KERB: u32 = 0xbebbb4;
 /// The concrete gutter pan along every kerb's foot: its width (m) on the asphalt and its
 /// colour, a little darker than the kerb, which gives each street its light edge from
 /// above.
-const GUTTER: (f64, u32) = (0.4, 0x888680);
+const GUTTER: (f64, u32) = (0.4, 0xa09e98);
 /// The narrower pan round the turning circles' islands and along the splitter island.
 const ISLAND_GUTTER: f64 = 0.25;
-/// The walks' score lines: one every so far (m), their width (m) and colour.
+/// The walks' score lines: one every so far (m), their width (m) and colour. A joint is
+/// the concrete's own shade a step darker: the tract's are tooled hairlines, and a dark,
+/// wide one turns poured slabs into tiles.
 const WALK_SCORE: f64 = 1.4;
-const CONCRETE_JOINT_WIDTH: f64 = 0.035;
-const CONCRETE_JOINT: u32 = 0x57524a;
+const CONCRETE_JOINT_WIDTH: f64 = 0.022;
+const CONCRETE_JOINT: u32 = 0x92908a;
 /// The residential streets' paving seam (its offset from the middle and width, m) and
 /// crack sealant; their utility trench patches (length along the street and width, m,
 /// about one every so far, m), long and narrow beside a gutter, only a shade darker than
 /// the asphalt round them so they never read as holes.
 const ASPHALT_SEAM: (f64, f64) = (0.45, 0.05);
-const ASPHALT_SEALED: u32 = 0x484746;
-const ASPHALT_PATCH: (f64, f64) = (3.6, 0.95);
-const ASPHALT_PATCH_STEP: f64 = 13.0;
-const ASPHALT_PATCH_TONE: u32 = 0x4f5051;
-const DRIVEWAY: u32 = 0x9d968a;
-/// Where the driveways' cross joints fall, as shares from the garage door to the
+const ASPHALT_SEALED: u32 = 0x5c5e60;
+const ASPHALT_PATCH: (f64, f64) = (4.4, 0.65);
+const ASPHALT_PATCH_STEP: f64 = 19.0;
+const ASPHALT_PATCH_TONE: u32 = 0x606264;
+/// A driveway is one smooth poured slab, its joints barely darker than it.
+const DRIVEWAY: u32 = 0xa5a097;
+const DRIVEWAY_JOINT: u32 = 0x8d8880;
+/// Where the driveways' one cross joint falls, as a share from the garage door to the
 /// sidewalk.
-const DRIVEWAY_JOINTS: [f64; 3] = [0.34, 0.67, 1.0];
+const DRIVEWAY_CROSS_JOINT: f64 = 0.5;
 const MEDIAN: u32 = 0x6e604e;
 /// Kerb height and width (m).
 const KERB_HEIGHT: f64 = 0.13;
@@ -2712,115 +2716,6 @@ fn asphalt_wear(
         s += ASPHALT_PATCH_STEP * (0.7 + 0.6 * hash(seed + 1.7));
         k += 1;
     }
-    street_cracks(group, &trace, street.half(), by_a_corner);
-}
-
-/// A street's cracks: one across it or along it every so far (m), as thin sealed lines
-/// this wide (m) that wander in steps about this long (m); and an oil spot or two between
-/// them on the lanes (radius range, m).
-const CRACK_STEP: f64 = 4.2;
-const CRACK: (f64, f64) = (0.05, 0.6);
-const OIL_SPOT: (f64, f64) = (0.16, 0.42);
-const OIL: u32 = 0x232326;
-
-fn street_cracks(group: &mut Node, trace: &Line, half: f64, by_a_corner: &dyn Fn(DVec2) -> bool) {
-    let mut cracks = Surface::default();
-    let (width, step) = CRACK;
-    let mut s = CRACK_STEP;
-    while s < trace.length() {
-        let seed = s * 2.17;
-        let (point, along) = trace.at(s);
-        s += CRACK_STEP * (0.6 + 0.9 * hash(seed));
-        if by_a_corner(point) {
-            continue;
-        }
-        let across = left(along);
-        let side = if hash(seed + 0.2) < 0.5 { -1.0 } else { 1.0 };
-        // Across from one gutter pan, or along a wheel path.
-        let crosswise = hash(seed + 0.4) < 0.6;
-        let (mut at, heading) = if crosswise {
-            (point + across * side * (half - GUTTER.0), across * -side)
-        } else {
-            let lane = half * (0.25 + 0.4 * hash(seed + 0.6));
-            (point + across * side * lane, along)
-        };
-        let steps = 3 + (hash(seed + 0.8) * 5.0) as usize;
-        for k in 0..steps {
-            let bend = 1.5 * (hash(seed + 1.1 + k as f64 * 1.9) - 0.5);
-            let on = DVec2::from_angle(bend).rotate(heading);
-            let next = at + on * step * (0.7 + 0.6 * hash(seed + k as f64));
-            if trace.distance(next) > half - GUTTER.0 {
-                break;
-            }
-            // Thinning out to its end.
-            let thick = |k: usize| width / 2.0 * (1.0 - 0.7 * k as f64 / steps as f64);
-            let (a, b) = (left(on) * thick(k), left(on) * thick(k + 1));
-            cracks.polygon(
-                &[at - a, next - b, next + b, at + a],
-                STREET_TOP + SEAM_LIFT,
-            );
-            at = next;
-        }
-        if hash(seed + 1.5) < 0.45 {
-            let lane = side * half / 2.0;
-            let spot = point + along * 1.3 + across * lane;
-            let radius = OIL_SPOT.0 + (OIL_SPOT.1 - OIL_SPOT.0) * hash(seed + 1.9);
-            let around = |p: DVec2| street_tone(trace.signed_distance(p), half, p);
-            let rim = hex_to_linear(ASPHALT);
-            let y = STREET_TOP + PATCH_LIFT;
-            group
-                .children
-                .push(stain(spot, radius, y, &|p| rim.map(|c| c * around(p))));
-        }
-    }
-    group.children.push(flat(cracks.mesh(), ASPHALT_SEALED));
-}
-
-/// An oil stain round `at`, dark in its middle and fading over an uneven rim into
-/// `ground`, the colour (linear) of the paving it lies on.
-fn stain(at: DVec2, radius: f64, y: f64, ground: &dyn Fn(DVec2) -> [f64; 3]) -> Node {
-    const SIDES: usize = 7;
-    let oil = hex_to_linear(OIL);
-    let ring = |k: usize, share: f64| {
-        let k = k % SIDES;
-        let angle = std::f64::consts::TAU * k as f64 / SIDES as f64;
-        let reach = radius * share * (0.7 + 0.5 * hash(at.x * 3.1 + at.y + k as f64 * 2.3));
-        at + DVec2::from_angle(angle) * reach
-    };
-    let mut surface = Surface::default();
-    let mut colors: Vec<[f32; 3]> = Vec::new();
-    for k in 0..SIDES {
-        let (a, b, c, d) = (
-            ring(k, 0.55),
-            ring(k + 1, 0.55),
-            ring(k + 1, 1.0),
-            ring(k, 1.0),
-        );
-        for (triangle, shares) in [
-            ([at, a, b], [0.6, 0.45, 0.45]),
-            ([a, d, c], [0.45, 0.0, 0.0]),
-            ([a, c, b], [0.45, 0.0, 0.45]),
-        ] {
-            let before = surface.positions.len();
-            surface.polygon(&triangle, y);
-            // The surface may have turned the triangle to face up: colour what it holds.
-            for p in surface.positions[before..].chunks(3) {
-                let p = DVec2::new(p[0], p[2]);
-                let nearest = (0..3)
-                    .min_by(|&i, &j| triangle[i].distance(p).total_cmp(&triangle[j].distance(p)))
-                    .expect("three corners");
-                let (base, share) = (ground(p), shares[nearest]);
-                colors.push(std::array::from_fn(|i| {
-                    (base[i] + (oil[i] - base[i]) * share) as f32
-                }));
-            }
-        }
-    }
-    let mut node = flat(surface.mesh(), OIL);
-    if let Some(drawable) = &mut node.drawable {
-        Arc::make_mut(&mut drawable.mesh).colors = colors;
-    }
-    node
 }
 
 /// One corner of a [`woven`] strip: where it lies, how high (m) and its vertex colour.
@@ -2966,9 +2861,9 @@ fn walk_edge(
 /// A street's traffic wear across each lane: how far (m) either side of the lane's middle
 /// the wheels run, how much they polish the asphalt, how much the oil dripped between them
 /// darkens it, and how much darker its dirty edge by the gutter lies over this width (m).
-const WHEEL_PATHS: (f64, f64) = (0.62, 0.2);
-const OIL_STRIP: f64 = 0.2;
-const DIRTY_EDGE: (f64, f64) = (0.7, 0.22);
+const WHEEL_PATHS: (f64, f64) = (0.62, 0.1);
+const OIL_STRIP: f64 = 0.08;
+const DIRTY_EDGE: (f64, f64) = (0.7, 0.12);
 
 /// How far apart (m) a street's asphalt has its rows of vertices along it.
 const STREET_STEP: f64 = 3.0;
@@ -3003,7 +2898,7 @@ fn street_tone(offset: f64, half: f64, p: DVec2) -> f64 {
 const PAVING_TILE: f64 = 6.0;
 /// The paving's weathering: how much lighter and darker than its paint it runs, in clouds
 /// about this far across (m).
-const PAVING_WEAR: (f64, f64) = (0.3, 4.5);
+const PAVING_WEAR: (f64, f64) = (0.16, 4.5);
 
 /// The material of everything paved: concrete, asphalt and what is painted on them share
 /// one grain under their vertex colours, and so one draw.
@@ -5270,9 +5165,10 @@ fn front_yard_ground(
             let ((p0, q0), (p1, q1)) = (at(pair[0]), at(pair[1]));
             surface.polygon(&[p0, p1, q1, q0], 0.055);
         }
-        group.children.push(flat(surface.mesh(), DRIVEWAY));
+        // The apron is the city's, poured with the sidewalk.
+        group.children.push(flat(surface.mesh(), SIDEWALK_CONCRETE));
     }
-    // Its control joints: one down the middle, two across, and the apron's at the walk.
+    // Its control joints: one down the middle and one across.
     let joint = CONCRETE_JOINT_WIDTH;
     lot_slab(
         group,
@@ -5280,35 +5176,17 @@ fn front_yard_ground(
         (yard.garage, (yard.front + yard.sidewalk) / 2.0),
         (joint, yard.sidewalk - yard.front),
         0.055 + JOINT_LIFT,
-        CONCRETE_JOINT,
+        DRIVEWAY_JOINT,
     );
-    for share in DRIVEWAY_JOINTS {
-        let v = yard.front + (yard.sidewalk - yard.front) * share;
-        lot_slab(
-            group,
-            lot,
-            (yard.garage, v),
-            (yard.driveway - 0.06, joint),
-            0.055 + JOINT_LIFT,
-            CONCRETE_JOINT,
-        );
-    }
-    // Oil under where a car stands.
-    let slab = lot.at(yard.garage, (yard.front + kerb) / 2.0);
-    let poured = hex_to_linear(DRIVEWAY).map(|c| c * slab_tone(slab));
-    for n in 0..2 {
-        let seed = k as f64 * 5.7 + f64::from(n) * 2.9;
-        if hash(seed) < 0.35 {
-            continue;
-        }
-        let u = yard.garage + yard.driveway * (0.5 * f64::from(n) - 0.25);
-        let v = yard.front + (yard.sidewalk - yard.front) * (0.3 + 0.4 * hash(seed + 0.4));
-        let radius = OIL_SPOT.0 + (OIL_SPOT.1 - OIL_SPOT.0) * hash(seed + 0.8);
-        let y = 0.055 + 2.0 * JOINT_LIFT;
-        group
-            .children
-            .push(stain(lot.at(u, v), radius, y, &|_| poured));
-    }
+    let across = yard.front + (yard.sidewalk - yard.front) * DRIVEWAY_CROSS_JOINT;
+    lot_slab(
+        group,
+        lot,
+        (yard.garage, across),
+        (yard.driveway - 0.06, joint),
+        0.055 + JOINT_LIFT,
+        DRIVEWAY_JOINT,
+    );
     if yard.pavers {
         let (u, w) = span(yard.driveway_edge(-1.0), yard.paving_edge());
         lot_slab(
@@ -5568,7 +5446,7 @@ fn lot_slab(
 
 /// The one tone of a slab poured round `at`.
 fn slab_tone(at: DVec2) -> f64 {
-    0.9 + 0.2 * hash(at.x * 1.7 + at.y * 2.9)
+    0.96 + 0.08 * hash(at.x * 1.7 + at.y * 2.9)
 }
 
 /// The bark mulch along the foot of `lot`'s back wall: full for most of [`WALL_FOOT`], then
@@ -5699,8 +5577,8 @@ const VERGE_STEP: (f64, f64) = (1.0, 0.7);
 const VERGE_REACH: f64 = PARKWAY - KERB_WIDTH + 0.35;
 /// How dry and how worn to soil a verge is in patches: their size (m), the share of them
 /// that shows and how strongly; and beside a driveway, within this far (m) of its edge.
-const VERGE_DRY: (f64, f64, f64) = (1.3, 0.6, 0.45);
-const VERGE_WORN: (f64, f64, f64) = (1.1, 0.7, 0.8);
+const VERGE_DRY: (f64, f64, f64) = (1.3, 0.6, 0.2);
+const VERGE_WORN: (f64, f64, f64) = (1.1, 0.7, 0.2);
 const VERGE_DRY_TINT: [f32; 3] = [0.33, 0.55, 1.15];
 const VERGE_CORNER: f64 = 0.7;
 /// The tufts lapping over the kerb and the walk along a verge: how far apart (m) they grow,
@@ -5708,7 +5586,7 @@ const VERGE_CORNER: f64 = 0.7;
 /// verge they start and how high over the paving they lie; and the length (m) left clear of
 /// them at a kerb's ends and beside a driveway.
 const LAP_STEP: f64 = 0.36;
-const LAP_REACH: (f64, f64) = (0.02, 0.1);
+const LAP_REACH: (f64, f64) = (0.01, 0.045);
 const LAP_WIDTH: (f64, f64) = (0.2, 0.7);
 const LAP_ROOT: f64 = 0.03;
 const LAP_LIFT: f64 = 0.005;
@@ -5723,7 +5601,11 @@ fn verge_tone(at: DVec2, corner: f64) -> [f32; 3] {
     let lawn = lawn_tone(at, FRONT_LAWN_TINT);
     let dry = blend(lawn, VERGE_DRY_TINT, share(VERGE_DRY, 127));
     let trodden = corner * (0.35 + 0.65 * patches(at, 0.9, 137));
-    blend(dry, TRODDEN_SOIL, share(VERGE_WORN, 131).max(0.8 * trodden))
+    blend(
+        dry,
+        TRODDEN_SOIL,
+        share(VERGE_WORN, 131).max(0.25 * trodden),
+    )
 }
 
 /// The tufts of a verge over its kerb's top and its walk's edge, along a kerb's back edge

@@ -43,6 +43,7 @@ use crate::sim::house_layout::{
     RoofForm, SENDA_BRICK, Shutters, Solar, Veneer, WING_OVERHANG, WallFinish, Wing,
 };
 use crate::sim::math::Random;
+use crate::sim::senda_layout::DRIVEWAY_PAST_DOOR;
 
 pub use crate::sim::house_layout::{chimney_flue, cottage_turns, door_direction};
 
@@ -122,9 +123,13 @@ const TRACT_STONE: u32 = 0xe4e6ec;
 const LEDGESTONE_TILE: f64 = 0.75;
 /// Flagstones in the path from a cottage's door toward its street.
 const PATH_STONES: usize = 4;
-/// A garage's driveway: how far it reaches past the door's sides, where its apron
-/// meets the ground and how high it lies on it there, and how far it runs out (m).
-const DRIVEWAY: (f64, f64, f64, f64) = (0.3, 1.4, 0.03, 4.5);
+/// A garage's ramp: how far out (m) it meets the driveway the lot lays, and how high it
+/// lies there, just under that slab's top.
+const GARAGE_RAMP: (f64, f64) = (1.4, 0.03);
+/// The tract's poured concrete (slabs, steps and the garages' ramps): darker than the
+/// driveways' paint by what its satin finish catches of the sky, so a ramp and the
+/// driveway it runs into read as one slab.
+const TRACT_CONCRETE: u32 = 0x928d85;
 /// The bare earth round a cottage's plinth: how far it reaches out from the walls (m,
 /// least and most: just past the gravel over it), how often its ragged edge turns (m)
 /// and its lift over the ground.
@@ -316,6 +321,7 @@ fn cottage_material(surface: Surface, palette: &Palette, walls: WallFinish) -> A
         Surface::Stone if walls == WallFinish::Stucco => ledgestone(),
         // White vinyl frames over white plantation shutters.
         Surface::Curtain if walls == WallFinish::Stucco => satin(PLANTATION_BLINDS),
+        Surface::Concrete if walls == WallFinish::Stucco => satin(TRACT_CONCRETE),
         Surface::GarageDoor => satin(garage_door_paint(palette.siding)),
         Surface::Cladding => satin(TRACT_CLADDING),
         Surface::Siding
@@ -6001,7 +6007,7 @@ fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
     }
     let plan = design.wall_plan(design.door_wall);
     if let Some(garage) = plan.garage() {
-        driveway(kit, door, garage, plan.garage_width(), design.roof().plinth);
+        garage_ramp(kit, door, garage, plan.garage_width(), design.roof().plinth);
     }
     if design.variant.is_multiple_of(2) && !stucco {
         // A rain barrel under the right wall's downspout.
@@ -6014,11 +6020,10 @@ fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
     }
 }
 
-/// A garage's concrete driveway: its apron sloping down from the garage door's sill
-/// (the plinth) to the ground, then flat out toward the street, a little wider than the
-/// door, with a control joint across it.
-fn driveway(kit: &mut Kit<Surface>, door: DMat4, garage: f64, width: f64, plinth: f64) {
-    let half = width / 2.0 + DRIVEWAY.0;
+/// A garage's concrete ramp, sloping down from the garage door's sill (the plinth) onto
+/// the driveway its lot lays from there to the street, and as wide as it.
+fn garage_ramp(kit: &mut Kit<Surface>, door: DMat4, garage: f64, width: f64, plinth: f64) {
+    let half = (width + DRIVEWAY_PAST_DOOR) / 2.0;
     let at = |u: f64, y: f64, out: f64| door.transform_point3(DVec3::new(garage + u, y, out));
     let section = |out: f64, top: f64| {
         vec![
@@ -6028,30 +6033,10 @@ fn driveway(kit: &mut Kit<Surface>, door: DMat4, garage: f64, width: f64, plinth
             at(-half, top, out),
         ]
     };
-    // Two convex solids: a loft's faces turn away from its middle.
+    let (reach, foot) = GARAGE_RAMP;
     kit.solid(
         Surface::Concrete,
-        &[
-            section(0.05, plinth - 0.01),
-            section(DRIVEWAY.1, DRIVEWAY.2),
-        ],
-    );
-    kit.solid(
-        Surface::Concrete,
-        &[
-            section(DRIVEWAY.1, DRIVEWAY.2),
-            section(DRIVEWAY.3, DRIVEWAY.2),
-        ],
-    );
-    kit.quad(
-        Surface::Dark,
-        [
-            at(-half, DRIVEWAY.2 + 0.003, DRIVEWAY.1 + 1.6),
-            at(half, DRIVEWAY.2 + 0.003, DRIVEWAY.1 + 1.6),
-            at(half, DRIVEWAY.2 + 0.003, DRIVEWAY.1 + 1.63),
-            at(-half, DRIVEWAY.2 + 0.003, DRIVEWAY.1 + 1.63),
-        ],
-        door.transform_vector3(DVec3::Y),
+        &[section(0.05, plinth - 0.01), section(reach, foot)],
     );
 }
 

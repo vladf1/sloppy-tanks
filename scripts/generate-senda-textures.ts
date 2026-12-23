@@ -12,8 +12,8 @@ import { fbm, lattice, mix, smooth } from "./texture-noise";
 // - turf: close-mown grass and low planting, short blades over darker thatch with a few
 //   straws. Its mean is TURF_MEAN, the packed-dirt tile's, so a tint made for that tile
 //   is the same colour on average over this one.
-// - paving: concrete's and asphalt's shared grain: aggregate, pores, cloudy wear, drip
-//   stains and a few hairline cracks, near white, for a paint to tint.
+// - paving: concrete's and asphalt's shared grain: aggregate, pores and faint cloudy
+//   wear, near white, for a paint to tint. No cracks: they repeated every tile.
 //
 // Usage: bun scripts/generate-senda-textures.ts
 const size = 512;
@@ -126,29 +126,14 @@ function turf(): Field {
 }
 
 function paving(): Field {
-  const random = new Random(9241);
   const [clouds, grain, grit] = [lattice(5, true), lattice(6, true), lattice(7, true)];
   const field = new Field((u, v) => {
     const cloud = fbm(clouds, u * 7, v * 7, 7, 4) - 0.47;
     const fine = fbm(grain, u * 128, v * 128, 128, 2) - 0.38;
     const speck = grit(u * 170, v * 170, 170) - 0.5;
     const pit = smooth(0.86, 0.97, grit(u * 128 + 9.5, v * 128 + 3.5, 128));
-    return 1 + cloud * 0.4 + fine * 0.42 + speck * 0.2 - pit * 0.3;
+    return 1 + cloud * 0.26 + fine * 0.42 + speck * 0.2 - pit * 0.3;
   });
-  const between = (a: number, b: number) => a + (b - a) * random.next();
-  // Hairline cracks, wandering and forking once.
-  const crack = (x: number, y: number, angle: number, steps: number, fork: boolean) => {
-    for (let k = 0; k < steps; k++) {
-      angle += between(-0.55, 0.55);
-      const length = between(5, 11);
-      const [nx, ny] = [x + Math.cos(angle) * length, y + Math.sin(angle) * length];
-      field.stroke(x, y, nx, ny, 1.7, 0.5, 0.85);
-      if (fork && k === Math.floor(steps / 2)) crack(nx, ny, angle + 0.9, steps >> 1, false);
-      [x, y] = [nx, ny];
-    }
-  };
-  for (let n = 0; n < 5; n++)
-    crack(random.next() * size, random.next() * size, random.next() * 6.3, 11, n % 2 === 0);
   field.flatten(90, 0.55);
   return field;
 }

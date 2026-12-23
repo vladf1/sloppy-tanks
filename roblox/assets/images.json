@@ -210,6 +210,12 @@
       "hash": "7eef0aa966aea73d",
       "bytes": 88054,
       "imageId": "106892313391800"
+    },
+    "textures_ground_paving": {
+      "decalId": "119142875468121",
+      "hash": "233bd0cd74610ed5",
+      "bytes": 42043,
+      "imageId": "81741592516080"
     }
   }
 }

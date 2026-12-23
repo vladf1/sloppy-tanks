@@ -30,6 +30,7 @@ return {
 	previews_tanks_red = { id = 80449433683606, hash = "a3da30da45228122" },
 	previews_tanks_red_mirrored = { id = 84231045797158, hash = "f4509fabd45d4a7a" },
 	textures_barrels_painted_drum = { id = 136021880414572, hash = "748127581c749d3c" },
+	textures_ground_paving = { id = 81741592516080, hash = "233bd0cd74610ed5" },
 	textures_harbor_container = { id = 76683696245393, hash = "cfc306ed4e56f790" },
 	textures_harbor_container_ribbed = { id = 134186683386902, hash = "96e9e24438d08544" },
 	textures_houses_solar = { id = 126049802506728, hash = "d834a13c9c988ddf" },
