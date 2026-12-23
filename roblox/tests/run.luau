@@ -1850,8 +1850,8 @@ test("a blast's puffs fit the original's budget and are gone by its lifetime", f
 			end
 		end
 	end
-	near(#blastPuffs(BlastLook, BlastLook.new("Blast", 1, 0.3, 1, 1, 1, dust)), 25, 0, "a blast")
-	near(#blastPuffs(BlastLook, BlastLook.new("Tank", 1, 0.3, 1, 1, 1, dust)), 28, 0, "a death")
+	near(#blastPuffs(BlastLook, BlastLook.new("Blast", 1, 0.3, 1, 1, 1, dust)), 24, 0, "a blast")
+	near(#blastPuffs(BlastLook, BlastLook.new("Tank", 1, 0.3, 1, 1, 1, dust)), 27, 0, "a death")
 end)
 
 test("a blast's fire is white-hot at first and cools into soot that climbs away", function()
@@ -2052,11 +2052,11 @@ test("both cameras take the overhead's thinned haze; the far haze is baked", fun
 	local Look = shared("Look")
 	local overhead = Look.atmosphere("Village", 0)
 	local seated = Look.atmosphere("Village", 1)
-	-- Pine Village's haze over 200 m: near layer 0.207, far layer 0.237, together 0.395,
+	-- Pine Village's haze over 200 m: near layer 0.314, far layer 0.237, together 0.477,
 	-- of which Roblox's Atmosphere takes the calibrated 0.3 of the steep ray's 0.3.
-	near(overhead.density, 0.395 * 0.3 * 0.3, 0.001, "overhead density")
+	near(overhead.density, 0.477 * 0.3 * 0.3, 0.001, "overhead density")
 	near(seated.density, overhead.density, 1e-9, "seated density")
-	near(overhead.haze, 0.18, 1e-9, "overhead haze (mist 0.2)")
+	near(overhead.haze, 0.36, 1e-9, "overhead haze (mist 0.4)")
 	check(seated.color == overhead.color and seated.decay == overhead.decay, "same tints")
 end)
 
@@ -2070,12 +2070,12 @@ test("the sky's faces carry the original's gradient, pale at the horizon", funct
 	-- 190,212,240 just over its first-person horizon, graded).
 	local r, g, b = bytes(Look.skyColor("Village", 0))
 	check(
-		math.abs(r - 209) <= 2 and math.abs(g - 223) <= 2 and math.abs(b - 233) <= 2,
+		math.abs(r - 203) <= 2 and math.abs(g - 217) <= 2 and math.abs(b - 228) <= 2,
 		`horizon {r},{g},{b}`
 	)
 	r, g, b = bytes(Look.skyColor("Village", math.sin(math.rad(25))))
 	check(
-		math.abs(r - 118) <= 2 and math.abs(g - 165) <= 2 and math.abs(b - 222) <= 2,
+		math.abs(r - 114) <= 2 and math.abs(g - 158) <= 2 and math.abs(b - 215) <= 2,
 		`25 degrees {r},{g},{b}`
 	)
 	check(Look.skyColor("Village", -0.5) == Look.skyColor("Village", 0), "below the horizon")
@@ -2243,39 +2243,6 @@ test("the setup floor fades in from the horizon and stops at the screen's foot",
 			end
 		end
 	end
-end)
-
-test("the creek's and the harbor's terrain water lies outside the arena", function()
-	local WaterPlan = shared("WaterPlan")
-	local M = shared("Config").M
-	local arenaEdge = 60 * M
-	for _, mapId in { "Village", "Harbor" } do
-		local fills = WaterPlan.fills(mapId)
-		check(#fills > 0, `{mapId} has water`)
-		for _, fill in fills do
-			local at = fill.cframe.Position
-			check(at.Y < WaterPlan.surface(mapId), `{mapId} fill centred below its surface`)
-			if mapId == "Village" then
-				-- The creek's fills, at their widest, stay clear of the arena.
-				local reach = if fill.shape == "Cylinder"
-					then fill.radius
-					else math.max(fill.size.X, fill.size.Z) / 2
-				check(
-					math.max(math.abs(at.X), math.abs(at.Z)) - reach >= arenaEdge,
-					`creek fill at {at} reaches into the arena`
-				)
-			end
-		end
-	end
-	-- The harbor's rectangles leave the apron's square dry.
-	for _, fill in WaterPlan.fills("Harbor") do
-		local at, size = fill.cframe.Position, fill.size
-		local inside = math.abs(at.X) + size.X / 2 <= arenaEdge + 1e-6
-			and math.abs(at.Z) + size.Z / 2 <= arenaEdge + 1e-6
-		check(not inside, `harbor water at {at} under the apron`)
-		check(math.abs(at.Y + size.Y / 2 - WaterPlan.surface("Harbor")) < 1e-6, "level")
-	end
-	check(#WaterPlan.fills("Quarry") == 0, "the quarry is dry")
 end)
 
 test("every native material is a Roblox material", function()
@@ -2503,16 +2470,6 @@ test("a burnout's blast is a hull-held share of a cook-off's", function()
 	near(burnout.lifetime, BlastLook.BURNOUT_LIFETIME, 1e-12, "lifetime")
 	near(tank.lifetime, BlastLook.TANK_BLASTS[1].lifetime, 1e-12, "a kill's lifetime")
 	check(burnout.vehicle, "a burnout bursts from the hull's seams")
-	-- A kill's two tongues up the turret ring; a burnout's one out of its hatches; a
-	-- plain blast's none; all out by JET_SECONDS.
-	check(BlastLook.tongue(tank, 2, 0.1) ~= nil and BlastLook.tongue(tank, 3, 0.1) == nil, "two")
-	check(
-		BlastLook.tongue(burnout, 1, 0.1) ~= nil and BlastLook.tongue(burnout, 2, 0.1) == nil,
-		"one"
-	)
-	check(BlastLook.tongue(tank, 1, BlastLook.JET_SECONDS) == nil, "out")
-	local blast = BlastLook.new("Blast", 1, 0.3, 1, 1, 1, dust)
-	check(BlastLook.tongue(blast, 1, 0.1) == nil, "a plain blast has none")
 	-- The billows roll up off the hull and thin away before the blast ends.
 	local billow = BlastLook.billow(burnout, 1, 0.5) :: any
 	check(billow and billow.y > 1 and billow.heat > 0, "a billow climbs, burning")

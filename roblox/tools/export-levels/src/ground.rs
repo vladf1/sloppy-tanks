@@ -66,11 +66,144 @@ const IMAGE_PIXELS: usize = 1024;
 ///
 /// `scenery` is the map's scenery root, whose ground meshes the images lie on.
 pub fn grounds(map_id: &str, scenery: &Node) -> Vec<GroundImage> {
-    match map_id {
+    let mut images = match map_id {
         "Village" => village::grounds(scenery),
         "Harbor" => harbor::grounds(),
         "Quarry" => quarry::grounds(),
         _ => Vec::new(),
+    };
+    add_grain(map_id, &mut images);
+    images
+}
+
+// ------------------------------------------------------------------ grain
+
+/// Relief wider than this (metres) is the ground shaders' own, already in the images;
+/// the grain adds only what is finer.
+const GRAIN_COARSEST: f64 = 0.45;
+/// The coarsest texel (metres) that holds any grain.
+const GRAIN_TEXEL: f64 = 0.11;
+
+/// A ground's grain: a texture's fine relief, the metres one repeat of it spans, and how
+/// far one deviation of it moves the ground's light (a share of it).
+struct Grain {
+    texture: Texture,
+    span: f64,
+    wrap: Wrap,
+    strength: f64,
+}
+
+impl Grain {
+    fn new(path: &str, span: f64, wrap: Wrap, strength: f64) -> Grain {
+        Grain {
+            texture: Texture::file(path, true, true),
+            span,
+            wrap,
+            strength,
+        }
+    }
+
+    /// The relief at `p` where one output texel spans `texel` metres. Turned, so that
+    /// its repeats do not line up with the ones the ground shaders sample.
+    fn relief(&self, p: DVec2, texel: f64) -> f64 {
+        let p = turned(p);
+        let at = |size: f64, bias: f64| {
+            let footprint = size / self.span;
+            luma(
+                self.texture
+                    .sample(p / self.span, footprint, bias, self.wrap)
+                    .truncate(),
+            )
+        };
+        at(texel, GRAIN_BIAS) - at(GRAIN_COARSEST, 0.0)
+    }
+
+    /// What `relief` is multiplied by to move the light by `strength` a deviation.
+    fn gain(&self, texel: f64) -> f64 {
+        const SAMPLES: usize = 96;
+        let step = self.span / SAMPLES as f64;
+        let values = grid(SAMPLES, |col, row| {
+            self.relief(DVec2::new(col as f64, row as f64) * step, texel)
+        });
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+        self.strength / variance.sqrt().max(1e-9)
+    }
+}
+
+/// How much of an image's `light` is earth, 0-1: soil is a saturated brown, and the
+/// village's setts and kerbs are grey, with a relief and a light of their own.
+pub fn earthy(light: DVec3) -> f64 {
+    let most = light.max_element().max(1e-6);
+    smoothstep(0.35, 0.6, (light.x - light.z) / most)
+}
+
+/// Gives the images the blades, grit and pits that the original samples from its tiles
+/// at every pixel. An image's texel is wider than the gameplay camera's pixel, which
+/// takes most of that contrast away, so the grain goes in at a set strength. Baked, it
+/// costs no frame time: the same relief as a tiled Texture over the ground took another
+/// 0.4 to 0.7 ms of GPU a frame (10 to 20% of it), since Roblox shades the ground twice.
+fn add_grain(map_id: &str, images: &mut [GroundImage]) {
+    let dirt = |strength| {
+        let path = "textures/ground/packed-dirt.webp";
+        Grain::new(path, 5.3, Wrap::Repeat, strength)
+    };
+    // The grain of green ground, and of everything else.
+    let (green, bare) = match map_id {
+        "Village" => (
+            Some(Grain::new(
+                "textures/ground/dry-grass.webp",
+                8.0,
+                Wrap::Mirror,
+                0.2,
+            )),
+            dirt(0.17),
+        ),
+        "Harbor" => (
+            None,
+            Grain::new("textures/harbor/dock.webp", 6.2, Wrap::Mirror, 0.13),
+        ),
+        // The web's own span and mirroring of the tile (`quarry_soil.wgsl`).
+        "Quarry" => (
+            None,
+            Grain::new("textures/ground/packed-dirt.webp", 3.3, Wrap::Mirror, 0.12),
+        ),
+        _ => return,
+    };
+    for image in images {
+        let texel = image.texel();
+        if texel > GRAIN_TEXEL {
+            continue;
+        }
+        let bare_gain = bare.gain(texel);
+        let green_gain = green.as_ref().map(|grain| grain.gain(texel));
+        let colors = grid(image.pixels, |col, row| {
+            let at = (row * image.pixels + col) * 3;
+            let light = DVec3::new(
+                srgb_to_linear(image.rgb[at] as f64 / 255.0),
+                srgb_to_linear(image.rgb[at + 1] as f64 / 255.0),
+                srgb_to_linear(image.rgb[at + 2] as f64 / 255.0),
+            );
+            let p = texel_centre(image.min_x, image.min_z, texel, col, row);
+            let mut moved = bare.relief(p, texel) * bare_gain;
+            if green.is_some() {
+                moved *= earthy(light);
+            }
+            if let (Some(grain), Some(gain)) = (&green, green_gain) {
+                let turf = smoothstep(
+                    -0.05,
+                    0.12,
+                    (light.y - light.x) / light.max_element().max(1e-6),
+                );
+                moved = mix(moved, grain.relief(p, texel) * gain, turf);
+            }
+            light * (1.0 + moved.clamp(-0.5, 0.5))
+        });
+        for (texel, color) in image.rgb.as_chunks_mut::<3>().0.iter_mut().zip(colors) {
+            *texel = color
+                .to_array()
+                .map(|v| (linear_to_srgb(v) * 255.0).round() as u8);
+        }
     }
 }
 
@@ -87,14 +220,9 @@ pub fn preview(dir: &Path) {
         let scenery = sloppy_core::models::build_scenery(theme);
         for (n, image) in grounds(map, scenery.root()).iter().enumerate() {
             let path = dir.join(format!("{map}-{n}.png"));
-            image::save_buffer(
-                &path,
-                &image.rgb,
-                image.pixels as u32,
-                image.pixels as u32,
-                image::ExtendedColorType::Rgb8,
-            )
-            .unwrap();
+            let color = image::ExtendedColorType::Rgb8;
+            let file = crate::encode::png(&image.rgb, image.pixels, image.pixels, color);
+            std::fs::write(&path, file).unwrap();
             println!(
                 "{} ({} m square from x {}, z {}, {:.3} m texels)",
                 path.display(),
@@ -563,10 +691,11 @@ fn fwidth(values: &[f64], pixels: usize, col: usize, row: usize) -> f64 {
 /// without visible aliasing.
 const GRAIN_BIAS: f64 = -1.0;
 
-/// Images per side over the village's and the harbor's arena squares: 2 gives 6.25 cm
-/// texels over 128 m, about twice the gameplay camera's pixel, so the turf's edge,
-/// treads, setts and slab joints keep their shapes.
-const ARENA_TILES: usize = 2;
+/// Images per side over a map's arena square: 2 gives 6.25 cm texels over 128 m, about
+/// twice the gameplay camera's pixel, so the turf's edge, treads, setts and slab joints
+/// keep their shapes and the grain (`add_grain`) shows. 3 looked a little crisper but
+/// took 17% more of a map's texture memory, against 6%.
+pub const ARENA_TILES: usize = 2;
 
 /// A square of `size` metres from (`min`, `min`) cut into `per_side`² squares, as
 /// (min x, min z, size), row by row from the north-west.
@@ -595,10 +724,11 @@ pub struct GroundMacro {
     dry_bleach: f64,
 }
 
-/// The Neighborhood's (`senda_atmosphere`): the village's tone, drier crests.
+/// The Neighborhood's (`senda_atmosphere`): the village's tone, its warm sun already
+/// yellowing the crests.
 const SENDA_MACRO: GroundMacro = GroundMacro {
     tone: 0.16,
-    dry_bleach: 0.2,
+    dry_bleach: 0.06,
 };
 
 /// The ground variation of map `map_id`'s lit surfaces, or None where its theme has
@@ -741,6 +871,15 @@ mod village {
     const VG_ENCLOSURE: f64 = 42.0;
     const VG_HEDGE_HEIGHT: f64 = 1.5;
     const VG_SILT_RANGE: f64 = 1.2;
+    /// A lawn's own mid green (linear), and metres between the paths across the lawns.
+    const VG_LAWN_EVEN: DVec3 = DVec3::new(0.116, 0.158, 0.074);
+    const VG_PATH_GAP: f64 = 23.0;
+    /// The grass tile's mean luminance, one over its (part greyed) mean colour, and the
+    /// metres its two scales span.
+    const VG_GRASS_TILE_LUMA: f64 = 0.221;
+    const VG_BLADES_MEAN: DVec3 = DVec3::new(3.742, 4.587, 8.621);
+    const VG_BLADE_TILE: f64 = 5.6;
+    const VG_TUSSOCK_TILE: f64 = 21.0;
     const VG_BAKE_PAGE: f64 = 512.0;
     /// The plan's arena square: 128 m over 512 texels.
     const PLAN_TEXEL: f64 = 2.0 * VG_ARENA_PLAN / VG_PLAN_HEIGHT;
@@ -794,6 +933,34 @@ mod village {
         field_code: f64,
         wet_bank: f64,
         tracks: DVec4,
+    }
+
+    /// The grass and dirt tiles at a point: the blades' two scales, their speckle and
+    /// tussocks (1 on average), and the dirt's grain.
+    struct Tiles {
+        near: DVec3,
+        far: DVec3,
+        detail: f64,
+        tussock: f64,
+        dirt_broad: f64,
+        dirt_detail: f64,
+    }
+
+    impl Tiles {
+        /// `village_ground`'s `blades`: both scales in their own colours, quiet out in
+        /// a lawn (`cover` high) and fuller toward its edges.
+        fn blades(&self, cover: f64, footprint: f64) -> DVec3 {
+            let close = 1.0 - smoothstep(0.012, 0.03, footprint);
+            let lively = (1.0 - smoothstep(0.1, 0.55, cover)).max(close);
+            let hued = |c: DVec3| mix3(DVec3::splat(luma(c)), c, 0.6) * VG_BLADES_MEAN;
+            (mix3(DVec3::ONE, hued(self.near), mix(0.22, 0.68, lively))
+                * mix3(
+                    DVec3::ONE,
+                    hued(self.far),
+                    mix(0.2, 0.44, lively) - close * 0.15,
+                ))
+            .clamp(DVec3::splat(0.35), DVec3::splat(1.75))
+        }
     }
 
     /// `VgEdge`.
@@ -925,15 +1092,15 @@ mod village {
             .max(smoothstep(0.6, 0.72, sward) * 0.85)
             .clamp(0.0, 1.0)
             * (1.0 - lush * 0.85);
-        let mut tone = mix3(hex(0x5b8838), hex(0x34612f), lush);
-        tone = mix3(tone, hex(0x84a444), fresh * 0.55);
-        tone = mix3(tone, hex(0x969052), dry * 0.62);
+        let mut tone = mix3(hex(0x66823c), hex(0x3f6230), lush);
+        tone = mix3(tone, hex(0x869c4a), fresh * 0.55);
+        tone = mix3(tone, hex(0x9a9268), dry * 0.72);
         tone = mix3(
             tone,
             tone * DVec3::new(0.9, 0.99, 1.08),
             smoothstep(0.5, 0.8, patches) * 0.3 * (1.0 - dry),
         );
-        tone = mix3(DVec3::splat(luma(tone)), tone, 0.7);
+        tone = mix3(DVec3::splat(luma(tone)), tone, 0.64);
         (tone * mix(0.82, 1.1, patches) * mix(0.84, 1.12, broad)).extend(dry)
     }
 
@@ -1131,6 +1298,10 @@ mod village {
             }
         }
 
+        /// Standing water as it looks from overhead: the original mirrors the sky over
+        /// its dark mud, which an image cannot, and the mud alone drew as black holes.
+        const PUDDLE_SKY: DVec3 = DVec3::new(0.08, 0.088, 0.098);
+
         /// `vg_edge`: where the turf gives way to the earth.
         fn edge(&self, p: DVec2, plan: &Plan) -> Edge {
             let mut edge = Edge {
@@ -1166,13 +1337,29 @@ mod village {
                     * mix(0.35, 0.8, smoothstep(0.3, 0.7, vg_noise(p * 0.08 + 61.0)));
                 edge.straw = smoothstep(0.45, 0.8, vg_noise(p * 0.06 + 50.0));
             }
-            edge.cover =
-                (edge.density - 0.5) * 1.2 + (tuft_height - 0.5) * mix(0.25, 0.75, breadth);
+            // Worn patches where the traffic spills off the lanes and at the feet of what
+            // stands on the turf.
+            let traffic = smoothstep(0.12, 0.55, plan.trampled)
+                .max(smoothstep(0.04, 0.35, plan.worn) * 0.8)
+                .max(smoothstep(0.12, 0.5, 1.0 - plan.open) * 0.85);
+            let mut bald = 0.0;
+            if traffic > 0.0 {
+                bald = smoothstep(
+                    0.34,
+                    0.6,
+                    vg_noise(p * 0.2 + 83.0) * 0.55
+                        + vg_noise(p * 0.55 + 53.0) * 0.3
+                        + vg_noise(p * 1.5 + 29.0) * 0.15,
+                ) * traffic
+                    * plan.inside;
+            }
+            edge.cover = (edge.density - 0.5) * 1.2 - bald * 0.95
+                + (tuft_height - 0.5) * mix(0.25, 0.75, breadth);
             edge
         }
 
-        /// The fields page's alpha (`village_ground_bake`): the wildflower meadows and
-        /// crop fields (`vg_meadow_encode`), or on the square the silted earth.
+        /// The fields page's alpha (`village_ground_bake`): the crop fields
+        /// (`vg_field_encode`), or on the square the silted earth.
         fn fields_alpha(&self, p: DVec2, plan: &Plan) -> f64 {
             let extra = if plan.inside > 0.0 && vg_in_square(p) {
                 let packed = smoothstep(0.2, 0.85, plan.tracks.z);
@@ -1188,11 +1375,7 @@ mod village {
                 (against * mix(0.75, 1.15, vg_noise(p * 0.6 + 11.0))).max(trodden * 0.8)
                     / VG_SILT_RANGE
             } else {
-                let wear = smoothstep(0.0, 0.9, plan.worn.max(plan.trampled * 0.85));
-                let flowers = vg_noise(p * 0.08 + 61.0) * 0.65 + vg_noise(p * 0.17 + 3.0) * 0.35;
-                let meadow = smoothstep(0.45, 0.72, flowers) * (1.0 - smoothstep(0.1, 0.4, wear));
-                // `vg_meadow_encode`.
-                0.5 + 0.5 * meadow * (1.0 - plan.field) - 0.5 * plan.field
+                0.5 - 0.5 * plan.field
             };
             extra.clamp(0.0, 1.0)
         }
@@ -1207,7 +1390,29 @@ mod village {
             wear: f64,
         ) -> DVec3 {
             let lawn = vg_lawn_tone(p).truncate();
-            let mut grass = mix3(lawn, lawn * DVec3::new(0.8, 0.92, 0.86), long_grass * 0.75);
+            // Out in a lawn the tones draw together, so what lies on it shows.
+            let calm = plan.inside * (1.0 - smoothstep(0.05, 0.4, plan.worn.max(plan.trampled)));
+            let even = VG_LAWN_EVEN * mix(0.92, 1.08, smoothstep(0.08, 0.22, luma(lawn)));
+            let stretch = smoothstep(
+                0.2,
+                0.8,
+                vg_noise(p * 0.1 + 37.0) * 0.7 + vg_noise(p * 0.21 + 71.0) * 0.3,
+            );
+            let sward = mix3(lawn, even, calm * 0.4)
+                * mix3(
+                    DVec3::ONE,
+                    mix3(
+                        DVec3::new(0.72, 0.84, 0.79),
+                        DVec3::new(1.27, 1.13, 1.06),
+                        stretch,
+                    ),
+                    calm,
+                );
+            let mut grass = mix3(
+                sward,
+                sward * DVec3::new(0.8, 0.92, 0.86),
+                long_grass * 0.75,
+            );
             let verge_gate = smoothstep(
                 0.42,
                 0.72,
@@ -1219,25 +1424,65 @@ mod village {
             if walk_drive > 0.0 {
                 let scuff = vg_noise(p * 1.1 + 31.0) * 0.6 + 0.2;
                 walked = smoothstep(0.35, 0.7, walk_drive + (scuff - 0.5) * 0.8);
-                let khaki =
-                    DVec3::splat(luma(grass)) * DVec3::new(1.12, 1.02, 0.7) * mix(0.95, 1.1, scuff);
+                let khaki = DVec3::splat(luma(grass))
+                    * DVec3::new(1.14, 0.965, 0.93)
+                    * mix(0.84, 0.98, scuff);
                 grass = mix3(grass, khaki, walked * 0.4);
             }
-            grass *= mix(0.9, 1.08, vg_noise(p * 0.55 + 77.0));
+            grass *= mix(
+                1.0,
+                mix(0.8, 1.16, vg_noise(p * 0.55 + 77.0))
+                    * mix(0.86, 1.12, vg_noise(p * 1.25 + 7.0)),
+                1.0 - calm * 0.4,
+            );
             let tussock_field = vg_noise(p * 0.62 + 17.0);
             grass = mix3(
                 grass,
                 grass * DVec3::new(0.84, 0.9, 0.82),
-                smoothstep(0.58, 0.78, tussock_field) * 0.55 * (1.0 - walked),
+                smoothstep(0.55, 0.75, tussock_field) * 0.8 * (1.0 - walked) * (1.0 - calm * 0.5),
             );
             grass = mix3(
                 grass,
-                grass * DVec3::new(1.08, 1.06, 0.92),
-                smoothstep(0.4, 0.22, tussock_field) * 0.4 * (1.0 - long_grass),
+                grass * DVec3::new(1.13, 1.07, 0.98),
+                smoothstep(0.42, 0.22, tussock_field)
+                    * 0.7
+                    * (1.0 - long_grass)
+                    * (1.0 - calm * 0.6),
             );
             let clover =
                 smoothstep(0.66, 0.82, vg_noise(p * 1.3 + 2.0)) * (1.0 - wear) * (1.0 - long_grass);
-            grass = mix3(grass, hex(0x3d6f2e), clover * 0.1);
+            grass = mix3(grass, hex(0x3f6a36), clover * mix(0.55, 0.2, calm));
+            // Drifts of clover with pale heads, coarse clumps and trodden paths.
+            if calm > 0.0 {
+                let drift = vg_noise(p * 0.12 + 91.0) * 0.64 + vg_noise(p * 0.5 + 12.0) * 0.36;
+                let clover_drift = smoothstep(0.5, 0.58, drift) * calm;
+                let heads = smoothstep(0.66, 0.8, vg_noise(p * 3.1 + 44.0));
+                grass = mix3(
+                    grass,
+                    mix3(
+                        grass * DVec3::new(0.68, 0.87, 0.7),
+                        grass * DVec3::new(1.05, 1.08, 1.25),
+                        heads * 0.6,
+                    ),
+                    clover_drift * 0.85,
+                );
+                let clump = smoothstep(0.62, 0.74, vg_noise(p * 0.9 + 57.0)) * (1.0 - clover_drift);
+                grass = mix3(
+                    grass,
+                    grass * DVec3::new(0.74, 0.84, 0.72),
+                    clump * calm * 0.7,
+                );
+                let bend = (vg_noise(p * 0.045 + 15.0) - 0.5) * 9.0
+                    + (vg_noise(p * 0.2 + 66.0) - 0.5) * 1.6;
+                let off_path = (fract((p.x * 0.55 + p.y * 0.835 + bend) / VG_PATH_GAP) - 0.5).abs()
+                    * VG_PATH_GAP;
+                let path = (1.0
+                    - smoothstep(0.35, 1.0, off_path + (vg_noise(p * 1.4 + 9.0) - 0.5) * 0.5))
+                    * calm;
+                // Warmer than the web's: no blades lie over it here to keep it from reading as grey.
+                let flattened = DVec3::splat(luma(grass)) * DVec3::new(1.46, 0.95, 0.62);
+                grass = mix3(grass, flattened, path * 0.6);
+            }
             let thin = (1.0 - edge.density) * smoothstep(-0.15, 0.15, edge.cover);
             grass = mix3(
                 grass,
@@ -1246,8 +1491,8 @@ mod village {
             );
             grass = mix3(
                 grass,
-                DVec3::splat(luma(grass)) * DVec3::new(1.1, 1.0, 0.72),
-                thin * edge.straw * 0.15,
+                DVec3::splat(luma(grass)) * DVec3::new(1.05, 0.98, 0.78),
+                thin * edge.straw * 0.12,
             );
             let verge_band = (1.0 - smoothstep(0.02, mix(0.06, 0.4, verge_gate), edge.lawn_side))
                 * plan.inside
@@ -1255,16 +1500,20 @@ mod village {
             if verge_band > 0.0 {
                 let verge_mottle = mix(0.45, 1.0, smoothstep(0.25, 0.75, vg_noise(p * 0.7 + 13.0)));
                 let verge_tone = mix3(
-                    DVec3::splat(luma(grass)) * DVec3::new(1.12, 1.04, 0.72),
-                    VG_ROOT_EARTH * 2.4,
-                    0.45,
+                    DVec3::splat(luma(grass)) * DVec3::new(1.12, 0.93, 0.98) * 0.86,
+                    VG_ROOT_EARTH * 2.2,
+                    0.5,
                 );
-                grass = mix3(grass, verge_tone, verge_band * verge_mottle * 0.45);
+                grass = mix3(grass, verge_tone, verge_band * verge_mottle * 0.6);
             }
             let foot = smoothstep(0.0, 0.45, 1.0 - plan.open) * plan.inside;
             grass = mix3(
                 grass,
-                mix3(grass * DVec3::new(0.8, 0.74, 0.6), VG_ROOT_EARTH * 1.7, 0.3),
+                mix3(
+                    grass * DVec3::new(0.78, 0.76, 0.74),
+                    DVec3::new(0.15, 0.13, 0.105),
+                    0.3,
+                ),
                 foot * 0.75,
             );
             let valley = 1.0 - plan.inside;
@@ -1323,11 +1572,11 @@ mod village {
                 DVec2::new(across.y, p.x)
             };
             let loose = mix3(
-                hex(0x6a5442),
-                hex(0x846b53),
+                hex(0x64564a),
+                hex(0x7e6e5d),
                 smoothstep(0.25, 0.8, vg_fbm(p * 0.07 + 21.0)),
             );
-            let hard = mix3(hex(0x8b7a60), hex(0xa18f72), 0.5);
+            let hard = mix3(hex(0x887c6a), hex(0x9e917c), 0.5);
             let mut soil = mix3(loose, hard, smoothstep(0.0, 1.0, packed) * 0.9);
             let rolled = smoothstep(0.55, 0.95, packed)
                 * smoothstep(
@@ -1335,7 +1584,16 @@ mod village {
                     0.65,
                     vg_noise(DVec2::new(lane.x * 0.9, lane.y * 0.06) + 13.0),
                 );
-            soil = mix3(soil, soil * DVec3::new(0.84, 0.82, 0.8), rolled * 0.6);
+            soil = mix3(soil, soil * DVec3::new(0.74, 0.71, 0.69), rolled * 0.75);
+            // Wheel ruts along the lane, then clods and scattered stones.
+            let streak = vg_noise(DVec2::new(lane.x * 2.3, lane.y * 0.07) + 47.0) * 0.65
+                + vg_noise(DVec2::new(lane.x * 1.1, lane.y * 0.16) + 5.0) * 0.35;
+            soil *= mix(
+                1.0,
+                mix(0.74, 1.2, smoothstep(0.25, 0.75, streak)),
+                0.35 + packed * 0.65,
+            );
+            soil *= mix(0.88, 1.12, vg_noise(p * 2.1 + 19.0));
             let region = vg_noise(p * 0.035 + 7.0);
             soil *= mix(1.0, mix(0.9, 1.06, region), packed);
             soil = mix3(
@@ -1386,7 +1644,11 @@ mod village {
             let baked = smoothstep(0.55, 0.72, vg_noise(p * 0.09 + 71.0)) * packed * (1.0 - damp);
             soil = mix3(soil, soil * DVec3::new(1.06, 1.05, 1.02), baked * 0.5);
             soil = mix3(soil, hex(0x9d917a) * 0.985, (1.0 - plan.inside) * 0.35);
-            soil = mix3(soil, soil * DVec3::new(0.55, 0.53, 0.5), plan.wet_bank);
+            soil = mix3(
+                soil,
+                soil * DVec3::new(0.33, 0.31, 0.29),
+                smoothstep(0.02, 0.3, plan.wet_bank),
+            );
             let runoff = vg_noise(p * 0.12 + 33.0);
             let gravel_patch = smoothstep(0.5, 0.7, (1.0 - runoff) * 0.75 + vg_swell(p) * 0.3)
                 * (1.0 - packed * 0.6)
@@ -1519,6 +1781,12 @@ mod village {
                 plan,
                 texel,
             );
+            // Wildflower drifts tint the meadows.
+            let flowers = vg_noise(p * 0.08 + 61.0) * 0.65 + vg_noise(p * 0.17 + 3.0) * 0.35;
+            let meadow = smoothstep(0.45, 0.72, flowers)
+                * (1.0 - smoothstep(0.1, 0.4, wear))
+                * (1.0 - plan.field);
+            let grass = mix3(grass, hex(0xe0d8a8), meadow * 0.08);
             grass.clamp(DVec3::ZERO, DVec3::ONE)
         }
 
@@ -1530,34 +1798,32 @@ mod village {
             (earth.clamp(DVec3::ZERO, DVec3::ONE), damp_field)
         }
 
-        /// The tiles' grain at `p` (`village_ground`'s texture section): the grass
-        /// detail and the near dirt sample.
-        fn tiles(&self, p: DVec2, footprint: f64) -> (f64, DVec3, f64) {
+        /// The tiles' grain at `p` (`village_ground`'s texture section), the seat's
+        /// single blades aside: the images' texels are centimetres.
+        fn tiles(&self, p: DVec2, footprint: f64) -> Tiles {
             let mid = 1.0 - smoothstep(0.07, 0.16, footprint);
             let t = turned(p);
-            let grass_near = self
-                .grass
-                .sample(p / 8.0, footprint / 8.0, GRAIN_BIAS, Wrap::Mirror)
-                .truncate();
-            let grass_far = self
-                .grass
-                .sample(t / 21.0, footprint / 21.0, GRAIN_BIAS, Wrap::Mirror)
-                .truncate();
-            let dirt_near = self
-                .dirt
-                .sample(p / 3.1, footprint / 3.1, GRAIN_BIAS, Wrap::Repeat)
-                .truncate();
-            let dirt_far = self
-                .dirt
-                .sample(t / 13.0, footprint / 13.0, GRAIN_BIAS, Wrap::Repeat)
-                .truncate();
-            let grass_detail = mix(
-                1.0,
-                luma(grass_near) / 0.3 * mix(1.0, luma(grass_far) / 0.3, 0.45),
-                mix(0.55, 1.0, mid),
-            );
-            let dirt_detail = luma(dirt_near) / 0.36 * mix(1.0, luma(dirt_far) / 0.36, 0.5);
-            (grass_detail, dirt_near, dirt_detail)
+            let sample = |texture: &Texture, at: DVec2, span: f64, wrap: Wrap| {
+                texture
+                    .sample(at / span, footprint / span, GRAIN_BIAS, wrap)
+                    .truncate()
+            };
+            let near = sample(&self.grass, p, VG_BLADE_TILE, Wrap::Mirror);
+            let far = sample(&self.grass, t, VG_TUSSOCK_TILE, Wrap::Mirror);
+            let dirt_luma = luma(sample(&self.dirt, p, 3.1, Wrap::Repeat));
+            let dirt_broad = luma(sample(&self.dirt, t, 13.0, Wrap::Repeat)) / 0.333;
+            Tiles {
+                detail: mix(
+                    1.0,
+                    luma(near) / 0.3 * mix(1.0, luma(far) / 0.3, 0.45),
+                    mix(0.55, 1.0, mid),
+                ),
+                tussock: luma(far) / VG_GRASS_TILE_LUMA,
+                near,
+                far,
+                dirt_broad,
+                dirt_detail: dirt_luma / 0.36 * mix(1.0, dirt_broad, 0.5),
+            }
         }
 
         /// The cover drive with its fray (`village_ground`), whose `fwidth` cuts the
@@ -1568,16 +1834,12 @@ mod village {
             let cover_static = edge.cover.clamp(-VG_COVER_RANGE, VG_COVER_RANGE);
             let fine = 1.0 - smoothstep(0.02, 0.06, footprint);
             let coarse = 1.0 - smoothstep(0.1, 0.24, footprint);
-            let mut lift = 0.0;
-            if cover_static.abs() < 0.9 {
-                lift = (ground_noise(p * 2.3 + 7.0).x - 0.5) * 0.4 * coarse;
+            if coarse <= 0.0 {
+                return cover_static;
             }
-            let grass_detail = if fine > 0.0 {
-                self.tiles(p, footprint).0
-            } else {
-                1.0
-            };
-            cover_static + (lift + (grass_detail - 1.0).clamp(-0.5, 0.5) * 0.2 * fine) * 0.5
+            let tiles = self.tiles(p, footprint);
+            let lift = (tiles.tussock - 1.0).clamp(-0.5, 0.6) * 0.8 * coarse;
+            cover_static + (lift + (tiles.detail - 1.0).clamp(-0.5, 0.5) * 0.2 * fine) * 0.5
         }
 
         fn tracks(&self, p: DVec2, footprint: f64) -> DVec4 {
@@ -1628,11 +1890,7 @@ mod village {
                 DVec4::new(-1.0, 0.0, 0.0, 0.0)
             };
             let on_square = square_edge.x > -0.5;
-            let meadow = if on_square {
-                0.0
-            } else {
-                (fields_a * 2.0 - 1.0).max(0.0)
-            };
+            let tiles = self.tiles(p, footprint);
 
             // Treads (`village_tracks.rs`).
             let tracks = self.tracks(p, footprint);
@@ -1648,7 +1906,13 @@ mod village {
             }
             let fresh = tracks.y * inside;
             let packed = smoothstep(0.2, 0.85, tracks.z * inside);
-            let standing = ((1.0 - tracks.w) / 0.6).clamp(0.0, 1.0) * inside;
+            let mut standing = ((1.0 - tracks.w) / 0.6).clamp(0.0, 1.0) * inside;
+            // The broad tile gives the plan's coarse shores an outline of their own: broken on
+            // the dirt, smooth between the square's stones.
+            let shore = if on_square { 0.08 } else { 0.5 };
+            standing = (standing
+                + (tiles.tussock - 1.0).clamp(-0.6, 0.6) * shore * smoothstep(0.02, 0.3, standing))
+            .clamp(0.0, 1.0);
             let tread_bed =
                 (1.0 - smoothstep(
                     VG_TREAD_HALF - tread_aa,
@@ -1660,24 +1924,20 @@ mod village {
                 * tread_break;
             let rut = tread_bed * smoothstep(0.05, 0.6, fresh) * tread_bite;
             let berm = tread_berm * smoothstep(0.35, 0.9, fresh);
-            let puddle = smoothstep(0.35, 0.65, standing);
-            let mud_rim = smoothstep(0.02, 0.24, standing);
+            let puddle = smoothstep(0.4, 0.68, standing);
+            let mud_rim = smoothstep(0.01, 0.24, standing);
             let wet = (standing * 0.85).max(rut * fresh * 0.35);
-
-            let (grass_detail, dirt_near, dirt_detail) = self.tiles(p, footprint);
-            let dirt_luma = luma(dirt_near);
 
             // Where the grass wears through.
             let cover_aa = (cover_fwidth * 0.8).max(0.012);
-            let cover_soft = (cover_aa * 1.5).max(0.15);
+            let cover_soft = (cover_aa * 1.5).max(0.06);
             let far_cover = smoothstep(-cover_soft, cover_soft, cover_drive);
             let dirt = (1.0 - far_cover).max(rut).max(mud_rim);
 
             let mut grass = DVec3::ZERO;
             if dirt < 1.0 {
                 grass = self.grass_bake(p, &plan, &edge, bake_texel(p))
-                    * mix(0.84, 1.16, ((grass_detail - 0.55) * 0.9).clamp(0.0, 1.0));
-                grass = mix3(grass, hex(0xe8d68a), meadow * 0.12);
+                    * tiles.blades(edge.cover.clamp(-VG_COVER_RANGE, VG_COVER_RANGE), footprint);
                 // The valley's patches and creek bank tint the grass, the crops only a
                 // little; the earth keeps its own colour.
                 let field = if on_square {
@@ -1696,18 +1956,16 @@ mod village {
                 soil = earth;
                 let damp_aa = (footprint * 0.2).max(0.004);
                 damp = smoothstep(0.58 - damp_aa, 0.58 + damp_aa, damp_field) * dirt;
-                let dirt_tex = mix3(DVec3::splat(dirt_luma), dirt_near, 0.45);
                 soil = soil
-                    * (1.0 + (dirt_detail / 0.8 - 1.0) * mix(1.5, 1.1, packed)).clamp(0.6, 1.4)
-                    * (dirt_tex / dirt_luma.max(0.05) * 0.3 + 0.7);
+                    * (1.0 + (tiles.dirt_detail / 0.8 - 1.0) * mix(1.15, 0.9, packed))
+                        .clamp(0.6, 1.4)
+                    * (1.0 + (tiles.dirt_broad - 1.0) * 0.45).clamp(0.62, 1.4);
+                // Roblox's sun bleaches the open earth to straw.
+                soil *= DVec3::new(0.84, 0.83, 0.95);
                 let damp_rim =
                     (1.0 - smoothstep(0.0, 0.025, (damp_field - 0.58).abs())) * dirt * (1.0 - damp);
                 soil = mix3(soil, soil * DVec3::new(0.8, 0.79, 0.8), damp);
-                soil = mix3(
-                    soil,
-                    soil * DVec3::new(0.62, 0.6, 0.58),
-                    mud_rim * (1.0 - puddle) * 0.85,
-                );
+                soil = mix3(soil, soil * DVec3::new(0.68, 0.65, 0.62), mud_rim * 0.95);
                 soil = mix3(soil, soil * DVec3::new(0.9, 0.88, 0.86), damp_rim * 0.5);
                 soil = mix3(soil, soil * DVec3::new(1.14, 1.11, 1.05), berm * 0.75);
                 soil = mix3(
@@ -1720,7 +1978,7 @@ mod village {
                     soil * DVec3::new(0.6, 0.57, 0.6),
                     rut * smoothstep(0.25, 0.85, fresh) * 0.85,
                 );
-                soil = mix3(soil, soil * DVec3::new(0.55, 0.53, 0.5), wet);
+                soil = mix3(soil, soil * DVec3::new(0.66, 0.64, 0.62), wet);
             }
 
             let mut color = mix3(grass, soil, dirt);
@@ -1739,17 +1997,18 @@ mod village {
                     packed,
                     wet,
                     soil,
-                    dirt_detail,
+                    tiles.dirt_detail,
                 );
                 color = paving.color;
             }
 
             if puddle > 0.0 {
-                let depth = smoothstep(0.35, 1.0, standing);
+                let depth = smoothstep(0.45, 1.0, standing);
                 let water = mix3(
-                    color * DVec3::new(0.36, 0.33, 0.29),
-                    hex(0x221d16),
-                    depth * 0.75,
+                    color * DVec3::new(0.72, 0.72, 0.72),
+                    Self::PUDDLE_SKY,
+                    // The square's clear water shines from shore to shore.
+                    0.15 + depth * 0.5 + 0.15 * paving.paved,
                 );
                 color = mix3(color, water, puddle);
             }
@@ -1794,6 +2053,9 @@ mod village {
             if inward > -aa.max(0.06) {
                 paved = 1.0 - smoothstep(-aa, aa, -inward);
                 let joint_view = 1.0 - smoothstep(0.025, 0.075, footprint);
+                // The images' 6 cm texels are about two of the camera's pixels: at their
+                // full footprint the setts had half faded to a plain grey.
+                let footprint = footprint * 0.5;
                 let sett_view = 1.0 - smoothstep(0.03, 0.09, footprint);
                 let joint_aa = (aa * 0.8).max(0.004);
                 let kerb = if inward < VG_KERB_WIDTH { 1.0 } else { 0.0 };
@@ -1824,11 +2086,11 @@ mod village {
                     pick = fract2(pick * DVec2::new(7.31, 3.17) + if right { 0.71 } else { 0.37 });
                 }
                 let jitter = fract2(DVec2::new(pick.y, pick.x) * DVec2::new(5.3, 9.1) + 0.27);
-                local -= (jitter - 0.5) * 0.02;
+                local -= (jitter - 0.5) * 0.01;
                 let mut half = DVec2::new(reach, VG_SETT.y * 0.5)
-                    - DVec2::new(0.016, 0.014)
-                    - jitter * DVec2::new(0.022, 0.02);
-                let mut radius = mix(0.04, 0.09, pick.y);
+                    - DVec2::new(0.01, 0.009)
+                    - jitter * DVec2::new(0.014, 0.012);
+                let mut radius = mix(0.028, 0.055, pick.y);
                 if kerb > 0.0 {
                     let run = square_edge.y
                         + DVec2::new(square_edge.z, square_edge.w).dot(DVec2::new(13.7, 29.3));
@@ -1840,29 +2102,50 @@ mod village {
                 }
                 let gap = -vg_box(local, half, radius);
                 let stone = smoothstep(-joint_aa, joint_aa, gap);
-                let crown = smoothstep(0.0, 0.07, gap);
-                let height = stone * mix(0.45, 1.0, pick.x) * mix(0.75, 1.0, crown);
+                let crown = smoothstep(0.0, 0.09, gap);
+                // One stone in nine has sunk under the traffic.
+                let sunk = if fract(pick.x * 29.3 + pick.y * 3.1) < 0.11 {
+                    1.0 - kerb
+                } else {
+                    0.0
+                };
+                let lean = local / half.max(DVec2::splat(0.05)) * (1.0 - crown) * 0.95
+                    + (pick - 0.5) * 0.22;
+                let height =
+                    stone * mix(0.45, 1.0, pick.x) * mix(0.75, 1.0, crown) * (1.0 - 0.45 * sunk);
                 let level = mix(0.5, height, joint_view);
                 let silted = smoothstep(
                     level - 0.1,
                     level + 0.1,
-                    fields_a * VG_SILT_RANGE * 1.3 - 0.18,
-                ) * (1.0 - kerb * 0.45);
+                    fields_a * VG_SILT_RANGE * 1.3 - 0.18 - kerb * 0.55,
+                );
                 let lane = smoothstep(0.15, 0.75, packed);
+                // Lit toward the sun, dim away from it and down into the joint.
+                let lean = if arm {
+                    DVec2::new(lean.y, lean.x)
+                } else {
+                    lean
+                };
+                let facing = lean.dot(DVec2::new(sun().x, sun().z)) * (1.0 - kerb);
+                let shoulder = (1.0 + facing.clamp(-0.4, 0.4) * 0.6)
+                    * mix(0.7, 1.0, smoothstep(0.0, 0.045, gap))
+                    * (1.0 - 0.26 * sunk);
                 let kind = fract(pick.x * 13.1);
                 let mut granite = mix3(hex(0x7e7870), hex(0xa1988a), pick.y);
                 if kind > 0.76 {
-                    granite = mix3(hex(0x977f62), hex(0xb09872), pick.y);
+                    granite = mix3(hex(0x94846b), hex(0xa9977a), pick.y);
                 }
                 if kind > 0.94 {
-                    granite = hex(0x86684f);
+                    granite = hex(0x846e5b);
                 }
                 if fract(pick.x * 5.7) < 0.12 {
-                    granite = mix3(hex(0x524e48), hex(0x68625a), pick.y);
+                    granite = mix3(hex(0x606162), hex(0x707070), pick.y);
                 }
-                granite = mix3(granite, mix3(hex(0x9b917f), hex(0xafa48e), pick.x), kerb);
+                // Kin from one quarry: their paints keep only part of their difference.
+                granite = mix3(hex(0x89816f), granite, 0.62);
+                granite = mix3(granite, mix3(hex(0x9f9686), hex(0xb5ac99), pick.x), kerb);
                 granite = mix3(
-                    mix3(hex(0x7c6d5b), hex(0x9a907c), kerb * 0.8),
+                    mix3(hex(0x807b73), hex(0x9a9486), kerb * 0.8),
                     granite,
                     mix(0.15, 1.0, joint_view),
                 );
@@ -1870,26 +2153,28 @@ mod village {
                 granite *= mix(1.0, mix(0.88, 1.08 + lane * 0.06, crown), sett_view);
                 granite *= mix(
                     1.0,
-                    mix(0.72, 1.12, fract(pick.y * 7.9 + pick.x * 2.3)),
+                    mix(0.86, 1.08, fract(pick.y * 7.9 + pick.x * 2.3)) * shoulder,
                     joint_view,
                 );
                 granite = mix3(granite, granite * DVec3::new(0.84, 0.82, 0.8), lane * 0.45);
+                // The bake's drifts of loam and dust stain the stones too.
+                granite *= (luma(soil) / 0.16).clamp(0.6, 1.3);
                 let dust = (0.1 + (1.0 - lane) * 0.2 + (1.0 - crown) * 0.35).clamp(0.0, 0.75)
                     * (1.0 - lane * 0.5);
                 let soil_grey = DVec3::splat(luma(soil));
                 granite = mix3(granite, mix3(soil_grey, soil, 0.6) * 1.15, dust * 0.42);
                 let joint = mix3(
                     granite * 0.78,
-                    mix3(hex(0x3b2f23), hex(0x3c4a24), (1.0 - lane) * 0.4),
+                    mix3(hex(0x2c2219), hex(0x2c301b), (1.0 - lane) * 0.3),
                     joint_view,
                 );
                 let mut paving = mix3(joint, granite, mix(0.8, stone, joint_view));
+                paving = mix3(paving, soil * mix(0.82, 1.0, silted), silted);
                 paving = mix3(
                     paving,
-                    mix3(soil_grey, soil, 0.7) * mix(0.78, 0.95, silted),
-                    silted,
+                    paving * DVec3::new(0.55, 0.53, 0.51),
+                    smoothstep(0.0, 0.45, wet) * 0.8,
                 );
-                paving = mix3(paving, paving * DVec3::new(0.62, 0.6, 0.58), wet * 0.6);
                 color = mix3(color, paving, paved);
                 out.crown = crown;
                 out.stone = stone * (1.0 - silted);
@@ -2003,61 +2288,28 @@ mod village {
 
 // ------------------------------------------------------------------ Dusty Dig
 
-/// Restore the fine part of the web shader's 3.3 m dirt sample without enlarging
-/// the four terrain images. A mirrored pair repeats every 6.6 m in each axis.
-/// Subtract the frequencies already present at the shipped 105 m / 512 texel size.
-pub fn quarry_grit() -> (String, crate::bake::Image) {
-    const SIDE: usize = 256;
-    const STEP: f64 = 2.0 / SIDE as f64;
-    let dirt = Texture::file("textures/ground/packed-dirt.webp", true, true);
-    let mut pixels = Vec::with_capacity(SIDE * SIDE * 3);
-    for row in 0..SIDE {
-        for col in 0..SIDE {
-            let uv = (DVec2::new(col as f64, row as f64) + 0.5) * STEP;
-            let grain = |size, bias| luma(dirt.sample(uv, size, bias, Wrap::Mirror).truncate());
-            let detail = grain(STEP, GRAIN_BIAS) - grain(105.0 / 512.0 / 3.3, 0.0);
-            // Warm soil midtone and contrast for a translucent top-face Texture.
-            for (base, contrast) in [(204.0, 620.0), (145.0, 530.0), (99.0, 420.0)] {
-                pixels.push((base + detail * contrast).round() as u8);
-            }
-        }
-    }
-    (
-        "quarry_grit".into(),
-        crate::bake::Image {
-            width: SIDE,
-            height: SIDE,
-            channels: 3,
-            pixels,
-        },
-    )
-}
-
-#[test]
-fn quarry_grit_tiles_at_both_edges() {
-    let (_, image) = quarry_grit();
-    let stride = image.width * image.channels;
-    assert_eq!(image.pixels.len(), 256 * 256 * 3);
-    assert_eq!(
-        &image.pixels[..stride],
-        &image.pixels[image.pixels.len() - stride..]
-    );
-    for row in image.pixels.chunks_exact(stride) {
-        assert_eq!(&row[..3], &row[stride - 3..]);
-    }
-    assert!(image.pixels.iter().step_by(3).any(|&r| r < 160));
-}
-
 /// Dusty Dig: the core's soil bake with its floor relief (`quarry_relief::
 /// bake_quarry_ground`, 2048² over the 210 m terrain) under `quarry_soil.wgsl`'s
-/// world-space grit and dried-mud cracks. Four images of 105 m tile the whole terrain,
-/// about the bake's own texel. The ramp's and spoil's vertex tints are the meshes'.
+/// world-space grit and dried-mud cracks. Four images tile the arena at 6 cm texels, so
+/// its tracks, pits and pebbles read and its grit needs no second pass over the ground
+/// (a tiled Texture took 0.7 ms of a 3.9 ms frame); a fifth lies under the rest of the
+/// terrain at about the bake's own texel. The ramp's and spoil's vertex tints are the meshes'.
 mod quarry {
     use super::*;
     use sloppy_core::models::{QUARRY_SOIL_SIZE, bake_quarry_ground, sand_accum};
 
     /// Side of the square terrain and its soil bake (`quarry_soil::QUARRY_TERRAIN_EXTENT`).
     const EXTENT: f64 = 210.0;
+    /// Half the square the gameplay camera sees up close.
+    const ARENA_HALF: f64 = 64.0;
+    /// What the open sand and the crushed stone of the roads keep of their colour under
+    /// Roblox's light (linear). The bake is cool, since the original's shader gives most of
+    /// the blue sky fill back on this ground (`quarry_common.wgsl`'s `quarry_shade`), which
+    /// no material here can.
+    const WARM_SAND: DVec3 = DVec3::new(0.91, 0.85, 0.57);
+    const WARM_STONE: DVec3 = DVec3::new(0.89, 0.785, 0.48);
+    /// Metres over which the stony ground's own stones average out.
+    const STONY_BLUR: f64 = 1.6;
     /// `SOIL_PLATE_CELL`.
     const SOIL_PLATE_CELL: f64 = 0.55;
     /// The lit shader's ground variation over the quarry (`theme_atmosphere`).
@@ -2072,14 +2324,14 @@ mod quarry {
         let bake = bake_quarry_ground(sand_accum(), 0, size);
         let soil = Texture::from_rgba8(size, size, &bake, true, true);
         let grit = Texture::file("textures/ground/packed-dirt.webp", true, true);
-        let half = EXTENT / 2.0;
-        let mut images = Vec::new();
-        for (min_z, min_x) in [(-half, -half), (-half, 0.0), (0.0, -half), (0.0, 0.0)] {
-            images.push(shaded(min_x, min_z, half, |p, texel| {
-                shade(&soil, &grit, p, texel)
-            }));
-        }
-        images
+        let mut squares = tiles(-ARENA_HALF, 2.0 * ARENA_HALF, ARENA_TILES);
+        squares.push((-EXTENT / 2.0, -EXTENT / 2.0, EXTENT));
+        squares
+            .into_iter()
+            .map(|(min_x, min_z, size)| {
+                shaded(min_x, min_z, size, |p, texel| shade(&soil, &grit, p, texel))
+            })
+            .collect()
     }
 
     /// `quarry_cracks`: (crack, rim) of the plates on a `cell` metre lattice.
@@ -2116,6 +2368,11 @@ mod quarry {
         let baked = soil.sample(uv, footprint / EXTENT, 0.0, Wrap::Clamp);
         let stony = ((baked.w - 0.5) * 2.0).clamp(0.0, 1.0);
         let dried = ((0.5 - baked.w) * 2.0).clamp(0.0, 1.0);
+        // The bake's single-texel stones and dents crowd the stony ground, where they read
+        // as mould from the play view: that ground keeps under half of them.
+        let broad = soil.sample(uv, STONY_BLUR / EXTENT, 0.0, Wrap::Clamp);
+        let kept = mix(0.9, 0.4, smoothstep(0.05, 0.5, stony));
+        let earth = mix3(broad.truncate(), baked.truncate(), kept);
         let near = luma(
             grit.sample(p / 3.3, footprint / 3.3, GRAIN_BIAS, Wrap::Mirror)
                 .truncate(),
@@ -2125,6 +2382,10 @@ mod quarry {
             .sample(t, footprint / 11.7, GRAIN_BIAS, Wrap::Mirror)
             .truncate();
         let detail = near * (luma(far) + 0.327) / (0.327 * 0.327 * 2.0);
+        // Where stone gathers, the broad tile's own pebbles stand out of the sand.
+        // Only as pale specks, and faint: at 6 cm a texel they have no shape, and dark ones
+        // read as stains.
+        let pebbles = ((luma(far) - 0.36) * 4.0).clamp(0.0, 0.22) * smoothstep(0.6, 0.95, stony);
         let mut cracks = DVec2::ZERO;
         if dried > 0.02 {
             let cell = SOIL_PLATE_CELL * mix(1.6, 1.0, smoothstep(0.1, 0.6, dried));
@@ -2135,7 +2396,11 @@ mod quarry {
                 footprint,
             ) * smoothstep(0.02, 0.55, dried);
         }
-        let mut color = baked.truncate() * mix(1.0, detail, mix(0.55, 1.5, stony));
+        // Fitted on screen: open sand to rgb 199, 134, 77 and the roads to 197, 157, 109.
+        let open = broad.truncate();
+        let sandy = smoothstep(0.3, 0.55, (open.x - open.z) / open.x.max(1e-4));
+        let earth = earth * mix3(WARM_STONE, WARM_SAND, sandy);
+        let mut color = earth * mix(1.0, detail, 0.45) * (1.0 + pebbles);
         color *= 1.0 + cracks.y * 0.12;
         color = mix3(color, color * DVec3::new(0.55, 0.5, 0.46), cracks.x * 0.65);
         // The soil material's roughness is 1 and the effect leaves it.
@@ -2200,6 +2465,13 @@ mod harbor {
     const APRON_WEAR_EXTENT: f64 = 128.0;
     const APRON_WEAR_RANGE: f64 = 2.0;
     const WEAR_ALBEDO: f64 = 0.33;
+    /// `WEAR_CRACK`, `WEAR_PATCH_CELL`, `WEAR_DRIP_CELL` and `WEAR_TYRE_CELL`.
+    const WEAR_CRACK: f64 = 0.07;
+    const WEAR_PATCH_CELL: f64 = 8.5;
+    const WEAR_DRIP_CELL: f64 = 2.7;
+    const WEAR_TYRE_CELL: f64 = 0.66;
+    /// `APRON_GRIT`.
+    const APRON_GRIT: f64 = 0.65;
     /// `WEAR_CONCRETE_ROUGHNESS`, the bare concrete's.
     const WEAR_CONCRETE_ROUGHNESS: f64 = 0.92;
     /// The lit shader's ground variation over the harbor (`theme_atmosphere`).
@@ -2358,8 +2630,114 @@ mod harbor {
         DVec2::new(fixture, castings)
     }
 
+    /// `wear_standing`: metres to the nearest cargo crate (x) and drum (y).
+    fn wear_standing(p: DVec2) -> DVec2 {
+        let q = p.abs();
+        let crates = apron_box_distance(q, DVec4::new(4.0, 20.0, 1.5, 1.5))
+            .min(apron_box_distance(q, DVec4::new(30.0, 22.0, 3.15, 1.5)));
+        DVec2::new(crates, (q - DVec2::new(24.0, 22.0)).length() - 0.45)
+    }
+
     fn wear_tint(k: DVec3, w: f64) -> DVec3 {
         mix3(DVec3::ONE, k, w)
+    }
+
+    fn xy(h: DVec4) -> DVec2 {
+        DVec2::new(h.x, h.y)
+    }
+
+    /// `wear_crack`: a wandering crack, `scale` metres between bends.
+    fn wear_crack(p: DVec2, scale: f64, seed: f64) -> f64 {
+        let q = p / scale + seed;
+        let ridge = apron_noise(q + (apron_noise(q * 3.1) - 0.5) * 0.24)
+            + (apron_noise(p * 2.7 + seed) - 0.5) * 0.07;
+        let line = 1.0 - smoothstep(0.35, 1.3, (ridge - 0.5).abs() * scale / WEAR_CRACK * 0.8);
+        line * smoothstep(0.34, 0.5, apron_noise(p * 0.33 + seed * 1.7))
+    }
+
+    /// `wear_crazing`: the net of cracks of a failed patch of asphalt.
+    fn wear_crazing(p: DVec2, size: f64) -> f64 {
+        let q = p / size;
+        let cell = q.floor();
+        let (mut nearest, mut second) = (9.0f64, 9.0f64);
+        for y in -1..=1 {
+            for x in -1..=1 {
+                let at = cell + DVec2::new(x as f64, y as f64);
+                let d = (q - at - 0.15 - 0.7 * xy(apron_hash(at + 7.0))).length();
+                second = second.min(d.max(nearest));
+                nearest = nearest.min(d);
+            }
+        }
+        1.0 - smoothstep(0.04, 0.2, second - nearest)
+    }
+
+    /// `wear_worked`: the few bays the yard has worked hardest.
+    fn wear_worked(p: DVec2) -> f64 {
+        smoothstep(0.55, 0.63, apron_noise(p / 17.0 + 41.0))
+    }
+
+    /// `wear_turning`: tyre scrub round the lane crossings' corners.
+    fn wear_turning(p: DVec2, offsets: DVec4) -> f64 {
+        let offset = xy(offsets);
+        let side = offset.signum();
+        let from_corner = offset.abs() - DVec2::new(offsets.z, offsets.w);
+        let corner =
+            apron_hash(((p - offset) * 0.25).round() + side * 3.0 + DVec2::new(67.0, 29.0));
+        let radius = 4.6 + 2.6 * corner.x;
+        let rel = from_corner - radius;
+        let d = rel.length();
+        let span = (1.0 - smoothstep(-1.5, 2.5, rel.x)) * (1.0 - smoothstep(-1.5, 2.5, rel.y));
+        if span <= 0.0 || d > radius + 9.0 {
+            return 0.0;
+        }
+        let around = rel.y.atan2(rel.x);
+        let waver = (apron_noise(DVec2::new(around * 2.6, corner.y * 40.0)) - 0.5) * 0.9;
+        let mut arcs = 0.0f64;
+        for i in 0..3 {
+            let i = i as f64;
+            let swing = apron_hash(DVec2::new(i * 5.0 + 1.0, (corner.z * 97.0).floor()));
+            let at = radius + 0.5 + 1.75 * i + swing.x * 1.1 + waver * (0.5 + swing.y);
+            let near = (d - at).abs().min((d - at - 1.95).abs());
+            let half = 0.1 + 0.12 * swing.z;
+            arcs = arcs.max(
+                (1.0 - smoothstep(half, half + 0.16, near))
+                    * mix(0.4, 1.0, swing.w)
+                    * smoothstep(
+                        0.3,
+                        0.6,
+                        apron_noise(DVec2::new(around * 5.0 + swing.x * 30.0, i * 3.7)) + 0.12,
+                    ),
+            );
+        }
+        arcs * span * mix(0.55, 1.0, corner.w)
+    }
+
+    /// `wear_parked`: drips under trucks parked at the containers' sides.
+    fn wear_parked(p: DVec2, fixture: f64) -> f64 {
+        let berth = smoothstep(1.2, 1.9, fixture) * (1.0 - smoothstep(4.4, 6.0, fixture));
+        let stand = smoothstep(0.52, 0.64, apron_noise(p / 3.4 + 113.0));
+        if berth * stand <= 0.0 {
+            return 0.0;
+        }
+        let mut spots = 0.0f64;
+        for i in 0..2 {
+            let size = 0.62 + 0.55 * i as f64;
+            let q = p / size + i as f64 * 17.3;
+            let hash = apron_hash(q.floor() + DVec2::new(151.0, 47.0));
+            let r = 0.12 + 0.3 * hash.z * hash.z;
+            // Smeared one way or the other by tyres, and ragged.
+            let spot = fract2(q) - 0.3 - 0.4 * xy(hash);
+            let spot = if hash.z > 0.5 {
+                DVec2::new(spot.y, spot.x)
+            } else {
+                spot
+            };
+            let smear = DVec2::new(1.0, 1.0 + 1.6 * fract(hash.w * 7.7));
+            let d = (spot * smear).length() + (apron_noise(p * 6.0) - 0.5) * 0.3;
+            spots = spots.max((1.0 - smoothstep(r * 0.6, r + 0.05, d)) * step(0.6, hash.w));
+        }
+        let soaked = smoothstep(0.66, 0.82, apron_noise(p / 1.3 + 71.0) * 0.7 + stand * 0.3);
+        berth * stand * (spots * 0.85).max(soaked * 0.75)
     }
 
     /// `wear_concrete`'s colour multiplier.
@@ -2377,7 +2755,22 @@ mod harbor {
         let to_edge = (DVec2::splat(0.5) - (fract2(slab_uv) - 0.5).abs()) * APRON_SLAB;
         let edge = to_edge.x.min(to_edge.y);
         let slab = apron_cell_hash(cell + DVec2::new(17.0, 5.0));
-        let mut m = DVec3::splat(grime);
+        // Each slab a shade of its own, a few poured again or left from the first apron.
+        let era = apron_cell_hash(cell + DVec2::new(139.0, 77.0));
+        let mut m = DVec3::splat(grime * mix(0.985, 1.015, slab.w));
+        if era.x > 0.95 {
+            m *= mix3(
+                DVec3::new(0.945, 0.965, 0.995),
+                DVec3::new(0.975, 0.995, 1.025),
+                era.y,
+            );
+        } else if era.x < 0.05 {
+            m *= mix3(
+                DVec3::new(0.9, 0.89, 0.88),
+                DVec3::new(0.945, 0.935, 0.92),
+                era.y,
+            );
+        }
         let mut roughness = WEAR_CONCRETE_ROUGHNESS;
         // Ghosts of bay lines.
         let ghost_cell = (p / APRON_GHOST_CELL).floor();
@@ -2404,7 +2797,78 @@ mod harbor {
         );
         // Grime in the joints.
         let fringe = (1.0 - smoothstep(0.0, 0.38 + mottle * 0.4, edge)) * (0.45 + mottle);
-        m *= wear_tint(DVec3::new(0.66, 0.62, 0.56), fringe * 0.5);
+        m *= wear_tint(DVec3::new(0.66, 0.62, 0.56), fringe * 0.28);
+        // The joints packed dark with dirt, and grit drifted into them.
+        let packed = smoothstep(0.3, 0.55, apron_noise(p * 0.45 + 29.0));
+        m *= wear_tint(
+            DVec3::new(0.34, 0.31, 0.27),
+            (1.0 - smoothstep(0.035, 0.13, edge)) * mix(0.14, 0.54, packed),
+        );
+        let drift = smoothstep(0.5, 0.72, apron_noise(p * 0.8 + 53.0));
+        let grit =
+            (1.0 - smoothstep(
+                0.05,
+                0.2 + 0.4 * drift,
+                edge + (apron_noise(p * 4.4 + 3.0) - 0.5) * 0.2,
+            )) * drift;
+        m *= wear_tint(DVec3::new(0.5, 0.45, 0.38), grit * 0.5);
+        // Slabs cracked across or patched, most where the yard works hardest.
+        let worked = wear_worked(p) * (1.0 - smoothstep(4.0, 11.0, lane_edge));
+        if slab.z > 0.86 {
+            let crack = wear_crack(p, 5.5, 13.0 + slab.x * 30.0);
+            m *= mix(1.0, mix(0.68, 0.45, worked), crack);
+        } else if slab.z > 0.8 && worked > 0.5 {
+            let patch_half = 1.1 + 1.1 * xy(slab);
+            let patch_rel = ((fract2(slab_uv) - 0.5) * APRON_SLAB
+                - (DVec2::new(slab.y, slab.w) - 0.5) * 1.6)
+                .abs()
+                - patch_half;
+            let patch_d = patch_rel.x.max(patch_rel.y) + (apron_noise(p * 3.0) - 0.5) * 0.04;
+            let shade =
+                if slab.w > 0.45 { 1.05 } else { 0.9 } * mix(0.9, 1.1, apron_noise(p * 4.1 + 9.0));
+            m *= mix(1.0, shade, 1.0 - smoothstep(-0.04, 0.03, patch_d));
+            m *= 1.0
+                - 0.2
+                    * (1.0 - smoothstep(0.02, 0.09, patch_d.abs()))
+                    * smoothstep(0.25, 0.6, apron_noise(p * 1.9 + 5.0));
+        }
+        // Corners broken off where wheels cross the joints.
+        let half_slab = fract2(slab_uv);
+        let corner_hash = apron_cell_hash(
+            (slab_uv + 0.5).floor() * 2.0
+                + DVec2::new(step(0.5, half_slab.x), step(0.5, half_slab.y))
+                + DVec2::new(211.0, 83.0),
+        );
+        if corner_hash.x > 0.86 {
+            let reach = 0.45 + 0.9 * corner_hash.y;
+            let cut = to_edge.x * mix(0.7, 1.3, corner_hash.z)
+                + to_edge.y * mix(1.3, 0.7, corner_hash.z)
+                + (apron_noise(p * 2.6) - 0.5) * 0.4
+                + (apron_noise(p * 8.0) - 0.5) * 0.12
+                - reach;
+            let piece = 1.0 - smoothstep(-0.05, 0.03, cut);
+            m *= mix(1.0, mix(0.7, 0.86, corner_hash.w), piece)
+                * (1.0 - 0.6 * (1.0 - smoothstep(0.02, 0.09, cut.abs())));
+        }
+        // Chips spalled out of the joints' arrises.
+        let spall = smoothstep(0.66, 0.78, apron_noise(p * 3.4 + 61.0))
+            * (1.0 - smoothstep(0.03, 0.17, edge));
+        m *= mix(1.0, 0.56, spall);
+        let speckle = apron_noise(p * 6.5 + 19.0) * 0.6 + apron_noise(p * 2.9 + 47.0) * 0.4;
+        m *= mix(0.96, 1.03, smoothstep(0.25, 0.75, speckle));
+        // Run-off stains, dark within a darker tide line.
+        let stain_level = apron_noise(p / 11.0 + 87.0) * 0.74
+            + apron_noise(p / 2.3 + 23.0) * 0.2
+            + apron_noise(p * 1.4) * 0.06;
+        let stained = smoothstep(0.6, 0.64, stain_level);
+        let tide =
+            smoothstep(0.585, 0.605, stain_level) * (1.0 - smoothstep(0.605, 0.65, stain_level));
+        m *= wear_tint(
+            DVec3::new(0.7, 0.69, 0.68),
+            stained * mix(0.6, 0.85, worked),
+        );
+        m *= wear_tint(DVec3::new(0.6, 0.56, 0.5), tide * mix(0.4, 0.6, worked));
+        roughness = mix(roughness, 0.8, stained * 0.6);
         // Old stains.
         let old_cell = (p / APRON_OLD_STAIN_CELL).floor();
         let old_hash = apron_hash(old_cell + DVec2::new(71.0, 13.0));
@@ -2473,7 +2937,7 @@ mod harbor {
                 0.7,
                 apron_noise(p / 2.3 + DVec2::new(slab.z, slab.w) * 11.0) + 0.25,
             );
-        m *= wear_tint(DVec3::new(0.62, 0.56, 0.5), soaked * 0.55);
+        m *= wear_tint(DVec3::new(0.62, 0.56, 0.5), soaked * 0.3);
         roughness = mix(roughness, 0.8, soaked * 0.5);
         // Container prints.
         let print_cell = (p / APRON_FOOTPRINT_CELL).floor();
@@ -2571,7 +3035,7 @@ mod harbor {
         // Rubber arcs of turning carriers.
         let scuff_cell = (p / APRON_SCUFF_CELL).floor();
         let scuff_hash = apron_hash(scuff_cell + DVec2::new(91.0, 37.0));
-        if fract(scuff_hash.z * 5.7) >= 0.62 {
+        if fract(scuff_hash.z * 5.7) >= 0.5 {
             let scuff_at =
                 (scuff_cell + 0.5 + (DVec2::new(scuff_hash.x, scuff_hash.y) - 0.5) * 0.15)
                     * APRON_SCUFF_CELL;
@@ -2580,8 +3044,8 @@ mod harbor {
             let scuff_d = scuff_rel.length();
             let scuff_dir = DVec2::new((scuff_hash.w * TAU).cos(), (scuff_hash.w * TAU).sin());
             let scuff_span = smoothstep(0.45, 0.9, (scuff_rel / scuff_d.max(1e-3)).dot(scuff_dir));
-            let inner_track = (scuff_d - scuff_radius) / 0.13;
-            let outer_track = (scuff_d - scuff_radius - 1.7) / 0.13;
+            let inner_track = (scuff_d - scuff_radius) / 0.2;
+            let outer_track = (scuff_d - scuff_radius - 1.7) / 0.2;
             let scuff = ((-inner_track * inner_track).exp() + (-outer_track * outer_track).exp())
                 * scuff_span
                 * smoothstep(
@@ -2592,14 +3056,17 @@ mod harbor {
                         scuff_rel.y.atan2(scuff_rel.x) * 9.0,
                     )) + 0.3,
                 );
-            m *= wear_tint(DVec3::new(0.38, 0.37, 0.36), scuff.clamp(0.0, 1.0) * 0.4);
+            m *= wear_tint(DVec3::new(0.38, 0.37, 0.36), scuff.clamp(0.0, 1.0) * 0.72);
             roughness = mix(roughness, 0.82, scuff.clamp(0.0, 1.0));
         }
+        let parked = wear_parked(p, fixture.x);
+        m *= wear_tint(DVec3::new(0.3, 0.28, 0.26), parked * 0.8);
+        roughness = mix(roughness, 0.72, parked);
         // Fresh oil.
         let stain_cell = (p / APRON_STAIN_CELL).floor();
         let spill = apron_hash(stain_cell + DVec2::new(5.0, 29.0));
         let near_cover = 1.0 - smoothstep(1.0, 7.0, fixture.x);
-        if fract(spill.x * 13.7 + spill.y * 7.1) <= 0.04 + 0.34 * near_cover {
+        if fract(spill.x * 13.7 + spill.y * 7.1) <= 0.05 + 0.28 * near_cover {
             let spill_xy = DVec2::new(spill.x, spill.y);
             let spill_at = (stain_cell + 0.2 + 0.6 * spill_xy) * APRON_STAIN_CELL;
             let spill_dir = DVec2::new((spill.w * TAU).cos(), (spill.w * TAU).sin());
@@ -2608,9 +3075,10 @@ mod harbor {
                 p,
                 spill_at,
                 spill_dir,
-                1.8,
+                1.4 + 1.5 * fract(spill.w * 9.7),
                 spill_radius,
-                (apron_noise(p * 1.9 + spill_xy * 40.0) - 0.5) * 0.7,
+                (apron_noise(p * 1.9 + spill_xy * 40.0) - 0.5) * 0.9
+                    + (apron_noise(p * 5.3 + spill_xy * 40.0) - 0.5) * 0.5,
             );
             let drip_at = spill_at + spill_dir * spill_radius * (1.6 + spill.y);
             let drip = apron_blotch(
@@ -2661,20 +3129,39 @@ mod harbor {
         let traffic = apron_traffic(across, half);
         let worn = apron_noise(p / 11.0 + 5.0);
         let ravel = smoothstep(half - 1.1, half - 0.15, across.abs()) * (0.5 + 0.5 * mottle);
-        let skid = smoothstep(
-            0.58,
-            0.8,
-            apron_noise(DVec2::new(across * 3.2, lane_along * 0.09)) * 0.75
-                + apron_noise(DVec2::new(across * 9.0, lane_along * 0.6)) * 0.25,
-        ) * traffic.x;
-        let mut drips = 0.0;
-        if traffic.y > 0.0 {
-            drips = smoothstep(
-                0.5,
+        // Lines of rubber laid by single tyres, thickest on the wheel paths.
+        let steer = across + (apron_noise(DVec2::new(lane_along / 17.0, 3.7)) - 0.5) * 0.9;
+        let tyre_cell = (steer / WEAR_TYRE_CELL).floor();
+        let tyre_hash = apron_hash(DVec2::new(
+            tyre_cell + 31.0,
+            (lane_along / 41.0).floor() + if along_z { 23.0 } else { 9.0 },
+        ));
+        let tyre_off = (steer - (tyre_cell + 0.3 + 0.4 * tyre_hash.x) * WEAR_TYRE_CELL).abs();
+        let tyre_half = 0.05 + 0.08 * tyre_hash.y;
+        let tyre_runs = smoothstep(
+            0.46,
+            0.62,
+            apron_noise(DVec2::new(lane_along / 6.5, tyre_cell * 7.3 + 1.5)) + traffic.x * 0.12,
+        );
+        let tyre = (1.0 - smoothstep(tyre_half * 0.6, tyre_half + 0.05, tyre_off))
+            * tyre_runs
+            * step(0.4, tyre_hash.z + traffic.x * 0.3)
+            * mix(0.35, 1.0, tyre_hash.w)
+            * mix(
                 0.7,
-                apron_noise(DVec2::new(across * 2.2, lane_along * 0.31)) * 0.7
-                    + apron_noise(DVec2::new(across * 5.0, lane_along * 1.7)) * 0.3,
-            ) * traffic.y;
+                1.0,
+                apron_noise(DVec2::new(across * 14.0, lane_along * 1.1)),
+            );
+        // Oil dripped down the middle of each traffic half, spot by spot.
+        let drip_cell = (p / WEAR_DRIP_CELL).floor();
+        let drip_hash = apron_hash(drip_cell + DVec2::new(57.0, 19.0));
+        let worked = wear_worked(p);
+        let mut drips = 0.0;
+        if drip_hash.w > 0.94 - traffic.y * 0.12 - worked * 0.35 {
+            let drip_at = (drip_cell + 0.25 + 0.5 * xy(drip_hash)) * WEAR_DRIP_CELL;
+            let drip_shape = (p - drip_at).length() / (0.1 + 0.34 * drip_hash.z * drip_hash.z)
+                + (apron_noise(p * 5.0) - 0.5) * 0.9;
+            drips = 1.0 - smoothstep(0.55, 1.15, drip_shape);
         }
         let lane_centre = if along_z {
             lane_centre(&APRON_LANES_Z, p.x, offsets.x)
@@ -2688,26 +3175,59 @@ mod harbor {
         ));
         let oxidised = (worn * (1.0 - traffic.x * 0.7) + (section.y - 0.5) * 0.6).clamp(0.0, 1.0);
         let mut m = mix(0.88, 1.1, section.x)
-            * mix3(DVec3::splat(0.92), DVec3::new(1.3, 1.26, 1.2), oxidised)
+            * mix3(DVec3::splat(0.96), DVec3::new(1.3, 1.285, 1.25), oxidised)
             * mix(1.0, 1.2, ravel)
             * grime;
         let crossing_off = if along_z { offsets.y } else { offsets.x };
         let crossing_half = if along_z { offsets.w } else { offsets.z };
         let braking = 1.0 - smoothstep(0.0, 9.0, crossing_off.abs() - crossing_half);
-        m = m
-            * mix(1.0, 0.72, traffic.x * (0.75 + 0.25 * mottle))
-            * mix(1.0, 0.8, braking * traffic.x);
-        m *= mix(
-            1.0,
-            0.8,
-            traffic.y * smoothstep(0.3, 0.7, mottle + worn * 0.4),
+        m = m * mix(1.0, 0.93, traffic.x) * mix(1.0, 0.88, braking * traffic.x);
+        // Cracks down the lane, and crazing where its base has failed.
+        let failed = smoothstep(0.76, 0.86, apron_noise(p / 4.3 + 71.0));
+        let mut cracks = wear_crack(p, 4.6, 29.0) * step(0.3, section.w);
+        if failed > 0.0 {
+            cracks = cracks
+                .max(wear_crazing(p + (apron_noise(p * 2.3) - 0.5) * 0.35, 0.52) * failed * 0.6);
+        }
+        m *= mix(1.0, mix(0.72, 0.52, worked), cracks);
+        // Repairs cut square into the lane, tar run round the saw cut.
+        let patch_uv = DVec2::new(lane_along, across + half) / WEAR_PATCH_CELL;
+        let patch_cell = patch_uv.floor();
+        let patch_hash = apron_hash(
+            patch_cell + DVec2::new(lane_centre * 0.7 + 3.0, if along_z { 57.0 } else { 131.0 }),
         );
-        m *= wear_tint(DVec3::new(0.42, 0.41, 0.4), skid * 0.55);
-        m *= wear_tint(DVec3::new(0.5, 0.49, 0.48), drips * 0.6);
+        if patch_hash.w > 0.3
+            && wear_worked((patch_cell + 0.5) * WEAR_PATCH_CELL + lane_centre) > 0.5
+        {
+            let patch_half = DVec2::new(
+                1.6 + 1.9 * patch_hash.z,
+                0.8 + 0.8 * fract(patch_hash.z * 7.3),
+            );
+            let patch_rel =
+                ((patch_uv - patch_cell - 0.3 - 0.4 * xy(patch_hash)) * WEAR_PATCH_CELL).abs()
+                    - patch_half
+                    + (apron_noise(p * 3.0) - 0.5) * 0.05;
+            let patch_d = patch_rel.x.max(patch_rel.y);
+            let fresh = fract(patch_hash.x * 9.1) > 0.4;
+            let patch_in = 1.0 - smoothstep(-0.04, 0.03, patch_d);
+            m = mix3(
+                m,
+                DVec3::splat(if fresh { 0.72 } else { 1.2 }) * grime,
+                patch_in * 0.85,
+            );
+            m *= 1.0 - 0.3 * (1.0 - smoothstep(0.03, 0.1, patch_d.abs()));
+        }
+        m *= wear_tint(DVec3::new(0.5, 0.49, 0.48), tyre * 0.75);
+        m *= wear_tint(DVec3::new(0.36, 0.35, 0.34), drips * 0.85);
+        m *= mix(
+            0.9,
+            1.1,
+            smoothstep(0.25, 0.75, apron_noise(p * 5.5 + 11.0)),
+        );
         m *= wear_tint(DVec3::new(0.85, 0.55, 0.34), fixture.y * 0.5);
         let mut roughness = mix(0.9, 0.82, oxidised);
-        roughness = mix(roughness, 0.68, traffic.x * 0.8);
-        roughness = mix(roughness, 0.72, skid);
+        roughness = mix(roughness, 0.76, traffic.x * 0.8);
+        roughness = mix(roughness, 0.74, tyre);
         roughness = mix(roughness, 0.7, drips);
         let edge_d = half - across.abs();
         let open_edge = smoothstep(0.0, 0.25, crossing_off.abs() - crossing_half);
@@ -2726,7 +3246,7 @@ mod harbor {
         let mottle = apron_noise(p / 9.0) * 0.6 + apron_noise(p / 2.7 + 7.0) * 0.4;
         let broad = apron_noise(p / 43.0 + 3.0) * 0.65 + apron_noise(p / 15.0 + 8.0) * 0.35;
         let vast = apron_noise(p / 71.0 + 21.0) * 0.7 + apron_noise(p / 29.0 + 5.0) * 0.3;
-        let grime = mix(0.88, 1.07, smoothstep(0.25, 0.75, mottle))
+        let grime = mix(0.93, 1.04, smoothstep(0.25, 0.75, mottle))
             * mix(0.84, 1.1, smoothstep(0.28, 0.72, broad))
             * mix(0.84, 1.14, smoothstep(0.25, 0.75, vast));
         let offsets = apron_lane_offsets(p);
@@ -2740,8 +3260,23 @@ mod harbor {
         } else {
             wear_concrete(p, grime, mottle, offsets, fixture, outside)
         };
-        let contact = (1.0 - smoothstep(0.0, 0.8, fixture.x)) * 0.42
-            + (1.0 - smoothstep(0.0, 3.2, fixture.x)) * 0.16;
+        // Rubber scrubbed off in the turns, over slabs and lanes alike.
+        let turning = wear_turning(p, offsets);
+        let wear = wear
+            * wear_tint(
+                DVec3::new(0.36, 0.35, 0.34),
+                turning * if asphalt { 0.55 } else { 0.7 },
+            );
+        let wear_roughness = mix(wear_roughness, 0.8, turning);
+        // Crates and drums shade less far out, and darkest at the line where they stand.
+        let standing = wear_standing(p);
+        let near_standing = standing.x.min(standing.y).max(0.0);
+        let contact = ((1.0 - smoothstep(0.0, 0.8, fixture.x)) * 0.42
+            + (1.0 - smoothstep(0.0, 3.2, fixture.x)) * 0.16)
+            .max(
+                (1.0 - smoothstep(0.05, 0.4, near_standing)) * 0.4
+                    + (1.0 - smoothstep(0.0, 1.5, near_standing)) * 0.3,
+            );
         let hollow = apron_noise(p / 7.0 + 3.3) * 0.7 + apron_noise(p / 2.1) * 0.3;
         let slab_uv = p / APRON_SLAB;
         let to_edge = (DVec2::splat(0.5) - (fract2(slab_uv) - 0.5).abs()) * APRON_SLAB;
@@ -2760,7 +3295,12 @@ mod harbor {
                 ((1.0 - smoothstep(0.6, 2.4, cover_d)) * has_cover)
                     .max(1.0 - smoothstep(0.3, 2.0, -outside)),
             );
-        let mut damp = smoothstep(0.79, 0.86, hollow) * low;
+        // Whole patches of the yard dry late, soaked through dark.
+        let sodden = apron_noise(p / 8.5 + 171.0) * 0.72
+            + apron_noise(p / 1.9 + 83.0) * 0.2
+            + apron_noise(p * 1.7 + 7.0) * 0.08;
+        let mut damp = (smoothstep(0.79, 0.86, hollow) * low)
+            .max(smoothstep(0.565, 0.6, sodden) * mix(0.8, 1.0, low));
         let mut puddle = smoothstep(0.86, 0.9, hollow) * low;
         if !asphalt {
             let gutter_run = apron_noise(p / 5.5 + 31.0);
@@ -2777,7 +3317,7 @@ mod harbor {
         let mut m = wear * (1.0 - contact * if asphalt { 0.8 } else { 1.0 });
         let roughness = mix(mix(wear_roughness, 0.86, damp), 0.74, puddle);
         m = m
-            * mix(1.0, if asphalt { 0.84 } else { 0.74 }, damp)
+            * mix(1.0, if asphalt { 0.82 } else { 0.68 }, damp)
             * mix(1.0, if asphalt { 0.72 } else { 0.66 }, puddle);
         let cover_radius = 0.34 + 0.12 * cover_hash.z;
         let cover_rust = (1.0
@@ -2789,6 +3329,9 @@ mod harbor {
             DVec3::new(0.8, 0.55, 0.38),
             cover_rust * if asphalt { 0.5 } else { 0.6 },
         );
+        // The ring a drum rusts into the ground round its foot.
+        let drum_rust = 1.0 - smoothstep(0.02, 0.2 + mottle * 0.3, standing.y.abs());
+        m *= wear_tint(DVec3::new(0.85, 0.55, 0.35), drum_rust * 0.6);
         (
             m.clamp(DVec3::ZERO, DVec3::splat(APRON_WEAR_RANGE)),
             roughness,
@@ -2811,6 +3354,8 @@ mod harbor {
         let grain = apron_grain(dock, p, texel);
         let grain_luma = luma(grain);
         let (wear, mut roughness) = apron_wear(p);
+        // Without the original's relief to carry them, the slabs' stains read as mould.
+        let wear = DVec3::ONE + (wear - 1.0) * if asphalt { 0.8 } else { 0.5 };
         // `length(abs(dpdx) + abs(dpdy))` of a texel seen from above.
         let footprint = texel * std::f64::consts::SQRT_2;
         let aa = (footprint * 0.7).max(1e-4);
@@ -2822,47 +3367,26 @@ mod harbor {
         let expansion = to_expansion.x.min(to_expansion.y);
         let color = if !asphalt {
             let slab = apron_cell_hash(slab_uv.floor() + DVec2::new(17.0, 5.0));
-            let patched = step(slab.y, 0.07);
-            let tone =
-                mix(0.74, 1.12, slab.x * slab.x * 0.4 + slab.x * 0.6) * mix(1.0, 1.14, patched);
+            let patched = step(slab.y, 0.09);
+            let tone = mix(0.86, 0.976, slab.x) * mix(1.0, 1.035, patched);
             let hue = mix3(
-                DVec3::new(1.03, 1.0, 0.95),
-                DVec3::new(0.96, 0.995, 1.035),
+                DVec3::new(1.018, 1.0, 0.97),
+                DVec3::new(0.97, 0.998, 1.025),
                 slab.w,
             );
-            let pour = 1.0 + (fract2(slab_uv) - 0.5).dot(DVec2::new(slab.z, slab.w) - 0.5) * 0.2;
-            let mut color = hex(APRON_COLOR) * grain * tone * hue * pour;
+            let pour = 1.0 + (fract2(slab_uv) - 0.5).dot(DVec2::new(slab.z, slab.w) - 0.5) * 0.16;
+            let grit = (1.0 + (grain - 1.0) * APRON_GRIT).max(DVec3::splat(0.2));
+            let mut color = hex(APRON_COLOR) * grit * tone * hue * pour;
             let groove = ((APRON_JOINT - edge) / aa + 0.5).clamp(0.0, 1.0)
                 * (2.0 * APRON_JOINT / aa).min(1.0);
             let sealant = ((APRON_SEALANT - expansion) / aa + 0.5).clamp(0.0, 1.0)
-                * (2.0 * APRON_SEALANT / aa).min(1.0);
-            let mut sealed = 0.0;
-            if slab.z > 0.72 && slab.w > 0.45 && patched < 0.5 {
-                let crack =
-                    (ground_noise(p / 3.1 + 13.0).x - 0.5 + (grain_luma - 1.0) * 0.004).abs();
-                let crack_width = footprint * 0.4 + 0.014;
-                sealed = (1.0 - smoothstep(0.0, crack_width, crack))
-                    * smoothstep(
-                        0.55,
-                        0.7,
-                        ground_noise(p / 1.7 + DVec2::new(slab.x, slab.y) * 9.0).x,
-                    );
-            }
-            let overband = step(0.55, fract(slab.z * 7.1 + slab.x * 3.3));
-            let tar_width =
-                APRON_JOINT * 1.6 + overband * (0.03 + 0.08 * fract(slab.y * 13.7 + slab.w * 5.3));
-            let tar = ((1.0
-                - smoothstep(
-                    tar_width - aa,
-                    tar_width + aa,
-                    edge + (grain_luma - 1.0) * 0.006,
-                ))
-                * (2.0 * tar_width / aa).min(1.0))
-            .max(sealed)
-                * mix(0.85, 0.45, smoothstep(0.08, 0.3, footprint));
-            color = color * (1.0 - groove * 0.55) * (1.0 - sealant * 0.65);
-            color = mix3(color, APRON_TAR * mix(0.8, 1.3, grain_luma * 0.5), tar);
-            roughness = mix(roughness, 0.7, tar);
+                * (2.0 * APRON_SEALANT / aa).min(1.0)
+                * step(0.35, slab.z);
+            color *= 1.0 - groove * 0.85;
+            // Dirt lies along the joints, which draws the slabs from the play view.
+            color *= 1.0 - 0.2 * (1.0 - smoothstep(0.02, 0.22, edge));
+            color = mix3(color, APRON_TAR * 1.6, sealant * 0.6);
+            roughness = mix(roughness, 0.75, sealant);
             // A cast-iron utility cover in some cells, clear of the lanes.
             let cover_cell = (p / APRON_COVER_CELL).floor();
             let cover_hash = apron_cell_hash(cover_cell + DVec2::new(41.0, 7.0));
@@ -2895,21 +3419,10 @@ mod harbor {
                 dock.sample(t / 1.3 + 0.17, footprint / 1.3, GRAIN_BIAS, Wrap::Repeat)
                     .truncate(),
             ) / 0.2;
-            let streak_uv = if along_z {
-                DVec2::new(p.x / 1.9, p.y / 60.0)
-            } else {
-                DVec2::new(p.y / 1.9, p.x / 60.0) + 0.5
-            };
-            let streak = luma(
-                dock.sample(streak_uv, footprint / 1.9, GRAIN_BIAS, Wrap::Repeat)
-                    .truncate(),
-            ) / 0.2;
             let across = if along_z { offsets.x } else { offsets.y };
             let half = if along_z { offsets.z } else { offsets.w };
             let lane_along = if along_z { p.y } else { p.x };
-            let traffic = apron_traffic(across, half);
             let aggregate = smoothstep(1.25, 2.0, fine) - smoothstep(0.6, 0.25, fine) * 0.6;
-            let tyre = smoothstep(0.8, 1.35, streak) * 0.75;
             let lane_centre = if along_z {
                 lane_centre(&APRON_LANES_Z, p.x, offsets.x)
             } else {
@@ -2928,11 +3441,10 @@ mod harbor {
                 * (1.0
                     + aggregate
                         * mix(
-                            0.32,
-                            0.65,
+                            0.55,
+                            0.85,
                             smoothstep(half - 1.1, half - 0.15, across.abs()),
                         ));
-            color *= mix(1.0, 0.78, tyre * (0.35 + traffic.x * 0.65));
             color = color * (1.0 - centre_joint * 0.45) * (1.0 - section_joint * 0.4);
             let edge_d = half - across.abs();
             let crossing_off = if along_z { offsets.y } else { offsets.x };

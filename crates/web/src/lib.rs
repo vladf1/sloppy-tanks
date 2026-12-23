@@ -122,19 +122,57 @@ pub fn map_texture_bakes(map: &str) -> Vec<String> {
     })
 }
 
-/// Rows `band` of `bands` (equal shares, top first) of a generated texture key as
-/// RGBA8, for the page's bake workers: further instances of this module that run only
-/// this call, off the main thread (`Game::claim_texture_bake`). `None` for a key
-/// the engine does not bake.
+/// The strips of rows, top first, that make up band `band` of a bake's `bands`. A
+/// band's strips lie all over the ground: the quarry's worked floor costs more a row
+/// than the sand round it, and the arena waits for the slowest band.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn bake_strips(band: u32, bands: u32) -> impl Iterator<Item = std::ops::Range<usize>> {
+    const STRIPS_PER_BAND: u32 = 5;
+    let strips = bands * STRIPS_PER_BAND;
+    let row =
+        move |strip: u32| sloppy_core::models::QUARRY_SOIL_SIZE * strip as usize / strips as usize;
+    (band..strips)
+        .step_by(bands as usize)
+        .map(move |strip| row(strip)..row(strip + 1))
+}
+
+/// Band `band` of `bands` of a generated texture key as RGBA8, its strips
+/// ([`bake_strips`]) one after another, for the page's bake workers: further instances
+/// of this module that run only this call, off the main thread
+/// (`Game::claim_texture_bake`). `None` for a key the engine does not bake.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn bake_texture(key: &str, band: u32, bands: u32) -> Option<js_sys::Uint8Array> {
     use sloppy_core::models::effects_scenery::QUARRY_SOIL_TEXTURE;
-    use sloppy_core::models::{QUARRY_SOIL_SIZE, bake_quarry_ground, sand_accum};
+    use sloppy_core::models::{QUARRY_SOIL_SIZE, sand_accum, write_quarry_ground};
     if key != QUARRY_SOIL_TEXTURE || band >= bands {
         return None;
     }
-    let row = |band: u32| QUARRY_SOIL_SIZE * band as usize / bands as usize;
-    let pixels = bake_quarry_ground(sand_accum(), row(band), row(band + 1));
+    let row_bytes = QUARRY_SOIL_SIZE * 4;
+    let rows: usize = bake_strips(band, bands).map(|strip| strip.len()).sum();
+    let mut pixels = vec![0; rows * row_bytes];
+    let mut rest = &mut pixels[..];
+    for strip in bake_strips(band, bands) {
+        let (out, after) = rest.split_at_mut(strip.len() * row_bytes);
+        write_quarry_ground(sand_accum(), strip.start, out);
+        rest = after;
+    }
     Some(js_sys::Uint8Array::from(&pixels[..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bake_strips;
+
+    #[test]
+    fn a_bakes_bands_cover_every_row_once() {
+        for bands in 1..=6 {
+            let mut strips: Vec<_> = (0..bands).flat_map(|b| bake_strips(b, bands)).collect();
+            strips.sort_by_key(|strip| strip.start);
+            assert_eq!(strips[0].start, 0);
+            assert!(strips.windows(2).all(|pair| pair[0].end == pair[1].start));
+            let last = strips.last().map(|strip| strip.end);
+            assert_eq!(last, Some(sloppy_core::models::QUARRY_SOIL_SIZE));
+        }
+    }
 }

@@ -52,16 +52,23 @@ impl MeshData {
     /// overtakes the input. Keep triangle order and every index range intact for
     /// culling and the shadow pass. Indexed sources already share their vertices.
     fn reuse_vertices(&mut self) {
+        self.reuse_vertices_from(0, 0);
+    }
+
+    /// [`Self::reuse_vertices`] of the last mesh appended alone: the vertices from
+    /// `first` on, which only the indices from `first_index` on draw.
+    fn reuse_vertices_from(&mut self, first: usize, first_index: usize) {
         // Skip tiny merges where clearing the table would dominate the work.
         const MIN_CORNERS: usize = 48;
         const SLOTS: usize = 1024;
-        if self.vertices.len() < MIN_CORNERS
-            || self.indices.len() != self.vertices.len()
-            || !self
-                .indices
+        let corners = self.vertices.len() - first;
+        let indices = &mut self.indices[first_index..];
+        if corners < MIN_CORNERS
+            || indices.len() != corners
+            || !indices
                 .iter()
                 .enumerate()
-                .all(|(i, &j)| i == j as usize)
+                .all(|(i, &j)| first + i == j as usize)
         {
             return;
         }
@@ -70,9 +77,9 @@ impl MeshData {
         // position hash in 4 KiB, independent of the size of the scenery. A
         // collision just misses a reuse. Check all 48 bytes, including seams.
         let mut recent = [u32::MAX; SLOTS];
-        let mut written = 0;
-        for (read, index) in self.indices.iter_mut().enumerate() {
-            let vertex = self.vertices[read];
+        let mut written = first;
+        for (corner, index) in indices.iter_mut().enumerate() {
+            let vertex = self.vertices[first + corner];
             let [x, y, z] = vertex.position.map(f32::to_bits);
             let hash = (x ^ y.rotate_left(11) ^ z.rotate_left(22)).wrapping_mul(0x9e37_79b9);
             let slot = &mut recent[(hash >> (u32::BITS - SLOTS.ilog2())) as usize];
@@ -89,6 +96,8 @@ impl MeshData {
     }
 
     pub(crate) fn finish(mut self) -> Self {
+        // What reusing vertices left over goes back to the heap before the next mesh.
+        self.vertices.shrink_to_fit();
         self.bounds = Sphere::from_points(self.vertices.iter().map(|v| Vec3::from(v.position)));
         self
     }
@@ -644,6 +653,8 @@ impl<'a, 'b> Builder<'a, 'b> {
                 Some(&member.pending.transform.as_mat4()),
                 paint,
             );
+            // Each joint keeps vertices of its own, which its shadow poses alone.
+            data.reuse_vertices_from(vertex as usize, index as usize);
             // The first stays until its part is made from it.
             if number > 0 {
                 self.release(member.pending.source);
@@ -719,7 +730,6 @@ impl<'a, 'b> Builder<'a, 'b> {
                     self.release(pending.source);
                 }
             }
-            // Only ordinary merges. Fixed joints keep disjoint vertex ranges.
             data.reuse_vertices();
             self.model.meshes.push(data.finish());
             let first = &members[0];
@@ -1378,6 +1388,25 @@ mod tests {
                 bytemuck::bytes_of(original)
             );
         }
+    }
+
+    #[test]
+    fn a_joints_vertices_are_reused_apart_from_the_joints_before_it() {
+        let triangle = [0.0, 1.0, 2.0].map(|x| Vertex {
+            position: [x, x * x, 0.0],
+            ..Default::default()
+        });
+        let mut data = MeshData::default();
+        for joint in 0..2 {
+            let (first, first_index) = (data.vertices.len(), data.indices.len());
+            data.vertices.extend(triangle.repeat(20));
+            data.indices.extend(first as u32..first as u32 + 60);
+            data.reuse_vertices_from(first, first_index);
+            assert_eq!(first, joint * 3);
+        }
+        assert_eq!(data.vertices, triangle.repeat(2));
+        assert_eq!(data.indices[..60], [0, 1, 2].repeat(20));
+        assert_eq!(data.indices[60..], [3, 4, 5].repeat(20));
     }
 
     #[test]

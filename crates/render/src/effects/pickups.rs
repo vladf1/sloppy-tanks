@@ -596,6 +596,7 @@ fn column(column: &mut Column, signal: Signal, time: f64, puffs: &mut PoolBuffer
             erosion as f32,
             softness as f32,
             0.0,
+            1.0,
         );
     }
 }
@@ -643,6 +644,7 @@ fn vent_puffs(beat: &Collection, vent: Vent, dust: [f32; 3], puffs: &mut PoolBuf
             (0.15 + progress * 0.6) as f32,
             (0.45 + 0.3 * progress) as f32,
             0.0,
+            1.0,
         );
     }
     let progress = beat.age / VENT_DUST_SECONDS;
@@ -674,6 +676,7 @@ fn vent_puffs(beat: &Collection, vent: Vent, dust: [f32; 3], puffs: &mut PoolBuf
             (0.25 + progress * 0.6) as f32,
             (0.5 + 0.3 * progress) as f32,
             0.0,
+            1.0,
         );
     }
 }
@@ -707,6 +710,7 @@ fn landing(beat: &Collection, dust: [f32; 3], puffs: &mut PoolBuffer) {
             (0.2 + progress * 0.6) as f32,
             (0.5 + 0.3 * progress) as f32,
             0.0,
+            1.0,
         );
     }
 }
@@ -754,6 +758,7 @@ fn pop(effect: &PickupEffect, puffs: &mut PoolBuffer) {
             (progress * 0.8) as f32,
             (0.2 + 0.35 * progress) as f32,
             0.0,
+            1.0,
         );
     }
 }

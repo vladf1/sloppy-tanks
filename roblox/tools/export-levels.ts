@@ -1,4 +1,4 @@
-// Regenerates roblox/src/shared/LevelData.luau, NeighborhoodData.luau, WaterData.luau,
+// Regenerates roblox/src/shared/LevelData.luau, NeighborhoodData.luau,
 // GameData.luau, ReliefData.luau and Meshes/ (the mesh indexes), and roblox/build/meshes/ (the mesh and
 // texture bytes, one binary model per group, for ServerStorage.MeshBytes) from
 // crates/core's and crates/render's layouts, rules and models: builds the standalone
@@ -32,15 +32,13 @@ if (build.exitCode !== 0) {
 }
 
 // Every level's cover into LevelData, and the Neighborhood's scenery (streets, driveways,
-// lots, house fronts and roofs) into NeighborhoodData, and the creek's and the harbor's
-// water regions, which the place fills with terrain water, into WaterData, and the rules
-// and tuning (balance, maps, bots, cameras) into GameData, and the Neighborhood's ground
+// lots, house fronts and roofs) into NeighborhoodData, and the rules and tuning
+// (balance, maps, bots, cameras) into GameData, and the Neighborhood's ground
 // heights into ReliefData. These are checked in.
 const stale: string[] = [];
 for (const [args, file] of [
   [[], "LevelData.luau"],
   [["--neighborhood"], "NeighborhoodData.luau"],
-  [["--water"], "WaterData.luau"],
   [["--game-data"], "GameData.luau"],
   [["--relief"], "ReliefData.luau"],
 ] as const) {

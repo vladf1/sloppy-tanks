@@ -331,112 +331,38 @@ function Weapons.fire(tank: Tanks.Tank, pressedAim: number?): boolean
 	return true
 end
 
--- presentation/models.rs mine_lift and effects/spawn_pad_decks.rs. Only the
--- drawing rises over a pad. Test the mine's entire disc once at placement,
--- in metres from the spawn point with +X toward the arena on either side.
+-- presentation/models.rs mine_lift and effects/spawn_pad_decks.rs: only the drawing
+-- rises over a pad, whose deck is one flat polygon. Metres.
 local MINE_RADIUS = Config.Mine.radius / M
-local function overPolygon(x: number, z: number, radius: number, sides: number): boolean
-	local r = math.sqrt(x * x + z * z)
-	local half = math.pi / sides
-	local angle = math.atan2(x, z) % (2 * half) - half
-	return r <= radius + MINE_RADIUS
-		and r * math.cos(angle) <= radius * math.cos(half) + MINE_RADIUS
-end
+local HARDSTAND = { radius = 2.62, sides = 32, top = 0.16 }
+local STEEL_PLATE = { radius = 2.65, sides = 12, top = 0.1 }
 
-local function overBox(x: number, z: number, w: number, d: number, yaw: number): boolean
-	local c, s = math.cos(yaw), math.sin(yaw)
-	local dx = math.max(0, math.abs(x * c - z * s) - w / 2)
-	local dz = math.max(0, math.abs(x * s + z * c) - d / 2)
-	return dx * dx + dz * dz <= MINE_RADIUS * MINE_RADIUS
-end
-
--- One arm of the plinth's ground arrows, mirrored across Z.
-local ARROW = { { -0.28, 0.55 }, { -0.48, 0.37 }, { -0.1, 0 }, { 0.28, 0 } }
-local function overArrow(x: number, z: number): boolean
-	local a = ARROW[#ARROW]
-	local inside = true
-	for _, b in ARROW do
-		local dx, dz = x - a[1], math.abs(z) - a[2]
-		local ex, ez = b[1] - a[1], b[2] - a[2]
-		inside = inside and ex * dz >= ez * dx
-		local t = math.clamp((dx * ex + dz * ez) / (ex * ex + ez * ez), 0, 1)
-		if (dx - t * ex) ^ 2 + (dz - t * ez) ^ 2 <= MINE_RADIUS * MINE_RADIUS then
-			return true
-		end
-		a = b
-	end
-	return inside
-end
-
--- Highest tier first. Harbor has a painted ring, Quarry has gravel, dashes
--- and a wedge, and the other maps share the village plinth at their scale.
-local function deckHeight(id: string, x: number, z: number): number
-	local r = math.sqrt(x * x + z * z)
-	if id == "Harbor" then
-		if r >= 2.1 - MINE_RADIUS and r <= 2.3 + MINE_RADIUS then
-			return 0.11
-		end
-		return if overPolygon(x, z, 2.65, 12) then 0.1 else 0
-	elseif id == "Quarry" then
-		if
-			overBox(x - 0.322, z - 0.527, 2.2, 0.26, 0.5)
-			or overBox(x - 0.322, z + 0.527, 2.2, 0.26, -0.5)
-		then
-			return 0.145
-		end
-		if overPolygon(x, z, 2.15, 20) then
-			return 0.13
-		end
-		for i = 0, 11 do
-			local a = i * math.pi / 6
-			if overBox(x - math.cos(a) * 2.38, z - math.sin(a) * 2.38, 0.45, 0.45, 0) then
-				return 0.13
-			end
-		end
-		return if overPolygon(x, z, 2.6, 20) then 0.105 else 0
-	end
-	if overBox(x, z, 0.7, 0.7, math.pi / 4) then
-		return 0.2325
-	end
-	for i = -2, 2 do
-		if overBox(x - i * 0.26, math.abs(z) - 1.25, 0.18, 0.4, 0) then
-			return 0.228
-		end
-	end
-	if overPolygon(x, z, 1.98, 8) then
-		return 0.2055
-	end
-	if r >= 2.05 - MINE_RADIUS and r <= 2.3 + MINE_RADIUS then
-		return 0.198
-	end
-	if overPolygon(x, z, 2.37, 32) then
-		return 0.1875
-	end
-	for i = 0, 7 do
-		local a = i * math.pi / 4
-		if overPolygon(x - math.cos(a) * 2.58, z - math.sin(a) * 2.58, 0.075, 8) then
-			return 0.1875
-		end
-	end
-	if overPolygon(x, z, 2.52, 8) then
-		return 0.1575
-	end
-	if overPolygon(x, z, 2.75, 8) then
-		return 0.13
-	end
-	return if overArrow(x - 3.1, z) or overArrow(x - 3.8, z) then 0.09 else 0
+-- The mark's width by team (a disc, a diamond's side), and its paint: the team colour,
+-- greyed and dark, so the lit lamp still flashes against it (presentation/models.rs
+-- MINE_MARK and its saturation and brightness).
+local MINE_MARK_WIDTH = { 0.53, 0.44 }
+local MINE_MARK_SATURATION = 0.6
+local MINE_MARK_VALUE = 0.38
+local function mineMarkColor(team: Color3): Color3
+	local hue, saturation, value = team:ToHSV()
+	return Color3.fromHSV(hue, saturation * MINE_MARK_SATURATION, value * MINE_MARK_VALUE)
 end
 
 local function mineLift(position: Vector3): number
 	local x, z = position.X / M, position.Z / M
 	local map = Arena.map
-	-- Even the smallest map's lanes are farther apart than two pads.
-	local reach = 3.8 + 0.28 + MINE_RADIUS
-	for team, lanes in GameData.spawns do
+	local deck = if map.id == "Harbor" then STEEL_PLATE else HARDSTAND
+	local sector = 2 * math.pi / deck.sides
+	for _, lanes in GameData.spawns do
 		for _, lane in lanes do
 			local dx, dz = x - lane.x * map.scale, z - lane.z * map.scale
-			if math.abs(dx) <= reach and math.abs(dz) <= reach then
-				return deckHeight(map.id, if team == 1 then dx else -dx, dz)
+			local r = math.sqrt(dx * dx + dz * dz)
+			local angle = math.atan2(dx, dz) % sector - sector / 2
+			if
+				r <= deck.radius + MINE_RADIUS
+				and r * math.cos(angle) <= deck.radius * math.cos(sector / 2) + MINE_RADIUS
+			then
+				return deck.top
 			end
 		end
 	end
@@ -483,6 +409,21 @@ function Weapons.placeMine(tank: Tanks.Tank): boolean
 	light.CanCollide = false
 	light.CanQuery = false
 	light.Parent = part
+	-- The team's mark in worn paint under the lamp, which shows it between blinks.
+	local mark = Instance.new("Part")
+	mark.Name = "Mark"
+	mark.Shape = light.Shape
+	local width = MINE_MARK_WIDTH[tank.team]
+	mark.Size = if tank.team == 1
+		then Vector3.new(0.014, width, width) * M
+		else Vector3.new(width, 0.014, width) * M
+	mark.CFrame = light.CFrame - cap.UpVector * 0.035 * M
+	mark.Color = mineMarkColor(Config.Teams[tank.team].color)
+	mark.Material = Enum.Material.SmoothPlastic
+	mark.Anchored = true
+	mark.CanCollide = false
+	mark.CanQuery = false
+	mark.Parent = part
 	part.Parent = Arena.folder
 	nextShotId += 1
 	table.insert(mines, {

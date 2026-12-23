@@ -28,6 +28,12 @@ Lighting: flat diffuse albedo only, even exposure, no directional lighting, shad
 Color palette: medium warm sand and ochre, muted biscuit tan, earthy brown flecks, avoid white or bright yellow.
 Constraints: perfectly seamless left/right and top/bottom, uniform material distribution, no large dark patches that reveal repetition. No grass, no road boundaries, no lane marks, no tire tracks, no large rocks, objects, footprints, text, border, grid, watermarks. Output texture alone at high resolution.
 
+## Neighborhood turf and paving
+
+`public/textures/ground/turf.webp` and `paving.webp`, the Neighborhood's lawns and planting
+and its concrete and asphalt, are drawn by `bun scripts/generate-senda-textures.ts`. The
+turf's mean colour is the packed-dirt tile's, which the map's tints were chosen over.
+
 ## Pine Village ground plan
 
 `public/textures/ground/village-ground.webp` is data, not artwork: the village ground

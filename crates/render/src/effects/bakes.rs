@@ -14,6 +14,7 @@
 //! shader's frame and material declarations.
 
 use sloppy_core::models::{VILLAGE_GROUND_BAKE as VILLAGE_GROUND_KEY, effects_scenery};
+use sloppy_core::scene::TextureRef;
 
 use super::registry::{HARBOR_APRON_WGSL, MEADOW_WGSL, VILLAGE_GROUND};
 #[cfg(any(test, feature = "specializer"))]
@@ -63,8 +64,9 @@ impl TextureBake {
 }
 
 /// Harbor Havoc's ground wear (`harbor_apron_wear.wgsl`): 12.5 cm texels over the
-/// 128 m round the arena, enough for the stains, wheel paths and puddles it holds,
-/// whose edges are soft; the crisp detail stays per pixel.
+/// 128 m round the arena, enough for the stains, wheel paths, tyre lines, cracks and
+/// repairs it holds, none of them narrower than a texel; the aggregate and the sawn
+/// joints stay per pixel. Twice the size drew the cracks finer for 17 MB more.
 pub const HARBOR_APRON_WEAR: TextureBake = TextureBake {
     key: effects_scenery::HARBOR_APRON_WEAR,
     width: 1024,
@@ -91,7 +93,64 @@ pub const VILLAGE_GROUND_BAKE: TextureBake = TextureBake {
     ],
 };
 
-pub const BAKES: [TextureBake; 2] = [HARBOR_APRON_WEAR, VILLAGE_GROUND_BAKE];
+/// Dusty Dig's broken stone (`quarry_rock_bake.wgsl`): a page of fractured rock face
+/// and a page of flaking caprock, repeating, about a centimetre a texel.
+pub const QUARRY_ROCK_RELIEF: TextureBake = TextureBake {
+    key: effects_scenery::QUARRY_ROCK_RELIEF,
+    width: 1024,
+    height: 512,
+    source: None,
+    wgsl: &[wgsl!(
+        "shaders/effects/quarry_rock_pages.wgsl",
+        "shaders/effects/quarry_rock_bake.wgsl",
+    )],
+};
+
+/// The water's repeating wave page (`water_waves.wgsl`): slope, height and foam lace.
+pub const WATER_WAVES: TextureBake = TextureBake {
+    key: "water-waves",
+    width: 512,
+    height: 512,
+    source: None,
+    wgsl: &[wgsl!("shaders/effects/water_waves.wgsl")],
+};
+
+/// The harbor basin's still layers (`harbor_water_field.wgsl`): how far the quays and
+/// hulls lie from the water at each 62 cm of the basin, how they churn it and their
+/// shade. All of them vary slowly, the distances linearly, so twice the size looked the
+/// same for 4 MB more.
+pub const HARBOR_WATER_FIELD: TextureBake = TextureBake {
+    key: "harbor-water-field",
+    width: 512,
+    height: 512,
+    source: None,
+    wgsl: &[wgsl!("shaders/effects/harbor_water_field.wgsl")],
+};
+
+pub const BAKES: [TextureBake; 5] = [
+    HARBOR_APRON_WEAR,
+    VILLAGE_GROUND_BAKE,
+    QUARRY_ROCK_RELIEF,
+    WATER_WAVES,
+    HARBOR_WATER_FIELD,
+];
+
+/// The two pages the water's shader reads beside its ripple tile: the waves, then the
+/// harbor's field, which a creek does without (it binds the waves in its place).
+pub fn water_pages(harbor: bool) -> [TextureRef; 2] {
+    let page = |bake: &TextureBake| TextureRef {
+        srgb: false,
+        flip_y: false,
+        anisotropy: 4,
+        ..TextureRef::generated(bake.key)
+    };
+    let field = if harbor {
+        &HARBOR_WATER_FIELD
+    } else {
+        &WATER_WAVES
+    };
+    [page(&WATER_WAVES), page(field)]
+}
 
 /// The bake that answers a generated texture key, if any.
 pub fn bake_for(key: &str) -> Option<&'static TextureBake> {
@@ -102,6 +161,7 @@ pub fn bake_for(key: &str) -> Option<&'static TextureBake> {
 mod tests {
     use super::*;
     use crate::effects::EffectRegistry;
+    use crate::presentation::theme::{Theme, theme_look};
     use crate::shader::StageSources;
     use crate::shader::webgl_check::{translate_for_webgl, validate, validate_stages};
 
@@ -125,5 +185,29 @@ mod tests {
             assert_eq!(bake_for(bake.key), Some(bake));
         }
         assert_eq!(bake_for("sign"), None);
+    }
+
+    /// The water reads the harbor's field as its bake lays it out, and the hulls' baked
+    /// shade falls away from the harbor's own sun.
+    #[test]
+    fn the_harbor_field_matches_the_water_and_the_sun() {
+        let field = HARBOR_WATER_FIELD.wgsl.concat();
+        let water = crate::shader::assembly::WATER_WGSL;
+        for constant in [
+            "FIELD_SIZE = 320.0;",
+            "FIELD_REACH = 40.0;",
+            "FIELD_LEAD = 1.0;",
+        ] {
+            assert!(
+                field.contains(constant) && water.contains(constant),
+                "{constant}"
+            );
+        }
+        let sun = theme_look(Theme::Harbor).sun_position;
+        let declared = format!(
+            "FIELD_SUN = vec3f({:.1}, {:.1}, {:.1});",
+            sun.x, sun.y, sun.z
+        );
+        assert!(field.contains(&declared), "{declared}");
     }
 }

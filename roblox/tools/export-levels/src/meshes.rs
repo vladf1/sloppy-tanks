@@ -418,6 +418,7 @@ pub fn covers(output: &encode::Output, hybrid: bool) {
         let mut out = String::from("{\n");
         let mut houses = Vec::new();
         let mut trees = Vec::new();
+        let mut walls = Vec::new();
         let mut bodies = encode::Group::new(&format!(
             "{id}'s houses' bodies as they come apart (Ruins_{id}), each in its cover's frame."
         ));
@@ -470,17 +471,28 @@ pub fn covers(output: &encode::Output, hybrid: bool) {
                 ));
             }
             out.push_str("\t\t");
-            encode::model_with(
+            let chunks = encode::model_with(
                 &mut group,
                 &mut out,
                 &pieces,
                 "\t\t",
                 crate::simplify::visual,
             );
+            if def.kind == CoverKind::Timber {
+                // Its planks; the posts' iron bands are the same on every wall already.
+                let planks = crate::native::id("WoodPlanks");
+                walls.push(
+                    chunks
+                        .into_iter()
+                        .filter(|&chunk| group.body(chunk).0 == planks)
+                        .collect::<Vec<_>>(),
+                );
+            }
             out.push_str(",\n");
         }
         out.push_str("\t}");
         group.models = out;
+        group.grains = crate::grains::share(&walls, |id| group.body(id).1);
         group.write(output, &format!("Cover_{id}"));
         if !houses.is_empty() {
             crate::footings::write(output, id, &houses, &bodies, hybrid);
@@ -504,6 +516,10 @@ pub const PIECE_VERTICES: usize = 48_000;
 /// backdrop's sparse triangles merge into a few wide pieces.
 const PIECE_EXTENT: f64 = 96.0;
 const PIECE_SPLIT: usize = 2_000;
+/// The same for see-through triangles (the water's foam) and the steelwork: surfaces of
+/// their own, few triangles spread over the whole harbor, so one wide piece draws cheaper
+/// than several skipped ones.
+const WIDE_PIECE_EXTENT: f64 = 450.0;
 
 /// Splits a world-space mesh into pieces of one image or material each (their
 /// surfaces, transparency and shadows differ), each within the caps above: halved
@@ -531,7 +547,15 @@ fn split_piece(mesh: Baked, out: &mut Vec<Baked>) {
         |(l, h), &c| (l.min(c), h.max(c)),
     );
     let extent = high - low;
-    let wide = extent.x.max(extent.z) > PIECE_EXTENT && count > PIECE_SPLIT;
+    let spread = [crate::native::SEE_THROUGH, crate::native::id("Metal")]
+        .iter()
+        .any(|kind| mesh.textures.first() == Some(kind));
+    let widest = if spread {
+        WIDE_PIECE_EXTENT
+    } else {
+        PIECE_EXTENT
+    };
+    let wide = extent.x.max(extent.z) > widest && count > PIECE_SPLIT;
     if count <= 1 || (count <= PIECE_TRIANGLES && mesh.positions.len() <= PIECE_VERTICES && !wide) {
         out.push(mesh);
         return;
@@ -553,6 +577,7 @@ fn split_piece(mesh: Baked, out: &mut Vec<Baked>) {
 /// clones of shared variants (`instancing`).
 pub fn scenery(output: &encode::Output) {
     let mut baker = baker();
+    baker.plain_materials = true;
     for (id, map) in crate::roblox_maps() {
         let mut root = match map.theme {
             Some(theme) => build_scenery(theme).root().clone(),
@@ -576,6 +601,7 @@ pub fn scenery(output: &encode::Output) {
             }
         };
         root.visible = true;
+        crate::grade::set_map(Some(id));
         baker.set_ground(id, crate::ground::grounds(id, &root));
         let extracted = crate::instancing::extract(&mut root);
         let labels = crate::labels::take(&mut root);
@@ -584,6 +610,7 @@ pub fn scenery(output: &encode::Output) {
         crate::haze::apply(crate::haze::for_map(id), &mut mesh, |image, at| {
             baker.image_mean(image, at)
         });
+        crate::grade::set_map(None);
         mesh.append(&fixed_covers(map));
         let mut group = encode::Group::new(&format!(
             "{id}'s scenery in world space, in pieces of one surface at most {PIECE_EXTENT} m wide."

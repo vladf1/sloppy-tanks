@@ -5,6 +5,20 @@
 
 const LUMA = vec3f(0.2126, 0.7152, 0.0722);
 
+// The desert's own sky light: this share of the sky fill, warmer and dimmer than what
+// paint and steel take (the theme's fill), so sand and rock keep a deep, warm shade while
+// the tanks keep their colours.
+const QUARRY_SHADE_SKY = vec3f(0.64, 0.54, 0.33);
+
+// What `color` facing `up` (-1..1) emits so that it takes that share: the rest of the
+// fill, given back. It is far less than the sun's light, so sunlit ground hardly moves.
+fn quarry_shade(color: vec3f, up: f32) -> vec3f {
+    let u = up * 0.5 + 0.5;
+    // The fill's own form (`SKY_DOME_FORM` in `standard.wgsl`, which the shadow pass lacks).
+    let dome = u * u * (1.6 - 0.6 * u);
+    return color * frame.sky_color.rgb * (QUARRY_SHADE_SKY - 1.0) * (dome * RECIPROCAL_PI);
+}
+
 fn quarry_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);

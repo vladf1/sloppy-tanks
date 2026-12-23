@@ -111,7 +111,7 @@ fn vehicles_stay_within_their_part_and_triangle_budgets() {
             WreckPart::TurretBarrel,
             WreckPart::Barrel,
         ] {
-            let wreck = wreck_model(kind, Team::Red, wreck_part);
+            let wreck = wreck_model(kind, wreck_part);
             let batches = wreck.children.len();
             assert!(
                 (1..=WRECK_BATCHES).contains(&batches),
@@ -181,10 +181,13 @@ fn painted_parts_wear_the_livery() {
         .map(|channel| channel.floor() as i32)
         .collect();
     assert!(states.contains(&1) || states.contains(&3), "{states:?}");
-    // A wreck gets plain paint colors back.
+    // A wreck gets how bright the paint is, whichever team's, and the trim apart.
     let mut burnt = (*red.mesh).clone();
-    tank_surfaces::unpaint(&mut burnt, &red.material);
-    assert!(burnt.colors.iter().all(|c| c[0] > c[1] && c[0] > c[2]));
+    tank_surfaces::paint_shares(&mut burnt);
+    assert!(burnt.colors.iter().all(|c| c[0] > 0.0 && c[1] == 0.0));
+    let mut burnt = (*trim.mesh).clone();
+    tank_surfaces::paint_shares(&mut burnt);
+    assert!(burnt.colors.iter().all(|c| c[0] == 0.0 && c[1] > 0.0));
     // The running gear keeps its own vertex-colored materials without the paint.
     let model = tank_model(VehicleKind::Balanced, Team::Red);
     let hull = model.find(part::HULL).unwrap();

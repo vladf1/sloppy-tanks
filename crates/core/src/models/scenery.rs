@@ -10,22 +10,19 @@
 
 use std::sync::Arc;
 
-use crate::geometry::{Path, RingGeometry, Shape, plane_geometry_segments, shape_geometry};
+use crate::geometry::plane_geometry_segments;
 use crate::scene::{Material, Node};
-use crate::sim::arena::spawn_positions;
 use crate::sim::kinds::Team;
-use crate::sim::math::Vec2;
 use crate::sim::model_data::ARENA;
 use glam::DVec3;
 
 use super::batching::{batch, paint_mesh};
 use super::ground_surfaces::{GroundKind, ground_material, ground_uvs, village_ground_material};
 use super::harbor_scenery::HarborScenery;
-use super::model_primitives::{
-    TEAM_COLORS, box_part, cylinder_part, paint, put, rotated, shadow_receiver, shadowed,
-};
+use super::model_primitives::{TEAM_COLORS, box_part, put, shadow_receiver};
 use super::quarry_scenery::quarry_scenery;
 use super::senda_scenery::senda_scenery;
+use super::spawn_pads::create_spawn_pads;
 use super::village_atmosphere::CHIMNEY_SMOKE_NODE;
 use super::village_scenery::VillageScenery;
 
@@ -106,98 +103,14 @@ impl Scenery {
 }
 
 // ---------------------------------------------------------------------------
-// Spawn pads, floors and the village yard.
-
-/// `createSpawnPads(scale)`: both teams' octagonal deployment plinths, batched. Used
-/// by the village yard (scale 1) and by extra levels at their own scale.
-pub fn create_spawn_pads(scale: f64) -> Node {
-    let mut details = Node::group("spawn-pads");
-    let mut rim = RingGeometry {
-        inner_radius: 2.05,
-        outer_radius: 2.3,
-        theta_segments: 12,
-        theta_start: 0.06,
-        theta_length: std::f64::consts::FRAC_PI_4 - 0.12,
-    }
-    .build();
-    rim.rotate_x(-std::f64::consts::FRAC_PI_2);
-    let rim = Arc::new(rim);
-    let mut arrow_path = Path::new();
-    arrow_path
-        .move_to(-0.28, -0.55)
-        .line_to(0.28, 0.0)
-        .line_to(-0.28, 0.55)
-        .line_to(-0.48, 0.37)
-        .line_to(-0.1, 0.0)
-        .line_to(-0.48, -0.37)
-        .close_path();
-    let mut arrow = shape_geometry(&[Shape::new(arrow_path)]);
-    arrow.rotate_x(-std::f64::consts::FRAC_PI_2);
-    let arrow = Arc::new(arrow);
-    for team in [Team::Blue, Team::Red] {
-        let side = if team == Team::Blue { -1.0 } else { 1.0 };
-        let color = TEAM_COLORS[team.index()];
-        for Vec2 { x, z } in spawn_positions(team, scale) {
-            // Low octagonal deployment plinth with a recessed deck and segmented team lights.
-            for (r, h, color, sides, y) in [
-                (2.75, 0.1, 0x283c4e, 8, 0.08),
-                (2.52, 0.045, 0x718898, 8, 0.135),
-                (2.37, 0.035, 0x223d51, 32, 0.17),
-                (1.98, 0.025, 0x455e70, 8, 0.193),
-            ] {
-                put(&mut details, cylinder_part(r, h, color, sides), x, y, z);
-            }
-            for i in 0..8 {
-                let angle = (f64::from(i) * std::f64::consts::PI) / 4.0;
-                let segment = rotated(Node::mesh(rim.clone(), paint(color)), 0.0, angle, 0.0);
-                put(&mut details, segment, x, 0.198, z);
-                put(
-                    &mut details,
-                    cylinder_part(0.075, 0.025, 0xc9d6dd, 8),
-                    x + angle.cos() * 2.58,
-                    0.175,
-                    z + angle.sin() * 2.58,
-                );
-            }
-            for dz in [-1.25, 1.25] {
-                for i in 0..5 {
-                    put(
-                        &mut details,
-                        box_part(0.18, 0.02, 0.4, 0x1a2b3c, 0.005),
-                        x - 0.52 + f64::from(i) * 0.26,
-                        0.218,
-                        z + dz,
-                    );
-                }
-            }
-            // Concentric paint and inward chevrons make the pad legible when unoccupied.
-            let badge = rotated(
-                box_part(0.7, 0.025, 0.7, color, 0.035),
-                0.0,
-                std::f64::consts::FRAC_PI_4,
-                0.0,
-            );
-            put(&mut details, badge, x, 0.22, z);
-            for offset in [3.1, 3.8] {
-                let yaw = if team == Team::Blue {
-                    0.0
-                } else {
-                    std::f64::consts::PI
-                };
-                let chevron = rotated(Node::mesh(arrow.clone(), paint(color)), 0.0, yaw, 0.0);
-                put(&mut details, chevron, x - side * offset, 0.09, z);
-            }
-        }
-    }
-    batch(&mut details);
-    details
-}
+// Floors and the village yard.
 
 /// `createArenaFloor(renderer, kind, extent)` raised to `y`: a flat ground square.
 /// Dry grass is subdivided every ~2.5 m and tinted by broad vertex-color patches.
 /// Each floor gets its own material, like the TypeScript (the village terrain
 /// shares it). Extra levels use it as `customFloor(kind, extent, y)`: the floor
 /// (`y` 0.008) or outer floor (`y` -0.002), cached by the caller per key.
+#[inline(never)]
 pub fn create_arena_floor(kind: GroundKind, extent: f64, y: f64) -> Node {
     let mut surface = ground_material(kind);
     let grass = kind == GroundKind::DryGrass;
@@ -373,8 +286,10 @@ fn team_bunting() -> Node {
         side: crate::scene::Side::Double,
         ..Material::standard(0xffffff, 0.0, 0.85)
     };
+    // The pennants cast no shadow: from the wall's height theirs fell on the lane as a
+    // row of black teeth along the wall's own.
     group
         .children
-        .push(shadowed(Arc::new(cloth), Arc::new(material)));
+        .push(shadow_receiver(Arc::new(cloth), Arc::new(material)));
     group
 }

@@ -6,7 +6,7 @@ here is built, linted or tested by the repository's `bun run check`, and nothing
 layout, the Neighborhood's scenery, the water, the balance, the map rules, the bots'
 profiles, the cameras, feedback timing and every mesh and texture are generated from
 `crates/core`, `crates/render` and `crates/web` by `tools/export-levels` (`src/shared/LevelData.luau`,
-`NeighborhoodData.luau`, `ReliefData.luau`, `WaterData.luau`, `GameData.luau`, `src/meshes/`), and the rest of
+`NeighborhoodData.luau`, `ReliefData.luau`, `GameData.luau`, `src/meshes/`), and the rest of
 the rules are ported by hand, each module naming its source.
 
 ## What it plays
@@ -302,7 +302,7 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
   messages: about 96 MB on every connect.
 - Lint: `selene src` and `stylua --check src tests` (from `roblox/`).
 - Levels, rules and meshes: `bun roblox/tools/export-levels.ts` regenerates
-  `src/shared/LevelData.luau`, `NeighborhoodData.luau`, `WaterData.luau`, `GameData.luau`,
+  `src/shared/LevelData.luau`, `NeighborhoodData.luau`, `GameData.luau`,
   the mesh indexes, house support graphs (`src/meshes/Frame_*.luau`) and
   `build/meshes/` from `crates/core` and `crates/render` (a
   standalone exporter crate in `tools/export-levels/`) after a layout, a rule or a model
@@ -340,7 +340,9 @@ Install the tools (macOS): `brew install --cask robloxstudio` and `brew install 
   ids; the tool finds the Image asset the upload made (the id texture properties need)
   through the Assets API. Cut-out textures (the tree leaves) have their shown colours
   spread into their transparent texels at export, so Roblox's compression and mipmaps
-  rim no leaf in black or grey.
+  rim no leaf in black or grey. A changed mesh group replaces its asset under every
+  published place, so a branch first runs `upload-models.ts --new-ids` to give its
+  changed groups new ids, which leaves the live place intact until the branch publishes.
 - Test: `lune run tests/run.luau` checks the balance tables, the track steering and every
   map's layout (spawn and pickup clearance, mirror symmetry, reachability for the widest
   hull, a builder for every cover kind) without Studio.

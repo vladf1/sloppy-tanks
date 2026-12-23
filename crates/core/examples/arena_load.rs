@@ -320,16 +320,16 @@ fn workload(name: &str) -> Box<dyn FnOnce() -> u64> {
                 for team in [Team::Blue, Team::Red] {
                     let tank = tank_model(kind, team);
                     untimed(|| model_pin_hash::node_pin(&tank).hash(&mut hasher));
-                    for part in [
-                        WreckPart::Intact,
-                        WreckPart::Hull,
-                        WreckPart::Turret,
-                        WreckPart::TurretBarrel,
-                        WreckPart::Barrel,
-                    ] {
-                        let wreck = wreck_model(kind, team, part);
-                        untimed(|| model_pin_hash::node_pin(&wreck).hash(&mut hasher));
-                    }
+                }
+                for part in [
+                    WreckPart::Intact,
+                    WreckPart::Hull,
+                    WreckPart::Turret,
+                    WreckPart::TurretBarrel,
+                    WreckPart::Barrel,
+                ] {
+                    let wreck = wreck_model(kind, part);
+                    untimed(|| model_pin_hash::node_pin(&wreck).hash(&mut hasher));
                 }
             }
             hasher.finish()

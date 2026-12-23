@@ -200,6 +200,8 @@ pub struct EffectSystems {
     pub pickups: PickupEffects,
     /// This frame's brightest fire lights.
     pub lights: [Flash; FIRE_LIGHTS],
+    /// The camera's place (set before each update); `None` stands for far off.
+    pub eye: Option<Vec3>,
     /// What the frame's views show (set before each update).
     pub view: EffectView,
 }
@@ -253,7 +255,8 @@ impl EffectSystems {
         }
         // A cottage levelled throws nothing of its own: its parts broke and fell where
         // they were struck, each throwing its pieces then.
-        self.wood.event(event, &mut self.random);
+        let breached = self.particles.explosions.walls.breached(event);
+        self.wood.event(event, breached, &mut self.random);
         if let Some(strike) = self.siding_strike(event) {
             self.wood.siding_hit(
                 strike.point,
@@ -318,6 +321,7 @@ impl EffectSystems {
             &state.shots,
             &self.flights,
             alpha,
+            self.eye,
             &mut particles.sparks.records,
         );
         self.muzzle.update(
@@ -337,6 +341,8 @@ impl EffectSystems {
             &mut particles.sparks,
             &mut self.random,
         );
+        self.wrecks
+            .light_ground(time, &mut particles.explosions.ground_glows);
         self.pickups
             .draw(state, &self.view, &mut particles.explosions.puffs);
         // Every puff is written: keep the billows clear of the walls beside them.
@@ -375,6 +381,7 @@ impl EffectSystems {
         visit(&mut self.wood.scrap_records);
         visit(&mut self.wood.straw_records);
         visit(&mut self.particles.explosions.rings);
+        visit(&mut self.particles.explosions.ground_glows);
         visit(&mut self.wrecks.flames);
         visit(&mut self.particles.explosions.puffs);
         visit(&mut self.particles.sparks.records);
@@ -493,10 +500,12 @@ mod browser {
             } else {
                 EffectView::new(&renderer.camera().view_projection(), mirror, self.relief)
             };
-            self.systems.update(state, alpha, dt, time);
-            // The eye as it stands over the level floor the records are written on: under
-            // it by the ground's height where it looks, at the viewer.
+            // The eye where the scene is drawn, and as it stands over the level floor the
+            // records are written on: under it by the ground's height where it looks, at
+            // the viewer.
             let mut eye = renderer.camera().position;
+            self.systems.eye = Some(eye);
+            self.systems.update(state, alpha, dt, time);
             if let Some(viewer) = state.viewer() {
                 eye.y -= self.relief.height(viewer.position.x, viewer.position.z) as f32;
             }

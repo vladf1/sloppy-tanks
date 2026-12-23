@@ -134,14 +134,20 @@ pub fn apron_material(mode: ApronMode, color: u32) -> Arc<Material> {
                 transparent: true,
                 depth_write: false,
                 effect,
-                extra_textures,
+                extra_textures: vec![
+                    (DOCK_GRAIN, dock_tile(Wrap::Repeat)),
+                    (APRON_WEAR, apron_wear()),
+                ],
                 ..Material::standard(color, 0.0, PAINT_ROUGHNESS)
             },
             ApronMode::Label => Material {
                 transparent: true,
                 depth_write: false,
                 effect,
-                extra_textures,
+                extra_textures: vec![
+                    (DOCK_GRAIN, dock_tile(Wrap::Repeat)),
+                    (APRON_WEAR, apron_wear()),
+                ],
                 ..Material::standard(color, 0.0, PAINT_ROUGHNESS)
             },
             ApronMode::Hull => Material {
@@ -173,6 +179,13 @@ pub fn apron_material(mode: ApronMode, color: u32) -> Arc<Material> {
             ApronMode::Parapet => Material {
                 bump_map: Some(dock_tile(Wrap::Mirror)),
                 bump_scale: DOCK_BUMP,
+                shadow_side: Some(Side::Front),
+                effect,
+                extra_textures,
+                ..Material::standard(color, 0.0, APRON_ROUGHNESS)
+            },
+            ApronMode::Barrier => Material {
+                vertex_colors: true,
                 shadow_side: Some(Side::Front),
                 effect,
                 extra_textures,
@@ -383,13 +396,16 @@ fn visible_faces(mesh: Mesh, [w, h, d]: [f64; 3]) -> Mesh {
 }
 
 /// A painted lane arrow flat on the apron, pointing along +z from its centre: a
-/// shaft and a head, 3.4 m long. Vertex-colored like [`marking`].
+/// shaft and a head, 3.4 m long. Vertex-colored like [`marking`]; its uv.x runs from 1 at
+/// its edges to 2 along its middle, where `harbor_apron.wgsl` keeps the paint.
 pub fn arrow_marking(color: u32) -> Node {
     static ARROWS: Cache<u32, Mesh> = Cache::new("harbor_surfaces::ARROWS");
     let mesh = ARROWS.get_or_insert(color, || {
         let (shaft, head, length, head_length) = (0.14, 0.55, 3.4, 1.2);
         let (tail, neck, tip) = (-length / 2.0, length / 2.0 - head_length, length / 2.0);
-        // Counter-clockwise seen from above, so the faces point up.
+        // The outline's points first, then those down the middle. Counter-clockwise seen
+        // from above, so the faces point up.
+        const EDGE_POINTS: usize = 7;
         let positions = [
             [-shaft, 0.0, neck],
             [shaft, 0.0, neck],
@@ -398,11 +414,19 @@ pub fn arrow_marking(color: u32) -> Node {
             [0.0, 0.0, tip],
             [head, 0.0, neck],
             [-head, 0.0, neck],
+            [0.0, 0.0, neck],
+            [0.0, 0.0, tail],
+            [0.0, 0.0, neck + head_length / 3.0],
         ];
         let flat: Vec<f64> = positions.iter().flatten().copied().collect();
-        let mut mesh = Mesh::from_f64(&flat, &[], &[], Some(vec![0, 1, 2, 1, 3, 2, 4, 5, 6]));
+        let indices = vec![
+            0, 7, 2, 7, 8, 2, 7, 1, 8, 1, 3, 8, 4, 5, 9, 5, 6, 9, 6, 4, 9,
+        ];
+        let mut mesh = Mesh::from_f64(&flat, &[], &[], Some(indices));
         mesh.compute_vertex_normals();
-        mesh.uvs = vec![[0.0, 0.0]; positions.len()];
+        mesh.uvs = (0..positions.len())
+            .map(|i| [if i < EDGE_POINTS { 1.0 } else { 2.0 }, 0.0])
+            .collect();
         let [r, g, b] = hex_to_linear(color);
         mesh.colors = vec![[r as f32, g as f32, b as f32]; positions.len()];
         mesh

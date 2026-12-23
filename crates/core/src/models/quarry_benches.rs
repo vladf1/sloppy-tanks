@@ -599,12 +599,16 @@ pub fn quarry_mesas() -> Node {
         );
         let phase = rng.range(0.0, PI * 2.0);
         let stretch = rng.range(1.0, 1.8);
+        // Weathering rounds the corners off: each one's own reach is shared with its
+        // neighbours', so none stands out as a spike.
+        let reach: Vec<f64> = (0..MESA_SIDES).map(|_| rng.range(0.92, 1.08)).collect();
         let outline: Vec<DVec3> = (0..MESA_SIDES)
             .map(|s| {
+                let beside = reach[(s + 1) % MESA_SIDES] + reach[(s + MESA_SIDES - 1) % MESA_SIDES];
                 let a = s as f64 / MESA_SIDES as f64 * PI * 2.0;
                 let r = mesa.radius
                     * (1.0 + 0.14 * (a * 3.0 + phase).sin() + 0.08 * (a * 5.0 - phase).sin())
-                    * rng.range(0.92, 1.08);
+                    * (reach[s] * 0.5 + beside * 0.25);
                 // Long axis tangent to the ring, like eroded rim remnants.
                 let tangent = mesa.angle + PI / 2.0;
                 let (along, across) = (a.cos() * r * stretch, a.sin() * r);
@@ -669,21 +673,26 @@ pub fn quarry_mesas() -> Node {
                     layer,
                     wear: if t == 0.0 { -0.5 } else { 0.0 },
                     shift,
-                    gullies: if t == 0.0 { 0.0 } else { 0.08 },
+                    gullies: 0.18 * t,
                     notches: 0.0,
                 });
             }
             scale *= 0.8;
+            // The cliff leans back a little bed by bed, its gullies cutting deepest at the
+            // foot: a lip wider than the face under it read as an anvil.
             for bed in 1..=MESA_BEDS {
+                let rise = bed as f64 / MESA_BEDS as f64;
                 let hard = bed == MESA_BEDS;
                 rings.push(Ring {
-                    scale: scale * if hard { 1.02 } else { rng.range(0.97, 1.0) },
-                    y: bottom + span * (1.0 - cliff + cliff * bed as f64 / MESA_BEDS as f64),
+                    scale: scale
+                        * (1.0 - 0.06 * rise)
+                        * if hard { 1.0 } else { rng.range(0.985, 1.0) },
+                    y: bottom + span * (1.0 - cliff + cliff * rise),
                     layer: layer + bed as f64,
                     wear: if hard { 0.9 } else { 0.0 },
                     shift,
-                    gullies: if hard { 0.1 } else { 0.16 },
-                    notches: if hard { span * cliff * 0.3 } else { 0.0 },
+                    gullies: 0.2 - 0.02 * rise,
+                    notches: if hard { span * cliff * 0.16 } else { 0.0 },
                 });
             }
             // A tread back to the next tier, off-centre.

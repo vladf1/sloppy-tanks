@@ -129,7 +129,7 @@ return function(test, shared, root)
 		step(0.1)
 		assert(visible() == 1, "a full-strength mark kept the previous tier's layers")
 		assert(not light.Enabled, "a live blast kept its light on Low")
-		assert(moved == 25, "an ordinary blast has no jets or burnout billows")
+		assert(moved == 24, "an ordinary blast has no jets or burnout billows")
 		step(3)
 		tier.setSetting("medium")
 		step(0.1)
@@ -142,12 +142,12 @@ return function(test, shared, root)
 		assert(light == pooled and light.Enabled, "the next blast reuses the rig")
 		assert(
 			moved == 26,
-			"a burnout replaces six column puffs with three exhaust and four billows"
+			"a burnout replaces the column puffs with three exhaust and four billows"
 		)
 		step(4)
 		blasts.tankDeath({ position = r.Vector3.zero })
 		step(0.4)
-		assert(moved == 28, "a cook-off restores all columns and uses jets instead of billows")
+		assert(moved == 27, "a cook-off restores all columns and uses jets instead of billows")
 		blasts.clear()
 		step(0.1)
 		assert(visible() == 0)

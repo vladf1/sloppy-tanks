@@ -44,6 +44,7 @@
 use std::sync::OnceLock;
 
 use sloppy_core::models::{effects_props, effects_scenery};
+use sloppy_core::scene::{Effect, Material};
 
 /// One registered effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,6 +236,17 @@ pub const PUFF: EffectDefinition = effect("puff", wgsl!("shaders/effects/puff.wg
 pub const STREAK: EffectDefinition = effect("streak", wgsl!("shaders/effects/streak.wgsl"))
     .with_shared_vertex(wgsl!("shaders/effects/streak_vertex.wgsl"));
 
+/// Firelight on the ground, drawn brightening what it covers ([`brightens`]). Tint = the
+/// light's colour and strength. No params.
+pub const GROUND_LIGHT: EffectDefinition =
+    effect("ground-light", wgsl!("shaders/effects/ground_light.wgsl"));
+
+/// Whether `material` multiplies the light on what it covers (`BlendMode::Brighten`)
+/// instead of adding its own.
+pub fn brightens(material: &Material) -> bool {
+    matches!(&material.effect, Effect::Custom { name, .. } if *name == GROUND_LIGHT.name)
+}
+
 /// Baked fuel and soot in a wreck opening. One record per visible vent.
 pub const WRECK_FLAME: EffectDefinition =
     effect("wreck-flame", wgsl!("shaders/effects/wreck_flame.wgsl"))
@@ -251,8 +263,8 @@ pub const TRACK_MARK: EffectDefinition =
     effect("track-mark", "").with_shared_unlit_surface(wgsl!("shaders/effects/track_mark.wgsl"));
 
 /// Lit debris chips with a per-instance glow for hot clods, and sawn wood with its bare
-/// wood paler than its faces. `instance_data` = (glow rgb linear, 0) or (bare wood rgb
-/// linear, 1), the wood's vertex colours its shade and bare-wood mask. No params.
+/// wood paler than its faces. `instance_data` = (glow rgb linear, 0) or (second rgb
+/// linear, 1), the vertex colours a piece's shade and the mask of that second colour. No params.
 pub const DEBRIS_CHIP: EffectDefinition = EffectDefinition {
     shared_surface: wgsl!("shaders/effects/debris_chip.wgsl"),
     ..effect("debris-chip", "")
@@ -355,6 +367,7 @@ pub const SANDSTONE: EffectDefinition = effect(
     wgsl!(
         "shaders/effects/ground_noise.wgsl",
         "shaders/effects/quarry_common.wgsl",
+        "shaders/effects/quarry_rock_pages.wgsl",
         "shaders/effects/sandstone.wgsl",
     ),
 );
@@ -411,7 +424,7 @@ pub const VEHICLE_PAINT: EffectDefinition = effect(
 /// Effects available before any registration: the lab samples, the game's
 /// runtime effect looks and the model effects. The planar-reflecting water
 /// (`effects_scenery::WATER`) is the renderer's own water pass instead.
-pub const BUILTIN_EFFECTS: [EffectDefinition; 21] = [
+pub const BUILTIN_EFFECTS: [EffectDefinition; 22] = [
     WAVE,
     PULSE,
     PUFF,
@@ -433,6 +446,7 @@ pub const BUILTIN_EFFECTS: [EffectDefinition; 21] = [
     DEBRIS_CHIP,
     HARBOR_SHORE,
     WRECK_FLAME,
+    GROUND_LIGHT,
 ];
 
 /// The renderer's effect table. Index 0 means no effect; effect `i` has id `i + 1`.

@@ -2,9 +2,9 @@
 // rad, kind, strength). Kind 0 is the dust a blast throws out low (tint = the
 // ground's dust color), kind 1 the shock front racing ahead of it: one continuous
 // band of lifted dust, frayed by noise as it spreads (tint the same dust), kind 2
-// the scorch it leaves behind: a charred burn with a noise-broken edge, soot
-// rays, clumps of thrown dirt (tint the dust) and embers that flicker and cool,
-// faded out by `strength` as it ages. Kinds 3 and 4 stand on a wall's face where a
+// the scorch it leaves behind: a shallow charred bowl in a wide bloom of soot, grey
+// ash settled round it and the soil it threw out (tint the dust), with coals that
+// flicker and die, faded out by `strength` as it ages. Kinds 3 and 4 stand on a wall's face where a
 // shell struck it: a chipped crater in stone (tint = the wall's color) and a sooty
 // dent in steel with a hot heart that cools within a second or two. Kind 5 is the
 // pale powder a concrete hit spills on the ground at the wall's foot.
@@ -25,9 +25,26 @@ fn ring_noise(p: vec2f) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// How much sun reaches a loose decal: dust and powder lying in a wall's shade are as
+// dark as the ground there, which one tap of the sun's shadow map tells.
+fn ring_sun(world: vec3f) -> f32 {
+    let position = frame.shadow_matrix * vec4f(world + vec3f(0.0, 0.08, 0.0), 1.0);
+    let projected = position.xyz / position.w;
+    let at = vec2f(projected.x, 1.0 - projected.y);
+    let depth = projected.z + frame.shadow.x;
+    let lit = textureSampleCompareLevel(shadow_map, shadow_sampler, at, min(depth, 1.0));
+    let beyond = any(at < vec2f(0.0)) || any(at > vec2f(1.0));
+    return mix(0.42, 1.0, select(lit, 1.0, beyond));
+}
+
 fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let point = f.uv * 2.0 - 1.0;
     let radius = length(point);
+    // Every shape ends at `inside`'s rim: the quad's corners, a quarter of it, are empty.
+    if radius > 0.98 {
+        (*s).opacity = 0.0;
+        return;
+    }
     let age = f.instance_data.x;
     let phase = f.instance_data.y;
     let kind = f.instance_data.z;
@@ -45,7 +62,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let band = smoothstep(0.3, 0.84, ragged) * (1.0 - smoothstep(0.84, 1.0, ragged));
         let clumps = smoothstep(0.3, 0.75, ring_noise((point + warp) * 4.3 + seed * 0.7));
         let fade = smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.1, 0.7, age));
-        (*s).color *= 0.85 + 0.25 * n;
+        (*s).color *= (0.85 + 0.25 * n) * ring_sun(f.world);
         (*s).opacity *= band * (0.3 + 0.7 * clumps) * fade * 0.48 * inside;
     } else if kind < 1.5 {
         // The shock front: one unbroken band of lifted dust racing out, a pale
@@ -60,59 +77,83 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let pale = (*s).color * 1.12 + vec3f(0.03, 0.028, 0.024);
         let dark = (*s).color * 0.55;
         let mixed_color = mix(dark, pale, crest / max(crest + trough * 0.6, 1e-4));
-        (*s).color = mix(mixed_color, vec3f(1.6, 0.75, 0.28), hot * 0.45);
+        (*s).color = mix(mixed_color * ring_sun(f.world), vec3f(1.6, 0.75, 0.28), hot * 0.45);
         (*s).opacity = clamp(crest * 0.55 + trough * 0.4, 0.0, 1.0) * fray * strength * inside;
     } else if kind > 4.5 {
         // Powder a concrete hit spilled at the wall's foot: a pale, patchy
-        // stain, feathered into the ground, grainy where the grit lies thick.
-        let r = length(point + warp * 0.55) + (n - 0.5) * 0.25;
-        let stain = 1.0 - smoothstep(0.15, 0.85, r);
-        let grain = smoothstep(0.35, 0.8, ring_noise(point * 11.0 + seed) * 0.6 + n * 0.4);
+        // stain, feathered into the ground, thicker where the grit lies.
+        let r = length(point + warp * 0.8) + (n - 0.5) * 0.45;
+        let stain = 1.0 - smoothstep(0.05, 0.8, r);
+        let turned = vec2f(point.x * 0.8 - point.y * 0.6, point.x * 0.6 + point.y * 0.8);
+        let grain = smoothstep(0.3, 0.8, ring_noise(turned * 8.0 + warp * 3.0 + seed) * 0.5 + n * 0.5);
         let settle_in = smoothstep(0.1, 0.6, age);
-        (*s).color *= 0.9 + 0.2 * grain;
-        (*s).opacity = stain * (0.32 + 0.28 * grain) * settle_in * strength * inside;
+        (*s).color *= (0.88 + 0.16 * grain) * ring_sun(f.world);
+        (*s).opacity = stain * (0.22 + 0.3 * grain) * settle_in * strength * inside;
     } else if kind > 2.5 {
         wall_mark(s, point, radius, warp, n, seed, age, strength * inside);
     } else {
-        // Char: a radial burn, sooty black at its heart and feathering out
-        // through brown soot into the ground, streaked by soot rays blown out
-        // from the blast, a soft rim of thrown dirt and embers that flicker and
-        // cool. No hard flecks: from overhead they read as noise, not burn.
-        let fine = ring_noise(point * 9.0 - seed * 1.3);
-        let r = length(point + warp * 0.3) + (fine - 0.5) * 0.06;
+        // From the rim in: soil thrown out in a ragged ring, a wide bloom of soot,
+        // grey ash settled in patches round the burn, and the burn itself, black at
+        // its heart, sunk into a shallow bowl whose lip catches the sun.
+        let turned = vec2f(point.x * 0.8 - point.y * 0.6, point.x * 0.6 + point.y * 0.8);
+        let fine = ring_noise(turned * 11.0 + warp * 2.0 - seed * 1.3);
+        let grit = ring_noise(turned.yx * 23.0 + warp * 9.0 + seed * 2.3);
         let around = point / max(radius, 1e-4);
-        let rays = smoothstep(0.35, 0.8, ring_noise(around * 2.6 + seed) * 0.65 + ring_noise(around * 6.0 - seed) * 0.35);
-        let heart = 1.0 - smoothstep(0.0, 0.62, r);
-        let reach = rays * (1.0 - smoothstep(0.3, 0.92, r + (n - 0.5) * 0.15)) * smoothstep(0.1, 0.35, r);
-        let burn = clamp(pow(heart, 0.7) * (0.9 + 0.15 * n) + reach * 0.45, 0.0, 1.0);
-        let soot = mix(vec3f(0.06, 0.047, 0.036), vec3f(0.01, 0.009, 0.008), smoothstep(0.1, 0.8, heart));
-        let clumps = smoothstep(0.45, 0.85, ring_noise(point * 4.5 + seed * 0.4) * 0.7 + fine * 0.3);
-        let thrown = smoothstep(0.45, 0.65, r) * (1.0 - smoothstep(0.65, 0.95, r)) * clumps;
-        let dirt_alpha = thrown * 0.16 * (1.0 - burn);
-        let alpha = burn * 0.92 + dirt_alpha;
-        let dirt = (*s).color * 0.8;
-        var color = (soot * burn * 0.92 + dirt * dirt_alpha) / max(alpha, 1e-4);
-        // Embers ring the burn's edge and glow through its heart; each flickers
-        // on its own, the hottest die within seconds and a few smoulder on.
-        let ring = smoothstep(0.2, 0.36, r) * (1.0 - smoothstep(0.36, 0.56, r));
-        let speck = ring_noise(point * 7.0 + seed * 2.0);
-        let flecks = smoothstep(0.6, 0.9, speck) * heart;
-        // One rate for every ember, each with its own phase: a rate that varied
-        // across the decal would scale the running time into per-pixel sparkle.
-        // The phase drifts slowly across the scorch: a phase that ran steeply
-        // with fine noise would draw its gradient as bands of light.
-        let ember_phase = ring_noise(point * 4.0 + seed * 3.0) * 6.2831853;
-        let flicker = 0.6 + 0.4 * sin(frame.camera_position.w * 6.0 + ember_phase);
-        let cool = exp(-age / 1.8);
-        let smoulder = 0.14 * (1.0 - smoothstep(4.0, 14.0, age)) * smoothstep(0.7, 0.95, speck);
-        // Embers lie in patches, never a continuous glowing ring.
-        let embers = ((ring * smoothstep(0.58, 0.85, n) * 0.8 + flecks * 0.7) * cool + smoulder * heart) * flicker;
-        let ember_color = mix(vec3f(1.1, 0.1, 0.02), vec3f(3.2, 0.95, 0.15), cool);
-        color = color + ember_color * embers;
-        // The whole decal feathers out toward its rim, never at a hard ellipse.
-        let edge = 1.0 - smoothstep(0.5, 0.97, r);
+        // Streaks the blast blew outward, each its own length; none in the burn's
+        // heart, where every direction meets in one point.
+        let rays = ring_noise(around * 4.2 + seed) * 0.6 + ring_noise(around * 9.0 - seed) * 0.4;
+        let blown = mix(0.5, rays, smoothstep(0.12, 0.42, radius));
+        let r = length(point + warp * 0.3) + (n - 0.5) * 0.26 + (fine - 0.5) * 0.1 + (grit - 0.5) * 0.05;
+        let reach = r - (blown - 0.5) * 0.34;
+        let burn = 1.0 - smoothstep(0.18, 0.44, r - (blown - 0.5) * 0.2);
+        let bloom = 1.0 - smoothstep(0.2, 0.78, reach);
+        let ash = smoothstep(0.24, 0.4, r) * (1.0 - smoothstep(0.46, 0.72, reach)) * smoothstep(0.4, 0.76, fine * 0.4 + n * 0.45 + grit * 0.15);
+        let clods = smoothstep(0.36, 0.74, fine * 0.4 + blown * 0.4 + grit * 0.2);
+        let thrown = smoothstep(0.36, 0.52, r) * (1.0 - smoothstep(0.6, 0.98, reach)) * clods;
+        // The bowl's far wall and the lip's near side face the sun.
+        let toward_sun = dot(vec2f(around.x, -around.y), frame.sun_direction.xz) * smoothstep(0.05, 0.25, radius);
+        let lip = smoothstep(0.4, 0.5, r) * (1.0 - smoothstep(0.56, 0.74, r));
+        let bowl = smoothstep(0.1, 0.26, r) * (1.0 - smoothstep(0.36, 0.46, r));
+        let relief = 1.0 + 0.5 * toward_sun * (lip - bowl);
+        let sunlit = ring_sun(f.world);
+        // Each layer over the one below it.
+        let soil = (*s).color * vec3f(0.98, 0.9, 0.8) * (0.17 + 0.2 * grit) * relief * sunlit;
+        var alpha = thrown * 0.55;
+        var color = soil * alpha;
+        let soot_alpha = bloom * (0.34 + 0.2 * n + 0.18 * grit);
+        color = color * (1.0 - soot_alpha) + vec3f(0.05, 0.041, 0.033) * relief * soot_alpha;
+        alpha += soot_alpha * (1.0 - alpha);
+        let ash_alpha = ash * 0.28;
+        color = color * (1.0 - ash_alpha) + vec3f(0.115, 0.1, 0.085) * relief * sunlit * ash_alpha;
+        alpha += ash_alpha * (1.0 - alpha);
+        let burn_alpha = burn * (0.84 + 0.1 * fine);
+        color = color * (1.0 - burn_alpha) + mix(vec3f(0.034, 0.028, 0.023), vec3f(0.012, 0.0105, 0.01), burn) * (0.6 + 0.8 * grit) * relief * burn_alpha;
+        alpha += burn_alpha * (1.0 - alpha);
+        color /= max(alpha, 1e-4);
+        var embers = 0.0;
+        // The last coal is out by then, and most scorches on the field are older.
+        if age < 10.0 {
+            // Coals: a few bright specks no wider than a hand in the burn, each
+            // burning its own few seconds and then out. Patches of the noise read as
+            // red paint spilled on the soot once they had cooled.
+            let grid = turned * 17.0 + warp * 9.0;
+            let cell = floor(grid);
+            let pick = ring_hash(cell + seed);
+            let other = ring_hash(cell - seed * 1.7 + 31.0);
+            let centre = cell + 0.5 + (vec2f(other, fract(other * 7.13)) - 0.5) * 0.6;
+            let size = 0.09 + 0.11 * fract(pick * 41.0);
+            let speck = 1.0 - smoothstep(0.3 * size, size, length(grid - centre));
+            let lit = step(0.86, pick) * smoothstep(0.25, 0.8, burn);
+            // Most die within a second or two; none lingers as a dull red.
+            let life = 1.2 + 8.0 * other * other;
+            let left = clamp(1.0 - age / life, 0.0, 1.0);
+            // One rate for every coal, each in its own phase.
+            let flicker = 0.8 + 0.2 * sin(frame.camera_position.w * 6.0 + pick * 60.0);
+            embers = speck * lit * smoothstep(0.0, 0.35, left) * flicker;
+            color += mix(vec3f(2.4, 0.5, 0.05), vec3f(3.4, 1.05, 0.14), left) * embers;
+        }
         (*s).color = color;
-        (*s).opacity = clamp(max(alpha, embers), 0.0, 1.0) * strength * inside * edge;
+        (*s).opacity = clamp(max(alpha, embers), 0.0, 1.0) * strength * inside;
     }
 }
 
@@ -147,24 +188,27 @@ fn wall_mark(
     let lip = smoothstep(breach - 0.01, breach + 0.02, r) * (1.0 - smoothstep(breach + 0.05, breach + 0.15 + 0.08 * petals, r));
     // The dent: the sheet sags in toward the breach, darker on its shaded
     // side and bright where it faces the light.
-    let dent = smoothstep(0.85, 0.3, r) * (1.0 - hole);
+    let dent = (1.0 - smoothstep(0.3, 0.85, r)) * (1.0 - hole);
     let slope = dent * smoothstep(0.15, 0.6, r);
     let shade = 1.0 - 0.55 * slope * smoothstep(-0.2, 0.8, -lit_side);
     let shine = slope * smoothstep(0.3, 0.9, lit_side);
     let streaks = ring_noise(around * 3.5 + seed) * 0.6 + ring_noise(around * 7.0 - seed) * 0.4;
     let soot = (1.0 - smoothstep(0.3, 0.7 + 0.3 * streaks, r)) * (0.6 + 0.4 * n);
     let blister = smoothstep(0.45, 0.58, r) * (1.0 - smoothstep(0.66, 0.82, r + (fine - 0.5) * 0.2)) * smoothstep(0.35, 0.65, fine);
-    let bare = vec3f(0.55, 0.56, 0.58) * (0.75 + 0.35 * fine);
-    var color = paint * shade;
-    color = mix(color, vec3f(0.035, 0.03, 0.026), soot * 0.85);
-    color = mix(color, vec3f(0.16, 0.08, 0.04), blister * 0.7);
+    // The mark is drawn unlit, and the frame's exposure lifts it: its paint, steel and
+    // soot are held as dark as the light leaves the wall's own. At their full colors
+    // they stood round the hole as a pale ring.
+    let bare = vec3f(0.1, 0.1, 0.105) * (0.75 + 0.35 * fine);
+    var color = paint * shade * 0.32;
+    color = mix(color, vec3f(0.012, 0.01, 0.009), soot * 0.85);
+    color = mix(color, vec3f(0.05, 0.028, 0.016), blister * 0.7);
     color = mix(color, bare, lip);
     color += bare * shine * 0.6;
     color = mix(color, vec3f(0.004), hole);
-    // The torn edges stay hot for a few seconds after the hit.
-    let hot = exp(-age / 1.8) * (lip + 0.6 * hole * smoothstep(0.0, breach, r));
+    // The torn edges stay hot for a second or two after the hit.
+    let hot = exp(-age / 0.7) * (lip + 0.6 * hole * smoothstep(0.0, breach, r));
     color += mix(vec3f(1.4, 0.18, 0.03), vec3f(4.0, 1.7, 0.4), exp(-age / 0.35)) * hot;
-    let alpha = max(max(hole, lip), max(soot * 0.95, max(slope * 0.8, blister * 0.75)));
+    let alpha = max(max(hole, lip), max(soot * 0.95, max(slope * 0.6, blister * 0.75)));
     (*s).color = color;
     (*s).opacity = clamp(alpha, 0.0, 1.0) * edge * strength;
 }

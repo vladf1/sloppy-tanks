@@ -34,6 +34,8 @@ pub enum Lay {
     Placed,
     /// Laid over the ground across its whole spread, clear of its bumps: blast rings.
     Spread,
+    /// The same for firelight, which also clears the planting on the ground.
+    Light,
     /// A beam along its y axis, each end raised by the ground under it.
     Span,
     /// The smoke puffs, which carry the ground's height to their shader.
@@ -211,12 +213,15 @@ impl Relief {
                 shear(rows, slope());
                 rows[1][3] += ground;
             }
-            Lay::Spread => {
+            Lay::Spread | Lay::Light => {
                 let axis = |k: usize| Vec3::new(rows[0][k], 0.0, rows[2][k]) / 2.0;
                 let (across, along) = (axis(0), axis(2));
                 let (plane, clear) = self.laid(at, across, along);
                 shear(rows, plane);
                 rows[1][3] += ground + clear;
+                if lay == Lay::Light {
+                    record.data[0] = PLANTING_CLEAR;
+                }
             }
             Lay::Span => {
                 let half = Vec3::new(rows[0][1], rows[1][1], rows[2][1]) / 2.0;
@@ -229,18 +234,17 @@ impl Relief {
                 record.data[3] = pack_ground(record.data[3], ground);
             }
             Lay::Streak => {
-                // Firelight's direction is the ground's normal (`streak_vertex.wgsl`).
-                if record.data[3] > 4.5 {
-                    let (across, along) = (Vec3::X * rows[0][0] / 2.0, Vec3::Z * rows[1][1] / 2.0);
-                    let (plane, clear) = self.laid(at, across, along);
-                    record.data[0] = -plane.x;
-                    record.data[2] = -plane.y;
-                    rows[1][3] += ground + clear;
+                let slope = slope();
+                let [x, y, z, kind] = record.data;
+                if kind > 4.5 {
+                    // An opening's glow lies in the plane its direction is the normal of
+                    // (`streak_vertex.wgsl`), which leans with the wreck.
+                    record.data[0] = x - slope.x * y;
+                    record.data[2] = z - slope.y * y;
                 } else {
-                    let slope = slope();
-                    record.data[1] += slope.x * record.data[0] + slope.y * record.data[2];
-                    rows[1][3] += ground;
+                    record.data[1] = y + slope.x * x + slope.y * z;
                 }
+                rows[1][3] += ground;
             }
         }
     }
@@ -279,6 +283,9 @@ const LAID_PROBES: [(f32, f32); 12] = [
     (-0.55, -0.55),
 ];
 const LAID_CLEAR: f32 = 0.35;
+/// How much nearer the eye (m) firelight is drawn, so the bank's groundcover, up to a
+/// third of a metre tall, does not cut it into patches (`ground_light.wgsl`).
+const PLANTING_CLEAR: f32 = 0.45;
 
 /// A puff's softness (0..1) with the ground's height packed above it, in steps the
 /// puff shader unpacks (`puff_vertex.wgsl`, `puff.wgsl`); on the level floor it carries
@@ -316,6 +323,7 @@ mod tests {
             Lay::Sloped,
             Lay::Placed,
             Lay::Spread,
+            Lay::Light,
             Lay::Span,
             Lay::Puff,
             Lay::Streak,

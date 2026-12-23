@@ -181,13 +181,34 @@ pub fn cylinder_part(radius: f64, height: f64, color: u32, sides: u32) -> Node {
     shadowed(mesh, material(color, CYLINDER_METALNESS, DEFAULT_ROUGHNESS))
 }
 
+/// A round `mesh` knocked out of true, each corner in or out by up to `amount` of its
+/// distance from the middle: a stone. Corners at one place move together, so it stays
+/// closed.
+pub(super) fn lumpy(mut mesh: Mesh, amount: f64) -> Mesh {
+    // Hashed from whole sixty-fourths, so every platform builds the same mesh.
+    let noise = |p: [f32; 3]| {
+        let mixed = p.iter().fold(0x5bd1_e995_u32, |h, v| {
+            let h = (h ^ (f64::from(*v) * 64.0).round() as i32 as u32).wrapping_mul(0x85eb_ca6b);
+            h ^ (h >> 15)
+        });
+        f64::from(mixed.wrapping_mul(0x2c1b_3c6d) >> 8) / f64::from(1u32 << 23) - 1.0
+    };
+    for position in &mut mesh.positions {
+        let reach = 1.0 + noise(*position) * amount;
+        *position = position.map(|v| (f64::from(v) * reach) as f32);
+    }
+    mesh
+}
+
 /// `put(parent, obj, x, y, z)`: position a part and append it to its parent.
+#[inline(never)]
 pub fn put(parent: &mut Node, mut child: Node, x: f64, y: f64, z: f64) {
     child.position = DVec3::new(x, y, z);
     parent.children.push(child);
 }
 
 /// A part rotated by Euler angles (Three's XYZ order), for `put`.
+#[inline(never)]
 pub fn rotated(mut node: Node, x: f64, y: f64, z: f64) -> Node {
     node.set_rotation_euler(x, y, z);
     node

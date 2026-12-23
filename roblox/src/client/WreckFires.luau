@@ -197,7 +197,7 @@ local function mixLinear(from: Color3, to: Color3, a: number): Color3
 	return Color3.new(channel(from.R, to.R), channel(from.G, to.G), channel(from.B, to.B))
 end
 
--- The column's soot paling to grey as a puff climbs.
+-- The column's soot paling to charcoal as a puff climbs.
 local SMOKE_COLORS = (function()
 	local keys = {}
 	for _, a in { 0, 0.05, 0.3, 0.5, 0.7, 0.9, 1 } do

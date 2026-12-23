@@ -1381,7 +1381,9 @@ impl Simulation {
             body,
             rules.life + rules.life_spread * stagger + DEBRIS_CLEANUP_SECONDS,
             1.0,
-            c.color,
+            // The paint its pieces are thrown in: a cottage's own cover colour is a
+            // map marker that none of its walls wear.
+            part_paint(c, layout, first),
         );
         fragment.material = Some(surface);
         fragment.source_kind = Some(c.kind);

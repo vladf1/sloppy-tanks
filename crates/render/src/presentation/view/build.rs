@@ -281,8 +281,8 @@ impl Presentation {
                 self.library.mine(&mut self.renderer, team);
             }
         }
-        let (kind, team, part) = SAMPLE_WRECK;
-        self.library.wreck(&mut self.renderer, kind, team, part);
+        let (kind, part) = SAMPLE_WRECK;
+        self.library.wreck(&mut self.renderer, kind, part);
         for kind in PickupKind::ALL {
             self.library.pickup(&mut self.renderer, kind);
         }

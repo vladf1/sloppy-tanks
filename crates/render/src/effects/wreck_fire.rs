@@ -23,11 +23,11 @@ use super::ease::EaseTable;
 use super::explosions::{WIND, smoke_puff};
 use super::pool::{PoolBuffer, record};
 use super::random::CosmeticRandom;
-use super::sparks::{EMBERS, Sparks, ground_glow};
+use super::sparks::{EMBERS, Sparks, glow, ground_glow, rim_glow};
 use crate::color::hex_to_linear;
 
 pub const MAX_BURNING_WRECKS: usize = 12;
-const SMOKE_PUFFS: usize = 12;
+const SMOKE_PUFFS: usize = 10;
 const TRAIL_PUFFS: usize = 6;
 /// The most openings a wreck burns out of (`wreck_vents`).
 const MAX_VENTS: usize = 5;
@@ -48,6 +48,8 @@ const COLUMN_BASE: f64 = 1.6;
 const COLUMN_GROWTH: f64 = 1.6;
 /// A wreck resting on its roof smokes, but the covered openings cannot vent flame.
 const UPTURNED: f32 = -0.3;
+/// Coals glow only in a hull standing on its tracks (`wreck_aging.wgsl`).
+const RIM_UPRIGHT: f32 = 0.75;
 /// Flames stand this deep in their opening (m), below its floor when it has one
 /// (the open turret ring's well, whose rim then hides their root along its
 /// curve): just enough that no gap shows under them, while their ragged root
@@ -58,7 +60,9 @@ const FLAME_SINK: f32 = 0.04;
 const PLUME_DIAMETERS: f32 = 2.5;
 /// Fraction of each opening’s half extents occupied by the flame at its mouth.
 const MOUTH_RADIUS: f32 = 0.94;
-const MAIN_FLAME_HEIGHT: f32 = 3.8;
+/// A flame is opaque once its fire has reached one over this of its full strength.
+const FLAME_CATCHES: f32 = 3.0;
+const MAIN_FLAME_HEIGHT: f32 = 4.6;
 const VENT_FLAME_HEIGHT: f32 = 1.45;
 const VENT_FIRE: f64 = 0.8;
 const PLUME_FRAMES: f64 = 144.0;
@@ -76,17 +80,32 @@ const TRAIL_SECONDS: f64 = 2.6;
 /// this (m/s), not one shoved along the ground.
 const REST_SPEED: f32 = 1.2;
 const THROWN_CLIMB: f32 = 2.0;
-const CATCH_RATE: f64 = 3.0;
+const CATCH_RATE: f64 = 7.0;
 const DOUSE_RATE: f64 = 5.0;
 /// Delay before smoke rises at a death whose hull piece was never found (s).
 const UNFOUND_CATCH_SECONDS: f64 = 1.2;
 /// Seconds between intermittent releases of embers at full burn.
 const EMBER_INTERVAL: [f64; 2] = [0.22, 1.05];
-/// The fire's glow on the ground (m across) and its light. Added light turns
-/// sunlit grass lime, so the glow stays small and faint; the light warms the rest.
-const GLOW_SIZE: f32 = 4.5;
-const GLOW_COLOR: [f32; 3] = [0.9, 0.34, 0.07];
-const FIRE_LIGHT: f64 = 13.0;
+/// The fire's light on the ground: how far across it reaches (m), how many times
+/// brighter it makes the ground under the fire, and its height (m). It breathes this
+/// much at this one rate (rad/s), each wreck in its own phase.
+const GLOW_SIZE: f32 = 10.0;
+const GLOW_COLOR: [f32; 3] = [6.5, 3.8, 1.1];
+const GLOW_HEIGHT: f32 = 0.1;
+const GLOW_BREATH: f64 = 0.12;
+const GLOW_BREATH_RATE: f64 = 1.4;
+/// The fire's bloom over the hull it burns out of: its diameter (m, times the
+/// vehicle's scale), colour and opacity.
+const BLOOM_SIZE: f32 = 4.2;
+const BLOOM_COLOR: [f32; 3] = [1.5, 0.46, 0.07];
+const BLOOM_OPACITY: f64 = 0.45;
+/// Emberlight on the open turret ring's lip: its colour, its opacity under a full
+/// fire, the share left while the wreck smoulders, and its height over the deck (m).
+const RIM_COLOR: [f32; 3] = [0.95, 0.2, 0.03];
+const RIM_OPACITY: f64 = 0.42;
+const RIM_SMOULDER: f64 = 0.55;
+const RIM_LIFT: f32 = 0.03;
+const FIRE_LIGHT: f64 = 18.0;
 const FIRE_LIGHT_COLOR: u32 = 0xff9a55;
 /// The light's (and the ground glow's) share of the fire, steady whatever the
 /// flames' flicker. Swinging with it (±20%) breathed over a wall facing the fire like
@@ -103,9 +122,17 @@ const CLEAR_RATE: f64 = 0.9;
 const DIE_DOWN_RATE: f64 = 4.0;
 /// The smoke left once the fire has died down, thinning on until the hull is gone.
 const DIED_DOWN_SMOKE: f64 = 0.45;
-/// Oily black smoke at the fire, paling to grey as it climbs and spreads.
+/// Oily black smoke at the fire, paling to charcoal as it climbs and spreads.
 const SOOT: u32 = 0x1f1d1c;
-const SOOT_HIGH: u32 = 0x757371;
+const SOOT_HIGH: u32 = 0x3f3e3f;
+/// How much brighter the column's sunlit side is than its middle, and its lee darker.
+const COLUMN_SHADE: f64 = 0.32;
+/// The column is clear over the flame and thickens above it, between these shares of a
+/// puff's trip.
+const COLUMN_THICKENS: [f64; 2] = [0.06, 0.34];
+/// How fast the fire's light on the column dies with height (a power of the trip left):
+/// only the smoke just over the flame is orange, and the rest charcoal.
+const COLUMN_UNDERGLOW_FALL: i32 = 9;
 /// A burnout's fire against a cook-off's: the hull burns from the inside, out
 /// of every hatch, so it reads as dead from across the field.
 const BURNOUT_FIRE: f64 = 0.85;
@@ -290,7 +317,25 @@ impl WreckFires {
         }
     }
 
-    /// Rebuild the visible plumes, smoke, embers and ground glow.
+    /// The fires' light on the ground under them, low and slowly breathing.
+    pub fn light_ground(&self, time: f64, glows: &mut PoolBuffer) {
+        for burner in &self.burners {
+            if !burner.active || burner.fire <= 0.0 {
+                continue;
+            }
+            let at = burner.position;
+            let [r, g, b] = GLOW_COLOR;
+            let breath = 1.0 + GLOW_BREATH * (time * GLOW_BREATH_RATE + burner.seed * 40.0).sin();
+            ground_glow(
+                glows,
+                Vec3::new(at.x, GLOW_HEIGHT, at.z),
+                GLOW_SIZE,
+                [r, g, b, (burner.fire * breath) as f32],
+            );
+        }
+    }
+
+    /// Rebuild the visible plumes, smoke and embers.
     pub fn update(
         &mut self,
         state: &RenderState,
@@ -499,9 +544,10 @@ fn draw(
         let cycle = age / SMOKE_CYCLE + j as f64 / SMOKE_PUFFS as f64 + seed;
         let a = cycle.fract();
         let lap = cycle.floor();
-        let swirl = per_lap(&mut burner.swirls[j], lap, || {
+        let side = per_lap(&mut burner.swirls[j], lap, || {
             (lap * 2.3 + j as f64 + seed * 7.0).sin()
-        }) * (0.25 + 0.4 * a);
+        });
+        let swirl = side * (0.25 + 0.4 * a);
         let rise = climb.at(a);
         // The wind shears the column more the higher it climbs.
         let lean = a * a * SMOKE_CYCLE * 0.9;
@@ -511,13 +557,20 @@ fn draw(
             top.z + (WIND[1] * lean - swirl * 0.6) as f32,
         );
         let pale = smoothstep(a, 0.05, 0.9) as f32;
-        let color = [0, 1, 2].map(|i| soot[i] + (soot_high[i] - soot[i]) * pale);
+        // The sun stands to the west on every map, so the billows on the column's west
+        // are its lit side and those on its east its shaded one.
+        let shade = (1.0 - COLUMN_SHADE * side) as f32;
+        let color = [0, 1, 2].map(|i| (soot[i] + (soot_high[i] - soot[i]) * pale) * shade);
         let size = (1.0 + 2.9 * widening.at(a)) * vigour;
-        // Born quickly at the fire, densest low, thinning out as it spreads; a
-        // puff shows only once the column has climbed to it.
+        // Thin over the hull, so the wreck shows through, densest just above it and
+        // thinning out as it spreads; a puff shows only once the column has climbed
+        // to it.
         let grown = smoothstep(burner.column - a * SMOKE_CYCLE, 0.0, 0.6);
-        let opacity =
-            smoke * grown * smoothstep(a, 0.0, 0.08) * (1.0 - smoothstep(a, 0.35, 1.0)) * 0.85;
+        let opacity = smoke
+            * grown
+            * smoothstep(a, COLUMN_THICKENS[0], COLUMN_THICKENS[1])
+            * (1.0 - smoothstep(a, 0.35, 1.0))
+            * 0.85;
         smoke_puff(
             puffs,
             position,
@@ -526,9 +579,10 @@ fn draw(
             opacity as f32,
             (burner.seed * 3.1 + lap * 0.37 + j as f64 * 0.19) as f32,
             0.0,
-            (smoothstep(a, 0.35, 1.0) * 0.8) as f32,
+            (smoothstep(a, 0.2, 1.0) * 0.85) as f32,
             (0.08 + 0.3 * a) as f32,
-            (fire * (1.0 - a).powi(6) * 0.55) as f32,
+            (fire * (1.0 - a).powi(COLUMN_UNDERGLOW_FALL) * 0.8) as f32,
+            1.0,
         );
     }
     trail(burner, &burner.trail, burner.trail_count, puffs, soot);
@@ -539,6 +593,22 @@ fn draw(
         puffs,
         soot,
     );
+    // The coals outlast the smoke, so their light holds until near its end.
+    let smoulder = settled * (1.0 - smoothstep(age, SMOULDER_SECONDS * 0.8, SMOULDER_SECONDS));
+    let emberlight = left * smoulder * (RIM_SMOULDER + (1.0 - RIM_SMOULDER) * fire);
+    if let Some(ring) = burner.vents.first().filter(|vent| vent.depth > 0.0)
+        && normal.y > RIM_UPRIGHT
+        && emberlight > 0.0
+    {
+        let [r, g, b] = RIM_COLOR;
+        rim_glow(
+            &mut sparks.records,
+            top + normal * RIM_LIFT,
+            normal,
+            ring.half_size.x as f32 * scale,
+            [r, g, b, (emberlight * RIM_OPACITY) as f32],
+        );
+    }
     if fire <= 0.0 {
         return;
     }
@@ -559,7 +629,9 @@ fn draw(
             } else {
                 VENT_FLAME_HEIGHT
             };
-        let height = well_depth + reach * (0.18 + 0.82 * level);
+        // A fire that has just caught climbs out of its well at once: a plume shorter than
+        // the well is deep showed as a glowing ring with an empty middle.
+        let height = well_depth + reach * (0.55 + 0.45 * level);
         let width = 2.0 * radius * PLUME_DIAMETERS;
         let world = Mat4::from_scale_rotation_translation(
             Vec3::new(
@@ -580,7 +652,8 @@ fn draw(
                 MOUTH_RADIUS * radius / width,
                 well_depth / height,
                 phase as f32,
-                level,
+                // Solid from the moment it catches: only its height grows with the fire.
+                (level * FLAME_CATCHES).min(1.0),
             ],
             [well_depth, width, rectangular, frame as f32],
         ));
@@ -595,13 +668,12 @@ fn draw(
         embers.count = 1 + (random.next_f64().powi(2) * 5.0) as usize;
         sparks.burst(opening(vent), Vec3::Y, 0.7, &embers, random);
     }
-    let size = GLOW_SIZE * (0.9 + 0.1 * flicker as f32);
-    let [r, g, b] = GLOW_COLOR;
-    ground_glow(
+    let [r, g, b] = BLOOM_COLOR;
+    glow(
         &mut sparks.records,
-        Vec3::new(top.x, 0.1, top.z),
-        size,
-        [r, g, b, (burner.fire * 0.28) as f32],
+        top + Vec3::Y * 0.7,
+        BLOOM_SIZE * scale * (0.95 + 0.05 * flicker as f32),
+        [r, g, b, (burner.fire * BLOOM_OPACITY) as f32],
     );
 }
 
@@ -632,6 +704,7 @@ fn trail(
             (0.2 + k * 0.6) as f32,
             0.3,
             if i == 0 { (hot * 0.5) as f32 } else { 0.0 },
+            1.0,
         );
     }
 }

@@ -65,7 +65,8 @@ type Theme = {
 	mist: number,
 	-- `Ground::bounce`: share of the sun's brightness reaching shade off the ground.
 	bounce: number,
-	-- `Grade`: saturation, vibrance (extra saturation for muted colours) and contrast.
+	-- `Grade`: gain, saturation, vibrance (extra saturation for muted colours) and contrast.
+	gain: Color3,
 	saturation: number,
 	vibrance: number,
 	contrast: number,
@@ -74,52 +75,56 @@ type Theme = {
 -- Pine Village: a crisp, clear late morning (theme.rs `Theme::Village`). Extra levels
 -- (`Theme::Custom`) take this look.
 local VILLAGE: Theme = {
-	sunPosition = Vector3.new(-45, 46, 28),
-	sunColor = 0xffeacc,
-	sunIntensity = 4.0,
-	fillColor = 0x9eb6da,
-	fillGround = 0x8c8c5e,
-	fillIntensity = 1.8,
+	sunPosition = Vector3.new(-52, 45, 20),
+	sunColor = 0xffe9c5,
+	sunIntensity = 5.6,
+	-- Only just cool: the grade widens a blue one, which turned the shaded dirt to slate.
+	fillColor = 0xaeb7be,
+	fillGround = 0xb0a498,
+	fillIntensity = 3.2,
 	zenith = 0x2e6cc6,
 	horizon = 0xc6dcee,
 	skyIntensity = 1.15,
 	aerial = 0x86a4c8,
-	exposure = 1.06,
-	hazeDensity = 0.0016,
+	exposure = 0.84,
+	hazeDensity = 0.0026,
 	hazeStart = 55,
 	hazeMax = 0.8,
 	farDensity = 0.009,
 	farStart = 135,
 	sunScatter = 0.3,
-	mist = 0.2,
-	bounce = 0.08,
-	saturation = 1.15,
-	vibrance = 0.4,
+	mist = 0.4,
+	bounce = 0.14,
+	-- The dirt streets keep their red-brown.
+	gain = Color3.new(1, 0.97, 1),
+	saturation = 1.18,
+	vibrance = 0.45,
 	contrast = 1.1,
 }
 
 -- Harbor Havoc: a low, golden late afternoon over a cool sea.
 local HARBOR: Theme = {
 	sunPosition = Vector3.new(-50, 30, 38),
-	sunColor = 0xffcf9c,
-	sunIntensity = 3.9,
-	fillColor = 0xa0b2cc,
+	sunColor = 0xffc88c,
+	sunIntensity = 6.2,
+	fillColor = 0xb8bac0,
 	fillGround = 0x8e8a82,
-	fillIntensity = 1.85,
+	fillIntensity = 2.3,
 	zenith = 0x2e68c0,
 	horizon = 0xe2dcd4,
 	skyIntensity = 1.15,
 	aerial = 0x7c9cc4,
-	exposure = 1.15,
-	hazeDensity = 0.0009,
+	exposure = 1.25,
+	hazeDensity = 0.002,
 	hazeStart = 55,
 	hazeMax = 0.8,
 	farDensity = 0.009,
 	farStart = 125,
 	sunScatter = 0.3,
-	mist = 0.18,
+	mist = 0.35,
 	bounce = 0.08,
-	saturation = 1.18,
+	gain = Color3.new(1, 1, 1),
+	saturation = 1.21,
 	vibrance = 0.4,
 	contrast = 1.1,
 }
@@ -127,42 +132,52 @@ local HARBOR: Theme = {
 -- Dusty Dig: a bright, hot desert day under a raking sun.
 local QUARRY: Theme = {
 	sunPosition = Vector3.new(-50, 34, 29),
-	sunColor = 0xffeedc,
-	sunIntensity = 4.1,
-	fillColor = 0x9cb4da,
-	fillGround = 0xbc8862,
-	fillIntensity = 1.55,
+	sunColor = 0xfff0d2,
+	sunIntensity = 5.4,
+	fillColor = 0x9cb8dc,
+	fillGround = 0xdcc2a2,
+	fillIntensity = 2.65,
 	zenith = 0x2a68c8,
 	horizon = 0xd6dde4,
 	skyIntensity = 1.1,
 	aerial = 0xb69c86,
-	exposure = 0.86,
-	hazeDensity = 0.0013,
+	exposure = 0.59,
+	hazeDensity = 0.0022,
 	hazeStart = 55,
 	hazeMax = 0.78,
 	farDensity = 0.0026,
 	farStart = 110,
 	sunScatter = 0.45,
-	mist = 0.16,
-	bounce = 0.1,
-	saturation = 1.12,
+	mist = 0.3,
+	bounce = 0.3,
+	gain = Color3.new(1, 1, 1),
+	saturation = 1.18,
 	vibrance = 0.3,
 	contrast = 1.1,
 }
 
--- The Neighborhood (Senda): the village's sky fill under an early-afternoon autumn sun
--- (SENDA_SUN, SENDA_FILL, SENDA_FILL_GROUND) and `senda_atmosphere`'s warmer haze.
+-- The Neighborhood (Senda): a late afternoon in the foothills (SENDA_SUN, SENDA_FILL,
+-- SENDA_FILL_GROUND) under `senda_atmosphere`'s warm dust.
 local SENDA: Theme = table.clone(VILLAGE)
-SENDA.sunPosition = Vector3.new(-42, 52, 36)
-SENDA.sunColor = 0xffe8cc
-SENDA.sunIntensity = 4.1
-SENDA.fillGround = 0xa08e74
+SENDA.sunPosition = Vector3.new(-50, 40, 32)
+SENDA.sunColor = 0xffe2c0
+SENDA.sunIntensity = 6.9
+SENDA.fillColor = 0xa4b1c7
+SENDA.fillGround = 0x9a968e
+SENDA.fillIntensity = 3.7
 SENDA.zenith = 0x3270c4
-SENDA.horizon = 0xdcd8cc
-SENDA.aerial = 0x92a2bc
-SENDA.hazeDensity = 0.0018
+SENDA.horizon = 0xe6d8c4
+SENDA.aerial = 0xa8a4a8
+SENDA.exposure = 0.93
+SENDA.hazeDensity = 0.0016
 SENDA.farDensity = 0.007
 SENDA.sunScatter = 0.4
+SENDA.mist = 0.2
+SENDA.bounce = 0.1
+SENDA.saturation = 1.17
+SENDA.vibrance = 0.32
+SENDA.contrast = 1.18
+SENDA.gain = Color3.new(1, 1, 1)
 
 local THEMES: { [string]: Theme } = {
 	Village = VILLAGE,
@@ -172,11 +187,11 @@ local THEMES: { [string]: Theme } = {
 }
 
 -- The share of the sky fill that still reaches the deepest crease: the original's
--- ambient occlusion never takes more than 55% of the light (output.wgsl
+-- ambient occlusion never takes more than 35% of the light (output.wgsl
 -- OCCLUSION_FLOOR). Roblox's Ambient lights every surface and OutdoorAmbient only
 -- those that see the sky, so this share of the fill goes to Ambient and the rest to
 -- OutdoorAmbient: open ground takes the whole fill, a hull's underside this share.
-local OCCLUSION_FLOOR = 0.45
+local OCCLUSION_FLOOR = 0.65
 -- Gameplay cameras look steeply down, through which the original thins its haze to
 -- this share (common.wgsl STEEP_RAY_RESIDUAL); and the far haze never hides more than
 -- FAR_HAZE_MOST of a surface.
@@ -215,6 +230,14 @@ local SUN_TINT = 0.5
 -- 0.62 and its meadows' 0.46 against 0.50. This many stops more put them at 0.61 and
 -- 0.53 (more washed the meadows out: tone mapping takes saturation as it brightens).
 local EXPOSURE_CALIBRATION = 0.25
+-- ... and its tone mapper crushes what the sun misses: at the formula's value the
+-- village's shaded grass came out at rgb 0, 16, 15 against the original's 19, 47, 27
+-- and its shaded earth at 19, 15, 14 against 49, 40, 36, so tanks sank into black. The
+-- sky fill takes this many times the formula's light, which lands both ...
+local FILL_CALIBRATION = 2.4
+-- ... and this share of the fill's hue: in full, its blue turned the sunlit meadow mint
+-- (rgb 91, 141, 75 against 87, 136, 62).
+local FILL_TINT = 0.45
 -- Roblox dims and cools its own sun as it sinks, which the calibration above (made under
 -- Pine Village's sun, 41 degrees up) does not see: under the harbor's 25-degree sun the
 -- apron's lit concrete and lanes came out at about half the original's light and greyer
@@ -225,8 +248,19 @@ local EXPOSURE_CALIBRATION = 0.25
 -- EXPOSURE_CALIBRATION, which this calibration predates: the harbor's total stays the
 -- 0.5 it was measured at (with the calibration in full its apron's warm concrete came
 -- out at median value 0.56 against the original's 0.46).
-local LOW_SUN_CALIBRATION: { [string]: { stops: number, sunTint: number } } = {
-	Harbor = { stops = 0.25, sunTint = 0.9 },
+local MAP_SUN_CALIBRATION: { [string]: { stops: number, sunTint: number } } = {
+	-- The original's later look (its tone curve's higher middle, warmer and closer suns)
+	-- came out bright here: the Harbor's lit concrete at rgb 202, 175, 134 against 172,
+	-- 145, 107 and its lanes at 132, 109, 75 against 114, 100, 84.
+	Harbor = { stops = -0.3, sunTint = 0.9 },
+	-- Half the sun's hue left Dusty Dig's soil pink; all of it, with the frame another
+	-- 0.3 stops down, left the field dim and yellow (its sand 184, 116, 59 against 184,
+	-- 136, 89).
+	Quarry = { stops = -0.2, sunTint = 0.9 },
+	-- Streets 154, 143, 143 against 147, 134, 118, but its roofs, which face the sun, were
+	-- bleached: 231, 197, 176 against 188, 132, 95.
+	Neighborhood = { stops = -0.46, sunTint = 1 },
+	Village = { stops = -0.12, sunTint = SUN_TINT },
 }
 -- Roblox's Atmosphere hazes a steep overhead view far more than its Density suggests:
 -- at the formula's value the field took a cool veil the original's frames lack.
@@ -424,10 +458,10 @@ end
 local SKY_HORIZON_EXPONENT = 3.2
 -- ... and tone-maps it with its filmic curve (theme.rs `TONE`, gpu/mod.rs `tone_curve`,
 -- output.wgsl `filmic`), the scene's mid grey landing on TONE_MID ...
-local TONE_CONTRAST = 1.5
+local TONE_CONTRAST = 1.35
 local TONE_SHOULDER = 0.98
-local TONE_MID = 0.26
-local TONE_WHITE = 5.0
+local TONE_MID = 0.3
+local TONE_WHITE = 3.6
 local SCENE_MID = 0.18
 local FILMIC_HUE_KEEP = 0.4
 -- ... before its grade, which the ColorCorrectionEffect applies over the whole frame,
@@ -635,7 +669,7 @@ end
 
 function Look.apply(mapId: string)
 	local theme = THEMES[mapId] or VILLAGE
-	local lowSun = LOW_SUN_CALIBRATION[mapId] or { stops = 0, sunTint = SUN_TINT }
+	local mapSun = MAP_SUN_CALIBRATION[mapId] or { stops = 0, sunTint = SUN_TINT }
 
 	-- The sun: Roblox's sun at the original's direction (`sun_position` toward the
 	-- target at the origin). Its light, the original's sun / π, gives Brightness its
@@ -650,13 +684,14 @@ function Look.apply(mapId: string)
 			bit32.extract(theme.sunColor, 8, 8),
 			bit32.extract(theme.sunColor, 0, 8)
 		),
-		lowSun.sunTint
+		mapSun.sunTint
 	)
 	Lighting.GlobalShadows = true
 	Lighting.ShadowSoftness = SHADOW_SOFTNESS
 
 	-- The sky fill on an upward face: fillColor × fillIntensity / π.
-	local fill = linear(theme.fillColor, theme.fillIntensity / math.pi)
+	local fill = linear(theme.fillColor, theme.fillIntensity / math.pi) * FILL_CALIBRATION
+	fill = (Vector3.one * luminance(fill)):Lerp(fill, FILL_TINT)
 	Lighting.OutdoorAmbient = color(fill * (1 - OCCLUSION_FLOOR))
 	Lighting.Ambient = color(fill * OCCLUSION_FLOOR)
 	-- OutdoorAmbient carries the whole sky fill; Roblox's sky-derived fill would add a
@@ -677,11 +712,11 @@ function Look.apply(mapId: string)
 	Lighting.ColorShift_Bottom = color(bounce / (brightness * SUN_CALIBRATION * across))
 
 	-- The output: exposure in stops; the filmic curve lands scene mid grey 0.18 on
-	-- display 0.26 (`TONE` mid), about where an ACES fit does, so Roblox's own tone
-	-- mapper stands in for it.
+	-- display 0.30 (`TONE` mid); Roblox's own tone mapper stands in for it, with the
+	-- stops measured per map above.
 	Lighting.ExposureCompensation = math.log(theme.exposure, 2)
 		+ EXPOSURE_CALIBRATION
-		+ lowSun.stops
+		+ mapSun.stops
 
 	-- Aerial haze. The original's atmosphere replaces its linear fog, as Roblox's
 	-- Atmosphere does; thick haze takes the sky's horizon, thin haze away from the sun
@@ -702,14 +737,14 @@ function Look.apply(mapId: string)
 	-- The grade (output.wgsl `grade`): saturation (its hue steps are in the exported
 	-- colours, export-levels grade.rs; vibrance, measured, would only push the earth
 	-- further toward orange), contrast about
-	-- mid grey, no tint (the highlights' warm toning, at most 8-12% on the brightest
-	-- tenth of a frame, is left out), no lift, gain or vignette.
+	-- mid grey, the gain as the tint (the highlights' warm toning, at most 8-12% on the brightest
+	-- tenth of a frame, is left out), no lift or vignette.
 	local grade = child("ColorCorrectionEffect")
 	grade.Enabled = true
 	grade.Brightness = 0
 	grade.Contrast = theme.contrast - 1
 	grade.Saturation = theme.saturation - 1
-	grade.TintColor = Color3.new(1, 1, 1)
+	grade.TintColor = theme.gain
 
 	local bloom = child("BloomEffect")
 	bloom.Enabled = true

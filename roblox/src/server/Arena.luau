@@ -16,7 +16,6 @@ local MeshData = require(Shared.MeshData)
 local CargoCrate = require(script.Parent.CargoCrate)
 local HouseCollapse = require(script.Parent.HouseCollapse)
 local MapVisuals = require(script.Parent.MapVisuals)
-local TerrainWater = require(script.Parent.TerrainWater)
 local TimberWall = require(script.Parent.TimberWall)
 local TowerFall = require(script.Parent.TowerFall)
 local TreeFall = require(script.Parent.TreeFall)
@@ -1196,7 +1195,6 @@ function Arena.build(
 		end
 	end
 	Look.apply(map.id)
-	TerrainWater.apply(map.id)
 	local folder = Instance.new("Folder")
 	folder.Name = "Arena"
 	local coverFolder = Instance.new("Folder")

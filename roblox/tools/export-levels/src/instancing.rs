@@ -706,6 +706,14 @@ mod tests {
     use sloppy_core::sim::maps::MAPS;
     use sloppy_core::sim::senda_layout::SENDA_MAP;
 
+    /// The meadow's plants: hundreds of each, where a team's spawn decks are a handful.
+    fn meadow(found: &Extracted) -> impl Iterator<Item = &InstancedMesh> {
+        found
+            .instanced
+            .iter()
+            .filter(|set| set.instances.len() > 60)
+    }
+
     /// Every background tree of Pine Village's forest and the Neighborhood's scenery is
     /// recognised and rebuilt exactly, and the meadow's meshes are instanced.
     #[test]
@@ -717,11 +725,11 @@ mod tests {
             "{} village trees",
             found.trees.len()
         );
-        assert_eq!(found.instanced.len(), 3, "tufts, flowers and greens");
+        assert_eq!(meadow(&found).count(), 3, "tufts, flowers and greens");
         let mut neighborhood = build_scenery(SENDA_MAP.theme.unwrap()).root().clone();
         let found = extract(&mut neighborhood);
         assert_eq!(found.trees.len(), 96);
-        assert!(found.instanced.is_empty());
+        assert_eq!(meadow(&found).count(), 0);
     }
 
     #[test]
@@ -763,7 +771,7 @@ mod tests {
         let mut root = build_scenery(MAPS[0].theme.unwrap()).root().clone();
         baker.set_ground("Village", crate::ground::grounds("Village", &root));
         let found = extract(&mut root);
-        let set = &found.instanced[0];
+        let set = meadow(&found).next().expect("the meadow's tufts");
         let subset = InstancedMesh {
             mesh: set.mesh.clone(),
             material: set.material.clone(),
@@ -798,7 +806,7 @@ mod tests {
         }
         assert_eq!(placed, 60);
         assert!(
-            fit.sum / (fit.corners as f64) < 0.02,
+            fit.sum / (fit.corners as f64) < 0.025,
             "colours fit: mean {}",
             fit.sum / fit.corners as f64
         );

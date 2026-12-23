@@ -150,24 +150,34 @@ impl Mesh {
         self
     }
 
+    // The model builders place thousands of parts through these, `put` and `rotated`,
+    // and the renderer calls some builders whole. Inlined, their bodies repeat at every
+    // use, and at speed rather than size in the renderer's own functions: with the few
+    // builders marked likewise, 26 KB of the page's download.
+
     /// `BufferGeometry.translate` (`Matrix4.makeTranslation`).
+    #[inline(never)]
     pub fn translate(&mut self, x: f64, y: f64, z: f64) -> &mut Self {
         self.apply_matrix4(&DMat4::from_translation(DVec3::new(x, y, z)))
     }
 
+    #[inline(never)]
     pub fn rotate_x(&mut self, angle: f64) -> &mut Self {
         self.apply_matrix4(&rotation_x(angle))
     }
 
+    #[inline(never)]
     pub fn rotate_y(&mut self, angle: f64) -> &mut Self {
         self.apply_matrix4(&rotation_y(angle))
     }
 
+    #[inline(never)]
     pub fn rotate_z(&mut self, angle: f64) -> &mut Self {
         self.apply_matrix4(&rotation_z(angle))
     }
 
     /// `BufferGeometry.scale` (`Matrix4.makeScale`).
+    #[inline(never)]
     pub fn scale(&mut self, x: f64, y: f64, z: f64) -> &mut Self {
         self.apply_matrix4(&DMat4::from_scale(DVec3::new(x, y, z)))
     }

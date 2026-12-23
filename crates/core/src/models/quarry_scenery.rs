@@ -11,18 +11,13 @@ use glam::DVec3;
 use crate::geometry::math::{js_round, smoothstep};
 use crate::geometry::{Attribute, Mesh, VERTEX_ALPHA, cylinder_geometry, merge_geometries};
 use crate::scene::{Material, Node};
-use crate::sim::arena::{BOUNDARY_THICKNESS, spawn_positions};
-use crate::sim::kinds::Team;
+use crate::sim::arena::BOUNDARY_THICKNESS;
 use crate::sim::math::Random;
-use crate::sim::math::Vec2;
 use crate::sim::model_data::ARENA;
 
 use super::batching::batch;
 use super::concrete_surfaces::concrete_wall;
-use super::harbor_surfaces::steel_box;
-use super::model_primitives::{
-    TEAM_COLORS, box_part, cylinder_part, put, rotated, shadow_receiver,
-};
+use super::model_primitives::{box_part, put, rotated, shadow_receiver};
 use super::quarry_barriers::cut_stone_block;
 use super::quarry_benches::{
     StockpileSpot, quarry_bench, quarry_butte, quarry_mesas, quarry_scree_spots,
@@ -40,6 +35,9 @@ use super::quarry_surfaces::{
     sandstone_rubble, sandstone_scatter, surface_height,
 };
 use super::quarry_terrain::{QUARRY_BANK_TOP, quarry_ground_drop, quarry_terrain, soil_uvs};
+use super::quarry_yard_stones::{wall_rubble, yard_stones};
+use super::spawn_pads::create_spawn_pads;
+use super::worn_steel::worn_box;
 
 /// Where a loose stone at x/z rests: on `heap` (world triangles) or the drawn
 /// ground, whichever is higher there.
@@ -100,131 +98,6 @@ fn spoil_surface(geometry: &mut Mesh, fresh: f64) {
             ]
         })
         .collect();
-}
-
-/// Shape of one spawn pad piece.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpawnPadShape {
-    Disc,
-    Dash,
-    Chevron,
-    Post,
-    Cap,
-}
-
-/// One piece of a quarry spawn pad (`SpawnPadPiece`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SpawnPadPiece {
-    /// Offset from the spawn point, in metres.
-    pub dx: f64,
-    pub dz: f64,
-    /// Centre height of the piece.
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-    pub d: f64,
-    pub color: u32,
-    pub rot_y: f64,
-    pub shape: SpawnPadShape,
-}
-
-/// `quarrySpawnPadPieces(team)`: a graded deployment pad (compacted gravel disc
-/// with a worn centre, a ring of hazard dashes, chevrons pointing at the arena and
-/// one team-capped beacon post). Everything stays ankle-high so pads read as
-/// markings, never as cover.
-pub fn quarry_spawn_pad_pieces(team: Team) -> Vec<SpawnPadPiece> {
-    use SpawnPadShape::*;
-    let piece = |shape, dx, dz, y, w, h, d, color, rot_y| SpawnPadPiece {
-        dx,
-        dz,
-        y,
-        w,
-        h,
-        d,
-        color,
-        rot_y,
-        shape,
-    };
-    let mut pieces = vec![
-        piece(Disc, 0.0, 0.0, 0.06, 2.6, 0.09, 2.6, 0x8f7c62, 0.0),
-        piece(Disc, 0.0, 0.0, 0.115, 2.15, 0.03, 2.15, 0xcbb894, 0.0),
-    ];
-    for i in 0..12 {
-        let angle = (f64::from(i) * PI) / 6.0;
-        let color = if i % 2 == 1 { 0xc1aa64 } else { 0x383a35 };
-        pieces.push(piece(
-            Dash,
-            angle.cos() * 2.38,
-            angle.sin() * 2.38,
-            0.115,
-            0.45,
-            0.03,
-            0.45,
-            color,
-            0.0,
-        ));
-    }
-    // Big wedge centred on the pad: the arms meet at an apex aiming at the arena
-    // while the triangle's centroid sits exactly on the spawn point.
-    let inward = if team == Team::Blue { 1.0 } else { -1.0 };
-    let team_color = TEAM_COLORS[team.index()];
-    for s in [-1.0, 1.0] {
-        pieces.push(piece(
-            Chevron,
-            inward * 0.322,
-            s * 0.527,
-            0.13,
-            2.2,
-            0.03,
-            0.26,
-            team_color,
-            s * 0.5 * inward,
-        ));
-    }
-    let side = if team == Team::Blue { -1.0 } else { 1.0 };
-    pieces.push(piece(
-        Post,
-        side * 2.5,
-        0.0,
-        0.45,
-        0.06,
-        0.9,
-        0.06,
-        0x535953,
-        0.0,
-    ));
-    pieces.push(piece(
-        Cap,
-        side * 2.5,
-        0.0,
-        0.98,
-        0.24,
-        0.2,
-        0.24,
-        team_color,
-        0.0,
-    ));
-    pieces
-}
-
-fn quarry_spawn_pad(group: &mut Node, team: Team, x: f64, z: f64) {
-    for piece in quarry_spawn_pad_pieces(team) {
-        let mesh = match piece.shape {
-            SpawnPadShape::Disc => cylinder_part(piece.w, piece.h, piece.color, 20),
-            SpawnPadShape::Post => cylinder_part(piece.w, piece.h, piece.color, 8),
-            SpawnPadShape::Dash => steel_box(piece.w, piece.h, piece.d, piece.color),
-            SpawnPadShape::Chevron | SpawnPadShape::Cap => {
-                box_part(piece.w, piece.h, piece.d, piece.color, 0.0)
-            }
-        };
-        put(
-            group,
-            rotated(mesh, 0.0, piece.rot_y, 0.0),
-            x + piece.dx,
-            piece.y,
-            z + piece.dz,
-        );
-    }
 }
 
 /// Quarry faces per side: distance, height, base, depth.
@@ -464,7 +337,9 @@ pub fn quarry_scenery() -> Node {
     geology
         .children
         .push(shadow_receiver(Arc::new(cuttings), spoil.clone()));
-    // Local rubble stays outside the boundary; it never advertises nonexistent cover.
+    geology.children.extend(yard_stones());
+    geology.children.extend(wall_rubble());
+    // Rubble a tank could take for cover stays outside the boundary; it never advertises nonexistent cover.
     for i in 0..BOUNDARY_ROCKS {
         let side = if i % 2 == 1 { -1.0 } else { 1.0 };
         let mut rock = sandstone_rock(
@@ -532,22 +407,18 @@ pub fn quarry_scenery() -> Node {
     truck.children.push(truck_load());
     put(&mut root, truck, 69.0, -1.75, 18.0);
     boundary_dressing(&mut equipment);
-    for team in [Team::Blue, Team::Red] {
-        for Vec2 { x, z } in spawn_positions(team, 1.0) {
-            quarry_spawn_pad(&mut equipment, team, x, z);
-        }
-    }
+    root.children.push(create_spawn_pads(1.0));
     // Parked site office and stacked cut stone provide scale at the far quarry edge.
     put(
         &mut equipment,
-        steel_box(11.0, 3.5, 5.0, 0x9eaca5),
+        worn_box(11.0, 3.5, 5.0, 0x9eaca5, 2.2, 5),
         37.0,
         -0.04,
         -70.0,
     );
     put(
         &mut equipment,
-        steel_box(11.6, 0.2, 5.6, 0x787e76),
+        worn_box(11.6, 0.2, 5.6, 0x787e76, 2.2, 6),
         37.0,
         1.81,
         -70.0,
@@ -782,6 +653,22 @@ const OUTER_DRIFT: [(f64, f64); 5] = [
     (2.2, 0.05),
     (3.0, 0.0),
 ];
+/// Least height of the sand banked against a wall face `out` metres from it: a stone
+/// there sinks into the drift's swells but never hangs over its hollows.
+pub(super) fn wall_drift_height(inner: bool, out: f64) -> f64 {
+    let profile = if inner { &INNER_DRIFT } else { &OUTER_DRIFT };
+    profile
+        .windows(2)
+        .find(|pair| out <= pair[1].0)
+        .map_or(0.0, |pair| {
+            let t = (out - pair[0].0) / (pair[1].0 - pair[0].0);
+            pair[0].1 + (pair[1].1 - pair[0].1) * t
+        })
+        * DRIFT_LEAST
+}
+
+/// The lowest a drift's swell dips along the wall, of its profile.
+const DRIFT_LEAST: f64 = 0.1;
 /// Length of one culled drift chunk along the wall, in metres.
 const DRIFT_CHUNK: f64 = 30.0;
 
@@ -973,19 +860,20 @@ fn boundary_dressing(equipment: &mut Node) {
             );
         }
         // A buried concrete footing closes the gap where the bank starts falling away
-        // at the wall's outer face.
-        let footing_length = QUARRY_BANK_TOP * 2.0 + 0.8;
-        let footing = QUARRY_BANK_TOP - 0.3;
+        // at the wall's outer face. It ends there: any further out, the falling bank bared
+        // its top in pale slivers.
+        let footing_length = QUARRY_BANK_TOP * 2.0;
+        let footing = QUARRY_BANK_TOP - 0.5;
         put(
             equipment,
-            concrete_wall(1.4, 0.55, footing_length),
+            concrete_wall(1.0, 0.55, footing_length),
             side * footing,
             -0.27,
             0.0,
         );
         put(
             equipment,
-            concrete_wall(footing_length, 0.55, 1.4),
+            concrete_wall(footing_length, 0.55, 1.0),
             0.0,
             -0.27,
             side * footing,

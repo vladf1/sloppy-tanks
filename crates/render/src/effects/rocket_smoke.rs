@@ -24,16 +24,17 @@ const NOZZLE: f64 = 0.55;
 /// Puff life in seconds, [minimum, random span].
 const LIFE: [f64; 2] = [0.8, 0.7];
 /// Diameter at birth and at the end of its life (m).
-const START_SIZE: f64 = 0.3;
-const END_SIZE: f64 = 1.15;
+const START_SIZE: f64 = 0.4;
+const END_SIZE: f64 = 0.95;
 /// Upward drift (m/s) and random sideways drift.
 const RISE: f64 = 0.35;
 const DRIFT: f64 = 0.4;
-const OPACITY: f64 = 0.32;
+const OPACITY: f64 = 0.72;
 /// The share of a puff's life it glows with the motor's flame.
 const GLOW: f64 = 0.07;
 const FLAME_COLOR: u32 = 0xffb35a;
-const SMOKE_COLOR: u32 = 0xc4c0b8;
+/// Dark enough to stand out as a line over pale ground: it shows where a rocket came from.
+const SMOKE_COLOR: u32 = 0x85858a;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Puff {
@@ -146,7 +147,7 @@ impl RocketSmoke {
             let color = [0, 1, 2]
                 .map(|i| smoke[i] * puff.shade + (flame[i] - smoke[i] * puff.shade) * glow);
             // Fade in over the first moment, out over the rest.
-            let opacity = OPACITY as f32 * (t / 0.04).min(1.0) * (1.0 - t).powi(2);
+            let opacity = OPACITY as f32 * (t / 0.04).min(1.0) * (1.0 - t);
             let world = Mat4::from_scale_rotation_translation(
                 Vec3::splat(size),
                 glam::Quat::IDENTITY,

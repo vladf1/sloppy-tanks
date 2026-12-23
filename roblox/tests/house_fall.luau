@@ -195,7 +195,6 @@ return function(test, shared, root)
 				drop = scenario.drop,
 			},
 			HouseFootings = skinLoader,
-			TerrainWater = { apply = noop },
 			MapVisuals = scenario.visuals or {
 				ready = yes,
 				placeScenery = yes,

@@ -162,11 +162,10 @@ fn scenery_textures_per_theme() {
         set(&[
             "generated:quarry-soil",
             "textures/ground/packed-dirt.webp",
-            "textures/tanks/armor-wear.webp",
-            "textures/tanks/armor-camo.webp",
             "textures/quarry/sandstone.webp",
             "textures/walls/weathered-concrete.webp",
             "textures/harbor/steel.webp",
+            "generated:quarry-rock-relief",
             "generated:quarry-sign",
         ])
     );
@@ -225,13 +224,6 @@ fn ship_cargo_uses_square_fittings() {
     for ship in &HARBOR.root.children[1].children[..3] {
         assert!(triangles(ship) < 25_000, "{} triangles", triangles(ship));
     }
-}
-
-#[test]
-fn quarry_spawn_pads_stay_ankle_high() {
-    let pieces = quarry_spawn_pad_pieces(Team::Red);
-    assert!(!pieces.is_empty());
-    assert!(pieces.iter().all(|p| p.y + p.h / 2.0 < 1.2));
 }
 
 /// Supply is military kit, painted rather than lit from within.

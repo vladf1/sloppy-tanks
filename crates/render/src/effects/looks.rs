@@ -14,14 +14,16 @@ use sloppy_core::sim::ammunition::PROJECTILE_ORDER;
 use sloppy_core::sim::data::pickup;
 
 use super::PUFF_CAPACITY;
-use super::explosions::DECAL_CAPACITY;
+use super::explosions::{DECAL_CAPACITY, MAX_GROUND_GLOWS};
 use super::laser::LASER_CAPACITY;
 use super::leaves::{MAX_LEAVES, leaf_mesh};
 use super::particles::{MAX_PARTICLES, shard_mesh};
 use super::pool::{PoolDesc, pool};
 use super::projectiles::{PROJECTILE_CAPACITY, projectile_model};
 use super::quarry_dust::QUARRY_DUST_CAPACITY;
-use super::registry::{BLAST_RING, DEBRIS_CHIP, DUST, PUFF, STREAK, TRACK_MARK, WRECK_FLAME};
+use super::registry::{
+    BLAST_RING, DEBRIS_CHIP, DUST, GROUND_LIGHT, PUFF, STREAK, TRACK_MARK, WRECK_FLAME,
+};
 use super::rocket_smoke::ROCKET_SMOKE_CAPACITY;
 use super::sparks::STREAK_CAPACITY;
 use super::track_dust::TRACK_DUST_CAPACITY;
@@ -39,7 +41,9 @@ const TRACK_RENDER_ORDER: i32 = 1;
 /// The smoke puffs' pool label, by which the browser finds it for its params.
 pub const PUFF_POOL: &str = "blast puffs";
 const PUFF_RENDER_ORDER: i32 = 2;
-const STREAK_RENDER_ORDER: i32 = 3;
+/// A wreck's flames shine through the smoke that hangs over their hatch.
+const FLAME_RENDER_ORDER: i32 = 3;
+const STREAK_RENDER_ORDER: i32 = 4;
 const TRACK_COLOR: u32 = 0x283222;
 const TRACK_OPACITY: f32 = 0.38;
 const GRAVEL_COLOR: u32 = 0xb09c7b;
@@ -200,16 +204,20 @@ pub fn pool_descs() -> Vec<PoolDesc> {
 
     // Faceted shards lit like the scene; sparky flecks and hot clods glow
     // through the chip effect's emissive.
-    pools.push(PoolDesc::new(
-        "particles",
-        shard_mesh(),
-        Material {
-            flat_shading: true,
-            effect: custom(DEBRIS_CHIP.name),
-            ..Material::standard(0xffffff, 0.0, 0.85)
-        },
-        MAX_PARTICLES,
-    ));
+    pools.push(PoolDesc {
+        receive_shadow: true,
+        ..PoolDesc::new(
+            "particles",
+            shard_mesh(),
+            Material {
+                flat_shading: true,
+                vertex_colors: true,
+                effect: custom(DEBRIS_CHIP.name),
+                ..Material::standard(0xffffff, 0.0, 0.85)
+            },
+            MAX_PARTICLES,
+        )
+    });
     // Lit like the crowns they fell from; the instance tint is the leaf's color.
     pools.push(PoolDesc {
         receive_shadow: true,
@@ -292,8 +300,23 @@ pub fn pool_descs() -> Vec<PoolDesc> {
             DECAL_CAPACITY,
         )
     });
+    // Under the fire and smoke, which must stay as dense as they are.
     pools.push(PoolDesc {
-        render_order: PUFF_RENDER_ORDER - 1,
+        render_order: TRACK_RENDER_ORDER,
+        lay: Lay::Light,
+        ..PoolDesc::new(
+            "ground lights",
+            ground_quad(),
+            Material {
+                blending: Blending::Additive,
+                tone_mapped: false,
+                ..soft_billboard(GROUND_LIGHT.name)
+            },
+            MAX_GROUND_GLOWS,
+        )
+    });
+    pools.push(PoolDesc {
+        render_order: FLAME_RENDER_ORDER,
         lay: Lay::Sloped,
         ..PoolDesc::new(
             "wreck flames",

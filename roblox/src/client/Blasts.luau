@@ -257,15 +257,6 @@ local GLOW_SPREAD_CORE = 0.6
 local SPARK_WIDEN = 1.5
 local SPARK_SQUASH = -0.8
 local SPARK_BRIGHTNESS = 3
--- Flame tongues per blast (a cook-off's two up the turret ring) and their brightness.
-local TONGUES = 2
-local TONGUE_BRIGHTNESS = 2
--- A tongue's beam starts this share of its length below its base, narrows to this
--- share of its width at the tip, and its glow is this dense at full strength.
-local TONGUE_ROOT = 0.2
-local TONGUE_TAPER = 0.45
-local TONGUE_DENSITY = 1
-
 local function color3(linearColor: { number }): Color3
 	local r, g, b = BlastLook.toSrgb(linearColor)
 	return Color3.new(r, g, b)
@@ -316,7 +307,6 @@ type Rig = {
 	emberCount: number,
 	sparksLeft: number,
 	embersLeft: number,
-	tongues: { Tongue },
 	lightAt: Attachment,
 	light: PointLight,
 	ring: Part,
@@ -457,37 +447,6 @@ local function sparkEmitter(
 	return e
 end
 
-type Tongue = { beam: Beam, base: Attachment, tip: Attachment }
-
--- A flame tongue: a camera-facing beam from its base up to its tip, white-hot at the
--- root and orange where it frays out.
-local function makeTongue(anchor: Part): Tongue
-	local base = Instance.new("Attachment")
-	base.Parent = anchor
-	local tip = Instance.new("Attachment")
-	tip.Parent = anchor
-	local beam = Instance.new("Beam")
-	beam.Enabled = false
-	beam.Texture = GLOW_TEXTURE
-	beam.TextureMode = Enum.TextureMode.Stretch
-	beam.TextureLength = 1
-	beam.FaceCamera = true
-	beam.LightEmission = 1
-	beam.LightInfluence = 0
-	beam.Brightness = TONGUE_BRIGHTNESS
-	beam.Segments = 4
-	beam.Attachment0 = base
-	beam.Attachment1 = tip
-	local white = color3(BlastLook.toneMap(BlastLook.JET_COLOR))
-	beam.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, white),
-		ColorSequenceKeypoint.new(0.45, color3(BlastLook.toneMap(BlastLook.fireRamp(1.2)))),
-		ColorSequenceKeypoint.new(1, color3(BlastLook.toneMap(BlastLook.fireRamp(0.5)))),
-	})
-	beam.Parent = anchor
-	return { beam = beam, base = base, tip = tip }
-end
-
 local function makeRig(): Rig
 	local anchor = flatPart("Blast")
 	anchor.Size = Vector3.new(0.2, 0.2, 0.2)
@@ -545,10 +504,6 @@ local function makeRig(): Rig
 	local embersAt = Instance.new("Attachment")
 	embersAt.Parent = anchor
 	local embers = sparkEmitter(embersAt, BlastLook.EMBERS, true)
-	local tongues = {}
-	for _ = 1, TONGUES do
-		table.insert(tongues, makeTongue(anchor))
-	end
 	local lightAt = Instance.new("Attachment")
 	lightAt.Parent = anchor
 	local light = Instance.new("PointLight")
@@ -582,7 +537,6 @@ local function makeRig(): Rig
 		emberCount = 0,
 		sparksLeft = 0,
 		embersLeft = 0,
-		tongues = tongues,
 		lightAt = lightAt,
 		light = light,
 		ring = ring,
@@ -965,7 +919,7 @@ local function explode(
 	local x, z = position.X, position.Z
 	local y = groundY(x, z, position.Y)
 	local dustHex = groundDust(x, z)
-	local dust = BlastLook.linear(dustHex)
+	local dust = BlastLook.lifted(BlastLook.linear(dustHex))
 	local phase = random:NextNumber() * 2 * math.pi
 	-- A different eruption from the last one.
 	local step = 1 + math.floor(random:NextNumber() * (#BlastLook.SHAPES - 1))
@@ -993,7 +947,10 @@ local function explode(
 	end
 	-- Low in the blast's middle: the flash core and its bloom. A burnout's flash stays
 	-- inside the hull.
-	rig.glowAt.Position = Vector3.new(0, BlastLook.FLASH_HEIGHT * scale * M, 0)
+	local flashHeight = if kind == "Tank"
+		then BlastLook.HULL_FLASH_HEIGHT
+		else BlastLook.FLASH_HEIGHT
+	rig.glowAt.Position = Vector3.new(0, flashHeight * scale * M, 0)
 	rig.flash:Clear()
 	rig.bloom:Clear()
 	if kind ~= "Burnout" then
@@ -1002,7 +959,7 @@ local function explode(
 			BlastLook.FLASH_SIZE * scale,
 			BlastLook.FLASH_SECONDS / tempo,
 			BlastLook.FLASH_COLOR,
-			0.7
+			0.9
 		)
 		shapeGlow(
 			rig.bloom,
@@ -1049,9 +1006,6 @@ local function retire(rig: Rig)
 	rig.ringDecal.Transparency = 1
 	rig.shockDecal.Transparency = 1
 	rig.sparksLeft, rig.embersLeft = 0, 0
-	for _, tongue in rig.tongues do
-		tongue.beam.Enabled = false
-	end
 end
 
 -- The share of a burst that has left the fire `t` seconds in: each spark waits
@@ -1077,28 +1031,6 @@ local function releaseSparks(rig: Rig, t: number)
 	if rig.embersLeft > emberDue then
 		rig.embers:Emit(rig.embersLeft - emberDue)
 		rig.embersLeft = emberDue
-	end
-end
-
--- Stand the blast's flame tongues on its foot.
-local function placeTongues(rig: Rig, b: BlastLook.Blast, t: number)
-	for i, tongue in rig.tongues do
-		local shape = BlastLook.tongue(b, i, t)
-		if not shape then
-			tongue.beam.Enabled = false
-			continue
-		end
-		local direction = Vector3.new(shape.leanX, 1, shape.leanZ).Unit
-		-- The glow texture is densest at its middle: the beam starts below the base
-		-- so the white root sits at the hull.
-		local root = Vector3.new(0, shape.base * M, 0)
-			- direction * (TONGUE_ROOT * shape.length * M)
-		tongue.base.Position = root
-		tongue.tip.Position = root + direction * ((1 + TONGUE_ROOT) * shape.length * M)
-		tongue.beam.Width0 = shape.width * M
-		tongue.beam.Width1 = shape.width * TONGUE_TAPER * M
-		tongue.beam.Transparency = NumberSequence.new(1 - shape.opacity * TONGUE_DENSITY)
-		tongue.beam.Enabled = true
 	end
 end
 
@@ -1139,7 +1071,6 @@ local function advance(rig: Rig, dt: number)
 		rig.ringDecal.Transparency = 1
 	end
 	releaseSparks(rig, t)
-	placeTongues(rig, b, t)
 	-- A burnout's hull holds its shockwave in.
 	local shockRadius, strength, hot = BlastLook.shock(b, t)
 	if shockRadius and b.kind ~= "Burnout" then

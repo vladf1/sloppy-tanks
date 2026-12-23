@@ -54,6 +54,7 @@ return function(test: (string, () -> ()) -> (), root: string)
 							}
 						end,
 					},
+					script = { Parent = {} },
 					require = function(m)
 						return m
 					end,
@@ -113,15 +114,16 @@ return function(test: (string, () -> ()) -> (), root: string)
 				return unique
 			end
 			assert(draw("Village", true) == 7 * 6 + 2, "expected 42 grains and two post trims")
-			assert(draw("Harbor", false) == 210)
-			cover.hash = "changed"
+			for _, chunk in cover.chunks do
+				chunk.grain = nil
+			end
 			assert(draw("Village", false) == 210)
 		end
 	)
 	r.implementMethod("ReplicatedStorage", "WaitForChild", function(self, name)
 		return self:FindFirstChild(name)
 	end)
-	local function scenery(scheduler, prepare)
+	local function scenery(scheduler, prepare, village)
 		local storage = r.Instance.new("ReplicatedStorage")
 		local function child(name, parent)
 			local folder = r.Instance.new("Folder")
@@ -133,7 +135,7 @@ return function(test: (string, () -> ()) -> (), root: string)
 		local trees = { models = {}, chunks = {}, instances = { variant } }
 		local shared = child("Shared", storage)
 		local modules = {
-			Scenery_Village = trees,
+			Scenery_Village = village or trees,
 			Scenery_Neighborhood = trees,
 			Scenery_Harbor = { models = {} },
 			Cover_Harbor = {},
@@ -166,6 +168,7 @@ return function(test: (string, () -> ()) -> (), root: string)
 						return storage
 					end,
 				},
+				script = { Parent = {} },
 				require = function(module)
 					return modules[module.Name]
 				end,
@@ -206,6 +209,25 @@ return function(test: (string, () -> ()) -> (), root: string)
 		assert(not build("Harbor"), "treeless map kept old trees")
 		local back, fourth = build("Village")
 		assert(back and fourth > third, "map change reused an old version")
+	end)
+	test("slower devices thin out the tufts and never the spawn decks", function()
+		-- A meadow tuft, a spawn deck and a tree, by their metres: middle, then size.
+		local boxes = {
+			{ 0, 0.4, 0, 0.8, 0.9, 0.7 },
+			{ 0, 0.1, 0, 5.2, 0.2, 5.2 },
+			{ 0, 2.5, 0, 0.7, 5, 0.7 },
+		}
+		local chunks, instances = {}, {}
+		for id, box in boxes do
+			chunks[id] = { box = box }
+			instances[id] = { chunks = { id }, placements = 4 }
+		end
+		local _, build = scenery(nil, nil, { models = {}, chunks = chunks, instances = instances })
+		local source = build("Village")
+		for id, thinned in { true, false, false } do
+			local variant = source:FindFirstChild(string.format("V%03d", id))
+			assert(variant:GetAttribute("Small") == thinned, "wrong plants thin out")
+		end
 	end)
 	local function replay(interrupt: string?)
 		-- Hold both downloads. The first arena can disappear while the second
