@@ -5,8 +5,9 @@
 //! clock, so a mark is written once and uploaded once.
 
 use glam::{Mat4, Vec3};
-use sloppy_core::sim::data::vehicle;
+use sloppy_core::sim::data::{ARENA, vehicle};
 use sloppy_core::sim::math::angle_delta;
+use sloppy_core::sim::senda_layout::SENDA_SCALE;
 use sloppy_core::sim::{RenderState, VehicleKind};
 
 use super::ground::{Ground, is_paved};
@@ -36,15 +37,19 @@ pub(super) const TELEPORT_DISTANCE: f64 = 5.0;
 pub(super) const TELEPORT_TURN: f64 = 0.8;
 pub(super) const AIRBORNE_HEIGHT: f64 = 1.25;
 const MARK_HEIGHT: f64 = 0.075;
-/// The print grid of soft and paved ground alike: cells of `PRINT_CELL` m, `PRINT_CELLS` a side, wrapping round
-/// further apart than the arena is wide.
+/// The print grid of soft and paved ground alike: cells of `PRINT_CELL` m, `PRINT_CELLS` a
+/// side. It wraps round, so it spans more than the widest arena and a mark at each edge:
+/// no two places a tank can reach share a cell.
 const PRINT_CELL: f64 = 0.25;
-const PRINT_CELLS: usize = 512;
+const PRINT_CELLS: usize = 640;
+const _: () = assert!(
+    PRINT_CELLS as f64 * PRINT_CELL > 2.0 * ARENA * SENDA_SCALE + 2.0 * (TRACK_BAND + SPACING)
+);
 /// The grid's clock ticks a second. A tick is a byte, so a print's age wraps after 64 s;
 /// `Prints::sweep` finds each faded print well before that.
 const PRINT_TICKS: f64 = 4.0;
-/// Rows of the grid a frame's sweep looks over: the whole grid in four seconds at 60 fps.
-const PRINT_ROWS_SWEPT: usize = 2;
+/// Rows of the grid a frame's sweep looks over: the whole grid in under four seconds at 60 fps.
+const PRINT_ROWS_SWEPT: usize = 3;
 /// A mark that would press less than this share of its ground is not laid.
 const LEAST_PRINT: f64 = 0.15;
 
@@ -723,6 +728,22 @@ mod tests {
                 assert!(mark.data[1] > 0.99, "a fresh rut is at full strength");
             }
             assert!(deepest(&marks) < 1.7, "{theme}: {}", deepest(&marks));
+        }
+    }
+
+    #[test]
+    fn opposite_edges_of_the_widest_arena_are_pressed_apart() {
+        let edge = ARENA * SENDA_SCALE;
+        for (from, to) in [(-64.0, 64.0), (-edge, edge), (-edge, edge - 128.0)] {
+            for along_x in [true, false] {
+                let mut prints = Prints::default();
+                let mut press = |v: f64| {
+                    let (x, z) = if along_x { (v, 3.0) } else { (3.0, v) };
+                    prints.press(1.0, x, z, 0.4, 0.72, 0.42)
+                };
+                assert_eq!(press(from), 1.0);
+                assert_eq!(press(to), 1.0, "{from} m and {to} m share their cells");
+            }
         }
     }
 
