@@ -28,8 +28,10 @@ pub const CLOUD_PERIOD: f32 = 16.0;
 /// The finer cloud octave's frequency over the broad one's: 34 cells per tile.
 pub const CLOUD_DETAIL: f32 = 2.125;
 /// Cloud shadow features per metre on the ground (cells of the broad octave), and
-/// their drift with the wind in metres per second.
-pub const CLOUD_SHADOW_SCALE: f32 = 0.018;
+/// their drift with the wind in metres per second. Several of them cross the arena at
+/// once: with 55 m ones a match opened without a cloud and later had most of the field
+/// under one.
+pub const CLOUD_SHADOW_SCALE: f32 = 0.036;
 const CLOUD_SHADOW_DRIFT: [f64; 2] = [1.1, 0.45];
 
 /// How far the cloud shadows have drifted after `time` seconds, in tiles of the map's

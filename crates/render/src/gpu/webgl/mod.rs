@@ -1029,13 +1029,14 @@ impl Drop for Frame {
     }
 }
 
-/// The water's uniform, reflection target and normal map. Dropping it deletes the
+/// The water's uniform, reflection target and textures. Dropping it deletes the
 /// uniform and the target.
 pub struct WaterGpu {
     gpu: Gpu,
     uniform: glow::Buffer,
     target: ColorTarget,
-    normals: glow::Texture,
+    /// The ripple tile, the baked waves and the harbor's field.
+    textures: [glow::Texture; 3],
     normals_sampler: glow::Sampler,
 }
 
@@ -1044,7 +1045,7 @@ impl WaterGpu {
         gpu: &Gpu,
         _frame: &Frame,
         size: u32,
-        normals: &TextureView,
+        textures: [&TextureView; 3],
         sampler: Sampler,
     ) -> Self {
         Self {
@@ -1055,14 +1056,20 @@ impl WaterGpu {
                 glow::DYNAMIC_DRAW,
             ),
             target: ColorTarget::new(gpu, "water reflection", size, size, false),
-            normals: *normals,
+            textures: textures.map(|texture| *texture),
             normals_sampler: sampler,
         }
     }
 
-    /// Bind another normal map (the real one, once it has loaded).
-    pub fn rebind(&mut self, _gpu: &Gpu, _frame: &Frame, normals: &TextureView, sampler: Sampler) {
-        self.normals = *normals;
+    /// Bind other textures (the real ones, once they have loaded or been baked).
+    pub fn rebind(
+        &mut self,
+        _gpu: &Gpu,
+        _frame: &Frame,
+        textures: [&TextureView; 3],
+        sampler: Sampler,
+    ) {
+        self.textures = textures.map(|texture| *texture);
         self.normals_sampler = sampler;
     }
 
@@ -1075,13 +1082,18 @@ impl WaterGpu {
         target_bytes(self.target.width, self.target.height, self.gpu.samples)
     }
 
-    /// Bind the uniform, normal map and reflection (group 1) for the water draw.
+    /// Bind the uniform and textures (group 1) for the water draw.
     fn bind(&self, gpu: &Gpu, reflection_sampler: glow::Sampler) {
         gpu.bind_uniform_block(block::MATERIAL, self.uniform);
-        gpu.bind_texture(unit::MATERIAL, self.normals);
+        let [normals, waves, field] = self.textures;
+        gpu.bind_texture(unit::MATERIAL, normals);
         gpu.bind_sampler(unit::MATERIAL, Some(self.normals_sampler));
         gpu.bind_texture(unit::MATERIAL + 1, self.target.resolved);
         gpu.bind_sampler(unit::MATERIAL + 1, Some(reflection_sampler));
+        gpu.bind_texture(unit::MATERIAL + 2, waves);
+        gpu.bind_sampler(unit::MATERIAL + 2, Some(self.normals_sampler));
+        gpu.bind_texture(unit::MATERIAL + 3, field);
+        gpu.bind_sampler(unit::MATERIAL + 3, Some(reflection_sampler));
     }
 }
 

@@ -1,5 +1,4 @@
 import { createCanvas, type Canvas } from "@napi-rs/canvas";
-import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import {
   Random,
@@ -27,7 +26,7 @@ import { fbm, lattice, smooth } from "./texture-noise";
 // plain paint for small parts in its colour; and the lid. The kind's colour is one
 // broad band of worn enamel (`PICKUP_BANDS`): across the middle of the lid and on
 // down the side strip at the same columns, so it wraps over a crate's top and down
-// its faces; round a canister near its cap; or over the top of a jerry can and its
+// its faces; across the canisters' caps and round each near its cap; or over the top of a jerry can and its
 // upper faces. Everything else stays the body's own drab, tan or steel. The band
 // carries the kind's code sprayed big through a cut card with its lot line under it
 // (black on light paint, stencil cream on dark): the card's bridges leave gaps
@@ -60,6 +59,11 @@ const FOOT = 14;
 /** The band's columns when it runs across a lid and down the sides, its rows
  * round a canister's side strip, and how far down a jerry can's face it reaches. */
 const BAND_ACROSS = [72, 184] as const;
+/** The wider band of a load whose own surface is too dark to carry a narrow one. */
+const BAND_WIDE = [40, 216] as const;
+/** The cream piping down both edges of a wide band: its green would otherwise sink into
+ * the dark chest and the grass. */
+const PIPING = 20;
 const BAND_RING = [4, 30] as const;
 const BAND_UPPER = 176;
 /** The code's centre and largest extent, and the lot line's centre and largest
@@ -72,8 +76,9 @@ const UPPER_LOT_AT = { center: [128, 214], max: [120, 18] } as const;
  * lid. */
 const BOARD = 32;
 const CORNER = 24;
-/** Paint lighter than this (relative luminance) takes a black stencil. */
-const LIGHT_PAINT = 0.47;
+/** Paint lighter than this (relative luminance) takes a black stencil; the greens and
+ * teal just under it are too dark for black to read from the gameplay camera. */
+const LIGHT_PAINT = 0.52;
 /** How the paint has worn: how much has chipped away across it and along its
  * edges, how far in from an edge the wear reaches, and how strongly the surface's
  * relief reads through. */
@@ -112,7 +117,7 @@ const DUST: Rgb = [148, 132, 106];
 const GRIME: Rgb = [52, 46, 36];
 /** Rust weeping from seams and chips. */
 const RUST: Rgb = [112, 66, 38];
-const ENCODE_QUALITY = "80";
+const ENCODE_QUALITY = 80;
 
 const hex = (color: number): Rgb => [(color >> 16) & 255, (color >> 8) & 255, color & 255];
 const css = ([r, g, b]: Rgb, alpha = 1) =>
@@ -530,15 +535,19 @@ function bandRects(kind: PickupKind): Rect[] {
   const [sideTop, sideBottom] = TILE_ROWS.side;
   const [lidTop, lidBottom] = TILE_ROWS.lid;
   switch (PICKUP_BANDS[kind]) {
-    case "across": {
-      const [x0, x1] = BAND_ACROSS;
+    case "across":
+    case "wide": {
+      const [x0, x1] = PICKUP_BANDS[kind] === "wide" ? BAND_WIDE : BAND_ACROSS;
       return [
         { x0, x1, y0: sideTop, y1: sideBottom },
         { x0, x1, y0: lidTop, y1: lidBottom },
       ];
     }
     case "ring":
-      return [{ x0: 0, x1: SIZE, y0: BAND_RING[0], y1: BAND_RING[1] }];
+      return [
+        { x0: 0, x1: SIZE, y0: BAND_RING[0], y1: BAND_RING[1] },
+        { x0: BAND_ACROSS[0], x1: BAND_ACROSS[1], y0: lidTop, y1: lidBottom },
+      ];
     case "upper":
       return [{ x0: 0, x1: SIZE, y0: lidTop, y1: BAND_UPPER }];
   }
@@ -557,10 +566,14 @@ function craftTile(kind: PickupKind) {
   paintLayer(c, { x0: 0, x1: SIZE, y0: TILE_ROWS.paint[0], y1: TILE_ROWS.paint[1] }, tint, seed);
   bandRects(kind).forEach((rect, index) => {
     paintLayer(c, rect, tint, seed + 11 + index * 6, 0.7);
+    if (PICKUP_BANDS[kind] !== "wide") return;
+    for (const x0 of [rect.x0, rect.x1 - PIPING]) {
+      paintLayer(c, { ...rect, x0, x1: x0 + PIPING }, STENCIL_CREAM, seed + 23 + index * 6, 0.5);
+    }
   });
-  // The code and lot line: in the band, or (round a canister) over the dark caps.
+  // The code and lot line, in the band.
   const band = PICKUP_BANDS[kind];
-  const ink = band === "ring" || luminance(tint) <= LIGHT_PAINT ? STENCIL_CREAM : STENCIL_BLACK;
+  const ink = luminance(tint) <= LIGHT_PAINT ? STENCIL_CREAM : STENCIL_BLACK;
   const [code, lot] = PICKUP_MARKINGS[kind];
   const [codeAt, lotAt] = band === "upper" ? [UPPER_CODE_AT, UPPER_LOT_AT] : [CODE_AT, LOT_AT];
   c.drawImage(sprayStencil(textStencil(code, ink), codeSpray(codeAt), seed), 0, 0);
@@ -721,10 +734,6 @@ for (const [kind, [column, row]] of Object.entries(PICKUP_ATLAS_TILES)) {
 place(palletCell(), ...PICKUP_PALLET_CELL);
 place(swatchCell(), ...PICKUP_SWATCH_CELL);
 place(brassCell(), ...PICKUP_BRASS_CELL);
-const webp = execFileSync(
-  "cwebp",
-  ["-quiet", "-q", ENCODE_QUALITY, "-alpha_q", "100", "-m", "6", "-o", "-", "--", "-"],
-  { input: atlas.toBuffer("image/png"), maxBuffer: 32 * 1024 * 1024 },
-);
+const webp = atlas.toBuffer("image/webp", ENCODE_QUALITY);
 await writeFile(new URL(`../public/${PICKUP_ATLAS_PATH}`, import.meta.url), webp);
 console.log(`public/${PICKUP_ATLAS_PATH}`);

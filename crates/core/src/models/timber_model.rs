@@ -26,8 +26,23 @@ const BOLT_COLOR: u32 = 0x5b554c;
 /// Height of a post's iron band and the radius of its bolt heads.
 const STRAP_HEIGHT: f64 = 0.085;
 const BOLT_RADIUS: f64 = 0.032;
-/// How much paler a member's worn chamfers are than its faces.
-const EDGE_WEAR: f64 = 1.32;
+/// How much paler a member's worn chamfers are than its faces: the upper ones, which
+/// rain, boots and light reach, draw a wall's outline against the ground it stands on.
+const EDGE_WEAR: f64 = 1.3;
+const TOP_EDGE_WEAR: f64 = 2.0;
+/// A member's brightness against its paint, and how silvered most and the other members
+/// are: dark and warm enough to stand off the pale dirt round the walls.
+const TONE: [f64; 2] = [0.7, 0.94];
+const SILVERED: [f64; 2] = [0.32, 0.56];
+const LESS_SILVERED: [f64; 2] = [0.08, 0.22];
+const MOSTLY_SILVERED: f64 = 0.7;
+/// Sun-silvered wood against its own grey (linear): the atlas's planks are warm, so
+/// the silver leans cool to come out neutral.
+const SILVER: [f64; 3] = [0.76, 0.97, 1.36];
+/// Mud splashed up a wall's foot (linear, against the wood's own grey), solid at the
+/// ground and gone by this height (m).
+const MUD: [f64; 3] = [0.62, 0.5, 0.42];
+const MUD_HEIGHT: f64 = 0.62;
 /// A post's iron bands, as shares of the height of its top over the ground.
 const BAND_HEIGHTS: [f64; 2] = [0.22, 0.78];
 /// Where a post snapped: its fibres torn in bundles about [`TORN_BUNDLE`] across, the
@@ -44,11 +59,15 @@ const TORN_SPLINTERS: usize = 5;
 const FRESH_WOOD: u32 = 0xb98a5a;
 
 /// The timber atlas (`scripts/generate-wood-texture.ts`): [`GRAIN_ROWS`] rows of
-/// flat-sawn plank faces, each tileable along the grain, over a row of
-/// [`END_CELLS`] end-grain cells.
+/// flat-sawn plank faces, each tileable along the grain, over a row that starts with
+/// [`END_CELLS`] end-grain cells, two by two; the rest of it is a cargo crate's
+/// stencilled lid panels and strap (`crate_model.rs`).
 pub const TIMBER_TEXTURE: &str = "textures/wood/timber.webp";
 const GRAIN_ROWS: usize = 3;
 const END_CELLS: usize = 4;
+/// End-grain cells to a side of their block, and the atlas share one spans.
+const END_GRID: usize = 2;
+const END_SPAN: f64 = 0.125;
 /// Metres of board the atlas width spans along the grain, and one row across it.
 const GRAIN_SPAN: f64 = 2.4;
 const ROW_SPAN: f64 = 0.6;
@@ -57,7 +76,7 @@ const ATLAS_INSET: f64 = 0.02;
 /// The average sRGB colour of the atlas's plank faces. A member's tint is its
 /// paint divided by it, so the textured wood averages the paint it replaces:
 /// posts stay darker than beams, and beams keep their alternating tones.
-const PLANK_AVERAGE: u32 = 0xbd9b74;
+const PLANK_AVERAGE: u32 = 0xba9a74;
 /// The largest edge chamfer on a member, in metres.
 const MEMBER_BEVEL: f64 = 0.03;
 
@@ -110,7 +129,8 @@ impl MemberUvs {
             } else {
                 (other(0), other(2))
             };
-            [(self.cell as f64 + u) / END_CELLS as f64, v / rows]
+            let (column, line) = (self.cell % END_GRID, self.cell / END_GRID);
+            [(column as f64 + u) * END_SPAN, (line as f64 + v) * END_SPAN]
         } else {
             let across = 3 - axis - self.grain;
             let fit = (ROW_SPAN * (1.0 - 2.0 * ATLAS_INSET) / size[across]).min(1.0);
@@ -267,6 +287,12 @@ pub(super) fn timber_member(size: DVec3, seed: i32, color: u32) -> Node {
     )
 }
 
+/// A [`timber_member`] whose arrises are worn back by `bevel`, wide enough to catch the
+/// light from the gameplay camera: a crate's battens.
+pub(super) fn worn_member(size: DVec3, seed: i32, color: u32, bevel: f64) -> Node {
+    shadowed(Arc::new(member_mesh(size, seed, bevel)), wood(color))
+}
+
 /// Only the +z face of [`timber_member`] (2 triangles instead of 12), for boards
 /// whose other faces nothing can see: the face an unchamfered member mesh would
 /// have last of its six, built alone.
@@ -401,18 +427,20 @@ fn torn_end(group: &mut Node, p: &TimberPart, end: f64) {
 }
 
 /// Weathers a batched member's wood in its vertex colours: worn, paler chamfers
-/// catch the light along every edge, and the wood darkens toward the ground
-/// where rain splashes it, greening with moss at the very foot. Each member
-/// (`seed`) has its own age, so neighbouring boards differ in tone and some
-/// have gone silver. `centre` is the member's height above the ground.
+/// catch the light along every edge, its upper faces bleach in the sun, and the wood
+/// darkens toward the ground where rain splashes it, muddy at the very foot. Each
+/// member (`seed`) has its own age, so neighbouring boards differ in tone, most
+/// have gone silver and a few newer ones keep their warmth. `centre` is the
+/// member's height above the ground.
 fn weather_wood(group: &mut Node, centre: f64, seed: i32) {
     let mut rng = Random::new(f64::from(seed) * 1.37 + 11.0);
-    let tone = rng.range(0.84, 1.1);
-    let silvered = if rng.next() < 0.3 {
-        rng.range(0.3, 0.6)
+    let tone = rng.range(TONE[0], TONE[1]);
+    let [low, high] = if rng.next() < MOSTLY_SILVERED {
+        SILVERED
     } else {
-        0.0
+        LESS_SILVERED
     };
+    let silvered = rng.range(low, high);
     for child in &mut group.children {
         let Some(drawable) = &mut child.drawable else {
             continue;
@@ -435,13 +463,18 @@ fn weather_wood(group: &mut Node, centre: f64, seed: i32) {
             let edge = normal.iter().filter(|n| n.abs() > 0.05).count() > 1;
             let height = centre + f64::from(position[1]);
             let splash = 0.6 + 0.4 * smoothstep(height, 0.0, 0.8);
-            let moss = 1.0 - smoothstep(height, 0.0, 0.3);
-            let wear = if edge { EDGE_WEAR } else { 1.0 };
+            let mud = 0.6 * (1.0 - smoothstep(height, 0.0, MUD_HEIGHT));
+            let bleached = silvered + 0.12 * f64::from(normal[1]).max(0.0);
+            let wear = match edge {
+                true if normal[1] > 0.05 => TOP_EDGE_WEAR,
+                true => EDGE_WEAR,
+                false => 1.0,
+            };
             let grey = (f64::from(color[0]) + f64::from(color[1]) + f64::from(color[2])) / 3.0;
             for (k, c) in color.iter_mut().enumerate() {
-                let aged = f64::from(*c) * (1.0 - silvered) + grey * 0.92 * silvered;
-                let green = [0.86, 1.04, 0.8][k];
-                *c = (aged * tone * splash * wear * (1.0 + (green - 1.0) * moss * 0.6)) as f32;
+                let aged = f64::from(*c) * (1.0 - bleached) + grey * SILVER[k] * bleached;
+                let worn = aged * tone * splash * wear;
+                *c = (worn * (1.0 - mud) + grey * MUD[k] * mud) as f32;
             }
         }
     }

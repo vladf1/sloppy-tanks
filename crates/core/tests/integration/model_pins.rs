@@ -52,9 +52,9 @@ fn village_scenery_is_pinned() {
         "village scenery",
         scenery_pin(MapTheme::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0x0334_8941_bbef_7cab),
-            (MAC_RELEASE, 0x2b03_15a7_54c9_8b60),
-            (LINUX_DEBUG, 0x7d7d_5148_c5d1_dffa),
+            (MAC_DEBUG, 0xa8ad_87fe_187e_6447),
+            (MAC_RELEASE, 0xcb41_0556_3caf_5504),
+            (LINUX_DEBUG, 0xe18d_fe64_3b09_9688),
         ]),
     );
 }
@@ -65,9 +65,9 @@ fn harbor_scenery_is_pinned() {
         "harbor scenery",
         scenery_pin(MapTheme::Harbor),
         platform_pin(&[
-            (MAC_DEBUG, 0x2579_221d_91e9_5548),
-            (MAC_RELEASE, 0x2579_221d_91e9_5548),
-            (LINUX_DEBUG, 0x74b5_1f76_a06d_eec8),
+            (MAC_DEBUG, 0xc897_bf01_ec5c_4759),
+            (MAC_RELEASE, 0xc897_bf01_ec5c_4759),
+            (LINUX_DEBUG, 0x978f_fdca_82b5_2040),
         ]),
     );
 }
@@ -78,16 +78,16 @@ fn quarry_scenery_is_pinned() {
         "quarry scenery",
         scenery_pin(MapTheme::Quarry),
         platform_pin(&[
-            (MAC_DEBUG, 0xcc6c_1d8d_04a5_ee8a),
-            (MAC_RELEASE, 0x2928_7362_8093_8cc1),
-            (LINUX_DEBUG, 0x3397_6e3d_5921_fcc1),
+            (MAC_DEBUG, 0x83e3_545c_f428_87ea),
+            (MAC_RELEASE, 0xc884_5da6_a8a7_e757),
+            (LINUX_DEBUG, 0x4b61_d62c_6eef_e3e7),
         ]),
     );
 }
 
 #[test]
 fn vehicles_and_wrecks_are_pinned() {
-    assert_pin("vehicles and wrecks", vehicles_pin(), 0x5eb7_8e3b_29af_69ca);
+    assert_pin("vehicles and wrecks", vehicles_pin(), 0x14fd_3cd8_e6f1_39e3);
 }
 
 #[test]
@@ -96,9 +96,9 @@ fn village_covers_are_pinned() {
         "village covers",
         covers_pin(MapId::Village),
         platform_pin(&[
-            (MAC_DEBUG, 0x5c84_e691_8bc7_7357),
-            (MAC_RELEASE, 0xe70a_da0d_a3e1_8a50),
-            (LINUX_DEBUG, 0xde69_5f2d_c018_8640),
+            (MAC_DEBUG, 0x3143_5be5_2ebe_5078),
+            (MAC_RELEASE, 0x849d_a746_4f30_63b7),
+            (LINUX_DEBUG, 0xfe56_f208_f684_c47f),
         ]),
     );
 }
@@ -108,7 +108,7 @@ fn harbor_covers_are_pinned() {
     assert_pin(
         "harbor covers",
         covers_pin(MapId::Harbor),
-        0x1ff0_772c_04b3_9139,
+        0x16c4_a286_0af8_becb,
     );
 }
 
@@ -117,6 +117,6 @@ fn quarry_covers_are_pinned() {
     assert_pin(
         "quarry covers",
         covers_pin(MapId::Quarry),
-        0x73c0_51c3_3360_a09e,
+        0xd0c8_580c_2e1a_a894,
     );
 }

@@ -27,7 +27,15 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let near = dot(textureSample(extra_texture0, extra_sampler0, p / 3.3).rgb, LUMA);
     let turned = vec2f(p.x * 0.6 + p.y * 0.8, p.y * 0.6 - p.x * 0.8) / 11.7;
     let far = textureSample(extra_texture0, extra_sampler0, turned);
-    let detail = near * (dot(far.rgb, LUMA) + 0.327) / (0.327 * 0.327 * 2.0);
+    let far_luma = dot(far.rgb, LUMA);
+    let detail = near * (far_luma + 0.327) / (0.327 * 0.327 * 2.0);
+    // Where stone gathers, the broad tile's own pebbles (a hand across, each with its lit
+    // and its shaded side) stand out of the sand: a fan reads as stones, not as a stain.
+    // Where a pixel spans most of a pebble (weak devices' low render scale) they settle into
+    // the ground's average, or they would flicker as the camera moves.
+    let settled = quarry_smoothstep(0.06, 0.11, footprint);
+    let pebbles = clamp((far_luma - 0.335) * 3.0, -0.2, 0.25) * quarry_smoothstep(0.55, 0.95, stony) * (1.0 - settled);
+    let coarse = stony * (1.0 - settled);
     // Mud plates only where the bake dried some; their crack depth joins the relief.
     var cracks = vec2f(0.0);
     if dried > 0.02 {
@@ -38,13 +46,14 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             * quarry_smoothstep(0.02, 0.55, dried);
     }
     let bake_height = dot(baked.rgb, LUMA);
-    let height = near * mix(0.35, 1.6, stony) + bake_height * SOIL_BAKE_RELIEF
+    let height = near * mix(0.6, 1.2, coarse) + bake_height * SOIL_BAKE_RELIEF
         - cracks.x * 0.04 + cracks.y * 0.03;
-    var color = baked.rgb * mix(1.0, detail, mix(0.55, 1.5, stony));
+    var color = baked.rgb * mix(1.0, detail, mix(0.8, 1.2, coarse)) * (1.0 + pebbles);
     // Dried plates are paler and cooler; the cracks hold shade and moisture.
     color *= 1.0 + cracks.y * 0.12;
     color = mix(color, color * vec3f(0.55, 0.5, 0.46), cracks.x * 0.65);
     (*s).color = color * f.vertex_color.rgb * material.color.rgb * f.tint.rgb;
+    (*s).emissive = quarry_shade((*s).color, 1.0);
     (*s).opacity = material.color.a * f.tint.a;
     (*s).normal = derivative_bump(height, 1.0, f.world, (*s).normal, f.front_facing);
 }

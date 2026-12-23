@@ -181,7 +181,10 @@ return function(test, shared, root)
 				local cap = body.Light
 				assert(mine.position == at(x, z) and mine.team == owner.team)
 				assert(mine.ownerLife == owner.life and mine.arm == Config.Mine.armSeconds)
-				assert(#body:GetDescendants() == 1 and not body.CanCollide and not cap.CanCollide)
+				assert(#body:GetDescendants() == 2 and not body.CanCollide and not cap.CanCollide)
+				local mark = body.Mark
+				assert(mark.Shape == cap.Shape and not mark.CanCollide)
+				near(mark.CFrame.Position.Y / M, top + 0.205)
 				assert(body.Shape == roblox.Enum.PartType.Cylinder)
 				near(body.CFrame.Position.X, mine.position.X)
 				near(body.CFrame.Position.Z, mine.position.Z)
@@ -215,19 +218,12 @@ return function(test, shared, root)
 					owner.team = team
 					local lane = layout.spawns(team, map.scale)[1]
 					local inward = if team == 1 then 1 else -1
-					if id == "Harbor" then
-						place(lane.X, lane.Y, 0.1)
-						place(lane.X, lane.Y + 2.75, 0.11)
-					elseif id == "Quarry" then
-						place(lane.X, lane.Y, 0.145)
-						place(lane.X, lane.Y + 3, 0.13)
-					else
-						place(lane.X, lane.Y, 0.2325)
-						place(lane.X, lane.Y + 1.25, 0.228)
-						place(lane.X, lane.Y + 3.2, 0.13)
-						place(lane.X + 4.4 * inward, lane.Y, 0.09)
-						place(lane.X - 4.4 * inward, lane.Y, 0)
-					end
+					-- One flat deck, clear of it past the pad's edge.
+					local top = if id == "Harbor" then 0.1 else 0.16
+					place(lane.X, lane.Y, top)
+					place(lane.X, lane.Y + 2.9, top)
+					place(lane.X + 4.4 * inward, lane.Y, 0)
+					place(lane.X, lane.Y + 3.4, 0)
 					place(0, 0, 0)
 				end
 			end

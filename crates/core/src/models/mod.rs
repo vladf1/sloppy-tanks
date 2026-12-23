@@ -83,6 +83,7 @@ mod house_model;
 mod house_surfaces;
 mod quarry_surfaces;
 mod water_surface;
+mod worn_steel;
 
 // Map scenery (village, harbor, quarry, extra-level floors).
 pub mod effects_scenery;
@@ -94,6 +95,7 @@ beyond_geometry! {
     mod loading_assets;
 }
 mod quarry_benches;
+mod quarry_ground_detail;
 mod quarry_machinery;
 mod quarry_ramp;
 mod quarry_relief;
@@ -102,9 +104,11 @@ mod quarry_scree;
 mod quarry_site_details;
 mod quarry_soil;
 mod quarry_terrain;
+mod quarry_yard_stones;
 mod scenery;
 mod senda_hills;
 mod senda_scenery;
+mod spawn_pads;
 mod village_atmosphere;
 mod village_ground;
 mod village_landmarks;
@@ -167,16 +171,16 @@ beyond_geometry! {
     pub use loading_assets::{node_textures, round_texture_files, scenery_texture_files};
 }
 pub use quarry_relief::{bake_quarry_ground, write_quarry_ground};
-pub use quarry_scenery::{SpawnPadShape, quarry_spawn_pad_pieces};
 pub use quarry_soil::{QUARRY_SOIL_SIZE, bake_quarry_soil};
 pub use quarry_terrain::sand_accum;
-pub use scenery::{MapTheme, Scenery, build_scenery, create_arena_floor, create_spawn_pads};
+pub use scenery::{MapTheme, Scenery, build_scenery, create_arena_floor};
+pub use spawn_pads::{SPAWN_PAD_RADIUS, SPAWN_PAD_TOP, create_spawn_pads};
 pub use village_atmosphere::{CHIMNEY_SMOKE_NODE, SmokeCover};
 pub use village_ground::{
     GROUND_PLAN_SIZE, PLAN_SQUARES, VILLAGE_GROUND_BAKE, bake_village_ground,
 };
 pub use village_landmarks::WATERWHEEL;
-pub use village_roads::is_village_dirt;
+pub use village_roads::{in_village_square, is_village_dirt};
 pub use village_scenery::VillageScenery;
 
 /// Names of the vehicle parts the TypeScript kept in `userData`. Every vehicle
@@ -207,6 +211,9 @@ pub mod part {
     /// The soft occlusion band on the deck round a turret's foot (a turret part, so
     /// it turns with it); wrecks leave it out.
     pub const TURRET_OCCLUSION: &str = "turret-occlusion";
+    /// The team's sign on a tracked hull's skirts; wrecks, shared by both teams, leave
+    /// it out.
+    pub const SKIRT_SIGN: &str = "skirt-sign";
 }
 
 /// The side a vehicle, flag or spawn pad belongs to; indexes [`TEAM_COLORS`].

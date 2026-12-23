@@ -56,9 +56,9 @@ WreckFire.EMBER_MOST = 5
 -- the fire, whatever the flames' flicker.
 WreckFire.FIRE_LIGHT_HEIGHT = 3.2
 WreckFire.FIRE_LIGHT_SHARE = 0.8
--- Oily black smoke at the fire, paling to grey as it climbs.
+-- Oily black smoke at the fire, paling to charcoal as it climbs.
 WreckFire.SOOT = 0x1f1d1c
-WreckFire.SOOT_HIGH = 0x757371
+WreckFire.SOOT_HIGH = 0x3f3e3f
 -- The original's wind (m/s), which leans the column.
 WreckFire.WIND = Vector3.new(0.9, 0, -0.35)
 

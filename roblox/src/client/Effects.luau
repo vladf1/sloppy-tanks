@@ -266,13 +266,15 @@ local function missilePlume(part: BasePart, weapon: string, phase: number, scale
 	-- speed. Unlike a tracer, the smoke stays in the world after impact.
 	local smoke = Instance.new("ParticleEmitter")
 	smoke.Texture = DUST_TEXTURE
+	-- Dark enough to stand out as a line over pale ground: it shows where a rocket
+	-- came from.
 	smoke.Color = ColorSequence.new({
 		ColorSequenceKeypoint.new(0, Color3.fromHex("ffb35a")),
-		ColorSequenceKeypoint.new(0.07, Color3.fromHex("c4c0b8")),
-		ColorSequenceKeypoint.new(1, Color3.fromHex("c4c0b8")),
+		ColorSequenceKeypoint.new(0.07, Color3.fromHex("85858a")),
+		ColorSequenceKeypoint.new(1, Color3.fromHex("85858a")),
 	})
-	smoke.Size = NumberSequence.new(0.3 * M, 1.15 * M)
-	smoke.Transparency = NumberSequence.new(0.68, 1)
+	smoke.Size = NumberSequence.new(0.4 * M, 0.95 * M)
+	smoke.Transparency = NumberSequence.new(0.28, 1)
 	smoke.Lifetime = SMOKE_LIFE
 	smoke.Speed = NumberRange.new(0.35 * M)
 	smoke.SpreadAngle = Vector2.new(40, 40)
@@ -483,8 +485,12 @@ local function makeFlash(): FlashEntry
 	smoke.Enabled = false
 	smoke.Texture = DUST_TEXTURE
 	smoke.Color = ColorSequence.new(Color3.fromHex("c8c4bc"))
-	smoke.Size = NumberSequence.new(0.45 * M, 2 * M)
-	smoke.Transparency = NumberSequence.new(0.31, 1)
+	smoke.Size = NumberSequence.new(0.5 * M, 2.1 * M)
+	smoke.Transparency = NumberSequence.new(0.5, 1)
+	-- The wind draws it out as it thins (SMOKE_DRAW_RATE), so it lies as a haze rather
+	-- than standing as round balls.
+	smoke.Squash = NumberSequence.new(0, -0.5)
+	smoke.Acceleration = Vector3.new(0.9, 0, -0.35) * M
 	smoke.Lifetime = NumberRange.new(0.6, 1.2)
 	smoke.Speed = NumberRange.new(1.5 * M, 4 * M)
 	smoke.EmissionDirection = Enum.NormalId.Front

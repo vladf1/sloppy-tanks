@@ -63,6 +63,7 @@ pub(super) fn place(at: [f64; 3], euler: [f64; 3]) -> DMat4 {
 }
 
 /// A translation only.
+#[inline(never)]
 pub(super) fn at(position: [f64; 3]) -> DMat4 {
     DMat4::from_translation(DVec3::from_array(position))
 }

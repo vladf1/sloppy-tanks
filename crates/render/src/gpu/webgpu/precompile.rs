@@ -60,11 +60,11 @@ impl LayoutKind {
     pub fn groups(self) -> &'static [&'static [wgpu::BindGroupLayoutEntry]] {
         use super::resources::{
             BLOOM_ENTRIES, FRAME_ENTRIES, MATERIAL_ENTRIES, MIPMAP_SOURCE_ENTRIES,
-            OCCLUSION_ENTRIES, OUTPUT_ENTRIES, TEXTURED_ENTRIES,
+            OCCLUSION_ENTRIES, OUTPUT_ENTRIES, WATER_ENTRIES,
         };
         match self {
             LayoutKind::Surface => &[FRAME_ENTRIES, MATERIAL_ENTRIES],
-            LayoutKind::Water => &[FRAME_ENTRIES, TEXTURED_ENTRIES],
+            LayoutKind::Water => &[FRAME_ENTRIES, WATER_ENTRIES],
             LayoutKind::Output => &[OUTPUT_ENTRIES],
             LayoutKind::Bloom => &[BLOOM_ENTRIES],
             LayoutKind::Occlusion => &[OCCLUSION_ENTRIES],

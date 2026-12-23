@@ -7,8 +7,8 @@
 // sits on the origin, 3 a tracer centred like a streak, white-hot at its head and
 // fading down a tapered tail, 4 (plus a seed fraction) a licking flame based like
 // a tongue, rising out of its opening in tongues that burn from yellow through
-// orange to red, 5 firelight lying flat on the ground. Tint = linear HDR color
-// and opacity.
+// orange to red, 5 emberlight on the lip of a round opening, in the plane of its
+// direction. Tint = linear HDR color and opacity.
 fn streak_hash(p: vec2f) -> f32 {
     var q = fract(vec3f(p.x, p.y, p.x) * 0.1031);
     q += dot(q, q.yzx + 33.33);
@@ -87,6 +87,9 @@ fn streak_flame(s: ptr<function, Surface>, f: EffectFragment, kind: f32) {
     (*s).opacity *= body * (0.25 + 0.75 * smoothstep(0.0, 0.55, temperature));
 }
 
+// Where an opening's lip lies on its glow's quad (1 / `RIM_GLOW_REACH`).
+const RIM_LIP: f32 = 0.667;
+
 fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let kind = f.instance_data.w;
     let across = abs(f.uv.x * 2.0 - 1.0);
@@ -102,7 +105,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let radius = length(f.uv * 2.0 - 1.0);
         let fall = clamp(1.0 - radius, 0.0, 1.0);
         shape = fall * fall;
-        core = pow(fall, 6.0);
+        // Only a flash burns white at its heart; a fire's bloom stays its own colour.
+        core = pow(fall, 6.0) * smoothstep(1.6, 2.6, f.tint.r);
     } else if kind < 2.5 {
         // A tongue of flame: wide and white at its base, ragged and licking to
         // its tip.
@@ -114,13 +118,14 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         shape = body * smoothstep(0.0, 0.08, along) * (1.0 - smoothstep(0.7, 1.0, along));
         core = body * (1.0 - smoothstep(0.0, 0.45, along)) * (1.0 - smoothstep(0.0, half_width * 0.5, across)) * 0.6;
     } else if kind > 4.5 {
-        // Firelight on the ground: soft, brightest under the fire, its edge
-        // trembling with the flames.
+        // Emberlight on an opening's lip: mostly on the wall just inside it, a breath of
+        // it on the deck, and only where the coals below burn, so it never closes into
+        // a ring.
         let point = f.uv * 2.0 - 1.0;
-        let wobble = streak_noise(point * 3.0 + vec2f(frame.camera_position.w * 1.7, 0.0)) - 0.5;
-        let r = length(point) + wobble * 0.18;
-        let fall = clamp(1.0 - r, 0.0, 1.0);
-        (*s).opacity *= fall * fall * (1.0 - smoothstep(0.85, 1.0, length(point)));
+        let at = length(point);
+        let ring = smoothstep(RIM_LIP * 0.68, RIM_LIP * 0.93, at) * (1.0 - smoothstep(RIM_LIP * 0.93, 1.0, at));
+        let coals = smoothstep(0.3, 0.75, streak_noise(point * 1.7 + f.instance_data.xz * 9.0 + 7.3));
+        (*s).opacity *= ring * ring * (0.12 + 0.88 * coals);
         return;
     } else if kind > 3.5 {
         streak_flame(s, f, kind);
@@ -129,7 +134,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         // A tracer: a slim white-hot core at the head, the team's glow widening
         // a little and dying away exponentially down the tail.
         let tail = along;
-        let falloff = exp((tail - 1.0) * 3.2);
+        let falloff = exp((tail - 1.0) * 2.8);
         let half_width = 0.35 + 0.65 * tail;
         let body = 1.0 - smoothstep(0.0, half_width, across);
         shape = body * body * falloff * smoothstep(0.0, 0.08, tail) * (1.0 - smoothstep(0.97, 1.0, tail));

@@ -63,6 +63,8 @@ export type Group = {
 			box: { number }?,
 			-- Earlier body mesh with the same local geometry and finish.
 			template: number?,
+			-- The board of its shape that a timber member draws with (`grains.rs`).
+			grain: number?,
 			-- Bytes that are no mesh (an image's pixels, a variant's placements).
 			data: boolean?,
 		}
@@ -489,6 +491,11 @@ local CUTOUTS_CAST_SHADOWS = false
 -- the crown draws green. (The environment specular stays on: it carries much of the
 -- light in shade, Look.luau.)
 local CUTOUT_MATERIAL = Enum.Material.Fabric
+-- The maps' ground images' surface, rough too: on SmoothPlastic a blast's light left a
+-- yellow blot on the grass, its own reflection, and the sun a plastic sheen on the dirt.
+-- Under an image Fabric, Ground and Plastic each add 0.05 to 0.1 ms of GPU to a 3.9 ms
+-- frame that is mostly ground; Sand looks like Fabric and costs what SmoothPlastic does.
+local GROUND_MATERIAL = Enum.Material.Sand
 
 -- Whether image `id` carries alpha (the exporter ships RGBA only for images that cut
 -- out, export-levels bake.rs `Baker::image`).
@@ -497,6 +504,12 @@ local function cutsOut(id: number): boolean
 	-- loaded the group, and its cards then filled their cut-out texels black.
 	local entry: ImageEntry? = imagesGroup().models[id]
 	return entry ~= nil and entry.channels == 4
+end
+
+-- Whether image `id` is one of a map's ground images (export-levels bake.rs `set_ground`).
+local function isGround(id: number): boolean
+	local entry: ImageEntry? = imagesGroup().models[id]
+	return entry ~= nil and string.match(entry.name, "^ground_") ~= nil
 end
 
 -- Groups whose bytes could not be read, warned about once: their chunks build nothing,
@@ -641,13 +654,22 @@ function dress(group: Group, id: number, part: MeshPart, seeThrough: boolean)
 	part.Massless = true
 	part.Color = Color3.new(1, 1, 1)
 	local cutout = imageId ~= nil and cutsOut(imageId)
+	if imageId and isGround(imageId) then
+		part:SetAttribute("Ground", true)
+	end
 	part.Material = if cutout
 		then CUTOUT_MATERIAL
+		elseif imageId and isGround(imageId) then GROUND_MATERIAL
 		else NativeMaterials.material(group.chunks[id].material)
 	part.CastShadow = not cutout or CUTOUTS_CAST_SHADOWS
 	if seeThrough then
-		-- The harbor's foam over the terrain water: its vertices' opacity blends only on
-		-- a part Roblox draws as transparent, and foam casts no shadow.
+		-- The water's foam: its vertices' opacity blends only on a part Roblox draws as
+		-- transparent, its bubbles are the lace tile, and it casts no shadow.
+		local lace = MeshData.namedImage("water_lace")
+		if lace then
+			part.TextureContent = lace
+		end
+		part.Material = CUTOUT_MATERIAL
 		part.Transparency = CUTOUT_TRANSPARENCY
 		part.CastShadow = false
 	end

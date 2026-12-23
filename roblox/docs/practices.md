@@ -15,7 +15,7 @@ from screenshots alone:
 - The Rust code is the single source of truth: the port never types in a value it can
   generate. `roblox/tools/export-levels` (`bun roblox/tools/export-levels.ts`) writes
   the layouts (`LevelData.luau`), the Neighborhood's scenery (`NeighborhoodData.luau`),
-  the water (`WaterData.luau`), the rules and tuning (`GameData.luau`: balance, maps,
+  the rules and tuning (`GameData.luau`: balance, maps,
   spawn lanes, bot profiles, cameras) and the meshes and textures (`Meshes/*`,
   `build/`). Never edit those by hand. `Config`, `Layout` and `BotRules` read
   `GameData` and add only the conversion to studs and the port's own values.

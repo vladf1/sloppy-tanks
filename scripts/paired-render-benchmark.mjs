@@ -586,12 +586,16 @@ function pageInstruments({ settingsJson, freezeClock, hz }) {
     return row;
   };
 
-  /** `count` frames from frame `first` of the `--hz` timeline starting at `origin` (ms). */
+  /** `count` frames from frame `first` of the `--hz` timeline starting at `origin` (ms).
+   * Every frame but the first falls a quarter tick past the simulation's ticks: on them,
+   * rounding (which differs with the second `origin` is) would decide whether a frame runs
+   * one tick, none or two, and two runs would time slightly different matches. */
   bench.run = async ({ first, count, origin, probeLast }) => {
     const rows = [];
     for (let index = 0; index < count; index++) {
       const frame = first + index;
-      const row = await bench.step(origin + frame * (1000 / hz), probeLast && index === count - 1);
+      const time = origin + frame * (1000 / hz) + (frame > 0 ? 1000 / 240 : 0);
+      const row = await bench.step(time, probeLast && index === count - 1);
       row.frame = frame;
       rows.push(row);
     }
@@ -718,13 +722,18 @@ async function startRound(pages) {
   return { origin, first: frame };
 }
 
-/** The measured blocks: every page runs each block's frames, in an order that rotates. */
-async function measure(pages, { origin, first }) {
+/**
+ * The measured blocks: every page runs each block's frames, in an order that rotates. Each
+ * pass starts the rotation on another page: a costly moment, such as a kill, falls in the same
+ * blocks every pass, and one order would always measure a build at the same place in line.
+ */
+async function measure(pages, { origin, first }, pass) {
+  const shift = pass * Math.max(1, Math.floor(pages.length / settings.passes));
   const rows = pages.map(() => []);
   for (let block = 0; block < settings.blocks; block++) {
     const start = first + block * settings.blockFrames;
     for (let turn = 0; turn < pages.length; turn++) {
-      const index = (turn + block) % pages.length;
+      const index = (turn + block + shift) % pages.length;
       const blockRows = await pages[index].page.evaluate((args) => window.__bench.run(args), {
         first: start,
         count: settings.blockFrames,
@@ -1171,7 +1180,7 @@ try {
     } else {
       passes.push({
         order: order.map((build) => build.label),
-        rows: await measure(pages, timeline),
+        rows: await measure(pages, timeline, pass),
       });
     }
     for (const { context } of pages) await context.close();

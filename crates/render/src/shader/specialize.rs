@@ -48,7 +48,8 @@ fn is_ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// Removes `//` and `/* */` comments (WGSL has no string literals) and blank lines.
+/// Removes `//` and `/* */` comments (WGSL has no string literals), blank lines and
+/// indentation, which the page's shader tables would otherwise download.
 fn strip_comments(code: &str) -> String {
     let bytes = code.as_bytes();
     let mut out = String::with_capacity(code.len());
@@ -86,11 +87,7 @@ fn strip_comments(code: &str) -> String {
     }
     out.push_str(&code[start..]);
     let mut lines = String::with_capacity(out.len());
-    for line in out
-        .lines()
-        .map(str::trim_end)
-        .filter(|line| !line.is_empty())
-    {
+    for line in out.lines().map(str::trim).filter(|line| !line.is_empty()) {
         lines.push_str(line);
         lines.push('\n');
     }
@@ -746,7 +743,7 @@ mod tests {
         let vertex = entry_point_source(code, "vs");
         assert_eq!(
             vertex,
-            "enable f16;\nconst SCALE: f32 = 2.0;\nstruct Out {\n    @builtin(position) clip: vec4f,\n    @location(0) uv: vec2f,\n}\n@group(0) @binding(0) var<uniform> scale: vec4f;\nfn place(p: vec2f) -> vec4f { return vec4f(p * SCALE, 0.0, 1.0) * scale; }\n@vertex\nfn vs(@location(0) p: vec2f) -> Out { return Out(place(p), p * 1e2); }\n"
+            "enable f16;\nconst SCALE: f32 = 2.0;\nstruct Out {\n@builtin(position) clip: vec4f,\n@location(0) uv: vec2f,\n}\n@group(0) @binding(0) var<uniform> scale: vec4f;\nfn place(p: vec2f) -> vec4f { return vec4f(p * SCALE, 0.0, 1.0) * scale; }\n@vertex\nfn vs(@location(0) p: vec2f) -> Out { return Out(place(p), p * 1e2); }\n"
         );
         let fragment = entry_point_source(code, "fs");
         assert!(fragment.contains("alias Color") && fragment.contains("var tint_texture"));

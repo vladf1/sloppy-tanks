@@ -16,8 +16,8 @@ import { fbm, lattice, mix, smooth } from "./texture-noise";
 //   (`house_surfaces.rs`, unflipped): each row's top is a course's butt edge at
 //   the eave side, keyways run up from it and the next course's butt shades the
 //   row's bottom.
-// - stucco: a fine dash finish of tiny rounded bumps, near white so the paint tints
-//   it.
+// - stucco: hand-floated plaster, sandy, with the float's lumps, near white so
+//   the paint tints it.
 // - solar: a roof array's cells, dark navy in fine silver gaps, in its own colours.
 //
 // Name images on the command line to draw only those (`bun scripts/generate-house-textures.ts solar`).
@@ -249,38 +249,18 @@ async function save(name: string, paint: (u: number, v: number) => number[], pix
   });
 }
 
-// Stucco: a fine dash finish, one tiny rounded bump beside the next (128 across the
-// tile, half a centimetre each at the walls' 0.6 m tile) with no larger pattern, so
-// the tile repeats across a wall unseen. The crevices between bumps are a little
-// darker than their tops.
+// Stucco: hand-floated plaster over the walls' 2.4 m tile. Its sand is a centimetre
+// across, for a tank's seat; the float's lumps, a hand to a forearm wide, still read
+// from the gameplay camera. Nothing larger, so the tile repeats across a wall unseen.
+// Scaled to an average of `STUCCO_AVERAGE`.
 {
-  const cells = 128;
-  const rng = new Random(4107);
-  const bumps = Array.from({ length: cells * cells }, (_, i) => ({
-    x: ((i % cells) + rng.range(0.2, 0.8)) / cells,
-    y: (Math.floor(i / cells) + rng.range(0.2, 0.8)) / cells,
-    radius: rng.range(0.45, 0.72) / cells,
-    height: rng.range(0.55, 1),
-  }));
-  const grit = lattice(42, true);
+  const sand = lattice(42, true);
+  const lumps = lattice(43, true);
   await save("stucco", (u, v) => {
-    const cx = Math.floor(u * cells);
-    const cy = Math.floor(v * cells);
-    let height = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const gx = cx + dx;
-        const gy = cy + dy;
-        const bump =
-          bumps[(((gy % cells) + cells) % cells) * cells + (((gx % cells) + cells) % cells)];
-        const t =
-          Math.hypot(u - bump.x - Math.floor(gx / cells), v - bump.y - Math.floor(gy / cells)) /
-          bump.radius;
-        if (t < 1) height = Math.max(height, bump.height * Math.sqrt(1 - t * t));
-      }
-    }
-    const shade = 0.84 + 0.16 * height + (tileable(grit, u, v, 400, 2) - 0.375) * 0.03;
-    return [250, 247, 240].map((c) => c * shade);
+    const grain = tileable(sand, u, v, 240, 2) - 0.375;
+    const lump = tileable(lumps, u, v, 26, 2) - 0.375;
+    const shade = 0.914 + grain * 0.22 + lump * 0.115;
+    return [250, 247, 240].map((c) => Math.min(c * shade, 255));
   });
 }
 

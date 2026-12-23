@@ -25,12 +25,12 @@ const CLUSTER: usize = 16;
 /// water pixel's centre may sit a little outside the polygon that shades it.
 const SAMPLED_TEXELS: f32 = 2.0;
 /// How far (NDC) past the point a pixel's distortion samples the harbor's far water
-/// reads its reflection: its outermost streak taps sit 2.3 smears away, a smear
+/// reads its reflection: its outermost streak taps sit 1.6 smears away, a smear
 /// reaching 0.004 across and `HARBOR_SMEAR` (0.011) down the view in texture
 /// coordinates, which span half of NDC (`water.wgsl`). Culling ignores these taps
 /// (they only blend in a share of what lies nearby), but the reflection's scissor
 /// keeps the texels they read.
-pub const REFLECTION_SMEAR_REACH: Vec2 = Vec2::new(2.0 * 2.3 * 0.004, 2.0 * 2.3 * 0.011);
+pub const REFLECTION_SMEAR_REACH: Vec2 = Vec2::new(2.0 * 1.6 * 0.004, 2.0 * 1.6 * 0.011);
 /// Columns and rows of the grid of reflection cells that water samples, one bit
 /// each. A cell spans 16 texels of a 512 reflection: fine enough to follow a creek
 /// across the view, coarse enough that a sphere tests a few rows.
@@ -428,8 +428,8 @@ mod tests {
     fn the_smear_reach_matches_the_water_shader() {
         let water = include_str!("shaders/water.wgsl");
         assert!(water.contains("const HARBOR_SMEAR = 0.011;"));
-        assert!(water.contains("vec2f(normal.x * 0.004, HARBOR_SMEAR) * far"));
-        assert!(water.contains("mirror_uv - smear * 2.3"));
+        assert!(water.contains("vec2f(normal.x * 0.004, HARBOR_SMEAR) * mix(0.25, 1.0, far)"));
+        assert!(water.contains("mirror_uv - smear * 1.6"));
     }
 
     #[test]

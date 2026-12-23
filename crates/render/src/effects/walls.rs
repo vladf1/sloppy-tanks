@@ -11,7 +11,7 @@
 
 use glam::Vec3;
 use sloppy_core::sim::house_layout::{HouseDesign, WallFinish};
-use sloppy_core::sim::{CoverKind, RenderState};
+use sloppy_core::sim::{CoverKind, RenderState, SimEvent, SimEventType};
 
 use super::pool::PoolBuffer;
 
@@ -60,7 +60,7 @@ pub struct LightBlocker {
 }
 
 /// A brick cottage's walls, for the chips a hit knocks off them.
-const BRICK: u32 = 0x8e5240;
+pub const BRICK: u32 = 0x8e5240;
 
 /// One solid cover's axis-aligned box (its navigation footprint): centre, half
 /// extents and height.
@@ -536,6 +536,23 @@ impl Walls {
         })
     }
 
+    /// The cottage's outer wall that `event`'s broken part stood in, if it did: its pieces
+    /// come out of that face, whether the shell broke in or a burst inside blew it out.
+    pub fn breached(&self, event: &SimEvent) -> Option<Strike> {
+        if event.kind != SimEventType::Shatter || event.cover_kind != Some(CoverKind::House) {
+            return None;
+        }
+        self.strike(event.x, event.height.unwrap_or(1.0), event.z)
+            .filter(|strike| {
+                let (dx, dz) = (
+                    event.x - f64::from(strike.point.x),
+                    event.z - f64::from(strike.point.z),
+                );
+                let out = dx * f64::from(strike.normal.x) + dz * f64::from(strike.normal.z);
+                strike.material == WallMaterial::Siding && out.abs() < STRIKE_REACH
+            })
+    }
+
     /// The hard wall a shell struck at `(x, y, z)`: steel or stone, the nearest face
     /// and the room around the point.
     pub fn strike(&self, x: f64, y: f64, z: f64) -> Option<Strike> {
@@ -767,6 +784,29 @@ mod tests {
         // In its room the walls already hold the light; far off, nothing is near.
         assert!(walls.light_blocker(Vec3::new(24.5, 1.0, 2.0)).is_none());
         assert!(walls.light_blocker(Vec3::new(40.0, 1.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn a_part_out_of_a_cottage_wall_names_the_wall_and_one_from_inside_none() {
+        let walls = cottage();
+        let shatter = |x: f64, z: f64, kind| SimEvent {
+            cover_kind: Some(kind),
+            height: Some(1.4),
+            ..SimEvent::at(SimEventType::Shatter, x, z)
+        };
+        let wall = walls.breached(&shatter(24.0, 3.4, CoverKind::House));
+        assert_eq!(wall.expect("the gable wall").normal, Vec3::Z);
+        // The room's middle, and a timber wall's board.
+        assert!(
+            walls
+                .breached(&shatter(24.0, 0.0, CoverKind::House))
+                .is_none()
+        );
+        assert!(
+            walls
+                .breached(&shatter(24.0, 3.4, CoverKind::Timber))
+                .is_none()
+        );
     }
 
     #[test]

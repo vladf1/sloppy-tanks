@@ -7,6 +7,8 @@
 
 use glam::{DVec2, DVec3};
 
+use crate::paint::Corner;
+
 const LUMA: DVec3 = DVec3::new(0.2126, 0.7152, 0.0722);
 /// `LAMINA_SHADE`: the beds' value where their cross-bedded laminae were.
 const LAMINA_SHADE: f64 = 0.97;
@@ -68,9 +70,9 @@ fn bed_color(layer: f64) -> DVec3 {
     let hex = if h > 0.92 {
         0xe0cdb0
     } else if h > 0.8 {
-        0x84402e
+        0x945442
     } else if h > 0.55 {
-        0xa44a2e
+        0xad5638
     } else if h > 0.2 {
         0xb85e3a
     } else {
@@ -154,15 +156,9 @@ pub fn color(p: DVec3, n: DVec3, uv: DVec2, ground: DVec3) -> DVec3 {
         smoothstep(0.55, 0.15, n.y.abs())
     };
     let varnish_weathered = 1.0 - sawn * (1.0 - worked * 0.6);
-    let varnish_reach = if backdrop || !rocky {
-        0.7
-    } else if cover_rock {
-        0.62
-    } else {
-        0.4
-    };
+    let varnish_reach = if backdrop || !rocky { 0.7 } else { 0.4 };
     let varnish = MEAN_VARNISH * steep * 0.8 * varnish_reach * varnish_weathered;
-    rock = rock.lerp(rock * DVec3::new(0.55, 0.45, 0.38), varnish);
+    rock = rock.lerp(rock * DVec3::new(0.55, 0.47, 0.42), varnish);
     rock *= 1.0 + (0.82 + 0.34 * strata_hash(rock_layer.floor() * 1.7 + 0.4) - 1.0) * worked;
     // Chipped lips are fresh, paler stone; partings and joints hold shade.
     let face_wear = uv.y - sawn_cut * 3.0 - if loose { 6.0 } else { 0.0 };
@@ -186,14 +182,14 @@ pub fn color(p: DVec3, n: DVec3, uv: DVec2, ground: DVec3) -> DVec3 {
     if cover_rock {
         let outcrop_tone = value_noise(DVec2::new(p.x, p.z) / 23.0 + DVec2::new(5.3, -2.1));
         rock *= DVec3::new(1.05, 1.02, 0.97).lerp(
-            DVec3::new(0.93, 0.83, 0.78),
+            DVec3::new(0.96, 0.89, 0.85),
             smoothstep(0.25, 0.75, outcrop_tone),
         );
     }
     // A film of fine dust dulls every top.
     let dust_film = top * if outcrop { 0.45 } else { 0.3 };
-    let dusted = DVec3::splat(rock.dot(LUMA)) * DVec3::new(1.06, 0.98, 0.9);
-    rock = rock.lerp(dusted, dust_film) * (1.0 - top * 0.08);
+    let dusted = DVec3::splat(rock.dot(LUMA)) * DVec3::new(1.09, 0.97, 0.9);
+    rock = rock.lerp(dusted, dust_film) * (1.0 + top * if outcrop { 0.07 } else { -0.08 });
     // Ledge undersides sit in their own shade.
     rock *= 1.0 - 0.28 * smoothstep(-0.05, -0.7, n.y);
     // The feet: soiled where they meet the floor, and darker where the sky is half
@@ -205,8 +201,7 @@ pub fn color(p: DVec3, n: DVec3, uv: DVec2, ground: DVec3) -> DVec3 {
     rock = rock.lerp(ground * 0.86, foot * if loose { 0.2 } else { 0.55 });
     rock *= 1.0 - splash * if loose { 0.3 } else { 1.0 };
     if outcrop {
-        let low = if loose { 0.86 } else { 0.7 };
-        rock *= low + (1.0 - low) * smoothstep(0.0, 3.0, lift);
+        rock *= 0.86 + 0.14 * smoothstep(0.0, 3.0, lift);
     }
     // Loose stones are the floor's own stone under a film of its dust.
     if loose {
@@ -222,14 +217,101 @@ pub fn color(p: DVec3, n: DVec3, uv: DVec2, ground: DVec3) -> DVec3 {
     rock * ROBLOX_FACE_WARMTH.lerp(ROBLOX_CAP_WARMTH, up)
 }
 
+/// Metres between an outcrop's beds, and the height of the lit ledge on some.
+const BED_HEIGHT: f64 = 0.46;
+const LEDGE: f64 = 0.09;
+
+/// Where `p` lies up an outcrop's beds: they dip and roll across the rock.
+fn bed_height(p: DVec3) -> f64 {
+    p.y + (p.x * 0.55 + p.z * 0.4).sin() * 0.14
+}
+
+/// How bed `k` shades against the rock's own colour: light and dark beds by turns, no two
+/// alike.
+fn bed_shade(k: f64) -> DVec3 {
+    let odd = k.rem_euclid(2.0) >= 1.0;
+    let own = strata_hash(k + 40.0);
+    if odd {
+        DVec3::new(0.72, 0.66, 0.62) * (0.9 + 0.2 * own)
+    } else {
+        DVec3::new(1.14, 1.16, 1.18) * (0.92 + 0.2 * own)
+    }
+}
+
+/// An outcrop's side, in beds: the original draws them per pixel, which a rock's corners
+/// are too far apart to carry, so each triangle is cut along them. A pale ledge tops
+/// every light bed.
+pub fn beds(tri: [Corner; 3]) -> Vec<([Corner; 3], DVec3)> {
+    let heights = tri.map(|c| bed_height(c.position));
+    let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mut pieces = vec![tri];
+    // Each corner carries its height, so a piece cut from a piece keeps the same beds.
+    for piece in &mut pieces {
+        for (corner, height) in piece.iter_mut().zip(heights) {
+            corner.alpha = height;
+        }
+    }
+    for k in (low / BED_HEIGHT).floor() as i64..=(high / BED_HEIGHT).ceil() as i64 {
+        let top = k as f64 * BED_HEIGHT;
+        for level in [top - LEDGE, top] {
+            let mut next = Vec::with_capacity(pieces.len() + 2);
+            for piece in pieces {
+                crate::paint::cut(piece, piece.map(|c| c.alpha), level, &mut next);
+            }
+            pieces = next;
+        }
+    }
+    pieces
+        .into_iter()
+        .map(|piece| {
+            let at = piece.iter().map(|c| c.alpha).sum::<f64>() / 3.0 / BED_HEIGHT;
+            let shade = bed_shade(at.floor());
+            let ledge = at.fract() > 1.0 - LEDGE / BED_HEIGHT && shade.x > 0.85;
+            (
+                piece,
+                if ledge {
+                    DVec3::new(1.5, 1.72, 1.9)
+                } else {
+                    shade
+                },
+            )
+        })
+        .collect()
+}
+
 /// The warmth the original's lighting gives sandstone over Roblox's (linear, per
 /// channel): on its caps, and on its faces.
-const ROBLOX_CAP_WARMTH: DVec3 = DVec3::new(1.36, 1.27, 0.85);
-const ROBLOX_FACE_WARMTH: DVec3 = DVec3::new(1.0, 0.78, 0.5);
+const ROBLOX_CAP_WARMTH: DVec3 = DVec3::new(1.27, 1.09, 0.9);
+const ROBLOX_FACE_WARMTH: DVec3 = DVec3::new(1.42, 1.13, 0.84);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A side cut into beds keeps its area and carries both light and dark ones.
+    #[test]
+    fn a_side_is_cut_into_beds() {
+        let corner = |x: f64, y: f64| Corner {
+            position: DVec3::new(x, y, 0.0),
+            normal: DVec3::Z,
+            uv: DVec2::ZERO,
+            channels: DVec3::ZERO,
+            alpha: 0.0,
+        };
+        let pieces = beds([corner(0.0, 0.0), corner(3.0, 0.0), corner(0.0, 3.0)]);
+        let area: f64 = pieces
+            .iter()
+            .map(|(t, _)| {
+                let [a, b, c] = t.map(|c| c.position);
+                (b - a).cross(c - a).length() / 2.0
+            })
+            .sum();
+        assert!((area - 4.5).abs() < 1e-6, "{area}");
+        for dark in [true, false] {
+            assert!(pieces.iter().any(|(_, s)| (s.x < 0.85) == dark));
+        }
+    }
 
     /// Cover rocks read as red-orange sandstone, not the photo's pale beige: their
     /// faces are warmer (red well over blue) and their caps paler than their faces.

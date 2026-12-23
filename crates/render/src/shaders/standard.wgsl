@@ -43,9 +43,18 @@ fn brdf_ggx(l: vec3f, v: vec3f, n: vec3f, f0: vec3f, f90: f32, roughness: f32) -
     return f_schlick(f0, f90, dot_vh) * v_ggx_smith_correlated(alpha, dot_nl, dot_nv) * d_ggx(alpha, dot_nh);
 }
 
+// The normal reflectance up to which `brdf_ggx_multiscatter` leaves out the light
+// scattered more than once. For plain (non-metal) surfaces, at 0.04, that is at most
+// 2.1e-5 of the light (at any roughness and angle), a third of an 8-bit step under the
+// sun, for two table samples in every sunlit pixel. Metals keep it.
+const SINGLE_SCATTER_F0: f32 = 0.05;
+
 // r185 BRDF_GGX_Multiscatter: single scattering plus Turquin's energy compensation.
 fn brdf_ggx_multiscatter(l: vec3f, v: vec3f, n: vec3f, f0: vec3f, f90: f32, roughness: f32) -> vec3f {
     let single = brdf_ggx(l, v, n, f0, f90, roughness);
+    if max(max(f0.r, f0.g), f0.b) <= SINGLE_SCATTER_F0 {
+        return single;
+    }
     let dot_nl = clamp(dot(n, l), 0.0, 1.0);
     let dot_nv = clamp(dot(n, v), 0.0, 1.0);
     let dfg_v = dfg(roughness, dot_nv);
@@ -77,7 +86,7 @@ const BLOCKER_SEARCH_TEXELS: f32 = 5.0;
 const BLOCKER_BANDS: vec4f = vec4f(0.5, 1.75, 3.75, 6.5);
 // The share of the sky fill that remains at contact, rising to all of it over the
 // caster distances in metres.
-const SHADOW_CONTACT_FILL: f32 = 0.7;
+const SHADOW_CONTACT_FILL: f32 = 0.85;
 const SHADOW_FILL_OPENING: vec2f = vec2f(0.3, 5.0);
 
 // The share of the sky fill that reaches the receiver inside its cast shadow, set by
@@ -306,7 +315,11 @@ fn shade_standard(s: Surface, world: vec3f, v: vec3f, geometry_roughness: f32) -
         let span = dx * dx + dy * dy + dz * dz;
         // Past the cutoff the attenuation window is exactly zero: the rest runs only
         // where some light reaches.
-        let reaches = (strength > vec4f(0.0)) & ((cutoff <= vec4f(0.0)) | (span < cutoff * cutoff)) & !light_blocked(world, dx, dy, dz);
+        var reaches = (strength > vec4f(0.0)) & ((cutoff <= vec4f(0.0)) | (span < cutoff * cutoff));
+        // The walls in the way matter only within a light's reach, a few metres of the frame.
+        if any(reaches) {
+            reaches = reaches & !light_blocked(world, dx, dy, dz);
+        }
         if any(reaches) {
             let distance = sqrt(span);
             // Three's distance attenuation (`distance_attenuation`), lane by lane.
@@ -315,7 +328,9 @@ fn shade_standard(s: Surface, world: vec3f, v: vec3f, geometry_roughness: f32) -
             let window = clamp(1.0 - ratio * ratio * ratio * ratio, vec4f(0.0), vec4f(1.0));
             let attenuation = select(vec4f(0.0), select(falloff, falloff * window * window, cutoff > vec4f(0.0)), reaches);
             let inverse = 1.0 / max(distance, vec4f(1e-6));
-            let facing = (dx * n.x + dy * n.y + dz * n.z) * inverse;
+            // How far (m) each light stands before the face's own plane, and its cosine.
+            let height = dx * n.x + dy * n.y + dz * n.z;
+            let facing = height * inverse;
             let luma = vec4f(
                 dot(lights[0].color.rgb, vec3f(0.2126, 0.7152, 0.0722)),
                 dot(lights[1].color.rgb, vec3f(0.2126, 0.7152, 0.0722)),
@@ -340,9 +355,11 @@ fn shade_standard(s: Surface, world: vec3f, v: vec3f, geometry_roughness: f32) -
                 scale = attenuation * gain / (1.0 + luma * attenuation * gain / FIRE_LIGHT_LIMIT);
                 // Fire is a wide, rolling source, not a point: its light wraps past the
                 // terminator, so the ground and the sides of hulls and walls around a
-                // blast glow rather than only the faces square to it.
-                let wrapped = clamp((facing + FIRE_WRAP) / (1.0 + FIRE_WRAP), vec4f(0.0), vec4f(1.0)) - clamp(facing, vec4f(0.0), vec4f(1.0));
-                wrap_scale = max(wrapped, vec4f(0.0)) * scale * select(vec4f(1.0), vec4f(0.0), signed_decay < vec4f(0.0));
+                // blast glow rather than only the faces square to it. A face turned from it
+                // sees only what of the fire rises past its own plane, the same all over
+                // the face: a wrap by angle alone lit a roof everywhere but above the fire.
+                let wrapped = FIRE_WRAP / (1.0 + FIRE_WRAP) * (1.0 - clamp(facing, vec4f(0.0), vec4f(1.0))) * clamp(1.0 + height / FIRE_RADIUS, vec4f(0.0), vec4f(1.0));
+                wrap_scale = wrapped * scale * select(vec4f(1.0), vec4f(0.0), signed_decay < vec4f(0.0));
                 // Amber light on green grass multiplies to an acid yellow-green blotch:
                 // the surface lends firelight only part of its own hue, so the pool reads
                 // as an orange glow on any ground.
@@ -518,6 +535,8 @@ const BLAST_LIGHT_GAIN: f32 = 5.5;
 const FIRE_POOL_DECAY: f32 = 0.72;
 // How far past the terminator firelight wraps (0 = a point light's plain cosine).
 const FIRE_WRAP: f32 = 0.6;
+// How far (m) behind a face's plane a fire still shows past it.
+const FIRE_RADIUS: f32 = 1.5;
 // Fire's own color at unit luminance, and how far a deep red-orange flash light turns
 // toward it: a pure red-orange pool over sunlit ground and blue-filled shade reads as a
 // pink screen tint rather than firelight.

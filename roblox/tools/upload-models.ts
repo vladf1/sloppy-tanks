@@ -4,11 +4,15 @@
 // loaded model instead of building it on the server. Players fetch uploaded meshes from
 // Roblox's CDN and keep them cached between visits; the place holds no mesh bytes.
 //
-//   bun roblox/tools/upload-models.ts [--dry-run | --check] [group ...]
+//   bun roblox/tools/upload-models.ts [--dry-run | --check | --new-ids] [group ...]
 //
 // A group uploads only when its file's hash differs from the one recorded in
 // roblox/assets/models.json; a group uploaded before gets a new version of the same
-// asset, so its id (and the place's reference) never changes. The Open Cloud API key
+// asset, so its id (and the place's reference) never changes. That replaces the meshes
+// under every place already published with the id. `--new-ids` avoids it: it uploads
+// nothing, but forgets the changed groups' assets, so the next run uploads them as new
+// ones. Forgetting them on disk makes an interrupted upload resume with new ids too.
+// The Open Cloud API key
 // (assets read and write on the creator's account) is read from the file named by
 // ROBLOX_API_KEY_FILE, by default ~/roblox-sloppy-tanks-assets-api-key.txt; it is never
 // printed or stored in the repository.
@@ -135,8 +139,20 @@ async function main() {
     return manifest.groups[group]?.hash !== hash;
   });
   console.log(`${changed.length} of ${files.length} groups changed: ${changed.join(", ") || "none"}`);
+  const replaced = changed.filter((group) => manifest.groups[group]);
+  console.log(
+    `${changed.length - replaced.length} take a new asset; ` +
+      `${replaced.length} replace the meshes of a published id: ${replaced.join(", ") || "none"}`,
+  );
   if (checkOnly) process.exit(changed.length === 0 ? 0 : 1);
   if (dryRun) return;
+  if (args.includes("--new-ids")) {
+    for (const group of replaced) delete manifest.groups[group];
+    writeFileSync(MANIFEST, JSON.stringify(manifest, null, 2) + "\n");
+    writeModule(manifest);
+    console.log(`Forgot ${replaced.length} assets; nothing uploaded`);
+    return;
+  }
   // An unchanged .glb holds the same meshes as the module it was exported with.
   let recorded = false;
   for (const group of files) {
