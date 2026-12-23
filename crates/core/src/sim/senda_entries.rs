@@ -1,8 +1,8 @@
 //! The single-storey office and entry before each of Senda's homes, as covers of their
 //! own: the room projecting from the half of the front away from the garage and the
-//! porch bay beside it, which a tank cannot drive through and which break on their own,
-//! leaving the house standing (the two-storey box is the house cover, one structure body
-//! with no parts to spare). Each is drawn from its house's model (`Entry__<Surface>`,
+//! porch bay beside it, which a tank cannot drive through and which break wall by wall as
+//! the house does, each a structure of its own (`sim::entry_structure`) leaning its roof
+//! on the house's front wall. Each is drawn from its house's model (`Entry__<Surface>`,
 //! `models::imported_house`), mirrored and stretched as that house is, and placed from the
 //! box the model's script wrote into its plan ([`EntryBox`]).
 
@@ -16,7 +16,7 @@ use super::senda_layout::SendaHouse;
 /// An entry's colour as a cover: its look's mark (its paint and tile are its house's
 /// style's) and the stucco its rubble falls in, which no other cover wears.
 pub const ENTRY_COLOR: u32 = 0xd3bf9d;
-/// How much (hp) an entry takes to bring down: more than a loggia, a closed room.
+/// An entry's hit points, which show the share of its parts standing.
 const ENTRY_HEALTH: f64 = 200.0;
 
 /// Whether a concrete cover is an entry, by its colour.

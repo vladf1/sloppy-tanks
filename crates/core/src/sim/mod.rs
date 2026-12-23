@@ -43,6 +43,7 @@ beyond_geometry! {
     pub mod debris_cleanup;
     pub mod debris_physics;
     pub mod difficulty;
+    pub mod entry_structure;
     pub mod extra_levels;
     pub mod fragments;
     pub mod game_options;

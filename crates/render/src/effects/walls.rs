@@ -10,7 +10,9 @@
 //! every billow toward their faces like a soft particle, so none is cut.
 
 use glam::Vec3;
+use sloppy_core::sim::arena::cover_turn;
 use sloppy_core::sim::house_layout::{HouseDesign, WallFinish};
+use sloppy_core::sim::senda_entries::is_entry;
 use sloppy_core::sim::{CoverKind, RenderState, SimEvent, SimEventType};
 
 use super::pool::PoolBuffer;
@@ -128,8 +130,8 @@ pub struct Walls {
     /// The footprints of the cottages lying fallen, as `[x, z, half width, half
     /// depth]`, where landing debris raises the wreck's dust, not the ground's.
     ruins: Vec<[f64; 4]>,
-    /// The footprints of the standing crates and timber walls, as `ruins`: a shell
-    /// bursting in or against one throws its wood, not the ground's clods.
+    /// The footprints of the standing crates, timber walls and homes' entries, as `ruins`: a
+    /// shell bursting in or against one throws its wood or stucco, not the ground's clods.
     wooden: Vec<[f64; 4]>,
     /// The cover that splinters (cottages, timber walls, crates, watchtowers) lying
     /// destroyed at the last sync, by id, with footprints as `ruins`.
@@ -390,9 +392,17 @@ impl Walls {
                 .covers
                 .iter()
                 .filter(|cover| {
-                    cover.alive && matches!(cover.kind, CoverKind::Cargo | CoverKind::Timber)
+                    cover.alive
+                        && (matches!(cover.kind, CoverKind::Cargo | CoverKind::Timber)
+                            || is_entry(cover.color))
                 })
-                .map(|cover| [cover.x, cover.z, cover.w * 0.5, cover.d * 0.5]),
+                .map(|cover| {
+                    let (sin, cos) = cover_turn(cover.kind, cover.house_plan).sin_cos();
+                    let (w, d) = (cover.w * 0.5, cover.d * 0.5);
+                    let half_w = w * cos.abs() + d * sin.abs();
+                    let half_d = w * sin.abs() + d * cos.abs();
+                    [cover.x, cover.z, half_w, half_d]
+                }),
         );
         std::mem::swap(&mut self.down, &mut self.was_down);
         self.down.clear();
@@ -520,7 +530,7 @@ impl Walls {
         })
     }
 
-    /// Whether `(x, z)` lies on a standing crate's or timber wall's footprint or
+    /// Whether `(x, z)` lies on a standing crate's, timber wall's or entry's footprint or
     /// within `reach` (m) of it, as of the last sync.
     pub fn wooden_near(&self, x: f64, z: f64, reach: f64) -> bool {
         self.wooden.iter().any(|&[cx, cz, half_w, half_d]| {

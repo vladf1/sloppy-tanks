@@ -158,7 +158,7 @@ function Weapons.blast(
 			local distance = ((cover.position - position) * Vector3.new(1, 0, 1)).Magnitude
 			if distance < radius + footprint then
 				-- Trees still approximate the structure wave with falloff.
-				local factor = if Buildings.isStructure(cover.def.kind)
+				local factor = if Buildings.isStructure(cover.def)
 					then math.max(
 						Combat.minimumBlastDamageFraction,
 						1 - math.max(0, distance - footprint) / radius
@@ -569,7 +569,7 @@ local function contact(shot: Shot, result: RaycastResult): (string, Vector3?)
 		-- an armour-piercing round breaks through it and flies on, keeping its piercing
 		-- for a tank behind; nothing glances off it, a ricochet round bursting on it as a
 		-- standard shell does.
-		local structure = destructible and Buildings.isStructure(cover.def.kind)
+		local structure = destructible and Buildings.isStructure(cover.def)
 		if destructible and shot.weapon ~= "Rocket" then
 			Arena.damage(
 				cover,

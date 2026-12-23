@@ -33,8 +33,10 @@ use super::math::{Point3, Vec2};
 use super::arena::box_turn;
 use super::navigation::{Footprint, turned_box_footprints};
 use super::physics::{ContactForce, from_vector, interaction_groups, query_filter, vector};
+use super::senda_entries::{design_entry, is_entry};
+use super::senda_layout::SENDA_SCALE;
 use super::simulation::Simulation;
-use super::structure::{Breaking, Contact, Lie, PartSet, PartShape, Structure};
+use super::structure::{Breaking, Contact, Lie, Part, PartSet, PartShape, Structure};
 use super::types::{Cover, CoverKind, Fragment, SimEvent, SimEventType, Team};
 
 /// A shell fused on striking a structure flies on this far (m) before it bursts, so an
@@ -564,6 +566,13 @@ pub fn standing_colliders(layout: &Structure, gone: &PartSet) -> Vec<ColliderBui
         .collect()
 }
 
+/// How near (m) an entry stands to where its house's design puts it, the places along a
+/// ledger (shares of its length) it is bolted at, and how far (m) from a bolt the house's
+/// wall may be to hold it.
+const ENTRY_PLACED_WITHIN: f64 = 0.1;
+const LEDGER_BOLTS: [f64; 3] = [0.2, 0.5, 0.8];
+const LEDGER_REACH: f64 = 0.35;
+
 /// The user data of an intact structure's one collider ([`Structure::whole`]).
 pub const WHOLE: u128 = u128::MAX;
 
@@ -571,11 +580,15 @@ pub const WHOLE: u128 = u128::MAX;
 fn whole_collider(layout: &Structure) -> ColliderBuilder {
     let (min, max) = layout.bounds();
     let inset = DVec3::splat(layout.debris.seam);
-    let (a, b) = (layout.to_world(min + inset), layout.to_world(max - inset));
-    let (min, max) = (a.min(b), a.max(b));
-    let (half, center) = ((max - min) / 2.0, (min + max) / 2.0);
+    let (half, center, turn) = if layout.yaw % std::f64::consts::FRAC_PI_2 == 0.0 {
+        let (a, b) = (layout.to_world(min + inset), layout.to_world(max - inset));
+        ((b - a).abs() / 2.0, (a + b) / 2.0, Rotation::IDENTITY)
+    } else {
+        let turn = Rotation::from_rotation_y(layout.yaw as f32);
+        ((max - min) / 2.0 - inset, layout.to_world((min + max) / 2.0), turn)
+    };
     ColliderBuilder::cuboid(half.x as f32, half.y as f32, half.z as f32)
-        .translation(vector(center.x, center.y, center.z))
+        .position(Pose::from_parts(vector(center.x, center.y, center.z), turn))
         .user_data(WHOLE)
         .collision_groups(interaction_groups(group::COVER))
         .friction(0.4)
@@ -663,6 +676,16 @@ pub fn breach_point(cover: &Cover, from: Vec2) -> Option<Vec2> {
             let gap = |p: &Vec2| (p.x - from.x).hypot(p.z - from.z);
             gap(a).total_cmp(&gap(b))
         })
+}
+
+/// What `cover`'s parts break as: an entry is a piece of its house, whose stucco, plaster
+/// and framing its broken walls throw.
+fn breaks_as(cover: &Cover) -> CoverKind {
+    if cover.kind == CoverKind::Concrete && is_entry(cover.color) {
+        CoverKind::House
+    } else {
+        cover.kind
+    }
 }
 
 /// The paint part `index` of `cover`'s structure splinters in.
@@ -845,10 +868,16 @@ impl Simulation {
         let Some(state) = &c.structure else {
             return;
         };
-        // The structure's box in reach at all.
+        // The structure's box in reach at all: an entry's turned as it stands, square to
+        // its house's front.
+        let mut out = Vec2::new(point.x - c.x, point.z - c.z);
+        if c.kind == CoverKind::Concrete {
+            let local = state.layout.to_local(DVec3::new(out.x, 0.0, out.z));
+            out = Vec2::new(local.x, local.z);
+        }
         let reach = Vec2::new(
-            ((point.x - c.x).abs() - c.w / 2.0).max(0.0),
-            ((point.z - c.z).abs() - c.d / 2.0).max(0.0),
+            (out.x.abs() - c.w / 2.0).max(0.0),
+            (out.z.abs() - c.d / 2.0).max(0.0),
         );
         if reach.x.hypot(reach.z) >= radius {
             return;
@@ -1112,7 +1141,7 @@ impl Simulation {
             event.height = Some(center.y);
             event.size = Some((part.max - part.min).max_element());
             event.color = Some(part_paint(c, &layout, index));
-            event.cover_kind = Some(c.kind);
+            event.cover_kind = Some(breaks_as(c));
             event.id = Some(c.id);
             event.from = from;
             self.events.push(event);
@@ -1126,7 +1155,7 @@ impl Simulation {
             event.height = Some(center.y);
             event.size = Some(DISLODGED_DUST);
             event.color = Some(part_paint(c, &layout, index));
-            event.cover_kind = Some(c.kind);
+            event.cover_kind = Some(breaks_as(c));
             event.id = Some(c.id);
             event.from = from;
             self.events.push(event);
@@ -1252,6 +1281,63 @@ impl Simulation {
         if levelled || left.iter().any(|index| layout.parts[index].blocks_ground) {
             let region = Footprint::from(&self.covers[cover]);
             self.nav.rebuild(&self.covers, Some(region));
+        }
+        if let Some(design) = layout.design()
+            && design.garage.is_some()
+            && left.iter().any(|index| layout.parts[index].upright)
+        {
+            self.let_go_entry(cover, layout, by);
+        }
+    }
+
+    /// The entry before home `house` loses its hold on the wall behind it where that is
+    /// gone: its roof hangs there from the ledger bolted to the house's front.
+    fn let_go_entry(&mut self, house: usize, layout: &Structure, by: Option<(u32, Team)>) {
+        let Some(place) = layout.design().and_then(design_entry) else {
+            return;
+        };
+        let home = &self.covers[house];
+        let at = DVec2::new(home.x, home.z) + place.at * SENDA_SCALE;
+        let Some(entry) = self.covers.iter().position(|c| {
+            c.kind == CoverKind::Concrete
+                && is_entry(c.color)
+                && c.house_plan == home.house_plan
+                && DVec2::new(c.x, c.z).distance(at) < ENTRY_PLACED_WITHIN
+        }) else {
+            return;
+        };
+        let (c, Some(wall)) = (&self.covers[entry], &home.structure) else {
+            return;
+        };
+        let Some(state) = &c.structure else {
+            return;
+        };
+        let leans = &state.layout;
+        // Whether the house's wall still stands behind most of the ledger.
+        let held = |ledger: &Part| {
+            let behind = LEDGER_BOLTS.iter().filter(|&&along| {
+                let bolt = DVec3::new(
+                    ledger.min.x + (ledger.max.x - ledger.min.x) * along,
+                    ledger.middle().y,
+                    ledger.min.z,
+                );
+                let world = leans.to_world(bolt) + DVec3::new(c.x - home.x, 0.0, c.z - home.z);
+                let local = layout.to_local(world);
+                (0..layout.parts.len()).any(|index| {
+                    layout.parts[index].upright
+                        && wall.standing(index)
+                        && layout.parts[index].distance(local) < LEDGER_REACH
+                })
+            });
+            behind.count() * 2 > LEDGER_BOLTS.len()
+        };
+        let torn = PartSet::from_indices((0..leans.parts.len()).filter(|&index| {
+            leans.parts[index].footing
+                && state.standing(index)
+                && (wall.levelled || !held(&leans.parts[index]))
+        }));
+        if !torn.is_empty() {
+            self.break_structure(entry, torn, PartSet::EMPTY, None, by);
         }
     }
 
@@ -1386,7 +1472,7 @@ impl Simulation {
             part_paint(c, layout, first),
         );
         fragment.material = Some(surface);
-        fragment.source_kind = Some(c.kind);
+        fragment.source_kind = Some(breaks_as(c));
         fragment.created_at = Some(self.elapsed);
         fragment.expires_at = Some(self.elapsed + rules.deadline);
         fragment.structure = Some(StructureDebris {
@@ -1418,7 +1504,7 @@ impl Simulation {
         event.height = Some(at.y);
         event.size = Some(BRICKS_SIZE);
         event.color = Some(part_paint(cover, layout, part));
-        event.cover_kind = Some(cover.kind);
+        event.cover_kind = Some(breaks_as(cover));
         event.id = Some(cover.id);
         self.events.push(event);
     }
@@ -1599,7 +1685,7 @@ impl Simulation {
             event.height = Some(middle.y);
             event.size = Some(size);
             event.color = Some(part_paint(cover, &layout, part));
-            event.cover_kind = Some(cover.kind);
+            event.cover_kind = Some(breaks_as(cover));
             event.id = Some(cover.id);
             event.from = Some(point);
             self.events.push(event);
@@ -1886,7 +1972,7 @@ pub fn settle_structure_debris(simulation: &mut Simulation) {
                 let pushed = cover.structure.as_ref().is_some_and(|state| state.run_down);
                 let landing = if pushed { SimEventType::Impact } else { SimEventType::Destroy };
                 let mut crash = SimEvent::at(landing, at.x, at.z);
-                crash.cover_kind = Some(cover.kind);
+                crash.cover_kind = Some(breaks_as(cover));
                 crash.height = Some(CRASH_HEIGHT);
                 crash.id = Some(cover.id);
                 crash.size = Some(CRASH_SIZE);
@@ -2717,10 +2803,3 @@ pub fn part_box(cover: &Cover, index: usize) -> Option<(Point3, Point3)> {
     ))
 }
 
-/// Whether every cover of `kind` is built of parts ([`super::structure::structure_of`]).
-pub fn structural(kind: CoverKind) -> bool {
-    matches!(
-        kind,
-        CoverKind::House | CoverKind::Tower | CoverKind::Timber | CoverKind::Cargo | CoverKind::Tree
-    )
-}
