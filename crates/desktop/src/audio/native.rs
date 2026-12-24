@@ -2,15 +2,15 @@
 
 use std::io::Cursor;
 
-use kira::sound::PlaybackState;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
+use kira::sound::{FromFileError, PlaybackState};
 use kira::track::MainTrackBuilder;
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Panning, Tween};
 
 use sloppy_web::sounds::{PlannedSound, Sound};
 
-use super::{STEAL_FADE, pool};
-use crate::assets::Asset;
+use super::{Layer, Level, STEAL_FADE, Takes, pool};
 
 /// Room for every sound's whole pool at once, with the stopping voices a steal leaves fading.
 const SOUND_CAPACITY: usize = 256;
@@ -24,19 +24,12 @@ fn decibels(gain: f64) -> Decibels {
     }
 }
 
-/// A sound's decoded file.
-enum Clip {
-    Ready(Box<StaticSoundData>),
-    /// A page is still downloading the file: looked for again at each play.
-    Loading,
-    /// Missing, or it failed to decode.
-    Silent,
-}
-
 pub struct Audio {
     manager: AudioManager<DefaultBackend>,
+    layers: [Option<StreamingSoundHandle<FromFileError>>; 3],
+    levels: [Level; 3],
     /// Decoded once, in `Sound::ALL` order.
-    sounds: Vec<Clip>,
+    sounds: Vec<Takes<Option<StaticSoundData>>>,
     /// Each sound's voices still playing, oldest first.
     voices: Vec<Vec<StaticSoundHandle>>,
 }
@@ -53,7 +46,12 @@ impl Audio {
             .ok()?;
         Some(Self {
             manager,
-            sounds: Sound::ALL.iter().map(|&sound| decode(sound)).collect(),
+            layers: Default::default(),
+            levels: Default::default(),
+            sounds: Sound::ALL
+                .iter()
+                .map(|&sound| Takes::new(sound, decode))
+                .collect(),
             voices: Sound::ALL.iter().map(|_| Vec::new()).collect(),
         })
     }
@@ -65,12 +63,47 @@ impl Audio {
             .set_volume(decibels(volume.clamp(0.0, 1.0)), Tween::default());
     }
 
-    pub(super) fn start(&mut self, planned: PlannedSound) {
-        let index = planned.sound as usize;
-        if matches!(self.sounds[index], Clip::Loading) {
-            self.sounds[index] = decode(planned.sound);
+    pub(super) fn set_layers(&mut self, levels: [Level; 3]) {
+        for layer in Layer::ALL {
+            let i = layer as usize;
+            let level = levels[i];
+            if self.levels[i] == level {
+                continue;
+            }
+            self.levels[i] = level;
+            let fade = Tween {
+                duration: layer.fade(),
+                ..Default::default()
+            };
+            if level.gain == 0.0 {
+                if let Some(mut handle) = self.layers[i].take() {
+                    handle.stop(fade);
+                }
+            } else if let Some(handle) = &mut self.layers[i] {
+                handle.set_volume(decibels(level.gain), fade);
+                handle.set_playback_rate(level.rate, fade);
+            } else if let Some(data) = stream(layer) {
+                let data = data
+                    .loop_region(..)
+                    .volume(decibels(level.gain))
+                    .playback_rate(level.rate)
+                    .fade_in_tween(fade);
+                self.layers[i] = self.manager.play(data).ok();
+            }
         }
-        let Clip::Ready(data) = &self.sounds[index] else {
+    }
+
+    pub(super) fn result_playing(&mut self) -> bool {
+        [Sound::Victory, Sound::Defeat].into_iter().any(|sound| {
+            let voices = &mut self.voices[sound as usize];
+            voices.retain(|voice| voice.state() != PlaybackState::Stopped);
+            !voices.is_empty()
+        })
+    }
+
+    pub(super) fn start(&mut self, mut planned: PlannedSound) {
+        let index = planned.sound as usize;
+        let Some(data) = self.sounds[index].select(&mut planned) else {
             return;
         };
         let data = voice(data, planned);
@@ -89,6 +122,14 @@ impl Audio {
     }
 }
 
+// Keep the full score off the main thread and out of decoded sample memory.
+fn stream(layer: Layer) -> Option<StreamingSoundData<FromFileError>> {
+    let bytes = crate::assets::file(layer.path())?;
+    StreamingSoundData::from_cursor(Cursor::new(bytes))
+        .map_err(|error| report!("Cannot stream {}: {error}", layer.path()))
+        .ok()
+}
+
 fn voice(clip: &StaticSoundData, planned: PlannedSound) -> StaticSoundData {
     let mut data = clip.volume(decibels(planned.gain));
     data.settings.panning = Panning(planned.pan as f32).into();
@@ -96,16 +137,11 @@ fn voice(clip: &StaticSoundData, planned: PlannedSound) -> StaticSoundData {
     data
 }
 
-fn decode(sound: Sound) -> Clip {
-    let path = format!("audio/{}.mp3", sound.name());
-    let bytes = match crate::assets::load(&path) {
-        Asset::Ready(bytes) => bytes,
-        Asset::Loading => return Clip::Loading,
-        Asset::Missing => return Clip::Silent,
-    };
+fn decode(path: String) -> Option<StaticSoundData> {
+    let bytes = crate::assets::file(&path)?;
     StaticSoundData::from_cursor(Cursor::new(bytes))
         .map_err(|error| report!("Cannot decode {path}: {error}"))
-        .map_or(Clip::Silent, |data| Clip::Ready(Box::new(data)))
+        .ok()
 }
 
 #[cfg(test)]
@@ -114,15 +150,31 @@ mod tests {
 
     #[test]
     fn every_sound_is_embedded_and_decodes() {
+        for (layer, seconds) in Layer::ALL.into_iter().zip([40, 96, 4]) {
+            assert_eq!(
+                stream(layer).unwrap().duration(),
+                std::time::Duration::from_secs(seconds)
+            );
+        }
         for sound in Sound::ALL {
-            assert!(matches!(decode(sound), Clip::Ready(_)), "{}", sound.name());
+            let takes = Takes::new(sound, decode);
+            for clip in takes.clips {
+                let data = clip.unwrap();
+                // Detect empty renders and excessive silence before the attack.
+                let onset = data
+                    .frames
+                    .iter()
+                    .position(|f| f.left.abs() > 0.01)
+                    .unwrap();
+                assert!(onset < data.sample_rate as usize / 25, "{sound:?}");
+            }
             assert_eq!(Sound::ALL[sound as usize], sound);
         }
     }
 
     #[test]
     fn a_higher_impact_reuses_the_recording_and_leaves_the_next_voice_unchanged() {
-        let Clip::Ready(clip) = decode(Sound::Impact) else {
+        let Some(clip) = decode("audio/impact.mp3".into()) else {
             panic!("missing impact");
         };
         let mut planned = PlannedSound {

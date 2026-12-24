@@ -44,6 +44,7 @@ pub struct Preferences {
     pub first_person: bool,
     pub zoom: Option<f64>,
     pub volume: f64,
+    pub music: f64,
     #[serde(
         serialize_with = "graphics_name",
         deserialize_with = "graphics_setting"
@@ -80,6 +81,7 @@ impl Default for Preferences {
             phone_difficulty: Difficulty::Easy,
             first_person: false,
             zoom: None,
+            music: crate::audio::DEFAULT_MUSIC,
             volume: sloppy_web::catalog::DEFAULT_VOLUME,
             graphics: GraphicsSetting::Auto,
             player_name: String::new(),
@@ -181,6 +183,7 @@ impl Preferences {
             first_person,
             zoom,
             volume,
+            music,
             graphics,
             player_name,
             debug,
@@ -196,6 +199,7 @@ impl Preferences {
             first_person: *first_person,
             zoom: *zoom,
             volume: *volume,
+            music: *music,
             graphics: *graphics,
             player_name: std::mem::take(&mut self.player_name),
             debug: *debug,
@@ -258,6 +262,7 @@ impl Preferences {
             phone_difficulty: defaults.phone_difficulty,
             first_person: is("camera", "first-person"),
             zoom: number("zoom"),
+            music: defaults.music,
             volume: number("volume").map_or(defaults.volume, |volume| volume.clamp(0.0, 1.0)),
             graphics: GraphicsSetting::parse(&value("graphics").unwrap_or_default()),
             player_name: value("player-name").unwrap_or_default(),
@@ -374,6 +379,7 @@ mod tests {
             difficulty: Difficulty::Hard,
             graphics: GraphicsSetting::parse("low"),
             volume: 0.25,
+            music: 0.0,
             touch: TouchSetting::Off,
             ..Preferences::default()
         };
@@ -429,6 +435,7 @@ mod tests {
             first_person: true,
             zoom: Some(28.0),
             volume: 0.25,
+            music: 0.2,
             player_name: "Ace".into(),
             fullscreen: true,
             ..Preferences::default()
@@ -483,6 +490,7 @@ mod tests {
                 phone_difficulty: Difficulty::Easy,
                 first_person: true,
                 zoom: Some(41.5),
+                music: crate::audio::DEFAULT_MUSIC,
                 volume: 0.25,
                 graphics: GraphicsSetting::parse("medium"),
                 player_name: "Iron Jack".into(),

@@ -308,7 +308,6 @@
       import webgpuShaders from "/src/generated/shaders/webgpu.json?url";
       import webglShaders from "/src/generated/shaders/webgl.json?url";
       import { startGeometryCache } from "/src/geometry-cache.ts";
-      import { SOUNDS, soundFile } from "/src/sounds.ts";
 
       // An opt-in trace for devices with no inspector at hand: `?trace` turns it on for
       // this browser (`?trace=off` off). Its script (src/trace.js) downloads only then,
@@ -515,15 +514,6 @@
           );
         }
       }
-      // The sounds are formulas (src/sounds.ts), so the page makes their files rather than
-      // download them, once the downloads above are on their way: about 10 ms for all
-      // thirteen, long before the first shot. Each is pending in `sloppyFiles` until then,
-      // like a download.
-      const sounds = new Promise((resolve) => setTimeout(resolve)).then(() => {
-        for (const sound of SOUNDS) files[`audio/${sound[0]}.wav`] = soundFile(sound);
-      });
-      for (const [name] of SOUNDS) files[`audio/${name}.wav`] = sounds;
-
       // Files only some arenas draw (the Neighborhood's house models) download once the
       // shell asks for them (`assets::request`), wanted before that arena is built.
       // A stalled optional model must still settle so the arena can use

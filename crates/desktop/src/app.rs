@@ -803,7 +803,10 @@ impl Session {
         Ok(Shell {
             window,
             prefs,
+            #[cfg(target_arch = "wasm32")]
             audio: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            audio: Audio::new(),
             debug: options.debug,
             build: if options.screenshot {
                 String::new()
@@ -921,6 +924,9 @@ impl Session {
             pending_room: None,
             prefs,
         };
+        if let Some(audio) = &mut session.audio {
+            audio.set_volume(session.prefs.volume);
+        }
         session.ui.starting = autoplay;
         Ok(session)
     }
@@ -959,6 +965,8 @@ impl Session {
         if let WindowEvent::RedrawRequested = event {
             return self.redraw();
         }
+        #[cfg(target_arch = "wasm32")]
+        Audio::activate(&mut self.audio, self.prefs.volume, event);
         let battle = self.battle();
         let request = self
             .input
@@ -1037,6 +1045,9 @@ impl Session {
     /// Like a hidden page, a hidden window pauses the round and lets the cursor go.
     fn hidden_changed(&mut self) {
         if self.hidden() {
+            if let Some(audio) = &mut self.audio {
+                audio.quiet();
+            }
             self.input.controls.clear();
             if self.in_round && self.phase == MatchPhase::Playing {
                 self.apply(Action::Pause);
@@ -1200,12 +1211,15 @@ impl Session {
         if hud.match_state.phase == MatchPhase::Results
             && let Some(audio) = &mut self.audio
         {
-            audio.play(sloppy_web::sounds::result_cues(
-                self.ui.hud.as_ref().map(|old| &old.match_state),
-                &hud.match_state,
-                hud.human_team,
-                hud.game_mode,
-            ));
+            audio.result(
+                self.prefs.music,
+                sloppy_web::sounds::result_cues(
+                    self.ui.hud.as_ref().map(|old| &old.match_state),
+                    &hud.match_state,
+                    hud.human_team,
+                    hud.game_mode,
+                ),
+            );
         }
         self.phase = hud.match_state.phase;
         self.alive = hud.human.alive;
@@ -1610,6 +1624,19 @@ impl Session {
             self.ui.tick(frame_dt);
         } else if self.phase != MatchPhase::Playing {
             self.ui.tick(0.0);
+        }
+        let audible = !self.hidden() && self.frame_shown && self.failure.is_none();
+        if let Some(audio) = &mut self.audio {
+            if audible {
+                let phase = if self.in_round {
+                    self.phase
+                } else {
+                    MatchPhase::Ready
+                };
+                audio.update(&self.prefs, phase, self.ui.hud.as_deref());
+            } else {
+                audio.quiet();
+            }
         }
         if self.ui.stats_due(now, self.debug_tools()) {
             self.ui.stats = Some(self.game.nerd_stats());

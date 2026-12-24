@@ -1,8 +1,5 @@
-//! Battle sounds in a page: the browser's Web Audio decodes the sound files and plays
-//! each voice through its own gain and pan into the master gain, so no mixing runs in
-//! the Wasm on the main thread, and no decoder ships in it. The files are the WAVs the
-//! page makes when it starts (`src/sounds.ts`), the samples the apps' MP3s were encoded
-//! from; decoding them resamples each to the output's rate as it did the MP3s.
+//! Web Audio owns the decoded samples, mixing and fade clocks. Keep the MP3s
+//! and the much larger decoded scores out of Wasm memory.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,18 +12,49 @@ use web_sys::{
 
 use sloppy_web::sounds::{PlannedSound, Sound};
 
-use super::{STEAL_FADE, pool};
-use crate::assets::Asset;
+use super::{Layer, Level, STEAL_FADE, Takes, pool};
 
-/// A sound's decoded file.
-enum Clip {
-    Ready(AudioBuffer),
-    /// The page is still making the file: looked for again at each play.
-    Loading,
-    /// The browser is decoding it.
-    Decoding,
-    /// Missing, or it failed to decode.
-    Silent,
+#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
+export async function decodeSound(context, path) {
+  const url = globalThis.sloppyAssets[path];
+  if (!url) throw new Error(path);
+  const response = await fetch(url, {priority: 'low'});
+  if (!response.ok) throw new Error(response.statusText);
+  return context.decodeAudioData(await response.arrayBuffer());
+}
+")]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = decodeSound)]
+    fn decode_sound(context: &AudioContext, path: &str) -> js_sys::Promise;
+}
+
+type Clip = Rc<RefCell<Option<AudioBuffer>>>;
+
+fn decode(context: &AudioContext, path: String) -> Clip {
+    let clip = Clip::default();
+    let slot = Rc::clone(&clip);
+    let promise = decode_sound(context, &path);
+    wasm_bindgen_futures::spawn_local(async move {
+        match JsFuture::from(promise).await {
+            Ok(buffer) => *slot.borrow_mut() = buffer.dyn_into().ok(),
+            Err(error) => report!("Cannot decode {path}: {error:?}"),
+        }
+    });
+    clip
+}
+
+#[derive(Default)]
+struct Loop {
+    clip: Option<Clip>,
+    playing: Option<(AudioBufferSourceNode, GainNode)>,
+    level: Level,
+}
+
+fn ramp(param: web_sys::AudioParam, value: f64, now: f64, duration: f64) {
+    let start = param.value();
+    let _ = param.cancel_scheduled_values(now);
+    let _ = param.set_value_at_time(start, now);
+    let _ = param.linear_ramp_to_value_at_time(value as f32, now + duration);
 }
 
 /// A playing voice: its source, its gain (which a steal fades) and when it ends, on
@@ -41,7 +69,8 @@ pub struct Audio {
     context: AudioContext,
     master: GainNode,
     /// In `Sound::ALL` order; a decode fills its slot when the browser has it.
-    sounds: Vec<Rc<RefCell<Clip>>>,
+    sounds: Vec<Takes<Clip>>,
+    layers: [Loop; 3],
     /// Each sound's voices still playing, oldest first.
     voices: Vec<Vec<Voice>>,
 }
@@ -58,18 +87,76 @@ impl Audio {
             .ok()?;
         let sounds = Sound::ALL
             .iter()
-            .map(|_| Rc::new(RefCell::new(Clip::Loading)))
+            .map(|&sound| Takes::new(sound, |path| decode(&context, path)))
             .collect();
-        let mut audio = Self {
+        Some(Self {
             context,
             master,
             sounds,
+            layers: Default::default(),
             voices: Sound::ALL.iter().map(|_| Vec::new()).collect(),
-        };
-        for sound in Sound::ALL {
-            audio.decode(sound);
+        })
+    }
+
+    // Browsers can require a fresh gesture after interrupting playback.
+    pub fn activate(slot: &mut Option<Self>, volume: f64, event: &winit::event::WindowEvent) {
+        use winit::event::{ElementState, TouchPhase, WindowEvent};
+        if !matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            } | WindowEvent::KeyboardInput { .. }
+                | WindowEvent::Touch(winit::event::Touch {
+                    phase: TouchPhase::Started | TouchPhase::Ended,
+                    ..
+                })
+        ) {
+            return;
         }
-        Some(audio)
+        if slot.is_none() {
+            *slot = Self::new();
+            if let Some(audio) = slot {
+                audio.set_volume(volume);
+            }
+        }
+        if let Some(audio) = slot
+            && audio.context.state() == web_sys::AudioContextState::Suspended
+        {
+            let _ = audio.context.resume();
+        }
+    }
+
+    pub(super) fn set_layers(&mut self, levels: [Level; 3]) {
+        for layer in Layer::ALL {
+            let track = &mut self.layers[layer as usize];
+            let level = levels[layer as usize];
+            if track.level == level {
+                continue;
+            }
+            let now = self.context.current_time();
+            let fade = layer.fade().as_secs_f64();
+            if level.gain == 0.0 {
+                if let Some((source, gain)) = track.playing.take() {
+                    ramp(gain.gain(), 0.0, now, fade);
+                    let _ = AudioScheduledSourceNode::stop_with_when(&source, now + fade);
+                }
+            } else if let Some((source, gain)) = &track.playing {
+                ramp(gain.gain(), level.gain, now, fade);
+                ramp(source.playback_rate(), level.rate, now, fade);
+            } else {
+                let clip = track
+                    .clip
+                    .get_or_insert_with(|| decode(&self.context, layer.path().into()));
+                // Only the current mix can start a loop. A late download cannot
+                // bring back music from a screen the player already left.
+                let Some(buffer) = &*clip.borrow() else {
+                    continue;
+                };
+                track.playing = start_loop(&self.context, &self.master, buffer, level, fade);
+            }
+            track.level = level;
+        }
     }
 
     /// Master volume, 0-1.
@@ -77,12 +164,22 @@ impl Audio {
         self.master.gain().set_value(volume.clamp(0.0, 1.0) as f32);
     }
 
-    pub(super) fn start(&mut self, planned: PlannedSound) {
-        let index = planned.sound as usize;
-        if matches!(*self.sounds[index].borrow(), Clip::Loading) {
-            self.decode(planned.sound);
+    pub(super) fn result_playing(&mut self) -> bool {
+        [Sound::Victory, Sound::Defeat].into_iter().any(|sound| {
+            let voices = &mut self.voices[sound as usize];
+            voices.retain(|voice| voice.ends > self.context.current_time());
+            !voices.is_empty()
+        })
+    }
+
+    pub(super) fn start(&mut self, mut planned: PlannedSound) {
+        // A suspended context freezes the clock. Never queue a backlog of
+        // shots to all go off together at the next gesture.
+        if self.context.state() != web_sys::AudioContextState::Running {
+            return;
         }
-        let Clip::Ready(buffer) = &*self.sounds[index].borrow() else {
+        let index = planned.sound as usize;
+        let Some(buffer) = &*self.sounds[index].select(&mut planned).borrow() else {
             return;
         };
         let now = self.context.current_time();
@@ -100,38 +197,26 @@ impl Audio {
             self.voices[index].push(voice);
         }
     }
+}
 
-    /// Hand `sound`'s file to the browser to decode, once the page has it.
-    fn decode(&mut self, sound: Sound) {
-        let path = format!("audio/{}.wav", sound.name());
-        let slot = Rc::clone(&self.sounds[sound as usize]);
-        let bytes = match crate::assets::load(&path) {
-            Asset::Ready(bytes) => bytes,
-            Asset::Loading => return,
-            Asset::Missing => {
-                *slot.borrow_mut() = Clip::Silent;
-                return;
-            }
-        };
-        let file = js_sys::Uint8Array::from(&bytes[..]).buffer();
-        let Ok(promise) = self.context.decode_audio_data(&file) else {
-            *slot.borrow_mut() = Clip::Silent;
-            return;
-        };
-        *slot.borrow_mut() = Clip::Decoding;
-        wasm_bindgen_futures::spawn_local(async move {
-            let clip = match JsFuture::from(promise).await {
-                Ok(buffer) => buffer
-                    .dyn_into::<AudioBuffer>()
-                    .map_or(Clip::Silent, Clip::Ready),
-                Err(error) => {
-                    report!("Cannot decode {path}: {error:?}");
-                    Clip::Silent
-                }
-            };
-            *slot.borrow_mut() = clip;
-        });
-    }
+fn start_loop(
+    context: &AudioContext,
+    master: &GainNode,
+    buffer: &AudioBuffer,
+    level: Level,
+    fade: f64,
+) -> Option<(AudioBufferSourceNode, GainNode)> {
+    let source = context.create_buffer_source().ok()?;
+    source.set_buffer(Some(buffer));
+    source.set_loop(true);
+    source.playback_rate().set_value(level.rate as f32);
+    let gain = context.create_gain().ok()?;
+    gain.gain().set_value(0.0);
+    source.connect_with_audio_node(&gain).ok()?;
+    gain.connect_with_audio_node(master).ok()?;
+    ramp(gain.gain(), level.gain, context.current_time(), fade);
+    AudioScheduledSourceNode::start(&source).ok()?;
+    Some((source, gain))
 }
 
 /// `buffer` playing on `context` at `planned`'s gain and pan, into `master`.
