@@ -933,6 +933,11 @@ local SPAWN_HOUSES = 4
 -- client download queue. In Studio a burst put over 1,700 requests in flight.
 local FIELD_START = 0.82
 local FIELD_SPACING = 0.34
+-- Outside the Village's own schedule, how long the hidden pieces wait for the client's
+-- visible field: the Neighborhood's 2,350 once shared the queue with the 740 parts the
+-- player waits for, a cold start of half a minute.
+local HIDDEN_HOLD = 15
+local HIDDEN_POLL = 0.1
 
 local function openingLanes(scale: number): { Vector2 }
 	local blue, red = Layout.spawns(1, scale), Layout.spawns(2, scale)
@@ -1078,6 +1083,11 @@ local function preparePackedHouses(
 	end
 end
 
+-- Whether a launching client still waits for the visible field (`Match` sets it).
+Arena.fieldLoading = function(): boolean
+	return false
+end
+
 local function prepareHouses(
 	folder: Folder,
 	mapId: string,
@@ -1113,6 +1123,21 @@ local function prepareHouses(
 		end
 		local village = untimedOpening ~= nil and mapId == "Village"
 		local near = if village then orderHouses(houses, Arena.map.scale) else #houses
+		local held = false
+		if not village then
+			while
+				Arena.folder == folder
+				and folder.Parent
+				and Arena.fieldLoading()
+				and os.clock() < started + HIDDEN_HOLD
+			do
+				held = true
+				task.wait(HIDDEN_POLL)
+			end
+			if held then
+				orderHouses(houses, Arena.map.scale)
+			end
+		end
 		local spawnCount = 0
 		local firstBatch = if village then math.min(SPAWN_HOUSES, near) else 0
 		if village and firstBatch == 0 then
@@ -1148,7 +1173,8 @@ local function prepareHouses(
 						spawnCount += #pieces:GetChildren()
 					end
 				end
-				task.wait()
+				-- Houses that waited for the field follow it one by one, nearest first.
+				task.wait(if held then FIELD_SPACING else nil)
 			end
 			if i == firstBatch and folder.Parent then
 				folder:SetAttribute("SpawnPieces", spawnCount)

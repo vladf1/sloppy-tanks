@@ -21,6 +21,7 @@ return function(test, root)
 	)
 		local frame, fetches, retries = 0, {}, 0
 		local wallChecks = 0
+		local askedAgain
 		local previewSignalled = false
 		local staged, folder, cleanup = {}, nil, nil
 		local puff, puffDownload, puffStarted
@@ -149,6 +150,14 @@ return function(test, root)
 					coroutine.yield()
 					return
 				end
+				if network == "straggler" and not callback then
+					assert(
+						#parts == 1 and parts[1].MeshContent.Uri == "ground",
+						"asked for the wrong file"
+					)
+					askedAgain = (askedAgain or 0) + 1
+					return
+				end
 				for _, p in parts do
 					local name = p.MeshContent.Uri
 					fetches[name] = (fetches[name] or 0) + 1
@@ -181,6 +190,9 @@ return function(test, root)
 			GetAssetFetchStatus = function(_, id)
 				-- A texture can finish, then resume while another part is loading.
 				if id == "soil2" and tileReady and frame < tileReady then
+					return "loading"
+				end
+				if id == "ground" and network == "straggler" then
 					return "loading"
 				end
 				if id == "hull" and hullReady and frame >= 9 and frame < hullReady then
@@ -537,7 +549,12 @@ return function(test, root)
 				assert(not assets.previewReady(heavy) and not fetches.hull)
 				table.insert(pieces, part("turret"))
 			end
-			if download and network ~= "stuck" and coroutine.status(download) == "suspended" then
+			if
+				download
+				and network ~= "stuck"
+				and network ~= "straggler"
+				and coroutine.status(download) == "suspended"
+			then
 				assert(coroutine.resume(download))
 			end
 			assert(coroutine.resume(worker))
@@ -580,8 +597,13 @@ return function(test, root)
 		end
 		assert(assets.previewReady(heavy) and fetches.hull == 1 and fetches.turret == 1)
 		assert(previewSignalled, "missing preview notification")
+		assert(
+			askedAgain == (if network == "straggler" then 2 else nil),
+			"asked again " .. tostring(askedAgain)
+		)
 		if
 			network ~= "stuck"
+			and network ~= "straggler"
 			and network ~= "trickle"
 			and (not treeReady or treeReady <= frame)
 			and (not armorReady or armorReady <= frame)
@@ -748,6 +770,13 @@ return function(test, root)
 		assert(frame == 67 and stalled, "went live before the recovered tank texture at " .. frame)
 		assert(launch("trickle") == 72, "continuing callbacks must not hold launch forever")
 	end)
+	test(
+		"one stuck file is asked for again a few times, then the field starts without it",
+		function()
+			local frame = launch("straggler", false, nil, nil, nil, nil, "texture")
+			assert(frame >= 11 and frame <= 14, "held the launch for " .. frame)
+		end
+	)
 	test("a stuck download exposes recovery and cannot block Play forever", function()
 		local frame, stalled = launch("stuck")
 		assert(frame == 60 and stalled and stalled < frame)

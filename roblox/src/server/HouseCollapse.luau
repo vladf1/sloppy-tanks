@@ -126,6 +126,8 @@ type Standing = {
 	building: boolean,
 	-- Standing hidden behind the drawn mesh, untouched yet (`prepare`).
 	hidden: boolean,
+	-- When its pieces were put in the world, where clients start to fetch them.
+	sent: number?,
 	-- Threads waiting for the bodies to stand.
 	ready: { thread },
 }
@@ -763,17 +765,24 @@ end
 -- These are the existing, non-physical draw parts. The arena owns the brief
 -- overlap so a first-hit collapse can still destroy its cover model at once.
 local HANDOFF_SECONDS = 2
-local function handoff(state: Standing): Model?
+-- Whether a house's pieces were sent so recently that a client may still be fetching
+-- them: a hit then keeps the intact art up until they draw, or the house blinks out.
+local FRESH_SECONDS = 10
+local function fresh(state: Standing): boolean
+	return state.sent ~= nil and os.clock() - state.sent < FRESH_SECONDS
+end
+
+local function handoff(state: Standing, sentJustNow: boolean): Model?
 	local model = state.model
 	local covers = model.Parent
 	local arena = covers and covers.Parent
-	if not state.bones or not arena then
+	if not arena or not (state.bones or sentJustNow) then
 		return nil
 	end
 	local original = Instance.new("Model")
 	original.Name = "HouseSkinHandoff"
 	original:SetAttribute("CoverId", model:GetAttribute("CoverId"))
-	if not state.hybrid then
+	if not state.hybrid and not sentJustNow then
 		original:SetAttribute("RawAssets", "")
 	end
 	original.WorldPivot = state.frame
@@ -835,6 +844,7 @@ local function releasePrepared(state: Standing): boolean
 		return false
 	end
 	staged.Parent = state.model
+	state.sent = os.clock()
 	return true
 end
 
@@ -868,7 +878,8 @@ local function reveal(state: Standing)
 		return
 	end
 	state.hidden = false
-	local original = handoff(state)
+	local sentJustNow = fresh(state)
+	local original = handoff(state, sentJustNow)
 	if not original then
 		showBodies(state)
 	end
@@ -894,7 +905,7 @@ local function reveal(state: Standing)
 	original:SetAttribute("DrawCount", draws)
 	original:AddTag(Config.PackedHouseHandoffTag)
 	showBodies(state)
-	if state.hybrid then
+	if state.hybrid or sentJustNow then
 		task.defer(function()
 			if original.Parent then
 				original:SetAttribute("RawAssets", hybridAssets(state))
@@ -952,6 +963,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		motion = nil,
 		hybrid = false,
 		staged = nil,
+		sent = nil,
 		gone = {},
 		waiting = {},
 		building = true,
@@ -1064,6 +1076,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		current.staged = folder
 	else
 		folder.Parent = model
+		current.sent = os.clock()
 	end
 	current.pieces = pieces
 	current.building = false

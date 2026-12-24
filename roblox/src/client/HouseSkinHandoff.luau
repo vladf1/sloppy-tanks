@@ -1,5 +1,6 @@
 --!strict
--- The renderer can ask for a skin again the first time it appears in play.
+-- The renderer can ask for a skin again the first time it appears in play, and a house
+-- hit just after its pieces were sent has yet to download them.
 -- Keep the intact art over it until the client has completed the reveal.
 local CollectionService = game:GetService("CollectionService")
 local ContentProvider = game:GetService("ContentProvider")
@@ -38,7 +39,7 @@ local function drawn(parts: { MeshPart }, other: { string }): boolean
 			return false
 		end
 	end
-	local visible = false
+	local visible = #parts == 0
 	for _, part in parts do
 		if not part.Parent then
 			continue

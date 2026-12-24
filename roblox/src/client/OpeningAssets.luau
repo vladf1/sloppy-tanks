@@ -24,6 +24,15 @@ local TEXTURE_FETCH_LIMIT = Config.TextureFetchSeconds
 -- field. In Studio the first full-resolution tiles then arrived at 40 s.
 local FIELD_BACKLOG = 3
 local PRELOAD_ATTEMPTS = 2
+-- One file in thousands can stay Loading for a minute or more and hold its whole batch.
+-- Once this few are left of a field that has otherwise come, and none has arrived for a
+-- while, keep asking for them again (a stuck one came 0.3 s after that), then start
+-- without them: they draw when they come. A larger backlog is a slow connection, which
+-- has gone quiet for most of a minute and recovered.
+local STRAGGLERS = 8
+local ARRIVED_PER_STRAGGLER = 20
+local STRAGGLER_RETRY_SECONDS = 2
+local STRAGGLER_RELEASE_SECONDS = 8
 local previews: { [Instance]: boolean } = {}
 local missingPreviews = #Config.VehicleOrder * #Config.Teams
 local previewLoaded = Instance.new("BindableEvent")
@@ -126,6 +135,8 @@ local function newLaunch(arena: Instance?)
 		pending = 0,
 		-- A map change can replace a launch while its vehicles are warming.
 		requested = table.clone(stagedAssets) :: { [string]: "mesh" | "texture" | MeshPart },
+		-- A part drawing each asset, for asking again.
+		carriers = {} :: { [string]: MeshPart },
 		failed = 0,
 		downloaded = {} :: { [string]: boolean },
 		downloads = 0,
@@ -199,7 +210,38 @@ local function finish(run: Launch)
 	end
 	run.active = false
 	table.clear(run.requested)
+	table.clear(run.carriers)
 	table.clear(run.downloaded)
+end
+
+-- The last few requested assets still loading, none if there are more than a few.
+local function stragglers(assets: { [string]: any }): { string }
+	local left = {}
+	for uri in assets do
+		if ContentProvider:GetAssetFetchStatus(uri) == Enum.AssetFetchStatus.Loading then
+			table.insert(left, uri)
+			if #left > STRAGGLERS then
+				return {}
+			end
+		end
+	end
+	return left
+end
+
+local function askAgain(uris: { string }, carriers: { [string]: MeshPart })
+	local parts = {}
+	for _, uri in uris do
+		if carriers[uri] then
+			table.insert(parts, carriers[uri])
+		end
+	end
+	if #parts > 0 then
+		task.spawn(function()
+			pcall(function()
+				ContentProvider:PreloadAsync(parts)
+			end)
+		end)
+	end
 end
 
 -- The same geometry can carry different textures. Deduplicate the pair.
@@ -221,9 +263,11 @@ local function visibleParts(
 					seen[key] = true
 					if mesh then
 						run.requested[mesh] = "mesh"
+						run.carriers[mesh] = part
 					end
 					if texture then
 						run.requested[texture] = "texture"
+						run.carriers[texture] = part
 					end
 					table.insert(parts, part)
 				end
@@ -525,8 +569,27 @@ local function prepare(run: Launch)
 		-- finished at 61–63 s. Give real new downloads their draw window
 		-- across the cutoff, never extending a silent or duplicate retry.
 		local deadline = began + OPENING_LIMIT
+		local gaveUp = false
+		local nextStragglerCheck = os.clock() + STRAGGLER_RETRY_SECONDS
 		while run.active do
 			local now = os.clock()
+			if run.pending > 0 and now >= nextStragglerCheck then
+				local arrived = math.max(began, run.lastDownload)
+				local left = if now - arrived >= STRAGGLER_RETRY_SECONDS
+					then stragglers(run.requested)
+					else {}
+				if #left == 0 or run.downloads < #left * ARRIVED_PER_STRAGGLER then
+					nextStragglerCheck = now + 0.5
+				elseif now - arrived >= STRAGGLER_RELEASE_SECONDS then
+					warn(`OpeningAssets: starting without {#left} stuck`)
+					gaveUp = true
+					break
+				else
+					nextStragglerCheck = now + STRAGGLER_RETRY_SECONDS
+					warn(`OpeningAssets: asking again for {#left} stuck: {table.concat(left, " ")}`)
+					askAgain(left, run.carriers)
+				end
+			end
 			if
 				now >= deadline
 				and now >= math.min(deadline, run.lastDownload) + TEXTURE_FETCH_LIMIT
@@ -685,7 +748,7 @@ local function prepare(run: Launch)
 			return
 		end
 		finish(run)
-		if run.pending > 0 then
+		if run.pending > 0 and not gaveUp then
 			warn("OpeningAssets: timed out waiting for the content provider")
 		end
 		print(
@@ -883,6 +946,8 @@ function OpeningAssets.waitForSoloDamage(
 	local retried: { [MeshPart]: boolean } = {}
 	local retryActive = false
 	local lastRemaining = math.huge
+	local lastArrival = os.clock()
+	local nextAsk = 0
 	local quiet: number? = nil
 	local fieldOnly: { [string]: boolean } = {}
 	while not cancelled() and os.clock() < deadline do
@@ -962,10 +1027,24 @@ function OpeningAssets.waitForSoloDamage(
 		end
 		if remaining < lastRemaining then
 			lastRemaining = remaining
+			lastArrival = os.clock()
+			nextAsk = lastArrival + STRAGGLER_RETRY_SECONDS
 			local detail = if remaining == 0
 				then "CHECKING ART"
 				else `MODELS AND TEXTURES    /    {remaining} LEFT`
 			view.say("Preparing the battlefield", detail, true, DAMAGE_STALL_SECONDS)
+		end
+		if remaining > 0 and canRequest() and os.clock() >= nextAsk then
+			nextAsk = os.clock() + STRAGGLER_RETRY_SECONDS
+			local left = stragglers(pending)
+			if #left < remaining then
+				-- Some are only waiting for a request of their own.
+				left = {}
+			elseif os.clock() - lastArrival >= STRAGGLER_RELEASE_SECONDS then
+				warn(`OpeningAssets: starting without {remaining} stuck damage assets`)
+				return not cancelled()
+			end
+			askAgain(left, pending)
 		end
 		task.wait(REPLICATION_RETRY)
 	end
