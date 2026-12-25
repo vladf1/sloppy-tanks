@@ -7,7 +7,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use crate::geometry::math::hex_to_linear;
-use crate::geometry::{Mesh, cylinder_geometry, plane_geometry, ring_geometry, torus_geometry};
+use crate::geometry::{Mesh, cylinder_geometry, plane_geometry, torus_geometry};
 use crate::scene::{Material, Node, TextureRef};
 
 use super::batching::{batch, batch_in_cells};
@@ -17,7 +17,7 @@ use super::effects_scenery::{
 use super::harbor_backdrop::{harbor_backdrop, wedge_part};
 use super::harbor_models::{CargoShape, cladding, ship_container};
 use super::harbor_surfaces::{apron_box, apron_material, arrow_marking, marking};
-use super::harbor_vessels::{harbor_fleet, update_harbor_fleet};
+use super::harbor_vessels::{harbor_fleet, update_harbor_fleet, weather};
 use super::harbor_water::harbor_water;
 use super::model_primitives::{
     Cache, DEFAULT_BOX_RADIUS, TEAM_COLORS, adopt_children, beam, box_part, cylinder_part, paint,
@@ -73,40 +73,27 @@ fn paint_label(group: &mut Node, text: &'static str, x: f64, z: f64, width: f64,
     put(group, rotated(label, -FRAC_PI_2, 0.0, 0.0), x, 0.035, z);
 }
 
-/// A spawn pad: a twelve-sided steel deck and the light ring set into it, both
-/// in the team's paint as vertex colors with the pad's own coordinates as uv, so
-/// the apron effect draws the tread plate, chevrons and chasing light, and every
-/// pad of both teams is two draws. Heights and footprints are the decks
+/// A spawn pad: a twelve-sided steel deck in the team's paint as vertex colors with the
+/// pad's own coordinates as uv, so the apron effect draws the tread plate and the worn
+/// chevron on it. Its height and footprint are the deck
 /// `effects::spawn_pad_decks` lays decals and mines on.
 fn spawn_pad(details: &mut Node, team: Team, x: f64, z: f64) {
-    static PADS: Cache<(u32, bool), Mesh> = Cache::new("harbor_scenery::PADS");
+    static PADS: Cache<u32, Mesh> = Cache::new("harbor_scenery::PADS");
     let color = TEAM_COLORS[team.index()];
-    // The ring's uv is offset by `PAD_LIGHT_FLAG`, which the effect reads as the
-    // light strip, so deck and ring share one material.
-    let team_mesh = |mut mesh: Mesh, flag: f32| {
+    let deck = PADS.get_or_insert(color, || {
+        let mut mesh = cylinder_geometry(PAD_RADIUS, PAD_RADIUS, 0.08, 12);
         let [r, g, b] = hex_to_linear(color);
         mesh.colors = vec![[r as f32, g as f32, b as f32]; mesh.positions.len()];
         mesh.uvs = mesh
             .positions
             .iter()
-            .map(|p| [p[0] / PAD_RADIUS as f32 + flag, p[2] / PAD_RADIUS as f32])
+            .map(|p| [p[0] / PAD_RADIUS as f32, p[2] / PAD_RADIUS as f32])
             .collect();
         mesh
-    };
-    let deck = PADS.get_or_insert((color, false), || {
-        team_mesh(cylinder_geometry(PAD_RADIUS, PAD_RADIUS, 0.08, 12), 0.0)
     });
     let material = apron_material(ApronMode::Pad, PAD_STEEL);
-    put(details, shadow_receiver(deck, material.clone()), x, 0.06, z);
-    let ring = PADS.get_or_insert((color, true), || {
-        let mut ring = ring_geometry(2.1, 2.3, 32);
-        ring.rotate_x(-FRAC_PI_2);
-        team_mesh(ring, PAD_LIGHT_FLAG)
-    });
-    put(details, shadow_receiver(ring, material), x, 0.11, z);
+    put(details, shadow_receiver(deck, material), x, 0.06, z);
 }
-/// The uv.x offset that marks a spawn pad's light ring (`effects/harbor_apron.wgsl`).
-const PAD_LIGHT_FLAG: f32 = 10.0;
 /// Radius of a spawn pad's deck and its steel.
 const PAD_RADIUS: f64 = 2.65;
 const PAD_STEEL: u32 = 0x3a4850;
@@ -132,8 +119,8 @@ fn batch_receivers(group: &mut Node) {
 
 /// Apron concrete under the playfield, the asphalt of its traffic lanes and the
 /// quay walls rising from the water.
-const APRON_COLOR: u32 = 0xa5a7a1;
-const ASPHALT_COLOR: u32 = 0x4b5052;
+const APRON_COLOR: u32 = 0x9ca09f;
+const ASPHALT_COLOR: u32 = 0x454c53;
 const QUAY_WALL_COLOR: u32 = 0x9c9e94;
 /// Traffic lanes: (centre, width) of the lanes running along z (centre x) and
 /// along x (centre z).
@@ -450,20 +437,58 @@ const BOLLARD_DARK: u32 = 0x262d30;
 const BOLLARD_CAP: u32 = 0xe1b64d;
 /// Flood-light masts at the quay corners.
 const LAMP_HEIGHT: f64 = 9.0;
-const LAMP_HOUSING: u32 = 0x4b585e;
+const LAMP_HOUSING: u32 = 0x64819a;
 const LAMP_LENS: u32 = 0xfff1c4;
 /// Mooring lines: hemp color, thickness, sag at mid-span as a fraction of the
 /// span, and the segments a line is drawn with.
-const ROPE: u32 = 0x9c8862;
+const ROPE: u32 = 0x6f6350;
 const ROPE_WIDTH: f64 = 0.13;
 const ROPE_SAG: f64 = 0.06;
-const ROPE_SEGMENTS: usize = 8;
+const ROPE_SEGMENTS: usize = 6;
+
+/// How far apart a mooring's two lines come aboard, metres, and how much slacker the
+/// second one hangs.
+const ROPE_SPREAD: f64 = 0.7;
+const ROPE_SLACK: f64 = 1.5;
+/// How far along a line its rat guard sits.
+const RAT_GUARD_AT: f64 = 0.8;
+
+/// A ship's mooring from the bollard at `a` to her side at `b`: two lines, one slacker,
+/// their eyes round the bollard and a rat guard on the taut one.
+fn mooring(group: &mut Node, a: [f64; 3], b: [f64; 3]) {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    let span = dx.hypot(dz);
+    mooring_line(group, a, b, ROPE_SAG);
+    let spread = [dz / span * ROPE_SPREAD, -dx / span * ROPE_SPREAD];
+    mooring_line(
+        group,
+        [a[0], a[1] - 0.16, a[2]],
+        [b[0] + spread[0], b[1], b[2] + spread[1]],
+        ROPE_SAG * ROPE_SLACK,
+    );
+    put(
+        group,
+        cylinder_part(0.35, 0.3, ROPE, 8),
+        a[0],
+        a[1] - 0.12,
+        a[2],
+    );
+    let guard = rotated(
+        cylinder_part(0.34, 0.04, POST_WHITE, 8),
+        0.0,
+        (-dz).atan2(dx),
+        FRAC_PI_2,
+    );
+    let sag = 4.0 * RAT_GUARD_AT * (1.0 - RAT_GUARD_AT) * span * ROPE_SAG;
+    let [x, y, z] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * RAT_GUARD_AT);
+    put(group, guard, x, y - sag, z);
+}
 
 /// A mooring line hanging between two points in a shallow catenary.
-fn mooring_line(group: &mut Node, a: [f64; 3], b: [f64; 3]) {
+fn mooring_line(group: &mut Node, a: [f64; 3], b: [f64; 3], slack: f64) {
     let span = ((b[0] - a[0]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
     let point = |t: f64| {
-        let sag = 4.0 * t * (1.0 - t) * span * ROPE_SAG;
+        let sag = 4.0 * t * (1.0 - t) * span * slack;
         [
             a[0] + (b[0] - a[0]) * t,
             a[1] + (b[1] - a[1]) * t - sag,
@@ -492,10 +517,10 @@ fn yard_paint(markings: &mut Node) {
     }
     let (cx, cz, half) = (-43.0, -26.0, 3.0);
     for (w, d, x, z) in [
-        (half * 2.0, 0.15, cx, cz - half),
-        (half * 2.0, 0.15, cx, cz + half),
-        (0.15, half * 2.0, cx - half, cz),
-        (0.15, half * 2.0, cx + half, cz),
+        (half * 2.0, 0.28, cx, cz - half),
+        (half * 2.0, 0.28, cx, cz + half),
+        (0.28, half * 2.0, cx - half, cz),
+        (0.28, half * 2.0, cx + half, cz),
     ] {
         put(markings, marking(w, 0.02, d, LINE_YELLOW), x, 0.03, z);
     }
@@ -507,7 +532,7 @@ fn yard_paint(markings: &mut Node) {
         put(
             markings,
             rotated(
-                marking(0.14, 0.02, length, LINE_YELLOW),
+                marking(0.3, 0.02, length, LINE_YELLOW),
                 0.0,
                 std::f64::consts::FRAC_PI_4,
                 0.0,
@@ -516,7 +541,7 @@ fn yard_paint(markings: &mut Node) {
             0.031,
             z,
         );
-        offset += 1.1;
+        offset += 1.35;
     }
     for stall in 0..6 {
         put(
@@ -606,6 +631,34 @@ fn fender(details: &mut Node, x: f64, z: f64, yaw: f64) {
             &mut fender,
             [side, 0.3, 0.9],
             [side * 1.25, WALL_TOP - 0.05, 0.05],
+            0.05,
+            CABLE_GREY,
+        );
+    }
+    on_quay_face(details, fender, x, z, yaw);
+}
+
+/// A worn truck tyre hung on two chains down the quay face, to fend off small craft
+/// between the cone fenders.
+fn tyre_fender(details: &mut Node, x: f64, z: f64, yaw: f64) {
+    static TYRE: crate::models::shared_values::SharedOnce<crate::geometry::Mesh> =
+        crate::models::shared_values::SharedOnce::new("harbor_scenery::TYRE");
+    let tyre = TYRE
+        .get_or_init(|| Arc::new(torus_geometry(0.46, 0.17, 6, 12)))
+        .clone();
+    let mut fender = Node::group("");
+    put(
+        &mut fender,
+        Node::mesh(tyre, paint(FENDER_RUBBER)),
+        0.0,
+        -0.55,
+        0.2,
+    );
+    for side in [-0.3, 0.3] {
+        beam(
+            &mut fender,
+            [side, -0.15, 0.2],
+            [side * 1.2, WALL_TOP - 0.05, 0.05],
             0.05,
             CABLE_GREY,
         );
@@ -786,44 +839,42 @@ fn flood_mast(details: &mut Node, beacons: &mut Node, [x, floor, z]: [f64; 3], t
         LAMP_HEIGHT / 2.0,
         0.0,
     );
-    // Headframe: the service platform's grating and the lamp bar under it.
-    put(
-        &mut mast,
-        box_part(3.0, 0.12, 1.1, GRATING_STEEL, 0.0),
-        0.0,
-        LAMP_HEIGHT - 0.35,
-        0.0,
-    );
-    put(
-        &mut mast,
-        box_part(3.0, 0.16, 0.16, LAMP_HOUSING, 0.0),
-        0.0,
-        LAMP_HEIGHT - 0.55,
-        0.5,
-    );
+    // Headframe: the service platform, an open grating of bars in a frame with a rail
+    // along its back, and the lamp bar under it. All plain paint, which merges into the
+    // quay dressing's own draws: a textured steel would add one to every cell.
+    let deck = LAMP_HEIGHT - 0.35;
+    for side in [-1.0, 1.0] {
+        let end = box_part(0.09, 0.16, 1.1, LAMP_HOUSING, 0.0);
+        put(&mut mast, end, side * 1.5, deck, 0.0);
+        let edge = box_part(3.0, 0.16, 0.09, LAMP_HOUSING, 0.0);
+        put(&mut mast, edge, 0.0, deck, side * 0.52);
+    }
+    for bar in 0..13 {
+        let x = -1.32 + f64::from(bar) * 0.22;
+        let slat = box_part(0.07, 0.05, 1.0, GRATING_STEEL, 0.0);
+        put(&mut mast, slat, x, deck + 0.02, 0.0);
+    }
+    for x in [-1.45, 0.0, 1.45] {
+        let post = box_part(0.06, 0.9, 0.06, LAMP_HOUSING, 0.0);
+        put(&mut mast, post, x, deck + 0.45, -0.52);
+    }
+    let rail = box_part(2.96, 0.06, 0.06, LAMP_HOUSING, 0.0);
+    put(&mut mast, rail, 0.0, deck + 0.9, -0.52);
+    let bar = box_part(3.0, 0.16, 0.16, LAMP_HOUSING, 0.0);
+    put(&mut mast, bar, 0.0, LAMP_HEIGHT - 0.55, 0.5);
     for dx in [-1.05, 0.0, 1.05] {
+        // A floodlight: its housing, a ballast box on the back, the hood over the glass.
         let mut lamp = Node::group("");
-        put(
-            &mut lamp,
-            box_part(0.8, 0.62, 0.32, LAMP_HOUSING, 0.0),
-            0.0,
-            0.0,
-            0.0,
-        );
-        put(
-            &mut lamp,
-            box_part(0.66, 0.48, 0.04, LAMP_LENS, 0.0),
-            0.0,
-            0.0,
-            0.17,
-        );
-        put(
-            &mut mast,
-            rotated(lamp, 0.6, 0.0, 0.0),
-            dx,
-            LAMP_HEIGHT - 0.85,
-            0.72,
-        );
+        let housing = box_part(0.8, 0.62, 0.26, LAMP_HOUSING, 0.0);
+        put(&mut lamp, housing, 0.0, 0.0, 0.0);
+        let ballast = box_part(0.44, 0.34, 0.2, GRATING_STEEL, 0.0);
+        put(&mut lamp, ballast, 0.0, 0.04, -0.2);
+        let hood = box_part(0.88, 0.05, 0.34, GRATING_STEEL, 0.0);
+        put(&mut lamp, hood, 0.0, 0.33, 0.2);
+        let lens = box_part(0.66, 0.48, 0.04, LAMP_LENS, 0.0);
+        put(&mut lamp, lens, 0.0, 0.0, 0.14);
+        let lamp = rotated(lamp, 0.6, 0.0, 0.0);
+        put(&mut mast, lamp, dx, LAMP_HEIGHT - 0.85, 0.72);
     }
     // The lamps face local +z; turn them toward the apron.
     let mut mast = rotated(mast, 0.0, toward[0].atan2(toward[1]), 0.0);
@@ -839,7 +890,7 @@ fn flood_mast(details: &mut Node, beacons: &mut Node, [x, floor, z]: [f64; 3], t
 }
 /// Galvanised steel of the masts, and the platforms' grating.
 const MAST_GALVANISED: u32 = 0x8e979a;
-const GRATING_STEEL: u32 = 0x4d575b;
+const GRATING_STEEL: u32 = 0x4f6a80;
 
 /// A yard block of boxes along z on an outer quay: `columns` of them end to end
 /// from (x, z), `rows` side by side toward +x, each stack up to `tiers` high as the
@@ -892,6 +943,7 @@ fn yard_gantry(details: &mut Node, origin: [f64; 2], columns: u32, rows: u32, ti
     let top = WAREHOUSE_FLOOR + f64::from(tiers) * 2.62 + 3.4;
     let span = right - left;
     let mid = (left + right) / 2.0;
+    let first = details.children.len();
     for leg_x in [left, right] {
         for dz in [-3.4, 3.4] {
             put(
@@ -957,6 +1009,7 @@ fn yard_gantry(details: &mut Node, origin: [f64; 2], columns: u32, rows: u32, ti
         top - 1.2,
         centre_z - 2.3,
     );
+    weather(&mut details.children[first..], paint);
 }
 /// The yard gantries' paint and the trim of their trolley and cab.
 const RTG_PAINT: u32 = 0xdcae3c;
@@ -1116,6 +1169,136 @@ fn pallet_stack(details: &mut Node, x: f64, z: f64, levels: u32) {
     }
 }
 
+/// An outer quay's width, and the ends of it either side of the transit shed: from its
+/// end wall to the quay's own edge, metres from the quay's middle.
+const OUTER_QUAY_WIDTH: f64 = 22.0;
+const OUTER_YARD: (f64, f64) = (36.0, 65.5);
+/// Slabs of an outer quay's yard, and the dirt showing between them.
+const OUTER_SLABS: [u32; 5] = [0x9b9484, 0x8b8676, 0xa39d8d, 0x7f7a6c, 0x949287];
+const OUTER_JOINT: u32 = 0x544e42;
+const OUTER_ROAD: u32 = 0x514d47;
+
+/// The yard at one `end` (-1 or 1) of the outer quay at `x`: slabs laid over the quay's
+/// bare top, a truck road along the edge toward the arena with its worn dashes and
+/// kerb, bollards, a tractor with its trailer and pallets waiting. All of it plain
+/// paint, which merges into the draws of the shed and stacks beside it.
+fn outer_yard(details: &mut Node, x: f64, end: f64) {
+    const COLUMNS: u32 = 3;
+    const ROWS: u32 = 5;
+    const ROAD_WIDTH: f64 = 5.6;
+    let inward = -x.signum();
+    let length = OUTER_YARD.1 - OUTER_YARD.0;
+    let middle = end * (OUTER_YARD.0 + OUTER_YARD.1) / 2.0;
+    let floor = WAREHOUSE_FLOOR;
+    put(
+        details,
+        box_part(OUTER_QUAY_WIDTH - 0.6, 0.04, length, OUTER_JOINT, 0.0),
+        x,
+        floor + 0.02,
+        middle,
+    );
+    let slab = (
+        (OUTER_QUAY_WIDTH - 0.6 - ROAD_WIDTH) / f64::from(COLUMNS),
+        length / f64::from(ROWS),
+    );
+    let far_edge = x - inward * (OUTER_QUAY_WIDTH / 2.0 - 0.3);
+    let near_edge = x + inward * (OUTER_QUAY_WIDTH / 2.0 - 0.3);
+    let seed = u32::from(x > 0.0) * 2 + u32::from(end > 0.0);
+    for row in 0..ROWS {
+        let z = middle - length / 2.0 + slab.1 * (f64::from(row) + 0.5);
+        for column in 0..COLUMNS {
+            let key = (row * 5 + column * 11 + seed * 23).wrapping_mul(2_654_435_761) >> 27;
+            put(
+                details,
+                box_part(
+                    slab.0 - 0.14,
+                    0.05,
+                    slab.1 - 0.14,
+                    OUTER_SLABS[key as usize % OUTER_SLABS.len()],
+                    0.0,
+                ),
+                far_edge + inward * slab.0 * (f64::from(column) + 0.5),
+                floor + 0.045,
+                z,
+            );
+        }
+        put(
+            details,
+            box_part(0.16, 0.05, 2.4, LINE_WHITE, 0.0),
+            near_edge - inward * ROAD_WIDTH * 0.5,
+            floor + 0.09,
+            z,
+        );
+        put(
+            details,
+            box_part(0.5, 0.5, 0.5, BOLLARD_CAP, 0.0),
+            near_edge - inward * 0.3,
+            floor + 0.3,
+            z,
+        );
+    }
+    put(
+        details,
+        box_part(ROAD_WIDTH, 0.05, length, OUTER_ROAD, 0.0),
+        near_edge - inward * ROAD_WIDTH / 2.0,
+        floor + 0.05,
+        middle,
+    );
+    put(
+        details,
+        box_part(0.18, 0.05, length, LINE_YELLOW, 0.0),
+        near_edge - inward * (ROAD_WIDTH + 0.1),
+        floor + 0.08,
+        middle,
+    );
+    let mut waiting = Node::group("");
+    let road = near_edge - inward * ROAD_WIDTH * 0.75;
+    trailer_truck(
+        &mut waiting,
+        road,
+        middle + end * 2.0,
+        if end * inward > 0.0 { 0.0 } else { PI },
+        YARD_PAINT[(seed as usize * 3 + 1) % YARD_PAINT.len()],
+    );
+    pallet_stack(&mut waiting, x + inward * 3.4, middle + end * 11.0, 4);
+    pallet_stack(&mut waiting, x + inward * 3.4, middle + end * 9.2, 2);
+    waiting.position = glam::DVec3::new(0.0, floor + 0.07, 0.0);
+    adopt_children(details, waiting);
+}
+
+/// A road tractor (nose toward -z before its `yaw`) and the box on its trailer, at
+/// (x, z).
+fn trailer_truck(details: &mut Node, x: f64, z: f64, yaw: f64, color: u32) {
+    let mut truck = Node::group("");
+    let mut part = |w: f64, h: f64, d: f64, color: u32, x: f64, y: f64, z: f64| {
+        put(&mut truck, box_part(w, h, d, color, 0.0), x, y, z);
+    };
+    part(2.3, 1.9, 1.9, TRACTOR_CAB, 0.0, 1.95, -7.2);
+    part(2.32, 0.75, 1.0, 0x2f4a56, 0.0, 2.3, -7.7);
+    part(2.3, 0.5, 0.5, 0x2c383c, 0.0, 0.75, -8.0);
+    part(1.0, 0.35, 14.6, 0x2c383c, 0.0, 0.85, 0.2);
+    for z in [-7.3, -4.7, 4.6, 5.9] {
+        part(2.4, 0.9, 0.9, 0x23292b, 0.0, 0.47, z);
+    }
+    let mut cargo = Node::group("");
+    ship_container(
+        &mut cargo,
+        CargoShape {
+            w: 2.45,
+            d: 12.2,
+            h: 2.6,
+            color,
+        },
+    );
+    cargo.position = glam::DVec3::new(0.0, 1.05, 1.2);
+    adopt_children(&mut truck, cargo);
+    let mut truck = rotated(truck, 0.0, yaw, 0.0);
+    truck.position = glam::DVec3::new(x, 0.0, z);
+    adopt_children(details, truck);
+}
+
+const TRACTOR_CAB: u32 = 0xc9c3b0;
+
 /// Bollards, fenders, life rings, masts and berth clutter along the quays, laid
 /// out differently on each side so the port does not read as a mirror image.
 fn quay_dressing(details: &mut Node, beacons: &mut Node) {
@@ -1136,6 +1319,10 @@ fn quay_dressing(details: &mut Node, beacons: &mut Node) {
         ladder(details, side * QUAY_EDGE, 30.0, side * FRAC_PI_2);
         ladder(details, side * 12.0, -QUAY_EDGE, PI);
         ladder(details, side * 30.0, QUAY_EDGE, 0.0);
+        // The one quay face the play camera looks at.
+        for x in [8.0, 15.5, 35.5, 42.0] {
+            tyre_fender(details, side * x, QUAY_EDGE, 0.0);
+        }
         for (along, ring) in [(-36.0, true), (12.0, true), (36.0, false)] {
             if ring {
                 life_ring(details, along * side, side * (QUAY_EDGE - 1.0), 0.0);
@@ -1154,11 +1341,11 @@ fn quay_dressing(details: &mut Node, beacons: &mut Node) {
     container_block(details, [-125.0, 44.0], 2, 4, 3, 1);
     yard_gantry(details, [-125.0, 44.0], 2, 4, 3);
     for z in [45.0, 38.6] {
-        reefer(details, -110.0, WAREHOUSE_FLOOR, z);
+        reefer(details, -112.5, WAREHOUSE_FLOOR, z);
     }
     container_block(details, [-125.0, -60.0], 2, 3, 2, 2);
-    container_block(details, [109.0, 44.0], 2, 3, 2, 3);
-    container_block(details, [109.0, -58.0], 2, 4, 3, 4);
+    container_block(details, [115.4, 44.0], 2, 3, 2, 3);
+    container_block(details, [115.4, -58.0], 2, 4, 3, 4);
 }
 
 impl HarborScenery {
@@ -1330,7 +1517,7 @@ impl HarborScenery {
                     );
                 }
             }
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * BOLLARD_LINE, WALL_TOP + 0.5, -24.0],
                 [
@@ -1339,7 +1526,7 @@ impl HarborScenery {
                     if side < 0.0 { -27.0 } else { -4.0 },
                 ],
             );
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * BOLLARD_LINE, WALL_TOP + 0.5, 24.0],
                 [
@@ -1348,7 +1535,7 @@ impl HarborScenery {
                     if side < 0.0 { 12.0 } else { 34.0 },
                 ],
             );
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * BOLLARD_LINE, WALL_TOP + 0.5, 0.0],
                 [
@@ -1357,12 +1544,12 @@ impl HarborScenery {
                     if side < 0.0 { 8.0 } else { 6.0 },
                 ],
             );
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * 24.0, WALL_TOP + 0.5, -BOLLARD_LINE],
                 [side * 20.0 - 8.0, 3.0, -73.0],
             );
-            mooring_line(
+            mooring(
                 &mut details,
                 [side * 48.0, WALL_TOP + 0.5, -BOLLARD_LINE],
                 [if side < 0.0 { -38.0 } else { 22.0 }, 3.0, -73.2],
@@ -1493,7 +1680,7 @@ impl HarborScenery {
             put(
                 &mut ground,
                 apron_box(
-                    22.0,
+                    OUTER_QUAY_WIDTH,
                     3.0,
                     OUTER_QUAY_LENGTH,
                     QUAY_WALL_COLOR,
@@ -1509,6 +1696,9 @@ impl HarborScenery {
             batch(&mut shed);
             let shed = rotated(shed, 0.0, if x < 0.0 { 0.0 } else { PI }, 0.0);
             put(&mut details, shed, x, WAREHOUSE_FLOOR, 0.0);
+            for end in [-1.0, 1.0] {
+                outer_yard(&mut details, x, end);
+            }
         }
         quay_dressing(&mut details, &mut beacons);
         for (x, z, red) in BUOYS {

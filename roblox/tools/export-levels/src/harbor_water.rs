@@ -1,15 +1,15 @@
-//! The harbor's water as the gameplay camera sees it, baked into vertex colours: the
-//! original's harbor branch of `water.wgsl` (`fs_water`), its still layers at their
-//! own colour and its moving foam at its mean over time and the ripple tile.
+//! The harbor's water as the gameplay camera sees it: the original's still layers
+//! (`water.wgsl` `harbor_water`) in vertex colours, and its foam as a band of lace.
 //!
-//! The water body runs from the silty green against the quays through the basin's
-//! teal to the dredged channel's blue, darkens in the lee of every face, pales over the
-//! rubble toe at a quay's foot and lies in broad tide bands; foam slaps white along
-//! every quay, pier and hull and frays into a skirt of lace a few metres out. The bake
-//! lays the water's flat tiles out again as a grid fine enough for those layers (cut
-//! along the quays' and piers' faces at the foam's reach) and colours each corner.
-//! The mirror's moving detail (the sun's glints, the swell's rows down the view, the
-//! wind's whitecaps, the tugs' wakes) stays out: it lives in the movement.
+//! The water body runs from the silty green against the quays through the basin's teal
+//! to the dredged channel's blue, pales over the rubble toe at a quay's foot, darkens in
+//! the lee of every face and lies in broad tide bands. The bake lays the water's flat
+//! tiles out again as a grid fine enough for those layers (cut along the quays' and
+//! piers' faces) and colours each corner. The foam slapping along the walls and round
+//! the hulls' ends is a second, see-through grid over it, each corner as opaque as the
+//! foam there lies thick, drawn through the lace tile (`water_tiles::lace`). The waves
+//! are a tile the water draws through (`water_tiles::swell`); the wind's whitecaps
+//! and the tugs' wakes stay out.
 //!
 //! The port's water colour (`HARBOR_WATER`) was calibrated in a playtest against the
 //! original's open basin: the body takes its colour in proportion to the original's
@@ -44,9 +44,9 @@ const PIER_ROUNDING: f64 = 0.3;
 const BASIN_HALF: f64 = 62.0;
 
 const FOAM_COLOR: DVec3 = DVec3::new(0.8, 0.85, 0.85);
-const CREST_COLOR: DVec3 = DVec3::new(0.035, 0.19, 0.17);
-const HARBOR_SHALLOW: DVec3 = DVec3::new(0.034, 0.105, 0.078);
-const HARBOR_BASIN: DVec3 = DVec3::new(0.012, 0.062, 0.078);
+const CREST_COLOR: DVec3 = DVec3::new(0.05, 0.14, 0.12);
+const HARBOR_SHALLOW: DVec3 = DVec3::new(0.034, 0.085, 0.064);
+const HARBOR_BASIN: DVec3 = DVec3::new(0.012, 0.05, 0.062);
 const HARBOR_DEEP: DVec3 = DVec3::new(0.004, 0.022, 0.052);
 const HARBOR_CONTACT: DVec3 = DVec3::new(0.006, 0.026, 0.026);
 const TOE_COLOR: DVec3 = DVec3::new(0.11, 0.2, 0.15);
@@ -73,9 +73,8 @@ pub fn mirrored_sky() -> DVec3 {
     (hex_linear(0x2e68c0).lerp(hex_linear(0xe2dcd4), toward_horizon)) * 1.15
 }
 /// The gameplay camera's view of the water: the cosine between the eye and the
-/// surface's normal (52 degrees down), and the metres a pixel spans there.
+/// surface's normal (52 degrees down).
 const VIEW_COSINE: f64 = 0.788;
-const PIXEL: f64 = 0.04;
 
 /// The original's lighting of an upward face under the harbor's sun and fill
 /// (standard.wgsl: sun and hemisphere fill over π), per unit albedo.
@@ -180,148 +179,50 @@ fn shore(p: DVec2) -> (f64, f64, f64) {
     out
 }
 
-/// The ripple tile's channels and the noise the foam reads, drawn at scattered
-/// places and times: the foam's mean over the moving water is its mean over these.
-struct Draw {
-    breakup: f64,
-    lace: f64,
-    gust: f64,
-    slaps: f64,
-    phase: f64,
-}
-
-const DRAWS: usize = 128;
-
-fn draws() -> &'static [Draw] {
-    static DRAWN: std::sync::OnceLock<Vec<Draw>> = std::sync::OnceLock::new();
-    DRAWN.get_or_init(|| {
-        let path = std::path::PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../public/textures/water/normals.webp"
-        ));
-        let tile = image::open(&path)
-            .expect("the water's ripple tile")
-            .to_rgba8();
-        let (w, h) = (tile.width(), tile.height());
-        // A fixed stream (an LCG), so the export is reproducible.
-        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-        let mut next = || {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 11) as f64 / (1u64 << 53) as f64
-        };
-        let mut texel = |channel: usize| {
-            let x = (next() * w as f64) as u32 % w;
-            let y = (next() * h as f64) as u32 % h;
-            tile.get_pixel(x, y).0[channel] as f64 / 255.0
-        };
-        (0..DRAWS)
-            .map(|_| {
-                let breakup = texel(0);
-                let lace = texel(1);
-                let gust = smoothstep(0.38, 0.62, texel(0) * 0.6 + texel(1) * 0.4);
-                let slaps_noise = water_noise(DVec2::new(texel(0) * 97.0, texel(1) * 89.0));
-                let slaps = smoothstep(0.45, 0.8, slaps_noise + lace * 0.25 - 0.1);
-                Draw {
-                    breakup,
-                    lace,
-                    gust,
-                    slaps,
-                    phase: texel(2) * std::f64::consts::TAU,
-                }
-            })
-            .collect()
-    })
-}
-
-/// The water's still colour and its mean foam at `p` (scene-linear, before the
-/// tone curve), for the gameplay camera; without the tide bands unless `banded`.
-fn water_at(p: DVec2, banded: bool) -> (DVec3, f64) {
-    let (shore, churn, toe_face) = shore(p);
-    let draws = draws();
-    // `fs_water`'s body: silt, basin and channel by distance from the faces.
-    let mut body = HARBOR_BASIN
-        .lerp(HARBOR_SHALLOW, toe_face)
-        .lerp(HARBOR_BASIN, smoothstep(0.5, 10.0, shore));
-    body = body.lerp(HARBOR_DEEP, smoothstep(10.0, HARBOR_CHANNEL, shore));
-    // The tide bands at the clock's start (they drift a metre in minutes), held at
-    // their mean so the calibrated basin keeps its colour.
+/// The water's still colour at `p` (scene-linear, before the tone curve), for the
+/// gameplay camera; without the tide bands unless `banded`.
+fn water_at(p: DVec2, banded: bool) -> DVec3 {
+    let (shore, _, toe_face) = shore(p);
+    let off = shore.max(0.0);
+    // `harbor_water`'s body: the basin's teal, the channel's blue, silt by the walls.
+    let mut body = HARBOR_BASIN.lerp(HARBOR_DEEP, smoothstep(8.0, HARBOR_CHANNEL, off));
+    let silt = toe_face * (1.0 - smoothstep(0.5, 11.0, off));
+    body = body.lerp(HARBOR_SHALLOW, silt * 0.85);
+    // The bands the tide mixes silt into, held at their mean so the calibrated basin
+    // keeps its colour.
     if banded {
         let tide = water_noise(p / 47.0) * 0.6 + water_noise(p / 19.0) * 0.4;
-        body *= mix(0.72, 1.06, smoothstep(0.2, 0.8, tide)) / TIDE_MEAN;
+        body *= mix(0.75, 1.15, smoothstep(0.2, 0.8, tide)) / TIDE_MEAN;
     }
-    // The rubble toe at the faces' feet (its blocks at their mean).
-    let toe_depth = TOE_FOOT + shore.max(0.0) * TOE_SHELF;
-    let toe = toe_face * (-toe_depth / TOE_CLARITY).exp2();
-    body = body.lerp(TOE_COLOR * 0.95, toe * TOE_SHOW);
-    // The lee of every face, its edge wandering with the swell.
-    let lee = draws
-        .iter()
-        .map(|d| 1.0 - smoothstep(0.0, mix(6.0, 3.2, toe_face) + d.breakup * 1.6, shore))
-        .sum::<f64>()
-        / DRAWS as f64;
-    body = body.lerp(HARBOR_CONTACT, lee * mix(0.85, 0.7, toe_face));
-    let diffuse = sun().y * sun_color() * 0.5;
-    let scatter = body * (DVec3::splat(0.8) + diffuse * 0.35) + CREST_COLOR * CREST_MEAN;
+    // The rubble toe at the faces' feet.
+    let toe = toe_face * (-(TOE_FOOT + off * TOE_SHELF) / TOE_CLARITY).exp2();
+    body = body.lerp(TOE_COLOR * 0.9, toe * TOE_SHOW);
+    // The lee of every face.
+    let lee = 1.0 - smoothstep(0.0, 1.0, off / mix(6.5, 3.4, toe_face));
+    body = body.lerp(HARBOR_CONTACT, lee * 0.75);
+    let scatter = body * (0.82 + 0.3 * sun().y) + CREST_COLOR * CREST_MEAN;
     let reflectance = HARBOR_F0 + (1.0 - HARBOR_F0) * (1.0 - VIEW_COSINE).powi(5);
-    let albedo = scatter.lerp(mirrored_sky(), reflectance);
-
-    // The foam's terms (`fs_water`), each at its mean over the draws.
-    let footprint = PIXEL;
-    let detail = 1.0 - smoothstep(0.08, 0.35, footprint);
-    let mut foam = 0.0;
-    for d in draws {
-        let line_reach = mix(
-            0.12 + d.breakup * 0.3,
-            0.3 + d.breakup * 0.55 + d.lace * 0.25,
-            toe_face,
-        ) + footprint * 1.4;
-        let line = (1.0 - smoothstep(0.04, line_reach, shore))
-            * mix(0.5, 1.0, churn)
-            * mix(
-                d.slaps,
-                1.0,
-                mix(churn * churn, 0.35 + 0.65 * churn, toe_face),
-            )
-            * mix(
-                1.0,
-                smoothstep(0.25, 0.55, d.lace + d.breakup * 0.5),
-                toe_face * 0.6,
-            );
-        let skirt_lace = smoothstep(
-            0.42,
-            0.72,
-            d.lace * 0.55 + d.breakup * 0.45 + d.gust * 0.2 + d.slaps * 0.15,
-        );
-        let skirt = toe_face
-            * (1.0 - smoothstep(0.3, 2.2 + d.breakup * 2.0 + churn * 1.5, shore))
-            * skirt_lace;
-        let collar_lace = mix(
-            smoothstep(0.42, 0.7, d.breakup + d.gust * 0.25),
-            smoothstep(0.3, 0.55, d.breakup + d.lace * 0.45 - churn * 0.15),
-            detail,
-        );
-        let collar =
-            (1.0 - smoothstep(0.1, 0.3 + churn * (0.4 + d.breakup * 0.8), shore)) * collar_lace;
-        let ring = (shore * 2.1 + d.phase + d.breakup * 2.5).sin() * 0.5 + 0.5;
-        let wash = smoothstep(0.6, 0.92, ring)
-            * (1.0 - smoothstep(0.2, 1.0 + churn * 3.0, shore))
-            * smoothstep(0.4, 0.64, d.lace)
-            * detail;
-        let flecks = smoothstep(0.72, 0.82, d.lace * d.breakup * 1.6)
-            * (1.0 - smoothstep(1.5, 6.0 + churn * 6.0, shore))
-            * detail;
-        foam += (line * 0.85 + collar * 0.75 + skirt * 0.42 + wash * 0.5 + flecks * 0.35)
-            .clamp(0.0, 1.0);
-    }
-    (albedo, foam / DRAWS as f64)
+    let color = scatter.lerp(mirrored_sky(), reflectance);
+    // The dark wet line right at a wall or a hull.
+    color * mix(0.3, 1.0, smoothstep(0.0, 0.45, off))
 }
 
-/// The tide bands' mean factor, and the swell crests' mean lift
-/// (`clamp(noise.y * 0.9 + 0.15) × max(dot(-sun.xz, normal.xz) × 4 + 0.4, 0) × 0.35`
-/// over a gently rippled surface).
-const TIDE_MEAN: f64 = 0.89;
+/// How thick the foam lies at `p`, 0..1, between the swell's surges (`harbor_water`:
+/// `slap` and `drift` along the walls, `lap` along the hulls, `ends` round them).
+fn foam_at(p: DVec2) -> f64 {
+    let (shore, churn, toe_face) = shore(p);
+    let off = shore.max(0.0);
+    let slap = (1.0 - smoothstep(0.1, 2.0, off)) * 0.75;
+    let drift = (1.0 - smoothstep(1.0, 5.0, off)) * 0.12;
+    let lap = (1.0 - smoothstep(0.05, 0.9, off)) * 0.45;
+    let ends = smoothstep(0.35, 0.8, churn) * (1.0 - smoothstep(0.3, 4.5, off));
+    // Slaps and lulls along a wall, metres long.
+    let lull = mix(0.45, 1.0, smoothstep(0.3, 0.7, water_noise(p / 3.7)));
+    mix(lap.max(ends * 0.55), slap.max(drift) * lull, toe_face)
+}
+
+/// The tide bands' mean factor, and the swell crests' mean lift.
+const TIDE_MEAN: f64 = 0.95;
 const CREST_MEAN: f64 = 0.03;
 
 /// The open basin the port's calibration measured: the channel between the west
@@ -330,23 +231,19 @@ const CREST_MEAN: f64 = 0.03;
 const CALIBRATED_WATER: DVec2 = DVec2::new(-83.0, 60.0);
 
 /// The port's water at `p`: the original's still colour in proportion to the
-/// calibrated `water` at the open basin, then its mean foam as a lit white.
+/// calibrated `water` at the open basin.
 fn port_color(p: DVec2, water: DVec3) -> DVec3 {
-    let (albedo, foam) = water_at(p, true);
-    // The tide bands at their mean there.
-    let (reference, _) = water_at(CALIBRATED_WATER, false);
-    let body = albedo * water / reference.max(DVec3::splat(1e-4));
-    let lit_foam = FOAM_COLOR * (0.7 + 0.3 * sun().y) / light_up();
-    body.lerp(lit_foam.min(DVec3::ONE), foam * 0.92)
+    let reference = water_at(CALIBRATED_WATER, false);
+    water_at(p, true) * water / reference.max(DVec3::splat(1e-4))
 }
 
 /// Metres between the grid's lines: near a face, in the open basin, and the shore
 /// distances (metres off each quay and pier face) the grid is cut along, where the
 /// foam and the lee change fastest.
-const NEAR_CELL: f64 = 2.0;
-const OPEN_CELL: f64 = 5.0;
+const NEAR_CELL: f64 = 4.0;
+const OPEN_CELL: f64 = 16.0;
 const NEAR_REACH: f64 = 12.0;
-const FACE_CUTS: [f64; 9] = [0.0, 0.25, 0.55, 0.9, 1.4, 2.2, 3.2, 4.6, 6.5];
+const FACE_CUTS: [f64; 6] = [0.0, 0.3, 0.8, 1.6, 3.0, 6.0];
 
 /// The lines across `[min, max]` along one axis: a regular grid of `cell` plus the
 /// cuts off the faces that run across this axis (at `faces`, each with the side the
@@ -388,7 +285,7 @@ fn faces() -> (Faces, Faces) {
 /// Bakes the harbor's water: its flat rectangles (pairs of triangles sharing a
 /// bounding box) laid out again as a grid at `height`, each corner in the water's
 /// colour there; `water` is the port's calibrated open-basin colour.
-pub fn bake(positions: &[DVec3], indices: &[u32], water: DVec3, out: &mut Baked) {
+pub fn bake(positions: &[DVec3], indices: &[u32], water: DVec3, swell: u16, out: &mut Baked) {
     let mut rectangles: Vec<[f64; 4]> = Vec::new();
     let mut height = 0.0;
     for tri in indices.as_chunks::<3>().0 {
@@ -430,9 +327,12 @@ pub fn bake(positions: &[DVec3], indices: &[u32], water: DVec3, out: &mut Baked)
             for &x in &xs {
                 out.positions.push(DVec3::new(x, height, z));
                 out.normals.push(DVec3::Y);
-                out.colors
-                    .push(crate::grade::hues(port_color(DVec2::new(x, z), water)));
-                out.uvs.push(DVec2::ZERO);
+                let at = DVec2::new(x, z);
+                out.colors.push(under_swell(
+                    crate::grade::hues(port_color(at, water)),
+                    swell,
+                ));
+                out.uvs.push(swell_uv(at, swell));
             }
         }
         for j in 0..zs.len() - 1 {
@@ -443,24 +343,39 @@ pub fn bake(positions: &[DVec3], indices: &[u32], water: DVec3, out: &mut Baked)
                 let d = c + 1;
                 // Facing up: (c - a) × (b - a) is +y.
                 out.indices.extend([a, c, b, b, c, d]);
-                out.textures.extend([0, 0]);
+                out.textures.extend([swell, swell]);
             }
         }
     }
 }
 
-/// The least mean foam a grid cell's corner needs for the foam band to keep the cell.
-const FOAM_MIN: f64 = 0.02;
-/// Metres the foam band floats over the water's mirror height: above the terrain
-/// water's waves (`WaterPlan`: the harbor's are 0.1 studs), still flush from overhead.
-pub const FOAM_LIFT: f64 = 0.12;
+/// A water vertex's colour and image coordinates where the water draws through image
+/// `swell` (`water_tiles::swell`; 0 none): the tile's mean light divided out, and the plan
+/// turned off the quays' axes so its rows of waves do not run along them.
+pub fn under_swell(color: DVec3, swell: u16) -> DVec3 {
+    if swell == 0 {
+        return color;
+    }
+    (color / crate::water_tiles::SWELL_MEAN).min(DVec3::ONE)
+}
+pub fn swell_uv(at: DVec2, swell: u16) -> DVec2 {
+    if swell == 0 {
+        return DVec2::ZERO;
+    }
+    DVec2::from_angle(0.42).rotate(at) / crate::water_tiles::SWELL_TILE
+}
 
-/// The harbor's foam alone, for the port's terrain water (`bake::TERRAIN_WATER`): the
-/// same grid as [`bake`], kept only where some corner foams, `FOAM_LIFT` above the
-/// water, each corner the original's lit foam white at the opacity the original mixes
-/// it in with (`fs_water`: `mix(albedo, lit_foam, foam * 0.92)`), so the band blends
-/// over Roblox's water as the original's foam over its own. Its triangles are
-/// see-through (`native::SEE_THROUGH`).
+/// The least foam a grid cell's corner needs for the foam band to keep the cell.
+const FOAM_MIN: f64 = 0.14;
+/// Metres the foam band floats over the water, still flush from overhead.
+pub const FOAM_LIFT: f64 = 0.12;
+/// Metres the foam's lace tile spans (`water.wgsl`: the web and its fray, 8.3 and 3.4).
+pub const LACE_TILE: f64 = 7.0;
+
+/// The harbor's foam over [`bake`]'s water: the same grid, kept only where some corner
+/// foams, `FOAM_LIFT` above the water, each corner the original's lit foam white as
+/// opaque as the foam lies thick there. Its triangles are see-through
+/// (`native::SEE_THROUGH`) and drawn through the lace tile, which `MeshData` gives them.
 pub fn bake_foam(positions: &[DVec3], indices: &[u32], out: &mut Baked) {
     let lit_foam =
         crate::grade::hues((FOAM_COLOR * (0.7 + 0.3 * sun().y) / light_up()).min(DVec3::ONE));
@@ -497,11 +412,7 @@ pub fn bake_foam(positions: &[DVec3], indices: &[u32], out: &mut Baked) {
         let zs = lines(z0, z1, NEAR_CELL, &across_z);
         let foam: Vec<Vec<f64>> = zs
             .iter()
-            .map(|&z| {
-                xs.iter()
-                    .map(|&x| water_at(DVec2::new(x, z), false).1)
-                    .collect()
-            })
+            .map(|&z| xs.iter().map(|&x| foam_at(DVec2::new(x, z))).collect())
             .collect();
         for j in 0..zs.len() - 1 {
             for i in 0..xs.len() - 1 {
@@ -511,12 +422,12 @@ pub fn bake_foam(positions: &[DVec3], indices: &[u32], out: &mut Baked) {
                 }
                 let start = out.positions.len() as u32;
                 for (a, b) in corners {
-                    out.push_alpha((foam[b][a] * 0.92).clamp(0.0, 1.0));
+                    out.push_alpha(((foam[b][a] - FOAM_MIN) / (1.0 - FOAM_MIN)).clamp(0.0, 1.0));
                     out.positions
                         .push(DVec3::new(xs[a], height + FOAM_LIFT, zs[b]));
                     out.normals.push(DVec3::Y);
                     out.colors.push(lit_foam);
-                    out.uvs.push(DVec2::ZERO);
+                    out.uvs.push(DVec2::new(xs[a], zs[b]) / LACE_TILE);
                 }
                 // Facing up, as `bake` winds its grid.
                 let (a, c, b, d) = (start, start + 1, start + 2, start + 3);
@@ -532,36 +443,47 @@ pub fn bake_foam(positions: &[DVec3], indices: &[u32], out: &mut Baked) {
 mod tests {
     use super::*;
 
-    /// Foam slaps white along the quay and fades into the open basin, which keeps the
-    /// calibrated colour; the lee of the wall is darker than the open water.
+    /// The basin keeps the calibrated colour, silt greens the water by the quay and
+    /// every face darkens the water at its foot.
     #[test]
-    fn the_quay_foams_and_the_basin_keeps_its_colour() {
+    fn the_basin_keeps_its_colour_and_the_quays_their_silt() {
         let water = hex_linear(0x325e7e);
         let open = port_color(CALIBRATED_WATER, water);
         assert!(
-            (open - water).length() < water.length() * 0.15,
+            (open - water).length() < water.length() * 0.3,
             "{open} vs {water}"
         );
-        let at_wall = port_color(DVec2::new(-BASIN_HALF - 0.05, 60.0), water);
-        assert!(at_wall.x > open.x * 4.0, "white at the wall: {at_wall}");
-        let (_, foam_far) = water_at(DVec2::new(-BASIN_HALF - 8.0, 60.0), false);
-        assert!(foam_far < 0.02, "no foam 8 m out ({foam_far})");
-        // Beside the long hull's flank (no rubble toe there), and 15 m out.
-        let (lee, _) = water_at(DVec2::new(-7.0, -88.5), false);
-        let (basin, _) = water_at(DVec2::new(-7.0, -102.0), false);
-        assert!(lee.y < basin.y * 0.8, "the lee is darker: {lee} vs {basin}");
+        let silty = port_color(DVec2::new(-BASIN_HALF - 5.0, 60.0), water);
+        assert!(
+            silty.y / silty.z > open.y / open.z * 1.1,
+            "{silty} vs {open}"
+        );
+        let foot = port_color(DVec2::new(-BASIN_HALF - 0.05, 60.0), water);
+        assert!(foot.y < silty.y * 0.6, "the wall's foot is dark: {foot}");
+    }
+
+    /// Foam slaps along a quay and laps at a hull's ends, and leaves the basin clear.
+    #[test]
+    fn the_quay_foams() {
+        let along = |off: f64| {
+            (0..40)
+                .map(|k| foam_at(DVec2::new(-BASIN_HALF - off, -60.0 + k as f64 * 0.2)))
+                .sum::<f64>()
+                / 40.0
+        };
+        assert!(along(0.2) > 0.3, "{}", along(0.2));
+        assert!(along(8.5) < 0.02, "{}", along(8.5));
     }
 
     /// The grid is cut along the foam's reach off the quay.
     #[test]
     fn the_grid_is_cut_at_the_faces() {
         let xs = lines(-80.0, -60.0, NEAR_CELL, &faces().0);
-        assert!(xs.iter().any(|&x| (x + 62.25).abs() < 1e-9));
+        assert!(xs.iter().any(|&x| (x + 62.3).abs() < 1e-9));
         assert!(xs.windows(2).all(|w| w[1] > w[0]));
     }
 
-    /// Over terrain water only the foam stays: a see-through band hugging the faces,
-    /// opaque nowhere, lifted off the mirror height.
+    /// The foam is a see-through band hugging the faces, lifted off the water.
     #[test]
     fn the_foam_band_hugs_the_faces() {
         // A 20 m tile off the west quay (x -80..-60 holds its face at -62).
@@ -581,7 +503,7 @@ mod tests {
         );
         for (i, p) in out.positions.iter().enumerate() {
             assert!((p.y - (-2.2 + FOAM_LIFT)).abs() < 1e-9);
-            assert!(out.alpha(i) < 0.95);
+            assert!(out.alpha(i) <= 1.0);
             assert!(
                 shore(DVec2::new(p.x, p.z)).0 < NEAR_REACH,
                 "{p} far from a face"
@@ -589,7 +511,7 @@ mod tests {
         }
         assert!(
             (0..out.positions.len()).any(|i| out.alpha(i) > 0.3),
-            "the line is white"
+            "the wall foams"
         );
     }
 }

@@ -17,8 +17,8 @@
 //    the ground bake (`meadow_bake.wgsl`, `effects::bakes`); per pixel the shader
 //    only cuts the turf's edge, the treads and puddles and the square's setts
 //    from it, the plan's tracks and the two tiles, and lets the gusts roll over
-//    the long grass. The map is the grass tile at the
-//    mesh UVs (world / 8 m), extra texture 0 the packed-dirt tile, extra texture 1
+//    the long grass. The map is the grass tile (every
+//    `VG_BLADE_TILE` m), extra texture 0 the packed-dirt tile, extra texture 1
 //    the baked ground plan (`village_ground.rs`, linear, unflipped), extra texture
 //    2 the ground bake (`vg_bake_uv`; bound in the bump map's slot,
 //    `gpu::resources` `texture_slots`), and the noise tile (`ground_noise.wgsl`)
@@ -222,9 +222,9 @@ const VG_PLAN_HEIGHT = 512.0;
 //   keeps the dark greens), a the long grass (grass) and the damp field (earth,
 //   `vg_damp_decode`);
 // - fields: r where the turf gives way (`vg_cover_decode`, positive on the turf), gb
-//   the land's slope along x and z (`vg_slope_decode`), a the wildflower meadows
-//   and the crop fields (`vg_meadow_encode`) outside the village square, the earth
-//   silted over its paving inside.
+//   the land's slope along x and z (`vg_slope_decode`), a the crop fields
+//   (`vg_field_encode`) outside the village square, the earth silted over its paving
+//   inside.
 // Rows run from the most negative z, like the plan's.
 const VG_BAKE_PAGE = 512.0;
 const VG_BAKE_SIZE = vec2f(1536.0, 1024.0);
@@ -251,6 +251,23 @@ const VG_TUFT_LUMA = 0.27;
 // A tuft's colour at its roots against its tips (linear), its blades' own shade
 // (`village_vegetation::tuft_geometry`'s root and tip vertex colours bound the ramp).
 const VG_TUFT_ROOT_SHADE = 0.72;
+// The grass tile's mean colour (linear): the bake gives the lawn its tone, the tile's
+// blades, straw and bare specks vary round it.
+// (0.298, 0.216, 0.046). Its luminance, and one over it with two fifths of its colour
+// drawn to grey, as the blades' colours are, so they average 1.
+const VG_GRASS_TILE_LUMA = 0.221;
+// Metres the grass tile spans at the blades' own scale: blades a few millimetres wide, so
+// they stay sharp in front of a turret camera.
+const VG_BLADE_TILE = 5.6;
+// Metres the lawn's broad sample of the grass tile spans, and the span it takes in
+// front of a tank's seat, where the blades' own scale has run out of texels: nearer
+// than a pixel footprint of VG_SEAT_FOOTPRINT metres.
+const VG_TUSSOCK_TILE = 21.0;
+const VG_SEAT_TILE = 1.7;
+const VG_SEAT_FOOTPRINT = 0.012;
+// How far beyond a point on a puddle the view off its water passes over the bank (m).
+const VG_BANK_MIRROR = 0.45;
+const VG_BLADES_MEAN = vec3f(3.742, 4.587, 8.621);
 // Earth seen between thinning blades at the turf's edge.
 const VG_ROOT_EARTH = vec3f(0.135, 0.095, 0.06);
 // Size of the hedged fields parcelling the valley, in metres.
@@ -307,17 +324,16 @@ fn vg_damp_decode(value: f32) -> f32 {
     return value * 2.0 - 0.5;
 }
 
-// The meadows above one half, the crop fields below it, so a texel between them
-// filters to neither.
-fn vg_meadow_encode(meadow: f32, field: f32) -> f32 {
-    return clamp(0.5 + 0.5 * meadow - 0.5 * field, 0.0, 1.0);
+// The crop fields, below one half.
+fn vg_field_encode(field: f32) -> f32 {
+    return clamp(0.5 - 0.5 * field, 0.0, 1.0);
 }
 
 // Earth silted over the square's paving, stored over 0..1.2.
 const VG_SILT_RANGE = 1.2;
 
 // Whether `p` lies on or within half a metre of the village square, where the
-// fields' alpha holds silted earth instead of the meadows.
+// fields' alpha holds silted earth instead of the crop fields.
 fn vg_in_square(p: vec2f) -> bool {
     return abs(p.x) < 22.0 && abs(p.y) < 27.5 && vg_square(p) > -0.5;
 }
@@ -362,18 +378,18 @@ fn vg_lawn_tone(p: vec2f) -> vec4f {
     // meadow: deep, damp grass, fresh green and patches gone to hay, with soft
     // edges, so the lawns read as patchwork meadow from every camera.
     let sward = vg_noise(q * 0.052 + 11.0) * 0.75 + patches * 0.25;
-    let lush = clamp(max(smoothstep(0.36, 0.72, broad * 0.7 + patches * 0.3) * 0.6 + smoothstep(-0.05, -0.8, swell) * 0.45, smoothstep(0.4, 0.28, sward) * 0.9), 0.0, 1.0);
+    let lush = clamp(max(smoothstep(0.36, 0.72, broad * 0.7 + patches * 0.3) * 0.6 + (1.0 - smoothstep(-0.8, -0.05, swell)) * 0.45, (1.0 - smoothstep(0.28, 0.4, sward)) * 0.9), 0.0, 1.0);
     let fresh = smoothstep(0.45, 0.78, patches) * (1.0 - lush);
     let dry = clamp(max(smoothstep(0.3, 0.95, swell) * 0.8 + smoothstep(0.62, 0.84, vg_noise(vec2f(q.y, -q.x) * 0.052 + 20.0)) * 0.3, smoothstep(0.6, 0.72, sward) * 0.85), 0.0, 1.0)
         * (1.0 - lush * 0.85);
-    var tone = mix(vg_linear(0x5b8838), vg_linear(0x34612f), lush);
-    tone = mix(tone, vg_linear(0x84a444), fresh * 0.55);
+    var tone = mix(vg_linear(0x66823c), vg_linear(0x3f6230), lush);
+    tone = mix(tone, vg_linear(0x869c4a), fresh * 0.55);
     // Sun-dried crests go olive and tawny, never lemon.
-    tone = mix(tone, vg_linear(0x969052), dry * 0.62);
+    tone = mix(tone, vg_linear(0x9a9268), dry * 0.72);
     tone = mix(tone, tone * vec3f(0.9, 0.99, 1.08), smoothstep(0.5, 0.8, patches) * 0.3 * (1.0 - dry));
     // A touch less saturated than a lawn, and lighter and darker over tens of
     // metres, so a meadow never reads as one flat green slab.
-    tone = mix(vec3f(dot(tone, VG_LUMA)), tone, 0.7);
+    tone = mix(vec3f(dot(tone, VG_LUMA)), tone, 0.64);
     return vec4f(tone * mix(0.82, 1.1, patches) * mix(0.84, 1.12, broad), dry);
 }
 
@@ -504,7 +520,7 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     let footprint = sqrt(footprint_x * footprint_y) * 0.7 + max(footprint_x, footprint_y) * 0.3;
     let aa = footprint * 0.75;
     // Graphics tiers without fine detail (`fine_detail`) draw the ground as a coarser
-    // pixel would: no blade fray or tussock lift. With it, `detail` is 1.
+    // pixel would: no blade fray. With it, `detail` is 1.
     let detail = select(0.0, 1.0, fine_detail());
     let fine = (1.0 - smoothstep(0.02, 0.06, footprint)) * detail;
     // Detail a few centimetres across still reads from the gameplay camera.
@@ -523,78 +539,100 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     let ddy = world_y.xz * to_uv * narrow;
     let fields = vg_bake_level(vg_bake_uv(p, row, VG_BAKE_FIELDS));
     // The village square's outline, worked out once near it (`vg_square_edge`).
-    var square_edge = vec4f(-1.0, 0.0, 0.0, 0.0);
+    var square_edge = vec4f(-10.0, 0.0, 0.0, 0.0);
     if inside > 0.0 && abs(p.x) < 22.0 && abs(p.y) < 27.5 {
         square_edge = vg_square_edge(p);
     }
     let on_square = square_edge.x > -0.5;
-    let meadow = select(max(fields.a * 2.0 - 1.0, 0.0), 0.0, on_square);
-    let field = select(max(1.0 - fields.a * 2.0, 0.0), 0.0, on_square);
+    // The crop fields lie beyond the arena; inside it the square's silt shares the channel.
+    let field = max(1.0 - fields.a * 2.0, 0.0) * (1.0 - inside);
+
+    // ---- Textures: two scales of each tile, turned against each other.
+    let turned = vec2f(p.x * 0.6 + p.y * 0.8, p.y * 0.6 - p.x * 0.8);
+    let grass_near = textureSample(map_texture, map_sampler, p / VG_BLADE_TILE).rgb;
+    // The broad scale has nothing to show within a few metres of the eye, so there the
+    // same lookup draws single blades instead. It fades out towards the change on both
+    // sides, which leaves no seam.
+    let seat = footprint < VG_SEAT_FOOTPRINT;
+    let broad = select(1.0 / VG_TUSSOCK_TILE, 1.0 / VG_SEAT_TILE, seat);
+    let broad_share = smoothstep(0.0, 0.5, abs(footprint / VG_SEAT_FOOTPRINT - 1.0));
+    let turned_x = vec2f(world_x.x * 0.6 + world_x.z * 0.8, world_x.z * 0.6 - world_x.x * 0.8);
+    let turned_y = vec2f(world_y.x * 0.6 + world_y.z * 0.8, world_y.z * 0.6 - world_y.x * 0.8);
+    let grass_far = textureSampleGrad(map_texture, map_sampler, turned * broad, turned_x * broad, turned_y * broad).rgb;
+    let grass_luma = dot(grass_near, VG_LUMA);
+    let far_luma = mix(VG_GRASS_TILE_LUMA, dot(grass_far, VG_LUMA), broad_share);
+    // The broad scale's tussocks, 1 on average: what stands proud at the turf's edge.
+    let tussock = far_luma / VG_GRASS_TILE_LUMA;
+    // Both scales in their own colours, folded into one at once (a colour held to the
+    // end slows every pixel): green blades, straw and the specks of earth between them,
+    // quiet out in the lawn, where mines and debris have to show, and fuller towards its edges
+    // and up close. Out there the pale blades stop short of drawing lines of their own: the
+    // shade between them gives the turf its depth.
+    let cover_static = vg_cover_decode(fields.r);
+    let close = 1.0 - smoothstep(0.012, 0.03, footprint);
+    let lively = max(1.0 - smoothstep(0.1, 0.55, cover_static), close);
+    let blades = clamp(mix(vec3f(1.0), mix(vec3f(grass_luma), grass_near, 0.6) * VG_BLADES_MEAN, mix(0.42, 0.68, lively))
+        * mix(vec3f(1.0), mix(vec3f(far_luma), grass_far, 0.6) * VG_BLADES_MEAN, select(mix(0.3, 0.44, lively) - close * 0.15, 0.75, seat) * broad_share), vec3f(0.35), vec3f(mix(1.2, 1.75, lively)));
 
     // ---- Treads (`village_tracks.rs`): metres to the nearest tread's centre,
     // how fresh it is, the traffic that packed the ground and standing water.
     let tracks = textureSample(extra_texture1, extra_sampler1, vg_plan_uv(p, VG_ARENA_PLAN, 2.0));
     let tread_aa = max(fwidth(tracks.r) * VG_TREAD_REACH, aa);
-    var tread_distance = (1.0 - tracks.r) * VG_TREAD_REACH;
-    // Old treads survive in broken stretches; a tank sinks into soft stretches and
-    // skims hard ones, so a rut widens and darkens and fades along its run.
-    var tread_break = 1.0;
-    var tread_bite = 1.0;
-    if tracks.r > 0.3 {
-        let ground = ground_noise(p * 0.3 + 19.0);
-        tread_distance -= (ground.y - 0.5) * 0.1;
-        tread_break = smoothstep(0.32, 0.6, ground.x * 0.8 + 0.1 + tracks.g * 0.35);
-        tread_bite = mix(0.35, 1.0, smoothstep(0.25, 0.7, ground.y));
-    }
     let fresh = tracks.g * inside;
     let packed = smoothstep(0.2, 0.85, tracks.b * inside);
-    let standing = clamp((1.0 - tracks.a) / 0.6, 0.0, 1.0) * inside;
-    let tread_bed = (1.0 - smoothstep(VG_TREAD_HALF - tread_aa, VG_TREAD_HALF + tread_aa, tread_distance)) * tread_break;
-    let tread_berm = smoothstep(VG_TREAD_HALF - 0.02, VG_TREAD_HALF + 0.08, tread_distance)
-        * (1.0 - smoothstep(VG_TREAD_HALF + 0.1, VG_TREAD_HALF + 0.34, tread_distance)) * tread_break;
-    // Old treads blur into the packed dirt; fresh ones keep sharp walls.
-    let rut = tread_bed * smoothstep(0.05, 0.6, fresh) * tread_bite;
-    let berm = tread_berm * smoothstep(0.35, 0.9, fresh);
+    // The plan's texels are a quarter metre: the broad tile gives a shore of its own.
+    var standing = clamp((1.0 - tracks.a) / 0.6, 0.0, 1.0) * inside;
+    // On the square water lies between the stones, its shore smooth; the dirt's is broken.
+    let shore = select(0.5, 0.08, on_square);
+    standing = clamp(standing + clamp(tussock - 1.0, -0.6, 0.6) * shore * smoothstep(0.02, 0.3, standing), 0.0, 1.0);
+    var tread_bed = 0.0;
+    var rut = 0.0;
+    var berm = 0.0;
+    // A tread and its berms end 0.65 m from its middle.
+    if tracks.r > 0.3 {
+        // Old treads survive in broken stretches; a tank sinks into soft stretches and
+        // skims hard ones, so a rut widens and darkens and fades along its run.
+        let ground = ground_noise(p * 0.3 + 19.0);
+        let tread_distance = (1.0 - tracks.r) * VG_TREAD_REACH - (ground.y - 0.5) * 0.1;
+        let tread_break = smoothstep(0.32, 0.6, ground.x * 0.8 + 0.1 + tracks.g * 0.35);
+        let tread_bite = mix(0.35, 1.0, smoothstep(0.25, 0.7, ground.y));
+        tread_bed = (1.0 - smoothstep(VG_TREAD_HALF - tread_aa, VG_TREAD_HALF + tread_aa, tread_distance)) * tread_break;
+        let tread_berm = smoothstep(VG_TREAD_HALF - 0.02, VG_TREAD_HALF + 0.08, tread_distance)
+            * (1.0 - smoothstep(VG_TREAD_HALF + 0.1, VG_TREAD_HALF + 0.34, tread_distance)) * tread_break;
+        // Old treads blur into the packed dirt; fresh ones keep sharp walls.
+        rut = tread_bed * smoothstep(0.05, 0.6, fresh) * tread_bite;
+        berm = tread_berm * smoothstep(0.35, 0.9, fresh);
+    }
     // Water stands in the deepest ruts and the junctions' potholes, in a ring of mud.
-    let puddle = smoothstep(0.35, 0.65, standing);
-    let mud_rim = smoothstep(0.02, 0.24, standing);
+    var puddle = smoothstep(0.44, 0.56, standing);
+    let mud_rim = smoothstep(0.01, 0.24, standing);
     let wet = max(standing * 0.85, rut * fresh * 0.35);
 
-    // ---- Textures: two scales of each tile, turned against each other.
-    let turned = vec2f(p.x * 0.6 + p.y * 0.8, p.y * 0.6 - p.x * 0.8);
-    let grass_near = textureSample(map_texture, map_sampler, f.uv);
-    let grass_far = textureSample(map_texture, map_sampler, turned / 21.0);
-    let dirt_near = textureSample(extra_texture0, extra_sampler0, p / 3.1);
-    let dirt_far = textureSample(extra_texture0, extra_sampler0, turned / 13.0);
-    let grass_luma = dot(grass_near.rgb, VG_LUMA);
     // The tile's blade speckle flattens with distance, so it never sparkles.
-    let grass_detail = mix(1.0, grass_luma / 0.3 * mix(1.0, dot(grass_far.rgb, VG_LUMA) / 0.3, 0.45), mix(0.55, 1.0, mid));
-    let dirt_luma = dot(dirt_near.rgb, VG_LUMA);
-    let dirt_detail = dirt_luma / 0.36 * mix(1.0, dot(dirt_far.rgb, VG_LUMA) / 0.36, 0.5);
+    let grass_detail = mix(1.0, grass_luma / 0.3 * mix(1.0, far_luma / 0.3, 0.45), mix(0.55, 1.0, mid));
 
     // ---- Where the grass wears through: the bake's cover drive (`meadow_bake.wgsl`),
-    // frayed by a hand-scale lift and, close up, the tile's blades, and cut over a
+    // frayed by the tile's tussocks and, close up, its blades, and cut over a
     // hand or two, never under a pixel.
-    let cover_static = vg_cover_decode(fields.r);
-    var lift = 0.0;
-    if detail > 0.0 && abs(cover_static) < 0.9 {
-        lift = (ground_noise(p * 2.3 + 7.0).x - 0.5) * 0.4 * coarse;
-    }
+    let lift = clamp(tussock - 1.0, -0.5, 0.6) * 0.8 * coarse;
     let fray = (lift + clamp(grass_detail - 1.0, -0.5, 0.5) * 0.2 * fine) * 0.5;
     let cover_drive = cover_static + fray;
     let cover_aa = max(fwidth(cover_drive) * 0.8, 0.012);
-    let cover_soft = max(cover_aa * 1.5, 0.15);
+    let cover_soft = max(cover_aa * 1.5, 0.06);
     let far_cover = smoothstep(-cover_soft, cover_soft, cover_drive);
     // Treads cut the turf wherever they cross it, and mud rings every puddle.
     let dirt = max(max(1.0 - far_cover, rut), mud_rim);
     // The same over a few centimetres, for the relief.
     let soft_dirt = max(max(1.0 - smoothstep(-0.3, 0.3, cover_drive), rut), mud_rim);
+    let dirt_luma = dot(textureSample(extra_texture0, extra_sampler0, p / 3.1).rgb, VG_LUMA);
+    let dirt_broad = dot(textureSample(extra_texture0, extra_sampler0, turned / 13.0).rgb, VG_LUMA) / 0.333;
+    let dirt_detail = dirt_luma / 0.36 * mix(1.0, dirt_broad, 0.5);
 
     // ---- Grass: the bake's meadow under the tile's blades, bowing in the gusts.
     var grass = vec3f(0.0);
     if dirt < 1.0 {
         let grass_bake = vg_bake_grad(vg_bake_uv(p, row, VG_BAKE_GRASS), ddx, ddy);
-        grass = grass_bake.rgb * grass_bake.rgb * mix(0.84, 1.16, clamp((grass_detail - 0.55) * 0.9, 0.0, 1.0));
+        grass = grass_bake.rgb * grass_bake.rgb * blades;
         // Gusts roll over the long grass: soft bright swathes where the blades bow
         // and show their pale sides, downwind at one speed (the phase varies with
         // place, never the rate). Mown lawns stand too short to show them.
@@ -605,8 +643,6 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             let sheen = smoothstep(0.55, 0.9, gust) * grass_bake.a;
             grass = mix(grass, grass * vec3f(1.14, 1.14, 1.02) + vg_linear(0x2a2a12) * 0.15, sheen * 0.22);
         }
-        // Wildflower drifts tint the meadows.
-        grass = mix(grass, vg_linear(0xe8d68a), meadow * 0.12);
         // Keep the bank tint and the far hills' vertex shading.
         // (The crops take only a little of it.)
         grass = grass * mix(f.vertex_color.rgb, vec3f(mix(0.9, 1.0, f.vertex_color.g)), field);
@@ -625,13 +661,13 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         let damp_aa = max(footprint * 0.2, 0.004);
         damp = smoothstep(0.58 - damp_aa, 0.58 + damp_aa, damp_field) * dirt;
         // The tile's grain at full strength, so the roads never read as a smear.
-        let dirt_tex = mix(vec3f(dirt_luma), dirt_near.rgb, 0.45);
         soil = soil * clamp(1.0 + (dirt_detail / 0.8 - 1.0) * mix(1.5, 1.1, packed), 0.6, 1.4)
-            * (dirt_tex / max(dirt_luma, 0.05) * 0.3 + 0.7);
+            // Stones and scuffs that still read from the gameplay camera.
+            * clamp(1.0 + (dirt_broad - 1.0) * 1.35, 0.62, 1.4);
         let damp_rim = (1.0 - smoothstep(0.0, 0.025, abs(damp_field - 0.58))) * dirt * (1.0 - damp);
         soil = mix(soil, soil * vec3f(0.8, 0.79, 0.8), damp);
         // The soaked mud round each puddle.
-        soil = mix(soil, soil * vec3f(0.62, 0.6, 0.58), mud_rim * (1.0 - puddle) * 0.85);
+        soil = mix(soil, soil * vec3f(0.5, 0.47, 0.44), mud_rim * 0.95);
         soil = mix(soil, soil * vec3f(0.9, 0.88, 0.86), damp_rim * 0.5);
         soil = mix(soil, soil * vec3f(1.14, 1.11, 1.05), berm * 0.75);
         // Ruts: a worn-out tread is only pressed a little paler into the dirt;
@@ -672,7 +708,9 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             let kerb = select(0.0, 1.0, inward < VG_KERB_WIDTH);
             let arm = abs(p.x) > VG_SQUARE_MAIN.x;
             let straight = select(p, p.yx, arm);
-            let bowed = straight + (ground_noise(straight * 0.09 + 5.0) - 0.5) * vec2f(0.8, 1.2);
+            let bow = ground_noise(straight * 0.09 + 5.0);
+            let bowed = straight + (bow - 0.5) * vec2f(0.8, 1.2);
+            let lane = smoothstep(0.15, 0.75, packed);
             let row_index = floor(bowed.y / VG_SETT.y);
             let shift = vg_pixel_hash(vec2f(row_index, 7.0)) * VG_SETT.x;
             let column = floor((bowed.x + shift) / VG_SETT.x);
@@ -689,9 +727,9 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             // Hand-laid: each stone its own size, rounded its own way, set a
             // little off true, so the joints are never one width.
             let jitter = fract(pick.yx * vec2f(5.3, 9.1) + 0.27);
-            local = local - (jitter - 0.5) * 0.02;
-            var half = vec2f(reach, VG_SETT.y * 0.5) - vec2f(0.016, 0.014) - jitter * vec2f(0.022, 0.02);
-            var radius = mix(0.04, 0.09, pick.y);
+            local = local - (jitter - 0.5) * 0.01;
+            var half = vec2f(reach, VG_SETT.y * 0.5) - vec2f(0.008, 0.007) - jitter * vec2f(0.013, 0.011);
+            var radius = mix(0.028, 0.055, pick.y);
             if kerb > 0.0 {
                 let run = square_edge.y + dot(square_edge.zw, vec2f(13.7, 29.3));
                 pick = vg_pixel_hash2(vec2f(floor(run / VG_KERB_STONE) + 5.0, 216.0));
@@ -701,42 +739,56 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
             }
             let gap = -vg_box(local, half, radius);
             let stone = smoothstep(-joint_aa, joint_aa, gap);
-            let crown = smoothstep(0.0, 0.07, gap);
+            let crown = smoothstep(0.0, 0.09, gap);
+            // One stone in nine has sunk under the traffic: darker, and first to silt up.
+            let sunk = select(0.0, 1.0 - kerb, fract(pick.x * 29.3 + pick.y * 3.1) < 0.11);
             // The worn round top leans out from the middle and each stone sits a
             // little askew, so every sett catches the sun its own way.
-            let lean = local / max(half, vec2f(0.05)) * (1.0 - crown) * 0.6 + (pick - 0.5) * 0.2;
+            let lean = local / max(half, vec2f(0.05)) * (1.0 - crown) * 0.95 + (pick - 0.5) * 0.22;
             // The joints fill first and the proudest crowns last; far off the
             // stones' average height decides.
-            let height = stone * mix(0.45, 1.0, pick.x) * mix(0.75, 1.0, crown);
+            let height = stone * mix(0.45, 1.0, pick.x) * mix(0.75, 1.0, crown) * (1.0 - 0.45 * sunk);
             let level = mix(0.5, height, joint_view);
-            silted = smoothstep(level - 0.1, level + 0.1, fields.a * VG_SILT_RANGE * 1.3 - 0.18) * (1.0 - kerb * 0.45);
+            silted = smoothstep(level - 0.1, level + 0.1, fields.a * VG_SILT_RANGE * 1.3 - 0.18 - kerb * 0.55);
             sett_slope = select(select(lean, lean.yx, arm), (pick - 0.5) * 0.05, kerb > 0.5) * sett_view * (1.0 - silted * 0.8);
             paved_crown = crown;
             paved_stone = stone * (1.0 - silted);
             // Warm-grey granite with the odd sandstone or dark whinstone, the kerb a
             // paler, finer granite, every stone weathered its own way (all picked
-            // from the stone's one hash); far off the stones settle into the
-            // paving's warm average; the lanes' crowns polished and rubbed darker,
-            // their joints packed with earth and moss.
-            let lane = smoothstep(0.15, 0.75, packed);
+            // from the stone's one hash). The loads came from different quarries, so a
+            // stretch leans to grey, sand or rust (the noise the rows bow by). Far off
+            // the stones settle into the paving's warm average; the driven lanes are
+            // worn flatter and paler.
+            // The shoulder toward the sun is lit and the one away from it dim, and the
+            // stone darkens down into its joint.
+            let facing = dot(select(lean, lean.yx, arm), frame.sun_direction.xz) * (1.0 - kerb);
+            let round = 1.0 - lane * 0.6;
+            let shoulder = (1.0 + clamp(facing, -0.4, 0.4) * 0.6 * round) * mix(1.0 - 0.26 * round, 1.0, smoothstep(0.0, 0.045, gap)) * (1.0 - 0.26 * sunk);
             let kind = fract(pick.x * 13.1);
-            var granite = mix(vg_linear(0x7e7870), vg_linear(0xa1988a), pick.y);
-            granite = select(granite, mix(vg_linear(0x977f62), vg_linear(0xb09872), pick.y), kind > 0.76);
-            granite = select(granite, vg_linear(0x86684f), kind > 0.94);
-            granite = select(granite, mix(vg_linear(0x524e48), vg_linear(0x68625a), pick.y), fract(pick.x * 5.7) < 0.12);
-            granite = mix(granite, mix(vg_linear(0x9b917f), vg_linear(0xafa48e), pick.x), kerb);
-            granite = mix(mix(vg_linear(0x7c6d5b), vg_linear(0x9a907c), kerb * 0.8), granite, mix(0.15, 1.0, joint_view));
+            var granite = mix(vg_linear(0x7b7a78), vg_linear(0xa19d95), pick.y);
+            granite = select(granite, mix(vg_linear(0x94846b), vg_linear(0xa9977a), pick.y), kind > mix(0.95, 0.45, smoothstep(0.35, 0.65, bow.x)));
+            granite = select(granite, vg_linear(0x846e5b), kind > mix(0.99, 0.84, smoothstep(0.45, 0.7, bow.y)));
+            granite = select(granite, mix(vg_linear(0x606162), vg_linear(0x707070), pick.y), fract(pick.x * 5.7) < mix(0.26, 0.06, smoothstep(0.3, 0.6, bow.x)));
+            granite = mix(granite, mix(vg_linear(0x9f9686), vg_linear(0xb5ac99), pick.x), kerb);
+            granite = mix(mix(vg_linear(0x807b73), vg_linear(0x9a9486), kerb * 0.8), granite, mix(0.15, 1.0, joint_view));
             granite = granite * mix(1.0, mix(0.9, 1.08, dirt_detail * 0.5), mid);
             granite = granite * mix(1.0, mix(0.88, 1.08 + lane * 0.06, crown), sett_view);
-            granite = granite * mix(1.0, mix(0.72, 1.12, fract(pick.y * 7.9 + pick.x * 2.3)), joint_view);
-            granite = mix(granite, granite * vec3f(0.84, 0.82, 0.8), lane * 0.45);
+            granite = granite * mix(1.0, mix(0.82, 1.08, fract(pick.y * 7.9 + pick.x * 2.3)) * shoulder, joint_view);
+            granite = granite * (1.0 + lane * 0.06);
+            // The bake's drifts of loam and dust stain the stones too.
+            granite = granite * clamp(dot(soil, VG_LUMA) / 0.16, 0.6, 1.3);
             let dust = clamp(0.1 + (1.0 - lane) * 0.2 + (1.0 - crown) * 0.35, 0.0, 0.75) * (1.0 - lane * 0.5);
             let soil_grey = vec3f(dot(soil, VG_LUMA));
-            granite = mix(granite, mix(soil_grey, soil, 0.6) * 1.15, dust * 0.42);
-            let joint = mix(granite * 0.78, mix(vg_linear(0x3b2f23), vg_linear(0x3c4a24), (1.0 - lane) * 0.4), joint_view);
+            granite = mix(granite, mix(soil_grey, soil, 0.6) * 1.15, dust * 0.3);
+            // Joints: bare and dark in some stretches, sanded flush in others, mossy where
+            // little traffic passes.
+            let sanded = smoothstep(0.4, 0.62, bow.y * 0.6 + dirt_broad * 0.2 + lane * 0.15);
+            let mossy = smoothstep(0.5, 0.7, 1.0 - bow.x) * (1.0 - lane);
+            let packing = mix(mix(vg_linear(0x2c2219), soil * 0.72, sanded), vg_linear(0x3b4028), mossy * 0.6);
+            let joint = mix(granite * 0.78, packing, joint_view);
             var paving = mix(joint, granite, mix(0.8, stone, joint_view));
-            paving = mix(paving, mix(soil_grey, soil, 0.7) * mix(0.78, 0.95, silted), silted);
-            paving = mix(paving, paving * vec3f(0.62, 0.6, 0.58), wet * 0.6);
+            paving = mix(paving, soil * mix(0.82, 1.0, silted), silted);
+            paving = mix(paving, paving * vec3f(0.55, 0.53, 0.51), max(smoothstep(0.0, 0.45, wet) * 0.8, mud_rim * 0.9));
             color = mix(color, paving, paved);
         }
         if inward < 0.0 && inward > -0.6 {
@@ -748,20 +800,45 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
         }
     }
 
-    // Puddles: muddy water, dark where it is deep, mirroring the pale sky
-    // overhead and the hills at the horizon when the view grazes it.
+    // Puddles: one sheet of muddy water, clear over the mud at its edge and brown in the
+    // middle, mirroring the sky and its far bank as a dark strip along the far shore.
     var mirror = vec3f(0.0);
     if puddle > 0.0 {
-        let view_up = normalize(frame.camera_position.xyz - f.world).y;
-        let depth = smoothstep(0.35, 1.0, standing);
-        let water = mix(color * vec3f(0.36, 0.33, 0.29), vg_linear(0x221d16), depth * 0.75);
-        let mirrored = mix(vg_linear(0x6d7d74), vg_linear(0xaebfcb), smoothstep(0.1, 0.55, view_up));
+        let to_camera = frame.camera_position.xyz - f.world;
+        let view_up = normalize(to_camera).y;
+        let depth = smoothstep(0.45, 1.0, standing);
+        // The proudest setts stand out of the shallows, wet to their crowns.
+        puddle = puddle * (1.0 - paved_stone * paved_crown * (1.0 - smoothstep(0.5, 0.72, standing)) * 0.8);
+        // From above the bed shows through, soaked dark, and dims as the water deepens;
+        // from a tank's seat the water hides it.
+        let seated = 1.0 - smoothstep(0.35, 0.65, view_up);
+        let water = mix(color * mix(mix(vec3f(0.82, 0.81, 0.8), vec3f(0.44, 0.44, 0.45), smoothstep(0.0, 0.45, depth)), vec3f(0.62, 0.58, 0.52), seated), vg_linear(0x2a251c),
+            depth * mix(mix(0.72, 0.45, paved), 0.8, seated));
+        // What the ray off the water passes over: still water, and it meets the sky; the
+        // shore, and it meets the bank. The plan's second mip softens the one into the other.
+        let beyond = p - normalize(to_camera.xz + vec2f(1e-4, 0.0)) * VG_BANK_MIRROR;
+        let open_water = (1.0 - textureSampleLevel(extra_texture1, extra_sampler1, vg_plan_uv(beyond, VG_ARENA_PLAN, 2.0), 1.0).a) / 0.6;
+        // The clouds' reflection drifts across as the view moves.
+        let cloud = ground_noise((p + frame.camera_position.xz * 0.35) * 0.16 + 40.0).x;
+        let sky = mix(vg_linear(0x7a94a8), vg_linear(0xdde3e2), smoothstep(0.3, 0.7, cloud));
+        let overhead = mix(vg_linear(0x3d3428), sky, max(smoothstep(0.25, 0.95, open_water), paved * 0.8));
+        // From a tank's seat the stones sink into the dark and the water mirrors what
+        // stands before it: the clouds near by, the wooded slopes farther off.
+        let hills = mix(vg_linear(0x39483c), vg_linear(0x7f8f94), smoothstep(0.35, 0.6, cloud));
+        let ahead = mix(hills, mix(vg_linear(0x86a3bb), vg_linear(0xf0f2ee), smoothstep(0.35, 0.62, cloud)),
+            smoothstep(0.14, 0.24, view_up + (cloud - 0.5) * 0.12));
+        let mirrored = mix(overhead, mix(vg_linear(0x3d3428), ahead, smoothstep(0.1, 0.7, open_water)), seated);
         let graze = 1.0 - clamp(view_up, 0.0, 1.0);
-        let fresnel = 0.05 + 0.4 * graze * graze * graze * graze;
-        color = mix(color, water, puddle);
+        // From above the sky glints in patches a stride across, broken where the water
+        // stirs and gone at its edge; the square's clear water shines from shore to shore.
+        let still = ground_noise(vec2f(p.x * 0.6 + p.y * 0.4, p.y * 1.1 - p.x * 0.7) + 71.0).x;
+        let glint = mix(smoothstep(0.42, 0.66, cloud * 0.35 + still * 0.65) * smoothstep(0.02, 0.4, depth) * 0.32,
+            mix(0.12, 0.72, smoothstep(0.3, 0.7, cloud * 0.35 + still * 0.65)) * smoothstep(0.0, 0.2, depth), paved);
+        let fresnel = mix(mix(0.03, 0.05, paved) + glint * 0.19, 0.21, seated) + (0.28 * graze * graze + 0.22) * graze * graze * seated;
+        color = mix(color, water * mix(1.0, 0.35, seated * depth), puddle);
         // Its own light, so the reflection holds in shade too; the surface stays
         // matte to the lighting, which would mirror the whole bright sky as foil.
-        mirror = mirrored * fresnel * 0.7 * puddle;
+        mirror = mirrored * fresnel * puddle;
     }
 
     // Detail tuned for the gameplay camera tilts by its height per pixel, so
@@ -798,10 +875,9 @@ fn village_ground(s: ptr<function, Surface>, f: EffectFragment) {
     (*s).opacity = material.color.a * f.tint.a;
 }
 
-// Ridged relief on one plane: 0 in the creases, 1 on the ribs.
-fn vg_ridged(q: vec2f) -> f32 {
-    let r = 1.0 - abs(vg_noise(q) * 2.0 - 1.0);
-    return r * r;
+// Relief on one plane, 0 in the sharp gullies to 1 on the broad ribs between them.
+fn vg_ribs(q: vec2f) -> f32 {
+    return min(abs(vg_noise(q) * 2.0 - 1.0) * 1.7, 1.0);
 }
 
 // One rank of conifer tips along a wood's edge, as a painted backdrop draws
@@ -818,13 +894,17 @@ fn vg_tips(u: f32, seed: f32) -> vec2f {
         let tall = VG_TIP_HEIGHT * mix(0.55, 1.25, pick.y);
         let half = tall * 0.3;
         let offset = u - centre;
-        let rise = tall * (1.0 - abs(offset) / half);
+        // Drooping tiers of boughs notch the flanks.
+        let rise = tall * (1.0 - abs(offset) / half) + (abs(fract(abs(offset) * 1.9 + pick.x) - 0.5) - 0.25) * tall * 0.24;
         if rise > best.x {
             best = vec2f(rise, clamp(offset / half, -1.0, 1.0));
         }
     }
     return best;
 }
+
+// Height of the ranges' ribs, in metres.
+const VG_CRAG_RELIEF: f32 = 4.5;
 
 fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     let p = f.world;
@@ -838,22 +918,26 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     weights = weights / (weights.x + weights.y + weights.z);
     // The finer octave only where it shows, and with the tier's fine detail.
     let fine = (1.0 - smoothstep(0.35, 1.2, footprint)) * select(0.0, 1.0, fine_detail());
-    var ribs_x = vg_ridged(vec2f(p.z * 0.085, p.y * 0.05)) * 0.75;
-    var ribs_z = vg_ridged(vec2f(p.x * 0.085, p.y * 0.05) + 9.1) * 0.75;
-    var outcrop = vg_ridged(p.xz * 0.06 + 1.3) * 0.75;
+    // The broad ribs alone reach as far as both octaves together.
+    let broad = mix(1.0, 0.66, fine);
+    // Ribs run down the whole face, swaying as they fall, between narrow gullies.
+    let sway = sin(p.y * 0.13 + (p.x + p.z) * 0.05) * 0.22;
+    var ribs_x = vg_ribs(vec2f(p.z * 0.16 + sway, p.y * 0.007)) * broad;
+    var ribs_z = vg_ribs(vec2f(p.x * 0.16 + sway, p.y * 0.007) + 9.1) * broad;
+    var outcrop = vg_ribs(p.xz * 0.09 + 1.3) * broad;
     if fine > 0.0 {
-        ribs_x += vg_ridged(vec2f(p.z * 0.23, p.y * 0.14) + 3.7) * 0.25 * fine;
-        ribs_z += vg_ridged(vec2f(p.x * 0.23, p.y * 0.14) + 5.3) * 0.25 * fine;
-        outcrop += vg_ridged(p.xz * 0.17) * 0.25 * fine;
+        // Finer clefts branch off them on a slant.
+        ribs_x += vg_ribs(vec2f(p.z * 0.45 + p.y * 0.11, p.y * 0.035) + 3.7) * 0.34 * fine;
+        ribs_z += vg_ribs(vec2f(p.x * 0.45 - p.y * 0.11, p.y * 0.035) + 5.3) * 0.34 * fine;
+        outcrop += vg_ribs(p.xz * 0.31) * 0.34 * fine;
     }
     let crag = ribs_x * weights.x + outcrop * weights.y + ribs_z * weights.z;
     let relief_fade = 1.0 - smoothstep(1.5, 4.0, footprint);
-    // A touch of the mesh's own planes keeps the rock crisp without showing
-    // the grid as facets.
+    // The mesh's own planes break the rock into broad facets under the ribs.
     var flat_normal = normalize(cross(dpdx(p), dpdy(p)));
     flat_normal = flat_normal * sign(dot(flat_normal, smooth_normal));
-    let planar = normalize(mix(smooth_normal, flat_normal, 0.08));
-    let crag_normal = vg_bump(crag * 1.6 * relief_fade, p, planar, f.front_facing);
+    let planar = normalize(mix(smooth_normal, flat_normal, 0.35));
+    let crag_normal = vg_bump(crag * VG_CRAG_RELIEF * relief_fade, p, planar, f.front_facing);
 
     // Bands, broken by the relief and broad noise so no contour line shows.
     let band_noise = vg_fbm(p.xz * 0.016 + 30.0);
@@ -866,17 +950,16 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     // Rock: light, warm ribs over cool, dark gullies, faint bedding across the
     // faces, mossy toward its foot.
     let tone = vg_fbm(p.xz * 0.04 + p.y * 0.015);
-    let bedding = sin(p.y * 0.9 + vg_noise(p.xz * 0.05) * 6.0) * 0.5 + 0.5;
+    let bedding = sin(p.y * 1.3 + (p.x + p.z) * 0.12 + tone * 7.0) * 0.5 + 0.5;
     // Painted value groups: the relief splits into crisp lit ribs and shaded
     // gullies, with a soft step between, rather than a smooth airbrush.
     let rock_value = crag * 0.9 + tone * 0.15;
     let rock_aa = max(fwidth(rock_value), 0.02);
     let rock_step = smoothstep(0.45 - rock_aa, 0.45 + rock_aa, rock_value) * 0.6 + smoothstep(0.7 - rock_aa, 0.7 + rock_aa, rock_value) * 0.4;
-    // Mostly the light models the rock (`crag_normal`); the colour keeps only a
-    // gentle value step between ribs and gullies, so the faces never break into
-    // spots.
-    var rock = mix(vg_linear(0x7b766b), vg_linear(0xa69d8b), mix(smoothstep(0.1, 0.8, rock_value), rock_step, 0.15));
-    rock = rock * mix(0.96, 1.03, bedding * fine);
+    // The light models the rock (`crag_normal`), and the colour backs it: weathered
+    // grey ribs over dark gullies, with ledges of paler strata across the faces.
+    var rock = mix(vg_linear(0x3f4148), vg_linear(0xa09a90), mix(smoothstep(0.3, 0.85, rock_value), rock_step, 0.25));
+    rock = rock * mix(1.0, mix(0.93, 1.03, smoothstep(0.3, 0.6, bedding)), fine);
     rock = mix(rock, rock * vec3f(0.8, 0.84, 0.9), (1.0 - smoothstep(0.04, 0.4, crag)) * 0.25 * (1.0 - weights.y * 0.6));
     rock = mix(rock, vg_linear(0x5b684f), (1.0 - smoothstep(14.0, 30.0, p.y + crag * 6.0)) * 0.55);
 
@@ -885,7 +968,7 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     // tongues down the gullies between the ribs (the relief runs down the fall
     // line on steep faces), the steepest rock and the ribs' crests blown bare.
     // No blotchy noise of its own, so it never spots the rock like a hide.
-    let gully = (0.5 - crag) * (1.0 - weights.y * 0.7);
+    let gully = (0.5 - crag) * (1.0 - weights.y * 0.7) * 2.2;
     let snow_drive = (p.y - snowline) / 3.5 + (up - 0.55) * 1.6 + gully * 1.1;
     let snow_aa = clamp(fwidth(snow_drive), 0.04, 0.35);
 
@@ -911,8 +994,8 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     let stands = vg_fbm(p.xz * 0.012 + 50.0);
     // Glades open only on gentle ground, where they hold grass: on a steep face
     // a gap in the wood would show bare rock as a pale blot.
-    let glade = smoothstep(0.31, 0.24, vg_noise(p.xz * 0.022 + 3.1) * 0.75 + vg_noise(p.xz * 0.07 + 1.7) * 0.25
-        + smoothstep(14.0, 40.0, p.y) * 0.07) * smoothstep(0.66, 0.78, up);
+    let glade = (1.0 - smoothstep(0.24, 0.31, vg_noise(p.xz * 0.022 + 3.1) * 0.75 + vg_noise(p.xz * 0.07 + 1.7) * 0.25
+        + smoothstep(14.0, 40.0, p.y) * 0.07)) * smoothstep(0.66, 0.78, up);
     // The tips run along whichever horizontal axis the face lies across.
     let face_dir = normalize(smooth_normal.xz + vec2f(1e-4, 0.0));
     let along_z = smoothstep(0.35, 0.65, abs(face_dir.x));
@@ -949,6 +1032,14 @@ fn village_ranges(s: ptr<function, Surface>, f: EffectFragment) {
     // and below it in shade; the deeper ranks a little darker.
     let tip_light = (1.0 - smoothstep(0.0, VG_RANK_STEP * 1.1, depth)) * mix(0.45, 1.0, smoothstep(-0.4, 0.6, sunward));
     var canopy = mix(needles_dark, needles_lit, tip_light);
+    // Boughs and gaps through the crowns, a metre or two across, while a pixel
+    // still holds them.
+    let bough_view = 1.0 - smoothstep(0.4, 1.3, footprint);
+    if bough_view > 0.0 {
+        let across = mix(p.x, p.z, along_z);
+        let boughs = vg_noise(vec2f(across * 1.5, p.y * 0.9)) * 0.6 + vg_noise(vec2f(across * 0.5, p.y * 0.4) + 9.0) * 0.4;
+        canopy = canopy * mix(1.0, mix(0.55, 1.4, boughs), bough_view);
+    }
     canopy = canopy * rank_tone * mix(0.94, 1.05, stands) * height_tint;
     let larch_drift = smoothstep(0.7, 0.86, vg_noise(p.xz * 0.06 + 3.0));
     canopy = mix(canopy, vg_linear(0x66803a) * height_tint * mix(0.7, 1.05, tip_light), larch_drift * 0.3);
@@ -1016,7 +1107,7 @@ fn vg_tuft_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let tip = smoothstep(0.7, 1.1, f.vertex_color.g);
     let seeded = smoothstep(0.62, 0.81, pick) * tip;
     tuft = mix(tuft, vg_linear(0x9c9160) * shade * f.vertex_color.rgb, seeded * 0.55);
-    tuft = mix(tuft, tuft * vec3f(0.86, 0.98, 1.02), smoothstep(0.25, 0.08, pick) * 0.6);
+    tuft = mix(tuft, tuft * vec3f(0.86, 0.98, 1.02), (1.0 - smoothstep(0.08, 0.25, pick)) * 0.6);
     // The clump's own shade deepens towards its roots. Ambient occlusion leaves the
     // tufts out (`EffectDefinition::skips_occlusion`), so this steady term stands
     // in for the shade it gave them.

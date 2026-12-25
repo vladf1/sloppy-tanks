@@ -15,8 +15,9 @@ use super::effects_scenery::QUARRY_SIGN_TEXTURE;
 use super::harbor_surfaces::{steel_beam, steel_box};
 use super::model_primitives::adopt_children;
 use super::model_primitives::{box_part, cylinder_part, put, rotated};
-use super::quarry_machinery::{PAINT, site_livery};
+use super::quarry_machinery::{PAINT, fleet_livery};
 use super::quarry_terrain::quarry_ground_drop;
+use super::worn_steel::worn_box;
 use crate::geometry::math::hex_to_linear;
 use crate::sim::math::Random;
 
@@ -201,7 +202,7 @@ fn wheel_loader(group: &mut Node, x: f64, z: f64, yaw: f64) {
             tooth_z,
         );
     }
-    site_livery(&mut loader, 1.9);
+    fleet_livery(&mut loader, 1.9);
     batch(&mut loader);
     loader.set_rotation_euler(0.0, yaw, 0.0);
     loader.position = DVec3::new(x, -1.79, z);
@@ -372,7 +373,7 @@ fn drill_rig(group: &mut Node, x: f64, z: f64, yaw: f64) {
         0x343431,
     );
     drill_rig_details(&mut rig, mast_x);
-    site_livery(&mut rig, 2.3);
+    fleet_livery(&mut rig, 2.3);
     batch(&mut rig);
     rig.set_rotation_euler(0.0, yaw, 0.0);
     rig.position = DVec3::new(x, -1.79, z);
@@ -662,7 +663,7 @@ fn conveyor_and_yard(equipment: &mut Node) {
     // Muted teal drive motor and rust head drum mark the working head end.
     put(
         equipment,
-        steel_box(1.2, 1.0, 1.1, 0x4e7d7c),
+        worn_box(1.2, 1.0, 1.1, 0x4e7d7c, 2.0, 1),
         -41.6,
         6.9,
         -70.0,
@@ -687,7 +688,7 @@ fn conveyor_and_yard(equipment: &mut Node) {
     }
     put(
         equipment,
-        steel_box(4.2, 2.1, 3.7, 0xb08d46),
+        worn_box(4.2, 2.1, 3.7, 0xb08d46, 1.4, 2),
         -63.0,
         0.2,
         -70.0,
@@ -752,14 +753,14 @@ fn conveyor_and_yard(equipment: &mut Node) {
     // Rust-skirted office, faded generator and a tight teal/rust drum cluster.
     put(
         equipment,
-        steel_box(11.2, 0.5, 5.2, 0x7e4a2c),
+        worn_box(11.2, 0.5, 5.2, 0x7e4a2c, 2.2, 3),
         37.0,
         -1.55,
         -70.0,
     );
     put(
         equipment,
-        steel_box(2.2, 1.4, 1.2, 0xb08d46),
+        worn_box(2.2, 1.4, 1.2, 0xb08d46, 1.1, 4),
         30.5,
         -1.1,
         -66.6,

@@ -11,6 +11,7 @@
 //! costs a few percent of the soil bake. Like the bake it is a pure function of
 //! the pixel, so any row split gives the same pixels.
 
+use super::quarry_ground_detail::{shade_detail, to_byte};
 use super::quarry_soil::{QUARRY_SOIL_SIZE, QUARRY_TERRAIN_EXTENT, write_quarry_soil};
 
 /// Soil pixels between the relief's lattice points.
@@ -35,15 +36,15 @@ const DRIFT_TONGUE: f64 = 7.0;
 
 /// The quarry's sun (`theme_look`: from (-50, 34, 29) toward the origin), the
 /// direction toward it.
-const SUN_DIRECTION: [f64; 3] = [-0.745_6, 0.507_0, 0.432_4];
+pub(super) const SUN_DIRECTION: [f64; 3] = [-0.745_6, 0.507_0, 0.432_4];
 /// The share of the floor's light that comes straight from the sun, which the
 /// slopes turn toward or away from it; the sky's and the bounce's barely change.
-const DIRECT_SHARE: f64 = 0.65;
+pub(super) const DIRECT_SHARE: f64 = 0.65;
 /// Exponent from a linear multiplier to the sRGB-encoded one that has the same
 /// effect (the sRGB curve's power-law fit).
-const SRGB_EXPONENT: f64 = 1.0 / 2.2;
+pub(super) const SRGB_EXPONENT: f64 = 1.0 / 2.2;
 
-/// The bake's soil with its relief, rows `[start, end)`: what the quarry soil
+/// The bake's soil with its relief and detail, rows `[start, end)`: what the quarry soil
 /// texture holds.
 pub fn bake_quarry_ground(accum: &[f32], start: usize, end: usize) -> Vec<u8> {
     let mut pixels = vec![0; (end - start) * QUARRY_SOIL_SIZE * 4];
@@ -55,6 +56,7 @@ pub fn bake_quarry_ground(accum: &[f32], start: usize, end: usize) -> Vec<u8> {
 pub fn write_quarry_ground(accum: &[f32], start: usize, pixels: &mut [u8]) {
     write_quarry_soil(accum, start, pixels);
     shade_relief(pixels, start);
+    shade_detail(pixels, start);
 }
 
 /// Multiply the relief's tint and slope shade into soil rows starting at `start`
@@ -68,11 +70,10 @@ pub fn shade_relief(pixels: &mut [u8], start: usize) {
     let columns = (size - 1) / RELIEF_STEP + 2;
     let first = start / RELIEF_STEP;
     let last = (start + rows - 1) / RELIEF_STEP + 1;
-    let lattice: Vec<[f32; 3]> = (first..=last)
-        .flat_map(|r| {
-            (0..columns).map(move |c| relief_multiplier(c * RELIEF_STEP, r * RELIEF_STEP))
-        })
-        .collect();
+    let mut lattice: Vec<[f32; 3]> = Vec::with_capacity((last + 1 - first) * columns);
+    for r in first..=last {
+        lattice_row(r, columns, &mut lattice);
+    }
     let mut between = vec![[0.0f32; 3]; columns];
     for (offset, row) in pixels.chunks_exact_mut(size * 4).enumerate() {
         let y = start + offset;
@@ -83,14 +84,27 @@ pub fn shade_relief(pixels: &mut [u8], start: usize) {
         for ((out, a), b) in between.iter_mut().zip(above).zip(below) {
             *out = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * fy);
         }
-        for (cell, pixels) in row.chunks_mut(4 * RELIEF_STEP).enumerate() {
-            let (a, b) = (between[cell], between[cell + 1]);
-            for (step, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let fx = step as f32 / RELIEF_STEP as f32;
-                for k in 0..3 {
-                    let scale = a[k] + (b[k] - a[k]) * fx;
-                    pixel[k] = (f32::from(pixel[k]) * scale).round().clamp(0.0, 255.0) as u8;
-                }
+        shade_row(&between, row);
+    }
+}
+
+/// Append the lattice's row `r`. This and [`shade_row`] are functions of their own, called
+/// for each row, so a Wasm engine can swap in their optimized code between calls.
+#[inline(never)]
+fn lattice_row(r: usize, columns: usize, lattice: &mut Vec<[f32; 3]>) {
+    lattice.extend((0..columns).map(|c| relief_multiplier(c * RELIEF_STEP, r * RELIEF_STEP)));
+}
+
+/// Multiply one row of pixels by the relief, `multipliers` its lattice points.
+#[inline(never)]
+fn shade_row(multipliers: &[[f32; 3]], row: &mut [u8]) {
+    for (cell, pixels) in row.chunks_mut(4 * RELIEF_STEP).enumerate() {
+        let (a, b) = (multipliers[cell], multipliers[cell + 1]);
+        for (step, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let fx = step as f32 / RELIEF_STEP as f32;
+            for k in 0..3 {
+                let scale = a[k] + (b[k] - a[k]) * fx;
+                pixel[k] = to_byte(f32::from(pixel[k]) * scale);
             }
         }
     }
@@ -104,7 +118,7 @@ fn relief_multiplier(col: usize, row: usize) -> [f32; 3] {
     // Hollows hold damp, darker fines; crests are bleached, paler sand.
     let hollow = smooth(-0.2, -1.4, relief.height);
     let crest = smooth(0.3, 1.4, relief.height);
-    let value = (1.0 - 0.14 * hollow) * (1.0 + 0.07 * crest);
+    let value = (1.0 - 0.07 * hollow) * (1.0 + 0.07 * crest);
     let damp = [0.96, 0.93, 0.91];
     // Drift sand is finer and paler than the worked ground, palest on the crests.
     let drift = [
@@ -120,7 +134,7 @@ fn relief_multiplier(col: usize, row: usize) -> [f32; 3] {
     let sun = 1.0 + DIRECT_SHARE * (facing - 1.0);
     std::array::from_fn(|k| {
         let linear = value
-            * mix(1.0, damp[k], 0.6 * hollow)
+            * mix(1.0, damp[k], 0.35 * hollow)
             * mix(1.0, drift[k], 0.8 * relief.drift_field)
             * sun;
         linear.max(0.0).powf(SRGB_EXPONENT) as f32
@@ -194,7 +208,7 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
 }
 
 /// Smoothstep from `e0` to `e1`, either way round.
-fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
+pub(super) fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

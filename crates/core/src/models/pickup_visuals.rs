@@ -4,7 +4,7 @@
 //! its silhouette names it from the gameplay camera, and one broad band of worn
 //! enamel in its own colour names it again, with the kind's code sprayed in it:
 //! across the middle of a crate's lid and on down its faces, across a tarp lashed
-//! over rocket tubes, round shell canisters near their caps, over the tops of
+//! over rocket tubes, across the caps of shell canisters and round each, over the tops of
 //! jerry cans. Nine hues, one per kind, none repeated. Each stands on a raw wooden
 //! pallet in a scuffed patch of ground, drawn larger than its pallet's deck so the
 //! kind reads from the gameplay camera, the smoke grenade that marks it standing in
@@ -28,11 +28,11 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec3};
 
-use super::model_primitives::Cache;
+use super::model_primitives::{Cache, shadow_receiver};
 use crate::geometry::{
     Attribute, Mesh, VERTEX_ALPHA, box_geometry, cone_geometry, cylinder_geometry, merge_geometries,
 };
-use crate::scene::{Effect, Material, Node, Shading, TextureRef, Wrap};
+use crate::scene::{Effect, Material, Node, TextureRef, Wrap};
 use crate::sim::types::PickupKind;
 
 /// `PICKUP_ATLAS_TILES[kind]`: (column, row) of the kind's tile.
@@ -199,7 +199,7 @@ const CONTACT_REACH: f64 = 0.72;
 const CONTACT_LIFT: f64 = 0.01;
 const DRIFT_BANK: f64 = 0.15;
 const DRIFT_OPACITY: f32 = 0.56;
-const DRIFT_COLOR: [f32; 3] = [0.2, 0.16, 0.11];
+const DRIFT_COLOR: [f32; 3] = [0.092, 0.082, 0.068];
 
 static SHARED: Cache<u8, Mesh> = Cache::new("pickup_visuals::SHARED");
 static MATERIALS: Cache<u8, Material> = Cache::new("pickup_visuals::MATERIALS");
@@ -693,10 +693,11 @@ fn tool_chest() -> Mesh {
             ));
         }
     }
+    // The carry bar stands at the back of the lid, clear of the code.
     let top = h + th;
-    parts.push(Part::cube([0.62, 0.04, 0.05], swatch(GUNMETAL)).at(0.0, top + 0.1, cz));
+    parts.push(Part::cube([0.62, 0.04, 0.05], swatch(GUNMETAL)).at(0.0, top + 0.1, cz - 0.29));
     for x in [-0.29, 0.29] {
-        parts.push(Part::cube([0.04, 0.1, 0.05], swatch(GUNMETAL)).at(x, top + 0.05, cz));
+        parts.push(Part::cube([0.04, 0.1, 0.05], swatch(GUNMETAL)).at(x, top + 0.05, cz - 0.29));
     }
     // A pry bar and a sledge laid along the front of the deck.
     parts.push(
@@ -734,12 +735,14 @@ fn transit_case() -> Mesh {
     let top = h + top[1];
     parts.push(Part::cube([0.12, 0.08, 0.12], swatch(GUNMETAL)).at(0.54, top + 0.04, -0.33));
     parts.push(Part::drum(0.02, 1.1, 5, swatch(BRIGHT)).at(0.54, top + 0.08 + 0.55, -0.33));
-    // The handset lying in its cradle: a dark bar with an earpiece and mouthpiece.
-    parts.push(Part::cube([0.4, 0.04, 0.16], swatch(GUNMETAL)).at(-0.36, top + 0.02, 0.22));
-    for x in [-0.2, 0.2] {
-        parts.push(Part::cube([0.1, 0.07, 0.13], swatch(RUBBER)).at(-0.36 + x, top + 0.07, 0.22));
+    // The handset lying in its cradle along the lid's end, clear of the code: a dark bar
+    // with an earpiece and mouthpiece.
+    let handset = |part: Part, y: f64, z: f64| part.turned(FRAC_PI_2).at(-0.48, top + y, z);
+    parts.push(handset(Part::cube([0.4, 0.04, 0.16], swatch(GUNMETAL)), 0.02, 0.0));
+    for z in [-0.2, 0.2] {
+        parts.push(handset(Part::cube([0.1, 0.07, 0.13], swatch(RUBBER)), 0.07, z));
     }
-    parts.push(Part::cube([0.22, 0.05, 0.08], swatch(RUBBER)).at(-0.36, top + 0.09, 0.22));
+    parts.push(handset(Part::cube([0.22, 0.05, 0.08], swatch(RUBBER)), 0.09, 0.0));
     build(parts)
 }
 
@@ -1084,6 +1087,7 @@ fn part(mesh: Arc<Mesh>) -> Node {
 /// `pickupCube(kind)`: the supply the kind ships as, standing on y = 0; the
 /// instance data's `xy` ([`pickup_tile_offset`]) picks the kind's paint.
 /// Presentation stands it on its pallet.
+#[inline(never)]
 pub fn pickup_cube(kind: PickupKind) -> Node {
     let mut group = Node::default();
     group.children.push(part(item_geometry(kind)));
@@ -1092,19 +1096,21 @@ pub fn pickup_cube(kind: PickupKind) -> Node {
 
 /// The pallet under every pickup, shared by every kind, in its scuffed patch of
 /// ground; its instance data's `xy` paints its smoke grenade's top for the kind.
+#[inline(never)]
 pub fn pickup_pallet() -> Node {
     let mesh = SHARED.get_or_insert(PALLET_KEY, pallet_geometry);
     let mut group = Node::default();
     group.children.push(part(mesh));
+    // Lit and shadowed like the ground it lies on: unlit, its dust shone in a tree's
+    // shade as if the shadow had been rubbed out around the drop.
     let shade = MATERIALS.get_or_insert(1, || Material {
-        shading: Shading::Basic,
         vertex_colors: true,
         transparent: true,
         depth_write: false,
         polygon_offset: Some((-1.0, -4.0)),
         ..Material::standard(0xffffff, 0.0, 1.0)
     });
-    group.children.push(Node::mesh(
+    group.children.push(shadow_receiver(
         SHARED.get_or_insert(SHADE_KEY, contact_shade_geometry),
         shade,
     ));
@@ -1113,6 +1119,7 @@ pub fn pickup_pallet() -> Node {
 
 /// The piece of `kind`'s stock a collected drop sends aboard, centred on its
 /// bounds; its instance data's `xy` paints it for the kind.
+#[inline(never)]
 pub fn pickup_parcel(kind: PickupKind) -> Node {
     let mut group = Node::default();
     group.children.push(part(
@@ -1123,6 +1130,7 @@ pub fn pickup_parcel(kind: PickupKind) -> Node {
 
 /// A board of a broken-open load, centred on its bounds, shared by every kind; its
 /// instance data's `xy` paints it for the kind.
+#[inline(never)]
 pub fn pickup_board() -> Node {
     let mut group = Node::default();
     group

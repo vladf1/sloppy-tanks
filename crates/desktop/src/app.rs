@@ -54,6 +54,11 @@ const PREPARE_BUDGET: u32 = 4;
 /// Milliseconds of a redraw that preparation steps may take before the menu paints;
 /// a step that is the arena's scenery or a native pipeline compile can overrun it.
 pub(crate) const PREPARE_SLICE_MS: f64 = 8.0;
+/// Milliseconds of a redraw that preparation steps and Battle Setup's own drawing may
+/// take together, where the menu leaves more than a slice: the rest of a 60 Hz frame is
+/// for the browser and a last step's overrun. An arena is built a slice a frame, so
+/// what a slice leaves unused is waited out.
+const PREPARE_FRAME_MS: f64 = 13.0;
 /// The window's first size, in points.
 #[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 const WINDOW_SIZE: winit::dpi::LogicalSize<f64> = winit::dpi::LogicalSize::new(1280.0, 800.0);
@@ -1312,7 +1317,8 @@ impl Session {
         }
         // A map chosen since may bake too.
         self.start_bake_early();
-        let until = now_ms() + PREPARE_SLICE_MS;
+        let menu = self.parts.overlay + self.parts.present;
+        let until = now_ms() + (PREPARE_FRAME_MS - menu).max(PREPARE_SLICE_MS);
         loop {
             let building = self.game.building_arena();
             let status = self.prepare_step()?;

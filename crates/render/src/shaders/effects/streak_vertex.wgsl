@@ -3,11 +3,19 @@ fn effect_world(w: ptr<function, EffectWorld>, v: EffectVertex) {
     let corner = (*w).position - v.instance_origin;
     let kind = v.instance_data.w;
     if kind > 0.5 && kind < 1.5 {
-        (*w).position = v.instance_origin + frame.camera_right.xyz * corner.x + frame.camera_up.xyz * corner.y;
+        // Moved up its line of sight by its own radius, which changes only its depth: the
+        // deck or the ground a glow hangs over cut its lower half off in a straight line.
+        let point = v.instance_origin + frame.camera_right.xyz * corner.x + frame.camera_up.xyz * corner.y;
+        let to_eye = frame.camera_position.xyz - point;
+        (*w).position = point + to_eye * min(abs(corner.x) / length(to_eye), 0.5);
         return;
     }
     if kind > 4.5 {
-        (*w).position = v.instance_origin + vec3f(corner.x, 0.0, corner.y);
+        // Flat on the deck an opening's lip glows on, its front face up.
+        let normal = v.instance_data.xyz;
+        let flat = vec2f(corner.x, -corner.y);
+        let climb = -dot(normal.xz, flat) / max(normal.y, 0.3);
+        (*w).position = v.instance_origin + vec3f(flat.x, climb, flat.y);
         return;
     }
     let width = abs(corner.x) * 2.0;

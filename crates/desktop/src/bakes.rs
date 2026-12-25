@@ -83,11 +83,13 @@ mod page {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use sloppy_core::models::QUARRY_SOIL_SIZE;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::Closure;
 
-    /// Most workers one bake splits into, as the page shell's did.
-    const MAX_WORKERS: u32 = 4;
+    /// Most workers one bake splits into: the quarry's arena waits for its ground, and
+    /// further ones save little beside the work each repeats to start.
+    const MAX_WORKERS: u32 = 6;
 
     /// The bands that have come back, in order, or why one could not.
     struct Bands {
@@ -171,7 +173,7 @@ mod page {
             Some(workers)
         }
 
-        /// Every band's rows top to bottom in one array, once all have come back.
+        /// Every row top to bottom in one array, once all bands have come back.
         pub fn finished(&self) -> Option<Result<js_sys::Uint8Array, String>> {
             let bands = self.bands.borrow();
             if let Some(error) = &bands.error {
@@ -186,12 +188,16 @@ mod page {
                 .iter()
                 .map(Option::as_ref)
                 .collect::<Option<_>>()?;
-            let length = parts.iter().map(|part| part.length()).sum();
+            let length = parts.iter().map(|part| part.length()).sum::<u32>();
             let pixels = js_sys::Uint8Array::new_with_length(length);
-            let mut offset = 0;
-            for part in parts {
-                pixels.set(part, offset);
-                offset += part.length();
+            let row_bytes = QUARRY_SOIL_SIZE as u32 * 4;
+            for (band, part) in (0..).zip(&parts) {
+                let mut taken = 0;
+                for strip in sloppy_web::bake_strips(band, parts.len() as u32) {
+                    let end = taken + strip.len() as u32 * row_bytes;
+                    pixels.set(&part.subarray(taken, end), strip.start as u32 * row_bytes);
+                    taken = end;
+                }
             }
             Some(Ok(pixels))
         }

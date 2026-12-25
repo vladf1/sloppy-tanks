@@ -13,6 +13,7 @@ use super::barrel_surfaces::{LID_DROP, explosive_barrel};
 use super::building_kit::fieldstone_wall;
 use super::concrete_surfaces::{concrete_barrier, concrete_wall};
 use super::crate_model::{CrateShape, cargo_crate, crate_piece_model};
+use super::entry_model::{broken_entry, fallen_entry};
 use super::harbor_models::{CargoShape, shipping_container};
 use super::harbor_surfaces::harbor_parapet;
 use super::house_parts_model::{house_debris, structural_house};
@@ -35,7 +36,7 @@ use super::wheelie_bin::wheelie_bin;
 use crate::scene::Node;
 use crate::sim::math::Random;
 use crate::sim::quarry_rock_shape::quarry_rock_variant;
-use crate::sim::house_layout::{HousePlan, SENDA_STYLES};
+use crate::sim::house_layout::{HousePlan};
 use crate::sim::senda_entries::is_entry;
 use crate::sim::render_state::RenderCover;
 use crate::sim::arena::cover_turn;
@@ -295,29 +296,22 @@ fn drawn_to_senda_design(c: &CoverShape) -> bool {
     }
 }
 
-/// How thick (m) the roof slab is over an entry drawn before its house's model is in.
-const ENTRY_STAND_IN_ROOF: f64 = 0.15;
-
 /// An office and entry before a Senda home, in its cover's frame: drawn from its house's
-/// model, or, until that model is installed, a stucco block under a slab of its tile.
+/// model, or, until that model is installed, as a plain room; cut to the parts of its
+/// structure still standing once it is hit. The plain room is those same parts all
+/// standing, so a first hit changes only what it struck (the Roblox port draws these).
 fn senda_entry(group: &mut Node, c: &CoverShape) {
     let Some(plan) = c.house_plan else {
         return;
     };
-    if let Some(entry) = standing_entry(plan, c.x, c.z, (c.w, c.d, c.h)) {
-        group.children.push(entry);
-        return;
-    }
-    let style = SENDA_STYLES[usize::from(plan.style) % SENDA_STYLES.len()];
-    let walls = c.h - ENTRY_STAND_IN_ROOF;
-    put(group, box_part(c.w, walls, c.d, style.siding, 0.0), 0.0, walls / 2.0, 0.0);
-    put(
-        group,
-        box_part(c.w, ENTRY_STAND_IN_ROOF, c.d, style.roof, 0.0),
-        0.0,
-        c.h - ENTRY_STAND_IN_ROOF / 2.0,
-        0.0,
-    );
+    let whole = if c.broken.is_empty() {
+        standing_entry(plan, c.x, c.z, (c.w, c.d, c.h))
+    } else {
+        None
+    };
+    let size = DVec3::new(c.w, c.h, c.d);
+    let entry = whole.or_else(|| broken_entry(plan, c.x, c.z, size, &c.broken));
+    group.children.extend(entry);
 }
 
 /// The most (m) a tract wall's run goes between pilasters.
@@ -522,6 +516,19 @@ pub fn structure_debris(c: &CoverShape, parts: &PartSet) -> Node {
             root
         }
         CoverKind::Tree => tree_debris(c, parts, 0),
+        // An entry's: built to its design and scaled as it stood.
+        CoverKind::Concrete if is_entry(c.color) => {
+            let mut root = Node::group("entry-debris");
+            let size = DVec3::new(c.w, c.h, c.d) / SENDA_SCALE;
+            let (x, z) = (c.x / SENDA_SCALE, c.z / SENDA_SCALE);
+            let entry = c.house_plan.and_then(|plan| fallen_entry(plan, x, z, size, parts));
+            if let Some(mut node) = entry {
+                node.rotation = glam::DQuat::from_rotation_y(cover_turn(c.kind, c.house_plan));
+                node.scale = DVec3::splat(SENDA_SCALE);
+                root.children.push(node);
+            }
+            root
+        }
         _ => Node::default(),
     }
 }

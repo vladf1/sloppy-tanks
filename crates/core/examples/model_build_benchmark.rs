@@ -63,15 +63,15 @@ fn sample(workload: &str) -> f64 {
             for kind in VehicleKind::ALL {
                 for team in [Team::Blue, Team::Red] {
                     std::hint::black_box(tank_model(kind, team));
-                    for part in [
-                        WreckPart::Intact,
-                        WreckPart::Hull,
-                        WreckPart::Turret,
-                        WreckPart::TurretBarrel,
-                        WreckPart::Barrel,
-                    ] {
-                        std::hint::black_box(wreck_model(kind, team, part));
-                    }
+                }
+                for part in [
+                    WreckPart::Intact,
+                    WreckPart::Hull,
+                    WreckPart::Turret,
+                    WreckPart::TurretBarrel,
+                    WreckPart::Barrel,
+                ] {
+                    std::hint::black_box(wreck_model(kind, part));
                 }
             }
         }),

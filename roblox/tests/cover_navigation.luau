@@ -10,6 +10,7 @@ return function(test, shared, root)
 	local Config = shared("Config")
 	local function server(name, modules, spawn)
 		local assets = {
+			Buildings = shared("Buildings"),
 			Config = Config,
 			Layout = shared("Layout"),
 			Net = {
@@ -77,6 +78,49 @@ return function(test, shared, root)
 		arena.strikeTimber({ cover = cover }, 1, 80, true, origin, origin, nil)
 		assert(not cover.alive and model.Parent ~= folder, "a levelled wall still hides tank bars")
 		assert(post.Parent == model and post:IsDescendantOf(folder), "post left the raycast filter")
+	end)
+	test("a levelled house brings its entry down and leaves its neighbour's", function()
+		local collapsed = {}
+		local arena = server("Arena", {
+			HouseCollapse = {
+				has = function()
+					return true
+				end,
+				collapse = function(options)
+					table.insert(collapsed, options.cover.id)
+					return true
+				end,
+			},
+		}, function(run)
+			run()
+		end)
+		arena.coverFolder = roblox.Instance.new("Folder")
+		arena.debrisFolder = roblox.Instance.new("Folder")
+		for id, def in
+			{
+				{ kind = "House", x = 0, z = 0, hp = 600 },
+				{ kind = "House", x = 20, z = 0, hp = 600 },
+				{ kind = "Concrete", x = 20, z = 5, hp = 200, home = 2 },
+				{ kind = "Concrete", x = 0, z = 5, hp = 200, home = 1 },
+			}
+		do
+			local model = roblox.Instance.new("Model")
+			model.Parent = arena.coverFolder
+			model:SetAttribute("Dressed", true)
+			arena.covers[id] = {
+				id = id,
+				def = def,
+				model = model,
+				alive = true,
+				hp = def.hp,
+				position = roblox.Vector3.new(def.x, 1, def.z),
+			}
+		end
+		local owner = { record = { stats = { coverDestroyed = 0, trees = 0 } } }
+		assert(arena.damage(arena.covers[1], 600, origin, { owner = owner }))
+		assert(not arena.covers[4].alive, "the entry hung in the air")
+		assert(arena.covers[2].alive and arena.covers[3].alive, "the next lot came down too")
+		assert(#collapsed == 2 and owner.record.stats.coverDestroyed == 2, "each falls once")
 	end)
 	local function collapse()
 		local finish

@@ -8,6 +8,7 @@
 
 use glam::DVec2;
 use sloppy_core::sim::arena::{CoverDef, cover_turn};
+use sloppy_core::sim::entry_structure::EntryPartKind;
 use sloppy_core::sim::extra_levels::extra_level;
 use sloppy_core::sim::house_layout::{HouseDesign, REFERENCE_HOUSE};
 use sloppy_core::sim::level_rules::standard_rules;
@@ -19,6 +20,7 @@ use sloppy_core::sim::senda_layout::{
     Street, lamp_sites, senda_design_layout, senda_houses,
 };
 use sloppy_core::sim::senda_yards::{front_openings, senda_lots};
+use sloppy_core::sim::structure::PartSet;
 use sloppy_core::sim::{Cover, CoverKind, Simulation, Team};
 
 /// How near (m) an entry's back must come to its house's front, and how far two boxes
@@ -485,4 +487,112 @@ fn a_shell_from_the_street_strikes_an_entry() {
         "the shell passed the entry at {}",
         entry.centre
     );
+}
+
+/// A home's cover and its entry's, by the house.
+fn home_and_entry(sim: &Simulation, house: &SendaHouse) -> (usize, usize) {
+    let house = &standing(house);
+    let home = sim
+        .covers
+        .iter()
+        .position(|c| c.kind == CoverKind::House && c.x == house.x && c.z == house.z);
+    let entry = sim.covers.iter().position(|c| {
+        c.kind == CoverKind::Concrete
+            && is_entry(c.color)
+            && c.house_plan == Some(house.plan)
+            && house_box(house).grown(0.1).overlaps(&Box2::of_cover(c))
+    });
+    (
+        home.expect("the house's cover"),
+        entry.expect("the house's entry"),
+    )
+}
+
+/// The structure's parts of `kinds` in `cover`'s entry.
+fn entry_parts(sim: &Simulation, cover: usize, kinds: &[EntryPartKind]) -> PartSet {
+    let layout = &sim.covers[cover]
+        .structure
+        .as_ref()
+        .expect("a structure")
+        .layout;
+    PartSet::from_indices(
+        (0..layout.parts.len()).filter(|&k| kinds.contains(&layout.parts[k].entry().kind)),
+    )
+}
+
+#[test]
+fn an_entry_breaks_a_wall_at_a_time() {
+    let mut sim = senda(6.0);
+    sim.start();
+    let houses = senda_houses();
+    let mut checked = 0;
+    for house in &houses {
+        let (home, entry) = home_and_entry(&sim, house);
+        let Some(window) = entry_parts(&sim, entry, &[EntryPartKind::Window])
+            .iter()
+            .next()
+        else {
+            continue;
+        };
+        let bodies = sim.fragments.len();
+        sim.break_structure(
+            entry,
+            PartSet::from_indices([window]),
+            PartSet::EMPTY,
+            None,
+            None,
+        );
+        let cover = &sim.covers[entry];
+        let state = cover.structure.as_ref().expect("a structure");
+        assert!(
+            cover.alive && cover.hp > 0.0 && cover.hp < cover.max_hp && state.gone.len() == 1,
+            "one window out of the entry before {},{} left {:?} gone",
+            house.x,
+            house.z,
+            state.gone.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(sim.fragments.len(), bodies, "nothing else falls");
+        assert!(
+            sim.covers[home]
+                .structure
+                .as_ref()
+                .is_some_and(|s| s.gone.is_empty())
+        );
+        // The rest of its box stands as parts of its own: a shell flies in by the window.
+        assert!(
+            state.colliders.iter().flatten().count() > 5,
+            "its walls stand apart"
+        );
+        checked += 1;
+    }
+    assert!(
+        checked > houses.len() / 2,
+        "only {checked} entries with a window"
+    );
+}
+
+#[test]
+fn an_entrys_roof_falls_with_the_house_wall_it_hangs_from() {
+    let mut sim = senda(7.0);
+    sim.start();
+    for house in &senda_houses() {
+        let (home, entry) = home_and_entry(&sim, house);
+        let sheets = entry_parts(&sim, entry, &[EntryPartKind::Sheet]);
+        let layout = sim.covers[home]
+            .structure
+            .as_ref()
+            .expect("a structure")
+            .layout
+            .clone();
+        let all =
+            PartSet::from_indices((0..layout.parts.len()).filter(|&k| !layout.parts[k].footing));
+        sim.break_structure(home, all, PartSet::EMPTY, None, None);
+        let state = sim.covers[entry].structure.as_ref().expect("a structure");
+        assert!(
+            sheets.iter().all(|sheet| state.gone.contains(sheet)),
+            "the entry's roof before {},{} hangs on nothing",
+            house.x,
+            house.z
+        );
+    }
 }

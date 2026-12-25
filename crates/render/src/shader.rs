@@ -23,6 +23,7 @@ use sloppy_core::scene::{Blending, Effect, Material, Shading, Side, TextureRef};
 
 use crate::color::hex_to_linear;
 use crate::effects::EffectRegistry;
+use crate::effects::registry::brightens;
 use crate::material::shadow_side;
 
 #[cfg(any(test, feature = "specializer"))]
@@ -307,6 +308,8 @@ pub enum BlendMode {
     Normal,
     /// srcAlpha, one; alpha one, one.
     Additive,
+    /// dst, one: what is drawn times one plus the colour, light on its own surface.
+    Brighten,
 }
 
 /// Three's `polygonOffset` as a WebGPU depth bias: `constant` is the units,
@@ -352,6 +355,7 @@ impl PipelineKey {
     /// `faded` draws an opaque material with blending, for per-instance opacity.
     pub fn main(shader: ShaderKey, material: &Material, faded: bool) -> Self {
         let blend = match material.blending {
+            _ if brightens(material) => BlendMode::Brighten,
             Blending::Additive => BlendMode::Additive,
             Blending::Normal if material.transparent || faded => BlendMode::Normal,
             Blending::Normal => BlendMode::Replace,
@@ -424,7 +428,8 @@ pub mod glsl {
         /// Group 0 binding 5: the instance records (`texelFetch`, no sampler).
         pub const INSTANCES: u32 = 2;
         /// Group 1 bindings 1, 3, 5, 7 and 9: a material's map, bump, emissive and two
-        /// effect textures; the water's normals and reflection; a cutout caster's map.
+        /// effect textures; the water's normals, reflection, waves and field; a cutout
+        /// caster's map.
         pub const MATERIAL: u32 = 3;
         /// Group 0 binding 0 of the output and mipmap programs: the texture they read.
         pub const SOURCE: u32 = 8;
@@ -501,6 +506,17 @@ pub mod glsl {
         pub samplers: Vec<(String, Binding)>,
     }
 
+    /// `source` without its indentation and blank lines, which the page would download.
+    #[cfg(any(test, feature = "shader-tables"))]
+    fn unindented(source: &str) -> String {
+        let lines: Vec<&str> = source
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines.join("\n") + "\n"
+    }
+
     /// Translate the entry points `entries` of one WGSL module, in order.
     #[cfg(any(test, feature = "shader-tables"))]
     pub fn translate(label: &str, wgsl: &str, entries: &[&str]) -> Result<Vec<Stage>, String> {
@@ -552,7 +568,7 @@ pub mod glsl {
                 .and_then(|mut writer| writer.write())
                 .map_err(|error| format!("{label} {name}: {error}"))?;
                 Ok(Stage {
-                    source,
+                    source: unindented(&source),
                     blocks: reflection
                         .uniforms
                         .iter()
@@ -587,6 +603,64 @@ pub(crate) mod webgl_check {
         )
         .validate(&module)
         .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert_ramps_rise(label, &module);
+    }
+
+    /// GLSL ES leaves `smoothstep` undefined unless its first edge is below its second,
+    /// so a falling ramp is `1.0 - smoothstep(low, high, x)`. Checks every ramp whose
+    /// edges are constants.
+    fn assert_ramps_rise(label: &str, module: &naga::Module) {
+        let entries = module.entry_points.iter().map(|entry| &entry.function);
+        for function in module.functions.iter().map(|(_, f)| f).chain(entries) {
+            for (_, expression) in function.expressions.iter() {
+                let naga::Expression::Math {
+                    fun: naga::MathFunction::SmoothStep,
+                    arg: low,
+                    arg1: Some(high),
+                    ..
+                } = *expression
+                else {
+                    continue;
+                };
+                let edges = [low, high].map(|e| constant(module, &function.expressions, e));
+                if let [Some(low), Some(high)] = edges {
+                    assert!(
+                        low < high,
+                        "{label}: smoothstep({low}, {high}, ..) in {:?} does not rise",
+                        function.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// The number `expression` always is, if it is a literal, a constant, one part of a
+    /// constant vector or a vector of one number.
+    fn constant(
+        module: &naga::Module,
+        expressions: &naga::Arena<naga::Expression>,
+        expression: naga::Handle<naga::Expression>,
+    ) -> Option<f32> {
+        let globals = &module.global_expressions;
+        match expressions[expression] {
+            naga::Expression::Literal(naga::Literal::F32(value)) => Some(value),
+            naga::Expression::Constant(handle) => {
+                constant(module, globals, module.constants[handle].init)
+            }
+            naga::Expression::Splat { value, .. } => constant(module, expressions, value),
+            naga::Expression::AccessIndex { base, index } => {
+                let naga::Expression::Constant(handle) = expressions[base] else {
+                    return None;
+                };
+                match &globals[module.constants[handle].init] {
+                    naga::Expression::Compose { components, .. } => {
+                        constant(module, globals, *components.get(index as usize)?)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Translate every entry point as the WebGL backend does (GLSL ES 3.00).
@@ -737,6 +811,30 @@ pub(crate) mod webgl_check {
 mod tests {
     use super::webgl_check::{check_variant, translate_for_webgl, validate};
     use super::*;
+
+    /// A shader whose one ramp runs between `edges`.
+    fn ramp(edges: &str) -> String {
+        format!(
+            "const FROM = 0.8;\nconst BAND = vec2f(0.8, 0.3);\n@fragment\nfn fs(@location(0) x: f32) -> @location(0) vec4f {{ return vec4f(smoothstep({edges}, x)); }}\n"
+        )
+    }
+
+    #[test]
+    fn a_rising_ramp_passes() {
+        validate("rising", &ramp("BAND.y, FROM"));
+    }
+
+    #[test]
+    #[should_panic(expected = "does not rise")]
+    fn a_ramp_with_reversed_literals_fails() {
+        validate("literals", &ramp("0.8, 0.3"));
+    }
+
+    #[test]
+    #[should_panic(expected = "does not rise")]
+    fn a_ramp_with_reversed_constants_fails() {
+        validate("constants", &ramp("BAND.x, BAND.y"));
+    }
 
     #[test]
     fn every_variant_is_valid_wgsl_and_translates_for_webgl() {
@@ -1311,8 +1409,8 @@ mod tests {
                 .fragment
                 .expect("a fragment stage")
         };
-        assert!(unlit(wreck).contains("fn wreck_noise(") && !unlit(wreck).contains("features.y"));
-        assert!(!unlit(0).contains("fn wreck_noise("));
+        assert!(unlit(wreck).contains("fn wreck_belt(") && !unlit(wreck).contains("features.y"));
+        assert!(!unlit(0).contains("fn wreck_belt("));
         let cutout = Material {
             alpha_test: 0.5,
             ..Material::default()
@@ -1322,7 +1420,7 @@ mod tests {
         let caster = StageSources::variant(&caster, &effects)
             .fragment
             .expect("a cutout");
-        assert!(caster.contains("fn wreck_noise(") && !caster.contains("features.y"));
+        assert!(caster.contains("fn wreck_belt(") && !caster.contains("features.y"));
         // The WebGL build's lit variants take the hook as their effect's own too.
         let lit = |effect| ShaderKey {
             lit: true,
@@ -1330,8 +1428,8 @@ mod tests {
             ..ShaderKey::default()
         };
         let webgl = |effect| shader_source_for(&lit(effect), &effects, InstanceSource::Texture);
-        assert!(webgl(wreck).contains("fn wreck_noise(") && !webgl(wreck).contains("features.y"));
-        assert!(!webgl(0).contains("fn wreck_noise("));
+        assert!(webgl(wreck).contains("fn wreck_belt(") && !webgl(wreck).contains("features.y"));
+        assert!(!webgl(0).contains("fn wreck_belt("));
     }
 
     #[test]

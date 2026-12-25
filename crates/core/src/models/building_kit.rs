@@ -12,8 +12,10 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec2, DVec3};
 
+use super::batching::vertex_material;
 use super::model_primitives::{Cache, material, shadowed};
 use super::tank_kit::{Finishes, Kit, KitMeshes, pose, ring, shift};
+use crate::geometry::Mesh;
 use crate::geometry::math::{hex_to_linear, linear_to_hex};
 use crate::scene::{Color, Material, Node, TextureRef};
 
@@ -24,9 +26,9 @@ pub const CLAPBOARD_TEXTURE: &str = "textures/houses/clapboard.webp";
 pub const BRICK_TEXTURE: &str = "textures/houses/brick.webp";
 /// Mortared fieldstone of the cottage plinths and steps.
 pub const STONE_TEXTURE: &str = "textures/houses/stone.webp";
-/// Dash-finish stucco, small rounded bumps, near white for paint tints. A model's
-/// walls carry the clapboard's texture density whatever their finish; the stucco
-/// repeats within it (`house_model.rs`).
+/// Hand-floated plaster, sand and the float's lumps, near white for paint tints. A
+/// model's walls carry the clapboard's texture density whatever their finish; how often
+/// the stucco repeats within it is in `house_model.rs`.
 pub const STUCCO_TEXTURE: &str = "textures/houses/stucco.webp";
 /// A solar array's cells: dark navy in fine silver gaps, painted in its own colours.
 pub const SOLAR_TEXTURE: &str = "textures/houses/solar.webp";
@@ -48,6 +50,7 @@ const GLASS: u32 = 0x5a7184;
 /// Net curtains drawn to the sides of cottage windows.
 const CURTAIN: u32 = 0xebe4d3;
 const DARK: u32 = 0x1e1b18;
+const SOIL: u32 = 0x5c412b;
 const GALVANISED: u32 = 0x9ba3a6;
 const IRON: u32 = 0x25272b;
 const BRASS: u32 = 0xb08a3e;
@@ -56,7 +59,7 @@ const TERRACOTTA: u32 = 0xa0512f;
 const STAINED_WOOD: u32 = 0x76512f;
 /// Old roof boards seen from under the roof: weathered grey-brown deal, which a slab
 /// lying upturned in the sun shows as boards (darker, it read as a black hole).
-const SHEATHING: u32 = 0x7a6650;
+const SHEATHING: u32 = 0x775b3f;
 const LAMP_GLASS: u32 = 0xf1d18f;
 /// Timber freshly split where a building broke apart, paler than its stain.
 const SPLIT_TIMBER: u32 = 0xb48d5c;
@@ -74,6 +77,8 @@ pub(super) enum Surface {
     Glass,
     /// Unlit openings, vent backs and soil.
     Dark,
+    /// Turned garden soil and bark mulch.
+    Soil,
     /// Galvanised gutters, downspouts and flashing.
     Metal,
     /// Black iron hardware, antenna and ladder rungs.
@@ -134,6 +139,7 @@ impl Finishes for Surface {
         Surface::Solar,
         Surface::GarageDoor,
         Surface::Cladding,
+        Surface::Soil,
     ];
 }
 
@@ -216,6 +222,7 @@ pub(super) fn surface_material(surface: Surface, palette: &Palette) -> Arc<Mater
         // Painted standing-seam steel: satin, so the paint reads from above.
         Surface::Roof => finish(palette.roof, SATIN),
         Surface::Dark => finish(DARK, MATTE),
+        Surface::Soil => finish(SOIL, MATTE),
         Surface::Concrete => finish(CONCRETE, MATTE),
         Surface::Terracotta => finish(TERRACOTTA, MATTE),
         Surface::Wood => finish(STAINED_WOOD, MATTE),
@@ -755,6 +762,67 @@ pub(super) fn wall_piers(length: f64) -> Vec<f64> {
         .collect()
 }
 
+/// The boundary wall's weathering, as a tint at its foot and one under its coping:
+/// damp, faintly mossy stone where the ground splashes it, dry and sun-bleached above.
+const WALL_FOOT_TINT: [f64; 3] = [0.76, 0.77, 0.66];
+const WALL_TOP_TINT: [f64; 3] = [1.1, 1.06, 0.98];
+
+/// How far along the wall a patch of weathering reaches (m), and how much damper and
+/// drier than the rest its foot gets there.
+const WALL_STRETCH: f64 = 3.2;
+const WALL_PATCH: (f64, f64) = (0.7, 1.25);
+
+/// How weathered the wall is `u` metres along it: random every [`WALL_STRETCH`], and
+/// between those as they lead into each other.
+fn wall_patch(u: f64) -> f64 {
+    // Whole-number hashing, so every platform paints the same wall.
+    let at = |cell: f64| {
+        let mixed = (cell as i64 as u32).wrapping_mul(0x9e37_79b9);
+        let mixed = (mixed ^ (mixed >> 15)).wrapping_mul(0x85eb_ca6b);
+        f64::from(mixed >> 8) / f64::from(1u32 << 24)
+    };
+    let cell = (u / WALL_STRETCH).floor();
+    let blend = u / WALL_STRETCH - cell;
+    let share = at(cell) + (at(cell + 1.0) - at(cell)) * blend;
+    WALL_PATCH.0 + (WALL_PATCH.1 - WALL_PATCH.0) * share
+}
+
+/// Bakes the wall's weathering up to its height `h` into its stone's vertex colours.
+fn weather_stone(mesh: &mut Mesh, h: f64) {
+    mesh.colors = mesh
+        .positions
+        .iter()
+        .map(|p| {
+            let up = (f64::from(p[1]) / h).clamp(0.0, 1.0);
+            let patch = wall_patch(f64::from(p[0]));
+            // The coping bleaches more evenly than the foot takes the damp.
+            let top = 0.6 + 0.4 * patch;
+            std::array::from_fn(|i| {
+                let foot = WALL_FOOT_TINT[i] * patch;
+                (foot + (WALL_TOP_TINT[i] * top - foot) * up) as f32
+            })
+        })
+        .collect();
+}
+
+/// Carries the stone of the wall's upright faces on round its bevels, `reach` metres out
+/// from the wall's middle (z = 0): mapped from above like level ground, a bevel a hand
+/// wide drew one row of the tile's stones and joints as a line of dashes along the wall.
+fn wrap_bevels(mesh: &mut Mesh, reach: f64) {
+    for corners in 0..mesh.positions.len() / 3 {
+        let corners = corners * 3..corners * 3 + 3;
+        let normal = mesh.normals[corners.start].map(f64::from);
+        if normal[1].abs() < 0.3 || normal[2].abs() < 0.3 {
+            continue;
+        }
+        for i in corners {
+            let [x, y, z] = mesh.positions[i].map(f64::from);
+            let up = y + (reach - z.abs()) * normal[1].signum();
+            mesh.uvs[i] = [x, up].map(|c| (c / WALL_STONE_TILE + 0.5) as f32);
+        }
+    }
+}
+
 /// Pine Village's perimeter for a boundary cover of footprint `w` × `d` and
 /// height `h` centred at `x, z`: a battered fieldstone wall on a footing course,
 /// capped by irregular coping stones, with buttress piers under dressed caps
@@ -782,21 +850,22 @@ pub(super) fn fieldstone_wall(group: &mut Node, w: f64, h: f64, d: f64, x: f64, 
         0.05,
         shift(DVec3::new(0.0, FOOTING / 2.0, 0.0)),
     );
-    // The battered body leans in as it rises.
-    let body = |spread: f64| {
-        [
-            (-half, -spread),
-            (half, -spread),
-            (half, spread),
-            (-half, spread),
-        ]
-        .map(|(u, v)| DVec2::new(u, v))
-    };
-    let rings = [
-        ring(&body(thickness / 2.0 + 0.06), FOOTING - 0.02),
-        ring(&body(thickness / 2.0 - 0.03), top),
-    ];
-    kit.solid(Surface::Stone, &rings);
+    // The battered body leans in as it rises, in stretches whose ends each take their own
+    // weathering ([`weather_stone`]).
+    let stretches = (length / WALL_STRETCH).ceil().max(1.0) as u32;
+    for i in 0..stretches {
+        let end = |i: u32| -half + length * f64::from(i) / f64::from(stretches);
+        let (from, to) = (end(i), end(i + 1));
+        let body = |spread: f64| {
+            [(from, -spread), (to, -spread), (to, spread), (from, spread)]
+                .map(|(u, v)| DVec2::new(u, v))
+        };
+        let rings = [
+            ring(&body(thickness / 2.0 + 0.06), FOOTING - 0.02),
+            ring(&body(thickness / 2.0 - 0.03), top),
+        ];
+        kit.solid(Surface::Stone, &rings);
+    }
     let piers = wall_piers(length);
     let corners = if along_x {
         vec![-half + 1.0, half - 1.0]
@@ -891,6 +960,17 @@ pub(super) fn fieldstone_wall(group: &mut Node, w: f64, h: f64, d: f64, x: f64, 
     });
     let mut wall = Node::default();
     add_building(&mut wall, meshes, &palette);
+    for part in &mut wall.children {
+        let drawable = part.drawable.as_mut().expect("a kit's part is a mesh");
+        // The caps' concrete keeps its paint in its material.
+        if drawable.material.map.is_none() {
+            continue;
+        }
+        let mesh = Arc::make_mut(&mut drawable.mesh);
+        wrap_bevels(mesh, thickness / 2.0 + 0.1);
+        weather_stone(mesh, h);
+        drawable.material = vertex_material(&drawable.material);
+    }
     for mut part in wall.children {
         part.set_rotation_euler(0.0, yaw, 0.0);
         group.children.push(part);

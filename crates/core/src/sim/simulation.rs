@@ -596,6 +596,7 @@ impl Simulation {
             def.h,
             def.timber_join,
             def.house_plan,
+            def.color,
         )
         .map(StructureState::new);
         let turn = cover_turn(def.kind, def.house_plan);

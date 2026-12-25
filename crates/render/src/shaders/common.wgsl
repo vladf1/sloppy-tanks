@@ -688,7 +688,7 @@ fn mirrored_haze(sample: vec4f, surface: vec3f, height: f32) -> vec3f {
 
 // Ground-scale cloud shadow features per metre (cells of the noise's broad octave);
 // they drift with the wind (`atmosphere_map::cloud_tile_offset`).
-const CLOUD_SHADOW_SCALE: f32 = 0.018;
+const CLOUD_SHADOW_SCALE: f32 = 0.036;
 // Where the shadow noise starts and completes a cloud, above the coverage.
 const CLOUD_SHADOW_LOW: f32 = 1.0;
 const CLOUD_SHADOW_HIGH: f32 = 1.3;

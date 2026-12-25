@@ -33,7 +33,9 @@ const KIND_TONGUE: f32 = 2.0;
 const KIND_TRACER: f32 = 3.0;
 /// A licking flame, with its seed in the kind's fraction (0..0.49).
 const KIND_FLAME: f32 = 4.0;
-const KIND_GROUND_GLOW: f32 = 5.0;
+const KIND_RIM_GLOW: f32 = 5.0;
+/// How far a rim's glow reaches, in its opening's radii (`RIM_LIP` in `streak.wgsl`).
+const RIM_GLOW_REACH: f32 = 1.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spark {
@@ -112,11 +114,11 @@ pub const EMBERS: Burst = Burst {
 };
 /// A shell striking steel: a bright, quick spray glancing off the armour.
 pub const METAL_SPARKS: Burst = Burst {
-    count: 16,
-    speed: [7.0, 15.0],
-    lift: 0.45,
-    life: [0.2, 0.42],
-    width: 0.07,
+    count: 22,
+    speed: [6.0, 19.0],
+    lift: 0.5,
+    life: [0.2, 0.6],
+    width: 0.085,
     color: [3.6, 1.4, 0.3],
     gravity: 13.0,
     scatter: 0.1,
@@ -389,15 +391,37 @@ pub fn flame(
     ))
 }
 
-/// Firelight on the ground: an additive glow `diameter` metres across lying
-/// flat at `center`, brightest under the fire.
-pub fn ground_glow(records: &mut PoolBuffer, center: Vec3, diameter: f32, tint: [f32; 4]) -> bool {
+/// Firelight on the ground (`GROUND_LIGHT`), `diameter` metres across and lying flat at
+/// `center`: `light` is how many times brighter it makes the ground under the fire.
+pub fn ground_glow(records: &mut PoolBuffer, center: Vec3, diameter: f32, light: [f32; 4]) -> bool {
+    let world = Mat4::from_scale_rotation_translation(
+        Vec3::new(diameter, 1.0, diameter),
+        Quat::IDENTITY,
+        center,
+    );
+    records.push(record(world, light, [0.0; 4]))
+}
+
+/// Emberlight on the lip of a round opening of `radius` metres: a ring lying in the
+/// plane of `normal`, which must point up.
+pub fn rim_glow(
+    records: &mut PoolBuffer,
+    center: Vec3,
+    normal: Vec3,
+    radius: f32,
+    tint: [f32; 4],
+) -> bool {
+    let diameter = 2.0 * radius * RIM_GLOW_REACH;
     let world = Mat4::from_scale_rotation_translation(
         Vec3::new(diameter, diameter, 1.0),
         Quat::IDENTITY,
         center,
     );
-    records.push(record(world, tint, [0.0, 1.0, 0.0, KIND_GROUND_GLOW]))
+    records.push(record(
+        world,
+        tint,
+        [normal.x, normal.y, normal.z, KIND_RIM_GLOW],
+    ))
 }
 
 /// A flame tongue from `base`, `length` metres along `direction`. The shader's

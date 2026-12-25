@@ -56,8 +56,8 @@ const SHORE_CLUMP = 6.5;
 const SHORE_CLUMP_STEP = 0.16;
 const SHORE_TREELINE = vec2f(28.0, 70.0);
 // The far woods' crowns, and the share of the hillside's haze in front of them.
-const SHORE_CANOPY = vec3f(0.03, 0.058, 0.04);
-const SHORE_CANOPY_HAZE = 0.45;
+const SHORE_CANOPY = vec3f(0.024, 0.06, 0.03);
+const SHORE_CANOPY_HAZE = 0.34;
 // The share of the scene's low sea mist the far shore takes: enough to seat the
 // coast in it, little enough that the terminal and the woods keep their colour.
 const SHORE_MIST = 0.45;
@@ -172,7 +172,10 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     // landform with a wooded skirt rather than camouflage blotches.
     let treeline = 1.0 - smoothstep(SHORE_TREELINE.x, SHORE_TREELINE.y, f.world.y + (woods - 0.5) * 30.0);
     // The woods' edge is ragged by the crowns along it, never a smooth blob.
-    let crown_noise = shore_noise(ground / 4.2) * 0.6 + shore_noise(ground / 1.6 + 7.0) * 0.4;
+    // The crowns are laid out over the slope, not the map: seen from the yard a steep
+    // hillside otherwise drew them down it in smears.
+    let draped = ground + normalize(ground + vec2f(1e-3)) * f.world.y * 0.9;
+    let crown_noise = shore_noise(draped / 4.2) * 0.6 + shore_noise(draped / 1.6 + 7.0) * 0.4;
     let woods_edge = woods * 0.8 + slope * 0.3 + 0.17 - (1.0 - treeline) * 0.55 + (crown_noise - 0.5) * 0.2;
     let woods_aa = max(fwidth(woods_edge), 1e-4) + 0.012;
     let forest = smoothstep(0.5 - woods_aa, 0.5 + woods_aa, woods_edge);
@@ -184,7 +187,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     var crowns = 0.5;
     if forest * terrain > 0.0 {
         let toward_sun = normalize(frame.sun_direction.xz + vec2f(1e-4)) * SHORE_CLUMP_STEP;
-        let clump_at = ground / SHORE_CLUMP;
+        let clump_at = draped / SHORE_CLUMP;
         let clump = shore_noise(clump_at) * 0.6 + shore_noise(clump_at * 2.7 + 5.0) * 0.4;
         let sunward = shore_noise(clump_at + toward_sun) * 0.6 + shore_noise((clump_at + toward_sun) * 2.7 + 5.0) * 0.4;
         let facing = clamp((clump - sunward) * 7.0 + 0.5, 0.0, 1.0);
@@ -198,7 +201,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let field = shore_hash(floor(field_at) + vec2f(7.0, 19.0));
     let field_to_edge = (0.5 - abs(fract(field_at) - 0.5)) * SHORE_FIELD;
     let field_edge = min(field_to_edge.x, field_to_edge.y);
-    let fields = step(0.3, field.x) * smoothstep(0.16, 0.1, slope) * (1.0 - forest);
+    let fields = step(0.3, field.x) * (1.0 - smoothstep(0.1, 0.16, slope)) * (1.0 - forest);
     let crop = SHORE_CROPS[u32(field.y * 4.0) % 4u] * mix(0.85, 1.12, field.z)
         * mix(0.92, 1.06, shore_noise(field_at * vec2f(40.0, 3.0)));
     let hedge = 1.0 - smoothstep(0.6, 1.6 + shore_footprint, field_edge);
@@ -290,7 +293,8 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
     let backlit = smoothstep(0.0, 0.75, dot((f.world - frame.camera_position.xyz) / max(distance, 1e-3), frame.sun_direction.xyz));
     // The canopy keeps its own dark conifer green under a little less air than
     // the open hillside, so near woods read green and far ones blue, in steps.
-    let canopy = SHORE_CANOPY * mix(0.5, 1.3, f.uv.x) * mix(1.0, 0.5, backlit);
+    // From a dark heart to tips that catch the sky, a shade more on the side toward the sun.
+    let canopy = SHORE_CANOPY * mix(0.3, 1.7, f.uv.x) * (1.0 + 0.35 * dot(n, frame.sun_direction.xyz)) * mix(1.0, 0.5, backlit);
     let wood = mix(canopy, horizon, haze * SHORE_CANOPY_HAZE);
     hazed = mix(hazed, wood, tree);
     if atmosphere_on() {

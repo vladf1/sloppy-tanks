@@ -21,10 +21,10 @@ use super::scene_codec::{TIMER_SCALE, VEHICLE_KINDS, index_of};
 use super::schema::{NUMBER_BOUND, ReadResult};
 use super::wire::{BitReader, BitWriter, WireReader, units};
 use crate::sim::simulation::structure_parts;
-use crate::sim::structure::{PartSet, Structure, structure_of};
+use crate::sim::structure::{PartSet, Structure, structural, structure_of};
 use crate::sim::structure_physics::{
     WHOLE, cap_loose_speed, debris_colliders, part_collider, passes_through, rest_body,
-    set_passing_through, structural, unrest_body,
+    set_passing_through, unrest_body,
 };
 use crate::sim::data::vehicle;
 use crate::sim::data::{STEP, group};
@@ -981,7 +981,7 @@ impl TankPredictor {
                 let layout = layout.or_else(|| {
                     let (x, z, w, d) = (cover.x, cover.z, cover.w, cover.d);
                     let (join, plan) = (cover.timber_join, cover.house_plan);
-                    structure_of(cover.kind, x, z, w, d, cover.h, join, plan)
+                    structure_of(cover.kind, x, z, w, d, cover.h, join, plan, cover.color)
                 });
                 let body = self.insert_cover(cover, form, layout.as_deref());
                 self.world.bodies[body].user_data = Owner::Cover(cover.id).user_data();
@@ -1811,7 +1811,7 @@ pub fn debris_offset(fragment: &RenderFragment) -> f64 {
 fn thin_cover(cover: &RenderCover) -> Option<(Vec2, f64)> {
     let radius = ThinShape {
         kind: cover.kind,
-        structure: structural(cover.kind),
+        structure: structural(cover.kind, cover.color),
         destructible: cover.destructible,
         movable: cover.motion.is_some(),
         x: cover.x,
@@ -1825,7 +1825,7 @@ fn thin_cover(cover: &RenderCover) -> Option<(Vec2, f64)> {
 }
 
 fn cover_form(cover: &RenderCover) -> Option<CoverForm> {
-    if structural(cover.kind) {
+    if structural(cover.kind, cover.color) {
         Some(CoverForm::Parts(cover.broken))
     } else if cover.alive {
         Some(CoverForm::Standing)

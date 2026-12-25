@@ -132,8 +132,8 @@ pub fn explosive_barrel() -> Node {
             anisotropy: 4,
             ..TextureRef::file(PAINTED_DRUM_TEXTURE)
         }),
-        roughness: 0.62,
-        metalness: 0.25,
+        roughness: 0.82,
+        metalness: 0.1,
         ..Material::default()
     });
     shadowed(mesh, material)

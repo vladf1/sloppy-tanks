@@ -157,6 +157,7 @@ impl Random {
         ((t ^ ((t as u32) >> 14) as i32) as u32) as f64 / 4_294_967_296.0
     }
 
+    #[inline(never)]
     pub fn range(&mut self, a: f64, b: f64) -> f64 {
         a + (b - a) * self.next()
     }

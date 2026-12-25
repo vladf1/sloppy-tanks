@@ -34,7 +34,7 @@ use sloppy_core::sim::math::Vec2;
 use sloppy_core::sim::navigation::GRID_SIZE;
 use sloppy_core::sim::render_state::RenderCover;
 use sloppy_core::sim::structure::PartSet;
-use sloppy_core::sim::structure_physics::structural;
+use sloppy_core::sim::structure::structural;
 use sloppy_core::sim::tower_structure::tower_structure;
 use sloppy_core::sim::types::{Team, VehicleKind};
 use sloppy_core::sim::{CoverKind, RenderState, Simulation, SimulationSetup};
@@ -286,7 +286,7 @@ fn workload(name: &str) -> Box<dyn FnOnce() -> u64> {
                 let mut hasher = DefaultHasher::new();
                 let mut seen = std::collections::HashSet::new();
                 for cover in covers {
-                    if !structural(cover.kind) || !seen.insert(cover.kind) {
+                    if !structural(cover.kind, cover.color) || !seen.insert(cover.kind) {
                         continue;
                     }
                     let cover = covers
@@ -320,16 +320,16 @@ fn workload(name: &str) -> Box<dyn FnOnce() -> u64> {
                 for team in [Team::Blue, Team::Red] {
                     let tank = tank_model(kind, team);
                     untimed(|| model_pin_hash::node_pin(&tank).hash(&mut hasher));
-                    for part in [
-                        WreckPart::Intact,
-                        WreckPart::Hull,
-                        WreckPart::Turret,
-                        WreckPart::TurretBarrel,
-                        WreckPart::Barrel,
-                    ] {
-                        let wreck = wreck_model(kind, team, part);
-                        untimed(|| model_pin_hash::node_pin(&wreck).hash(&mut hasher));
-                    }
+                }
+                for part in [
+                    WreckPart::Intact,
+                    WreckPart::Hull,
+                    WreckPart::Turret,
+                    WreckPart::TurretBarrel,
+                    WreckPart::Barrel,
+                ] {
+                    let wreck = wreck_model(kind, part);
+                    untimed(|| model_pin_hash::node_pin(&wreck).hash(&mut hasher));
                 }
             }
             hasher.finish()

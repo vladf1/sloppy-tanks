@@ -14,10 +14,12 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use glam::{DVec3, Mat3, Mat4, Quat, Vec3};
 use sloppy_core::geometry::Mesh;
+use sloppy_core::sim::house_structure::CHIMNEY_BRICK;
 use sloppy_core::sim::{CoverKind, SimEvent, SimEventType};
 
 use super::pool::{PoolBuffer, record};
 use super::random::CosmeticRandom;
+use super::walls::{BRICK, Strike};
 use crate::color::hex_to_linear;
 use crate::draw_list::InstanceRecord;
 
@@ -77,6 +79,26 @@ const PART_PIECES_PER_METRE: f64 = 3.0;
 const PART_PIECES: [usize; 2] = [4, 9];
 const PART_SPEED: [f64; 2] = [0.6, 2.2];
 const PART_LIFT: [f64; 2] = [0.4, 1.8];
+/// Of the pieces of a part broken out of a cottage's outer wall, every second one
+/// (its lengths of board) comes out of the face into the yard this fast (m/s), within
+/// this cone (radians); the rest go on with the shell into the room.
+const BREACH_SPEED: [f64; 2] = [1.2, 3.0];
+const BREACH_CONE: f64 = 1.3;
+/// Of the pieces of a board, timber or post a shell bursts, this many in every five
+/// spring back out of the struck face, this fast (m/s), within this cone (radians):
+/// flung on alone, they all vanished behind a wall the gunner stood before.
+const SHATTER_BACK: usize = 2;
+const SHATTER_BACK_SPEED: [f64; 2] = [1.0, 2.8];
+const SHATTER_BACK_CONE: f64 = 1.5;
+/// A burst timber longer than this (m) tears into this many long splits first.
+const TIMBER_LENGTH: f64 = 2.0;
+const TIMBER_SPLITS: usize = 5;
+/// A timber knocked out whole, whose event is no larger than this (m), sheds splinters
+/// off its struck face alone, all of them back toward the gun, this far (m) out from its
+/// middle and this many of them long splits.
+const DISLODGED_SIZE: f64 = 1.0;
+const DISLODGED_FACE: f64 = 0.4;
+const DISLODGED_SPLITS: usize = 3;
 /// A destroyed crate without its height stood about this tall.
 pub(super) const CRATE_HEIGHT: f64 = 2.4;
 /// Of a burst, this share only tumbles out around the crate's foot, this share is
@@ -89,14 +111,14 @@ const HIGH_ARC: f64 = 0.2;
 const STRAW_TUFTS: usize = 6;
 const STRAW_FIBRES: [usize; 2] = [7, 4];
 
-/// Wood colors: split-open fresh wood, and a crate's weathered boards when the event
-/// names none.
-const FRESH_WOOD: [u32; 2] = [0xe2c596, 0xd2ad78];
+/// Wood colors: split-open fresh wood, tan (any paler, splinters on grass read as scraps
+/// of paper), and a crate's weathered boards when the event names none.
+const FRESH_WOOD: [u32; 2] = [0xddb57f, 0xcda065];
 const CRATE_WOOD: u32 = 0xb47a49;
 /// Sawn and split wood's bare grain, and how far a piece's bare wood (its end grain,
 /// split sides and a board's back) turns from its own wood's color toward it: a piece
 /// keeps its wood's hue with pale ends, never a grey shard.
-const END_GRAIN: u32 = 0xead6ae;
+const END_GRAIN: u32 = 0xe4c494;
 const END_GRAIN_SHARE: f32 = 0.6;
 /// How much darker a piece's broken heart is than its faces.
 const HEART_SHADE: f64 = 0.8;
@@ -119,7 +141,7 @@ enum Shape {
 
 /// A piece's size in metres, each [minimum, random span]: length along the grain,
 /// width and thickness (a scrap's bend follows its width instead), and its shape.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Cut {
     length: [f64; 2],
     width: [f64; 2],
@@ -160,6 +182,13 @@ const CHIP: Cut = Cut {
     length: [0.08, 0.08],
     width: [0.03, 0.03],
     thickness: [0.012, 0.01],
+    shape: Shape::Splinter,
+};
+/// A long split torn off a squared timber, as thick as a wrist.
+const TIMBER_SPLIT: Cut = Cut {
+    length: [0.6, 0.7],
+    width: [0.09, 0.07],
+    thickness: [0.045, 0.03],
     shape: Shape::Splinter,
 };
 /// A sawn-off length of plank: the struck wood's face, bare back and edges, and
@@ -220,6 +249,17 @@ const PLASTER_LUMP: Cut = Cut {
     shape: Shape::Lump,
 };
 const PLASTER: [u32; 2] = [0x9d968a, 0x7a7266];
+/// Half a brick, snapped across: a chimney or a brick wall breaks into these, never into
+/// boards, its broken end and sides the raw fired core inside its weathered face.
+const BRICK_BAT: Cut = Cut {
+    length: [0.11, 0.13],
+    width: [0.1, 0.03],
+    thickness: [0.06, 0.02],
+    shape: Shape::Board,
+};
+const BRICK_CORE: u32 = 0xb8745a;
+/// Torn roofing felt, for a pile's bent scraps.
+const ROOFING_FELT: u32 = 0x4a4640;
 /// A cottage hit's pieces are mostly its painted boards and their dark weathered
 /// backs, and few freshly split pale ones.
 const SIDING_MIX: Mix = Mix {
@@ -269,6 +309,14 @@ const HIT_MIX: Mix = Mix {
     shards: 0.6,
     fresh: 0.15,
     boards: 0.9,
+};
+/// The splinters off a timber's struck face are half of them split right through: its
+/// weathered brown alone was lost against the ground.
+const FACE_MIX: Mix = Mix {
+    slivers: 0.5,
+    shards: 0.9,
+    fresh: 0.5,
+    boards: 0.95,
 };
 const BURST_MIX: Mix = Mix {
     slivers: 0.45,
@@ -748,14 +796,22 @@ impl WoodChips {
     /// Splinter a crate's or a fallen timber's struck face, burst a destroyed crate, or shatter a loose
     /// crate board a shell flew through or a watchtower part that broke; other events
     /// throw nothing.
-    pub fn event(&mut self, event: &SimEvent, random: &mut CosmeticRandom) {
+    /// `breached` is the cottage wall the event's part broke out of, if it stood in one.
+    pub fn event(
+        &mut self,
+        event: &SimEvent,
+        breached: Option<Strike>,
+        random: &mut CosmeticRandom,
+    ) {
         match (event.kind, event.cover_kind) {
             (SimEventType::Impact, Some(CoverKind::Cargo | CoverKind::Timber)) => {
                 self.splinter_face(event, random)
             }
             (SimEventType::Destroy, Some(CoverKind::Cargo)) => self.burst(event, random),
             (SimEventType::Impact, Some(CoverKind::House)) => self.rubble_hit(event, random),
-            (SimEventType::Shatter, Some(CoverKind::House)) => self.house_shatter(event, random),
+            (SimEventType::Shatter, Some(CoverKind::House)) => {
+                self.house_shatter(event, breached, random)
+            }
             (
                 SimEventType::Shatter,
                 Some(CoverKind::Cargo | CoverKind::Tower | CoverKind::Timber),
@@ -781,13 +837,16 @@ impl WoodChips {
         for i in 0..count {
             let roll = random.next_f64();
             let (cut, color) = if i < SIDING_BOARDS {
-                (SIDING_BOARD, hex_to_linear(paint))
+                (face_cut(paint), hex_to_linear(paint))
             } else if i == SIDING_BOARDS {
                 (TRIM_BOARD, hex_to_linear(trim))
             } else if i <= SIDING_BOARDS + SIDING_STUDS {
                 (STUD, fresh_wood(random))
             } else if roll < 0.3 {
-                (SHARD, hex_to_linear(paint))
+                (
+                    if is_brick(paint) { BRICK_BAT } else { SHARD },
+                    hex_to_linear(paint),
+                )
             } else if roll < 0.5 {
                 (
                     pick_cut(random, SIDING_MIX),
@@ -824,7 +883,7 @@ impl WoodChips {
                 speed * elevation.sin(),
                 direction[1] * speed * elevation.cos(),
             );
-            let piece = wood_piece(random, cut, position, velocity, color, under_paint());
+            let piece = wood_piece(random, cut, position, velocity, color, bare(cut));
             self.add(piece);
         }
     }
@@ -840,8 +899,8 @@ impl WoodChips {
         for i in 0..count {
             let roll = random.next_f64();
             let (cut, color) = if i < RUBBLE_BOARDS {
-                (SIDING_BOARD, hex_to_linear(paint))
-            } else if roll < 0.3 {
+                (face_cut(paint), hex_to_linear(paint))
+            } else if roll < 0.3 && !is_brick(paint) {
                 (
                     pick_cut(random, BURST_MIX),
                     wood_color(random, BURST_MIX, paint),
@@ -849,7 +908,7 @@ impl WoodChips {
             } else if roll < 0.45 {
                 (STUD, fresh_wood(random))
             } else if roll < 0.7 {
-                (SHEET_SCRAP, hex_to_linear(paint))
+                (SHEET_SCRAP, hex_to_linear(ROOFING_FELT))
             } else {
                 let [pale, dark] = HOUSE_PLASTER.map(hex_to_linear);
                 let k = random.next_f64() as f32;
@@ -871,7 +930,7 @@ impl WoodChips {
             // Up more than out, so most land within a couple of metres.
             let speed = between(random, RUBBLE_SPEED);
             let velocity = DVec3::new(out[0] * speed, between(random, RUBBLE_LIFT), out[1] * speed);
-            let bare = dusted(under_paint());
+            let bare = dusted(bare(cut));
             let piece = wood_piece(random, cut, position, velocity, color, bare);
             self.add(piece);
         }
@@ -880,27 +939,47 @@ impl WoodChips {
     /// A cottage's part broken out where it stood: a few pieces sized to what broke
     /// (lengths of its painted boards, a chunk of wall still nailed together, a
     /// broken stud, a lump of plaster), thrown on the way the shell went and mostly
-    /// falling within a few metres of it.
-    fn house_shatter(&mut self, event: &SimEvent, random: &mut CosmeticRandom) {
+    /// falling within a few metres of it; the boards of a part broken out of an outer
+    /// wall drop into the yard before it instead.
+    fn house_shatter(
+        &mut self,
+        event: &SimEvent,
+        breached: Option<Strike>,
+        random: &mut CosmeticRandom,
+    ) {
         let size = event.size.unwrap_or(1.0);
         let height = event.height.unwrap_or(HIT_HEIGHT);
         let along = event
             .from
             .and_then(|from| horizontal(event.x - from.x, event.z - from.z));
-        let paint = event.color.unwrap_or(CRATE_WOOD);
+        let paint = match breached {
+            Some(wall) if wall.color == BRICK => BRICK,
+            _ => event.color.unwrap_or(CRATE_WOOD),
+        };
         let count =
             ((size * PART_PIECES_PER_METRE).round() as usize).clamp(PART_PIECES[0], PART_PIECES[1]);
         for i in 0..count {
-            let offset = heading(random).map(|v| v * size * 0.4 * random.next_f64());
+            let mut offset = heading(random).map(|v| v * size * 0.4 * random.next_f64());
+            let mut speed = between(random, PART_SPEED);
+            let mut spread = turned(
+                along.unwrap_or_else(|| heading(random)),
+                (random.next_f64() - 0.5) * 2.0,
+            );
+            if let Some(wall) = breached.filter(|_| i % 2 == 0) {
+                let out = [f64::from(wall.normal.x), f64::from(wall.normal.z)];
+                // From just outside the face, where the part stood along it.
+                let face = (f64::from(wall.point.x) - event.x) * out[0]
+                    + (f64::from(wall.point.z) - event.z) * out[1]
+                    + 0.1
+                    - (offset[0] * out[0] + offset[1] * out[1]);
+                offset = [offset[0] + out[0] * face, offset[1] + out[1] * face];
+                speed = between(random, BREACH_SPEED);
+                spread = turned(out, (random.next_f64() - 0.5) * BREACH_CONE);
+            }
             let position = DVec3::new(
                 event.x + offset[0],
                 (height + (random.next_f64() - 0.5) * size * 0.4).max(0.1),
                 event.z + offset[1],
-            );
-            let speed = between(random, PART_SPEED);
-            let spread = turned(
-                along.unwrap_or_else(|| heading(random)),
-                (random.next_f64() - 0.5) * 2.0,
             );
             let velocity = DVec3::new(
                 spread[0] * speed,
@@ -914,7 +993,8 @@ impl WoodChips {
                 )
             };
             let (cut, color) = match i % 4 {
-                0 if i == 0 => (WALL_CHUNK, painted(random)),
+                0..=2 if is_brick(paint) => (BRICK_BAT, painted(random)),
+                1 if i == 1 => (WALL_CHUNK, painted(random)),
                 0 | 2 => (SIDING_BOARD, painted(random)),
                 1 => (STUD, wood_color(random, SIDING_MIX, FRESH_WOOD[1])),
                 _ => (
@@ -922,7 +1002,7 @@ impl WoodChips {
                     shade(hex_to_linear(PLASTER[(i / 4) % PLASTER.len()]), 1.0),
                 ),
             };
-            let piece = wood_piece(random, cut, position, velocity, color, under_paint());
+            let piece = wood_piece(random, cut, position, velocity, color, bare(cut));
             self.add(piece);
         }
     }
@@ -936,32 +1016,55 @@ impl WoodChips {
             .from
             .and_then(|from| horizontal(event.x - from.x, event.z - from.z));
         let boards = event.color.unwrap_or(CRATE_WOOD);
+        let timber = event.cover_kind == Some(CoverKind::Timber);
+        let dislodged = timber && size <= DISLODGED_SIZE;
+        let splits = match timber {
+            true if dislodged => DISLODGED_SPLITS,
+            true if size > TIMBER_LENGTH => TIMBER_SPLITS,
+            _ => 0,
+        };
+        let mix = if dislodged { FACE_MIX } else { BURST_MIX };
         let count = ((size * SHATTER_PIECES_PER_METRE).round() as usize)
             .clamp(SHATTER_PIECES[0], SHATTER_PIECES[1]);
         for i in 0..count {
             let reach = size * 0.45;
-            let offset = heading(random).map(|v| v * reach * random.next_f64());
+            let mut offset = heading(random).map(|v| v * reach * random.next_f64());
+            if let Some([x, z]) = along.filter(|_| dislodged) {
+                offset = [
+                    offset[0] - x * DISLODGED_FACE,
+                    offset[1] - z * DISLODGED_FACE,
+                ];
+            }
             let position = DVec3::new(
                 event.x + offset[0],
                 (height + (random.next_f64() - 0.5) * size * 0.4).max(0.1),
                 event.z + offset[1],
             );
-            let speed = 1.5 + random.next_f64() * 4.5;
-            let spread = turned(
-                along.unwrap_or_else(|| heading(random)),
-                (random.next_f64() - 0.5) * 1.6,
-            );
+            let (speed, spread) = match along.filter(|_| dislodged || i % 5 < SHATTER_BACK) {
+                Some([x, z]) => (
+                    between(random, SHATTER_BACK_SPEED),
+                    turned([-x, -z], (random.next_f64() - 0.5) * SHATTER_BACK_CONE),
+                ),
+                None => (
+                    1.5 + random.next_f64() * 4.5,
+                    turned(
+                        along.unwrap_or_else(|| heading(random)),
+                        (random.next_f64() - 0.5) * 1.6,
+                    ),
+                ),
+            };
             let velocity = DVec3::new(
                 spread[0] * speed,
                 0.8 + random.next_f64() * 3.2,
                 spread[1] * speed,
             );
             let cut = match i {
+                _ if i < splits => TIMBER_SPLIT,
                 0 => OFFCUT,
                 1 => BOARD,
-                _ => pick_cut(random, BURST_MIX),
+                _ => pick_cut(random, mix),
             };
-            let color = wood_color(random, BURST_MIX, boards);
+            let color = wood_color(random, mix, boards);
             let piece = wood_piece(
                 random,
                 cut,
@@ -1231,6 +1334,29 @@ fn under_paint() -> [f32; 3] {
     end_grain(hex_to_linear(FRESH_WOOD[1]))
 }
 
+/// Whether a cottage part's paint is a chimney's or a brick wall's brick.
+fn is_brick(paint: u32) -> bool {
+    paint == CHIMNEY_BRICK || paint == BRICK
+}
+
+/// What a wall in `paint` sheds from its face: lengths of siding, or broken bricks.
+fn face_cut(paint: u32) -> Cut {
+    if is_brick(paint) {
+        BRICK_BAT
+    } else {
+        SIDING_BOARD
+    }
+}
+
+/// What a cottage's piece shows where it broke: a brick's core, or bare wood.
+fn bare(cut: Cut) -> [f32; 3] {
+    if cut == BRICK_BAT {
+        hex_to_linear(BRICK_CORE)
+    } else {
+        under_paint()
+    }
+}
+
 /// `color` dulled by a fallen cottage's dust.
 fn dusted(color: [f32; 3]) -> [f32; 3] {
     let dust = hex_to_linear(RUBBLE_DUST);
@@ -1404,6 +1530,7 @@ fn slide(piece: &mut Piece, step: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::walls::WallMaterial;
     use super::*;
     use sloppy_core::sim::Point3;
 
@@ -1443,6 +1570,7 @@ mod tests {
                 from: Some(Point3::new(2.0, 1.0, 9.0)),
                 ..SimEvent::at(SimEventType::Impact, 2.0, -1.0)
             },
+            None,
             &mut random,
         );
         assert!(chips.wood().count() >= HIT_PIECES[0]);
@@ -1524,15 +1652,15 @@ mod tests {
         for cover in [CoverKind::Timber, CoverKind::Tree, CoverKind::Drum] {
             let mut event = crate_event(SimEventType::Destroy, None);
             event.cover_kind = Some(cover);
-            chips.event(&event, &mut random);
+            chips.event(&event, None, &mut random);
         }
-        chips.event(&crate_event(SimEventType::Hurt, None), &mut random);
+        chips.event(&crate_event(SimEventType::Hurt, None), None, &mut random);
         assert!(chips.is_empty());
-        chips.event(&crate_event(SimEventType::Impact, None), &mut random);
+        chips.event(&crate_event(SimEventType::Impact, None), None, &mut random);
         let hit = chips.len();
         assert!((HIT_PIECES[0]..HIT_PIECES[0] + HIT_PIECES[1]).contains(&hit));
         assert_eq!(chips.straw().count(), 0, "a hit spills no packing");
-        chips.event(&crate_event(SimEventType::Destroy, None), &mut random);
+        chips.event(&crate_event(SimEventType::Destroy, None), None, &mut random);
         let wood = chips.wood().count() - hit;
         assert!((BURST_PIECES[0]..BURST_PIECES[0] + BURST_PIECES[1]).contains(&wood));
         let straw = chips.straw().count();
@@ -1579,6 +1707,55 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_through_a_wall_throws_boards_back_out_of_it() {
+        let mut random = CosmeticRandom::seeded(5);
+        let shell = |kind, size, color| SimEvent {
+            cover_kind: Some(kind),
+            color: Some(color),
+            height: Some(1.2),
+            size: Some(size),
+            from: Some(Point3::new(0.0, 1.0, 12.0)),
+            ..SimEvent::at(SimEventType::Shatter, 0.0, 3.3)
+        };
+        let wall = Strike {
+            material: WallMaterial::Siding,
+            point: Vec3::new(0.0, 1.2, 3.5),
+            normal: Vec3::Z,
+            room: 0.65,
+            marked: false,
+            color: 0xe8dcc0,
+            trim: 0xe8dcc0,
+        };
+        // A window broken out of the wall facing the gun: its boards come out into the
+        // yard, from the face, the rest goes on into the room.
+        let window = shell(CoverKind::House, 1.4, 0xe8dcc0);
+        let mut chips = WoodChips::default();
+        chips.event(&window, Some(wall), &mut random);
+        let out = chips.wood().filter(|piece| piece.velocity.z > 0.0);
+        let yard: Vec<&Piece> = out.collect();
+        assert_eq!(yard.len(), chips.len().div_ceil(2));
+        assert!(yard.iter().all(|piece| piece.position.z > 3.5));
+        // A part from inside the cottage throws all of its on, and as many.
+        let mut inside = WoodChips::default();
+        inside.event(&window, None, &mut random);
+        assert_eq!(inside.len(), chips.len());
+        // A timber wall's: long splits, two in five back toward the gun.
+        let mut timber = WoodChips::default();
+        timber.event(&shell(CoverKind::Timber, 3.7, 0x8a6a4a), None, &mut random);
+        let back = timber.wood().filter(|piece| piece.velocity.z > 0.0).count();
+        assert!((6..=11).contains(&back), "{back} of {}", timber.len());
+        // Brick breaks into bats, never boards of brick.
+        let mut chimney = WoodChips::default();
+        chimney.event(
+            &shell(CoverKind::House, 2.5, CHIMNEY_BRICK),
+            None,
+            &mut random,
+        );
+        assert!(chimney.boards.iter().all(|bat| bat.scale.x < 0.25));
+        assert!(chimney.wood.is_empty());
+    }
+
+    #[test]
     fn a_shell_in_a_pile_throws_boards_and_scraps_out_round_it() {
         let mut random = CosmeticRandom::seeded(29);
         let mut chips = WoodChips::default();
@@ -1588,7 +1765,7 @@ mod tests {
             height: Some(0.8),
             ..SimEvent::at(SimEventType::Impact, 0.0, 0.0)
         };
-        chips.event(&event, &mut random);
+        chips.event(&event, None, &mut random);
         assert!(chips.len() >= RUBBLE_PIECES[0]);
         assert!(chips.boards.len() >= RUBBLE_BOARDS && !chips.scraps.is_empty());
         run(&mut chips, &mut random, 3.0);
@@ -1607,7 +1784,11 @@ mod tests {
         let mut chips = WoodChips::default();
         // The shell came from -x, so the struck face looks toward -x.
         let from = Point3::new(1.0, 1.1, -1.0);
-        chips.event(&crate_event(SimEventType::Impact, Some(from)), &mut random);
+        chips.event(
+            &crate_event(SimEventType::Impact, Some(from)),
+            None,
+            &mut random,
+        );
         let toward = chips.wood().filter(|piece| piece.velocity.x < 0.0).count();
         assert!(
             toward * 10 >= chips.len() * 7,
@@ -1629,7 +1810,11 @@ mod tests {
         let mut chips = WoodChips::default();
         // A metre back toward +z: the shell flew toward -z.
         let from = Point3::new(2.0, 1.2, 0.0);
-        chips.event(&crate_event(SimEventType::Destroy, Some(from)), &mut random);
+        chips.event(
+            &crate_event(SimEventType::Destroy, Some(from)),
+            None,
+            &mut random,
+        );
         let on = chips.wood().filter(|piece| piece.velocity.z < -2.0).count();
         let back = chips.wood().filter(|piece| piece.velocity.z > 2.0).count();
         assert!(on > 3 * back, "{on} fly on, {back} back");
@@ -1644,8 +1829,16 @@ mod tests {
         let mut random = CosmeticRandom::seeded(17);
         let mut chips = WoodChips::default();
         let from = Point3::new(2.0, 1.2, 0.0);
-        chips.event(&crate_event(SimEventType::Destroy, Some(from)), &mut random);
-        chips.event(&crate_event(SimEventType::Impact, Some(from)), &mut random);
+        chips.event(
+            &crate_event(SimEventType::Destroy, Some(from)),
+            None,
+            &mut random,
+        );
+        chips.event(
+            &crate_event(SimEventType::Impact, Some(from)),
+            None,
+            &mut random,
+        );
         let count = chips.len();
         let mut lowest = f32::MAX;
         for _ in 0..(3.4 / DT) as usize {
@@ -1686,7 +1879,11 @@ mod tests {
         let mut random = CosmeticRandom::seeded(23);
         let mut chips = WoodChips::default();
         let from = Point3::new(1.0, 1.1, -1.0);
-        chips.event(&crate_event(SimEventType::Impact, Some(from)), &mut random);
+        chips.event(
+            &crate_event(SimEventType::Impact, Some(from)),
+            None,
+            &mut random,
+        );
         run(&mut chips, &mut random, 2.6);
         assert!(
             chips
@@ -1707,7 +1904,7 @@ mod tests {
     fn a_new_burst_leaves_other_pools_resting_pieces_unsent() {
         let mut random = CosmeticRandom::seeded(29);
         let mut chips = WoodChips::default();
-        chips.event(&crate_event(SimEventType::Destroy, None), &mut random);
+        chips.event(&crate_event(SimEventType::Destroy, None), None, &mut random);
         run(&mut chips, &mut random, 2.6);
         assert!(chips.straw().count() > 0);
         assert!(
@@ -1717,7 +1914,11 @@ mod tests {
         );
         chips.straw_records.take_dirty(|_, _| {});
         let from = Point3::new(1.0, 1.1, -1.0);
-        chips.event(&crate_event(SimEventType::Impact, Some(from)), &mut random);
+        chips.event(
+            &crate_event(SimEventType::Impact, Some(from)),
+            None,
+            &mut random,
+        );
         for _ in 0..30 {
             chips.update(DT, &mut random);
             assert!(chips.straw_records.dirty().is_empty());
@@ -1744,7 +1945,7 @@ mod tests {
                     SimEventType::Impact
                 };
                 let from = Point3::new(1.0 + (frame % 7) as f64, 1.1, -1.0);
-                chips.event(&crate_event(kind, Some(from)), &mut random);
+                chips.event(&crate_event(kind, Some(from)), None, &mut random);
             }
             chips.update(DT, &mut random);
             for (pieces, records) in chips.pools() {
@@ -1775,7 +1976,7 @@ mod tests {
             } else {
                 SimEventType::Impact
             };
-            chips.event(&crate_event(kind, None), &mut random);
+            chips.event(&crate_event(kind, None), None, &mut random);
             chips.update(DT, &mut random);
         }
         assert_eq!(chips.wood.len(), MAX_WOOD_CHIPS);

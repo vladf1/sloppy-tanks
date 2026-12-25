@@ -85,7 +85,8 @@ export const PICKUP_PAINTS = {
   laser: 0xe6e2d6,
 } as const satisfies Record<PickupKind, number>;
 /** Where each kind wears its band: across the middle of the lid and down the
- * sides (`across`), round the canisters near their caps (`ring`) or over the top
+ * sides (`across`, or `wide` on the dark tool chest), across the canisters' caps and round each
+ * near its cap (`ring`) or over the top
  * of the jerry cans and their upper faces (`upper`). */
 export const PICKUP_BANDS = {
   spread: "across",
@@ -95,9 +96,9 @@ export const PICKUP_BANDS = {
   rapid: "across",
   shield: "across",
   speed: "upper",
-  repair: "across",
+  repair: "wide",
   laser: "across",
-} as const satisfies Record<PickupKind, "across" | "ring" | "upper">;
+} as const satisfies Record<PickupKind, "across" | "wide" | "ring" | "upper">;
 /** Each kind's stencil: the big code sprayed in its band and the lot line under it. */
 export const PICKUP_MARKINGS = {
   spread: ["12GA", "FLECHETTE"],

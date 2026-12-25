@@ -1439,6 +1439,7 @@ dependencies = [
  "image",
  "meshopt",
  "parry3d",
+ "png",
  "rbx_binary",
  "rbx_dom_weak",
  "serde_json",

@@ -7,10 +7,12 @@ use std::f64::consts::TAU;
 
 use glam::{Mat4, Quat, Vec3};
 use sloppy_core::geometry::{Mesh, icosahedron_geometry};
+use sloppy_core::sim::senda_entries::is_entry;
 use sloppy_core::sim::{CoverKind, DeathStyle, SimEvent, SimEventType};
 
 use super::explosions::ExplosionEffects;
 use super::explosions::blast_scale;
+use super::ground::Ground;
 use super::pool::{PoolBuffer, pose, record};
 use super::random::CosmeticRandom;
 use super::sparks::{BLAST_SPARKS, Burst, EMBERS, METAL_SPARKS, STONE_SPARKS, Sparks};
@@ -27,12 +29,14 @@ const MIN_HEIGHT: f64 = 0.1;
 /// Splinters are long thin chips.
 const SPLINTER_STRETCH: Vec3 = Vec3::new(0.4, 2.4, 0.4);
 /// Chips and clods are flattened, uneven lumps rather than round beads.
-const CHIP_STRETCH: Vec3 = Vec3::new(1.0, 0.62, 0.84);
-/// Torn plate and flakes of paint are thin and wide.
-const PLATE_STRETCH: Vec3 = Vec3::new(1.5, 0.26, 1.05);
-/// A resting chip's or plate's centre stands this share of its size off the ground.
+const CHIP_STRETCH: Vec3 = Vec3::new(1.0, 0.8, 0.9);
+/// Torn plate and flakes of paint are thin sheet, longer than they are wide.
+const PLATE_STRETCH: Vec3 = Vec3::new(1.5, 0.12, 0.85);
+/// A resting chip's, plate's or splinter's centre stands this share of its size off the
+/// ground (a plate's tilt props it up more than its thickness).
 const CHIP_REST: f64 = 0.55;
-const PLATE_REST: f64 = 0.26;
+const PLATE_REST: f64 = 0.24;
+const SPLINTER_REST: f64 = 0.52;
 /// A shell striking a container's steel: a hard shower of sparks off the face,
 /// and flakes of its paint and bare metal knocked off it ([minimum, span]).
 const SHEET_SPARKS: Burst = Burst {
@@ -49,16 +53,22 @@ const SHEET_SPARKS: Burst = Burst {
     cools: true,
 };
 const FLAKES: usize = 7;
-const FLAKE_SIZE: [f64; 2] = [0.13, 0.11];
-const BARE_STEEL: u32 = 0x8d9296;
+/// Mostly small flakes and a few torn strips of the panel.
+const FLAKE_SIZE: [f64; 2] = [0.06, 0.15];
+const BARE_STEEL: u32 = 0x5c6063;
+/// How much darker torn sheet is than the container's paint, which its panels show only
+/// through the grime of `container_wear`, and the red-brown primer under it.
+const WORN_PAINT: f32 = 0.42;
+const STEEL_PRIMER: u32 = 0x4c3329;
 /// Concrete and stone spall knocked off a wall by a shell: count, life (s),
 /// size (m) and the grey it is (mixed with the ground's dust at the hit).
 const SPALL: usize = 20;
 const SPALL_LIFE: [f64; 2] = [9.0, 5.0];
-const SPALL_SIZE: [f64; 2] = [0.06, 0.12];
+const SPALL_SIZE: [f64; 2] = [0.05, 0.08];
 const SPALL_COLORS: [u32; 4] = [0x8a847a, 0xa49e93, 0x6c6862, 0x938b7f];
-/// Spall comes in every size, from grit to fist-sized lumps.
-const SPALL_SCALES: [f64; 5] = [2.8, 1.0, 1.7, 0.7, 1.25];
+/// Spall comes in every size, from grit to lumps under half a metre across:
+/// metre-wide ones lay about like cut gems.
+const SPALL_SCALES: [f64; 5] = [1.9, 0.8, 1.35, 0.6, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Particle {
@@ -83,6 +93,8 @@ pub struct Particle {
     pub rests: bool,
     /// A flat plate or flake rather than a chunky chip.
     pub plate: bool,
+    /// The linear RGB of a clod's top once it is cold: its grass or dry crust.
+    pub cap: Option<[f32; 3]>,
     /// Its rotation once it lies still, which never changes after: most pieces in the
     /// pool lie on the ground, and posing each from its Euler angles every frame took
     /// most of the particles' update.
@@ -98,11 +110,17 @@ fn piece_turn(q: &Particle) -> f32 {
     ((q.max * 7919.0).fract() * 977.0) as f32
 }
 
+/// The height of the split face across the shard's top.
+fn split(x: f32) -> f32 {
+    0.5 - 0.22 * x
+}
+
 /// The particles' shared mesh: an icosahedron whose corners are pushed in and
 /// out by a fixed hash of where they sit and then sheared off along two
 /// fracture planes, so every chip is a lopsided, broken shard with flat freshly
 /// split faces beside its rough skin, never a round bead or a hexagon in
-/// silhouette however it lands.
+/// silhouette however it lands. The vertex colours are the chip effect's: red shades the
+/// faces, green marks the faces on top, where a clod carries its grass or crust.
 pub fn shard_mesh() -> Mesh {
     let mut mesh = icosahedron_geometry(1.0, 0);
     for corner in &mut mesh.positions {
@@ -110,16 +128,40 @@ pub fn shard_mesh() -> Mesh {
         let h = ((x * 12.9898 + y * 78.233 + z * 37.719).sin() * 43_758.547)
             .fract()
             .abs();
-        let k = 0.5 + 0.75 * h;
-        let (x, y, z) = (x * k * 1.15, y * k * 0.85, z * k * 0.82);
+        let k = 0.78 + 0.34 * h;
+        let (x, y, z) = (x * k * 1.08, y * k * 0.95, z * k * 0.92);
         // A split face across the top and a chipped corner.
-        let y = y.min(0.4 - 0.3 * x);
-        let x = x.min(0.72 + 0.3 * z);
+        let y = y.min(split(x));
+        let x = x.min(0.7 + 0.25 * z);
         *corner = [x, y, z];
     }
     mesh.compute_vertex_normals();
+    mesh.colors = mesh
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(mesh.normals.as_chunks::<3>().0)
+        .flat_map(|(corners, [normal, ..])| {
+            let top = normal[1] > CAP_SLOPE;
+            // Earth caught in the pits and under the lump is darker than its skin, each
+            // face by its own amount.
+            let [x, _, z] = corners[0].map(|c| c * 7.3);
+            let grain = ((x * 3.1 + z * 5.7).sin() * 0.5 + 0.5) * FACE_GRAIN;
+            let shade = FACE_SHADES.0 + (FACE_SHADES.1 - FACE_SHADES.0) * (normal[1] * 0.5 + 0.5);
+            [[shade - grain, if top { 1.0 } else { 0.0 }, 0.0]; 3]
+        })
+        .collect();
     mesh
 }
+
+/// Faces turned up more than this carry a clod's grass or crust.
+const CAP_SLOPE: f32 = 0.55;
+
+/// How light a chip's faces are, looking down and looking up, and how much darker one of
+/// them may be than its neighbour.
+const FACE_SHADES: (f32, f32) = (0.5, 1.15);
+const FACE_GRAIN: f32 = 0.22;
 
 /// Life and size pairs are [minimum, random span]. Chosen once per event.
 struct Style {
@@ -163,6 +205,9 @@ const EXPLOSION: Style = Style {
 /// Clods of the ground a fiery blast throws, beside its sparks; they leave the
 /// fireball glowing, cool to the ground's color, bounce and settle.
 const CLODS: usize = 14;
+const CLOD_SIZE: [f64; 2] = [0.07, 0.15];
+/// How much lighter a clod's dry top is than the damp earth it broke from.
+const DRY_CRUST: f32 = 1.2;
 /// A shell bursting within this distance (m) of a crate or timber wall went off
 /// against it: a fused shell bursts a metre past the part it broke.
 const WOOD_BURST_REACH: f64 = 1.2;
@@ -187,8 +232,8 @@ const SCRAP_SIZE: [f64; 2] = [0.1, 0.18];
 /// charred, lying round the scorch long after the smoke.
 const DRUM_SCRAP: usize = 7;
 const DRUM_SCRAP_SIZE: [f64; 2] = [0.16, 0.16];
-const DRUM_SCRAP_COLORS: [u32; 3] = [0x8f2a1a, 0x2a2420, 0x5a2a1c];
-const SCRAP_COLORS: [u32; 3] = [0x55534d, 0x6a5444, 0x45433f];
+const DRUM_SCRAP_COLORS: [u32; 3] = [0x8f2a1a, 0x5c4e44, 0x5a2a1c];
+const SCRAP_COLORS: [u32; 3] = [0x4f4238, 0x7a4f33, 0x3f352d];
 const CLOD_GLOW: [f32; 3] = [2.2, 0.62, 0.09];
 const HURT: Style = Style {
     count: 12,
@@ -269,11 +314,12 @@ impl ParticleEffects {
         // A crate's, a timber wall's and a fallen cottage's splinters are lit wood in
         // the struck wood's own colour (`wood_chips.rs`): these grey-lit faceted chips
         // read as stone round them.
+        // So are the stucco and framing of a home's entry coming down.
         if cover_effect
-            && matches!(
+            && (matches!(
                 event.cover_kind,
                 Some(CoverKind::Cargo | CoverKind::Timber | CoverKind::House)
-            )
+            ) || event.color.is_some_and(is_entry))
         {
             return false;
         }
@@ -372,6 +418,7 @@ impl ParticleEffects {
                 glow: if tree { 0.0 } else { 0.9 },
                 rests: false,
                 plate: false,
+                cap: None,
                 lying_turn: None,
                 lying_record: None,
             });
@@ -426,6 +473,8 @@ impl ParticleEffects {
     fn spall(&mut self, event: &SimEvent, strike: Option<Strike>, random: &mut CosmeticRandom) {
         let dust = self.explosions.ground.dust(event.x, event.z);
         let skin = strike.map(|strike| hex_to_linear(strike.color));
+        let quarry = self.explosions.ground == Ground::Quarry;
+        let soil = self.explosions.ground.soil(event.x, event.z);
         let ([x, y, z], back) = Self::burst_from(event, strike);
         for i in 0..SPALL {
             if self.particles.len() >= MAX_PARTICLES {
@@ -441,7 +490,13 @@ impl ParticleEffects {
             // A few heavy chunks among the grit.
             let size = (SPALL_SIZE[0] + random.next_f64() * SPALL_SIZE[1])
                 * SPALL_SCALES[i % SPALL_SCALES.len()];
-            let grey = hex_to_linear(SPALL_COLORS[i % SPALL_COLORS.len()]);
+            // Sandstone breaks rusty like the quarry's own rubble; the rest grey.
+            let broken = if quarry {
+                soil.clods[i % soil.clods.len()]
+            } else {
+                SPALL_COLORS[i % SPALL_COLORS.len()]
+            };
+            let grey = hex_to_linear(broken);
             let color = match skin {
                 Some(skin) => [0, 1, 2].map(|c| {
                     // Broken stone is darker and greyer than the weathered skin.
@@ -466,6 +521,7 @@ impl ParticleEffects {
                 glow: 0.0,
                 rests: true,
                 plate: false,
+                cap: None,
                 lying_turn: None,
                 lying_record: None,
             });
@@ -478,7 +534,7 @@ impl ParticleEffects {
         let paint = strike.map_or(hex_to_linear(BARE_STEEL), |strike| {
             hex_to_linear(strike.color)
         });
-        let bare = hex_to_linear(BARE_STEEL);
+        let [bare, primer] = [BARE_STEEL, STEEL_PRIMER].map(hex_to_linear);
         let ([x, y, z], back) = Self::burst_from(event, strike);
         let (bx, bz) = back.unwrap_or((0.0, 0.0));
         for i in 0..FLAKES {
@@ -489,10 +545,10 @@ impl ParticleEffects {
             let vx = bx * 2.2 + (random.next_f64() - 0.5) * 3.0;
             let vz = bz * 2.2 + (random.next_f64() - 0.5) * 3.0;
             let vy = 1.0 + random.next_f64() * 2.5;
-            let color = if i % 3 == 0 {
-                bare
-            } else {
-                paint.map(|c| c * 0.85)
+            let color = match i % 7 {
+                0 | 3 => bare,
+                5 => primer,
+                _ => paint.map(|c| c * WORN_PAINT),
             };
             self.particles.push(Particle {
                 splinter: false,
@@ -504,12 +560,13 @@ impl ParticleEffects {
                 vz,
                 life,
                 max: life,
-                size: FLAKE_SIZE[0] + random.next_f64() * FLAKE_SIZE[1],
+                size: FLAKE_SIZE[0] + random.next_f64().powi(2) * FLAKE_SIZE[1],
                 color,
                 hot: if i % 3 == 0 { 0.35 } else { 0.0 },
                 glow: 0.0,
                 rests: true,
                 plate: true,
+                cap: None,
                 lying_turn: None,
                 lying_record: None,
             });
@@ -607,7 +664,14 @@ impl ParticleEffects {
             let vx = (random.next_f64() - 0.5) * speed;
             let vy = 3.5 + random.next_f64() * 5.0;
             let vz = (random.next_f64() - 0.5) * speed;
-            let size = 0.1 + random.next_f64() * 0.2;
+            // Mostly crumbs, and a few lumps.
+            let size = CLOD_SIZE[0] + random.next_f64().powi(2) * CLOD_SIZE[1];
+            let color = soil.clods[i % soil.clods.len()];
+            // One in three of a meadow's is turf, brown earth under its grass.
+            let (color, cap) = match soil.sod() {
+                Some(sod) if i % soil.clods.len() == 1 => (soil.clods[0], hex_to_linear(sod)),
+                _ => (color, hex_to_linear(color).map(|c| c * DRY_CRUST)),
+            };
             self.particles.push(Particle {
                 splinter: false,
                 x: event.x,
@@ -619,13 +683,14 @@ impl ParticleEffects {
                 life,
                 max: life,
                 size,
-                color: hex_to_linear(soil.clods[i % soil.clods.len()]),
+                color: hex_to_linear(color),
                 // A few embers among dark clods, so they read as earth flung out
                 // of the fire, not glowing confetti inside it.
                 hot: if i % 4 == 0 { 0.4 } else { 0.0 },
                 glow: 0.0,
                 rests: true,
                 plate: false,
+                cap: Some(cap),
                 lying_turn: None,
                 lying_record: None,
             });
@@ -664,6 +729,7 @@ impl ParticleEffects {
                 glow: 0.0,
                 rests: true,
                 plate: true,
+                cap: None,
                 lying_turn: None,
                 lying_record: None,
             });
@@ -696,6 +762,7 @@ impl ParticleEffects {
                 glow: 0.0,
                 rests: true,
                 plate: false,
+                cap: None,
                 lying_turn: None,
                 lying_record: None,
             });
@@ -728,6 +795,7 @@ impl ParticleEffects {
                 glow: 0.0,
                 rests: true,
                 plate: i % 2 == 0,
+                cap: None,
                 lying_turn: None,
                 lying_record: None,
             });
@@ -748,8 +816,10 @@ impl ParticleEffects {
                 return false;
             }
             let rest = q.size
-                * if q.plate || q.splinter {
-                    PLATE_REST * 2.0
+                * if q.splinter {
+                    SPLINTER_REST
+                } else if q.plate {
+                    PLATE_REST
                 } else {
                     CHIP_REST
                 };
@@ -864,9 +934,14 @@ impl ParticleEffects {
                 emissive = CLOD_GLOW.map(|c| c * heat);
             }
             let [r, g, b] = color;
-            let [er, eg, eb] = emissive;
-            self.records
-                .write(index, record(world, [r, g, b, 1.0], [er, eg, eb, 0.0]));
+            let ([er, eg, eb], two_colors) = match q.cap {
+                Some(cap) if heat == 0.0 => (cap, 1.0),
+                _ => (emissive, 0.0),
+            };
+            self.records.write(
+                index,
+                record(world, [r, g, b, 1.0], [er, eg, eb, two_colors]),
+            );
         }
     }
 }
@@ -953,6 +1028,20 @@ mod tests {
         // In the open it digs up the ground.
         particles.event(&burst(-5.0, None), &mut random);
         assert_eq!(particles.particles.len(), CLODS);
+    }
+
+    #[test]
+    fn a_meadow_throws_turf_and_other_ground_only_its_own_crust() {
+        let mesh = shard_mesh();
+        assert_eq!(mesh.colors.len(), mesh.positions.len());
+        let capped = mesh.colors.iter().filter(|c| c[1] == 1.0).count();
+        assert!(capped >= 3 && capped < mesh.colors.len() / 2, "{capped}");
+        assert!(mesh.colors.iter().all(|c| (0.2..1.2).contains(&c[0])));
+        for ground in [Ground::Quarry, Ground::Harbor] {
+            assert_eq!(ground.soil(0.0, 0.0).sod(), None);
+        }
+        // Off the lanes and the square.
+        assert!(Ground::Senda.soil(1e3, 1e3).sod().is_some());
     }
 
     #[test]

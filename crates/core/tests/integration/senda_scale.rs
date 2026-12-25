@@ -359,6 +359,7 @@ fn a_room_client_rebuilds_the_hosts_cover_and_houses_from_the_scene() {
             seen.h,
             seen.timber_join,
             seen.house_plan,
+            seen.color,
         )
         .expect("a house's structure");
         let (design, theirs) = (rebuilt.design().unwrap(), layout.design().unwrap());

@@ -120,19 +120,19 @@ fn census(dir: &Path, read: bool) -> (usize, usize) {
         add(&root);
     }
     for kind in VehicleKind::ALL {
+        // Only the wrecks open turret rings, as on the page: the vehicles' file must be
+        // complete without a variant built for it alone.
         for team in [Team::Blue, Team::Red] {
-            for open_turret_ring in [false, true] {
-                add(&tank_model_variant(kind, team, open_turret_ring));
-            }
-            for part in [
-                WreckPart::Intact,
-                WreckPart::Hull,
-                WreckPart::Turret,
-                WreckPart::TurretBarrel,
-                WreckPart::Barrel,
-            ] {
-                add(&wreck_model(kind, team, part));
-            }
+            add(&tank_model_variant(kind, team, false));
+        }
+        for part in [
+            WreckPart::Intact,
+            WreckPart::Hull,
+            WreckPart::Turret,
+            WreckPart::TurretBarrel,
+            WreckPart::Barrel,
+        ] {
+            add(&wreck_model(kind, part));
         }
     }
     if !read {

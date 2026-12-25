@@ -23,12 +23,12 @@ use glam::{DMat4, DVec2, DVec3};
 
 use super::batching::batch;
 use super::building_kit::Surface;
-use super::house_collapse::{ShardClip, clip_mesh, clip_meshes, roof_breaks, wall_breaks};
+use super::house_collapse::{ShardClip, WallTear, clip_mesh, clip_meshes, roof_breaks, wall_breaks};
 use super::house_model::{footing, standing_house, CottagePiece, CottagePieces, cottage_scale, cottage_shingles, paint_cottage, paint_cottage_whole};
 use super::tank_kit::Kit;
 use crate::scene::Node;
 use crate::sim::house_fracture::{EdgeKind, ShardRegion, Side};
-use crate::sim::house_layout::{HouseDesign, HousePlan, WALL_DEPTH, design_place};
+use crate::sim::house_layout::{HouseDesign, HousePlan, WALL_DEPTH, WallFinish, design_place};
 use crate::sim::house_structure::{
     PartCell, PartKind, part_outline, part_plane, shared_house_structure,
 };
@@ -204,7 +204,7 @@ impl HouseBuild {
             if design.garage.is_some() {
                 Surface::Concrete
             } else {
-                Surface::Wood
+                Surface::Sheathing
             },
             DVec3::new(design.w - 2.0 * WALL_DEPTH, FLOOR_BOARDS, design.d - 2.0 * WALL_DEPTH),
             DMat4::from_translation(DVec3::new(0.0, FLOOR_BOARDS / 2.0, 0.0)),
@@ -318,9 +318,7 @@ impl HouseDebris {
             (DVec3::INFINITY, DVec3::NEG_INFINITY),
             |(low, high), index| (low.min(layout.part(index).min), high.max(layout.part(index).max)),
         );
-        if (high - low).max_element() * scale < SHADOWLESS_UNDER {
-            uncast(&mut node);
-        }
+        uncast_small(&mut node, (high - low).max_element() * scale);
         node.set_rotation_euler(0.0, design.yaw(), 0.0);
         node.scale = DVec3::splat(scale);
         let mut root = Node::group("house-debris");
@@ -331,6 +329,13 @@ impl HouseDebris {
 
 /// Loose pieces smaller than this (m) across cast no shadow.
 const SHADOWLESS_UNDER: f64 = 1.8;
+
+/// A fallen piece `across` (m) casts a shadow only when it is big enough for it to show.
+pub(super) fn uncast_small(node: &mut Node, across: f64) {
+    if across < SHADOWLESS_UNDER {
+        uncast(node);
+    }
+}
 
 fn uncast(node: &mut Node) {
     if let Some(drawable) = &mut node.drawable {
@@ -411,8 +416,9 @@ fn piece_into(
     let outline = part_outline(design, piece.part);
     // The drawn cells cut out of the piece in one pass over its meshes, each
     // triangle projected once and clipped by the cells it reaches.
+    let boxes: Vec<[DVec2; 2]> = drawn.iter().map(|(_, cell)| [cell.min, cell.max]).collect();
     let region = ShardRegion {
-        cells: drawn.iter().map(|(_, cell)| cell_sides(cell, &drawn)).collect(),
+        cells: boxes.iter().map(|cell| cell_sides(cell, &boxes)).collect(),
     };
     let clip = ShardClip::new(&plane, &region);
     paint_cottage(
@@ -448,13 +454,18 @@ fn piece_into(
             .collect::<Vec<_>>()
     });
     let mut torn = Kit::new();
+    // Clapboards break off board by board; stucco and brick crack through.
+    let tear = match design.style.walls {
+        WallFinish::Clapboard => WallTear::Boards,
+        WallFinish::Stucco | WallFinish::Brick => WallTear::Slab(Surface::Siding),
+    };
     for (&(index, _), sides) in drawn.iter().zip(&region.cells) {
         let cell = ShardRegion {
             cells: vec![sides.clone()],
         };
         let mut rng = Random::new(f64::from(design.variant) * 7.0 + index as f64 * 13.0 + 3.0);
         if let Some(wall) = piece.part.wall_index() {
-            wall_breaks(&mut torn, &plane, &outline, &cell, &openings[wall], &mut rng);
+            wall_breaks(&mut torn, &plane, &outline, &cell, &openings[wall], tear, &mut rng);
         } else if piece.part.is_roof() {
             roof_breaks(&mut torn, &plane, &outline, &cell, &pieces.roof, &mut rng);
         }
@@ -478,7 +489,7 @@ fn rooms_into(group: &mut Node, layout: &Structure, pieces: &CottagePieces, draw
             PartKind::Floor => {
                 let boards = DVec3::new(size.x, FLOOR_BOARDS, size.z);
                 rooms.block(
-                    Surface::Wood,
+                    Surface::Sheathing,
                     boards,
                     DMat4::from_translation(DVec3::new(middle.x, part.max.y - FLOOR_BOARDS / 2.0, middle.z)),
                 );
@@ -486,7 +497,7 @@ fn rooms_into(group: &mut Node, layout: &Structure, pieces: &CottagePieces, draw
                 for k in 1..seams {
                     let z = part.min.z + size.z * k as f64 / seams as f64;
                     rooms.block(
-                        Surface::Sheathing,
+                        Surface::Wood,
                         DVec3::new(size.x, SEAM_PROUD, SEAM_WIDTH),
                         DMat4::from_translation(DVec3::new(middle.x, part.max.y + SEAM_PROUD / 2.0, z)),
                     );
@@ -505,7 +516,7 @@ fn rooms_into(group: &mut Node, layout: &Structure, pieces: &CottagePieces, draw
                 for k in 0..=studs {
                     let x = part.min.x + size.x * k as f64 / studs as f64;
                     rooms.block(
-                        Surface::Wood,
+                        Surface::Sheathing,
                         DVec3::new(STUD_WIDTH, size.y, size.z + 2.0 * SEAM_PROUD),
                         DMat4::from_translation(DVec3::new(x, middle.y, middle.z)),
                     );
@@ -534,8 +545,8 @@ fn flatten_into(group: &mut Node, node: Node) {
 /// A drawn cell's sides in its part's plane: an edge where a drawn neighbour carries
 /// on is no edge, one along a gone neighbour is broken (torn timber), and the part's
 /// outer edges are left to the model.
-fn cell_sides(cell: &PartCell, drawn: &[(usize, PartCell)]) -> Vec<Side> {
-    let (min, max) = (cell.min, cell.max);
+pub(super) fn cell_sides(cell: &[DVec2; 2], drawn: &[[DVec2; 2]]) -> Vec<Side> {
+    let [min, max] = *cell;
     let inside = (min + max) / 2.0;
     let inside = DVec2::new(
         inside.x.clamp(-OUTER, OUTER),
@@ -556,14 +567,14 @@ fn cell_sides(cell: &PartCell, drawn: &[(usize, PartCell)]) -> Vec<Side> {
         // How much of the edge drawn neighbours across it cover.
         let covered: f64 = drawn
             .iter()
-            .filter(|(_, other)| other != cell)
-            .filter(|(_, other)| {
-                let near = if out < 0.0 { other.max[axis] } else { other.min[axis] };
+            .filter(|other| *other != cell)
+            .filter(|[low, high]| {
+                let near = if out < 0.0 { high[axis] } else { low[axis] };
                 (near - at).abs() < ON_LINE
             })
-            .map(|(_, other)| {
+            .map(|[low, high]| {
                 let along = 1 - axis;
-                (to.min(other.max[along]) - from.max(other.min[along])).max(0.0)
+                (to.min(high[along]) - from.max(low[along])).max(0.0)
             })
             .sum();
         let (span_from, span_to) = (from.max(-OUTER), to.min(OUTER));

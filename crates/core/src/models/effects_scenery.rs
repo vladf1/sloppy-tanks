@@ -37,6 +37,14 @@ pub const APRON_WEAR: &str = "apron-wear";
 /// bake (`effects::bakes::HARBOR_APRON_WEAR`), linear, over the 128 m round the arena.
 pub const HARBOR_APRON_WEAR: &str = "harbor-apron-wear";
 
+/// Secondary texture: the cover rocks' baked relief ([`QUARRY_ROCK_RELIEF`]), sampled
+/// on a face's dominant world plane.
+pub const ROCK_RELIEF: &str = "rock-relief";
+/// The generated texture of the quarry's broken stone: a repeating page of fractured
+/// face and one of flaking caprock, each texel a slope, an openness and a tone, drawn
+/// once on the GPU by the renderer's bake (`effects::bakes::QUARRY_ROCK_RELIEF`), linear.
+pub const QUARRY_ROCK_RELIEF: &str = "quarry-rock-relief";
+
 /// Planar-reflecting water (`water-surface.ts`): the village creek and the harbor
 /// basin. Unlit (`Shading::Basic`), opaque, fogged and tone mapped. `map` is the
 /// ripple normal tile (`textures/water/normals.webp`, linear, repeat, 4x
@@ -67,9 +75,10 @@ pub const WATER: &str = "water";
 /// Quay walls take a wet tide band, barnacles, weed at the waterline and rust runs,
 /// with sunlight thrown off the ripples dancing above the water (as on ship hulls,
 /// which add their plating's weathering); spawn pads their
-/// tread plate, team paint and chasing light ring; cover containers a shade of
-/// their line's color per box; the sea wall's parapet its precast panels, capping
-/// stones, stains, scuffs and worn hazard paint.
+/// tread plate and worn team paint; cover containers a shade of
+/// their line's color per box, rusting where the wear tile's paint is thinnest; the sea
+/// wall's parapet its precast panels, capping stones, stains, scuffs and worn hazard
+/// paint; precast barriers their chips, grime and stripes.
 /// Implemented in `effects/harbor_apron.wgsl`.
 pub const HARBOR_APRON: &str = "harbor-apron";
 
@@ -82,6 +91,9 @@ pub const HARBOR_APRON: &str = "harbor-apron";
 /// A shader of its own, so neither it nor the apron compiles the other's code.
 /// Implemented in `effects/harbor_shore.wgsl`.
 pub const HARBOR_SHORE: &str = "harbor-shore";
+
+/// The uv.x offset of a barrier's striped segments ([`ApronMode::Barrier`]).
+pub const BARRIER_STRIPED: f64 = 10.0;
 
 /// What a [`HARBOR_APRON`] surface is (`params[0]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,9 +118,8 @@ pub enum ApronMode {
     /// separation whatever the scene fog; pure red vertices are warning lights.
     Shore = 7,
     /// A spawn pad: the team color is the vertex color and the uv is the pad's own
-    /// x/z over its radius. Its steel deck takes a tread plate, hazard rim,
-    /// chevrons and bolts; the light ring set into it (uv.x offset by 10) shines
-    /// in the team's color with a pulse chasing round it.
+    /// x/z over its radius. Its steel deck takes a tread plate, hazard rim and bolts,
+    /// and a worn chevron of team paint that points into the arena.
     Pad = 8,
     /// The paint of a cover container's walls, doors and roof (standard, over the
     /// wear tile): each box standing in its own 20 m cell of the yard takes its own
@@ -119,6 +130,12 @@ pub enum ApronMode {
     /// holes, rain and rust stains, tank scuffs and the worn hazard paint of its
     /// kerb band and top edge are all the effect's, in world space.
     Parapet = 11,
+    /// A precast barrier (`concrete_surfaces::concrete_barrier`): the uv is the
+    /// segment's number and the share of the way along it (plus [`BARRIER_STRIPED`] on a
+    /// segment painted with hazard stripes) and the share of the barrier's height, the vertex color the
+    /// segment's own tone. The effect chips its edges, darkens its foot, runs rain
+    /// streaks down it and wears its stripes.
+    Barrier = 12,
 }
 
 /// Wind sway of the village meadow tufts (`village-vegetation.ts`), a vertex-only
@@ -172,7 +189,8 @@ pub const QUARRY_SOIL: &str = "quarry-soil";
 /// opaque, vertex colors. No params. `map` is the sandstone photo
 /// (`textures/quarry/sandstone.webp`, sRGB, mirrored repeat, 4x anisotropy)
 /// sampled triplanar in world space (the mesh UVs are unused). Extra texture 0:
-/// [`SOIL`], which dusts upward faces and the rock's foot. Implemented in
+/// [`SOIL`], which dusts upward faces and the rock's foot; 1: [`GRIT`]; 2:
+/// [`ROCK_RELIEF`], the arena rocks' broken stone. Implemented in
 /// `effects/sandstone.wgsl`.
 pub const SANDSTONE: &str = "sandstone";
 

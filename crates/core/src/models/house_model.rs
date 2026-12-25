@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec2, DVec3};
 
+use super::batching::vertex_material;
 use super::building_kit;
 use super::building_kit::{
     BRICK_TEXTURE, CASING, Glazing, Opening, Palette, STUCCO_AVERAGE, STUCCO_TEXTURE, Surface,
@@ -33,8 +34,8 @@ use super::house_surfaces::{HouseSurface, house_material};
 use super::model_primitives::{Cache, material, put, shadowed};
 use super::quarry_surfaces::SANDSTONE_TEXTURE;
 use super::tank_kit::{Kit, KitMeshes, aim, pose, shift};
-use crate::geometry::math::scale_hex_color;
-use crate::geometry::{Mesh, octahedron_geometry};
+use crate::geometry::math::{hex_to_linear, scale_hex_color};
+use crate::geometry::{Mesh, icosahedron_geometry, octahedron_geometry};
 use crate::scene::{Color, Material, Node, TextureRef};
 use crate::sim::house_layout::{
     BEAN_POLE, BEAN_SPREAD, CHIMNEY, DOOR_HEIGHT, GARAGE_HEIGHT, GARAGE_PAIR, GarageLook,
@@ -42,6 +43,7 @@ use crate::sim::house_layout::{
     RoofForm, SENDA_BRICK, Shutters, Solar, Veneer, WING_OVERHANG, WallFinish, Wing,
 };
 use crate::sim::math::Random;
+use crate::sim::senda_layout::DRIVEWAY_PAST_DOOR;
 
 pub use crate::sim::house_layout::{chimney_flue, cottage_turns, door_direction};
 
@@ -80,6 +82,8 @@ const DORMER_HALF: f64 = 0.62;
 /// cabbages' spacing along a row, the bean poles' height and the cabbages' green.
 const GARDEN_SPACING: f64 = 0.55;
 const CABBAGE: u32 = 0x6f9257;
+/// The side of the box a row of cabbages is earthed up with.
+const EARTHED: f64 = 0.3;
 const PLANT_CLUMPS: u32 = 4;
 const PLANT_BLOOMS: u32 = 5;
 const LEAVES: u32 = 0x3d6b3a;
@@ -88,10 +92,9 @@ const FLOWERS: [u32; 4] = [0xd9837a, 0xf0cf6a, 0xb59ad0, 0xf2efe6];
 /// The shared satin class: every untextured finish but glass draws as one.
 const SATIN: (f64, f64) = (0.0, 0.6);
 /// Painted stucco walls: how deep their bumps' relief reads, their roughness, and how
-/// many times the bump texture repeats across one tile of the walls' coordinates, so
-/// a bump is half a centimetre across.
+/// many times the plaster repeats across one 2.4 m tile of the walls' coordinates.
 const STUCCO: (f32, f32) = (0.01, 0.92);
-const STUCCO_REPEAT: f32 = 4.0;
+const STUCCO_REPEAT: f32 = 1.0;
 /// Freshly split timber, pale and warm where the light catches its ends.
 const FRESH_SPLIT: u32 = 0xe2bf86;
 /// The plaster inside a cottage's walls, which a fallen panel shows: old lime
@@ -120,13 +123,17 @@ const TRACT_STONE: u32 = 0xe4e6ec;
 const LEDGESTONE_TILE: f64 = 0.75;
 /// Flagstones in the path from a cottage's door toward its street.
 const PATH_STONES: usize = 4;
-/// A garage's driveway: how far it reaches past the door's sides, where its apron
-/// meets the ground and how high it lies on it there, and how far it runs out (m).
-const DRIVEWAY: (f64, f64, f64, f64) = (0.3, 1.4, 0.03, 4.5);
-/// The bare earth round a cottage's plinth: how far it reaches out from the walls
-/// (m, least and most), how often its ragged edge turns (m) and its lift over the
-/// ground.
-const SPLASH: (f64, f64) = (0.3, 0.62);
+/// A garage's ramp: how far out (m) it meets the driveway the lot lays, and how high it
+/// lies there, just under that slab's top.
+const GARAGE_RAMP: (f64, f64) = (1.4, 0.03);
+/// The tract's poured concrete (slabs, steps and the garages' ramps): darker than the
+/// driveways' paint by what its satin finish catches of the sky, so a ramp and the
+/// driveway it runs into read as one slab.
+const TRACT_CONCRETE: u32 = 0x928d85;
+/// The bare earth round a cottage's plinth: how far it reaches out from the walls (m,
+/// least and most: just past the gravel over it), how often its ragged edge turns (m)
+/// and its lift over the ground.
+const SPLASH: (f64, f64) = (0.2, 0.44);
 const SPLASH_STEP: f64 = 0.9;
 const SPLASH_LIFT: f64 = 0.008;
 /// Wallpapers a fallen wall shows inside (sage, duck-egg, rose, buttercup), and
@@ -248,11 +255,48 @@ fn palette(design: &HouseDesign, x: f64, z: f64) -> Palette {
         siding: style.siding,
         trim: style.trim,
         accent: style.accent,
-        roof: scale_hex_color(
-            style.roof,
-            0.92 + 0.12 * (0.5 + 0.5 * (x * 3.7 + z * 1.9).sin()),
-        ),
+        roof: if style.walls == WallFinish::Stucco {
+            tract_roof(style.roof, x, z)
+        } else {
+            scale_hex_color(
+                style.roof,
+                0.92 + 0.12 * (0.5 + 0.5 * (x * 3.7 + z * 1.9).sin()),
+            )
+        },
     }
+}
+
+/// How far a tract roof strays from its scheme's paint: its light, and its red and blue
+/// apart, from a warmer clay to a greyer concrete.
+const TRACT_ROOF_STRAY: (f64, f64) = (0.07, 0.02);
+/// How much greyer than its paint a concrete roof is, which the evening sun turned ochre
+/// where clay stays clay; and the green over red its paints have more of than clay's.
+const CONCRETE_ROOF_GREY: f64 = 0.02;
+const CONCRETE_ROOF: f64 = 0.88;
+
+/// The `paint` of the tract roof at `x`, `z`, weathered lighter or darker, warmer or
+/// greyer than its scheme: neighbours in one paint are still two roofs. It ends in vertex
+/// colours ([`add_finished`]), so it makes no material.
+fn tract_roof(paint: u32, x: f64, z: f64) -> u32 {
+    let (light, hue) = TRACT_ROOF_STRAY;
+    let stray = |salt: f64| {
+        2.0 * ((x * 12.9898 + z * 78.233 + salt).sin() * 43_758.545)
+            .fract()
+            .abs()
+            - 1.0
+    };
+    let channel = |shift: u32| f64::from((paint >> shift) & 0xff);
+    let concrete = channel(8) > channel(16) * CONCRETE_ROOF;
+    let grey = if concrete { CONCRETE_ROOF_GREY } else { 0.0 };
+    let (light, hue) = (0.96 + light * stray(0.0), hue * stray(1.7) - grey);
+    [
+        (16, light * (1.0 + hue)),
+        (8, light),
+        (0, light * (1.0 - hue)),
+    ]
+    .into_iter()
+    .map(|(shift, scale)| ((channel(shift) * scale).round().min(255.0) as u32) << shift)
+    .sum()
 }
 
 /// The material a finish draws with on a cottage: walls in clapboard or brick,
@@ -264,11 +308,11 @@ fn cottage_material(surface: Surface, palette: &Palette, walls: WallFinish) -> A
         Surface::Siding if walls == WallFinish::Brick => {
             textured(BRICK_TEXTURE, palette.siding, 0.035, 0.9)
         }
-        // Dash-finish stucco under flat paint, matte.
+        // Hand-floated stucco under flat paint, matte.
         Surface::Siding if walls == WallFinish::Stucco => stucco(palette.siding),
         // The tract's timber (garage doors, box bays, porch posts, mulch) is stained a
         // dark chocolate, never the village's orange-tan.
-        Surface::Wood if walls == WallFinish::Stucco => satin(TRACT_STAIN),
+        Surface::Wood | Surface::Soil if walls == WallFinish::Stucco => satin(TRACT_STAIN),
         // Its brick veneer is a dark brown.
         Surface::Brick if walls == WallFinish::Stucco => {
             textured(BRICK_TEXTURE, SENDA_BRICK, 0.035, 0.9)
@@ -277,6 +321,7 @@ fn cottage_material(surface: Surface, palette: &Palette, walls: WallFinish) -> A
         Surface::Stone if walls == WallFinish::Stucco => ledgestone(),
         // White vinyl frames over white plantation shutters.
         Surface::Curtain if walls == WallFinish::Stucco => satin(PLANTATION_BLINDS),
+        Surface::Concrete if walls == WallFinish::Stucco => satin(TRACT_CONCRETE),
         Surface::GarageDoor => satin(garage_door_paint(palette.siding)),
         Surface::Cladding => satin(TRACT_CLADDING),
         Surface::Siding
@@ -309,7 +354,7 @@ fn garage_door_paint(siding: u32) -> u32 {
 
 static STUCCO_WALLS: Cache<u32, Material> = Cache::new("house_model::STUCCO_WALLS");
 
-/// A stucco wall in `paint`: small rounded bumps, the paint's colour on average.
+/// A stucco wall in `paint`: floated plaster, the paint's colour on average.
 fn stucco(paint: u32) -> Arc<Material> {
     STUCCO_WALLS.get_or_insert(paint, || {
         let map = TextureRef {
@@ -406,18 +451,92 @@ fn add_finished(
     walls: WallFinish,
     rooms: bool,
 ) {
-    for (surface, mesh) in meshes {
+    for (surface, mut mesh) in meshes {
         let material = match surface {
+            // A tract house's roof brings its tiles' tones ([`super::imported_house`]):
+            // its paint goes into them, so it still joins the satin draw.
+            Surface::Roof if !mesh.colors.is_empty() => {
+                let paint = weathered_clay(palette.roof);
+                for color in &mut Arc::make_mut(&mut mesh).colors {
+                    *color = std::array::from_fn(|i| color[i] * paint[i]);
+                }
+                vertex_material(&cottage_material(surface, palette, walls))
+            }
             Surface::Siding => GRIMED.get_or_insert((palette.siding, walls), || Material {
                 vertex_colors: true,
                 ..(*cottage_material(Surface::Siding, palette, walls)).clone()
             }),
             Surface::Lining if rooms => shaded_wallpaper(palette),
             Surface::Lining => wallpaper(palette),
+            Surface::Glass => {
+                let glass = cottage_material(surface, palette, walls);
+                mesh = Arc::new(mirrored_sky(&mesh, glass.color));
+                vertex_material(&glass)
+            }
             _ => cottage_material(surface, palette, walls),
         };
         group.children.push(shadowed(mesh, material));
     }
+}
+
+/// What an upright pane keeps of its paint at its foot and at its head, and how much more
+/// of it the half of the pane over its diagonal keeps than the half under it.
+const PANE_SHADES: (f32, f32) = (0.42, 1.9);
+const PANE_BREAK: f32 = 0.3;
+
+/// Window glass in `paint` as it mirrors the street from a tank's height: the dark of the
+/// yard at a pane's foot, the pale sky at its head, broken along the pane's diagonal as a
+/// reflection in old glass is. Its two triangles carry it in their vertex colours, so it
+/// still joins the glossy draw. Panes of any other shape keep their paint.
+fn mirrored_sky(glass: &Mesh, paint: Color) -> Mesh {
+    let mut glass = glass.to_non_indexed();
+    let paint = hex_to_linear(paint.0).map(|channel| channel as f32);
+    glass.colors = glass
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|corners| {
+            let heights = corners.map(|corner| corner[1]);
+            let (foot, head) = heights
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(low, high), &y| {
+                    (low.min(y), high.max(y))
+                });
+            let at_head = heights.map(|y| head - y < 0.001);
+            let square =
+                head - foot > 0.05 && (0..3).all(|i| at_head[i] || heights[i] - foot < 0.001);
+            // The half over the diagonal has two of its corners at the pane's head.
+            let half = if at_head.iter().filter(|&&high| high).count() == 2 {
+                1.0 + PANE_BREAK / 2.0
+            } else {
+                1.0 - PANE_BREAK / 2.0
+            };
+            at_head.map(|high| {
+                let shade = match (square, high) {
+                    (false, _) => 1.0,
+                    (true, true) => PANE_SHADES.1 * half,
+                    (true, false) => PANE_SHADES.0 * half,
+                };
+                paint.map(|channel| channel * shade)
+            })
+        })
+        .collect();
+    glass
+}
+
+/// How far a tract roof's paint is drawn from grey, how far its red may then stand over
+/// its grey (a redder roof would read as the red team's) and how much of its light it
+/// keeps: weathered clay and concrete tile, a clear step darker than the stucco under it.
+const ROOF_CLAY: (f64, f64, f64) = (1.75, 0.6, 0.6);
+
+/// A tract roof's paint, linear ([`ROOF_CLAY`]).
+fn weathered_clay(paint: u32) -> [f32; 3] {
+    let (chroma, reddest, light) = ROOF_CLAY;
+    let linear = hex_to_linear(paint);
+    let grey = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    let chroma = chroma.min(reddest * grey / (linear[0] - grey).max(1e-6));
+    linear.map(|c| ((grey + (c - grey) * chroma).max(0.0) * light) as f32)
 }
 
 /// Matte-looking satin for planting, so it joins the cottage's satin draw.
@@ -426,6 +545,11 @@ fn satin(color: u32) -> Arc<Material> {
 }
 
 static OCTAHEDRON: Cache<(), Mesh> = Cache::new("house_model::OCTAHEDRON");
+/// A shrub's clump of leaves.
+static BUSH: Cache<u32, Mesh> = Cache::new("house_model::BUSH");
+/// A window box's clump of leaves.
+static SPRIG: Cache<u32, Mesh> = Cache::new("house_model::SPRIG");
+static CABBAGES: Cache<u32, Mesh> = Cache::new("house_model::CABBAGES");
 
 /// [`palette`] for the imported house ([`super::imported_house`]).
 pub(super) fn palette_for(design: &HouseDesign, x: f64, z: f64) -> Palette {
@@ -1022,7 +1146,7 @@ fn framing(
             continue;
         }
         kit.block(
-            Surface::Wood,
+            Surface::Sheathing,
             DVec3::new(STUD.0, top - plinth - 0.05, STUD.1),
             frame * shift(DVec3::new(u, (top + plinth) / 2.0, z)),
         );
@@ -1051,7 +1175,7 @@ fn framing(
         }
         for (from, to) in runs {
             kit.block(
-                Surface::Wood,
+                Surface::Sheathing,
                 DVec3::new(to - from, STUD.0, STUD.1),
                 frame * shift(DVec3::new((from + to) / 2.0, y, z - STUD.1 * 0.5)),
             );
@@ -1308,12 +1432,7 @@ fn door_steps(kit: &mut Kit<Surface>, design: &HouseDesign) {
             step_finish(design),
             DVec3::new(width, plinth / 2.0, depth),
             0.02,
-            door_frame
-                * DMat4::from_translation(DVec3::new(
-                    u,
-                    top - plinth / 4.0,
-                    out + 0.05 + depth / 2.0,
-                )),
+            door_frame * shift(DVec3::new(u, top - plinth / 4.0, out + 0.05 + depth / 2.0)),
         );
     }
 }
@@ -1331,7 +1450,7 @@ fn house_base(parts: &mut Parts, design: &HouseDesign) {
             footing(design),
             DVec3::new(w + 0.1, plinth, d + 0.1),
             0.03,
-            DMat4::from_translation(DVec3::new(0.0, plinth / 2.0, 0.0)),
+            shift(DVec3::new(0.0, plinth / 2.0, 0.0)),
         );
     }
     door_steps(base, design);
@@ -1512,7 +1631,7 @@ fn house_wall(
                 DVec2::new(half, roof.wall),
                 DVec2::new(0.0, roof.ridge),
             ];
-            kit.face_with_holes(Surface::Wood, &mirrored(&attic), &high, back);
+            kit.face_with_holes(Surface::Sheathing, &mirrored(&attic), &high, back);
         }
         framing(kit, frame, &outline, &openings, roof.wall);
         plaster_falls(kit, frame, half, roof.wall, &openings, rng);
@@ -1525,7 +1644,7 @@ fn house_wall(
             let (a, b) = (inset(outline[i]), inset(outline[(i + 1) % outline.len()]));
             let out = (a + b) / 2.0 - center;
             kit.quad(
-                Surface::Wood,
+                Surface::Sheathing,
                 [at(a, 0.0), at(b, 0.0), at(b, LINING), at(a, LINING)],
                 frame.transform_vector3(DVec3::new(out.x, out.y, 0.0)),
             );
@@ -2166,7 +2285,7 @@ fn wall_trim(
 ) {
     let corner_boards = finish == WallFinish::Clapboard;
     let block = |kit: &mut Kit<Surface>, size: DVec3, at: DVec3| {
-        kit.block(Surface::Trim, size, frame * DMat4::from_translation(at));
+        kit.block(Surface::Trim, size, frame * shift(at));
     };
     const TABLE: f64 = 0.14;
     let board_bottom = roof.plinth + TABLE;
@@ -2202,7 +2321,7 @@ fn wall_trim(
             DVec3::new(to - from, TABLE, 0.04),
             0.012,
             frame
-                * DMat4::from_translation(DVec3::new(
+                * shift(DVec3::new(
                     (from + to) / 2.0,
                     roof.plinth + TABLE / 2.0,
                     0.02,
@@ -2220,7 +2339,7 @@ fn wall_trim(
 
 /// A louvred gable vent: dark back, sloping slats and a plain casing.
 fn gable_vent(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
-    let at = |p: DVec3| frame * DMat4::from_translation(p);
+    let at = |p: DVec3| frame * shift(p);
     kit.block(
         Surface::Dark,
         DVec3::new(opening.width, opening.height, 0.01),
@@ -2272,12 +2391,12 @@ fn window_box(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         Surface::Wood,
         DVec3::new(width, 0.2, 0.28),
         0.015,
-        frame * DMat4::from_translation(DVec3::new(u, y - 0.29, 0.17)),
+        frame * shift(DVec3::new(u, y - 0.29, 0.17)),
     );
     kit.block(
         Surface::Dark,
         DVec3::new(width - 0.06, 0.012, 0.22),
-        frame * DMat4::from_translation(DVec3::new(u, y - 0.19, 0.17)),
+        frame * shift(DVec3::new(u, y - 0.19, 0.17)),
     );
     for side in [-1.0, 1.0] {
         let x = u + side * (width / 2.0 - 0.12);
@@ -2287,12 +2406,12 @@ fn window_box(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         kit.block(
             Surface::Wood,
             DVec3::new(0.04, 0.04, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
         kit.block(
             Surface::Wood,
             DVec3::new(0.04, 0.24, 0.03),
-            frame * DMat4::from_translation(DVec3::new(x, y - 0.51, 0.015)),
+            frame * shift(DVec3::new(x, y - 0.51, 0.015)),
         );
     }
 }
@@ -2322,7 +2441,10 @@ fn window_plants(nodes: &mut Vec<Node>, frame: DMat4, role: WallRole, windows: &
             } else {
                 LEAVES_LIGHT
             };
-            let mut clump = shadowed(octahedron.clone(), satin(leaves));
+            let mut clump = shadowed(
+                SPRIG.get_or_insert(leaves, || leaf_clump(leaves, 0)),
+                vertex_material(&satin(leaves)),
+            );
             clump.scale = DVec3::new(
                 rng.range(0.12, 0.15),
                 rng.range(0.09, 0.14),
@@ -2398,10 +2520,125 @@ fn flower_beds(door: f64, half: f64, garage: Option<Opening>, entry: Entry) -> V
         .collect()
 }
 
+/// A clump of leaves in the green `leaves`, about 1 across: a leaf sprouting from each
+/// facet of a ball (20 facets at `detail` 0, 80 at 1) over a dark heart. Each leaf has its
+/// own size, lean and tone, pale at the tip and deeper toward the clump's shaded foot, so
+/// it reads as foliage and not as a ball or a cut stone.
+fn leaf_clump(leaves: u32, detail: u32) -> Mesh {
+    /// A leaf's length and half its width, by detail.
+    const LEAF: [(f64, f64); 2] = [(0.95, 0.42), (0.62, 0.27)];
+    /// The dark heart's radius.
+    const HEART: f64 = 0.8;
+    let ball = icosahedron_geometry(1.0, detail);
+    let (length, half) = LEAF[detail as usize];
+    let paint = hex_to_linear(leaves);
+    let mut rng = Random::new(f64::from(leaves) + f64::from(detail));
+    let mut mesh = Mesh::default();
+    let mut corner = |at: DVec3, normal: DVec3, tone: [f64; 3]| {
+        mesh.positions.push(at.to_array().map(|v| v as f32));
+        mesh.normals.push(normal.to_array().map(|v| v as f32));
+        mesh.uvs.push([0.0; 2]);
+        mesh.colors
+            .push(std::array::from_fn(|i| (paint[i] * tone[i]) as f32));
+    };
+    for facet in ball.positions.chunks(3) {
+        let points: [DVec3; 3] =
+            std::array::from_fn(|i| DVec3::from_array(facet[i].map(f64::from)));
+        for point in points {
+            corner(point * HEART, point.normalize(), [0.3; 3]);
+        }
+        let out = ((points[0] + points[1] + points[2]) / 3.0).normalize();
+        // Leaves lean every way round their twig, more of them up toward the light.
+        let lean = DVec3::new(
+            rng.range(-1.0, 1.0),
+            rng.range(-0.3, 1.2),
+            rng.range(-1.0, 1.0),
+        );
+        let along = (lean - out * lean.dot(out)).normalize_or(DVec3::Y.cross(out)) + out * 0.45;
+        let along = along.normalize();
+        let across = out.cross(along).normalize_or(DVec3::X);
+        let size = rng.range(0.8, 1.25);
+        let root = out * 0.84 - along * (length * 0.4 * size);
+        let height = out.y * 0.5 + 0.5;
+        let light = (0.68 + height * 0.62) * rng.range(0.75, 1.35);
+        // New growth is yellower.
+        let fresh = rng.range(0.0, 0.6) * height;
+        let tone = [1.0 + fresh, 1.0 + fresh * 0.4, 1.0 - fresh * 0.3];
+        let normal = (out + along * 0.25 + across * rng.range(-0.35, 0.35)).normalize();
+        for (at, shade) in [
+            (root + across * (half * size), 0.7),
+            (root - across * (half * size), 0.7),
+            (root + along * (length * size), 1.35),
+        ] {
+            corner(at, normal, tone.map(|channel| channel * light * shade));
+        }
+    }
+    mesh
+}
+
+/// A cabbage in the green `leaves`, about 1 in radius and standing on y = -0.75: broad
+/// leaves lying open round a cup of younger ones and a tight, pale heart.
+fn cabbage(leaves: u32) -> Mesh {
+    /// Rings of leaves from the ground up: how many, their length and half width, the
+    /// heights of root, middle and tip, and their tone.
+    const RINGS: [(usize, f64, f64, [f64; 3], f64); 2] = [
+        (7, 1.45, 0.62, [-0.7, -0.32, -0.42], 0.8),
+        (5, 0.92, 0.55, [-0.6, 0.02, 0.24], 1.2),
+    ];
+    const HEART: f64 = 0.5;
+    let paint = hex_to_linear(leaves);
+    let mut mesh = Mesh::default();
+    let mut triangle = |corners: [(DVec3, f64); 3]| {
+        let [a, b, c] = corners.map(|(at, _)| at);
+        let normal = (b - a).cross(c - a).normalize_or(DVec3::Y);
+        for (at, tone) in corners {
+            mesh.positions.push(at.to_array().map(|v| v as f32));
+            mesh.normals.push(normal.to_array().map(|v| v as f32));
+            mesh.uvs.push([0.0; 2]);
+            // Paler and yellower where the leaf thins.
+            mesh.colors.push(std::array::from_fn(|i| {
+                (paint[i] * tone * (1.0 + [0.12, 0.05, 0.0][i] * tone)) as f32
+            }));
+        }
+    };
+    for (ring, (count, length, half, [low, middle, high], tone)) in RINGS.into_iter().enumerate() {
+        for k in 0..count {
+            // No two leaves alike: the golden ratio spreads their sizes.
+            let odd = (k as f64 * 0.618 + ring as f64 * 0.31).fract();
+            let turn = (k as f64 + ring as f64 * 0.5 + odd * 0.3) * 2.0 * PI / count as f64;
+            let size = 0.85 + 0.3 * odd;
+            let out = DVec3::new(turn.sin(), 0.0, turn.cos());
+            let side = DVec3::Y.cross(out);
+            let root = (out * 0.1 + DVec3::Y * low, tone * 0.35);
+            // The leaf dishes along its pale midrib.
+            let rib = (
+                out * (length * 0.55 * size) + DVec3::Y * middle,
+                tone * 1.25,
+            );
+            let tip = (out * (length * size) + DVec3::Y * high, tone);
+            let edge = |way: f64| {
+                let at = out * (length * 0.66 * size) + side * (half * way * size);
+                (at + DVec3::Y * (middle + 0.18), tone * (0.8 + 0.25 * odd))
+            };
+            triangle([root, rib, edge(1.0)]);
+            triangle([root, edge(-1.0), rib]);
+            triangle([rib, tip, edge(1.0)]);
+            triangle([rib, edge(-1.0), tip]);
+        }
+    }
+    for facet in icosahedron_geometry(HEART, 0).positions.chunks(3) {
+        let points: [DVec3; 3] =
+            std::array::from_fn(|i| DVec3::from_array(facet[i].map(f64::from)));
+        if points.iter().map(|p| p.y).sum::<f64>() > 0.0 {
+            triangle(points.map(|p| (p - DVec3::Y * 0.12, 1.35 + p.y * 0.5)));
+        }
+    }
+    mesh
+}
+
 /// A bark-mulch bed for each of `beds`, each planted with two shrubs, so the cottage
 /// sits in its yard rather than on bare ground.
 fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
-    let octahedron = OCTAHEDRON.get_or_insert((), || octahedron_geometry(1.0, 0));
     let mut rng = Random::new(f64::from(v) * 7.0 + 29.0);
     let mut group = Node::group("");
     for &FlowerBed {
@@ -2413,7 +2650,7 @@ fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
     {
         let base = parts.ground();
         base.block(
-            Surface::Wood,
+            Surface::Soil,
             DVec3::new(to - from, 0.05, 0.62),
             frame * shift(DVec3::new(middle + side * (from + to) / 2.0, 0.0, 0.36)),
         );
@@ -2428,7 +2665,10 @@ fn foundation_bed(parts: &mut Parts, frame: DMat4, beds: &[FlowerBed], v: u32) {
                     0.36 + rng.range(-0.1, 0.1),
                 );
                 let leaves = SHRUB_LEAVES[(lump + v as usize) % SHRUB_LEAVES.len()];
-                let mut bush = shadowed(octahedron.clone(), satin(leaves));
+                let mut bush = shadowed(
+                    BUSH.get_or_insert(leaves, || leaf_clump(leaves, 1)),
+                    vertex_material(&material(leaves, 0.0, 0.95)),
+                );
                 bush.scale = DVec3::new(r, r * 0.85, r);
                 bush.set_rotation_euler(
                     rng.range(-0.4, 0.4),
@@ -2475,12 +2715,7 @@ fn canopy(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.03, 0.09, PROJECT),
-            frame
-                * DMat4::from_translation(DVec3::new(
-                    side * (HALF - 0.04),
-                    base - 0.03,
-                    PROJECT / 2.0,
-                )),
+            frame * shift(DVec3::new(side * (HALF - 0.04), base - 0.03, PROJECT / 2.0)),
         );
     }
     // Pediment infill and its bottom board, set back from the roof edge.
@@ -2500,7 +2735,7 @@ fn canopy(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.07, 0.42, 0.06),
-            frame * DMat4::from_translation(DVec3::new(u, base - 0.25, 0.03)),
+            frame * shift(DVec3::new(u, base - 0.25, 0.03)),
         );
         let from = at(u, base - 0.42, 0.04);
         let to = at(u, base - 0.06, PROJECT - 0.1);
@@ -2508,7 +2743,7 @@ fn canopy(kit: &mut Kit<Surface>, frame: DMat4, opening: &Opening) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.055, 0.07, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
 }
@@ -2544,14 +2779,14 @@ fn porch(kit: &mut Kit<Surface>, frame: DMat4, half: f64, roof: &Roof) {
         kit.block(
             Surface::Roof,
             DVec3::new(0.03, 0.03, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
     // Fascia along the front edge and down both sides.
     kit.block(
         Surface::Trim,
         DVec3::new(2.0 * reach + 0.04, 0.12, 0.035),
-        frame * DMat4::from_translation(DVec3::new(0.0, base - FALL - 0.02, PROJECT + 0.0175)),
+        frame * shift(DVec3::new(0.0, base - FALL - 0.02, PROJECT + 0.0175)),
     );
     for side in [-1.0, 1.0] {
         let from = at(side * (reach + 0.0175), base - 0.03, 0.02);
@@ -2560,7 +2795,7 @@ fn porch(kit: &mut Kit<Surface>, frame: DMat4, half: f64, roof: &Roof) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.035, 0.11, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
     // Brackets from the wall up under the slab: at both ends and the middle.
@@ -2571,12 +2806,12 @@ fn porch(kit: &mut Kit<Surface>, frame: DMat4, half: f64, roof: &Roof) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.07, 0.08, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
         kit.block(
             Surface::Trim,
             DVec3::new(0.08, 0.5, 0.06),
-            frame * DMat4::from_translation(DVec3::new(u, base - 0.32, 0.03)),
+            frame * shift(DVec3::new(u, base - 0.32, 0.03)),
         );
     }
 }
@@ -3851,7 +4086,7 @@ fn skirt_porch(
             kit.block(
                 Surface::Wood,
                 DVec3::new(RAFTER_TAIL.0, RAFTER_TAIL.1, length),
-                aim(a, b) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+                aim(a, b) * shift(DVec3::Z * (length / 2.0)),
             );
             u += RAFTER_TAIL_SPACING;
         }
@@ -4339,7 +4574,7 @@ fn garage_bay(
         kit.block(
             paint,
             DVec3::new(0.05, 0.05, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
     // Its hood, falling off the bay's front from under the eave.
@@ -4882,10 +5117,8 @@ fn solar_block(parts: &mut Parts, slope: &Slope, block: SolarBlock, lift: f64) {
 /// A wall lantern `size` times a cottage's: back plate, arm, glass box under a cap and
 /// finial.
 fn lantern(kit: &mut Kit<Surface>, frame: DMat4, u: f64, y: f64, size: f64) {
-    let frame = frame
-        * DMat4::from_translation(DVec3::new(u, y, 0.0))
-        * DMat4::from_scale(DVec3::splat(size));
-    let at = |p: DVec3| frame * DMat4::from_translation(p);
+    let frame = frame * shift(DVec3::new(u, y, 0.0)) * DMat4::from_scale(DVec3::splat(size));
+    let at = |p: DVec3| frame * shift(p);
     kit.block(
         Surface::Iron,
         DVec3::new(0.09, 0.24, 0.02),
@@ -4952,7 +5185,7 @@ fn rafters(parts: &mut Parts, design: &HouseDesign, roof: &Roof) {
             kit.block(
                 Surface::Wood,
                 DVec3::new(WIDTH, RAFTER_DEPTH, length),
-                aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+                aim(from, to) * shift(DVec3::Z * (length / 2.0)),
             );
         }
     }
@@ -5018,7 +5251,7 @@ fn gable_deck(parts: &mut Parts, roof: &Roof) {
         kit.block(
             Surface::Trim,
             DVec3::new(0.035, t + 0.13, 2.0 * zr + 0.09),
-            DMat4::from_translation(DVec3::new(
+            shift(DVec3::new(
                 side * (xe + 0.0175),
                 ye + (t - 0.1 + 0.03) / 2.0,
                 0.0,
@@ -5077,7 +5310,7 @@ fn hip_deck(parts: &mut Parts, roof: &Roof) {
         kit.block(
             Surface::Trim,
             size,
-            DMat4::from_translation(out * (edge + 0.0175) + DVec3::Y * (ye + (t - 0.07) / 2.0)),
+            shift(out * (edge + 0.0175) + DVec3::Y * (ye + (t - 0.07) / 2.0)),
         );
     }
 }
@@ -5473,7 +5706,7 @@ fn ridge_caps(parts: &mut Parts, design: &HouseDesign, roof: &Roof) {
         parts.kit(piece).block(
             if tiled { Surface::Roof } else { Surface::Metal },
             DVec3::new(0.18, 0.05, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
 }
@@ -5560,7 +5793,7 @@ fn eave_tails(parts: &mut Parts, design: &HouseDesign, roof: &Roof) {
         kit.block(
             Surface::Wood,
             DVec3::new(RAFTER_TAIL.0, RAFTER_TAIL.1, length),
-            aim(from, to) * DMat4::from_translation(DVec3::Z * (length / 2.0)),
+            aim(from, to) * shift(DVec3::Z * (length / 2.0)),
         );
     }
 }
@@ -5610,13 +5843,13 @@ fn gutters(parts: &mut Parts, w: f64, d: f64, roof: &Roof, metal: Surface) {
         });
         for (from, to) in [(top, bend), (bend, foot), (foot, spout)] {
             kit.rod(metal, 0.04, from, to, 6);
-            kit.block(metal, DVec3::splat(0.095), DMat4::from_translation(to));
+            kit.block(metal, DVec3::splat(0.095), shift(to));
         }
         for y in [1.2, 2.3] {
             kit.block(
                 metal,
                 DVec3::new(0.11, 0.03, 0.11),
-                DMat4::from_translation(DVec3::new(bend.x - side * 0.01, y, bend.z)),
+                shift(DVec3::new(bend.x - side * 0.01, y, bend.z)),
             );
         }
         let base = parts.ground();
@@ -5624,7 +5857,7 @@ fn gutters(parts: &mut Parts, w: f64, d: f64, roof: &Roof, metal: Surface) {
             Surface::Concrete,
             DVec3::new(0.48, 0.05, 0.26),
             0.015,
-            DMat4::from_translation(DVec3::new(side * (w / 2.0 + 0.36), 0.025, bend.z)),
+            shift(DVec3::new(side * (w / 2.0 + 0.36), 0.025, bend.z)),
         );
     }
 }
@@ -5636,6 +5869,7 @@ fn gutters(parts: &mut Parts, w: f64, d: f64, roof: &Roof, metal: Surface) {
 fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
     const LOG: f64 = 0.19;
     const STACK: (usize, usize) = (6, 3);
+    const LOG_SIDES: u32 = 7;
     let (w, d) = (design.w, design.d);
     let mut rng = Random::new(f64::from(design.variant) * 5.0 + 3.0);
     // A tract house keeps no firewood or rain barrel.
@@ -5651,22 +5885,20 @@ fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
                 let z = z0 + (k as f64 + 0.5 + (row % 2) as f64 * 0.5) * (LOG + 0.02);
                 let y = 0.04 + LOG / 2.0 + row as f64 * (LOG - 0.02);
                 let length = 0.44 + rng.range(-0.04, 0.06);
-                let placement = pose(
-                    DVec3::new(x, y, z),
-                    DVec3::new(rng.range(-0.2, 0.2), 0.0, 0.0),
+                // Split and round logs, each turned its own way and the thinner ones
+                // showing a gap, out from the wall towards the yard.
+                let turn = rng.range(-0.2, 0.2);
+                let log = pose(
+                    DVec3::new(x + length / 2.0, y, z),
+                    DVec3::new(0.0, -PI / 2.0, turn * 2.5),
                 );
-                kit.block(Surface::Wood, DVec3::new(length, LOG, LOG), placement);
+                let r = LOG * (0.53 + turn.abs() * 0.2);
+                let bark = [(r, 0.0), (r, length)].map(|(r, z)| DVec2::new(r, z));
+                kit.turned(Surface::Wood, &bark, LOG_SIDES, log);
                 // The pale sawn end facing the yard, so the stack reads as
                 // firewood rather than a dark hole in the wall.
-                let end = |y: f64, z: f64| {
-                    placement.transform_point3(DVec3::new(-(length / 2.0 + 0.004), y, z))
-                };
-                let r = LOG * 0.43;
-                kit.quad(
-                    Surface::Splinters,
-                    [end(-r, -r), end(-r, r), end(r, r), end(r, -r)],
-                    placement.transform_vector3(-DVec3::X),
-                );
+                let sawn = [(r, length), (0.0, length)].map(|(r, z)| DVec2::new(r, z));
+                kit.turned(Surface::Splinters, &sawn, LOG_SIDES, log);
             }
         }
         // A stake at each end holding the stack, open to the sun: under a plank
@@ -5767,7 +5999,7 @@ fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
             }
             let inner = |p: DVec3| DVec3::new(p.x, SPLASH_LIFT, 0.0);
             kit.quad(
-                Surface::Wood,
+                Surface::Soil,
                 [inner(a), inner(b), b, a].map(|p| frame.transform_point3(p)),
                 DVec3::Y,
             );
@@ -5775,7 +6007,7 @@ fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
     }
     let plan = design.wall_plan(design.door_wall);
     if let Some(garage) = plan.garage() {
-        driveway(kit, door, garage, plan.garage_width(), design.roof().plinth);
+        garage_ramp(kit, door, garage, plan.garage_width(), design.roof().plinth);
     }
     if design.variant.is_multiple_of(2) && !stucco {
         // A rain barrel under the right wall's downspout.
@@ -5788,11 +6020,10 @@ fn yard(kit: &mut Kit<Surface>, design: &HouseDesign) {
     }
 }
 
-/// A garage's concrete driveway: its apron sloping down from the garage door's sill
-/// (the plinth) to the ground, then flat out toward the street, a little wider than the
-/// door, with a control joint across it.
-fn driveway(kit: &mut Kit<Surface>, door: DMat4, garage: f64, width: f64, plinth: f64) {
-    let half = width / 2.0 + DRIVEWAY.0;
+/// A garage's concrete ramp, sloping down from the garage door's sill (the plinth) onto
+/// the driveway its lot lays from there to the street, and as wide as it.
+fn garage_ramp(kit: &mut Kit<Surface>, door: DMat4, garage: f64, width: f64, plinth: f64) {
+    let half = (width + DRIVEWAY_PAST_DOOR) / 2.0;
     let at = |u: f64, y: f64, out: f64| door.transform_point3(DVec3::new(garage + u, y, out));
     let section = |out: f64, top: f64| {
         vec![
@@ -5802,30 +6033,10 @@ fn driveway(kit: &mut Kit<Surface>, door: DMat4, garage: f64, width: f64, plinth
             at(-half, top, out),
         ]
     };
-    // Two convex solids: a loft's faces turn away from its middle.
+    let (reach, foot) = GARAGE_RAMP;
     kit.solid(
         Surface::Concrete,
-        &[
-            section(0.05, plinth - 0.01),
-            section(DRIVEWAY.1, DRIVEWAY.2),
-        ],
-    );
-    kit.solid(
-        Surface::Concrete,
-        &[
-            section(DRIVEWAY.1, DRIVEWAY.2),
-            section(DRIVEWAY.3, DRIVEWAY.2),
-        ],
-    );
-    kit.quad(
-        Surface::Dark,
-        [
-            at(-half, DRIVEWAY.2 + 0.003, DRIVEWAY.1 + 1.6),
-            at(half, DRIVEWAY.2 + 0.003, DRIVEWAY.1 + 1.6),
-            at(half, DRIVEWAY.2 + 0.003, DRIVEWAY.1 + 1.63),
-            at(-half, DRIVEWAY.2 + 0.003, DRIVEWAY.1 + 1.63),
-        ],
-        door.transform_vector3(DVec3::Y),
+        &[section(0.05, plinth - 0.01), section(reach, foot)],
     );
 }
 
@@ -5838,7 +6049,6 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
     let Some((bed, mut rng)) = design.garden_bed() else {
         return;
     };
-    let octahedron = OCTAHEDRON.get_or_insert((), || octahedron_geometry(1.0, 0));
     let (frame, _) = wall_frames(design.w, design.d)[1];
     let GardenBed {
         u0,
@@ -5853,7 +6063,7 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
     let at = |u: f64, out: f64, y: f64| frame.transform_point3(DVec3::new(u, y, out));
     // Turned soil inside boards laid round it.
     kit.quad(
-        Surface::Wood,
+        Surface::Soil,
         [
             at(u0, near, 0.05),
             at(u1, near, 0.05),
@@ -5886,8 +6096,8 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
             frame * shift(center + DVec3::Y * 0.04),
         );
     }
-    let mut plant = |p: DVec3, r: f64, color: u32, rng: &mut Random| {
-        let mut clump = shadowed(octahedron.clone(), satin(color));
+    let mut plant = |p: DVec3, r: f64, mesh: Arc<Mesh>, color: u32, rng: &mut Random| {
+        let mut clump = shadowed(mesh, vertex_material(&satin(color)));
         clump.scale = DVec3::new(r, r * 0.75, r);
         clump.set_rotation_euler(rng.range(-0.3, 0.3), rng.range(0.0, PI), 0.0);
         clump.position = p;
@@ -5898,6 +6108,16 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
         let rows = if depth > 1.75 { 3 } else { 2 };
         for row in 0..rows {
             let out = near + depth * (row as f64 + 0.5) / rows as f64;
+            // The row is earthed up: a box on its edge, most of it underground.
+            kit.block(
+                Surface::Soil,
+                DVec3::new(length - 0.1, EARTHED, EARTHED),
+                frame
+                    * pose(
+                        DVec3::new((u0 + u1) / 2.0, -EARTHED * 0.45, out),
+                        DVec3::new(PI / 4.0, 0.0, 0.0),
+                    ),
+            );
             let count = (length / GARDEN_SPACING).floor() as usize;
             for k in 0..count {
                 let u = u0 + (k as f64 + 0.5) * length / count as f64;
@@ -5912,7 +6132,8 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
                     out + rng.range(-0.05, 0.05),
                     r * 0.6,
                 );
-                plant(p, r, color, &mut rng);
+                let mesh = CABBAGES.get_or_insert(color, || cabbage(color));
+                plant(p, r, mesh, color, &mut rng);
             }
         }
     } else {
@@ -5924,7 +6145,9 @@ fn garden(kit: &mut Kit<Surface>, plants: &mut Vec<Node>, design: &HouseDesign) 
                 let foot = at(u, (near + far) / 2.0 + side * BEAN_SPREAD, 0.0);
                 kit.rod(Surface::Splinters, 0.02, foot, top, 4);
                 let p = foot.lerp(top, rng.range(0.4, 0.6));
-                plant(p, rng.range(0.16, 0.22), LEAVES, &mut rng);
+                let r = rng.range(0.16, 0.22);
+                let mesh = SPRIG.get_or_insert(LEAVES, || leaf_clump(LEAVES, 0));
+                plant(p, r, mesh, LEAVES, &mut rng);
             }
         }
         let compost = rng.range(-0.4, 0.4);
@@ -5963,19 +6186,19 @@ fn chimney(kit: &mut Kit<Surface>, design: &HouseDesign, roof: &Roof) {
     kit.block(
         Surface::Brick,
         DVec3::new(CHIMNEY, top - bottom, CHIMNEY),
-        DMat4::from_translation(DVec3::new(cx, (top + bottom) / 2.0, cz)),
+        shift(DVec3::new(cx, (top + bottom) / 2.0, cz)),
     );
     kit.chamfer_block(
         Surface::Brick,
         DVec3::new(CHIMNEY + 0.1, 0.1, CHIMNEY + 0.1),
         0.01,
-        DMat4::from_translation(DVec3::new(cx, top + 0.05, cz)),
+        shift(DVec3::new(cx, top + 0.05, cz)),
     );
     kit.chamfer_block(
         Surface::Concrete,
         DVec3::new(CHIMNEY + 0.18, 0.06, CHIMNEY + 0.18),
         0.015,
-        DMat4::from_translation(DVec3::new(cx, top + 0.13, cz)),
+        shift(DVec3::new(cx, top + 0.13, cz)),
     );
     let pot_base = DVec3::new(cx, top + 0.16, cz);
     let pot_height = flue.y - pot_base.y;
@@ -6002,7 +6225,7 @@ fn chimney(kit: &mut Kit<Surface>, design: &HouseDesign, roof: &Roof) {
             kit.block(
                 Surface::Metal,
                 DVec3::new(CHIMNEY + 0.02, 0.025, CHIMNEY + 0.02),
-                DMat4::from_translation(DVec3::new(cx, y, cz)),
+                shift(DVec3::new(cx, y, cz)),
             );
         }
         kit.post(

@@ -83,6 +83,7 @@ use crate::draw_list::{
     ClassOrder, Draw, DrawListBuilder, DrawState, InstanceRecord, MAIN_VIEW, REFLECTION_VIEW,
     SHADOW_VIEW, VIEW_COUNT, ViewDraws,
 };
+use crate::effects::bakes::water_pages;
 use crate::effects::walls::LightBlocker;
 use crate::effects::{EffectDefinition, EffectRegistry};
 use crate::material::MaterialInterner;
@@ -253,8 +254,8 @@ const CALM_EXTENT: f32 = 62.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WaterShore {
-    /// Harbor: shallows begin `half_size` metres from the origin on either axis.
-    Basin { half_size: f32 },
+    /// The harbor, its quays and hulls laid out in a baked field.
+    Basin,
     /// Village creek: shallows along both banks of `uv.x`.
     Creek,
 }
@@ -265,15 +266,11 @@ pub struct WaterSettings {
     /// The surface in world XZ at y = 0; drawn at `height`.
     pub mesh: Arc<Mesh>,
     pub height: f32,
-    pub ripple_scale: f32,
     pub distortion_scale: f32,
-    pub normal_strength: f32,
-    /// Ripple clock = time × this.
+    /// Wave clock = time × this.
     pub time_scale: f32,
     pub sun_direction: Vec3,
     pub sun_color: u32,
-    pub deep_color: u32,
-    pub shallow_color: u32,
     pub shore: WaterShore,
     pub reflection: bool,
     /// Reflection target edge in pixels (the original Water used 512).
@@ -289,15 +286,11 @@ impl WaterSettings {
         Self {
             mesh,
             height: -2.2,
-            ripple_scale: 4.0,
             distortion_scale: 1.8,
-            normal_strength: 1.3,
             time_scale: 0.7,
             sun_direction: Vec3::new(-45.0, 55.0, 25.0).normalize(),
             sun_color: 0xffdcc0,
-            deep_color: 0x164956,
-            shallow_color: 0x3a807d,
-            shore: WaterShore::Basin { half_size: 62.0 },
+            shore: WaterShore::Basin,
             reflection: true,
             reflection_size: 512,
             calm_extent: CALM_EXTENT,
@@ -308,14 +301,11 @@ impl WaterSettings {
         Self {
             mesh,
             height: -2.65,
-            ripple_scale: 7.0,
             distortion_scale: 0.65,
-            normal_strength: 0.75,
             time_scale: 0.65,
-            sun_direction: Vec3::new(-45.0, 68.0, 25.0).normalize(),
+            // The bearing and height of the village sun (`presentation::theme`).
+            sun_direction: Vec3::new(-52.0, 45.0, 20.0).normalize(),
             sun_color: 0xffebce,
-            deep_color: 0x244b3f,
-            shallow_color: 0x638466,
             shore: WaterShore::Creek,
             reflection: true,
             reflection_size: 512,
@@ -589,10 +579,7 @@ const UPSCALE_SHARPEN: f32 = 0.8;
 struct WaterUniform {
     sun_direction: [f32; 4],
     sun_color: [f32; 4],
-    deep_color: [f32; 4],
-    shallow_color: [f32; 4],
     settings: [f32; 4],
-    shore: [f32; 4],
 }
 
 /// A linear tint scaled to unit luminance, so it shifts hue without brightening.
@@ -994,9 +981,11 @@ struct Water {
     settings: WaterSettings,
     mesh: u32,
     normals: TextureRef,
+    /// Its baked pages (`effects::bakes::water_pages`).
+    pages: [TextureRef; 2],
     /// Its uniform, reflection target and bindings.
     gpu: WaterGpu,
-    /// The texture store's generation its normal map was bound at.
+    /// The texture store's generation its textures were bound at.
     generation: u64,
     bounds: Sphere,
     footprint: WaterFootprint,
@@ -1441,12 +1430,16 @@ impl Renderer {
         self.meshes.get_mut(mesh).users += 1;
         let normals = sloppy_core::models::water_normals();
         self.textures.request(&normals);
+        let pages = water_pages(matches!(settings.shore, WaterShore::Basin));
+        for page in &pages {
+            self.textures.request(page);
+        }
         let size = settings.reflection_size.max(1);
         let mut bounds = self.meshes.get(mesh).bounds;
         bounds.center.y += settings.height;
         let sampler = self.textures.sampler(&self.gpu, Some(&normals));
-        let view = self.textures.view(Some(&normals));
-        let gpu = WaterGpu::new(&self.gpu, &self.frame, size, view, sampler);
+        let views = [&normals, &pages[0], &pages[1]].map(|t| self.textures.view(Some(t)));
+        let gpu = WaterGpu::new(&self.gpu, &self.frame, size, views, sampler);
         // Its pipelines compile while the arena builds, like the fixed ones.
         self.pipelines.start_water(&self.gpu);
         let footprint = WaterFootprint::new(&settings.mesh, settings.height, settings.calm_extent);
@@ -1455,6 +1448,7 @@ impl Renderer {
             settings,
             mesh,
             normals,
+            pages,
             gpu,
             generation: self.textures.generation,
             bounds,
@@ -2478,15 +2472,21 @@ impl Renderer {
         if self.textures.drain(&self.gpu) {
             self.static_shadow_dirty = true;
             self.materials.refresh(&self.gpu, &mut self.textures);
-            // Like the materials, also after a replaced texture.
-            if let Some(water) = &mut self.water
-                && water.generation != self.textures.generation
-            {
-                let sampler = self.textures.sampler(&self.gpu, Some(&water.normals));
-                let view = self.textures.view(Some(&water.normals));
-                water.gpu.rebind(&self.gpu, &self.frame, view, sampler);
-                water.generation = self.textures.generation;
-            }
+            self.rebind_water();
+        }
+    }
+
+    /// Bind the water's textures again, like the materials, once one has loaded, been
+    /// baked or been replaced.
+    fn rebind_water(&mut self) {
+        if let Some(water) = &mut self.water
+            && water.generation != self.textures.generation
+        {
+            let sampler = self.textures.sampler(&self.gpu, Some(&water.normals));
+            let views = [&water.normals, &water.pages[0], &water.pages[1]]
+                .map(|texture| self.textures.view(Some(texture)));
+            water.gpu.rebind(&self.gpu, &self.frame, views, sampler);
+            water.generation = self.textures.generation;
         }
     }
 
@@ -2531,6 +2531,7 @@ impl Renderer {
         if baked {
             self.static_shadow_dirty = true;
             self.materials.refresh(&self.gpu, &mut self.textures);
+            self.rebind_water();
         }
     }
 
@@ -3035,21 +3036,18 @@ impl Renderer {
         let water = self.water.as_ref()?;
         let s = &water.settings;
         let shore = match s.shore {
-            WaterShore::Basin { half_size } => [0.0, half_size, s.height, 0.0],
-            WaterShore::Creek => [1.0, 0.0, s.height, 0.0],
+            WaterShore::Basin => 0.0,
+            WaterShore::Creek => 1.0,
         };
         Some(WaterUniform {
             sun_direction: rgb4(s.sun_direction.normalize_or_zero().into(), 0.0),
             sun_color: rgb4(hex_to_linear(s.sun_color), 0.0),
-            deep_color: rgb4(hex_to_linear(s.deep_color), 0.0),
-            shallow_color: rgb4(hex_to_linear(s.shallow_color), 0.0),
             settings: [
-                s.ripple_scale,
+                shore,
                 s.distortion_scale,
-                s.normal_strength,
+                s.height,
                 self.time * s.time_scale,
             ],
-            shore,
         })
     }
 
@@ -3089,7 +3087,7 @@ impl Renderer {
             let world = view.inverse();
             // Only the harbor's far water streaks its reflection (`water.wgsl`).
             let reach = match water.settings.shore {
-                WaterShore::Basin { .. } => REFLECTION_SMEAR_REACH,
+                WaterShore::Basin => REFLECTION_SMEAR_REACH,
                 WaterShore::Creek => Vec2::ZERO,
             };
             self.reflection_scissor = bounds.scissor(water.settings.reflection_size.max(1), reach);

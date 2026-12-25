@@ -96,6 +96,7 @@ pub(super) fn pose(at: DVec3, euler: DVec3) -> DMat4 {
 }
 
 /// A placement that only moves to `at`.
+#[inline(never)]
 pub(super) fn shift(at: DVec3) -> DMat4 {
     DMat4::from_translation(at)
 }

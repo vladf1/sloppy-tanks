@@ -79,13 +79,16 @@ pub const FRAME_ENTRIES: &[wgpu::BindGroupLayoutEntry] = &[
     sampler_entry(12, NonFiltering),
 ];
 
-/// A uniform block and two filtered textures (the water).
-pub const TEXTURED_ENTRIES: &[wgpu::BindGroupLayoutEntry] = &[
+/// The water: its uniform, the ripple tile, the reflection, and its baked waves and
+/// field.
+pub const WATER_ENTRIES: &[wgpu::BindGroupLayoutEntry] = &[
     uniform_entry(0),
     texture_entry(1, true),
     sampler_entry(2, Filtering),
     texture_entry(3, true),
     sampler_entry(4, Filtering),
+    texture_entry(5, true),
+    texture_entry(7, true),
 ];
 
 /// The resolved frame, the output uniform, a linear sampler, the bloom, the ambient
@@ -156,7 +159,7 @@ impl Layouts {
         Self {
             frame: layout("frame", FRAME_ENTRIES),
             material: layout("material", MATERIAL_ENTRIES),
-            water: layout("water", TEXTURED_ENTRIES),
+            water: layout("water", WATER_ENTRIES),
             output: layout("output", OUTPUT_ENTRIES),
             bloom: layout("bloom", BLOOM_ENTRIES),
             occlusion: layout("occlusion", OCCLUSION_ENTRIES),
