@@ -384,6 +384,8 @@ pub struct StructureDebris {
     /// It has landed (or broke off a body that did). A new hit or a span
     /// jammed across high rubble can still break it at its remaining cuts.
     pub landed: bool,
+    /// A crown can shed branches over many ticks, but hits the ground only once.
+    pub crown_landed: bool,
     /// The match time (s) it landed at.
     pub landed_at: f64,
     pub still_since: Option<f64>,
@@ -1593,6 +1595,7 @@ impl Simulation {
                 velocity: from_vector(self.world.bodies[body].linvel()),
                 landed,
                 landed_at: self.elapsed,
+                crown_landed: debris.crown_landed,
                 ..StructureDebris::default()
             });
             self.fragments.push(piece);
@@ -1942,12 +1945,30 @@ pub fn settle_structure_debris(simulation: &mut Simulation) {
         }
         // A falling tree's limbs that reach the ground cannot hold it up: they snap off
         // however gently they meet it, until it lies on its trunk.
-        if layout.snaps_on_ground
+        let ground_snap = layout.snaps_on_ground
             && !debris.landed
             && alive
             && debris.parts.len() > 1
-            && any_ground_snap(simulation, handle, &layout, &debris.parts)
-        {
+            && any_ground_snap(simulation, handle, &layout, &debris.parts);
+        let hard = debris.struck
+            || (change > layout.debris.landing_speed
+                && (!layout.debris.firm_only || on_firm(simulation, handle, debris.cover)));
+        if !debris.landed && alive && (ground_snap || hard) {
+            let tree = layout.snaps_on_ground && !debris.crown_landed
+                && debris.parts.iter().any(|part| layout.part(part).load);
+            let roof = hard && debris.parts.iter().any(|part| matches!(layout.part(part).lie, Lie::Roof(_)));
+            if tree || roof {
+                let at = from_vector(body.center_of_mass());
+                let mut landing = SimEvent::at(SimEventType::Landing, at.x, at.z);
+                landing.id = Some(simulation.covers[debris.cover].id);
+                landing.cover_kind = Some(if tree { CoverKind::Tree } else { CoverKind::House });
+                simulation.events.push(landing);
+                if tree && let Some(state) = &mut simulation.fragments[index].structure {
+                    state.crown_landed = true;
+                }
+            }
+        }
+        if ground_snap {
             let bodies = ground_snaps(simulation, handle, &layout, &debris.parts);
             let room = simulation.fragments.len() + bodies.len() - 1 <= simulation.max_fragments;
             if bodies.len() > 1 && room {
@@ -1961,11 +1982,9 @@ pub fn settle_structure_debris(simulation: &mut Simulation) {
                 .still_since
                 .is_some_and(|since| simulation.elapsed - since >= REST_HOLD);
         let jammed = stopped && !layout.debris.firm_only;
-        let hard = debris.struck
-            || (change > layout.debris.landing_speed
-                && (!layout.debris.firm_only || on_firm(simulation, handle, debris.cover)));
+        let fragment = &simulation.fragments[index];
         if !debris.landed && alive && (jammed || hard) {
-            if debris.parts.iter().any(|part| layout.part(part).load) {
+            if !layout.snaps_on_ground && debris.parts.iter().any(|part| layout.part(part).load) {
                 let at = from_vector(body.center_of_mass());
                 let cover = &simulation.covers[debris.cover];
                 // What a hull pushed over lands with a knock, not a crash.

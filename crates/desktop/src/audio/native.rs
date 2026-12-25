@@ -25,6 +25,7 @@ fn decibels(gain: f64) -> Decibels {
 }
 
 pub struct Audio {
+    pub(super) mine_ready: Option<u32>,
     manager: AudioManager<DefaultBackend>,
     layers: [Option<StreamingSoundHandle<FromFileError>>; 3],
     levels: [Level; 3],
@@ -45,6 +46,7 @@ impl Audio {
             .map_err(|error| report!("No sound: {error}"))
             .ok()?;
         Some(Self {
+            mine_ready: None,
             manager,
             layers: Default::default(),
             levels: Default::default(),
@@ -70,19 +72,24 @@ impl Audio {
             if self.levels[i] == level {
                 continue;
             }
+            let changed = self.levels[i].path != level.path;
             self.levels[i] = level;
             let fade = Tween {
                 duration: layer.fade(),
                 ..Default::default()
             };
+            if (changed || level.gain == 0.0)
+                && let Some(mut handle) = self.layers[i].take()
+            {
+                handle.stop(fade);
+            }
             if level.gain == 0.0 {
-                if let Some(mut handle) = self.layers[i].take() {
-                    handle.stop(fade);
-                }
-            } else if let Some(handle) = &mut self.layers[i] {
+                continue;
+            }
+            if let Some(handle) = &mut self.layers[i] {
                 handle.set_volume(decibels(level.gain), fade);
                 handle.set_playback_rate(level.rate, fade);
-            } else if let Some(data) = stream(layer) {
+            } else if let Some(data) = stream(level.path) {
                 let data = data
                     .loop_region(..)
                     .volume(decibels(level.gain))
@@ -123,10 +130,10 @@ impl Audio {
 }
 
 // Keep the full score off the main thread and out of decoded sample memory.
-fn stream(layer: Layer) -> Option<StreamingSoundData<FromFileError>> {
-    let bytes = crate::assets::file(layer.path())?;
+fn stream(path: &str) -> Option<StreamingSoundData<FromFileError>> {
+    let bytes = crate::assets::file(path)?;
     StreamingSoundData::from_cursor(Cursor::new(bytes))
-        .map_err(|error| report!("Cannot stream {}: {error}", layer.path()))
+        .map_err(|error| report!("Cannot stream {}: {error}", path))
         .ok()
 }
 
@@ -151,10 +158,12 @@ mod tests {
     #[test]
     fn every_sound_is_embedded_and_decodes() {
         for (layer, seconds) in Layer::ALL.into_iter().zip([40, 96, 4]) {
-            assert_eq!(
-                stream(layer).unwrap().duration(),
-                std::time::Duration::from_secs(seconds)
-            );
+            for map in sloppy_core::sim::map_options::MapId::ALL {
+                assert_eq!(
+                    stream(layer.path(map)).unwrap().duration(),
+                    std::time::Duration::from_secs(seconds)
+                );
+            }
         }
         for sound in Sound::ALL {
             let takes = Takes::new(sound, decode);

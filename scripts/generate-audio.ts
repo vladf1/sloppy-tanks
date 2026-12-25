@@ -23,7 +23,7 @@ for (const file of await readdir(directory)) {
     "-c:a",
     "libmp3lame",
     "-q:a",
-    name === "battle" || name === "garage" ? "4" : "2",
+    name === "battle" || name.startsWith("battle-") || name === "garage" ? "4" : "2",
     "-map_metadata",
     "-1",
     "-id3v2_version",

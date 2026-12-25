@@ -87,6 +87,14 @@ fn a_felled_tree_breaks_apart_on_the_ground_and_leaves_its_stump() {
         let name = TREE_FAMILIES[family as usize];
         let (mut s, tree, place) = lone_tree(family);
         fell(&mut s, tree, place, name);
+        assert_eq!(
+            s.events
+                .iter()
+                .filter(|e| e.kind == SimEventType::Landing && e.id == Some(s.covers[tree].id))
+                .count(),
+            1,
+            "{name} lands once"
+        );
         let fallen = fallen(&s, tree);
         assert!(
             fallen.len() >= 2,

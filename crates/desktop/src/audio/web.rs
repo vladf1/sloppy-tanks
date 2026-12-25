@@ -45,7 +45,7 @@ fn decode(context: &AudioContext, path: String) -> Clip {
 
 #[derive(Default)]
 struct Loop {
-    clip: Option<Clip>,
+    clip: Option<(&'static str, Clip)>,
     playing: Option<(AudioBufferSourceNode, GainNode)>,
     level: Level,
 }
@@ -66,6 +66,7 @@ struct Voice {
 }
 
 pub struct Audio {
+    pub(super) mine_ready: Option<u32>,
     context: AudioContext,
     master: GainNode,
     /// In `Sound::ALL` order; a decode fills its slot when the browser has it.
@@ -90,6 +91,7 @@ impl Audio {
             .map(|&sound| Takes::new(sound, |path| decode(&context, path)))
             .collect();
         Some(Self {
+            mine_ready: None,
             context,
             master,
             sounds,
@@ -136,18 +138,30 @@ impl Audio {
             }
             let now = self.context.current_time();
             let fade = layer.fade().as_secs_f64();
+            if (level.gain == 0.0 || track.level.path != level.path)
+                && let Some((source, gain)) = track.playing.take()
+            {
+                ramp(gain.gain(), 0.0, now, fade);
+                let _ = AudioScheduledSourceNode::stop_with_when(&source, now + fade);
+                track.level = Level::default();
+            }
             if level.gain == 0.0 {
-                if let Some((source, gain)) = track.playing.take() {
-                    ramp(gain.gain(), 0.0, now, fade);
-                    let _ = AudioScheduledSourceNode::stop_with_when(&source, now + fade);
-                }
-            } else if let Some((source, gain)) = &track.playing {
+                track.level = level;
+                continue;
+            }
+            if let Some((source, gain)) = &track.playing {
                 ramp(gain.gain(), level.gain, now, fade);
                 ramp(source.playback_rate(), level.rate, now, fade);
             } else {
-                let clip = track
+                // Retain only one arena buffer, including while its replacement loads.
+                if track
                     .clip
-                    .get_or_insert_with(|| decode(&self.context, layer.path().into()));
+                    .as_ref()
+                    .is_none_or(|(path, _)| *path != level.path)
+                {
+                    track.clip = Some((level.path, decode(&self.context, level.path.into())));
+                }
+                let (_, clip) = track.clip.as_ref().unwrap();
                 // Only the current mix can start a loop. A late download cannot
                 // bring back music from a screen the player already left.
                 let Some(buffer) = &*clip.borrow() else {

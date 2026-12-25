@@ -20,6 +20,7 @@ const IMPACT_INTERVAL_MS: f64 = 25.0;
 const BOT_SHOT_INTERVAL_MS: f64 = 35.0;
 const EXPLOSION_INTERVAL_MS: f64 = 70.0;
 const DESTRUCTION_INTERVAL_MS: f64 = 80.0;
+const LANDING_INTERVAL_MS: f64 = 260.0;
 const LASER_INTERVAL_MS: f64 = 50.0;
 /// Events farther than this from the listener stay silent.
 const AUDIBLE_DISTANCE: f64 = 38.0;
@@ -59,6 +60,11 @@ pub enum Sound {
     Explosion,
     WoodBreak,
     RubbleBreak,
+    TreeFell,
+    TreeLand,
+    RoofLand,
+    TowerLand,
+    MineSet,
     Impact,
     Pickup,
     Hit,
@@ -69,7 +75,7 @@ pub enum Sound {
 }
 
 impl Sound {
-    pub const ALL: [Sound; 15] = [
+    pub const ALL: [Sound; 20] = [
         Sound::Shot,
         Sound::ShotSpread,
         Sound::ShotRocket,
@@ -78,6 +84,11 @@ impl Sound {
         Sound::Explosion,
         Sound::WoodBreak,
         Sound::RubbleBreak,
+        Sound::TreeFell,
+        Sound::TreeLand,
+        Sound::RoofLand,
+        Sound::TowerLand,
+        Sound::MineSet,
         Sound::Impact,
         Sound::Pickup,
         Sound::Hit,
@@ -98,6 +109,11 @@ impl Sound {
             Sound::Explosion => "explosion",
             Sound::WoodBreak => "wood-break",
             Sound::RubbleBreak => "rubble-break",
+            Sound::TreeFell => "tree-fell",
+            Sound::TreeLand => "tree-land",
+            Sound::RoofLand => "roof-land",
+            Sound::TowerLand => "tower-land",
+            Sound::MineSet => "mine-set",
             Sound::Impact => "impact",
             Sound::Pickup => "pickup",
             Sound::Hit => "hit",
@@ -188,6 +204,7 @@ pub struct SoundPlanner {
     tow: SoundLimit,
     explosion: SoundLimit,
     destruction: SoundLimit,
+    landing: SoundLimit,
     laser: SoundLimit,
 }
 
@@ -224,6 +241,7 @@ impl SoundPlanner {
         self.tow.replaceable = None;
         self.explosion.replaceable = None;
         self.destruction.replaceable = None;
+        self.landing.replaceable = None;
         self.laser.replaceable = None;
         self.far_left_impact.replaceable = None;
         self.far_right_impact.replaceable = None;
@@ -309,11 +327,18 @@ impl SoundPlanner {
                 LASER_GAIN,
                 Some((&mut self.laser, LASER_INTERVAL_MS)),
             ),
-            SimEventType::Shatter | SimEventType::Destroy => {
+            // The tower already announces destruction at deck contact. A tree
+            // snaps before it lands, and a slope can fall off a standing house.
+            SimEventType::Landing | SimEventType::Shatter | SimEventType::Destroy => {
                 let Some(sound) = destruction_sound(event.kind, event.cover_kind) else {
                     return;
                 };
-                let throttle = (&mut self.destruction, DESTRUCTION_INTERVAL_MS);
+                let throttle = match sound {
+                    Sound::TowerLand | Sound::TreeLand | Sound::RoofLand => {
+                        (&mut self.landing, LANDING_INTERVAL_MS)
+                    }
+                    _ => (&mut self.destruction, DESTRUCTION_INTERVAL_MS),
+                };
                 (sound, DESTRUCTION_GAIN, Some(throttle))
             }
             // Match the pickup toast. A nearby tank collecting a crate should
@@ -400,9 +425,13 @@ fn shot_sound(weapon: Option<Weapon>) -> Sound {
 /// bursting a loose crate board or a watchtower part (`shatter`) breaks wood.
 fn destruction_sound(kind: SimEventType, cover_kind: Option<CoverKind>) -> Option<Sound> {
     match (kind, cover_kind) {
+        (SimEventType::Landing, Some(CoverKind::Tree)) => Some(Sound::TreeLand),
+        (SimEventType::Landing, Some(CoverKind::House)) => Some(Sound::RoofLand),
+        (SimEventType::Destroy, Some(CoverKind::Tower)) => Some(Sound::TowerLand),
         (SimEventType::Shatter, _) => Some(Sound::WoodBreak),
         (SimEventType::Destroy, Some(CoverKind::Drum)) => None,
-        (SimEventType::Destroy, Some(CoverKind::Tree | CoverKind::Timber | CoverKind::Cargo)) => {
+        (SimEventType::Destroy, Some(CoverKind::Tree)) => Some(Sound::TreeFell),
+        (SimEventType::Destroy, Some(CoverKind::Timber | CoverKind::Cargo)) => {
             Some(Sound::WoodBreak)
         }
         (SimEventType::Destroy, _) => Some(Sound::RubbleBreak),
@@ -633,18 +662,13 @@ mod tests {
 
     #[test]
     fn cover_destruction_uses_material_sounds_while_drums_defer_to_their_blast() {
-        for wood in [CoverKind::Tree, CoverKind::Timber, CoverKind::Cargo] {
+        for wood in [CoverKind::Timber, CoverKind::Cargo] {
             assert_eq!(
                 destruction_sound(SimEventType::Destroy, Some(wood)),
                 Some(Sound::WoodBreak)
             );
         }
-        for rubble in [
-            CoverKind::Tower,
-            CoverKind::Rock,
-            CoverKind::Concrete,
-            CoverKind::House,
-        ] {
+        for rubble in [CoverKind::Rock, CoverKind::Concrete, CoverKind::House] {
             assert_eq!(
                 destruction_sound(SimEventType::Destroy, Some(rubble)),
                 Some(Sound::RubbleBreak)
@@ -1004,6 +1028,29 @@ mod tests {
     }
 
     #[test]
+    fn landing_is_distinct_from_the_break_and_does_not_stack_per_tile() {
+        for (kind, sound) in [
+            (CoverKind::House, Sound::RoofLand),
+            (CoverKind::Tree, Sound::TreeLand),
+        ] {
+            let mut landed = destroy(kind);
+            landed.event.kind = SimEventType::Landing;
+            let mut planner = SoundPlanner::default();
+            let cues = plan_at(
+                &mut planner,
+                0.0,
+                &[destroy(kind), landed.clone(), landed.clone()],
+            );
+            assert_eq!(cues, [only(&destroy(kind)).unwrap().sound, sound]);
+            assert!(plan_at(&mut planner, LANDING_INTERVAL_MS - 1.0, &[landed]).is_empty());
+        }
+        assert_eq!(
+            only(&destroy(CoverKind::Tower)).unwrap().sound,
+            Sound::TowerLand
+        );
+    }
+
+    #[test]
     fn scenery_throttling_does_not_swallow_a_vehicle_explosion() {
         let mut planner = SoundPlanner::default();
         let tree_then_death = [
@@ -1012,7 +1059,7 @@ mod tests {
         ];
         assert_eq!(
             plan_at(&mut planner, 0.0, &tree_then_death),
-            [Sound::WoodBreak, Sound::Explosion]
+            [Sound::TreeFell, Sound::Explosion]
         );
         // A drum's shell is silent and spends no destruction interval; its blast plays.
         let mut planner = SoundPlanner::default();

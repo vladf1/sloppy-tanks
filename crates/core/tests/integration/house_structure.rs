@@ -372,6 +372,14 @@ fn the_roof_comes_down_where_the_wall_under_it_is_gone() {
         far.iter().any(|&i| !gone(&s, house).contains(i)),
         "the far slope stands"
     );
+    let landed = |s: &Simulation| {
+        s.events
+            .iter()
+            .any(|e| e.kind == SimEventType::Landing && e.id == Some(s.covers[house].id))
+    };
+    assert!(!landed(&s), "a sheet coming loose is not an impact");
+    run(&mut s, 2.0);
+    assert!(landed(&s), "the falling slope hits the ground");
     // The fallen parts land, lie a while and sink away: none is left, and no body.
     for _ in 0..40 {
         run(&mut s, 1.0);

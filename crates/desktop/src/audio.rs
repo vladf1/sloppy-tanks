@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use sloppy_core::sim::MatchPhase;
+use sloppy_core::sim::map_options::MapId;
 use sloppy_web::hud::Hud;
 use sloppy_web::sounds::{PlannedSound, Sound};
 
@@ -34,10 +35,17 @@ enum Layer {
 impl Layer {
     const ALL: [Self; 3] = [Self::Garage, Self::Battle, Self::Engine];
 
-    fn path(self) -> &'static str {
+    fn path(self, map: MapId) -> &'static str {
         match self {
             Self::Garage => "audio/garage.mp3",
-            Self::Battle => "audio/battle.mp3",
+            Self::Battle => match map {
+                MapId::Village => "audio/battle-village.mp3",
+                MapId::Harbor => "audio/battle-harbor.mp3",
+                MapId::Quarry => "audio/battle-quarry.mp3",
+                MapId::Neighborhood => "audio/battle-neighborhood.mp3",
+                MapId::StressTest => "audio/battle.mp3",
+                MapId::Superstress => "audio/battle-superstress.mp3",
+            },
             Self::Engine => "audio/engine.mp3",
         }
     }
@@ -49,11 +57,12 @@ impl Layer {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Level {
+    path: &'static str,
     gain: f64,
     rate: f64,
 }
 
-fn mix(phase: MatchPhase, music: f64, drive: Option<f64>) -> [Level; 3] {
+fn mix(map: MapId, phase: MatchPhase, music: f64, drive: Option<f64>) -> [Level; 3] {
     let mut levels = [Level::default(); 3];
     let (theme, gain) = match phase {
         MatchPhase::Ready | MatchPhase::Results => (Layer::Garage, MENU_GAIN),
@@ -61,6 +70,7 @@ fn mix(phase: MatchPhase, music: f64, drive: Option<f64>) -> [Level; 3] {
         MatchPhase::Paused => (Layer::Battle, PAUSED_GAIN),
     };
     levels[theme as usize] = Level {
+        path: theme.path(map),
         gain: gain * music.clamp(0.0, 1.0),
         rate: 1.0,
     };
@@ -70,6 +80,7 @@ fn mix(phase: MatchPhase, music: f64, drive: Option<f64>) -> [Level; 3] {
         // Smooth between HUD updates. Ignore tiny movements of a resting hull.
         let load = (speed.clamp(0.0, 1.25) * 32.0).round() / 32.0;
         levels[Layer::Engine as usize] = Level {
+            path: Layer::Engine.path(map),
             gain: 0.054 + 0.088 * load,
             rate: 0.74 + 0.48 * load,
         };
@@ -129,13 +140,30 @@ impl Audio {
         } else {
             prefs.music
         };
-        let drive = hud
-            .filter(|hud| hud.human.alive)
-            .map(|hud| hud.human.drive_fraction);
-        self.set_layers(mix(phase, music, drive));
+        // Only a successful placement starts a cooldown. Do not replay one
+        // already in progress on joining a room, resuming or changing seats.
+        let tank = hud.filter(|hud| phase == MatchPhase::Playing && hud.human.alive);
+        if let Some(hud) = tank
+            && self.mine_ready == Some(hud.human.id)
+            && hud.human.mine_cooldown > 0.0
+        {
+            self.start(PlannedSound {
+                sound: Sound::MineSet,
+                playback_rate: 1.0,
+                gain: 0.18,
+                pan: 0.0,
+            });
+        }
+        self.mine_ready = tank
+            .filter(|hud| hud.human.mine_cooldown <= 0.0)
+            .map(|hud| hud.human.id);
+        let drive = tank.map(|hud| hud.human.drive_fraction);
+        let map = hud.map_or(prefs.map, |hud| hud.map_mode);
+        self.set_layers(mix(map, phase, music, drive));
     }
 
     pub fn quiet(&mut self) {
+        self.mine_ready = None;
         self.set_layers([Level::default(); 3]);
     }
 
@@ -169,7 +197,12 @@ fn pool(sound: Sound) -> usize {
         | Sound::ShotRocket
         | Sound::ShotRicochet
         | Sound::ShotPiercing => 16,
-        Sound::Promotion => 3,
+        Sound::Promotion
+        | Sound::RoofLand
+        | Sound::TreeLand
+        | Sound::TowerLand
+        | Sound::TreeFell
+        | Sound::MineSet => 3,
         Sound::Victory | Sound::Defeat => 1,
         _ => 12,
     }
@@ -201,21 +234,48 @@ mod tests {
     }
 
     #[test]
+    fn each_arena_has_its_own_score_and_keeps_it_through_pause() {
+        let mut paths = std::collections::HashSet::new();
+        for map in MapId::ALL {
+            let battle = mix(map, MatchPhase::Playing, DEFAULT_MUSIC, None)[1];
+            assert!(paths.insert(battle.path));
+            assert_eq!(
+                battle.path,
+                mix(map, MatchPhase::Paused, DEFAULT_MUSIC, None)[1].path
+            );
+        }
+    }
+
+    #[test]
     fn the_score_follows_play_and_only_a_live_tank_drives_the_engine() {
-        let [menu, battle, engine] = mix(MatchPhase::Ready, DEFAULT_MUSIC, None);
+        let [menu, battle, engine] = mix(MapId::Village, MatchPhase::Ready, DEFAULT_MUSIC, None);
         assert!(menu.gain > 0.0 && battle.gain == 0.0 && engine.gain == 0.0);
-        let [menu, battle, idle] = mix(MatchPhase::Playing, DEFAULT_MUSIC, Some(0.0));
+        let [menu, battle, idle] = mix(
+            MapId::Village,
+            MatchPhase::Playing,
+            DEFAULT_MUSIC,
+            Some(0.0),
+        );
         assert!(menu.gain == 0.0 && battle.gain > 0.0 && idle.gain > 0.0);
-        let [_, muted, moving] = mix(MatchPhase::Playing, 0.0, Some(1.0));
+        let [_, muted, moving] = mix(MapId::Village, MatchPhase::Playing, 0.0, Some(1.0));
         assert_eq!(muted.gain, 0.0);
         assert!(moving.rate > idle.rate && moving.gain > idle.gain);
-        assert_eq!(mix(MatchPhase::Playing, DEFAULT_MUSIC, None)[2].gain, 0.0);
-        let [_, paused, stopped] = mix(MatchPhase::Paused, DEFAULT_MUSIC, Some(1.0));
+        assert_eq!(
+            mix(MapId::Village, MatchPhase::Playing, DEFAULT_MUSIC, None)[2].gain,
+            0.0
+        );
+        let [_, paused, stopped] =
+            mix(MapId::Village, MatchPhase::Paused, DEFAULT_MUSIC, Some(1.0));
         assert!(paused.gain > 0.0 && paused.gain < battle.gain);
         assert_eq!(stopped.gain, 0.0);
         assert_eq!(
-            mix(MatchPhase::Results, DEFAULT_MUSIC, Some(1.0)),
-            mix(MatchPhase::Ready, DEFAULT_MUSIC, None)
+            mix(
+                MapId::Village,
+                MatchPhase::Results,
+                DEFAULT_MUSIC,
+                Some(1.0)
+            ),
+            mix(MapId::Village, MatchPhase::Ready, DEFAULT_MUSIC, None)
         );
     }
 }
