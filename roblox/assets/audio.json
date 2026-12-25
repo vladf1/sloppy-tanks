@@ -2,69 +2,149 @@
   "creatorUserId": "27600498",
   "audio": {
     "explosion": {
-      "assetId": "103028016901766",
-      "hash": "7402f5c4945071cf",
-      "bytes": 4968
+      "assetId": "128809091283412",
+      "hash": "1acbb009bfee2788",
+      "bytes": 31968
     },
     "hit": {
-      "assetId": "126871667417222",
-      "hash": "c827c079d787108b",
-      "bytes": 1173
+      "assetId": "126934931216699",
+      "hash": "cc6ae71a256eb6c8",
+      "bytes": 4872
     },
     "impact": {
-      "assetId": "74603775907475",
-      "hash": "93f695756b6bfe57",
-      "bytes": 1798
+      "assetId": "81352050695577",
+      "hash": "4b63fbe278eda812",
+      "bytes": 6624
     },
     "laser": {
-      "assetId": "80246020885715",
-      "hash": "164ad8b6af8bd30a",
-      "bytes": 1224
+      "assetId": "115232159580644",
+      "hash": "f29c52fa4ab70b77",
+      "bytes": 14640
     },
     "pickup": {
-      "assetId": "110645748376047",
-      "hash": "44e70ef41b2382c4",
-      "bytes": 2550
+      "assetId": "78281854570584",
+      "hash": "6f6d0af034a59f20",
+      "bytes": 11040
     },
     "promotion": {
-      "assetId": "131293557707153",
-      "hash": "d63699f7b69378b2",
-      "bytes": 2602
+      "assetId": "135063156371469",
+      "hash": "30d7f4f198b1b13c",
+      "bytes": 27072
     },
     "rubble-break": {
-      "assetId": "110827895276764",
-      "hash": "c5e0165273f4889c",
-      "bytes": 3174
+      "assetId": "87667489497112",
+      "hash": "335f30131fa6ab71",
+      "bytes": 28176
     },
     "shot": {
-      "assetId": "95160293784437",
-      "hash": "48a63632034c2d61",
-      "bytes": 1614
+      "assetId": "94283173804910",
+      "hash": "85be7e26d81ac5a7",
+      "bytes": 10512
     },
     "shot-piercing": {
-      "assetId": "128966483638202",
-      "hash": "c1594131cc675b86",
-      "bytes": 1616
+      "assetId": "81132452410354",
+      "hash": "02b839ad3e37583c",
+      "bytes": 19104
     },
     "shot-ricochet": {
-      "assetId": "120850368259796",
-      "hash": "5f68e3e617adaa0f",
-      "bytes": 1822
+      "assetId": "81884211444141",
+      "hash": "35242b41adec3ec7",
+      "bytes": 11520
     },
     "shot-rocket": {
-      "assetId": "128129560488938",
-      "hash": "8fb7dbb51a5626f3",
-      "bytes": 3044
+      "assetId": "72595770812852",
+      "hash": "79f03d33ecd22a11",
+      "bytes": 17184
     },
     "shot-spread": {
-      "assetId": "127180021868047",
-      "hash": "c6d05b9a20936d6a",
-      "bytes": 1615
+      "assetId": "78545977577104",
+      "hash": "9e2bf61f8c375aae",
+      "bytes": 9816
     },
     "wood-break": {
-      "assetId": "121754473532774",
-      "hash": "35dfcc06d5ba26af",
-      "bytes": 2394
+      "assetId": "71658302924292",
+      "hash": "c997b1dd8881fca0",
+      "bytes": 13752
+    },
+    "battle-harbor": {
+      "assetId": "132110475161418",
+      "hash": "04c05008a6729ad6",
+      "bytes": 1872576
+    },
+    "battle-neighborhood": {
+      "assetId": "137582653988504",
+      "hash": "6ef778fea25a9239",
+      "bytes": 2016528
+    },
+    "battle-quarry": {
+      "assetId": "81939382209437",
+      "hash": "605a5af30deb69b6",
+      "bytes": 1759392
+    },
+    "battle-village": {
+      "assetId": "79020893626622",
+      "hash": "a7dce3e80caf3430",
+      "bytes": 1895136
+    },
+    "defeat": {
+      "assetId": "131967665106388",
+      "hash": "57684700d5eb5707",
+      "bytes": 83952
+    },
+    "engine": {
+      "assetId": "84047696727699",
+      "hash": "42f9ad2e8baeccb1",
+      "bytes": 47520
+    },
+    "garage": {
+      "assetId": "137856400568693",
+      "hash": "129efba957df9b7c",
+      "bytes": 702864
+    },
+    "impact-dull": {
+      "assetId": "104782375918644",
+      "hash": "ef60b195e6b8678e",
+      "bytes": 8232
+    },
+    "mine-set": {
+      "assetId": "96068889127009",
+      "hash": "d040ff0f328bf528",
+      "bytes": 6768
+    },
+    "roof-land": {
+      "assetId": "93474005921833",
+      "hash": "965eac2992b13ba4",
+      "bytes": 23856
+    },
+    "shot-crack": {
+      "assetId": "127769023064566",
+      "hash": "f22268ed678a9314",
+      "bytes": 11376
+    },
+    "shot-heavy": {
+      "assetId": "74821678996062",
+      "hash": "3be542a447bbbe36",
+      "bytes": 10896
+    },
+    "tower-land": {
+      "assetId": "97145897562456",
+      "hash": "2ffb638a8bac7dcc",
+      "bytes": 29064
+    },
+    "tree-fell": {
+      "assetId": "91657146295509",
+      "hash": "0d379b0c0d93cf35",
+      "bytes": 21528
+    },
+    "tree-land": {
+      "assetId": "129502632858151",
+      "hash": "e8770e702d214c48",
+      "bytes": 26832
+    },
+    "victory": {
+      "assetId": "74565517892270",
+      "hash": "48f59fa8f032a8be",
+      "bytes": 84864
     }
   }
 }

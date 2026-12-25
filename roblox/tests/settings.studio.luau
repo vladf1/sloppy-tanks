@@ -53,6 +53,7 @@ end
 
 local function checkLayout(frame, size, offer)
 	local rows = frame.Rows
+	local music = assert(rows:FindFirstChild("MusicSlider"))
 	local effects = rows:FindFirstChild("effects quality: Auto")
 	local touch = rows:FindFirstChild("touch controls: Auto")
 	assert(effects and (touch ~= nil) == offer, "wrong choices for device")
@@ -115,7 +116,7 @@ local function checkLayout(frame, size, offer)
 			"actions scrolled offscreen"
 		)
 	end
-	assert(effects.AbsolutePosition.Y + effects.AbsoluteSize.Y <= fold + 1, "last row unreachable")
+	assert(music.AbsolutePosition.Y + music.AbsoluteSize.Y <= fold + 1, "last row unreachable")
 	local first = touch or effects
 	return first.Position.Y.Offset + first.Size.Y.Offset / 2
 end

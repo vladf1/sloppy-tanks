@@ -30,6 +30,17 @@ local FallenPieces = require(script.Parent.FallenPieces)
 local M = Config.M
 local Effect = Net.remote("Effect")
 
+-- Emit one cue per group of roof sheets that reach the rubble together.
+local ROOF_INTERVAL = 0.26
+local roofTimes: { [any]: number } = setmetatable({}, { __mode = "k" }) :: any
+local function roofLanding(cover: any, at: Vector3)
+	local now = FallenPieces.now()
+	if now - (roofTimes[cover] or -math.huge) >= ROOF_INTERVAL then
+		roofTimes[cover] = now
+		Effect:FireAllClients({ kind = "roofLand", position = at })
+	end
+end
+
 local HouseCollapse = {}
 
 -- The share of a house's dust and litter its entry throws up (entry_structure.rs
@@ -639,7 +650,12 @@ local function release(
 				hinge,
 				state.structure.landingSpeed,
 				budget,
-				turned.Position
+				turned.Position,
+				if slope
+					then function(at)
+						roofLanding(cover, at)
+					end
+					else nil
 			),
 		})
 	end

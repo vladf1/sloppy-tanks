@@ -262,6 +262,9 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	if kind == "leaders" then
 		Leaderboards.request(command.board)
 		return
+	elseif kind == "music" then
+		CareerStore.setMusic(player, command.volume)
+		return
 	elseif kind == "finish" then
 		CareerStore.equip(player, command.finish, command.slot)
 		return

@@ -25,6 +25,7 @@ type Session = {
 	bests: Career.Bests,
 	indexed: { [string]: number },
 	gear: Career.Gear,
+	music: Career.Music,
 	id: string,
 	key: string,
 	earned: number,
@@ -42,6 +43,7 @@ type Session = {
 local sessions: { [Player]: Session } = {}
 
 local function publish(player: Player, s: Session, status: string)
+	player:SetAttribute("MusicVolume", s.music.volume)
 	player:SetAttribute("CareerPoints", s.points)
 	local day = Daily.latest(s.daily)
 	if day then
@@ -99,15 +101,30 @@ local function flush(player: Player, s: Session)
 	while s.dirty do
 		s.dirty = false
 		local earned, finish, changed, firstKO = s.earned, s.finish, s.changed, s.firstKO
+		local music = s.music
 		local gear = table.clone(s.gear)
 		local bests = table.clone(s.bests)
 		local daily = s.daily
 		local ok, data = pcall(function()
 			return store:UpdateAsync(s.key, function(old)
-				return Career.merge(old, s.id, earned, finish, changed, firstKO, gear, bests, daily)
+				return Career.merge(
+					old,
+					s.id,
+					earned,
+					finish,
+					changed,
+					firstKO,
+					gear,
+					bests,
+					daily,
+					music
+				)
 			end)
 		end)
 		if ok then
+			if s.music == music then
+				s.music = data.music
+			end
 			s.bests = Career.mergeBests(s.bests, data.bests)
 			Leaderboards.index(player.UserId, data, s.indexed)
 			s.firstKO = s.firstKO or data.firstKO
@@ -162,6 +179,7 @@ local function join(player: Player)
 		bests = {},
 		indexed = {},
 		gear = Career.read(nil).gear,
+		music = Career.read(nil).music,
 		id = HttpService:GenerateGUID(false),
 		key = "player-" .. player.UserId,
 		earned = 0,
@@ -192,6 +210,9 @@ local function join(player: Player)
 			if ok then
 				local data = Career.read(raw)
 				s.gear = data.gear
+				if data.music.changed >= s.music.changed then
+					s.music = data.music
+				end
 				s.bests = Career.mergeBests(s.bests, data.bests)
 				-- Backfill existing accounts and repair any missed secondary writes.
 				Leaderboards.index(player.UserId, data, s.indexed)
@@ -336,6 +357,26 @@ function CareerStore.knockout(player: Player): boolean
 	end
 	queue(player, s)
 	return confirmed
+end
+
+function CareerStore.setMusic(player: Player, volume: any)
+	local s = sessions[player]
+	if
+		not s
+		or s.leaving
+		or type(volume) ~= "number"
+		or volume % 1 ~= 0
+		or volume < 0
+		or volume > 100
+		or s.music.volume == volume
+	then
+		return
+	end
+	s.music = {
+		volume = volume,
+		changed = math.max(s.music.changed + 1, DateTime.now().UnixTimestampMillis),
+	}
+	queue(player, s)
 end
 
 function CareerStore.equip(player: Player, id: any, category: any?)

@@ -845,6 +845,10 @@ local function dustPuff(
 	Debris:AddItem(anchor, lifetime + 0.2)
 end
 
+function handlers.roofLand(event)
+	Sounds.play("roof-land", event.position)
+end
+
 function handlers.houseFall(event)
 	local center: Vector3 = event.position
 	-- An entry raises a share of a house's dust, from its own footprint.
@@ -923,8 +927,10 @@ function handlers.houseFall(event)
 			)
 		end)
 	end
-	Sounds.play("rubble-break", center)
+	Sounds.play(if event.kind == "towerLand" then "tower-land" else "rubble-break", center)
 end
+
+handlers.towerLand = handlers.houseFall
 
 -- A hit tree's dust: its puffs and how far (m) they roll out from the trunk.
 local TREE_HIT_PUFFS = 3
@@ -1003,13 +1009,14 @@ function handlers.treeFell(event)
 			0.95
 		)
 	end
-	Sounds.play("wood-break", cut)
+	Sounds.play("tree-fell", cut)
 end
 
 -- A felled crown striking the ground: dust thrown up along it (tree_structure.rs
 -- TREE_DUST), drifting off with the wind.
 local TREE_LAND_PUFFS = 6
 function handlers.treeLand(event)
+	Sounds.play("tree-land", event.position)
 	local along: Vector3 = event.along
 	local across = Vector3.new(-along.Z, 0, along.X)
 	for i = 1, TREE_LAND_PUFFS do

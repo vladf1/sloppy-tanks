@@ -19,6 +19,7 @@ local TankStyle = require(script.Parent.TankStyle)
 local Camera = require(script.Parent.Camera)
 local Controls = require(script.Parent.Controls)
 local Effects = require(script.Parent.Effects)
+local Sounds = require(script.Parent.Sounds)
 local FirstPerson = require(script.Parent.FirstPerson)
 local Hud = require(script.Parent.Hud)
 local HouseSkinHandoff = require(script.Parent.HouseSkinHandoff)
@@ -169,6 +170,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 	end
 	wasCovered = covered
 	local live = not covered
+	local driveSpeed = nil
 	local controls = Controls.read(if live then model else nil, Camera.camera(), lastAim)
 	if model and hull and ownAlive() then
 		local stats = Config.Vehicles[model:GetAttribute("Vehicle") or ""]
@@ -181,6 +183,8 @@ RunService.Heartbeat:Connect(function(dt: number)
 			heading = result.heading
 			drive = result.velocity:Dot(Vector2.new(math.sin(heading), math.cos(heading)))
 			Driving.apply(model, result)
+			local motion = hull.AssemblyLinearVelocity
+			driveSpeed = Vector2.new(motion.X, motion.Z).Magnitude / stats.speed
 		end
 		if FirstPerson.enabled then
 			lastAim = FirstPerson.yaw
@@ -196,6 +200,7 @@ RunService.Heartbeat:Connect(function(dt: number)
 			sendInput(firing, drive, tapped)
 		end
 	end
+	Sounds.update(playing, focused, Hud.menuOpen() or GuiService.MenuIsOpen, driveSpeed, dt)
 	Hud.update(own, dt, if live then controls else nil)
 	HudNerds.recordUpdate(os.clock() - updateStarted)
 end)
