@@ -40,6 +40,7 @@ mod room;
 mod room_api;
 #[cfg_attr(target_arch = "wasm32", path = "sockets_web.rs")]
 mod sockets;
+mod stillness;
 mod surface_layers;
 mod tasks;
 mod text_entry;
@@ -87,6 +88,7 @@ fn main() {
     }
     let options = options(&arguments, links::development());
     let event_loop = winit::event_loop::EventLoop::new().expect("an event loop");
+    stillness::listen(event_loop.create_proxy());
     let app = app::App::new(options);
     run(event_loop, app);
 }

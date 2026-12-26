@@ -686,6 +686,11 @@ impl Art {
         }
     }
 
+    /// Whether a preview is still downloading or decoding.
+    pub fn pending(&self) -> bool {
+        self.tanks.texture().is_none() && !matches!(self.tanks, Preview::Missing)
+    }
+
     /// Icon `name`'s texture, rasterized on its first draw.
     pub(super) fn texture(&self, context: &egui::Context, name: &str) -> Option<egui::TextureId> {
         let mut icons = self.icons.borrow_mut();

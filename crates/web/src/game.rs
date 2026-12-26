@@ -973,6 +973,12 @@ impl Game {
         self.run_frame(now, input)
     }
 
+    /// The shell drew nothing for a while over a still screen: let the frame at `now`
+    /// follow the last one by a step.
+    pub fn continue_at(&mut self, now: f64) {
+        self.times.continue_at(now);
+    }
+
     /// The pixels of a claimed bake, baked on the shell's threads or the page's workers.
     pub fn supply_pixels(&mut self, key: &str, rgba: BakedPixels) -> Result<bool, PageError> {
         self.view.supply_texture(key, rgba).map_err(js_error)
