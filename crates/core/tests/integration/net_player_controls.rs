@@ -1239,3 +1239,14 @@ fn the_direct_input_reader_agrees_with_the_value_reader_or_leaves_the_message_to
         }
     }
 }
+
+/// The host falls back to its generic JSON reader, so a ping this reader stopped taking
+/// would still be answered, only slower.
+#[test]
+fn the_direct_reader_takes_a_plain_ping() {
+    let ping = QuickMessage::parse(r#"{"type":"ping","roundId":2,"observedTick":40,"t":1234.5}"#)
+        .expect("a plain ping");
+    assert!(ping.is_ping());
+    assert_eq!(ping.t(), Some(1234.5));
+    assert!(QuickMessage::parse(r#"{"type":"ping","t":"soon"}"#).is_none());
+}
