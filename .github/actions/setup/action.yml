@@ -9,6 +9,11 @@ inputs:
       keep separate caches, including profile overrides supplied after setup. A pull
       request can restore main's cache only when it uses the same compiler settings.
     required: true
+  cargo-workspace:
+    description: >-
+      The Cargo workspace the job builds, as rust-cache's `workspaces` names it. The cache
+      keeps only this workspace's dependencies, and its Cargo.lock is part of the key.
+    default: "."
   wasm-bindgen:
     description: Install the wasm-bindgen CLI, which only the Wasm engine build needs.
     default: "false"
@@ -53,6 +58,7 @@ runs:
     - uses: Swatinem/rust-cache@v2
       with:
         shared-key: ${{ inputs.cargo-cache }}-${{ hashFiles('Cargo.toml') }}
+        workspaces: ${{ inputs.cargo-workspace }}
         cache-bin: false
     # The CLI must match the wasm-bindgen crate pin in Cargo.toml.
     - name: Cache wasm-bindgen-cli

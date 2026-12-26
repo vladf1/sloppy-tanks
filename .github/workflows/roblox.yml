@@ -34,5 +34,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cargo-cache: roblox-export
+          # The exporter is a workspace of its own that builds into the root's target.
+          cargo-workspace: roblox/tools/export-levels -> ../../../target
           js-dependencies: "false"
       - run: bun roblox/tools/export-levels.ts --check
