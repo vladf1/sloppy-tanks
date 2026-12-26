@@ -58,9 +58,10 @@ export async function decodeDelta(delta, dictionary) {
   return decompress(delta.subarray(header.length), { dictionary });
 }
 
-/** Write a delta under its own name only once it is whole. The deploy stops this script
- * when it runs too long and publishes the build as it stands, and a player offered half a
- * delta could not start the game however often they tried.
+/** Write a file under its own name only once it is whole. The deploy stops this script
+ * when it runs too long and publishes the build as it stands, and a player sent half a
+ * delta, or half of an old version's Brotli copy, could not start the game however often
+ * they tried.
  * @param {URL} file
  * @param {Uint8Array} bytes
  * @param {(file: URL, bytes: Uint8Array) => Promise<void>} [write] */
@@ -101,11 +102,18 @@ function listedVersions(history, pattern) {
   );
 }
 
-/** Write the deltas and the version list into `build`, a file URL ending in a slash. */
+/** Write the deltas and the version list into `build`, a file URL ending in a slash.
+ * @param {URL} build
+ * @param {string} site
+ * @param {{
+ *   log?: (line: string) => unknown,
+ *   retryDelay?: number,
+ *   write?: (file: URL, bytes: Uint8Array) => Promise<void>,
+ * }} [options] */
 export async function writeDeltas(
   build,
   site,
-  { log = console.log, retryDelay = RETRY_DELAY_MS } = {},
+  { log = console.log, retryDelay = RETRY_DELAY_MS, write = writeFile } = {},
 ) {
   const inBuild = (path) => new URL(`.${path}`, build);
   let live = {};
@@ -149,9 +157,11 @@ export async function writeDeltas(
               throw new Error("its delta does not decode to this release's file");
             }
             const worthwhile = delta.length < brotliBytes * WORTHWHILE_SHARE;
-            if (worthwhile) await writeWhole(inBuild(deltaPath(path, version.sha256)), delta);
-            // The next deploy reads it from this one.
-            await writeFile(inBuild(`${version.path}.br`), copy);
+            if (worthwhile) {
+              await writeWhole(inBuild(deltaPath(path, version.sha256)), delta, write);
+            }
+            // The next deploy reads it from this one, and so may a page still open on it.
+            await writeWhole(inBuild(`${version.path}.br`), copy, write);
             log(
               `${path} from ${version.path}: ${delta.length} bytes, ${brotliBytes} as Brotli` +
                 (worthwhile ? "" : " (not worth a delta)"),
@@ -166,7 +176,8 @@ export async function writeDeltas(
       history[pattern] = [{ path, sha256: currentHash }, ...kept.filter(Boolean)];
     }),
   );
-  await writeFile(new URL(HISTORY_FILE, build), JSON.stringify(history, null, 2) + "\n");
+  const list = Buffer.from(JSON.stringify(history, null, 2) + "\n");
+  await writeWhole(new URL(HISTORY_FILE, build), list, write);
 }
 
 if (import.meta.main) {

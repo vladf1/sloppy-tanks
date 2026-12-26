@@ -46,7 +46,7 @@ async function build(name: string, files: Record<string, Buffer>) {
 }
 
 /** Deploy `directory` over the site that `live` serves (none: nothing answers there). */
-async function deploy(directory: string, live?: string) {
+async function deploy(directory: string, live?: string, write?: typeof cutOff) {
   const lines: string[] = [];
   const server = Bun.serve({
     port: 0,
@@ -63,10 +63,17 @@ async function deploy(directory: string, live?: string) {
   await writeDeltas(pathToFileURL(directory + "/"), site, {
     log: (line: string) => lines.push(line),
     retryDelay: 0,
+    ...(write && { write }),
   });
   await server.stop(true);
   return lines;
 }
+
+/** A write that is stopped part of the way through. */
+const cutOff = async (path: URL, bytes: Uint8Array): Promise<void> => {
+  await Bun.write(path, bytes.subarray(0, 10));
+  throw new Error("stopped");
+};
 
 const history = (directory: string) =>
   JSON.parse(readFileSync(join(directory, "dictionaries.json"), "utf8"));
@@ -176,13 +183,24 @@ test("a delta that saves little is not published, but its version is kept", asyn
 
 test("a delta cut off while it is written never gets the name the Worker sends", async () => {
   const file = pathToFileURL(join(folder, "engine.wasm.dcb"));
-  const cutOff = async (path: URL, bytes: Uint8Array) => {
-    await Bun.write(path, bytes.subarray(0, 10));
-    throw new Error("stopped");
-  };
   await assert.rejects(writeWhole(file, noise(1), cutOff), /stopped/);
   assert.equal(existsSync(file), false);
   await writeWhole(file, noise(1));
   assert.deepEqual(readFileSync(file), noise(1));
   assert.deepEqual(readdirSync(folder), ["engine.wasm.dcb"]);
+});
+
+test("an old version's copy cut off while it is written is not published either", async () => {
+  const first = await build("first", { [engineName(1)]: engine(1) });
+  await deploy(first);
+  const second = await build("second", { [engineName(2)]: engine(2) });
+  const copy = `${engineName(1)}.br`;
+  const lines = await deploy(second, first, async (path, bytes) => {
+    if (path.pathname.includes(copy)) await cutOff(path, bytes);
+    else await Bun.write(path, bytes);
+  });
+  assert.match(lines.join("\n"), /stopped/);
+  assert.equal(existsSync(join(second, "assets", copy)), false);
+  // The next release must not look for it here.
+  assert.equal(history(second)[PATTERN].length, 1);
 });
