@@ -4,11 +4,11 @@
 use crate::net_support;
 use crate::support;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Weak};
 
 use net_support::{
-    Harness, apply_batch, baseline, batch, first_seq, harness, harness_aged, last_seq,
+    Harness, apply_batch, assert_same, baseline, batch, first_seq, harness, harness_aged, last_seq,
     set_translation, shown, snapshot_batch,
 };
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ use sloppy_core::net::scene_codec::Scene;
 use sloppy_core::net::shot_paths::{MAX_LIVE_PATHS, PATH_TOLERANCE, ShotLaunch, ShotPath};
 use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::projectiles::RocketThrust;
+use sloppy_core::sim::structure::Structure;
 use sloppy_core::sim::types::{CoverKind, Driver, Shot, SimEvent, SimEventType, Team};
 use support::{clear_arena, fired, tank_index};
 
@@ -959,6 +960,77 @@ fn resync_skips_events_already_included_in_its_baseline_and_repeated_rounds_reta
             .collect::<Vec<_>>(),
         vec![3]
     );
+}
+
+/// A lone player's room on `map`, playing its first round.
+fn alice_on(map: &str) -> Harness {
+    let mut h = harness();
+    h.join("alice", json!({}));
+    let settings = json!({ "mapMode": map, "difficulty": "normal", "humansOnly": false });
+    h.action("alice", "settings", settings);
+    h.action("alice", "start", json!({}));
+    h
+}
+
+fn restart(h: &mut Harness) {
+    h.action("alice", "end", json!({}));
+    h.action("alice", "start", json!({}));
+}
+
+/// The round as built: its scene, its random stream and every collider's place and shape.
+fn built_round(h: &Harness) -> (Value, u64, Vec<String>) {
+    let sim = h.host.simulation.as_ref().unwrap();
+    let colliders = sim.world.colliders.iter().map(|(handle, collider)| {
+        let hull = collider.shape().as_convex_polyhedron();
+        format!(
+            "{handle:?} {:?} {:?} {:?}",
+            collider.position(),
+            collider.compute_aabb(),
+            hull.map(|hull| hull.points()),
+        )
+    });
+    (capture(h), sim.rng.state.to_bits(), colliders.collect())
+}
+
+fn layouts(h: &mut Harness) -> Vec<Arc<Structure>> {
+    let covers = h.sim().covers.iter();
+    covers
+        .filter_map(|cover| Some(cover.structure.as_ref()?.layout.clone()))
+        .collect()
+}
+
+#[test]
+fn a_restart_takes_the_broken_rounds_layouts_and_builds_the_round_an_unbroken_one_would() {
+    for map in ["village", "neighborhood"] {
+        let mut unbroken = alice_on(map);
+        restart(&mut unbroken);
+        let expected = built_round(&unbroken);
+        // Gone before the other room, which would share its layouts.
+        drop(unbroken);
+
+        let mut h = alice_on(map);
+        // Weak: held here, the layouts would outlive the round whatever the host does.
+        let last: Vec<Weak<Structure>> = layouts(&mut h).iter().map(Arc::downgrade).collect();
+        assert!(!last.is_empty());
+        for cover in 0..h.sim().covers.len() {
+            h.sim().damage_cover(cover, 1e9, 0, Team::Blue, None, None);
+        }
+        for _ in 0..10 {
+            h.advance();
+        }
+        assert!(h.sim().covers.iter().any(|cover| !cover.alive));
+        restart(&mut h);
+        for (index, (last, next)) in last.iter().zip(layouts(&mut h)).enumerate() {
+            let last = last.upgrade();
+            assert!(
+                last.is_some_and(|last| Arc::ptr_eq(&last, &next)),
+                "{map} laid structure {index} out again"
+            );
+        }
+        let built = built_round(&h);
+        assert_same(&built.0, &expected.0, map);
+        assert_eq!((built.1, built.2), (expected.1, expected.2), "{map}");
+    }
 }
 
 #[test]
