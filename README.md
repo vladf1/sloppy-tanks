@@ -288,7 +288,8 @@ and Windows targets with rustup when they are missing and uses the `desktop` Car
 optimizes everything for speed with fat LTO and one codegen unit. Pull-request artifacts skip
 LTO and use parallel code generation to compile faster (do not measure performance on them); main's releases and local builds
 keep the full release optimization. CI keeps separate caches for these compiler settings:
-each PR's first app build seeds its own cache, and later pushes reuse it. Release
+[seed-windows-cache.yml](.github/workflows/seed-windows-cache.yml) seeds the pull requests'
+Windows cache on main, and a PR's first iOS build seeds its own. Release
 builds use the fat-LTO cache from main. `cargo run -p sloppy-desktop` works for quick local
 tries, but servers refuse its unstamped content version. The
 [Apps workflow](.github/workflows/desktop.yml) builds the Windows executable and the iOS
