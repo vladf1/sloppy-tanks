@@ -48,7 +48,7 @@ const NEAR: f64 = 2.5;
 
 /// A shell's drawn line over the ground: from `from` metres high at `start` along the
 /// unit `heading` to `to` metres high `length` on, risen `lob` over the straight line at
-/// its middle.
+/// its middle (under it when negative, which only a guided missile's is).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Flight {
     start: DVec2,
@@ -334,7 +334,9 @@ impl ShellFlights {
         }
     }
 
-    /// A guided missile's line, turned with it and bent a little toward its landing.
+    /// A guided missile's line, turned with it: it leaves at the old line's slope, bent a
+    /// little toward the new one's, and curves evenly from there down to its landing, so
+    /// a missile that turns no more still comes down on what it hits.
     fn guided(&self, state: &RenderState, old: Flight, at: DVec2, velocity: DVec2) -> Flight {
         let s = old.along(at);
         let floor = self.relief.height(at.x, at.y) + CLEARANCE;
@@ -343,8 +345,7 @@ impl ShellFlights {
         let bend = GUIDED_BEND * s.max(0.0);
         let slope = old.slope(s) + (line.slope(0.0) - old.slope(s)).clamp(-bend, bend);
         Flight {
-            to: from + slope * line.length,
-            lob: 0.0,
+            lob: (slope * line.length - (line.to - line.from)) / 4.0,
             ..line
         }
     }
@@ -483,6 +484,54 @@ mod tests {
             "{straight} straight, {lobbed} lobbed"
         );
         assert!(lobbed > 0, "a crest stands in some shell's way");
+    }
+
+    /// A missile that turns once and then holds its heading comes down on the tank it hits.
+    #[test]
+    fn a_guided_missile_lands_on_its_target_after_its_last_turn() {
+        let mut state = hillside();
+        let mut met = 0;
+        let crest = (DVec2::new(68.0, -2.0), DVec2::NEG_Y, 60.0);
+        for (start, heading, open) in std::iter::once(crest).chain(ways(&state)) {
+            let relief = Relief::Senda;
+            let target = start + heading * open.min(30.0);
+            state.tanks = vec![RenderTank {
+                id: 2,
+                alive: true,
+                position: Point3::new(target.x, 0.65, target.y),
+                previous: Vec2::new(target.x, target.y),
+                ..RenderTank::default()
+            }];
+            let turned = DVec2::from_angle(0.01).rotate(heading);
+            let mut flights = flights();
+            let (mut at, mut flown) = (start, 0.0);
+            loop {
+                let along = if flown < 3.0 { heading } else { turned };
+                state.shots = vec![RenderShot {
+                    weapon: Weapon::Tow,
+                    ..shell(at, along)
+                }];
+                flights.track(&state, 1.0);
+                let (flight, _) = flights.flights[&1];
+                if flown > 3.0 + SPEED * STEP {
+                    // It turns no more: this line is flown to its end.
+                    let end = flight.start + flight.heading * flight.length;
+                    if end.distance(target) < 4.0 {
+                        met += 1;
+                        let over = flight.height(flight.length) - relief.height(end.x, end.y);
+                        assert!(
+                            (LANDING - 1e-6..=LANDING + TANK_REACH + 1e-6).contains(&over),
+                            "from {start} along {heading}: {over} m over the ground"
+                        );
+                    }
+                    break;
+                }
+                at += along * SPEED * STEP;
+                flown += SPEED * STEP;
+            }
+            state.shots.clear();
+        }
+        assert!(met > 20, "{met} targets met");
     }
 
     #[test]

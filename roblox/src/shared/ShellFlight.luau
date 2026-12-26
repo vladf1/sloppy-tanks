@@ -38,7 +38,8 @@ local GUIDED = 0.95
 ShellFlight.LANDING = LANDING
 
 -- From `from` high at `start` along the unit `heading` to `to` high `length` on, risen
--- `lob` over the straight line at its middle.
+-- `lob` over the straight line at its middle (under it when negative, which only a guided
+-- missile's is).
 export type Line = {
 	start: Vector3,
 	heading: Vector3,
@@ -141,8 +142,9 @@ function ShellFlight.follow(
 	local bend = GUIDED_BEND * math.max(s, 0)
 	local old = ShellFlight.slope(line, s)
 	local slope = old + math.clamp(ShellFlight.slope(wanted, 0) - old, -bend, bend)
-	wanted.to = from + slope * wanted.length
-	wanted.lob = 0
+	-- It leaves at that slope and curves evenly down to its landing, so a missile that
+	-- turns no more still comes down on what it hits.
+	wanted.lob = (slope * wanted.length - (wanted.to - wanted.from)) / 4
 	return wanted
 end
 

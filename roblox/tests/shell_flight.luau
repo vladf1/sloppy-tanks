@@ -71,6 +71,33 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 		end)
 	end)
 
+	test("a guided missile lands on its target after its last turn", function()
+		hillside(function()
+			local start, speed = V.new(68, 0, -2) * M, 40 * M
+			local from = Relief.height(start.X, start.Z) + 1.3 * M
+			local line = ShellFlight.laid(start, -V.zAxis, from, 30 * M, ShellFlight.TANK_REACH)
+			local at = start - V.zAxis * 3 * M
+			local heading = V.new(math.sin(0.01), 0, -math.cos(0.01))
+			local function meet()
+				return 27 * M, ShellFlight.TANK_REACH
+			end
+			local turned = ShellFlight.follow(line, at, heading * speed, true, meet)
+			local kink = ShellFlight.slope(turned, 0) - ShellFlight.slope(line, 3 * M)
+			assert(math.abs(kink) <= 0.03 * 3 + 1e-6, "it bends a little at a time")
+			local last = at + heading * 27 * M
+			assert(
+				ShellFlight.follow(turned, last, heading * speed, true, meet) == turned,
+				"it holds its line once it turns no more"
+			)
+			local over = ShellFlight.height(turned, 27 * M) - Relief.height(last.X, last.Z)
+			assert(
+				over >= ShellFlight.LANDING - 1e-3
+					and over <= ShellFlight.LANDING + ShellFlight.TANK_REACH + 1e-3,
+				`{over / M} m over the ground where it hits`
+			)
+		end)
+	end)
+
 	test("a gun on a leaning hull lies along its shell's line, whichever way it points", function()
 		hillside(function()
 			local env = table.clone(r) :: any
