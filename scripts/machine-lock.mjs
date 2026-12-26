@@ -218,8 +218,7 @@ async function main() {
     return EXIT_BUSY;
   }
   // A cancelled command gives the lock back once everything it started has ended too. The
-  // handlers come first: a signal between the command's start and theirs would end this
-  // process alone and leave the command running.
+  // handlers come before the command: a signal between the two would end only this wrapper.
   let child;
   let stopped;
   for (const signal of ["SIGINT", "SIGTERM"]) {
