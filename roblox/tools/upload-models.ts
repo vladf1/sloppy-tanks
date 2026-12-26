@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { API, UPLOADS_AT_ONCE, atOnce, finish, request } from "./open-cloud.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const MODELS = join(ROOT, "build", "models");
@@ -28,10 +29,6 @@ const MANIFEST = join(ROOT, "assets", "models.json");
 const MODULE = join(ROOT, "src", "shared", "ModelAssets.luau");
 const KEY_FILE =
   process.env.ROBLOX_API_KEY_FILE ?? join(homedir(), "roblox-sloppy-tanks-assets-api-key.txt");
-const API = "https://apis.roblox.com/assets/v1";
-// How long one upload's processing may take before the tool gives up on it.
-const OPERATION_LIMIT_MS = 180_000;
-const POLL_MS = 2_000;
 // Hunters and the small projectile meshes travel in the place.
 const NOT_UPLOADED = /^(?:Hunters|Projectiles)$/;
 
@@ -69,27 +66,6 @@ function writeModule(manifest: Manifest) {
       "-- current hash loads from Roblox instead of being built from MeshBytes.\n\n" +
       (lines.length ? `return {\n${lines.join("\n")}\n}\n` : "return {}\n"),
   );
-}
-
-async function request(url: string, init: RequestInit, key: string): Promise<any> {
-  const response = await fetch(url, { ...init, headers: { ...init.headers, "x-api-key": key } });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${init.method ?? "GET"} ${url}: ${response.status} ${text}`);
-  return text ? JSON.parse(text) : {};
-}
-
-// Waits for an upload's operation to finish and returns its asset.
-async function finish(operation: any, key: string): Promise<any> {
-  const started = Date.now();
-  while (!operation.done) {
-    if (Date.now() - started > OPERATION_LIMIT_MS) {
-      throw new Error(`${operation.path} did not finish in ${OPERATION_LIMIT_MS / 1000} s`);
-    }
-    await Bun.sleep(POLL_MS);
-    operation = await request(`${API}/${operation.path}`, {}, key);
-  }
-  if (operation.error) throw new Error(`${operation.path}: ${JSON.stringify(operation.error)}`);
-  return operation.response;
 }
 
 async function upload(group: string, file: Uint8Array, manifest: Manifest, key: string) {
@@ -168,7 +144,7 @@ async function main() {
   }
   if (changed.length === 0) return;
   const key = readFileSync(KEY_FILE, "utf8").trim();
-  for (const group of changed) {
+  await atOnce(changed, UPLOADS_AT_ONCE, async (group) => {
     const file = readFileSync(join(MODELS, `${group}.glb`));
     const started = Date.now();
     const asset = await upload(group, file, manifest, key);
@@ -186,7 +162,7 @@ async function main() {
     console.log(
       `${group}: asset ${asset.assetId} version ${asset.revisionId}, ${(file.length / 1e6).toFixed(2)} MB in ${((Date.now() - started) / 1000).toFixed(1)} s`,
     );
-  }
+  });
 }
 
 await main();
