@@ -151,3 +151,141 @@ test("asking again for a theme already handed over makes it the remembered one",
   assert.equal(cache.request("scenery-village"), null);
   assert.equal(remembered().theme, "scenery-village");
 });
+
+/** A returning visit whose theme is the village, its reads answered by hand. */
+function returningVisit(theme = "scenery-village") {
+  memory["sloppy-geometry"] = JSON.stringify({ stored: true, theme });
+  startGeometryCache();
+  const cache = globalThis.sloppyGeometry!;
+  const worker = StubWorker.last!;
+  const reads = (name: string) =>
+    worker.requests.filter((request) => request.op === "read" && request.name === name).length;
+  const answer = async (name: string, bytes: number | null) => {
+    worker.reply({ op: "read", name, buffer: bytes === null ? null : new ArrayBuffer(bytes) });
+    await settle();
+  };
+  return { cache, worker, reads, answer };
+}
+
+test("a file handed over is read again when the shell next asks", async () => {
+  const { cache, reads, answer } = returningVisit();
+  // One read under way serves every ask.
+  assert.equal(cache.request("scenery-village"), cache.request("scenery-village"));
+  await answer("scenery-village", 16);
+  assert.equal(cache.take("scenery-village")?.byteLength, 16);
+  assert.equal(cache.take("scenery-village"), null);
+  assert.equal(reads("scenery-village"), 1);
+
+  // A room, then Battle Setup after it.
+  for (const round of [2, 3]) {
+    assert.ok(cache.request("scenery-village") instanceof Promise);
+    assert.ok(cache.request("scenery-village") instanceof Promise);
+    await answer("scenery-village", 16);
+    assert.equal(cache.take("scenery-village")?.byteLength, 16);
+    assert.equal(reads("scenery-village"), round);
+  }
+});
+
+test("a scenery dropped for another theme's is read again when it is wanted", async () => {
+  const { cache, reads, answer } = returningVisit();
+  await answer("scenery-village", 16);
+  // Dropped unread, and then the other way: its read lands too late.
+  cache.request("scenery-desert");
+  assert.equal(cache.take("scenery-village"), null);
+  assert.ok(cache.request("scenery-village") instanceof Promise);
+  await answer("scenery-desert", 32);
+  await answer("scenery-village", 16);
+  assert.equal(cache.take("scenery-village")?.byteLength, 16);
+  assert.ok(cache.request("scenery-desert") instanceof Promise);
+  assert.equal(reads("scenery-village"), 2);
+  assert.equal(reads("scenery-desert"), 2);
+});
+
+test("a file known to be missing is not looked for until it is stored", async () => {
+  const { cache, worker, reads, answer } = returningVisit();
+  await answer("scenery-village", null);
+  assert.equal(cache.request("scenery-village"), null);
+  // Another theme and back does not forget it.
+  cache.request("scenery-desert");
+  await answer("scenery-desert", null);
+  assert.equal(cache.request("scenery-village"), null);
+  assert.equal(reads("scenery-village"), 1);
+
+  cache.write("scenery-village", "v1", new ArrayBuffer(16));
+  cache.flush();
+  await settle();
+  assert.equal(cache.request("scenery-village"), null, "not while it is being stored");
+  worker.reply({ op: "write", name: "scenery-village", error: "QuotaExceededError" });
+  await settle();
+  assert.equal(cache.request("scenery-village"), null, "nor once that failed");
+
+  cache.write("scenery-village", "v1", new ArrayBuffer(16));
+  cache.flush();
+  await settle();
+  worker.reply({ op: "write", name: "scenery-village" });
+  await settle();
+  assert.equal(cache.pending(), 0);
+  assert.ok(cache.request("scenery-village") instanceof Promise);
+  await answer("scenery-village", 16);
+  assert.equal(cache.take("scenery-village")?.byteLength, 16);
+});
+
+test("a first visit opens no store until it writes, then reads back what it wrote", async () => {
+  startGeometryCache();
+  const cache = globalThis.sloppyGeometry!;
+  assert.equal(cache.request("scenery-village"), null);
+  assert.equal(StubWorker.last, undefined);
+  cache.write("scenery-village", "v1", new ArrayBuffer(16));
+  cache.flush();
+  await settle();
+  const worker = StubWorker.last!;
+  worker.reply({ op: "write", name: "scenery-village" });
+  await settle();
+  assert.ok(cache.request("scenery-village") instanceof Promise);
+  worker.reply({ op: "read", name: "scenery-village", buffer: new ArrayBuffer(16) });
+  await settle();
+  assert.equal(cache.take("scenery-village")?.byteLength, 16);
+});
+
+test("a store waits for the file's read, whose bytes it replaces", async () => {
+  const { cache, worker, answer } = returningVisit();
+  // The shell waited too long for the read and built the scenery instead.
+  cache.write("scenery-village", "v2", new ArrayBuffer(24));
+  cache.flush();
+  await settle();
+  const writes = () => worker.requests.filter(({ op }) => op === "write").length;
+  assert.equal(writes(), 0);
+  await answer("scenery-village", 16);
+  assert.equal(writes(), 1);
+  assert.equal(cache.take("scenery-village"), null, "the old bytes are not handed over");
+  worker.reply({ op: "write", name: "scenery-village" });
+  await settle();
+  assert.ok(cache.request("scenery-village") instanceof Promise);
+  await answer("scenery-village", 24);
+  assert.equal(cache.take("scenery-village")?.byteLength, 24);
+});
+
+test("showing a scenery the shell still has reads nothing but is remembered", async () => {
+  const { cache, reads, answer } = returningVisit();
+  await answer("scenery-village", 16);
+  cache.take("scenery-village");
+  cache.request("scenery-desert");
+  await answer("scenery-desert", 32);
+  cache.take("scenery-desert");
+  cache.prefer("scenery-village");
+  assert.equal(remembered().theme, "scenery-village");
+  assert.equal(reads("scenery-village"), 1);
+});
+
+test("only the first read of a visit times the reader", async () => {
+  const { cache, answer } = returningVisit();
+  await answer("vehicles", 8);
+  const { reads } = remembered();
+  assert.ok(reads.worker >= 0);
+  await answer("scenery-village", 16);
+  cache.take("scenery-village");
+  cache.request("scenery-village");
+  await settle();
+  await answer("scenery-village", 16);
+  assert.deepEqual(remembered().reads, reads);
+});
