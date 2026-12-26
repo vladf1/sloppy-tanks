@@ -1020,7 +1020,9 @@ fn a_restart_takes_the_broken_rounds_layouts_and_builds_the_round_an_unbroken_on
         }
         assert!(h.sim().covers.iter().any(|cover| !cover.alive));
         restart(&mut h);
-        for (index, (last, next)) in last.iter().zip(layouts(&mut h)).enumerate() {
+        let next = layouts(&mut h);
+        assert_eq!(next.len(), last.len(), "{map}: structures");
+        for (index, (last, next)) in last.iter().zip(next).enumerate() {
             let last = last.upgrade();
             assert!(
                 last.is_some_and(|last| Arc::ptr_eq(&last, &next)),
