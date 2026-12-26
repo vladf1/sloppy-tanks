@@ -43,7 +43,10 @@ type Session = {
 local sessions: { [Player]: Session } = {}
 
 local function publish(player: Player, s: Session, status: string)
-	player:SetAttribute("MusicVolume", s.music.volume)
+	-- A saved mute must hold even when the first read stalls or retries.
+	if s.ready or s.music.changed > 0 then
+		player:SetAttribute("MusicVolume", s.music.volume)
+	end
 	player:SetAttribute("CareerPoints", s.points)
 	local day = Daily.latest(s.daily)
 	if day then
@@ -188,7 +191,7 @@ local function join(player: Player)
 		finish = "Stock",
 		firstKO = false,
 		transferred = store ~= nil and player:GetJoinData().SourcePlaceId == game.PlaceId,
-		ready = false,
+		ready = store == nil,
 		dirty = false,
 		saving = false,
 		leaving = false,
@@ -196,7 +199,6 @@ local function join(player: Player)
 	sessions[player] = s
 	publish(player, s, "Loading")
 	if not store then
-		s.ready = true
 		return
 	end
 	task.spawn(function()
@@ -368,7 +370,7 @@ function CareerStore.setMusic(player: Player, volume: any)
 		or volume % 1 ~= 0
 		or volume < 0
 		or volume > 100
-		or s.music.volume == volume
+		or (s.music.volume == volume and (s.ready or s.music.changed > 0))
 	then
 		return
 	end

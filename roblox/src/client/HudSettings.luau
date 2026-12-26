@@ -310,7 +310,7 @@ local function musicSlider(rows: ScrollingFrame, rect: Rect, draft: Draft): () -
 		Size = UDim2.fromOffset(rect.Width, rect.Height),
 		Parent = rows,
 	})
-	HudKit.rect(button, 10, middle - 4, width, 8, hex(0x050d1c), 0.9, 4)
+	local track = HudKit.rect(button, 10, middle - 4, width, 8, hex(0x050d1c), 0.9, 4)
 	local fill = HudKit.rect(button, 10, middle - 4, width, 8, HudKit.GOLD, 1, 4)
 	local thumb = HudKit.rect(button, 0, middle - 10, 20, 20, HudKit.WHITE, 1, 10)
 	local label = HudKit.label({
@@ -332,7 +332,10 @@ local function musicSlider(rows: ScrollingFrame, rect: Rect, draft: Draft): () -
 		paint()
 	end
 	local function drag(input: InputObject)
-		set(100 * (input.Position.X - button.AbsolutePosition.X - 10) / width)
+		-- Measure the rendered track so the inset and width include every UIScale.
+		if track.AbsoluteSize.X > 0 then
+			set(100 * (input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X)
+		end
 	end
 	local held: InputObject? = nil
 	local function release()
@@ -604,7 +607,14 @@ function HudSettings.build(parent: Instance): Settings
 				fit()
 			end
 		end)
+	local musicChanged = player:GetAttributeChangedSignal("MusicVolume"):Connect(function()
+		if frame.Visible and not draft.edited then
+			draft.music = player:GetAttribute("MusicVolume") or 50
+			fit()
+		end
+	end)
 	frame.Destroying:Once(function()
+		musicChanged:Disconnect()
 		resized:Disconnect()
 	end)
 	return {

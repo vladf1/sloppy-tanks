@@ -129,7 +129,7 @@ musicGroup.Name = "Music"
 musicGroup.Parent = SoundService
 
 local function musicLevel()
-	musicGroup.Volume = (player:GetAttribute("MusicVolume") or 50) / 100
+	musicGroup.Volume = (player:GetAttribute("MusicVolume") or 0) / 100
 end
 player:GetAttributeChangedSignal("MusicVolume"):Connect(musicLevel)
 musicLevel()
