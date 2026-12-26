@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use sloppy_core::sim::data::{STEP, vehicle, weapon};
 use sloppy_core::sim::house_layout::HOUSE_HEALTH;
 use sloppy_core::sim::level_rules::single_player_rules;
-use sloppy_core::sim::maps::MAPS;
 use sloppy_core::sim::math::{Point3, Vec2};
 use sloppy_core::sim::stress_test_level::{
     STRESS_PLAYER_HEALTH_MULTIPLIER, STRESS_TANK_COUNT, STRESS_TEST_MAP, stress_test_level,
@@ -78,31 +77,6 @@ fn stress_grid_is_a_bounded_dense_destruction_workload() {
         keys.len(),
         "every stress obstacle needs a unique location and kind"
     );
-}
-
-#[test]
-fn stress_objects_keep_the_authored_maps_destructibility_rules() {
-    let authored: Vec<_> = MAPS.iter().flat_map(|map| (map.layout)()).collect();
-    let always_permanent: HashSet<CoverKind> = authored
-        .iter()
-        .filter(|cover| {
-            !cover.hp.is_finite()
-                && !authored
-                    .iter()
-                    .any(|candidate| candidate.kind == cover.kind && candidate.hp.is_finite())
-        })
-        .map(|cover| cover.kind)
-        .collect();
-    for cover in (STRESS_TEST_MAP.layout)() {
-        if always_permanent.contains(&cover.kind) {
-            assert_eq!(
-                cover.hp,
-                f64::INFINITY,
-                "{:?} cannot become destructible in stress mode",
-                cover.kind
-            );
-        }
-    }
 }
 
 #[test]

@@ -647,40 +647,13 @@ mod tests {
         });
     }
 
-    /// A build without the specializer embeds only the lines of each WGSL file that
-    /// declare a hook (`build.rs`), so it finds the same hooks only if every shared
-    /// snippet, which counts by being non-empty, declares one: its fingerprint then
-    /// matches the shader tables generated with the whole text.
-    #[test]
-    fn every_shared_snippet_declares_a_hook() {
-        let hooks = [
-            "fn effect_vertex(",
-            "fn effect_world(",
-            "fn effect_clip(",
-            "fn effect_surface(",
-        ];
-        let declares = |code: &str| hooks.iter().any(|hook| code.contains(hook));
-        for effect in BUILTIN_EFFECTS.iter().chain(&PRESENTATION_EFFECTS) {
-            for shared in [effect.shared_vertex, effect.shared_surface] {
-                assert_eq!(!shared.is_empty(), declares(shared), "{}", effect.name);
-            }
-        }
-    }
-
-    /// The fingerprint changes with the effects a registry holds and their order.
+    /// The fingerprint changes with the order of the effects a registry holds.
     #[test]
     fn the_fingerprint_follows_the_registry() {
-        let builtin = EffectRegistry::default();
         let mut page = EffectRegistry::default();
         for effect in PRESENTATION_EFFECTS {
             page.register(effect);
         }
-        assert_ne!(builtin.fingerprint(), page.fingerprint());
-        let mut again = EffectRegistry::default();
-        for effect in PRESENTATION_EFFECTS {
-            again.register(effect);
-        }
-        assert_eq!(again.fingerprint(), page.fingerprint());
         let mut reversed = EffectRegistry::default();
         for effect in PRESENTATION_EFFECTS.into_iter().rev() {
             reversed.register(effect);

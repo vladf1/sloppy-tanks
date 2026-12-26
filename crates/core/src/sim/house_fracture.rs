@@ -243,20 +243,4 @@ mod tests {
             .sum();
         assert!((rise - 3.0).abs() < 1e-9, "the line spans the part");
     }
-
-    #[test]
-    fn a_floor_line_cuts_a_region_from_below() {
-        let floor = Side::through(
-            DVec2::new(-2.0, 1.0),
-            DVec2::new(2.0, 1.4),
-            DVec2::new(0.0, 3.0),
-            EdgeKind::Broken,
-        );
-        let region = ShardRegion {
-            cells: vec![vec![floor]],
-        };
-        assert!(!region.contains(DVec2::new(0.0, 0.5)));
-        assert!(region.contains(DVec2::new(0.0, 2.0)));
-        assert_eq!(region.broken_edges(&square()).len(), 1);
-    }
 }

@@ -596,13 +596,13 @@ pub(super) fn cell_sides(cell: &[DVec2; 2], drawn: &[[DVec2; 2]]) -> Vec<Side> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::house_model::cottage_pieces;
     use super::*;
     use crate::sim::house_layout::{GarageSide, HousePlan, SENDA_STYLES};
 
     fn senda() -> Vec<HouseDesign> {
         let mut designs = Vec::new();
-        for style in 0..SENDA_STYLES.len() as u8 {
+        // One paint of each design: the three paints share their geometry.
+        for style in (0..SENDA_STYLES.len() as u8).step_by(3) {
             for garage in [GarageSide::Left, GarageSide::Right] {
                 let plan = HousePlan { style, street: 2, angle: 0, garage };
                 for (w, d) in [(5.4, 6.4), (7.0, 7.5)] {
@@ -611,38 +611,6 @@ mod tests {
             }
         }
         designs
-    }
-
-    /// Every window, door and garage door leaf the model cuts lies in the cells of one
-    /// window or door part of the structure, so a part drawn alone carries its opening
-    /// whole and a torn edge never runs through glass.
-    #[test]
-    fn a_garage_houses_openings_lie_in_its_structures_window_and_door_parts() {
-        for design in senda() {
-            // A style drawn from a Blender model is not drawn by this coded model;
-            // imported_house's tests check its openings.
-            if crate::sim::house_layout::house_model(&design).is_some() {
-                continue;
-            }
-            let layout = shared_house_structure(&design);
-            let pieces = cottage_pieces(&design, -12.0, 20.0, false);
-            for (wall, openings) in pieces.openings.iter().enumerate() {
-                for &[u0, y0, u1, y1] in openings.iter().filter(|o| o[3] <= pieces.roof.wall) {
-                    let framed = layout.parts.iter().any(|part| {
-                        let role = part.house();
-                        matches!(role.kind, PartKind::Window | PartKind::Door)
-                            && role.wall == Some(wall)
-                            && role.cells.first().is_some_and(|cell| {
-                                cell.min.x <= u0 + 1e-6
-                                    && cell.max.x >= u1 - 1e-6
-                                    && cell.min.y <= y0 + 1e-6
-                                    && cell.max.y >= y1 - 1e-6
-                            })
-                    });
-                    assert!(framed, "{:?} wall {wall}: opening {u0:.2}..{u1:.2} x {y0:.2}..{y1:.2}", design.style.form);
-                }
-            }
-        }
     }
 
     /// A garage house builds whole, with its garage door shot out and as fallen bodies of

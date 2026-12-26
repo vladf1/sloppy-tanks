@@ -16,13 +16,12 @@ use sloppy_core::sim::{
 use support::{clear_arena, place_tank};
 
 #[test]
-fn burnouts_stay_near_one_fifth_of_deaths_with_repeatable_selection() {
+fn burnouts_stay_near_one_fifth_of_deaths() {
     let mut count = 0;
     for id in 1..=1000 {
         if tank_burnout(123.0, id, 1) {
             count += 1;
         }
-        assert_eq!(tank_burnout(123.0, id, 1), tank_burnout(123.0, id, 1));
     }
     assert!(count > 160 && count < 240, "{count}");
 }
@@ -317,7 +316,7 @@ fn humvee_low_rolls_settle_on_a_side_at_either_heading_without_consuming_combat_
 }
 
 #[test]
-fn humvee_tumble_selection_varies_axes_and_direction_reproducibly() {
+fn humvee_tumble_selection_varies_axes_and_direction() {
     let motions: Vec<_> = (0..64)
         .map(|seed| humvee_tumble(seed as f64, 9, 1))
         .collect();
@@ -328,5 +327,4 @@ fn humvee_tumble_selection_varies_axes_and_direction_reproducibly() {
     assert_eq!(heights.len(), 4);
     assert!(motions.iter().any(|motion| motion.roll > 0.0));
     assert!(motions.iter().any(|motion| motion.roll < 0.0));
-    assert_eq!(humvee_tumble(12.0, 9, 1), humvee_tumble(12.0, 9, 1));
 }

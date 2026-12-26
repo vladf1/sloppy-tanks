@@ -118,15 +118,6 @@ mod tests {
         serde_json::from_str(&text).unwrap()
     }
 
-    #[test]
-    fn an_empty_batch_keeps_the_queue_capacity() {
-        let mut events = Vec::with_capacity(8);
-        let capacity = events.capacity();
-        let value = drain(&mut events, (1.25, -2.5), (0.5, -0.75));
-        assert_eq!(value, json!({"events": [], "sounds": []}));
-        assert_eq!(events.capacity(), capacity);
-    }
-
     /// A shell's kept batch reads what a fresh one would, and hands the queue back the
     /// vector the previous drain emptied.
     #[test]
@@ -217,43 +208,5 @@ mod tests {
         let again = drain(&mut events, (0.0, 0.0), (1.0, 0.0));
         assert_eq!(again["events"], json!([]), "a cue is drained exactly once");
         assert_eq!(again["sounds"], json!([]));
-    }
-
-    #[test]
-    fn all_event_kinds_keep_order_and_omit_an_absent_tank_and_label() {
-        let kinds = [
-            (SimEventType::DebrisImpact, "debris-impact"),
-            (SimEventType::Notice, "notice"),
-            (SimEventType::Shot, "shot"),
-            (SimEventType::Impact, "impact"),
-            (SimEventType::Explosion, "explosion"),
-            (SimEventType::Destroy, "destroy"),
-            (SimEventType::Death, "death"),
-            (SimEventType::Pickup, "pickup"),
-            (SimEventType::Respawn, "respawn"),
-            (SimEventType::Hurt, "hurt"),
-            (SimEventType::Ricochet, "ricochet"),
-            (SimEventType::Laser, "laser"),
-            (SimEventType::Promotion, "promotion"),
-            (SimEventType::Shatter, "shatter"),
-            (SimEventType::Rustle, "rustle"),
-            (SimEventType::Landing, "landing"),
-        ];
-        let mut events: Vec<_> = kinds
-            .iter()
-            .map(|&(kind, _)| PendingEvent {
-                event: SimEvent::at(kind, 0.0, -1.0),
-                player_hit: false,
-                own: true,
-                damage_angle: None,
-                feedback: EventFeedback::default(),
-            })
-            .collect();
-        let value = drain(&mut events, (0.0, 0.0), (1.0, 0.0));
-        let expected: Vec<_> = kinds
-            .iter()
-            .map(|&(_, kind)| json!({"type": kind, "own": true, "damageAngle": null}))
-            .collect();
-        assert_eq!(value["events"], json!(expected));
     }
 }

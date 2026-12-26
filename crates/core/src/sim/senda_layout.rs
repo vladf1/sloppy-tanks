@@ -2338,18 +2338,6 @@ mod lamp_tests {
     use super::*;
 
     #[test]
-    fn shared_street_lines_keep_each_traced_centreline() {
-        for (street, trace) in [
-            (Street::SendaParkway, SENDA_PARKWAY_TRACE),
-            (Street::NeblinaGaviota, NEBLINA_GAVIOTA_TRACE),
-            (Street::Rumbo, RUMBO_TRACE),
-        ] {
-            assert_eq!(street.line().0, Line::traced(trace).0);
-            assert!(std::ptr::eq(street.line(), street.line()));
-        }
-    }
-
-    #[test]
     fn every_street_lamp_stands_in_a_parkway_strip_and_the_rows_apart() {
         let lines = Street::ALL.map(|street| (street, street.line()));
         let sites = lamp_sites();

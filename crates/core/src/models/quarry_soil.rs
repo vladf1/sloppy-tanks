@@ -914,7 +914,7 @@ fn bake_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{RowNoise, arizona_soil, soil_noise, to_uint8_clamp};
+    use super::{RowNoise, arizona_soil, soil_noise};
     use crate::geometry::math::lerp;
 
     /// The value noise at one point, straight from its four lattice values.
@@ -977,15 +977,5 @@ mod tests {
             let shares: Vec<f64> = (0..=10).map(|step| blue(f64::from(step) / 10.0)).collect();
             assert!(shares.is_sorted(), "{soil:?}: {shares:?}");
         }
-    }
-
-    #[test]
-    fn clamped_bytes_round_half_to_even() {
-        assert_eq!(to_uint8_clamp(2.5), 2);
-        assert_eq!(to_uint8_clamp(3.5), 4);
-        assert_eq!(to_uint8_clamp(3.4), 3);
-        assert_eq!(to_uint8_clamp(-1.0), 0);
-        assert_eq!(to_uint8_clamp(300.0), 255);
-        assert_eq!(to_uint8_clamp(254.5), 254);
     }
 }

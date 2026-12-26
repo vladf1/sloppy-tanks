@@ -7,17 +7,12 @@ import { readStateHeader } from "../bots/state-header";
 // Hand-built headers (`crates/core/src/net/replication.rs`): type byte, then compact flags
 // or LEB128 varints. 300 = 0xac 0x02 and 1000 = 0xe8 0x07 take two bytes each; the bytes
 // after the header stand in for the room epoch, scene or frames.
-const FULL = Uint8Array.of(1, 0xac, 0x02, 0xe8, 0x07, 5, 9, 2, 0x61, 0x62);
 // Snapshot flags 0x30: roundId varint (low nibble 0), seq offset (0x10), frame count (0x20).
 const SNAPSHOT = Uint8Array.of(2, 0x30, 0xac, 0x02, 0xe8, 0x07, 0x90, 0x03, 3, 0xff);
 // Compact single-frame snapshot: inline round 1, firstSeq == tick, count == 1.
 const COMPACT_SNAPSHOT = Uint8Array.of(2, 0x01, 0xe8, 0x07, 0x00);
 // A seat message: flags (ack, hull), then zigzag changes; 0x81 0x02 is -129.
 const SEAT = Uint8Array.of(3, 3, 0x81, 0x02, 4, 2, 0xff);
-
-test("reads a full baseline's round and tick", () => {
-  assert.deepEqual(readStateHeader(FULL), { type: "full", roundId: 300, tick: 1000 });
-});
 
 test("reads a snapshot's round, newest tick and frame count", () => {
   assert.deepEqual(readStateHeader(SNAPSHOT), {

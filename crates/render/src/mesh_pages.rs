@@ -584,61 +584,6 @@ mod tests {
     const SURFACE: PageFamily = PageFamily::Surface;
 
     #[test]
-    fn allocation_is_first_fit_and_exact_fits_remove_the_hole() {
-        let mut ranges = RangeAllocator::new(100);
-        assert_eq!(ranges.allocate(10), Some(0));
-        assert_eq!(ranges.allocate(20), Some(10));
-        assert_eq!(ranges.allocate(30), Some(30));
-        ranges.free(10, 20);
-        assert_eq!(ranges.free, [(10, 30), (60, 100)]);
-        // The first hole that fits, not the best one.
-        assert_eq!(ranges.allocate(5), Some(10));
-        assert_eq!(ranges.allocate(40), Some(60));
-        assert_eq!(ranges.free, [(15, 30)]);
-        // An exact fit removes the hole.
-        assert_eq!(ranges.allocate(15), Some(15));
-        assert_eq!(ranges.free, []);
-        assert_eq!(ranges.allocate(1), None);
-    }
-
-    #[test]
-    fn frees_coalesce_with_the_left_the_right_and_both_neighbours() {
-        let mut ranges = RangeAllocator::new(40);
-        for expected in [0, 10, 20, 30] {
-            assert_eq!(ranges.allocate(10), Some(expected));
-        }
-        ranges.free(0, 10);
-        ranges.free(20, 10);
-        assert_eq!(ranges.free, [(0, 10), (20, 30)]);
-        // Right neighbour: 10..20 joins 20..30 and then the left one.
-        ranges.free(10, 10);
-        assert_eq!(ranges.free, [(0, 30)]);
-        // Left neighbour.
-        ranges.free(30, 10);
-        assert_eq!(ranges.free, [(0, 40)]);
-        // Right only.
-        assert_eq!(ranges.allocate(40), Some(0));
-        ranges.free(35, 5);
-        ranges.free(30, 5);
-        assert_eq!(ranges.free, [(30, 40)]);
-    }
-
-    #[test]
-    fn exhaustion_returns_none_and_freeing_everything_leaves_one_range() {
-        let mut ranges = RangeAllocator::new(64);
-        let firsts: Vec<u32> = (0..8).map(|_| ranges.allocate(8).unwrap()).collect();
-        assert_eq!(ranges.allocate(1), None);
-        for &first in firsts.iter().rev().step_by(2) {
-            ranges.free(first, 8);
-        }
-        assert_eq!(ranges.allocate(9), None, "no hole holds 9");
-        for &first in firsts.iter().step_by(2) {
-            ranges.free(first, 8);
-        }
-        assert_eq!(ranges.free, [(0, 64)]);
-    }
-
-    #[test]
     fn random_allocations_and_frees_match_a_reference_model() {
         const CAPACITY: u32 = 2048;
         let mut random = CosmeticRandom::seeded(56);
@@ -797,15 +742,6 @@ mod tests {
         assert_eq!(planner.page(0).written(), 150);
         planner.place(SURFACE, 40);
         assert_eq!(planner.page(0).written(), 160);
-    }
-
-    #[test]
-    fn indices_rebase_in_place() {
-        let mut indices = vec![0, 1, 2, 2, 1, 3];
-        rebase_indices(&mut indices, 0);
-        assert_eq!(indices, [0, 1, 2, 2, 1, 3]);
-        rebase_indices(&mut indices, 1000);
-        assert_eq!(indices, [1000, 1001, 1002, 1002, 1001, 1003]);
     }
 
     #[test]

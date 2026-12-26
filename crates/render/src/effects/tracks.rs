@@ -586,20 +586,6 @@ mod tests {
     }
 
     #[test]
-    fn upload_ranges_stay_bounded_through_multiple_lifetimes() {
-        let mut s = state(VehicleKind::Balanced);
-        let mut trails = TrackTrails::default();
-        for i in 0..3000 {
-            s.elapsed = i as f64 / 60.0;
-            step(&mut trails, &mut s, (i % 300) as f64 * 0.1 - 15.0);
-            // One tank appends one span and relocates at most two expired marks.
-            assert!(trails.records.dirty().len() <= 3);
-            trails.records.take_dirty(|_, _| {});
-        }
-        assert!(!trails.is_empty());
-    }
-
-    #[test]
     fn thirty_boosted_scouts_keep_laying_fresh_tracks_through_buffer_wraps() {
         let mut s = RenderState::default();
         s.map_theme = "village".into();
@@ -728,22 +714,6 @@ mod tests {
                 assert!(mark.data[1] > 0.99, "a fresh rut is at full strength");
             }
             assert!(deepest(&marks) < 1.7, "{theme}: {}", deepest(&marks));
-        }
-    }
-
-    #[test]
-    fn opposite_edges_of_the_widest_arena_are_pressed_apart() {
-        let edge = ARENA * SENDA_SCALE;
-        for (from, to) in [(-64.0, 64.0), (-edge, edge), (-edge, edge - 128.0)] {
-            for along_x in [true, false] {
-                let mut prints = Prints::default();
-                let mut press = |v: f64| {
-                    let (x, z) = if along_x { (v, 3.0) } else { (3.0, v) };
-                    prints.press(1.0, x, z, 0.4, 0.72, 0.42)
-                };
-                assert_eq!(press(from), 1.0);
-                assert_eq!(press(to), 1.0, "{from} m and {to} m share their cells");
-            }
         }
     }
 

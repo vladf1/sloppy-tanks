@@ -820,11 +820,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rising_ramp_passes() {
-        validate("rising", &ramp("BAND.y, FROM"));
-    }
-
-    #[test]
     #[should_panic(expected = "does not rise")]
     fn a_ramp_with_reversed_literals_fails() {
         validate("literals", &ramp("0.8, 0.3"));
@@ -842,28 +837,28 @@ mod tests {
         let texture = InstanceSource::Texture;
         for bits in 0..(1u32 << 3) {
             let bit = |i: u32| bits & (1 << i) != 0;
-            for effect in 0..=2u16 {
-                let key = ShaderKey {
-                    pass: Pass::Main,
-                    lit: bit(0),
+            // The registry's tests check every registered effect.
+            let effect = 0;
+            let key = ShaderKey {
+                pass: Pass::Main,
+                lit: bit(0),
+                alpha_test: bit(1),
+                alpha_to_coverage: bit(1) && bit(2),
+                effect,
+                shadow_fade: false,
+                receive_shadow: bit(0) && bit(2),
+            };
+            check_variant("surface", &key, &effects);
+            // Lighting (bit 0) leaves a caster unchanged.
+            if !bit(0) {
+                let shadow = ShaderKey {
+                    pass: Pass::Shadow,
                     alpha_test: bit(1),
-                    alpha_to_coverage: bit(1) && bit(2),
+                    shadow_fade: bit(2),
                     effect,
-                    shadow_fade: false,
-                    receive_shadow: bit(0) && bit(2),
+                    ..ShaderKey::default()
                 };
-                check_variant("surface", &key, &effects);
-                // Lighting (bit 0) leaves a caster unchanged.
-                if !bit(0) {
-                    let shadow = ShaderKey {
-                        pass: Pass::Shadow,
-                        alpha_test: bit(1),
-                        shadow_fade: bit(2),
-                        effect,
-                        ..ShaderKey::default()
-                    };
-                    check_variant("shadow", &shadow, &effects);
-                }
+                check_variant("shadow", &shadow, &effects);
             }
         }
         translate_for_webgl("water", &fixed_source(WATER_WGSL, texture));

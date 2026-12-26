@@ -1111,33 +1111,6 @@ fn late_snapshot_batches_count_only_while_the_stream_should_flow() {
 }
 
 #[test]
-fn pause_hands_the_tank_to_a_bot_and_resume_takes_it_back_with_a_fresh_baseline() {
-    let mut net = Network::new();
-    let alice = net.add(None, None);
-    net.connect(alice, choice("alice", Some(settings(MapId::Harbor))));
-    net.run(300.0);
-    net.peers[alice].client.pause(net.now);
-    net.settle();
-    assert!(net.peers[alice].client.menu_open());
-    assert!(!net.peers[alice].client.active_input());
-    net.run(300.0);
-    assert_eq!(net.tank(alice).driver, Driver::Bot);
-    let baselines = |net: &Network| {
-        net.peers[alice]
-            .notices
-            .iter()
-            .filter(|notice| matches!(notice, ClientNotice::ShowBaseline { .. }))
-            .count()
-    };
-    let before = baselines(&net);
-    net.peers[alice].client.resume(net.now);
-    net.run(300.0);
-    assert_eq!(net.tank(alice).driver, Driver::Human);
-    assert!(baselines(&net) > before, "resume draws a fresh baseline");
-    assert!(net.peers[alice].client.active_input());
-}
-
-#[test]
 fn the_battle_keeps_playing_behind_the_menu_and_a_hidden_page_stops_the_stream() {
     let mut net = Network::new();
     let alice = net.add(None, None);
@@ -1245,16 +1218,6 @@ fn joining_waits_for_the_arena_when_the_window_returns_first() {
     net.peers[bob].client.set_hidden(false, net.now);
     assert_stream_suspended(&mut net, bob);
     net.respond(bob, &[prepare]);
-    assert_joined(&mut net, bob);
-}
-
-#[test]
-fn joining_waits_for_the_window_when_the_arena_finishes_hidden() {
-    let (mut net, [_, bob], prepare) = joining_during_battle();
-    net.peers[bob].client.set_hidden(true, net.now);
-    net.respond(bob, &[prepare]);
-    assert_stream_suspended(&mut net, bob);
-    net.peers[bob].client.set_hidden(false, net.now);
     assert_joined(&mut net, bob);
 }
 

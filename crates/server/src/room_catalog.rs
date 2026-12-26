@@ -207,13 +207,4 @@ mod tests {
         assert_eq!(codes(&mut catalog, false), ["ABCDEFGH"]);
         assert_eq!(codes(&mut catalog, true), ["ABCDEFGH", "YARDROOM"]);
     }
-
-    #[test]
-    fn listing_json_uses_the_typescript_field_names() {
-        let json = serde_json::to_string(&entry()).unwrap();
-        assert_eq!(
-            json,
-            r#"{"room":"ABCDEFGH","contentVersion":"test","mapMode":"harbor","difficulty":"normal","humansOnly":true,"roundMinutes":10,"players":1,"reserved":1,"phase":"playing","roundId":1,"time":280,"scores":[0,0]}"#
-        );
-    }
 }

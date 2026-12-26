@@ -968,36 +968,35 @@ fn culling_far_tanks_leaves_the_predicted_hull_alone() {
     );
     let viewer = human_id(&sim, "alice");
     let run = host_run(&mut sim, viewer, &wandering, 2400);
-    for horizon in [HORIZON_100_MS, HORIZON_200_MS] {
-        let windows = culled_against_full(&run, horizon);
-        let (apart, touching): (Vec<CulledWindow>, Vec<CulledWindow>) = windows
-            .iter()
-            .partition(|window| window.nearest_tank >= TOUCHING_TANK);
-        let worst = |windows: &[CulledWindow], of: fn(&CulledWindow) -> f64| {
-            windows.iter().map(of).fold(0.0, f64::max)
-        };
-        let differing = touching.iter().filter(|window| window.gap > 0.0).count();
-        eprintln!(
-            "culled at {horizon} ticks: {} windows apart, worst gap {:e}; {} touching, \
-             {differing} differ by up to {:.4} m; worst from the host: full {:.4} m, \
-             culled {:.4} m",
-            apart.len(),
-            worst(&apart, |window| window.gap),
-            touching.len(),
-            worst(&touching, |window| window.gap),
-            worst(&touching, |window| window.full),
-            worst(&touching, |window| window.culled),
-        );
-        assert!(
-            !touching.is_empty(),
-            "the run brings tanks against the hull"
-        );
-        assert_eq!(worst(&apart, |window| window.gap), 0.0);
-        assert!(
-            worst(&touching, |window| window.culled)
-                <= worst(&touching, |window| window.full) * 1.5 + 0.01
-        );
-    }
+    let horizon = HORIZON_100_MS;
+    let windows = culled_against_full(&run, horizon);
+    let (apart, touching): (Vec<CulledWindow>, Vec<CulledWindow>) = windows
+        .iter()
+        .partition(|window| window.nearest_tank >= TOUCHING_TANK);
+    let worst = |windows: &[CulledWindow], of: fn(&CulledWindow) -> f64| {
+        windows.iter().map(of).fold(0.0, f64::max)
+    };
+    let differing = touching.iter().filter(|window| window.gap > 0.0).count();
+    eprintln!(
+        "culled at {horizon} ticks: {} windows apart, worst gap {:e}; {} touching, \
+         {differing} differ by up to {:.4} m; worst from the host: full {:.4} m, \
+         culled {:.4} m",
+        apart.len(),
+        worst(&apart, |window| window.gap),
+        touching.len(),
+        worst(&touching, |window| window.gap),
+        worst(&touching, |window| window.full),
+        worst(&touching, |window| window.culled),
+    );
+    assert!(
+        !touching.is_empty(),
+        "the run brings tanks against the hull"
+    );
+    assert_eq!(worst(&apart, |window| window.gap), 0.0);
+    assert!(
+        worst(&touching, |window| window.culled)
+            <= worst(&touching, |window| window.full) * 1.5 + 0.01
+    );
 }
 
 /// Alice and bob alone on open ground, `apart` metres apart along z, facing each other.

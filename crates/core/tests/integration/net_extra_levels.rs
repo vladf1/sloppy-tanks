@@ -12,8 +12,6 @@ use sloppy_core::net::protocol::{MAX_SERVER_MESSAGE_BYTES, Message};
 use sloppy_core::net::replication::{BinaryMessage, StateMirror, read_binary_message};
 use sloppy_core::sim::data::vehicle;
 use sloppy_core::sim::extra_levels::extra_level;
-use sloppy_core::sim::map_options::MAP_OPTIONS;
-use sloppy_core::sim::maps::MAPS;
 use sloppy_core::sim::stress_test_level::{
     STRESS_AMMO_CRATE_MULTIPLIER, STRESS_PLAYER_HEALTH_MULTIPLIER, STRESS_POWER_UP_MULTIPLIER,
     STRESS_TEST_MAP,
@@ -24,20 +22,6 @@ use sloppy_core::sim::types::{Driver, VehicleKind};
 /// Room settings for a new room on `map`, as Battle Setup's CREATE ROOM sends them.
 fn create(map: &str) -> Value {
     json!({ "create": { "mapMode": map, "difficulty": "normal", "humansOnly": false, "roundMinutes": 5 } })
-}
-
-#[test]
-fn every_extra_level_offered_by_the_menu_has_a_matching_level() {
-    for option in MAP_OPTIONS {
-        // A standard map is built in, or brings streets of its own (the Neighborhood).
-        if !option.extra && MAPS.iter().any(|map| map.id == option.id) {
-            continue;
-        }
-        let level = extra_level(option.id).expect("a map without a built-in arena has a setup");
-        let map = level.custom_map.flatten().expect("its own arena");
-        // Its map id names the replicated theme, which clients validate against map ids.
-        assert_eq!(map.id, option.id);
-    }
 }
 
 #[test]

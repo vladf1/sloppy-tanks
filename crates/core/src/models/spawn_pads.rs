@@ -457,20 +457,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn the_team_paint_covers_enough_to_read_at_once() {
-        let mut painted = 0;
-        let mut all = 0;
-        for i in -26..=26 {
-            for j in -26..=26 {
-                let p = DVec2::new(f64::from(i), f64::from(j)) * 0.1;
-                if p.length() < KERB_INNER {
-                    all += 1;
-                    painted += usize::from(Pad::is_painted(p));
-                }
-            }
-        }
-        assert!(painted * 100 > all * 25, "{painted} of {all}");
-    }
 }

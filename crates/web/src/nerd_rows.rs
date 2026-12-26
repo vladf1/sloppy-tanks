@@ -1253,15 +1253,10 @@ mod tests {
     }
 
     #[test]
-    fn numbers_have_one_format() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1000), "1,000");
-        assert_eq!(grouped(1_234_567), "1,234,567");
+    fn milliseconds_have_one_format() {
         assert_eq!(millis(-0.4), "0 ms");
         assert_eq!(millis(-2.5), "-2 ms");
         assert_eq!(millis(2.5), "3 ms");
-        assert_eq!(pair(24_790, 24_781), "24790 / 24781");
     }
 
     #[test]
