@@ -29,11 +29,14 @@ async function rests(what) {
   const frame = () => page.evaluate(() => window.sloppyShell.state().frame);
   const deadline = Date.now() + 15000;
   let settled = await frame();
-  for (;;) {
-    await page.waitForTimeout(500);
+  // Longer than a second without a frame, or a page that still draws once a second would
+  // pass here and its next frame would then stand in for the wake below.
+  for (let quietSince = Date.now(); Date.now() - quietSince < 1500;) {
+    await page.waitForTimeout(250);
     const now = await frame();
-    if (now === settled) break;
+    if (now === settled) continue;
     settled = now;
+    quietSince = Date.now();
     assert.ok(Date.now() < deadline, `${what} keeps drawing with nothing changing`);
   }
   await page.mouse.move(12, 12);
