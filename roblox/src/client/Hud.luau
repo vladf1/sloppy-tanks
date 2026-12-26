@@ -675,7 +675,6 @@ local function onRoundOver(result)
 	chosen = false
 	-- Solo seats the driver on team 1. Play on receipt so rotating the phone never repeats it.
 	if result.solo and not result.endedEarly and result.winner == 1 then
-		Sounds.play("victoryBass")
 		Sounds.play("victory")
 	end
 	report.show(result, function()

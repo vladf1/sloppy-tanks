@@ -20,6 +20,7 @@ const IMPACT_INTERVAL_MS: f64 = 25.0;
 const BOT_SHOT_INTERVAL_MS: f64 = 35.0;
 const EXPLOSION_INTERVAL_MS: f64 = 70.0;
 const DESTRUCTION_INTERVAL_MS: f64 = 80.0;
+const LANDING_INTERVAL_MS: f64 = 260.0;
 const LASER_INTERVAL_MS: f64 = 50.0;
 /// Events farther than this from the listener stay silent.
 const AUDIBLE_DISTANCE: f64 = 38.0;
@@ -36,7 +37,10 @@ const HIT_GAIN: f64 = 0.14;
 /// Each kind's gain at the listener, before the distance fade.
 const EXPLOSION_GAIN: f64 = 0.45;
 const DESTRUCTION_GAIN: f64 = 0.24;
+// Let the player hear their own fire through a close volley. Guided
+// launches keep full volume as a warning, regardless of the shooter.
 const SHOT_GAIN: f64 = 0.25;
+const FIELD_SHOT_GAIN: f64 = 0.16;
 const LASER_GAIN: f64 = 0.12;
 const OTHER_GAIN: f64 = 0.18;
 /// A shorter, higher contact for a shell that keeps flying. Use the impact
@@ -45,7 +49,7 @@ const BOUNCE_RATE: f32 = 1.75;
 /// Warn of a guided Hunter launch with a higher rocket report.
 const TOW_RATE: f32 = 1.32;
 
-/// The 13 battle sounds, each one file `audio/<name>.mp3` of the shells.
+/// Battle effects and result stings, each one file `audio/<name>.mp3` of the shells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
     Shot,
@@ -56,15 +60,22 @@ pub enum Sound {
     Explosion,
     WoodBreak,
     RubbleBreak,
+    TreeFell,
+    TreeLand,
+    RoofLand,
+    TowerLand,
+    MineSet,
     Impact,
     Pickup,
     Hit,
     Laser,
     Promotion,
+    Victory,
+    Defeat,
 }
 
 impl Sound {
-    pub const ALL: [Sound; 13] = [
+    pub const ALL: [Sound; 20] = [
         Sound::Shot,
         Sound::ShotSpread,
         Sound::ShotRocket,
@@ -73,11 +84,18 @@ impl Sound {
         Sound::Explosion,
         Sound::WoodBreak,
         Sound::RubbleBreak,
+        Sound::TreeFell,
+        Sound::TreeLand,
+        Sound::RoofLand,
+        Sound::TowerLand,
+        Sound::MineSet,
         Sound::Impact,
         Sound::Pickup,
         Sound::Hit,
         Sound::Laser,
         Sound::Promotion,
+        Sound::Victory,
+        Sound::Defeat,
     ];
 
     /// The file name, which is also how the page's JSON names the sound.
@@ -91,11 +109,18 @@ impl Sound {
             Sound::Explosion => "explosion",
             Sound::WoodBreak => "wood-break",
             Sound::RubbleBreak => "rubble-break",
+            Sound::TreeFell => "tree-fell",
+            Sound::TreeLand => "tree-land",
+            Sound::RoofLand => "roof-land",
+            Sound::TowerLand => "tower-land",
+            Sound::MineSet => "mine-set",
             Sound::Impact => "impact",
             Sound::Pickup => "pickup",
             Sound::Hit => "hit",
             Sound::Laser => "laser",
             Sound::Promotion => "promotion",
+            Sound::Victory => "victory",
+            Sound::Defeat => "defeat",
         }
     }
 }
@@ -126,33 +151,23 @@ const KNOCKOUT: PlannedSound = PlannedSound {
     pan: 0.0,
 };
 
-/// Match the Roblox podium. Layer the promotion triad an octave apart
-/// on a win. The tank's own destruction already closes a failed Solo run.
+/// The final score gets one musical sting. The tank's own destruction
+/// already closes a failed Solo run.
 pub fn result_cues(
     previous: Option<&Match>,
     result: &Match,
     viewer: Team,
     mode: GameMode,
 ) -> &'static [PlannedSound] {
-    const WIN: [PlannedSound; 2] = [
-        PlannedSound {
-            sound: Sound::Promotion,
-            playback_rate: 0.575,
-            gain: 0.1,
-            pan: 0.0,
-        },
-        PlannedSound {
-            sound: Sound::Promotion,
-            playback_rate: 1.15,
-            gain: 0.135,
-            pan: 0.0,
-        },
-    ];
-    const LOSS: [PlannedSound; 1] = [PlannedSound {
-        sound: Sound::Impact,
-        playback_rate: 0.38,
-        gain: 0.15,
+    const WIN: [PlannedSound; 1] = [PlannedSound {
+        sound: Sound::Victory,
+        playback_rate: 1.0,
+        gain: 0.46,
         pan: 0.0,
+    }];
+    const LOSS: [PlannedSound; 1] = [PlannedSound {
+        sound: Sound::Defeat,
+        ..WIN[0]
     }];
     if result.phase != MatchPhase::Results
         || result.ended_early == Some(true)
@@ -189,6 +204,7 @@ pub struct SoundPlanner {
     tow: SoundLimit,
     explosion: SoundLimit,
     destruction: SoundLimit,
+    landing: SoundLimit,
     laser: SoundLimit,
 }
 
@@ -225,6 +241,7 @@ impl SoundPlanner {
         self.tow.replaceable = None;
         self.explosion.replaceable = None;
         self.destruction.replaceable = None;
+        self.landing.replaceable = None;
         self.laser.replaceable = None;
         self.far_left_impact.replaceable = None;
         self.far_right_impact.replaceable = None;
@@ -286,7 +303,11 @@ impl SoundPlanner {
             ),
             SimEventType::Shot => (
                 shot_sound(event.weapon),
-                SHOT_GAIN,
+                if pending.own {
+                    SHOT_GAIN
+                } else {
+                    FIELD_SHOT_GAIN
+                },
                 Some((&mut self.shot, BOT_SHOT_INTERVAL_MS)),
             ),
             // Other tanks’ burnouts stay inside the hull. The player's own destruction
@@ -306,11 +327,18 @@ impl SoundPlanner {
                 LASER_GAIN,
                 Some((&mut self.laser, LASER_INTERVAL_MS)),
             ),
-            SimEventType::Shatter | SimEventType::Destroy => {
+            // The tower already announces destruction at deck contact. A tree
+            // snaps before it lands, and a slope can fall off a standing house.
+            SimEventType::Landing | SimEventType::Shatter | SimEventType::Destroy => {
                 let Some(sound) = destruction_sound(event.kind, event.cover_kind) else {
                     return;
                 };
-                let throttle = (&mut self.destruction, DESTRUCTION_INTERVAL_MS);
+                let throttle = match sound {
+                    Sound::TowerLand | Sound::TreeLand | Sound::RoofLand => {
+                        (&mut self.landing, LANDING_INTERVAL_MS)
+                    }
+                    _ => (&mut self.destruction, DESTRUCTION_INTERVAL_MS),
+                };
                 (sound, DESTRUCTION_GAIN, Some(throttle))
             }
             // Match the pickup toast. A nearby tank collecting a crate should
@@ -397,9 +425,13 @@ fn shot_sound(weapon: Option<Weapon>) -> Sound {
 /// bursting a loose crate board or a watchtower part (`shatter`) breaks wood.
 fn destruction_sound(kind: SimEventType, cover_kind: Option<CoverKind>) -> Option<Sound> {
     match (kind, cover_kind) {
+        (SimEventType::Landing, Some(CoverKind::Tree)) => Some(Sound::TreeLand),
+        (SimEventType::Landing, Some(CoverKind::House)) => Some(Sound::RoofLand),
+        (SimEventType::Destroy, Some(CoverKind::Tower)) => Some(Sound::TowerLand),
         (SimEventType::Shatter, _) => Some(Sound::WoodBreak),
         (SimEventType::Destroy, Some(CoverKind::Drum)) => None,
-        (SimEventType::Destroy, Some(CoverKind::Tree | CoverKind::Timber | CoverKind::Cargo)) => {
+        (SimEventType::Destroy, Some(CoverKind::Tree)) => Some(Sound::TreeFell),
+        (SimEventType::Destroy, Some(CoverKind::Timber | CoverKind::Cargo)) => {
             Some(Sound::WoodBreak)
         }
         (SimEventType::Destroy, _) => Some(Sound::RubbleBreak),
@@ -438,12 +470,11 @@ mod tests {
         assert!(cues(None, &result).is_empty());
         result.phase = MatchPhase::Results;
         let win = cues(None, &result);
-        assert_eq!(win.len(), 2);
-        assert!(
-            win.iter()
-                .all(|v| v.sound == Sound::Promotion && v.pan == 0.0)
+        assert_eq!(win.len(), 1);
+        assert_eq!(
+            (win[0].sound, win[0].pan, win[0].playback_rate),
+            (Sound::Victory, 0.0, 1.0)
         );
-        assert_eq!(win[0].playback_rate * 2.0, win[1].playback_rate);
         assert_eq!(result_cues(None, &result, Team::Blue, GameMode::Solo), win);
         assert!(cues(Some(&result), &result).is_empty());
         let mut next = result.clone();
@@ -458,7 +489,7 @@ mod tests {
         assert!(matches!(
             cues(None, &result),
             [PlannedSound {
-                sound: Sound::Impact,
+                sound: Sound::Defeat,
                 ..
             }]
         ));
@@ -631,18 +662,13 @@ mod tests {
 
     #[test]
     fn cover_destruction_uses_material_sounds_while_drums_defer_to_their_blast() {
-        for wood in [CoverKind::Tree, CoverKind::Timber, CoverKind::Cargo] {
+        for wood in [CoverKind::Timber, CoverKind::Cargo] {
             assert_eq!(
                 destruction_sound(SimEventType::Destroy, Some(wood)),
                 Some(Sound::WoodBreak)
             );
         }
-        for rubble in [
-            CoverKind::Tower,
-            CoverKind::Rock,
-            CoverKind::Concrete,
-            CoverKind::House,
-        ] {
+        for rubble in [CoverKind::Rock, CoverKind::Concrete, CoverKind::House] {
             assert_eq!(
                 destruction_sound(SimEventType::Destroy, Some(rubble)),
                 Some(Sound::RubbleBreak)
@@ -674,7 +700,9 @@ mod tests {
     fn events_choose_their_sound_and_kind_gain() {
         let mut shot = event(SimEventType::Shot, 0.0, 0.0);
         let voice = only(&shot).unwrap();
-        assert_eq!((voice.sound, voice.gain), (Sound::Shot, SHOT_GAIN));
+        assert_eq!((voice.sound, voice.gain), (Sound::Shot, FIELD_SHOT_GAIN));
+        shot.own = true;
+        assert_eq!(only(&shot).unwrap().gain, SHOT_GAIN);
         for (weapon, sound) in [
             (Weapon::Standard, Sound::Shot),
             (Weapon::Spread, Sound::ShotSpread),
@@ -1000,6 +1028,29 @@ mod tests {
     }
 
     #[test]
+    fn landing_is_distinct_from_the_break_and_does_not_stack_per_tile() {
+        for (kind, sound) in [
+            (CoverKind::House, Sound::RoofLand),
+            (CoverKind::Tree, Sound::TreeLand),
+        ] {
+            let mut landed = destroy(kind);
+            landed.event.kind = SimEventType::Landing;
+            let mut planner = SoundPlanner::default();
+            let cues = plan_at(
+                &mut planner,
+                0.0,
+                &[destroy(kind), landed.clone(), landed.clone()],
+            );
+            assert_eq!(cues, [only(&destroy(kind)).unwrap().sound, sound]);
+            assert!(plan_at(&mut planner, LANDING_INTERVAL_MS - 1.0, &[landed]).is_empty());
+        }
+        assert_eq!(
+            only(&destroy(CoverKind::Tower)).unwrap().sound,
+            Sound::TowerLand
+        );
+    }
+
+    #[test]
     fn scenery_throttling_does_not_swallow_a_vehicle_explosion() {
         let mut planner = SoundPlanner::default();
         let tree_then_death = [
@@ -1008,7 +1059,7 @@ mod tests {
         ];
         assert_eq!(
             plan_at(&mut planner, 0.0, &tree_then_death),
-            [Sound::WoodBreak, Sound::Explosion]
+            [Sound::TreeFell, Sound::Explosion]
         );
         // A drum's shell is silent and spends no destruction interval; its blast plays.
         let mut planner = SoundPlanner::default();

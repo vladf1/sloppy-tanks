@@ -7,6 +7,28 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local right = Vector3.new(1, 0, 0)
 	local origin = Vector3.zero
 
+	test("every arena has its own uploaded score, quieter on pause", function()
+		local sources = shared("AudioAssets")
+		local seen = {}
+		for _, map in shared("Layout").order do
+			local score, gain = planner.score(map, true, false)
+			local paused, quiet = planner.score(map, true, true)
+			assert(score and sources[score] and not seen[sources[score]])
+			seen[sources[score]] = true
+			assert(paused == score and quiet > 0 and quiet < gain)
+		end
+		assert(planner.score("Village", false, false) == "garage")
+	end)
+	test("heavy landings have their own clock, separate from destruction", function()
+		for _, cue in { "tree-land", "roof-land", "tower-land" } do
+			local last = {}
+			assert(shared("AudioAssets")[cue])
+			assert(planner.plan(last, 0, "tree-fell", origin, right))
+			assert(planner.plan(last, 0, cue, origin, right))
+			assert(not planner.plan(last, 200, cue, origin, right))
+			assert(planner.plan(last, 260, cue, origin, right))
+		end
+	end)
 	test("tank-relative sound gain and screen pan ignore camera height", function()
 		local plan = planner.plan
 		local gain, pan = plan({}, 0, "explosion", Vector3.new(0, 100, 20 * M), right)
@@ -110,7 +132,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(planner.plan(last, 0, "deploy", origin, right))
 		assert(planner.plan(last, 100, "deploy", origin, right) == nil, "double tap")
 		assert(planner.plan(last, 100, "promotion", origin, right))
-		assert(planner.cues.victory.pitch == 2 * planner.cues.victoryBass.pitch)
+		assert(planner.cues.victory.sample == "victory" and planner.cues.defeat.sample == "defeat")
 	end)
 
 	test(
@@ -139,7 +161,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		local function play(ms: number, name: string)
 			return planner.plan(last, ms, name, origin, right)
 		end
-		assert(planner.cues.ammoEmpty.pitch > 1 and planner.cues.minePlaced.pitch < 1)
+		assert(planner.cues.ammoEmpty.pitch > 1 and planner.cues.minePlaced.sample == "mine-set")
 		assert(play(0, "ammoEmpty") < planner.cues.minePlaced.gain)
 		assert(play(0, "minePlaced"))
 		assert(play(0, "impact") and play(0, "impact") and play(0, "hit"))
@@ -168,7 +190,7 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 		assert(cue == "promotion" and pitch > 1)
 		assert(planner.plan(last, 0, cue, origin, right))
 		assert(planner.plan(last, 16, "promotion", origin, right) == nil)
-		assert(planner.plan(last, 16, "victoryBass", origin, right))
+
 		assert(planner.plan(last, 16, "victory", origin, right), "round win still plays")
 		assert(planner.plan(last, 100, "promotion", origin, right))
 	end)

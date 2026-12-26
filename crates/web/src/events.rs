@@ -237,6 +237,7 @@ mod tests {
             (SimEventType::Promotion, "promotion"),
             (SimEventType::Shatter, "shatter"),
             (SimEventType::Rustle, "rustle"),
+            (SimEventType::Landing, "landing"),
         ];
         let mut events: Vec<_> = kinds
             .iter()

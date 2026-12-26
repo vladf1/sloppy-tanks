@@ -4,11 +4,11 @@ A browser tank game with destructible cover, team battles and solo survival. The
 
 ## Run
 
-Use [Bun](https://bun.sh/docs/installation) 1.4.5 and Rust through [rustup](https://rustup.rs). On macOS:
+Use [Bun](https://bun.sh/docs/installation) 1.5.0 and Rust through [rustup](https://rustup.rs). On macOS:
 
 ```sh
 brew install rustup                 # once per machine
-curl -fsSL https://bun.com/install | bash -s "bun-v1.4.5"
+curl -fsSL https://bun.com/install | bash -s "bun-v1.5.0"
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 rustup toolchain install        # in the checkout: the toolchain rust-toolchain.toml pins
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
@@ -127,6 +127,8 @@ by code or invite link still shows it.
 | V / ◎ button       | Toggle the first-person view from the turret             |
 | Escape / Pause     | Pause                                                    |
 | ⚙ button           | Settings: sound, graphics, debug tools, privacy          |
+
+In Settings, **Master volume** controls all audio. Turn **Music** down to zero to keep only the engine and battle effects. Choose **Save** to keep both levels. In the browser, sound starts after a click, tap or key press. The garage theme plays in setup and between rounds. Each map has its own battle score, including the two debug maps. Pine Village has a woodwind and horn theme, Harbor Havoc a breakbeat, Dusty Dig a desert guitar chase and Neighborhood a funk groove. The score quiets when you pause and the engine rises with the tank's speed. Listen for the snap of a falling tree, the thud of its crown landing, falling roofs and the watchtower hitting the ground.
 
 Settings' **Graphics: Auto / High / Medium / Low** is saved like the other choices. Auto keeps the frame rate smooth: desktops start with the full picture, while tablets and phones start on Medium at one rendered pixel per CSS pixel, tablets without multisampling. As the frames allow, Auto lowers or raises the 3D scene's resolution in small steps and the quality tier with it. High is the full picture; Medium drops ambient occlusion and fine ground and cloud detail; Low also drops bloom and halves the shadow map. A fixed tier draws at full resolution and never adapts, and High also keeps multisampling on a tablet after a reload. Stats for nerds (`?debug`, then N) shows the tier, the render scale and the GPU's frame time.
 
@@ -397,16 +399,16 @@ its bottom-left corner (`links::APP_STORE`).
 
 Runtime textures, tank previews and sounds are checked in under `public/`. Development and production builds use these files directly. Regenerate them only when changing artwork or sound:
 
-| Command                         | Output / requirements                                                                                                            |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `bun run generate:textures`     | Procedural pickup, house, barrel and armor artwork, followed by texture optimization; requires `cwebp`                           |
-| `bun run optimize:textures`     | Optimized runtime textures from preserved sources; requires `cwebp`                                                              |
-| `bun run generate:ammo`         | The four special-ammunition pictograms; requires `cwebp`                                                                         |
-| `bun run generate:pickup-atlas` | The shared pickup atlas, painted procedurally by its generator script alone; also run by `generate:textures` and `generate:ammo` |
-| `bun run generate:previews`     | Tank selection WebPs rendered from the actual models; requires Google Chrome                                                     |
-| `bun run generate:audio`        | The native apps' thirteen MP3 effects (the page makes its own, `src/sounds.ts`); requires FFmpeg                                 |
-| `bun run generate:favicon`      | `public/favicon.svg`, from the square game icon                                                                                  |
-| `bun run generate:app-icons`    | The favicon, Home Screen icons in `public/icons/` and Mac app icon from `assets/game-icon.png`                                   |
+| Command                           | Output / requirements                                                                                                            |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `bun run generate:textures`       | Procedural pickup, house, barrel and armor artwork, followed by texture optimization; requires `cwebp`                           |
+| `bun run optimize:textures`       | Optimized runtime textures from preserved sources; requires `cwebp`                                                              |
+| `bun run generate:ammo`           | The four special-ammunition pictograms; requires `cwebp`                                                                         |
+| `bun run generate:pickup-atlas`   | The shared pickup atlas, painted procedurally by its generator script alone; also run by `generate:textures` and `generate:ammo` |
+| `bun run generate:previews`       | Tank selection WebPs rendered from the actual models; requires Google Chrome                                                     |
+| `bun run generate:audio <folder>` | Encode edited WAV masters from the given folder to matching MP3s in `public/audio/` with FFmpeg and libmp3lame                   |
+| `bun run generate:favicon`        | `public/favicon.svg`, from the square game icon                                                                                  |
+| `bun run generate:app-icons`      | The favicon, Home Screen icons in `public/icons/` and Mac app icon from `assets/game-icon.png`                                   |
 
 On macOS, install the offline encoders with `brew install webp ffmpeg`.
 
@@ -471,9 +473,10 @@ and the SSH fallback.
 
 `DEPLOY_BASE` controls the Vite asset URLs. The page is one WebAssembly file (the shell,
 with the engine and menus), emitted as a hashed asset, beside the textures it fetches and
-the fonts and tank previews `index.html` downloads with it (the page makes its sounds
-itself, from the formulas in `src/sounds.ts`). Its shader stages come
-as a hashed JSON file of their own, one per graphics backend, which `bun run wasm`
+the fonts and tank previews `index.html` downloads with it. Once the binary has
+downloaded, the page fetches the short MP3 effects, starting with combat sounds.
+The first click, tap or key press starts decoding them. Music loads on demand.
+The shell's shader stages come as a hashed JSON file per graphics backend, which `bun run wasm`
 generates (`crates/render/src/shader/tables.rs`). Those files keep
 their plain paths under `public/` for the tools and fixtures, and the build also emits
 each under a content-hashed name in `assets/`, with a manifest in the game page that

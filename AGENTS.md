@@ -116,7 +116,7 @@ with it.
 
 ## Normal development and validation
 
-Use Bun 1.4.5 (pinned in `.bun-version` and `package.json`) and Rust through rustup.
+Use Bun 1.5.0 (pinned in `.bun-version` and `package.json`) and Rust through rustup.
 Bun supplies installation, TypeScript checking, script execution and the native
 test runner; Vite, running on Bun, bundles the page and serves it in development.
 `rust-toolchain.toml` pins Rust with rustfmt, clippy and the
@@ -560,8 +560,8 @@ offline.
   keep for good (`scripts/hashed-assets.ts`): the renderer's textures through the
   page's manifest, and the fonts and previews that `index.html` downloads
   beside the Wasm for the shell (`crates/desktop/src/assets.rs`), which the native
-  apps embed instead. The page downloads no sounds: it makes them from their formulas
-  when it starts (`src/sounds.ts`), and the apps embed MP3s of the same samples. Do not
+  apps embed instead. The page fetches the same MP3s the apps embed through the
+  hashed manifest, loading the score on demand (`audio/web.rs`). Do not
   embed files in the page's Wasm, which downloads again
   with every release that changes its code, nor fetch a runtime file by its plain path
   from the game page.

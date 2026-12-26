@@ -66,6 +66,7 @@ web-sys = { workspace = true, features = [
   "AudioBuffer",
   "AudioBufferSourceNode",
   "AudioContext",
+  "AudioContextState",
   "AudioDestinationNode",
   "AudioNode",
   "AudioParam",

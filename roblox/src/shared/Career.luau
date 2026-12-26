@@ -465,7 +465,9 @@ local function readGear(raw: any, points: number, bests: Bests): Gear
 	return selections
 end
 
+export type Music = { volume: number, changed: number }
 export type Profile = {
+	music: Music,
 	daily: Daily.History,
 	bests: Bests,
 	gear: Gear,
@@ -481,6 +483,15 @@ function Career.read(raw: any): Profile
 	local points = math.max(0, math.floor(tonumber(data.points) or 0))
 	local bests = Career.mergeBests({}, data.bests)
 	return {
+		music = if type(data.music) == "table"
+				and type(data.music.volume) == "number"
+				and data.music.volume >= 0
+				and data.music.volume <= 100
+			then {
+				volume = math.round(data.music.volume),
+				changed = tonumber(data.music.changed) or 0,
+			}
+			else { volume = 50, changed = 0 },
 		daily = Daily.merge(data.daily, {}),
 		bests = bests,
 		gear = readGear(data.gear, points, bests),
@@ -501,9 +512,13 @@ function Career.merge(
 	firstKO: boolean?,
 	gear: Gear?,
 	bests: Bests?,
-	daily: Daily.History?
+	daily: Daily.History?,
+	music: Music?
 ): Profile
 	local data = Career.read(raw)
+	if music and music.changed > data.music.changed then
+		data.music = music
+	end
 	data.bests = Career.mergeBests(data.bests, bests)
 	-- The account flag is also the receipt across retries and server transfers.
 	if firstKO and not data.firstKO then

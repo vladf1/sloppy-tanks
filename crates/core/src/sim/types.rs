@@ -636,6 +636,8 @@ pub enum SimEventType {
     /// A shell flew through a tree's leaves: `x`/`z`/`height` where, `id` the tree's
     /// cover. They spray; nothing breaks.
     Rustle,
+    /// First contact of a falling tree or roof, at the fallen body's position.
+    Landing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

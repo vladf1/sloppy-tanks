@@ -140,7 +140,7 @@ pub const GROUNDS: [(&str, GroundKind); 2] = [
     ("dry-grass", GroundKind::DryGrass),
     ("packed-dirt", GroundKind::PackedDirt),
 ];
-pub const EVENT_TYPES: [(&str, SimEventType); 15] = [
+pub const EVENT_TYPES: [(&str, SimEventType); 16] = [
     ("debris-impact", SimEventType::DebrisImpact),
     ("notice", SimEventType::Notice),
     ("shot", SimEventType::Shot),
@@ -156,6 +156,7 @@ pub const EVENT_TYPES: [(&str, SimEventType); 15] = [
     ("promotion", SimEventType::Promotion),
     ("shatter", SimEventType::Shatter),
     ("rustle", SimEventType::Rustle),
+    ("landing", SimEventType::Landing),
 ];
 pub const DAMAGE_CAUSES: [(&str, DamageCause); 10] = [
     ("standard", DamageCause::Standard),
@@ -238,7 +239,7 @@ const PICKUP_NAMES: [&str; 9] = names(&PICKUP_KINDS);
 const PHASE_NAMES: [&str; 4] = names(&MATCH_PHASES);
 const GROUND_NAMES: [&str; 2] = names(&GROUNDS);
 const MAP_NAMES: [&str; 6] = names(&MAP_MODES);
-const EVENT_NAMES: [&str; 15] = names(&EVENT_TYPES);
+const EVENT_NAMES: [&str; 16] = names(&EVENT_TYPES);
 const CAUSE_NAMES: [&str; 10] = names(&DAMAGE_CAUSES);
 const DEATH_STYLE_NAMES: [&str; 1] = names(&DEATH_STYLES);
 

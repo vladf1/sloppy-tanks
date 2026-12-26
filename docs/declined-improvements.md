@@ -94,8 +94,15 @@ Recorded so they are not retried without a new reason:
   maximum compression.
 - **Combining the textures into one file:** under 1%, since WebP is already
   compressed.
-- **Delaying the former sound downloads:** a round's first sound could come out
-  silent. The page now synthesizes its audio during startup.
+- **Delaying effect downloads until GO** risks losing the first shots of a round.
+  The page starts fetching short clips once the game binary has downloaded, so
+  they leave its bandwidth free and can load during setup. The first gesture
+  starts decoding. The larger scores load on demand at low priority.
+- **One MP3 sprite for seven combat effects** saved 1.3 KB, but delayed the
+  first shot. With combat effects loading first, separate files made the shot
+  playable in 221 ms versus 261 ms for the sprite (local HTTP/2, 4 Mbps, 80 ms
+  latency, median of five cold Chrome runs per version). The sprite made the
+  whole combat set ready 14 ms sooner. Keep the clips separate.
 - **Shortening the menu's 250 ms fade:** the menu is already drawn and clickable
   under it.
 - **The performance backlog's declined items** ([`performance-proposals.md`](performance-proposals.md#outcome), December 2026): each was implemented or profiled and set aside for a measured reason listed there. Two are worth knowing before trying again: removing `Contact::Nothing` colliders from Rapier changes seeded matches (collider handles and tree order move), and resting debris cannot fill freed slots without moving pixels, because flat pieces tie in depth.

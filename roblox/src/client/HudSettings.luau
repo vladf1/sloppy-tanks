@@ -15,6 +15,8 @@ local UserInputService = game:GetService("UserInputService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local PerfTier = require(Shared:WaitForChild("PerfTier"))
 
+local Net = require(Shared.Net)
+local player = game:GetService("Players").LocalPlayer
 local Controls = require(script.Parent.Controls)
 local HudBackdrop = require(script.Parent.HudBackdrop)
 local HudKit = require(script.Parent.HudKit)
@@ -294,7 +296,97 @@ local function choice(
 	end
 end
 
-type Draft = { touch: string, graphics: PerfTier.Setting }
+type Draft = { touch: string, graphics: PerfTier.Setting, music: number, edited: boolean }
+
+local function musicSlider(rows: ScrollingFrame, rect: Rect, draft: Draft): () -> ()
+	local width = rect.Width - 66
+	local middle = rect.Height / 2
+	local button = create("TextButton", {
+		Name = "MusicSlider",
+		Text = "",
+		BackgroundTransparency = 1,
+		AutoButtonColor = false,
+		Position = UDim2.fromOffset(rect.Min.X, rect.Min.Y),
+		Size = UDim2.fromOffset(rect.Width, rect.Height),
+		Parent = rows,
+	})
+	local track = HudKit.rect(button, 10, middle - 4, width, 8, hex(0x050d1c), 0.9, 4)
+	local fill = HudKit.rect(button, 10, middle - 4, width, 8, HudKit.GOLD, 1, 4)
+	local thumb = HudKit.rect(button, 0, middle - 10, 20, 20, HudKit.WHITE, 1, 10)
+	local label = HudKit.label({
+		Position = UDim2.fromOffset(width + 20, 0),
+		Size = UDim2.fromOffset(46, rect.Height),
+		TextSize = 14,
+		TextColor3 = HudKit.WHITE,
+		Parent = button,
+	})
+	local function paint()
+		local x = width * draft.music / 100
+		thumb.Position = UDim2.fromOffset(x, middle - 10)
+		fill.Size = UDim2.fromOffset(x, 8)
+		label.Text = tostring(draft.music) .. "%"
+	end
+	local function set(value: number)
+		draft.music = math.clamp(math.round(value), 0, 100)
+		draft.edited = true
+		paint()
+	end
+	local function drag(input: InputObject)
+		-- Measure the rendered track so the inset and width include every UIScale.
+		if track.AbsoluteSize.X > 0 then
+			set(100 * (input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X)
+		end
+	end
+	local held: InputObject? = nil
+	local function release()
+		held = nil
+		rows.ScrollingEnabled = rows.AbsoluteCanvasSize.Y > rows.AbsoluteSize.Y
+	end
+	button.InputBegan:Connect(function(input: InputObject)
+		if
+			input.UserInputType == Enum.UserInputType.Touch
+			or input.UserInputType == Enum.UserInputType.MouseButton1
+		then
+			held = input
+			rows.ScrollingEnabled = false
+			drag(input)
+		end
+	end)
+	local moved = UserInputService.InputChanged:Connect(function(input)
+		if
+			held
+			and (
+				input == held
+				or (
+					held.UserInputType == Enum.UserInputType.MouseButton1
+					and input.UserInputType == Enum.UserInputType.MouseMovement
+				)
+			)
+		then
+			drag(input)
+		end
+	end)
+	local ended = UserInputService.InputEnded:Connect(function(input)
+		if held and (input == held or input.UserInputType == Enum.UserInputType.MouseButton1) then
+			release()
+		end
+	end)
+	button.Destroying:Once(function()
+		moved:Disconnect()
+		ended:Disconnect()
+	end)
+	button.Activated:Connect(function(input: InputObject)
+		if input.KeyCode == Enum.KeyCode.ButtonA or input.KeyCode == Enum.KeyCode.Return then
+			set(if draft.music >= 100 then 0 else draft.music + 10)
+		end
+	end)
+	return function()
+		if held then
+			release()
+		end
+		paint()
+	end
+end
 
 local function buildSheet(
 	frame: Frame,
@@ -383,6 +475,9 @@ local function buildSheet(
 		"Auto adjusts effects for smoother play",
 		stacked
 	)
+	y = group(content, side, width, y + GROUP_GAP, "AUDIO")
+	local showMusic = musicSlider(content, control(y), draft)
+	y = row(content, side, width, y, "Music", "Menus and battles", stacked)
 	-- Only the rows scroll in short windows. Keep the actions clear of the
 	-- fold and the top of the plate below Roblox's menu buttons.
 	local gap = if compact then 10 else ACTIONS_GAP
@@ -439,6 +534,9 @@ local function buildSheet(
 	cancel.Activated:Connect(close)
 	save.Activated:Connect(function()
 		Controls.setTouchMode(draft.touch)
+		if draft.edited then
+			Net.remote("Command"):FireServer({ kind = "music", volume = draft.music })
+		end
 		-- Setting Auto again would discard its learned tier and timing windows.
 		-- onChange alone applies the budget when the effective tier changes.
 		if draft.graphics ~= PerfTier.setting() then
@@ -450,6 +548,7 @@ local function buildSheet(
 		content.CanvasPosition = Vector2.zero
 		showTouch(draft.touch)
 		showGraphics(draft.graphics)
+		showMusic()
 	end
 end
 
@@ -486,7 +585,8 @@ function HudSettings.build(parent: Instance): Settings
 		end
 	end
 	local offerTouch = Controls.offersTouchSetting()
-	local draft: Draft = { touch = Controls.touchMode, graphics = PerfTier.setting() }
+	local draft: Draft =
+		{ touch = Controls.touchMode, graphics = PerfTier.setting(), music = 50, edited = false }
 	local lastRoom: Vector2? = nil
 	local showDraft: (() -> ())? = nil
 	local function fit()
@@ -507,12 +607,21 @@ function HudSettings.build(parent: Instance): Settings
 				fit()
 			end
 		end)
+	local musicChanged = player:GetAttributeChangedSignal("MusicVolume"):Connect(function()
+		if frame.Visible and not draft.edited then
+			draft.music = player:GetAttribute("MusicVolume") or 50
+			fit()
+		end
+	end)
 	frame.Destroying:Once(function()
+		musicChanged:Disconnect()
 		resized:Disconnect()
 	end)
 	return {
 		open = function(onClosed: (() -> ())?)
 			closedCallback = onClosed
+			draft.music = player:GetAttribute("MusicVolume") or 50
+			draft.edited = false
 			draft.touch = Controls.touchMode
 			draft.graphics = PerfTier.setting()
 			fit()

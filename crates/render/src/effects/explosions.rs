@@ -1132,8 +1132,10 @@ impl ExplosionEffects {
     }
 
     pub fn event(&mut self, event: &SimEvent, random: &mut CosmeticRandom) {
-        // A felled tree's snap shakes dust off the ground round its stump.
-        if event.kind == SimEventType::Destroy && event.cover_kind == Some(CoverKind::Tree) {
+        // The snap raises dust at the stump, the landing where the trunk fell.
+        if matches!(event.kind, SimEventType::Destroy | SimEventType::Landing)
+            && event.cover_kind == Some(CoverKind::Tree)
+        {
             let phase = random.next_f64() * TAU;
             self.dust_skirt(event.x, event.z, TREE_SNAP_DUST, phase);
             return;
@@ -3476,6 +3478,22 @@ mod tests {
         update(&mut effects, WOOD_BURST_LIFETIME);
         assert_eq!(effects.puffs.len(), 0);
         assert_eq!(effects.active(), 0);
+    }
+
+    #[test]
+    fn tree_landing_raises_ground_dust_only_at_the_impact() {
+        let mut effects = ExplosionEffects::default();
+        let mut random = CosmeticRandom::default();
+        let mut landing = SimEvent::at(SimEventType::Landing, 3.0, -6.0);
+        landing.cover_kind = Some(CoverKind::House);
+        effects.event(&landing, &mut random);
+        assert_eq!(effects.active(), 0);
+        landing.cover_kind = Some(CoverKind::Tree);
+        effects.event(&landing, &mut random);
+        assert_eq!(effects.active(), 1);
+        let dust = effects.blasts.iter().find(|b| b.active).unwrap();
+        assert!(dust.kind == Kind::Landing);
+        assert_eq!((dust.x, dust.z), (landing.x, landing.z));
     }
 
     #[test]

@@ -103,6 +103,11 @@ return function(test, shared, root)
 		return events, emitters, sounds, images, beams
 	end
 
+	test("a roof landing plays at the contact event", function()
+		local events, _, sounds = loadClient()
+		events.Effect({ kind = "roofLand", position = r.Vector3.zero })
+		assert(#sounds == 1 and sounds[1] == "roof-land")
+	end)
 	test("pickup broadcasts show every burst and leave the chime to the private notice", function()
 		local events, emitters, sounds = loadClient()
 		for id = 1, 12 do

@@ -285,6 +285,9 @@ impl RoomSession {
         let hidden = self.hidden();
         if hidden != self.told_hidden {
             self.told_hidden = hidden;
+            if hidden && let Some(audio) = &mut self.audio {
+                audio.quiet();
+            }
             self.input.controls.clear();
             self.game.set_hidden(hidden, now_ms());
             self.pump();
@@ -306,7 +309,11 @@ impl RoomSession {
     }
 
     /// Give the window back: the room's renderer and overlay go, the rest stays.
-    pub fn into_shell(self) -> Shell {
+    pub fn into_shell(mut self) -> Shell {
+        // No frames (or visibility events) are guaranteed while the next session loads.
+        if let Some(audio) = &mut self.audio {
+            audio.quiet();
+        }
         let Self {
             window,
             prefs,
@@ -449,12 +456,15 @@ impl RoomSession {
                     && !self.hidden()
                     && let Some(audio) = &mut self.audio
                 {
-                    audio.play(sloppy_web::sounds::result_cues(
-                        self.menu.outcome.as_ref(),
-                        &outcome,
-                        team,
-                        GameMode::Team,
-                    ));
+                    audio.result(
+                        self.prefs.music,
+                        sloppy_web::sounds::result_cues(
+                            self.menu.outcome.as_ref(),
+                            &outcome,
+                            team,
+                            GameMode::Team,
+                        ),
+                    );
                 }
                 self.menu.outcome = Some(outcome);
             }
@@ -488,6 +498,8 @@ impl RoomSession {
         if let WindowEvent::RedrawRequested = event {
             return self.redraw();
         }
+        #[cfg(target_arch = "wasm32")]
+        Audio::activate(&mut self.audio, self.prefs.volume, event);
         let battle = self.battle();
         let request = self
             .input
@@ -931,6 +943,18 @@ impl RoomSession {
             self.resume_after_settings = false;
             if self.menu.menu_open {
                 self.apply(Action::Resume);
+            }
+        }
+        let audible = !self.hidden() && !self.stopped;
+        if let Some(audio) = &mut self.audio {
+            if audible {
+                audio.update(
+                    &self.prefs,
+                    room_menu::hud_phase(&self.menu),
+                    self.ui.hud.as_deref(),
+                );
+            } else {
+                audio.quiet();
             }
         }
         if self.ui.stats_due(now, self.debug || self.prefs.debug) {
