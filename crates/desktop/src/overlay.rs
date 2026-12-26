@@ -198,6 +198,10 @@ fn upload_images(context: &egui::Context, painter: &mut Painter) {
 pub struct Painted {
     textures: egui::TexturesDelta,
     pixels_per_point: f32,
+    /// The pass drew exactly what the last one drew.
+    pub same: bool,
+    /// How long until egui wants the next pass (`Duration::MAX`: until an event).
+    pub repaint_after: std::time::Duration,
 }
 
 pub struct Overlay {
@@ -414,6 +418,11 @@ impl Overlay {
         Painted {
             textures: output.textures_delta,
             pixels_per_point: output.pixels_per_point,
+            same,
+            repaint_after: output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(std::time::Duration::ZERO, |viewport| viewport.repaint_delay),
         }
     }
 
