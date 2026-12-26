@@ -14,7 +14,10 @@
 // `--engine` builds the `sloppy-web` engine alone instead, into `src/generated/engine/`:
 // the game preview (`tools/game-preview.html`), the `tests/*.browser.html` fixtures and
 // the Node multiplayer checks' `WireView` (`scripts/wire-view.mjs`) use it. `--all`
-// builds both, as `bun run build` does for the type check. `--labs` builds the engine
+// builds both, as `bun run build` does for the type check, all of them at once: Cargo locks
+// a target directory while it builds in it, so the engine has its own (`target/engine`)
+// beside the two shells'. Most of each build is one thread (a single code unit per crate,
+// then fat LTO), so together they take little longer than the slowest alone. `--labs` builds the engine
 // with the development labs (`RenderLab`, `EffectsLab`, the `labs` feature of
 // `sloppy-web`) into `src/generated/engine-labs/`, so a lab build never replaces the
 // engine the fixtures load.
@@ -69,6 +72,7 @@ const ENGINE = {
   package: "sloppy-web",
   binary: "sloppy_web",
   features: ["--features", "webgpu,js-api"],
+  targetDir: "target/engine",
   dir: "src/generated/engine",
   outName: "engine",
 };
@@ -76,6 +80,7 @@ const LABS = {
   package: "sloppy-web",
   binary: "sloppy_web",
   features: ["--features", "webgpu,labs"],
+  targetDir: "target/engine",
   dir: "src/generated/engine-labs",
   outName: "engine",
 };
@@ -162,7 +167,7 @@ const builds = process.argv.includes("--labs")
           : [SHELL, SHELL_WEBGL];
 // Shader tables ------------------------------------------------------------------------
 // The page's shell draws shader variants the build generated rather than assembling them
-// (crates/render/src/shader/tables.rs): before it builds, the native `shader-tables`
+// (crates/render/src/shader/tables.rs): beside its build, the native `shader-tables`
 // generator writes every variant either backend can ask for into `src/generated/shaders/`,
 // which index.html fetches beside the binary. It writes only the tables of the backends
 // this run builds, so another backend's binary keeps the tables it was built with. It is
@@ -195,9 +200,15 @@ try {
     ...(builds.includes(SHELL) ? ["webgpu"] : []),
     ...(builds.includes(SHELL_WEBGL) ? ["webgl"] : []),
   ];
-  if (backends.length > 0) await shaderTables(backends);
-  for (const target of builds) {
-    await build(target);
+  // The binaries read the tables only at run time, so nothing here waits for another.
+  // A failure stops the script once every build has ended, not with Cargo still running.
+  const results = await Promise.allSettled([
+    ...(backends.length > 0 ? [shaderTables(backends)] : []),
+    ...builds.map(build),
+  ]);
+  const failed = results.filter((result) => result.status === "rejected");
+  if (failed.length > 0) {
+    throw new Error(failed.map((result) => result.reason.message).join("\n"));
   }
 } catch (error) {
   console.error(error.message);
