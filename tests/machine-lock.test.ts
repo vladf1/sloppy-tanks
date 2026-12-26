@@ -62,3 +62,22 @@ test("a killed holder blocks nobody", async () => {
   await once(child, "exit");
   (await take(true, "after the crash"))();
 });
+
+test("a cancelled command's own processes end before its place is given back", async () => {
+  // The shell dies of the signal at once and would leave its sleep running.
+  const wrapper = spawn(
+    process.execPath,
+    ["scripts/machine-lock.mjs", "shared", "--", "sh", "-c", "sleep 60 & echo $!; wait"],
+    {
+      stdio: ["ignore", "pipe", "inherit"],
+      env: { ...process.env, SLOPPY_MACHINE_LOCK_FILE: file },
+    },
+  );
+  const [output] = await once(wrapper.stdout, "data");
+  const sleeper = Number(String(output));
+  expect(process.kill(sleeper, 0)).toBe(true);
+  wrapper.kill("SIGTERM");
+  await once(wrapper, "exit");
+  expect(() => process.kill(sleeper, 0)).toThrow();
+  (await take(true, "timing", 0))();
+});

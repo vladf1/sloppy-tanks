@@ -24,6 +24,9 @@ const POLL_MS = 1000;
 const HELD = "SLOPPY_MACHINE_LOCK";
 /** sysexits.h's EX_TEMPFAIL: nothing ran, try again later. */
 const EXIT_BUSY = 75;
+/** How long a cancelled command's processes have to end by themselves. */
+const STOP_GRACE_MS = 10_000;
+const STOP_POLL_MS = 100;
 
 function openQueue(file) {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -117,6 +120,61 @@ export async function takeMachine({
   return release;
 }
 
+/** Every running process, by pid, with its parent and when it started. */
+function runningProcesses() {
+  const listed = spawnSync("ps", ["-axo", "pid=,ppid=,stat=,lstart="], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  if (listed.error) throw listed.error;
+  return new Map(
+    listed.stdout
+      .split("\n")
+      .map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+([^Z\s]\S*)\s+(.+)$/))
+      .filter(Boolean)
+      .map(([, pid, parent, , started]) => [Number(pid), { parent: Number(parent), started }]),
+  );
+}
+
+function signalProcess(pid, signal) {
+  try {
+    process.kill(pid, signal);
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
+}
+
+/**
+ * Pass `signal` to process `root` and everything it started, and wait until all of them
+ * have ended, killing what outlasts the grace. A build script dies of the signal at once
+ * while its compilers run on, so the processes are listed before any is signalled.
+ */
+async function stopTree(root, signal) {
+  const stopping = new Map();
+  const killAt = Date.now() + STOP_GRACE_MS;
+  for (let first = true; ; first = false) {
+    const running = runningProcesses();
+    for (const [pid, started] of stopping) {
+      if (running.get(pid)?.started !== started) stopping.delete(pid);
+    }
+    const found = first && running.has(root) ? [root] : [];
+    for (const [pid, { parent }] of running) {
+      if (stopping.has(parent) && !stopping.has(pid)) found.push(pid);
+    }
+    // The list grows as it is read: each process adds its children.
+    for (const pid of found) {
+      stopping.set(pid, running.get(pid).started);
+      for (const [child, { parent }] of running) {
+        if (parent === pid && !stopping.has(child) && !found.includes(child)) found.push(child);
+      }
+    }
+    if (stopping.size === 0) return;
+    for (const pid of found) signalProcess(pid, signal);
+    if (Date.now() > killAt) for (const pid of stopping.keys()) signalProcess(pid, "SIGKILL");
+    await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS));
+  }
+}
+
 /** `takeMachine` for a script that measures: nothing to do under a lock its caller holds. */
 export async function takeMachineToMeasure(label) {
   if (process.env[HELD] === "exclusive" || process.platform === "win32") return () => {};
@@ -161,8 +219,11 @@ async function main() {
     stdio: "inherit",
     env: { ...process.env, [HELD]: mode },
   });
-  // The command decides how to end; the lock is given back once it has.
-  for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
+  // A cancelled command gives the lock back once everything it started has ended too.
+  let stopped;
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.on(signal, () => (stopped ??= stopTree(child.pid, signal)));
+  }
   const status = await new Promise((resolve) => {
     child.on("error", (error) => {
       console.error(`machine-lock: ${error.message}`);
@@ -170,6 +231,7 @@ async function main() {
     });
     child.on("exit", (code, signal) => resolve(signal ? 1 : code));
   });
+  await stopped;
   release();
   return status;
 }
