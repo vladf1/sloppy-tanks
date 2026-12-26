@@ -212,6 +212,16 @@ result from one category does not prove the others. Preserve outliers and
 disclose sample counts instead of reporting a clean percentile that discarded
 a slow run.
 
+Agents that share a Mac spend most of their time waiting for each other's
+measurements, so keep the machine-wide part short. Take a lock on the machine only
+for the timed run itself: build every candidate, write the scripts and try them out
+before taking it, and release it before reading captures or writing up. Time the
+candidates that are ready in one run (`--build` repeats) instead of queueing a run
+for each. Start a long command in the background and work on something that does not
+need its result until it reports, rather than sleeping in a loop. Where a script has
+to wait for a file or a log line, have it end as soon as the job it waits for exits,
+not only on success, and give it a deadline.
+
 Separate page runs of one build drift 2x on a developer Mac, so compare render
 CPU (`renderMs`, the engine's presentation and `Renderer::render`, or a whole frame's
 animation-frame callbacks, which include egui's layout and drawing) between builds
