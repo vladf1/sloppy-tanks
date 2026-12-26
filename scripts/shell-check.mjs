@@ -12,6 +12,7 @@ import {
   openShell,
   shellDebug,
   untilState,
+  webglOnly,
 } from "./browser-helpers.mjs";
 
 const out = "artifacts/performance/shell-check";
@@ -22,11 +23,37 @@ const { browser, page, errors } = await launchGame({
 });
 const shot = (name) => page.screenshot({ path: `${out}/${name}.png` });
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+/** The render passes the page draws in its next frames, per frame. */
+const passesPerFrame = () =>
+  page.evaluate(async () => {
+    const frame = () => window.sloppyShell.frame([]);
+    const prototype = GPUCommandEncoder.prototype;
+    const { beginRenderPass } = prototype;
+    let passes = 0;
+    prototype.beginRenderPass = function (descriptor) {
+      passes++;
+      return beginRenderPass.call(this, descriptor);
+    };
+    const first = (await frame()).frame;
+    passes = 0;
+    let state;
+    for (let count = 0; count < 10; count++) state = await frame();
+    prototype.beginRenderPass = beginRenderPass;
+    return passes / (state.frame - first);
+  });
 
 try {
   await openShell(page);
   await untilState(page, (state) => state.ready, { what: "the arena ready" });
   await shot("battle-setup");
+  // The menu hides the arena, so its frames are the menu's one pass.
+  if (!webglOnly) {
+    await untilState(page, (state) => state.extras.stats.view.libraryPending === 0, {
+      extras: ["stats"],
+      what: "the wrecks built behind Battle Setup",
+    });
+    assert.equal(await passesPerFrame(), 1, "render passes in a Battle Setup frame");
+  }
 
   // Battle Setup's choices reach the saved record and the arena.
   await clickWidget(page, "Harbor Havoc");
@@ -48,6 +75,7 @@ try {
   assert.equal(state.extras.debug.human.kind, "scout");
   const bodies = state.extras.debug.bodies;
   await shot("round");
+  if (!webglOnly) assert.ok((await passesPerFrame()) > 2, "the round draws the arena");
 
   // The drive keys move the tank.
   const start = state.extras.debug.human;
