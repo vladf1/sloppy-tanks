@@ -11,6 +11,14 @@
 // `no-transform`, which keeps the ETag the asset service gives it (the hash of that
 // copy, so it changes exactly when the page does); the browser's next visit names it in
 // `If-None-Match`, the asset service answers 304, and nothing downloads.
+//
+// An engine binary or shader table is also a compression dictionary for the next
+// release's (dictionaries.mjs). A browser that kept one says so in `Available-Dictionary`,
+// and gets only the difference when the deploy wrote it (deltas.mjs). Cloudflare removes
+// that header unless the zone lets it through (README), and then every answer is the
+// Brotli or gzip copy.
+
+import { deltaPath, dictionaryPattern } from "./dictionaries.mjs";
 
 /** The precompressed files under `/assets/`, by extension, with the type each is served
  * as; a browser keeps them for good. */
@@ -51,7 +59,8 @@ export default {
   },
 };
 
-export function preferredEncoding(acceptEncoding) {
+/** The quality `acceptEncoding` gives each coding it names, 0 for one it gives wrongly. */
+function encodingQualities(acceptEncoding) {
   const qualityByEncoding = new Map();
 
   for (const entry of (acceptEncoding ?? "").toLowerCase().split(",")) {
@@ -71,7 +80,11 @@ export function preferredEncoding(acceptEncoding) {
     }
     qualityByEncoding.set(coding.trim(), quality);
   }
+  return qualityByEncoding;
+}
 
+export function preferredEncoding(acceptEncoding) {
+  const qualityByEncoding = encodingQualities(acceptEncoding);
   const wildcardQuality = qualityByEncoding.get("*") ?? 0;
   const brotliQuality = qualityByEncoding.get("br") ?? wildcardQuality;
   const gzipQuality = qualityByEncoding.get("gzip") ?? wildcardQuality;
@@ -83,6 +96,18 @@ export function preferredEncoding(acceptEncoding) {
     return "gzip";
   }
   return null;
+}
+
+/** The SHA-256, in hex, of the dictionary a request offers for a `dcb` answer, or null.
+ * The header holds it as a structured field: base64 between colons. */
+export function offeredDictionary(availableDictionary, acceptEncoding) {
+  const base64 = /^:([A-Za-z0-9+/]{43}=):$/.exec(availableDictionary?.trim() ?? "")?.[1];
+  if (!base64 || !(encodingQualities(acceptEncoding).get("dcb") > 0)) {
+    return null;
+  }
+  return Array.from(atob(base64), (byte) => byte.charCodeAt(0).toString(16).padStart(2, "0")).join(
+    "",
+  );
 }
 
 async function fetchCompressedAsset(request, assets, path) {
@@ -100,13 +125,26 @@ async function fetchCompressedAsset(request, assets, path) {
     return null;
   }
 
-  const compressedUrl = new URL(request.url);
-  const extension = encoding === "br" ? ".br" : ".gz";
-  compressedUrl.pathname = path + extension;
+  const pattern = dictionaryPattern(path);
+  const dictionary =
+    pattern && offeredDictionary(request.headers.get("Available-Dictionary"), acceptEncoding);
+  const response =
+    (dictionary && (await fetchEncoded(request, assets, deltaPath(path, dictionary), "dcb"))) ||
+    (await fetchEncoded(request, assets, path + (encoding === "br" ? ".br" : ".gz"), encoding));
+  if (response && pattern) {
+    response.headers.set("Use-As-Dictionary", `match="${pattern}"`);
+    response.headers.set("Vary", "Accept-Encoding, Available-Dictionary");
+  }
+  return response;
+}
 
-  const compressedRequest = new Request(compressedUrl, request);
-  compressedRequest.headers.set("Accept-Encoding", "identity");
-  const response = await assets.fetch(compressedRequest);
+/** The stored file at `path`, which holds an asset in `encoding`, or null without one. */
+async function fetchEncoded(request, assets, path, encoding) {
+  const storedUrl = new URL(request.url);
+  storedUrl.pathname = path;
+  const storedRequest = new Request(storedUrl, request);
+  storedRequest.headers.set("Accept-Encoding", "identity");
+  const response = await assets.fetch(storedRequest);
 
   if (response.status !== 200 && response.status !== 304) {
     return null;

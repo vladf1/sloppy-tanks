@@ -523,3 +523,37 @@ The game page goes this way for its ETag: Cloudflare sends its own compressed co
 HTML file without one, so each visit downloaded the whole page, while the precompressed
 copy keeps the asset service's ETag and a returning visit gets a 304
 (`curl -sI -H 'Accept-Encoding: br' <site>/` shows `etag`).
+
+### What a returning player downloads after a release
+
+A release that changes code renames the page's binary, so a returning player would
+download all 2.3 MB of it again. A browser with Compression Dictionary Transport (RFC
+9842: Chrome and Edge 130 and newer) offers the binary it already has, and the Worker
+answers with only the difference, about 0.03 MB for a small change and 0.3 MB for a large
+one. The shader tables go the same way. After precompressing, both deploys run
+`deploy/site/deltas.mjs`: it reads the site's list of versions (`/dictionaries.json`),
+downloads the Brotli copies of the last five versions of each file, and writes the
+difference from each beside the new file, checked by decoding it. The old copies and the
+list go out again with the build, for the next deploy to read. When the site cannot be
+read, the release goes out without deltas and players get the Brotli copies.
+
+Cloudflare removes the headers this needs until the `sloppytanks.com` zone passes them
+through, and until then every player gets the Brotli copies. The setting is in beta, and
+switching it off again brings the full downloads back at once. To
+turn it on, open **Speed > Settings > Content Optimization** and switch on **Shared
+Dictionaries**, or set `shared_dictionary_mode` to `passthrough` through the API. It covers
+both `sloppytanks.com` and `dev.sloppytanks.com`. Players' browsers keep a dictionary only
+from a download made while it is on, so the first release after that is still a full
+download. To check it, once two releases with different code have gone out:
+
+```sh
+site=https://sloppytanks.com
+versions=$(curl -s $site/dictionaries.json | jq -c '."/assets/sloppy-tanks_bg-*.wasm"')
+new=$(jq -r '.[0].path' <<<"$versions")
+old=$(jq -r '.[1].sha256' <<<"$versions" | xxd -r -p | base64)
+curl -s -o /dev/null -D - -H 'Accept-Encoding: br, dcb' -H "Available-Dictionary: :$old:" "$site$new"
+```
+
+It works when the answer has `content-encoding: dcb`, a `use-as-dictionary` header and a
+small `content-length`. `content-encoding: br` without `use-as-dictionary` means that
+Cloudflare still removes the headers.
