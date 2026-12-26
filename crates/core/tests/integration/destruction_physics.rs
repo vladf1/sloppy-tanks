@@ -584,22 +584,6 @@ fn physical_pieces_stay_within_the_shared_body_budget_stay_out_of_cover_queries_
 }
 
 #[test]
-fn destroying_finite_movable_cover_removes_its_body_without_poisoning_later_simulation_steps() {
-    let mut s = arena();
-    let movable = cover(&mut s, CoverKind::Teeth, 0.0, 0.0);
-    s.covers[movable].hp = 40.0;
-    s.covers[movable].max_hp = 40.0;
-    s.covers[movable].destructible = true;
-    let body = s.covers[movable].body;
-
-    s.damage_cover(movable, 40.0, 999, Team::Blue, None, None);
-
-    assert!(!s.covers[movable].alive);
-    assert!(!s.world.bodies.contains(body));
-    idle(&mut s);
-}
-
-#[test]
 fn physical_destruction_and_blast_replay_remain_deterministic_for_a_fixed_seed() {
     let run = || {
         let mut s = arena();

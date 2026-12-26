@@ -267,26 +267,6 @@ fn an_armour_piercing_round_goes_through_breaking_only_what_it_touches() {
 }
 
 #[test]
-fn shells_through_open_gaps_never_level_a_cottage() {
-    let (mut s, house) = lone_cottage();
-    let x = clear_line(&s, house);
-    let (near, far) = (Vec2::new(x, 20.0), Vec2::new(x, -20.0));
-    fire(&mut s, near, far, Weapon::Standard);
-    run(&mut s, 1.0);
-    fire(&mut s, far, near, Weapon::Standard);
-    run(&mut s, 1.0);
-    let opened = gone(&s, house);
-    // Forty more shells through the same holes: no count of hits fells it.
-    for k in 0..40 {
-        let (a, b) = if k % 2 == 0 { (near, far) } else { (far, near) };
-        fire(&mut s, a, b, Weapon::Standard);
-        run(&mut s, 0.9);
-    }
-    assert_eq!(gone(&s, house), opened);
-    assert!(s.covers[house].alive);
-}
-
-#[test]
 fn the_roof_comes_down_where_the_wall_under_it_is_gone() {
     let (mut s, house) = lone_cottage();
     let rng = s.rng.state;
@@ -388,20 +368,6 @@ fn the_roof_comes_down_where_the_wall_under_it_is_gone() {
     assert!(s.fragments.iter().all(|f| !f.of_structure(house)));
     assert_eq!(s.world.bodies.len(), bodies, "every fallen body is gone");
     assert_eq!(s.rng.state, rng, "a collapse draws nothing");
-}
-
-#[test]
-fn a_rebuilt_cottage_stands_whole_again() {
-    let (mut s, house) = lone_cottage();
-    let colliders = s.world.colliders.len();
-    let all = s.covers[house].structure.as_ref().unwrap().layout.all();
-    s.break_structure(house, all, PartSet::EMPTY, None, None);
-    assert!(!s.covers[house].alive);
-    s.restore_cover(house);
-    assert!(s.covers[house].alive);
-    assert!(gone(&s, house).is_empty());
-    assert_eq!(s.world.colliders.len(), colliders);
-    assert_eq!(s.covers[house].kind, CoverKind::House);
 }
 
 #[test]

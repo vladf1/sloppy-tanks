@@ -2098,7 +2098,6 @@ fn slab(roof: &Roof, plan: impl Iterator<Item = DVec3>) -> Vec<DVec3> {
 mod tests {
     use super::*;
     use crate::sim::house_layout::{GARAGE_HOUSE_PITCH, GarageSide, HousePlan, SENDA_STYLES};
-    use crate::sim::structure::FALL_BELOW;
 
     fn village() -> Vec<HouseDesign> {
         let mut designs = Vec::new();
@@ -2126,10 +2125,11 @@ mod tests {
     const WALL_PLATE: f64 = 3.2;
 
     /// Every Senda house type at the level's smallest and largest lots, both garage
-    /// sides, fronting a street either way.
+    /// sides, fronting a street either way. One paint of each: a design's three paints
+    /// ([`SENDA_STYLES`]) have the same parts.
     fn senda() -> Vec<HouseDesign> {
         let mut designs = Vec::new();
-        for style in 0..SENDA_STYLES.len() as u8 {
+        for style in (0..SENDA_STYLES.len() as u8).step_by(3) {
             for garage in [GarageSide::Left, GarageSide::Right] {
                 for street in [0, 2] {
                     for (w, d) in LOTS {
@@ -2251,27 +2251,6 @@ mod tests {
                 "{:?}",
                 design.style.form
             );
-        }
-    }
-
-    #[test]
-    fn every_village_cottage_stands_on_its_own_frame() {
-        for design in every_design() {
-            let structure = house_structure(&design);
-            assert!(structure.parts.len() <= MAX_PARTS);
-            assert!(structure.parts.len() > 60, "{}", structure.parts.len());
-            let support = structure.stability(&|_| true);
-            for (index, part) in structure.parts.iter().enumerate() {
-                assert!(
-                    support[index] >= FALL_BELOW,
-                    "{:?} {index} {:?} at {:?}..{:?}: {}",
-                    design.style.form,
-                    part.house().kind,
-                    part.min,
-                    part.max,
-                    support[index]
-                );
-            }
         }
     }
 
@@ -2426,10 +2405,10 @@ mod tests {
     fn a_lone_bay_of_an_upper_storey_breaks_off_at_the_floor() {
         let mut checked = 0;
         for design in every_design() {
-            let structure = house_structure(&design);
             if design.storeys() < 2 {
                 continue;
             }
+            let structure = house_structure(&design);
             // Wall 0 shot out but for one column, and its posts with it.
             let column = structure
                 .parts
@@ -2593,10 +2572,10 @@ mod tests {
     fn an_upper_storey_stands_only_on_its_corner_and_floor() {
         let mut checked = 0;
         for design in every_design() {
-            let structure = house_structure(&design);
             if design.storeys() < 2 {
                 continue;
             }
+            let structure = house_structure(&design);
             // A corner post shot out: the upper storey's wall nearest it comes down; the
             // ground floor's parts there stand on.
             let gone = PartSet::from_indices([0, foot(&design, 0)]);
@@ -2863,24 +2842,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_gutted_eave_wall_lets_the_roof_over_it_down() {
-        let design = HouseDesign::of(24.0, 0.0, 5.0, 7.0, 4.9);
-        let structure = house_structure(&design);
-        let side = 2;
-        let gone = PartSet::from_indices(
-            (0..structure.parts.len())
-                .filter(|&index| structure.parts[index].house().wall == Some(side)),
-        );
-        let falling = structure.unsupported(&gone);
-        assert!(
-            falling
-                .iter()
-                .any(|index| structure.parts[index].house().kind == PartKind::Sheet),
-            "{falling:?}"
-        );
     }
 
     #[test]

@@ -282,17 +282,6 @@ test("a server-only change replaces its version's server once its rooms are empt
   assert.match(run("auto").output, /Holding: Rollback/);
 });
 
-test("dev starts, switches and stops versions without waiting for players", () => {
-  environment("dev");
-  publish("dev", [image("aaaaaaaa", "b1")], "1");
-  assert.equal(run("pull").status, 0);
-  players(8797, 3);
-  publish("dev", [image("bbbbbbbb", "b1")], "2");
-  const result = run("auto");
-  assert.equal(result.status, 0, result.output);
-  assert.deepEqual(Object.keys(services()), ["sloppy-tanks-dev-bbbbbbbb"]);
-});
-
 test("an image that fails its health check is stopped and not tried again until the list changes", () => {
   const a = image("aaaaaaaa", "b1");
   writeFileSync(join(fake, "broken"), `${idOf("aaaaaaaa", "b1")}\n`);

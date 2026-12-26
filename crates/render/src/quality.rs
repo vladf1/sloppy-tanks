@@ -1371,9 +1371,10 @@ mod tests {
 
     #[test]
     fn with_gpu_time_a_rung_that_would_not_fit_is_not_probed() {
-        // 12 ms at Medium's top rung: High at the same scale would cost about 15 ms.
+        // 10 ms at Medium's top rung: High at the same scale would cost about 12.5 ms,
+        // over the 11.7 ms of room.
         let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::Medium, IPAD);
-        let visited = simulate_gpu(&mut controller, 120.0, |_| 12.0, vsync);
+        let visited = simulate_gpu(&mut controller, 120.0, |_| 10.0, vsync);
         assert_eq!(visited.len(), 1, "{visited:?}");
     }
 

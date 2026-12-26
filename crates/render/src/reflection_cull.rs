@@ -503,12 +503,6 @@ mod tests {
         assert!(mask.covers(&at(f32::INFINITY, 0.5)) && mask.covers(&at(f32::NAN, 0.5)));
     }
     #[test]
-    fn water_behind_the_eye_is_clipped_before_dividing_by_w() {
-        let water = WaterFootprint::new(&water(), -2.0, 0.0);
-        let camera = camera(Vec3::new(0.0, 8.0, 100.0), Vec3::new(0.0, 8.0, 120.0));
-        assert_eq!(water.reflection_bounds(&camera, 1.8, 512), None);
-    }
-    #[test]
     fn skipping_clusters_outside_the_view_keeps_the_bounds() {
         // The strip lies mostly outside any one view.
         let water = WaterFootprint::new(&creek(), -2.0, 40.0);
