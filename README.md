@@ -473,9 +473,10 @@ and the SSH fallback.
 
 `DEPLOY_BASE` controls the Vite asset URLs. The page is one WebAssembly file (the shell,
 with the engine and menus), emitted as a hashed asset, beside the textures it fetches and
-the fonts and tank previews `index.html` downloads with it. Web Audio loads the shared
-MP3 effects on activation and each looping track on demand. Its shader stages come
-as a hashed JSON file of their own, one per graphics backend, which `bun run wasm`
+the fonts and tank previews `index.html` downloads with it. Once the binary has
+downloaded, the page fetches the short MP3 effects, starting with combat sounds.
+The first click, tap or key press starts decoding them. Music loads on demand.
+The shell's shader stages come as a hashed JSON file per graphics backend, which `bun run wasm`
 generates (`crates/render/src/shader/tables.rs`). Those files keep
 their plain paths under `public/` for the tools and fixtures, and the build also emits
 each under a content-hashed name in `assets/`, with a manifest in the game page that
