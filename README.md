@@ -286,10 +286,10 @@ content version multiplayer joins send, which must match the servers' (the same 
 page carries), as well as the release and commit Battle Setup shows. It adds the Apple silicon
 and Windows targets with rustup when they are missing and uses the `desktop` Cargo profile, which
 optimizes everything for speed with fat LTO and one codegen unit. Pull-request artifacts skip
-LTO and use parallel code generation to compile faster (do not measure performance on them); main's releases and local builds
+LTO and use parallel code generation to compile faster (do not measure performance on them); App Store builds, main's Windows release and local builds
 keep the full release optimization. CI keeps separate caches for these compiler settings:
 [seed-windows-cache.yml](.github/workflows/seed-windows-cache.yml) seeds the pull requests'
-Windows cache on main, and a PR's first iOS build seeds its own. Release
+Windows cache on main, which builds the iOS simulator app as they do and so shares its cache. Release
 builds use the fat-LTO cache from main. `cargo run -p sloppy-desktop` works for quick local
 tries, but servers refuse its unstamped content version. The
 [Apps workflow](.github/workflows/desktop.yml) builds the Windows executable and the iOS

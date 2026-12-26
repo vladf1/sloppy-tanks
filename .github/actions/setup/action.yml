@@ -46,7 +46,7 @@ runs:
         done < <(rustup toolchain list --quiet)
     # Caches from main are visible to every pull request with matching settings.
     # Desktop PRs use a separate cache without LTO: seed-windows-cache.yml saves main's
-    # copy for Windows, and an iOS PR's first run saves its own for later pushes. A run saves only when it missed an exact
+    # copy for Windows, and main's own simulator build saves the iOS one. A run saves only when it missed an exact
     # key. The action skips root Cargo.toml (and ignores `key` beside `shared-key`),
     # so include its hash in the shared key. Otherwise a profile change would restore
     # incompatible builds, rebuild every crate, and never save the new outputs.
