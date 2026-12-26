@@ -80,16 +80,18 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          cargo-cache: ios-simulator-macos-26-${{ github.event_name == 'pull_request' && 'thin-16' || 'fat-1' }}
+          cargo-cache: ios-simulator-macos-26-thin-16
           js-dependencies: "false"
       # The iOS targets stay out of rust-toolchain.toml, which is part of the content
       # version; the build script adds its own, and clippy needs the simulator's first.
       - run: rustup target add aarch64-apple-ios-sim
       - run: cargo clippy --locked --profile desktop-check --target aarch64-apple-ios-sim -p sloppy-desktop --all-targets -- -D warnings
       - run: bun scripts/build-desktop.mjs --ios-simulator
+        # Nobody ships this build, so main builds it like a pull request does, and its
+        # cache is the one a new pull request starts from.
         env:
-          CARGO_PROFILE_DESKTOP_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
-          CARGO_PROFILE_DESKTOP_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
+          CARGO_PROFILE_DESKTOP_LTO: thin
+          CARGO_PROFILE_DESKTOP_CODEGEN_UNITS: "16"
       - uses: actions/upload-artifact@v7
         with:
           path: artifacts/ios-simulator/Sloppy-Tanks-*-iOS-Simulator.zip
