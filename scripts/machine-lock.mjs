@@ -217,15 +217,18 @@ async function main() {
     console.error(`machine-lock: ${error.message}`);
     return EXIT_BUSY;
   }
-  const child = spawn(command[0], command.slice(1), {
-    stdio: "inherit",
-    env: { ...process.env, [HELD]: mode },
-  });
-  // A cancelled command gives the lock back once everything it started has ended too.
+  // A cancelled command gives the lock back once everything it started has ended too. The
+  // handlers come first: a signal between the command's start and theirs would end this
+  // process alone and leave the command running.
+  let child;
   let stopped;
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, () => (stopped ??= stopTree(child.pid, signal)));
   }
+  child = spawn(command[0], command.slice(1), {
+    stdio: "inherit",
+    env: { ...process.env, [HELD]: mode },
+  });
   const status = await new Promise((resolve) => {
     child.on("error", (error) => {
       console.error(`machine-lock: ${error.message}`);
