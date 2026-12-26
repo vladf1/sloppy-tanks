@@ -1083,7 +1083,15 @@ impl MatchHost {
     }
 
     fn start(&mut self, now_ms: u64) -> Handled {
-        self.simulation = None;
+        // Held until the new round is built: a structure laid out for this map before is
+        // taken again rather than laid out anew (`HeldLayouts`).
+        let laid_out: Vec<_> = self
+            .simulation
+            .take()
+            .into_iter()
+            .flat_map(|last_round| last_round.covers)
+            .filter_map(|cover| cover.structure.map(|state| state.layout))
+            .collect();
         self.round_id += 1;
         self.cursor = 0;
         self.events.clear();
@@ -1107,6 +1115,7 @@ impl MatchHost {
                 humans_only: Some(self.settings.humans_only),
             },
         )?;
+        drop(laid_out);
         simulation.match_state.time = f64::from(self.settings.round_minutes * 60);
         simulation.projectile_moves = Some(Vec::new());
         simulation.shooter_rewind = Some(ShooterRewind::default());
@@ -1701,5 +1710,30 @@ mod tests {
         assert!(filter.accept(2.0, Some(2), Some(1.0), Some(200.0)));
         // Same piece after 4 s -> kept again.
         assert!(filter.accept(5.1, Some(1), Some(1.0), Some(200.0)));
+    }
+
+    #[test]
+    fn a_round_that_cannot_be_built_leaves_no_simulation() {
+        let mut host = MatchHost::new(MatchHostOptions {
+            room_epoch: "test-room".into(),
+            now_ms: 0,
+            token: Box::new(|| "credential-1".into()),
+            seed: 4242,
+            content_version: None,
+            names: NameRule::Typed,
+        });
+        let join = serde_json::json!({
+            "type": "join",
+            "version": PROTOCOL_VERSION,
+            "contentVersion": CONTENT_VERSION,
+            "name": "alice",
+            "kind": "balanced",
+        });
+        host.receive(1, &join.to_string(), 0);
+        host.start(0).expect("a valid seat");
+        assert!(host.simulation.is_some());
+        host.seats[0].player.name.clear();
+        host.start(0).expect_err("a seat without a name");
+        assert!(host.simulation.is_none());
     }
 }
