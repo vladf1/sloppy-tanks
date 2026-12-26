@@ -1,0 +1,35 @@
+# Pull requests build the page's Wasm with the wasm-fast profile (check.yml's site job), which
+# main never does, and a pull request can restore only its own caches and main's. This
+# builds it on main whenever the dependencies or the compiler change, so a pull request's
+# first run does not compile them all. The cache name must match check.yml's.
+name: Seed the pull-request site cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - ".cargo/**"
+      - "rust-toolchain.toml"
+      - ".github/actions/setup/**"
+      - ".github/workflows/seed-site-cache.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seed-site-cache
+  cancel-in-progress: true
+
+jobs:
+  site-fast:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          cargo-cache: site-fast
+          wasm-bindgen: "true"
+      - run: bun run wasm:all --fast
