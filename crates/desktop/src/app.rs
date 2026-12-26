@@ -43,6 +43,7 @@ use crate::overlay::Overlay;
 use crate::preferences::Preferences;
 use crate::room::{NetworkTools, RoomSession, SavedSeats};
 use crate::room_api::RoomSelection;
+use crate::stillness::{Drawn, Next, Stillness};
 use crate::tasks::Task;
 use crate::touch::{Play, Showing};
 use crate::ui::rooms::RoomsState;
@@ -617,6 +618,8 @@ struct Session {
     minimized: bool,
     /// The window took the last frame.
     frame_shown: bool,
+    /// Whether a pause or battle report has settled and needs no more frames.
+    stillness: Stillness,
     /// Battle Setup has been presented once: the arena, which the engine leaves to its
     /// first preparation step, builds only after it, so the menu shows first.
     menu_shown: bool,
@@ -707,9 +710,18 @@ impl ApplicationHandler for App {
             return;
         }
         match &self.mode {
+            // `about_to_wait` asks for the frames of a window that takes them.
+            Some(Mode::Single(session)) if session.frame_shown => {}
             Some(Mode::Single(session)) => session.window.request_redraw(),
             Some(Mode::Room(room)) => room.window.request_redraw(),
             Some(Mode::Starting(_)) | None => {}
+        }
+    }
+
+    /// Something outside the event loop woke it (`stillness::wake_loop`).
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, (): ()) {
+        if let Some(Mode::Single(session)) = &mut self.mode {
+            session.stillness.wake();
         }
     }
 
@@ -753,10 +765,13 @@ impl ApplicationHandler for App {
                 event_loop
                     .set_control_flow(ControlFlow::WaitUntil(Instant::now() + HIDDEN_RECHECK));
             }
-            Some(Mode::Single(session)) => {
-                event_loop.set_control_flow(ControlFlow::Wait);
-                session.window.request_redraw();
-            }
+            Some(Mode::Single(session)) => match session.rest(Instant::now()) {
+                Some(until) => event_loop.set_control_flow(ControlFlow::WaitUntil(until)),
+                None => {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    session.window.request_redraw();
+                }
+            },
             Some(Mode::Room(room)) => {
                 // A hidden window draws no frames; the room's heartbeat runs on anyway.
                 room.network();
@@ -918,6 +933,7 @@ impl Session {
             occluded: false,
             minimized: false,
             frame_shown: true,
+            stillness: Stillness::default(),
             menu_shown: false,
             last_frame: now_ms(),
             hud_dt: 0.0,
@@ -974,6 +990,7 @@ impl Session {
         if let WindowEvent::RedrawRequested = event {
             return self.redraw();
         }
+        self.stillness.wake();
         #[cfg(target_arch = "wasm32")]
         Audio::activate(&mut self.audio, self.prefs.volume, event);
         let battle = self.battle();
@@ -1097,6 +1114,7 @@ impl Session {
     }
 
     fn apply(&mut self, action: Action) {
+        self.stillness.wake();
         match action {
             Action::Start => {
                 if self.in_round && self.phase == MatchPhase::Results {
@@ -1417,8 +1435,9 @@ impl Session {
         Ok(status)
     }
 
-    /// One engine frame of the round; its events and HUD reach the screens.
-    fn battle_frame(&mut self, now: f64) -> Result<(), String> {
+    /// One engine frame of the round; its events and HUD reach the screens. False when
+    /// the engine skipped it while the GPU caught up.
+    fn battle_frame(&mut self, now: f64) -> Result<bool, String> {
         let input = self.input.take_input(self.first_person);
         let zoomed = input.zoom != 0.0;
         // `now` is the game's clock, which a check may hold (`automation.rs`).
@@ -1476,7 +1495,55 @@ impl Session {
         if slot(frame_slot::HUD_DUE) == 1.0 {
             self.refresh_hud();
         }
-        Ok(())
+        Ok(slot(frame_slot::RAN) == 1.0)
+    }
+
+    /// When a still screen next needs the session, its upkeep done; `None` to draw the
+    /// next frame.
+    fn rest(&mut self, now: Instant) -> Option<Instant> {
+        match self.stillness.next(now) {
+            Next::Draw => None,
+            Next::Rest { until, upkeep } => {
+                if upkeep {
+                    self.update_audio();
+                    // A GPU lost behind the menu: the next frame says so.
+                    if self.game.error().is_some() {
+                        self.stillness.wake();
+                        return None;
+                    }
+                }
+                Some(until)
+            }
+        }
+    }
+
+    /// Whether only the player changes this screen from here on: a pause or a battle
+    /// report whose textures have arrived, with nothing left to build a step a redraw.
+    fn still_screen(&mut self) -> bool {
+        self.in_round
+            && matches!(self.phase, MatchPhase::Paused | MatchPhase::Results)
+            && !(self.ui.show_nerd_stats && self.debug_tools())
+            && !self.overlay.typing()
+            && !self.preparation.prebuilding
+            && !self.ui.art.as_ref().is_some_and(ui::icons::Art::pending)
+            && self.game.renderer().textures_pending() == 0
+    }
+
+    /// Mix the music and engine sound for where the battle stands.
+    fn update_audio(&mut self) {
+        let audible = !self.hidden() && self.frame_shown && self.failure.is_none();
+        if let Some(audio) = &mut self.audio {
+            if audible {
+                let phase = if self.in_round {
+                    self.phase
+                } else {
+                    MatchPhase::Ready
+                };
+                audio.update(&self.prefs, phase, self.ui.hud.as_deref());
+            } else {
+                audio.quiet();
+            }
+        }
     }
 
     /// A dialog dims the arena this frame (pause, the results, Settings during a round),
@@ -1612,11 +1679,15 @@ impl Session {
         if !self.frame_shown && self.in_round && self.phase == MatchPhase::Playing {
             self.apply(Action::Pause);
         }
+        if self.stillness.take_rested() {
+            self.game.continue_at(now);
+        }
+        let mut engine_ran = false;
         if self.failure.is_none() && (self.frame_shown || !self.in_round) {
             let game = &mut self.game;
             self.preparation.prebuild(|| game.prebuild_step());
             let step = if self.in_round {
-                self.battle_frame(now)
+                self.battle_frame(now).map(|ran| engine_ran = ran)
             } else {
                 self.prepare()
             };
@@ -1635,19 +1706,7 @@ impl Session {
         } else if self.phase != MatchPhase::Playing {
             self.ui.tick(0.0);
         }
-        let audible = !self.hidden() && self.frame_shown && self.failure.is_none();
-        if let Some(audio) = &mut self.audio {
-            if audible {
-                let phase = if self.in_round {
-                    self.phase
-                } else {
-                    MatchPhase::Ready
-                };
-                audio.update(&self.prefs, phase, self.ui.hud.as_deref());
-            } else {
-                audio.quiet();
-            }
-        }
+        self.update_audio();
         if self.ui.stats_due(now, self.debug_tools()) {
             self.ui.stats = Some(self.game.nerd_stats());
         }
@@ -1678,8 +1737,16 @@ impl Session {
         let present_start = now_ms();
         self.parts.overlay = present_start - overlay_start;
         self.game.set_backdrop_blur(self.dialog_over_arena());
+        let (same_menus, repaint_after) = (painted.same, painted.repaint_after);
         self.overlay.present(self.game.renderer(), painted);
         self.frame_shown = self.game.renderer().frame_shown();
+        let drawn = Drawn {
+            still: self.still_screen(),
+            shown: engine_ran && self.frame_shown,
+            same_menus,
+            repaint_after,
+        };
+        self.stillness.drew(drawn, Instant::now());
         self.parts.present = now_ms() - present_start;
         if self.frame_shown {
             self.menu_shown = true;

@@ -61,6 +61,15 @@ impl FrameTimes {
         raw.min(MAX_FRAME_DELTA_SECONDS)
     }
 
+    /// Drawing stopped on purpose since the last frame: the frame at `now` follows it by
+    /// one step, so the wait neither jumps the effects ahead nor counts as a slow frame.
+    pub fn continue_at(&mut self, now: f64) {
+        // A clock autoplay's round start put infinitely long ago stays there.
+        if let Some(last) = self.last_ms.as_mut().filter(|last| last.is_finite()) {
+            *last = last.max(now - STEP * MILLISECONDS_PER_SECOND);
+        }
+    }
+
     /// The game types time a frame's simulation and drawing as it runs, so the previous
     /// frame's times are final when the next one starts: they join the averages then.
     fn average_frame_work(&mut self) {
@@ -308,6 +317,26 @@ mod tests {
         assert_eq!(times.advance(5000.0), MAX_FRAME_DELTA_SECONDS);
         times.last_ms = Some(f64::NEG_INFINITY);
         assert_eq!(times.advance(6000.0), MAX_FRAME_DELTA_SECONDS);
+    }
+
+    #[test]
+    fn a_frame_after_a_rest_follows_the_last_one_by_a_step() {
+        let mut times = FrameTimes::default();
+        for frame in 0..600 {
+            times.advance(f64::from(frame) * 1000.0 / 60.0);
+        }
+        let ten_minutes_later = times.last_ms.unwrap() + 600_000.0;
+        let average = times.average_ms;
+        times.continue_at(ten_minutes_later);
+        assert!((times.advance(ten_minutes_later) - STEP).abs() < 1e-9);
+        assert!((times.average_ms - average).abs() < 1e-3);
+        // A rest shorter than a frame hides none of it.
+        times.continue_at(ten_minutes_later + 5.0);
+        assert!((times.advance(ten_minutes_later + 5.0) - 0.005).abs() < 1e-9);
+        // Autoplay's round start after a rest still catches up in full.
+        times.last_ms = Some(f64::NEG_INFINITY);
+        times.continue_at(0.0);
+        assert_eq!(times.advance(0.0), MAX_FRAME_DELTA_SECONDS);
     }
 
     #[test]

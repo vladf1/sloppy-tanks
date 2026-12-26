@@ -471,6 +471,12 @@ sampled with `ps` over fresh browsers, is a separate measurement.
   has no first-draw compile, so its cold start (Metal cache cleared: `com.apple.metal`
   under `$(getconf DARWIN_USER_CACHE_DIR)`
   `com.apple.WebKit.GPU+org.webkit.Playwright/com.apple.WebKit.GPU/`) is not Safari's.
+- Single player's pause and battle report draw no frames once their picture has
+  settled (`crates/desktop/src/stillness.rs`), so the arena behind them holds still.
+  Every window event and shell action draws again. Anything else that changes such a
+  screen by itself must keep `Session::still_screen` false until it is done, ask egui
+  for a repaint, or call `stillness::wake_loop`; work that only needs the time (the
+  music) belongs in the session's upkeep. Rooms and Battle Setup always draw.
 - Pipelines compile on demand and stay cached; `prepare_step` and `warm_up`
   compile the arena's shadow, reflection and effect variants before the first
   gameplay frame. Validate moving cameras, first-use effects and mid-round

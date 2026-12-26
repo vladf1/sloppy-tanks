@@ -21,6 +21,27 @@ const { browser, page, errors } = await launchGame({
   consoleErrors: true,
 });
 const shot = (name) => page.screenshot({ path: `${out}/${name}.png` });
+/**
+ * A still screen (`what`) stops drawing once it has settled, and draws again when the
+ * mouse moves over it. Only `state()` reads it: asking for a frame would draw one.
+ */
+async function rests(what) {
+  const frame = () => page.evaluate(() => window.sloppyShell.state().frame);
+  const deadline = Date.now() + 15000;
+  let settled = await frame();
+  for (;;) {
+    await page.waitForTimeout(500);
+    const now = await frame();
+    if (now === settled) break;
+    settled = now;
+    assert.ok(Date.now() < deadline, `${what} keeps drawing with nothing changing`);
+  }
+  await page.mouse.move(12, 12);
+  await page.mouse.move(16, 16);
+  await page.waitForFunction((last) => window.sloppyShell.state().frame > last, settled, {
+    timeout: 5000,
+  });
+}
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 try {
@@ -88,6 +109,7 @@ try {
   // Esc pauses; RESUME carries on.
   await page.keyboard.press("Escape");
   await untilState(page, (state) => state.phase === "paused", { what: "the pause" });
+  await rests("the pause");
   await shot("paused");
   await clickWidget(page, "RESUME");
   await untilState(page, (state) => state.phase === "playing", { what: "the resume" });
@@ -103,6 +125,7 @@ try {
   // END BATTLE shows the battle report; BATTLE SETUP goes back.
   await clickWidget(page, "END BATTLE");
   await untilState(page, (state) => state.phase === "results", { what: "the battle report" });
+  await rests("the battle report");
   await shot("report");
   await clickWidget(page, "BATTLE SETUP");
   await untilState(page, (state) => !state.inRound && state.ready, {
@@ -123,7 +146,9 @@ try {
   state = await nextFrame(page);
   assert.equal(state.error, null, "renderer errors");
   assert.deepEqual(errors, []);
-  console.log("shell-check: Battle Setup, controls, pause, Settings, report and reset passed");
+  console.log(
+    "shell-check: Battle Setup, controls, pause, Settings, still screens, report and reset passed",
+  );
 } finally {
   await browser.close();
 }
