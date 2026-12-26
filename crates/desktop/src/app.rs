@@ -1674,6 +1674,9 @@ impl Session {
                 actions = ui::draw(context, ui_state, &view);
             }
         });
+        // Battle Setup's backdrop covers the arena; the failure card only dims it.
+        let covered = !self.in_round && self.failure.is_none();
+        self.game.renderer().set_scene_covered(covered);
         let target = self.game.renderer().size();
         let present_start = now_ms();
         self.parts.overlay = present_start - overlay_start;

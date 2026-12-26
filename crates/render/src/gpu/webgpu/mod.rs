@@ -297,6 +297,9 @@ pub struct Frame {
     /// Natively, the main view's targets still hold the last drawn scene, which a
     /// window frame without a new one shows again (as a canvas keeps its picture).
     scene_drawn: bool,
+    /// The overlay covers the whole window, so the scene stays out of its frames
+    /// (`Renderer::set_scene_covered`).
+    pub scene_covered: bool,
     /// In the browser, the canvas frame waits for [`Frame::present`] as a window's does
     /// natively (`Renderer::present_late`).
     #[cfg(target_arch = "wasm32")]
@@ -410,6 +413,7 @@ impl Frame {
             gpu_frames: FrameTracker::new(device),
             shown: true,
             scene_drawn: false,
+            scene_covered: false,
             #[cfg(target_arch = "wasm32")]
             late_present: false,
         };
@@ -669,9 +673,10 @@ impl Frame {
 
     /// Natively (and in the browser under `late_present`), show a window frame: the
     /// scene [`Self::draw`] drew last through the
-    /// output pass (or, before any scene, the window cleared to `clear`), with
-    /// `overlay` (the window's menus and HUD) drawn over it with the device, the queue,
-    /// the frame's encoder and its view, all in one command buffer: iOS Safari showed a
+    /// output pass, with `overlay` (the window's menus and HUD) drawn over it with the
+    /// device, the queue, the frame's encoder and the attachment its pass draws into;
+    /// before any scene, or while the overlay covers it, that pass clears the window to
+    /// `clear` instead. All of it goes in one command buffer: iOS Safari showed a
     /// canvas between two submits that wrote it, the scene without the menus over it, a
     /// flash of the arena behind Battle Setup as a finger scrolled or tapped. The
     /// window's frame is taken only here, as late as can be:
@@ -684,7 +689,12 @@ impl Frame {
         gpu: &Gpu,
         pipelines: &Pipelines,
         clear: wgpu::Color,
-        overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
+        overlay: impl FnOnce(
+            &wgpu::Device,
+            &wgpu::Queue,
+            &mut wgpu::CommandEncoder,
+            wgpu::RenderPassColorAttachment,
+        ),
     ) {
         let _ = gpu.device.poll(wgpu::PollType::Poll);
         let output = match self.canvas.surface.get_current_texture() {
@@ -710,7 +720,7 @@ impl Frame {
         };
         let view = output.texture.create_view(&Default::default());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        if self.scene_drawn {
+        let load = if self.scene_drawn && !self.scene_covered {
             // The output pass's draw is not counted: the frame's stats were taken.
             self.encode_output(
                 gpu,
@@ -719,22 +729,20 @@ impl Frame {
                 pipelines,
                 &mut RenderStats::default(),
             );
+            wgpu::LoadOp::Load
         } else {
-            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("blank window"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-        }
-        overlay(&gpu.device, &gpu.queue, &mut encoder, &view);
+            wgpu::LoadOp::Clear(clear)
+        };
+        let window = wgpu::RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        };
+        overlay(&gpu.device, &gpu.queue, &mut encoder, window);
         gpu.queue.submit([encoder.finish()]);
         gpu.queue.present(output);
         self.shown = true;
