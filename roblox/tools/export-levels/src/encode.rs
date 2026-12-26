@@ -727,6 +727,33 @@ pub fn png(pixels: &[u8], width: usize, height: usize, color: image::ExtendedCol
         .expect("two encodings")
 }
 
+/// Each image's `png`, in order, encoded on all the machine's threads.
+fn pngs_of(images: &[(String, Image)]) -> Vec<Vec<u8>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let files = std::sync::Mutex::new(vec![Vec::new(); images.len()]);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(images.len()) {
+            scope.spawn(|| {
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((_, image)) = images.get(at) else {
+                        break;
+                    };
+                    let color = if image.channels == 4 {
+                        image::ExtendedColorType::Rgba8
+                    } else {
+                        image::ExtendedColorType::Rgb8
+                    };
+                    let file = png(&image.pixels, image.width, image.height, color);
+                    files.lock().unwrap()[at] = file;
+                }
+            });
+        }
+    });
+    files.into_inner().unwrap()
+}
+
 /// Writes every image the meshes sample as the group `Images`: each image's bytes are
 /// a chunk, and `models` lists its name, chunk, size, channels and hash. Each is also
 /// written as `build/images/<name>.png`, with `build/images/index.json` giving their
@@ -743,7 +770,7 @@ pub fn images(out: &Output, images: &[(String, Image)], uploads: Option<&Path>) 
     let mut group = Group::new("The textures the meshes sample, by image id.");
     let mut models = String::from("{\n");
     let mut index = serde_json::Map::new();
-    for (name, image) in images {
+    for ((name, image), file) in images.iter().zip(pngs_of(images)) {
         assert!(
             image.width.max(image.height) <= UPLOADED_IMAGE_SIZE,
             "{name} is {}x{}, more than Roblox draws an uploaded image at",
@@ -779,12 +806,6 @@ pub fn images(out: &Output, images: &[(String, Image)], uploads: Option<&Path>) 
             image.width, image.height, image.channels
         )
         .unwrap();
-        let color = if image.channels == 4 {
-            image::ExtendedColorType::Rgba8
-        } else {
-            image::ExtendedColorType::Rgb8
-        };
-        let file = png(&image.pixels, image.width, image.height, color);
         std::fs::write(pngs.join(format!("{name}.png")), file).unwrap();
         index.insert(name.clone(), serde_json::json!({ "hash": image_hash }));
     }

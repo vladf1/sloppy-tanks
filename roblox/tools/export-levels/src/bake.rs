@@ -166,6 +166,14 @@ pub fn srgb_to_linear(c: f64) -> f64 {
     }
 }
 
+/// `srgb_to_linear` of an image's byte, from a table: a byte has only 256 answers, and
+/// averaging the ground under every triangle once spent a third of the export on `powf`.
+pub fn srgb8_to_linear(byte: u8) -> f64 {
+    static DECODED: std::sync::LazyLock<[f64; 256]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|b| srgb_to_linear(b as f64 / 255.0)));
+    DECODED[byte as usize]
+}
+
 pub fn linear_to_srgb(c: f64) -> f64 {
     let c = c.max(0.0);
     if c <= 0.0031308 {
@@ -346,9 +354,9 @@ impl Texture {
         let mut base = Vec::with_capacity(w * h);
         for &[r, g, b, a] in bytes.as_chunks::<4>().0 {
             base.push([
-                srgb_to_linear(r as f64 / 255.0) as f32,
-                srgb_to_linear(g as f64 / 255.0) as f32,
-                srgb_to_linear(b as f64 / 255.0) as f32,
+                srgb8_to_linear(r) as f32,
+                srgb8_to_linear(g) as f32,
+                srgb8_to_linear(b) as f32,
                 a as f32 / 255.0,
             ]);
         }
@@ -507,7 +515,7 @@ fn calm_tree_atlas(path: &str, rgba: &mut [u8], width: usize) {
             continue;
         };
         for (channel, keep) in texel.iter_mut().zip(keep.to_array()) {
-            let light = srgb_to_linear(*channel as f64 / 255.0) * keep;
+            let light = srgb8_to_linear(*channel) * keep;
             *channel = (linear_to_srgb(light) * 255.0).round() as u8;
         }
     }
@@ -627,9 +635,9 @@ impl GroundTile {
                 let i = (r as usize * self.pixels + c as usize) * 3;
                 let p = &self.ungraded[i..i + 3];
                 sum += DVec3::new(
-                    srgb_to_linear(p[0] as f64 / 255.0),
-                    srgb_to_linear(p[1] as f64 / 255.0),
-                    srgb_to_linear(p[2] as f64 / 255.0),
+                    srgb8_to_linear(p[0]),
+                    srgb8_to_linear(p[1]),
+                    srgb8_to_linear(p[2]),
                 );
                 count += 1.0;
             }
@@ -676,7 +684,7 @@ const OPAQUE_ALPHA: u8 = 250;
 /// A square RGB8 image at half its size, each pixel the mean of four.
 /// Applies the map's hue steps (`grade::hues`) to sRGB RGB8 pixels in place.
 fn grade_srgb(rgb: &mut [u8]) {
-    let decode = |b: u8| srgb_to_linear(b as f64 / 255.0);
+    let decode = srgb8_to_linear;
     let encode = |v: f64| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
     for p in rgb.as_chunks_mut::<3>().0 {
         let graded = crate::grade::hues(DVec3::new(decode(p[0]), decode(p[1]), decode(p[2])));
@@ -714,7 +722,7 @@ fn match_meadow(rgb: &mut [u8]) {
     const MEADOW: DVec3 = DVec3::new(1.0, 1.0, 0.72);
     const EARTH: DVec3 = DVec3::new(1.42, 1.3, 0.92);
     for p in rgb.as_chunks_mut::<3>().0 {
-        let light = DVec3::from_array(p.map(|b| srgb_to_linear(b as f64 / 255.0)));
+        let light = DVec3::from_array(p.map(srgb8_to_linear));
         // 0 on green turf, 1 on earth, whose red leads its green.
         let earth = smoothstep(
             -0.1,
@@ -1328,9 +1336,9 @@ impl Baker {
             let mut mean = DVec3::ZERO;
             for p in rgb.as_chunks::<3>().0 {
                 mean += DVec3::new(
-                    srgb_to_linear(p[0] as f64 / 255.0),
-                    srgb_to_linear(p[1] as f64 / 255.0),
-                    srgb_to_linear(p[2] as f64 / 255.0),
+                    srgb8_to_linear(p[0]),
+                    srgb8_to_linear(p[1]),
+                    srgb8_to_linear(p[2]),
                 );
             }
             mean /= (rgb.len() / 3).max(1) as f64;
@@ -1411,9 +1419,9 @@ impl Baker {
                 1.0
             };
             sum += DVec3::new(
-                srgb_to_linear(texel[0] as f64 / 255.0),
-                srgb_to_linear(texel[1] as f64 / 255.0),
-                srgb_to_linear(texel[2] as f64 / 255.0),
+                srgb8_to_linear(texel[0]),
+                srgb8_to_linear(texel[1]),
+                srgb8_to_linear(texel[2]),
             ) * alpha;
             weight += alpha;
         }
