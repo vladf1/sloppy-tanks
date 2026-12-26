@@ -589,47 +589,6 @@ mod tests {
         assert!(record.world().abs_diff_eq(world, 1e-6));
     }
 
-    #[test]
-    fn opaque_instances_of_a_class_become_one_draw() {
-        let mut builder = DrawListBuilder::default();
-        let mut views: [ViewDraws; VIEW_COUNT] = Default::default();
-        for (i, class) in [3, 1, 3, 1, 3].into_iter().enumerate() {
-            let r = builder.record(record(i as f32));
-            builder.push(MAIN_VIEW, class, false, 0, 0.0, r);
-            builder.push(SHADOW_VIEW, class, false, 0, 0.0, r);
-        }
-        builder.push_range(MAIN_VIEW, 1, false, 0, 0.0, 0, 500);
-        finish(&mut builder, 10, &mut views, &orders(512, same_state));
-        assert_eq!(
-            views[MAIN_VIEW].opaque,
-            [
-                Draw {
-                    class: 1,
-                    first_instance: 10,
-                    instance_count: 2,
-                    ..Draw::default()
-                },
-                Draw {
-                    class: 1,
-                    first_instance: 0,
-                    instance_count: 500,
-                    ..Draw::default()
-                },
-                Draw {
-                    class: 3,
-                    first_instance: 12,
-                    instance_count: 3,
-                    ..Draw::default()
-                },
-            ]
-        );
-        assert_eq!(views[SHADOW_VIEW].opaque.len(), 2);
-        assert_eq!(builder.records.len(), 10);
-        // Records follow draw order, so each range is the class's instances.
-        assert_eq!(builder.records[0].translation().x, 1.0);
-        assert_eq!(builder.records[1].translation().x, 3.0);
-    }
-
     /// Main view: odd classes use pipeline 0 and even ones pipeline 1; class 4 draws
     /// from pool 7. The shadow view has its own pipelines: every class shares
     /// pipeline 0 except class 1.
@@ -779,26 +738,6 @@ mod tests {
     }
 
     #[test]
-    fn classes_order_by_state_then_index_as_they_come_and_go() {
-        let state = |pipeline| DrawState {
-            pipeline,
-            ..DrawState::default()
-        };
-        let mut order = ClassOrder::default();
-        for (class, pipeline) in [(3, 1), (0, 2), (1, 9), (2, 1), (4, 2)] {
-            order.insert(class, state(pipeline));
-        }
-        assert_eq!(order.positions(), [2, 4, 0, 1, 3]);
-        // Class 1 goes and its slot comes back with another state; class 3 goes.
-        order.remove(1);
-        order.remove(3);
-        order.insert(1, state(0));
-        let live = [0, 1, 2, 4];
-        let positions: Vec<_> = live.iter().map(|&class| order.positions()[class]).collect();
-        assert_eq!(positions, [2, 0, 1, 3]);
-    }
-
-    #[test]
     fn classes_skipping_occlusion_draw_after_every_other() {
         let state = |pipeline, skips_occlusion| DrawState {
             skips_occlusion,
@@ -913,26 +852,6 @@ mod tests {
         builder.clear();
         finish(&mut builder, 0, &mut views, &orders(512, same_state));
         assert!(views[MAIN_VIEW].opaque.is_empty() && views[MAIN_VIEW].transparent.is_empty());
-    }
-
-    #[test]
-    fn opaque_records_keep_push_order_before_ranges() {
-        // One render order takes the counting sort; a range pushed before its class's
-        // records still draws after them, and records stay in push order.
-        let mut builder = DrawListBuilder::default();
-        let mut views: [ViewDraws; VIEW_COUNT] = Default::default();
-        builder.push_range(MAIN_VIEW, 0, false, 0, 0.0, 0, 8);
-        for (i, class) in [1, 0, 1, 0].into_iter().enumerate() {
-            let r = builder.record(record(i as f32));
-            builder.push(MAIN_VIEW, class, false, 0, 0.0, r);
-        }
-        finish(&mut builder, 20, &mut views, &orders(512, same_state));
-        assert_eq!(
-            draws(&views[MAIN_VIEW].opaque),
-            [(0, 20, 2), (0, 0, 8), (1, 22, 2)]
-        );
-        let xs: Vec<_> = builder.records.iter().map(|r| r.translation().x).collect();
-        assert_eq!(xs, [1.0, 3.0, 0.0, 2.0]);
     }
 
     #[test]

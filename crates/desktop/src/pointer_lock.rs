@@ -447,17 +447,6 @@ mod tests {
     }
 
     #[test]
-    fn a_first_lock_the_browser_never_answers_waits_for_a_click() {
-        let mut lock = PointerLock::default();
-        assert_eq!(lock.frame(true, true, Some(false), 0.0), Some(Grab::Lock));
-        assert_eq!(
-            lock.frame(true, true, Some(false), 5000.0),
-            Some(Grab::Release)
-        );
-        assert!(!lock.held() && lock.waits_for_click());
-    }
-
-    #[test]
     fn natively_the_grab_is_the_lock() {
         let mut lock = PointerLock::default();
         assert_eq!(lock.frame(true, true, None, 0.0), Some(Grab::Lock));

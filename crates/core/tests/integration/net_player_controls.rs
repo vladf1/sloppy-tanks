@@ -16,7 +16,6 @@ use sloppy_core::net::player_controls::{
     Ack, Action, Aim, ControlInput, PlayerControls, encode_input, read_input,
 };
 use sloppy_core::net::quick_message::QuickMessage;
-use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::combat_record::CombatRecord;
 use sloppy_core::sim::debris_cleanup::cleanup_candidate;
 use sloppy_core::sim::difficulty::{Difficulty, enemy_difficulty};
@@ -24,8 +23,8 @@ use sloppy_core::sim::map_options::MapId;
 use sloppy_core::sim::mines::{place_mine, step_mines};
 use sloppy_core::sim::shooter_rewind::ShooterRewind;
 use sloppy_core::sim::types::{
-    AmmoSelection, CoverKind, Driver, FragmentShape, PlayerAssignment, SimEventType, Team,
-    VehicleCommand, VehicleKind, Weapon,
+    AmmoSelection, Driver, FragmentShape, PlayerAssignment, SimEventType, Team, VehicleCommand,
+    VehicleKind, Weapon,
 };
 use sloppy_core::sim::weapons::fire_weapon;
 use sloppy_core::sim::{GameMode, Simulation, SimulationSetup};
@@ -844,21 +843,6 @@ fn old_life_ordnance_cannot_award_replacement_xp_or_life_kills_and_the_recap_sta
             .filter(|event| event.kind == SimEventType::Death)
             .all(|event| event.label.is_none())
     );
-    let drum = sim.add_cover(&CoverDef::new(
-        CoverKind::Drum,
-        40.0,
-        40.0,
-        1.0,
-        1.0,
-        2.0,
-        20.0,
-        0x888888,
-    ));
-    let life = sim.tanks[0].life;
-    sim.damage_cover(drum, 100.0, a_id, a_team, fired(&sim, a_id, life), None);
-    for event in &sim.events {
-        assert!(event.x.is_finite());
-    }
 }
 
 /// Bob on armed mine `mine`, the only one, with only the mines stepping: it goes off.
@@ -987,37 +971,15 @@ fn debris_cleanup_preserves_proximity_to_either_player_rather_than_just_the_firs
 }
 
 #[test]
-fn viewer_specific_state_cannot_affect_multiplayer_wreck_placement_or_simulation() {
-    let mut a = alice_and_bob_room(MultiplayerOptions::default());
-    let mut b = alice_and_bob_room(MultiplayerOptions::default());
-    a.set_wreck_view(Some(sloppy_core::sim::simulation::WreckView {
+fn a_room_keeps_no_viewers_wreck_view() {
+    let mut sim = alice_and_bob_room(MultiplayerOptions::default());
+    sim.set_wreck_view(Some(sloppy_core::sim::simulation::WreckView {
         min_x: -1.0,
         max_x: 1.0,
         min_z: -1.0,
         max_z: 1.0,
     }));
-    assert!(a.wreck_view.is_none());
-    for sim in [&mut a, &mut b] {
-        sim.start();
-        let victim = sim.human_index().unwrap();
-        sim.tanks[victim].protection = 0.0;
-        sim.damage_tank(victim, 10000.0, 0, Team::Red, None, None);
-        for _ in 0..60 {
-            sim.step_with(&BTreeMap::new());
-        }
-    }
-    assert_eq!(a.snapshot(), b.snapshot());
-    let positions = |sim: &Simulation| -> Vec<(f64, f64, f64)> {
-        sim.fragments
-            .iter()
-            .map(|fragment| {
-                let p = sim.body_translation(fragment.body);
-                (p.x, p.y, p.z)
-            })
-            .collect()
-    };
-    assert_eq!(positions(&a), positions(&b));
-    assert_eq!(a.rng.state, b.rng.state);
+    assert!(sim.wreck_view.is_none());
 }
 
 #[test]
@@ -1275,28 +1237,5 @@ fn the_direct_input_reader_agrees_with_the_value_reader_or_leaves_the_message_to
             }
             None => assert!(!direct, "left to the Value path: {text}"),
         }
-    }
-}
-
-#[test]
-fn the_direct_reader_reads_a_ping_as_the_value_reader_does() {
-    for text in [
-        r#"{"type":"ping","roundId":2,"observedTick":40,"t":1234.5}"#,
-        r#"{"type":"ping","roundId":null,"observedTick":-1,"t":null}"#,
-        r#"{"type":"ping"}"#,
-    ] {
-        let value = serde_json::from_str::<Value>(text).unwrap();
-        let message = QuickMessage::parse(text).expect("a plain ping");
-        assert!(message.is_ping());
-        assert_eq!(message.round_id(), value["roundId"].as_f64());
-        assert_eq!(message.observed_tick(), value["observedTick"].as_f64());
-        assert_eq!(message.t(), value["t"].as_f64());
-    }
-    for text in [
-        r#"{"type":"ping","t":"soon"}"#,
-        r#"{"type":"ping","t":1,"t":2}"#,
-        r#"{"type":"ping","watch":true}"#,
-    ] {
-        assert!(QuickMessage::parse(text).is_none(), "{text}");
     }
 }

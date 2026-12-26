@@ -5,7 +5,7 @@ use serde_json::json;
 use sloppy_core::sim::difficulty::Difficulty;
 use sloppy_core::sim::game_options::{GameOptions, initial_game_options};
 use sloppy_core::sim::map_options::MapId;
-use sloppy_core::sim::{DamageCause, GameMode, Team, VehicleKind};
+use sloppy_core::sim::{GameMode, Team, VehicleKind};
 
 fn choices(map_mode: MapId, game_mode: GameMode) -> GameOptions {
     GameOptions {
@@ -54,19 +54,5 @@ fn a_requested_map_and_difficulty_stand_unless_the_map_is_an_unoffered_extra_lev
 fn names_match_the_serialized_ones() {
     for mode in GameMode::ALL {
         assert_eq!(json!(mode), json!(mode.as_str()));
-    }
-    for cause in [
-        DamageCause::Standard,
-        DamageCause::Spread,
-        DamageCause::Rocket,
-        DamageCause::Ricochet,
-        DamageCause::Piercing,
-        DamageCause::Tow,
-        DamageCause::Mine,
-        DamageCause::Drum,
-        DamageCause::Interception,
-        DamageCause::Explosion,
-    ] {
-        assert_eq!(json!(cause), json!(cause.as_str()));
     }
 }

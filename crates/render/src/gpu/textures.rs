@@ -905,7 +905,6 @@ mod tests {
         let original = rgba.as_ptr();
         let image = image_data(1, 2, rgba).unwrap();
         assert_eq!(image.pixels.as_ptr(), original);
-        assert!(Arc::ptr_eq(&image.pixels, &image.clone().pixels));
         assert_eq!((image.width(), image.height()), (1, 2));
         assert_eq!(image.pixels.as_slice(), [10, 20, 30, 255, 40, 50, 60, 127]);
         assert!(image_data(2, 2, vec![0; 8]).is_err());

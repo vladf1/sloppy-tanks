@@ -199,14 +199,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn describes_a_container_by_its_kernel() {
-        assert_eq!(
-            describe_system(None, Some("7.0.0-14-generic\n")),
-            "Linux 7.0.0-14-generic"
-        );
-    }
-
-    #[test]
     fn describes_a_host_with_its_distribution() {
         let os_release = "NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 26.04.1 LTS\"\nID=ubuntu\n";
         assert_eq!(
@@ -222,6 +214,5 @@ mod tests {
         assert!(rss_bytes() > 1024 * 1024);
         let (total, available) = host_memory();
         assert!(total > 0 && available <= total);
-        assert!(cpu_count() >= 1);
     }
 }

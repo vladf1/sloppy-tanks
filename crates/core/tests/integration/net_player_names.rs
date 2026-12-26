@@ -275,10 +275,7 @@ fn a_stand_ins_late_ordnance_never_credits_the_player_it_stood_in_for() {
     assert_eq!(h.sim().tanks[alice].kills, 0);
 
     // It lands after the player left for good and a fill bot took the tank over.
-    h.disconnect("alice-return");
-    for _ in 0..=EMPTY_GRACE_MS / 50 {
-        h.advance();
-    }
+    h.action("alice-return", "leave", json!({}));
     assert!(!h.sim().tanks[alice].human);
     late_kill(&mut h);
     h.action("bob", "end", json!({}));

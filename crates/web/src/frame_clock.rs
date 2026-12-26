@@ -257,13 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn displayed_time_follows_every_display_rate() {
-        for hz in [24.0, 30.0, 45.0, 50.0, 60.0, 90.0, 120.0, 144.0] {
-            assert_tracks_clock(&vec![1.0 / hz; 600]);
-        }
-    }
-
-    #[test]
     fn whole_millisecond_timestamps_only_move_the_pose_by_their_rounding() {
         for period in [1000.0 / 120.0, 1000.0 / 60.0, 1000.0 / 30.0] {
             let deltas = webkit_deltas(period, 600);

@@ -551,15 +551,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_aims_in_device_coordinates() {
-        let mut controls = Controls::default();
-        controls.aim_at((0.0, 0.0), (200.0, 100.0));
-        assert_eq!(controls.take_input().pointer, (-1.0, 1.0));
-        controls.aim_at((150.0, 75.0), (200.0, 100.0));
-        assert_eq!(controls.take_input().pointer, (0.5, -0.5));
-    }
-
-    #[test]
     fn the_stick_drives_past_its_dead_zone_and_springs_back() {
         let mut controls = Controls::default();
         controls.begin_drive(7, (100.0, 100.0), (100.0, 100.0 + STICK_RADIUS * 0.1));

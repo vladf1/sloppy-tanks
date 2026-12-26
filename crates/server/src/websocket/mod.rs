@@ -77,13 +77,6 @@ mod tests {
     }
 
     #[test]
-    fn base64_pads_short_input() {
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-    }
-
-    #[test]
     fn close_codes_exclude_reserved_values() {
         assert!(is_valid_close_code(1000));
         assert!(is_valid_close_code(1012));

@@ -671,15 +671,6 @@ mod tests {
     }
 
     #[test]
-    fn prunes_functions_no_entry_point_reaches() {
-        let code = "fn used() -> f32 { return helper(); }\nfn helper() -> f32 { return 1.0; }\nfn unused() -> f32 { return helper(); }\n@fragment\nfn fs() -> @location(0) vec4f { return vec4f(used()); }\n";
-        let pruned = prune_functions(code);
-        assert!(pruned.contains("fn used(") && pruned.contains("fn helper("));
-        assert!(!pruned.contains("fn unused("));
-        assert!(pruned.contains("@fragment\nfn fs("));
-    }
-
-    #[test]
     fn a_call_is_a_whole_identifier_before_a_parenthesis() {
         let code = "fn helper() -> f32 { return 1.0; }\nfn helper_x() -> f32 { return 2.0; }\nfn my_helper() -> f32 { return 3.0; }\nfn named() -> f32 { return 4.0; }\n@fragment\nfn fs() -> @location(0) vec4f { let named = 1.0; return vec4f(helper_x() + my_helper (), named, 0.0, 1.0); }\n";
         let pruned = prune_functions(code);

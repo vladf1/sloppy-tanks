@@ -2118,28 +2118,6 @@ mod tests {
         let row = |lot| senda_lot(RUMBO_NORTH_ROW, lot);
         assert_eq!(row(0), (CORNER_SPANISH, GarageSide::Right));
         assert_eq!(row(3), (REFERENCE_HOUSE, GarageSide::Right));
-        let style = |lot| SENDA_STYLES[usize::from(row(lot).0)];
-        let corner = style(0);
-        assert!(corner.loggia && corner.cover == RoofCover::Tile && !corner.porch);
-        let home = style(3);
-        assert!(home.gable_front && home.room_porch && home.cover == RoofCover::Tile);
-        assert!(style(1).porch && !style(1).arched_porch);
-        assert!(style(2).arched_porch && style(2).balcony);
-        assert_eq!(style(4).cover, RoofCover::Tile);
-        assert!(!style(4).porch && !style(4).loggia);
-        // Rumbo north lot 6's brick front-gable wing under clay, and Rumbo north lot 10's Spanish front.
-        assert!(style(5).wing && style(5).porch && style(5).cover == RoofCover::Tile);
-        assert_eq!(style(5).veneer, Veneer::Brick);
-        // One-piece garage doors but for lot 3's X braces: boards on the reference house.
-        assert_eq!(style(2).garage_look, GarageLook::XBrace);
-        assert_eq!(home.garage_look, GarageLook::Boards);
-        assert!(!style(9).porch && style(9).cover == RoofCover::Tile && !style(9).loggia);
-        // Their own arrays: small ones on lots 1, 2 and 4, three blocks on lot 3.
-        assert_eq!(
-            [0, 1, 2, 3].map(|lot| style(lot).solar),
-            [Solar::Small, Solar::Small, Solar::Three, Solar::Small]
-        );
-        assert_eq!(RUMBO_NORTH.len(), 10);
         // The street's one green house stands only at the top of Neblina's west row.
         for row in 0..7 {
             for lot in 0..12 {

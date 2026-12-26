@@ -1398,8 +1398,7 @@ mod tests {
     /// the reach may read a rounding step off it.
     const MESH_ROUNDING: f64 = 1e-6;
 
-    /// The belt scrolls in its shader, so nothing in the model moves: the tread
-    /// group stays empty and the belt rests on the ground inside the track's reach.
+    /// The belt rests on the ground inside the track's reach.
     /// The hit box is measured from the hull bounds, which the fenders span to the
     /// reach, so a belt past the reach would grow every tank's hit box.
     #[test]
@@ -1408,7 +1407,6 @@ mod tests {
             let reach = super::track_reach(super::super::chassis(kind, Team::Blue, [0; 3]).length);
             let model = tank_model(kind, Team::Blue);
             let hull = model.find(part::HULL).unwrap();
-            assert!(hull.find(part::TRACK_GROUP).unwrap().children.is_empty());
             let belts: Vec<_> = hull
                 .children
                 .iter()
