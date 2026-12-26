@@ -2039,6 +2039,11 @@ mod tests {
                             .filter(|(_, shared)| shared.x > 0.03 && shared.y > 0.1)
                             .collect();
                         holders.dedup_by_key(|(index, _)| *index);
+                        assert!(
+                            !holders.is_empty() || pane[2] - pane[0] <= 0.03 || pane[3] - pane[1] <= 0.1,
+                            "{} {:?} {}x{} wall {wall}: no part holds the pane {pane:.2?}",
+                            model.name, design.garage, design.w, design.d
+                        );
                         let first = holders.first().map(|(index, _)| *index);
                         assert!(
                             holders.iter().all(|(index, _)| Some(*index) == first),
