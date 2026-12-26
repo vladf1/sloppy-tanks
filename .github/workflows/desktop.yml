@@ -17,9 +17,11 @@
 # App Store Connect API key in the repository's secrets (NOTARY_API_KEY, the .p8's text,
 # NOTARY_API_KEY_ID and NOTARY_API_ISSUER) and numbered with this workflow's run number.
 # Without those secrets the job uploads nothing.
-# The macOS jobs run on GitHub's Xcode 27 image (macOS 27): App Store Connect takes iOS
-# uploads only from the iOS 27 SDK on from April 2027 (ITMS-90725), and macos-latest's
-# Xcode 26 builds with the iOS 26.5 SDK.
+# Only the TestFlight builds run on GitHub's Xcode 27 image (macOS 27): App Store Connect
+# takes iOS uploads only from the iOS 27 SDK on from April 2027 (ITMS-90725), and
+# macos-26's Xcode 26 builds with the iOS 26.5 SDK. That image has few runners, and GitHub
+# drops a job that waits 15 minutes for one, so the checks and the simulator app, which
+# need no iOS 27 SDK, run on macos-26.
 # Builds carry the three-part release and the commit: the fourth part is the Pages
 # workflow's run number, which this workflow does not have.
 # On main the Windows executable replaces the repository's latest release, whose file
@@ -58,12 +60,12 @@ concurrency:
 jobs:
   macos-check:
     name: macOS clippy and tests
-    runs-on: xcode-27
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          cargo-cache: desktop-macos-check
+          cargo-cache: desktop-macos-26-check
           js-dependencies: "false"
       - run: cargo clippy --locked --profile desktop-check -p sloppy-desktop --all-targets -- -D warnings
       - run: cargo test --locked --profile desktop-check -p sloppy-desktop
@@ -73,12 +75,12 @@ jobs:
 
   ios:
     name: iOS app (simulator)
-    runs-on: xcode-27
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          cargo-cache: ios-simulator-${{ github.event_name == 'pull_request' && 'thin-16' || 'fat-1' }}
+          cargo-cache: ios-simulator-macos-26-${{ github.event_name == 'pull_request' && 'thin-16' || 'fat-1' }}
           js-dependencies: "false"
       # The iOS targets stay out of rust-toolchain.toml, which is part of the content
       # version; the build script adds its own, and clippy needs the simulator's first.
