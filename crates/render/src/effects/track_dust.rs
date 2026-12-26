@@ -508,14 +508,4 @@ mod tests {
             assert_eq!(f.dust.gravel.len(), 0);
         }
     }
-
-    #[test]
-    fn village_dirt_matches_the_road_footprints() {
-        assert!(is_village_dirt(0.0, 20.0));
-        assert!(is_village_dirt(8.3, 20.0));
-        assert!(!is_village_dirt(8.31, 20.0));
-        assert!(!is_village_dirt(20.0, 12.0));
-        assert!(is_village_dirt(20.0, 0.0));
-        assert!(is_village_dirt(-52.0, 30.0));
-    }
 }

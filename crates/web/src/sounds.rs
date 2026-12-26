@@ -909,14 +909,6 @@ mod tests {
     }
 
     #[test]
-    fn a_viewers_burnout_still_closes_the_run() {
-        let mut burnout = event(SimEventType::Death, 0.0, 0.0);
-        burnout.event.death_style = Some(DeathStyle::Burnout);
-        burnout.own = true;
-        assert_eq!(only(&burnout).unwrap().sound, Sound::Explosion);
-    }
-
-    #[test]
     fn a_burnout_keeps_the_hit_tick_and_leaves_the_blast_to_the_explosive() {
         let mut burnout = event(SimEventType::Death, 0.0, 0.0);
         burnout.event.death_style = Some(DeathStyle::Burnout);

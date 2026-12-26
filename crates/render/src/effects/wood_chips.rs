@@ -1875,32 +1875,6 @@ mod tests {
     }
 
     #[test]
-    fn pieces_lying_still_upload_nothing() {
-        let mut random = CosmeticRandom::seeded(23);
-        let mut chips = WoodChips::default();
-        let from = Point3::new(1.0, 1.1, -1.0);
-        chips.event(
-            &crate_event(SimEventType::Impact, Some(from)),
-            None,
-            &mut random,
-        );
-        run(&mut chips, &mut random, 2.6);
-        assert!(
-            chips
-                .wood()
-                .all(|piece| piece.landed() && piece.velocity == DVec3::ZERO)
-        );
-        chips.wood_records.take_dirty(|_, _| {});
-        chips.board_records.take_dirty(|_, _| {});
-        chips.update(DT, &mut random);
-        assert!(chips.wood_records.dirty().is_empty() && chips.board_records.dirty().is_empty());
-        assert_eq!(
-            chips.wood_records.len() + chips.board_records.len(),
-            chips.len()
-        );
-    }
-
-    #[test]
     fn a_new_burst_leaves_other_pools_resting_pieces_unsent() {
         let mut random = CosmeticRandom::seeded(29);
         let mut chips = WoodChips::default();

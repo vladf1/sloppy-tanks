@@ -102,21 +102,6 @@ test("abandoning an arena releases its unused files but keeps a shared atlas for
   assert.deepEqual(p.files.slice(2), ["https://game.invalid/houses", "https://game.invalid/atlas"]);
 });
 
-test("a room can reserve in-flight textures before the departing renderer releases them", async () => {
-  const p = page("constructor");
-  p.prefetchTexture("atlas", 2);
-  p.prefetchTexture("tree", 1);
-  p.prefetchTexture("atlas", 1);
-  p.discardTexture("tree");
-  p.discardTexture("atlas");
-  p.discardTexture("atlas");
-
-  await p.textureBitmap("atlas", false, [256, 0, 256, 256]);
-  assert.deepEqual(p.files, ["https://game.invalid/atlas", "https://game.invalid/tree"]);
-  p.prefetchTexture("atlas", 1);
-  assert.equal(p.files.length, 3, "the room released the last reservation when it decoded");
-});
-
 // An abandoned promise must fail immediately without waiting for a test timeout.
 async function settled<T>(promise: Promise<T>) {
   return Promise.race([

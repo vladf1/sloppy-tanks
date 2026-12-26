@@ -498,4 +498,5 @@ the recent history and events and then sends each reading. A process admits 10
 viewers and 30 stream opens per minute per IP; the page retries on its own
 through restarts. A room code is enough to join a room, so the dashboard shows
 only its first three characters; full codes stay in `/stats` and the journal.
-Runtime lag is how late a 10 ms probe timer ran beyond its schedule.
+Runtime lag is how late a 10 ms probe timer ran beyond its schedule. The probe rests
+while no room is open, when lag reads zero.

@@ -230,6 +230,12 @@ the WebGPU or WebGL prototypes) and profiles (CDP profiler, which runs pages
 about twice as fast) explain a result but never time one; the GPU process's CPU,
 sampled with `ps` over fresh browsers, is a separate measurement.
 
+When several agents share the machine, start builds, captures and tests through
+`bun scripts/machine-lock.mjs shared -- <command>`: the paired benchmark takes that lock
+alone, first come first served, so do not write a lock or a load gate of your own. Time a
+merged batch once rather than each patch, and wait on one background job's completion
+instead of stacking `sleep` polls.
+
 ## Simulation contracts
 
 - Gameplay advances at the fixed `STEP` of 1/60 second (`sim/data.rs`).

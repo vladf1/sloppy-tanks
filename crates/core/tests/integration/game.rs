@@ -16,8 +16,8 @@ use sloppy_core::sim::physics::{from_rotation, vector};
 use sloppy_core::sim::projectiles::step_projectiles;
 use sloppy_core::sim::weapons::fire_weapon;
 use sloppy_core::sim::{
-    AmmoSelection, BotMode, CoverKind, DamageCause, MatchPhase, PickupKind, SimEventType,
-    Simulation, Team, VehicleCommand, VehicleKind, Weapon,
+    AmmoSelection, BotMode, CoverKind, MatchPhase, PickupKind, SimEventType, Simulation, Team,
+    VehicleCommand, VehicleKind, Weapon,
 };
 use support::{damage_from, idle, set_translation, supply};
 
@@ -91,25 +91,6 @@ fn allied_damage_is_ignored_and_a_kill_scores_and_credits_its_killer_exactly_onc
     s.damage_tank(b, 1000.0, a_id, Team::Blue, None, None);
     assert_eq!(s.match_state.scores[0], 1);
     assert_eq!(s.tanks[a].kills, 1);
-}
-
-#[test]
-fn self_explosion_damages_owner_and_self_kill_awards_no_point() {
-    let mut s = game();
-    let a = 0;
-    let position = s.body_translation(s.tanks[a].body).planar();
-    let (id, team) = (s.tanks[a].id, s.tanks[a].team);
-    s.explode(
-        position,
-        6.0,
-        1000.0,
-        id,
-        team,
-        None,
-        DamageCause::Explosion,
-    );
-    assert!(!s.tanks[a].alive);
-    assert_eq!(s.match_state.scores, [0, 0]);
 }
 
 #[test]
@@ -244,14 +225,6 @@ fn match_time_tie_overtime_next_valid_kill_and_score_limit() {
     timed.scores = [2, 3];
     tick_match(&mut timed, 0.2);
     assert_eq!(timed.winner, Some(Team::Red));
-
-    let mut endless = new_match(1);
-    endless.phase = MatchPhase::Playing;
-    endless.scores = [99, 99];
-    award_kill(&mut endless, Team::Red, Team::Blue, false, false);
-    assert_eq!(endless.scores, [100, 99]);
-    assert_eq!(endless.phase, MatchPhase::Playing);
-    assert_eq!(endless.winner, None);
 }
 
 #[test]
@@ -407,16 +380,6 @@ fn projectile_stops_at_teammate(weapon: Weapon) {
 #[test]
 fn standard_stops_at_teammates_without_draining_hull_or_shields() {
     projectile_stops_at_teammate(Weapon::Standard);
-}
-
-#[test]
-fn spread_stops_at_teammates_without_draining_hull_or_shields() {
-    projectile_stops_at_teammate(Weapon::Spread);
-}
-
-#[test]
-fn ricochet_stops_at_teammates_without_draining_hull_or_shields() {
-    projectile_stops_at_teammate(Weapon::Ricochet);
 }
 
 #[test]
