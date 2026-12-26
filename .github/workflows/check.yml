@@ -48,7 +48,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          cargo-cache: site
+          # Named for its target directories: a cache is saved only under a new name, so
+          # "site" would never have gained the engine's (target/engine).
+          cargo-cache: site-engine-dir
           wasm-bindgen: "true"
       # Pull requests have no inputs, so these are empty, which every reader treats as unset.
       - run: bun run check:site

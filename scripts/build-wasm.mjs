@@ -69,6 +69,9 @@ const ENGINE = {
   package: "sloppy-web",
   binary: "sloppy_web",
   features: ["--features", "webgpu,js-api"],
+  // Its own directory, like the WebGL shell's: Cargo locks a target directory while it
+  // builds, and `--all` runs its three builds side by side.
+  targetDir: "target/engine",
   dir: "src/generated/engine",
   outName: "engine",
 };
@@ -98,6 +101,9 @@ const stamps = {
   SLOPPY_GEOMETRY_VERSION: await geometryVersion(profile),
 };
 
+/** Stops the builds still running once one has failed. */
+const failure = new AbortController();
+
 /** Run `command` from the repository root; rejects unless it succeeds. */
 function run(command, args) {
   return new Promise((resolve, reject) => {
@@ -105,12 +111,15 @@ function run(command, args) {
       cwd: root,
       stdio: "inherit",
       env: { ...process.env, ...profileSettings, ...stamps },
+      signal: failure.signal,
     });
     child.on("error", (error) =>
       reject(
-        new Error(
-          `${command}: ${error.message}. Install Rust with the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130.`,
-        ),
+        error.name === "AbortError"
+          ? error
+          : new Error(
+              `${command}: ${error.message}. Install Rust with the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130.`,
+            ),
       ),
     );
     child.on("exit", (status) =>
@@ -196,10 +205,11 @@ try {
     ...(builds.includes(SHELL_WEBGL) ? ["webgl"] : []),
   ];
   if (backends.length > 0) await shaderTables(backends);
-  for (const target of builds) {
-    await build(target);
-  }
+  // Most of a release build is its last crate's single-threaded LTO, so builds side by
+  // side take about as long as the slowest rather than their sum.
+  await Promise.all(builds.map(build));
 } catch (error) {
+  failure.abort();
   console.error(error.message);
   process.exit(1);
 }
