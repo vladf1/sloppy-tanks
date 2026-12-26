@@ -13,6 +13,7 @@ return function(test, shared, root)
 		local match = { Phase = "playing", GetAttribute = rawget }
 		local modules = {
 			Config = shared("Config"),
+			Relief = shared("Relief"),
 			Layout = shared("Layout"),
 			WaitForChild = rawget,
 			Net = {
@@ -123,6 +124,7 @@ return function(test, shared, root)
 		env.workspace = {
 			CurrentCamera = {
 				CFrame = r.CFrame.identity,
+				Focus = r.CFrame.identity,
 				ViewportSize = r.Vector2.new(844, 390),
 				FieldOfView = 43,
 				WorldToViewportPoint = noop,

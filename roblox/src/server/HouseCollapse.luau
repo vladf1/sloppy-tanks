@@ -20,6 +20,7 @@ local HouseFootings = require(script.Parent.HouseFootings)
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local HouseFrame = require(Shared.HouseFrame)
+local Relief = require(Shared.Relief)
 local TimberMotion = require(Shared.TimberMotion)
 local GameData = require(Shared.GameData)
 local MeshData = require(Shared.MeshData)
@@ -136,16 +137,17 @@ type Standing = {
 	building: boolean,
 	-- Standing hidden behind the drawn mesh, untouched yet (`prepare`).
 	hidden: boolean,
+	-- When its pieces were put in the world, where clients start to fetch them.
+	sent: number?,
 	-- Threads waiting for the bodies to stand.
 	ready: { thread },
 }
 
 local standing: { [any]: Standing } = setmetatable({}, { __mode = "k" }) :: any
 
-local sills: { [BasePart]: { cover: any, parts: { BasePart }, bones: { Bone }? } } = setmetatable(
-	{},
-	{ __mode = "k" }
-) :: any
+-- Keyed by the block rounds meet: on rolling ground its level copy, `standing` in the ruin.
+type Sill = { cover: any, parts: { BasePart }, bones: { Bone }?, standing: BasePart }
+local sills: { [BasePart]: Sill } = setmetatable({}, { __mode = "k" }) :: any
 
 -- The unweighted root is at ground level. Every intact joint is above
 -- ground or at the origin (the permanent floor). Leave a spent skin in
@@ -228,12 +230,13 @@ function HouseCollapse.breakSill(block: BasePart, from: Vector3): any
 	Effect:FireAllClients({
 		kind = "shatter",
 		cover = "House",
-		position = block.Position,
+		position = sill.standing.Position,
 		from = from,
 		size = block.Size.Magnitude / M,
 		color = sill.cover.def.color,
 	})
 	removeSection(sill.parts, sill.bones)
+	sill.standing:Destroy()
 	block:Destroy()
 	return sill.cover
 end
@@ -368,6 +371,7 @@ local function landOnWalls(ruin: { BasePart }, falling: { BasePart })
 	overlap.FilterType = Enum.RaycastFilterType.Include
 	overlap.FilterDescendantsInstances = walls
 	overlap.RespectCanCollide = false
+	overlap.CollisionGroup = "Landing"
 	task.spawn(function()
 		local waiting = table.clone(falling)
 		local started = FallenPieces.now()
@@ -777,17 +781,24 @@ end
 -- These are the existing, non-physical draw parts. The arena owns the brief
 -- overlap so a first-hit collapse can still destroy its cover model at once.
 local HANDOFF_SECONDS = 2
-local function handoff(state: Standing): Model?
+-- Whether a house's pieces were sent so recently that a client may still be fetching
+-- them: a hit then keeps the intact art up until they draw, or the house blinks out.
+local FRESH_SECONDS = 10
+local function fresh(state: Standing): boolean
+	return state.sent ~= nil and os.clock() - state.sent < FRESH_SECONDS
+end
+
+local function handoff(state: Standing, sentJustNow: boolean): Model?
 	local model = state.model
 	local covers = model.Parent
 	local arena = covers and covers.Parent
-	if not state.bones or not arena then
+	if not arena or not (state.bones or sentJustNow) then
 		return nil
 	end
 	local original = Instance.new("Model")
 	original.Name = "HouseSkinHandoff"
 	original:SetAttribute("CoverId", model:GetAttribute("CoverId"))
-	if not state.hybrid then
+	if not state.hybrid and not sentJustNow then
 		original:SetAttribute("RawAssets", "")
 	end
 	original.WorldPivot = state.frame
@@ -849,6 +860,7 @@ local function releasePrepared(state: Standing): boolean
 		return false
 	end
 	staged.Parent = state.model
+	state.sent = os.clock()
 	return true
 end
 
@@ -882,7 +894,8 @@ local function reveal(state: Standing)
 		return
 	end
 	state.hidden = false
-	local original = handoff(state)
+	local sentJustNow = fresh(state)
+	local original = handoff(state, sentJustNow)
 	if not original then
 		showBodies(state)
 	end
@@ -908,7 +921,7 @@ local function reveal(state: Standing)
 	original:SetAttribute("DrawCount", draws)
 	original:AddTag(Config.PackedHouseHandoffTag)
 	showBodies(state)
-	if state.hybrid then
+	if state.hybrid or sentJustNow then
 		task.defer(function()
 			if original.Parent then
 				original:SetAttribute("RawAssets", hybridAssets(state))
@@ -966,6 +979,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		motion = nil,
 		hybrid = false,
 		staged = nil,
+		sent = nil,
 		gone = {},
 		waiting = {},
 		building = true,
@@ -1078,6 +1092,7 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		current.staged = folder
 	else
 		folder.Parent = model
+		current.sent = os.clock()
 	end
 	current.pieces = pieces
 	current.building = false
@@ -1116,7 +1131,8 @@ function HouseCollapse.strike(
 		return false
 	end
 	-- Blows land at shell height or on the ground; the walls are met at shell height.
-	at = Vector3.new(at.X, math.max(at.Y, Config.Combat.shellHeight), at.Z)
+	-- On rolling ground the house stands on its lot's pad.
+	at = Vector3.new(at.X, math.max(at.Y, Config.Combat.shellHeight) + cover.def.y * M, at.Z)
 	local state = standing[cover]
 	if state and state.model == cover.model and state.pieces then
 		reveal(state)
@@ -1244,7 +1260,15 @@ function HouseCollapse.collapse(options: Options): boolean
 		end
 		local block = stubBlock(state, info, options.ruins)
 		if block then
-			sills[block] = { cover = cover, parts = pieces[body], bones = bones }
+			local met = block
+			if Relief.active then
+				met = block:Clone()
+				met.CollisionGroup = "Level"
+				met.CFrame -= Vector3.new(0, cover.def.y * M, 0)
+				met.Parent = options.ruins
+				table.insert(ruin, met)
+			end
+			sills[met] = { cover = cover, parts = pieces[body], bones = bones, standing = block }
 			table.insert(ruin, block)
 		end
 	end

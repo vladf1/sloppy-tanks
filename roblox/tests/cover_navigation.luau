@@ -13,6 +13,7 @@ return function(test, shared, root)
 			Buildings = shared("Buildings"),
 			Config = Config,
 			Layout = shared("Layout"),
+			Relief = shared("Relief"),
 			Net = {
 				remote = function()
 					return { FireAllClients = function() end }
@@ -98,10 +99,10 @@ return function(test, shared, root)
 		arena.debrisFolder = roblox.Instance.new("Folder")
 		for id, def in
 			{
-				{ kind = "House", x = 0, z = 0, hp = 600 },
-				{ kind = "House", x = 20, z = 0, hp = 600 },
-				{ kind = "Concrete", x = 20, z = 5, hp = 200, home = 2 },
-				{ kind = "Concrete", x = 0, z = 5, hp = 200, home = 1 },
+				{ kind = "House", x = 0, z = 0, y = 0, hp = 600 },
+				{ kind = "House", x = 20, z = 0, y = 0, hp = 600 },
+				{ kind = "Concrete", x = 20, z = 5, y = 0, hp = 200, home = 2 },
+				{ kind = "Concrete", x = 0, z = 5, y = 0, hp = 200, home = 1 },
 			}
 		do
 			local model = roblox.Instance.new("Model")
@@ -147,7 +148,7 @@ return function(test, shared, root)
 		model:SetAttribute("Dressed", true)
 		local cover = {
 			id = 1,
-			def = { kind = "House", x = 0, z = 0 },
+			def = { kind = "House", x = 0, y = 0, z = 0 },
 			model = model,
 			alive = true,
 			hp = 1,

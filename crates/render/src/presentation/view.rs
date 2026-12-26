@@ -14,6 +14,7 @@ use sloppy_core::models::{
     pickup_tile_offset, release_tank_models, structure_debris, tank_model, tree_branch_stage,
     tree_debris, tree_foliage, tree_part, wreck_brightness, wreck_model,
 };
+use sloppy_core::models::{SendaStand, senda_stand, stand_cover};
 use sloppy_core::scene::Node;
 use sloppy_core::sim::ammunition::AMMO_RESPAWN_SECONDS;
 use sloppy_core::sim::crate_structure::crate_structure;
@@ -53,6 +54,7 @@ use super::model_catalog::{
 use super::models::{self as own, joint};
 use super::posing::{JointBasis, dvec3, euler_yxz, joint_world, lerp, quat, vec3};
 use super::preparation::Preparation;
+use super::shell_flight::GunPivot;
 use super::suspension::{MotionInput, TankMotion, engine_shudder};
 use super::theme::{
     SHADOW_BIAS, SHADOW_FILTER_RADIUS, SHADOW_MAP_SIZE, SHADOW_NORMAL_BIAS, SHADOW_RECEIVER_FLOOR,
@@ -74,6 +76,7 @@ use crate::gpu::{
     Environment, Fog, InstanceId, Lifetime, ModelId, PendingModel, PrepareProgress, Renderer,
     SunShadow, WaterSettings,
 };
+use crate::relief::Relief;
 
 mod build;
 mod inspect;
@@ -102,6 +105,8 @@ fn same_hit_viewer(bound: &mut Option<(u32, u32)>, viewer: Option<&RenderTank>) 
 
 /// A dead tank's model hides; the live model rides this far below the body.
 const TANK_MODEL_DROP: f64 = 0.4;
+/// How far along from the hull's middle to its muzzle a gun turns up and down.
+const TRUNNION: f64 = 0.4;
 /// A tank takes a supply by driving over it: the load, already pressed down under
 /// the hull's edge, bursts open under it. Its lid board pops off and two splinters
 /// of it fly out from under the hull's side (`LOOSE_*`), land, hop once and lie
@@ -277,6 +282,8 @@ struct TankModel {
     barrel: JointBasis,
     track: JointBasis,
     muzzle_height: f64,
+    /// Where the gun turns up and down, in the barrel's own frame.
+    trunnion: Vec3,
     /// Where a collected supply's pieces land: two spots in the frame of the
     /// turret (or, without one, the hull) as `stow_on_turret` says.
     stow: [Vec3; 2],
@@ -532,6 +539,23 @@ fn stowage(source: &Node, kind: VehicleKind) -> ([Vec3; 2], bool) {
     (spots, false)
 }
 
+/// The point of `source`'s gun it is laid up and down about, behind its muzzle, in the
+/// barrel's own frame.
+fn trunnion(source: &Node) -> Vec3 {
+    let world = |name| {
+        let (node, parent) = source
+            .find_with_parent_world(name, DMat4::IDENTITY)
+            .expect("vehicle models have a gun");
+        node.world_matrix(parent)
+    };
+    let muzzle = world(part::MUZZLE).w_axis.truncate();
+    let point = DVec3::new(muzzle.x, muzzle.y, muzzle.z * TRUNNION);
+    world(part::BARREL)
+        .inverse()
+        .transform_point3(point)
+        .as_vec3()
+}
+
 fn basis(renderer: &Renderer, model: ModelId, source: &Node, name: &str) -> JointBasis {
     JointBasis::new(renderer.model_nodes(model), source, name)
         .unwrap_or_else(|| panic!("model joint {name}"))
@@ -552,6 +576,7 @@ impl Library {
                 barrel: basis(renderer, model, &source, part::BARREL),
                 track: basis(renderer, model, &source, part::TRACK_GROUP),
                 muzzle_height: tank_visual_muzzle(kind).y,
+                trunnion: trunnion(&source),
                 stow,
                 stow_on_turret,
             }
@@ -1402,7 +1427,7 @@ impl Presentation {
         let fov_y = f64::from(camera.fov_y_degrees).to_radians();
         let view_projection = camera.view_projection();
         if !self.bars_hidden {
-            self.bar_sight.update(covers, eye);
+            self.bar_sight.update(covers, eye, self.rig.relief);
         }
         for view in self.tanks.values_mut() {
             view.tag = None;
@@ -1466,10 +1491,11 @@ impl Presentation {
             return None;
         }
         let follow = self.rig.follow;
-        let point = self
-            .rig
-            .camera
-            .project(Vec3::new(follow.x as f32, 1.0, follow.z as f32));
+        let point = self.rig.camera.project(Vec3::new(
+            follow.x as f32,
+            1.0 + self.rig.ground as f32,
+            follow.z as f32,
+        ));
         (point.z > 0.0 && point.z < 1.0 && point.x.abs() < 1.0 && point.y.abs() < 1.0)
             .then_some((point.x, point.y))
     }
@@ -1870,7 +1896,9 @@ impl Presentation {
     ) -> (String, Mat4) {
         let movable = cover.motion.is_some();
         let built = Self::built_cover(cover);
-        let key = Self::cover_model_key(cover);
+        let relief = self.rig.relief;
+        let shaped = !movable && shaped_by_ground(cover);
+        let key = Self::cover_model_key(cover, relief);
         if let Some(entry) = self.cover_models.get_mut(&key) {
             entry.users += 1;
         } else {
@@ -1883,6 +1911,9 @@ impl Presentation {
                     child.position.y -= drop;
                 }
             }
+            if shaped && !relief.is_flat() {
+                stand_cover(&mut root, &CoverShape::from(&*built));
+            }
             self.textures.request_scenery(&mut self.renderer, &root);
             let model = self.renderer.add_model(&root, Lifetime::Round);
             let origin = DVec3::new(built.x, 0.0, built.z);
@@ -1891,18 +1922,26 @@ impl Presentation {
         }
         // Covers sharing a look share its model; each stands at its own footprint.
         let entry = &self.cover_models[&key];
-        let offset = DVec3::new(built.x, 0.0, built.z) - entry.origin;
+        let rise = if shaped {
+            0.0
+        } else {
+            relief.height(built.x, built.z)
+        };
+        let offset = DVec3::new(built.x, rise, built.z) - entry.origin;
         let world = (DMat4::from_translation(offset) * entry.rest).as_mat4();
         (key, world)
     }
 
     /// The key a cover's look's model is kept under in `cover_models`: covers that look
     /// the same share it, movable ones apart (their parts are dropped to the body's
-    /// centre).
-    fn cover_model_key(cover: &RenderCover) -> String {
+    /// centre), and none shaped by rolling ground.
+    fn cover_model_key(cover: &RenderCover, relief: Relief) -> String {
         let mut key = cover_key(&Self::built_cover(cover));
         if cover.motion.is_some() {
             key += "/movable";
+        } else if !relief.is_flat() && shaped_by_ground(cover) {
+            // Shaped by the ground where it stands.
+            key += &format!("/ground{}", cover.id);
         }
         key
     }
@@ -2169,7 +2208,7 @@ impl Presentation {
             self.add_cover(cover);
             return true;
         }
-        let (model, tree) = match plan.shared_look(&key, cover) {
+        let (mut model, tree) = match plan.shared_look(&key, cover) {
             Some(model) => (model, None),
             None => {
                 let built = model_catalog::cover_model(cover);
@@ -2183,6 +2222,9 @@ impl Presentation {
                 (built.root, built.tree)
             }
         };
+        if !self.rig.relief.is_flat() {
+            stand_cover(&mut model, &CoverShape::from(cover));
+        }
         let crown = tree
             .as_ref()
             .and_then(|_| model.find(tree_part::CROWN))
@@ -2257,13 +2299,15 @@ impl Presentation {
         let turn = Quat::from_rotation_y(supply_turn(id) as f32);
         let at = Vec3::new(x as f32, 0.0, z as f32);
         let scale = Vec3::splat(SUPPLY_SCALE as f32);
-        let ground = Mat4::from_scale_rotation_translation(scale, turn, at);
+        let frame = self.rig.relief.frame(x, z);
+        let ground = frame * Mat4::from_scale_rotation_translation(scale, turn, at);
         // The load is drawn larger than its pallet, standing on the same deck.
-        let rest = Mat4::from_scale_rotation_translation(
-            scale * LOAD_SCALE as f32,
-            turn,
-            at + Vec3::Y * (PALLET_HEIGHT * SUPPLY_SCALE) as f32,
-        );
+        let rest = frame
+            * Mat4::from_scale_rotation_translation(
+                scale * LOAD_SCALE as f32,
+                turn,
+                at + Vec3::Y * (PALLET_HEIGHT * SUPPLY_SCALE) as f32,
+            );
         let renderer = &mut self.renderer;
         let base = renderer
             .add_instance(base_model, ground, Lifetime::Round)
@@ -2592,11 +2636,12 @@ impl Presentation {
         let scale = Vec3::splat(scale as f32);
         if !in_first_person {
             let aim = self.rig.aim_point;
-            self.crosshair = Mat4::from_scale_rotation_translation(
-                scale,
-                Quat::IDENTITY,
-                Vec3::new(aim.x, RETICLE_HEIGHT as f32, aim.z),
-            );
+            self.crosshair = self.rig.relief.frame(f64::from(aim.x), f64::from(aim.z))
+                * Mat4::from_scale_rotation_translation(
+                    scale,
+                    Quat::IDENTITY,
+                    Vec3::new(aim.x, RETICLE_HEIGHT as f32, aim.z),
+                );
         } else {
             // Placed after the turret is posed; keep the scale for now.
             self.crosshair = Mat4::from_scale(scale);
@@ -2611,11 +2656,12 @@ impl Presentation {
         // it follows nothing, hides the ring).
         let follow = self.rig.follow;
         let at = Vec3::new(follow.x as f32, 0.0, follow.z as f32);
+        let ground = self.rig.relief.frame(follow.x, follow.z);
         let ring_scale = player_ring_scale(viewer.kind, confirmed, touch_overhead);
         self.renderer.set_visible(self.player_ring, ring_visible);
         self.renderer.set_transform(
             self.player_ring,
-            Mat4::from_scale_rotation_translation(ring_scale, Quat::IDENTITY, at),
+            ground * Mat4::from_scale_rotation_translation(ring_scale, Quat::IDENTITY, at),
         );
         let pulse_visible = ring_visible && self.spawn_cue > 0.0;
         self.renderer.set_visible(self.pulse, pulse_visible);
@@ -2623,11 +2669,12 @@ impl Presentation {
             let (size, opacity) = spawn_pulse(self.spawn_cue);
             self.renderer.set_transform(
                 self.pulse,
-                Mat4::from_scale_rotation_translation(
-                    Vec3::splat(size as f32),
-                    Quat::IDENTITY,
-                    Vec3::new(at.x, own::SPAWN_PULSE_HEIGHT as f32, at.z),
-                ),
+                ground
+                    * Mat4::from_scale_rotation_translation(
+                        Vec3::splat(size as f32),
+                        Quat::IDENTITY,
+                        Vec3::new(at.x, own::SPAWN_PULSE_HEIGHT as f32, at.z),
+                    ),
             );
             self.renderer.set_opacity(self.pulse, opacity as f32);
         }
@@ -2647,6 +2694,7 @@ impl Presentation {
         let seat_blend = self.rig.seat_blend;
         let seat_wanted = self.rig.seat_wanted;
         let look_yaw = self.rig.first_person.yaw;
+        let relief = self.rig.relief;
         let playing = state.match_state.phase == MatchPhase::Playing;
         for tank in &state.tanks {
             // A room can hand an existing tank to a new driver with a different livery.
@@ -2725,11 +2773,9 @@ impl Presentation {
             let z = lerp(tank.previous.z, position.z, alpha) + motion.shove.z;
             let suspension = motion.suspension;
             let scale = vehicle(tank.kind).scale as f32;
-            let world = Mat4::from_scale_rotation_translation(
-                Vec3::splat(scale),
-                Quat::IDENTITY,
-                Vec3::new(x as f32, y as f32, z as f32),
-            );
+            let (stand, lean) =
+                relief.settle(Vec3::new(x as f32, y as f32, z as f32), Quat::IDENTITY);
+            let world = Mat4::from_scale_rotation_translation(Vec3::splat(scale), lean, stand);
             view.world = world;
             renderer.set_transform(view.instance, world);
             renderer.set_tint(view.instance, motion.tint());
@@ -2766,6 +2812,37 @@ impl Presentation {
                 barrel.rotation * Quat::from_rotation_x(-(recoil * TANK_FEEL.recoil_climb) as f32),
                 barrel.scale,
             );
+            let barrel_pose = if relief.is_flat() {
+                barrel_pose
+            } else {
+                // The gun lays itself on its line of fire, whatever the hull leans, and
+                // slides and climbs with its recoil about that.
+                let rest = barrel.pose(barrel.position, barrel.rotation, barrel.scale);
+                view.pose[hull.index] = Some(hull_pose);
+                view.pose[turret.index] = Some(turret_pose);
+                view.pose[barrel.index] = Some(rest);
+                let nodes = renderer.model_nodes(model.model);
+                let gun = joint_world(nodes, &view.pose, world, barrel.index);
+                let pivot = gun.transform_point3(model.trunnion);
+                let (sin, cos) = aim.sin_cos();
+                let ahead = (f64::from(pivot.x) - x) * sin + (f64::from(pivot.z) - z) * cos;
+                let height = f64::from(pivot.y);
+                let slope = self.effects.systems.flights.lay_gun(
+                    state,
+                    tank,
+                    (x, z),
+                    GunPivot { height, ahead },
+                    aim,
+                    dt,
+                );
+                let line = Vec3::new(sin as f32, slope as f32, cos as f32);
+                let line = gun.inverse().transform_vector3(line).normalize();
+                rest * Mat4::from_translation(model.trunnion)
+                    * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Z, line))
+                    * Mat4::from_translation(-model.trunnion)
+                    * rest.inverse()
+                    * barrel_pose
+            };
             let track_pose = if tank.kind == VehicleKind::Humvee {
                 // The wheels stay planted while the body rocks on its springs: the
                 // wheel group takes back the hull's pitch and roll.
@@ -2797,7 +2874,8 @@ impl Presentation {
                 view.pose[joint] = Some(pose);
                 renderer.set_node_transform(view.instance, joint, Some(pose));
             }
-            view.bar_anchor = Vec3::new(x as f32, bar_height, z as f32);
+            let ground = relief.seat(x, z) as f32;
+            view.bar_anchor = Vec3::new(x as f32, bar_height + ground, z as f32);
             let health = health_bar_state(tank.hp, tank.max_hp);
             let trail = view
                 .trail
@@ -2857,10 +2935,12 @@ impl Presentation {
         );
         self.rig.place_eye(&turret, viewer.kind);
         if self.rig.in_first_person {
-            let muzzle = f64::from(view.world.w_axis.y) + model.muzzle_height;
+            let muzzle = f64::from(view.world.w_axis.y) - self.rig.ground + model.muzzle_height;
+            let flights = &self.effects.systems.flights;
+            let laid = flights.line_height(state.viewer_id, FIRST_PERSON.reticle_range);
             let scale = self.crosshair.x_axis.length();
             self.crosshair =
-                self.rig.first_person_reticle(muzzle) * Mat4::from_scale(Vec3::splat(scale));
+                self.rig.first_person_reticle(muzzle, laid) * Mat4::from_scale(Vec3::splat(scale));
         }
     }
 
@@ -2893,6 +2973,7 @@ impl Presentation {
     /// step starts.
     fn build_cover_look(&mut self, cover: &RenderCover, start: f64, longest: &mut f64) {
         let print = look_print(cover);
+        let relief = self.rig.relief;
         let found = self
             .cover_looks
             .iter()
@@ -2930,7 +3011,7 @@ impl Presentation {
                     if cover.kind == CoverKind::House
                         && !*shown_elsewhere.get_or_insert_with(|| {
                             self.cover_models
-                                .contains_key(&Self::cover_model_key(cover))
+                                .contains_key(&Self::cover_model_key(cover, relief))
                         }) =>
                 {
                     let layout = self.layouts.layout(cover.id, &CoverShape::from(cover));
@@ -2960,7 +3041,7 @@ impl Presentation {
                 LookPhase::Unbuilt
                     if !*shown_elsewhere.get_or_insert_with(|| {
                         self.cover_models
-                            .contains_key(&Self::cover_model_key(cover))
+                            .contains_key(&Self::cover_model_key(cover, relief))
                     }) =>
                 {
                     let model = model_catalog::cover_model(&Self::built_cover(cover));
@@ -3019,11 +3100,13 @@ impl Presentation {
             let view = self.covers.get_mut(&cover.id).expect("cover view");
             // Destruction removes a movable cover's body; its last pose stays.
             if view.movable && cover.alive {
-                view.world = Mat4::from_scale_rotation_translation(
-                    view.scale,
-                    quat(cover.rotation),
-                    vec3(cover.position),
-                );
+                let (x, z) = (cover.position.x, cover.position.z);
+                view.world = self.rig.relief.frame(x, z)
+                    * Mat4::from_scale_rotation_translation(
+                        view.scale,
+                        quat(cover.rotation),
+                        vec3(cover.position),
+                    );
                 self.renderer.set_transform(view.instance, view.world);
             }
             if let Some(tree) = &mut view.tree {
@@ -3143,6 +3226,7 @@ impl Presentation {
 
     fn update_branches(&mut self, dt: f64) {
         let dt32 = dt as f32;
+        let relief = self.rig.relief;
         let renderer = &mut self.renderer;
         self.branches.retain_mut(|branch| {
             branch.life -= dt;
@@ -3166,8 +3250,10 @@ impl Presentation {
                     branch.position,
                 );
                 let bottom = lowest(&branch.bounds, &world);
-                if bottom <= BRANCH_REST {
-                    branch.position.y += BRANCH_REST - bottom;
+                let at = branch.position;
+                let rest = BRANCH_REST + relief.height(f64::from(at.x), f64::from(at.z)) as f32;
+                if bottom <= rest {
+                    branch.position.y += rest - bottom;
                     branch.resting_y = branch.position.y;
                     branch.landed = true;
                     branch.sink = world_height(&branch.bounds, &world) + SINK_MARGIN;
@@ -3300,16 +3386,17 @@ impl Presentation {
     /// centre of the hull pressing it hardest (the point itself when none does).
     fn hull_over(&self, x: f64, z: f64) -> (f64, Vec3) {
         let at = Vec3::new(x as f32, 0.0, z as f32);
+        let ground = self.rig.relief.raise(at);
         let mut press = 0.0_f64;
         let mut center = at;
         for view in self.tanks.values() {
             if view.world == Mat4::ZERO
-                || view.world.w_axis.truncate().distance(at) > TANK_PRESS_RANGE
+                || view.world.w_axis.truncate().distance(ground) > TANK_PRESS_RANGE
             {
                 continue;
             }
             let hull = tank_hull(view.kind);
-            let local = view.world.inverse().transform_point3(at);
+            let local = view.world.inverse().transform_point3(ground);
             let outside = (f64::from(local.x) - hull.center.x).abs() - hull.size.x / 2.0;
             let outside =
                 outside.max((f64::from(local.z) - hull.center.z).abs() - hull.size.z / 2.0);
@@ -3550,6 +3637,7 @@ impl Presentation {
     /// hopping once and lying; each fading at the end. A stowed piece whose tank is
     /// gone just drops from view.
     fn update_supply_pieces(&mut self) {
+        let relief = self.rig.relief;
         let stow_scale = Vec3::splat((SUPPLY_SCALE * STOW_SCALE) as f32);
         for index in 0..self.supply_pieces.len() {
             let piece = &self.supply_pieces[index];
@@ -3566,18 +3654,20 @@ impl Presentation {
                     slot,
                     half,
                     turn,
-                } => self
-                    .stow_spot(tank, slot)
-                    .map(|spot| stowed_pose(piece.from, spot, half, turn, age, stow_scale)),
+                } => self.stow_spot(tank, slot).map(|spot| {
+                    stowed_pose(relief.raise(piece.from), spot, half, turn, age, stow_scale)
+                }),
                 PieceFlight::Loose {
                     velocity,
                     scale,
                     half,
                     spin,
                     flips,
-                } => Some(loose_pose(
-                    piece.from, velocity, scale, half, spin, flips, age,
-                )),
+                } => {
+                    let pose = loose_pose(piece.from, velocity, scale, half, spin, flips, age);
+                    let at = pose.w_axis;
+                    Some(relief.frame(f64::from(at.x), f64::from(at.z)) * pose)
+                }
             };
             let span = match piece.flight {
                 PieceFlight::Stow { .. } => STOW_FLIGHT + STOW_HOLD,
@@ -3636,6 +3726,7 @@ impl Presentation {
         }
         // Pieces drawn so far this frame, per shape.
         let mut pieces = [0_usize; DEBRIS_SHAPES.len()];
+        let relief = self.rig.relief;
         for fragment in &state.fragments {
             if !self.fragments.contains_key(&fragment.id) {
                 match self.fragment_view(fragment, &state.covers) {
@@ -3652,8 +3743,14 @@ impl Presentation {
             }
             let cleanup = debris_cleanup_progress(fragment.life) as f32;
             let view = self.fragments.get_mut(&fragment.id).expect("fragment view");
-            let rotation = quat(fragment.rotation);
+            let mut rotation = quat(fragment.rotation);
             let mut position = vec3(fragment.position);
+            let level = position;
+            if fragment.structure_parts.is_some() {
+                (position, rotation) = settle_structure(relief, position, rotation);
+            } else {
+                (position, rotation) = relief.settle(position, rotation);
+            }
             view.pose = (position, rotation);
             match view.look {
                 FragmentLook::Piece => {
@@ -3677,7 +3774,10 @@ impl Presentation {
                         });
                     let mut rotation = rotation;
                     if loose.is_some_and(|look| look.thin()) {
-                        (position, rotation) = own::lay_flat(position, rotation, size, scale.y);
+                        // Flat on the level floor first, then on the ground as that lies.
+                        let turn = quat(fragment.rotation);
+                        let (laid, turn) = own::lay_flat(level, turn, size, scale.y);
+                        (position, rotation) = relief.settle(laid, turn);
                     }
                     let mut matrix =
                         Mat4::from_scale_rotation_translation(scale, rotation, position);
@@ -3877,11 +3977,12 @@ impl Presentation {
                     .renderer
                     .add_instance(
                         model,
-                        Mat4::from_translation(Vec3::new(
-                            mine.x as f32,
-                            own::mine_lift(&self.pad_decks, mine.x, mine.z) as f32,
-                            mine.z as f32,
-                        )),
+                        self.rig.relief.frame(mine.x, mine.z)
+                            * Mat4::from_translation(Vec3::new(
+                                mine.x as f32,
+                                own::mine_lift(&self.pad_decks, mine.x, mine.z) as f32,
+                                mine.z as f32,
+                            )),
                         Lifetime::Round,
                     )
                     .expect("mine model");
@@ -3892,6 +3993,24 @@ impl Presentation {
                 .set_node_visible(view.instance, view.light, mine.arm > 0.0 || blink);
         }
     }
+}
+
+/// Whether a cover's model is shaped by the rolling ground where it stands
+/// (`models::stand_cover`), rather than raised whole.
+fn shaped_by_ground(cover: &RenderCover) -> bool {
+    senda_stand(cover.kind, cover.color) != SendaStand::Post
+}
+
+/// A structure's falling part on rolling ground. It starts out about the structure's
+/// ground centre, upright as the structure stood, and lies along the slope once fallen.
+fn settle_structure(relief: Relief, position: Vec3, rotation: Quat) -> (Vec3, Quat) {
+    if relief.is_flat() {
+        return (position, rotation);
+    }
+    let fallen = (1.0 - (rotation * Vec3::Y).y).clamp(0.0, 1.0);
+    let lean = relief.lean(f64::from(position.x), f64::from(position.z));
+    let rotation = Quat::IDENTITY.slerp(lean, fallen) * rotation;
+    (relief.raise(position), rotation)
 }
 
 /// Joint names of covers in the combined static-cover model.

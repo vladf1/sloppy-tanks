@@ -296,6 +296,27 @@ fn drawn_to_senda_design(c: &CoverShape) -> bool {
     }
 }
 
+/// How one of Senda's covers stands on its rolling ground (`senda_drape`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendaStand {
+    /// Runs along the ground: the lots' walls and the level's.
+    Wall,
+    /// Level on its pad: a house, its entry, a patio's cover.
+    Structure,
+    /// On the ground under its middle: trees, lamps and bins.
+    Post,
+}
+
+pub fn senda_stand(kind: CoverKind, color: u32) -> SendaStand {
+    match kind {
+        CoverKind::Boundary => SendaStand::Wall,
+        CoverKind::House => SendaStand::Structure,
+        CoverKind::Concrete if is_yard_wall(color) => SendaStand::Wall,
+        CoverKind::Concrete if street_lamp_look(color).is_none() => SendaStand::Structure,
+        _ => SendaStand::Post,
+    }
+}
+
 /// An office and entry before a Senda home, in its cover's frame: drawn from its house's
 /// model, or, until that model is installed, as a plain room; cut to the parts of its
 /// structure still standing once it is hit. The plain room is those same parts all

@@ -44,6 +44,8 @@ use glam::{Mat4, Vec3};
 use sloppy_core::sim::{RenderState, SimEvent, SimEventType};
 
 use crate::camera::{Frustum, Sphere};
+use crate::presentation::shell_flight::ShellFlights;
+use crate::relief::Relief;
 
 pub use pool::{PoolBuffer, PoolDesc};
 pub use random::CosmeticRandom;
@@ -106,19 +108,26 @@ pub struct EffectView {
     frustum: Option<Frustum>,
     /// The reflecting water's height.
     mirror: Option<f32>,
+    relief: Relief,
 }
 
 impl EffectView {
-    pub fn new(view_projection: &Mat4, mirror: Option<f32>) -> Self {
+    pub fn new(view_projection: &Mat4, mirror: Option<f32>, relief: Relief) -> Self {
         Self {
             frustum: Some(Frustum::from_view_projection(view_projection)),
             mirror,
+            relief,
         }
     }
 
+    /// Whether a sphere over the level floor shows, raised over the ground.
     pub fn sees(&self, sphere: &Sphere) -> bool {
         let Some(frustum) = &self.frustum else {
             return true;
+        };
+        let sphere = &Sphere {
+            center: self.relief.raise(sphere.center),
+            radius: sphere.radius,
         };
         frustum.intersects_sphere(sphere)
             || self.mirror.is_some_and(|height| {
@@ -180,6 +189,8 @@ pub struct EffectSystems {
     pub tracks: TrackTrails,
     pub track_dust: TrackDust,
     pub quarry_dust: QuarryDust,
+    /// Every shell's line over the ground; the view lays the guns on it.
+    pub flights: ShellFlights,
     pub projectiles: ProjectileVisuals,
     pub tracers: Tracers,
     pub rocket_smoke: RocketSmoke,
@@ -203,6 +214,7 @@ impl EffectSystems {
         self.tracks.reset();
         self.track_dust.reset();
         self.quarry_dust.reset();
+        self.flights.reset();
         self.projectiles.reset();
         self.tracers.reset();
         self.rocket_smoke.reset();
@@ -230,7 +242,7 @@ impl EffectSystems {
         if event.kind == T::Impact && event.id.is_some() && event.size.is_none() {
             return;
         }
-        self.laser.event(event);
+        self.laser.event(event, &self.flights);
         if event.kind == T::Hurt && (event.id.is_none() || event.size.unwrap_or(0.0) <= 0.0) {
             return;
         }
@@ -295,18 +307,26 @@ impl EffectSystems {
         self.particles.explosions.ground = ground;
         self.track_dust.update(state, &mut self.random);
         self.quarry_dust.update(state, dt, &mut self.random);
-        self.projectiles.update(&state.shots, time, alpha);
+        self.flights.track(state, alpha);
+        self.projectiles
+            .update(&state.shots, &self.flights, time, alpha);
         self.rocket_smoke
-            .update(&state.shots, alpha, dt, &mut self.random);
+            .update(&state.shots, &self.flights, alpha, dt, &mut self.random);
         self.laser.update(state, alpha, dt);
         // The sparks and blasts rebuild the streak and puff pools; tracers,
         // muzzle flashes and burning wrecks add theirs after them.
         self.particles.update(dt, time);
         let particles = &mut self.particles;
-        self.tracers
-            .update(&state.shots, alpha, self.eye, &mut particles.sparks.records);
+        self.tracers.update(
+            &state.shots,
+            &self.flights,
+            alpha,
+            self.eye,
+            &mut particles.sparks.records,
+        );
         self.muzzle.update(
             state,
+            &self.flights,
             alpha,
             dt,
             ground,
@@ -407,6 +427,7 @@ mod browser {
     use super::explosions::{BLAST_LIGHT_DISTANCE, HIT_LIGHT_DISTANCE};
     use super::{EffectSystems, EffectView, FLASH_DECAY, LIGHT_CUTOFF, MUZZLE_FLASH_COLOR};
     use crate::gpu::{PointLight, PoolId, Renderer};
+    use crate::relief::Relief;
 
     /// The point-light slots the fire lights and the muzzle flash use.
     const FIRE_LIGHT_SLOTS: [usize; super::FIRE_LIGHTS] = [0, 2, 3];
@@ -422,6 +443,8 @@ mod browser {
         /// The walls last written to those params: they rarely change, and each write
         /// is a buffer upload.
         soft_walls: Option<[[f32; 4]; 4]>,
+        /// The ground the effects, reckoned over a level floor, are raised over.
+        pub relief: Relief,
         /// Leave nothing out for being out of view: the frame is about to be drawn
         /// again from another pose (`Game::debug_render`).
         pub show_everything: bool,
@@ -448,6 +471,7 @@ mod browser {
                 pools,
                 puffs,
                 soft_walls: None,
+                relief: Relief::default(),
                 show_everything: false,
             }
         }
@@ -474,11 +498,17 @@ mod browser {
             self.systems.view = if self.show_everything {
                 EffectView::default()
             } else {
-                EffectView::new(&renderer.camera().view_projection(), mirror)
+                EffectView::new(&renderer.camera().view_projection(), mirror, self.relief)
             };
-            let eye = renderer.camera().position;
+            // The eye where the scene is drawn, and as it stands over the level floor the
+            // records are written on: under it by the ground's height where it looks, at
+            // the viewer.
+            let mut eye = renderer.camera().position;
             self.systems.eye = Some(eye);
             self.systems.update(state, alpha, dt, time);
+            if let Some(viewer) = state.viewer() {
+                eye.y -= self.relief.height(viewer.position.x, viewer.position.z) as f32;
+            }
             let puffs = &mut self.systems.particles.explosions.puffs;
             // Smoke between the camera and the player's tank thins, but for the drops'
             // signal wisps, which mark them; the pool is still in written order.
@@ -505,19 +535,27 @@ mod browser {
                 pools,
                 puffs,
                 soft_walls,
+                relief,
                 ..
             } = self;
+            let relief = *relief;
             let mut next = pools.iter();
             systems.for_each_pool(|buffer| {
                 if let Some(&id) = next.next() {
-                    renderer.sync_pool(id, buffer);
+                    renderer.sync_pool(id, buffer, relief);
                 }
             });
             // The tread-mark fade clock: pool 0 is the track marks.
             let mut params = [[0.0; 4]; 4];
             params[0][0] = systems.tracks.clock as f32;
             renderer.set_pool_params(pools[0], params);
-            let walls = systems.particles.explosions.walls.soft_boxes();
+            let mut walls = systems.particles.explosions.walls.soft_boxes();
+            if !relief.is_flat() {
+                for k in 0..3 {
+                    let [x, z, ..] = walls[k];
+                    walls[3][k] += relief.height(f64::from(x), f64::from(z)) as f32;
+                }
+            }
             if *soft_walls != Some(walls) {
                 renderer.set_pool_params(*puffs, walls);
                 *soft_walls = Some(walls);
@@ -526,7 +564,7 @@ mod browser {
                 renderer.set_point_light(
                     slot,
                     (light.intensity > LIGHT_CUTOFF).then_some(PointLight {
-                        position: light.position,
+                        position: relief.raise(light.position),
                         color: light.color,
                         intensity: light.intensity,
                         distance: if light.point {
@@ -536,7 +574,12 @@ mod browser {
                         },
                         decay: FLASH_DECAY,
                         wraps: !light.point,
-                        blocker: light.blocker,
+                        blocker: light.blocker.map(|mut blocker| {
+                            let middle =
+                                |k: usize| f64::from(blocker.min[k] + blocker.max[k]) / 2.0;
+                            blocker.top += relief.height(middle(0), middle(1)) as f32;
+                            blocker
+                        }),
                     }),
                 );
             }
@@ -544,7 +587,7 @@ mod browser {
             renderer.set_point_light(
                 MUZZLE_LIGHT,
                 (muzzle.intensity > LIGHT_CUTOFF).then_some(PointLight {
-                    position: muzzle.position,
+                    position: relief.raise(muzzle.position),
                     color: MUZZLE_FLASH_COLOR,
                     intensity: muzzle.intensity,
                     distance: MUZZLE_LIGHT_DISTANCE,

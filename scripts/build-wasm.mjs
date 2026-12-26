@@ -65,10 +65,14 @@ const SHELL_WEBGL = {
   dir: "src/generated/shell-webgl",
   outName: "sloppy-tanks-webgl",
 };
+// The engine and the labs assemble and check their shaders as they run, which the shell
+// does not: that recursion overflows the linker's 1 MB stack.
+const SPECIALIZER_STACK = ["--crate-type", "cdylib", "--", "-C", "link-arg=-zstack-size=4194304"];
 const ENGINE = {
   package: "sloppy-web",
   binary: "sloppy_web",
   features: ["--features", "webgpu,js-api"],
+  rustc: SPECIALIZER_STACK,
   dir: "src/generated/engine",
   outName: "engine",
 };
@@ -76,6 +80,7 @@ const LABS = {
   package: "sloppy-web",
   binary: "sloppy_web",
   features: ["--features", "webgpu,labs"],
+  rustc: SPECIALIZER_STACK,
   dir: "src/generated/engine-labs",
   outName: "engine",
 };
@@ -119,11 +124,19 @@ function run(command, args) {
   });
 }
 
-/** Build `package` with `features` in `targetDir`, then write the glue of its `binary`
- * as `outName` in `dir`. */
-async function build({ package: name, binary, features, targetDir = "target", dir, outName }) {
+/** Build `package` with `features` in `targetDir`, its final crate with the `rustc`
+ * arguments if any, then write the glue of its `binary` as `outName` in `dir`. */
+async function build({
+  package: name,
+  binary,
+  features,
+  rustc = [],
+  targetDir = "target",
+  dir,
+  outName,
+}) {
   await run("cargo", [
-    "build",
+    rustc.length > 0 ? "rustc" : "build",
     "--locked",
     "--profile",
     profile,
@@ -134,6 +147,7 @@ async function build({ package: name, binary, features, targetDir = "target", di
     "-p",
     name,
     ...features,
+    ...rustc,
   ]);
   await run("wasm-bindgen", [
     `${targetDir}/wasm32-unknown-unknown/${profile}/${binary}.wasm`,

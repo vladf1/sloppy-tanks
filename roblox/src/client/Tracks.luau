@@ -24,6 +24,7 @@ local PerfTier = require(Shared.PerfTier)
 local TrackLook = require(Shared.TrackLook)
 
 local MeshData = require(Shared.MeshData)
+local Relief = require(Shared.Relief)
 
 local GroundHeight = require(script.Parent.GroundHeight)
 
@@ -206,6 +207,7 @@ local function lay(
 	table.insert(
 		pendingFrames,
 		CFrame.new(x * M, y + TrackLook.MARK_HEIGHT * M - MARK_THICKNESS / 2, z * M)
+			* Relief.lean(x * M, z * M)
 			* CFrame.Angles(0, angle, 0)
 	)
 	born[slot] = clock

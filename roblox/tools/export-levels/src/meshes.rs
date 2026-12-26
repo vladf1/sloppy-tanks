@@ -7,11 +7,12 @@ use glam::{DMat4, DVec3};
 use sloppy_core::models::{
     CoverShape, LOAD_SCALE, PALLET_HEIGHT, SUPPLY_SCALE, TreeDetail, build_scenery, cover_model,
     create_arena_floor, create_spawn_pads, part, pickup_cube, pickup_pallet, pickup_tile_offset,
-    tank_model, timber_part_model,
+    stand_cover, stand_height, tank_model, timber_part_model,
 };
 use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::kinds::{CoverKind, PickupKind, Team, VehicleKind};
-use sloppy_core::sim::maps::ArenaMap;
+use sloppy_core::sim::maps::{ArenaMap, MapTheme};
+use sloppy_core::sim::senda_terrain::senda_height;
 use sloppy_core::sim::senda_yards::{
     YARD_GATE_COLOR, YARD_PERIMETER_COLOR, YARD_VIEW_COLOR, YARD_WALL_COLOR,
 };
@@ -38,6 +39,21 @@ pub(crate) fn shape(def: &CoverDef) -> CoverShape {
         broken: Default::default(),
         cracked: Default::default(),
     }
+}
+
+/// Whether `map`'s covers stand on rolling ground (`senda_terrain`).
+pub(crate) fn on_relief(map: &ArenaMap) -> bool {
+    map.theme == Some(MapTheme::Neighborhood)
+}
+
+/// Cover `def`'s model, on the ground at its place.
+fn standing_model(map: &ArenaMap, def: &CoverDef) -> sloppy_core::scene::Node {
+    let shape = shape(def);
+    let mut model = cover_model(&shape, TreeDetail::Full);
+    if on_relief(map) {
+        stand_cover(&mut model, &shape);
+    }
+    model
 }
 
 /// `node` baked as one piece in its own frame (its scale kept in the mesh, which a
@@ -86,9 +102,49 @@ fn is_yard_wall(def: &CoverDef) -> bool {
         .contains(&def.color)
 }
 
+/// How far (m) the ground under a lot wall may leave the straight line between its ends
+/// for the wall to draw as a shared mesh sheared to that line; past it the wall has a
+/// mesh of its own that follows the ground (`stand_cover`).
+const WALL_CHORD: f64 = 0.12;
+/// The shared meshes are sheared to climbs this far apart, each wall leaning by what is
+/// left (at most about a degree), so walls on like slopes share theirs.
+const WALL_CLIMB_STEP: f64 = 0.04;
+/// How far (m) a shared wall's foot sinks in the ground it is laid along.
+const WALL_FOOTING: f64 = 0.04;
+
+/// How a lot wall lies along the ground: the height (m) its middle stands at and its
+/// climb along its own run, none where it needs a mesh of its own.
+fn wall_lie(def: &CoverDef) -> Option<(f64, f64)> {
+    const SAMPLES: usize = 16;
+    let half = def.w.max(def.d) / 2.0;
+    // Its run's own +x, as `yard_wall_piece` turns it.
+    let quarter = if def.w < def.d {
+        std::f64::consts::FRAC_PI_2
+    } else {
+        0.0
+    };
+    let turn = sloppy_core::sim::arena::box_turn(def.kind, def.house_plan) + quarter;
+    let along = glam::DVec2::new(turn.cos(), -turn.sin());
+    let height = |share: f64| {
+        let at = glam::DVec2::new(def.x, def.z) + along * half * share;
+        senda_height(at.x, at.y)
+    };
+    let (from, to) = (height(-1.0), height(1.0));
+    let climb = (to - from) / (2.0 * half);
+    let over = |k: usize| {
+        let share = k as f64 / SAMPLES as f64;
+        from + (to - from) * share - height(share * 2.0 - 1.0)
+    };
+    // It sinks until no stretch of its foot hangs over a dip.
+    let hang = (0..=SAMPLES).map(over).fold(0.0, f64::max);
+    let straight = (0..=SAMPLES).all(|k| over(k).abs() < WALL_CHORD);
+    straight.then_some(((from + to) / 2.0 - hang - WALL_FOOTING, climb))
+}
+
 /// A lot wall built along x at its length snapped to [`WALL_LENGTH_STEP`], turned into
-/// its place and stretched back to its length.
-fn yard_wall_piece(baker: &mut Baker, def: &CoverDef) -> Vec<Piece> {
+/// its place, laid along ground that climbs by `climb` from `y` (m) under its middle and
+/// stretched back to its length.
+fn yard_wall_piece(baker: &mut Baker, def: &CoverDef, (y, climb): (f64, f64)) -> Vec<Piece> {
     let mut wall = shape(def);
     let along_z = wall.w < wall.d;
     let (length, thick) = if along_z {
@@ -103,17 +159,28 @@ fn yard_wall_piece(baker: &mut Baker, def: &CoverDef) -> Vec<Piece> {
     if along_z {
         node.rotation *= glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
     }
+    node.position.y += y;
+    let shared = (climb / WALL_CLIMB_STEP).round() * WALL_CLIMB_STEP;
+    node.rotation *=
+        glam::DQuat::from_rotation_z(climb.atan() - (shared * snapped / length).atan());
     let mut pieces = placed_piece(baker, &node);
+    let mesh = &mut pieces[0].mesh;
+    for (position, normal) in mesh.positions.iter_mut().zip(&mut mesh.normals) {
+        position.y += position.x * shared;
+        normal.x -= normal.y * shared;
+        *normal = normal.normalize_or_zero();
+    }
     pieces[0].stretch = DVec3::new(length / snapped, 1.0, 1.0);
     pieces
 }
 
 /// A cover tree drawn as the first tree of its colour and family the map grows (its
-/// mesh shared), turned to the tree's own twist and stretched to its size: a tree's
+/// mesh shared) at height `y` (m), turned to the tree's own twist and stretched to its size: a tree's
 /// proportions scale with its footprint and height (`tree_proportions`).
 fn tree_piece(
     baker: &mut Baker,
     def: &CoverDef,
+    y: f64,
     grown: &mut std::collections::HashMap<(u32, u32), CoverDef>,
 ) -> Vec<Piece> {
     let own = tree_proportions(def.x, def.z, def.w, def.d, def.h);
@@ -149,7 +216,7 @@ fn tree_piece(
         parent: None,
         local: DMat4::from_rotation_translation(
             glam::DQuat::from_rotation_y(own.twist - model.twist),
-            DVec3::new(def.x, 0.0, def.z),
+            DVec3::new(def.x, y, def.z),
         ),
         mesh: root,
         hidden: false,
@@ -333,7 +400,7 @@ pub fn fixed_covers(map: &ArenaMap) -> Baked {
     let mut baker = baker();
     let mut mesh = Baked::default();
     for def in (map.layout)().iter().filter(|def| is_fixed(def)) {
-        let node = cover_model(&shape(def), TreeDetail::Full);
+        let node = standing_model(map, def);
         baker.bake_into(&node, DMat4::IDENTITY, &mut mesh, &|_| false);
     }
     mesh
@@ -361,28 +428,46 @@ pub fn covers(output: &encode::Output, hybrid: bool) {
             .filter(|def| crate::ruins::is_house(def))
             .count();
         for (index, def) in (map.layout)().iter().enumerate() {
+            let lie = if !is_yard_wall(def) {
+                None
+            } else if on_relief(map) {
+                wall_lie(def)
+            } else {
+                Some((0.0, 0.0))
+            };
             let pieces = if is_fixed(def) {
                 Vec::new()
-            } else if is_yard_wall(def) {
-                yard_wall_piece(&mut baker, def)
+            } else if let Some(lie) = lie {
+                yard_wall_piece(&mut baker, def, lie)
             } else if def.kind == CoverKind::Timber {
                 timber_pieces(&mut baker, def)
             } else if def.kind == CoverKind::Tree {
                 trees.push((index, crate::ruins::tree_entry(def)));
-                tree_piece(&mut baker, def, &mut grown)
+                let y = if on_relief(map) {
+                    stand_height(&shape(def))
+                } else {
+                    0.0
+                };
+                tree_piece(&mut baker, def, y, &mut grown)
             } else {
-                placed_piece(&mut baker, &cover_model(&shape(def), TreeDetail::Full))
+                placed_piece(&mut baker, &standing_model(map, def))
             };
             // The bodies a house, its entry or a watchtower comes apart as (`ruins`).
             if crate::ruins::is_house(def) {
                 houses.push((
                     index,
-                    crate::ruins::split_house(&mut baker, def, &mut bodies, house_count),
+                    crate::ruins::split_house(
+                        &mut baker,
+                        def,
+                        on_relief(map),
+                        &mut bodies,
+                        house_count,
+                    ),
                 ));
             } else if crate::ruins::is_entry(def) {
                 houses.push((
                     index,
-                    crate::ruins::split_entry(&mut baker, def, &mut bodies),
+                    crate::ruins::split_entry(&mut baker, def, on_relief(map), &mut bodies),
                 ));
             } else if crate::ruins::is_tower(def) {
                 houses.push((
@@ -751,6 +836,30 @@ pub fn pickups(output: &encode::Output) {
 mod tests {
     use super::*;
     use sloppy_core::sim::maps::MAPS;
+
+    /// Most of the Neighborhood's lot walls still share meshes on its slopes: each
+    /// distinct one is an upload of its own.
+    #[test]
+    fn most_lot_walls_share_meshes_on_the_slopes() {
+        let covers = (sloppy_core::sim::senda_layout::SENDA_MAP.layout)();
+        let walls: Vec<_> = covers.iter().filter(|def| is_yard_wall(def)).collect();
+        let shared = walls.iter().filter(|def| wall_lie(def).is_some()).count();
+        assert!(shared * 4 > walls.len() * 3, "{shared} of {}", walls.len());
+        // Laid along the ground, from end to end.
+        let mut baker = baker();
+        for def in walls.iter().step_by(7) {
+            let Some(lie) = wall_lie(def) else { continue };
+            let piece = &yard_wall_piece(&mut baker, def, lie)[0];
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &p in &piece.mesh.positions {
+                let at = piece.local.transform_point3(p * piece.stretch);
+                let over = at.y - senda_height(at.x, at.z);
+                (low, high) = (low.min(over), high.max(over));
+            }
+            assert!((-0.35..0.02).contains(&low), "foot at {low}");
+            assert!((high - def.h).abs() < 0.45, "top at {high} of {}", def.h);
+        }
+    }
 
     #[test]
     fn flights_keep_the_original_paint_scale_and_forward_axis() {

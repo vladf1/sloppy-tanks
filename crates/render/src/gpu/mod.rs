@@ -1045,6 +1045,8 @@ pub struct Renderer {
     models: Slab<ModelEntry>,
     instances: Slab<InstanceEntry>,
     pools: Slab<PoolEntry>,
+    /// Scratch for a pool's records raised over the ground (`sync_pool`).
+    raised_records: Vec<InstanceRecord>,
 
     static_shadow_dirty: bool,
     cache_static_shadow: bool,
@@ -1201,6 +1203,7 @@ impl Renderer {
             models: Slab::default(),
             instances: Slab::default(),
             pools: Slab::default(),
+            raised_records: Vec::new(),
             static_shadow_dirty: true,
             cache_static_shadow: false,
             static_shadow_draws: Vec::new(),

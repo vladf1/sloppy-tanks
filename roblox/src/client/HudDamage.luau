@@ -4,6 +4,7 @@
 local Shared = game:GetService("ReplicatedStorage"):WaitForChild("Shared")
 local Config = require(Shared.Config)
 local DamageRing = require(Shared.DamageRing)
+local Relief = require(Shared.Relief)
 local Controls = require(script.Parent.Controls)
 local FirstPerson = require(script.Parent.FirstPerson)
 local HudArt = require(script.Parent.HudArt)
@@ -92,7 +93,8 @@ function HudDamage.build(gui: ScreenGui, backdrop: ScreenGui): View
 		end
 		-- view.rs viewer_ndc: one metre above the ground, without the HUD zoom.
 		local at = hull.Position
-		local point, visible = camera:WorldToViewportPoint(Vector3.new(at.X, Config.M, at.Z))
+		local point, visible =
+			camera:WorldToViewportPoint(Relief.lift(Vector3.new(at.X, Config.M, at.Z)))
 		local overhead = visible and FirstPerson.seatBlend == 0 and not FirstPerson.seatWanted
 		ring.Visible = overhead
 		glow.Visible = not overhead

@@ -115,7 +115,7 @@ return function(test, shared, root)
 			models[i] = {}
 			covers[i] = if scenario.covers
 				then scenario.covers[i]
-				else { kind = "House", x = i, z = 0, turn = 0, hp = 100 }
+				else { kind = "House", x = i, y = 0, z = 0, turn = 0, hp = 100 }
 		end
 		local function noop() end
 		local function yes()
@@ -138,6 +138,7 @@ return function(test, shared, root)
 			Buildings = shared("Buildings"),
 			Config = config,
 			Layout = layout,
+			Relief = shared("Relief"),
 			Look = { apply = noop },
 			Net = {
 				remote = function()
@@ -253,6 +254,9 @@ return function(test, shared, root)
 			})()
 		end
 		local arena = server.Arena
+		if scenario.fieldLoading then
+			arena.fieldLoading = scenario.fieldLoading
+		end
 		arena.themes[mapId] = { builders = { House = noop, Tower = noop } }
 		arena.build(
 			mapId,
@@ -568,6 +572,64 @@ return function(test, shared, root)
 		end
 		return mesh
 	end
+	test("the hidden pieces wait for the visible field, for a bounded time", function()
+		for _, arrives in { true, false } do
+			local hangar = { time = 0, ids = { 63, 66, 86 } }
+			local loading = true
+			local arena, _, step, finish =
+				opening("Neighborhood", table.create(3, houses[1]), true, nil, hangar, nil, {
+					fieldLoading = function()
+						return loading
+					end,
+				})
+			finish()
+			local function count()
+				local total = 0
+				for _, cover in arena.covers do
+					total += if cover.model:FindFirstChild("Bodies") then 1 else 0
+				end
+				return total
+			end
+			for _ = 1, 5 do
+				hangar.time += 1
+				step()
+			end
+			assert(count() == 0, "hidden pieces competed with the visible field")
+			if arrives then
+				loading = false
+			else
+				hangar.time = 15.1
+			end
+			for expected = 1, 3 do
+				step()
+				assert(count() == expected, "the held houses should follow one at a time")
+			end
+		end
+	end)
+	test("only a house whose pieces were just sent keeps its intact art up", function()
+		for _, age in { 1, 11 } do
+			local hangar = { time = 0, ids = { 12 } }
+			local arena, collapse, step, finish =
+				opening("Village", { houses[1] }, true, nil, hangar)
+			hangar.time = 10
+			finish()
+			step()
+			local cover = arena.covers[1]
+			assert(#cover.model.Bodies:GetChildren() == 3)
+			local intact = roblox.Instance.new("MeshPart")
+			intact.Parent = cover.model
+			hangar.time += age
+			collapse.strike("Village", cover, V.zero, 0.1, nil, function() end)
+			local backing = arena.folder:FindFirstChild("HouseSkinHandoff")
+			if age == 1 then
+				assert(backing and intact.Parent == backing, "the house blinked out")
+				assert(backing:GetAttribute("SkinCount") == 0)
+				assert(backing:GetAttribute("DrawCount") == 1)
+			else
+				assert(not backing, "kept art over pieces long since loaded")
+			end
+		end
+	end)
 	test("a hit backs the stock footing rig and opens only the struck section", function()
 		local bones = {}
 		local rig = skin(bones, { 0, 1 })
@@ -598,7 +660,8 @@ return function(test, shared, root)
 		assert(rig.Transparency == 0 and rig.CastShadow)
 		local backing = assert(arena.folder:FindFirstChild("HouseSkinHandoff"))
 		assert(intact.Parent == backing and backing:GetAttribute("DrawCount") == 1)
-		assert(backing:GetAttribute("RawAssets") == "" and backing:GetAttribute("SkinCount") == 1)
+		-- Its pieces were just sent: the list of files to wait for follows the hit.
+		assert(backing:GetAttribute("RawAssets") == nil and backing:GetAttribute("SkinCount") == 1)
 		assert(backing.Skins:GetChildren()[1].Value == rig)
 		-- Both sources move with this body. Use the taller (8 studs) for clearance.
 		assert((panel.CFrame.Position - V.new(1, -4 - 0.3 * M, -2)).Magnitude < 1e-4)

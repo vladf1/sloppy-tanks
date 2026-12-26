@@ -10,6 +10,7 @@ local Config = require(Shared.Config)
 local Contacts = require(Shared.Contacts)
 local GameData = require(Shared.GameData)
 local Net = require(Shared.Net)
+local Relief = require(Shared.Relief)
 local TankModel = require(Shared.TankModel)
 local Tow = require(Shared.Tow)
 
@@ -98,7 +99,7 @@ function Weapons.blast(
 )
 	Effect:FireAllClients({
 		kind = "explosion",
-		position = position,
+		position = Relief.lift(position),
 		radius = radius,
 		weapon = weapon,
 	})
@@ -312,7 +313,7 @@ function Weapons.fire(tank: Tanks.Tank, pressedAim: number?): boolean
 			sidePellet = if offset ~= 0 then true else nil,
 			-- Where the server had the barrel's tip: each client measures from it to the
 			-- tip it draws, to launch the round from there.
-			muzzle = muzzle,
+			muzzle = Relief.level(muzzle),
 		})
 	end
 	if weapon == "Tow" then
@@ -382,7 +383,7 @@ function Weapons.placeMine(tank: Tanks.Tank): boolean
 	part.Name = "Mine"
 	part.Shape = Enum.PartType.Cylinder
 	part.Size = Vector3.new(0.17 * M, 2 * Config.Mine.radius, 2 * Config.Mine.radius)
-	part.CFrame = CFrame.new(position.X, (lift + 0.12) * M, position.Z) * flat
+	part.CFrame = Relief.frame(position.X, position.Z, flat, (lift + 0.12) * M)
 	part.Color = Color3.fromRGB(56, 79, 71)
 	part.Material = Enum.Material.Metal
 	part.Anchored = true
@@ -392,7 +393,7 @@ function Weapons.placeMine(tank: Tanks.Tank): boolean
 	local light = Instance.new("Part")
 	light.Name = "Light"
 	-- A blue disc or red diamond still reads when the hues look alike.
-	local cap = CFrame.new(position.X, (lift + 0.24) * M, position.Z)
+	local cap = Relief.frame(position.X, position.Z, CFrame.identity, (lift + 0.24) * M)
 	if tank.team == 1 then
 		light.Shape = Enum.PartType.Cylinder
 		light.Size = Vector3.new(0.07, 0.34, 0.34) * M
@@ -416,7 +417,7 @@ function Weapons.placeMine(tank: Tanks.Tank): boolean
 	mark.Size = if tank.team == 1
 		then Vector3.new(0.014, width, width) * M
 		else Vector3.new(width, 0.014, width) * M
-	mark.CFrame = light.CFrame - Vector3.new(0, 0.035 * M, 0)
+	mark.CFrame = light.CFrame - cap.UpVector * 0.035 * M
 	mark.Color = mineMarkColor(Config.Teams[tank.team].color)
 	mark.Material = Enum.Material.SmoothPlastic
 	mark.Anchored = true
@@ -445,7 +446,7 @@ local function endShot(index: number, position: Vector3, how: string, radius: nu
 	table.remove(shots, index)
 	ShotEnd:FireAllClients({
 		id = shot.id,
-		position = position,
+		position = Relief.lift(position),
 		how = how,
 		weapon = shot.weapon,
 		radius = radius,
@@ -769,7 +770,7 @@ local function intercept(i: number, j: number)
 			a.piercedShot = b.id
 			b.piercedShot = a.id
 		end
-		Effect:FireAllClients({ kind = "pierce", position = middle })
+		Effect:FireAllClients({ kind = "pierce", position = Relief.lift(middle) })
 	else
 		-- One shared blast. Each side takes one standard hit from the other
 		-- side, without setting off any nearby drums or mines.
@@ -778,7 +779,7 @@ local function intercept(i: number, j: number)
 			else Combat.interceptionBlastRadius
 		Effect:FireAllClients({
 			kind = "explosion",
-			position = middle,
+			position = Relief.lift(middle),
 			radius = radius,
 			weapon = "Interception",
 		})
@@ -828,7 +829,8 @@ local function resolve(
 				kind = "laser",
 				from = hulls[other].at
 					+ Vector3.new(0, Config.Vehicles[tank.vehicle].height + 0.6 * M, 0),
-				to = s.position,
+				to = Relief.lift(s.position),
+				shot = s.id,
 				color = Config.Pickups.Laser.color,
 				weapon = s.weapon,
 			})

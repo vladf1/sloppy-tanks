@@ -30,10 +30,12 @@ local Config = require(Shared.Config)
 local Driving = require(Shared.Driving)
 local Layout = require(Shared.Layout)
 local Look = require(Shared.Look)
+local Relief = require(Shared.Relief)
 local TankModel = require(Shared.TankModel)
 
 local Controls = require(script.Parent.Controls)
 local FirstPerson = require(script.Parent.FirstPerson)
+local Guns = require(script.Parent.Guns)
 
 local Camera = {}
 -- Whether a menu covers the battle: the mouse is freed for it.
@@ -45,6 +47,9 @@ local seat = Config.FirstPerson
 -- The kick spring's integration step (camera_rig.rs `CameraShake::step`).
 local KICK_SUBSTEP = 1 / 240
 local KICK_MAX_DT = 0.1
+-- The stretch of ground (studs) ahead of and behind a seated tank whose grade its view
+-- takes, and how fast it takes it (1/s; camera_rig.rs `grade_ahead`).
+local GRADE_AHEAD, GRADE_BEHIND, GRADE_RATE = 9 * M, 2 * M, 6
 
 local target: Model? = nil
 local follow = Vector3.zero -- the looked-at point, studs
@@ -65,6 +70,8 @@ local heldEye: Vector3? = nil
 local destroyedStep = 0
 local swayTravel = 0
 local swaySpeed = 0
+-- The seated view's lean into the grade ahead, radians up.
+local grade = 0
 -- A new round's tank brings its own aim for the look (presentation/view/build.rs
 -- `begin_build`).
 local adoptAim = true
@@ -142,7 +149,9 @@ end
 -- The hull's tilt the seat rides (`first_person_tilt` of the turret's lean) and the
 -- tread sway's roll about the turret's forward axis, as one world rotation.
 local function seatTilt(turret: CFrame, flight: number, roll: number): CFrame
-	local up = turret.UpVector
+	-- The ground's own lean is the view's grade ahead, not a tilt.
+	local lean = Relief.lean(turret.Position.X, turret.Position.Z)
+	local up = lean:VectorToObjectSpace(turret.UpVector)
 	-- The arc from world up to the turret's up: about (0, 1, 0) × up.
 	local axis = Vector3.new(up.Z, 0, -up.X)
 	local tilt = CFrame.identity
@@ -152,6 +161,18 @@ local function seatTilt(turret: CFrame, flight: number, roll: number): CFrame
 	end
 	local forward = turret:VectorToWorldSpace(Vector3.zAxis)
 	return tilt * CFrame.fromAxisAngle(forward, roll)
+end
+
+-- The ground's grade (radians up) from the followed tank toward `yaw`. On a grade the
+-- seated view looks along the ground, and never rolls with a slope across it.
+local function gradeAhead(yaw: number): number
+	local function at(distance: number): number
+		return Relief.height(
+			follow.X + math.sin(yaw) * distance,
+			follow.Z + math.cos(yaw) * distance
+		)
+	end
+	return math.atan((at(GRADE_AHEAD) - at(-GRADE_BEHIND)) / (GRADE_AHEAD + GRADE_BEHIND))
 end
 
 -- Lock the mouse to the screen's centre while first person steers a running battle, so
@@ -243,6 +264,9 @@ end
 local function update(camera: Camera, dt: number)
 	camera.CameraType = Enum.CameraType.Scriptable
 	local match = ReplicatedStorage:FindFirstChild("Match")
+	-- The camera is the first to draw a frame, so everything drawn after it finds the
+	-- ground of the map that is up.
+	Relief.use(if match then match:GetAttribute("MapId") else nil)
 	local phase = if match then match:GetAttribute("Phase") else "playing"
 	FirstPerson.enabled = match ~= nil and match:GetAttribute("Camera") == "Cockpit"
 	if phase ~= "playing" and lastPhase == "playing" then
@@ -279,7 +303,9 @@ local function update(camera: Camera, dt: number)
 		-- A wreck can slide away. Hold the last live point, as CameraRig
 		-- uses the viewer's previous position throughout the respawn wait.
 		if alive and hull then
-			follow = Vector3.new(hull.Position.X, settings.followHeight * M, hull.Position.Z)
+			follow = Relief.lift(
+				Vector3.new(hull.Position.X, settings.followHeight * M, hull.Position.Z)
+			)
 		end
 		drawnZoom = currentZoom(camera)
 	end
@@ -344,7 +370,8 @@ local function update(camera: Camera, dt: number)
 		local overheadYaw = math.atan2(-gaze.X, -gaze.Z)
 		local turn = FirstPerson.seatTurn(blend)
 		local step = smoothstep(destroyedStep)
-		local seatPitch = lerp(seat.pitch, seat.destroyedPitch, step)
+		grade += (gradeAhead(yaw) - grade) * (1 - math.exp(-GRADE_RATE * dt))
+		local seatPitch = lerp(seat.pitch, seat.destroyedPitch, step) + grade
 		local rotation = CFrame.fromEulerAnglesYXZ(
 			lerp(overheadPitch, seatPitch, turn),
 			overheadYaw + Driving.angleDelta(overheadYaw, yaw + math.pi) * turn,
@@ -370,6 +397,7 @@ local function update(camera: Camera, dt: number)
 			-- The drawn turret turns with the view in this same frame, so the barrel
 			-- holds its place in the seat however the render steps are ordered.
 			TankModel.aim(model, yaw)
+			Guns.lay(model, yaw, 0)
 		elseif heldEye then
 			-- A destroyed tank has no turret to sit in: the camera steps back and up
 			-- from the last eye, out of the wreck, still facing the look.
@@ -398,11 +426,18 @@ local function update(camera: Camera, dt: number)
 			return
 		end
 		local yaw = FirstPerson.yaw
-		local lane = Vector3.new(
-			follow.X + math.sin(yaw) * seat.reticleRange * M,
-			vehicle.muzzleHeight,
-			follow.Z + math.cos(yaw) * seat.reticleRange * M
+		local lane = Relief.lift(
+			Vector3.new(
+				follow.X + math.sin(yaw) * seat.reticleRange * M,
+				vehicle.muzzleHeight,
+				follow.Z + math.cos(yaw) * seat.reticleRange * M
+			)
 		)
+		-- Over rolling ground, where the gun is laid to be there.
+		local laid = Guns.lineHeight(model, seat.reticleRange * M)
+		if laid then
+			lane = Vector3.new(lane.X, laid, lane.Z)
+		end
 		local point, inFront = camera:WorldToViewportPoint(lane)
 		if inFront then
 			local focal = camera.ViewportSize.Y / 2 / math.tan(math.rad(camera.FieldOfView) / 2)

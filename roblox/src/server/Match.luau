@@ -151,6 +151,14 @@ function Match.untimedOpening(): boolean
 	return ballot ~= nil and ballot.opening and ballot.deadline == nil
 end
 
+-- Clients are still fetching the field they are about to play on, or browsing the menu
+-- over it: the arena's hidden pieces wait behind what they can see. A Solo launch waits
+-- for those pieces too, so it asks for everything at once.
+function Match.fieldLoading(): boolean
+	return Match.untimedOpening() or (phase == "loading" and not Config.SoloActive)
+end
+Arena.fieldLoading = Match.fieldLoading
+
 local function forcedLevel(): string?
 	local forced = workspace:GetAttribute("Level")
 	if type(forced) == "string" and Layout.maps[forced] then

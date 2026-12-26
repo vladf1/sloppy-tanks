@@ -25,6 +25,7 @@ use super::shell_path::{Leg, MAX_LEGS, Stop};
 use super::view_settings::RETICLE_HEIGHT;
 use crate::color::hex_to_linear;
 use crate::gpu::{InstanceId, Lifetime, Renderer};
+use crate::relief::Relief;
 
 /// The marks' ink: the reticle's pale cream, and hot when the shell would hit an enemy.
 const PALE: u32 = 0xfff9da;
@@ -67,6 +68,7 @@ pub struct AimLine {
     /// The bracketed tank, and how far its brackets have closed in (0 to 1).
     bracketed: Option<u32>,
     closed: f64,
+    pub relief: Relief,
 }
 
 fn instances<const N: usize>(renderer: &mut Renderer, node: &Node) -> [InstanceId; N] {
@@ -81,14 +83,15 @@ fn instances<const N: usize>(renderer: &mut Renderer, node: &Node) -> [InstanceI
     })
 }
 
-/// Lying flat at `at` on the reticle's plane, turned to `bearing`, `scale` times its
+/// Lying at `at` on the reticle's plane over the ground, turned to `bearing`, `scale` times its
 /// size.
-fn flat_pose(at: (f64, f64), bearing: f64, scale: f64) -> Mat4 {
-    Mat4::from_scale_rotation_translation(
-        Vec3::splat(scale as f32),
-        Quat::from_rotation_y(bearing as f32),
-        Vec3::new(at.0 as f32, RETICLE_HEIGHT as f32, at.1 as f32),
-    )
+fn flat_pose(relief: Relief, at: (f64, f64), bearing: f64, scale: f64) -> Mat4 {
+    relief.frame(at.0, at.1)
+        * Mat4::from_scale_rotation_translation(
+            Vec3::splat(scale as f32),
+            Quat::from_rotation_y(bearing as f32),
+            Vec3::new(at.0 as f32, RETICLE_HEIGHT as f32, at.1 as f32),
+        )
 }
 
 fn bearing(leg: &Leg) -> f64 {
@@ -116,6 +119,7 @@ impl AimLine {
             march: 0.0,
             bracketed: None,
             closed: 0.0,
+            relief: Relief::Flat,
         }
     }
 
@@ -195,7 +199,7 @@ impl AimLine {
             renderer.set_visible(instance, at.is_finite());
             if at.is_finite() {
                 let leg = &self.path[index];
-                renderer.set_transform(instance, flat_pose(leg.end, 0.0, scale));
+                renderer.set_transform(instance, flat_pose(self.relief, leg.end, 0.0, scale));
                 renderer.set_opacity(instance, (fade(at) * lit(at)) as f32);
                 renderer.set_tint(instance, tint);
             }
@@ -208,7 +212,10 @@ impl AimLine {
             .filter(|leg| leg.stop != Stop::Range && shown >= total && !hot);
         renderer.set_visible(self.stop, stopped.is_some());
         if let Some(leg) = stopped {
-            renderer.set_transform(self.stop, flat_pose(leg.end, bearing(leg), scale));
+            renderer.set_transform(
+                self.stop,
+                flat_pose(self.relief, leg.end, bearing(leg), scale),
+            );
             renderer.set_opacity(self.stop, lit(total) as f32);
             renderer.set_tint(self.stop, tint);
         }
@@ -235,7 +242,7 @@ impl AimLine {
                 leg.start.1 + (leg.end.1 - leg.start.1) * into,
             );
             renderer.set_visible(instance, true);
-            renderer.set_transform(instance, flat_pose(point, bearing(leg), scale));
+            renderer.set_transform(instance, flat_pose(self.relief, point, bearing(leg), scale));
             renderer.set_opacity(instance, (fade(at) * lit(at)) as f32);
             renderer.set_tint(instance, tint);
         }
@@ -285,7 +292,7 @@ impl AimLine {
             let corner = (x + lx * cos + lz * sin, z - lx * sin + lz * cos);
             let turn = tank.heading + index as f64 * FRAC_PI_2;
             renderer.set_visible(instance, true);
-            renderer.set_transform(instance, flat_pose(corner, turn, scale));
+            renderer.set_transform(instance, flat_pose(self.relief, corner, turn, scale));
             renderer.set_opacity(instance, opacity);
             renderer.set_tint(instance, tint);
         }

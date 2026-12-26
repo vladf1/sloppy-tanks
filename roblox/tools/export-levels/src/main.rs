@@ -25,11 +25,13 @@ mod palette;
 mod previews;
 mod prints;
 mod puffs;
+mod relief;
 mod ruins;
 mod sandstone;
 mod simplify;
 mod water_tiles;
 
+use sloppy_core::models::stand_height;
 use sloppy_core::sim::arena::{CoverDef, PICKUP_LAYOUT, PickupPlacement, box_turn};
 use sloppy_core::sim::kinds::CoverKind;
 use sloppy_core::sim::maps::{ArenaMap, MAPS};
@@ -74,8 +76,15 @@ pub(crate) fn number(value: f64) -> String {
     text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 
-/// Writes `cover`; `home` is the index of the house an entry stands before.
-fn cover(out: &mut String, cover: &CoverDef, home: Option<usize>, timber: &mut Vec<String>) {
+/// Writes `cover`, standing at height `y` (m); `home` is the index of the house an entry
+/// stands before.
+fn cover(
+    out: &mut String,
+    cover: &CoverDef,
+    y: f64,
+    home: Option<usize>,
+    timber: &mut Vec<String>,
+) {
     let turn = box_turn(cover.kind, cover.house_plan);
     write!(
         out,
@@ -111,6 +120,10 @@ fn cover(out: &mut String, cover: &CoverDef, home: Option<usize>, timber: &mut V
     };
     if let Some(radius) = shape.radius() {
         write!(out, ", ramRadius = {}", number(radius)).unwrap();
+    }
+    // The height its place on the Neighborhood's ground lies at.
+    if y != 0.0 {
+        write!(out, ", y = {}", number(y)).unwrap();
     }
     if turn != 0.0 {
         write!(out, ", turn = {}", number(turn)).unwrap();
@@ -211,8 +224,13 @@ fn map(out: &mut String, id: &str, map: &ArenaMap, timber: &mut Vec<String>) {
     out.push_str("\t\tcover = {\n");
     let covers = (map.layout)();
     for entry in &covers {
+        let y = if meshes::on_relief(map) {
+            stand_height(&meshes::shape(entry))
+        } else {
+            0.0
+        };
         let home = ruins::is_entry(entry).then(|| ruins::home_of(&covers, entry));
-        cover(out, entry, home, timber);
+        cover(out, entry, y, home, timber);
     }
     out.push_str("\t\t},\n");
     let shared = std::ptr::eq(map.pickups, &PICKUP_LAYOUT[..]);
@@ -267,6 +285,11 @@ fn main() {
     // `--game-data` prints the rules and tuning (GameData.luau) instead.
     if std::env::args().any(|arg| arg == "--game-data") {
         print!("{}", game_data::module());
+        return;
+    }
+    // `--relief` prints the Neighborhood's ground heights (ReliefData.luau) instead.
+    if std::env::args().any(|arg| arg == "--relief") {
+        print!("{}", relief::module());
         return;
     }
     if std::env::args().any(|arg| arg == "--model-stats") {

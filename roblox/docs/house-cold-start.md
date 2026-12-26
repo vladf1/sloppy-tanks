@@ -7,13 +7,26 @@ meshes can still trigger client downloads. Mesh data in `ServerStorage` stays on
 the server. Count the visible field, the hidden damage inventory and the assets
 that the renderer fetches again when damage first reveals a mesh.
 
+Outside the Village, which paces its houses on its own schedule, a team launch
+holds the hidden meshes back until its client has the visible field (15 seconds
+at most), then sends them house by house, nearest the spawns first. Sent all at
+once they shared the download queue with what the player was waiting for.
+
 The first reserved Neighborhood Solo launch checks both the visible field and
 the full registered damage inventory before handing over control. Once the field
 is ready, a stalled damage fetch can offer **Rejoin** while the readiness gate
 continues to wait.
 
-When damage exposes a Village footing rig, the client keeps the intact art
-visible until the new draw settles. The hit and debris motion proceed on the
+A single file can stay `Loading` for a minute while everything around it has
+arrived. When only a few are left and nothing has come for two seconds, the
+client asks for them again every two seconds, and after eight starts without
+them; they draw when they arrive. A larger backlog is treated as a slow
+connection and keeps the full opening limit. The log names each file asked for
+again.
+
+When damage exposes a Village footing rig, or a house whose meshes were sent in
+the last ten seconds, the client keeps the intact art visible until the new draw
+settles, for two seconds at most. The hit and debris motion proceed on the
 server. Packed house skins are available for experiments in disposable Studio
 places.
 

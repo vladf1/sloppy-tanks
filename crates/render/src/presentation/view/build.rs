@@ -19,6 +19,7 @@ use super::{
 };
 use crate::presentation::geometry_cache;
 use crate::presentation::theme::Theme;
+use crate::relief::Relief;
 
 /// What building the round's views has still to do, in order.
 #[derive(Default)]
@@ -99,6 +100,11 @@ impl Presentation {
             .map(round_texture_files)
             .unwrap_or_default();
         self.renderer.prefetch_textures(&files);
+        let relief = Relief::of(Theme::from_name(&state.map_theme));
+        self.rig.relief = relief;
+        self.effects.relief = relief;
+        self.effects.systems.flights.relief = relief;
+        self.aim_line.relief = relief;
         self.build = BuildStage::SceneryModel;
         self.cache_wait_since = Some(geometry_cache::now());
     }

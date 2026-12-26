@@ -5,7 +5,8 @@
 // its origin is the scaled corner.
 // Tint = linear smoke albedo and opacity; instance_data = (seed 0..1 plus the
 // underglow level 0..15 above it, heat 0..1.5, erosion 0..1 that eats the puff
-// from its rim into wisps, softness 0 billow .. 1 haze).
+// from its rim into wisps, softness 0 billow .. 1 haze, with the height of rolling
+// ground packed above it).
 fn puff_hash(p: vec2f) -> f32 {
     var q = fract(vec3f(p.x, p.y, p.x) * 0.1031);
     q += dot(q, q.yzx + 33.33);
@@ -62,14 +63,14 @@ const PUFF_FIRE_NEAR_FADE: vec2f = vec2f(1.2, 3.5);
 // soft-particle fade along the view. The walls are material.params: up to three
 // boxes as (centre x, centre z, half width, half depth) standing on the ground,
 // their heights in params[3].xyz and their count in params[3].w (`walls.rs`).
-fn puff_wall_fade(p: vec3f, fiery: f32) -> f32 {
+fn puff_wall_fade(p: vec3f, ground: f32, fiery: f32) -> f32 {
     let ray = normalize(p - frame.camera_position.xyz);
     // Every component away from zero, so the slabs' divisions stay finite.
     let dir = select(ray, vec3f(1e-4), abs(ray) < vec3f(1e-4));
     let near = mix(PUFF_NEAR_FADE, PUFF_FIRE_NEAR_FADE, fiery);
     var fade = smoothstep(near.x, near.y, length(p - frame.camera_position.xyz));
     if dir.y < 0.0 {
-        fade = min(fade, smoothstep(0.0, PUFF_GROUND_SOFTNESS, p.y / -dir.y));
+        fade = min(fade, smoothstep(0.0, PUFF_GROUND_SOFTNESS, (p.y - ground) / -dir.y));
     }
     let count = material.params[3].w;
     if count > 0.5 {
@@ -116,7 +117,9 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
         let seed = fract(packed);
         let heat = f.instance_data.y;
         let erosion = f.instance_data.z;
-        let softness = f.instance_data.w;
+        let level = floor(f.instance_data.w * 0.5);
+        let softness = f.instance_data.w - level * 2.0;
+        let ground = select(0.0, (level - 1.0) * 0.05 - 8.0, level > 0.5);
         let fiery = smoothstep(0.04, 0.25, heat);
         // Each puff turns its noise its own way, and the noise boils slowly upward.
         let turn = seed * 6.2831853;
@@ -160,7 +163,7 @@ fn effect_surface(s: ptr<function, Surface>, f: EffectFragment) {
             // Behind that soft edge fire is thick: its opacity builds fast inward, or a
             // blast seen from beside it against a wall washed out into a pale veil.
             let body = 1.0 - smoothstep(rim - feather, rim, edge);
-            density = mix(body, body * (2.0 - body), fiery) * window * puff_wall_fade(f.world, fiery);
+            density = mix(body, body * (2.0 - body), fiery) * window * puff_wall_fade(f.world, ground, fiery);
             if density > 0.0 {
                 // The billows' slope, turned back from the noise's frame to the card's.
                 let slope = n1.yz * 1.15 + n2.yz * 1.38 + n3.yz * 0.4;

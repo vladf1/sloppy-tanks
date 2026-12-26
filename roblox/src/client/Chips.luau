@@ -13,6 +13,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local PerfTier = require(Shared.PerfTier)
 local TimberChips = require(Shared.TimberChips)
+local Relief = require(Shared.Relief)
 
 local M = Config.M
 
@@ -122,7 +123,8 @@ local function fade(chip: Chip)
 			local shrink = TimberChips.SHRINK
 			TweenService:Create(part, TweenInfo.new(shrink, Enum.EasingStyle.Linear), {
 				Size = Vector3.one * 0.001,
-				CFrame = part.CFrame - Vector3.yAxis * (part.CFrame.Y - TimberChips.CLEARANCE),
+				CFrame = part.CFrame
+					- Vector3.yAxis * (Relief.level(part.Position).Y - TimberChips.CLEARANCE),
 			}):Play()
 			task.delay(shrink, function()
 				part:Destroy()
@@ -216,11 +218,18 @@ local function roll(): number
 end
 local WEDGE = CFrame.Angles(0, math.pi / 2, 0)
 local function placeWood(part: BasePart, wood: TimberChips.Chip)
-	local pose = CFrame.new(wood.position) * wood.rotation
+	-- The splinters fly over the level plane; they are drawn as high over the ground.
+	local pose = Relief.lean(wood.position.X, wood.position.Z) * wood.rotation
+	pose += Relief.lift(wood.position)
 	part.CFrame = if wood.board then pose else pose * WEDGE
 end
 
 function Chips.timber(event: TimberChips.Event)
+	if Relief.active then
+		event = table.clone(event)
+		event.position = Relief.level(event.position)
+		event.from = event.from and Relief.level(event.from)
+	end
 	-- A debris hit carries no direction. As in splinter_face, pick one
 	-- face for the whole spray so the long slivers fly off together.
 	if event.face and not event.from then

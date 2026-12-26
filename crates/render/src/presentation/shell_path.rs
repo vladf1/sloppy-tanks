@@ -192,11 +192,57 @@ fn hull_footprint(tank: &RenderTank) -> Footprint {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Hit {
-    /// A cover, by the face's outward normal (none when the leg starts inside it).
-    Cover(Option<(f64, f64)>),
+/// What a shell strikes first.
+#[derive(Clone, Copy, Debug)]
+pub enum Struck {
+    /// A cover, by the face's outward normal (none when the leg starts inside it) and
+    /// its top's height (m).
+    Cover {
+        normal: Option<(f64, f64)>,
+        top: f64,
+    },
     Tank(u32),
+}
+
+/// The first standing cover or tank but `gunner` on the way from `start` to `end`, and
+/// how far along (0 to 1) it is struck. Tanks drive on as they do now for the `seconds`
+/// the shell takes over the whole way: none for the scene as it stands.
+pub fn first_struck(
+    state: &RenderState,
+    start: (f64, f64),
+    end: (f64, f64),
+    gunner: Option<u32>,
+    seconds: f64,
+) -> Option<(f64, Struck)> {
+    let covers = state
+        .covers
+        .iter()
+        .filter(|cover| cover.alive && cover.position.y + cover.h / 2.0 >= SIGHT_HEIGHT)
+        .filter(|cover| {
+            let (center, half) = cover_box(cover);
+            passes_near(center, half, start, end)
+        })
+        .filter_map(|cover| {
+            let (t, normal) = cover_footprint(cover).entry(start, end)?;
+            let top = cover.position.y + cover.h / 2.0;
+            Some((t, Struck::Cover { normal, top }))
+        });
+    let tanks = state
+        .tanks
+        .iter()
+        .filter(|tank| tank.alive && gunner != Some(tank.id))
+        .filter_map(|tank| {
+            // The way as the driving tank sees it.
+            let met = (
+                end.0 - tank.velocity.x * seconds,
+                end.1 - tank.velocity.z * seconds,
+            );
+            Some((
+                hull_footprint(tank).entry(start, met)?.0,
+                Struck::Tank(tank.id),
+            ))
+        });
+    covers.chain(tanks).min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// The legs of the path a shell of `viewer`'s selected ammunition takes when fired at
@@ -219,29 +265,8 @@ pub fn trace(
     let mut ricocheted = false;
     while legs.len() < MAX_LEGS && range > 0.0 {
         let end = (start.0 + direction.0 * range, start.1 + direction.1 * range);
-        let covers = state
-            .covers
-            .iter()
-            .filter(|cover| cover.alive && cover.position.y + cover.h / 2.0 >= SIGHT_HEIGHT)
-            .filter(|cover| {
-                let (center, half) = cover_box(cover);
-                passes_near(center, half, start, end)
-            })
-            .filter_map(|cover| {
-                let (t, normal) = cover_footprint(cover).entry(start, end)?;
-                Some((t, Hit::Cover(normal)))
-            });
-        let tanks = state
-            .tanks
-            .iter()
-            .filter(|tank| tank.alive && (ricocheted || tank.id != viewer.id))
-            .filter_map(|tank| {
-                Some((
-                    hull_footprint(tank).entry(start, end)?.0,
-                    Hit::Tank(tank.id),
-                ))
-            });
-        let hit = covers.chain(tanks).min_by(|a, b| a.0.total_cmp(&b.0));
+        let gunner = (!ricocheted).then_some(viewer.id);
+        let hit = first_struck(state, start, end, gunner, 0.0);
         let t = hit.map_or(1.0, |(t, _)| t);
         let stop = (
             start.0 + (end.0 - start.0) * t,
@@ -251,9 +276,15 @@ pub fn trace(
         // of its flight stops it.
         let (ends, normal) = match hit {
             None => (Stop::Range, None),
-            Some((_, Hit::Tank(id))) => (Stop::Tank(id), None),
-            Some((_, Hit::Cover(Some(normal)))) if bounces > 0 => (Stop::Bounce, Some(normal)),
-            Some((_, Hit::Cover(_))) => (Stop::Cover, None),
+            Some((_, Struck::Tank(id))) => (Stop::Tank(id), None),
+            Some((
+                _,
+                Struck::Cover {
+                    normal: Some(normal),
+                    ..
+                },
+            )) if bounces > 0 => (Stop::Bounce, Some(normal)),
+            Some((_, Struck::Cover { .. })) => (Stop::Cover, None),
         };
         legs.push(Leg {
             start,

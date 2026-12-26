@@ -20,6 +20,7 @@ local TimberWall = require(script.Parent.TimberWall)
 local TowerFall = require(script.Parent.TowerFall)
 local TreeFall = require(script.Parent.TreeFall)
 local Net = require(Shared.Net)
+local Relief = require(Shared.Relief)
 
 local M = Config.M
 local Effect = Net.remote("Effect")
@@ -76,23 +77,26 @@ local DEBRIS_LIFETIME = 7
 -- replaces every cover record and destroys the stumps with the old arena.
 local stumps: { [CoverState]: Instance } = setmetatable({}, { __mode = "k" }) :: any
 
+local GROUPS = {
+	"Tanks",
+	"Debris",
+	"Cover",
+	"Rubble",
+	"Landing",
+	"RoofSheet",
+	"FloorStrip",
+	"Footing",
+	"Stump",
+	"Toppling",
+	"Timber",
+	"TimberThrough",
+	"Level",
+	"Field",
+	"Wreck",
+}
+
 local function setupCollisionGroups()
-	for _, name in
-		{
-			"Tanks",
-			"Debris",
-			"Cover",
-			"Rubble",
-			"Landing",
-			"RoofSheet",
-			"FloorStrip",
-			"Footing",
-			"Stump",
-			"Toppling",
-			"Timber",
-			"TimberThrough",
-		}
-	do
+	for _, name in GROUPS do
 		if not PhysicsService:IsCollisionGroupRegistered(name) then
 			PhysicsService:RegisterCollisionGroup(name)
 		end
@@ -153,6 +157,22 @@ local function setupCollisionGroups()
 		{ "Default", "Debris", "Cover", "Rubble", "Landing", "Stump", "Timber", "TimberThrough" }
 	do
 		PhysicsService:CollisionGroupSetCollidable("Stump", other, false)
+	end
+	-- On rolling ground (Relief) the rules' level queries, all made as "Default", meet
+	-- the cover's level copies alone, and what moves meets the cover as it stands.
+	PhysicsService:CollisionGroupSetCollidable("Cover", "Default", not Relief.active)
+	for _, other in GROUPS do
+		PhysicsService:CollisionGroupSetCollidable("Level", other, false)
+	end
+	-- Rolling ground holds up loose things. Live tanks ride at its height (Driving), so
+	-- the lips between its slabs never catch them; a wreck lies on it.
+	for _, other in { "Default", "Tanks", "Level" } do
+		PhysicsService:CollisionGroupSetCollidable("Field", other, false)
+	end
+	for _, other in
+		{ "Debris", "Rubble", "Landing", "RoofSheet", "FloorStrip", "Footing", "Toppling" }
+	do
+		PhysicsService:CollisionGroupSetCollidable("Wreck", other, false)
 	end
 end
 
@@ -269,6 +289,12 @@ function grounds.Quarry(parent: Instance): (Color3, Enum.Material)
 	return Color3.fromRGB(196, 170, 128), Enum.Material.Sand
 end
 
+-- Rolling ground is slabs this thick (studs), keeping within this far (studs) of it, up
+-- to this many of its grid's cells a side.
+local FIELD_THICKNESS = 4
+local FIELD_TOLERANCE = 0.12 * M
+local FIELD_LARGEST = 32
+
 local function buildGround(folder: Instance, map: Layout.MapInfo)
 	-- Everything the port draws for the ground sits in one folder, which the original's
 	-- scenery replaces once it is in place. Skip building hundreds of decorative
@@ -285,6 +311,22 @@ local function buildGround(folder: Instance, map: Layout.MapInfo)
 		elseif grounds[map.id] then
 			color, material = grounds[map.id](parent)
 		end
+	end
+	if Relief.active then
+		for _, slab in Relief.slabs(FIELD_TOLERANCE, FIELD_LARGEST) do
+			part({
+				Name = "Field",
+				Size = Vector3.new(slab.width, FIELD_THICKNESS, slab.depth),
+				CFrame = slab.top * CFrame.new(0, -FIELD_THICKNESS / 2, 0),
+				Color = color,
+				Material = material,
+				CastShadow = false,
+				CanTouch = false,
+				CollisionGroup = "Field",
+				Parent = parent,
+			})
+		end
+		return
 	end
 	local size = (map.half * 2 + 80) * M
 	part({
@@ -800,6 +842,42 @@ local function throwsStandIns(def: Layout.Cover): boolean
 		and def.kind ~= "Tree"
 end
 
+-- Stands a cover's parts `rise` studs up on rolling ground, leaving invisible copies of
+-- those that answer queries on the level plane, where the rules' shots, sight and paths
+-- look for them.
+local function standOnGround(model: Model, rise: number)
+	for _, child in model:GetDescendants() do
+		if not child:IsA("BasePart") then
+			continue
+		end
+		if child.CanQuery then
+			if child.Transparency >= 1 and not child.CanCollide then
+				child.CollisionGroup = "Level"
+				continue
+			end
+			local hit = child:Clone()
+			hit:ClearAllChildren()
+			hit.Name = "Hit"
+			hit.Transparency = 1
+			hit.CastShadow = false
+			hit.CanTouch = false
+			hit.CollisionGroup = "Level"
+			hit.Parent = model
+			child.CanQuery = false
+		end
+		child.CFrame += Vector3.new(0, rise, 0)
+		if child.CanCollide and child.Transparency >= 1 then
+			-- A long wall's box stands at one height on ground that climbs along it:
+			-- reach down to the lowest and up over the highest, so no tank drives under
+			-- or over an end.
+			local low, high = Relief.span(child.CFrame, child.Size)
+			local under, over = math.max(0, rise - low), math.max(0, high - rise)
+			child.Size += Vector3.new(0, under + over, 0)
+			child.CFrame += Vector3.new(0, (over - under) / 2, 0)
+		end
+	end
+end
+
 -- Draw a cover's model at its place: built square at the origin and turned into place
 -- when the layout turns it, so builders never deal with rotation.
 local function coverModel(id: number, def: Layout.Cover): Model
@@ -819,6 +897,9 @@ local function coverModel(id: number, def: Layout.Cover): Model
 	end
 	if def.kind == "Tower" then
 		towerHits(id, place, model)
+	end
+	if Relief.active then
+		standOnGround(model, def.y * M)
 	end
 	model:SetAttribute("CoverId", id)
 	model:SetAttribute("Kind", def.kind)
@@ -852,6 +933,11 @@ local SPAWN_HOUSES = 4
 -- client download queue. In Studio a burst put over 1,700 requests in flight.
 local FIELD_START = 0.82
 local FIELD_SPACING = 0.34
+-- Outside the Village's own schedule, how long the hidden pieces wait for the client's
+-- visible field: the Neighborhood's 2,350 once shared the queue with the 740 parts the
+-- player waits for, a cold start of half a minute.
+local HIDDEN_HOLD = 15
+local HIDDEN_POLL = 0.1
 
 local function openingLanes(scale: number): { Vector2 }
 	local blue, red = Layout.spawns(1, scale), Layout.spawns(2, scale)
@@ -997,6 +1083,11 @@ local function preparePackedHouses(
 	end
 end
 
+-- Whether a launching client still waits for the visible field (`Match` sets it).
+Arena.fieldLoading = function(): boolean
+	return false
+end
+
 local function prepareHouses(
 	folder: Folder,
 	mapId: string,
@@ -1032,6 +1123,21 @@ local function prepareHouses(
 		end
 		local village = untimedOpening ~= nil and mapId == "Village"
 		local near = if village then orderHouses(houses, Arena.map.scale) else #houses
+		local held = false
+		if not village then
+			while
+				Arena.folder == folder
+				and folder.Parent
+				and Arena.fieldLoading()
+				and os.clock() < started + HIDDEN_HOLD
+			do
+				held = true
+				task.wait(HIDDEN_POLL)
+			end
+			if held then
+				orderHouses(houses, Arena.map.scale)
+			end
+		end
 		local spawnCount = 0
 		local firstBatch = if village then math.min(SPAWN_HOUSES, near) else 0
 		if village and firstBatch == 0 then
@@ -1067,7 +1173,8 @@ local function prepareHouses(
 						spawnCount += #pieces:GetChildren()
 					end
 				end
-				task.wait()
+				-- Houses that waited for the field follow it one by one, nearest first.
+				task.wait(if held then FIELD_SPACING else nil)
 			end
 			if i == firstBatch and folder.Parent then
 				folder:SetAttribute("SpawnPieces", spawnCount)
@@ -1102,6 +1209,7 @@ function Arena.build(
 )
 	local map = Layout.maps[mapId] or Layout.maps.Village
 	Arena.map = map
+	Relief.use(map.id)
 	setupCollisionGroups()
 	local old = workspace:FindFirstChild("Arena")
 	if old then
@@ -1342,7 +1450,7 @@ local function fallHouse(cover: CoverState, from: Vector3)
 	end
 	Effect:FireAllClients({
 		kind = "houseFall",
-		position = Vector3.new(cover.def.x * M, 0, cover.def.z * M),
+		position = Relief.lift(Vector3.new(cover.def.x * M, 0, cover.def.z * M)),
 		share = if cover.def.home then HouseCollapse.ENTRY_SHARE else nil,
 	})
 	-- The ruin lies among the cover, where shells meet its stubs of wall.
@@ -1358,7 +1466,7 @@ local function fallHouse(cover: CoverState, from: Vector3)
 			and HouseCollapse.collapse({
 				mapId = mapId,
 				cover = cover,
-				from = from,
+				from = from + Vector3.new(0, cover.def.y * M, 0),
 				model = model,
 				debris = debris :: Instance,
 				ruins = ruins,
@@ -1464,7 +1572,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any): ()
 	away = if away.Magnitude > 1e-3 then away.Unit else Vector3.new(1, 0, 0)
 	Effect:FireAllClients({
 		kind = "break",
-		position = center,
+		position = Relief.lift(center),
 		cover = kind,
 		color = cover.def.color,
 		size = if kind == "Cargo" then math.max(cover.def.w, cover.def.d) else nil,
@@ -1485,11 +1593,12 @@ local function destroy(cover: CoverState, from: Vector3, cause: any): ()
 	if kind == "Tree" then
 		-- A stump remains for tanks to steer round; the rest falls away from the hit.
 		local stumpHeight = 0.6 * M
+		local ground = cover.def.y * M
 		local stump = part({
 			Name = "Stump",
 			Shape = Enum.PartType.Cylinder,
 			Size = Vector3.new(stumpHeight, 0.75 * M, 0.75 * M),
-			CFrame = CFrame.new(Vector3.new(center.X, stumpHeight / 2, center.Z)) * vertical(),
+			CFrame = CFrame.new(center.X, ground + stumpHeight / 2, center.Z) * vertical(),
 			Color = Color3.fromRGB(96, 66, 42),
 			Material = Enum.Material.Wood,
 			CanQuery = false,
@@ -1500,7 +1609,7 @@ local function destroy(cover: CoverState, from: Vector3, cause: any): ()
 		local pieces = {}
 		local dressed = cover.model:GetAttribute("Dressed") == true
 		for _, child in cover.model:GetChildren() do
-			if child:IsA("BasePart") and child.Name ~= "Hitbox" then
+			if child:IsA("BasePart") and child.Name ~= "Hitbox" and child.Name ~= "Hit" then
 				if dressed and child.Transparency >= 1 then
 					child:Destroy()
 				else
@@ -1664,7 +1773,7 @@ end
 function Arena.structureBurst(point: Vector3, damage: number, cause: any)
 	if Arena.debrisFolder then
 		local blast = TimberWall.shellBurst(damage)
-		HouseCollapse.blast(point, blast.reach, blast.throw)
+		HouseCollapse.blast(Relief.lift(point), blast.reach, blast.throw)
 		TimberWall.blast(Arena.covers, point, blast, timberContext(cause))
 		blastCargo(point, blast, cause)
 	end
@@ -1796,7 +1905,7 @@ function Arena.blastBuildings(position: Vector3, weapon: string, amount: number,
 		else nil
 	if blast and Arena.debrisFolder then
 		local at = Vector3.new(position.X, structure.blastHeight * M, position.Z)
-		HouseCollapse.blast(at, blast.reach, blast.throw)
+		HouseCollapse.blast(Relief.lift(at), blast.reach, blast.throw)
 		TimberWall.blast(Arena.covers, at, blast, timberContext(cause))
 		blastCargo(at, blast, cause)
 	end

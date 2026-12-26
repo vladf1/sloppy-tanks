@@ -32,6 +32,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local Layout = require(Shared.Layout)
 local Net = require(Shared.Net)
+local Relief = require(Shared.Relief)
 
 local Camera = require(script.Parent.Camera)
 local AimLine = require(script.Parent.AimLine)
@@ -800,6 +801,11 @@ end
 
 -- Cover ---------------------------------------------------------------------------------
 
+-- The height (m) of a cover's top over the level plane, wherever its ground lies.
+local function coverTop(def: Layout.Cover): number
+	return def.h + Relief.height(def.x * M, def.z * M) / M
+end
+
 -- Cache both X bounds for the first rejection test on every bar. The
 -- precise intersection still needs the centre and padded half-width.
 local function addFootprint(model: Instance, def: Layout.Cover)
@@ -812,7 +818,7 @@ local function addFootprint(model: Instance, def: Layout.Cover)
 		model = model,
 		x = def.x,
 		z = def.z,
-		h = def.h,
+		h = coverTop(def),
 		hw = hw,
 		hd = (def.w * s + def.d * c) / 2 + SIGHT_MARGIN,
 		x0 = def.x - hw,
@@ -832,7 +838,7 @@ local function rebuildFootprints(mapId: string?)
 		local id = model:GetAttribute("CoverId")
 		local def = id and map.cover[id]
 		if def and SOLID_COVER[def.kind] then
-			if def.h <= SHORT_COVER then
+			if coverTop(def) <= SHORT_COVER then
 				table.insert(shortCover, { model = model, def = def })
 			else
 				addFootprint(model, def)
@@ -1014,7 +1020,7 @@ local function updateBars(camera: Camera, playing: boolean, dt: number, t: numbe
 			local viewer = model == own
 			local height = if viewer then PLAYER_BAR_HEIGHT else BAR_HEIGHT
 			local position = hull.Position
-			local anchor = Vector3.new(position.X, height * M, position.Z)
+			local anchor = Relief.lift(Vector3.new(position.X, height * M, position.Z))
 
 			-- The hull, its trail and the meters follow the tank even while hidden.
 			local ratio = math.clamp(
@@ -1169,7 +1175,7 @@ local function updateRing(dt: number, confirmed: boolean)
 	end
 	local model = own :: Model
 	local hull = model.PrimaryPart :: BasePart
-	ringAnchor.CFrame = CFrame.new(hull.Position.X, 0, hull.Position.Z)
+	ringAnchor.CFrame = Relief.lay(hull.Position.X, hull.Position.Z, RING_RIM.outer * ringScale)
 	-- The ring grows with the vehicle but keeps its heights over the spawn pads.
 	local vehicle = model:GetAttribute("Vehicle") or "Balanced"
 	local scale = (VEHICLE_SCALE[vehicle] or VEHICLE_SCALE.Balanced) * M
@@ -1232,7 +1238,9 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 	local menuOpen = GuiService.MenuIsOpen or (Camera.menuOpen ~= nil and Camera.menuOpen())
 	local aiming = playing and ownAlive() and overhead and not menuOpen
 	local settings = Config.Camera
-	local zoom = (camera.CFrame.Position.Y / M - settings.followHeight) / settings.height
+	local focus = camera.Focus.Position
+	local above = camera.CFrame.Position.Y - Relief.height(focus.X, focus.Z)
+	local zoom = (above / M - settings.followHeight) / settings.height
 	local scale = math.clamp(zoom / settings.zoom, RETICLE_ZOOM_RANGE[1], RETICLE_ZOOM_RANGE[2])
 	local charge = if reloadUntil > t
 		then 1 - math.min(1, (reloadUntil - t) / reloadDuration)
@@ -1257,14 +1265,10 @@ local function updateReticle(camera: Camera, playing: boolean, t: number, dt: nu
 	setCursorHidden(not cachedOverButton)
 	-- The pointer's point on the aiming plane; a ray that misses it keeps the last one.
 	local ray = camera:ViewportPointToRay(location.X, location.Y)
-	if math.abs(ray.Direction.Y) > 1e-4 then
-		local along = (AIM_PLANE_HEIGHT - ray.Origin.Y) / ray.Direction.Y
-		if along > 0 then
-			aimPoint = ray.Origin + ray.Direction * along
-		end
-	end
-	local at = Vector3.new(aimPoint.X, RETICLE_HEIGHT, aimPoint.Z)
+	aimPoint = Relief.pick(ray.Origin, ray.Direction, AIM_PLANE_HEIGHT) or aimPoint
+	local at = Relief.lift(Vector3.new(aimPoint.X, RETICLE_HEIGHT, aimPoint.Z))
 	reticleAnchor.CFrame = CFrame.new(camera.CFrame.Position:Lerp(at, AimLine.DEPTH))
+		* Relief.lean(aimPoint.X, aimPoint.Z)
 
 	local look = WorldHud.reticleLook(t)
 	if look ~= paintedLook then

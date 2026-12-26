@@ -39,6 +39,7 @@ pub mod noise_lattice;
 pub mod presentation;
 pub mod quality;
 pub mod reflection_cull;
+pub mod relief;
 pub mod shader;
 pub mod shadow_merge;
 pub mod target_memory;

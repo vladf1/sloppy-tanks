@@ -15,12 +15,15 @@ local Contacts = require(Shared.Contacts)
 local ImageAssets = require(Shared.ImageAssets)
 local Net = require(Shared.Net)
 local PerfTier = require(Shared.PerfTier)
+local ShellFlight = require(Shared.ShellFlight)
 local ShotMotion = require(Shared.ShotMotion)
 local SoundPlanner = require(Shared.SoundPlanner)
+local Relief = require(Shared.Relief)
 
 local Blasts = require(script.Parent.Blasts)
 local Camera = require(script.Parent.Camera)
 local Chips = require(script.Parent.Chips)
+local Guns = require(script.Parent.Guns)
 local Sounds = require(script.Parent.Sounds)
 local Tracks = require(script.Parent.Tracks)
 local Trees = require(script.Parent.Trees)
@@ -55,6 +58,8 @@ type Flight = {
 	tailLength: number,
 	correction: Vector3,
 	blend: number,
+	-- Its straight line over rolling ground (ShellFlight); nil on a level map.
+	line: ShellFlight.Line?,
 }
 
 -- Ignore a stale barrel from another life.
@@ -392,7 +397,23 @@ local function place(flight: Flight)
 		shown += Vector3.new(0, flight.visualRise, 0)
 		animatePlume(flight.plume, flight.age, flight.velocity.Magnitude)
 	end
-	local pose = CFrame.lookAt(shown, shown + direction)
+	-- The rules fly it level; over rolling ground it is drawn on its own straight line.
+	local line = flight.line
+	local heading, along = direction, 0
+	if line then
+		line = ShellFlight.follow(
+			line,
+			flight.position,
+			flight.velocity,
+			flight.weapon == "Tow",
+			Guns.meet
+		)
+		flight.line = line
+		along = ShellFlight.along(line, flight.position)
+		shown = Vector3.new(shown.X, ShellFlight.height(line, along), shown.Z)
+		heading += Vector3.new(0, ShellFlight.slope(line, along), 0)
+	end
+	local pose = CFrame.lookAt(shown, shown + heading)
 	if flight.spin then
 		pose *= CFrame.Angles(0, flight.spin + flight.age * RICOCHET_SPIN, 0)
 	end
@@ -406,7 +427,11 @@ local function place(flight: Flight)
 		local length = math.min(travelled, flight.tailLength)
 		local past = ShotMotion.offset(flight.correction, travelled - length, flight.blend)
 		-- A spinning disc turns under its streak. Anchor the tail in world space.
-		tail.WorldPosition = flight.position - direction * length + past
+		local last = flight.position - direction * length + past
+		if line then
+			last = Vector3.new(last.X, ShellFlight.height(line, along - length), last.Z)
+		end
+		tail.WorldPosition = last
 	end
 end
 
@@ -1021,7 +1046,7 @@ function handlers.treeLand(event)
 	local across = Vector3.new(-along.Z, 0, along.X)
 	for i = 1, TREE_LAND_PUFFS do
 		local t = (i - 0.5) / TREE_LAND_PUFFS - 0.5
-		local at = event.position + along * t * event.length
+		local at = Relief.lift(Relief.level(event.position) + along * t * event.length)
 		local side = if i % 2 == 0 then 1 else -1
 		dustPuff(
 			at + Vector3.new(0, 0.3 * M, 0),
@@ -1039,6 +1064,11 @@ end
 -- Laser defense: a brief pale flash from the tank's lens to the round it vaporised.
 function handlers.laser(event)
 	local from: Vector3, to: Vector3 = event.from, event.to
+	-- The round it burns, where that is drawn.
+	local burnt = event.shot and flights[event.shot]
+	if burnt and burnt.line then
+		to = burnt.part:GetPivot().Position
+	end
 	local length = (to - from).Magnitude
 	if length < 0.1 then
 		return
@@ -1129,16 +1159,28 @@ function Effects.init()
 			tailLength = tailLength,
 			correction = correction,
 			blend = ShotMotion.blendDistance(correction),
+			line = if Relief.active
+				then Guns.fired(tanksById[shot.shooter], shot.position, shot.velocity)
+				else nil,
 		}
 		place(flight)
 		flights[shot.id] = flight
 		-- The original emits Shot once per volley, even with three flights.
 		if not shot.sidePellet then
 			local own = shot.shooter == Players.LocalPlayer:GetAttribute("TankId")
-			muzzleFlash(shot.muzzle + correction, shot.weapon, shot.velocity.Unit)
+			local muzzle = shot.muzzle + correction
+			local direction = shot.velocity.Unit
+			local line = flight.line
+			if line then
+				-- Out of the gun as it is laid.
+				local s = ShellFlight.along(line, muzzle)
+				muzzle = Vector3.new(muzzle.X, ShellFlight.height(line, s), muzzle.Z)
+				direction += Vector3.new(0, ShellFlight.slope(line, s), 0)
+			end
+			muzzleFlash(muzzle, shot.weapon, direction)
 			recoil(shot.shooter)
 			local sample, pitch = SoundPlanner.shot(shot.weapon)
-			Sounds.play(sample, shot.muzzle + correction, own, pitch)
+			Sounds.play(sample, muzzle, own, pitch)
 		end
 	end)
 
@@ -1162,7 +1204,7 @@ function Effects.init()
 			flight.correction = Vector3.zero
 			place(flight)
 		end
-		Sounds.play("bounce", update.position)
+		Sounds.play("bounce", Relief.lift(update.position))
 	end)
 
 	Net.remote("ShotEnd").OnClientEvent:Connect(function(ending)

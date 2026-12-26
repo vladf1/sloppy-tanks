@@ -107,6 +107,7 @@ mod quarry_soil;
 mod quarry_terrain;
 mod quarry_yard_stones;
 mod scenery;
+mod senda_drape;
 mod senda_hills;
 mod senda_scenery;
 mod spawn_pads;
@@ -140,7 +141,8 @@ beyond_geometry! {
 // Cover, trees and props.
 beyond_geometry! {
     pub use barrel_debris::{BarrelScrap, barrel_scrap_geometry};
-    pub use cover_model::{CoverShape, cover_model, structure_debris, tree_debris};
+    pub use cover_model::{CoverShape, SendaStand, cover_model, senda_stand, structure_debris, tree_debris};
+    pub use senda_drape::{stand_cover, stand_height};
     pub use house_parts_model::{HouseBuild, HouseDebris, house_debris, structural_house};
     pub use crate_model::crate_piece_model;
     pub use effects_props::{aged_wreck_material, wreck_brightness};

@@ -40,6 +40,7 @@ return function(test, shared, root)
 			PerfTier = tier,
 			ImageAssets = { effects_puff = { id = 0 } },
 			Config = { M = 3 },
+			Relief = shared("Relief"),
 		}
 		local step, light
 		local moved = 0

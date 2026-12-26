@@ -1,6 +1,7 @@
 //! Small HUD calculations shared by the world-space bars and the page HUD:
 //! `health-bar.ts`, the protection meters of `tank-bars.ts`, and the spawn cue.
 
+use crate::relief::Relief;
 use glam::Vec3;
 use sloppy_core::sim::CoverKind;
 use sloppy_core::sim::data::SHIELD_CAPACITY;
@@ -103,11 +104,16 @@ pub struct BarSight {
 }
 
 impl BarSight {
-    pub fn update(&mut self, covers: &[RenderCover], eye: Vec3) {
+    pub fn update(&mut self, covers: &[RenderCover], eye: Vec3, relief: Relief) {
         self.eye = eye;
         self.blockers.clear();
         // The whole segment is at least as high as its lower endpoint.
-        let floor = f64::from(eye.y.min(BAR_HEIGHT.min(PLAYER_BAR_HEIGHT) as f32));
+        // On rolling ground any tank may stand lower, so every cover counts.
+        let floor = if relief.is_flat() {
+            f64::from(eye.y.min(BAR_HEIGHT.min(PLAYER_BAR_HEIGHT) as f32))
+        } else {
+            0.0
+        };
         for cover in covers {
             if cover.alive
                 && cover.h > floor
@@ -126,14 +132,13 @@ impl BarSight {
                     z: cover.z,
                     half_width: cover.w / 2.0 + SIGHT_MARGIN,
                     half_depth: cover.d / 2.0 + SIGHT_MARGIN,
-                    height: cover.h,
+                    height: cover.h + relief.height(cover.x, cover.z),
                 });
             }
         }
     }
 
     pub fn blocked(&self, target: Vec3) -> bool {
-        debug_assert!(target.y >= BAR_HEIGHT.min(PLAYER_BAR_HEIGHT) as f32);
         let eye = self.eye;
         let (ex, ey, ez) = (f64::from(eye.x), f64::from(eye.y), f64::from(eye.z));
         let (dx, dy, dz) = (
@@ -327,26 +332,26 @@ mod tests {
             ..Default::default()
         };
         let mut eye = Vec3::new(0.0, target.y, 0.0);
-        sight.update(&[cover], eye);
+        sight.update(&[cover], eye, Relief::Flat);
         assert!(sight.blockers.is_empty());
         assert!(!sight.blocked(target));
 
         // A camera below the bar can see the same rock across the line of sight.
         eye.y = 1.0;
-        sight.update(&[cover], eye);
+        sight.update(&[cover], eye, Relief::Flat);
         assert!(sight.blocked(target));
         let capacity = sight.blockers.capacity();
         cover.x = 1.4; // Outside the margin along the parallel axis.
-        sight.update(&[cover], eye);
+        sight.update(&[cover], eye, Relief::Flat);
         assert!(!sight.blocked(target));
 
         cover.x = 0.0;
         cover.h = 3.0;
         eye.y = 10.0;
-        sight.update(&[cover], eye);
+        sight.update(&[cover], eye, Relief::Flat);
         assert!(!sight.blocked(target)); // Looks over the rock.
         cover.z = 9.0;
-        sight.update(&[cover], eye);
+        sight.update(&[cover], eye, Relief::Flat);
         assert!(sight.blocked(target));
 
         sight.update(
@@ -361,6 +366,7 @@ mod tests {
                 },
             ],
             eye,
+            Relief::Flat,
         );
         assert!(sight.blockers.is_empty());
         assert!(!sight.blocked(target));
