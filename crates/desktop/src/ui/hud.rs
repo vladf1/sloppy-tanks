@@ -2573,8 +2573,11 @@ fn ammo_rack(
         let response = paint::on_hover_text_with(
             ui.interact(rect, Id::unique(("ammo slot", index)), Sense::click()),
             || match count {
-                None => format!("{}: {name} · unlimited", index + 1),
-                Some(count) => format!("{}: {name} · {count} remaining", index + 1),
+                // Its help says that the standard shell is unlimited.
+                None => format!("{}: {name}\n{}", index + 1, option.help),
+                Some(count) => {
+                    format!("{}: {name} · {count} remaining\n{}", index + 1, option.help)
+                }
             },
         );
         // Every slot loads while the tank plays, an empty one too: the engine answers
