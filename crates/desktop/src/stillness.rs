@@ -201,12 +201,20 @@ mod tests {
         assert_eq!(stillness.next(now), Next::Draw);
         stillness.drew(CALM, now);
         assert_ne!(stillness.next(now), Next::Draw);
-        let changed = Drawn {
-            same_menus: false,
-            ..CALM
-        };
-        stillness.drew(changed, now);
-        assert_eq!(draw(&mut stillness, CALM, now, 100).0, SETTLED_FRAMES);
+        // A menu that changed, and an animation of egui's that has drawn no change yet.
+        for change in [
+            Drawn {
+                same_menus: false,
+                ..CALM
+            },
+            Drawn {
+                repaint_after: Duration::ZERO,
+                ..CALM
+            },
+        ] {
+            stillness.drew(change, now);
+            assert_eq!(draw(&mut stillness, CALM, now, 100).0, SETTLED_FRAMES);
+        }
     }
 
     #[test]
