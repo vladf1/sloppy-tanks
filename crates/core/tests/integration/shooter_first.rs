@@ -117,12 +117,14 @@ fn a_players_shell_meets_a_tank_where_its_shooter_saw_it() {
 }
 
 #[test]
-fn a_rewind_stops_at_the_cap() {
+fn a_view_past_the_cap_rewinds_by_the_cap() {
     let hit = shell_hits_bob(0, 0.0, u64::MAX).expect("a standing target is hit");
-    // Bob moved more than the cap before the hit: a view further behind still misses him
-    // where it saw him.
-    let moves = hit - u64::from(MAX_REWIND_TICKS) - 2;
-    assert_eq!(shell_hits_bob(2 * MAX_REWIND_TICKS, 0.0, moves), None);
+    // Bob moves just before: the capped rewind still reaches back to where he stood. An
+    // uncapped one would look past the recorded hulls and meet him where he is now.
+    assert_eq!(
+        shell_hits_bob(2 * MAX_REWIND_TICKS, 0.0, hit - 1),
+        Some(hit)
+    );
 }
 
 #[test]

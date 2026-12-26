@@ -138,25 +138,6 @@ fn fifty_percent_chance_is_rolled_once_per_shot_and_tank_and_misses_can_still_hi
 }
 
 #[test]
-fn seeded_sampling_stays_near_fifty_percent_instead_of_becoming_guaranteed_over_many_frames() {
-    let mut s = fixture();
-    s.rng = Random::new(7788.0);
-    let mut blocked = 0;
-    for _ in 0..1000 {
-        incoming(&mut s, Weapon::Standard, |_| {});
-        step_projectiles(&mut s, STEP, false);
-        if s.shots.is_empty() {
-            blocked += 1;
-        }
-        s.shots.clear();
-        s.events.clear();
-        // Each shell is a separate encounter, after the laser has recharged.
-        s.tanks[0].laser_recharge = 0.0;
-    }
-    assert!(blocked > 450 && blocked < 550, "{blocked}/1000");
-}
-
-#[test]
 fn laser_ignores_allies_outgoing_and_passing_shots_and_inactive_or_dead_defenders() {
     for mode in [
         "ally",

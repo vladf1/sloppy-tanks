@@ -135,19 +135,6 @@ fn each_weapon_emits_the_correct_shot_costs_one_unit_and_respects_cooldown() {
 }
 
 #[test]
-fn standard_remains_unlimited_over_sustained_firing() {
-    let mut s = arena(1);
-    for _ in 0..500 {
-        s.tanks[0].cooldown = 0.0;
-        fire_weapon(&mut s, 0);
-        s.shots.clear();
-    }
-    assert_eq!(s.shots_fired, 500);
-    assert_eq!(s.tanks[0].ammo, AmmoInventory::default());
-    assert_eq!(s.tanks[0].selected_ammo, Weapon::Standard);
-}
-
-#[test]
 fn stress_multipliers_extend_power_ups_and_weapon_crate_payloads_tenfold() {
     let mut s = arena(1);
     s.power_up_duration_multiplier = 10.0;

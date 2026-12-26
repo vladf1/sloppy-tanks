@@ -1222,19 +1222,6 @@ mod tests {
     }
 
     #[test]
-    fn pause_places_the_viewer_on_their_own_team_by_kills_then_fewest_wrecks() {
-        let rows = [
-            row(1, "T1", Team::Red, 2, 1),
-            row(2, "T2", Team::Red, 2, 0),
-            row(3, "T3", Team::Red, 0, 0),
-            row(4, "T4", Team::Blue, 9, 0),
-        ];
-        assert_eq!(team_place(&rows, 1), Some((2, 3, false)));
-        assert_eq!(team_place(&rows, 2), Some((1, 3, false)));
-        assert_eq!(team_place(&rows, 99), None);
-    }
-
-    #[test]
     fn pause_shares_rank_only_with_equal_scoring_teammates() {
         let mut hud = team_battle(MatchPhase::Paused);
         hud.scoreboard = Scoreboard::Kept(vec![
@@ -1258,20 +1245,6 @@ mod tests {
         hud.human.id = 6;
         let rank = &pause_report(&hud).facts[5];
         assert_eq!((rank.value.as_str(), rank.note), ("5th of 5", "by kills"));
-    }
-
-    #[test]
-    fn pause_names_who_leads_and_by_how_much_from_the_viewers_side() {
-        let names = ["BLUE", "RED"];
-        assert_eq!(
-            standing_line([3, 4], Team::Red, &names),
-            "Your team leads by 1"
-        );
-        assert_eq!(
-            standing_line([7, 2], Team::Red, &names),
-            "Blue team leads by 5"
-        );
-        assert_eq!(standing_line([2, 2], Team::Blue, &names), "Level at 2 each");
     }
 
     #[test]

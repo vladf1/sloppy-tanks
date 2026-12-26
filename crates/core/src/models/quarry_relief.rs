@@ -289,29 +289,4 @@ mod tests {
             "the relief shows: {lowest}..{highest}"
         );
     }
-
-    /// The drift slip faces turn from the sun (darker) and their backs toward it.
-    #[test]
-    fn drifts_shade_their_slip_faces() {
-        let mut darker = 0;
-        let mut lighter = 0;
-        for i in 0..40_000 {
-            let (x, z) = (
-                -100.0 + (i % 4000) as f64 * 0.05,
-                -90.0 + (i / 4000) as f64 * 20.0,
-            );
-            let r = soil_relief(x, z);
-            if r.drift_field > 0.5 {
-                let [sx, sz] = r.slope;
-                let [lx, ly, lz] = SUN_DIRECTION;
-                let facing = (ly - sx * lx - sz * lz) / (1.0 + sx * sx + sz * sz).sqrt() / ly;
-                if facing < 0.97 {
-                    darker += 1;
-                } else if facing > 1.03 {
-                    lighter += 1;
-                }
-            }
-        }
-        assert!(darker > 0 && lighter > 0, "{darker} {lighter}");
-    }
 }

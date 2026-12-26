@@ -74,7 +74,7 @@ fn tank_dimensions_are_measured_from_the_model() {
 /// shadow pass and the harbor's reflection.
 #[test]
 fn vehicles_stay_within_their_part_and_triangle_budgets() {
-    // (kind, drawn parts, triangles); the Humvee's matches its own budget test.
+    // (kind, drawn parts, triangles)
     let budgets = [
         (VehicleKind::Scout, 195, 10_500),
         (VehicleKind::Balanced, 225, 11_700),

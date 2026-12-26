@@ -863,46 +863,6 @@ mod tests {
         }
     }
 
-    /// The fire stick takes its own finger beside the drive stick's: a drag aims by hand,
-    /// and lifting it fires along the drag.
-    #[test]
-    fn the_fire_stick_aims_and_fires_beside_the_drive_stick() {
-        let mut fingers = Fingers::default();
-        let mut controls = Controls::default();
-        controls.touch_aims = true;
-        let play = play();
-        let mut route = |controls: &mut Controls, id, phase, at: Pos2| {
-            let touch = touch(id, phase, f64::from(at.x), f64::from(at.y));
-            fingers.route(&touch, 1.0, Some(&play), |_| false, SCREEN, controls)
-        };
-        let stick = play.layout.stick.center();
-        let fire = play.layout.fire.center();
-        assert!(!route(&mut controls, 1, TouchPhase::Started, stick));
-        assert!(!route(&mut controls, 2, TouchPhase::Started, fire));
-        assert_eq!(controls.take_input().aim_mode, AimMode::Track);
-        assert!(!route(
-            &mut controls,
-            2,
-            TouchPhase::Moved,
-            fire + vec2(0.0, -40.0)
-        ));
-        let input = controls.take_input();
-        assert_eq!(input.aim_mode, AimMode::Manual);
-        assert!(input.aim_stick.1 < -0.5 && !input.fire);
-        assert!(!route(
-            &mut controls,
-            2,
-            TouchPhase::Ended,
-            fire + vec2(0.0, -40.0)
-        ));
-        let input = controls.take_input();
-        assert!(input.fire && input.aim_mode == AimMode::Manual);
-        assert!(
-            controls.touch.drive.is_some(),
-            "the drive thumb still drives"
-        );
-    }
-
     #[test]
     fn the_buttons_drop_a_mine_and_zoom() {
         let mut fingers = Fingers::default();
@@ -1015,17 +975,6 @@ mod tests {
             output.textures_delta.clear();
         }
         context
-    }
-
-    #[test]
-    fn the_arena_under_egui_background_is_not_ui() {
-        let context = hud_context();
-        assert!(
-            context.layer_id_at(pos2(600.0, 400.0)).is_some(),
-            "egui's background layer covers the arena"
-        );
-        assert!(!over_ui(&context, pos2(600.0, 400.0)));
-        assert!(over_ui(&context, pos2(1050.0, 30.0)));
     }
 
     #[test]

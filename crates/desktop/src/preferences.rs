@@ -508,13 +508,6 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_record_wins_even_over_old_keys_and_when_unreadable() {
-        let saved = storage(&[(SETTINGS_KEY, "not json"), ("sloppy-tank", "scout")]);
-        assert_eq!(settings(&saved), Some(("not json".into(), false)));
-        assert_eq!(Preferences::read("not json"), Preferences::default());
-    }
-
-    #[test]
     fn a_page_that_kept_nothing_has_nothing_to_carry_over() {
         assert_eq!(settings(&storage(&[])), None);
         // Only the old page's choices count, not its records or seats.

@@ -256,9 +256,13 @@ impl ImportedHouse {
 #[cfg(test)]
 pub(super) fn shipped_entry_source(plan: HousePlan, size: (f64, f64, f64)) -> Option<EntrySource> {
     let EntryFit { model, fit, centre, turn } = entry_fit(plan, size)?;
-    let path = format!("{}/../../public/{MODELS_PATH}", env!("CARGO_MANIFEST_DIR"));
-    let pack = std::fs::read(&path).expect("the models are shipped");
-    let house = parse_pack(&pack).ok()?.into_iter().find(|(name, _)| name == model.name)?.1;
+    // Parsed once: the entry tests ask for every shape's model in turn.
+    static PACK: std::sync::LazyLock<Vec<(String, ImportedHouse)>> = std::sync::LazyLock::new(|| {
+        let path = format!("{}/../../public/{MODELS_PATH}", env!("CARGO_MANIFEST_DIR"));
+        let pack = std::fs::read(&path).expect("the models are shipped");
+        parse_pack(&pack).expect("the shipped models parse")
+    });
+    let house = &PACK.iter().find(|(name, _)| name == model.name)?.1;
     let meshes = house.fitted_entry(&fit, |p| turned(p - centre, turn), turn);
     Some(EntrySource {
         meshes: Some(Arc::new(meshes)),
