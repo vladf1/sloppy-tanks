@@ -2403,7 +2403,7 @@ impl Presentation {
     /// nearest one within reach.
     fn tree_event(&mut self, event: &SimEvent) {
         let tree = match event.kind {
-            SimEventType::Destroy | SimEventType::Rustle => event
+            SimEventType::Destroy | SimEventType::Landing | SimEventType::Rustle => event
                 .id
                 .and_then(|id| self.covers.get_mut(&id))
                 .and_then(|view| view.tree.as_mut()),
