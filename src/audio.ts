@@ -1,7 +1,7 @@
-// Fetch the short clips alongside setup. AudioContext creation and decoding
-// wait for user activation. Only the selected score competes for bandwidth.
-export function prepareSounds(assets: Record<string, string>) {
-  const pending = new Map<string, Promise<ArrayBuffer | null>>();
+// Leave the connection to the game binary, then fetch short clips while the
+// engine starts. A gesture can request a clip before the progress reader finishes.
+export function prepareSounds(assets: Record<string, string>, complete: Promise<boolean>) {
+  const pending = new Map<string, Promise<ArrayBuffer | null> | undefined>();
   const score = /^audio\/(?:garage|battle(?:-[^/]+)?)\.mp3$/;
   async function download(path: string, retry: boolean) {
     if (!assets[path]) throw new Error(path);
@@ -13,14 +13,18 @@ export function prepareSounds(assets: Record<string, string>) {
     return response.arrayBuffer();
   }
   for (const path of Object.keys(assets)) {
-    if (path.startsWith("audio/") && !score.test(path)) {
-      // A failed preload may precede the first gesture by minutes.
+    if (path.startsWith("audio/") && !score.test(path)) pending.set(path, undefined);
+  }
+  void complete.then((downloaded) => {
+    if (!downloaded) return;
+    // Any clips already requested on demand have been removed.
+    for (const path of pending.keys()) {
       pending.set(
         path,
         download(path, false).catch(() => null),
       );
     }
-  }
+  });
   return async (context: AudioContext, path: string, retry: boolean) => {
     const preload = pending.get(path);
     pending.delete(path); // decodeAudioData consumes the buffer.

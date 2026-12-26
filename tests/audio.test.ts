@@ -18,7 +18,12 @@ test("setup downloads short cues once, leaves scores on demand and replaces bad 
     return new Response(url);
   });
   try {
-    const decode = prepareSounds(assets);
+    const binary = Promise.withResolvers<boolean>();
+    const decode = prepareSounds(assets, binary.promise);
+    await Promise.resolve();
+    expect(requests).toHaveLength(0);
+    binary.resolve(true);
+    await binary.promise;
     expect(requests.map(([url]) => url)).toEqual(["shot", "engine"]);
     const decoded: string[] = [];
     const context = {
@@ -42,6 +47,32 @@ test("setup downloads short cues once, leaves scores on demand and replaces bad 
       ["engine", "auto", "reload"],
       ["quarry", "low", "default"],
     ]);
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+test("preload skips clips already requested and stops on an incomplete binary", async () => {
+  const browser: { fetch(url: string): Promise<Response> } = globalThis;
+  const mock = spyOn(browser, "fetch").mockImplementation(async (url) => new Response(url));
+  try {
+    const assets = { "audio/shot.mp3": "shot", "audio/engine.mp3": "engine" };
+    const binary = Promise.withResolvers<boolean>();
+    const decode = prepareSounds(assets, binary.promise);
+    const context = {
+      async decodeAudioData(bytes: ArrayBuffer) {
+        expect(new TextDecoder().decode(bytes)).toBe("shot");
+        return {} as AudioBuffer;
+      },
+    } as AudioContext;
+    await decode(context, "audio/shot.mp3", false);
+    expect(mock.mock.calls.map(([url]) => url)).toEqual(["shot"]);
+    binary.resolve(true);
+    await binary.promise;
+    expect(mock.mock.calls.map(([url]) => url)).toEqual(["shot", "engine"]);
+    prepareSounds(assets, Promise.resolve(false));
+    await Promise.resolve();
+    expect(mock).toHaveBeenCalledTimes(2);
   } finally {
     mock.mockRestore();
   }

@@ -479,7 +479,6 @@
       const assets = (globalThis.sloppyAssets = JSON.parse(
         document.getElementById("sloppy-assets")?.textContent || "{}",
       ));
-      globalThis.sloppyDecodeSound = prepareSounds(assets);
       const files = (globalThis.sloppyFiles = {});
       const fetchFile = async (path, priority, signal, progress) => {
         try {
@@ -620,6 +619,9 @@
           unloaded(message(error));
         }
         if (init) {
+          // Only the selected build should trigger audio. The WebGPU download
+          // may have been abandoned for WebGL while checking the adapter.
+          globalThis.sloppyDecodeSound = prepareSounds(assets, complete);
           try {
             await init({ module_or_path: module });
             performance.mark("sloppy:shell-started");
