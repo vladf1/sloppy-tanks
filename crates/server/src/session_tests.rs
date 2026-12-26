@@ -14,7 +14,7 @@ use sloppy_core::net::room_list::RoomListing;
 
 use crate::host::{HostOutput, RoomHost};
 use crate::match_room::MatchRoom;
-use crate::protocol::{CONTENT_VERSION, Message, PROTOCOL_VERSION};
+use crate::protocol::{CONTENT_VERSION, JOIN_TIMEOUT_MS, Message, PROTOCOL_VERSION};
 use crate::session::*;
 use crate::shared_frames::{SharedFrame, Sharing};
 use crate::tcp_path::TcpReading;

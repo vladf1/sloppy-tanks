@@ -74,6 +74,8 @@ pub const MAX_CLIENT_MESSAGE_BYTES: usize = 4096;
 pub const MAX_SERVER_MESSAGE_BYTES: usize = 1_000_000;
 /// A dropped connection keeps its seat, and an emptied room stays, this long.
 pub const EMPTY_GRACE_MS: u64 = 30_000;
+/// A socket that has not been welcomed into a seat by then is closed with 1008.
+pub const JOIN_TIMEOUT_MS: u64 = 5000;
 /// Lobbies and results screens without activity expire after this long.
 pub const ROOM_IDLE_MS: u64 = 5 * 60_000;
 pub const DEFAULT_ROUND_MINUTES: u32 = 20;

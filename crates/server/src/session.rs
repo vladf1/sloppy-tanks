@@ -17,7 +17,7 @@ use sloppy_core::net::player_names::NameRule;
 use sloppy_core::net::room_list::{RoomListing, RoomPhase};
 
 use crate::host::{HostFactory, HostOutput, RoomHost};
-use crate::protocol::{MAX_CLIENT_MESSAGE_BYTES, Message};
+use crate::protocol::{JOIN_TIMEOUT_MS, MAX_CLIENT_MESSAGE_BYTES, Message};
 use crate::random;
 use crate::shared_frames::{SharedFrame, SharedFrames, Sharing};
 use crate::tcp_path::TcpReading;
@@ -25,8 +25,6 @@ use crate::websocket::codec::worth_compressing;
 
 /// Open sockets per room, joined or not.
 pub const MAX_PENDING_CONNECTIONS: usize = 16;
-/// A socket that has not been welcomed into a seat by then is closed.
-pub const JOIN_TIMEOUT_MS: u64 = 5000;
 /// Active rooms refresh their directory listing this often.
 pub const DIRECTORY_HEARTBEAT_MS: u64 = 20_000;
 pub const MAX_SOCKET_MESSAGES_PER_SECOND: u32 = 65;
