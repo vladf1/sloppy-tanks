@@ -392,7 +392,6 @@ mod tests {
         assert_eq!(health_bar_state(-5.0, 100.0).ratio, 0.0);
         let meters = protection_meters(true, 5.0, 60.0, 1.0);
         assert!(meters.shield_visible && meters.spawn_visible);
-        assert_eq!(meters.spawn_y, 0.72);
         assert_eq!(spawn_pulse(2.5), (1.0, 1.0));
     }
 

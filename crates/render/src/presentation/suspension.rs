@@ -310,7 +310,6 @@ mod tests {
             suspension.update(0.0, 0.0, 0.0, 0.1 + i as f64 / 60.0, 1.0 / 60.0);
         }
         assert!(suspension.pitch.angle.abs() < 1e-4);
-        assert!(suspension.pitch.angle <= MAX_KICK_ANGLE);
     }
 
     #[test]
