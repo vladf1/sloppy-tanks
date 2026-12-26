@@ -809,13 +809,15 @@ impl NetworkClient {
         // The host explains a refusal in an error message first, which ends the session
         // before this close arrives. A bare one before the welcome is the server's join
         // timeout: a stalled path held the join up, and it may get through now.
-        let join_timed_out = !welcomed && now_ms - self.opened_at >= JOIN_TIMEOUT_MS as f64;
+        let join_timed_out =
+            code == 1008 && !welcomed && now_ms - self.opened_at >= JOIN_TIMEOUT_MS as f64;
         if code == 1008 && !join_timed_out {
             self.fail(EndCause::Rejected, "The server closed the connection.");
             return;
         }
         if join_timed_out {
-            // The path carries packets again, so the backoff for a dead one is over.
+            // The server's close came through: the path carries packets again, so the
+            // backoff for a dead one is over. A connection that failed here proves nothing.
             self.attempt = 0;
         }
         self.reconnect(now_ms);

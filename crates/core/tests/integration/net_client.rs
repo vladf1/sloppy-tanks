@@ -1699,6 +1699,43 @@ fn a_join_the_server_timed_out_is_retried_and_a_refusal_is_not() {
     assert!(refused(client), "a seated player's 1008 is final");
 }
 
+/// A connection that fails on this side after the join timeout heard nothing from the
+/// server: its retries keep backing off.
+#[test]
+fn connections_that_fail_slowly_back_off_like_any_other() {
+    let opened = |client: &mut NetworkClient| {
+        client
+            .take_actions()
+            .iter()
+            .find_map(|action| match action {
+                ClientAction::OpenSocket { socket, .. } => Some(*socket),
+                _ => None,
+            })
+    };
+    let mut joining = client(None, None, true, true);
+    joining.connect(choice("alice", None), 0.0);
+    let mut now = 0.0;
+    for _ in 0..2 {
+        let socket = opened(&mut joining).expect("another attempt");
+        now += 6000.0;
+        joining.socket_closed(socket, 1006, now);
+        now += 1000.0;
+        joining.poll(now);
+    }
+    // The third failure: a first retry comes within half a second, this one does not.
+    let socket = opened(&mut joining).expect("a third attempt");
+    now += 6000.0;
+    joining.socket_closed(socket, 1006, now);
+    joining.poll(now + 500.0);
+    assert_eq!(
+        opened(&mut joining),
+        None,
+        "retried as if it were the first"
+    );
+    joining.poll(now + 2000.0);
+    assert!(opened(&mut joining).is_some(), "but it does try again");
+}
+
 /// Clients that one fault dropped at the same instant come back spread out, none later
 /// than the fixed half second they once all waited.
 #[test]
