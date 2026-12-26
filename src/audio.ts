@@ -1,3 +1,15 @@
+// A standard shot and its first contacts need to be playable before the
+// rest of the mix. Keep these independent so the first shot can finish first.
+const combat = [
+  "audio/shot.mp3",
+  "audio/impact.mp3",
+  "audio/hit.mp3",
+  "audio/shot-heavy.mp3",
+  "audio/shot-crack.mp3",
+  "audio/impact-dull.mp3",
+  "audio/explosion.mp3",
+];
+
 // Leave the connection to the game binary, then fetch short clips while the
 // engine starts. A gesture can request a clip before the progress reader finishes.
 export function prepareSounds(assets: Record<string, string>, complete: Promise<boolean>) {
@@ -15,14 +27,19 @@ export function prepareSounds(assets: Record<string, string>, complete: Promise<
   for (const path of Object.keys(assets)) {
     if (path.startsWith("audio/") && !score.test(path)) pending.set(path, undefined);
   }
-  void complete.then((downloaded) => {
+  function preload(path: string) {
+    if (!pending.has(path)) return;
+    const bytes = download(path, false).catch(() => null);
+    pending.set(path, bytes);
+    return bytes;
+  }
+  void complete.then(async (downloaded) => {
     if (!downloaded) return;
-    // Any clips already requested on demand have been removed.
-    for (const path of pending.keys()) {
-      pending.set(
-        path,
-        download(path, false).catch(() => null),
-      );
+    await Promise.all(combat.map(preload));
+    // A gesture during the first batch starts decoding immediately. Those
+    // requests bypass the wait and remove their entries before this pass.
+    for (const [path, bytes] of pending) {
+      if (!bytes) preload(path);
     }
   });
   return async (context: AudioContext, path: string, retry: boolean) => {

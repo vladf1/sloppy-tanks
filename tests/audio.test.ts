@@ -23,7 +23,7 @@ test("setup downloads short cues once, leaves scores on demand and replaces bad 
     await Promise.resolve();
     expect(requests).toHaveLength(0);
     binary.resolve(true);
-    await binary.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(requests.map(([url]) => url)).toEqual(["shot", "engine"]);
     const decoded: string[] = [];
     const context = {
@@ -68,11 +68,39 @@ test("preload skips clips already requested and stops on an incomplete binary", 
     await decode(context, "audio/shot.mp3", false);
     expect(mock.mock.calls.map(([url]) => url)).toEqual(["shot"]);
     binary.resolve(true);
-    await binary.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(mock.mock.calls.map(([url]) => url)).toEqual(["shot", "engine"]);
     prepareSounds(assets, Promise.resolve(false));
     await Promise.resolve();
     expect(mock).toHaveBeenCalledTimes(2);
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+test("combat goes first but a gesture never waits on an unrelated clip", async () => {
+  const browser: { fetch(url: string): Promise<Response> } = globalThis;
+  const shot = Promise.withResolvers<Response>();
+  const mock = spyOn(browser, "fetch").mockImplementation(async (url) =>
+    url === "shot" ? shot.promise : new Response(url),
+  );
+  try {
+    const decode = prepareSounds(
+      { "audio/engine.mp3": "engine", "audio/pickup.mp3": "pickup", "audio/shot.mp3": "shot" },
+      Promise.resolve(true),
+    );
+    await Promise.resolve();
+    expect(mock.mock.calls.map(([url]) => url)).toEqual(["shot"]);
+    const context = {
+      async decodeAudioData(bytes: ArrayBuffer) {
+        expect(new TextDecoder().decode(bytes)).toBe("engine");
+        return {} as AudioBuffer;
+      },
+    } as AudioContext;
+    await decode(context, "audio/engine.mp3", false);
+    shot.resolve(new Response("shot"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mock.mock.calls.map(([url]) => url)).toEqual(["shot", "engine", "pickup"]);
   } finally {
     mock.mockRestore();
   }
