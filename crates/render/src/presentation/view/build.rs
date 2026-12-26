@@ -104,14 +104,17 @@ impl Presentation {
     }
 
     /// Whether to leave the scenery model for a later step: the page is reading the
-    /// theme's cached scenery, and has not kept this build waiting long.
+    /// theme's cached scenery, and has not kept this build waiting long. A scenery this
+    /// presentation built or read before is not read again.
     fn awaiting_cached_scenery(&self, state: &RenderState) -> bool {
-        let (Some(since), Some(theme)) = (
-            self.cache_wait_since,
-            Theme::from_name(&state.map_theme).map_theme(),
-        ) else {
+        let shown = Theme::from_name(&state.map_theme);
+        let (Some(since), Some(theme)) = (self.cache_wait_since, shown.map_theme()) else {
             return false;
         };
+        if self.scenery.contains_key(shown.name()) {
+            geometry_cache::prefer(theme);
+            return false;
+        }
         geometry_cache::reading(theme, geometry_cache::now() - since)
     }
 

@@ -4,21 +4,23 @@
 
 import { readFile, writeFile } from "./geometry-store.ts";
 
+/** `id` ties a reply to its request: a late one must not answer a newer request for the
+ * same file. */
 export type WorkerRequest =
-  | { op: "read"; name: string }
-  | { op: "write"; name: string; version: string; buffer: ArrayBuffer };
+  | { op: "read"; id: number; name: string }
+  | { op: "write"; id: number; name: string; version: string; buffer: ArrayBuffer };
 
 export type WorkerReply =
-  | { op: "read"; name: string; buffer: ArrayBuffer | null }
-  | { op: "write"; name: string; error?: string };
+  | { op: "read"; id: number; name: string; buffer: ArrayBuffer | null }
+  | { op: "write"; id: number; name: string; error?: string };
 
 onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
   if (data.op === "read") {
     const buffer = await readFile(data.name).catch(() => null);
-    const reply: WorkerReply = { op: "read", name: data.name, buffer };
+    const reply: WorkerReply = { op: "read", id: data.id, name: data.name, buffer };
     postMessage(reply, { transfer: buffer ? [buffer] : [] });
   } else {
-    const reply: WorkerReply = { op: "write", name: data.name };
+    const reply: WorkerReply = { op: "write", id: data.id, name: data.name };
     await writeFile(data.name, data.version, data.buffer).catch((error) => {
       reply.error = String(error);
     });
