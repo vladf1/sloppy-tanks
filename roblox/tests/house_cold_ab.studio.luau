@@ -35,14 +35,13 @@ end
 		"local started = os.clock()\n\t\tHouseCollapse.prepareBodies(mapId)",
 		[[
 		if skipVillageHousePreparation(mapId) then
-			folder:SetAttribute("SpawnPieces", 0)
 			return
 		end
 		]]
 	)
 	insertBefore(
 		server.Arena,
-		'if mapId == "Village" then\n\t\ttask.defer(HouseCollapse.prepareBodies, mapId)',
+		'if mapId == "Village" or HouseCollapse.hasPacked(mapId) then\n\t\ttask.defer(HouseCollapse.prepareBodies, mapId)',
 		[[
 	if skipVillageHousePreparation(mapId) then
 		MapVisuals.prepare(mapId)

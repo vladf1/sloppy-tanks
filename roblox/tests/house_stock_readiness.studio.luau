@@ -10,9 +10,10 @@ end
 local server = game.ServerScriptService.SloppyTanks
 patch(
 	server.Arena,
-	'folder:SetAttribute("SpawnPieces", spawnCount)\n\t\t\tend\n\t\tend',
+	"task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)\n\t\t\t\ttask.wait()\n\t\t\tend\n\t\tend",
 	[==[
-folder:SetAttribute("SpawnPieces", spawnCount)
+task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
+				task.wait()
 			end
 		end
 		if folder:GetAttribute("StockOpeningWave") then

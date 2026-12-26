@@ -12,7 +12,7 @@ return function(test, root)
 		treeReady,
 		live,
 		armorReady,
-		houseReady,
+		footings,
 		failure,
 		soilReady,
 		hullReady,
@@ -63,29 +63,11 @@ return function(test, root)
 		}
 		local attributes = { SceneryVersion = 1, Dressed = true }
 		local arena = container("Arena", field, attributes)
-		if houseReady then
-			attributes.SpawnPieces = -1
+		if footings then
 			if packedField then
 				attributes.PackedMeshes = -1
 			end
-			local function home(near, name)
-				local bodies = container("Bodies", { part(name, nil, true) }, { NearSpawn = near })
-				return {
-					FindFirstChild = function()
-						return bodies
-					end,
-				}
-			end
-			local homes = { home(true, "roof"), home(false, "distant") }
-			local covers = container("Cover", homes, {})
-			arena.FindFirstChild = function()
-				return covers
-			end
-			arena.replicate = function()
-				attributes.SpawnPieces = 2
-			end
 			arena.complete = function()
-				table.insert(homes, home(true, "wallpiece"))
 				if packedField then
 					attributes.PackedMeshes = 3
 				end
@@ -128,7 +110,8 @@ return function(test, root)
 		else
 			store.Match = match
 		end
-		local download, retrySpawn, retryWall
+		local download
+		local retried, warmed = {}, {}
 		local provider = {
 			PreloadAsync = function(_, parts, callback)
 				if puff and parts[1] == puff then
@@ -137,15 +120,10 @@ return function(test, root)
 					coroutine.yield()
 					error("mock atlas fetch failure")
 				end
-				if parts[1].MeshContent.Uri == "wallpiece" then
-					assert(#parts == 1 and not retryWall, "duplicate wall retry")
-					retryWall = coroutine.running()
-					coroutine.yield()
-					return
-				end
-				if not packedField and parts[1].MeshContent.Uri == "roof" then
-					assert(#parts == 1 and not retrySpawn, "only retry a failed spawn mesh once")
-					retrySpawn = coroutine.running()
+				local first = parts[1].MeshContent.Uri
+				if first == "later" or first == "arrived" then
+					assert(#parts == 1 and not retried[first], "only retry a failed footing once")
+					retried[first] = coroutine.running()
 					coroutine.yield()
 					return
 				end
@@ -195,27 +173,31 @@ return function(test, root)
 				if
 					id == "later"
 					and (failure == "secondPass" or failure == "lateTag")
-					and frame >= 15
-					and frame < 20
+					and frame >= 11
+					and frame < 16
 				then
 					return "loading"
 				end
-				if id == "later" and failure == "afterDraw" and frame >= 17 and frame < 22 then
+				if id == "later" and failure == "afterDraw" and frame >= 12 and frame < 17 then
 					return "loading"
 				end
-				if id == "last" and frame < 25 then
+				if id == "last" and frame < 21 then
 					return "loading"
 				end
-				if id == "roof" and failure then
-					return if failure == "staggered" then "failed" else failure
+				if
+					id == "later"
+					and warmed.later
+					and (failure == "failed" or failure == "timedout" or failure == "none")
+				then
+					return if frame < 14 then "loading" else failure
 				end
-				if id == "wallpiece" and frame < houseReady then
-					return "loading"
+				if failure == "staggered" and warmed.later then
+					if id == "arrived" then
+						return "failed"
+					elseif id == "later" then
+						return if frame < 14 then "loading" else "timedout"
+					end
 				end
-				if id == "wallpiece" and failure == "staggered" then
-					return "timedout"
-				end
-				assert(id ~= "distant", "waited for distant debris")
 				if id == "wall" then
 					wallChecks += 1
 				end
@@ -254,7 +236,7 @@ return function(test, root)
 				return frame >= (if version == 2 then 9 else 5)
 			end,
 		}
-		local tagged, onTagged, warmed, release = {}, nil, {}, {}
+		local tagged, onTagged, release = {}, nil, {}
 		local function footing(uri, transparency)
 			local mesh = part(uri)
 			mesh.Transparency = transparency
@@ -292,7 +274,7 @@ return function(test, root)
 			end
 			return mesh
 		end
-		if houseReady then
+		if footings then
 			tagged = { footing("arrived", 1), footing("already hit", 0) }
 		end
 		local collection = {
@@ -406,7 +388,7 @@ return function(test, root)
 			},
 		})()
 		assets.init()
-		if houseReady then
+		if footings then
 			assert(onTagged, "no listener for late footing renderer requests")
 			onTagged(footing("later", 1))
 			-- The support vehicle uses opaque data model content without a URI.
@@ -420,17 +402,14 @@ return function(test, root)
 			assert(#release == 0, "abandoned warm copies before launch finished")
 		end
 		local function checkCleanup()
-			if not houseReady then
+			if not footings then
 				return
 			end
 			if packedField then
 				assert(not warmed.arrived and not warmed.later, "drew a duplicate packed rig")
 			elseif not live then
 				assert(warmed.arrived and warmed.later and not warmed["already hit"])
-				assert(
-					warmed.later.drawn >= math.min(houseReady, 33),
-					"drew before the initial fetch"
-				)
+				assert(warmed.later.drawn >= 10, "drew before the initial fetch")
 			end
 			assert(#release == 1, "footings should release together on handoff")
 			onTagged(footing("after", 1))
@@ -478,7 +457,7 @@ return function(test, root)
 			assert(assets.ready())
 			checkCleanup()
 			assert(fetches.wall == 1 and fetches.ground == 1 and fetches.tree == 1)
-			if frame == (if houseReady then 13 else 11) then
+			if frame == (if footings then 13 else 11) then
 				checkPuff()
 			else
 				assert(not puff, "cancelled live launch warmed the atlas")
@@ -512,19 +491,16 @@ return function(test, root)
 		end)
 		for i = 1, 601 do
 			frame = i
-			if i == 18 and failure == "lateTag" then
+			if i == 14 and failure == "lateTag" then
 				onTagged(footing("last", 1))
 			end
-			if i == 24 and retryWall then
-				assert(coroutine.resume(retryWall))
+			if i == 17 and retried.arrived then
+				assert(coroutine.resume(retried.arrived))
 			end
-			if i == 21 and retrySpawn and coroutine.status(retrySpawn) == "suspended" then
-				assert(coroutine.resume(retrySpawn))
+			if i == (if failure == "staggered" then 20 else 17) and retried.later then
+				assert(coroutine.resume(retried.later))
 			end
-			if houseReady and i == 11 then
-				arena.replicate()
-			end
-			if houseReady and i == 13 then
+			if footings and i == 13 then
 				arena.complete()
 			end
 			if i == 2 then
@@ -561,13 +537,9 @@ return function(test, root)
 		end
 		assert(fetches.flag == 2)
 		if packedField then
-			assert(not fetches.roof and not fetches.distant and not fetches.wallpiece)
-			assert(
-				frame >= 13 and frame < houseReady,
-				"wait for collision bodies, not packed downloads"
-			)
+			assert(frame >= 13 and frame <= 15, "wait for collision bodies, not packed downloads")
 		end
-		if failure and not houseReady then
+		if failure and not footings then
 			local calls = 0
 			for i = 1, 100 do
 				calls += fetches["trim" .. i]
@@ -588,7 +560,6 @@ return function(test, root)
 			and (not soilReady or soilReady <= frame)
 			and (not hullReady or hullReady <= frame)
 			and (not tileReady or tileReady <= frame)
-			and (packedField or not houseReady or houseReady <= frame)
 		then
 			checkPuff()
 		else
@@ -648,42 +619,35 @@ return function(test, root)
 			launch(nil, false, nil, nil, nil, nil, reason)
 		end
 	end)
-	test("only explicit spawn mesh failures get a bounded retry before handoff", function()
+	test("only explicit footing failures get a bounded retry before handoff", function()
 		for _, status in { "failed", "timedout" } do
-			assert(launch(nil, false, nil, nil, nil, 16, status) == 23, "unrecovered " .. status)
+			assert(launch(nil, false, nil, nil, nil, true, status) == 17, "unrecovered " .. status)
 		end
-		assert(launch(nil, false, nil, nil, nil, 16, "none") == 18)
+		assert(launch(nil, false, nil, nil, nil, true, "none") == 14)
 	end)
 	test("the final renderer check includes a footing that started a second fetch", function()
 		assert(
-			launch(nil, false, nil, nil, nil, 16, "secondPass") == 20,
+			launch(nil, false, nil, nil, nil, true, "secondPass") == 16,
 			"spawned during the second fetch"
 		)
 	end)
 	test("a cold skin can start fetching one frame after its first draw", function()
-		assert(launch(nil, false, nil, nil, nil, 16, "afterDraw") == 22)
+		assert(launch(nil, false, nil, nil, nil, true, "afterDraw") == 17)
 	end)
 	test("a footing arriving during renderer handoff waits for its own fetch", function()
-		assert(launch(nil, false, nil, nil, nil, 16, "lateTag") == 25, "released a late footing")
+		assert(launch(nil, false, nil, nil, nil, true, "lateTag") == 21, "released a late footing")
 	end)
 	test("a later timeout gets its own retry while an earlier one is still in flight", function()
 		assert(
-			launch(nil, false, nil, nil, nil, 16, "staggered") == 26,
-			"released before wall retry"
+			launch(nil, false, nil, nil, nil, true, "staggered") == 20,
+			"released before the second retry"
 		)
 	end)
-	test("wait for late spawn houses and their first hit meshes only on a fresh field", function()
-		assert(launch(nil, false, nil, nil, nil, 18) == 20)
-		assert(
-			launch(nil, false, nil, nil, nil, 29) == 31,
-			"lost the draw window to server replication"
-		)
-		local timeout = launch(nil, false, nil, nil, nil, 55)
-		assert(timeout >= 35 and timeout <= 37, "stalled rubble held the player: " .. timeout)
-		assert(launch(nil, false, 11, "stale", nil, 55) == 13)
+	test("houses waiting outside the world never hold the opening", function()
+		assert(launch(nil, false, nil, nil, nil, true) == 12)
 	end)
 	test("a packed field waits for colliders without preloading its skins", function()
-		launch(nil, false, nil, nil, nil, 22, nil, nil, nil, nil, true)
+		launch(nil, false, nil, nil, nil, true, nil, nil, nil, nil, true)
 	end)
 	test("joining a live battle waits for scenery and assets despite destroyed cover", function()
 		assert(launch(nil, false, 11, "stale") == 11)

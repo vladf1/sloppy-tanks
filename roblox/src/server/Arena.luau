@@ -837,9 +837,9 @@ local function prepareTimber(covers: { CoverState })
 	end
 end
 
--- Even fully transparent fragments start client downloads. In Village,
--- warm the houses around the first team seats and middle lanes immediately.
--- The two far corners otherwise compete with ground and armor refinements.
+-- Each prepared house replicates about a hundred parts. In Village, stand the houses
+-- around the first team seats and middle lanes at once and space out the rest. Their
+-- meshes load later (HouseWarmup); only a packed or reserved Solo house fetches now.
 -- A two-second shell flight is a priority radius, measured center to center.
 local OPENING_RADIUS = 2 * Config.Weapons.Standard.speed / M
 -- At seven seconds the last two homes were still fetching when a fast
@@ -990,7 +990,6 @@ local function preparePackedHouses(
 	end
 	if Arena.folder == folder and folder.Parent then
 		folder:SetAttribute("PackedMeshes", count)
-		folder:SetAttribute("SpawnPieces", 0)
 		if paced then
 			task.spawn(releaseHybridDraws, folder, houses, openingCount, untimedOpening)
 		end
@@ -1032,11 +1031,7 @@ local function prepareHouses(
 		end
 		local village = untimedOpening ~= nil and mapId == "Village"
 		local near = if village then orderHouses(houses, Arena.map.scale) else #houses
-		local spawnCount = 0
 		local firstBatch = if village then math.min(SPAWN_HOUSES, near) else 0
-		if village and firstBatch == 0 then
-			folder:SetAttribute("SpawnPieces", 0)
-		end
 		local nextField = started + FIELD_START
 		for i, cover in houses do
 			if village and untimedOpening and i > firstBatch then
@@ -1060,17 +1055,7 @@ local function prepareHouses(
 					nextField = os.clock() + FIELD_SPACING
 				end
 				task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
-				if i <= firstBatch then
-					local pieces = cover.model:FindFirstChild("Bodies")
-					if pieces then
-						pieces:SetAttribute("NearSpawn", true)
-						spawnCount += #pieces:GetChildren()
-					end
-				end
 				task.wait()
-			end
-			if i == firstBatch and folder.Parent then
-				folder:SetAttribute("SpawnPieces", spawnCount)
 			end
 		end
 	end)
@@ -1154,9 +1139,6 @@ function Arena.build(
 				MapVisuals.dressCover(map.id, cover.id, cover.model, throwsStandIns(cover.def))
 			end
 		end
-	end
-	if untimedOpening and map.id == "Village" then
-		folder:SetAttribute("SpawnPieces", -1)
 	end
 	if HouseCollapse.hasPacked(map.id) then
 		folder:SetAttribute("PackedMeshes", -1)

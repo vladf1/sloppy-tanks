@@ -112,9 +112,18 @@ For a look that needs many iterations, run a loop of change, capture and critiqu
 
 - **Server-made parts reach clients late.** MeshParts the server builds at the moment
   they are needed arrive at clients a few hundred milliseconds later; anything removed
-  in the same step leaves a hole meanwhile. Build ahead (hidden, `Transparency = 1`,
-  which still replicates the mesh) and reveal in one step: `HouseCollapse.prepare`
-  stands every cottage's bodies hidden as the map is dressed.
+  in the same step leaves a hole meanwhile. Build ahead and reveal in one step:
+  `HouseCollapse.prepare` builds every cottage's bodies as the map is dressed.
+- **Keep what waits out of the Workspace.** Clients fetch the mesh of every MeshPart in
+  the Workspace, `Transparency = 1` or not; in ReplicatedStorage it replicates without
+  being fetched. A map's hidden house bodies are 1,100 to 2,400 requests, and in some cold
+  joins they held the field's own art back until the loading limit.
+  `ReplicatedStorage.HouseBodies` holds them, and `HouseWarmup.luau` fetches them behind
+  the game.
+- **Bound every `PreloadAsync`.** One request can hang long after the rest of its batch
+  arrived; wait with a limit and go on.
+- **Do not key a weak table by Instance** unless something else in Luau holds the
+  instance: the entry can vanish while the instance is still in the game.
 - **Probe logic without pictures.** Counting what a hit removes (parts shown, hidden and
   gone) checked the house damage curve while the display slept; then confirm on screen.
 - **Uploaded assets beat place bytes** for anything big: players fetch them from Roblox's

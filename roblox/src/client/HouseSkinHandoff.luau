@@ -38,7 +38,8 @@ local function drawn(parts: { MeshPart }, other: { string }): boolean
 			return false
 		end
 	end
-	local visible = false
+	-- A house without packed skins has only its bodies to wait for.
+	local visible = #parts == 0
 	for _, part in parts do
 		if not part.Parent then
 			continue
