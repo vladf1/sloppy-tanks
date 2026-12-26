@@ -33,12 +33,15 @@ use crate::scene::Node;
 use crate::sim::arena::cover_turn;
 use crate::sim::house_layout::{
     HOUSE_MODELS, HouseDesign, HouseModel, HousePart, HousePlan, ModelFit, PLINTH, SENDA_STYLES,
-    house_model,
+    house_model, wall_frames,
 };
 use crate::sim::kinds::CoverKind;
 
 /// The runtime file every model downloads in.
 pub const MODELS_PATH: &str = "models/houses.bin";
+
+/// Glass nearer than this (m) is one pane: a bar crosses it.
+const PANE_JOIN: f64 = 0.02;
 
 /// An imported model: its meshes by part and finish, in the build frame of the lot it was
 /// drawn for (ridge along z, front +z, ground at y = 0), or fitted to another lot.
@@ -71,6 +74,42 @@ impl ImportedHouse {
             }
         }
         meshes
+    }
+
+    /// The window glass in wall `index` as `[u0, y0, u1, y1]` in its frame: triangles that
+    /// touch are one pane, however many bars cross it.
+    fn panes(&self, design: &HouseDesign, index: usize) -> Vec<[f64; 4]> {
+        let (center, _, along, _) = wall_frames(design.w, design.d)[index];
+        let mut panes: Vec<[f64; 4]> = Vec::new();
+        let glass = self
+            .meshes
+            .iter()
+            .filter(|(part, surface, _)| *part == HousePart::wall(index) && *surface == Surface::Glass);
+        for (_, _, mesh) in glass {
+            for corners in mesh.indices.as_ref().expect("indexed").as_chunks::<3>().0 {
+                let mut pane = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+                for &corner in corners {
+                    let p = widen(mesh.positions[corner as usize]);
+                    let (u, y) = ((p - center).dot(along), p.y);
+                    pane = [pane[0].min(u), pane[1].min(y), pane[2].max(u), pane[3].max(y)];
+                }
+                while let Some(touching) = panes.iter().position(|other| {
+                    (0..2).all(|axis| {
+                        pane[axis] < other[axis + 2] + PANE_JOIN && other[axis] < pane[axis + 2] + PANE_JOIN
+                    })
+                }) {
+                    let other = panes.swap_remove(touching);
+                    pane = [
+                        pane[0].min(other[0]),
+                        pane[1].min(other[1]),
+                        pane[2].max(other[2]),
+                        pane[3].max(other[3]),
+                    ];
+                }
+                panes.push(pane);
+            }
+        }
+        panes
     }
 
     /// Each mesh's part (`Entry` for the entry's), finish and triangle count, for
@@ -290,7 +329,8 @@ fn mirrored(part: HousePart, along_z: bool) -> HousePart {
 
 /// The structural house's pieces for `design`: its imported model's where it has one,
 /// otherwise the coded ones. The wall openings (where torn boards keep clear) are the
-/// coded house's, cut where the plan, and so the model, has them.
+/// coded house's, cut where the plan, and so the model, has them, and the model's panes,
+/// which are often wider.
 pub(super) fn house_pieces(design: &HouseDesign, x: f64, z: f64, ground: bool) -> CottagePieces {
     let coded = cottage_pieces(design, x, z, ground);
     let Some(model) = model_for(design) else {
@@ -315,11 +355,17 @@ pub(super) fn house_pieces(design: &HouseDesign, x: f64, z: f64, ground: bool) -
     if ground {
         yard = coded.ground;
     }
+    let panes = std::array::from_fn(|wall| model.panes(design, wall));
+    let mut openings = coded.openings;
+    for (openings, panes) in openings.iter_mut().zip(&panes) {
+        openings.extend(panes);
+    }
     CottagePieces {
         roof: coded.roof,
         palette,
         parts,
-        openings: coded.openings,
+        openings,
+        panes,
         ground: yard,
     }
 }
@@ -1468,9 +1514,10 @@ mod tests {
     use super::*;
     use crate::sim::house_layout::{
         GARAGE_HOUSE_PITCH, GarageSide, HouseModel, HousePlan, OpeningKind, REFERENCE_HOUSE,
-        SENDA_STYLES, wall_frames,
+        SENDA_STYLES,
     };
-    use crate::sim::house_structure::{PartKind, house_structure};
+    use crate::models::house_parts_model::keep_panes_whole;
+    use crate::sim::house_structure::{PartCell, PartKind, house_structure, part_outline};
     use crate::sim::senda_layout::senda_houses;
 
     /// The shipped file's bytes.
@@ -1958,6 +2005,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The structure's columns are not the model's windows: an upper window wider than its
+    /// column or off its middle lies over two parts' cells, and stood cut in half beside
+    /// the hole when one of them fell.
+    #[test]
+    fn a_window_stands_or_falls_whole() {
+        let mut moved = 0;
+        for model in HOUSE_MODELS {
+            let source = shipped(model.name);
+            for design in lots(model) {
+                let (_, fit) = house_model(&design).expect("a model");
+                let house = source.fitted(&fit);
+                let layout = house_structure(&design);
+                for wall in 0..4 {
+                    let panes = house.panes(&design, wall);
+                    let built: Vec<(usize, PartCell)> = layout
+                        .parts
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(index, part)| part.house().cells.iter().map(move |cell| (index, *cell)))
+                        .filter(|(_, cell)| cell.part == HousePart::wall(wall))
+                        .collect();
+                    let mut cells = built.clone();
+                    let top = part_outline(&design, HousePart::wall(wall)).iter().fold(0.0, |top: f64, q| top.max(q.y));
+                    keep_panes_whole(&mut cells, &panes, top);
+                    moved += usize::from(cells != built);
+                    for pane in &panes {
+                        let mut holders: Vec<(usize, DVec2)> = cells
+                            .iter()
+                            .map(|(index, cell)| {
+                                let low = cell.min.max(DVec2::new(pane[0], pane[1]));
+                                let high = cell.max.min(DVec2::new(pane[2], pane[3]));
+                                (*index, high - low)
+                            })
+                            .filter(|(_, shared)| shared.x > 0.03 && shared.y > 0.1)
+                            .collect();
+                        holders.dedup_by_key(|(index, _)| *index);
+                        assert!(
+                            !holders.is_empty() || pane[2] - pane[0] <= 0.03 || pane[3] - pane[1] <= 0.1,
+                            "{} {:?} {}x{} wall {wall}: no part holds the pane {pane:.2?}",
+                            model.name, design.garage, design.w, design.d
+                        );
+                        let first = holders.first().map(|(index, _)| *index);
+                        assert!(
+                            holders.iter().all(|(index, _)| Some(*index) == first),
+                            "{} {:?} {}x{} wall {wall}: parts {holders:?} share the pane {pane:.2?}",
+                            model.name, design.garage, design.w, design.d
+                        );
+                    }
+                    // The strips change hands: nothing is left out or drawn twice.
+                    let clip = |cell: &PartCell| {
+                        let size = cell.max.min(DVec2::splat(9.0)) - cell.min.max(DVec2::splat(-9.0));
+                        size.x.max(0.0) * size.y.max(0.0)
+                    };
+                    let area = |cells: &[(usize, PartCell)]| cells.iter().map(|(_, cell)| clip(cell)).sum::<f64>();
+                    assert!((area(&cells) - area(&built)).abs() < 1e-6, "{} wall {wall}", model.name);
+                }
+            }
+        }
+        assert!(moved > 0, "no lot's window lies over two parts");
     }
 
     /// How far (m) past its box an entry's model may reach: its steps, piers and planter
