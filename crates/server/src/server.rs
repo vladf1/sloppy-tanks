@@ -110,6 +110,8 @@ struct Shared {
     options: ServerOptions,
     clock: Clock,
     registry: Arc<Registry>,
+    /// Wakes the lag probe, which rests while no room is open.
+    room_opened: Notify,
     next_instance: AtomicU64,
     spawn_room: SpawnRoom,
     catalog: Arc<Mutex<RoomCatalog>>,
@@ -211,6 +213,7 @@ impl MultiplayerServer {
             options,
             clock,
             registry,
+            room_opened: Notify::new(),
             next_instance: AtomicU64::new(1),
             spawn_room,
             catalog,
@@ -233,7 +236,7 @@ impl MultiplayerServer {
         let mut tasks = vec![
             tokio::spawn(accept_loop(shared.clone(), listener)),
             tokio::spawn(monitor_loop(shared.clone())),
-            tokio::spawn(lag_probe(lag)),
+            tokio::spawn(lag_probe(shared.clone(), lag)),
         ];
         if let Some(options) = shared.options.directory.clone() {
             let listed = shared.clone();
@@ -908,6 +911,7 @@ fn reserve(shared: &Shared, code: &str, handle: &SocketHandle) -> Result<Reserva
                 let room = (shared.spawn_room)(code, instance);
                 let sender = room.sender.clone();
                 rooms.insert(code.to_string(), room);
+                shared.room_opened.notify_one();
                 sender
             }
         };
@@ -1110,10 +1114,17 @@ async fn monitor_loop(shared: Arc<Shared>) {
 
 /// Measures how late the runtime runs a 10 ms timer: the interval between wake-ups.
 /// Tokio's timer wheel has millisecond resolution, so an idle server reads a fraction of
-/// a millisecond of lag.
-async fn lag_probe(recorder: Arc<LagRecorder>) {
+/// a millisecond of lag. It rests while no room is open: a machine keeps several
+/// servers, most of them empty, and a hundred wake-ups a second is most of an empty
+/// server's CPU.
+async fn lag_probe(shared: Arc<Shared>, recorder: Arc<LagRecorder>) {
     let mut last = Instant::now();
     loop {
+        if shared.registry.lock().expect("room registry").is_empty() {
+            // A room opened since the check left its permit, so this returns at once.
+            shared.room_opened.notified().await;
+            last = Instant::now();
+        }
         tokio::time::sleep(Duration::from_millis(LAG_PROBE_INTERVAL_MS)).await;
         let now = Instant::now();
         recorder.record((now - last).as_secs_f64() * 1000.0);
