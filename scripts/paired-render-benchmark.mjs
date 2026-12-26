@@ -42,6 +42,7 @@ import {
   openAddress,
   untilState,
 } from "./browser-helpers.mjs";
+import { takeMachineToMeasure } from "./machine-lock.mjs";
 
 const USAGE = `bun scripts/paired-render-benchmark.mjs --build base=<dir> --build cand=<dir> [options]
 
@@ -1150,6 +1151,11 @@ function printSummary(report) {
 
 // ------------------------------------------------------------------ main
 
+// Timing shares the machine with nothing else that takes the lock; pixels do not mind.
+const releaseMachine =
+  settings.mode === "time"
+    ? await takeMachineToMeasure(`paired-render-benchmark ${settings.map} ${settings.canvas}`)
+    : () => {};
 const servers = await Promise.all(builds.map((build) => serve(build.dir, build.port)));
 const browser = await launchBrowser();
 const environment = {
@@ -1188,6 +1194,7 @@ try {
 } finally {
   await browser.close();
   for (const server of servers) server.close();
+  releaseMachine();
 }
 environment.loadavgEnd = loadavg();
 
