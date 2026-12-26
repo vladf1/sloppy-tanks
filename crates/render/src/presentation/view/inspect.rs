@@ -5,7 +5,7 @@
 use glam::{Mat4, Quat, Vec3};
 
 use super::{FragmentLook, Presentation, own};
-use crate::gpu::InstanceState;
+use crate::gpu::{InstanceId, InstanceState};
 
 /// The reticle: which of its three rings shows, and its placement.
 #[derive(Clone, Debug, Default)]
@@ -43,6 +43,8 @@ pub struct TankInspection {
 #[derive(Clone, Debug)]
 pub struct CoverInspection {
     pub id: u32,
+    /// The renderer's instance, another one once the cover is built again.
+    pub instance: InstanceId,
     pub shown: bool,
     pub model_key: String,
     /// Trees: whether the crown and the cut stump surface show.
@@ -168,6 +170,7 @@ impl Presentation {
             };
             inspection.covers.push(CoverInspection {
                 id,
+                instance: view.instance,
                 shown,
                 model_key: view.key.clone(),
                 crown: view
