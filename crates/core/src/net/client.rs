@@ -21,7 +21,9 @@
 //!    [`socket_closed`](NetworkClient::socket_closed) with the close code. Events for a
 //!    socket id that is no longer current are ignored.
 //! 4. Call [`poll`](NetworkClient::poll) at least every 250 ms (a `setInterval` or each
-//!    animation frame): it runs the 1 s heartbeat, reconnect backoff and the dev delay.
+//!    animation frame): it runs the 1 s heartbeat, gives up a socket that has gone quiet,
+//!    and runs the reconnect backoff and the dev delay. A `CloseSocket` action's socket is
+//!    already forgotten: its close event may take a minute on a dead path, or never come.
 //! 5. Each animation frame, call [`frame`](NetworkClient::frame) with the local controls
 //!    ([`LocalInput`]). It returns the [`RenderState`] to draw (the same type local play
 //!    draws) and the events whose display time arrived, and sends input at the browser's
@@ -56,6 +58,7 @@ use super::hull_prediction::{
 };
 use super::input_cadence::InputCadence;
 use super::json;
+use super::match_host::MAX_UNACKNOWLEDGED_TICKS;
 use super::network_timeline::{Dodger, NetworkTimeline, TRAIL_TICKS};
 use super::own_shots::{Firing, OwnShots};
 use super::player_controls::{
@@ -63,7 +66,7 @@ use super::player_controls::{
 };
 use super::prediction::Moved;
 use super::protocol::{
-    CONTENT_VERSION, Control, JoinChoice, Lobby, MAX_BATCH_FRAMES, MAX_ROOM_MS,
+    CONTENT_VERSION, Control, JOIN_TIMEOUT_MS, JoinChoice, Lobby, MAX_BATCH_FRAMES, MAX_ROOM_MS,
     MAX_SERVER_MESSAGE_BYTES, Message, PROTOCOL_VERSION, ROOM_IDLE_MS, RoomPhase, RoomSettings,
     client_message,
 };
@@ -73,7 +76,7 @@ use super::replication::{
 use super::schema::{ReadResult, id, parse_record, string, text_length};
 use super::transport_delay::{DelaySettings, TransportDelay};
 use crate::sim::ammunition::{equipped_weapon_for, step_ammo};
-use crate::sim::math::{Point3, Vec2, angle_delta};
+use crate::sim::math::{Point3, Random, Vec2, angle_delta};
 use crate::sim::render_state::RenderState;
 use crate::sim::shooter_rewind::{MAX_REWIND_TICKS, present_share};
 use crate::sim::types::{
@@ -92,10 +95,24 @@ const MAX_HULL_TRAIL: usize = 64;
 /// hit at its hit box, or a rocket's blast nearby, which the feel readings tell apart.
 const INCOMING_SHELL_REACH: f64 = 6.0;
 const HEARTBEAT_MS: f64 = 1000.0;
-/// A socket that has not been welcomed, or has heard nothing, for this long is closed.
+/// A socket quiet for this long is given up where only pings keep it busy (a lobby, a
+/// hidden page, an arena being built) or before its welcome.
 const SILENCE_MS: f64 = 10_000.0;
-const MAX_RETRY_MS: f64 = 5000.0;
+/// The same while a battle streams a snapshot every tick. The host drops a connection
+/// this far behind on acknowledging ticks, and the client cannot have acknowledged a tick
+/// after the last it heard: past this the host has given the socket up already, so
+/// replacing it loses nothing, while a shorter stall still heals by itself.
+const STREAM_SILENCE_MS: f64 = MAX_UNACKNOWLEDGED_TICKS as f64 * SIMULATION_STEP_MS;
+/// The most one poll adds to a socket's silence. A page that was suspended, throttled or
+/// busy could not have heard its messages, which it reads only after waking.
+const MAX_SILENCE_STEP_MS: f64 = 2.0 * POLL_MS;
+/// The first retry waits a random part of this, so clients that one server fault dropped
+/// together do not return in the same instant. The next waits it whole, and each later one
+/// twice as long as the last, up to [`MAX_RETRY_MS`].
 const FIRST_RETRY_MS: f64 = 500.0;
+const MAX_RETRY_MS: f64 = 5000.0;
+/// Those later waits are longer or shorter by up to this share.
+const RETRY_JITTER: f64 = 0.25;
 /// A bot-driven seat asks for its tank back at most this often.
 const RESUME_RETRY_MS: f64 = 1000.0;
 /// A snapshot batch arriving this long after the previous one counts as late in the
@@ -383,7 +400,11 @@ pub struct NetworkClient {
     opened_at: f64,
     retry_started: Option<f64>,
     attempt: u32,
-    last_message_at: f64,
+    /// How long the current socket has been quiet while the client was running to hear it,
+    /// and until when that is counted.
+    quiet_ms: f64,
+    quiet_until: f64,
+    retry_random: Random,
     choice: Option<JoinChoice>,
     selected_choice: Option<JoinChoice>,
     delay: Option<TransportDelay>,
@@ -461,6 +482,7 @@ impl NetworkClient {
             Some(seat) => (Some(seat.token.clone()), seat.room_epoch.clone()),
             None => (None, String::new()),
         };
+        let retry_random = Random::new(f64::from(config.seed));
         Self {
             config,
             room_epoch,
@@ -478,7 +500,9 @@ impl NetworkClient {
             opened_at: 0.0,
             retry_started: None,
             attempt: 0,
-            last_message_at: 0.0,
+            quiet_ms: 0.0,
+            quiet_until: 0.0,
+            retry_random,
             choice: None,
             selected_choice: None,
             delay: None,
@@ -708,7 +732,7 @@ impl NetworkClient {
             url: self.socket_url(),
         });
         self.opened_at = now_ms;
-        self.last_message_at = now_ms;
+        self.heard(now_ms);
         self.heartbeat_at = Some(now_ms + HEARTBEAT_MS);
     }
 
@@ -773,13 +797,8 @@ impl NetworkClient {
         if !self.is_current(socket) {
             return;
         }
-        self.socket = None;
-        self.connected = false;
-        self.last_batch_ms = None;
-        if let Some(delay) = self.delay.as_mut() {
-            delay.clear();
-        }
-        self.heartbeat_at = None;
+        let welcomed = self.connected;
+        self.release_socket();
         if code == 4001 {
             self.fail(
                 EndCause::OtherTab,
@@ -787,10 +806,35 @@ impl NetworkClient {
             );
             return;
         }
-        if code == 1008 {
+        // The host explains a refusal in an error message first, which ends the session
+        // before this close arrives. A bare one before the welcome is the server's join
+        // timeout: a stalled path held the join up, and it may get through now.
+        let join_timed_out = !welcomed && now_ms - self.opened_at >= JOIN_TIMEOUT_MS as f64;
+        if code == 1008 && !join_timed_out {
             self.fail(EndCause::Rejected, "The server closed the connection.");
             return;
         }
+        if join_timed_out {
+            // The path carries packets again, so the backoff for a dead one is over.
+            self.attempt = 0;
+        }
+        self.reconnect(now_ms);
+    }
+
+    /// Forgets the current socket: its later events are ignored.
+    fn release_socket(&mut self) -> Option<Socket> {
+        self.connected = false;
+        self.last_batch_ms = None;
+        if let Some(delay) = self.delay.as_mut() {
+            delay.clear();
+        }
+        self.heartbeat_at = None;
+        self.socket.take()
+    }
+
+    /// Schedules the next attempt after losing a socket, or gives up once the reconnect
+    /// window has passed.
+    fn reconnect(&mut self, now_ms: f64) {
         let started = *self.retry_started.get_or_insert(now_ms);
         if now_ms - started >= RECONNECT_WINDOW_MS {
             self.fail(
@@ -800,33 +844,70 @@ impl NetworkClient {
             return;
         }
         self.status("Reconnecting…", false);
-        let backoff = (FIRST_RETRY_MS * 2f64.powi(self.attempt as i32)).min(MAX_RETRY_MS);
+        let backoff = if self.attempt == 0 {
+            self.retry_random.range(0.0, FIRST_RETRY_MS)
+        } else {
+            let doubled = FIRST_RETRY_MS * 2f64.powi(self.attempt as i32 - 1);
+            let jitter = self.retry_random.range(1.0 - RETRY_JITTER, 1.0 + RETRY_JITTER);
+            doubled.min(MAX_RETRY_MS) * jitter
+        };
         self.retry_at = Some(now_ms + backoff);
     }
 
-    /// Timers: reconnect backoff, the 1 s heartbeat (ping, or close a silent socket) and
-    /// the development delay's deliveries.
+    /// The current socket has just spoken, or has just been opened or asked for the stream.
+    fn heard(&mut self, now_ms: f64) {
+        self.quiet_ms = 0.0;
+        self.quiet_until = now_ms;
+    }
+
+    /// Whether the host sends this seat snapshots now, or was just asked to.
+    fn expects_stream(&self) -> bool {
+        self.connected
+            && self.phase == RoomPhase::Playing
+            && self.ready_round == self.round_id
+            && !self.hidden
+            && !self.preparing
+    }
+
+    /// Gives up a socket that has been quiet for too long, without waiting for its close
+    /// event: on a path that stopped carrying packets the browser reports that only when
+    /// the closing handshake times out, 60 s later in Chrome.
+    fn drop_silent_socket(&mut self, now_ms: f64) {
+        self.quiet_ms += (now_ms - self.quiet_until).clamp(0.0, MAX_SILENCE_STEP_MS);
+        self.quiet_until = now_ms;
+        let limit = if self.expects_stream() {
+            STREAM_SILENCE_MS
+        } else {
+            SILENCE_MS
+        };
+        if self.quiet_ms > limit
+            && let Some(socket) = self.release_socket()
+        {
+            self.actions
+                .push(ClientAction::CloseSocket { socket: socket.id });
+            self.reconnect(now_ms);
+        }
+    }
+
+    /// Timers: giving up a silent socket, reconnect backoff, the 1 s heartbeat and the
+    /// development delay's deliveries.
     pub fn poll(&mut self, now_ms: f64) {
+        self.drop_silent_socket(now_ms);
         if self.retry_at.is_some_and(|at| at <= now_ms) {
             self.retry_at = None;
             self.attempt += 1;
             self.open(now_ms);
         }
-        if let (Some(at), Some(socket)) = (self.heartbeat_at, self.socket.as_ref())
+        if let Some(at) = self.heartbeat_at
             && at <= now_ms
         {
-            let socket = socket.id;
             let next = at + HEARTBEAT_MS;
             self.heartbeat_at = Some(if next <= now_ms {
                 now_ms + HEARTBEAT_MS
             } else {
                 next
             });
-            if (!self.connected && now_ms - self.opened_at > SILENCE_MS)
-                || now_ms - self.last_message_at > SILENCE_MS
-            {
-                self.actions.push(ClientAction::CloseSocket { socket });
-            } else if self.connected {
+            if self.connected {
                 let t = crate::sim::math::js_round(now_ms);
                 let observed = self.observed_tick;
                 self.send("ping", now_ms, |writer| {
@@ -866,7 +947,7 @@ impl NetworkClient {
 
     fn handle(&mut self, text: &str, now_ms: f64) -> ReadResult<()> {
         let message = parse_record(text)?;
-        self.last_message_at = now_ms;
+        self.heard(now_ms);
         match message.get("type").and_then(Value::as_str).unwrap_or("") {
             "welcome" => {
                 if message.get("version").and_then(Value::as_f64)
@@ -1025,7 +1106,7 @@ impl NetworkClient {
     }
 
     fn handle_binary(&mut self, bytes: &[u8], now_ms: f64) -> ReadResult<()> {
-        self.last_message_at = now_ms;
+        self.heard(now_ms);
         match read_binary_message(bytes)? {
             BinaryMessage::Full(baseline) => {
                 // The host starts the seat messages again with every baseline it sends.
@@ -1542,6 +1623,7 @@ impl NetworkClient {
     /// The arena is visible again. Both modes need a fresh baseline, but
     /// taking control behind the menu would interrupt the stand-in's life.
     fn restart_stream(&mut self, now_ms: f64) {
+        self.heard(now_ms);
         if self.menu {
             self.watch(now_ms);
             self.request_full(now_ms);

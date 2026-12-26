@@ -4,7 +4,7 @@
 
 use crate::net_support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use net_support::{
@@ -75,6 +75,11 @@ struct Network {
     /// together.
     stalled_until: f64,
     held: Vec<HostEvent>,
+    /// Host connections whose path died: it swallows packets both ways, closes included,
+    /// and neither side hears of it.
+    dead: BTreeSet<u64>,
+    /// New sockets never open.
+    unreachable: bool,
     /// Page frame intervals, repeated; uneven ones step zero or two ticks some frames.
     frame_ms: Vec<f64>,
     frame: usize,
@@ -133,6 +138,8 @@ impl Network {
             next_host_tick: HOST_INTERVAL_MS.ceil(),
             stalled_until: 0.0,
             held: Vec::new(),
+            dead: BTreeSet::new(),
+            unreachable: false,
             frame_ms: vec![FRAME_MS],
             frame: 0,
             dodger_first: true,
@@ -201,7 +208,7 @@ impl Network {
                 let Some((current, connection)) = self.peers[index].socket else {
                     return;
                 };
-                if current == socket {
+                if current == socket && !self.dead.contains(&connection) {
                     self.host.receive(connection, &text, now as u64);
                 }
             }
@@ -210,9 +217,12 @@ impl Network {
                     && current == socket
                 {
                     self.peers[index].socket = None;
-                    self.routes.remove(&connection);
-                    self.host.disconnect(connection, now as u64);
-                    self.peers[index].client.socket_closed(socket, 1005, now);
+                    // The closing handshake of a dead path never ends.
+                    if !self.dead.contains(&connection) {
+                        self.routes.remove(&connection);
+                        self.host.disconnect(connection, now as u64);
+                        self.peers[index].client.socket_closed(socket, 1005, now);
+                    }
                 }
                 self.peers[index].opening.retain(|(id, _)| *id != socket);
             }
@@ -248,6 +258,11 @@ impl Network {
 
     fn deliver(&mut self, event: HostEvent) {
         let now = self.now;
+        if let HostEvent::Send { connection, .. } | HostEvent::Close { connection, .. } = &event
+            && self.dead.contains(connection)
+        {
+            return;
+        }
         match event {
             HostEvent::Send {
                 connection,
@@ -265,7 +280,10 @@ impl Network {
                 connection, code, ..
             } => {
                 if let Some((peer, socket)) = self.routes.remove(&connection) {
-                    self.peers[peer].socket = None;
+                    // The page may have moved on to another socket meanwhile.
+                    if self.peers[peer].socket == Some((socket, connection)) {
+                        self.peers[peer].socket = None;
+                    }
                     self.host.disconnect(connection, now as u64);
                     self.peers[peer].client.socket_closed(socket, code, now);
                 }
@@ -285,7 +303,11 @@ impl Network {
             self.frame += 1;
             let now = self.now;
             for index in 0..self.peers.len() {
-                for (socket, connection) in std::mem::take(&mut self.peers[index].opening) {
+                let opening = std::mem::take(&mut self.peers[index].opening);
+                for (socket, connection) in opening {
+                    if self.unreachable {
+                        continue;
+                    }
                     self.peers[index].socket = Some((socket, connection));
                     self.routes.insert(connection, (index, socket));
                     self.peers[index].client.socket_opened(socket, now);
@@ -335,6 +357,22 @@ impl Network {
         let now = self.now;
         self.peers[index].client.connect(choice, now);
         self.settle();
+    }
+
+    /// The path under the peer's socket dies: nothing gets through, and nobody is told.
+    fn kill_path(&mut self, index: usize) {
+        let (_, connection) = self.peers[index].socket.expect("an open socket");
+        self.dead.insert(connection);
+    }
+
+    /// Runs frame by frame until `test` holds, for at most `limit` ms; returns how long.
+    fn run_until(&mut self, limit: f64, test: impl Fn(&Self) -> bool) -> f64 {
+        let start = self.now;
+        while !test(self) {
+            assert!(self.now - start < limit, "not within {limit} ms");
+            self.run(1.0);
+        }
+        self.now - start
     }
 
     /// The network drops the socket without a close handshake.
@@ -1458,6 +1496,245 @@ fn a_page_reload_rejoins_its_saved_seat() {
     net.run(300.0);
     assert_eq!(net.peers[reloaded].client.player_id, player);
     assert!(net.peers[reloaded].client.active_input());
+}
+
+/// Alice alone in a battle, driving.
+fn in_battle() -> (Network, usize) {
+    let mut net = Network::new();
+    let alice = net.add(None, None);
+    net.connect(alice, choice("alice", Some(settings(MapId::Village))));
+    net.run(1000.0);
+    assert!(net.peers[alice].client.active_input());
+    (net, alice)
+}
+
+/// The id of the peer's open socket.
+fn socket_id(net: &Network, index: usize) -> u32 {
+    net.peers[index].socket.expect("an open socket").0
+}
+
+/// A path that stops carrying packets tells neither side: the client replaces the socket
+/// itself, without the close event its browser reports a minute later, and still has its seat.
+#[test]
+fn a_dead_path_in_battle_is_replaced_within_seconds_and_keeps_the_seat() {
+    let (mut net, alice) = in_battle();
+    let player = net.peers[alice].client.player_id.clone();
+    let tank = net.peers[alice].client.control().unwrap().tank_id;
+    let old = socket_id(&net, alice);
+    net.peers[alice].notices.clear();
+    net.kill_path(alice);
+    let noticed = net.run_until(3300.0, |net| !net.peers[alice].client.connected);
+    assert!(noticed > 2900.0, "gave up after {noticed} ms");
+    assert!(net.peers[alice].notices.iter().any(|notice| matches!(
+        notice,
+        ClientNotice::Status {
+            connected: false,
+            ..
+        }
+    )));
+    net.run_until(1000.0, |net| net.peers[alice].client.active_input());
+    let client = &net.peers[alice].client;
+    assert_eq!(client.player_id, player);
+    assert_eq!(client.control().unwrap().tank_id, tank);
+    assert_eq!(net.tank(alice).driver, Driver::Human);
+
+    // The browser reports the old socket at last, after whatever it still had queued.
+    let now = net.now;
+    let client = &mut net.peers[alice].client;
+    client.socket_opened(old, now);
+    client.socket_message(old, "not a message", now);
+    client.socket_binary(old, &[255], now);
+    client.socket_closed(old, 1008, now);
+    client.socket_closed(old, 4001, now);
+    net.run(500.0);
+    assert_eq!(net.ended(alice), None);
+    assert!(net.peers[alice].client.active_input());
+}
+
+/// The client gives a streaming socket up only once the host has: a shorter stall heals on
+/// the same socket, and a longer one would have ended in the host's own close.
+#[test]
+fn a_stalled_stream_keeps_its_socket_until_the_host_has_dropped_it() {
+    let (mut net, alice) = in_battle();
+    let old = socket_id(&net, alice);
+    net.stalled_until = net.now + 2900.0;
+    net.run(4000.0);
+    assert_eq!(socket_id(&net, alice), old);
+    assert!(net.peers[alice].client.active_input());
+
+    net.stalled_until = net.now + 3200.0;
+    net.run_until(3100.0, |net| !net.peers[alice].client.connected);
+    assert_eq!(net.host.connections(), 0, "the host gave it up first");
+    net.run(2000.0);
+    assert_ne!(socket_id(&net, alice), old);
+    assert!(net.peers[alice].client.active_input());
+    assert_eq!(net.ended(alice), None);
+}
+
+/// Where only pings keep a socket busy the host waits a minute, so a stall may take longer
+/// to heal by itself.
+#[test]
+fn a_quiet_lobby_or_hidden_page_keeps_its_socket_for_ten_seconds() {
+    for hidden in [false, true] {
+        let mut net = Network::new();
+        let alice = net.add(None, None);
+        let create = hidden.then(|| settings(MapId::Village));
+        net.connect(alice, choice("alice", create));
+        net.run(1000.0);
+        net.peers[alice].client.set_hidden(hidden, net.now);
+        net.run(1500.0);
+        let old = socket_id(&net, alice);
+        net.stalled_until = net.now + 8900.0;
+        net.run(10_000.0);
+        assert_eq!(socket_id(&net, alice), old, "hidden {hidden}");
+        assert!(net.peers[alice].client.connected);
+
+        net.kill_path(alice);
+        net.run_until(10_300.0, |net| !net.peers[alice].client.connected);
+        net.run_until(1000.0, |net| net.peers[alice].client.connected);
+        assert_eq!(net.ended(alice), None);
+    }
+}
+
+/// A hidden page's path dies: shown again, it asks for the stream and hears nothing.
+#[test]
+fn a_page_shown_on_a_dead_path_reconnects_as_fast_as_a_battle() {
+    let (mut net, alice) = in_battle();
+    net.peers[alice].client.set_hidden(true, net.now);
+    net.run(1500.0);
+    net.kill_path(alice);
+    net.run(2500.0);
+    assert!(net.peers[alice].client.connected);
+    net.peers[alice].client.set_hidden(false, net.now);
+    let back = net.run_until(4000.0, |net| net.peers[alice].client.active_input());
+    assert!(back > 2900.0, "a full wait for the stream: {back}");
+}
+
+/// A page suspended for a minute reads its messages only after it wakes, and its first
+/// poll may come before them. It counts only the time it could have heard them.
+#[test]
+fn a_page_suspended_for_a_minute_does_not_drop_its_socket_on_waking() {
+    let (mut net, alice) = in_battle();
+    let client = &mut net.peers[alice].client;
+    client.poll(net.now);
+    client.take_actions();
+    let closes = |client: &mut NetworkClient| {
+        client
+            .take_actions()
+            .iter()
+            .any(|action| matches!(action, ClientAction::CloseSocket { .. }))
+    };
+    let mut now = net.now + 60_000.0;
+    client.poll(now);
+    assert!(!closes(client), "the first poll after waking");
+    // Awake and still hearing nothing, it gives the socket up in the usual time.
+    let mut heard_nothing = 0.0;
+    while client.connected {
+        now += 250.0;
+        heard_nothing += 250.0;
+        client.poll(now);
+    }
+    assert!((2500.0..3300.0).contains(&heard_nothing), "{heard_nothing}");
+    assert!(closes(client));
+}
+
+/// A path that stays dead ends the session once the seat is gone, as an unreachable
+/// server does, and not before.
+#[test]
+fn a_link_dead_for_longer_than_the_seat_hold_ends_as_lost() {
+    let (mut net, alice) = in_battle();
+    net.kill_path(alice);
+    net.unreachable = true;
+    let ended = net.run_until(60_000.0, |net| net.ended(alice).is_some());
+    assert_eq!(net.ended(alice).unwrap().0, EndCause::Lost);
+    assert!((33_000.0..48_000.0).contains(&ended), "ended after {ended}");
+}
+
+/// The server closes a socket that has not joined in five seconds with 1008, the code of a
+/// refusal. Behind a stalled path that is no refusal: the client tries again.
+#[test]
+fn a_join_the_server_timed_out_is_retried_and_a_refusal_is_not() {
+    let open = |client: &mut NetworkClient| {
+        client
+            .take_actions()
+            .iter()
+            .find_map(|action| match action {
+                ClientAction::OpenSocket { socket, .. } => Some(*socket),
+                _ => None,
+            })
+    };
+    let refused = |client: &mut NetworkClient| {
+        client.take_notices().iter().any(|notice| {
+            matches!(
+                notice,
+                ClientNotice::Ended {
+                    cause: EndCause::Rejected,
+                    ..
+                }
+            )
+        })
+    };
+    let mut joining = client(None, None, true, true);
+    joining.connect(choice("alice", None), 0.0);
+    let socket = open(&mut joining).unwrap();
+    joining.poll(5100.0);
+    joining.socket_opened(socket, 5100.0);
+    joining.socket_closed(socket, 1008, 5110.0);
+    assert!(!refused(&mut joining));
+    joining.poll(5700.0);
+    let slow = open(&mut joining).expect("it tries again");
+    joining.socket_closed(slow, 1008, 10_800.0);
+    joining.poll(11_400.0);
+    let retry = open(&mut joining).expect("without a longer backoff");
+    joining.socket_opened(retry, 11_410.0);
+    joining.socket_closed(retry, 1008, 11_420.0);
+    assert!(refused(&mut joining), "too soon to be the join timeout");
+
+    let (mut net, alice) = in_battle();
+    let seated = socket_id(&net, alice);
+    net.run(6000.0);
+    let now = net.now;
+    let client = &mut net.peers[alice].client;
+    client.socket_closed(seated, 1008, now);
+    assert!(refused(client), "a seated player's 1008 is final");
+}
+
+/// Clients that one fault dropped at the same instant come back spread out, none later
+/// than the fixed half second they once all waited.
+#[test]
+fn clients_dropped_together_retry_apart() {
+    let retries: Vec<f64> = (0..200)
+        .map(|seed| {
+            let mut client = NetworkClient::new(ClientConfig {
+                server_url: "ws://127.0.0.1:8787/".into(),
+                room: "ABCDEFGH".into(),
+                saved_seat: None,
+                delay: None,
+                seed,
+                dodger_first: true,
+                shooter_first: true,
+            });
+            client.connect(choice("alice", None), 0.0);
+            client.take_actions();
+            client.socket_closed(1, 1006, 0.0);
+            (0..=500)
+                .map(f64::from)
+                .find(|now| {
+                    client.poll(*now);
+                    !client.take_actions().is_empty()
+                })
+                .expect("a retry within half a second")
+        })
+        .collect();
+    let busiest = retries
+        .iter()
+        .map(|from| {
+            let together = |at: &&f64| (*from..from + 50.0).contains(*at);
+            retries.iter().filter(together).count()
+        })
+        .max()
+        .unwrap();
+    assert!(busiest < 50, "{busiest} of 200 in one 50 ms");
 }
 
 /// Heartbeats measure the round trip of a delay the page joins with, and of one it
