@@ -1085,7 +1085,13 @@ impl MatchHost {
     fn start(&mut self, now_ms: u64) -> Handled {
         // Held until the new round is built: a structure laid out for this map before is
         // taken again rather than laid out anew (`HeldLayouts`).
-        let last_round = self.simulation.take();
+        let laid_out: Vec<_> = self
+            .simulation
+            .take()
+            .into_iter()
+            .flat_map(|last_round| last_round.covers)
+            .filter_map(|cover| cover.structure.map(|state| state.layout))
+            .collect();
         self.round_id += 1;
         self.cursor = 0;
         self.events.clear();
@@ -1109,7 +1115,7 @@ impl MatchHost {
                 humans_only: Some(self.settings.humans_only),
             },
         )?;
-        drop(last_round);
+        drop(laid_out);
         simulation.match_state.time = f64::from(self.settings.round_minutes * 60);
         simulation.projectile_moves = Some(Vec::new());
         simulation.shooter_rewind = Some(ShooterRewind::default());
