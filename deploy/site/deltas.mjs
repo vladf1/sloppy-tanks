@@ -10,7 +10,7 @@
 // to read (a first deploy, no network) the build goes out as it is, and an old version
 // that cannot be fetched is left out.
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import { brotliCompress, brotliDecompress, constants } from "node:zlib";
@@ -56,6 +56,18 @@ export async function decodeDelta(delta, dictionary) {
     throw new Error("The delta is not dcb for this dictionary");
   }
   return decompress(delta.subarray(header.length), { dictionary });
+}
+
+/** Write a delta under its own name only once it is whole. The deploy stops this script
+ * when it runs too long and publishes the build as it stands, and a player offered half a
+ * delta could not start the game however often they tried.
+ * @param {URL} file
+ * @param {Uint8Array} bytes
+ * @param {(file: URL, bytes: Uint8Array) => Promise<void>} [write] */
+export async function writeWhole(file, bytes, write = writeFile) {
+  const partial = new URL(`${file.href}.partial`);
+  await write(partial, bytes);
+  await rename(partial, file);
 }
 
 /** The bytes at `url`, asked for again after a failure; null for a missing file. */
@@ -137,7 +149,7 @@ export async function writeDeltas(
               throw new Error("its delta does not decode to this release's file");
             }
             const worthwhile = delta.length < brotliBytes * WORTHWHILE_SHARE;
-            if (worthwhile) await writeFile(inBuild(deltaPath(path, version.sha256)), delta);
+            if (worthwhile) await writeWhole(inBuild(deltaPath(path, version.sha256)), delta);
             // The next deploy reads it from this one.
             await writeFile(inBuild(`${version.path}.br`), copy);
             log(

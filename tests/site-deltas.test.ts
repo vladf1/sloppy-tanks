@@ -6,7 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type BrotliOptions, brotliCompressSync, brotliDecompressSync } from "node:zlib";
-import { decodeDelta, encodeDelta, OLD_VERSIONS, writeDeltas } from "../deploy/site/deltas.mjs";
+import {
+  decodeDelta,
+  encodeDelta,
+  OLD_VERSIONS,
+  writeDeltas,
+  writeWhole,
+} from "../deploy/site/deltas.mjs";
 
 const PATTERN = "/assets/sloppy-tanks_bg-*.wasm";
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -166,4 +172,17 @@ test("a delta that saves little is not published, but its version is kept", asyn
   await deploy(next, live);
   assert.deepEqual(deltas(next), []);
   assert.equal(history(next)[PATTERN].length, 2);
+});
+
+test("a delta cut off while it is written never gets the name the Worker sends", async () => {
+  const file = pathToFileURL(join(folder, "engine.wasm.dcb"));
+  const cutOff = async (path: URL, bytes: Uint8Array) => {
+    await Bun.write(path, bytes.subarray(0, 10));
+    throw new Error("stopped");
+  };
+  await assert.rejects(writeWhole(file, noise(1), cutOff), /stopped/);
+  assert.equal(existsSync(file), false);
+  await writeWhole(file, noise(1));
+  assert.deepEqual(readFileSync(file), noise(1));
+  assert.deepEqual(readdirSync(folder), ["engine.wasm.dcb"]);
 });
