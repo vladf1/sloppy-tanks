@@ -327,6 +327,10 @@ impl HouseDebris {
     }
 }
 
+/// Less of a pane than this (m) in the next part's cell is its frame's play, not a cut.
+const PANE_SLIVER: f64 = 0.02;
+/// How far a window's frame reaches past its glass, which runs in under it (m).
+const PANE_FRAME: f64 = 0.02;
 /// Loose pieces smaller than this (m) across cast no shadow.
 const SHADOWLESS_UNDER: f64 = 1.8;
 
@@ -366,7 +370,7 @@ fn piece_into(
     draw: &PartSet,
 ) {
     let design = layout.design().expect("a cottage");
-    let cells: Vec<(usize, PartCell)> = layout
+    let mut cells: Vec<(usize, PartCell)> = layout
         .parts
         .iter()
         .enumerate()
@@ -377,6 +381,11 @@ fn piece_into(
                 .map(move |cell| (index, *cell))
         })
         .collect();
+    let outline = part_outline(design, piece.part);
+    if let Some(wall) = piece.part.wall_index() {
+        let top = outline.iter().fold(0.0, |top: f64, q| top.max(q.y));
+        keep_panes_whole(&mut cells, &pieces.panes[wall], top);
+    }
     let mut drawn: Vec<(usize, PartCell)> = cells
         .iter()
         .copied()
@@ -413,7 +422,6 @@ fn piece_into(
         return;
     }
     let plane = part_plane(design, piece.part);
-    let outline = part_outline(design, piece.part);
     // The drawn cells cut out of the piece in one pass over its meshes, each
     // triangle projected once and clipped by the cells it reaches.
     let boxes: Vec<[DVec2; 2]> = drawn.iter().map(|(_, cell)| [cell.min, cell.max]).collect();
@@ -540,6 +548,80 @@ fn flatten_into(group: &mut Node, node: Node) {
         child.scale = scale;
         group.children.push(child);
     }
+}
+
+/// Hands each of `panes` whole to the part that holds most of it. An imported model's
+/// upper windows are wider than the structure's columns or stand off their middles, and a
+/// cell's edge through the glass would leave half a window standing beside a hole. The
+/// parts next to it give up the strip of their cells with the pane and its frame, as the
+/// bays give up their windows' shutters; only the model is cut differently, not the parts.
+/// `top` is the wall's, which the highest cells run on past.
+pub(super) fn keep_panes_whole(cells: &mut Vec<(usize, PartCell)>, panes: &[[f64; 4]], top: f64) {
+    for (k, pane) in panes.iter().enumerate() {
+        let (low, high) = (DVec2::new(pane[0], pane[1]), DVec2::new(pane[2], pane[3]));
+        let shared = |cell: &PartCell| cell.max.min(high) - cell.min.max(low);
+        let area = |cell: &PartCell| {
+            let shared = shared(cell).max(DVec2::ZERO);
+            shared.x * shared.y
+        };
+        let Some(&(owner, _)) = cells.iter().max_by(|a, b| area(&a.1).total_cmp(&area(&b.1))) else {
+            return;
+        };
+        let mut strips = Vec::new();
+        for (index, cell) in cells.iter_mut() {
+            if *index == owner || shared(cell).min_element() < PANE_SLIVER {
+                continue;
+            }
+            // From a side the pane comes in over, to its far edge there: the strip that
+            // takes the least of the cell.
+            let size = cell.max.min(DVec2::new(OUTER, top)) - cell.min.max(DVec2::splat(-OUTER));
+            let strip = (0..2)
+                .flat_map(|axis| [(axis, true), (axis, false)])
+                .filter_map(|(axis, from_min)| {
+                    let (enters, cut, depth) = if from_min {
+                        let cut = (high[axis] + frame_beside(panes, k, axis, false)).min(cell.max[axis]);
+                        (low[axis] < cell.min[axis] + PANE_SLIVER, cut, cut - cell.min[axis])
+                    } else {
+                        let cut = (low[axis] - frame_beside(panes, k, axis, true)).max(cell.min[axis]);
+                        (high[axis] > cell.max[axis] - PANE_SLIVER, cut, cell.max[axis] - cut)
+                    };
+                    enters.then_some((axis, from_min, cut, depth / size[axis]))
+                })
+                .min_by(|a, b| a.3.total_cmp(&b.3));
+            let Some((axis, from_min, cut, _)) = strip else {
+                continue;
+            };
+            let mut given = *cell;
+            if from_min {
+                given.max[axis] = cut;
+                cell.min[axis] = cut;
+            } else {
+                given.min[axis] = cut;
+                cell.max[axis] = cut;
+            }
+            strips.push((owner, given));
+        }
+        cells.retain(|(_, cell)| (cell.max - cell.min).min_element() > 0.0);
+        cells.extend(strips);
+    }
+}
+
+/// How much frame goes with pane `k`'s glass on one side of it: up to halfway to the next
+/// pane that way.
+fn frame_beside(panes: &[[f64; 4]], k: usize, axis: usize, before: bool) -> f64 {
+    let (pane, across) = (panes[k], 1 - axis);
+    panes
+        .iter()
+        .filter(|other| other[across] < pane[across + 2] && pane[across] < other[across + 2])
+        .map(|other| {
+            if before {
+                pane[axis] - other[axis + 2]
+            } else {
+                other[axis] - pane[axis + 2]
+            }
+        })
+        .filter(|gap| *gap >= 0.0)
+        .fold(PANE_FRAME, |frame, gap| frame.min(gap / 2.0))
 }
 
 /// A drawn cell's sides in its part's plane: an edge where a drawn neighbour carries

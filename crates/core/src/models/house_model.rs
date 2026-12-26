@@ -589,6 +589,10 @@ pub(super) struct CottagePieces {
     pub(super) palette: Palette,
     pub(super) parts: Vec<CottagePiece>,
     pub(super) openings: [Vec<[f64; 4]>; 4],
+    /// Each wall's window glass as an imported model draws it, as `openings` are given:
+    /// a pane never comes apart between two parts. The coded house's windows lie whole in
+    /// their parts' cells, so it has none here.
+    pub(super) panes: [Vec<[f64; 4]>; 4],
     pub(super) ground: Node,
 }
 
@@ -650,6 +654,7 @@ pub(super) fn cottage_pieces(design: &HouseDesign, x: f64, z: f64, ground: bool)
         palette,
         parts: pieces,
         openings,
+        panes: Default::default(),
         ground: yard,
     }
 }
