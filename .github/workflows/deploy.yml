@@ -55,6 +55,12 @@ jobs:
           name: site
           path: dist
       - run: bun deploy/site/precompress.mjs dist
+      # Reads the last versions from the live site. A release never waits long for its
+      # deltas or fails for want of them.
+      - name: Prepare what returning players download
+        run: bun deploy/site/deltas.mjs dist https://sloppytanks.com
+        timeout-minutes: 10
+        continue-on-error: true
       - name: Deploy the site and redirect Workers
         run: |
           bun run wrangler deploy --config deploy/site/production.wrangler.jsonc \
