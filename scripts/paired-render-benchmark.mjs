@@ -586,20 +586,38 @@ function pageInstruments({ settingsJson, freezeClock, hz }) {
     return row;
   };
 
-  /** `count` frames from frame `first` of the `--hz` timeline starting at `origin` (ms).
-   * Every frame but the first falls a quarter tick past the simulation's ticks: on them,
-   * rounding (which differs with the second `origin` is) would decide whether a frame runs
-   * one tick, none or two, and two runs would time slightly different matches. */
+  /** When frame `frame` of the `--hz` timeline starting at `origin` falls (ms). Every frame
+   * but the first is a quarter tick past the simulation's ticks: on them, rounding (which
+   * differs with the second `origin` is) would decide whether a frame runs one tick, none
+   * or two, and two runs would time slightly different matches. */
+  const frameTime = (frame, origin) => origin + frame * (1000 / hz) + (frame > 0 ? 1000 / 240 : 0);
+
+  /** Time `count` frames from frame `first`. */
   bench.run = async ({ first, count, origin, probeLast }) => {
     const rows = [];
     for (let index = 0; index < count; index++) {
       const frame = first + index;
-      const time = origin + frame * (1000 / hz) + (frame > 0 ? 1000 / 240 : 0);
+      const time = frameTime(frame, origin);
       const row = await bench.step(time, probeLast && index === count - 1);
       row.frame = frame;
       rows.push(row);
     }
     return rows;
+  };
+
+  /** Step `count` untimed frames from frame `first`, on `run`'s timeline: the same frames,
+   * drawn too, since smoke, tracks and wrecks build up as they are, with nothing recorded.
+   * Each waits for the GPU as a timed one does: WebKit otherwise shows another tick. */
+  bench.warm = async ({ first, count, origin }) => {
+    const shell = window.sloppyShell;
+    for (let frame = first; frame < first + count; frame++) {
+      await bench.idle();
+      if (!(await bench.untilRequested())) throw new Error("the shell asked for no frame");
+      const time = frameTime(frame, origin);
+      shell.hold(time);
+      bench.fire(time);
+    }
+    await bench.idle();
   };
 
   /** Send a hook command now; it runs in the next stepped frame (`settle` awaits it). */
@@ -709,17 +727,13 @@ async function startRound(pages) {
       },
     );
   }
-  // The warm-up, in blocks so no page runs far ahead of the others.
-  let frame = 3;
-  const end = 3 + settings.warm;
-  while (frame < end) {
-    const count = Math.min(settings.blockFrames, end - frame);
-    for (const { page } of pages) {
-      await page.evaluate((args) => window.__bench.run(args), { first: frame, count, origin });
-    }
-    frame += count;
-  }
-  return { origin, first: frame };
+  // The warm-up, every page at once: nothing is timed yet, and the held clock gives each
+  // page the same frames however long they take.
+  const warmUp = { first: 3, count: settings.warm, origin };
+  await Promise.all(
+    pages.map(({ page }) => page.evaluate((args) => window.__bench.warm(args), warmUp)),
+  );
+  return { origin, first: 3 + settings.warm };
 }
 
 /**
