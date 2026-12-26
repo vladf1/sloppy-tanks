@@ -285,10 +285,10 @@ only an ad-hoc signature and runs on the Mac that built it. Build through the sc
 content version multiplayer joins send, which must match the servers' (the same one the
 page carries), as well as the release and commit Battle Setup shows. It adds the Apple silicon
 and Windows targets with rustup when they are missing and uses the `desktop` Cargo profile, which
-optimizes everything for speed with fat LTO and one codegen unit. Pull-request artifacts use
-ThinLTO and parallel code generation to compile faster; main's releases and local builds
+optimizes everything for speed with fat LTO and one codegen unit. Pull-request artifacts skip
+LTO and use parallel code generation to compile faster (do not measure performance on them); main's releases and local builds
 keep the full release optimization. CI keeps separate caches for these compiler settings:
-each PR's first app build seeds its ThinLTO cache, and later pushes reuse it. Release
+each PR's first app build seeds its own cache, and later pushes reuse it. Release
 builds use the fat-LTO cache from main. `cargo run -p sloppy-desktop` works for quick local
 tries, but servers refuse its unstamped content version. The
 [Apps workflow](.github/workflows/desktop.yml) builds the Windows executable and the iOS

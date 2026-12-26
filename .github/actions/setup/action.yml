@@ -45,7 +45,7 @@ runs:
           fi
         done < <(rustup toolchain list --quiet)
     # Caches from main are visible to every pull request with matching settings.
-    # Desktop PRs use a separate ThinLTO cache: their first run seeds it, and later
+    # Desktop PRs use a separate cache without LTO: their first run seeds it, and later
     # pushes restore it from the same PR. A run saves only when it missed an exact
     # key. The action skips root Cargo.toml (and ignores `key` beside `shared-key`),
     # so include its hash in the shared key. Otherwise a profile change would restore
