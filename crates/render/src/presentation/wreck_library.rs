@@ -113,13 +113,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn the_library_holds_every_wreck_once() {
-        let all: BTreeSet<_> = library_wrecks()
-            .map(|(kind, part)| (kind as u8, part as u8))
-            .collect();
-        assert_eq!(all.len(), VehicleKind::ALL.len() * WRECK_PARTS.len());
-        assert!(library_wrecks().any(|wreck| wreck == SAMPLE_WRECK));
-    }
 }

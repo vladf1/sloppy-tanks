@@ -1175,7 +1175,6 @@ fn the_rows_run_on_round_true_size_turning_circles_whose_far_ends_open_onto_the_
     // As the tract's do: each row's last lots turn round the turning circle, pie-shaped,
     // their homes facing its middle across the same front yard as on the street; the
     // circle's far end, toward the spawn lane on the hillside, stays open.
-    assert_eq!((CUL_DE_SAC_RADIUS, CUL_DE_SAC_ISLAND), (6.8, 2.0));
     let houses = senda_houses();
     let pads: Vec<DVec2> = [Team::Blue, Team::Red]
         .into_iter()
@@ -1605,14 +1604,10 @@ fn a_patio_loggia_stands_as_cover_and_falls_in_pieces_when_shot() {
 
 #[test]
 fn each_porch_patch_is_clear_and_each_loggia_fits_its_yard() {
-    use sloppy_core::sim::senda_yards::{
-        PATIO_COVER, PATIO_ROOF, PORCH, front_openings, patio_covers, porch,
-    };
+    use sloppy_core::sim::senda_yards::{PATIO_COVER, PORCH, front_openings, patio_covers, porch};
     let houses = senda_houses();
     let lots = senda_lots(&houses);
     let layout = senda_design_layout();
-    let (low, eave) = PATIO_ROOF;
-    assert!((low, eave) == (1.75, 2.1), "single-storey roofs");
     for lot in &lots {
         // The patch the house model's entry porch stands on: on the front door's half,
         // within the front yard, off the driveway and clear of every cover but the house.

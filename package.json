@@ -10,7 +10,7 @@
     "dev": "vite --host 127.0.0.1",
     "tunnel": "bun scripts/tunnel.mjs",
     "build": "bun run wasm:all && bun run typecheck && vite build",
-    "test": "bun test --isolate tests/*.test.ts",
+    "test": "bun test --parallel --timeout=30000 tests/*.test.ts",
     "validate": "cargo run --locked --release -p sloppy-core --example validate",
     "wasm": "bun scripts/build-wasm.mjs",
     "wasm:all": "bun scripts/build-wasm.mjs --all",

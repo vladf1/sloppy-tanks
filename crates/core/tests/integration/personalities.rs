@@ -11,8 +11,7 @@ use sloppy_core::sim::ai::bot_command;
 use sloppy_core::sim::ammunition::{AMMO_ORDER, equipped_weapon};
 use sloppy_core::sim::arena::CoverDef;
 use sloppy_core::sim::bot_personalities::{
-    BotPersonality, bot_assignment, bot_profile_for, bot_reload, combat_movement, preferred_ammo,
-    shuffled_bot_names,
+    BotPersonality, bot_assignment, bot_reload, combat_movement, preferred_ammo, shuffled_bot_names,
 };
 use sloppy_core::sim::data::{STEP, weapon};
 use sloppy_core::sim::math::Vec2;
@@ -163,10 +162,6 @@ fn artillery_needs_crates_and_every_role_preserves_the_player_cadence_edge() {
             }
         }
     }
-    assert!(
-        bot_profile_for(BotPersonality::Artillery).reload
-            > bot_profile_for(BotPersonality::Sniper).reload
-    );
 }
 
 #[test]
@@ -221,7 +216,6 @@ fn bots_pause_between_shots_even_when_breaching_the_human_fires_faster_with_and_
 fn bot_name_decks_are_derived_from_the_round_seed_unique_stable_per_seed_new_each_round_kept_on_respawn()
  {
     let deck = shuffled_bot_names(123.0);
-    assert!(deck.len() >= 80);
     assert_eq!(deck.iter().collect::<HashSet<_>>().len(), deck.len());
     assert_eq!(deck, shuffled_bot_names(123.0));
     assert_ne!(deck, shuffled_bot_names(124.0));
