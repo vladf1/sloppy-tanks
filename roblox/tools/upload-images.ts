@@ -29,6 +29,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { API, OPERATION_LIMIT_MS, UPLOADS_AT_ONCE, atOnce, finish, request } from "./open-cloud.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const IMAGES = join(ROOT, "build", "images");
@@ -36,14 +37,10 @@ const MANIFEST = join(ROOT, "assets", "images.json");
 const MODULE = join(ROOT, "src", "shared", "ImageAssets.luau");
 const KEY_FILE =
   process.env.ROBLOX_API_KEY_FILE ?? join(homedir(), "roblox-sloppy-tanks-assets-api-key.txt");
-const API = "https://apis.roblox.com/assets/v1";
 const DELIVERY = "https://apis.roblox.com/asset-delivery-api/v1/assetId";
 // The creator the models are uploaded for (roblox/assets/models.json).
 const CREATOR_USER_ID = JSON.parse(readFileSync(join(ROOT, "assets", "models.json"), "utf8"))
   .creatorUserId as string;
-// How long one upload's processing, or Studio's answer, may take before the tool gives up.
-const OPERATION_LIMIT_MS = 180_000;
-const POLL_MS = 2_000;
 
 type Entry = { decalId: string; imageId?: string; hash: string; bytes: number };
 type Manifest = { creatorUserId: string; images: Record<string, Entry> };
@@ -71,27 +68,6 @@ function save(manifest: Manifest) {
       "-- has the same hash, and the place's own bytes otherwise.\n\n" +
       (lines.length ? `return {\n${lines.join("\n")}\n}\n` : "return {}\n"),
   );
-}
-
-async function request(url: string, init: RequestInit, key: string): Promise<any> {
-  const response = await fetch(url, { ...init, headers: { ...init.headers, "x-api-key": key } });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${init.method ?? "GET"} ${url}: ${response.status} ${text}`);
-  return text ? JSON.parse(text) : {};
-}
-
-// Waits for an upload's operation to finish and returns its asset.
-async function finish(operation: any, key: string): Promise<any> {
-  const started = Date.now();
-  while (!operation.done) {
-    if (Date.now() - started > OPERATION_LIMIT_MS) {
-      throw new Error(`${operation.path} did not finish in ${OPERATION_LIMIT_MS / 1000} s`);
-    }
-    await Bun.sleep(POLL_MS);
-    operation = await request(`${API}/${operation.path}`, {}, key);
-  }
-  if (operation.error) throw new Error(`${operation.path}: ${JSON.stringify(operation.error)}`);
-  return operation.response;
 }
 
 // Uploads one PNG as a Decal and returns the Decal's id.
@@ -207,7 +183,7 @@ async function main() {
   if (checkOnly) process.exit(changed.length === 0 ? 0 : 1);
   if (dryRun) return;
   const key = readFileSync(KEY_FILE, "utf8").trim();
-  for (const name of changed) {
+  await atOnce(changed, UPLOADS_AT_ONCE, async (name) => {
     const file = readFileSync(join(IMAGES, `${name}.png`));
     const started = Date.now();
     const decalId = await uploadDecal(name, file, key);
@@ -217,7 +193,7 @@ async function main() {
     console.log(
       `${name}: decal ${decalId}, ${(file.length / 1e3).toFixed(0)} kB in ${((Date.now() - started) / 1000).toFixed(1)} s`,
     );
-  }
+  });
   await resolve(manifest, key);
 }
 
