@@ -309,7 +309,11 @@ impl RoomSession {
     }
 
     /// Give the window back: the room's renderer and overlay go, the rest stays.
-    pub fn into_shell(self) -> Shell {
+    pub fn into_shell(mut self) -> Shell {
+        // No frames (or visibility events) are guaranteed while the next session loads.
+        if let Some(audio) = &mut self.audio {
+            audio.quiet();
+        }
         let Self {
             window,
             prefs,

@@ -94,8 +94,9 @@ Recorded so they are not retried without a new reason:
   maximum compression.
 - **Combining the textures into one file:** under 1%, since WebP is already
   compressed.
-- **Delaying the former sound downloads:** a round's first sound could come out
-  silent. The page now synthesizes its audio during startup.
+- **Delaying effect downloads until GO** risks losing the first shots of a round.
+  The page fetches the short clips during setup and decodes them on the first
+  gesture. The larger scores load on demand at low priority.
 - **Shortening the menu's 250 ms fade:** the menu is already drawn and clickable
   under it.
 - **The performance backlog's declined items** ([`performance-proposals.md`](performance-proposals.md#outcome), December 2026): each was implemented or profiled and set aside for a measured reason listed there. Two are worth knowing before trying again: removing `Contact::Nothing` colliders from Rapier changes seeded matches (collider handles and tree order move), and resting debris cannot fill freed slots without moving pixels, because flat pieces tie in depth.

@@ -21,6 +21,7 @@ pub use native::Audio;
 pub use web::Audio;
 
 pub const DEFAULT_MUSIC: f64 = 0.5;
+const ENGINE_PATH: &str = "audio/engine.mp3";
 const MENU_GAIN: f64 = 0.60;
 const BATTLE_GAIN: f64 = 0.34;
 const PAUSED_GAIN: f64 = 0.075;
@@ -46,7 +47,7 @@ impl Layer {
                 MapId::StressTest => "audio/battle.mp3",
                 MapId::Superstress => "audio/battle-superstress.mp3",
             },
-            Self::Engine => "audio/engine.mp3",
+            Self::Engine => ENGINE_PATH,
         }
     }
 

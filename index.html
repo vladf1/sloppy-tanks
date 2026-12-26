@@ -307,6 +307,7 @@
       import webglBinary from "/src/generated/shell-webgl/sloppy-tanks-webgl_bg.wasm?url";
       import webgpuShaders from "/src/generated/shaders/webgpu.json?url";
       import webglShaders from "/src/generated/shaders/webgl.json?url";
+      import { prepareSounds, resumeAudio } from "/src/audio.ts";
       import { startGeometryCache } from "/src/geometry-cache.ts";
 
       // An opt-in trace for devices with no inspector at hand: `?trace` turns it on for
@@ -449,9 +450,8 @@
         return { module: response, complete };
       };
 
-      // Safari starts an AudioContext made outside a gesture suspended, and the shell makes
-      // its sound on the frame after GO (audio.rs): resume each on the player's next press,
-      // as the old page's Howler did.
+      // Safari can interrupt an existing context on a call or screen lock.
+      // Resume on the gesture itself, even before the shell gets its next event.
       const AudioContext = window.AudioContext ?? window.webkitAudioContext;
       if (AudioContext) {
         const contexts = [];
@@ -462,7 +462,7 @@
           }
         };
         const resume = () => {
-          for (const context of contexts) if (context.state === "suspended") context.resume();
+          for (const context of contexts) resumeAudio(context);
         };
         for (const type of ["pointerdown", "pointerup", "keydown", "touchend"]) {
           addEventListener(type, resume, { capture: true });
@@ -479,6 +479,7 @@
       const assets = (globalThis.sloppyAssets = JSON.parse(
         document.getElementById("sloppy-assets")?.textContent || "{}",
       ));
+      globalThis.sloppyDecodeSound = prepareSounds(assets);
       const files = (globalThis.sloppyFiles = {});
       const fetchFile = async (path, priority, signal, progress) => {
         try {

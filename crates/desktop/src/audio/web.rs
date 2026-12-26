@@ -14,38 +14,66 @@ use sloppy_web::sounds::{PlannedSound, Sound};
 
 use super::{Layer, Level, STEAL_FADE, Takes, pool};
 
-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "
-export async function decodeSound(context, path) {
-  const url = globalThis.sloppyAssets[path];
-  if (!url) throw new Error(path);
-  const response = await fetch(url, {priority: 'low'});
-  if (!response.ok) throw new Error(response.statusText);
-  return context.decodeAudioData(await response.arrayBuffer());
-}
-")]
+#[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen::prelude::wasm_bindgen(js_name = decodeSound)]
-    fn decode_sound(context: &AudioContext, path: &str) -> js_sys::Promise;
+    #[wasm_bindgen::prelude::wasm_bindgen(js_namespace = globalThis, js_name = sloppyDecodeSound)]
+    fn decode_sound(context: &AudioContext, path: &str, retry: bool) -> js_sys::Promise;
 }
 
-type Clip = Rc<RefCell<Option<AudioBuffer>>>;
+enum ClipState {
+    Loading,
+    Ready(AudioBuffer),
+    Failed(web_time::Instant),
+}
 
-fn decode(context: &AudioContext, path: String) -> Clip {
-    let clip = Clip::default();
-    let slot = Rc::clone(&clip);
-    let promise = decode_sound(context, &path);
-    wasm_bindgen_futures::spawn_local(async move {
-        match JsFuture::from(promise).await {
-            Ok(buffer) => *slot.borrow_mut() = buffer.dyn_into().ok(),
-            Err(error) => report!("Cannot decode {path}: {error:?}"),
+struct Clip {
+    path: String,
+    state: Rc<RefCell<ClipState>>,
+}
+
+impl Clip {
+    fn new(context: &AudioContext, path: String) -> Self {
+        let clip = Self {
+            path,
+            state: Rc::new(RefCell::new(ClipState::Loading)),
+        };
+        clip.load(context, false);
+        clip
+    }
+
+    fn load(&self, context: &AudioContext, retry: bool) {
+        let slot = Rc::clone(&self.state);
+        let path = self.path.clone();
+        let promise = decode_sound(context, &path, retry);
+        wasm_bindgen_futures::spawn_local(async move {
+            *slot.borrow_mut() = match JsFuture::from(promise).await.and_then(|v| v.dyn_into()) {
+                Ok(buffer) => ClipState::Ready(buffer),
+                Err(error) => {
+                    report!("Cannot decode {path}: {error:?}");
+                    ClipState::Failed(web_time::Instant::now())
+                }
+            };
+        });
+    }
+
+    // Retry only while wanted. A failed score can be polled every frame, and
+    // a missed one-shot should never be played late.
+    fn buffer(&self, context: &AudioContext) -> Option<AudioBuffer> {
+        const RETRY: std::time::Duration = std::time::Duration::from_secs(3);
+        match &*self.state.borrow() {
+            ClipState::Ready(buffer) => return Some(buffer.clone()),
+            ClipState::Failed(at) if at.elapsed() >= RETRY => {}
+            _ => return None,
         }
-    });
-    clip
+        *self.state.borrow_mut() = ClipState::Loading;
+        self.load(context, true);
+        None
+    }
 }
 
 #[derive(Default)]
 struct Loop {
-    clip: Option<(&'static str, Clip)>,
+    clip: Option<Clip>,
     playing: Option<(AudioBufferSourceNode, GainNode)>,
     level: Level,
 }
@@ -88,14 +116,16 @@ impl Audio {
             .ok()?;
         let sounds = Sound::ALL
             .iter()
-            .map(|&sound| Takes::new(sound, |path| decode(&context, path)))
+            .map(|&sound| Takes::new(sound, |path| Clip::new(&context, path)))
             .collect();
+        let mut layers: [Loop; 3] = Default::default();
+        layers[Layer::Engine as usize].clip = Some(Clip::new(&context, super::ENGINE_PATH.into()));
         Some(Self {
             mine_ready: None,
             context,
             master,
             sounds,
-            layers: Default::default(),
+            layers,
             voices: Sound::ALL.iter().map(|_| Vec::new()).collect(),
         })
     }
@@ -123,7 +153,10 @@ impl Audio {
             }
         }
         if let Some(audio) = slot
-            && audio.context.state() == web_sys::AudioContextState::Suspended
+            && !matches!(
+                audio.context.state(),
+                web_sys::AudioContextState::Running | web_sys::AudioContextState::Closed
+            )
         {
             let _ = audio.context.resume();
         }
@@ -157,17 +190,17 @@ impl Audio {
                 if track
                     .clip
                     .as_ref()
-                    .is_none_or(|(path, _)| *path != level.path)
+                    .is_none_or(|clip| clip.path != level.path)
                 {
-                    track.clip = Some((level.path, decode(&self.context, level.path.into())));
+                    track.clip = Some(Clip::new(&self.context, level.path.into()));
                 }
-                let (_, clip) = track.clip.as_ref().unwrap();
+                let clip = track.clip.as_ref().unwrap();
                 // Only the current mix can start a loop. A late download cannot
                 // bring back music from a screen the player already left.
-                let Some(buffer) = &*clip.borrow() else {
+                let Some(buffer) = clip.buffer(&self.context) else {
                     continue;
                 };
-                track.playing = start_loop(&self.context, &self.master, buffer, level, fade);
+                track.playing = start_loop(&self.context, &self.master, &buffer, level, fade);
             }
             track.level = level;
         }
@@ -193,7 +226,10 @@ impl Audio {
             return;
         }
         let index = planned.sound as usize;
-        let Some(buffer) = &*self.sounds[index].select(&mut planned).borrow() else {
+        let Some(buffer) = self.sounds[index]
+            .select(&mut planned)
+            .buffer(&self.context)
+        else {
             return;
         };
         let now = self.context.current_time();
@@ -207,7 +243,7 @@ impl Audio {
             let _ = gain.linear_ramp_to_value_at_time(0.0, now + fade);
             let _ = AudioScheduledSourceNode::stop_with_when(&oldest.source, now + fade);
         }
-        if let Some(voice) = voice(&self.context, &self.master, buffer, planned) {
+        if let Some(voice) = voice(&self.context, &self.master, &buffer, planned) {
             self.voices[index].push(voice);
         }
     }
@@ -229,7 +265,19 @@ fn start_loop(
     source.connect_with_audio_node(&gain).ok()?;
     gain.connect_with_audio_node(master).ok()?;
     ramp(gain.gain(), level.gain, context.current_time(), fade);
-    AudioScheduledSourceNode::start(&source).ok()?;
+    // WebKit decodes this mono MP3 with its Xing padding (576 leading,
+    // 960 trailing samples at 48 kHz). Other decoders already trim it.
+    const PADDED_SECONDS: f64 = 4.032;
+    const START: f64 = 576.0 / 48_000.0;
+    if level.path == super::ENGINE_PATH
+        && (buffer.duration() - PADDED_SECONDS).abs() <= 1.0 / f64::from(buffer.sample_rate())
+    {
+        source.set_loop_start(START);
+        source.set_loop_end(START + 4.0);
+        source.start_with_when_and_grain_offset(0.0, START).ok()?;
+    } else {
+        AudioScheduledSourceNode::start(&source).ok()?;
+    }
     Some((source, gain))
 }
 

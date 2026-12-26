@@ -937,7 +937,11 @@ impl Session {
     }
 
     /// Give the window up: the game, its renderer and the overlay go, the rest stays.
-    fn into_shell(self) -> Shell {
+    fn into_shell(mut self) -> Shell {
+        // No frames (or visibility events) are guaranteed while the next session loads.
+        if let Some(audio) = &mut self.audio {
+            audio.quiet();
+        }
         crate::pointer_lock::release(&self.window);
         self.window.set_cursor_visible(true);
         Shell {
