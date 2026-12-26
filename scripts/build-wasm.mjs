@@ -40,11 +40,12 @@
 // names them for Battle Setup's build line (`page-health.ts`), so a release that changes
 // none of the shell's code builds the same bytes, which Vite names by their hash, and
 // returning players keep the binary they have.
-import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { constants } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { commandGroup } from "./command-group.mjs";
 import { contentVersion, geometryVersion, shaderTablesKey } from "./content-version.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -101,30 +102,31 @@ const stamps = {
   SLOPPY_GEOMETRY_VERSION: await geometryVersion(profile),
 };
 
-/** Stops the builds still running once one has failed. */
-const failure = new AbortController();
+const commands = commandGroup({
+  cwd: root,
+  stdio: "inherit",
+  env: { ...process.env, ...profileSettings, ...stamps },
+});
 
 /** Run `command` from the repository root; rejects unless it succeeds. */
-function run(command, args) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: root,
-      stdio: "inherit",
-      env: { ...process.env, ...profileSettings, ...stamps },
-      signal: failure.signal,
-    });
-    child.on("error", (error) =>
-      reject(
-        error.name === "AbortError"
-          ? error
-          : new Error(
-              `${command}: ${error.message}. Install Rust with the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130.`,
-            ),
-      ),
+async function run(command, args) {
+  try {
+    await commands.run(command, args);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    throw new Error(
+      `${command}: ${error.message}. Install Rust with the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130.`,
+      { cause: error },
     );
-    child.on("exit", (status) =>
-      status === 0 ? resolve() : reject(new Error(`${command} exited with ${status}`)),
-    );
+  }
+}
+
+// Ctrl-C and the like reach only this script: pass them on to the builds.
+let interrupted = null;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    interrupted ??= signal;
+    void commands.stop();
   });
 }
 
@@ -209,9 +211,10 @@ try {
   // side take about as long as the slowest rather than their sum.
   await Promise.all(builds.map(build));
 } catch (error) {
-  failure.abort();
-  console.error(error.message);
-  process.exit(1);
+  // The builds still running, with their compilers, would otherwise go on for minutes.
+  await commands.stop();
+  console.error(interrupted ? `Stopped by ${interrupted}` : error.message);
+  process.exit(interrupted ? 128 + constants.signals[interrupted] : 1);
 }
 if (builds.includes(SHELL)) {
   await writeFile(
