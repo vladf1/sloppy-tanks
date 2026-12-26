@@ -1,8 +1,13 @@
 name: Build and deploy
 
 on:
+  # The site and the server hold nothing of the Roblox port, so a merge that changes only
+  # it deploys nothing and pushes no server image. To send such a commit to TestFlight,
+  # which needs its image, run this workflow by hand on main first.
   push:
     branches: [main]
+    paths-ignore:
+      - "roblox/**"
   workflow_dispatch:
 
 permissions:

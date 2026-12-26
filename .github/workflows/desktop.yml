@@ -169,7 +169,7 @@ jobs:
             sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
           if ! curl -fsS --head --output /dev/null --header "Authorization: Bearer $token" \
             --header "Accept: $MANIFEST_TYPES" "https://ghcr.io/v2/$NAME/manifests/$tag"; then
-            echo "::error::ghcr.io/$NAME has no $tag yet: wait for main's build of this commit."
+            echo "::error::ghcr.io/$NAME has no $tag yet: wait for main's build of this commit, or start it (gh workflow run deploy.yml --ref main) if the commit changed only roblox/."
             exit 1
           fi
           echo "image=ghcr.io/$NAME:$tag" >> "$GITHUB_OUTPUT"
