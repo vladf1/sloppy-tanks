@@ -49,6 +49,32 @@ test("a wait that runs out fails and leaves the queue", async () => {
   (await take(true, "next"))();
 });
 
+test("a holder keeps its place for callers in another time zone", async () => {
+  const holder = `
+    const { takeMachine } = await import(${JSON.stringify(path.resolve("scripts/machine-lock.mjs"))});
+    await takeMachine({ exclusive: true, label: "timing", file: ${JSON.stringify(file)} });
+    console.log("held");
+    setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ["-e", holder], {
+    stdio: ["ignore", "pipe", "inherit"],
+    env: { ...process.env, TZ: "America/Los_Angeles" },
+  });
+  await once(child.stdout, "data");
+  const second = spawn(
+    process.execPath,
+    ["scripts/machine-lock.mjs", "exclusive", "--wait", "0", "--", "true"],
+    {
+      stdio: "ignore",
+      env: { ...process.env, TZ: "Asia/Tokyo", SLOPPY_MACHINE_LOCK_FILE: file },
+    },
+  );
+  const [code] = await once(second, "exit");
+  expect(code).toBe(75);
+  child.kill("SIGKILL");
+  await once(child, "exit");
+  (await take(true, "next", 0))();
+});
+
 test("a killed holder blocks nobody", async () => {
   const script = `
     const { takeMachine } = await import(${JSON.stringify(path.resolve("scripts/machine-lock.mjs"))});

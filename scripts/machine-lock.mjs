@@ -27,6 +27,8 @@ const EXIT_BUSY = 75;
 /** How long a cancelled command's processes have to end by themselves. */
 const STOP_GRACE_MS = 10_000;
 const STOP_POLL_MS = 100;
+/** `ps` prints start times in the caller's language and time zone; callers must agree. */
+const PS_ENV = { ...process.env, LC_ALL: "C", TZ: "UTC" };
 
 function openQueue(file) {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -43,7 +45,7 @@ function startTimes(pids) {
   if (pids.length === 0) return new Map();
   const listed = spawnSync("ps", ["-o", "pid=,lstart=", "-p", pids.join(",")], {
     encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
+    env: PS_ENV,
   });
   if (listed.error) throw listed.error;
   return new Map(
@@ -124,7 +126,7 @@ export async function takeMachine({
 function runningProcesses() {
   const listed = spawnSync("ps", ["-axo", "pid=,ppid=,stat=,lstart="], {
     encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
+    env: PS_ENV,
   });
   if (listed.error) throw listed.error;
   return new Map(
