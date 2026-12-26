@@ -48,11 +48,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          cargo-cache: site
+          cargo-cache: ${{ github.event_name == 'pull_request' && 'site-fast' || 'site' }}
           wasm-bindgen: "true"
       # Pull requests have no inputs, so these are empty, which every reader treats as unset.
+      # They publish no site either, so they build its Wasm for compile time; main builds
+      # the release Wasm here and deploys only if that passes.
       - run: bun run check:site
         env:
+          SLOPPY_WASM_FAST: ${{ github.event_name == 'pull_request' && '1' || '' }}
           DEPLOY_BASE: ${{ inputs.deploy-base }}
           SLOPPY_DIRECTORY_URL: ${{ inputs.directory-url }}
           SLOPPY_SERVER_ENVIRONMENT: ${{ inputs.server-environment }}
