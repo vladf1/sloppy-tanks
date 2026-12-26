@@ -92,13 +92,12 @@ export function startGeometryCache(): void {
   const memory = recall();
   let reader = chooseReader(memory.reads);
   const files = new Map<string, FileState>();
-  /** Each file's last read. */
-  const reads = new Map<string, Promise<void>>();
   const stats: GeometryCache["stats"] = {};
   const stat = (name: string) => (stats[name] ??= {});
 
   let worker: Worker | undefined;
-  const waiting = new Map<string, { resolve: (reply: WorkerReply) => void; reject: () => void }>();
+  let lastId = 0;
+  const waiting = new Map<number, { resolve: (reply: WorkerReply) => void; reject: () => void }>();
   // A worker that fails (its script did not load, a reply could not be read) answers
   // nothing more: every waiting request fails, and the page reads and writes from now on.
   const workerFailed = () => {
@@ -109,7 +108,7 @@ export function startGeometryCache(): void {
   };
   const ask = (request: WorkerRequest, transfer: Transferable[] = []) => {
     const reply = new Promise<WorkerReply>((resolve, reject) =>
-      waiting.set(`${request.op}:${request.name}`, {
+      waiting.set(request.id, {
         resolve,
         reject: () => reject(new Error("the cache worker failed")),
       }),
@@ -119,9 +118,8 @@ export function startGeometryCache(): void {
         worker = new Worker(new URL("./geometry-worker.ts", import.meta.url), { type: "module" });
         worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
           // Dropped once answered: the reply holds the file's bytes until the shell takes them.
-          const key = `${data.op}:${data.name}`;
-          const pending = waiting.get(key);
-          waiting.delete(key);
+          const pending = waiting.get(data.id);
+          waiting.delete(data.id);
           pending?.resolve(data);
         };
         worker.onerror = workerFailed;
@@ -161,7 +159,7 @@ export function startGeometryCache(): void {
     let via = reader;
     const bytes =
       via === "worker"
-        ? ask({ op: "read", name }).then(
+        ? ask({ op: "read", id: ++lastId, name }).then(
             (reply) => (reply.op === "read" ? reply.buffer : null),
             () => {
               via = "page";
@@ -188,7 +186,6 @@ export function startGeometryCache(): void {
         if (files.get(name) === read) files.set(name, null);
       });
     files.set(name, read);
-    reads.set(name, read);
     return read;
   };
 
@@ -198,11 +195,11 @@ export function startGeometryCache(): void {
   const store = (name: string, version: string, buffer: ArrayBuffer) => {
     stores = stores
       .then(async () => {
-        // An earlier read of the file ends first, so the next one gets these bytes.
-        await reads.get(name);
+        // An earlier read of the file may still be under way, or never end: its reply
+        // counts for nothing now (`request`), so nothing here waits for it.
         const started = performance.now();
         if (reader === "worker") {
-          const reply = await ask({ op: "write", name, version, buffer }, [buffer]);
+          const reply = await ask({ op: "write", id: ++lastId, name, version, buffer }, [buffer]);
           if (reply.op === "write" && reply.error) throw new Error(reply.error);
         } else {
           await writeFile(name, version, buffer);

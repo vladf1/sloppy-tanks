@@ -18,6 +18,10 @@ mock.module("../src/geometry-store.ts", () => ({
 }));
 const { startGeometryCache } = await import("../src/geometry-cache.ts");
 
+type Answer =
+  | { op: "read"; name: string; buffer: ArrayBuffer | null }
+  | { op: "write"; name: string; error?: string };
+
 /** A worker the test answers by hand. */
 class StubWorker {
   static last: StubWorker | undefined;
@@ -35,8 +39,12 @@ class StubWorker {
   terminate() {
     this.terminated = true;
   }
-  reply(data: WorkerReply) {
-    this.onmessage?.({ data } as MessageEvent<WorkerReply>);
+  /** Answer the last request like `answer`, or an earlier one by its id. */
+  reply(answer: Answer, id = this.last(answer)) {
+    this.onmessage?.({ data: { ...answer, id } } as MessageEvent<WorkerReply>);
+  }
+  last({ op, name }: Pick<Answer, "op" | "name">) {
+    return this.requests.filter((it) => it.op === op && it.name === name).at(-1)!.id;
   }
 }
 
@@ -247,22 +255,34 @@ test("a first visit opens no store until it writes, then reads back what it wrot
   assert.equal(cache.take("scenery-village")?.byteLength, 16);
 });
 
-test("a store waits for the file's read, whose bytes it replaces", async () => {
+test("a read that ends after its file was replaced answers no newer read", async () => {
   const { cache, worker, answer } = returningVisit();
+  const late = worker.last({ op: "read", name: "scenery-village" });
   // The shell waited too long for the read and built the scenery instead.
   cache.write("scenery-village", "v2", new ArrayBuffer(24));
   cache.flush();
   await settle();
-  const writes = () => worker.requests.filter(({ op }) => op === "write").length;
-  assert.equal(writes(), 0);
-  await answer("scenery-village", 16);
-  assert.equal(writes(), 1);
-  assert.equal(cache.take("scenery-village"), null, "the old bytes are not handed over");
   worker.reply({ op: "write", name: "scenery-village" });
   await settle();
   assert.ok(cache.request("scenery-village") instanceof Promise);
+  worker.reply({ op: "read", name: "scenery-village", buffer: new ArrayBuffer(16) }, late);
+  await settle();
+  assert.equal(cache.take("scenery-village"), null, "the old bytes are not handed over");
   await answer("scenery-village", 24);
   assert.equal(cache.take("scenery-village")?.byteLength, 24);
+});
+
+test("a read that never ends holds up no store, of its file or another", async () => {
+  const { cache, worker } = returningVisit();
+  for (const name of ["village", "desert", "village", "desert"].map((it) => `scenery-${it}`)) {
+    cache.write(name, "v2", new ArrayBuffer(24));
+    cache.flush();
+    await settle();
+    worker.reply({ op: "write", name });
+    await settle();
+    assert.equal(cache.pending(), 0, "its buffer is let go");
+  }
+  assert.equal(worker.requests.filter(({ op }) => op === "write").length, 4);
 });
 
 test("showing a scenery the shell still has reads nothing but is remembered", async () => {
