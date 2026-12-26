@@ -63,13 +63,20 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          cargo-cache: desktop-macos-check
+          # Renamed when the tests became one command: a cache saves only under a new name.
+          cargo-cache: desktop-macos-tests
           js-dependencies: "false"
       - run: cargo clippy --locked --profile desktop-check -p sloppy-desktop --all-targets -- -D warnings
-      - run: cargo test --locked --profile desktop-check -p sloppy-desktop
       # The renderer's and the engine API's desktop-only modules build only with their
-      # `native` feature, which the Linux test run leaves off.
-      - run: cargo test --locked --profile desktop-check -p sloppy-render -p sloppy-web --features sloppy-render/native,sloppy-web/native --lib
+      # `native` feature, which the Linux test run leaves off. One command for all three:
+      # apart, they resolve different dependency features and compile the engine twice.
+      # The renderer's tests validate and translate every shader with naga, so it alone is
+      # optimized; set here because Cargo.toml's profiles key the page's geometry cache.
+      - run: >-
+          cargo test --locked --profile desktop-check
+          --config 'profile.desktop-check.package.naga.opt-level=2'
+          -p sloppy-desktop -p sloppy-render -p sloppy-web
+          --features sloppy-render/native,sloppy-web/native --lib --bins
 
   ios:
     name: iOS app (simulator)
