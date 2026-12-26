@@ -254,8 +254,13 @@ const SLOW_FACTOR: f64 = 1.2;
 /// A window within this factor of the target keeps up with the display.
 const COMFORT_FACTOR: f64 = 1.04;
 /// An interval longer than this is a stall (a hidden tab, a long task, a collection),
-/// not a measure of the frame's cost, and is ignored.
+/// not a measure of the frame's cost, and is ignored, unless the frames before it were
+/// as long: a hitch may hold up to this many in a row, and the ones after them are a
+/// device that needs that long to draw. Past the longest nobody is playing: a hidden or
+/// covered window's timers run once a second.
 const STALL_MS: f64 = 250.0;
+const STALL_FRAMES: u32 = 3;
+const LONGEST_FRAME_MS: f64 = 900.0;
 /// Frames are judged in windows of this much gameplay time.
 const WINDOW_SECONDS: f64 = 1.0;
 /// No decision in the first seconds of a round, while the arena's first frames,
@@ -461,6 +466,8 @@ pub struct QualityController {
     /// Rungs from this index on lie below Low's floor (touch devices only).
     deep_from: usize,
     deep_floor: bool,
+    /// Consecutive frames longer than `STALL_MS`.
+    long_frames: u32,
     /// Gameplay seconds measured (stalls and frames outside play excluded).
     clock: f64,
     /// No window is judged before this clock.
@@ -503,6 +510,7 @@ impl QualityController {
             index: 0,
             deep_from: 0,
             deep_floor: false,
+            long_frames: 0,
             clock: 0.0,
             settle_until: STARTUP_SECONDS,
             window: Window::default(),
@@ -598,6 +606,7 @@ impl QualityController {
     pub fn round_started(&mut self) {
         self.round_frames = Some(0);
         self.window.clear();
+        self.long_frames = 0;
         self.slow_windows = 0;
         self.comfortable_seconds = 0.0;
         self.descent = None;
@@ -608,6 +617,7 @@ impl QualityController {
     /// the first frames back in play settle.
     pub fn interrupted(&mut self) {
         self.window.clear();
+        self.long_frames = 0;
         self.settle_until = self.settle_until.max(self.clock + SETTLE_SECONDS);
     }
 
@@ -620,8 +630,17 @@ impl QualityController {
             self.round_frames = (frames < last).then_some(frames);
             self.pacing_reset |= ROUND_START_RESET_FRAMES.contains(&frames);
         }
-        if !(interval_ms > 0.0 && interval_ms <= STALL_MS) {
+        if !(interval_ms > 0.0 && interval_ms <= LONGEST_FRAME_MS) {
+            self.long_frames = 0;
             return false;
+        }
+        if interval_ms > STALL_MS {
+            self.long_frames += 1;
+            if self.long_frames <= STALL_FRAMES {
+                return false;
+            }
+        } else {
+            self.long_frames = 0;
         }
         self.clock += interval_ms / 1000.0;
         // A reset proves itself with any frame at the display rate, though the next hitch
@@ -1788,11 +1807,11 @@ mod tests {
         assert_eq!(controller.rung(), floor, "{:?}", controller.log());
     }
 
-    /// Full-picture GPU times from a fast desktop's to the slowest that still leaves
-    /// frames under the stall limit, dense around the display's whole frames.
-    const GPU_TIMES: [f64; 21] = [
+    /// Full-picture GPU times from a fast desktop's to a slide show, dense around the
+    /// display's whole frames.
+    const GPU_TIMES: [f64; 24] = [
         4.0, 8.0, 12.0, 15.0, 17.0, 18.0, 20.0, 22.0, 25.0, 30.0, 34.0, 36.0, 40.0, 45.0, 51.0,
-        54.0, 60.0, 66.0, 80.0, 130.0, 200.0,
+        54.0, 60.0, 66.0, 80.0, 130.0, 200.0, 260.0, 320.0, 400.0,
     ];
 
     /// Play `page` for ten minutes on a desktop: a GPU whose time is nearly all pixels
@@ -1909,5 +1928,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn frames_that_are_all_very_long_are_slow_not_stalled() {
+        // The same village at 320 times an M3 Max's cost: 300 ms a frame.
+        for work_ms in [4.0, 30.0] {
+            let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+            controller.round_started();
+            let mut elapsed = 0.0;
+            while elapsed < 60.0 {
+                let interval = 300.0 * (0.1 + 0.9 * f64::from(controller.rung().scale).powi(2));
+                controller.observe(interval, work_ms, None);
+                elapsed += interval / 1000.0;
+            }
+            assert_eq!(controller.rung(), *controller.rungs.last().unwrap());
+        }
+        // Unless they are the main thread's.
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        assert_eq!(run_with_work(&mut controller, 60.0, 300.0, 280.0), 0);
+    }
+
+    #[test]
+    fn a_few_long_frames_in_a_row_are_a_hitch() {
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        controller.round_started();
+        run(&mut controller, 10.0, TARGET_FRAME_MS);
+        for _ in 0..20 {
+            // Compiling, a collection, another app: up to three long frames together.
+            for hitch in [800.0, 400.0, 300.0] {
+                assert!(!controller.observe(hitch, 1.0, None));
+            }
+            assert_eq!(run(&mut controller, 1.0, TARGET_FRAME_MS), 0);
+        }
+        // A covered window, whose timers run once a second, or a hidden tab.
+        for hidden in [1000.0, 1004.0, 30_000.0].repeat(10) {
+            assert!(!controller.observe(hidden, 1.0, None));
+        }
+        // Long frames either side of a pause are not a run.
+        for _ in 0..10 {
+            for _ in 0..3 {
+                assert!(!controller.observe(400.0, 1.0, None));
+            }
+            controller.interrupted();
+        }
+        assert_eq!(controller.changes(), 0);
     }
 }
