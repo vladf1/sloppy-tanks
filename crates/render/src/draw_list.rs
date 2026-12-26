@@ -32,7 +32,8 @@ pub const RECORDS_PER_ROW: u32 = 256;
 impl InstanceRecord {
     pub fn new(world: &Mat4, tint: [f32; 4], data: [f32; 4]) -> Self {
         debug_assert!(
-            world.row(3) == Vec4::W || world.is_nan(),
+            // A joint posed through an inverse has a last bit of rounding in its w.
+            world.row(3).abs_diff_eq(Vec4::W, 1e-5) || world.is_nan(),
             "instance transforms are affine"
         );
         Self {
