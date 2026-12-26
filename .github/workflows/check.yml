@@ -7,7 +7,12 @@
 name: Code quality
 
 on:
+  # The Roblox port is outside this gate: Prettier, oxlint and Cargo's workspace all leave
+  # roblox/ out, and roblox.yml checks its generated data. A pull request that changes
+  # anything else runs every job here.
   pull_request:
+    paths-ignore:
+      - "roblox/**"
   workflow_call:
     inputs:
       deploy-base:
