@@ -78,6 +78,12 @@ jobs:
   rust-tests:
     name: Rust tests
     runs-on: ubuntu-24.04
+    env:
+      # The seeded matches spend most of the job inside sloppy-core, which the dev profile
+      # leaves unoptimized. Level 1 costs little compile time and keeps debug assertions
+      # and overflow checks. It is set here because Cargo.toml's profiles key the server
+      # build and the page's geometry cache.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
