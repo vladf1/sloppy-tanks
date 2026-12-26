@@ -285,6 +285,17 @@ test("a read that never ends holds up no store, of its file or another", async (
   assert.equal(worker.requests.filter(({ op }) => op === "write").length, 4);
 });
 
+test("a read its file's replacement overtook is forgotten", async () => {
+  const { cache, worker } = returningVisit();
+  const late = worker.last({ op: "read", name: "scenery-village" });
+  cache.write("scenery-village", "v2", new ArrayBuffer(24));
+  cache.flush();
+  await settle();
+  worker.reply({ op: "read", name: "scenery-village", buffer: new ArrayBuffer(16) }, late);
+  await settle();
+  assert.equal(cache.stats["scenery-village"]?.arrivedMs, undefined, "nothing waits for it");
+});
+
 test("showing a scenery the shell still has reads nothing but is remembered", async () => {
   const { cache, reads, answer } = returningVisit();
   await answer("scenery-village", 16);

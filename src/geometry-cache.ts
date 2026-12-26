@@ -92,6 +92,8 @@ export function startGeometryCache(): void {
   const memory = recall();
   let reader = chooseReader(memory.reads);
   const files = new Map<string, FileState>();
+  /** Each file's worker read, by request id, for a write that replaces the file to drop. */
+  const reads = new Map<string, number>();
   const stats: GeometryCache["stats"] = {};
   const stat = (name: string) => (stats[name] ??= {});
 
@@ -157,6 +159,8 @@ export function startGeometryCache(): void {
     const timed = firstRead;
     firstRead = false;
     let via = reader;
+    // The timed read stays, however late: its time picks the next visit's reader.
+    if (via === "worker" && !timed) reads.set(name, lastId + 1);
     const bytes =
       via === "worker"
         ? ask({ op: "read", id: ++lastId, name }).then(
@@ -233,6 +237,10 @@ export function startGeometryCache(): void {
     write(name, version, buffer) {
       // What the store holds is missing or of no use until this replaces it.
       files.set(name, null);
+      // A read that never ends would otherwise be waited for as long as the page lives.
+      const read = reads.get(name);
+      if (read !== undefined) waiting.delete(read);
+      reads.delete(name);
       written.push([name, version, buffer]);
       unstored++;
     },
