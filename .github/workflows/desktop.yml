@@ -70,6 +70,8 @@ jobs:
       # The renderer's and the engine API's desktop-only modules build only with their
       # `native` feature, which the Linux test run leaves off. One command for all three:
       # apart, they resolve different dependency features and compile the engine twice.
+      # `--lib --bins` leaves out integration tests, which none of the three has: add
+      # `--test <name>` here for the first one (Linux CI does not build the desktop crate).
       # The renderer's tests validate and translate every shader with naga, so it alone is
       # optimized; set here because Cargo.toml's profiles key the page's geometry cache.
       - run: >-
