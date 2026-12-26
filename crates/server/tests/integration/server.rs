@@ -450,6 +450,22 @@ async fn serves_stats_publicly_and_samples_early_only_for_direct_local_requests(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lag_probe_runs_only_while_a_room_is_open() {
+    let (server, base, _) = start().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let idle = server.sample_now().await;
+    assert_eq!(
+        idle.loop_delay_max_ms, 0.0,
+        "an empty server probes nothing"
+    );
+    let _player = open(&base, "LAGPROBE", &[]).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let live = server.sample_now().await;
+    assert!(live.loop_delay_p99_ms >= 10.0, "{}", live.loop_delay_p99_ms);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proxied_socket_is_not_measured_on_its_own_connection() {
     let (server, base, lines) = start().await;
     // The proxy forwards a player whose socket is not on this host (no proxy holds it
