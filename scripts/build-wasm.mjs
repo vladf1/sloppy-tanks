@@ -21,7 +21,9 @@
 //
 // `--fast` builds any of these with the `wasm-fast` Cargo profile instead of release:
 // minutes faster after an edit, but larger and slower, so it is for checking how a change
-// looks, never for timing, measuring or deploying (Cargo.toml says more).
+// looks, never for timing, measuring or deploying (Cargo.toml says more). CI asks for it
+// with `SLOPPY_WASM_FAST=1` in a pull request's site check, which publishes nothing; the
+// deploy workflow runs the same check with release builds before it publishes.
 //
 // Every build names its graphics backend (`webgpu` or `webgl`): none is a crate default.
 // The shell lists the servers of `SLOPPY_SERVER_ENVIRONMENT` (production unless set;
@@ -80,7 +82,7 @@ const LABS = {
   outName: "engine",
 };
 
-const fast = process.argv.includes("--fast");
+const fast = process.argv.includes("--fast") || process.env.SLOPPY_WASM_FAST === "1";
 const profile = fast ? "wasm-fast" : "release";
 // `lto = false` still runs a crate-local ThinLTO pass over the profile's 256 code units;
 // "off" skips it: a sloppy-core edit rebuilt in 14.5 s and 54 CPU-s instead of 18 s and

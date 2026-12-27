@@ -162,8 +162,8 @@ behaves (layout, text, a menu, a shader's colours), build only what you will ope
 fast as it builds: `bun run wasm:fast` (`--fast` works with every `build-wasm.mjs`
 mode), then `DEPLOY_BASE=/ bun x vite build --outDir <dir>` with the default config,
 and lint the other graphics backend with clippy rather than building it. Timing, frame rates, Wasm size and anything published use the optimized
-release build (`bun run wasm`, `wasm:all`, `build:dev`), which every deploy and CI
-build already is. Keep
+release build (`bun run wasm`, `wasm:all`, `build:dev`), which every deploy
+build already is; a pull request's site check builds `wasm-fast` (`SLOPPY_WASM_FAST=1`). Keep
 `--workspace --exclude sloppy-desktop` on focused cargo commands, as `test:rust` and `rust:clippy` have it: `-p sloppy-core` alone, or the
 desktop crate's features, resolve different dependency features and compile Rapier
 and its stack a second time. Linux CI leaves `sloppy-desktop` out, since its window,
