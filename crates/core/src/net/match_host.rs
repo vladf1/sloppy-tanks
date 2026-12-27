@@ -44,8 +44,8 @@ use crate::sim::types::{Driver, MatchPhase, PlayerAssignment, SimEventType, Team
 const MAX_MESSAGES_PER_SECOND: u32 = 60;
 /// A client that sends nothing (not even pings) for this long is dropped.
 const CLIENT_TIMEOUT_MS: u64 = 65_000;
-/// A client whose acknowledged tick falls this far behind stops receiving state.
-const MAX_UNACKNOWLEDGED_TICKS: u64 = 180;
+/// A client whose acknowledged tick falls this far behind is disconnected.
+pub const MAX_UNACKNOWLEDGED_TICKS: u64 = 180;
 const MAX_RESYNCS_PER_SECOND: u32 = 2;
 /// Most distinct players one round may count on its scoreboard.
 const MAX_PARTICIPANTS: usize = 128;
