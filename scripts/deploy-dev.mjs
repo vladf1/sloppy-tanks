@@ -22,6 +22,7 @@ run(process.execPath, ["scripts/server.mjs", "publish", "--dev"]);
 const build = `${info.commit}${info.dirty ? ", local changes" : ""}`;
 console.log(`Publishing dev build ${info.builtAt} (${build})`);
 run(process.execPath, ["deploy/site/precompress.mjs", "dist-dev"]);
+run(process.execPath, ["deploy/site/deltas.mjs", "dist-dev", "https://dev.sloppytanks.com"]);
 // Fixed destination: the Worker's account, name and domain come from its config.
 run(process.execPath, [
   "tools/deploy/wrangler.mjs",
