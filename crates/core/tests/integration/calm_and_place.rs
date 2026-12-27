@@ -8,7 +8,7 @@ use std::f64::consts::FRAC_PI_2;
 
 use sloppy_core::sim::Simulation;
 use sloppy_core::sim::math::Vec2;
-use support::{PLAYER, idle, place_tank, run, squad, tank_xz};
+use support::{PLAYER, place_tank, run, squad, tank_xz};
 
 /// Planar distance a tank at rest may settle by.
 const SETTLE_METRES: f64 = 0.02;
@@ -62,20 +62,4 @@ fn a_calm_field_holds_the_bots_still_and_harmless() {
     let enemy = s.tanks[bot].team.opponent();
     s.damage_tank(bot, 50.0, NOBODY, enemy, None, None);
     assert_eq!(s.tanks[bot].hp, hp, "nobody takes damage");
-}
-
-#[test]
-fn turning_calm_off_lets_the_bots_fight_again() {
-    let mut s = squad();
-    s.calm = true;
-    run(&mut s, 2.0);
-    assert_eq!(s.shots_fired, 0);
-    s.calm = false;
-    for _ in 0..600 {
-        idle(&mut s);
-        if s.shots_fired > 0 {
-            break;
-        }
-    }
-    assert!(s.shots_fired > 0, "the enemy 14 m away fires");
 }

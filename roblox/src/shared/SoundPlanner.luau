@@ -6,6 +6,19 @@ local Arcade = require(script.Parent.Arcade)
 local M = require(script.Parent.Config).M
 
 local SoundPlanner = {}
+-- audio.rs Layer::Battle, for the four maps in Layout.order.
+local scores: { [string]: string } = {
+	Village = "battle-village",
+	Harbor = "battle-harbor",
+	Quarry = "battle-quarry",
+	Neighborhood = "battle-neighborhood",
+}
+function SoundPlanner.score(map: string?, playing: boolean, paused: boolean): (string?, number)
+	if not playing then
+		return "garage", 0.60
+	end
+	return scores[map or ""], if paused then 0.075 else 0.34
+end
 
 local AUDIBLE_DISTANCE = 38 * M
 local FADE_DISTANCE = 40 * M
@@ -24,6 +37,7 @@ local IMPACT_INTERVAL_MS = 25
 local CLOSE_CLOCK: { [string]: string } = {
 	shot = "closeShot",
 	destruction = "closeDestruction",
+	landing = "closeLanding",
 	laser = "closeLaser",
 	explosion = "closeExplosion",
 	bounce = "closeBounce",
@@ -36,6 +50,7 @@ local INTERVAL_MS: { [string]: number } = {
 	shot = 35,
 	explosion = 70,
 	destruction = 80,
+	landing = 260,
 	laser = 50,
 	-- A special KO in Feed can also raise RankIndex on the next HUD update.
 	promotion = 100,
@@ -45,6 +60,7 @@ local GAIN: { [string]: number } = {
 	shot = 0.25,
 	explosion = 0.45,
 	destruction = 0.24,
+	landing = 0.24,
 	laser = 0.12,
 }
 local OTHER_GAIN = 0.18
@@ -62,17 +78,15 @@ local cues: { [string]: Cue } = {
 	},
 	pierce = { sample = "impact", pitch = 1.45, gain = 0.18 },
 	spreadHit = { sample = "impact", pitch = 0.77, gain = 0.21, intervalMs = 30 },
-	minePlaced = { sample = "impact", pitch = 0.45, gain = 0.15 },
+	minePlaced = { sample = "mine-set", pitch = 1, gain = 0.18 },
 	ammoEmpty = { sample = "impact", pitch = 1.8, gain = 0.1, intervalMs = 350 },
 	knockout = { sample = "pickup", pitch = 1.45, gain = 0.14 },
 	tankSelect = { sample = "impact", pitch = 0.52, gain = 0.14, intervalMs = 75 },
 	vote = { sample = "impact", pitch = 1.25, gain = 0.1, intervalMs = 75 },
 	equip = { sample = "pickup", pitch = 1.25, gain = 0.14, intervalMs = 100 },
 	deploy = { sample = "promotion", pitch = 1.25, gain = 0.13, intervalMs = 400 },
-	-- Playing the same triad an octave down gives it a slower answering line.
-	victoryBass = { sample = "promotion", pitch = 0.575, gain = 0.1 },
-	victory = { sample = "promotion", pitch = 1.15, gain = 0.135 },
-	defeat = { sample = "impact", pitch = 0.38, gain = 0.15 },
+	victory = { sample = "victory", pitch = 1, gain = 0.46 },
+	defeat = { sample = "defeat", pitch = 1, gain = 0.46 },
 }
 SoundPlanner.cues = cues
 
@@ -109,8 +123,14 @@ function SoundPlanner.destruction(cover: string?): string?
 	return "rubble-break"
 end
 
-local FAMILY: { [string]: string } =
-	{ ["wood-break"] = "destruction", ["rubble-break"] = "destruction" }
+local FAMILY: { [string]: string } = {
+	["tree-fell"] = "destruction",
+	["tree-land"] = "landing",
+	["tower-land"] = "landing",
+	["roof-land"] = "landing",
+	["wood-break"] = "destruction",
+	["rubble-break"] = "destruction",
+}
 for _, sample in SHOT_BY_WEAPON do
 	FAMILY[sample] = "shot"
 end

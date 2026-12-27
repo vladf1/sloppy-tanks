@@ -293,6 +293,9 @@ impl RoomsState {
                     reason,
                     retry: now + REFRESH,
                 };
+                // The answer says nothing about the chosen room: the next list decides
+                // whether it is still open.
+                return;
             }
         }
         if !self
@@ -1137,7 +1140,13 @@ pub fn multiplayer(
 fn room_action(ui: &mut egui::Ui, art: &Art, rect: Rect, state: &RoomsState) -> bool {
     let joining = !state.selected.is_empty();
     let label = if joining { "JOIN ROOM" } else { "CREATE ROOM" };
-    if joining || state.list.new_room_server().is_some() {
+    // A failed refresh keeps the chosen room but not the server it is on.
+    let ready = if joining {
+        state.selected_map().is_some()
+    } else {
+        state.list.new_room_server().is_some()
+    };
+    if ready {
         return paint::action_button(ui, art, rect, label, ROOM_ACTION_LETTERING, true).clicked();
     }
     let response = ui.interact(rect, Id::unique("room action"), Sense::hover());
@@ -1883,6 +1892,48 @@ mod tests {
         // A tie keeps the directory's order.
         let twin = room("TWINROOM", 5, RoomPhase::Playing);
         assert_eq!(pick(&[&twin, &busy]).as_deref(), Some("TWINROOM"));
+    }
+
+    /// A refresh that fails keeps the room an invite or the player chose, which cannot be
+    /// joined until the next list says it is still open.
+    #[test]
+    fn a_failed_refresh_keeps_the_chosen_room() {
+        for phone in [false, true] {
+            let busy = HostedRoom {
+                players: 6,
+                reserved: 6,
+                ..listing("BUSYONE1", MapId::Village)
+            };
+            let both = ServerList {
+                rooms: vec![busy.clone(), listing("INVITED2", MapId::Harbor)],
+                ..answered(Vec::new()).list
+            };
+            let only_busy = ServerList {
+                rooms: vec![busy],
+                ..both.clone()
+            };
+            let mut state = answered(Vec::new());
+            let refresh = |state: &mut RoomsState, list: &ServerList| {
+                state.listed(Ok(list.clone()), false, Instant::now());
+                if phone {
+                    state.pick_for_phone();
+                }
+            };
+            let join = |state: &mut RoomsState| {
+                selection(state, &Preferences::default(), MapId::Village)
+                    .map(|chosen| (chosen.room, chosen.choice.create.is_some()))
+            };
+            state.open_link(Some("INVITED2"));
+            refresh(&mut state, &both);
+            state.listed(Err("No answer".into()), false, Instant::now());
+            assert_eq!(join(&mut state), None, "nothing to join while offline");
+            refresh(&mut state, &both);
+            assert_eq!(join(&mut state), Some(("INVITED2".into(), false)));
+            // The room closed while the directory was out of reach.
+            state.listed(Err("No answer".into()), false, Instant::now());
+            refresh(&mut state, &only_busy);
+            assert_eq!(state.selected, if phone { "BUSYONE1" } else { "" });
+        }
     }
 
     /// Each refresh picks again as rooms change, but a room a link chose stays chosen.

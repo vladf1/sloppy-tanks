@@ -1,4 +1,4 @@
-// bun roblox/tools/publish-place.ts [--dry-run] [--opening-models] [--local-scout-hull]
+// bun roblox/tools/publish-place.ts [--dry-run] [--opening-models]
 // Build and validate the actual upload even on a dry run. Only the live run
 // reads the experience's Assets read/write key.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,7 +18,6 @@ const ASSET = "assets/" + PLACE_ID;
 const MOST_BYTES = 100 * 1024 * 1024;
 const UPLOAD_TIMEOUT_MS = 180_000;
 const PROCESSING_TIMEOUT_MS = 180_000;
-const SCOUT_HULL = { hash: "84c41f3ee9cf165c", chunk: 2, offset: 111429, bytes: 26914 };
 
 function run(cmd: string[]) {
   const result = Bun.spawnSync(cmd, {
@@ -42,44 +41,7 @@ export function openingModels(root = ROOT) {
   return { $className: "Folder", ...models };
 }
 
-function readPages(path: string) {
-  const { success, stdout } = Bun.spawnSync(["lune", "run", "tools/read-pages.luau", path], {
-    cwd: ROOT,
-    stderr: "inherit",
-    timeout: 30_000,
-  });
-  if (!success) throw new Error("Cannot read mesh pages " + path);
-  return stdout;
-}
-
-// Both Scouts share this small textured hull. Pin the exact source that was
-// compared with the uploaded mesh. A different tank export uses the CDN.
-export function packedScoutHull(stdout: Buffer) {
-  const end = stdout.indexOf(10);
-  if (end < 0) throw new Error("Missing tank mesh page index");
-  const { hash, pages } = JSON.parse(stdout.toString("utf8", 0, end));
-  if (hash !== SCOUT_HULL.hash) return undefined;
-  const start = end + 1 + SCOUT_HULL.offset;
-  const finish = start + SCOUT_HULL.bytes;
-  const firstPage = pages?.[0];
-  if (
-    firstPage?.[0] !== "P001" ||
-    !Number.isSafeInteger(firstPage[1]) ||
-    finish > end + 1 + firstPage[1] ||
-    finish > stdout.length
-  )
-    throw new Error("Missing Scout hull data");
-  return {
-    $className: "Folder",
-    $attributes: {
-      Hash: hash,
-      Chunk: SCOUT_HULL.chunk,
-      Bytes: { BinaryString: stdout.subarray(start, finish).toString("base64") },
-    },
-  };
-}
-
-function build(withOpeningModels: boolean, localScoutHull: boolean) {
+function build(withOpeningModels: boolean) {
   mkdirSync(join(ROOT, "build"), { recursive: true });
   const project = JSON.parse(
     readFileSync(join(ROOT, "default.project.json"), "utf8"),
@@ -95,11 +57,6 @@ function build(withOpeningModels: boolean, localScoutHull: boolean) {
       ]),
     ),
   };
-  const tankBytes = join(ROOT, "build/meshes/Tanks.rbxm");
-  if (localScoutHull && existsSync(tankBytes)) {
-    const scoutHull = packedScoutHull(readPages(tankBytes));
-    if (scoutHull) project.tree.ServerStorage.OpeningScoutHull = scoutHull;
-  }
   if (withOpeningModels) project.tree.ServerStorage.OpeningModels = openingModels();
   writeFileSync(PROJECT, JSON.stringify(project));
   run(["rojo", "build", PROJECT, "-o", PLACE_FILE]);
@@ -158,10 +115,7 @@ export async function publish(
 }
 
 if (import.meta.main) {
-  const file = build(
-    process.argv.includes("--opening-models"),
-    process.argv.includes("--local-scout-hull"),
-  );
+  const file = build(process.argv.includes("--opening-models"));
   console.log("Built and validated " + file.size + " bytes");
   if (!process.argv.includes("--dry-run")) {
     const revision = await publish(file, readFileSync(KEY_FILE, "utf8").trim());

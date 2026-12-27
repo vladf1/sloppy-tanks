@@ -1,6 +1,34 @@
 --!strict
 return function(test: (string, () -> ()) -> (), shared: (string) -> any)
 	local career = shared("Career")
+	test("music mute survives old profiles and delayed saves", function()
+		assert(career.read(nil).music.volume == 50)
+		local muted = career.merge(
+			nil,
+			"new",
+			0,
+			"Stock",
+			0,
+			false,
+			nil,
+			nil,
+			nil,
+			{ volume = 0, changed = 2 }
+		)
+		local stale = career.merge(
+			muted,
+			"old",
+			0,
+			"Stock",
+			0,
+			false,
+			nil,
+			nil,
+			nil,
+			{ volume = 90, changed = 1 }
+		)
+		assert(career.read(stale).music.volume == 0)
+	end)
 	test("service stars start with Prism and advance on lifetime points", function()
 		for _, row in
 			{

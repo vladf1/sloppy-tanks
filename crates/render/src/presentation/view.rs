@@ -20,6 +20,7 @@ use sloppy_core::sim::ammunition::AMMO_RESPAWN_SECONDS;
 use sloppy_core::sim::crate_structure::crate_structure;
 use sloppy_core::sim::data::{ARENA, LASER_DEFENSE, pickup, vehicle};
 use sloppy_core::sim::debris_cleanup::debris_cleanup_progress;
+use sloppy_core::sim::house_layout::HousePlan;
 use sloppy_core::sim::render_state::{RenderCover, RenderFragment, RenderTank};
 use sloppy_core::sim::senda_layout::is_street_tree;
 use sloppy_core::sim::simulation::WreckView;
@@ -27,6 +28,7 @@ use sloppy_core::sim::simulation_rules::FRAGMENT_CAPACITY;
 use sloppy_core::sim::structure::PartSet;
 use sloppy_core::sim::structure::structural;
 use sloppy_core::sim::tank_dimensions::{tank_hull, tank_visual_muzzle};
+use sloppy_core::sim::timber_layout::TimberJoin;
 use sloppy_core::sim::tower_structure::{LOWER_LEGS, tower_structure};
 use sloppy_core::sim::tree_proportions::tree_proportions;
 use sloppy_core::sim::veterancy::rank_index;
@@ -80,6 +82,8 @@ use crate::relief::Relief;
 
 mod build;
 mod inspect;
+#[cfg(all(test, feature = "stub-gpu"))]
+mod keep_round_tests;
 
 /// On touch, the player ring carries the sight's brief hit cue. Only its radius
 /// changes, keeping the rim and paint just above the spawn pads.
@@ -714,6 +718,14 @@ struct BranchView {
     shown: bool,
 }
 
+/// A bough tree `cover` has just lost: its joint, and its index among the source
+/// crown's children.
+struct LostBough {
+    cover: u32,
+    joint: usize,
+    crown_child: usize,
+}
+
 struct TreeView {
     crown: usize,
     cut: usize,
@@ -746,7 +758,36 @@ fn look_print(cover: &RenderCover) -> u64 {
     (print ^ struck).wrapping_mul(0x0100_0000_01b3)
 }
 
+/// What of a cover stays the same all round, however it is hit, pushed, destroyed or
+/// rebuilt: a view of the same site needs only its marks and pose brought up to date
+/// ([`Presentation::keep_round`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CoverSite {
+    kind: CoverKind,
+    color: u32,
+    /// Its footprint as built: centre (x, z) and size (w, h, d).
+    place: [f64; 5],
+    timber_join: Option<TimberJoin>,
+    house_plan: Option<HousePlan>,
+    movable: bool,
+}
+
+impl CoverSite {
+    fn of(cover: &RenderCover) -> Self {
+        let built = Presentation::built_cover(cover);
+        Self {
+            kind: built.kind,
+            color: built.color,
+            place: [built.x, built.z, built.w, built.h, built.d],
+            timber_join: built.timber_join,
+            house_plan: built.house_plan,
+            movable: built.motion.is_some(),
+        }
+    }
+}
+
 struct CoverView {
+    site: CoverSite,
     instance: InstanceId,
     /// The cover's joint when it lives in the round's combined static-cover
     /// model (hidden instead of removed); `None` for its own instance.
@@ -1980,6 +2021,7 @@ impl Presentation {
         self.replace_cover(
             cover.id,
             CoverView {
+                site: CoverSite::of(cover),
                 instance,
                 joint: None,
                 key,
@@ -2280,6 +2322,7 @@ impl Presentation {
             self.replace_cover(
                 cover.id,
                 CoverView {
+                    site: CoverSite::of(cover),
                     instance,
                     joint: Some(joint),
                     key,
@@ -2447,7 +2490,7 @@ impl Presentation {
     /// nearest one within reach.
     fn tree_event(&mut self, event: &SimEvent) {
         let tree = match event.kind {
-            SimEventType::Destroy | SimEventType::Rustle => event
+            SimEventType::Destroy | SimEventType::Landing | SimEventType::Rustle => event
                 .id
                 .and_then(|id| self.covers.get_mut(&id))
                 .and_then(|view| view.tree.as_mut()),
@@ -2540,7 +2583,9 @@ impl Presentation {
         let camera = self.rig.camera;
         self.place_bars(&state.covers, &camera, self.rig.rotation, dt);
         self.update_branches(dt);
-        self.update_covers(state);
+        for bough in self.update_covers(state) {
+            self.shed_branch(bough);
+        }
         self.update_pickups(state);
         self.update_supply_pieces();
         self.update_fragments(state);
@@ -3065,7 +3110,9 @@ impl Presentation {
         }
     }
 
-    fn update_covers(&mut self, state: &RenderState) {
+    /// Match the covers' views to `state`; returns the boughs its trees have lost since
+    /// they were last shown, for [`Self::shed_branch`] to drop.
+    fn update_covers(&mut self, state: &RenderState) -> Vec<LostBough> {
         self.update_chimney_smoke(state);
         let mut shed = Vec::new();
         let start = now_ms();
@@ -3117,7 +3164,11 @@ impl Presentation {
                         for branch in &mut tree.branches {
                             let visible = branch.drop_stage > stage;
                             if branch.shown && !visible {
-                                shed.push((cover.id, branch.joint, branch.crown_child));
+                                shed.push(LostBough {
+                                    cover: cover.id,
+                                    joint: branch.joint,
+                                    crown_child: branch.crown_child,
+                                });
                             }
                             branch.shown = visible;
                             self.renderer
@@ -3155,14 +3206,17 @@ impl Presentation {
                 None => self.renderer.set_visible(view.instance, shown),
             }
         }
-        for (cover, joint, crown_child) in shed {
-            self.shed_branch(cover, joint, crown_child);
-        }
+        shed
     }
 
     /// Drop a bough from a damaged tree: a detached copy falls, tumbles, lands and
     /// fades (`TreeDebris.shed`).
-    fn shed_branch(&mut self, cover: u32, joint: usize, crown_child: usize) {
+    fn shed_branch(&mut self, bough: LostBough) {
+        let LostBough {
+            cover,
+            joint,
+            crown_child,
+        } = bough;
         let Some(view) = self.covers.get(&cover) else {
             return;
         };

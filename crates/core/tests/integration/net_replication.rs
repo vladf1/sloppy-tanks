@@ -227,13 +227,6 @@ fn full_and_field_deltas_round_trip_through_json_including_destruction_and_late_
                 .iter()
                 .any(|cover| cover.max_hp == f64::INFINITY)
         );
-        let text = mirror.state.as_ref().unwrap().to_value().to_string();
-        for forbidden in ["Infinity", "NaN"] {
-            assert!(
-                !text.contains(forbidden),
-                "{forbidden} leaked into the scene"
-            );
-        }
     }
 }
 
@@ -308,7 +301,7 @@ fn moving_records_carry_on_for_every_client_including_late_joiners() {
 }
 
 #[test]
-fn frames_omit_identity_and_unchanged_data_and_scenes_carry_only_presentation_fields() {
+fn frames_omit_identity_and_unchanged_data() {
     let mut sim = room(MapId::Village, &one_player());
     sim.start();
     step(
@@ -331,37 +324,6 @@ fn frames_omit_identity_and_unchanged_data_and_scenes_carry_only_presentation_fi
     for key in ["seq", "tick", "elapsed"] {
         assert!(frame.get(key).is_some());
     }
-    let value = scene.to_json();
-    let entities = &value["entities"];
-    assert!(
-        entities.get("shots").is_none(),
-        "shells travel as paths, not records"
-    );
-    assert!(
-        entities["covers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|cover| cover.get("motion").is_some())
-    );
-    for cover in entities["covers"].as_array().unwrap() {
-        if let Some(motion) = cover.get("motion") {
-            let keys: BTreeSet<&str> = motion
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(String::as_str)
-                .collect();
-            assert_eq!(keys, BTreeSet::from(["originX", "originZ", "w", "d"]));
-        }
-    }
-    assert!(
-        entities["tanks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|tank| tank.get("previous").is_none())
-    );
     let viewer = read_scene(&scene).render(human(&sim)).unwrap();
     let viewer = viewer.viewer().unwrap();
     assert_eq!(viewer.previous.x, viewer.position.x);

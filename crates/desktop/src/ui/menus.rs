@@ -1678,7 +1678,18 @@ fn settings_body(
         DEFAULT_VOLUME,
         ("Mute", "Loud"),
     );
-    y = rows.row(painter, y, "Sound", "Effects and engine noise");
+    y = rows.row(painter, y, "Master volume", "All game audio");
+    slider(
+        ui,
+        painter,
+        rows.control(y, SLIDER_OFFSET, 26.0),
+        "music",
+        &mut draft.music,
+        (0.0, 1.0),
+        crate::audio::DEFAULT_MUSIC,
+        ("Mute", "Loud"),
+    );
+    y = rows.row(painter, y, "Music", "Menus and battles");
     if touch_setting {
         setting_choice(
             ui,

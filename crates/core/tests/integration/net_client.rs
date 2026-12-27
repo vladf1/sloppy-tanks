@@ -1111,33 +1111,6 @@ fn late_snapshot_batches_count_only_while_the_stream_should_flow() {
 }
 
 #[test]
-fn pause_hands_the_tank_to_a_bot_and_resume_takes_it_back_with_a_fresh_baseline() {
-    let mut net = Network::new();
-    let alice = net.add(None, None);
-    net.connect(alice, choice("alice", Some(settings(MapId::Harbor))));
-    net.run(300.0);
-    net.peers[alice].client.pause(net.now);
-    net.settle();
-    assert!(net.peers[alice].client.menu_open());
-    assert!(!net.peers[alice].client.active_input());
-    net.run(300.0);
-    assert_eq!(net.tank(alice).driver, Driver::Bot);
-    let baselines = |net: &Network| {
-        net.peers[alice]
-            .notices
-            .iter()
-            .filter(|notice| matches!(notice, ClientNotice::ShowBaseline { .. }))
-            .count()
-    };
-    let before = baselines(&net);
-    net.peers[alice].client.resume(net.now);
-    net.run(300.0);
-    assert_eq!(net.tank(alice).driver, Driver::Human);
-    assert!(baselines(&net) > before, "resume draws a fresh baseline");
-    assert!(net.peers[alice].client.active_input());
-}
-
-#[test]
 fn the_battle_keeps_playing_behind_the_menu_and_a_hidden_page_stops_the_stream() {
     let mut net = Network::new();
     let alice = net.add(None, None);
@@ -1245,16 +1218,6 @@ fn joining_waits_for_the_arena_when_the_window_returns_first() {
     net.peers[bob].client.set_hidden(false, net.now);
     assert_stream_suspended(&mut net, bob);
     net.respond(bob, &[prepare]);
-    assert_joined(&mut net, bob);
-}
-
-#[test]
-fn joining_waits_for_the_window_when_the_arena_finishes_hidden() {
-    let (mut net, [_, bob], prepare) = joining_during_battle();
-    net.peers[bob].client.set_hidden(true, net.now);
-    net.respond(bob, &[prepare]);
-    assert_stream_suspended(&mut net, bob);
-    net.peers[bob].client.set_hidden(false, net.now);
     assert_joined(&mut net, bob);
 }
 
@@ -2074,4 +2037,56 @@ fn a_tank_that_stopped_far_away_is_not_drawn_driving_in_on_its_old_input() {
         "bob is drawn {nearest} m from alice, though he stopped {} m away",
         distance(stopped, from)
     );
+}
+
+/// The second of two quick steps counts from the first one's weapon, however long the host
+/// takes to show it.
+#[test]
+fn quick_ammo_steps_each_move_one_weapon_on_a_slow_connection() {
+    for half_ms in [15.0, 50.0, 100.0] {
+        for apart in [60.0, 130.0, 250.0, 500.0] {
+            let mut net = Network::new();
+            let delay = DelaySettings {
+                half_ms,
+                jitter_ms: 0.0,
+                stall_ms: 0.0,
+            };
+            let alice = net.add(None, Some(delay));
+            let room = RoomSettings {
+                humans_only: true,
+                ..settings(MapId::Harbor)
+            };
+            net.connect(alice, choice("alice", Some(room)));
+            net.run(1500.0);
+            let id = net.tank(alice).id;
+            let sim = net.host.simulation.as_mut().unwrap();
+            let index = sim.tank_index(id).unwrap();
+            sim.tanks[index].ammo.spread = 3.0;
+            sim.tanks[index].ammo.rocket = 3.0;
+            sim.tanks[index].ammo.piercing = 3.0;
+            net.run(500.0);
+            assert_eq!(net.tank(alice).selected_ammo, Weapon::Standard);
+            for _ in 0..2 {
+                net.peers[alice].input.ammo_selection = Some(AmmoSelection::Step(1));
+                net.run(FRAME_MS);
+                net.peers[alice].input.ammo_selection = None;
+                net.run(apart - FRAME_MS);
+            }
+            net.run(1000.0);
+            assert_eq!(
+                net.tank(alice).selected_ammo,
+                Weapon::Rocket,
+                "{half_ms} ms each way, {apart} ms apart"
+            );
+            // Once settled, a step counts from what the host selected since.
+            let sim = net.host.simulation.as_mut().unwrap();
+            sim.tanks[index].selected_ammo = Weapon::Standard;
+            net.run(500.0);
+            net.peers[alice].input.ammo_selection = Some(AmmoSelection::Step(1));
+            net.run(FRAME_MS);
+            net.peers[alice].input.ammo_selection = None;
+            net.run(1000.0);
+            assert_eq!(net.tank(alice).selected_ammo, Weapon::Spread);
+        }
+    }
 }

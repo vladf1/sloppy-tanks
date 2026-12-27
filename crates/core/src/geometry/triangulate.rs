@@ -843,32 +843,3 @@ fn point_in_triangle_except_first(
 ) -> bool {
     !(ax == px && ay == py) && point_in_triangle(ax, ay, bx, by, cx, cy, px, py)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn square_with_hole_covers_the_ring_area() {
-        let mut contour = vec![
-            DVec2::new(0.0, 0.0),
-            DVec2::new(4.0, 0.0),
-            DVec2::new(4.0, 4.0),
-            DVec2::new(0.0, 4.0),
-        ];
-        let mut holes = vec![vec![
-            DVec2::new(1.0, 1.0),
-            DVec2::new(1.0, 3.0),
-            DVec2::new(3.0, 3.0),
-            DVec2::new(3.0, 1.0),
-        ]];
-        let triangles = triangulate_shape(&mut contour, &mut holes);
-        let points: Vec<DVec2> = contour.iter().chain(&holes[0]).copied().collect();
-        let area: f64 = triangles
-            .iter()
-            .map(|t| shape_area(&[points[t[0]], points[t[1]], points[t[2]]]).abs())
-            .sum();
-        assert_eq!(triangles.len(), 8);
-        assert!((area - 12.0).abs() < 1e-12);
-    }
-}

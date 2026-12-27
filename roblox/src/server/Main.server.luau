@@ -19,6 +19,7 @@ local Leaderboards = require(script.Parent.Leaderboards)
 local TankFinish = require(Shared.TankFinish)
 local DebugHook = require(script.Parent.DebugHook)
 local Deployment = require(script.Parent.Deployment)
+local HouseCollapse = require(script.Parent.HouseCollapse)
 local Match = require(script.Parent.Match)
 local Pickups = require(script.Parent.Pickups)
 local ServerStats = require(script.Parent.ServerStats)
@@ -143,6 +144,7 @@ end)
 local soloMap = Deployment.openingMap()
 if soloMap == "Neighborhood" then
 	MeshData.useReservedNeighborhoodAtlases()
+	HouseCollapse.keepBodiesInWorld()
 end
 if not attempt("match setup", function()
 	Match.init(soloMap)
@@ -261,6 +263,9 @@ Command.OnServerEvent:Connect(function(player: Player, command: any)
 	local kind = command.kind
 	if kind == "leaders" then
 		Leaderboards.request(command.board)
+		return
+	elseif kind == "music" then
+		CareerStore.setMusic(player, command.volume)
 		return
 	elseif kind == "finish" then
 		CareerStore.equip(player, command.finish, command.slot)

@@ -2,20 +2,20 @@
 
 ## Opening and damage readiness
 
-The server prepares breakable house meshes behind the intact buildings. Hidden
-meshes can still trigger client downloads. Mesh data in `ServerStorage` stays on
-the server. Count the visible field, the hidden damage inventory and the assets
-that the renderer fetches again when damage first reveals a mesh.
-
-Outside the Village, which paces its houses on its own schedule, a team launch
-holds the hidden meshes back until its client has the visible field (15 seconds
-at most), then sends them house by house, nearest the spawns first. Sent all at
-once they shared the download queue with what the player was waiting for.
+The server prepares breakable house meshes before their first hit. A client fetches
+the mesh of every part in the Workspace, even an invisible one, so untouched houses'
+bodies wait in `ReplicatedStorage.HouseBodies`, where they replicate without being
+fetched. Once the opening field is up, `HouseWarmup.luau` fetches them one house at a
+time, the nearest first. The first hit moves a house's bodies into the arena. Mesh data
+in `ServerStorage` stays on the server. Count the visible field, the hidden damage
+inventory and the assets that the renderer fetches again when damage first reveals a
+mesh.
 
 The first reserved Neighborhood Solo launch checks both the visible field and
-the full registered damage inventory before handing over control. Once the field
-is ready, a stalled damage fetch can offer **Rejoin** while the readiness gate
-continues to wait.
+the full registered damage inventory before handing over control, so that server
+keeps the bodies in the Workspace (`HouseCollapse.keepBodiesInWorld`). Once the
+field is ready, a stalled damage fetch can offer **Rejoin** while the readiness
+gate continues to wait.
 
 A single file can stay `Loading` for a minute while everything around it has
 arrived. When only a few are left and nothing has come for two seconds, the
@@ -24,11 +24,10 @@ them; they draw when they arrive. A larger backlog is treated as a slow
 connection and keeps the full opening limit. The log names each file asked for
 again.
 
-When damage exposes a Village footing rig, or a house whose meshes were sent in
-the last ten seconds, the client keeps the intact art visible until the new draw
-settles, for two seconds at most. The hit and debris motion proceed on the
-server. Packed house skins are available for experiments in disposable Studio
-places.
+When damage exposes a house's bodies, the client keeps the intact art visible until
+they have been fetched and drawn, for at most two seconds. The hit and debris motion
+proceed on the server. Packed house skins are available for experiments in disposable
+Studio places.
 
 ## Isolate house preparation
 

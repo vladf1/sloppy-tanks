@@ -144,6 +144,7 @@ return function(test, shared, root)
 			career.init(function() end)
 			local first = player()
 			added(first)
+			assert(first.MusicVolume == 50, "new profile needs the default")
 			assert(first.CareerPoints == 75 and first.CareerFinish == "Solar")
 			assert(first.CareerPaint == "Stock" and first.CareerFlag == "Stock")
 			career.equip(first, "Mint", "Paint")
@@ -333,7 +334,11 @@ return function(test, shared, root)
 			-- Delay both responses. A round can end while a profile loads, then
 			-- another award can arrive before that round's write returns.
 			local slow = player()
-			data = { points = 100, daily = { ["3"] = { played = 1 } } }
+			data = {
+				points = 100,
+				daily = { ["3"] = { played = 1 } },
+				music = { volume = 0, changed = 3 },
+			}
 			local read, write = store.GetAsync, store.UpdateAsync
 			store.GetAsync = function(...)
 				local result = read(...)
@@ -347,12 +352,15 @@ return function(test, shared, root)
 			end
 			local loadProfile = coroutine.wrap(added)
 			assert(loadProfile(slow) == "reading")
+			assert(slow.MusicVolume == nil, "default music before reading a saved mute")
 			local _, unconfirmed, _, pendingTotal =
 				career.award(slow, 10, "Team", { longestLife = 95 }, 3)
 			assert(unconfirmed == 0 and slow.CareerPoints == 10 and pendingTotal == nil)
 			runDelayed()
 			assert(data.points == 100, "premature write before load")
+			assert(slow.MusicVolume == nil, "an award exposed default music during load")
 			assert(loadProfile() == "writing")
+			assert(slow.MusicVolume == 0, "saved mute was lost")
 			assert(slow.CareerPoints == 115 and data.points == 115, "repaid the saved goal")
 			assert(career.knockout(slow) and slow.CareerPoints == 120)
 			local _, bonus = career.award(slow, 20, "Team", { pickups = 2 }, 3)
@@ -365,6 +373,15 @@ return function(test, shared, root)
 			assert(slow.Daily1 == 1 and slow.Daily2 == 2 and slow.Daily3 == 90)
 			removing(slow)
 			store.UpdateAsync = write
+			local editing = player()
+			local loadMusic = coroutine.wrap(added)
+			assert(loadMusic(editing) == "reading")
+			career.setMusic(editing, 50)
+			assert(editing.MusicVolume == 50, "explicit default during load was ignored")
+			loadMusic()
+			assert(editing.MusicVolume == 50 and data.music.volume == 50)
+			removing(editing)
+			runDelayed()
 			for _, known in { true, false } do
 				data = { points = if known then 25 else 20, firstKO = known }
 				local late = player()

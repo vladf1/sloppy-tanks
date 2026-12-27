@@ -4,13 +4,13 @@
   "private": true,
   "type": "module",
   "engines": {
-    "bun": "1.4.5"
+    "bun": "1.5.0"
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "tunnel": "bun scripts/tunnel.mjs",
     "build": "bun run wasm:all && bun run typecheck && vite build",
-    "test": "bun test --isolate tests/*.test.ts",
+    "test": "bun test --parallel --timeout=30000 tests/*.test.ts",
     "validate": "cargo run --locked --release -p sloppy-core --example validate",
     "wasm": "bun scripts/build-wasm.mjs",
     "wasm:all": "bun scripts/build-wasm.mjs --all",
@@ -52,7 +52,7 @@
     "typecheck": "bun check --no-script -p tsconfig.json && bun check --no-script -p bots/tsconfig.json && bun check --no-script -p directory/tsconfig.json",
     "rust:fmt": "cargo fmt --all --check",
     "rust:geometry": "bun scripts/content-version.mjs --geometry",
-    "rust:clippy": "cargo clippy --locked --workspace --exclude sloppy-desktop --all-targets -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-render -p sloppy-web --features webgpu -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-web --features webgpu,labs -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-web --features webgl --target-dir target/webgl -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-desktop --features webgpu -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-desktop --features webgl --target-dir target/webgl -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-pilot -- -D warnings",
+    "rust:clippy": "cargo clippy --locked --workspace --exclude sloppy-desktop --all-targets -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-render -p sloppy-web -p sloppy-desktop -p sloppy-pilot --features webgpu -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-web --features webgpu,labs -- -D warnings && cargo clippy --locked --target wasm32-unknown-unknown -p sloppy-web -p sloppy-desktop --features webgl --target-dir target/webgl -- -D warnings",
     "test:rust": "cargo test --locked --workspace --exclude sloppy-desktop --tests",
     "check": "bun run check:site && bun run check:rust-lint && bun run check:server && bun run test:rust",
     "check:site": "bun run format:check && bun run build && bun run lint",
@@ -86,13 +86,13 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261119.1",
     "@napi-rs/canvas": "^1.1.1",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.6",
     "oxlint": "1.94.0",
     "playwright": "1.65.1",
     "prettier": "3.10.1",
     "vite": "8.3.8"
   },
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "trustedDependencies": []
 }

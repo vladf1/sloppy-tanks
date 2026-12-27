@@ -179,7 +179,8 @@ function HouseFall.watch(
 	axis: Vector3,
 	landingSpeed: number,
 	budget: number,
-	structureCenter: Vector3
+	structureCenter: Vector3,
+	onImpact: ((Vector3) -> ())?
 )
 	local settle = settleFrom(structureCenter)
 	local previous: Vector3? = nil
@@ -201,6 +202,10 @@ function HouseFall.watch(
 		end
 		if landed or (stillSince and age - stillSince >= REST_HOLD) then
 			piece.watch = settle
+			-- An arrested panel wedged between walls can settle silently.
+			if landed and onImpact then
+				onImpact(piece.root.AssemblyCenterOfMass)
+			end
 			HouseFall.landed[piece] = true
 			if #runs > 1 and not piece.kept then
 				task.defer(split, piece, age, runs, axis, structureCenter, budget)

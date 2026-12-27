@@ -5,7 +5,8 @@
 //! with the MVP and the viewer's row.
 
 use egui::{
-    Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
+    pos2, vec2,
 };
 
 use super::icons::Art;
@@ -417,10 +418,30 @@ pub fn results(
             let mut y = banner_bottom + if compact { 12.0 } else { 16.0 };
             let body_origin = pos2(origin.x, y);
             let body = if solo {
-                recap_body(painter, art, body_origin, width, 0.0, &hud, recap, layout)
+                recap_body(
+                    ui,
+                    painter,
+                    art,
+                    body_origin,
+                    width,
+                    0.0,
+                    &hud,
+                    recap,
+                    layout,
+                )
             } else if stacked {
                 // The boards under the viewer's round, full width.
-                let you = recap_body(painter, art, body_origin, width, 0.0, &hud, recap, layout);
+                let you = recap_body(
+                    ui,
+                    painter,
+                    art,
+                    body_origin,
+                    width,
+                    0.0,
+                    &hud,
+                    recap,
+                    layout,
+                );
                 let board_top = pos2(origin.x, y + you + BODY_GAP);
                 you + BODY_GAP + board(painter, board_top, width, &hud, report, 0.0)
             } else {
@@ -428,6 +449,7 @@ pub fn results(
                 // the boards' height, or the boards to the round's.
                 let you_width = (width - BODY_GAP) * 1.25 / 2.25;
                 let you = recap_body(
+                    ui,
                     painter,
                     art,
                     body_origin,
@@ -751,6 +773,7 @@ struct RecapLayout {
 /// tall (the boards' height beside it); returns the height used.
 #[allow(clippy::too_many_arguments)]
 fn recap_body(
+    ui: &egui::Ui,
     painter: &Painter,
     art: &Art,
     origin: Pos2,
@@ -862,6 +885,9 @@ fn recap_body(
         false,
     );
     lines.paint(painter, art, hero, kills, &report.progress);
+    if let Some(tile) = report.tiles.first() {
+        explain(ui, hero, tile.label, tile.hint);
+    }
     y = hero.bottom() + 8.0;
     // The small tiles.
     let columns = layout.tile_columns;
@@ -875,6 +901,7 @@ fn recap_body(
             vec2(tile_width, tile_height),
         );
         stat_tile(painter, art, rect, tile, compact, tile.label, &tile.footer);
+        explain(ui, rect, tile.label, tile.hint);
     }
     y += small_tile_rows(small_tiles.len(), layout) as f32 * (tile_height + 8.0) - 8.0;
     // The highlights beyond the tiles, new bests first.
@@ -928,6 +955,7 @@ fn recap_body(
                 if *record { GOLD_HOT } else { Color32::WHITE },
                 0.4,
             );
+            explain(ui, cell, detail.label, &detail.hint);
         }
         y += 46.0;
     }
@@ -961,6 +989,14 @@ fn recap_body(
         y += 16.0;
     }
     y - origin.y
+}
+
+/// What the metric drawn in `rect` counts, on hover.
+fn explain(ui: &egui::Ui, rect: Rect, label: &str, hint: &str) {
+    paint::on_hover_text_with(
+        ui.interact(rect, Id::unique(("report metric", label)), Sense::hover()),
+        || hint.to_owned(),
+    );
 }
 
 /// How many rows the small tiles take.

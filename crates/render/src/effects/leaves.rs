@@ -155,20 +155,21 @@ impl LeafFall {
         self.leaves.is_empty()
     }
 
-    /// Shake leaves from `crown` for a hit on its tree or its felling; other event
-    /// kinds shed none.
+    /// The standing crown sheds leaves when hit or felled. On landing the
+    /// foliage is down at the impact, away from the stump.
     pub fn event(&mut self, event: &SimEvent, crown: &Crown, random: &mut CosmeticRandom) {
         let (count, burst) = match event.kind {
             SimEventType::Impact => (HIT_LEAVES, [0.4, 1.4]),
-            SimEventType::Destroy => (FELL_LEAVES, [0.2, 0.7]),
+            SimEventType::Destroy | SimEventType::Landing => (FELL_LEAVES, [0.2, 0.7]),
             SimEventType::Rustle => (RUSTLE_LEAVES, [0.6, 1.8]),
             _ => return,
         };
         // A shell through the leaves sprays them where it passed; a hit or a fall shakes
         // them from all over the crown.
         let rustle = event.kind == SimEventType::Rustle;
+        let landing = event.kind == SimEventType::Landing;
         let height = event.height.unwrap_or(1.0);
-        let (center_x, center_z) = if rustle {
+        let (center_x, center_z) = if rustle || landing {
             (event.x, event.z)
         } else {
             (crown.x, crown.z)
@@ -213,7 +214,9 @@ impl LeafFall {
             };
             self.leaves.push(Leaf {
                 x: center_x + out_x * distance,
-                y: if rustle {
+                y: if landing {
+                    next() * foliage.radius
+                } else if rustle {
                     height + (next() - 0.5) * RUSTLE_SPREAD
                 } else {
                     foliage.bottom + next() * (foliage.top - foliage.bottom)
@@ -337,6 +340,19 @@ mod tests {
 
     fn tree_event(kind: SimEventType) -> SimEvent {
         SimEvent::at(kind, 0.4, 1.0)
+    }
+
+    #[test]
+    fn tree_landing_sheds_leaves_near_the_fallen_crown() {
+        let mut fall = LeafFall::default();
+        let crown = crown();
+        let landing = SimEvent::at(SimEventType::Landing, 6.0, -4.0);
+        fall.event(&landing, &crown, &mut CosmeticRandom::seeded(7));
+        assert_eq!(fall.len(), FELL_LEAVES);
+        for leaf in &fall.leaves {
+            assert!((leaf.x - landing.x).hypot(leaf.z - landing.z) <= crown.foliage.radius);
+            assert!(leaf.y < crown.foliage.bottom);
+        }
     }
 
     #[test]

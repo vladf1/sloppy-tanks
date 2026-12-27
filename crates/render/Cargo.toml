@@ -22,6 +22,9 @@ webgl = ["dep:glow"]
 # The desktop builds: wgpu on Metal or Direct3D 12 in a native window, the
 # texture files decoded here and canvas text drawn with the system's fonts.
 native = ["dep:wgpu", "dep:image", "dep:tiny-skia", "dep:ab_glyph", "specializer"]
+# The tests of what the presentation and the room show: `native` on wgpu's no-op
+# backend, a device that draws nothing, so they need no GPU or window.
+stub-gpu = ["native", "wgpu/noop"]
 # Assemble each shader variant from the WGSL templates when a pipeline first asks for
 # it (`shader/assembly.rs`). The desktop apps and the engine build (fixtures, labs)
 # do; the page's shell does not: it reads the variants the build generated

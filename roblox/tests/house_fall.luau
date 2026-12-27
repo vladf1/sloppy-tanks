@@ -65,6 +65,12 @@ return function(test, shared, root)
 		assert(fall.landed[piece])
 	end)
 
+	-- Stands in for ReplicatedStorage: a real instance, so parts can be parented to it.
+	local sharedModules
+	roblox.implementMethod("Configuration", "WaitForChild", function()
+		return sharedModules
+	end)
+
 	-- Hold the shared model load until every house has had time to request it.
 	-- Arena.build must return immediately; the renderable ground is already dressed.
 	local function opening(mapId, houses, uploaded, missing, hangar, footings, scenario)
@@ -217,6 +223,9 @@ return function(test, shared, root)
 				end,
 			}
 		end
+		-- The untouched houses' bodies wait in here, beside the shared modules.
+		local storage = roblox.Instance.new("Configuration")
+		sharedModules = assets
 		env.script = { Parent = server }
 		env.workspace = roblox.Instance.new("Folder")
 		if hangar and hangar.paced then
@@ -227,11 +236,11 @@ return function(test, shared, root)
 			return item
 		end
 		env.game = {
-			GetService = function()
+			GetService = function(_, name)
+				if name == "ReplicatedStorage" then
+					return storage
+				end
 				return {
-					WaitForChild = function()
-						return assets
-					end,
 					IsCollisionGroupRegistered = yes,
 					CollisionGroupSetCollidable = noop,
 				}
@@ -254,9 +263,6 @@ return function(test, shared, root)
 			})()
 		end
 		local arena = server.Arena
-		if scenario.fieldLoading then
-			arena.fieldLoading = scenario.fieldLoading
-		end
 		arena.themes[mapId] = { builders = { House = noop, Tower = noop } }
 		arena.build(
 			mapId,
@@ -384,20 +390,22 @@ return function(test, shared, root)
 	end)
 	test("a cold house upload resumes one complete hidden house per frame", function()
 		for _, map in { "Village", "Neighborhood" } do
-			local arena, _, step, finish = opening(map, houses, true)
+			local arena, collapse, step, finish = opening(map, houses, true)
 			for _ = 1, #houses do
 				step()
 			end
 			local waiting, requests = finish()
 			assert(waiting == 1 and requests == 1, "parked a worker per body")
 			for i, cover in arena.covers do
-				local folder = cover.model.Bodies
+				local folder = assert(collapse.preparedMeshes(cover))
 				assert(#folder:GetChildren() == 3)
+				assert(folder.Parent.Name == "HouseBodies" and folder:GetAttribute("At"))
+				assert(not cover.model:FindFirstChild("Bodies"), "clients would fetch it now")
 				for _, part in folder:GetChildren() do
 					assert(part.Transparency == 1 and not part.CastShadow)
 				end
 				local nextCover = arena.covers[i + 1]
-				assert(not nextCover or not nextCover.model:FindFirstChild("Bodies"))
+				assert(not nextCover or not collapse.preparedMeshes(nextCover))
 				step()
 			end
 		end
@@ -408,10 +416,9 @@ return function(test, shared, root)
 			opening("Village", table.create(#hangar.ids, houses[1]), true, nil, hangar)
 		finish()
 		local function prepared(i)
-			return arena.covers[i].model:FindFirstChild("Bodies") ~= nil
+			return collapse.preparedMeshes(arena.covers[i]) ~= nil
 		end
 		assert(prepared(7) and not prepared(10))
-		assert(arena.folder:GetAttribute("SpawnPieces") == -1)
 		step()
 		assert(prepared(10), "a warm visit waited for the next spawn house")
 		hangar.time = 0.4
@@ -423,9 +430,6 @@ return function(test, shared, root)
 			hangar.time = tenth / 10
 			step()
 		end
-		assert(arena.folder:GetAttribute("SpawnPieces") == 12)
-		assert(arena.covers[7].model.Bodies:GetAttribute("NearSpawn"))
-		assert(not arena.covers[3].model.Bodies:GetAttribute("NearSpawn"))
 		for i, id in hangar.ids do
 			assert(prepared(i) == (i > 2), `unexpected opening state for house {id}`)
 		end
@@ -437,27 +441,26 @@ return function(test, shared, root)
 	end)
 	test("corner houses can finish before the tank and terrain are ready", function()
 		local hangar = { time = 0, ids = { 12, 53, 52, 8, 9, 7 } }
-		local arena, _, step, finish =
+		local arena, collapse, step, finish =
 			opening("Village", table.create(#hangar.ids, houses[1]), true, nil, hangar)
 		finish()
 		for tenth = 1, 40 do
 			hangar.time = tenth / 10
 			step()
 		end
-		assert(not arena.covers[1].model:FindFirstChild("Bodies"), "competed with early textures")
+		assert(not collapse.preparedMeshes(arena.covers[1]), "competed with early textures")
 		for tenth = 41, 50 do
 			hangar.time = tenth / 10
 			step()
 		end
 		assert(
-			arena.covers[1].model:FindFirstChild("Bodies")
-				and arena.covers[2].model:FindFirstChild("Bodies"),
+			collapse.preparedMeshes(arena.covers[1]) and collapse.preparedMeshes(arena.covers[2]),
 			"missed early armor handoff"
 		)
 	end)
 	test("the hangar warms the whole field even when no player deploys", function()
 		local hangar = { time = 0, ids = { 12, 52, 8, 9, 7 } }
-		local arena, _, step, finish =
+		local arena, collapse, step, finish =
 			opening("Village", table.create(#hangar.ids, houses[1]), true, nil, hangar)
 		finish()
 		for _ = 1, 8 do
@@ -465,19 +468,19 @@ return function(test, shared, root)
 			step()
 		end
 		for _, cover in arena.covers do
-			assert(cover.model:FindFirstChild("Bodies"))
+			assert(collapse.preparedMeshes(cover))
 		end
 	end)
 	test("a late upload cannot release the entire field at once", function()
 		local hangar = { time = 0, ids = { 12, 53, 11, 54, 42, 84, 52, 8, 9, 7, 10, 49, 50, 51 } }
-		local arena, _, step, finish =
+		local arena, collapse, step, finish =
 			opening("Village", table.create(#hangar.ids, houses[1]), true, nil, hangar)
 		hangar.time = 28
 		finish()
 		local function count()
 			local total = 0
 			for _, cover in arena.covers do
-				if cover.model:FindFirstChild("Bodies") then
+				if collapse.preparedMeshes(cover) then
 					total += 1
 				end
 			end
@@ -498,13 +501,13 @@ return function(test, shared, root)
 	end)
 	test("a slow shared upload consumes the outer houses' delay", function()
 		local hangar = { time = 0, ids = { 12, 53 } }
-		local arena, _, step, finish =
+		local arena, collapse, step, finish =
 			opening("Village", table.create(2, houses[1]), true, nil, hangar)
 		hangar.time = 10
 		finish()
-		assert(arena.covers[1].model:FindFirstChild("Bodies"))
+		assert(collapse.preparedMeshes(arena.covers[1]))
 		step()
-		assert(arena.covers[2].model:FindFirstChild("Bodies"))
+		assert(collapse.preparedMeshes(arena.covers[2]))
 	end)
 	test("a hit before or after the upload bypasses the hidden house queue", function()
 		local arena, collapse, step, finish = opening("Village", houses, true)
@@ -529,15 +532,16 @@ return function(test, shared, root)
 	test(
 		"replacement arenas share a pending download and stale indexes keep the local path",
 		function()
-			local arena, _, _, finish = opening("Village", houses, true)
+			local arena, collapse, _, finish = opening("Village", houses, true)
 			arena.build("Village")
 			local waiting, requests = finish()
 			assert(waiting == 1 and requests == 1)
-			assert(#arena.covers[1].model.Bodies:GetChildren() == 3)
-			local localArena, _, tick, done = opening("Village", houses, false)
+			assert(#collapse.preparedMeshes(arena.covers[1]):GetChildren() == 3)
+			local localArena, localCollapse, tick, done = opening("Village", houses, false)
 			tick()
 			local _, downloads = done()
-			assert(downloads == 0 and #localArena.covers[1].model.Bodies:GetChildren() == 3)
+			local bodies = localCollapse.preparedMeshes(localArena.covers[1])
+			assert(downloads == 0 and #bodies:GetChildren() == 3)
 		end
 	)
 	test("a removed house releases an early hit and its waiting collapse", function()
@@ -553,8 +557,50 @@ return function(test, shared, root)
 		step()
 		assert(coroutine.status(waiting) == "dead", "old collapse still waiting on the download")
 		local _, requests = finish()
-		assert(requests == 1 and arena.covers[1].model:FindFirstChild("Bodies"))
-		assert(not arena.covers[2].model:FindFirstChild("Bodies"))
+		assert(requests == 1 and collapse.preparedMeshes(arena.covers[1]))
+		assert(not collapse.preparedMeshes(arena.covers[2]))
+	end)
+	test("a parked house keeps its intact art up until its clients drew its bodies", function()
+		local arena, collapse, _, finish = opening("Neighborhood", { houses[1] }, true)
+		finish()
+		local cover = arena.covers[1]
+		local folder = collapse.preparedMeshes(cover)
+		local intact = roblox.Instance.new("MeshPart")
+		intact.Transparency = 0
+		intact.Parent = cover.model
+		collapse.strike("Neighborhood", cover, V.one * 500, 0, nil, function() end)
+		assert(folder.Parent == cover.model, "the hit left its bodies out of the world")
+		for _, part in folder:GetChildren() do
+			assert(part.Transparency == 0 and part.CastShadow)
+		end
+		local backing = assert(arena.folder:FindFirstChild("HouseSkinHandoff"))
+		assert(intact.Parent == backing and backing:GetAttribute("DrawCount") == 1)
+		assert(backing:GetAttribute("SkinCount") == 0)
+		-- The list of what to wait for follows once the hit has broken its pieces out.
+		assert(backing:GetAttribute("RawAssets") == nil)
+	end)
+	test("a new arena takes its untouched houses' bodies with it", function()
+		local arena, collapse, _, finish = opening("Village", houses, true)
+		finish()
+		local folder = collapse.preparedMeshes(arena.covers[1])
+		arena.build("Village")
+		assert(not pcall(function()
+			return folder:GetChildren()
+		end), "the old round's bodies stayed in ReplicatedStorage")
+	end)
+	test("a reserved Solo arena keeps its bodies where the client waits for them", function()
+		local arena, collapse, step, finish = opening("Neighborhood", houses, true)
+		collapse.keepBodiesInWorld()
+		finish()
+		for _ = 1, #houses do
+			step()
+		end
+		for _, cover in arena.covers do
+			local folder = assert(cover.model:FindFirstChild("Bodies"))
+			assert(#folder:GetChildren() == 3 and folder:GetChildren()[1].Transparency == 1)
+		end
+		collapse.strike("Neighborhood", arena.covers[1], V.one * 500, 0, nil, function() end)
+		assert(not arena.folder:FindFirstChild("HouseSkinHandoff"), "backed ready bodies")
 	end)
 	local function skin(bones, ids)
 		local mesh = roblox.Instance.new("MeshPart")
@@ -572,64 +618,6 @@ return function(test, shared, root)
 		end
 		return mesh
 	end
-	test("the hidden pieces wait for the visible field, for a bounded time", function()
-		for _, arrives in { true, false } do
-			local hangar = { time = 0, ids = { 63, 66, 86 } }
-			local loading = true
-			local arena, _, step, finish =
-				opening("Neighborhood", table.create(3, houses[1]), true, nil, hangar, nil, {
-					fieldLoading = function()
-						return loading
-					end,
-				})
-			finish()
-			local function count()
-				local total = 0
-				for _, cover in arena.covers do
-					total += if cover.model:FindFirstChild("Bodies") then 1 else 0
-				end
-				return total
-			end
-			for _ = 1, 5 do
-				hangar.time += 1
-				step()
-			end
-			assert(count() == 0, "hidden pieces competed with the visible field")
-			if arrives then
-				loading = false
-			else
-				hangar.time = 15.1
-			end
-			for expected = 1, 3 do
-				step()
-				assert(count() == expected, "the held houses should follow one at a time")
-			end
-		end
-	end)
-	test("only a house whose pieces were just sent keeps its intact art up", function()
-		for _, age in { 1, 11 } do
-			local hangar = { time = 0, ids = { 12 } }
-			local arena, collapse, step, finish =
-				opening("Village", { houses[1] }, true, nil, hangar)
-			hangar.time = 10
-			finish()
-			step()
-			local cover = arena.covers[1]
-			assert(#cover.model.Bodies:GetChildren() == 3)
-			local intact = roblox.Instance.new("MeshPart")
-			intact.Parent = cover.model
-			hangar.time += age
-			collapse.strike("Village", cover, V.zero, 0.1, nil, function() end)
-			local backing = arena.folder:FindFirstChild("HouseSkinHandoff")
-			if age == 1 then
-				assert(backing and intact.Parent == backing, "the house blinked out")
-				assert(backing:GetAttribute("SkinCount") == 0)
-				assert(backing:GetAttribute("DrawCount") == 1)
-			else
-				assert(not backing, "kept art over pieces long since loaded")
-			end
-		end
-	end)
 	test("a hit backs the stock footing rig and opens only the struck section", function()
 		local bones = {}
 		local rig = skin(bones, { 0, 1 })
@@ -652,15 +640,15 @@ return function(test, shared, root)
 		})
 		finish()
 		local cover = arena.covers[1]
-		local folder = cover.model.Bodies
+		local folder = assert(collapse.preparedMeshes(cover))
+		assert(folder.Parent.Name == "HouseBodies")
 		assert(#folder:GetChildren() == 1 and rig.Parent == folder and rig.Transparency == 1)
 		local intact = roblox.Instance.new("MeshPart")
 		intact.Parent = cover.model
 		collapse.strike("Village", cover, V.zero, 0.1, nil, function() end)
-		assert(rig.Transparency == 0 and rig.CastShadow)
+		assert(rig.Transparency == 0 and rig.CastShadow and folder.Parent == cover.model)
 		local backing = assert(arena.folder:FindFirstChild("HouseSkinHandoff"))
 		assert(intact.Parent == backing and backing:GetAttribute("DrawCount") == 1)
-		-- Its pieces were just sent: the list of files to wait for follows the hit.
 		assert(backing:GetAttribute("RawAssets") == nil and backing:GetAttribute("SkinCount") == 1)
 		assert(backing.Skins:GetChildren()[1].Value == rig)
 		-- Both sources move with this body. Use the taller (8 studs) for clearance.

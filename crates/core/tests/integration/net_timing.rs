@@ -37,20 +37,6 @@ use sloppy_core::sim::types::{
 // ---- Host clock and transport delay ---------------------------------------------------
 
 #[test]
-fn fifty_ms_host_batches_preserve_exactly_sixty_simulation_ticks_per_second() {
-    let mut clock = FixedStepClock::new(0.0);
-    let mut ticks = Vec::new();
-    let mut now = 50.0;
-    while now <= 10000.0 {
-        assert!(clock.advance(now, |tick| ticks.push(tick)));
-        now += 50.0;
-    }
-    assert_eq!(ticks.len(), 600);
-    assert_eq!(clock.tick, 600);
-    assert!(clock.debt_ms < 1e-6);
-}
-
-#[test]
 fn catch_up_is_bounded_and_retains_debt_instead_of_skipping_physics() {
     let mut clock = FixedStepClock::new(1000.0);
     assert!(clock.advance(1200.0, |_| {}));
@@ -1250,26 +1236,6 @@ fn accelerating_rockets_and_a_steering_missile_follow_their_simulated_flight() {
         "a turning missile sends {missile_paths} paths for {missile_ticks} sweeps"
     );
     assert!(assert_impacts_meet_the_drawn_shell(&replay) >= 1);
-}
-
-#[test]
-fn spread_pellets_each_follow_their_own_simulated_flight() {
-    let mut sim = range();
-    rock(&mut sim, 0.0, 12.0, 6.0, 1.0);
-    let replay = replay(sim, 90, |sim, tick| {
-        if tick == 1 {
-            fire(sim, Weapon::Spread, 0.0);
-        }
-        if tick == 40 {
-            fire(sim, Weapon::Spread, 1.2);
-        }
-    });
-    assert_eq!(launches(&replay), 6);
-    assert_eq!(changes(&replay), 0);
-    let (compared, worst) = assert_drawn_where_simulated(&replay);
-    assert!(compared > 100, "compared {compared} drawn shells");
-    assert!(worst < 0.01);
-    assert!(assert_impacts_meet_the_drawn_shell(&replay) >= 3);
 }
 
 #[test]

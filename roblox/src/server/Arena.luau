@@ -918,9 +918,9 @@ local function prepareTimber(covers: { CoverState })
 	end
 end
 
--- Even fully transparent fragments start client downloads. In Village,
--- warm the houses around the first team seats and middle lanes immediately.
--- The two far corners otherwise compete with ground and armor refinements.
+-- Each prepared house replicates about a hundred parts. In Village, stand the houses
+-- around the first team seats and middle lanes at once and space out the rest. Their
+-- meshes load later (HouseWarmup); only a packed or reserved Solo house fetches now.
 -- A two-second shell flight is a priority radius, measured center to center.
 local OPENING_RADIUS = 2 * Config.Weapons.Standard.speed / M
 -- At seven seconds the last two homes were still fetching when a fast
@@ -933,11 +933,6 @@ local SPAWN_HOUSES = 4
 -- client download queue. In Studio a burst put over 1,700 requests in flight.
 local FIELD_START = 0.82
 local FIELD_SPACING = 0.34
--- Outside the Village's own schedule, how long the hidden pieces wait for the client's
--- visible field: the Neighborhood's 2,350 once shared the queue with the 740 parts the
--- player waits for, a cold start of half a minute.
-local HIDDEN_HOLD = 15
-local HIDDEN_POLL = 0.1
 
 local function openingLanes(scale: number): { Vector2 }
 	local blue, red = Layout.spawns(1, scale), Layout.spawns(2, scale)
@@ -1076,16 +1071,10 @@ local function preparePackedHouses(
 	end
 	if Arena.folder == folder and folder.Parent then
 		folder:SetAttribute("PackedMeshes", count)
-		folder:SetAttribute("SpawnPieces", 0)
 		if paced then
 			task.spawn(releaseHybridDraws, folder, houses, openingCount, untimedOpening)
 		end
 	end
-end
-
--- Whether a launching client still waits for the visible field (`Match` sets it).
-Arena.fieldLoading = function(): boolean
-	return false
 end
 
 local function prepareHouses(
@@ -1123,26 +1112,7 @@ local function prepareHouses(
 		end
 		local village = untimedOpening ~= nil and mapId == "Village"
 		local near = if village then orderHouses(houses, Arena.map.scale) else #houses
-		local held = false
-		if not village then
-			while
-				Arena.folder == folder
-				and folder.Parent
-				and Arena.fieldLoading()
-				and os.clock() < started + HIDDEN_HOLD
-			do
-				held = true
-				task.wait(HIDDEN_POLL)
-			end
-			if held then
-				orderHouses(houses, Arena.map.scale)
-			end
-		end
-		local spawnCount = 0
 		local firstBatch = if village then math.min(SPAWN_HOUSES, near) else 0
-		if village and firstBatch == 0 then
-			folder:SetAttribute("SpawnPieces", 0)
-		end
 		local nextField = started + FIELD_START
 		for i, cover in houses do
 			if village and untimedOpening and i > firstBatch then
@@ -1166,18 +1136,7 @@ local function prepareHouses(
 					nextField = os.clock() + FIELD_SPACING
 				end
 				task.spawn(HouseCollapse.prepare, mapId, cover, Arena.debrisFolder)
-				if i <= firstBatch then
-					local pieces = cover.model:FindFirstChild("Bodies")
-					if pieces then
-						pieces:SetAttribute("NearSpawn", true)
-						spawnCount += #pieces:GetChildren()
-					end
-				end
-				-- Houses that waited for the field follow it one by one, nearest first.
-				task.wait(if held then FIELD_SPACING else nil)
-			end
-			if i == firstBatch and folder.Parent then
-				folder:SetAttribute("SpawnPieces", spawnCount)
+				task.wait()
 			end
 		end
 	end)
@@ -1262,9 +1221,6 @@ function Arena.build(
 				MapVisuals.dressCover(map.id, cover.id, cover.model, throwsStandIns(cover.def))
 			end
 		end
-	end
-	if untimedOpening and map.id == "Village" then
-		folder:SetAttribute("SpawnPieces", -1)
 	end
 	if HouseCollapse.hasPacked(map.id) then
 		folder:SetAttribute("PackedMeshes", -1)

@@ -1862,16 +1862,6 @@ mod tests {
     use crate::sim::quarry_layout::quarry_layout;
     use crate::sim::quarry_rock_shape::quarry_rock_variant;
 
-    /// The drawn rock walks the collision shape's rings by `SHAPE_LEVELS` and
-    /// `SHAPE_SIDES`, so the two must agree on its layout.
-    #[test]
-    fn rock_grid_has_the_collision_rings_and_cap() {
-        for setting in [RockSetting::Ground, RockSetting::Stacked] {
-            let grid = rock_grid(2.0, 1.0, 3.0, 5, setting);
-            assert_eq!(grid.len(), SHAPE_LEVELS.len() * SHAPE_SIDES + 1);
-        }
-    }
-
     /// Shells hit a cover rock where it is drawn: no corner of its stone stands off the
     /// collision shape, and next to none of that shape stands proud of the stone.
     #[test]

@@ -71,6 +71,9 @@
 //! `camera` ([`CameraPreferences`]), `nerd_stats` ([`StatsSection`]), `gpu_ms` and
 //! `set_graphics_setting` (the setting itself).
 
+#[cfg(all(test, feature = "stub-gpu"))]
+mod return_tests;
+
 use crate::Shell;
 use crate::events::{EventBatch, PendingEvent, batch_json, take_events, take_events_into};
 use crate::feedback::event_feedback;
@@ -173,8 +176,11 @@ pub struct NetGame {
     view: Presentation,
     commands: CommandBuilder,
     arena: Option<PendingArena>,
-    /// A full state rebuilt the scene; its first frames draw on the next `frame`.
+    /// A full state arrived; its first frames draw on the next `frame`.
     baseline: Option<u32>,
+    /// The round (its id and room epoch) whose baseline the views last showed: another
+    /// one of it keeps them. `None` once another arena begins to build.
+    shown_round: Option<(u64, String)>,
     prepared: bool,
     events: Vec<PendingEvent>,
     /// The sounds drained events play, on the frame clock.
@@ -724,6 +730,7 @@ impl NetGame {
             commands: CommandBuilder::default(),
             arena: None,
             baseline: None,
+            shown_round: None,
             prepared: false,
             events: Vec::new(),
             sounds: SoundPlanner::default(),
@@ -996,6 +1003,7 @@ impl NetGame {
         };
         self.prepared = false;
         self.baseline = None;
+        self.shown_round = None;
         self.view.begin_build(&state);
         self.arena = Some(PendingArena {
             round_id,
@@ -1011,18 +1019,26 @@ impl NetGame {
         self.notice(RoomNotice::ArenaFailed(error));
     }
 
-    /// A full state makes presentation rebuild every model. Draw the first frames before
-    /// the arena takes input again, as the TypeScript `showBaseline` did.
+    /// Draw a full state's first frames before the arena takes input again, as the
+    /// TypeScript `showBaseline` did. A round's first one builds every view. Later ones
+    /// (the player came back to the window, closed the menu, reconnected or lost a
+    /// batch) keep the round's views and match them to it.
     fn show_baseline(&mut self, baseline: u32, now: f64) -> Result<(), PageError> {
         let Self { client, view, .. } = self;
         let Some(display) = client.display() else {
             return Ok(());
         };
-        view.build_scenery(&display.map_theme);
-        view.reset(display);
-        for _ in 0..2 {
+        let round = (client.round_id, client.room_epoch.clone());
+        let kept = self.shown_round.as_ref() == Some(&round) && view.keep_round(display);
+        if !kept {
+            view.build_scenery(&display.map_theme);
+            view.reset(display);
+        }
+        // New models stall the first frames that draw them; kept ones have been drawn.
+        for _ in 0..if kept { 1 } else { 2 } {
             view.render(display, 1.0, 0.0, false).map_err(js_error)?;
         }
+        self.shown_round = Some(round);
         self.graphics.round_started();
         // Controls and score belong on the first playable frame, regardless
         // of how many redraws the join overlay needed.

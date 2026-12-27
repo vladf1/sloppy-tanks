@@ -19,10 +19,8 @@ function setup() {
   roots.push(root);
   for (const dir of ["tools", "assets", "build/models", "src/meshes", "src/shared"])
     mkdirSync(join(root, dir), { recursive: true });
-  copyFileSync(
-    join(import.meta.dir, "../tools/upload-models.ts"),
-    join(root, "tools/upload-models.ts"),
-  );
+  for (const tool of ["upload-models.ts", "open-cloud.ts"])
+    copyFileSync(join(import.meta.dir, "../tools", tool), join(root, "tools", tool));
   const groups: Record<string, object> = {};
   GROUPS.forEach((name, i) => {
     writeFileSync(join(root, "build/models", name + ".glb"), name);

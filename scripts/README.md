@@ -110,7 +110,7 @@ sockets, a hidden page). The suite skips its room checks when the binary is miss
 
 | Check                      | Plays                                                                                                                                                                                                                                                                                                               |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `shell-check.mjs`          | Battle Setup's choices, GO, drive, fire, zoom, V, pause, Settings, the report, a second round with the same bodies                                                                                                                                                                                                  |
+| `shell-check.mjs`          | Battle Setup's choices, GO, drive, fire, zoom, V, pause, Settings, the report, that both stop drawing, a second round with the same bodies                                                                                                                                                                          |
 | `round-check.mjs`          | Every map's start at its spawns, Solo Assault, overview, a collapse, both reports, PLAY AGAIN; bodies and Wasm memory over resets                                                                                                                                                                                   |
 | `geometry-cache-check.mjs` | Each standard map in one profile: a first visit stores its vehicles and scenery, then warm visits alternately build them (`?geometry-cache=off`) and read them back; all draw the same frame with the same GPU resources, and reading back needs no larger Wasm heap (medians)                                      |
 | `first-person-check.mjs`   | V and the HUD's view button, pointer lock, mouse look per CSS pixel at 1x/2x (and as Safari), Esc twice, the retaking click, death and the respawn pick                                                                                                                                                             |
@@ -275,8 +275,16 @@ time on an otherwise idle machine, and report sample counts with outliers.
   out with `--mask 0,0,200,70`, CSS pixels), and a 4K page's HUD text can differ by a few
   dozen pixels between two loads of one build; an A/A capture shows the floor. The JSON report
   and its raw frames go to `artifacts/performance/paired-render/` unless `--out` names a file.
-  Time on an otherwise idle machine; an A/A run (a build against a copy of itself) shows the
+  Time on an otherwise idle machine: it takes the machine lock exclusively (below), so work
+  started under the lock waits for it and it for that work. An A/A run (a build against a copy of itself) shows the
   noise of the moment.
+
+`machine-lock.mjs` is one first-come queue for the whole machine, across worktrees. While
+anyone is timing, start heavy work through it: `bun scripts/machine-lock.mjs shared -- bun
+run wasm` runs beside other shared work and waits for timing runs, and `exclusive -- <command>`
+runs a timing command alone. `status` lists who holds it and who waits. A holder that
+crashes gives up its place by itself, and a wait over 45 minutes (`--wait <minutes>`) exits
+with 75 without running the command. Do not write another lock beside it.
 
 `visual-capture.mjs` captures the same seeded scenes from a static build, for judging how a
 change looks: `bun scripts/visual-capture.mjs --dist <dir> --out <dir>` holds the shell's

@@ -338,6 +338,7 @@ pub fn human_json(tank: &RenderTank, elapsed: f64, timers: &mut EffectTimers) ->
         shield_points: tank.shield_points,
         rapid: tank.rapid,
         speed: tank.speed,
+        drive_fraction: tank.velocity.x.hypot(tank.velocity.z) / vehicle(tank.kind).speed,
         laser: tank.laser,
         respawn: tank.respawn,
         kills: tank.kills,
@@ -466,6 +467,9 @@ pub struct HudHuman {
     pub rapid: f64,
     #[serde(skip)]
     pub speed: f64,
+    /// Actual ground speed relative to cruising speed, for the local engine loop.
+    #[serde(skip)]
+    pub drive_fraction: f64,
     #[serde(skip)]
     pub laser: f64,
     #[serde(skip)]

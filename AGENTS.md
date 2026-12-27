@@ -116,7 +116,7 @@ with it.
 
 ## Normal development and validation
 
-Use Bun 1.4.5 (pinned in `.bun-version` and `package.json`) and Rust through rustup.
+Use Bun 1.5.0 (pinned in `.bun-version` and `package.json`) and Rust through rustup.
 Bun supplies installation, TypeScript checking, script execution and the native
 test runner; Vite, running on Bun, bundles the page and serves it in development.
 `rust-toolchain.toml` pins Rust with rustfmt, clippy and the
@@ -162,8 +162,8 @@ behaves (layout, text, a menu, a shader's colours), build only what you will ope
 fast as it builds: `bun run wasm:fast` (`--fast` works with every `build-wasm.mjs`
 mode), then `DEPLOY_BASE=/ bun x vite build --outDir <dir>` with the default config,
 and lint the other graphics backend with clippy rather than building it. Timing, frame rates, Wasm size and anything published use the optimized
-release build (`bun run wasm`, `wasm:all`, `build:dev`), which every deploy and CI
-build already is. Keep
+release build (`bun run wasm`, `wasm:all`, `build:dev`), which every deploy
+build already is; a pull request's site check builds `wasm-fast` (`SLOPPY_WASM_FAST=1`). Keep
 `--workspace --exclude sloppy-desktop` on focused cargo commands, as `test:rust` and `rust:clippy` have it: `-p sloppy-core` alone, or the
 desktop crate's features, resolve different dependency features and compile Rapier
 and its stack a second time. Linux CI leaves `sloppy-desktop` out, since its window,
@@ -229,6 +229,12 @@ faster. Call counts (wrapping
 the WebGPU or WebGL prototypes) and profiles (CDP profiler, which runs pages
 about twice as fast) explain a result but never time one; the GPU process's CPU,
 sampled with `ps` over fresh browsers, is a separate measurement.
+
+When several agents share the machine, start builds, captures and tests through
+`bun scripts/machine-lock.mjs shared -- <command>`: the paired benchmark takes that lock
+alone, first come first served, so do not write a lock or a load gate of your own. Time a
+merged batch once rather than each patch, and wait on one background job's completion
+instead of stacking `sleep` polls.
 
 ## Simulation contracts
 
@@ -471,6 +477,12 @@ sampled with `ps` over fresh browsers, is a separate measurement.
   has no first-draw compile, so its cold start (Metal cache cleared: `com.apple.metal`
   under `$(getconf DARWIN_USER_CACHE_DIR)`
   `com.apple.WebKit.GPU+org.webkit.Playwright/com.apple.WebKit.GPU/`) is not Safari's.
+- Single player's pause and battle report draw no frames once their picture has
+  settled (`crates/desktop/src/stillness.rs`), so the arena behind them holds still.
+  Every window event and shell action draws again. Anything else that changes such a
+  screen by itself must keep `Session::still_screen` false until it is done, ask egui
+  for a repaint, or call `stillness::wake_loop`; work that only needs the time (the
+  music) belongs in the session's upkeep. Rooms and Battle Setup always draw.
 - Pipelines compile on demand and stay cached; `prepare_step` and `warm_up`
   compile the arena's shadow, reflection and effect variants before the first
   gameplay frame. Validate moving cameras, first-use effects and mid-round
@@ -560,8 +572,8 @@ offline.
   keep for good (`scripts/hashed-assets.ts`): the renderer's textures through the
   page's manifest, and the fonts and previews that `index.html` downloads
   beside the Wasm for the shell (`crates/desktop/src/assets.rs`), which the native
-  apps embed instead. The page downloads no sounds: it makes them from their formulas
-  when it starts (`src/sounds.ts`), and the apps embed MP3s of the same samples. Do not
+  apps embed instead. The page fetches the same MP3s the apps embed through the
+  hashed manifest, loading the score on demand (`audio/web.rs`). Do not
   embed files in the page's Wasm, which downloads again
   with every release that changes its code, nor fetch a runtime file by its plain path
   from the game page.

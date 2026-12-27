@@ -307,8 +307,8 @@
       import webglBinary from "/src/generated/shell-webgl/sloppy-tanks-webgl_bg.wasm?url";
       import webgpuShaders from "/src/generated/shaders/webgpu.json?url";
       import webglShaders from "/src/generated/shaders/webgl.json?url";
+      import { prepareSounds, resumeAudio } from "/src/audio.ts";
       import { startGeometryCache } from "/src/geometry-cache.ts";
-      import { SOUNDS, soundFile } from "/src/sounds.ts";
 
       // An opt-in trace for devices with no inspector at hand: `?trace` turns it on for
       // this browser (`?trace=off` off). Its script (src/trace.js) downloads only then,
@@ -450,9 +450,8 @@
         return { module: response, complete };
       };
 
-      // Safari starts an AudioContext made outside a gesture suspended, and the shell makes
-      // its sound on the frame after GO (audio.rs): resume each on the player's next press,
-      // as the old page's Howler did.
+      // Safari can interrupt an existing context on a call or screen lock.
+      // Resume on the gesture itself, even before the shell gets its next event.
       const AudioContext = window.AudioContext ?? window.webkitAudioContext;
       if (AudioContext) {
         const contexts = [];
@@ -463,7 +462,7 @@
           }
         };
         const resume = () => {
-          for (const context of contexts) if (context.state === "suspended") context.resume();
+          for (const context of contexts) resumeAudio(context);
         };
         for (const type of ["pointerdown", "pointerup", "keydown", "touchend"]) {
           addEventListener(type, resume, { capture: true });
@@ -515,15 +514,6 @@
           );
         }
       }
-      // The sounds are formulas (src/sounds.ts), so the page makes their files rather than
-      // download them, once the downloads above are on their way: about 10 ms for all
-      // thirteen, long before the first shot. Each is pending in `sloppyFiles` until then,
-      // like a download.
-      const sounds = new Promise((resolve) => setTimeout(resolve)).then(() => {
-        for (const sound of SOUNDS) files[`audio/${sound[0]}.wav`] = soundFile(sound);
-      });
-      for (const [name] of SOUNDS) files[`audio/${name}.wav`] = sounds;
-
       // Files only some arenas draw (the Neighborhood's house models) download once the
       // shell asks for them (`assets::request`), wanted before that arena is built.
       // A stalled optional model must still settle so the arena can use
@@ -629,6 +619,9 @@
           unloaded(message(error));
         }
         if (init) {
+          // Only the selected build should trigger audio. The WebGPU download
+          // may have been abandoned for WebGL while checking the adapter.
+          globalThis.sloppyDecodeSound = prepareSounds(assets, complete);
           try {
             await init({ module_or_path: module });
             performance.mark("sloppy:shell-started");

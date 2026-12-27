@@ -224,56 +224,46 @@ fn unbounded_hit_time(
     (time >= 0.0 && time <= limit).then_some(time)
 }
 
+/// The random lanes below always move and rarely have no time left; these stand still, have
+/// none, or run along the hull's side, a millimetre inside or outside it.
 #[test]
-fn the_hull_reach_bound_preserves_tangent_and_stationary_probes() {
-    let mut simulation = Simulation::with_seed(123.0);
+fn the_hull_reach_bound_keeps_stationary_and_tangent_probes() {
+    let mut s = Simulation::with_seed(123.0);
+    let heading: f64 = -1.2;
     for kind in VehicleKind::ALL {
-        let target = simulation
-            .tanks
-            .iter()
-            .position(|tank| tank.kind == kind)
-            .unwrap();
+        let target = s.tanks.iter().position(|tank| tank.kind == kind).unwrap();
+        place_tank(&mut s, target, 0.0, 0.0, Some(heading));
         let hull = tank_hull(kind);
-        for heading in [
-            0.0,
-            std::f64::consts::FRAC_PI_4,
-            std::f64::consts::FRAC_PI_2,
-            -1.2,
-        ] {
-            place_tank(&mut simulation, target, 0.0, 0.0, Some(heading));
-            for side in [-1.0, 1.0] {
-                for inset in [-0.00001, 0.0, 0.00001] {
-                    let x = hull.center.x + side * (hull.size.x / 2.0 + SHELL_HIT_RADIUS + inset);
-                    for along in [0.0, -6.0] {
-                        let z = hull.center.z + along;
-                        for speed in [0.0, 1.0, 40.0] {
-                            let probe = ShotProbe {
-                                x: x * heading.cos() + z * heading.sin(),
-                                y: None,
-                                z: -x * heading.sin() + z * heading.cos(),
-                                vx: heading.sin() * speed,
-                                vz: heading.cos() * speed,
-                                ignored: None,
-                            };
-                            for limit in [0.0, 0.1, 8.0] {
-                                let tank = &simulation.tanks[target];
-                                assert_eq!(
-                                    tank_hit_time(
-                                        &simulation,
-                                        &probe,
-                                        tank,
-                                        limit,
-                                        0.0,
-                                        0.0,
-                                        HullAt::Body
-                                    ),
-                                    unbounded_hit_time(&simulation, &probe, tank, limit, 0.0, 0.0),
-                                    "{kind:?} heading={heading} side={side} inset={inset} along={along} speed={speed} limit={limit}"
-                                );
-                            }
-                        }
-                    }
-                }
+        for inset in [-0.001, 0.001] {
+            for (along, speed, limit) in [
+                (0.0, 0.0, 0.0),
+                (0.0, 0.0, 8.0),
+                (0.0, 40.0, 0.0),
+                (-6.0, 0.0, 8.0),
+                (-6.0, 40.0, 0.0),
+                (-6.0, 40.0, 8.0),
+            ] {
+                let x = hull.center.x + hull.size.x / 2.0 + SHELL_HIT_RADIUS + inset;
+                let z = hull.center.z + along;
+                let probe = ShotProbe {
+                    x: x * heading.cos() + z * heading.sin(),
+                    y: None,
+                    z: -x * heading.sin() + z * heading.cos(),
+                    vx: heading.sin() * speed,
+                    vz: heading.cos() * speed,
+                    ignored: None,
+                };
+                let tank = &s.tanks[target];
+                let hit = tank_hit_time(&s, &probe, tank, limit, 0.0, 0.0, HullAt::Body);
+                let case =
+                    format!("{kind:?} inset {inset} along {along} speed {speed} limit {limit}");
+                assert_eq!(
+                    hit,
+                    unbounded_hit_time(&s, &probe, tank, limit, 0.0, 0.0),
+                    "{case}"
+                );
+                let reaches = along == 0.0 || speed * limit > 0.0;
+                assert_eq!(hit.is_some(), inset < 0.0 && reaches, "{case}");
             }
         }
     }

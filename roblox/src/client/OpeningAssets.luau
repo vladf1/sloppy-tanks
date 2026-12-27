@@ -425,49 +425,17 @@ function OpeningAssets.ready(): boolean
 	return not launch.active
 end
 
--- Invisible fragments already start their own fetches. Track only the
--- spawn houses and only after the count has replicated. Keep a real
--- carrier per URI for a failed fetch, without preloading distant rubble.
-local function trackSpawnPieces(run: Launch): boolean
+-- The houses' hidden bodies wait outside the Workspace until the game has started
+-- (HouseWarmup), so only the packed experiment's colliders hold the opening.
+local function packedArrived(run: Launch): boolean
 	local arena = run.arena
-	local expected = arena and arena:GetAttribute("SpawnPieces")
 	local packed = arena and arena:GetAttribute("PackedMeshes")
 	local match = storage:FindFirstChild("Match")
-	if match and match:GetAttribute("Phase") == "playing" then
-		return true
-	end
-	if typeof(packed) == "number" then
-		-- A full-map typed preload can stall the whole opening and the
-		-- renderer can request the skins again on reveal. Wait for the
-		-- original collision bodies. Each house guards its own visual swap.
-		return packed >= 0
-	end
-	if not arena or not expected or expected == 0 then
-		return true
-	end
-	if expected < 0 then
-		return false
-	end
-	local covers = arena:FindFirstChild("Cover")
-	if not covers then
-		return false
-	end
-	local count = 0
-	for _, cover in covers:GetChildren() do
-		local pieces = cover:FindFirstChild("Bodies")
-		if pieces and pieces:GetAttribute("NearSpawn") then
-			for _, part in pieces:GetChildren() do
-				if part:IsA("MeshPart") then
-					count += 1
-					local id = part.MeshContent.Uri
-					if id then
-						run.requested[id] = part
-					end
-				end
-			end
-		end
-	end
-	return count >= expected
+	-- A full-map typed preload can stall the whole opening and the renderer can request
+	-- the skins again on reveal. Each house guards its own visual swap.
+	return typeof(packed) ~= "number"
+		or packed >= 0
+		or (match ~= nil and match:GetAttribute("Phase") == "playing")
 end
 
 -- Warm the arena while the player browses. Solo and untimed Team
@@ -558,10 +526,10 @@ local function prepare(run: Launch)
 		local drawStarted: number? = nil
 		local steadySince: number? = nil
 		local sawTextureFetch = false
-		local spawnTracked = false
-		local retriedSpawn: { [string]: boolean } = {}
-		local spawnRetries = 0
-		local nextSpawnCheck = 0
+		local packedTracked = false
+		local retriedMeshes: { [string]: boolean } = {}
+		local meshRetries = 0
+		local nextPackedCheck = 0
 		local meshLimit = DRAW_FETCH_LIMIT
 		local textureLimit = TEXTURE_FETCH_LIMIT
 		local drawChecked = false
@@ -603,21 +571,21 @@ local function prepare(run: Launch)
 			elseif run.pending == 0 then
 				drawStarted = drawStarted or now
 				local elapsed = now - drawStarted
-				if not spawnTracked and now >= nextSpawnCheck then
-					spawnTracked = trackSpawnPieces(run)
+				if not packedTracked and now >= nextPackedCheck then
+					packedTracked = packedArrived(run)
 					-- A late server upload can consume almost the entire draw
 					-- window before the client sees its first fragment. Allow
 					-- those meshes one fetch window from arrival, at most once.
-					if spawnTracked and nextSpawnCheck > 0 then
+					if packedTracked and nextPackedCheck > 0 then
 						meshLimit = math.min(elapsed, DRAW_FETCH_LIMIT) + DRAW_FETCH_LIMIT
 					end
-					nextSpawnCheck = now + REPLICATION_RETRY
+					nextPackedCheck = now + REPLICATION_RETRY
 				end
 				if run.pending > 0 or run.justStaged then
 					task.wait()
 					continue
 				end
-				local meshLoading, activeTextures = not spawnTracked, 0
+				local meshLoading, activeTextures = not packedTracked, 0
 				local vehicleTexture = false
 				local retry: { MeshPart }? = nil
 				for id, kind in run.requested do
@@ -633,14 +601,14 @@ local function prepare(run: Launch)
 					else
 						run.requested[id] = nil
 						if
-							not retriedSpawn[id]
+							not retriedMeshes[id]
 							and kind ~= "mesh"
 							and (
 								status == Enum.AssetFetchStatus.Failure
 								or status == Enum.AssetFetchStatus.TimedOut
 							)
 						then
-							retriedSpawn[id] = true
+							retriedMeshes[id] = true
 							local batch = retry or {}
 							table.insert(batch, kind)
 							retry = batch
@@ -651,15 +619,15 @@ local function prepare(run: Launch)
 					-- Replicated houses can fail on different frames. Give each
 					-- URI one retry within the original mesh deadline.
 					-- None is common on warm runs and never requests a retry.
-					spawnRetries += 1
+					meshRetries += 1
 					task.spawn(function()
 						pcall(function()
 							ContentProvider:PreloadAsync(retry)
 						end)
-						spawnRetries -= 1
+						meshRetries -= 1
 					end)
 				end
-				meshLoading = meshLoading or spawnRetries > 0
+				meshLoading = meshLoading or meshRetries > 0
 				-- A lone stalled texture keeps its normal limit. Give two
 				-- competing downloads one retry window. Only a field still
 				-- backed up behind the vehicle then uses the remaining opening

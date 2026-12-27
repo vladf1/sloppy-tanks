@@ -4,11 +4,11 @@ A browser tank game with destructible cover, team battles and solo survival. The
 
 ## Run
 
-Use [Bun](https://bun.sh/docs/installation) 1.4.5 and Rust through [rustup](https://rustup.rs). On macOS:
+Use [Bun](https://bun.sh/docs/installation) 1.5.0 and Rust through [rustup](https://rustup.rs). On macOS:
 
 ```sh
 brew install rustup                 # once per machine
-curl -fsSL https://bun.com/install | bash -s "bun-v1.4.5"
+curl -fsSL https://bun.com/install | bash -s "bun-v1.5.0"
 export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 rustup toolchain install        # in the checkout: the toolchain rust-toolchain.toml pins
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
@@ -130,6 +130,8 @@ by code or invite link still shows it.
 | V / ◎ button       | Toggle the first-person view from the turret             |
 | Escape / Pause     | Pause                                                    |
 | ⚙ button           | Settings: sound, graphics, debug tools, privacy          |
+
+In Settings, **Master volume** controls all audio. Turn **Music** down to zero to keep only the engine and battle effects. Choose **Save** to keep both levels. In the browser, sound starts after a click, tap or key press. The garage theme plays in setup and between rounds. Each map has its own battle score, including the two debug maps. Pine Village has a woodwind and horn theme, Harbor Havoc a breakbeat, Dusty Dig a desert guitar chase and Neighborhood a funk groove. The score quiets when you pause and the engine rises with the tank's speed. Listen for the snap of a falling tree, the thud of its crown landing, falling roofs and the watchtower hitting the ground.
 
 Settings' **Graphics: Auto / High / Medium / Low** is saved like the other choices. Auto keeps the frame rate smooth: desktops start with the full picture, while tablets and phones start on Medium at one rendered pixel per CSS pixel, tablets without multisampling. As the frames allow, Auto lowers or raises the 3D scene's resolution in small steps and the quality tier with it. High is the full picture; Medium drops ambient occlusion and fine ground and cloud detail; Low also drops bloom and halves the shadow map. A fixed tier draws at full resolution and never adapts, and High also keeps multisampling on a tablet after a reload. Stats for nerds (`?debug`, then N) shows the tier, the render scale and the GPU's frame time.
 
@@ -286,10 +288,11 @@ only an ad-hoc signature and runs on the Mac that built it. Build through the sc
 content version multiplayer joins send, which must match the servers' (the same one the
 page carries), as well as the release and commit Battle Setup shows. It adds the Apple silicon
 and Windows targets with rustup when they are missing and uses the `desktop` Cargo profile, which
-optimizes everything for speed with fat LTO and one codegen unit. Pull-request artifacts use
-ThinLTO and parallel code generation to compile faster; main's releases and local builds
+optimizes everything for speed with fat LTO and one codegen unit. Pull-request artifacts skip
+LTO and use parallel code generation to compile faster (do not measure performance on them); App Store builds, main's Windows release and local builds
 keep the full release optimization. CI keeps separate caches for these compiler settings:
-each PR's first app build seeds its ThinLTO cache, and later pushes reuse it. Release
+[seed-windows-cache.yml](.github/workflows/seed-windows-cache.yml) seeds the pull requests'
+Windows cache on main, which builds the iOS simulator app as they do and so shares its cache. Release
 builds use the fat-LTO cache from main. `cargo run -p sloppy-desktop` works for quick local
 tries, but servers refuse its unstamped content version. The
 [Apps workflow](.github/workflows/desktop.yml) builds the Windows executable and the iOS
@@ -400,16 +403,16 @@ its bottom-left corner (`links::APP_STORE`).
 
 Runtime textures, tank previews and sounds are checked in under `public/`. Development and production builds use these files directly. Regenerate them only when changing artwork or sound:
 
-| Command                         | Output / requirements                                                                                                            |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `bun run generate:textures`     | Procedural pickup, house, barrel and armor artwork, followed by texture optimization; requires `cwebp`                           |
-| `bun run optimize:textures`     | Optimized runtime textures from preserved sources; requires `cwebp`                                                              |
-| `bun run generate:ammo`         | The four special-ammunition pictograms; requires `cwebp`                                                                         |
-| `bun run generate:pickup-atlas` | The shared pickup atlas, painted procedurally by its generator script alone; also run by `generate:textures` and `generate:ammo` |
-| `bun run generate:previews`     | Tank selection WebPs rendered from the actual models; requires Google Chrome                                                     |
-| `bun run generate:audio`        | The native apps' thirteen MP3 effects (the page makes its own, `src/sounds.ts`); requires FFmpeg                                 |
-| `bun run generate:favicon`      | `public/favicon.svg`, from the square game icon                                                                                  |
-| `bun run generate:app-icons`    | The favicon, Home Screen icons in `public/icons/` and Mac app icon from `assets/game-icon.png`                                   |
+| Command                           | Output / requirements                                                                                                            |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `bun run generate:textures`       | Procedural pickup, house, barrel and armor artwork, followed by texture optimization; requires `cwebp`                           |
+| `bun run optimize:textures`       | Optimized runtime textures from preserved sources; requires `cwebp`                                                              |
+| `bun run generate:ammo`           | The four special-ammunition pictograms; requires `cwebp`                                                                         |
+| `bun run generate:pickup-atlas`   | The shared pickup atlas, painted procedurally by its generator script alone; also run by `generate:textures` and `generate:ammo` |
+| `bun run generate:previews`       | Tank selection WebPs rendered from the actual models; requires Google Chrome                                                     |
+| `bun run generate:audio <folder>` | Encode edited WAV masters from the given folder to matching MP3s in `public/audio/` with FFmpeg and libmp3lame                   |
+| `bun run generate:favicon`        | `public/favicon.svg`, from the square game icon                                                                                  |
+| `bun run generate:app-icons`      | The favicon, Home Screen icons in `public/icons/` and Mac app icon from `assets/game-icon.png`                                   |
 
 On macOS, install the offline encoders with `brew install webp ffmpeg`.
 
@@ -474,9 +477,10 @@ and the SSH fallback.
 
 `DEPLOY_BASE` controls the Vite asset URLs. The page is one WebAssembly file (the shell,
 with the engine and menus), emitted as a hashed asset, beside the textures it fetches and
-the fonts and tank previews `index.html` downloads with it (the page makes its sounds
-itself, from the formulas in `src/sounds.ts`). Its shader stages come
-as a hashed JSON file of their own, one per graphics backend, which `bun run wasm`
+the fonts and tank previews `index.html` downloads with it. Once the binary has
+downloaded, the page fetches the short MP3 effects, starting with combat sounds.
+The first click, tap or key press starts decoding them. Music loads on demand.
+The shell's shader stages come as a hashed JSON file per graphics backend, which `bun run wasm`
 generates (`crates/render/src/shader/tables.rs`). Those files keep
 their plain paths under `public/` for the tools and fixtures, and the build also emits
 each under a content-hashed name in `assets/`, with a manifest in the game page that
@@ -523,3 +527,37 @@ The game page goes this way for its ETag: Cloudflare sends its own compressed co
 HTML file without one, so each visit downloaded the whole page, while the precompressed
 copy keeps the asset service's ETag and a returning visit gets a 304
 (`curl -sI -H 'Accept-Encoding: br' <site>/` shows `etag`).
+
+### What a returning player downloads after a release
+
+A release that changes code renames the page's binary, so a returning player would
+download all 2.3 MB of it again. A browser with Compression Dictionary Transport (RFC
+9842: Chrome and Edge 130 and newer) offers the binary it already has, and the Worker
+answers with only the difference, about 0.03 MB for a small change and 0.3 MB for a large
+one. The shader tables go the same way. After precompressing, both deploys run
+`deploy/site/deltas.mjs`: it reads the site's list of versions (`/dictionaries.json`),
+downloads the Brotli copies of the last five versions of each file, and writes the
+difference from each beside the new file, checked by decoding it. The old copies and the
+list go out again with the build, for the next deploy to read. When the site cannot be
+read, the release goes out without deltas and players get the Brotli copies.
+
+Cloudflare removes the headers this needs until the `sloppytanks.com` zone passes them
+through, and until then every player gets the Brotli copies. The setting is in beta, and
+switching it off again brings the full downloads back at once. To
+turn it on, open **Speed > Settings > Content Optimization** and switch on **Shared
+Dictionaries**, or set `shared_dictionary_mode` to `passthrough` through the API. It covers
+both `sloppytanks.com` and `dev.sloppytanks.com`. Players' browsers keep a dictionary only
+from a download made while it is on, so the first release after that is still a full
+download. To check it, once two releases with different code have gone out:
+
+```sh
+site=https://sloppytanks.com
+versions=$(curl -s $site/dictionaries.json | jq -c '."/assets/sloppy-tanks_bg-*.wasm"')
+new=$(jq -r '.[0].path' <<<"$versions")
+old=$(jq -r '.[1].sha256' <<<"$versions" | xxd -r -p | base64)
+curl -s -o /dev/null -D - -H 'Accept-Encoding: br, dcb' -H "Available-Dictionary: :$old:" "$site$new"
+```
+
+It works when the answer has `content-encoding: dcb`, a `use-as-dictionary` header and a
+small `content-length`. `content-encoding: br` without `use-as-dictionary` means that
+Cloudflare still removes the headers.

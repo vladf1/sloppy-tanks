@@ -108,18 +108,20 @@ ${joinProbe.replace(
   `firstDraw(tank)
 				task.wait(2.1)
 				local pieces, ids = 0, {}
-				for _, house in workspace.Arena.Cover:GetChildren() do
-					local bodies = house:FindFirstChild("Bodies")
-					if bodies then
-						for _, part in bodies:GetChildren() do
-							if part:IsA("MeshPart") then
-								pieces += 1
-								local uri = part.MeshContent.Uri
-								if uri then ids[uri] = true end
-							end
+				local function count(bodies)
+					for _, part in bodies:GetChildren() do
+						if part:IsA("MeshPart") then
+							pieces += 1
+							local uri = part.MeshContent.Uri
+							if uri then ids[uri] = true end
 						end
 					end
 				end
+				for _, house in workspace.Arena.Cover:GetChildren() do
+					local bodies = house:FindFirstChild("Bodies")
+					if bodies then count(bodies) end
+				end
+				for _, bodies in storage.HouseBodies:GetChildren() do count(bodies) end
 				local unique = 0
 				for _ in ids do unique += 1 end
 				print("HouseCold", pieces, unique)

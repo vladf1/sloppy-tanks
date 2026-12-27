@@ -118,7 +118,6 @@ function HudPodium.show(parent: Frame, result: any, tall: boolean, animate: bool
 	if animate then
 		UI.pop(banner)
 		if won then
-			Sounds.play("victoryBass")
 			Sounds.play("victory")
 		elseif mine then
 			Sounds.play("defeat")

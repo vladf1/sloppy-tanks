@@ -1,9 +1,8 @@
 //! The game's runtime files of `public/`, by their path there
 //! (`textures/ground/village-ground.webp`): embedded in a native binary (`build.rs`); in
-//! a page, the fonts and previews `index.html` fetches beside the Wasm, the sounds it
-//! makes (`audio/<name>.wav`, `src/sounds.ts`) and the files the shell [`request`]s,
-//! which it leaves in `globalThis.sloppyFiles` (the
-//! renderer fetches its textures itself).
+//! a page, the fonts and previews `index.html` fetches beside the Wasm and the files
+//! the shell [`request`]s, left in `globalThis.sloppyFiles`. The renderer and audio
+//! mixer fetch textures and sounds separately.
 
 use std::borrow::Cow;
 

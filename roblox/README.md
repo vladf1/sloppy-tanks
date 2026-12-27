@@ -213,7 +213,7 @@ enabled. A separate production experience will have its own data store.
 | Gamepad              | Left stick drive, right stick aim, R2 fire, L2 mine, L1/R1 ammo, Y battle menu |
 | Touch                | Push DRIVE to move. Tap FIRE to shoot or hold to keep firing. In Classic, drag FIRE to aim and release to shoot. Slide back to your starting point to cancel. Tap the field to aim and fire directly. In Cockpit, push either stick sideways to turn. Drag FIRE to turn while shooting. |
 
-Adjust volume in the Roblox menu. In the game settings, leave **Effects Quality** on
+Adjust master volume in the Roblox menu. In **Settings**, drag **Music** and choose **Save** to keep the level on your account. Zero silences the score and results music while keeping the engine and combat effects audible. Each map has its own score. Trees snap and land in two stages, and roofs and the watchtower crash when they hit. In the game settings, leave **Effects Quality** on
 **Auto** to adapt effects like smoke, debris and shadows to your frame rate.
 
 ## Layout

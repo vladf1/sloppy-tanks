@@ -1,0 +1,38 @@
+# Pull requests build the Windows app without LTO (desktop.yml), which main never does, and a
+# pull request can restore only its own caches and main's. This builds it on main whenever
+# the dependencies or the compiler change, so a pull request's first run does not compile
+# them all. The cache name and the settings must match desktop.yml's Windows job.
+name: Seed the pull-request Windows cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - ".cargo/**"
+      - "rust-toolchain.toml"
+      - ".github/actions/setup/**"
+      - ".github/workflows/seed-windows-cache.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seed-windows-cache
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          cargo-cache: desktop-windows-off-16
+          js-dependencies: "false"
+      - run: bun scripts/build-desktop.mjs --windows
+        env:
+          CARGO_PROFILE_DESKTOP_LTO: "off"
+          CARGO_PROFILE_DESKTOP_CODEGEN_UNITS: "16"

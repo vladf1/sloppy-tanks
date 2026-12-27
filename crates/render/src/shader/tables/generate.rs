@@ -370,6 +370,13 @@ mod tests {
             let registry = format!("{:016x}", effects.fingerprint());
             let json = encode(backend, &entries, &registry);
             let (tables, decoded) = decode(&json);
+            // Each line is kept once: the closed WebGPU set holds well under the million
+            // bytes of its texts one after another.
+            if backend == Backend::WebGpu {
+                let texts = tables["texts"].as_array().unwrap().len();
+                assert!(texts > 100, "{texts} texts");
+                assert!(json.len() < 1_000_000, "{} bytes", json.len());
+            }
             assert_eq!(tables["format"], FORMAT);
             assert_eq!(tables["backend"], backend.name());
             assert_eq!(tables["sources"], SOURCES);
@@ -433,16 +440,5 @@ mod tests {
             };
             assert_eq!(keys.contains(&received), backend == Backend::WebGl);
         }
-    }
-
-    /// The tables keep each line once: the closed WebGPU set holds well under the
-    /// million bytes of its texts one after another.
-    #[test]
-    fn tables_store_lines_once() {
-        let json = tables_json(Backend::WebGpu);
-        let (tables, _) = decode(&json);
-        let texts = tables["texts"].as_array().unwrap().len();
-        assert!(texts > 100, "{texts} texts");
-        assert!(json.len() < 1_000_000, "{} bytes", json.len());
     }
 }

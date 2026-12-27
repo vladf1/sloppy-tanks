@@ -31,7 +31,33 @@ local FallenPieces = require(script.Parent.FallenPieces)
 local M = Config.M
 local Effect = Net.remote("Effect")
 
+-- Emit one cue per group of roof sheets that reach the rubble together.
+local ROOF_INTERVAL = 0.26
+local roofTimes: { [any]: number } = setmetatable({}, { __mode = "k" }) :: any
+local function roofLanding(cover: any, at: Vector3)
+	local now = FallenPieces.now()
+	if now - (roofTimes[cover] or -math.huge) >= ROOF_INTERVAL then
+		roofTimes[cover] = now
+		Effect:FireAllClients({ kind = "roofLand", position = at })
+	end
+end
+
 local HouseCollapse = {}
+
+-- Where untouched houses' bodies wait for their first hit. Clients fetch the mesh of
+-- every part in the Workspace, even an invisible one: in a cold join those thousands of
+-- requests held back the field's own art. Here they replicate without being fetched, and
+-- each client warms them behind the game (HouseWarmup.luau).
+local parked = Instance.new("Folder")
+parked.Name = Config.ParkedHousesName
+parked.Parent = ReplicatedStorage
+
+-- A reserved Solo arrival waits until the client has fetched every house's bodies
+-- (OpeningAssets.waitForSoloDamage), so its houses keep theirs in the world.
+local parking = true
+function HouseCollapse.keepBodiesInWorld()
+	parking = false
+end
 
 -- The share of a house's dust and litter its entry throws up (entry_structure.rs
 -- ENTRY_DUST over house_structure.rs COTTAGE_DUST).
@@ -126,8 +152,6 @@ type Standing = {
 	building: boolean,
 	-- Standing hidden behind the drawn mesh, untouched yet (`prepare`).
 	hidden: boolean,
-	-- When its pieces were put in the world, where clients start to fetch them.
-	sent: number?,
 	-- Threads waiting for the bodies to stand.
 	ready: { thread },
 }
@@ -643,7 +667,12 @@ local function release(
 				hinge,
 				state.structure.landingSpeed,
 				budget,
-				turned.Position
+				turned.Position,
+				if slope
+					then function(at)
+						roofLanding(cover, at)
+					end
+					else nil
 			),
 		})
 	end
@@ -765,24 +794,17 @@ end
 -- These are the existing, non-physical draw parts. The arena owns the brief
 -- overlap so a first-hit collapse can still destroy its cover model at once.
 local HANDOFF_SECONDS = 2
--- Whether a house's pieces were sent so recently that a client may still be fetching
--- them: a hit then keeps the intact art up until they draw, or the house blinks out.
-local FRESH_SECONDS = 10
-local function fresh(state: Standing): boolean
-	return state.sent ~= nil and os.clock() - state.sent < FRESH_SECONDS
-end
-
-local function handoff(state: Standing, sentJustNow: boolean): Model?
+local function handoff(state: Standing, waitForRaw: boolean): Model?
 	local model = state.model
 	local covers = model.Parent
 	local arena = covers and covers.Parent
-	if not arena or not (state.bones or sentJustNow) then
+	if not (state.bones or waitForRaw) or not arena then
 		return nil
 	end
 	local original = Instance.new("Model")
 	original.Name = "HouseSkinHandoff"
 	original:SetAttribute("CoverId", model:GetAttribute("CoverId"))
-	if not state.hybrid and not sentJustNow then
+	if not waitForRaw then
 		original:SetAttribute("RawAssets", "")
 	end
 	original.WorldPivot = state.frame
@@ -806,7 +828,7 @@ end
 
 -- Resolve the usual draw assets after this hit has removed its broken
 -- pieces. A mesh can already have moved into Debris by then.
-local function hybridAssets(state: Standing): string
+local function rawAssets(state: Standing): string
 	local seen: { [string]: boolean } = {}
 	for _, parts in state.pieces or {} do
 		for _, part in parts do
@@ -844,7 +866,6 @@ local function releasePrepared(state: Standing): boolean
 		return false
 	end
 	staged.Parent = state.model
-	state.sent = os.clock()
 	return true
 end
 
@@ -871,15 +892,16 @@ local function showBodies(state: Standing)
 	end
 end
 
--- Expose the damaged bodies when damage lands. Footing skins can require
--- another renderer fetch at that instant, so let their clients retire the art.
+-- Expose the damaged bodies when damage lands. Footing skins can require another
+-- renderer fetch at that instant, and parked bodies may not have been fetched at all,
+-- so let their clients retire the art.
 local function reveal(state: Standing)
 	if not state.hidden then
 		return
 	end
 	state.hidden = false
-	local sentJustNow = fresh(state)
-	local original = handoff(state, sentJustNow)
+	local waitForRaw = state.hybrid or (parking and not state.motion)
+	local original = handoff(state, waitForRaw)
 	if not original then
 		showBodies(state)
 	end
@@ -905,10 +927,10 @@ local function reveal(state: Standing)
 	original:SetAttribute("DrawCount", draws)
 	original:AddTag(Config.PackedHouseHandoffTag)
 	showBodies(state)
-	if state.hybrid or sentJustNow then
+	if waitForRaw then
 		task.defer(function()
 			if original.Parent then
-				original:SetAttribute("RawAssets", hybridAssets(state))
+				original:SetAttribute("RawAssets", rawAssets(state))
 			end
 		end)
 	end
@@ -963,7 +985,6 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 		motion = nil,
 		hybrid = false,
 		staged = nil,
-		sent = nil,
 		gone = {},
 		waiting = {},
 		building = true,
@@ -1074,9 +1095,12 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 	end
 	if deferDraw and current.hybrid then
 		current.staged = folder
+	elseif hidden and parking and not staging then
+		current.staged = folder
+		folder:SetAttribute("At", frame.Position)
+		folder.Parent = parked
 	else
 		folder.Parent = model
-		current.sent = os.clock()
 	end
 	current.pieces = pieces
 	current.building = false

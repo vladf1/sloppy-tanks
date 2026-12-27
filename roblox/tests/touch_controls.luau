@@ -684,11 +684,13 @@ return function(test: (string, () -> ()) -> (), shared: (string) -> any, root: s
 			HudNerds = { init = noop, recordUpdate = noop },
 			TankStyle = stub,
 			Effects = stub,
+			Sounds = { update = noop },
 			SceneryClones = stub,
 			WorldHud = stub,
 			OpeningAssets = { init = noop, spawned = noop },
 			HouseSkinHandoff = { init = noop },
 			HouseSkinMotion = { init = noop },
+			HouseWarmup = { init = noop },
 		}, {
 			FindFirstChild = function()
 				return folder

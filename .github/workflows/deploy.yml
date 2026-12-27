@@ -1,8 +1,13 @@
 name: Build and deploy
 
 on:
+  # The site and the server hold nothing of the Roblox port, so a merge that changes only
+  # it deploys nothing and pushes no server image. To send such a commit to TestFlight,
+  # which needs its image, run this workflow by hand on main first.
   push:
     branches: [main]
+    paths-ignore:
+      - "roblox/**"
   workflow_dispatch:
 
 permissions:
@@ -55,6 +60,12 @@ jobs:
           name: site
           path: dist
       - run: bun deploy/site/precompress.mjs dist
+      # Reads the last versions from the live site. A release never waits long for its
+      # deltas or fails for want of them.
+      - name: Prepare what returning players download
+        run: bun deploy/site/deltas.mjs dist https://sloppytanks.com
+        timeout-minutes: 10
+        continue-on-error: true
       - name: Deploy the site and redirect Workers
         run: |
           bun run wrangler deploy --config deploy/site/production.wrangler.jsonc \

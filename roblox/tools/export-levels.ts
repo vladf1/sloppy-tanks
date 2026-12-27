@@ -21,9 +21,29 @@ const check = process.argv.includes("--check");
 const checkAssets = check && process.argv.includes("--assets");
 const houseHybrid = process.argv.includes("--house-hybrid");
 
+// While the crates it reads have uncommitted edits, the exporter builds incrementally,
+// which takes a fraction of the compiler work after each edit and writes the same bytes.
+// A clean checkout builds plainly, so Kache can restore the crates another worktree
+// compiled, which it cannot do for incremental builds.
+// So does one where Git cannot say, as in a source archive.
+function cratesEdited(): boolean {
+  try {
+    const status = Bun.spawnSync(["git", "status", "--porcelain", "--", "crates"], {
+      cwd: join(roblox, ".."),
+    });
+    return status.success && status.stdout.length > 0;
+  } catch {
+    return false; // Git is not installed.
+  }
+}
+
 const build = Bun.spawnSync(["cargo", "build", "--release", "--quiet"], {
   cwd: crate,
-  env: { ...process.env, CARGO_TARGET_DIR: target },
+  env: {
+    ...process.env,
+    CARGO_TARGET_DIR: target,
+    ...(cratesEdited() ? { CARGO_PROFILE_RELEASE_INCREMENTAL: "true" } : {}),
+  },
   stdout: "inherit",
   stderr: "inherit",
 });

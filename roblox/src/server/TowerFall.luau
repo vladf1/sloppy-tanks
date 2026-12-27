@@ -248,7 +248,7 @@ function TowerFall.fall(options: {
 			})
 		end
 		Effect:FireAllClients({
-			kind = "houseFall",
+			kind = "towerLand",
 			position = Vector3.new(where.X, 0, where.Z),
 		})
 	end

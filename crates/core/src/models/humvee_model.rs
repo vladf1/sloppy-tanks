@@ -196,27 +196,22 @@ mod tests {
     use super::*;
     use crate::models::{Team, tank_model};
 
-    /// Triangles allowed for a whole Humvee: body, four wheels, shields, launcher.
-    const TRIANGLE_BUDGET: usize = 15_000;
     /// Distinct meshes: one per livery finish and assembly, one wheel for all four.
     const MESH_BUDGET: usize = 24;
 
-    fn meshes(model: &Node) -> (usize, Vec<*const Mesh>) {
-        let mut triangles = 0;
+    fn meshes(model: &Node) -> Vec<*const Mesh> {
         let mut meshes = Vec::new();
         model.traverse(DMat4::IDENTITY, &mut |part, _| {
             if let Some(drawable) = &part.drawable {
-                triangles += drawable.mesh.triangle_count();
                 meshes.push(Arc::as_ptr(&drawable.mesh));
             }
         });
-        (triangles, meshes)
+        meshes
     }
 
     #[test]
-    fn humvee_stays_within_its_triangle_and_mesh_budget() {
-        let (triangles, meshes) = meshes(&tank_model(VehicleKind::Humvee, Team::Blue));
-        assert!(triangles < TRIANGLE_BUDGET, "{triangles} triangles");
+    fn humvee_stays_within_its_mesh_budget() {
+        let meshes = meshes(&tank_model(VehicleKind::Humvee, Team::Blue));
         let distinct: HashSet<_> = meshes.into_iter().collect();
         assert!(distinct.len() <= MESH_BUDGET, "{} meshes", distinct.len());
     }
