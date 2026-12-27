@@ -441,7 +441,7 @@ impl Frame {
         let config = &mut self.canvas.config;
         if (config.width, config.height) != canvas {
             (config.width, config.height) = canvas;
-            self.canvas.surface.configure(&gpu.device, config);
+            self.canvas.configure(&gpu.device);
             self.backdrop = None;
         }
         if self.scene_size() == scene {
@@ -625,9 +625,7 @@ impl Frame {
     /// when a frame's GPU work overruns a display frame and never raises it again on
     /// its own; a configuration starts its pacing afresh.
     pub fn reset_canvas_pacing(&mut self, gpu: &Gpu) {
-        self.canvas
-            .surface
-            .configure(&gpu.device, &self.canvas.config);
+        self.canvas.configure(&gpu.device);
     }
 
     /// The GPU time of the latest finished frame in milliseconds, once: `None` until a

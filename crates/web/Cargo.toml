@@ -29,6 +29,8 @@ labs = ["js-api"]
 # `Game` and `NetGame` as plain Rust for the desktop shell (`crates/desktop`), drawing
 # with the renderer's native wgpu.
 native = ["sloppy-render/native"]
+# The room's tests on a device that draws nothing (`sloppy-render`'s `stub-gpu`).
+stub-gpu = ["native", "sloppy-render/stub-gpu"]
 
 [dependencies]
 sloppy-core.workspace = true

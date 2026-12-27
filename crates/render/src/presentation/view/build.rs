@@ -14,8 +14,8 @@ use sloppy_core::sim::tower_structure::tower_structure;
 use sloppy_core::sim::{CoverKind, PickupKind, RenderState, Team, VehicleKind};
 
 use super::{
-    CoverPlan, DEBRIS_SHAPES, Lifetime, PendingScenery, Preparation, Presentation, SAMPLE_WRECK,
-    SceneryModel, model_catalog,
+    CoverPlan, CoverSite, DEBRIS_SHAPES, Lifetime, PendingScenery, Preparation, Presentation,
+    SAMPLE_WRECK, SceneryModel, model_catalog,
 };
 use crate::presentation::geometry_cache;
 use crate::presentation::theme::Theme;
@@ -64,11 +64,7 @@ impl Presentation {
     /// Drop the old round's views and begin building `state`'s round
     /// ([`Self::build_step`]).
     pub fn begin_build(&mut self, state: &RenderState) {
-        self.rig.snap_seat = true;
-        self.aim_assist.clear();
-        if let Some(viewer) = state.viewer() {
-            self.rig.first_person.yaw = viewer.aim;
-        }
+        self.turn_to_viewer(state);
         // The old round's views go before its renderer resources: tree cover models
         // hold their crowns' meshes, which `reset_round` can then free at once, before this
         // round and a new theme upload into the mesh pages they leave.
@@ -159,10 +155,7 @@ impl Presentation {
             }
             BuildStage::Theme => {
                 self.show_theme(state);
-                self.rig.settle();
-                self.hit_confirm_until = 0.0;
-                self.player_was_alive = false;
-                self.effects.reset(&mut self.renderer);
+                self.clear_feedback();
                 BuildStage::CombinedCovers(Box::new(CoverPlan::of(&state.covers)))
             }
             BuildStage::CombinedCovers(mut plan) => {
@@ -258,6 +251,106 @@ impl Presentation {
             self.build_step(state);
         }
         self.build = BuildStage::Done;
+    }
+
+    /// Show `state`, a full state of the round these views already show (the player came
+    /// back to the window, closed the menu or reconnected), without building the round
+    /// again: false, leaving the views alone, if they are not of its arena, which then
+    /// takes [`Self::reset`].
+    ///
+    /// What costs a build stays, and is matched to `state` as every frame matches it:
+    /// the scenery, the covers and the structures' fallen pieces. Only covers that broke
+    /// or were rebuilt since are built, all now, so no frame shows one as it was.
+    /// Everything else is instances of models that outlive rounds, and starts afresh as
+    /// in a reset, so nothing that happened unseen plays out late: no tank lurches, no
+    /// supply drops in, no bough falls, and no smoke or mark is left where a tank was.
+    pub fn keep_round(&mut self, state: &RenderState) -> bool {
+        if self.building() || !self.shows_arena(state) {
+            return false;
+        }
+        self.turn_to_viewer(state);
+        self.clear_feedback();
+        self.drop_actors();
+        self.library.viewer_team = state.viewer().map(|viewer| viewer.team);
+        for tree in self
+            .covers
+            .values_mut()
+            .filter_map(|view| view.tree.as_mut())
+        {
+            // Long settled: the next update stands the crown upright.
+            if let Some((_, start)) = &mut tree.shudder {
+                *start = f64::NEG_INFINITY;
+            }
+        }
+        let budget = std::mem::replace(&mut self.cover_rebuild_ms, f64::INFINITY);
+        // The boughs its trees lost meanwhile have long fallen.
+        self.update_covers(state);
+        self.cover_rebuild_ms = budget;
+        self.update_fragments(state);
+        // Loose pieces of a cottage that fell meanwhile lie there whole.
+        for view in self.fragments.values_mut() {
+            view.emerges_from = None;
+        }
+        for tank in &state.tanks {
+            self.add_tank(tank);
+        }
+        for pickup in &state.pickups {
+            self.add_pickup(pickup.id, pickup.kind, pickup.x, pickup.z);
+        }
+        self.update_camera(state, 1.0, 0.0, false);
+        true
+    }
+
+    /// Whether the views are of `state`'s arena: its theme, and its covers standing
+    /// where they were built.
+    fn shows_arena(&self, state: &RenderState) -> bool {
+        self.theme == Some(Theme::from_name(&state.map_theme))
+            && self.covers.len() == state.covers.len()
+            && state.covers.iter().all(|cover| {
+                self.covers
+                    .get(&cover.id)
+                    .is_some_and(|view| view.site == CoverSite::of(cover))
+            })
+    }
+
+    /// The camera starts on `state`'s viewer rather than flying there.
+    fn turn_to_viewer(&mut self, state: &RenderState) {
+        self.rig.snap_seat = true;
+        self.aim_assist.clear();
+        if let Some(viewer) = state.viewer() {
+            self.rig.first_person.yaw = viewer.aim;
+        }
+    }
+
+    /// Forget what the last frames' events left: shake, hit cue, spawn cue and effects.
+    fn clear_feedback(&mut self) {
+        self.rig.settle();
+        self.hit_confirm_until = 0.0;
+        self.player_was_alive = false;
+        self.effects.reset(&mut self.renderer);
+    }
+
+    /// Remove the views of everything but the covers and the fallen pieces.
+    fn drop_actors(&mut self) {
+        let renderer = &mut self.renderer;
+        for (_, tank) in self.tanks.drain() {
+            renderer.remove_instance(tank.instance);
+            renderer.remove_instance(tank.bar);
+        }
+        for (_, pickup) in self.pickups.drain() {
+            renderer.remove_instance(pickup.base);
+            renderer.remove_instance(pickup.gem);
+            renderer.remove_instance(pickup.marker);
+        }
+        for piece in self.supply_pieces.drain(..) {
+            renderer.remove_instance(piece.instance);
+        }
+        for (_, mine) in self.mines.drain() {
+            renderer.remove_instance(mine.instance);
+        }
+        for branch in self.branches.drain(..) {
+            renderer.remove_model(branch.model);
+        }
     }
 
     /// Register one model per first-use look this round can show (the wrecks' looks,

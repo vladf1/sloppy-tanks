@@ -68,8 +68,10 @@ jobs:
           js-dependencies: "false"
       - run: cargo clippy --locked --profile desktop-check -p sloppy-desktop --all-targets -- -D warnings
       # The renderer's and the engine API's desktop-only modules build only with their
-      # `native` feature, which the Linux test run leaves off. One command for all three:
-      # apart, they resolve different dependency features and compile the engine twice.
+      # `native` feature, which the Linux test run leaves off; `stub-gpu` includes it and
+      # adds the tests of what they show, on a device that draws nothing. One command for
+      # all three: apart, they resolve different dependency features and compile the
+      # engine twice.
       # `--lib --bins` leaves out integration tests, which none of the three has: add
       # `--test <name>` here for the first one (Linux CI does not build the desktop crate).
       # The renderer's tests validate and translate every shader with naga, so it alone is
@@ -78,7 +80,7 @@ jobs:
           cargo test --locked --profile desktop-check
           --config 'profile.desktop-check.package.naga.opt-level=2'
           -p sloppy-desktop -p sloppy-render -p sloppy-web
-          --features sloppy-render/native,sloppy-web/native --lib --bins
+          --features sloppy-render/stub-gpu,sloppy-web/stub-gpu --lib --bins
 
   ios:
     name: iOS app (simulator)
