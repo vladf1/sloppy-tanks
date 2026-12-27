@@ -43,6 +43,21 @@ end
 
 local HouseCollapse = {}
 
+-- Where untouched houses' bodies wait for their first hit. Clients fetch the mesh of
+-- every part in the Workspace, even an invisible one: in a cold join those thousands of
+-- requests held back the field's own art. Here they replicate without being fetched, and
+-- each client warms them behind the game (HouseWarmup.luau).
+local parked = Instance.new("Folder")
+parked.Name = Config.ParkedHousesName
+parked.Parent = ReplicatedStorage
+
+-- A reserved Solo arrival waits until the client has fetched every house's bodies
+-- (OpeningAssets.waitForSoloDamage), so its houses keep theirs in the world.
+local parking = true
+function HouseCollapse.keepBodiesInWorld()
+	parking = false
+end
+
 -- The share of a house's dust and litter its entry throws up (entry_structure.rs
 -- ENTRY_DUST over house_structure.rs COTTAGE_DUST).
 HouseCollapse.ENTRY_SHARE = 3 / 7
@@ -777,17 +792,17 @@ end
 -- These are the existing, non-physical draw parts. The arena owns the brief
 -- overlap so a first-hit collapse can still destroy its cover model at once.
 local HANDOFF_SECONDS = 2
-local function handoff(state: Standing): Model?
+local function handoff(state: Standing, waitForRaw: boolean): Model?
 	local model = state.model
 	local covers = model.Parent
 	local arena = covers and covers.Parent
-	if not state.bones or not arena then
+	if not (state.bones or waitForRaw) or not arena then
 		return nil
 	end
 	local original = Instance.new("Model")
 	original.Name = "HouseSkinHandoff"
 	original:SetAttribute("CoverId", model:GetAttribute("CoverId"))
-	if not state.hybrid then
+	if not waitForRaw then
 		original:SetAttribute("RawAssets", "")
 	end
 	original.WorldPivot = state.frame
@@ -811,7 +826,7 @@ end
 
 -- Resolve the usual draw assets after this hit has removed its broken
 -- pieces. A mesh can already have moved into Debris by then.
-local function hybridAssets(state: Standing): string
+local function rawAssets(state: Standing): string
 	local seen: { [string]: boolean } = {}
 	for _, parts in state.pieces or {} do
 		for _, part in parts do
@@ -875,14 +890,16 @@ local function showBodies(state: Standing)
 	end
 end
 
--- Expose the damaged bodies when damage lands. Footing skins can require
--- another renderer fetch at that instant, so let their clients retire the art.
+-- Expose the damaged bodies when damage lands. Footing skins can require another
+-- renderer fetch at that instant, and parked bodies may not have been fetched at all,
+-- so let their clients retire the art.
 local function reveal(state: Standing)
 	if not state.hidden then
 		return
 	end
 	state.hidden = false
-	local original = handoff(state)
+	local waitForRaw = state.hybrid or (parking and not state.motion)
+	local original = handoff(state, waitForRaw)
 	if not original then
 		showBodies(state)
 	end
@@ -908,10 +925,10 @@ local function reveal(state: Standing)
 	original:SetAttribute("DrawCount", draws)
 	original:AddTag(Config.PackedHouseHandoffTag)
 	showBodies(state)
-	if state.hybrid then
+	if waitForRaw then
 		task.defer(function()
 			if original.Parent then
-				original:SetAttribute("RawAssets", hybridAssets(state))
+				original:SetAttribute("RawAssets", rawAssets(state))
 			end
 		end)
 	end
@@ -1076,6 +1093,10 @@ local function standIn(mapId: string, cover: any, hidden: boolean?, deferDraw: b
 	end
 	if deferDraw and current.hybrid then
 		current.staged = folder
+	elseif hidden and parking and not staging then
+		current.staged = folder
+		folder:SetAttribute("At", frame.Position)
+		folder.Parent = parked
 	else
 		folder.Parent = model
 	end

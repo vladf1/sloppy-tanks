@@ -22,6 +22,7 @@ Config.TextureFetchSeconds = 12
 Config.OpeningMeshTag = "OpeningMesh"
 Config.PackedHouseMotionTag = "PackedHouseMotion"
 Config.PackedHouseHandoffTag = "PackedHouseHandoff"
+Config.ParkedHousesName = "HouseBodies"
 Config.HouseSkinBurialMargin = 0.3 * M
 Config.MeshCutoutTransparency = 0.02
 

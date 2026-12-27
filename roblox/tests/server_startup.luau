@@ -102,6 +102,12 @@ return function(test, shared, root)
 			},
 		}
 		local server = {
+			HouseCollapse = {
+				keepBodiesInWorld = function()
+					assert(soloMap == "Neighborhood" and not prepared.bodiesInWorld)
+					prepared.bodiesInWorld = true
+				end,
+			},
 			Deployment = {
 				openingMap = function()
 					return soloMap
@@ -192,7 +198,7 @@ return function(test, shared, root)
 
 	test("reserved Neighborhood warms its embedded field atlases", function()
 		local prepared = boot("Neighborhood")
-		assert(prepared.reservedAtlases)
+		assert(prepared.reservedAtlases and prepared.bodiesInWorld)
 		for _, name in
 			{
 				"textures_trees_atlas",

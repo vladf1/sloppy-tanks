@@ -2,20 +2,25 @@
 
 ## Opening and damage readiness
 
-The server prepares breakable house meshes behind the intact buildings. Hidden
-meshes can still trigger client downloads. Mesh data in `ServerStorage` stays on
-the server. Count the visible field, the hidden damage inventory and the assets
-that the renderer fetches again when damage first reveals a mesh.
+The server prepares breakable house meshes before their first hit. A client fetches
+the mesh of every part in the Workspace, even an invisible one, so untouched houses'
+bodies wait in `ReplicatedStorage.HouseBodies`, where they replicate without being
+fetched. Once the opening field is up, `HouseWarmup.luau` fetches them one house at a
+time, the nearest first. The first hit moves a house's bodies into the arena. Mesh data
+in `ServerStorage` stays on the server. Count the visible field, the hidden damage
+inventory and the assets that the renderer fetches again when damage first reveals a
+mesh.
 
 The first reserved Neighborhood Solo launch checks both the visible field and
-the full registered damage inventory before handing over control. Once the field
-is ready, a stalled damage fetch can offer **Rejoin** while the readiness gate
-continues to wait.
+the full registered damage inventory before handing over control, so that server
+keeps the bodies in the Workspace (`HouseCollapse.keepBodiesInWorld`). Once the
+field is ready, a stalled damage fetch can offer **Rejoin** while the readiness
+gate continues to wait.
 
-When damage exposes a Village footing rig, the client keeps the intact art
-visible until the new draw settles. The hit and debris motion proceed on the
-server. Packed house skins are available for experiments in disposable Studio
-places.
+When damage exposes a house's bodies, the client keeps the intact art visible until
+they have been fetched and drawn, for at most two seconds. The hit and debris motion
+proceed on the server. Packed house skins are available for experiments in disposable
+Studio places.
 
 ## Isolate house preparation
 

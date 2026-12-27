@@ -8,7 +8,7 @@ return function(test, root)
 		local time = 0
 		local uriStatus =
 			{ mesh = "Success", solar = "Success", roof = "Success", rawWall = "Loading" }
-		local driver
+		local driver, onTagged
 		local rawAssets = nil
 		local eye = r.Vector3.new(0, 20, 30)
 		local function skin(name, texture)
@@ -71,7 +71,11 @@ return function(test, root)
 					return { original }
 				end,
 				GetInstanceAddedSignal = function()
-					return { Connect = function() end }
+					return {
+						Connect = function(_, callback)
+							onTagged = callback
+						end,
+					}
 				end,
 			},
 			ContentProvider = {
@@ -167,5 +171,22 @@ return function(test, root)
 		draw(0.01)
 		draw(0.11)
 		assert(not original.Parent, "the backed draw has completed")
+
+		-- A house without packed skins waits for its raw bodies alone.
+		references, children = {}, { {} }
+		uriStatus.rawWall = "None"
+		local bare = table.clone(original)
+		bare.Parent, bare.inset, bare.WorldPivot = {}, nil, nil
+		bare.GetAttribute = function(_, key)
+			return ({ SkinCount = 0, DrawCount = 0, RawAssets = rawAssets })[key]
+		end
+		onTagged(bare)
+		draw(0.1)
+		draw(0.2)
+		assert(bare.inset and bare.Parent, "dropped the art before its bodies were fetched")
+		uriStatus.rawWall = "Success"
+		draw(0.01)
+		draw(0.11)
+		assert(not bare.Parent, "a house without skins never retired its art")
 	end)
 end
