@@ -30,6 +30,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          cargo-cache: site-fast
+          cargo-cache: site-fast-split
           wasm-bindgen: "true"
       - run: bun run wasm:all --fast
