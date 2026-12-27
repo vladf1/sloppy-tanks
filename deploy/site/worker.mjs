@@ -17,6 +17,10 @@
 // and gets only the difference when the deploy wrote it (deltas.mjs). Cloudflare removes
 // that header unless the zone lets it through (README), and then every answer is the
 // Brotli or gzip copy.
+//
+// Requests for files the build does not have come here too (`not_found_handling`). A
+// page can ask for an asset before a release has reached every Cloudflare location, or
+// after a later one removed it, and must get an error that no browser keeps.
 
 import { deltaPath, dictionaryPattern } from "./dictionaries.mjs";
 
@@ -43,13 +47,13 @@ export default {
     const page = path === PAGE_PATH;
     const contentType = page ? PAGE_TYPE : contentTypes[path.slice(path.lastIndexOf("."))];
     if ((!page && !path.startsWith("/assets/")) || contentType === undefined) {
-      return env.ASSETS.fetch(request);
+      return fetchStored(request, env.ASSETS, path);
     }
 
     const file = page ? PAGE_FILE : path;
     const response = await fetchCompressedAsset(request, env.ASSETS, file);
     if (response === null) {
-      return env.ASSETS.fetch(request);
+      return fetchStored(request, env.ASSETS, path);
     }
 
     response.headers.set("Content-Type", contentType);
@@ -58,6 +62,22 @@ export default {
     return response;
   },
 };
+
+/** The file as the build has it. Without one, an asset is an error and any other address
+ * is the game page. */
+async function fetchStored(request, assets, path) {
+  const response = await assets.fetch(request);
+  if (response.status !== 404) {
+    return response;
+  }
+  if (path.startsWith("/assets/")) {
+    return new Response(request.method === "HEAD" ? null : "Not found\n", {
+      status: 404,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+  return assets.fetch(new Request(new URL(PAGE_PATH, request.url), request));
+}
 
 /** The quality `acceptEncoding` gives each coding it names, 0 for one it gives wrongly. */
 function encodingQualities(acceptEncoding) {
@@ -147,10 +167,6 @@ async function fetchEncoded(request, assets, path, encoding) {
   const response = await assets.fetch(storedRequest);
 
   if (response.status !== 200 && response.status !== 304) {
-    return null;
-  }
-  // A missing file can return the SPA's index.html with status 200.
-  if (response.headers.get("Content-Type")?.includes("text/html")) {
     return null;
   }
 

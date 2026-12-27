@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { dictionaryPattern } from "../deploy/site/dictionaries.mjs";
 import redirect from "../deploy/site/redirect.mjs";
 import worker, { preferredEncoding } from "../deploy/site/worker.mjs";
@@ -123,7 +124,7 @@ test("the packed house models are precompressed too, served as binary", async ()
   assert.equal(response.headers.get("Content-Type"), "application/octet-stream");
 });
 
-test("range requests and missing compressed variants fall back without mislabeling HTML", async () => {
+test("range requests and missing compressed variants fall back to the plain file", async () => {
   for (const range of [false, true]) {
     const paths: string[] = [];
     const response = await worker.fetch(
@@ -133,8 +134,11 @@ test("range requests and missing compressed variants fall back without mislabeli
       {
         ASSETS: {
           fetch: async (request: Request) => {
-            paths.push(new URL(request.url).pathname);
-            return new Response("fallback", { headers: { "Content-Type": "text/html" } });
+            const { pathname } = new URL(request.url);
+            paths.push(pathname);
+            return pathname.endsWith(".wasm")
+              ? new Response("engine", { headers: { "Content-Type": "application/wasm" } })
+              : new Response(null, { status: 404 });
           },
         },
       },
@@ -143,8 +147,47 @@ test("range requests and missing compressed variants fall back without mislabeli
       paths,
       range ? ["/assets/engine.wasm"] : ["/assets/engine.wasm.br", "/assets/engine.wasm"],
     );
+    assert.equal(await response.text(), "engine");
     assert.equal(response.headers.get("Content-Encoding"), null);
     assert.equal(response.headers.get("Use-As-Dictionary"), null);
+  }
+});
+
+test("a missing asset is an error no browser keeps, and a mistyped address the game page", async () => {
+  const fetchMissing = (path: string, method = "GET") =>
+    worker.fetch(new Request("https://example.test" + path, { method }), {
+      ASSETS: {
+        fetch: async (request: Request) =>
+          new URL(request.url).pathname === "/"
+            ? new Response("the game page", { headers: { "Content-Type": "text/html" } })
+            : new Response(null, {
+                status: 404,
+                headers: { "Cache-Control": "public, max-age=31536000, immutable" },
+              }),
+      },
+    });
+
+  for (const path of ["/assets/engine-gone.wasm", "/assets/shaders-gone.json", "/assets/a.webp"]) {
+    for (const method of ["GET", "HEAD"]) {
+      const response = await fetchMissing(path, method);
+      assert.equal(response.status, 404, `${method} ${path}`);
+      assert.equal(response.headers.get("Cache-Control"), "no-store");
+      assert.doesNotMatch(response.headers.get("Content-Type") ?? "", /html/);
+    }
+  }
+
+  const mistyped = await fetchMissing("/some/typo?room=ABCD2345");
+  assert.equal(mistyped.status, 200);
+  assert.equal(await mistyped.text(), "the game page");
+});
+
+test("both sites leave missing files to the Worker", () => {
+  for (const site of ["dev", "production"]) {
+    const config = readFileSync(
+      new URL(`../deploy/site/${site}.wrangler.jsonc`, import.meta.url),
+      "utf8",
+    );
+    assert.match(config, /"not_found_handling": "none"/, site);
   }
 });
 
@@ -154,8 +197,8 @@ const OFFERED = `:${DICTIONARY.toString("base64")}:`;
 const DELTA = `${ENGINE}.${DICTIONARY.toString("hex")}.dcb`;
 const CHROME = "gzip, deflate, br, zstd, dcb, dcz";
 
-/** The Worker's answer from a site that stores `stored` and, as Cloudflare does, answers
- * anything else with the game page; `asked` lists the files it looked for. */
+/** The Worker's answer from a site that stores `stored` and nothing else; `asked` lists
+ * the files it looked for. */
 async function deliver(
   headers: Record<string, string>,
   { stored = [`${ENGINE}.br`, `${ENGINE}.gz`, DELTA, ENGINE], path = ENGINE, method = "GET" } = {},
@@ -170,7 +213,7 @@ async function deliver(
           asked.push(file);
           assert.equal(request.method, method);
           if (!stored.includes(file)) {
-            return new Response("the game page", { headers: { "Content-Type": "text/html" } });
+            return new Response(null, { status: 404 });
           }
           const etag = `"${file}"`;
           const status = request.headers.get("If-None-Match") === etag ? 304 : 200;
