@@ -252,7 +252,10 @@ jobs:
 
   release:
     name: Latest release
-    needs: [macos-check, windows]
+    # Not macos-check: GitHub drops a job that finds no Apple runner, which would hold back
+    # the Windows build. So this publishes even when the desktop crate's lint or tests fail,
+    # which only that job runs; the run still goes red.
+    needs: windows
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
