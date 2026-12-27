@@ -10,8 +10,8 @@
  *   Replies 204.
  * - `GET /servers?environment=production|dev[&contentVersion=<hex>|&all=1]` from the page (or
  *   anyone): `{ "servers": [{ "url", ...announced fields, "seen" }] }`, fewest rooms first,
- *   only that content version's when the request names one; every version's, uncapped, with
- *   `all=1` (the overview).
+ *   only that content version's when the request names one, at most MAX_LISTED_SERVERS; every
+ *   version's, uncapped, with `all=1` (the overview).
  * - `GET /deployment?environment=production|dev|app-store`: `{ "deployment": { "versions",
  *   "writtenAt" } }`, the server versions the environment's machines run, from its deployment
  *   file in the server images' registry (`deployment.ts`), or `null` when it has none. Kept in

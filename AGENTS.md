@@ -162,8 +162,8 @@ behaves (layout, text, a menu, a shader's colours), build only what you will ope
 fast as it builds: `bun run wasm:fast` (`--fast` works with every `build-wasm.mjs`
 mode), then `DEPLOY_BASE=/ bun x vite build --outDir <dir>` with the default config,
 and lint the other graphics backend with clippy rather than building it. Timing, frame rates, Wasm size and anything published use the optimized
-release build (`bun run wasm`, `wasm:all`, `build:dev`), which every deploy and CI
-build already is. Keep
+release build (`bun run wasm`, `wasm:all`, `build:dev`), which every deploy
+build already is; a pull request's site check builds `wasm-fast` (`SLOPPY_WASM_FAST=1`). Keep
 `--workspace --exclude sloppy-desktop` on focused cargo commands, as `test:rust` and `rust:clippy` have it: `-p sloppy-core` alone, or the
 desktop crate's features, resolve different dependency features and compile Rapier
 and its stack a second time. Linux CI leaves `sloppy-desktop` out, since its window,
@@ -477,6 +477,12 @@ instead of stacking `sleep` polls.
   has no first-draw compile, so its cold start (Metal cache cleared: `com.apple.metal`
   under `$(getconf DARWIN_USER_CACHE_DIR)`
   `com.apple.WebKit.GPU+org.webkit.Playwright/com.apple.WebKit.GPU/`) is not Safari's.
+- Single player's pause and battle report draw no frames once their picture has
+  settled (`crates/desktop/src/stillness.rs`), so the arena behind them holds still.
+  Every window event and shell action draws again. Anything else that changes such a
+  screen by itself must keep `Session::still_screen` false until it is done, ask egui
+  for a repaint, or call `stillness::wake_loop`; work that only needs the time (the
+  music) belongs in the session's upkeep. Rooms and Battle Setup always draw.
 - Pipelines compile on demand and stay cached; `prepare_step` and `warm_up`
   compile the arena's shadow, reflection and effect variants before the first
   gameplay frame. Validate moving cameras, first-use effects and mid-round

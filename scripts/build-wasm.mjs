@@ -21,7 +21,9 @@
 //
 // `--fast` builds any of these with the `wasm-fast` Cargo profile instead of release:
 // minutes faster after an edit, but larger and slower, so it is for checking how a change
-// looks, never for timing, measuring or deploying (Cargo.toml says more).
+// looks, never for timing, measuring or deploying (Cargo.toml says more). CI asks for it
+// with `SLOPPY_WASM_FAST=1` in a pull request's site check, which publishes nothing; the
+// deploy workflow runs the same check with release builds before it publishes.
 //
 // Every build names its graphics backend (`webgpu` or `webgl`): none is a crate default.
 // The shell lists the servers of `SLOPPY_SERVER_ENVIRONMENT` (production unless set;
@@ -40,11 +42,12 @@
 // names them for Battle Setup's build line (`page-health.ts`), so a release that changes
 // none of the shell's code builds the same bytes, which Vite names by their hash, and
 // returning players keep the binary they have.
-import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { constants } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { commandGroup } from "./command-group.mjs";
 import { contentVersion, geometryVersion, shaderTablesKey } from "./content-version.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -69,6 +72,9 @@ const ENGINE = {
   package: "sloppy-web",
   binary: "sloppy_web",
   features: ["--features", "webgpu,js-api"],
+  // Its own directory, like the WebGL shell's: Cargo locks a target directory while it
+  // builds, and `--all` runs its three builds side by side.
+  targetDir: "target/engine",
   dir: "src/generated/engine",
   outName: "engine",
 };
@@ -80,7 +86,7 @@ const LABS = {
   outName: "engine",
 };
 
-const fast = process.argv.includes("--fast");
+const fast = process.argv.includes("--fast") || process.env.SLOPPY_WASM_FAST === "1";
 const profile = fast ? "wasm-fast" : "release";
 // `lto = false` still runs a crate-local ThinLTO pass over the profile's 256 code units;
 // "off" skips it: a sloppy-core edit rebuilt in 14.5 s and 54 CPU-s instead of 18 s and
@@ -98,24 +104,31 @@ const stamps = {
   SLOPPY_GEOMETRY_VERSION: await geometryVersion(profile),
 };
 
+const commands = commandGroup({
+  cwd: root,
+  stdio: "inherit",
+  env: { ...process.env, ...profileSettings, ...stamps },
+});
+
 /** Run `command` from the repository root; rejects unless it succeeds. */
-function run(command, args) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: root,
-      stdio: "inherit",
-      env: { ...process.env, ...profileSettings, ...stamps },
-    });
-    child.on("error", (error) =>
-      reject(
-        new Error(
-          `${command}: ${error.message}. Install Rust with the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130.`,
-        ),
-      ),
+async function run(command, args) {
+  try {
+    await commands.run(command, args);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    throw new Error(
+      `${command}: ${error.message}. Install Rust with the wasm32-unknown-unknown target and wasm-bindgen-cli 0.2.130.`,
+      { cause: error },
     );
-    child.on("exit", (status) =>
-      status === 0 ? resolve() : reject(new Error(`${command} exited with ${status}`)),
-    );
+  }
+}
+
+// Ctrl-C and the like reach only this script: pass them on to the builds.
+let interrupted = null;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    interrupted ??= signal;
+    void commands.stop();
   });
 }
 
@@ -196,12 +209,14 @@ try {
     ...(builds.includes(SHELL_WEBGL) ? ["webgl"] : []),
   ];
   if (backends.length > 0) await shaderTables(backends);
-  for (const target of builds) {
-    await build(target);
-  }
+  // Most of a release build is its last crate's single-threaded LTO, so builds side by
+  // side take about as long as the slowest rather than their sum.
+  await Promise.all(builds.map(build));
 } catch (error) {
-  console.error(error.message);
-  process.exit(1);
+  // The builds still running, with their compilers, would otherwise go on for minutes.
+  await commands.stop();
+  console.error(interrupted ? `Stopped by ${interrupted}` : error.message);
+  process.exit(interrupted ? 128 + constants.signals[interrupted] : 1);
 }
 if (builds.includes(SHELL)) {
   await writeFile(

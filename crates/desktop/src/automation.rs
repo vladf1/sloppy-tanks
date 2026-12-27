@@ -18,6 +18,9 @@
 //!   east, +x), turret along the hull; `debug("calm", on)` holds the bots still and
 //!   silent and makes every tank immune while on, the player's turret keeping its aim.
 //!
+//! `frame`, `hold` and `debug` wake a still screen that has stopped drawing
+//! (`stillness.rs`), so a check always gets its frame.
+//!
 //! The old page's development `window.sloppy` (`35afd91`'s `src/diagnostics.ts`) is the
 //! model. Natively, and in a page without the flag, all of this does nothing.
 
@@ -438,6 +441,7 @@ mod page {
                     .collect();
                 Promise::new(&mut |resolve, _| {
                     with(|hook| hook.waiters.push((extras.clone(), resolve)));
+                    crate::stillness::wake_loop();
                 })
             })
             .into_js_value(),
@@ -446,6 +450,7 @@ mod page {
             "hold",
             Closure::<dyn Fn(JsValue)>::new(|ms: JsValue| {
                 with(|hook| hook.clock = ms.as_f64());
+                crate::stillness::wake_loop();
             })
             .into_js_value(),
         );
@@ -474,6 +479,7 @@ mod page {
                                     reject,
                                 })
                             });
+                            crate::stillness::wake_loop();
                         }
                         Err(error) => {
                             let _ =

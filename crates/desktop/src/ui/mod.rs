@@ -547,6 +547,69 @@ mod tests {
         assert_eq!(text.contains("Debug tools"), !cfg!(feature = "app-store"));
     }
 
+    /// Whether the menus hide `point`: some triangle over it is opaque at every corner.
+    fn hidden(shapes: &[egui::epaint::ClippedShape], point: egui::Pos2) -> bool {
+        let side = |a: egui::Pos2, b: egui::Pos2| {
+            (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)
+        };
+        shapes.iter().any(|clipped| {
+            let egui::Shape::Mesh(mesh) = &clipped.shape else {
+                return false;
+            };
+            clipped.clip_rect.contains(point)
+                && mesh.texture_id == egui::TextureId::default()
+                && mesh.indices.as_chunks::<3>().0.iter().any(|triangle| {
+                    let corners = triangle.map(|index| &mesh.vertices[index as usize]);
+                    let [a, b, c] = corners.map(|corner| corner.pos);
+                    let sides = [side(a, b), side(b, c), side(c, a)];
+                    corners.iter().all(|corner| corner.color.is_opaque())
+                        && (sides.iter().all(|&side| side >= 0.0)
+                            || sides.iter().all(|&side| side <= 0.0))
+                })
+        })
+    }
+
+    /// The renderer leaves the arena out of Battle Setup's frames
+    /// (`Renderer::set_scene_covered`), so the menu must hide all of the window, from its
+    /// first frame and under Settings too.
+    #[test]
+    fn battle_setup_covers_the_whole_window() {
+        let context = egui::Context::default();
+        theme::install(&context);
+        let prefs = Preferences::default();
+        let view = View {
+            prefs: &prefs,
+            in_round: false,
+            phase: MatchPhase::Ready,
+            build: "test",
+            debug: false,
+            room: false,
+        };
+        let mut state = UiState::default();
+        for (width, height) in [(1280.0, 800.0), (3840.0, 2160.0), (390.0, 844.0)] {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height));
+            for settings in [false, true] {
+                state.settings_draft = settings.then(|| prefs.clone());
+                let input = egui::RawInput {
+                    screen_rect: Some(window),
+                    ..Default::default()
+                };
+                let mut output = context.run_pass(input, |context| {
+                    draw(context, &mut state, &view);
+                });
+                output.textures_delta.clear();
+                for (across, down) in (0..25).map(|spot| (spot % 5, spot / 5)) {
+                    let point =
+                        window.lerp_inside(egui::vec2(across as f32 / 4.0, down as f32 / 4.0));
+                    assert!(
+                        hidden(&output.shapes, point),
+                        "{point:?} of {window:?} shows through, Settings {settings}"
+                    );
+                }
+            }
+        }
+    }
+
     fn line(name: &str) -> KillFeedEntry {
         KillFeedEntry {
             killer: name.to_owned(),

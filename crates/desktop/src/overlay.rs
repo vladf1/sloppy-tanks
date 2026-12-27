@@ -198,6 +198,10 @@ fn upload_images(context: &egui::Context, painter: &mut Painter) {
 pub struct Painted {
     textures: egui::TexturesDelta,
     pixels_per_point: f32,
+    /// The pass drew exactly what the last one drew.
+    pub same: bool,
+    /// How long until egui wants the next pass (`Duration::MAX`: until an event).
+    pub repaint_after: std::time::Duration,
 }
 
 pub struct Overlay {
@@ -414,6 +418,11 @@ impl Overlay {
         Painted {
             textures: output.textures_delta,
             pixels_per_point: output.pixels_per_point,
+            same,
+            repaint_after: output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map_or(std::time::Duration::ZERO, |viewport| viewport.repaint_delay),
         }
     }
 
@@ -429,7 +438,7 @@ impl Overlay {
         }
     }
 
-    /// Draw `painted` over the frame's `view`, in the frame's own `encoder`.
+    /// Draw `painted` into the frame's `window`, in the frame's own `encoder`.
     #[cfg(not(feature = "webgl"))]
     pub fn paint(
         &mut self,
@@ -437,7 +446,7 @@ impl Overlay {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
+        window: wgpu::RenderPassColorAttachment,
         target: (u32, u32),
     ) {
         let screen = ScreenDescriptor {
@@ -459,15 +468,7 @@ impl Overlay {
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("overlay"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &[Some(window)],
                 ..Default::default()
             });
             self.painter
@@ -501,8 +502,8 @@ impl Overlay {
         painted.textures.free.clear();
     }
 
-    /// Show the renderer's frame with `painted` over it; between rounds, on a window
-    /// cleared to the backdrop.
+    /// Show the renderer's frame with `painted` over it; where there is none to show, on
+    /// a window cleared to the backdrop.
     #[cfg(not(feature = "webgl"))]
     pub fn present(&mut self, renderer: &mut Renderer, mut painted: Painted) {
         let target = renderer.size();
@@ -523,14 +524,14 @@ impl Overlay {
             b: f64::from(blue),
             a: 1.0,
         };
-        renderer.present(clear, |device, queue, encoder, view| {
-            self.paint(&painted, device, queue, encoder, view, target);
+        renderer.present(clear, |device, queue, encoder, window| {
+            self.paint(&painted, device, queue, encoder, window, target);
         });
         self.free_textures(&mut painted);
     }
 
-    /// Show the renderer's frame with `painted` over it, on WebGL; between rounds, on a
-    /// canvas cleared to the backdrop.
+    /// Show the renderer's frame with `painted` over it, on WebGL; where there is none to
+    /// show, on a canvas cleared to the backdrop.
     #[cfg(feature = "webgl")]
     pub fn present(&mut self, renderer: &mut Renderer, mut painted: Painted) {
         let [red, green, blue, _] = crate::ui::theme::BACKDROP.to_normalized_gamma_f32();

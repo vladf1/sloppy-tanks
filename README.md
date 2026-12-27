@@ -285,10 +285,11 @@ only an ad-hoc signature and runs on the Mac that built it. Build through the sc
 content version multiplayer joins send, which must match the servers' (the same one the
 page carries), as well as the release and commit Battle Setup shows. It adds the Apple silicon
 and Windows targets with rustup when they are missing and uses the `desktop` Cargo profile, which
-optimizes everything for speed with fat LTO and one codegen unit. Pull-request artifacts use
-ThinLTO and parallel code generation to compile faster; main's releases and local builds
+optimizes everything for speed with fat LTO and one codegen unit. Pull-request artifacts skip
+LTO and use parallel code generation to compile faster (do not measure performance on them); App Store builds, main's Windows release and local builds
 keep the full release optimization. CI keeps separate caches for these compiler settings:
-each PR's first app build seeds its ThinLTO cache, and later pushes reuse it. Release
+[seed-windows-cache.yml](.github/workflows/seed-windows-cache.yml) seeds the pull requests'
+Windows cache on main, which builds the iOS simulator app as they do and so shares its cache. Release
 builds use the fat-LTO cache from main. `cargo run -p sloppy-desktop` works for quick local
 tries, but servers refuse its unstamped content version. The
 [Apps workflow](.github/workflows/desktop.yml) builds the Windows executable and the iOS
@@ -523,3 +524,37 @@ The game page goes this way for its ETag: Cloudflare sends its own compressed co
 HTML file without one, so each visit downloaded the whole page, while the precompressed
 copy keeps the asset service's ETag and a returning visit gets a 304
 (`curl -sI -H 'Accept-Encoding: br' <site>/` shows `etag`).
+
+### What a returning player downloads after a release
+
+A release that changes code renames the page's binary, so a returning player would
+download all 2.3 MB of it again. A browser with Compression Dictionary Transport (RFC
+9842: Chrome and Edge 130 and newer) offers the binary it already has, and the Worker
+answers with only the difference, about 0.03 MB for a small change and 0.3 MB for a large
+one. The shader tables go the same way. After precompressing, both deploys run
+`deploy/site/deltas.mjs`: it reads the site's list of versions (`/dictionaries.json`),
+downloads the Brotli copies of the last five versions of each file, and writes the
+difference from each beside the new file, checked by decoding it. The old copies and the
+list go out again with the build, for the next deploy to read. When the site cannot be
+read, the release goes out without deltas and players get the Brotli copies.
+
+Cloudflare removes the headers this needs until the `sloppytanks.com` zone passes them
+through, and until then every player gets the Brotli copies. The setting is in beta, and
+switching it off again brings the full downloads back at once. To
+turn it on, open **Speed > Settings > Content Optimization** and switch on **Shared
+Dictionaries**, or set `shared_dictionary_mode` to `passthrough` through the API. It covers
+both `sloppytanks.com` and `dev.sloppytanks.com`. Players' browsers keep a dictionary only
+from a download made while it is on, so the first release after that is still a full
+download. To check it, once two releases with different code have gone out:
+
+```sh
+site=https://sloppytanks.com
+versions=$(curl -s $site/dictionaries.json | jq -c '."/assets/sloppy-tanks_bg-*.wasm"')
+new=$(jq -r '.[0].path' <<<"$versions")
+old=$(jq -r '.[1].sha256' <<<"$versions" | xxd -r -p | base64)
+curl -s -o /dev/null -D - -H 'Accept-Encoding: br, dcb' -H "Available-Dictionary: :$old:" "$site$new"
+```
+
+It works when the answer has `content-encoding: dcb`, a `use-as-dictionary` header and a
+small `content-length`. `content-encoding: br` without `use-as-dictionary` means that
+Cloudflare still removes the headers.

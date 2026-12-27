@@ -254,8 +254,13 @@ const SLOW_FACTOR: f64 = 1.2;
 /// A window within this factor of the target keeps up with the display.
 const COMFORT_FACTOR: f64 = 1.04;
 /// An interval longer than this is a stall (a hidden tab, a long task, a collection),
-/// not a measure of the frame's cost, and is ignored.
+/// not a measure of the frame's cost, and is ignored, unless the frames before it were
+/// as long: a hitch may hold up to this many in a row, and the ones after them are a
+/// device that needs that long to draw. Past the longest nobody is playing: a hidden or
+/// covered window's timers run once a second.
 const STALL_MS: f64 = 250.0;
+const STALL_FRAMES: u32 = 3;
+const LONGEST_FRAME_MS: f64 = 900.0;
 /// Frames are judged in windows of this much gameplay time.
 const WINDOW_SECONDS: f64 = 1.0;
 /// No decision in the first seconds of a round, while the arena's first frames,
@@ -290,7 +295,8 @@ const MAX_HOLD_SECONDS: f64 = 240.0;
 /// fractions of the display rate (WebKit drops it to 30 or 24 fps), so a 19% step can
 /// leave the interval unchanged even when the pixels are the whole cost.
 const DESCENT_JUDGED_AT_PIXELS: f64 = 0.5;
-/// A judged descent that cut the mean interval by less than this share bought nothing.
+/// A judged descent that cut neither the mean interval nor the GPU's time by this share
+/// bought nothing.
 const MIN_DESCENT_GAIN: f64 = 0.1;
 /// While the main thread's own work fills this share of the interval, frames are
 /// slow on the CPU and fewer pixels would not help.
@@ -418,19 +424,27 @@ struct Measure {
 }
 
 impl Measure {
-    /// What a step changes: the GPU's time where known, else the interval.
-    fn cost_ms(&self) -> f64 {
-        self.gpu_ms.unwrap_or(self.mean_ms)
+    /// Whether a descent that began at `before` made frames faster: in their interval,
+    /// or in the GPU's time where both windows have one. Either is enough, since each
+    /// can hide a gain. The display rounds an interval up to whole frames (a GPU that
+    /// went from 30 to 20 ms still shows 33), and the frames queued ahead stretch a GPU
+    /// time to several intervals, by more or fewer as the queue grows or drains. Never
+    /// one against the other: a GPU time of three queued 54 ms frames is no loss on a
+    /// 70 ms interval.
+    fn faster_than(&self, before: &Measure) -> bool {
+        let fell = |now: f64, then: f64| now <= then * (1.0 - MIN_DESCENT_GAIN);
+        fell(self.mean_ms, before.mean_ms)
+            || matches!((self.gpu_ms, before.gpu_ms), (Some(now), Some(then)) if fell(now, then))
     }
 }
 
 /// Steps down since frames were last not slow: where they began, at what scale and
-/// cost.
+/// with what frames.
 #[derive(Clone, Copy, Debug)]
 struct Descent {
     from: usize,
     scale: f32,
-    cost_ms: f64,
+    before: Measure,
 }
 
 /// A probe one rung up, on probation until `until`.
@@ -452,6 +466,8 @@ pub struct QualityController {
     /// Rungs from this index on lie below Low's floor (touch devices only).
     deep_from: usize,
     deep_floor: bool,
+    /// Consecutive frames longer than `STALL_MS`.
+    long_frames: u32,
     /// Gameplay seconds measured (stalls and frames outside play excluded).
     clock: f64,
     /// No window is judged before this clock.
@@ -494,6 +510,7 @@ impl QualityController {
             index: 0,
             deep_from: 0,
             deep_floor: false,
+            long_frames: 0,
             clock: 0.0,
             settle_until: STARTUP_SECONDS,
             window: Window::default(),
@@ -589,6 +606,7 @@ impl QualityController {
     pub fn round_started(&mut self) {
         self.round_frames = Some(0);
         self.window.clear();
+        self.long_frames = 0;
         self.slow_windows = 0;
         self.comfortable_seconds = 0.0;
         self.descent = None;
@@ -599,6 +617,7 @@ impl QualityController {
     /// the first frames back in play settle.
     pub fn interrupted(&mut self) {
         self.window.clear();
+        self.long_frames = 0;
         self.settle_until = self.settle_until.max(self.clock + SETTLE_SECONDS);
     }
 
@@ -611,8 +630,17 @@ impl QualityController {
             self.round_frames = (frames < last).then_some(frames);
             self.pacing_reset |= ROUND_START_RESET_FRAMES.contains(&frames);
         }
-        if !(interval_ms > 0.0 && interval_ms <= STALL_MS) {
+        if !(interval_ms > 0.0 && interval_ms <= LONGEST_FRAME_MS) {
+            self.long_frames = 0;
             return false;
+        }
+        if interval_ms > STALL_MS {
+            self.long_frames += 1;
+            if self.long_frames <= STALL_FRAMES {
+                return false;
+            }
+        } else {
+            self.long_frames = 0;
         }
         self.clock += interval_ms / 1000.0;
         // A reset proves itself with any frame at the display rate, though the next hitch
@@ -759,7 +787,7 @@ impl QualityController {
         if let Some(descent) = self.descent {
             let pixels = (self.rung().scale / descent.scale).powi(2);
             if f64::from(pixels) <= DESCENT_JUDGED_AT_PIXELS
-                && measure.cost_ms() > descent.cost_ms * (1.0 - MIN_DESCENT_GAIN)
+                && !measure.faster_than(&descent.before)
             {
                 self.descent = None;
                 self.hold_until = self.clock + self.hold;
@@ -774,17 +802,21 @@ impl QualityController {
         let below_floor = self.index + 1 >= self.deep_from && mean <= DEEP_SLOW_MS;
         if (self.slow_windows < DOWN_AFTER_WINDOWS && !very_slow)
             || cpu_bound
-            || below_floor
             || self.clock < self.hold_until
-            || self.index + 1 == self.rungs.len()
         {
+            return false;
+        }
+        if below_floor || self.index + 1 == self.rungs.len() {
+            // The descent ends here, judged: frames that grow slower later say nothing of
+            // what it bought.
+            self.descent = None;
             return false;
         }
         if self.descent.is_none() {
             self.descent = Some(Descent {
                 from: self.index,
                 scale: self.rung().scale,
-                cost_ms: measure.cost_ms(),
+                before: measure,
             });
         }
         self.change(self.index + 1, ChangeReason::Slow, measure)
@@ -866,7 +898,10 @@ impl QualityController {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use super::*;
+    use crate::effects::random::CosmeticRandom;
 
     const IPAD: f64 = 1.5;
     /// Gameplay seconds of frames at `interval_ms` with `work_ms` of main-thread
@@ -1595,5 +1630,349 @@ mod tests {
                 .iter()
                 .all(|rung| f64::from(rung.scale) * IPAD >= 0.6 - 1e-6)
         );
+    }
+
+    /// A page playing a match on a simulated GPU. It lets `queue` frames wait on the GPU
+    /// before it holds the next one back, as Chrome does, so a GPU time reads up to that
+    /// many frames' cost; with a queue of one every interval is a whole number of display
+    /// frames, as in WebKit.
+    #[derive(Clone, Copy, Debug)]
+    struct SimulatedPage {
+        /// The GPU's time for the full picture, and the share no rung takes off it.
+        full_ms: f64,
+        fixed_share: f64,
+        queue: usize,
+        /// The display's frame.
+        display_ms: f64,
+        /// How far each frame's cost strays, as a share of it.
+        noise: f64,
+        /// The share of GPU samples that never arrive.
+        missing: f64,
+        /// The main thread's work on a frame.
+        work_ms: f64,
+        /// How many times the full picture's cost the scene takes at a moment (seconds).
+        load: fn(f64) -> f64,
+    }
+
+    /// The canvas of a desktop with a 2× display, capped at 1.5.
+    const DESKTOP: f64 = 1.5;
+    const DISPLAY_60: f64 = 1000.0 / 60.0;
+    const DISPLAY_120: f64 = 1000.0 / 120.0;
+
+    impl SimulatedPage {
+        fn new(full_ms: f64) -> Self {
+            Self {
+                full_ms,
+                fixed_share: 0.1,
+                queue: 4,
+                display_ms: DISPLAY_60,
+                noise: 0.1,
+                missing: 0.0,
+                work_ms: 3.0,
+                load: |_| 1.0,
+            }
+        }
+
+        /// The GPU's time for a frame at `rung`, under no load but the picture's.
+        fn gpu_ms(&self, rung: Rung) -> f64 {
+            let tier = match rung.tier {
+                Tier::High => 1.0,
+                Tier::Medium => 0.8,
+                Tier::Low => 0.65,
+            };
+            let pixels = f64::from(rung.scale).powi(2) * tier;
+            self.full_ms * (self.fixed_share + (1.0 - self.fixed_share) * pixels)
+        }
+
+        /// Play a round for `seconds`; returns the mean interval of its last ten.
+        fn play(&self, controller: &mut QualityController, seconds: f64) -> f64 {
+            controller.round_started();
+            let mut random = CosmeticRandom::seeded(7);
+            // Per frame the GPU has yet to finish: when it will, and its sample.
+            let mut waiting: VecDeque<(f64, f64)> = VecDeque::new();
+            let (mut now, mut before, mut gpu_free) = (0.0_f64, 0.0, 0.0_f64);
+            let (mut last_ms, mut last_frames) = (0.0, 0.0);
+            while now < seconds * 1000.0 {
+                let mut sample = None;
+                while waiting.front().is_some_and(|frame| frame.0 <= now) {
+                    sample = waiting.pop_front().map(|frame| frame.1);
+                }
+                let sample = sample.filter(|_| random.next_f64() >= self.missing);
+                let interval = now - before;
+                before = now;
+                if now > (seconds - 10.0) * 1000.0 {
+                    last_ms += interval;
+                    last_frames += 1.0;
+                }
+                controller.observe(interval, self.work_ms, sample);
+                controller.take_pacing_reset();
+                let noise = 1.0 + self.noise * (2.0 * random.next_f64() - 1.0);
+                let cost = self.gpu_ms(controller.rung()) * (self.load)(now / 1000.0) * noise;
+                let submitted = now + self.work_ms;
+                gpu_free = submitted.max(gpu_free) + cost;
+                waiting.push_back((gpu_free, gpu_free - submitted));
+                let room = match waiting.len().checked_sub(self.queue) {
+                    Some(oldest) => waiting[oldest].0.max(submitted),
+                    None => submitted,
+                };
+                now = (room / self.display_ms - 1e-6).ceil().max(1.0) * self.display_ms;
+            }
+            last_ms / last_frames
+        }
+    }
+
+    /// Frames of `frame(rung)` milliseconds, with its GPU sample, for `seconds`.
+    fn run_measured(
+        controller: &mut QualityController,
+        seconds: f64,
+        frame: impl Fn(Rung) -> (f64, Option<f64>),
+    ) {
+        let mut elapsed = 0.0;
+        while elapsed < seconds {
+            let (interval, gpu) = frame(controller.rung());
+            controller.observe(interval, 4.0, gpu);
+            elapsed += interval / 1000.0;
+        }
+    }
+
+    #[test]
+    fn a_descent_is_judged_on_like_times_not_on_the_frames_the_gpu_has_queued() {
+        // The village at 1440×900 on a 2× display and a GPU 80 times slower than an M3
+        // Max's, as Chrome measured it rung by rung. Four frames queue, so a 70 ms frame
+        // finishes 280 ms after its submission, a stall, and leaves no sample; a 54 ms
+        // one finishes in 217, which is no loss against 70.
+        let measured = [
+            (Tier::High, 1.0, 70.0, None),
+            (Tier::High, 0.9, 65.0, None),
+            (Tier::High, 0.81, 68.0, None),
+            (Tier::High, 0.729, 66.0, None),
+            (Tier::High, 0.6561, 54.0, Some(217.0)),
+            (Tier::Medium, 0.6561, 45.0, Some(180.0)),
+            (Tier::Medium, 0.59, 49.0, Some(191.0)),
+            (Tier::Medium, 0.531, 48.0, Some(188.0)),
+            (Tier::Low, 0.531, 46.0, Some(183.0)),
+            (Tier::Low, 0.478, 39.0, Some(174.0)),
+            (Tier::Low, 0.43, 37.0, Some(147.0)),
+            (Tier::Low, 0.4, 35.0, Some(147.0)),
+        ];
+        let frame = |rung: Rung| {
+            let row = measured
+                .iter()
+                .find(|row| row.0 == rung.tier && row.1 <= rung.scale + 0.02)
+                .unwrap();
+            (row.2, row.3)
+        };
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        run_measured(&mut controller, 40.0, frame);
+        let log = controller.log();
+        assert!(
+            log.iter().all(|change| change.reason == ChangeReason::Slow),
+            "{log:?}"
+        );
+        assert_eq!(controller.rung(), *controller.rungs.last().unwrap());
+    }
+
+    #[test]
+    fn a_gain_the_display_hides_still_counts() {
+        // A canvas held at 30 fps while its GPU goes from 32 ms to under 20: the interval
+        // shows nothing, the GPU's time does.
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        run_measured(&mut controller, 24.0, |rung| {
+            let gpu = 32.0 * (0.3 + 0.7 * f64::from(rung.scale).powi(2));
+            (33.3, Some(gpu))
+        });
+        let log = controller.log();
+        assert!(
+            log.iter()
+                .all(|change| change.reason != ChangeReason::Ineffective),
+            "{log:?}"
+        );
+        assert!(controller.rung().scale < 0.7, "{log:?}");
+    }
+
+    #[test]
+    fn a_gpu_that_slows_at_the_floor_keeps_the_rung_that_helped() {
+        // A descent that halved the frames' time, then a GPU half as fast (heat, another
+        // app): that the frames now take as long as at first says nothing of the pixels.
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        let frame = |full: f64| {
+            move |rung: Rung| {
+                let gpu = full * (0.3 + 0.7 * f64::from(rung.scale).powi(2));
+                (gpu, Some(gpu * 3.0).filter(|gpu| *gpu < 250.0))
+            }
+        };
+        run_measured(&mut controller, 60.0, frame(80.0));
+        let floor = *controller.rungs.last().unwrap();
+        assert_eq!(controller.rung(), floor);
+        run_measured(&mut controller, 60.0, frame(200.0));
+        assert_eq!(controller.rung(), floor, "{:?}", controller.log());
+    }
+
+    /// Full-picture GPU times from a fast desktop's to a slide show, dense around the
+    /// display's whole frames.
+    const GPU_TIMES: [f64; 24] = [
+        4.0, 8.0, 12.0, 15.0, 17.0, 18.0, 20.0, 22.0, 25.0, 30.0, 34.0, 36.0, 40.0, 45.0, 51.0,
+        54.0, 60.0, 66.0, 80.0, 130.0, 200.0, 260.0, 320.0, 400.0,
+    ];
+
+    /// Play `page` for ten minutes on a desktop: a GPU whose time is nearly all pixels
+    /// ends smooth or on the floor, and stays there.
+    fn assert_settles(page: SimulatedPage) {
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        page.play(&mut controller, 120.0);
+        let changes = controller.changes();
+        let interval = page.play(&mut controller, 480.0);
+        let floor = *controller.rungs.last().unwrap();
+        let smooth = interval <= TARGET_FRAME_MS * SLOW_FACTOR * 1.05;
+        // Held at a whole number of display frames, a GPU within its busy share waits.
+        let fits = page.gpu_ms(controller.rung()) <= TARGET_FRAME_MS * GPU_BUSY_SHARE * 1.1;
+        assert!(
+            smooth || fits || controller.rung() == floor,
+            "{page:?} ends at {interval:.0} ms on {:?}: {:?}",
+            controller.rung(),
+            controller.log()
+        );
+        assert!(
+            controller.changes() - changes <= 3,
+            "{:?}",
+            controller.log()
+        );
+        assert!(
+            controller
+                .log()
+                .iter()
+                .all(|change| change.reason != ChangeReason::Ineffective),
+            "{page:?}: {:?}",
+            controller.log()
+        );
+    }
+
+    #[test]
+    fn any_gpu_settles_on_a_rung_that_is_smooth_or_the_floor() {
+        for full_ms in GPU_TIMES {
+            for display_ms in [DISPLAY_60, DISPLAY_120] {
+                for queue in [1, 2, 4] {
+                    for (noise, missing) in [(0.0, 0.0), (0.2, 0.0), (0.2, 0.7)] {
+                        assert_settles(SimulatedPage {
+                            queue,
+                            display_ms,
+                            noise,
+                            missing,
+                            ..SimulatedPage::new(full_ms)
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fast_desktop_keeps_the_full_picture_for_ten_minutes() {
+        for full_ms in [4.0, 8.0, 12.0] {
+            for display_ms in [DISPLAY_60, DISPLAY_120] {
+                let mut controller =
+                    QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+                let page = SimulatedPage {
+                    display_ms,
+                    ..SimulatedPage::new(full_ms)
+                };
+                page.play(&mut controller, 600.0);
+                assert_eq!(controller.changes(), 0, "{:?}", controller.log());
+            }
+        }
+    }
+
+    #[test]
+    fn a_gpu_that_slows_and_recovers_mid_match_is_followed_both_ways() {
+        // An 8 ms picture that takes 80 for a minute (heat, another app), then 8 again.
+        let page = SimulatedPage {
+            load: |seconds| {
+                if (60.0..120.0).contains(&seconds) {
+                    10.0
+                } else {
+                    1.0
+                }
+            },
+            ..SimulatedPage::new(8.0)
+        };
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        page.play(&mut controller, 60.0);
+        assert_eq!(controller.changes(), 0);
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        let slowed = page.play(&mut controller, 120.0);
+        assert!(slowed <= 25.0, "{slowed:.0} ms: {:?}", controller.log());
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        let recovered = page.play(&mut controller, 300.0);
+        assert!(recovered <= TARGET_FRAME_MS * COMFORT_FACTOR);
+        assert_eq!(controller.rung().tier, Tier::High, "{:?}", controller.log());
+        assert_eq!(controller.rung().scale, 1.0);
+    }
+
+    #[test]
+    fn a_page_without_gpu_times_keeps_the_rungs_that_help() {
+        // WebGL2: the interval alone.
+        for full_ms in GPU_TIMES {
+            for queue in [1, 4] {
+                let page = SimulatedPage {
+                    queue,
+                    missing: 1.0,
+                    ..SimulatedPage::new(full_ms)
+                };
+                let mut controller =
+                    QualityController::new(GraphicsSetting::Auto, Tier::Medium, DESKTOP);
+                page.play(&mut controller, 600.0);
+                let log = controller.log();
+                assert!(
+                    log.iter()
+                        .all(|change| change.reason != ChangeReason::Ineffective),
+                    "{full_ms} ms: {log:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn frames_that_are_all_very_long_are_slow_not_stalled() {
+        // The same village at 320 times an M3 Max's cost: 300 ms a frame.
+        for work_ms in [4.0, 30.0] {
+            let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+            controller.round_started();
+            let mut elapsed = 0.0;
+            while elapsed < 60.0 {
+                let interval = 300.0 * (0.1 + 0.9 * f64::from(controller.rung().scale).powi(2));
+                controller.observe(interval, work_ms, None);
+                elapsed += interval / 1000.0;
+            }
+            assert_eq!(controller.rung(), *controller.rungs.last().unwrap());
+        }
+        // Unless they are the main thread's.
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        assert_eq!(run_with_work(&mut controller, 60.0, 300.0, 280.0), 0);
+    }
+
+    #[test]
+    fn a_few_long_frames_in_a_row_are_a_hitch() {
+        let mut controller = QualityController::new(GraphicsSetting::Auto, Tier::High, DESKTOP);
+        controller.round_started();
+        run(&mut controller, 10.0, TARGET_FRAME_MS);
+        for _ in 0..20 {
+            // Compiling, a collection, another app: up to three long frames together.
+            for hitch in [800.0, 400.0, 300.0] {
+                assert!(!controller.observe(hitch, 1.0, None));
+            }
+            assert_eq!(run(&mut controller, 1.0, TARGET_FRAME_MS), 0);
+        }
+        // A covered window, whose timers run once a second, or a hidden tab.
+        for hidden in [1000.0, 1004.0, 30_000.0].repeat(10) {
+            assert!(!controller.observe(hidden, 1.0, None));
+        }
+        // Long frames either side of a pause are not a run.
+        for _ in 0..10 {
+            for _ in 0..3 {
+                assert!(!controller.observe(400.0, 1.0, None));
+            }
+            controller.interrupted();
+        }
+        assert_eq!(controller.changes(), 0);
     }
 }

@@ -278,6 +278,8 @@ fn record(
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};
 
+    // A resting pause draws no frame to read the keys in until it is woken.
+    crate::stillness::wake_loop();
     // SAFETY: `presses` is the `NSSet<UIPress *>` UIKit passes; `allObjects`, `count`,
     // `objectAtIndex:`, `key` (nil for a press without one) and `keyCode` are documented
     // messages. The superclass is UIKit's `UIViewController`, whose handler takes the
