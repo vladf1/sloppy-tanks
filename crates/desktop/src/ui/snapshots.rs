@@ -426,6 +426,80 @@ pub(super) fn scenarios() -> Vec<Scenario> {
     list
 }
 
+/// The texts `scenario` shows with the pointer resting on the one that reads `label`.
+fn hovering(scenario: &mut Scenario, label: &str) -> Vec<String> {
+    fn texts(shape: &egui::Shape, found: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let rect = text.visual_bounding_rect();
+                found.push((text.galley.job.text.to_string(), rect));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, found)),
+            _ => {}
+        }
+    }
+    let context = egui::Context::default();
+    super::theme::install(&context);
+    let prefs = Preferences::default();
+    let view = View {
+        in_round: scenario.in_round,
+        phase: scenario.phase,
+        prefs: &prefs,
+        build: "test",
+        debug: false,
+        room: false,
+    };
+    let mut found: Vec<(String, egui::Rect)> = Vec::new();
+    // Areas size themselves first; then the pointer comes to rest and the tip's delay runs.
+    for frame in 0..60 {
+        let pointer = (frame == 10).then(|| {
+            let (_, rect) = found
+                .iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("no {label} in {found:?}"));
+            egui::Event::PointerMoved(rect.center())
+        });
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE.into())),
+            time: Some(10.0 + f64::from(frame) / 30.0),
+            events: pointer.into_iter().collect(),
+            ..Default::default()
+        };
+        let mut output = context.run_pass(input, |context| {
+            super::draw(context, &mut scenario.state, &view);
+        });
+        output.textures_delta.clear();
+        found.clear();
+        for shape in &output.shapes {
+            texts(&shape.shape, &mut found);
+        }
+    }
+    found.into_iter().map(|(text, _)| text).collect()
+}
+
+#[test]
+fn hovering_explains_the_ammo_and_the_report_metrics() {
+    let (playing, results) = (MatchPhase::Playing, MatchPhase::Results);
+    for (phase, label, tip) in [
+        (
+            playing,
+            "ROCKET",
+            "3: Breaching rockets · 3 remaining\nAccelerates in flight · explosive blast · can hurt you",
+        ),
+        (results, "KILLS", "Enemy tanks destroyed"),
+        (
+            results,
+            "ACCURACY",
+            "Direct hits / projectiles fired, splash excluded",
+        ),
+        (results, "CLUTCH KILLS", "Kills at 25% hull or less"),
+    ] {
+        let mut scenario = screen("hovering", phase, false, true, 0.9);
+        let shown = hovering(&mut scenario, label);
+        assert!(shown.iter().any(|text| text == tip), "{label}: {shown:?}");
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU; writes PNGs to SLOPPY_UI_SNAPSHOTS"]
 fn snapshots() {

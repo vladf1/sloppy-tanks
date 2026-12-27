@@ -102,10 +102,9 @@ const VERSION_ANNOUNCEMENT = /^\/(?:(production|dev|app-store)\/)?v\/([0-9a-f]{8
 /** Each environment runs at most five listed versions, each kept until its rooms empty after newer ones
  * replace it (scripts/servers.mjs KEPT_VERSIONS); this bounds what one caller can store. */
 export const MAX_ENTRIES_PER_MACHINE = 10;
-/** The most servers a game client built before the directory filtered by content version
- * reads (MAX_LISTED_SERVERS in `crates/core/src/net/room_list.rs`): more and it rejects
- * the whole list. */
-export const MAX_UNFILTERED_SERVERS = 16;
+/** The most servers a game client reads (MAX_LISTED_SERVERS in
+ * `crates/core/src/net/room_list.rs`): more and it rejects the whole list. */
+export const MAX_LISTED_SERVERS = 16;
 
 /** Only a server in the selected environment may advertise its named path. */
 export function announcementPath(
@@ -195,8 +194,9 @@ function fail(field: string): never {
  * server, so this order is the whole of the matchmaking. Ties go by url to keep the order stable.
  * A client that names its `contentVersion` gets only that version's servers, the only ones it
  * can join, so neither the count of other versions' servers nor their rooms (maps it may not
- * know) reach it; a client that names none, as builds before it did not, gets at most
- * MAX_UNFILTERED_SERVERS. The overview asks for `all`, which no game client sends.
+ * know) reach it. A game client gets at most MAX_LISTED_SERVERS, a server from every machine
+ * before a second from any, so one machine's announcements cannot crowd out the others. The
+ * overview asks for `all`, which no game client sends.
  */
 export function listServers(
   servers: ListedServer[],
@@ -205,8 +205,19 @@ export function listServers(
   const sorted = [...servers].sort(
     (a, b) => a.rooms.length - b.rooms.length || (a.url < b.url ? -1 : a.url > b.url ? 1 : 0),
   );
-  if (contentVersion !== undefined) {
-    return sorted.filter((server) => server.contentVersion === contentVersion);
+  const wanted =
+    contentVersion === undefined
+      ? sorted
+      : sorted.filter((server) => server.contentVersion === contentVersion);
+  if ((all && contentVersion === undefined) || wanted.length <= MAX_LISTED_SERVERS) return wanted;
+  const machines = new Set<string>();
+  const first: ListedServer[] = [];
+  const more: ListedServer[] = [];
+  for (const server of wanted) {
+    const machine = machineOf(server.url);
+    (machines.has(machine) ? more : first).push(server);
+    machines.add(machine);
   }
-  return all ? sorted : sorted.slice(0, MAX_UNFILTERED_SERVERS);
+  const kept = new Set([...first, ...more].slice(0, MAX_LISTED_SERVERS));
+  return wanted.filter((server) => kept.has(server));
 }
