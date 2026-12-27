@@ -15,7 +15,8 @@
 //! uploads and draw counts come out as for a built model.
 //!
 //! The page (`src/geometry-cache.ts`) reads the vehicles and the last theme's file as
-//! it boots, any other theme when a build asks for it ([`reading`]), and stores what
+//! it boots, any other theme, or the same one for a later presentation (a room's, or
+//! Battle Setup's after one), when a build asks for it ([`reading`]), and stores what
 //! the shell hands it: a built scenery is encoded into the page's memory at the
 //! build's next step ([`encode_step`], about 5 ms on a fast desktop), and stored only
 //! once the arena is ready ([`write_step`], from `Presentation::prebuild_step`).
@@ -101,6 +102,14 @@ pub fn scenery(theme: MapTheme) -> (Scenery, bool) {
 /// file, having waited `waited_ms`: asks the page for it the first time.
 pub fn reading(theme: MapTheme, waited_ms: f64) -> bool {
     enabled() && page::reading(scenery_file(theme)) && waited_ms < READ_WAIT_MS
+}
+
+/// The page shows `theme` from a scenery this presentation still has: its file is the
+/// one to read first on the next visit, and need not be read now.
+pub fn prefer(theme: MapTheme) {
+    if enabled() {
+        page::prefer(scenery_file(theme));
+    }
 }
 
 /// Wait briefly for the page to read the vehicles' file, if it is reading one, so
@@ -221,6 +230,10 @@ mod page {
         call("request", &[file.into()]).is_some_and(|value| value.is_instance_of::<Promise>())
     }
 
+    pub fn prefer(file: &str) {
+        call("prefer", &[file.into()]);
+    }
+
     pub async fn when(file: &str, ms: f64) {
         if let Some(promise) = call("when", &[file.into(), ms.into()])
             .and_then(|value| value.dyn_into::<Promise>().ok())
@@ -316,6 +329,7 @@ mod page {
     pub fn reading(_file: &str) -> bool {
         false
     }
+    pub fn prefer(_file: &str) {}
     pub async fn when(_file: &str, _ms: f64) {}
     pub fn take(_file: &str, _key: &str) -> Option<Node> {
         None

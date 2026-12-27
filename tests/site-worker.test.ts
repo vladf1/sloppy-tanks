@@ -1,5 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { dictionaryPattern } from "../deploy/site/dictionaries.mjs";
 import redirect from "../deploy/site/redirect.mjs";
 import worker, { preferredEncoding } from "../deploy/site/worker.mjs";
 
@@ -142,7 +144,147 @@ test("range requests and missing compressed variants fall back without mislabeli
       range ? ["/assets/engine.wasm"] : ["/assets/engine.wasm.br", "/assets/engine.wasm"],
     );
     assert.equal(response.headers.get("Content-Encoding"), null);
+    assert.equal(response.headers.get("Use-As-Dictionary"), null);
   }
+});
+
+const ENGINE = "/assets/sloppy-tanks_bg-NEW-_123.wasm";
+const DICTIONARY = createHash("sha256").update("the last release").digest();
+const OFFERED = `:${DICTIONARY.toString("base64")}:`;
+const DELTA = `${ENGINE}.${DICTIONARY.toString("hex")}.dcb`;
+const CHROME = "gzip, deflate, br, zstd, dcb, dcz";
+
+/** The Worker's answer from a site that stores `stored` and, as Cloudflare does, answers
+ * anything else with the game page; `asked` lists the files it looked for. */
+async function deliver(
+  headers: Record<string, string>,
+  { stored = [`${ENGINE}.br`, `${ENGINE}.gz`, DELTA, ENGINE], path = ENGINE, method = "GET" } = {},
+) {
+  const asked: string[] = [];
+  const response = await worker.fetch(
+    new Request("https://example.test" + path, { method, headers }),
+    {
+      ASSETS: {
+        fetch: async (request: Request) => {
+          const file = new URL(request.url).pathname;
+          asked.push(file);
+          assert.equal(request.method, method);
+          if (!stored.includes(file)) {
+            return new Response("the game page", { headers: { "Content-Type": "text/html" } });
+          }
+          const etag = `"${file}"`;
+          const status = request.headers.get("If-None-Match") === etag ? 304 : 200;
+          return new Response(status === 304 || method === "HEAD" ? null : file, {
+            status,
+            headers: { "Content-Type": "application/octet-stream", ETag: etag },
+          });
+        },
+      },
+    },
+  );
+  return { response, asked, body: await response.text() };
+}
+
+test("a browser with the last release's engine gets the difference", async () => {
+  const headers = { "Accept-Encoding": CHROME, "Available-Dictionary": OFFERED };
+  for (const method of ["GET", "HEAD"]) {
+    const { response, asked, body } = await deliver(headers, { method });
+    assert.deepEqual(asked, [DELTA]);
+    assert.equal(body, method === "GET" ? DELTA : "");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Content-Encoding"), "dcb");
+    assert.equal(response.headers.get("Content-Type"), "application/wasm");
+    assert.equal(response.headers.get("ETag"), `"${DELTA}"`);
+    assert.equal(response.headers.get("Vary"), "Accept-Encoding, Available-Dictionary");
+    assert.equal(
+      response.headers.get("Cache-Control"),
+      "public, max-age=31536000, immutable, no-transform",
+    );
+    // What the difference makes is the dictionary for the release after.
+    assert.equal(
+      response.headers.get("Use-As-Dictionary"),
+      'match="/assets/sloppy-tanks_bg-*.wasm"',
+    );
+  }
+  const again = await deliver({ ...headers, "If-None-Match": `"${DELTA}"` });
+  assert.equal(again.response.status, 304);
+  assert.equal(again.response.headers.get("Content-Encoding"), "dcb");
+});
+
+test("without a usable dictionary the engine is the Brotli copy, as before", async () => {
+  const unknown = `:${createHash("sha256").update("an old release").digest("base64")}:`;
+  const cases: [string, Record<string, string>, string[]][] = [
+    ["a first visit", { "Accept-Encoding": CHROME }, []],
+    // Cloudflare strips the offer when its Shared Dictionaries setting is off.
+    ["no dictionary headers", { "Accept-Encoding": "gzip, br" }, []],
+    ["no dcb", { "Accept-Encoding": "gzip, br, dcz", "Available-Dictionary": OFFERED }, []],
+    ["dcb refused", { "Accept-Encoding": "br, dcb;q=0", "Available-Dictionary": OFFERED }, []],
+    ["any encoding", { "Accept-Encoding": "br, *", "Available-Dictionary": OFFERED }, []],
+    ["not a hash", { "Accept-Encoding": CHROME, "Available-Dictionary": ":../../x:" }, []],
+    ["no colons", { "Accept-Encoding": CHROME, "Available-Dictionary": OFFERED.slice(1, -1) }, []],
+    [
+      "a release older than any kept",
+      { "Accept-Encoding": CHROME, "Available-Dictionary": unknown },
+      [`${ENGINE}.${Buffer.from(unknown.slice(1, -1), "base64").toString("hex")}.dcb`],
+    ],
+  ];
+  for (const [name, headers, missed] of cases) {
+    const { response, asked, body } = await deliver(headers);
+    assert.deepEqual(asked, [...missed, `${ENGINE}.br`], name);
+    assert.equal(body, `${ENGINE}.br`, name);
+    assert.equal(response.headers.get("Content-Encoding"), "br", name);
+    assert.equal(response.headers.get("Content-Type"), "application/wasm", name);
+    assert.equal(response.headers.get("Vary"), "Accept-Encoding, Available-Dictionary", name);
+  }
+  const revalidated = await deliver({
+    "Accept-Encoding": CHROME,
+    "Available-Dictionary": unknown,
+    "If-None-Match": `"${ENGINE}.br"`,
+  });
+  assert.equal(revalidated.response.status, 304);
+  assert.equal(revalidated.response.headers.get("Content-Encoding"), "br");
+
+  const gzip = await deliver({ "Accept-Encoding": "gzip" });
+  assert.equal(gzip.body, `${ENGINE}.gz`);
+  const range = await deliver({
+    "Accept-Encoding": CHROME,
+    "Available-Dictionary": OFFERED,
+    Range: "bytes=0-3",
+  });
+  assert.deepEqual(range.asked, [ENGINE]);
+  assert.equal(range.response.headers.get("Content-Encoding"), null);
+});
+
+test("each dictionary's pattern covers its own file's releases and no other file", async () => {
+  const engine = "/assets/sloppy-tanks_bg-*.wasm";
+  assert.equal(dictionaryPattern("/assets/sloppy-tanks_bg-DhGrIw4g.wasm"), engine);
+  assert.equal(dictionaryPattern("/assets/sloppy-tanks_bg-a_b-c-d_.wasm"), engine);
+  assert.equal(
+    dictionaryPattern("/assets/sloppy-tanks-webgl_bg-DHo866yD.wasm"),
+    "/assets/sloppy-tanks-webgl_bg-*.wasm",
+  );
+  assert.equal(dictionaryPattern("/assets/webgpu-C-4hM8Jw.json"), "/assets/webgpu-*.json");
+  assert.equal(dictionaryPattern("/assets/webgl-rkqhCi9L.json"), "/assets/webgl-*.json");
+  for (const other of [
+    "/",
+    "/assets/fonts/interface-0123abcd.ttc",
+    "/assets/models/houses-0123abcd.bin",
+    "/assets/sloppy_web_bg-DhGrIw4g.wasm",
+    "/assets/sloppy-tanks_bg-.wasm",
+    "/assets/sloppy-tanks_bg-DhGrIw4g.wasm.br",
+    "/assets/sloppy-tanks_bg-x/../../secret.wasm",
+  ]) {
+    assert.equal(dictionaryPattern(other), undefined, other);
+  }
+  // Another precompressed file ignores an offer and carries no dictionary header.
+  const font = "/assets/fonts/interface-0123abcd.ttc";
+  const { response, asked } = await deliver(
+    { "Accept-Encoding": CHROME, "Available-Dictionary": OFFERED },
+    { path: font, stored: [`${font}.br`] },
+  );
+  assert.deepEqual(asked, [`${font}.br`]);
+  assert.equal(response.headers.get("Use-As-Dictionary"), null);
+  assert.equal(response.headers.get("Vary"), "Accept-Encoding");
 });
 
 test("Cloudflare's original client encoding wins over its normalized header", async () => {

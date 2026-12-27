@@ -327,6 +327,10 @@ impl HouseDebris {
     }
 }
 
+/// Less of a pane than this (m) in the next part's cell is its frame's play, not a cut.
+const PANE_SLIVER: f64 = 0.02;
+/// How far a window's frame reaches past its glass, which runs in under it (m).
+const PANE_FRAME: f64 = 0.02;
 /// Loose pieces smaller than this (m) across cast no shadow.
 const SHADOWLESS_UNDER: f64 = 1.8;
 
@@ -366,7 +370,7 @@ fn piece_into(
     draw: &PartSet,
 ) {
     let design = layout.design().expect("a cottage");
-    let cells: Vec<(usize, PartCell)> = layout
+    let mut cells: Vec<(usize, PartCell)> = layout
         .parts
         .iter()
         .enumerate()
@@ -377,6 +381,11 @@ fn piece_into(
                 .map(move |cell| (index, *cell))
         })
         .collect();
+    let outline = part_outline(design, piece.part);
+    if let Some(wall) = piece.part.wall_index() {
+        let top = outline.iter().fold(0.0, |top: f64, q| top.max(q.y));
+        keep_panes_whole(&mut cells, &pieces.panes[wall], top);
+    }
     let mut drawn: Vec<(usize, PartCell)> = cells
         .iter()
         .copied()
@@ -413,7 +422,6 @@ fn piece_into(
         return;
     }
     let plane = part_plane(design, piece.part);
-    let outline = part_outline(design, piece.part);
     // The drawn cells cut out of the piece in one pass over its meshes, each
     // triangle projected once and clipped by the cells it reaches.
     let boxes: Vec<[DVec2; 2]> = drawn.iter().map(|(_, cell)| [cell.min, cell.max]).collect();
@@ -542,6 +550,80 @@ fn flatten_into(group: &mut Node, node: Node) {
     }
 }
 
+/// Hands each of `panes` whole to the part that holds most of it. An imported model's
+/// upper windows are wider than the structure's columns or stand off their middles, and a
+/// cell's edge through the glass would leave half a window standing beside a hole. The
+/// parts next to it give up the strip of their cells with the pane and its frame, as the
+/// bays give up their windows' shutters; only the model is cut differently, not the parts.
+/// `top` is the wall's, which the highest cells run on past.
+pub(super) fn keep_panes_whole(cells: &mut Vec<(usize, PartCell)>, panes: &[[f64; 4]], top: f64) {
+    for (k, pane) in panes.iter().enumerate() {
+        let (low, high) = (DVec2::new(pane[0], pane[1]), DVec2::new(pane[2], pane[3]));
+        let shared = |cell: &PartCell| cell.max.min(high) - cell.min.max(low);
+        let area = |cell: &PartCell| {
+            let shared = shared(cell).max(DVec2::ZERO);
+            shared.x * shared.y
+        };
+        let Some(&(owner, _)) = cells.iter().max_by(|a, b| area(&a.1).total_cmp(&area(&b.1))) else {
+            return;
+        };
+        let mut strips = Vec::new();
+        for (index, cell) in cells.iter_mut() {
+            if *index == owner || shared(cell).min_element() < PANE_SLIVER {
+                continue;
+            }
+            // From a side the pane comes in over, to its far edge there: the strip that
+            // takes the least of the cell.
+            let size = cell.max.min(DVec2::new(OUTER, top)) - cell.min.max(DVec2::splat(-OUTER));
+            let strip = (0..2)
+                .flat_map(|axis| [(axis, true), (axis, false)])
+                .filter_map(|(axis, from_min)| {
+                    let (enters, cut, depth) = if from_min {
+                        let cut = (high[axis] + frame_beside(panes, k, axis, false)).min(cell.max[axis]);
+                        (low[axis] < cell.min[axis] + PANE_SLIVER, cut, cut - cell.min[axis])
+                    } else {
+                        let cut = (low[axis] - frame_beside(panes, k, axis, true)).max(cell.min[axis]);
+                        (high[axis] > cell.max[axis] - PANE_SLIVER, cut, cell.max[axis] - cut)
+                    };
+                    enters.then_some((axis, from_min, cut, depth / size[axis]))
+                })
+                .min_by(|a, b| a.3.total_cmp(&b.3));
+            let Some((axis, from_min, cut, _)) = strip else {
+                continue;
+            };
+            let mut given = *cell;
+            if from_min {
+                given.max[axis] = cut;
+                cell.min[axis] = cut;
+            } else {
+                given.min[axis] = cut;
+                cell.max[axis] = cut;
+            }
+            strips.push((owner, given));
+        }
+        cells.retain(|(_, cell)| (cell.max - cell.min).min_element() > 0.0);
+        cells.extend(strips);
+    }
+}
+
+/// How much frame goes with pane `k`'s glass on one side of it: up to halfway to the next
+/// pane that way.
+fn frame_beside(panes: &[[f64; 4]], k: usize, axis: usize, before: bool) -> f64 {
+    let (pane, across) = (panes[k], 1 - axis);
+    panes
+        .iter()
+        .filter(|other| other[across] < pane[across + 2] && pane[across] < other[across + 2])
+        .map(|other| {
+            if before {
+                pane[axis] - other[axis + 2]
+            } else {
+                other[axis] - pane[axis + 2]
+            }
+        })
+        .filter(|gap| *gap >= 0.0)
+        .fold(PANE_FRAME, |frame, gap| frame.min(gap / 2.0))
+}
+
 /// A drawn cell's sides in its part's plane: an edge where a drawn neighbour carries
 /// on is no edge, one along a gone neighbour is broken (torn timber), and the part's
 /// outer edges are left to the model.
@@ -596,13 +678,13 @@ pub(super) fn cell_sides(cell: &[DVec2; 2], drawn: &[[DVec2; 2]]) -> Vec<Side> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::house_model::cottage_pieces;
     use super::*;
     use crate::sim::house_layout::{GarageSide, HousePlan, SENDA_STYLES};
 
     fn senda() -> Vec<HouseDesign> {
         let mut designs = Vec::new();
-        for style in 0..SENDA_STYLES.len() as u8 {
+        // One paint of each design: the three paints share their geometry.
+        for style in (0..SENDA_STYLES.len() as u8).step_by(3) {
             for garage in [GarageSide::Left, GarageSide::Right] {
                 let plan = HousePlan { style, street: 2, angle: 0, garage };
                 for (w, d) in [(5.4, 6.4), (7.0, 7.5)] {
@@ -611,38 +693,6 @@ mod tests {
             }
         }
         designs
-    }
-
-    /// Every window, door and garage door leaf the model cuts lies in the cells of one
-    /// window or door part of the structure, so a part drawn alone carries its opening
-    /// whole and a torn edge never runs through glass.
-    #[test]
-    fn a_garage_houses_openings_lie_in_its_structures_window_and_door_parts() {
-        for design in senda() {
-            // A style drawn from a Blender model is not drawn by this coded model;
-            // imported_house's tests check its openings.
-            if crate::sim::house_layout::house_model(&design).is_some() {
-                continue;
-            }
-            let layout = shared_house_structure(&design);
-            let pieces = cottage_pieces(&design, -12.0, 20.0, false);
-            for (wall, openings) in pieces.openings.iter().enumerate() {
-                for &[u0, y0, u1, y1] in openings.iter().filter(|o| o[3] <= pieces.roof.wall) {
-                    let framed = layout.parts.iter().any(|part| {
-                        let role = part.house();
-                        matches!(role.kind, PartKind::Window | PartKind::Door)
-                            && role.wall == Some(wall)
-                            && role.cells.first().is_some_and(|cell| {
-                                cell.min.x <= u0 + 1e-6
-                                    && cell.max.x >= u1 - 1e-6
-                                    && cell.min.y <= y0 + 1e-6
-                                    && cell.max.y >= y1 - 1e-6
-                            })
-                    });
-                    assert!(framed, "{:?} wall {wall}: opening {u0:.2}..{u1:.2} x {y0:.2}..{y1:.2}", design.style.form);
-                }
-            }
-        }
     }
 
     /// A garage house builds whole, with its garage door shot out and as fallen bodies of

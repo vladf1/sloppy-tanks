@@ -6,6 +6,9 @@
 // - Only files this origin stored are read: the vehicles and the last theme's scenery
 //   at once, another theme's when the shell asks (`request`). A first visit opens no
 //   database until the shell writes.
+// - The page keeps no file the shell has taken or no longer wants: a later round of the
+//   theme (a room, the way back to Battle Setup) reads it again. Only a file known to
+//   be missing is not looked for again, until it is stored.
 // - Reads run in a worker that hands the bytes over (`geometry-worker.ts`): a blob the
 //   page reads itself arrives only between the shell's long startup tasks. WebKit,
 //   though, runs a worker's IndexedDB through the page's main thread, so a reader that
@@ -16,7 +19,8 @@
 import { readFile, writeFile } from "./geometry-store.ts";
 import type { WorkerReply, WorkerRequest } from "./geometry-worker.ts";
 
-/** A file the shell asked for: its bytes, its read under way, or null (none, or taken). */
+/** A file the shell asked for: its bytes, its read under way, or null (none to read, or
+ * its replacement is not stored yet). A file without a state can be read. */
 type FileState = ArrayBuffer | Promise<void> | null;
 
 type Reader = "worker" | "page";
@@ -34,6 +38,8 @@ interface Memory {
 export interface GeometryCache {
   /** Measurements for the checks, by file. */
   stats: Record<string, Record<string, number | string>>;
+  /** The shell shows the scenery `name`: the next visit reads it at once. */
+  prefer(name: string): void;
   /** Start reading `name` unless it is read or reading; its state. */
   request(name: string): FileState;
   /** The bytes of `name` if they are here, handed over once. */
@@ -86,11 +92,14 @@ export function startGeometryCache(): void {
   const memory = recall();
   let reader = chooseReader(memory.reads);
   const files = new Map<string, FileState>();
+  /** Each file's worker read, by request id, for a write that replaces the file to drop. */
+  const reads = new Map<string, number>();
   const stats: GeometryCache["stats"] = {};
   const stat = (name: string) => (stats[name] ??= {});
 
   let worker: Worker | undefined;
-  const waiting = new Map<string, { resolve: (reply: WorkerReply) => void; reject: () => void }>();
+  let lastId = 0;
+  const waiting = new Map<number, { resolve: (reply: WorkerReply) => void; reject: () => void }>();
   // A worker that fails (its script did not load, a reply could not be read) answers
   // nothing more: every waiting request fails, and the page reads and writes from now on.
   const workerFailed = () => {
@@ -101,7 +110,7 @@ export function startGeometryCache(): void {
   };
   const ask = (request: WorkerRequest, transfer: Transferable[] = []) => {
     const reply = new Promise<WorkerReply>((resolve, reject) =>
-      waiting.set(`${request.op}:${request.name}`, {
+      waiting.set(request.id, {
         resolve,
         reject: () => reject(new Error("the cache worker failed")),
       }),
@@ -111,9 +120,8 @@ export function startGeometryCache(): void {
         worker = new Worker(new URL("./geometry-worker.ts", import.meta.url), { type: "module" });
         worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
           // Dropped once answered: the reply holds the file's bytes until the shell takes them.
-          const key = `${data.op}:${data.name}`;
-          const pending = waiting.get(key);
-          waiting.delete(key);
+          const pending = waiting.get(data.id);
+          waiting.delete(data.id);
           pending?.resolve(data);
         };
         worker.onerror = workerFailed;
@@ -128,18 +136,21 @@ export function startGeometryCache(): void {
 
   let firstRead = true;
   const isScenery = (name: string) => name.startsWith("scenery-");
-  const request = (name: string): FileState => {
-    if (isScenery(name) && memory.theme !== name) {
-      memory.theme = name;
-      remember(memory);
-      // The last theme's file, read for nothing: its bytes go.
-      for (const [other, state] of files) {
-        if (isScenery(other) && other !== name && state instanceof ArrayBuffer) {
-          files.set(other, null);
-        }
+  const prefer = (name: string) => {
+    if (!isScenery(name) || memory.theme === name) return;
+    memory.theme = name;
+    remember(memory);
+    // The last theme's file, read for nothing: its bytes go.
+    for (const [other, state] of files) {
+      if (isScenery(other) && other !== name && state instanceof ArrayBuffer) {
+        files.delete(other);
       }
     }
-    if (files.has(name)) return files.get(name) ?? null;
+  };
+  const request = (name: string): FileState => {
+    prefer(name);
+    const state = files.get(name);
+    if (state !== undefined) return state;
     if (!memory.stored) {
       files.set(name, null);
       return null;
@@ -148,9 +159,11 @@ export function startGeometryCache(): void {
     const timed = firstRead;
     firstRead = false;
     let via = reader;
+    // The timed read stays, however late: its time picks the next visit's reader.
+    if (via === "worker" && !timed) reads.set(name, lastId + 1);
     const bytes =
       via === "worker"
-        ? ask({ op: "read", name }).then(
+        ? ask({ op: "read", id: ++lastId, name }).then(
             (reply) => (reply.op === "read" ? reply.buffer : null),
             () => {
               via = "page";
@@ -158,10 +171,14 @@ export function startGeometryCache(): void {
             },
           )
         : readFile(name);
-    const read = bytes
+    const read: Promise<void> = bytes
       .then((buffer) => {
-        // A scenery the shell no longer wants (it asked for another theme meanwhile) goes.
-        files.set(name, isScenery(name) && memory.theme !== name ? null : buffer);
+        // A scenery the shell no longer wants (it asked for another theme meanwhile) goes,
+        // and so does a file the shell wrote anew meanwhile.
+        if (files.get(name) === read) {
+          if (buffer && isScenery(name) && memory.theme !== name) files.delete(name);
+          else files.set(name, buffer);
+        }
         const ms = performance.now() - started;
         Object.assign(stat(name), { reader: via, arrivedMs: ms, bytes: buffer?.byteLength ?? 0 });
         if (timed && buffer) {
@@ -170,7 +187,7 @@ export function startGeometryCache(): void {
         }
       })
       .catch(() => {
-        files.set(name, null);
+        if (files.get(name) === read) files.set(name, null);
       });
     files.set(name, read);
     return read;
@@ -182,14 +199,17 @@ export function startGeometryCache(): void {
   const store = (name: string, version: string, buffer: ArrayBuffer) => {
     stores = stores
       .then(async () => {
+        // An earlier read of the file may still be under way, or never end: its reply
+        // counts for nothing now (`request`), so nothing here waits for it.
         const started = performance.now();
         if (reader === "worker") {
-          const reply = await ask({ op: "write", name, version, buffer }, [buffer]);
+          const reply = await ask({ op: "write", id: ++lastId, name, version, buffer }, [buffer]);
           if (reply.op === "write" && reply.error) throw new Error(reply.error);
         } else {
           await writeFile(name, version, buffer);
         }
         stat(name).storeMs = performance.now() - started;
+        files.delete(name);
         if (!memory.stored) {
           memory.stored = true;
           remember(memory);
@@ -201,11 +221,12 @@ export function startGeometryCache(): void {
 
   globalThis.sloppyGeometry = {
     stats,
+    prefer,
     request,
     take(name) {
       const state = files.get(name);
       if (!(state instanceof ArrayBuffer)) return null;
-      files.set(name, null);
+      files.delete(name);
       return state;
     },
     when(name, ms) {
@@ -214,6 +235,12 @@ export function startGeometryCache(): void {
       return Promise.race([state, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
     },
     write(name, version, buffer) {
+      // What the store holds is missing or of no use until this replaces it.
+      files.set(name, null);
+      // A read that never ends would otherwise be waited for as long as the page lives.
+      const read = reads.get(name);
+      if (read !== undefined) waiting.delete(read);
+      reads.delete(name);
       written.push([name, version, buffer]);
       unstored++;
     },

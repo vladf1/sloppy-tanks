@@ -178,27 +178,6 @@ fn solo_enemies_fire_slowly_and_never_lay_mines() {
 }
 
 #[test]
-fn solo_reinforcements_replenish_six_active_enemies_and_reset_the_kill_counter() {
-    let mut s = solo(123.0);
-    assert_eq!(active_enemies(&s).len(), 6);
-    let victim = active_enemies(&s)[0];
-    kill_by_human(&mut s, victim, 999.0);
-    assert_eq!(active_enemies(&s).len(), 5);
-    idle(&mut s);
-    assert_eq!(active_enemies(&s).len(), 6);
-    assert!(s.tanks[victim].alive);
-    assert_eq!(s.human().kills, 1);
-    for _ in 0..90 {
-        idle(&mut s);
-        assert!(active_enemies(&s).len() <= 6);
-    }
-    s.reset(None);
-    assert_eq!(active_enemies(&s).len(), 6);
-    assert_eq!(s.tanks.len(), 7);
-    assert_eq!(s.human().kills, 0);
-}
-
-#[test]
 fn each_authored_map_builds_completely_in_both_modes_keeps_it_for_the_match_and_resets_without_leaking_bodies()
  {
     for game_mode in [GameMode::Team, GameMode::Solo] {

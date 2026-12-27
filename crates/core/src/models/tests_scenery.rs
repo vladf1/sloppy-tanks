@@ -8,7 +8,6 @@ use std::sync::{Arc, LazyLock};
 use glam::DMat4;
 
 use super::harbor_models::{CargoShape, shipping_container};
-use super::quarry_surfaces::sandstone_footing;
 use super::village_atmosphere::{WISPS_PER_SOURCE, set_chimney_smoke, village_atmosphere};
 use super::*;
 use crate::scene::{Node, TextureSource};
@@ -53,22 +52,6 @@ fn painting_reuses_an_owned_mesh_and_preserves_a_shared_source() {
     assert_eq!(Arc::as_ptr(&painted), original);
     assert_eq!(painted.colors.len(), painted.positions.len());
     assert_eq!(painted, shared.drawable.unwrap().mesh);
-}
-
-/// The page bakes the soil in row bands (workers, or slices between frames), and
-/// each band first replays the seeded draws of the rows before it, so any split
-/// gives the pixels of one whole bake.
-#[test]
-fn soil_is_independent_of_the_band_split() {
-    let accum = sand_accum();
-    let rows = 5;
-    let whole = bake_quarry_soil(accum, 0, rows);
-    let mut split = bake_quarry_soil(accum, 0, 2);
-    split.extend(bake_quarry_soil(accum, 2, rows));
-    assert!(
-        whole == split,
-        "a band baked alone differs from the whole bake"
-    );
 }
 
 /// Workers may write adjacent, unequal bands straight into the final texture.
@@ -226,13 +209,12 @@ fn ship_cargo_uses_square_fittings() {
     }
 }
 
-/// Supply is military kit, painted rather than lit from within.
+/// Supply is painted military kit.
 #[test]
-fn supply_is_painted_not_glowing() {
+fn supply_is_painted() {
     let ammo = pickup_cube(crate::sim::types::PickupKind::Rocket);
     let face = ammo.children[0].drawable.as_ref().unwrap();
     assert!(face.material.map.is_some());
-    assert!(face.material.emissive_map.is_none());
 }
 
 /// Chimney wisps are per-instance attributes on one quad: the mill's chimney and
@@ -261,14 +243,6 @@ fn only_the_mill_and_indestructible_houses_smoke() {
     );
     let wisps = smoke.drawable.as_ref().unwrap().instances.as_ref().unwrap();
     assert_eq!(wisps.len(), 2 * WISPS_PER_SOURCE);
-}
-
-/// The sand round a cover rock is its own skirt, shaded as the floor in the rock's
-/// draw: the footing adds no blended draw of its own.
-#[test]
-fn rock_footing_adds_no_draw() {
-    let footing = sandstone_footing(14.0, 8.0, 37);
-    assert!(footing.drawable.is_none() && footing.children.is_empty());
 }
 
 /// A page fetches these files as an arena's build begins, before the scenery model

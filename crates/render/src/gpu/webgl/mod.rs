@@ -434,6 +434,9 @@ pub struct Frame {
     /// The main view's target still holds the last drawn scene, which a canvas frame
     /// without a new one shows again.
     scene_drawn: bool,
+    /// The overlay covers the whole canvas, so the scene stays out of its frames
+    /// (`Renderer::set_scene_covered`).
+    pub scene_covered: bool,
 }
 
 impl Frame {
@@ -511,6 +514,7 @@ impl Frame {
             frames: 0,
             late_present: false,
             scene_drawn: false,
+            scene_covered: false,
         }
     }
 
@@ -699,9 +703,10 @@ impl Frame {
     }
 
     /// Under `late_present`, a canvas frame: the scene [`Self::draw`] drew last through
-    /// the output pass (before any, the canvas cleared to `clear`) with `overlay` (the
-    /// shell's menus and HUD) drawn over it at the canvas's size, after which the context
-    /// is the backend's again. The browser shows the canvas once the page yields.
+    /// the output pass (before any, or while the overlay covers it, the canvas cleared to
+    /// `clear`) with `overlay` (the shell's menus and HUD) drawn over it at the canvas's
+    /// size, after which the context is the backend's again. The browser shows the canvas
+    /// once the page yields.
     pub fn present(
         &mut self,
         gpu: &Gpu,
@@ -709,7 +714,7 @@ impl Frame {
         clear: [f32; 3],
         overlay: impl FnOnce((u32, u32)),
     ) {
-        if self.scene_drawn {
+        if self.scene_drawn && !self.scene_covered {
             // The output pass's draws are not counted: the frame's stats were taken.
             self.draw_canvas(gpu, pipelines, &mut RenderStats::default());
         } else {

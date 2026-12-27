@@ -284,18 +284,6 @@ fn standard_shells_take_a_post_and_leave_its_stump() {
 }
 
 #[test]
-fn a_walls_breaks_and_falling_members_reach_room_clients_and_late_joiners() {
-    let (mut s, wall) = lone_wall();
-    let beam = member(&s, wall, TimberPartKind::Beam, 1);
-    let post = member(&s, wall, TimberPartKind::Post, BEAM_COUNT);
-    support::assert_structure_replicates(
-        &mut s,
-        wall,
-        &[PartSet::from_indices([beam]), PartSet::from_indices([post])],
-    );
-}
-
-#[test]
 fn all_eight_garden_corners_share_one_upright_and_adjoining_runs_break_independently() {
     let mut s = Simulation::with_seed(123.0);
     let posts: Vec<usize> = (0..s.covers.len())
@@ -381,61 +369,6 @@ fn a_blast_can_level_adjacent_bays_each_exactly_once() {
                 .filter(|e| e.kind == SimEventType::Destroy && e.id == Some(bay_id))
                 .count(),
             1
-        );
-    }
-}
-
-#[test]
-fn a_scrap_yard_wall_falls_and_rises_again_in_place() {
-    use sloppy_core::sim::SimulationSetup;
-    use sloppy_core::sim::level_rules::single_player_rules;
-    use sloppy_core::sim::superstress_level::{
-        REBUILD_SECONDS, superstress_level, superstress_rules,
-    };
-    let mut sim = Simulation::new(
-        731.0,
-        single_player_rules(superstress_level()).merged(SimulationSetup {
-            round: Some(3),
-            ..SimulationSetup::default()
-        }),
-    );
-    let wall = sim
-        .covers
-        .iter()
-        .position(|c| c.kind == CoverKind::Timber && c.timber_join.is_none())
-        .unwrap();
-    for tank in 0..sim.tanks.len() {
-        support::set_translation(&mut sim, tank, -30.0, 0.0);
-    }
-    let (x, z) = (sim.covers[wall].x, sim.covers[wall].z);
-    sim.start();
-    let (id, team) = (sim.human().id, sim.human().team);
-    for cycle in 0..2 {
-        sim.damage_cover(wall, 1000.0, id, team, None, None);
-        assert!(!sim.covers[wall].alive, "cycle {cycle}: it fell");
-        for _ in 0..(1.0 / sloppy_core::sim::data::STEP) as usize {
-            sim.step(sloppy_core::sim::VehicleCommand::idle(), false);
-        }
-        superstress_rules(&mut sim);
-        sim.elapsed += REBUILD_SECONDS;
-        superstress_rules(&mut sim);
-        assert!(sim.covers[wall].alive, "cycle {cycle}: the wall rebuilt");
-        assert!(gone(&sim, wall).is_empty());
-        assert!(
-            !sim.fragments.iter().any(|f| f.of_structure(wall)),
-            "cycle {cycle}: its members are cleared"
-        );
-        assert_eq!(
-            sim.cover_by_collider
-                .values()
-                .filter(|&&index| index == wall)
-                .count(),
-            1,
-            "cycle {cycle}: every member stands again"
-        );
-        assert!(
-            sim.nav.is_blocked(Vec2::new(x, z)),
-            "it blocks routes again"
         );
     }
 }

@@ -75,7 +75,7 @@ use super::replication::{
 };
 use super::schema::{ReadResult, id, parse_record, string, text_length};
 use super::transport_delay::{DelaySettings, TransportDelay};
-use crate::sim::ammunition::{equipped_weapon_for, step_ammo};
+use crate::sim::ammunition::{equipped_weapon_for, has_ammo_for, step_ammo};
 use crate::sim::math::{Point3, Random, Vec2, angle_delta};
 use crate::sim::render_state::RenderState;
 use crate::sim::shooter_rewind::{MAX_REWIND_TICKS, present_share};
@@ -381,6 +381,17 @@ struct Gun {
     damage: f64,
 }
 
+/// The weapon the player chose, until the display shows what the host made of it: a step
+/// taken meanwhile counts from it.
+#[derive(Clone, Copy)]
+struct PendingWeapon {
+    weapon: Weapon,
+    /// The input that carries it.
+    seq: i64,
+    /// The host's tick that has the choice applied, once the host acknowledged the input.
+    settled_tick: Option<u64>,
+}
+
 pub struct NetworkClient {
     config: ClientConfig,
     // Connection (connection.ts).
@@ -423,7 +434,7 @@ pub struct NetworkClient {
     pending: Vec<Action>,
     /// The bearing and time of a trigger press waiting for a send slot.
     pending_fire: Option<(Aim, f64)>,
-    pending_weapon: Option<Weapon>,
+    pending_weapon: Option<PendingWeapon>,
     requested_ammo: Option<Weapon>,
     last_frame_ms: Option<f64>,
     cadence: InputCadence,
@@ -1272,6 +1283,14 @@ impl NetworkClient {
             BinaryMessage::Seat(message) => {
                 let seat = message.read(&mut self.seat_reference, self.seat_tick)?;
                 self.applied_input = i64::try_from(seat.ack).map_err(|_| "Invalid ack")?;
+                if let Some(pending) = &mut self.pending_weapon
+                    && self.applied_input >= pending.seq
+                {
+                    // The host applies an input's actions one a tick.
+                    pending
+                        .settled_tick
+                        .get_or_insert(seat.ack_tick + MAX_QUEUED_ACTIONS as u64);
+                }
                 // A seat message completes the batches before it; without new frames there
                 // is nothing to acknowledge.
                 let near_blast = seat.hull.as_ref().is_some_and(|hull| {
@@ -1352,10 +1371,31 @@ impl NetworkClient {
         })
     }
 
+    /// The weapon the player chose last, `shown` once the display has caught up with it.
+    fn selected_weapon(&self, shown: Weapon) -> Weapon {
+        self.pending_weapon.map_or(shown, |pending| pending.weapon)
+    }
+
+    /// Forgets the chosen weapon once the display shows it, or shows the host past the
+    /// input that carried it (which can refuse a weapon that has just run out).
+    fn settle_weapon(&mut self) {
+        let Some(settled_tick) = self.pending_weapon.and_then(|pending| pending.settled_tick)
+        else {
+            return;
+        };
+        let shown = self.display.as_ref().and_then(RenderState::viewer);
+        if self.timeline.display_tick() >= settled_tick as f64
+            || shown.map(|viewer| viewer.selected_ammo)
+                == self.pending_weapon.map(|pending| pending.weapon)
+        {
+            self.pending_weapon = None;
+        }
+    }
+
     /// The viewer's gun as the newest snapshot has it.
     fn gun(&self) -> Option<Gun> {
         let viewer = self.display.as_ref()?.viewer()?;
-        let selected = self.pending_weapon.unwrap_or(viewer.selected_ammo);
+        let selected = self.selected_weapon(viewer.selected_ammo);
         let weapon = equipped_weapon_for(viewer.kind, &viewer.ammo, selected);
         Some(Gun {
             kind: viewer.kind,
@@ -1731,6 +1771,7 @@ impl NetworkClient {
         };
         // A weapon picked this frame loads before this frame's shot is predicted, as the
         // host applies the selection before it fires.
+        self.settle_weapon();
         let queued = active && self.queue_actions(input);
         let gun = self.gun();
         let fired = self.prediction.advance(
@@ -1884,7 +1925,7 @@ impl NetworkClient {
         let Some(viewer) = self.display.as_ref().and_then(RenderState::viewer) else {
             return false;
         };
-        let (kind, ammo, selected) = (viewer.kind, viewer.ammo, viewer.selected_ammo);
+        let (kind, ammo, shown) = (viewer.kind, viewer.ammo, viewer.selected_ammo);
         if input.mine {
             self.pending.push(Action::Mine);
         }
@@ -1895,11 +1936,18 @@ impl NetworkClient {
             let weapon = match selection {
                 AmmoSelection::Weapon(weapon) => weapon,
                 AmmoSelection::Step(step) => {
-                    let current = self.pending_weapon.unwrap_or(selected);
+                    let current = self.selected_weapon(shown);
                     step_ammo(kind, &ammo, current, step).unwrap_or(current)
                 }
             };
-            self.pending_weapon = Some(weapon);
+            // The host keeps the weapon it has when the chosen one is empty.
+            if has_ammo_for(kind, &ammo, weapon) {
+                self.pending_weapon = Some(PendingWeapon {
+                    weapon,
+                    seq: self.seq + 1,
+                    settled_tick: None,
+                });
+            }
             self.pending.push(Action::Ammo(weapon));
         }
         true
@@ -1961,7 +2009,6 @@ impl NetworkClient {
             self.cadence.sent(&message, now_ms);
             self.pending.clear();
             self.pending_fire = None;
-            self.pending_weapon = None;
         }
     }
 }

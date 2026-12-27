@@ -7,7 +7,11 @@
 name: Code quality
 
 on:
+  # Nothing here reads the Roblox port, whose generated data roblox.yml checks. Main's
+  # deploy calls this workflow whatever a merge changed.
   pull_request:
+    paths-ignore:
+      - "roblox/**"
   workflow_call:
     inputs:
       deploy-base:
@@ -48,11 +52,16 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
         with:
-          cargo-cache: site
+          # "split" since each Wasm build has its own target directory: a cache saves only
+          # under a new name.
+          cargo-cache: ${{ github.event_name == 'pull_request' && 'site-fast-split' || 'site-split' }}
           wasm-bindgen: "true"
       # Pull requests have no inputs, so these are empty, which every reader treats as unset.
+      # They publish no site either, so they build its Wasm for compile time; main builds
+      # the release Wasm here and deploys only if that passes.
       - run: bun run check:site
         env:
+          SLOPPY_WASM_FAST: ${{ github.event_name == 'pull_request' && '1' || '' }}
           DEPLOY_BASE: ${{ inputs.deploy-base }}
           SLOPPY_DIRECTORY_URL: ${{ inputs.directory-url }}
           SLOPPY_SERVER_ENVIRONMENT: ${{ inputs.server-environment }}

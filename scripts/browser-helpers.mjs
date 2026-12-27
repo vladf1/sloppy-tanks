@@ -15,7 +15,7 @@ export const headless = !process.env.SLOPPY_HEADED;
 export const gameUrl = process.env.SLOPPY_URL ?? "http://127.0.0.1:5173/sloppy-tanks/";
 
 /** SLOPPY_WEBGL=1 opens the game on its WebGL2 build (`?webgl`, `openShell`). */
-const webglOnly = Boolean(process.env.SLOPPY_WEBGL);
+export const webglOnly = Boolean(process.env.SLOPPY_WEBGL);
 
 /**
  * Headless Chrome whose pages keep their timers and frames while another page is in

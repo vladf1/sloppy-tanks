@@ -11,7 +11,7 @@ import {
   serverUrl,
   announcementPath,
   machineOf,
-  MAX_UNFILTERED_SERVERS,
+  MAX_LISTED_SERVERS,
   type ListedServer,
 } from "../directory/listing";
 import { DEPLOYMENT_CACHE_SECONDS, parseDeployment, readDeployment } from "../directory/deployment";
@@ -192,10 +192,23 @@ test("a client that names its content version gets only that version's servers",
   const mine = listServers(servers, { contentVersion: "aaaaaaaa" });
   assert.equal(mine.length, 10);
   assert.ok(mine.every((entry) => entry.contentVersion === "aaaaaaaa"));
-  // Builds that name none read at most sixteen servers before rejecting the list.
-  assert.equal(listServers(servers).length, MAX_UNFILTERED_SERVERS);
+  // A client rejects a longer list whole.
+  assert.equal(listServers(servers).length, MAX_LISTED_SERVERS);
   // The overview sees every server.
   assert.equal(listServers(servers, { all: true }).length, 20);
+});
+
+test("a flood of announcements neither overfills a version's list nor crowds out a machine", () => {
+  const contentVersion = "aaaaaaaa";
+  const paths = ["", `/v/${contentVersion}`, `/production/v/${contentVersion}`];
+  // Six machines announcing on every path they may, emptier than the real server.
+  const flood = Array.from({ length: 6 }, (_, n) =>
+    paths.map((path) => ({ ...server(`wss://9-9-9-${n}.nip.io${path}`, []), contentVersion })),
+  ).flat();
+  const real = { ...server("wss://45-63-62-1.nip.io", [room("AAAAAAAA")]), contentVersion };
+  const listed = listServers([...flood, real], { contentVersion });
+  assert.equal(listed.length, MAX_LISTED_SERVERS);
+  assert.equal(listed.at(-1)?.url, real.url, "still fewest rooms first");
 });
 
 /** A body of `chunks` chunks of `chunkBytes` bytes each that counts how many the reader
