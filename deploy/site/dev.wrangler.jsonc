@@ -18,6 +18,8 @@
       "/assets/models/*.bin",
     ],
     "html_handling": "auto-trailing-slash",
-    "not_found_handling": "single-page-application",
+    // The Worker answers what the build lacks: "single-page-application" would send the
+    // game page as a missing asset too, with the header that keeps assets for good.
+    "not_found_handling": "none",
   },
 }
