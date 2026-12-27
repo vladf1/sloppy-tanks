@@ -35,6 +35,16 @@ pub struct Canvas {
     pub config: wgpu::SurfaceConfiguration,
 }
 
+impl Canvas {
+    /// Give the surface its configuration.
+    pub fn configure(&self, device: &wgpu::Device) {
+        // The no-op device has no surface to configure.
+        if !cfg!(feature = "stub-gpu") {
+            self.surface.configure(device, &self.config);
+        }
+    }
+}
+
 /// What the renderer draws into: the page's canvas.
 #[cfg(target_arch = "wasm32")]
 pub type RenderTarget = web_sys::HtmlCanvasElement;
@@ -47,11 +57,67 @@ pub struct RenderTarget {
     pub height: u32,
 }
 
+/// A window that is not there, for the device that draws nothing.
+#[cfg(feature = "stub-gpu")]
+struct NoWindow;
+
+#[cfg(feature = "stub-gpu")]
+impl wgpu::rwh::HasWindowHandle for NoWindow {
+    fn window_handle(&self) -> Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
+        let handle = wgpu::rwh::RawWindowHandle::Web(wgpu::rwh::WebWindowHandle::new(0));
+        // SAFETY: the no-op backend, the only one a `stub-gpu` build has, never reads it.
+        Ok(unsafe { wgpu::rwh::WindowHandle::borrow_raw(handle) })
+    }
+}
+
+#[cfg(feature = "stub-gpu")]
+impl wgpu::rwh::HasDisplayHandle for NoWindow {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        Ok(wgpu::rwh::DisplayHandle::web())
+    }
+}
+
+#[cfg(feature = "stub-gpu")]
+impl RenderTarget {
+    /// A target of `width` by `height` pixels that shows nothing.
+    pub fn stub(width: u32, height: u32) -> Self {
+        Self {
+            window: wgpu::SurfaceTarget::from(NoWindow),
+            width,
+            height,
+        }
+    }
+}
+
+/// What [`wgpu::Surface::get_default_config`] answers for a window, for no window.
+#[cfg(feature = "stub-gpu")]
+fn stub_config(width: u32, height: u32) -> wgpu::SurfaceConfiguration {
+    wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: wgpu::TextureFormat::Bgra8Unorm,
+        color_space: Default::default(),
+        width,
+        height,
+        present_mode: wgpu::PresentMode::Fifo,
+        desired_maximum_frame_latency: 2,
+        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+        view_formats: Vec::new(),
+    }
+}
+
 impl Gpu {
     pub async fn new(target: RenderTarget, msaa: bool) -> Result<(Self, Canvas), String> {
         let api = GRAPHICS_API;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: BACKENDS,
+            #[cfg(feature = "stub-gpu")]
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions {
+                    enable: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         #[cfg(target_arch = "wasm32")]
@@ -70,7 +136,8 @@ impl Gpu {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
-                #[cfg(not(target_arch = "wasm32"))]
+                // (The no-op adapter presents to none.)
+                #[cfg(not(any(target_arch = "wasm32", feature = "stub-gpu")))]
                 compatible_surface: Some(&surface),
                 ..Default::default()
             })
@@ -113,18 +180,22 @@ impl Gpu {
         }));
         // Every WebGPU canvas offers rgba8unorm and bgra8unorm (wgpu's browser backend
         // lists both), so this fails only for a native window no adapter presents to.
-        let mut config = surface
-            .get_default_config(&adapter, width, height)
-            .ok_or_else(|| format!("{api} cannot present to this window"))?;
+        #[cfg(feature = "stub-gpu")]
+        let default_config = Some(stub_config(width, height));
+        #[cfg(not(feature = "stub-gpu"))]
+        let default_config = surface.get_default_config(&adapter, width, height);
+        let mut config =
+            default_config.ok_or_else(|| format!("{api} cannot present to this window"))?;
         // The output pass encodes sRGB itself (Three's sRGBTransferOETF), so the
         // canvas keeps its preferred non-sRGB format.
         config.format = config.format.remove_srgb_suffix();
         config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
-        surface.configure(&device, &config);
+        let canvas = Canvas { surface, config };
+        canvas.configure(&device);
         let samples = if msaa { SAMPLE_COUNT } else { 1 };
         let gpu = Self {
             layouts: Rc::new(Layouts::new(&device)),
-            canvas_format: config.format,
+            canvas_format: canvas.config.format,
             bloom_format,
             samples,
             adapter_max_texture: adapter.limits().max_texture_dimension_2d,
@@ -133,7 +204,7 @@ impl Gpu {
             queue,
             error,
         };
-        Ok((gpu, Canvas { surface, config }))
+        Ok((gpu, canvas))
     }
 }
 
@@ -150,8 +221,10 @@ impl Gpu {
 /// and wgpu could pick it over Direct3D 12, which every Windows 10 machine has.
 #[cfg(target_arch = "wasm32")]
 const BACKENDS: wgpu::Backends = wgpu::Backends::BROWSER_WEBGPU;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "stub-gpu")))]
 const BACKENDS: wgpu::Backends = wgpu::Backends::METAL.union(wgpu::Backends::DX12);
+#[cfg(feature = "stub-gpu")]
+const BACKENDS: wgpu::Backends = wgpu::Backends::NOOP;
 
 /// `GPUTextureUsage.TRANSIENT_ATTACHMENT` where the browser has it (Safari 26 and
 /// Chrome do): an attachment cleared and discarded within its pass then lives only

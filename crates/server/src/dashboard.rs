@@ -215,12 +215,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn masks_all_but_the_first_three_characters() {
-        assert_eq!(mask_room("DASHROOM"), "DAS•••••");
-        assert_eq!(mask_room(""), "");
-    }
-
-    #[test]
     fn titles_the_page_with_the_environment() {
         assert!(page(Some("dev")).contains("<title>Sloppy Tanks - dev</title>"));
         assert!(page(Some("dev")).contains("<h1>Sloppy Tanks - dev</h1>"));

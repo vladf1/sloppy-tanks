@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { API, UPLOADS_AT_ONCE, atOnce, finish, request } from "./open-cloud.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const SAMPLES = join(ROOT, "..", "public", "audio");
@@ -18,11 +19,8 @@ const MANIFEST = join(ROOT, "assets", "audio.json");
 const MODULE = join(ROOT, "src", "shared", "AudioAssets.luau");
 const KEY_FILE =
   process.env.ROBLOX_API_KEY_FILE ?? join(homedir(), "roblox-sloppy-tanks-assets-api-key.txt");
-const API = "https://apis.roblox.com/assets/v1";
 const CREATOR_USER_ID = JSON.parse(readFileSync(join(ROOT, "assets", "models.json"), "utf8"))
   .creatorUserId as string;
-const OPERATION_LIMIT_MS = 180_000;
-const POLL_MS = 2_000;
 
 type Entry = { assetId: string; hash: string; bytes: number };
 type Manifest = { creatorUserId: string; audio: Record<string, Entry> };
@@ -44,26 +42,6 @@ function save(manifest: Manifest) {
       "-- The original game's samples (public/audio/<name>.mp3) as uploaded Audio assets.\n\n" +
       `return {\n${lines.join("\n")}\n}\n`,
   );
-}
-
-async function request(url: string, init: RequestInit, key: string): Promise<any> {
-  const response = await fetch(url, { ...init, headers: { ...init.headers, "x-api-key": key } });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${init.method ?? "GET"} ${url}: ${response.status} ${text}`);
-  return text ? JSON.parse(text) : {};
-}
-
-async function finish(operation: any, key: string): Promise<any> {
-  const started = Date.now();
-  while (!operation.done) {
-    if (Date.now() - started > OPERATION_LIMIT_MS) {
-      throw new Error(`${operation.path} did not finish in ${OPERATION_LIMIT_MS / 1000} s`);
-    }
-    await Bun.sleep(POLL_MS);
-    operation = await request(`${API}/${operation.path}`, {}, key);
-  }
-  if (operation.error) throw new Error(`${operation.path}: ${JSON.stringify(operation.error)}`);
-  return operation.response;
 }
 
 async function uploadAudio(name: string, file: Uint8Array, key: string): Promise<string> {
@@ -102,14 +80,14 @@ async function main() {
   console.log(`${changed.length} of ${names.length} samples changed: ${changed.join(", ") || "none"}`);
   if (dryRun) return;
   const key = readFileSync(KEY_FILE, "utf8").trim();
-  for (const name of changed) {
+  await atOnce(changed, UPLOADS_AT_ONCE, async (name) => {
     const file = files.get(name)!;
     const assetId = await uploadAudio(name, file, key);
     manifest.audio[name] = { assetId, hash: hashOf(name), bytes: file.length };
     // Record each upload at once, so a later failure keeps what already went up.
     save(manifest);
     console.log(`${name}: audio ${assetId}`);
-  }
+  });
   save(manifest);
 }
 
