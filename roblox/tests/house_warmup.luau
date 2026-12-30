@@ -5,7 +5,17 @@ local luau = require("@lune/luau")
 local r = require("@lune/roblox")
 
 return function(test, root)
+	local chased = {}
+	local function mesh(house)
+		return {
+			house = house,
+			IsA = function(_, class)
+				return class == "MeshPart"
+			end,
+		}
+	end
 	local function warmup(positions)
+		table.clear(chased)
 		local time, playing = 0, false
 		local worker, onRemoved
 		local fetched, pending = {}, {}
@@ -15,6 +25,9 @@ return function(test, root)
 				Name = name,
 				GetAttribute = function()
 					return r.Vector3.new(x, 0, 0)
+				end,
+				GetDescendants = function()
+					return { mesh(name) }
 				end,
 			})
 		end
@@ -50,6 +63,11 @@ return function(test, root)
 				workspace = { CurrentCamera = camera },
 				script = {
 					Parent = {
+						HungFiles = {
+							chase = function(part)
+								table.insert(chased, part.house)
+							end,
+						},
 						OpeningAssets = {
 							ready = function()
 								return playing
@@ -101,6 +119,9 @@ return function(test, root)
 					GetAttribute = function()
 						return r.Vector3.new(x, 0, 0)
 					end,
+					GetDescendants = function()
+						return { mesh(name) }
+					end,
 				})
 			end,
 		}
@@ -140,5 +161,6 @@ return function(test, root)
 		assert(order(run) == "first")
 		run.step(0.2)
 		assert(order(run) == "first second")
+		assert(table.concat(chased, " ") == "first second", "left a hung piece behind for good")
 	end)
 end

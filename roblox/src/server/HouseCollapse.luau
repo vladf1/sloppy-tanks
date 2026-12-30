@@ -793,7 +793,9 @@ end
 -- Let each client retire its original draw after the footing renderer fetch.
 -- These are the existing, non-physical draw parts. The arena owns the brief
 -- overlap so a first-hit collapse can still destroy its cover model at once.
-local HANDOFF_SECONDS = 2
+-- Each client takes the original down itself, once it can draw the pieces
+-- (HouseSkinHandoff). This only clears the server's copy, after the last of them has.
+local BACKING_CLEANUP_SECONDS = 20
 local function handoff(state: Standing, waitForRaw: boolean): Model?
 	local model = state.model
 	local covers = model.Parent
@@ -820,7 +822,7 @@ local function handoff(state: Standing, waitForRaw: boolean): Model?
 	end
 	original:SetAttribute("SkinCount", #links:GetChildren())
 	original.Parent = arena
-	task.delay(HANDOFF_SECONDS, function()
+	task.delay(BACKING_CLEANUP_SECONDS, function()
 		original:Destroy()
 	end)
 	return original

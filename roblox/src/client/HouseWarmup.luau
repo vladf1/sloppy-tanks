@@ -6,13 +6,14 @@
 local ContentProvider = game:GetService("ContentProvider")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared").Config)
+local HungFiles = require(script.Parent.HungFiles)
 local OpeningAssets = require(script.Parent.OpeningAssets)
 
 local HouseWarmup = {}
 
 local POLL_SECONDS = 0.25
--- One request can hang long after the rest of its house arrived (45 s in Studio). Leave
--- it behind and go on to the next house.
+-- One request can hang long after the rest of its house arrived (45 s in Studio). Go on
+-- to the next house while HungFiles asks for it again.
 local HOUSE_LIMIT = 4
 
 -- Kept until its house goes: a weak table forgets instances only it refers to.
@@ -36,6 +37,11 @@ end
 
 local function warm(bodies: Instance)
 	warmed[bodies] = true
+	for _, part in bodies:GetDescendants() do
+		if part:IsA("MeshPart") then
+			HungFiles.chase(part)
+		end
+	end
 	local done = false
 	task.spawn(function()
 		pcall(function()

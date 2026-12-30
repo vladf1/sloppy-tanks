@@ -1,0 +1,82 @@
+--!strict
+-- One mesh request in hundreds hangs for several seconds after the rest of its house
+-- arrived, and asking again usually frees it. Keep asking for each file handed over
+-- here until it comes. Only a file that ignores every ask counts as lost.
+local ContentProvider = game:GetService("ContentProvider")
+
+local HungFiles = {}
+
+local POLL_SECONDS = 0.25
+-- 99 of 100 house pieces arrived within 1.4 s of their first request.
+local ASK_SECONDS = 1.5
+local ASKS = 6
+
+type Wait = { part: MeshPart, asked: number, asks: number }
+local waiting: { [string]: Wait } = {}
+local lost: { [string]: boolean } = {}
+local running = false
+
+local function arrived(uri: string): boolean
+	return ContentProvider:GetAssetFetchStatus(uri) == Enum.AssetFetchStatus.Success
+end
+
+-- Whether there is nothing more to wait for: the file is here, or lost.
+function HungFiles.settled(uri: string?): boolean
+	return uri == nil or lost[uri] == true or arrived(uri)
+end
+
+local function askAgain(now: number)
+	local parts: { MeshPart } = {}
+	local listed: { [MeshPart]: boolean } = {}
+	for uri, wait in waiting do
+		if arrived(uri) then
+			waiting[uri] = nil
+		elseif now - wait.asked >= ASK_SECONDS then
+			if wait.asks >= ASKS then
+				waiting[uri] = nil
+				lost[uri] = true
+				warn(`HungFiles: {uri} never came`)
+				continue
+			end
+			wait.asked = now
+			wait.asks += 1
+			if not listed[wait.part] then
+				listed[wait.part] = true
+				table.insert(parts, wait.part)
+			end
+		end
+	end
+	if #parts > 0 then
+		task.spawn(function()
+			pcall(function()
+				ContentProvider:PreloadAsync(parts)
+			end)
+		end)
+	end
+end
+
+local function run()
+	while next(waiting) do
+		askAgain(os.clock())
+		task.wait(POLL_SECONDS)
+	end
+	running = false
+end
+
+-- Sees `part`'s files in. Its first request is the caller's or the renderer's. A file
+-- given up for lost gets a new set of asks.
+function HungFiles.chase(part: MeshPart)
+	local now = os.clock()
+	for _, uri in { part.MeshContent.Uri or "", part.TextureContent.Uri or "" } do
+		if uri ~= "" and not waiting[uri] and not arrived(uri) then
+			lost[uri] = nil
+			waiting[uri] = { part = part, asked = now, asks = 0 }
+		end
+	end
+	if not running and next(waiting) then
+		running = true
+		task.spawn(run)
+	end
+end
+
+return HungFiles

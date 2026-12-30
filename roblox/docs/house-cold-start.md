@@ -24,9 +24,13 @@ them; they draw when they arrive. A larger backlog is treated as a slow
 connection and keeps the full opening limit. The log names each file asked for
 again.
 
-When damage exposes a house's bodies, the client keeps the intact art visible until
-they have been fetched and drawn, for at most two seconds. The hit and debris motion
-proceed on the server. Packed house skins are available for experiments in disposable
+When damage exposes a house's bodies, each client keeps the intact art up until it can
+draw them (`HouseSkinHandoff.luau`), usually for about a second. The client alone knows
+when its files have come, so the server puts no time on this. A server timer once took the
+art down after two seconds and left holes where a request had hung. `HungFiles.luau` asks
+again every 1.5 seconds for a file that hangs, and after six asks counts it as lost, so the
+house opens without it. A house that has come down gives way once nine tenths of its rubble
+can draw. The hit and debris motion proceed on the server. Packed house skins are available for experiments in disposable
 Studio places.
 
 ## Isolate house preparation
