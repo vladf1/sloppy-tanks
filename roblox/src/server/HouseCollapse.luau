@@ -795,7 +795,7 @@ end
 -- overlap so a first-hit collapse can still destroy its cover model at once.
 -- Each client takes the original down itself, once it can draw the pieces
 -- (HouseSkinHandoff). This only clears the server's copy, after the last of them has.
-local BACKING_CLEANUP_SECONDS = 20
+local BACKING_CLEANUP_SECONDS = 60
 local function handoff(state: Standing, waitForRaw: boolean): Model?
 	local model = state.model
 	local covers = model.Parent

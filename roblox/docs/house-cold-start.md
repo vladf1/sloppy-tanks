@@ -29,7 +29,8 @@ draw them (`HouseSkinHandoff.luau`), usually for about a second. The client alon
 when its files have come, so the server puts no time on this. A server timer once took the
 art down after two seconds and left holes where a request had hung. `HungFiles.luau` asks
 again every 1.5 seconds for a file that hangs, and after six asks counts it as lost, so the
-house opens without it. A house that has come down gives way once nine tenths of its rubble
+house opens without it. More than eight late files at once are a slow connection, which it
+waits out. A house that has come down gives way once nine tenths of its rubble
 can draw. The hit and debris motion proceed on the server. Packed house skins are available for experiments in disposable
 Studio places.
 

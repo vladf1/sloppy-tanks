@@ -10,6 +10,9 @@ local POLL_SECONDS = 0.25
 -- 99 of 100 house pieces arrived within 1.4 s of their first request.
 local ASK_SECONDS = 1.5
 local ASKS = 6
+-- More late files than this at once are a slow connection, not hung requests: a cold
+-- join has taken 10 s over each house. Its files are coming, so just wait for them.
+local HUNG_AT_ONCE = 8
 
 type Wait = { part: MeshPart, asked: number, asks: number }
 local waiting: { [string]: Wait } = {}
@@ -26,24 +29,32 @@ function HungFiles.settled(uri: string?): boolean
 end
 
 local function askAgain(now: number)
-	local parts: { MeshPart } = {}
-	local listed: { [MeshPart]: boolean } = {}
+	local late: { string } = {}
 	for uri, wait in waiting do
 		if arrived(uri) then
 			waiting[uri] = nil
 		elseif now - wait.asked >= ASK_SECONDS then
-			if wait.asks >= ASKS then
-				waiting[uri] = nil
-				lost[uri] = true
-				warn(`HungFiles: {uri} never came`)
-				continue
-			end
-			wait.asked = now
-			wait.asks += 1
-			if not listed[wait.part] then
-				listed[wait.part] = true
-				table.insert(parts, wait.part)
-			end
+			table.insert(late, uri)
+		end
+	end
+	if #late > HUNG_AT_ONCE then
+		return
+	end
+	local parts: { MeshPart } = {}
+	local listed: { [MeshPart]: boolean } = {}
+	for _, uri in late do
+		local wait = waiting[uri]
+		if wait.asks >= ASKS then
+			waiting[uri] = nil
+			lost[uri] = true
+			warn(`HungFiles: {uri} never came`)
+			continue
+		end
+		wait.asked = now
+		wait.asks += 1
+		if not listed[wait.part] then
+			listed[wait.part] = true
+			table.insert(parts, wait.part)
 		end
 	end
 	if #parts > 0 then

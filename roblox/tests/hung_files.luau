@@ -94,4 +94,19 @@ return function(test, root)
 		run.step(2)
 		assert(#run.asked == 7)
 	end)
+	test("a slow connection is waited out, not asked again or given up", function()
+		local run = chaser()
+		for i = 1, 20 do
+			run.status["slow" .. i] = "Loading"
+			run.files.chase(run.part("slow" .. i))
+		end
+		run.step(30)
+		assert(#run.asked == 0, "added requests to a slow connection")
+		assert(not run.files.settled("slow20"), "called a slow file lost")
+		for i = 1, 19 do
+			run.status["slow" .. i] = "Success"
+		end
+		run.step(0.5)
+		assert(#run.asked == 1 and run.asked[1] == 1, "left the last file hanging")
+	end)
 end
