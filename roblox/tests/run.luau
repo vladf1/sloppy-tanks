@@ -2629,6 +2629,7 @@ test("PerfTier chooses lighter starting budgets for handheld and low-slider devi
 	)
 	check(high.blastLights and not low.blastLights, "blast lights dropped on low")
 	check(high.dialogBlur and not low.dialogBlur, "dialog blur dropped on low")
+	check(high.keepHousePieces and not low.keepHousePieces, "house pieces leave memory on low")
 end)
 
 test("PerfTier auto hysteresis resists single spikes and avoids oscillation", function()

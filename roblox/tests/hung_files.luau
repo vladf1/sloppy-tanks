@@ -9,7 +9,13 @@ return function(test, root)
 		local status, asked = {}, {}
 		local files = luau.load(fs.readFile(root .. "/src/client/HungFiles.luau"), {
 			environment = {
-				Enum = { AssetFetchStatus = { Success = "Success" } },
+				Enum = {
+					AssetFetchStatus = {
+						Success = "Success",
+						Failure = "Failure",
+						TimedOut = "TimedOut",
+					},
+				},
 				warn = function() end,
 				game = {
 					GetService = function()
@@ -108,5 +114,28 @@ return function(test, root)
 		end
 		run.step(0.5)
 		assert(#run.asked == 1 and run.asked[1] == 1, "left the last file hanging")
+	end)
+	test("refused files are asked for again, however many there are", function()
+		local run = chaser()
+		for i = 1, 20 do
+			run.status["refused" .. i] = "Failure"
+			run.files.chase(run.part("refused" .. i))
+			run.status["slow" .. i] = "Loading"
+			run.files.chase(run.part("slow" .. i))
+		end
+		run.step(1.75)
+		assert(#run.asked == 1 and run.asked[1] == 20, "waited for files that are not coming")
+	end)
+	test("late files are counted until they arrive, each once", function()
+		local run = chaser()
+		run.status.here, run.status.one, run.status.two = "Success", "Loading", "Loading"
+		for _, uri in { "here", "one", "two", "two" } do
+			run.files.chase(run.part(uri))
+		end
+		assert(run.files.late() == 2)
+		run.status.one = "Success"
+		assert(run.files.late() == 1, "counted a file that is already here")
+		run.status.two = "Failure"
+		assert(run.files.late() == 0, "waited for a failed file")
 	end)
 end

@@ -5,8 +5,14 @@
 The server prepares breakable house meshes before their first hit. A client fetches
 the mesh of every part in the Workspace, even an invisible one, so untouched houses'
 bodies wait in `ReplicatedStorage.HouseBodies`, where they replicate without being
-fetched. Once the opening field is up, `HouseWarmup.luau` fetches them one house at a
-time, the nearest first. The first hit moves a house's bodies into the arena. Mesh data
+fetched. Once the opening field is up, `HouseWarmup.luau` fetches them, the nearest
+house first and about sixty files at a time. At 10 Mbit/s that takes 22 s for
+the Neighborhood, where one house at a time took 38 s. `PreloadAsync` alone is not enough: the renderer fetches its own
+version of a mesh the first time it draws it, which kept a preloaded house whole for 0.7
+to 1.0 s after a hit. So each piece is drawn once, as a local copy under the ground, and
+the copies stay hidden until the house is hit, which then takes 0.1 s. They hold about
+90 MB, so lighter graphics tiers let them go and read the meshes back from disk in 0.4 s
+(`PerfTier` `keepHousePieces`). The first hit moves a house's bodies into the arena. Mesh data
 in `ServerStorage` stays on the server. Count the visible field, the hidden damage
 inventory and the assets that the renderer fetches again when damage first reveals a
 mesh.
@@ -25,14 +31,19 @@ connection and keeps the full opening limit. The log names each file asked for
 again.
 
 When damage exposes a house's bodies, each client keeps the intact art up until it can
-draw them (`HouseSkinHandoff.luau`), usually for about a second. The client alone knows
+draw them (`HouseSkinHandoff.luau`). The client alone knows
 when its files have come, so the server puts no time on this. A server timer once took the
 art down after two seconds and left holes where a request had hung. `HungFiles.luau` asks
 again every 1.5 seconds for a file that hangs, and after six asks counts it as lost, so the
 house opens without it. More than eight late files at once are a slow connection, which it
-waits out. A house that has come down gives way once nine tenths of its rubble
-can draw. The hit and debris motion proceed on the server. Packed house skins are available for experiments in disposable
+waits out, but failed files are asked for again however many there are. A house
+that has come down gives way once nine tenths of its rubble can draw. The hit and debris motion proceed on the server. Packed house skins are available for experiments in disposable
 Studio places.
+
+To measure a slow connection, start Studio with `https_proxy` set to a local proxy that
+limits the rate, and `no_proxy=localhost,127.0.0.1` for its own tools. Check Studio's log
+for `NetFail` afterwards: a proxy that delivers bytes out of order fails downloads and looks
+like a game fault.
 
 ## Isolate house preparation
 

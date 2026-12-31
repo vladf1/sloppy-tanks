@@ -12,6 +12,7 @@ local ASK_SECONDS = 1.5
 local ASKS = 6
 -- More late files than this at once are a slow connection, not hung requests: a cold
 -- join has taken 10 s over each house. Its files are coming, so just wait for them.
+-- A failed one is not, and a connection that drops can fail dozens at once.
 local HUNG_AT_ONCE = 8
 
 type Wait = { part: MeshPart, asked: number, asks: number }
@@ -28,21 +29,38 @@ function HungFiles.settled(uri: string?): boolean
 	return uri == nil or lost[uri] == true or arrived(uri)
 end
 
+local function failed(uri: string): boolean
+	local status = ContentProvider:GetAssetFetchStatus(uri)
+	return status == Enum.AssetFetchStatus.Failure or status == Enum.AssetFetchStatus.TimedOut
+end
+
+-- How many files handed over here are still on their way. Failed ones are not: waiting
+-- for them once held back every other house.
+function HungFiles.late(): number
+	local count = 0
+	for uri in waiting do
+		if not arrived(uri) and not failed(uri) then
+			count += 1
+		end
+	end
+	return count
+end
+
 local function askAgain(now: number)
-	local late: { string } = {}
+	local late: { string }, again: { string } = {}, {}
 	for uri, wait in waiting do
 		if arrived(uri) then
 			waiting[uri] = nil
 		elseif now - wait.asked >= ASK_SECONDS then
-			table.insert(late, uri)
+			table.insert(if failed(uri) then again else late, uri)
 		end
 	end
-	if #late > HUNG_AT_ONCE then
-		return
+	if #late <= HUNG_AT_ONCE then
+		table.move(late, 1, #late, #again + 1, again)
 	end
 	local parts: { MeshPart } = {}
 	local listed: { [MeshPart]: boolean } = {}
-	for _, uri in late do
+	for _, uri in again do
 		local wait = waiting[uri]
 		if wait.asks >= ASKS then
 			waiting[uri] = nil
